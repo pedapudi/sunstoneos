@@ -12,4 +12,9 @@
 int os_board_name_parse(char name[SS_BOARD_NAME_MAX + 1], const uint8_t *line, size_t bytes);
 void os_board_name_default(char name[SS_BOARD_NAME_MAX + 1], const uint32_t sid[4]);
 
+/* The SSH discovery name. NULL requested reads the effective label. A change commits to the mounted card and
+ * restarts mDNS name probing. Returns 0 or a negative errno. ENETDOWN means discovery is unavailable,
+ * even if a requested name was committed. */
+int os_ssh_hostname(char name[SS_BOARD_NAME_MAX + 1], const char *requested);
+
 #endif

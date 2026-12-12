@@ -235,7 +235,7 @@ if(SUNSTONE_A733_BLUETOOTH_MEASURE)
 endif()
 if(SUNSTONE_A733_OS_RADIO_SCAN)
   if(SUNSTONE_A733_OS_SD_WRITE)
-    list(APPEND os_added apps/os/wifi_card.c)
+    list(APPEND os_added apps/os/wifi_card.c apps/os/wifi-card-format.c)
   endif()
   list(APPEND os_added apps/os/radio_scan.c apps/os/ce_probe.c drivers/crypto/a733_ce_events.c)
   # The Bluetooth controller service runs on the radio owner (apps/os/bluetooth.c, docs/designs/bluetooth-bringup.md).
@@ -697,6 +697,9 @@ if(EXISTS "${os_monocypher}/monocypher.c")
     # calls over the SD owner's device, since it never calls the application's code.
     list(APPEND os_ssh_sources apps/os/ssh-files.c network/ssh/ssh_files.c network/ssh/ssh_identity.c
       drivers/storage/fat32_rw.c drivers/storage/sunstone_fs.c)
+  endif()
+  if(SUNSTONE_A733_OS_SD_WRITE AND SUNSTONE_APPLICATION STREQUAL "ssh-shell")
+    list(APPEND os_ssh_sources apps/os/ssh-settings.c apps/os/ssh-wifi-settings.c apps/os/ssh-bluetooth-settings.c)
   endif()
   list(TRANSFORM os_ssh_sources PREPEND "${os_root}/")
   list(APPEND os_ssh_sources "${os_monocypher}/monocypher.c" "${os_monocypher}/optional/monocypher-ed25519.c")

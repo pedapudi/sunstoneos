@@ -59,10 +59,22 @@ int aic8800_wifi_claim(struct aic8800_wifi *w,const void *owner,uint64_t now,uin
     w->owner=owner;w->last_now=now;w->deadline=deadline;w->confirm_ticks=AIC8800_WIFI_CONFIRM_MS*ticks_per_ms;
     w->state=AIC8800_WIFI_PREPARING;return 1;
 }
+int aic8800_wifi_waiting_for_confirmation(const struct aic8800_wifi *w)
+{
+    return w->state==AIC8800_WIFI_WAITING &&
+        !(w->phase==SCAN && w->associated_scan && w->summary.accepted);
+}
+static int station_up(const struct aic8800_wifi *w)
+{
+    return w->link==AIC8800_WIFI_ASSOCIATED_OPEN||w->link==AIC8800_WIFI_SECURITY_PENDING||
+        w->link==AIC8800_WIFI_SECURED;
+}
 int aic8800_wifi_scan(struct aic8800_wifi *w,const void *owner,uint64_t now,uint64_t deadline)
 {
-    if(!w||!w->initialized||w->owner!=owner||w->state!=AIC8800_WIFI_READY||w->link!=AIC8800_WIFI_LINK_DOWN||
+    if(!w||!w->initialized||w->owner!=owner||w->state!=AIC8800_WIFI_READY||
+        (w->link!=AIC8800_WIFI_LINK_DOWN&&w->link!=AIC8800_WIFI_SECURED&&w->link!=AIC8800_WIFI_ASSOCIATED_OPEN)||
         now<w->last_now||deadline<=now)return 0;
+    w->associated_scan=(uint8_t)station_up(w);
     w->last_now=now;w->deadline=deadline;w->command_deadline=0;w->phase=SCAN;w->scan_done=0;
     w->summary=(struct aic8800_wifi_scan_summary){.vif=w->vif};w->state=AIC8800_WIFI_PREPARING;return 1;
 }
@@ -77,7 +89,7 @@ int aic8800_wifi_connect(struct aic8800_wifi *w,const void *owner,const struct a
         (target->bssid[0]&1)||now<w->last_now||deadline<=now)return 0;
     unsigned any=0;for(unsigned i=0;i<6;++i)any|=target->bssid[i];if(!any)return 0;
     ++w->association_generation;w->target=*target;w->last_now=now;w->deadline=deadline;w->command_deadline=0;
-    w->station_accepted=w->station_indicated=0;w->pktloss_detected=0;w->phase=CONNECT;w->link=AIC8800_WIFI_CONNECTING;
+    w->station_accepted=w->station_indicated=0;w->pktloss_detected=0;w->off_channel=w->associated_scan=0;w->phase=CONNECT;w->link=AIC8800_WIFI_CONNECTING;
     w->state=AIC8800_WIFI_PREPARING;return 1;
 }
 int aic8800_wifi_disconnect(struct aic8800_wifi *w,const void *owner,uint16_t reason,uint64_t now,uint64_t deadline)
@@ -355,6 +367,7 @@ static enum aic8800_codec_result station_response(struct aic8800_wifi *w,
              * rwnx_rx_sm_connect_ind); the firmware may report the access point's own width. Any defined width (20, 40, 80, 160 or 80+80 MHz) is kept in the event. */
             if(e.frequency!=c->frequency||e.band!=c->band||e.width>4||e.ap_index>=w->max_stations)goto malformed;
             w->ap_index=e.ap_index;w->peer_qos=e.qos;
+            w->off_channel=0; /* Association supplies the new home context. */
             station_link(w,w->target.security==AIC8800_WIFI_OPEN?AIC8800_WIFI_ASSOCIATED_OPEN:AIC8800_WIFI_SECURITY_PENDING);
         }else station_link(w,AIC8800_WIFI_LINK_DOWN);
         completed(w);w->station_indicated=1;station_set(w,r,&e);station_finish(w);
@@ -377,6 +390,18 @@ static enum aic8800_codec_result station_response(struct aic8800_wifi *w,
         station_set(w,r,&e);if(event_out)*event_out=AIC8800_WIFI_EVENT_STATION;
         return AIC8800_CODEC_OK;
     }
+    if(r->message_id==0x0044||r->message_id==0x0045) {
+        /* Firmware announces both sides of a channel change (vendor lmac_msg.h). */
+        if(r->message_id==0x0045){
+            if(r->parameter_bytes<1)goto malformed;
+            if(w->associated_scan&&station_up(w)&&p[0]==w->station_event.channel_index)w->off_channel=1;
+        }else{
+            if(r->parameter_bytes<4)goto malformed;
+            if(w->associated_scan&&station_up(w))w->off_channel=p[1]||p[3]||p[0]!=w->station_event.channel_index;
+            if(w->state==AIC8800_WIFI_READY&&!w->off_channel)w->associated_scan=0;
+        }
+        return AIC8800_CODEC_OK;
+    }
     if(r->message_id==0x0060) {
         /* MM_PKTLOSS_IND: u8 vif_index, pad, u16 mac_addr[3], u32 num_packets. */
         if(r->parameter_bytes<12)goto malformed;
@@ -384,7 +409,9 @@ static enum aic8800_codec_result station_response(struct aic8800_wifi *w,
         unsigned match=1;
         for(unsigned i=0;i<6;++i)if(p[2+i]!=w->target.bssid[i])match=0;
         if(match&&lost){
-            w->pktloss_detected=1;
+            /* The vendor reports this indication as a loss sample. During a scan,
+             * keep the association unless the firmware reports an actual disconnect. */
+            if(!w->associated_scan)w->pktloss_detected=1;
             w->pktloss_count=lost>UINT32_MAX-w->pktloss_count?UINT32_MAX:w->pktloss_count+lost;
         }
         return AIC8800_CODEC_OK;
@@ -409,6 +436,7 @@ int aic8800_wifi_takes(const struct aic8800_wifi *w,uint16_t id,const uint8_t *p
 {
     if(!w||!w->initialized||w->state==AIC8800_WIFI_FAULT)return 0;
     if(!p)bytes=0; /* Parameters the parser could not bound: too short for any field, so the parser rejects them. */
+    if(id==0x0044||id==0x0045)return 1;
     if(id==0x1802) {
         if(bytes<852)return 1;
         if(p[9]!=w->vif)return 0;
@@ -446,7 +474,8 @@ enum aic8800_codec_result aic8800_wifi_response(struct aic8800_wifi *w,const voi
     aic8800_wifi_observe(w,owner,now);if(w->state==AIC8800_WIFI_FAULT)return AIC8800_CODEC_INVALID;
     if(!r->has_message||!aic8800_wifi_takes(w,r->message_id,r->parameters,r->parameter_bytes))
         return AIC8800_CODEC_UNRELATED;
-    if(r->message_id==0x1802||r->message_id==0x1805||r->message_id==0x0043||r->message_id==0x0060||
+    if(r->message_id==0x1802||r->message_id==0x1805||r->message_id==0x0043||r->message_id==0x0044||r->message_id==0x0045||
+        r->message_id==0x0060||
         (w->phase>=CONNECT&&(r->message_id==0x1801||r->message_id==0x1804)))return station_response(w,r,event_out);
     if(w->phase==SCAN&&r->message_id==0x1004) {
         /* A valid scan result emits an event; a skipped one is consumed quietly. */

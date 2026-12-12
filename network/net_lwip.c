@@ -327,6 +327,19 @@ static void discovery_txt(struct mdns_service *service, void *arg)
     mdns_resp_add_service_txtitem(service, fp, sizeof fp);
 }
 
+static void discovery_withdraw(struct netif *netif)
+{
+    if (g_mdns->claimed)
+        sunstone_mdns_goodbye(netif);
+    g_mdns->claimed = false;
+}
+
+static void discovery_probe(struct netif *netif)
+{
+    mdns_resp_rename_netif(netif, g_mdns->name);
+    mdns_resp_rename_service(netif, (u8_t)g_mdns->slot, g_mdns->name);
+}
+
 static void discovery_result(struct netif *netif, u8_t result, s8_t slot)
 {
     (void)slot;
@@ -334,9 +347,7 @@ static void discovery_result(struct netif *netif, u8_t result, s8_t slot)
         g_mdns->claimed = true;
         return;
     }
-    if (g_mdns->claimed)
-        sunstone_mdns_goodbye(netif);
-    g_mdns->claimed = false;
+    discovery_withdraw(netif);
 
     /* Keep the suffix within one label even when the configured name already fills it. */
     char suffix[sizeof(unsigned) * CHAR_BIT + 1];
@@ -354,13 +365,29 @@ static void discovery_result(struct netif *netif, u8_t result, s8_t slot)
     memcpy(g_mdns->name + stem, suffix + end, digits);
     g_mdns->name[stem + digits] = '\0';
 
-    mdns_resp_rename_netif(netif, g_mdns->name);
-    mdns_resp_rename_service(netif, (u8_t)g_mdns->slot, g_mdns->name);
-    const char prefix[] = "mDNS name conflict, renamed to ";
-    char message[sizeof prefix + NET_SSH_NAME_MAX];
-    memcpy(message, prefix, sizeof prefix - 1);
-    memcpy(message + sizeof prefix - 1, g_mdns->name, stem + digits + 1);
-    discovery_log(message);
+    discovery_probe(netif);
+    discovery_log("mDNS name conflict, probing the next suffix");
+}
+
+bool net_ssh_hostname(struct net *n, const char *requested, char name[NET_SSH_NAME_MAX + 1])
+{
+    if (n != g_net || !g_mdns || !name)
+        return false;
+    if (requested) {
+        size_t len = strlen(requested);
+        if (!len || len > NET_SSH_NAME_MAX)
+            return false;
+        if (strcmp(g_mdns->base, requested) || strcmp(g_mdns->name, requested)) {
+            discovery_withdraw(&g_netif);
+            memcpy(g_mdns->base, requested, len + 1);
+            memcpy(g_mdns->name, requested, len + 1);
+            g_mdns->suffix = 1;
+            if (mdns_resp_netif_active(&g_netif))
+                discovery_probe(&g_netif);
+        }
+    }
+    strcpy(name, g_mdns->name);
+    return true;
 }
 
 static void discovery_sync(void)

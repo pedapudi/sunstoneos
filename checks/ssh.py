@@ -113,6 +113,50 @@ def run(args, data=b'', timeout=60):
     return subprocess.run(args, input=data, capture_output=True, timeout=timeout)
 
 
+def private_input(owner):
+    sample = b'synthetic private line'
+    r = run([*owner, 'private receive'], sample + b'\n')
+    check('private exec receives piped input without output',
+          r.returncode == 0 and not r.stdout and sample not in r.stderr)
+
+    traffic = bytearray()
+    proc = subprocess.Popen([*owner[:-1], '-tt', owner[-1]], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def expect(suffix):
+        deadline = time.monotonic() + 10
+        while not traffic.endswith(suffix):
+            wait = max(0, deadline - time.monotonic())
+            assert select.select([proc.stdout], [], [], wait)[0], 'private input terminal stopped replying'
+            data = os.read(proc.stdout.fileno(), 4096)
+            assert data, 'private input terminal closed'
+            traffic.extend(data)
+
+    def send(data):
+        proc.stdin.write(data)
+        proc.stdin.flush()
+
+    try:
+        expect(b'sunstone> ')
+        send(b'private receive\r')
+        expect(b'Passphrase: ')
+        send(sample + b'\rqueued trailing bytes\r')
+        expect(b'sunstone> ')
+        send(b'private receive\r\x03queued after interrupt\r')
+        expect(b'private receive\r\nsunstone> ')
+        send(b'\x1b[A\x03exit\r')
+        stdout, stderr = proc.communicate(timeout=10)
+        traffic.extend(stdout)
+        traffic.extend(stderr)
+        check('a private terminal line and queued bytes stay out of the editor and history',
+              proc.returncode == 0 and all(value not in traffic for value in
+                                          (sample, b'queued trailing bytes', b'queued after interrupt')))
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
 def shell_session(out, key, port):
     """Types into a terminal session at a human pace: each line waits for the previous prompt."""
     keystrokes = [b'help\r', b'echo "a  b" c\r', b'ecjo\x7f\x7fho edited\r', b'sleep 30\r', b'\x03',
@@ -580,6 +624,7 @@ def main():
         proc.wait(10)
         r = run([*owner, 'hold'], b'y' * 4096)
         check('a command whose input ends exits 0', r.returncode == 0, repr(r.returncode))
+        private_input(owner)
         shell_session(out, keys['owner'], server.port)
         sftp_tests(out, keys['owner'], server.port, root)
 

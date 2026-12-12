@@ -38,6 +38,8 @@ struct sunstone_net_reply {
  *    the call: frames received and the sum of their RSSI. Served before the network starts too.
  *  - UDP: a UDP socket on an ephemeral port with rings of ring_bytes each way (network/sockring.h ss_sock_sendto),
  *    once the network has its address, so that no datagram leaves from 0.0.0.0; sock, shared, tx and rx return it.
+ *  - SSH_HOSTNAME: read the current mDNS name into hostname, or replace it with name and re-probe.
+ *    hostname holds at least 64 bytes.
  *  - UNDISCOVER_SSH: withdraw the SSH records when the service stops.
  *  - DISCOVER_SSH: publish name, port and fingerprint using DNS-SD and the session's epoch. For a returning
  *    interactive run, serve_until is the application's absolute finish deadline. Zero keeps the ordinary serve bound.
@@ -45,11 +47,14 @@ struct sunstone_net_reply {
  * SUNSTONE_NET_CALL_DONE, and the owner notifies task when it is. */
 enum sunstone_net_call_op { SUNSTONE_NET_CALL_LISTEN=1,SUNSTONE_NET_CALL_ACCEPT,SUNSTONE_NET_CALL_CLOSE,
     SUNSTONE_NET_CALL_ENTROPY,SUNSTONE_NET_CALL_UDP,SUNSTONE_NET_CALL_LOOKUP,SUNSTONE_NET_CALL_PING,
-    SUNSTONE_NET_CALL_END_SERVE,SUNSTONE_NET_CALL_DISCOVER_SSH,SUNSTONE_NET_CALL_UNDISCOVER_SSH };
+    SUNSTONE_NET_CALL_END_SERVE,SUNSTONE_NET_CALL_DISCOVER_SSH,SUNSTONE_NET_CALL_UNDISCOVER_SSH,
+    SUNSTONE_NET_CALL_SSH_HOSTNAME,SUNSTONE_NET_CALL_WIFI_SCAN,SUNSTONE_NET_CALL_WIFI_UPDATE };
 #define SUNSTONE_NET_CALL_POSTED 1u
 #define SUNSTONE_NET_CALL_DONE 2u
 struct net_sock;
 struct ss_shared;
+struct os_wifi_scan;
+struct os_wifi_update;
 /* A query stays owned by the caller and the radio until each drops its own
  * reference. Only canceled crosses tasks before the radio publishes DONE. */
 struct sunstone_net_query {
@@ -73,8 +78,11 @@ struct sunstone_net_call {
     uint64_t rx_frames;int64_t rx_rssi_sum;
     struct sunstone_net_query *query;
     const char *name;
+    char *hostname;
     uint8_t fingerprint[32];
     uint64_t serve_until;
+    struct os_wifi_scan *wifi_scan;
+    const struct os_wifi_update *wifi_update;
     int result;     /* 1 done, 0 refused or none queued */
 };
 /* 1 when posted; 0 when this image runs no network owner. */

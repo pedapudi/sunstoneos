@@ -103,6 +103,13 @@ int main(void)
     uint8_t id=3;
     assert(os_wifi_card_match(&id,1,&rank)>=0 && rank<0); /* higher-priority winner survives a later scan result */
     id=6; assert(os_wifi_card_match(&id,1,&rank)<0); /* invalid file never selected */
+    uint8_t replacement[OS_WIFI_CARD_BYTES] = {0};
+    memcpy(replacement, (const void *)buffer, sizeof buffer);
+    put32(replacement + sizeof buffer, 0);
+    assert(!os_wifi_card_update(&(struct os_wifi_update){.name="a", .record=replacement}));
+    assert(!os_wifi_card_update(&(struct os_wifi_update){.name="A"}));
+    assert(os_wifi_credential_empty());
+    id=5; assert(os_wifi_card_match(&id,1,&rank)<0);
     os_wifi_credential_wipe();
     assert(!os_wifi_card_select(0)); /* fault handler can stop use before the owner gets CPU time */
     os_wifi_card_release();

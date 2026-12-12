@@ -29,6 +29,7 @@ built, since the session carries the input's SHA-256:
     tools/session.py build IMAGE --input BUILD/peer-input.bin --device radio --device bluetooth ...
 """
 import argparse
+from contextlib import contextmanager
 import json
 import secrets
 import signal
@@ -54,7 +55,10 @@ BLUEZ = 'org.bluez'
 OBJECT_MANAGER = 'org.freedesktop.DBus.ObjectManager'
 PROPERTIES = 'org.freedesktop.DBus.Properties'
 DEVICE = 'org.bluez.Device1'
+ADAPTER = 'org.bluez.Adapter1'
+AGENT = 'org.bluez.Agent1'
 ROOT = '/org/sunstoneos/bluetooth_peer'
+AGENT_PATH = ROOT + '/agent'
 # BlueZ's advertising interval bounds in milliseconds (doc/org.bluez.LEAdvertisement.rst, MinInterval and MaxInterval).
 # 100 ms is the fast connectable range's lower end that the Core Specification Supplement's GAP guidance suggests for
 # a peripheral waiting for a connection; BlueZ's own default is 1.28 s. A board scan of 10.24 s then sees about 100
@@ -493,6 +497,84 @@ class InboundIdentity:
             self.loop.quit()
 
 
+class PairingRejected(dbus.DBusException):
+    _dbus_error_name = 'org.bluez.Error.Rejected'
+
+
+class PairingAgent(dbus.service.Object):
+    """Allow one new bench connection to use Just Works."""
+
+    def __init__(self, bus, connections, existing, record):
+        super().__init__(bus, AGENT_PATH)
+        self.bluez = bus.get_name_owner(BLUEZ)
+        self.connections = connections
+        self.existing = existing
+        self.record = record
+        self.device = None
+
+    @dbus.service.method(AGENT, in_signature='o', sender_keyword='sender')
+    def RequestAuthorization(self, device, sender):
+        if (sender != self.bluez or self.device not in (None, device) or device in self.existing
+                or self.connections.connected - self.existing != {device}):
+            raise PairingRejected()
+        self.device = device
+        self.record['pairing_authorized'] = True
+
+    @dbus.service.method(AGENT, in_signature='ou')
+    def RequestConfirmation(self, device, passkey):
+        raise PairingRejected()
+
+    @dbus.service.method(AGENT)
+    def Release(self):
+        pass
+
+    @dbus.service.method(AGENT)
+    def Cancel(self):
+        pass
+
+
+@contextmanager
+def pairing_peer(bus, connections, record, enabled):
+    if not enabled:
+        yield
+        return
+    adapter = bus.get_object(BLUEZ, connections.adapter)
+    api = dbus.Interface(adapter, ADAPTER)
+    properties = dbus.Interface(adapter, PROPERTIES)
+    manager = dbus.Interface(bus.get_object(BLUEZ, '/org/bluez'), 'org.bluez.AgentManager1')
+    objects = dbus.Interface(bus.get_object(BLUEZ, '/'), OBJECT_MANAGER)
+    existing = set(connections.connected)
+    existing.update(path for path, interfaces in objects.GetManagedObjects().items()
+                    if connections.on_adapter(path) and
+                    any(interfaces.get(DEVICE, {}).get(key) for key in ('Paired', 'Bonded', 'Trusted')))
+    agent = PairingAgent(bus, connections, existing, record)
+    pairable = properties.Get(ADAPTER, 'Pairable', timeout=2)
+    registered = changed = False
+
+    def cleanup(label, action, *args):
+        try:
+            action(*args, timeout=2)
+        except dbus.DBusException:
+            record['errors'].append(label)
+
+    try:
+        manager.RegisterAgent(dbus.ObjectPath(AGENT_PATH), 'NoInputNoOutput', timeout=2)
+        registered = True
+        manager.RequestDefaultAgent(dbus.ObjectPath(AGENT_PATH), timeout=2)
+        if not pairable:
+            changed = True
+            properties.Set(ADAPTER, 'Pairable', dbus.Boolean(True, variant_level=1), timeout=2)
+        yield
+    finally:
+        if changed:
+            cleanup('restore-pairable', properties.Set, ADAPTER, 'Pairable', dbus.Boolean(False, variant_level=1))
+        if agent.device:
+            cleanup('remove-fixture-bond', api.RemoveDevice, agent.device)
+        if registered:
+            cleanup('unregister-agent', manager.UnregisterAgent, dbus.ObjectPath(AGENT_PATH))
+        agent.remove_from_connection()
+
+
 def empty_record():
     return {'reads': 0, 'writes': 0, 'writes_matching': 0, 'subscriptions': 0, 'unsubscriptions': 0,
             'notifications_sent': 0, 'connections': 0, 'disconnections': 0, 'advertised': False, 'served': False,
@@ -517,7 +599,8 @@ def serve(args, record, loop, identify=False):
     bus = dbus.SystemBus(private=identify)
     if identify:
         bus.set_exit_on_disconnect(False)
-    adapter = adapter_path(bus, require_unique=identify)
+    pairing = getattr(args, 'pairing', False)
+    adapter = adapter_path(bus, require_unique=identify or pairing)
     identity = InboundIdentity(bus, adapter, loop) if identify else None
     connections = Connections(bus, adapter, record, identity)
     service_object = Service(bus, ROOT + '/service0', service)
@@ -556,11 +639,12 @@ def serve(args, record, loop, identify=False):
                 loop.quit()
 
     try:
-        gatt.RegisterApplication(dbus.ObjectPath(ROOT), {}, reply_handler=lambda: registered('served'),
-                                 error_handler=failed)
-        advertising.RegisterAdvertisement(dbus.ObjectPath(advertisement.path), {},
-                                          reply_handler=lambda: registered('advertised'), error_handler=failed)
-        loop.run()
+        with pairing_peer(bus, connections, record, pairing):
+            gatt.RegisterApplication(dbus.ObjectPath(ROOT), {}, reply_handler=lambda: registered('served'),
+                                     error_handler=failed)
+            advertising.RegisterAdvertisement(dbus.ObjectPath(advertisement.path), {},
+                                              reply_handler=lambda: registered('advertised'), error_handler=failed)
+            loop.run()
     finally:
         for obj in objects:
             if isinstance(obj, Characteristic):
@@ -580,6 +664,8 @@ def main(argv=None):
     parser.add_argument('--record', type=Path, required=True, help='where to write the JSON counts at the end')
     parser.add_argument('--seconds', type=int, default=1800, help='how long to serve (the run waits in the queue first)')
     parser.add_argument('--stream', action='store_true', help='exercise 64 KiB in each direction')
+    parser.add_argument('--pairing', action='store_true',
+                        help='allow one new LE bond on the dedicated bench adapter for this fixture')
     interval = parser.add_mutually_exclusive_group()
     interval.add_argument('--hold-interval-ms', type=float,
                           help='require this interval at LE 2M with 251 link-layer octets')
@@ -593,6 +679,8 @@ def main(argv=None):
             parser.error('the held interval requires --stream and 7.5 to 208.75 ms in 1.25 ms units')
         args.held_interval = int(slots)
     record = empty_record()
+    if args.pairing:
+        record['pairing_authorized'] = False
     if args.stream:
         record.update(commands=0, commands_matching=0, command_bytes=0, command_span_ns=0,
                       write_path='none', notify_path='none', write_mtu=0, notify_mtu=0,

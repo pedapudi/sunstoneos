@@ -15,6 +15,7 @@ struct ssh_files {
     const struct ssh_env *env;          /* its alloc and release hold each listing's position */
     struct ssh_files_dir *dirs;
     unsigned next_dir;
+    bool settings_access; /* The mounted volume worker sets this only for settings jobs. */
     uint32_t config_dir, identity_dir, legacy_dir; /* Resolved /sunstone, /sunstone/ssh and /ssh. */
     uint8_t *login_keys;
     size_t login_keys_bytes;

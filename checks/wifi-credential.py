@@ -483,7 +483,9 @@ def main():
     card_check = work/'card-wifi'
     subprocess.run(['clang', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT/'include'),
                     '-I', str(ROOT/'checks/deadline-host'), '-DSUNSTONE_A733_OS_SD_WRITE', '-DSUNSTONE_A733_OS_RADIO_SCAN',
-                    str(ROOT/'checks/card-wifi.c'), str(ROOT/'apps/os/wifi_card.c'), str(ROOT/'drivers/storage/fat32_ro.c'),
+                    '-ffunction-sections', '-Wl,--gc-sections',
+                    str(ROOT/'checks/card-wifi.c'), str(ROOT/'apps/os/wifi_card.c'),
+                    str(ROOT/'apps/os/wifi-card-format.c'), str(ROOT/'drivers/storage/fat32_ro.c'),
                     '-o', str(card_check)], check=True)
     subprocess.run([card_check], check=True)
     passed('card-loader-real-fat-directory-upload-precedence-available-network-priority-and-wipe')

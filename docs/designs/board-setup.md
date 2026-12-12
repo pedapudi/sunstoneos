@@ -3,7 +3,12 @@
 Names, discovery and bench login are board-qualified. The write-capable radio
 image joins from the card and creates its SSH host key on first boot. The
 [stage 3 evidence](../evidence/board-setup.jsonl) records the public fingerprint
-for the stage 4 repeat-boot check. Card setup uses
+for the repeat-boot check. The writable shell supports Wi-Fi, Bluetooth LE and
+hostname settings. On the board, joining with a hidden 64-hex-digit key,
+forgetting a network, renaming the board and pairing an LE peer persist across
+a fresh start. Two defects are open: `wifi scan` while associated stops SSH
+traffic after the scan, and `wifi join` of the associated network while
+connected ends the link with a radio failure. Card setup uses
 the SSH server ([ssh.md](ssh.md)), the Wi-Fi credential record
 ([wifi-credentials.md](../wifi-credentials.md)), Bluetooth bond files
 ([include/sunstone_bonds.h](../../include/sunstone_bonds.h)) and autonomous
@@ -17,9 +22,8 @@ card boot ([card-boot.md](card-boot.md), board-qualified on port 3-3).
 2. Power the board. It joins a configured network and answers SSH.
 3. List the boards on the network with `tools/sunstone.py boards` and log in
    with `ssh sunstone-3f9a2c.local`, or with the name the user chose.
-4. Change settings on the board from the shell: `wifi scan`, `wifi join`,
-   `wifi forget`, `bt scan`, `bt pair`, `bt forget`, `hostname`. Each change
-   is written to the card and applies on the next boot as well as now.
+4. Change settings on the board from the shell with `wifi`, `bt` and
+   `hostname`. The settings commands use the writable card mount.
 
 A board on the test bench, which must return to FEL for the runner, gets the
 same login for the length of one queued run: `tools/sunstone.py ssh --port 3-1
@@ -42,7 +46,7 @@ board to appear on the network, and starts `ssh`.
 - **Name resolution without a server.** mDNS (RFC 6762) and DNS-SD
   (RFC 6763), which Linux (Avahi), macOS and Windows resolve natively. The
   board probes its name before claiming it and, on a conflict, takes the next
-  free name (`-2`, `-3`, RFC 6762 section 9) and logs it. It advertises
+  free name (`-2`, `-3`, RFC 6762 section 9). It advertises
   `_ssh._tcp` with a TXT record holding the board's name, its run identity
   when it runs under the queue, and the host key's SHA-256 fingerprint.
   lwIP's mDNS responder (`src/apps/mdns`, BSD licence, already in the pinned
@@ -103,6 +107,33 @@ shell image with the public key and an interactive mode input. Set
 counts authenticated connections so the host's key scan cannot end the run.
 A closed final connection wakes the application to withdraw the records and
 stop the service. The session deadline bounds runs without a logout.
+
+## Shell settings
+
+- `wifi scan` shows the SSID, signal strength and security in a terminal.
+  `wifi join NAME [SSID]` saves a WPA2 network and applies it. The SSID
+  defaults to NAME. Enter a passphrase or a 64-digit hexadecimal WPA2 PSK
+  at the hidden prompt or on stdin. The board derives the PMK from a
+  passphrase with the WPA supplicant's PBKDF2 implementation. A hexadecimal
+  PSK supplies the PMK directly. Switching networks can end the SSH connection.
+  `wifi list` shows each saved name and priority.
+  `wifi forget NAME` removes the saved profile from future association.
+  An active link can continue using its negotiated session keys until it
+  disconnects.
+- `bt scan` lists connectable LE peers by number and signal strength.
+  `bt pair NUMBER` connects to that scan result and saves its bond. An
+  advertised 128-bit service UUID can also select a peer. `bt list` numbers
+  saved bonds, and `bt forget NUMBER` removes the selected bond.
+- `hostname` shows the current name. `hostname NAME` saves the label and
+  starts a new mDNS probe on the current link.
+
+The file worker closes each temporary file before renaming it. The shell's
+file commands and SFTP deny access to the Wi-Fi and Bluetooth credential
+directories, including through FAT aliases. The card itself holds plain files.
+
+For a queued run on an approved scratch card, add `--scratch-card` to
+`tools/sunstone.py ssh`. Supply a runner Wi-Fi profile for an initial login on
+an unconfigured card. Omit the profile to test startup from the card's files.
 
 ## Card layout
 

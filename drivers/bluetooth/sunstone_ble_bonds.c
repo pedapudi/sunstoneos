@@ -48,12 +48,48 @@ static int checked(const uint8_t *bytes)
     return 1;
 }
 
-static int append(struct ss_fs *fs, const char *path, uint8_t bytes[SS_BOND_FILE_RECORD_BYTES])
+static void seal(uint8_t bytes[SS_BOND_FILE_RECORD_BYTES])
 {
     const uint32_t crc = checksum(bytes);
     for (size_t i = 0; i < sizeof(crc); ++i)
         bytes[BOND_CHECKSUM + i] = (uint8_t)(crc >> (8u * i));
+}
 
+void ss_ble_bond_encode(const struct ss_ble_bond_record *record,
+                        uint8_t bytes[SS_BOND_FILE_RECORD_BYTES])
+{
+    memset(bytes, 0, SS_BOND_FILE_RECORD_BYTES);
+    bytes[0] = 'S';
+    bytes[1] = 'B';
+    bytes[2] = BOND_LE;
+    bytes[3] = 1;
+    memcpy(bytes + 4, &record->bond, sizeof(record->bond));
+    bytes[45] = (uint8_t)record->ccc_handle;
+    bytes[46] = (uint8_t)(record->ccc_handle >> 8);
+    bytes[47] = record->ccc_bits;
+    seal(bytes);
+}
+
+static void decode_le(struct ss_ble_bond_record *record, const uint8_t *bytes)
+{
+    memcpy(&record->bond, bytes + 4, sizeof(record->bond));
+    record->ccc_handle = (uint16_t)(bytes[45] | (unsigned)bytes[46] << 8);
+    record->ccc_bits = bytes[47];
+}
+
+int ss_ble_bond_decode(struct ss_ble_bond_record *record,
+                       const uint8_t bytes[SS_BOND_FILE_RECORD_BYTES])
+{
+    if (!checked(bytes))
+        return -EBADMSG;
+    if (bytes[2] != BOND_LE)
+        return 0;
+    decode_le(record, bytes);
+    return 1;
+}
+
+static int append(struct ss_fs *fs, const char *path, uint8_t bytes[SS_BOND_FILE_RECORD_BYTES])
+{
     int r = ss_open(fs, path ? path : SS_BOND_FILE_PATH, SS_O_WRONLY | SS_O_CREAT | SS_O_APPEND);
     if (r >= 0) {
         const int fd = r;
@@ -78,11 +114,8 @@ int ss_ble_bond_save(struct ss_fs *fs, const char *path, const struct ss_ble_bon
 {
     if (!fs || !record)
         return -EINVAL;
-    uint8_t bytes[SS_BOND_FILE_RECORD_BYTES] = {'S', 'B', BOND_LE, 1};
-    memcpy(bytes + 4, &record->bond, sizeof(record->bond));
-    bytes[45] = (uint8_t)record->ccc_handle;
-    bytes[46] = (uint8_t)(record->ccc_handle >> 8);
-    bytes[47] = record->ccc_bits;
+    uint8_t bytes[SS_BOND_FILE_RECORD_BYTES];
+    ss_ble_bond_encode(record, bytes);
     return append(fs, path, bytes);
 }
 
@@ -92,6 +125,7 @@ int ss_classic_bond_save(struct ss_fs *fs, const char *path, const struct ss_cla
         return -EINVAL;
     uint8_t bytes[SS_BOND_FILE_RECORD_BYTES] = {'S', 'B', BOND_CLASSIC, 1};
     memcpy(bytes + 4, bond, sizeof(*bond));
+    seal(bytes);
     return append(fs, path, bytes);
 }
 
@@ -128,9 +162,7 @@ static int import_le(void *context, const uint8_t *bytes)
 {
     (void)context;
     struct ss_ble_bond_record record;
-    memcpy(&record.bond, bytes + 4, sizeof(record.bond));
-    record.ccc_handle = (uint16_t)(bytes[45] | (unsigned)bytes[46] << 8);
-    record.ccc_bits = bytes[47];
+    decode_le(&record, bytes);
     const int imported = ss_ble_bond_import(&record);
     erase(&record, sizeof(record));
     return imported == 1 ? 0 : imported < 0 ? -EBADMSG : -ENOSPC;

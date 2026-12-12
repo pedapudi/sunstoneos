@@ -424,6 +424,12 @@ bool net_ssh_discovery(struct net *n,const char *name,uint16_t port,uint64_t run
     discovery_active=true;
     return true;
 }
+bool net_ssh_hostname(struct net *n,const char *requested,char name[NET_SSH_NAME_MAX+1])
+{
+    assert(n==&fake_net&&discovery_active&&!strcmp(requested,"renamed"));
+    strcpy(name,requested);
+    return true;
+}
 void net_ssh_discovery_stop(struct net *n)
 {
     assert(n==&fake_net);
@@ -1239,6 +1245,12 @@ int main(void)
                 atomic_store(&app.call_head,&discovery);
                 assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&discovery_active&&
                     discovery.result==1&&atomic_load(&discovery.state)==SUNSTONE_NET_CALL_DONE);
+                char name[NET_SSH_NAME_MAX+1];
+                struct sunstone_net_call rename={.op=SUNSTONE_NET_CALL_SSH_HOSTNAME,.task=task,
+                    .name="renamed",.hostname=name};
+                atomic_store(&app.call_head,&rename);
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&rename.result==1&&
+                    atomic_load(&rename.state)==SUNSTONE_NET_CALL_DONE&&!strcmp(name,"renamed"));
                 const uint64_t end=discovery.serve_until-FAILURE_SHUTDOWN_BOUND_US-ADDRESS_FENCE_BOUND_US;
                 time_us=end-1;
                 assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==ONLINE&&park_calls==parks);

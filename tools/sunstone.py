@@ -3,6 +3,7 @@
 import argparse
 from contextlib import contextmanager
 import fcntl
+import hashlib
 from importlib.util import find_spec
 import json
 import math
@@ -14,6 +15,7 @@ import tempfile
 
 import dnssd
 from session_lifetime import derive, US
+from storage_bounds import encode_scratch, scratch_cards
 from sunstone_ssh import CACHE, QUEUE, Entry, KEY_TYPE, SSHError, WAIT_SECONDS, decode_key, ssh_command
 
 
@@ -70,7 +72,7 @@ def run(command, stage, *, output=None, env=None):
 
 
 @contextmanager
-def bench_image(image):
+def bench_image(image, writable):
     if image is not None:
         yield image.resolve(strict=True)
         return
@@ -79,10 +81,10 @@ def bench_image(image):
     # Two ports can submit together without rebuilding an image in use.
     with (BUILD / 'bench-build.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        build = BUILD / 'bench-image'
+        build = BUILD / ('bench-settings' if writable else 'bench-image')
         run(tool('configure.py', ROOT, build, '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
                  '-DSUNSTONE_APPLICATION=ssh-shell', '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
-                 '-DSUNSTONE_A733_OS_SD_WRITE=OFF'),
+                 f'-DSUNSTONE_A733_OS_SD_WRITE={"ON" if writable else "OFF"}'),
             'Configuring the shell image', output=sys.stderr)
         llvm = CACHE / 'host/usr/lib/llvm-21/bin'
         env = dict(os.environ, PATH=str(llvm) + os.pathsep + os.environ.get('PATH', ''))
@@ -128,12 +130,32 @@ def submit(image, args, authorized, seconds):
     run_s = STARTUP_SECONDS + seconds + FENCE_SECONDS + RADIO_CLEANUP_SECONDS
     reserve = RETURN_SECONDS * US
     lifetime = derive(run_s * US, reserve)
-    run(tool('session.py', 'build', image, '--out', work / 'session', '--input', keys, '--input', mode,
+    inputs = ['--input', keys, '--input', mode]
+    plan = [str(image), '--kind', 'cpu-return', '--port', args.port, '--reference', REFERENCE,
+            '--template', str(work / 'session/template'), '--decode-application', '--radio-stage-limit', '8']
+    if args.wifi:
+        plan.extend(('--wifi', args.wifi))
+    devices = []
+    if args.scratch_card:
+        cards = [(cid, record['partition']) for cid, record in scratch_cards().items()
+                 if record.get('port') == args.port]
+        if len(cards) != 1:
+            raise SSHError('The selected port needs exactly one registered scratch card.')
+        cid, partition = cards[0]
+        bounds = work / 'bounds'
+        bounds.write_bytes(encode_scratch(tuple(partition), cid))
+        desc = work / 'image.board.json'
+        with image.open('rb') as elf:
+            digest = hashlib.file_digest(elf, 'sha256').hexdigest()
+        desc.write_text(json.dumps({'image_sha256': digest,
+                                   'storage_scratch': {'card_cid': cid, 'partition': partition}}) + '\n')
+        inputs = ['--input', bounds, *inputs]
+        devices = ['--device', 'radio', '--device', 'bluetooth', '--device-profile', 'radio-scan']
+        plan.extend(('--storage-write', '--approved-by', 'coordinator', '--descriptor', str(desc),
+                     *map(str, inputs)))
+    run(tool('session.py', 'build', image, '--out', work / 'session', *inputs, *devices,
              '--clock-grant', '--run-us', run_s * US, '--return-reserve-us', reserve, '--result-bytes', 48),
         'Building the bench session', output=sys.stderr)
-    plan = [str(image), '--kind', 'cpu-return', '--port', args.port, '--reference', REFERENCE,
-            '--template', str(work / 'session/template'), '--decode-application', '--wifi', args.wifi,
-            '--radio-stage-limit', '8']
     run(tool('board.py', 'check', *plan, '--state', args.state or last_capture(args.port),
              '--evidence', work / 'check'), 'Checking board admission', output=subprocess.DEVNULL)
 
@@ -142,6 +164,8 @@ def submit(image, args, authorized, seconds):
                   f'{FENCE_SECONDS} s to fence the network, {RADIO_CLEANUP_SECONDS} s for radio cleanup '
                   f'and {RETURN_SECONDS} s for return. '
                   f'The typed session sets the watchdog lifetime to {lifetime} s, including OS setup.')
+    if args.hypothesis:
+        hypothesis = args.hypothesis.read_text().strip() + '\n' + hypothesis
     (work / 'hypothesis.txt').write_text(hypothesis + '\n')
     result = run(tool('board.py', 'submit', *plan, '--worker', 'sunstone-ssh', '--hypothesis', hypothesis, '--no-wait'),
                  'Submitting the shell run', output=subprocess.PIPE)
@@ -152,8 +176,8 @@ def submit(image, args, authorized, seconds):
 
 
 def ssh(args):
-    if not args.wifi:
-        raise SSHError('Set SUNSTONE_WIFI_PROFILE or pass --wifi with the runner Wi-Fi profile.')
+    if not args.wifi and not args.scratch_card:
+        raise SSHError('Pass --wifi with the runner profile or use an approved scratch card.')
     private = args.key.expanduser().absolute()
     if private.suffix == '.pub':
         private = private.with_suffix('')
@@ -161,11 +185,13 @@ def ssh(args):
     # Validate the session's supported bound before starting a build.
     seconds = args.minutes * 60
     derive((STARTUP_SECONDS + seconds + FENCE_SECONDS + RADIO_CLEANUP_SECONDS) * US, RETURN_SECONDS * US)
-    with bench_image(args.image) as image:
+    with bench_image(args.image, args.scratch_card) as image:
         entry = submit(image, args, authorized, seconds)
     print(f'Queued run {entry.id} on port {args.port}. Waiting for its SSH service.', file=sys.stderr)
     board = entry.discover(args.wait)
     _, command = ssh_command(board, private)
+    if args.tty:
+        command[1:1] = ['-tt']
     # OpenSSH diagnostics can include the numeric endpoint. Interactive
     # transport details stay on the terminal.
     if not sys.stderr.isatty():
@@ -189,6 +215,10 @@ def main(argv=None):
                        help='how long to wait for the queued run to advertise SSH (default %(default)s)')
     login.add_argument('--wifi', default=os.environ.get('SUNSTONE_WIFI_PROFILE'),
                        help='runner Wi-Fi profile (default from SUNSTONE_WIFI_PROFILE)')
+    login.add_argument('--scratch-card', action='store_true',
+                       help='enable settings on the approved scratch card for this port')
+    login.add_argument('--tty', action='store_true', help='force a terminal even when stdin is a pipe')
+    login.add_argument('--hypothesis', type=Path, help='append an experiment prediction to the queue record')
     login.add_argument('--image', type=Path, help='use a built returning ssh-shell ELF')
     login.add_argument('--state', type=Path, help='use this saved board runner capture for offline admission')
     login.set_defaults(action=ssh)

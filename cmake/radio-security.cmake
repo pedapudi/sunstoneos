@@ -34,7 +34,7 @@ function(sunstone_enable_radio_security target upstream)
   sunstone_prepare_rsn_stack_sources("${upstream}" "${overlay}")
   set(radio_rsn_sources
     common/wpa_common.c common/ieee802_11_common.c utils/common.c utils/wpabuf.c
-    crypto/sha1.c crypto/sha1-internal.c crypto/sha1-prf.c
+    crypto/sha1.c crypto/sha1-internal.c crypto/sha1-prf.c crypto/sha1-pbkdf2.c
     crypto/sha256.c crypto/sha256-internal.c crypto/sha256-prf.c
     crypto/md5.c crypto/md5-internal.c crypto/aes-internal.c
     crypto/aes-internal-enc.c crypto/aes-internal-dec.c

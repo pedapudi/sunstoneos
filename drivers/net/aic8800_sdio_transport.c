@@ -193,7 +193,9 @@ static int observe_at(struct aic8800_sdio_transport *t, uint64_t now)
             /* A frame held for buffers for its whole deadline while the chip delivered nothing, or after the stall
              * probe: if the firmware answered MM_GET_STA_INFO_REQ during this hold, the SDIO chip is alive and only
              * the wireless data path stalled, so signal recoverable link loss; otherwise the chip has wedged and fails. */
-            const int wedged = t->flow.hold_since && (!t->flow.rx_since_hold || t->probe.stage == 4u);
+            const int wedged = t->flow.hold_since && !(t->wifi &&
+                (t->wifi->associated_scan || t->wifi->off_channel)) &&
+                (!t->flow.rx_since_hold || t->probe.stage == 4u);
             const int recoverable = wedged && t->probe.hold_answered;
             ++t->flow.expired; hold_end(t, now);
             if (recoverable) {
@@ -383,9 +385,12 @@ int aic8800_transport_disconnect(struct aic8800_sdio_transport *t,uint16_t reaso
 }
 int aic8800_transport_take_scan(struct aic8800_sdio_transport *t, struct aic8800_wifi_scan_summary *out)
 {
-    if (!runtime_idle(t) || !t->wifi || t->wifi->state != AIC8800_WIFI_SCAN_DONE ||
-        !independent(t, out, sizeof(*out))) return 0;
-    *out = t->wifi->summary; t->wifi->state = AIC8800_WIFI_READY; return 1;
+    /* Completion already owns the summary. Unrelated data transfers can stay in flight. */
+    if (!t || !t->initialized || t->entered || t->state != AIC8800_TRANSPORT_RUNTIME ||
+        !t->wifi || t->wifi->state != AIC8800_WIFI_SCAN_DONE || !independent(t, out, sizeof(*out))) return 0;
+    *out = t->wifi->summary; t->wifi->state = AIC8800_WIFI_READY;
+    if(!t->wifi->off_channel)t->wifi->associated_scan=0;
+    return 1;
 }
 int aic8800_transport_start_data(struct aic8800_sdio_transport *t,struct aic8800_data *d)
 {
@@ -494,6 +499,13 @@ static int event_timers(struct aic8800_sdio_transport *t,uint64_t now)
     return fired;
 }
 #endif
+static int data_can_send(const struct aic8800_sdio_transport *t,uint64_t now)
+{
+    return t->data&&t->data->state==AIC8800_DATA_REQUEST&&t->wifi&&!t->wifi->off_channel&&
+        !aic8800_wifi_waiting_for_confirmation(t->wifi)&&
+        !(t->security&&t->security->state==AIC8800_SECURITY_WAITING)&&
+        (t->credit_until<=now||aic8800_data_ahead(t->data));
+}
 static int admit(struct aic8800_sdio_transport *t, uint64_t now)
 {
     struct sunxi_sdio_request r = {0};
@@ -502,6 +514,7 @@ static int admit(struct aic8800_sdio_transport *t, uint64_t now)
     const int announced=t->irq_wait&&t->card->host->sdio_pending;
     if(announced){t->irq_wait=0;t->wait_until=0;}
     if (now < t->wait_until) return 1;
+    if(t->phase==RX_STATUS&&t->irq_wait&&data_can_send(t,now))t->phase=RUNTIME_STEP;
 #ifdef SUNSTONE_AIC8800_RSN
     if(t->card->host->events&&t->runtime&&t->phase==RX_STATUS&&event_actions(t))t->phase=RUNTIME_STEP;
 #endif
@@ -549,8 +562,8 @@ static int admit(struct aic8800_sdio_transport *t, uint64_t now)
         if (host_ready_due(t)) { t->phase = HOST_READY; return 1; }
         if (t->power.asleep && t->power.received) {
             t->power.received = 0; t->power.resume = RUNTIME_STEP; t->power.reads = 0; t->phase = POWER_WAKE; return 1; }
-        /* Do not transmit binding while a Wi-Fi command awaits confirmation. */
-        if (t->wifi && t->wifi->state == AIC8800_WIFI_WAITING) { t->phase = RX_STATUS; return 1; }
+        /* Management confirmation serializes the command lane. An acknowledged survey can run beside data. */
+        if (t->wifi && aic8800_wifi_waiting_for_confirmation(t->wifi)) { t->phase = RX_STATUS; return 1; }
 #ifdef SUNSTONE_AIC8800_RSN
         if(t->supplicant) {
             aic8800_supplicant_step(t->supplicant,now);
@@ -582,8 +595,7 @@ static int admit(struct aic8800_sdio_transport *t, uint64_t now)
                  * stream of received aggregates nor an interrupt the card holds raised keeps queued frames back; the
                  * status read after each write finds those. */
                 t->phase = RX_STATUS;
-            } else if(t->data && t->data->state == AIC8800_DATA_REQUEST &&
-                      (!(t->credit_until>now) || aic8800_data_ahead(t->data))) {
+            } else if(data_can_send(t,now)) {
                 /* The reading decides how many of the packed frames go (CREDIT); the data worker then lends
                  * them, and its request stays unchanged until aic8800_data_sent, so CMD53 borrows it directly
                  * instead of copying it into tx. */
@@ -954,11 +966,10 @@ int aic8800_transport_event_work(const struct aic8800_sdio_transport *t,uint64_t
 #endif
     if(!t->irq_wait||t->card->host->sdio_pending)return 1;
     if(t->phase!=RX_STATUS&&t->phase!=RUNTIME_STEP)return 1;
-    if(power_sleep_due(t,now)||(t->phase==RUNTIME_STEP&&host_ready_due(t)))return 1;
+    if(power_sleep_due(t,now)||data_can_send(t,now)||(t->phase==RUNTIME_STEP&&host_ready_due(t)))return 1;
     return t->phase==RUNTIME_STEP&&((t->runtime&&
         (t->runtime->state==AIC8800_RUNTIME_REQUEST||t->runtime->state==AIC8800_RUNTIME_VERIFYING))||
         (t->wifi&&(t->wifi->state==AIC8800_WIFI_REQUEST||t->wifi->state==AIC8800_WIFI_PREPARING))||
-        (t->data&&t->data->state==AIC8800_DATA_REQUEST&&(!(t->credit_until>now)||aic8800_data_ahead(t->data)))||
         (t->security&&t->security->state==AIC8800_SECURITY_REQUEST));
 }
 static uint64_t earlier_future(uint64_t a,uint64_t b,uint64_t now)
@@ -1143,7 +1154,8 @@ static void drain_rx(struct aic8800_sdio_transport *t, uint64_t now)
             } else {
                 if (!valid) { t->codec_result = AIC8800_CODEC_MALFORMED; fail(t, AIC8800_TRANSPORT_MESSAGE_ERROR); break; }
                 if (taken_wi && t->dispatcher && SS_STACK_LOAD(aic8800_sdio_transport.dispatch_event_full, t->dispatch_event_full)(t->dispatcher) &&
-                    (id == 0x1004 || id == 0x1802 || id == 0x1805 || (id == 0x1801 && parameters >= 1 && p[16]))) {
+                    (id == 0x1004 || id == 0x0043 || id == 0x1802 || id == 0x1805 ||
+                     (id == 0x1801 && parameters >= 1 && p[16]))) {
                     t->rx_paused = 1; break;
                 }
                 struct aic8800_sdio_response r = { .record = p, .record_bytes = record_bytes, .consumed = consumed,
@@ -1287,6 +1299,7 @@ void aic8800_transport_card_interrupt(struct aic8800_sdio_transport *t)
 static int data_open(const struct aic8800_sdio_transport *t)
 {
     return t&&t->initialized&&!t->entered&&t->state==AIC8800_TRANSPORT_RUNTIME&&t->data&&
+        (!t->wifi||!t->wifi->off_channel)&&
         (!t->supplicant||t->supplicant->state==AIC8800_SUPPLICANT_AUTHORIZED);
 }
 unsigned aic8800_transport_data_room(const struct aic8800_sdio_transport *t)
