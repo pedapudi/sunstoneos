@@ -30,7 +30,7 @@ static uint8_t delayed[512];
 static struct aic8800_dispatch dispatcher;
 static int window;
 static unsigned window_records,window_data,window_events;
-static unsigned probes;
+static unsigned probes,scans;
 static uint64_t window_pn=20,window_latency,window_release;
 static uint8_t window_held[AIC8800_TRANSPORT_RX_BYTES],window_held_blocks;
 static unsigned rx_frame(uint8_t *p,const uint8_t *eapol,unsigned n,int encrypted,uint64_t pn,unsigned keyid,int group);
@@ -120,6 +120,8 @@ static int security_write(void *ctx,uint32_t off,uint32_t value)
                 assert(p[16]>=11&&p[16]<=13);++deletes;uint8_t opaque[]={0xa5,0x5a};control_reply(39,opaque,2);
             } else if(id==0x75) {
                 ++probes; /* MM_GET_STA_INFO_REQ: the case answers it itself, later. */
+            } else if(id==0x1000) {
+                ++scans; /* SCANU_START_REQ: the case sends the firmware's messages itself. */
             } else {
                 assert(id==5124&&p[14]==2&&p[16]==3&&p[17]<=1);++ports;
                 uint8_t opaque[]={0x12,0x34};control_reply(5125,opaque,2);
@@ -284,6 +286,57 @@ int main(int argc,char **argv)
         assert(allzero(supplicant.small,sizeof(supplicant.small))&&allzero(supplicant.large,sizeof(supplicant.large)));
         idle();assert(aic8800_transport_finish_security(&transport));assert(!transport.security&&!transport.supplicant&&!data.security);
         puts("RSN lifecycle: independent four-way/group messages, ordered key/port confirmation, decrypted RX as the firmware delivers it, a liveness request that keeps the port open, and key retirement passed");return 0;
+    }
+    if(!strcmp(argv[2],"scan")) {
+        /* Runs f6ca7881 to 17e72aa6: `wifi scan` on the secured link. The scan made the Wi-Fi worker busy, and the
+         * security worker took that for a lost link and revoked authorization, which only a port confirmation sets
+         * again. From then on the data worker had no room: the station received and never sent, in each of the four
+         * runs after 31 or 32 transfers, with the link secured and the supplicant authorized in the record. Now the
+         * port stays open from the request to the completion and after it, frames from the access point are
+         * delivered while the scan runs, frames go whenever the firmware is on the association's channel
+         * (MM_CHANNEL_PRE_SWITCH_IND, MM_CHANNEL_SWITCH_IND), and a group rekey during the scan installs its key. */
+        authorized();wifi.station_event.channel_index=2;
+        const unsigned room=aic8800_transport_data_room(&transport);assert(room==AIC8800_DATA_AGGREGATE);
+        assert(aic8800_transport_scan(&transport,m.now+60000)&&wifi.associated_scan);
+        for(unsigned i=0;i<400&&wifi.state!=AIC8800_WIFI_WAITING;++i)step();
+        assert(scans==1&&aic8800_wifi_waiting_for_confirmation(&wifi));
+        assert(aic8800_security_open(&security)&&security.authorized&&aic8800_transport_data_room(&transport)==room);
+        const uint8_t home[]={2,0,0,0},finish[]={1,0,0};
+        idle();control_reply(0x1009,finish,2);
+        for(unsigned i=0;i<400&&aic8800_wifi_waiting_for_confirmation(&wifi);++i)step();
+        assert(wifi.state==AIC8800_WIFI_WAITING&&!aic8800_wifi_command_pending(&wifi));
+        uint8_t record[128]={0},payload[]={1,2,3,4};unsigned n=rx_frame(record,payload,4,1,30,0,0);record[98]=8;record[99]=0;
+        idle();memset(receive,0,sizeof(receive));memcpy(receive,record,n);m.card[1][4]=1;wait_sup_rx();
+        assert(sup_last_rx.encrypted&&!sup_last_rx.eapol&&sup_last_rx.ethernet[12]==8&&!data.rx_seen[5]);
+        assert(wifi.state==AIC8800_WIFI_WAITING&&aic8800_security_open(&security)&&trace_n==6&&trace[5]==0x1000);
+        idle();control_reply(0x0045,home,1);for(unsigned i=0;i<400&&!wifi.off_channel;++i)step();
+        assert(wifi.off_channel&&!aic8800_transport_data_room(&transport)&&aic8800_security_open(&security));
+        idle();control_reply(0x0044,home,4);for(unsigned i=0;i<400&&wifi.off_channel;++i)step();
+        assert(!wifi.off_channel&&aic8800_transport_data_room(&transport)==room);
+        idle();control_reply(0x1001,finish,3);for(unsigned i=0;i<400&&wifi.state!=AIC8800_WIFI_SCAN_DONE;++i)step();
+        struct aic8800_wifi_scan_summary summary;idle();
+        assert(aic8800_transport_take_scan(&transport,&summary)&&wifi.state==AIC8800_WIFI_READY&&!wifi.associated_scan);
+        assert(aic8800_security_open(&security)&&aic8800_transport_data_room(&transport)==room);
+        assert(supplicant.state==AIC8800_SUPPLICANT_AUTHORIZED&&wifi.link==AIC8800_WIFI_SECURED);
+        /* A group rekey whose key command is queued when a scan is requested: the scan's request goes first, and the
+         * key waits for its acknowledgement instead of meeting a taken command lane, which would stop the supplicant.
+         * The key, the response and the port then go while the scan runs, as the vendor's do. */
+        uint8_t eth[14+256];memcpy(eth,wifi.mac,6);memcpy(eth+6,wifi.target.bssid,6);eth[12]=0x88;eth[13]=0x8e;
+        memcpy(eth+14,vectors[9],sizes[9]);
+        struct aic8800_data_frame rekey={.ethernet=eth,.bytes=(uint16_t)(14+sizes[9]),.eapol=1,.generation=1};
+        expected_eapol=10;assert(aic8800_supplicant_receive(&supplicant,&rekey,m.now));
+        assert(supplicant.count&&!supplicant.action_active&&supplicant.actions[supplicant.head].kind==AIC8800_SUPPLICANT_KEY);
+        assert(aic8800_transport_scan(&transport,m.now+60000));
+        for(unsigned i=0;i<400&&wifi.state!=AIC8800_WIFI_WAITING;++i)step();
+        assert(scans==2&&supplicant.count&&supplicant.state!=AIC8800_SUPPLICANT_FAULT&&transport.state==AIC8800_TRANSPORT_RUNTIME);
+        assert(trace_n==7&&trace[6]==0x1000&&key_adds==2);
+        idle();control_reply(0x1009,finish,2);settled();
+        assert(wifi.state==AIC8800_WIFI_WAITING&&key_adds==3&&eapol_tx==3&&ports==2);
+        assert(trace[7]==36&&trace[8]==0x1000a&&trace[9]==5124);
+        assert(aic8800_security_open(&security)&&supplicant.state==AIC8800_SUPPLICANT_AUTHORIZED);
+        idle();control_reply(0x1001,finish,3);for(unsigned i=0;i<400&&wifi.state!=AIC8800_WIFI_SCAN_DONE;++i)step();
+        idle();assert(aic8800_transport_take_scan(&transport,&summary)&&aic8800_transport_data_room(&transport)==room);
+        puts("RSN scan: a scan on the secured link keeps the port open, delivers frames, holds them off the channel, and a rekey during it installs its key");return 0;
     }
     if(!strcmp(argv[2],"reinstall")) {
         authorized();expected_eapol=10;inject(9);settled();assert(key_adds==3);
