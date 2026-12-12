@@ -4,6 +4,7 @@
  * Each hook runs every entry in list order and fails on the first refusal,
  * so main.c keeps its panic codes. Each entry validates its own session. */
 #include "os.h"
+#include "sunstone_stack_callbacks.h"
 #include "cpu-return.h"
 #include "../board/application.h"
 #include "../board/session.h"
@@ -36,7 +37,7 @@ int board_application_task_privileged(void (*entry)(void *),void *context)
     if (ss_kernel_active_idle_entry(entry)) return 1;
 #endif
     for(unsigned i=0;i<os_application_count;++i)
-        if(os_applications[i].task_privileged(entry,context)==1)return 1;
+        if(SS_STACK_CALL(os_applications.task_privileged, os_applications[i].task_privileged)(entry,context)==1)return 1;
     return 0;
 }
 int board_application_pins(struct a733_pin_handoff *pins)
@@ -44,7 +45,7 @@ int board_application_pins(struct a733_pin_handoff *pins)
 #ifdef SUNSTONE_SYSINFO_LOG
     os_log_boot_start();
 #endif
-    for(unsigned i=0;i<os_application_count;++i)if(os_applications[i].pins(pins)!=1)return 0;
+    for(unsigned i=0;i<os_application_count;++i)if(SS_STACK_CALL(os_applications.pins, os_applications[i].pins)(pins)!=1)return 0;
     return 1;
 }
 /* A refusal records its hook before main.c panics: the value is the hook's
@@ -55,7 +56,7 @@ int board_application_start(void)
     if(!os_application_prepare()){
         board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0xffff,(const void *)os_application_prepare);return 0;}
     for(unsigned i=0;i<os_application_count;++i){
-        int started=os_applications[i].start();
+        int started=SS_STACK_CALL(os_applications.start, os_applications[i].start)();
 #ifdef SUNSTONE_SYSINFO_LOG
         os_log_boot_append(started==1 ? SS_LOG_INFO : SS_LOG_ERROR,os_applications[i].name);
 #endif

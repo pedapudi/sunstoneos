@@ -60,3 +60,7 @@ set_source_files_properties(
 # the report ABI unchanged. The SD transfer and digest implementations stay O2.
 set_source_files_properties("${stage2_root}/boot/a733/stage2/admission.c"
   PROPERTIES COMPILE_OPTIONS "-Oz")
+# Keep the cold image below the fixed report boundary. The shared memory
+# routines use size optimization only in the stage-2 targets.
+set_property(SOURCE "${stage2_root}/runtime/memory.c" APPEND PROPERTY COMPILE_OPTIONS
+  "$<$<IN_LIST:A733_COLD_STAGE2=1,$<TARGET_PROPERTY:COMPILE_DEFINITIONS>>:-Oz>")

@@ -1,4 +1,5 @@
 #include "a733_dma_native.h"
+#include "sunstone_stack_callbacks.h"
 #include "aarch64_device_memory.h"
 #include "a733_mapping_check.h"
 #include "a733_mmio.h"
@@ -16,7 +17,7 @@ int a733_dma_native_translate(void *unused, uintptr_t address, int write,
 
 static _Noreturn void fail(struct a733_dma_native *n)
 {
-    if (n && n->fatal) n->fatal(n->fatal_cookie);
+    if (n && n->fatal) SS_STACK_CALL(a733_dma_pool_config.fatal, n->fatal)(n->fatal_cookie);
     __builtin_trap();
 }
 
@@ -47,7 +48,7 @@ int a733_dma_native_init(struct a733_dma_native *n, uintptr_t register_cpu,
     if (!a733_mapping_check_stride(aarch64_device_translate, register_cpu, register_physical,
                                    0x2000, 4096, &registers)) return 0;
     if (!dma_memory_init(&n->memory, windows, count, ports, port_count,
-                         a733_dma_native_translate, NULL)) return 0;
+                         SS_STACK_BIND(dma_memory_policy.translate, a733_dma_native_translate), NULL)) return 0;
     n->registers = register_cpu;
     n->fatal = fatal;
     n->fatal_cookie = cookie;

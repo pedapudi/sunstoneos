@@ -7,6 +7,7 @@
  * Source hashes: sources.lock.json; adaptation scope: apps/g2d/sources.json.
  */
 #include "a733_power_domains.h"
+#include "sunstone_stack_callbacks.h"
 #include "a733_range.h"
 #include "a733_gpu_opp.h"
 #include "sunstone_crumb.h"
@@ -49,9 +50,9 @@ static int clock(struct a733_power_domains *d,uint64_t *now)
     *now=t;return 1;
 }
 static int rd(const struct a733_power_domains *d,uintptr_t a,uint32_t *v)
-{return d->ops.read(d->context,a,v)==1;}
+{return SS_STACK_CALL(a733_power_domain_ops.read, d->ops.read)(d->context,a,v)==1;}
 static int wr(struct a733_power_domains *d,uintptr_t a,uint32_t v)
-{return d->ops.write(d->context,a,v)==1;}
+{return SS_STACK_CALL(a733_power_domain_ops.write, d->ops.write)(d->context,a,v)==1;}
 static int bits(const struct a733_power_domains *d,uintptr_t a,uint32_t mask,uint32_t expected)
 {uint32_t v;return rd(d,a,&v) && (v&mask)==expected;}
 static void publish(struct a733_power_domain_row *r,unsigned generation,enum a733_power_row_state s)
@@ -59,13 +60,13 @@ static void publish(struct a733_power_domain_row *r,unsigned generation,enum a73
     const int k=slot(r->domain);
     if(k>=0)r->transition=r->domains->transition[k];
     atomic_store_explicit(&r->state,generation<<3|s,memory_order_release);
-    if(r->wake)r->wake(r->wake_context);
+    if(r->wake)SS_STACK_CALL(a733_power_domain_row.wake, r->wake)(r->wake_context);
 }
 /* After the authority word changes: every row's consumer may be waiting on it. */
 static void wake_rows(const struct a733_power_domains *d)
 {
     for(const struct a733_power_domain_row *r=d->rows;r;r=r->next)
-        if(r->wake)r->wake(r->wake_context);
+        if(r->wake)SS_STACK_CALL(a733_power_domain_row.wake, r->wake)(r->wake_context);
 }
 static unsigned answered(const struct a733_power_domain_row *r)
 {return atomic_load_explicit(&r->state,memory_order_relaxed)>>3;}

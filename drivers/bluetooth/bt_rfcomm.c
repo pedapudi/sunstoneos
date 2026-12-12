@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* Original implementation of RFCOMM1.2 and its GSM07.10 basic-mode framing. */
+#include "sunstone_stack_callbacks.h"
 #include "bt_rfcomm.h"
 #include "bt_classic_memory.h"
 enum action { OTHER, MUX, PN, DLC, MSC, DISC, PEER_MSC, PEER_CLOSE, CREDIT, DATA, MUX_ACCEPT, PN_ACCEPT, DLC_ACCEPT };
@@ -55,7 +56,7 @@ static int live_link(const struct bt_l2cap *l,uint64_t link)
     return 0;
 }
 static int authorized(const struct bt_rfcomm *q)
-{return q->registry->authorize_service(q->registry->context,q->link,q->service_uuid,q->server)==1;}
+{return SS_STACK_LOAD(bt_rfcomm_registry.authorize_service, q->registry->authorize_service)(q->registry->context,q->link,q->service_uuid,q->server)==1;}
 static int fault(struct bt_rfcomm *q,enum bt_rfcomm_error e)
 {q->phase=BT_RFCOMM_FAULT;if(q->error==BT_RFCOMM_NONE)q->error=e;return -1;}
 int bt_rfcomm_registry_init(struct bt_rfcomm_registry *r,struct bt_l2cap *l,
@@ -77,19 +78,19 @@ static int registry_disjoint(const struct bt_rfcomm_registry *r)
 int bt_rfcomm_admit(void *p,uint64_t link,uint16_t psm,unsigned incoming)
 {
     struct bt_rfcomm_registry *r=p;if(!r || !r->l2cap || !r->authorize_psm || !registry_disjoint(r))return -1;
-    if(psm!=3)return r->authorize_psm(r->context,link,psm,incoming);
+    if(psm!=3)return SS_STACK_LOAD(bt_rfcomm_registry.authorize_psm, r->authorize_psm)(r->context,link,psm,incoming);
     for(unsigned i=0;i<r->sessions;++i) {
         struct bt_rfcomm *q=r->session[i];if(!q || q->link!=link)continue;
         if(!incoming) {
             if(!q->incoming && q->phase==BT_RFCOMM_OFF && !q->channel)
-                return r->authorize_psm(r->context,link,psm,0);
+                return SS_STACK_LOAD(bt_rfcomm_registry.authorize_psm, r->authorize_psm)(r->context,link,psm,0);
             return -1;
         }
         if(!q->incoming || q->phase!=BT_RFCOMM_LISTENING || q->channel || clock_now(q)>=q->deadline)return 0;
         for(unsigned k=0;k<r->l2cap->channel_count;++k)if(r->l2cap->channels[k].state!=BT_L2CAP_UNUSED &&
             r->l2cap->channels[k].link==link && r->l2cap->channels[k].psm==3)return 0;
         if(!live_link(r->l2cap,link) || !authorized(q))return -1;
-        int allow=r->authorize_psm(r->context,link,psm,1);if(allow!=1)return allow;
+        int allow=SS_STACK_LOAD(bt_rfcomm_registry.authorize_psm, r->authorize_psm)(r->context,link,psm,1);if(allow!=1)return allow;
         /* L2CAP publishes this generation synchronously after this callback.
          * A refused allocation creates no channel and grants no ownership. */
         q->admission=r->l2cap->next_channel;return 1;
@@ -126,7 +127,7 @@ int bt_rfcomm_begin_with_buffers(struct bt_rfcomm *q,struct bt_rfcomm_registry *
     if(!rec || !rec->matches_class || endpoint>=rec->endpoints)return -1;
     const struct bt_sdp_endpoint *ep=&rec->endpoint[endpoint];
     if(!ep->rfcomm_channel || ep->rfcomm_channel>30 || (ep->l2cap_psm && ep->l2cap_psm!=3) ||
-       r->authorize_service(r->context,s->link,s->service_uuid,ep->rfcomm_channel)!=1)return -1;
+       SS_STACK_LOAD(bt_rfcomm_registry.authorize_service, r->authorize_service)(r->context,s->link,s->service_uuid,ep->rfcomm_channel)!=1)return -1;
     unsigned slot=r->sessions;
     for(unsigned i=0;i<r->sessions;++i) {
         if(!r->session[i]){if(slot==r->sessions)slot=i;continue;}
@@ -171,7 +172,7 @@ int bt_rfcomm_listen(struct bt_rfcomm *q,struct bt_rfcomm_registry *r,uint64_t l
         if(!r->session[i]){if(slot==r->sessions)slot=i;continue;}
         if(r->session[i]->link==link || !bt_rfcomm_storage_disjoint(r->session[i],q,sizeof(*q)))return -1;
     }
-    if(!live_link(r->l2cap,link) || r->authorize_service(r->context,link,uuid,server)!=1)return -1;
+    if(!live_link(r->l2cap,link) || SS_STACK_LOAD(bt_rfcomm_registry.authorize_service, r->authorize_service)(r->context,link,uuid,server)!=1)return -1;
     if(slot==r->sessions)return 0;
     for(unsigned i=0;i<r->l2cap->channel_count;++i)if(r->l2cap->channels[i].state!=BT_L2CAP_UNUSED &&
         r->l2cap->channels[i].link==link && r->l2cap->channels[i].psm==3)return -1;

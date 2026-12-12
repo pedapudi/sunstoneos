@@ -1,4 +1,5 @@
 #include "app_region.h"
+#include "sunstone_stack_callbacks.h"
 #include <string.h>
 
 #define SLOT_FIRST 2u                 /* level-1 slot of APP_REGION_BASE */
@@ -332,9 +333,9 @@ int app_space_set_access(struct app_space *s, const struct app_table_arena *a, c
                 if (!kernel_block(kernel, pa) || (access ? kernel != *e : kernel == *e)) return APP_REGION_INVALID;
                 continue;
             }
-            cpu->store(cpu->ctx, e, access ? kernel | ap_bits(access) : kernel);
+            SS_STACK_CALL(umem_cpu_ops.store, cpu->store)(cpu->ctx, e, access ? kernel | ap_bits(access) : kernel);
         }
-    cpu->dsb_ish(cpu->ctx);
+    SS_STACK_CALL(umem_cpu_ops.dsb_ish, cpu->dsb_ish)(cpu->ctx);
     return APP_REGION_OK;
 }
 
@@ -344,12 +345,15 @@ uint64_t app_space_el0_descriptor_with(const struct app_space *s, uint64_t va, i
                                        uint64_t (*read)(void *, uint64_t), void *ctx)
 {
     if (!s || !s->root_physical || (va >> 39)) return 0;
+    const uint64_t deny = APP_PTE_TABLE_NO_EL0 | (write ? APP_PTE_TABLE_READ_ONLY : 0);
     unsigned shift = 30;
     uint64_t d = read(ctx, s->root_physical + ((va >> 30) & 511) * 8);
     if ((d & 3) == 3) {
+        if (d & deny) return 0;
         shift = 21;
         d = read(ctx, (d & APP_PTE_ADDR_MASK) + ((va >> 21) & 511) * 8);
         if ((d & 3) == 3) {
+            if (d & deny) return 0;
             shift = 12;
             d = read(ctx, (d & APP_PTE_ADDR_MASK) + ((va >> 12) & 511) * 8);
             if ((d & 3) != 3) return 0;                    /* a level-3 leaf has bits [1:0] = 0b11 */

@@ -6,6 +6,7 @@
 #include "sunstone_app.h"
 #include "../apps/os/application.h"
 #include "pmu_result.h"
+#include <stdlib.h>
 #include <string.h>
 
 extern long ulSunstonePmuReady(unsigned core);
@@ -85,7 +86,7 @@ _Noreturn void __wrap_ss_finish(const void *data, size_t bytes)
     if (active) __wrap_ss_activity_end(1);
     if (!complete || !ss_application.main || (!data && bytes) ||
         os_application_result_capacity() < sizeof captured || bytes > os_application_result_capacity() - sizeof captured) ss_fail(0x7b06);
-    unsigned char *result = pvPortMalloc(bytes + sizeof captured);
+    unsigned char *result = malloc(bytes + sizeof captured);
     if (!result) ss_fail(0x7b07);
     memcpy(result, &captured, sizeof captured);
     if (bytes) memcpy(result + sizeof captured, data, bytes);

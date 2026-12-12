@@ -33,6 +33,8 @@
  * authenticated module reset, and drains UART. Uncertain resources stay
  * retained and the supervisor records the owner's fault. */
 #include "os.h"
+#include "sunstone_stack_callbacks.h"
+#include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "cpu-return.h"
 #include "quiesce.h"
@@ -56,9 +58,7 @@
 struct headset_memory {
     struct bluetooth_application app;
     StaticTask_t owner_task;     /* the Bluetooth owner when the radio is not granted */
-    StackType_t owner_stack[4096];
     StaticTask_t client_task;
-    StackType_t client_stack[2048];
     _Alignas(4) uint8_t headroom[SS_CAPTURE_HEADROOM-44];
     uint8_t wav[BLUETOOTH_WAV_BYTES];
 };
@@ -596,8 +596,10 @@ int os_headset_start(void)
 #endif
     /* The recognizer's start entry ran runtime_init, so libsbc can allocate. */
     if(p->headset.mode==3&&bluetooth_msbc_init()!=1)return 0;
+    SS_STACK_TARGET(os_quiesce.step, headset_quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_quiesce_register(&headset_quiesce))return 0;
-    headset.client=xTaskCreateStatic(os_headset_task,"os-headset",2048,NULL,4,memory->client_stack,&memory->client_task);
+    headset.client=os_guarded_task_create(os_headset_task,"os-headset",2048,NULL,4,&memory->client_task);
     if(!headset.client)return 0;
     if(shared()){
         /* main.c built the radio and created its owner (handle 5) before this list. */
@@ -608,7 +610,7 @@ int os_headset_start(void)
                &headset.latch,board.session.session_start_ticks/24,board.session.deadline_us,board.session.sid_evidence,
                &radio->native,&radio->session)!=1)return 0;
     }else{
-        headset.owner=xTaskCreateStatic(owner,"bluetooth",4096,NULL,4,memory->owner_stack,&memory->owner_task);
+        headset.owner=os_guarded_task_create(owner,"bluetooth",4096,NULL,4,&memory->owner_task);
         if(!headset.owner||bluetooth_application_init(&app,p,&providers.shared,board_radio_chip_id(),headset.owner,
                &board.watchdog_state,board.session.session_start_ticks/24,board.session.deadline_us,board.session.sid_evidence)!=1)
             return 0;

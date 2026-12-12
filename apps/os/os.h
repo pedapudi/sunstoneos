@@ -340,7 +340,9 @@ int board_resident_completion_stop(void);
 int os_session_decode(const void *,size_t,struct os_session *);
 /* As os_session_decode; a refusal stores the A733_DECODE_* sub-term (include/a733_admission_refusal.h) in *why. */
 int os_session_decode_why(const void *,size_t,struct os_session *,unsigned *why);
-const void *os_session_extent(const void *,uint32_t,size_t *);
+const void *os_session_extent(uint32_t,size_t *);
+size_t os_session_sealed_bytes(void);
+size_t os_session_storage_bytes(void);
 /* The session's declared time server (struct ss_time_server_fact): 1 with it copied, 0 without one. */
 int os_time_server(uint8_t address[4],uint16_t *port);
 uint32_t os_session_devices(void);

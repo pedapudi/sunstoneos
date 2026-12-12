@@ -1,0 +1,112 @@
+--- hub-native.c
++++ hub-native.c
+@@ -274,5 +274,5 @@
+   if (p_hub->mtt) {
+     // Set Alternate Setting 1 for MTT hub
+-    TU_ASSERT(tuh_interface_set(daddr, itf_num, 1, config_get_hub_descriptor, 0));
++    TU_ASSERT(tuh_interface_set(daddr, itf_num, 1, USBH_STACK_BIND(control_complete, config_get_hub_descriptor), 0));
+   } else {
+     tuh_xfer_t xfer;
+@@ -302,5 +302,5 @@
+   xfer->setup       = &request;
+   xfer->buffer      = get_hub_epbuf(xfer->daddr)->ctrl_buf;
+-  xfer->complete_cb = config_set_port_power;
++  xfer->complete_cb = USBH_STACK_BIND(control_complete, config_set_port_power);
+
+   TU_ASSERT(tuh_control_xfer(xfer), );
+@@ -338,5 +338,5 @@
+   xfer->setup = &request;
+   xfer->buffer = p_epbuf->ctrl_buf;
+-  xfer->complete_cb = config_device_power;
++  xfer->complete_cb = USBH_STACK_BIND(control_complete, config_device_power);
+   TU_ASSERT(tuh_control_xfer(xfer), );
+ }
+@@ -348,5 +348,5 @@
+   };
+   xfer->setup = &request;
+-  xfer->complete_cb = config_hub_power;
++  xfer->complete_cb = USBH_STACK_BIND(control_complete, config_hub_power);
+   TU_ASSERT(tuh_control_xfer(xfer), );
+ }
+@@ -357,5 +357,5 @@
+   if(tuh_speed_get(xfer->daddr)==TUSB_SPEED_SUPER){
+     const tusb_control_request_t request={.bmRequestType=0x20,.bRequest=12};
+-    xfer->setup=&request;xfer->buffer=NULL;xfer->complete_cb=config_ss_depth;
++    xfer->setup=&request;xfer->buffer=NULL;xfer->complete_cb=USBH_STACK_BIND(control_complete, config_ss_depth);
+     TU_ASSERT(tuh_control_xfer(xfer),);
+   }else config_port_start(xfer->daddr,1);
+@@ -364,6 +364,6 @@
+ static void config_port_start(uint8_t daddr,uint8_t port) {
+   if(tuh_speed_get(daddr)==TUSB_SPEED_SUPER)
+-    hub_port_set_feature(daddr,port,23,config_ss_u2,0);
+-  else hub_port_set_feature(daddr,port,HUB_FEATURE_PORT_POWER,config_port_power_complete,0);
++    hub_port_set_feature(daddr,port,23,USBH_STACK_BIND(control_complete, config_ss_u2),0);
++  else hub_port_set_feature(daddr,port,HUB_FEATURE_PORT_POWER,USBH_STACK_BIND(control_complete, config_port_power_complete),0);
+ }
+ static void config_ss_depth(tuh_xfer_t* xfer) {
+@@ -373,9 +373,9 @@
+ static void config_ss_u2(tuh_xfer_t* xfer) {
+   TU_ASSERT(xfer->result==XFER_RESULT_SUCCESS,);
+-  hub_port_set_feature(xfer->daddr,(uint8_t)xfer->setup->wIndex,24,config_ss_power,0);
++  hub_port_set_feature(xfer->daddr,(uint8_t)xfer->setup->wIndex,24,USBH_STACK_BIND(control_complete, config_ss_power),0);
+ }
+ static void config_ss_power(tuh_xfer_t* xfer) {
+   TU_ASSERT(xfer->result==XFER_RESULT_SUCCESS,);
+-  hub_port_set_feature(xfer->daddr,(uint8_t)xfer->setup->wIndex,HUB_FEATURE_PORT_POWER,config_port_power_complete,0);
++  hub_port_set_feature(xfer->daddr,(uint8_t)xfer->setup->wIndex,HUB_FEATURE_PORT_POWER,USBH_STACK_BIND(control_complete, config_port_power_complete),0);
+ }
+
+@@ -428,9 +428,9 @@
+     TU_VERIFY(status_change && xferred_bytes==p_hub->bNbrPorts/8u+1u);
+     if(status_change[0]&1u){
+-      processed = hub_get_status(daddr, p_epbuf->ctrl_buf, process_new_status, STATE_HUB_STATUS);
++      processed = hub_get_status(daddr, p_epbuf->ctrl_buf, USBH_STACK_BIND(control_complete, process_new_status), STATE_HUB_STATUS);
+     } else {
+       for(unsigned port=1;port<=p_hub->bNbrPorts;++port){
+         if(status_change[port/8]&(1u<<(port%8))){
+-          processed = hub_port_get_status(daddr,(uint8_t)port,NULL,process_new_status,STATE_CLEAR_CHANGE);
++          processed = hub_port_get_status(daddr,(uint8_t)port,NULL,USBH_STACK_BIND(control_complete, process_new_status),STATE_CLEAR_CHANGE);
+           break;
+         }
+@@ -445,5 +445,5 @@
+       const uint8_t port = (p_hub->recover_port < p_hub->bNbrPorts) ? (uint8_t) (p_hub->recover_port + 1) : 0;
+       TU_LOG_DRV("HUB status poll keeps failing, addr = %u: read port %u status\r\n", daddr, port);
+-      processed = hub_port_get_status(daddr, port, get_hub_epbuf(daddr)->ctrl_buf, process_new_status,
++      processed = hub_port_get_status(daddr, port, get_hub_epbuf(daddr)->ctrl_buf, USBH_STACK_BIND(control_complete, process_new_status),
+                                       port ? STATE_CLEAR_CHANGE : STATE_HUB_STATUS);
+       if (processed) {
+@@ -487,9 +487,9 @@
+         TU_LOG_DRV("  Local Power Change\r\n");
+         processed = hub_clear_feature(daddr, HUB_FEATURE_HUB_LOCAL_POWER_CHANGE,
+-                                      process_new_status, STATE_COMPLETE);
++                                      USBH_STACK_BIND(control_complete, process_new_status), STATE_COMPLETE);
+       } else if (hub_status.change.over_current) {
+         TU_LOG_DRV("  Over Current\r\n");
+         processed = hub_clear_feature(daddr, HUB_FEATURE_HUB_OVER_CURRENT_CHANGE,
+-                                      process_new_status, STATE_COMPLETE);
++                                      USBH_STACK_BIND(control_complete, process_new_status), STATE_COMPLETE);
+       }
+       break;
+@@ -505,17 +505,17 @@
+         // Acknowledge Port Connection Change
+         processed = hub_port_clear_feature(daddr, port_num, HUB_FEATURE_PORT_CONNECTION_CHANGE,
+-                                           process_new_status, STATE_CHECK_CONN);
++                                           USBH_STACK_BIND(control_complete, process_new_status), STATE_CHECK_CONN);
+       } else if (port_status->change.port_enable) {
+         processed = hub_port_clear_feature(daddr, port_num, HUB_FEATURE_PORT_ENABLE_CHANGE,
+-                                           process_new_status, STATE_COMPLETE);
++                                           USBH_STACK_BIND(control_complete, process_new_status), STATE_COMPLETE);
+       } else if (port_status->change.suspend) {
+         processed = hub_port_clear_feature(daddr, port_num, HUB_FEATURE_PORT_SUSPEND_CHANGE,
+-                                           process_new_status, STATE_COMPLETE);
++                                           USBH_STACK_BIND(control_complete, process_new_status), STATE_COMPLETE);
+       } else if (port_status->change.over_current) {
+         processed = hub_port_clear_feature(daddr, port_num, HUB_FEATURE_PORT_OVER_CURRENT_CHANGE,
+-                                           process_new_status, STATE_COMPLETE);
++                                           USBH_STACK_BIND(control_complete, process_new_status), STATE_COMPLETE);
+       } else if (port_status->change.reset) {
+         processed = hub_port_clear_feature(daddr, port_num, HUB_FEATURE_PORT_RESET_CHANGE,
+-                                           process_new_status, STATE_COMPLETE);
++                                           USBH_STACK_BIND(control_complete, process_new_status), STATE_COMPLETE);
+       }
+       break;

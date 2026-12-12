@@ -236,7 +236,7 @@
  ERET
  
  Start_First_Task:
-@@ -1145,6 +1242,9 @@
+@@ -1145,7 +1242,10 @@
     LDP X2, X3, [SP], #0x10
     LDP X0, X1, [SP], #0x10
     portRESTORE_CONTEXT
@@ -244,6 +244,7 @@
 +   ss_latency_return_point
 +   #endif
     ERET
+    .size FreeRTOS_SWI_Handler, .-FreeRTOS_SWI_Handler
  
  /******************************************************************************
 @@ -1170,6 +1270,9 @@
@@ -293,7 +294,7 @@
  ERET
  
  Exit_IRQ_No_Context_Switch:
-@@ -1366,6 +1486,9 @@
+@@ -1366,7 +1486,10 @@
  #endif
  restoreallgpregisters
  
@@ -301,5 +302,6 @@
 +ss_latency_return_point
 +#endif
  ERET
+    .size FreeRTOS_IRQ_Handler, .-FreeRTOS_IRQ_Handler
  
  /******************************************************************************

@@ -30,7 +30,7 @@ class Model(terminal.KernelPages,owner.Model):
   # Kernel-only on the board (checks/os-cpu-return.py KernelPages): the device state, which holds the runtime and its service,
   # and the runtime's slot table, which is EL1 metadata there and is at 0x41f01000 here. The runtime's signal words are in the
   # npu static, which the application's tables map.
-  self.kernel_only(self.device,self.device+layout.layouts['os_npu_device']['stacks']+2*4096*8);self.kernel_only(0x41f01000,0x41f02000)
+  self.kernel_only(self.device,self.device+layout.sizes['os_npu_device']);self.kernel_only(0x41f01000,0x41f02000)
   self.rt=self.device+self.df['runtime'];self.service=self.rt+layout.layouts['npu_runtime']['service']
   self.sig=self.n+self.nf['signals'];self.gf=layout.layouts['npu_service_signals']
   self.sf=layout.layouts['npu_service'];self.report=layout.address('os_npu_published_report')

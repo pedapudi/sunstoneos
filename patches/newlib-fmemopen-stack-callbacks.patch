@@ -1,0 +1,26 @@
+--- a/newlib/libc/stdio/fmemopen.c
++++ b/newlib/libc/stdio/fmemopen.c
+@@ -68,4 +68,5 @@
+ #include <sys/lock.h>
+ #include "local.h"
++#include "sunstone_stack_callbacks.h"
+ 
+ /* Describe details of an open memstream.  */
+@@ -342,12 +343,12 @@
+   fp->_flags = flags;
+   fp->_cookie = c;
+-  fp->_read = flags & (__SRD | __SRW) ? fmemreader : NULL;
+-  fp->_write = flags & (__SWR | __SRW) ? fmemwriter : NULL;
+-  fp->_seek = fmemseeker;
++  fp->_read = flags & (__SRD | __SRW) ? SS_STACK_BIND(newlib.file.read, fmemreader) : NULL;
++  fp->_write = flags & (__SWR | __SRW) ? SS_STACK_BIND(newlib.file.write, fmemwriter) : NULL;
++  fp->_seek = SS_STACK_BIND(newlib.file.seek, fmemseeker);
+ #ifdef __LARGE64_FILES
+-  fp->_seek64 = fmemseeker64;
++  fp->_seek64 = SS_STACK_BIND(newlib.file.seek64, fmemseeker64);
+   fp->_flags |= __SL64;
+ #endif
+-  fp->_close = fmemcloser;
++  fp->_close = SS_STACK_BIND(newlib.file.close, fmemcloser);
+   _newlib_flockfile_end (fp);
+   return fp;

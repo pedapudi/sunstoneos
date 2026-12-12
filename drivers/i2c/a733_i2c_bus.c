@@ -3,6 +3,7 @@
  * engine operation) and 18.11.9 (registers). The sequence for each byte is the
  * manual's: the interrupt reports a status, software writes the next byte or
  * control word, and writing INT_FLAG (bit 3) releases the clock stretch. */
+#include "sunstone_stack_callbacks.h"
 #include "a733_i2c_bus.h"
 
 /* The fastest rate an application may ask for at open: fast mode, 400 kHz, the rate the vendor's fast-mode duty setting is
@@ -41,8 +42,8 @@ int a733_i2c_clock_word(uint32_t input_hz, uint32_t target_hz, uint32_t *word, u
     return 1;
 }
 
-static uint32_t rd(struct a733_i2c_engine *e, uint32_t o) { return e->io.read(e->io.context, o); }
-static void wr(struct a733_i2c_engine *e, uint32_t o, uint32_t v) { e->io.write(e->io.context, o, v); }
+static uint32_t rd(struct a733_i2c_engine *e, uint32_t o) { return SS_STACK_CALL(a733_i2c_io.read,e->io.read)(e->io.context, o); }
+static void wr(struct a733_i2c_engine *e, uint32_t o, uint32_t v) { SS_STACK_CALL(a733_i2c_io.write,e->io.write)(e->io.context, o, v); }
 #define CTRL (A733_I2C_CNTR_BUS_EN | A733_I2C_CNTR_INT_EN)
 
 void a733_i2c_engine_init(struct a733_i2c_engine *e, const struct a733_i2c_io *io)

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "sunstone_stack_callbacks.h"
 #include "bt_bond_record.h"
 #include "sunstone_ble.h"
 #include "sunstone_fs.h"
@@ -115,7 +116,7 @@ static int load(struct ss_fs *fs, const char *path, enum bond_kind kind,
             r = -EBADMSG;
             break;
         }
-        if (bytes[2] == kind && (r = import(context, bytes)))
+        if (bytes[2] == kind && (r = SS_STACK_CALL(bond_file.import, import)(context, bytes)))
             break;
     }
     erase(bytes, sizeof(bytes));
@@ -139,7 +140,7 @@ int ss_ble_bond_load(struct ss_fs *fs, const char *path)
 {
     if (!fs || !path || ss_ble_bonds_clear() != 1)
         return -EINVAL;
-    const int r = load(fs, path, BOND_LE, import_le, NULL);
+    const int r = load(fs, path, BOND_LE, SS_STACK_BIND(bond_file.import, import_le), NULL);
     if (r)
         (void)ss_ble_bonds_clear();
     return r;
@@ -182,7 +183,7 @@ int ss_classic_bond_load(struct ss_fs *fs, const char *path,
     if (!fs || !path || (capacity && !records) || capacity > SIZE_MAX / sizeof(*records))
         return -EINVAL;
     struct classic_records store = {.records = records, .capacity = capacity};
-    const int r = load(fs, path, BOND_CLASSIC, import_classic, &store);
+    const int r = load(fs, path, BOND_CLASSIC, SS_STACK_BIND(bond_file.import, import_classic), &store);
     if (r)
         erase(records, store.count * sizeof(*records));
     else

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "a733_pmic_consumer.h"
+#include "sunstone_stack_callbacks.h"
 #include "a733_gpu_opp.h"
 #include "a733_range.h"
 enum { NEW, RESERVED, STABLE, REQUESTED, SAMPLED };
@@ -16,7 +17,7 @@ static int fault(struct a733_pmic_consumer *c)
 static int timely(struct a733_pmic_consumer *c,uint64_t deadline)
 {
     uint64_t now;struct a733_rail_leases *r=c->config.provider->rails;
-    if(!deadline || r->binding.now(r->binding.context,&now)!=1 || !a733_deadline_admit(now,&c->last_now,deadline))
+    if(!deadline || SS_STACK_CALL(a733_rail_binding.now, r->binding.now)(r->binding.context,&now)!=1 || !a733_deadline_admit(now,&c->last_now,deadline))
         return fault(c);
     return 1;
 }

@@ -1,4 +1,5 @@
 #include "umem.h"
+#include "sunstone_stack_callbacks.h"
 #include <string.h>
 
 /* One cell is an extent (free or allocated), a mapping record or a spare. Extents sit in one treap ordered by base,
@@ -46,11 +47,15 @@ static unsigned size_class(uint64_t pages)
     while (pages > 1) { pages >>= 1; ++c; }
     return c;
 }
-static void lock(struct umem *u) { if (u->hooks.lock) u->hooks.lock(u->hooks.ctx); }
-static void unlock(struct umem *u) { if (u->hooks.unlock) u->hooks.unlock(u->hooks.ctx); }
+static void lock(struct umem *u) { if (u->hooks.lock) SS_STACK_CALL(umem_hooks.lock, u->hooks.lock)(u->hooks.ctx); }
+static void unlock(struct umem *u)
+{
+    void (*release)(void *) = SS_STACK_LOAD(umem_hooks.unlock, u->hooks.unlock);
+    if (release) release(u->hooks.ctx);
+}
 static void totals_changed(const struct umem *u)
 {
-    if (u->observe_totals) u->observe_totals(u);
+    if (u->observe_totals) SS_STACK_CALL(umem.observe_totals, u->observe_totals)(u);
 }
 static uint32_t next_prio(struct umem *u)
 {
@@ -81,19 +86,37 @@ static void cell_put(struct umem *u, C *c)
 /* ---- the treap of extents ---- */
 static void split(struct umem *u, C *t, uint64_t key, C **l, C **r)   /* l: base < key */
 {
-    if (!t) { *l = *r = 0; return; }
-    ++u->steps;
-    if (t->e.base < key) { *l = t; split(u, t->e.right, key, &t->e.right, r); }
-    else { *r = t; split(u, t->e.left, key, l, &t->e.left); }
+    while (t) {
+        ++u->steps;
+        if (t->e.base < key) {
+            *l = t;
+            l = &t->e.right;
+            t = *l;
+        } else {
+            *r = t;
+            r = &t->e.left;
+            t = *r;
+        }
+    }
+    *l = *r = 0;
 }
 static C *merge(struct umem *u, C *a, C *b)
 {
-    if (!a) return b;
-    if (!b) return a;
-    ++u->steps;
-    if (a->e.prio > b->e.prio) { a->e.right = merge(u, a->e.right, b); return a; }
-    b->e.left = merge(u, a, b->e.left);
-    return b;
+    C *root, **link = &root;
+    while (a && b) {
+        ++u->steps;
+        if (a->e.prio > b->e.prio) {
+            *link = a;
+            link = &a->e.right;
+            a = *link;
+        } else {
+            *link = b;
+            link = &b->e.left;
+            b = *link;
+        }
+    }
+    *link = a ? a : b;
+    return root;
 }
 static void tree_insert(struct umem *u, C *n)
 {
@@ -259,21 +282,31 @@ static C *search(struct umem *u, unsigned policy, uint64_t bytes, uint64_t align
     return scan_class(u, policy, c0, bytes, align, b, whole_chunks, start);
 }
 
-/* ---- run-time growth ---- */
-static int alloc_locked(struct umem *u, uint64_t bytes, uint64_t align, const struct bounds *b,
-                        unsigned policy, uint16_t owner, int at, uint64_t at_base, int convert, C **out);
+static C *claim(struct umem *u, C *f, uint64_t base, uint64_t bytes, uint16_t owner)
+{
+    C *a = carve(u, f, base, bytes);
+    a->e.kind = KIND_EXTENT;
+    a->e.owner = owner;
+    a->e.state = UMEM_CPU;
+    a->e.generation = ++u->generation ? u->generation : ++u->generation;
+    a->e.flags &= (uint8_t)E_DIRTY;
+    a->e.prepared = 0;
+    a->e.maps = 0;
+    return a;
+}
 
+/* ---- run-time growth ---- */
 static int grow(struct umem *u)
 {
-    if (u->growing) return UMEM_NO_META;
-    C *page;
-    u->growing = 1;
-    int r = alloc_locked(u, UMEM_PAGE, UMEM_PAGE, &(struct bounds){0}, UMEM_WB, UMEM_OWNER_KERNEL, 0, 0, 0, &page);
-    u->growing = 0;
-    if (r) return UMEM_NO_META;
+    /* The metadata page must come from an existing write-back extent. The
+     * cache-policy conversion path itself can require more metadata. */
+    uint64_t base;
+    C *extent = search(u, UMEM_WB, UMEM_PAGE, UMEM_PAGE, &(struct bounds){0}, 0, &base);
+    if (!extent) return UMEM_NO_META;
+    C *page = claim(u, extent, base, UMEM_PAGE, UMEM_OWNER_KERNEL);
     page->e.flags |= E_META | E_READY | E_TOUCHED;
     u->meta_bytes += UMEM_PAGE;
-    C *cells = u->hooks.phys_to_virt ? u->hooks.phys_to_virt(u->hooks.ctx, page->e.base) : (C *)(uintptr_t)page->e.base;
+    C *cells = u->hooks.phys_to_virt ? SS_STACK_CALL(umem_hooks.phys_to_virt, u->hooks.phys_to_virt)(u->hooks.ctx, page->e.base) : (C *)(uintptr_t)page->e.base;
     for (size_t i = 0; i < UMEM_PAGE / sizeof(C); ++i) cell_put(u, &cells[i]);
     return UMEM_OK;
 }
@@ -309,7 +342,7 @@ static int convert_range(struct umem *u, uint64_t lo, uint64_t hi, unsigned poli
         C *x = carve(u, f, c, UMEM_CHUNK);
         uint64_t dirty = x->e.flags & E_DIRTY;
         const uint16_t last = x->e.last_owner;
-        r = u->hooks.convert_chunk ? u->hooks.convert_chunk(u->hooks.ctx, c, policy) : UMEM_HW;
+        r = u->hooks.convert_chunk ? SS_STACK_CALL(umem_hooks.convert_chunk, u->hooks.convert_chunk)(u->hooks.ctx, c, policy) : UMEM_HW;
         if (r) {
             x->e.policy = old;
             release_extent(u, x, dirty, last);
@@ -350,15 +383,7 @@ static int alloc_locked(struct umem *u, uint64_t bytes, uint64_t align, const st
         if (r) return r;
     }
     if (!f) return UMEM_NO_SPACE;
-    C *a = carve(u, f, s, bytes);
-    a->e.kind = KIND_EXTENT;
-    a->e.owner = owner;
-    a->e.state = UMEM_CPU;
-    a->e.generation = ++u->generation ? u->generation : ++u->generation;
-    a->e.flags &= (uint8_t)E_DIRTY;
-    a->e.prepared = 0;
-    a->e.maps = 0;
-    *out = a;
+    *out = claim(u, f, s, bytes, owner);
     return UMEM_OK;
 }
 
@@ -440,12 +465,12 @@ int umem_prepare_step(struct umem *u, const struct umem_buf *b, uint64_t max_byt
     const int op_zero = (c->e.flags & E_NEEDS_ZERO) != 0;
     /* Even a failed zero hook may already have written some of the extent. */
     if (op_zero && c->e.policy == UMEM_WB) c->e.flags |= E_DIRTY;
-    int r = u->hooks.maintain ? u->hooks.maintain(u->hooks.ctx, op_zero ? UMEM_OP_ZERO : UMEM_OP_CLEAN,
+    int r = u->hooks.maintain ? SS_STACK_CALL(umem_hooks.maintain, u->hooks.maintain)(u->hooks.ctx, op_zero ? UMEM_OP_ZERO : UMEM_OP_CLEAN,
                                                   c->e.base + c->e.prepared, slice) : UMEM_HW;
     if (r) return UMEM_HW;
     /* Order the zero stores before publication if no cache clean follows. */
     if (op_zero && slice == remaining && !(c->e.flags & E_NEEDS_CLEAN) &&
-        u->hooks.maintain(u->hooks.ctx, UMEM_OP_STORE_BARRIER, c->e.base, c->e.bytes)) return UMEM_HW;
+        SS_STACK_CALL(umem_hooks.maintain, u->hooks.maintain)(u->hooks.ctx, UMEM_OP_STORE_BARRIER, c->e.base, c->e.bytes)) return UMEM_HW;
     c->e.prepared += slice;
     if (c->e.prepared < c->e.bytes) return 0;
     c->e.prepared = 0;
@@ -502,8 +527,8 @@ int umem_free(struct umem *u, const struct umem_buf *b)
     if (!r) {
         for (C *m = c->e.maps; m;) {
             C *next = m->m.next;
-            if (m->m.ops->unmap) m->m.ops->unmap(m->m.space, m->m.address, m->m.bytes);
-            if (m->m.ops->flush) m->m.ops->flush(m->m.space, m->m.address, m->m.bytes);
+            if (m->m.ops->unmap) SS_STACK_CALL(umem_space_free.unmap, m->m.ops->unmap)(m->m.space, m->m.address, m->m.bytes);
+            if (m->m.ops->flush) SS_STACK_CALL(umem_space_free.flush, m->m.ops->flush)(m->m.space, m->m.address, m->m.bytes);
             cell_put(u, m);
             m = next;
         }
@@ -539,7 +564,7 @@ int umem_handoff(struct umem *u, const struct umem_buf *b, enum umem_state from,
         unsigned n = count ? count : 1;
         for (unsigned i = 0; i < n; ++i) {
             uint64_t off = count ? ranges[i].offset : 0, len = count ? ranges[i].bytes : c->e.bytes;
-            if (u->hooks.maintain(u->hooks.ctx, op, c->e.base + off, len)) return UMEM_HW;
+            if (SS_STACK_CALL(umem_hooks.maintain, u->hooks.maintain)(u->hooks.ctx, op, c->e.base + off, len)) return UMEM_HW;
         }
     }
     if (to == UMEM_CPU) { c->e.flags |= E_TOUCHED; if (from == UMEM_DEVICE && c->e.policy == UMEM_WB) c->e.flags &= (uint8_t)~E_DIRTY; }
@@ -563,12 +588,12 @@ int umem_map(struct umem *u, const struct umem_buf *b, const struct umem_space_o
     unlock(u);
     if (r) return r;
     uint64_t a = 0;
-    r = ops->map(space, b, offset, bytes, prot, &a);
+    r = SS_STACK_CALL(umem_space_map.map, ops->map)(space, b, offset, bytes, prot, &a);
     lock(u);
     if (r || !live(b)) {
         cell_put(u, m);
         unlock(u);
-        if (!r) ops->unmap(space, a, bytes);
+        if (!r) SS_STACK_CALL(umem_space_map.unmap, ops->unmap)(space, a, bytes);
         return r ? r : UMEM_NOT_OWNED;
     }
     m->m.kind = KIND_MAP; m->m.prot = (uint16_t)prot; m->m.address = a; m->m.bytes = bytes;
@@ -589,10 +614,10 @@ int umem_unmap(struct umem *u, const struct umem_buf *b, const struct umem_space
     while (m && !(m->m.space == space && m->m.ops == ops && m->m.address == address)) { link = &m->m.next; m = *link; }
     int r = UMEM_OK;
     if (!m) r = UMEM_NOT_OWNED;
-    else if (ops->quiesced && !ops->quiesced(space)) r = UMEM_BUSY;
+    else if (ops->quiesced && !SS_STACK_CALL(umem_space_unmap.quiesced, ops->quiesced)(space)) r = UMEM_BUSY;
     else {
-        if (ops->unmap) ops->unmap(space, address, m->m.bytes);
-        if (ops->flush) ops->flush(space, address, m->m.bytes);
+        if (ops->unmap) SS_STACK_CALL(umem_space_unmap.unmap, ops->unmap)(space, address, m->m.bytes);
+        if (ops->flush) SS_STACK_CALL(umem_space_unmap.flush, ops->flush)(space, address, m->m.bytes);
         *link = m->m.next;
         cell_put(u, m);
     }
@@ -677,42 +702,53 @@ uint16_t umem_owner_of(struct umem *u, uint64_t pa)
     return owner;
 }
 
-static unsigned walk(C *t, uint16_t owner, struct umem_extent *out, unsigned capacity, unsigned n)
+static const C *tree_first(const C *t)
 {
-    if (!t) return n;
-    n = walk(t->e.left, owner, out, capacity, n);
-    if (!(t->e.flags & E_FREE) && t->e.owner == owner) {
-        if (n < capacity) out[n] = (struct umem_extent){t->e.base, t->e.bytes, t->e.owner, t->e.policy, t->e.access};
-        ++n;
-    }
-    return walk(t->e.right, owner, out, capacity, n);
+    while (t && t->e.left) t = t->e.left;
+    return t;
 }
+
+/* Owner exports run at admission. Recover the next ancestor from the root
+ * when there is no right subtree, without per-cell links or a traversal stack. */
+static const C *tree_next(const C *root, const C *t)
+{
+    if (t->e.right) return tree_first(t->e.right);
+    const C *next = 0;
+    for (const C *p = root; p && p != t;) {
+        if (t->e.base < p->e.base) {
+            next = p;
+            p = p->e.left;
+        } else {
+            p = p->e.right;
+        }
+    }
+    return next;
+}
+
 unsigned umem_extents_of(struct umem *u, uint16_t owner, struct umem_extent *out, unsigned capacity)
 {
     lock(u);
-    unsigned n = walk(u->root, owner, out, capacity, 0);
+    unsigned n = 0;
+    for (const C *t = tree_first(u->root); t; t = tree_next(u->root, t)) {
+        if ((t->e.flags & E_FREE) || t->e.owner != owner) continue;
+        if (n < capacity) out[n] = (struct umem_extent){t->e.base, t->e.bytes, t->e.owner, t->e.policy, t->e.access};
+        ++n;
+    }
     unlock(u);
     return n;
 }
-struct visit { uint16_t owner; int (*fn)(void *, const struct umem_extent *); void *ctx; unsigned n; int stop; };
-static void visit_walk(C *t, struct visit *v)
-{
-    if (!t || v->stop) return;
-    visit_walk(t->e.left, v);
-    if (!v->stop && !(t->e.flags & E_FREE) && t->e.owner == v->owner) {
-        struct umem_extent e = {t->e.base, t->e.bytes, t->e.owner, t->e.policy, t->e.access};
-        ++v->n;
-        if (v->fn(v->ctx, &e)) v->stop = 1;
-    }
-    visit_walk(t->e.right, v);
-}
 unsigned umem_for_each(struct umem *u, uint16_t owner, int (*fn)(void *, const struct umem_extent *), void *ctx)
 {
-    struct visit v = {owner, fn, ctx, 0, 0};
     lock(u);
-    visit_walk(u->root, &v);
+    unsigned n = 0;
+    for (const C *t = tree_first(u->root); t; t = tree_next(u->root, t)) {
+        if ((t->e.flags & E_FREE) || t->e.owner != owner) continue;
+        struct umem_extent e = {t->e.base, t->e.bytes, t->e.owner, t->e.policy, t->e.access};
+        ++n;
+        if (fn(ctx, &e)) break;
+    }
     unlock(u);
-    return v.n;
+    return n;
 }
 uint64_t umem_free_bytes(const struct umem *u) { return u->free_bytes; }
 
@@ -737,6 +773,7 @@ int umem_init(struct umem *u, const struct umem_hooks *h, void *cells, size_t ce
         prev_end = r->offset + r->bytes;
     }
     memset(u, 0, sizeof *u);
+    SS_STACK_TARGET(umem.observe_totals, 0);
     u->hooks = *h;
     u->chunk_policy = chunk_policy; u->chunk_base = chunk_base; u->chunk_count = chunk_count;
     memset(chunk_policy, 0, (size_t)chunk_count);
@@ -756,45 +793,44 @@ int umem_init(struct umem *u, const struct umem_hooks *h, void *cells, size_t ce
 }
 
 /* ---- the consistency walk ---- */
-struct check_state { const struct umem *u; const C *prev; uint64_t free_bytes, total, free_cells, cells; int code; };
+struct check_state { const struct umem *u; const C *prev; uint64_t free_bytes, total, free_cells; };
 
-static void check_tree(struct check_state *s, const C *t, uint32_t parent_prio)
+static int check_extent(struct check_state *s, const C *t)
 {
-    if (!t || s->code) return;
-    if (t->e.kind != KIND_EXTENT) { s->code = 1; return; }
-    if (t->e.prio > parent_prio) { s->code = 2; return; }
-    check_tree(s, t->e.left, t->e.prio);
-    if (s->code) return;
+    if (t->e.kind != KIND_EXTENT) return 1;
+    if ((t->e.left && t->e.left->e.prio > t->e.prio) ||
+        (t->e.right && t->e.right->e.prio > t->e.prio)) return 2;
     const C *p = s->prev;
-    if ((t->e.base & (UMEM_PAGE - 1)) || (t->e.bytes & (UMEM_PAGE - 1)) || !t->e.bytes) { s->code = 3; return; }
+    if ((t->e.base & (UMEM_PAGE - 1)) || (t->e.bytes & (UMEM_PAGE - 1)) || !t->e.bytes) return 3;
+    if ((t->e.left && t->e.left->e.base >= t->e.base) ||
+        (t->e.right && t->e.right->e.base <= t->e.base)) return 4;
     if (p) {
-        if (p->e.base + p->e.bytes > t->e.base) { s->code = 4; return; }
+        if (p->e.base + p->e.bytes > t->e.base) return 4;
         if (p->e.base + p->e.bytes == t->e.base && (p->e.flags & E_FREE) && (t->e.flags & E_FREE) &&
-            p->e.policy == t->e.policy) { s->code = 5; return; }
+            p->e.policy == t->e.policy) return 5;
     }
-    uint64_t first;
-    if (!chunk_index(s->u, t->e.base, &first)) { s->code = 6; return; }
     for (uint64_t a = t->e.base & ~(UMEM_CHUNK - 1); a < t->e.base + t->e.bytes; a += UMEM_CHUNK) {
         uint64_t i;
-        if (!chunk_index(s->u, a, &i)) { s->code = 6; return; }
-        if (s->u->chunk_policy[i] != t->e.policy) { s->code = 7; return; }
+        if (!chunk_index(s->u, a, &i)) return 6;
+        if (s->u->chunk_policy[i] != t->e.policy) return 7;
     }
     s->total += t->e.bytes;
-    ++s->cells;
     if (t->e.flags & E_FREE) {
         s->free_bytes += t->e.bytes;
         ++s->free_cells;
-        if (t->e.owner || t->e.generation) { s->code = 8; return; }
-    } else if (!t->e.owner || !t->e.generation) { s->code = 9; return; }
+        if (t->e.owner || t->e.generation) return 8;
+    } else if (!t->e.owner || !t->e.generation) return 9;
     s->prev = t;
-    check_tree(s, t->e.right, t->e.prio);
+    return 0;
 }
 
 int umem_check(struct umem *u)
 {
-    struct check_state s = {u, 0, 0, 0, 0, 0, 0};
-    check_tree(&s, u->root, UINT32_MAX);
-    if (s.code) return s.code;
+    struct check_state s = {.u = u};
+    for (const C *t = tree_first(u->root); t; t = tree_next(u->root, t)) {
+        const int code = check_extent(&s, t);
+        if (code) return code;
+    }
     if (s.free_bytes != u->free_bytes) return 10;
     if (s.total != u->usable_bytes) return 11;
     uint64_t listed = 0, spares = 0;

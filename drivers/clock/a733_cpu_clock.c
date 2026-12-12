@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "a733_cpu_clock.h"
+#include "sunstone_stack_callbacks.h"
 #include "a733_clock_reference.h"
 #include "a733_range.h"
 #include "sunstone_crumb.h"
@@ -157,9 +158,9 @@ int a733_cpu_clock_report(int (*read)(void *,uintptr_t,uint32_t *),void *cookie,
     uint32_t words[2*A733_CPU_DOMAINS];
     if(!read || !out)return 0;
     *out=(struct a733_cpu_clock_report){0};
-    if(read(cookie,OSC,&out->oscillator)!=1 || read(cookie,SID_DVFS,&out->sid_word)!=1)return 0;
+    if(SS_STACK_CALL(a733_cpu_clock_report.read, read)(cookie,OSC,&out->oscillator)!=1 || SS_STACK_CALL(a733_cpu_clock_report.read, read)(cookie,SID_DVFS,&out->sid_word)!=1)return 0;
     for(unsigned d=0;d<A733_CPU_DOMAINS;++d)
-        if(read(cookie,pll_word(d),&words[2*d])!=1 || read(cookie,select_word(d),&words[2*d+1])!=1)return 0;
+        if(SS_STACK_CALL(a733_cpu_clock_report.read, read)(cookie,pll_word(d),&words[2*d])!=1 || SS_STACK_CALL(a733_cpu_clock_report.read, read)(cookie,select_word(d),&words[2*d+1])!=1)return 0;
     out->dcxo_hz=a733_clock_dcxo_hz(out->oscillator);
     out->binned=a733_cpu_clock_bin(out->sid_word,&out->bin);
     for(unsigned d=0;d<A733_CPU_DOMAINS;++d)
@@ -332,7 +333,7 @@ static int granted(const struct a733_cpu_clock *c,unsigned cluster,uint32_t mhz)
 static int time_now(struct a733_cpu_clock *c)
 {
     uint64_t now;
-    return c->ops.now(c->cookie,&now)==1 && a733_monotonic_advance(now,&c->last_now);
+    return SS_STACK_CALL(a733_cpu_clock_ops.now, c->ops.now)(c->cookie,&now)==1 && a733_monotonic_advance(now,&c->last_now);
 }
 static enum a733_rail rail_of(unsigned cluster){return cluster==A733_CPU_BIG ? A733_RAIL_DCDC3 : A733_RAIL_DCDC5;}
 /* Uncertain state: keep both leases. Retention is metadata and is retried
@@ -366,9 +367,9 @@ static enum a733_cpu_clock_status finish(struct a733_cpu_clock *c,enum a733_cpu_
     c->result=result;c->state=S_RELEASE;c->timer=c->last_now+RELEASE_US;return A733_CPU_CLOCK_PENDING;
 }
 static int rd(struct a733_cpu_clock *c,uintptr_t a,uint32_t *v)
-{return a733_cpu_clock_address(a,0) && c->ops.read(c->cookie,a,v)==1;}
+{return a733_cpu_clock_address(a,0) && SS_STACK_CALL(a733_cpu_clock_ops.read, c->ops.read)(c->cookie,a,v)==1;}
 static int put(struct a733_cpu_clock *c,uintptr_t a,uint32_t v)
-{return a733_cpu_clock_write_allowed(a,v) && c->ops.write(c->cookie,a,v)==1;}
+{return a733_cpu_clock_write_allowed(a,v) && SS_STACK_CALL(a733_cpu_clock_ops.write, c->ops.write)(c->cookie,a,v)==1;}
 static int wr(struct a733_cpu_clock *c,uintptr_t a,uint32_t v)
 {uint32_t back;return put(c,a,v) && rd(c,a,&back) && back==v;}
 /* Spin on the time source for at least us microseconds. The time source

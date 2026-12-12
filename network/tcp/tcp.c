@@ -1,5 +1,6 @@
 /* The SunstoneOS TCP: stack, connection table, opening and closing, the rings and the timers (network/tcp/tcp.h). */
 #include "tcp_internal.h"
+#include "../../include/sunstone_stack_callbacks.h"
 
 #include <string.h>
 #ifdef SUNSTONE_RADIO_PROFILE
@@ -19,11 +20,11 @@ void stcp_params_default(struct stcp_params *p)
     };
 }
 
-void *stcp_alloc(struct stcp_stack *s, size_t bytes) { return s->env.alloc(s->env.ctx, bytes); }
+void *stcp_alloc(struct stcp_stack *s, size_t bytes) { return SS_STACK_CALL(stcp_env.alloc, s->env.alloc)(s->env.ctx, bytes); }
 
 static void *ring_alloc(struct stcp_stack *s, size_t bytes)
 {
-    return s->env.ring_alloc ? s->env.ring_alloc(s->env.ctx, bytes) : stcp_alloc(s, bytes);
+    return s->env.ring_alloc ? SS_STACK_CALL(stcp_env.ring_alloc, s->env.ring_alloc)(s->env.ctx, bytes) : stcp_alloc(s, bytes);
 }
 
 static void ring_free(struct stcp_stack *s, void *p, size_t bytes)
@@ -31,7 +32,7 @@ static void ring_free(struct stcp_stack *s, void *p, size_t bytes)
     if (!p)
         return;
     if (s->env.ring_release)
-        s->env.ring_release(s->env.ctx, p, bytes);
+        SS_STACK_CALL(stcp_env.ring_release, s->env.ring_release)(s->env.ctx, p, bytes);
     else
         stcp_free(s, p, bytes);
 }
@@ -39,7 +40,7 @@ static void ring_free(struct stcp_stack *s, void *p, size_t bytes)
 void stcp_free(struct stcp_stack *s, void *p, size_t bytes)
 {
     if (p)
-        s->env.release(s->env.ctx, p, bytes);
+        SS_STACK_CALL(stcp_env.release, s->env.release)(s->env.ctx, p, bytes);
 }
 
 /* SipHash-2-4 (Aumasson and Bernstein), keyed by the stack's secret: the keyed function F of RFC 6528's initial
@@ -84,7 +85,7 @@ uint64_t stcp_siphash(const struct stcp_stack *s, const void *data, size_t n)
 
 struct stcp_stack *stcp_stack_create(const struct stcp_env *env, const struct stcp_params *params)
 {
-    struct stcp_stack *s = env->alloc(env->ctx, sizeof *s);
+    struct stcp_stack *s = SS_STACK_CALL(stcp_env.alloc, env->alloc)(env->ctx, sizeof *s);
     if (!s)
         return NULL;
     s->env = *env;
@@ -101,7 +102,7 @@ struct stcp_stack *stcp_stack_create(const struct stcp_env *env, const struct st
     if (!s->table || !s->resets) {
         stcp_free(s, s->table, s->table_size * sizeof *s->table);
         stcp_free(s, s->resets, s->reset_cap * sizeof *s->resets);
-        env->release(env->ctx, s, sizeof *s);
+        SS_STACK_CALL(stcp_env.release, env->release)(env->ctx, s, sizeof *s);
         return NULL;
     }
     return s;
@@ -121,7 +122,7 @@ void stcp_stack_destroy(struct stcp_stack *s)
     stcp_free(s, s->table, s->table_size * sizeof *s->table);
     stcp_free(s, s->resets, s->reset_cap * sizeof *s->resets);
     stcp_free(s, s->heap, s->heap_cap * sizeof *s->heap);
-    s->env.release(s->env.ctx, s, sizeof *s);
+    SS_STACK_CALL(stcp_env.release, s->env.release)(s->env.ctx, s, sizeof *s);
 }
 
 void stcp_stack_params(struct stcp_stack *s, struct stcp_params *out) { *out = s->p; }
@@ -289,7 +290,7 @@ void stcp_mark_pending(struct stcp_conn *c)
         s->pend_head = c;
     s->pend_tail = c;
     if (s->env.pending)
-        s->env.pending(s->env.ctx, c);
+        SS_STACK_CALL(stcp_env.pending, s->env.pending)(s->env.ctx, c);
 }
 
 struct stcp_conn *stcp_pending(struct stcp_stack *s) { return s->pend_head; }
@@ -398,7 +399,7 @@ void stcp_deadline_sync(struct stcp_conn *c)
 void stcp_notify(struct stcp_conn *c, unsigned events)
 {
     if (c->stack->env.event && events)
-        c->stack->env.event(c->stack->env.ctx, c, events);
+        SS_STACK_CALL(stcp_env.event, c->stack->env.event)(c->stack->env.ctx, c, events);
 }
 
 void stcp_set_state(struct stcp_conn *c, enum stcp_state state) { c->state = state; }

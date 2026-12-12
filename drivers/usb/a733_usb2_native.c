@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "a733_usb2_native.h"
+#include "sunstone_stack_callbacks.h"
 #include "a733_usb3_phy.h"
 #include "a733_platform_locks.h"
 #include "a733_mapping_check.h"
@@ -55,9 +56,9 @@ void a733_usb2_native_leave(struct a733_usb2_native *n)
     if(client)xTaskNotifyGive((TaskHandle_t)n->owner_task);
 }
 static int now(void *cookie,uint64_t *value)
-{struct a733_usb2_native *n=cookie;return a733_platform_lock_live(n->locks)&&n->locks->now(n->locks->context,value);}
+{struct a733_usb2_native *n=cookie;return a733_platform_lock_live(n->locks)&&SS_STACK_CALL(a733_platform_locks.now, n->locks->now)(n->locks->context,value);}
 static int admit(void *cookie,const struct a733_usb2_platform_config *c)
-{struct a733_usb2_native *n=cookie;return current(n)&&c==&n->platform.config?n->admit(n->admission_context,c):-1;}
+{struct a733_usb2_native *n=cookie;return current(n)&&c==&n->platform.config?SS_STACK_CALL(a733_usb2_native.admit, n->admit)(n->admission_context,c):-1;}
 static int enter(void *cookie,uint64_t d)
 {
     struct a733_usb2_native *n=cookie;if(!current(n))return -1;
@@ -124,7 +125,7 @@ static int core_outside(void *cookie,const void *p,size_t z)
         a733_ranges_disjoint(n->platform.pck,sizeof(*n->platform.pck),p,z)&&
         a733_ranges_disjoint(n->platform.typec,sizeof(*n->platform.typec),p,z)&&
         a733_pmic_outside(n->platform.pmic,p,z)==1&&
-        n->platform.typec->config.ops.outside(n->platform.typec->config.context,p,z)==1;
+        SS_STACK_CALL(a733_typec_ops.outside, n->platform.typec->config.ops.outside)(n->platform.typec->config.context,p,z)==1;
 }
 static int live(void *cookie,uint64_t generation,uint64_t d)
 {struct a733_usb2_native *n=cookie;return current(n)&&!n->failed?a733_usb2_platform_live(&n->platform,generation,d):-1;}
@@ -184,7 +185,7 @@ int a733_usb2_native_init(struct a733_usb2_native *n,const struct a733_usb2_plat
         !a733_ranges_disjoint(n,sizeof(*n),pmic,sizeof(*pmic))||!a733_ranges_disjoint(n,sizeof(*n),pck,sizeof(*pck))||
         !a733_ranges_disjoint(n,sizeof(*n),typec,sizeof(*typec))||
         a733_pmic_outside(pmic,n,sizeof(*n))!=1||
-        typec->config.ops.outside(typec->config.context,n,sizeof(*n))!=1)return 0;
+        SS_STACK_CALL(a733_typec_ops.outside, typec->config.ops.outside)(typec->config.context,n,sizeof(*n))!=1)return 0;
     static const uintptr_t pages[]={0x02002000,0x02003000,0x03400000,0x06b00000,0x06c00000,
         0x07010000,0x07067000,0x07068000,0x07090000,0x06a0c000};
     for(unsigned i=0;i<sizeof(pages)/sizeof(pages[0]);++i)if(!mappings(pages[i],4096,0))return 0;
@@ -210,14 +211,36 @@ int a733_usb2_native_init(struct a733_usb2_native *n,const struct a733_usb2_plat
     if(!mappings(n->backing.cpu,n->backing.bytes,0x44)||n->backing.cpu!=n->backing.physical||
         !a733_ranges_disjoint(n,sizeof(*n),(void *)n->backing.cpu,n->backing.bytes)||
         !device_memory_pool_init_typed(&n->private_pool,n->backing.cpu,n->backing.physical,n->backing.bytes,
-            DEVICE_MEMORY_CLASS_NONE,DEVICE_MEMORY_NON_CACHEABLE)||
+            DEVICE_MEMORY_CLASS_NONE,DEVICE_MEMORY_NON_CACHEABLE,&n->private_record,1)||
         !device_memory_acquire(&n->private_pool,c->owner,n->backing.bytes,&n->memory,&n->backing)){
         device_memory_retain(pool,n->parent);return 0;}
     struct device_memory_allocation *a=device_memory_lookup(pool,n->parent);
     if(!a||a->state!=DEVICE_MEMORY_CPU){device_memory_retain(pool,n->parent);return 0;}
     a->state=DEVICE_MEMORY_DEVICE;
-    n->platform_ops=(struct a733_usb2_platform_ops){now,current,admit,enter,leave,retain,read,write,platform_outside,read16,write16};
-    n->core_ops=(struct a733_xhci_ops){now,current,live,read32,write32,write64,barrier,core_outside,a733_usb2_host_notice};
+    n->platform_ops=(struct a733_usb2_platform_ops){
+        .now=SS_STACK_BIND(a733_usb2_platform.now, now),
+        .current=SS_STACK_BIND(a733_usb2_platform.current, current),
+        .admit=SS_STACK_BIND(a733_usb2_platform.admit, admit),
+        .enter=SS_STACK_BIND(a733_usb2_platform.enter, enter),
+        .leave=SS_STACK_BIND(a733_usb2_platform.leave, leave),
+        .retain=SS_STACK_BIND(a733_usb2_platform.retain, retain),
+        .read=SS_STACK_BIND(a733_usb2_platform.read, read),
+        .write=SS_STACK_BIND(a733_usb2_platform.write, write),
+        .outside=SS_STACK_BIND(a733_usb2_platform.outside, platform_outside),
+        .read16=SS_STACK_BIND(a733_usb2_platform.read16, read16),
+        .write16=SS_STACK_BIND(a733_usb2_platform.write16, write16),
+    };
+    n->core_ops=(struct a733_xhci_ops){
+        .now=SS_STACK_BIND(a733_xhci.now, now),
+        .current=SS_STACK_BIND(a733_xhci.current, current),
+        .live=SS_STACK_BIND(a733_xhci.live, live),
+        .read32=SS_STACK_BIND(a733_xhci.read32, read32),
+        .write32=SS_STACK_BIND(a733_xhci.write32, write32),
+        .write64=SS_STACK_BIND(a733_xhci.write64, write64),
+        .barrier=SS_STACK_BIND(a733_xhci.barrier, barrier),
+        .outside=SS_STACK_BIND(a733_xhci.outside, core_outside),
+        .notice=SS_STACK_BIND(a733_xhci.notice, a733_usb2_host_notice),
+    };
     if(!a733_usb2_platform_init(&n->platform,c,&n->platform_ops,n,clocks,rails,pmic,pck,typec)){
         device_memory_retain(pool,n->parent);return 0;}
     n->initialized=1;return 1;

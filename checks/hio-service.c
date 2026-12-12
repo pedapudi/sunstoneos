@@ -8,6 +8,7 @@
 #include "a733_counter_clock.h"
 #include "a733_pins.h"
 #include "sunstone_app.h"
+#include "../apps/os/os-task.h"
 
 #define SUNSTONE_OS_H
 #define SUNSTONE_OS_APPLICATION_H
@@ -16,10 +17,6 @@
 #define SUNSTONE_A733_PLATFORM_LOCKS_H
 #define SUNSTONE_A733_MMIO_H
 
-typedef long BaseType_t;
-typedef void *TaskHandle_t;
-typedef unsigned long StackType_t;
-typedef unsigned StaticTask_t;
 #define pdFALSE 0
 #define portYIELD_FROM_ISR(x) ((void)(x))
 #define A733_PLATFORM_REGISTER_LOCK 0
@@ -27,18 +24,16 @@ static struct { struct { struct a733_counter_clock counter; struct a733_clock_le
     struct a733_pins pins; unsigned locks; } shared; } providers;
 
 void os_hio_task(void *);
-void board_fail_at(uint32_t, uint32_t, const void *);
+void board_fail_at(uint32_t site,uint32_t value,const void *caller)
+{(void)site;(void)value;(void)caller;abort();}
 static uint32_t a733_mmio_read32_dsb_sy_both(uintptr_t);
 static void a733_mmio_write32_dsb_sy_both(uintptr_t, uint32_t);
 static int a733_platform_lock_enter(unsigned *p,int k,uint64_t t)
 {(void)p;(void)k;(void)t;return 1;}
 static void a733_platform_lock_leave(unsigned *p,int k){(void)p;(void)k;}
-static TaskHandle_t xTaskGetCurrentTaskHandle(void){return (void *)1;}
+TaskHandle_t xTaskGetCurrentTaskHandle(void){return (void *)1;}
 static void xTaskNotifyGive(TaskHandle_t t){(void)t;}
 static void vTaskSuspend(TaskHandle_t t){(void)t;abort();}
-static TaskHandle_t xTaskCreateStaticAffinitySet(void (*f)(void *),const char *n,unsigned s,void *a,unsigned p,
-    StackType_t *m,StaticTask_t *t,unsigned affinity)
-{(void)f;(void)n;(void)s;(void)a;(void)p;(void)m;(void)t;assert(affinity==1);return (void *)1;}
 static int os_session_admitted(void){return 1;}
 static void os_application_wake_task(TaskHandle_t t){(void)t;}
 static int application_space, wake_space;
@@ -49,6 +44,24 @@ struct os_space_irq_state { uint64_t ttbr, daif; };
 static struct os_space_irq_state os_space_enter_kernel(void);
 static void os_space_leave_kernel(struct os_space_irq_state);
 #include "../apps/os/hio.c"
+
+static _Alignas(4096) StackType_t owner_stack[2048];
+static uint32_t reserved_words;
+void *os_guarded_task_stack(uint32_t words)
+{
+    assert(!reserved_words&&words&&words<=sizeof(owner_stack)/sizeof(owner_stack[0]));
+    reserved_words=words;
+    return owner_stack;
+}
+TaskHandle_t os_task_create_static_affinity_set(const void *space,TaskFunction_t entry,const char *name,uint32_t words,
+    void *arg,UBaseType_t priority,StackType_t *stack,StaticTask_t *task,UBaseType_t affinity)
+{
+    assert(!space&&!arg&&entry==os_hio_task&&!strcmp(name,"os-hio")&&priority==4&&affinity==1&&task==&owner_tcb);
+    assert(reserved_words&&words==reserved_words&&stack==owner_stack);
+    reserved_words=0;
+    return task;
+}
+int os_quiesce_register(struct os_quiesce *q){assert(q==&hio_quiesce);return 1;}
 
 static struct ss_grant grant;
 static uint64_t ticks, tick_step=1000, gpio_rise=UINT64_MAX, fall_at=UINT64_MAX, rise_at=UINT64_MAX;
@@ -100,6 +113,7 @@ uint64_t ss_counter_ticks(void){uint64_t now=ticks;ticks+=tick_step;return now;}
 uint64_t sunstone_deadline_now_us(void){return ticks/TICKS_PER_US;}
 uint64_t sunstone_deadline_counter(uint64_t until){return until*TICKS_PER_US;}
 int sunstone_deadline_wait_until(uint64_t until){ticks=sunstone_deadline_counter(until);return 1;}
+int sunstone_deadline_register(void){abort();}
 int a733_counter_clock_now(void *c,uint64_t *t)
 {assert(c==&providers.shared.counter);*t=sunstone_deadline_now_us();return 1;}
 const struct ss_grant *ss_grant(void){return &grant;}
@@ -163,6 +177,7 @@ int main(void)
     header_pins[0].pwm_channel=0;
     assert(os_hio_pins(&pins)&&slot_count==10&&header_bytes==10*sizeof(*slots));
     assert(!slots[3].pin&&slots[9].pin==&header_pins[9]);
+    assert(os_hio_start()&&owner==&owner_tcb);
 
     struct ss_gpio_config cfg={.mode=SS_GPIO_EDGE,.edge=SS_GPIO_BOTH,.events=65537};
     available_bytes=(uint64_t)cfg.events*sizeof(struct ss_gpio_event);

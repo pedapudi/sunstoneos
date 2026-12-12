@@ -12,7 +12,8 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['apps/os/sd_owner.c', 'apps/os/large_sd.c', 'apps/os/sd_hw.h',
-                'apps/os/large_load.c', 'apps/os/quiesce.c', 'apps/os/quiesce.h']
+                'apps/os/large_load.c', 'apps/os/quiesce.c', 'apps/os/quiesce.h',
+                'include/sunstone_stack_callbacks.h']
 
 
 def function(source, name):
@@ -34,6 +35,7 @@ PREAMBLE = r'''
 #include <stdlib.h>
 #include "quiesce.h"
 #include "fat32_rw.h"
+#include "sunstone_stack_callbacks.h"
 #undef SUNSTONE_CRUMB_HERE
 #define SUNSTONE_CRUMB_HERE() ((const void *)0x1234)
 static int requested, failing;
@@ -138,7 +140,6 @@ static enum a733_mmc_platform_result a733_mmc_platform_close(void *p,uint64_t en
     return native_result;
 }
 static int a733_mmc_platform_retain(void *p){(void)p;++retained;return 1;}
-static struct device_memory_pool *a733_memory_uncached_init(void){return &descriptor_pool;}
 int device_memory_release(struct device_memory_pool *pool,struct device_memory_lease lease)
 {assert(pool==&descriptor_pool&&lease.pool==(uintptr_t)pool);++released;return close_ok;}
 #define PLATX(r) (r)
@@ -198,7 +199,8 @@ def main():
     owner=(ROOT/'apps/os/sd_owner.c').read_text()
     native=(ROOT/'apps/os/large_sd.c').read_text()
     loader=(ROOT/'apps/os/large_load.c').read_text()
-    assert function(loader,'os_large_start').index('os_sd_quiesce_register') < function(loader,'os_large_start').index('xTaskCreateStaticAffinitySet')
+    start=function(loader,'os_large_start')
+    assert start.index('os_sd_quiesce_register') < start.index('os_guarded_task_create_affinity')
     assert 'os_cpu_return_requested()' in function(owner,'post')
     assert 'os_cpu_return_requested()' in function(owner,'start')
     assert 'owner_quiesce_step()' in function(owner,'owner_main')

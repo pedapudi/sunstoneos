@@ -19,7 +19,7 @@ def main():
     for name, extra in (('lifecycle', []), ('invalid-ring', ['-DSERIAL_SERVICE_RX_BYTES=3'])):
         exe = args.output / name
         subprocess.run([compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-g',
-                        '-ffunction-sections', '-Wl,--gc-sections', '-Iinclude', *extra,
+                        '-ffunction-sections', '-Wl,--gc-sections', '-Iinclude', '-Ichecks/usb-diagnostic-protocol/include', *extra,
                         'checks/serial-service.c', 'drivers/uart/a733_uart.c', 'drivers/uart/a733_uart_stream.c',
                         'drivers/uart/a733_uart_bus.c', 'drivers/board/orangepi_zero3w.c', '-o', str(exe)],
                        cwd=ROOT, check=True)

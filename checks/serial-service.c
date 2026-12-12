@@ -9,19 +9,14 @@
 #include "a733_pins.h"
 #include "sunstone_app.h"
 #include "sunstone_serial.h"
+#include "../apps/os/os-task.h"
 #define SUNSTONE_OS_H
 #define SUNSTONE_OS_APPLICATION_H
 #define SUNSTONE_BOARD_APPLICATION_PRIVATE_H
 #define SUNSTONE_A733_PLATFORM_LOCKS_H
 #define SUNSTONE_A733_MMIO_H
 
-typedef long BaseType_t;
-typedef void *TaskHandle_t;
-typedef unsigned long StackType_t;
-typedef unsigned StaticTask_t;
 #define pdFALSE 0
-#define taskENTER_CRITICAL() ((void)0)
-#define taskEXIT_CRITICAL() ((void)0)
 #define portYIELD_FROM_ISR(x) ((void)(x))
 static uint64_t clock_us;
 static int retained_clock,retained_pins,mask_failure,mode_failure;
@@ -49,17 +44,31 @@ static int a733_platform_lock_enter(struct a733_platform_locks *l,enum a733_plat
 {(void)k;assert(t>=clock_us);assert(!l->held);l->held=1;return 1;}
 static void a733_platform_lock_leave(struct a733_platform_locks *l,enum a733_platform_lock k)
 {(void)k;assert(l->held);l->held=0;}
-static TaskHandle_t xTaskGetCurrentTaskHandle(void){return (void *)1;}
+TaskHandle_t xTaskGetCurrentTaskHandle(void){return (void *)1;}
 static void xTaskNotifyGive(TaskHandle_t t){(void)t;}
 static void vTaskSuspend(TaskHandle_t t){(void)t;abort();}
-static TaskHandle_t xTaskCreateStaticAffinitySet(void (*f)(void *),const char *n,unsigned s,void *a,unsigned p,
-    StackType_t *m,StaticTask_t *t,unsigned affinity)
-{(void)f;(void)n;(void)s;(void)a;(void)p;(void)m;(void)t;assert(affinity==1);return (void *)1;}
 static int os_session_admitted(void){return 1;}
 static void os_application_wake_task(TaskHandle_t t){(void)t;}
 static void os_application_wake_task_from_isr(TaskHandle_t t,long *w){(void)t;*w=0;}
 static int os_application_wait_unless(uint64_t t,int (*p)(void)){(void)t;(void)p;return 1;}
 #include "../apps/os/serial.c"
+
+static _Alignas(4096) StackType_t owner_stack[2048];
+static uint32_t reserved_words;
+void *os_guarded_task_stack(uint32_t words)
+{
+    assert(!reserved_words&&words&&words<=sizeof(owner_stack)/sizeof(owner_stack[0]));
+    reserved_words=words;
+    return owner_stack;
+}
+TaskHandle_t os_task_create_static_affinity_set(const void *space,TaskFunction_t entry,const char *name,uint32_t words,
+    void *arg,UBaseType_t priority,StackType_t *stack,StaticTask_t *task,UBaseType_t affinity)
+{
+    assert(!space&&!arg&&entry==os_serial_task&&!strcmp(name,"os-serial")&&priority==4&&affinity==1&&task==&owner_tcb);
+    assert(reserved_words&&words==reserved_words&&stack==owner_stack);
+    reserved_words=0;
+    return task;
+}
 
 /* Sparse registers; UART reads implement idle FIFO and HALT update completion. */
 static struct { uintptr_t address; uint32_t value; } registers[128];

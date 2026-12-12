@@ -14,6 +14,8 @@ static struct os_obs_device observed;
 static struct ss_obs_writer observed_clock;
 #endif
 #include "os.h"
+#include "sunstone_stack_callbacks.h"
+#include "os-task.h"
 #include "a733_rt_partition.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
@@ -116,7 +118,6 @@ static struct {
 } g2d={.dev={.site=0x931,.owner=&owner}};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(g2d, owner_tcb);
-static StackType_t owner_stack[2048];
 
 static uint64_t now_us(void){return sunstone_deadline_now_us();}
 static uint64_t lease_now(void){uint64_t t=0;return a733_counter_clock_now(&providers.shared.counter,&t)==1?t:0;}
@@ -936,19 +937,20 @@ int os_g2d_start(void)
 {
     const struct ss_grant *grant=ss_grant();
     if(!grant||!(grant->devices&SS_DEVICE_G2D))return 1;
+    SS_STACK_TARGET(os_quiesce.step, quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_session_admitted()||!os_quiesce_register(&g2d_quiesce))return 0;
     /* The row is registered before the power service first runs; the rail token is acquired by the owner task before
      * the first request. */
     if(!a733_power_domain_row_init(&g2d.row,&providers.domains,1,G2D_OWNER,&g2d.rail))return 0;
-    g2d.row.wake=wake_owner;
+    g2d.row.wake=SS_STACK_BIND(a733_power_domain_row.wake, wake_owner);
     g2d.gic=(struct gicv3_spi){GICD,G2D_INTID};
     /* No OS-image path changes DCDC2 or DCDC4 before the owner verifies them: DCDC2 has no writer, and the GPU
      * platform's DCDC4 raise holds an exclusive rail lease through its own settle, which the verifier's shared lease
      * waits out (docs/g2d-os.md#the-supply-verification-wait). The NPU startup marks the supply settled on the same
      * grounds. The call takes effect only before the power service first runs. */
     settled_supply=(unsigned)a733_power_domains_settled_supply(&providers.domains);
-    owner=xTaskCreateStaticAffinitySet(os_g2d_task,"os-g2d",sizeof(owner_stack)/sizeof(owner_stack[0]),NULL,4,
-        owner_stack,&owner_tcb,a733_rt_effective_service_mask());
+    owner=os_guarded_task_create_affinity(os_g2d_task,"os-g2d",2048,NULL,4, &owner_tcb,a733_rt_effective_service_mask());
     return owner!=NULL;
 }
 

@@ -150,10 +150,10 @@ void fixture_el1(unsigned core)
         CHECK(d->compute.requirements.table_pages == 12);
         CHECK(d->compute.job.admit(d->compute.job.admission_context, &d->compute.job) == 1);
         unsigned wb = 0, nc = 0;
-        for (unsigned i = 0; i < DEVICE_MEMORY_MAX_ALLOCATIONS; ++i) {
+        for (unsigned i = 0; i < d->gpu.wb_pool->issued; ++i)
             if (d->gpu.wb_pool->allocations[i].state != DEVICE_MEMORY_FREE) wb += d->gpu.wb_pool->allocations[i].pages;
+        for (unsigned i = 0; i < d->gpu.nc_pool->issued; ++i)
             if (d->gpu.nc_pool->allocations[i].state != DEVICE_MEMORY_FREE) nc += d->gpu.nc_pool->allocations[i].pages;
-        }
         CHECK(wb == 399 && nc == 51);
         held(d->npu.pool, d->npu.lease); held(d->gpu.wb_pool, d->gpu.wb_lease);
         held(d->gpu.nc_pool, d->gpu.nc_lease); held(d->gpu.wb_pool, d->compute.payload_lease);

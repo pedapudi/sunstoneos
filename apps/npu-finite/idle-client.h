@@ -6,6 +6,7 @@
  * samples; then cold jobs follow each idle gap (100, 100 and 30 jobs, so the
  * whole run stays well inside the 20 s diagnostic deadline). */
 #include "a733_npu_idle.h"
+#include "sunstone_stack_callbacks.h"
 #include "task.h"
 #ifndef SUNSTONE_NPU_IDLE_GATE
 #define SUNSTONE_NPU_IDLE_GATE 0
@@ -49,7 +50,8 @@ static void idle_start(void)
     if(idle_policy()==2)return;
     /* The benchmark images retain on any resume over 100 us; production queues count it. */
     const struct npu_runtime_queue_power_config config={
-        .part=&a733_npu_idle_part,.enabled=idle_policy(),.strict=0,.priority=3,.quiet=npu_finite_runtime_irq_quiet};
+        .part=&a733_npu_idle_part,.enabled=idle_policy(),.strict=0,.priority=3,
+        .quiet=SS_STACK_BIND(npu_queue_power.quiet, npu_finite_runtime_irq_quiet)};
     if(npu_runtime_queue_power_start(&direct,&config)!=1||!direct.power_task)retained(82);
 }
 static unsigned idle_ready(void)

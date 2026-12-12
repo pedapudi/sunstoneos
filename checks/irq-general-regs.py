@@ -60,6 +60,7 @@ import importlib.util
 import json
 from pathlib import Path
 import re
+import runpy
 import shlex
 import struct
 import subprocess
@@ -96,7 +97,8 @@ CHECK_INPUTS = ('patches/freertos-smp-asm.patch', 'patches/freertos-mask-returns
                 'apps/board/FreeRTOSConfig.h', 'apps/camera/FreeRTOSConfig.h', 'apps/hdmi/FreeRTOSConfig.h',
                 'CMakeLists.txt', 'cmake', 'tools/gate_images.py', 'tools/integration-gate.py', 'checks/fp-context.S',
                 # the application table whose init hook and main the walk excludes
-                'apps/os/application.h', 'apps/os/image-tables.c', 'apps/bluetooth-hid-check/bond_disk.c')
+                'apps/os/application.h', 'apps/os/image-tables.c', 'apps/bluetooth-hid-check/bond_disk.c',
+                'tools/task-stack-depth.py')
 VECTORS = ('a733_cached_el1_vectors',)
 # Functions that reach FP code and whose addresses only task code, boot code or the secondary cores' EL3 entry uses
 # (the application's init hook and main are excluded through ss_application, rule 4, not here):
@@ -638,6 +640,17 @@ def port_setting(entry):
     return match.group(1) if match else None
 
 
+def link_arguments(build, link):
+    """Read CMake's link command including any generated response files."""
+    arguments = []
+    for word in shlex.split(link.read_text()):
+        if word.startswith('@'):
+            arguments.extend(shlex.split((build / word[1:]).read_text()))
+        else:
+            arguments.append(word)
+    return arguments
+
+
 def linked_images(build):
     """(target, ELF, linker map, port setting) of each executable the build configures that links a port assembly unit,
     from compile_commands.json and the link commands CMake writes (CMakeFiles/TARGET.dir/link.txt)."""
@@ -647,7 +660,7 @@ def linked_images(build):
     links = sorted((build / 'CMakeFiles').glob('*.dir/link.txt'))
     assert links, 'no link commands in %s: the check reads the link.txt files of the Unix Makefiles generator' % build
     for link in links:
-        words = shlex.split(link.read_text())
+        words = link_arguments(build, link)
         linked = [w for w in words if w in ports]
         if not linked:
             continue
@@ -672,9 +685,11 @@ def relocation_image(build, target, original, scratch):
     audited = scratch / original.name
     link = build / 'CMakeFiles' / (target + '.dir') / 'link.txt'
     words = [w if not w.startswith('-Wl,-Map,') else '-Wl,-Map,' + str(scratch / 'image.map')
-             for w in shlex.split(link.read_text())]
+             for w in link_arguments(build, link)]
     words[words.index('-o') + 1] = str(audited)
     subprocess.run([*words, '-Wl,--emit-relocs'], cwd=build, check=True)
+    stack_sizes = runpy.run_path(str(ROOT / 'tools/task-stack-depth.py'))
+    stack_sizes['carry_linked_sizes'](original, audited)
     with audited.open('rb') as stream:
         assert harness.load_segments(ELFFile(stream)) == loaded, 'Relinking changed the load segments of %s' % original
     return audited
@@ -684,8 +699,7 @@ UNSAVED = re.compile(r'^-DSUNSTONE_IRQ_FP_UNSAVED(:BOOL)?=(ON|1|TRUE|YES|Y)$', r
 
 
 def gate_builds():
-    """Every image recipe of tools/gate_images.py and OS variant of tools/integration-gate.py: name -> whether its
-    configuration sets SUNSTONE_IRQ_FP_UNSAVED (cmake/irq-fp.cmake)."""
+    """Shipping image recipes and OS variants, and whether they set SUNSTONE_IRQ_FP_UNSAVED."""
     spec = importlib.util.spec_from_file_location('gate_images', ROOT / 'tools/gate_images.py')
     images = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(images)
@@ -693,7 +707,8 @@ def gate_builds():
     variants = next(ast.literal_eval(node.value) for node in tree.body if isinstance(node, ast.Assign)
                     and any(isinstance(t, ast.Name) and t.id == 'VARIANTS' for t in node.targets))
     sets = lambda flags: any(UNSAVED.match(flag) for flag in flags)  # noqa: E731
-    return {**{name: sets(recipe['configure']) for name, recipe in images.IMAGES.items()},
+    return {**{name: sets(recipe['configure']) for name, recipe in images.IMAGES.items()
+               if '-DSUNSTONE_STACK_KCFI_ANALYSIS=ON' not in recipe['configure']},
             **{name: sets(options) for name, options in variants.items()}}
 
 

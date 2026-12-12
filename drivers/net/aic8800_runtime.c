@@ -1,5 +1,6 @@
 /* Native bounded radio receive and binding worker. Protocol and algorithm
  * references, source identities and licensing are in docs/radio-runtime.md. */
+#include "sunstone_stack_callbacks.h"
 #include "aic8800_runtime.h"
 #include "a733_range.h"
 #include "a733_storage_digest.h"
@@ -66,7 +67,7 @@ void aic8800_runtime_step(struct aic8800_runtime *r,const void *owner,uint64_t n
     uint8_t bytes[36],tmp[16];
     switch(r->stage) {
     case 0:
-        if(r->config.read_platform_id(r->config.context,r->platform_id)!=1) {
+        if(SS_STACK_LOAD(aic8800_runtime_config.read_platform_id, r->config.read_platform_id)(r->config.context,r->platform_id)!=1) {
             aic8800_runtime_stop(r,owner,AIC8800_RUNTIME_PLATFORM_ERROR);return;
         }
         for(unsigned i=0;i<4;++i)r->random[i]=majority(r->challenge[3*i],r->challenge[3*i+1],r->challenge[3*i+2])^r->challenge[12+i];

@@ -113,7 +113,8 @@
      extern int board_session_prepare(const struct a733_smp_contract *);
 @@ -96,7 +158,13 @@
      if(!board_identity_prepare(admission.startup_deadline))a733_smp_stop(3,0x30a);
-     if(a733_cpu_coherence_publish(A733_STORAGE_SESSION_ADDRESS,4096,admission.startup_deadline)!=1)
+-    if(a733_cpu_coherence_publish(A733_STORAGE_SESSION_ADDRESS,4096,admission.startup_deadline)!=1)
++    if(a733_cpu_coherence_publish(A733_STORAGE_SESSION_ADDRESS,admission.reserved[1],admission.startup_deadline)!=1)
          a733_smp_stop(3,0x308);
 +    /* The returning lifetime's qualification state and the SPI routes it restores before the ROM return. */
 +    if(a733_smp_lifetime==A733_LIFETIME_RETURN){

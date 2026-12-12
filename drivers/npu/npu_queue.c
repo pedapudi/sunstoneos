@@ -1,4 +1,5 @@
 #include "npu_queue.h"
+#include "sunstone_stack_callbacks.h"
 #include <limits.h>
 
 static int healthy(const struct npu_queue *q)
@@ -21,7 +22,7 @@ int npu_queue_register(struct npu_queue *q, struct npu_queue_command *c,
                        const struct a733_npu_command *hardware)
 {
     if (!healthy(q) || q->retired || !c || c->owner || !hardware || q->submitted ||
-        !q->ops.validate(q->context, hardware) || !healthy(q)) return 0;
+        !SS_STACK_CALL(npu_queue_ops.validate, q->ops.validate)(q->context, hardware) || !healthy(q)) return 0;
     c->hardware = *hardware; c->owner = q;
     return 1;
 }
@@ -43,26 +44,26 @@ int npu_queue_submit(struct npu_queue *q, struct npu_queue_job *job,
     else q->head = job;
     q->tail = job;
     *out = fence;
-    if (q->head == job && q->ops.start(q->context, &command->hardware, timeout) != 1)
+    if (q->head == job && SS_STACK_CALL(npu_queue_ops.start, q->ops.start)(q->context, &command->hardware, timeout) != 1)
         return retain(q, 1);
     return 1;
 }
 void npu_queue_irq(struct npu_queue *q)
 {
     if (!q || !q->initialized) return;
-    if (!healthy(q)) { q->ops.notify_from_isr(q->context); return; }
+    if (!healthy(q)) { SS_STACK_CALL(npu_queue_ops.notify_from_isr, q->ops.notify_from_isr)(q->context); return; }
     struct npu_queue_job *job = q->head;
-    if (!job || q->ops.complete(q->context) != 1) {
-        (void)retain(q, 2); q->ops.notify_from_isr(q->context); return;
+    if (!job || SS_STACK_CALL(npu_queue_ops.complete, q->ops.complete)(q->context) != 1) {
+        (void)retain(q, 2); SS_STACK_CALL(npu_queue_ops.notify_from_isr, q->ops.notify_from_isr)(q->context); return;
     }
     q->head = job->next;
     if (!q->head) q->tail = NULL;
     /* complete proves full idle and orders device writes. CPU consumers must
      * still invalidate their output lines before reading them. */
     atomic_store_explicit(&q->completed, job->fence.value, memory_order_release);
-    if (q->head && q->ops.start(q->context, &q->head->command->hardware,
-                              q->head->timeout_us) != 1) (void)retain(q, 3);
-    q->ops.notify_from_isr(q->context);
+    if (q->head && SS_STACK_CALL(npu_queue_ops.start, q->ops.start)(q->context, &q->head->command->hardware,
+                                                                   q->head->timeout_us) != 1) (void)retain(q, 3);
+    SS_STACK_CALL(npu_queue_ops.notify_from_isr, q->ops.notify_from_isr)(q->context);
 }
 int npu_queue_fence_status(const struct npu_queue *q, struct npu_queue_fence fence)
 {

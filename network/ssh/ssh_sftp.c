@@ -51,15 +51,15 @@ static const struct ssh_fs *fs_of(struct ssh_chan *ch) { return ch->conn->server
 static void release_replace(const struct ssh_env *env, struct sftp_replace *x)
 {
     if (!x) return;
-    if (x->target) env->release(env->ctx, x->target, x->target_bytes);
-    if (x->temp) env->release(env->ctx, x->temp, x->temp_bytes);
-    env->release(env->ctx, x, sizeof *x);
+    if (x->target) SS_STACK_CALL(ssh_env.release, env->release)(env->ctx, x->target, x->target_bytes);
+    if (x->temp) SS_STACK_CALL(ssh_env.release, env->release)(env->ctx, x->temp, x->temp_bytes);
+    SS_STACK_CALL(ssh_env.release, env->release)(env->ctx, x, sizeof *x);
 }
 
 bool ssh_sftp_start(struct ssh_chan *ch)
 {
     if (!fs_of(ch)) return false;
-    ch->sftp = ch->conn->server->env.alloc(ch->conn->server->env.ctx, sizeof *ch->sftp);
+    ch->sftp = SS_STACK_CALL(ssh_env.alloc, ch->conn->server->env.alloc)(ch->conn->server->env.ctx, sizeof *ch->sftp);
     return ch->sftp != NULL;
 }
 
@@ -72,13 +72,13 @@ void ssh_sftp_free(struct ssh_chan *ch)
     while (f->handles) {
         struct sftp_handle *h = f->handles;
         f->handles = h->next;
-        if (h->dir) fs->closedir(fs->ctx, h->fd);
-        else fs->close(fs->ctx, h->fd);
-        if (h->replace) fs->remove(fs->ctx, h->replace->temp);
+        if (h->dir) SS_STACK_CALL(ssh_fs.closedir, fs->closedir)(fs->ctx, h->fd);
+        else SS_STACK_CALL(ssh_fs.close, fs->close)(fs->ctx, h->fd);
+        if (h->replace) SS_STACK_CALL(ssh_fs.remove, fs->remove)(fs->ctx, h->replace->temp);
         release_replace(env, h->replace);
-        env->release(env->ctx, h, sizeof *h);
+        SS_STACK_CALL(ssh_env.release, env->release)(env->ctx, h, sizeof *h);
     }
-    env->release(env->ctx, f, sizeof *f);
+    SS_STACK_CALL(ssh_env.release, env->release)(env->ctx, f, sizeof *f);
     ch->sftp = NULL;
 }
 
@@ -189,11 +189,11 @@ static void new_handle(struct ssh_chan *ch, uint32_t req, int fd, bool dir, stru
     struct ssh_sftp *f = ch->sftp;
     const struct ssh_env *env = &ch->conn->server->env;
     const struct ssh_fs *fs = fs_of(ch);
-    struct sftp_handle *h = env->alloc(env->ctx, sizeof *h);
+    struct sftp_handle *h = SS_STACK_CALL(ssh_env.alloc, env->alloc)(env->ctx, sizeof *h);
     if (!h) {
-        if (dir) fs->closedir(fs->ctx, fd);
-        else fs->close(fs->ctx, fd);
-        if (replace) fs->remove(fs->ctx, replace->temp);
+        if (dir) SS_STACK_CALL(ssh_fs.closedir, fs->closedir)(fs->ctx, fd);
+        else SS_STACK_CALL(ssh_fs.close, fs->close)(fs->ctx, fd);
+        if (replace) SS_STACK_CALL(ssh_fs.remove, fs->remove)(fs->ctx, replace->temp);
         release_replace(env, replace);
         status(f, req, FX_FAILURE);
         return;
@@ -216,7 +216,7 @@ static void drop_handle(struct ssh_chan *ch, struct sftp_handle *gone)
     for (struct sftp_handle **p = &ch->sftp->handles; *p; p = &(*p)->next)
         if (*p == gone) { *p = gone->next; break; }
     release_replace(&ch->conn->server->env, gone->replace);
-    ch->conn->server->env.release(ch->conn->server->env.ctx, gone, sizeof *gone);
+    SS_STACK_CALL(ssh_env.release, ch->conn->server->env.release)(ch->conn->server->env.ctx, gone, sizeof *gone);
 }
 
 static char *copy_string(const struct ssh_env *env, const char *s, const char *suffix, uint32_t n, size_t *bytes)
@@ -229,7 +229,7 @@ static char *copy_string(const struct ssh_env *env, const char *s, const char *s
         ssh_text_u64(&t, n, 0);
     }
     *bytes = strlen(s) + strlen(tail) + 1;
-    char *out = env->alloc(env->ctx, *bytes);
+    char *out = SS_STACK_CALL(ssh_env.alloc, env->alloc)(env->ctx, *bytes);
     if (out) { memcpy(out, s, strlen(s)); memcpy(out + strlen(s), tail, strlen(tail) + 1); }
     return out;
 }
@@ -239,7 +239,7 @@ static int open_replace(struct ssh_chan *ch, const char *path, unsigned flags, s
 {
     const struct ssh_env *env = &ch->conn->server->env;
     const struct ssh_fs *fs = fs_of(ch);
-    struct sftp_replace *x = env->alloc(env->ctx, sizeof *x);
+    struct sftp_replace *x = SS_STACK_CALL(ssh_env.alloc, env->alloc)(env->ctx, sizeof *x);
     if (!x) return -ENOMEM;
     x->keep_tail = true;
     x->target = copy_string(env, path, NULL, 0, &x->target_bytes);
@@ -247,9 +247,9 @@ static int open_replace(struct ssh_chan *ch, const char *path, unsigned flags, s
     for (uint32_t n = 0;; n++) {
         x->temp = copy_string(env, path, ".part-", n, &x->temp_bytes);
         if (!x->temp) { release_replace(env, x); return -ENOMEM; }
-        int fd = fs->open(fs->ctx, x->temp, (flags & SSH_FS_READ) | SSH_FS_WRITE | SSH_FS_CREATE | SSH_FS_EXCLUSIVE);
+        int fd = SS_STACK_CALL(ssh_fs.open, fs->open)(fs->ctx, x->temp, (flags & SSH_FS_READ) | SSH_FS_WRITE | SSH_FS_CREATE | SSH_FS_EXCLUSIVE);
         if (fd >= 0) { *out = x; return fd; }
-        env->release(env->ctx, x->temp, x->temp_bytes);
+        SS_STACK_CALL(ssh_env.release, env->release)(env->ctx, x->temp, x->temp_bytes);
         x->temp = NULL;
         if (fd != -EEXIST) { release_replace(env, x); return fd; }
     }
@@ -262,21 +262,21 @@ static int finish_replace(struct ssh_chan *ch, int fd, struct sftp_replace *x)
     const struct ssh_fs *fs = fs_of(ch);
     int rc = 0;
     if (x->keep_tail) {
-        int orig = fs->open(fs->ctx, x->target, SSH_FS_READ);
+        int orig = SS_STACK_CALL(ssh_fs.open, fs->open)(fs->ctx, x->target, SSH_FS_READ);
         if (orig < 0) rc = orig;
         for (uint64_t off = x->written; orig >= 0;) {
-            long got = fs->read(fs->ctx, orig, off, ch->sftp->reply, SFTP_DATA_MAX);
+            long got = SS_STACK_CALL(ssh_fs.read, fs->read)(fs->ctx, orig, off, ch->sftp->reply, SFTP_DATA_MAX);
             if (got <= 0) { rc = (int)got; break; }
-            long put = fs->write(fs->ctx, fd, off, ch->sftp->reply, (size_t)got);
+            long put = SS_STACK_CALL(ssh_fs.write, fs->write)(fs->ctx, fd, off, ch->sftp->reply, (size_t)got);
             if (put != got) { rc = put < 0 ? (int)put : -EIO; break; }
             off += (uint64_t)got;
         }
-        if (orig >= 0) fs->close(fs->ctx, orig);
+        if (orig >= 0) SS_STACK_CALL(ssh_fs.close, fs->close)(fs->ctx, orig);
     }
-    int closed = fs->close(fs->ctx, fd);
+    int closed = SS_STACK_CALL(ssh_fs.close, fs->close)(fs->ctx, fd);
     if (!rc) rc = closed;
-    if (!rc) rc = fs->rename(fs->ctx, x->temp, x->target);
-    if (rc) fs->remove(fs->ctx, x->temp);
+    if (!rc) rc = SS_STACK_CALL(ssh_fs.rename, fs->rename)(fs->ctx, x->temp, x->target);
+    if (rc) SS_STACK_CALL(ssh_fs.remove, fs->remove)(fs->ctx, x->temp);
     return rc;
 }
 
@@ -325,10 +325,10 @@ static void serve(struct ssh_chan *ch, const uint8_t *msg, size_t len)
         if (type == FXP_FSTAT) {
             struct sftp_handle *h = handle_of(ch, &r);
             if (!h || h->dir) { status(f, id, FX_FAILURE); return; }
-            rc = fs->fstat(fs->ctx, h->fd, &st);
+            rc = SS_STACK_CALL(ssh_fs.fstat, fs->fstat)(fs->ctx, h->fd, &st);
         } else {
             if (!path_arg(&r, p0)) break;
-            rc = fs->stat(fs->ctx, p0, &st);
+            rc = SS_STACK_CALL(ssh_fs.stat, fs->stat)(fs->ctx, p0, &st);
         }
         if (rc < 0) { status(f, id, status_of(rc)); return; }
         struct ssh_wr w = begin(f, FXP_ATTRS, id);
@@ -354,7 +354,7 @@ static void serve(struct ssh_chan *ch, const uint8_t *msg, size_t len)
             status(f, id, FX_OK);
             return;
         }
-        rc = h ? fs->fstat(fs->ctx, h->fd, &st) : fs->stat(fs->ctx, p0, &st);
+        rc = h ? SS_STACK_CALL(ssh_fs.fstat, fs->fstat)(fs->ctx, h->fd, &st) : SS_STACK_CALL(ssh_fs.stat, fs->stat)(fs->ctx, p0, &st);
         status(f, id, rc < 0 ? status_of(rc) : st.size == size ? FX_OK : FX_OP_UNSUPPORTED);
         return;
     }
@@ -367,25 +367,25 @@ static void serve(struct ssh_chan *ch, const uint8_t *msg, size_t len)
                          (pflags & FXF_EXCL ? SSH_FS_EXCLUSIVE : 0) | (pflags & FXF_APPEND ? SSH_FS_APPEND : 0);
         struct sftp_replace *replace = NULL;
         if ((flags & SSH_FS_WRITE) && !(flags & (SSH_FS_TRUNCATE | SSH_FS_APPEND | SSH_FS_EXCLUSIVE)) &&
-            fs->stat(fs->ctx, p0, &st) == 0 && !st.directory && st.size)
+            SS_STACK_CALL(ssh_fs.stat, fs->stat)(fs->ctx, p0, &st) == 0 && !st.directory && st.size)
             rc = open_replace(ch, p0, flags, &replace);
         else
-            rc = fs->open(fs->ctx, p0, flags);
+            rc = SS_STACK_CALL(ssh_fs.open, fs->open)(fs->ctx, p0, flags);
         if (rc < 0) { status(f, id, status_of(rc)); return; }
         new_handle(ch, id, rc, false, replace);
         return;
     }
     case FXP_OPENDIR:
         if (!path_arg(&r, p0)) break;
-        rc = fs->opendir(fs->ctx, p0);
+        rc = SS_STACK_CALL(ssh_fs.opendir, fs->opendir)(fs->ctx, p0);
         if (rc < 0) { status(f, id, status_of(rc)); return; }
         new_handle(ch, id, rc, true, NULL);
         return;
     case FXP_CLOSE: {
         struct sftp_handle *h = handle_of(ch, &r);
         if (!h) { status(f, id, FX_FAILURE); return; }
-        rc = h->dir ? fs->closedir(fs->ctx, h->fd) : h->replace ? finish_replace(ch, h->fd, h->replace)
-                                                                : fs->close(fs->ctx, h->fd);
+        rc = h->dir ? SS_STACK_CALL(ssh_fs.closedir, fs->closedir)(fs->ctx, h->fd) : h->replace ? finish_replace(ch, h->fd, h->replace)
+                                                                : SS_STACK_CALL(ssh_fs.close, fs->close)(fs->ctx, h->fd);
         drop_handle(ch, h);
         status(f, id, rc < 0 ? status_of(rc) : FX_OK);
         return;
@@ -399,7 +399,7 @@ static void serve(struct ssh_chan *ch, const uint8_t *msg, size_t len)
         if (!h || h->dir) { status(f, id, FX_FAILURE); return; }
         if (n > SFTP_DATA_MAX) n = SFTP_DATA_MAX;
         struct ssh_wr w = begin(f, FXP_DATA, id);
-        long got = fs->read(fs->ctx, h->fd, off, f->reply + w.n + 4, n);
+        long got = SS_STACK_CALL(ssh_fs.read, fs->read)(fs->ctx, h->fd, off, f->reply + w.n + 4, n);
         if (got < 0) { status(f, id, status_of((int)got)); return; }
         if (!got) { status(f, id, FX_EOF); return; }
         ssh_put_u32(&w, (uint32_t)got);
@@ -415,7 +415,7 @@ static void serve(struct ssh_chan *ch, const uint8_t *msg, size_t len)
         const uint8_t *data = ssh_get_string(&r, &n);
         if (r.bad) break;
         if (!h || h->dir) { status(f, id, FX_FAILURE); return; }
-        long put = fs->write(fs->ctx, h->fd, off, data, n);
+        long put = SS_STACK_CALL(ssh_fs.write, fs->write)(fs->ctx, h->fd, off, data, n);
         if (put > 0 && h->replace) h->replace->written += (uint64_t)put;
         status(f, id, put < 0 ? status_of((int)put) : (size_t)put == n ? FX_OK : FX_FAILURE);
         return;
@@ -430,7 +430,7 @@ static void serve(struct ssh_chan *ch, const uint8_t *msg, size_t len)
         char name[256];
         /* Entries are taken while one more of the longest kind surely fits; a directory read is not rewound. */
         while (w.n + 2 * sizeof name + 128 < sizeof f->reply) {
-            rc = fs->readdir(fs->ctx, h->fd, name, sizeof name, &st);
+            rc = SS_STACK_CALL(ssh_fs.readdir, fs->readdir)(fs->ctx, h->fd, name, sizeof name, &st);
             if (rc < 0) { status(f, id, status_of(rc)); return; }
             if (!rc) break;
             ssh_put_cstring(&w, name);
@@ -445,15 +445,15 @@ static void serve(struct ssh_chan *ch, const uint8_t *msg, size_t len)
     }
     case FXP_REMOVE: case FXP_MKDIR: case FXP_RMDIR:
         if (!path_arg(&r, p0)) break;
-        rc = type == FXP_REMOVE ? fs->remove(fs->ctx, p0) : type == FXP_MKDIR ? fs->mkdir(fs->ctx, p0)
-                                                                              : fs->rmdir(fs->ctx, p0);
+        rc = type == FXP_REMOVE ? SS_STACK_CALL(ssh_fs.remove, fs->remove)(fs->ctx, p0) : type == FXP_MKDIR ? SS_STACK_CALL(ssh_fs.mkdir, fs->mkdir)(fs->ctx, p0)
+                                                                              : SS_STACK_CALL(ssh_fs.rmdir, fs->rmdir)(fs->ctx, p0);
         status(f, id, rc < 0 ? status_of(rc) : FX_OK);
         return;
     case FXP_RENAME:
         if (!path_arg(&r, p0) || !path_arg(&r, p1)) break;
         /* Version 3: renaming onto an existing name is an error. */
-        if (fs->stat(fs->ctx, p1, &st) == 0) { status(f, id, FX_FAILURE); return; }
-        rc = fs->rename(fs->ctx, p0, p1);
+        if (SS_STACK_CALL(ssh_fs.stat, fs->stat)(fs->ctx, p1, &st) == 0) { status(f, id, FX_FAILURE); return; }
+        rc = SS_STACK_CALL(ssh_fs.rename, fs->rename)(fs->ctx, p0, p1);
         status(f, id, rc < 0 ? status_of(rc) : FX_OK);
         return;
     case FXP_EXTENDED: {
@@ -471,7 +471,7 @@ static void serve(struct ssh_chan *ch, const uint8_t *msg, size_t len)
         if (n == 24 && !memcmp(name, "posix-rename@openssh.com", 24)) {
             /* rename(2): an existing target is replaced (OpenSSH PROTOCOL 4.3). */
             if (!path_arg(&r, p0) || !path_arg(&r, p1)) break;
-            rc = fs->rename(fs->ctx, p0, p1);
+            rc = SS_STACK_CALL(ssh_fs.rename, fs->rename)(fs->ctx, p0, p1);
             status(f, id, rc < 0 ? status_of(rc) : FX_OK);
             return;
         }

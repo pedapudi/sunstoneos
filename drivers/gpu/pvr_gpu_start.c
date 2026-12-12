@@ -3,6 +3,7 @@
  * pvr_device_info.c and pvr_rogue_cr_defs.h.
  * Copyright (c) 2023 Imagination Technologies Ltd. See LICENSE.pvr.
  */
+#include "sunstone_stack_callbacks.h"
 #include "pvr_gpu_start.h"
 #include "pvr_internal.h"
 #include <string.h>
@@ -87,7 +88,7 @@ static enum pvr_gpu_start_result fail(struct pvr_gpu_start *s, unsigned error)
 { s->error = error; s->phase = PVR_GPU_START_FAILED; return PVR_GPU_START_FAULT; }
 static int clock_now(struct pvr_gpu_start *s, uint64_t *now)
 {
-    if (!s->ops.now(s->context, now)) { fail(s, PVR_GPU_START_IO); return 0; }
+    if (!SS_STACK_CALL(pvr_gpu_start_ops.now, s->ops.now)(s->context, now)) { fail(s, PVR_GPU_START_IO); return 0; }
     if (*now < s->last_now) { fail(s, PVR_GPU_START_CLOCK); return 0; }
     s->last_now = *now;
     if (*now >= s->deadline) { fail(s, PVR_GPU_START_TIMEOUT); return 0; }
@@ -117,11 +118,11 @@ enum pvr_gpu_start_result pvr_gpu_start_poll(struct pvr_gpu_start *s)
     const struct pvr_gpu_start_step *op = &s->steps[s->index];
     int ok;
     switch (op->kind) {
-    case PUBLISH: ok = s->ops.publish(s->context); break;
+    case PUBLISH: ok = SS_STACK_CALL(pvr_gpu_start_ops.publish, s->ops.publish)(s->context); break;
     case CHECK_CLEAR:
     case WAIT_BOOT: {
 #ifdef SUNSTONE_A733_OS
-        ok=s->ops.started(s->context,&started);
+        ok=SS_STACK_CALL(pvr_gpu_start_ops.started, s->ops.started)(s->context,&started);
         if(ok && !started && op->kind==WAIT_BOOT){
             if(!clock_now(s,&now))return PVR_GPU_START_FAULT;
             a733_gpu_wait_set(&s->wait,now,A733_GPU_OBSERVE_US,s->deadline,A733_GPU_WAIT_RETRY);
@@ -132,7 +133,7 @@ enum pvr_gpu_start_result pvr_gpu_start_poll(struct pvr_gpu_start *s)
          * leaving the wait to the caller's next poll. */
         struct a733_gpu_spin wait = {0};
         for (;;) {
-            ok = s->ops.started(s->context, &started);
+            ok = SS_STACK_CALL(pvr_gpu_start_ops.started, s->ops.started)(s->context, &started);
             if (!ok || started || op->kind == CHECK_CLEAR) break;
             if (!clock_now(s, &now)) return PVR_GPU_START_FAULT;
             if (!a733_gpu_spin_again(&wait, now)) return PVR_GPU_START_AGAIN;
@@ -148,14 +149,14 @@ enum pvr_gpu_start_result pvr_gpu_start_poll(struct pvr_gpu_start *s)
         }
         break;
     }
-    case WRITE: ok = s->ops.write(s->context, op->offset, op->width, op->value); break;
-    case READ_FENCE: ok = s->ops.read(s->context, op->offset, op->width, &value); break;
+    case WRITE: ok = SS_STACK_CALL(pvr_gpu_start_ops.write, s->ops.write)(s->context, op->offset, op->width, op->value); break;
+    case READ_FENCE: ok = SS_STACK_CALL(pvr_gpu_start_ops.read, s->ops.read)(s->context, op->offset, op->width, &value); break;
     case READ_SLC:
-        ok = s->ops.read(s->context, op->offset, op->width, &value);
+        ok = SS_STACK_CALL(pvr_gpu_start_ops.read, s->ops.read)(s->context, op->offset, op->width, &value);
         if (ok) s->slc_value = (uint32_t)value & 2u;
         break;
     case WRITE_SLC:
-        ok = s->ops.write(s->context, op->offset, op->width, op->value | s->slc_value);
+        ok = SS_STACK_CALL(pvr_gpu_start_ops.write, s->ops.write)(s->context, op->offset, op->width, op->value | s->slc_value);
         break;
     case DELAY: {
 #ifdef SUNSTONE_A733_OS

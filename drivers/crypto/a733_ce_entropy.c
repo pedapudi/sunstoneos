@@ -1,4 +1,5 @@
 #include "a733_ce_entropy.h"
+#include "sunstone_stack_callbacks.h"
 #include <stddef.h>
 static void zero(void *p,size_t n)
 {volatile uint8_t *b=p;while (n--) *b++=0;}
@@ -16,7 +17,7 @@ static enum a733_ce_entropy_result retain(struct a733_ce_entropy *s)
 static int time_ok(struct a733_ce_entropy *s,uint64_t deadline)
 {
     uint64_t now;
-    return s->engine->binding.ops.now_us(s->engine->binding.cookie,&now)==1 && a733_deadline_admit(now,&s->last_now,deadline);
+    return SS_STACK_LOAD(a733_ce_ops.now_us, s->engine->binding.ops.now_us)(s->engine->binding.cookie,&now)==1 && a733_deadline_admit(now,&s->last_now,deadline);
 }
 static int output_ok(const struct a733_ce_entropy *s,const void *out,size_t n)
 {return a733_ranges_disjoint(s,sizeof(*s),out,n) && a733_ce_session_outside(s->engine,out,n);}
@@ -56,7 +57,7 @@ enum a733_ce_entropy_result a733_ce_entropy_request(struct a733_ce_entropy *s,si
         !output_ok(s,generation,sizeof(*generation)) || !s->next_generation) return finish(s,A733_CE_ENTROPY_INVALID);
     if (s->active) return finish(s,A733_CE_ENTROPY_BUSY);
     uint64_t now;
-    if (s->engine->binding.ops.now_us(s->engine->binding.cookie,&now)!=1 || now<s->last_now) return retain(s);
+    if (SS_STACK_LOAD(a733_ce_ops.now_us, s->engine->binding.ops.now_us)(s->engine->binding.cookie,&now)!=1 || now<s->last_now) return retain(s);
     s->last_now=now;
     if (now>=deadline) return finish(s,A733_CE_ENTROPY_INVALID);
     enum a733_ce_result claimed=a733_ce_session_claim(s->engine,s,offsetof(struct a733_ce_entropy,owned_session),

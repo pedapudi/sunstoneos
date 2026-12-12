@@ -1,4 +1,5 @@
 /* Shell rendering of typed registry snapshots. Clients only retain copies. */
+#include "sunstone_stack_callbacks.h"
 #include "obs-view.h"
 #include "obs-text.h"
 #include "sunstone_obs_owner.h"
@@ -104,7 +105,8 @@ struct os_obs_view *os_obs_view_open(const char *command, const char *filter)
     struct os_obs_view *v = calloc(1, sizeof *v);
     if (!v) return NULL;
     v->sel = sel;
-    v->next_row = sel->rates ? inventory_row : cursor_row;
+    v->next_row = sel->rates ? SS_STACK_BIND(os_obs_view.next_row, inventory_row)
+                            : SS_STACK_BIND(os_obs_view.next_row, cursor_row);
     if (filter) {
         size_t n = strlen(filter) + 1;
         v->filter = malloc(n);
@@ -116,7 +118,7 @@ struct os_obs_view *os_obs_view_open(const char *command, const char *filter)
 
 void os_obs_view_use_cursor(struct os_obs_view *v)
 {
-    if (!v->begun) v->next_row = cursor_row;
+    if (!v->begun) v->next_row = SS_STACK_BIND(os_obs_view.next_row, cursor_row);
 }
 
 void os_obs_view_begin(struct os_obs_view *v)
@@ -401,7 +403,7 @@ int os_obs_view_next(struct os_obs_view *v, const char **line, size_t *bytes)
     if (!v->begun) return -EINVAL;
     if (v->done) return 0;
     const char *group = v->sel->classes ? v->sel->classes[v->group] : NULL;
-    int rc = v->next_row(v, group, line, bytes);
+    int rc = SS_STACK_CALL(os_obs_view.next_row, v->next_row)(v, group, line, bytes);
     if (rc) return rc;
     if (group && v->sel->classes[++v->group]) {
         v->cursor = (struct ss_obs_cursor){0};
@@ -429,7 +431,7 @@ bool os_ssh_info_complete(void *ctx, const char *command, const char *prefix,
         struct ss_obs_cursor cur = {0};
         const char *class_name = sel->classes ? sel->classes[group] : NULL;
         while (next_entry(&cur, class_name, &e) == 1)
-            if (accepts(sel, e.path.data) && !strncmp(e.path.data, prefix, n)) emit(emit_ctx, e.path.data);
+            if (accepts(sel, e.path.data) && !strncmp(e.path.data, prefix, n)) SS_STACK_CALL(os_obs_view.emit, emit)(emit_ctx, e.path.data);
     } while (sel->classes && sel->classes[++group]);
     free(e.path.data);
     return true;

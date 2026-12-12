@@ -12,6 +12,8 @@
 #include "os_obs_devices.h"
 #endif
 #include "os.h"
+#include "sunstone_stack_callbacks.h"
+#include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
 #include "../board/application.h"
@@ -76,7 +78,6 @@ static struct bus buses[A733_I2C_BUS_COUNT];
 static TaskHandle_t owner;
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(i2c, owner_tcb);
-static StackType_t owner_stack[2048];
 static atomic_uint quiesce_wanted,quiesced;
 /* The buses whose header pins the OS took at boot (os_i2c_pins): a route whose pins a granted device holds is absent. */
 static unsigned routed_mask;
@@ -351,7 +352,8 @@ static void open_bus(struct bus *b,unsigned n)
     if(!ok)ABANDON(F_GATE,5);
     /* Bring-up of the controller: quiet registers first, then soft reset and the rate. */
     if(!controller_quiet(b))ABANDON(F_IDLE,rd(b->data->base+A733_I2C_STAT));
-    a733_i2c_engine_init(&b->engine,&(struct a733_i2c_io){engine_read,engine_write,b});
+    a733_i2c_engine_init(&b->engine,&(struct a733_i2c_io){SS_STACK_BIND(a733_i2c_io.read,engine_read),
+        SS_STACK_BIND(a733_i2c_io.write,engine_write),b});
     a733_i2c_engine_reset(&b->engine);
     if(!settle(reset_done,b,wall))ABANDON(F_RESET,rd(b->data->base+A733_I2C_SRST));
     /* INT_EN stays set while idle: INT_FLAG, and so the interrupt line, rises only after a START request. */
@@ -481,6 +483,8 @@ static struct os_quiesce i2c_quiesce={.owner=OS_QUIESCE_I2C,.order=OS_QUIESCE_DE
 /* Every image starts the owner: it touches no controller until an open, and sleeps on its notification until then. */
 int os_i2c_start(void)
 {
+    SS_STACK_TARGET(os_quiesce.step, quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_session_admitted()||!os_quiesce_register(&i2c_quiesce))return 0;
     for(unsigned n=0;n<A733_I2C_BUS_COUNT;++n){
         if(!(routed_mask&(1u<<n)))continue;
@@ -489,8 +493,7 @@ int os_i2c_start(void)
         b->gic=(struct gicv3_spi){GICD,b->data->intid};
         b->lines_open=b->lines_close=unsampled;
     }
-    owner=xTaskCreateStaticAffinitySet(os_i2c_task,"os-i2c",sizeof(owner_stack)/sizeof(owner_stack[0]),NULL,4,
-        owner_stack,&owner_tcb,1);
+    owner=os_guarded_task_create_affinity(os_i2c_task,"os-i2c",2048,NULL,4, &owner_tcb,1);
     return owner!=NULL;
 }
 

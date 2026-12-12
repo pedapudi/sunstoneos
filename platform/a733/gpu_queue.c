@@ -1,4 +1,5 @@
 /* Retained native compute queue backing and immutable GPU address space. */
+#include "sunstone_stack_callbacks.h"
 #include "a733_gpu_queue.h"
 #include "a733_range.h"
 #include "a733_gpu_mapping.h"
@@ -23,6 +24,15 @@ static const uint64_t heap_base[3] = {UINT64_C(0xda00000000), UINT64_C(0xe000000
 static size_t rounded(size_t n) { return (n + PAGE - 1) & ~(size_t)(PAGE - 1); }
 static uint64_t program_address(unsigned i)
 { return heap_base[i < 2 ? 1 : i < PVR_PROGRAM_CDM_RESUME ? 0 : 2] + 0x10000 + i * 0x50000u; }
+
+size_t a733_gpu_queue_uncached_bytes(void)
+{
+    /* The primary queue can hold one context. In the uncached case the
+     * job span replaces one of the fixed-size firmware object pages. */
+    return (PVR_COMPUTE_QUEUE_OBJECTS - 1) * PAGE +
+        rounded(program_address(PVR_PROGRAM_PDS_TERMINATE) - A733_GPU_QUEUE_JOB_GPU);
+}
+
 static int private_image(uintptr_t cpu, size_t bytes)
 {
     return cpu >= UINT32_C(0x41000000) && cpu < (uintptr_t)__device_pool_start &&
@@ -66,7 +76,7 @@ static int drop_leases(struct a733_gpu_queue *s)
     struct pvr_compute_queue *q = &s->component;
     while (q->lease_count) {
         const uint64_t address = q->lease[q->lease_count - 1].address;
-        if (s->lease_drop && !s->lease_drop(s, address)) return 0;
+        if (s->lease_drop && !SS_STACK_CALL(a733_gpu_queue.lease_drop, s->lease_drop)(s, address)) return 0;
         --q->lease_count;
     }
     return 1;
@@ -366,7 +376,7 @@ int a733_gpu_queue_create(struct a733_gpu_queue *s, const struct gpu_queue_conte
          * every other extent, the image and the pools, and records the lease so that no release gives it back while
          * the session runs. */
         uint64_t held; unsigned a;
-        if (!s->lease_of(s, r->address, &held, &a)) return cancel_create(s);
+        if (!SS_STACK_CALL(a733_gpu_queue.lease_of, s->lease_of)(s, r->address, &held, &a)) return cancel_create(s);
         q->lease[i].address = r->address;
         q->lease_count = i + 1;
         uint64_t bytes = held;
@@ -400,7 +410,7 @@ int a733_gpu_queue_create(struct a733_gpu_queue *s, const struct gpu_queue_conte
     *p = (struct pvr_compute_program_config){.bvnc=PVR_FW_A733_BVNC,
         .pds={heap_base[0],UINT64_C(1)<<32}, .usc={heap_base[1],USC_HEAP_BYTES},
         .general={heap_base[2],UINT64_C(0x2000000000)}, .excluded_count=7, .execution_cores=1,
-        .admission_token=s->ledger ? s->payload_memory.generation : s->payload_lease.generation, .admission_context=s, .admit=admit_programs};
+        .admission_token=s->ledger ? s->payload_memory.generation : s->payload_lease.generation, .admission_context=s, .admit=SS_STACK_BIND(pvr_compute_program_config.admit, admit_programs)};
     for (unsigned i=0; i<5; ++i)
         p->excluded[i]=(struct pvr_compute_program_span){q->firmware[i].storage.cpu,context_bytes[i],q->firmware_address[i]};
     unsigned char *payload=(unsigned char *)s->payload_extent.cpu;

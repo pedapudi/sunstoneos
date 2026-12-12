@@ -6,6 +6,7 @@
  * geometry and fragment queues with their timelines (pvr_queue.c). The ring
  * commands are the native renderer's (drivers/gpu/pvr_render_service.c),
  * which match pvr_queue.c's. */
+#include "sunstone_stack_callbacks.h"
 #include "sunstone_accel_obs.h"
 #include "a733_gpu_render.h"
 #ifdef SUNSTONE_GPU_VULKAN
@@ -774,8 +775,16 @@ static int step(struct a733_gpu_render *r)
         if (f < 0) return fault(r, GPU_QUEUE_MAINTENANCE, __LINE__);
         if (!f) return 0;
         if (!pvr_fw_heap_flushed(&r->heap)) return fault(r, GPU_QUEUE_MAINTENANCE, __LINE__);
-        const struct pvr_cccb_ops g = {now, geometry_read, geometry_write, barrier};
-        const struct pvr_cccb_ops f2 = {now, fragment_read, fragment_write, barrier};
+        const struct pvr_cccb_ops g = {
+            SS_STACK_BIND(pvr_cccb_ops.now, now),
+            SS_STACK_BIND(pvr_cccb_ops.read, geometry_read),
+            SS_STACK_BIND(pvr_cccb_ops.write, geometry_write),
+            SS_STACK_BIND(pvr_cccb_ops.barrier, barrier)};
+        const struct pvr_cccb_ops f2 = {
+            SS_STACK_BIND(pvr_cccb_ops.now, now),
+            SS_STACK_BIND(pvr_cccb_ops.read, fragment_read),
+            SS_STACK_BIND(pvr_cccb_ops.write, fragment_write),
+            SS_STACK_BIND(pvr_cccb_ops.barrier, barrier)};
         if (!pvr_cccb_init(&r->current->geometry, &g, r, &r->service->queue, RING_BYTES, fw(r, CONTEXT), r->deadline) ||
             !pvr_cccb_init(&r->current->fragment, &f2, r, &r->service->queue, RING_BYTES, fw(r, CONTEXT) + 152, r->deadline))
             return fault(r, GPU_QUEUE_SERVICE, __LINE__);

@@ -1,5 +1,6 @@
 #include "ssh-control.h"
 #include "sunstone_net.h"
+#include "sunstone_stack_callbacks.h"
 #include <stdatomic.h>
 #include <string.h>
 
@@ -13,7 +14,7 @@ struct request {
     char name[];
 };
 
-static void release_query(struct sunstone_net_query *q)
+void os_ssh_query_release(struct sunstone_net_query *q)
 {
     struct request *r = (struct request *)q;
     if (atomic_fetch_sub_explicit(&r->refs, 1, memory_order_acq_rel) == 1)
@@ -29,7 +30,7 @@ static void stop_query(struct ssh_cmd *cmd)
     if (r) {
         if (atomic_load_explicit(&r->call.state, memory_order_acquire) != SUNSTONE_NET_CALL_DONE)
             sunstone_net_query_cancel(&r->query);
-        release_query(&r->query);
+        os_ssh_query_release(&r->query);
         st[0] = 0;
     }
 }
@@ -92,7 +93,8 @@ static int query(struct ssh_cmd *cmd)
             return failure(cmd, ping ? "usage: ping HOST|gateway [TIMEOUT_MS]\n" : "usage: nslookup HOST [TIMEOUT_MS]\n", 2);
         r = sunstone_net_memory(sizeof *r + len + 1);
         if (!r) return failure(cmd, "out of memory\n", 1);
-        *r = (struct request){.query={.name=r->name, .deadline=now+wait, .release_owner=release_query},
+        *r = (struct request){.query={.name=r->name, .deadline=now+wait,
+            .release_owner=SS_STACK_BIND(sunstone_net_query.release_owner, os_ssh_query_release)},
             .call={.op=ping ? SUNSTONE_NET_CALL_PING : SUNSTONE_NET_CALL_LOOKUP,
                    .task=xTaskGetCurrentTaskHandle(), .query=&r->query}};
         memcpy(r->name, name, len + 1);
@@ -101,7 +103,7 @@ static int query(struct ssh_cmd *cmd)
         if (!sunstone_net_call_post(&r->call)) {
             r->query.status = SUNSTONE_NET_LINK_LOST;
             atomic_store_explicit(&r->call.state, SUNSTONE_NET_CALL_DONE, memory_order_release);
-            release_query(&r->query);
+            os_ssh_query_release(&r->query);
         }
     }
     if (atomic_load_explicit(&r->call.state, memory_order_acquire) != SUNSTONE_NET_CALL_DONE) {

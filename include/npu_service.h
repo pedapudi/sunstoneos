@@ -225,7 +225,9 @@ struct npu_service {
     TaskHandle_t worker;
     UBaseType_t affinity;
     StaticTask_t worker_state;
+#ifndef SUNSTONE_A733_OS
     StackType_t worker_stack[NPU_SERVICE_STACK_WORDS];
+#endif
     unsigned shared, members, running, next;
     struct npu_service_member *member;   /* client_count entries */
     struct npu_service_runtime_state *runtime; /* Null outside runtime mode. */

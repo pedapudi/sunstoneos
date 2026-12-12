@@ -2,6 +2,7 @@
  * the one NPU. Design, budgets and failure classes:
  * docs/designs/npu-breadth.md. */
 #include "npu_arch.h"
+#include "sunstone_stack_callbacks.h"
 #include "npu_runtime.h"
 #include "a733_range.h"
 #include "npu_pool.h"
@@ -1036,7 +1037,8 @@ static void start(struct npu_runtime *rt, unsigned i)
     ++rt->counters.steps[NPU_RUNTIME_STEP_START];
     uint64_t since = clock_us(rt);
     int started = npu_service_start(&rt->service, i, i + 1, rt->slot[i].timeout_us,
-                                    a733_counter_clock_now, rt->startup->providers.counter);
+                                    SS_STACK_BIND(npu_service_start.clock_us, a733_counter_clock_now),
+                                    rt->startup->providers.counter);
     timed(rt, NPU_RUNTIME_STEP_START, since);
     if (started == 2) {
         set_state(&rt->slot[i], NPU_RUNTIME_READY);
@@ -1202,8 +1204,19 @@ static int bind(struct npu_runtime *rt, struct a733_npu_startup *startup, const 
         for (unsigned j = 0; !resident && j < i; ++j) if (clients[j] == clients[i]) return 0;
     }
     rt->startup = startup;
-    const struct npu_service_activation activation = {startup->task, prepared, rt};
+    const struct npu_service_activation activation = {startup->task, SS_STACK_BIND(npu_service.prepared, prepared), rt};
     static const struct npu_service_runtime hooks = {request, step, finished, closed, 1};
+    SS_STACK_TABLE(npu_controller_ops.read, operations, read);
+    SS_STACK_TABLE(npu_controller_ops.write, operations, write);
+    SS_STACK_TABLE(npu_controller_ops.microseconds, operations, microseconds);
+    SS_STACK_TABLE(npu_controller_ops.delay, operations, delay);
+    SS_STACK_TABLE(npu_controller_ops.barrier, operations, barrier);
+    SS_STACK_TABLE(npu_controller_ops.publish, operations, publish);
+    SS_STACK_TABLE(npu_controller_ops.finish, operations, finish);
+    SS_STACK_TABLE(npu_runtime_hooks.request, hooks, request);
+    SS_STACK_TABLE(npu_runtime_hooks.step, hooks, step);
+    SS_STACK_TABLE(npu_runtime_hooks.finished, hooks, finished);
+    SS_STACK_TABLE(npu_runtime_hooks.closed, hooks, closed);
     if (!npu_service_init_deferred(&rt->service, &operations, rt, &rt->native.memory.image, rt->commands,
             rt->slots + 1, priority, affinity, &activation) || !npu_service_share(&rt->service) ||
         !npu_service_runtime(&rt->service, &hooks, rt))
@@ -1259,7 +1272,7 @@ int npu_runtime_load_resident(struct npu_runtime *rt, unsigned slot, unsigned mo
     s->model = model; s->resident_load = 1; set_state(s, NPU_RUNTIME_LOADING);
     xTaskNotifyGive(rt->service.worker);
     while (state(s) == NPU_RUNTIME_LOADING && good(rt))
-        if (!wait()) return -1;
+        if (!SS_STACK_CALL(npu_runtime_load_resident.wait, wait)()) return -1;
     if (state(s) != NPU_RUNTIME_READY || !good(rt)) return -1;
     /* Workspace and padding initialize once, before any device can use them. */
     memset((void *)s->read.cpu, 0, s->read.bytes);
@@ -1438,7 +1451,7 @@ static int restart_ready(void *cookie)
 int npu_runtime_restart_enable(struct npu_runtime *rt, int (*irq)(void *))
 {
     if (!good(rt) || !rt->bound || !rt->service.irq_bound || !irq) return 0;
-    return npu_service_restart_enable(&rt->service, irq, restart_ready);
+    return npu_service_restart_enable(&rt->service, irq, SS_STACK_BIND(npu_service.restart_ready, restart_ready));
 }
 void npu_runtime_restart_retain(struct npu_runtime *rt)
 {

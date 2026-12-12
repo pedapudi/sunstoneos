@@ -12,7 +12,7 @@ From the disassembly and symbol table of each image the check builds:
 - the direct call graph: bl and b to the first instruction of a function;
 - every task creation: a call of xTaskCreateStatic, xTaskCreateStaticAffinitySet or one of the OS and kit wrappers
   (CREATE), with its entry function taken from the argument register (an adrp and add pair, adr or mov). A creation
-  whose entry is loaded from an unnamed constant array of function pointers (the board's task list in apps/board/main.c)
+  whose entry is loaded from a constant array (including the board's guarded stack records in apps/board/main.c)
   creates one task for each function in the array that no other creation in the same function names;
 - the tasks that register: a creation whose entry function reaches sunstone_deadline_register through direct calls,
   without passing another task creation.
@@ -78,7 +78,9 @@ CHECK_INPUTS = ['apps/os', 'apps/board', 'runtime/deadline.c', 'include/sunstone
 OBJDUMP = '/usr/lib/llvm-21/bin/llvm-objdump'
 # The task creations: the function and the argument register that holds the new task's entry function.
 CREATE = {'xTaskCreateStatic': 0, 'xTaskCreateStaticAffinitySet': 0, 'os_task_create_static': 1,
-          'os_task_create_static_affinity_set': 1, 'ss_task_create_static_affinity_set': 0}
+          'os_task_create_static_affinity_set': 1, 'ss_task_create_static_affinity_set': 0,
+          'os_guarded_task_create_words': 0, 'os_guarded_task_create_affinity_words': 0,
+          'os_guarded_task_create_runtime': 0}
 # The registration entry points: each takes one slot (runtime/deadline.c).
 REGISTER = ('sunstone_deadline_register', 'sunstone_deadline_register_index')
 # The roots of the terms outside the start list.
@@ -145,6 +147,9 @@ class Image:
         self.sites = []                  # (address, creating function, entry or None, [array candidates])
         create = {a: CREATE[n] for n in CREATE for a in self.byname.get(n, ())}
         anonymous = collections.defaultdict(set)
+        board_stacks = self.symbols.get(BOARD_ROOT + '.functions')
+        board_start = set(self.byname.get(BOARD_ROOT, ()))
+        board_references_stacks = False
         text = subprocess.run([OBJDUMP, '-d', '--no-show-raw-insn', str(path)], capture_output=True, text=True,
                               check=True).stdout
         function_line = re.compile(r'^([0-9a-f]+) <.+>:$')
@@ -195,21 +200,30 @@ class Image:
                 regs.pop(destination, None)
                 continue
             regs[destination] = value
+            if (board_stacks is not None and current in board_start and
+                    board_stacks['st_value'] <= value < board_stacks['st_value'] + board_stacks['st_size']):
+                board_references_stacks = True
             if value not in self.funcs and not named(value):
                 anonymous[current].add(value)
-        # A creation whose entry is loaded: the functions of the unnamed constant arrays its function addresses.
+        # A creation whose entry is loaded covers the entries of the array
+        # referenced by the creator, excluding entries already named directly.
         named_entries = collections.defaultdict(set)
         for _, function, entry in self.sites:
             if entry:
                 named_entries[function].add(entry)
+        board_loops = sum(function in board_start and entry is None for _, function, entry in self.sites)
         resolved = []
         for here, function, entry in self.sites:
             candidates = []
             if entry is None:
-                for address in sorted(anonymous[function]):
-                    run = self.pointer_run(address)
-                    if len(run) >= 2:
-                        candidates += [f for f in run if f not in named_entries[function] and f not in candidates]
+                if function in board_start and board_stacks is not None:
+                    if board_references_stacks and board_loops == 1:
+                        candidates = [f for f in self.stack_entries(board_stacks) if f not in named_entries[function]]
+                else:
+                    for address in sorted(anonymous[function]):
+                        run = self.pointer_run(address)
+                        if len(run) >= 2:
+                            candidates += [f for f in run if f not in named_entries[function] and f not in candidates]
             resolved.append((here, function, entry, candidates))
         self.sites = resolved
         self.stop = set(create)
@@ -246,6 +260,20 @@ class Image:
                     offset += 8
                 return run
         return []
+
+    def stack_entries(self, table):
+        """Read the entry pointers in a linked array of os_task_stack_bound records."""
+        section = self.elf.get_section(table['st_shndx'])
+        assert section.name == 'sunstone_os_task_stacks' and section['sh_flags'] & 7 == 2, table.name
+        layout = struct.Struct('<QII')  # include/sunstone_task_stack.h
+        size = table['st_size']
+        data = self.read(table['st_value'], size)
+        assert size and size % layout.size == 0 and len(data) == size, table.name
+        entries = []
+        for entry, declared, _ in layout.iter_unpack(data):
+            assert declared and entry in self.funcs and entry not in entries, table.name
+            entries.append(entry)
+        return entries
 
     def name(self, address):
         return self.funcs[address][1]
@@ -504,11 +532,11 @@ def mutant_image(build, elf, output, tag, chosen, mutate):
 
 def second_rtc_task(text):
     """apps/os/rtc.c with a second registering task created in its start entry."""
-    creation = 'owner=xTaskCreateStaticAffinitySet(os_rtc_task,"os-rtc",'
-    assert text.count(creation) == 1, 'apps/os/rtc.c no longer creates its owner task as the mutant expects'
-    text = text.replace('int os_rtc_start(void)\n{', 'static StackType_t second_stack[1024];static StaticTask_t second_tcb;\n'
-                        'int os_rtc_start(void)\n{', 1)
-    return text.replace(creation, '(void)xTaskCreateStaticAffinitySet(os_rtc_task,"os-rtc-2",1024,NULL,4,second_stack,'
+    start = 'int os_rtc_start(void)\n{'
+    creation = 'owner=os_guarded_task_create_affinity(os_rtc_task,"os-rtc",'
+    assert text.count(start) == text.count(creation) == 1, 'apps/os/rtc.c no longer creates its owner as expected'
+    text = text.replace(start, 'static StaticTask_t second_tcb;\n' + start, 1)
+    return text.replace(creation, '(void)os_guarded_task_create_affinity(os_rtc_task,"os-rtc-2",2048,NULL,4,'
                         '&second_tcb,1);\n    ' + creation, 1)
 
 
@@ -539,8 +567,8 @@ def main():
         return compare(changed, header)
     first = '%s/%s' % (args.elf[0].parent.name, args.elf[0].name)
     # Mutant 1: a second registering task in the RTC entry, column unchanged.
-    rtc = ROOT / 'apps/os/rtc.c'
-    elf = mutant_image(args.mutant_build, args.elf[0], args.output, 'mutant-rtc', lambda p: p == rtc, second_rtc_task)
+    elf = mutant_image(args.mutant_build, args.elf[0], args.output, 'mutant-rtc',
+                       lambda p: p.match('apps/os/rtc.c'), second_rtc_task)
     caught = [r for r in mutated(elf, text) if 'rtc creates 2 registering tasks' in r]
     assert caught, 'the mutant with a second registering RTC task passed the comparison'
     # Mutant 2: the image's tables built with the RTC column raised by one, no new task.

@@ -1,0 +1,21 @@
+--- a/newlib/libc/stdio/fopen.c
++++ b/newlib/libc/stdio/fopen.c
+@@ -112,4 +112,5 @@
+ #endif
+ #include "local.h"
++#include "sunstone_stack_callbacks.h"
+ 
+ FILE *
+@@ -143,8 +144,8 @@
+   fp->_flags = flags;
+   fp->_cookie = (void *) fp;
+-  fp->_read = __sread;
+-  fp->_write = __swrite;
+-  fp->_seek = __sseek;
+-  fp->_close = __sclose;
++  fp->_read = SS_STACK_BIND(newlib.file.read, __sread);
++  fp->_write = SS_STACK_BIND(newlib.file.write, __swrite);
++  fp->_seek = SS_STACK_BIND(newlib.file.seek, __sseek);
++  fp->_close = SS_STACK_BIND(newlib.file.close, __sclose);
+ 
+   if (fp->_flags & __SAPP)

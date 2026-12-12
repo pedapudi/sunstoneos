@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* Original bounded implementation of Bluetooth Core BR/EDR L2CAP basic mode.
  * Published kernel wire structures are retained in external reference fixtures. */
+#include "sunstone_stack_callbacks.h"
 #include "bt_l2cap.h"
 #include "bt_classic_memory.h"
 #include "a733_range.h"
@@ -153,7 +154,7 @@ static int initialize(struct bt_l2cap *q,struct bt_acl *a,uint16_t mtu,uint64_t 
        !bt_range_disjoint(channels,channel_bytes,tx_pool,tx_bytes) ||
        !bt_acl_lower_disjoint(a,tx_pool,tx_bytes)))return -1;
     if(bootstrap&&(bootstrap!=&a->hci->transport.binding||!bootstrap->firmware_generation||
-        !bootstrap->uart_generation||bootstrap->current(bootstrap->context,bootstrap->firmware_generation,bootstrap->uart_generation)!=1))return -1;
+        !bootstrap->uart_generation||SS_STACK_LOAD(bt_h4_binding.current, bootstrap->current)(bootstrap->context,bootstrap->firmware_generation,bootstrap->uart_generation)!=1))return -1;
     for(unsigned i=0;i<BT_ACL_TX_SLOTS;++i)if(a->packets[i].state!=BT_ACL_TX_FREE)return -1;
     if(!bootstrap)for(unsigned i=0;i<a->hci->transport.count;++i){
         const struct bt_h4_record *r=&a->hci->transport.records[i];
@@ -196,7 +197,7 @@ int bt_l2cap_open_with_mtu(struct bt_l2cap *q,uint64_t link,uint16_t psm,uint16_
     for(unsigned i=0;i<q->channel_count;++i)if(q->channels[i].state==BT_L2CAP_UNUSED){slot=i;break;}
     if(slot==q->channel_count)return BT_L2CAP_EXHAUSTED;
     if(!free_pdu(bt_l2cap_tx_pdus(q),bt_l2cap_tx_count(q)))return 0;
-    if(q->authorize(q->context,link,psm,0)!=1)return -1;
+    if(SS_STACK_LOAD(bt_l2cap.authorize, q->authorize)(q->context,link,psm,0)!=1)return -1;
     struct bt_l2cap_channel c={.generation=q->next_channel,.link=link,.deadline=bound,.local_cid=(uint16_t)q->next_cid,
         .psm=psm,.local_mtu=receive_mtu,.remote_mtu=672,.state=BT_L2CAP_CONNECTING};
     uint8_t bytes[4];put16(bytes,psm);put16(bytes+2,c.local_cid);
@@ -387,7 +388,7 @@ static int peer_request(struct bt_l2cap *q,struct bt_l2cap_pdu *rx,const uint8_t
         }
         if(remote<0x40)result=6;
         if(!(psm&1) || (psm&0x100))result=2;
-        if(!result) {int allow=q->authorize(q->context,rx->link,(uint16_t)psm,1);
+        if(!result) {int allow=SS_STACK_LOAD(bt_l2cap.authorize, q->authorize)(q->context,rx->link,(uint16_t)psm,1);
             if(allow!=1)result=allow<0 ? 3 : 2;}
         if(!result && (slot==q->channel_count || q->next_cid>0xffff || q->next_channel==UINT64_MAX))result=4;
         unsigned local=0;

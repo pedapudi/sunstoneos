@@ -1,3 +1,4 @@
+#include "sunstone_stack_callbacks.h"
 #include "a733_radio_session.h"
 #include "a733_radio_profile.h"
 #include "a733_range.h"
@@ -22,7 +23,7 @@ static int outside(struct a733_radio_session *s,const void *p,size_t n)
     return 1;
 }
 static int owner(struct a733_radio_session *s)
-{return s && s->self==s && xTaskGetCurrentTaskHandle()==s->config.owner_task && s->platform->ops.current(s->platform->cookie)==1;}
+{return s && s->self==s && xTaskGetCurrentTaskHandle()==s->config.owner_task && SS_STACK_LOAD(a733_radio_platform_ops.current, s->platform->ops.current)(s->platform->cookie)==1;}
 static int enter(struct a733_radio_session *s)
 {
     if(!owner(s))return 0;unsigned expected=0;
@@ -48,7 +49,7 @@ static enum a733_radio_session_result fail_at(struct a733_radio_session *s,unsig
 #define fail(s) fail_at((s),(unsigned)__LINE__)
 static int now(struct a733_radio_session *s,uint64_t *out)
 {
-    return s->platform->ops.now_us(s->platform->cookie,out)==1&&
+    return SS_STACK_LOAD(a733_radio_platform_ops.now_us, s->platform->ops.now_us)(s->platform->cookie,out)==1&&
         a733_deadline_admit(*out,&s->last_now,s->platform->config.lifetime_deadline_us);
 }
 enum a733_radio_session_result a733_radio_session_retain(struct a733_radio_session *s)
@@ -57,7 +58,7 @@ enum a733_radio_session_result a733_radio_session_retain(struct a733_radio_sessi
     return leave(s,fail_at(s,0)); /* An outside retain is not a session failure site. */
 }
 static uint64_t profile_now(const struct a733_radio_session *s)
-{uint64_t t=0;if(s->platform->ops.now_us)(void)s->platform->ops.now_us(s->platform->cookie,&t);return t;}
+{uint64_t t=0;if(s->platform->ops.now_us)(void)SS_STACK_LOAD(a733_radio_platform_ops.now_us, s->platform->ops.now_us)(s->platform->cookie,&t);return t;}
 static enum a733_radio_session_result live(struct a733_radio_session *s)
 {
     const uint64_t began=profile_now(s);

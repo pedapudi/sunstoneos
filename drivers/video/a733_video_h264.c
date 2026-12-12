@@ -4,6 +4,7 @@
 /* Bounded operation adapted from Linux Cedrus70dd4ee72eb2d5793c62e71c14e3aba78e5a4e56
  * cedrus_h264.c (Jens Kuske/Bootlin), and checked against pinned A733 instructions.
  * Source/license identities are recorded in apps/h264/sources.json. */
+#include "sunstone_stack_callbacks.h"
 #include "a733_video_h264.h"
 #include "a733_range.h"
 #include "a733_h264_high.h"
@@ -217,13 +218,13 @@ static int fail(struct a733_h264_run *r){r->state=A733_H264_FAULT;return -1;}
 static int live(struct a733_h264_run *r)
 {
     uint64_t now;
-    if(r->ops.now_us(r->context,&now)!=1||!a733_deadline_admit(now,&r->last_now,r->deadline))return fail(r);
+    if(SS_STACK_CALL(a733_h264_ops.now_us, r->ops.now_us)(r->context,&now)!=1||!a733_deadline_admit(now,&r->last_now,r->deadline))return fail(r);
     return 1;
 }
 static int read_reg(struct a733_h264_run *r,uint32_t off,uint32_t *out)
-{return live(r)==1&&r->ops.read(r->context,r->token,off,out,r->deadline)==1&&live(r)==1?1:fail(r);}
+{return live(r)==1&&SS_STACK_CALL(a733_h264_ops.read, r->ops.read)(r->context,r->token,off,out,r->deadline)==1&&live(r)==1?1:fail(r);}
 static int write_reg(struct a733_h264_run *r,uint32_t off,uint32_t value)
-{return live(r)==1&&r->ops.write(r->context,r->token,off,value,r->deadline)==1&&live(r)==1?1:fail(r);}
+{return live(r)==1&&SS_STACK_CALL(a733_h264_ops.write, r->ops.write)(r->context,r->token,off,value,r->deadline)==1&&live(r)==1?1:fail(r);}
 static int begin(struct a733_h264_run *r,const struct a733_h264_ops *o,void *v,
                     const struct a733_h264_job *j,uint64_t d)
 {
@@ -369,7 +370,7 @@ int a733_h264_poll(struct a733_h264_run *r)
     switch(r->state){
     case A733_H264_ACQUIRE:{
         uint64_t previous=r->token;
-        result=r->ops.acquire(r->context,&r->job,r->deadline,&r->token);
+        result=SS_STACK_CALL(a733_h264_ops.acquire, r->ops.acquire)(r->context,&r->job,r->deadline,&r->token);
         if(!r->token||(previous&&previous!=r->token)||(result!=0&&result!=1)||live(r)!=1)return fail(r);
         if(result)r->state=A733_H264_HASH;
         break;}
@@ -390,7 +391,7 @@ int a733_h264_poll(struct a733_h264_run *r)
             r->state=A733_H264_PREPARE;r->index=0;
         }break;
     case A733_H264_PREPARE:
-        result=r->ops.prepare(r->context,r->token,&r->job,r->deadline);
+        result=SS_STACK_CALL(a733_h264_ops.prepare, r->ops.prepare)(r->context,r->token,&r->job,r->deadline);
         if((result!=0&&result!=1)||live(r)!=1)return fail(r);
         if(result)r->state=A733_H264_CHECK;
         break;
@@ -445,7 +446,7 @@ int a733_h264_poll(struct a733_h264_run *r)
         if(write_reg(r,0x228,r->status&7)!=1)return -1;
         r->state=A733_H264_COPY;break;
     case A733_H264_COPY:
-        result=r->ops.copied(r->context,r->token,r->deadline);
+        result=SS_STACK_CALL(a733_h264_ops.copied, r->ops.copied)(r->context,r->token,r->deadline);
         if((result!=0&&result!=1)||live(r)!=1)return fail(r);
         if(result){
             if(r->job.profile!=A733_H264_LEGACY){r->state=A733_H264_COPIED;return 1;}

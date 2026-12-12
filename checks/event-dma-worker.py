@@ -32,6 +32,7 @@ def main():
 #include <stdatomic.h>
 #include <setjmp.h>
 #include <stdio.h>
+#include "sunstone_stack_callbacks.h"
 #define SUNSTONE_A733_OS 1
 #define configNUMBER_OF_CORES 2
 #define A733_DMA_CHANNELS 2
@@ -170,7 +171,8 @@ int main(void){
         unit, binary = args.output / (name + '.c'), args.output / name
         unit.write_text(prelude + helpers + body + cases)
         command = ['clang-21', '-std=c11', '-O1', '-g', '-Wall', '-Wextra',
-                   '-Wno-unused-function', '-fsanitize=address,undefined', str(unit), '-o', str(binary)]
+                   '-Wno-unused-function', '-fsanitize=address,undefined', '-I', str(ROOT / 'include'),
+                   str(unit), '-o', str(binary)]
         build = subprocess.run(command, capture_output=True, text=True)
         (args.output / (name + '-build.log')).write_text(build.stdout + build.stderr)
         assert build.returncode == 0, build.stdout + build.stderr

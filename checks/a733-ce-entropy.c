@@ -12,6 +12,7 @@ struct model {
 
     struct a733_clock_token token;
     struct device_memory_pool pool;
+    struct device_memory_allocation record;
     struct device_memory_lease lease;
     struct a733_ce_entropy service;
     struct a733_ce_config config;
@@ -88,7 +89,7 @@ static void setup(struct model *m,unsigned cold)
     assert(a733_clock_leases_init(&m->registry,now,m,A733_CLOCK_HOLDERS(m->clock_holders)));
     a733_clock_mask_t shared=A733_CLOCK_PERI0|A733_CLOCK_REF|A733_CLOCK_OSC|A733_CLOCK_FABRIC|A733_CLOCK_RC16M;
     assert(a733_clock_acquire(&m->registry,5,shared,A733_CLOCK_CE,10000,&m->token)==A733_CLOCK_OK);
-    assert(device_memory_pool_init(&m->pool,(uintptr_t)m->pages,0x41000000,sizeof(m->pages)));
+    assert(device_memory_pool_init(&m->pool,(uintptr_t)m->pages,0x41000000,sizeof(m->pages),&m->record,1));
     struct device_memory_extent e;
     assert(device_memory_acquire(&m->pool,5,4096,&m->lease,&e));
     m->config=(struct a733_ce_config){.owner=5,.handoff=7,.deadline_us=10000,

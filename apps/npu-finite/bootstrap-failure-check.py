@@ -69,13 +69,20 @@ def main():
                 put(reserved + fields['admitted'], 1, 4)
                 put(reserved + fields['pool'], pool)
                 put(app + app_fields['pool'], pool)
-                put(pool + im.layouts['device_memory_pool']['initialized'], 1, 4)
+                pool_fields = im.layouts['device_memory_pool']
+                put(pool + pool_fields['initialized'], 1, 4)
                 # This guard checks consistency of an already admitted parent;
                 # zero-valued lease/allocation fields match both private copies.
                 extent_bytes = im.layouts['device_memory_extent']['bytes']
                 for extent in (reserved + fields['extent'], app + app_fields['extent']):
                     put(extent + extent_bytes, 1085440)  # baseline reserved bytes
-                slot = pool + im.layouts['device_memory_pool']['allocations']
+                slot = pool + pool_fields['allocations']
+                if 'allocation_capacity' in pool_fields:
+                    records = pool + 4096
+                    put(slot, records)
+                    put(pool + pool_fields['allocation_capacity'], 1, 4)
+                    put(pool + pool_fields['issued'], 1, 4)
+                    slot = records
                 put(slot + im.layouts['device_memory_allocation']['state'], 2, 4)
         state = {'failures': [], 'suspended': False, 'polls': 0, 'activations': 0}
 

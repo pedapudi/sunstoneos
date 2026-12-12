@@ -28,8 +28,8 @@ SEQUENCE_CASES = [
     ('single', 'q->handle[h]=(struct ss_npu_queue_handle){.group=to};', 'q->handle[h-1]=(struct ss_npu_queue_handle){.group=to};'),
     ('backpressure', 'tail-atomic_load_explicit(&q->released,memory_order_acquire)>=q->depth',
      'tail-atomic_load_explicit(&q->released,memory_order_acquire)>q->depth'),
-    ('timeout', 'if(!q->consuming||q->backend.finish(q->context,q->consuming)!=1)goto fail;',
-     'if(!q->consuming)goto fail;(void)q->backend.finish(q->context,q->consuming);'),
+    ('timeout', 'if(!q->consuming||SS_STACK_CALL(npu_queue_backend.finish, q->backend.finish)(q->context,q->consuming)!=1)goto fail;',
+     'if(!q->consuming)goto fail;(void)SS_STACK_CALL(npu_queue_backend.finish, q->backend.finish)(q->context,q->consuming);'),
     ('cancel', """    if(!ready(q)||!out)return -1;
     const unsigned r=""", """    if(!producer(q)||!out)return -1;
     const unsigned r="""),

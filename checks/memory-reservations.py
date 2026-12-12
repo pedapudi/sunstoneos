@@ -29,6 +29,7 @@ LARGE_GRAPH = ['-DSUNSTONE_NPU_LARGE_GRAPH', '-DSUNSTONE_NPU_SINGLE_CORE', '-DSU
 BLOCKS = ['-DTEST_POOL_STRIDE=0x200000']
 LOCAL_CASES = {
     'unaligned-2mib': (0x41500000, 0x41700000, [], 512 + 512),
+    'declared-3mib': (0x41500000, 0x41800000, [], 768 + 512),
     'large-graph': (0x41600000, 0x41a00000, LARGE_GRAPH, 1024 + 512),
     'unaligned-2mib-blocks': (0x41500000, 0x41700000, BLOCKS, 2 + 1),
     'aligned-2mib-blocks': (0x41a00000, 0x41c00000, BLOCKS, 1 + 1),
@@ -100,7 +101,9 @@ def main():
                     '-no-pie', '-DPREPARED_POOLS', f'-DPOOL_START={start:#x}', f'-DPOOL_END={end:#x}', *extra,
                     'checks/memory-reservations-local.c', 'platform/a733/memory_reservations.c',
                     'platform/a733/memory_uncached.c'] + runtime + ['-o', str(local)] +
-                    [f'-Wl,--defsym={k}={v:#x}' for k, v in symbols.items()])
+                    [f'-Wl,--defsym={k}={v:#x}' for k, v in symbols.items()] + [
+                    '-Wl,--defsym=__device_pool_records_start=fixture_wb_records',
+                    '-Wl,--defsym=__device_pool_records_end=fixture_wb_records+' + str((end - start) // 4096 * 40)])
                 text = run('local-' + name, [str(local)])
                 counts = dict(item.split('=') for item in text.split('\n')[0].split()[1:])
                 assert int(counts['total']) == expected, counts
@@ -138,6 +141,8 @@ monitor_entry: ret
 .section .bss,"aw",@nobits
 .balign 4096
 .skip 8192
+.globl __a733_device_record_size
+.set __a733_device_record_size, 40
 ''')
             obj = out / 'layout.o'
             run('layout-compile', [clang, '--target=aarch64-none-elf', '-c', str(fixture), '-o', str(obj)])
@@ -150,13 +155,15 @@ monitor_entry: ret
                     cmd.append('--defsym=__device_pool_size=' + str(pool))
                 return run(name, cmd, success)
             current = ROOT / 'platform/a733/link.ld'
+            larger = 3 * 1024 * 1024
+            outside = 15 * 1024 * 1024
             if args.mode == 'capacity':
-                link('capacity', current, 2097152)
+                link('capacity', current, larger)
                 _, symbols, _ = elf(out / 'capacity.elf')
-                assert symbols['__device_pool_end'] - symbols['__device_pool_start'] == 2097152
+                assert symbols['__device_pool_end'] - symbols['__device_pool_start'] == larger
                 assert symbols['__device_pool_end'] <= 0x41f00000
-                assert 'registry capacity' in link('too-large', current, 2097152 + 4096, success=False)
-                results['capacity'] = {'accepted_bytes': 2097152, 'rejected_bytes': 2097152 + 4096}
+                assert 'image RAM reservation' in link('too-large', current, outside, success=False)
+                results['capacity'] = {'accepted_bytes': larger, 'rejected_bytes': outside}
             else:
                 link('baseline', baseline)
                 link('default', current)
@@ -172,8 +179,14 @@ monitor_entry: ret
                 assert start >= reserved_symbols['__heap_end'] and end <= 0x41f00000
                 assert reserved_sections.pop('.device_pool')['type'] == 'SHT_NOBITS'
                 assert reserved_sections == old_sections, 'existing allocated sections changed'
+                records_start = reserved_symbols['__device_pool_records_start']
+                records_end = reserved_symbols['__device_pool_records_end']
+                assert reserved_symbols['__heap_end'] <= records_start <= records_end <= start
+                assert records_end - records_start == 65536 // 4096 * 40
                 assert 'complete pages' in link('partial-page', current, 4097, success=False)
-                assert 'registry capacity' in link('too-large', current, 2097152 + 4096, success=False)
+                link('larger-reserved', current, larger)
+                _, larger_symbols, _ = elf(out / 'larger-reserved.elf')
+                assert larger_symbols['__device_pool_end'] - larger_symbols['__device_pool_start'] == larger
                 assert 'reservation' in link('outside-image', current, 1048576, heap=15 * 1024 * 1024, success=False)
                 results['link'] = {'default_matches_baseline': args.baseline_revision,
                                    'start': start, 'end': end, 'pool_bytes': end - start,

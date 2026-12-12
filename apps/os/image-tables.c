@@ -6,6 +6,7 @@
 #include "application.h"
 #include "irq_table.h"
 #include "a733_smp_placement.h"
+#include "sunstone_stack_callbacks.h"
 #include "../board/application.h"
 #ifdef SUNSTONE_A733_OS_USB_JPEG
 #include "../jpeg/a733_jpeg_application.h"
@@ -24,10 +25,12 @@ extern int ss_kernel_admit_owner_tasks(unsigned count);
 #endif
 _Static_assert(SUNSTONE_APPLICATION_TASK_COUNT <= UINT_MAX - configNUMBER_OF_CORES,
                "The application's declared task count exceeds the scheduler's index type");
+const unsigned os_stack_task_base __attribute__((used, retain)) =
+    configNUMBER_OF_CORES + SUNSTONE_APPLICATION_TASK_COUNT;
 
 int os_scheduler_tasks_prepare(void)
 {
-    unsigned count = configNUMBER_OF_CORES + SUNSTONE_APPLICATION_TASK_COUNT;
+    unsigned count = os_stack_task_base;
 #ifdef SUNSTONE_A733_OS_GPU
     unsigned peers;
     if (!os_application_gpu_peer_capacity(&peers) || peers > UINT_MAX - count) return 0;
@@ -75,6 +78,9 @@ int os_board_providers_init(const struct a733_native_usb_config *config,void (*f
 {
     const struct os_session *session=os_session_admitted();
     if(!session)return 0;
+    SS_STACK_ARRAY(os_applications.task_privileged,os_applications,task_privileged);
+    SS_STACK_ARRAY(os_applications.pins,os_applications,pins);
+    SS_STACK_ARRAY(os_applications.start,os_applications,start);
     size_t count=0;
     if(a733_board_host_workload(session->board.workload))pck_clients[count++].id=session->board.pck_client;
     if(session->granted&OS_GRANT_NPU)pck_clients[count++].id=session->npu.pck_client;
@@ -94,7 +100,8 @@ int os_board_providers_init(const struct a733_native_usb_config *config,void (*f
 #ifdef SUNSTONE_A733_OS_VIDEO_ENCODE
     register_media_pck(OS_PCK_VIDEO_ENCODE,&count);
 #endif
-    return a733_native_usb_init_clients(&providers.shared,config,board_live,fail,NULL,
+    return a733_native_usb_init_clients(&providers.shared,config,
+        SS_STACK_BIND(a733_native_usb.live,board_live),fail,NULL,
         rail_holders,rail_holder_count,clock_holders,clock_holder_count,pck_clients,count);
 }
 #ifdef SUNSTONE_APPLICATION_ENTRY
@@ -110,8 +117,6 @@ const struct ss_application ss_application = {0};
 #define APPLICATION_ROW "os-core"
 #endif
 __attribute__((used,retain,aligned(8))) uint8_t ss_result_record[OS_RESULT_FIXED_BYTES];
-/* The grant's span table: the most inputs and outputs a session holds. */
-struct ss_span ss_grant_spans[SS_SESSION_FACTS_MAX];
 /* The start entries and supervised tasks of the OS services (apps/os/os-services.h). */
 OS_START_PROTOTYPES
 /* One deadline slot for each task of the image that can register a deadline owner (apps/os/os-services.h,

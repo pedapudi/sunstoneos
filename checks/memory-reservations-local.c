@@ -16,6 +16,10 @@
 #if defined(TEST_POOL_STRIDE)
 const uintptr_t a733_local_pool_stride = TEST_POOL_STRIDE;
 #endif
+/* Match the linker reservation in the local translation fixture. */
+_Static_assert(sizeof(struct device_memory_allocation) == 40, "fixture record size");
+struct device_memory_allocation fixture_wb_records[(POOL_END - POOL_START) / DEVICE_MEMORY_PAGE];
+
 static unsigned translations, fault_block = UINT32_MAX;
 unsigned aarch64_device_cache_stride(void) { return 64; }
 int aarch64_device_cache(enum aarch64_cache_op op, uintptr_t cpu, size_t bytes)

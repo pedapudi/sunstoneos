@@ -40,7 +40,11 @@ int a733_qualification_boot(uint64_t epoch,uint64_t deadline);
 int a733_qualification_local(unsigned core,uint64_t epoch);
 _Noreturn void a733_qualification_worker_done(unsigned core);
 _Noreturn void a733_qualification_terminal_el0(unsigned core);
+#ifdef SUNSTONE_A733_OS_STACK_WATERMARK
+_Noreturn void a733_qualification_captured(unsigned core, uint64_t el1_stack_used, uint64_t python_stack_used);
+#else
 _Noreturn void a733_qualification_captured(unsigned core);
+#endif
 void a733_qualification_system_save(uint64_t *out);
 _Noreturn void a733_qualification_system_restore(unsigned core,const uint64_t *saved);
 _Noreturn void a733_qualification_off(unsigned core);

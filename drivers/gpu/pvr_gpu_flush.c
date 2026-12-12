@@ -2,6 +2,7 @@
  * MMU cache command semantics adapted from pvr_mmu.c and pvr_rogue_fwif.h.
  * Copyright (c) 2023 Imagination Technologies Ltd. See LICENSE.pvr.
  */
+#include "sunstone_stack_callbacks.h"
 #include "pvr_gpu_flush.h"
 #include "pvr_gpu_crumb.h"
 #include "pvr_internal.h"
@@ -54,7 +55,7 @@ static enum pvr_gpu_flush_result fail_at(struct pvr_gpu_flush *s, unsigned error
 }
 static int clock_now(struct pvr_gpu_flush *s, uint64_t *now)
 {
-    if (!s->ops.now(s->context,now)) { fail(s,PVR_GPU_FLUSH_IO); return 0; }
+    if (!SS_STACK_CALL(pvr_gpu_flush_ops.now, s->ops.now)(s->context,now)) { fail(s,PVR_GPU_FLUSH_IO); return 0; }
     if (*now<s->last_now || *now<s->control->last_now || *now<s->queue->last_now) {
         fail(s,PVR_GPU_FLUSH_CLOCK); return 0;
     }
@@ -83,11 +84,11 @@ enum pvr_gpu_flush_result pvr_gpu_flush_poll(struct pvr_gpu_flush *s)
     uint64_t now;
     if (!clock_now(s,&now)) return PVR_GPU_FLUSH_FAULT;
     if (s->phase==PVR_GPU_FLUSH_PUBLISH) {
-        if (!s->ops.publish(s->context)) return fail(s,PVR_GPU_FLUSH_IO);
+        if (!SS_STACK_CALL(pvr_gpu_flush_ops.publish, s->ops.publish)(s->context)) return fail(s,PVR_GPU_FLUSH_IO);
         s->phase=PVR_GPU_FLUSH_SUBMIT;
     } else if (s->phase==PVR_GPU_FLUSH_SUBMIT) {
         const struct pvr_gpu_control *c=s->control;
-        if (c->executed && !c->executed(c->context,&s->executed_before)) return fail(s,PVR_GPU_FLUSH_IO);
+        if (c->executed && !SS_STACK_CALL(pvr_gpu_service_config.executed, c->executed)(c->context,&s->executed_before)) return fail(s,PVR_GPU_FLUSH_IO);
         enum pvr_ccb_result r=pvr_ccb_submit(s->queue,s->command,now,s->deadline,&s->token);
         if (r==PVR_CCB_AGAIN) {
             if (!service(s)) return PVR_GPU_FLUSH_FAULT;
@@ -106,7 +107,7 @@ enum pvr_gpu_flush_result pvr_gpu_flush_poll(struct pvr_gpu_flush *s)
                 }
             }
             if (s->consumed) {
-                if (!c->executed(c->context,&s->executed_after)) return fail(s,PVR_GPU_FLUSH_IO);
+                if (!SS_STACK_CALL(pvr_gpu_service_config.executed, c->executed)(c->context,&s->executed_after)) return fail(s,PVR_GPU_FLUSH_IO);
                 if (s->executed_after!=s->executed_before) s->phase=PVR_GPU_FLUSH_COMPLETE;
             }
         } else {

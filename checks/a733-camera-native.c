@@ -25,6 +25,7 @@ static struct a733_counter_clock counter;
 static struct a733_rail_token supply;
 static struct a733_camera_boot_record boot;
 static struct device_memory_pool pool;
+static struct device_memory_allocation pool_records[2];
 static uint32_t common[0x2000/4],parser[0x1000/4],route[0x100/4],vipp[0x140/4],dma[0x1000/4],mmu[0x20000/4];
 enum { DEEP_SLOTS = 7 };
 static uint8_t sensor[65536],device_image[2*DEEP_SLOTS*A733_CAMERA_SLOT_BYTES];
@@ -385,7 +386,8 @@ static void setup(void)
     assert(a733_media_clock_init(&media,&mc,&mo,&pm,&pm.clocks,&pm.gpu,2,&lease));
     size_t pool_bytes=EXPECTED_TABLE_BYTES+8192+IMAGE_BYTES+A733_CAMERA_PAGE_ROUND(A733_CAMERA_FRAME_BYTES)>2097152?0x2000000:0x200000;
     void *ram=mmap((void *)0x48000000,pool_bytes,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);
-    assert(ram==(void *)0x48000000);assert(device_memory_pool_init(&pool,(uintptr_t)ram,POOL_PHYSICAL,pool_bytes));
+    assert(ram==(void *)0x48000000);assert(device_memory_pool_init(&pool,(uintptr_t)ram,POOL_PHYSICAL,pool_bytes,
+        pool_records,sizeof(pool_records)/sizeof(pool_records[0])));
     struct a733_camera_native_config config={&boot,&media,&pm.clocks,&pm.pins,&pm.rails,&supply,&pm.provider,&locks,camera_task};
     struct device_memory_pool old_pool=pool;
     assert(a733_camera_native_init(ram,&config)==0 && !memcmp(&pool,&old_pool,sizeof(pool)));

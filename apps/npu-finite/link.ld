@@ -62,6 +62,13 @@ SECTIONS {
     ASSERT(!DEFINED(__npu_large_graph) || __heap_end <= 0x41600000,
            "image state overlaps the large graph pool")
     .device_pool (DEFINED(__npu_large_graph) ? 0x41600000 : .) (NOLOAD) : {
+        /* The allocator never reads an unissued record. Its metadata stays in
+         * write-back RAM alongside, but outside, the DMA backing. */
+        . = DEFINED(__a733_device_record_size) && DEFINED(__device_pool_size) && __device_pool_size ? ALIGN(8) : .;
+        __device_pool_records_start = .;
+        . += DEFINED(__a733_device_record_size) && DEFINED(__device_pool_size) ?
+             (__device_pool_size / 4096) * __a733_device_record_size : 0;
+        __device_pool_records_end = .;
         . = DEFINED(__device_pool_size) && __device_pool_size ? ALIGN(4096) : .;
         __device_pool_start = .;
         . += DEFINED(__device_pool_size) ? __device_pool_size : 0;
@@ -69,11 +76,9 @@ SECTIONS {
     } > RAM
     ASSERT(!DEFINED(__device_pool_size) || (__device_pool_size % 4096) == 0,
            "device pool must contain complete pages")
-    ASSERT(!DEFINED(__device_pool_size) ||
-           (!DEFINED(__npu_large_graph) && __device_pool_size <= 2097152) ||
-           (DEFINED(__npu_large_graph) && __device_pool_size == 4194304 &&
-            __device_pool_start == 0x41600000 && __device_pool_end == 0x41a00000),
-           "device pool exceeds allocation registry capacity")
+    ASSERT(!DEFINED(__npu_large_graph) ||
+           (__device_pool_start == 0x41600000 && __device_pool_end == 0x41a00000),
+           "large NPU graph requires its admitted pool span")
     ASSERT(__device_pool_start == __device_pool_end || __device_pool_end <= 0x41f00000,
            "device pool exceeds image RAM reservation")
     /* Optional complete L2 block: never share cached and uncached aliases. */

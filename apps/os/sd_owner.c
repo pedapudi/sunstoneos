@@ -9,6 +9,7 @@
  *
  * os_large_device() here replaces the read-only binding's entry for the loader (large_sd.c names its own
  * os_sd_open_owner_device in this build) and returns a proxy whose requests the owner runs. */
+#include <sunstone_stack_callbacks.h>
 #include "FreeRTOS.h"
 #include "sunstone_task_capacity.h"
 #include "task.h"
@@ -58,7 +59,6 @@ static StaticEventGroup_t ready_storage;
 static EventGroupHandle_t ready_group;
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(sd_owner, owner_tcb);
-static StackType_t owner_stack[OWNER_STACK_WORDS];
 static const struct os_sd_hw *hw;
 static struct request *active_write; /* The owner alone accesses this pointer. */
 static int is_write(enum kind kind)
@@ -169,7 +169,11 @@ static enum os_quiesce_result storage_quiesce_step(struct os_quiesce *q)
 static struct os_quiesce storage_quiesce={.owner=OS_QUIESCE_STORAGE,
     .order=OS_QUIESCE_DEVICES,.step=storage_quiesce_step};
 int os_sd_quiesce_register(void)
-{return os_quiesce_register(&storage_quiesce);}
+{
+    SS_STACK_TARGET(os_quiesce.step, storage_quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
+    return os_quiesce_register(&storage_quiesce);
+}
 
 /* The waiter is read before `done` is stored, because the request lives on the waiter's stack and is gone once the waiter
  * sees `done`. The main task waits in its OS wait (post), which a notification on its own index ends. */
@@ -222,15 +226,18 @@ static void serve(struct request *r)
         os_sd_write_progress(OS_SD_BOUND_WRITE_US);
     }
     switch (r->kind) {
-    case K_READ: ok = d->sync.read(d->sync.context, r->sector, r->count, r->buffer) == 1; break;
+    case K_READ:
+        ok = SS_STACK_CALL(os_sd_hw.sync_read, d->sync.read)(d->sync.context, r->sector, r->count, r->buffer) == 1;
+        break;
     case K_ASYNC_READ:
         /* The loader's pipelined request: start it, sleep until it finishes, and leave the verdict in `done`. */
-        ok = d->async.submit(d->async.context, r->sector, r->count, r->buffer) == 1 && hw->wait_async();
+        ok = SS_STACK_CALL(os_sd_hw.async_submit, d->async.submit)(d->async.context, r->sector, r->count, r->buffer) == 1 &&
+            SS_STACK_CALL(os_sd_hw.wait_async, hw->wait_async)();
         break;
     case K_WRITE:
     case K_CLASSIFIED_WRITE:
         if (retirement_write(r->kind == K_WRITE ? FWR_PHASE_RAW : r->phase, r->token))
-            ok = hw->write_piece(r->sector, r->count, r->source);
+            ok = SS_STACK_CALL(os_sd_hw.write_piece, hw->write_piece)(r->sector, r->count, r->source);
         retirement_written(ok);
         break;
     case K_WRITE_RANGE: {
@@ -242,7 +249,7 @@ static void serve(struct request *r)
         ok = 1;
         while (left && ok) {
             uint32_t n = fwr_write_piece_sectors(sector, left, d->buffer_sectors, unit_sectors);
-            ok = retirement_write(FWR_PHASE_DATA, r->token) && hw->write_piece(sector, n, data);
+            ok = retirement_write(FWR_PHASE_DATA, r->token) && SS_STACK_CALL(os_sd_hw.write_piece, hw->write_piece)(sector, n, data);
             retirement_written(ok);
             if (ok && left > n && os_quiesce_requested(&storage_quiesce)) ok = 0;
             sector += n; left -= n; data += (size_t)n * 512u;
@@ -251,17 +258,18 @@ static void serve(struct request *r)
     }
     case K_TRANSACTION: ok = retirement_event(r->event, r->operation, &r->token); break;
     case K_ENABLE:
-        ok = !writes_enabled && transaction.session != UINT32_MAX && hw->enable_writes(r->source, r->bytes);
+        ok = !writes_enabled && transaction.session != UINT32_MAX &&
+            SS_STACK_CALL(os_sd_hw.enable_writes, hw->enable_writes)(r->source, r->bytes);
         if(ok){writes_enabled=1;ok=retirement_enable();}
         break;
-    case K_UNIT: ok = hw->allocation_unit(&r->value); break;
-    case K_REGION: ok = hw->set_write_region(r->buffer, r->bytes); break;
+    case K_UNIT: ok = SS_STACK_CALL(os_sd_hw.allocation_unit, hw->allocation_unit)(&r->value); break;
+    case K_REGION: ok = SS_STACK_CALL(os_sd_hw.set_write_region, hw->set_write_region)(r->buffer, r->bytes); break;
     case K_RELEASE_REGION:
-        ok = !transaction.active && !transaction.failed && hw->release_write_region(r->buffer, r->bytes);
+        ok = !transaction.active && !transaction.failed && SS_STACK_CALL(os_sd_hw.release_write_region, hw->release_write_region)(r->buffer, r->bytes);
         break;
     case K_CLOSE:
         if(writes_enabled&&(atomic_load_explicit(&retirement,memory_order_acquire)&255u))break;
-        hw->close();ok=hw->closed&&hw->closed();
+        SS_STACK_CALL(os_sd_hw.close, hw->close)();ok=hw->closed&&SS_STACK_CALL(os_sd_hw.closed, hw->closed)();
         if(ok){atomic_store(&closed,1);atomic_store_explicit(&storage_state,SD_CLOSED,memory_order_release);}
         else atomic_store_explicit(&storage_state,SD_FAILED,memory_order_release);
         break;
@@ -301,8 +309,8 @@ static int owner_quiesce_step(void)
             diag_word(),SUNSTONE_CRUMB_HERE());
         return 1;
     }
-    hw->close();
-    if(!hw->closed||!hw->closed()){
+    SS_STACK_CALL(os_sd_hw.close, hw->close)();
+    if(!hw->closed||!SS_STACK_CALL(os_sd_hw.closed, hw->closed)()){
         atomic_store_explicit(&storage_state,SD_FAILED,memory_order_release);
         (void)os_quiesce_fault(&storage_quiesce,SUNSTONE_CRUMB_FAIL_BOARD<<12|0x904,
             diag_word(),SUNSTONE_CRUMB_HERE());
@@ -405,7 +413,7 @@ static void main_wait(uint64_t limit, int (*done)(void), const _Atomic uint64_t 
             limit = atomic_load_explicit(write_until_us, memory_order_acquire);
         if (sunstone_deadline_now_us() >= limit) return;
         board_service_progress(OS_SERVICE_APPLICATION);
-        if (os_application_wait_unless(limit, done) == SUNSTONE_DEADLINE_ERROR) return;
+        if (os_application_wait_unless(limit, SS_STACK_BIND(app_wait_unless, done)) == SUNSTONE_DEADLINE_ERROR) return;
     }
 }
 /* Set when the loader has released the card (os_large_device_close): it posts no request after that. */
@@ -477,7 +485,7 @@ int os_sd_pins(struct a733_pin_handoff *pins) { return pins != NULL; }
 int os_sd_start(void)
 {
     ready_group = xEventGroupCreateStatic(&ready_storage);
-    owner = os_task_create_static(NULL, owner_main, "sd-owner", OWNER_STACK_WORDS, NULL, OWNER_PRIORITY, owner_stack, &owner_tcb);
+    owner = os_guarded_task_create(owner_main, "sd-owner", OWNER_STACK_WORDS, NULL, OWNER_PRIORITY, &owner_tcb);
     return ready_group != NULL && owner != NULL;
 }
 
@@ -545,7 +553,9 @@ static int proxy_poll(void *c)
 const struct os_large_device *os_large_device(void)
 {
     if (!start()) return 0;
-    proxy = (struct os_large_device){{NULL, proxy_read, hw->sectors}, {NULL, proxy_submit, proxy_poll},
+    proxy = (struct os_large_device){
+        {NULL, SS_STACK_BIND(fat32_device.read, proxy_read), hw->sectors},
+        {NULL, SS_STACK_BIND(fat32_async.submit, proxy_submit), SS_STACK_BIND(fat32_async.poll, proxy_poll)},
                                      hw->device->partition_first, hw->device->partition_sectors, hw->device->buffers, hw->device->buffer_sectors};
     return &proxy;
 }
@@ -642,9 +652,16 @@ static int write_region(uint8_t *base, size_t bytes)
 static int writer_device(struct fwr_device *d)
 {
     if (!hw || atomic_load(&ready) != 1) return 0;
-    *d = (struct fwr_device){.context = NULL, .read = writer_read, .write = writer_write, .yield = NULL, .write_start = writer_write_start, .write_status = writer_write_status, .sectors = hw->sectors,
-                             .au_sectors = unit_sectors, .max_write_sectors = hw->device->buffer_sectors,
-                             .transaction=writer_transaction,.write_classified=writer_classified};
+    SS_STACK_TARGET(fwr_device.yield, 0);
+    *d = (struct fwr_device){
+        .context = NULL, .read = SS_STACK_BIND(fwr_device.read, writer_read),
+        .write = SS_STACK_BIND(fwr_device.write, writer_write), .yield = NULL,
+        .write_start = SS_STACK_BIND(fwr_device.write_start, writer_write_start),
+        .write_status = SS_STACK_BIND(fwr_device.write_status, writer_write_status), .sectors = hw->sectors,
+        .au_sectors = unit_sectors, .max_write_sectors = hw->device->buffer_sectors,
+        .transaction = SS_STACK_BIND(fwr_device.transaction, writer_transaction),
+        .write_classified = SS_STACK_BIND(fwr_device.write_classified, writer_classified),
+    };
     return 1;
 }
 
@@ -698,10 +715,10 @@ int ss_storage_owner_stats(struct ss_storage_owner_stats *out)
 {
     if (!out || atomic_load_explicit(&ready,memory_order_acquire)!=1) return 0;
     uint64_t now = sunstone_deadline_now_us();
-    uint64_t slept = atomic_load(&idle_us) + hw->owner_sleep_us();
-    *out = (struct ss_storage_owner_stats){now - first_us, slept, atomic_load(&wake_count) + hw->owner_wakes(),
+    uint64_t slept = atomic_load(&idle_us) + SS_STACK_CALL(os_sd_hw.owner_sleep_us, hw->owner_sleep_us)();
+    *out = (struct ss_storage_owner_stats){now - first_us, slept, atomic_load(&wake_count) + SS_STACK_CALL(os_sd_hw.owner_wakes, hw->owner_wakes)(),
                                                      0, atomic_load(&owner_core_mask), atomic_load(&caller_core_mask)};
-    hw->irq_counts(out->irq_entries, &out->irq_stray, &out->irq_recheck);
+    SS_STACK_CALL(os_sd_hw.irq_counts, hw->irq_counts)(out->irq_entries, &out->irq_stray, &out->irq_recheck);
     for (unsigned c = 0; c < 8; ++c) if (out->irq_entries[c]) out->irq_cores |= 1u << c;
     return 1;
 }

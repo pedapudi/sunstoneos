@@ -32,9 +32,7 @@ int board_identity_prepare(uint64_t deadline)
     for(unsigned i=0;i<inputs;++i)
         if(a733_cpu_coherence_publish(in[i].address,in[i].bytes,deadline)!=1)return 0;
     /* The sealed session's device grant; the session decode later ties it to the workload. */
-    const uint8_t *sealed=board_session_sealed();
-    const struct ss_session_header *h=sealed?(const void *)(sealed+SS_SESSION_PREFIX_BYTES):NULL;
-    if(h&&(h->devices&SS_DEVICE_AUDIO_HEADSET)){
+    if(os_session_devices()&SS_DEVICE_AUDIO_HEADSET){
         if(!os_headset_identity||!os_headset_identity(s,deadline))return 0;
     }else{
         /* Only the radio station and the headset read the profile span and the chip ID; any other session leaves them

@@ -1,6 +1,8 @@
 /* One finite staged CPU recognition. Service callbacks run on their existing
  * owners. Only the final per-core terminal stops the scheduler context. */
 #include "cpu-return.h"
+#include "os-task.h"
+#include "sunstone_stack_callbacks.h"
 #include "sunstone_task_capacity.h"
 #include "cpu-return-step.h"
 #include "quiesce.h"
@@ -34,7 +36,6 @@ static atomic_uint failing,prefail;
 static atomic_uint_fast64_t failing_since_us;
 static StaticTask_t terminal_state[8];
 SS_LINKED_TASKS(terminal, terminal_state);
-static StackType_t terminal_stack[8][1024];
 static TaskHandle_t terminal_handle[8];
 /* The site is the detail; the caller symbolizes the failing check. */
 __attribute__((noinline)) static _Noreturn void fail(unsigned detail)
@@ -137,12 +138,14 @@ int os_cpu_return_start(void)
 #else
     if(board.session.workload!=2||board.session.deadline_us<=OS_CPU_RETURN_RESERVE_US+10000)return 0;
 #endif
-    providers.shared.locks.deadline=return_lock_deadline;
-    providers.shared.pin_native.locks.now=return_pin_now;
+    providers.shared.locks.deadline=SS_STACK_BIND(a733_platform_locks.deadline,return_lock_deadline);
+    providers.shared.pin_native.locks.now=SS_STACK_BIND(a733_pin_lock.now,return_pin_now);
+    SS_STACK_TARGET(os_quiesce.step,pmic_quiesce_step);
+    SS_STACK_TARGET(os_quiesce.step,terminal_quiesce_step);
     if(!os_quiesce_register(&pmic_quiesce)||!os_quiesce_register(&terminal_quiesce))return 0;
     for(unsigned c=0;c<8;++c){
-        terminal_handle[c]=xTaskCreateStaticAffinitySet(terminal,"os-cpu-return",1024,(void *)(uintptr_t)c,
-            configMAX_PRIORITIES-1,terminal_stack[c],&terminal_state[c],(UBaseType_t)1<<c);
+        terminal_handle[c]=os_guarded_task_create_affinity(terminal,"os-cpu-return",1024,(void *)(uintptr_t)c,
+            configMAX_PRIORITIES-1,&terminal_state[c],(UBaseType_t)1<<c);
         if(!terminal_handle[c])return 0;
     }
     return 1;
@@ -328,6 +331,7 @@ void os_cpu_return_supervise(void)
         since=os_cpu_return_failing()?atomic_load_explicit(&failing_since_us,memory_order_acquire):now;
         atomic_store_explicit(&return_since_us,since,memory_order_release);
     }
+    SS_STACK_TARGET(os_quiesce.note,board_fail_note);
     if(os_cpu_return_expired(now,since,OS_FAILURE_RETURN_US)){
         os_quiesce_expire();os_quiesce_note_faults(board_fail_note);fail(0x742);}
     if(os_quiesce_step(board_fail_note)!=OS_QUIESCE_DONE)return;

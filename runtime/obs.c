@@ -1,6 +1,7 @@
 /* Registry entries own their schema and snapshots. Only the directory and
  * acquiring a reference need the task mutex. A reader with a reference copies
  * atomic words under the sole publisher's sequence count. */
+#include "sunstone_stack_callbacks.h"
 #include "sunstone_obs_owner.h"
 #include "os_obs_memory.h"
 #include <errno.h>
@@ -191,7 +192,7 @@ static int make_schema(struct ss_obs_object *o, const struct ss_obs_schema *def)
 
 static void destroy(struct ss_obs_object *o)
 {
-    if (o->release) o->release(o->ctx);
+    if (o->release) SS_STACK_CALL(ss_obs_def.release, o->release)(o->ctx);
     os_obs_free(o->scratch);
     os_obs_free(o->words);
     os_obs_free(o->schema);
@@ -392,6 +393,8 @@ int ss_app_obs_register(const char *instance, const struct ss_obs_schema *schema
     strcat(path, app);
     strcat(path, "/");
     strcat(path, instance);
+    SS_STACK_TARGET(ss_obs_def.read, 0);
+    SS_STACK_TARGET(ss_obs_def.release, 0);
     struct ss_obs_def def = { .path = path, .schema = *schema };
     int error = register_object(&def, true, writer);
     os_obs_free(path);
@@ -672,7 +675,7 @@ int ss_obs_read(struct ss_obs_reader *reader, struct ss_obs_buf *buf)
         row->id = o->id;
         row->count = o->schema->count;
         struct os_obs_output out = {row, o->schema};
-        return o->read(o->ctx, &out);
+        return SS_STACK_CALL(ss_obs_def.read, o->read)(o->ctx, &out);
     }
     uint64_t seq = atomic_load_explicit(&o->sequence, memory_order_acquire);
     if (seq & 1) return -EAGAIN;

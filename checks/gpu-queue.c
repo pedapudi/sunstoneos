@@ -604,10 +604,10 @@ static void pool_pages(unsigned *wb, unsigned *nc)
 {
     *wb = *nc = 0;
     struct device_memory_pool *w = a733_memory_reservations_init(), *n = a733_memory_uncached_init();
-    for (unsigned i = 0; i < DEVICE_MEMORY_MAX_ALLOCATIONS; ++i) {
+    for (unsigned i = 0; i < w->issued; ++i)
         if (w->allocations[i].state != DEVICE_MEMORY_FREE) *wb += w->allocations[i].pages;
+    for (unsigned i = 0; i < n->issued; ++i)
         if (n->allocations[i].state != DEVICE_MEMORY_FREE) *nc += n->allocations[i].pages;
-    }
 }
 /* --wrap counters of the two architecture helpers and the queue.
  * Every maintenance call on the output region must clean and invalidate:

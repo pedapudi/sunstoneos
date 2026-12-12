@@ -5,6 +5,7 @@
  * Emma <liujuan1@reuuimllatech.com>
  * 2013.6.6 Mintow <duanmintao@allwinnertech.com>
  * sunxi-uart-ng.h and sunxi-uart-ng-core.c, Linux BSP. */
+#include "sunstone_stack_callbacks.h"
 #include "a733_uart.h"
 #include "a733_range.h"
 
@@ -81,7 +82,7 @@ static int fault(struct a733_uart *u) { return fault_reason(u, A733_UART_ERROR_S
 static int clock_ok(struct a733_uart *u)
 {
     uint64_t now;
-    if (u->ops.now_us(u->context, &now) != 1 || now < u->last_now)
+    if (SS_STACK_CALL(a733_uart_ops.now_us,u->ops.now_us)(u->context, &now) != 1 || now < u->last_now)
         return fault_reason(u, A733_UART_ERROR_CLOCK);
     if (now >= u->deadline) return fault_reason(u, A733_UART_ERROR_DEADLINE);
     u->last_now = now;
@@ -90,19 +91,19 @@ static int clock_ok(struct a733_uart *u)
 static int read_reg(struct a733_uart *u, unsigned off, uint32_t *v)
 {
     if (!clock_ok(u)) return 0;
-    if (u->ops.read32(u->context, u->plan.base + off, v) != 1) return fault_reason(u, A733_UART_ERROR_READ);
+    if (SS_STACK_CALL(a733_uart_ops.read32,u->ops.read32)(u->context, u->plan.base + off, v) != 1) return fault_reason(u, A733_UART_ERROR_READ);
     return clock_ok(u);
 }
 static int write_reg(struct a733_uart *u, unsigned off, uint32_t v)
 {
     if (!clock_ok(u)) return 0;
-    if (u->ops.write32(u->context, u->plan.base + off, v) != 1) return fault_reason(u, A733_UART_ERROR_WRITE);
+    if (SS_STACK_CALL(a733_uart_ops.write32,u->ops.write32)(u->context, u->plan.base + off, v) != 1) return fault_reason(u, A733_UART_ERROR_WRITE);
     return clock_ok(u);
 }
 /* FIFO batches check the deadline before and after the batch instead of
  * around every access. Each access still faults on an uncertain result. */
 static int fifo_read(struct a733_uart *u, unsigned off, uint32_t *v)
-{ return u->ops.read32(u->context, u->plan.base + off, v) == 1 || fault_reason(u, A733_UART_ERROR_READ); }
+{ return SS_STACK_CALL(a733_uart_ops.read32,u->ops.read32)(u->context, u->plan.base + off, v) == 1 || fault_reason(u, A733_UART_ERROR_READ); }
 int a733_uart_begin(struct a733_uart *u, const struct a733_uart_ops *ops, void *context,
                     const struct a733_uart_format *format, uint64_t deadline)
 {
@@ -193,14 +194,14 @@ static int service(struct a733_uart *u, struct a733_uart_byte *rx, size_t rn,
             r->modem = v & 255u;
         }
         timed = 1; /* The IIR/MSR read just checked the deadline. */
-        if (dorx && u->cause_hook) u->cause_hook(u->hook_context, r->cause);
+        if (dorx && u->cause_hook) SS_STACK_CALL(a733_uart.cause_hook,u->cause_hook)(u->hook_context, r->cause);
     }
     if (dorx && rn) {
         if (!timed && !clock_ok(u)) return u->state;
         /* Do not clear the next byte's line flags without a destination. */
         const unsigned receive_budget = irq == 2 ? u->plan.fifo_bytes : budget;
         const size_t limit = receive_budget < rn ? receive_budget : rn;
-        int (*const rd)(void *, uint64_t, uint32_t *) = u->ops.read32;
+        int (*const rd)(void *, uint64_t, uint32_t *) = SS_STACK_CALL(a733_uart_ops.read32,u->ops.read32);
         void *const ctx = u->context;
         const uint64_t lsr_addr = u->plan.base + LSR;
         const uint64_t rbr_addr = u->plan.base + RBR;
@@ -241,8 +242,8 @@ static int service(struct a733_uart *u, struct a733_uart_byte *rx, size_t rn,
             if (!timed && !clock_ok(u)) return u->state;
             const unsigned transmit_budget = irq == 2 ? u->plan.fifo_bytes : budget;
             const size_t limit = transmit_budget < tn ? transmit_budget : tn;
-            int (*const rd)(void *, uint64_t, uint32_t *) = u->ops.read32;
-            int (*const wr)(void *, uint64_t, uint32_t) = u->ops.write32;
+            int (*const rd)(void *, uint64_t, uint32_t *) = SS_STACK_CALL(a733_uart_ops.read32,u->ops.read32);
+            int (*const wr)(void *, uint64_t, uint32_t) = SS_STACK_CALL(a733_uart_ops.write32,u->ops.write32);
             void *const ctx = u->context;
             const uint64_t usr_addr = u->plan.base + USR;
             const uint64_t thr_addr = u->plan.base + THR;

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Prepare a private pinned TinyUSB host tree with bounded SuperSpeed BOT and keyboard enumeration."""
-import argparse,hashlib,shutil
+import argparse,hashlib,shutil,subprocess
 from pathlib import Path
 PINS={'class/hid/hid_host.c': '5c0add1606bfd97ef9cf739c713a1875dc8dbeb434d8a3d7c27b074ccaf34c3e', 'common/tusb_types.h': '60debb8a21b42e32f8664ac53913e9711470293ab79f1c312000df9112aacf8c', 'tusb.c': '02c521aa1a3b97ffdb7a6b29d77e18353c368f16187ade6b311b1706f519db15', 'host/usbh.c': '8b87d1b3a90962ec02d8b643c43a3385452e5976094f453ad4a19e0216fd711d', 'class/msc/msc_host.c': 'd4a31430507766f022047572b6162a57d9a4286782a262010b8f014361463e1a'}
 def replace(s,a,b):
@@ -203,5 +203,13 @@ bool tuh_task_event_ready(void) {''')
       is_enum_failed=!tuh_descriptor_get_string_langid(daddr,_usbh_epbuf.ctrl,2,process_enumeration,ENUM_GET_STRING_LANGUAGE_ID);break;
     case ENUM_GET_STRING_LANGUAGE_ID: {''')
     change('host/usbh.c',host)
+    for name, patch in (('host/usbh.c', 'stack-usbh.patch'), ('host/usbh.c', 'stack-control.patch'),
+                        ('host/usbh.c', 'stack-enumeration.patch'),
+                        ('osal/osal_none.h', 'stack-osal-none.patch'), ('class/msc/msc_host.c', 'stack-msc.patch'),
+                        ('class/hid/hid_host.c', 'stack-hid.patch')):
+        path=out/name
+        overlay=Path(__file__).with_name(patch)
+        command=['patch','--silent','--batch','--fuzz=0','--reject-file=-','--output','-',str(path),str(overlay)]
+        path.write_bytes(subprocess.check_output(command))
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--source',type=Path,required=True);p.add_argument('--output',type=Path,required=True);a=p.parse_args();prepare(a.source,a.output)

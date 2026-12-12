@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "a733_typec_native.h"
+#include "sunstone_stack_callbacks.h"
 #include "a733_platform_locks.h"
 #include "a733_counter_clock.h"
 #include "a733_clock_reference.h"
@@ -29,9 +30,9 @@ static int now(void *p,uint64_t *out)
 {
     struct a733_typec_native *n=p;
     if(!intact(n)||!a733_platform_lock_live(n->config.locks)||
-       n->config.locks->now(n->config.locks->context,out)!=1)return 0;
+       SS_STACK_CALL(a733_platform_locks.now, n->config.locks->now)(n->config.locks->context,out)!=1)return 0;
     uint64_t deadline=atomic_load_explicit(&n->stop_deadline,memory_order_acquire);
-    uint64_t shared=n->config.locks->deadline?n->config.locks->deadline(n->config.locks->context):0;
+    uint64_t shared=n->config.locks->deadline?SS_STACK_CALL(a733_platform_locks.deadline, n->config.locks->deadline)(n->config.locks->context):0;
     return (!deadline||*out<deadline)&&(!shared||*out<shared);
 }
 static int outside(void *p,const void *x,unsigned long bytes)
@@ -268,13 +269,30 @@ int a733_typec_native_init(struct a733_typec_native *n,const struct a733_typec_n
     for(unsigned i=0;i<4;i++)n->pin_requests[i]=(struct a733_pin_request_banked){
         .bank=banks[i],.pin=pins[i],.expected=c->expected[i],
         .desired={i==0?1u:i==1?14u:w->i2c_function,0,0},.output_value=0,.irq_mode=i==1?3u:0u};
-    n->bus_ops=(struct a733_twi_ops){now,bus_auth,bus_enter,bus_leave,bus_retain,bus_read,bus_write,bus_current};
+    n->bus_ops=(struct a733_twi_ops){
+        .now=SS_STACK_BIND(a733_twi_ops.now, now),
+        .authenticate=SS_STACK_BIND(a733_twi_ops.authenticate, bus_auth),
+        .enter=SS_STACK_BIND(a733_twi_ops.enter, bus_enter),
+        .leave=SS_STACK_BIND(a733_twi_ops.leave, bus_leave),
+        .retain=SS_STACK_BIND(a733_twi_ops.retain, bus_retain),
+        .read=SS_STACK_BIND(a733_twi_ops.read, bus_read),
+        .write=SS_STACK_BIND(a733_twi_ops.write, bus_write),
+        .current=SS_STACK_BIND(a733_twi_ops.current, bus_current),
+    };
     atomic_init(&n->gpio_ready,0);atomic_init(&n->command,0);atomic_init(&n->result,0);
     atomic_init(&n->output_state,0);atomic_init(&n->command_deadline,0);
     atomic_init(&n->stop_deadline,0);atomic_init(&n->stop_power_ready,0);
     atomic_init(&n->provider_stopped,0);atomic_init(&n->power_stopped,0);
     struct a733_typec_config cfg=c->electrical;
-    cfg.ops=(struct a733_typec_ops){outside,now,current,prepare,live,vbus,irq};cfg.context=n;cfg.bus=&n->bus;
+    cfg.ops=(struct a733_typec_ops){
+        .outside=SS_STACK_BIND(a733_typec_ops.outside, outside),
+        .now=SS_STACK_BIND(a733_typec_ops.now, now),
+        .servicing=SS_STACK_BIND(a733_typec_ops.servicing, current),
+        .prepare=SS_STACK_BIND(a733_typec_ops.prepare, prepare),
+        .live=SS_STACK_BIND(a733_typec_ops.live, live),
+        .vbus=SS_STACK_BIND(a733_typec_ops.vbus, vbus),
+        .irq=SS_STACK_BIND(a733_typec_ops.irq, irq),
+    };cfg.context=n;cfg.bus=&n->bus;
     instance=n;return a733_typec_init(&n->provider,&cfg);
 }
 static int power_stop_for(struct a733_typec_native *n,uint64_t t,unsigned reason);

@@ -2,6 +2,7 @@
  * UVC protocol adaptation: Linux v6.12 drivers/media/usb/uvc/uvc_video.c.
  * Copyright (C) 2005-2010 Laurent Pinchart <laurent.pinchart@ideasonboard.com>
  */
+#include "sunstone_stack_callbacks.h"
 #include "sunstone_usb_uvc.h"
 #include <string.h>
 static uint16_t le16(const uint8_t *p) { return p[0] | (uint16_t)p[1] << 8; }
@@ -122,7 +123,7 @@ static int query(const struct sunstone_uvc_ops *o, uint8_t iface,
                       0,
                       (uint8_t)n,
                       (uint8_t)(n >> 8)};
-  return o->control(o->context, setup, p, n) == (int)n ? 0 : -1;
+  return SS_STACK_LOAD(sunstone_uvc_ops.control, o->control)(o->context, setup, p, n) == (int)n ? 0 : -1;
 }
 /* SET_CONFIGURATION selects alternate zero. USB 2.0 section 9.4.10
  * permits a default-only interface to STALL SET_INTERFACE. */
@@ -164,14 +165,14 @@ int sunstone_uvc_negotiate(const struct sunstone_uvc_ops *o,
   if (query(o, m->interface, 1, 2, p, n))
     return -1;
   uint8_t setup[8] = {1, 11, a->alt, 0, m->interface, 0, 0, 0};
-  if (select_alternate(a) && o->control(o->context, setup, 0, 0) != 0)
+  if (select_alternate(a) && SS_STACK_LOAD(sunstone_uvc_ops.control, o->control)(o->context, setup, 0, 0) != 0)
     return -1;
   *maximum = bytes;
   return 0;
 }
 static void clear(struct sunstone_uvc *s, struct sunstone_uvc_frame *f) {
   for (unsigned i = 0; i < f->slices; i++)
-    s->ops.release(s->ops.context, f->slice[i].lease);
+    SS_STACK_LOAD(sunstone_uvc_ops.release, s->ops.release)(s->ops.context, f->slice[i].lease);
   memset(f, 0, sizeof(*f));
 }
 int sunstone_uvc_init(struct sunstone_uvc *s, const struct sunstone_uvc_ops *o,
@@ -229,20 +230,20 @@ static int payload_body(struct sunstone_uvc *s, uint64_t generation,
     if (!f->state)
       clear(s, f);
     s->dropping = 1;
-    s->ops.release(s->ops.context, lease);
+    SS_STACK_LOAD(sunstone_uvc_ops.release, s->ops.release)(s->ops.context, lease);
     return -3;
   }
   if (bytes > s->max_frame - f->bytes || f->slices == SUNSTONE_UVC_SLICES) {
     clear(s, f);
     s->dropping = 1;
-    s->ops.release(s->ops.context, lease);
+    SS_STACK_LOAD(sunstone_uvc_ops.release, s->ops.release)(s->ops.context, lease);
     return -4;
   }
   if (bytes) {
     f->slice[f->slices++] = (struct sunstone_camera_span){data, bytes, lease};
     f->bytes += bytes;
   } else
-    s->ops.release(s->ops.context, lease);
+    SS_STACK_LOAD(sunstone_uvc_ops.release, s->ops.release)(s->ops.context, lease);
   if (flags & 2) {
     if (f->bytes && (!s->expected_frame || f->bytes == s->expected_frame)) {
       f->sequence = ++s->sequence;
@@ -258,7 +259,7 @@ static int payload_validated(struct sunstone_uvc *s, uint64_t generation,
                              int status) {
   const uint8_t *p = data;
   if (!s->connected || generation != s->generation) {
-    s->ops.release(s->ops.context, lease);
+    SS_STACK_LOAD(sunstone_uvc_ops.release, s->ops.release)(s->ops.context, lease);
     return -1;
   }
   struct sunstone_uvc_frame *f = &s->frame[s->current];
@@ -272,7 +273,7 @@ static int payload_validated(struct sunstone_uvc *s, uint64_t generation,
       s->fid = p[1] & 1;
     else
       s->lost_sync = 1;
-    s->ops.release(s->ops.context, lease);
+    SS_STACK_LOAD(sunstone_uvc_ops.release, s->ops.release)(s->ops.context, lease);
     return -2;
   }
   return payload_body(s, generation, p + p[0], n - p[0], lease, p[1]);

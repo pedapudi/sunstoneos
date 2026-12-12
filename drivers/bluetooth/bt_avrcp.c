@@ -4,6 +4,7 @@
  * Copyright (C) 2024 Xiaomi Corporation
  * SPDX-License-Identifier: Apache-2.0
  */
+#include "sunstone_stack_callbacks.h"
 #include "bt_avrcp.h"
 #include "bt_classic_memory.h"
 #include "a733_range.h"
@@ -80,7 +81,7 @@ int bt_avrcp_admit(void *context, uint64_t link, uint16_t psm, unsigned incoming
     struct bt_avrcp *q = context;
     if (!q || !q->lower)
         return -1;
-    const int allowed = q->authorize(q->context, link, psm, incoming);
+    const int allowed = SS_STACK_LOAD(bt_avrcp.authorize, q->authorize)(q->context, link, psm, incoming);
     if (psm != BT_AVRCP_PSM || allowed != 1)
         return allowed;
     if (!valid_lower(q))
@@ -146,7 +147,7 @@ int bt_avrcp_send(struct bt_avrcp *q, enum bt_avrcp_operation operation, unsigne
         return 0;
     const struct bt_l2cap_channel *c = channel(q);
     if (!c || c->state != BT_L2CAP_OPEN ||
-        q->authorize(q->context, q->link, BT_AVRCP_PSM, q->incoming) != 1)
+        SS_STACK_LOAD(bt_avrcp.authorize, q->authorize)(q->context, q->link, BT_AVRCP_PSM, q->incoming) != 1)
         return -1;
     uint8_t frame[HEADER + 2];
     const uint8_t operand = (uint8_t)(operation | released << 7);
@@ -167,7 +168,7 @@ static void complete(struct bt_avrcp *q, enum bt_avrcp_status result)
 {
     q->request_by = 0;
     q->next_label = (q->next_label + 1) & 0x0f;
-    q->completed(q->context, q->operand & (RELEASE - 1), q->operand >> 7, result);
+    SS_STACK_LOAD(bt_avrcp.completed, q->completed)(q->context, q->operand & (RELEASE - 1), q->operand >> 7, result);
 }
 
 static void command(struct bt_avrcp *q, const uint8_t *p, size_t n, unsigned label)
@@ -187,7 +188,7 @@ static void command(struct bt_avrcp *q, const uint8_t *p, size_t n, unsigned lab
     if (p[3] == CONTROL && p[4] == PANEL && p[5] == PASS_THROUGH && n == HEADER + 2 && !p[7]) {
         const unsigned operation = p[6] & (RELEASE - 1);
         const int handled = q->operate && media_operation(operation) ?
-            q->operate(q->context, operation, p[6] >> 7) : 0;
+            SS_STACK_LOAD(bt_avrcp.operate, q->operate)(q->context, operation, p[6] >> 7) : 0;
         result = handled > 0 ? BT_AVRCP_ACCEPTED :
                  handled < 0 ? BT_AVRCP_REJECTED : BT_AVRCP_NOT_IMPLEMENTED;
         operands = 2;
@@ -313,7 +314,7 @@ int bt_avrcp_pump(struct bt_avrcp *q)
             return fail(q);
         return 1;
     }
-    if (q->authorize(q->context, q->link, BT_AVRCP_PSM, q->incoming) != 1 || (q->reply_by && at >= q->reply_by))
+    if (SS_STACK_LOAD(bt_avrcp.authorize, q->authorize)(q->context, q->link, BT_AVRCP_PSM, q->incoming) != 1 || (q->reply_by && at >= q->reply_by))
         return fail(q);
     if (q->request_by && at >= q->request_by) {
         complete(q, BT_AVRCP_TIMED_OUT);

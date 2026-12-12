@@ -1,5 +1,6 @@
 /* Receive reordering per TID (reorder.h). */
 #include "reorder.h"
+#include "../include/sunstone_stack_callbacks.h"
 
 #include <string.h>
 
@@ -32,7 +33,7 @@ void reorder_fini(struct reorder *r)
 {
     for (unsigned i = 0; i < REORDER_TIDS; i++)
         if (r->tid[i].store)
-            r->release(r->ctx, r->tid[i].store, (size_t)REORDER_WINDOW * r->frame_max);
+            SS_STACK_CALL(reorder.release, r->release)(r->ctx, r->tid[i].store, (size_t)REORDER_WINDOW * r->frame_max);
 }
 
 /* A slot holds its MPDU's subframes one after another, each as a 2-byte length and its bytes. */
@@ -50,7 +51,7 @@ static void deliver_slot(struct reorder *r, struct reorder_tid *t, unsigned slot
     t->held--;
     for (size_t at = 0; at + 2 <= bytes;) {
         const size_t len = (size_t)p[at] | (size_t)p[at + 1] << 8;
-        r->deliver(r->ctx, p + at + 2, len);
+        SS_STACK_CALL(reorder.deliver, r->deliver)(r->ctx, p + at + 2, len);
         at += 2 + len;
     }
 }
@@ -132,7 +133,7 @@ static enum reorder_verdict decide(struct reorder *r, unsigned tid, uint16_t seq
         return REORDER_PASS;
     }
     if (!t->store) {
-        t->store = r->alloc(r->ctx, (size_t)REORDER_WINDOW * r->frame_max);
+        t->store = SS_STACK_CALL(reorder.alloc, r->alloc)(r->ctx, (size_t)REORDER_WINDOW * r->frame_max);
         if (!t->store) {
             r->dropped_no_memory++;
             return REORDER_PASS;
@@ -178,11 +179,11 @@ void reorder_add(struct reorder *r, const uint8_t *frame, size_t len)
         r->verdict = REORDER_PASS;
         for (size_t at = 0; at + 2 <= r->bytes;) {
             const size_t n = (size_t)p[at] | (size_t)p[at + 1] << 8;
-            r->deliver(r->ctx, p + at + 2, n);
+            SS_STACK_CALL(reorder.deliver, r->deliver)(r->ctx, p + at + 2, n);
             at += 2 + n;
         }
     }
-    r->deliver(r->ctx, frame, len);
+    SS_STACK_CALL(reorder.deliver, r->deliver)(r->ctx, frame, len);
 }
 
 void reorder_end(struct reorder *r, uint64_t now)

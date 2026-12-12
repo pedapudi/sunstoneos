@@ -1,5 +1,6 @@
 /* The network task's time client (sntp.h). */
 #include "sntp.h"
+#include "../include/sunstone_stack_callbacks.h"
 
 #include "../include/wallclock.h"
 
@@ -126,7 +127,8 @@ int sntp_request(struct sntp *s, uint64_t now, uint8_t packet[SNTP_PACKET], uint
     /* The transmit field carries a random number, not the client's time: the reply must echo it as its origin, which an
      * off-path sender cannot guess, and the request says nothing of the client's clock. */
     do
-        s->nonce = (uint64_t)s->random32() << 32 | s->random32();
+        s->nonce = (uint64_t)SS_STACK_CALL(lwip_sntp.random32, s->random32)() << 32 |
+                   SS_STACK_CALL(lwip_sntp.random32, s->random32)();
     while (!s->nonce);
     for (unsigned i = 0; i < 8; i++)
         packet[40 + i] = (uint8_t)(s->nonce >> (56 - 8 * i));

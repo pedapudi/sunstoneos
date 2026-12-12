@@ -1,3 +1,4 @@
+#include "sunstone_stack_callbacks.h"
 #include "a733_gpu_resources_native.h"
 #include "a733_mmio.h"
 #include "boot.h"
@@ -37,15 +38,15 @@ static int native_update(void *context, uintptr_t address, uint32_t required,
           (address == 0x020025e0 && required == 0x41045800 && set == 0x41055800))) return 0;
     uint64_t now;
     native_now(n, &now);
-    if (now >= deadline || !n->locks.register_enter(n->locks.context, deadline)) return 0;
+    if (now >= deadline || !SS_STACK_CALL(a733_gpu_resource_locks.register_enter, n->locks.register_enter)(n->locks.context, deadline)) return 0;
     native_now(n, &now);
-    if (now >= deadline) { n->locks.register_leave(n->locks.context); return 0; }
+    if (now >= deadline) { SS_STACK_CALL(a733_gpu_resource_locks.register_leave, n->locks.register_leave)(n->locks.context); return 0; }
     uint32_t old;
     if (!native_read(n, address, &old) || (old & required) != required) {
-        n->locks.register_leave(n->locks.context); return 0;
+        SS_STACK_CALL(a733_gpu_resource_locks.register_leave, n->locks.register_leave)(n->locks.context); return 0;
     }
     a733_mmio_write32_dsb_sy_after(address, old | set);
-    n->locks.register_leave(n->locks.context);
+    SS_STACK_CALL(a733_gpu_resource_locks.register_leave, n->locks.register_leave)(n->locks.context);
     return 1;
 }
 static int native_rail(void *context, struct a733_gpu_resource_rail *out, uint64_t deadline)
@@ -63,7 +64,7 @@ static int native_rail(void *context, struct a733_gpu_resource_rail *out, uint64
     }
     if (n->i2c_held) return 0;
     native_now(n, &now);
-    if (now >= deadline || !n->locks.i2c_enter(n->locks.context, deadline)) return 0;
+    if (now >= deadline || !SS_STACK_CALL(a733_gpu_resource_locks.i2c_enter, n->locks.i2c_enter)(n->locks.context, deadline)) return 0;
     n->i2c_held = 1; n->rail_step = 0;
     native_now(n, &now);
     if (now >= deadline || a733_i2c_open(&n->bus) != I2C_OK) return 0;
@@ -95,7 +96,7 @@ static int native_rail(void *context, struct a733_gpu_resource_rail *out, uint64
     }
     native_now(n, &now);
     if (now >= deadline) return 0;
-    n->locks.i2c_leave(n->locks.context); n->i2c_held = 0;
+    SS_STACK_CALL(a733_gpu_resource_locks.i2c_leave, n->locks.i2c_leave)(n->locks.context); n->i2c_held = 0;
     native_now(n, &now);
     return now < deadline;
 }
@@ -108,7 +109,11 @@ int a733_gpu_resources_native_init(struct a733_gpu_resource_native *n,
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
     if (frequency != COUNTER_HZ) return 0;
     *n = (struct a733_gpu_resource_native){
-        .operations = {native_now, native_read, native_update, native_rail},
+        .operations = {
+            native_now,
+            SS_STACK_BIND(a733_gpu_resource_ops.read32, native_read),
+            SS_STACK_BIND(a733_gpu_resource_ops.update32, native_update),
+            SS_STACK_BIND(a733_gpu_resource_ops.rail, native_rail)},
         .locks = *locks, .initialized = 1};
     return 1;
 }

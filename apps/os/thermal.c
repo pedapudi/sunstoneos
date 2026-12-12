@@ -9,6 +9,8 @@
 #include "os_obs_devices.h"
 #endif
 #include "os.h"
+#include "sunstone_stack_callbacks.h"
+#include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
 #include "cpu-return.h"
@@ -32,7 +34,7 @@ static struct os_thermal_service {
     struct a733_clock_token token;
     struct gicv3_spi irq;
     struct a733_thermal_policy policy;
-    StaticTask_t task;StackType_t stack[2048];TaskHandle_t handle;
+    StaticTask_t task;TaskHandle_t handle;
     atomic_uint failed,pending;
     unsigned active,retaining,masked,cpu_pages;
     uint64_t next_read,rearm_deadline;
@@ -406,7 +408,7 @@ static int step(void)
         uint64_t t;
         if(thermal.driver.fault||(r!=A733_THERMAL_READY&&r!=A733_THERMAL_PENDING&&r!=A733_THERMAL_BUSY))return fault();
         if(r!=A733_THERMAL_READY)return 1;
-        if(!a733_counter_clock_now(&providers.shared.counter,&t)||!a733_thermal_policy_init(&thermal.policy,t,policy,&thermal)||
+        if(!a733_counter_clock_now(&providers.shared.counter,&t)||!a733_thermal_policy_init(&thermal.policy,t,SS_STACK_BIND(a733_thermal_policy.notify, policy),&thermal)||
            !a733_thermal_policy_cpu_limit(&thermal.policy,thermal.cpu_critical_millicelsius))
             return fault();
 #ifdef SUNSTONE_THERMAL_PERF_PASSIVE_MC
@@ -536,7 +538,15 @@ static int construct(const struct os_session *s)
     if(thermal.config.configure_adc_clock)exclusive|=A733_CLOCK_GPADC24M;else shared|=A733_CLOCK_GPADC24M;
     if(thermal.config.apb1>>24==3)shared|=A733_CLOCK_PERI0;
     if(a733_clock_acquire(&providers.shared.clocks,s->thermal_owner,shared,exclusive,deadline(),&thermal.token)!=A733_CLOCK_OK)return 0;
-    struct a733_thermal_ops ops={now,authorize,enter,leave,retain,read_register,write_register};
+    struct a733_thermal_ops ops={
+        .now_us=SS_STACK_BIND(a733_thermal_ops.now_us, now),
+        .authorize=SS_STACK_BIND(a733_thermal_ops.authorize, authorize),
+        .enter=SS_STACK_BIND(a733_thermal_ops.enter, enter),
+        .leave=SS_STACK_BIND(a733_thermal_ops.leave, leave),
+        .retain=SS_STACK_BIND(a733_thermal_ops.retain, retain),
+        .read=SS_STACK_BIND(a733_thermal_ops.read, read_register),
+        .write=SS_STACK_BIND(a733_thermal_ops.write, write_register),
+    };
     return a733_thermal_init(&thermal.driver,&thermal.config,&ops,&thermal,&providers.shared.clocks,&thermal.token);
 }
 int os_thermal_task_privileged(void (*entry)(void *),void *context)
@@ -564,12 +574,14 @@ int os_thermal_start(void)
     const struct os_session *s=os_session_admitted();
     if(!s)return 0;
     thermal.cpu_pages=os_cpu_boot_point_needed();
+    SS_STACK_TARGET(os_quiesce.step, thermal_quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_cpu_quiesce_register()||!os_quiesce_register(&thermal_quiesce))return 0;
     if(!readings.rows||!construct(s))return 0;
     /* A session that carries the CPU clock record, or an A76 application, starts from boot0's CPU-B point; the check is a
      * read of the CPU PLL words. Any other session reads nothing of the clock tree. */
     if(thermal.cpu_pages&&!os_cpu_admit())return 0;
-    thermal.handle=xTaskCreateStatic(os_thermal_task,"os-thermal",2048,NULL,4,thermal.stack,&thermal.task);
+    thermal.handle=os_guarded_task_create(os_thermal_task,"os-thermal",2048,NULL,4,&thermal.task);
     return thermal.handle!=NULL;
 }
 TaskHandle_t os_thermal_task_handle(void){return thermal.handle;}

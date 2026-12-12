@@ -1,6 +1,7 @@
 /* EL0 SPSC adapter of the existing resident NPU direct queue. */
 #include "sunstone_accel_obs.h"
 #include "os.h"
+#include "sunstone_stack_callbacks.h"
 #include "sunstone_task_capacity.h"
 #include "npu.h"
 #include "npu_runtime_queue.h"
@@ -212,7 +213,8 @@ static int open_queue(void *unused,unsigned depth)
     if(rt&&edges_ready&&!edges_prepared){
         for(unsigned i=0;i<rt->slots;++i){
             if(os_npu_stopping()){os_npu_queue_end();return 0;}
-            const int r=npu_runtime_load_resident(rt,i,i,os_npu_queue_load_wait);
+            const int r=npu_runtime_load_resident(rt,i,i,
+                SS_STACK_BIND(npu_runtime_load_resident.wait, os_npu_queue_load_wait));
             if(r<0)return QFAIL(0x703);
             if(!r){os_npu_queue_end();return 0;}
         }
@@ -245,7 +247,7 @@ static int open_queue(void *unused,unsigned depth)
      * (docs/designs/npu-idle-power-owner.md). The owner runs on this core at the OS NPU client's priority: a producer above
      * it that never blocks only delays the gate. */
     const struct npu_runtime_queue_power_config power={.part=&a733_npu_idle_part,.enabled=1,.strict=0,.priority=3,
-        .quiet=npu_application_irq_quiet};
+        .quiet=SS_STACK_BIND(npu_queue_power.quiet, npu_application_irq_quiet)};
     if(npu_runtime_queue_power_start(&direct,&power)!=1)return QFAIL(0x70e);
     /* Only the pinned producer on this core performs CIVAC. The same WB
      * identity view is used at EL0 and EL1; no NC alias is introduced. */
@@ -359,9 +361,20 @@ static void progress(void *unused,BaseType_t *woken)
 }
 int os_npu_queue_sdk_bind(void)
 {
-    const struct ss_npu_queue_backend b={identity,on_core,request,open_queue,close_queue,
-        start,finish,cache,doorbell,notify,wait_event,register_sequence};
-    direct.progress_from_isr=progress;direct.progress_cookie=NULL;
+    const struct ss_npu_queue_backend b={
+        SS_STACK_BIND(npu_queue_backend.identity, identity),
+        SS_STACK_BIND(npu_queue_backend.on_core, on_core),
+        SS_STACK_BIND(npu_queue_backend.request, request),
+        SS_STACK_BIND(npu_queue_backend.open, open_queue),
+        SS_STACK_BIND(npu_queue_backend.close, close_queue),
+        SS_STACK_BIND(npu_queue_backend.start, start),
+        SS_STACK_BIND(npu_queue_backend.finish, finish),
+        SS_STACK_BIND(npu_queue_backend.cache, cache),
+        SS_STACK_BIND(npu_queue_backend.doorbell, doorbell),
+        SS_STACK_BIND(npu_queue_backend.notify, notify),
+        SS_STACK_BIND(npu_queue_backend.wait, wait_event),
+        SS_STACK_BIND(npu_queue_backend.sequence, register_sequence)};
+    direct.progress_from_isr=SS_STACK_BIND(npu_queue_events.progress_from_isr, progress);direct.progress_cookie=NULL;
     return ss_npu_queue_service_bind(&ring,&b,NULL);
 }
 int os_npu_queue_sdk_step(void){return ss_npu_queue_service_step(&ring);}

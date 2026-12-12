@@ -6,9 +6,14 @@
 
 unsigned fixture_mode,fixture_scheduler,fixture_clean;
 uint64_t fixture_base=UINT64_C(0x50000000),fixture_trace[10];
+static struct device_memory_allocation records[A733_USB_MEMORY_ARENA_FOR(SUNSTONE_USB_HOST_DEVICES)/DEVICE_MEMORY_PAGE];
 int xTaskGetSchedulerState(void) { return (int)fixture_scheduler; }
 void *os_owner_memory_below(uint64_t bytes,uint64_t align,unsigned attrs,uint64_t limit)
 {
+    if(attrs==OS_MEMORY_CACHED){
+        fixture_trace[9]=bytes;
+        return !align&&!limit&&bytes==sizeof(records)&&fixture_mode!=3?records:0;
+    }
     fixture_trace[0]=bytes;fixture_trace[1]=align;fixture_trace[2]=attrs;fixture_trace[3]=limit;
     ++fixture_trace[4];
     return fixture_mode==1?0:(void *)(uintptr_t)fixture_base;

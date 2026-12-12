@@ -78,6 +78,17 @@ a733_cpu_entry_wait:
     add x0, x0, x1, lsl #12
     msr spsel, #1
     mov sp, x0
+#ifdef SUNSTONE_A733_OS_STACK_WATERMARK
+    sub x1, x0, #A733_ENTRY_STACK_BYTES
+    movz x2, #(A733_ENTRY_STACK_WATERMARK & 0xffff)
+    movk x2, #((A733_ENTRY_STACK_WATERMARK >> 16) & 0xffff), lsl #16
+    movk x2, #((A733_ENTRY_STACK_WATERMARK >> 32) & 0xffff), lsl #32
+    movk x2, #((A733_ENTRY_STACK_WATERMARK >> 48) & 0xffff), lsl #48
+.Lpaint_entry_stack:
+    str x2, [x1], #8
+    cmp x1, x0
+    b.lo .Lpaint_entry_stack
+#endif
     mov x0, #A733_ENTRY_RELEASED
     str x0, [x24, #40]
     dsb sy

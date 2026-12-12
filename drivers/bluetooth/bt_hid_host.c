@@ -6,6 +6,7 @@
  * adapted from ESP-IDF v5.5.1 Bluedroid stack/hid/hidh_conn.c and hiddefs.h.
  * The SunstoneOS Classic owner supplies the L2CAP and SDP workers.
  */
+#include "sunstone_stack_callbacks.h"
 #include "bt_hid_host.h"
 #include "bt_memory.h"
 
@@ -219,10 +220,10 @@ static int report(struct bt_hid_host *h, const struct bt_l2cap_pdu *p)
     const unsigned parameter = bytes[0] & 0x0fu;
     if (p->channel == h->interrupt && transaction == HID_DATA && parameter == HID_INPUT &&
         p->length > header + 1)
-        return h->publish(h->context, BT_HID_HOST_REPORT, bytes + 1, p->length - header - 1);
+        return SS_STACK_LOAD(bt_hid_host.publish, h->publish)(h->context, BT_HID_HOST_REPORT, bytes + 1, p->length - header - 1);
     if (p->channel == h->control && transaction == HID_CONTROL &&
         parameter == HID_VIRTUAL_CABLE_UNPLUG && p->length == header + 1) {
-        int r = h->publish(h->context, BT_HID_HOST_UNPLUG, NULL, 0);
+        int r = SS_STACK_LOAD(bt_hid_host.publish, h->publish)(h->context, BT_HID_HOST_UNPLUG, NULL, 0);
         if (r == 1) h->unplugged = 1;
         return r;
     }
@@ -281,7 +282,7 @@ int bt_hid_host_pump(struct bt_hid_host *h)
             return r < 0 ? fault(h) : r;
         }
         if (control && control->state == BT_L2CAP_OPEN && interrupt && interrupt->state == BT_L2CAP_OPEN) {
-            int r = h->publish(h->context, BT_HID_HOST_CONNECTED, NULL, 0);
+            int r = SS_STACK_LOAD(bt_hid_host.publish, h->publish)(h->context, BT_HID_HOST_CONNECTED, NULL, 0);
             if (r < 0) return fault(h);
             if (r == 1) h->state = BT_HID_HOST_OPEN;
             return r;
@@ -309,7 +310,7 @@ int bt_hid_host_pump(struct bt_hid_host *h)
     int r = h->interrupt ? close_channel(h, &h->interrupt) : close_channel(h, &h->control);
     if (r < 0) return fault(h);
     if (r || h->interrupt || h->control || h->output) return r;
-    r = h->publish(h->context, BT_HID_HOST_DISCONNECTED, NULL, 0);
+    r = SS_STACK_LOAD(bt_hid_host.publish, h->publish)(h->context, BT_HID_HOST_DISCONNECTED, NULL, 0);
     if (r < 0) return fault(h);
     if (r == 1) h->state = BT_HID_HOST_CLOSED;
     return r;

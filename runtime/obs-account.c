@@ -1,5 +1,6 @@
 /* IRQ entry and scheduler updates run on their owning CPU. The registry only
  * reads the counters, including the unfinished slice of a running task. */
+#include "sunstone_stack_callbacks.h"
 #include "ss_account.h"
 #include "os_obs_memory.h"
 #include "sunstone_obs_owner.h"
@@ -322,8 +323,8 @@ struct ss_account_task *ss_account_task_create(const char *name)
     struct ss_obs_field fields[COUNT(task_fields)];
     memcpy(fields,task_fields,sizeof(fields));
     fields[0].max_bytes = length ? length : 1;
-    struct ss_obs_def def = {.path="task/", .schema={fields,COUNT(fields)}, .read=task_read,
-                             .ctx=task, .release=task_release};
+    struct ss_obs_def def = {.path="task/", .schema={fields,COUNT(fields)}, .read=SS_STACK_BIND(ss_obs_def.read, task_read),
+                             .ctx=task, .release=SS_STACK_BIND(ss_obs_def.release, task_release)};
     if (os_obs_register(&def,&task->writer)) { os_obs_free(allocation); return NULL; }
     return task;
 }
@@ -383,8 +384,8 @@ static int register_irq(unsigned cpu, unsigned intid, struct ss_account_irq *row
     char *part=os_obs_append_u64(path+sizeof("irq/")-1,cpu);
     *part++='/';
     os_obs_append_u64(part,intid);
-    struct ss_obs_def def = {.path=path,.schema={irq_fields,COUNT(irq_fields)},.read=irq_read,
-                             .ctx=binding,.release=os_obs_free};
+    struct ss_obs_def def = {.path=path,.schema={irq_fields,COUNT(irq_fields)},.read=SS_STACK_BIND(ss_obs_def.read, irq_read),
+                             .ctx=binding,.release=SS_STACK_BIND(ss_obs_def.release, os_obs_free)};
     int rc = os_obs_register(&def,&binding->writer);
     if (rc) os_obs_free(binding);
     return rc;
@@ -449,7 +450,7 @@ static int register_rt(void)
         char *part=os_obs_append_u64(path+sizeof("rt/")-1,cpu);
         *part++='/';
         memcpy(part,names[i],sizeof(names[i]));
-        struct ss_obs_def def = {.path=path,.schema={rt_fields,COUNT(rt_fields)},.read=rt_read,.ctx=r};
+        struct ss_obs_def def = {.path=path,.schema={rt_fields,COUNT(rt_fields)},.read=SS_STACK_BIND(ss_obs_def.read, rt_read),.ctx=r};
         int rc = os_obs_register(&def,&r->writer);
         if (rc) return rc;
     }

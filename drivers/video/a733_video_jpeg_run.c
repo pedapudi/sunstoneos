@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "sunstone_stack_callbacks.h"
 #include "a733_video_jpeg_run.h"
 #include "a733_range.h"
 
@@ -15,7 +16,7 @@ static int fault(struct a733_video_jpeg_run *r)
 static int time_ok(struct a733_video_jpeg_run *r)
 {
     uint64_t now;
-    if (r->ops.now_us(r->context, &now) != 1 || now < r->now || now >= r->deadline)
+    if (SS_STACK_CALL(a733_video_jpeg_ops.now_us, r->ops.now_us)(r->context, &now) != 1 || now < r->now || now >= r->deadline)
         return 0;
     r->now = now;
     return 1;
@@ -122,7 +123,7 @@ static int program(struct a733_video_jpeg_run *r)
     uint32_t off, value;
     unsigned width;
     if (!program_word(r,r->index,&off,&value,&width)) return -1;
-    return r->ops.write(r->context,r->token,off,width,value,r->deadline);
+    return SS_STACK_CALL(a733_video_jpeg_ops.write, r->ops.write)(r->context,r->token,off,width,value,r->deadline);
 }
 /* The 32-bit words from the current index, in one batch of at most 64 (a chunk keeps the stack small and the hold short), up to the
  * last word before the trigger; 0 when the next word is a byte write or the trigger, which go alone. */
@@ -149,7 +150,7 @@ int a733_video_jpeg_poll(struct a733_video_jpeg_run *r)
     switch (r->state) {
     case A733_VIDEO_JPEG_ACQUIRE: {
         uint64_t token = r->token;
-        result=r->ops.acquire(r->context,&r->job,r->deadline,&r->token);
+        result=SS_STACK_CALL(a733_video_jpeg_ops.acquire, r->ops.acquire)(r->context,&r->job,r->deadline,&r->token);
         if (!r->token || (token && token != r->token)) return fault(r);
         if (result == 1) r->state=A733_VIDEO_JPEG_PARSE;
         break;
@@ -167,7 +168,7 @@ int a733_video_jpeg_poll(struct a733_video_jpeg_run *r)
         break;
     case A733_VIDEO_JPEG_IDENTIFY: {
         const uint32_t offsets[]={0xf0,0xe0,0xe4};
-        result=r->ops.read(r->context,r->token,offsets[r->index],&v,r->deadline);
+        result=SS_STACK_CALL(a733_video_jpeg_ops.read, r->ops.read)(r->context,r->token,offsets[r->index],&v,r->deadline);
         if (result != 1) return fault(r);
         if (r->index == 0 && v != 0 && v != 0x16670040) return fault(r);
         if (r->index == 1) r->version_high=v&0xfffffu;
@@ -180,12 +181,12 @@ int a733_video_jpeg_poll(struct a733_video_jpeg_run *r)
         break;
     }
     case A733_VIDEO_JPEG_PREPARE:
-        result=r->ops.prepare(r->context,r->token,&r->job,&r->picture,r->stride,r->rows,r->deadline);
+        result=SS_STACK_CALL(a733_video_jpeg_ops.prepare, r->ops.prepare)(r->context,r->token,&r->job,&r->picture,r->stride,r->rows,r->deadline);
         if (result == 1) { r->state=A733_VIDEO_JPEG_CHECK; r->index=0; }
         break;
     case A733_VIDEO_JPEG_CHECK: {
         const uint32_t offsets[]={0,0x11c,0xec};
-        result=r->ops.read(r->context,r->token,offsets[r->index],&v,r->deadline);
+        result=SS_STACK_CALL(a733_video_jpeg_ops.read, r->ops.read)(r->context,r->token,offsets[r->index],&v,r->deadline);
         if (result != 1) return fault(r);
         switch (r->index) {
         case 0: /* MPEG selected; JPEG-plus/encode/VCU paths must be absent. */
@@ -206,7 +207,7 @@ int a733_video_jpeg_poll(struct a733_video_jpeg_run *r)
             uint32_t pairs[BATCH_WORDS][2];
             const unsigned n = program_batch(r,pairs);
             if (n) {
-                result=r->ops.write_many(r->context,r->token,pairs,n,r->deadline);
+                result=SS_STACK_CALL(a733_video_jpeg_ops.write_many, r->ops.write_many)(r->context,r->token,pairs,n,r->deadline);
                 if (result != 1) return fault(r);
                 r->index += n;
                 break;
@@ -217,24 +218,24 @@ int a733_video_jpeg_poll(struct a733_video_jpeg_run *r)
         if (++r->index == 659) r->state=A733_VIDEO_JPEG_WAIT;
         break;
     case A733_VIDEO_JPEG_WAIT:
-        result=r->ops.read(r->context,r->token,0x11c,&v,r->deadline);
+        result=SS_STACK_CALL(a733_video_jpeg_ops.read, r->ops.read)(r->context,r->token,0x11c,&v,r->deadline);
         if (result != 1) return fault(r);
         r->status=v;
         if (v & 0x0018000eu) return fault(r);
         if (v & 1) r->state=A733_VIDEO_JPEG_DISABLE;
         break;
     case A733_VIDEO_JPEG_DISABLE:
-        result=r->ops.write(r->context,r->token,0x114,4,0x180,r->deadline);
+        result=SS_STACK_CALL(a733_video_jpeg_ops.write, r->ops.write)(r->context,r->token,0x114,4,0x180,r->deadline);
         if (result != 1) return fault(r);
         r->state=A733_VIDEO_JPEG_ACK;
         break;
     case A733_VIDEO_JPEG_ACK:
-        result=r->ops.write(r->context,r->token,0x11c,4,r->status&0xfu,r->deadline);
+        result=SS_STACK_CALL(a733_video_jpeg_ops.write, r->ops.write)(r->context,r->token,0x11c,4,r->status&0xfu,r->deadline);
         if (result != 1) return fault(r);
         r->state=A733_VIDEO_JPEG_FINISH;
         break;
     case A733_VIDEO_JPEG_FINISH:
-        result=(r->retained_readout?r->retained_copy:r->ops.finish)(r->context,r->token,r->deadline);
+        result=SS_STACK_CALL(a733_video_jpeg_ops.finish, r->retained_readout?r->retained_copy:r->ops.finish)(r->context,r->token,r->deadline);
         if (result == 1) r->state=r->retained_readout?A733_VIDEO_JPEG_COPIED:A733_VIDEO_JPEG_DONE;
         break;
     default: return fault(r);

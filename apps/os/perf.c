@@ -6,6 +6,7 @@
  * retune through its bootstrap task, and the readback of every block. The
  * GPU changes run through its existing privileged worker. */
 #include "os.h"
+#include "sunstone_stack_callbacks.h"
 #include "perf.h"
 #include "../board/application.h"
 #include "a733_cpu_clock.h"
@@ -81,7 +82,7 @@ static int read_cpu(void *v,uintptr_t a,uint32_t *out)
 static uint32_t ccu(uint32_t offset){return a733_mmio_read32(CCU+offset);}
 static void read_words(void)
 {
-    perf.words_ok=a733_cpu_clock_report(read_cpu,0,&perf.report);
+    perf.words_ok=a733_cpu_clock_report(SS_STACK_BIND(a733_cpu_clock_report.read, read_cpu),0,&perf.report);
     perf.ref=ccu(0x000);perf.peri0=ccu(0x0a0);perf.pll_gpu=ccu(0x0e0);perf.gpu_clock=ccu(0xb20);
     perf.pll_npu=ccu(0x2a0);perf.npu_clock=ccu(0xb00);
 }
@@ -316,6 +317,9 @@ int os_perf_step(struct a733_cpu_clock *cpu,const struct a733_thermal_policy *po
         owned|=A733_PERF_BIT(A733_PERF_GPU);
 #endif
         /* A bin without an entry still reads back; every switch is refused. */
+        SS_STACK_TABLE(a733_perf_ops.now, ops, now);
+        SS_STACK_TABLE(a733_perf_ops.admit, ops, admit);
+        SS_STACK_TABLE(a733_perf_ops.act, ops, act);
         (void)a733_perf_init(&perf.engine,cpu->report.sid_word,owned,&ops,&perf);
     }
     const unsigned level=a733_thermal_policy_level(policy);

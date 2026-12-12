@@ -7,6 +7,8 @@
 #include "os_obs_devices.h"
 #endif
 #include "FreeRTOS.h"
+#include "sunstone_stack_callbacks.h"
+#include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "task.h"
 #include "app_large.h"
@@ -19,7 +21,6 @@
 #define PRIORITY 2
 static StaticTask_t task_state;
 SS_LINKED_TASKS(large_load, task_state);
-static StackType_t task_stack[2048];
 static struct fat32 volume;
 static struct storage_digest digest;
 static uint64_t loaded_offset;
@@ -62,10 +63,10 @@ static int stream_extent(const struct os_large_device *d, uint64_t first, uint64
     if (!remaining) return FAT32_OK;
     count = (remaining - 1) / 512 >= d->buffer_sectors ? d->buffer_sectors : (uint32_t)((remaining - 1) / 512 + 1);
     got = remaining > (uint64_t)count * 512 ? (uint64_t)count * 512 : remaining;
-    if (d->async.submit(d->async.context, sector, count, buffer[0]) != 1) return FAT32_IO;
+    if (SS_STACK_CALL(fat32_async.submit, d->async.submit)(d->async.context, sector, count, buffer[0]) != 1) return FAT32_IO;
     for (;;) {
         int p;
-        while ((p = d->async.poll(d->async.context)) == 0) {}
+        while ((p = SS_STACK_CALL(fat32_async.poll, d->async.poll)(d->async.context)) == 0) {}
         if (p < 0) return FAT32_IO;
         uint64_t done = got;
         sector += count; remaining -= done;
@@ -74,9 +75,9 @@ static int stream_extent(const struct os_large_device *d, uint64_t first, uint64
             count = (remaining - 1) / 512 >= d->buffer_sectors ? d->buffer_sectors : (uint32_t)((remaining - 1) / 512 + 1);
             want = (uint64_t)count * 512;
             got = remaining > want ? want : remaining;
-            if (d->async.submit(d->async.context, sector, count, buffer[k ^ 1]) != 1) return FAT32_IO;
+            if (SS_STACK_CALL(fat32_async.submit, d->async.submit)(d->async.context, sector, count, buffer[k ^ 1]) != 1) return FAT32_IO;
         }
-        if (sink->consume(sink->context, buffer[k], done, offset) != 1) return FAT32_IO;
+        if (SS_STACK_CALL(fat32_sink.consume, sink->consume)(sink->context, buffer[k], done, offset) != 1) return FAT32_IO;
         offset += done;
         if (!more) return FAT32_OK;
         k ^= 1;
@@ -88,7 +89,7 @@ static int partition(const struct os_large_device *d, uint64_t *first, uint64_t 
 {
     if (d->partition_sectors) { *first = d->partition_first; *sectors = d->partition_sectors; return 1; }
     uint8_t sector[512];
-    if (d->sync.read(d->sync.context, 0, 1, sector) != 1 || sector[510] != 0x55 || sector[511] != 0xaa) return 0;
+    if (SS_STACK_CALL(fat32_device.read, d->sync.read)(d->sync.context, 0, 1, sector) != 1 || sector[510] != 0x55 || sector[511] != 0xaa) return 0;
     for (unsigned i = 0; i < 4; ++i) {
         const uint8_t *e = sector + 446 + 16 * i;
         uint32_t start = e[8] | e[9] << 8 | e[10] << 16 | (uint32_t)e[11] << 24, count = e[12] | e[13] << 8 | e[14] << 16 | (uint32_t)e[15] << 24;
@@ -112,7 +113,7 @@ static void load(unsigned index, const struct os_large_device *d, int mounted)
     storage_digest_init(&digest);
     hashing = 0;
     for (unsigned k = 0; k < 32; ++k) if (r->sha256[k]) hashing = 1;
-    struct fat32_sink sink = {NULL, sink_consume};
+    struct fat32_sink sink = {NULL, SS_STACK_BIND(fat32_sink.consume, sink_consume)};
     int status;
     if (r->flags & SS_LARGE_EXTENT) status = stream_extent(d, r->first_sector, r->source_bytes, &sink);
     else {
@@ -190,9 +191,14 @@ int os_large_start(void)
     /* The service of the application's run-time memory requests (apps/os/memory.c). */
     if(!os_memory_start())return 0;
     if (!os_large_count()) return 1;
-    return xTaskCreateStaticAffinitySet(loader, "large-load", sizeof task_stack / sizeof task_stack[0], NULL, PRIORITY,
-                                        task_stack, &task_state, a733_rt_effective_service_mask()) != NULL;
+    return os_guarded_task_create_affinity(loader, "large-load", 2048, NULL, PRIORITY, &task_state, a733_rt_effective_service_mask()) != NULL;
 }
 
-__attribute__((weak)) const struct os_large_device *os_large_device(void) { return 0; }
+__attribute__((weak)) const struct os_large_device *os_large_device(void)
+{
+    SS_STACK_TARGET(fat32_device.read, 0);
+    SS_STACK_TARGET(fat32_async.submit, 0);
+    SS_STACK_TARGET(fat32_async.poll, 0);
+    return 0;
+}
 __attribute__((weak)) void os_large_device_close(void) {}

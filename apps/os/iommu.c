@@ -10,6 +10,7 @@
 #include "aarch64_device_memory.h"
 #include "dma_address_width.h"
 #include "sunstone_deadline.h"
+#include "sunstone_stack_callbacks.h"
 #include "umem.h"
 #include "FreeRTOS.h"
 #include "semphr.h"
@@ -104,6 +105,13 @@ static int enter(void)
     if(!mutex) {
         taskENTER_CRITICAL();
         mutex = atomic_load_explicit(&iommu.mutex, memory_order_acquire);
+        SS_STACK_TABLE(a733_iommu_owner_ops.now_us, ops, now_us);
+        SS_STACK_TABLE(a733_iommu_owner_ops.read, ops, read);
+        SS_STACK_TABLE(a733_iommu_owner_ops.write, ops, write);
+        SS_STACK_TABLE(a733_iommu_owner_ops.table, ops, table);
+        SS_STACK_TABLE(a733_iommu_owner_ops.release, ops, release);
+        SS_STACK_TABLE(a733_iommu_owner_ops.publish, ops, publish);
+        SS_STACK_TABLE(a733_iommu_owner_ops.clock, ops, clock);
         if(!mutex && (iommu.space.owner.initialized || a733_iommu_owner_init(&iommu.space.owner, &ops, NULL) == 1)) {
             mutex = xSemaphoreCreateMutexStatic(&iommu.mutex_storage);
             atomic_store_explicit(&iommu.mutex, mutex, memory_order_release);

@@ -85,7 +85,7 @@ The SDK's GPU layout helpers convert operands once at model load into tile layou
 Board results are records in [gpu.jsonl](../evidence/gpu.jsonl); add one with `tools/evidence.py add`. Earlier prose evidence and the built images with their README paths are in [the historical log](../history/status-gpu-20261101.md#built-images-approvals-and-shared-files). Design records for the GPU designs are in `gpu-recognition.jsonl`, `gpu-recognition-wait.jsonl`, `gpu-compound-followup.jsonl`, `gpu-cpu-clock.jsonl`, `gpu-eight-workers.jsonl`, `gpu-exact-sum-caller.jsonl`, `gpu-nsi-traffic.jsonl`, `gpu-performance.jsonl`, `resident-gpu.jsonl`, `os-gpu-npu.jsonl` and `recognition-dispatch.jsonl` under `docs/evidence/`.
 
 <!-- evidence-table:begin -->
-55 records in `docs/evidence/gpu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+56 records in `docs/evidence/gpu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -144,4 +144,5 @@ Board results are records in [gpu.jsonl](../evidence/gpu.jsonl); add one with `t
 | `1797018936764603183-2b75ca85` | 2026-12-11 | 3-1 | `9a39334e9a66` | returned | inconclusive | run_total 44.176 s, rate 1.348 GMAC/s, exact_words 1.31072e+06 |
 | `1797019063711300153-8651211d` | 2026-12-11 | 3-1 | `843cfde2e6c3` | returned | passed | run_total 24.424 s, gemm_f32 6.62 GMAC/s, gemm_f16 7.77 GMAC/s, gemm_i8_f32_exact 5.58 GMAC/s, gemm_i32_exact 4.69 GMAC/s, gemm_f32_local 5.64 GMAC/s, conv2d_f32 5.08 GMAC/s, conv2d_i32_exact 3.55 GMAC/s, conv2d_f16 5.5 GMAC/s, gpu_slc_read 10.78 GB/s, gpu_dram_stream 5.05 GB/s |
 | `1797019104045361102-25adb198` | 2026-12-11 | 3-1 | `11c6fe2af096` | returned | passed | run_total 24.73 s, gemm_f32 2.42 GMAC/s, gemm_f16 7.67 GMAC/s, gemm_i8_f32_exact 5.07 GMAC/s, gemm_i32_exact 2.72 GMAC/s, conv2d_f32 2.64 GMAC/s |
+| `1797057668141702478-fbaf4f9f` | 2026-12-12 | 3-1 | `2a75d01b691a` | returned | passed | run_total 24.419 s, gemm_i8_f32_exact 7.173 GMAC/s, gemm_i8_outputs_exact 66048, gemm_f32 9.132 GMAC/s, gemm_i32_exact 6.213 GMAC/s, conv2d_f16 7.142 GMAC/s |
 <!-- evidence-table:end -->

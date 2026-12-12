@@ -9,11 +9,11 @@ static int provider_checkpoint_ready(void)
 {
     const struct device_memory_pool *pool=app.pool;
     if(!published(pool,sizeof(*pool)) || pool->next_generation!=2 || pool->memory_class!=DEVICE_MEMORY_CLASS_NONE ||
-       app.lease.slot>=DEVICE_MEMORY_MAX_ALLOCATIONS ||
+       app.lease.slot>=pool->allocation_capacity ||
        app.extent.cpu!=pool->backing.cpu || app.extent.physical!=pool->backing.physical ||
        app.extent.bytes!=A733_NPU_RESERVED_BYTES ||
        pool->clean_end!=A733_NPU_RESERVED_BYTES/DEVICE_MEMORY_PAGE)return 0;
-    for(unsigned i=0;i<DEVICE_MEMORY_MAX_ALLOCATIONS;++i) {
+    for(unsigned i=0;i<pool->issued;++i) {
         const struct device_memory_allocation *a=&pool->allocations[i];
         if(i==app.lease.slot) {
             if(a->owner!=app.lease.owner || a->generation!=app.lease.generation || a->first ||

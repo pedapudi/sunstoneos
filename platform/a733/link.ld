@@ -34,6 +34,13 @@ SECTIONS {
     } > RAM
     /* An absent pool preserves the previous image extent and section layout. */
     .device_pool (NOLOAD) : {
+        /* The allocator never reads an unissued record. Its metadata stays in
+         * write-back RAM alongside, but outside, the DMA backing. */
+        . = DEFINED(__a733_device_record_size) && DEFINED(__device_pool_size) && __device_pool_size ? ALIGN(8) : .;
+        __device_pool_records_start = .;
+        . += DEFINED(__a733_device_record_size) && DEFINED(__device_pool_size) ?
+             (__device_pool_size / 4096) * __a733_device_record_size : 0;
+        __device_pool_records_end = .;
         . = DEFINED(__device_pool_size) && __device_pool_size ? ALIGN(4096) : .;
         __device_pool_start = .;
         . += DEFINED(__device_pool_size) ? __device_pool_size : 0;
@@ -41,8 +48,6 @@ SECTIONS {
     } > RAM
     ASSERT(!DEFINED(__device_pool_size) || (__device_pool_size % 4096) == 0,
            "device pool must contain complete pages")
-    ASSERT(!DEFINED(__device_pool_size) || __device_pool_size <= 2097152,
-           "device pool exceeds allocation registry capacity")
     ASSERT(__device_pool_end <= ORIGIN(RAM) + LENGTH(RAM),
            "device pool exceeds image RAM reservation")
     /* Optional complete L2 block: never share cached and uncached aliases. */

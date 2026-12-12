@@ -1,0 +1,11 @@
+--- osal/osal.h
++++ osal
+@@ -33,7 +33,7 @@
+
+ // OS thin implementation
+ #if CFG_TUSB_OS == OPT_OS_NONE
+-  #include "osal_none.h"
++  #include "sunstone_usbd_osal_none.h"
+ #elif CFG_TUSB_OS == OPT_OS_FREERTOS
+   #include "osal_freertos.h"
+ #elif CFG_TUSB_OS == OPT_OS_MYNEWT

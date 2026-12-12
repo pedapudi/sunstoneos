@@ -1,6 +1,7 @@
 /* Unified PowerVR compute queue: queued worker-polled and direct caller-submitted
  * paths share slot init, admission, staging, cache maintenance, CCCB encoding,
  * completion validation, fault latching, and recovery. */
+#include "sunstone_stack_callbacks.h"
 #include "sunstone_accel_obs.h"
 #include "pvr_compute_queue.h"
 #include "pvr_gpu_service.h"
@@ -150,7 +151,7 @@ static int fault(struct pvr_compute_queue *q, unsigned detail) { q->error = deta
 static int queue_now(struct pvr_compute_queue *q, int direct, uint64_t *now)
 {
     if (!direct) return pvr_gpu_service_now(q->service, now) == 1;
-    if (!q->service->config.job_now(q->service->config.context, now) || *now < q->fast.last_now) return 0;
+    if (!SS_STACK_CALL(pvr_gpu_service_config.job_now, q->service->config.job_now)(q->service->config.context, now) || *now < q->fast.last_now) return 0;
     q->fast.last_now = *now;
     return 1;
 }
@@ -362,7 +363,7 @@ uint32_t pvr_compute_fast_snapshot_locked(struct pvr_compute_queue *q
 #endif
     if (value > completed) {
         uint64_t now;
-        if (!q->service->config.job_now || !q->service->config.job_now(q->service->config.context, &now) ||
+        if (!q->service->config.job_now || !SS_STACK_CALL(pvr_gpu_service_config.job_now, q->service->config.job_now)(q->service->config.context, &now) ||
             value - completed > q->fast.capacity) {
             latch_fault(q, GPU_QUEUE_SERVICE, value, __LINE__); return 0;
         }
@@ -1110,6 +1111,10 @@ int pvr_compute_queue_poll(struct pvr_compute_queue *q)
     if (!q || q->phase == PVR_COMPUTE_QUEUE_FAILED || q->epoch != q->service->epoch) return -1;
     if (q->phase == PVR_COMPUTE_QUEUE_PUBLISHED) {
         static const struct pvr_cccb_ops ops = {ring_now, ring_read, ring_write, ring_barrier};
+        SS_STACK_TABLE(pvr_cccb_ops.now, ops, now);
+        SS_STACK_TABLE(pvr_cccb_ops.read, ops, read);
+        SS_STACK_TABLE(pvr_cccb_ops.write, ops, write);
+        SS_STACK_TABLE(pvr_cccb_ops.barrier, ops, barrier);
         /* The ring occupies one GPU page. Use the mapped capacity up to the
          * firmware interface's maximum CCCB size. */
         size_t ring_bytes = q->firmware[RING].storage.bytes;

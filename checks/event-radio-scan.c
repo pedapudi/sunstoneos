@@ -4,6 +4,7 @@
 #include "sunstone_app.h"
 #include "sunstone_notify.h"
 #include "sunstone_deadline.h"
+#include "sunstone_stack_callbacks.h"
 #include <assert.h>
 #include <setjmp.h>
 #include <stdatomic.h>

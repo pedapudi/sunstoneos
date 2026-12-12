@@ -409,6 +409,8 @@ static int extent_valid(const struct slot_header *h, unsigned i)
         e->first_sector > total || sectors > total - e->first_sector ||
         !payload_within(base, span, e->load, e->bytes))
         return 0;
+    if (i && e->load == A733_BOARD_SESSION_ADDRESS && e->bytes > A733_BOARD_SESSION_STAGING_BYTES)
+        return 0;
     for (unsigned j = 0; j < i; ++j) {
         const struct slot_extent *o = &h->extent[j];
         uint64_t other = (o->bytes + SUNXI_MMC_BLOCK_BYTES - 1) / SUNXI_MMC_BLOCK_BYTES;
@@ -586,9 +588,8 @@ static const struct slot_extent *session_extent(const struct slot_header *h)
     return 0;
 }
 /* Resident contract for the integrated OS image (docs/os-image.md). The slot
- * supplies the session page as an asset; the slot header's extent digest
- * already authenticated it. Typed service extents fit within the session page;
- * framing and persisted epochs are checked before the watchdog restart. The loader
+ * supplies the session as an asset authenticated by the slot's extent digest.
+ * Framing and persisted epochs are checked before the watchdog restart. The loader
  * stamps a fresh board epoch, binds its new
  * digest, its size and the image build ID that the session names, and
  * publishes the contract magic last. Deadlines count from that restart. */
@@ -601,8 +602,9 @@ static _Noreturn void enter(const struct slot_header *h)
     volatile uint64_t *result = (volatile uint64_t *)(uintptr_t)A733_SMP_RESULT_ADDRESS;
     const struct ss_session_header *session = (const void *)((const uint8_t *)s + SS_SESSION_PREFIX_BYTES);
     mark(0x0b00);
+    /* The selected asset passed the staging limit in extent_valid before loading. */
     if (!e || e->bytes < SS_SESSION_PREFIX_BYTES + sizeof(*session) ||
-        e->bytes > SS_SESSION_MAX_BYTES || session->bytes != e->bytes) finish(ENTRY_REFUSED, 1);
+        session->bytes != e->bytes) finish(ENTRY_REFUSED, 1);
     if (!a733_stage2_session_valid(s, (size_t)e->bytes, h->generation)) finish(ENTRY_REFUSED, 2);
     mark(0x0c00);
     if (session->flags & SS_SESSION_BIND_SID) {

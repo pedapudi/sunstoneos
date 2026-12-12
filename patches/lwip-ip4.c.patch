@@ -1,6 +1,14 @@
 --- ip4.c
 +++ ip4.c
-@@ -56,6 +56,7 @@
+@@ -39,6 +39,7 @@
+  */
+ 
+ #include "lwip/opt.h"
++#include "sunstone_stack_callbacks.h"
+ 
+ #if LWIP_IPV4
+ 
+@@ -56,6 +57,7 @@
  #include "lwip/autoip.h"
  #include "lwip/stats.h"
  #include "lwip/prot/iana.h"
@@ -8,17 +16,26 @@
  
  #include <string.h>
  
-@@ -102,9 +103,6 @@
- #else /* LWIP_DHCP */
+@@ -103,9 +105,6 @@
  #define IP_ACCEPT_LINK_LAYER_ADDRESSING 0
  #endif /* LWIP_DHCP */
--
+ 
 -/** The IP header ID of the next outgoing IP packet */
 -static u16_t ip_id;
- 
+-
  #if LWIP_MULTICAST_TX_OPTIONS
  /** The default netif used for multicast */
-@@ -977,8 +975,7 @@
+ static struct netif *ip4_default_multicast_netif;
+@@ -396,7 +395,7 @@
+     return;
+   }
+   /* transmit pbuf on chosen interface */
+-  netif->output(netif, p, ip4_current_dest_addr());
++  SS_STACK_CALL(lwip_netif.output, netif->output)(netif, p, ip4_current_dest_addr());
+   return;
+ return_noroute:
+   MIB2_STATS_INC(mib2.ipoutnoroutes);
+@@ -977,8 +976,7 @@
      }
      else
      {
@@ -28,3 +45,12 @@
      }
  #if CHECKSUM_GEN_IP_INLINE
      chk_sum += iphdr->_id;
+@@ -1055,7 +1053,7 @@
+ #endif /* IP_FRAG */
+ 
+   LWIP_DEBUGF(IP_DEBUG, ("ip4_output_if: call netif->output()\n"));
+-  return netif->output(netif, p, dest);
++  return SS_STACK_CALL(lwip_netif.output, netif->output)(netif, p, dest);
+ }
+ 
+ /**

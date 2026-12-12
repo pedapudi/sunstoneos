@@ -9,8 +9,6 @@
 #include "aic8800_data.h"
 #include "aic8800_dispatch.h"
 #include "platform.h"
-/* The kernel heap (heap_4.c) owns this arena; the radio model links no network allocator. */
-_Alignas(16) uint8_t ucHeap[configTOTAL_HEAP_SIZE];
 static struct aic8800_wifi wifi;
 static struct aic8800_data data;
 static StaticTask_t app_task;static StackType_t app_stack[4096];

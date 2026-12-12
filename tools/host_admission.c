@@ -38,9 +38,9 @@ int main(int argc, char **argv)
 {
     if (argc != 4) return 2;
     /* The decoder reads the session at its fixed board address. */
-    void *at = host_map_session(A733_BOARD_SESSION_ADDRESS, 1 << 16);
+    void *at = host_map_session(A733_BOARD_SESSION_ADDRESS, HOST_SESSION_STAGING_BYTES);
     if (at != (void *)(uintptr_t)A733_BOARD_SESSION_ADDRESS) { host_err("cannot map the session address\n"); return 3; }
-    size_t session = slurp(argv[1], at, 1 << 16);
+    size_t session = slurp(argv[1], at, HOST_SESSION_STAGING_BYTES);
     struct a733_smp_contract contract;
     memset(&contract, 0, sizeof contract);
     size_t bytes = slurp(argv[2], &contract, sizeof contract);
@@ -49,7 +49,8 @@ int main(int argc, char **argv)
     struct os_session decoded;
     memset(&decoded, 0, sizeof decoded);
     unsigned why = 0;
-    int ok = os_session_decode_why(at, contract.reserved[1], &decoded, &why);
+    int ok = contract.reserved[1] <= HOST_SESSION_STAGING_BYTES &&
+        os_session_decode_why(at, contract.reserved[1], &decoded, &why);
     unsigned stop = 0;
     if (refusal) {
         /* What the board does: the refused check, then the stop that follows it. */

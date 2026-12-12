@@ -4,6 +4,7 @@
  * Copyright (c) 2023, ouyangkun <ouyangkun@allwinnertech.com>
  * This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied
  * warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License. */
+#include "sunstone_stack_callbacks.h"
 #include "a733_iommu_owner.h"
 #include "dma_address_width.h"
 #include <string.h>
@@ -73,11 +74,11 @@ static int fail(struct a733_iommu_owner *o, unsigned step, uint32_t word)
 }
 static int rd(struct a733_iommu_owner *o, uint32_t off, uint32_t *v)
 {
-    return o->ops.read(o->context, off, v) == 1 ? 1 : fail(o, STEP_IO, off);
+    return SS_STACK_CALL(a733_iommu_owner_ops.read, o->ops.read)(o->context, off, v) == 1 ? 1 : fail(o, STEP_IO, off);
 }
 static int wr(struct a733_iommu_owner *o, uint32_t off, uint32_t v)
 {
-    return o->ops.write(o->context, off, v) == 1 ? 1 : fail(o, STEP_IO, off);
+    return SS_STACK_CALL(a733_iommu_owner_ops.write, o->ops.write)(o->context, off, v) == 1 ? 1 : fail(o, STEP_IO, off);
 }
 /* A register that must read v; a mismatch records the value read. */
 static int holds(struct a733_iommu_owner *o, uint32_t off, uint32_t v)
@@ -101,8 +102,8 @@ static int both(struct a733_iommu_owner *o, uint32_t off, uint32_t v)
 static int wait10(struct a733_iommu_owner *o)
 {
     uint64_t start, now;
-    if(o->ops.now_us(o->context, &start) != 1) return fail(o, STEP_WAIT, 0);
-    do if(o->ops.now_us(o->context, &now) != 1 || now < start) return fail(o, STEP_WAIT, 1);
+    if(SS_STACK_CALL(a733_iommu_owner_ops.now_us, o->ops.now_us)(o->context, &start) != 1) return fail(o, STEP_WAIT, 0);
+    do if(SS_STACK_CALL(a733_iommu_owner_ops.now_us, o->ops.now_us)(o->context, &now) != 1 || now < start) return fail(o, STEP_WAIT, 1);
     while(now - start < 11);
     return 1;
 }
@@ -169,7 +170,7 @@ static int write_spans(struct a733_iommu_owner *o, const struct a733_iommu_span 
             uint32_t **alias = &aliases(o)[iova >> 22];
             if(!*alias) {
                 uint32_t *cpu; uint64_t pa;
-                if(o->ops.table(o->context, A733_IOMMU_OWNER_L2_BYTES, A733_IOMMU_OWNER_L2_BYTES, &cpu, &pa) != 1 ||
+                if(SS_STACK_CALL(a733_iommu_owner_ops.table, o->ops.table)(o->context, A733_IOMMU_OWNER_L2_BYTES, A733_IOMMU_OWNER_L2_BYTES, &cpu, &pa) != 1 ||
                    !cpu || (pa & (PAGE - 1)) || pa < UINT64_C(0x40000000) || pa >= A733_IOMMU_PHYSICAL_LIMIT)
                     return fail(o, STEP_TABLE, (uint32_t)(iova >> 22));
                 memset(cpu, 0, A733_IOMMU_OWNER_L2_BYTES);
@@ -180,7 +181,7 @@ static int write_spans(struct a733_iommu_owner *o, const struct a733_iommu_span 
             (*alias)[(iova >> 12) & (L2_WORDS - 1)] = leaf(s[i].physical + off, s[i].access);
             ++o->entries;
         }
-    return o->ops.publish(o->context) == 1 ? 1 : fail(o, STEP_PUBLISH, 0);
+    return SS_STACK_CALL(a733_iommu_owner_ops.publish, o->ops.publish)(o->context) == 1 ? 1 : fail(o, STEP_PUBLISH, 0);
 }
 /* Range invalidation of the TLB and the page-walk cache over [iova, iova + bytes) in both banks: start and end, then
  * enable held 10 us and cleared (sunxi_tlb_invalid_locked and sunxi_ptw_cache_invalid_locked for version 14 and
@@ -271,8 +272,8 @@ static void release_tables(struct a733_iommu_owner *o)
 {
     if(!o->directory) return;
     for(unsigned i = 0; i < DIRECTORY_WORDS; ++i)
-        if(aliases(o)[i]) o->ops.release(o->context, aliases(o)[i], physical_of(o->directory[i]), A733_IOMMU_OWNER_L2_BYTES);
-    o->ops.release(o->context, o->directory, o->directory_physical, A733_IOMMU_OWNER_DIRECTORY_BYTES + ALIAS_BYTES);
+        if(aliases(o)[i]) SS_STACK_CALL(a733_iommu_owner_ops.release, o->ops.release)(o->context, aliases(o)[i], physical_of(o->directory[i]), A733_IOMMU_OWNER_L2_BYTES);
+    SS_STACK_CALL(a733_iommu_owner_ops.release, o->ops.release)(o->context, o->directory, o->directory_physical, A733_IOMMU_OWNER_DIRECTORY_BYTES + ALIAS_BYTES);
     o->directory = NULL; o->directory_physical = 0; o->tables = 0; o->entries = 0;
 }
 static void forget_faults(struct a733_iommu_owner *o, uint16_t masters)
@@ -302,7 +303,7 @@ int a733_iommu_owner_attach(struct a733_iommu_owner *o, uint16_t masters, const 
     /* First attach: the clock lease, the inherited state, then one directory. The always-bypassed masters (USB,
      * which has no power domain and stays live) are set to bypass with the attached ones translated. */
     const uint16_t touched = (uint16_t)(masters | A733_IOMMU_OWNER_BYPASSED);
-    if(o->ops.clock(o->context, 1) != 1) { o->refused_word = 1; return -1; }
+    if(SS_STACK_CALL(a733_iommu_owner_ops.clock, o->ops.clock)(o->context, 1) != 1) { o->refused_word = 1; return -1; }
     o->clock_held = 1;
     /* Attached from here, so a failure below leaves detach able to bypass, disable and release. */
     o->attached = masters; o->translated = masters; o->touched = touched;
@@ -310,12 +311,12 @@ int a733_iommu_owner_attach(struct a733_iommu_owner *o, uint16_t masters, const 
     if(quiet != 1) {
         if(quiet == 0) {
             o->refused_word = 2; o->attached = 0; o->translated = 0; o->touched = 0;
-            (void)o->ops.clock(o->context, 0); o->clock_held = 0;
+            (void)SS_STACK_CALL(a733_iommu_owner_ops.clock, o->ops.clock)(o->context, 0); o->clock_held = 0;
         }
         return -1;
     }
     uint32_t *cpu; uint64_t pa;
-    if(o->ops.table(o->context, A733_IOMMU_OWNER_DIRECTORY_BYTES + ALIAS_BYTES, A733_IOMMU_OWNER_DIRECTORY_BYTES, &cpu, &pa) != 1 ||
+    if(SS_STACK_CALL(a733_iommu_owner_ops.table, o->ops.table)(o->context, A733_IOMMU_OWNER_DIRECTORY_BYTES + ALIAS_BYTES, A733_IOMMU_OWNER_DIRECTORY_BYTES, &cpu, &pa) != 1 ||
        !cpu || (pa & (A733_IOMMU_OWNER_DIRECTORY_BYTES - 1)) || pa < UINT64_C(0x40000000) || pa >= A733_IOMMU_PHYSICAL_LIMIT)
         return fail(o, STEP_TABLE, 0xfff);
     memset(cpu, 0, A733_IOMMU_OWNER_DIRECTORY_BYTES + ALIAS_BYTES);
@@ -345,7 +346,7 @@ int a733_iommu_owner_unmap(struct a733_iommu_owner *o, uint16_t masters, const s
     }
     for(unsigned i = 0; i < count; ++i)
         for(uint64_t off = 0; off < s[i].bytes; off += PAGE) { *entry_of(o, s[i].iova + off) = 0; --o->entries; }
-    if(o->ops.publish(o->context) != 1) return fail(o, STEP_PUBLISH, 1);
+    if(SS_STACK_CALL(a733_iommu_owner_ops.publish, o->ops.publish)(o->context) != 1) return fail(o, STEP_PUBLISH, 1);
     for(unsigned i = 0; i < count; ++i) if(invalidate(o, s[i].iova, s[i].bytes, 0) != 1) return -1;
     return flush_micros(o, masters);
 }
@@ -366,7 +367,7 @@ int a733_iommu_owner_detach(struct a733_iommu_owner *o, uint16_t masters)
     if(flush(o, o->touched) != 1 || both(o, ENABLE, 0) != 1) return -1;
     o->touched = 0;
     release_tables(o);
-    if(o->ops.clock(o->context, 0) != 1) return fail(o, STEP_CLOCK, 0);
+    if(SS_STACK_CALL(a733_iommu_owner_ops.clock, o->ops.clock)(o->context, 0) != 1) return fail(o, STEP_CLOCK, 0);
     o->clock_held = 0;
     if(o->state == A733_IOMMU_OWNER_ACTIVE) o->state = A733_IOMMU_OWNER_IDLE;
     return 1;

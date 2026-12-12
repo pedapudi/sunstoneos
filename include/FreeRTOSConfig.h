@@ -25,6 +25,13 @@ _Noreturn void platform_panic(const char *file, unsigned line);
 #define configUSE_NEWLIB_REENTRANT 1
 #define INCLUDE_xTaskGetSchedulerState 1
 #define INCLUDE_xTaskGetCurrentTaskHandle 1
+#if defined(SUNSTONE_A733_OS) && defined(SUNSTONE_STACK_CALLBACK_METADATA) && !defined(__ASSEMBLER__)
+#include "sunstone_stack_callbacks.h"
+#define configINIT_TLS_BLOCK(block, stack_top) do { \
+    _REENT_INIT_PTR(&(block)); \
+    SS_STACK_TARGET(newlib.reent.cleanup, 0); \
+} while (0)
+#endif
 #endif
 
 #define configUSE_PREEMPTION 1
@@ -54,7 +61,11 @@ _Noreturn void platform_panic(const char *file, unsigned line);
 #define configIDLE_SHOULD_YIELD 1
 #define configSUPPORT_STATIC_ALLOCATION 1
 #define configSUPPORT_DYNAMIC_ALLOCATION 0
+#ifdef SUNSTONE_A733_OS
+#define configKERNEL_PROVIDED_STATIC_MEMORY 0
+#else
 #define configKERNEL_PROVIDED_STATIC_MEMORY 1
+#endif
 #define configUSE_MUTEXES 1
 #define configUSE_RECURSIVE_MUTEXES 0
 #define configUSE_COUNTING_SEMAPHORES 1

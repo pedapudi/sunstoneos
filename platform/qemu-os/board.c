@@ -15,6 +15,7 @@
  *
  * The OS source runs unmodified; this file only supplies what it calls. */
 #include "FreeRTOS.h"
+#include "sunstone_stack_callbacks.h"
 #include "task.h"
 #include "platform.h"
 #include <string.h>
@@ -37,6 +38,26 @@ extern uint64_t os_space_kernel_ttbr;
 TaskHandle_t os_sd_owner_task(void) __attribute__((weak));
 uint32_t os_sd_owner_cores_served(void) __attribute__((weak));   /* only an image with the SD owner has one */
 const uint64_t *os_large_tag(void);
+
+void __real_vApplicationGetPassiveIdleTaskMemory(StaticTask_t **, StackType_t **, configSTACK_DEPTH_TYPE *, BaseType_t);
+
+static int stack_writable(uintptr_t address)
+{
+    uint64_t saved, translation;
+    __asm__ volatile("mrs %0, par_el1\n at s1e1w, %2\n isb\n mrs %1, par_el1\n msr par_el1, %0"
+                     : "=&r"(saved), "=r"(translation) : "r"(address) : "memory");
+    return !(translation & 1);
+}
+
+void __wrap_vApplicationGetPassiveIdleTaskMemory(StaticTask_t **tcb, StackType_t **stack,
+                                                 configSTACK_DEPTH_TYPE *words, BaseType_t index)
+{
+    __real_vApplicationGetPassiveIdleTaskMemory(tcb, stack, words, index);
+    const uintptr_t first = (uintptr_t)*stack;
+    if (!first || !*words || (first & 4095) || !stack_writable(first) ||
+        !stack_writable(first + *words * sizeof(StackType_t) - 1) || stack_writable(first - 1))
+        platform_panic("passive idle stack guard", (unsigned)index);
+}
 
 /* Identity of the image. The session names it and the OS refuses a session
  * that does not (os_session_admitted). */
@@ -412,6 +433,9 @@ const struct os_large_device *os_large_device(void)
     if (qemu_os_scenario()->fault == QEMU_OS_FAULT_DISK_ABSENT) return 0;
     static const struct os_large_device device = {{0, large_read, LARGE_DISK_SECTORS}, {0, large_submit, large_poll},
                                                   0, LARGE_DISK_SECTORS, large_buffers[0], sizeof large_buffers[0] / 512u};
+    SS_STACK_TABLE(fat32_device.read, device, sync.read);
+    SS_STACK_TABLE(fat32_async.submit, device, async.submit);
+    SS_STACK_TABLE(fat32_async.poll, device, async.poll);
     return &device;
 }
 #endif

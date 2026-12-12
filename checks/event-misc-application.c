@@ -3,6 +3,7 @@
 #include "host_rtos.h"
 #include "sunstone_deadline.h"
 #include "sunstone_notify.h"
+#include "sunstone_stack_callbacks.h"
 #include "wallclock.h"
 #include <assert.h>
 #include <stdatomic.h>

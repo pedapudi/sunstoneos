@@ -1,0 +1,228 @@
+--- host/usbh.c
++++ host/usbh.c
+@@ -683,7 +683,7 @@
+           .complete_cb = pending.complete_cb,
+           .user_data   = pending.user_data,
+         };
+-        pending.complete_cb(&x);
++        USBH_STACK_CALL(control_complete, pending.complete_cb)(&x);
+       }
+     }
+     tu_fifo_clear(&_usbh_pending_ctrl_q);
+@@ -994,5 +994,11 @@
+   // that becomes IDLE between the check and the enqueue can't strand an async
+   // request in a queue nothing else drains.
+-  const bool is_nonblocking = (xfer->complete_cb != NULL);
++#if SUNSTONE_USB_HOST_ASYNC_ONLY
++  // The sole host task submits asynchronous requests and drives completions.
++  TU_VERIFY(xfer->complete_cb != NULL);
++  const bool is_nonblocking = true;
++#else
++  const bool is_nonblocking = (xfer->complete_cb != NULL);
++#endif
+   while (true) {
+     TU_VERIFY(tuh_connected(daddr));
+@@ -1056,7 +1056,7 @@
+     sync_state.result = XFER_RESULT_INVALID;
+     sync_state.actual_len = 0;
+     ctrl_info->user_data   = (uintptr_t) &sync_state;
+-    ctrl_info->complete_cb = control_xfer_sync_complete;
++    ctrl_info->complete_cb = USBH_STACK_BIND(control_complete, control_xfer_sync_complete);
+   }
+
+   if (!hcd_setup_send(usbh_get_rhport(daddr), daddr, (uint8_t const *) &_usbh_epbuf.request)) {
+@@ -1160,7 +1160,7 @@
+   control_xfer_set_stage(CONTROL_STAGE_IDLE);
+
+   if (xfer_temp.complete_cb != NULL) {
+-    xfer_temp.complete_cb(&xfer_temp);
++    USBH_STACK_CALL(control_complete, xfer_temp.complete_cb)(&xfer_temp);
+   }
+ }
+
+@@ -1839,7 +1839,7 @@
+       if (dev0_bus->hub_addr != 0) {
+         // connected via hub
+         TU_VERIFY(dev0_bus->hub_port != 0, );
+-        if (!hub_port_get_status(dev0_bus->hub_addr, dev0_bus->hub_port, NULL, process_enumeration,
++        if (!hub_port_get_status(dev0_bus->hub_addr, dev0_bus->hub_port, NULL, USBH_STACK_BIND(control_complete, process_enumeration),
+                                  ENUM_HUB_RERSET)) {
+           enum_full_complete(false);
+         }
+@@ -1885,7 +1885,7 @@
+     case ENUM_AFTER_RESET_HUB_DELAY:
+     case ENUM_AFTER_RESET_HUB_DELAY_RETRY:
+       // get status after reset complete to check for reset change
+-      if (!hub_port_get_status(dev0_bus->hub_addr, dev0_bus->hub_port, NULL, process_enumeration,
++      if (!hub_port_get_status(dev0_bus->hub_addr, dev0_bus->hub_port, NULL, USBH_STACK_BIND(control_complete, process_enumeration),
+                                state == ENUM_AFTER_RESET_HUB_DELAY ? ENUM_HUB_CLEAR_RESET
+                                                                    : ENUM_HUB_CLEAR_RESET_RETRY)) {
+         enum_full_complete(false);
+@@ -1902,7 +1902,7 @@
+       }
+       // Get first 8 bytes of device descriptor for control endpoint size
+       TU_LOG_USBH("Get 8 byte of Device Descriptor\r\n");
+-      if (!tuh_descriptor_get_device(0, _usbh_epbuf.ctrl, 8, process_enumeration, ENUM_SET_ADDR)) {
++      if (!tuh_descriptor_get_device(0, _usbh_epbuf.ctrl, 8, USBH_STACK_BIND(control_complete, process_enumeration), ENUM_SET_ADDR)) {
+         enum_full_complete(false);
+       }
+       break;
+@@ -1917,7 +1917,7 @@
+         return;
+       }
+       TU_LOG_USBH("Get Device Descriptor\r\n");
+-      if (!tuh_descriptor_get_device(new_addr, _usbh_epbuf.ctrl, sizeof(tusb_desc_device_t), process_enumeration,
++      if (!tuh_descriptor_get_device(new_addr, _usbh_epbuf.ctrl, sizeof(tusb_desc_device_t), USBH_STACK_BIND(control_complete, process_enumeration),
+                                      ENUM_GET_STRING_LANGUAGE_ID_LEN)) {
+         enum_full_complete(false);
+       }
+@@ -1972,7 +1972,7 @@
+         TU_LOG_USBH("Device unplugged from hub while debouncing\r\n");
+         is_enum_failed = true;
+       } else {
+-        is_enum_failed = !hub_port_reset(dev0_bus->hub_addr, dev0_bus->hub_port, process_enumeration,
++        is_enum_failed = !hub_port_reset(dev0_bus->hub_addr, dev0_bus->hub_port, USBH_STACK_BIND(control_complete, process_enumeration),
+                                          ENUM_HUB_RESET_COMPLETE);
+       }
+       break;
+@@ -1994,7 +1994,7 @@
+
+       if (1 == port_status.change.reset) {
+         // Acknowledge Port Reset Change
+-        is_enum_failed = !hub_port_clear_reset_change(dev0_bus->hub_addr, dev0_bus->hub_port, process_enumeration,
++        is_enum_failed = !hub_port_clear_reset_change(dev0_bus->hub_addr, dev0_bus->hub_port, USBH_STACK_BIND(control_complete, process_enumeration),
+                                                        ENUM_HUB_CLEAR_RESET_COMPLETE);
+       } else if (state == ENUM_HUB_CLEAR_RESET) {
+         // retry one more time if reset change not set yet
+@@ -2046,7 +2046,7 @@
+       new_dev->desc_device.bDeviceClass = desc_device->bDeviceClass;
+       new_dev->desc_device.bMaxPacketSize0 = desc_device->bMaxPacketSize0;
+
+-      is_enum_failed = !tuh_address_set(0, new_addr, process_enumeration, ENUM_GET_DEVICE_DESC);
++      is_enum_failed = !tuh_address_set(0, new_addr, USBH_STACK_BIND(control_complete, process_enumeration), ENUM_GET_DEVICE_DESC);
+       break;
+     }
+
+@@ -2073,27 +2073,27 @@
+
+       tuh_enum_descriptor_device_cb(daddr, desc_device); // callback
+       if(dev->bus_info.speed==TUSB_SPEED_SUPER)
+-        is_enum_failed=!a733_tinyusb_ss_enumerate(daddr,0,_usbh_epbuf.ctrl,process_enumeration,ENUM_SS_BOS_HEADER);
++        is_enum_failed=!a733_tinyusb_ss_enumerate(daddr,0,_usbh_epbuf.ctrl,USBH_STACK_BIND(control_complete, process_enumeration),ENUM_SS_BOS_HEADER);
+       else is_enum_failed = !tuh_descriptor_get_string_langid(daddr, _usbh_epbuf.ctrl, 2,
+-                                                         process_enumeration, ENUM_GET_STRING_LANGUAGE_ID);
++                                                         USBH_STACK_BIND(control_complete, process_enumeration), ENUM_GET_STRING_LANGUAGE_ID);
+       break;
+     }
+
+     case ENUM_SS_BOS_HEADER:
+-      is_enum_failed=!a733_tinyusb_ss_enumerate(daddr,1,_usbh_epbuf.ctrl,process_enumeration,ENUM_SS_BOS_FULL);break;
++      is_enum_failed=!a733_tinyusb_ss_enumerate(daddr,1,_usbh_epbuf.ctrl,USBH_STACK_BIND(control_complete, process_enumeration),ENUM_SS_BOS_FULL);break;
+     case ENUM_SS_BOS_FULL:
+-      is_enum_failed=!a733_tinyusb_ss_enumerate(daddr,2,_usbh_epbuf.ctrl,process_enumeration,ENUM_SS_ISOCH);break;
++      is_enum_failed=!a733_tinyusb_ss_enumerate(daddr,2,_usbh_epbuf.ctrl,USBH_STACK_BIND(control_complete, process_enumeration),ENUM_SS_ISOCH);break;
+     case ENUM_SS_ISOCH:
+       if(a733_tinyusb_ss_direct(daddr))
+-        is_enum_failed=!a733_tinyusb_ss_enumerate(daddr,3,_usbh_epbuf.ctrl,process_enumeration,ENUM_SS_SEL);
+-      else is_enum_failed=!tuh_descriptor_get_string_langid(daddr,_usbh_epbuf.ctrl,2,process_enumeration,ENUM_GET_STRING_LANGUAGE_ID);
++        is_enum_failed=!a733_tinyusb_ss_enumerate(daddr,3,_usbh_epbuf.ctrl,USBH_STACK_BIND(control_complete, process_enumeration),ENUM_SS_SEL);
++      else is_enum_failed=!tuh_descriptor_get_string_langid(daddr,_usbh_epbuf.ctrl,2,USBH_STACK_BIND(control_complete, process_enumeration),ENUM_GET_STRING_LANGUAGE_ID);
+       break;
+     case ENUM_SS_SEL:
+-      is_enum_failed=!tuh_descriptor_get_string_langid(daddr,_usbh_epbuf.ctrl,2,process_enumeration,ENUM_GET_STRING_LANGUAGE_ID);break;
++      is_enum_failed=!tuh_descriptor_get_string_langid(daddr,_usbh_epbuf.ctrl,2,USBH_STACK_BIND(control_complete, process_enumeration),ENUM_GET_STRING_LANGUAGE_ID);break;
+     case ENUM_GET_STRING_LANGUAGE_ID: {
+       const uint8_t str_len = xfer->buffer[0];
+       is_enum_failed = !tuh_descriptor_get_string_langid(daddr, _usbh_epbuf.ctrl, str_len,
+-                                                         process_enumeration, ENUM_GET_STRING_MANUFACTURER_LEN);
++                                                         USBH_STACK_BIND(control_complete, process_enumeration), ENUM_GET_STRING_MANUFACTURER_LEN);
+       break;
+     }
+
+@@ -2104,7 +2104,7 @@
+       }
+       if (dev->desc_device.iManufacturer != 0) {
+         is_enum_failed = !tuh_descriptor_get_string(daddr, dev->desc_device.iManufacturer, langid, _usbh_epbuf.ctrl, 2,
+-                                                    process_enumeration, ENUM_GET_STRING_MANUFACTURER);
++                                                    USBH_STACK_BIND(control_complete, process_enumeration), ENUM_GET_STRING_MANUFACTURER);
+         break;
+       }
+       TU_ATTR_FALLTHROUGH;
+@@ -2115,7 +2115,7 @@
+         langid = tu_le16toh(xfer->setup->wIndex); // langid from length's request
+         const uint8_t str_len = xfer->buffer[0];
+         is_enum_failed = !tuh_descriptor_get_string(daddr, dev->desc_device.iManufacturer, langid, _usbh_epbuf.ctrl,
+-                                                    str_len, process_enumeration, ENUM_GET_STRING_PRODUCT_LEN);
++                                                    str_len, USBH_STACK_BIND(control_complete, process_enumeration), ENUM_GET_STRING_PRODUCT_LEN);
+         break;
+       }
+       TU_ATTR_FALLTHROUGH;
+@@ -2127,7 +2127,7 @@
+           langid = tu_le16toh(xfer->setup->wIndex); // get langid from previous setup packet if not fall through
+         }
+         is_enum_failed = !tuh_descriptor_get_string(daddr, dev->desc_device.iProduct, langid, _usbh_epbuf.ctrl, 2,
+-                                                    process_enumeration, ENUM_GET_STRING_PRODUCT);
++                                                    USBH_STACK_BIND(control_complete, process_enumeration), ENUM_GET_STRING_PRODUCT);
+         break;
+       }
+       TU_ATTR_FALLTHROUGH;
+@@ -2138,7 +2138,7 @@
+         langid = tu_le16toh(xfer->setup->wIndex); // langid from length's request
+         const uint8_t str_len = xfer->buffer[0];
+         is_enum_failed = !tuh_descriptor_get_string(daddr, dev->desc_device.iProduct, langid, _usbh_epbuf.ctrl, str_len,
+-                                                    process_enumeration, ENUM_GET_STRING_SERIAL_LEN);
++                                                    USBH_STACK_BIND(control_complete, process_enumeration), ENUM_GET_STRING_SERIAL_LEN);
+         break;
+       }
+       TU_ATTR_FALLTHROUGH;
+@@ -2150,7 +2150,7 @@
+           langid = tu_le16toh(xfer->setup->wIndex); // get langid from previous setup packet if not fall through
+         }
+         is_enum_failed = !tuh_descriptor_get_string(daddr, dev->desc_device.iSerialNumber, langid, _usbh_epbuf.ctrl, 2,
+-                                                    process_enumeration, ENUM_GET_STRING_SERIAL);
++                                                    USBH_STACK_BIND(control_complete, process_enumeration), ENUM_GET_STRING_SERIAL);
+         break;
+       }
+       TU_ATTR_FALLTHROUGH;
+@@ -2161,7 +2161,7 @@
+         langid = tu_le16toh(xfer->setup->wIndex); // langid from length's request
+         const uint8_t str_len = xfer->buffer[0];
+         is_enum_failed = !tuh_descriptor_get_string(daddr, dev->desc_device.iSerialNumber, langid, _usbh_epbuf.ctrl,
+-                                                    str_len, process_enumeration, ENUM_GET_9BYTE_CONFIG_DESC);
++                                                    str_len, USBH_STACK_BIND(control_complete, process_enumeration), ENUM_GET_9BYTE_CONFIG_DESC);
+         break;
+       }
+       TU_ATTR_FALLTHROUGH;
+@@ -2172,7 +2172,7 @@
+       uint8_t const config_idx = 0;
+       TU_LOG_USBH("Get Configuration[%u] Descriptor (9 bytes)\r\n", config_idx);
+       is_enum_failed = !tuh_descriptor_get_configuration(daddr, config_idx, _usbh_epbuf.ctrl, 9,
+-                                                         process_enumeration, ENUM_GET_FULL_CONFIG_DESC);
++                                                         USBH_STACK_BIND(control_complete, process_enumeration), ENUM_GET_FULL_CONFIG_DESC);
+       break;
+     }
+
+@@ -2189,20 +2189,20 @@
+       uint8_t const config_idx = (uint8_t) tu_le16toh(xfer->setup->wIndex);
+       TU_LOG_USBH("Get Configuration[%u] Descriptor\r\n", config_idx);
+       is_enum_failed = !tuh_descriptor_get_configuration(daddr, config_idx, _usbh_epbuf.ctrl, total_len,
+-                                                         process_enumeration, ENUM_SET_CONFIG);
++                                                         USBH_STACK_BIND(control_complete, process_enumeration), ENUM_SET_CONFIG);
+       break;
+     }
+
+     case ENUM_SET_CONFIG: {
+       uint8_t config_idx = (uint8_t) tu_le16toh(xfer->setup->wIndex);
+       if (tuh_enum_descriptor_configuration_cb(daddr, config_idx, (const tusb_desc_configuration_t*) _usbh_epbuf.ctrl)) {
+-        is_enum_failed = !tuh_configuration_set(daddr, config_idx+1u, process_enumeration, ENUM_CONFIG_DRIVER);
++        is_enum_failed = !tuh_configuration_set(daddr, config_idx+1u, USBH_STACK_BIND(control_complete, process_enumeration), ENUM_CONFIG_DRIVER);
+       } else {
+         config_idx++;
+         TU_ASSERT(config_idx < dev->desc_device.bNumConfigurations,);
+         TU_LOG_USBH("Get Configuration[%u] Descriptor (9 bytes)\r\n", config_idx);
+         is_enum_failed = !tuh_descriptor_get_configuration(daddr, config_idx, _usbh_epbuf.ctrl, 9,
+-                                                           process_enumeration, ENUM_GET_FULL_CONFIG_DESC);
++                                                           USBH_STACK_BIND(control_complete, process_enumeration), ENUM_GET_FULL_CONFIG_DESC);
+       }
+       break;
+     }

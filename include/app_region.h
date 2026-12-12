@@ -113,6 +113,8 @@ uint16_t app_asid_alloc(struct app_asid_pool *);
 #define APP_PTE_NG (UINT64_C(1) << 11)
 #define APP_PTE_PXN (UINT64_C(1) << 53)
 #define APP_PTE_UXN (UINT64_C(1) << 54)
+#define APP_PTE_TABLE_NO_EL0 (UINT64_C(1) << 61)   /* APTable[0] */
+#define APP_PTE_TABLE_READ_ONLY (UINT64_C(1) << 62) /* APTable[1] */
 #define APP_PTE_ADDR_MASK UINT64_C(0x0000fffffffff000)
 
 /* Tables for application spaces come from one page arena. */
