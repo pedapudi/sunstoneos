@@ -140,25 +140,33 @@ static uint64_t stop_detail;
  * expected reset. Production images continue supervising after completion. */
 __attribute__((used,retain)) const uint64_t os_resident_test_profile[3]={
     UINT64_C(0x3154534554525353),1,0x5000};
-static unsigned completion_stop;
 #endif
-int board_resident_completion_stop(void)
+/* Immutable identity of the host stop (SS_HOST_STOP_OP over USB0), read by the
+ * runner and the slot planner: a resident image that answers it can be returned
+ * to FEL without a replug (docs/designs/card-boot.md, "A host request stops a
+ * resident image"). Magic "SSHSTOP1", version, operation. */
+__attribute__((used,retain)) const uint64_t os_resident_host_stop_profile[3]={
+    UINT64_C(0x31504f5453485353),1,SS_HOST_STOP_OP};
+/* Set by the USB0 owner when the host asks the resident image to stop; read by
+ * the supervising task, which then writes the vendor FEL request and ends
+ * renewal. One store and one load: the flag is the only datum. */
+static atomic_uint host_stop;
+int os_resident_host_stop(void)
 {
-#ifdef SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH
-    return completion_stop;
-#else
-    return 0;
-#endif
+    if(os_lifetime()!=A733_LIFETIME_RESIDENT)return 0;
+    atomic_store_explicit(&host_stop,1,memory_order_release);
+    return 1;
 }
+/* A deliberate stop: diagnostic completion or the host's request. */
+static unsigned completion_stop;
+int board_resident_completion_stop(void){return __atomic_load_n(&completion_stop,__ATOMIC_ACQUIRE);}
 static uint64_t resident_stop_detail(void)
 {
-#ifdef SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH
-    /* A board_live refusal bypasses renewal. It must not look like the
-     * diagnostic completion, even when no selected service has gone stale. */
+    /* A board_live refusal bypasses renewal. It must not look like a
+     * deliberate stop, even when no selected service has gone stale. */
     if(!completion_stop)return stop_detail?stop_detail:0xfff;
 #ifdef SUNSTONE_A733_FAULT_PAGE
     if(__atomic_load_n(&a733_fault_pending,__ATOMIC_RELAXED))return 0xfff;
-#endif
 #endif
     return stop_detail;
 }
@@ -199,8 +207,17 @@ int board_resident_renew(void *supervisor,uint64_t first_expiry)
 #ifdef SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH
     /* Completion ends the diagnostic only after selected services report.
      * Application failures and a refusal before this call keep their records. */
-    if(os_application_succeeded()){completion_stop=1;return 0;}
+    if(os_application_succeeded()){__atomic_store_n(&completion_stop,1,__ATOMIC_RELEASE);return 0;}
 #endif
+    /* The host's stop also follows the service checks, so a failure keeps its
+     * record. The vendor FEL request makes the card gate clear it and enter FEL
+     * at the reset; a request that does not read back leaves the gate's warm
+     * path, which enters FEL as well once the card has booted in this power
+     * epoch. Either way renewal ends here and the gate's arming resets the board. */
+    if(atomic_load_explicit(&host_stop,memory_order_acquire)){
+        (void)os_watchdog_request_fel(supervisor);
+        __atomic_store_n(&completion_stop,1,__ATOMIC_RELEASE);return 0;
+    }
     if(renewed&&now-renewed<OS_RENEW_US)return 1;
     if(os_watchdog_reload(supervisor)!=1)return 0;
     renewed=now;return 1;

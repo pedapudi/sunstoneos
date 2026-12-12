@@ -31,4 +31,5 @@
 #define USB0_STOP_REGISTRATION 26u
 #define USB0_STOP_IRQ 27u
 #define USB0_STOP_WAIT 28u
+#define USB0_STOP_STOP_REQUEST 29u
 #endif

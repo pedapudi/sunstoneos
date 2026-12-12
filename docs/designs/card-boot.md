@@ -187,9 +187,10 @@ runs after it:
    boot-once request) or when the slot header sets an autonomous-boot flag;
    otherwise it returns to FEL with the RMR return (`rom_return()` in
    `boot/a733/stage2/loader.c`). Bench slots never set the flag, and a slot
-   that sets it holds an image whose session bounds its lifetime, such as
-   the resident completion diagnostic ([resident-fel.md](resident-fel.md)),
-   until a host request can stop an unbounded image (open work).
+   that sets it holds an image that a bench host can get back: one whose
+   session bounds its lifetime, such as the resident completion diagnostic
+   ([resident-fel.md](resident-fel.md)), or one that answers the host stop
+   ([The host stop](#the-host-stop)).
 4. **Card writes put the header sector last and re-zero it on a failed
    read-back.** See
    [Writing and removing the first stage](#writing-and-removing-the-first-stage).
@@ -1146,17 +1147,75 @@ the gate's cold path and returned (`1794643114289036712-ab8b9952`,
 **What could go wrong.** A flagged image that never finishes would restart
 WDT0 until power is removed, and every power-up would repeat the boot
 (failure mode F6). The flag is limited to stop-on-finish images, whose session bounds
-their lifetime (rule 3). In the worst case, the board returns to FEL within
+their lifetime, and host-stop images, which the bench stops over USB0 (rule 3). In the worst case, the board returns to FEL within
 that bound plus 18.2 s. To remove the
 flag later, write a header without it, or select the other slot.
 
+## The host stop
+
+A resident image with no session bound runs until power-off. On the bench the
+runner gets the board back with one request over USB0, so the reset takes the
+gate's request path instead of a replug.
+
+- **Who can be stopped.** Every OS image links the host-stop profile
+  (`os_resident_host_stop_profile` in `apps/os/services.c`: "SSHSTOP1",
+  version 1, operation `0x81`). The image answers only when its session grants
+  `usb-device`, because USB0 carries the request. `tools/boot-slots.py`
+  records the slot's stop in the plan: `finish` for a stop-on-finish image,
+  `host` for a host-stop image whose session grants `usb-device`, otherwise
+  none. The autonomous flag (rule 3) needs one of the two.
+- **The device.** The OS enumerates USB0 as `1f3a:efe8`, the boot ROM's IDs,
+  because the host's access rule grants the runner only those IDs on a
+  board's port and no host user can add another without root. bcdDevice
+  `0x0100` and the product string "sunstoneos native OS" tell it from the
+  ROM's FEL device, which reports `0x02b3`. `tools/usb-access.py discover()`
+  takes only `0x02b3` for FEL.
+- **The request.** `SS_HOST_STOP_OP` (`0x81`, `include/sunstone_session.h`)
+  with every other request field zero. The OS answers with a header frame:
+  state 1 accepted in the resident lifetime, state 2 refused in any other.
+  The stop takes effect once the host has read the frame
+  (`tud_vendor_tx_cb` in `apps/os/usb0.c`), so closing the board cannot cut
+  the reply.
+- **The stop.** At its next 20 ms pass the supervisor writes the vendor
+  request `0x5aa5a55a` to GP2 under the register lock
+  (`os_watchdog_request_fel` in `apps/os/watchdog.c`) and ends renewal as a
+  deliberate stop: no failure record is written, and the USB0 owner parks
+  silently once the board is closed. A nonzero GP2 also fails the renewal's
+  armed-state check, so no renewal can follow. The service checks run
+  first, so a failure before the stop keeps its record.
+- **The reset.** The gate's `0xb1` arming expires within its interval of the
+  last renewal (16 s nominal, up to 18.17 s measured). The gate reads the
+  request, clears GP2, disarms WDT0 and enters FEL, with LAST `0x0c020005`
+  (BEFORE_ROM), the record the FEL execute proof qualified
+  ([card-fel-recovery.md](card-fel-recovery.md)). If the GP2 write does not
+  read back, the gate's warm path also enters FEL, since the card has booted
+  in this power epoch.
+- **The runner.** `tools/board.py --boot-once-slot PLAN --resident-hold S`
+  boots the slot once, waits for the OS device on the port, leaves the image
+  running for S seconds, sends the stop (`tools/host_stop.py`) and expects GP2
+  0, LAST `0x0c020005` and FAULT 0. It needs the plan's stop to be `host` and
+  an image with the host-stop profile and without the stop-on-finish one.
+  The wait is `boot_once_hold_deadline()`.
+
+**What could go wrong.** A refused stop or a failed exchange leaves the image
+renewing, and the run ends in no-return until a replug; the record names the
+reply. A USB0 failure closes the board and the gate's arming returns it to
+FEL; the USB0 stop reason stays in the failure record.
+
+**USB0 after boot0.** No card boot has started USB0 before. Two session facts
+were FEL observations or unmeasured: the control profile's USB supplies were
+1.2 V and 0.9 V, which no board reads (the boards program 1.24 V and 0.8 V,
+[power.md](../power.md)), and the fabric words AHB, NSI and MBUS were the FEL
+runs'. The control profile now carries the programmed supplies, and a resident
+image adopts the live fabric words for USB0 when they decode to a supported
+rate (`live_fabric` in `apps/board/main.c`, the same decoding as the SD owner).
+The MSI_LITE2, USB_SYS AHB and MSI_LITE2 MBUS gates are on at reset (A733 User
+Manual 4.1.6.80, .82, .83); the platform checks them and writes none.
+
 ## Open work
 
-1. A host request that stops an unbounded image: the OS grants USB0 and, on a
-   host command, writes the vendor request to GP2 and ends renewal, so the
-   reset takes the gate's request path.
-2. A host-presence word, separate from the marker, if a robot without a host
+1. A host-presence word, separate from the marker, if a robot without a host
    must reboot its card image after a hang.
-3. Measure redirect-word retention across a WDT0 reset on port 3-1 before
+2. Measure redirect-word retention across a WDT0 reset on port 3-1 before
    relaxing rule 5, and narrow the gate's refusal to the word that ROM `0x20`
    reads (`0x070501d4`); that change needs a first-stage write.

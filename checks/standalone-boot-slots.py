@@ -184,7 +184,21 @@ def main():
     assert struct.unpack_from('<I', header, 36)[0] == slots.AUTONOMOUS
     tool('apply', '--plan', out / 'plan-flag/plan.json', '--card-image', flagged)
     assert verify(flagged)['selected'] == 'B'
+    assert plan_flag['stop'] == 'finish' and plan_1['stop'] is None
     cases.append('autonomous-flag-only-for-stop-on-finish-image')
+
+    # The host stop: an image with the host-stop profile can be got back only when its session grants usb-device.
+    decode = slots.session_devices
+    slots.session_devices = lambda raw: int.from_bytes(raw, 'little')
+    try:
+        host, finish = slots.HOST_STOP_PROFILE, slots.STOP_ON_FINISH_PROFILE
+        usb, other = slots.USB_DEVICE.to_bytes(8, 'little'), (slots.USB_DEVICE << 1).to_bytes(8, 'little')
+        assert slots.slot_stop(b'x' + host, usb) == 'host'
+        assert slots.slot_stop(b'x' + host, other) is None and slots.slot_stop(b'x' + host, None) is None
+        assert slots.slot_stop(host + finish, usb) == 'finish' and slots.slot_stop(b'x', usb) is None
+    finally:
+        slots.session_devices = decode
+    cases.append('host-stop-needs-the-usb-device-grant')
 
     # An install that stopped after its header must be resumed: planning the
     # same contents again would overwrite the slot that holds the old image.

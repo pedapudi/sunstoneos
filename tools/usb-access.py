@@ -69,7 +69,8 @@ def discover(port=None):
         try:
             ids = tuple((device / key).read_text().strip()
                         for key in ("idVendor", "idProduct"))
-            if ids == ("1f3a", "efe8"):
+            # A resident image's USB0 device has the same IDs (tools/host_stop.py); only the ROM reports 02b3.
+            if ids == ("1f3a", "efe8") and (device / "bcdDevice").read_text().strip() == "02b3":
                 bus = int((device / "busnum").read_text())
                 number = int((device / "devnum").read_text())
                 matches.append(DEV_USB / f"{bus:03}/{number:03}")

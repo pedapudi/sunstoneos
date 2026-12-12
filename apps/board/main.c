@@ -415,6 +415,28 @@ static int host_admit(void *context,const struct a733_usb2_platform_config *c)
 #endif
             a733_smp_counter())?1:-1;
 }
+#ifdef SUNSTONE_BOARD_SUPERVISED
+/* A card-booted resident image inherits the fabric clocks boot0 programmed;
+ * no runner observed them, so the session's FEL-run words are not evidence
+ * for this boot. Adopt the live AHB, NSI and MBUS words when they decode to
+ * a rate the USB platform accepts (the same decoding as apps/os/large_sd.c),
+ * and keep the session's otherwise, so USB0's stable() check records the
+ * live value it refuses. */
+static void live_fabric(uint32_t fabric[3],uint32_t hz[3])
+{
+    static const uintptr_t address[3]={0x02002500,0x02002580,0x02002588};
+    static const uint32_t mask[3]={0x0300001f,0x8700001f,0x8700001f};
+    static const unsigned parent_mhz[3][8]={{24,0,0,600,0,0,0,0},{24,0,800,600,480,0,0,0},{24,600,0,480,400,0,0,0}};
+    uint32_t word[3],rate[3];
+    for(unsigned i=0;i<3;++i){
+        uint32_t v=*(volatile uint32_t *)address[i]&mask[i];
+        unsigned mhz=parent_mhz[i][(v>>24)&7],div=(v&31)+1;
+        if(!mhz||(mhz*1000000u)%div||(i&&!(v>>31)))return;
+        word[i]=v;rate[i]=mhz*1000000u/div;
+    }
+    for(unsigned i=0;i<3;++i){fabric[i]=word[i];hz[i]=rate[i];}
+}
+#endif
 void a733_smp_diagnostic_start(void)
 {
     if(!a733_smp_device_preparation_admitted())platform_panic("board bootstrap",1);
@@ -470,6 +492,9 @@ void a733_smp_diagnostic_start(void)
     b.usb.owner=s->usb0_owner;b.usb.handoff=s->generation;b.usb.deadline_us=s->deadline_us;b.usb.cold_reference=s->usb0_cold_reference;
     for(unsigned i=0;i<4;++i)b.usb_supply_uv[i]=s->usb_supply_uv[i];
     for(unsigned i=0;i<3;++i){b.usb.fabric[i]=s->fabric[i];b.usb.rate_hz[i]=s->fabric_hz[i];}
+#ifdef SUNSTONE_BOARD_SUPERVISED
+    if(a733_smp_lifetime==A733_LIFETIME_RESIDENT)live_fabric(b.usb.fabric,b.usb.rate_hz);
+#endif
 #ifdef SUNSTONE_BOARD_APPLICATION
     if(board_application_pins(&b.pins)!=1)platform_panic("board application pins",10);
 #endif

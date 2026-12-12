@@ -128,9 +128,10 @@ def cold_profile(raw, image, linked):
     require(struct.unpack_from('<3Q', raw) == (0x4153373342535332, 2, host.PREFIX_BYTES) and
             struct.unpack_from('<Q', raw, 40)[0] and raw[48:80].hex() == linked['build_id'],
             'Cold board prefix differs from the linked image.')
-    require(decoded['devices'] == 0 and decoded['flags'] == host.BIND_SID and
+    # usb-device is the host channel and the host stop (SS_HOST_STOP_OP); no other class has a card-boot qualification.
+    require(not decoded['devices'] & ~host.abi.DEVICES['usb-device'] and decoded['flags'] == host.BIND_SID and
             struct.unpack_from('<I', raw, 400)[0] == 2,
-            'Card profile requires workload 2, SID binding and no device grants.')
+            'Card profile requires workload 2, SID binding and no device grant other than usb-device.')
     require(set(decoded['extents']) <= {host.THERMAL, host.CPU_GRANT, host.INPUTS, host.RUN_FACT},
             'Card profile supports only thermal, CPU, input and run records.')
     require(raw[80:112] == raw[280:312], 'Qualification and recovery identities differ.')
@@ -241,6 +242,23 @@ def policy_check(policy_raw, raw, image_sha, stage2_sha, linked, decoded, card, 
         require(p['cpu'] == expected and [little, big] == expected['max_mhz'],
                 'CPU policy or grant differs from the SID bin vendor maxima.')
     return p, frozen
+
+
+def cold_session(raw, sid_words):
+    """A card slot's cold session from a typed FEL session (tools/session.py build) of the same image.
+
+    Stage 2 refuses persisted epochs and generations and checks the board's SID before entry, so the cold form zeroes
+    the board and CPU-grant epoch and generation (the slot planner writes the slot generation) and binds the four SID
+    words of the target board (docs/designs/autonomous-card-os.md): sid_evidence is their SHA-256, sid_authority the
+    first 8 digest bytes with bit 0 set. The lease and every other byte are the template's."""
+    require(len(sid_words) == 4 and all(type(w) is int and 0 <= w < 2**32 for w in sid_words), 'Four 32-bit SID words.')
+    decoded = host.session_decode(raw, raw[48:80].hex())
+    require(decoded['flags'] & host.BIND_SID, 'The session does not bind the SID (tools/session.py sets it).')
+    result = bytearray(canonical_session(raw))
+    digest = hashlib.sha256(struct.pack('<4I', *sid_words)).digest()
+    result[320:352] = digest
+    struct.pack_into('<Q', result, 312, struct.unpack_from('<Q', digest)[0] | 1)
+    return bytes(result)
 
 
 def template_check(raw, image):
@@ -562,7 +580,6 @@ def prepare(args):
                       'Verified range backups before the backup-first storage sessions',
                       'Cold predecessor, remote writers, cache and CPU ownership admitted before loading',
                       'Native OS session admission after stage-2 publication',
-                      'Resolve BOOT-high cold entry versus BOOT-low EL1 watchdog renewal',
                       'Memory, rail, thermal, autonomous boot and watchdog recovery qualification',
                       'Recovery for interrupted boot0 and monitor-package installation']}
         slots.write_new(out / 'bundle.json', (json.dumps(result, indent=2) + '\n').encode())
@@ -571,3 +588,20 @@ def prepare(args):
                 path.chmod(0o400)
         publish(out, output)
     return result
+
+
+if __name__ == '__main__':
+    import argparse
+    parser = argparse.ArgumentParser(description='Write the cold card session of a typed FEL session (cold_session).')
+    parser.add_argument('command', choices=('cold-session',))
+    parser.add_argument('template', type=Path, help='session.bin from tools/session.py build')
+    parser.add_argument('--image', type=Path, required=True, help='the image the session was built for')
+    parser.add_argument('--link-check', type=Path, required=True, help="the image's link-check.json")
+    parser.add_argument('--sid', type=lambda v: int(v, 0), nargs=4, required=True, metavar='WORD')
+    parser.add_argument('--output', type=Path, required=True)
+    args = parser.parse_args()
+    cold = cold_session(args.template.read_bytes(), args.sid)
+    cold_profile(cold, args.image.read_bytes(), metadata(args.link_check.read_bytes()))
+    with open(args.output, 'xb') as out:
+        out.write(cold)
+    print(sha(cold))

@@ -32,6 +32,7 @@ FIXTURE = r'''
 enum { OS_GRANT_USB0=1, OS_GRANT_CPU_CLOCK=2, OS_GRANT_NPU=4, OS_MEMORY_CACHED=0,
        OS_MEMORY_EL0_WRITE=4, SUNSTONE_DEADLINE_ERROR=-1 };
 enum { SMALL_OP=1, LARGE_OP=9, FIFO_BYTES=4096, PANEL_BYTES=512 };
+enum { A733_LIFETIME_RESIDENT=2, A733_LIFETIME_RETURN=3 };
 
 static uint8_t source[LARGE_REPLY], wire[sizeof(struct ss_host_frame)+LARGE_REPLY];
 static struct {struct ss_result header; uint8_t payload[2*UINT16_MAX];} result;
@@ -72,6 +73,9 @@ static uint64_t a733_smp_counter(void){return 0;}
 static int application_wait_until_unless(uint64_t until,int (*done)(void)){(void)until;(void)done;abort();}
 static void os_usb0_notify(void){++notifications;}
 static _Noreturn void stop(unsigned site,int result_code){(void)result_code;reason=site;longjmp(stopped,1);}
+static unsigned lifetime=A733_LIFETIME_RESIDENT, host_stops;
+static unsigned os_lifetime(void){return lifetime;}
+static int os_resident_host_stop(void){if(lifetime!=A733_LIFETIME_RESIDENT)return 0;++host_stops;return 1;}
 
 static unsigned tud_vendor_available(void){return sizeof(rx)-rx_cursor;}
 static unsigned tud_vendor_read(void *p,unsigned n)
@@ -165,6 +169,24 @@ int main(void)
     assert(h.op==SS_HOST_RESULT_OP&&h.state==1&&h.bytes==UINT16_MAX&&h.total==sizeof(result)&&h.offset==23);
     assert(memcmp(wire+sizeof(h),(uint8_t *)&result+23,h.bytes)==0);
 
+    /* The host stop: a header frame, and the stop only once the host holds it. */
+    tx_bytes=tx_done=0;
+    feed((struct ss_host_request){.op=SS_HOST_STOP_OP});
+    assert(!host_stops);
+    drain(sizeof(h));
+    memcpy(&h,wire,sizeof(h));
+    assert(h.magic==SS_FRAME_MAGIC&&h.op==SS_HOST_STOP_OP&&h.state==1&&!h.bytes&&!h.total&&h.epoch==17&&h.generation==21);
+    assert(host_stops==1);
+    tx_bytes=tx_done=0;lifetime=A733_LIFETIME_RETURN;
+    feed((struct ss_host_request){.op=SS_HOST_STOP_OP});
+    drain(sizeof(h));
+    memcpy(&h,wire,sizeof(h));
+    assert(h.op==SS_HOST_STOP_OP&&h.state==2&&host_stops==1);
+    lifetime=A733_LIFETIME_RESIDENT;tx_bytes=tx_done=0;
+    if(!setjmp(stopped)){feed((struct ss_host_request){.op=SS_HOST_STOP_OP,.count=1});abort();}
+    assert(reason==USB0_STOP_STOP_REQUEST&&host_stops==1);
+    used=0;
+
     tx_bytes=tx_done=0;
     feed((struct ss_host_request){.op=SMALL_OP});
     assert(ss_host_recv(&req,0)==1);
@@ -198,7 +220,7 @@ def main():
                         '-fsanitize=address,undefined', '-I', ROOT / 'include', '-I', ROOT / 'apps/os',
                         '-D' + mode.upper(), source, '-o', binary], check=True, env=environment())
         subprocess.run([binary], check=True, env=environment())
-    print('PASS USB0 declared and legacy replies, paged OS results, and transfer failure ownership')
+    print('PASS USB0 declared and legacy replies, paged OS results, the host stop, and transfer failure ownership')
 
 
 if __name__ == '__main__':
