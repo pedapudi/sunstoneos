@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include "sunstone_stack_callbacks.h"
 #include "bt_security.h"
 #include "bt_bond_record.h"
 #include "bt_classic_memory.h"
@@ -29,7 +30,7 @@ static int live(struct bt_security *s)
         s->acl->state!=BT_ACL_ACTIVE||s->acl->hci->security_owner!=s||s->acl->security_context!=s)return 0;
     struct bt_h4 *h=&s->acl->hci->transport;
     if(h->binding.firmware_generation!=s->firmware_generation||h->binding.uart_generation!=s->uart_generation||
-        h->binding.current(h->binding.context,s->firmware_generation,s->uart_generation)!=1||
+        SS_STACK_LOAD(bt_h4_binding.current, h->binding.current)(h->binding.context,s->firmware_generation,s->uart_generation)!=1||
         !a733_deadline_admit(h->now,&s->now,s->deadline))return 0;
     return 1;
 }
@@ -100,16 +101,14 @@ int bt_hci_cmd_send_sync(uint16_t opcode,struct net_buf *b,struct net_buf **resp
     *q=(struct bt_security_command){.opcode=opcode,.length=(unsigned)b->len};memcpy(q->bytes,b->data,b->len);
     ++s->count;s->allocated=0;return 0;
 }
-static void pin_entry(struct bt_conn *c,bool secure)
+void bt_security_pin_entry(struct bt_conn *c,bool secure)
 {
     if((secure&&strlen((const char *)active->policy.pin)!=16)||!active->policy.pin[0]){
         if(bt_ssp_auth_cancel(c)) (void)fault(active);
     } else if(bt_conn_auth_pincode_entry(c,(const char *)active->policy.pin))(void)fault(active);
 }
-static void pairing_confirm(struct bt_conn *c)
+void bt_security_pairing_confirm(struct bt_conn *c)
 {if((active->policy.allow_just_works?bt_ssp_auth_pairing_confirm(c):bt_ssp_auth_cancel(c))!=0)(void)fault(active);}
-static const struct bt_conn_auth_cb callbacks={.pincode_entry=pin_entry,.pairing_confirm=pairing_confirm};
-const struct bt_conn_auth_cb *bt_auth=&callbacks;
 static int prepare(void *ctx)
 {struct bt_security *s=ctx;return live(s)?1:fault(s);}
 static int release(struct bt_security *s,const struct bt_h4_record *r)
@@ -233,16 +232,16 @@ static int event(void *ctx,const struct bt_h4_record *r)
     }
     void (*consume)(struct net_buf *)=NULL;unsigned expected=0;
     switch(e){
-    case 0x06:consume=bt_hci_auth_complete;expected=3;break;
-    case 0x16:consume=bt_hci_pin_code_req;expected=6;break;
-    case 0x17:consume=bt_hci_link_key_req;expected=6;break;
-    case 0x18:consume=bt_hci_link_key_notify;expected=23;break;
-    case 0x31:consume=bt_hci_io_capa_req;expected=6;break;
-    case 0x32:consume=bt_hci_io_capa_resp;expected=9;break;
-    case 0x33:consume=bt_hci_user_confirm_req;expected=10;break;
-    case 0x34:consume=bt_hci_user_passkey_req;expected=6;break;
-    case 0x36:consume=bt_hci_ssp_complete;expected=7;break;
-    case 0x3b:consume=bt_hci_user_passkey_notify;expected=10;break;
+    case 0x06:consume=SS_STACK_BIND(bt_security.consume, bt_hci_auth_complete);expected=3;break;
+    case 0x16:consume=SS_STACK_BIND(bt_security.consume, bt_hci_pin_code_req);expected=6;break;
+    case 0x17:consume=SS_STACK_BIND(bt_security.consume, bt_hci_link_key_req);expected=6;break;
+    case 0x18:consume=SS_STACK_BIND(bt_security.consume, bt_hci_link_key_notify);expected=23;break;
+    case 0x31:consume=SS_STACK_BIND(bt_security.consume, bt_hci_io_capa_req);expected=6;break;
+    case 0x32:consume=SS_STACK_BIND(bt_security.consume, bt_hci_io_capa_resp);expected=9;break;
+    case 0x33:consume=SS_STACK_BIND(bt_security.consume, bt_hci_user_confirm_req);expected=10;break;
+    case 0x34:consume=SS_STACK_BIND(bt_security.consume, bt_hci_user_passkey_req);expected=6;break;
+    case 0x36:consume=SS_STACK_BIND(bt_security.consume, bt_hci_ssp_complete);expected=7;break;
+    case 0x3b:consume=SS_STACK_BIND(bt_security.consume, bt_hci_user_passkey_notify);expected=10;break;
     default:return 0;
     }
     if(!live(s)||!s->configured||n!=expected)return fault(s);
@@ -262,7 +261,7 @@ static int event(void *ctx,const struct bt_h4_record *r)
     if(s->stopping && e==0x06){bt_conn_unref(c);return release(s,r);}
     trace_event(&s->trace,p);
     const unsigned before=s->count;
-    struct net_buf input={.data=(uint8_t *)(uintptr_t)(p+2),.len=n};consume(&input);
+    struct net_buf input={.data=(uint8_t *)(uintptr_t)(p+2),.len=n};SS_STACK_CALL(bt_security.consume, consume)(&input);
     if(e==0x18 && c->br.link_key)c->key_generated=1;
     if(e==0x17 && !c->key_generated && s->count==before+1 &&
        s->commands[(s->first+before)%BT_SECURITY_COMMANDS].opcode==BT_HCI_OP_LINK_KEY_REPLY)
@@ -303,6 +302,8 @@ int bt_security_init(struct bt_security *s,struct bt_acl *a,TaskHandle_t task,
         .uart_generation=a->hci->transport.binding.uart_generation,.now=a->hci->transport.now};
     if(bt_hci_security_register(a->hci,s)!=1)return -1;
     active=s;
+    SS_STACK_TABLE(bt_acl_security_ops.prepare, operations, prepare);
+    SS_STACK_TABLE(bt_acl_security_ops.event, operations, event);
     if(bt_acl_security_register(a,&operations,s)!=1)return fault(s);
     return 1;
 }
@@ -383,7 +384,7 @@ int bt_security_service(struct bt_security *s,uint64_t deadline)
     if(!s->count)return 1;
     struct bt_hci *h=s->acl->hci;
     if(h->command!=BT_HCI_IDLE||s->acl->command_link<s->acl->link_count||
-        (s->acl->synchronous&&s->acl->synchronous->acknowledgement_pending(s->acl->synchronous_context)))return 1;
+        (s->acl->synchronous&&SS_STACK_LOAD(bt_acl_synchronous_ops.acknowledgement_pending, s->acl->synchronous->acknowledgement_pending)(s->acl->synchronous_context)))return 1;
     uint64_t bound=a733_deadline_after_saturating(s->now,s->timeout_us);if(bound>deadline)bound=deadline;
     struct bt_security_command *q=&s->commands[s->first];
     int result=bt_hci_security_request(h,s,q->opcode,q->bytes,q->length,bound);

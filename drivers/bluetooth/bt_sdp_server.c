@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include "sunstone_stack_callbacks.h"
 #include "bt_sdp_server.h"
 #include "bt_classic_memory.h"
 #include "a733_range.h"
@@ -73,7 +74,7 @@ int bt_sdp_server_admit(void *ctx,uint64_t link,uint16_t psm,unsigned incoming)
 {
     struct bt_sdp_server *s=ctx;
     if(!s || !s->initialized || s->failed || s->l2cap->state!=BT_L2CAP_ACTIVE || !disjoint(s))return -1;
-    int policy=s->policy(s->context,link,psm,incoming);
+    int policy=SS_STACK_LOAD(bt_sdp_server.policy, s->policy)(s->context,link,psm,incoming);
     if(psm!=1 || !incoming || policy!=1)return policy;
     struct bt_l2cap *l=s->l2cap;unsigned slot=s->session_count,free=0,live=0;
     for(unsigned i=0;i<l->acl->link_count;++i)if(l->acl->links[i].generation==link &&
@@ -324,7 +325,7 @@ int bt_sdp_server_pump(struct bt_sdp_server *s)
         s->rotation=(slot+1)%s->session_count;
         if(q->pending_length) {
             uint64_t now=s->l2cap->acl->hci->transport.now;
-            if(s->policy(s->context,q->link,1,1)!=1){q->error=BT_SDP_SERVER_LOWER;return 1;}
+            if(SS_STACK_LOAD(bt_sdp_server.policy, s->policy)(s->context,q->link,1,1)!=1){q->error=BT_SDP_SERVER_LOWER;return 1;}
             if(now>UINT64_MAX-s->l2cap->ertx_us){q->error=BT_SDP_SERVER_EXPIRED;return 1;}
             uint64_t serial;int rc=bt_l2cap_send(s->l2cap,q->channel,q->pending,q->pending_length,now+s->l2cap->ertx_us,&serial);
             if(rc<0){q->error=BT_SDP_SERVER_LOWER;return 1;}

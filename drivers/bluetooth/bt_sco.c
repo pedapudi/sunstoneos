@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* Original implementation of Core5.4 HCI and HFP1.9 audio procedures. */
+#include "sunstone_stack_callbacks.h"
 #include "bt_sco.h"
 #include "bt_classic_memory.h"
 static unsigned le16(const uint8_t *p){return p[0]|((unsigned)p[1]<<8);}
@@ -53,8 +54,8 @@ static int ag_current(struct bt_sco *q,const struct bt_hfp_ag *a,uint64_t genera
     struct bt_acl_link *p=parent(q,generation);
     if(!p || p->state!=BT_ACL_CONNECTED || !p->handle_valid || p->flush_seen)return 0;
     unsigned found=0;for(unsigned i=0;i<a->registry->sessions;++i)found+=a->registry->session[i]==a->rfcomm;
-    return found==1 && a->registry->authorize_service(a->registry->context,generation,a->rfcomm->service_uuid,a->rfcomm->server)==1 &&
-        q->binding.security(q->binding.context,a,security)==1 && security->generation && security->secure_connections<=1;
+    return found==1 && SS_STACK_LOAD(bt_rfcomm_registry.authorize_service, a->registry->authorize_service)(a->registry->context,generation,a->rfcomm->service_uuid,a->rfcomm->server)==1 &&
+        SS_STACK_LOAD(bt_sco_binding.security, q->binding.security)(q->binding.context,a,security)==1 && security->generation && security->secure_connections<=1;
 }
 static int prepare(void *ctx)
 {
@@ -62,7 +63,7 @@ static int prepare(void *ctx)
     struct bt_h4 *h=&q->acl->hci->transport;
     if(h->now<q->now || h->state!=BT_H4_ACTIVE)return fault(q,BT_SCO_LOWER);
     q->now=h->now;
-    if(q->binding.current(q->binding.context,&h->binding,q->binding.scheduling_generation,q->binding.service_latency_us)!=1)
+    if(SS_STACK_LOAD(bt_sco_binding.current, q->binding.current)(q->binding.context,&h->binding,q->binding.scheduling_generation,q->binding.service_latency_us)!=1)
         return fault(q,BT_SCO_IDENTITY);
     for(unsigned i=0;i<q->link_count;++i){struct bt_sco_link *l=&q->links[i];
         if(l->phase==BT_SCO_UNUSED || l->phase==BT_SCO_CLOSED)continue;
@@ -332,7 +333,15 @@ int bt_sco_init(struct bt_sco *q,struct bt_acl *a,const struct bt_sco_binding *b
        !bt_range_disjoint(b,sizeof(*b),links,link_bytes)||!bt_range_disjoint(b,sizeof(*b),held_rx,held_bytes)||
        !lower_external(a,links,link_bytes)||!lower_external(a,held_rx,held_bytes))return -1;
     if(!bt_hci_synchronous_supported(h) || bt_hci_incoming_bound(h,b->response_timeout_us)!=1 ||
-       b->current(b->context,&h->transport.binding,b->scheduling_generation,b->service_latency_us)!=1)return -1;
+       SS_STACK_LOAD(bt_sco_binding.current, b->current)(b->context,&h->transport.binding,b->scheduling_generation,b->service_latency_us)!=1)return -1;
+    SS_STACK_TABLE(bt_acl_synchronous_ops.prepare, operations, prepare);
+    SS_STACK_TABLE(bt_acl_synchronous_ops.acknowledgement_pending, operations, acknowledgement_pending);
+    SS_STACK_TABLE(bt_acl_synchronous_ops.owns, operations, owns);
+    SS_STACK_TABLE(bt_acl_synchronous_ops.validate_credits, operations, validate_credits);
+    SS_STACK_TABLE(bt_acl_synchronous_ops.commit_credits, operations, commit_credits);
+    SS_STACK_TABLE(bt_acl_synchronous_ops.validate_disconnect, operations, validate_disconnect);
+    SS_STACK_TABLE(bt_acl_synchronous_ops.commit_disconnect, operations, commit_disconnect);
+    SS_STACK_TABLE(bt_acl_synchronous_ops.event, operations, event);
     if(bt_acl_synchronous_register(a,&operations,q,count)!=1)return -1;
     for(unsigned i=0;i<count;++i)links[i]=(struct bt_sco_link){0};
     for(unsigned i=0;i<h->transport.count;++i)held_rx[i]=0;

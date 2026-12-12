@@ -139,7 +139,7 @@ static int configure_classic(struct bt_hci *h,const struct bt_hci_incoming_confi
     for(unsigned i=0;i<h->transport.count;++i)
         if(h->transport.records[i].owner!=BT_H4_FREE)return -1;
     struct bt_hci_incoming_config copied=*c;
-    if(copied.current(copied.context,&h->transport.binding,copied.service_generation,copied.receive_latency_us)!=1) return -1;
+    if(SS_STACK_CALL(bt_hci_incoming_config.current, copied.current)(copied.context,&h->transport.binding,copied.service_generation,copied.receive_latency_us)!=1) return -1;
     h->incoming_config=copied;h->configuration_deadline=deadline;h->outgoing_audio=outgoing_audio;
     h->state=BT_HCI_CONFIGURING;return 1;
 }

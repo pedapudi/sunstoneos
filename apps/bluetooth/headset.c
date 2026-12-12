@@ -408,11 +408,12 @@ static int upper_init(struct bluetooth_application *a)
     /* HFP section 6.3: Network is the ability to reject a call. */
     ag.network=1;
 #endif
-    classic.audio_binding=(struct bt_sco_binding){p->scheduling_authority,p->receive_latency_us,p->response_timeout_us,audio_current,audio_security,&context};
+    classic.audio_binding=(struct bt_sco_binding){p->scheduling_authority,p->receive_latency_us,p->response_timeout_us,SS_STACK_BIND(bt_sco_binding.current, audio_current),
+        SS_STACK_BIND(bt_sco_binding.security, audio_security),&context};
 #ifdef SUNSTONE_BLUETOOTH_A2DP
     ag=(struct bt_sdp_ag_profile){.sink_handle=0x10001,.sink_features=4};
     static const uint8_t capabilities[4]={0x3f,0xff,2,53};
-    if(bt_avdtp_init(&classic.sink,&classic.l2cap,capabilities,p->response_timeout_us,policy,&context,b->media,
+    if(bt_avdtp_init(&classic.sink,&classic.l2cap,capabilities,p->response_timeout_us,SS_STACK_BIND(bt_avdtp.policy, policy),&context,b->media,
         sizeof(native_classic.media)/sizeof(native_classic.media[0]))!=1)return fail();
 #endif
     const unsigned peers=
@@ -424,9 +425,12 @@ static int upper_init(struct bluetooth_application *a)
     if(bt_acl_init(&classic.acl,&a->hci,b->acl,b->counts.links)!=1||
        bt_security_init(&classic.security,&classic.acl,a->owner,a->recovery_state,&sec,
                         a->profile->command_timeout_us,b->connections,b->keys,b->counts.pairings)!=1||
-       bt_rfcomm_registry_init(&classic.registry,&classic.l2cap,psm,service,&context,b->rfcomm,peers)!=1||
-       bt_sdp_server_init(&classic.server,&classic.l2cap,&ag,1000000,2000000,policy,&context,b->sdp,b->counts.links)!=1||
-       bt_l2cap_init_bootstrap(&classic.l2cap,&classic.acl,p->mtu,1000000,60000000,bt_rfcomm_admit,&classic.registry,
+       bt_rfcomm_registry_init(&classic.registry,&classic.l2cap,SS_STACK_BIND(bt_rfcomm_registry.authorize_psm, psm),
+                               SS_STACK_BIND(bt_rfcomm_registry.authorize_service, service),&context,b->rfcomm,peers)!=1||
+       bt_sdp_server_init(&classic.server,&classic.l2cap,&ag,1000000,2000000,
+                          SS_STACK_BIND(bt_sdp_server.policy, policy),&context,b->sdp,b->counts.links)!=1||
+       bt_l2cap_init_bootstrap(&classic.l2cap,&classic.acl,p->mtu,1000000,60000000,
+                               SS_STACK_BIND(bt_l2cap.authorize, bt_rfcomm_admit),&classic.registry,
                               &a->hci.transport.binding,b->l2cap,b->channels,b->counts.channels)!=1)return fail();
 #ifndef SUNSTONE_BLUETOOTH_A2DP
     if(bt_sco_init(&classic.audio,&classic.acl,&classic.audio_binding,b->audio,b->counts.synchronous_links,b->held_rx)!=1)return fail();

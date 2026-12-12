@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include "sunstone_stack_callbacks.h"
 #include "bluetooth-classic.h"
 #include "bluetooth-classic-audio.h"
 #include "bluetooth-classic-hfp.h"
@@ -229,13 +230,15 @@ int os_classic_init(struct bt_hci *hci, uint64_t deadline)
         mtu = d->payload_bytes + SS_CLASSIC_AUDIO_HEADER;
     if (bt_acl_init(&classic.acl, hci, links, d->links) != 1 ||
         ((d->profiles & AUDIO_PROFILES) &&
-         os_classic_audio_init(&classic.l2cap, enqueue, authorized, NULL) != 1) ||
-        bt_rfcomm_registry_init(&classic.registry, &classic.l2cap, psm, service, NULL,
+         os_classic_audio_init(&classic.l2cap, SS_STACK_BIND(classic_audio.publish, enqueue),
+                               SS_STACK_BIND(classic_audio.authorize, authorized), NULL) != 1) ||
+        bt_rfcomm_registry_init(&classic.registry, &classic.l2cap, SS_STACK_BIND(bt_rfcomm_registry.authorize_psm, psm),
+                                SS_STACK_BIND(bt_rfcomm_registry.authorize_service, service), NULL,
                                 sessions, d->links) != 1 ||
         bt_l2cap_init(&classic.l2cap, &classic.acl, (uint16_t)mtu, CLASSIC_RTX_US, CLASSIC_ERTX_US,
-                     bt_rfcomm_admit, &classic.registry, l2links, channels, d->channels) != 1)
+                     SS_STACK_BIND(bt_l2cap.authorize, bt_rfcomm_admit), &classic.registry, l2links, channels, d->channels) != 1)
         return -1;
-    if (os_classic_hfp_selected() && os_classic_hfp_init(&classic.acl, &classic.security, enqueue) != 1)
+    if (os_classic_hfp_selected() && os_classic_hfp_init(&classic.acl, &classic.security, SS_STACK_BIND(classic_hfp.publish, enqueue)) != 1)
         return -1;
     classic.deadline = deadline;
     return 1;
@@ -443,7 +446,7 @@ static int open_profile(void)
                 if (r != 1) return r;
                 classic.announced = 1;
             }
-            r = bt_hid_host_begin(&classic.hid, s, i, classic.operation_by, hid_event, NULL);
+            r = bt_hid_host_begin(&classic.hid, s, i, classic.operation_by, SS_STACK_BIND(bt_hid_host.publish, hid_event), NULL);
             break;
         }
     } else if (classic.profile == SS_CLASSIC_HFP_AG) {
@@ -746,7 +749,7 @@ static int advance(void)
             if (bt_security_attach(&classic.security, classic.link) != 1) return -1;
             if (classic.peer.accept_hid_channels &&
                 bt_hid_host_listen(&classic.hid, &classic.l2cap, classic.link,
-                                   classic.operation_by, hid_event, NULL) != 1)
+                                   classic.operation_by, SS_STACK_BIND(bt_hid_host.publish, hid_event), NULL) != 1)
                 return -1;
             classic.state = CONNECTING;
         }

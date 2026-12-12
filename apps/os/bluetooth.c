@@ -364,7 +364,7 @@ static int configure_synchronous(void)
         .service_generation = bt.hci.transport.binding.uart_generation,
         .receive_latency_us = 5 * budget,
         .synchronous_audio = 1,
-        .current = synchronous_current, .context = &bt,
+        .current = SS_STACK_BIND(bt_hci_incoming_config.current, synchronous_current), .context = &bt,
     };
     return bt_hci_configure_outgoing_audio(&bt.hci, &configuration, bt.identify_by);
 }
