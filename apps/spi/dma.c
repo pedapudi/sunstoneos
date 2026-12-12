@@ -12,7 +12,8 @@ static int parent(void)
  struct spi_dma_application *d=&spi_dma;
  if(!d->pool||!d->pool->initialized||d->extent.bytes!=16384||d->extent.cpu!=d->extent.physical)return 0;
  struct device_memory_allocation *a=device_memory_lookup(d->pool,d->lease);
- return a&&!memcmp(a,&d->allocation,sizeof(*a))&&a->state==DEVICE_MEMORY_DEVICE;
+ return a&&a->owner==d->allocation.owner&&a->generation==d->allocation.generation&&
+     a->first==d->allocation.first&&a->pages==d->allocation.pages&&a->state==DEVICE_MEMORY_DEVICE;
 }
 void spi_dma_retain(void)
 {

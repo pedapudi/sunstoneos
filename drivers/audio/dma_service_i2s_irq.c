@@ -1,4 +1,5 @@
 #include "dma_service_i2s_irq.h"
+#include "sunstone_stack_callbacks.h"
 /* The handler masks the SPI and reads no DMA register; the worker's polls
  * acknowledge the events before it rearms (docs/dma-service.md). Both sides
  * change masked only inside the kernel critical section. */
@@ -14,7 +15,7 @@ int dma_service_i2s_irq_bind(struct dma_service_i2s_irq *irq,struct dma_service 
 {
     if(!irq||!service||irq->service||!counter_hz||counter_hz>UINT64_MAX/DMA_SERVICE_I2S_IRQ_FALLBACK)return 0;
     *irq=(struct dma_service_i2s_irq){service,{0x03400000,A733_DMA0_INTID},1};
-    const struct dma_service_irq binding={rearm,irq,DMA_SERVICE_I2S_IRQ_FALLBACK,
+    const struct dma_service_irq binding={SS_STACK_BIND(dma_service_irq.rearm, rearm),irq,DMA_SERVICE_I2S_IRQ_FALLBACK,
         counter_hz*DMA_SERVICE_I2S_IRQ_FALLBACK/configTICK_RATE_HZ};
     if(dma_service_bind_irq(service,&binding))return 1;
     irq->service=NULL;return 0;

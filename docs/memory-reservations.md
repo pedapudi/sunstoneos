@@ -12,14 +12,17 @@ The generation changes whenever an allocation slot is reused.
 
 ## The linker fixes the complete pool extent
 
-The default profile accepts `__device_pool_size` in multiples of 4 KiB, at most 2 MiB.
-For example, `-Wl,--defsym=__device_pool_size=65536` reserves 64 KiB.
-The default reserves no bytes and preserves existing allocated sections and
-load-segment extents. The linker refuses partial pages, excessive pool capacity
-and an image whose heap plus pool exceeds the image reservation.
+The compact profile takes `__device_pool_size` in multiples of 4 KiB.
+For example, `-Wl,--defsym=__device_pool_size=65536` reserves 64 KiB of backing.
+Without a size declaration, the linker reserves no backing or records.
+It refuses partial pages and a pool that would overlap the session or an
+uncached mapping.
 
-The `.device_pool` section is `NOLOAD`. It contributes reserved memory without
-adding upload bytes. It lies outside BSS clearing and the general heap.
+The `.device_pool` section reserves memory without adding upload bytes.
+For the compact profile, it places one lease record per backing page
+before the first page of backing. The allocator initializes a record
+before publishing it. Both records and backing lie outside BSS clearing
+and the general heap.
 Acquisition returns uninitialized bytes; the CPU owner must initialize every
 byte a device may read before submitting work. Drivers maintain caches over the
 complete rounded allocation, including unused padding.
@@ -89,13 +92,13 @@ isolate allocations from arbitrary privileged writes or all ordinary task access
 
 ## Allocations retain full pages through device ownership
 
-The [pool implementation](../runtime/device_memory_pool.c) tracks at most
-32 live allocations. The default image pool contains at most 512 pages; the
-allocator can represent 196,608 pages, or 768 MiB, for separately admitted larger
-profiles. These are software capacities, not physical RAM qualification.
-It rounds requested sizes up to whole pages and returns CPU address, physical
-address and complete byte extent. It searches reusable free extents without
-moving existing allocations.
+The [pool implementation](../runtime/device_memory_pool.c) takes
+record storage and backing as separate inputs. A linked pool provisions
+one record per backing page, since every lease takes at least one page.
+A private pool whose owner declares a smaller maximum can provision one
+record per simultaneous lease. Acquire rounds sizes up to whole pages
+and uses the active extents in address order to find the first free span.
+It returns the CPU address, physical address and complete byte extent.
 
 Acquire, release and retain each run inside the kernel critical section,
 which serializes every core, and none may be called from an interrupt handler.

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include "sunstone_stack_callbacks.h"
 #include "sunstone_usb_serial.h"
 #include "usb-host-memory.h"
 #ifdef SUNSTONE_SYSINFO
@@ -56,7 +57,7 @@ __attribute__((weak)) void ss_usb_serial_ready(unsigned p) { (void)p; }
 __attribute__((weak)) void ss_usb_serial_changed(unsigned p, bool a) { (void)p; (void)a; }
 static struct port *get(unsigned p) { return p < SS_USB_SERIAL_PORTS ? &ports[p] : NULL; }
 static void free_slot(struct port *p,unsigned n,struct slot *s) {
- if(p->ops && s->data) { p->ops->release(p->context,n,s->dma_token); s->data=NULL; }
+ if(p->ops && s->data) { SS_STACK_LOAD(ss_usb_serial_buffer_ops.release, p->ops->release)(p->context,n,s->dma_token); s->data=NULL; }
  s->state=FREE;
 }
 bool ss_usb_serial_backend(unsigned n,const struct ss_usb_serial_buffer_ops *ops,void *ctx) {
@@ -116,7 +117,7 @@ uint8_t *ss_usb_serial_rx_buffer(unsigned n,uint64_t *cookie,size_t *capacity) {
   if(p->next_cookie==UINT64_MAX) return NULL;
   if(p->ops) {
    size_t size=0;
-   if(p->ops->acquire(p->context,n,&s->data,&size,&s->dma_token) || !s->data) {
+   if(SS_STACK_LOAD(ss_usb_serial_buffer_ops.acquire, p->ops->acquire)(p->context,n,&s->data,&size,&s->dma_token) || !s->data) {
     p->waiting_page=true;return NULL;
    }
    if(size<SS_USB_SERIAL_BUFFER) { free_slot(p,n,s); return NULL; }

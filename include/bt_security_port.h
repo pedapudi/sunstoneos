@@ -75,7 +75,15 @@ struct bt_conn_auth_cb {
     void (*pairing_confirm)(struct bt_conn *);
 };
 struct bt_conn_auth_info_cb {void (*pairing_complete)(struct bt_conn *,bool);void (*pairing_failed)(struct bt_conn *,enum bt_security_err);};
-extern const struct bt_conn_auth_cb *bt_auth;
+/* The port installs one authentication policy for the entire controller lifetime.
+ * Keep its fields visible to each compiled upstream unit. */
+void bt_security_pin_entry(struct bt_conn *, bool);
+void bt_security_pairing_confirm(struct bt_conn *);
+static const struct bt_conn_auth_cb bt_security_callbacks = {
+    .pincode_entry = bt_security_pin_entry,
+    .pairing_confirm = bt_security_pairing_confirm,
+};
+static const struct bt_conn_auth_cb *const bt_auth __attribute__((unused)) = &bt_security_callbacks;
 #define SYS_SLIST_FOR_EACH_CONTAINER_SAFE(list,item,next,node) for((item)=NULL,(next)=NULL;(item)!=NULL;(void)(next))
 struct net_buf {uint8_t *data;size_t len;uint8_t bytes[32];};
 struct net_buf *bt_hci_cmd_alloc(int);

@@ -1,6 +1,6 @@
 --- portASM.S
 +++ portASM.S
-@@ -1074,6 +1074,13 @@
+@@ -1082,6 +1082,13 @@
  LDP X0, X1, [SP], #0x10
  portSAVE_CONTEXT
  savefuncontextgpregs
@@ -14,7 +14,7 @@
  #if ( configNUMBER_OF_CORES > 1 )
     MRS x0, tpidr_el1
     AND x0, x0, 255
-@@ -1091,6 +1098,9 @@
+@@ -1099,6 +1106,9 @@
  ERET
  
  Start_First_Task:
@@ -24,7 +24,15 @@
     /* Restore X5-X0 to their original values. */
     LDP X4, X5, [SP], #0x10
     LDP X2, X3, [SP], #0x10
-@@ -1113,6 +1123,9 @@
+@@ -1115,6 +1125,7 @@
+ vPortSaveTaskContext:
+ portSAVE_CONTEXT
+ RET
++   .size vPortSaveTaskContext, .-vPortSaveTaskContext
+ 
+ /******************************************************************************
+  * vPortRestoreTaskContext is used to start the scheduler.
+@@ -1122,6 +1133,9 @@
     .align 8
     .type vPortRestoreTaskContext, % function
  vPortRestoreTaskContext:

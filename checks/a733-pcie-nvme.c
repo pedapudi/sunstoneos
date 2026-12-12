@@ -17,6 +17,8 @@ static struct a733_pcie_nvme nvme;
 static struct a733_pcie_nvme_read_state reads[3];
 static struct a733_pcie_function plain;
 static struct device_memory_pool memory;
+/* The NVMe I/O extent and the function's MSI-X page can both be live. */
+static struct device_memory_allocation pool_records[2];
 /* Functions 1..7: configuration dwords, present only when the mask says so. */
 static uint32_t sibling[8][64];static unsigned siblings;
 static uint32_t table[8][4],bar2[1024];
@@ -282,7 +284,7 @@ static void device(void)
     if(inherited){ctl.cc=0x00460001;ctl.csts=1;}
     memset(&memory,0,sizeof(memory));memset((void *)pool_base,0,pool_bytes);
     assert(device_memory_pool_init_typed(&memory,pool_base,pool_base,pool_bytes,
-           DEVICE_MEMORY_CLASS_NONE,DEVICE_MEMORY_NON_CACHEABLE));
+           DEVICE_MEMORY_CLASS_NONE,DEVICE_MEMORY_NON_CACHEABLE, pool_records, sizeof(pool_records)/sizeof(pool_records[0])));
 }
 static enum a733_pcie_result advance(enum a733_pcie_result (*poll)(void *),void *object)
 {

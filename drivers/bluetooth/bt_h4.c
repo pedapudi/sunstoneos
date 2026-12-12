@@ -3,6 +3,7 @@
  * Protocol values and field lengths are checked against separately retained
  * Linux reference structures; no Linux implementation code is included. */
 #include "bt_h4.h"
+#include "sunstone_stack_callbacks.h"
 #include "bt_memory.h"
 #include "a733_range.h"
 #define H4_ACL 2u
@@ -26,9 +27,9 @@ static int valid(struct bt_h4 *q, uint64_t deadline)
         u->plan.actual_baud!=q->uart_plan.actual_baud ||
         (q->deferred_irq && (u->plan.fcr!=q->uart_plan.fcr || u->dma_owned || u->dma_released ||
                             u->mode!=A733_UART_MODE_UART)) ||
-        q->binding.current(q->binding.context,q->binding.firmware_generation,
+        SS_STACK_LOAD(bt_h4_binding.current, q->binding.current)(q->binding.context,q->binding.firmware_generation,
                            q->binding.uart_generation)!=1) {fault_reason(q,BT_H4_ERROR_BINDING);return 0;}
-    if(u->ops.now_us(u->context,&now)!=1 || now<q->now || now<u->last_now) {
+    if(SS_STACK_LOAD(a733_uart_ops.now_us, u->ops.now_us)(u->context,&now)!=1 || now<q->now || now<u->last_now) {
         fault_reason(q,BT_H4_ERROR_CLOCK);return 0;
     }
     if(now>=deadline || (q->partial_deadline && now>=q->partial_deadline) ||

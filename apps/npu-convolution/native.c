@@ -129,7 +129,7 @@ static int parent(void)
        s->pool->backing.cpu!=app.backing.cpu || s->pool->backing.physical!=app.backing.physical ||
        s->pool->backing.bytes!=app.backing.bytes || s->lease.pool!=app.lease.pool ||
        s->lease.slot!=app.lease.slot || s->lease.owner!=app.lease.owner ||
-       s->lease.generation!=app.lease.generation || app.lease.slot>=DEVICE_MEMORY_MAX_ALLOCATIONS ||
+       s->lease.generation!=app.lease.generation || app.lease.slot>=s->pool->allocation_capacity ||
        s->extent.cpu!=app.extent.cpu || s->extent.physical!=app.extent.physical ||
        s->extent.bytes!=A733_NPU_RESERVED_BYTES || s->extent.bytes!=app.extent.bytes)return 0;
     const struct device_memory_allocation *a=&s->pool->allocations[app.lease.slot];

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include "sunstone_stack_callbacks.h"
 #include "a733_gpu_platform.h"
 #include "a733_clock_reference.h"
 #include "a733_gpu_opp.h"
@@ -10,11 +11,11 @@ static int fault(struct a733_gpu_platform *p)
 static int timely(struct a733_gpu_platform *p,uint64_t deadline)
 {
     uint64_t t;
-    if(!p->ops.now(p->context,&t) || t<p->last_now || t<p->perf.last_now || t>=deadline)return fault(p);
+    if(!SS_STACK_CALL(a733_gpu_platform_ops.now, p->ops.now)(p->context,&t) || t<p->last_now || t<p->perf.last_now || t>=deadline)return fault(p);
     p->last_now=p->perf.last_now=t;return 1;
 }
 static int read(struct a733_gpu_platform *p,uintptr_t address,uint32_t *v)
-{return p->manager->ops.read32(p->manager->context,address,v);}
+{return SS_STACK_CALL(a733_gpu_resource_ops.read32, p->manager->ops.read32)(p->manager->context,address,v);}
 static int parent(struct a733_gpu_platform *p)
 {
     uint32_t osc,ref,pll,sdm0,sdm1,gate,status;
@@ -45,8 +46,8 @@ int a733_gpu_platform_performance_parent(struct a733_gpu_platform *p,uint64_t de
 static int clock_rate(struct a733_gpu_platform *p,uint32_t *hz)
 {
     uint32_t pll,clock;
-    if(!p->ops.read(p->context,A733_GPU_CCU,0xe0,&pll) ||
-        !p->ops.read(p->context,A733_GPU_CCU,0xb20,&clock) ||
+    if(!SS_STACK_CALL(a733_gpu_platform_ops.read, p->ops.read)(p->context,A733_GPU_CCU,0xe0,&pll) ||
+        !SS_STACK_CALL(a733_gpu_platform_ops.read, p->ops.read)(p->context,A733_GPU_CCU,0xb20,&clock) ||
         (pll&0xf870ff02u)!=0xf8105300u || (clock&0x8800000fu)!=0x80000000u)return 0;
     const unsigned source=(clock>>24)&7;
     if(source!=0 && source!=2)return 0;
@@ -124,12 +125,12 @@ int a733_gpu_platform_performance_poll(struct a733_gpu_platform *p)
         p->perf.current_uv=p->pmic.snapshot.programmed_uv;p->perf.stage=DONE;return 1;
     }
     case RATE_WRITE:
-        if(!p->ops.update(p->context,A733_GPU_CCU,0xb20,0x0700000f,
+        if(!SS_STACK_CALL(a733_gpu_platform_ops.update, p->ops.update)(p->context,A733_GPU_CCU,0xb20,0x0700000f,
             p->perf.value==600 ? 0x0a000000 : 0x08000000,deadline))return fault(p);
         p->perf.stage=RATE_WAIT;return 0;
     case RATE_WAIT: {
         uint32_t word,hz;
-        if(!p->ops.read(p->context,A733_GPU_CCU,0xb20,&word))return fault(p);
+        if(!SS_STACK_CALL(a733_gpu_platform_ops.read, p->ops.read)(p->context,A733_GPU_CCU,0xb20,&word))return fault(p);
         if(word&0x08000000)return 0;
         if(!clock_rate(p,&hz) || hz!=p->perf.value*1000000 || timely(p,deadline)<0)return fault(p);
         p->perf.current_hz=hz;p->perf.stage=DONE;return 1;
@@ -141,10 +142,10 @@ int a733_gpu_platform_performance_off(struct a733_gpu_platform *p)
 {
     if(timely(p,p->deadline)<0)return -1;
     uint32_t word;
-    if(!p->ops.read(p->context,A733_GPU_CCU,0xb20,&word) || (word&0x80000000))return fault(p);
+    if(!SS_STACK_CALL(a733_gpu_platform_ops.read, p->ops.read)(p->context,A733_GPU_CCU,0xb20,&word) || (word&0x80000000))return fault(p);
     if(!p->perf.off_normalized) {
         if(word&0x08000000)return 0;
-        if(!p->ops.update(p->context,A733_GPU_CCU,0xb20,0x0700000f,0x08000000,p->deadline))return fault(p);
+        if(!SS_STACK_CALL(a733_gpu_platform_ops.update, p->ops.update)(p->context,A733_GPU_CCU,0xb20,0x0700000f,0x08000000,p->deadline))return fault(p);
         p->perf.off_normalized=1;return 0;
     }
     if(word&0x08000000)return 0;

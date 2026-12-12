@@ -79,8 +79,8 @@ static void write32(uintptr_t address, uint32_t value) { *(volatile uint32_t *)a
 static uint64_t raw_counter(void) { uint64_t n; __asm__ volatile("isb\n mrs %0, cntpct_el0" : "=r"(n) :: "memory"); return n; }
 static uint64_t frequency(void) { uint64_t n; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(n)); return n; }
 static unsigned core(void) { uint64_t n; __asm__ volatile("mrs %0, tpidr_el1" : "=r"(n)); return n; }
-/* The guest gives each boot wait one second of its own counter. Expiry before the application runs says nothing about the claim a
- * check makes, so it prints a line that checks/harness.py reads as a boot-stage failure (run_qemu runs the guest again). */
+/* Hardware initialization waits use one second of the guest counter. Expiry
+ * prints a boot-stage failure that checks/harness.py uses to retry the run. */
 _Noreturn static void boot_timeout(const char *wait) {
     qemu_os_puts("FAIL boot-timeout "); qemu_os_puts(wait); qemu_os_puts("\n"); platform_exit_privileged(1);
 }
@@ -276,8 +276,10 @@ void platform_init(void) {
 void platform_secondary(void) {
     local_init();
     __atomic_add_fetch(&cpu_online, 1, __ATOMIC_RELEASE);
-    uint64_t end = raw_counter() + frequency();
-    while (!__atomic_load_n(&ucPrimaryCoreInitDoneFlag, __ATOMIC_ACQUIRE)) if (raw_counter() >= end) boot_timeout("primary-init-flag");
+    /* The primary signals after publishing the scheduler. Admission can do
+     * work proportional to the session while these cores wait. */
+    while (!__atomic_load_n(&ucPrimaryCoreInitDoneFlag, __ATOMIC_ACQUIRE))
+        __asm__ volatile("wfe" ::: "memory");
     __atomic_store_n(&ucSecondaryCoresReadyFlags[core() - 1], 1, __ATOMIC_RELEASE);
     __asm__ volatile("dsb sy\n sev\n svc #106" ::: "memory");
     platform_panic("secondary scheduler returned", 0);

@@ -3,10 +3,12 @@
  * (include/sunstone_net.h struct sunstone_net_call); the task moves bytes on the sockets' rings itself and sleeps until
  * the network task, the radio owner or the application wakes it, or until the engine's next deadline. */
 #include "os.h"
+#include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
 #include "sunstone_ssh.h"
 #include "sunstone_net.h"
+#include "sunstone_net_memory.h"
 #include "sunstone_deadline.h"
 #include "a733_smp_placement.h"
 #include "a733_rt_partition.h"
@@ -16,6 +18,7 @@
 #include "boot.h"
 #endif
 #include "ssh.h"
+#include <sunstone_stack_callbacks.h>
 #include "ssh_drbg.h"
 #include "ssh-control.h"
 #include "ssh-info.h"
@@ -34,8 +37,6 @@
 #include <string.h>
 
 uint64_t a733_smp_counter(void);
-void *sunstone_net_memory(size_t bytes);
-void sunstone_net_memory_release(void *memory);
 
 /* The service runs below the radio owner (priority 4, apps/board/main.c), so the network task's passes come first. */
 #define SSH_PRIORITY 3u
@@ -119,7 +120,7 @@ static TaskHandle_t owner;
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(ssh, owner_tcb);
 
-/* A run and its words live in the EL0-readable kernel heap. For an outer SSH
+/* A run and its words live in the EL0-readable C heap. For an outer SSH
  * channel the acceptor supplies the shared page and rings; EL1 validates their
  * indices. On an internal edge the application accesses the pipeline's ring
  * directly. A canceled run stays alive until an accepted task releases it. */
@@ -156,7 +157,6 @@ struct acceptor {
  * image's flags; a preemption saves about 800 bytes of registers (Q0 to Q31, FPSR, FPCR, X0 to X30, SPSR, ELR) on the
  * task's stack. 48 KiB leaves about 11 KiB for the C library and FreeRTOS leaves that the measurement does not count
  * and for a compiler's different inlining. */
-static StackType_t owner_stack[48u * 1024u / sizeof(StackType_t)];
 
 static uint64_t now_us(void){return sunstone_deadline_now_us();}
 
@@ -190,6 +190,11 @@ static int authorized_keys(void *ctx,const uint8_t **data,size_t *bytes)
     *data=ssh.keys;*bytes=ssh.keys_bytes;
     return 1;
 }
+
+static const struct ssh_env os_ssh_environment = {
+    .alloc = zalloc, .release = release, .entropy = entropy, .authorized_keys = authorized_keys,
+    .log = os_log_ssh,
+};
 
 /* Timer jitter: the counter's increments across a fixed memory walk, 512 times, hashed. Its entropy is not assessed
  * (SP 800-90B), so the design credits it with none; it is mixed in so that a TRNG fault alone does not make the
@@ -433,7 +438,8 @@ static int admit_pipeline(void *ctx,struct ssh_cmd *const *stages,size_t count)
                 def=ssh_cmd_definition(cmd);
                 if(def&&def->step==app_step)app_stop(cmd);
 #ifdef SUNSTONE_MICROPYTHON
-                else if(def&&def->step==os_python_command.step)os_python_command.stop(cmd);
+                else if(def&&def->step==os_python_command.step)
+                    SS_STACK_CALL(ssh_command.stop, os_python_command.stop)(cmd);
 #endif
             }
             return error;
@@ -449,7 +455,8 @@ static int bind_run_pipe(struct ss_ssh_run *r,struct ssh_pipe *pipe,bool output)
         struct pipe_waiter *w=pvPortMalloc(sizeof *w);
         if(!w)return -ENOMEM;
         w->task=NULL;
-        int error=ssh_pipe_bind_wake(pipe,output,wake_pipe,w,vPortFree);
+        int error=ssh_pipe_bind_wake(pipe,output,SS_STACK_BIND(ssh_pipe.wake, wake_pipe),w,
+                                    SS_STACK_BIND(ssh_pipe.release_ctx, vPortFree));
         if(error){vPortFree(w);return error;}
     }
     ssh_pipe_retain(pipe);
@@ -656,7 +663,7 @@ static void accept_one(void)
         return;
     }
     k->ssh=c;k->sock=s;
-    ss_sock_attach(&k->ring,ssh.accept.shared,ssh.accept.tx,ssh.accept.rx,kernel_call,s);
+    ss_sock_attach(&k->ring,ssh.accept.shared,ssh.accept.tx,ssh.accept.rx,SS_STACK_BIND(ss_sock.kernel_call, kernel_call),s);
     k->next=ssh.conns;ssh.conns=k;
     if(!ssh.entropy_busy)ask_entropy();
 }
@@ -667,7 +674,7 @@ static uint64_t announce(void)
     if(!ssh.request.announce)return UINT64_MAX;
     if(!ssh.announcing){
         if(!done(&ssh.udp)||ssh.udp.result!=1)return UINT64_MAX;
-        ss_sock_attach(&ssh.announcer,ssh.udp.shared,ssh.udp.tx,ssh.udp.rx,kernel_call,ssh.udp.sock);
+        ss_sock_attach(&ssh.announcer,ssh.udp.shared,ssh.udp.tx,ssh.udp.rx,SS_STACK_BIND(ss_sock.kernel_call, kernel_call),ssh.udp.sock);
         const size_t magic=sizeof(SS_SSH_ANNOUNCE_MAGIC)-1u;
         const uint16_t port=ssh.listen.port;
         memcpy(ssh.announce,SS_SSH_ANNOUNCE_MAGIC,magic);memcpy(ssh.announce+magic,&ssh.udp.run,8);
@@ -685,10 +692,6 @@ static uint64_t announce(void)
     ssh.announce_at=t+SSH_ANNOUNCE_US;
     return ssh.announce_at;
 }
-
-/* The engine's environment; the file adapter keeps a pointer to it. */
-static const struct ssh_env env={.alloc=zalloc,.release=release,.entropy=entropy,
-    .authorized_keys=authorized_keys,.log=os_log_ssh};
 
 /* The memory owner maps these extents into the application's ASID. Its hold
  * survives the accepting task until the last endpoint releases the edge. */
@@ -718,25 +721,39 @@ static int configure_commands(struct ssh_config *config)
     if (!ssh.table) return 0;
     size_t used = 0;
     for (size_t i = 0; i < ssh.app_count; ++i)
-        ssh.table[used++] = (struct ssh_command){ssh.app[i].name, ssh.app[i].help, app_step,
-                                                 (void *)(uintptr_t)i, app_stop};
+        ssh.table[used++] = (struct ssh_command){ssh.app[i].name, ssh.app[i].help,
+            SS_STACK_BIND(ssh_command.step, app_step), (void *)(uintptr_t)i, SS_STACK_BIND(ssh_command.stop, app_stop)};
 #ifdef SUNSTONE_SSH_PROFILE
+    SS_STACK_ARRAY(ssh_command.step, commands, step);
+    SS_STACK_ARRAY(ssh_command.stop, commands, stop);
     memcpy(ssh.table + used, commands, sizeof commands);
     used += SSH_COMMAND_COUNT;
 #endif
+    SS_STACK_ARRAY(ssh_command.step, os_ssh_info_commands, step);
+    SS_STACK_ARRAY(ssh_command.stop, os_ssh_info_commands, stop);
     memcpy(ssh.table + used, os_ssh_info_commands, os_ssh_info_command_count * sizeof *ssh.table);
     used += os_ssh_info_command_count;
+    SS_STACK_ARRAY(ssh_command.step, os_ssh_control_commands, step);
+    SS_STACK_ARRAY(ssh_command.stop, os_ssh_control_commands, stop);
     memcpy(ssh.table + used, os_ssh_control_commands, os_ssh_control_command_count * sizeof *ssh.table);
     used += os_ssh_control_command_count;
 #ifdef SUNSTONE_MICROPYTHON
-    if (ssh.request.python_heap_bytes) ssh.table[used++] = os_python_command;
+    if (ssh.request.python_heap_bytes) {
+        SS_STACK_TABLE(ssh_command.step, os_python_command, step);
+        SS_STACK_TABLE(ssh_command.stop, os_python_command, stop);
+        ssh.table[used++] = os_python_command;
+    }
 #endif
     *config = (struct ssh_config){.commands=ssh.table, .command_count=used,
         .packet_bytes=ssh.request.packet_bytes, .channel_window=ssh.request.tcp_buffer_bytes,
         .out_bytes=ssh.request.tcp_buffer_bytes, .host_seed=ssh.request.card_identity?ssh.host_seed:NULL,
         .history_bytes=ssh.request.history_bytes, .refresh_us=ssh.request.refresh_us,
-        .complete_object=os_ssh_info_complete, .admit_pipeline=admit_pipeline, .bind_pipeline=bind_pipeline,
-        .app_pipe_alloc=app_pipe_alloc, .app_pipe_release=app_pipe_release, .wake_shell=wake_service};
+        .complete_object=SS_STACK_BIND(ssh_config.complete_object, os_ssh_info_complete),
+        .admit_pipeline=SS_STACK_BIND(ssh_config.admit_pipeline, admit_pipeline),
+        .bind_pipeline=SS_STACK_BIND(ssh_config.bind_pipeline, bind_pipeline),
+        .app_pipe_alloc=SS_STACK_BIND(ssh_pipe.alloc, app_pipe_alloc),
+        .app_pipe_release=SS_STACK_BIND(ssh_pipe.release, app_pipe_release),
+        .wake_shell=SS_STACK_BIND(ssh_config.wake_shell, wake_service)};
 #ifdef SSH_FILES
     config->fs = os_ssh_file_system();
     config->files = os_ssh_file_queue();
@@ -816,7 +833,7 @@ static void task(void *unused)
     if(ssh.keys)memcpy(ssh.keys,ssh.request.authorized_keys,ssh.keys_bytes);
 #ifdef SSH_FILES
     if(ssh.answer&&ssh.request.files)
-        ssh.answer=os_ssh_files_mount(ssh.request.files,ssh.request.file_buffer_bytes,&env,
+        ssh.answer=os_ssh_files_mount(ssh.request.files,ssh.request.file_buffer_bytes,&os_ssh_environment,
                                       ssh.request.card_identity?ssh.host_seed:NULL);
 #endif
     struct ssh_config config;
@@ -824,7 +841,7 @@ static void task(void *unused)
 #ifdef SUNSTONE_MICROPYTHON
     if(ssh.answer==1&&ssh.request.python_heap_bytes)
         ssh.answer=os_python_configure(ssh.request.python_heap_bytes,ssh.request.python_stack_bytes,
-                                     ssh.request.python_ring_bytes,config.fs,python_wake_ssh);
+                                     ssh.request.python_ring_bytes,config.fs,SS_STACK_BIND(os_python_service.wake_ssh, python_wake_ssh));
 #endif
 #ifdef SSH_FILES
     if(ssh.answer!=1){
@@ -841,7 +858,33 @@ static void task(void *unused)
     while(!done(&ssh.entropy))sleep_or_stop();
     ssh.entropy_busy=false;
     if(ssh.entropy.result!=1||!seed_first()){crypto_wipe(ssh.host_seed,sizeof ssh.host_seed);park();}
-    ssh.server=ssh_server_create(&env,&config);
+#ifndef SSH_FILES
+    SS_STACK_TARGET(ssh_fs.open, 0);
+    SS_STACK_TARGET(ssh_fs.read, 0);
+    SS_STACK_TARGET(ssh_fs.write, 0);
+    SS_STACK_TARGET(ssh_fs.close, 0);
+    SS_STACK_TARGET(ssh_fs.stat, 0);
+    SS_STACK_TARGET(ssh_fs.fstat, 0);
+    SS_STACK_TARGET(ssh_fs.opendir, 0);
+    SS_STACK_TARGET(ssh_fs.readdir, 0);
+    SS_STACK_TARGET(ssh_fs.closedir, 0);
+    SS_STACK_TARGET(ssh_fs.remove, 0);
+    SS_STACK_TARGET(ssh_fs.mkdir, 0);
+    SS_STACK_TARGET(ssh_fs.rmdir, 0);
+    SS_STACK_TARGET(ssh_fs.rename, 0);
+    SS_STACK_TARGET(ssh_file_ops.submit, 0);
+    SS_STACK_TARGET(ssh_file_ops.poll, 0);
+    SS_STACK_TARGET(ssh_file_ops.cancel, 0);
+    SS_STACK_TARGET(ssh_file_ops.abandon, 0);
+#endif
+    SS_STACK_TABLE(ssh_env.alloc, os_ssh_environment, alloc);
+    SS_STACK_TABLE(ssh_env.release, os_ssh_environment, release);
+    SS_STACK_TABLE(ssh_env.entropy, os_ssh_environment, entropy);
+    SS_STACK_TABLE(ssh_env.authorized_keys, os_ssh_environment, authorized_keys);
+    SS_STACK_TABLE(ssh_env.log, os_ssh_environment, log);
+    SS_STACK_TABLE(ssh_pipe.alloc, os_ssh_environment, alloc);
+    SS_STACK_TABLE(ssh_pipe.release, os_ssh_environment, release);
+    ssh.server=ssh_server_create(&os_ssh_environment,&config);
     crypto_wipe(ssh.host_seed,sizeof ssh.host_seed);
     ssh.listen=(struct sunstone_net_call){.port=ssh.request.port?ssh.request.port:22u,
         .backlog=ssh.request.pending_opens,.ring_bytes=ssh.request.tcp_buffer_bytes};
@@ -849,7 +892,7 @@ static void task(void *unused)
     if(!ssh.server)park();
     while(!done(&ssh.listen))sleep_or_stop();
     if(ssh.listen.result!=1)park();
-    ss_sock_attach(&ssh.listener,ssh.listen.shared,ssh.listen.tx,ssh.listen.rx,kernel_call,ssh.listen.sock);
+    ss_sock_attach(&ssh.listener,ssh.listen.shared,ssh.listen.tx,ssh.listen.rx,SS_STACK_BIND(ss_sock.kernel_call, kernel_call),ssh.listen.sock);
     if(ssh.request.announce){
         ssh.udp=(struct sunstone_net_call){.ring_bytes=SSH_ANNOUNCE_RING};
         post(&ssh.udp,SUNSTONE_NET_CALL_UDP);
@@ -927,8 +970,7 @@ int os_ssh_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
 int os_ssh_start(void)
 {
     if(!os_session_admitted())return 0;
-    owner=xTaskCreateStaticAffinitySet(task,"os-ssh",sizeof(owner_stack)/sizeof(owner_stack[0]),NULL,SSH_PRIORITY,
-        owner_stack,&owner_tcb,a733_rt_effective_service_mask());
+    owner=os_guarded_task_create_affinity(task,"os-ssh",48u * 1024u / sizeof(StackType_t),NULL,SSH_PRIORITY, &owner_tcb,a733_rt_effective_service_mask());
     return owner!=NULL;
 }
 
@@ -978,7 +1020,7 @@ int ss_ssh_serve(const struct ss_ssh *config)
     atomic_store_explicit(&ssh.requested,1,memory_order_release);
     xTaskNotifyGive(owner);
     while(!answered())
-        if(os_application_wait_unless(now_us()+1000000u,answered)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x75a);
+        if(os_application_wait_unless(now_us()+1000000u,SS_STACK_BIND(app_wait_unless, answered))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x75a);
     return ssh.answer;
 }
 
@@ -998,7 +1040,7 @@ int ss_ssh_stop(void)
     atomic_store_explicit(&ssh.stop,1,memory_order_release);
     xTaskNotifyGive(owner);
     while(!stopped())
-        if(os_application_wait_unless(now_us()+1000000u,stopped)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x75d);
+        if(os_application_wait_unless(now_us()+1000000u,SS_STACK_BIND(app_wait_unless, stopped))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x75d);
     return ssh.stop_answer;
 }
 static int accept_ready(void *ctx)
@@ -1034,7 +1076,7 @@ struct ss_ssh_run *ss_ssh_accept(void *memory,uint32_t input_bytes,uint32_t outp
         }
         if(now_us()>=until_us)break;
         taskEXIT_CRITICAL();
-        int result=os_application_wait_ready(until_us,accept_ready,&self);
+        int result=os_application_wait_ready(until_us,SS_STACK_BIND(app_wait_ready, accept_ready),&self);
         taskENTER_CRITICAL();
         if(result==SUNSTONE_DEADLINE_ERROR&&!self.bound)break;
     }
@@ -1045,7 +1087,7 @@ struct ss_ssh_run *ss_ssh_accept(void *memory,uint32_t input_bytes,uint32_t outp
         uint8_t *input=(uint8_t *)memory+128u,*output=input+input_bytes;
         memset(sh,0,sizeof *sh);
         ss_kernel_init(&r->kernel,sh,output,output_bytes,input,input_bytes);
-        ss_sock_attach(&r->app,sh,output,input,wake_service,NULL);
+        ss_sock_attach(&r->app,sh,output,input,SS_STACK_BIND(ss_sock.kernel_call, wake_service),NULL);
     }
     if(r)r->accepted=true;
     taskEXIT_CRITICAL();
@@ -1128,7 +1170,7 @@ int ss_ssh_wait(struct ss_ssh_run *r,unsigned what,uint64_t until_us)
     struct run_wait w={r,what};
     int ready;
     while(!(ready=run_ready(&w))&&now_us()<until_us&&
-          os_application_wait_ready(until_us,run_ready,&w)!=SUNSTONE_DEADLINE_ERROR){}
+          os_application_wait_ready(until_us,SS_STACK_BIND(app_wait_ready, run_ready),&w)!=SUNSTONE_DEADLINE_ERROR){}
     if(r->input)ssh_pipe_disarm(r->input,false);
     if(r->output)ssh_pipe_disarm(r->output,true);
     if(r->app.sh)ss_sock_wait_done(&r->app);
@@ -1148,7 +1190,7 @@ void ss_ssh_exit(struct ss_ssh_run *r,int status)
      * and the run then stays the service's. */
     const uint64_t until=ss_grant()->finish_by_us;
     while(!run_done(r)){
-        if(now_us()>=until||os_application_wait_ready(until,run_done,r)==SUNSTONE_DEADLINE_ERROR){
+        if(now_us()>=until||os_application_wait_ready(until,SS_STACK_BIND(app_wait_ready, run_done),r)==SUNSTONE_DEADLINE_ERROR){
             set_waiter(r,NULL,false);
             return;
         }

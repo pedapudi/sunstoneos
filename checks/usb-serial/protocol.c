@@ -10,7 +10,8 @@ static void failed(tuh_xfer_t *x) { assert(x->result==XFER_RESULT_FAILED); failu
 bool usbh_edpt_claim(uint8_t a,uint8_t e) { (void)a;(void)e; return true; }
 bool usbh_edpt_release(uint8_t a,uint8_t e) { (void)a;(void)e; return true; }
 bool usbh_edpt_xfer_with_callback(uint8_t a,uint8_t e,uint8_t *b,uint16_t l,tuh_xfer_cb_t cb,uintptr_t u) { (void)a;(void)e;(void)b;(void)l;(void)cb;(void)u; return true; }
-void usbh_driver_set_config_complete(uint8_t a,uint8_t i) { (void)a;(void)i; }
+static uint8_t config_address, config_interface;
+void usbh_driver_set_config_complete(uint8_t a,uint8_t i) { config_address=a; config_interface=i; }
 bool sunstone_serial_prepare(unsigned n,uint8_t a,uint8_t i,uint8_t o) { (void)n;(void)a;(void)i;(void)o; return false; }
 static uint16_t vid,pid; static unsigned opened;
 bool tuh_vid_pid_get(uint8_t addr,uint16_t *v,uint16_t *p) { (void)addr; *v=vid; *p=pid; return true; }
@@ -76,5 +77,8 @@ int main(void) {
  assert(failures==1 && captured.bRequest==0x14); /* Never program a partial flow structure. */
  p->requested_line.coding.bit_rate=1000000; p->ftdi.chip_type=FTDI_FT2232C; p->ftdi.channel=2;
  assert(ftdi_set_baudrate(p,NULL,0)); assert(captured.wValue==3 && captured.wIndex==2);
- puts("serial upstream baud and bridge flow wire values: PASS");
+ set_config_complete(p,false);
+ assert(!p->daddr && !p->bInterfaceNumber);
+ assert(config_address==1 && config_interface==2);
+ puts("serial upstream baud, bridge flow wire values and failed enumeration progress: PASS");
 }

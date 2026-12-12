@@ -48,7 +48,7 @@ def require(ok,why):
  if not ok:raise ValueError(why)
 def field(base,typ,n):return base+im.layouts[typ][n]
 steps={3:'pvr_compute_queue_client_bind',4:'a733_gpu_platform_native_init',5:'a733_gpu_platform_init',6:'a733_pmic_identity',7:'a733_gpu_platform_bind_pmic',
- 9:'a733_gpu_reserved_prepare',10:'a733_gpu_queue_prepare',11:'a733_gpu_backend_bind',12:'pvr_gpu_service_init',13:'pvr_gpu_service_bind'}
+ 9:'a733_gpu_reserved_prepare_pools',10:'a733_gpu_queue_prepare',11:'a733_gpu_backend_bind',12:'pvr_gpu_service_init',13:'pvr_gpu_service_bind'}
 cases=[('constructor-'+str(n),n,None) for n in (1,2,3,4,5,6,7,9,10,11,12,13)]
 cases += [(name,13,name) for name in ('started','opened','ticket','epoch','owed','runtime-fault','not-suspended',
  'power-token','pmic-request','rail','row-request','row-state','row-count','backend-deadline','service-epoch','reply-pending','context-generation','create-ticket','create-pending','unconsumed-record')]
@@ -96,12 +96,13 @@ for name,fail_step,mutation in cases:
  put(im.address('submitter_table','/apps/os/gpu.c'),submitters,8)
  put(im.address('client_table','/apps/os/gpu.c'),clients,8)
  put(im.address('client_table_bytes','/apps/os/gpu.c'),client_count*sizes['pvr_gpu_service_client']+(client_count+2)*sizes['pvr_gpu_service_message'],8)
- hooks={im.address(n):n for n in [*steps.values(),'xTaskGetSchedulerState','os_session_admitted','os_large_umem','pvr_fw_heap_init','xTaskGetCurrentTaskHandle','ucPortGetCoreID','a733_smp_counter','vTaskSuspend','eTaskGetState','uxQueueMessagesWaiting']+(['os_application_activity_generation'] if thermal_layout is not None else [])}
+ hooks={im.address(n):n for n in [*steps.values(),'os_device_pool_init','xTaskGetSchedulerState','os_session_admitted','os_large_umem','pvr_fw_heap_init','xTaskGetCurrentTaskHandle','ucPortGetCoreID','a733_smp_counter','vTaskSuspend','eTaskGetState','uxQueueMessagesWaiting']+(['os_application_activity_generation'] if thermal_layout is not None else [])}
  def ret(value=0):u.reg_write(UC_ARM64_REG_X0,value);u.reg_write(UC_ARM64_REG_PC,u.reg_read(UC_ARM64_REG_LR))
  def hook(cpu,address,size,unused):
   n=hooks.get(address)
   if not n:return
-  if n=='os_application_activity_generation':ret(1)
+  if n=='os_device_pool_init':ret(1)
+  elif n=='os_application_activity_generation':ret(1)
   elif n=='xTaskGetSchedulerState':ret(state['scheduler'])
   elif n=='os_session_admitted':ret(os)
   elif n=='os_large_umem':ret(SCRATCH + 0x17000)

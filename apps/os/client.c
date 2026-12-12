@@ -3,6 +3,7 @@
 #include "application.h"
 #include "cpu-return.h"
 #include "quiesce.h"
+#include "sunstone_stack_callbacks.h"
 #include "../board/application.h"
 #include "../board/session.h"
 #include "sunstone_crumb.h"
@@ -17,7 +18,12 @@ static struct os_quiesce usb_quiesce={
 };
 /* Called before the board creates its host, Type-C and power tasks. */
 int os_usb_quiesce_start(void)
-{return !os_returning()||os_quiesce_register(&usb_quiesce);}
+{
+    if(!os_returning())return 1;
+    SS_STACK_TARGET(os_quiesce.step, usb_quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
+    return os_quiesce_register(&usb_quiesce);
+}
 static enum os_quiesce_result usb_quiesce_step(struct os_quiesce *q)
 {
     if(os_quiesce_result(q)==OS_QUIESCE_DONE)return OS_QUIESCE_DONE;
@@ -152,7 +158,7 @@ static void decode_poll(void)
         if(!os_usb_service_camera_pin(decode.token,&frame)){decode.result=-1;atomic_store_explicit(&decode.state,3,memory_order_release);void os_application_usb_changed(void);os_application_usb_changed();return;}
         static struct ss_usb_jpeg_slice slices[1024];
         static struct a733_jpeg_session session;
-        size_t bytes=0;const void *raw=os_session_extent(board_session_sealed(),SS_EXTENT_JPEG,&bytes);
+        size_t bytes=0;const void *raw=os_session_extent(SS_EXTENT_JPEG,&bytes);
         int r=0;
         if(raw&&bytes==sizeof(session)&&frame.format==SS_USB_FRAME_MJPEG&&frame.slice_count<=1024){
             memcpy(&session,raw,sizeof(session));session.board=board.session;
@@ -560,13 +566,24 @@ void board_host_task(void *unused)
     if(os_quiesce_requested(&usb_quiesce))goto stopped;
     (void)unused;board.host.dual_leaf=!!(os_session_devices()&SS_DEVICE_USB_KEYBOARD);
 #ifdef SUNSTONE_A733_OS_USB_CLASSES
-    const struct os_usb_service_ops service_ops={.wake=usb_request_wake,
+    static const struct os_usb_service_ops service_ops={.wake=usb_request_wake,
         .release=usb_release,.write=usb_write,.configure=usb_configure,
         .configured=usb_configured,.changed=usb_changed,.control=usb_control,.cancel=usb_cancel,
         .serial_depth=usb_serial_depth};
+    SS_STACK_TABLE(os_usb_service_ops.wake, service_ops, wake);
+    SS_STACK_TABLE(os_usb_service_ops.release, service_ops, release);
+    SS_STACK_TABLE(os_usb_service_ops.write, service_ops, write);
+    SS_STACK_TABLE(os_usb_service_ops.configure, service_ops, configure);
+    SS_STACK_TABLE(os_usb_service_ops.configured, service_ops, configured);
+    SS_STACK_TABLE(os_usb_service_ops.changed, service_ops, changed);
+    SS_STACK_TABLE(os_usb_service_ops.enter, service_ops, enter);
+    SS_STACK_TABLE(os_usb_service_ops.leave, service_ops, leave);
+    SS_STACK_TABLE(os_usb_service_ops.control, service_ops, control);
+    SS_STACK_TABLE(os_usb_service_ops.serial_depth, service_ops, serial_depth);
+    SS_STACK_TABLE(os_usb_service_ops.cancel, service_ops, cancel);
     os_usb_service_init(&service_ops,NULL);
     a733_usb2_generic_enable(&board.host);
-    a733_usb2_set_input(&board.host,usb_input,NULL);
+    a733_usb2_set_input(&board.host,SS_STACK_BIND(sunstone_usb_hid.emit, usb_input),NULL);
     struct sunstone_usb_transport *transport=a733_usb2_transport(&board.host);
     if(os_usb_serial_native_start(transport)!=1)usb_fail();
 #endif

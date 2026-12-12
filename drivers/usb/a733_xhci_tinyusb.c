@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "a733_usb2_native.h"
+#include "sunstone_stack_callbacks.h"
 #include "a733_range.h"
 #include "tusb.h"
 #include "host/hcd.h"
@@ -207,10 +208,10 @@ uint8_t *a733_tinyusb_hub_status_buffer(uint8_t address)
 static uint32_t le32(const uint8_t *p)
 {return p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 static int owner(void)
-{return host&&host->self==host&&host->core_started&&!host->failed&&host->core.ops.current(host->core.context)==1;}
+{return host&&host->self==host&&host->core_started&&!host->failed&&SS_STACK_CALL(a733_xhci.current, host->core.ops.current)(host->core.context)==1;}
 static int clock_now(uint64_t *v)
 {
-    return owner()&&host->core.ops.now(host->core.context,v)==1&&
+    return owner()&&SS_STACK_CALL(a733_xhci.now, host->core.ops.now)(host->core.context,v)==1&&
         a733_deadline_admit(*v,&host->last_now,host->platform.config.lifetime_deadline);
 }
 static uint64_t deadline(void)
@@ -222,25 +223,50 @@ static uint64_t deadline(void)
     if(d>host->platform.config.lifetime_deadline)d=host->platform.config.lifetime_deadline;
     return d;
 }
-static void lost_at(unsigned line)
+static int begin_loss(unsigned line)
 {
-    if(!host)return;
+    if(!host)return 0;
     if(!host->lost_line)host->lost_line=line;
 #ifdef SUNSTONE_SYSINFO
     a733_usb2_host_forget_observations(host);
 #endif
-    /* Direct core retention also serves the host fixture without native MMIO. */
-    a733_xhci_lost(&host->core);host->failed=1;host->read_failed=1;host->mounted=0;
+    return 1;
+}
+static void finish_loss(void)
+{
+    host->failed=1;host->read_failed=1;host->mounted=0;
     a733_usb2_platform_lost(&host->platform);
 }
+static void lost_at(unsigned line)
+{
+    if(!begin_loss(line))return;
+    /* Direct core retention also serves the host fixture without native MMIO. */
+    a733_xhci_lost(&host->core);
+    finish_loss();
+}
+static void notice_lost_at(unsigned line)
+{
+    /* The xHCI core owns the notification and has disabled core reentry. */
+    if(begin_loss(line))finish_loss();
+}
 #define lost() lost_at(__LINE__)
+#define notice_lost() notice_lost_at(__LINE__)
+/* The generic transport can also deliver a recovered transfer from its poll. */
+#if SUNSTONE_USB_HOST_GENERIC
+#define delivery_lost_at lost_at
+#else
+#define delivery_lost_at notice_lost_at
+#endif
+#define delivery_lost() delivery_lost_at(__LINE__)
 /* A reported removal waits for the next attachment until the lifetime ends.
  * That attachment must mount within the startup budget measured from it. */
-static void attaching(void)
+static unsigned attach_deadline_error(void)
 {
     uint64_t now,end=host->platform.config.lifetime_deadline;
-    if(host->mount_deadline)return;if(!clock_now(&now)){lost();return;}
+    if(host->mount_deadline)return 0;
+    if(!clock_now(&now))return __LINE__;
     host->mount_deadline=end-now>host->mount_budget?now+host->mount_budget:end;
+    return 0;
 }
 static uint64_t mount_bound(void)
 {return host->mount_deadline?host->mount_deadline:host->platform.config.lifetime_deadline;}
@@ -259,8 +285,8 @@ uint64_t a733_usb2_host_deadline(struct a733_usb2_native *n)
 {
     if(!n||n->self!=n||n->failed)return 0;
     uint64_t now;
-    if(n->core_started){if(!owner()||n!=host||n->core.ops.now(n->core.context,&now)!=1)return 0;}
-    else if(!n->core_ops.now||n->core_ops.now(n,&now)!=1)return 0;
+    if(n->core_started){if(!owner()||n!=host||SS_STACK_CALL(a733_xhci.now, n->core.ops.now)(n->core.context,&now)!=1)return 0;}
+    else if(!n->core_ops.now||SS_STACK_LOAD(a733_xhci.now, n->core_ops.now)(n,&now)!=1)return 0;
     /* Before the attachment there is nothing to poll: the provider notifies the owner when it publishes or fails. */
     if(!n->core_started&&a733_usb2_platform_attaching(&n->platform))return n->platform.config.deadline;
     if(!n->core_started||!n->stack_started){
@@ -360,7 +386,7 @@ unsigned a733_tinyusb_slot_count(void)
 #endif
 int a733_usb2_host_bind(struct a733_usb2_native *n)
 {
-    if(host||!n||n->self!=n||!n->core_started||!n->core.self||n->core.ops.current(n->core.context)!=1)return 0;
+    if(host||!n||n->self!=n||!n->core_started||!n->core.self||SS_STACK_CALL(a733_xhci.current, n->core.ops.current)(n->core.context)!=1)return 0;
     host=n;uint64_t now;if(!clock_now(&now)||now>=n->platform.config.deadline){lost();return 0;}
     n->mount_deadline=n->platform.config.deadline;n->mount_budget=n->platform.config.deadline-now;
     if(n->generic_host)n->transport.generation=n->core.generation;
@@ -502,7 +528,8 @@ static bool bot_control(unsigned phase)
 {
     tusb_control_request_t request={.bmRequestType=phase==2?0x21:0x02,
         .bRequest=phase==2?0xff:1,.wIndex=phase==2?0:phase==4?host->msc_in:host->msc_out};
-    tuh_xfer_t xfer={.daddr=host->address,.setup=&request,.complete_cb=bot_control_done};
+    tuh_xfer_t xfer={.daddr=host->address,.setup=&request,
+        .complete_cb=USBH_STACK_BIND(control_complete, bot_control_done)};
     host->bot_recovery=phase;
     if(!tuh_control_xfer(&xfer)){lost();return false;}return true;
 }
@@ -556,7 +583,7 @@ bool a733_tinyusb_ss_enumerate(uint8_t address,unsigned stage,uint8_t *buffer,tu
 {
     struct a733_usb2_ss *ssdata=ss_state(address);
     if(!ssdata||!owner()||a733_xhci_device_speed(&host->core,address)!=4||!address||!buffer||stage!=ssdata->ss_control||stage>3||
-       host->core.ops.outside(host->core.context,buffer,256)!=1){lost();return false;}
+       SS_STACK_CALL(a733_xhci.outside, host->core.ops.outside)(host->core.context,buffer,256)!=1){lost();return false;}
     tusb_control_request_t request={0};request.bRequest=stage<2?6:stage==2?49:48;
     request.bmRequestType=stage<2?0x80:0;const struct a733_usb2_hub *parent=parent_hub(descriptor_index(address));
     request.wValue=stage<2?0x0f00:stage==2?(parent?80+parent->delay_ns:40):0;
@@ -748,7 +775,9 @@ static int control_response(const struct a733_xhci_notice *e)
             if(status&1){
                 if(!hub_bit(connected,port)){
                     if(!n->generic_host&&hub->connected_ports>=(n->dual_leaf?2u:1u))return 0;
-                    hub_set(connected,port);++hub->connected_ports;hub->selected_port=port;attaching();
+                    hub_set(connected,port);++hub->connected_ports;hub->selected_port=port;
+                    const unsigned line=attach_deadline_error();
+                    if(line)delivery_lost_at(line);
                 }
             }else if(hub_bit(connected,port)){
                 /* Only a reported disconnect of a disabled port removes the
@@ -900,13 +929,13 @@ static void transfer_deliver(struct a733_usb2_native *n,const struct a733_xhci_n
         if(h){
             if(event->endpoint!=h->endpoint||!h->status_requested||h->status_deferred||
                !h->status_buffer||event->result||event->bytes!=h->status_bytes||
-               (h->status_buffer[h->status_bytes-1]&~((2u<<(h->ports%8))-1))){lost();return;}
+               (h->status_buffer[h->status_bytes-1]&~((2u<<(h->ports%8))-1))){delivery_lost();return;}
             h->status_requested=0;h->status_buffer=NULL;
         }else if(n->hid_seen&&event->address==n->hid_address){
             if(!n->hid.pending||n->hid.event_seen||event->endpoint!=n->hid.endpoint||
-               event->address!=n->hid_address||event->result||event->bytes>n->hid.requested){lost();return;}
+               event->address!=n->hid_address||event->result||event->bytes>n->hid.requested){delivery_lost();return;}
             n->hid.event_seen=1;n->hid.event_bytes=event->bytes;
-        }else if(!generic_at(event->address)&&(!n->msc_seen||event->address!=n->address||!bot_complete(event))){lost();return;}
+        }else if(!generic_at(event->address)&&(!n->msc_seen||event->address!=n->address||!bot_complete(event))){delivery_lost();return;}
     }else if(!control_response(event)){
         if(!n->control_refused&&n->control_device<a733_xhci_device_count(&n->core)){
             const struct a733_xhci_device *d=&n->core.devices[n->control_device];
@@ -914,7 +943,7 @@ static void transfer_deliver(struct a733_usb2_native *n,const struct a733_xhci_n
                 !!n->descriptors[n->control_device].generic.ready<<6|(d->control_stage&3u)<<7|(d->endpoints[0].pending&7u)<<9|
                 (uint32_t)n->control_setup[1]<<12|(uint32_t)n->control_setup[2]<<20;
         }else if(!n->control_refused)n->control_refused=UINT32_C(0xc0000000)|(event->result&3u)|(event->endpoint&15u)<<2;
-        lost();return;
+        delivery_lost();return;
     }
     hcd_event_xfer_complete((uint8_t)event->address,(uint8_t)event->endpoint,event->bytes,
         event->result==0?XFER_RESULT_SUCCESS:event->result==1?XFER_RESULT_STALLED:
@@ -923,7 +952,7 @@ static void transfer_deliver(struct a733_usb2_native *n,const struct a733_xhci_n
 void a733_usb2_host_notice(void *cookie,const struct a733_xhci_notice *event)
 {
     struct a733_usb2_native *n=cookie;
-    if(n!=host||!event||event->generation!=host->core.generation){lost();return;}
+    if(n!=host||!event||event->generation!=host->core.generation){notice_lost();return;}
     if(event->kind==A733_XHCI_ATTACH){
         /* The core announces a root attachment only with no slot bound, so no
          * device state from an earlier attachment can remain in use. */
@@ -935,11 +964,13 @@ void a733_usb2_host_notice(void *cookie,const struct a733_xhci_notice *event)
         if(n->audio_seen)forget(n->audio.address);
         for(unsigned i=0;i<hub_count(n);++i)hub_release(&n->hubs[i]);
         n->control_buffer=NULL;n->control_bytes=0;
-        attaching();hcd_event_device_attach(0,false);
+        const unsigned line=attach_deadline_error();
+        if(line)notice_lost_at(line);
+        hcd_event_device_attach(0,false);
     }else if(event->kind==A733_XHCI_REMOVE){
         /* Result 0 is an orderly root disconnect: the core is tearing down
          * every slot and has revoked every caller destination. */
-        if(event->result){lost();return;}
+        if(event->result){notice_lost();return;}
 #ifdef SUNSTONE_SYSINFO
         a733_usb2_host_forget_observations(n);
 #endif
@@ -951,12 +982,16 @@ void a733_usb2_host_notice(void *cookie,const struct a733_xhci_notice *event)
     }
     else if(event->kind==A733_XHCI_TRANSFER){
         uint64_t now,d=deadline();
-        if(!d||!clock_now(&now)||host->core.ops.live(host->core.context,host->core.generation,d)!=1){lost();return;}
+        if(!d||!clock_now(&now)||SS_STACK_CALL(a733_xhci.live, host->core.ops.live)(host->core.context,host->core.generation,d)!=1){notice_lost();return;}
 #if SUNSTONE_USB_HOST_GENERIC
+        /* notify() sets core.notifying until the callback returns. Both
+         * delivery paths can mark a loss; owner() bars a second notice. */
+        SS_STACK_BOUND_CALLS(a733_usb2_host_notice, halt_notice, 1);
+        SS_STACK_BOUND_CALLS(a733_usb2_host_notice, transfer_deliver, 1);
         if(host->generic_host&&halt_notice(event))return;
 #endif
         transfer_deliver(n,event);
-    }else lost();
+    }else notice_lost();
 }
 bool hcd_init(uint8_t port,const tusb_rhport_init_t *i)
 {return owner()&&!port&&i&&i->role==TUSB_ROLE_HOST&&i->speed==(host->core.require_ss?TUSB_SPEED_SUPER:TUSB_SPEED_HIGH);}
@@ -968,8 +1003,8 @@ void hcd_int_handler(uint8_t port,bool isr){(void)port;(void)isr;lost();}
 uint32_t hcd_frame_number(uint8_t port)
 {
     uint32_t v;uint64_t d=deadline();
-    if(port||!d||!host->core.runtime||host->core.ops.live(host->core.context,host->core.generation,d)!=1||
-        host->core.ops.read32(host->core.context,host->core.runtime,&v)!=1)return 0;
+    if(port||!d||!host->core.runtime||SS_STACK_CALL(a733_xhci.live, host->core.ops.live)(host->core.context,host->core.generation,d)!=1||
+        SS_STACK_CALL(a733_xhci.read32, host->core.ops.read32)(host->core.context,host->core.runtime,&v)!=1)return 0;
     return (v&0x3fff)>>3;
 }
 bool hcd_port_connect_status(uint8_t port){return owner()&&!port&&a733_xhci_port_connected(&host->core);}
@@ -1128,7 +1163,7 @@ bool hcd_edpt_xfer(uint8_t port,uint8_t address,uint8_t ep,uint8_t *buffer,uint1
         if(hub){
             if(ep!=hub->endpoint||bytes!=hub_bitmap_bytes(hub->ports)||buffer!=hub->port_bits||
                hub->status_requested||!hub->local_power||hub->powered_ports!=hub->ports||
-               host->core.ops.outside(host->core.context,buffer,bytes)!=1){lost();return false;}
+               SS_STACK_CALL(a733_xhci.outside, host->core.ops.outside)(host->core.context,buffer,bytes)!=1){lost();return false;}
             hub->status_requested=hub->status_deferred=1;hub->status_buffer=buffer;hub->status_bytes=bytes;
             return true;
         }
@@ -1140,7 +1175,7 @@ bool hcd_edpt_xfer(uint8_t port,uint8_t address,uint8_t ep,uint8_t *buffer,uint1
              * completed packet into it. */
             struct a733_usb2_audio *a=&host->audio;
             if(!host->audio_mounted||(!a->starting&&!a->started)||a->pending_buffer||ep!=a->endpoint||bytes!=a->packet||
-               !buffer||host->core.ops.outside(host->core.context,buffer,bytes)!=1||
+               !buffer||SS_STACK_CALL(a733_xhci.outside, host->core.ops.outside)(host->core.context,buffer,bytes)!=1||
                !a733_xhci_isoch_start(&host->core,address,ep)){lost();return false;}
             a->pending_buffer=buffer;a->pending_bytes=bytes;return true;
         }else if(!generic_at(address)&&(!host->msc_seen||address!=host->address||!bot_submit(ep,buffer,bytes))){lost();return false;}
@@ -1210,10 +1245,11 @@ int a733_usb2_read_lun_sector(struct a733_usb2_native *n,unsigned lun,uint32_t l
 {
     uint64_t now;if(n!=host||!clock_now(&now)||!n->msc_mounted||n->read_pending||n->read_complete||
         n->read_failed||lba>=a733_usb2_lun_sectors(n,lun)||d<=now||d>n->platform.config.lifetime_deadline)return 0;
-    if(n->core.ops.live(n->core.context,n->core.generation,d)!=1)return 0;
+    if(SS_STACK_CALL(a733_xhci.live, n->core.ops.live)(n->core.context,n->core.generation,d)!=1)return 0;
     if(!a733_xhci_read_recovery(&n->core,n->address))return 0;
     n->read_deadline=d;n->read_pending=1;n->bot_retried=0;n->read_lun=lun;
-    if(!tuh_msc_read10((uint8_t)n->address,(uint8_t)lun,n->sector,lba,1,read_complete,(uintptr_t)n)){lost();return 0;}
+    if(!tuh_msc_read10((uint8_t)n->address,(uint8_t)lun,n->sector,lba,1,
+                      USBH_STACK_BIND(msc_complete, read_complete),(uintptr_t)n)){lost();return 0;}
     return 1;
 }
 int a733_usb2_read_sector(struct a733_usb2_native *n,uint32_t lba,uint64_t d)
@@ -1224,7 +1260,7 @@ int a733_usb2_read_result(struct a733_usb2_native *n,uint8_t out[512])
     if(!n->read_pending||!n->read_complete)return 0;
     if(now>=n->read_deadline){lost();return -1;}
     if(!out||!a733_usb2_platform_outside(&n->platform,out,512))return -1;
-    int live=n->core.ops.live(n->core.context,n->core.generation,n->read_deadline);
+    int live=SS_STACK_CALL(a733_xhci.live, n->core.ops.live)(n->core.context,n->core.generation,n->read_deadline);
     if(live<0){lost();return -1;}if(!live)return 0;
     memcpy(out,n->sector,512);n->read_pending=0;n->read_complete=0;return 1;
 }
@@ -1244,7 +1280,7 @@ void tuh_hid_mount_cb(uint8_t address,uint8_t instance,const uint8_t *descriptor
     if(!owner()||!host->hid_seen||address!=host->hid_address||host->hid_mounted||instance||
        !a733_xhci_device_speed(&host->core,address)||!descriptor||bytes!=host->hid.descriptor_bytes||
        !bytes||bytes>sizeof(host->hid.descriptor)||!clock_now(&now)||
-       host->core.ops.live(host->core.context,host->core.generation,mount_bound())!=1){lost();return;}
+       SS_STACK_CALL(a733_xhci.live, host->core.ops.live)(host->core.context,host->core.generation,mount_bound())!=1){lost();return;}
     memcpy(host->hid.descriptor,descriptor,bytes);if(!host->dual_leaf)host->address=address;host->hid_mounted=1;mounted_update();
 }
 void tuh_hid_umount_cb(uint8_t address,uint8_t instance)
@@ -1272,7 +1308,7 @@ void tuh_hid_report_received_cb(uint8_t address,uint8_t instance,const uint8_t *
        !h->pending||h->complete||!h->event_seen||report!=h->pending_buffer||
        bytes!=h->event_bytes||bytes>sizeof(h->copied)||h->sequence==UINT64_MAX||
        !clock_now(&now)||now>=h->deadline||
-       host->core.ops.live(host->core.context,host->core.generation,h->deadline)!=1){lost();return;}
+       SS_STACK_CALL(a733_xhci.live, host->core.ops.live)(host->core.context,host->core.generation,h->deadline)!=1){lost();return;}
     memset(h->copied,0,sizeof(h->copied));memcpy(h->copied,report,bytes);
     h->pending_buffer=NULL;++h->sequence;h->complete=1;
 }
@@ -1283,7 +1319,7 @@ int a733_usb2_hid_receive(struct a733_usb2_native *n,uint64_t d)
     uint64_t now;
     if(n!=host||!clock_now(&now)||!n->hid_mounted||
        n->hid.pending||n->hid.complete||d<=now||d>n->platform.config.lifetime_deadline)return 0;
-    if(n->core.ops.live(n->core.context,n->core.generation,d)!=1)return 0;
+    if(SS_STACK_CALL(a733_xhci.live, n->core.ops.live)(n->core.context,n->core.generation,d)!=1)return 0;
     n->hid.deadline=d;n->hid.pending=1;n->hid.event_seen=0;n->hid.event_bytes=0;
     if(!tuh_hid_receive_report((uint8_t)n->hid_address,0)){lost();return 0;}return 1;
 }
@@ -1294,14 +1330,14 @@ int a733_usb2_hid_result(struct a733_usb2_native *n,struct a733_usb2_hid_report 
     if(!n->hid.pending||!n->hid.complete)return 0;
     if(now>=n->hid.deadline){lost();return -1;}
     if(!out||!a733_usb2_platform_outside(&n->platform,out,sizeof(*out)))return -1;
-    int live=n->core.ops.live(n->core.context,n->core.generation,n->hid.deadline);
+    int live=SS_STACK_CALL(a733_xhci.live, n->core.ops.live)(n->core.context,n->core.generation,n->hid.deadline);
     if(live<0){lost();return -1;}if(!live)return 0;
     struct a733_usb2_hid_report value={.generation=n->core.generation,.sequence=n->hid.sequence,
       .bytes=n->hid.event_bytes,.address=(uint8_t)n->hid_address,.interface=0,.protocol=(uint8_t)n->hid.protocol,
       .endpoint=(uint8_t)n->hid.endpoint,.speed=(uint8_t)a733_xhci_device_speed(&n->core,n->hid_address)};
     memcpy(value.data,n->hid.copied,value.bytes);
     if(!clock_now(&now)||now>=n->hid.deadline||
-       n->core.ops.live(n->core.context,n->core.generation,n->hid.deadline)!=1){lost();return -1;}
+       SS_STACK_CALL(a733_xhci.live, n->core.ops.live)(n->core.context,n->core.generation,n->hid.deadline)!=1){lost();return -1;}
     memcpy(out,&value,sizeof(value));n->hid.pending=n->hid.complete=n->hid.event_seen=0;return 1;
 }
 #if CFG_TUH_AUDIO
@@ -1316,7 +1352,7 @@ void tuh_audio_mount_cb(uint8_t index)
 {
     struct a733_usb2_audio *a=&host->audio;
     if(!owner()||index||!host->audio_seen||host->audio_mounted||tuh_audio_get_dev_addr(0)!=a->address||
-       capture_stream()==0xff||host->core.ops.live(host->core.context,host->core.generation,mount_bound())!=1){lost();return;}
+       capture_stream()==0xff||SS_STACK_CALL(a733_xhci.live, host->core.ops.live)(host->core.context,host->core.generation,mount_bound())!=1){lost();return;}
     a->stream=capture_stream();host->audio_mounted=1;mounted_update();
 }
 void tuh_audio_umount_cb(uint8_t index)
@@ -1343,7 +1379,7 @@ int a733_usb2_audio_start(struct a733_usb2_native *n,uint32_t rate,unsigned chan
 {
     uint64_t now;struct a733_usb2_audio *a=&n->audio;
     if(n!=host||!clock_now(&now)||!n->audio_mounted||a->starting||a->started||!rate||!channels||
-       d<=now||d>n->platform.config.lifetime_deadline||n->core.ops.live(n->core.context,n->core.generation,d)!=1)return 0;
+       d<=now||d>n->platform.config.lifetime_deadline||SS_STACK_CALL(a733_xhci.live, n->core.ops.live)(n->core.context,n->core.generation,d)!=1)return 0;
     unsigned config=0xff;
     for(unsigned i=0;i<tuh_audio_config_count(0,(uint8_t)a->stream);++i){
         tuh_audio_stream_config_t c;
@@ -1369,7 +1405,7 @@ int a733_usb2_audio_read(struct a733_usb2_native *n,struct a733_usb2_audio_block
     if(!out||!a733_usb2_platform_outside(&n->platform,out,sizeof(*out)))return -1;
     uint32_t available=tuh_audio_read_available(0,(uint8_t)a->stream),limit=A733_USB2_AUDIO_BLOCK_BYTES/(2u*a->channels);
     if(!available)return 0;
-    int live=n->core.ops.live(n->core.context,n->core.generation,n->platform.config.lifetime_deadline);
+    int live=SS_STACK_CALL(a733_xhci.live, n->core.ops.live)(n->core.context,n->core.generation,n->platform.config.lifetime_deadline);
     if(live<0){lost();return -1;}if(!live)return 0;
     memset(out,0,sizeof(*out));
     uint32_t frames=tuh_audio_read(0,(uint8_t)a->stream,out->data,available<limit?available:limit);
@@ -1414,7 +1450,7 @@ static void transport_completions(void)
         if(!r->used||!r->direct||!r->done)continue;
         sunstone_usb_complete complete=r->complete;void *context=r->context;
         unsigned result=r->result,actual=r->actual;r->used=0;
-        if(complete)complete(context,result,actual);
+        if(complete)SS_STACK_CALL(sunstone_usb_transport.complete, complete)(context,result,actual);
     }
 }
 static void transport_retire(void)
@@ -1433,7 +1469,7 @@ static void transport_retire(void)
         unsigned live=0;
         for(unsigned j=0;j<a733_xhci_device_count(&host->core);++j){const struct a733_xhci_device *d=&host->core.devices[j];
             if(d->address==r->address&&d->slot&&d->detach!=3)live=1;}
-        if(!live){sunstone_usb_complete complete=r->complete;void *context=r->context;r->used=0;if(complete)complete(context,2,0);}
+        if(!live){sunstone_usb_complete complete=r->complete;void *context=r->context;r->used=0;if(complete)SS_STACK_CALL(sunstone_usb_transport.complete, complete)(context,2,0);}
     }
 }
 
@@ -1587,7 +1623,7 @@ static void halt_run(void)
             if(!tuh_mounted((uint8_t)h->address)){halt_finish(h,h->event.result);continue;}
             h->setup=(tusb_control_request_t){.bmRequestType=2,.bRequest=1,.wValue=0,.wIndex=(uint16_t)h->endpoint,.wLength=0};
             h->ticket=++halt_tickets;
-            tuh_xfer_t xfer={.daddr=(uint8_t)h->address,.ep_addr=0,.setup=&h->setup,.buffer=NULL,.complete_cb=halt_cleared,.user_data=h->ticket};
+            tuh_xfer_t xfer={.daddr=(uint8_t)h->address,.ep_addr=0,.setup=&h->setup,.buffer=NULL,.complete_cb=USBH_STACK_BIND(control_complete, halt_cleared),.user_data=h->ticket};
             h->state=HALT_CLEARING;
             if(!tuh_control_xfer(&xfer))halt_finish(h,h->event.result);
         }else if(h->state==HALT_REARM_DUE){
@@ -1614,7 +1650,7 @@ static void transport_done(tuh_xfer_t *xfer)
         actual=0;
     }
     sunstone_usb_complete complete=r->complete;void *context=r->context;r->used=0;
-    if(complete)complete(context,xfer->result==XFER_RESULT_SUCCESS?0:xfer->result==XFER_RESULT_STALLED?1:
+    if(complete)SS_STACK_CALL(sunstone_usb_transport.complete, complete)(context,xfer->result==XFER_RESULT_SUCCESS?0:xfer->result==XFER_RESULT_STALLED?1:
         xfer->result==XFER_RESULT_TIMEOUT||xfer->result==XFER_RESULT_ABORTED?3:2,actual);
 }
 static struct transport_request *transport_request(struct sunstone_usb_transport *t,sunstone_usb_complete complete,void *context)
@@ -1629,7 +1665,7 @@ static int transport_control(struct sunstone_usb_transport *t,uint8_t address,co
     if(!setup)return 0;
     struct transport_request *r=transport_request(t,complete,context);if(!r)return 0;
     r->address=address;memcpy(&r->setup,setup,8);
-    tuh_xfer_t xfer={.daddr=address,.ep_addr=0,.setup=&r->setup,.buffer=buffer,.complete_cb=transport_done,.user_data=r->ticket};
+    tuh_xfer_t xfer={.daddr=address,.ep_addr=0,.setup=&r->setup,.buffer=buffer,.complete_cb=USBH_STACK_BIND(control_complete, transport_done),.user_data=r->ticket};
     if(!tuh_control_xfer(&xfer)){r->used=0;return 0;}return 1;
 }
 static int transport_open(struct sunstone_usb_transport *t,uint8_t address,const struct sunstone_usb_endpoint *e)
@@ -1643,7 +1679,7 @@ static int transport_submit(struct sunstone_usb_transport *t,uint8_t address,uin
     if(bytes>UINT16_MAX)return 0;
     struct transport_request *r=transport_request(t,complete,context);if(!r)return 0;
     r->address=address;r->endpoint=ep;
-    tuh_xfer_t xfer={.daddr=address,.ep_addr=ep,.buffer=buffer,.buflen=(uint16_t)bytes,.complete_cb=transport_done,.user_data=r->ticket};
+    tuh_xfer_t xfer={.daddr=address,.ep_addr=ep,.buffer=buffer,.buflen=(uint16_t)bytes,.complete_cb=USBH_STACK_BIND(endpoint_complete, transport_done),.user_data=r->ticket};
     if(!tuh_edpt_xfer(&xfer)){r->used=0;return 0;}return 1;
 }
 static int transport_acquire(struct sunstone_usb_transport *t,uint8_t address,uint8_t ep,uint8_t **buffer,size_t *capacity,uint64_t *token)
@@ -1679,6 +1715,14 @@ void a733_usb2_set_input(struct a733_usb2_native *n,sunstone_hid_emit emit,void 
 int a733_usb2_generic_enable(struct a733_usb2_native *n)
 {
     if(!n||n->self!=n||n->stack_started)return 0;
+    SS_STACK_TABLE(sunstone_usb_transport_ops.control, transport_ops, control);
+    SS_STACK_TABLE(sunstone_usb_transport_ops.open, transport_ops, open);
+    SS_STACK_TABLE(sunstone_usb_transport_ops.submit, transport_ops, submit);
+    SS_STACK_TABLE(sunstone_usb_transport_ops.acquire, transport_ops, acquire);
+    SS_STACK_TABLE(sunstone_usb_transport_ops.release, transport_ops, release);
+    SS_STACK_TABLE(sunstone_usb_transport_ops.submit_direct, transport_ops, submit_direct);
+    SS_STACK_TABLE(sunstone_usb_transport_ops.cancel, transport_ops, cancel);
+    SS_STACK_TABLE(sunstone_usb_transport_ops.halts, transport_ops, halts);
     n->generic_host=1;n->transport=(struct sunstone_usb_transport){&transport_ops,n,n->platform.config.identity};return 1;
 }
 struct sunstone_usb_transport *a733_usb2_transport(struct a733_usb2_native *n)
@@ -1778,7 +1822,7 @@ static void camera_control_done(void *context,unsigned result,size_t actual)
         }
         camera.control_pending=1;
         if(!transport_control(&host->transport,(uint8_t)camera.address,camera.negotiation.setup,
-            camera.negotiation.data,camera_control_done,NULL)){camera.failed=1;camera.starting=0;}
+            camera.negotiation.data,SS_STACK_BIND(sunstone_usb_transport.complete, camera_control_done),NULL)){camera.failed=1;camera.starting=0;}
         return;
     }
     const struct sunstone_uvc_alt *a=&camera.negotiation.alt;
@@ -1791,7 +1835,7 @@ static void camera_control_done(void *context,unsigned result,size_t actual)
     if(!transport_open(&host->transport,(uint8_t)camera.address,&ep)){
         camera.failed=1;camera.starting=0;return;
     }
-    struct sunstone_uvc_ops ops={.release=camera_release_packet};
+    struct sunstone_uvc_ops ops={.release=SS_STACK_BIND(sunstone_uvc_ops.release, camera_release_packet)};
     if(sunstone_uvc_init(&camera.stream,&ops,camera.generation,camera.negotiation.maximum,
         camera.frames,camera.frame_count)<0){camera.failed=1;camera.starting=0;return;}
     if(a->type==1&&!a733_xhci_isoch_start_depth(&host->core,camera.address,a->endpoint,camera.isoch_depth)){
@@ -1826,7 +1870,7 @@ int a733_usb2_camera_start_depth(struct a733_usb2_native *n,unsigned retained)
     if(sunstone_uvc_negotiate_begin(&camera.negotiation,&camera.catalog,&camera.catalog.mode[selected])!=1)return -1;
     camera.frame_count=count;
     camera.starting=1;camera.control_pending=1;
-    if(!transport_control(&n->transport,(uint8_t)camera.address,camera.negotiation.setup,camera.negotiation.data,camera_control_done,NULL)){
+    if(!transport_control(&n->transport,(uint8_t)camera.address,camera.negotiation.setup,camera.negotiation.data,SS_STACK_BIND(sunstone_usb_transport.complete, camera_control_done),NULL)){
         camera.starting=0;camera.control_pending=0;camera.failed=1;return -1;
     }
     return 1;
@@ -1869,7 +1913,7 @@ static void camera_poll(void)
         unsigned remaining=camera.negotiation.payload-camera.bulk_bytes;
         if(bytes>remaining)bytes=remaining;
         camera.bulk_token=token;camera.bulk_buffer=buffer;camera.bulk_requested=bytes;
-        if(!transport_submit(&host->transport,(uint8_t)camera.address,a->endpoint,buffer,bytes,camera_bulk_done,NULL)){
+        if(!transport_submit(&host->transport,(uint8_t)camera.address,a->endpoint,buffer,bytes,SS_STACK_BIND(sunstone_usb_transport.complete, camera_bulk_done),NULL)){
             (void)a733_xhci_dma_release(&host->core,camera.address,a->endpoint,token);camera.bulk_token=0;camera.bulk_buffer=NULL;
         }
     }
@@ -1887,11 +1931,12 @@ static uint16_t camera_class_open(uint8_t rhport,uint8_t address,const tusb_desc
     }
     return (uint16_t)at;
 }
+extern void sunstone_usbh_config_continue(uint8_t,uint8_t);
 static bool camera_class_config(uint8_t address,uint8_t interface)
 {
     if(camera.address!=address)return false;
     camera.interface=interface;camera.ready=1;
-    usbh_driver_set_config_complete(address,interface);return true;
+    sunstone_usbh_config_continue(address,interface);return true;
 }
 static bool camera_class_transfer(uint8_t address,uint8_t ep,xfer_result_t result,uint32_t bytes)
 {(void)address;(void)ep;(void)result;(void)bytes;return false;}
@@ -1899,6 +1944,12 @@ usbh_class_driver_t const *usbh_app_driver_get_cb(uint8_t *count)
 {
     static const usbh_class_driver_t driver={.name="UVC",.init=camera_class_init,.deinit=camera_class_deinit,
         .open=camera_class_open,.set_config=camera_class_config,.xfer_cb=camera_class_transfer,.close=camera_disconnect};
+    SS_STACK_TABLE(tinyusb_host.class.init, driver, init);
+    SS_STACK_TABLE(tinyusb_host.class.deinit, driver, deinit);
+    SS_STACK_TABLE(tinyusb_host.class.open, driver, open);
+    SS_STACK_TABLE(tinyusb_host.class.set_config, driver, set_config);
+    SS_STACK_TABLE(tinyusb_host.class.xfer_cb, driver, xfer_cb);
+    SS_STACK_TABLE(tinyusb_host.class.close, driver, close);
     *count=host&&host->generic_host?1:0;return &driver;
 }
 #else

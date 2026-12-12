@@ -12,7 +12,7 @@ that epoch. The persisted grant remains unchanged. Device policy, operating
 points, manifest compatibility and physical authority remain OS admission
 requirements.
 
-The check runs once per boot over at most 4096 session bytes. It allocates no
+The loader validates the declared session span before it writes the contract. It allocates no
 memory and adds no device access. The monitor's code may occupy 32,768 bytes
 before the fixed cold report. The build that enters the OS occupies 32,704
 bytes. The diagnostic builds `a733-stage2-armed-stop` and

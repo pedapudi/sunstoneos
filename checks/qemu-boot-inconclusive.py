@@ -121,12 +121,19 @@ def main():
         assert harness.boot_stage_failure('x\nFAIL boot-timeout register-clear\n') == 'register-clear'
         print('PASS application text that mentions the marker is not a boot-stage failure')
 
-    for path in ('platform/qemu-smp/platform.c', 'platform/qemu-os/platform.c'):
+    for platform, waits in (
+        ('qemu-smp', ('register-clear', 'secondary-cpus-online', 'primary-init-flag')),
+        ('qemu-os', ('register-clear', 'secondary-cpus-online')),
+    ):
+        path = f'platform/{platform}/platform.c'
         text = (ROOT / path).read_text()
         assert not re.search(r'configASSERT\((raw_)?counter\(\) < end\)', text), (path, 'a boot wait asserts on the counter')
-        for wait in ('register-clear', 'secondary-cpus-online', 'primary-init-flag'):
+        for wait in waits:
             assert 'boot_timeout("%s")' % wait in text, (path, wait)
-    print('PASS the boot-wait platforms print the boot-stage marker for their waits')
+        if platform == 'qemu-os':
+            assert re.search(r'while \(!__atomic_load_n\(&ucPrimaryCoreInitDoneFlag, __ATOMIC_ACQUIRE\)\)\s*'
+                             r'__asm__ volatile\("wfe"', text), path
+    print('PASS hardware waits print boot-stage markers and OS secondaries wait for scheduler publication')
 
     unrouted = []
     for path in sorted([*(ROOT / 'checks').glob('*.py'), *(ROOT / 'tools').glob('*.py')]):

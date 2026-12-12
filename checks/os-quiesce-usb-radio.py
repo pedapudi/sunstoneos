@@ -7,11 +7,13 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['apps/os/client.c', 'apps/os/main.patch', 'apps/os/quiesce.h',
-                'checks/os-quiesce-radio.py', 'apps/os/quiesce.c', 'apps/os/radio.c', 'apps/os/radio_scan.c', 'apps/board/radio.c']
+                'checks/os-quiesce-radio.py', 'apps/os/quiesce.c', 'apps/os/radio.c', 'apps/os/radio_scan.c',
+                'apps/board/radio.c', 'include/sunstone_stack_callbacks.h']
 
 PRELUDE = r'''
 #define SUNSTONE_A733_USB_FAILURE_TEST 1
 #include "quiesce.h"
+#include "sunstone_stack_callbacks.h"
 #include <assert.h>
 #include <stdlib.h>
 static unsigned returning=1, failing=1, registered, notifications, fatal, closing, application_wakes;

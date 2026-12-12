@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include "sunstone_stack_callbacks.h"
 #include "a733_radio_result.h"
 #include "aic8800_firmware.h"
 #include "sunxi_sdio.h"
@@ -43,7 +44,7 @@ int a733_radio_report_init(struct a733_radio_report *r,const struct a733_radio_a
 }
 void a733_radio_report_release(struct a733_radio_report *r)
 {
-    if(r->aps)r->memory.release(r->memory.context,r->aps);
+    if(r->aps)SS_STACK_LOAD(a733_radio_allocator.release, r->memory.release)(r->memory.context,r->aps);
     r->aps=NULL;r->ap_count=r->ap_capacity=0;
 }
 void a733_radio_report_platform(struct a733_radio_report *r,const struct a733_radio_platform *p)
@@ -117,10 +118,10 @@ static int grow(struct a733_radio_report *r)
     if(r->ap_count<r->ap_capacity)return 1;
     size_t capacity=r->ap_capacity?r->ap_capacity*2:16;
     if(capacity<r->ap_capacity||capacity>SIZE_MAX/sizeof(*r->aps))return 0;
-    struct a733_radio_result_ap *aps=r->memory.allocate(r->memory.context,capacity*sizeof(*aps));
+    struct a733_radio_result_ap *aps=SS_STACK_LOAD(a733_radio_allocator.allocate, r->memory.allocate)(r->memory.context,capacity*sizeof(*aps));
     if(!aps)return 0;
     if(r->ap_count)memcpy(aps,r->aps,r->ap_count*sizeof(*aps));
-    if(r->aps)r->memory.release(r->memory.context,r->aps);
+    if(r->aps)SS_STACK_LOAD(a733_radio_allocator.release, r->memory.release)(r->memory.context,r->aps);
     r->aps=aps;r->ap_capacity=capacity;return 1;
 }
 void a733_radio_report_ap(struct a733_radio_report *r,const uint8_t bssid[6],uint16_t frequency,int8_t rssi_dbm)

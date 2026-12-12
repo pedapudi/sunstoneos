@@ -1,4 +1,5 @@
 #include "bluetooth.h"
+#include "sunstone_stack_callbacks.h"
 #include "a733_storage_digest.h"
 #include "bt_l2cap.h"
 #ifdef SUNSTONE_A733_OS
@@ -479,7 +480,7 @@ int bluetooth_application_poll(struct bluetooth_application *a)
 #endif
     if(a->stage==1){
         a->binding=(struct bt_h4_binding){a733_uart_platform_controller(&a->uart),generation,a->uart_generation,
-            a->profile->frame_timeout_us,1500000,binding_current,a};
+            a->profile->frame_timeout_us,1500000,SS_STACK_BIND(bt_h4_binding.current, binding_current),a};
         if(bt_hci_init(&a->hci,&a->binding,a->boot_records,BT_HCI_BOOT_RX_RECORDS,a->hci_deadline,a->profile->command_timeout_us)!=1)
             return bluetooth_application_retain(a);
         if(a->uart.config.deferred_irq&&bt_h4_irq_enable(&a->hci.transport,a->deadline)!=1)

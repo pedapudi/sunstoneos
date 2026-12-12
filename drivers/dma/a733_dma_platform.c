@@ -1,4 +1,5 @@
 #include "a733_dma_platform.h"
+#include "sunstone_stack_callbacks.h"
 #include "a733_clock_reference.h"
 #include "a733_range.h"
 #include "a733_dma_regs.h"
@@ -52,7 +53,7 @@ int a733_dma_platform_init(struct a733_dma_platform *p,
 static int timely(struct a733_dma_platform *p)
 {
     uint64_t now=0;
-    int result=p->ops.now_us(p->cookie,&now);
+    int result=SS_STACK_CALL(a733_dma_platform_operations.now_us, p->ops.now_us)(p->cookie,&now);
     if(p->retire_checking)p->retire_now=now;
     return result==1 && a733_deadline_admit(now,&p->last_now,p->config.deadline_us);
 }
@@ -60,7 +61,7 @@ static enum a733_dma_platform_result fault(struct a733_dma_platform *p)
 {p->failed=1;return RETAINED;}
 static int rd(struct a733_dma_platform *p,uintptr_t address,uint32_t *value)
 {
-    return timely(p) && p->ops.read(p->cookie,address,value)==1 && timely(p);
+    return timely(p) && SS_STACK_CALL(a733_dma_platform_operations.read, p->ops.read)(p->cookie,address,value)==1 && timely(p);
 }
 static int update(struct a733_dma_platform *p,uintptr_t address,uint32_t mask,
     uint32_t value,uint32_t required)
@@ -70,7 +71,7 @@ static int update(struct a733_dma_platform *p,uintptr_t address,uint32_t mask,
     value=(old&~mask)|(value&mask);
     if (value==old) return 1;
     if (!timely(p)) return 0;
-    return p->ops.write(p->cookie,address,value)==1 && timely(p) &&
+    return SS_STACK_CALL(a733_dma_platform_operations.write, p->ops.write)(p->cookie,address,value)==1 && timely(p) &&
         rd(p,address,&actual) && actual==value;
 }
 static int parents_stable(struct a733_dma_platform *p)
@@ -156,7 +157,7 @@ enum a733_dma_platform_result a733_dma_platform_poll(struct a733_dma_platform *p
     if (!timely(p)) return fault(p);
     if (p->stage==ACQUIRE) {
         struct a733_clock_token old=p->token;
-        enum a733_dma_platform_result r=p->ops.acquire(p->cookie,&p->config,p->shared,&p->token);
+        enum a733_dma_platform_result r=SS_STACK_CALL(a733_dma_platform_operations.acquire, p->ops.acquire)(p->cookie,&p->config,p->shared,&p->token);
         if ((old.id && !same_token(&old,&p->token)) || (r==BUSY && !same_token(&old,&p->token))) {
             if (old.id) p->token=old;
             return fault(p);
@@ -173,13 +174,13 @@ enum a733_dma_platform_result a733_dma_platform_poll(struct a733_dma_platform *p
         if (p->last_now-p->reset_since<=20) return PENDING;
         p->stage=ENABLE;
     }
-    int entered=p->ops.enter(p->cookie,p->config.deadline_us);
+    int entered=SS_STACK_CALL(a733_dma_platform_operations.enter, p->ops.enter)(p->cookie,p->config.deadline_us);
     int ontime=timely(p);
     if (entered!=1) {
         if (entered!=0 || !ontime) return fault(p);
         return BUSY;
     }
-    if (!ontime) {p->ops.leave(p->cookie);return fault(p);}
+    if (!ontime) {SS_STACK_CALL(a733_dma_platform_operations.leave, p->ops.leave)(p->cookie);return fault(p);}
     int ok=0;
     if (p->stage==BASELINE) {
         ok=baseline(p);
@@ -194,7 +195,7 @@ enum a733_dma_platform_result a733_dma_platform_poll(struct a733_dma_platform *p
         ok=controller(p);
         if (ok) p->stage=COMPLETE;
     }
-    p->ops.leave(p->cookie);
+    SS_STACK_CALL(a733_dma_platform_operations.leave, p->ops.leave)(p->cookie);
     if (!ok || !timely(p)) return fault(p);
     return p->stage==COMPLETE ? READY : PENDING;
 }
@@ -235,7 +236,7 @@ enum a733_dma_platform_result a733_dma_platform_verify_retired(
     if(!timely(&check)){
         p->retire_fault=A733_DMA_RETIRE_TIME;p->retire_now=check.retire_now;return fault(p);
     }
-    int entered=check.ops.enter(check.cookie,deadline);
+    int entered=SS_STACK_CALL(a733_dma_platform_operations.enter, check.ops.enter)(check.cookie,deadline);
     if(entered==0&&timely(&check))return BUSY;
     if(entered!=1){
         p->retire_fault=A733_DMA_RETIRE_ENTER;p->retire_now=check.retire_now;return fault(p);
@@ -244,7 +245,7 @@ enum a733_dma_platform_result a733_dma_platform_verify_retired(
     if(!retired_baseline(&check))failed=A733_DMA_RETIRE_BASELINE;
     else if(!retired_controller(&check))failed=A733_DMA_RETIRE_CONTROLLER;
     else if(!timely(&check))failed=A733_DMA_RETIRE_BEFORE_LEAVE;
-    check.ops.leave(check.cookie);
+    SS_STACK_CALL(a733_dma_platform_operations.leave, check.ops.leave)(check.cookie);
     if(!failed&&!timely(&check))failed=A733_DMA_RETIRE_AFTER_LEAVE;
     if(failed){p->retire_fault=failed;p->retire_now=check.retire_now;return fault(p);}
     return READY;

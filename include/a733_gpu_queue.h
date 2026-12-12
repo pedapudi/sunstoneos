@@ -45,6 +45,7 @@ struct pvr_compute_queue *a733_gpu_queue_prepare(struct a733_gpu_queue *, struct
     struct pvr_gpu_service *, uint32_t owner,
     int (*lease_of)(const void *, uint64_t, uint64_t *, unsigned *),
     int (*lease_drop)(const void *, uint64_t));
+size_t a733_gpu_queue_uncached_bytes(void);
 /* Prepare an independent queue on an already powered service. The caller owns
  * the zeroed storage; the worker publishes the heap and flushes translations
  * before admitting any kicks for the new queue. */

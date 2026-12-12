@@ -94,7 +94,10 @@ struct ss_grant {
  * Peers must use disjoint writes or synchronize access until each accepted
  * job's record has been collected. The owner's main task controls context
  * creation, device lifetime and final completion. The OS drains each peer's
- * owed records after its entry returns. */
+ * owed records after its entry returns. The task's priority is at most the
+ * owner's priority. stack_bytes is a minimum of at least 1,024 bytes and a
+ * multiple of 16. Admission also covers the measured linked path and leaves
+ * an unmapped page below each stack. */
 struct ss_gpu_share {
     const char *name;
     uint32_t priority, stack_bytes;
@@ -536,8 +539,9 @@ void *ss_task_create_static_affinity_set(void (*entry)(void *), const char *name
  * the application's own task creations choose their affinity. Several cores let the main task run on any of them, with
  * main_core SS_MAIN_CORE_ANY and no worker cores. A main task on a Cortex-A76 core, or any task the application creates there,
  * needs the A76 boot point, which the OS checks before the scheduler starts; after that, a creation on an A76 core is refused
- * unless the check ran. stack_bytes is a multiple of 8 from 4096 to 2 MiB, the block the OS maps above an unmapped
- * guard block. In a session with an NPU queue a main task on Cortex-A55 cores runs on the queue's core (ss_grant()->npu_core).
+ * unless the check ran. stack_bytes is a multiple of 8 and at least 4096 bytes. Admission allocates the stack from free
+ * memory and maps it above a guard page. In a session with an NPU queue a main task on Cortex-A55 cores runs on the
+ * queue's core (ss_grant()->npu_core).
  * Returns 0, or -1 outside the init hook or for a value it refuses; a refusal in the hook also refuses the application's
  * start. */
 int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity);

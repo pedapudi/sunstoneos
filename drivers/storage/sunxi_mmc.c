@@ -1,4 +1,5 @@
 /* Native storage controller; the mechanisms are described in docs/sd-card.md. */
+#include <sunstone_stack_callbacks.h>
 #include "sunxi_mmc.h"
 #include "sunxi_smhc.h"
 #include "a733_range.h"
@@ -95,23 +96,23 @@ static void fault_at(struct sunxi_mmc *h, enum sunxi_mmc_error e, unsigned line)
 #define fault(h, e) fault_at((h), (e), __LINE__)
 static int rd(struct sunxi_mmc *h, uint32_t o, uint32_t *v)
 {
-    if (h->config.ops.read32(h->config.context, o, v) == 1) return 1;
+    if (SS_STACK_CALL(sunxi_mmc_ops.read32, h->config.ops.read32)(h->config.context, o, v) == 1) return 1;
     fault(h, SUNXI_MMC_IO); return 0;
 }
 static int wr(struct sunxi_mmc *h, uint32_t o, uint32_t v)
 {
-    if (h->config.ops.write32(h->config.context, o, v) == 1) return 1;
+    if (SS_STACK_CALL(sunxi_mmc_ops.write32, h->config.ops.write32)(h->config.context, o, v) == 1) return 1;
     fault(h, SUNXI_MMC_IO); return 0;
 }
 static int fence(struct sunxi_mmc *h)
 {
-    if (h->config.ops.barrier(h->config.context) == 1) return 1;
+    if (SS_STACK_CALL(sunxi_mmc_ops.barrier, h->config.ops.barrier)(h->config.context) == 1) return 1;
     fault(h, SUNXI_MMC_IO); return 0;
 }
 static int time_ok(struct sunxi_mmc *h)
 {
     uint64_t n;
-    if (h->config.ops.now_us(h->config.context, &n) != 1) { fault(h, SUNXI_MMC_IO); return 0; }
+    if (SS_STACK_CALL(sunxi_mmc_ops.now_us, h->config.ops.now_us)(h->config.context, &n) != 1) { fault(h, SUNXI_MMC_IO); return 0; }
     if (!a733_monotonic_advance(n, &h->last_us)) { fault(h, SUNXI_MMC_TIME); return 0; }
     if (n >= h->deadline_us) { fault(h, SUNXI_MMC_TIMEOUT); return 0; }
     return 1;
@@ -303,7 +304,7 @@ static void restart_step(struct sunxi_mmc *h)
             if (!rd(h, SUNXI_SMHC_DMAC, &v) || (v & SUNXI_SMHC_DMAC_DEFINED) ||
                 !rd(h, SUNXI_SMHC_IDST, &v) || SUNXI_SMHC_IDST_STATE(v) || !fence(h)) return;
         }
-        if (h->config.ops.sd_module(h->config.context, h->config.token, SUNXI_MMC_MODULE_IDENT) != 1) { fault(h, SUNXI_MMC_IO); return; }
+        if (SS_STACK_CALL(sunxi_mmc_ops.sd_module, h->config.ops.sd_module)(h->config.context, h->config.token, SUNXI_MMC_MODULE_IDENT) != 1) { fault(h, SUNXI_MMC_IO); return; }
         ++h->restart; return;
     default:
         h->borrowed = NULL; h->borrowed_bytes = 0;
@@ -438,7 +439,7 @@ static int write_admitted(struct sunxi_mmc *h)
     struct sunxi_mmc_write_identity identity=*i;
     struct sunxi_mmc_write_request request=h->write_request;
     struct sunxi_mmc_write_authority authority=h->write_authority;
-    int result=authority.admit(authority.context,&identity,&request);
+    int result=SS_STACK_CALL(sunxi_mmc_write_authority.admit, authority.admit)(authority.context,&identity,&request);
     if(result!=1||identity.core!=(uintptr_t)h||identity.session!=h->config.token||
        identity.kind!=h->config.kind||!same_card(&identity.card,&h->card)||
        !same_card(&identity.card,&h->write_identity.card)||
@@ -522,11 +523,11 @@ int sunxi_mmc_write_dma(struct sunxi_mmc *h,const struct sunxi_mmc_write_request
 static void write_where(struct sunxi_mmc *h)
 {
     uint32_t t0 = 0, t1 = 0, chda = 0;
-    int ok = h->config.ops.read32(h->config.context, 0x48, &t0) == 1 && h->config.ops.read32(h->config.context, 0x4c, &t1) == 1;
-    int have_chda = h->config.ops.read32(h->config.context, 0x90, &chda) == 1;
+    int ok = SS_STACK_CALL(sunxi_mmc_ops.read32, h->config.ops.read32)(h->config.context, 0x48, &t0) == 1 && SS_STACK_CALL(sunxi_mmc_ops.read32, h->config.ops.read32)(h->config.context, 0x4c, &t1) == 1;
+    int have_chda = SS_STACK_CALL(sunxi_mmc_ops.read32, h->config.ops.read32)(h->config.context, 0x90, &chda) == 1;
     uint32_t idst = 0, late = 0;
-    if (h->config.ops.read32(h->config.context, SUNXI_SMHC_IDST, &idst) == 1) h->result.dma_status = idst;
-    if (h->config.ops.read32(h->config.context, 0x38, &late) == 1) h->result.rint_late = late;   /* the error that the IDST card-error summary shows may have arrived after the first read */
+    if (SS_STACK_CALL(sunxi_mmc_ops.read32, h->config.ops.read32)(h->config.context, SUNXI_SMHC_IDST, &idst) == 1) h->result.dma_status = idst;
+    if (SS_STACK_CALL(sunxi_mmc_ops.read32, h->config.ops.read32)(h->config.context, 0x38, &late) == 1) h->result.rint_late = late;   /* the error that the IDST card-error summary shows may have arrived after the first read */
     h->result.tbc0 = t0; h->result.tbc1 = t1; h->result.where_valid = (uint8_t)ok;
     uint32_t base = (uint32_t)(uintptr_t)h->config.dma;
     uintptr_t index = chda >= base ? (chda - base) / sizeof *h->config.dma : h->config.dma_slots;
@@ -538,7 +539,7 @@ static int interrupts(struct sunxi_mmc *h)
     uint32_t v;
     if (!rd(h, 0x38, &v)) return 0;
     /* Bits the interrupt handler already acknowledged: read after the raw status, so none is lost to either order. */
-    if (IRQ_ON && h->irq_taken) v |= h->irq_taken(h->irq_context);
+    if (IRQ_ON && h->irq_taken) v |= SS_STACK_CALL(sunxi_mmc.irq_taken, h->irq_taken)(h->irq_context);
     h->result.interrupts = v; h->seen |= v;
     /* Bit 10 reports switch completion while the CMD11 sequence runs. */
     uint32_t errors = v & ERRORS & ~(UHS_ON && h->signal_window ? VSD : 0u);
@@ -564,7 +565,7 @@ static void setup(struct sunxi_mmc *h)
     uint32_t v;
     switch (h->setup) {
     case 0:
-        if (h->config.ops.admit(h->config.context, h->config.token, h->config.kind,
+        if (SS_STACK_CALL(sunxi_mmc_ops.admit, h->config.ops.admit)(h->config.context, h->config.token, h->config.kind,
                                 h->config.module_hz) != 1) { fault(h, SUNXI_MMC_ADMISSION); return; }
         h->admitted = 1; ++h->setup; return;
     case 1:
@@ -634,10 +635,10 @@ static int fifo_step(struct sunxi_mmc *h)
             words[i] = (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
         }
         h->result.submitted += 4 * n;
-        if (h->config.ops.write_fifo(h->config.context, words, n) != 1) { fault(h, SUNXI_MMC_IO); return 0; }
+        if (SS_STACK_CALL(sunxi_mmc_ops.write_fifo, h->config.ops.write_fifo)(h->config.context, words, n) != 1) { fault(h, SUNXI_MMC_IO); return 0; }
         h->position += 4 * n;
     } else {
-        if (h->config.ops.read_fifo(h->config.context, words, n) != 1) { fault(h, SUNXI_MMC_IO); return 0; }
+        if (SS_STACK_CALL(sunxi_mmc_ops.read_fifo, h->config.ops.read_fifo)(h->config.context, words, n) != 1) { fault(h, SUNXI_MMC_IO); return 0; }
         for (unsigned i = 0; i < n; ++i)
             for (unsigned b = 0; b < 4; ++b) h->data[h->position++] = (uint8_t)(words[i] >> (8 * b));
         if (h->protocol == P_READ || h->protocol == P_SD_STATUS) h->result.received = h->position;
@@ -685,7 +686,7 @@ static int dma_start(struct sunxi_mmc *h)
     d[n].config = 0; d[n].size = 0; d[n].buffer = 0; d[n].next = 0;
     if (!fence(h)) return 0;
     if (!since_read(h,&t0)) return 0;
-    if (h->config.ops.dma_sync(h->config.context, h->data, h->data_bytes, SUNXI_MMC_DMA_BEFORE) != 1) {
+    if (SS_STACK_CALL(sunxi_mmc_ops.dma_sync, h->config.ops.dma_sync)(h->config.context, h->data, h->data_bytes, SUNXI_MMC_DMA_BEFORE) != 1) {
         fault(h, SUNXI_MMC_IO); return 0;
     }
     if (!since_read(h,&t1)) return 0;
@@ -725,7 +726,7 @@ static int dma_finish(struct sunxi_mmc *h)
 {
     uint32_t t0,t1;
     if (!fence(h) || !since_read(h,&t0)) return 0;
-    if (h->config.ops.dma_sync(h->config.context,h->data,h->data_bytes,SUNXI_MMC_DMA_AFTER)!=1) {
+    if (SS_STACK_CALL(sunxi_mmc_ops.dma_sync, h->config.ops.dma_sync)(h->config.context,h->data,h->data_bytes,SUNXI_MMC_DMA_AFTER)!=1) {
         fault(h,SUNXI_MMC_IO);return 0;
     }
     if (!since_read(h,&t1)) return 0;
@@ -752,7 +753,7 @@ static int command_step(struct sunxi_mmc *h)
         if (!interrupts(h)) return 0;
         /* Acknowledge stale command/data flags only; leave card-detect/SDIO. */
         if (!wr(h, 0x38, h->result.interrupts & 0xffffu)) return 0;
-        if (IRQ_ON && h->irq_taken) (void)h->irq_taken(h->irq_context);
+        if (IRQ_ON && h->irq_taken) (void)SS_STACK_CALL(sunxi_mmc.irq_taken, h->irq_taken)(h->irq_context);
         h->seen = 0;
         /* Programmed I/O routes the FIFO to the CPU (bit 31); a DMA read
          * leaves it to IDMAC and also resets the DMA interface and IDMAC. */
@@ -1062,9 +1063,9 @@ static void sd_clock(struct sunxi_mmc *h)
         if(!interrupts(h)||!wr(h,4,0)||!rd(h,4,&v))return;
         if(v){fault(h,SUNXI_MMC_CONTROLLER);return;}
         /* Fresh time/ownership surround the provider's bounded rate change. */
-        if(!time_ok(h)||h->config.ops.retained(h->config.context,h->config.token)!=1){fault(h,SUNXI_MMC_ADMISSION);return;}
-        if(h->config.ops.sd_module(h->config.context,h->config.token,h->card.module_divisor)!=1){fault(h,SUNXI_MMC_IO);return;}
-        if(!time_ok(h)||h->config.ops.retained(h->config.context,h->config.token)!=1){fault(h,SUNXI_MMC_ADMISSION);return;}
+        if(!time_ok(h)||SS_STACK_CALL(sunxi_mmc_ops.retained, h->config.ops.retained)(h->config.context,h->config.token)!=1){fault(h,SUNXI_MMC_ADMISSION);return;}
+        if(SS_STACK_CALL(sunxi_mmc_ops.sd_module, h->config.ops.sd_module)(h->config.context,h->config.token,h->card.module_divisor)!=1){fault(h,SUNXI_MMC_IO);return;}
+        if(!time_ok(h)||SS_STACK_CALL(sunxi_mmc_ops.retained, h->config.ops.retained)(h->config.context,h->config.token)!=1){fault(h,SUNXI_MMC_ADMISSION);return;}
         ++h->sd_ios;return;
     case 2:
         if(uhs){
@@ -1127,12 +1128,12 @@ static void sd_signal(struct sunxi_mmc *h)
         if(!rd(h,0x18,&v)||(v&START))return;
         if(!interrupts(h)||!wr(h,0x38,h->result.interrupts&0xffffu)||!wr(h,4,0)||!rd(h,4,&v))return;
         if(v){fault(h,SUNXI_MMC_CONTROLLER);return;}
-        if(!time_ok(h)||h->config.ops.retained(h->config.context,h->config.token)!=1){fault(h,SUNXI_MMC_ADMISSION);return;}
-        if(h->config.ops.sd_signal(h->config.context,h->config.token,SUNXI_MMC_SIGNAL_SET,&state)!=1){fault(h,SUNXI_MMC_IO);return;}
+        if(!time_ok(h)||SS_STACK_CALL(sunxi_mmc_ops.retained, h->config.ops.retained)(h->config.context,h->config.token)!=1){fault(h,SUNXI_MMC_ADMISSION);return;}
+        if(SS_STACK_CALL(sunxi_mmc_ops.sd_signal, h->config.ops.sd_signal)(h->config.context,h->config.token,SUNXI_MMC_SIGNAL_SET,&state)!=1){fault(h,SUNXI_MMC_IO);return;}
         if(!time_ok(h))return;
         h->signal_us=h->last_us;++h->sd_sig;return;
     case 2:
-        if(h->config.ops.sd_signal(h->config.context,h->config.token,SUNXI_MMC_SIGNAL_POLL,&state)!=1||state>1){fault(h,SUNXI_MMC_IO);return;}
+        if(SS_STACK_CALL(sunxi_mmc_ops.sd_signal, h->config.ops.sd_signal)(h->config.context,h->config.token,SUNXI_MMC_SIGNAL_POLL,&state)!=1||state>1){fault(h,SUNXI_MMC_IO);return;}
         if(!time_ok(h))return;
         if(!state){
             /* The board kernel's PF switch polls every 100 us for 10 ms. */
@@ -1230,7 +1231,7 @@ static void protocol(struct sunxi_mmc *h)
         if (UHS_ON && h->config.sd_profile == UHS) {
             /* The first ACMD41 argument fixes S18R for every repetition. */
             unsigned caps = 0;
-            if (h->config.ops.sd_signal(h->config.context, h->config.token,
+            if (SS_STACK_CALL(sunxi_mmc_ops.sd_signal, h->config.ops.sd_signal)(h->config.context, h->config.token,
                                         SUNXI_MMC_SIGNAL_QUERY, &caps) != 1 || (caps & ~SUNXI_MMC_SIGNAL_CAPS)) {
                 fault(h, SUNXI_MMC_IO); return;
             }
@@ -1475,7 +1476,7 @@ void sunxi_mmc_poll(struct sunxi_mmc *h)
         (h->state != SUNXI_MMC_IDENTIFY && h->state != SUNXI_MMC_READING&&h->state!=SUNXI_MMC_WRITING)) return;
     h->entered = 1;
     if (!time_ok(h)) goto out;
-    if (h->admitted && h->config.ops.retained(h->config.context, h->config.token) != 1) {
+    if (h->admitted && SS_STACK_CALL(sunxi_mmc_ops.retained, h->config.ops.retained)(h->config.context, h->config.token) != 1) {
         fault(h, SUNXI_MMC_ADMISSION); goto out;
     }
 #ifndef SUNXI_MMC_READ_ONLY

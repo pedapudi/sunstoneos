@@ -1,10 +1,15 @@
 /* Fixed RAM-copy catalogue, adopted DMA0 and explicit normal retirement. */
 #include "sunstone_accel_obs.h"
 #include "os.h"
+#include "sunstone_stack_callbacks.h"
 #include "a733_rt_partition.h"
 #include "application.h"
 #include "../board/application.h"
 #include "a733_dma_pool_session.h"
+#include "device-memory.h"
+#include "device-ranges.h"
+#include "dma_address_width.h"
+#include "owner-memory.h"
 #include "dma_service_i2s_irq.h"
 #include "sunstone_dma.h"
 #include "boot.h"
@@ -20,6 +25,7 @@ __attribute__((used,retain)) const uint64_t os_dma_profile[3]={
 static struct {
     struct a733_dma_handoff handoff;
     struct a733_dma_pool_config config;
+    struct device_memory_pool descriptors;
     struct a733_dma_pool_session pool;
     struct dma_service_i2s_irq irq;
     uint64_t ticket;
@@ -115,12 +121,30 @@ static int mask(void *cookie)
         if(sunstone_deadline_wait_until(retry)<0){dma.mask_fault=7;return -1;}
     }
 }
+int os_dma_memory(void);
+int os_dma_memory(void)
+{
+    if(!os_granted(OS_GRANT_DMA))return 1;
+    const struct os_session *s=os_session_admitted();
+    if(!s)return 0;
+    const size_t descriptors=(size_t)__builtin_popcount(s->dma.handoff.service_channels)*DEVICE_MEMORY_PAGE;
+    if(!descriptors)return 0;
+    /* Allocate data before the application page tables are published. Its
+     * writable blocks contain only the copy's input/output, never DMA links. */
+    void *data=os_owner_memory_below(2*descriptors,DEVICE_MEMORY_PAGE,OS_MEMORY_EL0_WRITE,A733_DMA0_DATA_LIMIT);
+    return data && os_device_range_publish((uintptr_t)data,2*descriptors) &&
+        os_device_pool_init(&dma.descriptors,descriptors,1,DEVICE_MEMORY_WRITE_BACK,
+                                       A733_DMA0_DESCRIPTOR_LIMIT) &&
+        a733_dma_pool_session_backing(&dma.descriptors,data,2*descriptors);
+}
 int os_dma_start(void)
 {
     const struct os_session *s=os_session_admitted();
     uint64_t now;
     if(!s||!os_application_main_task()||!a733_counter_clock_now(&providers.shared.counter,&now)||
        now>UINT64_MAX-100000)return 0;
+    SS_STACK_TARGET(os_quiesce.step, dma_quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_quiesce_register(&dma_quiesce))return 0;
     os_accel_event(OS_ACCEL_DMA, OS_ACCEL_ADMIT, 0);
     dma.handoff=s->dma.handoff;
@@ -129,13 +153,13 @@ int os_dma_start(void)
         .handoff=&dma.handoff,.clock=&providers.shared.counter,
         .registry=&providers.shared.clocks,.locks=&providers.shared.locks,
         .drain_ticks=A733_SMP_COUNTER_HZ/100,.copy_bytes=4096,
-        .priority=4,.affinity=a733_rt_effective_service_mask(),.fatal=fatal
+        .priority=4,.affinity=a733_rt_effective_service_mask(),.fatal=SS_STACK_BIND(a733_dma_pool_config.fatal, fatal)
     };
     return a733_dma_pool_session_init(&dma.pool,&dma.config)&&
         dma_service_bind(&dma.pool.service,0,os_application_main_task(),1)&&
-        dma_service_bind_event(&dma.pool.service,0,client_event,&dma)&&
+        dma_service_bind_event(&dma.pool.service,0,SS_STACK_BIND(dma_service_client.notify, client_event),&dma)&&
         dma_service_i2s_irq_bind(&dma.irq,&dma.pool.service,A733_SMP_COUNTER_HZ)&&
-        dma_service_bind_retirement(&dma.pool.service,mask,&dma.irq);
+        dma_service_bind_retirement(&dma.pool.service,SS_STACK_BIND(dma_service.retirement_mask, mask),&dma.irq);
 }
 void os_dma_irq(void){dma_service_i2s_irq_handler(&dma.irq);}
 /* DMA0 has one interrupt line, INTID 143, and the table one route for it. Admission grants the RAM-copy service or the

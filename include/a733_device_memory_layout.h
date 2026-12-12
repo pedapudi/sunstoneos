@@ -25,15 +25,12 @@ int a733_camera_memory_admitted(void);
 #endif
 #define A733_NPU_GRAPH_POOL_START UINT64_C(0x41600000)
 #define A733_NPU_GRAPH_POOL_END UINT64_C(0x41a00000)
-#define A733_LOCAL_DEVICE_POOL_BYTES UINT32_C(4194304)
 /* Geometry only. Both EL3 table preparation and the EL1 allocator use this
  * predicate; their state, mapping and ownership checks remain separate. */
 static inline int a733_device_memory_local_pool_valid(uintptr_t start, uintptr_t end)
 {
     return start == A733_NPU_GRAPH_POOL_START && end == A733_NPU_GRAPH_POOL_END;
 }
-#else
-#define A733_LOCAL_DEVICE_POOL_BYTES UINT32_C(2097152)
 #endif
 #define A733_DEVICE_MEMORY_LAYOUT 1u
 #define A733_DEVICE_WB_START UINT64_C(0x48000000)

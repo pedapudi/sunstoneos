@@ -13,8 +13,8 @@
 #include "crypto/crypto.h"
 #include <assert.h>
 #undef free
-void *pvPortMalloc(size_t n){return malloc(n);}
-void vPortFree(void *p){free(p);}
+void *sunstone_net_memory(size_t n){return malloc(n);}
+void sunstone_net_memory_release(void *p){free(p);}
 static const uint8_t sta_addr[6]={2,1,2,3,4,5},ap_addr[6]={2,17,34,51,68,85};
 static const uint8_t ssid[]="sunstone";
 static const uint8_t rsn_sae[]={48,20,1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,8,128,0};

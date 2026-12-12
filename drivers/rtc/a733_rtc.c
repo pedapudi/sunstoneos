@@ -4,6 +4,7 @@
  * TypeA calendar/read/alarm operations adapted from pinned rtc-sunxi.c.
  * Native ownership/deadline integration is described in apps/rtc/sources.json. */
 #include "a733_rtc.h"
+#include "sunstone_stack_callbacks.h"
 #include "a733_range.h"
 #include <stddef.h>
 #define DAY 0x10u
@@ -15,13 +16,13 @@
 #define STATUS 0x30u
 #define HMS_MASK UINT32_C(0x001f3f3f)
 static int timely(struct a733_rtc *r)
-{uint64_t n;return r->ops.now_us(r->context,&n)==1&&a733_deadline_admit(n,&r->last,r->deadline);}
+{uint64_t n;return SS_STACK_CALL(a733_rtc_ops.now_us, r->ops.now_us)(r->context,&n)==1&&a733_deadline_admit(n,&r->last,r->deadline);}
 static int timely_now(struct a733_rtc *r,uint64_t *n)
-{return r->ops.now_us(r->context,n)==1&&a733_deadline_admit(*n,&r->last,r->deadline);}
+{return SS_STACK_CALL(a733_rtc_ops.now_us, r->ops.now_us)(r->context,n)==1&&a733_deadline_admit(*n,&r->last,r->deadline);}
 static int read_reg(struct a733_rtc *r,uint32_t o,uint32_t *v)
-{return timely(r)&&r->ops.read(r->context,o,v)==1&&timely(r);}
+{return timely(r)&&SS_STACK_CALL(a733_rtc_ops.read, r->ops.read)(r->context,o,v)==1&&timely(r);}
 static int write_reg(struct a733_rtc *r,uint32_t o,uint32_t v)
-{return !r->read_only&&r->ops.write&&timely(r)&&r->ops.write(r->context,o,v)==1&&timely(r);}
+{return !r->read_only&&r->ops.write&&timely(r)&&SS_STACK_CALL(a733_rtc_ops.write, r->ops.write)(r->context,o,v)==1&&timely(r);}
 static int fail(struct a733_rtc *r){r->state=A733_RTC_RETAINED;return 0;}
 /* Manual9.1.7.1 pp391-393: busy8/7, source1/0, crystal gate4;
  * stable auto-switch15/14 and oscillator gain3/2.9.1.7.2 status0=external. */
@@ -104,10 +105,10 @@ static int waiting_clear(struct a733_rtc *r,uint32_t mask,int (*pause)(void *,ui
         uint32_t v;
         if(!read_reg(r,0,&v))return 0;
         if(!(v&mask)){
-            if(!timely_now(r,&n)||!pause(r->context,n+2001))return 0;
+            if(!timely_now(r,&n)||!SS_STACK_CALL(a733_rtc_wait.pause, pause)(r->context,n+2001))return 0;
             return 1;
         }
-        if(!timely_now(r,&n)||n>=end||!pause(r->context,n+1000))return 0;
+        if(!timely_now(r,&n)||n>=end||!SS_STACK_CALL(a733_rtc_wait.pause, pause)(r->context,n+1000))return 0;
     }
 }
 int a733_rtc_set_time(struct a733_rtc *r,uint32_t day,uint32_t hms,int (*pause)(void *,uint64_t))
@@ -254,7 +255,7 @@ int a733_rtc_select_crystal(struct a733_rtc *r,int (*pause)(void *,uint64_t),str
         ++o->samples;
         run=(s&4)?0:run+1;
         if(run==4)break;
-        if(!timely_now(r,&n)||!pause(r->context,n+3)||!timely_now(r,&n))return fail(r);
+        if(!timely_now(r,&n)||!SS_STACK_CALL(a733_rtc_wait.pause, pause)(r->context,n+3)||!timely_now(r,&n))return fail(r);
     }while(n<end);
     o->healthy_run=run;
     int switched=0;
@@ -266,7 +267,7 @@ int a733_rtc_select_crystal(struct a733_rtc *r,int (*pause)(void *,uint64_t),str
         do{
             if(!read_reg(r,0,&c)||!read_reg(r,4,&s))return fail(r);
             if((c&0x193)==0x11&&(s&7)==1){switched=1;break;}
-            if(!timely_now(r,&n)||!pause(r->context,n+1000)||!timely_now(r,&n))return fail(r);
+            if(!timely_now(r,&n)||!SS_STACK_CALL(a733_rtc_wait.pause, pause)(r->context,n+1000)||!timely_now(r,&n))return fail(r);
         }while(n<settle_end);
     }
     if(!switched){

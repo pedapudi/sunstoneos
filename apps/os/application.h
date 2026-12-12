@@ -23,6 +23,8 @@ const struct ss_result *os_application_result(void);
 size_t os_application_result_capacity(void);
 /* Admission (os_large_prepare): take the published record, before the application's tables are built. */
 int os_result_memory(void);
+/* Allocate the application entry stacks after its init hook has set their sizes. */
+int os_large_application_stacks(const uint32_t *bytes, void **stacks, unsigned count);
 /* Run-time memory at EL1 (apps/os/large.c), for the memory service (apps/os/memory.c): a umem status. */
 struct os_memory_prepare_times { uint64_t zero_ticks, clean_ticks; };
 int os_large_acquire(uint64_t bytes, unsigned access, uint64_t heap_end, uint64_t *base,
@@ -40,8 +42,11 @@ int os_large_gpu_lease_drop(const void *context, uint64_t address);
 /* The memory service's task: created by the large start entry, at EL1. */
 int os_memory_start(void);
 int os_memory_task_privileged(void (*entry)(void *));
-/* The table behind ss_grant()->regions: the session's inputs and outputs (apps/os/image-tables.c). */
-extern struct ss_span ss_grant_spans[];
+int os_task_at_el1(void);
+void *os_memory_shared_acquire(size_t bytes);
+void os_memory_shared_release(void *base);
+int os_large_shared_acquire(uint64_t bytes, uint64_t *base);
+int os_large_shared_release(uint64_t base);
 struct a733_pin_handoff;
 struct os_application {
     const char *name;
@@ -80,6 +85,13 @@ void os_application_wake_task_from_isr(TaskHandle_t,long *woken); /* a BaseType_
 int os_application_wait_unless(uint64_t until,int (*unless)(void));
 /* The same with a condition that takes a context: ready(context) nonzero ends the wait. */
 int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context);
+#ifdef SUNSTONE_STACK_CALLBACK_METADATA
+#include "sunstone_stack_callbacks.h"
+#define os_application_wait_unless(until, predicate) \
+    os_application_wait_unless(until, SS_STACK_BIND(app_wait_unless, predicate))
+#define os_application_wait_ready(until, predicate, context) \
+    os_application_wait_ready(until, SS_STACK_BIND(app_wait_ready, predicate), context)
+#endif
 /* The low 32 bits of the return address of the application's latest ss_progress call (0 before the first): where its
  * waiting loop is. The cutoff failure of the return supervisor records it. */
 uint32_t os_application_progress_site(void);

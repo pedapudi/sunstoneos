@@ -1,4 +1,5 @@
 #include "a733_twi.h"
+#include "sunstone_stack_callbacks.h"
 #include "a733_range.h"
 #include <stddef.h>
 #define ENABLE 0x40u
@@ -33,35 +34,35 @@ int a733_twi_init_controller(struct a733_twi *s,const struct a733_twi_ops *o,voi
 static int fail(struct a733_twi *s)
 {
     s->state=A733_TWI_FAULT;
-    s->ops.retain(s->context);
+    SS_STACK_CALL(a733_twi_ops.retain, s->ops.retain)(s->context);
     return -1;
 }
 static int tick(struct a733_twi *s)
 {
     uint64_t n;
-    return s->ops.now(s->context,&n)==1 && a733_deadline_admit(n,&s->last_now,s->deadline);
+    return SS_STACK_CALL(a733_twi_ops.now, s->ops.now)(s->context,&n)==1 && a733_deadline_admit(n,&s->last_now,s->deadline);
 }
 /* An observation after an access cannot replay that access. Repeat a BUSY
  * observation in place until the transaction deadline. */
 static int authentic(struct a733_twi *s)
 {
     for(;;) {
-        int r=s->ops.authenticate(s->context);
+        int r=SS_STACK_CALL(a733_twi_ops.authenticate, s->ops.authenticate)(s->context);
         if(r)return r==1;
         if(!tick(s))return 0;
     }
 }
 static int rd(struct a733_twi *s,unsigned off,uint32_t *v)
-{return tick(s) && s->ops.read(s->context,s->base+off,v)==1 && tick(s);}
+{return tick(s) && SS_STACK_CALL(a733_twi_ops.read, s->ops.read)(s->context,s->base+off,v)==1 && tick(s);}
 static int wr(struct a733_twi *s,unsigned off,uint32_t v)
-{return tick(s) && s->ops.write(s->context,s->base+off,v)==1 && tick(s);}
+{return tick(s) && SS_STACK_CALL(a733_twi_ops.write, s->ops.write)(s->context,s->base+off,v)==1 && tick(s);}
 int a733_twi_request_block(struct a733_twi *s,uint8_t address,uint16_t reg,
     unsigned reading,const uint8_t *data,unsigned length,uint64_t d)
 {
     if(!s || s->self!=s || s->state!=A733_TWI_READY || s->entered || reading>1 ||
        !length || length>sizeof(s->block) || (!reading && (!data || !a733_ranges_disjoint(s,sizeof(*s),data,length))) ||
        address<8 || address>0x77 || (s->register_bytes==1 && reg>255) || !d || d<=s->last_now ||
-       s->ops.current(s->context)!=1)return -1;
+       SS_STACK_CALL(a733_twi_ops.current, s->ops.current)(s->context)!=1)return -1;
     s->deadline=d;s->address=address;s->reg=reg;s->reading=(uint8_t)reading;
     s->length=(uint8_t)length;
     for(unsigned i=0;i<length;i++)s->block[i]=reading?0:data[i];
@@ -82,7 +83,7 @@ static int idle(struct a733_twi *s)
 int a733_twi_poll(struct a733_twi *s)
 {
     if(!s || s->self!=s || s->state==A733_TWI_FAULT)return -1;
-    if(s->ops.current(s->context)!=1)return -1;
+    if(SS_STACK_CALL(a733_twi_ops.current, s->ops.current)(s->context)!=1)return -1;
     if(s->entered)return fail(s);
     if(s->state==A733_TWI_COMPLETE)return 1;
     if(s->state==A733_TWI_READY || s->state==A733_TWI_NEW)return -1;
@@ -90,10 +91,10 @@ int a733_twi_poll(struct a733_twi *s)
     if(!tick(s))goto fault;
     switch(s->state) {
     case A733_TWI_BEGIN:
-        v=(uint32_t)s->ops.authenticate(s->context);
+        v=(uint32_t)SS_STACK_CALL(a733_twi_ops.authenticate, s->ops.authenticate)(s->context);
         if(v==0)break;
         if(v!=1)goto fault;
-        int admission=s->ops.enter(s->context,s->deadline);
+        int admission=SS_STACK_CALL(a733_twi_ops.enter, s->ops.enter)(s->context,s->deadline);
         if(!admission)break;
         if(admission!=1)goto fault;
         s->held=1;
@@ -101,7 +102,7 @@ int a733_twi_poll(struct a733_twi *s)
         s->state=A733_TWI_SEND;break;
     case A733_TWI_SEND:
         /* BUSY before this step's first access leaves the step pending. */
-        v=(uint32_t)s->ops.authenticate(s->context);
+        v=(uint32_t)SS_STACK_CALL(a733_twi_ops.authenticate, s->ops.authenticate)(s->context);
         if(v==0)break;
         if(v!=1)goto fault;
         if(s->index==0 || (s->reading && s->index==2u+s->register_bytes)) {
@@ -134,7 +135,7 @@ int a733_twi_poll(struct a733_twi *s)
         }
         s->state=++s->index==(s->reading?4u:2u)+s->register_bytes+s->length?A733_TWI_STOP:A733_TWI_SEND;break;
     case A733_TWI_STOP:
-        v=(uint32_t)s->ops.authenticate(s->context);
+        v=(uint32_t)SS_STACK_CALL(a733_twi_ops.authenticate, s->ops.authenticate)(s->context);
         if(v==0)break;
         if(v!=1 || !wr(s,0xc,ENABLE|FLAG|0x10))goto fault;
         s->state=A733_TWI_STOP_WAIT;break;
@@ -145,7 +146,7 @@ int a733_twi_poll(struct a733_twi *s)
         if(!rd(s,0x10,&v))goto fault;
         if(v!=0xf8)break;
         if(!rd(s,0x20,&v) || (v&0x35)!=0x30 || !authentic(s))goto fault;
-        s->ops.leave(s->context);s->held=0;
+        SS_STACK_CALL(a733_twi_ops.leave, s->ops.leave)(s->context);s->held=0;
         if(!tick(s) || !authentic(s))goto fault;
         s->state=A733_TWI_COMPLETE;result=1;break;
     default:goto fault;
@@ -158,7 +159,7 @@ fault:
 int a733_twi_take_block(struct a733_twi *s,uint8_t *value,unsigned length)
 {
     if(!s || s->self!=s || s->state!=A733_TWI_COMPLETE || s->entered || length!=s->length ||
-       (s->reading && (!value || !a733_ranges_disjoint(s,sizeof(*s),value,length))) || s->ops.current(s->context)!=1)return -1;
+       (s->reading && (!value || !a733_ranges_disjoint(s,sizeof(*s),value,length))) || SS_STACK_CALL(a733_twi_ops.current, s->ops.current)(s->context)!=1)return -1;
     if(!tick(s) || !authentic(s))return fail(s);
     if(s->reading)for(unsigned i=0;i<length;i++)value[i]=s->block[i];
     s->received=0;s->state=A733_TWI_READY;return 1;
@@ -167,6 +168,6 @@ int a733_twi_take(struct a733_twi *s,uint8_t *value)
 {return a733_twi_take_block(s,value,1);}
 int a733_twi_retain(struct a733_twi *s)
 {
-    if(!s || s->self!=s || s->state==A733_TWI_FAULT || s->entered || s->ops.current(s->context)!=1)return -1;
+    if(!s || s->self!=s || s->state==A733_TWI_FAULT || s->entered || SS_STACK_CALL(a733_twi_ops.current, s->ops.current)(s->context)!=1)return -1;
     return fail(s);
 }

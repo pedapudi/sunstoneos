@@ -1,7 +1,9 @@
 #include "python-service.h"
+#include <sunstone_stack_callbacks.h>
 #include "../../runtime/micropython/port.h"
 #include "FreeRTOS.h"
 #include "task.h"
+#include "os-task.h"
 #include "sunstone_deadline.h"
 #include "sunstone_task_capacity.h"
 #include "owner-memory.h"
@@ -33,6 +35,21 @@ static struct {
     int result;
 } job;
 void sunstone_net_memory_release(void *);
+
+#ifdef SUNSTONE_A733_OS_STACK_WATERMARK
+uint32_t os_python_stack_used_bytes(void)
+{
+    if (!service.worker) return 0;
+    /* With stack overflow checking enabled, FreeRTOS fills a newly
+     * constructed stack with tskSTACK_FILL_BYTE. The terminal calls this
+     * on the VM's core with interrupts masked. */
+    const volatile uint8_t *stack = (const void *)service.stack;
+    size_t free_bytes = 0;
+    while (free_bytes < service.stack_bytes && stack[free_bytes] == 0xa5)
+        ++free_bytes;
+    return (uint32_t)(service.stack_bytes - free_bytes);
+}
+#endif
 
 static void wake_python(void *unused)
 {
@@ -127,7 +144,7 @@ static void interpreter(void *unused)
                                       service.stack_bytes-configMINIMAL_STACK_SIZE*sizeof(StackType_t),job.script,job.raw);
         if (job.in_outer) ssh_pipe_end(job.in,false);
         if (job.out_outer) ssh_pipe_end(job.out,true);
-        void (*wake_ssh)(void)=service.wake_ssh;
+        void (*wake_ssh)(void)=SS_STACK_LOAD(os_python_service.wake_ssh,service.wake_ssh);
         unsigned running=RUNNING;
         if (!atomic_compare_exchange_strong(&service.phase,&running,DONE)) release_job();
         wake_ssh();
@@ -143,16 +160,10 @@ int os_python_configure(size_t heap,size_t stack,size_t ring,const struct ssh_fs
     if (stack <= configMINIMAL_STACK_SIZE * sizeof(StackType_t) || stack%sizeof(StackType_t) || stack/sizeof(StackType_t)>UINT32_MAX) return 0;
     if (service.worker && stack!=service.stack_bytes) return 0;
     if (!service.worker) {
-        service.stack=os_owner_memory(stack,0,OS_MEMORY_CACHED);
-        if (!service.stack) return 0;
         service.stack_bytes=stack;
-        service.worker=xTaskCreateStaticAffinitySet(interpreter,"os-python",stack/sizeof(StackType_t),NULL,2,
-                                                     service.stack,&service.tcb,1u);
-        if (!service.worker) {
-            sunstone_net_memory_release(service.stack);
-            service.stack=NULL;
-            return 0;
-        }
+        service.worker=os_guarded_task_create_runtime(interpreter,"os-python",stack/sizeof(StackType_t),NULL,2,
+                                                      &service.tcb,1u,&service.stack);
+        if (!service.worker) return 0;
     }
     service.heap_bytes=heap;
     service.ring_bytes=ring;
@@ -191,7 +202,7 @@ static bool bind_endpoint(struct ssh_cmd *cmd,bool output,struct ssh_pipe **owne
     }
     if (!*owned) return false;
     return ssh_pipe_wake_ctx(*owned,output)==service.worker ||
-           ssh_pipe_bind_wake(*owned,output,wake_python,service.worker,NULL)==0;
+           ssh_pipe_bind_wake(*owned,output,SS_STACK_BIND(ssh_pipe.wake, wake_python),service.worker,NULL)==0;
 }
 bool os_python_bind(struct ssh_cmd *cmd)
 {

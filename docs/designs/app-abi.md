@@ -133,8 +133,9 @@ upper memory maps an input read-only.
 
 ## The session is a board prefix and typed extents
 
-The session page at `0x41f00000` holds up to 4,096 bytes, the size of the
-sealed copy in `apps/board/session.c`.
+The host stages the encoded session at `0x41f00000`, below the monitor at
+`0x42000000`. The session must also fit the linked read-only copy in the OS.
+EL3 authenticates the complete span and publishes its length with the copy.
 
 | Offset | Bytes | Contents |
 | --- | --- | --- |
@@ -157,7 +158,7 @@ Extent types (`include/sunstone_session.h`):
 **Stage-2 loader.** The loader includes no OS header and performs these steps:
 
 - check that the slot's session extent length equals the header's `bytes` and
-  lies between 656 and 4,096 bytes (refusal detail 1);
+  fits the staging range and contains the 656-byte prefix and header (refusal detail 1);
 - check the prefix magic, version, generation and lease, which the contract
   copies (detail 2), and the header magic and version;
 - check the SID digest when the header's `SS_SESSION_BIND_SID` flag is set
@@ -450,7 +451,7 @@ A port that supplies a session header for the storage-derived launch path
 defines `SUNSTONE_APPLICATION_SESSION`, which enables the boot hook
 `sunstone_application_session_prepare(const uint8_t *session, uint64_t deadline)`.
 The hook may be a macro or a static inline function visible through that
-header. The OS calls it after publishing the immutable session page and before
+header. The OS calls it after publishing the immutable session and before
 cached CPU startup. The deadline uses the architectural counter's tick units.
 
 The hook validates its application fields and completes publication of

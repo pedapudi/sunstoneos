@@ -9,7 +9,37 @@
  #include "a733_fault.h"
  #include "a733_cpu_reset.h"
  .section .text.qualification,"ax"
-@@ -209,6 +209,7 @@
+@@ -52,6 +52,20 @@
+     msr icc_igrpen1_el1, xzr
+     dsb sy
+     isb
++#ifdef SUNSTONE_A733_OS_STACK_WATERMARK
++    // The interpreter is pinned to core 0. A normal return has drained it.
++    .weak os_python_stack_used_bytes
++    mov w27, wzr
++    cbnz x0, .Lscan_el1_stack
++    ldr x1, =os_python_stack_used_bytes
++    cbz x1, .Lscan_el1_stack
++    bl os_python_stack_used_bytes
++    mov w27, w0
++.Lscan_el1_stack:
++    mrs x0, tpidr_el1
++    bl os_el1_stack_used_bytes
++    mov w26, w0
++#endif
+     mov x0, #0
+     mov x1, #0
+     mov x2, #0
+@@ -119,4 +133,8 @@
+     add x1, x1, #4096
+     mov sp, x1
++#ifdef SUNSTONE_A733_OS_STACK_WATERMARK
++    mov x1, x26
++    mov x2, x27
++#endif
+     mov x0, x19
+     b a733_qualification_captured
+@@ -211,6 +229,7 @@
  a733_qualification_system_restore:
      mov x20, x0
      mov x21, x1
@@ -17,7 +47,7 @@
      address x23, a733_qualification_report
      // Current EL3 translation must still select the production NS WB alias.
      mrs x2, sctlr_el3
-@@ -221,7 +222,11 @@
+@@ -223,7 +242,11 @@
      cmp x2, x3
      b.ne qualification_park
      mov x24, #0x41200000
@@ -30,7 +60,7 @@
      add x25, x25, #63
      and x25, x25, #-64
      mov x2, #0x42000000
-@@ -232,6 +237,9 @@
+@@ -234,6 +257,9 @@
      address x26, a733_cached_el3_l2
  .Lclean:
      check_time
@@ -40,7 +70,7 @@
      mov x2, #0x40000000
      sub x2, x24, x2
      lsr x2, x2, #21
-@@ -245,10 +253,98 @@
+@@ -247,10 +273,98 @@
      mov x4, #0x725
      cmp x3, x4
      b.ne qualification_park
@@ -141,7 +171,7 @@
      dsb sy
      add x2, x23, #688
      add x2, x2, x20, lsl #10
-@@ -349,6 +445,17 @@
+@@ -351,6 +465,17 @@
  
  a733_qualification_power_down:
      // x0 core, x1 epoch; use only Device report/register stores from here.
@@ -159,7 +189,7 @@
      address x2, a733_qualification_report
      add x2, x2, #688
      add x2, x2, x0, lsl #10
-@@ -368,11 +475,109 @@
+@@ -370,11 +495,109 @@
      orr w4, w4, #2
      str w4, [x3]
      dsb sy

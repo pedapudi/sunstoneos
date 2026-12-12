@@ -6,6 +6,10 @@
 #include "../network/net.h"
 #include "../network/reorder.h"
 #include "lwip/dns.h"
+#include "lwip/ip4.h"
+#include "lwip/netif.h"
+#include "lwip/pbuf.h"
+#include "lwip/prot/ip.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -549,6 +553,46 @@ static void test_task(void)
     net_destroy(net);
 }
 
+static void test_lwip_fragment_release(void)
+{
+    struct net_env env = {.alloc = xalloc, .release = xfree, .secret = {7}};
+    struct net_dev dev = {.ops = &ops, .mtu = 1500, .rx_burst = 57344};
+    memcpy(dev.mac, mac, 6);
+    net = net_create(&env, &dev, NULL);
+    CHECK(net != NULL);
+    net_set_address(net, ADDR, 0xffffff00u, GW);
+    net_pass(net, 0);
+    nframes = 0;
+
+    ip4_addr_t src, dest;
+    ip4_addr_set_u32(&src, lwip_htonl(ADDR));
+    ip4_addr_set_u32(&dest, lwip_htonl(GW));
+    uint8_t payload[2000] = {0};
+    for (unsigned resolved = 0; resolved < 2; ++resolved) {
+        struct pbuf *packet = pbuf_alloc(PBUF_IP, sizeof payload, PBUF_RAM);
+        CHECK(packet != NULL);
+        if (!packet)
+            break;
+        CHECK(pbuf_take(packet, payload, sizeof payload) == ERR_OK);
+        CHECK(ip4_output_if(packet, &src, &dest, 64, 0, IP_PROTO_UDP, netif_default) == ERR_OK);
+        CHECK(packet->ref == 1);
+        CHECK(pbuf_free(packet) == 1);
+        net_pass(net, resolved ? 3000 : 1000);
+        if (resolved) {
+            CHECK(nframes == 2 && rd16(frames[0] + 12) == 0x0800 && rd16(frames[1] + 12) == 0x0800);
+            CHECK(rd16(frames[0] + 20) == 0x2000 && rd16(frames[1] + 20) != 0);
+        } else {
+            CHECK(nframes == 1 && rd16(frames[0] + 12) == 0x0806);
+            nframes = 0;
+            arp_reply(2000);
+            net_pass(net, 2000);
+            CHECK(nframes == 1 && rd16(frames[0] + 12) == 0x0800 && rd16(frames[0] + 20) != 0);
+        }
+        nframes = 0;
+    }
+    net_destroy(net);
+}
+
 static void test_udp_fragments(void)
 {
     static uint8_t payload[SS_IPV4_UDP_MAX_BYTES], dgram[SS_IPV4_UDP_MAX_BYTES + 8];
@@ -904,6 +948,7 @@ int main(void)
     test_ring_indices();
     test_ring_threads();
     test_task();
+    test_lwip_fragment_release();
     test_udp_fragments();
     test_udp_reassembly();
     test_dns_config_and_expiry();

@@ -43,7 +43,7 @@ def assemble(text, directory, clang='clang-21', lld=None, entry='.Lfail_record')
     source = directory / 'handler.S'
     source.write_text('#include "sealed-lifetime.h"\n.text\n.global entry\nentry:\n'
                       '    stp x0, x1, [sp, #-16]!\n    b ' + entry + '\n' + text.replace('eret', 'b done') +
-                      '\ndone:\n    nop\n.global finish\nfinish:\n    nop\n.balign 4096\n.global os_sealed\nos_sealed:\n    .space 8192\n')
+                      '\ndone:\n    nop\n.global finish\nfinish:\n    nop\n.balign 4096\n.global os_crumb_lifetime\nos_crumb_lifetime:\n    .word 0\n')
     obj, image = directory / 'handler.o', directory / 'handler.bin'
     subprocess.run([clang, '--target=aarch64-none-elf', '-I', str(ROOT / 'apps/os'),
                     '-c', str(source), '-o', str(obj)], check=True)
@@ -72,7 +72,7 @@ def main():
     def check(text, label, expect_all=True):
         code = assemble(text, args.output / label)
         symbols = subprocess.run(['llvm-nm-21', str(args.output / label / 'handler.o')], capture_output=True, text=True).stdout
-        sealed = int(re.search(r'^([0-9a-f]+) T os_sealed', symbols, re.M).group(1), 16)
+        sealed = int(re.search(r'^([0-9a-f]+) T os_crumb_lifetime', symbols, re.M).group(1), 16)
         finish = int(re.search(r'^([0-9a-f]+) T finish', symbols, re.M).group(1), 16)
         done = CODE + finish
         wrong = []
@@ -84,7 +84,7 @@ def main():
             uc.reg_write(UC_ARM64_REG_CPACR_EL1, 3 << 20)
             for offset, v in {0x110: fault, 0x114: esr, 0x118: 0x11111111, 0x11c: 0x22222222}.items():
                 uc.mem_write(RTC + offset, struct.pack('<I', v))
-            uc.mem_write(CODE + sealed + 4100, struct.pack('<I', 3))
+            uc.mem_write(CODE + sealed, struct.pack('<I', 3))
             uc.reg_write(UC_ARM64_REG_SP, STACK + 0x8000)
             uc.reg_write(UC_ARM64_REG_X0, site)
             uc.reg_write(UC_ARM64_REG_X1, 0x5555)
@@ -109,7 +109,7 @@ def main():
     def result(text, label):
         code = assemble(text, args.output / label, entry='.Lresult_record')
         symbols = subprocess.run(['llvm-nm-21', str(args.output / label / 'handler.o')], capture_output=True, text=True).stdout
-        sealed = int(re.search(r'^([0-9a-f]+) T os_sealed', symbols, re.M).group(1), 16)
+        sealed = int(re.search(r'^([0-9a-f]+) T os_crumb_lifetime', symbols, re.M).group(1), 16)
         done = CODE + int(re.search(r'^([0-9a-f]+) T finish', symbols, re.M).group(1), 16)
         wrong = []
         for name, lifetime, fault, stored in (('returning, FAULT clear', 3, 0, True), ('resident, FAULT clear', 2, 0, True),
@@ -118,7 +118,7 @@ def main():
             uc.mem_map(CODE, 0x100000); uc.mem_write(CODE, code); uc.mem_map(STACK, 0x10000); uc.mem_map(RTC, 0x1000)
             uc.reg_write(UC_ARM64_REG_CPACR_EL1, 3 << 20)
             uc.mem_write(RTC + 0x110, struct.pack('<4I', fault, 0x11111111, 0x22222222, 0x33333333))
-            uc.mem_write(CODE + sealed + 4100, struct.pack('<I', lifetime))
+            uc.mem_write(CODE + sealed, struct.pack('<I', lifetime))
             uc.reg_write(UC_ARM64_REG_SP, STACK + 0x8000)
             uc.reg_write(UC_ARM64_REG_X0, 0x7d1c0955); uc.reg_write(UC_ARM64_REG_X1, 16)
             uc.emu_start(CODE, done, count=1000)

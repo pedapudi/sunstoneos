@@ -12,7 +12,7 @@ static int a733_stage2_session_valid(const void *raw, size_t bytes, uint64_t gen
 {
     if (!raw || ((uintptr_t)raw & 7) || !generation ||
         bytes < SS_SESSION_PREFIX_BYTES + sizeof(struct ss_session_header) ||
-        bytes > SS_SESSION_MAX_BYTES) return 0;
+        bytes > A733_BOARD_SESSION_STAGING_BYTES) return 0;
     const struct a733_board_session *s = raw;
     const uint8_t *p = raw;
     const struct ss_session_header *h = (const void *)(p + SS_SESSION_PREFIX_BYTES);

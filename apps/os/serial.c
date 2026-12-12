@@ -18,6 +18,8 @@
 #include "os_obs_devices.h"
 #endif
 #include "os.h"
+#include "sunstone_stack_callbacks.h"
+#include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
 #include "../board/application.h"
@@ -102,7 +104,6 @@ static struct port ports[A733_UART_PORT_COUNT];
 static TaskHandle_t owner;
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(serial, owner_tcb);
-static StackType_t owner_stack[2048];
 static atomic_uint quiesce_wanted,quiesced,event_seq;
 /* The ports the board description lists, and those of them whose header pins the OS took at boot (os_serial_pins). */
 static unsigned offered_mask,pinned_mask;
@@ -458,6 +459,9 @@ static void open_port(struct port *p,unsigned n)
     if(!ok)ABANDON(F_RESET,rd(p->data->bgr));
     /* Controller configuration: divisor, line control and FIFOs, then the interrupt enables the driver sets at READY. */
     p->uart=(struct a733_uart){0};
+    SS_STACK_TABLE(a733_uart_ops.read32,uart_ops,read32);
+    SS_STACK_TABLE(a733_uart_ops.write32,uart_ops,write32);
+    SS_STACK_TABLE(a733_uart_ops.now_us,uart_ops,now_us);
     int s=a733_uart_begin(&p->uart,&uart_ops,p,&p->wire,counter_us()+CALL_US*5);
     if(s<0||s==A733_UART_FAULT)ABANDON(F_BEGIN,(uint32_t)s&0xff);
     stage=S_UART;
@@ -472,7 +476,7 @@ static void open_port(struct port *p,unsigned n)
     /* The interrupt: live first, then the line (which the teardown masks from here on). */
     a733_uart_stream_init(&p->stream,&p->uart,p->memory,p->format.rx_bytes,p->scratch,
         p->format.trace?(struct ss_serial_event *)(p->memory+p->format.rx_bytes):NULL,p->format.trace);
-    p->stream.early=early_wake;p->stream.early_context=p;p->yield=0;
+    p->stream.early=SS_STACK_BIND(a733_uart_stream.early,early_wake);p->stream.early_context=p;p->yield=0;
     atomic_store_explicit(&p->live,1,memory_order_release);
     stage=S_IRQ;
     r=0;
@@ -614,6 +618,8 @@ static struct os_quiesce serial_quiesce={.owner=OS_QUIESCE_SERIAL,.order=OS_QUIE
 /* Every image starts the owner: it touches no controller until an open, and sleeps on its notification until then. */
 int os_serial_start(void)
 {
+    SS_STACK_TARGET(os_quiesce.step, quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_session_admitted()||!os_quiesce_register(&serial_quiesce))return 0;
     for(unsigned n=0;n<A733_UART_PORT_COUNT;++n){
         if(!(offered_mask&(1u<<n)))continue;
@@ -622,8 +628,7 @@ int os_serial_start(void)
         p->shared=p->data->parent==A733_UART_PARENT_APB_UART?A733_CLOCK_APB_UART:A733_CLOCK_APBS1;
         p->gic=(struct gicv3_spi){GICD,p->data->intid};
     }
-    owner=xTaskCreateStaticAffinitySet(os_serial_task,"os-serial",sizeof(owner_stack)/sizeof(owner_stack[0]),NULL,4,
-        owner_stack,&owner_tcb,1);
+    owner=os_guarded_task_create_affinity(os_serial_task,"os-serial",2048,NULL,4, &owner_tcb,1);
     return owner!=NULL;
 }
 

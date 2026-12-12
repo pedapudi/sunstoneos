@@ -13,6 +13,7 @@
 #include "os_obs_devices.h"
 #endif
 #include "os.h"
+#include "sunstone_stack_callbacks.h"
 #include "sunstone_crumb.h"
 #include "cpu-return.h"
 #include "quiesce.h"
@@ -63,7 +64,7 @@ int os_cpu_boot_point_needed(void)
 int os_cpu_boot_point_ok(void){return (int)atomic_load_explicit(&boot_point,memory_order_acquire);}
 int os_cpu_admit(void)
 {
-    if(!a733_cpu_clock_report(read_word,NULL,&report))return 0;
+    if(!a733_cpu_clock_report(SS_STACK_BIND(a733_cpu_clock_report.read, read_word),NULL,&report))return 0;
     const struct a733_cpu_clock_domain *big=&report.domain[A733_CPU_BIG];
     /* CPU-B at boot0's 1014 MHz point. The FEL ROM resets only the CPU-L and
      * DSU PLLs on a return, so an earlier image of the same lifetime can leave
@@ -115,7 +116,12 @@ static enum os_quiesce_result clock_quiesce_step(struct os_quiesce *q)
 static struct os_quiesce clock_quiesce={.owner=OS_QUIESCE_CPU_CLOCK,
     .order=OS_QUIESCE_CLOCK,.step=clock_quiesce_step};
 int os_cpu_quiesce_register(void)
-{return !os_granted(OS_GRANT_CPU_CLOCK)||os_quiesce_register(&clock_quiesce);}
+{
+    if(!os_granted(OS_GRANT_CPU_CLOCK))return 1;
+    SS_STACK_TARGET(os_quiesce.step, clock_quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
+    return os_quiesce_register(&clock_quiesce);
+}
 /* Emit once per change of return step, owner phase or driver state. The
  * thermal owner is the sole writer; repeated pending polls add no marker. */
 static void return_clock_progress(unsigned step)
@@ -239,6 +245,10 @@ int os_cpu_clock_step(const struct a733_thermal_policy *policy)
     if(owner.phase==START&&!os_cpu_return_requested()){
         /* The session is read once, here: later steps (1 kHz while the driver works) need nothing from it. */
         const struct os_session *s=os_session_admitted();
+        SS_STACK_TABLE(a733_cpu_clock_ops.now, clock_ops, now);
+        SS_STACK_TABLE(a733_cpu_clock_ops.read, clock_ops, read);
+        SS_STACK_TABLE(a733_cpu_clock_ops.write, clock_ops, write);
+        SS_STACK_TABLE(a733_cpu_clock_report.read, clock_ops, read);
         struct a733_cpu_clock_config config;
         if(!s||!a733_cpu_clock_grant_load(&s->cpu_clock,s->board.epoch,s->board.generation,&config)||
            !a733_cpu_clock_init(c,&config,&clock_ops,&owner,&providers.shared.clocks,&providers.shared.rails,
@@ -347,7 +357,7 @@ int os_cpu_clock_step(const struct a733_thermal_policy *policy)
         if(!entry_checked&&os_returning()){
             uint64_t now;
             if(!clock_now(&owner,&now))return REFUSED(0);
-            int admitted=os_cpu_return_entry_guard(c,policy,now,read_word,NULL);
+            int admitted=os_cpu_return_entry_guard(c,policy,now,SS_STACK_BIND(os_cpu_return_entry_guard.read, read_word),NULL);
             if(admitted<0)return refused(SUNSTONE_CRUMB_FAIL_SITE(CPU_CLOCK)|SUNSTONE_CRUMB_CPU_GUARD,SUNSTONE_CRUMB_HERE(),os_cpu_return_entry_refusal);
             if(!admitted)return 1;
             entry_checked=1;

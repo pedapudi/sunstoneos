@@ -1,0 +1,40 @@
+--- a/newlib/libc/stdio/fopencookie.c
++++ b/newlib/libc/stdio/fopencookie.c
+@@ -88,4 +88,5 @@
+ #include <sys/lock.h>
+ #include "local.h"
++#include "sunstone_stack_callbacks.h"
+ 
+ typedef struct fccookie {
+@@ -123,7 +124,7 @@
+     {
+ #ifdef __LARGE64_FILES
+-      c->fp->_seek64 (ptr, cookie, 0, SEEK_END);
++      SS_STACK_CALL(newlib.file.seek64, c->fp->_seek64) (ptr, cookie, 0, SEEK_END);
+ #else
+-      c->fp->_seek (ptr, cookie, 0, SEEK_END);
++      SS_STACK_CALL(newlib.file.seek, c->fp->_seek) (ptr, cookie, 0, SEEK_END);
+ #endif
+     }
+@@ -231,15 +232,15 @@
+   fp->_cookie = c;
+   c->readfn = functions.read;
+-  fp->_read = fcreader;
++  fp->_read = SS_STACK_BIND(newlib.file.read, fcreader);
+   c->writefn = functions.write;
+-  fp->_write = fcwriter;
++  fp->_write = SS_STACK_BIND(newlib.file.write, fcwriter);
+   c->seekfn = functions.seek;
+-  fp->_seek = functions.seek ? fcseeker : NULL;
+-#ifdef __LARGE64_FILES
+-  fp->_seek64 = functions.seek ? fcseeker64 : NULL;
++  fp->_seek = functions.seek ? SS_STACK_BIND(newlib.file.seek, fcseeker) : NULL;
++#ifdef __LARGE64_FILES
++  fp->_seek64 = functions.seek ? SS_STACK_BIND(newlib.file.seek64, fcseeker64) : NULL;
+   fp->_flags |= __SL64;
+ #endif
+   c->closefn = functions.close;
+-  fp->_close = fccloser;
++  fp->_close = SS_STACK_BIND(newlib.file.close, fccloser);
+   _newlib_flockfile_end (fp);
+   return fp;

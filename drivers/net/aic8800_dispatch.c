@@ -1,5 +1,6 @@
 /* Passive event and diagnostic FIFO sink attached to the transport's single
  * receive loop (include/aic8800_dispatch.h). */
+#include "sunstone_stack_callbacks.h"
 #include "aic8800_dispatch.h"
 #include "a733_range.h"
 #include <string.h>
@@ -18,9 +19,9 @@ int aic8800_dispatch_init(struct aic8800_dispatch *d, struct aic8800_sdio_transp
         return 0;
     memset(d, 0, sizeof(*d));
     d->initialized = 1; d->transport = t; t->dispatcher = d;
-    t->dispatch_event = aic8800_dispatch_push_event;
-    t->dispatch_record = aic8800_dispatch_push_record;
-    t->dispatch_event_full = event_full;
+    t->dispatch_event = SS_STACK_BIND(aic8800_sdio_transport.dispatch_event, aic8800_dispatch_push_event);
+    t->dispatch_record = SS_STACK_BIND(aic8800_sdio_transport.dispatch_record, aic8800_dispatch_push_record);
+    t->dispatch_event_full = SS_STACK_BIND(aic8800_sdio_transport.dispatch_event_full, event_full);
     return 1;
 }
 int aic8800_dispatch_push_event(struct aic8800_dispatch *d, enum aic8800_dispatch_event_kind kind, uint64_t generation,

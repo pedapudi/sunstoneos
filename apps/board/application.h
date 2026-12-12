@@ -41,7 +41,11 @@ struct board_application {
     struct a733_usb2_platform_config host_config;
     struct a733_watchdog_window window;
     StaticTask_t tasks[8];
+#ifdef SUNSTONE_A733_OS
+    StackType_t *stacks[8];
+#else
     StackType_t stacks[8][2048];
+#endif
     TaskHandle_t handles[8];
     atomic_uint fatal,result,watchdog_state,radio_result,radio_bytes;
     atomic_uint_fast64_t live_until;

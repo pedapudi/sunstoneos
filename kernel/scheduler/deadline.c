@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "../../include/sunstone_stack_callbacks.h"
 #include "deadline.h"
 #include "wake_hot.h"
 #include <stddef.h>
@@ -146,7 +147,7 @@ SS_WAKE_HOT unsigned ss_deadline_expire(struct ss_deadline_heap *h, uint64_t now
     if (budget > SS_DEADLINE_BATCH) budget = SS_DEADLINE_BATCH;
     while (n < budget && ss_deadline_pop_expired(h, now, &r)) {
         ++n;
-        callback(ctx, &r);
+        SS_STACK_CALL(deadline.expire, callback)(ctx, &r);
     }
     return n;
 }

@@ -1,5 +1,6 @@
 /* The shared socket rings (sockring.h). */
 #include "sockring.h"
+#include <sunstone_stack_callbacks.h>
 
 #include <string.h>
 
@@ -52,7 +53,7 @@ static void app_publish(struct ss_sock *s)
 {
     atomic_thread_fence(memory_order_seq_cst);
     if (atomic_load_explicit(&s->sh->kernel_sleeping, memory_order_relaxed) && s->kernel_call)
-        s->kernel_call(s->ctx);
+        SS_STACK_CALL(ss_sock.kernel_call, s->kernel_call)(s->ctx);
 }
 
 size_t ss_sock_tx_reserve(struct ss_sock *s, uint8_t **p1, size_t *n1, uint8_t **p2, size_t *n2)

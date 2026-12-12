@@ -7,6 +7,7 @@
  * Copyright (c) 2023 Imagination Technologies Ltd. See drivers/gpu/LICENSE.pvr.
  */
 #include "a733_gpu_backend.h"
+#include "sunstone_stack_callbacks.h"
 #include "a733_range.h"
 #include "a733_mmio.h"
 #include "aarch64_device_memory.h"
@@ -55,7 +56,7 @@ static int healthy(struct a733_gpu_backend *b)
         atomic_load_explicit(&b->error, memory_order_acquire)) return 0;
     if (b->external.revoked && atomic_load_explicit(b->external.revoked, memory_order_acquire))
         return fail(b, A733_GPU_BACKEND_REVOKED);
-    if (b->external.live && b->external.live(b->external.context) != 1)
+    if (b->external.live && SS_STACK_CALL(a733_gpu_backend_external.live, b->external.live)(b->external.context) != 1)
         return fail(b, A733_GPU_BACKEND_REVOKED);
     return 1;
 }
@@ -76,12 +77,18 @@ static int device_pages(void)
 }
 static int output_span(struct a733_gpu_backend *b, const void *p, size_t bytes, int service_output)
 {
+#ifdef SUNSTONE_A733_OS
+    const size_t service_bytes = sizeof(*b->service);
+#else
+    /* The standalone worker places some backend output on its linked stack. */
+    const size_t service_bytes = offsetof(struct pvr_gpu_service, worker_stack);
+#endif
     if (!a733_span_excl_nonempty(p, bytes) || !a733_ranges_disjoint_nonempty(b, sizeof(*b), p, bytes) ||
         (b->external.revoked && !a733_ranges_disjoint_nonempty(b->external.revoked, sizeof(*b->external.revoked), p, bytes)) ||
         !a733_ranges_disjoint_nonempty(b->memory, sizeof(*b->memory), p, bytes) ||
         !a733_ranges_disjoint_nonempty(b->power, sizeof(*b->power), p, bytes) ||
         !a733_ranges_disjoint_nonempty(b->power->manager, sizeof(*b->power->manager), p, bytes) ||
-        (!service_output && !a733_ranges_disjoint_nonempty(b->service, offsetof(struct pvr_gpu_service, worker_stack), p, bytes)) ||
+        (!service_output && !a733_ranges_disjoint_nonempty(b->service, service_bytes, p, bytes)) ||
         !a733_ranges_disjoint_nonempty(b->service->config.firmware, b->service->config.firmware_bytes, p, bytes)) return 0;
     for (unsigned i = 0; i < 3 + PVR_FW_RESOURCE_COUNT; ++i) {
         const struct pvr_mips_buffer *buffer = i < 3 ? &b->memory->firmware[i] : &b->memory->resources[i - 3];
@@ -352,7 +359,7 @@ static struct a733_gpu_backend *timing_live(void)
        b->service->phase!=PVR_GPU_SERVICE_READY || b->service->queue.phase!=PVR_CCB_ACTIVE ||
        b->recovering || atomic_load_explicit(&b->error,memory_order_acquire) ||
        (b->external.revoked && atomic_load_explicit(b->external.revoked,memory_order_acquire)) ||
-       (b->external.live && b->external.live(b->external.context)!=1))return NULL;
+       (b->external.live && SS_STACK_CALL(a733_gpu_backend_external.live, b->external.live)(b->external.context)!=1))return NULL;
     return b;
 }
 #ifdef SUNSTONE_GPU_NSI_PMU
@@ -451,11 +458,11 @@ int a733_gpu_backend_timing_state(struct gpu_queue_timing_state *s)
 {
     struct a733_gpu_backend *b=timing_live();
     if(!b || !s || !b->power->ops.read)return 0;
-    if(b->power->ops.read(b->power->context,A733_GPU_CCU,0xe0,&s->pll_raw)==1)s->valid|=1u;
-    if(b->power->ops.read(b->power->context,A733_GPU_CCU,0xb20,&s->clock_raw)==1)s->valid|=2u;
-    if(b->power->ops.read(b->power->context,A733_GPU_CCU,0xb24,&s->bgr_raw)==1)s->valid|=4u;
-    if(b->power->ops.read(b->power->context,A733_GPU_CORE,0,&s->core_policy_raw)==1 &&
-       b->power->ops.read(b->power->context,A733_GPU_CORE,8,&s->core_status_raw)==1)s->valid|=8u;
+    if(SS_STACK_CALL(a733_gpu_platform_ops.read, b->power->ops.read)(b->power->context,A733_GPU_CCU,0xe0,&s->pll_raw)==1)s->valid|=1u;
+    if(SS_STACK_CALL(a733_gpu_platform_ops.read, b->power->ops.read)(b->power->context,A733_GPU_CCU,0xb20,&s->clock_raw)==1)s->valid|=2u;
+    if(SS_STACK_CALL(a733_gpu_platform_ops.read, b->power->ops.read)(b->power->context,A733_GPU_CCU,0xb24,&s->bgr_raw)==1)s->valid|=4u;
+    if(SS_STACK_CALL(a733_gpu_platform_ops.read, b->power->ops.read)(b->power->context,A733_GPU_CORE,0,&s->core_policy_raw)==1 &&
+       SS_STACK_CALL(a733_gpu_platform_ops.read, b->power->ops.read)(b->power->context,A733_GPU_CORE,8,&s->core_status_raw)==1)s->valid|=8u;
     const struct pvr_fw_buffer *system=&b->memory->resources[PVR_FW_SYSTEM_DATA].storage;
     const struct pvr_fw_buffer *runtime=&b->memory->resources[PVR_FW_RUNTIME_CONFIG].storage;
     const struct pvr_fw_buffer *util=&b->memory->resources[PVR_FW_UTILIZATION].storage;
@@ -798,7 +805,7 @@ static int event(void *context, const unsigned char command[PVR_CCB_COMMAND_BYTE
 {
     struct a733_gpu_backend *b = context;
     if (!active(b)) return 0;
-    if (b->external.event && b->external.event(b->external.context, command)) return 1;
+    if (b->external.event && SS_STACK_CALL(a733_gpu_backend_external.event, b->external.event)(b->external.context, command)) return 1;
     /* No owner took the event: the record names it, the low byte of its
      * type and the low 24 bits of its first payload word. */
     return fail_value_at(b, A733_GPU_BACKEND_EVENT, __LINE__,
@@ -820,7 +827,7 @@ static int isolate(void *context)
     if (b->service->stop.phase != PVR_GPU_STOP_ISOLATE ||
         (b->service->stop.unacknowledged && (!b->recovering || !b->recovery_reset)) || !before(b, deadline) ||
         (b->external.isolate ?
-         b->external.isolate(b->external.context, b->power, deadline) != 1 :
+         SS_STACK_CALL(a733_gpu_backend_external.isolate, b->external.isolate)(b->external.context, b->power, deadline) != 1 :
          !a733_gpu_platform_off_begin(b->power, deadline)))
         return fail(b, A733_GPU_BACKEND_ISOLATION);
     if (!b->external.isolate) return 1;
@@ -862,7 +869,7 @@ static int recovery_begin(void *context,uint64_t *limit)
     if (!active(b) || !limit || !output(b,limit,sizeof(*limit)) || !b->service->config.compute_queue ||
         b->service->phase!=PVR_GPU_SERVICE_READY || !b->external.recovery_limit || b->recovering ||
         b->service->irq_fault || b->memory->phase!=A733_GPU_MEMORY_PUBLISHED) return 0;
-    uint64_t end=b->external.recovery_limit(b->external.context);
+    uint64_t end=SS_STACK_CALL(a733_gpu_backend_external.recovery_limit, b->external.recovery_limit)(b->external.context);
     if (!end || end<=b->last_now) return 0;
     b->recovering=1; b->recovery_write=0; b->recovery_reset=0; *limit=end;
     return 1;
@@ -881,30 +888,30 @@ static int free_allocate(void *context, uint64_t epoch, uint64_t owner, uint64_t
 {
     struct a733_gpu_backend *b = context;
     if (!healthy(b)) return -1;
-    return b->free_list_ops.allocate(b->free_list_context, epoch, owner, token, slot, out);
+    return SS_STACK_CALL(a733_gpu_backend.free_list_ops.allocate, b->free_list_ops.allocate)(b->free_list_context, epoch, owner, token, slot, out);
 }
 static int free_page(void *context, const struct pvr_free_list_page *page)
-{ struct a733_gpu_backend *b = context; return healthy(b) ? b->free_list_ops.publish_page(b->free_list_context, page) : 0; }
+{ struct a733_gpu_backend *b = context; return healthy(b) ? SS_STACK_CALL(a733_gpu_backend.free_list_ops.publish_page, b->free_list_ops.publish_page)(b->free_list_context, page) : 0; }
 static int free_read(void *context, uint64_t token, enum pvr_free_list_memory memory,
                      uint32_t off, void *out, size_t bytes)
 {
     struct a733_gpu_backend *b = context;
-    return healthy(b) ? b->free_list_ops.read(b->free_list_context, token, memory, off, out, bytes) : 0;
+    return healthy(b) ? SS_STACK_CALL(a733_gpu_backend.free_list_ops.read, b->free_list_ops.read)(b->free_list_context, token, memory, off, out, bytes) : 0;
 }
 static int free_write(void *context, uint64_t token, enum pvr_free_list_memory memory,
                       uint32_t off, const void *in, size_t bytes)
 {
     struct a733_gpu_backend *b = context;
-    return healthy(b) ? b->free_list_ops.write(b->free_list_context, token, memory, off, in, bytes) : 0;
+    return healthy(b) ? SS_STACK_CALL(a733_gpu_backend.free_list_ops.write, b->free_list_ops.write)(b->free_list_context, token, memory, off, in, bytes) : 0;
 }
 static int free_publish(void *context, uint64_t token, enum pvr_free_list_memory memory,
                         uint32_t off, size_t bytes)
 {
     struct a733_gpu_backend *b = context;
-    return healthy(b) ? b->free_list_ops.publish(b->free_list_context, token, memory, off, bytes) : 0;
+    return healthy(b) ? SS_STACK_CALL(a733_gpu_backend.free_list_ops.publish, b->free_list_ops.publish)(b->free_list_context, token, memory, off, bytes) : 0;
 }
 static int free_recover(void *context, uint64_t token)
-{ struct a733_gpu_backend *b = context; return healthy(b) ? b->free_list_ops.recover_targets(b->free_list_context, token) : 0; }
+{ struct a733_gpu_backend *b = context; return healthy(b) ? SS_STACK_CALL(a733_gpu_backend.free_list_ops.recover_targets, b->free_list_ops.recover_targets)(b->free_list_context, token) : 0; }
 int a733_gpu_backend_bind(struct a733_gpu_backend *b, struct pvr_gpu_service *s,
     struct pvr_gpu_service_config *c, struct a733_gpu_memory *m, struct a733_gpu_platform *p,
     const struct a733_gpu_backend_external *external)
@@ -955,31 +962,73 @@ int a733_gpu_backend_bind(struct a733_gpu_backend *b, struct pvr_gpu_service *s,
 #ifdef PVR_GPU_PERFORMANCE
     if(p->perf.enabled) {
         c->state.gpu_clock_hz=p->perf.selected_hz;
-        c->performance_clock=(struct pvr_gpu_clock_ops){now,clock_sync_write,clock_sync_read,clock_power_state,clock_publish};
-        c->performance_begin=performance_begin;c->performance_poll=performance_poll;
-        c->performance_rate=performance_rate;c->performance_client=1;
+        c->performance_clock=(struct pvr_gpu_clock_ops){
+            SS_STACK_BIND(pvr_gpu_clock_ops.now, now),
+            SS_STACK_BIND(pvr_gpu_clock_ops.sync_write, clock_sync_write),
+            SS_STACK_BIND(pvr_gpu_clock_ops.sync_read, clock_sync_read),
+            SS_STACK_BIND(pvr_gpu_clock_ops.power_state, clock_power_state),
+            SS_STACK_BIND(pvr_gpu_clock_ops.publish, clock_publish)};
+        c->performance_begin=SS_STACK_BIND(pvr_gpu_service_config.performance_begin, performance_begin);
+        c->performance_poll=SS_STACK_BIND(pvr_gpu_service_config.performance_poll, performance_poll);
+        c->performance_rate=SS_STACK_BIND(pvr_gpu_service_config.performance_rate, performance_rate);
+        c->performance_client=1;
     }
 #endif
-    c->queue = (struct pvr_ccb_ops){queue_read, queue_write, barrier, kick};
-    c->start = (struct pvr_gpu_start_ops){now, start_read, start_write, started, publish};
-    c->control = (struct pvr_gpu_control_ops){now, control_read, control_write, compat, event};
-    c->executed = executed; c->flush_mmu = 1;
-    c->stop = (struct pvr_gpu_stop_ops){now, stop_read, stop_write, sync_write, sync_read, isolate, external->isolate ? NULL : isolate_poll};
-    c->irq = (struct pvr_gpu_service_irq_ops){irq_mask, irq_rearm};
+    c->queue = (struct pvr_ccb_ops){
+        SS_STACK_BIND(pvr_ccb_ops.read, queue_read),
+        SS_STACK_BIND(pvr_ccb_ops.write, queue_write),
+        SS_STACK_BIND(pvr_ccb_ops.barrier, barrier),
+        SS_STACK_BIND(pvr_ccb_ops.kick, kick)};
+    c->start = (struct pvr_gpu_start_ops){
+        SS_STACK_BIND(pvr_gpu_service_config.start.now, now),
+        SS_STACK_BIND(pvr_gpu_start_ops.read, start_read),
+        SS_STACK_BIND(pvr_gpu_start_ops.write, start_write),
+        SS_STACK_BIND(pvr_gpu_start_ops.started, started),
+        SS_STACK_BIND(pvr_gpu_start_ops.publish, publish)};
+    /* The service keeps this writer when it installs no IRQ acknowledgement. */
+    SS_STACK_TARGET(pvr_gpu_control_ops.write32, control_write);
+    c->control = (struct pvr_gpu_control_ops){
+        now,
+        SS_STACK_BIND(pvr_gpu_control_ops.read32, control_read),
+        SS_STACK_BIND(pvr_gpu_service_config.control.write32, control_write),
+        SS_STACK_BIND(pvr_gpu_control_ops.compat, compat),
+        SS_STACK_BIND(pvr_gpu_service_config.control.event, event)};
+    c->executed = SS_STACK_BIND(pvr_gpu_service_config.executed, executed); c->flush_mmu = 1;
+    c->stop = (struct pvr_gpu_stop_ops){
+        now,
+        SS_STACK_BIND(pvr_gpu_stop_ops.read, stop_read),
+        SS_STACK_BIND(pvr_gpu_stop_ops.write, stop_write),
+        SS_STACK_BIND(pvr_gpu_stop_ops.sync_write, sync_write),
+        SS_STACK_BIND(pvr_gpu_stop_ops.sync_read, sync_read),
+        SS_STACK_BIND(pvr_gpu_stop_ops.isolate, isolate),
+        external->isolate ? NULL : SS_STACK_BIND(pvr_gpu_stop_ops.isolate_poll, isolate_poll)};
+    c->irq = (struct pvr_gpu_service_irq_ops){
+        SS_STACK_BIND(pvr_gpu_service_irq_ops.mask, irq_mask),
+        SS_STACK_BIND(pvr_gpu_service_irq_ops.rearm, irq_rearm)};
     if (c->compute_queue) {
-        c->job_irq_ack=job_irq_ack;c->job_now=job_now;c->job_kick=job_kick;
+        c->job_irq_ack=SS_STACK_BIND(pvr_gpu_service_config.job_irq_ack, job_irq_ack);
+        c->job_now=SS_STACK_BIND(pvr_gpu_service_config.job_now, job_now);
+        c->job_kick=SS_STACK_BIND(pvr_gpu_service_config.job_kick, job_kick);
 #ifdef SUNSTONE_GPU_FAST_TIMING
         c->job_probe_sample = job_probe_sample;
 #endif
     }
-    c->power = (struct pvr_gpu_service_enable_ops){power_begin, power_poll};
+    c->power = (struct pvr_gpu_service_enable_ops){
+        SS_STACK_BIND(pvr_gpu_service_enable_ops.begin, power_begin),
+        SS_STACK_BIND(pvr_gpu_service_enable_ops.poll, power_poll)};
 #ifdef SUNSTONE_A733_OS
-    c->next_wait=next_wait;
+    c->next_wait=SS_STACK_BIND(pvr_gpu_service_config.next_wait, next_wait);
 #endif
-    if (c->free_lists.count) c->free_lists.ops = (struct pvr_free_list_ops){free_allocate, free_page,
-        free_read, free_write, free_publish, free_recover};
-    c->enable = NULL; c->context = b; c->compute_mode = compute_mode;
-    c->recovery_begin=external->recovery_limit && !external->isolate ? recovery_begin : NULL;
+    if (c->free_lists.count) c->free_lists.ops = (struct pvr_free_list_ops){
+        SS_STACK_BIND(pvr_free_list_ops.allocate, free_allocate),
+        SS_STACK_BIND(pvr_free_list_ops.publish_page, free_page),
+        SS_STACK_BIND(pvr_free_list_ops.read, free_read),
+        SS_STACK_BIND(pvr_free_list_ops.write, free_write),
+        SS_STACK_BIND(pvr_free_list_ops.publish, free_publish),
+        SS_STACK_BIND(pvr_free_list_ops.recover_targets, free_recover)};
+    SS_STACK_TARGET(pvr_gpu_service_config.enable, 0);
+    c->enable = NULL; c->context = b; c->compute_mode = SS_STACK_BIND(pvr_gpu_service_config.compute_mode, compute_mode);
+    c->recovery_begin=external->recovery_limit && !external->isolate ? SS_STACK_BIND(pvr_gpu_service_config.recovery_begin, recovery_begin) : NULL;
     return 1;
 }
 
@@ -1005,7 +1054,13 @@ int a733_gpu_backend_rebind_children(struct a733_gpu_backend *b)
     struct pvr_gpu_service_config *c=&b->service->config;
     if(c->free_lists.count) {
         b->free_list_ops=c->free_lists.ops;b->free_list_context=c->context;
-        c->free_lists.ops=(struct pvr_free_list_ops){free_allocate,free_page,free_read,free_write,free_publish,free_recover};
+        c->free_lists.ops=(struct pvr_free_list_ops){
+            SS_STACK_BIND(pvr_free_list_ops.allocate, free_allocate),
+            SS_STACK_BIND(pvr_free_list_ops.publish_page, free_page),
+            SS_STACK_BIND(pvr_free_list_ops.read, free_read),
+            SS_STACK_BIND(pvr_free_list_ops.write, free_write),
+            SS_STACK_BIND(pvr_free_list_ops.publish, free_publish),
+            SS_STACK_BIND(pvr_free_list_ops.recover_targets, free_recover)};
     }
     c->context=b;return 1;
 }

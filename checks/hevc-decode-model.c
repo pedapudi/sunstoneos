@@ -120,9 +120,10 @@ static void parse_cases(const uint8_t *clip,size_t n,const uint64_t r[4])
 static void storage_cases(struct hevc_storage *s,const uint8_t *clip,size_t n,const struct a733_hevc_plan *plan)
 {
     static struct device_memory_pool wb,nc;
+    static struct device_memory_allocation wb_records[3], nc_records[9];
     uint8_t *wbm=aligned_alloc(16384,4u<<20),*ncm=aligned_alloc(16384,4u<<20);assert(wbm&&ncm);
-    assert(device_memory_pool_init(&wb,(uintptr_t)wbm,0x48000000,4u<<20));
-    assert(device_memory_pool_init(&nc,(uintptr_t)ncm,0x78000000,4u<<20));
+    assert(device_memory_pool_init(&wb,(uintptr_t)wbm,0x48000000,4u<<20,wb_records,sizeof(wb_records)/sizeof(wb_records[0])));
+    assert(device_memory_pool_init(&nc,(uintptr_t)ncm,0x78000000,4u<<20,nc_records,sizeof(nc_records)/sizeof(nc_records[0])));
     assert(hevc_storage_init(s,&wb,&nc,99)&&!hevc_storage_guards(s));
     for(unsigned i=0;i<HEVC_BUFFERS;++i){
         struct device_memory_extent e;enum device_memory_state state;uint64_t pa;

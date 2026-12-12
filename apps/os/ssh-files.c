@@ -9,6 +9,7 @@
 #include "sunstone_task_capacity.h"
 #include "sunstone_storage.h"
 #include "sd-file-region.h"
+#include <sunstone_stack_callbacks.h>
 #include <errno.h>
 #include <string.h>
 
@@ -39,8 +40,6 @@ static unsigned file_limit;
 static TaskHandle_t worker, stop_waiter;
 static StaticTask_t tcb;
 SS_LINKED_TASKS(ssh_files, tcb);
-/* Directory operations and FAT recovery use the same call stack formerly used inside the SSH service. */
-static StackType_t stack[48u * 1024u / sizeof(StackType_t)];
 static struct job *head, *tail, *handles;
 static bool admitting, clean, writable;
 
@@ -85,19 +84,19 @@ static long execute(struct ssh_file_request *r)
          * therefore has one of the registered flush buffers. A login reads its
          * private FAT cursor without consuming a regular-file descriptor. */
         if (mount->volume->open_files >= file_limit) return -EMFILE;
-        return f->open(ctx, r->path, r->flags);
-    case SSH_FILE_READ: return f->read(ctx, r->fd, r->offset, r->data, r->bytes);
-    case SSH_FILE_WRITE: return f->write(ctx, r->fd, r->offset, r->data, r->bytes);
-    case SSH_FILE_STAT: return f->stat(ctx, r->path, &r->st);
-    case SSH_FILE_FSTAT: return f->fstat(ctx, r->fd, &r->st);
-    case SSH_FILE_CLOSE: return f->close(ctx, r->fd);
-    case SSH_FILE_OPENDIR: return f->opendir(ctx, r->path);
-    case SSH_FILE_READDIR: return f->readdir(ctx, r->fd, r->data, r->bytes, &r->st);
-    case SSH_FILE_CLOSEDIR: return f->closedir(ctx, r->fd);
-    case SSH_FILE_REMOVE: return f->remove(ctx, r->path);
-    case SSH_FILE_MKDIR: return f->mkdir(ctx, r->path);
-    case SSH_FILE_RMDIR: return f->rmdir(ctx, r->path);
-    case SSH_FILE_RENAME: return f->rename(ctx, r->path, r->path2);
+        return SS_STACK_CALL(ssh_volume_ops.open, f->open)(ctx, r->path, r->flags);
+    case SSH_FILE_READ: return SS_STACK_CALL(ssh_volume_ops.read, f->read)(ctx, r->fd, r->offset, r->data, r->bytes);
+    case SSH_FILE_WRITE: return SS_STACK_CALL(ssh_volume_ops.write, f->write)(ctx, r->fd, r->offset, r->data, r->bytes);
+    case SSH_FILE_STAT: return SS_STACK_CALL(ssh_volume_ops.stat, f->stat)(ctx, r->path, &r->st);
+    case SSH_FILE_FSTAT: return SS_STACK_CALL(ssh_volume_ops.fstat, f->fstat)(ctx, r->fd, &r->st);
+    case SSH_FILE_CLOSE: return SS_STACK_CALL(ssh_volume_ops.close, f->close)(ctx, r->fd);
+    case SSH_FILE_OPENDIR: return SS_STACK_CALL(ssh_volume_ops.opendir, f->opendir)(ctx, r->path);
+    case SSH_FILE_READDIR: return SS_STACK_CALL(ssh_volume_ops.readdir, f->readdir)(ctx, r->fd, r->data, r->bytes, &r->st);
+    case SSH_FILE_CLOSEDIR: return SS_STACK_CALL(ssh_volume_ops.closedir, f->closedir)(ctx, r->fd);
+    case SSH_FILE_REMOVE: return SS_STACK_CALL(ssh_volume_ops.remove, f->remove)(ctx, r->path);
+    case SSH_FILE_MKDIR: return SS_STACK_CALL(ssh_volume_ops.mkdir, f->mkdir)(ctx, r->path);
+    case SSH_FILE_RMDIR: return SS_STACK_CALL(ssh_volume_ops.rmdir, f->rmdir)(ctx, r->path);
+    case SSH_FILE_RENAME: return SS_STACK_CALL(ssh_volume_ops.rename, f->rename)(ctx, r->path, r->path2);
     case SSH_FILE_SYNC: return ss_fsync(mount->volume, r->fd);
     }
     return -EINVAL;
@@ -309,8 +308,8 @@ static int start(struct ssh_files *files, unsigned limit)
     if (!files || worker) return 0;
     mount = files;
     file_limit = limit;
-    worker = os_task_create_static_affinity_set(NULL, os_ssh_file_worker, "os-ssh-files",
-        sizeof stack / sizeof *stack, NULL, tskIDLE_PRIORITY + 2, stack, &tcb, a733_rt_effective_service_mask());
+    worker = os_guarded_task_create_affinity(os_ssh_file_worker, "os-ssh-files",
+        48u * 1024u / sizeof(StackType_t), NULL, tskIDLE_PRIORITY + 2, &tcb, a733_rt_effective_service_mask());
     if (!worker) { mount = NULL; return 0; }
     taskENTER_CRITICAL();
     admitting = clean = true;
@@ -374,6 +373,10 @@ const struct ssh_file_ops *os_ssh_file_queue(void)
     taskENTER_CRITICAL();
     bool online = admitting;
     taskEXIT_CRITICAL();
+    SS_STACK_TABLE(ssh_file_ops.submit, async, submit);
+    SS_STACK_TABLE(ssh_file_ops.poll, async, poll);
+    SS_STACK_TABLE(ssh_file_ops.cancel, async, cancel);
+    SS_STACK_TABLE(ssh_file_ops.abandon, async, abandon);
     return online ? &async : NULL;
 }
 
@@ -428,6 +431,19 @@ const struct ssh_fs *os_ssh_file_system(void)
 {
     static const struct ssh_fs fs = { sync_open, sync_read, sync_write, sync_close, sync_stat, sync_fstat,
         sync_opendir, sync_readdir, sync_closedir, sync_remove, sync_mkdir, sync_rmdir, sync_rename, NULL };
+    SS_STACK_TABLE(ssh_fs.open, fs, open);
+    SS_STACK_TABLE(ssh_fs.read, fs, read);
+    SS_STACK_TABLE(ssh_fs.write, fs, write);
+    SS_STACK_TABLE(ssh_fs.close, fs, close);
+    SS_STACK_TABLE(ssh_fs.stat, fs, stat);
+    SS_STACK_TABLE(ssh_fs.fstat, fs, fstat);
+    SS_STACK_TABLE(ssh_fs.opendir, fs, opendir);
+    SS_STACK_TABLE(ssh_fs.readdir, fs, readdir);
+    SS_STACK_TABLE(ssh_fs.closedir, fs, closedir);
+    SS_STACK_TABLE(ssh_fs.remove, fs, remove);
+    SS_STACK_TABLE(ssh_fs.mkdir, fs, mkdir);
+    SS_STACK_TABLE(ssh_fs.rmdir, fs, rmdir);
+    SS_STACK_TABLE(ssh_fs.rename, fs, rename);
     return os_ssh_file_queue() ? &fs : NULL;
 }
 
@@ -455,9 +471,9 @@ static int release_card(void)
     if (card.registered && os_sd_release_file_region(card.pool, card.pool_bytes)) card.registered = false;
     if (!card.registered && card.pool) sunstone_net_memory_release(card.pool);
     struct fwr_config *c = &card.config;
-    if (c->cluster_buffer) card.env->release(card.env->ctx, c->cluster_buffer, c->cluster_buffer_bytes);
-    if (c->fat_window) card.env->release(card.env->ctx, c->fat_window, 2u * FWR_FAT_WINDOW_SECTORS * FWR_SECTOR);
-    if (c->recovery_bitmap) card.env->release(card.env->ctx, c->recovery_bitmap, c->recovery_bitmap_bytes);
+    if (c->cluster_buffer) SS_STACK_CALL(ssh_env.release, card.env->release)(card.env->ctx, c->cluster_buffer, c->cluster_buffer_bytes);
+    if (c->fat_window) SS_STACK_CALL(ssh_env.release, card.env->release)(card.env->ctx, c->fat_window, 2u * FWR_FAT_WINDOW_SECTORS * FWR_SECTOR);
+    if (c->recovery_bitmap) SS_STACK_CALL(ssh_env.release, card.env->release)(card.env->ctx, c->recovery_bitmap, c->recovery_bitmap_bytes);
     *c = (struct fwr_config){0};
     if (!card.registered) card.pool = NULL;
     return ok && !card.registered;
@@ -492,11 +508,12 @@ int os_ssh_files_mount(unsigned files, size_t each, const struct ssh_env *env, u
         card.pool = sunstone_net_memory(card.pool_bytes);
         if (!card.pool) return mount_failed(1, 0);
     }
-    c->cluster_buffer = env->alloc(env->ctx, c->cluster_buffer_bytes);
-    c->fat_window = env->alloc(env->ctx, 2u * FWR_FAT_WINDOW_SECTORS * FWR_SECTOR);
-    if (writable) c->recovery_bitmap = env->alloc(env->ctx, c->recovery_bitmap_bytes);
+    c->cluster_buffer = SS_STACK_CALL(ssh_env.alloc, env->alloc)(env->ctx, c->cluster_buffer_bytes);
+    c->fat_window = SS_STACK_CALL(ssh_env.alloc, env->alloc)(env->ctx, 2u * FWR_FAT_WINDOW_SECTORS * FWR_SECTOR);
+    if (writable) c->recovery_bitmap = SS_STACK_CALL(ssh_env.alloc, env->alloc)(env->ctx, c->recovery_bitmap_bytes);
     if (!c->cluster_buffer || !c->fat_window || (writable && !c->recovery_bitmap))
         return mount_failed(1, 0);
+    SS_STACK_TARGET(fwr_config.now, 0);
     if ((rc = fwr_mount(&card.volume, c))) return mount_failed(5, rc);
     card.mounted = true;
     if (ss_fs_init_files(&card.fs, &card.volume, card.pool, each, writable ? files : 0)) return mount_failed(6, FWR_INVALID);

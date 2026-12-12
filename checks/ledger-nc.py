@@ -105,6 +105,26 @@ class Model:
         sites = harness.instruction_sites(image.parts, lambda word:
             harness.system_register_access(word) or bool(harness.barriers(word)))
         harness.hook_addresses(self.u, [*sites, self.entry, self.critical_enter, self.critical_exit, RETURN], self.code)
+        harness.hook_addresses(self.u, [image.address('umem_init')], self.initial_cells)
+
+    def initial_cells(self, u, address, size, unused):
+        base = u.reg_read(UC_ARM64_REG_X0 + 2)
+        count = u.reg_read(UC_ARM64_REG_X0 + 3)
+        assert count
+        self.map_identity(base, count * self.image.sizes['umem_cell'], 1)
+
+    def map_identity(self, base, size, attribute):
+        for page in range(base & ~4095, (base + size + 4095) & ~4095, 4096):
+            first = self.read(self.root + (page >> 30) * 8)
+            descriptor = self.walk(self.root, page)
+            assert descriptor and descriptor & ATTR == attribute << 2 and not descriptor & (1 << 7), \
+                ('storage is not writable with its ledger cache policy', hex(page), hex(descriptor))
+            granule = GIB if first & 3 == 1 else BLOCK
+            physical = (descriptor & ADDRESS & ~(granule - 1)) | (page & (granule - 1))
+            assert physical == page, 'storage is not identity mapped'
+            if not any(begin <= page and page + 4096 <= end + 1 for begin, end, permissions in self.u.mem_regions()):
+                self.u.mem_map(page, 4096)
+                self.sparse_pages.add(page)
 
     def read(self, address, size=8):
         return int.from_bytes(self.u.mem_read(address, size), 'little')
@@ -195,16 +215,7 @@ class Model:
         assert access in (UC_MEM_READ_UNMAPPED, UC_MEM_WRITE_UNMAPPED), 'unexpected unmapped execution or protection fault'
         assert split and split <= address and address + size <= split + self.split_bytes, \
             ('access outside the allocated split-table extent', hex(address), hex(split))
-        for page in range(split, split + self.split_bytes, 4096):
-            first = self.read(self.root + (page >> 30) * 8)
-            descriptor = self.walk(self.root, page)
-            assert descriptor and descriptor & ATTR == 1 << 2, 'table storage is not mapped write-back'
-            granule = GIB if first & 3 == 1 else BLOCK
-            physical = (descriptor & ADDRESS & ~(granule - 1)) | (page & (granule - 1))
-            assert physical == page, 'table storage is not identity mapped'
-            if not any(begin <= page and page + 4096 <= end + 1 for begin, end, permissions in u.mem_regions()):
-                u.mem_map(page, 4096)
-                self.sparse_pages.add(page)
+        self.map_identity(split, self.split_bytes, 1)
         return True
 
     def skip(self, address):
@@ -510,7 +521,7 @@ def structure_sizes(path, names):
         for unit in dwarf.iter_CUs():
             for die in unit.iter_DIEs():
                 name, size = die.attributes.get('DW_AT_name'), die.attributes.get('DW_AT_byte_size')
-                if die.tag != 'DW_TAG_structure_type' or name is None or size is None:
+                if die.tag not in ('DW_TAG_structure_type', 'DW_TAG_union_type') or name is None or size is None:
                     continue
                 name = name.value.decode()
                 if name in names:
@@ -557,7 +568,7 @@ def main():
     image = harness.Image(args.image, layout_names=('umem', 'umem_request', 'umem_buf', 'umem_extent',
         'umem_el1_map', 'umem_policy_table', 'app_space'))
     image.tcr = a733_tcr.for_image(args.image)
-    image.sizes = structure_sizes(args.image, ('umem_policy_table',))
+    image.sizes = structure_sizes(args.image, ('umem_policy_table', 'umem_cell'))
     image.admitted_storage = variable_storage(args.image, 'apps/os/large.c', 'admitted')
     selected = args.case or tuple(name for name in CASES if name != 'omit-table-clean' or not image.tcr & 0xf00)
     cases = {name: run_case(name, image) for name in selected}

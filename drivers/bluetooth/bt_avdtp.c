@@ -3,6 +3,7 @@
  * Copyright (c) 2015-2016 Intel Corporation
  * Copyright (C) 2024 Xiaomi Corporation
  */
+#include "sunstone_stack_callbacks.h"
 #include "bt_avdtp.h"
 #include "bt_classic_memory.h"
 enum { DISCOVER=1, GET_CAPABILITIES, SET_CONFIGURATION, GET_CONFIGURATION, RECONFIGURE, OPEN,
@@ -57,7 +58,7 @@ static int init(struct bt_avdtp *q,struct bt_l2cap *l,const uint8_t caps[4],uint
 int bt_avdtp_init(struct bt_avdtp *q,struct bt_l2cap *l,const uint8_t caps[4],uint64_t response_us,
     int (*policy)(void *,uint64_t,uint16_t,unsigned),void *context,struct bt_avdtp_media *slots,unsigned count)
 {
-    return init(q,l,caps,response_us,policy,context,slots,count,NULL,0);
+    return init(q,l,caps,response_us,policy,context,slots,count,SS_STACK_BIND(bt_avdtp.receive, NULL),0);
 }
 int bt_avdtp_init_receiver(struct bt_avdtp *q,struct bt_l2cap *l,const uint8_t caps[4],uint64_t response_us,
     int (*policy)(void *,uint64_t,uint16_t,unsigned),
@@ -68,7 +69,7 @@ int bt_avdtp_init_receiver(struct bt_avdtp *q,struct bt_l2cap *l,const uint8_t c
 int bt_avdtp_init_source(struct bt_avdtp *q,struct bt_l2cap *l,const uint8_t caps[4],uint64_t response_us,
     int (*policy)(void *,uint64_t,uint16_t,unsigned),void *context)
 {
-    return init(q,l,caps,response_us,policy,context,NULL,0,NULL,1);
+    return init(q,l,caps,response_us,policy,context,NULL,0,SS_STACK_BIND(bt_avdtp.receive, NULL),1);
 }
 int bt_avdtp_connect(struct bt_avdtp *q,uint64_t link,const struct bt_avdtp_rtp *rtp,
     const uint8_t endpoint[4],uint64_t deadline)
@@ -103,7 +104,7 @@ int bt_avdtp_admit(void *ctx,uint64_t link,uint16_t psm,unsigned incoming)
     if(!q || !q->initialized || q->l2cap->state!=BT_L2CAP_ACTIVE || !disjoint(q))return -1;
     /* A sink fault refuses only PSM0x19; other services keep their policy. */
     if(q->error && psm==BT_AVDTP_PSM)return -1;
-    int allowed=q->policy(q->context,link,psm,incoming);
+    int allowed=SS_STACK_LOAD(bt_avdtp.policy, q->policy)(q->context,link,psm,incoming);
     if(psm!=BT_AVDTP_PSM)return allowed;
     if(allowed!=1)return allowed;
     if(!incoming)return q->source && !q->closing && (!q->signal || (q->link==link && q->source_phase==SOURCE_MEDIA && !q->media)) ? 1 : -1;
@@ -457,7 +458,7 @@ static void media(struct bt_avdtp *q)
         }
         if(!valid)++q->invalid;
         else if(q->receive) {
-            const int published=q->receive(q->context,p+at,end-at,frames,gap);
+            const int published=SS_STACK_LOAD(bt_avdtp.receive, q->receive)(q->context,p+at,end-at,frames,gap);
             if(published<0){(void)fail(q,BT_AVDTP_LOWER);return;}
             if(!published){++q->dropped;valid=0;}
         } else if(!slot){++q->dropped;valid=0;}
@@ -546,7 +547,7 @@ int bt_avdtp_pump(struct bt_avdtp *q)
     /* Held channels recheck the actual link security before any command,
      * response or media publication. Local closure accepts neither. */
     if((q->signal || q->media) && (!q->closing || q->source_phase==SOURCE_CLOSE) &&
-       q->policy(q->context,q->link,BT_AVDTP_PSM,q->incoming)!=1)return fail(q,BT_AVDTP_SECURITY);
+       SS_STACK_LOAD(bt_avdtp.policy, q->policy)(q->context,q->link,BT_AVDTP_PSM,q->incoming)!=1)return fail(q,BT_AVDTP_SECURITY);
     const struct bt_l2cap_channel *s=channel(q,q->signal);
     if(s && s->state==BT_L2CAP_OPEN && !q->tx_serial && !q->response_length) {
         signaling(q);
@@ -595,7 +596,7 @@ int bt_avdtp_send(struct bt_avdtp *q,uint8_t *packet,size_t bytes,uint64_t deadl
        !bt_range_disjoint(q,sizeof(*q),packet,bytes) ||
        !bt_l2cap_storage_disjoint(q->l2cap,packet,bytes) ||
        !bt_acl_lower_disjoint(q->l2cap->acl,packet,bytes))return -1;
-    if(q->policy(q->context,q->link,BT_AVDTP_PSM,q->incoming)!=1)return fail(q,BT_AVDTP_SECURITY);
+    if(SS_STACK_LOAD(bt_avdtp.policy, q->policy)(q->context,q->link,BT_AVDTP_PSM,q->incoming)!=1)return fail(q,BT_AVDTP_SECURITY);
     unsigned frames=0;
     uint32_t samples=0;
     for(unsigned i=BT_AVDTP_SBC_HEADER;i<bytes;) {

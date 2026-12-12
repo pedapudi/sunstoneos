@@ -35,7 +35,7 @@ endif()
 apply_build_patch("${storage_build}/continue.S" "${storage_root}/platform/a733-smp-cached/continue.S"
   "${storage_root}/platform/a733-storage-maintenance/continue.patch")
 file(SHA256 "${storage_root}/platform/a733-smp-cached/link.ld" storage_source_hash)
-if(NOT storage_source_hash STREQUAL "1574d1affdb2aaf15f63d320a18af1ad42848f204e2c0ce6ef0d38b5a5cbca7b")
+if(NOT storage_source_hash STREQUAL "5bf3b9a4248cc71f2d22313df40be029aee700cf6b48ca32eb6c433eed9d19f9")
   message(FATAL_ERROR "Review the storage link patch against changed cached source")
 endif()
 apply_build_patch("${storage_build}/link.ld" "${storage_root}/platform/a733-smp-cached/link.ld"

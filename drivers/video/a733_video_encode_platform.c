@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "sunstone_stack_callbacks.h"
 #include "a733_video_encode_platform.h"
 #include "a733_range.h"
 #define BIT(n) (UINT32_C(1)<<(n))
@@ -67,7 +68,7 @@ static int acquire(struct a733_video_encoder *p,const void *j,int same,uint64_t 
     if(p->config.start==A733_VIDEO_COLD_NS_ROM&&!p->checked)return fail(u);
     if(p->bound&&(!same||d!=u->deadline||*t!=u->token))return fail(u);
     if(!p->bound){u->deadline=d;p->bound=1;}
-    int r=p->admit(p->context,&p->config,j,d,t);
+    int r=SS_STACK_CALL(a733_video_encoder.admit, p->admit)(p->context,&p->config,j,d,t);
     if(!*t||(u->token&&u->token!=*t))return fail(u);
     u->token=*t;
     if(!timely(u)||r<0||r>1)return fail(u);
@@ -200,7 +201,7 @@ int a733_video_encoder_open(struct a733_video_encoder *p,uint64_t d)
     if(r==1&&p->admit&&!p->admitted) {
         const uint64_t previous=u->token;
         uint64_t token=previous;
-        r=p->admit(p->context,&p->config,0,d,&token);
+        r=SS_STACK_CALL(a733_video_encoder.admit, p->admit)(p->context,&p->config,0,d,&token);
         if(!token||(previous&&previous!=token)||(r!=0&&r!=1)||!timely(u))r=fail(u);
         else{u->token=token;if(r==1)p->admitted=1;}
     }
@@ -243,7 +244,7 @@ static int prepare(struct a733_video_encoder *p,uint64_t t,const void *j,int sam
     struct a733_video_unit *u=&p->unit;
     if(u->failed||!p->checked||t!=u->token||d!=u->deadline||!same||!timely(u)||held(u)!=1)return fail(u);
     if(p->prepared)return 1;
-    int r=p->memory(p->context,t,j,d);
+    int r=SS_STACK_CALL(a733_video_encoder.memory, p->memory)(p->context,t,j,d);
     if(!timely(u)||held(u)!=1||r<0||r>1)return fail(u);
     if(r==1)p->prepared=1;
     return r;
@@ -274,16 +275,17 @@ int a733_encode_jpeg_write_allowed(uint32_t o)
     for(unsigned i=0;i<sizeof(offsets)/sizeof(*offsets);++i)if(o==offsets[i])return 1;return 0;
 }
 static int jpeg_admit(void *v,const struct a733_encode_platform_config *c,const void *j,uint64_t d,uint64_t *t)
-{struct a733_encode_platform *p=v;return p->ops.admit(p->cookie,c,j,d,t);}
+{struct a733_encode_platform *p=v;return SS_STACK_CALL(a733_encode_platform_ops.admit, p->ops.admit)(p->cookie,c,j,d,t);}
 static int jpeg_memory(void *v,uint64_t t,const void *j,uint64_t d)
-{struct a733_encode_platform *p=v;return p->ops.memory(p->cookie,t,j,d);}
+{struct a733_encode_platform *p=v;return SS_STACK_CALL(a733_encode_platform_ops.memory, p->ops.memory)(p->cookie,t,j,d);}
 int a733_encode_platform_init(struct a733_encode_platform *p,const struct a733_encode_platform_config *c,
     const struct a733_encode_platform_ops *o,void *cookie)
 {
     if(!p||!o||!o->admit||!o->memory||!o->copied)return 0;
     const struct a733_video_unit_ops unit={o->now_us,o->enter,o->leave,o->read,o->write,o->spin_now_us,o->write_batch};
     const struct a733_encode_platform_ops ops=*o;
-    if(!encoder_init(&p->encoder,c,&unit,cookie,jpeg_admit,jpeg_memory,p))return 0;
+    if(!encoder_init(&p->encoder,c,&unit,cookie,SS_STACK_BIND(a733_video_encoder.admit, jpeg_admit),
+        SS_STACK_BIND(a733_video_encoder.memory, jpeg_memory),p))return 0;
     p->ops=ops;p->cookie=cookie;
     return 1;
 }
@@ -346,12 +348,23 @@ static int jpeg_copied(void *v,uint64_t t,size_t n,uint64_t d)
     struct a733_encode_platform *p=v;if(!p)return -1;struct a733_video_unit *u=&p->encoder.unit;
     if(!p->encoder.prepared||t!=u->token||d!=u->deadline||n<625||n>p->job.output_capacity||
        !timely(u)||held(u)!=1)return fail(u);
-    int r=p->ops.copied(p->cookie,t,n,d);
+    int r=SS_STACK_CALL(a733_encode_platform_ops.copied, p->ops.copied)(p->cookie,t,n,d);
     if(!timely(u)||held(u)!=1||r<0||r>1)return fail(u);
     return r;
 }
 const struct a733_jpeg_encode_ops *a733_encode_platform_jpeg_ops(void)
-{static const struct a733_jpeg_encode_ops ops={jpeg_now,jpeg_acquire,jpeg_prepare,jpeg_read,jpeg_write,jpeg_copied,jpeg_write_many,jpeg_finish};return &ops;}
+{
+    static const struct a733_jpeg_encode_ops ops={jpeg_now,jpeg_acquire,jpeg_prepare,jpeg_read,jpeg_write,jpeg_copied,jpeg_write_many,jpeg_finish};
+    SS_STACK_TABLE(a733_jpeg_encode_ops.now_us, ops, now_us);
+    SS_STACK_TABLE(a733_jpeg_encode_ops.acquire, ops, acquire);
+    SS_STACK_TABLE(a733_jpeg_encode_ops.prepare, ops, prepare);
+    SS_STACK_TABLE(a733_jpeg_encode_ops.read, ops, read);
+    SS_STACK_TABLE(a733_jpeg_encode_ops.copied, ops, copied);
+    SS_STACK_TABLE(a733_encode_platform_jpeg_ops.write, ops, write);
+    SS_STACK_TABLE(a733_encode_platform_jpeg_ops.write_many, ops, write_many);
+    SS_STACK_TABLE(a733_encode_platform_jpeg_ops.finish, ops, finish);
+    return &ops;
+}
 int a733_encode_read_allowed(uintptr_t a)
 {
     static const uint32_t fixed[]={R_CCU+0x1ac,PCK,PCK+8,0x07090160,
@@ -507,7 +520,7 @@ static int h264_prime(void *v,uint64_t t,unsigned ordinal,size_t cursor,uint64_t
  struct a733_h264_encode_platform *p=v;
  if(!h264_authorized(p,t,d)||ordinal>=p->job.frames||
     cursor>p->job.buffers[A733_H264_ENCODE_RING].bytes-p->job.picture_bytes)return p?fail(&p->encoder->unit):-1;
- int r=p->ops.prime(p->cookie,t,ordinal,cursor,d);
+ int r=SS_STACK_CALL(a733_h264_encode_platform_ops.prime, p->ops.prime)(p->cookie,t,ordinal,cursor,d);
  if(!h264_authorized(p,t,d)||r<0||r>1)return fail(&p->encoder->unit);return r;
 }
 static int h264_read(void *v,uint64_t t,uint32_t off,uint32_t *x,uint64_t d)
@@ -525,7 +538,7 @@ static int h264_copied(void *v,uint64_t t,unsigned ordinal,size_t first,size_t e
  struct a733_h264_encode_platform *p=v;
  if(!h264_authorized(p,t,d)||ordinal>=p->job.frames||first>=end||
     end>p->job.buffers[A733_H264_ENCODE_RING].bytes||end-first>p->job.picture_bytes)return p?fail(&p->encoder->unit):-1;
- int r=p->ops.copied(p->cookie,t,ordinal,first,end,d);
+ int r=SS_STACK_CALL(a733_h264_encode_platform_ops.copied, p->ops.copied)(p->cookie,t,ordinal,first,end,d);
  if(!h264_authorized(p,t,d)||r<0||r>1)return fail(&p->encoder->unit);return r;
 }
 static int h264_write_many(void *v,uint64_t t,const uint32_t (*pairs)[2],unsigned n,uint64_t d)
@@ -538,4 +551,15 @@ static int h264_write_many(void *v,uint64_t t,const uint32_t (*pairs)[2],unsigne
  return unlock(u);
 }
 const struct a733_h264_encode_ops *a733_encode_platform_h264_ops(void)
-{static const struct a733_h264_encode_ops ops={h264_now,h264_acquire,h264_prepare,h264_prime,h264_read,h264_write,h264_copied,h264_write_many};return &ops;}
+{
+    static const struct a733_h264_encode_ops ops={h264_now,h264_acquire,h264_prepare,h264_prime,h264_read,h264_write,h264_copied,h264_write_many};
+    SS_STACK_TABLE(a733_h264_encode_ops.now_us, ops, now_us);
+    SS_STACK_TABLE(a733_h264_encode_ops.acquire, ops, acquire);
+    SS_STACK_TABLE(a733_h264_encode_ops.prepare, ops, prepare);
+    SS_STACK_TABLE(a733_h264_encode_ops.prime, ops, prime);
+    SS_STACK_TABLE(a733_h264_encode_ops.read, ops, read);
+    SS_STACK_TABLE(a733_h264_encode_ops.write, ops, write);
+    SS_STACK_TABLE(a733_h264_encode_ops.copied, ops, copied);
+    SS_STACK_TABLE(a733_h264_encode_ops.write_many, ops, write_many);
+    return &ops;
+}

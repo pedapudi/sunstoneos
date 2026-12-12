@@ -44,8 +44,7 @@ static uint32_t os_sd_bank_first[3], os_sd_bank_reopen[3];
 static uint8_t os_sd_pf_closed;
 static atomic_uint close_proven;
 static struct device_memory_lease descriptor_lease;
-static struct device_memory_pool memory;
-#define a733_memory_uncached_init() (&memory)
+static struct device_memory_pool descriptor_pool={.initialized=1};
 static uint64_t now_us(void){return clock_us;}
 static uint64_t os_cpu_return_deadline_us(void){return closing;}
 static int os_cpu_return_requested(void){return requested;}
@@ -160,7 +159,7 @@ int main(int argc,char **argv)
     else if(scenario==12){assert(!reentry_close());assert(close_calls==1&&retained==1&&clock_us==1000);}
     else if(scenario==13){assert(!pmic_wait());assert(!polls&&sleeps==1);}
     else if(scenario==6||scenario==7){
-        descriptor_lease.pool=(uintptr_t)&memory;close_owner();
+        descriptor_lease.pool=(uintptr_t)&descriptor_pool;close_owner();
         if(scenario==6){assert(retained==1&&!released&&opened&&!close_proven&&clock_us==1000);}
         else {assert(!retained&&released==1&&!opened&&close_proven);}
     } else if(scenario==10){assert(!recover_blocking());assert(recoveries==1&&polls==0);}

@@ -137,9 +137,12 @@ class Machine(entry.EntryMachine):
   self.write(0x03400108,0);self.write(0x03400208,0);self.write(0x03400308,0);self.write(0x02002b20,0);self.write(0x02002b24,0);self.write(0x07065000,0);self.write(0x07065008,0)
   # Construct each allocator ledger and lease with the actual portable producer.
   wb=self.e.address('boot_pool');nc=self.e.address('uncached_pool')
+  external='allocation_capacity' in self.e.layouts['device_memory_pool']
   if 'device_memory_pool_init_typed' in self.e.symbols:
-   assert self.call('device_memory_pool_init_typed',wb,0x48000000,0x48000000,0x30000000,1,0)==1
-   assert self.call('device_memory_pool_init_typed',nc,0x78000000,0x78000000,0x1000000,0,1)==1
+   wb_records=(self.e.address('boot_pool_records'),4) if external else ()
+   nc_records=(self.e.address('uncached_pool_records'),2) if external else ()
+   assert self.call('device_memory_pool_init_typed',wb,0x48000000,0x48000000,0x30000000,1,0,*wb_records)==1
+   assert self.call('device_memory_pool_init_typed',nc,0x78000000,0x78000000,0x1000000,0,1,*nc_records)==1
   else:
    # Historical frozen images expose the earlier untyped producer only.
    assert self.call('device_memory_pool_init',wb,0x48000000,0x48000000,0x30000000)==1
@@ -149,7 +152,10 @@ class Machine(entry.EntryMachine):
   for key,value in [('session',compute),('firmware',firmware),('service',s),('wb',wb),('nc',nc),('owner',10)]:put(binding,'a733_gpu_compute_binding',key,value,8)
   for pool,owner,pages,obj,typ,lease,extent in [(wb,9,34,firmware,'a733_gpu_reserved','wb_lease','wb_extent'),(nc,9,45,firmware,'a733_gpu_reserved','nc_lease','nc_extent'),(wb,10,88,compute,'a733_gpu_compute_reserved','payload_lease','payload_extent'),(nc,10,6,compute,'a733_gpu_compute_reserved','firmware_lease','firmware_extent'),(wb,10,12,compute,'a733_gpu_compute_reserved','table_lease','table_extent')]:
    fields=self.e.layouts[typ];assert self.call('device_memory_acquire',pool,owner,pages*4096,obj+fields[lease],obj+fields[extent])==1
-   token=obj+fields[lease];slot=self.read(token+self.e.layouts['device_memory_lease']['slot'],4);allocation=pool+self.e.layouts['device_memory_pool']['allocations']+slot*self.e.allocation_size;put(allocation,'device_memory_allocation','state',2)
+   token=obj+fields[lease];slot=self.read(token+self.e.layouts['device_memory_lease']['slot'],4)
+   table=pool+self.e.layouts['device_memory_pool']['allocations']
+   if external:table=self.read(table,8)
+   put(table+slot*self.e.allocation_size,'device_memory_allocation','state',2)
   self.produced_extents={name:list(struct.unpack('<3Q',self.cpu.mem_read(base+self.e.layouts[typ][name],24)))
       for base,typ,names in [(firmware,'a733_gpu_reserved',['wb_extent','nc_extent']),(compute,'a733_gpu_compute_reserved',['payload_extent','table_extent','firmware_extent'])] for name in names}
   self.wb_end=max(self.produced_extents[n][0]+self.produced_extents[n][2] for n in ['wb_extent','payload_extent','table_extent'])

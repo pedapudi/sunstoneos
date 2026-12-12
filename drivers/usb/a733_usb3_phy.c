@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "a733_usb3_phy.h"
+#include "sunstone_stack_callbacks.h"
 #include "a733_range.h"
 #include <stdbool.h>
 #define BIT(n) (UINT32_C(1)<<(n))
@@ -47,14 +48,14 @@ static int update(struct a733_usb2_platform *p,uintptr_t a,uint32_t clear,uint32
 static int wait_after(struct a733_usb2_platform *p,uint64_t delay)
 {
     uint64_t now;
-    if(p->ops.now(p->cookie,&now)!=1||now<p->last_now||now>=p->config.deadline||delay>=p->config.deadline-now-1)return 0;
+    if(SS_STACK_CALL(a733_usb2_platform.now, p->ops.now)(p->cookie,&now)!=1||now<p->last_now||now>=p->config.deadline||delay>=p->config.deadline-now-1)return 0;
     /* Preserve the hold after the floor-us sample, including its fraction. */
     p->last_now=now;p->ss_wait=now+delay+1;return 1;
 }
 int a733_usb3_phy_poll(struct a733_usb2_platform *p)
 {
     uint64_t now;uint32_t v;
-    if(!p||p->ss_failed||p->ops.now(p->cookie,&now)!=1||!a733_deadline_admit(now,&p->last_now,p->config.deadline))return -1;
+    if(!p||p->ss_failed||SS_STACK_CALL(a733_usb2_platform.now, p->ops.now)(p->cookie,&now)!=1||!a733_deadline_admit(now,&p->last_now,p->config.deadline))return -1;
     if(now<p->ss_wait)return 0;
     switch(p->ss_phase){
     case 0:
@@ -108,7 +109,7 @@ int a733_usb3_phy_stop(struct a733_usb2_platform *p)
 {
     uint64_t now;uint32_t value;
     if(!p||p->ss_failed||p->ss_phase>7||!p->stop_deadline||
-       p->ops.now(p->cookie,&now)!=1||!a733_deadline_admit(now,&p->last_now,p->stop_deadline))return -1;
+       SS_STACK_CALL(a733_usb2_platform.now, p->ops.now)(p->cookie,&now)!=1||!a733_deadline_admit(now,&p->last_now,p->stop_deadline))return -1;
     if(!(p->ss_published&1))return 1;
     if(now<p->ss_wait||now<p->ss_stop_wait)return 0;
     switch(p->ss_stop_phase){
@@ -118,7 +119,7 @@ int a733_usb3_phy_stop(struct a733_usb2_platform *p)
         break;
     case 1:
         if(!stop_update(p,0x06c06004,0xff1,0xff1)||
-           p->ops.now(p->cookie,&now)!=1||!a733_monotonic_advance(now,&p->last_now)||
+           SS_STACK_CALL(a733_usb2_platform.now, p->ops.now)(p->cookie,&now)!=1||!a733_monotonic_advance(now,&p->last_now)||
            !a733_deadline_after(now,1001,&p->ss_stop_wait))return -1;
         break;
     case 2:
@@ -130,7 +131,7 @@ int a733_usb3_phy_stop(struct a733_usb2_platform *p)
     case 3:
         if(!a733_usb3_read32(p,0x06c01900,&value))return -1;
         if(value&1){p->ss_stop_phase=5;return 0;}
-        if(p->ops.now(p->cookie,&now)!=1||!a733_monotonic_advance(now,&p->last_now)||
+        if(SS_STACK_CALL(a733_usb2_platform.now, p->ops.now)(p->cookie,&now)!=1||!a733_monotonic_advance(now,&p->last_now)||
            !a733_deadline_after(now,10001,&p->ss_stop_wait))return -1;
         break;
     case 4:{uint16_t before,after;

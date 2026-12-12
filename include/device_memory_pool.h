@@ -4,8 +4,6 @@
 #include <stdint.h>
 
 #define DEVICE_MEMORY_PAGE 4096u
-#define DEVICE_MEMORY_MAX_PAGES 196608u /* 768 MiB; ledger size is independent. */
-#define DEVICE_MEMORY_MAX_ALLOCATIONS 32u
 
 enum device_memory_state { DEVICE_MEMORY_FREE, DEVICE_MEMORY_CPU,
                            DEVICE_MEMORY_DEVICE, DEVICE_MEMORY_RETAINED };
@@ -28,6 +26,7 @@ struct device_memory_allocation {
     uint64_t owner, generation;
     unsigned first, pages;
     enum device_memory_state state;
+    unsigned next, previous;
 };
 /* Acquire, release and retain run inside the kernel critical section
  * (taskENTER_CRITICAL), which serializes every core; none may be called from
@@ -42,12 +41,22 @@ struct device_memory_allocation {
 struct device_memory_pool {
     struct device_memory_extent backing;
     uint64_t next_generation;
-    struct device_memory_allocation allocations[DEVICE_MEMORY_MAX_ALLOCATIONS];
+    struct device_memory_allocation *allocations;
+    unsigned allocation_capacity;
+    /* List links are slot indices plus one. Zero marks the end. The active
+     * list follows page order. The free list holds previously issued slots. */
+    unsigned active, available, issued;
     unsigned initialized;
     enum device_memory_class memory_class;
     enum device_memory_type memory_type;
     unsigned clean_end;
 };
+
+/* A reservation can supply one record per admitted lease. Absent a narrower
+ * declaration, each lease needs a page, so these records cover every possible
+ * allocation of a backing span. Storage lasts for the entire pool lifetime. */
+static inline size_t device_memory_record_count(size_t backing_bytes)
+{ return backing_bytes / DEVICE_MEMORY_PAGE; }
 
 /* Minimum alignment of an extent of `bytes` in a pool of class `c`. */
 static inline size_t device_memory_class_alignment(enum device_memory_class c, size_t bytes)
@@ -63,9 +72,11 @@ static inline size_t device_memory_class_alignment(enum device_memory_class c, s
  * nor admits arbitrary ranges on the board. The plain form creates a
  * write-back pool of class NONE. A pool built inside a lease is initialized by
  * the lease holder directly after acquire, before it writes the lease. */
-int device_memory_pool_init(struct device_memory_pool *, uintptr_t, uint64_t, size_t);
+int device_memory_pool_init(struct device_memory_pool *, uintptr_t, uint64_t, size_t,
+                           struct device_memory_allocation *, size_t);
 int device_memory_pool_init_typed(struct device_memory_pool *, uintptr_t, uint64_t, size_t,
-                                  enum device_memory_class, enum device_memory_type);
+                                  enum device_memory_class, enum device_memory_type,
+                                  struct device_memory_allocation *, size_t);
 /* Acquire returns a CPU-owned extent at 4 KiB alignment raised to the class
  * minimum. On a write-back pool, the part of the extent that an earlier holder
  * can have left dirty is cleaned to the point of coherency before acquire

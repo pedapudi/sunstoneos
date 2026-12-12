@@ -1,5 +1,7 @@
 #include "sunstone_accel_obs.h"
 #include "quiesce.h"
+#include "sunstone_stack_callbacks.h"
+#include "os-task.h"
 #include "sunstone_task_capacity.h"
 /* Optional OS catalogue runtime. The board owns every power/clock provider;
  * this consumer owns one fixed RAM reservation, startup row and client slot. */
@@ -28,14 +30,14 @@
 #define STOP UINT64_C(4)
 #define STACK 4096u
 /* The device state of a session that grants the NPU: the runtime with its service, the startup and the bootstrap and client
- * tasks with their stacks (about 100 KiB). It comes from the unified ledger when the session is admitted (device_take), as
+ * task control blocks. It comes from the unified ledger when the session is admitted (device_take), as
  * kernel memory that only EL1 reaches, so an image without an NPU session holds only the pointer. The application's task
  * reads none of it: the words its retirement wait reads (ss_finish waits on os_npu_retirement_check) are the runtime's
  * signals, which stay in the image below. */
 struct os_npu_device {
     struct npu_runtime runtime;
     struct a733_npu_startup startup;
-    StaticTask_t tasks[2];StackType_t stacks[2][STACK];
+    StaticTask_t tasks[2];
 };
 static struct os_npu_application {
     struct os_npu_device *device; /* NULL until a granted admission takes it */
@@ -109,7 +111,8 @@ static void meta_release(struct npu_meta *m,void *block,size_t bytes)
 }
 static struct npu_meta *meta_init(struct umem *ledger)
 {
-    meta_state.meta.allocate=meta_allocate;meta_state.meta.release=meta_release;
+    meta_state.meta.allocate=SS_STACK_BIND(npu_meta.allocate, meta_allocate);
+    meta_state.meta.release=SS_STACK_BIND(npu_meta.release, meta_release);
     meta_state.ledger=ledger;meta_state.newest=NULL;
     return &meta_state.meta;
 }
@@ -997,7 +1000,7 @@ int os_npu_pool_prepare(struct umem *led,uint16_t owner)
     (void)clock_now(&reserve_end);
     struct npu_runtime_config config={.models=models,.count=model_count,.slots=slots,.bounds=bounds,.cpu=(uintptr_t)base,
         .physical=base,.bytes=bytes,.register_cpu=0x03600000,
-        .register_physical=0x03600000,.fatal=fatal,.meta=meta,.now_us=prepare_clock};
+        .register_physical=0x03600000,.fatal=SS_STACK_BIND(npu_native.fatal, fatal),.meta=meta,.now_us=prepare_clock};
     uint64_t layout_begin=0,layout_end=0;
     (void)clock_now(&layout_begin);
     const int layout_ok=npu_runtime_prepare(&RT,&config);
@@ -1044,8 +1047,10 @@ int os_npu_start(void)
     /* Refuse a granted NPU service if its fixed interrupt/owner core is declared real-time. */
     if(a733_rt_effective_rt_mask() & OS_NPU_AFFINITY)return REFUSE();
     os_accel_event(OS_ACCEL_NPU, OS_ACCEL_ADMIT, 0);
+    SS_STACK_TARGET(os_quiesce.step, npu_quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_quiesce_register(&npu_quiesce))return REFUSE();
-    if(!ss_npu_service_bind_event(sdk_notify,NULL))return REFUSE();
+    if(!ss_npu_service_bind_event(SS_STACK_BIND(npu_mailbox.notify, sdk_notify),NULL))return REFUSE();
     const struct os_session *s=os_session_admitted();
     if(!s)return REFUSE();
     if(npu.attempted)return REFUSE();
@@ -1070,8 +1075,8 @@ int os_npu_start(void)
     /* The low boot mode of the grant's performance service: the NPU starts at its 492 MHz point. */
     if(os_perf_enabled()&&os_perf_boot_mode()==2&&!a733_npu_startup_rate(&npu.device->startup,492))return REFUSE();
     creating=1;
-    npu.bootstrap=xTaskCreateStaticAffinitySet(bootstrap,"os-npu-boot",STACK,NULL,4,npu.device->stacks[0],&npu.device->tasks[0],OS_NPU_AFFINITY);
-    npu.client=xTaskCreateStaticAffinitySet(os_npu_client_task,"os-npu-app",STACK,NULL,3,npu.device->stacks[1],&npu.device->tasks[1],OS_NPU_AFFINITY);
+    npu.bootstrap=os_guarded_task_create_affinity(bootstrap,"os-npu-boot",STACK,NULL,4,&npu.device->tasks[0],OS_NPU_AFFINITY);
+    npu.client=os_guarded_task_create_affinity(os_npu_client_task,"os-npu-app",STACK,NULL,3,&npu.device->tasks[1],OS_NPU_AFFINITY);
     creating=0;
     /* Under the ring the graphs are loaded when it opens, after the scheduler has started (npu_runtime_load_resident):
      * hashing and assembling megabytes would outlast the second that the secondary cores wait for the primary core. */
@@ -1084,7 +1089,7 @@ int os_npu_start(void)
     if(!os_npu_irq_bind(&RT))return REFUSE();
     /* The synchronous service restarts after a CLOSE and its local stop (os_npu_reopen). The ring does not: its queue and
      * idle power owner are claimed once (docs/designs/npu-lifecycle.md). */
-    if(!os_npu_session_queued(g)&&!npu_runtime_restart_enable(&RT,os_npu_irq_restart))return REFUSE();
+    if(!os_npu_session_queued(g)&&!npu_runtime_restart_enable(&RT,SS_STACK_BIND(npu_service.restart_irq, os_npu_irq_restart)))return REFUSE();
     if(os_npu_diagnostic_bind&&!os_npu_diagnostic_bind(&RT))return REFUSE();
     if(npu.end>(UINT64_MAX>>3)-5000000||!clock_now(&now))return REFUSE();
     if(now>=npu.end)return REFUSE();

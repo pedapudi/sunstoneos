@@ -1,4 +1,5 @@
 #include "a733_ce_native.h"
+#include "sunstone_stack_callbacks.h"
 #include "a733_ce_clock.h"
 #include "aarch64_device_memory.h"
 #include "a733_mmio.h"
@@ -133,7 +134,9 @@ int a733_ce_session_native_init(struct a733_ce_session *s,const struct a733_ce_c
     struct device_memory_lease lease;struct device_memory_extent extent;
     if (!device_memory_acquire(pool,c->owner,DEVICE_MEMORY_PAGE,&lease,&extent)) {a733_ce_session_native_abort(s);return 0;}
     struct a733_ce_ops ops=*platform;
-    ops.read=a733_ce_native_read;ops.write=a733_ce_native_write;ops.sync=a733_ce_native_sync;
+    ops.read=SS_STACK_BIND(a733_ce_ops.read, a733_ce_native_read);
+    ops.write=SS_STACK_BIND(a733_ce_ops.write, a733_ce_native_write);
+    ops.sync=SS_STACK_BIND(a733_ce_ops.sync, a733_ce_native_sync);
     if (a733_ce_session_bind(s,pool,lease,c,&ops,cookie,registry,token)) return 1;
     /* No controller/MMIO operation has occurred on a failed binding. */
     (void)device_memory_release(pool,lease);a733_ce_session_native_abort(s);return 0;

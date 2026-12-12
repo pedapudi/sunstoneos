@@ -1,4 +1,5 @@
 #include "a733_audio_leases.h"
+#include "sunstone_stack_callbacks.h"
 #include "a733_range.h"
 
 static enum a733_i2s_resource_result fault(struct a733_audio_leases *b)
@@ -60,15 +61,15 @@ static enum a733_i2s_resource_result release(void *ctx,const struct a733_audio_t
     b->tokens[old->scope-1]=(struct a733_clock_token){0};return A733_I2S_RESOURCE_READY;
 }
 static int enter(void *ctx,uint64_t deadline)
-{struct a733_audio_leases *b=ctx;return !b->failed && b->backend.enter(b->context,deadline);}
+{struct a733_audio_leases *b=ctx;return !b->failed && SS_STACK_CALL(a733_audio_leases.backend.enter, b->backend.enter)(b->context,deadline);}
 static void leave(void *ctx)
-{struct a733_audio_leases *b=ctx;b->backend.leave(b->context);}
+{struct a733_audio_leases *b=ctx;SS_STACK_CALL(a733_audio_leases.backend.leave, b->backend.leave)(b->context);}
 static int now(void *ctx,uint64_t *out)
-{struct a733_audio_leases *b=ctx;return !b->failed && b->backend.now_us(b->context,out);}
+{struct a733_audio_leases *b=ctx;return !b->failed && SS_STACK_CALL(a733_audio_leases.backend.now_us, b->backend.now_us)(b->context,out);}
 static int read_reg(void *ctx,uintptr_t a,uint32_t *v)
-{struct a733_audio_leases *b=ctx;return !b->failed && b->backend.read(b->context,a,v);}
+{struct a733_audio_leases *b=ctx;return !b->failed && SS_STACK_CALL(a733_audio_leases.backend.read, b->backend.read)(b->context,a,v);}
 static int write_reg(void *ctx,uintptr_t a,uint32_t v)
-{struct a733_audio_leases *b=ctx;return !b->failed && b->backend.write(b->context,a,v);}
+{struct a733_audio_leases *b=ctx;return !b->failed && SS_STACK_CALL(a733_audio_leases.backend.write, b->backend.write)(b->context,a,v);}
 int a733_audio_leases_init(struct a733_audio_leases *b,struct a733_clock_leases *m,
     uint64_t owner,const struct a733_audio_operations *ops,void *ctx)
 {
@@ -76,6 +77,16 @@ int a733_audio_leases_init(struct a733_audio_leases *b,struct a733_clock_leases 
         !m->initialized || b->initialized || !owner || !ops->enter || !ops->leave ||
         !ops->now_us || !ops->read || !ops->write)return 0;
     *b=(struct a733_audio_leases){.registry=m,.backend=*ops,.context=ctx,.owner=owner,.initialized=1,
-        .operations={acquire,publish,release,enter,leave,now,read_reg,write_reg}};
+        .operations={
+            .acquire=SS_STACK_BIND(a733_audio_parent.ops.acquire, acquire),
+            .publish=SS_STACK_BIND(a733_audio_parent.ops.publish, publish),
+            .release=SS_STACK_BIND(a733_audio_parent.ops.release, release),
+            .enter=SS_STACK_BIND(a733_audio_parent.ops.enter, enter),
+            .leave=SS_STACK_BIND(a733_audio_parent.ops.leave, leave),
+            .now_us=SS_STACK_BIND(a733_audio_parent.ops.now_us, now),
+            .read=SS_STACK_BIND(a733_audio_parent.ops.read, read_reg),
+            .write=SS_STACK_BIND(a733_audio_parent.ops.write, write_reg),
+        },
+    };
     return 1;
 }

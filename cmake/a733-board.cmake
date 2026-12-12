@@ -68,8 +68,10 @@ endforeach()
 # Each role keeps the component's own configuration and logical port0. Namespace
 # the common TinyUSB exports in the host objects; device and host tasks never
 # touch one another's stack state or owner-dependent time implementation.
-apply_build_patch("${board_build}/hub-native.c" "${TINYUSB_DIR}/src/host/hub.c"
+apply_build_patch("${board_build}/hub-port.c" "${TINYUSB_DIR}/src/host/hub.c"
   "${board_root}/drivers/usb/host/hub.patch")
+apply_build_patch("${board_build}/hub-native.c" "${board_build}/hub-port.c"
+  "${board_root}/drivers/usb/host/stack-hub.patch")
 # fetch-sources.py stores the Cadence PHY source at its lock archive path. Older
 # caches hold the same file in an extracted board-kernel tree; cadence-source.py
 # checks the pinned digest of whichever copy is used.
@@ -86,13 +88,19 @@ if(NOT ss_source_status EQUAL 0)
     "run tools/fetch-sources.py pcie-sunxi-cadence-combophy-c")
 endif()
 set(board_host_tiny "${board_build}/tinyusb-ss")
+set(board_tiny_stack_patches "${board_root}/drivers/usb/host/stack-usbh.patch"
+  "${board_root}/drivers/usb/host/stack-osal-none.patch" "${board_root}/drivers/usb/host/stack-control.patch"
+  "${board_root}/drivers/usb/host/stack-enumeration.patch"
+  "${board_root}/drivers/usb/host/stack-msc.patch" "${board_root}/drivers/usb/host/stack-hid.patch"
+  "${board_root}/drivers/usb/host/stack-hub.patch")
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${board_root}/drivers/usb/host/superspeed.py"
   --source "${TINYUSB_DIR}/src" --output "${board_host_tiny}" RESULT_VARIABLE ss_stack_status)
 if(NOT ss_stack_status EQUAL 0)
   message(FATAL_ERROR "Pinned TinyUSB SuperSpeed preparation failed")
 endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${board_root}/drivers/usb/host/superspeed.py"
-  "${board_root}/drivers/usb/host/cadence-source.py" "${board_cadence_source}" "${board_root}/sources.lock.json")
+  "${board_root}/drivers/usb/host/cadence-source.py" "${board_cadence_source}" "${board_root}/sources.lock.json"
+  ${board_tiny_stack_patches})
 set(board_host_sources "${board_root}/drivers/usb/a733_xhci_tinyusb.c"
   "${board_build}/hub-native.c"
   "${board_host_tiny}/tusb.c" "${board_host_tiny}/host/usbh.c"
@@ -112,7 +120,8 @@ if(SUNSTONE_A733_OS_USB_CLASSES)
     "${board_root}/drivers/usb/host/uvc.c" "${board_root}/drivers/usb/host/uvc-camera.c"
     "${board_root}/drivers/usb/host/serial-native.c")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    "${board_root}/drivers/usb/host/serial-source.py")
+    "${board_root}/drivers/usb/host/serial-source.py"
+    "${board_root}/drivers/usb/host/serial-control.inc")
 endif()
 add_library(a733-board-usb2-host OBJECT ${board_host_sources})
 if(SUNSTONE_A733_OS_USB_CLASSES)
@@ -132,7 +141,7 @@ target_include_directories(a733-board-usb2-host PRIVATE "${board_root}/drivers/u
   "${board_root}/apps/board" "${board_root}/platform/a733-smp-cached"
   "${board_root}/include" "${board_root}/runtime/include" "${FREERTOS_DIR}/include"
   "${storage_base}" "${TINYUSB_DIR}/src" "${TINYUSB_DIR}/src/host")
-list(APPEND board_sources "${FREERTOS_DIR}/event_groups.c" "${FREERTOS_DIR}/portable/MemMang/heap_4.c")
+list(APPEND board_sources "${FREERTOS_DIR}/event_groups.c" "${FREERTOS_DIR}/portable/MemMang/heap_5.c")
 sunstone_scheduler_partitioned_sources(board_sources "${storage_base}")
 add_executable(sunstone-a733-board EXCLUDE_FROM_ALL ${board_sources} $<TARGET_OBJECTS:a733-board-usb2-host>)
 target_include_directories(sunstone-a733-board PRIVATE "${board_build}")
@@ -151,7 +160,7 @@ file(GLOB_RECURSE board_external_headers "${SUNSTONE_RSN_DIR}/src/*.h"
   "${SUNSTONE_NETWORK_C_HEADERS}/*.h")
 set(board_inputs "${board_cadence_source}" "${board_root}/drivers/usb/host/cadence-source.py" "${board_root}/drivers/usb/host/superspeed.py" ${board_all_sources} ${board_external_headers} ${board_host_sources} ${storage_inputs}
   "${board_root}/apps/board/boot.patch" "${board_root}/drivers/usb/host/hub.patch"
-  "${TINYUSB_DIR}/src/host/hub.c" "${CMAKE_CURRENT_LIST_FILE}")
+  "${TINYUSB_DIR}/src/host/hub.c" "${CMAKE_CURRENT_LIST_FILE}" ${board_tiny_stack_patches})
 # The board and its host objects also include these private headers.
 file(GLOB board_headers "${board_root}/apps/board/*.h" "${board_root}/network/include/*.h"
   "${board_root}/drivers/usb/*.h" "${board_root}/drivers/usb/host/*.h")
@@ -176,6 +185,7 @@ if(SUNSTONE_BOARD_USB_AUDIO)
  target_compile_definitions(sunstone-a733-board PRIVATE "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,sunstone-a733-board>:SUNSTONE_BOARD_USB_AUDIO=1>")
 endif()
 target_compile_definitions(sunstone-a733-board PRIVATE "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,sunstone-a733-board>:SUNSTONE_BOARD_USB2_DUAL=1;SUNSTONE_BOARD_USB3=1>" SUNSTONE_SECURE_MONITOR=1
+  SUNSTONE_BOARD_RADIO_HEAP=1
   SUNSTONE_A733_SMP_DIAGNOSTIC=1 SUNSTONE_A733_USB=1
   A733_SMP_CONTRACT_MAGIC=${board_contract_magic} A733_SMP_RESULT_MAGIC=${board_result_magic})
 target_link_options(sunstone-a733-board PRIVATE -nostdlib -static -Wl,--gc-sections

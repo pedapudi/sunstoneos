@@ -1,8 +1,11 @@
 /* Application execution and the EL0-safe calls. Device ownership stays in the
  * USB, capture, thermal and clock service tasks. */
 #include "os.h"
+#include "sunstone_stack_callbacks.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
+#undef os_application_wait_ready
+#undef os_application_wait_unless
 #ifdef SUNSTONE_SYSINFO
 #include "sunstone_obs_owner.h"
 #endif
@@ -31,7 +34,6 @@ struct gpu_peer {
     StaticTask_t task_state;
     TaskHandle_t task;
     const struct ss_gpu_share *declaration;
-    StackType_t *stack;
     unsigned client;
     atomic_uint done;
 };
@@ -66,21 +68,14 @@ void os_application_gpu_peer_memory(void)
     if (!peer_declarations(&declarations, &count) || !count) return;
     /* Each peer requires a separate worker core. The declaration count is
      * bounded by the board's core count before reading peer records. */
-    size_t records = (count * sizeof(*gpu_peers) + 15u) & ~(size_t)15u;
-    size_t bytes = records;
     for (unsigned i = 0; i < count; ++i) {
-        const uint32_t stack_bytes = declarations[i].stack_bytes;
-        if (stack_bytes < 1024 || (stack_bytes & 15u) || stack_bytes > SIZE_MAX - bytes) return;
-        bytes += stack_bytes;
+        uint32_t bytes = declarations[i].stack_bytes;
+        if (bytes < 1024 || (bytes & 15u)) return;
     }
-    gpu_peers = os_owner_memory(bytes, 16u, OS_MEMORY_EL0_WRITE);
+    gpu_peers = os_owner_memory(count * sizeof(*gpu_peers), _Alignof(struct gpu_peer), OS_MEMORY_EL0_WRITE);
     if (!gpu_peers) return;
-    unsigned char *stack = (unsigned char *)gpu_peers + records;
-    for (unsigned i = 0; i < count; ++i) {
+    for (unsigned i = 0; i < count; ++i)
         gpu_peers[i].declaration = &declarations[i];
-        gpu_peers[i].stack = (StackType_t *)stack;
-        stack += declarations[i].stack_bytes;
-    }
     gpu_peer_count = count;
 }
 int pvr_compute_queue_runtime_program(const struct gpu_queue_program *program)
@@ -156,13 +151,33 @@ int os_result_memory(void)
 {
     const struct ss_run_fact *run=os_session_run();
     if(published||!run||run->result_bytes>SIZE_MAX-sizeof(struct ss_result))return 0;
-    /* The application's main task writes it at EL0; the runner reads it over FEL, whose addresses are 32 bits. */
-    struct ss_result *r=os_owner_memory_below(sizeof(*r)+run->result_bytes,0,OS_MEMORY_EL0_WRITE,UINT64_C(1)<<32);
+    unsigned inputs=0,outputs=0;
+    const struct ss_input_fact *in=os_session_inputs(&inputs);
+    const struct ss_output_fact *out=os_session_outputs(&outputs);
+    /* The grant descriptors share the result's EL0 mapping. The runner reads
+     * only the result and its payload, within the 32-bit FEL address range. */
+    size_t result_bytes=sizeof(struct ss_result)+(size_t)run->result_bytes;
+    const size_t align=_Alignof(struct ss_span);
+    size_t span_bytes=((size_t)inputs+outputs)*sizeof(struct ss_span);
+    if(result_bytes>SIZE_MAX-(align-1))return 0;
+    size_t span_offset=(result_bytes+align-1)&~(align-1);
+    struct ss_result *r=os_owner_memory_below(result_bytes,0,OS_MEMORY_EL0_WRITE,UINT64_C(1)<<32);
     if(!r)return 0;
-    *r=(struct ss_result){SS_RESULT_MAGIC,SS_RESULT_VERSION,sizeof(*r)+run->result_bytes,board.session.epoch,
+    struct ss_span *spans=NULL;
+    if(span_bytes){
+        size_t tail=(-span_offset)&(OS_MEMORY_EL0_BLOCK-1);
+        spans=span_bytes<=tail?(void *)((uint8_t *)r+span_offset):
+            os_owner_memory(span_bytes,0,OS_MEMORY_EL0_READ);
+        if(!spans)return 0;
+    }
+    for(unsigned i=0;i<inputs;++i)spans[i]=(struct ss_span){(void *)(uintptr_t)in[i].address,in[i].bytes};
+    for(unsigned i=0;i<outputs;++i)spans[inputs+i]=(struct ss_span){(void *)(uintptr_t)out[i].address,out[i].bytes};
+    grant.regions=span_bytes?spans:NULL;
+    grant.region_count=inputs+outputs;
+    *r=(struct ss_result){SS_RESULT_MAGIC,SS_RESULT_VERSION,result_bytes,board.session.epoch,
         board.session.generation,0,0};
     struct ss_result *fixed=(void *)ss_result_record;
-    const uint64_t location[2]={(uintptr_t)r,sizeof(*r)+run->result_bytes};
+    const uint64_t location[2]={(uintptr_t)r,result_bytes};
     *fixed=(struct ss_result){SS_RESULT_MAGIC,SS_RESULT_VERSION,OS_RESULT_FIXED_BYTES,board.session.epoch,
         board.session.generation,SS_RESULT_PUBLISHED,sizeof(location)};
     memcpy(fixed+1,location,sizeof(location));
@@ -279,7 +294,7 @@ static int application_wait_event(uint64_t until,int (*ready)(void *),void *cont
     os_wait_begin(&self);
     int result=0;
     const int kept=is_main&&atomic_exchange_explicit(&main_wake_pending,0,memory_order_acq_rel);
-    if(!kept&&!(ready&&ready(context))){
+    if(!kept&&!(ready&&SS_STACK_CALL(app_wait_ready,ready)(context))){
         result=is_main?sunstone_deadline_wait_until(until):
                        sunstone_deadline_task_wait_until(until,SS_NOTIFY_DEADLINE);
     }
@@ -289,11 +304,11 @@ static int application_wait_event(uint64_t until,int (*ready)(void *),void *cont
 static int call_unless(void *context)
 {
     int (**unless)(void)=context;
-    return (*unless)();
+    return SS_STACK_CALL(app_wait_unless,*unless)();
 }
 static int application_wait_until_unless(uint64_t until,int (*unless)(void))
 {
-    return application_wait_event(until,unless?call_unless:NULL,&unless,0);
+    return application_wait_event(until,unless?SS_STACK_BIND(app_wait_ready,call_unless):NULL,&unless,0);
 }
 static int application_wait_until(uint64_t until){return application_wait_until_unless(until,NULL);}
 
@@ -323,7 +338,7 @@ int ss_time_wait(uint64_t generation,uint64_t until_us)
 {
     while(!time_generation_changed(&generation)){
         if(sunstone_deadline_now_us()>=until_us)return 0;
-        if(application_wait_event(until_us,time_generation_changed,&generation,1)==SUNSTONE_DEADLINE_ERROR)return 0;
+        if(application_wait_event(until_us,SS_STACK_BIND(app_wait_ready,time_generation_changed),&generation,1)==SUNSTONE_DEADLINE_ERROR)return 0;
     }
     return 1;
 }
@@ -335,12 +350,16 @@ static void application_wait_for(int (*done)(void),uint32_t failure)
     uint64_t until=board.session.deadline_us-10000;
     const uint64_t finish=atomic_load_explicit(&finish_by,memory_order_acquire);
     if(finish&&finish<until)until=finish;
-    while(!done()){
+    while(!SS_STACK_CALL(app_wait_done,done)()){
         if(ss_live()<0||a733_smp_counter()/24>=until)ss_fail(failure);
         ss_progress();
         if(application_wait_until_unless(until,done)==SUNSTONE_DEADLINE_ERROR)ss_fail(failure);
     }
 }
+#define application_wait_for(callback, failure) do { \
+    SS_STACK_TARGET(app_wait_unless, callback); \
+    application_wait_for(SS_STACK_BIND(app_wait_done, callback), failure); \
+} while (0)
 #endif
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
 #include "owner-wakes.h"
@@ -364,7 +383,7 @@ static _Noreturn void usb_empty_measure(void)
     while(a733_smp_counter()/24<end){
         if(ss_live()<0)ss_fail(0x750);
         ss_progress();
-        if(application_wait_until_unless(end,usb_empty_never)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x750);
+        if(application_wait_until_unless(end,SS_STACK_BIND(app_wait_unless,usb_empty_never))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x750);
     }
     os_usb_empty_observe(after);
     if(os_usb_failure_state()&4u)usb_port_report();
@@ -394,7 +413,7 @@ static _Noreturn void usb_port_report(void)
         if(ss_live()<0||a733_smp_counter()/24>=limit)
             ss_fail_value(0x792|(uint32_t)board.typec.provider.device_id<<16,os_usb_host_state());
         ss_progress();
-        if(application_wait_until_unless(limit,usb_port_mounted)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x792);
+        if(application_wait_until_unless(limit,SS_STACK_BIND(app_wait_unless,usb_port_mounted))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x792);
     }
     uint8_t report[256];const size_t bytes=os_usb_port_report(report,sizeof(report));
     if(!bytes)ss_fail(0x793);
@@ -410,7 +429,7 @@ static _Noreturn void usb_inventory(uint32_t observation_us)
     while(a733_smp_counter()/24<end){
         if(ss_live()<0)ss_fail(0x795);
         ss_progress();
-        if(application_wait_until_unless(end,usb_empty_never)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x795);
+        if(application_wait_until_unless(end,SS_STACK_BIND(app_wait_unless,usb_empty_never))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x795);
     }
     os_usb_inventory_request();
     application_wait_for(os_usb_inventory_ready,0x795);
@@ -518,7 +537,7 @@ void os_application_host_observed(int ready)
 #endif
     enum a733_usb2_device_kind expected=(grant.devices&SS_DEVICE_USB_KEYBOARD)?A733_USB2_DEVICE_DUAL:A733_USB2_DEVICE_MSC;
     if(a733_usb2_device_kind(&board.host)!=expected){board_fail(NULL);return;}
-    int live=board.host.core.ops.live?board.host.core.ops.live(board.host.core.context,
+    int live=board.host.core.ops.live?SS_STACK_CALL(a733_xhci.live, board.host.core.ops.live)(board.host.core.context,
         board.host.core.generation,board.host.platform.config.lifetime_deadline):-1;
     if(live<0){atomic_store_explicit(&observed_until,0,memory_order_release);os_wake(main_task);return;}
     if(!live)return;
@@ -579,7 +598,7 @@ static void peer_entry(void *context)
         if(sunstone_deadline_task_wait_until(board.session.deadline_us,SS_NOTIFY_DEADLINE)==SUNSTONE_DEADLINE_ERROR)
             ss_fail(0x758);
     }
-    peer->declaration->main(&peer->grant);
+    SS_STACK_CALL(app_gpu_peer.main,peer->declaration->main)(&peer->grant);
     /* Returning from the entry does not release a GPU-owned buffer. */
     if (!peer_queue || !peer->client) ss_fail(0x75a);
     while (atomic_load(&peer_queue->clients[peer->client].client_owed)) {
@@ -609,7 +628,7 @@ static void main_entry(void *unused)
     int live;
     while(!(live=application_entry_ready())){
         ss_progress();
-        if(application_wait_until_unless(board.session.deadline_us-10000,live_changed)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);
+        if(application_wait_until_unless(board.session.deadline_us-10000,SS_STACK_BIND(app_wait_unless,live_changed))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);
         if(a733_smp_counter()/24>=board.session.deadline_us-10000&&application_entry_ready()!=1)ss_fail(0x750);
     }
     if(live<0)ss_fail(0x750);
@@ -638,7 +657,7 @@ static void main_entry(void *unused)
     atomic_store_explicit(&finish_by,grant.finish_by_us,memory_order_release);
     /* Opted-in constructors run with the same task, TLS and grant as main. */
     for (void (*const *entry)(void) = __app_task_init_start; entry != __app_task_init_end; ++entry)
-        (*entry)();
+        SS_STACK_CALL(app_task_init.call,*entry)();
 #ifdef SUNSTONE_A733_OS_GPU
     for (unsigned i = 0; i < gpu_peer_count; ++i) gpu_peers[i].grant.finish_by_us = grant.finish_by_us;
     atomic_store_explicit(&peer_ready, 1, memory_order_release);
@@ -675,13 +694,12 @@ int os_application_deadline(void)
 }
 int os_large_prepare(void);
 const uint64_t *os_large_tag(void);
-/* The main task's placement (ss_main_task), with the defaults of an application that makes no placement call: priority 2,
- * below the interrupt-driven OS service tasks (3 to 5) and level with the storage tasks; configMINIMAL_STACK_SIZE, 512
- * eight-byte words; any Cortex-A55 core but the service core, the affinity of every task the application creates without
- * one (A733_SMP_APPLICATION_MASK). */
-static struct { unsigned priority; uint32_t stack_bytes, affinity; } placement={2,4096,A733_SMP_APPLICATION_MASK};
+/* Without a placement call, the main task uses the linked stack bound when
+ * available, priority 2 alongside the storage tasks, and the application
+ * affinity shared by tasks without an explicit placement. */
+static struct { unsigned priority; uint32_t stack_bytes, affinity; } placement={
+    2,0,A733_SMP_APPLICATION_MASK};
 static uint32_t main_affinity;
-static StackType_t static_stack[4096/sizeof(StackType_t)];
 static StaticTask_t main_task_state;
 SS_LINKED_TASKS(application_main, main_task_state);
 /* Set before the scheduler starts when the main task or a task of the init hook may run on a Cortex-A76 core: the thermal
@@ -715,8 +733,7 @@ static int hook_refused;
 int ss_main_task(unsigned priority,uint32_t stack_bytes,uint32_t affinity)
 {
     if(!os_space_app_init_active)return -1;
-    const uint64_t most=os_large_main_stack()?UINT64_C(0x200000):sizeof(static_stack);
-    if(!priority||priority>=configMAX_PRIORITIES||stack_bytes<sizeof(static_stack)||stack_bytes>most||
+    if(!priority||priority>=configMAX_PRIORITIES||stack_bytes<configMINIMAL_STACK_SIZE*sizeof(StackType_t)||
        stack_bytes%sizeof(StackType_t)||!affinity||(affinity&~0xffu)){hook_refused=1;return -1;}
     const __typeof__(placement) before=placement;
     placement.priority=priority;placement.stack_bytes=stack_bytes;placement.affinity=affinity;
@@ -756,16 +773,8 @@ int os_application_prepare(void)
     }
     grant.devices=os_session_devices();
     if(!place())return 0;
-    /* The spans: the session's inputs, then its outputs, in run-description order. The table holds SS_SESSION_FACTS_MAX
-     * spans, more than a session page holds. */
-    unsigned inputs=0,outputs=0,spans=0;
-    const struct ss_input_fact *in=os_session_inputs(&inputs);const struct ss_output_fact *out=os_session_outputs(&outputs);
     const struct ss_run_fact *run=os_session_run();
-    if(!run||inputs+outputs>SS_SESSION_FACTS_MAX)return 0;
-    grant.regions=ss_grant_spans;
-    for(unsigned i=0;i<inputs;++i)ss_grant_spans[spans++]=(struct ss_span){(void *)(uintptr_t)in[i].address,in[i].bytes};
-    for(unsigned i=0;i<outputs;++i)ss_grant_spans[spans++]=(struct ss_span){(void *)(uintptr_t)out[i].address,out[i].bytes};
-    grant.region_count=spans;
+    if(!run)return 0;
     if(grant.devices&SS_DEVICE_AUDIO_I2S)grant.capture_frames=s->audio.capture_samples;
     if(grant.devices&SS_DEVICE_AUDIO_HEADSET){
         if(!os_headset_capture_frames||!os_headset_capture_frames(&grant.capture_frames))return 0;
@@ -797,10 +806,22 @@ int os_application_prepare(void)
         os_space_app_init_active=0;
         if(hook_refused)return 0;
     }
+    uint32_t stack_bytes[configNUMBER_OF_CORES] = {placement.stack_bytes};
+#ifdef SUNSTONE_NATIVE_PASSIVE_IDLE_STACK
+    extern const volatile uint32_t os_main_app_stack_bytes, os_gpu_peer_stack_bytes;
+    uint32_t main_measured=os_main_app_stack_bytes;
+    if(main_measured>stack_bytes[0])stack_bytes[0]=main_measured;
+#endif
+    if(!stack_bytes[0])stack_bytes[0]=configMINIMAL_STACK_SIZE*sizeof(StackType_t);
+    void *stacks[sizeof stack_bytes/sizeof stack_bytes[0]];
+    unsigned stack_count=1;
 #ifdef SUNSTONE_A733_OS_GPU
     const struct ss_gpu_share *declarations;
     unsigned count;
     if (!peer_declarations(&declarations, &count) || count != gpu_peer_count) return 0;
+#ifdef SUNSTONE_NATIVE_PASSIVE_IDLE_STACK
+    const uint32_t peer_measured = os_gpu_peer_stack_bytes;
+#endif
     for (unsigned i = 0; i < count; ++i) {
         struct gpu_peer *peer = &gpu_peers[i];
         const struct ss_gpu_share *declaration = peer->declaration;
@@ -809,19 +830,27 @@ int os_application_prepare(void)
         for (unsigned j = 0; j < i; ++j)
             if (!strcmp(declaration->name, declarations[j].name)) return 0;
         grant.worker_cores &= ~(1u << peer->grant.main_core);
+        uint32_t bytes = declaration->stack_bytes;
+#ifdef SUNSTONE_NATIVE_PASSIVE_IDLE_STACK
+        if (peer_measured > bytes) bytes = peer_measured;
+#endif
+        stack_bytes[stack_count++] = bytes;
     }
+#endif
+    if (!os_large_application_stacks(stack_bytes, stacks, stack_count)) return 0;
+#ifdef SUNSTONE_A733_OS_GPU
     for (unsigned i = 0; i < count; ++i) {
         struct gpu_peer *peer = &gpu_peers[i];
         const struct ss_gpu_share *declaration = peer->declaration;
         peer->task = xTaskCreateStaticAffinitySet(peer_entry, declaration->name,
-            declaration->stack_bytes / sizeof(StackType_t), peer, declaration->priority,
-            peer->stack, &peer->task_state, (UBaseType_t)1 << peer->grant.main_core);
+            stack_bytes[i + 1] / sizeof(StackType_t), peer, declaration->priority,
+            stacks[i + 1], &peer->task_state, (UBaseType_t)1 << peer->grant.main_core);
         if (!peer->task) return 0;
         ss_large_attach(peer->task);
     }
 #endif
-    main_task=xTaskCreateStaticAffinitySet(main_entry,ss_application.name,placement.stack_bytes/sizeof(StackType_t),NULL,
-        placement.priority,os_large_main_stack()?(StackType_t *)os_large_main_stack():static_stack,&main_task_state,
+    main_task=xTaskCreateStaticAffinitySet(main_entry,ss_application.name,stack_bytes[0]/sizeof(StackType_t),NULL,
+        placement.priority,stacks[0],&main_task_state,
         (UBaseType_t)main_affinity);
     if(!main_task)return 0;
     ss_large_attach(main_task);     /* the main task runs in the application's address space */
@@ -902,7 +931,7 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
          * ends one second before the supervisor's cutoff, where the check above names the unmet conditions. */
         uint64_t giveup=os_cpu_return_cutoff()/24-OS_NPU_RETIREMENT_MARGIN_TICKS/24;
         if(grant.finish_by_us&&grant.finish_by_us-OS_NPU_RETIREMENT_MARGIN_TICKS/24<giveup)giveup=grant.finish_by_us-OS_NPU_RETIREMENT_MARGIN_TICKS/24;
-        if(application_wait_until_unless(giveup,npu_retired)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);
+        if(application_wait_until_unless(giveup,SS_STACK_BIND(app_wait_unless,npu_retired))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);
     }
     /* The Wi-Fi credential does not leave RAM here: the wipe's cache maintenance (dc civac) traps at EL0, where
      * this task runs. The radio owner and the return supervisor, both EL1, wipe once os_application_finished()
@@ -983,7 +1012,7 @@ int ss_host_recv(struct ss_host_request *request,uint32_t wait_us)
      * a USB event the OS reports, does not end the call. */
     for(uint64_t until=a733_smp_counter()/24+wait_us;state==HOST_EMPTY&&wait_us&&a733_smp_counter()/24<until&&board_live(NULL);){
         /* The offer wakes only a registered waiter: test the mailbox again once registered. */
-        if(application_wait_until_unless(until,host_request_pending)==SUNSTONE_DEADLINE_ERROR)return -1;
+        if(application_wait_until_unless(until,SS_STACK_BIND(app_wait_unless,host_request_pending))==SUNSTONE_DEADLINE_ERROR)return -1;
         state=atomic_load_explicit(&mailbox.state,memory_order_seq_cst);
     }
     if(!board_live(NULL))return -1;

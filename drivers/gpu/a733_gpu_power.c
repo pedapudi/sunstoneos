@@ -1,3 +1,4 @@
+#include "sunstone_stack_callbacks.h"
 #include "a733_gpu_power.h"
 #include "a733_range.h"
 #include <stddef.h>
@@ -184,7 +185,7 @@ static int core_admitted(const struct a733_gpu_power *s)
 static int clock_read(struct a733_gpu_power *s)
 {
     uint64_t now;
-    if (!s->ops.now(s->context, &now)) { fail(s, A733_GPU_POWER_IO); return 0; }
+    if (!SS_STACK_CALL(a733_gpu_power_ops.now, s->ops.now)(s->context, &now)) { fail(s, A733_GPU_POWER_IO); return 0; }
     if (now < s->last_now) { fail(s, A733_GPU_POWER_CLOCK); return 0; }
     s->last_now = now;
     if (now >= s->deadline) { fail(s, A733_GPU_POWER_TIMEOUT); return 0; }
@@ -262,7 +263,7 @@ enum a733_gpu_power_result a733_gpu_power_poll(struct a733_gpu_power *s)
     if (on && !s->lease_attempted) {
         struct a733_gpu_power_resources r = {0};
         s->lease_attempted = 1;
-        if (!s->ops.acquire(s->context, &r)) return fail(s, A733_GPU_POWER_IO);
+        if (!SS_STACK_CALL(a733_gpu_power_ops.acquire, s->ops.acquire)(s->context, &r)) return fail(s, A733_GPU_POWER_IO);
         s->lease_held = 1;
         /* The GPU core runs from PLL_GPU0 under the LOCAL lease; no PERI0
          * parent is held, so only the supply is required. */
@@ -340,7 +341,7 @@ enum a733_gpu_power_result a733_gpu_power_poll(struct a733_gpu_power *s)
                     if(s->sample_run<3)return fail(s,A733_GPU_POWER_LOCK);
                 }else{
                     uint32_t value;
-                    if(!s->ops.read(s->context,p->bank,p->offset,&value))return fail(s,A733_GPU_POWER_IO);
+                    if(!SS_STACK_CALL(a733_gpu_power_ops.read, s->ops.read)(s->context,p->bank,p->offset,&value))return fail(s,A733_GPU_POWER_IO);
                     ++s->sample_reads;s->last_value=s->pll_word=value;
                     s->sample_run=value&p->mask?s->sample_run+1:0;
                     if(!clock_read(s))return A733_GPU_POWER_FAULT;
@@ -352,7 +353,7 @@ enum a733_gpu_power_result a733_gpu_power_poll(struct a733_gpu_power *s)
                 }
             }else{
                 uint32_t value;
-                if(!s->ops.read(s->context,p->bank,p->offset,&value))return fail(s,A733_GPU_POWER_IO);
+                if(!SS_STACK_CALL(a733_gpu_power_ops.read, s->ops.read)(s->context,p->bank,p->offset,&value))return fail(s,A733_GPU_POWER_IO);
                 ++s->sample_reads;s->last_value=value;
                 s->clock_update_reads[slot&1]=s->sample_reads;
                 if(!clock_read(s))return A733_GPU_POWER_FAULT;
@@ -367,7 +368,7 @@ enum a733_gpu_power_result a733_gpu_power_poll(struct a733_gpu_power *s)
             struct a733_gpu_spin stall = {0};
             uint32_t value = 0, reads = 0, run = 0;
             while (reads < p->value && (p->kind == LOCK ? run < 3 : !reads || (value & p->mask))) {
-                if (!s->ops.read(s->context, p->bank, p->offset, &value)) return fail(s, A733_GPU_POWER_IO);
+                if (!SS_STACK_CALL(a733_gpu_power_ops.read, s->ops.read)(s->context, p->bank, p->offset, &value)) return fail(s, A733_GPU_POWER_IO);
                 ++reads;
                 s->last_value = value;
                 if (!clock_read(s)) return A733_GPU_POWER_FAULT;
@@ -398,9 +399,9 @@ enum a733_gpu_power_result a733_gpu_power_poll(struct a733_gpu_power *s)
         uint32_t value = 0;
         int ok;
         if (p->kind == UPDATE)
-            ok = s->ops.update(s->context, p->bank, p->offset, p->mask, p->value);
+            ok = SS_STACK_CALL(a733_gpu_power_ops.update, s->ops.update)(s->context, p->bank, p->offset, p->mask, p->value);
         else {
-            ok = s->ops.read(s->context, p->bank, p->offset, &value);
+            ok = SS_STACK_CALL(a733_gpu_power_ops.read, s->ops.read)(s->context, p->bank, p->offset, &value);
             if (ok) s->last_value = value;
         }
         if (!ok) return fail(s, A733_GPU_POWER_IO);
@@ -437,7 +438,7 @@ enum a733_gpu_power_result a733_gpu_power_poll(struct a733_gpu_power *s)
         ++s->index;
     }
     if (!on) {
-        if (!s->ops.release(s->context)) return fail(s, A733_GPU_POWER_IO);
+        if (!SS_STACK_CALL(a733_gpu_power_ops.release, s->ops.release)(s->context)) return fail(s, A733_GPU_POWER_IO);
         s->lease_held = 0;
         if (!clock_read(s)) return A733_GPU_POWER_FAULT;
     }

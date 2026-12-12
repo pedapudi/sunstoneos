@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "a733_power_domains_native.h"
+#include "sunstone_stack_callbacks.h"
 #include "aarch64_device_memory.h"
 #include "a733_mapping_check.h"
 #include "a733_mmio.h"
@@ -46,7 +47,11 @@ static void notify(void *v)
 int a733_power_domains_native_init(struct a733_power_domains_native *n,void *task)
 {
     if(!n || n->initialized || !task || xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED)return 0;
-    *n=(struct a733_power_domains_native){.operations={read32,write32,notify},.task=task,.initialized=1,
+    *n=(struct a733_power_domains_native){.operations={
+        .read=SS_STACK_BIND(a733_power_domain_ops.read, read32),
+        .write=SS_STACK_BIND(a733_power_domain_ops.write, write32),
+        .notify=SS_STACK_BIND(a733_power_domain_ops.notify, notify),
+    },.task=task,.initialized=1,
         .mapped=mapped()};
     return 1;
 }

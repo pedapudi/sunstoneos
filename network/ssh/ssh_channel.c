@@ -1,13 +1,23 @@
 /* Session channels (RFC 4254 5, 6): a shell's line editor and commands from the server's table, run by a shell line or
  * an exec request (docs/designs/ssh.md 7, 8). */
 #include "ssh_internal.h"
+#include <sunstone_stack_callbacks.h>
 
+#ifdef SSH_NO_FILE_PROVIDER
+/* No channel in this composition can enter file transfer mode. */
+static inline bool ssh_sftp_start(struct ssh_chan *ch) { (void)ch; return false; }
+static inline bool ssh_sftp_poll(struct ssh_chan *ch) { (void)ch; return false; }
+static inline void ssh_sftp_free(struct ssh_chan *ch) { (void)ch; }
+#endif
 
 #define DATA_HEADER 9u          /* type, recipient channel, string length */
 #define EXT_HEADER 13u          /* the same with the data type code */
 
-static void *zalloc(struct ssh_conn *c, size_t n) { return c->server->env.alloc(c->server->env.ctx, n); }
-static void release(struct ssh_conn *c, void *p, size_t n) { if (p) c->server->env.release(c->server->env.ctx, p, n); }
+static void *zalloc(struct ssh_conn *c, size_t n) { return SS_STACK_CALL(ssh_env.alloc, c->server->env.alloc)(c->server->env.ctx, n); }
+static void release(struct ssh_conn *c, void *p, size_t n)
+{
+    if (p) SS_STACK_CALL(ssh_env.release, c->server->env.release)(c->server->env.ctx, p, n);
+}
 
 static struct ssh_chan *find(struct ssh_conn *c, uint32_t id)
 {

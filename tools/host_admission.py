@@ -123,14 +123,18 @@ def image_facts(image, tree=ROOT):
         elf = ELFFile(stream)
         profile = symbol_bytes(elf, 'os_contract_profile')
         marker = symbol_bytes(elf, 'os_cpu_return_watchdog')
-        application = load('host_admission_records', tree / 'apps/os/host.py').image_info(image)['application']
+        host = load('host_admission_records', tree / 'apps/os/host.py')
+        info = host.image_info(image)
+        application, symbols = info['application'], info['symbols']
         if application is None or profile is None or marker is None:
             raise Unavailable('not a returning OS image with an application')
         import struct
         return {'application': application, 'contract_magic': returning_magic(profile),
                 'contract_magics': profile,
                 'profile': [m for m in struct.unpack_from('<%dQ' % (len(profile) // 8), profile) if m],
-                'seconds': struct.unpack_from('<5Q', marker)[4]}
+                'seconds': struct.unpack_from('<5Q', marker)[4],
+                'session_staging': getattr(host, 'STAGING_BYTES', 1 << 16),
+                'session_storage': host.session_capacity(symbols) if 'os_session_storage_bytes' in symbols else None}
 
 
 def npu_data_source(image):
@@ -252,18 +256,22 @@ def build_harness(image, build=None, cache=None, *, source_tree=None, image_orig
     # SUNSTONE_A733_OS_CPU_RETURN and a patched admission unit; every later image compiles apps/os/admission.c.
     returning = '-DSUNSTONE_A733_OS_CPU_RETURN=1' in defines
     admission = build_dir / 'os-image/return-admission.c' if returning else source / 'apps/os/admission.c'
+    facts = image_facts(image, tool_tree)
+    harness_defines = [*defines, f'-DHOST_SESSION_STAGING_BYTES={facts["session_staging"]}']
     # The image's own tree lists its admission units (apps/os/host-admission-units.txt), so the harness follows a tree that
     # adds one. A unit marked quiet is compiled without the breadcrumb writes: they are aarch64 assembly, and the host keeps
     # no failure record. The NPU declaration check runs with the image's own NPU data, read from its ELF.
     quiet = [d for d in defines if d != '-DSUNSTONE_CRUMBS=1']
-    units = [(admission, defines), (build_id, defines), (tool_tree / 'tools/host_admission.c', defines)]
+    units = [(admission, defines), (build_id, defines), (tool_tree / 'tools/host_admission.c', harness_defines)]
     for unit in source_units(source):
         units.append((source / unit[0], quiet if 'quiet' in unit[1:] else defines))
     for path, _ in units:
         if not path.is_file():
             raise Unavailable('missing admission source %s' % path)
     if source_tree is None:
-        key = harness_key(image, [p for p, _ in units] + [tool_tree / 'tools/host_admission_io.c', Path(__file__)])
+        key = harness_key(image, [p for p, _ in units] + [tool_tree / 'tools/host_admission_io.c',
+                                                        tool_tree / 'apps/os/host.py', tool_tree / 'tools/memory_layout.py',
+                                                        Path(__file__)])
         out = cache / (digest[:24] + '-' + key[:8])
     else:
         out = pinned
@@ -299,7 +307,11 @@ def compile_harness(out, image, source, tool_tree, units, defines, includes):
     if done.returncode:
         raise Unavailable('cannot compile the application record: %s' % done.stderr.strip()[:400])
     objects.append(out / 'application.o')
-    (out / 'starts.c').write_text(''.join('int %s(void) { return 1; }\n' % name for name in linked_starts(image)) or 'typedef int none;\n')
+    starts = ''.join('int %s(void) { return 1; }\n' % name for name in linked_starts(image))
+    if facts['session_storage'] is not None:
+        starts += ('#include <stddef.h>\n'
+                   f'size_t os_session_storage_bytes(void) {{ return {facts["session_storage"]}; }}\n')
+    (out / 'starts.c').write_text(starts or 'typedef int none;\n')
     done = run([*cc, '-c', out / 'starts.c', '-o', out / 'starts.o'])
     if done.returncode:
         raise Unavailable('cannot compile the linked start entries: %s' % done.stderr.strip()[:400])

@@ -1,6 +1,7 @@
 #include "device_memory_pool.h"
 #include "a733_memory_critical.h"
 #include "a733_range.h"
+#include <limits.h>
 #if defined(__aarch64__) && !defined(__linux__)
 #include "aarch64_device_memory.h"
 #define DEVICE_MEMORY_NATIVE 1
@@ -32,6 +33,8 @@ static int output_ok(const struct device_memory_pool *p, const void *out, size_t
     uintptr_t a = (uintptr_t)out;
     return out && a <= UINTPTR_MAX - bytes &&
         !a733_extents_overlap_prechecked(a, bytes, (uintptr_t)p, sizeof(*p)) &&
+        !a733_extents_overlap_prechecked(a, bytes, (uintptr_t)p->allocations,
+                                        p->allocation_capacity * sizeof(*p->allocations)) &&
         !a733_extents_overlap_prechecked(a, bytes, p->backing.cpu, p->backing.bytes);
 }
 
@@ -53,31 +56,40 @@ static int clean(uintptr_t cpu, size_t bytes)
  * so a pool never takes an alignment or cache rule that the header does not
  * define. checks/memory-reservations.c passes an out-of-range class. */
 int device_memory_pool_init_typed(struct device_memory_pool *p, uintptr_t cpu, uint64_t physical,
-    size_t bytes, enum device_memory_class memory_class, enum device_memory_type memory_type)
+    size_t bytes, enum device_memory_class memory_class, enum device_memory_type memory_type,
+    struct device_memory_allocation *records, size_t count)
 {
+    const size_t pages = device_memory_record_count(bytes);
+    if (!count || count > pages || pages > UINT_MAX || count > SIZE_MAX / sizeof(*records)) return 0;
+    const size_t record_bytes = count * sizeof(*records);
+    const uintptr_t record_base = (uintptr_t)records;
     if (!p || p->initialized || !cpu || !bytes ||
         ((cpu | physical | bytes) & (DEVICE_MEMORY_PAGE - 1)) ||
-        bytes > DEVICE_MEMORY_MAX_PAGES * DEVICE_MEMORY_PAGE ||
         cpu > UINTPTR_MAX - bytes || physical > UINT64_MAX - bytes ||
         (uintptr_t)p > UINTPTR_MAX - sizeof(*p) ||
+        !records || record_base % _Alignof(struct device_memory_allocation) || record_base > UINTPTR_MAX - record_bytes ||
         a733_extents_overlap_prechecked(cpu, bytes, (uintptr_t)p, sizeof(*p)) ||
+        a733_extents_overlap_prechecked(cpu, bytes, record_base, record_bytes) ||
+        a733_extents_overlap_prechecked((uintptr_t)p, sizeof(*p), record_base, record_bytes) ||
         (unsigned)memory_class > DEVICE_MEMORY_CLASS_DMA32 ||
         (unsigned)memory_type > DEVICE_MEMORY_NON_CACHEABLE) return 0;
     *p = (struct device_memory_pool){.backing = {cpu, physical, bytes}, .next_generation = 1,
+                                    .allocations = records, .allocation_capacity = (unsigned)count,
                                     .initialized = 1, .memory_class = memory_class,
                                     .memory_type = memory_type};
     return 1;
 }
 int device_memory_pool_init(struct device_memory_pool *p, uintptr_t cpu,
-                            uint64_t physical, size_t bytes)
+                            uint64_t physical, size_t bytes, struct device_memory_allocation *records, size_t count)
 {
     return device_memory_pool_init_typed(p, cpu, physical, bytes, DEVICE_MEMORY_CLASS_NONE,
-                                         DEVICE_MEMORY_WRITE_BACK);
+                                         DEVICE_MEMORY_WRITE_BACK, records, count);
 }
 
 static int lease_ok(const struct device_memory_pool *p, struct device_memory_lease l)
 {
-    return l.pool == (uintptr_t)p && l.owner && l.generation && l.slot < DEVICE_MEMORY_MAX_ALLOCATIONS;
+    return l.pool == (uintptr_t)p && l.owner && l.generation &&
+        l.slot < __atomic_load_n(&p->issued, __ATOMIC_ACQUIRE);
 }
 
 /* The held slot a lease names, or NULL. The ledger calls it inside the
@@ -92,14 +104,21 @@ static struct device_memory_allocation *slot(struct device_memory_pool *p, struc
 
 /* Free a slot. Clearing the generation first, ordered before the other
  * stores, makes a concurrent describe that read any cleared field refuse. */
-static void free_slot(struct device_memory_allocation *a)
+static void free_slot(struct device_memory_pool *p, unsigned index)
 {
+    struct device_memory_allocation *a = &p->allocations[index];
     STORE(a->generation, 0);
     __atomic_thread_fence(__ATOMIC_RELEASE);
     STORE(a->owner, 0);
     STORE(a->first, 0);
     STORE(a->pages, 0);
     STORE(a->state, DEVICE_MEMORY_FREE);
+    if (a->previous) p->allocations[a->previous - 1].next = a->next;
+    else p->active = a->next;
+    if (a->next) p->allocations[a->next - 1].previous = a->previous;
+    a->previous = 0;
+    a->next = p->available;
+    p->available = index + 1;
 }
 
 struct device_memory_allocation *device_memory_lookup(struct device_memory_pool *p,
@@ -142,28 +161,29 @@ int device_memory_describe(const struct device_memory_pool *p, struct device_mem
  * extent; alignment can skip more free pages, but never causes another scan of
  * the same blocking extent. Returns the first page, or UINT32_MAX. Call inside
  * the critical section. */
-static unsigned place(const struct device_memory_pool *p, unsigned pages, size_t alignment)
+static unsigned place(const struct device_memory_pool *p, unsigned pages, size_t alignment,
+                      unsigned *previous, unsigned *next)
 {
     unsigned total = (unsigned)(p->backing.bytes / DEVICE_MEMORY_PAGE), first = 0;
-    uint64_t address = p->backing.physical;
-    for (unsigned attempt = 0; attempt <= DEVICE_MEMORY_MAX_ALLOCATIONS; ++attempt) {
+    unsigned before = 0;
+    for (unsigned current = p->active;;) {
         trace(2, 0);
-        uint64_t delta = (-(uint64_t)address) & (alignment - 1);
-        if (delta > p->backing.bytes || delta / DEVICE_MEMORY_PAGE > total - first) return UINT32_MAX;
+        uint64_t address = p->backing.physical + (uint64_t)first * DEVICE_MEMORY_PAGE;
+        uint64_t delta = (-address) & (alignment - 1);
+        if (delta / DEVICE_MEMORY_PAGE > total - first) return UINT_MAX;
         first += (unsigned)(delta / DEVICE_MEMORY_PAGE);
-        if (first > total || pages > total - first) return UINT32_MAX;
-        unsigned next = first;
-        for (unsigned i = 0; i < DEVICE_MEMORY_MAX_ALLOCATIONS; ++i) {
-            const struct device_memory_allocation *a = &p->allocations[i];
-            if (a->state != DEVICE_MEMORY_FREE && first < a->first + a->pages && a->first < first + pages &&
-                next < a->first + a->pages) next = a->first + a->pages;
+        if (pages > total - first) return UINT_MAX;
+        if (!current || first + pages <= p->allocations[current - 1].first) {
+            *previous = before;
+            *next = current;
+            return first;
         }
-        if (next == first) return first;
-        first = next;
-        if (first > total) return UINT32_MAX;
-        address = p->backing.physical + (uint64_t)first * DEVICE_MEMORY_PAGE;
+        const struct device_memory_allocation *a = &p->allocations[current - 1];
+        unsigned end = a->first + a->pages;
+        if (first < end) first = end;
+        before = current;
+        current = a->next;
     }
-    return UINT32_MAX;
 }
 
 int device_memory_acquire_aligned(struct device_memory_pool *p, uint64_t owner, size_t bytes,
@@ -176,18 +196,27 @@ int device_memory_acquire_aligned(struct device_memory_pool *p, uint64_t owner, 
         a733_extents_overlap_prechecked((uintptr_t)lease, sizeof(*lease), (uintptr_t)out, sizeof(*out))) return 0;
     size_t minimum = device_memory_class_alignment(p->memory_class, bytes);
     if (alignment < minimum) alignment = minimum;
-    if (alignment > (size_t)DEVICE_MEMORY_MAX_PAGES * DEVICE_MEMORY_PAGE ||
-        ((p->backing.cpu ^ p->backing.physical) & (alignment - 1))) return 0;
-    unsigned pages = (unsigned)((bytes + DEVICE_MEMORY_PAGE - 1) / DEVICE_MEMORY_PAGE);
-    unsigned index = 0, first = UINT32_MAX, dirty = 0;
+    if ((p->backing.cpu ^ p->backing.physical) & (alignment - 1)) return 0;
+    unsigned pages = (unsigned)((bytes - 1) / DEVICE_MEMORY_PAGE + 1);
+    unsigned index = 0, first = UINT_MAX, dirty = 0, previous, next;
     uint64_t generation = 0;
 
     enter();
-    while (index < DEVICE_MEMORY_MAX_ALLOCATIONS && p->allocations[index].state != DEVICE_MEMORY_FREE) ++index;
-    if (index < DEVICE_MEMORY_MAX_ALLOCATIONS && p->next_generation)
-        first = place(p, pages, alignment);
-    if (first != UINT32_MAX) {
+    if ((p->available || p->issued < p->allocation_capacity) && p->next_generation)
+        first = place(p, pages, alignment, &previous, &next);
+    if (first != UINT_MAX) {
+        const int fresh = !p->available;
+        if (fresh) index = p->issued;
+        else {
+            index = p->available - 1;
+            p->available = p->allocations[index].next;
+        }
         struct device_memory_allocation *a = &p->allocations[index];
+        a->previous = previous;
+        a->next = next;
+        if (previous) p->allocations[previous - 1].next = index + 1;
+        else p->active = index + 1;
+        if (next) p->allocations[next - 1].previous = index + 1;
         generation = p->next_generation++;
         /* A describe that read a field stored below also observes, after its
          * load barrier, the generation cleared by the slot's last release. */
@@ -197,20 +226,21 @@ int device_memory_acquire_aligned(struct device_memory_pool *p, uint64_t owner, 
         STORE(a->pages, pages);
         STORE(a->state, DEVICE_MEMORY_CPU);
         __atomic_store_n(&a->generation, generation, __ATOMIC_RELEASE);
+        if (fresh) __atomic_store_n(&p->issued, index + 1, __ATOMIC_RELEASE);
         /* Pages below the watermark can hold lines a previous holder left
          * dirty. */
         if (first < p->clean_end) dirty = p->clean_end - first < pages ? p->clean_end - first : pages;
         if (first + pages > p->clean_end) p->clean_end = first + pages;
     }
     leave();
-    if (first == UINT32_MAX) return 0;
+    if (first == UINT_MAX) return 0;
 
     struct device_memory_extent e = extent_of(p, first, pages);
     if (dirty && p->memory_type == DEVICE_MEMORY_WRITE_BACK &&
         !clean(e.cpu, (size_t)dirty * DEVICE_MEMORY_PAGE)) {
         /* No lease was handed out, so the slot is still this acquire's. */
         enter();
-        free_slot(&p->allocations[index]);
+        free_slot(p, index);
         leave();
         return 0;
     }
@@ -230,7 +260,7 @@ int device_memory_release(struct device_memory_pool *p, struct device_memory_lea
     enter();
     struct device_memory_allocation *a = slot(p, l);
     int done = a && a->state == DEVICE_MEMORY_CPU;
-    if (done) free_slot(a);
+    if (done) free_slot(p, l.slot);
     leave();
     return done;
 }

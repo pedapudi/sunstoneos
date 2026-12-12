@@ -39,7 +39,9 @@ MUTANTS = [
     ('another size is accepted', 'j->width!=h->width||j->height!=h->height||j->stride!=h->stride||fmt-1u!=h->format', '0'),
     ('a fault leaves the queue standing', '    for(uint64_t k=atomic_load(&ve.finished);k<atomic_load(&ve.submitted);++k)frame_done(k,-1);', '    (void)0;'),
     ('the parameter sets are left out of an IDR picture', 'const uint32_t hl=ordinal?0u:ve.h264.hlen;', 'const uint32_t hl=0u;'),
-    ('the completion is not acknowledged', 'if(o->write(&ve.h264.plat,VE_TOKEN,0xb1c,r->status&15u,ve.limit)!=1||', 'if(0||'),
+    ('the completion is not acknowledged',
+     'if(SS_STACK_CALL(a733_h264_encode_ops.write, o->write)(&ve.h264.plat,VE_TOKEN,0xb1c,r->status&15u,ve.limit)!=1||',
+     'if(0||'),
 ]
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument('--output', type=Path, required=True)

@@ -1,0 +1,15 @@
+--- a/newlib/libc/stdlib/wcsnrtombs.c
++++ b/newlib/libc/stdlib/wcsnrtombs.c
+@@ -71,4 +71,5 @@
+ #include <errno.h>
+ #include "local.h"
++#include "sunstone_stack_callbacks.h"
+ #include "../locale/setlocale.h"
+ 
+@@ -106,5 +107,5 @@
+       int count = ps->__count;
+       wint_t wch = ps->__value.__wch;
+-      int bytes = loc->wctomb (r, buff, *pwcs, ps);
++      int bytes = SS_STACK_CALL(newlib.locale.wctomb, loc->wctomb) (r, buff, *pwcs, ps);
+       if (bytes == -1)
+ 	{

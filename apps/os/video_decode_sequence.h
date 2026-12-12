@@ -97,7 +97,8 @@ static int sequence_write(void *cookie,uintptr_t address,unsigned width,uint32_t
         return a733_video_platform_native_write(cookie,address,width,value);
     uint32_t mask;
     if(sequence.completed>=sequence.pictures||
-       a733_video_platform_write_policy(address,width,value,a733_video_platform_native_read,cookie,&mask)!=1)return -1;
+       a733_video_platform_write_policy(address,width,value,
+           SS_STACK_BIND(a733_video_platform.write_policy_read, a733_video_platform_native_read),cookie,&mask)!=1)return -1;
     sequence.report->frame[sequence.completed].trigger=ss_counter_ticks();
     return a733_video_unit_native_write(address,width,mask,value);
 }
@@ -143,6 +144,14 @@ static int initialize_sequence(const struct a733_video_platform_config *config)
 {
     static const struct a733_h264_platform_ops ops={op_now,sequence_admit,sequence_attach,sequence_copy,
         op_enter,op_leave,a733_video_platform_native_read,sequence_write};
+    SS_STACK_TABLE(a733_video_unit_ops.now_us, ops, now_us);
+    SS_STACK_TABLE(a733_video_unit_ops.enter, ops, enter);
+    SS_STACK_TABLE(a733_video_unit_ops.leave, ops, leave);
+    SS_STACK_TABLE(a733_video_unit_ops.read, ops, read);
+    SS_STACK_TABLE(a733_video_unit_ops.write, ops, write);
+    SS_STACK_TABLE(a733_h264_platform_ops.admit, ops, admit);
+    SS_STACK_TABLE(a733_h264_platform_ops.memory, ops, memory);
+    SS_STACK_TABLE(a733_h264_platform_ops.copied, ops, copied);
     return a733_h264_platform_init(&vd.platform,config,&ops,NULL);
 }
 static int sequence_parse(sequence_job *job,const uint8_t *input,size_t bytes,
@@ -184,6 +193,14 @@ static int initialize_sequence(const struct a733_video_platform_config *config)
 {
     static const struct a733_hevc_platform_ops ops={op_now,sequence_admit,sequence_attach,sequence_copy,
         op_enter,op_leave,a733_video_platform_native_read,sequence_write};
+    SS_STACK_TABLE(a733_video_unit_ops.now_us, ops, now_us);
+    SS_STACK_TABLE(a733_video_unit_ops.enter, ops, enter);
+    SS_STACK_TABLE(a733_video_unit_ops.leave, ops, leave);
+    SS_STACK_TABLE(a733_video_unit_ops.read, ops, read);
+    SS_STACK_TABLE(a733_video_unit_ops.write, ops, write);
+    SS_STACK_TABLE(a733_hevc_platform_ops.admit, ops, admit);
+    SS_STACK_TABLE(a733_hevc_platform_ops.memory, ops, memory);
+    SS_STACK_TABLE(a733_hevc_platform_ops.copied, ops, copied);
     return a733_hevc_platform_init(&vd.platform,config,&ops,NULL);
 }
 static int sequence_parse(sequence_job *job,const uint8_t *input,size_t bytes)

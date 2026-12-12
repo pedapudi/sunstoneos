@@ -6,6 +6,7 @@
  * This header holds only the row and its consumer calls, so that consumer
  * headers such as a733_gpu_power.h can embed a row without including the PMIC
  * provider. The owner and its service task are in a733_power_domains.h. */
+#include "sunstone_stack_callbacks.h"
 #include <stdatomic.h>
 #include <stdint.h>
 
@@ -84,7 +85,7 @@ static inline int a733_power_domain_request(struct a733_power_domain_row *r, uns
     if ((atomic_load_explicit(&r->state, memory_order_acquire) >> 3) != g) return 0;
     atomic_store_explicit(&r->request, ((g + 1) & A733_POWER_ROW_GENERATION_MASK) << 1 | on,
                           memory_order_release);
-    r->notify(r->notify_context);
+    SS_STACK_CALL(a733_power_domain_ops.notify, r->notify)(r->notify_context);
     return 1;
 }
 /* The answer to the latest request: one acquire load of the service's word

@@ -26,7 +26,7 @@ static int empty(const struct device_memory_pool *p, uintptr_t start, size_t byt
 {
     return private_span(p, sizeof(*p)) && p->initialized == 1 && p->backing.cpu == start &&
         p->backing.physical == start && p->backing.bytes == bytes && p->next_generation == 1 &&
-        zero(p->allocations, sizeof(p->allocations));
+        !p->issued && !p->active && !p->available;
 }
 /* EL1 before publication and EL3 afterward: scalar reads of published private
  * state only. In particular, no RTOS, provider, translation or device call. */

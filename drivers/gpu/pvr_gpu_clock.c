@@ -6,6 +6,7 @@
  * Copyright (c) Imagination Technologies Ltd. All Rights Reserved.
  * Permission notice: drivers/gpu/LICENSE.pvr.
  */
+#include "sunstone_stack_callbacks.h"
 #include "pvr_gpu_clock.h"
 #include "pvr_internal.h"
 #include "a733_gpu_opp.h"
@@ -19,7 +20,7 @@ static int fail(struct pvr_gpu_clock *s,unsigned error)
 }
 static int now(struct pvr_gpu_clock *s,uint64_t *t)
 {
-    if(!s->ops.now(s->context,t) || *t<s->last_now || *t>=s->limit ||
+    if(!SS_STACK_CALL(pvr_gpu_clock_ops.now, s->ops.now)(s->context,t) || *t<s->last_now || *t>=s->limit ||
         (s->phase!=PVR_GPU_CLOCK_HELD && *t>=s->deadline))return fail(s,PVR_GPU_CLOCK_TIME);
     s->last_now=*t;return 1;
 }
@@ -77,24 +78,24 @@ int pvr_gpu_clock_poll(struct pvr_gpu_clock *s)
     switch(s->phase) {
     case PVR_GPU_CLOCK_HELD:return 1;
     case PVR_GPU_CLOCK_CLEAR_IDLE:case PVR_GPU_CLOCK_CLEAR_CANCEL:
-        if(!s->ops.sync_write(s->context,0))return fail(s,PVR_GPU_CLOCK_IO);
+        if(!SS_STACK_CALL(pvr_gpu_clock_ops.sync_write, s->ops.sync_write)(s->context,0))return fail(s,PVR_GPU_CLOCK_IO);
         ++s->phase;break;
     case PVR_GPU_CLOCK_SEND_IDLE:return send(s,0,t);
     case PVR_GPU_CLOCK_NOTIFY:return send(s,1,t);
     case PVR_GPU_CLOCK_SEND_CANCEL:return send(s,2,t);
     case PVR_GPU_CLOCK_PUBLISH:
-        if(!s->ops.publish(s->context,s->rate))return fail(s,PVR_GPU_CLOCK_IO);
+        if(!SS_STACK_CALL(pvr_gpu_clock_ops.publish, s->ops.publish)(s->context,s->rate))return fail(s,PVR_GPU_CLOCK_IO);
         ++s->phase;break;
     case PVR_GPU_CLOCK_WAIT_IDLE:case PVR_GPU_CLOCK_WAIT_CANCEL: {
         uint32_t ack=0;
-        if(!s->ops.sync_read(s->context,&ack))return fail(s,PVR_GPU_CLOCK_IO);
+        if(!SS_STACK_CALL(pvr_gpu_clock_ops.sync_read, s->ops.sync_read)(s->context,&ack))return fail(s,PVR_GPU_CLOCK_IO);
         if(now(s,&t)<0)return -1;
         if(!ack)return 0;
         if(ack!=1)return fail(s,PVR_GPU_CLOCK_ACK);
         unsigned cancel=s->phase==PVR_GPU_CLOCK_WAIT_CANCEL;
         if(!cancel) {
             uint32_t state;
-            if(!s->ops.power_state(s->context,&state))return fail(s,PVR_GPU_CLOCK_IO);
+            if(!SS_STACK_CALL(pvr_gpu_clock_ops.power_state, s->ops.power_state)(s->context,&state))return fail(s,PVR_GPU_CLOCK_IO);
             if(state!=2)return fail(s,PVR_GPU_CLOCK_STATE);
         }
         /* The fresh cancellation ack follows the notification in the same

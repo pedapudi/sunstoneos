@@ -20,6 +20,7 @@ a.output=a.output.resolve();a.source=a.source.resolve();a.spec=a.spec.resolve()
 root=pathlib.Path(__file__).resolve().parents[1]
 a.output.mkdir(parents=True,exist_ok=False)
 files=['include/bt_security.h','include/bt_security_port.h','include/sunstone_classic.h','include/sunstone_bonds.h','drivers/bluetooth/bt_bond_record.h','drivers/bluetooth/bt_security.c','checks/npu-startup-host/FreeRTOS.h','checks/npu-startup-host/task.h','apps/bluetooth/security-source.py','apps/bluetooth/security-source.json','checks/bt-acl-incoming.c','checks/bt-config-fixture.h','include/a733_uart.h','drivers/uart/a733_uart.c','include/bt_h4.h','include/bt_hci.h','include/bt_memory.h','include/bt_classic_memory.h','checks/bt-classic-fixture.h','include/a733_range.h',
+       'include/sunstone_stack_callbacks.h',
        'drivers/bluetooth/bt_h4.c','drivers/bluetooth/bt_hci.c','checks/bt-security-return.c','checks/bt-security-return.py','include/bt_acl.h','drivers/bluetooth/bt_acl.c']
 manifest={}
 for f in files:

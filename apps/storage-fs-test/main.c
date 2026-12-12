@@ -17,6 +17,7 @@
 #include "sunstone_app.h"
 #include "qualify.h"
 #include "fat32_rw.h"
+#include <sunstone_stack_callbacks.h>
 #include <string.h>
 
 #define MIB (UINT64_C(1) << 20)
@@ -67,7 +68,7 @@ static uint64_t part_base, part_sectors;
 static int mbr_partition(uint64_t *base, uint64_t *sectors)
 {
     static uint8_t mbr[512] __attribute__((aligned(64)));
-    if (device.read(device.context, 0, 1, mbr) != 1 || mbr[510] != 0x55 || mbr[511] != 0xaa) return 0;
+    if (SS_STACK_LOAD(fwr_device.read, device.read)(device.context, 0, 1, mbr) != 1 || mbr[510] != 0x55 || mbr[511] != 0xaa) return 0;
     unsigned found = 0;
     for (unsigned i = 0; i < 4; ++i) {
         const uint8_t *e = mbr + 446 + 16 * i;
@@ -87,6 +88,7 @@ static int mount_volume(void)
     c.cluster_buffer = cluster_buffer; c.cluster_buffer_bytes = sizeof cluster_buffer; c.fat_window = fat_window;
     c.recovery_bitmap = recovery_bitmap; c.recovery_bitmap_bytes = sizeof recovery_bitmap;
     c.grow_bytes = r.mode == 4 ? SFQ_LIMIT_BYTES : 64 * MIB;
+    SS_STACK_TARGET(fwr_config.now, 0);
     int rc = fwr_mount(&volume, &c);
     return rc ? rc : ss_fs_init_files(&fs, &volume, pool, file_buffer_bytes, file_buffers);
 }
@@ -136,7 +138,7 @@ static void raw_rates(uint64_t deadline)
     uint64_t t_all = 0;
     for (uint64_t at = first; at < first + sectors; at += run) {
         uint64_t t0 = ss_counter_ticks();
-        if (device.write_start(device.context, at, run, pool, 0) != 1 || device.write_status(device.context, 1) != 1) { r.raw_run_status = 3; break; }
+        if (SS_STACK_LOAD(fwr_device.write_start, device.write_start)(device.context, at, run, pool, 0) != 1 || SS_STACK_LOAD(fwr_device.write_status, device.write_status)(device.context, 1) != 1) { r.raw_run_status = 3; break; }
         uint64_t dt = ss_counter_ticks() - t0;
         t_all += dt; r.raw_run_bytes += 4 * MIB;
         if (dt > r.raw_run_max_ticks) r.raw_run_max_ticks = dt;
@@ -147,7 +149,7 @@ static void raw_rates(uint64_t deadline)
     t_all = 0;
     for (uint64_t at = first + sectors; at < first + 2 * sectors; at += 256) {
         uint64_t t0 = ss_counter_ticks();
-        if (device.write(device.context, at, 256, pool) != 1) { r.raw_piece_status = 3; break; }
+        if (SS_STACK_LOAD(fwr_device.write, device.write)(device.context, at, 256, pool) != 1) { r.raw_piece_status = 3; break; }
         t_all += ss_counter_ticks() - t0; r.raw_piece_bytes += 256 * 512;
         ss_progress();
     }
@@ -208,7 +210,14 @@ void storage_fs_main(const struct ss_grant *grant)
     if (rc) { r.status = E_MOUNT; r.detail = (uint64_t)-rc; finish_report(); }
     if (mode_id == 3) { const struct fwr_wear *w = fwr_wear(&volume); r.cut_recoveries = w->recoveries; r.cut_recovered_clusters = w->recovered_clusters; }
 
-    struct sfq_env env = {.fs = &fs, .ticks = ss_counter_ticks, .progress = ss_progress, .remount = remount, .buffer = scratch, .buffer_bytes = SCRATCH_BYTES};
+    struct sfq_env env = {
+        .fs = &fs,
+        .ticks = SS_STACK_BIND(sfq_env.ticks, ss_counter_ticks),
+        .progress = SS_STACK_BIND(sfq_env.progress, ss_progress),
+        .remount = SS_STACK_BIND(sfq_env.remount, remount),
+        .buffer = scratch,
+        .buffer_bytes = SCRATCH_BYTES,
+    };
     const uint64_t finish_by = grant->finish_by_us;
     if (mode_id == 4) {
         r.limits.card_sectors = device.sectors;

@@ -1,3 +1,4 @@
+#include "sunstone_stack_callbacks.h"
 #include "a733_gpu_compute_reserved.h"
 #include "a733_range.h"
 #include "a733_mmio.h"
@@ -257,7 +258,7 @@ static struct pvr_compute_service *prepare(
     *p = (struct pvr_compute_program_config){.bvnc = PVR_FW_A733_BVNC,
         .pds = {heap_base[0], UINT64_C(1) << 32}, .usc = {heap_base[1], UINT64_C(1) << 32},
         .general = {heap_base[2], UINT64_C(0x2000000000)}, .excluded_count = 5, .execution_cores = 1,
-        .admission_token = first.generation, .admission_context = &s->binding, .admit = admit_program};
+        .admission_token = first.generation, .admission_context = &s->binding, .admit = SS_STACK_BIND(pvr_compute_program_config.admit, admit_program)};
     struct pvr_compute_buffer contexts[5];
     for (unsigned i = 0; i < 6; ++i) {
         struct pvr_mips_buffer *f = &s->config.firmware[i];
@@ -311,7 +312,7 @@ static struct pvr_compute_service *prepare(
     s->job.programs = p; s->job.program_result = &s->program_result;
     s->job.firmware_context = s->config.firmware_address[0]; s->job.firmware_ufo = s->config.firmware_address[5];
     s->job.seed = 17; s->job.factor = 3; s->job.job_id = 1;
-    s->job.admission_context = &s->binding; s->job.admit = admit_job;
+    s->job.admission_context = &s->binding; s->job.admit = SS_STACK_BIND(pvr_compute_job_config.admit, admit_job);
     if (!pvr_compute_job_build(&s->job, &s->image)) return failed(s);
     s->config.job = &s->job; s->config.image = &s->image; s->config.vm = &s->vm;
     s->config.maps = s->maps; s->config.map_count = count;

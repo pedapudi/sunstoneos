@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include "sunstone_stack_callbacks.h"
 #include "bluetooth-classic-audio.h"
 #include "bt_avdtp.h"
 #include "bt_avrcp.h"
@@ -39,13 +40,13 @@ static int policy(void *unused, uint64_t link, uint16_t psm, unsigned incoming)
     (void)unused;
     if (link != audio.link || (incoming && audio.close_by))
         return 0;
-    return audio.authorize(audio.context, link, psm, incoming);
+    return SS_STACK_LOAD(classic_audio.authorize, audio.authorize)(audio.context, link, psm, incoming);
 }
 
 static int announce(const struct bt_avdtp *avdtp)
 {
     if (!audio.connected) {
-        const int r = audio.publish(SS_CLASSIC_CONNECTED, 0, 0, NULL, 0);
+        const int r = SS_STACK_LOAD(classic_audio.publish, audio.publish)(SS_CLASSIC_CONNECTED, 0, 0, NULL, 0);
         if (r != 1) return r;
         audio.connected = 1;
         ++audio.progress;
@@ -55,7 +56,7 @@ static int announce(const struct bt_avdtp *avdtp)
         const size_t payload = mtu > SS_CLASSIC_AUDIO_HEADER ? mtu - SS_CLASSIC_AUDIO_HEADER : 0;
         const unsigned declared = ss_bluetooth_classic.payload_bytes;
         const unsigned maximum = payload < declared ? (unsigned)payload : declared;
-        const int r = audio.publish(SS_CLASSIC_AUDIO_CONFIG, maximum, 0,
+        const int r = SS_STACK_LOAD(classic_audio.publish, audio.publish)(SS_CLASSIC_AUDIO_CONFIG, maximum, 0,
                                     avdtp->configuration, sizeof(avdtp->configuration));
         if (r != 1) return r;
         audio.configured = 1;
@@ -69,7 +70,7 @@ static int audio_received(void *context, const uint8_t *sbc, size_t bytes, unsig
     (void)context;
     const int announced = announce(audio.sink);
     if (announced != 1) return announced;
-    const int result = audio.publish(SS_CLASSIC_AUDIO_DATA, gap, frames, sbc, bytes);
+    const int result = SS_STACK_LOAD(classic_audio.publish, audio.publish)(SS_CLASSIC_AUDIO_DATA, gap, frames, sbc, bytes);
     if (result == 1) ++audio.progress;
     return result;
 }
@@ -80,7 +81,7 @@ static int avrcp_command(void *context, enum bt_avrcp_operation operation, unsig
     if (audio.profile == SS_CLASSIC_AVRCP && announce(NULL) != 1) return -1;
     if (!audio.connected) return -1;
     const uint8_t data[] = {(uint8_t)operation, (uint8_t)released};
-    const int result = audio.publish(SS_CLASSIC_AVRCP_COMMAND, 0, 0, data, sizeof(data));
+    const int result = SS_STACK_LOAD(classic_audio.publish, audio.publish)(SS_CLASSIC_AVRCP_COMMAND, 0, 0, data, sizeof(data));
     if (result == 1) {
         ++audio.progress;
         return 1;
@@ -115,19 +116,22 @@ int os_classic_audio_init(struct bt_l2cap *lower,
     if (d->profiles & SS_CLASSIC_A2DP_SOURCE) {
         audio.source = os_owner_memory(sizeof(*audio.source), 0, 0);
         if (!audio.source || bt_avdtp_init_source(audio.source, lower, sbc_capabilities,
-                                                  AVDTP_RESPONSE_US, policy, NULL) != 1)
+                                                  AVDTP_RESPONSE_US, SS_STACK_BIND(bt_avdtp.policy, policy), NULL) != 1)
             return -1;
     }
     if (d->profiles & SS_CLASSIC_A2DP_SINK) {
         audio.sink = os_owner_memory(sizeof(*audio.sink), 0, 0);
         if (!audio.sink || bt_avdtp_init_receiver(audio.sink, lower, sbc_capabilities,
-                                                  AVDTP_RESPONSE_US, policy, audio_received, NULL) != 1)
+                                                  AVDTP_RESPONSE_US, SS_STACK_BIND(bt_avdtp.policy, policy),
+                                                  SS_STACK_BIND(bt_avdtp.receive, audio_received), NULL) != 1)
             return -1;
     }
     if (d->profiles & SS_CLASSIC_AVRCP) {
         audio.control = os_owner_memory(sizeof(*audio.control), 0, 0);
-        if (!audio.control || bt_avrcp_init(audio.control, lower, AVRCP_RESPONSE_US, policy,
-                                           avrcp_command, avrcp_completed, NULL) != 1)
+        if (!audio.control || bt_avrcp_init(audio.control, lower, AVRCP_RESPONSE_US,
+                                           SS_STACK_BIND(bt_avrcp.authorize, policy),
+                                           SS_STACK_BIND(bt_avrcp.operate, avrcp_command),
+                                           SS_STACK_BIND(bt_avrcp.completed, avrcp_completed), NULL) != 1)
             return -1;
     }
     return 1;
@@ -166,7 +170,8 @@ int os_classic_audio_begin(unsigned profile, uint64_t link, const uint8_t endpoi
             return -1;
         }
         if (bt_sdp_server_init_audio(&audio.sdp, audio.lower, &record, audio.lower->timeout_us,
-                                     audio.lower->ertx_us, policy, NULL, audio.sessions,
+                                     audio.lower->ertx_us, SS_STACK_BIND(bt_sdp_server.policy, policy),
+                                     NULL, audio.sessions,
                                      ss_bluetooth_classic.links) != 1)
             return -1;
         audio.profile = profile;
@@ -278,7 +283,7 @@ int os_classic_audio_pump(void)
     }
     if (audio.control && bt_avrcp_pump(audio.control) < 0) return -1;
     if (audio.have_result) {
-        const int r = audio.publish(SS_CLASSIC_TRANSMITTED, audio.result, 0, NULL, 0);
+        const int r = SS_STACK_LOAD(classic_audio.publish, audio.publish)(SS_CLASSIC_TRANSMITTED, audio.result, 0, NULL, 0);
         if (r < 0) return -1;
         if (r == 1) {
             audio.have_result = audio.pending = 0;

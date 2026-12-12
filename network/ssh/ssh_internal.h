@@ -5,6 +5,7 @@
 #include "ssh.h"
 #include "ssh_editor.h"
 #include "a733_storage_digest.h"
+#include <sunstone_stack_callbacks.h>
 
 #include <string.h>
 
@@ -208,9 +209,11 @@ size_t ssh_chan_write(struct ssh_chan *ch, const uint8_t *data, size_t n, bool e
 /* Paths are relative to "/", the served root: writes the absolute path with "." and ".." resolved, ".." stopping at the
  * root, and no repeated or trailing "/". False for a NUL in the path or a result longer than cap - 1 bytes. */
 bool ssh_path_normalize(const uint8_t *in, size_t n, char *out, size_t cap);
+#ifndef SSH_NO_FILE_PROVIDER
 bool ssh_sftp_start(struct ssh_chan *ch);
 bool ssh_sftp_poll(struct ssh_chan *ch);
 void ssh_sftp_free(struct ssh_chan *ch);
+#endif
 
 /* ML-KEM-768 (ssh_mlkem.c): the encapsulation of the hybrid key exchange. False when the public key fails FIPS 203's
  * modulus check. */

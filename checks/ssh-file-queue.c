@@ -113,10 +113,17 @@ static void *alloc(void *ctx, size_t bytes)
 }
 static void release(void *ctx, void *p, size_t bytes) { free(p); }
 
+void *os_guarded_task_stack(uint32_t words)
+{
+    static StackType_t stack[48u * 1024u / sizeof(StackType_t)];
+    assert(words <= sizeof stack / sizeof *stack);
+    return stack;
+}
+
 TaskHandle_t os_task_create_static_affinity_set(const void *space, TaskFunction_t entry, const char *name,
         uint32_t words, void *arg, UBaseType_t priority, StackType_t *stack, StaticTask_t *tcb, UBaseType_t affinity)
 {
-    assert(!space && affinity == 1 && entry == os_ssh_file_worker);
+    assert(!space && stack && words && affinity == 1 && entry == os_ssh_file_worker);
     return host_task_create(name, entry, arg, priority);
 }
 

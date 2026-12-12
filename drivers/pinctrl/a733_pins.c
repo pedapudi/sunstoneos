@@ -1,10 +1,11 @@
 #include "a733_pins.h"
+#include "sunstone_stack_callbacks.h"
 #include "a733_range.h"
 
 static int in_time(struct a733_pins *m, uint64_t deadline)
 {
     uint64_t now;
-    if (!m->operations.now(m->cookie, &now) || now < m->last_time) return 0;
+    if (!SS_STACK_CALL(a733_pins_operations.now, m->operations.now)(m->cookie, &now) || now < m->last_time) return 0;
     m->last_time = now;
     return now < deadline;
 }
@@ -12,16 +13,16 @@ static enum a733_pins_result enter(struct a733_pins *m, uint64_t deadline)
 {
     if (!m || !m->initialized) return A733_PINS_INVALID;
     uint64_t before;
-    if (!m->operations.now(m->cookie, &before) || before >= deadline ||
-        !m->operations.enter(m->cookie, deadline)) return A733_PINS_BUSY;
+    if (!SS_STACK_CALL(a733_pins_operations.now, m->operations.now)(m->cookie, &before) || before >= deadline ||
+        !SS_STACK_CALL(a733_pins_operations.enter, m->operations.enter)(m->cookie, deadline)) return A733_PINS_BUSY;
     /* last_time belongs to the shared lock. Another operation may have run
      * between our first clock read and admission. */
     if (before > m->last_time) m->last_time = before;
-    if (!in_time(m, deadline)) { m->operations.leave(m->cookie); return A733_PINS_BUSY; }
+    if (!in_time(m, deadline)) { SS_STACK_CALL(a733_pins_operations.leave, m->operations.leave)(m->cookie); return A733_PINS_BUSY; }
     return A733_PINS_OK;
 }
 static enum a733_pins_result leave(struct a733_pins *m, enum a733_pins_result result)
-{ m->operations.leave(m->cookie); return result; }
+{ SS_STACK_CALL(a733_pins_operations.leave, m->operations.leave)(m->cookie); return result; }
 static enum a733_pins_result fault(struct a733_pins *m)
 { m->failed = 1; return A733_PINS_RECOVERY; }
 #define DEBOUNCE_MASK UINT32_C(0x71)
@@ -30,7 +31,7 @@ static uintptr_t bank_base(unsigned b)
 static uintptr_t irq_base(unsigned b)
 { return b<A733_PIN_L ? bank_base(b)+0x40 : A733_PINS_R_BASE+0x200+(b-A733_PIN_L)*0x20; }
 static int rd(struct a733_pins *m, uintptr_t a, uint32_t *v)
-{ return m->operations.read(m->cookie,a,v); }
+{ return SS_STACK_CALL(a733_pins_operations.read, m->operations.read)(m->cookie,a,v); }
 static int empty_banked(const struct a733_pin_lease_banked *h)
 {
     if (h->id || h->owner) return 0;
@@ -122,7 +123,7 @@ static enum a733_pins_result rmw(struct a733_pins *m,uintptr_t a,uint32_t mask,
     if (!in_time(m,deadline)) return *attempted ? A733_PINS_RECOVERY : A733_PINS_BUSY;
     if (value==before) return A733_PINS_OK;
     *attempted=1;
-    if (!m->operations.write(m->cookie,a,value) || !rd(m,a,&after) || after!=value ||
+    if (!SS_STACK_CALL(a733_pins_operations.write, m->operations.write)(m->cookie,a,value) || !rd(m,a,&after) || after!=value ||
         !in_time(m,deadline)) return A733_PINS_RECOVERY;
     return A733_PINS_OK;
 }
@@ -131,7 +132,7 @@ static enum a733_pins_result put(struct a733_pins *m,uintptr_t a,uint32_t bits,
 {
     if (!in_time(m,deadline)) return *attempted ? A733_PINS_RECOVERY : A733_PINS_BUSY;
     *attempted=1;
-    if (!m->operations.write(m->cookie,a,bits) || !in_time(m,deadline)) return A733_PINS_RECOVERY;
+    if (!SS_STACK_CALL(a733_pins_operations.write, m->operations.write)(m->cookie,a,bits) || !in_time(m,deadline)) return A733_PINS_RECOVERY;
     return A733_PINS_OK;
 }
 /* Only GPIO outputs have meaningful latch readback. A normal PM lifetime may
@@ -219,6 +220,9 @@ struct expanded_plan {
     struct a733_pin_config old,target;
     uint8_t output,old_irq,irq,old_output;
 };
+/* The handoff carries one 32-bit mask per bank. Bank A is absent.
+ * Using that extent gives the compiler a bound for native task stacks. */
+enum { EXPANDED_PIN_CAPACITY = (A733_PIN_BANKS - 1u) * 32u };
 static enum a733_pins_result apply_expanded(struct a733_pins *m,const struct expanded_plan *plan,
     size_t count,const uint32_t *deb_old,const uint32_t *deb_new,uint32_t deb_banks,
     uint64_t deadline,unsigned *attempted)
@@ -290,8 +294,7 @@ static enum a733_pins_result acquire_banked(struct a733_pins *m,uint64_t owner,
         }
         if (!any) return A733_PINS_INVALID;
     }
-    /* One compact record per request, bounded by the authorized hardware pins. */
-    struct expanded_plan plan[count];
+    struct expanded_plan plan[EXPANDED_PIN_CAPACITY];
     uint32_t masks[A733_PIN_BANKS]={0},irqs[A733_PIN_BANKS]={0};
     uint32_t deb_old[A733_PIN_BANKS]={0},deb_new[A733_PIN_BANKS]={0},deb_banks=0;
     uint16_t routes=0;
@@ -432,7 +435,7 @@ static enum a733_pins_result release(struct a733_pins *m,
     if (result!=A733_PINS_OK) return result;
     if (!match_kind(m,h,banked)) return leave(m,A733_PINS_CONFLICT);
     if (m->failed) return leave(m,A733_PINS_RECOVERY);
-    struct expanded_plan plan[pin_count(h->masks)];
+    struct expanded_plan plan[EXPANDED_PIN_CAPACITY];
     size_t count=0;
     uint32_t deb_old[A733_PIN_BANKS]={0},deb_new[A733_PIN_BANKS]={0},deb_banks=0;
     uint32_t irqs[A733_PIN_BANKS]={0},enabled[A733_PIN_BANKS]={0};

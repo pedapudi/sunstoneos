@@ -60,7 +60,9 @@ struct npu_runtime_queue {
     struct npu_runtime_queue_power_stats power_stats;
     TaskHandle_t power_task;
     StaticTask_t power_task_state;
+#ifndef SUNSTONE_A733_OS
     StackType_t power_stack[1024];
+#endif
     uint64_t power_requested_at;
     atomic_uint power_started, power_stopped;
     unsigned power_stop, power_resume, power_resume_irq, power_rearm;
