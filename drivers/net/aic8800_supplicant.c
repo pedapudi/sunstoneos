@@ -249,9 +249,16 @@ int aic8800_supplicant_receive(struct aic8800_supplicant *s,const struct aic8800
 int aic8800_supplicant_retire(struct aic8800_supplicant *s,uint64_t now,uint64_t deadline)
 {
     if(!s||!s->owner||s->state==AIC8800_SUPPLICANT_FAULT||s->state==AIC8800_SUPPLICANT_RETIRED||
-        s->state==AIC8800_SUPPLICANT_RETIRING||s->count||s->action_active||s->port_pending||s->deferred_bytes||
+        s->state==AIC8800_SUPPLICANT_RETIRING||s->action_active||s->port_pending||
         s->data->state!=AIC8800_DATA_IDLE||s->security->state!=AIC8800_SECURITY_IDLE||deadline<=now||
         now<s->last_now||deadline>s->owner->deadline||s->wifi->link==AIC8800_WIFI_LINK_UNRESOLVED)return 0;
+    if(s->wifi->link!=AIC8800_WIFI_LINK_DOWN&&(s->count||s->deferred_bytes))return 0;
+    if(s->wifi->link==AIC8800_WIFI_LINK_DOWN) {
+        /* Discard queued unstarted handshake actions and deferred EAPOL from the dead link. */
+        aic8800_security_zero(s->actions,sizeof(s->actions));
+        aic8800_security_zero(s->deferred_rx,sizeof(s->deferred_rx));
+        s->head=s->count=0;s->deferred_bytes=0;
+    }
     s->last_now=now;s->deadline=deadline;s->security->authorized=0;s->security->retiring=1;
     if(s->wifi->link==AIC8800_WIFI_LINK_DOWN) {
         /* The disconnection indication already removed the firmware station.

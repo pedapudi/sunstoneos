@@ -345,6 +345,42 @@ int a733_radio_session_start_security(struct a733_radio_session *s,const struct 
     if(!ok&&s->supplicant.initialized)(void)fail(s);
     return done(s,ok);
 }
+int a733_radio_session_retire_security(struct a733_radio_session *s,uint64_t deadline)
+{
+    if(!enter(s))return 0;
+#ifdef SUNSTONE_AIC8800_RSN
+    int ok=s->stage==MANAGEMENT&&admission(s,deadline)&&
+        aic8800_transport_retire_security(&s->transport,deadline);
+#else
+    (void)deadline;const int ok=0;
+#endif
+    return done(s,ok);
+}
+int a733_radio_session_finish_security(struct a733_radio_session *s)
+{
+    if(!enter(s))return 0;
+#ifdef SUNSTONE_AIC8800_RSN
+    int ok=s->stage==MANAGEMENT&&admission(s,s->deadline)&&
+        aic8800_transport_finish_security(&s->transport);
+#else
+    const int ok=0;
+#endif
+    return done(s,ok);
+}
+int a733_radio_session_rearm_security(struct a733_radio_session *s,const struct aic8800_supplicant_config *config,uint64_t deadline)
+{
+    if(!enter(s))return 0;
+#ifdef SUNSTONE_AIC8800_RSN
+    int ok=outside(s,config,sizeof(*config))&&s->stage==MANAGEMENT&&admission(s,deadline)&&
+        aic8800_transport_attachment_ready(&s->transport)&&
+        aic8800_supplicant_rearm(&s->supplicant,&s->security,&s->transport,config)&&
+        aic8800_transport_start_security(&s->transport,&s->security,&s->supplicant,deadline);
+    if(!ok&&s->supplicant.initialized&&s->supplicant.state!=AIC8800_SUPPLICANT_RETIRED)(void)fail(s);
+#else
+    (void)config;(void)deadline;const int ok=0;
+#endif
+    return done(s,ok);
+}
 int a733_radio_session_start_network(struct a733_radio_session *s,const struct sunstone_net_config *config)
 {
     if(!enter(s))return 0;
@@ -366,11 +402,37 @@ int a733_radio_session_park_network(struct a733_radio_session *s)
     if(!enter(s))return 0;
 #ifdef SUNSTONE_A733_RADIO_IRQ
     int ok=!s->stop_requested&&!s->fault&&s->stage==NETWORK&&aic8800_netdev_park(&s->netdev);
+    if(ok)aic8800_transport_set_rx(&s->transport,NULL,NULL);
 #else
     int ok=0;
 #endif
     if(ok)s->stage=MANAGEMENT;
     (void)leave(s,A733_SESSION_PENDING);return ok;
+}
+int a733_radio_session_link_down(struct a733_radio_session *s)
+{
+    if(!enter(s))return 0;
+#ifdef SUNSTONE_A733_RADIO_IRQ
+    uint64_t current=0;
+    int ok=!s->stop_requested&&!s->fault&&s->stage==NETWORK&&now(s,&current)&&
+        aic8800_netdev_link_down(&s->netdev,current);
+#else
+    int ok=0;
+#endif
+    (void)leave(s,A733_SESSION_PENDING);return ok;
+}
+int a733_radio_session_resume_network(struct a733_radio_session *s)
+{
+    if(!enter(s))return 0;
+#ifdef SUNSTONE_A733_RADIO_IRQ
+    uint64_t current=0;
+    int ok=s->stage==MANAGEMENT&&admission(s,s->deadline)&&now(s,&current)&&
+        aic8800_netdev_resume(&s->netdev,current);
+    if(ok)s->stage=NETWORK;
+#else
+    const int ok=0;
+#endif
+    return done(s,ok);
 }
 int a733_radio_session_take_event(struct a733_radio_session *s,struct aic8800_dispatch_event *out)
 {if(!enter(s))return 0;int ok=!s->stop_requested&&outside(s,out,sizeof(*out))&&aic8800_dispatch_take_event(&s->dispatcher,out);(void)leave(s,A733_SESSION_PENDING);return ok;}

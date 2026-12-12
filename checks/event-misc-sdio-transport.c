@@ -42,6 +42,85 @@ static void interrupt_after_empty_read(void)
     assert(raised&&transport.state==AIC8800_TRANSPORT_COMPLETE);
     raise_after_empty=0;
 }
+/* A soft interrupt with zero count (0x80) holds DAT1 low while the host reads
+ * and clears register 1. A confirmation queued before the clear produces no
+ * second edge on an edge-latched host; sleeping on the stale 0x80 loses it. */
+static int soft_race, soft_cleared, soft_queued;
+static int soft_write(void *context, uint32_t offset, uint32_t value)
+{
+    if (offset == 0x18 && !(value & (1u << 21)) && (value & 63) == 52) {
+        uint32_t arg = m.regs[0x1c / 4];
+        unsigned write = arg >> 31, fn = (arg >> 28) & 7, addr = (arg >> 9) & 0x1ffff;
+        /* While the host reads reg 1 to clear the soft interrupt, the confirmation
+         * arrives in reg 4 without raising a new edge on RINT[16]. */
+        if (soft_race && !write && fn == 1 && addr == 1 && !soft_queued) {
+            soft_queued = 1;
+            m.card[1][4] = 1;
+        }
+        if (soft_race && write && fn == 1 && addr == 1 && !(arg & 1u)) {
+            soft_cleared = 1;
+        }
+    }
+    return transport_write(context, offset, value);
+}
+static void soft_interrupt_before_confirmation(void)
+{
+    begin(AIC8800_PAD_KEEP); setup(); host.events = 1; m.allow_irq_ack = 1; drop_setup_confirmation = 1;
+    host.config.ops.write32 = soft_write;
+    soft_race = 1; soft_cleared = soft_queued = 0;
+    identity(2000);
+    /* Wait until the transport reads reg 4 empty and enters irq_wait, then deliver
+     * a soft interrupt with count 0 (0x80) and reg 1 bit 0 set. */
+    for (unsigned i = 0; i < 1000 && !transport.irq_wait; ++i) step();
+    assert(transport.irq_wait && !transport.pending);
+    m.card[1][1] = 0x13; m.card[1][4] = 0x80;
+    m.irq_level = 1; sunxi_sdio_poll(&host); assert(host.sdio_pending);
+    m.irq_level = 0; /* edge-latched: no further RINT[16] while DAT1 stays low */
+    for (unsigned i = 0; i < 1000 && transport.state == AIC8800_TRANSPORT_IDENTITY; ++i) {
+        if (transport.irq_wait && !transport.pending && !aic8800_transport_event_work(&transport, m.now)) {
+            uint64_t until;
+            /* Must never sleep with the confirmation waiting unlatched in reg 4. */
+            assert(!soft_queued || sunxi_sdio_event_prepare(&host, &until) == 1);
+        }
+        step();
+    }
+    assert(soft_queued && soft_cleared && transport.state == AIC8800_TRANSPORT_COMPLETE);
+    assert(m.card[1][1] == 0x12);
+    soft_race = 0;
+}
+/* When a card interrupt latches during an empty reg 4 read (pre-read latch was
+ * clear), the transport re-reads immediately with zero poll delay. */
+static int raise_during_read, during_raised;
+static int during_write(void *context, uint32_t offset, uint32_t value)
+{
+    int r = transport_write(context, offset, value);
+    if (offset == 0x18 && !(value & (1u << 21)) && (value & 63) == 52) {
+        uint32_t arg = m.regs[0x1c / 4];
+        if (raise_during_read && !during_raised && !(arg >> 31) && ((arg >> 28) & 7) == 1 &&
+            ((arg >> 9) & 0x1ffff) == 4 && !m.card[1][4]) {
+            /* Raise RINT[16] before transfer_step finishes the CMD52 so host.sdio_pending
+             * transitions 0 -> 1 during the empty read itself. */
+            during_raised = 1; m.card[1][4] = 1; m.regs[0x38 / 4] |= 1u << 16;
+        }
+    }
+    return r;
+}
+static void fresh_irq_during_empty_read_rereads_immediately(void)
+{
+    begin(AIC8800_PAD_KEEP); setup(); host.events = 1; m.allow_irq_ack = 1; drop_setup_confirmation = 1;
+    host.config.ops.write32 = during_write;
+    raise_during_read = 1; during_raised = 0;
+    identity(2000);
+    for (unsigned i = 0; i < 1000 && transport.state == AIC8800_TRANSPORT_IDENTITY; ++i) {
+        if (during_raised && !transport.pending) {
+            /* No poll_interval sleep after a fresh interrupt during the empty read. */
+            assert(!transport.wait_until);
+        }
+        step();
+    }
+    assert(during_raised && transport.state == AIC8800_TRANSPORT_COMPLETE);
+    raise_during_read = 0;
+}
 int main(void)
 {
     begin(AIC8800_PAD_KEEP);setup();
@@ -69,5 +148,7 @@ int main(void)
     commands=m.command_count;while(m.now+1<due)step();assert(m.command_count==commands);
     step();assert(m.now==due&&m.command_count==commands+1); /* admitted at the due time and issued in the same call */
     interrupt_after_empty_read();
-    puts("PASS AIC empty receive waits for function IRQ; credit retries keep exact declared cadence; a card interrupt after an empty read stays latched");
+    soft_interrupt_before_confirmation();
+    fresh_irq_during_empty_read_rereads_immediately();
+    puts("PASS AIC empty receive waits for function IRQ; credit retries keep exact declared cadence; empty-read and soft-interrupt races stay awake");
 }

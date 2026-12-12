@@ -77,7 +77,7 @@ int aic8800_wifi_connect(struct aic8800_wifi *w,const void *owner,const struct a
         (target->bssid[0]&1)||now<w->last_now||deadline<=now)return 0;
     unsigned any=0;for(unsigned i=0;i<6;++i)any|=target->bssid[i];if(!any)return 0;
     ++w->association_generation;w->target=*target;w->last_now=now;w->deadline=deadline;w->command_deadline=0;
-    w->station_accepted=w->station_indicated=0;w->phase=CONNECT;w->link=AIC8800_WIFI_CONNECTING;
+    w->station_accepted=w->station_indicated=0;w->pktloss_detected=0;w->phase=CONNECT;w->link=AIC8800_WIFI_CONNECTING;
     w->state=AIC8800_WIFI_PREPARING;return 1;
 }
 int aic8800_wifi_disconnect(struct aic8800_wifi *w,const void *owner,uint16_t reason,uint64_t now,uint64_t deadline)
@@ -361,11 +361,13 @@ static enum aic8800_codec_result station_response(struct aic8800_wifi *w,
         if(event_out)*event_out=AIC8800_WIFI_EVENT_STATION;
         return AIC8800_CODEC_OK;
     }
-    if(r->message_id==0x1805) {
-        if(r->parameter_bytes<5)goto malformed; /* reason, vif, ft_over_ds, reassoc */
+    if(r->message_id==0x1805||r->message_id==0x0043) {
+        const int is_conn_loss=r->message_id==0x0043;
+        if(r->parameter_bytes<(is_conn_loss?1u:5u))goto malformed; /* 0x0043: inst_nbr; 0x1805: reason, vif, ft_over_ds, reassoc */
         struct aic8800_wifi_station_event e={.kind=AIC8800_WIFI_DISCONNECTION,
-            .status=le16(p),.vif=p[2],.ft_over_ds=p[3],.reassoc=p[4]};
-        station_link(w,(p[3]||p[4])?AIC8800_WIFI_LINK_UNRESOLVED:AIC8800_WIFI_LINK_DOWN);
+            .status=is_conn_loss?0u:le16(p),.vif=is_conn_loss?p[0]:p[2],
+            .ft_over_ds=is_conn_loss?0u:p[3],.reassoc=is_conn_loss?0u:p[4]};
+        station_link(w,(!is_conn_loss&&(p[3]||p[4]))?AIC8800_WIFI_LINK_UNRESOLVED:AIC8800_WIFI_LINK_DOWN);
         /* An unsolicited loss terminates the link immediately. An outstanding
          * command still owns its CFM and deadline, including IND-before-CFM. */
         if((w->state==AIC8800_WIFI_WAITING&&(w->phase==CONNECT||w->phase==DISCONNECT))||
@@ -373,6 +375,18 @@ static enum aic8800_codec_result station_response(struct aic8800_wifi *w,
             completed(w);w->station_indicated=1;station_finish(w);
         }
         station_set(w,r,&e);if(event_out)*event_out=AIC8800_WIFI_EVENT_STATION;
+        return AIC8800_CODEC_OK;
+    }
+    if(r->message_id==0x0060) {
+        /* MM_PKTLOSS_IND: u8 vif_index, pad, u16 mac_addr[3], u32 num_packets. */
+        if(r->parameter_bytes<12)goto malformed;
+        const uint32_t lost=le32(p+8);
+        unsigned match=1;
+        for(unsigned i=0;i<6;++i)if(p[2+i]!=w->target.bssid[i])match=0;
+        if(match&&lost){
+            w->pktloss_detected=1;
+            w->pktloss_count=lost>UINT32_MAX-w->pktloss_count?UINT32_MAX:w->pktloss_count+lost;
+        }
         return AIC8800_CODEC_OK;
     }
     if((w->phase==CONNECT&&r->parameter_bytes<1)||r->parameter_bytes>sizeof(w->last_cfm))goto malformed;
@@ -405,6 +419,15 @@ int aic8800_wifi_takes(const struct aic8800_wifi *w,uint16_t id,const uint8_t *p
         return p[2]==w->vif&&w->link!=AIC8800_WIFI_LINK_DOWN&&
             !(w->link==AIC8800_WIFI_CONNECTING&&w->state!=AIC8800_WIFI_WAITING);
     }
+    if(id==0x0043) {
+        if(bytes<1)return 1;
+        return p[0]==w->vif&&w->link!=AIC8800_WIFI_LINK_DOWN&&
+            !(w->link==AIC8800_WIFI_CONNECTING&&w->state!=AIC8800_WIFI_WAITING);
+    }
+    if(id==0x0060) {
+        if(bytes<12)return 1;
+        return p[0]==w->vif&&(w->link==AIC8800_WIFI_ASSOCIATED_OPEN||w->link==AIC8800_WIFI_SECURED);
+    }
     if(w->state!=AIC8800_WIFI_WAITING)return 0;
     if(w->phase==SCAN&&id==0x1004)return bytes<12||p[8]==w->vif||p[8]==255;
     if(w->phase==SCAN&&id==0x1001)return bytes<3||(p[0]==w->vif&&!w->scan_done);
@@ -423,7 +446,7 @@ enum aic8800_codec_result aic8800_wifi_response(struct aic8800_wifi *w,const voi
     aic8800_wifi_observe(w,owner,now);if(w->state==AIC8800_WIFI_FAULT)return AIC8800_CODEC_INVALID;
     if(!r->has_message||!aic8800_wifi_takes(w,r->message_id,r->parameters,r->parameter_bytes))
         return AIC8800_CODEC_UNRELATED;
-    if(r->message_id==0x1802||r->message_id==0x1805||
+    if(r->message_id==0x1802||r->message_id==0x1805||r->message_id==0x0043||r->message_id==0x0060||
         (w->phase>=CONNECT&&(r->message_id==0x1801||r->message_id==0x1804)))return station_response(w,r,event_out);
     if(w->phase==SCAN&&r->message_id==0x1004) {
         /* A valid scan result emits an event; a skipped one is consumed quietly. */

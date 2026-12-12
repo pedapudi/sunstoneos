@@ -51,8 +51,17 @@ void aic8800_data_observe(struct aic8800_data *d,const void *owner,uint64_t now)
     }
     d->last_now=now;d->completion_deadline=0;
     if(!linked(d)||d->open_generation!=d->wifi->association_generation)d->open_authority=0;
-    if(active(d)&&(!linked(d)||d->result.generation!=d->wifi->association_generation))
-        aic8800_data_stop(d,owner,AIC8800_DATA_LINK_ERROR);
+    if(active(d)&&(!linked(d)||d->result.generation!=d->wifi->association_generation)) {
+        /* Unsent or unconfirmed ordinary frames on a clean link loss are discarded so the
+         * transport stays alive for recovery; EAPOL or unresolved-link TX still faults. */
+        if(!d->result.eapol&&d->wifi->link==AIC8800_WIFI_LINK_DOWN&&
+            ((d->state==AIC8800_DATA_REQUEST&&!d->lent)||d->state==AIC8800_DATA_WAITING)) {
+            d->frames_expired+=d->frames?d->frames:d->lent;
+            d->frames=0;d->lent=0;d->result.expired=1;d->state=AIC8800_DATA_IDLE;
+        } else {
+            aic8800_data_stop(d,owner,AIC8800_DATA_LINK_ERROR);
+        }
+    }
 }
 static uint32_t start_of(const struct aic8800_data *d,unsigned i){return i?d->ends[i-1u]:0u;}
 /* Removes the first lead packed frames, or with lead 0 those whose deadline has passed at now, and moves the rest, in
