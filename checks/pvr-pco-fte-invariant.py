@@ -258,8 +258,8 @@ def check_binary_groups(code, label):
                                 p2_pos += 2 if e0 else 1
                             elif mop == 7:  # TST
                                 p2_pos += 2 if e0 else 1
-                            elif mop == 4:  # PCK (2 bytes, bit 2 of byte 0 is prog)
-                                if (op_b >> 2) & 1:
+                            elif mop == 4:  # PCK (2 bytes: byte 0 = 0x9c, byte 1 bit 7 = prog)
+                                if p2_pos + 1 < da and ((grp[p2_pos + 1] >> 7) & 1):
                                     violations.append(
                                         f'{label} grp {gid} (@0x{offset:x}): binary IMADD32 in Phase 0 '
                                         f'with PCK_PROG reading FTE in {grp.hex(" ")}'
@@ -358,6 +358,16 @@ def self_test_detectors():
     )
     _, ir_ok = check_ir_groups(good_ir, 'selftest-ok')
     assert not ir_ok, f'IR detector rejected valid fadd+p2_pck: {ir_ok}'
+
+    # Valid p0_p1_p2: imadd32 + p1: mbyp + p2_pck (is3=ft1, prog=0, no FTE) must pass
+    good_imadd_pck = bytes.fromhex('58 d6 00 9c 47 87 e2 f5 41 00 42 5e 24 84 75 ff')
+    _, bin_ok = check_binary_groups(good_imadd_pck, 'selftest-imadd-p1-pck')
+    assert not bin_ok, f'Binary detector rejected valid imadd32+p1:mbyp+p2:pck (prog=0): {bin_ok}'
+
+    # Invalid p0_p1_p2: same group with PCK_PROG bit (byte 1 bit 7 = 1 -> 0xc7) must fail
+    bad_pck_prog = bytes.fromhex('58 d6 00 9c c7 87 e2 f5 41 00 42 5e 24 84 75 ff')
+    _, bin_prog_v = check_binary_groups(bad_pck_prog, 'selftest-imadd-pck-prog')
+    assert bin_prog_v, 'Binary detector failed to reject IMADD32 with PCK_PROG (byte 1 bit 7 = 1)'
     good_bin = bytes.fromhex('57 c6 00 9c 47 01 dd c0 22 4a 2c 8a 58 ff')
     _, bin_ok = check_binary_groups(good_bin, 'selftest-ok')
     assert not bin_ok, f'Binary detector rejected valid fadd+p2_pck: {bin_ok}'

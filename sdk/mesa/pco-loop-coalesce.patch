@@ -1,15 +1,16 @@
 --- a/src/imagination/pco/pco_ra.c
 +++ b/src/imagination/pco/pco_ra.c
-@@ -43,17 +43,75 @@
+@@ -43,17 +43,80 @@
     unsigned offset;
  };
  
 +struct bank_peer {
 +   unsigned node;   /* 1-based RA node index (0 = empty). */
 +   unsigned offset; /* Channel offset within a multi-channel vector node. */
++   uint16_t weight; /* Co-issue frequency with this peer. */
 +};
 +
-+#define MAX_BANK_PEERS 12
++#define MAX_BANK_PEERS 64
 +
  struct accumulator_preference {
     unsigned predecessor;
@@ -32,12 +33,16 @@
 +{
 +   unsigned node1 = node_idx + 1;
 +   for (unsigned i = 0; i < pref->num_avoid; ++i) {
-+      if (pref->avoid[i].node == node1 && pref->avoid[i].offset == offset)
++      if (pref->avoid[i].node == node1 && pref->avoid[i].offset == offset) {
++         if (pref->avoid[i].weight < UINT16_MAX)
++            pref->avoid[i].weight++;
 +         return;
++      }
 +   }
 +   if (pref->num_avoid < MAX_BANK_PEERS) {
 +      pref->avoid[pref->num_avoid].node = node1;
 +      pref->avoid[pref->num_avoid].offset = offset;
++      pref->avoid[pref->num_avoid].weight = 1;
 +      pref->num_avoid++;
 +   }
 +}
@@ -76,43 +81,50 @@
  static unsigned choose_accumulator_reg(unsigned node,
                                         BITSET_WORD *available,
                                         void *data,
-@@ -74,7 +132,255 @@
+@@ -74,7 +137,262 @@
        }
     }
  
 -   return __bitset_ffs(available, BITSET_WORDS(coloring->num_regs)) - 1;
 +   unsigned first = __bitset_ffs(available, BITSET_WORDS(coloring->num_regs)) - 1;
++   unsigned chosen = first;
 +
-+   if (!optimistic && pref.num_avoid > 0 && first < coloring->allocable_temps) {
-+      uint8_t avoid_banks = 0;
++   if (!optimistic && pref.num_avoid > 0 &&
++       first < coloring->allocable_temps) {
++      unsigned bank_cost[ROGUE_USC_NUM_UNIFIED_STORE_BANKS] = { 0 };
++      bool has_peer = false;
 +      for (unsigned i = 0; i < pref.num_avoid; ++i) {
 +         unsigned peer_reg = ra_get_node_reg(coloring->graph, pref.avoid[i].node - 1);
-+         if (peer_reg < coloring->allocable_temps)
-+            avoid_banks |= 1u << ((peer_reg + pref.avoid[i].offset) %
-+                                  ROGUE_USC_NUM_UNIFIED_STORE_BANKS);
++         if (peer_reg < coloring->allocable_temps) {
++            unsigned b = (peer_reg + pref.avoid[i].offset) %
++                         ROGUE_USC_NUM_UNIFIED_STORE_BANKS;
++            bank_cost[b] += pref.avoid[i].weight ? pref.avoid[i].weight : 1;
++            has_peer = true;
++         }
 +      }
 +
-+      if (avoid_banks != 0 && avoid_banks != 0xffu) {
++      if (has_peer) {
 +         unsigned chans = pref.chans ? pref.chans : 1;
 +         unsigned limit = MIN2(first + ROGUE_USC_NUM_UNIFIED_STORE_BANKS,
 +                               coloring->allocable_temps);
++         unsigned best_cost = ~0U;
 +         for (unsigned reg = first; reg < limit; ++reg) {
 +            if (!BITSET_TEST(available, reg))
 +               continue;
-+            bool ok = true;
-+            for (unsigned c = 0; c < chans; ++c) {
-+               if (avoid_banks & (1u << ((reg + c) % ROGUE_USC_NUM_UNIFIED_STORE_BANKS))) {
-+                  ok = false;
++            unsigned cost = 0;
++            for (unsigned c = 0; c < chans; ++c)
++               cost += bank_cost[(reg + c) % ROGUE_USC_NUM_UNIFIED_STORE_BANKS];
++            if (cost < best_cost) {
++               best_cost = cost;
++               chosen = reg;
++               if (cost == 0)
 +                  break;
-+               }
 +            }
-+            if (ok)
-+               return reg;
 +         }
 +      }
 +   }
 +
-+   return first;
++   return chosen;
 +}
 +
 +static bool is_plain_scalar_mbyp(pco_instr *instr)
