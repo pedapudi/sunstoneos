@@ -233,7 +233,9 @@ without changing adapter-wide settings. [BlueZ GATT API](https://bluez.readthedo
 
 ### Concurrent link fixture
 
-The `bluetooth-le-links-check` image connects to a native GATT peripheral
+See the [Bluetooth board checks](../bluetooth-check.md) for session inputs.
+
+The concurrent LE case of `bluetooth-check` connects to a native GATT peripheral
 and an emulated BlueZ peripheral. The native `bluetooth-check` peer publishes
 a per-run nonce in its scan response. The BlueZ peer advertises a per-run
 service UUID. Both links stay open while the application posts discovery,
@@ -350,7 +352,7 @@ Protocol. Each input event gives the service handle, Report ID, report bytes
 and notification drop count. The application interprets the bytes against the
 Report Map. The client also runs discovery and subscription after reconnect.
 
-`apps/bluetooth-hid-check` exercises both pairing roles and HID Report
+The LE HID case of `bluetooth-check` exercises both pairing roles and HID Report
 Protocol. It saves and reloads a bond through the SDK file API on a
 RAM-backed FAT32 volume for the read-only returning session. A board run
 qualified Just Works in both roles and encrypted reconnect with the reloaded

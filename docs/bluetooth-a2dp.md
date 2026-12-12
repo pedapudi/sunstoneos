@@ -186,7 +186,7 @@ inquiry UUID. Its A2DP input contains a four-byte SBC configuration followed
 by four complete frames from the pinned codec. The source sends those frames.
 The sink compares its input with the same bytes. Each role reports encryption,
 bond creation, media and a confirmed disconnect.
-[Native app](../apps/bluetooth-classic-audio-check/main.c)
+[Native app](../apps/bluetooth-check/)
 
 The host tool registers a temporary BlueZ MediaEndpoint1 and acquires the
 negotiated MediaTransport1 socket. Its source sends the fixture's SBC frames.
