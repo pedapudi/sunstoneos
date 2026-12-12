@@ -106,7 +106,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-115 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+117 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -225,4 +225,6 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1797051306401857878-6831e59b` | 2026-12-12 | 3-3 | `0f53d0be5402` | returned | passed | run_total 38.845 s, payload_rate 252442 B/s, verified_payload 524288 B, grant_frames 66, fifo_cpu 368 ns/B |
 | `1797054088553043283-bbda8065` | 2026-12-12 | 3-3 | `e7b4e7b32e09` | returned | passed | run_total 39.35 s, payload_rate 141400 B/s, verified_payload 524288 B, fifo_services 203851 |
 | `1797054398757697837-117d942d` | 2026-12-12 | 3-1 | `56088d529e1f` | returned | passed | run_total 25.38 s, board_rx 67455 B/s, board_tx 67553 B/s, rx_burst_max 34, rx_events 19 |
+| `1797058744004528048-8945b67a` | 2026-12-12 | 3-3 | `205e73b6a930` | returned | passed | run_total 42.497 s, payload_rate 154000 B/s, verified_payload 524288 B, acl_tx_peak 9, fifo_services 3126, fifo_cpu 362 ns/B |
+| `1797058886814045282-7eea4d55` | 2026-12-12 | 3-3 | `205e73b6a930` | returned | passed | run_total 38.993 s, payload_rate 250900 B/s, verified_payload 524288 B, fifo_cpu 367 ns/B |
 <!-- evidence-table:end -->
