@@ -38,7 +38,7 @@ struct sunstone_net_reply {
  *    the call: frames received and the sum of their RSSI. Served before the network starts too.
  *  - UDP: a UDP socket on an ephemeral port with rings of ring_bytes each way (network/sockring.h ss_sock_sendto),
  *    once the network has its address, so that no datagram leaves from 0.0.0.0; sock, shared, tx and rx return it.
- *  - UNDISCOVER_SSH: withdraw the SSH records before closing the listener.
+ *  - UNDISCOVER_SSH: withdraw the SSH records when the service stops.
  *  - DISCOVER_SSH: publish name, port and fingerprint using DNS-SD and the session's epoch. For a returning
  *    interactive run, serve_until is the application's absolute finish deadline. Zero keeps the ordinary serve bound.
  * The listener and its connections wake task. The caller keeps the call's memory until state is

@@ -96,7 +96,7 @@ static struct {
     struct ssh_drbg drbg;
     uint8_t seed[SSH_SEED_BYTES];
     uint8_t host_seed[32];
-    struct sunstone_net_call entropy, listen, accept, refuse, discover, withdraw, close_listener;
+    struct sunstone_net_call entropy, listen, accept, refuse, discover, withdraw;
     bool entropy_busy, accept_busy;
     struct ss_sock listener;
     struct ssh_server *server;
@@ -764,9 +764,9 @@ static void restart_progress(struct conn *k,size_t waiting,bool ended)
  * notification may also be a socket or entropy wake, so wait on the predicate. */
 #ifndef SSH_FILES
 static atomic_bool card_name_ready;
-void os_ssh_card_name_ready(const char *name)
+void os_ssh_card_name_ready(const uint8_t *line, size_t bytes)
 {
-    memcpy(ssh.name, name, strlen(name) + 1);
+    (void)os_board_name_parse(ssh.name, line, bytes);
     atomic_store_explicit(&card_name_ready, true, memory_order_release);
     xTaskNotifyGive(owner);
 }
@@ -794,11 +794,8 @@ static void discover_ssh(void)
  * its connection's record. */
 static void stop_service(void)
 {
-    if (ssh.listen.result == 1) {
-        post(&ssh.withdraw, SUNSTONE_NET_CALL_UNDISCOVER_SSH);
-        ssh.close_listener = (struct sunstone_net_call){.sock = ssh.listen.sock};
-        post(&ssh.close_listener, SUNSTONE_NET_CALL_CLOSE);
-    }
+    /* The radio owns the listener until it fences the network. */
+    post(&ssh.withdraw, SUNSTONE_NET_CALL_UNDISCOVER_SSH);
     for(struct conn *k=ssh.conns;k;k=k->next){
         if(k->ssh){ssh_conn_free(k->ssh);k->ssh=NULL;}
         if(!k->closing){

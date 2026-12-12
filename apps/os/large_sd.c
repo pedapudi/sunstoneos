@@ -52,7 +52,7 @@ _Static_assert(OS_SD_PMIC_PAUSES == PMIC_PAUSES && OS_SD_GIC_TRIES == GIC_TRIES,
  * register conditions whose admitted interface supplies no notification. */
 #define REGISTER_RECHECK_US 100u
 
-extern void os_ssh_card_name_ready(const char *) __attribute__((weak));
+extern void os_ssh_card_name_ready(const uint8_t *, size_t) __attribute__((weak));
 
 /* True when the session lists a large region that the card loads (SS_EXTENT_LARGE): the PF bank must then be authorized at
  * boot. */

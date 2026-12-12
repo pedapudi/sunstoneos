@@ -143,20 +143,18 @@ static void unfilled(unsigned index)
     os_large_finish(index, SS_LARGE_READY, 0);
 }
 
-extern __typeof__(os_board_name_parse) os_board_name_parse __attribute__((weak));
-extern void os_ssh_card_name_ready(const char *) __attribute__((weak));
+extern void os_ssh_card_name_ready(const uint8_t *, size_t) __attribute__((weak));
 
 /* The longest valid name file fits in a single sector. */
-static void read_card_name(const struct os_large_device *d, char *name)
+static size_t read_card_name(const struct os_large_device *d, uint8_t sector[512])
 {
     struct fat32_entry entry;
     struct fat32_file file;
     if (fat32_lookup(&volume, SS_BOARD_NAME_PATH, &entry) || !entry.size ||
-        entry.size >= SS_BOARD_NAME_READ_BYTES || fat32_open(&volume, &entry, &file)) return;
-    uint8_t sector[512];
+        entry.size >= SS_BOARD_NAME_READ_BYTES || fat32_open(&volume, &entry, &file)) return 0;
     if (SS_STACK_CALL(fat32_device.read, d->sync.read)(d->sync.context,
-            fat32_cluster_sector(&volume, file.first_cluster), 1, sector) == 1)
-        (void)os_board_name_parse(name, sector, entry.size);
+            fat32_cluster_sector(&volume, file.first_cluster), 1, sector) != 1) return 0;
+    return entry.size;
 }
 
 /* Only filled large regions require a card source. */
@@ -184,15 +182,15 @@ static void loader(void *unused)
             mounted = fat32_mount(&volume, &dev, first, sectors) == FAT32_OK;
         }
     }
-    char name[SS_BOARD_NAME_MAX + 1] = {0};
-    if (mounted && os_ssh_card_name_ready) read_card_name(d, name);
+    uint8_t name_sector[512];
+    size_t name_bytes = mounted && os_ssh_card_name_ready ? read_card_name(d, name_sector) : 0;
     for (unsigned i = 0; i < os_large_count(); ++i) {
         if (os_large_record(i)->flags & SS_LARGE_UNFILLED) { unfilled(i); continue; }
         if (!d) { os_large_finish(i, SS_LARGE_FAILED, (uint32_t)FAT32_IO); continue; }
         load(i, d, mounted);
     }
     if (needing) os_large_device_close();
-    if (os_ssh_card_name_ready) os_ssh_card_name_ready(name);
+    if (os_ssh_card_name_ready) os_ssh_card_name_ready(name_sector, name_bytes);
     /* A card wait can register this handle with the deadline facility. */
     vTaskSuspend(NULL);
 }
