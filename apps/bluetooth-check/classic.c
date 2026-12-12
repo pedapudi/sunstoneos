@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include "cases.h"
 #include "sunstone_app.h"
 #include "sunstone_ble.h"
 #include "sunstone_classic.h"
@@ -11,7 +12,8 @@ static const uint8_t gamepad[] = {2, 1, 2, 0xfd};
 enum { CLOSE_US = 5000000, LINK_CLOSE_US = 1000000, DEVICE_INITIATES_HID = 0x80, SPP_WINDOW = 32 };
 /* One peer, two HID channels plus concurrent SDP, one saved identity, and a 32-frame
  * window (~32 KiB, ~120 ms at 3-DH5) for coalesced RX grants and controller-bounded TX. */
-SS_BLUETOOTH_CLASSIC_PROFILES(1, 3, 1, SS_CLASSIC_HID | SS_CLASSIC_SPP, SPP_WINDOW, SS_CLASSIC_SPP_FRAME_MAX);
+SS_BLUETOOTH_CLASSIC_SYNC_PROFILES_TX_NAMED(bt_check_classic_declaration,
+    1, 3, 0, 1, SS_CLASSIC_HID | SS_CLASSIC_SPP, SPP_WINDOW, SPP_WINDOW, SS_CLASSIC_SPP_FRAME_MAX);
 
 struct fixture_input {
     uint8_t uuid[16], profile, inquiry_periods;
@@ -63,12 +65,7 @@ static uint64_t now(void)
     return ss_counter_ticks() / 24u;
 }
 
-void bluetooth_classic_check_init(void)
-{
-    ss_main_task(2, 16384, SS_CORE(2));
-}
-
-void bluetooth_classic_check_main(const struct ss_grant *grant)
+void bt_check_classic_run(const struct ss_grant *grant)
 {
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
     struct speed_result speed = {0};

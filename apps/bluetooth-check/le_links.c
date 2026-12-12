@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include "cases.h"
 #include "sunstone_app.h"
 #include "sunstone_ble.h"
 
@@ -6,7 +7,7 @@
 
 enum { BOARD_PEER, BLUEZ_PEER, PEERS };
 /* Each concurrent ATT procedure can queue a value and its completion. */
-SS_BLE_DECLARE(SS_BLE_CENTRAL, PEERS, 2 * PEERS, 0, 247);
+SS_BLE_DECLARE_NAMED(bt_check_le_links_declaration, SS_BLE_CENTRAL, PEERS, 2 * PEERS, 0, 247);
 
 enum { UUID_BYTES = 16, SEED_BYTES = 16, NONCE_BYTES = 12, READ_BYTES = 300, BLUEZ_WRITE_BYTES = 200 };
 enum { NOT_REACHED = 0x200, BAD_EVENT = 0x201 };
@@ -47,11 +48,6 @@ static struct peer_state {
 } peers[PEERS];
 static unsigned open_count;
 static uint64_t overlap_started;
-
-void bluetooth_le_links_check_init(void)
-{
-    ss_main_task(2, 4096, SS_CORE(2));
-}
 
 static uint64_t now(void)
 {
@@ -260,7 +256,7 @@ static int exchange(unsigned step, uint64_t until)
     return complete == (1u << PEERS) - 1u || problem(step, PEERS, NOT_REACHED);
 }
 
-void bluetooth_le_links_check_main(const struct ss_grant *grant)
+void bt_check_le_links_run(const struct ss_grant *grant)
 {
     if (!grant || !(grant->devices & SS_DEVICE_BLUETOOTH) || grant->finish_by_us < CLOSE_US ||
         grant->region_count != 1 || grant->regions[0].bytes != sizeof(*input))
