@@ -503,6 +503,7 @@ static int data_can_send(const struct aic8800_sdio_transport *t,uint64_t now)
 {
     return t->data&&t->data->state==AIC8800_DATA_REQUEST&&t->wifi&&!t->wifi->off_channel&&
         !aic8800_wifi_waiting_for_confirmation(t->wifi)&&
+        !(t->security&&t->security->state==AIC8800_SECURITY_WAITING)&&
         (t->credit_until<=now||aic8800_data_ahead(t->data));
 }
 static int admit(struct aic8800_sdio_transport *t, uint64_t now)
@@ -1153,7 +1154,8 @@ static void drain_rx(struct aic8800_sdio_transport *t, uint64_t now)
             } else {
                 if (!valid) { t->codec_result = AIC8800_CODEC_MALFORMED; fail(t, AIC8800_TRANSPORT_MESSAGE_ERROR); break; }
                 if (taken_wi && t->dispatcher && SS_STACK_LOAD(aic8800_sdio_transport.dispatch_event_full, t->dispatch_event_full)(t->dispatcher) &&
-                    (id == 0x1004 || id == 0x1802 || id == 0x1805 || (id == 0x1801 && parameters >= 1 && p[16]))) {
+                    (id == 0x1004 || id == 0x0043 || id == 0x1802 || id == 0x1805 ||
+                     (id == 0x1801 && parameters >= 1 && p[16]))) {
                     t->rx_paused = 1; break;
                 }
                 struct aic8800_sdio_response r = { .record = p, .record_bytes = record_bytes, .consumed = consumed,
