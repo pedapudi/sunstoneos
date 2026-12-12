@@ -1051,7 +1051,7 @@ versions, session-size admission and the 20 s to 60 s deadline
 [apps/board/prepare.py:131-133](../../apps/board/prepare.py#L131)).
 `str.replace` does nothing when its anchor is missing. A few scripts assert the
 anchor (hevc, isp0, g2d, displayport, deinterlace, gpu-render, camera, mimus);
-h264, h264-encode and jpeg-encode guard only some anchors; board, monitor, rtc,
+h264 and h264-encode guard only some anchors; board, monitor, rtc,
 spi, adc, crypto, uart, pcie, pcie-test, thermal, storage-read, jpeg and
 bluetooth guard none. `launch.c` already supports `-D` overrides for the
 contract version and session size, so two mechanisms coexist. The breakage

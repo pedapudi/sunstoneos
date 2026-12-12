@@ -32,10 +32,8 @@ GATE_RUNS = [
      '{build:os-usb-ledger-kcfi}/os-image/sunstone-a733-os-hello/stack-kcfi-objects.txt'],
     ['--image', '{elf:os-deadline-owners}', '--kcfi-image', '{elf:os-deadline-owners-kcfi}', '--kcfi-objects',
      '{build:os-deadline-owners-kcfi}/os-image/sunstone-a733-os-storage-write-test/stack-kcfi-objects.txt'],
-    ['--image', '{elf:ret-bluetooth-hid-check}', '--kcfi-image', '{elf:ret-bluetooth-hid-check-kcfi}', '--kcfi-objects',
-     '{build:ret-bluetooth-hid-check-kcfi}/os-image/sunstone-a733-os-bluetooth-hid-check/stack-kcfi-objects.txt'],
-    ['--image', '{elf:ret-bluetooth-classic-audio}', '--kcfi-image', '{elf:ret-bluetooth-classic-audio-kcfi}',
-     '--kcfi-objects', '{build:ret-bluetooth-classic-audio-kcfi}/os-image/sunstone-a733-os-bluetooth-classic-audio-check/stack-kcfi-objects.txt'],
+    ['--image', '{elf:ret-bluetooth-check}', '--kcfi-image', '{elf:ret-bluetooth-check-kcfi}', '--kcfi-objects',
+     '{build:ret-bluetooth-check-kcfi}/os-image/sunstone-a733-os-bluetooth-check/stack-kcfi-objects.txt'],
 ]
 
 

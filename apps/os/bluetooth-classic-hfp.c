@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "sunstone_stack_callbacks.h"
+#include "bluetooth-classic.h"
 #include "bluetooth-classic-hfp.h"
 #include "bt_sco.h"
 #include "bt_sdp.h"
@@ -35,7 +36,7 @@ int os_classic_hfp_init(struct bt_acl *acl, struct bt_security *security,
                         int (*publish)(enum ss_classic_event_type, unsigned, unsigned,
                                        const void *, size_t))
 {
-    const unsigned links = ss_bluetooth_classic.synchronous_links;
+    const unsigned links = os_classic_declaration->synchronous_links;
     struct bt_hci *hci = acl->hci;
     struct hfp_worker *worker = os_owner_memory(sizeof(*worker), 0, 0);
     struct bt_sco_link *storage = os_owner_memory(links * sizeof(*storage), 0, 0);

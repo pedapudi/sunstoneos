@@ -1,5 +1,6 @@
 /* Returning BLE peripheral fixture. tools/bluetooth_central.py exercises its table through BlueZ. */
 #include "peripheral.h"
+#include "cases.h"
 #include "sunstone_ble.h"
 #include <string.h>
 
@@ -8,20 +9,16 @@ enum {
     FIXTURE, LONG_DECL, LONG_VALUE, STORED_DECL, STORED_VALUE,
     DEFERRED_DECL, DEFERRED_VALUE, NOTIFY_DECL, NOTIFY_VALUE, NOTIFY_CCC,
     INDICATE_DECL, INDICATE_VALUE, INDICATE_CCC,
-#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
     EXACT_SERVICE, STREAM_WRITE_DECL, STREAM_WRITE_VALUE, STREAM_NOTIFY_DECL, STREAM_NOTIFY_VALUE, STREAM_NOTIFY_CCC,
     STREAM_READY_DECL, STREAM_READY_VALUE, STREAM_READY_CCC,
-#endif
 };
 enum { LONG_BYTES = 300, SHORT_BYTES = 16 };
 static uint8_t name[1], appearance[2], long_value[LONG_BYTES], stored[SHORT_BYTES];
 static uint16_t name_length, appearance_length = sizeof(appearance), long_length, stored_length;
-#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
 enum { ATT_STREAM_BYTES = 244, STREAM_BYTES = 65536, STREAM_COUNT = (STREAM_BYTES + ATT_STREAM_BYTES - 1) / ATT_STREAM_BYTES,
        EXACT_INTERVAL = 6, UPDATE_METHOD_PENDING = 0xff }; /* HCI interval units of 1.25 ms. */
 static uint8_t stream_write[ATT_STREAM_BYTES];
 static uint16_t stream_write_length;
-#endif
 
 /* The fixture UUID family is a7b8f017-9229-4da4-a703-469d2617f0xx. ATT sends the low byte first. */
 #define FIXTURE_UUID(id) { id, 0xf0, 0x17, 0x26, 0x9d, 0x46, 0x03, 0xa7, 0xa4, 0x4d, 0x29, 0x92, 0x17, 0xf0, 0xb8, 0xa7 }
@@ -54,7 +51,6 @@ static const struct ss_ble_attribute attributes[] = {
     [INDICATE_VALUE - 1] = { .kind = SS_BLE_VALUE, .uuid_length = 16, .uuid = FIXTURE_UUID(6),
         .properties = SS_BLE_PROP_INDICATE },
     [INDICATE_CCC - 1] = CCC,
-#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
     [EXACT_SERVICE - 1] = { .kind = SS_BLE_PRIMARY, .uuid_length = 16, .uuid = FIXTURE_UUID(8) },
     [STREAM_WRITE_DECL - 1] = DECLARATION,
     [STREAM_WRITE_VALUE - 1] = { .kind = SS_BLE_VALUE, .uuid_length = 16, .uuid = FIXTURE_UUID(9),
@@ -68,10 +64,18 @@ static const struct ss_ble_attribute attributes[] = {
     [STREAM_READY_VALUE - 1] = { .kind = SS_BLE_VALUE, .uuid_length = 16, .uuid = FIXTURE_UUID(11),
         .properties = SS_BLE_PROP_INDICATE },
     [STREAM_READY_CCC - 1] = CCC,
-#endif
 };
 /* The central fixture fills 64 data entries and tracks 256 unique advertisers. */
-SS_BLE_DECLARE_SERVER(SS_BLE_CENTRAL | SS_BLE_PERIPHERAL, 1, 64, 256, 247, attributes);
+enum { ROLES = SS_BLE_CENTRAL | SS_BLE_PERIPHERAL, LINKS = 1, EVENTS = 64, SCAN_UNIQUE = 256, MTU = 247 };
+SS_BLE_STORAGE(ROLES, LINKS, EVENTS, SCAN_UNIQUE, MTU, 0);
+static uint8_t ss_ble_ccc_storage_[sizeof(attributes) / sizeof(attributes[0])];
+/* Both declarations use the same storage. The ordinary fixture exposes
+ * only the base GATT service, while the measured case adds its stream service. */
+SS_BLE_DECLARATION_NAMED(bt_check_le_declaration, ROLES, LINKS, EVENTS, SCAN_UNIQUE, MTU,
+                   attributes, EXACT_SERVICE - 1, ss_ble_ccc_storage_, 0, 0, 0, NULL, NULL, NULL);
+SS_BLE_DECLARATION_NAMED(bt_check_le_measured_declaration, ROLES, LINKS, EVENTS, SCAN_UNIQUE, MTU,
+                   attributes, sizeof(attributes) / sizeof(attributes[0]), ss_ble_ccc_storage_,
+                   0, 0, 0, NULL, NULL, NULL);
 
 enum { NOT_REACHED = 0x200 };
 enum fixture_error {
@@ -91,7 +95,6 @@ struct peripheral_result {
     struct ss_bluetooth_status bluetooth;
     struct peripheral_summary summary;
 };
-#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
 struct peripheral_exact {
     uint64_t write_first_ticks, write_last_ticks, notify_us;
     uint32_t writes, write_matches, write_bytes, notifications, notify_bytes;
@@ -111,7 +114,6 @@ static struct ss_ble_transport transport;
 static uint32_t generation;
 static unsigned exact_mode, ready_ccc, ready_confirmed, stream_ccc, notify_in_flight;
 static uint64_t notify_started_at;
-#endif
 _Static_assert(sizeof(struct bluetooth_peripheral_input) == 28, "tools/bluetooth_central.py input size");
 _Static_assert(sizeof(struct peripheral_summary) == 88, "apps/bluetooth-check/host.py summary size");
 _Static_assert(sizeof(struct peripheral_result) == 320, "peripheral session result size");
@@ -153,7 +155,6 @@ static int matches(unsigned tag)
     return 1;
 }
 
-#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
 static unsigned stream_length(unsigned sequence)
 {
     if (sequence >= STREAM_COUNT) return 0;
@@ -299,7 +300,6 @@ static void send_exact(uint64_t until)
         if (!s->notifications) notify_started_at = now();
     }
 }
-#endif
 
 static void access_deferred(void)
 {
@@ -357,10 +357,8 @@ static void take_event(void)
     case SS_BLE_EVENT_PARAM_REQUEST:
         {
             int accept = 1;
-#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
             if (exact_mode) accept = event.params.interval_min == EXACT_INTERVAL &&
                 event.params.interval_max == EXACT_INTERVAL && !event.params.latency;
-#endif
             if (ss_ble_param_reply(event.link, accept, 0) != 1) s->error = FIXTURE_PARAM_REPLY;
         }
         break;
@@ -429,9 +427,7 @@ static void advertise(uint64_t until)
         .connectable = 1, .length = 21, .data = { 2, 0x01, 0x06, 17, 0x07 },
         .scan_length = 30, .scan_response = { 29, 0x21 } };
     unsigned service = FIXTURE;
-#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
     if (exact_mode) service = EXACT_SERVICE;
-#endif
     memcpy(adv.data + 5, attributes[service - 1].uuid, 16);
     memcpy(adv.scan_response + 2, attributes[service - 1].uuid, 16);
     memcpy(adv.scan_response + 18, input->nonce, sizeof(input->nonce));
@@ -443,16 +439,11 @@ static void advertise(uint64_t until)
     while (now() < until) {
         while (ss_ble_event(&event) == 1) {
             take_event();
-#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
             if (exact_mode) take_exact_event();
-#endif
         }
         if (s->disconnect_reason != NOT_REACHED || s->error) break;
-#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
         if (exact_mode) send_exact(until);
-        else
-#endif
-            send_updates();
+        else send_updates();
         if (ss_bluetooth_status(&result.bluetooth) != 1) ss_fail(3);
         if (result.bluetooth.state == SS_BLUETOOTH_FAILED || s->error) break;
         wait(until);
@@ -461,7 +452,6 @@ static void advertise(uint64_t until)
         if (!s->error && result.bluetooth.state == SS_BLUETOOTH_READY) s->error = FIXTURE_TIMEOUT;
         if (s->connected) {
             (void)ss_ble_disconnect(expected_link);
-#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
             if (exact_mode) {
                 /* The application kept two seconds for an HCI command and two for disconnection. */
                 const uint64_t retire_by = until + 4000000u;
@@ -473,7 +463,6 @@ static void advertise(uint64_t until)
                     if (s->disconnect_reason == NOT_REACHED && now() < retire_by) wait(retire_by);
                 }
             }
-#endif
         } else (void)ss_ble_advertise_stop();
     }
 }
@@ -483,14 +472,12 @@ _Noreturn void bluetooth_check_peripheral(const struct ss_grant *grant)
     /* Keep 5 s for any in-flight HCI command (2 s), disconnection (2 s) and result publication. */
     const uint64_t ready_until = grant->finish_by_us - 5000000u;
     input = grant->regions[0].base;
-#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
     exact_mode = grant->regions[0].bytes == sizeof(struct bluetooth_peripheral_exact_input);
     if (exact_mode) {
         if (((const struct bluetooth_peripheral_exact_input *)input)->exact != 1) ss_fail(6);
         exact_result.exact.update_status = NOT_REACHED;
         exact_result.exact.method_status = 0xff;
     }
-#endif
     for (;;) {
         if (ss_bluetooth_status(&result.bluetooth) != 1) ss_fail(3);
         if (result.bluetooth.state != SS_BLUETOOTH_STARTING) break;
@@ -512,11 +499,9 @@ _Noreturn void bluetooth_check_peripheral(const struct ss_grant *grant)
         wait(grant->finish_by_us);
     }
     if (ss_bluetooth_status(&result.bluetooth) != 1) ss_fail(3);
-#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
     if (exact_mode) {
         exact_result.peripheral = result;
         ss_finish(&exact_result, sizeof(exact_result));
     }
-#endif
     ss_finish(&result, sizeof(result));
 }

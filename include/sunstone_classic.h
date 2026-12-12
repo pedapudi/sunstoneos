@@ -116,11 +116,13 @@ extern const struct ss_bluetooth_classic ss_bluetooth_classic;
     SS_BLUETOOTH_CLASSIC_SYNC_PROFILES_TX(links_, channels_, synchronous_, pairings_, profiles_, events_, events_, payload_)
 
 #define SS_BLUETOOTH_CLASSIC_SYNC_PROFILES_TX(links_, channels_, synchronous_, pairings_, profiles_, events_, transmit_, payload_) \
+    SS_BLUETOOTH_CLASSIC_SYNC_PROFILES_TX_NAMED(ss_bluetooth_classic, links_, channels_, synchronous_, pairings_, profiles_, events_, transmit_, payload_)
+#define SS_BLUETOOTH_CLASSIC_SYNC_PROFILES_TX_NAMED(name_, links_, channels_, synchronous_, pairings_, profiles_, events_, transmit_, payload_) \
     static struct ss_classic_event ss_classic_events_[(events_)]; \
     static uint8_t ss_classic_payloads_[(size_t)(events_) * (payload_)]; \
     static uint8_t ss_classic_output_[(size_t)(payload_) + SS_CLASSIC_AUDIO_HEADER]; \
     static struct ss_classic_bond ss_classic_bonds_[(pairings_) ? (pairings_) : 1u]; \
-    const struct ss_bluetooth_classic ss_bluetooth_classic = { \
+    const struct ss_bluetooth_classic name_ = { \
         .links = (links_), .channels = (channels_), .synchronous_links = (synchronous_), \
         .pairings = (pairings_), .profiles = (profiles_), \
         .events = (events_), .transmit_slots = (transmit_), .payload_bytes = (payload_), \

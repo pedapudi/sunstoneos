@@ -1,4 +1,7 @@
-# Native A733 JPEG encoding
+# Historical retained A733 JPEG encoder
+
+This record describes the retired single-picture probe and its host evidence.
+The [OS encoder service](designs/video-encode.md) provides the current JPEG path.
 
 The FreeRTOS encoder application implements one retained VGA job: caller-supplied
 640×480 NV12 pixels, stride 640, quality 75, and copied baseline JPEG output of at
@@ -30,7 +33,7 @@ external reset. The effective library's creator sets decoder 0/encoder 1; both
 flags govern TOP routing. A zero-filled context does not select encoder TOP.
 
 Register authority is the pinned A733 package in
-[the dependency record](../apps/jpeg-encode/sources.json), not guessed decoder
+[the dependency record](vendor-firmware/jpeg-encode-sources.json), not guessed decoder
 constants. Relevant anchors are libvencoder VideoEncCreate 0x2a5c–0x2a64 and libVE
 VeInitialize 0x53d4–0x5428, VeReset 0x7854–0x786c and
 enableEncoder 0x6c64–0x6c7c. OrangePi cedar_ve.c:507–535 describes the separate

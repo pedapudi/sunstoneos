@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include "cases.h"
 #include "sunstone_app.h"
 #include "sunstone_classic.h"
 
 /* One encryption event, bond, profile open and close, plus one packet per
  * slot available to the application while it checks a contiguous tone. */
-SS_BLUETOOTH_CLASSIC_SYNC_PROFILES(1, 1, 1, 1, SS_CLASSIC_HFP_AG, 6, UINT8_MAX);
+SS_BLUETOOTH_CLASSIC_SYNC_PROFILES_TX_NAMED(bt_check_classic_hfp_declaration,
+    1, 1, 1, 1, SS_CLASSIC_HFP_AG, 6, 6, UINT8_MAX);
 
 enum { SAMPLE_RATE = 8000, TONE_HZ = 500, PERIOD = SAMPLE_RATE / TONE_HZ,
        SAMPLES = PERIOD * 32 };
@@ -26,11 +28,6 @@ struct tone {
 };
 _Static_assert(sizeof(struct fixture_input) == 18, "inquiry input");
 _Static_assert(sizeof(struct fixture_result) == 56, "host result");
-
-void bluetooth_classic_hfp_check_init(void)
-{
-    ss_main_task(2, 8192, SS_CORE(2));
-}
 
 static uint64_t now(void)
 {
@@ -74,7 +71,7 @@ static void receive(struct fixture_result *out, struct tone *tone,
     }
 }
 
-void bluetooth_classic_hfp_check_main(const struct ss_grant *grant)
+void bt_check_classic_hfp_run(const struct ss_grant *grant)
 {
     const uint64_t started = now();
     if (!grant || !(grant->devices & SS_DEVICE_BLUETOOTH) || grant->region_count != 1 ||
