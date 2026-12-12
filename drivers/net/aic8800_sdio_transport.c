@@ -383,8 +383,9 @@ int aic8800_transport_disconnect(struct aic8800_sdio_transport *t,uint16_t reaso
 }
 int aic8800_transport_take_scan(struct aic8800_sdio_transport *t, struct aic8800_wifi_scan_summary *out)
 {
-    if (!runtime_idle(t) || !t->wifi || t->wifi->state != AIC8800_WIFI_SCAN_DONE ||
-        !independent(t, out, sizeof(*out))) return 0;
+    /* Completion already owns the summary. Unrelated data transfers can stay in flight. */
+    if (!t || !t->initialized || t->entered || t->state != AIC8800_TRANSPORT_RUNTIME ||
+        !t->wifi || t->wifi->state != AIC8800_WIFI_SCAN_DONE || !independent(t, out, sizeof(*out))) return 0;
     *out = t->wifi->summary; t->wifi->state = AIC8800_WIFI_READY; return 1;
 }
 int aic8800_transport_start_data(struct aic8800_sdio_transport *t,struct aic8800_data *d)

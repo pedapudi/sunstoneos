@@ -332,7 +332,9 @@ int main(int argc,char **argv)
     assert(wifi.state==AIC8800_WIFI_SCAN_DONE&&wifi.summary.accepted&&wifi.scan_done&&scan_count==1);
     idle();struct aic8800_wifi_scan_summary summary;
     assert(!aic8800_transport_scan(&transport,m.now+1000));
+    transport.pending=1; /* The associated data path can already own the next SDIO transfer. */
     assert(aic8800_transport_take_scan(&transport,&summary));
+    transport.pending=0;
     assert(summary.received==1&&summary.reported_results==1&&!summary.status&&wifi.state==AIC8800_WIFI_READY);
 
     /* A result from the air this worker cannot use is skipped and counted by its reason; the scan completes. An

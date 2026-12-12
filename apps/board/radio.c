@@ -2151,9 +2151,6 @@ static enum board_radio_result poll_once(struct board_radio *r)
     if(r->session.netdev.initialized&&!r->session.netdev.failed)owner_serve(r);
     owner_calls(r,r->stage==ONLINE&&result==A733_SESSION_NETWORK&&!r->session.netdev.link_lost);
 #endif
-#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN) && defined(SUNSTONE_A733_RADIO_IRQ)
-    if(live_survey)return publish(r,BOARD_RADIO_PENDING);
-#endif
     if(r->recover)return recover_poll(r,now,result);
     if(r->stage==ONLINE&&!r->address_offline){
 #ifdef SUNSTONE_RADIO_TEST_REASSOCIATE
@@ -2163,6 +2160,10 @@ static enum board_radio_result poll_once(struct board_radio *r)
         }
 #endif
         if(r->session.netdev.initialized&&r->session.netdev.link_lost){
+#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN) && defined(SUNSTONE_A733_RADIO_IRQ)
+            /* The survey must consume its completion before recovery uses the scanner. */
+            if(live_survey)return publish(r,BOARD_RADIO_PENDING);
+#endif
             recover_begin(r,now);
             return recover_poll(r,now,result);
         }
