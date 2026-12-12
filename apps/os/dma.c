@@ -1,6 +1,7 @@
 /* Fixed RAM-copy catalogue, adopted DMA0 and explicit normal retirement. */
 #include "sunstone_accel_obs.h"
 #include "os.h"
+#include "a733_rt_partition.h"
 #include "application.h"
 #include "../board/application.h"
 #include "a733_dma_pool_session.h"
@@ -128,7 +129,7 @@ int os_dma_start(void)
         .handoff=&dma.handoff,.clock=&providers.shared.counter,
         .registry=&providers.shared.clocks,.locks=&providers.shared.locks,
         .drain_ticks=A733_SMP_COUNTER_HZ/100,.copy_bytes=4096,
-        .priority=4,.affinity=A733_SMP_SERVICE_MASK,.fatal=fatal
+        .priority=4,.affinity=a733_rt_effective_service_mask(),.fatal=fatal
     };
     return a733_dma_pool_session_init(&dma.pool,&dma.config)&&
         dma_service_bind(&dma.pool.service,0,os_application_main_task(),1)&&

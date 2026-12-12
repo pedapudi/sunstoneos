@@ -127,7 +127,7 @@ Queues, event groups and stream buffers lock their own hashed slot instead of th
 Board results are records in `docs/evidence/scheduler.jsonl` (runs and their summaries); host results and unrun predictions of the design are in `docs/evidence/scheduler-partitioned.jsonl` and `docs/evidence/scheduler-realtime.jsonl`. Earlier prose evidence is in [the historical log](../history/status-scheduler-20261101.md).
 
 <!-- evidence-table:begin -->
-255 records in `docs/evidence/scheduler.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+258 records in `docs/evidence/scheduler.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -386,4 +386,7 @@ Board results are records in `docs/evidence/scheduler.jsonl` (runs and their sum
 | `1796985146339575136-e9239f48` | 2026-12-11 | 3-1 | `d918871b2408` | returned | passed | run_total 23.916 s, cpu0_busy_max 49.958 µs, cpu1_busy_max 10.583 µs, cpu2_busy_max 10.458 µs, cpu3_busy_max 8.75 µs, cpu4_busy_max 34.125 µs, cpu5_busy_max 39.417 µs, cpu6_busy_max 11.375 µs, cpu7_busy_max 12.5 µs, cpu0_quiet_idle 99.5305 %, cpu0_quiet_timer_irqs 100 IRQs, secondary_startup_mask_max 16.333 µs, cpu6_stream_bandwidth 2.2995 GB/s, cpu7_stream_bandwidth 2.6647 GB/s |
 | `1796985176332107401-a48891bd` | 2026-12-11 | 3-1 | `d918871b2408` | returned | passed | run_total 23.883 s, cpu0_busy_max 32.083 µs, cpu1_busy_max 9.208 µs, cpu2_busy_max 10.792 µs, cpu3_busy_max 9.375 µs, cpu4_busy_max 34.917 µs, cpu5_busy_max 36.208 µs, cpu6_busy_max 12.75 µs, cpu7_busy_max 12.542 µs, cpu0_quiet_idle 99.5293 %, cpu0_quiet_timer_irqs 100 IRQs, secondary_startup_mask_max 16.917 µs, cpu6_stream_bandwidth 2.3048 GB/s, cpu7_stream_bandwidth 2.6722 GB/s |
 | `1796985206317140485-55b6bd88` | 2026-12-11 | 3-1 | `5b2ce6174aad` | host-error | failed | run_total 23.913 s, cpu0_diagnostic_busy_max 4426.29 µs, cpu0_diagnostic_deadline_to_dispatch 4362.46 µs, cpu0_missed_sample_periods 4 periods |
+| `1797046871931850230-d710340b` | 2026-12-12 | 3-1 | `bd775a4a068b` | returned | passed | run_total 24.772 s, a55_max 37 µs, a76_max 21.2 µs, core0_max 244.8 µs, stream_total_cores2to5 181 MiB |
+| `1797046922769993617-a2ed0bf9` | 2026-12-12 | 3-1 | `7e737e824f46` | returned | passed | run_total 24.819 s, quiet_a55_max 7.2 µs, quiet_a76_max 6.4 µs, streaming_a55_max 24.5 µs, core0_max 20.6 µs, stream_total 475 MiB |
+| `1797046963470619506-79061007` | 2026-12-12 | 3-1 | `c1e16cb90658` | returned | passed | run_total 24.938 s, quiet_a55_max 7.8 µs, quiet_a76_max 6.8 µs, streaming_a55_max 26.7 µs, core0_max 29.5 µs, stream_total 497 MiB |
 <!-- evidence-table:end -->

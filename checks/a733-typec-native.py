@@ -28,7 +28,7 @@ cache=Path.home()/'.cache/sunstoneos';source=cache/'sources'
 compiler=Path('/usr/lib/llvm-21/bin/clang').resolve()
 linker=cache/'host/arm-gnu-toolchain-14.3.rel1-x86_64-aarch64-none-elf/bin/aarch64-none-elf-ld'
 fr=source/'FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2'
-smp=cache/'evidence/clock-width-20261016/build/freertos-smp'
+smp=out/'freertos-smp'
 elfpath=out/'typec-native.elf';inputs={};commands=[]
 def keep(p):
  p=p.resolve();data=p.read_bytes();digest=hashlib.sha256(data).hexdigest()
@@ -67,6 +67,8 @@ if args.mode!='execute':
  for i,p in enumerate([repo/u for u in units]+[out/'support.c']):
   obj=out/(str(i)+'-'+p.stem+'.o');dep=obj.with_suffix('.d');objects.append(obj)
   run([compiler,*flags,*('-I'+str(x) for x in incs),'-MD','-MF',dep,'-c',p,'-o',obj],'compile-'+str(i));dependencies(dep)
+ smp.mkdir(parents=True,exist_ok=True)
+ run(['patch','--fuzz=0','--silent','-o',smp/'portmacro.h',fr/'portable/GCC/ARM_CR82/portmacro.h',repo/'patches/freertos-smp-macro.patch'],'patch-smp-macro')
  smp_dep=out/'typec-native-smp.d'
  run([compiler,*flags,*('-I'+str(x) for x in [out,repo/'platform/a733-smp-cached',repo/'include',repo/'runtime/include',fr/'include',smp]),
   '-MD','-MF',smp_dep,'-c',repo/'platform/a733/typec_native.c','-o',out/'typec-native-smp.o'],'compile-native-smp');dependencies(smp_dep)

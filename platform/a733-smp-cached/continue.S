@@ -278,14 +278,19 @@ a733_cached_el1_fault:
 .global a733_cached_el3_fault
 a733_cached_el3_fault:
     msr daifset, #15
-#ifdef SUNSTONE_LATENCY_L3_PARTITION
-    // Every entry to EL3 ends the image, normally or on a fault: drop the
-    // measurement's L3 partition (CLUSTERPARTCR_EL1) and this core's scheme
-    // ID (CLUSTERTHREADSID_EL1) first. Both reset to 0.
+    // Every entry to EL3 ends the image, normally or on a fault. When the
+    // boot enabled a DSU L3 partition (declared ss_rt_cores or the cause
+    // measurement option), drop CLUSTERPARTCR_EL1 (S3_0_C15_C4_3) and this
+    // core's CLUSTERTHREADSID_EL1 (S3_0_C15_C4_0) first (Arm DSU TRM
+    // 100453_0300_00_en, sections B1.12 and B1.18). Non-declared images leave
+    // a733_l3_partition_active zero and execute no DSU MSR here.
+    adrp x3, a733_l3_partition_active
+    ldr w3, [x3, :lo12:a733_l3_partition_active]
+    cbz w3, .Ll3_clear_done
     msr S3_0_C15_C4_3, xzr
     msr S3_0_C15_C4_0, xzr
     isb
-#endif
+.Ll3_clear_done:
     mov x20, x0
     mov x21, x1
 #ifdef SUNSTONE_A733_FAULT_PAGE

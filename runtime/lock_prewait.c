@@ -44,7 +44,6 @@ static inline uint32_t pw_arm(const volatile uint32_t *word)
 #define TCB_MASK UINT64_C(0xffffffffffff)
 
 extern uint32_t xPortLocks[][16];
-extern volatile uint64_t ullCriticalNestings[];
 #ifdef SUNSTONE_LATENCY_SWEEP
 #define REJECT(core, reason) ss_latency_prewait_reject((unsigned)(core), (reason))
 extern void ss_latency_prewait_reject(unsigned core, unsigned reason);
@@ -65,7 +64,7 @@ void ss_lock_prewait(void)
          * any value above the API mask, not the 0xff that was written. */
         if (pmr <= portMAX_API_PRIORITY_MASK) { REJECT(core, 1); return; }
         if (daif & 0x80u) { REJECT(core, 2); return; }
-    } else if (ullCriticalNestings[core]) {
+    } else if (xPortCoreStates[core].ullCriticalNesting) {
         /* An EL0 task cannot read the mask. It is outside every critical section when the nesting count is zero,
          * and then the mask is open: the only other way to mask is a bare portSET_INTERRUPT_MASK, which the lock
          * ownership test below also excludes whenever it holds the task lock. */

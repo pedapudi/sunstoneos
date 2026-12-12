@@ -14,6 +14,7 @@
 #include "sunstone_cpu_observation.h"
 #include "sunstone_large.h"
 #include "sunstone_storage.h"
+#include "sunstone_rt.h"
 #ifdef __cplusplus
 #define SS_STATIC_ASSERT static_assert
 #define SS_ALIGNAS alignas

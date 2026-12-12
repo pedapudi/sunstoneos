@@ -79,6 +79,9 @@ void latency_workload_progress(void)
 }
 void latency_main(const struct ss_grant *grant);
 void latency_init(void);
+#ifdef SUNSTONE_LATENCY_RT_CORES
+const struct ss_rt_cores ss_rt_cores = { .mask = SUNSTONE_LATENCY_RT_CORES };
+#endif
 
 void latency_init(void)
 {

@@ -43,7 +43,6 @@ extern struct { uint64_t epoch, startup_deadline, diagnostic_deadline, redistrib
  * the task register and the core's critical nesting. The handler reads them only for a new top-4 entry. */
 #define WORST 4u
 struct worst { uint32_t latency, pmr; uint64_t elr, spsr, rpr, task, nesting, when; };
-extern volatile uint64_t ullCriticalNestings[];
 struct path {
     uint64_t wfi_count, wfi_late_max, wfi_over5; /* control path only: interrupts that ended a wfi */
     uint32_t wfi_bin[SS_CONTROL_BINS];
@@ -164,7 +163,7 @@ static void save_context(struct worst *w, uint32_t late, uint64_t now)
     uint64_t pmr, rpr;
     __asm__ volatile("mrs %0, icc_pmr_el1\n mrs %1, icc_rpr_el1\n mrs %2, elr_el1\n mrs %3, spsr_el1\n mrs %4, tpidrro_el0"
                      : "=r"(pmr), "=r"(rpr), "=r"(w->elr), "=r"(w->spsr), "=r"(w->task));
-    w->pmr = (uint32_t)pmr; w->rpr = rpr; w->nesting = ullCriticalNestings[this_core()];
+    w->pmr = (uint32_t)pmr; w->rpr = rpr; w->nesting = xPortCoreStates[this_core()].ullCriticalNesting;
 #endif
     w->latency = late; w->when = now;
 }

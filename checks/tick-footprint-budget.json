@@ -38,7 +38,7 @@
   "data os ssKernelCPUs": 1,
   "data os ssKernelTimebase": 1,
   "data os tick_interval": 1,
-  "data os ullPortYieldRequired": 1,
+  "data os xPortCoreStates": 1,
   "data os xSchedulerRunning": 1,
   "data stack exception stack": 3,
   "data total": 17

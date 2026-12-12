@@ -12,7 +12,7 @@ SECTIONS {
         KEEP(*(.text.a733_smp_boot)) *(.text*)
     } > CODE
     .rodata : { *(.rodata*) } > CODE
-    .data : { *(.data*) } > RAM
+    .data : { *(.data*) *(.got*) } > RAM
     /* The thread-local template (C11 thread_local): each task copies it to the
      * top of its stack at creation (pxPortInitialiseStack, freertos-smp-c.patch). */
     .tdata : ALIGN(ALIGNOF(.tbss)) { __tdata_start = .; *(.tdata .tdata.*) __tdata_end = .; } > RAM

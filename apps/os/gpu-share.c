@@ -1,6 +1,7 @@
 /* Admission of each declared GPU peer. */
 #include "gpu-share.h"
 #include "os.h"
+#include "a733_rt_partition.h"
 #include <string.h>
 int os_gpu_share_admit(const struct ss_gpu_share *share,const char *owner_name,unsigned owner_priority,
     const struct ss_grant *grant,struct ss_grant *peer)
@@ -13,7 +14,8 @@ int os_gpu_share_admit(const struct ss_gpu_share *share,const char *owner_name,u
     /* The peer's name is [a-z0-9-], as a registered application's is. */
     for (const char *c=share->name;*c;++c)
         if (!((*c>='a'&&*c<='z')||(*c>='0'&&*c<='9')||*c=='-')) return 0;
-    const unsigned core=os_preferred_worker(grant->worker_cores);
+    const uint32_t non_rt = grant->worker_cores & ~a733_rt_effective_rt_mask();
+    const unsigned core=os_preferred_worker(non_rt ? non_rt : grant->worker_cores);
     if (core>=8) return 0;
     *peer=*grant; peer->devices=SS_DEVICE_GPU; peer->worker_cores=0; peer->npu_core=SS_NPU_CORE_NONE;
     peer->capture_frames=0; peer->main_core=core;

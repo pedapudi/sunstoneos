@@ -8,6 +8,7 @@
  * to check completion. Close masks INTID 80 and retires master 3 and the encoder's clock and reset resources. */
 #include "sunstone_accel_obs.h"
 #include "os.h"
+#include "a733_rt_partition.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
 #include "../board/application.h"
@@ -1213,7 +1214,7 @@ int os_video_encode_start(void)
     if(!a733_power_domains_measure_transitions(&providers.domains))return 0;
 #endif
     owner=xTaskCreateStaticAffinitySet(os_video_encode_task,"os-video-encode",sizeof(owner_stack)/sizeof(owner_stack[0]),
-        NULL,VE_PRIORITY,owner_stack,&owner_tcb,1u<<VE_CPU);
+        NULL,VE_PRIORITY,owner_stack,&owner_tcb,a733_rt_driver_affinity(VE_CPU));
     return owner!=NULL;
 }
 

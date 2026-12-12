@@ -831,6 +831,12 @@ def main():
         application = image.application('hw-facts', ['apps/hw-facts/main.c'], result_bytes=hw_facts.TABLE_BYTES)
         return image.build(application)
 
+    def build_rt_cores(name, extra_defines=()):
+        """An application testing declared real-time cores, placement masks and rt/* registry bounds."""
+        image = Image(out / name, extra_defines=['-DQEMU_OS_UPPER=1', *extra_defines])
+        application = image.application('rt-cores-test', ['checks/qemu-os/rt-cores-main.c'], result_bytes=160)
+        return image.build(application)
+
     old_scheduler = unguarded_prestart_scheduler(out / 'prestart-yield-scheduler')
     with ThreadPoolExecutor(max_workers=8) as pool:
         prestart_elf = pool.submit(build_prestart_yield, old_scheduler, a55_board(out / 'prestart-yield-board'))
@@ -870,6 +876,11 @@ def main():
         storage_write_space_elf = pool.submit(build_storage_write_space).result()
         storage_write_spread_elf = pool.submit(build_storage_write_space, 'build-storage-write-spread',
                                                ['-DA733_SMP_SERVICE_MASK=0x1Fu']).result()
+        rt_declared_elf = pool.submit(build_rt_cores, 'build-rt-declared', ['-DTEST_RT_CORES_MASK=0xc2u']).result()
+        rt_spread_elf = pool.submit(build_rt_cores, 'build-rt-spread',
+                                    ['-DTEST_RT_CORES_MASK=0xc2u', '-DA733_SMP_SERVICE_MASK=0x1Fu']).result()
+        rt_undeclared_elf = pool.submit(build_rt_cores, 'build-rt-undeclared').result()
+        rt_invalid_elf = pool.submit(build_rt_cores, 'build-rt-invalid', ['-DTEST_RT_CORES_MASK=0x03u']).result()
         large_elf, large_big_elf, large_6g_elf, large_nodigest_elf = large_elf.result(), large_big_elf.result(), large_6g_elf.result(), large_nodigest_elf.result()
         storage_write_elf = storage_write_elf.result()
         latency_direct_elf = latency_direct_elf.result()
@@ -1514,6 +1525,45 @@ def main():
     d = decode_result(c)
     c.require(d['status'] == 1 and d['diag0'] == 23 and d['diag3'] == 395,
               'a changed backup sector was not refused at the verify stage: status %d, diagnostic %s' % (d['status'], [d['diag%d' % i] for i in range(4)]))
+
+    # Declared real-time cores: placement masks, spread service-mask exclusion, EL0 registry reading and refusal of core 0.
+    def decode_rt_result(c):
+        chunks = sorted((int(l['offset']), l['hex']) for l in lines(c.output, 'APP-RESULT'))
+        c.require(chunks, 'rt-cores result was not printed')
+        raw = bytes.fromhex(''.join(h for _, h in chunks))
+        c.require(len(raw) == 18 * 8, 'unexpected rt-cores result length %d' % len(raw))
+        return struct.unpack('<18Q', raw)
+
+    c = run_case('rt-cores-declared', rt_declared_elf, scenario(usb_ready_ms=usb_delay_ms), [], '4G')
+    c.clean()
+    words = decode_rt_result(c)
+    c.require(words == (0x5254434f52455331, 0xc2, 0x3c, 0x3c, 0x3c, 1, 0xc2, 0xc3, 0x3c, 4, 12, 0x1e,
+                        4900, 7200, 3800, 6400, 19400, 20600),
+              'rt-cores-declared reported unexpected state: %s' % (words,))
+    space = lines(c.output, 'TASK-SPACE')
+    c.require(len(space) == 1 and space[0].get('thermal_cores') == '1',
+              'rt-cores-declared thermal_cores unexpected: %s' % (space,))
+
+    c = run_case('rt-cores-declared-spread', rt_spread_elf, scenario(usb_ready_ms=usb_delay_ms), [], '4G')
+    c.clean()
+    words = decode_rt_result(c)
+    c.require(words == (0x5254434f52455331, 0xc2, 0x20, 0x20, 0x20, 1, 0xc2, 0xdf, 0x20, 4, 12, 0x1e,
+                        4900, 7200, 3800, 6400, 19400, 20600),
+              'rt-cores-declared-spread reported unexpected state: %s' % (words,))
+    space = lines(c.output, 'TASK-SPACE')
+    c.require(len(space) == 1 and space[0].get('thermal_cores') == '29',
+              'rt-cores-declared-spread did not exclude declared RT core 1 from service mask (0x1f & ~0x02 = 29): %s' % (space,))
+
+    c = run_case('rt-cores-undeclared', rt_undeclared_elf, scenario(usb_ready_ms=usb_delay_ms), [], '4G')
+    c.clean()
+    words = decode_rt_result(c)
+    c.require(words == (0x5254434f52455331, 0x00, 0xfe, 0x3e, 0x3e, 0, 0, 0, 0xfe, 0, 16, 0,
+                        0, 0, 0, 0, 30000, 244800),
+              'rt-cores-undeclared reported unexpected state: %s' % (words,))
+
+    c = run_case('rt-cores-invalid', rt_invalid_elf, scenario(usb_ready_ms=usb_delay_ms), [], '4G')
+    c.require(c.main is None and c.finished is None and c.status != 0,
+              'invalid ss_rt_cores containing core 0 was not refused before application entry: status %d' % c.status)
 
     elapsed = time.monotonic() - started
     summary = {'large_region_switch_cost': switch_cost, 'passed': True, 'physical_access': False, 'seconds': round(elapsed, 2), 'build_seconds': round(built, 2),
