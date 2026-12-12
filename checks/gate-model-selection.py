@@ -1,27 +1,26 @@
 #!/usr/bin/env python3
-"""A change to a file a host model image links selects that image's check, and a missing kit function fails its link.
+"""Check that changes to model sources select their gate checks and that missing kit definitions fail the model links.
 
-The latency, latency control, latency cost and CPU reliability models define the kit's task creation themselves, because none
-of them links apps/os/application.c (commit cf1b288b7). The gate once missed the break because its index named those images'
-CMake files but not the sources they compile. Cases, on a copy of this tree with those three definitions removed:
-  selection  each path below selects the checks that build the images linking it, through the build graph
-             (checks/check-index.py, tools/build_graph.py), and those checks declare gate runs, so the gate supplies them;
-  failure    the images the selected checks build (latency-control-busy-model, latency-cost-model, cpu-reliability-model) fail to
-             link with the undefined kit symbol, as the gate's build step would;
-  control    the tree under test itself defines the kit function in all three places, so the gate's own builds of these images link.
-Usage: gate-model-selection.py --output DIR
+The latency control, latency cost and CPU reliability models supply their own task creation function because they do
+not link apps/os/application.c. Check each changed path separately against one index of the current build graph.
+Removing these C definitions leaves that graph unchanged.
+
+Use the gate's successful builds as controls. For each model, recompile its forwarding unit with the definition removed
+and relink with that object. Keep the original compiler flags, source path and other link inputs. Require an undefined
+symbol diagnostic for the missing function. When run with only --output, build the controls in that directory.
 """
 import argparse
-import importlib.util
 import json
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness
+import affected
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -29,7 +28,16 @@ import build_graph
 import gate_images
 
 SYMBOL = 'ss_task_create_static_affinity_set'
-FORWARDS = ['apps/latency/model.c', 'apps/latency-cost/model.c', 'checks/cpu-reliability-model/application.c']
+FORWARDS = {
+    'latency-control-busy-model': 'apps/latency/model.c',
+    'latency-cost-model': 'apps/latency-cost/model.c',
+    'cpu-reliability-model': 'checks/cpu-reliability-model/application.c',
+}
+GATE_RUNS = [['--output', '{output}',
+              '--build', 'latency-control-busy-model', '{build:latency-control-busy-model}',
+              '--build', 'latency-cost-model', '{build:latency-cost-model}',
+              '--build', 'cpu-reliability-model', '{build:cpu-reliability-model}']]
+CHECK_INPUTS = ('checks/affected.py', 'checks/check-index.py', 'tools/build_graph.py', 'tools/gate_images.py')
 # path changed -> the checks it must select
 SELECTED = {
     'include/sunstone_app.h': {'latency-control-integration.py', 'model-images.py'},
@@ -41,80 +49,85 @@ SELECTED = {
     'apps/latency-cost/native.c': {'model-images.py'},
     'checks/cpu-reliability-model/application.c': {'model-images.py'},
 }
-FAILING = ['latency-control-busy-model', 'latency-cost-model', 'cpu-reliability-model']
 DEFINITION = re.compile(r'(?:/\*(?:(?!\*/).)*?\*/\n)?void \*%s\(.*?\n\}\n' % SYMBOL, re.S)
 
 
-def copy_tree(destination):
-    names = subprocess.check_output(['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], cwd=ROOT).split(b'\0')
-    for name in names:
-        if not name:
-            continue
-        source = ROOT / name.decode()
-        if source.is_file():
-            target = destination / name.decode()
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(source.read_bytes())
-            target.chmod(source.stat().st_mode & 0o777)
-    subprocess.run(['git', 'init', '-q'], cwd=destination, check=True)
-
-
-def remove_forwards(tree):
-    for name in FORWARDS:
-        path = tree / name
-        text = path.read_text()
-        stripped, count = DEFINITION.subn('', text)
-        assert count == 1, '%s: expected one definition of %s, found %d' % (name, SYMBOL, count)
-        path.write_text(stripped)
-
-
-def planned(tree, path):
-    """The checks the tree's own affected selector picks for one changed path, with their gate runs declared."""
-    result = subprocess.run([sys.executable, '-B', str(tree / 'checks/affected.py'), '--changed', path, '--json'],
-                            cwd=tree, capture_output=True, text=True, check=True)
-    return {entry['check'] for entry in json.loads(result.stdout)['checks']}
-
-
-def declares_runs(tree):
-    spec = importlib.util.spec_from_file_location('check_index', tree / 'checks/check-index.py')
-    index = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(index)
-    entries = index.generate()
-    return {name for name, entry in entries.items() if entry['gate'].get('runs')}
-
-
-def link(tree, image, output):
+def build_control(image, build, env):
     recipe = gate_images.IMAGES[image]
-    build = output / ('build-' + image)
-    environment = dict(harness.environment(), PATH=str(harness.CACHE / 'host/usr/lib/llvm-21/bin') + ':' + harness.environment()['PATH'])
-    configure = subprocess.run(build_graph.configure_command(tree, recipe, build), capture_output=True, text=True, env=environment)
-    assert configure.returncode == 0, 'configure of %s failed:\n%s' % (image, configure.stderr[-2000:])
-    targets = [recipe['target']] if isinstance(recipe['target'], str) else recipe['target']
-    return subprocess.run(['cmake', '--build', str(build), '--target', *targets, '-j', '12'], capture_output=True, text=True, env=environment)
+    configure = build_graph.configure_command(ROOT, recipe, build)
+    if 'project' not in recipe:
+        configure.append('-DCMAKE_EXPORT_COMPILE_COMMANDS=ON')
+    with build.with_suffix('.log').open('w') as log:
+        subprocess.run(configure, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
+        subprocess.run(['cmake', '--build', str(build), '--target', recipe['target'], '-j', '12'],
+                       env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
+
+
+def missing_definition(image, build, output, env):
+    """Recompile the forwarding unit and substitute its object in the model's link command."""
+    recipe = gate_images.IMAGES[image]
+    assert (build / recipe['elf']).is_file(), f'{image}: missing control ELF'
+    source = ROOT / FORWARDS[image]
+    link_file = build / 'CMakeFiles' / (recipe['target'] + '.dir') / 'link.txt'
+    link = shlex.split(link_file.read_text())
+    link_paths = {build / word for word in link}
+    commands = json.loads((build / 'compile_commands.json').read_text())
+    matching = [entry for entry in commands if Path(entry['file']) == source and
+                Path(entry['directory']) / entry['output'] in link_paths]
+    assert len(matching) == 1, f'{image}: expected one link object compiled from {source}'
+    entry, = matching
+
+    stripped, count = DEFINITION.subn('', source.read_text())
+    assert count == 1, f'{source}: expected one definition of {SYMBOL}, found {count}'
+    output.mkdir()
+    mutant = output / source.name
+    mutant.write_text(stripped)
+    # Clang reads the mutated bytes at the original path, preserving quoted includes and __FILE__.
+    overlay = output / 'overlay.json'
+    overlay.write_text(json.dumps({'version': 0, 'use-external-names': False, 'roots': [
+        {'type': 'file', 'name': str(source), 'external-contents': str(mutant)},
+    ]}))
+    obj = output / 'mutant.obj'
+    compile_command = shlex.split(entry['command'])
+    compile_command[compile_command.index('-o') + 1] = str(obj)
+    subprocess.run([*compile_command, '-ivfsoverlay', str(overlay)], cwd=entry['directory'], env=env, check=True)
+
+    original = Path(entry['directory']) / entry['output']
+    link = [str(obj) if build / word == original else
+            '-Wl,-Map,' + str(output / 'mutant.map') if word.startswith('-Wl,-Map,') else word for word in link]
+    link[link.index('-o') + 1] = str(output / 'mutant.elf')
+    result = subprocess.run(link, cwd=build, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    (output / 'link.log').write_text(result.stdout)
+    assert result.returncode != 0, f'{image} linked without its kit function'
+    assert 'undefined symbol: ' + SYMBOL in result.stdout, f'{image} failed for another reason:\n{result.stdout[-2000:]}'
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--build', action='append', nargs=2, metavar=('MODEL', 'DIR'),
+                        help='reuse the gate builds by supplying one directory per model')
     args = parser.parse_args()
-    args.output.mkdir(parents=True, exist_ok=False)
-    tree = args.output / 'tree'
-    copy_tree(tree)
-    remove_forwards(tree)
-    # control: the unmodified tree keeps every definition
-    for name in FORWARDS:
-        assert SYMBOL in (ROOT / name).read_text(), name + ': the tree under test lacks its own definition'
-    runs = declares_runs(tree)
+    builds = {image: Path(directory).resolve() for image, directory in args.build or ()}
+    if args.build and (builds.keys() != FORWARDS.keys() or len(args.build) != len(builds)):
+        parser.error('supply one --build for each of ' + ', '.join(FORWARDS))
+    output = args.output.resolve()
+    output.mkdir(parents=True)
+    index = affected.indexer.generate()
+    runs = {name for name, entry in index.items() if entry['gate'].get('runs')}
     for path, expected in SELECTED.items():
-        got = planned(tree, path)
+        got = {entry['check'] for entry in affected.plan(changed=[path], index=index)['checks']}
         assert expected <= got, '%s selects %s, not %s' % (path, sorted(got), sorted(expected - got))
         assert expected <= runs, '%s: %s declare no gate runs' % (path, sorted(expected - runs))
-    for image in FAILING:
-        build = link(tree, image, args.output)
-        text = build.stdout + build.stderr
-        assert build.returncode != 0, image + ' linked without its kit function'
-        assert 'undefined symbol: ' + SYMBOL in text, '%s failed for another reason:\n%s' % (image, text[-2000:])
-    print('PASS: %d paths select their model checks; %d model images fail to link without %s' % (len(SELECTED), len(FAILING), SYMBOL))
+    env = affected.indexer.run_environment()
+    for image in FORWARDS:
+        build = builds.get(image)
+        if build is None:
+            build = output / ('control-' + image)
+            build_control(image, build, env)
+        missing_definition(image, build, output / image, env)
+    print(f'PASS: {len(SELECTED)} paths select their model checks and '
+          f'{len(FORWARDS)} model images fail to link without {SYMBOL}')
 
 
 if __name__ == '__main__':
