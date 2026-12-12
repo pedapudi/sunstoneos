@@ -430,20 +430,22 @@ def thermal_service(total, cpu_critical=0, apb1=(0, 24000000)):
     return record
 
 
-def session_for(elf, input_bytes, cpu_critical=0, lifetime=None, apb1=(0, 24000000), output_base=None):
+def session_for(elf, input_bytes, cpu_critical=0, lifetime=None, apb1=(0, 24000000), output_base=None, run_us=None):
     """The complete sealed session of the image's application, its launch contract and the run description. The
     application's session options (Image.application) give its devices, run and return-reserve times, result size, outputs
     and large regions; the inputs come from the case, and the host places them (tools/sunstone_abi.py place). The session
-    lasts lifetime seconds, by default the lifetime tools/session.py derives from the run description."""
+    lasts lifetime seconds, by default the lifetime tools/session.py derives from the run description. run_us, when given,
+    replaces the application's run bound."""
     options = SESSIONS[Path(elf)]
     given = input_bytes if isinstance(input_bytes, list) else [input_bytes] if input_bytes is not None else []
-    run = host.run_description(given, options['outputs'], options['run_us'], options['return_reserve_us'],
+    run = host.run_description(given, options['outputs'], options['run_us'] if run_us is None else run_us,
+                               options['return_reserve_us'],
                                options['result_bytes'], taken=host.memory_layout.app_extents(elf))
     if output_base is not None:
         # The virtual board keeps the first 128 MiB of slot 1 for its RAM disk
         # and other fixtures. Place these pinned blocks after that interval.
         run['outputs'] = [(output_base+i*host.abi.BLOCK, count) for i, (_, count) in enumerate(run['outputs'])]
-    lifetime = lifetime or host.session_lifetime.derive(run['run_us'], run['return_reserve_us'])
+    lifetime = lifetime or host.session_lifetime.derive(options['run_us'], run['return_reserve_us'])
     identity = elf_bytes(elf, 'a733_smp_build_id', 32)
     services = {host.THERMAL: thermal_service(host.PREFIX_BYTES + host.SERVICE_BYTES[host.THERMAL], cpu_critical, apb1)}
     if options['large']:
@@ -907,8 +909,8 @@ def main():
     tls_elf, tls_unrestored_elf = tls_elf.result(), tls_unrestored_elf.result()
 
     def run_case(name, elf, scenario_bytes, input_bytes=data, memory=MEMORY, extra_inputs=(), cpu_critical=0, lifetime=None,
-                 apb1=(0, 24000000), output_base=None):
-        raw, contract, run = session_for(elf, input_bytes, cpu_critical, lifetime, apb1, output_base)
+                 apb1=(0, 24000000), output_base=None, run_us=None):
+        raw, contract, run = session_for(elf, input_bytes, cpu_critical, lifetime, apb1, output_base, run_us)
         inputs = list(run['inputs'])
         inputs += list(extra_inputs)
         output, status, seconds = boot(elf, raw, contract, scenario_bytes, inputs, out / (name + '.log'), memory=memory)
@@ -1020,9 +1022,10 @@ def main():
     # 7. The resident lifetime: a supervisor renews the four-second watchdog while every
     # service reports. A healthy session outlives the first expiry; a transport that stalls
     # after it was ready is named by the supervisor; a transport that never reports is
-    # reset by the watchdog at the first expiry.
+    # reset by the watchdog at the first expiry. These sessions have no run bound (a production card boot), so the
+    # supervisor keeps renewing after the application completes.
     c = run_case('resident-normal-start', no_usb_elf,
-                 scenario(fault=4, usb_ready_ms=60000, hold_ms=5000, lifetime=2))
+                 scenario(fault=4, usb_ready_ms=60000, hold_ms=5000, lifetime=2), run_us=0)
     c.clean()
     c.require('USB0-START' not in c.output, 'an ungranted resident USB0 task started')
     c.require(c.finished is not None and bytes.fromhex(c.finished['result']) == expected
@@ -1034,15 +1037,23 @@ def main():
     # reads APB1 itself, so its startup adopts boot0's value and the application finishes; an owner that takes the
     # session's value refuses at its APB1 check (stage 3 rerun, 1796773759089937026-957dc553).
     c = run_case('resident-boot0-apb1', no_usb_elf, scenario(fault=4, usb_ready_ms=60000, hold_ms=5000, lifetime=2),
-                 apb1=(0x03000005, 100000000))
+                 apb1=(0x03000005, 100000000), run_us=0)
     c.clean()
     c.require(c.finished is not None and bytes.fromhex(c.finished['result']) == expected,
               'the resident session did not finish from boot0\'s APB1 with the FEL value in the session')
-    c = run_case('resident-service-stall', os_elf, scenario(fault=5, usb_ready_ms=usb_delay_ms, hold_ms=4000, lifetime=2))
+    # A session whose run is bounded (a bench card boot, 2 s here) ends at the application's completion: the supervisor
+    # stops renewal with detail 0, the completion (apps/os/services.c stops_on_finish), well before the first expiry.
+    c = run_case('resident-bench-completion-stops', no_usb_elf,
+                 scenario(fault=4, usb_ready_ms=60000, hold_ms=5000, lifetime=2))
+    crumb = lines(c.output, 'RESULT-CRUMB')
+    c.require(len(crumb) == 1 and int(crumb[0]['word'], 16) == adler32(data),
+              'the bench session did not finish its application: %s' % crumb)
+    c.require('STOP status=5 detail=0' in c.output and int(lines(c.output, 'FAILURE-RECORD')[0]['t_us']) < 4_000_000, 'the bench session did not stop renewal at completion: %s' % c.output[-400:])
+    c = run_case('resident-service-stall', os_elf, scenario(fault=5, usb_ready_ms=usb_delay_ms, hold_ms=4000, lifetime=2), run_us=0)
     c.failed_with('BOARD')
     c.require('STOP status=5 detail=2' in c.output, 'the supervisor did not name the stalled transport')
     c.require(1_000_000 <= int(c.failure['t_us']) < 2_500_000, 'the stall was reported at %s us' % c.failure['t_us'])
-    c = run_case('resident-service-silent', os_elf, scenario(fault=4, usb_ready_ms=usb_delay_ms, limit_ms=9000, lifetime=2))
+    c = run_case('resident-service-silent', os_elf, scenario(fault=4, usb_ready_ms=usb_delay_ms, limit_ms=9000, lifetime=2), run_us=0)
     # At the loader's first expiry (4 s) the supervisor, which runs every 20 ms, refuses renewal because the
     # transport never reported, and the armed watchdog expires at the same instant. Which happens first
     # depends on the phase between the two, which the deterministic clock fixes for a given image. Both
