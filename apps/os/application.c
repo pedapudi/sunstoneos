@@ -8,6 +8,7 @@
 #endif
 #include "os-task.h"
 #include "os_space.h"
+#include "a733_rt_partition.h"
 #include "sunstone_notify.h"
 #include "../board/application.h"
 #include "../board/session.h"
@@ -728,10 +729,24 @@ int ss_progress_window(uint64_t window_us)
     if(!window_us){hook_refused=1;return -1;}
     os_application_window_us=window_us;return 0;
 }
+uint32_t ss_rt_core_mask(void)
+{
+    return a733_rt_effective_rt_mask();
+}
+uint32_t ss_bulk_core_mask(void)
+{
+    return a733_rt_effective_bulk_mask();
+}
 int os_application_prepare(void)
 {
     const struct os_session *s=os_session_admitted();
     if(!s||atomic_load_explicit(&prepared,memory_order_acquire))return 0;
+    struct a733_rt_plan rt_plan;
+    if(a733_rt_plan_image(&rt_plan)!=A733_RT_PLAN_OK)return 0;
+    if(rt_plan.active){
+        placement.affinity=rt_plan.effective_app_mask;
+        if(rt_plan.rt_mask&SS_CORES_A76)a76_placed=1;
+    }
     if(!ss_application.main){
         if(!os_host_memory())return 0;
 #ifdef SUNSTONE_NEWLIB

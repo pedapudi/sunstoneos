@@ -9,6 +9,7 @@
  * reset, then PLL_VE0 disabled; domain 2 stays ON. */
 #include "sunstone_accel_obs.h"
 #include "os.h"
+#include "a733_rt_partition.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
 #include "../board/application.h"
@@ -774,7 +775,7 @@ int os_video_decode_start(void)
     if(!a733_power_domains_measure_transitions(&providers.domains))return 0;
 #endif
     owner=xTaskCreateStaticAffinitySet(os_video_decode_task,"os-video-decode",sizeof(owner_stack)/sizeof(owner_stack[0]),
-        NULL,VD_PRIORITY,owner_stack,&owner_tcb,1u<<VD_CPU);
+        NULL,VD_PRIORITY,owner_stack,&owner_tcb,a733_rt_driver_affinity(VD_CPU));
     return owner!=NULL;
 }
 

@@ -12,6 +12,7 @@
 #include "app_large.h"
 #include "a733_storage_digest.h"
 #include "a733_smp_placement.h"
+#include "a733_rt_partition.h"
 #include "application.h"
 #include <string.h>
 
@@ -190,7 +191,7 @@ int os_large_start(void)
     if(!os_memory_start())return 0;
     if (!os_large_count()) return 1;
     return xTaskCreateStaticAffinitySet(loader, "large-load", sizeof task_stack / sizeof task_stack[0], NULL, PRIORITY,
-                                        task_stack, &task_state, A733_SMP_SERVICE_MASK) != NULL;
+                                        task_stack, &task_state, a733_rt_effective_service_mask()) != NULL;
 }
 
 __attribute__((weak)) const struct os_large_device *os_large_device(void) { return 0; }

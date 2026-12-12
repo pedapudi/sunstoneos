@@ -18,6 +18,7 @@
 #include "sunstone_deadline.h"
 #include "umem.h"
 #include "a733_smp_placement.h"
+#include "a733_rt_partition.h"
 #include <stdatomic.h>
 
 #define SERVICE_STACK_WORDS 1024u
@@ -73,7 +74,7 @@ int os_memory_task_privileged(void (*entry)(void *)) { return entry == service_m
 int os_memory_start(void)
 {
     service = xTaskCreateStaticAffinitySet(service_main, "memory", SERVICE_STACK_WORDS, NULL, SERVICE_PRIORITY,
-                                           service_stack, &service_tcb, A733_SMP_SERVICE_MASK);
+                                           service_stack, &service_tcb, a733_rt_effective_service_mask());
     return service != NULL;
 }
 

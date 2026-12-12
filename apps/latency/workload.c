@@ -28,9 +28,16 @@ _Static_assert(configNUMBER_OF_CORES == LATENCY_CORES, "requires eight cores");
 #endif
 _Static_assert(SUNSTONE_LATENCY_STREAM_MASK > 0 && SUNSTONE_LATENCY_STREAM_MASK <= 0xff,
                "at least one streaming core");
-#define LATENCY_STREAMS(c) ((SUNSTONE_LATENCY_STREAM_MASK >> (c)) & 1u)
+static inline uint32_t latency_stream_mask(void)
+{
+#ifndef SUNSTONE_LATENCY_MODEL
+    if (ss_rt_core_mask()) return ss_bulk_core_mask();
+#endif
+    return SUNSTONE_LATENCY_STREAM_MASK;
+}
+#define LATENCY_STREAMS(c) ((latency_stream_mask() >> (c)) & 1u)
 #ifdef SUNSTONE_LATENCY_SYSINFO_TOP
-_Static_assert(!LATENCY_STREAMS(A733_SMP_SERVICE_CORE), "CPU0 runs top while the other selected cores stream");
+_Static_assert(!((SUNSTONE_LATENCY_STREAM_MASK >> A733_SMP_SERVICE_CORE) & 1u), "CPU0 runs top while the other selected cores stream");
 #endif
 /* Cores whose wake CPU0's tick releases. The wake task of every other core
  * waits on its own deadline, one tick ahead, so its wake comes from that
@@ -606,7 +613,7 @@ void latency_workload_snapshot(struct latency_workload_report *out)
 {
     *out = (struct latency_workload_report){
         .magic = LATENCY_WORKLOAD_REPORT_MAGIC,
-        .stream_mask = SUNSTONE_LATENCY_STREAM_MASK,
+        .stream_mask = latency_stream_mask(),
         .release_mask = SUNSTONE_LATENCY_RELEASE_MASK,
         .a76 = {
             {load[6].stream_begin, load[6].stream_end},
@@ -910,7 +917,7 @@ void latency_workload_run(struct latency_result *out)
     /* Version 2 names the streaming cores in the last word. */
     const uint64_t footer[8] = {LATENCY_CAUSE_FOOTER_MAGIC, 2, sizeof(*out),
         offsetof(struct latency_result, cause), sizeof(out->cause),
-        offsetof(struct latency_result, ping), sizeof(out->ping), SUNSTONE_LATENCY_STREAM_MASK};
+        offsetof(struct latency_result, ping), sizeof(out->ping), latency_stream_mask()};
     for (unsigned word = 0; word < 8; ++word) out->cause_footer[word] = footer[word];
 #endif
 #ifdef SUNSTONE_LATENCY_PMU
