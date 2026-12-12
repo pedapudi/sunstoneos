@@ -20,6 +20,7 @@ extern int os_task_at_el1(void);
 #include "a733_i2c_bus.h"
 #include "a733_uart_bus.h"
 #include "aarch64_device_memory.h"
+#include "a733_mmio.h"
 #include <string.h>
 #if defined(SUNSTONE_BOARD_SUPERVISED) && defined(SUNSTONE_BOARD_USB3)
 /* Immutable capability, retained like existing application geometry records. */
@@ -415,7 +416,7 @@ static int host_admit(void *context,const struct a733_usb2_platform_config *c)
 #endif
             a733_smp_counter())?1:-1;
 }
-#ifdef SUNSTONE_BOARD_SUPERVISED
+#ifdef SUNSTONE_A733_OS
 /* A card-booted resident image inherits the fabric clocks boot0 programmed;
  * no runner observed them, so the session's FEL-run words are not evidence
  * for this boot. Adopt the live AHB, NSI and MBUS words when they decode to
@@ -429,7 +430,7 @@ static void live_fabric(uint32_t fabric[3],uint32_t hz[3])
     static const unsigned parent_mhz[3][8]={{24,0,0,600,0,0,0,0},{24,0,800,600,480,0,0,0},{24,600,0,480,400,0,0,0}};
     uint32_t word[3],rate[3];
     for(unsigned i=0;i<3;++i){
-        uint32_t v=*(volatile uint32_t *)address[i]&mask[i];
+        uint32_t v=a733_mmio_read32_dsb_sy_both(address[i])&mask[i];
         unsigned mhz=parent_mhz[i][(v>>24)&7],div=(v&31)+1;
         if(!mhz||(mhz*1000000u)%div||(i&&!(v>>31)))return;
         word[i]=v;rate[i]=mhz*1000000u/div;
@@ -492,8 +493,9 @@ void a733_smp_diagnostic_start(void)
     b.usb.owner=s->usb0_owner;b.usb.handoff=s->generation;b.usb.deadline_us=s->deadline_us;b.usb.cold_reference=s->usb0_cold_reference;
     for(unsigned i=0;i<4;++i)b.usb_supply_uv[i]=s->usb_supply_uv[i];
     for(unsigned i=0;i<3;++i){b.usb.fabric[i]=s->fabric[i];b.usb.rate_hz[i]=s->fabric_hz[i];}
-#ifdef SUNSTONE_BOARD_SUPERVISED
-    if(a733_smp_lifetime==A733_LIFETIME_RESIDENT)live_fabric(b.usb.fabric,b.usb.rate_hz);
+#ifdef SUNSTONE_A733_OS
+    /* The sealed copy: EL1 has no mapping of the monitor's lifetime word (apps/os/lifetime.c). */
+    if(BOARD_RESIDENT())live_fabric(b.usb.fabric,b.usb.rate_hz);
 #endif
 #ifdef SUNSTONE_BOARD_APPLICATION
     if(board_application_pins(&b.pins)!=1)platform_panic("board application pins",10);
