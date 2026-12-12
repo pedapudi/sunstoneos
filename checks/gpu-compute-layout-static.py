@@ -88,6 +88,16 @@ def analyze_capture(directory, profile):
     log = (directory / 'usc.log').read_text()
     marker = 'local-memory compiler evidence' if profile == 4 else 'shader ir after passes:'
     ir = log.split(marker, 1)[1]
+    for line in ir.splitlines():
+        if 'p0:' not in line:
+            continue
+        m_p0 = re.search(r'\bp0:\s*([a-z0-9_.]+)\s+([^;]+);', line)
+        if m_p0 and m_p0.group(1).split('.')[0] in ('imadd32', 'iadd32', 'imul32', 'add64_32', 'imadd64'):
+            if not re.search(r'\bfte\b', m_p0.group(2)):
+                prefix = line.split(' p0:', 1)[0]
+                if (re.search(r'\bis0\s*=', prefix) or re.search(r'\bis[1-5]\s*=\s*fte\b', prefix)
+                        or re.search(r'\b(?:p2_pck|p2_tst|p2_mov):[^;]*\bfte\b', line)):
+                    raise ValueError(f'{directory.name}: INT32_64 Phase 0 clobbers IS0/FTE in {line.strip()}')
     blocks = re.split(r'(?=\s*block B\d+:)', ir)
     hot = max(blocks, key=lambda b: b.count('fmad ') + b.count('imadd32.s ') + b.count('fadd ') + b.count('backend: ld '))
     hot_indices = [int(i) for i in re.findall(r'^\s+(\d+):', hot, re.M)]
