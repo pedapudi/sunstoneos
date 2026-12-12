@@ -394,7 +394,92 @@ class ClassicPeer(Peer):
             self.saved_properties[name] = original
             self.call(self.adapter_properties.Set, ADAPTER, name, dbus.Boolean(True, variant_level=1))
 
+    def serial_tx_receive(self, channel, total):
+        received = 0
+        ended = False
+        first_ns = None
+        last_ns = None
+        first_bytes = 0
+        mismatched = False
+
+        def read_ready(unused, condition):
+            nonlocal received, ended, first_ns, last_ns, first_bytes, mismatched
+            try:
+                data = channel.recv(min(65536, total - received))
+            except BlockingIOError:
+                return GLib.SOURCE_CONTINUE
+            except OSError:
+                data = b''
+            if data:
+                now_ns = time.monotonic_ns()
+                if first_ns is None:
+                    first_ns = now_ns
+                    first_bytes = len(data)
+                last_ns = now_ns
+                if data != serial_stream(received, len(data)):
+                    mismatched = True
+                    ended = True
+                else:
+                    received += len(data)
+            ended = ended or not data or bool(condition & GLib.IO_HUP)
+            if received == total or ended:
+                self.loop.quit()
+                return GLib.SOURCE_REMOVE
+            return GLib.SOURCE_CONTINUE
+
+        watch = GLib.io_add_watch(channel, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, read_ready)
+        try:
+            self.wait(lambda: received == total or ended, 'serial-tx-stream')
+            if mismatched:
+                raise FixtureError('serial-tx-mismatch')
+            if received != total:
+                raise FixtureError('short-serial-tx-stream')
+        finally:
+            if GLib.MainContext.default().find_source_by_id(watch):
+                GLib.source_remove(watch)
+        span_ns = (last_ns - first_ns) if first_ns is not None and last_ns is not None else 0
+        self.record['serial_rx_bytes'] = received
+        self.record['serial_rx_first_bytes'] = first_bytes
+        self.record['serial_rx_span_ns'] = span_ns
+        if span_ns > 0:
+            self.record['serial_rx_rate_bytes_per_s'] = (received - first_bytes) * 1000000000 / span_ns
+        pending = memoryview(SERIAL)
+        ack_ended = False
+
+        def write_ack(unused, condition):
+            nonlocal pending, ack_ended
+            if condition & (GLib.IO_HUP | GLib.IO_ERR | GLib.IO_NVAL):
+                ack_ended = True
+            else:
+                try:
+                    written = channel.send(pending)
+                    ack_ended = not written
+                    pending = pending[written:]
+                except BlockingIOError:
+                    return GLib.SOURCE_CONTINUE
+                except OSError:
+                    ack_ended = True
+            if ack_ended or not pending:
+                self.loop.quit()
+                return GLib.SOURCE_REMOVE
+            return GLib.SOURCE_CONTINUE
+
+        watch = GLib.io_add_watch(channel, GLib.PRIORITY_DEFAULT,
+                                  GLib.IO_OUT | GLib.IO_HUP | GLib.IO_ERR | GLib.IO_NVAL, write_ack)
+        try:
+            self.wait(lambda: not pending or ack_ended, 'serial-tx-ack')
+            if pending:
+                raise FixtureError('short-serial-tx-ack')
+        finally:
+            if GLib.MainContext.default().find_source_by_id(watch):
+                GLib.source_remove(watch)
+        self.record['serial_bytes'] = len(SERIAL)
+
     def serial(self, channel):
+        tx_stream = getattr(self.args, 'serial_tx_stream_bytes', 0)
+        if tx_stream:
+            self.serial_tx_receive(channel, tx_stream)
+            return
         received = bytearray()
         ended = False
 
@@ -640,8 +725,11 @@ def main():
     parser.add_argument('--input', type=Path, required=True)
     parser.add_argument('--record', type=Path, required=True)
     parser.add_argument('--seconds', type=int, default=1800)
-    parser.add_argument('--serial-stream-bytes', type=int, default=0,
-                        help='Send this many patterned bytes after the serial trigger.')
+    serial_stream_group = parser.add_mutually_exclusive_group()
+    serial_stream_group.add_argument('--serial-stream-bytes', type=int, default=0,
+                                     help='Send this many patterned bytes after the serial trigger.')
+    serial_stream_group.add_argument('--serial-tx-stream-bytes', type=int, default=0,
+                                     help='Receive and verify this many patterned bytes from the board, then acknowledge.')
     parser.add_argument('--hid-device-initiates', action='store_true',
                         help='open authenticated HID channels to the verified board')
     identity_input = parser.add_mutually_exclusive_group()
@@ -665,6 +753,8 @@ def main():
         parser.error('--replace-identified-fixture-bond requires --identify-central-input')
     if not 0 <= args.serial_stream_bytes <= 0xffffffff or (args.serial_stream_bytes and args.profile != 'spp'):
         parser.error('--serial-stream-bytes requires SPP and a 32-bit byte count')
+    if not 0 <= args.serial_tx_stream_bytes <= 0xffffffff or (args.serial_tx_stream_bytes and args.profile != 'spp'):
+        parser.error('--serial-tx-stream-bytes requires SPP and a 32-bit byte count')
     record = {'stage': 'prepare', 'channels': 0, 'reports': 0, 'serial_bytes': 0,
               'bonded': False, 'pairing_callbacks': {}, 'errors': [], 'cleanup_errors': []}
     peer = ClassicPeer(args, record)

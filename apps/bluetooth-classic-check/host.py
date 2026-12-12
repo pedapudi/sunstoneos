@@ -43,10 +43,13 @@ def decode(payload):
             clean = count_delta - interrupted
             paths[name] = {'count': count_delta, 'interrupted': interrupted,
                            'mean_us': cpu_ticks / (24 * clean) if clean > 0 else None}
+        tx_stream = count > 8 and record['serial_out'] == count and record['serial_in'] == 8
+        transferred = record['serial_out'] if tx_stream else record['serial_in']
         record['stream'] = {
+            'direction': 'tx' if tx_stream else 'rx',
             'expected_bytes': count, 'first_bytes': first_bytes,
             'request_to_last_us': request_to_last_us, 'first_to_last_us': active_us,
-            'payload_bytes_per_s': (record['serial_in'] - first_bytes) * 1000000 / active_us if active_us > 0 else None,
+            'payload_bytes_per_s': (transferred - first_bytes) * 1000000 / active_us if active_us > 0 else None,
             'core': after[0], 'baud': baud, 'uart_interrupts': after[2] - before[2],
             'uart_rx_bytes': uart_rx, 'uart_tx_bytes': uart_tx,
             'uart_rx_busy_us': uart_rx * 10000000 / baud if baud else None,
@@ -82,8 +85,12 @@ def failures(result):
             return ['Classic HID did not supply a report descriptor.']
         expected.update(keyboard=1, gamepad=1, serial_in=0, serial_out=0)
     elif result['profile'] == 2:
-        count = result.get('stream', {}).get('expected_bytes', 8)
-        expected.update(descriptor=0, keyboard=0, gamepad=0, serial_in=count, serial_out=8)
+        stream = result.get('stream', {})
+        count = stream.get('expected_bytes', 8)
+        if stream.get('direction') == 'tx':
+            expected.update(descriptor=0, keyboard=0, gamepad=0, serial_in=8, serial_out=count)
+        else:
+            expected.update(descriptor=0, keyboard=0, gamepad=0, serial_in=count, serial_out=8)
     else:
         return ['Unknown Classic profile.']
     errors = [f'{name} was {result[name]}, expected {value}.' for name, value in expected.items()
@@ -99,6 +106,7 @@ def failures(result):
                     flow['hci_acl_sampled_tx_peak'] > flow['hci_acl_tx_slots'] or
                     flow['rfcomm_empty_credit_max_us'] > flow['rfcomm_empty_credit_us'] or
                     not stream['first_bytes'] <= flow['rfcomm_mtu'] or
-                    result['serial_in'] > flow['rfcomm_mtu'] * flow['rfcomm_rx_frames']):
+                    (stream.get('direction') != 'tx' and
+                     result['serial_in'] > flow['rfcomm_mtu'] * flow['rfcomm_rx_frames'])):
                 errors.append('The Classic stream has inconsistent RFCOMM or HCI flow accounting.')
     return errors
