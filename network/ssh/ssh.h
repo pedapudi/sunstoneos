@@ -189,6 +189,7 @@ uint64_t ssh_conn_poll(struct ssh_conn *c, uint64_t now_us);
 /* The peer's end of input (TCP FIN). */
 void ssh_conn_eof(struct ssh_conn *c, uint64_t now_us);
 /* True when the connection has ended: send what ssh_conn_output still gives, then close the socket. */
+bool ssh_conn_authenticated(const struct ssh_conn *);
 bool ssh_conn_done(const struct ssh_conn *c);
 /* Packets received and sent: the sequence numbers, which strict key exchange (OpenSSH PROTOCOL 1.10, which OpenSSH
  * clients negotiate) restarts at each NEWKEYS, so the counts run from the last key exchange. */

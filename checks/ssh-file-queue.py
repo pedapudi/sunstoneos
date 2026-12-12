@@ -12,7 +12,7 @@ from ssh import card_image
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['checks/ssh-file-queue.c', 'checks/ssh.py', 'checks/host_rtos.py', 'checks/host',
-                'apps/os/ssh-files.c', 'apps/os/ssh-files.h', 'network/ssh/ssh_file_request.h',
+                'apps/os/ssh-files.c', 'apps/os/board-name.c', 'include/sunstone_board_name.h', 'apps/os/ssh-files.h', 'network/ssh/ssh_file_request.h',
                 'network/ssh/ssh_files.c', 'network/ssh/ssh_files.h', 'network/ssh/ssh_identity.c',
                 'network/ssh/ssh_auth.c', 'network/ssh/ssh_crypto.c', 'network/ssh/ssh_internal.h', 'drivers/storage/fat32_rw.c',
                 'drivers/storage/sunstone_fs.c', 'apps/os/sd-file-region.h', 'include/sunstone_storage.h']
@@ -23,7 +23,8 @@ def main():
     parser.add_argument('--output', required=True, type=Path)
     out = parser.parse_args().output.resolve()
     crypto = host_rtos.CACHE / 'sources/monocypher-4.0.2/src'
-    test = host_rtos.build(out, ['checks/ssh-file-queue.c', 'apps/os/ssh-files.c', 'network/ssh/ssh_files.c',
+    test = host_rtos.build(out, ['checks/ssh-file-queue.c', 'apps/os/ssh-files.c', 'apps/os/board-name.c',
+                                 'network/ssh/ssh_files.c',
                                  'network/ssh/ssh_identity.c', 'network/ssh/ssh_auth.c', 'network/ssh/ssh_crypto.c',
                                  crypto / 'monocypher.c', crypto / 'optional/monocypher-ed25519.c',
                                  'drivers/storage/fat32_rw.c', 'drivers/storage/sunstone_fs.c'], 'file-queue',

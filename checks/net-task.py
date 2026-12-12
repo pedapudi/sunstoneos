@@ -25,14 +25,16 @@ CHECK_INPUTS = ['network/net.c', 'network/net.h', 'network/net_internal.h', 'net
                 'checks/net-task.c', 'checks/net-task-sim.c', 'patches/lwip-ip4.c.patch', 'patches/lwip-ip4_frag.c.patch',
                 'patches/lwip-dns.c.patch', 'patches/lwip-dhcp.c.patch', 'patches/lwip-ethernet.c.patch',
                 'patches/lwip-netif.c.patch', 'patches/lwip-pbuf.c.patch', 'patches/lwip-raw.c.patch',
-                'patches/lwip-udp.c.patch', 'include/sunstone_stack_callbacks.h', 'sources.lock.json', 'apps/os/ssh-control.c',
+                'patches/lwip-udp.c.patch', 'patches/lwip-igmp.c.patch', 'patches/lwip-mdns.c.patch',
+                'patches/lwip-mdns_domain.c.patch', 'patches/lwip-mdns_out.c.patch', 'patches/lwip-mdns_priv.h.patch', 'include/sunstone_stack_callbacks.h', 'sources.lock.json', 'apps/os/ssh-control.c',
                 'apps/os/ssh-control.h', 'checks/ssh-control.c', 'include/sunstone_net.h']
 SOURCES = ['network/net.c', 'network/net_lwip.c', 'network/sntp.c', 'runtime/wallclock.c', 'network/sockring.c', 'network/reorder.c', 'network/tcp/tcp.c',
            'network/tcp/tcp_in.c', 'network/tcp/tcp_out.c', 'network/tcp/tcp_loss.c', 'network/tcp/tcp_cc.c',
            'network/tcp/tcp_rate.c', 'network/tcp/tcp_bbr.c']
 LWIP = ['core/init.c', 'core/def.c', 'core/dns.c', 'core/inet_chksum.c', 'core/ip.c', 'core/mem.c', 'core/memp.c',
         'core/netif.c', 'core/pbuf.c', 'core/raw.c', 'core/udp.c', 'core/ipv4/dhcp.c', 'core/ipv4/etharp.c',
-        'core/ipv4/icmp.c', 'core/ipv4/ip4.c', 'core/ipv4/ip4_addr.c', 'core/ipv4/ip4_frag.c', 'netif/ethernet.c']
+        'core/ipv4/icmp.c', 'core/ipv4/ip4.c', 'core/ipv4/ip4_addr.c', 'core/ipv4/ip4_frag.c', 'core/ipv4/igmp.c', 'netif/ethernet.c',
+        'apps/mdns/mdns.c', 'apps/mdns/mdns_out.c', 'apps/mdns/mdns_domain.c']
 
 
 def run(command, log):
@@ -62,7 +64,13 @@ def main():
     lock = json.loads((ROOT / 'sources.lock.json').read_text())['lwip']
     lwip = args.sources / lock['directory'] / 'src'
     assert (lwip / 'core/init.c').exists(), f'lwIP is not fetched: python3 tools/fetch-sources.py lwip ({lwip})'
-    include = ['-I', str(ROOT / 'include'), '-I', str(ROOT / 'network/lwip'), '-I', str(lwip / 'include')]
+    port_headers = args.output / 'lwip-port'
+    mdns_header = Path('lwip/apps/mdns_priv.h')
+    (port_headers / mdns_header).parent.mkdir(parents=True, exist_ok=True)
+    run(['patch', '--fuzz=0', '--reject-file=-', '--output', str(port_headers / mdns_header),
+         str(lwip / 'include' / mdns_header), str(ROOT / 'patches/lwip-mdns_priv.h.patch')],
+        args.output / 'patch-mdns_priv.h.log')
+    include = ['-I', str(port_headers), '-I', str(ROOT / 'include'), '-I', str(ROOT / 'network/lwip'), '-I', str(lwip / 'include')]
     sources = [str(ROOT / s) for s in SOURCES]
     for name in LWIP:
         source = lwip / name

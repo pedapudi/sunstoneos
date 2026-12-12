@@ -1,0 +1,436 @@
+--- apps/mdns/mdns.c
++++ apps/mdns/mdns.c
+@@ -56,6 +56,8 @@
+  */
+ 
+ #include "lwip/apps/mdns.h"
++#include "sunstone_stack_callbacks.h"
++#include "sunstone_lwip_port.h"
+ #include "lwip/apps/mdns_priv.h"
+ #include "lwip/apps/mdns_domain.h"
+ #include "lwip/apps/mdns_out.h"
+@@ -187,8 +189,33 @@
+ /* list of received questions with TC flags set, waiting for known answers */
+ static struct mdns_packet *pending_tc_questions;
+ 
++/* The port selects heap-backed memp allocation. Keep lwIP's declared occupancy limit. */
++static unsigned mdns_stored_packets;
++
+ /* pool of received packets */
+ LWIP_MEMPOOL_DECLARE(MDNS_PKTS, MDNS_MAX_STORED_PKTS, sizeof (struct mdns_packet), "Stored mDNS packets")
++
++static struct mdns_packet *
++mdns_store_packet(void)
++{
++  struct mdns_packet *pkt;
++  if (mdns_stored_packets >= MDNS_MAX_STORED_PKTS) {
++    return NULL;
++  }
++  pkt = LWIP_MEMPOOL_ALLOC(MDNS_PKTS);
++  if (pkt) {
++    mdns_stored_packets++;
++  }
++  return pkt;
++}
++
++static void
++mdns_release_packet(struct mdns_packet *pkt)
++{
++  pbuf_free(pkt->pbuf);
++  LWIP_MEMPOOL_FREE(MDNS_PKTS, pkt);
++  mdns_stored_packets--;
++}
+ 
+ struct mdns_question {
+   struct mdns_rr_info info;
+@@ -523,7 +550,7 @@
+  * @param destination The target address to send to (usually multicast address)
+  */
+ static void
+-mdns_announce(struct netif *netif, const ip_addr_t *destination)
++mdns_announce(struct netif *netif, const ip_addr_t *destination, u8_t goodbye)
+ {
+   struct mdns_outmsg announce;
+   int i;
+@@ -531,6 +558,7 @@
+ 
+   memset(&announce, 0, sizeof(announce));
+   announce.cache_flush = 1;
++  announce.goodbye = goodbye;
+ #if LWIP_IPV4
+   if (!ip4_addr_isany_val(*netif_ip4_addr(netif))) {
+     announce.host_replies = REPLY_HOST_A | REPLY_HOST_PTR_V4;
+@@ -548,8 +576,10 @@
+   for (i = 0; i < MDNS_MAX_SERVICES; i++) {
+     struct mdns_service *serv = mdns->services[i];
+     if (serv) {
+-      announce.serv_replies[i] = REPLY_SERVICE_TYPE_PTR | REPLY_SERVICE_NAME_PTR |
+-                                 REPLY_SERVICE_SRV | REPLY_SERVICE_TXT;
++      announce.serv_replies[i] = REPLY_SERVICE_NAME_PTR | REPLY_SERVICE_SRV | REPLY_SERVICE_TXT;
++      if (!goodbye) {
++        announce.serv_replies[i] |= REPLY_SERVICE_TYPE_PTR;
++      }
+     }
+   }
+ 
+@@ -1556,7 +1586,7 @@
+ 
+         mdns_add_msg_to_delayed(&mdns->ipv6.delayed_msg_unicast, &reply);
+ 
+-        mdns_set_timeout(netif, MDNS_RESPONSE_DELAY, mdns_send_unicast_msg_delayed_ipv6,
++        mdns_set_timeout(netif, MDNS_RESPONSE_DELAY, SS_STACK_BIND(lwip_timeout.handler, mdns_send_unicast_msg_delayed_ipv6),
+                          &mdns->ipv6.unicast_msg_in_use);
+       }
+ #endif
+@@ -1572,7 +1602,7 @@
+ 
+         mdns_add_msg_to_delayed(&mdns->ipv4.delayed_msg_unicast, &reply);
+ 
+-        mdns_set_timeout(netif, MDNS_RESPONSE_DELAY, mdns_send_unicast_msg_delayed_ipv4,
++        mdns_set_timeout(netif, MDNS_RESPONSE_DELAY, SS_STACK_BIND(lwip_timeout.handler, mdns_send_unicast_msg_delayed_ipv4),
+                          &mdns->ipv4.unicast_msg_in_use);
+       }
+ #endif
+@@ -1593,7 +1623,7 @@
+ 
+         mdns_add_msg_to_delayed(&mdns->ipv6.delayed_msg_multicast, &reply);
+ 
+-        mdns_set_timeout(netif, MDNS_RESPONSE_DELAY, mdns_send_multicast_msg_delayed_ipv6,
++        mdns_set_timeout(netif, MDNS_RESPONSE_DELAY, SS_STACK_BIND(lwip_timeout.handler, mdns_send_multicast_msg_delayed_ipv6),
+                          &mdns->ipv6.multicast_msg_waiting);
+       }
+       else if (IP_IS_V6_VAL(pkt->source_addr) && reply.probe_query_recv) {
+@@ -1619,7 +1649,7 @@
+ 
+         mdns_add_msg_to_delayed(&mdns->ipv4.delayed_msg_multicast, &reply);
+ 
+-        mdns_set_timeout(netif, MDNS_RESPONSE_DELAY, mdns_send_multicast_msg_delayed_ipv4,
++        mdns_set_timeout(netif, MDNS_RESPONSE_DELAY, SS_STACK_BIND(lwip_timeout.handler, mdns_send_multicast_msg_delayed_ipv4),
+                          &mdns->ipv4.multicast_msg_waiting);
+       }
+       else if (IP_IS_V4_VAL(pkt->source_addr) && reply.probe_query_recv) {
+@@ -1700,12 +1730,8 @@
+  * @param arg   incoming packet (in pool)
+  */
+ static void
+-mdns_handle_tc_question(void *arg)
+-{
+-  struct mdns_packet *pkt = (struct mdns_packet *)arg;
+-  struct netif *from = netif_get_by_index(pkt->pbuf->if_idx);
+-  /* timer as elapsed, now handle this question */
+-  mdns_handle_question(pkt, from);
++mdns_discard_tc_question(struct mdns_packet *pkt)
++{
+   /* remove from pending list */
+   if (pending_tc_questions == pkt) {
+     pending_tc_questions = pkt->next_tc_question;
+@@ -1722,11 +1748,32 @@
+   while (pkt->next_answer) {
+     struct mdns_packet *ans = pkt->next_answer;
+     pkt->next_answer = ans->next_answer;
+-    pbuf_free(ans->pbuf);
+-    LWIP_MEMPOOL_FREE(MDNS_PKTS, ans);
+-  }
+-  pbuf_free(pkt->pbuf);
+-  LWIP_MEMPOOL_FREE(MDNS_PKTS, pkt);
++    mdns_release_packet(ans);
++  }
++  mdns_release_packet(pkt);
++}
++
++static void
++mdns_handle_tc_question(void *arg)
++{
++  struct mdns_packet *pkt = (struct mdns_packet *)arg;
++  struct netif *from = netif_get_by_index(pkt->pbuf->if_idx);
++  mdns_handle_question(pkt, from);
++  mdns_discard_tc_question(pkt);
++}
++
++static void
++mdns_cancel_tc_questions(struct netif *netif)
++{
++  struct mdns_packet *pkt = pending_tc_questions;
++  while (pkt) {
++    struct mdns_packet *next = pkt->next_tc_question;
++    if (pkt->pbuf->if_idx == netif_get_index(netif)) {
++      sys_untimeout(mdns_handle_tc_question, pkt);
++      mdns_discard_tc_question(pkt);
++    }
++    pkt = next;
++  }
+ }
+ 
+ /**
+@@ -1786,7 +1833,7 @@
+ 
+   /* Inform the host on the conflict, if a callback is set */
+   if (mdns_name_result_cb != NULL) {
+-    mdns_name_result_cb(netif, MDNS_PROBING_CONFLICT, slot);
++    SS_STACK_CALL(lwip_mdns.result, mdns_name_result_cb)(netif, MDNS_PROBING_CONFLICT, slot);
+   }
+   /* TODO: rename and call restart if no mdns_name_result_cb was set? */
+ }
+@@ -1931,6 +1978,11 @@
+       first = 0;
+     }
+ #endif
++
++    /* A goodbye withdraws a record, so it cannot claim the name. */
++    if (ans.ttl == 0) {
++      continue;
++    }
+ 
+     /* "Conflicting Multicast DNS responses received *before* the first probe
+      * packet is sent MUST be silently ignored" so drop answer if we haven't
+@@ -1978,7 +2030,9 @@
+ 
+       /* Evaluate unique hostname records -> A and AAAA */
+       res = mdns_build_host_domain(&domain, mdns);
+-      if (res == ERR_OK && mdns_domain_eq(&ans.info.domain, &domain)) {
++      if (res == ERR_OK &&
++          (ans.info.type == DNS_RRTYPE_A || ans.info.type == DNS_RRTYPE_AAAA) &&
++          mdns_domain_eq(&ans.info.domain, &domain)) {
+         LWIP_DEBUGF(MDNS_DEBUG, ("mDNS: response matches host domain, assuming conflict\n"));
+         /* This means a conflict has taken place, except when the packet contains
+          * exactly the same rdata. */
+@@ -2013,7 +2067,9 @@
+           continue;
+         }
+         res = mdns_build_service_domain(&domain, service, 1);
+-        if ((res == ERR_OK) && mdns_domain_eq(&ans.info.domain, &domain)) {
++        if (res == ERR_OK &&
++            (ans.info.type == DNS_RRTYPE_SRV || ans.info.type == DNS_RRTYPE_TXT) &&
++            mdns_domain_eq(&ans.info.domain, &domain)) {
+           LWIP_DEBUGF(MDNS_DEBUG, ("mDNS: response matches service domain, assuming conflict\n"));
+           /* This means a conflict has taken place, except when the packet contains
+            * exactly the same rdata. */
+@@ -2154,11 +2210,13 @@
+ #endif
+ 
+   if (hdr.flags1 & DNS_FLAG1_RESPONSE) {
+-    mdns_handle_response(&packet, recv_netif);
++    if (port == LWIP_IANA_PORT_MDNS) {
++      mdns_handle_response(&packet, recv_netif);
++    }
+   } else {
+     if (packet.questions && hdr.flags1 & DNS_FLAG1_TRUNC) {
+       /* this is a new truncated question */
+-      struct mdns_packet *pkt = (struct mdns_packet *)LWIP_MEMPOOL_ALLOC(MDNS_PKTS);
++      struct mdns_packet *pkt = mdns_store_packet();
+       if (!pkt)
+         goto dealloc; /* don't reply truncated question if alloc error */
+       SMEMCPY(pkt, &packet, sizeof(packet));
+@@ -2166,7 +2224,7 @@
+       pkt->next_tc_question = pending_tc_questions;
+       pending_tc_questions = pkt;
+       /* question with truncated flags, need to wait 400-500ms before replying */
+-      sys_timeout(MDNS_RESPONSE_TC_DELAY_MS, mdns_handle_tc_question, pkt);
++      sys_timeout(MDNS_RESPONSE_TC_DELAY_MS, SS_STACK_BIND(lwip_timeout.handler, mdns_handle_tc_question), pkt);
+       /* return without dealloc pbuf */
+       return;
+     }
+@@ -2181,7 +2239,7 @@
+       }
+       if (q) {
+         /* found question from the same source */
+-        struct mdns_packet *pkt = (struct mdns_packet *)LWIP_MEMPOOL_ALLOC(MDNS_PKTS);
++        struct mdns_packet *pkt = mdns_store_packet();
+         if (!pkt)
+           goto dealloc; /* don't reply truncated question if alloc error */
+         SMEMCPY(pkt, &packet, sizeof(packet));
+@@ -2266,7 +2324,7 @@
+   for (i = 0; i < MDNS_MAX_SERVICES; i++) {
+     struct mdns_service *serv = mdns->services[i];
+     if (serv) {
+-      outmsg->serv_replies[i] = REPLY_SERVICE_SRV;
++      outmsg->serv_replies[i] = REPLY_SERVICE_SRV | REPLY_SERVICE_TXT;
+     }
+   }
+ }
+@@ -2321,10 +2379,10 @@
+ 
+       if (mdns->sent_num && mdns->rate_limit_activated == 1) {
+         /* delay second probe if rate limiting activated */
+-        sys_timeout(MDNS_PROBE_MAX_CONFLICTS_TIMEOUT, mdns_probe_and_announce, netif);
++        sys_timeout(MDNS_PROBE_MAX_CONFLICTS_TIMEOUT, SS_STACK_BIND(lwip_timeout.handler, mdns_probe_and_announce), netif);
+       }
+       else {
+-        sys_timeout(MDNS_PROBE_DELAY_MS, mdns_probe_and_announce, netif);
++        sys_timeout(MDNS_PROBE_DELAY_MS, SS_STACK_BIND(lwip_timeout.handler, mdns_probe_and_announce), netif);
+       }
+       break;
+     case MDNS_STATE_ANNOUNCE_WAIT:
+@@ -2336,7 +2394,7 @@
+         mdns->rate_limit_activated = 0;
+         /* Let the client know probing was successful */
+         if (mdns_name_result_cb != NULL) {
+-          mdns_name_result_cb(netif, MDNS_PROBING_SUCCESSFUL, 0);
++          SS_STACK_CALL(lwip_mdns.result, mdns_name_result_cb)(netif, MDNS_PROBING_SUCCESSFUL, 0);
+         }
+       }
+ 
+@@ -2350,7 +2408,7 @@
+       }
+       else {
+         announce_delay = MDNS_ANNOUNCE_DELAY_MS * (1 << (mdns->sent_num - 1));
+-        sys_timeout(announce_delay, mdns_probe_and_announce, netif);
++        sys_timeout(announce_delay, SS_STACK_BIND(lwip_timeout.handler, mdns_probe_and_announce), netif);
+       }
+       break;
+     case MDNS_STATE_COMPLETE:
+@@ -2443,6 +2501,7 @@
+   LWIP_ERROR("mdns_resp_remove_netif: Not an active netif", (mdns != NULL), return ERR_VAL);
+ 
+   sys_untimeout(mdns_probe_and_announce, netif);
++  mdns_cancel_tc_questions(netif);
+   /* every timer that carries this netif dereferences the host freed below */
+ #if LWIP_IPV4
+   sys_untimeout(mdns_multicast_timeout_reset_ipv4, netif);
+@@ -2648,8 +2707,15 @@
+   LWIP_ASSERT_CORE_LOCKED();
+   LWIP_ASSERT("mdns_resp_add_service_txtitem: service != NULL", service);
+ 
+-  /* Use a mdns_domain struct to store txt chunks since it is the same encoding */
+-  return mdns_domain_add_label(&service->txtdata, txt, txt_len);
++  /* TXT strings have an octet length, not the 63-byte DNS label limit. */
++  struct mdns_domain *data = &service->txtdata;
++  if (data->length + 1u + txt_len > sizeof(data->name)) {
++    return ERR_VAL;
++  }
++  data->name[data->length++] = txt_len;
++  MEMCPY(data->name + data->length, txt, txt_len);
++  data->length += txt_len;
++  return ERR_OK;
+ }
+ 
+ #if LWIP_MDNS_SEARCH
+@@ -2754,16 +2820,28 @@
+   if (mdns->state >= MDNS_STATE_ANNOUNCING) {
+     /* Announce on IPv6 and IPv4 */
+ #if LWIP_IPV6
+-    mdns_announce(netif, &v6group);
++    mdns_announce(netif, &v6group, 0);
+     mdns_start_multicast_timeouts_ipv6(netif);
+ #endif
+ #if LWIP_IPV4
+     if (!ip4_addr_isany_val(*netif_ip4_addr(netif))) {
+-      mdns_announce(netif, &v4group);
++      mdns_announce(netif, &v4group, 0);
+       mdns_start_multicast_timeouts_ipv4(netif);
+     }
+ #endif
+   } /* else: ip address changed while probing was ongoing? @todo reset counter to restart? */
++}
++
++/* The owner calls this only for records previously announced on a live link. */
++void
++sunstone_mdns_goodbye(struct netif *netif)
++{
++#if LWIP_IPV4
++  mdns_announce(netif, &v4group, 1);
++#endif
++#if LWIP_IPV6
++  mdns_announce(netif, &v6group, 1);
++#endif
+ }
+ 
+ /** Register a callback function that is called if probing is completed successfully
+@@ -2795,6 +2873,19 @@
+   /* Make sure timer is not running */
+   sys_untimeout(mdns_probe_and_announce, netif);
+ 
++  /* Delayed answers from the old claim must not escape during probing. */
++
++#if LWIP_IPV4
++  sys_untimeout(mdns_multicast_timeout_reset_ipv4, netif);
++  sys_untimeout(mdns_multicast_probe_timeout_reset_ipv4, netif);
++  sys_untimeout(mdns_multicast_timeout_25ttl_reset_ipv4, netif);
++  sys_untimeout(mdns_send_multicast_msg_delayed_ipv4, netif);
++  sys_untimeout(mdns_send_unicast_msg_delayed_ipv4, netif);
++  memset(&mdns->ipv4, 0, sizeof(mdns->ipv4));
++  mdns->ipv4.delayed_msg_multicast.dest_port = LWIP_IANA_PORT_MDNS;
++  SMEMCPY(&mdns->ipv4.delayed_msg_multicast.dest_addr, &v4group, sizeof(ip_addr_t));
++#endif
++
+   mdns->sent_num = 0;
+   mdns->state = MDNS_STATE_PROBE_WAIT;
+ 
+@@ -2803,11 +2894,11 @@
+    * additional probe attempt.
+    */
+   if (mdns->rate_limit_activated == 1) {
+-    sys_timeout(MDNS_PROBE_MAX_CONFLICTS_TIMEOUT, mdns_probe_and_announce, netif);
++    sys_timeout(MDNS_PROBE_MAX_CONFLICTS_TIMEOUT, SS_STACK_BIND(lwip_timeout.handler, mdns_probe_and_announce), netif);
+   }
+   else {
+     /* Adjust probe delay according sent probe count. */
+-    sys_timeout(delay, mdns_probe_and_announce, netif);
++    sys_timeout(delay, SS_STACK_BIND(lwip_timeout.handler, mdns_probe_and_announce), netif);
+   }
+ }
+ 
+@@ -2827,9 +2918,10 @@
+  * @ingroup mdns
+  * Initiate MDNS responder. Will open UDP sockets on port 5353
+  */
+-void
+-mdns_resp_init(void)
+-{
++err_t
++sunstone_mdns_init(void)
++{
++  static u8_t client_id_allocated;
+   err_t res;
+ 
+   /* LWIP_ASSERT_CORE_LOCKED(); is checked by udp_new() */
+@@ -2838,23 +2930,41 @@
+ #endif
+   LWIP_MEMPOOL_INIT(MDNS_PKTS);
+   mdns_pcb = udp_new_ip_type(IPADDR_TYPE_ANY);
+-  LWIP_ASSERT("Failed to allocate pcb", mdns_pcb != NULL);
++  if (!mdns_pcb) {
++    return ERR_MEM;
++  }
+ #if LWIP_MULTICAST_TX_OPTIONS
+   udp_set_multicast_ttl(mdns_pcb, MDNS_IP_TTL);
+-#else
++#endif
+   mdns_pcb->ttl = MDNS_IP_TTL;
+-#endif
+   res = udp_bind(mdns_pcb, IP_ANY_TYPE, LWIP_IANA_PORT_MDNS);
+-  LWIP_UNUSED_ARG(res); /* in case of LWIP_NOASSERT */
+-  LWIP_ASSERT("Failed to bind pcb", res == ERR_OK);
+-  udp_recv(mdns_pcb, mdns_recv, NULL);
+-
+-  mdns_netif_client_id = netif_alloc_client_data_id();
++  if (res != ERR_OK) {
++    udp_remove(mdns_pcb);
++    mdns_pcb = NULL;
++    return res;
++  }
++  udp_recv(mdns_pcb, SS_STACK_BIND(lwip_udp.recv, mdns_recv), NULL);
++
++  if (!client_id_allocated) {
++    mdns_netif_client_id = netif_alloc_client_data_id();
++    client_id_allocated = 1;
++  }
+ 
+ #if MDNS_RESP_USENETIF_EXTCALLBACK
+   /* register for netif events when started on first netif */
+   netif_add_ext_callback(&netif_callback, mdns_netif_ext_status_callback);
+ #endif
++  return ERR_OK;
++}
++
++void
++sunstone_mdns_fini(void)
++{
++#if MDNS_RESP_USENETIF_EXTCALLBACK
++  netif_remove_ext_callback(&netif_callback);
++#endif
++  udp_remove(mdns_pcb);
++  mdns_pcb = NULL;
+ }
+ 
+ /**

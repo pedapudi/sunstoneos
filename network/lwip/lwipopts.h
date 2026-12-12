@@ -1,6 +1,6 @@
 /* lwIP options for the SunstoneOS network task (docs/designs/network-stack.md 3.6 and 4; docs/network-task.md).
  *
- * lwIP supplies IPv4, ARP, ICMP, fragment reassembly, DHCP and DNS. It runs in the network task only, so it needs no
+ * lwIP supplies IPv4, ARP, ICMP, fragment reassembly, DHCP, DNS and mDNS. It runs in the network task only, so it needs no
  * locking (NO_SYS). TCP is the stack's own (network/tcp), so lwIP's is off. UDP stays on for lwIP's DHCP and DNS
  * clients; application UDP sockets are the stack's own. Memory comes from the network task's allocator, with no fixed
  * pools. The cyclic timers are run by network/net_lwip.c as one-shot deadlines. */
@@ -31,7 +31,26 @@
 #define LWIP_DHCP_DOES_ACD_CHECK 0
 #define LWIP_ACD 0
 #define LWIP_AUTOIP 0
-#define LWIP_IGMP 0
+#define LWIP_IGMP 1
+#define LWIP_MDNS_RESPONDER 1
+#define LWIP_MDNS_SEARCH 0
+#define LWIP_NUM_NETIF_CLIENT_DATA 1  /* The responder owns one pointer on the netif. */
+
+/* The one IPv4 SSH service's largest message before compression. The record writer
+ * checks uncompressed room before writing each record. Allow A, reverse PTR, service
+ * type PTR, service instance PTR, SRV and TXT, plus a legacy unicast question. */
+#define SS_MDNS_HOST_WIRE (1 + MDNS_LABEL_MAXLEN + sizeof "\005local")
+#define SS_MDNS_SERVICE_WIRE (sizeof "\004_ssh\004_tcp\005local")
+#define SS_MDNS_INSTANCE_WIRE (1 + MDNS_LABEL_MAXLEN + SS_MDNS_SERVICE_WIRE)
+#define SS_MDNS_REVERSE_WIRE (sizeof "\003255\003255\003255\003255\007in-addr\004arpa")
+#define SS_MDNS_ENUM_WIRE (sizeof "\011_services\007_dns-sd\004_udp\005local")
+#define SS_MDNS_FINGERPRINT_TEXT ((32 * 8 + 5) / 6)
+#define SS_MDNS_TXT_WIRE (sizeof "name=" + MDNS_LABEL_MAXLEN + sizeof "run=" + 2 * sizeof(uint64_t) + \
+                          sizeof "fp=SHA256:" + SS_MDNS_FINGERPRINT_TEXT)
+#define MDNS_OUTPUT_PACKET_SIZE (12 + (SS_MDNS_HOST_WIRE + 10 + 4) + \
+    (SS_MDNS_REVERSE_WIRE + 10 + SS_MDNS_HOST_WIRE) + (SS_MDNS_ENUM_WIRE + 10 + SS_MDNS_SERVICE_WIRE) + \
+    (SS_MDNS_SERVICE_WIRE + 10 + SS_MDNS_INSTANCE_WIRE) + (SS_MDNS_INSTANCE_WIRE + 10 + 6 + SS_MDNS_HOST_WIRE) + \
+    (SS_MDNS_INSTANCE_WIRE + 10 + SS_MDNS_TXT_WIRE) + (SS_MDNS_INSTANCE_WIRE + 4))
 #define LWIP_DNS 1
 /* The DHCP parser forwards each server option fragment to the resolver port. */
 #define LWIP_DHCP_MAX_DNS_SERVERS 0

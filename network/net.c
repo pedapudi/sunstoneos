@@ -549,6 +549,11 @@ static long control_frame(struct net *n, uint8_t *f)
     return (long)len;
 }
 
+bool net_control_pending(const struct net *n)
+{
+    return n->control_head != n->control_tail;
+}
+
 void net_control_frame(struct net *n, const void *frame, size_t len)
 {
     if (len > (size_t)n->dev->mtu + ETH || 2 + len > n->control_size - (n->control_tail - n->control_head)) {

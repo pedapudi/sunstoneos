@@ -2,7 +2,7 @@
  * with the session's first input as authorized_keys and its one command, relay, then waits, as radio-scan does, until
  * the radio station has finished its serve stage (apps/board/radio.h BOARD_RADIO_STAGE_SERVE) or failed, and finishes
  * with the radio's summary and the relay's counts. A host logs in over the board's Wi-Fi while the serve stage keeps
- * the network up; it learns the board's address from the service's announce to ANNOUNCE_PORT (tools/ssh_board.py).
+ * the network up. DNS-SD publishes the service (tools/ssh_board.py).
  * It requires the radio device, which grants it the OS radio station.
  *
  * relay [STATUS] copies its input to its output in the application's relay task, on its own core, through the run's
@@ -28,8 +28,8 @@
 #include "task.h"
 #include <stdbool.h>
 #include <stdlib.h>
+#include <string.h>
 
-#define ANNOUNCE_PORT 41731u
 /* The network stack's 300 Mbit/s target at the 5 ms round trip measured on the SSH test link. */
 #define TCP_BUFFER_BYTES (UINT64_C(300000000) * 5000u / (8u * 1000000u))
 /* The board harness opens one TCP connection at a time. */
@@ -159,7 +159,7 @@ void ssh_shell_init(void)
 {
     ss_main_task(2, 4096, SS_CORE(2));
 }
-static void wait_station(uint64_t until, struct ss_radio_status *status, bool allow_restart)
+static void wait_station(uint64_t until, struct ss_radio_status *status, bool allow_finish)
 {
     for (;;) {
         if (ss_live() < 0) ss_fail(1);
@@ -167,11 +167,7 @@ static void wait_station(uint64_t until, struct ss_radio_status *status, bool al
         ss_radio_status(status);
         if (a733_counter_time_us(ss_counter_ticks()) >= until) ss_fail(2);
         if (status->done) return;
-#ifdef SUNSTONE_SYSINFO
-        if (allow_restart && ss_ssh_restart_requested()) return;
-#else
-        (void)allow_restart;
-#endif
+        if (allow_finish && ss_ssh_finish_requested()) return;
         /* The main task keeps a service wake received before it registers this wait. */
         ss_wait_until(until);
     }
@@ -187,7 +183,6 @@ void ssh_shell_main(const struct ss_grant *grant)
 #endif
     struct ss_ssh ssh = {.pending_opens = PENDING_OPENS,
                          .tcp_buffer_bytes = TCP_BUFFER_BYTES,
-                         .announce = ANNOUNCE_PORT,
                          .commands = commands,
                          .command_count = sizeof commands / sizeof commands[0]};
     if (grant->region_count > keys) {
@@ -196,6 +191,12 @@ void ssh_shell_main(const struct ss_grant *grant)
     } else {
         ssh.card_identity = true;
     }
+#ifndef SSH_SHELL_FILES
+    static const char bench[] = "bench-v1";
+    ssh.finish_on_logout = grant->region_count > 1 &&
+        grant->regions[1].bytes == sizeof bench - 1 &&
+        !memcmp(grant->regions[1].base, bench, sizeof bench - 1);
+#endif
 #ifdef SUNSTONE_MICROPYTHON
     /* The script retains 16 KiB of objects across GC. The rest of the heap holds the compiler,
      * module dictionaries, registry snapshots and collection temporaries. */
@@ -230,12 +231,12 @@ void ssh_shell_main(const struct ss_grant *grant)
 #ifdef SSH_SHELL_FILES
     result.closed = (uint32_t)ss_storage_close();   /* enabling opened the card even when it then refused */
 #endif
-#ifdef SUNSTONE_SYSINFO
-    if (ss_ssh_restart_requested()) {
+    if (ss_ssh_finish_requested()) {
         if (!result.stopped || !result.closed) ss_fail(7);
         /* The drained service asked the network owner to fence this serve stage. */
         wait_station(until, &status, false);
     }
+#ifdef SUNSTONE_SYSINFO
     ss_obs_retire(&fixture);
 #endif
     result.stage = status.stage;

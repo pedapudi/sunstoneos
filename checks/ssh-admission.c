@@ -326,14 +326,14 @@ static void test_restart(void)
     assert(os_ssh_restart_allowed());
     os_ssh_restart_reply();
     restart_progress(&k,20,false);
-    assert(!ss_ssh_restart_requested());
+    assert(!ss_ssh_finish_requested());
     restart_progress(&k,0,false);
     atomic_store(&shared.tx_cons,99);
     restart_progress(&k,0,false);
-    assert(!ss_ssh_restart_requested()&&!restart_wakes);
+    assert(!ss_ssh_finish_requested()&&!restart_wakes);
     atomic_store(&shared.tx_cons,100);
     restart_progress(&k,0,false);
-    assert(ss_ssh_restart_requested()&&restart_wakes==1);
+    assert(ss_ssh_finish_requested()&&restart_wakes==1);
     atomic_store(&ssh.stop,1);
     assert(!os_ssh_restart_allowed());
     atomic_store(&ssh.stop,0);
@@ -368,10 +368,50 @@ static void test_ring_memory(void)
     refuse_mapping=false;
     clean();
 }
+static void test_logout(void)
+{
+    ssh.finish_requested = 0;
+    restart_wakes = 0;
+    ssh.request.finish_on_logout = true;
+    finish_after_logout(false);
+    assert(!ss_ssh_finish_requested() && !restart_wakes);
+    ssh.login_seen = true;
+    finish_after_logout(true);
+    assert(!ss_ssh_finish_requested() && !restart_wakes);
+    finish_after_logout(false);
+    finish_after_logout(false);
+    assert(ss_ssh_finish_requested() && restart_wakes == 1);
+    ssh.request.finish_on_logout = false;
+    ssh.login_seen = false;
+    ssh.finish_requested = 0;
+}
+
+static void test_board_name(void)
+{
+    char name[SS_BOARD_NAME_MAX + 1];
+    const uint32_t sid[] = {0x03020100, 0x07060504, 0x0b0a0908, 0x0f0e0d0c};
+    os_board_name_default(name, sid);
+    assert(!strcmp(name, "sunstone-d876b0"));
+    const uint8_t valid[] = "Bench-22\r\n";
+    assert(os_board_name_parse(name, valid, sizeof valid - 1) && !strcmp(name, "Bench-22"));
+    const char *invalid[] = {"", "-bench", "bench-", "bench.local", "bench\nroom", "two names", "bench\r"};
+    for (size_t i = 0; i < sizeof invalid / sizeof invalid[0]; ++i)
+        assert(!os_board_name_parse(name, (const uint8_t *)invalid[i], strlen(invalid[i])));
+    uint8_t boundary[SS_BOARD_NAME_READ_BYTES];
+    memset(boundary, 'x', sizeof boundary);
+    boundary[SS_BOARD_NAME_MAX] = '\r';
+    boundary[SS_BOARD_NAME_MAX + 1] = '\n';
+    assert(os_board_name_parse(name, boundary, sizeof boundary - 1));
+    assert(strlen(name) == SS_BOARD_NAME_MAX);
+    assert(!os_board_name_parse(name, boundary, sizeof boundary));
+}
+
 int main(void)
 {
     test_file_declaration();
     test_restart();
+    test_logout();
+    test_board_name();
     test_ring_memory();
     ssh.app_count=1;ssh.answer=1;ssh.requested=2;
     first.def=second.def=&os_python_command;
@@ -383,6 +423,6 @@ int main(void)
     test_watch();
     test_cancel();
     test_internal_stages();
-    puts("SSH app pipeline admission, timeout, direct transfer, watch, EOF and cancellation pass");
+    puts("SSH app pipeline admission, timeout, direct transfer, watch, EOF, logout, board name and cancellation pass");
     return 0;
 }

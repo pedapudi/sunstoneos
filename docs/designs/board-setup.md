@@ -1,6 +1,7 @@
 # Setting up a board: names, networks, keys and a login
 
-**Status: design.** Nothing in this document is implemented yet. It builds on
+**Status.** Names, discovery and the bench login are implemented. Card provisioning,
+resident SSH and settings commands remain design work. This builds on
 the SSH server ([ssh.md](ssh.md)), the Wi-Fi credential record
 ([wifi-credentials.md](../wifi-credentials.md)), Bluetooth bond files
 ([include/sunstone_bonds.h](../../include/sunstone_bonds.h)) and autonomous
@@ -44,11 +45,11 @@ board to appear on the network, and starts `ssh`.
   when it runs under the queue, and the host key's SHA-256 fingerprint.
   lwIP's mDNS responder (`src/apps/mdns`, BSD licence, already in the pinned
   lwIP source) is ported, not rewritten.
-- **One discovery mechanism.** The UDP announce on port 41731
-  ([ssh.md](ssh.md), "The announce") is replaced by the DNS-SD record, which
-  carries the same three facts: run identity, port and host key.
-  `tools/ssh_board.py` matches its queue entry's run identity in the TXT
-  record instead of the announce.
+- **Queue identity and host key.** `tools/ssh_board.py` and `tools/sunstone.py ssh`
+  match the run's epoch in the TXT record. They compare the SSH public key
+  with the advertised fingerprint before giving OpenSSH the key under an
+  alias. The pin binds the login to the discovery response. It relies on
+  the LAN for the authenticity of that response.
 - **A host key that lasts.** A board booted from its card keeps one Ed25519
   host key in the card's identity directory (ssh.md section 5), so
   `known_hosts` stays valid across boots. Queue runs keep their per-run key.
@@ -73,6 +74,33 @@ board to appear on the network, and starts `ssh`.
   boards is a queued run with a declared lifetime, ended by the run's own
   deadline or by the user logging out, never a resident image.
 
+## Bench discovery and login
+
+`tools/sunstone.py boards` browses `_ssh._tcp.local` using IPv4 multicast DNS.
+The service instance uses the effective board name. The SRV record supplies
+the target and port. The TXT fields are `name`, `run` (the 16-digit hexadecimal
+queue epoch when present) and `fp` (OpenSSH SHA-256 fingerprint). The A record
+resolves the SRV target. Addresses are displayed only on a terminal.
+
+The FAT32 name file contains a DNS host label of 1 to 63 ASCII letters,
+digits and interior hyphens, optionally followed by a line ending. The default
+hash serializes the four chip SID registers in increasing order with each
+word little-endian. The read-only bench image reads the file through the SD
+loader. An image with the SSH file service reads it from its existing mount.
+
+The responder runs the BSD-licensed lwIP `src/apps/mdns` sources from
+[the pinned revision](https://github.com/lwip-tcpip/lwip/tree/af676ca4fc19cdd4f2950a0ec3c8c2828ee7ef75/src/apps/mdns).
+The network owner runs its callbacks at one-shot deadlines and uses the
+network allocator. One declared SSH service uses one service slot. The owner
+withdraws the claimed records before fencing the radio transmit path.
+
+`tools/sunstone.py ssh --port P [--minutes N] [--key K]` queues a returning
+shell image with the public key and an interactive mode input. Set
+`SUNSTONE_WIFI_PROFILE` to the runner-managed profile for the bench. The SSH service
+counts authenticated connections so the host's key scan cannot end the run.
+A closed final connection wakes the application to withdraw the records and
+stop the service. The session deadline bounds runs without a logout.
+
 ## Card layout
 
 The FAT32 data partition holds one directory, `/sunstone/`:
@@ -92,8 +120,7 @@ Each stage is one deliverable, gated once and run on the board once.
 
 1. **Names and discovery.** Board name from the card or the SID hash; the
    lwIP mDNS responder with probing and conflict renaming; `_ssh._tcp` with
-   its TXT record; the UDP announce removed; `tools/ssh_board.py` moved to
-   DNS-SD; `tools/sunstone.py boards`. The host tool is Python standard
+   its TXT record; DNS-SD discovery in `tools/ssh_board.py`; `tools/sunstone.py boards`. The host tool is Python standard
    library only, so it needs no Avahi. Board check: two queue runs at once on
    ports 3-1 and 3-3 give two names, both listed, and each `ssh` lands on the
    board it names; a forced name collision ends with one board renamed.

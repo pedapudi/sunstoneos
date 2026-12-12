@@ -9,7 +9,7 @@ The network task is one execution context that owns a network device and every s
 | File | Contents |
 | --- | --- |
 | `net.h`, `net.c`, `net_internal.h` | The task: device interface, receive demultiplexing, frame building, output order, UDP sockets, the kernel's side of the socket rings |
-| `net_lwip.c`, `lwip/lwipopts.h`, `lwip/arch/cc.h` | lwIP below the transports: IPv4, ARP, ICMP, fragment reassembly, DHCP and DNS |
+| `net_lwip.c`, `lwip/lwipopts.h`, `lwip/arch/cc.h` | lwIP below the transports: IPv4, ARP, ICMP, fragment reassembly, DHCP, DNS and mDNS |
 | `sockring.h`, `sockring.c` | The protocol of the rings a socket shares with its application, both sides |
 | `reorder.h`, `reorder.c` | 802.11 receive reordering per traffic identifier, for the driver |
 | `tcp/` | [The SunstoneOS TCP](network-tcp.md) |
@@ -17,6 +17,29 @@ The network task is one execution context that owns a network device and every s
 None of these files include an OS header, so the host checks compile the same files an image will. Paths beginning
 `lwip:` are in the `src/` directory of lwIP at commit af676ca (version 2.2.2 development), pinned in
 `sources.lock.json` as `lwip` and fetched by `python3 tools/fetch-sources.py lwip`.
+
+## SSH discovery uses the IPv4 multicast link
+
+The network owner runs the pinned lwIP mDNS responder from `src/apps/mdns`
+under its BSD-3-Clause licence. The build applies the port patches and
+compiles the original source with its licence headers. The responder joins
+the IPv4 multicast group using lwIP IGMP once the SSH listener and an address
+are available. Three probes precede the claim. If another responder has
+claimed the name, the owner appends the next numeric suffix, logs the name
+and probes again. The board publishes its A record and an `_ssh._tcp` instance.
+SRV gives the listener port. The TXT strings give `name`, the run epoch
+`run` in 16 lowercase hexadecimal digits when present, and the OpenSSH
+SHA-256 fingerprint `fp`.
+
+mDNS one-shots use the network owner's monotonic deadline and allocator.
+IGMP wakes the owner for pending membership reports. The control ring allows
+for one probe or announcement, delayed multicast and unicast replies, and
+replies to the responder's declared maximum of retained questions.
+Confirmed records receive a TTL-zero goodbye before a clean interface stop.
+Link loss cancels pending replies. The owner probes again when it acquires an
+address after link recovery or when its address changes.
+The host model exercises these wire records through the same Ethernet receive
+and transmit entry points as the radio driver.
 
 ## The task works in passes
 
