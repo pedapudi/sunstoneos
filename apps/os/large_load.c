@@ -25,6 +25,12 @@ static struct fat32 volume;
 static struct storage_digest digest;
 static uint64_t loaded_offset;
 static unsigned current;
+#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
+#include "os.h"
+#include "../board/application.h"
+#include "wifi-card.h"
+static int load_wifi;
+#endif
 /* Microseconds from the architectural counter (24 MHz on the board), which the loader's EL1 can read. The FreeRTOS tick
  * has a 1 ms step and produced loads that agreed to the microsecond. */
 static uint64_t counter_ticks(void) { uint64_t v; __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(v) :: "memory"); return v; }
@@ -147,6 +153,9 @@ static void unfilled(unsigned index)
 int os_large_reads_card(void)
 {
     int card = 0;
+#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
+    card = load_wifi;
+#endif
     for (unsigned i = 0; i < os_large_count(); ++i) card |= !(os_large_record(i)->flags & SS_LARGE_UNFILLED);
     return card;
 }
@@ -168,6 +177,12 @@ static void loader(void *unused)
             mounted = fat32_mount(&volume, &dev, first, sectors) == FAT32_OK;
         }
     }
+#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
+    if (load_wifi) {
+        os_wifi_card_load(mounted ? &volume : NULL, d);
+        xTaskNotifyGive(board.handles[5]);
+    }
+#endif
     for (unsigned i = 0; i < os_large_count(); ++i) {
         if (os_large_record(i)->flags & SS_LARGE_UNFILLED) { unfilled(i); continue; }
         if (!d) { os_large_finish(i, SS_LARGE_FAILED, (uint32_t)FAT32_IO); continue; }
@@ -190,7 +205,13 @@ int os_large_start(void)
     if(os_sd_quiesce_register&&!os_sd_quiesce_register())return 0;
     /* The service of the application's run-time memory requests (apps/os/memory.c). */
     if(!os_memory_start())return 0;
+#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
+    const struct board_radio_profile *profile = os_radio_profile();
+    load_wifi = profile && board_radio_stage_associates(board_radio_profile_stage_limit(profile)) && os_wifi_card_begin();
+    if (!load_wifi && !os_large_count()) return 1;
+#else
     if (!os_large_count()) return 1;
+#endif
     return os_guarded_task_create_affinity(loader, "large-load", 2048, NULL, PRIORITY, &task_state, a733_rt_effective_service_mask()) != NULL;
 }
 

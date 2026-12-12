@@ -38,8 +38,10 @@ submission refuses that run; the submitter then resubmits.
 - The runner uploads one 256-byte record as its own input to `0x43004000`, in the radio profile span, from memory.
   The span is EL1 read-write with no EL0 access, so no application reads it.
 - The radio's supplicant calls `ss_wifi_credential` (`include/sunstone_wifi_credential.h`) at EL1. It receives pointers
-  to the SSID, the 32-byte PMK and the password (NULL when only the PMK was stored). A session without an upload gets
-  `-ENOENT`.
+  to the SSID, the 32-byte PMK and the password (NULL when only the PMK was stored). In a card-capable association session with an empty upload record, the SD loader reads
+  `/sunstone/wifi/`. The radio selects the highest-priority configured network heard with compatible security and copies
+  its record here. Equal priorities use the first filename in byte order. Within one network the existing access-point
+  rate and signal comparison applies. Without an uploaded or selected credential the call returns `-ENOENT`.
 - The OS wipes the record with stores the compiler cannot remove, and cleans the cache lines, when the session ends
   (`ss_finish`) and when the board fails (`board_fail`). Later calls return `-ENOENT`.
 - The value appears in no result word, failure note or diagnostic.
