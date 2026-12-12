@@ -4,7 +4,7 @@ MEMORY {
     RAM (rw) : ORIGIN = 0x41200000, LENGTH = 14M
 }
 SECTIONS {
-    .text : { KEEP(*(.text.boot)) KEEP(*(.text.vectors)) *(.text*) } > CODE
+    .text : { KEEP(*(.text.boot)) KEEP(*(.text.vectors)) . = ALIGN(64); *(.text.wake) *(.text*) } > CODE
     .rodata : { *(.rodata*) } > CODE
     sunstone_gpu_program : ALIGN(4) {
         __start_sunstone_gpu_program = .;

@@ -55,7 +55,7 @@ void ss_notification_gate_begin(struct ss_notification *n,
     g->slot = n; g->backend = backend; g->ticket = ticket;
     g->payload = atomic_load_explicit(&n->word, memory_order_acquire) & SS_NOTIFICATION_PAYLOAD;
 }
-bool ss_notification_gate_try_begin(struct ss_notification *n,
+SS_WAKE_HOT bool ss_notification_gate_try_begin(struct ss_notification *n,
     const struct ss_owner_backend *backend, struct ss_notification_guard *g)
 {
     uint64_t ticket = atomic_load_explicit(&n->serving, memory_order_acquire);
@@ -80,7 +80,7 @@ void ss_notification_owner_wait(struct ss_notification *n, unsigned cpu,
         (atomic_fetch_and_explicit(&n->owner_waiters, ~bit, memory_order_acq_rel) & bit) &&
         n->owner_wake) SS_STACK_CALL(notification.owner_wake, n->owner_wake)(n->owner_context, n, bit);
 }
-void ss_notification_gate_end(struct ss_notification_guard *g)
+SS_WAKE_HOT void ss_notification_gate_end(struct ss_notification_guard *g)
 {
     struct ss_notification *n = g->slot;
     /* Count changes from concurrent registrants must survive both writes. */
@@ -89,9 +89,15 @@ void ss_notification_gate_end(struct ss_notification_guard *g)
                              memory_order_relaxed);
     atomic_fetch_sub_explicit(&n->word, SS_NOTIFICATION_GATE_UNIT, memory_order_release);
     atomic_store_explicit(&n->serving, g->ticket + 1, memory_order_release);
+#if defined(__aarch64__)
+    if (!g->backend) __asm__ volatile("dsb ishst\nsev" ::: "memory");
+    else ss_owner_event(g->backend);
+#else
     ss_owner_event(g->backend);
+#endif
     uint64_t waiters = atomic_exchange_explicit(&n->owner_waiters, 0, memory_order_acquire);
-    if (waiters && n->owner_wake) SS_STACK_CALL(notification.owner_wake, n->owner_wake)(n->owner_context, n, waiters);
+    if (__builtin_expect(waiters && n->owner_wake, 0))
+        SS_STACK_CALL(notification.owner_wake, n->owner_wake)(n->owner_context, n, waiters);
 }
 struct ss_notification_result ss_notification_apply(struct ss_notification *n,
     enum ss_notification_action action, uint32_t value,
@@ -130,7 +136,7 @@ bool ss_notification_wait_enter(struct ss_notification_guard *g,
     if (w->blocked) g->payload = state(g->payload, SS_NOTIFY_WAITING);
     return w->blocked;
 }
-bool ss_notification_wait_observe(struct ss_notification_guard *g,
+SS_WAKE_HOT bool ss_notification_wait_observe(struct ss_notification_guard *g,
     struct ss_notification_wait *w, uint64_t generation)
 {
     if (!w->active || !w->blocked || w->generation != generation ||

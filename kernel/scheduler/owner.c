@@ -42,9 +42,10 @@ void ss_owner_init(struct ss_owner *o, unsigned cpu,
                    const struct ss_owner_backend *backend)
 {
     *o = (struct ss_owner){0};
+    o->cpu_mask = cpu < SS_OWNER_SOURCES ? (uint8_t)(1u << cpu) : 0u;
     o->inbox.cpu = cpu; o->inbox.backend = backend;
 }
-bool ss_owner_enqueue(struct ss_owner *o, struct ss_owner_task *t, bool front)
+SS_WAKE_HOT bool ss_owner_enqueue(struct ss_owner *o, struct ss_owner_task *t, bool front)
 {
     if (!t || t->queued || t == o->current || t->priority >= SS_OWNER_PRIORITIES || t->slot >= SS_OWNER_SLOTS)
         return false;
@@ -59,19 +60,21 @@ bool ss_owner_enqueue(struct ss_owner *o, struct ss_owner_task *t, bool front)
         q->tail = t;
     }
     t->queued = true; o->ready_bitmap |= 1u << t->priority;
+    if (t->affinity & ~o->cpu_mask) ++o->migratable_queued;
     return true;
 }
-bool ss_owner_remove(struct ss_owner *o, struct ss_owner_task *t)
+SS_WAKE_HOT bool ss_owner_remove(struct ss_owner *o, struct ss_owner_task *t)
 {
     if (!t || !t->queued || t->priority >= SS_OWNER_PRIORITIES) return false;
     struct ss_owner_fifo *q = ss_owner_ready(o, t->priority);
     if (t->previous) t->previous->next = t->next; else q->head = t->next;
     if (t->next) t->next->previous = t->previous; else q->tail = t->previous;
     t->previous = t->next = NULL; t->queued = false;
+    if (t->affinity & ~o->cpu_mask) --o->migratable_queued;
     if (!q->head) o->ready_bitmap &= ~(1u << t->priority);
     return true;
 }
-struct ss_owner_task *ss_owner_select(struct ss_owner *o)
+SS_WAKE_HOT struct ss_owner_task *ss_owner_select(struct ss_owner *o)
 {
     if (o->current) return o->current;
     if (!o->ready_bitmap) return NULL;
@@ -163,12 +166,49 @@ extern void ss_owner_test_scan(unsigned kind);
 #else
 #define SCAN_STAT(kind) ((void)0)
 #endif
-static void detach(struct ss_owner *o, ss_owner_hint_t entry)
+static inline void detach(struct ss_owner *o, ss_owner_hint_t entry)
 {
     unsigned slot = entry & (SS_OWNER_SLOTS - 1), priority = entry >> SS_OWNER_SHIFT;
     o->detached[priority][slot / 64] |= UINT64_C(1) << (slot % 64);
+    o->detached_bitmap |= 1u << priority;
 }
-static void merge(struct ss_owner *o)
+static SS_WAKE_COLD void merge_spilled(struct ss_owner *o, uint32_t spilled)
+{
+    o->spilled_seen = spilled;
+    for (unsigned p = 0; p < SS_OWNER_PRIORITIES; ++p)
+        for (unsigned w = 0; w < SS_OWNER_WORDS; ++w)
+            if (atomic_load_explicit(&o->spill[p][w], memory_order_relaxed)) {
+                SCAN_STAT(2);
+                uint64_t bits = atomic_exchange_explicit(&o->spill[p][w], 0,
+                                                         memory_order_acquire);
+                if (bits) {
+                    o->detached[p][w] |= bits;
+                    o->detached_bitmap |= 1u << p;
+                }
+            }
+}
+static inline bool inbox_published_changed(const struct ss_owner *o)
+{
+#if defined(__aarch64__) && !defined(SS_OWNER_TEST_STATS)
+    /* Eight 16-bit counters occupy 16 aligned bytes; two 64-bit acquire loads
+     * check all eight sources at once on AArch64 without tearing. */
+    _Static_assert(SS_OWNER_SOURCES == 8u, "packed 16-byte inbox check expects 8 sources");
+    const uint64_t *pub = (const uint64_t *)(const void *)o->inbox.published;
+    const uint64_t *tak = (const uint64_t *)(const void *)o->taken;
+    uint64_t p0, p1;
+    __asm__ volatile("ldar %0, [%1]" : "=r"(p0) : "r"(pub) : "memory");
+    __asm__ volatile("ldar %0, [%1]" : "=r"(p1) : "r"(pub + 1) : "memory");
+    return ((p0 ^ tak[0]) | (p1 ^ tak[1])) != 0;
+#else
+    for (unsigned s = 0; s < SS_OWNER_SOURCES; ++s) {
+        SCAN_STAT(0);
+        if (atomic_load_explicit(&o->inbox.published[s], memory_order_acquire) != o->taken[s])
+            return true;
+    }
+    return false;
+#endif
+}
+static SS_WAKE_HOT void merge_sources(struct ss_owner *o)
 {
     struct ss_owner_inbox *in = &o->inbox;
     for (unsigned s = 0; s < SS_OWNER_SOURCES; ++s) {
@@ -183,17 +223,19 @@ static void merge(struct ss_owner *o)
         o->taken[s] = n;
         atomic_store_explicit(&o->consumed[s], n, memory_order_release);
     }
+}
+static inline void merge(struct ss_owner *o)
+{
+#if defined(__aarch64__) && !defined(SS_OWNER_TEST_STATS)
+    if (__builtin_expect(inbox_published_changed(o), 0))
+        merge_sources(o);
+#else
+    merge_sources(o);
+#endif
     SCAN_STAT(0);
-    uint32_t spilled = atomic_load_explicit(&in->spilled, memory_order_acquire);
-    if (spilled == o->spilled_seen) return;
-    o->spilled_seen = spilled;
-    for (unsigned p = 0; p < SS_OWNER_PRIORITIES; ++p)
-        for (unsigned w = 0; w < SS_OWNER_WORDS; ++w)
-            if (atomic_load_explicit(&o->spill[p][w], memory_order_relaxed)) {
-                SCAN_STAT(2);
-                o->detached[p][w] |= atomic_exchange_explicit(&o->spill[p][w], 0,
-                                                              memory_order_acquire);
-            }
+    uint32_t spilled = atomic_load_explicit(&o->inbox.spilled, memory_order_acquire);
+    if (__builtin_expect(spilled != o->spilled_seen, 0))
+        merge_spilled(o, spilled);
 }
 static bool detached_present(const struct ss_owner *o, unsigned p)
 {
@@ -201,16 +243,13 @@ static bool detached_present(const struct ss_owner *o, unsigned p)
     for (unsigned w = 0; w < SS_OWNER_WORDS; ++w) present |= o->detached[p][w];
     return present != 0;
 }
-static uint32_t detached_priorities(const struct ss_owner *o)
+static inline uint32_t detached_priorities(const struct ss_owner *o)
 {
-    uint32_t priorities = 0;
-    for (unsigned p = 0; p < SS_OWNER_PRIORITIES; ++p)
-        if (detached_present(o, p)) priorities |= 1u << p;
-    return priorities;
+    return o->detached_bitmap;
 }
 static unsigned first_bit(uint64_t bits)
 { return (unsigned)__builtin_ctzll(bits); }
-static unsigned next_slot(struct ss_owner *o, unsigned p)
+static SS_WAKE_HOT unsigned next_slot(struct ss_owner *o, unsigned p)
 {
     unsigned c = o->cursor[p], w = c / 64, b = c % 64;
     uint64_t bits = o->detached[p][w] & (UINT64_MAX << b);
@@ -221,13 +260,57 @@ static unsigned next_slot(struct ss_owner *o, unsigned p)
     unsigned slot = w * 64 + first_bit(bits);
     o->detached[p][w] &= ~(UINT64_C(1) << (slot % 64));
     o->cursor[p] = (slot + 1) & (SS_OWNER_SLOTS - 1);
+    if (!detached_present(o, p)) o->detached_bitmap &= ~(1u << p);
     return slot;
 }
-unsigned ss_owner_drain(struct ss_owner *o, ss_owner_inspect inspect, void *ctx)
+/* Fast path for the common single-hint cross-core wake: when no detached bits
+ * or spilled hints exist and exactly one source published one entry, consume
+ * and return it directly without touching detached[] or cursor[]. */
+static inline bool take_single_hint(struct ss_owner *o, unsigned *slot_out, unsigned *prio_out)
+{
+#if defined(__aarch64__) && !defined(SS_OWNER_TEST_STATS)
+    if (o->detached_bitmap) return false;
+    const uint64_t *pub = (const uint64_t *)(const void *)o->inbox.published;
+    const uint64_t *tak = (const uint64_t *)(const void *)o->taken;
+    uint64_t p0, p1;
+    __asm__ volatile("ldar %0, [%1]" : "=r"(p0) : "r"(pub) : "memory");
+    __asm__ volatile("ldar %0, [%1]" : "=r"(p1) : "r"(pub + 1) : "memory");
+    uint64_t d0 = p0 ^ tak[0], d1 = p1 ^ tak[1];
+    if (!(d0 | d1)) return false;
+    /* Exactly one 64-bit half changed and within it only one 16-bit lane changed. */
+    if (d0 && d1) return false;
+    uint64_t diff = d0 ? d0 : d1;
+    unsigned lane = (unsigned)__builtin_ctzll(diff) >> 4;
+    if (diff & ~(UINT64_C(0xffff) << (lane * 16))) return false;
+    unsigned s = (d0 ? 0u : 4u) + lane;
+    uint16_t t = o->taken[s];
+    uint16_t n = (uint16_t)((d0 ? p0 : p1) >> (lane * 16));
+    if ((uint16_t)(n - t) != 1u) return false;
+    uint32_t spilled = atomic_load_explicit(&o->inbox.spilled, memory_order_acquire);
+    if (__builtin_expect(spilled != o->spilled_seen, 0)) return false;
+    ss_owner_hint_t entry = hint_load(o, s, t % SS_OWNER_RING);
+    o->taken[s] = n;
+    atomic_store_explicit(&o->consumed[s], n, memory_order_release);
+    *slot_out = entry & (SS_OWNER_SLOTS - 1);
+    *prio_out = entry >> SS_OWNER_SHIFT;
+    return true;
+#else
+    (void)o; (void)slot_out; (void)prio_out;
+    return false;
+#endif
+}
+SS_WAKE_HOT unsigned ss_owner_drain(struct ss_owner *o, ss_owner_inspect inspect, void *ctx)
 {
     unsigned count = 0;
-    merge(o);
-    SS_KERNEL_PERTURB(SS_PERTURB_OWNER_DRAIN);
+    unsigned single_slot, single_prio;
+    if (take_single_hint(o, &single_slot, &single_prio)) {
+        SS_KERNEL_PERTURB(SS_PERTURB_OWNER_DRAIN);
+        inspect(ctx, single_slot, single_prio);
+        count = 1;
+    } else {
+        merge(o);
+        SS_KERNEL_PERTURB(SS_PERTURB_OWNER_DRAIN);
+    }
     for (; count < SS_OWNER_BATCH; ++count) {
         /* The cursor keeps a priority's sweep fair: a slot published again
          * behind it waits for the sweep to wrap. */
@@ -239,19 +322,14 @@ unsigned ss_owner_drain(struct ss_owner *o, ss_owner_inspect inspect, void *ctx)
     }
     return count;
 }
-static bool unmerged(const struct ss_owner *o)
+static inline bool unmerged(const struct ss_owner *o)
 {
-    for (unsigned s = 0; s < SS_OWNER_SOURCES; ++s)
-        if (atomic_load_explicit(&o->inbox.published[s], memory_order_acquire) != o->taken[s])
-            return true;
+    if (inbox_published_changed(o)) return true;
     return atomic_load_explicit(&o->inbox.spilled, memory_order_acquire) != o->spilled_seen;
 }
-bool ss_owner_has_pending(const struct ss_owner *o)
+SS_WAKE_HOT bool ss_owner_has_pending(const struct ss_owner *o)
 {
-    if (unmerged(o)) return true;
-    for (unsigned p = 0; p < SS_OWNER_PRIORITIES; ++p)
-        if (detached_present(o, p)) return true;
-    return false;
+    return o->detached_bitmap != 0 || unmerged(o);
 }
 bool ss_owner_slot_pending(const struct ss_owner *o, unsigned slot)
 {

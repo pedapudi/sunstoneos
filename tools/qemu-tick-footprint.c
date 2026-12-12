@@ -5,11 +5,14 @@
  * the selected value.
  *
  * Arguments (all addresses hexadecimal):
- *   begin=ADDR end=ADDR   window entry and exit instructions on the traced core
+ *   begin=ADDR end=ADDR   window entry (repeatable) and exit instructions on the traced core
+ *   cancel=ADDR           repeatable; abort an open window on the traced core
  *   core=N                the traced core (decimal, default 0); a later entry
  *                         at begin restarts the window
  *   mark=ADDR             repeatable; logs a marker when the address executes
  *   phase=ADDR value=N    keep a window only after a load of N from phase
+ *   phase_mode=store      match when the last store to phase (any core) was value
+ *   inclusive=1           record the end instruction before closing the window
  *   skip=LO-HI            repeatable; no data callbacks for code in [LO, HI)
  *   windows=N out=PATH    stop after N kept windows; text output path
  *
@@ -36,12 +39,14 @@
 
 QEMU_PLUGIN_EXPORT int qemu_plugin_version = QEMU_PLUGIN_VERSION;
 
-enum { MARKS = 32, SKIPS = 8 };
+enum { MARKS = 32, SKIPS = 8, BEGINS = 4 };
 struct rec { char kind; uint64_t pc, addr; unsigned size; };
 static struct qemu_plugin_register *x0, *core_register;
 static unsigned current = UINT32_MAX;   /* the core executing the current block */
 static GByteArray *scratch;
-static uint64_t begin_addr, end_addr, phase_addr, phase_value;
+static uint64_t begin_addrs[BEGINS], end_addr, phase_addr, phase_value;
+static unsigned nbegins;
+static uint64_t cancels[MARKS]; static unsigned ncancels;
 static uint64_t marks[MARKS]; static unsigned nmarks;
 static uint64_t skip_lo[SKIPS], skip_hi[SKIPS]; static unsigned nskips;
 static unsigned long want = 20, kept;
@@ -49,7 +54,8 @@ static unsigned traced;   /* the core whose windows are recorded */
 static FILE *out;
 static bool active;   /* a window of the traced core is open; QEMU runs every vCPU on one thread, so a plain flag is exact */
 static struct rec *buf; static size_t used, cap;
-static bool matched, done;
+static bool matched, done, phase_store, inclusive;
+static uint64_t live_phase = UINT64_MAX;
 
 static void put(char kind, uint64_t pc, uint64_t addr, unsigned size)
 {
@@ -71,11 +77,18 @@ static void on_block(unsigned vcpu, void *ud)
 }
 static void on_begin(unsigned vcpu, void *ud)
 {
-    (void)vcpu; (void)ud;
+    (void)vcpu;
     if (current != traced || done) return;
-    used = 0; matched = false;
+    used = 0; matched = phase_store && live_phase == phase_value;
     active = true;
-    put('M', begin_addr, 0, 0);
+    put('M', (uint64_t)(uintptr_t)ud, 0, 0);
+}
+static void on_cancel(unsigned vcpu, void *ud)
+{
+    (void)vcpu; (void)ud;
+    if (current != traced || !active) return;
+    active = false;
+    used = 0;
 }
 static void on_end(unsigned vcpu, void *ud)
 {
@@ -126,10 +139,16 @@ static void on_insn(unsigned vcpu, void *ud)
 static void on_mem(unsigned vcpu, qemu_plugin_meminfo_t info, uint64_t vaddr, void *ud)
 {
     (void)vcpu;
-    if (current != traced || !active) return;
     bool store = qemu_plugin_mem_is_store(info);
+    if (phase_store && store && vaddr == phase_addr) {
+        qemu_plugin_mem_value v = qemu_plugin_mem_get_value(info);
+        live_phase = v.type == QEMU_PLUGIN_MEM_VALUE_U8 ? v.data.u8 :
+            v.type == QEMU_PLUGIN_MEM_VALUE_U16 ? v.data.u16 :
+            v.type == QEMU_PLUGIN_MEM_VALUE_U32 ? v.data.u32 : v.data.u64;
+    }
+    if (current != traced || !active) return;
     put(store ? 'W' : 'R', (uint64_t)(uintptr_t)ud, vaddr, 1u << qemu_plugin_mem_size_shift(info));
-    if (!store && vaddr == phase_addr) {
+    if (!phase_store && !store && vaddr == phase_addr) {
         qemu_plugin_mem_value v = qemu_plugin_mem_get_value(info);
         uint64_t value = v.type == QEMU_PLUGIN_MEM_VALUE_U8 ? v.data.u8 :
             v.type == QEMU_PLUGIN_MEM_VALUE_U16 ? v.data.u16 :
@@ -153,17 +172,24 @@ static void on_trans(qemu_plugin_id_t id, struct qemu_plugin_tb *tb)
         struct qemu_plugin_insn *insn = qemu_plugin_tb_get_insn(tb, i);
         uint64_t pc = qemu_plugin_insn_vaddr(insn);
         void *ud = (void *)(uintptr_t)pc;
-        if (pc == begin_addr)
-            qemu_plugin_register_vcpu_insn_exec_cb(insn, on_begin, QEMU_PLUGIN_CB_NO_REGS, NULL);
-        if (pc == end_addr)
+        for (unsigned b = 0; b < nbegins; ++b)
+            if (pc == begin_addrs[b])
+                qemu_plugin_register_vcpu_insn_exec_cb(insn, on_begin, QEMU_PLUGIN_CB_NO_REGS, ud);
+        for (unsigned k = 0; k < ncancels; ++k)
+            if (pc == cancels[k])
+                qemu_plugin_register_vcpu_insn_exec_cb(insn, on_cancel, QEMU_PLUGIN_CB_NO_REGS, NULL);
+        if (!inclusive && pc == end_addr)
             qemu_plugin_register_vcpu_insn_exec_cb(insn, on_end, QEMU_PLUGIN_CB_NO_REGS, NULL);
         for (unsigned m = 0; m < nmarks; ++m)
             if (pc == marks[m])
                 qemu_plugin_register_vcpu_insn_exec_cb(insn, on_mark, QEMU_PLUGIN_CB_R_REGS, ud);
-        if (skipped(pc)) continue;
-        /* Not a conditional callback: QEMU 10.2.1 aborts in arm_mmu_idx_el with one under -icount. */
-        qemu_plugin_register_vcpu_insn_exec_cb(insn, on_insn, QEMU_PLUGIN_CB_NO_REGS, ud);
-        qemu_plugin_register_vcpu_mem_cb(insn, on_mem, QEMU_PLUGIN_CB_NO_REGS, QEMU_PLUGIN_MEM_RW, ud);
+        if (!skipped(pc)) {
+            /* Not a conditional callback: QEMU 10.2.1 aborts in arm_mmu_idx_el with one under -icount. */
+            qemu_plugin_register_vcpu_insn_exec_cb(insn, on_insn, QEMU_PLUGIN_CB_NO_REGS, ud);
+            qemu_plugin_register_vcpu_mem_cb(insn, on_mem, QEMU_PLUGIN_CB_NO_REGS, QEMU_PLUGIN_MEM_RW, ud);
+        }
+        if (inclusive && pc == end_addr)
+            qemu_plugin_register_vcpu_insn_exec_cb(insn, on_end, QEMU_PLUGIN_CB_NO_REGS, NULL);
     }
 }
 static void on_plugin_exit(qemu_plugin_id_t id, void *p)
@@ -180,10 +206,15 @@ QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id, const qemu_info_
         char *v = strchr(argv[i], '=');
         if (!v) return -1;
         *v++ = 0;
-        if (!strcmp(argv[i], "begin")) begin_addr = strtoull(v, NULL, 16);
+        if (!strcmp(argv[i], "begin") && nbegins < BEGINS) begin_addrs[nbegins++] = strtoull(v, NULL, 16);
         else if (!strcmp(argv[i], "end")) end_addr = strtoull(v, NULL, 16);
+        else if (!strcmp(argv[i], "cancel") && ncancels < MARKS) cancels[ncancels++] = strtoull(v, NULL, 16);
         else if (!strcmp(argv[i], "phase")) phase_addr = strtoull(v, NULL, 16);
         else if (!strcmp(argv[i], "value")) phase_value = strtoull(v, NULL, 0);
+        else if (!strcmp(argv[i], "phase_mode")) {
+            if (!strcmp(v, "store")) phase_store = true;
+            else if (strcmp(v, "load")) return -1;
+        } else if (!strcmp(argv[i], "inclusive")) inclusive = strtoul(v, NULL, 0) != 0;
         else if (!strcmp(argv[i], "windows")) want = strtoul(v, NULL, 0);
         else if (!strcmp(argv[i], "core")) traced = (unsigned)strtoul(v, NULL, 10);
         else if (!strcmp(argv[i], "out")) path = v;
@@ -194,7 +225,7 @@ QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id, const qemu_info_
             skip_lo[nskips] = strtoull(v, NULL, 16); skip_hi[nskips++] = strtoull(dash + 1, NULL, 16);
         } else return -1;
     }
-    if (!begin_addr || !end_addr || !phase_addr) return -1;
+    if (!nbegins || !end_addr || !phase_addr) return -1;
     out = fopen(path, "w");
     if (!out) return -1;
     scratch = g_byte_array_new();
