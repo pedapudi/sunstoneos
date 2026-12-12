@@ -107,4 +107,8 @@ unsigned ss_ssh_state(const struct ss_ssh_run *run);
  * the memory stays the run's to the session's end. The run must not be used afterwards. */
 void ss_ssh_exit(struct ss_ssh_run *run, int status);
 
+/* The board shell delegates its settings commands and startup bond restore to the OS service. */
+int ss_ssh_board_setting(struct ss_ssh_run *run, int argc, const char *const *argv, uint64_t until_us);
+void ss_ssh_board_settings_restore(uint64_t until_us);
+
 #endif

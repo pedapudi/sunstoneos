@@ -21,7 +21,7 @@ enum path_use { PATH_READ, PATH_WRITE, PATH_REPLACE };
  * bypass the identity boundary. All paths reaching this adapter already have their dot components resolved. */
 static int path_access(struct ssh_files *f, const char *path, enum path_use use)
 {
-    if ((!f->identity_dir && !f->legacy_dir) || !path[1]) return 0;
+    if (f->settings_access || (!f->config_dir && !f->legacy_dir) || !path[1]) return 0;
     char prefix[2u * (FWR_NAME_MAX + 1u) + 1u];
     const char *part = path + 1, *name;
     for (;;) {
@@ -38,6 +38,16 @@ static int path_access(struct ssh_files *f, const char *path, enum path_use use)
             if (!path[end]) return use == PATH_READ ? 0 : -EACCES;
             part = path + end + 1;
             continue;
+        }
+        if (part != path + 1) {
+            /* Check resolved directory identities so short aliases cannot expose secrets. */
+            static const char *const private_dirs[] = {"/sunstone/wifi", "/sunstone/bt"};
+            for (unsigned i = 0; i < sizeof private_dirs / sizeof private_dirs[0]; ++i) {
+                struct ss_dir private;
+                rc = ss_opendir(f->volume, private_dirs[i], &private);
+                if (!rc && dir.position.first == private.position.first) return -EACCES;
+                if (rc < 0 && rc != -ENOENT && rc != -ENOTDIR) return rc;
+            }
         }
         if (dir.position.first == f->legacy_dir) {
             if (f->identity_dir || strcmp(prefix, "/ssh")) return -EACCES;
@@ -173,7 +183,11 @@ static int files_remove(void *ctx, const char *path)
 static int files_mkdir(void *ctx, const char *path)
 {
     int rc = path_access(of(ctx), path, PATH_WRITE);
-    return rc < 0 ? rc : ss_mkdir(of(ctx)->volume, path);
+    if (rc < 0) return rc;
+    struct ssh_files *f = of(ctx);
+    rc = ss_mkdir(f->volume, path);
+    if (!rc && !f->config_dir) rc = ssh_files_find_identity(f);
+    return rc;
 }
 
 static int files_rmdir(void *ctx, const char *path)

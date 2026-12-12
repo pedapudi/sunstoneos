@@ -159,15 +159,18 @@ int os_wifi_card_update(const struct os_wifi_update *u)
     while (i < count && !same_name(profiles[i].name, u->name)) ++i;
     if (!u->record) {
         if (i == count) return 0; /* A bench upload is independent of the files. */
-        int reconnect = selected == i;
         if (preferred == i) preferred = -1;
         else if (preferred > i) --preferred;
-        if (selected == i) selected = -1;
+        if (selected == i) {
+            /* Retire the configuration immediately. The live link already owns its session keys. */
+            selected = -1;
+            os_wifi_record_clear();
+        }
         else if (selected > i) --selected;
         --count;
         memmove(&profiles[i], &profiles[i + 1], (size_t)(count - i) * sizeof *profiles);
         clear(&profiles[count], sizeof *profiles);
-        return reconnect;
+        return 0;
     }
     if (!os_wifi_record_valid(u->record)) return -1;
     if (i == count) {

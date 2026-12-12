@@ -1771,6 +1771,9 @@ static void recover_begin(struct board_radio *r,uint64_t now)
 {
     r->recover_started_us=now;r->recover_restored_us=0;
     r->recover_attempts=0;r->recover_rescan=0;r->recover_backoff_until=0;r->recover_step_deadline=0;
+#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
+    if(os_wifi_card_active()&&os_wifi_credential_empty())r->recover_rescan=1;
+#endif
     r->station_asking=0;r->sample_due=0;
     r->recover=RECOVER_PARK;r->stage=CONNECTING;
 }

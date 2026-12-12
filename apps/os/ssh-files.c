@@ -28,7 +28,7 @@ struct job {
     struct job *handle;          /* reserved close for a successful open */
     TaskHandle_t waiter;
     unsigned notify_index;
-    bool done, canceled, owns_extent;
+    bool done, canceled, owns_extent, settings;
     long result;
 };
 
@@ -155,7 +155,7 @@ static int validate(const struct ssh_file_request *r, bool borrowed)
     return r->fd < 0 ? -EBADF : 0;
 }
 
-static int post(const struct ssh_file_request *r, bool borrowed, struct job **out)
+static int post(const struct ssh_file_request *r, bool borrowed, bool settings, struct job **out)
 {
     int rc = validate(r, borrowed);
     if (rc) return rc;
@@ -186,7 +186,7 @@ static int post(const struct ssh_file_request *r, bool borrowed, struct job **ou
     bool staged = a || b || data;
     struct job *j = staged ? sunstone_net_memory(sizeof *j + a + b + data) : pvPortMalloc(sizeof *j);
     if (!j) return -ENOMEM;
-    *j = (struct job){ .request = *r, .waiter = waiter, .notify_index = index, .owns_extent = staged };
+    *j = (struct job){ .request = *r, .waiter = waiter, .notify_index = index, .owns_extent = staged, .settings = settings };
     if (opens(r->op)) {
         j->handle = pvPortMalloc(sizeof *j->handle);
         if (!j->handle) { release_job(j); return -ENOMEM; }
@@ -219,7 +219,7 @@ static int submit(void *unused, const struct ssh_file_request *r, void **ticket)
     (void)unused;
     struct job *j;
     if (!ticket) return -EINVAL;
-    int rc = post(r, false, &j);
+    int rc = post(r, false, false, &j);
     if (!rc) *ticket = j;
     return rc;
 }
@@ -279,9 +279,11 @@ static void serve(struct job *j)
     bool skip = j->canceled && !closes(j->request.op);
     taskEXIT_CRITICAL();
     long result;
+    mount->settings_access = j->settings;
     if (j->login) result = ssh_files_login_keys(mount, j->login->data, j->login->bytes);
     else if (j->replace) result = replace_file(j->replace);
     else result = skip ? -ECANCELED : execute(&j->request);
+    mount->settings_access = false;
     struct job *unused = j->handle;
     taskENTER_CRITICAL();
     if (unused && result >= 0) {
@@ -391,20 +393,23 @@ int os_ssh_file_replace(const char *path, const char *temp, const void *data, si
 {
     if (!rooted(path) || !rooted(temp) || !strcmp(path, temp) || (!data && bytes)) return -EINVAL;
     const struct replace_request replace = { path, temp, data, bytes };
-    struct job j = { .replace = &replace };
+    struct job j = { .replace = &replace, .settings = true };
     return call_borrowed(&j);
 }
 
-long os_ssh_file_call(struct ssh_file_request *r)
+static long file_call(struct ssh_file_request *r, bool settings)
 {
     struct job *j;
-    int rc = post(r, true, &j);
+    int rc = post(r, true, settings, &j);
     if (rc) return rc;
     long result;
     while (!poll(NULL, j, r, &result))
         (void)ulTaskNotifyTakeIndexed(SS_NOTIFY_REQUEST_WAIT, pdTRUE, portMAX_DELAY);
     return result;
 }
+
+long os_ssh_file_call(struct ssh_file_request *r) { return file_call(r, false); }
+long os_ssh_settings_file_call(struct ssh_file_request *r) { return file_call(r, true); }
 
 static const struct ssh_file_ops async = { NULL, submit, poll, cancel, abandon };
 const struct ssh_file_ops *os_ssh_file_queue(void)

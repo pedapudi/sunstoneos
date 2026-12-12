@@ -1,5 +1,5 @@
-#ifndef SUNSTONE_SHELL_WIFI_SETTINGS_H
-#define SUNSTONE_SHELL_WIFI_SETTINGS_H
+#ifndef SUNSTONE_OS_SSH_SETTINGS_H
+#define SUNSTONE_OS_SSH_SETTINGS_H
 #include "sunstone_ssh.h"
 
 int shell_wifi(struct ss_ssh_run *run, int argc, const char *const *argv, uint64_t until);

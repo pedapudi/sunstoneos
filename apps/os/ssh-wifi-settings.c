@@ -1,6 +1,6 @@
-#include "wifi-settings.h"
-#include "../os/wifi-card.h"
-#include "../os/ssh-files.h"
+#include "ssh-settings.h"
+#include "wifi-card.h"
+#include "ssh-files.h"
 #include "sunstone_app.h"
 #include "sunstone_net.h"
 #include <errno.h>
@@ -32,7 +32,7 @@ static void wipe(void *buffer, size_t bytes)
 
 static long path_op(enum ssh_file_op op, const char *path)
 {
-    return os_ssh_file_call(&(struct ssh_file_request){.op=op, .path=path});
+    return os_ssh_settings_file_call(&(struct ssh_file_request){.op=op, .path=path});
 }
 
 static int radio_call(struct sunstone_net_call *call)
@@ -52,20 +52,20 @@ static int list(struct ss_ssh_run *run, uint64_t until)
     char name[256], path[WIFI_PATH_BYTES], line[OS_WIFI_NAME_BYTES + 16];
     long rc;
     struct ssh_file_request entry = {.op=SSH_FILE_READDIR, .fd=(int)fd, .data=name, .bytes=sizeof name};
-    while ((rc = os_ssh_file_call(&entry)) == 1) {
+    while ((rc = os_ssh_settings_file_call(&entry)) == 1) {
         if (entry.st.directory || entry.st.size != OS_WIFI_CARD_BYTES || !os_wifi_name_valid(name)) continue;
         snprintf(path, sizeof path, "%s/%s", wifi_directory, name);
-        long profile = os_ssh_file_call(&(struct ssh_file_request){.op=SSH_FILE_OPEN, .path=path, .flags=SSH_FS_READ});
+        long profile = os_ssh_settings_file_call(&(struct ssh_file_request){.op=SSH_FILE_OPEN, .path=path, .flags=SSH_FS_READ});
         if (profile < 0) { rc = profile; break; }
         uint8_t record[OS_WIFI_CARD_BYTES] = {0};
-        long n = os_ssh_file_call(&(struct ssh_file_request){.op=SSH_FILE_READ, .fd=(int)profile,
+        long n = os_ssh_settings_file_call(&(struct ssh_file_request){.op=SSH_FILE_READ, .fd=(int)profile,
             .offset=OS_WIFI_CARD_BYTES - 4, .data=record + OS_WIFI_CARD_BYTES - 4, .bytes=4});
-        long closed = os_ssh_file_call(&(struct ssh_file_request){.op=SSH_FILE_CLOSE, .fd=(int)profile});
+        long closed = os_ssh_settings_file_call(&(struct ssh_file_request){.op=SSH_FILE_CLOSE, .fd=(int)profile});
         if (n != 4 || closed < 0) { rc = -EIO; break; }
         snprintf(line, sizeof line, "%s %ld\n", name, (long)os_wifi_card_priority(record));
         if (!shell_write(run, line, until)) { rc = -ECANCELED; break; }
     }
-    long closed = os_ssh_file_call(&(struct ssh_file_request){.op=SSH_FILE_CLOSEDIR, .fd=(int)fd});
+    long closed = os_ssh_settings_file_call(&(struct ssh_file_request){.op=SSH_FILE_CLOSEDIR, .fd=(int)fd});
     return (int)(rc < 0 ? rc : closed);
 }
 
@@ -147,7 +147,7 @@ static int join(struct ss_ssh_run *run, const char *name, const char *ssid, cons
         if (!rc || rc == -EEXIST) rc = (int)path_op(SSH_FILE_MKDIR, wifi_directory);
         if (!rc || rc == -EEXIST) rc = os_ssh_file_replace(path, wifi_temp, record, sizeof record);
         if (!rc && !radio_call(&(struct sunstone_net_call){.op=SUNSTONE_NET_CALL_WIFI_UPDATE,
-                .wifi_update=&(struct os_wifi_update){name, record}})) rc = -EIO;
+                .wifi_update=&(struct os_wifi_update){name, record}})) rc = -EAGAIN;
     }
     wipe(record, sizeof record);
     return rc;
@@ -166,11 +166,12 @@ int shell_wifi(struct ss_ssh_run *run, int argc, const char *const *argv, uint64
         else if (argc == 3 && !strcmp(argv[1], "forget")) {
             rc = (int)path_op(SSH_FILE_REMOVE, path);
             if (!rc && !radio_call(&(struct sunstone_net_call){.op=SUNSTONE_NET_CALL_WIFI_UPDATE,
-                    .wifi_update=&(struct os_wifi_update){.name=argv[2]}})) rc = -EIO;
+                    .wifi_update=&(struct os_wifi_update){.name=argv[2]}})) rc = -EAGAIN;
         } else goto usage;
     } else goto usage;
 
-    if (rc) shell_write(run, "Wi-Fi settings operation failed.\n", until);
+    if (rc == -EAGAIN) shell_write(run, "Card updated. Wi-Fi could not apply the change.\n", until);
+    else if (rc) shell_write(run, "Wi-Fi settings operation failed.\n", until);
     return rc ? 1 : 0;
 
 usage:

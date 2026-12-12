@@ -1,7 +1,7 @@
-#include "bluetooth-settings.h"
+#include "ssh-bluetooth-settings.h"
 
-#include "../os/application.h"
-#include "../os/ssh-files.h"
+#include "application.h"
+#include "ssh-files.h"
 #include "a733_counter_time.h"
 #include "sunstone_app.h"
 #include "sunstone_ble.h"
@@ -60,7 +60,7 @@ static void release_file(struct bond_file *file)
 
 static int read_file(struct bond_file *file, size_t extra)
 {
-    const long fd = os_ssh_file_call(&(struct ssh_file_request){
+    const long fd = os_ssh_settings_file_call(&(struct ssh_file_request){
         .op = SSH_FILE_OPEN, .path = SS_BOND_FILE_PATH, .flags = SSH_FS_READ,
     });
     if (fd < 0 && fd != -ENOENT)
@@ -68,7 +68,7 @@ static int read_file(struct bond_file *file, size_t extra)
     int rc = 0;
     if (fd >= 0) {
         struct ssh_file_request stat = {.op = SSH_FILE_FSTAT, .fd = (int)fd};
-        rc = (int)os_ssh_file_call(&stat);
+        rc = (int)os_ssh_settings_file_call(&stat);
         if (!rc && (stat.st.directory || stat.st.size > SIZE_MAX - extra))
             rc = -EINVAL;
         if (!rc)
@@ -85,14 +85,14 @@ static int read_file(struct bond_file *file, size_t extra)
         }
     }
     if (!rc && file->bytes) {
-        const long got = os_ssh_file_call(&(struct ssh_file_request){
+        const long got = os_ssh_settings_file_call(&(struct ssh_file_request){
             .op = SSH_FILE_READ, .fd = (int)fd, .data = file->data, .bytes = file->bytes,
         });
         if (got < 0 || (size_t)got != file->bytes)
             rc = got < 0 ? (int)got : -EIO;
     }
     if (fd >= 0) {
-        const int closed = (int)os_ssh_file_call(&(struct ssh_file_request){.op = SSH_FILE_CLOSE, .fd = (int)fd});
+        const int closed = (int)os_ssh_settings_file_call(&(struct ssh_file_request){.op = SSH_FILE_CLOSE, .fd = (int)fd});
         if (!rc)
             rc = closed;
     }
@@ -157,10 +157,10 @@ static bool same_identity(const struct ss_ble_bond *a, const struct ss_ble_bond 
 static int change_bonds(const struct ss_ble_bond *identity, const struct ss_ble_bond_record *add)
 {
     static const char temp[] = "/sunstone/bt/bonds.tmp";
-    int rc = (int)os_ssh_file_call(&(struct ssh_file_request){.op = SSH_FILE_MKDIR, .path = "/sunstone"});
+    int rc = (int)os_ssh_settings_file_call(&(struct ssh_file_request){.op = SSH_FILE_MKDIR, .path = "/sunstone"});
     if (rc < 0 && rc != -EEXIST)
         return rc;
-    rc = (int)os_ssh_file_call(&(struct ssh_file_request){.op = SSH_FILE_MKDIR, .path = "/sunstone/bt"});
+    rc = (int)os_ssh_settings_file_call(&(struct ssh_file_request){.op = SSH_FILE_MKDIR, .path = "/sunstone/bt"});
     if (rc < 0 && rc != -EEXIST)
         return rc;
 

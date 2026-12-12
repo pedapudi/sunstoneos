@@ -23,11 +23,6 @@
 #endif
 #ifdef SSH_SHELL_FILES
 #include "sunstone_storage.h"
-#include "sunstone_board_name.h"
-#include "wifi-settings.h"
-#ifdef SSH_SHELL_BLUETOOTH
-#include "bluetooth-settings.h"
-#endif
 #endif
 #include "FreeRTOS.h"
 #include "task.h"
@@ -70,9 +65,7 @@ _Static_assert(sizeof(struct ssh_shell_result) == 48, "ssh-shell result size is 
 enum shell_command { RELAY,
 #ifdef SSH_SHELL_FILES
     WIFI, HOSTNAME,
-#ifdef SSH_SHELL_BLUETOOTH
     BLUETOOTH,
-#endif
 #endif
 };
 static const struct ss_ssh_command commands[] = {
@@ -81,9 +74,7 @@ static const struct ss_ssh_command commands[] = {
     [WIFI] = {.name="wifi", .help="scan, join, forget or list Wi-Fi networks",
               .private_input_subcommand="join"},
     [HOSTNAME] = {.name="hostname", .help="show or change the board name"},
-#ifdef SSH_SHELL_BLUETOOTH
     [BLUETOOTH] = {.name="bt", .help="scan, pair, forget or list Bluetooth devices"},
-#endif
 #endif
 };
 static struct ssh_shell_result result;
@@ -177,24 +168,9 @@ static void relay_task(void *unused)
             status = relay(run, argc > 1 ? atoi(argv[1]) & 255 : 0);
             break;
 #ifdef SSH_SHELL_FILES
-        case WIFI:
-            status = shell_wifi(run, argc, argv, relay_until);
+        case WIFI: case HOSTNAME: case BLUETOOTH:
+            status = ss_ssh_board_setting(run, argc, argv, relay_until);
             break;
-        case HOSTNAME:
-            if (argc > 2) shell_write(run, "usage: hostname [NAME]\n", relay_until);
-            else {
-                char name[64];
-                if (os_ssh_hostname(name, argc == 2 ? argv[1] : NULL))
-                    shell_write(run, "Hostname operation failed.\n", relay_until);
-                else status = shell_write(run, name, relay_until) &&
-                              shell_write(run, "\n", relay_until) ? 0 : 1;
-            }
-            break;
-#ifdef SSH_SHELL_BLUETOOTH
-        case BLUETOOTH:
-            status = shell_bluetooth(run, argc, argv, relay_until);
-            break;
-#endif
 #endif
         }
         ss_ssh_exit(run, status);
@@ -267,6 +243,9 @@ void ssh_shell_main(const struct ss_grant *grant)
     relay_until = until;
     if (result.enabled || !ssh.card_identity) result.answer = ss_ssh_serve(&ssh);
     result.serving = result.answer == 1;
+#ifdef SSH_SHELL_FILES
+    if (result.serving) ss_ssh_board_settings_restore(until);
+#endif
     if (result.serving && !ss_task_create_static_affinity_set(relay_task, "relay", RELAY_STACK_WORDS, NULL, 2,
                                                               relay_stack, &relay_tcb, SS_CORE(RELAY_CORE)))
         ss_fail(4);

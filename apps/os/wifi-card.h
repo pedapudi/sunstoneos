@@ -24,6 +24,7 @@ struct os_large_device;
 int os_wifi_record_valid(const volatile uint8_t *record);
 int os_wifi_credential_empty(void);
 void os_wifi_record_install(const uint8_t *record);
+void os_wifi_record_clear(void);
 void os_wifi_card_load(struct fat32 *volume, const struct os_large_device *device);
 int os_wifi_card_loading(void);
 int os_wifi_card_wait(void);

@@ -94,9 +94,8 @@ void os_wifi_record_install(const uint8_t *record)
 
 int os_wifi_credential_wiped(void){return atomic_load_explicit(&wiped, memory_order_acquire);}
 
-void os_wifi_credential_wipe(void)
+void os_wifi_record_clear(void)
 {
-    atomic_store_explicit(&wiped, 1, memory_order_release);
     zero(SS_WIFI_CREDENTIAL_BASE, SS_WIFI_CREDENTIAL_RECORD_BYTES);
 #if defined(__aarch64__)
     /* The block is write-back: clean the lines so that DRAM holds zeros, not just the cache. */
@@ -105,4 +104,10 @@ void os_wifi_credential_wipe(void)
         __asm__ volatile("dc civac, %0" :: "r"(a) : "memory");
     __asm__ volatile("dsb sy" ::: "memory");
 #endif
+}
+
+void os_wifi_credential_wipe(void)
+{
+    atomic_store_explicit(&wiped, 1, memory_order_release);
+    os_wifi_record_clear();
 }
