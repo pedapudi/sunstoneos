@@ -64,9 +64,9 @@
 +    b.lo 1b
 +#endif
 +    mov sp, x2
-     // The coherence plan admitted this core's MPIDR and MIDR as a pair.
-     // Only A76 (cores 6 and 7) needs BHB clearing at lower-EL entry.
      adrp x2, a733_cached_el1_vectors
+     add x2, x2, :lo12:a733_cached_el1_vectors
+ #ifndef SUNSTONE_A733_SPECULATION_OFF
 @@ -253,4 +305,5 @@
      ret
  .global a733_cached_smc
