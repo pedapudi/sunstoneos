@@ -152,7 +152,7 @@ def submit(image, args, authorized, seconds):
         inputs = ['--input', bounds, *inputs]
         devices = ['--device', 'bluetooth']
         plan.extend(('--storage-write', '--approved-by', 'coordinator', '--descriptor', str(desc),
-                     '--input', str(bounds)))
+                     *map(str, inputs)))
     run(tool('session.py', 'build', image, '--out', work / 'session', *inputs, *devices,
              '--clock-grant', '--run-us', run_s * US, '--return-reserve-us', reserve, '--result-bytes', 48),
         'Building the bench session', output=sys.stderr)

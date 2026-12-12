@@ -12,7 +12,10 @@ SOURCES = [
     'apps/os/ssh-bluetooth-settings.c',
     'drivers/bluetooth/sunstone_ble_bonds.c',
 ]
-CHECK_INPUTS = SOURCES + [
+CHECK_INPUTS = [
+    'checks/bt-shell-settings.c',
+    'apps/os/ssh-bluetooth-settings.c',
+    'drivers/bluetooth/sunstone_ble_bonds.c',
     'apps/os/ssh-bluetooth-settings.h',
     'apps/os/ssh-files.h',
     'network/ssh/ssh_file_request.h',
