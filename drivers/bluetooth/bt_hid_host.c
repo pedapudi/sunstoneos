@@ -251,8 +251,10 @@ int bt_hid_host_pump(struct bt_hid_host *h)
     if (h->state == BT_HID_HOST_LISTENING) return 0;
 
     if (h->output) {
-        for (unsigned i = 0; i < BT_L2CAP_PDUS; ++i) {
-            const struct bt_l2cap_pdu *p = &h->l2cap->tx[i];
+        const struct bt_l2cap_pdu *tx = bt_l2cap_tx_pdus_const(h->l2cap);
+        const unsigned tx_count = bt_l2cap_tx_count(h->l2cap);
+        for (unsigned i = 0; i < tx_count; ++i) {
+            const struct bt_l2cap_pdu *p = &tx[i];
             if (p->serial != h->output ||
                 (p->state != BT_L2CAP_COMPLETED && p->state != BT_L2CAP_FAILED))
                 continue;

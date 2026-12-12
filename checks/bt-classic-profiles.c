@@ -13,7 +13,9 @@ static struct bt_l2cap l2cap = {.acl = &acl, .channels = channels, .channel_coun
                                .timeout_us = 1000000, .state = BT_L2CAP_ACTIVE};
 static unsigned opened, closed, released, received, announced, unplugged, ended, defer;
 static uint16_t expected_n1 = 48, expected_receive_mtu;
+static unsigned expected_tx_slots;
 static struct bt_rfcomm_rx_slot spp_receive[8];
+static struct bt_rfcomm_buffer spp_transmit[12];
 static uint8_t sent[4];
 
 static const uint64_t link = 9;
@@ -91,12 +93,15 @@ int bt_l2cap_release_receive(struct bt_l2cap *q, uint64_t serial)
     return 1;
 }
 
-int bt_rfcomm_begin_with_receive(struct bt_rfcomm *q, struct bt_rfcomm_registry *r, const struct bt_sdp *s,
+int bt_rfcomm_begin_with_buffers(struct bt_rfcomm *q, struct bt_rfcomm_registry *r, const struct bt_sdp *s,
                                  unsigned record, unsigned endpoint, uint16_t mtu, uint16_t receive_mtu,
-                                 struct bt_rfcomm_rx_slot *receive, unsigned receive_count, uint64_t deadline)
+                                 struct bt_rfcomm_rx_slot *receive, unsigned receive_count,
+                                 struct bt_rfcomm_buffer *transmit, unsigned transmit_count, uint64_t deadline)
 {
     assert(q && r && s && record == 0 && endpoint == 2 && mtu == expected_n1 &&
-           receive_mtu == expected_receive_mtu && receive == spp_receive && receive_count == 8 && deadline == 100u);
+           receive_mtu == expected_receive_mtu && receive == spp_receive && receive_count == 8 &&
+           transmit == (expected_tx_slots ? spp_transmit : NULL) && transmit_count == expected_tx_slots &&
+           deadline == 100u);
     return 1;
 }
 
@@ -283,7 +288,20 @@ int main(void)
     discovery.record[0].endpoint[2] = (struct bt_sdp_endpoint){3, 5};
     struct bt_rfcomm serial = {0};
     struct bt_rfcomm_registry registry = {.l2cap = &l2cap};
-    assert(bt_spp_begin(&serial, &registry, &discovery, 48, spp_receive, 8, 100) == 1);
+    acl.capacity = 6;
+    expected_tx_slots = 0;
+    assert(bt_spp_begin(&serial, &registry, &discovery, 48, spp_receive, 8, NULL, 0, 100) == 1);
+    /* Declared transmit window larger than 4 (12) is capped by controller ACL buffers (6, then 9). */
+    expected_tx_slots = 6;
+    assert(bt_spp_begin(&serial, &registry, &discovery, 48, spp_receive, 8, spp_transmit, 12, 100) == 1);
+    acl.capacity = 9;
+    expected_tx_slots = 9;
+    assert(bt_spp_begin(&serial, &registry, &discovery, 48, spp_receive, 8, spp_transmit, 12, 100) == 1);
+    expected_tx_slots = 4;
+    assert(bt_spp_begin(&serial, &registry, &discovery, 48, spp_receive, 8, spp_transmit, 4, 100) == 1);
+    assert(bt_spp_begin(&serial, &registry, &discovery, 48, spp_receive, 8, spp_transmit, 0, 100) == -1);
+    assert(bt_spp_begin(&serial, &registry, &discovery, 48, spp_receive, 8, NULL, 4, 100) == -1);
+    expected_tx_slots = 9;
     struct bt_h4_record records[2] = {
         {.storage.capacity = 1025}, {.storage.capacity = 1025}
     };
@@ -293,25 +311,25 @@ int main(void)
     acl.mtu = 1021;
     expected_n1 = 1019;
     expected_receive_mtu = 1017;
-    assert(bt_spp_begin(&serial, &registry, &discovery, expected_n1, spp_receive, 8, 100) == 1);
+    assert(bt_spp_begin(&serial, &registry, &discovery, expected_n1, spp_receive, 8, spp_transmit, 12, 100) == 1);
     records[1].storage.capacity = 900;
     expected_receive_mtu = 892;
-    assert(bt_spp_begin(&serial, &registry, &discovery, expected_n1, spp_receive, 8, 100) == 1);
+    assert(bt_spp_begin(&serial, &registry, &discovery, expected_n1, spp_receive, 8, spp_transmit, 12, 100) == 1);
     expected_n1 = 700;
     expected_receive_mtu = 705;
-    assert(bt_spp_begin(&serial, &registry, &discovery, expected_n1, spp_receive, 8, 100) == 1);
+    assert(bt_spp_begin(&serial, &registry, &discovery, expected_n1, spp_receive, 8, spp_transmit, 12, 100) == 1);
     acl.mtu = 128;
     expected_receive_mtu = 0;
-    assert(bt_spp_begin(&serial, &registry, &discovery, expected_n1, spp_receive, 8, 100) == 1);
+    assert(bt_spp_begin(&serial, &registry, &discovery, expected_n1, spp_receive, 8, spp_transmit, 12, 100) == 1);
     acl.mtu = 1100;
     records[0].storage.capacity = records[1].storage.capacity = 1104;
     expected_n1 = 1019;
     expected_receive_mtu = 1024;
-    assert(bt_spp_begin(&serial, &registry, &discovery, expected_n1, spp_receive, 8, 100) == 1);
+    assert(bt_spp_begin(&serial, &registry, &discovery, expected_n1, spp_receive, 8, spp_transmit, 12, 100) == 1);
     hci.transport.records = NULL;
     hci.transport.count = 0;
     discovery.record[0].endpoints = 2;
-    assert(bt_spp_begin(&serial, &registry, &discovery, 48, spp_receive, 8, 100) == -1);
+    assert(bt_spp_begin(&serial, &registry, &discovery, 48, spp_receive, 8, spp_transmit, 12, 100) == -1);
     inquiry_checks();
     return 0;
 }

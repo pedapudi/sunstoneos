@@ -274,6 +274,10 @@ static void full_duplex(void)
     f.room=256;f.transmitted=0;
     assert(bt_h4_acl(&f.h4,0x2001,bulk,sizeof(bulk),200000)==1);
     assert(step(&f,0,3000000)==1&&f.transmitted==256&&f.h4.tx_offset==256&&(f.uart.ier&2u));
+    /* Without THRE (cause 2), a partial FIFO drain must not trickle a few bytes
+     * and keep the owner spinning; wait for THRE to refill the full FIFO. */
+    f.room=2;f.thre=0;
+    assert(step(&f,0,3000000)==1&&f.transmitted==256&&f.h4.tx_offset==256&&(f.uart.ier&2u));
     f.room=256;f.thre=1;
     assert(step(&f,0,3000000)==1&&f.transmitted==305&&f.h4.tx_offset==305&&!(f.uart.ier&2u));
     assert(!memcmp(f.tx+5,bulk,sizeof(bulk)));

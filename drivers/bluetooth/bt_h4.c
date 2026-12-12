@@ -275,8 +275,11 @@ static int interrupt_step(struct bt_h4 *q,unsigned budget,uint64_t tag,uint64_t 
     if(!valid(q,deadline) || !parse(q,budget) || !valid(q,deadline))return -1;
     /* ACL and SCO data use UART1's independent TX FIFO without waiting for an
      * idle RX line. Parse drained RX first so any already-arrived frame keeps
-     * its earlier record serial before TX completion is observed. */
-    if(data_tx(q) && staged_inside_partial(q) && transmitted<BT_H4_FIFO_BYTES){
+     * its earlier record serial before TX completion is observed. Once a frame
+     * has entered the FIFO with THRE armed, wait for THRE (cause 2) instead of
+     * trickling a few bytes on every owner pass while the FIFO drains. */
+    if(data_tx(q) && staged_inside_partial(q) && transmitted<BT_H4_FIFO_BYTES &&
+       (!q->tx_offset || result.cause==2 || !(u->ier&2u))){
         size_t data_sent=0;
         BT_MEASURE_BEGIN(tx_measure);
         while(q->tx_offset<q->tx_length && transmitted<BT_H4_FIFO_BYTES){

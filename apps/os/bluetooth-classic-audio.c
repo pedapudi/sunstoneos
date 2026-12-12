@@ -217,8 +217,10 @@ static const struct bt_l2cap_channel *channel(uint64_t id)
 
 static int retire_closed_sdp_reply(struct bt_sdp_server_session *s)
 {
-    for (unsigned i = 0; i < BT_L2CAP_PDUS; ++i) {
-        const struct bt_l2cap_pdu *p = &audio.lower->tx[i];
+    const struct bt_l2cap_pdu *tx = bt_l2cap_tx_pdus_const(audio.lower);
+    const unsigned tx_count = bt_l2cap_tx_count(audio.lower);
+    for (unsigned i = 0; i < tx_count; ++i) {
+        const struct bt_l2cap_pdu *p = &tx[i];
         if (p->state == BT_L2CAP_FREE || p->serial != s->tx_serial) continue;
         if (p->channel != s->channel || p->link != s->link) return -1;
         if (p->state != BT_L2CAP_COMPLETED && p->state != BT_L2CAP_FAILED) return 0;
