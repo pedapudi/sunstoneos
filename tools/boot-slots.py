@@ -17,7 +17,6 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from card_ddr_layout import PAIRED_SECTORS, RECORD_SECTORS
 import memory_layout
-import sunstone_abi
 
 SECTOR = 512
 HEADER_SECTORS = {'A': 8192, 'B': 16384}
@@ -33,14 +32,10 @@ VERSION, EXTENTS, IMAGE, ASSET = 1, 4, 1, 2
 # (docs/designs/application-memory-layout.md). A header holds at most one, after extent 0.
 AREA = 3
 # Header flag: stage 2 enters the slot on any cold boot of the card gate, not only a boot-once boot (rule 3 of
-# docs/designs/card-boot.md, stage 4). Only an image that a bench board can get back from may carry it, because a
-# host power loss boots the flagged slot with nobody to replug the board: the linked stop-on-finish profile
-# (apps/os/services.c, os_resident_test_profile) ends renewal when the application finishes, and the host-stop
-# profile (os_resident_host_stop_profile) ends it on the runner's USB0 request.
+# docs/designs/card-boot.md, stage 4). Only an image that stops itself may carry it: the linked stop-on-finish
+# profile (apps/os/services.c, os_resident_test_profile) ends renewal when the application finishes.
 AUTONOMOUS = 1
 STOP_ON_FINISH_PROFILE = struct.pack('<3Q', 0x3154534554525353, 1, 0x5000)
-HOST_STOP_PROFILE = struct.pack('<3Q', 0x31504f5453485353, 1, 0x81)
-USB_DEVICE = sunstone_abi.DEVICES['usb-device']
 LOAD_BASE, LOAD_LIMIT = memory_layout.record()['boot_slot_load']
 AREA_BASE, AREA_LIMIT = memory_layout.record()['app_area']
 HEADER = struct.Struct('<QIIQQIIQ16x')
@@ -330,36 +325,14 @@ def container_writes(manifest_path):
     return writes
 
 
-def os_host():
-    spec = importlib.util.spec_from_file_location('boot_slot_session', Path(__file__).resolve().parents[1] / 'apps/os/host.py')
-    host = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(host)
-    return host
-
-
-def session_devices(raw):
-    """The device grant bits of a typed OS session."""
-    return os_host().session_decode(raw)['devices']
-
-
-def slot_stop(image, session):
-    """How a bench host gets the board back from this slot's image: 'finish' when the stop-on-finish profile ends renewal
-    as the application finishes, 'host' when the image answers the USB0 host stop (SS_HOST_STOP_OP) and the session
-    grants the USB device that carries it, otherwise None. The planner records it; the runner's --resident-hold needs
-    'host'. Every OS image links the host-stop profile, so the stop-on-finish profile is checked first."""
-    if image.count(STOP_ON_FINISH_PROFILE) == 1:
-        return 'finish'
-    if image.count(HOST_STOP_PROFILE) == 1 and session is not None and session_devices(session) & USB_DEVICE:
-        return 'host'
-    return None
-
-
 def os_session_generation(raw, generation, *, legacy=False):
     """Bind a cold session and its requested CPU grant to the selected slot."""
     if type(generation) is not int or not 0 < generation <= MASK64:
         raise ValueError('Slot generation must be a nonzero unsigned 64-bit integer')
     if not legacy:
-        host = os_host()
+        spec = importlib.util.spec_from_file_location('boot_slot_session', Path(__file__).resolve().parents[1] / 'apps/os/host.py')
+        host = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(host)
         decoded = host.session_decode(raw)
         if (struct.unpack_from('<3Q', raw) != (0x4153373342535332, 2, host.PREFIX_BYTES) or
                 struct.unpack_from('<2Q', raw, 24) != (0, 0)):
@@ -436,12 +409,10 @@ def plan(args):
         if len(payload) > region['blocks'] * SECTOR:
             raise ValueError('Payload exceeds slot %s' % slot)
         flags = 0
-        stop = slot_stop(Path(parse_load(args.image)[0]).read_bytes(),
-                         None if getattr(args, 'legacy_os_session', False) else bound_session)
         if getattr(args, 'autonomous', False):
-            if stop is None:
-                raise ValueError('An autonomous slot needs a stop-on-finish image (one os_resident_test_profile) or a '
-                                 'host-stop image (os_resident_host_stop_profile) whose typed session grants usb-device')
+            image_path = parse_load(args.image)[0]
+            if Path(image_path).read_bytes().count(STOP_ON_FINISH_PROFILE) != 1:
+                raise ValueError('An autonomous slot needs a stop-on-finish image (one os_resident_test_profile)')
             flags = AUTONOMOUS
         header = pack_header(slot, generation, args.entry, extents, flags)
         if check_header(header, slot, card_sectors)[0] != 'valid':
@@ -478,7 +449,7 @@ def plan(args):
         write_new(output / record['file'], data)
     result = {'schema': 1, 'kind': PLAN_KIND, 'card_sectors': card_sectors,
               'allocation_sha256': sha(allocation_raw), 'slot': slot, 'generation': generation,
-              'entry': args.entry, 'autonomous': bool(flags), 'stop': stop, 'extents': extents, 'before': public(current),
+              'entry': args.entry, 'autonomous': bool(flags), 'extents': extents, 'before': public(current),
               'writes': records,
               'output_directory': str(output)}
     write_new(output / 'plan.json', (json.dumps(result, indent=2) + '\n').encode())
@@ -586,7 +557,7 @@ def main(argv=None):
     p.add_argument('--container', help='prepare-microsd-boot.py manifest to install after the slot')
     p.add_argument('--autonomous', action='store_true',
                    help='Set the autonomous-boot flag: stage 2 enters this slot on any cold boot of the card gate, such as a '
-                   'power-up (docs/designs/card-boot.md, stage 4); the image must carry the stop-on-finish or host-stop profile')
+                   'power-up (docs/designs/card-boot.md, stage 4); the image must carry the stop-on-finish profile')
     p.add_argument('--output', required=True, help='New plan directory')
     p = sub.add_parser('apply', help='Apply a plan to an ordinary card image file')
     p.add_argument('--plan', required=True)

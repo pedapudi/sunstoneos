@@ -54,17 +54,3 @@ int os_watchdog_reload(void *supervisor)
     a733_platform_lock_leave(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK);
     return 1;
 }
-/* The host stop: write the vendor FEL request to RTC GP2 (docs/designs/card-fel-recovery.md), which the card gate clears
- * before it enters FEL. A nonzero GP2 also fails armed(), so no renewal can follow. 1 when the request read back. */
-int os_watchdog_request_fel(void *supervisor)
-{
-    static const struct a733_mapping_rule writable={A733_MAPPING_WRITE,1,{{A733_MAIR_DEVICE_NGNRNE,A733_SH_ANY}},0,1};
-    uint64_t now;
-    if(!a733_maintenance_hw_task(supervisor)||!a733_mapping_check(aarch64_device_translate,0x07090108,0x07090108,&writable)||
-       a733_counter_clock_now(&providers.shared.counter,&now)!=1||
-       a733_platform_lock_enter(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK,now+100000)!=1)return 0;
-    a733_mmio_write32_dsb_sy_both(0x07090108,0x5aa5a55a);
-    const int set=a733_mmio_read32_dsb_sy_both(0x07090108)==0x5aa5a55a;
-    a733_platform_lock_leave(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK);
-    return set;
-}

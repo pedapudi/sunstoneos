@@ -501,16 +501,9 @@ def policy(info, args, session=None):
         require(info.get('generic') and not info.get('dma') and args.kind == 'cpu-return',
                 'Resident FEL qualification requires a generic CPU OS image.')
         require(not preserving(args), 'Resident watchdog reset loses DRAM; --preserve-dram is incompatible.')
-        if getattr(args, 'resident_hold', None) is not None:
-            # The runner gets the board back with the host stop (tools/host_stop.py), so the image must answer it.
-            require('os_resident_host_stop_profile' in info.get('symbols', {}) and
-                    symbol_bytes(args.image, 'os_resident_host_stop_profile') == HOST_STOP_PROFILE and
-                    'os_resident_test_profile' not in info.get('symbols', {}),
-                    '--resident-hold requires an image with the host-stop profile and without the stop-on-finish profile.')
-        else:
-            require('os_resident_test_profile' in info.get('symbols', {}) and
-                    symbol_bytes(args.image, 'os_resident_test_profile') == struct.pack('<3Q', 0x3154534554525353, 1, 0x5000),
-                    'Resident FEL qualification requires the linked stop-on-finish test profile.')
+        require('os_resident_test_profile' in info.get('symbols', {}) and
+                symbol_bytes(args.image, 'os_resident_test_profile') == struct.pack('<3Q', 0x3154534554525353, 1, 0x5000),
+                'Resident FEL qualification requires the linked stop-on-finish test profile.')
     require(not getattr(args, 'marker_clear_test', False) or approved, '--marker-clear-test requires --approved-by coordinator.')
     if getattr(args, 'rearm_expiry', None):
         recovery = info.get('card_fel_recovery')
@@ -528,9 +521,6 @@ def policy(info, args, session=None):
         boot_once_slot(args)
     require(not getattr(args, 'boot_once_measure', None) or getattr(args, 'boot_once_slot', None),
             '--boot-once-measure applies only to a --boot-once-slot run.')
-    hold = getattr(args, 'resident_hold', None)
-    require(hold is None or (getattr(args, 'boot_once_slot', None) and not getattr(args, 'boot_once_measure', None) and hold >= 0),
-            '--resident-hold applies only to a --boot-once-slot run without --boot-once-measure, with a hold of 0 s or more.')
     # The radio stage limit shapes the radio profile; an image without the radio's result channel has none.
     require(not getattr(args, 'radio_stage_limit', 0) or 'os_radio_result_descriptor' in (info.get('symbols') or {}),
             '--radio-stage-limit applies only to the radio scan image.')
@@ -883,9 +873,6 @@ def prepare(args, info, live, out, *, dma_binding=None):
     return plan
 
 
-HOST_STOP_PROFILE = struct.pack('<3Q', 0x31504f5453485353, 1, 0x81)  # apps/os/services.c os_resident_host_stop_profile
-
-
 def boot_once_slot(args):
     """Verify that the submitted image is the runtime the slot manifest names, and return the record the result carries.
 
@@ -921,11 +908,6 @@ def boot_once_slot(args):
     runtime = [e for e in extents if isinstance(e, dict) and e.get('kind') == 1]
     require(len(runtime) == 1 and re.fullmatch(r'[0-9a-f]{64}', str(runtime[0].get('sha256', ''))),
             'The boot-once slot manifest needs exactly one runtime extent (kind 1) with a SHA-256.')
-    # The plan's stop (tools/boot-slots.py slot_stop) says how the bench gets the board back; a hold needs the host stop,
-    # which only a session granting the USB device can carry.
-    require(getattr(args, 'resident_hold', None) is None or manifest.get('stop') == 'host',
-            '--resident-hold needs a slot plan whose stop is "host" (a host-stop image and a session granting usb-device); '
-            'this plan\'s is %r.' % manifest.get('stop'))
     card = load('boot_once_runtime', ROOT/'apps/os/card.py')
     flat = card.flat_runtime(args.image)
     digest = hashlib.sha256(flat).hexdigest()

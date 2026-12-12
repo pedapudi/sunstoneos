@@ -59,8 +59,6 @@ static _Noreturn void stop(unsigned reason,int result)
     const unsigned step=provider?(providers.shared.usb_step|(providers.shared.usb_rail_index<<8)):0;
     const uint32_t site=SUNSTONE_CRUMB_FAIL_RETURN|(SUNSTONE_CRUMB_FAIL_USB0<<12)|reason|((step&0x7fff)<<16);
     usb0_wait_retire();
-    /* After the host's stop closed the board, losing it is the expected end, not a failure: the stop is the record. */
-    if(board_resident_completion_stop())for(;;)vTaskSuspend(NULL);
     if(!os_quiesce_fault(&usb0_quiesce,site,(uint32_t)result,__builtin_return_address(0)))
         board_fail_at(site,(uint32_t)result,__builtin_return_address(0));
     for(;;)vTaskSuspend(NULL);
@@ -72,10 +70,9 @@ static int usb0_live(void)
     if(os_cpu_return_failing()||os_quiesce_requested(&usb0_quiesce))stop(USB0_STOP_RETURN_ACTIVE,USB0_STARTED);
     return board_live(NULL);
 }
-/* The host's access rule grants the runner only 1f3a:efe8 on a board's port (tools/usb-access.py, session_rule), so
- * every lifetime uses that ID; bcdDevice 0x0100 and the product string tell this device from the boot ROM's FEL
- * device (bcdDevice 0x02b3). */
+/* The product ID names the admitted lifetime to the host: 0xefea resident, 0xefe8 supervised. */
 #define USB0_PID 0xefe8
+#define USB0_PID_SELECT() (board_session_lifetime()==A733_LIFETIME_RESIDENT?0xefea:0xefe8)
 #define USB0_PRODUCT "sunstoneos native OS"
 #define USB0_SERIAL "sunstoneos-a733-board"
 #define USB0_LIVE() usb0_live()
@@ -105,7 +102,7 @@ static _Alignas(8) union {
 static const uint8_t *output;
 static size_t frame_bytes,sent,transferred;
 static struct ss_host_request request;
-static unsigned used,waiting,app_frame,app_success,stop_frame;
+static unsigned used,waiting,app_frame,app_success;
 void tud_mount_cb(void){}
 void tud_umount_cb(void){}
 void tud_suspend_cb(bool wake){(void)wake;}
@@ -116,10 +113,7 @@ void tud_vendor_tx_cb(uint8_t interface,uint32_t bytes)
 {
     if(interface||!board_live(NULL)||bytes>sent-transferred||(app_success&&usb0_export_live()<0))stop(USB0_STOP_TX_TRANSFER,0);
     transferred+=bytes;
-    if(transferred==frame_bytes&&sent==frame_bytes){if(app_frame)os_host_delivered();
-        /* The stop takes effect once the host holds its acknowledgement, so closing the board cannot cut the reply. */
-        if(stop_frame&&!os_resident_host_stop())stop(USB0_STOP_STOP_REQUEST,1);
-        frame_bytes=0;app_frame=0;stop_frame=0;}
+    if(transferred==frame_bytes&&sent==frame_bytes){if(app_frame)os_host_delivered();frame_bytes=0;app_frame=0;}
 }
 static void queue(const void *data,size_t bytes)
 {output=data;frame_bytes=bytes;sent=transferred=0;usb0_service_again=1;}
@@ -139,16 +133,6 @@ static int os_request(void)
         *h=(struct ss_host_frame){.magic=SS_FRAME_MAGIC,.version=1,.state=ready,.bytes=n,
             .total=total,.offset=request.offset,.op=request.op,.epoch=board.session.epoch,.generation=board.session.generation};
         queue(h,sizeof(*h)+n);return 1;
-    }
-    /* The host's stop (SS_HOST_STOP_OP): the resident lifetime accepts it (state 1) and, once the frame is delivered,
-     * its supervisor ends renewal at its next pass; another lifetime refuses it (state 2). */
-    if(request.op==SS_HOST_STOP_OP){
-        if(request.flags||request.offset||request.count||request.argument)stop(USB0_STOP_STOP_REQUEST,0);
-        struct ss_host_frame *h=os_host_frame();
-        stop_frame=os_lifetime()==A733_LIFETIME_RESIDENT;
-        *h=(struct ss_host_frame){.magic=SS_FRAME_MAGIC,.version=1,.state=stop_frame?1:2,.op=request.op,
-            .epoch=board.session.epoch,.generation=board.session.generation};
-        queue(h,sizeof(*h));return 1;
     }
 #ifdef SUNSTONE_A733_FAULT_PAGE
     if(request.op==5){if(request.flags||request.offset||request.count||request.argument)stop(USB0_STOP_FAULT_REQUEST,0);

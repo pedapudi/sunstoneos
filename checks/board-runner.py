@@ -112,13 +112,6 @@ class Model:
         if not self.variant.startswith('card-') or self.registers.get(board.crumbs.MARKER,0)&0xffff!=board.crumbs.MARKER_SET:
             return
         flag=board.crumbs.RESET_WORDS['flag']
-        if self.registers.get(flag)==board.crumbs.FEL_REQUEST:
-            # The resident image wrote the vendor request (the host stop): the gate clears it, writes BEFORE_ROM to LAST,
-            # disarms WDT0 and enters FEL (boot/a733/card-fel-gate.S).
-            self.registers[flag]=0
-            self.registers[board.crumbs.RTC+0x104]=board.crumbs.GATE_STAGE<<16|5
-            self.registers[board.crumbs.WDT_MODE]=0
-            return
         if self.registers.get(flag)==board.crumbs.BOOT_ONCE:
             # The gate took its cold path once and consumed the value. The image ran its test, stopped renewing and WDT0 reset
             # the board through the warm path (card-once-other: boot0 found no package and entered FEL with the cold record).
@@ -164,23 +157,6 @@ class Model:
     @property
     def node(self):
         return Path(f'/MODEL/003/{self.number:03}')
-
-    # The host stop (tools/host_stop.py) as the runner sees it during a --resident-hold boot.
-    os_at = stopped_at = None
-    def port_device(self, port):
-        assert port=='3-1'
-        if self.os_at is None or self.clock<self.os_at or self.stopped_at is not None:return None,None
-        if self.variant=='card-once-hold-leaves' and self.clock>=self.os_at+5:return None,None
-        return 'os',Path('/MODEL/os')
-    def accessible(self, node):
-        return True
-    def request_stop(self, node):
-        assert node==Path('/MODEL/os') and self.port_device('3-1')[0]=='os'
-        if self.variant=='card-once-hold-refused':return {'state':'refused','epoch':0,'generation':1}
-        self.stopped_at=self.clock
-        self.registers[board.crumbs.RESET_WORDS['flag']]=board.crumbs.FEL_REQUEST
-        self.pending,self.reset_at=True,self.clock+16.97
-        return {'state':'accepted','epoch':0,'generation':1}
 
     def discover(self, port):
         assert port=='3-1'
@@ -267,12 +243,6 @@ class Model:
                     # The software reset starts the card boot: the gate, boot0 (DRAM training 5.1 s measured), stage 2's open and
                     # slot load (about 1 s). The stopping stage 2 then resets the system itself; -fallback adds the 26 s wait and
                     # ROM 0x20. A full card boot adds the image's modeled 1 s lifetime and the gate's 16 s 0xb1 interval.
-                    if self.variant.startswith('card-once-hold'):
-                        # A resident image that answers the host stop: its USB0 device appears after boot0, training, the slot
-                        # load and the OS start; it resets only after the stop (or, in -leaves, after a failure 5 s in).
-                        self.os_at=self.clock+0.6+0.1+5.1+1+1
-                        if self.variant=='card-once-hold-leaves':self.pending,self.reset_at=True,self.os_at+5+16.97
-                        return types.SimpleNamespace(returncode=1,stdout='',stderr='injected: the device left during the request')
                     if self.variant.startswith('card-once-expiry'):
                         # The 0xb1 expiry 16.97 s after the last restart (port 3-3), or the build's own reset after its 26 s wait.
                         self.pending,self.reset_at=True,self.clock+0.6+0.1+5.1+1+(26.6 if self.variant.endswith('fallback') else 16.97)
@@ -482,7 +452,6 @@ def lifecycle(root,variant,restore=False,dirty=None,grant='absent',resident=Fals
     class Backend(board.Live):
         def __init__(self,*values):
             super().__init__(*values,access=model,process=model.process,now=model.now,sleep=model.sleep)
-            if variant.startswith('card-once-hold'):self.stopper=model
             owners.append(self)
         def dram(self):
             if recovery:raise AssertionError('SRAM recovery initialized DRAM')
@@ -1221,60 +1190,6 @@ def boot_once_cases(out):
     assert not boot['passed'] and result['first_failure']['site']=='boot-once' and boot['observed']['last']==0x0c030e03,boot
     assert boot['observed']['gp2']==0x0c024000 and boot['seconds_to_return']<terms['total_s'],boot
     passed('boot-once-stage2-expiry-fallback-reset-is-reported')
-    # --resident-hold: a resident image that answers the host stop. The runner waits for its USB0 device, holds, stops it,
-    # and passes on the gate's request path (GP2 0, LAST BEFORE_ROM, WDT0 disarmed).
-    terms=board.boot_once_hold_deadline(60)
-    assert terms=={'start_s':board.SRST_REQUEST_S,'gate_watchdog_s':16,'slot_load_s':30,'os_usb_s':board.BOOT_ONCE_OS_USB_S,
-                   'hold_s':60,'final_watchdog_s':16,'margin_s':10,'total_s':145},terms
-    def hold(variant):
-        def configure(args):
-            args.boot_once_slot=out/'slot.json';args.approved_by='coordinator';args.resident_hold=60
-        with patch.object(images,'boot_once_slot',return_value=slot):
-            return lifecycle(out/variant,variant,resident=True,configure=configure)
-    with patch.object(images,'symbol_bytes',return_value=images.HOST_STOP_PROFILE):
-        result,model,owner=hold('card-once-hold')
-    boot=result['boot_once']
-    assert boot['passed'] and result['expected_reset'] and board.result_passed(result,decoded=False),boot
-    assert boot['host_stop']['state']=='accepted' and boot['held_s']>=60 and boot['os_device_s']<terms['start_s']+16+30+10,boot
-    assert boot['expected']=={'gp2':0,'marker':board.crumbs.MARKER_KEYED,'last':board.crumbs.GATE_STAGE<<16|5,'fault':0},boot
-    assert model.stopped_at is not None and boot['seconds_to_return']-boot['host_stop']['sent_s']<16+10,boot
-    assert_no_launch(model)
-    passed('resident-hold-stops-through-the-gate-request-path')
-    with patch.object(images,'symbol_bytes',return_value=images.HOST_STOP_PROFILE):
-        result,model,owner=hold('card-once-hold-leaves')
-    boot=result['boot_once']
-    assert not boot['passed'] and boot['host_stop']['state']=='not-sent' and 'left' in boot['host_stop']['reason'],boot
-    assert boot['observed']['gp2']==0x0c0240b1 and result['first_failure']['site']=='boot-once',boot
-    passed('resident-hold-image-that-stops-early-is-reported')
-    with patch.object(images,'symbol_bytes',return_value=images.HOST_STOP_PROFILE):
-        result,model,owner=hold('card-once-hold-refused')
-    assert result['outcome']=='no-return' and model.quarantined and result['boot_once']['host_stop']['state']=='refused',result
-    passed('resident-hold-refused-stop-ends-in-no-return')
-    # Admission: the host-stop profile and not the stop-on-finish one; only with --boot-once-slot and no measurement.
-    args=arguments(out,'--kind','cpu-return',development=True)
-    args.boot_once_slot,args.lifetime,args.approved_by,args.resident_hold=out/'slot.json','resident','coordinator',60
-    real_load=images.load
-    loads=lambda name,path:types.SimpleNamespace(classify=lambda _:'no-core') if name=='storage_bounds' else real_load(name,path)
-    with patch.object(images,'boot_once_slot',return_value=slot),patch.object(images,'load',loads):
-        for symbols,profile,word in (({'os_resident_test_profile':0},images.HOST_STOP_PROFILE,'host-stop'),
-                                     ({'os_resident_host_stop_profile':0,'os_resident_test_profile':0},images.HOST_STOP_PROFILE,'host-stop'),
-                                     ({'os_resident_host_stop_profile':0},b'other',  'host-stop')):
-            with patch.object(images,'symbol_bytes',return_value=profile):
-                try:images.policy({'generic':True,'dma':False,'symbols':symbols,'descriptor':{}},args)
-                except ValueError as error:assert word in str(error),error
-                else:raise AssertionError(('--resident-hold admitted',symbols))
-        info={'generic':True,'dma':False,'symbols':{'os_resident_host_stop_profile':0},'descriptor':{}}
-        with patch.object(images,'symbol_bytes',return_value=images.HOST_STOP_PROFILE):
-            images.policy(info,args)
-            args.boot_once_measure='os'
-            try:images.policy(info,args)
-            except ValueError as error:assert '--resident-hold' in str(error),error
-            else:raise AssertionError('--resident-hold admitted with a measurement')
-            args.boot_once_measure=None
-    job={'image':'/image.elf','directory':str(out),'options':{'boot_once_slot':'/slot.json','resident_hold':60.0}}
-    command=board.Queue.runner_command(job,'3-1')
-    assert 'resident_hold' in board.FROZEN_OPTIONS and command[command.index('--resident-hold')+1]=='60.0',command
-    passed('resident-hold-admission-and-frozen-option')
 
 
 def boot_once_slot_cases(out):
@@ -1319,19 +1234,6 @@ def boot_once_slot_cases(out):
             assert images.boot_once_slot(args)['slot']=='A'
     args.boot_once_measure=args.approved_by=None
     passed('boot-once-measure-admitted-by-the-chain')
-    # --resident-hold needs the plan's stop to be the host stop (tools/boot-slots.py slot_stop).
-    args.resident_hold=60
-    with patch.object(images,'load',lambda name,path:types.SimpleNamespace(flat_runtime=lambda image:runtime,flat_area=lambda image:None,
-                                                                          unproven=lambda:[])):
-        for stop in (None,'finish'):
-            write(images.hashlib.sha256(runtime).hexdigest(),**({'stop':stop} if stop else {}))
-            try:images.boot_once_slot(args)
-            except ValueError as error:assert '"host"' in str(error),error
-            else:raise AssertionError(('a hold admitted for the plan stop',stop))
-        write(images.hashlib.sha256(runtime).hexdigest(),stop='host')
-        assert images.boot_once_slot(args)['slot']=='A'
-    args.resident_hold=None
-    passed('resident-hold-needs-the-host-stop-plan')
     card=types.SimpleNamespace(flat_runtime=lambda image:runtime,flat_area=lambda image:None,unproven=lambda:[])
     with patch.object(images,'load',return_value=card):
         write(images.hashlib.sha256(runtime).hexdigest())

@@ -363,8 +363,4 @@ const struct ss_run_fact *os_session_run(void);
 int os_services_healthy(uint64_t now_us);
 /* Resident WDT0 renewal from the supervising task (watchdog.c); 1 renewed. */
 int os_watchdog_reload(void *supervisor);
-/* Supervising task only: write the vendor FEL request to RTC GP2. 1 when it read back. */
-int os_watchdog_request_fel(void *supervisor);
-/* The USB0 owner, on the host's stop request: 1 when the resident lifetime accepted it, 0 in another lifetime. */
-int os_resident_host_stop(void);
 #endif

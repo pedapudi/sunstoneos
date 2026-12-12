@@ -101,9 +101,6 @@ SS_STATIC_ASSERT(sizeof(struct ss_extent) == 8 && sizeof(struct ss_input_fact) =
 #define SS_HOST_OS_FIRST 0x80u
 /* Paged read of the complete ss_result record, including its header. */
 #define SS_HOST_RESULT_OP 0x80u
-/* Stop a resident image: the OS writes the vendor FEL request to RTC GP2 and ends WDT0 renewal, so the reset enters
- * FEL through the card gate (docs/designs/card-boot.md). The reply is a header frame, state 1 accepted, 2 refused. */
-#define SS_HOST_STOP_OP 0x81u
 struct ss_host_frame {
     uint32_t magic, version, state, bytes, total, offset, storage, op;
     uint64_t epoch, generation;

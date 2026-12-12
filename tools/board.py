@@ -268,7 +268,6 @@ class Live:
                  wall_now=None, instance_created=None):
         self.args, self.evidence, self.record = args, evidence, record
         self.access = access or images.load('board_access', ROOT/'tools/usb-access.py')
-        self.stopper = images.load('board_host_stop', ROOT/'tools/host_stop.py')  # the resident image's USB0 stop (--resident-hold)
         self.process = process or subprocess.run
         self.now, self.sleep = now or time.monotonic, sleep or time.sleep
         self.elapsed_now = elapsed_now or (now if now is not None else lambda: time.clock_gettime(time.CLOCK_BOOTTIME))
@@ -829,7 +828,7 @@ class Live:
         self.sanity()
         self.record['fresh_fel'] = True
 
-    def boot_once(self, session_seconds, measure=None, hold=None):
+    def boot_once(self, session_seconds, measure=None):
         """Boot the card once under test control: write the boot-once value to GP2, reset through WDT0 and launch nothing.
 
         The first-stage gate on the card replaces the value with its cold record and boots boot0, DRAM training, the stage-2
@@ -839,14 +838,10 @@ class Live:
         contact are read in one transaction before the gate record is cleared, and are recorded as boot_once.
 
         With `measure`, the card's stopping stage 2 never enters the image and the pass is its stop (BOOT_ONCE_MEASURES);
-        the wait has no session term. For 'os' the epoch starts with the runner's 0x41 expiry instead.
-
-        With `hold` (--resident-hold), the slot runs a resident image that answers the host stop: the runner waits for its
-        USB0 device, leaves it running for `hold` seconds, sends the stop and waits for the reset into FEL, which the card
-        gate takes on its request path (resident_hold())."""
+        the wait has no session term. For 'os' the epoch starts with the runner's 0x41 expiry instead."""
         flag, marker = crumbs.RESET_WORDS['flag'], crumbs.MARKER
         stop = BOOT_ONCE_MEASURES[measure] if measure else None
-        terms = boot_once_hold_deadline(hold) if hold is not None else boot_once_deadline(0 if measure else session_seconds, measure)
+        terms = boot_once_deadline(0 if measure else session_seconds, measure)
         record = self.record['boot_once'] = {'gp2_written': crumbs.BOOT_ONCE, 'deadline': terms, 'passed': False,
                                              'measure': measure}
         values = [int(x, 16) for x in self.tx('writel', hex(flag), hex(crumbs.BOOT_ONCE), 'readl', hex(flag), 'readl', hex(marker)).split()]
@@ -874,9 +869,7 @@ class Live:
         self.recovery_deadline = armed_at+terms['total_s']
         record['reset_armed'] = True
         self.journal()
-        if hold is not None:
-            self.resident_hold(record, terms, armed_at, hold)
-        self.wait(terms['total_s'] if hold is None else max(0, armed_at+terms['total_s']-self.now()), old)
+        self.wait(terms['total_s'], old)
         record['seconds_to_return'] = round(self.now()-armed_at, 3)
         self.returned()
         back = self.record['watchdog_return']
@@ -887,67 +880,13 @@ class Live:
         record.update(wdt_mode_before=back['before'], wdt_mode_after=back['after'], reset_words=reset, gate=back['gate'],
                       breadcrumbs=words, decoded=decoded, last=words['last'], stop_value=words['last'] & 0xffff)
         expected = {'gp2': BOOT_ONCE_RETURN_RECORD, 'marker': crumbs.MARKER_KEYED, 'last': BOOT_ONCE_STOP, 'fault': 0}
-        if hold is not None:
-            # The gate's request path: it cleared GP2 and wrote its last progress, BEFORE_ROM, to LAST.
-            expected.update(gp2=0, last=BOOT_ONCE_HOST_STOP_LAST)
         if measure:
             expected.update(tag=crumbs.STAGE2_TAG, gp2=stop['gp2'], last=stop['last'])
         observed = {'gp2': reset['flag'], 'marker': reset['marker'], 'last': words['last'], 'fault': words['fault']}
         if measure:
             observed['tag'] = words['tag']
         record['expected'], record['observed'] = expected, observed
-        record['passed'] = bool(observed == expected and (measure or hold is not None or decoded['session']) and
-                                not decoded.get('board_failure') and
-                                (hold is None or record.get('host_stop', {}).get('state') == 'accepted'))
-        self.journal()
-
-    def resident_hold(self, record, terms, armed_at, hold):
-        """The resident part of a --resident-hold boot: wait for the image's USB0 device on this port, leave the image
-        running for HOLD seconds, then send the host stop (tools/host_stop.py). Every outcome falls through to the caller's
-        wait for FEL: a FEL instance during the hold or before the device means the image stopped by itself, which the
-        record shows; a device that never appears leaves the image to the gate's 0xb1 expiry, which comes only if the
-        image stops renewing (a USB0 failure stops it). A refused or failed stop is recorded; the board then keeps
-        running and the wait ends in no-return."""
-        port = self.args.port
-        device_by = armed_at+terms['start_s']+terms['gate_watchdog_s']+terms['slot_load_s']+terms['os_usb_s']
-        node = None
-        while self.now() < device_by:
-            kind, found = self.stopper.port_device(port)
-            if kind == 'fel':
-                record['host_stop'] = {'state': 'not-sent', 'reason': 'FEL enumerated before the OS device'}
-                self.journal()
-                return
-            if kind == 'os' and self.stopper.accessible(found):
-                node = found
-                break
-            self.sleep(.05)
-        if node is None:
-            record['host_stop'] = {'state': 'not-sent', 'reason': 'no accessible OS USB device within %g s' % (device_by-armed_at)}
-            self.journal()
-            return
-        record['os_device_s'] = round(self.now()-armed_at, 3)
-        self.journal()
-        held_from = self.now()
-        while self.now() < held_from+hold:
-            kind, found = self.stopper.port_device(port)
-            if kind != 'os':
-                record['host_stop'] = {'state': 'not-sent', 'reason': 'the OS device left %.3f s into the hold' % (self.now()-held_from),
-                                       'port_holds': kind}
-                self.journal()
-                return
-            node = found
-            self.sleep(min(1, max(0, held_from+hold-self.now())))
-        record['held_s'] = round(self.now()-held_from, 3)
-        try:
-            reply = self.stopper.request_stop(node)
-        except Exception as error:
-            reply = {'state': 'failed', 'reason': f'{type(error).__name__}: {error}'[:300]}
-        reply['sent_s'] = round(self.now()-armed_at, 3)
-        record['host_stop'] = reply
-        # From the acknowledgement: the image's last WDT0 restart is at most one renewal period old, the gate's arming
-        # expires within its interval of it, and the ROM re-enumerates within the margin.
-        self.recovery_deadline = self.now()+terms['final_watchdog_s']+terms['margin_s']
-        terms['total_s'] = max(terms['total_s'], round(self.recovery_deadline-armed_at, 3))
+        record['passed'] = bool(observed == expected and (measure or decoded['session']) and not decoded.get('board_failure'))
         self.journal()
 
     def watch_expiry(self, armed_at, variant):
@@ -1495,10 +1434,6 @@ BOOT_ONCE_MEASURES = {
 }
 BOOT_ONCE_SLOT_LOAD_S = 30      # the stage-2 loader's bound for the whole slot load (docs/boot-slots.md)
 BOOT_ONCE_MARGIN_S = 10         # the FEL re-enumeration margin every runner wait uses
-BOOT_ONCE_OS_USB_S = 10         # slot entry to the OS USB0 device on the host (boot_once_hold_deadline)
-# --resident-hold: the card gate's request path clears GP2 and writes BEFORE_ROM to LAST (boot/a733/card-fel-gate.S,
-# include/a733_card_fel_gate.h); the FEL execute proof qualified the same record (docs/designs/card-fel-recovery.md).
-BOOT_ONCE_HOST_STOP_LAST = crumbs.GATE_STAGE << 16 | 5
 
 
 REARM_WINDOW_S = 5  # a reset counts as the 16 s interval when it appears within this many seconds after it
@@ -1593,24 +1528,6 @@ def boot_once_deadline(session_seconds, measure=None):
         return terms
     terms = {'start_s': SRST_REQUEST_S, 'gate_watchdog_s': crumbs.interval(BOOT_ONCE_GATE_COLD_MODE),
              'slot_load_s': BOOT_ONCE_SLOT_LOAD_S, 'resident_session_s': session_seconds,
-             'final_watchdog_s': crumbs.interval(BOOT_ONCE_GATE_COLD_MODE), 'margin_s': BOOT_ONCE_MARGIN_S}
-    terms['total_s'] = sum(terms.values())
-    return terms
-
-
-def boot_once_hold_deadline(hold):
-    """The worked deadline of a --resident-hold boot, in seconds from the software reset, as named terms.
-
-    start_s, gate_watchdog_s and slot_load_s as in boot_once_deadline().
-    os_usb_s: the OS from slot entry to its USB0 device on the host: every selected service reports within the loader's
-    first expiry, 4 s after arming (apps/os/main.patch supervise), then the host enumerates the device and udev grants
-    the node; the remainder is margin. Not yet measured on a card boot.
-    hold_s: the requested time the image runs before the stop.
-    final_watchdog_s: from the stop, the gate's 0xb1 arming expires within its interval of the image's last restart (16 s
-    nominal, 16.97 to 18.17 s measured, which the margin covers).
-    margin_s: FEL re-enumeration after the final reset."""
-    terms = {'start_s': SRST_REQUEST_S, 'gate_watchdog_s': crumbs.interval(BOOT_ONCE_GATE_COLD_MODE),
-             'slot_load_s': BOOT_ONCE_SLOT_LOAD_S, 'os_usb_s': BOOT_ONCE_OS_USB_S, 'hold_s': hold,
              'final_watchdog_s': crumbs.interval(BOOT_ONCE_GATE_COLD_MODE), 'margin_s': BOOT_ONCE_MARGIN_S}
     terms['total_s'] = sum(terms.values())
     return terms
@@ -1859,8 +1776,7 @@ def run_image(args, backend=Live):
                     # The card boots instead of an upload: nothing is launched, no DRAM is brought up, the board is away.
                     result['dram_mode'] = 'sram-only'
                     timed('boot-once', lambda: owner.boot_once(info['watchdog']['session_seconds'],
-                                                               getattr(args, 'boot_once_measure', None),
-                                                               getattr(args, 'resident_hold', None)))
+                                                               getattr(args, 'boot_once_measure', None)))
                     boot = result['boot_once'] = owner.record['boot_once']
                     result.update(outcome='watchdog-reset', dram_lost=True, rom_returned=True, expected_reset=boot['passed'])
                     if not boot['passed']:
@@ -3056,7 +2972,7 @@ class Queue:
 # The caller-controlled launch options a submission freezes in its queue entry.
 # Frozen options whose False differs from leaving them out: --no-restore-rails opts out of the automatic restoration.
 NEGATABLE_OPTIONS = ('restore_rails',)
-FROZEN_OPTIONS = ('kind','lifetime','approved_by','storage_write','host_tree','fel','rail_helper','ddr_build','ddr_restore','training_dir','restore_rails','preserve_dram','preserve_budget_s','decode_application','objcopy','no_preflight','npu_pool','radio_stage_limit','marker_clear_test','verify','boot_once_slot','rearm_expiry','boot_once_measure','resident_hold')
+FROZEN_OPTIONS = ('kind','lifetime','approved_by','storage_write','host_tree','fel','rail_helper','ddr_build','ddr_restore','training_dir','restore_rails','preserve_dram','preserve_budget_s','decode_application','objcopy','no_preflight','npu_pool','radio_stage_limit','marker_clear_test','verify','boot_once_slot','rearm_expiry','boot_once_measure')
 
 
 def radio_stage_limit(text):
@@ -3107,10 +3023,6 @@ def run_options(parser, submit=False):
                         'arming; stage2: resets the system through WDT_SRST_REG, and the runner starts the epoch the same way). Allowed '
                         'when tools/boot_chain.py measurable() admits STAGE; requires --approved-by coordinator '
                         '(docs/designs/card-boot.md, stage 2).')
-    parser.add_argument('--resident-hold', type=float, metavar='SECONDS',
-                        help='With --boot-once-slot, boot a resident image that answers the host stop (the slot plan\'s stop is '
-                        '"host"): wait for its USB0 device, leave it running for SECONDS, send the stop (tools/host_stop.py) and '
-                        'expect the card gate\'s request path into FEL (GP2 0, LAST 0x0c020005) (docs/designs/card-boot.md).')
     parser.add_argument('--no-preflight', metavar='REASON',
                         help='Queue or check an image whose host pre-flight cannot run; REASON is recorded in the entry and the result.')
     parser.add_argument('--descriptor', type=Path, help='Hash-bound image metadata; defaults to IMAGE.board.json.')

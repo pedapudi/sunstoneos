@@ -128,10 +128,9 @@ def cold_profile(raw, image, linked):
     require(struct.unpack_from('<3Q', raw) == (0x4153373342535332, 2, host.PREFIX_BYTES) and
             struct.unpack_from('<Q', raw, 40)[0] and raw[48:80].hex() == linked['build_id'],
             'Cold board prefix differs from the linked image.')
-    # usb-device is the host channel and the host stop (SS_HOST_STOP_OP); no other class has a card-boot qualification.
-    require(not decoded['devices'] & ~host.abi.DEVICES['usb-device'] and decoded['flags'] == host.BIND_SID and
+    require(decoded['devices'] == 0 and decoded['flags'] == host.BIND_SID and
             struct.unpack_from('<I', raw, 400)[0] == 2,
-            'Card profile requires workload 2, SID binding and no device grant other than usb-device.')
+            'Card profile requires workload 2, SID binding and no device grants.')
     require(set(decoded['extents']) <= {host.THERMAL, host.CPU_GRANT, host.INPUTS, host.RUN_FACT},
             'Card profile supports only thermal, CPU, input and run records.')
     require(raw[80:112] == raw[280:312], 'Qualification and recovery identities differ.')

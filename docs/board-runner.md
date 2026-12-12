@@ -841,22 +841,6 @@ value `0x5000`) and no fault; the outcome is then `watchdog-reset` with
 `expected_reset: true`. Any other words give the same outcome with a
 `first_failure` that lists the expected and observed words.
 
-`--resident-hold SECONDS` makes a boot-once run test a resident image that
-runs until it is stopped ([card-boot.md](designs/card-boot.md), "The host
-stop"). The slot plan's `stop` must be `host`, and the image must carry the
-host-stop profile and not the stop-on-finish one. After the software reset the
-runner waits for the image's USB0 device on the port (`1f3a:efe8`, bcdDevice
-`0x0100`, product "sunstoneos native OS"), leaves it running for SECONDS,
-sends `SS_HOST_STOP_OP` (`tools/host_stop.py`) and waits for FEL. The pass is
-GP2 0, the marker `0x16aa16aa`, LAST `0x0c020005` (the gate's request path),
-no fault and an accepted stop. The wait is `boot_once_hold_deadline()`:
-`start_s` 3, `gate_watchdog_s` 16, `slot_load_s` 30, `os_usb_s` 10 (the OS's
-4 s service bound plus enumeration, not yet measured on a card boot),
-`hold_s`, `final_watchdog_s` 16 and `margin_s` 10. After an accepted stop the
-runner's recovery deadline is the final term plus the margin from the reply. A
-refused stop or a failed exchange is recorded and the run ends in no-return,
-since the image keeps renewing.
-
 `--boot-once-measure os` adds to a boot-once run the measurement of the OS
 row's WDT0 arming after boot0 ([card-boot-chain.md](designs/card-boot-chain.md),
 "Measuring the OS row"). It requires `--approved-by coordinator` and is
