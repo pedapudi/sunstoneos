@@ -240,12 +240,6 @@ const struct board_radio_profile *os_radio_profile(void);
  * terminal result through this observer. It starts no shutdown of its own. */
 struct board_radio;
 void os_radio_scan_step(struct board_radio *,int result);
-/* The entropy stage's steps (apps/os/ce_probe.c), driven by os_radio_scan_step when the profile's stage limit is the
- * entropy stage: start once, step once per pass, done once the record is published. */
-void os_ce_probe_start(void);
-void os_ce_probe_step(void);
-int os_ce_probe_done(void);
-int os_ce_probe_failed(void);
 /* The association stage's unqualified CE entropy (apps/os/ce_probe.c). */
 void os_ce_irq(void);
 void os_ce_entropy_begin(void);

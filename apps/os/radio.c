@@ -87,9 +87,6 @@ int os_radio_quiesce_poll(struct board_radio *r,int result)
     if(!shutdown_started){
         uint64_t deadline=os_cpu_return_deadline_us();
         if(!deadline)return 1;
-        if(r->config.entropy_only){
-            radio_quiesce_refuse(0x905u);(void)radio_terminal_result(r,A733_SESSION_RETAINED);radio_module_stopped(r);return 2;
-        }
 #ifdef SUNSTONE_A733_OS_RADIO_SCAN
         if(r->config.scan_only&&atomic_load_explicit(&r->failed,memory_order_acquire)){
             /* A failed station has no session to stop. Its failure shutdown continues on this task; once it has

@@ -30,8 +30,8 @@ def parse(*arguments):
 assert parse().radio_stage_limit == 0
 for limit in prep.STAGE_LIMITS:
     assert parse('--radio-stage-limit', str(limit)).radio_stage_limit == limit
-# Values the profile does not define are refused at the command line.
-for bad in ('9', '-1', 'x', '1.5', ''):
+# Values the profile does not define (including removed stage 4) are refused at the command line.
+for bad in ('4', '9', '-1', 'x', '1.5', ''):
     try:
         parse('--radio-stage-limit', bad)
     except SystemExit:
@@ -64,7 +64,7 @@ for limit in prep.STAGE_LIMITS:
     profile = prep.profile_bytes(bytearray(prefix), bytes(range(1, 33)), firmware, limit)
     assert profile[prep.STAGE_LIMIT_OFFSET] == limit and len(profile) == prep.PROFILE_BYTES
 assert prep.profile_bytes(bytearray(prefix), bytes(range(1, 33)), firmware)[prep.STAGE_LIMIT_OFFSET] == 0
-for bad in (9, -1, True, 'a', None):
+for bad in (4, 9, -1, True, 'a', None):
     try:
         prep.profile_bytes(bytearray(prefix), bytes(range(1, 33)), firmware, bad)
     except ValueError:
@@ -120,12 +120,12 @@ except ValueError:
 else:
     raise SystemExit('data stage accepted without --wifi')
 board.check_wifi_stage(parse('--radio-stage-limit', '7', '--wifi', 'name'))
-board.check_wifi_stage(parse('--radio-stage-limit', '4'))
+board.check_wifi_stage(parse('--radio-stage-limit', '3'))
 card = parse('--radio-stage-limit', '8')
 card.image = pathlib.Path(sys.executable)
 with patch.object(board.images, 'symbols', return_value={'os_wifi_card_load': (1, 64)}):
     board.check_wifi_stage(card)
 assert board.images.card_wifi_requested(card)
 assert not board.images.card_wifi_requested(parse('--radio-stage-limit', '8', '--wifi', 'name'))
-assert not board.images.card_wifi_requested(parse('--radio-stage-limit', '4'))
+assert not board.images.card_wifi_requested(parse('--radio-stage-limit', '3'))
 print('PASS radio stage limit: option parsed and refused, frozen in the entry, written into the prepared profile')

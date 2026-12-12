@@ -74,11 +74,6 @@ static void owner(void *unused)
     ce_prepare_ret=1;assert(event_work(&radio)==1);
     ce_prepare_ret=-1;assert(event_work(&radio)==-1);
     ce_prepare_ret=0;ce_deadline=0;radio.config.associate=0;
-    /* Standalone entropy_only stage waiting on CE INTID 200 skips the 50 us UNPREPARED cadence. */
-    radio.config.entropy_only=1;radio.platform.host.state=SUNXI_SDIO_UNPREPARED;
-    ce_waiting=1;ce_deadline=host_time_us()+2000000;
-    assert(!event_work(&radio)&&radio.event_until==ce_deadline);
-    ce_waiting=0;ce_deadline=0;radio.config.entropy_only=0;radio.platform.host.state=SUNXI_SDIO_READY;
     /* During link-loss recovery the owner must still wake for the operation deadline and recovery step deadline. */
     radio.stage=CONNECTING;radio.recover=1;radio.config.address=1;
     radio.operation_deadline=2500000;radio.recover_step_deadline=3000000;
