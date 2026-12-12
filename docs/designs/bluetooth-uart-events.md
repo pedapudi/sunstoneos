@@ -86,15 +86,26 @@ step can return without an H4 IIR pass, so this query must preserve BUSY until
 the actual interrupt classifier observes it. Both native address filters
 permit reads of RFL and refuse writes.
 
-On transmitter-empty service, pending RX withholds TX and disables its
-interrupt. A receive-timeout interrupt ends a short burst. After the owner
-drains RX, completes framing and releases records, the transport rearms TX
-when its eligibility predicates permit it. Deferred transmitter-empty service
-fills up to the full 256-byte UART TX FIFO on one wake and continues an ACL or
-SCO payload immediately after its header in the same wake, so a 251-byte LE ACL
-packet or a 14-byte RFCOMM credit grant takes one TX interrupt. Counts advance
-only the accepted suffix; uncertain writes retain the frame and prohibit
-retransmission.
+On transmitter-empty service for an HCI command, pending RX withholds TX and
+disables its interrupt. A receive-timeout interrupt ends a short burst. After
+the owner drains RX, completes framing and releases records, the transport
+rearms command TX when its eligibility predicates permit it.
+
+ACL and SCO data packets use UART1's independent 256-byte transmit FIFO
+without waiting for an idle RX line. After each step drains and parses ready RX bytes, so any already-arrived
+frame keeps its earlier record serial, deferred service writes up to 256
+bytes of ACL or SCO header and payload into the TX FIFO in one wake even
+while an incoming packet is mid-assembly or bytes wait in the RX FIFO. It
+keeps THRE armed until the packet finishes entering the FIFO. A 251-byte LE ACL packet or a 14-byte RFCOMM credit grant therefore
+enters the TX FIFO in one wake without stalling on concurrent receive traffic.
+Counts advance only the accepted suffix; uncertain writes retain the frame
+and prohibit retransmission.
+
+UART1's single register page (`0x02501000`) is mapped `Device-nGnRnE`, so
+register accesses to UART1 stay in program order without per-byte barriers.
+The shared radio owner uses plain `a733_mmio_read32` and `a733_mmio_write32`
+inside its UART1 register callbacks and issues `a733_mmio_dsb_sy()` at setup,
+teardown, and `serve()` / GIC boundaries.
 
 Command, ACL and SCO publication arms transmitter-empty interrupts directly.
 A command created after the transport pass can therefore produce its next
@@ -314,16 +325,176 @@ the interrupt masked allows the owner to consume bytes already below the
 trigger without waiting for a second interrupt. The measurement build
 records the interrupt count and FIFO processing time.
 
+## Throughput ceilings and binding limits
+
+Each Bluetooth direction passes through two serial bottlenecks: the UART1 H4
+link between the A733 and the AIC8800D80, and the radio air interface between
+the AIC8800D80 and its peer. At 3.125 Mbaud the air interface binds every
+streaming direction in both Classic BR/EDR and Bluetooth LE. At the vendor
+1.5 Mbaud rate, UART1 binds both.
+
+### Controller parameters reported on the board
+
+The board evidence in [docs/evidence/radio.jsonl](../evidence/radio.jsonl)
+establishes the controller limits that enter the ceiling arithmetic:
+
+- **Controller identity and Classic buffers** (`1796889884602105660-0be27cca`):
+  HCI and LMP version 13 (Bluetooth Core 5.4), manufacturer ID 2875, Classic
+  ACL buffer size 1,021 bytes with 9 controller buffers, and SCO buffer size
+  255 bytes with 4 controller buffers.
+- **LE buffers** (`1796968521972344817-dd7470ae`): LE ACL buffer size 251
+  bytes with 14 controller buffers.
+- **LE transport** (`1796970287571737987-c8282741`,
+  `1796982443528697982-34595b42`, `1796982983692025351-2701c6f9`): LE 2M PHY
+  and 251-octet, 2,120 µs Data Length Extension in both directions.
+- **LE minimum connection interval** (`1796982037729993630-85ac353a`,
+  `1796982443528697982-34595b42`, `1796982983692025351-2701c6f9`): when the
+  host requests 7.5 ms in either the central or peripheral role, the
+  AIC8800D80 firmware reports success and applies 13.75 ms (11 units of
+  1.25 ms).
+- **Controller-to-host flow control** (`1796918557860911347-7d253014`): the
+  controller refuses `HCI Host Buffer Size` with status `0x11`. Receive flow
+  control is hardware RTS/CTS on UART1 alone.
+
+### UART1 H4 wire ceiling
+
+UART1 runs full duplex at 3,125,000 baud in 8N1 framing (10 wire bits per
+byte) with independent 256-byte transmit and receive FIFOs and hardware
+RTS/CTS. Each direction carries at most `3,125,000 / 10 = 312,500` wire bytes
+per second (`150,000` wire bytes per second at 1.5 Mbaud). Hardware RTS/CTS
+adds no in-band bytes when the host keeps pace with the link.
+
+- **Classic SPP (`N1 = 1,012` bytes):** each RFCOMM UIH data frame without a
+  credit byte carries 5 bytes of RFCOMM header and FCS (address, control,
+  2-byte length for `N1 >= 128`, and FCS; RFCOMM 1.2 §5.4), 4 bytes of L2CAP
+  Basic header (Core 5.4, Vol 3 Part A §3.1), and 5 bytes of H4/HCI ACL header
+  (1-byte H4 type `0x02` plus 4-byte ACL header; Vol 4 Part A §2, Vol 4
+  Part E §5.4.2). That totals `1,012 + 5 + 4 + 5 = 1,026` wire bytes per frame
+  and `1,021` ACL payload bytes, matching the controller's exact ACL buffer
+  size.
+  - Transmit wire ceiling: `312,500 × 1,012 / 1,026 = 308,236 B/s` (at
+    1.5 Mbaud: `147,953 B/s`).
+  - Receive wire ceiling: each coalesced RFCOMM credit grant is a zero-length
+    UIH frame with a 1-byte length field and 1-byte credit field, totaling 5
+    RFCOMM bytes, 4 L2CAP bytes and 5 H4/HCI bytes (`14` wire bytes on UART
+    TX). The controller returns one 8-byte HCI `Number Of Completed Packets`
+    event (Vol 4 Part E §7.7.19) on UART RX for each grant. With a 32-slot
+    window coalescing 8 credits per grant, reverse completion traffic adds
+    `8 / 8 = 1` wire byte per received data frame (`1,027` wire bytes per
+    frame), giving `312,500 × 1,012 / 1,027 = 307,936 B/s`.
+  - At `N1 = 667` bytes (`681` wire bytes per frame), the UART TX ceiling is
+    `312,500 × 667 / 681 = 306,076 B/s`.
+- **Bluetooth LE (244-byte ATT payload, `ATT_MTU = 247`):** each ATT Write
+  Command or Notification carries 3 ATT header bytes (1-byte opcode plus
+  2-byte handle; Vol 3 Part F §§3.4.5.3 and 3.4.7.1), 4 L2CAP bytes and 5
+  H4/HCI bytes, totaling `244 + 3 + 4 + 5 = 256` wire bytes, which equals
+  one UART1 FIFO.
+  - Receive and transmit wire ceiling: `312,500 × 244 / 256 = 297,852 B/s`
+    (at 1.5 Mbaud: `142,969 B/s`). On TX, HCI `Number Of Completed Packets`
+    events travel in the opposite (RX) direction and do not consume TX wire
+    time.
+  - For 200-byte ATT notifications (`212` wire bytes per packet), the wire
+    ceiling is `312,500 × 200 / 212 = 294,811 B/s`.
+
+### Classic BR/EDR air-interface ceiling
+
+BR/EDR uses `625 µs` time-division duplex slots (Core 5.4, Vol 2 Part B
+§2.2.1). A maximum-length 5-slot ACL packet followed by the mandatory 1-slot
+reverse reply occupies 6 slots, or `3,750 µs` (`266.67` cycles per second).
+Packet payload limits follow Core 5.4, Vol 2 Part B §6.5, Table 6.8;
+`bt_acl.c` enables every 3-slot and 5-slot 2M/3M EDR packet type reported by
+`Read Local Supported Features` (Vol 4 Part E §7.1.5):
+
+- **3-DH5 (1,021-byte max ACL payload):** raw ACL ceiling is
+  `1,021 / 0.00375 = 272,267 B/s` (`2,178.1 kbit/s`). One 1,012-byte RFCOMM
+  UIH frame uses `1,012 + 5 + 4 = 1,021` ACL payload bytes and fits in one
+  3-DH5 packet with zero fragmentation. Reverse 9-byte ACL credit grants fit
+  inside the mandatory 1-slot reverse reply (DH1 carries up to 27 bytes,
+  2-DH1 up to 54 bytes, 3-DH1 up to 83 bytes) and consume no extra slots. The
+  unidirectional 3-DH5 SPP payload ceiling is therefore
+  `1,012 / 0.00375 = 269,867 B/s` in each direction.
+- **2-DH5 (679-byte max ACL payload):** raw ACL ceiling is
+  `679 / 0.00375 = 181,067 B/s`. A 667-byte RFCOMM frame (`676` ACL bytes)
+  fits in one 2-DH5 packet, giving a 2-DH5 SPP ceiling of
+  `667 / 0.00375 = 177,867 B/s`. If a link drops to 2-DH5 while carrying
+  1,012-byte RFCOMM frames, each 1,021-byte ACL packet fragments into one
+  2-DH5 (679 bytes, 6 slots) and one 2-DH3 (342 bytes, 4 slots), taking 10
+  slots (`6,250 µs`) and capping throughput at `1,012 / 0.00625 = 161,920 B/s`.
+
+Board run `1796983320498800501-e7b44724` sustained `201,021 B/s` over 524 KiB,
+which exceeds the 181,067 B/s raw 2-DH5 ceiling and proves the link negotiates
+3-DH5. At 3.125 Mbaud, **3-DH5 air time (`269,867 B/s`) binds Classic SPP in
+both directions**, well below the 307.9–308.2 kB/s UART1 ceiling.
+
+### Bluetooth LE air-interface ceiling
+
+On the LE 2M PHY (`2 Msym/s`, `4 µs` per octet), every Data Channel PDU adds
+2 preamble octets, 4 access-address octets, 2 header octets and 3 CRC octets
+to its payload (Core 5.4, Vol 6 Part B §§2.1 and 2.4.1), separated by
+`T_IFS = 150 µs` (§4.1.1):
+
+- A full 251-octet unencrypted LL Data PDU is `262` octets on air (`1,048 µs`;
+  with a 4-octet encryption MIC, `266` octets or `1,064 µs`).
+- A reverse empty ACK PDU (0-octet payload) is `11` octets (`44 µs`).
+- One unidirectional data-plus-ACK cycle takes
+  `1,048 + 150 + 44 + 150 = 1,392 µs` unencrypted (`1,408 µs` encrypted) and
+  delivers `244` ATT payload bytes (`251 - 4` L2CAP `- 3` ATT).
+- The continuous 2M PHY ATT payload ceiling (zero inter-event guard) is
+  `244 / 0.001392 = 175,288 B/s` unencrypted (`173,295 B/s` encrypted). For
+  200-byte ATT notifications (`207` LL octets = `872 µs`; `1,216 µs` per
+  cycle), the continuous ceiling is `200 / 0.001216 = 164,474 B/s`.
+
+Inside a connection interval `T_CI` (Core 5.4, Vol 6 Part B §§4.5.1 and
+4.5.10), `N` unidirectional packets occupy `N × 1,392 - 150 µs` on air, leaving
+`T_CI - (N × 1,392 - 150) µs` for the controller's event-closing and radio
+scheduling guard. Shorter intervals lose a larger fraction of airtime to both
+that fixed per-event guard (about 2–3 ms on single-antenna combo controllers)
+and integer-packet truncation:
+
+| Connection interval | Theoretical max `N` (`guard`) | Theoretical max rate | Rate with ≥2 ms guard (`N`, `guard`) |
+| --- | --- | ---: | --- |
+| 7.50 ms (`7,500 µs`) | 5 (`690 µs`) | 162,667 B/s | 130,133 B/s (4 pkts, `2,082 µs`) |
+| 13.75 ms (`13,750 µs`, AIC floor) | 9 (`1,372 µs`) | 159,709 B/s | 141,964 B/s (8 pkts, `2,764 µs`) |
+| 30.00 ms (`30,000 µs`) | 21 (`918 µs`) | 170,800 B/s | 162,667 B/s (20 pkts, `2,310 µs`) |
+| 50.00 ms (`50,000 µs`) | 36 (`38 µs`) | 175,680 B/s | 165,920 B/s (34 pkts, `2,822 µs`) |
+
+At the AIC8800D80's enforced 13.75 ms interval, 10 packets require `13,770 µs`
+and cannot fit; 9 packets (`159,709 B/s`) is the hard physical limit and 8
+packets (`141,964 B/s`) is the practical ceiling with a 2.76 ms guard.
+Board run `1796982443528697982-34595b42` at 13.75 ms delivered `135,213 B/s`
+RX (7.62 packets/event) and `131,877 B/s` TX (7.43 packets/event), within
+5 to 7% of the 8-packet/event mark. At 50 ms (`1796981362451654746-ee590f71`),
+200-byte notifications delivered `157,222 B/s`, which is 95.6% of their
+164,474 B/s continuous 2M PHY ceiling.
+
+At 3.125 Mbaud, **the LE 2M air interface binds both directions**
+(`159,709 B/s` at 13.75 ms, up to `175,288 B/s` continuous, versus
+`297,852 B/s` on UART1). The controller's 14 LE ACL buffers hold 19.5 ms of
+2M air time (`14 × 1,392 µs`), while UART1 refills each 256-byte packet in
+`819 µs`, so TX buffers do not starve when the host feeds UART1 without
+half-duplex RX stalls.
+
+### Summary of binding limits at 3.125 Mbaud
+
+| Path | UART1 H4 ceiling | Air-interface ceiling | Binding limit |
+| --- | ---: | ---: | --- |
+| Classic SPP RX (`N1 = 1,012`, 3-DH5) | 307,936 B/s | 269,867 B/s | BR/EDR 3-DH5 air |
+| Classic SPP TX (`N1 = 1,012`, 3-DH5) | 308,236 B/s | 269,867 B/s | BR/EDR 3-DH5 air |
+| Classic SPP RX (`N1 = 667`, 2-DH5) | 302,522 B/s | 177,867 B/s | BR/EDR 2-DH5 air |
+| LE 2M RX / TX, 244 B ATT, 13.75 ms | 297,852 B/s | 159,709 B/s (9 pkts) / 141,964 B/s (8 pkts) | LE 2M air at 13.75 ms |
+| LE 2M RX / TX, 244 B ATT, 50.00 ms | 297,852 B/s | 170,800 B/s (35 pkts) / 165,920 B/s (34 pkts) | LE 2M air at 50 ms |
+| LE 2M RX, 200 B ATT, 50.00 ms | 294,811 B/s | 164,474 B/s (continuous) / 156,000 B/s (39 pkts) | LE 2M air |
+
 ## Host checks cover idle waits and retained failure
 
 The [transport check](../../checks/event-uart-h4.py) executes the actual
 UART/H4, FreeRTOS kernel and precise timer with modeled UART and interrupt
 effects. It records zero wakes during one idle second and services both a
 short burst and a half-full FIFO in one wake each. The checks cover burst
-ordering, suffixes, backpressure, deadlines, faults and a FIFO query with
-pending BUSY. Forty-one active/retired timer pairs exercise the application
-query. Six negative controls include the shorter FIFO read that leaves the
-half-full burst incomplete after one wake.
+ordering, suffixes, full-duplex ACL TX during active RX, backpressure,
+deadlines, faults and a FIFO query with pending BUSY. Forty-one active/retired
+timer pairs exercise the application query. Six negative controls include the
+shorter FIFO read that leaves the half-full burst incomplete after one wake.
 
 The [native binding check](../../checks/os-headset-uart-events.py) executes the
 actual OS owner, FreeRTOS kernel, deadline backend and quiesce registry. Its

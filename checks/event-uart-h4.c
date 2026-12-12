@@ -249,6 +249,36 @@ static void notification(unsigned threshold)
         puts("PASS one notification drains the half-full FIFO and parses both slices");
     }else puts("PASS zero idle owner wakes in one second; interrupt notification services short RX at 123 us phase");
 }
+static void full_duplex(void)
+{
+    struct fixture f;initialize(&f);
+    /* Start a 300-byte incoming ACL frame: first 128 bytes trigger RX threshold,
+     * leaving the frame mid-assembly while 20 more bytes sit below threshold in RFL. */
+    uint8_t incoming[148]={2,0x01,0x20,0x28,0x01};
+    for(unsigned i=5;i<sizeof(incoming);++i)incoming[i]=(uint8_t)i;
+    append(&f,incoming,128);
+    assert(step(&f,0,3000000)==1&&f.h4.assembling<f.h4.count&&f.h4.staged==128&&f.h4.stage_offset==64);
+    /* Second slice finishes parsing the 128-byte burst without an extra IIR read. */
+    unsigned iir_before=f.iir_reads;
+    assert(step(&f,0,3000000)==1&&!f.h4.staged&&f.iir_reads==iir_before);
+    /* Sub-threshold tail bytes sit in UART RX FIFO while the ACL frame is assembling. */
+    append(&f,incoming+128,20);
+    const uint8_t credit_grant[9]={5,0,0x41,0,0x0b,0xff,0x01,8,0xaa};
+    assert(bt_h4_acl(&f.h4,0x2001,credit_grant,sizeof(credit_grant),200000)==1&&(f.uart.ier&2u));
+    /* ACL TX must proceed immediately without waiting for RX idle or timeout. */
+    assert(step(&f,0,3000000)==1&&f.transmitted==14&&f.h4.tx_offset==14&&!(f.uart.ier&2u));
+    assert(!memcmp(f.tx,(uint8_t[]){2,1,32,9,0},5)&&!memcmp(f.tx+5,credit_grant,sizeof(credit_grant)));
+    /* A multi-FIFO ACL TX frame (305 wire bytes) keeps THRE armed across FIFO
+     * refills even with unread bytes sitting in the RX FIFO. */
+    uint8_t bulk[300];for(unsigned i=0;i<sizeof(bulk);++i)bulk[i]=(uint8_t)(0xa0u+i);
+    f.room=256;f.transmitted=0;
+    assert(bt_h4_acl(&f.h4,0x2001,bulk,sizeof(bulk),200000)==1);
+    assert(step(&f,0,3000000)==1&&f.transmitted==256&&f.h4.tx_offset==256&&(f.uart.ier&2u));
+    f.room=256;f.thre=1;
+    assert(step(&f,0,3000000)==1&&f.transmitted==305&&f.h4.tx_offset==305&&!(f.uart.ier&2u));
+    assert(!memcmp(f.tx+5,bulk,sizeof(bulk)));
+    puts("PASS full-duplex ACL TX proceeds during partial RX and non-empty RX FIFO");
+}
 static void run(void *argument)
 {
     const char *name=argument;
@@ -256,6 +286,7 @@ static void run(void *argument)
     else if(!strcmp(name,"fifo-burst"))notification(1);
     else if(!strcmp(name,"short-rx"))short_rx();
     else if(!strcmp(name,"suffix"))suffix();
+    else if(!strcmp(name,"full-duplex"))full_duplex();
     else if(!strcmp(name,"pool"))pool();
     else if(!strcmp(name,"deadlines"))deadlines();
     else if(!strcmp(name,"faults"))faults();

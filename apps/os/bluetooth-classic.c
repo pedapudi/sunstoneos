@@ -503,17 +503,14 @@ static int serial_events(void)
         if (bt_rfcomm_release_receive(s, rx->serial) != 1) return -1;
         progress = 1;
     }
-    const struct bt_rfcomm_buffer *tx = bt_rfcomm_result(s);
-    if (tx && tx->serial == classic.tx_serial) {
+    const struct bt_rfcomm_buffer *tx;
+    while ((tx = bt_rfcomm_result(s))) {
         const unsigned status = tx->state == BT_RFCOMM_RETIRED ? 0 : 1;
         int r = classic.state >= CLOSING ? 1 : enqueue(SS_CLASSIC_TRANSMITTED, status, 0, NULL, 0);
         if (r < 0) return -1;
-        if (r == 1) {
-            if (bt_rfcomm_release_result(s, tx->serial) != 1) return -1;
-            classic.tx_serial = 0;
-            atomic_store_explicit(&classic.output_pending, 0, memory_order_release);
-            progress = 1;
-        }
+        if (!r) break;
+        if (bt_rfcomm_release_result(s, tx->serial) != 1) return -1;
+        progress = 1;
     }
     return progress;
 }
@@ -633,10 +630,18 @@ static int send_output(void)
         if (r == 1) atomic_store_explicit(&classic.output_pending, 0, memory_order_release);
         return r;
     }
-    int r = classic.profile == SS_CLASSIC_HID ?
-        bt_hid_host_output(&classic.hid, p + 1, classic.output_bytes, p,
-                           (size_t)ss_bluetooth_classic.payload_bytes + 1, classic.output_by) :
-        bt_rfcomm_send(&classic.serial, p + 1, classic.output_bytes, classic.output_by, &classic.tx_serial);
+    if (classic.profile == SS_CLASSIC_SPP) {
+        uint64_t serial = 0;
+        const int r = bt_rfcomm_send(&classic.serial, p + 1, classic.output_bytes, classic.output_by, &serial);
+        if (r == 1) {
+            atomic_store_explicit(&classic.output_pending, 0, memory_order_release);
+            os_application_wake_main();
+            ++classic.progress;
+        }
+        return r;
+    }
+    const int r = bt_hid_host_output(&classic.hid, p + 1, classic.output_bytes, p,
+                                     (size_t)ss_bluetooth_classic.payload_bytes + 1, classic.output_by);
     if (r == 1) atomic_store_explicit(&classic.output_pending, 2, memory_order_release);
     return r;
 }
