@@ -8,6 +8,7 @@ import pathlib
 import sys
 import struct
 import tempfile
+from unittest.mock import patch
 
 root = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / 'tools'))
@@ -120,4 +121,11 @@ else:
     raise SystemExit('data stage accepted without --wifi')
 board.check_wifi_stage(parse('--radio-stage-limit', '7', '--wifi', 'name'))
 board.check_wifi_stage(parse('--radio-stage-limit', '4'))
+card = parse('--radio-stage-limit', '8')
+card.image = pathlib.Path(sys.executable)
+with patch.object(board.images, 'symbols', return_value={'os_wifi_card_load': (1, 64)}):
+    board.check_wifi_stage(card)
+assert board.images.card_wifi_requested(card)
+assert not board.images.card_wifi_requested(parse('--radio-stage-limit', '8', '--wifi', 'name'))
+assert not board.images.card_wifi_requested(parse('--radio-stage-limit', '4'))
 print('PASS radio stage limit: option parsed and refused, frozen in the entry, written into the prepared profile')

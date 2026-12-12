@@ -416,7 +416,7 @@ def session_rule_cases(host):
         assert detail and text in detail, (workload, devices, admission, detail)
     # prepare names the rule wherever a credential is named, after the host admission of the session it uploads.
     source = inspect.getsource(images.prepare)
-    branch = source[source.index("if getattr(args, 'wifi', None):"):]
+    branch = source[source.index("if getattr(args, 'wifi', None) or card_wifi_requested(args):"):]
     assert branch.index('credential_session(session, host_admission,') < branch.index("plan['credential'] ="), branch[:400]
     assert source.index('host_admission = preflight_admission(') < source.index('credential_session(')
     passed('credential-refused-unless-the-session-has-the-radio-grant-a-radio-workload-and-host-admission')

@@ -142,6 +142,22 @@ def cases(work):
         def zero_writes(model):
             return [e for e in model.log if e[0] == 'write' and e[1] == address and e[3]]
 
+        # Card startup begins with an empty upload slot even if DRAM held a valid old record.
+        # Simulate the OS loading that slot from FAT and an exit before its own wipe.
+        args = wc.arguments(work, '--radio-stage-limit', '8')
+        args.credential_residue = residue
+        wc.Dry.model = shared
+        owner = ZeroDry(args, work, {})
+        owner.sanity()
+        shared.memory[address] = wifi.board_record(entry)
+        owner.deliver_credential({'credential': {'address': address, 'bytes': size}})
+        assert marker.exists() and zeros(shared, address) and 'wifi_delivered' not in owner.record
+        shared.memory[address] = wifi.board_record(entry)
+        owner.finish_credential(owner.record)
+        assert wipe_info(owner.record, 'zeroed-by-runner')['readback_zero']
+        assert zeros(shared, address) and not marker.exists()
+        passed('card-credential-window-starts-empty-and-is-wiped-after-return')
+
         # The session wiped it: the runner reads zero and writes nothing.
         result, job, root = case(work, 'wiped', shared, wifi, entry, session_wipes=True)
         roots.append(root)

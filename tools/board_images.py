@@ -16,6 +16,7 @@ from elftools.elf.elffile import ELFFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import memory_layout
+from radio_scan_prepare import ASSOCIATING_STAGES
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER_DRAM = memory_layout.record()['runner_dram']
@@ -187,6 +188,11 @@ def preflight_admission(image, session, contract, seconds, lifetime='returning',
         raise AdmissionRefusal('Host admission refuses this session before any board access: %s' % error)
     except admission.Unavailable as error:
         return {'admitted': None, 'unavailable': str(error)}
+
+
+def card_wifi_requested(args):
+    return (getattr(args, 'radio_stage_limit', 0) in ASSOCIATING_STAGES
+            and not getattr(args, 'wifi', None))
 
 
 def credential_session(session, host_admission, radio_device):
@@ -851,7 +857,9 @@ def prepare(args, info, live, out, *, dma_binding=None):
                 host_admission=host_admission, watchdog=watchdog, lifetime=lifetime, format='generic', geometry=geometry,
                 return_host=returning, input_regions=input_uploads + outputs + radio_regions,
                 image_ram=returning.IMAGE_RAM, app_extents=memory_layout.app_extents(args.image))
-    if getattr(args, 'wifi', None):
+    if card_wifi_requested(args):
+        require('os_wifi_card_load' in info['symbols'], 'This radio image needs an uploaded Wi-Fi credential.')
+    if getattr(args, 'wifi', None) or card_wifi_requested(args):
         credential_session(session, host_admission, ABI.DEVICES['radio'])
         # The credential is a separate input, uploaded by the runner from memory (Live.deliver_credential); it is not
         # a file of the bundle. Only its extent is known here, so the preservation list can cover it.
