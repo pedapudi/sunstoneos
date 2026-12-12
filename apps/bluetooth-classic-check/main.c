@@ -33,8 +33,10 @@ struct speed_result {
     uint64_t request_us, first_us;
     struct ss_bluetooth_measurement before, after;
     struct ss_classic_spp_measurement spp;
+    struct ss_classic_tx_diag tx_diag;
 };
-_Static_assert(sizeof(struct speed_result) == 632, "host measurement layout");
+_Static_assert(offsetof(struct speed_result, tx_diag) == 632, "host tx_diag offset");
+_Static_assert(sizeof(struct speed_result) == 960, "host measurement layout");
 
 static uint8_t stream_byte(uint32_t index)
 {
@@ -237,7 +239,9 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
             case SS_CLASSIC_DISCONNECTED:
                 ++result.disconnected;
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
-                if (speed.expected && !event->status && ss_classic_spp_measurement(&speed.spp) != 1)
+                if (speed.expected && !event->status &&
+                    (ss_classic_spp_measurement(&speed.spp) != 1 ||
+                     ss_classic_tx_diag(&speed.tx_diag) != 1))
                     result.status = 16;
 #endif
                 if (event->length == sizeof(result.pairing))
