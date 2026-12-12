@@ -64,6 +64,8 @@ static struct {
     unsigned auth_started, encrypted, bonded, connected, announced, closing, stopped;
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
     struct ss_classic_spp_measurement spp_measurement;
+    struct ss_classic_tx_diag tx_diag;
+    unsigned tx_diag_done;
     _Atomic unsigned spp_measurement_ready;
 #endif
 } classic;
@@ -99,6 +101,14 @@ void os_classic_event_mask(uint8_t mask[8])
      * Result. Command Complete, Command Status and ACL credits are unmaskable. */
     const uint8_t classic_mask[8] = {0xbd, 0x84, 0xe1, 0, 0, 0xd8, 0x2f, 0x04};
     memcpy(mask, classic_mask, sizeof(classic_mask));
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    /* Unmask Role Change (0x12), Mode Change (0x14), Max Slots Change (0x1b),
+     * Connection Packet Type Changed (0x1d) and Read Remote Extended Features
+     * Complete (0x23) for measurement-build link diagnostics. */
+    mask[2] |= 0x0au;
+    mask[3] |= 0x14u;
+    mask[4] |= 0x04u;
+#endif
 }
 
 static uint64_t earlier(uint64_t first, uint64_t second)
@@ -509,6 +519,7 @@ static int serial_events(void)
         classic.spp_measurement.rfcomm_transmit_slots = s->transmit_count;
         classic.spp_measurement.hci_acl_tx_mtu = classic.acl.mtu;
         classic.spp_measurement.hci_acl_tx_slots = classic.acl.capacity;
+        bt_acl_diag_stream(&classic.acl, 1);
 #endif
         int r = enqueue(SS_CLASSIC_CONNECTED, 0, 0, NULL, 0);
         if (r != 1) return r;
@@ -727,6 +738,81 @@ static int connection_expired(uint64_t now)
     return bt_security_stop(&classic.security, classic.deadline);
 }
 
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+static void capture_tx_diag(void)
+{
+    const struct bt_acl_tx_diag *a = &classic.acl.diag;
+    const struct bt_rfcomm_transmit_measurement *tm = &classic.serial.transmit_measurement;
+    struct ss_classic_tx_diag *out = &classic.tx_diag;
+    memset(out, 0, sizeof(*out));
+    out->nocp_gap_min_us = a->nocp_gap_min_us;
+    out->nocp_gap_max_us = a->nocp_gap_max_us;
+    out->nocp_gap_sum_us = a->nocp_gap_sum_us;
+    out->submit_to_nocp_min_us = a->submit_to_nocp_min_us;
+    out->submit_to_nocp_max_us = a->submit_to_nocp_max_us;
+    out->submit_to_nocp_sum_us = a->submit_to_nocp_sum_us;
+    out->sent_to_nocp_min_us = a->sent_to_nocp_min_us;
+    out->sent_to_nocp_max_us = a->sent_to_nocp_max_us;
+    out->sent_to_nocp_sum_us = a->sent_to_nocp_sum_us;
+    out->rfcomm_tx_frames = tm->frames;
+    out->rfcomm_tx_credit_grants_in = tm->credit_grants_in;
+    out->rfcomm_tx_credits_in = tm->credits_in;
+    out->rfcomm_tx_credit_stalls = tm->credit_stalls;
+    out->rfcomm_tx_credit_empty_us = tm->empty_us;
+    out->rfcomm_tx_credit_empty_max_us = tm->empty_max_us;
+    if (tm->empty_since_us) {
+        const uint64_t now = classic.acl.hci->transport.now;
+        const uint64_t elapsed = now > tm->empty_since_us ? now - tm->empty_since_us : 0;
+        out->rfcomm_tx_credit_empty_us += elapsed;
+        if (elapsed > out->rfcomm_tx_credit_empty_max_us)
+            out->rfcomm_tx_credit_empty_max_us = elapsed;
+    }
+    out->nocp_events = a->nocp_events;
+    out->nocp_packets = a->nocp_packets;
+    out->nocp_max_batch = a->nocp_max_batch;
+    out->nocp_gap_count = a->nocp_gap_count;
+    out->tx_samples = a->tx_samples;
+    out->rfcomm_tx_credits_init = tm->credits_init;
+    out->rfcomm_tx_credits_min = tm->credits_min;
+    out->rfcomm_tx_credits_last = tm->credits_last;
+    out->max_slots_events = a->max_slots_events;
+    out->pkt_type_events = a->pkt_type_events;
+    out->role_change_events = a->role_change_events;
+    out->mode_change_events = a->mode_change_events;
+    memcpy(out->nocp_gap_hist, a->nocp_gap_hist, sizeof(out->nocp_gap_hist));
+    memcpy(out->submit_to_nocp_hist, a->submit_to_nocp_hist, sizeof(out->submit_to_nocp_hist));
+    memcpy(out->sent_to_nocp_hist, a->sent_to_nocp_hist, sizeof(out->sent_to_nocp_hist));
+    out->requested_packet_types = a->requested_packet_types;
+    out->pkt_type_last = a->pkt_type_last;
+    out->failed_contact_counter = a->failed_contact_counter;
+    out->mode_interval = a->mode_interval;
+    memcpy(out->local_features, a->local_features, sizeof(out->local_features));
+    memcpy(out->remote_features, a->remote_features, sizeof(out->remote_features));
+    memcpy(out->remote_ext_features0, a->remote_ext_features0, sizeof(out->remote_ext_features0));
+    memcpy(out->remote_ext_features1, a->remote_ext_features1, sizeof(out->remote_ext_features1));
+    out->max_slots_min = a->max_slots_min;
+    out->max_slots_last = a->max_slots_last;
+    out->pkt_type_status = a->pkt_type_status;
+    out->role = a->role;
+    out->role_last = a->role_last;
+    out->mode_last = a->mode_last;
+    out->link_quality = a->link_quality;
+    out->remote_ext_max_page = a->remote_ext_max_page;
+    out->rssi = a->rssi;
+    out->tx_power_current = a->tx_power_current;
+    out->tx_power_max = a->tx_power_max;
+    out->status_link_quality = a->status_link_quality;
+    out->status_failed_contact = a->status_failed_contact;
+    out->status_rssi = a->status_rssi;
+    out->status_tx_power_cur = a->status_tx_power_cur;
+    out->status_tx_power_max = a->status_tx_power_max;
+    out->status_role = a->status_role;
+    out->status_remote_features = a->status_remote_features;
+    out->status_remote_ext0 = a->status_remote_ext0;
+    out->status_remote_ext1 = a->status_remote_ext1;
+}
+#endif
+
 static int advance(void)
 {
     struct bt_hci *hci = classic.acl.hci;
@@ -801,6 +887,17 @@ static int advance(void)
         return send_output();
     case CLOSING: {
         if (now >= closing_by) return -1;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        if (!classic.closing && classic.profile == SS_CLASSIC_SPP && !classic.tx_diag_done) {
+            const uint64_t diag_by = closing_by > UINT64_C(1000000) ?
+                closing_by - UINT64_C(1000000) : closing_by;
+            bt_acl_diag_stream(&classic.acl, 0);
+            if (bt_acl_diag_poll(&classic.acl, classic.link, diag_by) != 1)
+                return 0;
+            capture_tx_diag();
+            classic.tx_diag_done = 1;
+        }
+#endif
         int r = close_profile(closing_by);
         if (r != 1) return r;
         struct bt_acl_link *l = link();
@@ -819,8 +916,13 @@ static int advance(void)
         if (closing_by && now >= closing_by) return -1;
         if (link() && link()->state != BT_ACL_CLOSED) return 0;
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
-        if (classic.spp_measurement.rfcomm_mtu)
+        if (classic.spp_measurement.rfcomm_mtu) {
+            if (!classic.tx_diag_done) {
+                capture_tx_diag();
+                classic.tx_diag_done = 1;
+            }
             atomic_store_explicit(&classic.spp_measurement_ready, 1, memory_order_release);
+        }
 #endif
         if (enqueue(SS_CLASSIC_DISCONNECTED, classic.disconnect_status, 0,
                     &classic.security.trace, sizeof(classic.security.trace)) != 1) return 0;
@@ -937,6 +1039,10 @@ uint64_t os_classic_progress(void)
         classic.serial.next_serial, classic.serial.phase, classic.discovery.phase,
         classic.inquiry.state, classic.inquiry.tag,
         classic.security.configuration_stage, classic.security.tag,
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        classic.acl.diag.step, classic.acl.diag.active_cmd,
+        classic.acl.diag.waiting_event, classic.acl.diag.done, classic.tx_diag_done,
+#endif
         l ? l->state : 0, atomic_load_explicit(&classic.head, memory_order_relaxed)};
     uint64_t stamp = 0;
     for (size_t i = 0; i < sizeof(words) / sizeof(*words); ++i)
@@ -958,6 +1064,10 @@ uint64_t os_classic_deadline(uint64_t until)
     if (classic.serial.phase == BT_RFCOMM_CLOSING) until = earlier(until, classic.serial.close_deadline);
     if (classic.hid.state == BT_HID_HOST_CLOSING) until = earlier(until, classic.hid.deadline);
     if (classic.security.pending) until = earlier(until, classic.security.command_deadline);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    if (classic.acl.diag.waiting_event && classic.acl.diag.event_deadline)
+        until = earlier(until, classic.acl.diag.event_deadline);
+#endif
     for (unsigned i = 0; i < classic.l2cap.channel_count; ++i) {
         const struct bt_l2cap_channel *c = &classic.l2cap.channels[i];
         if (c->state == BT_L2CAP_CONNECTING || c->state == BT_L2CAP_CONFIGURING ||
@@ -1085,6 +1195,14 @@ int ss_classic_spp_measurement(struct ss_classic_spp_measurement *result)
     if (!result) return -1;
     if (!atomic_load_explicit(&classic.spp_measurement_ready, memory_order_acquire)) return 0;
     *result = classic.spp_measurement;
+    return 1;
+}
+
+int ss_classic_tx_diag(struct ss_classic_tx_diag *result)
+{
+    if (!result) return -1;
+    if (!atomic_load_explicit(&classic.spp_measurement_ready, memory_order_acquire)) return 0;
+    *result = classic.tx_diag;
     return 1;
 }
 #endif

@@ -186,11 +186,39 @@ struct ss_classic_spp_measurement {
     uint64_t rx_frames, credit_grant_frames, credits_granted;
     uint64_t empty_credit_windows, empty_credit_us, empty_credit_max_us;
 };
+/* Measurement-build BR/EDR ACL link, NOCP cadence, and RFCOMM TX flow-control
+ * telemetry. Contains no Bluetooth addresses, device names, or key material.
+ * Status bytes are 0xff when unsupported/not queried, 0xfe on timeout, else HCI status. */
+struct ss_classic_tx_diag {
+    uint64_t nocp_gap_min_us, nocp_gap_max_us, nocp_gap_sum_us;
+    uint64_t submit_to_nocp_min_us, submit_to_nocp_max_us, submit_to_nocp_sum_us;
+    uint64_t sent_to_nocp_min_us, sent_to_nocp_max_us, sent_to_nocp_sum_us;
+    uint64_t rfcomm_tx_frames, rfcomm_tx_credit_grants_in, rfcomm_tx_credits_in;
+    uint64_t rfcomm_tx_credit_stalls, rfcomm_tx_credit_empty_us, rfcomm_tx_credit_empty_max_us;
+    uint32_t nocp_events, nocp_packets, nocp_max_batch, nocp_gap_count, tx_samples;
+    uint32_t rfcomm_tx_credits_init, rfcomm_tx_credits_min, rfcomm_tx_credits_last;
+    uint32_t max_slots_events, pkt_type_events, role_change_events, mode_change_events;
+    uint32_t nocp_gap_hist[8];
+    uint32_t submit_to_nocp_hist[8];
+    uint32_t sent_to_nocp_hist[8];
+    uint16_t requested_packet_types, pkt_type_last, failed_contact_counter, mode_interval;
+    uint8_t local_features[8], remote_features[8];
+    uint8_t remote_ext_features0[8], remote_ext_features1[8];
+    uint8_t max_slots_min, max_slots_last, pkt_type_status, role, role_last, mode_last;
+    uint8_t link_quality, remote_ext_max_page;
+    int8_t rssi, tx_power_current, tx_power_max;
+    uint8_t status_link_quality, status_failed_contact, status_rssi;
+    uint8_t status_tx_power_cur, status_tx_power_max, status_role;
+    uint8_t status_remote_features, status_remote_ext0, status_remote_ext1;
+    uint8_t reserved[4];
+};
+_Static_assert(sizeof(struct ss_classic_tx_diag) == 328, "Classic TX diagnostic layout");
 /* Copy the completed SPP measurement after the DISCONNECTED event.
  * Empty windows start when the receive ledger consumes its last credit
  * and end when the UART accepts a new grant. Only intervals followed by
  * another data frame are counted. This cannot measure peer receive time. */
 int ss_classic_spp_measurement(struct ss_classic_spp_measurement *);
+int ss_classic_tx_diag(struct ss_classic_tx_diag *);
 #endif
 
 #endif

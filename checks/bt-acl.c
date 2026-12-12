@@ -4,6 +4,10 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+unsigned ss_account_core0_generation(void) { return 0; }
+uint64_t bt_measure_ticks(void) { return 0; }
+#endif
 
 struct fixture {
     struct a733_uart uart;
@@ -326,9 +330,158 @@ static void declared_link_capacity(void)
     assert(bt_acl_connect(&a,&peer,5000,&generation)==0 && !generation);
     for(unsigned i=0;i<LINKS;++i)assert(links[i].state==BT_ACL_CONNECTED && links[i].handle==0x23+i);
 }
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+static void cc_raw(struct fixture *f,unsigned opcode,const uint8_t *ret,unsigned retlen)
+{
+    uint8_t params[70]={0};
+    struct hci_ev_cmd_complete c={1,(uint16_t)opcode};
+    memcpy(params,&c,sizeof(c));
+    memcpy(params+sizeof(c),ret,retlen);
+    event(f,HCI_EV_CMD_COMPLETE,params,sizeof(c)+retlen);
+}
+static void diag_step(struct fixture *f,struct bt_acl *a)
+{
+    f->room=4096;
+    assert(bt_acl_step(a,64,f->now+5000000u)==1);
+}
+static void measure_diagnostics(void)
+{
+    struct fixture f;struct bt_acl a;
+    init(&f);initialize_all(&f);
+    /* Set BR/EDR 3-DH5 local features and all diagnostic supported command bits. */
+    const uint8_t local_feat[8]={0x03,0,0,0x06,0x80,0x01,0,0};
+    memcpy(f.hci.identity.features,local_feat,8);
+    memset(f.hci.identity.supported_commands,0,64);
+    f.hci.identity.supported_commands[0]=0x30u;
+    f.hci.identity.supported_commands[2]=0x60u;  /* 0x041b, 0x041c */
+    f.hci.identity.supported_commands[4]=0x80u;  /* 0x0809 */
+    f.hci.identity.supported_commands[10]=0x04u; /* 0x0c2d */
+    f.hci.identity.supported_commands[15]=0x34u; /* 0x1401, 0x1403, 0x1405 */
+    f.hci.identity.buffer_size[0]=0;f.hci.identity.buffer_size[1]=1; /* mtu=256 */
+    f.hci.identity.buffer_size[3]=4;f.hci.identity.buffer_size[4]=0; /* slots=4 */
+    memset(&a,0,sizeof(a));assert(fixture_acl_init(&a,&f.hci)==1);
+    assert(a.diag.requested_packet_types==0xcc18u);
+    assert(!memcmp(a.diag.local_features,local_feat,8));
+    assert(a.diag.status_link_quality==0xffu && a.diag.status_remote_ext0==0xffu);
+
+    uint64_t l=begin_connect_with_types(&f,&a,1,0xcc18u);
+    connected(&f,&a,l,0x23);
+
+    /* Unsolicited link events during connection lifetime. */
+    const uint8_t ms5[]={0x23,0,5}, ms3[]={0x23,0,3};
+    const uint8_t pkt_ev[]={0,0x23,0,0x18,0xcc};
+    const uint8_t role_ev[]={0,1,2,3,4,5,6,1};
+    const uint8_t mode_ev[]={0,0x23,0,2,0x40,0};
+    const uint8_t rfeat_ev[]={0,0x23,0,0x03,0,0,0x06,0x80,0x01,0,0};
+    event(&f,0x1b,ms5,sizeof(ms5));diag_step(&f,&a);
+    event(&f,0x1b,ms3,sizeof(ms3));diag_step(&f,&a);
+    event(&f,0x1d,pkt_ev,sizeof(pkt_ev));diag_step(&f,&a);
+    event(&f,0x12,role_ev,sizeof(role_ev));diag_step(&f,&a);
+    event(&f,0x14,mode_ev,sizeof(mode_ev));diag_step(&f,&a);
+    event(&f,0x0b,rfeat_ev,sizeof(rfeat_ev));diag_step(&f,&a);
+    assert(a.diag.max_slots_events==2 && a.diag.max_slots_min==3 && a.diag.max_slots_last==3);
+    assert(a.diag.pkt_type_events==1 && a.diag.pkt_type_status==0 && a.diag.pkt_type_last==0xcc18u);
+    assert(a.diag.role_change_events==1 && a.diag.role_last==1);
+    assert(a.diag.mode_change_events==1 && a.diag.mode_last==2 && a.diag.mode_interval==0x0040u);
+    assert(a.diag.status_remote_features==0 && !memcmp(a.diag.remote_features,rfeat_ev+3,8));
+
+    /* NOCP cadence & latency histograms scoped to active stream and >=64 B packets. */
+    bt_acl_diag_stream(&a,1);
+    uint8_t small_pkt[12]={1}, big_pkt[100]={2}, big_pkt2[100]={3};
+    uint64_t s0=0,s1=0,s2=0,s3=0;
+    f.now=10000;
+    assert(bt_acl_submit(&a,l,2,small_pkt,sizeof(small_pkt),f.now+1000000u,&s0)==1);
+    diag_step(&f,&a);diag_step(&f,&a);diag_step(&f,&a);
+    struct hci_comp_pkts_info c1={0x23,1};
+    f.now=15000;completed(&f,&c1,1);diag_step(&f,&a);
+    assert(bt_acl_release(&a,s0)==1);
+    assert(a.diag.nocp_events==0 && a.diag.tx_samples==0);
+
+    /* Packet 1: submit at 20000, sent at 23000, NOCP at 29000 -> sub=9000 (bin1), snt=6000 (bin1). */
+    f.now=20000;diag_step(&f,&a);assert(bt_acl_submit(&a,l,2,big_pkt,sizeof(big_pkt),f.now+1000000u,&s1)==1);
+    diag_step(&f,&a);f.now=23000;while(a.active_tx<BT_ACL_TX_SLOTS)diag_step(&f,&a);
+    f.now=29000;completed(&f,&c1,1);diag_step(&f,&a);assert(bt_acl_release(&a,s1)==1);
+    /* Packets 2 & 3 batched in one NOCP at 35500 -> gap=6500 (bin2: 4.5-7ms), max_batch=2. */
+    f.now=29500;diag_step(&f,&a);assert(bt_acl_submit(&a,l,2,big_pkt,sizeof(big_pkt),f.now+1000000u,&s2)==1);
+    diag_step(&f,&a);f.now=30500;while(a.active_tx<BT_ACL_TX_SLOTS)diag_step(&f,&a);
+    f.now=31000;diag_step(&f,&a);assert(bt_acl_submit(&a,l,2,big_pkt2,sizeof(big_pkt2),f.now+1000000u,&s3)==1);
+    diag_step(&f,&a);f.now=32000;while(a.active_tx<BT_ACL_TX_SLOTS)diag_step(&f,&a);
+    struct hci_comp_pkts_info c2={0x23,2};
+    f.now=35500;completed(&f,&c2,1);diag_step(&f,&a);
+    assert(bt_acl_release(&a,s2)==1 && bt_acl_release(&a,s3)==1);
+    bt_acl_diag_stream(&a,0);
+    assert(a.diag.nocp_events==2 && a.diag.nocp_packets==3 && a.diag.nocp_max_batch==2);
+    assert(a.diag.nocp_gap_count==1 && a.diag.nocp_gap_min_us==6500 && a.diag.nocp_gap_max_us==6500);
+    assert(a.diag.nocp_gap_hist[2]==1);
+    assert(a.diag.tx_samples==3 && a.diag.submit_to_nocp_min_us==4500 && a.diag.submit_to_nocp_max_us==9000);
+    assert(a.diag.submit_to_nocp_hist[0]==1 && a.diag.submit_to_nocp_hist[1]==2);
+    assert(a.diag.sent_to_nocp_min_us==3500 && a.diag.sent_to_nocp_max_us==6000);
+    assert(a.diag.sent_to_nocp_hist[0]==1 && a.diag.sent_to_nocp_hist[1]==2);
+
+    /* Active query sequence: steps 0..5 Complete, step 6 skipped (0x0b already seen), steps 7..8 Ext Features. */
+    const uint64_t diag_deadline=f.now+2000000u;
+    const struct { uint16_t op; uint8_t ret[5]; unsigned len; } replies[]={
+        {0x1403,{0,0x23,0,240},4},          /* link quality = 240 */
+        {0x1401,{0,0x23,0,3,0},5},          /* failed contact = 3 */
+        {0x1405,{0,0x23,0,(uint8_t)-4},4},  /* rssi = -4 */
+        {0x0c2d,{0,0x23,0,4},4},            /* tx power cur = +4 dBm */
+        {0x0c2d,{0,0x23,0,8},4},            /* tx power max = +8 dBm */
+        {0x0809,{0,0x23,0,0},4},            /* role = 0 (central) */
+    };
+    for(unsigned i=0;i<6;++i){
+        assert(bt_acl_diag_poll(&a,l,diag_deadline)==0 && a.diag.active_cmd && a.diag.cmd_opcode==replies[i].op);
+        diag_step(&f,&a);
+        cc_raw(&f,replies[i].op,replies[i].ret,replies[i].len);
+        diag_step(&f,&a);
+        assert(!a.diag.active_cmd && a.diag.step==i+1);
+    }
+    /* Step 6 (0x041b) is skipped because unsolicited 0x0b already succeeded -> next command is 0x041c page 0. */
+    assert(bt_acl_diag_poll(&a,l,diag_deadline)==0 && a.diag.active_cmd && a.diag.cmd_opcode==0x041cu && a.diag.step==7);
+    diag_step(&f,&a);
+    cs(&f,0x041cu,1,0);diag_step(&f,&a);
+    assert(!a.diag.active_cmd && a.diag.waiting_event==0x23);
+    const uint8_t ext0[]={0,0x23,0,0,1,0x03,0,0,0x06,0x80,0x01,0,0};
+    event(&f,0x23,ext0,sizeof(ext0));diag_step(&f,&a);
+    assert(!a.diag.waiting_event && a.diag.step==8 && a.diag.status_remote_ext0==0 && a.diag.remote_ext_max_page==1);
+    /* Step 8 (0x041c page 1) -> test soft timeout without faulting HCI/ACL! */
+    assert(bt_acl_diag_poll(&a,l,diag_deadline)==0 && a.diag.active_cmd && a.diag.cmd_opcode==0x041cu && a.diag.step==8);
+    diag_step(&f,&a);
+    cs(&f,0x041cu,1,0);diag_step(&f,&a);
+    assert(a.diag.waiting_event==0x23);
+    f.now=a.diag.event_deadline;diag_step(&f,&a);
+    assert(bt_acl_diag_poll(&a,l,diag_deadline)==1 && a.diag.done);
+    assert(a.diag.status_remote_ext1==0xfeu && a.state==BT_ACL_ACTIVE && f.hci.state==BT_HCI_IDENTIFIED);
+    assert(a.diag.status_link_quality==0 && a.diag.link_quality==240);
+    assert(a.diag.status_failed_contact==0 && a.diag.failed_contact_counter==3);
+    assert(a.diag.status_rssi==0 && a.diag.rssi==-4);
+    assert(a.diag.status_tx_power_cur==0 && a.diag.tx_power_current==4);
+    assert(a.diag.status_tx_power_max==0 && a.diag.tx_power_max==8);
+    assert(a.diag.status_role==0 && a.diag.role==0);
+    assert(!memcmp(a.diag.remote_ext_features0,ext0+5,8));
+
+    /* Unsupported commands skip cleanly with 0xff and nonzero status is non-fatal. */
+    init(&f);initialize_all(&f);
+    memset(f.hci.identity.supported_commands,0,64);
+    f.hci.identity.supported_commands[0]=0x30u;
+    f.hci.identity.supported_commands[15]=0x10u; /* only Link Quality supported */
+    memset(&a,0,sizeof(a));assert(fixture_acl_init(&a,&f.hci)==1);
+    l=begin_connect(&f,&a,2);connected(&f,&a,l,0x25);
+    f.now=10000;diag_step(&f,&a);
+    assert(bt_acl_diag_poll(&a,l,f.now+1000000u)==0 && a.diag.cmd_opcode==0x1403u);
+    diag_step(&f,&a);
+    const uint8_t err_ret[]={0x11,0x25,0,0};
+    cc_raw(&f,0x1403u,err_ret,sizeof(err_ret));diag_step(&f,&a);
+    assert(bt_acl_diag_poll(&a,l,f.now+1000000u)==1 && a.diag.done);
+    assert(a.diag.status_link_quality==0x11u && a.diag.status_rssi==0xffu && a.diag.status_role==0xffu);
+    assert(a.state==BT_ACL_ACTIVE && f.hci.state==BT_HCI_IDENTIFIED);
+}
+#endif
 int main(void)
 {
     scheduling();atomic_counts();retained_failures();closed_handle_count();command_ownership();unowned_events();declared_link_capacity();packet_types();
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    measure_diagnostics();
+#endif
     puts("Source-layout ACL/link commands, bounded UART composition, exact credits, retained disconnect/flush/fault, unowned-event release and lifetime limits passed.");
     return 0;
 }

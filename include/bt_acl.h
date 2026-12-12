@@ -33,10 +33,38 @@ struct bt_acl_packet {
     const uint8_t *bytes;
     size_t length;
     uint64_t serial, link_generation, deadline;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    uint64_t submit_us, sent_us;
+#endif
     uint16_t handle_flags;
     unsigned uncertain;
     enum bt_acl_tx_state state;
 };
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+/* Measurement-build Classic BR/EDR link and NOCP diagnostics. Carries no
+ * Bluetooth addresses or peer names. Status bytes hold 0xff when unsupported
+ * or not queried, 0xfe on soft timeout, else the controller's HCI status. */
+struct bt_acl_tx_diag {
+    uint64_t nocp_prev_us, nocp_gap_min_us, nocp_gap_max_us, nocp_gap_sum_us;
+    uint64_t submit_to_nocp_min_us, submit_to_nocp_max_us, submit_to_nocp_sum_us;
+    uint64_t sent_to_nocp_min_us, sent_to_nocp_max_us, sent_to_nocp_sum_us;
+    uint64_t cmd_tag, event_deadline;
+    uint32_t nocp_events, nocp_packets, nocp_max_batch, nocp_gap_count, tx_samples;
+    uint32_t max_slots_events, pkt_type_events, role_change_events, mode_change_events;
+    uint32_t nocp_gap_hist[8], submit_to_nocp_hist[8], sent_to_nocp_hist[8];
+    uint16_t requested_packet_types, pkt_type_last, failed_contact_counter, mode_interval;
+    uint16_t cmd_opcode;
+    uint8_t local_features[8], remote_features[8];
+    uint8_t remote_ext_features0[8], remote_ext_features1[8];
+    uint8_t max_slots_min, max_slots_last, pkt_type_status, role, role_last, mode_last;
+    uint8_t link_quality, remote_ext_max_page;
+    int8_t rssi, tx_power_current, tx_power_max;
+    uint8_t status_link_quality, status_failed_contact, status_rssi;
+    uint8_t status_tx_power_cur, status_tx_power_max, status_role;
+    uint8_t status_remote_features, status_remote_ext0, status_remote_ext1;
+    uint8_t stream_active, step, active_cmd, waiting_event, done;
+};
+#endif
 enum bt_acl_state { BT_ACL_OFF, BT_ACL_ACTIVE, BT_ACL_FAULT };
 /* One static synchronous protocol owner shares unmaskable controller events.
  * Every callback is bounded, non-reentrant and runs on the stack owner task.
@@ -84,6 +112,9 @@ struct bt_acl {
     uint64_t return_deadline;
     unsigned admission_closed, stopping;
     enum bt_acl_state state;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    struct bt_acl_tx_diag diag;
+#endif
 };
 /* One serialized task exclusively owns this object and the IDENTIFIED HCI
  * worker. Init requires a fresh bootstrap or completed incoming configuration,
@@ -155,4 +186,10 @@ int bt_acl_release(struct bt_acl *, uint64_t serial);
  * SCO, ISO and security events are retained for later protocol owners. */
 const struct bt_h4_record *bt_acl_receive(const struct bt_acl *);
 int bt_acl_receive_release(struct bt_acl *, uint64_t serial);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+void bt_acl_diag_stream(struct bt_acl *, unsigned active);
+/* Run bounded non-fatal read-only HCI link queries while the link is connected.
+ * Returns 0 while in progress, 1 when done or skipped. Never faults HCI/ACL. */
+int bt_acl_diag_poll(struct bt_acl *, uint64_t link_generation, uint64_t deadline);
+#endif
 #endif

@@ -457,6 +457,13 @@ def exercise_serial_tx_stream():
             assert sent == total
             assert peer.record['serial_rx_bytes'] == total
             assert peer.record['serial_bytes'] == len(SERIAL)
+            diag = peer.record['serial_rx_diag']
+            assert diag['socket_receive_buffer_bytes'] > 0
+            assert diag['recv_calls'] >= 1
+            assert diag['recv_bytes_min'] >= 1 and diag['recv_bytes_max'] <= total
+            assert sum(diag['inter_read_hist'].values()) == diag['inter_read_us']['count']
+            assert diag['inter_read_us']['count'] == diag['recv_calls'] - 1
+            assert 'peer_rssi' not in diag
             ack = bytearray()
             board.setblocking(True)
             while len(ack) < len(SERIAL):

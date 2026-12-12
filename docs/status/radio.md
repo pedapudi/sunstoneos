@@ -106,7 +106,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-120 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+121 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -230,4 +230,5 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1797058886814045282-7eea4d55` | 2026-12-12 | 3-3 | `205e73b6a930` | returned | passed | run_total 38.993 s, payload_rate 250900 B/s, verified_payload 524288 B, fifo_cpu 367 ns/B |
 | `1797062329099425729-5f925144` | 2026-12-12 | 3-1 | `163ee37db3b0` | returned | passed | run_total 30.662 s, dhcp_ack 2018 ms, dns_query_after_ack 5 ms, dns_response_after_query 30 ms, dns_retries 0 |
 | `1797062392692812435-fb8305e1` | 2026-12-12 | 3-1 | `d29d0740d95b` | returned | passed | run_total 38.658 s, us_connect 2505.6 ms, us_first 2554.6 ms, recovered_transfer 9e+07 B, recovered_rate 273.4 Mbit/s, dns_lookups 2, rx_dropped 0 |
+| `1797063179134007183-cfaf1b97` | 2026-12-12 | 3-3 | `106a64985efe` | returned | passed | run_total 40.611 s, payload_rate 140900 B/s, verified_payload 524288 B, peer_edr_3m 0, local_edr_3m 1, link_quality 255, failed_contacts 0, nocp_gap_mode 4.5 -7ms |
 <!-- evidence-table:end -->
