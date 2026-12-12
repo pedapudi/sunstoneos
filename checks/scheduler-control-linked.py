@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
-"""Check scheduler behavior in linked FreeRTOS fixtures."""
+"""Check scheduler behavior in linked FreeRTOS fixtures.
+
+The gate reuses a successful witness for each perturbation point and each
+negative case when the guest ELF, QEMU runtime, arguments and check match.
+A negative case still compiles and links its current mutation before lookup.
+The unperturbed models and wake measurements run fresh because QEMU can
+vary its vCPU interleaving even with a fixed instruction-count clock.
+"""
 import argparse
+from functools import cache
 import hashlib
 import json
 import os
@@ -14,11 +22,13 @@ import threading
 import time
 from elftools.elf.elffile import ELFFile
 import harness
+import result_cache
 from harness import CACHE, environment
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [
-    ['--build-dir', '{build:scheduler-control-models}', '--output', '{output}', '--positive', '--perturb'],
+    ['--build-dir', '{build:scheduler-control-models}', '--output', '{output}', '--positive', '--perturb',
+     '--result-cache', '{cache}/gate-results/scheduler-control-linked'],
     ['--build-dir', '{build:scheduler-admission-model}', '--output', '{output}', '--admission'],
 ]
 # Perturbation sweep: kernel/scheduler/perturb.h names the sites. Each point delays one site on every core by a
@@ -57,7 +67,7 @@ PERTURB_MODELS = {'scheduler-partitioned-qemu': ('PASS partitioned concurrent:',
                   'scheduler-objects-qemu': ('PASS objects:', ('object-walk',))}
 PERTURB_TURNS = (300, 1000, 3000)
 WAKE_PATH_WORD = len(PERTURB_SITES)             # derived from the site count, so a new site cannot collide with it
-CHECK_INPUTS = ['tools/qemu-critical-path.c', 'tools/qemu-plugin-glib', 'kernel/scheduler', 'patches/freertos-smp-c.patch',
+CHECK_INPUTS = ['checks/result_cache.py', 'tools/qemu-critical-path.c', 'tools/qemu-plugin-glib', 'kernel/scheduler', 'patches/freertos-smp-c.patch',
                 'patches/freertos-partitioned-api.patch', 'patches/freertos-partitioned-objects.patch',
                 'checks/scheduler-partitioned-qemu.c',
                 'checks/scheduler-partitioned-qemu-config/FreeRTOSConfig.h',
@@ -65,6 +75,21 @@ CHECK_INPUTS = ['tools/qemu-critical-path.c', 'tools/qemu-plugin-glib', 'kernel/
                 'checks/scheduler-idle-timer-qemu.c', 'platform/qemu-smp/platform.c', 'patches/freertos-smp-privileged.patch',
                 'runtime/deadline.c', 'platform/qemu-smp/deadline.c',
                 'checks/scheduler-objects-qemu.c', 'checks/scheduler-yield-qemu.c']
+
+
+def emulator_key(qemu, env):
+    """Identify the executable and its host libraries for the built-in QEMU machine."""
+    if not os.access(qemu, os.X_OK):
+        return None
+    try:
+        dependencies = subprocess.run(['ldd', str(qemu)], env=env, text=True, capture_output=True, check=True).stdout
+        if 'not found' in dependencies:
+            return None
+        libraries = sorted(set(re.findall(r'^\s*(?:\S+ => )?(/.*?) \(', dependencies, re.M)))
+        return result_cache.key(*(result_cache.file_digest(path) for path in
+                                  [qemu, *libraries, __file__, harness.__file__, result_cache.__file__]))
+    except (OSError, subprocess.CalledProcessError):
+        return None
 
 
 def main():
@@ -77,6 +102,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--qemu', type=Path, default=Path.home() / '.cache/sunstoneos/host/usr/bin/qemu-system-aarch64')
     parser.add_argument('--case', action='append')
+    parser.add_argument('--result-cache', type=Path, help='reuse passing perturbation and negative QEMU results')
     parser.add_argument('--positive', action='store_true', help='run the unmodified linked models first')
     parser.add_argument('--admission', action='store_true', help='run the image-sized task admission model')
     parser.add_argument('--perturb', action='store_true',
@@ -86,6 +112,9 @@ def main():
     build, output = args.build_dir.resolve(), args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     env = dict(environment(), TMPDIR=str(output))
+    qemu = args.qemu.resolve()
+    runtime_key = emulator_key(qemu, env) if args.result_cache else None
+    elf_digest = cache(result_cache.file_digest)
 
     def model_commands(model):
         """A linked model's C and assembler flags and its link command, from its build directory."""
@@ -106,12 +135,16 @@ def main():
 
     times, times_lock = {}, threading.Lock()      # host seconds of each QEMU run, written to qemu-times.json
 
-    def execute(image, directory, cores=8, perturb=None, plugin=None):
-        (directory / 'image.sha256').write_text(hashlib.sha256(image.read_bytes()).hexdigest() + '\n')
-        command = [str(args.qemu.resolve()), '-machine', 'virt,gic-version=3,secure=off,virtualization=off',
+    def execute(image, directory, cores=8, perturb=None, plugin=None, passing=None):
+        image_digest = elf_digest(image)
+        (directory / 'image.sha256').write_text(image_digest + '\n')
+        # The fixtures use the ELF loader, GIC, timers and an explicit serial console.
+        # Default devices would load external firmware and host configuration.
+        command = [str(qemu), '-nodefaults', '-no-user-config', '-serial', 'stdio',
+                   '-machine', 'virt,gic-version=3,secure=off,virtualization=off',
                    '-accel', 'tcg,thread=single', '-icount', 'shift=0,sleep=off', '-cpu', 'cortex-a76',
                    '-smp', str(cores), '-m', '128M', '-nographic', '-monitor', 'none',
-                   '-semihosting-config', 'enable=on,target=native', '-device', f'loader,file={image},cpu-num=0',
+                   '-semihosting-config', 'enable=on,target=native', '-device', 'loader,file=<image>,cpu-num=0',
                    '-device', 'loader,addr=0x47ff0000,data=0,data-len=4']
         # Word 0 at 0x47ff0040 selects the delaying cores (zero: all); word 1 + site holds that site's turns.
         table = [0] * (2 + len(PERTURB_SITES))          # cores, one word per site, then the yield models' wake-path word
@@ -121,8 +154,22 @@ def main():
                 table[0] = perturb[2]               # the cores that delay, one bit each
         for index, word in enumerate(table):
             command += ['-device', f'loader,addr=0x{0x47ff0040 + 4 * index:x},data={word},data-len=4']
+        identity = None
+        log_path = directory / 'qemu.log'
+        if runtime_key and passing is not None:
+            assert plugin is None, 'plugin inputs must be identified to cache a plugin run'
+            identity = result_cache.key(runtime_key, image_digest, json.dumps(command))
+            prior = result_cache.read(args.result_cache, identity)
+            if prior and type(prior.get('status')) is int and isinstance(prior.get('log'), str):
+                status, log = prior['status'], prior['log']
+                if passing(status, log):
+                    log_path.write_text(log)
+                    harness.save(directory / 'result-cache.json', {'key': identity})
+                    return status, log
+        command[command.index('loader,file=<image>,cpu-num=0')] = f'loader,file={image},cpu-num=0'
         if plugin:
             command += ['-plugin', plugin]
+
         def launch():
             process = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                        text=True, start_new_session=True)
@@ -142,10 +189,14 @@ def main():
 
         # A guest that fails in its boot stage is run again (checks/harness.py, until_booted).
         process, stdout, stderr = harness.until_booted(launch, lambda result: result[1] + result[2])
-        (directory / 'qemu.log').write_text(stdout + stderr)
-        if process.returncode and image.parent != directory:
+        log = stdout + stderr
+        status = process.returncode
+        log_path.write_text(log)
+        if status and image.parent != directory:
             shutil.copy2(image, directory / 'failed.elf')
-        return process.returncode, stdout + stderr
+        if identity and passing(status, log):
+            result_cache.write(args.result_cache, identity, {'status': status, 'log': log})
+        return status, log
 
     def build_plugin():
         """tools/qemu-critical-path.c against the unmodified QEMU 10.2.1 plugin header."""
@@ -256,13 +307,18 @@ def main():
             model, site, turns = point
             directory = output / f'perturb-{model}-{site}-{turns}'
             directory.mkdir(exist_ok=True)
+
+            def passing(status, log):
+                return status == 0 and PERTURB_MODELS[model][0] in log and 'FAIL' not in log
+
             try:
-                status, log = execute(build / (model + '.elf'), directory, 8, (PERTURB_SITES[site], turns))
+                status, log = execute(build / (model + '.elf'), directory, 8, (PERTURB_SITES[site], turns),
+                                      passing=passing)
             except harness.Inconclusive:
                 raise                                   # a kill twice, or a boot-stage failure: the host, not the model
             except AssertionError:
                 return point, 'QEMU timed out'
-            if status == 0 and PERTURB_MODELS[model][0] in log and 'FAIL' not in log:
+            if passing(status, log):
                 return point, None
             failed = re.search(r'FAIL [^\s]+', log)
             return point, failed.group(0) if failed else f'status {status}'
@@ -272,7 +328,7 @@ def main():
         for (model, site, turns), failure in results:
             print(f'{"PASS" if failure is None else "FAIL"} perturbed linked model: {model} {site} {turns} turns'
                   + ('' if failure is None else f' ({failure})'), flush=True)
-        (output / 'qemu-times.json').write_text(json.dumps({'jobs': args.jobs, 'seconds': times, 'slowest': max(times.values())}, indent=1))
+        (output / 'qemu-times.json').write_text(json.dumps({'jobs': args.jobs, 'seconds': times, 'slowest': max(times.values(), default=0)}, indent=1))
         assert all(failure is None for _, failure in results), 'perturbed linked models failed'
 
     def line(text, needle):
@@ -552,9 +608,9 @@ def main():
         source.write_text(code)
         if kind == 'adapter':
             unit = directory / 'tasks.c'
-            original = '#include "freertos.c"'
-            assert tasks.count(original) == 1
-            unit.write_text(tasks.replace(original, '#include "' + str(source) + '"'))
+            # The quoted include resolves to the mutated freertos.c beside this copy.
+            assert tasks.count('#include "freertos.c"') == 1
+            unit.write_text(tasks)
             original_object = f'CMakeFiles/{model}.dir/freertos-smp/tasks.c.obj'
         elif kind == 'tasks':
             unit = source
@@ -573,7 +629,8 @@ def main():
             original_object = f'CMakeFiles/{model}.dir/freertos-smp/port.c.obj'
         obj, elf = directory / 'changed.o', directory / 'negative.elf'
         command = [link[0], '--target=aarch64-none-elf', *(asm_flags if kind == 'asm' else compile_flags),
-                   *(['-mgeneral-regs-only'] if kind in ('adapter', 'tasks') else []), '-c', str(unit), '-o', str(obj)]
+                   *(['-mgeneral-regs-only'] if kind in ('adapter', 'tasks') else []),
+                   f'-ffile-prefix-map={directory}=mutation', '-c', str(unit), '-o', str(obj)]
         compiled = subprocess.run(command, cwd=build, env=env, text=True, capture_output=True)
         (directory / 'compile.log').write_text(compiled.stdout + compiled.stderr)
         assert compiled.returncode == 0, (name, 'compile.log')
@@ -584,10 +641,14 @@ def main():
         linked = subprocess.run(command, cwd=build, env=env, text=True, capture_output=True)
         (directory / 'link.log').write_text(linked.stdout + linked.stderr)
         assert linked.returncode == 0, (name, 'link.log')
-        status, log = execute(elf, directory, 2 if model == 'scheduler-idle-timer-qemu' else 8)
         expected = (expected,) if isinstance(expected, str) else expected
+
+        def passing(status, log):
+            return status > 0 and any(site in log for site in expected)
+
+        status, log = execute(elf, directory, 2 if model == 'scheduler-idle-timer-qemu' else 8, passing=passing)
         seen = [site for site in expected if site in log]
-        assert status and seen, (name, expected, directory / 'qemu.log')
+        assert passing(status, log), (name, expected, directory / 'qemu.log')
         print(f'PASS linked old-behavior negative: {name} ({seen[0]})', flush=True)
 
 

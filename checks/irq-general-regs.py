@@ -20,7 +20,11 @@ fails when a --walk build does not set the option, and when a --walk build confi
 given build built. The unpatched FreeRTOS port, which some probes link, defines no setting: its IRQ entry has never
 saved the FP registers.
 
-The check takes about 11 minutes on all walked builds. To cut that, walk only the images whose inputs changed.
+An image can reuse a passing walk when the audited ELF, its map, its mapped units'
+compile commands and the checker have the same SHA-256 identity. The ELF identity
+omits the embedded Git revision when its bytes cannot affect the address-taken
+scan or the application table. The audit relinks application images to recover
+relocation provenance and verifies their load segments.
 
 The walk starts at every slot of the EL1 vector tables (IRQ, SVC and fault entries) and follows
 every direct branch and call. An indirect call or tail call may reach every function whose address the image takes, in
@@ -44,19 +48,24 @@ branch is still walked and an exception path entering a VM unit fails. It then r
 4. the relocations that take the application init hook and main addresses belong to the image's application table
    (apps/os/image-tables.c). A linker bound can equal a function's address without referring to that function.
 
-The walk includes the panic path (configASSERT calls platform_panic) and the fault entries, so printf, memchr and the
-other FP users of newlib are proven unreachable from them as well. Four mutations must each fail: an FP instruction
-planted in a function that only an indirect call reaches, the guard of an IRQ-path context save replaced by a NOP,
--mgeneral-regs-only removed from a reachable unit, and the TASK_ONLY entry of a function whose direct calls reach FP
-removed; in an image whose application entries reach FP or a unit built without the flag, a fifth, the exclusion of
-those entries dropped, must fail too. It writes only its result; the preprocessor runs write nothing.
+Each walk verifies that it reaches the IRQ handler and the panic path when present,
+and finds the guard on the IRQ context save. Its result records the reachable
+function and unit counts. The fault entries are roots as well.
+
+Mutation tests exercise the checker's rules. One witness per rule suffices
+because every image uses the same checker. The gate requires witnesses for an
+indirect FP instruction, an unguarded context save, a missing compiler flag,
+a removed task-only or application exclusion, and an escaped VM callback.
+The last three need images with the corresponding exclusion and code or address
+reference. The gate reruns the suite when the checker or its disassembly or ELF
+parser changes. Each image still has to pass its unmodified walk.
 """
 import argparse
 import ast
 import bisect
 import collections
-import copy
 import importlib.util
+import io
 import json
 from pathlib import Path
 import re
@@ -70,6 +79,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'checks'))
 import harness  # noqa: E402,F401  Refuses to run with assertions disabled.
+import result_cache  # noqa: E402
 
 # The gate builds whose configuration sets SUNSTONE_IRQ_FP_UNSAVED; main refuses a GATE_RUNS that walks a different set.
 GATE_RUNS = [[
@@ -82,7 +92,7 @@ GATE_RUNS = [[
     '--walk', '{build:ret-walks-cached}', '--walk', '{build:ret-walks-uncached}',
     '--walk', '{build:storage-read}', '--walk', '{build:a733-applications}', '--walk', '{build:di301}',
     '--walk', '{build:cpu-reliability-model}',
-    '--output', '{output}']]
+    '--output', '{output}', '--cache', '{cache}/gate-results/irq-general-regs']]
 CHECK_INPUTS = ('patches/freertos-smp-asm.patch', 'patches/freertos-mask-returns.patch', 'patches/freertos-latency-asm.patch',
                 'patches/freertos-partitioned-port-asm.patch', 'patches/freertos-gpu-call.patch',
                 'platform/a733-smp-cached/FreeRTOSConfig.h', 'platform/qemu-os/FreeRTOSConfig.h',
@@ -94,7 +104,7 @@ CHECK_INPUTS = ('patches/freertos-smp-asm.patch', 'patches/freertos-mask-returns
                 'CMakeLists.txt', 'cmake', 'tools/gate_images.py', 'tools/integration-gate.py', 'checks/fp-context.S',
                 # the application table whose init hook and main the walk excludes
                 'apps/os/application.h', 'apps/os/image-tables.c', 'apps/bluetooth-check/bond_disk.c',
-                'tools/task-stack-depth.py')
+                'tools/task-stack-depth.py', 'checks/result_cache.py', 'cmake/source-revision-write.cmake')
 VECTORS = ('a733_cached_el1_vectors',)
 # Functions that reach FP code and whose addresses only task code, boot code or the secondary cores' EL3 entry uses
 # (the application's init hook and main are excluded through ss_application, rule 4, not here):
@@ -149,18 +159,23 @@ FP_REGISTER = re.compile(r'^[qdshbv]\d+$')
 APPLICATION = 'ss_application'
 APPLICATION_ENTRIES = {8: 'init', 16: 'main'}
 APPLICATION_TABLE = 'image-tables.c'
+BASIC_MUTATIONS = {'indirect-fp', 'unguarded-save', 'compiler-flag'}
+MUTATIONS = BASIC_MUTATIONS | {'task-exclusion', 'application-exclusion', 'vm-callback'}
 
 
 class Image:
     """The functions, code bytes, address-taken functions and units of one linked image."""
 
-    def __init__(self, build, elf_path, map_path):
+    def __init__(self, elf_path, ranges):
         from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
         from elftools.elf.elffile import ELFFile
         self.disassembler = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
         self.disassembler.detail = True
         self.disassembler.skipdata = True
-        elf = ELFFile(open(elf_path, 'rb'))
+        with elf_path.open('rb') as stream:
+            self.read_elf(ELFFile(stream), ranges)
+
+    def read_elf(self, elf, ranges):
         self.code = [(s['sh_addr'], bytearray(s.data())) for s in elf.iter_sections()
                      if s['sh_flags'] & 4 and s['sh_type'] == 'SHT_PROGBITS' and s['sh_size']]
         self.data = [(s['sh_addr'], s.data()) for s in elf.iter_sections()
@@ -190,7 +205,8 @@ class Image:
                     self.symbols[symbol.name].add(value)
         self.starts = sorted(self.names)
         self.functions = set(self.sized)
-        self.units = self.read_map(map_path, build / 'CMakeFiles' / (elf_path.stem + '-application.dir') / 'link.txt')
+        self.units = ranges
+        self.range_starts = [r[0] for r in ranges]
         self.taken = self.address_taken()
         self.app_relocations = self.application_relocations(elf)
 
@@ -271,29 +287,6 @@ class Image:
     def name(self, address):
         return self.names.get(address, hex(address))
 
-    def read_map(self, path, archive_link):
-        """Input section ranges of the linker map: (start, end, unit path or library member)."""
-        members = collections.defaultdict(set)
-        if archive_link.is_file():
-            for line in archive_link.read_text().splitlines():
-                words = shlex.split(line)
-                archive = next((w for w in words if Path(w).name == 'libsunstone-app.a'), None)
-                if archive:
-                    for unit in words[words.index(archive) + 1:]:
-                        members[f'{archive}({Path(unit).name})'].add(unit)
-        ranges = []
-        for line in path.read_text().splitlines():
-            match = re.match(r'\s*([0-9a-f]+)\s+[0-9a-f]+\s+([0-9a-f]+)\s+\d+\s+(\S+?):\((\S+)\)', line)
-            if match and int(match.group(2), 16):
-                start = int(match.group(1), 16)
-                unit = match.group(3)
-                candidates = members.get(unit, ())
-                ranges.append((start, start + int(match.group(2), 16),
-                               next(iter(candidates)) if len(candidates) == 1 else unit))
-        ranges.sort()
-        self.range_starts = [r[0] for r in ranges]
-        return ranges
-
     def defined(self, name, unit):
         """The addresses of the functions called name that unit defines."""
         return {a for a in self.symbols.get(name, ()) if unit in (self.unit(a) or '')}
@@ -331,6 +324,27 @@ class Image:
                 if value in self.functions:
                     taken[value].add(self.unit(address))
         return taken
+
+
+def map_ranges(text, archive_link):
+    """Input section ranges of the linker map: (start, end, unit path or library member)."""
+    members = collections.defaultdict(set)
+    for line in archive_link.splitlines():
+        words = shlex.split(line)
+        archive = next((w for w in words if Path(w).name == 'libsunstone-app.a'), None)
+        if archive:
+            for unit in words[words.index(archive) + 1:]:
+                members[f'{archive}({Path(unit).name})'].add(unit)
+    ranges = []
+    for line in text.splitlines():
+        match = re.match(r'\s*([0-9a-f]+)\s+[0-9a-f]+\s+([0-9a-f]+)\s+\d+\s+(\S+?):\((\S+)\)', line)
+        if match and int(match.group(2), 16):
+            start = int(match.group(1), 16)
+            unit = match.group(3)
+            candidates = members.get(unit, ())
+            ranges.append((start, start + int(match.group(2), 16),
+                           next(iter(candidates)) if len(candidates) == 1 else unit))
+    return sorted(ranges)
 
 
 def is_fp(disassembler, instruction):
@@ -466,7 +480,7 @@ def vm_unit(unit):
     return '/micropython-1.29.0/' in unit or '/runtime/micropython/' in unit
 
 
-def vm_boundary(image, map_path):
+def vm_boundary(image, map_text):
     """Closed VM call and data interface. LLD includes archive members and data relocations in --cref.
 
     Calls *out* can copy bytes, allocate, unwind, follow logs or read registry snapshots. None installs a
@@ -478,7 +492,7 @@ def vm_boundary(image, map_path):
     """
     if 'ss_python_run' not in image.address:
         return set(), []
-    _, marker, table = map_path.read_text().partition('Cross Reference Table\n')
+    _, marker, table = map_text.partition('Cross Reference Table\n')
     if not marker:
         return set(), ['no cross-reference table for the linked MicroPython port']
     exports = {'ss_python_run', 'ss_python_io_events'}
@@ -514,14 +528,14 @@ def vm_boundary(image, map_path):
     return private, problems
 
 
-def walk(image, task_only, cache, applications=True, private=()):
+def walk(image, task_only, cache, applications=True, private=(), indirect_calls=True):
     """Reachable function -> (the caller it was first reached from, how)."""
     excluded = {a for name, unit in task_only for a in image.defined(name, unit)}
     if applications:
         excluded |= set(image.application_entries())
     excluded.update(private)
     candidates = sorted(a for a in image.taken if a not in excluded)
-    seen, stack, indirect_done = {}, [(root, None, 'vector') for root in sorted(vector_entries(image))], False
+    seen, stack, indirect_done = {}, [(root, None, 'vector') for root in sorted(vector_entries(image))], not indirect_calls
     while stack:
         address, parent, how = stack.pop()
         if address in seen:
@@ -568,21 +582,16 @@ def fp_problems(image, seen, cache):
     return found
 
 
-def unit_problems(image, seen, commands, build):
+def compiled_unit(unit):
+    return unit and '.a(' not in unit and re.search(r'\.(c|cc|cpp|cxx)\.obj$', unit)
+
+
+def unit_problems(image, seen, flags):
     """Reachable functions of C and C++ units compiled without -mgeneral-regs-only."""
-    flags = {}
-    for entry in commands:
-        output = entry.get('output') or ''
-        if output:
-            flags[str((Path(entry['directory']) / output).resolve())] = shlex.split(entry['command'])
-    found, units = [], set()
-    for address in seen:
-        unit = image.unit(address)
-        if not unit or '.a(' in unit or not re.search(r'\.(c|cc|cpp|cxx)\.obj$', unit):
-            continue
-        units.add(unit)
+    found = []
+    units = {unit for address in seen if compiled_unit(unit := image.unit(address))}
     for unit in sorted(units):
-        arguments = flags.get(str((build / unit).resolve()))
+        arguments = flags[unit]
         assert arguments is not None, 'no compile command for %s' % unit
         if '-mgeneral-regs-only' not in arguments:
             found.append('%s is reachable from an exception vector but is not compiled with -mgeneral-regs-only' % unit)
@@ -610,17 +619,16 @@ def application_problems(image):
     return found
 
 
-def check(build, elf, map_path, task_only=TASK_ONLY, commands=None, mutate=None, applications=True):
-    image = Image(build, elf, map_path)
+def check(elf, map_text, ranges, flags, task_only=TASK_ONLY, mutate=None, applications=True):
+    image = Image(elf, ranges)
     if mutate:
         mutate(image)
-    commands = commands if commands is not None else json.loads((build / 'compile_commands.json').read_text())
     cache = {}
-    private, found = vm_boundary(image, map_path)
+    private, found = vm_boundary(image, map_text)
     seen = walk(image, task_only, cache, applications, private)
     found += [f'exception path enters task-only VM: {chain(image, seen, a)}' for a in seen if vm_unit(image.unit(a))]
     found += fp_problems(image, seen, cache)
-    units_found, units = unit_problems(image, seen, commands, build)
+    units_found, units = unit_problems(image, seen, flags)
     found += units_found + task_only_problems(image, task_only, cache) + application_problems(image)
     return image, seen, units, found, cache
 
@@ -647,10 +655,9 @@ def link_arguments(build, link):
     return arguments
 
 
-def linked_images(build):
+def linked_images(build, commands):
     """(target, ELF, linker map, port setting) of each executable the build configures that links a port assembly unit,
     from compile_commands.json and the link commands CMake writes (CMakeFiles/TARGET.dir/link.txt)."""
-    commands = json.loads((build / 'compile_commands.json').read_text())
     ports = {entry['output']: entry for entry in commands if entry['file'].endswith('/portASM.S')}
     settings, found = {}, []
     links = sorted((build / 'CMakeFiles').glob('*.dir/link.txt'))
@@ -660,7 +667,10 @@ def linked_images(build):
         linked = [w for w in words if w in ports]
         if not linked:
             continue
-        values = {settings.setdefault(w, port_setting(ports[w])) for w in linked}
+        for word in linked:
+            if word not in settings:
+                settings[word] = port_setting(ports[word])
+        values = {settings[word] for word in linked}
         assert len(values) == 1 and '-o' in words, (link, values)
         maps = [w[len('-Wl,-Map,'):] for w in words if w.startswith('-Wl,-Map,')]
         found.append((link.parent.name[:-len('.dir')], build / words[words.index('-o') + 1],
@@ -714,74 +724,160 @@ def cache_sets_unsaved(build):
     return re.search(r'^SUNSTONE_IRQ_FP_UNSAVED:BOOL=(ON|1|TRUE|YES)$', cache, re.M | re.I) is not None
 
 
-def prove(build, elf, map_path):
-    """Walk one image, then require each mutation to fail."""
-    image, seen, units, found, cache = check(build, elf, map_path)
+def mutation_tests(inputs, image, seen, guard, reaching, cache, refused):
+    """Run each outstanding mutation on an image that can expose its result."""
+    if 'indirect-fp' not in refused:
+        direct = walk(image, TASK_ONLY, cache, indirect_calls=False)
+        victim = next((a for a in sorted(seen) if a not in direct and seen[a][1] == 'indirect' and a in image.sized
+                       and '.c.obj' in (image.unit(a) or '')), None)
+        if victim is not None:
+            _, _, _, bad, _ = check(*inputs, mutate=lambda i: i.patch(victim, 0x9e6703e0))
+            assert any(line.startswith(image.name(victim) + ' uses FP') for line in bad), (image.name(victim), bad[:3])
+            refused['indirect-fp'] = 'planted FMOV in %s' % image.name(victim)
+    if 'unguarded-save' not in refused:
+        _, _, _, bad, _ = check(*inputs, mutate=lambda i: i.patch(guard, 0xd503201f))
+        assert any(line.startswith('FreeRTOS_IRQ_Handler uses FP') for line in bad), bad[:3]
+        refused['unguarded-save'] = 'unguarded the context save at %x' % guard
+    if 'compiler-flag' not in refused:
+        unit = image.unit(image.address['vApplicationIRQHandler'])
+        flags = inputs[-1]
+        if '-mgeneral-regs-only' in (flags.get(unit) or ()):
+            changed = dict(flags)
+            changed[unit] = [arg for arg in flags[unit] if arg != '-mgeneral-regs-only']
+            _, _, _, bad, _ = check(*inputs[:-1], changed)
+            assert any('-mgeneral-regs-only' in line and unit in line for line in bad), bad[:3]
+            refused['compiler-flag'] = 'removed -mgeneral-regs-only from %s' % unit
+    if 'task-exclusion' not in refused:
+        key = next((key for key in reaching if
+                    any(reaches_fp(image, a, cache) for a in image.defined(*key) & image.taken.keys())), None)
+        if key is not None:
+            reduced = {k: v for k, v in TASK_ONLY.items() if k != key}
+            _, _, _, bad, _ = check(*inputs, task_only=reduced)
+            assert any('uses FP' in line for line in bad), (key, bad[:3])
+            refused['task-exclusion'] = 'dropped the task-only entry of %s (%s)' % key
+    if 'application-exclusion' not in refused and image.application_entries():
+        _, _, _, bad, _ = check(*inputs, applications=False)
+        if bad:
+            assert any('uses FP' in line or '-mgeneral-regs-only' in line for line in bad), bad[:3]
+            refused['application-exclusion'] = 'dropped the exclusion of the application entries (%s)' % ', '.join(
+                sorted(image.name(a) for a in image.application_entries()))
+    if 'vm-callback' not in refused and 'ss_python_run' in image.address:
+        callback = next((a for a in image.taken if vm_unit(image.unit(a))), None)
+        if callback is not None:
+            def escaped_callback(mutant):
+                mutant.taken[callback].add('kernel/irq-handler.c.obj')
+            _, _, _, bad, _ = check(*inputs, mutate=escaped_callback)
+            assert any('escapes its VM' in line for line in bad), bad[:3]
+            refused['vm-callback'] = 'VM callback address taken by the IRQ handler'
+
+
+def prove(elf, map_text, ranges, flags, refused):
+    """Prove the exception path of one image and exercise uncovered mutation rules."""
+    inputs = (elf, map_text, ranges, flags)
+    image, seen, units, found, cache = check(*inputs)
     assert not found, '%s:\n%s' % (elf, '\n'.join(found[:20]))
     irq = image.address['FreeRTOS_IRQ_Handler']
     assert irq in seen and image.address.get('vApplicationIRQHandler') in seen, 'the walk misses the IRQ handler'
     assert 'platform_panic' not in image.address or image.address['platform_panic'] in seen, \
         'the walk misses the panic path'
+    instructions = list(image.disassembler.disasm(image.words(irq, image.extent(irq)), irq))
+    guard = next((i.address for i in instructions
+                  if i.mnemonic == 'cbz' and context_transfers(image.disassembler, list(image.disassembler.disasm(
+                      image.words(i.address, 0x60), i.address)))), None)
+    assert guard is not None, 'the IRQ context save is missing its guard'
     transfers = sum(len(context_transfers(image.disassembler, list(image.disassembler.disasm(
         image.words(a, image.extent(a)), a)))) for a in seen if a in image.names and
         image.name(a) in ('FreeRTOS_IRQ_Handler', 'FreeRTOS_SWI_Handler'))
-    reaching = sorted(key for key in TASK_ONLY if image.defined(*key) & set(image.taken))
-    mutations = []
-    commands = json.loads((build / 'compile_commands.json').read_text())
-    # 1: an FP instruction (FMOV D0, XZR) planted at the entry of a function that only an indirect call reaches.
-    victim = next(a for a in sorted(seen) if seen[a][1] == 'indirect' and a in image.sized and image.unit(a)
-                  and '.c.obj' in image.unit(a))
-    _, _, _, bad, _ = check(build, elf, map_path, commands=commands, mutate=lambda i: i.patch(victim, 0x9e6703e0))
-    assert any(line.startswith(image.name(victim) + ' uses FP') for line in bad), (image.name(victim), bad[:3])
-    mutations.append('planted FMOV in %s' % image.name(victim))
-    # 2: the CBZ that guards the IRQ path's task context save replaced by a NOP.
-    guard = next(i.address for i in image.disassembler.disasm(image.words(irq, image.extent(irq)), irq)
-                 if i.mnemonic == 'cbz' and context_transfers(image.disassembler, list(image.disassembler.disasm(
-                     image.words(i.address, 0x60), i.address))))
-    _, _, _, bad, _ = check(build, elf, map_path, commands=commands, mutate=lambda i: i.patch(guard, 0xd503201f))
-    assert any(line.startswith('FreeRTOS_IRQ_Handler uses FP') for line in bad), bad[:3]
-    mutations.append('unguarded the context save at %x' % guard)
-    # 3: -mgeneral-regs-only removed from the unit of vApplicationIRQHandler.
-    unit = image.unit(image.address['vApplicationIRQHandler'])
-    changed = copy.deepcopy(commands)
-    for entry in changed:
-        if str((build / entry.get('output', '')).resolve()) == str((build / unit).resolve()):
-            entry['command'] = entry['command'].replace('-mgeneral-regs-only', '')
-    _, _, _, bad, _ = check(build, elf, map_path, commands=changed)
-    assert any('-mgeneral-regs-only' in line and unit in line for line in bad), bad[:3]
-    mutations.append('removed -mgeneral-regs-only from %s' % unit.split('.dir/')[-1])
-    # 4: a task-only function that reaches FP made a candidate of the indirect calls. The entry is one whose direct
-    # calls reach FP in this image: the secondary cores' entries reach FP only through the GPU image's boot path. The
-    # unmutated image has no FP problem, so any FP line is the drop's.
-    to_fp = [key for key in reaching if any(reaches_fp(image, a, cache) for a in image.defined(*key))]
-    if to_fp:
-        key = to_fp[0]
-        reduced = {k: v for k, v in TASK_ONLY.items() if k != key}
-        _, _, _, bad, _ = check(build, elf, map_path, task_only=reduced, commands=commands)
-        assert any('uses FP' in line for line in bad), (key, bad[:3])
-        mutations.append('dropped the task-only entry of %s (%s)' % key)
-    # 5: the exclusion of the application's init hook and main dropped, where they reach FP or a unit without the flag.
-    # The unmutated image has no problem, so any line is the drop's.
-    if image.application_entries():
-        _, _, _, bad, _ = check(build, elf, map_path, commands=commands, applications=False)
-        if bad:
-            assert any('uses FP' in line or '-mgeneral-regs-only' in line for line in bad), bad[:3]
-            mutations.append('dropped the exclusion of the application entries (%s)' %
-                             ', '.join(sorted(image.name(a) for a in image.application_entries())))
-    if 'ss_python_run' in image.address:
-        callback = next(a for a in image.taken if vm_unit(image.unit(a)))
-        def escaped_callback(i):
-            i.taken[callback].add('kernel/irq-handler.c.obj')
-        _, _, _, bad, _ = check(build, elf, map_path, commands=commands, mutate=escaped_callback)
-        assert any('escapes its VM' in line for line in bad), bad[:3]
-        mutations.append('VM callback address taken by the IRQ handler')
-    assert len(mutations) >= 3, mutations
-    print('%s: %d functions reachable from the EL1 vectors, %d units built with -mgeneral-regs-only, no FP outside '
-          'the guarded task context transfers; refused: %s' % (elf.name, len(seen), len(units), '; '.join(mutations)))
-    return {'image': str(elf), 'functions': len(seen), 'units': len(units), 'context_transfers': transfers,
+    assert transfers and units, 'the walk found no context transfers or compiled C/C++ units'
+    reaching = sorted(key for key in TASK_ONLY if image.defined(*key) & image.taken.keys())
+    mutation_tests(inputs, image, seen, guard, reaching, cache, refused)
+    return {'functions': len(seen), 'units': len(units), 'context_transfers': transfers,
             'address_taken': len(image.taken), 'task_only_present': ['%s (%s)' % key for key in reaching],
-            'application_entries': sorted('%s (%s)' % (image.name(a), f) for a, f in image.application_entries().items()),
-            'mutations_refused': mutations}
+            'application_entries': sorted('%s (%s)' % (image.name(a), f) for a, f in image.application_entries().items())}
+
+
+def checker_identity():
+    import capstone
+    import elftools
+
+    files = [Path(__file__), Path(harness.__file__), Path(result_cache.__file__),
+             ROOT / 'tools/task-stack-depth.py', Path(capstone._cs._name)]
+    for module in (capstone, elftools):
+        files.extend(sorted(Path(module.__file__).parent.rglob('*.py')))
+    return result_cache.key(sys.version, *(result_cache.file_digest(path) for path in files))
+
+
+def compile_entries(commands):
+    return {(Path(entry['directory']) / entry['output']).resolve(): entry for entry in commands if entry.get('output')}
+
+
+def elf_identity(path):
+    """Hash the ELF without its Git revision record when the walk cannot observe it."""
+    from elftools.elf.elffile import ELFFile
+
+    data = path.read_bytes()
+    with io.BytesIO(data) as stream:
+        elf = ELFFile(stream)
+        symbols = elf.get_section_by_name('.symtab')
+        revisions = symbols.get_symbol_by_name('a733_source_revision') if symbols else None
+        if revisions and len(revisions) == 1:
+            offset = revision_offset(elf, symbols, revisions[0], data)
+            if offset is not None:
+                full = memoryview(data)
+                return result_cache.key(full[:offset], full[offset + 48:])
+    return result_cache.key(data)
+
+
+def revision_offset(elf, symbols, revision, data):
+    """Locate complete data words that cannot name code or supply an application entry."""
+    index = revision['st_shndx']
+    if revision['st_info']['type'] != 'STT_OBJECT' or revision['st_size'] != 48 or not isinstance(index, int):
+        return None
+    section = elf.get_section(index)
+    start = revision['st_value']
+    relative = start - section['sh_addr']
+    if (section['sh_type'] != 'SHT_PROGBITS' or section['sh_flags'] & (2 | 4 | 2048) != 2
+            or relative % 8 or not 0 <= relative <= section['sh_size'] - 48):
+        return None
+    offset = section['sh_offset'] + relative
+    record = data[offset:offset + 48]
+    if not re.fullmatch(rb'SRV1[0-9a-f]{40}[01]{2}', record[:46]) or record[46:] != bytes(2):
+        return None
+    for application in symbols.get_symbol_by_name(APPLICATION) or ():
+        base = application['st_value']
+        if base < start + 48 and start < base + application['st_size']:
+            return None
+    words = [word for word, in struct.iter_unpack('<Q', record)]
+    for number, other in enumerate(elf.iter_sections()):
+        if (number != index and other['sh_type'] != 'SHT_NOBITS'
+                and other['sh_offset'] < offset + 48 and offset < other['sh_offset'] + other['sh_size']):
+            return None
+        if other['sh_type'] == 'SHT_PROGBITS' and other['sh_flags'] & 4:
+            address, size = other['sh_addr'], other['sh_size']
+            if any(address <= word < address + size for word in words):
+                return None
+    return offset
+
+
+def image_proof(build, elf, map_path, audit, entries, identity, directory, refused):
+    map_text = map_path.read_text()
+    archive_link = build / 'CMakeFiles' / (elf.stem + '-application.dir') / 'link.txt'
+    archive_text = archive_link.read_text() if archive_link.is_file() else ''
+    ranges = map_ranges(map_text, archive_text)
+    mapped = {unit: entries.get((build / unit).resolve())
+              for unit in {unit for _, _, unit in ranges if compiled_unit(unit)}}
+    # The relink verifies the original load segments before looking up the audit result.
+    key = result_cache.key(identity, elf_identity(audit), map_text, archive_text, json.dumps(mapped, sort_keys=True))
+    # A saved walk by itself cannot supply a missing mutation witness.
+    saved = result_cache.read(directory, key) if directory and MUTATIONS <= refused.keys() else None
+    if saved and all(isinstance(saved.get(name), int) and saved[name] > 0
+                     for name in ('functions', 'units', 'context_transfers')):
+        return saved, key, True
+    flags = {unit: shlex.split(entry['command']) if entry else None for unit, entry in mapped.items()}
+    result = prove(audit, map_text, ranges, flags, refused)
+    if directory:
+        result_cache.write(directory, key, result)
+    return result, key, False
 
 
 def main():
@@ -790,6 +886,7 @@ def main():
                         help='a gate build that sets SUNSTONE_IRQ_FP_UNSAVED, configured with compile_commands.json '
                              'and built: every executable it links with configSS_IRQ_SAVES_FP 0 is walked')
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--cache', type=Path, help='reuse passing walks and require all mutation witnesses for the gate')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     named = {m.group(1) for at, part in enumerate(GATE_RUNS[0][1:], 1) if GATE_RUNS[0][at - 1] == '--walk'
@@ -797,11 +894,18 @@ def main():
     setting = {name for name, unsaved in gate_builds().items() if unsaved}
     assert setting == named, ('GATE_RUNS must walk exactly the gate builds that set SUNSTONE_IRQ_FP_UNSAVED: it walks %s, '
                               'and %s set it' % (sorted(named), sorted(setting)))
+    identity = checker_identity() if args.cache else ''
+    mutation_key = result_cache.key(identity, 'mutation witnesses')
+    refused = result_cache.read(args.cache, mutation_key) if args.cache else None
+    refused = refused or {}
+    reuse_mutations = MUTATIONS <= refused.keys()
     results, configured, walked = [], {}, set()
     for build in args.walk:
         assert (build / 'compile_commands.json').is_file(), 'no compile_commands.json in %s' % build
         assert cache_sets_unsaved(build), '%s does not set SUNSTONE_IRQ_FP_UNSAVED' % build
-        for target, elf, map_path, value in linked_images(build):
+        commands = json.loads((build / 'compile_commands.json').read_text())
+        entries = compile_entries(commands)
+        for target, elf, map_path, value in linked_images(build, commands):
             if value != '0':
                 continue
             configured.setdefault(target, set()).add(str(build))
@@ -810,12 +914,25 @@ def main():
             assert map_path and map_path.is_file(), 'no linker map for %s' % elf
             with tempfile.TemporaryDirectory(dir=args.output) as scratch:
                 audit = relocation_image(build, target, elf, Path(scratch).resolve())
-                result = prove(build, audit, map_path)
-            results.append(dict(result, image=str(elf), target=target, build=str(build)))
+                result, key, reused = image_proof(build, elf, map_path, audit, entries, identity, args.cache, refused)
+            results.append(dict(result, image=str(elf), target=target, build=str(build), key=key, reused=reused))
+            print('%s: %d functions reachable from the EL1 vectors, %d units built with -mgeneral-regs-only, '
+                  '%d guarded context transfer instructions%s' %
+                  (elf.name, result['functions'], result['units'], result['context_transfers'],
+                   ' (cached)' if reused else ''), flush=True)
             walked.add(target)
     unwalked = sorted(set(configured) - walked)
     assert not unwalked, ('these executables link a port with configSS_IRQ_SAVES_FP 0, but no build given to the check '
                           'built them: %s' % ', '.join(unwalked))
+    required = MUTATIONS if args.cache else BASIC_MUTATIONS
+    assert required <= refused.keys(), ('no image demonstrated these checker mutations: %s' %
+                                        ', '.join(sorted(required - refused.keys())))
+    if args.cache:
+        if not reuse_mutations:
+            result_cache.write(args.cache, mutation_key, refused)
+    (args.output / 'mutations.json').write_text(json.dumps(refused, indent=1))
+    for name, witness in refused.items():
+        print('PASS mutation %s: %s%s' % (name, witness, ' (cached)' if reuse_mutations else ''))
     (args.output / 'result.json').write_text(json.dumps(results, indent=1))
     print('PASS exception code uses general registers only in %d images of %d executables with configSS_IRQ_SAVES_FP 0'
           % (len(results), len(walked)))
