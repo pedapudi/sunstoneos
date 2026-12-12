@@ -2,7 +2,7 @@
 #include "../apps/os/bluetooth-classic.c"
 #include <assert.h>
 
-SS_BLUETOOTH_CLASSIC_PROFILES(1, 2, 1, SS_CLASSIC_HID | SS_CLASSIC_SPP, 2, 64);
+SS_BLUETOOTH_CLASSIC_PROFILES_TX(1, 2, 1, SS_CLASSIC_HID | SS_CLASSIC_SPP, 2, 12, 64);
 
 static struct bt_hci controller;
 static unsigned notice, refusal, secure;
@@ -165,12 +165,14 @@ int bt_l2cap_send(struct bt_l2cap *q, uint64_t channel, const uint8_t *p, size_t
 int bt_rfcomm_send(struct bt_rfcomm *q, const uint8_t *p, size_t n, uint64_t bound, uint64_t *serial)
 {
     assert(q == &classic.serial && p && n && bound && serial);
-    for (unsigned i = 0; i < BT_RFCOMM_DATA; ++i) {
-        if (q->tx[i].state == BT_RFCOMM_FREE) {
-            q->tx[i].serial = q->next_serial++;
-            q->tx[i].length = n;
-            q->tx[i].state = BT_RFCOMM_QUEUED;
-            *serial = q->tx[i].serial;
+    struct bt_rfcomm_buffer *slots = q->transmit ? q->transmit : q->tx;
+    const unsigned count = q->transmit ? q->transmit_count : BT_RFCOMM_DATA;
+    for (unsigned i = 0; i < count; ++i) {
+        if (slots[i].state == BT_RFCOMM_FREE) {
+            slots[i].serial = q->next_serial++;
+            slots[i].length = n;
+            slots[i].state = BT_RFCOMM_QUEUED;
+            *serial = slots[i].serial;
             return 1;
         }
     }
@@ -191,9 +193,11 @@ int bt_rfcomm_release_receive(struct bt_rfcomm *q, uint64_t serial)
 
 const struct bt_rfcomm_buffer *bt_rfcomm_result(const struct bt_rfcomm *q)
 {
+    const struct bt_rfcomm_buffer *slots = q->transmit ? q->transmit : q->tx;
+    const unsigned count = q->transmit ? q->transmit_count : BT_RFCOMM_DATA;
     const struct bt_rfcomm_buffer *first = NULL;
-    for (unsigned i = 0; i < BT_RFCOMM_DATA; ++i) {
-        const struct bt_rfcomm_buffer *b = &q->tx[i];
+    for (unsigned i = 0; i < count; ++i) {
+        const struct bt_rfcomm_buffer *b = &slots[i];
         if ((b->state == BT_RFCOMM_RETIRED || b->state == BT_RFCOMM_CANCELLED) &&
             (!first || b->serial < first->serial))
             first = b;
@@ -203,10 +207,12 @@ const struct bt_rfcomm_buffer *bt_rfcomm_result(const struct bt_rfcomm *q)
 
 int bt_rfcomm_release_result(struct bt_rfcomm *q, uint64_t serial)
 {
-    for (unsigned i = 0; i < BT_RFCOMM_DATA; ++i) {
-        if (q->tx[i].serial == serial &&
-            (q->tx[i].state == BT_RFCOMM_RETIRED || q->tx[i].state == BT_RFCOMM_CANCELLED)) {
-            q->tx[i] = (struct bt_rfcomm_buffer){0};
+    struct bt_rfcomm_buffer *slots = q->transmit ? q->transmit : q->tx;
+    const unsigned count = q->transmit ? q->transmit_count : BT_RFCOMM_DATA;
+    for (unsigned i = 0; i < count; ++i) {
+        if (slots[i].serial == serial &&
+            (slots[i].state == BT_RFCOMM_RETIRED || slots[i].state == BT_RFCOMM_CANCELLED)) {
+            slots[i] = (struct bt_rfcomm_buffer){0};
             return 1;
         }
     }
@@ -217,8 +223,14 @@ static void spp_tx_pipeline(void)
 {
     /* Negotiated RFCOMM MTU below the declared payload ceiling (e.g. 48 < 64,
      * mirroring 1012 < SS_CLASSIC_SPP_FRAME_MAX=1019 on the board): applications
-     * must query ss_classic_tx_mtu() instead of assuming the declared ceiling. */
+     * must query ss_classic_tx_mtu() instead of assuming the declared ceiling.
+     * Declared transmit_slots (12) capped by controller ACL buffers (6 > 4)
+     * pipelines 6 frames in flight before backpressure. */
     const unsigned negotiated_mtu = 48;
+    enum { TX_WINDOW = 6 };
+    static struct bt_rfcomm_buffer tx_slots[TX_WINDOW];
+    memset(tx_slots, 0, sizeof(tx_slots));
+    assert(ss_bluetooth_classic.transmit_slots == 12);
     controller.transport.now = 100;
     classic.acl.hci = &controller;
     classic.profile = SS_CLASSIC_SPP;
@@ -231,6 +243,7 @@ static void spp_tx_pipeline(void)
     classic.serial = (struct bt_rfcomm){
         .link = 1, .mtu = (uint16_t)negotiated_mtu, .dlci = 2,
         .phase = BT_RFCOMM_OPEN, .next_serial = 1,
+        .transmit = tx_slots, .transmit_count = TX_WINDOW,
         .receive = classic.serial.default_receive, .receive_count = BT_RFCOMM_DATA,
     };
     assert(ss_classic_tx_mtu() == 0);
@@ -244,23 +257,23 @@ static void spp_tx_pipeline(void)
     /* Sending the declared payload_bytes ceiling fails when negotiated MTU is smaller. */
     assert(ss_classic_send(payload, sizeof(payload), 1000) == -1);
     assert(ss_classic_send(payload, negotiated_mtu + 1u, 1000) == -1);
-    /* Sizing writes to ss_classic_tx_mtu() succeeds and pipelines up to BT_RFCOMM_DATA. */
+    /* Sizing writes to ss_classic_tx_mtu() succeeds and pipelines all TX_WINDOW (6 > 4) frames. */
     classic.state = ACTIVE;
     classic.connected = 1;
-    for (unsigned i = 0; i < BT_RFCOMM_DATA; ++i) {
+    for (unsigned i = 0; i < TX_WINDOW; ++i) {
         const unsigned wakes = notice;
         assert(ss_classic_send(payload, ss_classic_tx_mtu(), 1000) == 1);
         assert(atomic_load(&classic.output_pending) == 1);
         assert(send_output() == 1);
         assert(atomic_load(&classic.output_pending) == 0 && notice == wakes + 1);
     }
-    /* A fifth frame stays queued in output_pending until a slot retires. */
+    /* A seventh frame stays queued in output_pending until a slot retires. */
     assert(ss_classic_send(payload, ss_classic_tx_mtu(), 1000) == 1);
     assert(send_output() == 0 && atomic_load(&classic.output_pending) == 1);
 
     /* Retire two frames at once; serial_events drains both in order and frees slots. */
-    classic.serial.tx[0].state = BT_RFCOMM_RETIRED;
-    classic.serial.tx[1].state = BT_RFCOMM_RETIRED;
+    tx_slots[0].state = BT_RFCOMM_RETIRED;
+    tx_slots[1].state = BT_RFCOMM_RETIRED;
     assert(serial_events() == 1);
     for (unsigned i = 0; i < 2; ++i) {
         const struct ss_classic_event *e = ss_classic_event();
@@ -268,7 +281,7 @@ static void spp_tx_pipeline(void)
         assert(ss_classic_event_release(e) == 1);
     }
     assert(ss_classic_event() == NULL);
-    /* The fifth frame now enters bt_rfcomm immediately. */
+    /* The seventh frame now enters bt_rfcomm immediately. */
     assert(send_output() == 1 && atomic_load(&classic.output_pending) == 0);
 
     /* Disconnect clears ss_classic_tx_mtu() back to zero and refuses further sends. */

@@ -488,7 +488,9 @@ static int maintain(struct bt_avdtp *q)
     if((s && s->state==BT_L2CAP_QUARANTINED) || (m && m->state==BT_L2CAP_QUARANTINED))return fail(q,BT_AVDTP_LOWER);
     if(q->tx_serial) {
         const struct bt_l2cap_pdu *p=0;
-        for(unsigned i=0;i<BT_L2CAP_PDUS;++i)if(q->l2cap->tx[i].state!=BT_L2CAP_FREE && q->l2cap->tx[i].serial==q->tx_serial)p=&q->l2cap->tx[i];
+        const struct bt_l2cap_pdu *tx=bt_l2cap_tx_pdus_const(q->l2cap);
+        const unsigned tx_count=bt_l2cap_tx_count(q->l2cap);
+        for(unsigned i=0;i<tx_count;++i)if(tx[i].state!=BT_L2CAP_FREE && tx[i].serial==q->tx_serial)p=&tx[i];
         if(!p || p->channel!=q->signal)return fail(q,BT_AVDTP_IDENTITY);
         /* A response on a confirmed closed channel ends without delivery. */
         if(p->state==BT_L2CAP_FAILED && !(s->state==BT_L2CAP_CLOSED && !p->leases))return fail(q,BT_AVDTP_LOWER);
@@ -504,8 +506,10 @@ static int maintain(struct bt_avdtp *q)
         return fail(q,BT_AVDTP_EXPIRED);
     if(q->source && m) {
         /* The L2CAP TX pool already retains each pipelined media packet. */
-        for(unsigned i=0;i<BT_L2CAP_PDUS;++i) {
-            const struct bt_l2cap_pdu *p=&q->l2cap->tx[i];
+        const struct bt_l2cap_pdu *tx=bt_l2cap_tx_pdus_const(q->l2cap);
+        const unsigned tx_count=bt_l2cap_tx_count(q->l2cap);
+        for(unsigned i=0;i<tx_count;++i) {
+            const struct bt_l2cap_pdu *p=&tx[i];
             if(p->channel!=q->media)continue;
             if(p->state==BT_L2CAP_FAILED && (m->state!=BT_L2CAP_CLOSED || p->leases))
                 return fail(q,BT_AVDTP_LOWER);

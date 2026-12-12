@@ -58,6 +58,8 @@ struct bt_rfcomm {
     enum bt_rfcomm_phase phase;
     enum bt_rfcomm_error error;
     struct bt_rfcomm_buffer tx[BT_RFCOMM_SLOTS];
+    struct bt_rfcomm_buffer *transmit;
+    unsigned transmit_count;
     struct bt_rfcomm_rx_slot *receive;
     unsigned receive_count;
     struct bt_rfcomm_rx_slot default_receive[BT_RFCOMM_DATA];
@@ -90,6 +92,12 @@ int bt_rfcomm_begin(struct bt_rfcomm *,struct bt_rfcomm_registry *,
 /* As above with a verified per-channel Basic L2CAP receive MTU. Zero uses
  * the L2CAP owner's default. Optional receive slots carry the advertised
  * credits and must stay disjoint and owned until bt_rfcomm_release succeeds. */
+/* As above with optional caller-provided receive and data transmit buffers.
+ * Both arrays must stay disjoint and owned until bt_rfcomm_release succeeds. */
+int bt_rfcomm_begin_with_buffers(struct bt_rfcomm *,struct bt_rfcomm_registry *,
+    const struct bt_sdp *,unsigned record,unsigned endpoint,uint16_t mtu,uint16_t receive_mtu,
+    struct bt_rfcomm_rx_slot *,unsigned receive_count,
+    struct bt_rfcomm_buffer *,unsigned transmit_count,uint64_t deadline);
 int bt_rfcomm_begin_with_receive(struct bt_rfcomm *,struct bt_rfcomm_registry *,
     const struct bt_sdp *,unsigned record,unsigned endpoint,uint16_t mtu,uint16_t receive_mtu,
     struct bt_rfcomm_rx_slot *,unsigned receive_count,uint64_t deadline);

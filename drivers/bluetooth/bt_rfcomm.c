@@ -13,10 +13,25 @@ static int lower_disjoint(const struct bt_l2cap *l,const void *p,size_t n)
     if(l->state==BT_L2CAP_OFF)return 1;
     return bt_acl_lower_disjoint(l->acl,p,n);
 }
+static struct bt_rfcomm_buffer *tx_data(struct bt_rfcomm *q)
+{ return q->transmit ? q->transmit : q->tx; }
+static const struct bt_rfcomm_buffer *tx_data_const(const struct bt_rfcomm *q)
+{ return q->transmit ? q->transmit : q->tx; }
+static unsigned tx_data_count(const struct bt_rfcomm *q)
+{ return q->transmit ? q->transmit_count : BT_RFCOMM_DATA; }
+static unsigned tx_total(const struct bt_rfcomm *q)
+{ return tx_data_count(q) + BT_RFCOMM_CONTROL; }
+static struct bt_rfcomm_buffer *tx_at(struct bt_rfcomm *q, unsigned i)
+{
+    const unsigned n = tx_data_count(q);
+    return i < n ? &tx_data(q)[i] : &q->tx[BT_RFCOMM_DATA + (i - n)];
+}
 int bt_rfcomm_storage_disjoint(const struct bt_rfcomm *q,const void *p,size_t n)
 {
     return bt_range_disjoint_empty(p,n,q,sizeof(*q)) &&
-        bt_range_disjoint_empty(p,n,q->receive,(size_t)q->receive_count*sizeof(*q->receive));
+        bt_range_disjoint_empty(p,n,q->receive,(size_t)q->receive_count*sizeof(*q->receive)) &&
+        bt_range_disjoint_empty(p,n,q->transmit && q->transmit!=q->tx ? q->transmit : NULL,
+            q->transmit && q->transmit!=q->tx ? (size_t)q->transmit_count*sizeof(*q->transmit) : 0);
 }
 static int external(const struct bt_rfcomm *q,const void *p,size_t n)
 {
@@ -81,9 +96,10 @@ int bt_rfcomm_admit(void *p,uint64_t link,uint16_t psm,unsigned incoming)
     }
     return incoming ? 0 : -1;
 }
-int bt_rfcomm_begin_with_receive(struct bt_rfcomm *q,struct bt_rfcomm_registry *r,const struct bt_sdp *s,
+int bt_rfcomm_begin_with_buffers(struct bt_rfcomm *q,struct bt_rfcomm_registry *r,const struct bt_sdp *s,
     unsigned record,unsigned endpoint,uint16_t mtu,uint16_t receive_mtu,
-    struct bt_rfcomm_rx_slot *receive,unsigned receive_count,uint64_t bound)
+    struct bt_rfcomm_rx_slot *receive,unsigned receive_count,
+    struct bt_rfcomm_buffer *transmit,unsigned transmit_count,uint64_t bound)
 {
     if(!q || !r || !s || !r->l2cap || q->phase!=BT_RFCOMM_OFF || r->l2cap->state!=BT_L2CAP_ACTIVE ||
        r->l2cap->authorize!=bt_rfcomm_admit || r->l2cap->context!=r || s->l2cap!=r->l2cap ||
@@ -92,12 +108,20 @@ int bt_rfcomm_begin_with_receive(struct bt_rfcomm *q,struct bt_rfcomm_registry *
        !bt_range_disjoint_empty(q,sizeof(*q),r->session,r->sessions*sizeof(*r->session)) || !bt_range_disjoint_empty(q,sizeof(*q),s,sizeof(*s)) ||
        !lower_disjoint(r->l2cap,q,sizeof(*q)) || !registry_disjoint(r))return -1;
     if((receive != NULL) != (receive_count != 0))return -1;
+    if((transmit != NULL) != (transmit_count != 0))return -1;
     const size_t bytes=(size_t)receive_count*sizeof(*receive);
+    const size_t tx_bytes=(size_t)transmit_count*sizeof(*transmit);
     if(receive && (!bt_classic_span(receive,receive_count,struct bt_rfcomm_rx_slot) ||
        !bt_range_disjoint(receive,bytes,q,sizeof(*q)) || !bt_range_disjoint(receive,bytes,s,sizeof(*s)) ||
        !bt_range_disjoint(receive,bytes,r,sizeof(*r)) ||
        !bt_range_disjoint(receive,bytes,r->session,r->sessions*sizeof(*r->session)) ||
        !lower_disjoint(r->l2cap,receive,bytes)))return -1;
+    if(transmit && (!bt_classic_span(transmit,transmit_count,struct bt_rfcomm_buffer) ||
+       !bt_range_disjoint(transmit,tx_bytes,q,sizeof(*q)) || !bt_range_disjoint(transmit,tx_bytes,s,sizeof(*s)) ||
+       !bt_range_disjoint(transmit,tx_bytes,r,sizeof(*r)) ||
+       !bt_range_disjoint(transmit,tx_bytes,r->session,r->sessions*sizeof(*r->session)) ||
+       (receive && !bt_range_disjoint(transmit,tx_bytes,receive,bytes)) ||
+       !lower_disjoint(r->l2cap,transmit,tx_bytes)))return -1;
     const struct bt_sdp_record *rec=bt_sdp_record(s,record);
     if(!rec || !rec->matches_class || endpoint>=rec->endpoints)return -1;
     const struct bt_sdp_endpoint *ep=&rec->endpoint[endpoint];
@@ -107,13 +131,15 @@ int bt_rfcomm_begin_with_receive(struct bt_rfcomm *q,struct bt_rfcomm_registry *
     for(unsigned i=0;i<r->sessions;++i) {
         if(!r->session[i]){if(slot==r->sessions)slot=i;continue;}
         if(r->session[i]->link==s->link || !bt_rfcomm_storage_disjoint(r->session[i],q,sizeof(*q)) ||
-           (receive && !bt_rfcomm_storage_disjoint(r->session[i],receive,bytes)))return -1;
+           (receive && !bt_rfcomm_storage_disjoint(r->session[i],receive,bytes)) ||
+           (transmit && !bt_rfcomm_storage_disjoint(r->session[i],transmit,tx_bytes)))return -1;
     }
     if(slot==r->sessions)return 0;
     for(unsigned i=0;i<r->l2cap->channel_count;++i)if(r->l2cap->channels[i].state!=BT_L2CAP_UNUSED &&
        r->l2cap->channels[i].link==s->link && r->l2cap->channels[i].psm==3)return -1;
     *q=(struct bt_rfcomm){.registry=r,.l2cap=r->l2cap,.link=s->link,.deadline=bound,.mtu=mtu,
         .server=ep->rfcomm_channel,.dlci=(uint8_t)(ep->rfcomm_channel*2),.service_uuid=s->service_uuid,.next_serial=1,
+        .transmit=transmit ? transmit : q->tx,.transmit_count=transmit ? transmit_count : BT_RFCOMM_DATA,
         .receive=receive ? receive : q->default_receive,.receive_count=receive ? receive_count : BT_RFCOMM_DATA};
     r->session[slot]=q;
     uint64_t identity;
@@ -121,11 +147,16 @@ int bt_rfcomm_begin_with_receive(struct bt_rfcomm *q,struct bt_rfcomm_registry *
     int result=bt_l2cap_open_with_mtu(r->l2cap,q->link,3,receive_mtu,bound,&identity);
     if(result!=1){r->session[slot]=0;*q=(struct bt_rfcomm){0};return result;}
     for(unsigned i=0;i<receive_count;++i)receive[i]=(struct bt_rfcomm_rx_slot){0};
+    for(unsigned i=0;i<transmit_count;++i)transmit[i]=(struct bt_rfcomm_buffer){0};
     q->channel=identity;q->phase=BT_RFCOMM_OPENING;return 1;
 }
+int bt_rfcomm_begin_with_receive(struct bt_rfcomm *q,struct bt_rfcomm_registry *r,const struct bt_sdp *s,
+    unsigned record,unsigned endpoint,uint16_t mtu,uint16_t receive_mtu,
+    struct bt_rfcomm_rx_slot *receive,unsigned receive_count,uint64_t bound)
+{return bt_rfcomm_begin_with_buffers(q,r,s,record,endpoint,mtu,receive_mtu,receive,receive_count,NULL,0,bound);}
 int bt_rfcomm_begin(struct bt_rfcomm *q,struct bt_rfcomm_registry *r,const struct bt_sdp *s,
     unsigned record,unsigned endpoint,uint16_t mtu,uint64_t bound)
-{return bt_rfcomm_begin_with_receive(q,r,s,record,endpoint,mtu,0,NULL,0,bound);}
+{return bt_rfcomm_begin_with_buffers(q,r,s,record,endpoint,mtu,0,NULL,0,NULL,0,bound);}
 int bt_rfcomm_listen(struct bt_rfcomm *q,struct bt_rfcomm_registry *r,uint64_t link,
     uint16_t uuid,uint8_t server,uint16_t mtu,uint64_t bound)
 {
@@ -146,6 +177,7 @@ int bt_rfcomm_listen(struct bt_rfcomm *q,struct bt_rfcomm_registry *r,uint64_t l
         r->l2cap->channels[i].link==link && r->l2cap->channels[i].psm==3)return -1;
     *q=(struct bt_rfcomm){.registry=r,.l2cap=r->l2cap,.link=link,.deadline=bound,.mtu=mtu,
         .server=server,.dlci=(uint8_t)(server*2),.service_uuid=uuid,.next_serial=1,
+        .transmit=q->tx,.transmit_count=BT_RFCOMM_DATA,
         .receive=q->default_receive,.receive_count=BT_RFCOMM_DATA,
         .incoming=1,.phase=BT_RFCOMM_LISTENING};r->session[slot]=q;return 1;
 }
@@ -176,8 +208,14 @@ static int length_get(const uint8_t *p,size_t n,unsigned *value,unsigned *width)
 }
 static struct bt_rfcomm_buffer *free_tx(struct bt_rfcomm *q,unsigned data)
 {
-    unsigned first=data ? 0 : BT_RFCOMM_DATA,end=data ? BT_RFCOMM_DATA : BT_RFCOMM_SLOTS;
-    for(unsigned i=first;i<end;++i)if(q->tx[i].state==BT_RFCOMM_FREE)return &q->tx[i];return 0;
+    if(data) {
+        struct bt_rfcomm_buffer *slots=tx_data(q);
+        const unsigned count=tx_data_count(q);
+        for(unsigned i=0;i<count;++i)if(slots[i].state==BT_RFCOMM_FREE)return &slots[i];
+        return 0;
+    }
+    for(unsigned i=BT_RFCOMM_DATA;i<BT_RFCOMM_SLOTS;++i)if(q->tx[i].state==BT_RFCOMM_FREE)return &q->tx[i];
+    return 0;
 }
 static int frame(struct bt_rfcomm *q,unsigned dlci,unsigned control,unsigned cr,const uint8_t *p,
     unsigned n,unsigned grant,unsigned action,uint64_t deadline,uint64_t *serial)
@@ -249,10 +287,13 @@ static void measure_receive(struct bt_rfcomm *q)
 #endif
 static int transmit_results(struct bt_rfcomm *q)
 {
-    for(unsigned i=0;i<BT_RFCOMM_SLOTS;++i) {
-        struct bt_rfcomm_buffer *b=&q->tx[i];if(b->state!=BT_RFCOMM_SUBMITTED)continue;
+    const struct bt_l2cap_pdu *l2tx=bt_l2cap_tx_pdus_const(q->l2cap);
+    const unsigned l2tx_count=bt_l2cap_tx_count(q->l2cap);
+    const unsigned slots=tx_total(q);
+    for(unsigned i=0;i<slots;++i) {
+        struct bt_rfcomm_buffer *b=tx_at(q,i);if(b->state!=BT_RFCOMM_SUBMITTED)continue;
         const struct bt_l2cap_pdu *p=0;
-        for(unsigned j=0;j<BT_L2CAP_PDUS;++j)if(q->l2cap->tx[j].state!=BT_L2CAP_FREE && q->l2cap->tx[j].serial==b->lower_serial)p=&q->l2cap->tx[j];
+        for(unsigned j=0;j<l2tx_count;++j)if(l2tx[j].state!=BT_L2CAP_FREE && l2tx[j].serial==b->lower_serial)p=&l2tx[j];
         if(!p || p->channel!=q->channel)return fault(q,BT_RFCOMM_LOWER);
         if(!b->accepted && p->accepted==p->length) {
             b->accepted=1;
@@ -284,10 +325,11 @@ static int transmit_results(struct bt_rfcomm *q)
 }
 static int submit(struct bt_rfcomm *q)
 {
+    const unsigned slots=tx_total(q);
     for(;;) {
         struct bt_rfcomm_buffer *b=0;
-        for(unsigned i=0;i<BT_RFCOMM_SLOTS;++i) {
-            struct bt_rfcomm_buffer *t=&q->tx[i];if(t->state!=BT_RFCOMM_QUEUED)continue;
+        for(unsigned i=0;i<slots;++i) {
+            struct bt_rfcomm_buffer *t=tx_at(q,i);if(t->state!=BT_RFCOMM_QUEUED)continue;
             if(t->action==DATA) {
                 if(q->phase!=BT_RFCOMM_OPEN || clock_now(q)>=t->deadline){t->state=BT_RFCOMM_CANCELLED;continue;}
                 if(!q->tx_credits)continue;
@@ -377,8 +419,9 @@ static void enter_close(struct bt_rfcomm *q,uint64_t bound)
 {
     if(q->phase==BT_RFCOMM_CLOSING && q->close_deadline<bound)bound=q->close_deadline;
     q->phase=BT_RFCOMM_CLOSING;q->close_deadline=bound;done(q,0);
-    for(unsigned i=0;i<BT_RFCOMM_SLOTS;++i) {
-        struct bt_rfcomm_buffer *b=&q->tx[i];
+    const unsigned slots=tx_total(q);
+    for(unsigned i=0;i<slots;++i) {
+        struct bt_rfcomm_buffer *b=tx_at(q,i);
         if(b->state!=BT_RFCOMM_QUEUED || b->action==PEER_CLOSE)continue;
         q->reserved_credits-=b->grant;
         if(b->action==DATA)b->state=BT_RFCOMM_CANCELLED;else *b=(struct bt_rfcomm_buffer){0};
@@ -445,14 +488,15 @@ static int close_lower(struct bt_rfcomm *q,const struct bt_l2cap_channel *c)
 {
     if(clock_now(q)>=q->close_deadline)return fault(q,BT_RFCOMM_EXPIRED);
     unsigned submitted=0;
-    for(unsigned i=0;i<BT_RFCOMM_SLOTS;++i)submitted+=q->tx[i].state==BT_RFCOMM_SUBMITTED;
+    const unsigned slots=tx_total(q);
+    for(unsigned i=0;i<slots;++i)submitted+=tx_at(q,i)->state==BT_RFCOMM_SUBMITTED;
     if(c->state==BT_L2CAP_OPEN && q->wire_closed && !q->closing_lower && !submitted) {
         int result=bt_l2cap_close(q->l2cap,q->channel,q->close_deadline);
         if(result<0)return fault(q,BT_RFCOMM_LOWER);if(result==1)q->closing_lower=1;
     }
     if(c->state==BT_L2CAP_CLOSED && c->completion==BT_L2CAP_CONFIRMED) {
-        for(unsigned i=0;i<BT_RFCOMM_SLOTS;++i) {
-            struct bt_rfcomm_buffer *b=&q->tx[i];
+        for(unsigned i=0;i<slots;++i) {
+            struct bt_rfcomm_buffer *b=tx_at(q,i);
             if(b->state==BT_RFCOMM_SUBMITTED)return 1;
             if(b->state==BT_RFCOMM_QUEUED) {
                 if(b->action==DATA)b->state=BT_RFCOMM_CANCELLED;else *b=(struct bt_rfcomm_buffer){0};
@@ -551,10 +595,14 @@ const struct bt_rfcomm_buffer *bt_rfcomm_receive(const struct bt_rfcomm *q)
 const struct bt_rfcomm_buffer *bt_rfcomm_result(const struct bt_rfcomm *q)
 {
     const struct bt_rfcomm_buffer *first=NULL;
-    if(q)for(unsigned i=0;i<BT_RFCOMM_DATA;++i) {
-        const struct bt_rfcomm_buffer *frame=&q->tx[i];
-        if((frame->state==BT_RFCOMM_RETIRED || frame->state==BT_RFCOMM_CANCELLED) &&
-           (!first || frame->serial<first->serial))first=frame;
+    if(q) {
+        const struct bt_rfcomm_buffer *slots=tx_data_const(q);
+        const unsigned count=tx_data_count(q);
+        for(unsigned i=0;i<count;++i) {
+            const struct bt_rfcomm_buffer *frame=&slots[i];
+            if((frame->state==BT_RFCOMM_RETIRED || frame->state==BT_RFCOMM_CANCELLED) &&
+               (!first || frame->serial<first->serial))first=frame;
+        }
     }
     return first;
 }
@@ -570,9 +618,11 @@ int bt_rfcomm_release_receive(struct bt_rfcomm *q,uint64_t serial)
 int bt_rfcomm_release_result(struct bt_rfcomm *q,uint64_t serial)
 {
     if(!q || !serial)return -1;
-    for(unsigned i=0;i<BT_RFCOMM_DATA;++i)if(q->tx[i].serial==serial &&
-       (q->tx[i].state==BT_RFCOMM_RETIRED || q->tx[i].state==BT_RFCOMM_CANCELLED))
-        {q->tx[i]=(struct bt_rfcomm_buffer){0};return 1;}
+    struct bt_rfcomm_buffer *slots=tx_data(q);
+    const unsigned count=tx_data_count(q);
+    for(unsigned i=0;i<count;++i)if(slots[i].serial==serial &&
+       (slots[i].state==BT_RFCOMM_RETIRED || slots[i].state==BT_RFCOMM_CANCELLED))
+        {slots[i]=(struct bt_rfcomm_buffer){0};return 1;}
     return -1;
 }
 int bt_rfcomm_close(struct bt_rfcomm *q,uint64_t bound)
@@ -588,7 +638,8 @@ int bt_rfcomm_close(struct bt_rfcomm *q,uint64_t bound)
 int bt_rfcomm_release(struct bt_rfcomm *q)
 {
     if(!q || q->phase!=BT_RFCOMM_CLOSED)return -1;
-    for(unsigned i=0;i<BT_RFCOMM_SLOTS;++i)if(q->tx[i].state!=BT_RFCOMM_FREE)return 0;
+    const unsigned slots=tx_total(q);
+    for(unsigned i=0;i<slots;++i)if(tx_at(q,i)->state!=BT_RFCOMM_FREE)return 0;
     for(unsigned i=0;i<q->receive_count;++i)if(q->receive[i].frame.state!=BT_RFCOMM_FREE)return 0;
     for(unsigned i=0;i<q->registry->sessions;++i)if(q->registry->session[i]==q) {
         q->registry->session[i]=0;*q=(struct bt_rfcomm){0};return 1;

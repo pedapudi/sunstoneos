@@ -86,7 +86,7 @@ struct ss_classic_event {
  * it can consume and the maximum size of a report or descriptor it needs. */
 struct ss_bluetooth_classic {
     uint32_t links, channels, synchronous_links, pairings;
-    uint32_t profiles, events, payload_bytes;
+    uint32_t profiles, events, transmit_slots, payload_bytes;
     struct ss_classic_event *event_storage;
     uint8_t *payload_storage;
     uint8_t *output_storage;
@@ -102,11 +102,20 @@ extern const struct ss_bluetooth_classic ss_bluetooth_classic;
     }
 
 /* Generic radio service registration. The one authenticated peer and the
- * active profile are selected by the app through ss_classic_connect. */
+ * active profile are selected by the app through ss_classic_connect.
+ * transmit_slots declares the outbound SPP frame window (bounded at run time
+ * by the controller's reported Classic ACL buffer count); the two-argument
+ * profile macros default transmit_slots to events. */
 #define SS_BLUETOOTH_CLASSIC_PROFILES(links_, channels_, pairings_, profiles_, events_, payload_) \
-    SS_BLUETOOTH_CLASSIC_SYNC_PROFILES(links_, channels_, 0, pairings_, profiles_, events_, payload_)
+    SS_BLUETOOTH_CLASSIC_SYNC_PROFILES_TX(links_, channels_, 0, pairings_, profiles_, events_, events_, payload_)
+
+#define SS_BLUETOOTH_CLASSIC_PROFILES_TX(links_, channels_, pairings_, profiles_, events_, transmit_, payload_) \
+    SS_BLUETOOTH_CLASSIC_SYNC_PROFILES_TX(links_, channels_, 0, pairings_, profiles_, events_, transmit_, payload_)
 
 #define SS_BLUETOOTH_CLASSIC_SYNC_PROFILES(links_, channels_, synchronous_, pairings_, profiles_, events_, payload_) \
+    SS_BLUETOOTH_CLASSIC_SYNC_PROFILES_TX(links_, channels_, synchronous_, pairings_, profiles_, events_, events_, payload_)
+
+#define SS_BLUETOOTH_CLASSIC_SYNC_PROFILES_TX(links_, channels_, synchronous_, pairings_, profiles_, events_, transmit_, payload_) \
     static struct ss_classic_event ss_classic_events_[(events_)]; \
     static uint8_t ss_classic_payloads_[(size_t)(events_) * (payload_)]; \
     static uint8_t ss_classic_output_[(size_t)(payload_) + SS_CLASSIC_AUDIO_HEADER]; \
@@ -114,7 +123,8 @@ extern const struct ss_bluetooth_classic ss_bluetooth_classic;
     const struct ss_bluetooth_classic ss_bluetooth_classic = { \
         .links = (links_), .channels = (channels_), .synchronous_links = (synchronous_), \
         .pairings = (pairings_), .profiles = (profiles_), \
-        .events = (events_), .payload_bytes = (payload_), .event_storage = ss_classic_events_, \
+        .events = (events_), .transmit_slots = (transmit_), .payload_bytes = (payload_), \
+        .event_storage = ss_classic_events_, \
         .payload_storage = ss_classic_payloads_, .output_storage = ss_classic_output_, .bond_storage = ss_classic_bonds_ \
     }
 
@@ -172,7 +182,7 @@ int ss_classic_disconnect(uint64_t timeout_us);
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
 struct ss_classic_spp_measurement {
     uint32_t l2cap_rx_mtu, l2cap_tx_mtu, rfcomm_mtu, rfcomm_receive_slots;
-    uint32_t hci_acl_tx_mtu, hci_acl_tx_slots, hci_acl_sampled_tx_peak, reserved;
+    uint32_t hci_acl_tx_mtu, hci_acl_tx_slots, hci_acl_sampled_tx_peak, rfcomm_transmit_slots;
     uint64_t rx_frames, credit_grant_frames, credits_granted;
     uint64_t empty_credit_windows, empty_credit_us, empty_credit_max_us;
 };

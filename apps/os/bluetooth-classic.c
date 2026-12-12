@@ -41,6 +41,9 @@ static struct {
     struct bt_sdp discovery;
     struct bt_rfcomm serial;
     struct bt_rfcomm_rx_slot *spp_receive;
+    struct bt_rfcomm_buffer *spp_transmit;
+    struct bt_l2cap_pdu *l2cap_tx;
+    unsigned spp_transmit_count, l2cap_tx_count;
     struct bt_hid_host hid;
     struct bt_classic_inquiry inquiry;
     struct bt_conn *connections;
@@ -225,20 +228,34 @@ int os_classic_init(struct bt_hci *hci, uint64_t deadline)
     if (!links || !l2links || !channels || !sessions || !classic.connections ||
         (d->pairings && !classic.keys))
         return -1;
+    if (bt_acl_init(&classic.acl, hci, links, d->links) != 1)
+        return -1;
     if (d->profiles & SS_CLASSIC_SPP) {
         classic.spp_receive = os_owner_memory((uint64_t)d->events * sizeof(*classic.spp_receive), 0, 0);
         if (!classic.spp_receive) return -1;
+        unsigned tx_slots = d->transmit_slots ? d->transmit_slots : d->events;
+        if (tx_slots > classic.acl.capacity) tx_slots = classic.acl.capacity;
+        if (tx_slots > BT_ACL_TX_SLOTS) tx_slots = BT_ACL_TX_SLOTS;
+        classic.spp_transmit_count = tx_slots;
+        classic.spp_transmit = os_owner_memory((uint64_t)tx_slots * sizeof(*classic.spp_transmit), 0, 0);
+        if (!classic.spp_transmit) return -1;
+        const unsigned l2cap_tx_slots = tx_slots + BT_RFCOMM_CONTROL;
+        if (l2cap_tx_slots > BT_L2CAP_PDUS) {
+            classic.l2cap_tx = os_owner_memory((uint64_t)l2cap_tx_slots * sizeof(*classic.l2cap_tx), 0, 0);
+            if (!classic.l2cap_tx) return -1;
+            classic.l2cap_tx_count = l2cap_tx_slots;
+        }
     }
     uint32_t mtu = SS_CLASSIC_L2CAP_MTU;
     if ((d->profiles & SS_CLASSIC_A2DP_SINK) && d->payload_bytes < SS_CLASSIC_L2CAP_MTU - SS_CLASSIC_AUDIO_HEADER)
         mtu = d->payload_bytes + SS_CLASSIC_AUDIO_HEADER;
-    if (bt_acl_init(&classic.acl, hci, links, d->links) != 1 ||
-        ((d->profiles & AUDIO_PROFILES) &&
+    if (((d->profiles & AUDIO_PROFILES) &&
          os_classic_audio_init(&classic.l2cap, enqueue, authorized, NULL) != 1) ||
         bt_rfcomm_registry_init(&classic.registry, &classic.l2cap, psm, service, NULL,
                                 sessions, d->links) != 1 ||
-        bt_l2cap_init(&classic.l2cap, &classic.acl, (uint16_t)mtu, CLASSIC_RTX_US, CLASSIC_ERTX_US,
-                     bt_rfcomm_admit, &classic.registry, l2links, channels, d->channels) != 1)
+        bt_l2cap_init_with_tx(&classic.l2cap, &classic.acl, (uint16_t)mtu, CLASSIC_RTX_US, CLASSIC_ERTX_US,
+                              bt_rfcomm_admit, &classic.registry, l2links, channels, d->channels,
+                              classic.l2cap_tx, classic.l2cap_tx_count) != 1)
         return -1;
     if (os_classic_hfp_selected() && os_classic_hfp_init(&classic.acl, &classic.security, enqueue) != 1)
         return -1;
@@ -462,7 +479,8 @@ static int open_profile(void)
         const unsigned room = ss_bluetooth_classic.payload_bytes;
         const uint16_t mtu = room < BT_RFCOMM_MTU ? (uint16_t)room : BT_RFCOMM_MTU;
         r = bt_spp_begin(&classic.serial, &classic.registry, s, mtu, classic.spp_receive,
-                         ss_bluetooth_classic.events, classic.operation_by);
+                         ss_bluetooth_classic.events, classic.spp_transmit, classic.spp_transmit_count,
+                         classic.operation_by);
     }
     if (r != 1) return r;
     if (bt_sdp_release(s) != 1) return -1;
@@ -485,6 +503,7 @@ static int serial_events(void)
         }
         classic.spp_measurement.rfcomm_mtu = s->mtu;
         classic.spp_measurement.rfcomm_receive_slots = s->receive_count;
+        classic.spp_measurement.rfcomm_transmit_slots = s->transmit_count;
         classic.spp_measurement.hci_acl_tx_mtu = classic.acl.mtu;
         classic.spp_measurement.hci_acl_tx_slots = classic.acl.capacity;
 #endif
@@ -861,7 +880,11 @@ int os_classic_step(unsigned budget, uint64_t deadline)
     if (os_classic_hfp_selected() && !classic.stopped && os_classic_hfp_service() != 1)
         return failed(PROFILE_STEP);
     if (profiles() < 0) return failed(PROFILE_STEP);
-    if (advance() < 0) return failed(OWNER_STEP);
+    const int advanced = advance();
+    if (advanced < 0) return failed(OWNER_STEP);
+    if (advanced == 1 && classic.profile == SS_CLASSIC_SPP && classic.serial.phase == BT_RFCOMM_OPEN &&
+        bt_rfcomm_pump(&classic.serial) < 0)
+        return failed(PROFILE_STEP);
     if (classic.closing && classic.state == TERMINAL && !classic.stopped) {
         if (os_classic_hfp_selected()) {
             const int audio = os_classic_hfp_close(NULL, deadline);

@@ -63,6 +63,8 @@ struct bt_l2cap {
     struct bt_l2cap_channel *channels;
     struct bt_l2cap_link *links;
     unsigned channel_count;
+    struct bt_l2cap_pdu *tx_pool;
+    unsigned tx_count;
     struct bt_l2cap_pdu tx[BT_L2CAP_PDUS], rx[BT_L2CAP_PDUS];
     struct bt_l2cap_fragment fragments[BT_ACL_TX_SLOTS];
     uint64_t next_serial, timeout_us, ertx_us, next_channel;
@@ -92,10 +94,20 @@ struct bt_l2cap {
  * signaling transport ownership. Expiry does not authorize reclamation.
  * MTU48..1024; 672 is the protocol default. Exact1 success,0 busy,-1 invalid or
  * fault,-2 exhausted lifetime identity/cache/channel capacity. */
+static inline struct bt_l2cap_pdu *bt_l2cap_tx_pdus(struct bt_l2cap *q)
+{ return q->tx_pool ? q->tx_pool : q->tx; }
+static inline const struct bt_l2cap_pdu *bt_l2cap_tx_pdus_const(const struct bt_l2cap *q)
+{ return q->tx_pool ? q->tx_pool : q->tx; }
+static inline unsigned bt_l2cap_tx_count(const struct bt_l2cap *q)
+{ return q->tx_pool ? q->tx_count : BT_L2CAP_PDUS; }
 int bt_l2cap_storage_disjoint(const struct bt_l2cap *,const void *,size_t);
 int bt_l2cap_init(struct bt_l2cap *,struct bt_acl *,uint16_t mtu,uint64_t rtx_us,uint64_t ertx_us,
                   int (*authorize)(void *,uint64_t,uint16_t,unsigned),void *context,
                   struct bt_l2cap_link *,struct bt_l2cap_channel *,unsigned channel_count);
+int bt_l2cap_init_with_tx(struct bt_l2cap *,struct bt_acl *,uint16_t mtu,uint64_t rtx_us,uint64_t ertx_us,
+                          int (*authorize)(void *,uint64_t,uint16_t,unsigned),void *context,
+                          struct bt_l2cap_link *,struct bt_l2cap_channel *,unsigned channel_count,
+                          struct bt_l2cap_pdu *tx_pool,unsigned tx_count);
 /* The initial native configured handoff may retain H4 bytes acquired before
  * upper construction. Claim this ACL once using its actual current binding;
  * no staging/partial framing or received bytes are discarded or relabeled.
