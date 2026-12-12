@@ -371,7 +371,7 @@ static int retained_copy(struct a733_video_decoder *p,uint64_t token,uint64_t d,
     struct a733_video_unit *u=&p->unit;
     if(!copy||u->failed||!p->prepared||token!=u->token||d!=u->deadline||!timely(u))return -1;
     int h=held(u);if(h!=1)return h;
-    int r=copy(cookie,token,d);
+    int r=SS_STACK_CALL(a733_video_decoder.retained_copy, copy)(cookie,token,d);
     return (r==0||r==1)&&timely(u)?r:fail(u);
 }
 
@@ -484,16 +484,19 @@ static int h264_write_allowed(uint32_t off)
     }
 }
 static int h264_admit(void *v,const struct a733_video_platform_config *c,const void *j,uint64_t d,uint64_t *t)
-{struct a733_h264_platform *p=v;return p->ops.admit(p->cookie,c,j,d,t);}
+{struct a733_h264_platform *p=v;return SS_STACK_CALL(a733_h264_platform_ops.admit, p->ops.admit)(p->cookie,c,j,d,t);}
 static int h264_memory(void *v,uint64_t t,const void *j,uint64_t d)
-{struct a733_h264_platform *p=v;return p->ops.memory(p->cookie,t,j,d);}
+{struct a733_h264_platform *p=v;return SS_STACK_CALL(a733_h264_platform_ops.memory, p->ops.memory)(p->cookie,t,j,d);}
 int a733_h264_platform_init(struct a733_h264_platform *p,const struct a733_video_platform_config *c,
  const struct a733_h264_platform_ops *o,void *cookie)
 {
     if(!p||!o||!o->admit||!o->memory||!o->copied)return 0;
+    SS_STACK_TARGET(a733_video_unit_ops.spin_now_us, 0);
+    SS_STACK_TARGET(a733_video_unit_ops.write_batch, 0);
     const struct a733_video_unit_ops unit={o->now_us,o->enter,o->leave,o->read,o->write,0,0};
     const struct a733_h264_platform_ops ops=*o;
-    if(!decoder_init(&p->decoder,c,&unit,cookie,h264_admit,h264_memory,p))return 0;
+    if(!decoder_init(&p->decoder,c,&unit,cookie,SS_STACK_BIND(a733_video_decoder.admit, h264_admit),
+        SS_STACK_BIND(a733_video_decoder.memory, h264_memory),p))return 0;
     p->ops=ops;p->cookie=cookie;p->bound=0;
     return 1;
 }
@@ -528,11 +531,19 @@ static int h264_read(void *v,uint64_t t,uint32_t off,uint32_t *x,uint64_t d)
 }
 static int h264_write(void *v,uint64_t t,uint32_t off,uint32_t x,uint64_t d)
 {struct a733_h264_platform *p=v;return codec_write(&p->decoder,t,off,4,x,d,h264_write_allowed(off));}
+static int h264_copy(void *v,uint64_t t,uint64_t d)
+{struct a733_h264_platform *p=v;return SS_STACK_CALL(a733_h264_platform_ops.copied, p->ops.copied)(p->cookie,t,d);}
 static int h264_copied(void *v,uint64_t t,uint64_t d)
-{struct a733_h264_platform *p=v;return retained_copy(&p->decoder,t,d,p->ops.copied,p->cookie);}
+{struct a733_h264_platform *p=v;return retained_copy(&p->decoder,t,d,SS_STACK_BIND(a733_video_decoder.retained_copy, h264_copy),p);}
 const struct a733_h264_ops *a733_video_platform_h264_ops(void)
 {
     static const struct a733_h264_ops ops={h264_clock,h264_acquire,h264_prepare,h264_read,h264_write,h264_copied};
+    SS_STACK_TABLE(a733_h264_ops.now_us, ops, now_us);
+    SS_STACK_TABLE(a733_h264_ops.acquire, ops, acquire);
+    SS_STACK_TABLE(a733_h264_ops.prepare, ops, prepare);
+    SS_STACK_TABLE(a733_h264_ops.read, ops, read);
+    SS_STACK_TABLE(a733_h264_ops.write, ops, write);
+    SS_STACK_TABLE(a733_h264_ops.copied, ops, copied);
     return &ops;
 }
 /* HEVC binding. Writes cover the H.265 engine registers programmed by the
@@ -549,16 +560,19 @@ static int hevc_write_allowed(uint32_t off)
     }
 }
 static int hevc_admit(void *v,const struct a733_video_platform_config *c,const void *j,uint64_t d,uint64_t *t)
-{struct a733_hevc_platform *p=v;return p->ops.admit(p->cookie,c,j,d,t);}
+{struct a733_hevc_platform *p=v;return SS_STACK_CALL(a733_hevc_platform_ops.admit, p->ops.admit)(p->cookie,c,j,d,t);}
 static int hevc_memory(void *v,uint64_t t,const void *j,uint64_t d)
-{struct a733_hevc_platform *p=v;return p->ops.memory(p->cookie,t,j,d);}
+{struct a733_hevc_platform *p=v;return SS_STACK_CALL(a733_hevc_platform_ops.memory, p->ops.memory)(p->cookie,t,j,d);}
 int a733_hevc_platform_init(struct a733_hevc_platform *p,const struct a733_video_platform_config *c,
  const struct a733_hevc_platform_ops *o,void *cookie)
 {
     if(!p||!o||!o->admit||!o->memory||!o->copied)return 0;
+    SS_STACK_TARGET(a733_video_unit_ops.spin_now_us, 0);
+    SS_STACK_TARGET(a733_video_unit_ops.write_batch, 0);
     const struct a733_video_unit_ops unit={o->now_us,o->enter,o->leave,o->read,o->write,0,0};
     const struct a733_hevc_platform_ops ops=*o;
-    if(!decoder_init(&p->decoder,c,&unit,cookie,hevc_admit,hevc_memory,p))return 0;
+    if(!decoder_init(&p->decoder,c,&unit,cookie,SS_STACK_BIND(a733_video_decoder.admit, hevc_admit),
+        SS_STACK_BIND(a733_video_decoder.memory, hevc_memory),p))return 0;
     p->ops=ops;p->cookie=cookie;p->bound=p->copy_picture=0;
     return 1;
 }
@@ -594,17 +608,23 @@ static int hevc_read(void *v,uint64_t t,uint32_t off,uint32_t *x,uint64_t d)
 static int hevc_write(void *v,uint64_t t,uint32_t off,uint32_t x,uint64_t d)
 {struct a733_hevc_platform *p=v;return codec_write(&p->decoder,t,off,4,x,d,hevc_write_allowed(off));}
 static int hevc_copy(void *v,uint64_t t,uint64_t d)
-{struct a733_hevc_platform *p=v;return p->ops.copied(p->cookie,t,p->copy_picture,d);}
+{struct a733_hevc_platform *p=v;return SS_STACK_CALL(a733_hevc_platform_ops.copied, p->ops.copied)(p->cookie,t,p->copy_picture,d);}
 static int hevc_copied(void *v,uint64_t t,unsigned picture,uint64_t d)
 {
     struct a733_hevc_platform *p=v;
     if(!p||picture>1)return -1;
     p->copy_picture=picture;
-    return retained_copy(&p->decoder,t,d,hevc_copy,p);
+    return retained_copy(&p->decoder,t,d,SS_STACK_BIND(a733_video_decoder.retained_copy, hevc_copy),p);
 }
 const struct a733_hevc_ops *a733_video_platform_hevc_ops(void)
 {
     static const struct a733_hevc_ops ops={hevc_clock,hevc_acquire,hevc_prepare,hevc_read,hevc_write,hevc_copied};
+    SS_STACK_TABLE(a733_hevc_ops.now_us, ops, now_us);
+    SS_STACK_TABLE(a733_hevc_ops.acquire, ops, acquire);
+    SS_STACK_TABLE(a733_hevc_ops.prepare, ops, prepare);
+    SS_STACK_TABLE(a733_hevc_ops.read, ops, read);
+    SS_STACK_TABLE(a733_hevc_ops.write, ops, write);
+    SS_STACK_TABLE(a733_hevc_ops.copied, ops, copied);
     return &ops;
 }
 int a733_video_platform_native_readable(uintptr_t a)
@@ -646,7 +666,7 @@ int a733_video_platform_write_policy(uintptr_t a,unsigned width,uint32_t value,
     /* Closing the decoder's module gate changes bit 31 alone. */
     if(a==CCU+0xa88&&!(value&BIT(31))) {
         uint32_t m;
-        if(width!=4||read(cookie,CCU+0xa88,&m)!=1)return width!=4?0:-1;
+        if(width!=4||SS_STACK_CALL(a733_video_platform.write_policy_read, read)(cookie,CCU+0xa88,&m)!=1)return width!=4?0:-1;
         if(m&BIT(31)) {
             if((m^value)!=BIT(31))return 0;
             *owned=BIT(31);return 1;
@@ -660,7 +680,7 @@ int a733_video_platform_write_policy(uintptr_t a,unsigned width,uint32_t value,
         for(unsigned i=0;i<sizeof(pll_ve0_consumers)/sizeof(pll_ve0_consumers[0]);++i) {
             uint32_t m;
             if(a==CCU+0xa88&&pll_ve0_consumers[i].module!=0xa88)continue;
-            if(read(cookie,CCU+pll_ve0_consumers[i].module,&m)!=1)return -1;
+            if(SS_STACK_CALL(a733_video_platform.write_policy_read, read)(cookie,CCU+pll_ve0_consumers[i].module,&m)!=1)return -1;
             if((m&BIT(31))&&(a==CCU+0xa88||((m>>24)&7)==pll_ve0_consumers[i].mux))return 0;
         }
         mask=a==CCU+0x220?UINT32_C(0xf870ff02):UINT32_C(0x0700001f);
@@ -681,7 +701,7 @@ static int native_policy_read(void *cookie,uintptr_t a,uint32_t *out)
 int a733_video_platform_native_write(void *cookie,uintptr_t a,unsigned width,uint32_t value)
 {
     uint32_t mask;
-    if(a733_video_platform_write_policy(a,width,value,native_policy_read,cookie,&mask)!=1)return -1;
+    if(a733_video_platform_write_policy(a,width,value,SS_STACK_BIND(a733_video_platform.write_policy_read, native_policy_read),cookie,&mask)!=1)return -1;
     return a733_video_unit_native_write(a,width,mask,value);
 }
 int a733_video_platform_native_write_batch(void *cookie,uintptr_t base,const uint32_t (*pairs)[2],unsigned n)

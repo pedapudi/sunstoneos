@@ -4,14 +4,15 @@
  * Copyright (C) 2018 Paul Kocialkowski <paul.kocialkowski@bootlin.com>
  * Copyright (C) 2018 Bootlin
  */
+#include "sunstone_stack_callbacks.h"
 #include "a733_video_hevc.h"
 #include "a733_range.h"
 #include <string.h>
 static int fail(struct a733_hevc_run *r){r->state=HEVC_FAILED;return -1;}
 static int write_reg(struct a733_hevc_run *r,uint32_t off,uint32_t value)
-{return r->ops.write(r->context,r->token,off,value,r->deadline)==1?1:fail(r);}
+{return SS_STACK_CALL(a733_hevc_ops.write, r->ops.write)(r->context,r->token,off,value,r->deadline)==1?1:fail(r);}
 static int read_reg(struct a733_hevc_run *r,uint32_t off,uint32_t *value)
-{return r->ops.read(r->context,r->token,off,value,r->deadline)==1?1:fail(r);}
+{return SS_STACK_CALL(a733_hevc_ops.read, r->ops.read)(r->context,r->token,off,value,r->deadline)==1?1:fail(r);}
 static const uint32_t required[HEVC_BUFFERS]={A733_HEVC_INPUT_SLOT,A733_HEVC_INPUT_SLOT,
  A733_HEVC_OUTPUT_SLOT,A733_HEVC_OUTPUT_SLOT,A733_HEVC_MV_SLOT,A733_HEVC_MV_SLOT,
  A733_HEVC_NEIGHBOR_SLOT,A733_HEVC_ENTRY_SLOT};
@@ -96,10 +97,10 @@ int a733_hevc_poll(struct a733_hevc_run *r)
 {
  if(!r||r->state==HEVC_FAILED)return -1;
  if(r->state==HEVC_COPIED)return 1;
- uint64_t now;if(r->ops.now_us(r->context,&now)!=1||!a733_deadline_admit(now,&r->last_now,r->deadline))return fail(r);
+ uint64_t now;if(SS_STACK_CALL(a733_hevc_ops.now_us, r->ops.now_us)(r->context,&now)!=1||!a733_deadline_admit(now,&r->last_now,r->deadline))return fail(r);
  uint32_t value;int result;
  switch(r->state){
- case HEVC_ACQUIRE:{uint64_t token=r->token;result=r->ops.acquire(r->context,&r->job,r->deadline,&token);
+ case HEVC_ACQUIRE:{uint64_t token=r->token;result=SS_STACK_CALL(a733_hevc_ops.acquire, r->ops.acquire)(r->context,&r->job,r->deadline,&token);
   if(r->token&&token!=r->token)return fail(r);if(token)r->token=token;
   if(result<0||(result!=0&&result!=1))return fail(r);if(result==1){if(!r->token)return fail(r);r->state=HEVC_IDENTIFY;}return 0;}
  /* Only the compound identity of the effective A733 trace is admitted. */
@@ -107,7 +108,7 @@ int a733_hevc_poll(struct a733_hevc_run *r)
   if(read_reg(r,r->index?0xe4:0xe0,&value)<0)return -1;
   if(!r->index){r->identity=value;r->index=1;return 0;}
   if((r->identity&0xfffff)!=0x33310||(value&0xfffff)!=0x21320)return fail(r);r->index=0;r->state=HEVC_PREPARE;return 0;
- case HEVC_PREPARE:result=r->ops.prepare(r->context,r->token,&r->job,r->deadline);
+ case HEVC_PREPARE:result=SS_STACK_CALL(a733_hevc_ops.prepare, r->ops.prepare)(r->context,r->token,&r->job,r->deadline);
   if(result<0||(result!=0&&result!=1))return fail(r);if(result==1)r->state=HEVC_CHECK;return 0;
  case HEVC_CHECK:if(read_reg(r,0x538,&value)<0)return -1;
   if(value&(A733_HEVC_BUSY_MASK|14))return fail(r);r->state=HEVC_INIT;r->index=0;return 0;
@@ -124,8 +125,8 @@ int a733_hevc_poll(struct a733_hevc_run *r)
  case HEVC_COUNT:if(read_reg(r,0x53c,&value)<0)return -1;if(value!=80)return fail(r);r->state=HEVC_DISABLE;return 0;
  case HEVC_DISABLE:if(write_reg(r,0x530,UINT32_C(0x80000000))<0)return -1;r->state=HEVC_ACK_STATUS;return 0;
  case HEVC_ACK_STATUS:if(write_reg(r,0x538,r->status&7)<0)return -1;r->state=HEVC_COPY;return 0;
- case HEVC_COPY:result=r->ops.copied(r->context,r->token,r->picture,r->deadline);
-  if(result<0||(result!=0&&result!=1))return fail(r);if(result==1){if(r->ops.now_us(r->context,&now)!=1||!a733_deadline_admit(now,&r->last_now,r->deadline))return fail(r);r->state=HEVC_COPIED;return 1;}return 0;
+ case HEVC_COPY:result=SS_STACK_CALL(a733_hevc_ops.copied, r->ops.copied)(r->context,r->token,r->picture,r->deadline);
+  if(result<0||(result!=0&&result!=1))return fail(r);if(result==1){if(SS_STACK_CALL(a733_hevc_ops.now_us, r->ops.now_us)(r->context,&now)!=1||!a733_deadline_admit(now,&r->last_now,r->deadline))return fail(r);r->state=HEVC_COPIED;return 1;}return 0;
  case HEVC_COPIED:return 1;
  default:return fail(r);
  }
