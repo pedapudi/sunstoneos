@@ -111,9 +111,17 @@ static int op_bring_up(void *v)
 {
     (void)v;
     /* The CE clock registry token: the CE exclusive, the stable parents and RC16M shared. */
-    if(a733_clock_acquire(&providers.shared.clocks,CE_OWNER,
-           A733_CLOCK_PERI0|A733_CLOCK_REF|A733_CLOCK_OSC|A733_CLOCK_FABRIC|A733_CLOCK_RC16M,A733_CLOCK_CE,
-           deadline_us(),&ce.token)!=A733_CLOCK_OK){ce.denied|=1u<<8;ce.detail=(ce.denied&0x1ffu)<<12;return -1;}
+    if(!ce.token.id){
+        const uint64_t limit=deadline_us();
+        const enum a733_clock_result r=a733_clock_acquire(&providers.shared.clocks,CE_OWNER,
+               A733_CLOCK_PERI0|A733_CLOCK_REF|A733_CLOCK_OSC|A733_CLOCK_FABRIC|A733_CLOCK_RC16M,A733_CLOCK_CE,
+               limit,&ce.token);
+        if(r==A733_CLOCK_BUSY){
+            uint64_t t;
+            return now(&ce,&t)==1&&t<limit?0:-1;
+        }
+        if(r!=A733_CLOCK_OK){ce.denied|=1u<<8;ce.detail=(ce.denied&0x1ffu)<<12;return -1;}
+    }
     ce.config=(struct a733_ce_config){.owner=CE_OWNER,.handoff=board.session.generation,.deadline_us=deadline_us(),
         .profile=A733_CE_TRNG_ONLY};
     memcpy(ce.config.fabric,board.session.fabric,sizeof(ce.config.fabric));
