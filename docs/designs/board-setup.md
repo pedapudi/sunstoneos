@@ -173,3 +173,55 @@ Each stage is one deliverable, gated once and run on the board once.
 
 Stages 1 through 3 serve the bench. The stage 4 resident image uses the same
 card configuration.
+
+### The stage 4 image and its two sessions
+
+The resident image is the SSH shell application built with the radio station
+and card writes (`-DSUNSTONE_APPLICATION=ssh-shell -DSUNSTONE_A733_OS_RADIO_SCAN=ON
+-DSUNSTONE_A733_OS_SD_WRITE=ON`; MicroPython is on by default). It admits the
+resident and returning lifetimes. In the resident lifetime the station serves
+the network up to its lifetime deadline, and the SSH service and the shell
+take a zero finish time as no deadline.
+
+A bench slot and a production slot hold the same image and differ only in the
+session:
+
+- **Bench.** The run description bounds the application's run (`--run-us`,
+  300 s on port 3-1). The application then has a finish time, and the SSH
+  service ends it when the last authenticated connection closes or when a
+  user runs `reboot`. Without a login the bound ends it. When the application
+  ends, the supervisor stops renewing WDT0 (`apps/os/services.c`,
+  `stops_on_finish`), and the card gate's `0xb1` arming expires and returns
+  the board to FEL. A boot-once run of this slot ends in the stop-on-finish
+  record: GP2 `0x0c0240b1`, LAST `0x01115000`.
+- **Production.** The run description has no bound (`run_us` 0). The
+  application has no finish time, `reboot` answers that restart is
+  unavailable, and the image serves until power is removed.
+
+The slot has five extents: the runtime at `0x41000000`, the session at
+`0x41f00000`, the radio profile and its four firmware images at `0x43000000`,
+the card's storage bounds at `0x44000000`, and the application area at
+`0x80000000` ([boot slots](../boot-slots.md)). Stage 2 requires the Wi-Fi
+credential record inside the radio asset to be zero, so the station joins a
+network from `/sunstone/wifi/` on the card. The steps for port 3-1, with `IMG`
+the built ELF and `S` a work directory:
+
+```
+tools/session.py build IMG --out S/t --input S/bounds.bin --device radio \
+    --device-profile radio-scan --run-us 300000000        # omit --run-us for production
+apps/os/card.py cold-session S/t/template/session.bin --image IMG \
+    --link-check BUILD/os-image/sunstone-a733-os-ssh-shell/link-check.json \
+    --sid W0 W1 W2 W3 --radio-stage-limit 8 --radio-asset S/radio.bin --output S/session.bin
+tools/boot-slots.py plan --allocation ALLOCATION --card-image MODEL --image S/runtime.bin@0x41000000 \
+    --entry 0x41000000 --os-session S/session.bin --asset S/radio.bin@0x43000000 \
+    --asset S/bounds.bin@0x44000000 --area S/application.bin@0x80000000 --output S/plan
+```
+
+`S/bounds.bin` is `tools/storage_bounds.py encode_scratch` of the card's data
+partition and CID; `runtime.bin` and `application.bin` are `card.py
+flat_runtime` and `flat_area` of the ELF; the SID words are the board's. The
+plan's payload and header go to the card with mode 10 writes. A bench boot is
+then `tools/board.py submit IMG --kind cpu-return --lifetime resident
+--boot-once-slot S/plan/plan.json --approved-by coordinator`. The runner
+admits it without the stop-on-finish test profile because the slot's session
+bounds the run, and it waits that bound longer for the board's return.

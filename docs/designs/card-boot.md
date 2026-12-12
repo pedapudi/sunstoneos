@@ -1152,9 +1152,13 @@ flag later, write a header without it, or select the other slot.
 
 ## Open work
 
-1. A host request that stops an unbounded image: the OS grants USB0 and, on a
-   host command, writes the vendor request to GP2 and ends renewal, so the
-   reset takes the gate's request path.
+1. A host request that stops an unbounded image. A bench card image does not
+   need one: its session bounds the application's run, so the SSH service
+   ends the image at the last logout or the `reboot` command and the bound
+   ends it otherwise ([board setup, stage 4](board-setup.md#stages)). A
+   production image runs unbounded, and only a power cycle stops it. A host
+   stop through USB0 would need a USB0 device session, which the control
+   supply profile blocks today ([USB platform](../usb-platform.md#open-work-a-usb0-device-session-on-the-control-profile)).
 2. A host-presence word, separate from the marker, if a robot without a host
    must reboot its card image after a hang.
 3. Measure redirect-word retention across a WDT0 reset on port 3-1 before
