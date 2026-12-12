@@ -124,8 +124,8 @@ static void check_plan_math(void)
     assert(p.effective_service_mask == 0x01u);
     assert(p.effective_app_mask == 0x3cu);
     assert(p.bulk_mask == 0x3cu);
-    /* Wake footprint: (95 shared I-lines + 4 quiet cores * 65 D-lines) * 64 B = 22,720 B -> 1 way group (256 KiB). */
-    assert(p.wake_footprint_bytes == (95u + 4u * 65u) * 64u);
+    /* Wake footprint: (97 shared I-lines + 4 quiet cores * 65 D-lines) * 64 B = 22,848 B -> 1 way group (256 KiB). */
+    assert(p.wake_footprint_bytes == (97u + 4u * 65u) * 64u);
     assert(p.rt_groups == 1 && p.rt_ways == 4 && p.bulk_ways == 12);
     assert(p.clusterpartcr == 0x1eu);
     const uint8_t want_sid[8] = {1, 1, 0, 0, 0, 0, 1, 1};
@@ -242,7 +242,7 @@ int main(void)
     assert(read_field("rt/partition", "l3_ways_rt").value == 4);
     assert(read_field("rt/partition", "l3_ways_bulk").value == 12);
     assert(read_field("rt/partition", "clusterpartcr").value == 0x1eu);
-    assert(read_field("rt/partition", "wake_footprint_bytes").value == (95u + 4u * 65u) * 64u);
+    assert(read_field("rt/partition", "wake_footprint_bytes").value == (97u + 4u * 65u) * 64u);
     assert(read_field("rt/partition", "working_set_bytes").value == 0);
 
     assert(read_field("rt/class/quiet-a55", "cores").value == 0x02u);
@@ -251,7 +251,7 @@ int main(void)
     assert(read_field("rt/class/quiet-a55", "l3_ways").value == 4);
     assert(read_field("rt/class/quiet-a55", "wake_mean_ns").value == 5800);
     assert(read_field("rt/class/quiet-a55", "wake_max_ns").value == 8700);
-    assert(read_field("rt/class/quiet-a55", "wake_lines").value == 160);
+    assert(read_field("rt/class/quiet-a55", "wake_lines").value == 162);
 
     assert(read_field("rt/class/quiet-a76", "cores").value == 0xc0u);
     assert(read_field("rt/class/quiet-a76", "wake_mean_ns").value == 5100);

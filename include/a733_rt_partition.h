@@ -31,7 +31,7 @@
  * Way-group split derivation (no chosen constant):
  *   The OS wake-path working set is derived from the measured QEMU line trace
  *   budget (checks/wake-footprint-budget.json) after moving the per-CPU port
- *   state into xPortCoreStates: at most 95 shared physical instruction lines
+ *   state into xPortCoreStates: at most 97 shared physical instruction lines
  *   and 65 production data lines per quiet core (64 bytes each). Adding the
  *   application's optional working_set_bytes and rounding up to whole 256 KiB
  *   DSU way groups gives the number of reserved groups for scheme 1 (quiet),
@@ -68,8 +68,8 @@
 #define A733_DSU_PWRSTAT_ALL_PORTIONS  UINT64_C(0xf0)
 
 /* Measured worst-case wake-path cache-line footprint (checks/wake-footprint-budget.json):
- * cross_core SGI wake = 95 physical instruction lines, 65 production data lines. */
-#define A733_WAKE_CODE_LINES           95u
+ * cross_core SGI wake = 97 physical instruction lines, 65 production data lines. */
+#define A733_WAKE_CODE_LINES           97u
 #define A733_WAKE_DATA_LINES_PER_CORE  65u
 
 enum a733_rt_plan_status {

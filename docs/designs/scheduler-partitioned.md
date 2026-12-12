@@ -1109,9 +1109,9 @@ against `checks/wake-footprint-budget.json`:
 
 | Wake path | Core and IRQ | Production I-lines (rel / phys) | Production D-lines (total / non-stack) | Production instructions |
 | --- | --- | ---: | ---: | ---: |
-| `timer_expiry` | CPU 4, PPI 30 | 88 / 93 | 61 / 17 | 1,186 |
-| `cross_core` | CPU 5, SGI 3 | 91 / 95 | 65 / 18 | 1,192 |
-| `idle_exit` | CPU 1, PPI 30 from WFI | 89 / 94 | 63 / 19 | 1,193 |
+| `timer_expiry` | CPU 4, PPI 30 | 90 / 95 | 61 / 17 | 1,230 |
+| `cross_core` | CPU 5, SGI 3 | 92 / 97 | 65 / 18 | 1,225 |
+| `idle_exit` | CPU 1, PPI 30 from WFI | 91 / 96 | 63 / 19 | 1,237 |
 
 Of the remaining production data lines, 44 to 47 are stack lines from the
 exception and task SIMD/FP context frames (`configUSE_TASK_FPU_SUPPORT = 2`,
@@ -1140,7 +1140,7 @@ bulk workers onto disjoint cores
   `ss_bulk_core_mask()` (or a subset of it), excluding core 0 and all declared
   real-time cores.
 - **DSU L3 partitioning** derives the number of 256 KiB four-way groups from
-  the measured wake footprint (`95` instruction lines plus `65` data lines per
+  the measured wake footprint (`97` instruction lines plus `65` data lines per
   quiet core) plus `ss_rt_cores.working_set_bytes`
   ([include/a733_rt_partition.h](../../include/a733_rt_partition.h)). EL3 sets
   `CLUSTERPARTCR_EL1` (`0x1E` for 4 RT ways and 12 bulk ways, `0x3C` for 8 / 8,

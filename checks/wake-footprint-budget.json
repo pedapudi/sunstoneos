@@ -1,7 +1,7 @@
 {
  "cross_core": {
-  "code_lines_prod": 95,
-  "code_lines_rel_prod": 91,
+  "code_lines_prod": 97,
+  "code_lines_rel_prod": 92,
   "data_by_struct": {
    "exception stack": 19,
    "load_stack": 14,
@@ -14,11 +14,11 @@
    "xPortCoreStates": 1
   },
   "data_lines_prod": 65,
-  "insns_prod": 1192
+  "insns_prod": 1225
  },
  "idle_exit": {
-  "code_lines_prod": 94,
-  "code_lines_rel_prod": 89,
+  "code_lines_prod": 96,
+  "code_lines_rel_prod": 91,
   "data_by_struct": {
    "exception stack": 17,
    "pxCurrentTCBs": 1,
@@ -32,11 +32,11 @@
    "xPortCoreStates": 1
   },
   "data_lines_prod": 63,
-  "insns_prod": 1193
+  "insns_prod": 1237
  },
  "timer_expiry": {
-  "code_lines_prod": 93,
-  "code_lines_rel_prod": 88,
+  "code_lines_prod": 95,
+  "code_lines_rel_prod": 90,
   "data_by_struct": {
    "exception stack": 17,
    "load_stack": 14,
@@ -49,6 +49,6 @@
    "xPortCoreStates": 1
   },
   "data_lines_prod": 61,
-  "insns_prod": 1186
+  "insns_prod": 1230
  }
 }

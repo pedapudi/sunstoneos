@@ -401,9 +401,9 @@ derives the way split from the measured wake-path cache-line footprint and the
 application's declaration rather than a fixed constant:
 
 - Each quiet core (core 0 plus every declared real-time core) touches at most
-  65 production data lines per wake, sharing 95 physical instruction lines
+  65 production data lines per wake, sharing 97 physical instruction lines
   (`checks/wake-footprint-budget.json`). The wake working set across `Q` quiet
-  cores is `(95 + 65 * Q) * 64` bytes (22,720 bytes for four quiet cores).
+  cores is `(97 + 65 * Q) * 64` bytes (22,848 bytes for four quiet cores).
 - Adding `ss_rt_cores.working_set_bytes` and rounding up to 256 KiB DSU way
   groups gives `rt_groups` (1 to 3). Scheme 1 takes groups `0 .. rt_groups - 1`
   and scheme 0 takes the remaining groups, yielding `CLUSTERPARTCR_EL1` values
