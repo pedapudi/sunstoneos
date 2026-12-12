@@ -88,8 +88,12 @@ int a733_radio_events_prepare(struct a733_radio_events *e,uint64_t *until)
     if(ready<0)return -1;
     if(ready)return 1;
     if(core_until&&(!*until||core_until<*until))*until=core_until;
-    /* No source is enabled before controller preparation or after shutdown. */
-    unsigned running=!e->retired&&e->platform->host.event_live&&e->platform->host.state!=SUNXI_SDIO_QUIESCED;
+    /* No source is enabled before controller preparation, once shutdown owns the controller, or after retirement. */
+    const struct a733_radio_platform *p=e->platform;
+    unsigned running=!e->retired&&p->host.event_live&&
+        p->host.state!=SUNXI_SDIO_QUIESCED&&p->host.state!=SUNXI_SDIO_FAULT&&
+        !p->aborting&&p->stage<=RSTAGE_READY&&
+        (!p->stop_requested||(!p->stop_phase&&p->host.state!=SUNXI_SDIO_READY&&p->host.state!=SUNXI_SDIO_UNPREPARED));
     if(running){
         taskENTER_CRITICAL();
         int rearmed=0;

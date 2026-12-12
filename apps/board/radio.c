@@ -271,7 +271,8 @@ static int event_work(void *cookie)
     }
     if(until<=now){r->wake_cause=6;return stopping?-1:1;} /* A live timer may mature after the last pass. */
     if(p->host.state==SUNXI_SDIO_UNPREPARED||p->host.state==SUNXI_SDIO_QUIESCED||p->aborting||
-       (stopping&&p->host.state==SUNXI_SDIO_READY&&p->stage!=RSTAGE_READY)){
+       (stopping&&(p->host.state==SUNXI_SDIO_READY||p->host.state==SUNXI_SDIO_FAULT||
+                   (p->stage>RSTAGE_READY&&p->stage!=RSTAGE_SHUTDOWN_CONTROLLER_WAIT)))){
         uint64_t cadence=50; /* Existing non-IRQ metadata/PMIC result observation. */
         if(p->stage==RSTAGE_SUPPLY_WAIT)cadence=p->wait_since+10001>now?p->wait_since+10001-now:1;
         else if(p->stage==RSTAGE_MODULE_SETTLE)cadence=p->wait_since+50001>now?p->wait_since+50001-now:1;
@@ -624,7 +625,8 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
     int result=sunstone_deadline_wait_until(r->event_until);
     if(result==SUNSTONE_DEADLINE_ERROR)return -1;
     const uint64_t running=sunstone_deadline_now_us(),irq=atomic_exchange_explicit(&r->events.irq_us,0,memory_order_relaxed);
-    if(irq&&irq>=blocked&&irq<=running&&!r->session.transport.pending)
+    if(irq&&irq>=blocked&&irq<=running&&!r->platform.stop_requested&&!r->platform.aborting&&
+       r->session.transport.initialized&&!r->session.transport.pending)
         aic8800_transport_card_interrupt(&r->session.transport);
     ++r->events.wakes;if(result==SUNSTONE_DEADLINE_EXPIRED)++r->events.deadline_wakes;
     return 1;
@@ -1256,7 +1258,7 @@ static void station_poll(struct board_radio *r)
     }
 #if defined(SUNSTONE_A733_RADIO_IRQ)&&!defined(SUNSTONE_RADIO_CEILING)
     /* The download's 100 ms samples (sample_follow) list the station's statistics: ask for them as often. */
-    if(r->timeline&&r->phase_seen==3u&&!r->station_asking){
+    if(r->timeline&&r->phase_seen==3u&&!r->station_asking&&!atomic_load_explicit(&r->data_done,memory_order_acquire)){
         const uint64_t us=sunstone_deadline_now_us();
         if(us-r->station_sampled>=100000u&&station_ask(r)){r->station_asking=2;r->station_sampled=us;}
     }
@@ -2443,6 +2445,8 @@ static void data_reply(struct board_radio *r,const struct sunstone_net_reply *re
 #ifdef SUNSTONE_RADIO_TEST_REASSOCIATE
         if(r->reassoc_done==1){
             r->reassoc_done=2;r->data_sent=0;r->data_match=0;d->header_bytes=0;d->body_bytes=0;d->receives=0;
+            r->data_sample_ms=0;
+            atomic_store_explicit(&r->lan_phase,0,memory_order_release);
             r->data_step=7u;break;
         }
 #endif

@@ -230,10 +230,17 @@ static void owner(void *unused)
     assert(a733_radio_events_wait(&events,host_time_us()+50));
     assert(a733_radio_events_wait(&events,host_time_us()+50));
     assert(model.masks==masks+1);model.rwp_delay=0;
-    /* Startup and stopping use the real host_access core_call admission. */
-    platform.stop_requested=1;platform.stage=RSTAGE_SHUTDOWN_CONTROLLER_WAIT;
+    /* Startup and stopping use the real host_access core_call admission. During platform shutdown
+     * stages (RSTAGE_SHUTDOWN_PM1, RSTAGE_SHUTDOWN_CONTROLLER_WAIT), GIC INTID 194 is kept masked
+     * and non-IRQ shutdown stages do not re-enable SDIO_IRQ in IMASK. */
+    platform.stop_requested=1;platform.stop_phase=3;platform.stage=RSTAGE_SHUTDOWN_PM1;
+    model.regs[SUNXI_SMHC_IMASK/4]=0;
+    uint64_t pm1_until=platform.deadline;
+    assert(a733_radio_events_prepare(&events,&pm1_until)==0&&events.masked);
+    assert(pm1_until==host_time_us()+50&&!(model.regs[SUNXI_SMHC_IMASK/4]&(1u<<16)));
+    platform.stage=RSTAGE_SHUTDOWN_CONTROLLER_WAIT;
     assert(sunxi_sdio_quiesce(&platform.host,host_time_us()+1000));
-    while(platform.host.state!=SUNXI_SDIO_QUIESCED){poll_core();if(platform.host.state!=SUNXI_SDIO_QUIESCED)assert(a733_radio_events_wait(&events,platform.deadline));}
+    while(platform.host.state!=SUNXI_SDIO_QUIESCED){poll_core();if(platform.host.state!=SUNXI_SDIO_QUIESCED)assert(a733_radio_events_wait(&events,platform.deadline)&&events.masked);}
     model.active=1;model.pending=1;
     assert(a733_radio_events_retire(&events)==0&&!model.clears);
     model.active=0;model.fail_pending=1;assert(a733_radio_events_retire(&events)==0);

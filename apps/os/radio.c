@@ -188,8 +188,13 @@ void a733_radio_platform_retained_note(const struct a733_radio_platform *p,unsig
     const uint32_t aux=(p->stage&0x3fu)|((uint32_t)(r->recover&0xfu)<<6)|
         ((uint32_t)(r->stage&0x7u)<<10)|(p->stop_requested?1u<<13:0u)|
         (p->deadline&&p->last_now>=p->deadline?1u<<14:0u);
-    const uint32_t value=(r->session.fail_line&0xfffu)|
-        ((uint32_t)(r->session.fail_stage&0xfu)<<12)|
+    const uint32_t low=r->session.fail_line?
+        ((r->session.fail_line&0xfffu)|((uint32_t)(r->session.fail_stage&0xfu)<<12)):
+        (((uint32_t)p->host.state&0xfu)|
+         (((uint32_t)p->host.prepare_fail&0xfu)<<4)|
+         (((uint32_t)p->host.result.error&0xfu)<<8)|
+         (0xfu<<12));
+    const uint32_t value=low|
         (((uint32_t)r->session.transport.error&0xfu)<<16)|
         (((uint32_t)r->session.wifi.error&0x7u)<<20)|
         (((uint32_t)r->session.wifi.link&0x7u)<<23)|

@@ -428,9 +428,29 @@ int a733_radio_platform_event_prepare(struct a733_radio_platform *p,uint64_t *un
     unsigned expected=0;
     if(!atomic_compare_exchange_strong_explicit(&p->busy,&expected,1,memory_order_acquire,memory_order_relaxed))return -1;
     int result=-1;
-    if(!p->fault&&timely(p)){
-        p->core_call=1;result=sunxi_sdio_event_prepare(&p->host,until);p->core_call=0;
-        if(result<0)(void)fail(p);
+    if(!p->fault&&p->stage==RSTAGE_DOWN){
+        *until=0;result=0;
+    }else if(!p->fault&&timely(p)){
+        /* During platform-owned shutdown or abort, controller event preparation runs only while an accepted
+         * host operation is still draining (stop_phase 0) or the controller is actively quiescing
+         * (RSTAGE_SHUTDOWN_CONTROLLER_WAIT before QUIESCED). In every other shutdown/abort stage the
+         * platform owns the controller and a stopped or idle host is expected, never a fault. */
+        const int non_irq_shutdown=p->aborting||
+            (p->stage>RSTAGE_READY&&p->stage!=RSTAGE_SHUTDOWN_CONTROLLER_WAIT)||
+            (p->stage==RSTAGE_SHUTDOWN_CONTROLLER_WAIT&&p->host.state==SUNXI_SDIO_QUIESCED)||
+            (p->stop_requested&&p->stage<=RSTAGE_READY&&
+             (p->stop_phase>0||p->host.state==SUNXI_SDIO_READY||p->host.state==SUNXI_SDIO_UNPREPARED));
+        if(non_irq_shutdown){
+            if(p->last_now>UINT64_MAX-50u)(void)fail(p);
+            else{
+                const uint64_t next=p->last_now+50u;
+                *until=p->deadline&&p->deadline<next?p->deadline:next;
+                result=0;
+            }
+        }else{
+            p->core_call=1;result=sunxi_sdio_event_prepare(&p->host,until);p->core_call=0;
+            if(result<0)(void)fail(p);
+        }
     }else if(!p->fault)(void)fail(p);
     (void)finish(p,A733_RADIO_PENDING);return result;
 }

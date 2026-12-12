@@ -133,8 +133,11 @@
  * sets the shared clock registry failed, so thermal liveness does not mask the radio fault.
  * Site's line field: platform fail_line (or failing line of a733_radio_platform.c; 0 for an outside retain whose abort
  * failed). aux: platform stage[5:0], board recover state[9:6], board stage[12:10], stop_requested[13],
- * deadline expired[14]. FAR: session fail_line[11:0], session fail_stage[15:12], transport error[19:16],
- * wifi error[22:20], wifi link[25:23], abort_flags[30:26], pre-retention clocks.failed[31]. ELR: failing statement. */
+ * deadline expired[14]. FAR bits 15:0 hold session fail_line[11:0] and session fail_stage[15:12] (0..12) when a
+ * session failure site is present; otherwise bits 15:12 are 0xf and bits 11:0 discriminate the SDIO host state:
+ * host.state[3:0], host.prepare_fail[7:4] (enum sunxi_sdio_prepare_fail), host.result.error[11:8].
+ * FAR bits 31:16: transport error[19:16], wifi error[22:20], wifi link[25:23], abort_flags[30:26],
+ * pre-retention clocks.failed[31]. ELR: failing statement. */
 #define SUNSTONE_CRUMB_FAIL_RADIO 0xeu
 /* Frozen finite NPU images use group 8. The host distinguishes their defined
  * finite return producers from CPU retention using the launched image ELF. */

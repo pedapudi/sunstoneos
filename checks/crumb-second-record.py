@@ -190,6 +190,17 @@ def main():
     assert rec['session_fail_line'] == 328 and rec['session_stage_name'] == 'MANAGEMENT' and rec['transport_error_name'] == 'TIMEOUT', rec
     assert rec['wifi_error_name'] == 'TIME_ERROR' and rec['wifi_link_name'] == 'DISCONNECTING' and not rec['clocks_failed'], rec
     assert 'recover DISCONNECT' in decoded['summary'] and 'transport TIMEOUT' in decoded['summary'], decoded['summary']
+    # When session_fail_line is 0, FAR bits 15:12 == 0xf carry host state, sunxi_sdio_event_prepare return path and host error.
+    radio_aux2 = (35 & 63) | (0 << 6) | (5 << 10) | (1 << 13)  # RSTAGE_SHUTDOWN_PM1, NONE, SCANNED, stop_requested
+    radio_far2 = (6 & 15) | (4 << 4) | (2 << 8) | (0xf << 12) | (6 << 23)  # FAULT, PREPARE_FAULT, TIMEOUT, link SECURED
+    words = dict.fromkeys(crumbs.WORDS, 0)
+    words.update(tag=0x5c0d0007, last=0x01115744, fault=0xfa1b0500,
+                 esr=(defines['FAIL_RADIO'] << 12) | 433 | (radio_aux2 << 16), elr=0x41002224, far=radio_far2)
+    decoded = crumbs.decode(words, 7)
+    rec = decoded['board_failure']
+    assert rec['group'] == 'radio' and rec['site'] == 433 and rec['platform_stage'] == 35 and rec['stop_requested'], rec
+    assert rec['session_fail_line'] == 0 and rec['host_state_name'] == 'FAULT' and rec['prepare_fail_name'] == 'FAULT' and rec['host_error_name'] == 'TIMEOUT', rec
+    assert 'host FAULT prepare_fail FAULT error TIMEOUT' in decoded['summary'], decoded['summary']
     ce_aux = 3 | (0 << 3) | (1 << 5) | (1 << 6) | (7 << 7) | (1 << 13)  # WAIT, TRNG, requested, expired, 7 blocks, finished
     words = dict.fromkeys(crumbs.WORDS, 0)
     words.update(tag=0x5c0d0007, last=0x01115744, fault=0xfa1b0400,

@@ -34,6 +34,11 @@ enum sunxi_sdio_error { SUNXI_SDIO_NO_ERROR, SUNXI_SDIO_IO_ERROR,
     SUNXI_SDIO_TIMEOUT, SUNXI_SDIO_CLOCK_ERROR, SUNXI_SDIO_VARIANT_ERROR,
     SUNXI_SDIO_SETUP_ERROR, SUNXI_SDIO_CONTROLLER_ERROR,
     SUNXI_SDIO_RESPONSE_ERROR, SUNXI_SDIO_CARD_ERROR };
+/* Exact reason sunxi_sdio_event_prepare() returned -1 (0 when the last call succeeded). */
+enum sunxi_sdio_prepare_fail { SUNXI_SDIO_PREPARE_OK, SUNXI_SDIO_PREPARE_ARGS,
+    SUNXI_SDIO_PREPARE_NO_EVENTS, SUNXI_SDIO_PREPARE_ENTERED, SUNXI_SDIO_PREPARE_FAULT,
+    SUNXI_SDIO_PREPARE_TIME, SUNXI_SDIO_PREPARE_DEADLINE, SUNXI_SDIO_PREPARE_MMIO,
+    SUNXI_SDIO_PREPARE_OVERFLOW };
 struct sunxi_sdio_ops {
     /* Offsets are relative to an exclusively owned, accessible SDC1 aperture.
      * Callbacks return 1 on success, 0 on failure. Writes may have taken effect
@@ -112,7 +117,7 @@ struct sunxi_sdio {
     uint32_t next_module_hz;
     uint64_t attempt_at;
     uint8_t dma_received; /* The current DMA read's last descriptor has closed (IDST receive interrupt seen). */
-    uint8_t events,event_live;
+    uint8_t events,event_live,prepare_fail;
     /* The card-read threshold register (THLD) as found, restored by quiesce once a read has set it. */
     uint32_t thld_found;
     uint8_t thld_set;

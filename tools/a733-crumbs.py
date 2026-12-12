@@ -429,9 +429,19 @@ def board_failure(words, defines, elf):
                        'STATUS_ERROR', 'RESULT_ERROR', 'TRANSPORT_ERROR')
         wifi_links = ('LINK_DOWN', 'CONNECTING', 'ASSOCIATED_OPEN', 'SECURITY_PENDING',
                       'DISCONNECTING', 'LINK_UNRESOLVED', 'SECURED')
+        host_states = ('UNPREPARED', 'PREPARING', 'READY', 'QUEUED', 'ACTIVE',
+                       'DONE', 'FAULT', 'WIDENING', 'QUIESCING', 'QUIESCED', 'RETIMING')
+        prepare_fails = ('OK', 'ARGS', 'NO_EVENTS', 'ENTERED', 'FAULT',
+                         'TIME', 'DEADLINE', 'MMIO', 'OVERFLOW')
+        host_errors = ('NO_ERROR', 'IO_ERROR', 'TIMEOUT', 'CLOCK_ERROR', 'VARIANT_ERROR',
+                       'SETUP_ERROR', 'CONTROLLER_ERROR', 'RESPONSE_ERROR', 'CARD_ERROR')
         pstage, rec, bstage = aux & 63, aux >> 6 & 15, aux >> 10 & 7
         sline, sstage = value & 0xfff, value >> 12 & 15
         terr, werr, wlink = value >> 16 & 15, value >> 20 & 7, value >> 23 & 7
+        has_host_detail = (sstage == 15)
+        if has_host_detail:
+            hstate, pfail, herr = sline & 15, sline >> 4 & 15, sline >> 8 & 15
+            sline, sstage = 0, 0
         record.update(
             site_kind='a733_radio_platform.c line',
             platform_stage=pstage,
@@ -445,6 +455,14 @@ def board_failure(words, defines, elf):
             wifi_error=werr, wifi_error_name=wifi_errors[werr] if werr < len(wifi_errors) else 'UNKNOWN',
             wifi_link=wlink, wifi_link_name=wifi_links[wlink] if wlink < len(wifi_links) else 'UNKNOWN',
             abort_flags=hex(value >> 26 & 31), clocks_failed=bool(value >> 31 & 1))
+        if has_host_detail:
+            record.update(
+                host_state=hstate,
+                host_state_name=host_states[hstate] if hstate < len(host_states) else 'UNKNOWN',
+                prepare_fail=pfail,
+                prepare_fail_name=prepare_fails[pfail] if pfail < len(prepare_fails) else 'UNKNOWN',
+                host_error=herr,
+                host_error_name=host_errors[herr] if herr < len(host_errors) else 'UNKNOWN')
     if caller:
         # A statement address is exact; a return address points after the call.
         record['caller_source'] = symbolize(elf, caller - 4 if site >> 31 else caller)
@@ -633,10 +651,12 @@ def decode(words, epoch, elf=None):
                     f"CE_CLK {f['ce_clk_last']}, CE_BGR {f['ce_bgr_last']} last read"
                     f"{'; the last write was refused' if f['write_refused'] else ''}")
         if f['group'] == 'radio':
+            detail = (f"host {f['host_state_name']} prepare_fail {f['prepare_fail_name']} error {f['host_error_name']}"
+                      if 'prepare_fail_name' in f else
+                      f"session line {f['session_fail_line']} stage {f['session_stage_name']}")
             text += (f"; radio platform stage {f['platform_stage']}, board stage {f['board_stage_name']}, "
                      f"recover {f['recover_name']}, stop_requested={f['stop_requested']}, "
-                     f"deadline_expired={f['deadline_expired']}, session line {f['session_fail_line']} "
-                     f"stage {f['session_stage_name']}, transport {f['transport_error_name']}, "
+                     f"deadline_expired={f['deadline_expired']}, {detail}, transport {f['transport_error_name']}, "
                      f"wifi {f['wifi_error_name']}/{f['wifi_link_name']}, abort_flags {f['abort_flags']}, "
                      f"pre-retention clocks_failed={f['clocks_failed']}")
         if f['group'] == 'quiesce':

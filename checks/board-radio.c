@@ -1591,6 +1591,32 @@ int main(void)
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_DISCONNECT&&disconnect_calls==1);
         app.session.wifi.link=AIC8800_WIFI_LINK_DOWN;app.session.wifi.state=AIC8800_WIFI_READY;
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_RETIRE);
+        /* Complete the 2nd recovery back to ONLINE, finish data_done with timeline phase_seen==3:
+         * station_poll must not fire a late station_ask on the pass that parks the network and
+         * transitions to SCANNED, and the subsequent orderly stop must complete cleanly. */
+        app.session.supplicant.state=AIC8800_SUPPLICANT_RETIRED;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_BACKOFF);
+        time_us=app.recover_backoff_until;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_CONNECT);
+        app.session.wifi.link=AIC8800_WIFI_SECURITY_PENDING;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_SECURITY);
+        app.session.wifi.link=AIC8800_WIFI_SECURED;app.session.supplicant.state=AIC8800_SUPPLICANT_AUTHORIZED;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_RESUME);
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_NONE&&app.stage==ONLINE);
+        static struct radio_timeline dummy_tl;
+        app.timeline=&dummy_tl;app.phase_seen=3u;app.station_asking=0;app.station_sampled=0;
+        app.config.data=1;app.config.serve=0;
+        app.session.transport.wifi=&app.session.wifi;app.session.transport.card=&app.platform.card;
+        app.platform.card.host=&app.platform.host;app.platform.host.last_now=time_us;
+        app.session.wifi.initialized=1;app.session.wifi.owner=&app.session.transport;
+        app.session.wifi.state=AIC8800_WIFI_READY;app.session.wifi.confirm_ticks=1000;
+        app.session.transport.deadline=app.session.deadline;
+        time_us+=200000;net_has_address=1;
+        atomic_store(&app.address_result,1);atomic_store(&app.data_done,1);
+        session_result=A733_SESSION_NETWORK;
+        assert(board_radio_poll(&app)==BOARD_RADIO_SCANNED&&app.stage==SCANNED&&!app.station_asking);
+        app.session.stop_requested=1;app.platform.stop_requested=1;app.platform.stage=RSTAGE_DOWN;app.platform.fault=0;
+        assert(board_radio_stop_result(&app,A733_SESSION_DOWN)==BOARD_RADIO_DOWN&&app.stage==DOWN&&app.wiped);
         a733_radio_report_release(&app.report);
     }
 #endif
