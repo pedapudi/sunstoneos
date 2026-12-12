@@ -1084,7 +1084,8 @@ int fwr_open(struct fwr_volume *v, struct fwr_file *f, const char *path, unsigne
         f->synced_size = f->size = f->written_to = size;
         if (size % S) {
             uint64_t sec = cluster_sector(v, tail) + (size % v->csize) / S;
-            if ((r = dev_read(v, sec, 1, buffer))) return r;
+            size_t index = (size - size % S) % capacity;
+            if ((r = dev_read(v, sec, 1, buffer + index))) return r;
         }
     } else if (!(mode & FWR_O_CREATE)) return FWR_NOT_FOUND;
     link_file(f);
@@ -1107,7 +1108,11 @@ size_t fwr_write(struct fwr_file *f, const void *data, size_t n)
     size_t used = (size_t)(f->size - boff), room = f->capacity - used;
     if (room > UINT32_MAX - f->size) room = UINT32_MAX - f->size;
     if (n > room) n = room;
-    memcpy(f->buffer + used, data, n);
+    size_t index = f->size % f->capacity;
+    size_t first = f->capacity - index;
+    if (first > n) first = n;
+    memcpy(f->buffer + index, data, first);
+    if (first < n) memcpy(f->buffer, (const uint8_t *)data + first, n - first);
     f->size += n;
     return n;
 }
@@ -1155,7 +1160,7 @@ static int64_t flush_data(struct fwr_file *f, int final)
     int unaligned_ok = final || (f->size - boff) >= f->capacity;
     if (final && f->size == f->written_to) return 0;
     if (end <= boff) return 0;
-    if (final && end > f->size) memset(f->buffer + (f->size - boff), 0, (size_t)(end - f->size));
+    if (final && end > f->size) memset(f->buffer + f->size % f->capacity, 0, (size_t)(end - f->size));
     int r = ensure_reserved(f, (end + v->csize - 1) / v->csize);
     if (r) return r;
     uint64_t o = boff;
@@ -1166,24 +1171,24 @@ static int64_t flush_data(struct fwr_file *f, int final)
         if (r < 0) return r;
         if (r) break;
         while (sectors) {
-            uint32_t piece = sectors > 0x7fffffffu ? 0x7fffffffu : (uint32_t)sectors;
-            if ((r = dev_write(v, sector, piece, f->buffer + (o - boff), 1))) return r;
+            size_t index = o % f->capacity;
+            uint64_t piece = (f->capacity - index) / S;
+            if (piece > sectors) piece = sectors;
+            if (piece > 0x7fffffffu) piece = 0x7fffffffu;
+            if ((r = dev_write(v, sector, (uint32_t)piece, f->buffer + index, 1))) return r;
             sector += piece; sectors -= piece; o += (uint64_t)piece * S;
         }
         if (stop) break;
     }
     v->wear.flushes++;
-    uint64_t new_written = final ? f->size : o;
-    uint64_t new_boff = new_written & ~(uint64_t)(S - 1);
-    if (new_boff > boff) memmove(f->buffer, f->buffer + (new_boff - boff), (size_t)(f->size - new_boff));
-    f->written_to = new_written;
+    f->written_to = final ? f->size : o;
     return (int64_t)(o - boff);
 }
 
 /* Write-behind: hand the device the next run of the file's data and return without waiting for the card. Returns 1 when a run is
  * under way (volume->flushing is the file), 0 when nothing was started (too little to write at an aligned end, or the device
- * did not take it), or a negative status. The buffer then holds the run from its start to file offset flight_to; fwr_write goes
- * on filling it behind the run, and finish_flight slides the rest forward once the card has the run. */
+ * did not take it), or a negative status. The ring keeps the run from the sector containing written_to up to flight_to until
+ * the device finishes. fwr_write may fill the remaining space while the run is in flight. */
 static int start_flight(struct fwr_file *f)
 {
     struct fwr_volume *v = f->volume;
@@ -1200,16 +1205,18 @@ static int start_flight(struct fwr_file *f)
     /* One flush unit at most: the card writes in allocation units, and the caller that waits for a run waits no longer than one unit's write. */
     uint64_t unit = flush_unit(f), unit_end = sector - sector % unit + unit;
     if (sector + sectors > unit_end) sectors = unit_end - sector;
+    size_t index = boff % f->capacity;
+    uint64_t contiguous = (f->capacity - index) / S;
+    if (sectors > contiguous) sectors = contiguous;
     if (sectors > 0x7fffffffu || !guard(v, sector, (uint32_t)sectors)) return FWR_REFUSED;
     if (d->yield) SS_STACK_CALL(fwr_device.yield, d->yield)(d->context);
-    if (SS_STACK_CALL(fwr_device.write_start, d->write_start)(d->context, sector, (uint32_t)sectors, f->buffer, v->transaction_token) != 1) return 0;
+    if (SS_STACK_CALL(fwr_device.write_start, d->write_start)(d->context, sector, (uint32_t)sectors, f->buffer + index, v->transaction_token) != 1) return 0;
     f->flight_sector = sector; f->flight_sectors = (uint32_t)sectors; f->flight_to = boff + sectors * S;
     v->flushing = f;
     return 1;
 }
 
-/* The device's answer for the run under way. 0 while it is being written (and wait is zero); otherwise the bytes it wrote after
- * the buffer has slid forward, or a negative status with the file latched. */
+/* 0 while the run is being written and wait is zero, the number of bytes released on success, or a negative status on failure. */
 static int64_t finish_flight(struct fwr_volume *v, int wait)
 {
     struct fwr_file *f = v->flushing;
@@ -1226,7 +1233,6 @@ static int64_t finish_flight(struct fwr_volume *v, int wait)
     }
     v->wear.flushes++;
     uint64_t to = f->flight_to;
-    memmove(f->buffer, f->buffer + (to - boff), (size_t)(f->size - to));
     f->written_to = to;
     return (int64_t)(to - boff);
 }
@@ -1416,7 +1422,8 @@ static int truncate_transaction(struct fwr_file *f, uint64_t size)
     f->lookup_run = f->lookup_base = 0;
     if (size % S) {
         uint64_t sec = cluster_sector(v, f->tail) + (size % v->csize) / S;
-        if ((r = dev_read(v, sec, 1, f->buffer))) return latch(f, r);
+        size_t index = (size - size % S) % f->capacity;
+        if ((r = dev_read(v, sec, 1, f->buffer + index))) return latch(f, r);
     }
     return FWR_OK;
 }
@@ -1462,36 +1469,35 @@ int fwr_read_cursor(struct fwr_volume *v, struct fwr_cursor *cur, const char *pa
     while (n) {
         uint32_t in = (uint32_t)(pos % v->csize);
         uint32_t lead = in % S;
-        /* The run of contiguous clusters from c that this request reaches: one card read for all of them (the device splits it into pieces
-         * as for writes), not one per cluster. An unaligned start or length reads through the cluster buffer, one cluster at a time. */
+        /* Keep a partial edge within one cluster in a single read. Coalesce whole sectors when the request extends beyond it. */
         uint64_t avail = v->csize - in;
+        size_t limit = lead && n > avail ? (size_t)avail : n;
+        if (!lead && limit > avail) limit -= limit % S;
         uint32_t last = c;
-        if (!lead && n % S == 0) {
-            while (avail < n) {
-                uint32_t next;
-                ++v->wear.read_chain_steps;
-                if ((r = fat_get(v, last, &next))) return r;
-                if (next != last + 1) break;
-                last = next; avail += v->csize;
-            }
+        while (avail < limit) {
+            uint32_t next;
+            ++v->wear.read_chain_steps;
+            if ((r = fat_get(v, last, &next))) return r;
+            if (next != last + 1) break;
+            last = next; avail += v->csize;
         }
-        size_t chunk = avail > n ? n : (size_t)avail;
+        size_t chunk = avail < limit ? (size_t)avail : limit;
         uint64_t sector = cluster_sector(v, c) + in / S;
-        uint32_t sectors = (lead + (uint32_t)chunk + S - 1) / S;
         if (lead || chunk % S) {
-            /* Unaligned edge: read through the cluster buffer. */
+            uint32_t sectors = (lead + (uint32_t)chunk + S - 1) / S;
             if ((r = dev_read(v, sector, sectors, v->cfg.cluster_buffer))) return r;
             memcpy(dst, v->cfg.cluster_buffer + lead, chunk);
-        } else if ((r = dev_read(v, sector, sectors, dst))) return r;
+        } else if ((r = dev_read(v, sector, (uint32_t)(chunk / S), dst))) return r;
         dst += chunk; pos += chunk; n -= chunk; *got += chunk;
         /* The cluster that holds the last byte read is the last of the run. */
         cur->cluster = last; cur->index = (pos - 1) / v->csize;
+        c = last;
         if (n && pos % v->csize == 0) {
             uint32_t next;
             ++v->wear.read_chain_steps;
             if ((r = fat_get(v, last, &next))) return r;
             if (next >= EOC_MIN || next < 2 || next == BAD) return FWR_CORRUPT;
-            c = next; at = pos / v->csize;
+            c = next;
         }
     }
     return FWR_OK;

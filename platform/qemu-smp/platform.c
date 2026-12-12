@@ -201,11 +201,16 @@ void platform_secondary(void) {
 void platform_tick_setup(void) {
     tick_interval = frequency() / configTICK_RATE_HZ;
     const uint64_t epoch = counter();
+#ifdef SUNSTONE_CPU0_ONESHOT
+    __asm__ volatile("msr cntp_ctl_el0, xzr\n isb" ::: "memory");
+    ss_kernel_timebase(epoch, tick_interval);
+#else
     next_tick = epoch; platform_tick_ack();
     /* Tick n of kernel time begins at epoch + n periods. */
     ss_kernel_timebase(epoch, tick_interval);
     uint64_t enable = 1;
     __asm__ volatile("msr cntp_ctl_el0, %0\n isb" :: "r"(enable) : "memory");
+#endif
 }
 void platform_tick_ack(void) {
     next_tick += tick_interval;
@@ -299,11 +304,17 @@ void vApplicationIRQHandler(uint64_t interrupt) {
     }
     if (!storm_armed[c]) storm_arm();
 #endif
-#if configSS_LOCAL_TIMERS
-    if (interrupt == TIMER_IRQ && c) { IRQ_COUNT(qemu_smp_timer_irqs[c]); ss_kernel_local_timer_irq(); }
-    else
+    if (interrupt == TIMER_IRQ) {
+        IRQ_COUNT(qemu_smp_timer_irqs[c]);
+#ifdef SUNSTONE_CPU0_ONESHOT
+        ss_kernel_local_timer_irq();
+#elif configSS_LOCAL_TIMERS
+        if (c) ss_kernel_local_timer_irq();
+        else FreeRTOS_Tick_Handler();
+#else
+        FreeRTOS_Tick_Handler();
 #endif
-    if (interrupt == TIMER_IRQ) { IRQ_COUNT(qemu_smp_timer_irqs[c]); FreeRTOS_Tick_Handler(); }
+    }
 #ifdef SUNSTONE_TASK_DEADLINES
     else if (interrupt == DEADLINE_IRQ && !c) { IRQ_COUNT(qemu_smp_deadline_irqs); sunstone_deadline_irq(); }
 #elif defined(SUNSTONE_LATENCY_NPU)

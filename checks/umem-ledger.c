@@ -44,7 +44,7 @@ static void observe(const struct umem *u)
     observed_free = u->free_bytes;
     observed_meta = u->meta_bytes;
 }
-static int convert_fail;
+static int convert_fail, zero_fail;
 static unsigned converts;
 struct op_log { enum umem_op op; uint64_t base, bytes; };
 static struct op_log log_ops[64];
@@ -93,7 +93,7 @@ static int h_maintain(void *c, enum umem_op op, uint64_t base, uint64_t bytes)
     if (log_count < 64) log_ops[log_count++] = (struct op_log){op, base, bytes};
     if (op == UMEM_OP_ZERO) zeroed_bytes += bytes;
     if (op == UMEM_OP_CLEAN) cleaned_bytes += bytes;
-    return 0;
+    return op == UMEM_OP_ZERO && zero_fail ? -1 : 0;
 }
 static const struct umem_hooks hooks = {0, h_lock, h_unlock, h_virt, h_convert, h_maintain};
 
@@ -109,7 +109,7 @@ static void model_reset(size_t cells)
     memset(page_owner, 0, sizeof page_owner);
     memset(model_policy, 0, sizeof model_policy);
     memset(meta_map, 0, sizeof meta_map);
-    converts = 0; convert_fail = 0; log_count = 0; zeroed_bytes = cleaned_bytes = 0;
+    converts = 0; convert_fail = zero_fail = 0; log_count = 0; zeroed_bytes = cleaned_bytes = 0;
     free(cells0);
     cells0 = calloc(cells, umem_cell_bytes());
     struct umem_range ranges[2] = {{LOW, HOLE_LO - LOW}, {HOLE_HI, DRAM_END - HOLE_HI}};
@@ -151,6 +151,7 @@ static void model_take(const struct umem_buf *b, const struct umem_request *r)
     uint64_t align = r->align > UMEM_PAGE ? r->align : UMEM_PAGE;
     CHECK(!(b->base & (align - 1)), "alignment", b->base, align);
     CHECK(b->bytes >= r->bytes && b->bytes - r->bytes < UMEM_PAGE, "rounding", b->bytes, r->bytes);
+    CHECK(b->base >= r->phys_min, "phys_min", b->base, r->phys_min);
     if (r->phys_max) CHECK(b->base + b->bytes <= r->phys_max, "phys_max", b->base + b->bytes, r->phys_max);
     if (r->window) CHECK((b->base & ~(r->window - 1)) == ((b->base + b->bytes - 1) & ~(r->window - 1)), "window", b->base, r->window);
     CHECK(!(b->base >= HOLE_LO && b->base < HOLE_HI) && b->base >= LOW && b->base + b->bytes <= DRAM_END, "range", b->base, b->bytes);
@@ -232,6 +233,38 @@ static void case_basic(void)
     struct umem_extent e[64];
     unsigned kernel = umem_extents_of(&ledger, UMEM_OWNER_KERNEL, e, 64);
     CHECK(kernel == 0 || ledger.meta_bytes == kernel * UMEM_PAGE, "metadata pages are kernel-owned", kernel, ledger.meta_bytes);
+}
+
+static void case_lower_bound(void)
+{
+    model_reset(UMEM_MIN_CELLS);
+    struct umem_buf b;
+    struct umem_request r = {
+        .bytes = 2 * UMEM_PAGE, .owner = 1, .phys_min = HOLE_HI + 3 * UMEM_PAGE - 1,
+        .phys_max = HOLE_HI + 6 * UMEM_PAGE, .window = 4 * UMEM_PAGE
+    };
+    CHECK(alloc_ready(r, &b) == UMEM_OK && b.base == HOLE_HI + 4 * UMEM_PAGE, "lower bound with a window", b.base, 0);
+    model_take(&b, &r);
+    r.flags = UMEM_AT;
+    r.base = HOLE_HI;
+    CHECK(umem_alloc(&ledger, &r, &b) == UMEM_INVALID, "pinned below the lower bound", 0, 0);
+    r.flags = 0;
+    r.phys_min = UINT64_MAX;
+    CHECK(umem_alloc(&ledger, &r, &b) == UMEM_NO_SPACE, "lower bound rounding cannot wrap", 0, 0);
+
+    r = (struct umem_request){
+        .bytes = UMEM_PAGE, .owner = 2, .policy = UMEM_NC,
+        .phys_min = LOW + UMEM_PAGE + 1, .phys_max = LOW + 3 * UMEM_PAGE
+    };
+    CHECK(alloc_ready(r, &b) == UMEM_OK && b.base == LOW + 2 * UMEM_PAGE && converts == 1,
+          "conversion of the free chunk containing the lower bound", b.base, converts);
+    model_take(&b, &r);
+
+    r = (struct umem_request){.phys_min = DRAM_END - 2 * UMEM_PAGE + 1};
+    uint64_t base, bytes;
+    CHECK(umem_largest(&ledger, &r, &base, &bytes) == UMEM_OK && base == DRAM_END - UMEM_PAGE && bytes == UMEM_PAGE,
+          "largest extent above the lower bound", base, bytes);
+    CHECK(umem_check(&ledger) == UMEM_OK, "lower bound preserves the ledger", umem_check(&ledger), 0);
 }
 
 static void case_handles(void)
@@ -375,6 +408,51 @@ static void case_maps(void)
     uint64_t c0 = cleaned_bytes;
     CHECK(alloc_ready(r, &b) == 0 && b.base == a.base && cleaned_bytes - c0 == b.bytes, "dirty after a writable cpu mapping", 0, 0);
     CHECK(umem_check(&ledger) == 0, "check", 0, 0);
+}
+
+static void case_cpu_only(void)
+{
+    model_reset(UMEM_MIN_CELLS);
+    struct umem_buf b, guard;
+    struct umem_request r = req(2 * UMEM_PAGE, 1), neighbor = req(UMEM_PAGE, 2);
+    neighbor.flags = UMEM_AT | UMEM_RAW;
+    neighbor.base = LOW + r.bytes;
+    CHECK(umem_alloc(&ledger, &neighbor, &guard) == UMEM_OK, "preserve free extent owner on release", 0, 0);
+    r.flags = UMEM_AT | UMEM_CPU_ONLY;
+    r.base = LOW;
+    r.device_mask = UMEM_DEV_GPU;
+    CHECK(umem_alloc(&ledger, &r, &b) == UMEM_INVALID, "CPU-only request names a GPU", 0, 0);
+    r.device_mask = 0;
+    CHECK(alloc_ready(r, &b) == 0 && log_count == 2 && log_ops[0].op == UMEM_OP_ZERO &&
+          log_ops[1].op == UMEM_OP_STORE_BARRIER && cleaned_bytes == 0, "CPU-only zero and publish", log_count, 0);
+
+    struct fake_space cpu = {.next = 0x4000}, device = {.next = 0x100000};
+    uint64_t va;
+    CHECK(umem_map(&ledger, &b, &cpu_ops, &cpu, 0, b.bytes, UMEM_PROT_READ, &va) == UMEM_OK,
+          "CPU-only read mapping", 0, 0);
+    CHECK(umem_map(&ledger, &b, &dev_ops, &device, 0, b.bytes, UMEM_PROT_READ, &va) == UMEM_INVALID &&
+          device.maps == 0, "CPU-only device map refused", device.maps, 0);
+    CHECK(umem_handoff(&ledger, &b, UMEM_CPU, UMEM_DEVICE, 0, 0) == UMEM_INVALID && log_count == 2,
+          "CPU-only device handoff refused", log_count, 0);
+    CHECK(umem_free(&ledger, &b) == UMEM_OK, "release CPU-only read mapping", 0, 0);
+
+    struct umem_request dev = r;
+    dev.flags = UMEM_AT | UMEM_REUSE;
+    dev.device_mask = UMEM_DEV_GPU;
+    log_count = 0;
+    CHECK(alloc_ready(dev, &b) == UMEM_OK && log_count == 1 && log_ops[0].op == UMEM_OP_CLEAN &&
+          log_ops[0].bytes == b.bytes, "clean the previous CPU-only zeros before device reuse", log_count, 0);
+    CHECK(umem_free(&ledger, &b) == UMEM_OK, "release device allocation", 0, 0);
+
+    CHECK(umem_alloc(&ledger, &r, &b) == UMEM_OK, "allocate before zero failure", 0, 0);
+    zero_fail = 1;
+    CHECK(umem_prepare_step(&ledger, &b, UMEM_PAGE) == UMEM_HW && umem_ready(&ledger, &b) == 0,
+          "failed zero leaves CPU-only extent unprepared", 0, 0);
+    zero_fail = 0;
+    CHECK(umem_free(&ledger, &b) == UMEM_OK, "release unprepared extent", 0, 0);
+    log_count = 0;
+    CHECK(alloc_ready(dev, &b) == UMEM_OK && log_count == 1 && log_ops[0].op == UMEM_OP_CLEAN,
+          "clean after partial zero failure", log_count, 0);
 }
 
 static void case_raw_lookup(void)
@@ -661,8 +739,8 @@ static void case_scale(void)
 int main(void)
 {
     static const struct { const char *name; void (*run)(void); } cases[] = {
-        {"basic", case_basic}, {"handles", case_handles}, {"prepare", case_prepare}, {"handoff", case_handoff},
-        {"maps", case_maps}, {"raw-lookup", case_raw_lookup}, {"trim-largest", case_trim_largest}, {"policy", case_policy}, {"convert-back", case_convert_back},
+        {"basic", case_basic}, {"lower-bound", case_lower_bound}, {"handles", case_handles}, {"prepare", case_prepare}, {"handoff", case_handoff},
+        {"maps", case_maps}, {"cpu-only", case_cpu_only}, {"raw-lookup", case_raw_lookup}, {"trim-largest", case_trim_largest}, {"policy", case_policy}, {"convert-back", case_convert_back},
         {"growth-refused", case_growth_refused}, {"random", case_random}, {"scale", case_scale},
     };
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {

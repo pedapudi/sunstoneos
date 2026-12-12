@@ -7,10 +7,13 @@ carrying the input's random nonce in its Service Data. Its JSON record holds ope
 results and timings without device identifiers or attribute values.
 """
 import argparse
+from contextlib import ExitStack
 import json
 import math
 import secrets
 import signal
+import socket
+import struct
 import time
 from pathlib import Path
 
@@ -29,11 +32,16 @@ MANAGER = 'org.freedesktop.DBus.ObjectManager'
 PROPERTIES = 'org.freedesktop.DBus.Properties'
 ADAPTER = 'org.bluez.Adapter1'
 DEVICE = 'org.bluez.Device1'
+CLASSIC_BEARER = 'org.bluez.Bearer.BREDR1'
+LE_BEARER = 'org.bluez.Bearer.LE1'
 SERVICE = 'org.bluez.GattService1'
 CHARACTERISTIC = 'org.bluez.GattCharacteristic1'
 METHOD_SECONDS = 5
 CONNECT_SECONDS = 8
 EXCHANGE_SECONDS = 24
+STREAM_BYTES = 65536
+STREAM_VALUE_BYTES = 244  # 251 link-layer octets minus four L2CAP and three ATT octets.
+STREAM_COUNT = (STREAM_BYTES + STREAM_VALUE_BYTES - 1) // STREAM_VALUE_BYTES
 
 
 class FixtureError(Exception):
@@ -66,11 +74,12 @@ class Central:
         self.device = None
         self.discovering = False
         self.filtered = False
+        self.service = fixture_uuid(1)
 
     def interface(self, path, interface):
         return dbus.Interface(self.bus.get_object(BLUEZ, path, introspect=False), interface)
 
-    def open(self):
+    def open(self, require_single_adapter=False):
         dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
         self.bus = dbus.SystemBus()
         self.manager = self.interface('/', MANAGER)
@@ -81,12 +90,13 @@ class Central:
         self.bus.add_signal_receiver(self.removed, bus_name=BLUEZ, dbus_interface=MANAGER,
                                      signal_name='InterfacesRemoved')
         managed = self.manager.GetManagedObjects(timeout=METHOD_SECONDS)
-        for path, interfaces in managed.items():
-            if interfaces.get(ADAPTER, {}).get('Powered'):
-                self.adapter = path
-                break
-        if self.adapter is None:
+        powered = [path for path, interfaces in managed.items()
+                   if interfaces.get(ADAPTER, {}).get('Powered')]
+        if not powered:
             raise FixtureError('no-powered-adapter')
+        if require_single_adapter and len(powered) != 1:
+            raise FixtureError('identity-adapter-selection')
+        self.adapter = powered[0]
         for path, interfaces in managed.items():
             if DEVICE in interfaces:
                 self.update_device(path, interfaces[DEVICE])
@@ -146,7 +156,7 @@ class Central:
 
     def discover(self):
         adapter = self.interface(self.adapter, ADAPTER)
-        discovery = dbus.Dictionary({'UUIDs': dbus.Array([fixture_uuid(1)], signature='s'), 'Transport': 'le'},
+        discovery = dbus.Dictionary({'UUIDs': dbus.Array([self.service], signature='s'), 'Transport': 'le'},
                                     signature='sv')
         adapter.SetDiscoveryFilter(discovery, timeout=METHOD_SECONDS)
         self.filtered = True
@@ -161,25 +171,25 @@ class Central:
     def find(self, nonce, deadline):
         def candidate():
             return next((path for path, properties in self.devices.items()
-                         if bytes(properties.get('ServiceData', {}).get(fixture_uuid(1), ())) == nonce), None)
+                         if bytes(properties.get('ServiceData', {}).get(self.service, ())) == nonce), None)
         return self.wait(candidate, deadline, 'advertisement-timeout')
 
-    def characteristics(self, deadline):
+    def characteristics(self, deadline, ids=range(2, 7)):
         self.wait(lambda: self.devices.get(self.device, {}).get('ServicesResolved'),
                   deadline, 'service-resolution-timeout')
         managed = self.manager.GetManagedObjects(timeout=method_timeout(deadline))
         paths = {
             path for path, interfaces in managed.items()
             if interfaces.get(SERVICE, {}).get('Device') == self.device
-            and interfaces[SERVICE].get('Primary') and interfaces[SERVICE].get('UUID') == fixture_uuid(1)
+            and interfaces[SERVICE].get('Primary') and interfaces[SERVICE].get('UUID') == self.service
         }
         characteristics = {
             interfaces[CHARACTERISTIC]['UUID']: path for path, interfaces in managed.items()
             if interfaces.get(CHARACTERISTIC, {}).get('Service') in paths
         }
-        if any(fixture_uuid(i) not in characteristics for i in range(2, 7)):
+        if any(fixture_uuid(i) not in characteristics for i in ids):
             raise FixtureError('fixture-table-missing')
-        return [characteristics[fixture_uuid(i)] for i in range(2, 7)]
+        return [characteristics[fixture_uuid(i)] for i in ids]
 
     def close(self, record):
         if self.device is not None:
@@ -214,6 +224,61 @@ def check(record, operation, condition):
     record['checks'][operation] = bool(condition)
     if not condition:
         raise FixtureError(operation)
+
+
+def prior_bond(interfaces):
+    device = interfaces.get(DEVICE, {})
+    classic = interfaces.get(CLASSIC_BEARER, {})
+    le = interfaces.get(LE_BEARER, {})
+    # Device1 covers either bearer. The experimental Classic interface can
+    # distinguish a BR/EDR bond when BlueZ exposes it.
+    def observed(properties, name):
+        return bool(properties[name]) if name in properties else None
+
+    return {'public_identity': device.get('AddressType') == 'public',
+            'device_paired': observed(device, 'Paired'),
+            'device_bonded': observed(device, 'Bonded'),
+            'device_trusted': observed(device, 'Trusted'),
+            'device_connected': observed(device, 'Connected'),
+            'classic_paired': observed(classic, 'Paired'),
+            'classic_bonded': observed(classic, 'Bonded'),
+            'le_paired': observed(le, 'Paired'),
+            'le_bonded': observed(le, 'Bonded')}
+
+
+def selected_bond(central, target, interfaces):
+    snapshot = dict(interfaces)
+    for bearer in (CLASSIC_BEARER, LE_BEARER):
+        if {'Paired', 'Bonded'} <= snapshot.get(bearer, {}).keys():
+            continue
+        try:
+            snapshot[bearer] = central.interface(target, PROPERTIES).GetAll(bearer, timeout=METHOD_SECONDS)
+        except dbus.DBusException as error:
+            if error.get_dbus_name() not in ('org.freedesktop.DBus.Error.InvalidArgs',
+                                             'org.freedesktop.DBus.Error.UnknownInterface'):
+                raise
+    return prior_bond(snapshot)
+
+
+def connect(central, scoped, device_properties, record, deadline):
+    if scoped and any(record['prior_bond'][state] for state in ('device_paired', 'device_bonded')):
+        # A lone BR/EDR bond makes Device1.Connect prefer that bearer.
+        # Request the verified public LE bearer when BlueZ exposes the method.
+        options = dbus.Dictionary({'Address': device_properties['Address'],
+                                   'AddressType': 'public'}, signature='sv')
+        try:
+            connected = central.interface(central.adapter, ADAPTER).ConnectDevice(
+                options, timeout=method_timeout(deadline, CONNECT_SECONDS))
+        except dbus.DBusException as error:
+            if error.get_dbus_name() != 'org.freedesktop.DBus.Error.UnknownMethod':
+                raise
+            record['explicit_le_available'] = False
+        else:
+            record['explicit_le_available'] = True
+            if connected != central.device:
+                raise FixtureError('identity-transport-mismatch')
+            return
+    central.interface(central.device, DEVICE).Connect(timeout=method_timeout(deadline, CONNECT_SECONDS))
 
 
 def exchange(central, seed, record, deadline):
@@ -259,24 +324,96 @@ def exchange(central, seed, record, deadline):
     check(record, 'post-indication-read', recorded == expected)
 
 
+def stream_value(seed, sequence, tag):
+    length = min(STREAM_VALUE_BYTES, STREAM_BYTES - sequence * STREAM_VALUE_BYTES)
+    return struct.pack('<H', sequence) + payload(seed, sequence + tag, length)[2:]
+
+
+def exact_exchange(central, seed, record, deadline):
+    record['stage'] = 'discover-exact-service'
+    write_path, notify_path, ready_path = central.characteristics(deadline, range(9, 12))
+    empty = dbus.Dictionary({}, signature='sv')
+    with ExitStack() as sockets:
+        record['stage'] = 'acquire-write'
+        fd, write_mtu = central.interface(write_path, CHARACTERISTIC).AcquireWrite(empty, timeout=method_timeout(deadline))
+        writer = sockets.enter_context(socket.socket(fileno=fd.take()))
+        record['stage'] = 'acquire-notify'
+        fd, notify_mtu = central.interface(notify_path, CHARACTERISTIC).AcquireNotify(empty, timeout=method_timeout(deadline))
+        reader = sockets.enter_context(socket.socket(fileno=fd.take()))
+        record['socket_mtus'] = [int(write_mtu), int(notify_mtu)]
+        check(record, 'stream-mtu', min(write_mtu, notify_mtu) >= STREAM_VALUE_BYTES + 3)
+
+        record['stage'] = 'exact-ready'
+        central.watch.add(ready_path)
+        central.interface(ready_path, CHARACTERISTIC).StartNotify(timeout=method_timeout(deadline))
+        central.wait(lambda: ready_path in central.received, deadline, 'exact-ready-timeout')
+        check(record, 'exact-ready', central.received.pop(ready_path) == payload(seed, 6))
+        central.watch.remove(ready_path)
+
+        record['stage'] = 'write-stream'
+        first = time.monotonic_ns()
+        for sequence in range(STREAM_COUNT):
+            data = stream_value(seed, sequence, 7)
+            writer.settimeout(method_timeout(deadline))
+            if writer.send(data) != len(data):
+                raise FixtureError('short-write')
+            record['write_values'] += 1
+            record['write_bytes'] += len(data)
+        record['write_span_ns'] = time.monotonic_ns() - first
+
+        record['stage'] = 'notification-stream'
+        first = None
+        for sequence in range(STREAM_COUNT):
+            reader.settimeout(method_timeout(deadline))
+            data = reader.recv(STREAM_VALUE_BYTES + 1)
+            received = time.monotonic_ns()
+            if first is None:
+                first = received
+            if data != stream_value(seed, sequence, 8):
+                raise FixtureError('notification-mismatch')
+            record['notification_values'] += 1
+            record['notification_bytes'] += len(data)
+        record['notification_span_ns'] = received - first
+        check(record, 'both-streams', record['notification_bytes'] == record['write_bytes'] == STREAM_BYTES)
+
+
 def run(args, central, record):
     nonce, seed = secrets.token_bytes(12), secrets.token_bytes(16)
     record['stage'] = 'prepare'
-    central.open()
+    scoped = getattr(args, 'require_new_connection', False)
+    exact = getattr(args, 'exact_7p5', False)
+    if exact:
+        central.service = fixture_uuid(8)
+        record.update(write_values=0, write_bytes=0, notification_values=0, notification_bytes=0)
+    central.open(require_single_adapter=scoped)
     central.discover()
     started = time.monotonic()
-    publish_input(args.input, nonce + seed)
+    publish_input(args.input, nonce + seed + (struct.pack('<I', 1) if exact else b''))
     record['stage'] = 'scan'
-    central.device = central.find(nonce, started + args.seconds)
+    target = central.find(nonce, started + args.seconds)
     record['advertisement_seen'] = True
+    device_properties = {}
+    if args.observe_prior_bond:
+        before = central.manager.GetManagedObjects(timeout=METHOD_SECONDS)
+        selected = before.get(target, {})
+        device_properties = selected.get(DEVICE, {})
+        record['prior_bond'] = selected_bond(central, target, selected)
+        if scoped and (
+                not record['prior_bond']['public_identity'] or
+                record['prior_bond']['device_connected'] is not False):
+            raise FixtureError('identity-peer-unavailable')
+    central.device = target
     found = time.monotonic()
     deadline = found + EXCHANGE_SECONDS
     central.stop_discovery()
     record['stage'] = 'connect'
-    central.interface(central.device, DEVICE).Connect(timeout=method_timeout(deadline, CONNECT_SECONDS))
+    connect(central, scoped, device_properties, record, deadline)
     record['connected'] = True
     record['connect_ms'] = round((time.monotonic() - found) * 1000, 3)
-    exchange(central, seed, record, deadline)
+    if exact:
+        exact_exchange(central, seed, record, deadline)
+    else:
+        exchange(central, seed, record, deadline)
     record['exchange_ms'] = round((time.monotonic() - found) * 1000, 3)
     record['stage'] = 'complete'
 
@@ -286,6 +423,10 @@ def main(argv=None):
     parser.add_argument('--input', type=Path, required=True, help='where to publish the run input')
     parser.add_argument('--record', type=Path, required=True, help='where to write operation results')
     parser.add_argument('--seconds', type=int, default=1800, help='maximum scan duration including the board queue wait')
+    parser.add_argument('--observe-prior-bond', action='store_true',
+                        help='record the nonce-selected board’s bond state before connecting')
+    parser.add_argument('--exact-7p5', action='store_true',
+                        help='verify a 64 KiB stream each way after the peripheral reports exact timing readiness')
     args = parser.parse_args(argv)
     if args.seconds < 1:
         parser.error('--seconds must be positive')

@@ -1,0 +1,537 @@
+--- a/src/imagination/pco/pco_ra.c
++++ b/src/imagination/pco/pco_ra.c
+@@ -43,17 +43,75 @@
+    unsigned offset;
+ };
+ 
++struct bank_peer {
++   unsigned node;   /* 1-based RA node index (0 = empty). */
++   unsigned offset; /* Channel offset within a multi-channel vector node. */
++};
++
++#define MAX_BANK_PEERS 12
++
+ struct accumulator_preference {
+    unsigned predecessor;
+    unsigned successor;
++   struct bank_peer avoid[MAX_BANK_PEERS];
++   unsigned num_avoid;
++   uint8_t chans;
+ };
+ 
+ struct accumulator_coloring {
+    struct ra_graph *graph;
+    struct accumulator_preference *preferences;
+    unsigned num_regs;
++   unsigned allocable_temps;
+ };
+ 
++static void add_bank_peer(struct accumulator_preference *pref,
++                          unsigned node_idx,
++                          unsigned offset)
++{
++   unsigned node1 = node_idx + 1;
++   for (unsigned i = 0; i < pref->num_avoid; ++i) {
++      if (pref->avoid[i].node == node1 && pref->avoid[i].offset == offset)
++         return;
++   }
++   if (pref->num_avoid < MAX_BANK_PEERS) {
++      pref->avoid[pref->num_avoid].node = node1;
++      pref->avoid[pref->num_avoid].offset = offset;
++      pref->num_avoid++;
++   }
++}
++
++static bool resolve_temp_node(pco_ref ref,
++                              unsigned num_ssas,
++                              const unsigned *vreg_alias,
++                              struct hash_table_u64 *overrides,
++                              unsigned *out_node,
++                              unsigned *out_offset)
++{
++   if (pco_ref_is_ssa(ref)) {
++      if (vreg_alias && vreg_alias[ref.val]) {
++         *out_node = num_ssas + (vreg_alias[ref.val] - 1);
++         *out_offset = 0;
++         return true;
++      }
++      struct vec_override *ov = _mesa_hash_table_u64_search(overrides, ref.val);
++      if (ov) {
++         *out_node = ov->ref.val;
++         *out_offset = ov->offset;
++         return true;
++      }
++      *out_node = ref.val;
++      *out_offset = 0;
++      return true;
++   }
++   if (pco_ref_is_vreg(ref)) {
++      *out_node = num_ssas + ref.val;
++      *out_offset = 0;
++      return true;
++   }
++   return false;
++}
++
+ static unsigned choose_accumulator_reg(unsigned node,
+                                        BITSET_WORD *available,
+                                        void *data,
+@@ -74,7 +132,255 @@
+       }
+    }
+ 
+-   return __bitset_ffs(available, BITSET_WORDS(coloring->num_regs)) - 1;
++   unsigned first = __bitset_ffs(available, BITSET_WORDS(coloring->num_regs)) - 1;
++
++   if (!optimistic && pref.num_avoid > 0 && first < coloring->allocable_temps) {
++      uint8_t avoid_banks = 0;
++      for (unsigned i = 0; i < pref.num_avoid; ++i) {
++         unsigned peer_reg = ra_get_node_reg(coloring->graph, pref.avoid[i].node - 1);
++         if (peer_reg < coloring->allocable_temps)
++            avoid_banks |= 1u << ((peer_reg + pref.avoid[i].offset) %
++                                  ROGUE_USC_NUM_UNIFIED_STORE_BANKS);
++      }
++
++      if (avoid_banks != 0 && avoid_banks != 0xffu) {
++         unsigned chans = pref.chans ? pref.chans : 1;
++         unsigned limit = MIN2(first + ROGUE_USC_NUM_UNIFIED_STORE_BANKS,
++                               coloring->allocable_temps);
++         for (unsigned reg = first; reg < limit; ++reg) {
++            if (!BITSET_TEST(available, reg))
++               continue;
++            bool ok = true;
++            for (unsigned c = 0; c < chans; ++c) {
++               if (avoid_banks & (1u << ((reg + c) % ROGUE_USC_NUM_UNIFIED_STORE_BANKS))) {
++                  ok = false;
++                  break;
++               }
++            }
++            if (ok)
++               return reg;
++         }
++      }
++   }
++
++   return first;
++}
++
++static bool is_plain_scalar_mbyp(pco_instr *instr)
++{
++   return instr->op == PCO_OP_MBYP &&
++          pco_instr_has_default_exec(instr) &&
++          (!pco_instr_has_rpt(instr) || pco_instr_get_rpt(instr) == 1) &&
++          !(pco_instr_has_sat(instr) && pco_instr_get_sat(instr)) &&
++          !pco_ref_has_mods_set(instr->src[0]) &&
++          !pco_ref_has_mods_set(instr->dest[0]) &&
++          pco_ref_is_scalar(instr->src[0]) &&
++          pco_ref_is_scalar(instr->dest[0]) &&
++          pco_ref_get_bits(instr->src[0]) == 32 &&
++          pco_ref_get_bits(instr->dest[0]) == 32;
++}
++
++static bool is_coalesceable_alu_step(pco_instr *instr)
++{
++   if (instr->num_dests != 1 ||
++       !pco_ref_is_ssa(instr->dest[0]) ||
++       !pco_ref_is_scalar(instr->dest[0]) ||
++       pco_ref_get_bits(instr->dest[0]) != 32 ||
++       !pco_instr_has_default_exec(instr) ||
++       (pco_instr_has_rpt(instr) && pco_instr_get_rpt(instr) != 1))
++      return false;
++
++   switch (instr->op) {
++   case PCO_OP_FMAD:
++   case PCO_OP_FADD:
++   case PCO_OP_FMUL:
++   case PCO_OP_IMADD32:
++   case PCO_OP_IADD32:
++   case PCO_OP_IMUL32:
++   case PCO_OP_MBYP:
++   case PCO_OP_SHIFT:
++   case PCO_OP_LOGICAL:
++      return true;
++   default:
++      return false;
++   }
++}
++
++/* Coalesce loop-carried scalar vreg accumulators with their in-block SSA update
++ * chains so loop entry/back-edge MBYP copies become no-ops and do not double
++ * temporary register usage. */
++static void coalesce_loop_vregs(pco_func *func,
++                                unsigned num_ssas,
++                                unsigned num_vregs,
++                                struct hash_table_u64 *overrides,
++                                struct live_range *live_ranges,
++                                unsigned *vreg_alias)
++{
++   if (!num_vregs || func->parent_shader->stage != MESA_SHADER_COMPUTE)
++      return;
++
++   void *mem_ctx = ralloc_context(NULL);
++   BITSET_WORD *blocked_ssa = rzalloc_array_size(mem_ctx,
++                                                 sizeof(*blocked_ssa),
++                                                 BITSET_WORDS(num_ssas));
++
++   pco_foreach_instr_in_func (instr, func) {
++      if (instr->op == PCO_OP_VEC || instr->op == PCO_OP_COMP) {
++         pco_foreach_instr_dest_ssa (pdest, instr)
++            BITSET_SET(blocked_ssa, pdest->val);
++         pco_foreach_instr_src_ssa (psrc, instr)
++            BITSET_SET(blocked_ssa, psrc->val);
++      }
++      if (pco_instr_has_rpt(instr) && pco_instr_get_rpt(instr) >= 2) {
++         pco_foreach_instr_dest_ssa (pdest, instr)
++            BITSET_SET(blocked_ssa, pdest->val);
++         pco_foreach_instr_src_ssa (psrc, instr)
++            BITSET_SET(blocked_ssa, psrc->val);
++      }
++   }
++
++   hash_table_u64_foreach (overrides, entry) {
++      if (entry.key < num_ssas)
++         BITSET_SET(blocked_ssa, entry.key);
++   }
++
++   unsigned *read_count = rzalloc_array(mem_ctx, unsigned, num_vregs);
++   unsigned *write_count = rzalloc_array(mem_ctx, unsigned, num_vregs);
++   pco_instr **read_instr = rzalloc_array(mem_ctx, pco_instr *, num_vregs);
++   pco_instr **write_instr = rzalloc_array(mem_ctx, pco_instr *, num_vregs);
++   bool *bad_vreg = rzalloc_array(mem_ctx, bool, num_vregs);
++   bool *global_bad_vreg = rzalloc_array(mem_ctx, bool, num_vregs);
++
++   if (pco_ref_is_vreg(func->emc) && func->emc.val < num_vregs)
++      global_bad_vreg[func->emc.val] = true;
++
++   pco_foreach_vreg_ssa_if_in_func (pif, func) {
++      if (pco_ref_is_vreg(pif->cond) && pif->cond.val < num_vregs)
++         global_bad_vreg[pif->cond.val] = true;
++   }
++
++   struct util_dynarray chain = UTIL_DYNARRAY_INIT;
++
++   pco_foreach_loop_in_func (loop, func) {
++      pco_block *prologue_block =
++         pco_cf_node_as_block(pco_cf_node_head(&loop->prologue));
++      pco_block *epilogue_block =
++         pco_cf_node_as_block(pco_cf_node_tail(&loop->epilogue));
++
++      unsigned loop_start = pco_first_instr(prologue_block)->index;
++      unsigned loop_end = pco_last_instr(epilogue_block)->index;
++
++      memset(read_count, 0, num_vregs * sizeof(*read_count));
++      memset(write_count, 0, num_vregs * sizeof(*write_count));
++      memset(read_instr, 0, num_vregs * sizeof(*read_instr));
++      memset(write_instr, 0, num_vregs * sizeof(*write_instr));
++      memcpy(bad_vreg, global_bad_vreg, num_vregs * sizeof(*bad_vreg));
++
++      pco_foreach_instr_in_func (instr, func) {
++         if (instr->index < loop_start || instr->index > loop_end)
++            continue;
++
++         pco_foreach_instr_src_vreg (psrc, instr) {
++            unsigned v = psrc->val;
++            if (v >= num_vregs)
++               continue;
++            read_count[v]++;
++            read_instr[v] = instr;
++            if (!is_plain_scalar_mbyp(instr))
++               bad_vreg[v] = true;
++         }
++
++         pco_foreach_instr_dest_vreg (pdest, instr) {
++            unsigned v = pdest->val;
++            if (v >= num_vregs)
++               continue;
++            write_count[v]++;
++            write_instr[v] = instr;
++            if (!is_plain_scalar_mbyp(instr))
++               bad_vreg[v] = true;
++         }
++      }
++
++      for (unsigned v = 0; v < num_vregs; ++v) {
++         if (bad_vreg[v] || read_count[v] != 1 || write_count[v] != 1)
++            continue;
++
++         pco_instr *r = read_instr[v];
++         pco_instr *w = write_instr[v];
++         if (!r || !w || r->parent_block != w->parent_block || r->index >= w->index)
++            continue;
++         if (!pco_ref_is_ssa(r->dest[0]) || !pco_ref_is_ssa(w->src[0]))
++            continue;
++
++         /* The vreg's live range must strictly enclose [r, w] so vnode already
++          * interferes with every unrelated value live anywhere in [r, w]. */
++         unsigned vnode = num_ssas + v;
++         if (live_ranges[vnode].start >= r->index ||
++             live_ranges[vnode].end <= w->index)
++            continue;
++
++         unsigned cur = r->dest[0].val;
++         unsigned target = w->src[0].val;
++         if (BITSET_TEST(blocked_ssa, cur) || vreg_alias[cur] ||
++             live_ranges[cur].start != r->index ||
++             live_ranges[cur].end > w->index)
++            continue;
++
++         util_dynarray_clear(&chain);
++         util_dynarray_append(&chain, cur);
++         bool ok = false;
++
++         for (pco_instr *instr = r; instr;
++              instr = instr == pco_last_instr(r->parent_block)
++                         ? NULL : pco_next_instr(instr)) {
++            if (instr == r)
++               continue;
++
++            if (instr == w) {
++               ok = (cur == target && live_ranges[cur].end == w->index);
++               break;
++            }
++
++            bool reads_cur = false;
++            pco_foreach_instr_src_ssa (psrc, instr) {
++               if (psrc->val == cur) {
++                  reads_cur = true;
++                  break;
++               }
++            }
++
++            if (!reads_cur)
++               continue;
++
++            if (live_ranges[cur].end > instr->index)
++               continue;
++
++            if (live_ranges[cur].end != instr->index ||
++                !is_coalesceable_alu_step(instr))
++               break;
++
++            unsigned next = instr->dest[0].val;
++            if (BITSET_TEST(blocked_ssa, next) || vreg_alias[next] ||
++                live_ranges[next].start != instr->index ||
++                live_ranges[next].end > w->index)
++               break;
++
++            cur = next;
++            util_dynarray_append(&chain, cur);
++         }
++
++         if (ok) {
++            util_dynarray_foreach (&chain, unsigned, ssa) {
++               vreg_alias[*ssa] = v + 1;
++               live_ranges[*ssa].start = ~0U;
++               live_ranges[*ssa].end = 0;
++            }
++         }
++      }
++   }
++
++   util_dynarray_fini(&chain);
++   ralloc_free(mem_ctx);
+ }
+ 
+ enum pco_ra_ctx_state {
+@@ -817,6 +1123,9 @@
+       if (live_ranges[var].start != ~0U && live_ranges[var].end == 0)
+          live_ranges[var].end = live_ranges[var].start;
+ 
++   unsigned *vreg_alias = rzalloc_array(ra_regs, unsigned, num_ssas);
++   coalesce_loop_vregs(func, num_ssas, num_vregs, overrides, live_ranges, vreg_alias);
++
+    /* Build interference graph from overlapping live ranges. */
+    for (unsigned var0 = 0; var0 < num_vars; ++var0) {
+       for (unsigned var1 = var0 + 1; var1 < num_vars; ++var1) {
+@@ -857,27 +1166,118 @@
+    if (func->parent_shader->stage == MESA_SHADER_COMPUTE) {
+       coloring.graph = ra_graph;
+       coloring.num_regs = ctx->allocable_temps + ctx->allocable_vtxins;
++      coloring.allocable_temps = ctx->allocable_temps;
+       coloring.preferences = rzalloc_array(ra_regs, struct accumulator_preference,
+-                                             num_vars);
++                                           num_vars);
+ 
+       bool has_preference = false;
+-      pco_foreach_instr_in_func (instr, func) {
+-         if (instr->op != PCO_OP_FMAD || pco_instr_get_rpt(instr) != 1)
+-            continue;
++      pco_foreach_block_in_func (block, func) {
++         pco_instr *prev_fmad = NULL;
++         unsigned prev_acc_node = ~0U;
++         unsigned prev_op_nodes[2] = { ~0U, ~0U };
++         unsigned prev_op_offs[2] = { 0, 0 };
++
++         pco_foreach_instr_in_block (instr, block) {
++            if (instr->op == PCO_OP_PCK && pco_instr_get_rpt(instr) == 1) {
++               pco_ref dest = instr->dest[0], src = instr->src[0];
++               if (pco_ref_is_ssa(dest) && pco_ref_is_ssa(src) &&
++                   pco_ref_is_scalar(dest) && pco_ref_is_scalar(src) &&
++                   !vreg_alias[dest.val] && !vreg_alias[src.val] &&
++                   !_mesa_hash_table_u64_search(overrides, dest.val) &&
++                   !_mesa_hash_table_u64_search(overrides, src.val) &&
++                   live_ranges[src.val].end == instr->index) {
++                  coloring.preferences[dest.val].predecessor = src.val + 1;
++                  coloring.preferences[src.val].successor = dest.val + 1;
++                  has_preference = true;
++               }
++               continue;
++            }
+ 
+-         pco_ref dest = instr->dest[0], acc = instr->src[2];
+-         if (!pco_ref_is_ssa(dest) || !pco_ref_is_ssa(acc) ||
+-             !pco_ref_is_scalar(dest) || !pco_ref_is_scalar(acc) ||
+-             _mesa_hash_table_u64_search(overrides, dest.val) ||
+-             _mesa_hash_table_u64_search(overrides, acc.val) ||
+-             live_ranges[acc.val].end != instr->index)
+-            continue;
++            if (instr->op != PCO_OP_FMAD || pco_instr_get_rpt(instr) != 1)
++               continue;
++
++            pco_instr *next_in_blk = instr == pco_last_instr(block)
++                                        ? NULL : pco_next_instr(instr);
++            bool feeds_pck = next_in_blk && next_in_blk->op == PCO_OP_PCK &&
++                             pco_ref_is_ssa(instr->dest[0]) &&
++                             pco_ref_is_ssa(next_in_blk->src[0]) &&
++                             next_in_blk->src[0].val == instr->dest[0].val;
++
++            pco_ref dest = instr->dest[0], acc = instr->src[2];
++            if (pco_ref_is_ssa(dest) && pco_ref_is_ssa(acc) &&
++                pco_ref_is_scalar(dest) && pco_ref_is_scalar(acc) &&
++                !vreg_alias[dest.val] && !vreg_alias[acc.val] &&
++                !_mesa_hash_table_u64_search(overrides, dest.val) &&
++                !_mesa_hash_table_u64_search(overrides, acc.val) &&
++                live_ranges[acc.val].end == instr->index) {
++               /* Keep the previous accumulator color when the existing graph
++                * allows it. This changes no lifetimes or interference edges. */
++               coloring.preferences[dest.val].predecessor = acc.val + 1;
++               coloring.preferences[acc.val].successor = dest.val + 1;
++               has_preference = true;
++            }
+ 
+-         /* Keep the previous accumulator color when the existing graph
+-          * allows it. This changes no lifetimes or interference edges. */
+-         coloring.preferences[dest.val].predecessor = acc.val + 1;
+-         coloring.preferences[acc.val].successor = dest.val + 1;
+-         has_preference = true;
++            if (feeds_pck)
++               continue;
++
++            /* Record 8-bank conflict avoidance peers for FMAD accumulators and
++             * their co-issued partner FMAD operands. */
++            unsigned acc_node = ~0U, acc_off = 0;
++            if (resolve_temp_node(acc, num_ssas, vreg_alias, overrides,
++                                  &acc_node, &acc_off) && acc_off == 0) {
++               unsigned op_nodes[2] = { ~0U, ~0U };
++               unsigned op_offs[2] = { 0, 0 };
++               for (unsigned s = 0; s < 2; ++s) {
++                  if (resolve_temp_node(instr->src[s], num_ssas, vreg_alias,
++                                        overrides, &op_nodes[s], &op_offs[s])) {
++                     add_bank_peer(&coloring.preferences[acc_node],
++                                   op_nodes[s], op_offs[s]);
++                     add_bank_peer(&coloring.preferences[op_nodes[s]],
++                                   acc_node, 0);
++                     if (op_offs[s] + 1 > coloring.preferences[op_nodes[s]].chans)
++                        coloring.preferences[op_nodes[s]].chans = op_offs[s] + 1;
++                     has_preference = true;
++                  }
++               }
++
++               if (prev_fmad && prev_acc_node != ~0U && prev_acc_node != acc_node) {
++                  add_bank_peer(&coloring.preferences[acc_node], prev_acc_node, 0);
++                  add_bank_peer(&coloring.preferences[prev_acc_node], acc_node, 0);
++                  for (unsigned s = 0; s < 2; ++s) {
++                     if (prev_op_nodes[s] != ~0U) {
++                        add_bank_peer(&coloring.preferences[acc_node],
++                                      prev_op_nodes[s], prev_op_offs[s]);
++                        add_bank_peer(&coloring.preferences[prev_op_nodes[s]],
++                                      acc_node, 0);
++                     }
++                     if (op_nodes[s] != ~0U) {
++                        add_bank_peer(&coloring.preferences[prev_acc_node],
++                                      op_nodes[s], op_offs[s]);
++                        add_bank_peer(&coloring.preferences[op_nodes[s]],
++                                      prev_acc_node, 0);
++                     }
++                     for (unsigned t = 0; t < 2; ++t) {
++                        if (prev_op_nodes[s] != ~0U && op_nodes[t] != ~0U &&
++                            prev_op_nodes[s] != op_nodes[t]) {
++                           add_bank_peer(&coloring.preferences[op_nodes[t]],
++                                         prev_op_nodes[s], prev_op_offs[s]);
++                           add_bank_peer(&coloring.preferences[prev_op_nodes[s]],
++                                         op_nodes[t], op_offs[t]);
++                        }
++                     }
++                  }
++                  prev_fmad = NULL;
++                  prev_acc_node = ~0U;
++               } else {
++                  prev_fmad = instr;
++                  prev_acc_node = acc_node;
++                  prev_op_nodes[0] = op_nodes[0];
++                  prev_op_offs[0] = op_offs[0];
++                  prev_op_nodes[1] = op_nodes[1];
++                  prev_op_offs[1] = op_offs[1];
++               }
++            }
++         }
+       }
+ 
+       if (has_preference)
+@@ -1092,11 +1492,19 @@
+          continue;
+       }
+ 
++      bool was_temp_copy =
++         instr->op == PCO_OP_MBYP &&
++         (pco_ref_is_ssa(instr->src[0]) || pco_ref_is_vreg(instr->src[0])) &&
++         (pco_ref_is_ssa(instr->dest[0]) || pco_ref_is_vreg(instr->dest[0]));
++
+       pco_foreach_instr_dest_ssa (pdest, instr) {
+          struct vec_override *override =
+             _mesa_hash_table_u64_search(overrides, pdest->val);
+ 
+-         unsigned val = ra_get_node_reg(ra_graph, pdest->val);
++         unsigned val = vreg_alias[pdest->val]
++                           ? ra_get_node_reg(ra_graph,
++                                             num_ssas + (vreg_alias[pdest->val] - 1))
++                           : ra_get_node_reg(ra_graph, pdest->val);
+          unsigned dest_temps = val + pco_ref_get_chans(*pdest);
+          if (override) {
+             val = ra_get_node_reg(ra_graph, override->ref.val);
+@@ -1125,7 +1533,10 @@
+          unsigned val =
+             override
+                ? ra_get_node_reg(ra_graph, override->ref.val) + override->offset
+-               : ra_get_node_reg(ra_graph, psrc->val);
++               : (vreg_alias[psrc->val]
++                     ? ra_get_node_reg(ra_graph,
++                                       num_ssas + (vreg_alias[psrc->val] - 1))
++                     : ra_get_node_reg(ra_graph, psrc->val));
+ 
+          psrc->type = PCO_REF_TYPE_REG;
+          psrc->reg_class = PCO_REG_CLASS_TEMP;
+@@ -1152,7 +1563,7 @@
+             pdest->val = val - ctx->allocable_temps;
+             vtxins = MAX2(vtxins, dest_temps - ctx->allocable_temps);
+          } else {
+-            temps = MAX2(temps, dest_temps);
++            temps = MAX2(temps, dest_temps + ctx->temp_alloc_offset);
+          }
+       }
+ 
+@@ -1171,8 +1582,12 @@
+       }
+ 
+       /* Drop no-ops. */
+-      if (instr->op == PCO_OP_MBYP &&
+-          (pco_ref_is_ssa(instr->src[0]) || pco_ref_is_vreg(instr->src[0])) &&
++      if (was_temp_copy &&
++          pco_instr_has_default_exec(instr) &&
++          (!pco_instr_has_rpt(instr) || pco_instr_get_rpt(instr) == 1) &&
++          !(pco_instr_has_sat(instr) && pco_instr_get_sat(instr)) &&
++          !pco_ref_has_mods_set(instr->src[0]) &&
++          !pco_ref_has_mods_set(instr->dest[0]) &&
+           pco_refs_are_equal(instr->src[0], instr->dest[0], true)) {
+          pco_instr_delete(instr);
+       }

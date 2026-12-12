@@ -172,6 +172,10 @@ static int write32(void *cookie,uintptr_t a,uint32_t v)
             /* Arbitrary factors can never enable a running clock here; the terminal close restores the inherited factors only
              * after module and bus are off (the rule is shared with the host models). */
             if(!a733_mmc_platform_native_module_write_allowed(n->kind,n->sd_profile,old,v,MMIO_LOAD((uintptr_t)A733_MMC_BUS(slot))))return 0;
+            /* Enabling the 400 MHz module requires PF at 1.8 V and the
+             * controller's output clock stopped. Gating it off is safe. */
+            if (SUNSTONE_A733_OS_SD_SDR104_200 && (v & mask) == UINT32_C(0x81000000) &&
+                (!n->bank_1v8 || MMIO_LOAD(base + SUNXI_SMHC_CLKCR))) return 0;
         }else if((old^v)&~mask)return 0;
     } else if(a==base+SUNXI_SMHC_CMD) {
         if((v&SUNXI_SMHC_CMD_VOLTAGE_SWITCH)&&(!uhs||(!(v&SUNXI_SMHC_CMD_UPDATE_CLOCK)&&(v&SUNXI_SMHC_CMD_INDEX)!=11)))return 0;

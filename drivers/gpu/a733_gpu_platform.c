@@ -133,13 +133,15 @@ static int supply_raise(struct a733_gpu_platform *p)
     int r;
     switch (p->supply_stage) {
     case RAISE_LEASE: {
-        /* A boot verification that ended without DCDC4 refuses domain 5, so
-         * no raise is made. While it runs it holds DCDC4 shared. */
+        /* Wait for the power-domain owner's boot verification (which needs a
+         * shared DCDC2/DCDC4 lease and verifies DCDC4 before domain 5 admits)
+         * before taking an exclusive DCDC4 lease. */
         const unsigned w = a733_power_authority_load(&rails->authority);
-        if (provider->domains && (w & A733_POWER_SUPPLY_DONE) && !(w & A733_POWER_DCDC4_VERIFIED)) return -1;
+        if (provider->domains) {
+            if (!(w & A733_POWER_SUPPLY_DONE)) return 0;
+            if (!(w & A733_POWER_DCDC4_VERIFIED)) return -1;
+        }
         if(p->perf.enabled) {
-            /* The initial verifier needs a shared DCDC2/DCDC4 token. A
-             * permanent exclusive GPU token must follow its completed pass. */
             if(!(w&A733_POWER_SUPPLY_DONE))return 0;
             int ready=a733_pmic_consumer_gpu_begin(&p->pmic,p->deadline,A733_GPU_SUPPLY_UV);
             if(ready!=1)return ready;

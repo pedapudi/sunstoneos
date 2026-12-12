@@ -15,9 +15,9 @@ static int current(void *v)
     return n && n->initialized && a733_task_context_owner_el1((TaskHandle_t)n->task);
 }
 /* The provider checks its deadline once per bus phase.
- * a733_counter_clock_now takes a global ticket lock with interrupts masked,
- * so this reads the architectural counter directly: the same microseconds as
- * the counter clock (counter ticks over ticks per microsecond, no origin,
+ * Read the architectural counter directly to avoid updating the shared clock
+ * history on each phase. Both paths count microseconds from counter zero
+ * (counter ticks over ticks per microsecond,
  * divided by a reciprocal that a733_pmic_native_init sets before the
  * scheduler starts, so a reader on any core sees it whole), with no lock.
  * The provider faults on a value that runs backwards, and a fault latched in

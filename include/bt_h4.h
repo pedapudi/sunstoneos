@@ -2,8 +2,17 @@
 #define SUNSTONE_BT_H4_H
 #include "a733_uart.h"
 
-#define BT_H4_SLOTS 8u
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+#include "bt_measure.h"
+#else
+#define BT_MEASURE_BEGIN(name) ((void)0)
+#define bt_measure_fifo(start, rx, tx) ((void)0)
+#define bt_measure_record(start, type, bytes, owner) ((void)0)
+#endif
+
 #define BT_H4_BUDGET 64u
+#define BT_H4_FIFO_BYTES 256u /* UART1 receive FIFO depth. */
+#define BT_H4_EVENT_BYTES (2u + UINT8_MAX)
 #define BT_H4_MAX_PACKET 65539u
 /* Packet bytes include the HCI header, excluding the H4 type byte. Event,
  * ACL, SCO and ISO are retained unchanged; payload semantics remain external. */
@@ -15,6 +24,9 @@ struct bt_h4_record {
     uint64_t serial, tag;
     unsigned type, header;
     enum bt_h4_owner owner;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    uint64_t received_ticks;
+#endif
 };
 struct bt_h4_binding {
     struct a733_uart *uart;
@@ -27,6 +39,9 @@ struct bt_h4_binding {
     void *context;
 };
 enum bt_h4_state { BT_H4_CLOSED, BT_H4_ACTIVE, BT_H4_FAULT };
+enum bt_h4_fault { BT_H4_ERROR_NONE, BT_H4_ERROR_UART, BT_H4_ERROR_BINDING, BT_H4_ERROR_CLOCK,
+    BT_H4_ERROR_STEP_DEADLINE, BT_H4_ERROR_PARTIAL_DEADLINE, BT_H4_ERROR_TX_DEADLINE,
+    BT_H4_ERROR_TYPE, BT_H4_ERROR_LENGTH, BT_H4_ERROR_RECORD, BT_H4_ERROR_LINE };
 /* Zero-init once. One serialized task owns transport and UART for the entire
  * lifetime. Other task/ISR UART accesses are forbidden. Keep the UART GIC
  * interrupt masked by default; the platform schedules bounded task polls.
@@ -37,8 +52,8 @@ enum bt_h4_state { BT_H4_CLOSED, BT_H4_ACTIVE, BT_H4_FAULT };
 struct bt_h4 {
     struct bt_h4_binding binding;
     struct a733_uart_plan uart_plan;
-    struct bt_h4_record records[BT_H4_SLOTS];
-    struct a733_uart_byte staging[BT_H4_BUDGET];
+    struct bt_h4_record *records;
+    struct a733_uart_byte staging[BT_H4_FIFO_BYTES];
     uint8_t tx[259];
     const uint8_t *tx_payload;
     size_t tx_header;
@@ -46,13 +61,20 @@ struct bt_h4 {
     uint64_t now, deadline, partial_deadline, tx_deadline, next_serial, stage_tag;
     unsigned count, assembling, deferred_irq;
     enum bt_h4_state state;
+    enum bt_h4_fault fault_reason;
 };
-/* All slots must be disjoint from each other, UART, transport and config;
- * capacity 257..65539. Invalid input leaves object untouched and does no I/O.
+/* Each record supplies its .storage before init. Record metadata and packet
+ * storage must be disjoint from each other, UART, transport and config.
+ * Capacity 257..65539. Invalid input leaves object untouched and does no I/O.
  * A full pool retains staged bytes and stops FIFO reads; peer RTS/CTS and
  * worker scheduling must prevent overrun. A timeout still faults this lifetime. */
 int bt_h4_init(struct bt_h4 *, const struct bt_h4_binding *,
-               const struct bt_h4_storage *, unsigned count, uint64_t deadline);
+               struct bt_h4_record *, unsigned count, uint64_t deadline);
+/* Replace receive records at an idle boundary, preserving the UART lifetime
+ * and serial numbers. 1 replaced, 0 busy, -1 invalid. No UART I/O. */
+int bt_h4_use_receive(struct bt_h4 *, struct bt_h4_record *, unsigned count);
+/* 1 when a range cannot alias receive record metadata or any packet bytes. */
+int bt_h4_receive_disjoint(const struct bt_h4 *, const void *, size_t);
 /* Opt in once immediately after init, before any frame/command and before
  * unmasking the source. The caller owns platform deferred_irq=1, a mask-only
  * ISR and the mask/sync/service/rearm sequence. Only the owner task touches
@@ -81,13 +103,14 @@ int bt_h4_acl(struct bt_h4 *, uint16_t handle_flags, const uint8_t *, size_t,
  * The synchronous owner reserves its own controller credit before calling.
  * Payload1..255 bytes, handle0..0x0eff; same retained-fault contract as ACL. */
 int bt_h4_sco(struct bt_h4 *,uint16_t handle,const uint8_t *,size_t,uint64_t deadline);
-/* At most budget RX bytes, budget parser bytes and budget TX bytes. Default
- * mode uses one RX exchange; TX uses a second only after an RX-empty observation with no
- * staged, partial or worker-unprocessed complete records. OWNED records do not
- * block TX while a free slot permits that observation. tag labels eligibility
- * at RX acquisition, not physical arrival time. It remains attached through
- * staging. Deferred mode services one IIR cause and arms TX only after those
- * same predicates and an RX-empty observation. Fault retains all cursors and records. */
+/* At most budget parser bytes per step. Default mode receives and transmits at
+ * most budget bytes per step. Deferred mode receives or transmits up to one
+ * UART FIFO on the decoded IIR cause (continuing an ACL/SCO payload after its
+ * header in the same THRE wake) and parses RX across steps without rearming.
+ * TX follows an RX-empty observation with no staged, partial or unprocessed
+ * complete records. OWNED records allow TX when a free slot permits that
+ * observation. tag labels eligibility at RX acquisition and stays attached
+ * through staging. Fault retains all cursors and records. */
 int bt_h4_step(struct bt_h4 *, unsigned budget, uint64_t tag, uint64_t deadline);
 /* Earliest record with selected ownership. Pointer is immutable until exact
  * serial release; no ownership mutation by caller. COMPLETE is worker-private,

@@ -69,8 +69,14 @@ elseif(SUNSTONE_APPLICATION STREQUAL "venc-h264")
   add_sunstone_image(sunstone-a733-os-venc-h264 LIFETIME ${os_lifetime} APPLICATION venc-h264)
 elseif(SUNSTONE_APPLICATION STREQUAL "g2d-check")
   # Declares the G2D device: the session grants it and the image routes INTID 83 (docs/g2d-os.md).
+  option(SUNSTONE_G2D_CHECK_IOVA "Exercise IOMMU reuse across distinct G2D surfaces" OFF)
+  if(SUNSTONE_G2D_CHECK_IOVA)
+    set(g2d_check_source iova.c)
+  else()
+    set(g2d_check_source main.c)
+  endif()
   add_sunstone_application(g2d-check
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/g2d-check/main.c")
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/g2d-check/${g2d_check_source}")
   add_sunstone_image(sunstone-a733-os-g2d-check LIFETIME ${os_lifetime} APPLICATION g2d-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "g2d-rotate")
   # The first rotate-module stage: four degrees into disjoint rectangles (docs/g2d-os.md#rotate-module).
@@ -119,6 +125,10 @@ elseif(SUNSTONE_APPLICATION STREQUAL "memcpy-bench")
   add_sunstone_image(sunstone-a733-os-memcpy-bench LIFETIME ${os_lifetime} APPLICATION memcpy-bench)
 elseif(SUNSTONE_APPLICATION STREQUAL "dma-events")
   include("${SUNSTONE_SOURCE_ROOT}/apps/dma-events/cmake/application.cmake")
+elseif(SUNSTONE_APPLICATION STREQUAL "thermal-perf")
+  # Exercise real heat with the return profile's 70 C CPU protection enabled.
+  target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_THERMAL_PERF_PASSIVE_MC=44000)
+  include("${SUNSTONE_SOURCE_ROOT}/apps/thermal-perf/cmake/application.cmake")
 elseif(SUNSTONE_APPLICATION STREQUAL "esp-flash")
   if(NOT SUNSTONE_A733_OS_USB_CLASSES)
     message(FATAL_ERROR "esp-flash needs SUNSTONE_A733_OS_USB_CLASSES=ON")
@@ -190,16 +200,41 @@ elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-check")
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-check/main.c"
             "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-check/peripheral.c")
   add_sunstone_image(sunstone-a733-os-bluetooth-check LIFETIME ${os_lifetime} APPLICATION bluetooth-check)
+elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-le-links-check")
+  if(NOT SUNSTONE_A733_OS_RADIO_SCAN OR NOT SUNSTONE_A733_BLUETOOTH_MEASURE)
+    message(FATAL_ERROR "bluetooth-le-links-check needs the radio and Bluetooth measurement")
+  endif()
+  add_sunstone_application(bluetooth-le-links-check
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-le-links-check/main.c")
+  add_sunstone_image(sunstone-a733-os-bluetooth-le-links-check
+    LIFETIME ${os_lifetime} APPLICATION bluetooth-le-links-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-hid-check")
   if(NOT SUNSTONE_A733_OS_RADIO_SCAN)
     message(FATAL_ERROR "bluetooth-hid-check needs SUNSTONE_A733_OS_RADIO_SCAN=ON")
   endif()
+  set(ble_hid_bond_disk "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-hid-check/bond_disk.c")
+  if(SUNSTONE_A733_OS_SD_WRITE)
+    set(ble_hid_bond_disk "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-hid-check/bond_card.c")
+    set_source_files_properties("${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-hid-check/main.c"
+      PROPERTIES COMPILE_DEFINITIONS BLUETOOTH_HID_CARD_BONDS=1)
+  endif()
   add_sunstone_application(bluetooth-hid-check
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-hid-check/main.c"
-            "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-hid-check/bond_disk.c"
+            "${ble_hid_bond_disk}"
             "${SUNSTONE_SOURCE_ROOT}/drivers/storage/fat32_rw.c"
             "${SUNSTONE_SOURCE_ROOT}/drivers/storage/sunstone_fs.c")
   add_sunstone_image(sunstone-a733-os-bluetooth-hid-check LIFETIME ${os_lifetime} APPLICATION bluetooth-hid-check)
+elseif(SUNSTONE_APPLICATION MATCHES "^bluetooth-classic-((audio|hfp)-)?check$")
+  if(NOT SUNSTONE_A733_OS_CLASSIC_PROFILES)
+    message(FATAL_ERROR "${SUNSTONE_APPLICATION} needs SUNSTONE_A733_OS_CLASSIC_PROFILES=ON")
+  endif()
+  add_sunstone_application(${SUNSTONE_APPLICATION}
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/${SUNSTONE_APPLICATION}/main.c")
+  if(SUNSTONE_A733_BLUETOOTH_MEASURE AND SUNSTONE_APPLICATION STREQUAL "bluetooth-classic-check")
+    target_compile_definitions(bluetooth-classic-check PRIVATE SUNSTONE_A733_BLUETOOTH_MEASURE=1)
+  endif()
+  add_sunstone_image(sunstone-a733-os-${SUNSTONE_APPLICATION}
+    LIFETIME ${os_lifetime} APPLICATION ${SUNSTONE_APPLICATION})
 elseif(SUNSTONE_APPLICATION STREQUAL "ssh-shell")
   # The SSH server's board stages (docs/designs/ssh.md 11): the radio station's serve stage keeps the Wi-Fi network up
   # while the SSH service serves; built like radio-scan, with the SSH service linked. Built with SUNSTONE_A733_OS_SD_WRITE,
@@ -453,6 +488,30 @@ elseif(SUNSTONE_APPLICATION STREQUAL "gpu-linear-replay")
     target_compile_definitions(gpu-linear-replay PRIVATE SUNSTONE_GPU_LINEAR_REPLAY_LAYOUT=1)
   endif()
   add_sunstone_image(sunstone-a733-os-gpu-linear-replay LIFETIME ${os_lifetime} APPLICATION gpu-linear-replay)
+elseif(SUNSTONE_APPLICATION STREQUAL "gpu-layout-bench")
+  if(NOT SUNSTONE_A733_OS_GPU)
+    message(FATAL_ERROR "GPU layout benchmark requires SUNSTONE_A733_OS_GPU=ON")
+  endif()
+  set(SUNSTONE_GPU_LAYOUT_BENCH_PROGRAMS "" CACHE PATH "Directory of ten compiled GPU layout benchmark and probe programs")
+  set(layout_bench_variants
+    gemm-f32 gemm-i32-exact gemm-i8-f32-exact gemm-f16 gemm-f32-local
+    conv2d-f32 conv2d-i32-exact conv2d-f16 bw-probe bw-probe-ld16)
+  set(layout_bench_sources)
+  foreach(variant IN LISTS layout_bench_variants)
+    if(NOT EXISTS "${SUNSTONE_GPU_LAYOUT_BENCH_PROGRAMS}/${variant}/program.h")
+      message(FATAL_ERROR "Compile ${variant}/program.h for the GPU layout benchmark application")
+    endif()
+    string(REPLACE "-" "_" symbol "${variant}")
+    set(program_source "${CMAKE_CURRENT_BINARY_DIR}/gpu-layout-bench/${variant}.c")
+    configure_file("${SUNSTONE_SOURCE_ROOT}/apps/gpu-throughput/program.c.in" "${program_source}" @ONLY)
+    list(APPEND layout_bench_sources "${program_source}")
+  endforeach()
+  add_sunstone_application(gpu-layout-bench
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/gpu-layout-bench/main.c"
+            "${SUNSTONE_SOURCE_ROOT}/sdk/gpu-layout/sunstone_gpu_layout.c"
+            ${layout_bench_sources}
+    INCLUDE_DIRECTORIES "${SUNSTONE_GPU_LAYOUT_BENCH_PROGRAMS}")
+  add_sunstone_image(sunstone-a733-os-gpu-layout-bench LIFETIME ${os_lifetime} APPLICATION gpu-layout-bench)
 elseif(SUNSTONE_APPLICATION STREQUAL "vulkan-replay")
   if(NOT SUNSTONE_GPU_RENDER)
     message(FATAL_ERROR "The Vulkan replay requires SUNSTONE_GPU_RENDER=ON")

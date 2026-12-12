@@ -1,0 +1,381 @@
+#include "FreeRTOS.h"
+#include "task.h"
+#include "platform.h"
+#include <stdbool.h>
+#include <stdint.h>
+
+/* Drive the unified one-shot local timer invariants on CPU0 (privileged active
+ * idle) and CPU1 (unprivileged passive idle):
+ *  1. CPU0 deferred PPI30 under a task hold, plus future and overdue active
+ *     idle waits after losing CNTP_CTL_EL0.ENABLE with the shadow unchanged.
+ *  2. Mandatory-frame path with a due deadline (mask-restoring SVC interrupted
+ *     by PPI30 after the task blocked): must expire and switch directly in one
+ *     exception without SGI 0 or selecting idle.
+ *  3. Desynchronized hardware timer state (ENABLE cleared, IMASK set, wrong
+ *     CVAL while the software shadow still matches) on secondary CPU1: must be
+ *     repaired before returning to EL0 passive idle WFI.
+ *  4. Remote deadline migrated onto CPU1 while CPU1 is selecting idle: must
+ *     arm CNTP on the adopting non-switching SGI exit and wake on time. */
+extern void ssKernelObjectSuspend(void);
+extern BaseType_t ssKernelObjectResume(void);
+extern void __real_vPortClearInterruptMask(UBaseType_t mask);
+extern int ss_kernel_notify_take_until(UBaseType_t index, uint64_t until);
+extern bool ss_kernel_active_idle_entry(TaskFunction_t entry);
+extern unsigned ss_kernel_test_deadlines(unsigned cpu);
+extern uint64_t ss_kernel_test_timer_armed(unsigned cpu);
+extern bool ss_kernel_test_move(TaskHandle_t task, unsigned cpu);
+extern uint32_t qemu_smp_timer_irqs[configNUMBER_OF_CORES];
+extern uint32_t qemu_smp_sgi_irqs[configNUMBER_OF_CORES];
+
+enum phase { START, FUTURE, DUE, MANDATORY_FRAME, CPU1_DESYNC, REMOTE_SELECT_IDLE };
+static volatile enum phase phase;
+static bool injected, early_finished, hold_finished, slept_future;
+static unsigned expired;
+static uint64_t early_key, idle_key;
+static uint64_t mf_key;
+static volatile uint32_t mf_armed, mf_triggered, mf_selected_idle;
+static uint32_t mf_sgi_before, mf_timer_before;
+static volatile uint64_t cpu1_key;
+static volatile uint32_t cpu1_round, cpu1_corrupted, cpu1_woke;
+static volatile uint64_t mig_key;
+static volatile uint32_t mig_hook_armed, mig_selecting_idle, mig_moved, mig_woke;
+
+static StaticTask_t early_tcb, idle_waiter_tcb, holder_tcb;
+static StaticTask_t mf_worker_tcb, cpu1_waiter_tcb, cpu1_corruptor_tcb, mig_waiter_tcb;
+static StackType_t early_stack[1024], idle_waiter_stack[1024], holder_stack[1024];
+static StackType_t mf_worker_stack[1024], cpu1_waiter_stack[1024];
+static StackType_t cpu1_corruptor_stack[1024], mig_waiter_stack[1024];
+
+static uint64_t counter(void)
+{
+    uint64_t count;
+    __asm__ volatile("isb\n mrs %0, cntpct_el0" : "=r"(count) :: "memory");
+    return count;
+}
+
+static uint64_t ticks_per_ms(void)
+{
+    uint64_t frequency;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
+    return frequency / 1000;
+}
+
+static uint64_t timer_control(void)
+{
+    uint64_t control;
+    __asm__ volatile("mrs %0, cntp_ctl_el0" : "=r"(control) :: "memory");
+    return control;
+}
+
+static uint64_t timer_compare(void)
+{
+    uint64_t compare;
+    __asm__ volatile("mrs %0, cntp_cval_el0" : "=r"(compare) :: "memory");
+    return compare;
+}
+
+static void require(bool condition, const char *what)
+{
+    if (condition) return;
+    platform_puts("FAIL idle timer: ");
+    platform_puts(what);
+    platform_puts("\n");
+    platform_exit(1);
+}
+
+void __wrap_vPortClearInterruptMask(UBaseType_t mask)
+{
+    /* Active idle restores its API mask after the general service and
+     * cleanup, before entering the protected wait. The last scheduled
+     * task has blocked. Neither it nor another owner can change our key. */
+    if (portGET_CORE_ID() == 0 && (phase == FUTURE || phase == DUE) &&
+        hold_finished && early_finished && !injected &&
+        xTaskGetCurrentTaskHandle() == xTaskGetIdleTaskHandleForCore(0)) {
+        require(ss_kernel_test_deadlines(0) == 1, "idle lost its heap entry");
+        require(ss_kernel_test_timer_armed(0) == idle_key &&
+                timer_compare() == idle_key && (timer_control() & 3) == 1,
+                "ordinary selection did not arm the remaining wait");
+        __asm__ volatile("msr cntp_ctl_el0, xzr\n isb" ::: "memory");
+        injected = true;
+        if (phase == DUE) {
+            while (counter() < idle_key) __asm__ volatile("yield");
+        }
+    } else if (portGET_CORE_ID() == 0 && phase == MANDATORY_FRAME &&
+               __atomic_load_n(&mf_armed, __ATOMIC_RELAXED) &&
+               xTaskGetCurrentTaskHandle() == (TaskHandle_t)&idle_waiter_tcb &&
+               ss_kernel_test_deadlines(0) == 2) {
+        /* The blocking task just marked itself SS_K_BLOCKED (mandatory frame
+         * save) and is about to unmask API IRQs before portYIELD(). Hold until
+         * mf_worker's deadline is due so PPI 30 fires on this unmask SVC. */
+        while (counter() < mf_key) __asm__ volatile("yield");
+        mf_sgi_before = __atomic_load_n(&qemu_smp_sgi_irqs[0], __ATOMIC_RELAXED);
+        mf_timer_before = __atomic_load_n(&qemu_smp_timer_irqs[0], __ATOMIC_RELAXED);
+        __atomic_store_n(&mf_selected_idle, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&mf_armed, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&mf_triggered, 1, __ATOMIC_RELEASE);
+    }
+    __real_vPortClearInterruptMask(mask);
+}
+
+void ss_kernel_test_selecting_idle(unsigned cpu)
+{
+    if (cpu == 0 && phase == MANDATORY_FRAME &&
+        __atomic_load_n(&mf_triggered, __ATOMIC_ACQUIRE)) {
+        __atomic_fetch_add(&mf_selected_idle, 1, __ATOMIC_RELAXED);
+    } else if (cpu == 1 && __atomic_load_n(&mig_hook_armed, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&mig_hook_armed, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&mig_selecting_idle, 1, __ATOMIC_RELEASE);
+        const uint64_t limit = mig_key + 5 * ticks_per_ms();
+        while (!__atomic_load_n(&mig_moved, __ATOMIC_ACQUIRE) && counter() < limit)
+            __asm__ volatile("yield");
+    }
+}
+
+void ss_kernel_test_expired(unsigned cpu, void *task, uint64_t key)
+{
+    if (phase == START || phase == FUTURE || phase == DUE) {
+        require(cpu == 0, "expiry moved to another CPU");
+        require((expired == 0 && task == &early_tcb && key == early_key) ||
+                (expired != 0 && task == &idle_waiter_tcb && key == idle_key),
+                "wrong task or deadline expired");
+    } else if (phase == MANDATORY_FRAME) {
+        require(cpu == 0 && task == &mf_worker_tcb && key == mf_key,
+                "wrong mandatory-frame task or deadline expired");
+    } else if (phase == CPU1_DESYNC) {
+        require(cpu == 1 && task == &cpu1_waiter_tcb && key == cpu1_key,
+                "wrong CPU1 desync task or deadline expired");
+    } else if (phase == REMOTE_SELECT_IDLE) {
+        require(cpu == 1 && task == &mig_waiter_tcb && key == mig_key,
+                "wrong migrated task or deadline expired");
+    }
+    __atomic_fetch_add(&expired, 1, __ATOMIC_RELAXED);
+}
+
+void vApplicationPassiveIdleHook(void)
+{
+    if (portGET_CORE_ID() == 0 && (phase == FUTURE || phase == DUE) && injected) {
+        require(phase != DUE, "WFI reached with an overdue wait");
+        require((timer_control() & 3) == 1 && timer_compare() == idle_key,
+                "WFI reached with the published deadline unarmed");
+        slept_future = true;
+    }
+    __asm__ volatile("dsb sy\n wfi" ::: "memory");
+}
+
+static void wait_early(void *unused)
+{
+    (void)unused;
+    early_key = counter() + ticks_per_ms();
+    require(ss_kernel_notify_take_until(0, early_key) == 2, "early wait did not expire");
+    early_finished = true;
+    vTaskSuspend(NULL);
+    require(false, "early waiter resumed");
+}
+
+static void mf_worker(void *unused)
+{
+    (void)unused;
+    require(ulTaskNotifyTake(pdTRUE, portMAX_DELAY) == 1, "mf worker trigger");
+    require(portGET_CORE_ID() == 0, "mf worker not on CPU0");
+    mf_key = counter() + 2 * ticks_per_ms();
+    require(ss_kernel_notify_take_until(0, mf_key) == 2, "mandatory-frame wait did not expire");
+    require(__atomic_load_n(&mf_triggered, __ATOMIC_ACQUIRE) == 1,
+            "mandatory-frame window did not trigger");
+    require(__atomic_load_n(&qemu_smp_timer_irqs[0], __ATOMIC_RELAXED) == mf_timer_before + 1,
+            "mandatory-frame PPI30 did not fire");
+    require(__atomic_load_n(&qemu_smp_sgi_irqs[0], __ATOMIC_RELAXED) == mf_sgi_before &&
+            __atomic_load_n(&mf_selected_idle, __ATOMIC_RELAXED) == 0,
+            "mandatory-frame due deadline took extra exception");
+    xTaskNotifyGive((TaskHandle_t)&idle_waiter_tcb);
+    vTaskSuspend(NULL);
+    require(false, "mf worker resumed");
+}
+
+static void cpu1_waiter(void *unused)
+{
+    (void)unused;
+    for (;;) {
+        require(ulTaskNotifyTake(pdTRUE, portMAX_DELAY) == 1, "cpu1 waiter trigger");
+        require(portGET_CORE_ID() == 1, "cpu1 waiter not on CPU1");
+        xTaskNotifyGive((TaskHandle_t)&cpu1_corruptor_tcb);
+        require(ss_kernel_notify_take_until(0, cpu1_key) == 2, "cpu1 wait did not expire");
+        __atomic_store_n(&cpu1_woke, 1, __ATOMIC_RELEASE);
+    }
+}
+
+static void cpu1_corruptor(void *unused)
+{
+    (void)unused;
+    for (;;) {
+        require(ulTaskNotifyTake(pdTRUE, portMAX_DELAY) == 1, "cpu1 corruptor trigger");
+        require(portGET_CORE_ID() == 1, "cpu1 corruptor not on CPU1");
+        if (phase == CPU1_DESYNC) {
+            __asm__ volatile("msr daifset, #2" ::: "memory");
+            const uint64_t key = cpu1_key;
+            require(counter() < key, "CPU1 corruptor ran after deadline");
+            require(ss_kernel_test_deadlines(1) == 1 &&
+                    ss_kernel_test_timer_armed(1) == key &&
+                    timer_compare() == key && (timer_control() & 3) == 1,
+                    "CPU1 selection did not arm the remaining wait");
+            const uint32_t round = cpu1_round;
+            if (round == 0) {
+                /* Clear ENABLE while the software shadow still holds key. */
+                __asm__ volatile("msr cntp_ctl_el0, xzr\n isb" ::: "memory");
+            } else if (round == 1) {
+                /* Set IMASK while ENABLE and CVAL still match the shadow. */
+                __asm__ volatile("msr cntp_ctl_el0, %0\n isb" :: "r"(UINT64_C(3)) : "memory");
+            } else {
+                /* Write a far-future compare while ENABLE and shadow match. */
+                const uint64_t stale = key + 1000 * ticks_per_ms();
+                __asm__ volatile("msr cntp_cval_el0, %0\n isb" :: "r"(stale) : "memory");
+            }
+            __atomic_store_n(&cpu1_corrupted, 1, __ATOMIC_RELEASE);
+            __asm__ volatile("msr daifclr, #2" ::: "memory");
+        }
+        /* Blocking immediately enters ssKernelSwitch(1) selecting EL0 idle. */
+    }
+}
+
+static void mig_waiter(void *unused)
+{
+    (void)unused;
+    require(ulTaskNotifyTake(pdTRUE, portMAX_DELAY) == 1, "mig waiter trigger");
+    require(portGET_CORE_ID() == 0, "mig waiter did not start on CPU0");
+    mig_key = counter() + 4 * ticks_per_ms();
+    require(ss_kernel_notify_take_until(0, mig_key) == 2, "migrated wait did not expire");
+    require(portGET_CORE_ID() == 1, "migrated waiter did not wake on CPU1");
+    __atomic_store_n(&mig_woke, 1, __ATOMIC_RELEASE);
+    vTaskSuspend(NULL);
+    require(false, "mig waiter resumed");
+}
+
+static void wait_at_idle(void *unused)
+{
+    (void)unused;
+    /* Phase 0: CPU0 deferred PPI30, active idle future + overdue desync. */
+    phase = FUTURE;
+    idle_key = counter() + 5 * ticks_per_ms();
+    require(ss_kernel_notify_take_until(0, idle_key) == 2, "future wait did not expire");
+    require(injected && slept_future, "future idle checkpoint was not exercised");
+    phase = DUE;
+    injected = false;
+    idle_key = counter() + ticks_per_ms();
+    require(ss_kernel_notify_take_until(0, idle_key) == 2, "overdue wait did not expire");
+    require(injected && __atomic_load_n(&expired, __ATOMIC_RELAXED) == 3,
+            "overdue idle checkpoint was not exercised");
+
+    /* Phase 1: Mandatory-frame path with a due deadline (one exception). */
+    phase = MANDATORY_FRAME;
+    xTaskNotifyGive((TaskHandle_t)&mf_worker_tcb);
+    require(ss_kernel_test_deadlines(0) == 1, "mf worker did not publish deadline");
+    __atomic_store_n(&mf_armed, 1, __ATOMIC_RELEASE);
+    require(ss_kernel_notify_take_until(0, mf_key + 10 * ticks_per_ms()) == 1,
+            "mandatory-frame blocker was not notified");
+    require(__atomic_load_n(&expired, __ATOMIC_RELAXED) == 4,
+            "mandatory-frame deadline did not expire");
+
+    /* Phase 2: Desynchronized cache repaired before WFI on secondary CPU1. */
+    phase = CPU1_DESYNC;
+    for (uint32_t round = 0; round < 3; ++round) {
+        cpu1_round = round;
+        __atomic_store_n(&cpu1_corrupted, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&cpu1_woke, 0, __ATOMIC_RELAXED);
+        cpu1_key = counter() + 3 * ticks_per_ms();
+        xTaskNotifyGive((TaskHandle_t)&cpu1_waiter_tcb);
+        const uint64_t limit = cpu1_key + 12 * ticks_per_ms();
+        while (!__atomic_load_n(&cpu1_woke, __ATOMIC_ACQUIRE)) {
+            require(counter() < limit, "CPU1 desynchronized timer not repaired before WFI");
+            __asm__ volatile("yield");
+        }
+        require(__atomic_load_n(&cpu1_corrupted, __ATOMIC_ACQUIRE) == 1,
+                "CPU1 corruptor did not run");
+    }
+    require(__atomic_load_n(&expired, __ATOMIC_RELAXED) == 7,
+            "CPU1 desync rounds did not all expire");
+
+    /* Phase 3: Deadline published remotely while CPU1 is selecting idle. */
+    phase = REMOTE_SELECT_IDLE;
+    vTaskCoreAffinitySet((TaskHandle_t)&mig_waiter_tcb, 3);
+    xTaskNotifyGive((TaskHandle_t)&mig_waiter_tcb);
+    require(ss_kernel_test_deadlines(0) == 1 && ss_kernel_test_deadlines(1) == 0,
+            "mig waiter did not publish deadline on CPU0");
+    __atomic_store_n(&mig_selecting_idle, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&mig_moved, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&mig_woke, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&mig_hook_armed, 1, __ATOMIC_RELEASE);
+    xTaskNotifyGive((TaskHandle_t)&cpu1_corruptor_tcb);
+    while (!__atomic_load_n(&mig_selecting_idle, __ATOMIC_ACQUIRE)) {
+        require(counter() < mig_key, "CPU1 did not reach idle selection before deadline");
+        __asm__ volatile("yield");
+    }
+    require(ss_kernel_test_move((TaskHandle_t)&mig_waiter_tcb, 1),
+            "move mig waiter to CPU1");
+    while (ss_kernel_test_deadlines(0) != 0) {
+        require(counter() < mig_key, "CPU0 did not detach migrated deadline");
+        taskYIELD();
+    }
+    require(counter() < mig_key, "migrated deadline expired before CPU1 finished selecting");
+    __atomic_store_n(&mig_moved, 1, __ATOMIC_RELEASE);
+    const uint64_t mig_limit = mig_key + 12 * ticks_per_ms();
+    while (!__atomic_load_n(&mig_woke, __ATOMIC_ACQUIRE)) {
+        require(counter() < mig_limit,
+                "remote deadline published during idle selection did not wake");
+        __asm__ volatile("yield");
+    }
+    require(__atomic_load_n(&expired, __ATOMIC_RELAXED) == 8,
+            "migrated deadline did not expire");
+
+    platform_puts("PASS idle timer: deferred PPI30, mandatory-frame expiry, CPU0/CPU1 desync repair and remote idle-select wake\n");
+    platform_exit(0);
+}
+
+static void hold_preemption(void *unused)
+{
+    (void)unused;
+    require(ss_kernel_test_deadlines(0) == 2 && timer_compare() == early_key,
+            "fixture did not publish both deadlines");
+    ssKernelObjectSuspend();
+    const uint64_t limit = early_key + ticks_per_ms();
+    while (!__atomic_load_n(&qemu_smp_timer_irqs[0], __ATOMIC_RELAXED))
+        require(counter() < limit, "PPI30 did not arrive during the hold");
+    require(!early_finished && ss_kernel_test_deadlines(0) == 2 &&
+            !(timer_control() & 1), "timer exit did not defer expiry");
+    (void)ssKernelObjectResume();
+    hold_finished = true;
+    vTaskSuspend(NULL);
+    require(false, "lock holder resumed");
+}
+
+BaseType_t npu_service_task_privileged(TaskFunction_t entry, void *argument)
+{
+    (void)argument;
+    return entry == hold_preemption || entry == cpu1_corruptor ||
+           ss_kernel_active_idle_entry(entry);
+}
+
+void vApplicationStackOverflowHook(TaskHandle_t task, char *name)
+{
+    (void)task;
+    platform_panic(name, 0);
+}
+
+void kernel_main(void)
+{
+    platform_init();
+    require(xTaskCreateStaticAffinitySet(wait_at_idle, "future", 1024, NULL, 4,
+                idle_waiter_stack, &idle_waiter_tcb, 1) != NULL, "create future waiter");
+    require(xTaskCreateStaticAffinitySet(wait_early, "early", 1024, NULL, 3,
+                early_stack, &early_tcb, 1) != NULL, "create early waiter");
+    require(xTaskCreateStaticAffinitySet(hold_preemption, "holder", 1024, NULL, 2,
+                holder_stack, &holder_tcb, 1) != NULL, "create holder");
+    require(xTaskCreateStaticAffinitySet(mf_worker, "mfwork", 1024, NULL, 5,
+                mf_worker_stack, &mf_worker_tcb, 1) != NULL, "create mf worker");
+    require(xTaskCreateStaticAffinitySet(cpu1_waiter, "c1wait", 1024, NULL, 4,
+                cpu1_waiter_stack, &cpu1_waiter_tcb, 2) != NULL, "create cpu1 waiter");
+    require(xTaskCreateStaticAffinitySet(cpu1_corruptor, "c1corr", 1024, NULL, 3,
+                cpu1_corruptor_stack, &cpu1_corruptor_tcb, 2) != NULL, "create cpu1 corruptor");
+    require(xTaskCreateStaticAffinitySet(mig_waiter, "migwait", 1024, NULL, 5,
+                mig_waiter_stack, &mig_waiter_tcb, 1) != NULL, "create mig waiter");
+    vTaskStartScheduler();
+    require(false, "scheduler returned");
+}

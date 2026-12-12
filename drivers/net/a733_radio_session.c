@@ -245,7 +245,13 @@ enum a733_radio_session_result a733_radio_session_poll(struct a733_radio_session
     case FIRMWARE:
         aic8800_transport_poll(t);
         if(t->state==AIC8800_TRANSPORT_START_CONFIRMED){
-            if(s->config.firmware_only){s->stage=ENUMERATED;return leave(s,A733_SESSION_ENUMERATED);}
+            if(s->config.firmware_only) {
+                /* The firmware upload has ended. Its UART client holds the
+                 * platform for the remainder of the admitted session. */
+                s->deadline=s->platform->config.lifetime_deadline_us;
+                s->stage=ENUMERATED;
+                break;
+            }
             uint64_t current;if(!now(s,&current)||!next_lease(s,current,&s->deadline))return leave(s,fail(s));
             s->stage=START_RUNTIME;
         }

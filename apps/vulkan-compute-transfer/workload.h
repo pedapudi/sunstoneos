@@ -31,9 +31,13 @@ static inline unsigned compute_filter_cohorts(enum compute_filter_mode mode)
 #define COMPUTE_FILTER_MACS_PER_JOB UINT32_C(1048576)
 #define COMPUTE_FILTER_WORDS_PER_JOB UINT32_C(32768)
 
+enum { COMPUTE_FP16_LANES = 4096, COMPUTE_FP16_ROUNDS = 5 };
+#define COMPUTE_FP16_HALFS_PER_JOB (COMPUTE_FP16_LANES * UINT32_C(8))
+#define COMPUTE_FP16_MACS_PER_JOB (COMPUTE_FP16_LANES * UINT32_C(96))
+
 struct compute_filter_result {
     struct compute_transfer_result common;
-    uint32_t jobs; /* Processed images. Version 3 submits eight images in one firmware task. */
+    uint32_t jobs; /* Processed images. Version 3 submits eight images in one firmware task; version 4 runs FP16 rounds. */
     uint32_t checked_words;
     uint64_t submit_us;
     uint64_t elapsed_us;
@@ -47,5 +51,8 @@ void compute_filter_run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code,
                         size_t bytes, enum compute_filter_mode mode,
                         uint64_t (*now_us)(void), uint64_t (*read_kicks)(void),
                         struct compute_filter_result *out);
+void compute_fp16_run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code,
+                      size_t bytes, uint64_t (*now_us)(void), uint64_t (*read_kicks)(void),
+                      struct compute_filter_result *out);
 
 #endif

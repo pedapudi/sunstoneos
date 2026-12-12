@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reject old owner-control behavior in the linked eight-core FreeRTOS fixture."""
+"""Check scheduler behavior in linked FreeRTOS fixtures."""
 import argparse
 import hashlib
 import json
@@ -62,6 +62,7 @@ CHECK_INPUTS = ['tools/qemu-critical-path.c', 'tools/qemu-plugin-glib', 'kernel/
                 'checks/scheduler-partitioned-qemu.c',
                 'checks/scheduler-partitioned-qemu-config/FreeRTOSConfig.h',
                 'checks/scheduler-precise-qemu.c', 'checks/scheduler-admission-qemu.c',
+                'checks/scheduler-idle-timer-qemu.c', 'platform/qemu-smp/platform.c', 'patches/freertos-smp-privileged.patch',
                 'runtime/deadline.c', 'platform/qemu-smp/deadline.c',
                 'checks/scheduler-objects-qemu.c', 'checks/scheduler-yield-qemu.c']
 
@@ -222,6 +223,7 @@ def main():
             ('scheduler-yield-storm-qemu', 'PASS yield:', 8),
             ('scheduler-partitioned-heap-qemu', 'PASS partitioned heap lifecycle:', 2),
             ('scheduler-precise-qemu', 'PASS precise deadlines:', 8),
+            ('scheduler-idle-timer-qemu', 'PASS idle timer:', 2),
         ):
             directory = output / name
             directory.mkdir(exist_ok=True)
@@ -502,6 +504,37 @@ def main():
             [('        __atomic_store_n(&s->woken_us,until,__ATOMIC_RELAXED);\n',
               '        taskENTER_CRITICAL();taskEXIT_CRITICAL();__atomic_store_n(&s->woken_us,until,__ATOMIC_RELAXED);\n')],
             'FAIL precise own-cpu-resume ', 'scheduler-precise-qemu'),
+        # CPU0 used to enter WFI without checking the actual timer against a published deadline.
+        'idle-unarmed-deadline': ('adapter',
+            [('    const uint64_t compare = pending ? UINT64_MAX : ssKernelTimerSync(0, cpu);',
+              '    const uint64_t compare = UINT64_MAX;')],
+            ('FAIL idle timer: WFI reached with the published deadline unarmed',
+             'FAIL idle timer: WFI reached with an overdue wait'), 'scheduler-idle-timer-qemu'),
+        # Selection used to skip deadline expiry, forcing a mandatory-frame path onto idle + SGI 0.
+        'mandatory-frame-due-deadline': ('adapter',
+            [('    if (cpu->deadlines.count) {\n        SS_SERVICE_TRACE_BEGIN;\n        ss_deadline_expire',
+              '    if (!cpu->selecting && cpu->deadlines.count) {\n        SS_SERVICE_TRACE_BEGIN;\n        ss_deadline_expire')],
+            'FAIL idle timer: mandatory-frame due deadline took extra exception', 'scheduler-idle-timer-qemu'),
+        # Trusting cpu->timer_armed without checking CNTP_CTL_EL0/CNTP_CVAL_EL0 leaves desynced hardware unarmed.
+        'desync-cache-before-wfi': ('adapter',
+            [('    const uint64_t compare = ssKernelLocalCompareWithEpoch(cpu, epoch);\n    uint64_t control;',
+              '    const uint64_t compare = ssKernelLocalCompareWithEpoch(cpu, epoch);\n    if (compare == cpu->timer_armed) return compare;\n    uint64_t control;')],
+            'FAIL idle timer: WFI reached with the published deadline unarmed', 'scheduler-idle-timer-qemu'),
+        # Secondary CPUs enter EL0 passive idle WFI and need hardware-verified timer repair on selection too.
+        'desync-cache-secondary-wfi': ('adapter',
+            [('    const uint64_t compare = ssKernelLocalCompareWithEpoch(cpu, epoch);\n    uint64_t control;',
+              '    const uint64_t compare = ssKernelLocalCompareWithEpoch(cpu, epoch);\n    if (c && compare == cpu->timer_armed) return compare;\n    uint64_t control;')],
+            'FAIL idle timer: CPU1 desynchronized timer not repaired before WFI', 'scheduler-idle-timer-qemu'),
+        # Switching to idle must select the hardware-verified path, not the non-idle cached path.
+        'idle-switch-skips-verify': ('adapter',
+            [('    /* Verify hardware before entering idle; non-idle switches use the cached path. */\n    ssKernelTimerFinish(c, cpu, idle);',
+              '    /* Verify hardware before entering idle; non-idle switches use the cached path. */\n    ssKernelTimerFinish(c, cpu, false);')],
+            'FAIL idle timer: CPU1 desynchronized timer not repaired before WFI', 'scheduler-idle-timer-qemu'),
+        # A deadline migrated onto a CPU selecting idle is adopted in a non-switching SGI exit that must sync CNTP.
+        'remote-deadline-during-idle-select': ('adapter',
+            [('            ssKernelTimerFinish(c, cpu, idle);',
+              '            /* old: non-switching IRQ exit did not sync CNTP */')],
+            'FAIL idle timer: remote deadline published during idle selection did not wake', 'scheduler-idle-timer-qemu'),
     })
     for name in args.case or cases:
         kind, changes, expected, *named = cases[name]
@@ -551,7 +584,7 @@ def main():
         linked = subprocess.run(command, cwd=build, env=env, text=True, capture_output=True)
         (directory / 'link.log').write_text(linked.stdout + linked.stderr)
         assert linked.returncode == 0, (name, 'link.log')
-        status, log = execute(elf, directory)
+        status, log = execute(elf, directory, 2 if model == 'scheduler-idle-timer-qemu' else 8)
         expected = (expected,) if isinstance(expected, str) else expected
         seen = [site for site in expected if site in log]
         assert status and seen, (name, expected, directory / 'qemu.log')

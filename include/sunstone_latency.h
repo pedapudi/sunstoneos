@@ -9,6 +9,7 @@ extern "C" {
 
 #ifdef SUNSTONE_LATENCY_SYSINFO_TOP
 struct latency_top_report;
+struct latency_idle_sample;
 void ss_latency_top_init(uint64_t period_us);
 #ifdef SUNSTONE_ACCOUNT_IRQ_COMPARE
 void ss_latency_top_select_irq_writer(uint64_t original);
@@ -17,6 +18,10 @@ int ss_latency_top_enabled(void);
 void ss_latency_top_run(void);
 void ss_latency_top_stop(void);
 void ss_latency_top_snapshot(struct latency_top_report *out);
+void ss_latency_cpu0_idle_sample(struct latency_idle_sample *out);
+#ifdef SUNSTONE_LATENCY_CLOCK_PARK
+void ss_latency_clock_park_snapshot(uint64_t intervals_ticks[3][2]);
+#endif
 #endif
 
 enum ss_latency_region {

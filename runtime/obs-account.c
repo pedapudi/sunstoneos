@@ -232,6 +232,11 @@ void ss_account_irq_dispatch(uint64_t intid, uint64_t nesting)
     account_interrupt(intid,nesting,false);
 #endif
 }
+unsigned ss_account_core0_generation(void)
+{
+    return atomic_load_explicit(&cores[0].seq, memory_order_acquire);
+}
+
 int ss_account_cpu(unsigned cpu, struct ss_account_cpu *out)
 {
     if (cpu >= COUNT(cores) || !out) return -EINVAL;

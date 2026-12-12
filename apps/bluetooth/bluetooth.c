@@ -1,6 +1,10 @@
 #include "bluetooth.h"
 #include "sunstone_stack_callbacks.h"
 #include "a733_storage_digest.h"
+#include "bt_l2cap.h"
+#ifdef SUNSTONE_A733_OS
+#include "../os/owner-memory.h"
+#endif
 #ifdef SUNSTONE_BLUETOOTH_HEADSET
 #include "headset.h"
 #ifdef SUNSTONE_BLUETOOTH_MSBC
@@ -137,6 +141,40 @@ static uint64_t bootstrap_offset(const struct bluetooth_profile *p)
 {return (p->version>=3||(p->version==2&&p->headset.mode==4))?30000000:40000000;}
 static uint64_t hci_offset(const struct bluetooth_profile *p)
 {return (p->version>=3||(p->version==2&&p->headset.mode==4))?35000000:p->version==2?45000000:55000000;}
+#ifndef SUNSTONE_A733_OS
+/* The diagnostic's linked workspace supports a full Basic L2CAP PDU in one
+ * ACL frame on its admitted controller. The reported length is checked before
+ * the workspace is used. The diagnostic has no runtime owner-memory ledger. */
+#define NATIVE_RX_CAPACITY (BT_L2CAP_MTU+4u+4u)
+static struct {
+    struct bt_h4_record records[BLUETOOTH_RX_RECORDS];
+    uint8_t bytes[BLUETOOTH_RX_RECORDS*NATIVE_RX_CAPACITY];
+} native_receive;
+#endif
+static int receive_install(struct bluetooth_application *a)
+{
+    if(!a->receive_records){
+        const unsigned incoming=a->profile->version>=2?BT_L2CAP_MTU+4u:0;
+        const size_t capacity=bt_hci_receive_capacity(&a->hci,0,incoming);
+        if(!capacity)return -1;
+        struct bt_h4_record *records;
+        uint8_t *bytes;
+#ifdef SUNSTONE_A733_OS
+        records=os_owner_memory(BLUETOOTH_RX_RECORDS*(sizeof(*records)+capacity),0,OS_MEMORY_CACHED);
+        if(!records)return -1;
+        bytes=(uint8_t *)(records+BLUETOOTH_RX_RECORDS);
+#else
+        if(capacity>NATIVE_RX_CAPACITY)return -1;
+        records=native_receive.records;
+        bytes=native_receive.bytes;
+#endif
+        for(unsigned i=0;i<BLUETOOTH_RX_RECORDS;++i)
+            records[i].storage=(struct bt_h4_storage){bytes+i*capacity,capacity};
+        a->receive_records=records;
+        a->receive_bytes=BLUETOOTH_RX_RECORDS*(sizeof(*records)+capacity);
+    }
+    return bt_hci_use_receive(&a->hci,a->receive_records,BLUETOOTH_RX_RECORDS);
+}
 /* Checks and fields shared by both constructors, then the UART provider. */
 static int prepare(struct bluetooth_application *a,const struct bluetooth_profile *p,
     struct a733_native_usb *shared,const struct board_radio_chip_id *id,TaskHandle_t owner,
@@ -155,7 +193,8 @@ static int prepare(struct bluetooth_application *a,const struct bluetooth_profil
     atomic_init(&a->failed,1);atomic_init(&a->result_lock,0);atomic_init(&a->result,0);
     atomic_init(&a->stop_release,0);atomic_init(&a->stop_peer,0);atomic_init(&a->owner_pending,0);
     a->uart_config=p->uart;a->uart_config.handoff=shared->boot.identity;a->uart_config.startup_deadline_us=start+2000000;
-    for(unsigned i=0;i<4;++i)a->slots[i]=(struct bt_h4_storage){a->packets[i],sizeof(a->packets[i])};
+    for(unsigned i=0;i<BT_HCI_BOOT_RX_RECORDS;++i)
+        a->boot_records[i].storage=(struct bt_h4_storage){a->boot_packets[i],BT_H4_EVENT_BYTES};
     return a733_uart_platform_native_init(&a->uart_native,&shared->locks,owner,1,uart_admit,a)&&
         a733_uart_platform_init(&a->uart,&a->uart_config,&a->uart_native.operations,&a->uart_native,&shared->clocks,&shared->pins);
 }
@@ -175,7 +214,7 @@ int bluetooth_application_init(struct bluetooth_application *a,const struct blue
         (p->version==4&&!a733_radio_platform_bluetooth_stop(&a->radio,&p->bluetooth_stop)))return 0;
     a->session_config=(struct a733_radio_session_config){.owner_task=owner,.owner=p->session_owner,
         .bootstrap_deadline=a->radio_config.deadline_us,.runtime_lease_us=p->runtime_lease_us,.renew_margin_us=p->renew_margin_us,
-        .transport=p->transport,.bootstrap=p->bootstrap,.firmware={.identity=p->identity,.profile=1},
+        .transport=p->transport,.bootstrap=p->bootstrap,.firmware={.identity=p->identity,.profile=1,.bluetooth_baud=p->uart.format.baud},
         .runtime={platform_id,(void *)id,p->binding_timeout_us}};
     for(unsigned i=0;i<4;++i)a->session_config.firmware.blobs[i]=(struct aic8800_firmware_blob){
         (const uint8_t *)(uintptr_t)p->firmware_address[i],(size_t)p->firmware_bytes[i]};
@@ -336,13 +375,13 @@ int bluetooth_application_stop(struct bluetooth_application *a,uint64_t deadline
             if(a->profile->version>=2)done=bluetooth_headset_stop(a,now,a->stop_deadline);
             else
 #endif
-            {done=bt_hci_step(&a->hci,64,a->stop_deadline)<0?-1:bt_hci_scan_disabled(&a->hci);}
+            {done=bt_hci_step(&a->hci,BT_H4_BUDGET,a->stop_deadline)<0?-1:bt_hci_scan_disabled(&a->hci);}
             a->iteration_live=0;
             if(done<0)return stop_fault(a);if(!done)return 0;
             if(bt_hci_stop(&a->hci,a->stop_deadline)!=1)return stop_fault(a);
             a->stop_phase=STOP_RESET;return 0;
         }
-        int r=bt_hci_step(&a->hci,64,a->stop_deadline);
+        int r=bt_hci_step(&a->hci,BT_H4_BUDGET,a->stop_deadline);
         a->iteration_live=0;
         if(r<0)return stop_fault(a);
         r=bt_hci_stopped(&a->hci);if(r<0)return stop_fault(a);if(!r)return 0;
@@ -442,18 +481,25 @@ int bluetooth_application_poll(struct bluetooth_application *a)
     if(a->stage==1){
         a->binding=(struct bt_h4_binding){a733_uart_platform_controller(&a->uart),generation,a->uart_generation,
             a->profile->frame_timeout_us,1500000,SS_STACK_BIND(bt_h4_binding.current, binding_current),a};
-        if(bt_hci_init(&a->hci,&a->binding,a->slots,4,a->hci_deadline,a->profile->command_timeout_us)!=1)
+        if(bt_hci_init(&a->hci,&a->binding,a->boot_records,BT_HCI_BOOT_RX_RECORDS,a->hci_deadline,a->profile->command_timeout_us)!=1)
             return bluetooth_application_retain(a);
         if(a->uart.config.deferred_irq&&bt_h4_irq_enable(&a->hci.transport,a->deadline)!=1)
             return bluetooth_application_retain(a);
         a->stage=2;
     }
-    if(generation!=a->firmware_generation||bt_hci_step(&a->hci,64,a->deadline)<0)return bluetooth_application_retain(a);
+    if(generation!=a->firmware_generation||bt_hci_step(&a->hci,BT_H4_BUDGET,a->deadline)<0)return bluetooth_application_retain(a);
     a->iteration_live=0;
-    const struct bt_h4_record *record=bt_hci_next(&a->hci);
-    if(record&&a->profile->version==1){uint64_t serial=record->serial;if(bt_hci_release(&a->hci,serial)!=1)return bluetooth_application_retain(a);
-        if(a->discarded_records!=UINT64_MAX)++a->discarded_records;}
+    /* No profile has configured page scan or opened a link before identification.
+     * Drain unsolicited boot records so no ownership crosses the storage change. */
+    for(const struct bt_h4_record *record;(record=bt_hci_next(&a->hci));){
+        if((record->type==4&&record->storage.bytes[0]==0x10)||
+           bt_hci_release(&a->hci,record->serial)!=1)return bluetooth_application_retain(a);
+        if(a->discarded_records!=UINT64_MAX)++a->discarded_records;
+    }
     if(a->hci.state==BT_HCI_IDENTIFIED&&!atomic_load_explicit(&a->result,memory_order_acquire)){
+        const int installed=receive_install(a);
+        if(installed<0)return bluetooth_application_retain(a);
+        if(!installed)return 0;
         unsigned unlocked=0;if(atomic_compare_exchange_strong_explicit(&a->result_lock,&unlocked,1,memory_order_acquire,memory_order_relaxed)){
             a->identity=a->hci.identity;atomic_store_explicit(&a->result,1,memory_order_release);
             atomic_store_explicit(&a->result_lock,0,memory_order_release);
@@ -488,6 +534,11 @@ uint64_t bluetooth_application_next_deadline(const struct bluetooth_application 
 #endif
     return until;
 }
+int bluetooth_application_receive_disjoint(const struct bluetooth_application *a,const void *out,size_t bytes)
+{
+    return !atomic_load_explicit(&a->result,memory_order_acquire)||
+        bt_range_disjoint_empty(a->receive_records,a->receive_bytes,out,bytes);
+}
 int bluetooth_application_result(struct bluetooth_application *a,struct bt_hci_identity *out)
 {
     if(!a||a->self!=a||!out||!bt_range_disjoint(a,sizeof(*a),out,sizeof(*out))||
@@ -495,25 +546,43 @@ int bluetooth_application_result(struct bluetooth_application *a,struct bt_hci_i
         !bt_range_disjoint(a->profile,sizeof(*a->profile),out,sizeof(*out)))return -1;
     if(atomic_load_explicit(&a->failed,memory_order_acquire)||(atomic_load_explicit(a->recovery_state,memory_order_acquire)&4))return -1;
     if(!atomic_load_explicit(&a->result,memory_order_acquire))return 0;
+    if(!bluetooth_application_receive_disjoint(a,out,sizeof(*out)))return -1;
     unsigned unlocked=0;if(!atomic_compare_exchange_strong_explicit(&a->result_lock,&unlocked,1,memory_order_acquire,memory_order_relaxed))return 0;
     *out=a->identity;atomic_store_explicit(&a->result_lock,0,memory_order_release);
     return atomic_load_explicit(&a->failed,memory_order_acquire)||
         (atomic_load_explicit(a->recovery_state,memory_order_acquire)&4)?-1:1;
 }
 
-int bluetooth_application_work_state(const struct bluetooth_application *a,struct bluetooth_work_state *out)
+static struct bluetooth_work_geometry work_geometry(const struct bluetooth_profile *profile)
+{
+#ifdef SUNSTONE_BLUETOOTH_HEADSET
+    return bluetooth_headset_work_geometry(profile);
+#else
+    (void)profile;
+    return (struct bluetooth_work_geometry){.records=BLUETOOTH_RX_RECORDS};
+#endif
+}
+size_t bluetooth_application_work_bytes(const struct bluetooth_profile *profile)
+{
+    return profile?bluetooth_work_layout(NULL,work_geometry(profile),NULL):0;
+}
+int bluetooth_application_work_state(const struct bluetooth_application *a,struct bluetooth_work_state *out,size_t bytes)
 {
     if(!a||a->self!=a||!a->profile||!out||xTaskGetCurrentTaskHandle()!=a->owner||
        atomic_load_explicit(&a->failed,memory_order_acquire)||
-       (a->recovery_state&&(atomic_load_explicit(a->recovery_state,memory_order_acquire)&4))||
-       !bt_range_disjoint(a,sizeof(*a),out,sizeof(*out))||
-       !bt_range_disjoint(a->profile,sizeof(*a->profile),out,sizeof(*out))||
-       (a->recovery_state&&!bt_range_disjoint(a->recovery_state,sizeof(*a->recovery_state),out,sizeof(*out)))||
-       (a->shared&&!bt_range_disjoint(a->shared,sizeof(*a->shared),out,sizeof(*out))))return 0;
+       (a->recovery_state&&(atomic_load_explicit(a->recovery_state,memory_order_acquire)&4)))return 0;
+    const struct bluetooth_work_geometry geometry=work_geometry(a->profile);
+    const size_t needed=bluetooth_work_layout(NULL,geometry,NULL);
+    if(bytes<needed||a->hci.transport.count>geometry.records||
+       (a->hci.transport.count&&!bt_h4_receive_disjoint(&a->hci.transport,out,needed))||
+       !bt_range_disjoint(a,sizeof(*a),out,needed)||
+       !bt_range_disjoint(a->profile,sizeof(*a->profile),out,needed)||
+       (a->recovery_state&&!bt_range_disjoint(a->recovery_state,sizeof(*a->recovery_state),out,needed))||
+       (a->shared&&!bt_range_disjoint(a->shared,sizeof(*a->shared),out,needed)))return 0;
 #ifdef SUNSTONE_BLUETOOTH_HEADSET
-    if(!bluetooth_headset_work_state(a,out))return 0;
+    if(!bluetooth_headset_work_state(a,out,needed,geometry))return 0;
 #else
-    memset(out,0,sizeof(*out));
+    memset(out,0,needed);
 #endif
     out->application.stage=a->stage;out->application.stop_phase=a->stop_phase;
     out->application.stop_fault=a->stop_fault;
@@ -523,8 +592,10 @@ int bluetooth_application_work_state(const struct bluetooth_application *a,struc
 #define TAKE(name) target->name=source->name;
     {struct bluetooth_work_hci *target=&out->hci;const struct bt_hci *source=&a->hci;BT_WORK_HCI(TAKE)}
     {struct bluetooth_work_h4 *target=&out->h4;const struct bt_h4 *source=&a->hci.transport;BT_WORK_H4(TAKE)}
-    for(unsigned i=0;i<BT_H4_SLOTS;++i){
-        struct bluetooth_work_record *target=&out->records[i];
+    struct bluetooth_work_tables tables;
+    bluetooth_work_layout(out,geometry,&tables);
+    for(unsigned i=0;i<a->hci.transport.count;++i){
+        struct bluetooth_work_record *target=&tables.records[i];
         const struct bt_h4_record *source=&a->hci.transport.records[i];BT_WORK_RECORD(TAKE)
     }
 #undef TAKE
@@ -536,7 +607,7 @@ int bluetooth_application_rx_unclassified(const struct bluetooth_application *a)
        atomic_load_explicit(&a->failed,memory_order_acquire)||
        (a->recovery_state&&(atomic_load_explicit(a->recovery_state,memory_order_acquire)&4))||
        a->hci.transport.state!=BT_H4_ACTIVE||!a->hci.transport.count||
-       a->hci.transport.count>BT_H4_SLOTS||a->hci.transport.assembling>a->hci.transport.count)return -1;
+       a->hci.transport.assembling>a->hci.transport.count)return -1;
     const struct bt_h4 *h=&a->hci.transport;
     if(h->staged||h->assembling<h->count)return 1;
     for(unsigned i=0;i<h->count;++i){
@@ -553,7 +624,7 @@ int bluetooth_application_rx_unclassified(const struct bluetooth_application *a)
 
 #ifdef SUNSTONE_BLUETOOTH_RECOGNITION
 int bluetooth_recognition_output(struct bluetooth_application *a,const void *out,size_t bytes)
-{return a&&bt_range_disjoint(a,sizeof(*a),out,bytes)&&bt_range_disjoint(a->profile,sizeof(*a->profile),out,bytes)&&
+{return a&&bluetooth_application_receive_disjoint(a,out,bytes)&&bt_range_disjoint(a,sizeof(*a),out,bytes)&&bt_range_disjoint(a->profile,sizeof(*a->profile),out,bytes)&&
     bt_range_disjoint(a->shared,sizeof(*a->shared),out,bytes);}
 int bluetooth_recognition_live(struct bluetooth_application *a)
 {return a&&a->self==a&&a->profile->version>=3&&!atomic_load_explicit(&a->failed,memory_order_acquire)&&

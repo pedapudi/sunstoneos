@@ -951,7 +951,7 @@ static uint64_t earlier_timer(uint64_t a,uint64_t b)
 {return b&&(!a||b<a)?b:a;}
 uint64_t aic8800_transport_event_deadline(const struct aic8800_sdio_transport *t,uint64_t now)
 {
-    if(!t||!t->initialized)return 0;
+    if(!t||!t->initialized||!active_state(t))return 0;
     uint64_t until=earlier_timer(0,t->deadline);
     until=earlier_future(until,t->wait_until,now);
     until=earlier_timer(until,t->enable_deadline);

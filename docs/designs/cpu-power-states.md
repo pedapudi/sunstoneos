@@ -58,7 +58,7 @@ time.
    with `nTWI`, woken by SGI0 and PPI30 on all eight cores under the
    scheduler, with the SGI counts above. The application is
    `apps/cpu-runtime-qualification`.
-2. Tickless idle on core 0 waits for services that poll on ticks (section 1.3).
+2. Core 0 still uses a periodic timer for time slicing, idle reclamation and performance-mode timing. [Scheduler timer design](scheduler-realtime.md#tickless-idle-on-core-0)
 3. Core retention, PPU policy and GIC hardware wake from OFF are undocumented
    in the manual, and the A733 TF-A port defines no idle states.
 4. L3 partial power-down has no consumer. Cluster and DSU power-down needs

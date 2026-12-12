@@ -150,29 +150,40 @@ only cluster points at or below 1014 MHz and DSU points at or below 780 MHz,
 each of which needs 800 mV in every bin; CRITICAL refuses every transition. The driver keeps
 CRITICAL once it has read it.
 
-While idle, the owner's poll applies the level:
+The owner coordinates all three domains on bin 4 after the session has
+applied each domain's point. At the first passive trip it caps CPU-L, CPU-B
+and the DSU at 1196, 1404 and 910 MHz. At the lower cooling stage it caps the
+clusters at 1014 MHz. The vendor's three-quarters rule leaves 754 MHz for
+the DSU, so the fastest supported row it can use is 598 MHz. These points
+are rated at 800 mV on bin 4. The rail ledger preserves the observed boot
+floor. A cluster already below its cap stays there.
 
-- Under THROTTLE, the driver lowers a cluster that it raised above 1014 MHz
-  back to 1014 MHz. The lowering needs no sensor reading, because a channel
-  without readings is itself a reason to throttle. It consumes no change and
-  keeps the voltage. It can also lower an inspected inherited point when the
-  session grants that cluster, permits at least 1014 MHz and has a remaining
-  change. An inherited lowering consumes one change when its first clock
-  write, the park on the oscillator, begins; one refused or expired before
-  that write consumes none. If it ends REFUSED or EXPIRED, the driver does
-  not start it again in the same THROTTLE episode.
-- At NORMAL, the driver raises a cluster that THROTTLE lowered back to the
-  point it ran before, once. The raise needs the cluster's sensor reading and
-  consumes a change, as a request does. The grant must also cover the original
-  point. Without that authority, the cluster stays at 1014 MHz. A NORMAL
-  level also ends the THROTTLE episode, so a failed lowering is tried again
-  when THROTTLE returns.
-- An owner request for a cluster cancels any pending raise of that cluster.
+The clock owner lowers the DSU before reducing any cluster that would
+otherwise leave the DSU above its cap. As long as CPU-B runs at 1488 MHz or
+more, the DSU stays at or above 910 MHz. CPU-L's voltage includes the present
+DSU requirement because both use DCDC5. Each falling frequency precedes
+its voltage reduction. Each rising voltage reaches its confirmed selector
+and completes the ramp before the frequency rises. A fresh hot sample
+can cancel a raise before the PLL is parked. If the rail has already
+risen, the owner settles it at the clock that remained in place.
 
-The policy's hysteresis is 2 °C for the CPU channels and none for the GPU, so
-a GPU near 90 °C can alternate the level at successive readings. Each return
-to NORMAL then consumes a change, so the grant's change count bounds the
-number of raises. An inherited point must be an exact row supported by the
+The driver keeps each pre-throttle rate until it can safely restore it.
+When cooling clears, CPU-L can release voltage and ratio constraints on
+the DSU. A restored CPU-B above 1488 MHz first needs at least 910 MHz on the
+DSU. A low saved CPU-L rate can require a CPU-B step through 1404 MHz.
+Each restoration spends one change. If the session will return with CPU-B
+above its boot rate, it keeps one change for that return. Shutdown drains
+the active transaction, stops automatic restoration and returns CPU-B to
+1014 MHz in the same DSU order.
+
+Partial grants and other bins use the independent cluster caps. An
+inherited point can be lowered to 1014 MHz under a grant, keeping the
+confirmed rail voltage. Its first clock write spends one change. A
+failed reduction is attempted once per thermal episode. The driver may
+still reduce an independent domain if fresh readback permits the result.
+An explicit owner request replaces the saved rate for that domain.
+
+An inherited point must be an exact row supported by the
 chip's bin. Inspection checks the oscillator, PLL, mux, modulation enables
 and voltage before admitting it for thermal control. Unsupported rates,
 including the recorded 494 MHz boot rate, remain readable without becoming

@@ -18,7 +18,7 @@ a=p.parse_args()
 a.output=a.output.resolve();a.source=a.source.resolve();a.spec=a.spec.resolve()
 root=pathlib.Path(__file__).resolve().parents[1]
 a.output.mkdir(parents=True,exist_ok=False)
-files=['checks/bt-acl-incoming.c','checks/bt-config-fixture.h','include/a733_uart.h','drivers/uart/a733_uart.c','include/bt_h4.h','include/bt_hci.h','include/bt_memory.h','include/a733_range.h',
+files=['checks/bt-acl-incoming.c','checks/bt-config-fixture.h','include/a733_uart.h','drivers/uart/a733_uart.c','include/bt_h4.h','include/bt_hci.h','include/bt_memory.h','include/bt_classic_memory.h','checks/bt-classic-fixture.h','include/a733_range.h',
        'include/sunstone_stack_callbacks.h',
        'drivers/bluetooth/bt_h4.c','drivers/bluetooth/bt_hci.c','checks/bt-protocol-return.c','checks/bt-protocol-return.py','include/bt_acl.h','drivers/bluetooth/bt_acl.c']
 manifest={}
@@ -56,7 +56,7 @@ def run(args):
     return result.stdout
 cc=shutil.which('clang-21');assert cc
 exe=a.output/'bt-protocol-return-model'
-log=run([cc,'-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-g','-Iinclude','-I'+str(a.output),
+log=run([cc,'-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-g','-Iinclude','-Ichecks','-I'+str(a.output),
          'drivers/uart/a733_uart.c','drivers/bluetooth/bt_h4.c','drivers/bluetooth/bt_hci.c','drivers/bluetooth/bt_acl.c','checks/bt-protocol-return.c','-o',str(exe)])
 log+=run([str(exe)])
 mutations=[
@@ -80,7 +80,7 @@ for label,name,old,new,expected in mutations:
     sources=['drivers/uart/a733_uart.c','drivers/bluetooth/bt_h4.c','drivers/bluetooth/bt_hci.c',
              'drivers/bluetooth/bt_acl.c','checks/bt-protocol-return.c']
     sources[sources.index('drivers/bluetooth/'+name+'.c')]=str(source_path)
-    run([cc,'-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-g','-Iinclude',
+    run([cc,'-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-g','-Iinclude','-Ichecks',
          '-I'+str(a.output),*sources,'-o',str(binary)])
     result=subprocess.run([str(binary)],cwd=a.output/'inputs',capture_output=True,text=True)
     (a.output/(label+'.log')).write_text(result.stdout+result.stderr)
@@ -91,7 +91,7 @@ manifest['mutations']=mutation_results
 objects=[]
 for name in ['bt_hci','bt_acl']:
     obj=a.output/(name+'.o');objects.append(obj)
-    log+=run([cc,'--target=aarch64-none-elf','-std=c11','-Wall','-Wextra','-Werror','-ffreestanding','-fno-builtin','-O2','-Iinclude',
+    log+=run([cc,'--target=aarch64-none-elf','-std=c11','-Wall','-Wextra','-Werror','-ffreestanding','-fno-builtin','-O2','-Iinclude','-Ichecks',
               '-c','drivers/bluetooth/'+name+'.c','-o',str(obj)])
 (a.output/'model.log').write_text(log)
 manifest['commands']=commands

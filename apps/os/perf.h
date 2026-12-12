@@ -37,6 +37,8 @@ _Static_assert(sizeof(struct os_perf_report)==OS_PERF_REPORT_BYTES,"OS performan
  * (1 high, 2 low). Both are loads of the admitted session. */
 int os_perf_enabled(void);
 unsigned os_perf_boot_mode(void);
+/* Thermal task only. A boot phase, active engine or posted command needs the short owner retry. */
+int os_perf_busy(void);
 struct a733_cpu_clock;
 struct a733_thermal_policy;
 /* Thermal task, in os_cpu_clock_step after each driver burst, with that

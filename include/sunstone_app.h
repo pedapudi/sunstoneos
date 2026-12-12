@@ -137,11 +137,16 @@ void ss_large_attach(void *task);
  * reads, SS_MEMORY_GPU_WRITE for one it writes. With write-back memory, GPU_WRITE excludes SS_MEMORY_WRITE, because an
  * evicted CPU line would overwrite GPU output; uncached memory has no lines, so it may take both, as Vulkan's
  * host-coherent memory does. A GPU queue lease (include/gpu_queue.h) maps the memory for the rest of the session.
+ * SS_MEMORY_CPU_ONLY declares that only CPUs use the extent. It cannot be combined with GPU access and can leave
+ * the zeros in the coherent CPU caches. Other acquisitions keep the write-back clean during preparation.
  * ss_memory_release gives back memory that ss_memory_acquire returned, at that address, unless a GPU address space still
  * maps it; the address faults at EL0 afterwards. An OS service task does the work while the caller sleeps: setup and
  * teardown calls, which take about as long as zeroing the memory, not calls for a control loop. Both return
  * SS_MEMORY_OK or a negative status. */
-enum { SS_MEMORY_READ = 1, SS_MEMORY_WRITE = 2, SS_MEMORY_GPU_READ = 4, SS_MEMORY_GPU_WRITE = 8, SS_MEMORY_UNCACHED = 16 };
+enum {
+    SS_MEMORY_READ = 1, SS_MEMORY_WRITE = 2, SS_MEMORY_GPU_READ = 4, SS_MEMORY_GPU_WRITE = 8,
+    SS_MEMORY_UNCACHED = 16, SS_MEMORY_CPU_ONLY = 32
+};
 enum ss_memory_status {
     SS_MEMORY_OK = 0,
     SS_MEMORY_INVALID = -1,      /* no bytes, more than the memory, or another access */
@@ -430,8 +435,8 @@ void ss_usb_wait(uint32_t wait_us);
 /* Application tasks: wait to an absolute microsecond deadline in the
  * ss_counter_ticks()/24 epoch, clipped to the granted work finish. A deadline
  * at or before the current time returns at once. The main task and workers on
- * secondary cores use a precise timer. An unregistered CPU0 worker uses a
- * tick timeout rounded up past the deadline. Wake hints
+ * CPUs with local deadline timers use a precise timer. An unregistered worker
+ * on a CPU without one rounds its timeout up past the deadline to a kernel tick. Wake hints
  * may return early; recheck the operation after each return. An exhausted
  * granted work limit fails the application instead of creating a retry loop. */
 void ss_wait_until(uint64_t absolute_us);

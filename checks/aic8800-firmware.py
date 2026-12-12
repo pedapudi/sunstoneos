@@ -89,7 +89,7 @@ def transcript(blobs, header):
                 break
             address, value = struct.unpack_from("<2I", table, at + 24 + 8 * i)
             if kind == 3:
-                value = [1, 0xffffffff, 0, 5, uart_port, 1500000, 1, 1, 0x6f2f][i]
+                value = [1, 0xffffffff, 0, 5, uart_port, 3125000, 1, 1, 0x6f2f][i]
             word(address, value, 500 if kind == 4 and i + 1 == count else 0)
         at += 24 + count * 8
     assert at == len(table)
@@ -147,9 +147,31 @@ def main():
     run_command = [str(exe), *(str(a.artifacts / n) for n in ARTIFACTS), str(expected)] + ([a.case] if a.case != "all" else [])
     run = subprocess.run(run_command, text=True, capture_output=True)
     (out / "run.log").write_text(run.stdout + run.stderr)
+    rate_mutation_rejected = None
+    if a.case == "all" and run.returncode == 0:
+        # Planted mutation: reverting AIC8800_BT_UART_DEFAULT_BAUD to 1.5 Mbaud must fail the rate check.
+        mutant_inc = out / "rate-mutant-include"
+        mutant_inc.mkdir(exist_ok=True)
+        fw_header = (ROOT / "include/aic8800_firmware.h").read_text()
+        mutated = fw_header.replace("#define AIC8800_BT_UART_DEFAULT_BAUD 3125000u",
+                                    "#define AIC8800_BT_UART_DEFAULT_BAUD 1500000u", 1)
+        assert mutated != fw_header
+        (mutant_inc / "aic8800_firmware.h").write_text(mutated)
+        mutant_exe = out / "aic8800-firmware-rate-mutant"
+        mutant_cmd = [a.cc, "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+                      "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                      "-I", str(mutant_inc), "-I", str(ROOT / "include"),
+                      *(str(ROOT / s) for s in SOURCES), "-o", str(mutant_exe)]
+        subprocess.run(mutant_cmd, text=True, capture_output=True, check=True)
+        mutant_run = subprocess.run([str(mutant_exe), *(str(a.artifacts / n) for n in ARTIFACTS), str(expected)],
+                                    text=True, capture_output=True)
+        (out / "rate-mutation-failure.log").write_text(mutant_run.stdout + mutant_run.stderr)
+        assert mutant_run.returncode != 0, "1.5 Mbaud default mutation unexpectedly passed"
+        rate_mutation_rejected = True
     result = {"result": "passed" if run.returncode == 0 else "failed", "command": command,
               "run_command": run_command, "case": a.case, "exit_code": run.returncode, "stdout": run.stdout,
-              "stderr": run.stderr, "sources": {n: digest(ROOT / n) for n in SOURCES + INCLUDES},
+              "stderr": run.stderr, "rate_mutation_rejected": rate_mutation_rejected,
+              "sources": {n: digest(ROOT / n) for n in SOURCES + INCLUDES},
               "runner_sha256": digest(Path(__file__).resolve()), "artifacts": ARTIFACTS,
               "references": REFERENCES, "transcript_sha256": digest(expected),
               "executable_sha256": digest(exe),

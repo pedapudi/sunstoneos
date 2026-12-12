@@ -148,16 +148,22 @@ publishes one of three levels:
 | 1, DDR | 85 °C | 2 °C | 110 °C |
 | 2, NPU | none | none | 110 °C |
 | 3, CPUL | 90 °C | 2 °C | 110 °C |
-| 4, GPU | 90 °C | 0 °C | 110 °C |
+| 4, GPU | 90 °C | 3.304 °C | 110 °C |
 
 The trips come from the `thermal-zones` node of the pinned `sun60iw2p1.dtsi`,
 except the DDR passive trip. Each CPU and GPU zone there has two passive
 trips. The second one is bound to a CPU or GPU cooling device and is the
 policy's passive trip. The first, at 70 °C for the CPUs (55 °C for CPUB in the
 board device tree) and 60 °C for the GPU, only starts fans and power
-accounting, which this board does not use. The GPU zone specifies no
-hysteresis, so its throttle can switch on and off at consecutive readings near
-90 °C. The zones that refer to sensors 5–7 describe no hardware and are
+accounting, which this board does not use. The GPU stays throttled until its
+reading falls below 86.696 °C. The 3.304 °C band spans 56 of the 59 m°C sensor
+codes around the passive trip. It covers the largest observed single-sample
+reversal, 3.286 °C, from 3,591 valid readings in 187 normally returned runs.
+Those readings span 30.566 to 43.276 °C at roughly 125 ms intervals. Behavior
+near 90 °C at the owner's 25 ms sampling interval remains unmeasured.
+[Run with the largest reversal](evidence/storage.jsonl)
+
+The zones that refer to sensors 5–7 describe no hardware and are
 omitted. The 1 s staleness bound equals the zones' 1000 ms polling delay. The
 5 s bound limits how long throttled work continues without temperature data.
 
@@ -166,15 +172,13 @@ passive trip at 85 °C because JEDEC specifies LPDDR5 standard refresh up to
 85 °C die temperature, and no decoded boot0 setting shows derated or
 temperature-driven refresh. The input is the SoC's THS DDR channel, which
 measures near the memory controller and has an unknown offset from the DRAM
-die. Today THROTTLE has no consumer in the OS image, whose thermal service acts
-only on CRITICAL, so the trip changes the published level and nothing else.
-Its board cost is unmeasured. Connecting THROTTLE to the CPU clock driver,
-which would cap both clusters at 1014 MHz, waits for the DDR trip measurement
-in the [DRAM controller design](designs/dram-controller.md#performance-budgets).
-That measurement records the recognition real-time factor over 10 minutes
-with and without the trip, DDR minus CPUB temperature per sample, and the time
-each channel spends at or above 85 °C. It belongs in the same board session
-that qualifies the throttle.
+die. A passive crossing on CPU or GPU selects the intermediate clock points
+for a managed bin-4 session. The active channel's temperature reaching halfway
+from its passive to its effective critical trip selects the lower points. The
+midpoint leaves half of the interval for further cooling. A DDR crossing or
+stale reading selects the lower points immediately. The lower stage stays
+latched until every passive trip and stale condition clears.
+[Clock transitions](cpu-clock.md#the-thermal-policy-selects-operating-points)
 
 Every trip lies in the code ≤ 1769 branch of the conversion formula, where
 temperature decreases strictly as the code increases. For example, code 1309

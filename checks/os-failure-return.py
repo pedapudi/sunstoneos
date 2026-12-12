@@ -509,7 +509,7 @@ def raise_exception(s, core, slot, klass, iss=0, far=0, elr=0x41234560, spsr=0, 
     m.reg[core]['daif'] = 0x3c0   # the exception masks DAIF
     m.el0_watch = True
     m.el0_seen = None
-    s.start(core, s.image.symbols['a733_cached_el1_vectors'] + slot * 128)
+    s.start(core, prior.fault.active_vector(s.image, core, slot))
     m.uc.context_restore(s.contexts[core])
     m.uc.reg_write(prior.fault.REGS[16], 0x1234567890abcdef)   # the faulting task's x16, kept in TPIDR_EL1
     s.contexts[core] = m.uc.context_save()
@@ -531,7 +531,8 @@ def check_el0_entry(s, core, klass, iss, far, elr):
     stacks = s.local('os_cpu_return_el0_stacks')
     assert seen and seen['core'] == core, seen
     assert seen['args'] == [esr_value(klass, iss), far, elr], [hex(a) for a in seen['args']]
-    assert seen['spsr'] == 0, 'the task returns to EL0t with interrupts open'
+    expected_ssbs = 0 if s.image.speculation_mitigations else 1 << 12
+    assert seen['spsr'] == expected_ssbs, 'the task returns to EL0t with interrupts open and the image SSBS policy'
     assert seen['tpidr'] == core, 'TPIDR_EL1 holds the core index again'
     assert stacks < seen['sp_el0'] <= stacks + 8 * 2048 and (seen['sp_el0'] - stacks) % 2048 == 0, hex(seen['sp_el0'])
     return (seen['sp_el0'] - stacks) // 2048 - 1

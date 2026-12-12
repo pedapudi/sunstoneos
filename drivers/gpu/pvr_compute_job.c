@@ -133,15 +133,20 @@ static int valid(const struct pvr_compute_job_config *c,const void *out,size_t o
 /* Shared encoders: the job builder inlines each one, and images without the
  * compute queue drop the external copies. */
 /* Writes only the fields it names; the caller zeroes the command first. */
-void pvr_compute_job_command(unsigned char compute[96],uint64_t border,uint64_t cdm,uint64_t resume)
+void pvr_compute_job_command_flags(unsigned char compute[96],uint64_t border,uint64_t cdm,uint64_t resume,uint32_t flags)
 {
     put64(compute,8,border>>2);
     put64(compute,40,cdm);
     put64(compute,48,resume);
     /* Resume unified four, shared allocation, four 16-byte PDS data units. */
     put32(compute,60,(4u<<21)|(1u<<20)|(4u<<1));
+    put32(compute,80,flags);
+}
+void pvr_compute_job_command(unsigned char compute[96],uint64_t border,uint64_t cdm,uint64_t resume)
+{
     /* Source flags: prevent all overlap and execute on one GPU core. */
-    put32(compute,80,(1u<<2)|(1u<<5));
+    pvr_compute_job_command_flags(compute,border,cdm,resume,
+        PVR_COMPUTE_CMD_PREVENT_ALL_OVERLAP|PVR_COMPUTE_CMD_SINGLE_CORE);
 }
 void pvr_compute_job_fence_pds(void *fence)
 {
@@ -218,8 +223,14 @@ int pvr_compute_job_grid_cdm_data(void *cdm,uint32_t pds,uint32_t fence,const ui
     for(unsigned i=0;i<3;++i)put32(cdm,12+4*i,groups[i]-1);
     put32(cdm,24,31u<<18); /* One 32-lane hardware task per workgroup. */
     put32(cdm,28,(1u<<2)|(1u<<1)|1u);put32(cdm,32,fence|(1u<<2)|(1u<<1));
-    put32(cdm,36,fence+16);put32(cdm,52,8u<<27);put32(cdm,56,2u<<30);
+    put32(cdm,36,fence+16);put32(cdm,40,0);put32(cdm,44,0);put32(cdm,48,0);
+    put32(cdm,52,8u<<27);put32(cdm,56,2u<<30);
     return 1;
+}
+void pvr_compute_job_grid_cdm_link(void *cdm,uint64_t next_cdm_gpu)
+{
+    put32(cdm,28,(1u<<30)|(uint32_t)((next_cdm_gpu>>32)&0xffu));
+    put32(cdm,32,(uint32_t)(next_cdm_gpu&~UINT64_C(3)));
 }
 int pvr_compute_job_grid_cdm_resources(void *cdm,uint32_t pds,uint32_t fence,const uint32_t groups[3],unsigned common_words)
 {

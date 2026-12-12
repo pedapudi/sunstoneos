@@ -1,16 +1,20 @@
 #ifndef SUNSTONE_BT_L2CAP_H
 #define SUNSTONE_BT_L2CAP_H
 #include "bt_acl.h"
-#define BT_L2CAP_CHANNELS 4u
+#include "sunstone_classic.h"
+/* Core 5.4 Vol 3 Part A 2.1: BR/EDR dynamic CIDs 0x0040 through 0xffff. */
+#define BT_L2CAP_DYNAMIC_CIDS 0xffc0u
 #define BT_L2CAP_PDUS 8u
-#define BT_L2CAP_MTU 1024u
+#define BT_L2CAP_MTU SS_CLASSIC_L2CAP_MTU_MAX
 #define BT_L2CAP_SIGNAL_MTU 64u
 #define BT_L2CAP_IDENTIFIERS 255u
-#define BT_L2CAP_REQUESTS (BT_ACL_LINKS*BT_L2CAP_IDENTIFIERS)
 #define BT_L2CAP_EXHAUSTED (-2)
 enum bt_l2cap_state { BT_L2CAP_OFF, BT_L2CAP_ACTIVE, BT_L2CAP_FAULT };
 enum bt_l2cap_error { BT_L2CAP_NONE, BT_L2CAP_LOWER, BT_L2CAP_PROTOCOL,
     BT_L2CAP_TIMEOUT, BT_L2CAP_CAPACITY, BT_L2CAP_OWNERSHIP };
+enum bt_l2cap_fault_stage { BT_L2CAP_FAULT_NONE, BT_L2CAP_FAULT_DEADLINE,
+    BT_L2CAP_FAULT_ACL, BT_L2CAP_FAULT_RESULTS, BT_L2CAP_FAULT_RECEIVE,
+    BT_L2CAP_FAULT_SIGNAL, BT_L2CAP_FAULT_CONFIGURE, BT_L2CAP_FAULT_TRANSMIT };
 enum bt_l2cap_channel_state { BT_L2CAP_UNUSED, BT_L2CAP_CONNECTING,
     BT_L2CAP_CONFIGURING, BT_L2CAP_OPEN, BT_L2CAP_DISCONNECTING, BT_L2CAP_CLOSED, BT_L2CAP_QUARANTINED };
 enum bt_l2cap_timer { BT_L2CAP_TIMER_NONE, BT_L2CAP_RTX, BT_L2CAP_ERTX };
@@ -48,18 +52,21 @@ struct bt_l2cap_request {
     unsigned length, reply_length;
     uint8_t request[BT_L2CAP_SIGNAL_MTU], reply[BT_L2CAP_SIGNAL_MTU];
 };
+struct bt_l2cap_link {
+    struct bt_l2cap_request requests[BT_L2CAP_IDENTIFIERS];
+    uint64_t peer_sequence;
+    unsigned next_id, assembling, rotation_broken;
+    uint8_t local_used[32];
+};
 struct bt_l2cap {
     struct bt_acl *acl;
-    struct bt_l2cap_channel channels[BT_L2CAP_CHANNELS];
+    struct bt_l2cap_channel *channels;
+    struct bt_l2cap_link *links;
+    unsigned channel_count;
     struct bt_l2cap_pdu tx[BT_L2CAP_PDUS], rx[BT_L2CAP_PDUS];
     struct bt_l2cap_fragment fragments[BT_ACL_TX_SLOTS];
-    struct bt_l2cap_request requests[BT_L2CAP_REQUESTS];
-    unsigned next_id[BT_ACL_LINKS], assembling[BT_ACL_LINKS];
-    unsigned rotation_broken[BT_ACL_LINKS];
     uint64_t next_serial, timeout_us, ertx_us, next_channel;
-    uint64_t peer_sequence[BT_ACL_LINKS];
     unsigned next_cid;
-    uint8_t local_used[BT_ACL_LINKS][32];
     uint16_t local_mtu;
     /* Exact1 authorizes this PSM on the current link, including its actual
      * security state; 0 unsupported, any negative value security refusal.
@@ -68,6 +75,10 @@ struct bt_l2cap {
     void *context;
     enum bt_l2cap_state state;
     enum bt_l2cap_error error;
+    enum bt_l2cap_fault_stage fault_stage;
+    /* RECEIVE: HCI packet boundary (0–3), or UINT8_MAX if unavailable.
+     * SIGNAL: assigned signaling command code, or zero if unavailable. */
+    uint8_t fault_header;
 };
 /* Zero-init once; one task exclusively owns the ACL/HCI/UART workers afterward.
  * Lower link establishment is completed before init. No existing ACL TX owner
@@ -81,16 +92,23 @@ struct bt_l2cap {
  * signaling transport ownership. Expiry does not authorize reclamation.
  * MTU48..1024; 672 is the protocol default. Exact1 success,0 busy,-1 invalid or
  * fault,-2 exhausted lifetime identity/cache/channel capacity. */
+int bt_l2cap_storage_disjoint(const struct bt_l2cap *,const void *,size_t);
 int bt_l2cap_init(struct bt_l2cap *,struct bt_acl *,uint16_t mtu,uint64_t rtx_us,uint64_t ertx_us,
-                  int (*authorize)(void *,uint64_t,uint16_t,unsigned),void *context);
+                  int (*authorize)(void *,uint64_t,uint16_t,unsigned),void *context,
+                  struct bt_l2cap_link *,struct bt_l2cap_channel *,unsigned channel_count);
 /* The initial native configured handoff may retain H4 bytes acquired before
  * upper construction. Claim this ACL once using its actual current binding;
  * no staging/partial framing or received bytes are discarded or relabeled.
  * All existing constructor checks remain. This proves ownership only; normal
  * link, handle, PSM and security validation still precede data admission. */
 int bt_l2cap_init_bootstrap(struct bt_l2cap *,struct bt_acl *,uint16_t mtu,uint64_t rtx_us,uint64_t ertx_us,
-    int (*authorize)(void *,uint64_t,uint16_t,unsigned),void *context,const struct bt_h4_binding *);
+    int (*authorize)(void *,uint64_t,uint16_t,unsigned),void *context,const struct bt_h4_binding *,
+    struct bt_l2cap_link *,struct bt_l2cap_channel *,unsigned channel_count);
 int bt_l2cap_open(struct bt_l2cap *,uint64_t link,uint16_t psm,uint64_t deadline,uint64_t *channel);
+/* Select the receive MTU for this outgoing Basic channel only. The
+ * caller must bound it by its receiving protocol and H4 storage. */
+int bt_l2cap_open_with_mtu(struct bt_l2cap *,uint64_t link,uint16_t psm,uint16_t receive_mtu,
+                          uint64_t deadline,uint64_t *channel);
 int bt_l2cap_close(struct bt_l2cap *,uint64_t channel,uint64_t deadline);
 /* Release a confirmed closed channel only after all its RX/TX backing and
  * partial reassembly are released. Expired/uncertain channels remain quarantined.

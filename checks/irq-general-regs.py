@@ -78,6 +78,10 @@ GATE_RUNS = [[
     '--walk', '{build:ret-gpu}', '--walk', '{build:ret-g2d}', '--walk', '{build:ret-latency}',
     '--walk', '{build:ret-latency-bar}', '--walk', '{build:ret-latency-bar-precise}', '--walk', '{build:ret-latency-npu}',
     '--walk', '{build:ret-radio-scan}', '--walk', '{build:ret-bluetooth-check}', '--walk', '{build:ret-bluetooth-hid-check}',
+    '--walk', '{build:ret-bluetooth-hid-sd}', '--walk', '{build:ret-bluetooth-measure}',
+    '--walk', '{build:ret-bluetooth-le-links}',
+    '--walk', '{build:ret-bluetooth-classic}', '--walk', '{build:ret-bluetooth-classic-audio}',
+    '--walk', '{build:ret-bluetooth-classic-hfp}',
     '--walk', '{build:ret-ssh-shell}',
     '--walk', '{build:ret-walks-cached}', '--walk', '{build:ret-walks-uncached}',
     '--walk', '{build:storage-read}', '--walk', '{build:storage-read-p1}', '--walk', '{build:a733-applications}',
@@ -168,11 +172,15 @@ class Image:
         self.names, self.sized, self.address, self.symbols = {}, {}, {}, collections.defaultdict(set)
         self.objects = {}
         self.vector_tables = {}
+        self.speculation_mitigations = 1
         for section in elf.iter_sections():
             if section.header.sh_type != 'SHT_SYMTAB':
                 continue
             for symbol in section.iter_symbols():
                 kind, value = symbol['st_info']['type'], symbol['st_value']
+                if symbol.name == 'a733_speculation_mitigations':
+                    assert symbol['st_shndx'] == 'SHN_ABS' and value in (0, 1)
+                    self.speculation_mitigations = value
                 if kind == 'STT_OBJECT' and symbol.name == APPLICATION:
                     self.objects[symbol.name] = (value, symbol['st_size'])
                 if kind == 'STT_OBJECT' and symbol.name in VECTORS:
@@ -427,9 +435,11 @@ def scan(image, address, cache):
 
 
 def vector_entries(image):
-    """Walk the slots of both EL1 vector tables to the first named branch targets."""
+    """Walk the slots of each installed EL1 vector table to the first named branch targets."""
+    tables = VECTORS[:1 + image.speculation_mitigations]
+    assert set(image.vector_tables) == set(tables), image.vector_tables
     bases = set()
-    for name in VECTORS:
+    for name in tables:
         base, size = image.vector_tables[name]
         assert base % 2048 == 0 and size == 2048, (name, hex(base), size)
         bases.add(base)

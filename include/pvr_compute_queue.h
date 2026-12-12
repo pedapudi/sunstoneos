@@ -124,6 +124,7 @@ struct pvr_compute_queue {
     uint32_t lease_count, coefficients, phase, error, sequence, owed, held, priority, payload_cache;
     uint32_t common_words; /* immutable admitted system values plus local words */
     uint32_t abi;          /* the program's GPU_QUEUE_ABI_*, fixed at creation */
+    uint32_t command_flags; /* immutable firmware compute command flags */
     /* Worker-owned: one terminal breadcrumb before publishing a job record. */
     unsigned crumb_pending;
     uint64_t job_us, deadline, kicked;

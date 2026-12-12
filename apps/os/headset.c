@@ -54,16 +54,9 @@
 #include "../bluetooth/work-state.h"
 #endif
 #include <string.h>
-/* The headset's memory, taken from the ledger at admission in a session that grants the headset (os_headset_memory): the
- * Bluetooth application, the task stacks and the WAV, followed by the library's state (bluetooth_headset_memory). The capture
- * client runs at EL0 and reaches the application and the library's state, and the recognizer reads the WAV, so the extent is
- * readable and writable by the application's tasks, as the image's .bss that held it was. app is its first member: the address
- * is null in a session that does not grant the headset, and the entries of apps/bluetooth/headset.c refuse a null application. */
+/* Map only the headset client task state and captured audio for EL0. */
 struct headset_memory {
     struct bluetooth_application app;
-#ifdef SUNSTONE_A733_OS_HEADSET_IRQ
-    struct bluetooth_work_state work[2]; /* Owner-private comparisons; no payload or keys. */
-#endif
     StaticTask_t owner_task;     /* the Bluetooth owner when the radio is not granted */
     StaticTask_t client_task;
     _Alignas(4) uint8_t headroom[SS_CAPTURE_HEADROOM-44];
@@ -88,6 +81,8 @@ static struct {
     atomic_uint failed,pending;
     atomic_uint_fast64_t since; /* Counter microseconds plus one; earliest unclassified IRQ. */
     uint64_t pre_us,budget_us,retry_at,control_deadline;
+    struct bluetooth_work_state *work[2];
+    size_t work_bytes;
     unsigned bound,armed,masked,registered;
 } headset_irq={.source={UINT32_C(0x03400000),35},.masked=1};
 struct {
@@ -384,7 +379,7 @@ static void serve_irq(void)
     }
     (void)atomic_exchange_explicit(&headset_irq.pending,0,memory_order_acquire);
     (void)atomic_exchange_explicit(&app.owner_pending,0,memory_order_acquire);
-    int before=bluetooth_application_work_state(&app,&memory->work[0]);
+    int before=bluetooth_application_work_state(&app,headset_irq.work[0],headset_irq.work_bytes);
     serve();++os_headset_irq_record.passes;
     now=a733_smp_counter()/24;
     if(os_quiesce_result(&headset_quiesce)==OS_QUIESCE_FAULT){headset_irq.armed=0;return;}
@@ -410,9 +405,9 @@ static void serve_irq(void)
     }
     headset_irq.armed=bt_h4_irq_ready(&app.hci.transport)!=0;
     if(irq_rearm(now,classification_deadline(wait_limit()))<0){irq_fault(0x127);return;}
-    int after=bluetooth_application_work_state(&app,&memory->work[1]);
+    int after=bluetooth_application_work_state(&app,headset_irq.work[1],headset_irq.work_bytes);
     if(!before||!after){irq_fault(0x128);return;}
-    if(memcmp(&memory->work[0],&memory->work[1],sizeof(memory->work[0]))&&
+    if(memcmp(headset_irq.work[0],headset_irq.work[1],headset_irq.work_bytes)&&
        !(headset_irq.armed&&!headset_irq.masked&&(uart->ier&2u)&&
          app.hci.transport.tx_offset<app.hci.transport.tx_length)){
         ++os_headset_irq_record.software_passes;wake_owner();
@@ -563,9 +558,27 @@ int os_headset_memory(void)
 {
     if(!granted()||memory)return 1;
     size_t own=(sizeof(struct headset_memory)+63)&~(size_t)63;
-    uint8_t *m=os_owner_memory(own+bluetooth_headset_state_bytes,64,OS_MEMORY_EL0_WRITE);
-    if(!m||bluetooth_headset_memory(m+own)!=1)return 0;
-    memory=(struct headset_memory *)(void *)m;return 1;
+    const size_t state=bluetooth_headset_state_bytes();
+    const size_t classic=bluetooth_headset_classic_bytes(&profile);
+    if(!classic||state>SIZE_MAX-own)return 0;
+#ifdef SUNSTONE_A733_OS_HEADSET_IRQ
+    const size_t work=bluetooth_application_work_bytes(&profile);
+#else
+    const size_t work=0;
+#endif
+    const size_t offset=(classic+7)&~(size_t)7;
+    if(offset<classic||work>(SIZE_MAX-offset)/2)return 0;
+    uint8_t *m=os_owner_memory(own+state,64,OS_MEMORY_EL0_WRITE);
+    if(!m)return 0;
+    uint8_t *owner=os_owner_memory(offset+2*work,64,OS_MEMORY_CACHED);
+    if(!owner||bluetooth_headset_memory(&profile,m+own,state,owner,classic)!=1)return 0;
+    memory=(struct headset_memory *)(void *)m;
+#ifdef SUNSTONE_A733_OS_HEADSET_IRQ
+    headset_irq.work_bytes=work;
+    headset_irq.work[0]=(struct bluetooth_work_state *)(void *)(owner+offset);
+    headset_irq.work[1]=(struct bluetooth_work_state *)(void *)(owner+offset+work);
+#endif
+    return 1;
 }
 int os_headset_start(void)
 {
@@ -603,4 +616,9 @@ int os_headset_start(void)
             return 0;
     }
     return bluetooth_headset_segment_bind(&app,headset.client)==1;
+}
+uint32_t os_headset_boot_baud(void)
+{
+    const struct bluetooth_profile *p=os_headset_profile();
+    return granted()&&p?p->uart.format.baud:0;
 }

@@ -272,6 +272,9 @@ int sunxi_mmc_restart(struct sunxi_mmc *h, unsigned ceiling, enum sunxi_mmc_mode
     fresh.config = h->config; fresh.initialized = 1; fresh.irq_taken = h->irq_taken; fresh.irq_context = h->irq_context; fresh.last_us = h->last_us;
     fresh.borrowed = h->borrowed; fresh.borrowed_bytes = h->borrowed_bytes;
     fresh.card.signal_1v8 = h->card.signal_1v8; fresh.card.mode_steps = h->card.mode_steps;
+    fresh.card.tuning_200_attempted = h->card.tuning_200_attempted;
+    fresh.card.tuning_200_start = h->card.tuning_200_start;
+    fresh.card.tuning_200_width = h->card.tuning_200_width;
     for (unsigned i = 0; i < SUNXI_MMC_MODE_LOG; ++i) fresh.card.mode_log[i] = h->card.mode_log[i];
     fresh.reenter = h->card.signal_1v8; fresh.ceil1 = (uint8_t)(ceiling + 1); fresh.sdr25_only = ceiling < 2;
     mode_note(&fresh, h->card.timing, ceiling < 3 && ceiling < h->card.timing ? ceiling : h->card.timing, why,
@@ -1017,6 +1020,20 @@ static void tune_advance(struct sunxi_mmc *h,unsigned passed)
         if((h->card.tuning_map>>d)&1u){if(++run>best){best=run;start=d+1-run;}}else run=0;
     }
     h->tuning=0;h->card.tuning_start=(uint8_t)start;h->card.tuning_width=(uint8_t)best;
+    if (h->card.module_divisor == SUNXI_MMC_DIVISOR_SDR104_200) {
+        h->card.tuning_200_attempted = 1;
+        h->card.tuning_200_start = (uint8_t)start;
+        h->card.tuning_200_width = (uint8_t)best;
+        if (best < TUNE_WINDOW) {
+            /* CMD6 already selected SDR104. Reuse its stopped-clock sequence
+             * and retune at 150 MHz on the same signalling voltage. */
+            mode_note(h, 3, 3, SUNXI_MMC_MODE_NO_WINDOW, NULL);
+            h->card.module_divisor = SUNXI_MMC_MODULE_300M | 1u;
+            h->protocol = P_SD_CLOCK;
+            h->sd_ios = 0;
+            return;
+        }
+    }
     if(best>=TUNE_WINDOW){
         if(!set_delay(h,start+best/2)||!wr(h,8,UINT32_MAX))return;
         h->card.uhs_outcome=h->card.timing==3?SUNXI_MMC_UHS_SDR104:SUNXI_MMC_UHS_SDR50;ready_status(h,P_SD_MODE_STATUS);return;
@@ -1215,7 +1232,7 @@ static void protocol(struct sunxi_mmc *h)
             /* The first ACMD41 argument fixes S18R for every repetition. */
             unsigned caps = 0;
             if (SS_STACK_CALL(sunxi_mmc_ops.sd_signal, h->config.ops.sd_signal)(h->config.context, h->config.token,
-                                        SUNXI_MMC_SIGNAL_QUERY, &caps) != 1 || (caps & ~3u)) {
+                                        SUNXI_MMC_SIGNAL_QUERY, &caps) != 1 || (caps & ~SUNXI_MMC_SIGNAL_CAPS)) {
                 fault(h, SUNXI_MMC_IO); return;
             }
             h->card.uhs_caps = (uint8_t)caps; h->s18r = !!(caps & SUNXI_MMC_SIGNAL_1V8) || h->reenter;
@@ -1377,7 +1394,13 @@ static void protocol(struct sunxi_mmc *h)
             h->card.uhs_outcome=SUNXI_MMC_UHS_NO_SDR104;hs_check(h);return;
         }
         h->card.timing=h->uhs_func;
-        h->card.module_divisor=(h->uhs_func==3&&(h->card.uhs_caps&SUNXI_MMC_SIGNAL_300M))?(SUNXI_MMC_MODULE_300M|1u):2u;
+        h->card.module_divisor = 2;
+        if (h->uhs_func == 3 && (h->card.uhs_caps & SUNXI_MMC_SIGNAL_300M)) {
+            h->card.module_divisor = SUNXI_MMC_MODULE_300M | 1u;
+            if ((h->card.uhs_caps & SUNXI_MMC_SIGNAL_SDR104_200) &&
+                (!h->card.tuning_200_attempted || h->card.tuning_200_width >= TUNE_WINDOW))
+                h->card.module_divisor = SUNXI_MMC_DIVISOR_SDR104_200;
+        }
         h->protocol=P_SD_CLOCK;h->sd_ios=0;return;
     case P_SD_TUNE:
         if(!UHS_ON){fault(h,SUNXI_MMC_CARD);return;}

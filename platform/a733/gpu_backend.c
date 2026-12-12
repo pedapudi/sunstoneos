@@ -37,9 +37,18 @@ static int fail_value_at(struct a733_gpu_backend *b, enum a733_gpu_backend_error
 static int fail_at(struct a733_gpu_backend *b, enum a733_gpu_backend_error error,
                    unsigned line, const void *here)
 {
-    return fail_value_at(b, error, line,
-        ((uint32_t)b->phase & 0xffu) << 24 | (b->identity_step & 0xffu) << 16 |
-        ((uint32_t)b->service->phase & 0xffu) << 8 | (b->service->control.phase & 0xffu), here);
+    uint32_t value = ((uint32_t)b->phase & 0xffu) << 24 | (b->identity_step & 0xffu) << 16 |
+        ((uint32_t)b->service->phase & 0xffu) << 8 | (b->service->control.phase & 0xffu);
+    if ((b->phase == A733_GPU_BACKEND_POWERING || b->phase == A733_GPU_BACKEND_ISOLATED) && b->power) {
+        const struct a733_gpu_platform *p = b->power;
+        const uint32_t sub = p->phase == A733_GPU_PLATFORM_ADMIT
+            ? (((uint32_t)p->supply_stage & 0xfu) << 4) | ((uint32_t)p->pmic.stage & 0xfu)
+            : (((uint32_t)p->power.phase & 0x3u) << 6) | ((uint32_t)p->power.index & 0x3fu);
+        value = ((uint32_t)b->phase & 0xffu) << 24 |
+            (((uint32_t)p->phase & 0xfu) << 20) | (((uint32_t)p->power.error & 0xfu) << 16) |
+            ((uint32_t)b->service->phase & 0xffu) << 8 | (sub & 0xffu);
+    }
+    return fail_value_at(b, error, line, value, here);
 }
 static int healthy(struct a733_gpu_backend *b)
 {

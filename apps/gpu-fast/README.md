@@ -5,54 +5,49 @@ zero. Firmware executes the ordinary compute and fence commands; every shader
 lane exits before input or output access. The zero-job input opens and closes
 the same context as a control.
 
-Select `SUNSTONE_APPLICATION=gpu-fast`, `SUNSTONE_A733_OS_GPU=ON` and
-`SUNSTONE_GPU_FAST_TIMING=ON` through the
-cached configuration helper. The target is `sunstone-a733-os-gpu-fast`.
+Select `SUNSTONE_A733_OS=ON`, `SUNSTONE_APPLICATION=gpu-fast`,
+`SUNSTONE_A733_OS_GPU=ON` and `SUNSTONE_GPU_FAST_TIMING=ON` through
+`tools/configure.py`. The target is `sunstone-a733-os-gpu-fast`.
 
-`prepare.py --jobs 0|10000 --cache writeback|uncached --output DIRECTORY` writes
-the 16-byte input. Submit through the board
-queue with `--kind gpu-return`. Build a session with `--device gpu --clock-grant`,
-the generated input, a 128-byte result and `apps/gpu-fast/host.py` as the application
-decoder. Enable `--decode-application` when admitting and submitting the session.
+`prepare.py --jobs 0|10000 --cache writeback|uncached --priority normal|high --output DIRECTORY`
+writes the 16-byte input. Build a session with `tools/session.py build`,
+`--device gpu --clock-grant`, the generated input, a 160-byte result and
+`apps/gpu-fast/host.py` as the application decoder. Submit through the board
+queue with `--kind gpu-return` and `--decode-application`.
 
-The measured input warms 64 jobs and records 10,000 serial round trips. Two
-10,000-job pipelines each hold up to four jobs. The first submits one job per
-KICK. The second submits two jobs per KICK. Two final jobs verify 65 additions
-each, for 30,066 GPU completions in the receipt.
+The measured input creates a 64-slot compute context, warms 64 jobs and records:
 
-The result contains counter distributions and both pipeline elapsed times.
-`host.py` reports microseconds and jobs per second. Submission wall time includes
-preemption and measurement overhead; it bounds CPU time from above.
-The submit-return to IRQ-entry interval covers firmware and device work between
-the two observable CPU timestamps.
-IRQ entry to wait return also includes output collection and bounds the time
-until the waiting task runs. A second distribution ends immediately after the
-GPU notification returns, before collection. It contains only waits that block.
-A zero IRQ timestamp identifies a fence acquired
-by slow event handling and does not enter that distribution.
+- 10,000 serial round trips (1 dispatch per submission) with RTT, submit wall,
+  submit-return to IRQ, IRQ to notification return and IRQ to wait return;
+- a 10,000-job depth-4 pipeline submitting 1 dispatch per KICK;
+- 10,000 jobs submitted as 8 CDM-chained dispatches per KICK (1,250 batches);
+- 9,984 jobs submitted as 64 CDM-chained dispatches per KICK (156 batches);
+- 8 verified vector-add dispatches (65 elements each, 520 words) submitted in
+  one CDM-chained KICK and collected in reverse fence order, for 40,056 GPU
+  completions in the receipt.
 
-The benchmark owns all optional timing. Disabled production builds omit the
-IRQ and wake timestamp fields and counter reads. The cache option fixes the payload map
-at context creation; application buffer mappings and cache policy remain fixed.
+The result contains counter distributions and elapsed ticks for all four
+dispatch modes. `host.py` reports microseconds per job and jobs per second. The
+benchmark owns all optional timing; disabled production builds omit IRQ and
+wake counter capture. The cache option fixes the payload map at context
+creation.
 
 ## Measure the firmware dispatch interval
 
-Use `prepare.py --dispatch --output DIRECTORY` and a 24,608-byte result for
-the dispatch diagnostic. It uses the same application image with fast timing
-enabled. Build the session on the same approved GPU operating point as the
-empty-job benchmark.
+Use `prepare.py --dispatch --cache writeback|uncached --priority normal|high --output DIRECTORY`
+and a 32,800-byte result for the full 8-stage dispatch attribution diagnostic.
+It uses the same `sunstone-a733-os-gpu-fast` image.
 
-The diagnostic keeps both compute contexts open. After 64 warmup jobs, it runs
-32 samples per cohort. It first submits ordinary jobs on one context. The other
-cohorts use PRE and POST timestamp commands with the same shader on that
-context, on that context after at least one idle OS tick, and on alternating
-contexts. A matched ordinary cohort shows the cost of adding timestamps and
-diagnostic reads. The receipt must count 194 completed jobs including the two
-verified vector additions.
+The diagnostic keeps two compute contexts open. After 64 warmup jobs, it runs
+32 samples per cohort: ordinary warm jobs on one context, then instrumented
+PRE/CDM/POST/UPDATE jobs on that context warm, after a 2 ms idle delay, and on
+alternating contexts. It finishes with an 8-job CDM-chained vector-add
+verification batch (520 words), for 200 total GPU completions in the receipt.
 
-The decoder reports the observed KCCB cursor bracket, a kick-to-PRE estimate
-and its clock-alignment bounds, the signed PRE-minus-consumption interval, and
-observed power state and local clocks. Missing observations retain their
-separate counts. The raw result retains the captured clock and firmware
-timestamps. See the [firmware dispatch design](../../docs/designs/gpu-fast-path.md#measure-the-firmware-dispatch-interval)
-for the measurement boundary.
+The decoder reports every stage of the empty-job interval: submission wall and
+staging time, KICK doorbell bracket, KCCB read-cursor consumption, CCCB
+read-cursor consumption, kick-to-PRE with clock-alignment bounds, PRE-to-POST
+execution, POST-to-timeline publication, timeline-to-IRQ C-entry, IRQ-to-owner
+wake and IRQ-to-wait return, together with firmware power state, active PM
+latency and SIDEKICK CDM/USC clock status. See the
+[firmware dispatch design](../../docs/designs/gpu-fast-path.md#measure-the-firmware-dispatch-interval).

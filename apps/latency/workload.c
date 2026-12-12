@@ -5,6 +5,10 @@
 #include "workload.h"
 #ifdef SUNSTONE_LATENCY_SYSINFO_TOP
 #include "top.h"
+static struct latency_idle_sample quiet_cpu0[2];
+#endif
+#ifdef SUNSTONE_LATENCY_CLOCK_PARK
+#include "sunstone_latency_clock_park.h"
 #endif
 #include "a733_smp_placement.h"
 #include <stdatomic.h>
@@ -79,6 +83,9 @@ struct load_slot {
     atomic_uint stopped;
     atomic_uint_fast64_t sweeps;
     uint64_t digest;
+#ifdef SUNSTONE_LATENCY_SYSINFO_TOP
+    uint64_t stream_begin, stream_end;
+#endif
 };
 _Static_assert(sizeof(struct load_slot) == 64, "one line per load slot");
 static struct wake_slot wake[LATENCY_CORES];
@@ -87,10 +94,7 @@ static struct load_slot load[LATENCY_CORES];
 static _Alignas(64) volatile uint64_t memory[LATENCY_CORES][LATENCY_BYTES_PER_CORE / 8];
 #else
 static volatile uint64_t (*memory)[LATENCY_BYTES_PER_CORE / 8];
-/* The traffic memory is taken while the application runs (latency_main), after the load workers exist: they wait for it. */
 static atomic_uint memory_bound;
-void latency_workload_bind(void *buffer)
-{ memory = buffer; atomic_store_explicit(&memory_bound, 1, memory_order_release); }
 #endif
 static StaticTask_t wake_state[LATENCY_CORES], load_state[LATENCY_CORES];
 SS_LINKED_TASKS(latency_wake, wake_state);
@@ -100,6 +104,40 @@ static TaskHandle_t wake_task[LATENCY_CORES], load_task[LATENCY_CORES];
 static atomic_uint phase, ready_mask, stop_load;
 static TickType_t began;
 static struct latency_result *report;
+
+#ifdef SUNSTONE_LATENCY_SYSINFO_TOP
+/* Spread the read/write traffic across the sweep. Each 4 KiB block moves
+ * twice its size, and the fractional counter period preserves the rate. */
+enum { STREAM_CHUNK_BYTES = 4096, STREAM_TICK_FRACTION_BITS = 16 };
+_Static_assert(LATENCY_BYTES_PER_CORE % STREAM_CHUNK_BYTES == 0, "whole stream blocks");
+static uint64_t a76_stream_rate[2], a76_stream_period[2];
+
+void latency_workload_pace_a76(const uint64_t bytes_per_second[2], uint64_t counter_hz)
+{
+    for (unsigned i = 0; i < 2; ++i) {
+        uint64_t rate = bytes_per_second[i];
+        if (!rate) continue;
+        uint64_t period = ((2 * STREAM_CHUNK_BYTES * counter_hz) << STREAM_TICK_FRACTION_BITS) / rate;
+        if (!LATENCY_STREAMS(6 + i) ||
+            period < (UINT64_C(1) << STREAM_TICK_FRACTION_BITS) ||
+            period > ((counter_hz / configTICK_RATE_HZ) << STREAM_TICK_FRACTION_BITS))
+            ss_fail(0xb18);
+        a76_stream_rate[i] = rate;
+        a76_stream_period[i] = period;
+    }
+}
+#endif
+
+#ifndef SUNSTONE_LATENCY_MODEL
+void latency_workload_bind(void *buffer)
+{
+    /* The controller reaches this rendezvous after the granted clocks settle.
+     * Each worker consumes one notification before touching the buffer. */
+    memory = buffer;
+    atomic_store_explicit(&memory_bound, 1, memory_order_release);
+    for (unsigned c = 0; c < LATENCY_CORES; ++c) xTaskNotifyGive(load_task[c]);
+}
+#endif
 
 #ifdef SUNSTONE_LATENCY_BAND_SWITCH
 /* The band probes (workload.h). Probe i and background task i run on CPU
@@ -258,9 +296,9 @@ void ss_latency_current_set(unsigned core, void *task, int idle)
 static bool admitted(unsigned c, unsigned p)
 {
     void *running = atomic_load_explicit(&wake[c].running, memory_order_acquire);
-    /* CPU0, the service core, runs OS services and device owners in the busy phase, so its sample counts whatever task
-     * its release finds there; the wake task, at the top priority, preempts it. */
-    if (p == BUSY && c == A733_SMP_SERVICE_CORE) return true;
+    /* Local CPU0 comparisons keep service work in both phases. The legacy
+     * tick-release diagnostic still restricts idle-phase samples to idle. */
+    if (c == A733_SMP_SERVICE_CORE && (p == BUSY || !SUNSTONE_LATENCY_RELEASE_MASK)) return true;
     /* Any other core outside the streaming mask stays idle in the busy phase. */
     if (p == IDLE || !LATENCY_STREAMS(c)) return atomic_load_explicit(&wake[c].running_idle, memory_order_relaxed);
     return running == load_task[c];
@@ -400,6 +438,7 @@ void ss_latency_tick_hook(uint64_t due)
 #ifdef SUNSTONE_LATENCY_TLBI
     tlbi_broadcast();
 #endif
+    if (!SUNSTONE_LATENCY_RELEASE_MASK) return;
 #ifndef SS_LATENCY_TEST_TICK_MASK_HELD
     /* Each notification takes its own API guard. Admit interrupts between
      * releases rather than masking this diagnostic's whole eight-task loop. */
@@ -508,7 +547,8 @@ static void load_worker(void *argument)
 {
     unsigned c = (unsigned)(uintptr_t)argument;
 #ifndef SUNSTONE_LATENCY_MODEL
-    while (!atomic_load_explicit(&memory_bound, memory_order_acquire)) vTaskDelay(1);
+    (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    configASSERT(atomic_load_explicit(&memory_bound, memory_order_acquire));
     for (unsigned i = 0; i < LATENCY_BYTES_PER_CORE / 8; ++i) memory[c][i] = 0;
 #endif
     atomic_store_explicit(&load[c].ready, 1, memory_order_release);
@@ -524,22 +564,62 @@ static void load_worker(void *argument)
     /* Every sweep reads and rewrites every word in a private 1 MiB extent.
      * Volatile accesses preserve that traffic even in optimized builds. */
     uint64_t digest = 0, sweep = 0;
+    const unsigned words = LATENCY_BYTES_PER_CORE / sizeof(uint64_t);
+    unsigned chunk_words = words;
+#ifdef SUNSTONE_LATENCY_SYSINFO_TOP
+    load[c].stream_begin = ss_latency_now();
+    const uint64_t period = c >= 6 ? a76_stream_period[c - 6] : 0;
+    uint64_t scheduled = 0;
+    if (period) chunk_words = STREAM_CHUNK_BYTES / sizeof(uint64_t);
+#endif
     while (!atomic_load_explicit(&stop_load, memory_order_acquire)) {
         configASSERT(portGET_CORE_ID() == c);
-        for (unsigned i = 0; i < LATENCY_BYTES_PER_CORE / 8; ++i) {
-            uint64_t old = memory[c][i];
-            configASSERT(old == sweep);
-            digest += old ^ ((uint64_t)c << 32) ^ i;
-            memory[c][i] = sweep + 1;
+        for (unsigned begin = 0; begin < words; begin += chunk_words) {
+            for (unsigned i = begin; i < begin + chunk_words; ++i) {
+                uint64_t old = memory[c][i];
+                configASSERT(old == sweep);
+                digest += old ^ ((uint64_t)c << 32) ^ i;
+                memory[c][i] = sweep + 1;
+            }
+#ifdef SUNSTONE_LATENCY_SYSINFO_TOP
+            if (period) {
+                scheduled += period;
+                while (ss_latency_now() - load[c].stream_begin <
+                       (scheduled >> STREAM_TICK_FRACTION_BITS))
+                    __asm__ volatile("yield");
+            }
+#endif
         }
         ++sweep;
         atomic_store_explicit(&load[c].sweeps, sweep, memory_order_release);
     }
     load[c].digest = digest;
+#ifdef SUNSTONE_LATENCY_SYSINFO_TOP
+    load[c].stream_end = ss_latency_now();
+#endif
     atomic_store_explicit(&load[c].stopped, 1, memory_order_release);
     vTaskSuspend(NULL);
     configASSERT(0);
 }
+#ifdef SUNSTONE_LATENCY_SYSINFO_TOP
+void latency_workload_snapshot(struct latency_workload_report *out)
+{
+    *out = (struct latency_workload_report){
+        .magic = LATENCY_WORKLOAD_REPORT_MAGIC,
+        .stream_mask = SUNSTONE_LATENCY_STREAM_MASK,
+        .release_mask = SUNSTONE_LATENCY_RELEASE_MASK,
+        .a76 = {
+            {load[6].stream_begin, load[6].stream_end},
+            {load[7].stream_begin, load[7].stream_end},
+        },
+        .quiet_cpu0 = {quiet_cpu0[0], quiet_cpu0[1]},
+        .a76_bytes_per_second = {a76_stream_rate[0], a76_stream_rate[1]},
+    };
+#ifdef SUNSTONE_LATENCY_CLOCK_PARK
+    ss_latency_clock_park_snapshot(out->clock_park);
+#endif
+}
+#endif
 #ifdef SS_SCHED_TRACE_TEST_EXIT_SUSPEND
 /* Model case: CPU1's memory task interrupts itself between publishing its
  * final self-suspension and masking, so the SGI exit's control drain parks it.
@@ -797,6 +877,14 @@ void latency_workload_run(struct latency_result *out)
     configASSERT(latency_cause_ping_start(ss_latency_counter_frequency()));
     while (!latency_cause_ping_done()) wait_tick();
     configASSERT(latency_cause_ping_snapshot(&out->ping));
+#endif
+#ifdef SUNSTONE_LATENCY_SYSINFO_TOP
+    if (!SUNSTONE_LATENCY_RELEASE_MASK) {
+        /* Four 25 ms service intervals with the wake probes and streams asleep. */
+        ss_latency_cpu0_idle_sample(&quiet_cpu0[0]);
+        wait_period(100);
+        ss_latency_cpu0_idle_sample(&quiet_cpu0[1]);
+    }
 #endif
 #ifdef SUNSTONE_LATENCY_CONTROL
     if (SUNSTONE_LATENCY_CONTROL_MODE == LATENCY_CONTROL_IDLE) qualify_control();

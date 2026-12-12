@@ -11,6 +11,11 @@ BLUETOOTH = struct.Struct('<4I4B6H8s64s4B4x3Q2H6I7I5I4x')
 SCAN = struct.Struct('<4I')
 LINK = struct.Struct('<22I4H7Q')
 PERIPHERAL = struct.Struct('<16I3Q')
+MEASUREMENT = struct.Struct('<2I6Q20Q')
+LATENCY = struct.Struct('<6Q')
+STREAM = struct.Struct('<11H4B4H2x4I4xQ')
+EXACT = struct.Struct('<2I8H5BxH')
+MEASUREMENT_PATHS = ('fifo', 'hci-event', 'hci-acl', 'owner-event', 'owner-acl')
 CONTROLLER_BYTES = RADIO.size + BLUETOOTH.size
 INPUT_BYTES = 96
 STATES = ('starting', 'ready', 'failed')
@@ -103,21 +108,100 @@ def peripheral(values):
             'us': {'advertise': advertise_us, 'connect': connect_us, 'exchange': exchange_us}}
 
 
+def receive_latency(values):
+    count, total, maximum, first, last, payload_bytes = values
+    if maximum > total or first > last or (not count and any(values)):
+        raise ValueError('Invalid Bluetooth receive samples.')
+    return {'events': count, 'sum_ticks': total, 'max_ticks': maximum, 'first_ticks': first,
+            'last_ticks': last, 'payload_bytes': payload_bytes}
+
+
+def measurement(payload, offset):
+    core, baud, interrupts, rx, tx, events, acl, acl_bytes, *paths = MEASUREMENT.unpack_from(payload, offset)
+    if core != 0:
+        raise ValueError('Bluetooth measurement did not run on core 0.')
+    samples = {}
+    for i, name in enumerate(MEASUREMENT_PATHS):
+        count, interrupted, ticks, maximum = paths[4*i:4*i+4]
+        if interrupted > count or maximum > ticks:
+            raise ValueError('Invalid Bluetooth processing samples.')
+        samples[name] = {'samples': count, 'interrupted': interrupted, 'sum_cpu_ticks': ticks,
+                         'max_cpu_ticks': maximum}
+    latency_offset = offset + MEASUREMENT.size
+    return {'core': core, 'baud': baud, 'counter_hz': 24_000_000,
+            'uart_interrupts': interrupts, 'rx_bytes': rx, 'tx_bytes': tx,
+            'hci_events': events, 'acl_packets': acl, 'acl_payload_bytes': acl_bytes,
+            'processing': samples,
+            'scan_report_latency': receive_latency(LATENCY.unpack_from(payload, latency_offset)),
+            'notification_latency': receive_latency(LATENCY.unpack_from(payload, latency_offset + LATENCY.size))}
+
+
+def stream(values):
+    (tx_octets, tx_us, rx_octets, rx_us, max_tx_octets, max_tx_us, max_rx_octets, max_rx_us,
+     peer_status, length_status, phy_status, tx_phy, rx_phy, local_features, peer_features,
+     initial_interval, latest_interval, request_min, request_max,
+     requested_bytes, command_bytes, commands, command_status, command_us) = values
+    negotiation = {0: 'ok', 0x100: 'unavailable', 0x101: 'pending', 0x102: 'timeout'}
+
+    def outcome(code):
+        return negotiation.get(code, status(code))
+
+    return {'bytes': requested_bytes, 'commands': commands, 'command_bytes': command_bytes,
+            'command_status': status(command_status), 'command_us': command_us,
+            'initial_interval_ms': initial_interval * 1.25, 'latest_interval_ms': latest_interval * 1.25,
+            'peer_request_interval_ms': [request_min * 1.25, request_max * 1.25] if request_min else None,
+            'transport': {'current': {'tx_octets': tx_octets, 'tx_us': tx_us,
+                                      'rx_octets': rx_octets, 'rx_us': rx_us},
+                          'maximum': {'tx_octets': max_tx_octets, 'tx_us': max_tx_us,
+                                      'rx_octets': max_rx_octets, 'rx_us': max_rx_us},
+                          'tx_phy': tx_phy, 'rx_phy': rx_phy,
+                          'local_features': local_features, 'peer_features': peer_features,
+                          'peer_status': outcome(peer_status), 'length_status': outcome(length_status),
+                          'phy_status': outcome(phy_status)}}
+
+
+def exact_interval(values):
+    (start_generation, end_generation, rejected, start, end, applied, completion, start_latency, end_latency, update_latency,
+     requested, started, closed, reply_failed, command, target) = values
+    if any(value > 1 for value in (requested, started, closed, reply_failed)):
+        raise ValueError('Invalid exact interval witness.')
+    return {'requested_interval_ms': (target or 6) * 1.25,
+            'start_interval_ms': start * 1.25, 'end_interval_ms': end * 1.25,
+            'start_latency': start_latency, 'end_latency': end_latency,
+            'start_generation': start_generation, 'end_generation': end_generation,
+            'peer_requests_rejected': rejected, 'peer_reply_failed': bool(reply_failed),
+            'update_requested': bool(requested), 'update_interval_ms': applied * 1.25,
+            'update_latency': update_latency,
+            'update_command': status(command) if command != 0xff else 'not-observed',
+            'update_result': 'timeout' if completion == 0x100 else status(completion),
+            'started': bool(started), 'closed': bool(closed)}
+
+
 def decode(payload):
     """Decode the result based on the native mode's structure size."""
     if len(payload) == CONTROLLER_BYTES + PERIPHERAL.size:
         return {**controller(payload), 'peripheral': peripheral(PERIPHERAL.unpack_from(payload, CONTROLLER_BYTES))}
     size = CONTROLLER_BYTES + SCAN.size + LINK.size
-    if len(payload) != size:
-        raise ValueError(f'bluetooth-check result is {len(payload)} bytes. Expected {size} or '
-                         f'{CONTROLLER_BYTES + PERIPHERAL.size}.')
+    measured_size = size + MEASUREMENT.size + 2 * LATENCY.size
+    stream_size = measured_size + STREAM.size
+    exact_size = stream_size + EXACT.size
+    if len(payload) not in (size, measured_size, stream_size, exact_size):
+        raise ValueError(f'bluetooth-check result is {len(payload)} bytes. Expected {size}, '
+                         f'{measured_size}, {stream_size}, {exact_size} or {CONTROLLER_BYTES + PERIPHERAL.size}.')
     reports, found, address_type, done_status = SCAN.unpack_from(payload, CONTROLLER_BYTES)
     if found > 1 or address_type > 1:
         raise ValueError('bluetooth-check scan summary has an invalid field.')
-    return {**controller(payload),
-            'scan': {'reports': reports, 'found': bool(found), 'address_type': ADDRESS_TYPES[address_type] if found
-                     else None, 'done': status(done_status)},
-            'link': link(LINK.unpack_from(payload, CONTROLLER_BYTES + SCAN.size))}
+    result = {**controller(payload),
+              'scan': {'reports': reports, 'found': bool(found), 'address_type': ADDRESS_TYPES[address_type] if found
+                       else None, 'done': status(done_status)},
+              'link': link(LINK.unpack_from(payload, CONTROLLER_BYTES + SCAN.size))}
+    if len(payload) >= measured_size:
+        result['measurement'] = measurement(payload, size)
+    if len(payload) >= stream_size:
+        result['stream'] = stream(STREAM.unpack_from(payload, measured_size))
+    if len(payload) == exact_size:
+        result['exact_interval'] = exact_interval(EXACT.unpack_from(payload, stream_size))
+    return result
 
 
 def expected(values):
@@ -127,6 +211,52 @@ def expected(values):
                                'writes': 1, 'write_matches': 1, 'deferred_reads': 1, 'deferred_writes': 1,
                                'deferred_write_matches': 1, 'notify_ccc': 1, 'indicate_ccc': 2,
                                'notify': 'ok', 'indicate': 'ok', 'disconnect_reason': 0x13, 'error': 'none'}}
-    return {'bluetooth': {'state': 'ready'}, 'scan': {'found': True, 'done': 'ok'},
-            'link': {'connect': 'ok', 'connected': True, 'discover': 'ok', 'read': 'ok', 'read_match': True,
-                     'write': 'ok', 'subscribe': 'ok', 'reread': 'ok'}}
+    checks = {'bluetooth': {'state': 'ready'}, 'scan': {'found': True, 'done': 'ok'},
+              'link': {'connect': 'ok', 'connected': True, 'discover': 'ok', 'read': 'ok', 'read_match': True,
+                       'write': 'ok', 'subscribe': 'ok', 'reread': 'ok'}}
+    if 'stream' in values:
+        stream_bytes = 65536
+        commands = (stream_bytes + 243) // 244
+        checks['link'].update(notifications=commands, in_order=commands, content_ok=commands, overflow=0)
+        checks['stream'] = {'bytes': stream_bytes, 'commands': commands,
+                            'command_bytes': stream_bytes, 'command_status': 'ok'}
+        checks['measurement'] = {'notification_latency': {'payload_bytes': stream_bytes}}
+    return checks
+
+
+def failures(values):
+    stream = values.get('stream')
+    if not stream:
+        return []
+    result = []
+    checks = expected(values)
+    for group in ('bluetooth', 'scan', 'link', 'stream'):
+        for name, want in checks[group].items():
+            got = values[group][name]
+            if got != want:
+                result.append(f'{group}.{name} was {got}, expected {want}.')
+    if values['measurement']['notification_latency']['payload_bytes'] != stream['bytes']:
+        result.append('Notification payload byte count differs from the stream size.')
+    if not stream['initial_interval_ms'] or not stream['latest_interval_ms']:
+        result.append('Missing initial or current connection interval.')
+    if stream['transport']['tx_phy'] not in (1, 2, 3) or stream['transport']['rx_phy'] not in (1, 2, 3):
+        result.append('Missing or invalid controller PHY.')
+    exact = values.get('exact_interval')
+    if exact:
+        target = exact['requested_interval_ms']
+        if exact['update_requested'] and (exact['update_command'] != 'ok' or exact['update_result'] != 'ok' or
+                                          exact['update_interval_ms'] != target or exact['update_latency']):
+            result.append(f'The local update did not complete at {target:g} ms with zero peripheral latency.')
+        if not exact['started'] or not exact['closed'] or exact['peer_reply_failed']:
+            result.append('The stream missed an exact interval setup or disconnection witness.')
+        if exact['start_interval_ms'] != target or exact['end_interval_ms'] != target:
+            result.append(f'The measured connection interval differed from {target:g} ms.')
+        if exact['start_latency'] or exact['end_latency']:
+            result.append('The measured connection used nonzero peripheral latency.')
+        if exact['start_generation'] != exact['end_generation']:
+            result.append('The interval, latency, PHY or data length changed during the stream.')
+        transport = stream['transport']
+        if (transport['tx_phy'] != 2 or transport['rx_phy'] != 2 or
+                transport['current']['tx_octets'] != 251 or transport['current']['rx_octets'] != 251):
+            result.append('Both directions require 2M PHY and 251 link-layer octets.')
+    return result

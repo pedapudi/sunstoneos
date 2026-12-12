@@ -41,6 +41,11 @@
 #define BURST_POLLS 100000u  /* Polls per burst; a counter that stops is a fault. */
 #define RELEASE_US 100000u
 #define THERMAL_US 500000u
+#define COOLED_BIN 4u
+#define LOW_L_MHZ 1196u
+#define LOW_B_MHZ 1404u
+#define LOW_DSU_MHZ 910u
+#define FAST_B_MHZ 1488u /* Vendor dsufreq BIG_CORE_THRESHOLD_EXT. */
 enum { USER, LOWER, RESTORE }; /* Who started the transition. */
 enum { S_IDLE,S_CLOCK,S_RAIL,S_INSPECT,S_READ,S_VOLTAGE,S_WRITTEN,S_SETTLE,S_PARK,S_UPDATE,
     S_LOCK,S_UNPARK,S_RELEASE };
@@ -256,6 +261,20 @@ static unsigned level(struct a733_cpu_clock *c)
     if(now==A733_THERMAL_CRITICAL)c->critical=1;
     return c->critical ? A733_THERMAL_CRITICAL : now;
 }
+static uint64_t dsu_cap(uint64_t little,uint64_t big)
+{
+    uint64_t cap=(little>big ? little : big)*3u/4u;
+    return cap-cap%26000000u;
+}
+
+/* Only a fully applied bin-4 grant can coordinate all three domains and
+ * retune both supplies. Inspection alone confers clock-only authority. */
+static int coordinated(const struct a733_cpu_clock *c)
+{
+    return c->config.grant.clusters==3u && c->report.binned && c->report.bin==COOLED_BIN &&
+        !c->inherited && c->applied_mhz[A733_CPU_LITTLE] && c->applied_mhz[A733_CPU_BIG] &&
+        c->applied_mhz[A733_CPU_DSU];
+}
 /* A throttle lowering needs only a level below CRITICAL. Any other
  * transition needs a valid reading from the domain's sensor, read before the
  * level, and a level that admits the point. The DSU has no sensor of its own
@@ -266,6 +285,8 @@ static int permitted(struct a733_cpu_clock *c,unsigned cluster,uint32_t mhz,unsi
     unsigned seen=a733_thermal_policy_seen(c->policy),now=level(c);
     if(now==A733_THERMAL_CRITICAL)return 0;
     if(thermal==LOWER)return 1;
+    if(c->closing)return thermal==USER && cluster==A733_CPU_BIG && mhz==A733_CPU_CLOCK_THROTTLE_MHZ;
+    if(thermal==RESTORE && now==A733_THERMAL_THROTTLE)c->heat_cancelled=1;
     return (seen&BIT(sensor[cluster])) && (now==A733_THERMAL_NORMAL || (thermal==USER &&
         mhz<=(cluster==A733_CPU_DSU ? A733_CPU_CLOCK_DSU_THROTTLE_MHZ : A733_CPU_CLOCK_THROTTLE_MHZ)));
 }
@@ -339,6 +360,10 @@ static enum a733_cpu_clock_status fault_at(struct a733_cpu_clock *c,
 /* End a transition before or after its writes by releasing both leases. */
 static enum a733_cpu_clock_status finish(struct a733_cpu_clock *c,enum a733_cpu_clock_status result)
 {
+    if(result!=A733_CPU_CLOCK_COMPLETE && (c->state==S_PARK ||
+       (c->state==S_SETTLE && c->after==S_PARK)) && c->raise && c->to_uv>c->from_uv &&
+        c->rail_uv[supply(c->cluster)]==c->to_uv)
+        c->settle_needed|=BIT(c->cluster);
     c->result=result;c->state=S_RELEASE;c->timer=c->last_now+RELEASE_US;return A733_CPU_CLOCK_PENDING;
 }
 static int rd(struct a733_cpu_clock *c,uintptr_t a,uint32_t *v)
@@ -366,6 +391,9 @@ static enum a733_cpu_clock_status start(struct a733_cpu_clock *c,unsigned cluste
     c->cluster=cluster;c->target_mhz=mhz;c->deadline=deadline;c->thermal=thermal;
     c->clock=(struct a733_clock_token){0};c->rail=(struct a733_rail_token){0};
     c->request=(struct a733_pmic_request){0};c->after=S_IDLE;c->state=S_CLOCK;c->inspect_only=0;c->spend=0;c->settling=0;
+    c->cooling_work=thermal!=USER;
+    c->coupled_step=coordinated(c) && (thermal!=USER || c->closing);
+    c->heat_cancelled=0;
     return A733_CPU_CLOCK_PENDING;
 }
 enum a733_cpu_clock_status a733_cpu_clock_request(struct a733_cpu_clock *c,
@@ -374,13 +402,37 @@ enum a733_cpu_clock_status a733_cpu_clock_request(struct a733_cpu_clock *c,
     if(!c || c->self!=c || (unsigned)cluster>=A733_CPU_DOMAINS)return A733_CPU_CLOCK_INVALID;
     if(c->failed)return A733_CPU_CLOCK_RETAINED;
     if(c->state!=S_IDLE)return A733_CPU_CLOCK_BUSY;
-    if(!granted(c,cluster,mhz) ||
+    if(!granted(c,cluster,mhz) || (!c->closing && c->reserve_close && c->changes<=1) ||
        !row(cluster,mhz) || !permitted(c,cluster,mhz,USER))return A733_CPU_CLOCK_REFUSED;
     if(!time_now(c))return fault(c);
     if(c->last_now>=deadline)return A733_CPU_CLOCK_EXPIRED;
     /* The owner's choice replaces any pending restore of this cluster. */
     --c->changes;c->throttled&=~BIT(cluster);c->throttle_failed&=~BIT(cluster);
     return start(c,cluster,mhz,deadline,USER);
+}
+
+enum a733_cpu_clock_status a733_cpu_clock_return_big(struct a733_cpu_clock *c,uint64_t deadline)
+{
+    if(!c || c->self!=c || !c->closing)return A733_CPU_CLOCK_INVALID;
+    if(c->failed)return A733_CPU_CLOCK_RETAINED;
+    if(c->state!=S_IDLE)return A733_CPU_CLOCK_BUSY;
+    const uint32_t *rate=c->applied_mhz;
+    const uint32_t floor=A733_CPU_CLOCK_THROTTLE_MHZ;
+    if(rate[A733_CPU_BIG]<=floor)return A733_CPU_CLOCK_READY;
+    if(coordinated(c) && (uint64_t)rate[A733_CPU_DSU]*1000000u>
+        dsu_cap((uint64_t)rate[A733_CPU_LITTLE]*1000000u,(uint64_t)floor*1000000u)) {
+        /* Keep the vendor's fast-B DSU floor until CPU-B leaves that range. */
+        unsigned domain=A733_CPU_DSU;
+        uint32_t target;
+        if(rate[A733_CPU_BIG]<FAST_B_MHZ)target=a733_cpu_clock_dsu_top(COOLED_BIN,floor,floor);
+        else if(rate[A733_CPU_DSU]>LOW_DSU_MHZ)target=LOW_DSU_MHZ;
+        else {domain=A733_CPU_BIG;target=LOW_B_MHZ;}
+        if(!target || level(c)==A733_THERMAL_CRITICAL)return A733_CPU_CLOCK_REFUSED;
+        if(!time_now(c))return fault(c);
+        if(c->last_now>=deadline)return A733_CPU_CLOCK_EXPIRED;
+        return start(c,domain,target,deadline,LOWER);
+    }
+    return a733_cpu_clock_request(c,A733_CPU_BIG,floor,deadline);
 }
 enum a733_cpu_clock_status a733_cpu_clock_settle(struct a733_cpu_clock *c,enum a733_cpu_domain cluster,uint64_t deadline)
 {
@@ -433,6 +485,7 @@ static enum a733_cpu_clock_status inspect(struct a733_cpu_clock *c)
     if(!a733_cpu_clock_report(c->ops.read,c->cookie,r) || !rd(c,pll_word(c->cluster)+PAT0,&pat0) ||
        !rd(c,pll_word(c->cluster)+PAT1,&pat1) || !rd(c,pll_word(c->cluster)+LFM,&lfm))return fault(c);
     c->words[c->cluster][0]=pat0;c->words[c->cluster][1]=pat1;c->words[c->cluster][2]=lfm;
+    if(c->coupled_step && (!r->binned || r->bin!=COOLED_BIN))return finish(c,A733_CPU_CLOCK_REFUSED);
     if(c->inspect_only) {
         enum a733_pmic_status s=a733_pmic_submit(c->pmic,c->config.owner,&c->rail,rail_of(c->cluster),c->deadline,&c->request);
         if(s==A733_PMIC_BUSY)return A733_CPU_CLOCK_PENDING;
@@ -459,11 +512,12 @@ static enum a733_cpu_clock_status inspect(struct a733_cpu_clock *c)
          * 197-228 and 284-295). The present DCDC5 voltage is checked after
          * the snapshot. */
         const struct a733_cpu_clock_domain *l=&r->domain[A733_CPU_LITTLE],*b=&r->domain[A733_CPU_BIG];
-        uint64_t fast=l->hz>b->hz ? l->hz : b->hz,cap=fast*3u/4u;
-        cap-=cap%26000000u;
+        const uint64_t cap=dsu_cap(l->hz,b->hz);
         uint32_t ceiling=a733_cpu_clock_opp_mv(row(A733_CPU_LITTLE,c->config.grant.max_mhz[A733_CPU_LITTLE]),r->bin);
         if(!l->decoded || !b->decoded || (uint64_t)c->target_mhz*1000000u>cap || mv>ceiling)
             return finish(c,A733_CPU_CLOCK_REFUSED);
+        if(r->bin==COOLED_BIN && c->thermal!=USER && b->hz>=(uint64_t)FAST_B_MHZ*1000000u &&
+            c->target_mhz<LOW_DSU_MHZ)return finish(c,A733_CPU_CLOCK_REFUSED);
     }
     c->p=c->target_mhz<676u ? 1u : 0u;
     c->n=(c->target_mhz<<c->p)/26u;
@@ -479,6 +533,16 @@ static enum a733_cpu_clock_status inspect(struct a733_cpu_clock *c)
         (c->thermal==LOWER && d->hz<=(uint64_t)c->target_mhz*1000000u)))
         return finish(c,A733_CPU_CLOCK_REFUSED);
     c->to_uv=mv*1000u;c->raise=d->hz<(uint64_t)c->target_mhz*1000000u;c->select=d->select;
+    if(c->coupled_step) {
+        const struct a733_cpu_clock_domain *l=&r->domain[A733_CPU_LITTLE],*b=&r->domain[A733_CPU_BIG],*s=&r->domain[A733_CPU_DSU];
+        const uint64_t hz=(uint64_t)c->target_mhz*1000000u;
+        const uint64_t big=c->cluster==A733_CPU_BIG ? hz : b->hz;
+        const uint64_t little=c->cluster==A733_CPU_LITTLE ? hz : l->hz;
+        const uint64_t dsu_hz=c->cluster==A733_CPU_DSU ? hz : s->hz;
+        if(!l->decoded || !b->decoded || !s->decoded || (c->thermal==LOWER && c->raise) ||
+            dsu_hz>dsu_cap(little,big) || (big>=(uint64_t)FAST_B_MHZ*1000000u &&
+            dsu_hz<(uint64_t)LOW_DSU_MHZ*1000000u))return finish(c,A733_CPU_CLOCK_REFUSED);
+    }
     if(d->hz==(uint64_t)c->target_mhz*1000000u){c->applied_mhz[c->cluster]=c->target_mhz;return finish(c,A733_CPU_CLOCK_COMPLETE);}
     enum a733_pmic_status s=a733_pmic_submit(c->pmic,c->config.owner,&c->rail,rail_of(c->cluster),c->deadline,&c->request);
     if(s==A733_PMIC_BUSY)return A733_CPU_CLOCK_PENDING;
@@ -574,25 +638,105 @@ static enum a733_cpu_clock_status release(struct a733_cpu_clock *c)
     }
     /* A completed throttle lowering is restored at NORMAL; one that did not
      * complete is not retried in this THROTTLE episode. */
-    if(c->thermal==LOWER && c->result==A733_CPU_CLOCK_COMPLETE)c->throttled|=BIT(c->cluster);
-    else if(c->thermal==LOWER)c->throttle_failed|=BIT(c->cluster);
+    if(c->thermal==LOWER) {
+        if(c->result!=A733_CPU_CLOCK_COMPLETE)c->throttle_failed|=BIT(c->cluster);
+        if(!c->closing && (c->result==A733_CPU_CLOCK_COMPLETE ||
+           c->applied_mhz[c->cluster]<c->restore_mhz[c->cluster]))c->throttled|=BIT(c->cluster);
+    } else if(c->thermal==RESTORE && (c->throttled&BIT(c->cluster))) {
+        if(c->applied_mhz[c->cluster]==c->restore_mhz[c->cluster])c->throttled&=~BIT(c->cluster);
+        else if(c->result!=A733_CPU_CLOCK_COMPLETE && !c->heat_cancelled)c->restore_failed=1;
+    }
     if(c->thermal==USER && !c->inspect_only && c->result==A733_CPU_CLOCK_COMPLETE)
         c->inherited&=~BIT(c->cluster);
     c->state=S_IDLE;return c->result;
 }
+
+static uint32_t min_rate(uint32_t applied,uint32_t limit)
+{return applied<limit ? applied : limit;}
+
+/* DSU 910 covers fast CPU-B until it reaches 1404. A floor request
+ * keeps only the intermediate work needed for that change. */
+static enum a733_cpu_clock_status coordinated_cooling(struct a733_cpu_clock *c,unsigned cooling)
+{
+    const uint32_t *rate=c->applied_mhz;
+    if(cooling!=A733_THERMAL_COOL_NONE) {
+        c->restore_failed=0;
+        uint32_t little=LOW_L_MHZ,big=LOW_B_MHZ;
+        if(cooling==A733_THERMAL_COOL_FLOOR) {
+            little=A733_CPU_CLOCK_THROTTLE_MHZ;
+            if(rate[A733_CPU_BIG]<FAST_B_MHZ)big=A733_CPU_CLOCK_THROTTLE_MHZ;
+        }
+        little=min_rate(rate[A733_CPU_LITTLE],little);
+        big=min_rate(rate[A733_CPU_BIG],big);
+        const uint32_t target[A733_CPU_DOMAINS]={little,big,
+            min_rate(a733_cpu_clock_dsu_top(COOLED_BIN,little,big),LOW_DSU_MHZ)};
+        static const unsigned order[]={A733_CPU_DSU,A733_CPU_BIG,A733_CPU_LITTLE};
+        if(!target[A733_CPU_DSU])return A733_CPU_CLOCK_READY;
+        for(unsigned i=0;i<A733_CPU_DOMAINS;++i) {
+            const unsigned d=order[i];
+            if(rate[d]<=target[d] || (c->throttle_failed&BIT(d)))continue;
+            if(!(c->throttled&BIT(d)))c->restore_mhz[d]=rate[d];
+            return start(c,d,target[d],c->last_now+THERMAL_US,LOWER);
+        }
+        /* A hot sample can arrive after a confirmed upward ramp. If it
+         * blocks the PLL raise, settle only the affected supply at its
+         * verified current tuple. A new aborted raise sets the bit again. */
+        for(unsigned d=0;d<2;++d) if(c->settle_needed&BIT(d)) {
+            c->settle_needed&=~BIT(d);
+            enum a733_cpu_clock_status r=a733_cpu_clock_settle(c,(enum a733_cpu_domain)d,c->last_now+THERMAL_US);
+            c->cooling_work=r==A733_CPU_CLOCK_PENDING;
+            return r;
+        }
+        return A733_CPU_CLOCK_READY;
+    }
+    c->throttle_failed=0;
+    if(!c->throttled || c->restore_failed || c->changes<=c->reserve_close)return A733_CPU_CLOCK_READY;
+    /* Restore CPU-L first. If CPU-B needs the DSU's fast-cluster minimum,
+     * bring the DSU up as far as the present clocks allow. A low saved CPU-L
+     * can need the 1404 CPU-B bridge to make 910 available. */
+    unsigned d=A733_CPU_LITTLE;
+    uint32_t target=c->restore_mhz[d];
+    if(!(c->throttled&BIT(d))) {
+        d=A733_CPU_BIG;
+        target=c->restore_mhz[d];
+        if((c->throttled&BIT(d)) && target>=FAST_B_MHZ && rate[A733_CPU_DSU]<LOW_DSU_MHZ) {
+            uint32_t allowed=a733_cpu_clock_dsu_top(COOLED_BIN,rate[A733_CPU_LITTLE],rate[d]);
+            if(allowed<LOW_DSU_MHZ) {
+                if(rate[d]>=LOW_B_MHZ)return A733_CPU_CLOCK_READY;
+                target=LOW_B_MHZ;
+            } else {
+                d=A733_CPU_DSU;
+                target=min_rate(allowed,c->restore_mhz[d]);
+                if(!(c->throttled&BIT(d)) || target<LOW_DSU_MHZ)return A733_CPU_CLOCK_READY;
+            }
+        } else if(!(c->throttled&BIT(d))) {
+            d=A733_CPU_DSU;
+            target=c->restore_mhz[d];
+        }
+    }
+    if(target<=rate[d] || !granted(c,d,target))return A733_CPU_CLOCK_READY;
+    --c->changes;
+    return start(c,d,target,c->last_now+THERMAL_US,RESTORE);
+}
+
 enum a733_cpu_clock_status a733_cpu_clock_poll(struct a733_cpu_clock *c)
 {
     if(!c || c->self!=c)return A733_CPU_CLOCK_INVALID;
     if(c->failed)return fault(c);
     if(!time_now(c))return fault(c);
     if(c->state==S_IDLE) {
+        c->cooling_work=0;
+        if(c->closing)return A733_CPU_CLOCK_READY;
         unsigned now=level(c);
+        if(coordinated(c) && now!=A733_THERMAL_CRITICAL)
+            return coordinated_cooling(c,a733_thermal_policy_cooling(c->policy));
         for(unsigned i=0;i<2;++i) {
             if(now==A733_THERMAL_THROTTLE && c->applied_mhz[i]>A733_CPU_CLOCK_THROTTLE_MHZ &&
                !(c->throttle_failed&BIT(i))) {
                 /* An inherited point's lowering consumes its change at the
                  * first clock write (S_PARK), not when it starts. */
-                if((c->inherited&BIT(i)) && !granted(c,i,A733_CPU_CLOCK_THROTTLE_MHZ))continue;
+                if((c->inherited&BIT(i)) && (c->changes<=c->reserve_close ||
+                   !granted(c,i,A733_CPU_CLOCK_THROTTLE_MHZ)))continue;
                 c->restore_mhz[i]=c->applied_mhz[i];
                 enum a733_cpu_clock_status r=start(c,i,A733_CPU_CLOCK_THROTTLE_MHZ,c->last_now+THERMAL_US,LOWER);
                 c->spend=!!(c->inherited&BIT(i));
@@ -604,7 +748,7 @@ enum a733_cpu_clock_status a733_cpu_clock_poll(struct a733_cpu_clock *c)
             c->throttle_failed&=~BIT(i);
             if(!(c->throttled&BIT(i)))continue;
             c->throttled&=~BIT(i);
-            if(granted(c,i,c->restore_mhz[i]) && c->restore_mhz[i]>c->applied_mhz[i]) {
+            if(c->changes>c->reserve_close && granted(c,i,c->restore_mhz[i]) && c->restore_mhz[i]>c->applied_mhz[i]) {
                 --c->changes;return start(c,i,c->restore_mhz[i],c->last_now+THERMAL_US,RESTORE);
             }
         }
@@ -689,13 +833,17 @@ enum a733_cpu_clock_status a733_cpu_clock_poll(struct a733_cpu_clock *c)
             if(c->to_uv==c->from_uv){c->applied_mhz[c->cluster]=c->target_mhz;return finish(c,A733_CPU_CLOCK_COMPLETE);}
             c->state=S_VOLTAGE;c->after=S_RELEASE;return A733_CPU_CLOCK_PENDING;
         }
-        /* Raise: voltage first. Lower: frequency first, then voltage unless
-         * the thermal path keeps it. Enough voltage needs no write. */
+        /* Raise voltage before frequency. Lower frequency before voltage.
+         * Uncoordinated thermal control keeps its existing rail setting. */
         if(c->raise && c->to_uv>c->from_uv){c->state=S_VOLTAGE;c->after=S_PARK;}
-        else {c->state=S_PARK;c->after=!c->raise && c->thermal!=LOWER && c->to_uv<c->from_uv ? S_VOLTAGE : S_RELEASE;}
+        else {c->state=S_PARK;c->after=!c->raise && (c->thermal!=LOWER || c->coupled_step) &&
+            c->to_uv<c->from_uv ? S_VOLTAGE : S_RELEASE;}
         return A733_CPU_CLOCK_PENDING;
     }
-    case S_VOLTAGE:return voltage(c);
+    case S_VOLTAGE:
+        if(c->after==S_PARK && !permitted(c,c->cluster,c->target_mhz,c->thermal))
+            return finish(c,A733_CPU_CLOCK_REFUSED);
+        return voltage(c);
     case S_WRITTEN:return written(c);
     case S_SETTLE:
         if(c->last_now<c->timer)return A733_CPU_CLOCK_PENDING;
@@ -707,7 +855,8 @@ enum a733_cpu_clock_status a733_cpu_clock_poll(struct a733_cpu_clock *c)
          * Recheck before the first clock write; a completed upward ramp is
          * safe for the unchanged rate and needs no voltage rollback. Once
          * parked, finish the existing bounded update/unpark sequence. */
-        if(!permitted(c,c->cluster,c->target_mhz,c->thermal))return finish(c,A733_CPU_CLOCK_REFUSED);
+        if(!permitted(c,c->cluster,c->target_mhz,c->thermal))
+            return finish(c,A733_CPU_CLOCK_REFUSED);
         /* Park on the DCXO, then write N and request the update. A deadline
          * that cannot cover both PLL waits ends the transition first: nothing
          * is touched yet, and any confirmed voltage covers the present rate. */

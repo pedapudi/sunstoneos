@@ -106,6 +106,28 @@ set_target_properties(scheduler-precise-qemu PROPERTIES SUFFIX ".elf"
   LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld")
 sunstone_scheduler_partitioned_bind(scheduler-precise-qemu "${smp_build}")
 
+# Exercise the CPU0 idle boundary with its local timer and a privileged idle task, as in the native OS.
+apply_build_patch("${smp_build}/port-idle-timer.c" "${smp_build}/port.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/patches/freertos-smp-privileged.patch")
+add_executable(scheduler-idle-timer-qemu EXCLUDE_FROM_ALL
+  platform/qemu-smp/start.S platform/qemu-smp/platform.c runtime/memory.c
+  checks/scheduler-idle-timer-qemu.c
+  "${smp_build}/tasks.c" "${FREERTOS_DIR}/queue.c" "${FREERTOS_DIR}/list.c"
+  "${smp_build}/port-idle-timer.c" "${smp_build}/portASM.S")
+target_include_directories(scheduler-idle-timer-qemu PRIVATE
+  checks/scheduler-partitioned-qemu-config platform/qemu-smp include runtime/include
+  "${FREERTOS_DIR}/include" "${smp_build}")
+target_compile_definitions(scheduler-idle-timer-qemu PRIVATE SUNSTONE_CPU0_ONESHOT=1 SS_QEMU_IDLE_TIMER=1
+  SS_KERNEL_TEST_DEADLINES=1 SS_IRQ_COUNTS=1)
+target_compile_options(scheduler-idle-timer-qemu PRIVATE ${SUNSTONE_KERNEL_FLAGS})
+target_link_options(scheduler-idle-timer-qemu PRIVATE -nostdlib -static -Wl,--gc-sections
+  -Wl,--wrap=vPortClearInterruptMask
+  "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld"
+  "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/scheduler-idle-timer-qemu.map")
+set_target_properties(scheduler-idle-timer-qemu PROPERTIES SUFFIX ".elf"
+  LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld")
+sunstone_scheduler_partitioned_bind(scheduler-idle-timer-qemu "${smp_build}")
+
 # Exercise the native allocator-backed task tables with a declared count above
 # the old 128-entry ceiling and an image-provided RAM extent.
 add_executable(scheduler-admission-qemu EXCLUDE_FROM_ALL

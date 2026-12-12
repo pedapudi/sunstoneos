@@ -72,33 +72,40 @@ int a733_uart_plan(const struct a733_uart_format *f, struct a733_uart_plan *out)
     *out = p;
     return 1;
 }
-static int fault(struct a733_uart *u) { u->state = A733_UART_FAULT; return 0; }
+static int fault_reason(struct a733_uart *u, enum a733_uart_fault reason)
+{
+    if (!u->fault_reason) u->fault_reason = reason;
+    u->state = A733_UART_FAULT;
+    return 0;
+}
+static int fault(struct a733_uart *u) { return fault_reason(u, A733_UART_ERROR_STATE); }
 static int clock_ok(struct a733_uart *u)
 {
     uint64_t now;
-    if (SS_STACK_CALL(a733_uart_ops.now_us,u->ops.now_us)(u->context, &now) != 1 || now < u->last_now ||
-        now >= u->deadline) return fault(u);
+    if (SS_STACK_CALL(a733_uart_ops.now_us,u->ops.now_us)(u->context, &now) != 1 || now < u->last_now)
+        return fault_reason(u, A733_UART_ERROR_CLOCK);
+    if (now >= u->deadline) return fault_reason(u, A733_UART_ERROR_DEADLINE);
     u->last_now = now;
     return 1;
 }
 static int read_reg(struct a733_uart *u, unsigned off, uint32_t *v)
 {
     if (!clock_ok(u)) return 0;
-    if (SS_STACK_CALL(a733_uart_ops.read32,u->ops.read32)(u->context, u->plan.base + off, v) != 1) return fault(u);
+    if (SS_STACK_CALL(a733_uart_ops.read32,u->ops.read32)(u->context, u->plan.base + off, v) != 1) return fault_reason(u, A733_UART_ERROR_READ);
     return clock_ok(u);
 }
 static int write_reg(struct a733_uart *u, unsigned off, uint32_t v)
 {
     if (!clock_ok(u)) return 0;
-    if (SS_STACK_CALL(a733_uart_ops.write32,u->ops.write32)(u->context, u->plan.base + off, v) != 1) return fault(u);
+    if (SS_STACK_CALL(a733_uart_ops.write32,u->ops.write32)(u->context, u->plan.base + off, v) != 1) return fault_reason(u, A733_UART_ERROR_WRITE);
     return clock_ok(u);
 }
 /* FIFO batches check the deadline before and after the batch instead of
  * around every access. Each access still faults on an uncertain result. */
 static int fifo_read(struct a733_uart *u, unsigned off, uint32_t *v)
-{ return SS_STACK_CALL(a733_uart_ops.read32,u->ops.read32)(u->context, u->plan.base + off, v) == 1 || fault(u); }
+{ return SS_STACK_CALL(a733_uart_ops.read32,u->ops.read32)(u->context, u->plan.base + off, v) == 1 || fault_reason(u, A733_UART_ERROR_READ); }
 static int fifo_write(struct a733_uart *u, unsigned off, uint32_t v)
-{ return SS_STACK_CALL(a733_uart_ops.write32,u->ops.write32)(u->context, u->plan.base + off, v) == 1 || fault(u); }
+{ return SS_STACK_CALL(a733_uart_ops.write32,u->ops.write32)(u->context, u->plan.base + off, v) == 1 || fault_reason(u, A733_UART_ERROR_WRITE); }
 int a733_uart_begin(struct a733_uart *u, const struct a733_uart_ops *ops, void *context,
                     const struct a733_uart_format *format, uint64_t deadline)
 {
@@ -180,10 +187,10 @@ static int service(struct a733_uart *u, struct a733_uart_byte *rx, size_t rn,
         dotx = r->cause == 2;
         if (r->cause == 7) {
             /* USR acknowledges BUSY; unexpected configuration races retain fault. */
-            if (read_reg(u, USR, &v)) fault(u);
+            if (read_reg(u, USR, &v)) fault_reason(u, A733_UART_ERROR_IRQ);
             return u->state;
         }
-        if (!dorx && !dotx && r->cause != 0) { fault(u); return u->state; }
+        if (!dorx && !dotx && r->cause != 0) { fault_reason(u, A733_UART_ERROR_IRQ); return u->state; }
         if (r->cause == 0) {
             if (!read_reg(u, MSR, &v)) return u->state;
             r->modem = v & 255u;
@@ -194,7 +201,8 @@ static int service(struct a733_uart *u, struct a733_uart_byte *rx, size_t rn,
     if (dorx && rn) {
         if (!timed && !clock_ok(u)) return u->state;
         /* Do not clear the next byte's line flags without a destination. */
-        for (unsigned n = 0; n < budget && r->received < rn; ++n) {
+        const unsigned receive_budget = irq == 2 ? u->plan.fifo_bytes : budget;
+        for (unsigned n = 0; n < receive_budget && r->received < rn; ++n) {
             if (!fifo_read(u, LSR, &v)) return u->state;
             r->errors |= v & ERRORS; u->errors |= v & ERRORS;
             if (!(v & 1u)) break;
@@ -217,7 +225,8 @@ static int service(struct a733_uart *u, struct a733_uart_byte *rx, size_t rn,
     if (dotx) {
         if (tn) {
             if (!timed && !clock_ok(u)) return u->state;
-            for (unsigned n = 0; n < budget && r->transmitted < tn; ++n) {
+            const unsigned transmit_budget = irq == 2 ? u->plan.fifo_bytes : budget;
+            for (unsigned n = 0; n < transmit_budget && r->transmitted < tn; ++n) {
                 if (!fifo_read(u, USR, &v)) return u->state;
                 if (!(v & 2u)) break;
                 /* As in sunxi-uart-ng, the 9-bit transmitter takes the

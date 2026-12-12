@@ -229,6 +229,16 @@ static int build_context(struct a733_gpu_queue *s)
     return 1;
 }
 
+static size_t job_span_bytes(unsigned prefix, unsigned capacity, unsigned stride)
+{
+    /* Reserve the 64-byte CDMCTRL_GUARD_SIZE_DEFAULT after the last slot's
+     * 60-byte CDM stream so STREAM_LINK / STREAM_TERMINATE never land inside
+     * the final guard bytes of the last mapped page. */
+    const size_t slots = prefix + (size_t)capacity * stride;
+    const size_t guard = prefix + (size_t)(capacity - 1) * stride + PVR_COMPUTE_QUEUE_CDM + 60u + 64u;
+    return rounded(slots > guard ? slots : guard);
+}
+
 static unsigned job_capacity(const struct pvr_compute_queue *q,
     const struct gpu_queue_context_config *c, unsigned stride)
 {
@@ -241,8 +251,9 @@ static unsigned job_capacity(const struct pvr_compute_queue *q,
     }
     /* The terminator is the first PDS mapping after the job span. */
     const uint64_t end = program_address(PVR_PROGRAM_PDS_TERMINATE);
-    const uint64_t bytes = end - A733_GPU_QUEUE_JOB_GPU - prefix;
-    return (!direct && capacity > 1) || capacity > bytes / stride ? 0 : capacity;
+    const uint64_t bytes = end - A733_GPU_QUEUE_JOB_GPU;
+    return (!direct && capacity > 1) || capacity > (bytes - prefix) / stride ||
+        job_span_bytes(prefix, capacity, stride) > bytes ? 0 : capacity;
 }
 
 /* Each direct job needs one GPU-visible slot and a CPU-only record with
@@ -256,7 +267,7 @@ static int acquire_context(struct a733_gpu_queue *s, const struct gpu_queue_cont
     const unsigned prefix = c->payload_cache == GPU_QUEUE_PAYLOAD_UNCACHED ? 64 : 0;
     size_t images = 0;
     for (unsigned i = 0; i < PVR_PROGRAM_REGIONS; ++i) images += rounded(pvr_compute_program_bytes[i]);
-    const size_t job_bytes = rounded(prefix + (size_t)capacity * stride);
+    const size_t job_bytes = job_span_bytes(prefix, capacity, stride);
     const size_t program_offset = prefix ? 0 : job_bytes;
     const size_t records_offset = program_offset + program_bytes + images;
     const size_t leases_offset = records_offset + capacity * sizeof(*q->fast.entry);
@@ -374,12 +385,14 @@ int a733_gpu_queue_create(struct a733_gpu_queue *s, const struct gpu_queue_conte
         if (!bytes || (bytes & (BLOCK - 1)) || bytes > LEASE_ADDRESS_BYTES - address ||
             !(a & SS_ACCESS_READ) || !(a & (SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE)) ||
             ((a & SS_ACCESS_WRITE) && (a & SS_ACCESS_GPU_WRITE)) ||
-            (a & ~(SS_ACCESS_READ | SS_ACCESS_WRITE | SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE))) return cancel_create(s);
+            (a & ~(SS_ACCESS_READ | SS_ACCESS_WRITE | SS_ACCESS_GPU_READ |
+                   SS_ACCESS_GPU_WRITE | SS_ACCESS_UNCACHED))) return cancel_create(s);
         for (unsigned j = 0; j < i; ++j)
             if (!a733_extents_disjoint_checked(address, bytes, q->lease[j].address, q->lease[j].bytes)) return cancel_create(s);
         /* GPU output has no CPU write translation in the application's space, at EL0 or EL1: the memory was mapped
          * read-only there (app_space_set_access). The kernel's own view writes it only to zero it, before the clean. */
-        if (!a733_gpu_identity_mapped(address, bytes, 0xff, !!(a & SS_ACCESS_WRITE))) return cancel_create(s);
+        const unsigned mair = (a & SS_ACCESS_UNCACHED) ? 0x44u : 0xffu;
+        if (!a733_gpu_identity_mapped(address, bytes, mair, !!(a & SS_ACCESS_WRITE))) return cancel_create(s);
         q->lease[i] = (struct gpu_queue_lease_info){address, bytes, a, 0};
         unsigned flags = (a & SS_ACCESS_GPU_WRITE) ? 0 : PVR_GPU_VM_READ_ONLY;
         /* Lease ownership changes at a job boundary. The firmware publishes

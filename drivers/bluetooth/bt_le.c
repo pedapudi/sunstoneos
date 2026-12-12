@@ -4,11 +4,16 @@
 #define OP_DISCONNECT 0x0406u
 #define OP_LE_SET_EVENT_MASK 0x2001u
 #define OP_LE_READ_BUFFER_SIZE 0x2002u
+#define OP_LE_READ_LOCAL_FEATURES 0x2003u
 #define OP_LE_CREATE_CONNECTION 0x200du
 #define OP_LE_CREATE_CONNECTION_CANCEL 0x200eu
 #define OP_LE_CONNECTION_UPDATE 0x2013u
+#define OP_LE_READ_REMOTE_FEATURES 0x2016u
 #define OP_LE_PARAM_REPLY 0x2020u
 #define OP_LE_PARAM_NEGATIVE_REPLY 0x2021u
+#define OP_LE_SET_DATA_LENGTH 0x2022u
+#define OP_LE_READ_MAX_DATA_LENGTH 0x202fu
+#define OP_LE_SET_PHY 0x2032u
 #define EV_DISCONNECTION_COMPLETE 0x05u
 #define EV_COMMAND_COMPLETE 0x0eu
 #define EV_COMMAND_STATUS 0x0fu
@@ -16,7 +21,10 @@
 #define EV_LE_META 0x3eu
 #define LE_CONNECTION_COMPLETE 0x01u
 #define LE_CONNECTION_UPDATE_COMPLETE 0x03u
+#define LE_REMOTE_FEATURES_COMPLETE 0x04u
 #define LE_REMOTE_PARAM_REQUEST 0x06u
+#define LE_DATA_LENGTH_CHANGE 0x07u
+#define LE_PHY_UPDATE_COMPLETE 0x0cu
 /* The LE events this host handles: Connection Complete, Advertising Report, Connection Update Complete, Read Remote
  * Features Complete, Long Term Key Request (the specification's default, bits 0 to 4) and Remote Connection Parameter
  * Request (bit 5), so that a peer's link-layer request reaches the application (Vol 6 Part B 5.1.7.2). */
@@ -30,6 +38,10 @@
 #define SIG_COMMAND_REJECT 0x01u
 #define SIG_PARAMETER_UPDATE_REQUEST 0x12u
 #define SIG_PARAMETER_UPDATE_RESPONSE 0x13u
+#define UPDATE_HCI_PENDING UINT16_MAX
+/* Initial LE signalling response timer bounds (Core Vol 3 Part A 6.2.1). */
+#define LE_SIGNAL_RTX_MIN_US UINT64_C(1000000)
+#define LE_SIGNAL_RTX_MAX_US UINT64_C(60000000)
 #define SMP_PAIRING_REQUEST 0x01u
 #define SMP_PAIRING_FAILED 0x05u
 #define SMP_SECURITY_REQUEST 0x0bu
@@ -37,8 +49,16 @@
 #define ATT_NOTIFICATION 0x1bu
 #define ATT_COMMAND 0x40u
 /* Setup steps, in order. */
-enum { SETUP_BUFFERS = 1, SETUP_EVENTS, SETUP_DONE };
+enum { SETUP_BUFFERS = 1, SETUP_FEATURES, SETUP_LENGTH, SETUP_EVENTS, SETUP_DONE };
 enum { REJECT_NONE, REJECT_SEND, REJECT_WAIT };
+enum { TRANSPORT_IDLE, TRANSPORT_FEATURES, TRANSPORT_WAIT_FEATURES, TRANSPORT_PHY,
+       TRANSPORT_WAIT_PHY, TRANSPORT_LENGTH, TRANSPORT_WAIT_LENGTH };
+#define LE_PHY_2M_MASK 0x02u
+/* LL procedure timeout (Core 5.4 Vol 6 Part B 5.2). The application can
+ * use the link during a feature exchange or PHY change. */
+#define LE_PROCEDURE_US UINT64_C(40000000)
+#define LE_DEFAULT_OCTETS 27u
+#define LE_DEFAULT_TIME 328u
 #define NO_LINK 0xffffffffu
 
 /* The drivers build freestanding, without the C library. */
@@ -65,14 +85,67 @@ static int params_valid(const struct bt_le_params *q)
         (uint32_t)q->supervision*4u>(1u+q->latency)*(uint32_t)q->interval_max;
 }
 
+/* Core 5.4 Vol 6 Part B 4.6, feature octets 0 and 1. */
+static unsigned transport_features(const uint8_t *p)
+{
+    return ((p[0]&0x20u)?SS_BLE_DATA_LENGTH:0u)|((p[1]&1u)?SS_BLE_PHY_2M:0u);
+}
+static struct ss_ble_data_length data_length(const uint8_t *p)
+{
+    return (struct ss_ble_data_length){le16(p),le16(p+2),le16(p+4),le16(p+6)};
+}
+static int valid_length(const struct ss_ble_data_length *p)
+{
+    return p->tx_octets>=LE_DEFAULT_OCTETS&&p->tx_octets<=251&&
+        p->rx_octets>=LE_DEFAULT_OCTETS&&p->rx_octets<=251&&
+        p->tx_us>=LE_DEFAULT_TIME&&p->tx_us<=17040&&p->rx_us>=LE_DEFAULT_TIME&&p->rx_us<=17040;
+}
+static void transport_start(const struct bt_le *le,struct bt_le_link *l)
+{
+    const int read=le->usable_features&&le->read_peer_features&&(!l->peripheral||le->peripheral_feature_exchange);
+    l->transport=(struct ss_ble_transport){
+        .length={LE_DEFAULT_OCTETS,LE_DEFAULT_TIME,LE_DEFAULT_OCTETS,LE_DEFAULT_TIME},
+        .maximum=le->maximum_length,.local_features=le->local_features,
+        .tx_phy=1,.rx_phy=1,
+        .peer_status=read?SS_BLE_TRANSPORT_PENDING:SS_BLE_TRANSPORT_UNAVAILABLE,
+        .length_status=SS_BLE_TRANSPORT_UNAVAILABLE,.phy_status=SS_BLE_TRANSPORT_UNAVAILABLE,
+    };
+    l->transport_step=read?TRANSPORT_FEATURES:TRANSPORT_IDLE;
+    l->transport_changed=1;
+}
+static void peer_features(const struct bt_le *le,struct bt_le_link *l,unsigned status,unsigned features)
+{
+    const unsigned usable=le->usable_features&features;
+    l->transport.peer_status=(uint16_t)status;
+    l->transport.peer_features=(uint8_t)features;
+    if(!status){
+        if(usable&SS_BLE_DATA_LENGTH)l->transport.length_status=SS_BLE_TRANSPORT_PENDING;
+        if(usable&SS_BLE_PHY_2M)l->transport.phy_status=SS_BLE_TRANSPORT_PENDING;
+    }
+    l->transport_step=l->transport.phy_status==SS_BLE_TRANSPORT_PENDING?TRANSPORT_PHY:
+        l->transport.length_status==SS_BLE_TRANSPORT_PENDING?TRANSPORT_LENGTH:TRANSPORT_IDLE;
+    l->transport_changed=1;
+}
+static void phy_status(struct bt_le_link *l,unsigned status)
+{
+    l->transport.phy_status=(uint16_t)status;
+    l->transport_step=l->transport.length_status==SS_BLE_TRANSPORT_PENDING?TRANSPORT_LENGTH:TRANSPORT_IDLE;
+    l->transport_changed=1;
+}
+
 static void link_reset(struct bt_le_link *l)
 {
     l->status=l->reason=0;l->handle=0;l->want=0;
     l->peripheral=l->confirmed=0;
-    l->connected=l->current=(struct bt_le_params){0};l->updates=l->params_changed=0;
+    l->connected=l->current=(struct bt_le_params){0};l->params_changed=l->timing_generation=0;
+    l->update=BT_LE_UPDATE_IDLE;l->update_id=0;
     l->request=BT_LE_REQUEST_NONE;
+    l->transport_step=TRANSPORT_IDLE;l->transport_changed=0;l->transport_by=0;
     l->tx_head=l->tx_tail=l->large_used=l->small_used=l->smp_used=l->unacked=0;
     l->rx_used=l->rx_open=l->skip=l->undecided=0;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    l->rx_timestamps=0;
+#endif
     l->security=0;
     l->frames_in=l->frames_out=l->dropped=l->overflow=l->signal_replies=l->smp_replies=0;
 }
@@ -86,11 +159,12 @@ int bt_le_init(struct bt_le *le,struct bt_hci *h,uint64_t command_timeout_us,voi
     le->hci=h;le->command_timeout_us=command_timeout_us;
     le->base=links;le->stride=stride;le->count=count;le->att_mtu=att_mtu;le->connecting=le->accepting=NO_LINK;
     le->pdu_max=BT_LE_PDU_MAX(att_mtu);
+    le->read_peer_features=(h->identity.supported_commands[27]>>5)&1u;
     for(unsigned i=0;i<count;++i){
         struct bt_le_link *l=at(le,i);
         *l=(struct bt_le_link){0};
         l->rx=(uint8_t *)l+sizeof(*l);l->rx_capacity=BT_LE_RX_BYTES(count,att_mtu);
-        l->large=l->rx+l->rx_capacity;l->small=l->large+BT_LE_TX_LARGE*(4u+att_mtu);
+        l->large=l->rx+BT_LE_RX_STORAGE_BYTES(count,att_mtu);l->small=l->large+BT_LE_TX_LARGE*(4u+att_mtu);
         l->smp=l->small+BT_LE_TX_SMALL*BT_LE_SMALL_FRAME;
     }
     h->acl_owner=le;
@@ -105,7 +179,7 @@ int bt_le_connect(struct bt_le *le,unsigned i,uint8_t type,const uint8_t address
     struct bt_le_link *l=at(le,i);
     if(le->state!=BT_LE_IDLE||l->state!=BT_LE_FREE)return -1;
     link_reset(l);
-    l->peer_type=type;copy(l->peer,address,6);l->connect_by=deadline;l->requested=*q;
+    l->peer_type=type;copy(l->peer,address,6);l->procedure_by=deadline;l->requested=*q;
     l->want=OP_LE_CREATE_CONNECTION;l->state=BT_LE_CONNECTING;le->connecting=i;
     return 1;
 }
@@ -138,10 +212,13 @@ int bt_le_param_reply(struct bt_le *le,unsigned i,int accept,const struct bt_le_
 {
     if(!le||i>=le->count)return -1;
     struct bt_le_link *l=at(le,i);
-    if(l->state!=BT_LE_CONNECTED||l->request==BT_LE_REQUEST_NONE||l->want)return -1;
+    if(l->state!=BT_LE_CONNECTED||l->request==BT_LE_REQUEST_NONE)return -1;
+    /* The central may fulfill a peripheral's L2CAP request with the LL Connection Parameters Request procedure. */
+    const int responding_to_update=l->update==BT_LE_UPDATE_L2CAP_WAIT&&l->request==BT_LE_REQUEST_LL;
+    if(l->want||(accept&&l->update!=BT_LE_UPDATE_IDLE&&!responding_to_update))return 0;
     const struct bt_le_params *use=q?q:&l->request_params;
     if(accept&&!params_valid(use))return -1;
-    l->reply_params=*use;
+    if(accept)l->reply_params=*use;
     if(l->request==BT_LE_REQUEST_LL)l->want=accept?OP_LE_PARAM_REPLY:OP_LE_PARAM_NEGATIVE_REPLY;
     else{
         /* The signalling response first (result 0 accepted, 1 rejected), then the update the central performs. */
@@ -152,6 +229,50 @@ int bt_le_param_reply(struct bt_le *le,unsigned i,int accept,const struct bt_le_
         if(accept)l->want=OP_LE_CONNECTION_UPDATE;
     }
     l->request=BT_LE_REQUEST_NONE;
+    return 1;
+}
+static void update_l2cap(struct bt_le_link *l)
+{
+    l->update=BT_LE_UPDATE_L2CAP_QUEUED;l->update_method=SS_BLE_PARAM_UPDATE_L2CAP;
+    l->update_command_status=0xff;l->update_status=UPDATE_HCI_PENDING;
+}
+int bt_le_update_params(struct bt_le *le,unsigned i,const struct bt_le_params *q,uint64_t deadline)
+{
+    if(!le||i>=le->count||!q||!params_valid(q))return -1;
+    struct bt_le_link *l=at(le,i);
+    if(l->state!=BT_LE_CONNECTED)return -1;
+    if(l->want||l->request!=BT_LE_REQUEST_NONE||l->update!=BT_LE_UPDATE_IDLE)return 0;
+    l->procedure_by=deadline;l->reply_params=*q;
+    if(l->peripheral&&!le->ll_param_request)update_l2cap(l);
+    else{
+        l->want=OP_LE_CONNECTION_UPDATE;l->update=BT_LE_UPDATE_QUEUED;
+        l->update_command_status=0xff;l->update_method=SS_BLE_PARAM_UPDATE_HCI;
+    }
+    return 1;
+}
+static void update_done(struct bt_le_link *l,unsigned status)
+{
+    l->update_result=l->current;l->update_generation=l->timing_generation;
+    l->update_status=(uint16_t)status;l->update=BT_LE_UPDATE_DONE;
+}
+static int timed_update(const struct bt_le_link *l)
+{
+    return l->update==BT_LE_UPDATE_QUEUED||l->update==BT_LE_UPDATE_L2CAP_QUEUED||l->update==BT_LE_UPDATE_COMMAND||
+        l->update==BT_LE_UPDATE_WAIT||l->update==BT_LE_UPDATE_PEER_WAIT||l->update==BT_LE_UPDATE_L2CAP_WAIT;
+}
+/* Expiration wins over results the owner observes at or after the deadline. Returns 1 when the link starts closing. */
+static int expire_update(struct bt_le *le,unsigned i,uint64_t now)
+{
+    struct bt_le_link *l=at(le,i);
+    if(l->state!=BT_LE_CONNECTED||now<l->procedure_by||!timed_update(l))return 0;
+    if(l->update==BT_LE_UPDATE_QUEUED||l->update==BT_LE_UPDATE_L2CAP_QUEUED){
+        if(l->update==BT_LE_UPDATE_QUEUED)l->want=0;
+        update_done(l,SS_BLE_PARAM_UPDATE_TIMEOUT);
+        return 0;
+    }
+    /* HCI update completions identify only the handle. Retire it before another update can start. */
+    if(l->update!=BT_LE_UPDATE_PEER_WAIT)update_done(l,SS_BLE_PARAM_UPDATE_TIMEOUT);
+    (void)bt_le_disconnect(le,i);
     return 1;
 }
 /* Not while H4 still reads a packet from the link's frames. */
@@ -189,30 +310,55 @@ int bt_le_send(struct bt_le *le,unsigned i,unsigned cid,unsigned large,const uin
 }
 
 /* --- received data ------------------------------------------------------------------------------------------------- */
-static unsigned free_bytes(const struct bt_le_link *l){return l->rx_capacity-l->rx_used;}
+static unsigned free_bytes(const struct bt_le_link *l)
+{
+    unsigned used=l->rx_used;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    used-=l->rx_timestamps*BT_LE_RX_TIMESTAMP_BYTES;
+#endif
+    return l->rx_capacity-used;
+}
 /* The two high length bits carry the security level at first-fragment receipt. */
 static unsigned rx_length(const uint8_t *p){return le16(p)&0x3fffu;}
 static void consume(struct bt_le_link *l,unsigned offset)
 {
-    const unsigned size=4u+rx_length(l->rx+offset);
+    const unsigned size=4u+rx_length(l->rx+offset)+BT_LE_RX_TIMESTAMP_BYTES;
     for(unsigned k=offset+size;k<l->rx_used;++k)l->rx[k-size]=l->rx[k];
     l->rx_used-=size;l->rx_open-=size;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    --l->rx_timestamps;
+#endif
 }
 static int signal_frame(struct bt_le *le,unsigned i,const uint8_t *p,unsigned n)
 {
     struct bt_le_link *l=at(le,i);
     if(n<4)return 1;
     const unsigned code=p[0],id=p[1];
-    /* Responses to requests this host never sent, and a reject, need no answer. */
-    if(code==SIG_COMMAND_REJECT||code==SIG_PARAMETER_UPDATE_RESPONSE||!id)return 1;
-    if(code==SIG_PARAMETER_UPDATE_REQUEST&&n==12&&l->request==BT_LE_REQUEST_NONE&&!l->want){
+    if(!id)return 1;
+    if(code==SIG_COMMAND_REJECT||code==SIG_PARAMETER_UPDATE_RESPONSE){
+        if(l->update==BT_LE_UPDATE_L2CAP_WAIT&&id==l->update_id&&l->update_command_status==0xffu){
+            if(expire_update(le,i,le->hci->transport.now))return 0;
+            unsigned result=2;
+            if(le16(p+2)==n-4u){
+                if(code==SIG_COMMAND_REJECT&&n>=6)result=1;
+                if(code==SIG_PARAMETER_UPDATE_RESPONSE&&n==6)result=le16(p+4);
+            }
+            if(result<=1){
+                l->update_command_status=(uint8_t)result;
+                if(result)update_done(l,UNACCEPTABLE_PARAMETERS);
+                else if(l->update_status!=UPDATE_HCI_PENDING)l->update=BT_LE_UPDATE_DONE;
+            }
+        }
+        return 1;
+    }
+    if(!l->peripheral&&code==SIG_PARAMETER_UPDATE_REQUEST&&n==12&&l->request==BT_LE_REQUEST_NONE&&!l->want){
         l->request=BT_LE_REQUEST_L2CAP;l->request_id=(uint8_t)id;
         l->request_params=(struct bt_le_params){le16(p+4),le16(p+6),le16(p+8),le16(p+10)};
         return 1;
     }
     /* A second update request while one is pending is refused (result 1); anything else is not understood (reason 0). */
     uint8_t r[6]={SIG_COMMAND_REJECT,(uint8_t)id,2,0,0,0};
-    if(code==SIG_PARAMETER_UPDATE_REQUEST){r[0]=SIG_PARAMETER_UPDATE_RESPONSE;r[4]=1;}
+    if(!l->peripheral&&code==SIG_PARAMETER_UPDATE_REQUEST){r[0]=SIG_PARAMETER_UPDATE_RESPONSE;r[4]=1;}
     const int q=bt_le_send(le,i,BT_LE_CID_SIGNAL,0,r,6);
     if(q==1)++l->signal_replies;
     return q;
@@ -307,7 +453,14 @@ static int acl(struct bt_le *le,unsigned i,const struct bt_h4_record *rec)
         if(rx_length(frame)==1&&le16(frame+2)==BT_LE_CID_ATT&&frame[4]==0x1e){
             l->confirmed=1;
             l->rx_used=l->rx_open;
-        }else l->rx_open=l->rx_used;
+        }else{
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+            copy(l->rx+l->rx_used,(const uint8_t *)&rec->received_ticks,BT_LE_RX_TIMESTAMP_BYTES);
+            l->rx_used+=BT_LE_RX_TIMESTAMP_BYTES;
+            ++l->rx_timestamps;
+#endif
+            l->rx_open=l->rx_used;
+        }
     }
     answer(le,i);
     return le->state==BT_LE_FAULT?-2:1;
@@ -336,6 +489,9 @@ static void closed(struct bt_le *le,unsigned i)
     l->state=BT_LE_CLOSED;l->want=0;l->request=BT_LE_REQUEST_NONE;
     l->tx_head=l->tx_tail=l->large_used=l->small_used=l->smp_used=0;
     l->rx_used=l->rx_open=l->skip=l->undecided=0;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    l->rx_timestamps=0;
+#endif
     if(le->connecting==i)le->connecting=NO_LINK;
 }
 /* A command the controller refused or answered with the wrong event: the fault names it. */
@@ -359,6 +515,29 @@ static int acknowledgement(struct bt_le *le,const uint8_t *p,unsigned event,unsi
         }
         if(length<27||!count)return fault(le);
         le->acl_length=(uint16_t)length;le->acl_capacity=le->acl_credits=count;
+        le->setup=(le->hci->identity.supported_commands[25]&0x04u)?SETUP_FEATURES:SETUP_EVENTS;
+        return 1;
+    }
+    case OP_LE_READ_LOCAL_FEATURES:{
+        const uint8_t *commands=le->hci->identity.supported_commands;
+        if(!status&&event==EV_COMMAND_COMPLETE&&n==12){
+            le->local_features=(uint8_t)transport_features(p+6);
+            le->ll_param_request=(p[6]>>1)&1u;
+            le->peripheral_feature_exchange=(p[6]>>3)&1u;
+            le->phy_events=(p[7]&0x09u)!=0; /* LE 2M and LE Coded, feature bits 8 and 11. */
+            if(commands[35]&0x40u)le->usable_features=le->local_features&SS_BLE_PHY_2M;
+        }
+        le->setup=(le->local_features&SS_BLE_DATA_LENGTH)&&(commands[35]&0x08u)?SETUP_LENGTH:SETUP_EVENTS;
+        return 1;
+    }
+    case OP_LE_READ_MAX_DATA_LENGTH:{
+        if(!status&&event==EV_COMMAND_COMPLETE&&n==12){
+            const struct ss_ble_data_length maximum=data_length(p+6);
+            if(valid_length(&maximum)){
+                le->maximum_length=maximum;
+                if(le->hci->identity.supported_commands[33]&0x40u)le->usable_features|=SS_BLE_DATA_LENGTH;
+            }
+        }
         le->setup=SETUP_EVENTS;
         return 1;
     }
@@ -382,9 +561,52 @@ static int acknowledgement(struct bt_le *le,const uint8_t *p,unsigned event,unsi
         }
         if(status&&l->state==BT_LE_DISCONNECTING){l->status=(uint8_t)status;closed(le,le->op_link);}
         return 1;
-    case OP_LE_CONNECTION_UPDATE:case OP_LE_PARAM_REPLY:case OP_LE_PARAM_NEGATIVE_REPLY:
+    case OP_LE_CONNECTION_UPDATE:
+        /* Core Vol 4 Part E 7.8.18 specifies Command Status. Section 4.5.1
+         * allows either envelope for Unknown HCI Command. */
+        if(!l||(event!=EV_COMMAND_STATUS&&status!=0x01))return refused(le,event,status);
+        if(expire_update(le,le->op_link,le->hci->transport.now))return 1;
+        if(l->update==BT_LE_UPDATE_COMMAND){
+            l->update_command_status=(uint8_t)status;
+            if(l->peripheral&&l->state==BT_LE_CONNECTED&&(status==0x01||status==0x1a))update_l2cap(l);
+            else if(status)update_done(l,status);
+            else l->update=BT_LE_UPDATE_WAIT;
+            return 1;
+        }
+        if(l->update==BT_LE_UPDATE_PEER_COMMAND)
+            l->update=status?BT_LE_UPDATE_IDLE:BT_LE_UPDATE_PEER_WAIT;
+        if(status&&!l->status)l->status=(uint8_t)status;
+        return 1;
+    case OP_LE_PARAM_REPLY:{
+        /* Core Vol 4 Part E 7.8.31 and 4.5.1: Command Complete with the matching connection handle. */
+        const int unknown=status==0x01&&(event==EV_COMMAND_STATUS||n==4);
+        if(!l||(!unknown&&(event!=EV_COMMAND_COMPLETE||n!=6||le16(p+6)!=l->handle)))return refused(le,event,status);
+        if(expire_update(le,le->op_link,le->hci->transport.now))return 1;
+        if(l->update==BT_LE_UPDATE_PEER_COMMAND)
+            l->update=status?BT_LE_UPDATE_IDLE:BT_LE_UPDATE_PEER_WAIT;
+        if(status&&!l->status)l->status=(uint8_t)status;
+        return 1;
+    }
+    case OP_LE_PARAM_NEGATIVE_REPLY:
         /* A refusal leaves the parameters as they are; a success ends in LE Connection Update Complete. */
         if(status&&l&&!l->status)l->status=(uint8_t)status;
+        return 1;
+    case OP_LE_READ_REMOTE_FEATURES:
+        if(l&&l->state==BT_LE_CONNECTED&&l->transport_step==TRANSPORT_WAIT_FEATURES&&status)
+            peer_features(le,l,status,0);
+        return 1;
+    case OP_LE_SET_PHY:
+        if(l&&l->state==BT_LE_CONNECTED&&l->transport_step==TRANSPORT_WAIT_PHY&&status)
+            phy_status(l,status);
+        return 1;
+    case OP_LE_SET_DATA_LENGTH:
+        if(l&&l->state==BT_LE_CONNECTED&&l->transport_step==TRANSPORT_WAIT_LENGTH){
+            /* Acceptance does not itself establish an effective change. */
+            l->transport.length_status=event==EV_COMMAND_COMPLETE&&n==6&&le16(p+6)==l->handle?
+                (uint16_t)status:0x1fu;
+            l->transport_step=TRANSPORT_IDLE;
+            l->transport_changed=1;
+        }
         return 1;
     default:return fault(le);
     }
@@ -421,6 +643,39 @@ static int connection_complete(struct bt_le *le,const uint8_t *p,unsigned n)
     const int cancelled=l->state==BT_LE_CANCELLING;
     l->state=BT_LE_CONNECTED;l->want=0;
     if(cancelled)bt_le_disconnect(le,i);
+    else transport_start(le,l);
+    return 1;
+}
+static int transport_record(struct bt_le *le,const uint8_t *p,unsigned n)
+{
+    const unsigned code=p[2];
+    if(!((code==LE_REMOTE_FEATURES_COMPLETE&&n==12)||(code==LE_DATA_LENGTH_CHANGE&&n==11)||
+         (code==LE_PHY_UPDATE_COMPLETE&&n==6)))return -1;
+    const unsigned i=find(le,le16(p+(code==LE_DATA_LENGTH_CHANGE?3:4))&0xfffu);
+    if(i==NO_LINK)return -1;
+    struct bt_le_link *l=at(le,i);
+    if(code==LE_REMOTE_FEATURES_COMPLETE){
+        if(l->state!=BT_LE_CONNECTED)return 1;
+        if(l->transport_step==TRANSPORT_WAIT_FEATURES||l->transport_step==TRANSPORT_FEATURES)
+            peer_features(le,l,p[3],p[3]?0:transport_features(p+6));
+    }else if(code==LE_DATA_LENGTH_CHANGE){
+        const struct ss_ble_data_length length=data_length(p+5);
+        if(valid_length(&length)){
+            if(l->transport.length.tx_octets!=length.tx_octets||l->transport.length.rx_octets!=length.rx_octets)
+                ++l->timing_generation;
+            l->transport.length=length;l->transport_changed=1;
+        }
+    }else{
+        unsigned status=p[3];
+        if(!status){
+            if(p[6]<1||p[6]>3||p[7]<1||p[7]>3)status=0x1fu;
+            else{
+                if(l->transport.tx_phy!=p[6]||l->transport.rx_phy!=p[7])++l->timing_generation;
+                l->transport.tx_phy=p[6];l->transport.rx_phy=p[7];l->transport_changed=1;
+            }
+        }
+        if(l->transport_step==TRANSPORT_WAIT_PHY)phy_status(l,status);
+    }
     return 1;
 }
 int bt_le_record(struct bt_le *le,const struct bt_h4_record *rec)
@@ -461,8 +716,24 @@ int bt_le_record(struct bt_le *le,const struct bt_h4_record *rec)
             const unsigned i=find(le,le16(p+4)&0xfffu);
             if(i==NO_LINK)return -1;
             struct bt_le_link *l=at(le,i);
-            if(!p[3]){l->current=(struct bt_le_params){le16(p+6),le16(p+6),le16(p+8),le16(p+10)};
-                ++l->updates;l->params_changed=1;}
+            (void)expire_update(le,i,le->hci->transport.now);
+            if(!p[3]){
+                const uint16_t interval=le16(p+6),latency=le16(p+8);
+                if(l->current.interval_min!=interval||l->current.latency!=latency)++l->timing_generation;
+                l->current=(struct bt_le_params){interval,interval,latency,le16(p+10)};
+                l->params_changed=1;}
+            if(l->update==BT_LE_UPDATE_WAIT){
+                if(l->peripheral&&l->state==BT_LE_CONNECTED&&p[3]==0x1a)update_l2cap(l);
+                else update_done(l,p[3]);
+            }
+            if(l->update==BT_LE_UPDATE_L2CAP_WAIT&&l->update_status==UPDATE_HCI_PENDING&&
+               (l->update_command_status!=0xffu||
+                (!p[3]&&l->current.interval_min>=l->reply_params.interval_min&&
+                 l->current.interval_min<=l->reply_params.interval_max&&l->current.latency<=l->reply_params.latency))){
+                update_done(l,p[3]);
+                if(l->update_command_status==0xffu)l->update=BT_LE_UPDATE_L2CAP_WAIT;
+            }
+            if(l->update==BT_LE_UPDATE_PEER_WAIT)l->update=BT_LE_UPDATE_IDLE;
             return 1;
         }
         if(p[2]==LE_REMOTE_PARAM_REQUEST&&n==11){
@@ -475,6 +746,7 @@ int bt_le_record(struct bt_le *le,const struct bt_h4_record *rec)
             l->request_params=(struct bt_le_params){le16(p+5),le16(p+7),le16(p+9),le16(p+11)};
             return 1;
         }
+        return transport_record(le,p,n);
     }
     return -1;
 }
@@ -492,12 +764,37 @@ static int setup_command(struct bt_le *le,uint64_t now)
     uint8_t p[8]={0};
     switch(le->setup){
     case SETUP_BUFFERS:return issue(le,OP_LE_READ_BUFFER_SIZE,NO_LINK,p,0,now);
+    case SETUP_FEATURES:return issue(le,OP_LE_READ_LOCAL_FEATURES,NO_LINK,p,0,now);
+    case SETUP_LENGTH:return issue(le,OP_LE_READ_MAX_DATA_LENGTH,NO_LINK,p,0,now);
     case SETUP_EVENTS:
         p[0]=LE_EVENTS;
         if(le->security){p[0]|=0x80u;p[1]=1u;} /* P-256 and DHKey complete, bits 7 and 8 */
+        if(le->local_features&SS_BLE_DATA_LENGTH)p[0]|=0x40u; /* Data Length Change, bit 6 */
+        if(le->phy_events)p[1]|=0x08u; /* PHY Update Complete, bit 11 */
         return issue(le,OP_LE_SET_EVENT_MASK,NO_LINK,p,8,now);
     default:return 1;
     }
+}
+static int transport_command(struct bt_le *le,unsigned i,uint64_t now)
+{
+    struct bt_le_link *l=at(le,i);
+    uint8_t p[7]={0};
+    unsigned op,wait,n;
+    put16(p,l->handle);
+    switch(l->transport_step){
+    case TRANSPORT_FEATURES:
+        op=OP_LE_READ_REMOTE_FEATURES;wait=TRANSPORT_WAIT_FEATURES;n=2;break;
+    case TRANSPORT_PHY:
+        op=OP_LE_SET_PHY;wait=TRANSPORT_WAIT_PHY;n=7;
+        p[3]=p[4]=LE_PHY_2M_MASK;break;
+    case TRANSPORT_LENGTH:
+        op=OP_LE_SET_DATA_LENGTH;wait=TRANSPORT_WAIT_LENGTH;n=6;
+        put16(p+2,le->maximum_length.tx_octets);put16(p+4,le->maximum_length.tx_us);break;
+    default:return 0;
+    }
+    const int r=issue(le,(uint16_t)op,i,p,n,now);
+    if(r==1){l->transport_step=(uint8_t)wait;l->transport_by=now+LE_PROCEDURE_US;}
+    return r;
 }
 static int link_command(struct bt_le *le,unsigned i,uint64_t now)
 {
@@ -521,7 +818,18 @@ static int link_command(struct bt_le *le,unsigned i,uint64_t now)
     default:l->want=0;return 1;
     }
     const int r=issue(le,op,i,p,n,now);
-    if(r==1)l->want=0;
+    if(r==1){
+        l->want=0;
+        if((op==OP_LE_CONNECTION_UPDATE||op==OP_LE_PARAM_REPLY)&&l->update!=BT_LE_UPDATE_L2CAP_WAIT){
+            if(l->update==BT_LE_UPDATE_QUEUED)l->update=BT_LE_UPDATE_COMMAND;
+            else{
+                l->update=BT_LE_UPDATE_PEER_COMMAND;
+                /* The LL Connection Parameters Request has the Core response timer. The direct LL Connection
+                 * Update, including after an accepted L2CAP request, is exempt (Vol 6 Part B 5.2). */
+                l->procedure_by=op==OP_LE_PARAM_REPLY?now+LE_PROCEDURE_US:UINT64_MAX;
+            }
+        }
+    }
     return r;
 }
 /* The next packet of link i's oldest frame. PB 0b00 starts a PDU on LE-U, 0b01 continues it (Vol 4 Part E 5.4.2). */
@@ -555,8 +863,30 @@ int bt_le_advance(struct bt_le *le,uint64_t now)
     if(le->sending&&t->tx_offset==t->tx_length){if(le->sending==1)frame_sent(le,le->sending_link);le->sending=0;}
     for(unsigned i=0;i<le->count;++i){
         struct bt_le_link *l=at(le,i);
-        if(l->state==BT_LE_CONNECTING&&now>=l->connect_by)bt_le_disconnect(le,i);
-        if(l->state==BT_LE_CONNECTED)answer(le,i);
+        if(l->state==BT_LE_CONNECTING&&now>=l->procedure_by)bt_le_disconnect(le,i);
+        if(l->state==BT_LE_CONNECTED){
+            if(expire_update(le,i,now))continue;
+            answer(le,i);
+            if(l->update==BT_LE_UPDATE_L2CAP_QUEUED){
+                /* If LL parameter request is unsupported, Vol 3 Part A 4.20 provides the peripheral's fallback. */
+                if(l->procedure_by-now<LE_SIGNAL_RTX_MIN_US)update_done(l,SS_BLE_PARAM_UPDATE_TIMEOUT);
+                else{
+                    const uint8_t id=l->update_id==UINT8_MAX?1:(uint8_t)(l->update_id+1);
+                    uint8_t request[12]={SIG_PARAMETER_UPDATE_REQUEST,id,8,0};
+                    params_put(request+4,&l->reply_params);
+                    const int sent=bt_le_send(le,i,BT_LE_CID_SIGNAL,0,request,sizeof(request));
+                    if(sent==1){
+                        l->update=BT_LE_UPDATE_L2CAP_WAIT;l->update_id=id;
+                        if(l->procedure_by-now>LE_SIGNAL_RTX_MAX_US)l->procedure_by=now+LE_SIGNAL_RTX_MAX_US;
+                    }
+                    if(sent<0)return fault(le);
+                }
+            }
+            if(now>=l->transport_by){
+                if(l->transport_step==TRANSPORT_WAIT_FEATURES)peer_features(le,l,SS_BLE_TRANSPORT_TIMEOUT,0);
+                if(l->transport_step==TRANSPORT_WAIT_PHY)phy_status(l,SS_BLE_TRANSPORT_TIMEOUT);
+            }
+        }
     }
     if(le->state==BT_LE_FAULT)return -1;
     if(le->reject==REJECT_WAIT&&now>=le->reject_by)return fault(le);
@@ -571,6 +901,9 @@ int bt_le_advance(struct bt_le *le,uint64_t now)
         }
         else for(unsigned k=0;k<le->count&&!le->awaiting;++k)
             if(at(le,k)->want&&link_command(le,k,now)<0)return -1;
+        if(le->state==BT_LE_IDLE&&le->reject==REJECT_NONE)
+            for(unsigned i=0;i<le->count&&!le->awaiting;++i)
+                if(at(le,i)->state==BT_LE_CONNECTED&&transport_command(le,i,now)<0)return -1;
     }
     /* One packet at a time, the links in turn. */
     if(!le->sending&&le->acl_credits&&t->tx_offset==t->tx_length)
@@ -601,9 +934,18 @@ unsigned bt_le_receive_security(const struct bt_le *le,unsigned i)
 {
     return le16(at(le,i)->rx)>>14;
 }
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+uint64_t bt_le_receive_ticks(const struct bt_le *le,unsigned i)
+{
+    const struct bt_le_link *l=at(le,i);
+    uint64_t ticks;
+    copy((uint8_t *)&ticks,l->rx+4u+rx_length(l->rx),sizeof(ticks));
+    return ticks;
+}
+#endif
 static unsigned smp_offset(const struct bt_le_link *l)
 {
-    for(unsigned offset=0;offset<l->rx_open;offset+=4u+rx_length(l->rx+offset))
+    for(unsigned offset=0;offset<l->rx_open;offset+=4u+rx_length(l->rx+offset)+BT_LE_RX_TIMESTAMP_BYTES)
         if(le16(l->rx+offset+2u)==BT_LE_CID_SMP)return offset;
     return l->rx_open;
 }
@@ -629,7 +971,11 @@ uint64_t bt_le_next_deadline(const struct bt_le *le,uint64_t until)
     if(le->reject==REJECT_WAIT&&le->reject_by<until)until=le->reject_by;
     for(unsigned i=0;i<le->count;++i){
         const struct bt_le_link *l=at(le,i);
-        if(l->state==BT_LE_CONNECTING&&l->connect_by<until)until=l->connect_by;
+        if(l->state==BT_LE_CONNECTING&&l->procedure_by<until)until=l->procedure_by;
+        if(l->state==BT_LE_CONNECTED&&timed_update(l)&&l->procedure_by<until)until=l->procedure_by;
+        if(l->state==BT_LE_CONNECTED&&l->transport_by<until&&
+           (l->transport_step==TRANSPORT_WAIT_FEATURES||l->transport_step==TRANSPORT_WAIT_PHY))
+            until=l->transport_by;
     }
     return until;
 }
