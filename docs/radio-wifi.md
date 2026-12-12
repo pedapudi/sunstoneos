@@ -375,7 +375,7 @@ both and requires them to agree.
 An associated scan uses the channel context from `SM_CONNECT_IND`.
 `MM_CHANNEL_PRE_SWITCH_IND` pauses station TX when firmware leaves that
 context. A normal `MM_CHANNEL_SWITCH_IND` back to the context resumes TX.
-RX continues to drain management and data records. After the immediate
+This queue gating applies to associated surveys. RX continues to drain management and data records. After the immediate
 scan confirmation, the transport can send data whenever the station is
 on its home channel. Scan completion acknowledges the survey summary
 independently of channel changes. The associated scan counts packet-loss

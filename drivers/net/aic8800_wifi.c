@@ -394,10 +394,10 @@ static enum aic8800_codec_result station_response(struct aic8800_wifi *w,
         /* Firmware announces both sides of a channel change (vendor lmac_msg.h). */
         if(r->message_id==0x0045){
             if(r->parameter_bytes<1)goto malformed;
-            if(station_up(w)&&p[0]==w->station_event.channel_index)w->off_channel=1;
+            if(w->associated_scan&&station_up(w)&&p[0]==w->station_event.channel_index)w->off_channel=1;
         }else{
             if(r->parameter_bytes<4)goto malformed;
-            if(station_up(w))w->off_channel=p[1]||p[3]||p[0]!=w->station_event.channel_index;
+            if(w->associated_scan&&station_up(w))w->off_channel=p[1]||p[3]||p[0]!=w->station_event.channel_index;
             if(w->state==AIC8800_WIFI_READY&&!w->off_channel)w->associated_scan=0;
         }
         return AIC8800_CODEC_OK;
