@@ -2,6 +2,7 @@
  * validator runs unchanged on the board prefix; this unit adds the OS
  * magic numbers, the extension and a digest over the complete session. */
 #include "os.h"
+#include "audio-return.h"
 #include "a733_admission_refusal.h"
 /* The OS image admits the resident lifetime as well as the supervised one; the board check below applies the resident
  * timing terms to the resident board magic. */
@@ -81,14 +82,24 @@ int os_session_valid(const struct os_session *s)
          * evidence identity, and a deadline that only the image derives. */
         const struct os_audio_session *a=&s->audio;
         const struct a733_dma_platform_config *d=&a->dma;
+        const uint64_t lease=returning?0:s->board.lease;
         if(a->magic!=OS_AUDIO_SESSION_MAGIC||a->version!=OS_AUDIO_SESSION_VERSION||a->bytes!=sizeof(*a)||
-           !present(a->evidence,32)||!d->owner||d->owner==s->thermal_owner||d->handoff!=s->board.lease||
-           a->dma_evidence!=s->board.lease||d->deadline_us||a->dma_established!=OS_AUDIO_DMA_ESTABLISHED(os_lifetime())||
+           !present(a->evidence,32)||!d->owner||d->owner==s->thermal_owner||d->handoff!=lease||
+           a->dma_evidence!=lease||d->deadline_us||a->dma_established!=OS_AUDIO_DMA_ESTABLISHED(os_lifetime())||
            a->dma_owned_channels!=0xffff||a->dma_service_channels!=1||a->dma_controller!=0x04601000||
            memcmp(d->fabric,s->board.fabric,sizeof(d->fabric))||memcmp(d->rate_hz,s->board.fabric_hz,sizeof(d->rate_hz))||
            a->audio_cold>1||!a->capture_samples||present(a->reserved,7))
             return 0;
         for(unsigned i=0;i<4;++i)if(owners[i]==d->owner)return 0;
+#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
+        /* The sealed record requests the only live EL3 profile the audio
+         * fixture implements. Its private lease is assigned after sealing. */
+        if(returning&&(s->granted!=(OS_GRANT_AUDIO|OS_GRANT_CPU_CLOCK)||s->board.workload!=2||
+           memcmp(a->evidence,s->board.image,sizeof(a->evidence))||d->owner!=OS_AUDIO_RETURN_OWNER||
+           d->expected_cpu!=1||d->desired_cpu!=1||d->expected_mcu||d->desired_mcu||d->route_change_mask||
+           d->cold||a->audio_cold!=1||a->capture_samples!=OS_AUDIO_RETURN_FRAMES||
+           present(a->inherited,sizeof(a->inherited))))return 0;
+#endif
     }
     if(s->granted&OS_GRANT_CPU_CLOCK){
         /* The grant names this session; its owner holds only the CPU clock and rail leases. The performance service

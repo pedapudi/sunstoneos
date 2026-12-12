@@ -11,33 +11,54 @@ static unsigned event_waits,event_hints,event_available,event_idle;
 #include "os-image-audio-model.h"
 enum { CAPTURE_MAX_FRAMES=80000, CAPTURE_BYTES=2*CAPTURE_MAX_FRAMES };
 uint8_t os_check_pcm[2][CAPTURE_BYTES];
-/* The memory service model grants one aligned capture span or reports exhaustion. */
+/* The admission ledger publishes one bounded PCM span for the client. */
 enum { MODELED_SLOTS=65 };
-static _Alignas(8) uint8_t capture_storage[SS_CAPTURE_HEADROOM+
-    MODELED_SLOTS*(OS_AUDIO_CAPTURE_PERIOD_BYTES+sizeof(struct os_audio_period))];
-static unsigned held_acquires,held_releases,held_refuse;
-static size_t held_bytes;
-int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base)
+static _Alignas(8) uint8_t capture_storage[SS_CAPTURE_HEADROOM+2*MODELED_SLOTS*OS_AUDIO_CAPTURE_PERIOD_BYTES];
+static unsigned pcm_reservations;
+struct umem *os_large_umem(void){check(0,238);return NULL;}
+int umem_alloc(struct umem *m,const struct umem_request *r,struct umem_buf *b)
+{(void)m;(void)r;(void)b;check(0,238);return UMEM_NO_SPACE;}
+int a733_dma_pool_session_storage(const void *p,size_t n){(void)p;(void)n;check(0,238);return 0;}
+void *os_owner_memory(uint64_t bytes,uint64_t align,unsigned attributes)
 {
-    check(bytes&&access==(SS_MEMORY_READ|SS_MEMORY_WRITE)&&base&&!held_acquires,233);
-    if(held_refuse||bytes>sizeof(capture_storage))return SS_MEMORY_NO_SPACE;
-    ++held_acquires;held_bytes=(size_t)bytes;*base=capture_storage;return SS_MEMORY_OK;
+    check(bytes&&align==0&&attributes==OS_MEMORY_EL0_WRITE,233);
+    if(bytes>sizeof(capture_storage))return NULL;
+    ++pcm_reservations;
+    return capture_storage;
 }
-int os_memory_held_release(void *base){check(base==capture_storage&&held_acquires,234);--held_acquires;++held_releases;return SS_MEMORY_OK;}
+int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base)
+{(void)bytes;(void)access;(void)base;check(0,234);return SS_MEMORY_NO_SPACE;}
 static const struct ss_audio_format capture_format={16000,1,16,16000,CAPTURE_MAX_FRAMES};
 static void model_main(const struct ss_grant *grant){(void)grant;}
 const struct ss_application ss_application={.name="model",.main=model_main};
 static struct os_session session;
-static const struct ss_grant grant={.devices=SS_DEVICE_AUDIO_I2S};
+static struct ss_grant grant={.devices=SS_DEVICE_AUDIO_I2S};
 const struct ss_grant *ss_grant(void){return &grant;}
 int ss_live(void){return board_up&&!board_failed?1:-1;}
+static uint32_t failure_site,failure_detail;
+void board_fail_note(uint32_t site,uint32_t detail,const void *where)
+{(void)where;failure_site=site;failure_detail=detail;}
+uint32_t board_live_refusal(void){return board_failed?1u<<28:!board_up?1u<<29:0;}
 const struct os_session *os_session_admitted(void){return &session;}
 int os_granted(unsigned mask){return mask&&(session.granted&mask)==mask;}
 /* The provider, pin and DMA-pool constructors are outside this model, as in
  * the earlier stream fixture. Preserve the actual client's validation and
  * stream state machine while supplying their configured provider boundary. */
 static unsigned stream_opens;
-int __wrap_os_audio_stream_open(const struct os_audio_stream_config *c){++stream_opens;return configure(c);}
+static struct os_audio_state *private_audio;
+int __wrap_os_audio_stream_open(const struct os_audio_stream_config *c)
+{++stream_opens;capture_task=audio->handle;grant.capture_frames=session.audio.capture_samples;return configure(c);}
+void os_application_wake_task(TaskHandle_t task)
+{check(task==audio->handle||task==(TaskHandle_t)(uintptr_t)2,235);}
+int os_application_wait_unless(uint64_t until,int (*done)(void))
+{
+    check(until>model_ticks/24,236);
+    if(private_audio)audio=private_audio;
+    for(unsigned i=0;!done()&&i<20;++i){capture_step();if(step()<0)fail();}
+    if(private_audio)audio=NULL;
+    check(done(),237);
+    return 0;
+}
 static unsigned model_failing,quiesce_notes;
 static unsigned service_retired,pool_retired,parent_retired,retire_block;
 static unsigned lock_attempts,lock_late,lock_counter_fail,return_deadline_pending,lock_delay_ticks;
@@ -147,7 +168,7 @@ int os_quiesce_fault(struct os_quiesce *q,uint32_t site,uint32_t value,const voi
     atomic_store(&q->result,OS_QUIESCE_FAULT);return 1;
 }
 BaseType_t xTaskGenericNotify(TaskHandle_t task,UBaseType_t index,uint32_t value,eNotifyAction action,uint32_t *previous)
-{(void)value;check(task==audio->handle&&!index&&action==eIncrement&&!previous,181);++event_hints;return pdPASS;}
+{(void)value;check(task==(audio?audio->handle:capture_task)&&!index&&action==eIncrement&&!previous,181);++event_hints;return pdPASS;}
 /* Mode 5: candidate rates and whether the stream accepts each one for
  * 16-bit mono capture with 4,096-byte periods; the runner compares them with
  * the vendor's table. */
@@ -161,6 +182,7 @@ static void reset(void)
     /* The stream's state, which the image takes from the ledger at its first open (outside this model). */
     static struct os_audio_state state;
     audio=&state;memset(audio,0,sizeof(*audio));
+    memset(&capture_app,0,sizeof(capture_app));capture_task=NULL;pcm_reservations=0;
     atomic_store(&audio_quiesce.requested,0);atomic_store(&audio_quiesce.result,OS_QUIESCE_PENDING);
     atomic_store(&audio_quiesce.fault_state,0);model_failing=quiesce_notes=0;
     model_ticks=0;service_retired=pool_retired=parent_retired=retire_block=0;
@@ -169,7 +191,7 @@ static void reset(void)
     mask_mode=mask_attempts=mask_reads=mask_publications=late_irqs=model_critical=model_delays=0;
     memset(&providers,0,sizeof(providers));audio->handle=(TaskHandle_t)(uintptr_t)1;
     phase=DMA_SERVICE_CLOSED;produced=puts_done=reaps=closes=opens=silent=logged=0;
-    sent=held_ticket=0;board_up=1;board_failed=0;parent_polls=0;
+    sent=held_ticket=0;board_up=1;board_failed=0;parent_polls=0;failure_site=failure_detail=0;
     for(unsigned i=0;i<PERIODS;++i)audio->pool.stream_mappings[i].cpu=memory[i];
     atomic_store(&audio->pool.state,A733_DMA_POOL_READY);
 }
@@ -186,6 +208,7 @@ static int capture_run(unsigned g,void **pcm,size_t *bytes)
 {
     for(unsigned n=0;n<2000;++n){
         int r=ss_capture(g,pcm,bytes);if(r)return r;
+        if(audio->capture_pcm)capture_step();
         if(step()<0){fail();}
     }
     return 0;
@@ -425,6 +448,16 @@ void os_check_run(unsigned selected,unsigned samples)
         os_check_result=1;return;
     }
     if(mode==22){
+#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
+        /* Preserve the actual low-level caller, register address and value
+         * before the DMA status reply can reduce it to RECOVERY. */
+        const struct a733_i2s_stream opened={.profile.cookie=&audio->binding};
+        audio->binding.stage=5;
+        audio->last_io=(struct audio_io_sample){A733_I2S0_BASE+20,0x40301,1};
+        a733_i2s_fault_observed(&opened,0x41000000);
+        check((failure_site&0xfff)==5&&(failure_site>>16&0x7ff)==(5u<<5|1u<<2|2u)&&
+              failure_detail==0x40301,296);
+#endif
         /* The stream's run-time configuration: one ring, before the first run, with the binding's container width,
          * period size and mode; the DMA service's copy of the stream profile takes the rate and channels. */
         struct os_audio_stream_config bind=config(16000,1,16,4096,0),ring48=config(48000,2,16,4096,4);
@@ -446,34 +479,32 @@ void os_check_run(unsigned selected,unsigned samples)
         /* The open: validation before any memory, the session's length within the open's bounds, 16-bit samples with
          * I2S, the buffer's size, a refused rate giving the memory back, and a repeated open. */
         reset();session.audio.capture_samples=samples;session.granted=OS_GRANT_AUDIO;stream_opens=0;
+        check(os_audio_capture_memory()&&pcm_reservations==1,279);
         check(os_capture_start()==1&&stream_opens==1&&audio->client.period_bytes==OS_AUDIO_CAPTURE_PERIOD_BYTES&&
               !audio->client.buffer&&!audio->client.periods,255);
         check(ss_capture(1,&pcm,&bytes)<0&&os_audio_stream_start()==-1&&ss_capture_open(NULL)==-1,256);
         const struct ss_audio_format bad[]={{7999,1,16,1,80000},{192001,1,16,1,80000},{16000,0,16,1,80000},
             {16000,3,16,1,80000},{16000,1,8,1,80000},{16000,1,24,1,80000},{16000,1,32,1,80000},{16000,1,16,0,80000},
             {16000,1,16,2,1},{16000,1,16,16001,80000},{16000,1,16,1,15999}};
-        for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);++i)check(ss_capture_open(&bad[i])==-1&&!held_acquires,260+i);
-        held_refuse=1;check(ss_capture_open(&capture_format)==-1&&!held_acquires&&!audio->client.buffer,281);held_refuse=0;
+        for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);++i)check(ss_capture_open(&bad[i])==-1&&pcm_reservations==1,260+i);
         const struct ss_audio_format unplanned={44100,1,16,1,CAPTURE_MAX_FRAMES};
-        check(ss_capture_open(&unplanned)==-1&&!held_acquires&&held_releases==1&&!audio->client.buffer,282);
-        check(ss_capture_open(&capture_format)==1&&held_acquires==1&&audio->client.buffer==capture_storage+SS_CAPTURE_HEADROOM&&
+        check(ss_capture_open(&unplanned)==-1&&pcm_reservations==1&&!audio->client.buffer,282);
+        check(ss_capture_open(&capture_format)==1&&pcm_reservations==1&&audio->client.buffer==capture_storage+SS_CAPTURE_HEADROOM&&
               audio->client.periods==(2*samples+OS_AUDIO_CAPTURE_PERIOD_BYTES-1)/OS_AUDIO_CAPTURE_PERIOD_BYTES&&
               service->rate_hz==16000&&service->channels==1,283);
         struct ss_audio_format other=capture_format;other.max_frames=CAPTURE_MAX_FRAMES-1;
-        check(ss_capture_open(&capture_format)==1&&ss_capture_open(&other)==-1&&held_acquires==1&&held_releases==1,284);
+        check(ss_capture_open(&capture_format)==1&&ss_capture_open(&other)==-1&&pcm_reservations==1,284);
         os_check_result=1;return;
     }
     if(mode==23){
         session.granted=OS_GRANT_AUDIO;
-        check(os_capture_start(),285);
         session.audio.capture_samples=MODELED_SLOTS*(OS_AUDIO_CAPTURE_PERIOD_BYTES/2)+1;
-        const struct ss_audio_format too_large={16000,1,16,1,session.audio.capture_samples};
-        check(ss_capture_open(&too_large)==-1&&!held_acquires,286);
+        check(!os_audio_capture_memory()&&!pcm_reservations,286);
         session.audio.capture_samples-=OS_AUDIO_CAPTURE_PERIOD_BYTES/2;
+        check(os_audio_capture_memory()&&os_capture_start(),285);
         const struct ss_audio_format large={16000,1,16,1,session.audio.capture_samples};
         memset(capture_storage,0xa5,SS_CAPTURE_HEADROOM);
-        check(ss_capture_open(&large)==1&&held_acquires&&held_bytes==sizeof(capture_storage)&&
-              audio->client.periods==MODELED_SLOTS,287);
+        check(ss_capture_open(&large)==1&&pcm_reservations==1&&audio->client.periods==MODELED_SLOTS,287);
         check(capture_run(1,&pcm,&bytes)==1&&pcm==capture_storage+SS_CAPTURE_HEADROOM&&
               bytes==2u*session.audio.capture_samples,288);
         const uint8_t *data=pcm;
@@ -483,8 +514,12 @@ void os_check_run(unsigned selected,unsigned samples)
     }
     session.audio.capture_samples=samples;session.granted=OS_GRANT_AUDIO;
     memset(capture_storage,0xa5,SS_CAPTURE_HEADROOM);
-    check(os_capture_start()&&!os_capture_start(),20);
+    check(os_audio_capture_memory()&&os_capture_start()&&!os_capture_start(),20);
+    /* Model the EL0 view: the public open/lookup have no audio state.
+     * Only the owner step invoked by the wait can see that state. */
+    private_audio=audio;audio=NULL;current_task=(TaskHandle_t)(uintptr_t)2;
     check(ss_capture_open(&capture_format)==1,21);
+    check(!audio,291);audio=private_audio;private_audio=NULL;current_task=NULL;
     if(mode==4){
         /* Each task pass without an unanswered request reports progress; a
          * pass waiting for the worker or after a failure reports none. */
@@ -498,12 +533,21 @@ void os_check_run(unsigned selected,unsigned samples)
         check(audio->stage==OPENING&&!audio->pending&&reports==REPORTS(12),74);
         board_up=0;pass();pass();
         check(board_failed&&atomic_load(&audio->failed)&&reports==REPORTS(12),75);
+        check((failure_site&0xfff)==(0xa20|OPENING)&&(failure_site>>16&7)==FAIL_LIVE&&
+              (failure_site>>19&7)==MILE_ACTIVE&&failure_detail==UINT32_C(1)<<29,295);
         os_check_result=1;return;
     }
     if(mode==3){
         check(ss_capture(0,&pcm,&bytes)<0&&ss_capture(1,NULL,&bytes)<0,40);
         check(!ss_capture(2,&pcm,&bytes)&&ss_capture(1,&pcm,&bytes)<0,41);
-        board_up=0;check(ss_capture(2,&pcm,&bytes)<0,42);
+        check(pass()&&audio->capturing,292);
+        check(!ss_capture(3,&pcm,&bytes),293);
+        /* A request posted during a run can have spent its notification
+         * before that run stops. Its completion must take another pass. */
+        unsigned passes=0;
+        while(pass()&&++passes<500)event_hints=0;
+        check(passes<500&&opens==2&&ss_capture(3,&pcm,&bytes)==1,294);
+        board_up=0;check(ss_capture(3,&pcm,&bytes)<0,42);
         os_check_result=1;return;
     }
     /* The parent becomes ready on the third poll; nothing is requested yet. */

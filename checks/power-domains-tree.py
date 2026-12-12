@@ -7,7 +7,7 @@ from one service task per image. This check fails when:
 
 - a source other than the owner and its native adapter names a domain-1,
   domain-2 or domain-5 PPU register, unless it is a reader listed for that
-  domain and the line has no write hint (write, store, update or "= value").
+  domain and the line has no write hint (wr, write, store, update or "= value").
   The register may be spelled as a 0x0706[125]xxx literal, with or without
   leading zeros, an upper-case X and a U or L suffix, as
   A733_DE_SYS_PCK_BASE, BB8_DOMAIN1_STATUS (bundle 8's name for the
@@ -57,6 +57,7 @@ READERS = {
     'drivers/video/a733_video_unit.c': ('2', 'names the decoder\'s domain-2 base, whose policy and status the baseline reads'),
     'drivers/video/a733_video_platform.c': ('2', 'admits the domain-2 policy and status reads in its native allowlist'),
     'apps/deinterlace/native.c': ('1', 'requires domain 1 already ON before its clocks'),
+    'apps/deinterlace/probe.c': ('1', 'checks the inherited DE_SYS policy and status before enabling DI301'),
     'apps/gpu-finite/return.c': ('5', 'confirms domain 5 OFF at the finite return'),
     'drivers/gpu/a733_gpu_resources_native.c': ('5', 'reads domain-5 status at the LOCAL lease release'),
     'apps/g2d/admission.c': ('1', 'records the domain-1 base in the admission profile'),
@@ -79,7 +80,7 @@ SUFFIX = r'(?:[uU][lL]{0,2}|[lL]{1,2}[uU]?)?'
 DOMAIN_REGISTER = re.compile(r'\b0[xX]0*706(?P<literal>[125])[0-9a-fA-F]{3}' + SUFFIX + r'\b|'
                              r'\bA733_DE_SYS_PCK_BASE\b|\bBB8_DOMAIN1_STATUS\b|'
                              r'\bA733_PCK_DOMAIN_BASE\(\s*(?P<base>[125])' + SUFFIX + r'\s*\)')
-WRITE_HINT = re.compile(r'write|store|update|=\s*value', re.I)
+WRITE_HINT = re.compile(r'\bwr\s*\(|write|store|update|=\s*value', re.I)
 # A macro whose definition names one of those registers: its later uses name the same domain.
 MACRO = re.compile(r'^\s*#\s*define\s+(?P<name>[A-Za-z_]\w*)\b(?P<body>.*)$')
 # Writers of the delay row for domains the owner does not hold: HDMI and

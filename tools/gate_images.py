@@ -20,6 +20,12 @@ IMAGES = {
     'ret-vdec': {'configure': [
         '-DSUNSTONE_APPLICATION=vdec-check',
     ], 'target': 'sunstone-a733-os-vdec-check', 'elf': 'sunstone-a733-os-vdec-check.elf'},
+    'ret-h264-decode': {'configure': ['-DSUNSTONE_APPLICATION=h264-decode'],
+                        'target': 'sunstone-a733-os-h264-decode', 'elf': 'sunstone-a733-os-h264-decode.elf'},
+    'ret-hevc-decode': {'configure': ['-DSUNSTONE_APPLICATION=hevc-decode',
+        '-DSUNSTONE_HEVC_SOURCE={cache}/sources/hevc-decode',
+        '-DSUNSTONE_HEVC_READER_SOURCE={cache}/sources/h264-high',
+    ], 'target': 'sunstone-a733-os-hevc-decode', 'elf': 'sunstone-a733-os-hevc-decode.elf'},
     'standalone-jpeg': {'configure': ['-DSUNSTONE_JPEG_FIXTURE=ON'],
                        'target': 'sunstone-a733-jpeg', 'elf': 'sunstone-a733-jpeg.elf'},
     'standalone-h264': {'project': 'apps/h264', 'board_project': True, 'configure': [],
@@ -28,6 +34,9 @@ IMAGES = {
         '-DSUNSTONE_HEVC_SOURCE={cache}/sources/hevc-decode',
         '-DSUNSTONE_HEVC_READER_SOURCE={cache}/sources/h264-high',
     ], 'target': 'sunstone-a733-hevc', 'elf': 'sunstone-a733-hevc.elf'},
+    'di301': {'configure': ['-DSUNSTONE_A733_OS=OFF', '-DSUNSTONE_A733_DEINTERLACE=ON'],
+              'target': ['sunstone-a733-deinterlace', 'sunstone-a733-deinterlace-probe'],
+              'elf': 'sunstone-a733-deinterlace-probe.elf'},
     # the returning video encoder check image (apps/venc-check, docs/designs/video-encode.md)
     'ret-venc': {'configure': [
         '-DSUNSTONE_APPLICATION=venc-check',
@@ -80,6 +89,10 @@ IMAGES = {
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_APPLICATION=g2d-check',
     ], 'target': 'sunstone-a733-os-g2d-check', 'elf': 'sunstone-a733-os-g2d-check.elf'},
+    'ret-audio': {'configure': [
+        '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_APPLICATION=audio-returning',
+        '-DSUNSTONE_APPLICATION_audio-returning_ROOT={source}/apps/audio-returning',
+    ], 'target': 'sunstone-a733-os', 'elf': 'sunstone-a733-os.elf'},
     # the returning RTC alarm image (apps/rtc-alarm), whose fault return checks/os-rtc-fault-return.py runs
     'ret-rtc': {'configure': [
         '-DSUNSTONE_APPLICATION=rtc-alarm',

@@ -41,7 +41,7 @@ def source_problem(text, owner):
         return 'missing registration'
     if re.search(r'\b(platform_exit|board_fail|fail_close|a733_smp_exit_privileged)\s*\(', function(text, callback)):
         return 'stop in the quiesce callback'
-    if 'os_quiesce_fault' not in function(text, 'fail'):
+    if 'os_quiesce_fault' not in function(text, 'fail_with' if owner == 'audio' else 'fail'):
         return 'failure closes admission'
     return None
 

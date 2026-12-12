@@ -199,6 +199,12 @@ int main(int argc, char **argv)
     for(unsigned i=0;i<m.writes;++i)printf("%s[%lu,%u]",i?",":"",(unsigned long)m.addresses[i],m.values[i]);
     puts("]}");
     setup(&m,&p,config(0));assert(finish(&m,&p)==READY && !m.writes);
+    /* Secure FEL startup opened DMA0 bit 0 over the inherited CE gate.
+     * Adoption and retirement must leave all unrelated gates untouched. */
+    setup(&m,&p,config(0));m.ccu[0x5e4/4]=5;
+    assert(finish(&m,&p)==READY && !m.writes);
+    assert(a733_dma_platform_verify_retired(&p,m.deadline)==READY && !m.writes);
+    assert(m.ccu[0x5e4/4]==5);
     c=config(0);c.fabric[0]=0;c.fabric[1]=c.fabric[2]=0x80000000;
     c.rate_hz[0]=c.rate_hz[1]=c.rate_hz[2]=24000000;
     setup(&m,&p,c);m.ccu[0xa0/4]=0;

@@ -1,6 +1,6 @@
 --- boot.c
 +++ boot-os.c
-@@ -2,7 +2,12 @@
+@@ -2,7 +2,15 @@
  #include "a733_device_memory_layout.h"
  #endif
  #include "cached.h"
@@ -8,12 +8,15 @@
 +#include "cpu-return.h"
 +#include "sunstone_crumb.h"
 +#include "a733_admission_refusal.h"
++#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
++#include "audio-return.h"
++#endif
  #include "session.h"
 +#include "irq_table.h"
  #include "a733_cpu_continue.h"
  #include <stddef.h>
  static struct a733_smp_contract admission __attribute__((section(".bss.a733_smp_monitor")));
-@@ -17,16 +22,41 @@
+@@ -17,16 +25,41 @@
  }
  static uint32_t read32(uintptr_t a) {barrier();uint32_t v=*(volatile uint32_t *)a;barrier();return v;}
  static void write32(uintptr_t a,uint32_t v) {barrier();*(volatile uint32_t *)a=v;barrier();}
@@ -57,7 +60,7 @@
  static int boot_state(void)
  {
      uint64_t el,mpidr,sctlr;unsigned core;
-@@ -74,17 +104,46 @@
+@@ -74,17 +107,46 @@
      uint64_t *out=(uint64_t *)&admission;
      for(unsigned i=0;i<sizeof(admission)/8;++i)out[i]=in[i];
      barrier();
@@ -108,7 +111,7 @@
      RESULT->generation=admission.generation;RESULT->start_counter=a733_smp_counter();
      RESULT->status=UINT64_MAX;RESULT->stage=1;
      extern int board_session_prepare(const struct a733_smp_contract *);
-@@ -96,7 +155,13 @@
+@@ -96,7 +158,13 @@
      if(!board_identity_prepare(admission.startup_deadline))a733_smp_stop(3,0x30a);
      if(a733_cpu_coherence_publish(A733_STORAGE_SESSION_ADDRESS,4096,admission.startup_deadline)!=1)
          a733_smp_stop(3,0x308);
@@ -122,7 +125,7 @@
      /* GICv3 security/routing sequence follows the existing EL3 monitor. */
      uint32_t ctlr=read32(0x03400000),banks=(read32(0x03400004)&31)+1;
      if(ctlr&(1u<<6))a733_smp_stop(2,2);
-@@ -108,22 +173,29 @@
+@@ -108,22 +176,37 @@
      for(unsigned i=1;i<banks;++i)write32(0x03400180+i*4,UINT32_MAX);
      wait_clear(0x03400000,1u<<31);
      write32(0x03400000,(ctlr&~7u)|0x30);wait_clear(0x03400000,1u<<31);
@@ -148,7 +151,15 @@
      }
      /* The vendor's cold-boot security setup, before any core enters EL1:
       * the secondaries wait for the primary's continuation below. */
++#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
++    unsigned audio_fault=os_audio_return_check();
++    if(audio_fault)a733_smp_stop(3,0x320+audio_fault);
++#endif
      a733_el3_security_setup();
++#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
++    audio_fault=os_audio_return_prepare(admission.startup_deadline);
++    if(audio_fault)a733_smp_stop(3,0x320+audio_fault);
++#endif
 +    RETURN_CRUMB(SUNSTONE_CRUMB_EL3_SECURITY,0);
      RESULT->stage=2;barrier();
      a733_cpu_primary_continue(admission.epoch);

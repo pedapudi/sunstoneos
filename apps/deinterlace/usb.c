@@ -83,8 +83,12 @@ static void exchange(void)
     }
     if(tud_vendor_read(incoming,n)!=n)stop();
     if(n!=1||incoming[0]>1||(deinterlace.supplied.header_used&&!deinterlace_input_ready(&deinterlace.supplied))){
-      if(!board_live(NULL)||deinterlace_input_feed(&deinterlace.supplied,&deinterlace.session,upload_now,NULL,
-         board.session.deadline_us-10000,incoming,n)<0||!board_live(NULL))stop();return;
+      if (!board_live(NULL)) stop();
+      int ready = deinterlace_input_feed(&deinterlace.supplied, &deinterlace.session, upload_now, NULL,
+          board.session.deadline_us - 10000, incoming, n);
+      if (ready < 0 || !board_live(NULL)) stop();
+      if (ready == 1) xTaskNotifyGive(deinterlace.handle);
+      return;
     }
     unsigned result=atomic_load_explicit(&deinterlace.result,memory_order_acquire);
     if(incoming[0]==1){if(result!=1||!delivered||acked)stop();acking=1;return;}
