@@ -58,7 +58,7 @@ The planner applies these source-defined reset controls:
 | A76 through r2p0 | Apply 1130799, 1165347, 1207823 and 1220197 control masks |
 | A76 through r3p0 | Apply 1257314, 1262606, 1262888 and 1275112 control masks |
 | A76 through r4p0 | Apply 1791580 and 1868343 control masks |
-| Every admitted A76 | Apply 2356586 and 3888013; install patch slots 3–5 for 1946160; retain static store-bypass mitigation |
+| Every admitted A76 | Apply 2356586 and 3888013; install patch slots 3–5 for 1946160; clear inherited CPUACTLR2 bit 16 |
 | DSU r0p0 | Disable high-level clock gating for 798953 |
 | DSU before r2p0 with the accelerator coherency port | Apply clock-gating mask for 936184 |
 
@@ -326,10 +326,9 @@ that another component implemented those hooks.
   workaround. EL3 exception entry must save and block lower-level table walks;
   restoration must write the translation-control register last. Any active EL2
   runtime needs the corresponding protection.
-- A76 branch-history mitigation requires the source-defined 24-iteration sequence
-  at relevant exception entries. The fixed store-bypass control does not supply
-  that protection or complete a security-boundary policy.
 - A76 2743102 requires a completion barrier in the CPU power-down path.
+- Speculative-execution mitigations are absent by design under the single
+  trusted-application model ([Security settings](status/security.md)).
 - Future shared translation invalidations must include the applicable duplicate
   invalidation and CVE-2025-10263 handling. This component uses local invalidation
   for cold entry and implements no live remapping or address-space recycling.

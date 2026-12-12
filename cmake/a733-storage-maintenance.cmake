@@ -29,7 +29,7 @@ endif()
 apply_build_patch("${storage_build}/platform.c" "${storage_root}/platform/a733-smp-cached/platform.c"
   "${storage_root}/platform/a733-storage-maintenance/platform.patch")
 file(SHA256 "${storage_root}/platform/a733-smp-cached/continue.S" storage_source_hash)
-if(NOT storage_source_hash STREQUAL "b3852529568b5766268cc5399997f257ff7ec2df3cc5f4f16552c72e44ed7556")
+if(NOT storage_source_hash STREQUAL "37169daaa54230a5099d8df34a797e6bae43adf7aab48ab4d90709bd2ee20e07")
   message(FATAL_ERROR "Review the storage continue patch against changed cached source")
 endif()
 apply_build_patch("${storage_build}/continue.S" "${storage_root}/platform/a733-smp-cached/continue.S"
@@ -95,7 +95,7 @@ list(REMOVE_DUPLICATES storage_inputs)
 get_target_property(storage_compile_options a733-smp-cached-diagnostic COMPILE_OPTIONS)
 string(TOUPPER "${CMAKE_BUILD_TYPE}" storage_config)
 sunstone_portable_text(storage_flags "${CMAKE_C_FLAGS};${CMAKE_C_FLAGS_${storage_config}};${CMAKE_ASM_FLAGS};${CMAKE_ASM_FLAGS_${storage_config}};${storage_compile_options}")
-set(storage_identity "storage-maintenance-1;${CMAKE_C_COMPILER_ID};${CMAKE_C_COMPILER_VERSION};armv8-a;O2;WBWA;8;speculation-mitigations=${SUNSTONE_SPECULATION_MITIGATIONS};${storage_flags}")
+set(storage_identity "storage-maintenance-1;${CMAKE_C_COMPILER_ID};${CMAKE_C_COMPILER_VERSION};armv8-a;O2;WBWA;8;${storage_flags}")
 sunstone_sort_inputs(storage_inputs)
 foreach(input IN LISTS storage_inputs)
   file(SHA256 "${input}" storage_digest)
@@ -114,7 +114,6 @@ target_include_directories(${storage_target} PRIVATE
   "${storage_root}/platform/a733-smp-cached" "${storage_root}/drivers/usb" "${TINYUSB_DIR}/src"
   "${storage_root}/include" "${storage_root}/runtime/include" "${FREERTOS_DIR}/include" "${storage_base}")
 target_compile_definitions(${storage_target} PRIVATE SUNSTONE_SECURE_MONITOR=1 SUNSTONE_A733_SMP_DIAGNOSTIC=1
-  "${a733_speculation_definition}"
   SUNSTONE_A733_USB=1 A733_SMP_CONTRACT_MAGIC=0x4153373353544331ULL A733_SMP_RESULT_MAGIC=0x4153373353545231ULL)
 target_link_options(${storage_target} PRIVATE -nostdlib -static -Wl,--gc-sections
   -Wl,--defsym=__uncached_pool_size=2097152

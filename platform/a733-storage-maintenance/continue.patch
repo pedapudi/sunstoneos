@@ -1,6 +1,6 @@
 --- a/platform/a733-smp-cached/continue.S
 +++ b/platform/a733-smp-cached/continue.S
-@@ -273,6 +273,59 @@
+@@ -360,6 +360,59 @@
  1:  dsb sy
      str x2, [x1, #16]
      dsb sy
@@ -60,9 +60,9 @@
      cbnz x19, .Lpark
      mov x0, x20
      mov x1, x21
-@@ -420,10 +473,11 @@
- .endm
- .macro el1_vector_table mitigate_el0
+@@ -411,10 +464,11 @@
+ .type a733_cached_el1_vectors,%object
+ a733_cached_el1_vectors:
  .set vector_slot, 0
 -// Current EL with SP0 is never an admitted runtime context.
 -.rept 4

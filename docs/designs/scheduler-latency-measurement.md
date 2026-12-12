@@ -27,7 +27,7 @@ wake tasks then use the same one-tick delay in both timer modes. The
 report times the CPU6 and CPU7 streams from their first sweep to their
 last complete sweep. After the load stops, it counts CPU0 timer interrupts
 and samples CPU0's scheduler-accounted idle time over 100 ms. The evidence
-records name the timer mode and speculation setting for each result.
+records name the timer mode and build configuration for each result.
 [Scheduler board records](../evidence/scheduler.jsonl)
 
 The `top` session's little-endian input can append two 64-bit target

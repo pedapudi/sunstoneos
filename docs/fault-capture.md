@@ -58,9 +58,8 @@ While exception entry masks interrupts, the vector temporarily saves `x16` in
 which can be recovered from MPIDR affinity level 1. A supervisor call (SVC)
 restores `x16`, saves the normal register pair on the stack, and restores the
 core index before dispatch. A fatal exception never returns; its EL3 handler
-derives the core independently from MPIDR. Both paths retain the existing
-branch-history clearing sequence. No emergency stack or additional memory
-reservation is introduced.
+derives the core independently from MPIDR. No emergency stack or additional
+memory reservation is introduced.
 
 The [Arm Cortex-A55 r2p0 manual](https://documentation-service.arm.com/static/5e7e09f6a3736a0d2e862d2f),
 revision `100442_0200_00_en`, section B2, identifies `TPIDR_EL1` as a software

@@ -531,8 +531,7 @@ def check_el0_entry(s, core, klass, iss, far, elr):
     stacks = s.local('os_cpu_return_el0_stacks')
     assert seen and seen['core'] == core, seen
     assert seen['args'] == [esr_value(klass, iss), far, elr], [hex(a) for a in seen['args']]
-    expected_ssbs = 0 if s.image.speculation_mitigations else 1 << 12
-    assert seen['spsr'] == expected_ssbs, 'the task returns to EL0t with interrupts open and the image SSBS policy'
+    assert seen['spsr'] == 1 << 12, 'the task returns to EL0t with interrupts open and SSBS set'
     assert seen['tpidr'] == core, 'TPIDR_EL1 holds the core index again'
     assert stacks < seen['sp_el0'] <= stacks + 8 * 2048 and (seen['sp_el0'] - stacks) % 2048 == 0, hex(seen['sp_el0'])
     return (seen['sp_el0'] - stacks) // 2048 - 1
