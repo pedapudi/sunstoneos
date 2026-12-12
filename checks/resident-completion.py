@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Check deliberate completion and failure discrimination in resident supervision."""
+"""Check deliberate completion and failure discrimination in resident supervision, for the stop-on-finish diagnostic
+and for production builds in bounded (bench) and unbounded sessions."""
 import argparse
 import json
 from pathlib import Path
@@ -31,10 +32,13 @@ def main():
                                            ROOT / 'platform/a733-smp-cached', ROOT / 'apps/os', ROOT / 'apps/board'])
         for mode, name in enumerate(('liveness-bypass', 'silent-services', 'failed-result',
                                      'fault-before-stop', 'stale-service', 'successful-completion')):
-            subprocess.run([str(binary), str(mode)], check=True, env=environment(), capture_output=True)
-            rows.append({'diagnostic': diagnostic, 'case': name, 'passed': True})
+            # A bounded session (a finish time) stops at completion in either build; an unbounded one only in the
+            # diagnostic.
+            for finish_by in (0, 90_000_000):
+                subprocess.run([str(binary), str(mode), str(finish_by)], check=True, env=environment(), capture_output=True)
+                rows.append({'diagnostic': diagnostic, 'bounded': bool(finish_by), 'case': name, 'passed': True})
     (args.out / 'results.json').write_text(json.dumps({'physical_access': False, 'rows': rows}, indent=2) + '\n')
-    print('PASS 12 resident completion cases; no device access')
+    print('PASS %d resident completion cases; no device access' % len(rows))
 
 
 if __name__ == '__main__':

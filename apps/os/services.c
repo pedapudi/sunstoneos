@@ -137,28 +137,35 @@ int os_services_healthy(uint64_t now)
 static uint64_t stop_detail;
 #ifdef SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH
 /* Immutable diagnostic identity, consumed by the runner before selecting an
- * expected reset. Production images continue supervising after completion. */
+ * expected reset. */
 __attribute__((used,retain)) const uint64_t os_resident_test_profile[3]={
     UINT64_C(0x3154534554525353),1,0x5000};
-static unsigned completion_stop;
 #endif
-int board_resident_completion_stop(void)
+/* Whether completion ends a resident session: always in the stop-on-finish
+ * diagnostic, otherwise when the session bounds the application's run (its
+ * run description's run time, so the application has a finish time). A
+ * bounded session is a bench card boot: its end resets the board, and the
+ * card gate returns it to FEL. An unbounded session, a production card boot,
+ * continues supervising after completion. The finish time is published before
+ * the application starts and never changes. */
+static int stops_on_finish(void)
 {
 #ifdef SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH
-    return completion_stop;
+    return 1;
 #else
-    return 0;
+    return os_application_finish_by_us()!=0;
 #endif
 }
+static unsigned completion_stop;
+int board_resident_completion_stop(void){return completion_stop;}
 static uint64_t resident_stop_detail(void)
 {
-#ifdef SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH
+    if(!stops_on_finish())return stop_detail;
     /* A board_live refusal bypasses renewal. It must not look like the
-     * diagnostic completion, even when no selected service has gone stale. */
+     * completion, even when no selected service has gone stale. */
     if(!completion_stop)return stop_detail?stop_detail:0xfff;
 #ifdef SUNSTONE_A733_FAULT_PAGE
     if(__atomic_load_n(&a733_fault_pending,__ATOMIC_RELAXED))return 0xfff;
-#endif
 #endif
     return stop_detail;
 }
@@ -196,11 +203,9 @@ int board_resident_renew(void *supervisor,uint64_t first_expiry)
      * startup. Records never return to zero, so this precedes any renewal. */
     if(healthy<0){if(ticks<first_expiry)return 1;stop_detail=first+1;return 0;}
     if(!healthy){stop_detail=first+1;return 0;}
-#ifdef SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH
-    /* Completion ends the diagnostic only after selected services report.
+    /* Completion ends the session only after selected services report.
      * Application failures and a refusal before this call keep their records. */
-    if(os_application_succeeded()){completion_stop=1;return 0;}
-#endif
+    if(stops_on_finish()&&os_application_succeeded()){completion_stop=1;return 0;}
     if(renewed&&now-renewed<OS_RENEW_US)return 1;
     if(os_watchdog_reload(supervisor)!=1)return 0;
     renewed=now;return 1;
