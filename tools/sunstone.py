@@ -150,7 +150,7 @@ def submit(image, args, authorized, seconds):
         desc.write_text(json.dumps({'image_sha256': digest,
                                    'storage_scratch': {'card_cid': cid, 'partition': partition}}) + '\n')
         inputs = ['--input', bounds, *inputs]
-        devices = ['--device', 'bluetooth']
+        devices = ['--device', 'radio', '--device', 'bluetooth', '--device-profile', 'radio-scan']
         plan.extend(('--storage-write', '--approved-by', 'coordinator', '--descriptor', str(desc),
                      *map(str, inputs)))
     run(tool('session.py', 'build', image, '--out', work / 'session', *inputs, *devices,
