@@ -1,6 +1,7 @@
 /* One worker owns the mounted volume and every file and directory descriptor. The shell may leave a request
  * running when a channel disconnects. Its copied operands and its reserved close record then outlive the channel. */
 #include "ssh-files.h"
+#include "sunstone_board_name.h"
 #include "ssh_files.h"
 #include "os-task.h"
 #include "a733_smp_placement.h"
@@ -492,7 +493,7 @@ static int mount_failed(unsigned step, int status)
     return -(int)(step << 8 | ((unsigned)-status & 255u));
 }
 
-int os_ssh_files_mount(unsigned files, size_t each, const struct ssh_env *env, uint8_t *host_seed)
+int os_ssh_files_mount(unsigned files, size_t each, const struct ssh_env *env, uint8_t *host_seed, char *name)
 {
     if (worker || card.pool || !env || !files || !each ||
         each % FWR_SECTOR || each > SIZE_MAX / files) return -(6 << 8);
@@ -516,6 +517,10 @@ int os_ssh_files_mount(unsigned files, size_t each, const struct ssh_env *env, u
     SS_STACK_TARGET(fwr_config.now, 0);
     if ((rc = fwr_mount(&card.volume, c))) return mount_failed(5, rc);
     card.mounted = true;
+    uint8_t line[SS_BOARD_NAME_READ_BYTES];
+    size_t bytes;
+    if (fwr_read(&card.volume, SS_BOARD_NAME_PATH, 0, line, sizeof line, &bytes) == FWR_OK)
+        (void)os_board_name_parse(name, line, bytes);
     if (ss_fs_init_files(&card.fs, &card.volume, card.pool, each, writable ? files : 0)) return mount_failed(6, FWR_INVALID);
     if (writable) {
         if (!ss_storage_region(card.pool, card.pool_bytes)) return mount_failed(2, 0);

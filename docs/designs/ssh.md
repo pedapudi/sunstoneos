@@ -124,20 +124,17 @@ must not be used for keys.
   client moves its own.
 - **The service task** sleeps until a socket wake, a call's completion or its earliest deadline. TCP takes the
   application's ring size and pending-open count from the listener declaration.
-- **The radio's serve stage** (`BOARD_RADIO_STAGE_SERVE`, `--radio-stage-limit 8`) runs the address stage and then
-  keeps the network up until one fence bound (1 s) before the radio's startup deadline, which ends it normally: the
-  network parks inside the stage's bound and the module shuts down in order. The board-run image `ssh-shell`
-  (`apps/ssh-shell/main.c`) starts the server and waits for that end.
-- **The announce.** The board has no name service, so a host cannot look its address up. When the application sets
-  `struct ss_ssh` `announce` to a UDP port, the service opens a UDP socket (the `UDP` network call) and, while no
-  connection is open, broadcasts one datagram a second to that port: `sunstone-ssh`, the session's run identity (its
-  epoch, 8 bytes), the SSH port (2 bytes) and the host key's Ed25519 public key (32 bytes). Once a connection is open
-  the host already has the address, so the announce stops until the last connection closes. The datagram is not
-  authenticated, so its host key is worth what the local network's integrity is worth; it lets a host check the key
-  strictly within one run, and a key stored on the card (§5) replaces it for anything longer. `tools/ssh_board.py`
-  takes the first announce naming its queue entry's run, pins the key under an alias so that no address reaches
-  `known_hosts`, and runs the stage 2 checks. mDNS (RFC 6762) is the standard replacement once the board keeps a
-  name.
+- **The radio's serve stage** (`--radio-stage-limit 8`) brings up the network and
+  reserves its final second for the transmit fence. A bench login extends the
+  serve stage within the application's deadline and leaves time to shut down
+  the radio. The SSH task wakes the application when the final authenticated
+  connection closes. The application stops SSH and requests the network fence.
+- **Discovery.** The network owner probes a host name and publishes the A
+  record and the `_ssh._tcp` service. The service TXT record gives the board
+  name, the queue epoch and the SHA-256 fingerprint of the SSH host key.
+  `tools/ssh_board.py` matches the epoch and gives OpenSSH the verified host
+  key under an alias. See [board setup](board-setup.md) for the bench commands
+  and the local network trust boundary.
 
 ## 3. The protocol subset
 
@@ -548,7 +545,7 @@ session input.
 | Stage | Change | Board run that confirms it |
 | --- | --- | --- |
 | 1 | This design | None |
-| 2 | Transport, `curve25519-sha256`, `ssh-ed25519`, ChaCha20-Poly1305, public-key authentication, the shell and its built-in commands; the SSH service, its network calls and the radio's serve stage; the host key made at start from the seeded generator; authorized keys from the session input | The `ssh-shell` image with `--radio-stage-limit 8`: `tools/ssh_board.py` finds the board by its announce; its `ssh -tt` logs in over Wi-Fi, runs `help`, `echo` and `uptime`, and exits with status 3; exec requests of `echo`, an unknown command and `exit 5` return 0, 127 and 5, each within 1 s including the TCP connection; 1 MiB through `cat` returns intact; the board returns normally |
+| 2 | Transport, `curve25519-sha256`, `ssh-ed25519`, ChaCha20-Poly1305, public-key authentication, the shell and its built-in commands; the SSH service, its network calls and the radio's serve stage; the host key made at start from the seeded generator; authorized keys from the session input | The `ssh-shell` image with `--radio-stage-limit 8`: `tools/ssh_board.py` matches the board’s DNS-SD run identity; its `ssh -tt` logs in over Wi-Fi, runs `help`, `echo` and `uptime`, and exits with status 3; exec requests of `echo`, an unknown command and `exit 5` return 0, 127 and 5, each within 1 s including the TCP connection; 1 MiB through `cat` returns intact; the board returns normally |
 | 3 | `mlkem768x25519-sha256`, the OpenSSH default, offered first | `ssh -v` reports `mlkem768x25519-sha256` and the session of stage 2 repeats |
 | 4 | Application commands over channel rings, with their exit status and interrupt (`exec` and `exit-status` came with stage 2) | The `ssh-shell` image registers `relay`, which copies its input to its output in its own task and exits with the status its argument names: `ssh board relay 7` carries 8 MiB each way intact and exits 7; `ssh -tt board relay` ends with 130 at Ctrl-C; a run whose connection drops mid-transfer is given up and the next run works; the image's result counts the runs by how they ended. The run checks correctness, not rate: 8 MiB each way takes about 4.5 s at the 15.6 Mbit/s each way measured on the link ([status](../status/ssh.md)) |
 | 5 | SFTP and the shell's file commands over the card's FAT32 data partition through the SD owner, and the directory listing in the FAT32 service; needs a card-write approval | In a directory named after the run: `sftp` makes it, puts 8 MiB and 1000 bytes, lists both with their sizes, gets the 8 MiB back with an equal SHA-256, renames the small file over the large one and gets the result, and removes it; `scp` writes a file and replaces it with a shorter one; the shell's `cat`, `ls`, `mv`, `rm` (status 1 and its message for a missing file) and `rmdir` work; the service unmounts the volume clean at its stop. The run checks correctness, not rate, inside the serve stage's 29 s after login |

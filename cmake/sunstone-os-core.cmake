@@ -675,7 +675,7 @@ list(APPEND os_external_inputs "${os_root}/apps/os/large_sd.c")
 # LIBRARIES; the definition puts its start entry in the image's tables (apps/os/os-services.h).
 set(os_monocypher "${SUNSTONE_SOURCE_CACHE}/monocypher-4.0.2/src")
 if(EXISTS "${os_monocypher}/monocypher.c")
-  set(os_ssh_sources apps/os/ssh.c network/ssh/ssh_transport.c network/ssh/ssh_auth.c network/ssh/ssh_channel.c
+  set(os_ssh_sources apps/os/ssh.c apps/os/board-name.c network/ssh/ssh_transport.c network/ssh/ssh_auth.c network/ssh/ssh_channel.c
     network/ssh/ssh_commands.c network/ssh/ssh_crypto.c network/ssh/ssh_sftp.c network/ssh/ssh_drbg.c
     network/ssh/ssh_mlkem.c network/ssh/ssh_shell.c network/ssh/ssh_pipe.c network/ssh/ssh_editor.c
     network/ssh/ssh_file_commands.c apps/os/ssh-info.c apps/os/obs-view.c apps/os/ssh-control.c)

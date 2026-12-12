@@ -38,12 +38,14 @@ struct sunstone_net_reply {
  *    the call: frames received and the sum of their RSSI. Served before the network starts too.
  *  - UDP: a UDP socket on an ephemeral port with rings of ring_bytes each way (network/sockring.h ss_sock_sendto),
  *    once the network has its address, so that no datagram leaves from 0.0.0.0; sock, shared, tx and rx return it.
- * Every completed call returns run, the session's run identity (its epoch, which the runner draws at launch), which a
- * service may announce so that a host pairs with this run and no other. The listener and its connections wake task. The caller keeps the call's memory until state is
+ *  - UNDISCOVER_SSH: withdraw the SSH records before closing the listener.
+ *  - DISCOVER_SSH: publish name, port and fingerprint using DNS-SD and the session's epoch. For a returning
+ *    interactive run, serve_until is the application's absolute finish deadline. Zero keeps the ordinary serve bound.
+ * The listener and its connections wake task. The caller keeps the call's memory until state is
  * SUNSTONE_NET_CALL_DONE, and the owner notifies task when it is. */
 enum sunstone_net_call_op { SUNSTONE_NET_CALL_LISTEN=1,SUNSTONE_NET_CALL_ACCEPT,SUNSTONE_NET_CALL_CLOSE,
     SUNSTONE_NET_CALL_ENTROPY,SUNSTONE_NET_CALL_UDP,SUNSTONE_NET_CALL_LOOKUP,SUNSTONE_NET_CALL_PING,
-    SUNSTONE_NET_CALL_END_SERVE };
+    SUNSTONE_NET_CALL_END_SERVE,SUNSTONE_NET_CALL_DISCOVER_SSH,SUNSTONE_NET_CALL_UNDISCOVER_SSH };
 #define SUNSTONE_NET_CALL_POSTED 1u
 #define SUNSTONE_NET_CALL_DONE 2u
 struct net_sock;
@@ -70,7 +72,9 @@ struct sunstone_net_call {
     uint8_t *entropy;size_t entropy_bytes,entropy_done;
     uint64_t rx_frames;int64_t rx_rssi_sum;
     struct sunstone_net_query *query;
-    uint64_t run;
+    const char *name;
+    uint8_t fingerprint[32];
+    uint64_t serve_until;
     int result;     /* 1 done, 0 refused or none queued */
 };
 /* 1 when posted; 0 when this image runs no network owner. */

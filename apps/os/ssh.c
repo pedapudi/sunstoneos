@@ -23,6 +23,8 @@
 #include "ssh-control.h"
 #include "ssh-info.h"
 #include "sunstone_log.h"
+#include "sunstone_board_name.h"
+#include "../board/identity.h"
 #include "cpu-return.h"
 #ifdef SUNSTONE_MICROPYTHON
 #include "python-service.h"
@@ -43,11 +45,6 @@ uint64_t a733_smp_counter(void);
 /* The generator is reseeded from the TRNG at each accepted connection, so a key exchange's secrets come from bytes the
  * TRNG produced after the previous connection's. */
 #define SSH_SEED_BYTES 32u
-/* The announce's period (struct ss_ssh announce): a host that starts listening finds the board within a second. */
-#define SSH_ANNOUNCE_US 1000000u
-/* The announce socket's rings: one datagram and its record header fit many times over. */
-#define SSH_ANNOUNCE_RING 4096u
-
 /* Where a connection's time goes, built with SUNSTONE_SSH_PROFILE only (CMake option of that name), in counter ticks
  * (A733_SMP_COUNTER_HZ): the engine's input (decryption and the messages), its poll (the commands, with encryption of
  * their output), the copy of its output to the socket, and the service's waits, split by what it waited for. The stats
@@ -87,7 +84,10 @@ static struct {
     _Atomic unsigned stop;          /* ss_ssh_stop: 1 once asked, 2 once done */
     TaskHandle_t stop_waiter;
     int stop_answer;
-    _Atomic unsigned restart_requested;
+    _Atomic unsigned finish_requested;
+    bool login_seen;
+    uint64_t serve_until;
+    char name[SS_BOARD_NAME_MAX + 1];
     bool restart_reply; /* SSH task only, consumed after it steps the requesting connection */
     struct sunstone_net_call end_serve;
 
@@ -96,13 +96,9 @@ static struct {
     struct ssh_drbg drbg;
     uint8_t seed[SSH_SEED_BYTES];
     uint8_t host_seed[32];
-    struct sunstone_net_call entropy, listen, accept, refuse, udp;
+    struct sunstone_net_call entropy, listen, accept, refuse, discover, withdraw, close_listener;
     bool entropy_busy, accept_busy;
     struct ss_sock listener;
-    struct ss_sock announcer;       /* attached once the UDP call is done */
-    bool announcing;
-    uint64_t announce_at;
-    uint8_t announce[SS_SSH_ANNOUNCE_BYTES];
     struct ssh_server *server;
     struct conn *conns;
     struct app_command *app;            /* the application's commands, copied by ss_ssh_serve */
@@ -668,31 +664,6 @@ static void accept_one(void)
     if(!ssh.entropy_busy)ask_entropy();
 }
 
-/* While no connection is open, one announce datagram each SSH_ANNOUNCE_US. Returns the next announce's time. */
-static uint64_t announce(void)
-{
-    if(!ssh.request.announce)return UINT64_MAX;
-    if(!ssh.announcing){
-        if(!done(&ssh.udp)||ssh.udp.result!=1)return UINT64_MAX;
-        ss_sock_attach(&ssh.announcer,ssh.udp.shared,ssh.udp.tx,ssh.udp.rx,SS_STACK_BIND(ss_sock.kernel_call, kernel_call),ssh.udp.sock);
-        const size_t magic=sizeof(SS_SSH_ANNOUNCE_MAGIC)-1u;
-        const uint16_t port=ssh.listen.port;
-        memcpy(ssh.announce,SS_SSH_ANNOUNCE_MAGIC,magic);memcpy(ssh.announce+magic,&ssh.udp.run,8);
-        ssh.announce[magic+8]=(uint8_t)port;ssh.announce[magic+9]=(uint8_t)(port>>8);
-        ssh_server_host_key(ssh.server,ssh.announce+magic+10);
-        ssh.announcing=true;
-    }
-    if(ssh.conns)return UINT64_MAX;
-    const uint64_t t=now_us();
-    if(t<ssh.announce_at)return ssh.announce_at;
-    /* Whatever the ring holds was sent or dropped by the next pass; the datagram is repeated each period anyway. */
-    const uint8_t *p1,*p2;size_t n1,n2;
-    if(ss_sock_rx_peek(&ssh.announcer,&p1,&n1,&p2,&n2))ss_sock_rx_consume(&ssh.announcer,n1+n2);
-    (void)ss_sock_sendto(&ssh.announcer,0xffffffffu,ssh.request.announce,ssh.announce,sizeof ssh.announce);
-    ssh.announce_at=t+SSH_ANNOUNCE_US;
-    return ssh.announce_at;
-}
-
 /* The memory owner maps these extents into the application's ASID. Its hold
  * survives the accepting task until the last endpoint releases the edge. */
 static void *app_pipe_alloc(void *ctx,size_t bytes)
@@ -765,6 +736,17 @@ static int configure_commands(struct ssh_config *config)
 static void python_wake_ssh(void) { wake_service(NULL); }
 #endif
 
+static void request_finish(void)
+{
+    if (!atomic_exchange_explicit(&ssh.finish_requested, 1, memory_order_release))
+        os_application_wake_main();
+}
+
+static void finish_after_logout(bool logged_in)
+{
+    if (ssh.request.finish_on_logout && ssh.login_seen && !logged_in) request_finish();
+}
+
 /* Once the engine has copied the reply and channel status into the socket,
  * wait for the peer's cumulative acknowledgment. A disconnected caller can
  * leave immediately. Only the SSH task owns the connection and these states. */
@@ -775,8 +757,36 @@ static void restart_progress(struct conn *k,size_t waiting,bool ended)
     if(k->restart==1&&!waiting){k->restart=2;k->restart_ack=k->ring.tx_prod;}
     if(!ended&&(k->restart!=2||(int64_t)(atomic_load_explicit(&k->ring.sh->tx_cons,memory_order_acquire)-k->restart_ack)<0))return;
     k->restart=0;
-    atomic_store_explicit(&ssh.restart_requested,1,memory_order_release);
-    os_application_wake_main();
+    request_finish();
+}
+
+/* The read-only loader closes the card before publishing the label. The
+ * notification may also be a socket or entropy wake, so wait on the predicate. */
+#ifndef SSH_FILES
+static atomic_bool card_name_ready;
+void os_ssh_card_name_ready(const char *name)
+{
+    memcpy(ssh.name, name, strlen(name) + 1);
+    atomic_store_explicit(&card_name_ready, true, memory_order_release);
+    xTaskNotifyGive(owner);
+}
+#endif
+
+static void discover_ssh(void)
+{
+    if (!ssh.name[0]) {
+        const struct board_radio_chip_id *id = board_radio_chip_id();
+        if (!id) return;
+        os_board_name_default(ssh.name, id->words);
+    }
+    /* RFC 4253 section 6.6. OpenSSH fingerprints the complete public-key blob. */
+    uint8_t key[] = {0, 0, 0, 11, 's', 's', 'h', '-', 'e', 'd', '2', '5', '5', '1', '9',
+                     0, 0, 0, 32, [19 + 31] = 0};
+    ssh_server_host_key(ssh.server, key + 19);
+    ssh.discover = (struct sunstone_net_call){.name = ssh.name, .port = ssh.listen.port,
+                                             .serve_until = ssh.serve_until};
+    storage_digest_bytes(key, sizeof key, ssh.discover.fingerprint);
+    post(&ssh.discover, SUNSTONE_NET_CALL_DISCOVER_SSH);
 }
 
 /* ss_ssh_stop: ends every connection, whose channels close their files and remove unfinished replacements, unmounts the
@@ -784,6 +794,11 @@ static void restart_progress(struct conn *k,size_t waiting,bool ended)
  * its connection's record. */
 static void stop_service(void)
 {
+    if (ssh.listen.result == 1) {
+        post(&ssh.withdraw, SUNSTONE_NET_CALL_UNDISCOVER_SSH);
+        ssh.close_listener = (struct sunstone_net_call){.sock = ssh.listen.sock};
+        post(&ssh.close_listener, SUNSTONE_NET_CALL_CLOSE);
+    }
     for(struct conn *k=ssh.conns;k;k=k->next){
         if(k->ssh){ssh_conn_free(k->ssh);k->ssh=NULL;}
         if(!k->closing){
@@ -806,7 +821,7 @@ static void stop_service(void)
 #ifdef SSH_FILES
     clean=os_ssh_files_unmount();
 #endif
-    if(clean&&atomic_load_explicit(&ssh.restart_requested,memory_order_acquire))
+    if(clean&&atomic_load_explicit(&ssh.finish_requested,memory_order_acquire))
         post(&ssh.end_serve,SUNSTONE_NET_CALL_END_SERVE);
     ssh.stop_answer=clean;
     atomic_store_explicit(&ssh.stop,2,memory_order_release);
@@ -834,7 +849,7 @@ static void task(void *unused)
 #ifdef SSH_FILES
     if(ssh.answer&&ssh.request.files)
         ssh.answer=os_ssh_files_mount(ssh.request.files,ssh.request.file_buffer_bytes,&os_ssh_environment,
-                                      ssh.request.card_identity?ssh.host_seed:NULL);
+                                      ssh.request.card_identity?ssh.host_seed:NULL, ssh.name);
 #endif
     struct ssh_config config;
     if(ssh.answer==1)ssh.answer=configure_commands(&config);
@@ -893,10 +908,10 @@ static void task(void *unused)
     while(!done(&ssh.listen))sleep_or_stop();
     if(ssh.listen.result!=1)park();
     ss_sock_attach(&ssh.listener,ssh.listen.shared,ssh.listen.tx,ssh.listen.rx,SS_STACK_BIND(ss_sock.kernel_call, kernel_call),ssh.listen.sock);
-    if(ssh.request.announce){
-        ssh.udp=(struct sunstone_net_call){.ring_bytes=SSH_ANNOUNCE_RING};
-        post(&ssh.udp,SUNSTONE_NET_CALL_UDP);
-    }
+#ifndef SSH_FILES
+    while (!atomic_load_explicit(&card_name_ready, memory_order_acquire)) sleep_or_stop();
+#endif
+    discover_ssh();
 
     for(;;){
         if(atomic_load_explicit(&ssh.stop,memory_order_acquire)==1)stop_service();
@@ -911,14 +926,16 @@ static void task(void *unused)
             ssh.accept=(struct sunstone_net_call){.sock=ssh.listen.sock};
             post(&ssh.accept,SUNSTONE_NET_CALL_ACCEPT);ssh.accept_busy=true;
         }
-        uint64_t next=announce();
-        bool again=false;
+        uint64_t next=UINT64_MAX;
+        bool again=false, logged_in=false;
         for(struct conn **pk=&ssh.conns,*k;(k=*pk);){
             if(k->closing){
                 if(!done(&k->close)){pk=&k->next;continue;}
                 *pk=k->next;if(k->ssh)ssh_conn_free(k->ssh);release(NULL,k,sizeof *k);continue;
             }
             const uint64_t d=service(k);
+            const bool authenticated=ssh_conn_authenticated(k->ssh);
+            ssh.login_seen|=authenticated;
             const uint8_t *out;
             const size_t waiting=ssh_conn_output(k->ssh,&out);
             if(ssh_conn_done(k->ssh)&&(!waiting||(ss_sock_status(&k->ring)&SS_ST_ERROR))){
@@ -928,6 +945,7 @@ static void task(void *unused)
                 k->close=(struct sunstone_net_call){.sock=k->sock};post(&k->close,SUNSTONE_NET_CALL_CLOSE);
                 k->closing=true;pk=&k->next;continue;
             }
+            logged_in|=authenticated;
             if(d<next)next=d;
             /* Received bytes the engine refused wait for its output to leave, so the wait is then for TX room alone. */
             const unsigned what=(k->held?0u:SS_WAIT_RX)|(waiting?SS_WAIT_TX:0u);
@@ -938,6 +956,7 @@ static void task(void *unused)
             restart_progress(k,waiting,false);
             pk=&k->next;
         }
+        finish_after_logout(logged_in);
         if(listener_accept_ready()&&!ss_sock_wait_prepare(&ssh.listener,SS_WAIT_RX))again=true;
         for(struct ss_ssh_run *r=ssh.runs;r;r=r->next_run)if(run_live(r)&&!ss_kernel_sleep(&r->kernel))again=true;
         if(!again){
@@ -983,6 +1002,7 @@ int ss_ssh_serve(const struct ss_ssh *config)
        (config->packet_bytes&&config->packet_bytes<SSH_MIN_PACKET_BYTES)||
        (config->card_identity&&(!config->files||config->authorized_keys_bytes))||
        (config->authorized_keys_bytes&&!config->authorized_keys)||
+       (config->finish_on_logout&&(!os_returning()||!ss_grant()->finish_by_us))||
        (config->command_count&&!config->commands)||config->command_count>SIZE_MAX/sizeof(struct app_command)||
 #ifndef SSH_FILES
        config->files||
@@ -1017,6 +1037,7 @@ int ss_ssh_serve(const struct ss_ssh *config)
         ssh.app=app;ssh.app_count=config->command_count;
     }
     ssh.request=*config;ssh.waiter=xTaskGetCurrentTaskHandle();
+    if(config->finish_on_logout)ssh.serve_until=ss_grant()->finish_by_us;
     atomic_store_explicit(&ssh.requested,1,memory_order_release);
     xTaskNotifyGive(owner);
     while(!answered())
@@ -1030,8 +1051,8 @@ static int stopped(void){return atomic_load_explicit(&ssh.stop,memory_order_acqu
 int os_ssh_restart_allowed(void)
 {return ssh.request.allow_restart&&os_returning()&&serving()&&!atomic_load(&ssh.stop);}
 void os_ssh_restart_reply(void){ssh.restart_reply=true;}
-int ss_ssh_restart_requested(void)
-{return atomic_load_explicit(&ssh.restart_requested,memory_order_acquire)!=0;}
+int ss_ssh_finish_requested(void)
+{return atomic_load_explicit(&ssh.finish_requested,memory_order_acquire)!=0;}
 int ss_ssh_stop(void)
 {
     unsigned idle=0;
