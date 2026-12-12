@@ -324,8 +324,12 @@ int ss_bluetooth_declare(const struct ss_ble *le, const struct ss_bluetooth_clas
                                                      (((roles_) & SS_BLE_PERIPHERAL) ? 2u : 0u) +             \
                                                      ((security_) * SS_BLE_SECURITY_EVENTS * (links_))];      \
     static uint64_t ss_ble_unique_storage_[(scan_unique_) ? (scan_unique_) : 1u]
-#define SS_BLE_DECLARATION(name_, roles_, links_, events_, scan_unique_, att_mtu_, attrs_, count_, ccc_,               \
-                           security_, io_, bonds_, keys_, saved_ccc_, state_)                                \
+#define SS_BLE_DECLARATION(roles_, links_, events_, scan_unique_, att_mtu_, attrs_, count_, ccc_,                \
+                           security_, io_, bonds_, keys_, saved_ccc_, state_)                                  \
+    SS_BLE_DECLARATION_NAMED(ss_ble, roles_, links_, events_, scan_unique_, att_mtu_, attrs_, count_, ccc_,     \
+                             security_, io_, bonds_, keys_, saved_ccc_, state_)
+#define SS_BLE_DECLARATION_NAMED(name_, roles_, links_, events_, scan_unique_, att_mtu_, attrs_, count_, ccc_,   \
+                                 security_, io_, bonds_, keys_, saved_ccc_, state_)                                \
     const struct ss_ble name_ = {(roles_), (links_), (events_), (scan_unique_), (att_mtu_),                    \
                                   SS_BLE_LINK_BYTES((links_), (att_mtu_)), ss_ble_link_storage_,                \
                                   ss_ble_event_storage_, ss_ble_unique_storage_, (attrs_), (count_), (ccc_),  \
@@ -334,11 +338,11 @@ int ss_bluetooth_declare(const struct ss_ble *le, const struct ss_bluetooth_clas
     SS_BLE_DECLARE_NAMED(ss_ble, roles_, links_, events_, scan_unique_, att_mtu_)
 #define SS_BLE_DECLARE_NAMED(name_, roles_, links_, events_, scan_unique_, att_mtu_)                                        \
     SS_BLE_STORAGE(roles_, links_, events_, scan_unique_, att_mtu_, 0);                                       \
-    SS_BLE_DECLARATION(name_, roles_, links_, events_, scan_unique_, att_mtu_, NULL, 0, NULL, 0, 0, 0, NULL, NULL, NULL)
+    SS_BLE_DECLARATION_NAMED(name_, roles_, links_, events_, scan_unique_, att_mtu_, NULL, 0, NULL, 0, 0, 0, NULL, NULL, NULL)
 #define SS_BLE_DECLARE_SERVER(roles_, links_, events_, scan_unique_, att_mtu_, attrs_)                         \
     SS_BLE_STORAGE(roles_, links_, events_, scan_unique_, att_mtu_, 0);                                       \
     static uint8_t ss_ble_ccc_storage_[(links_) * (sizeof(attrs_) / sizeof((attrs_)[0]))];                    \
-    SS_BLE_DECLARATION(ss_ble, roles_, links_, events_, scan_unique_, att_mtu_, (attrs_),                             \
+    SS_BLE_DECLARATION(roles_, links_, events_, scan_unique_, att_mtu_, (attrs_),                             \
                        sizeof(attrs_) / sizeof((attrs_)[0]), ss_ble_ccc_storage_, 0, 0, 0, NULL, NULL, NULL)
 #define SS_BLE_SECURITY_BYTES 544u
 #define SS_BLE_SECURITY_STORAGE(links_, bonds_)                                                             \
@@ -347,7 +351,7 @@ int ss_bluetooth_declare(const struct ss_ble *le, const struct ss_bluetooth_clas
 #define SS_BLE_DECLARE_SECURE(roles_, links_, events_, scan_unique_, att_mtu_, io_, bonds_)                    \
     SS_BLE_STORAGE(roles_, links_, events_, scan_unique_, att_mtu_, 1);                                      \
     SS_BLE_SECURITY_STORAGE(links_, bonds_);                                                                \
-    SS_BLE_DECLARATION(ss_ble, roles_, links_, events_, scan_unique_, att_mtu_, NULL, 0, NULL,                         \
+    SS_BLE_DECLARATION(roles_, links_, events_, scan_unique_, att_mtu_, NULL, 0, NULL,                         \
                        1, io_, bonds_, ss_ble_bonds_, NULL, ss_ble_security_storage_)
 #define SS_BLE_DECLARE_SECURE_SERVER(roles_, links_, events_, scan_unique_, att_mtu_, attrs_, io_, bonds_) \
     SS_BLE_DECLARE_SECURE_SERVER_NAMED(ss_ble, roles_, links_, events_, scan_unique_, att_mtu_, attrs_, io_, bonds_)
@@ -356,7 +360,7 @@ int ss_bluetooth_declare(const struct ss_ble *le, const struct ss_bluetooth_clas
     SS_BLE_SECURITY_STORAGE(links_, bonds_);                                                                \
     static uint8_t ss_ble_ccc_storage_[(links_) * (sizeof(attrs_) / sizeof((attrs_)[0]))];                    \
     static uint8_t ss_ble_bond_ccc_[((bonds_) ? (bonds_) : 1u) * (sizeof(attrs_) / sizeof((attrs_)[0]))];       \
-    SS_BLE_DECLARATION(name_, roles_, links_, events_, scan_unique_, att_mtu_, (attrs_),                              \
+    SS_BLE_DECLARATION_NAMED(name_, roles_, links_, events_, scan_unique_, att_mtu_, (attrs_),                              \
                        sizeof(attrs_) / sizeof((attrs_)[0]), ss_ble_ccc_storage_, 1, io_, bonds_,             \
                        ss_ble_bonds_, ss_ble_bond_ccc_, ss_ble_security_storage_)
 #endif

@@ -71,9 +71,9 @@ SS_BLE_STORAGE(ROLES, LINKS, EVENTS, SCAN_UNIQUE, MTU, 0);
 static uint8_t ss_ble_ccc_storage_[sizeof(attributes) / sizeof(attributes[0])];
 /* Both declarations use the same storage. The ordinary fixture exposes
  * only the base GATT service, while the measured case adds its stream service. */
-SS_BLE_DECLARATION(bt_check_le_declaration, ROLES, LINKS, EVENTS, SCAN_UNIQUE, MTU,
+SS_BLE_DECLARATION_NAMED(bt_check_le_declaration, ROLES, LINKS, EVENTS, SCAN_UNIQUE, MTU,
                    attributes, EXACT_SERVICE - 1, ss_ble_ccc_storage_, 0, 0, 0, NULL, NULL, NULL);
-SS_BLE_DECLARATION(bt_check_le_measured_declaration, ROLES, LINKS, EVENTS, SCAN_UNIQUE, MTU,
+SS_BLE_DECLARATION_NAMED(bt_check_le_measured_declaration, ROLES, LINKS, EVENTS, SCAN_UNIQUE, MTU,
                    attributes, sizeof(attributes) / sizeof(attributes[0]), ss_ble_ccc_storage_,
                    0, 0, 0, NULL, NULL, NULL);
 
