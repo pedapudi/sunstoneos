@@ -997,7 +997,9 @@ int os_ssh_start(void)
 
 /* --- application call --------------------------------------------------------------------------------------------- */
 static int answered(void){return atomic_load_explicit(&ssh.requested,memory_order_acquire)==2;}
-static int bench_resident(void){return os_lifetime()==A733_LIFETIME_RESIDENT&&ss_grant()&&ss_grant()->finish_by_us;}
+/* The application calls this at EL0, which cannot read CurrentEL (os_lifetime): the sealed copy answers there. */
+static int bench_resident(void)
+{return board_session_lifetime()==A733_LIFETIME_RESIDENT&&ss_grant()&&ss_grant()->finish_by_us;}
 /* The session's finish time; UINT64_MAX, no deadline, in a resident session without one (sunstone_app.h). */
 static uint64_t session_until(void){const uint64_t f=ss_grant()->finish_by_us;return f?f:UINT64_MAX;}
 int ss_ssh_serve(const struct ss_ssh *config)
