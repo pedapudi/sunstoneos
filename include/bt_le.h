@@ -133,6 +133,10 @@ struct bt_le {
     /* The command whose completion ended the session with a fault: its opcode in bits 16 to 31, the event code in bits 8
      * to 15 and the status in bits 0 to 7; 0 when the fault had another cause. */
     uint32_t fault_detail;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    uint32_t nocp_events, nocp_packets, credit_stalls;
+    uint8_t credit_stalled;
+#endif
 };
 static inline struct bt_le_link *bt_le_link(const struct bt_le *le, unsigned i)
 { return (struct bt_le_link *)(void *)(le->base + (size_t)i * le->stride); }

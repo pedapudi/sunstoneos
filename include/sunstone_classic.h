@@ -156,11 +156,16 @@ int ss_classic_connect_discovered(const uint8_t uuid[16], unsigned periods,
 const struct ss_classic_event *ss_classic_event(void);
 int ss_classic_event_release(const struct ss_classic_event *);
 
+/* Return the active profile's maximum ss_classic_send() payload in bytes
+ * (for SPP, the negotiated RFCOMM N1 frame size), or 0 when inactive. */
+size_t ss_classic_tx_mtu(void);
+
 /* For HID, send a report-protocol output report. For SPP, send one RFCOMM data
- * frame. For an A2DP source, send whole SBC frames in the negotiated format.
- * For AVRCP, send the operation byte and the released flag. The owner copies
- * the request before submission. TRANSMITTED means transport retirement or
- * an AVRCP response. Return 1 accepted, 0 busy, -1 invalid or inactive. */
+ * frame up to ss_classic_tx_mtu() bytes. For an A2DP source, send whole SBC
+ * frames in the negotiated format. For AVRCP, send the operation byte and the
+ * released flag. The owner copies the request before submission. TRANSMITTED
+ * means transport retirement or an AVRCP response. Return 1 accepted, 0 busy,
+ * -1 invalid or inactive. */
 int ss_classic_send(const void *, size_t bytes, uint64_t timeout_us);
 int ss_classic_disconnect(uint64_t timeout_us);
 

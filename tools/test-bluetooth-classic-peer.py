@@ -430,6 +430,45 @@ def exercise_serial_stream():
                 GLib.source_remove(watch)
 
 
+def exercise_serial_tx_stream():
+    fixture, board = socket.socketpair()
+    with fixture, board:
+        fixture.setblocking(False)
+        board.setblocking(False)
+        total = 32768
+        peer = ClassicPeer(SimpleNamespace(seconds=10, serial_stream_bytes=0, serial_tx_stream_bytes=total), {})
+        sent = 0
+        payload = memoryview(serial_stream(0, total))
+
+        def write_ready(channel, condition):
+            nonlocal sent
+            try:
+                written = channel.send(payload[sent:sent + 1012])
+            except BlockingIOError:
+                return GLib.SOURCE_CONTINUE
+            sent += written
+            if sent == total:
+                return GLib.SOURCE_REMOVE
+            return GLib.SOURCE_CONTINUE
+
+        watch = GLib.io_add_watch(board, GLib.PRIORITY_DEFAULT, GLib.IO_OUT, write_ready)
+        try:
+            peer.serial(fixture)
+            assert sent == total
+            assert peer.record['serial_rx_bytes'] == total
+            assert peer.record['serial_bytes'] == len(SERIAL)
+            ack = bytearray()
+            board.setblocking(True)
+            while len(ack) < len(SERIAL):
+                chunk = board.recv(len(SERIAL) - len(ack))
+                assert chunk
+                ack.extend(chunk)
+            assert ack == SERIAL
+        finally:
+            if GLib.MainContext.default().find_source_by_id(watch):
+                GLib.source_remove(watch)
+
+
 if __name__ == '__main__':
     exercise()
     exercise_identity()
@@ -438,4 +477,5 @@ if __name__ == '__main__':
     exercise_initiated_hid(secure=True)
     exercise_initiated_hid(secure=False)
     exercise_serial_stream()
+    exercise_serial_tx_stream()
     print('Classic service authorization, LE identity, outbound HID and bulk serial checks passed')

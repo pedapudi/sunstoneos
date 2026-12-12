@@ -285,21 +285,23 @@ static int transmit_results(struct bt_rfcomm *q)
 }
 static int submit(struct bt_rfcomm *q)
 {
-    struct bt_rfcomm_buffer *b=0;
-    for(unsigned i=0;i<BT_RFCOMM_SLOTS;++i) {
-        struct bt_rfcomm_buffer *t=&q->tx[i];if(t->state!=BT_RFCOMM_QUEUED)continue;
-        if(t->action==DATA) {
-            if(q->phase!=BT_RFCOMM_OPEN || clock_now(q)>=t->deadline){t->state=BT_RFCOMM_CANCELLED;continue;}
-            if(!q->tx_credits)continue;
+    for(;;) {
+        struct bt_rfcomm_buffer *b=0;
+        for(unsigned i=0;i<BT_RFCOMM_SLOTS;++i) {
+            struct bt_rfcomm_buffer *t=&q->tx[i];if(t->state!=BT_RFCOMM_QUEUED)continue;
+            if(t->action==DATA) {
+                if(q->phase!=BT_RFCOMM_OPEN || clock_now(q)>=t->deadline){t->state=BT_RFCOMM_CANCELLED;continue;}
+                if(!q->tx_credits)continue;
+            }
+            if(!b || t->serial<b->serial)b=t;
         }
-        if(!b || t->serial<b->serial)b=t;
+        if(!b)return 1;
+        uint64_t serial;int result=bt_l2cap_send(q->l2cap,q->channel,b->bytes,b->length,
+            a733_deadline_after_saturating(clock_now(q),q->l2cap->ertx_us),&serial);
+        if(result<0)return fault(q,BT_RFCOMM_LOWER);
+        if(!result)return 1;
+        b->lower_serial=serial;b->state=BT_RFCOMM_SUBMITTED;if(b->action==DATA)--q->tx_credits;
     }
-    if(!b)return 1;
-    uint64_t serial;int result=bt_l2cap_send(q->l2cap,q->channel,b->bytes,b->length,
-        a733_deadline_after_saturating(clock_now(q),q->l2cap->ertx_us),&serial);
-    if(result<0)return fault(q,BT_RFCOMM_LOWER);
-    if(result==1){b->lower_serial=serial;b->state=BT_RFCOMM_SUBMITTED;if(b->action==DATA)--q->tx_credits;}
-    return 1;
 }
 static int refuse_dlc(struct bt_rfcomm *q,unsigned dlci,unsigned pf)
 {return frame(q,dlci,0x0f|(pf ? 0x10 : 0),q->incoming,0,0,0,OTHER,a733_deadline_after_saturating(clock_now(q),q->l2cap->ertx_us),0);}

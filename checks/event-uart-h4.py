@@ -29,7 +29,7 @@ assert re.search(r'#define SUNXI_UART_USR_BUSY\s+\(BIT\(0\)\)',text)
 assert re.search(r'#define SUNXI_UART_RFL\s+\(0x84\)',text)
 sources=['checks/event-uart-h4.c','drivers/uart/a733_uart.c','drivers/bluetooth/bt_h4.c','runtime/deadline.c']
 exe=host_rtos.build(a.output/'host',sources,'event-uart-h4')
-cases=['idle','fifo-burst','short-rx','suffix','pool','deadlines','faults','quiet-busy'];logs=[]
+cases=['idle','fifo-burst','short-rx','suffix','full-duplex','pool','deadlines','faults','quiet-busy'];logs=[]
 for case in cases:
     result=subprocess.run([str(exe),case],capture_output=True,text=True,env=environment(),timeout=20)
     assert result.returncode==0,(case,result.stdout,result.stderr)

@@ -52,7 +52,7 @@ static struct {
     uint8_t inquiry_uuid[16];
     size_t bonds, output_bytes;
     uint64_t deadline, operation_by, link, tx_serial, output_by, progress;
-    size_t tx_mtu;
+    _Atomic size_t tx_mtu;
     uint32_t failure, failure_site, disconnect_status;
     _Atomic uint64_t closing_by;
     _Atomic uint64_t head, tail;
@@ -170,11 +170,16 @@ static int enqueue(enum ss_classic_event_type type, unsigned status, unsigned re
     d->event_storage[slot] = (struct ss_classic_event){type, status, restored, bytes,
                                                      bytes ? payload : NULL};
     if (type == SS_CLASSIC_CONNECTED) {
-        classic.tx_mtu = classic.profile == SS_CLASSIC_HID ? SS_CLASSIC_L2CAP_MTU - 1 :
+        size_t tx_mtu = classic.profile == SS_CLASSIC_HID ? SS_CLASSIC_L2CAP_MTU - 1 :
             classic.profile == SS_CLASSIC_SPP ? classic.serial.mtu :
             classic.profile == SS_CLASSIC_A2DP_SOURCE ? d->payload_bytes :
             classic.profile == SS_CLASSIC_AVRCP ? 2u : 0u;
-        atomic_store_explicit(&classic.accepting_io, classic.tx_mtu != 0, memory_order_release);
+        if (tx_mtu > d->payload_bytes) tx_mtu = d->payload_bytes;
+        atomic_store_explicit(&classic.tx_mtu, tx_mtu, memory_order_release);
+        atomic_store_explicit(&classic.accepting_io, tx_mtu != 0, memory_order_release);
+    } else if (type == SS_CLASSIC_DISCONNECTED) {
+        atomic_store_explicit(&classic.accepting_io, 0, memory_order_release);
+        atomic_store_explicit(&classic.tx_mtu, 0, memory_order_release);
     }
     atomic_store_explicit(&classic.head, head + 1, memory_order_release);
     os_application_wake_main();
@@ -506,17 +511,14 @@ static int serial_events(void)
         if (bt_rfcomm_release_receive(s, rx->serial) != 1) return -1;
         progress = 1;
     }
-    const struct bt_rfcomm_buffer *tx = bt_rfcomm_result(s);
-    if (tx && tx->serial == classic.tx_serial) {
+    const struct bt_rfcomm_buffer *tx;
+    while ((tx = bt_rfcomm_result(s))) {
         const unsigned status = tx->state == BT_RFCOMM_RETIRED ? 0 : 1;
         int r = classic.state >= CLOSING ? 1 : enqueue(SS_CLASSIC_TRANSMITTED, status, 0, NULL, 0);
         if (r < 0) return -1;
-        if (r == 1) {
-            if (bt_rfcomm_release_result(s, tx->serial) != 1) return -1;
-            classic.tx_serial = 0;
-            atomic_store_explicit(&classic.output_pending, 0, memory_order_release);
-            progress = 1;
-        }
+        if (!r) break;
+        if (bt_rfcomm_release_result(s, tx->serial) != 1) return -1;
+        progress = 1;
     }
     return progress;
 }
@@ -636,10 +638,18 @@ static int send_output(void)
         if (r == 1) atomic_store_explicit(&classic.output_pending, 0, memory_order_release);
         return r;
     }
-    int r = classic.profile == SS_CLASSIC_HID ?
-        bt_hid_host_output(&classic.hid, p + 1, classic.output_bytes, p,
-                           (size_t)ss_bluetooth_classic.payload_bytes + 1, classic.output_by) :
-        bt_rfcomm_send(&classic.serial, p + 1, classic.output_bytes, classic.output_by, &classic.tx_serial);
+    if (classic.profile == SS_CLASSIC_SPP) {
+        uint64_t serial = 0;
+        const int r = bt_rfcomm_send(&classic.serial, p + 1, classic.output_bytes, classic.output_by, &serial);
+        if (r == 1) {
+            atomic_store_explicit(&classic.output_pending, 0, memory_order_release);
+            os_application_wake_main();
+            ++classic.progress;
+        }
+        return r;
+    }
+    const int r = bt_hid_host_output(&classic.hid, p + 1, classic.output_bytes, p,
+                                     (size_t)ss_bluetooth_classic.payload_bytes + 1, classic.output_by);
     if (r == 1) atomic_store_explicit(&classic.output_pending, 2, memory_order_release);
     return r;
 }
@@ -705,6 +715,7 @@ static int advance(void)
     const uint64_t closing_by = atomic_load_explicit(&classic.closing_by, memory_order_acquire);
     if (closing_by && classic.state < CLOSING) {
         atomic_store_explicit(&classic.accepting_io, 0, memory_order_release);
+        atomic_store_explicit(&classic.tx_mtu, 0, memory_order_release);
         classic.state = CLOSING;
     }
     if (classic.state != INITIAL && classic.state < ACTIVE && now >= classic.operation_by) {
@@ -1009,12 +1020,19 @@ int ss_classic_event_release(const struct ss_classic_event *event)
     return 1;
 }
 
+size_t ss_classic_tx_mtu(void)
+{
+    if (!atomic_load_explicit(&classic.accepting_io, memory_order_acquire)) return 0;
+    return atomic_load_explicit(&classic.tx_mtu, memory_order_acquire);
+}
+
 int ss_classic_send(const void *data, size_t length, uint64_t timeout)
 {
     if (!atomic_load_explicit(&classic.accepting_io, memory_order_acquire)) return -1;
     if (atomic_load_explicit(&classic.output_pending, memory_order_acquire)) return 0;
+    const size_t tx_mtu = atomic_load_explicit(&classic.tx_mtu, memory_order_acquire);
     if (!data || !length || !timeout || length > ss_bluetooth_classic.payload_bytes ||
-        length > classic.tx_mtu)
+        length > tx_mtu)
         return -1;
     classic.output_bytes = length;
     classic.output_by = limit(sunstone_deadline_now_us(), timeout);
