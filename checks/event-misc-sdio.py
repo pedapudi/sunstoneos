@@ -160,9 +160,18 @@ def main():
         r=subprocess.run([str(exe)],text=True,capture_output=True,env=environment(),timeout=30)
         (a.output/'mutant.log').write_text(r.stdout+r.stderr)
         assert r.returncode and 'sunxi_sdio_event_prepare' in r.stderr,'late acknowledgement accepted'
+        soft_fix='        if (!(t->raw_rx_status & D80_RX_STATUS_MASK) && !t->soft_reread) {'
+        assert source.count(soft_fix)==1
+        soft_mutant=a.output/'transport-stale-soft.c'
+        soft_mutant.write_text(source.replace(soft_fix,'        if (0 && !(t->raw_rx_status & D80_RX_STATUS_MASK) && !t->soft_reread) {'))
+        altered_soft=[str(soft_mutant) if n=='drivers/net/aic8800_sdio_transport.c' else n for n in units]
+        exe=host_rtos.build(a.output/'mutant-soft',altered_soft,'transport-stale-soft',shim=False,includes=[ROOT/'checks'])
+        r=subprocess.run([str(exe)],text=True,capture_output=True,env=environment(),timeout=30)
+        (a.output/'mutant-soft.log').write_text(r.stdout+r.stderr)
+        assert r.returncode and 'soft_queued' in r.stderr,'stale soft-interrupt sleep accepted'
         (a.output/'result.json').write_text(json.dumps({'passed':True,'physical_access':False,'protocol_event_planning':True,
-            'late_ack_mutation_rejected':True},indent=2)+'\n')
-        print('PASS AIC function interrupt, latch kept across an empty read, and precise credit planning');return
+            'late_ack_mutation_rejected':True,'stale_soft_mutation_rejected':True},indent=2)+'\n')
+        print('PASS AIC function interrupt, latch kept across empty/soft reads, and precise credit planning');return
     spec=importlib.util.spec_from_file_location('events',ROOT/'checks/event-misc-application.py')
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
     platform=(ROOT/'drivers/net/a733_radio_platform.c').read_text()

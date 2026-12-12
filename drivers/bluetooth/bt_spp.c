@@ -37,11 +37,18 @@ static uint16_t receive_mtu(const struct bt_l2cap *l2cap, uint16_t n1)
 
 int bt_spp_begin(struct bt_rfcomm *serial, struct bt_rfcomm_registry *registry,
                  const struct bt_sdp *discovery, uint16_t mtu,
-                 struct bt_rfcomm_rx_slot *receive, unsigned receive_count, uint64_t deadline)
+                 struct bt_rfcomm_rx_slot *receive, unsigned receive_count,
+                 struct bt_rfcomm_buffer *transmit, unsigned transmit_count, uint64_t deadline)
 {
-    if (!registry || !discovery || discovery->status != BT_SDP_COMPLETE ||
-        discovery->service_uuid != BT_SPP_SERVICE)
+    if (!registry || !registry->l2cap || !registry->l2cap->acl || !discovery ||
+        discovery->status != BT_SDP_COMPLETE || discovery->service_uuid != BT_SPP_SERVICE)
         return -1;
+    if ((transmit != NULL) != (transmit_count != 0))
+        return -1;
+    const unsigned acl_slots = registry->l2cap->acl->capacity;
+    unsigned tx_window = transmit_count;
+    if (transmit && acl_slots && tx_window > acl_slots)
+        tx_window = acl_slots;
     const uint16_t l2cap_mtu = receive_mtu(registry->l2cap, mtu);
     for (unsigned i = 0; i < discovery->records; ++i) {
         const struct bt_sdp_record *record = bt_sdp_record(discovery, i);
@@ -50,8 +57,9 @@ int bt_spp_begin(struct bt_rfcomm *serial, struct bt_rfcomm_registry *registry,
             const struct bt_sdp_endpoint *endpoint = &record->endpoint[j];
             if ((!endpoint->l2cap_psm || endpoint->l2cap_psm == 3) &&
                 endpoint->rfcomm_channel && endpoint->rfcomm_channel <= 30)
-                return bt_rfcomm_begin_with_receive(serial, registry, discovery, i, j, mtu,
-                                                   l2cap_mtu, receive, receive_count, deadline);
+                return bt_rfcomm_begin_with_buffers(serial, registry, discovery, i, j, mtu,
+                                                    l2cap_mtu, receive, receive_count,
+                                                    transmit, tx_window, deadline);
         }
     }
     return -1;

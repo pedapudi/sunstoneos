@@ -249,8 +249,10 @@ static int retire(struct bt_avrcp *q, unsigned closed)
 {
     if (!q->tx_serial)
         return 1;
-    for (unsigned i = 0; i < BT_L2CAP_PDUS; ++i) {
-        const struct bt_l2cap_pdu *p = &q->lower->tx[i];
+    const struct bt_l2cap_pdu *tx = bt_l2cap_tx_pdus_const(q->lower);
+    const unsigned tx_count = bt_l2cap_tx_count(q->lower);
+    for (unsigned i = 0; i < tx_count; ++i) {
+        const struct bt_l2cap_pdu *p = &tx[i];
         if (p->state == BT_L2CAP_FREE || p->serial != q->tx_serial)
             continue;
         if (p->channel != q->channel || (p->state == BT_L2CAP_FAILED && (!closed || p->leases)))

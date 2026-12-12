@@ -94,10 +94,14 @@ rearms command TX when its eligibility predicates permit it.
 ACL and SCO data packets use UART1's independent 256-byte transmit FIFO
 without waiting for an idle RX line. After each step drains and parses ready RX bytes, so any already-arrived
 frame keeps its earlier record serial, deferred service writes up to 256
-bytes of ACL or SCO header and payload into the TX FIFO in one wake even
+bytes of a new ACL or SCO frame into the TX FIFO on the first pass even
 while an incoming packet is mid-assembly or bytes wait in the RX FIFO. It
-keeps THRE armed until the packet finishes entering the FIFO. A 251-byte LE ACL packet or a 14-byte RFCOMM credit grant therefore
-enters the TX FIFO in one wake without stalling on concurrent receive traffic.
+keeps THRE armed until the packet finishes entering the FIFO, and once bytes
+from that frame have entered the FIFO with THRE armed, subsequent passes wait
+for a THRE interrupt (IIR cause 2) before refilling the next 256-byte chunk
+instead of polling a few drained bytes per owner loop. A 251-byte LE ACL packet or a 14-byte RFCOMM credit grant therefore
+enters the TX FIFO in one wake without stalling on concurrent receive traffic,
+and a 1,026-byte Classic ACL packet fills the FIFO in full-FIFO THRE bursts.
 Counts advance only the accepted suffix; uncertain writes retain the frame
 and prohibit retransmission.
 

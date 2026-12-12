@@ -9,8 +9,10 @@
 enum { STARTING,CONNECTING,SECURING,ONLINE,SCANNING,SCANNED,SHUTTING_DOWN,DOWN };
 static struct board_radio radio;
 static struct a733_native_usb shared;
-static unsigned ready,certificates,late;
+static unsigned ready,certificates,late,entropy_pending,prepares;
 int os_radio_owner_blocked_until(uint64_t until) __attribute__((weak));
+int os_ce_entropy_pending(void) __attribute__((weak));
+int os_ce_entropy_pending(void){return (int)entropy_pending;}
 /* late: the owner's timer matures while it prepares the wait, and the OS certificate (board_service_blocked_until)
  * refuses a deadline that is no longer in the future. */
 int os_radio_owner_blocked_until(uint64_t until)
@@ -20,7 +22,7 @@ int os_radio_owner_blocked_until(uint64_t until)
 }
 int a733_radio_events_begin(struct a733_radio_events *e){return e==&radio.events;}
 int a733_radio_events_prepare(struct a733_radio_events *e,uint64_t *until)
-{assert(e==&radio.events);(void)until;return 0;}
+{assert(e==&radio.events);(void)until;++prepares;return 0;}
 int aic8800_transport_event_work(const struct aic8800_sdio_transport *t,uint64_t now)
 {(void)t;(void)now;return ready;}
 /* No network task runs in this plan: it has no work and no deadline. */
@@ -56,12 +58,36 @@ static void owner(void *unused)
     /* A matured timer is work, not a refusal: -1 here parked the owner silently (runs 3d0af815 to 49022362). */
     radio.session.transport.deadline=host_time_us()+123;late=1;assert(event_work(&radio)==1);late=0;
     radio.session.transport.deadline=4000000;
+    /* An in-flight CE TRNG refill must wake the owner on a short cadence instead of sleeping past its 2 s bound. */
+    radio.config.associate=1;entropy_pending=1;
+    assert(!event_work(&radio)&&radio.event_until==host_time_us()+50);
+    entropy_pending=0;radio.config.associate=0;
+    /* During link-loss recovery the owner must still wake for the operation deadline and recovery step deadline. */
+    radio.stage=CONNECTING;radio.recover=1;radio.config.address=1;
+    radio.operation_deadline=2500000;radio.recover_step_deadline=3000000;
+    assert(!event_work(&radio)&&radio.event_until==2500000);
+    radio.recover_step_deadline=1500000;
+    assert(!event_work(&radio)&&radio.event_until==1500000);
+    radio.stage=ONLINE;radio.recover=0;radio.config.address=0;radio.operation_deadline=0;radio.recover_step_deadline=0;
     radio.session.transport.state=AIC8800_TRANSPORT_START_CONFIRMED;
     assert(!aic8800_transport_event_deadline(&radio.session.transport,host_time_us()));
     radio.session.transport.initialized=0;radio.platform.host.state=SUNXI_SDIO_UNPREPARED;
     radio.platform.stage=RSTAGE_SUPPLY_WAIT;radio.platform.wait_since=0;
     assert(!event_work(&radio)&&radio.event_until==10001);
     radio.platform.stage=RSTAGE_MODULE_SETTLE;assert(!event_work(&radio)&&radio.event_until==50001);
+    /* Orderly stop: idle host at RSTAGE_READY and any non-quiescing shutdown stage (including stopped host)
+     * take the 50 us non-IRQ cadence without calling a733_radio_events_prepare; draining an active transfer
+     * in stop_phase 0 and quiescing in RSTAGE_SHUTDOWN_CONTROLLER_WAIT still prepare controller events. */
+    radio.stage=SCANNED;radio.platform.stop_requested=1;radio.platform.stop_deadline=4000000;radio.platform.deadline=4000000;
+    radio.platform.stage=RSTAGE_READY;radio.platform.host.state=SUNXI_SDIO_READY;
+    unsigned before_prep=prepares;
+    assert(!event_work(&radio)&&radio.event_until==host_time_us()+50&&prepares==before_prep);
+    radio.platform.stage=RSTAGE_SHUTDOWN_PM1;radio.platform.host.state=SUNXI_SDIO_FAULT;
+    assert(!event_work(&radio)&&radio.event_until==host_time_us()+50&&prepares==before_prep);
+    radio.platform.stage=RSTAGE_READY;radio.platform.host.state=SUNXI_SDIO_ACTIVE;
+    assert(!event_work(&radio)&&prepares==before_prep+1);
+    radio.platform.stage=RSTAGE_SHUTDOWN_CONTROLLER_WAIT;radio.platform.host.state=SUNXI_SDIO_QUIESCING;
+    assert(!event_work(&radio)&&prepares==before_prep+2);
     puts("PASS radio planner keeps ready work live and combines exact source deadlines");
 }
 int main(void){host_rtos_run(owner,NULL,4,6000000);}

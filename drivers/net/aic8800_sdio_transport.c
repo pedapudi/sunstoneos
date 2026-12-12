@@ -124,7 +124,7 @@ static uint64_t frame_ticks(const struct aic8800_sdio_transport *t)
 static void hold_end(struct aic8800_sdio_transport *t,uint64_t now)
 {
     if(t->flow.hold_since&&now-t->flow.hold_since>t->flow.hold_max)t->flow.hold_max=now-t->flow.hold_since;
-    t->flow.hold_since=0;t->flow.hold_polls=0;
+    t->flow.hold_since=0;t->flow.hold_polls=0;t->probe.hold_answered=0;
 }
 /* The configured command timeout covers this many bytes; a larger aggregate,
  * a read or a packed write of data frames, gets one timeout per started unit. */
@@ -185,17 +185,23 @@ static int observe_at(struct aic8800_sdio_transport *t, uint64_t now)
     if (t->wifi) {
         aic8800_wifi_observe(t->wifi, t, now);
         if (t->wifi->state == AIC8800_WIFI_FAULT) { fail(t, AIC8800_TRANSPORT_WIFI_ERROR); return 0; }
+        if (t->flow.hold_since && t->probe.stage == 4u && t->wifi->probe_answered) t->probe.hold_answered = 1;
     }
     if (t->data) {
         /* A data frame that waited past its deadline for the chip's buffers is dropped alone; the transport stays up. */
         if (!t->data_tx && aic8800_data_expire(t->data, t, now)) {
             /* A frame held for buffers for its whole deadline while the chip delivered nothing, or after the stall
-             * probe: the chip keeps the frames it holds and sends none, which no busy medium explains (a busy medium
-             * still delivers the peer's replies). The radio has failed, and its failure shutdown returns the record; a
-             * frame late behind traffic is dropped alone. */
+             * probe: if the firmware answered MM_GET_STA_INFO_REQ during this hold, the SDIO chip is alive and only
+             * the wireless data path stalled, so signal recoverable link loss; otherwise the chip has wedged and fails. */
             const int wedged = t->flow.hold_since && (!t->flow.rx_since_hold || t->probe.stage == 4u);
+            const int recoverable = wedged && t->probe.hold_answered;
             ++t->flow.expired; hold_end(t, now);
-            if (wedged) { fail(t, AIC8800_TRANSPORT_DATA_ERROR); return 0; }
+            if (recoverable) {
+                t->data_link_lost = 1;
+                t->probe.stage = 0; t->probe.flags = 0;
+                t->data->frames_expired += t->data->frames; t->data->frames = 0;
+                t->data->state = AIC8800_DATA_IDLE;
+            } else if (wedged) { fail(t, AIC8800_TRANSPORT_DATA_ERROR); return 0; }
         }
         aic8800_data_observe(t->data, t, now);
         if (t->data->state == AIC8800_DATA_FAULT) { fail(t, AIC8800_TRANSPORT_DATA_ERROR); return 0; }
@@ -689,10 +695,11 @@ static void rx_status(struct aic8800_sdio_transport *t, uint64_t now, uint8_t va
     unsigned count = value & D80_RX_STATUS_MASK;
     t->rx_idle = count == 0;
     if (t->rx_idle) {
-        /* The latch was acknowledged before this read; one seen since
-         * keeps the declared protocol cadence instead of a wait. */
+        /* The latch was acknowledged before this read; a fresh latch seen since
+         * re-reads immediately, while a latch already set before the read keeps
+         * the declared protocol cadence instead of spinning. */
         if(t->card->host->events)t->irq_wait=!t->card->host->sdio_pending;
-        if(!t->irq_wait)delay(t, now, t->config.poll_interval);
+        if(!t->irq_wait&&(!t->card->host->events||(t->rx_status_flags&1u)))delay(t, now, t->config.poll_interval);
         else t->wait_until=0;
         t->phase = t->runtime ? RUNTIME_STEP : RX_STATUS;
         return;
@@ -884,9 +891,18 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
         /* Read register 1 and write it back with bit 0 cleared before
          * using the length from the original status. */
         if (value & D80_SOFT_INTERRUPT) { t->phase = SOFT_READ; break; }
+        t->soft_reread = 0;
         rx_status(t, now, value); break;
     case SOFT_READ: t->soft_pending = (uint8_t)(value & ~1u); t->phase = SOFT_CLEAR; break;
-    case SOFT_CLEAR: rx_status(t, now, t->raw_rx_status); break;
+    case SOFT_CLEAR:
+        /* A soft interrupt held DAT1 low across SOFT_READ and SOFT_CLEAR: a
+         * confirmation queued before the clear raises no new edge on an
+         * edge-latched host, so re-read status once instead of sleeping on 0x80. */
+        if (!(t->raw_rx_status & D80_RX_STATUS_MASK) && !t->soft_reread) {
+            t->soft_reread = 1; t->irq_wait = 0; t->phase = RX_STATUS; break;
+        }
+        t->soft_reread = 0;
+        rx_status(t, now, t->raw_rx_status); break;
     case POWER_SLEEP: t->power.asleep = 1; ++t->power.sleeps; t->irq_wait = 0; t->phase = RX_STATUS; break;
     case POWER_WAKE: t->phase = POWER_AWAKE; break;
     case POWER_AWAKE:

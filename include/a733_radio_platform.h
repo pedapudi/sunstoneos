@@ -268,4 +268,8 @@ enum a733_radio_platform_result a733_radio_platform_live(struct a733_radio_platf
  * refusal; no interrupt acknowledgement, debounce or wake event is inferred. */
 enum a733_radio_platform_result a733_radio_platform_wake(struct a733_radio_platform *,
     const struct a733_radio_borrow *,uint64_t deadline,unsigned *level);
+/* Optional image-owned hook called immediately before an unclean fault retains
+ * shared clock/rail/register resources, so the first-failure breadcrumb names
+ * the radio platform site before other services observe clocks.failed. */
+void a733_radio_platform_retained_note(const struct a733_radio_platform *,unsigned line,const void *here);
 #endif

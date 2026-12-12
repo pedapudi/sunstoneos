@@ -393,14 +393,76 @@ def board_failure(words, defines, elf):
                       deadline_expired=bool(value >> 28 & 1), timer_expired=bool(value >> 29 & 1),
                       parked=bool(value >> 30 & 1), critical=bool(value >> 31 & 1))
     if record['group'] == 'ce':
-        # apps/os/ce_probe.c: a CE clock bring-up failure. ELR and FAR are register words, not addresses.
         aux = record['aux']
+        if site & defines.get('CE_ENGINE', 0):
+            stages = ('ADMIT', 'PREPARE', 'SUBMIT', 'WAIT', 'DONE', 'FAILED')
+            ops = ('TRNG', 'SHA256', 'AES')
+            st, op = aux & 7, aux >> 3 & 3
+            record.update(
+                site_kind='a733_ce.c line', ce_kind='engine_retained',
+                ce_stage=st, ce_stage_name=stages[st] if st < len(stages) else 'UNKNOWN',
+                ce_operation=op, ce_operation_name=ops[op] if op < len(ops) else 'UNKNOWN',
+                pool_requested=bool(aux >> 5 & 1), deadline_expired=bool(aux >> 6 & 1),
+                pool_blocks=aux >> 7 & 15, ce_retired=bool(aux >> 11 & 1),
+                clocks_failed=bool(aux >> 12 & 1), ce_finished=bool(aux >> 13 & 1),
+                status_ns=hex(value & 0xffff), error_ns=hex(value >> 16 & 0xffff))
+            if caller:
+                record['caller_source'] = symbolize(elf, caller - 4 if site >> 31 else caller)
+            return record
+        # apps/os/ce_probe.c: a CE clock bring-up failure. ELR and FAR are register words, not addresses.
         bgr = (aux & 3) | (aux >> 2 & 3) << 16
         clk = (aux >> 4 & 31) | (aux >> 9 & 7) << 24 | (aux >> 12 & 1) << 31
         record.update(site_kind='a733_ce_clock.c line', caller_kind='register word',
                       ce_clk_last=hex(clk), ce_bgr_last=hex(bgr), write_refused=bool(aux >> 13 & 1),
                       mbus_last=hex(value), mbus_entry=hex(caller))
         return record
+    if record['group'] == 'radio':
+        aux = record['aux']
+        board_stages = ('STARTING', 'CONNECTING', 'SECURING', 'ONLINE', 'SCANNING', 'SCANNED', 'SHUTTING_DOWN', 'DOWN')
+        recovers = ('NONE', 'PARK', 'DISCONNECT', 'RETIRE', 'FINISH', 'BACKOFF', 'SCAN', 'CONNECT', 'SECURITY', 'RESUME')
+        session_stages = ('PLATFORM', 'ADOPT', 'SETUP', 'IDENTITY', 'FIRMWARE', 'START_RUNTIME', 'DISPATCH',
+                          'WIFI', 'DATA', 'MANAGEMENT', 'NETWORK', 'BOOTSTRAP', 'ENUMERATED')
+        transport_errors = ('NO_ERROR', 'HOST_ERROR', 'TIMEOUT', 'SETUP_ERROR', 'RX_BOUNDS',
+                            'UNSUPPORTED_IRQ', 'MESSAGE_ERROR', 'FIRMWARE_ERROR', 'RUNTIME_ERROR',
+                            'WIFI_ERROR', 'DATA_ERROR')
+        wifi_errors = ('NO_ERROR', 'TIME_ERROR', 'MESSAGE_ERROR', 'MAC_ERROR', 'VERSION_ERROR',
+                       'STATUS_ERROR', 'RESULT_ERROR', 'TRANSPORT_ERROR')
+        wifi_links = ('LINK_DOWN', 'CONNECTING', 'ASSOCIATED_OPEN', 'SECURITY_PENDING',
+                      'DISCONNECTING', 'LINK_UNRESOLVED', 'SECURED')
+        host_states = ('UNPREPARED', 'PREPARING', 'READY', 'QUEUED', 'ACTIVE',
+                       'DONE', 'FAULT', 'WIDENING', 'QUIESCING', 'QUIESCED', 'RETIMING')
+        prepare_fails = ('OK', 'ARGS', 'NO_EVENTS', 'ENTERED', 'FAULT',
+                         'TIME', 'DEADLINE', 'MMIO', 'OVERFLOW')
+        host_errors = ('NO_ERROR', 'IO_ERROR', 'TIMEOUT', 'CLOCK_ERROR', 'VARIANT_ERROR',
+                       'SETUP_ERROR', 'CONTROLLER_ERROR', 'RESPONSE_ERROR', 'CARD_ERROR')
+        pstage, rec, bstage = aux & 63, aux >> 6 & 15, aux >> 10 & 7
+        sline, sstage = value & 0xfff, value >> 12 & 15
+        terr, werr, wlink = value >> 16 & 15, value >> 20 & 7, value >> 23 & 7
+        has_host_detail = (sstage == 15)
+        if has_host_detail:
+            hstate, pfail, herr = sline & 15, sline >> 4 & 15, sline >> 8 & 15
+            sline, sstage = 0, 0
+        record.update(
+            site_kind='a733_radio_platform.c line',
+            platform_stage=pstage,
+            recover=rec, recover_name=recovers[rec] if rec < len(recovers) else 'UNKNOWN',
+            board_stage=bstage, board_stage_name=board_stages[bstage] if bstage < len(board_stages) else 'UNKNOWN',
+            stop_requested=bool(aux >> 13 & 1), deadline_expired=bool(aux >> 14 & 1),
+            session_fail_line=sline, session_stage=sstage,
+            session_stage_name=session_stages[sstage] if sstage < len(session_stages) else 'UNKNOWN',
+            transport_error=terr,
+            transport_error_name=transport_errors[terr] if terr < len(transport_errors) else 'UNKNOWN',
+            wifi_error=werr, wifi_error_name=wifi_errors[werr] if werr < len(wifi_errors) else 'UNKNOWN',
+            wifi_link=wlink, wifi_link_name=wifi_links[wlink] if wlink < len(wifi_links) else 'UNKNOWN',
+            abort_flags=hex(value >> 26 & 31), clocks_failed=bool(value >> 31 & 1))
+        if has_host_detail:
+            record.update(
+                host_state=hstate,
+                host_state_name=host_states[hstate] if hstate < len(host_states) else 'UNKNOWN',
+                prepare_fail=pfail,
+                prepare_fail_name=prepare_fails[pfail] if pfail < len(prepare_fails) else 'UNKNOWN',
+                host_error=herr,
+                host_error_name=host_errors[herr] if herr < len(host_errors) else 'UNKNOWN')
     if caller:
         # A statement address is exact; a return address points after the call.
         record['caller_source'] = symbolize(elf, caller - 4 if site >> 31 else caller)
@@ -578,11 +640,25 @@ def decode(words, epoch, elf=None):
                     f"{f['site_kind']} {f['site']:#x}, value {f['value']}, caller {f['caller']}")
         if f.get('caller_source'):
             text += f" ({f['caller_source']})"
-        if f['group'] == 'ce':
+        if f['group'] == 'ce' and f.get('ce_kind') == 'engine_retained':
+            text += (f"; CE engine retained: stage {f['ce_stage_name']}, op {f['ce_operation_name']}, "
+                     f"pool_requested={f['pool_requested']}, deadline_expired={f['deadline_expired']}, "
+                     f"pool_blocks={f['pool_blocks']}, finished={f['ce_finished']}, retired={f['ce_retired']}, "
+                     f"pre-retention clocks_failed={f['clocks_failed']}, status_ns={f['status_ns']}, error_ns={f['error_ns']}")
+        elif f['group'] == 'ce':
             text = (f"first board failure on core {f['core']} at {f['exception_level']}: CE clock bring-up at "
                     f"a733_ce_clock.c line {f['site']}; CCU 0x5e4 {f['mbus_entry']} at entry, {f['mbus_last']} last read; "
                     f"CE_CLK {f['ce_clk_last']}, CE_BGR {f['ce_bgr_last']} last read"
                     f"{'; the last write was refused' if f['write_refused'] else ''}")
+        if f['group'] == 'radio':
+            detail = (f"host {f['host_state_name']} prepare_fail {f['prepare_fail_name']} error {f['host_error_name']}"
+                      if 'prepare_fail_name' in f else
+                      f"session line {f['session_fail_line']} stage {f['session_stage_name']}")
+            text += (f"; radio platform stage {f['platform_stage']}, board stage {f['board_stage_name']}, "
+                     f"recover {f['recover_name']}, stop_requested={f['stop_requested']}, "
+                     f"deadline_expired={f['deadline_expired']}, {detail}, transport {f['transport_error_name']}, "
+                     f"wifi {f['wifi_error_name']}/{f['wifi_link_name']}, abort_flags {f['abort_flags']}, "
+                     f"pre-retention clocks_failed={f['clocks_failed']}")
         if f['group'] == 'quiesce':
             text += f", owner {f['owner']}, source group {f['source_group']}"
         if 'session' in f:

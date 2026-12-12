@@ -102,6 +102,8 @@ void net_lwip_fini(struct net *n);
 void net_lwip_input(struct net *n, const uint8_t *frame, size_t len);
 void net_lwip_static(struct net *n, uint32_t addr, uint32_t mask, uint32_t gw);
 void net_lwip_dhcp(struct net *n);
+void net_lwip_link_down(struct net *n);
+void net_lwip_link_up(struct net *n);
 /* Run lwIP's cyclic timers for the time that has passed; returns the next moment one must run. */
 uint64_t net_lwip_timers(struct net *n, uint64_t now);
 size_t net_lwip_timer_frames(void);

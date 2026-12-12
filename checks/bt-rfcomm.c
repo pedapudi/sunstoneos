@@ -265,6 +265,134 @@ static void coalesced_receive_window(void)
     expected_frame(&f,rout(&f),14,RFCOMM_UIH|0x10,1,0,0,1);
     assert(f.client.rx_credits==17 && !f.client.reserved_credits);
 }
+static void declared_transmit_window(void)
+{
+    /* A declared transmit window larger than BT_RFCOMM_DATA (4) keeps more than
+     * 4 frames simultaneously in flight across RFCOMM, L2CAP and ACL, and the
+     * controller's reported ACL buffer count caps it (tested at 6 and 9, where
+     * 9 also exceeds the default BT_L2CAP_PDUS = 8). */
+    static struct bt_l2cap_link links[FIXTURE_ACL_LINKS];
+    static struct bt_l2cap_channel channels[FIXTURE_L2CAP_CHANNELS];
+    static struct bt_rfcomm *sessions[FIXTURE_ACL_LINKS];
+    static struct bt_l2cap_pdu l2tx[16];
+    static struct bt_rfcomm_rx_slot receive[12];
+    static struct bt_rfcomm_buffer transmit[12];
+    const unsigned controller_caps[]={6,9};
+    for(unsigned c=0;c<2;++c) {
+        const unsigned cap=controller_caps[c];
+        const unsigned l2_count=cap+BT_RFCOMM_CONTROL;
+        struct serial_fixture f;
+        memset(&f,0,sizeof(f));f.allowed=1;struct simulation *s=&f.d.lower;
+        ready(&s->f,&s->a);
+        s->a.capacity=cap;s->a.credits=cap;s->a.mtu=1021;
+        s->link=begin_connect(&s->f,&s->a,1);connected(&s->f,&s->a,s->link,0x23);
+        s->wire_cursor=s->f.tn;s->automatic_credits=1;
+        assert(bt_rfcomm_registry_init(&f.registry,&s->q,authorize,service_authority,&f,
+                                       sessions,FIXTURE_ACL_LINKS)==1);
+        /* Reject undersized or mismatched L2CAP TX pool before normal init. */
+        assert(bt_l2cap_init_with_tx(&s->q,&s->a,672,1000000,60000000,bt_rfcomm_admit,&f.registry,
+                                     links,channels,FIXTURE_L2CAP_CHANNELS,l2tx,BT_L2CAP_PDUS-1)==-1);
+        assert(bt_l2cap_init_with_tx(&s->q,&s->a,672,1000000,60000000,bt_rfcomm_admit,&f.registry,
+                                     links,channels,FIXTURE_L2CAP_CHANNELS,l2tx,l2_count)==1);
+        assert(bt_sdp_begin(&f.d.client,&s->q,1,HANDSFREE_SVCLASS_ID,100000000)==1);
+        unsigned out=doutput(&f.d);const struct l2cap_cmd_hdr *req=command_out(s,out,L2CAP_CONN_REQ);
+        struct l2cap_conn_rsp accepted={0x60,0x40,0,0};signal_in(s,L2CAP_CONN_RSP,req->ident,&accepted,8);
+        out=doutput(&f.d);req=command_out(s,out,L2CAP_CONF_REQ);
+        const uint8_t ok[]={0x40,0,0,0,0,0},peer[]={0x40,0,0,0,1,2,0xa0,2};
+        signal_in(s,L2CAP_CONF_RSP,req->ident,ok,6);dpoll(&f.d);signal_in(s,L2CAP_CONF_REQ,40,peer,8);
+        command_out(s,doutput(&f.d),L2CAP_CONF_RSP);srequest(&f.d,1,0,0);
+        struct encoded e=service();srsp(&f.d,1,e.bytes,e.n,0,0);assert(f.d.client.status==BT_SDP_COMPLETE);
+        peer_close(&f.d);assert(f.d.client.phase==BT_SDP_CLOSED);
+
+        /* Reject mismatched or overlapping transmit storage. */
+        assert(bt_rfcomm_begin_with_buffers(&f.client,&f.registry,&f.d.client,0,0,1019,1017,
+                                            receive,12,transmit,0,100000000)==-1);
+        assert(bt_rfcomm_begin_with_buffers(&f.client,&f.registry,&f.d.client,0,0,1019,1017,
+                                            receive,12,NULL,cap,100000000)==-1);
+        assert(bt_rfcomm_begin_with_buffers(&f.client,&f.registry,&f.d.client,0,0,1019,1017,
+                                            receive,12,(struct bt_rfcomm_buffer *)(void *)receive,1,100000000)==-1);
+
+        /* Declared window = 12 (> 4), bounded by controller ACL buffer count (cap = 6 or 9). */
+        const unsigned declared=12;
+        const unsigned tx_window=declared<cap ? declared : cap;
+        assert(tx_window>BT_RFCOMM_DATA && tx_window==cap);
+        assert(bt_rfcomm_begin_with_buffers(&f.client,&f.registry,&f.d.client,0,0,1019,1017,
+                                            receive,12,transmit,tx_window,100000000)==1);
+        out=rout(&f);req=command_out(s,out,L2CAP_CONN_REQ);
+        struct l2cap_conn_rsp rf_acc={0x61,0x41,0,0};signal_in(s,L2CAP_CONN_RSP,req->ident,&rf_acc,8);
+        out=rout(&f);req=command_out(s,out,L2CAP_CONF_REQ);
+        const uint8_t rf_ok[]={0x41,0,0,0,0,0},rf_peer[]={0x41,0,0,0,1,2,0xfd,3};
+        signal_in(s,L2CAP_CONF_RSP,req->ident,rf_ok,6);rpoll(&f);signal_in(s,L2CAP_CONF_REQ,41,rf_peer,8);
+        command_out(s,rout(&f),L2CAP_CONF_RSP);
+        expected_frame(&f,rout(&f),0,RFCOMM_SABM|0x10,1,0,0,-1);
+        negotiate_receive(&f,7,1012,7);
+        expected_frame(&f,rout(&f),14,RFCOMM_UIH|0x10,1,0,0,5);
+        /* Give peer enough RFCOMM credits so controller ACL buffers are the active cap. */
+        rin(&f,14,RFCOMM_UIH|0x10,0,0,0,20);
+        s->automatic_credits=0;
+
+        uint8_t frame_data[1012];
+        for(unsigned i=0;i<sizeof(frame_data);++i)frame_data[i]=(uint8_t)(i*7u+c);
+        uint64_t serials[12]={0};
+        for(unsigned i=0;i<tx_window;++i) {
+            frame_data[0]=(uint8_t)i;
+            assert(bt_rfcomm_send(&f.client,frame_data,sizeof(frame_data),100000000,&serials[i])==1);
+        }
+        /* Window is full at tx_window (capped by controller ACL capacity). */
+        uint64_t extra=0;
+        assert(bt_rfcomm_send(&f.client,frame_data,sizeof(frame_data),100000000,&extra)==0);
+        /* Pump until all tx_window frames hit the wire simultaneously with zero NOCP yet. */
+        for(unsigned i=0;i<tx_window;++i) {
+            frame_data[0]=(uint8_t)i;
+            expected_frame(&f,rout(&f),14,RFCOMM_UIH,1,frame_data,sizeof(frame_data),-1);
+        }
+        unsigned sent_acl=0;
+        for(unsigned i=0;i<BT_ACL_TX_SLOTS;++i)sent_acl+=s->a.packets[i].state==BT_ACL_SENT;
+        assert(sent_acl==cap && sent_acl>BT_RFCOMM_DATA && s->a.credits==0 && !bt_rfcomm_result(&f.client));
+
+        /* One batched NOCP retiring 3 frames retires all 3 in ACL, L2CAP and RFCOMM in one step. */
+        const uint8_t nocp3[]={1,0x23,0,3,0};
+        event(&s->f,HCI_EV_NUM_COMP_PKTS,nocp3,sizeof(nocp3));
+        rpoll(&f);
+        assert(s->a.credits==3);
+        for(unsigned i=0;i<3;++i) {
+            const struct bt_rfcomm_buffer *done=bt_rfcomm_result(&f.client);
+            assert(done && done->serial==serials[i] && done->state==BT_RFCOMM_RETIRED);
+            assert(bt_rfcomm_release_result(&f.client,done->serial)==1);
+        }
+        assert(!bt_rfcomm_result(&f.client));
+
+        /* Refill the 3 freed slots so cap frames are again simultaneously in flight. */
+        for(unsigned i=0;i<3;++i) {
+            frame_data[0]=(uint8_t)(tx_window+i);
+            assert(bt_rfcomm_send(&f.client,frame_data,sizeof(frame_data),100000000,&serials[tx_window+i])==1);
+        }
+        for(unsigned i=0;i<3;++i) {
+            frame_data[0]=(uint8_t)(tx_window+i);
+            expected_frame(&f,rout(&f),14,RFCOMM_UIH,1,frame_data,sizeof(frame_data),-1);
+        }
+        sent_acl=0;
+        for(unsigned i=0;i<BT_ACL_TX_SLOTS;++i)sent_acl+=s->a.packets[i].state==BT_ACL_SENT;
+        assert(sent_acl==cap && s->a.credits==0);
+
+        /* Retire all remaining cap frames in one NOCP and close cleanly. */
+        const uint8_t nocp_rest[]={1,0x23,0,(uint8_t)cap,0};
+        event(&s->f,HCI_EV_NUM_COMP_PKTS,nocp_rest,sizeof(nocp_rest));
+        rpoll(&f);
+        assert(s->a.credits==cap);
+        for(unsigned i=3;i<tx_window+3;++i) {
+            const struct bt_rfcomm_buffer *done=bt_rfcomm_result(&f.client);
+            assert(done && done->serial==serials[i] && done->state==BT_RFCOMM_RETIRED);
+            assert(bt_rfcomm_release_result(&f.client,done->serial)==1);
+        }
+        assert(!bt_rfcomm_result(&f.client));
+        s->automatic_credits=1;
+        assert(bt_rfcomm_close(&f.client,100000000)==1);
+        expected_frame(&f,rout(&f),14,RFCOMM_DISC|0x10,1,0,0,-1);
+        rin(&f,14,RFCOMM_UA|0x10,1,0,0,-1);l2close(&f);
+        assert(bt_rfcomm_release(&f.client)==1 && !f.client.transmit && !f.registry.session[0]);
+    }
+}
 static void data_credit_and_close(void)
 {
     struct serial_fixture f;rsetup(&f);negotiate(&f,0);
@@ -415,6 +543,6 @@ int main(void)
     assert(sizeof(struct rfcomm_pn)==8 && sizeof(struct rfcomm_rpn)==8 && sizeof(struct rfcomm_msc)==2);
     data_credit_and_close();peer_close_and_collision();timeout_security_and_invalid();
     delayed_observation();grant_publication_and_close_bound();parameter_refusal();maximum_frames();
-    declared_receive_window();wide_credit_grants();coalesced_receive_window();
+    declared_receive_window();wide_credit_grants();coalesced_receive_window();declared_transmit_window();
     puts("RFCOMM source-byte framing/FCS, actual SDP/UART/HCI/ACL/L2CAP setup, independent credits, retained ownership, close, timers, security and malformed-frame checks passed.");return 0;
 }

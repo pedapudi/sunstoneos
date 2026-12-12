@@ -14,7 +14,8 @@ int bt_l2cap_storage_disjoint(const struct bt_l2cap *l, const void *p, size_t n)
 {
     return bt_range_disjoint_empty(l,sizeof(*l),p,n) &&
         bt_range_disjoint_empty(l->channels,l->channel_count*sizeof(*l->channels),p,n) &&
-        bt_range_disjoint_empty(l->links,l->acl ? l->acl->link_count*sizeof(*l->links) : 0,p,n);
+        bt_range_disjoint_empty(l->links,l->acl ? l->acl->link_count*sizeof(*l->links) : 0,p,n) &&
+        bt_range_disjoint_empty(l->tx_pool,l->tx_pool ? (size_t)l->tx_count*sizeof(*l->tx_pool) : 0,p,n);
 }
 static int outside(const struct bt_l2cap *q,const void *p,size_t n)
 {
@@ -55,13 +56,13 @@ static void confirmed(struct bt_l2cap_channel *c)
 {c->state=BT_L2CAP_CLOSED;c->completion=BT_L2CAP_CONFIRMED;c->timer=BT_L2CAP_TIMER_NONE;c->request_id=0;}
 static void quarantine(struct bt_l2cap_channel *c,enum bt_l2cap_channel_result reason)
 {c->state=BT_L2CAP_QUARANTINED;c->completion=reason;c->timer=BT_L2CAP_TIMER_NONE;}
-static struct bt_l2cap_pdu *pdu(struct bt_l2cap_pdu *pool,uint64_t serial)
+static struct bt_l2cap_pdu *pdu(struct bt_l2cap_pdu *pool,unsigned count,uint64_t serial)
 {
-    for(unsigned i=0;i<BT_L2CAP_PDUS;++i)if(pool[i].state!=BT_L2CAP_FREE && pool[i].serial==serial)return &pool[i];
+    for(unsigned i=0;i<count;++i)if(pool[i].state!=BT_L2CAP_FREE && pool[i].serial==serial)return &pool[i];
     return 0;
 }
-static struct bt_l2cap_pdu *free_pdu(struct bt_l2cap_pdu *pool)
-{for(unsigned i=0;i<BT_L2CAP_PDUS;++i)if(pool[i].state==BT_L2CAP_FREE)return &pool[i];return 0;}
+static struct bt_l2cap_pdu *free_pdu(struct bt_l2cap_pdu *pool,unsigned count)
+{for(unsigned i=0;i<count;++i)if(pool[i].state==BT_L2CAP_FREE)return &pool[i];return 0;}
 static int deadline(struct bt_l2cap *q,uint64_t *d)
 {
     uint64_t now=q->acl->hci->transport.now;
@@ -77,7 +78,7 @@ static int transport_deadline(struct bt_l2cap *q,uint64_t *d)
 static int emit(struct bt_l2cap *q,uint64_t link,unsigned cid,const uint8_t *bytes,size_t n,
                 uint64_t bound,unsigned application,uint64_t *serial)
 {
-    struct bt_l2cap_pdu *p=free_pdu(q->tx);
+    struct bt_l2cap_pdu *p=free_pdu(bt_l2cap_tx_pdus(q),bt_l2cap_tx_count(q));
     if(!p)return 0;
     if(q->next_serial==UINT64_MAX)return fault(q,BT_L2CAP_CAPACITY);
     *p=(struct bt_l2cap_pdu){.serial=q->next_serial++,.link=link,.deadline=bound,
@@ -102,8 +103,10 @@ static int request(struct bt_l2cap *q,struct bt_l2cap_channel *c,unsigned code,c
     if(c->used_ids[id/8]&(1u<<(id%8)))return BT_L2CAP_EXHAUSTED;
     if(q->links[li].rotation_broken && (q->links[li].local_used[id/8]&(1u<<(id%8))))return BT_L2CAP_EXHAUSTED;
     for(unsigned i=0;i<q->channel_count;++i)if(q->channels[i].link==c->link && q->channels[i].request_id==id)return 0;
-    for(unsigned i=0;i<BT_L2CAP_PDUS;++i)if(q->tx[i].state!=BT_L2CAP_FREE &&
-        q->tx[i].link==c->link && q->tx[i].request_id==id)return 0;
+    struct bt_l2cap_pdu *tx=bt_l2cap_tx_pdus(q);
+    const unsigned tx_count=bt_l2cap_tx_count(q);
+    for(unsigned i=0;i<tx_count;++i)if(tx[i].state!=BT_L2CAP_FREE &&
+        tx[i].link==c->link && tx[i].request_id==id)return 0;
     uint64_t serial,bound;if(transport_deadline(q,&bound)!=1)return -1;
     int r=command(q,c->link,code,id,p,n,bound,&serial);
     if(r==1) {
@@ -111,7 +114,7 @@ static int request(struct bt_l2cap *q,struct bt_l2cap_channel *c,unsigned code,c
         q->links[li].local_used[id/8]|=(uint8_t)(1u<<(id%8));c->used_ids[id/8]|=(uint8_t)(1u<<(id%8));
         c->request_code=code;c->request_id=id;c->timer=BT_L2CAP_TIMER_NONE;
         c->request_serial=serial;c->request_sent=0;c->request_after=0;
-        struct bt_l2cap_pdu *out=pdu(q->tx,serial);out->channel=c->generation;out->request_id=id;
+        struct bt_l2cap_pdu *out=pdu(tx,tx_count,serial);out->channel=c->generation;out->request_id=id;
     }
     return r;
 }
@@ -129,18 +132,27 @@ static int disconnect(struct bt_l2cap *q,struct bt_l2cap_channel *c)
 }
 static int initialize(struct bt_l2cap *q,struct bt_acl *a,uint16_t mtu,uint64_t timeout,uint64_t ertx,
                   int (*authorize)(void *,uint64_t,uint16_t,unsigned),void *context,const struct bt_h4_binding *bootstrap,
-                  struct bt_l2cap_link *links,struct bt_l2cap_channel *channels,unsigned count)
+                  struct bt_l2cap_link *links,struct bt_l2cap_channel *channels,unsigned count,
+                  struct bt_l2cap_pdu *tx_pool,unsigned tx_count)
 {
     if(!q || !a || !a->hci || a->hci->self!=a->hci || a->hci->acl_owner!=a || a->l2cap_owner ||
        q->state!=BT_L2CAP_OFF || a->state!=BT_ACL_ACTIVE || !authorize ||
        mtu<48 || mtu>BT_L2CAP_MTU || timeout<1000000 || timeout>60000000 || ertx<60000000 || ertx>300000000 ||
        !bt_acl_lower_disjoint(a,q,sizeof(*q)))return -1;
+    if((tx_pool != NULL) != (tx_count != 0))return -1;
+    if(tx_pool && tx_count < BT_L2CAP_PDUS)return -1;
     size_t link_bytes=a->link_count*sizeof(*links),channel_bytes=count*sizeof(*channels);
+    size_t tx_bytes=(size_t)tx_count*sizeof(*tx_pool);
     if(!count||count>BT_L2CAP_DYNAMIC_CIDS||!bt_classic_span(links,a->link_count,struct bt_l2cap_link)||
        !bt_classic_span(channels,count,struct bt_l2cap_channel)||
        !bt_range_disjoint(q,sizeof(*q),links,link_bytes)||!bt_range_disjoint(q,sizeof(*q),channels,channel_bytes)||
        !bt_range_disjoint(links,link_bytes,channels,channel_bytes)||
        !bt_acl_lower_disjoint(a,links,link_bytes)||!bt_acl_lower_disjoint(a,channels,channel_bytes))return -1;
+    if(tx_pool && (!bt_classic_span(tx_pool,tx_count,struct bt_l2cap_pdu) ||
+       !bt_range_disjoint(q,sizeof(*q),tx_pool,tx_bytes) ||
+       !bt_range_disjoint(links,link_bytes,tx_pool,tx_bytes) ||
+       !bt_range_disjoint(channels,channel_bytes,tx_pool,tx_bytes) ||
+       !bt_acl_lower_disjoint(a,tx_pool,tx_bytes)))return -1;
     if(bootstrap&&(bootstrap!=&a->hci->transport.binding||!bootstrap->firmware_generation||
         !bootstrap->uart_generation||SS_STACK_LOAD(bt_h4_binding.current, bootstrap->current)(bootstrap->context,bootstrap->firmware_generation,bootstrap->uart_generation)!=1))return -1;
     for(unsigned i=0;i<BT_ACL_TX_SLOTS;++i)if(a->packets[i].state!=BT_ACL_TX_FREE)return -1;
@@ -152,20 +164,28 @@ static int initialize(struct bt_l2cap *q,struct bt_acl *a,uint16_t mtu,uint64_t 
        a->hci->command!=BT_HCI_IDLE)return -1;
     for(unsigned i=0;i<a->link_count;++i)if(a->links[i].state!=BT_ACL_UNUSED &&
        a->links[i].state!=BT_ACL_CONNECTED && a->links[i].state!=BT_ACL_CLOSED)return -1;
-    *q=(struct bt_l2cap){.acl=a,.links=links,.channels=channels,.channel_count=count,.timeout_us=timeout,.ertx_us=ertx,.local_mtu=mtu,.next_channel=1,.next_cid=0x40,
+    *q=(struct bt_l2cap){.acl=a,.links=links,.channels=channels,.channel_count=count,
+        .tx_pool=tx_pool,.tx_count=tx_pool ? tx_count : BT_L2CAP_PDUS,
+        .timeout_us=timeout,.ertx_us=ertx,.local_mtu=mtu,.next_channel=1,.next_cid=0x40,
         .authorize=authorize,.context=context,.next_serial=1,.state=BT_L2CAP_ACTIVE};
     for(unsigned i=0;i<a->link_count;++i)links[i]=(struct bt_l2cap_link){.next_id=1,.assembling=BT_L2CAP_PDUS};
     for(unsigned i=0;i<count;++i)channels[i]=(struct bt_l2cap_channel){0};
+    for(unsigned i=0;i<tx_count;++i)tx_pool[i]=(struct bt_l2cap_pdu){0};
     a->l2cap_owner=q;return 1;
 }
 int bt_l2cap_init(struct bt_l2cap *q,struct bt_acl *a,uint16_t mtu,uint64_t timeout,uint64_t ertx,
                   int (*authorize)(void *,uint64_t,uint16_t,unsigned),void *context,
                   struct bt_l2cap_link *links,struct bt_l2cap_channel *channels,unsigned count)
-{return initialize(q,a,mtu,timeout,ertx,authorize,context,NULL,links,channels,count);}
+{return initialize(q,a,mtu,timeout,ertx,authorize,context,NULL,links,channels,count,NULL,0);}
+int bt_l2cap_init_with_tx(struct bt_l2cap *q,struct bt_acl *a,uint16_t mtu,uint64_t timeout,uint64_t ertx,
+                          int (*authorize)(void *,uint64_t,uint16_t,unsigned),void *context,
+                          struct bt_l2cap_link *links,struct bt_l2cap_channel *channels,unsigned count,
+                          struct bt_l2cap_pdu *tx_pool,unsigned tx_count)
+{return initialize(q,a,mtu,timeout,ertx,authorize,context,NULL,links,channels,count,tx_pool,tx_count);}
 int bt_l2cap_init_bootstrap(struct bt_l2cap *q,struct bt_acl *a,uint16_t mtu,uint64_t timeout,uint64_t ertx,
                   int (*authorize)(void *,uint64_t,uint16_t,unsigned),void *context,const struct bt_h4_binding *binding,
                   struct bt_l2cap_link *links,struct bt_l2cap_channel *channels,unsigned count)
-{return binding?initialize(q,a,mtu,timeout,ertx,authorize,context,binding,links,channels,count):-1;}
+{return binding?initialize(q,a,mtu,timeout,ertx,authorize,context,binding,links,channels,count,NULL,0):-1;}
 int bt_l2cap_open_with_mtu(struct bt_l2cap *q,uint64_t link,uint16_t psm,uint16_t receive_mtu,
                           uint64_t bound,uint64_t *identity)
 {
@@ -176,7 +196,7 @@ int bt_l2cap_open_with_mtu(struct bt_l2cap *q,uint64_t link,uint16_t psm,uint16_
     if(q->next_cid>0xffff || q->next_channel==UINT64_MAX)return BT_L2CAP_EXHAUSTED;
     for(unsigned i=0;i<q->channel_count;++i)if(q->channels[i].state==BT_L2CAP_UNUSED){slot=i;break;}
     if(slot==q->channel_count)return BT_L2CAP_EXHAUSTED;
-    if(!free_pdu(q->tx))return 0;
+    if(!free_pdu(bt_l2cap_tx_pdus(q),bt_l2cap_tx_count(q)))return 0;
     if(SS_STACK_LOAD(bt_l2cap.authorize, q->authorize)(q->context,link,psm,0)!=1)return -1;
     struct bt_l2cap_channel c={.generation=q->next_channel,.link=link,.deadline=bound,.local_cid=(uint16_t)q->next_cid,
         .psm=psm,.local_mtu=receive_mtu,.remote_mtu=672,.state=BT_L2CAP_CONNECTING};
@@ -201,7 +221,7 @@ int bt_l2cap_send(struct bt_l2cap *q,uint64_t identity,const uint8_t *p,size_t n
     struct bt_l2cap_channel *c=owned_channel(q,identity);
     if(!c || c->state!=BT_L2CAP_OPEN || !live(q,c->link) || n>c->remote_mtu)return -1;
     int result=emit(q,c->link,c->remote_cid,p,n,bound,1,serial);
-    if(result==1)pdu(q->tx,*serial)->channel=c->generation;return result;
+    if(result==1)pdu(bt_l2cap_tx_pdus(q),bt_l2cap_tx_count(q),*serial)->channel=c->generation;return result;
 }
 int bt_l2cap_release_channel(struct bt_l2cap *q,uint64_t identity)
 {
@@ -210,8 +230,10 @@ int bt_l2cap_release_channel(struct bt_l2cap *q,uint64_t identity)
     if(!c || c->state!=BT_L2CAP_CLOSED || c->completion!=BT_L2CAP_CONFIRMED)return -1;
     unsigned li=link_index(q,c->link);
     if(li==q->acl->link_count || q->links[li].assembling!=BT_L2CAP_PDUS)return 0;
-    for(unsigned i=0;i<BT_L2CAP_PDUS;++i)if((q->tx[i].state!=BT_L2CAP_FREE && q->tx[i].channel==identity) ||
-        (q->rx[i].state!=BT_L2CAP_FREE && q->rx[i].channel==identity))return 0;
+    struct bt_l2cap_pdu *tx=bt_l2cap_tx_pdus(q);
+    const unsigned tx_count=bt_l2cap_tx_count(q);
+    for(unsigned i=0;i<tx_count;++i)if(tx[i].state!=BT_L2CAP_FREE && tx[i].channel==identity)return 0;
+    for(unsigned i=0;i<BT_L2CAP_PDUS;++i)if(q->rx[i].state!=BT_L2CAP_FREE && q->rx[i].channel==identity)return 0;
     *c=(struct bt_l2cap_channel){0};return 1;
 }
 /* Parse complete TLVs before updating either direction's negotiated MTU.
@@ -343,15 +365,15 @@ static int peer_request(struct bt_l2cap *q,struct bt_l2cap_pdu *rx,const uint8_t
             requests[i].sequence<=cache->sequence)rotated=0;
         if(!rotated) {
             if(cache->length!=n+4 || !equal(cache->request,cmd,n+4))return fault(q,BT_L2CAP_PROTOCOL);
-            if(pdu(q->tx,cache->reply_serial))return 1;
+            if(pdu(bt_l2cap_tx_pdus(q),bt_l2cap_tx_count(q),cache->reply_serial))return 1;
             uint64_t bound;if(transport_deadline(q,&bound)!=1)return -1;
             int result=emit(q,rx->link,1,cache->reply,cache->reply_length,bound,0,&cache->reply_serial);
-            if(result==1)pdu(q->tx,cache->reply_serial)->channel=cache->channel;return result;
+            if(result==1)pdu(bt_l2cap_tx_pdus(q),bt_l2cap_tx_count(q),cache->reply_serial)->channel=cache->channel;return result;
         }
-        if(pdu(q->tx,cache->reply_serial))return 0;
+        if(pdu(bt_l2cap_tx_pdus(q),bt_l2cap_tx_count(q),cache->reply_serial))return 0;
     }
     if(q->links[li].peer_sequence==UINT64_MAX)return fault(q,BT_L2CAP_CAPACITY);
-    if(!free_pdu(q->tx))return 0;
+    if(!free_pdu(bt_l2cap_tx_pdus(q),bt_l2cap_tx_count(q)))return 0;
     unsigned code=cmd[0],id=cmd[1],rn=0;const uint8_t *p=cmd+4;
     uint8_t reply[BT_L2CAP_SIGNAL_MTU]={0};reply[0]=(uint8_t)(code+1);reply[1]=(uint8_t)id;
     struct bt_l2cap_channel *c=0,updated={0};unsigned slot=q->channel_count;
@@ -421,7 +443,7 @@ static int peer_request(struct bt_l2cap *q,struct bt_l2cap_pdu *rx,const uint8_t
     if(r!=1)return r;
     if(c) {
         if(code==4 && !(get16(p+2)&1) && !get16(reply+8))updated.output_serial=serial;
-        *c=updated;pdu(q->tx,serial)->channel=c->generation;
+        *c=updated;pdu(bt_l2cap_tx_pdus(q),bt_l2cap_tx_count(q),serial)->channel=c->generation;
         if(code==2){++q->next_channel;++q->next_cid;}
     }
     cache->channel=c ? c->generation : 0;cache->link=rx->link;cache->reply_serial=serial;cache->sequence=++q->links[li].peer_sequence;cache->length=n+4;cache->reply_length=rn;
@@ -490,7 +512,7 @@ static int receive_acl(struct bt_l2cap *q,const struct bt_h4_record *record)
     struct bt_l2cap_pdu *r;
     if(pb==2) {
         if(q->links[li].assembling!=BT_L2CAP_PDUS)return fault(q,BT_L2CAP_PROTOCOL);
-        r=free_pdu(q->rx);if(!r)return 0;
+        r=free_pdu(q->rx,BT_L2CAP_PDUS);if(!r)return 0;
         uint64_t bound;if(deadline(q,&bound)!=1)return -1;
         if(q->next_serial==UINT64_MAX)return fault(q,BT_L2CAP_CAPACITY);
         *r=(struct bt_l2cap_pdu){.serial=q->next_serial++,.link=q->acl->links[li].generation,
@@ -520,9 +542,11 @@ static int receive_acl(struct bt_l2cap *q,const struct bt_h4_record *record)
 }
 static int lower_results(struct bt_l2cap *q)
 {
+    struct bt_l2cap_pdu *tx=bt_l2cap_tx_pdus(q);
+    const unsigned tx_count=bt_l2cap_tx_count(q);
     /* Inspect submission progress without releasing the lower owner early. */
     for(unsigned i=0;i<BT_ACL_TX_SLOTS;++i)if(q->fragments[i].acl_serial) {
-        struct bt_l2cap_fragment *f=&q->fragments[i];struct bt_l2cap_pdu *p=pdu(q->tx,f->pdu_serial);
+        struct bt_l2cap_fragment *f=&q->fragments[i];struct bt_l2cap_pdu *p=pdu(tx,tx_count,f->pdu_serial);
         if(!p)return fault(q,BT_L2CAP_OWNERSHIP);
         for(unsigned j=0;j<BT_ACL_TX_SLOTS;++j)if(q->acl->packets[j].serial==f->acl_serial &&
             q->acl->packets[j].state!=BT_ACL_TX_FREE) {
@@ -547,18 +571,17 @@ static int lower_results(struct bt_l2cap *q)
             break;
         }
     }
-    const struct bt_acl_packet *done=bt_acl_result(q->acl);
-    if(done) {
+    for(const struct bt_acl_packet *done;(done=bt_acl_result(q->acl));) {
         struct bt_l2cap_fragment *f=0;
         for(unsigned i=0;i<BT_ACL_TX_SLOTS;++i)if(q->fragments[i].acl_serial==done->serial){f=&q->fragments[i];break;}
         if(!f)return fault(q,BT_L2CAP_OWNERSHIP);
-        struct bt_l2cap_pdu *p=pdu(q->tx,f->pdu_serial);if(!p || !p->leases)return fault(q,BT_L2CAP_OWNERSHIP);
+        struct bt_l2cap_pdu *p=pdu(tx,tx_count,f->pdu_serial);if(!p || !p->leases)return fault(q,BT_L2CAP_OWNERSHIP);
         if(done->state!=BT_ACL_CREDIT_RETIRED || done->uncertain)p->failed=1;
         if(bt_acl_release(q->acl,done->serial)!=1)return fault(q,BT_L2CAP_LOWER);
         --p->leases;f->acl_serial=0;
     }
-    for(unsigned i=0;i<BT_L2CAP_PDUS;++i) {
-        struct bt_l2cap_pdu *p=&q->tx[i];if(p->state!=BT_L2CAP_TRANSMITTING)continue;
+    for(unsigned i=0;i<tx_count;++i) {
+        struct bt_l2cap_pdu *p=&tx[i];if(p->state!=BT_L2CAP_TRANSMITTING)continue;
         if(!live(q,p->link)) {p->failed=1;p->cursor=p->length;}
         if(p->application)for(unsigned k=0;k<q->channel_count;++k) {
             const struct bt_l2cap_channel *c=&q->channels[k];
@@ -576,43 +599,52 @@ static int lower_results(struct bt_l2cap *q)
 }
 static int transmit(struct bt_l2cap *q)
 {
-    struct bt_l2cap_pdu *p=0;
-    for(unsigned i=0;i<BT_L2CAP_PDUS;++i)if(q->tx[i].state==BT_L2CAP_TRANSMITTING &&
-       q->tx[i].cursor<q->tx[i].length && (!p || q->tx[i].serial<p->serial))p=&q->tx[i];
-    if(!p || !live(q,p->link))return 1;
-    if(p->request_id && !p->cursor) {
-        struct bt_l2cap_channel *c=owned_channel(q,p->channel);
-        unsigned li=link_index(q,p->link);
-        if(li==q->acl->link_count)return fault(q,BT_L2CAP_OWNERSHIP);
-        if(!c || !waiting(c) || c->request_id!=p->request_id || c->request_serial!=p->serial) {
-            /* This ID never reached the lower owner. Do not count its enqueue
-             * as evidence of the complete wire rotation required for reuse. */
-            q->links[li].rotation_broken=1;p->state=BT_L2CAP_FREE;return 1;
+    struct bt_l2cap_pdu *tx=bt_l2cap_tx_pdus(q);
+    const unsigned tx_count=bt_l2cap_tx_count(q);
+    for(;;) {
+        struct bt_l2cap_pdu *p=0;
+        for(unsigned i=0;i<tx_count;++i)if(tx[i].state==BT_L2CAP_TRANSMITTING &&
+           tx[i].cursor<tx[i].length && (!p || tx[i].serial<p->serial))p=&tx[i];
+        if(!p || !live(q,p->link))return 1;
+        if(p->request_id && !p->cursor) {
+            struct bt_l2cap_channel *c=owned_channel(q,p->channel);
+            unsigned li=link_index(q,p->link);
+            if(li==q->acl->link_count)return fault(q,BT_L2CAP_OWNERSHIP);
+            if(!c || !waiting(c) || c->request_id!=p->request_id || c->request_serial!=p->serial) {
+                /* This ID never reached the lower owner. Do not count its enqueue
+                 * as evidence of the complete wire rotation required for reuse. */
+                q->links[li].rotation_broken=1;p->state=BT_L2CAP_FREE;continue;
+            }
+            if(c->request_reused && q->links[li].rotation_broken)return fault(q,BT_L2CAP_CAPACITY);
         }
-        if(c->request_reused && q->links[li].rotation_broken)return fault(q,BT_L2CAP_CAPACITY);
-    }
-    if(p->application)for(unsigned k=0;k<q->channel_count;++k) {
-        const struct bt_l2cap_channel *c=&q->channels[k];
-        if(c->generation==p->channel && c->state!=BT_L2CAP_OPEN) {
-            p->failed=1;
-            if(!p->cursor){p->cursor=p->length;p->state=BT_L2CAP_FAILED;return 1;}
+        if(p->application)for(unsigned k=0;k<q->channel_count;++k) {
+            const struct bt_l2cap_channel *c=&q->channels[k];
+            if(c->generation==p->channel && c->state!=BT_L2CAP_OPEN) {
+                p->failed=1;
+                if(!p->cursor){p->cursor=p->length;p->state=BT_L2CAP_FAILED;p=0;break;}
+            }
         }
+        if(!p)continue;
+        struct bt_l2cap_fragment *f=0;
+        for(unsigned i=0;i<BT_ACL_TX_SLOTS;++i)if(!q->fragments[i].acl_serial){f=&q->fragments[i];break;}
+        if(!f)return 1;
+        size_t n=p->length-p->cursor;if(n>q->acl->mtu)n=q->acl->mtu;
+        uint64_t serial;int r=bt_acl_submit(q->acl,p->link,p->cursor ? 1 : 2,p->bytes+p->cursor,n,p->deadline,&serial);
+        if(r<0)return fault(q,BT_L2CAP_LOWER);
+        if(r!=1)return 1;
+        *f=(struct bt_l2cap_fragment){.acl_serial=serial,.pdu_serial=p->serial,.length=n};
+        p->cursor+=n;++p->leases;
     }
-    struct bt_l2cap_fragment *f=0;
-    for(unsigned i=0;i<BT_ACL_TX_SLOTS;++i)if(!q->fragments[i].acl_serial){f=&q->fragments[i];break;}
-    if(!f)return 1;
-    size_t n=p->length-p->cursor;if(n>q->acl->mtu)n=q->acl->mtu;
-    uint64_t serial;int r=bt_acl_submit(q->acl,p->link,p->cursor ? 1 : 2,p->bytes+p->cursor,n,p->deadline,&serial);
-    if(r<0)return fault(q,BT_L2CAP_LOWER);
-    if(r==1){*f=(struct bt_l2cap_fragment){.acl_serial=serial,.pdu_serial=p->serial,.length=n};
-        p->cursor+=n;++p->leases;}
-    return 1;
 }
 int bt_l2cap_step(struct bt_l2cap *q,unsigned budget,uint64_t bound)
 {
     if(!q || q->state!=BT_L2CAP_ACTIVE || !bound || !budget || budget>BT_H4_BUDGET)return -1;
+    struct bt_l2cap_pdu *tx=bt_l2cap_tx_pdus(q);
+    const unsigned tx_count=bt_l2cap_tx_count(q);
+    for(unsigned i=0;i<tx_count;++i) {
+        if(tx[i].state==BT_L2CAP_TRANSMITTING && bound>tx[i].deadline)bound=tx[i].deadline;
+    }
     for(unsigned i=0;i<BT_L2CAP_PDUS;++i) {
-        if(q->tx[i].state==BT_L2CAP_TRANSMITTING && bound>q->tx[i].deadline)bound=q->tx[i].deadline;
         if((q->rx[i].state==BT_L2CAP_PARTIAL || q->rx[i].state==BT_L2CAP_SIGNAL) && bound>q->rx[i].deadline)bound=q->rx[i].deadline;
     }
     if(q->acl->hci->transport.now>=bound)
@@ -660,27 +692,28 @@ int bt_l2cap_step(struct bt_l2cap *q,unsigned budget,uint64_t bound)
     const int result=transmit(q);
     return result<0 ? step_failure(q,result,BT_L2CAP_FAULT_TRANSMIT) : result;
 }
-static const struct bt_l2cap_pdu *oldest(const struct bt_l2cap_pdu *pool,unsigned receive)
+static const struct bt_l2cap_pdu *oldest(const struct bt_l2cap_pdu *pool,unsigned count,unsigned receive)
 {
     const struct bt_l2cap_pdu *p=0;
-    for(unsigned i=0;i<BT_L2CAP_PDUS;++i)if((receive ? pool[i].state==BT_L2CAP_RECEIVED :
+    for(unsigned i=0;i<count;++i)if((receive ? pool[i].state==BT_L2CAP_RECEIVED :
        pool[i].state==BT_L2CAP_COMPLETED || pool[i].state==BT_L2CAP_FAILED) && (!p || pool[i].serial<p->serial))p=&pool[i];
     return p;
 }
 const struct bt_l2cap_pdu *bt_l2cap_receive(const struct bt_l2cap *q)
-{return q && q->state!=BT_L2CAP_OFF ? oldest(q->rx,1) : 0;}
+{return q && q->state!=BT_L2CAP_OFF ? oldest(q->rx,BT_L2CAP_PDUS,1) : 0;}
 const struct bt_l2cap_pdu *bt_l2cap_result(const struct bt_l2cap *q)
-{return q && q->state!=BT_L2CAP_OFF ? oldest(q->tx,0) : 0;}
+{return q && q->state!=BT_L2CAP_OFF ? oldest(bt_l2cap_tx_pdus_const(q),bt_l2cap_tx_count(q),0) : 0;}
 int bt_l2cap_release_receive(struct bt_l2cap *q,uint64_t serial)
 {
     if(!q || q->state!=BT_L2CAP_ACTIVE)return -1;
-    struct bt_l2cap_pdu *p=pdu(q->rx,serial);if(!p || p->state!=BT_L2CAP_RECEIVED)return -1;
+    struct bt_l2cap_pdu *p=pdu(q->rx,BT_L2CAP_PDUS,serial);if(!p || p->state!=BT_L2CAP_RECEIVED)return -1;
     p->state=BT_L2CAP_FREE;return 1;
 }
 int bt_l2cap_release_result(struct bt_l2cap *q,uint64_t serial)
 {
     if(!q || q->state!=BT_L2CAP_ACTIVE)return -1;
-    struct bt_l2cap_pdu *p=pdu(q->tx,serial);if(!p || (p->state!=BT_L2CAP_COMPLETED && p->state!=BT_L2CAP_FAILED))return -1;
+    struct bt_l2cap_pdu *p=pdu(bt_l2cap_tx_pdus(q),bt_l2cap_tx_count(q),serial);
+    if(!p || (p->state!=BT_L2CAP_COMPLETED && p->state!=BT_L2CAP_FAILED))return -1;
     p->state=BT_L2CAP_FREE;return 1;
 }
 const struct bt_h4_record *bt_l2cap_other(const struct bt_l2cap *q)

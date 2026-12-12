@@ -171,6 +171,20 @@ static void confirmation_lengths(void)
     memset(p,0,sizeof(p));p[2]=1;
     assert(length_case(&w,13,0x1805,p,5)==AIC8800_CODEC_OK&&last_event==AIC8800_WIFI_EVENT_STATION&&w.link==AIC8800_WIFI_LINK_DOWN);
     length_refused(&w,13,0x1805,p,4);
+    /* MM_CONNECTION_LOSS_IND: single inst_nbr byte. */
+    memset(p,0,sizeof(p));p[0]=1;
+    assert(length_case(&w,13,0x0043,p,1)==AIC8800_CODEC_OK&&last_event==AIC8800_WIFI_EVENT_STATION&&w.link==AIC8800_WIFI_LINK_DOWN);
+    length_refused(&w,13,0x0043,p,0);
+    /* MM_PKTLOSS_IND: vif_index, pad, 6-byte BSSID, 4-byte num_packets. */
+    memset(p,0,sizeof(p));p[0]=1;for(unsigned i=0;i<6;++i)p[2+i]=(uint8_t)(0x22+i);put32(p+8,16);
+    {
+        memset(&w,0,sizeof(w));assert(aic8800_wifi_init(&w,&length_config));assert(aic8800_wifi_claim(&w,&transport,1,100000,1));
+        w.state=AIC8800_WIFI_READY;w.vif=1;w.link=AIC8800_WIFI_SECURED;for(unsigned i=0;i<6;++i)w.target.bssid[i]=(uint8_t)(0x22+i);
+        struct aic8800_sdio_response r={.has_message=1,.message_id=0x0060,.parameter_bytes=12,.parameters=p};
+        assert(aic8800_wifi_response(&w,&transport,&r,2,&last_event)==AIC8800_CODEC_OK&&w.pktloss_detected&&w.pktloss_count==16);
+        r.parameter_bytes=11;
+        assert(aic8800_wifi_response(&w,&transport,&r,2,&last_event)==AIC8800_CODEC_MALFORMED&&w.state==AIC8800_WIFI_FAULT);
+    }
 
     /* MM_KEY_ADD_CFM: status and hw_key_idx. The board's firmware sends these two bytes alone (run 6, entry
      * 1794745255109339882-f869332f); the reference struct's two alignment bytes are not read. */
@@ -219,6 +233,10 @@ static unsigned agreement_records(uint8_t records[][1024],uint16_t *ids,uint16_t
     (void)RECORD(0x1001,2);
     for(unsigned v=1;v<=2;++v)for(unsigned reassoc=0;reassoc<2;++reassoc){uint8_t *q=RECORD(0x1805,5);q[0]=3;q[2]=(uint8_t)v;q[4]=(uint8_t)reassoc;}
     (void)RECORD(0x1805,3);
+    for(unsigned v=1;v<=2;++v){uint8_t *q=RECORD(0x0043,1);q[0]=(uint8_t)v;}
+    (void)RECORD(0x0043,0);
+    for(unsigned v=1;v<=2;++v){uint8_t *q=RECORD(0x0060,12);q[0]=(uint8_t)v;put32(q+8,4);}
+    (void)RECORD(0x0060,11);
     for(unsigned v=1;v<=2;++v)for(unsigned roamed=0;roamed<2;++roamed)for(unsigned status=0;status<2;++status){
         uint8_t *q=RECORD(0x1802,900);q[0]=(uint8_t)status;q[8]=(uint8_t)roamed;q[9]=(uint8_t)v;}
     (void)RECORD(0x1802,100);
@@ -228,8 +246,8 @@ static unsigned agreement_records(uint8_t records[][1024],uint16_t *ids,uint16_t
 }
 static void claim_agreement(void)
 {
-    static uint8_t records[96][1024];static uint16_t ids[96],bytes[96];
-    const unsigned count=agreement_records(records,ids,bytes);assert(count<=96);
+    static uint8_t records[112][1024];static uint16_t ids[112],bytes[112];
+    const unsigned count=agreement_records(records,ids,bytes);assert(count<=112);
     static const enum aic8800_wifi_state states[]={AIC8800_WIFI_PREPARING,AIC8800_WIFI_REQUEST,AIC8800_WIFI_WAITING,
         AIC8800_WIFI_READY,AIC8800_WIFI_SCAN_DONE};
     static const uint16_t sent[]={0x7b,0x80,0x77,0x69,0x73,0,4,0x1400,0x1402,0x7e,2,0x65,6,0x1000,0x1800,0x1803,0x75};

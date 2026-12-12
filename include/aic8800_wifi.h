@@ -112,8 +112,9 @@ struct aic8800_wifi {
     /* Configured power save once the version reports the feature, else OFF. */
     uint8_t power_mode;
     /* A liveness request (aic8800_wifi_probe) in flight, which leaves the link up for data; and set when the firmware
-     * confirms one. */
-    uint8_t probing, probe_answered;
+     * confirms one. pktloss_detected is set by MM_PKTLOSS_IND on the associated AP until the next connect. */
+    uint8_t probing, probe_answered, pktloss_detected;
+    uint32_t pktloss_count;
     /* The answers to probes, the last AIC8800_WIFI_ANSWERS kept (answer n, counting from 0, at n % AIC8800_WIFI_ANSWERS),
      * and how many came: the firmware's rate_info for the station's transmissions (hal_desc.h union
      * rwnx_rate_ctrl_info: MCS bits 6:0, bandwidth 8:7, guard interval and preamble 10:9, format 13:11, retries

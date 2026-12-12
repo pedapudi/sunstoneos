@@ -164,7 +164,11 @@ struct aic8800_sdio_transport {
      * registers 1 to 4 before and after the wake request, the reads the wake took, and flags: 1 ran, 2 the chip
      * cleared the wake request, 4 the firmware answered the liveness request that follows. stage: 0 not run, 1 reading
      * before, 2 waking, 3 reading after, 4 done. */
-    struct { uint8_t stage, index, before[4], after[4], wake_reads, flags, answer; } probe;
+    struct { uint8_t stage, index, before[4], after[4], wake_reads, flags, answer, hold_answered; } probe;
+    /* Set when a TX stall expired after the firmware answered MM_GET_STA_INFO_REQ during that
+     * hold: the SDIO chip is alive and only the wireless data path stalled, so the owner
+     * disconnects and reassociates instead of faulting the transport. */
+    uint8_t data_link_lost;
     /* Set by the owner: data flow control as it was at run 2ce0ccea (the last upload of 4 MiB that completed), for a
      * comparison with the current one in one image. A data frame goes whenever the chip's free count is above the
      * reserve; no frame cap. probe.answer: the stall
@@ -178,8 +182,8 @@ struct aic8800_sdio_transport {
     struct { uint8_t starting, asleep, received, reads, writes, resume, setup_awake, runtime_awake;
         uint64_t active_at; uint32_t sleeps, wakes, missed; } power;
     /* Function 1 register 1 as read after a receive status with bit 7 (the chip's soft interrupt), less bit 0, to
-     * write back (aicwf_sdio.c aicwf_sdio_hal_irqhandler). */
-    uint8_t soft_pending;
+     * write back (aicwf_sdio.c aicwf_sdio_hal_irqhandler), and whether SOFT_CLEAR already triggered one status re-read. */
+    uint8_t soft_pending, soft_reread;
     /* CMD53 buffers, whole 64-byte lines each: descriptor DMA reaches them and cache maintenance covers them. */
     _Alignas(64) uint8_t tx[AIC8800_TRANSPORT_TX_BYTES];
     _Alignas(64) uint8_t rx[AIC8800_TRANSPORT_RX_BYTES];

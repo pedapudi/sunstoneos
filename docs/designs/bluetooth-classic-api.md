@@ -61,12 +61,17 @@ Borrow an event with `ss_classic_event` and release it with
 if it needs to retain a report. Releasing a bond event clears its key from
 the queue. The application submits a HID output report or an SPP frame with
 `ss_classic_send`, sizing frames to the negotiated maximum returned by
-`ss_classic_tx_mtu()` once `SS_CLASSIC_CONNECTED` arrives. For SPP, once the
-owner copies the frame into an RFCOMM transmit slot, `ss_classic_send` accepts
-the next frame while earlier frames remain in flight (up to `BT_RFCOMM_DATA`
-frames concurrently), and the owner publishes `SS_CLASSIC_TRANSMITTED` in
-order as the controller retires each frame. Disconnect waits for channel and
-ACL retirement.
+`ss_classic_tx_mtu()` once `SS_CLASSIC_CONNECTED` arrives. For SPP, the
+application declares its outbound frame window in `transmit_slots` (defaulting
+to `events` in `SS_BLUETOOTH_CLASSIC_PROFILES`, or set independently with
+`SS_BLUETOOTH_CLASSIC_PROFILES_TX`). The owner bounds that window by the
+controller's reported Classic ACL buffer count (and `BT_ACL_TX_SLOTS`),
+allocates the RFCOMM transmit slots and matching L2CAP transmit PDU storage
+from the shared ledger, and accepts the next `ss_classic_send` frame as soon
+as the previous frame enters an RFCOMM transmit slot. The owner publishes
+`SS_CLASSIC_TRANSMITTED` in order as the controller retires each frame via
+HCI `Number Of Completed Packets`. Disconnect waits for channel and ACL
+retirement.
 
 The HID adaptation uses ESP-IDF v5.5.1 Bluedroid's HIDP dispatch and connection
 order. The assigned channels and their connection order follow HID Profile

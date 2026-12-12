@@ -58,14 +58,13 @@ def decode(payload):
             'path': paths,
         }
     if len(payload) > MEASURED_SIZE:
-        (local, remote, mtu, window, controller_mtu, controller_credits, acl_peak, reserved,
+        (local, remote, mtu, window, controller_mtu, controller_credits, acl_peak, tx_window,
          frames, grant_frames, grants, empty_windows, empty_us, empty_max_us) = SPP_MEASUREMENT.unpack_from(
             payload, MEASURED_SIZE)
-        if reserved:
-            raise ValueError('Unexpected reserved SPP measurement value.')
         record['stream']['flow'] = {
             'l2cap_rx_mtu': local, 'l2cap_tx_mtu': remote, 'rfcomm_mtu': mtu,
-            'rfcomm_receive_slots': window, 'rfcomm_rx_frames': frames,
+            'rfcomm_receive_slots': window, 'rfcomm_transmit_slots': tx_window,
+            'rfcomm_rx_frames': frames,
             'rfcomm_credit_grant_frames': grant_frames, 'rfcomm_credits_granted': grants,
             'rfcomm_empty_credit_windows': empty_windows, 'rfcomm_empty_credit_us': empty_us,
             'rfcomm_empty_credit_max_us': empty_max_us,
@@ -104,6 +103,8 @@ def failures(result):
             if (not 23 <= flow['rfcomm_mtu'] or
                     flow['rfcomm_mtu'] >= min(flow['l2cap_rx_mtu'], flow['l2cap_tx_mtu']) or
                     flow['hci_acl_sampled_tx_peak'] > flow['hci_acl_tx_slots'] or
+                    (flow['rfcomm_transmit_slots'] and
+                     flow['rfcomm_transmit_slots'] > flow['hci_acl_tx_slots']) or
                     flow['rfcomm_empty_credit_max_us'] > flow['rfcomm_empty_credit_us'] or
                     not stream['first_bytes'] <= flow['rfcomm_mtu'] or
                     (stream.get('direction') != 'tx' and

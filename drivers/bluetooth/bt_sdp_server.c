@@ -289,8 +289,10 @@ static void maintain(struct bt_sdp_server *s,struct bt_sdp_server_session *q)
     if(!c || c->link!=q->link || c->psm!=1){q->error=BT_SDP_SERVER_IDENTITY;return;}
     if(q->tx_serial) {
         const struct bt_l2cap_pdu *p=0;
-        for(unsigned i=0;i<BT_L2CAP_PDUS;++i)if(s->l2cap->tx[i].state!=BT_L2CAP_FREE &&
-          s->l2cap->tx[i].serial==q->tx_serial)p=&s->l2cap->tx[i];
+        const struct bt_l2cap_pdu *tx=bt_l2cap_tx_pdus_const(s->l2cap);
+        const unsigned tx_count=bt_l2cap_tx_count(s->l2cap);
+        for(unsigned i=0;i<tx_count;++i)if(tx[i].state!=BT_L2CAP_FREE &&
+          tx[i].serial==q->tx_serial)p=&tx[i];
         if(!p || p->channel!=q->channel){q->error=BT_SDP_SERVER_IDENTITY;return;}
         if(p->state==BT_L2CAP_COMPLETED) {
             if(s->l2cap->acl->hci->transport.now>=q->deadline)q->error=BT_SDP_SERVER_EXPIRED;

@@ -8,10 +8,10 @@
 static const uint8_t serial_payload[] = {0x53, 0x75, 0x6e, 0x73, 0x74, 0x6f, 0x6e, 0x65};
 static const uint8_t keyboard[] = {1, 0, 0, 4, 0, 0, 0, 0, 0};
 static const uint8_t gamepad[] = {2, 1, 2, 0xfd};
-enum { CLOSE_US = 5000000, LINK_CLOSE_US = 1000000, DEVICE_INITIATES_HID = 0x80 };
+enum { CLOSE_US = 5000000, LINK_CLOSE_US = 1000000, DEVICE_INITIATES_HID = 0x80, SPP_WINDOW = 32 };
 /* One peer, two HID channels plus concurrent SDP, one saved identity, and a 32-frame
- * receive window (~32 KiB, ~120 ms at 3-DH5) so sustained SPP coalesces credit grants. */
-SS_BLUETOOTH_CLASSIC_PROFILES(1, 3, 1, SS_CLASSIC_HID | SS_CLASSIC_SPP, 32, SS_CLASSIC_SPP_FRAME_MAX);
+ * window (~32 KiB, ~120 ms at 3-DH5) for coalesced RX grants and controller-bounded TX. */
+SS_BLUETOOTH_CLASSIC_PROFILES(1, 3, 1, SS_CLASSIC_HID | SS_CLASSIC_SPP, SPP_WINDOW, SS_CLASSIC_SPP_FRAME_MAX);
 
 struct fixture_input {
     uint8_t uuid[16], profile, inquiry_periods;
@@ -86,7 +86,7 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
     uint32_t expected_tx = sizeof(serial_payload);
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
     uint32_t tx_stream = 0, tx_queued = 0, tx_mtu = 0;
-    uint32_t tx_inflight[8] = {0};
+    uint32_t tx_inflight[SPP_WINDOW] = {0};
     unsigned tx_head = 0, tx_tail = 0;
     static uint8_t tx_frame[SS_CLASSIC_SPP_FRAME_MAX];
 #endif
@@ -222,7 +222,7 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
                 if (tx_stream) {
                     if (tx_head == tx_tail) { result.status = 9; break; }
-                    const uint32_t chunk = tx_inflight[tx_tail++ & 7u];
+                    const uint32_t chunk = tx_inflight[tx_tail++ % SPP_WINDOW];
                     result.data_us = now() - started;
                     if (!result.serial_out) {
                         speed.first_bytes = chunk;
@@ -256,7 +256,7 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
         }
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
         while (!result.status && tx_stream && tx_mtu && result.connected && !closing &&
-               tx_queued < tx_stream && tx_head - tx_tail < 8u) {
+               tx_queued < tx_stream && tx_head - tx_tail < SPP_WINDOW) {
             const uint64_t at = now();
             if (at >= deadline) { result.status = 9; break; }
             const uint32_t remaining = tx_stream - tx_queued;
@@ -265,7 +265,7 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
             const int sent = ss_classic_send(tx_frame, chunk, deadline - at);
             if (sent < 0) { result.status = 9; break; }
             if (!sent) break;
-            tx_inflight[tx_head++ & 7u] = chunk;
+            tx_inflight[tx_head++ % SPP_WINDOW] = chunk;
             tx_queued += chunk;
         }
 #endif
