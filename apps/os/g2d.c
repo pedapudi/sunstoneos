@@ -14,6 +14,7 @@ static struct os_obs_device observed;
 static struct ss_obs_writer observed_clock;
 #endif
 #include "os.h"
+#include "a733_rt_partition.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
 #include "../board/application.h"
@@ -947,7 +948,7 @@ int os_g2d_start(void)
      * grounds. The call takes effect only before the power service first runs. */
     settled_supply=(unsigned)a733_power_domains_settled_supply(&providers.domains);
     owner=xTaskCreateStaticAffinitySet(os_g2d_task,"os-g2d",sizeof(owner_stack)/sizeof(owner_stack[0]),NULL,4,
-        owner_stack,&owner_tcb,A733_SMP_SERVICE_MASK);
+        owner_stack,&owner_tcb,a733_rt_effective_service_mask());
     return owner!=NULL;
 }
 

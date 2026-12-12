@@ -368,154 +368,158 @@ more than in the idle phase.
 
 ### A declared real-time core set keeps a private L3 way group
 
-Status: **approved design**, not implemented; it follows the landing of the
-line-per-core change above. It replaces the measurement options
-`SUNSTONE_LATENCY_L3_PARTITION` and `SUNSTONE_LATENCY_STREAM_MASK` with a
-declaration in the application's code and the board description.
+Status: **qualified** on the A733 (board measurement below). Applications declare real-time cores through `ss_rt_cores`
+([include/sunstone_rt.h](../../include/sunstone_rt.h)), and the OS derives the
+DSU L3 way split, programs the partition at EL3 boot, keeps bulk work and
+services off the declared cores, and reports the active state and per-class
+latency bounds in the system-information registry.
 
-#### What the partition gives and costs
+#### Hardware registers and way-group derivation
 
-The A733's DynamIQ Shared Unit (DSU) splits its 1 MiB, 16-way L3 into four way
-groups of 256 KiB. `CLUSTERPARTCR_EL1` makes a group private to a scheme ID, and
-each core's `CLUSTERTHREADSID_EL1` selects its scheme. A private group changes
-only victim selection: a core allocates only into its scheme's groups, and a
-lookup still hits in any way.
+The A733 DynamIQ Shared Unit (DSU) holds a 1 MiB, 16-way unified L3 cache with
+64-byte lines and 1024 sets (`CCSIDR` `0x707fe07a`). Per the Arm DynamIQ Shared
+Unit Technical Reference Manual r3p0 (`100453_0300_00_en`, matching r4p1
+`100453_0401`):
 
-Measured on port 3-3 with streaming on CPUs 4-7 and group 0 private to CPUs 0-3
-(evidence entry `1794605350026314973-495cffbe`, against isolation alone in
-`1794597393456307577-46a485eb`):
+- **Section A5.3 (L3 cache partitioning):** the L3 partitions in groups of 4
+  cache ways (4 groups of 256 KiB on the A733) assigned to 3-bit scheme IDs.
+- **Section B1.7 (`CLUSTERCFR_EL1`, `S3_0_C15_C3_0`):** bit `[4]` confirms L3
+  presence.
+- **Section B1.12 (`CLUSTERPARTCR_EL1`, `S3_0_C15_C4_3`):** bit `4 * id + g`
+  marks way group `g` private to scheme `id`. Scheme 0 must keep at least one
+  group because bulk cores, ACP requests (`CLUSTERACPSID_EL1 = 0`, section
+  B1.4) and cache stashes (`CLUSTERSTASHSID_EL1 = 0`, section B1.17) allocate
+  under scheme 0.
+- **Section B1.15 (`CLUSTERPWRSTAT_EL1`, `S3_0_C15_C3_7`):** bits `[7:4]` equal
+  `0b1111` when all four L3 portions (16 ways) are powered.
+- **Section B1.18 (`CLUSTERTHREADSID_EL1`, `S3_0_C15_C4_0`):** per-core 3-bit
+  scheme ID in bits `[2:0]`, reset value 0.
 
-- CPU0's busy tick fell from 76,410 to 60,519 cycles and from 26.5 to 20.3 L3
-  refills; its longest busy wake fell from 93.1 to 69.5 µs.
-- The releases to CPUs 1-3 fell to within about 1,300 cycles of their idle cost.
-- The streaming cores, left with 12 of 16 ways, completed 479 sweeps of 1 MiB
-  against 497, 3.6 percent fewer. A second partition run
-  (`1794609985926933617-7e0a73a4`) completed 481.
+`a733_rt_plan_compute()` ([include/a733_rt_partition.h](../../include/a733_rt_partition.h))
+derives the way split from the measured wake-path cache-line footprint and the
+application's declaration rather than a fixed constant:
 
-The partition costs nothing at run time: EL3 writes the registers once at
-start, no EL1 code touches them, and `ACTLR_EL3` stays 0, so EL1 cannot change
-them.
+- Each quiet core (core 0 plus every declared real-time core) touches at most
+  65 production data lines per wake, sharing 97 physical instruction lines
+  (`checks/wake-footprint-budget.json`). The wake working set across `Q` quiet
+  cores is `(97 + 65 * Q) * 64` bytes (22,848 bytes for four quiet cores).
+- Adding `ss_rt_cores.working_set_bytes` and rounding up to 256 KiB DSU way
+  groups gives `rt_groups` (1 to 3). Scheme 1 takes groups `0 .. rt_groups - 1`
+  and scheme 0 takes the remaining groups, yielding `CLUSTERPARTCR_EL1` values
+  `0x1E` (4 RT ways, 12 bulk ways), `0x3C` (8 / 8), or `0x78` (12 / 4).
 
-#### The declaration
+#### Declaration, admission, and placement
 
-- **Application declaration**, a new optional constant that the application
-  defines, as it defines `ss_gpu_share`, holding `{cores: N, l3_way_groups: G}`. N is how many cores run the application's
-  real-time tasks; G is how many way groups those cores keep to themselves.
-  Without the object the image writes nothing.
-- **Board description**, per-part data in the board port: the real-time core
-  order and the L3 geometry. For the A733 the order is the A55 cores 0, 1, 2,
-  3, 4, 5. CPU0 comes first because it owns the global tick and runs every
-  release. The geometry is 4 groups of 4 ways, 64-byte lines and 1024 sets,
-  read on the board as `CCSIDR` 0x707fe07a.
-- **Derived values**: the real-time set is the first N cores of the order; its
-  cores get scheme ID 1 and every other core keeps 0. Way groups 0 to G-1 are
-  private to scheme 1 and groups G to 3 to scheme 0, so `CLUSTERPARTCR_EL1` is
-  the sum of 2^(4+g) for g below G and 2^g for g from G to 3: 0x1E for one
-  group, 0x3C for two, 0x78 for three.
+An application defines `const struct ss_rt_cores ss_rt_cores` with a core
+bitmask (`mask`, subset of cores 1 to 7) and optional `working_set_bytes`.
+Admission (`a733_rt_plan_compute()`, checked at both EL3 in `local_boot` and
+EL1 in `os_application_prepare`) refuses:
 
-An image holds one application, and its declaration is compiled in, so the
-EL3 boot code reads the declaration from the image itself. The image's build ID covers it, and the session carries no
-new record.
+1. Out-of-range bits in `mask`, or nonzero `working_set_bytes` with `mask == 0`.
+2. Core 0 (`A733_SMP_SERVICE_CORE`) or any dedicated OS core (such as the
+   network core) in `mask`.
+3. Any `mask` that leaves no Cortex-A55 application core outside the real-time
+   set.
+4. Any `working_set_bytes` that requires 4 or more way groups (leaving zero
+   groups for scheme 0).
+5. A granted NPU service whose fixed interrupt/owner core (`OS_NPU_CORE`) lies
+   in `mask` (`apps/os/npu.c`).
 
-The partition protects the real-time cores' lines only while streaming work
-stays off those cores. Placing the application's streaming workers and the OS's
-bulk services on the other cores is the core-isolation decision in "Real-time
-cores may need to exclude streaming work". This design depends on it and does
-not settle it (see the open items below). The latency fixture then streams on the cores outside the
-declared set, and its stream mask becomes a value derived from its declaration.
+When `ss_rt_cores` is active, placement enforces separation automatically:
 
-#### Admission
+- Default OS service and application affinities (`os_space_affinity` in
+  [include/os_space.h](../../include/os_space.h)), default main-task placement
+  (`apps/os/application.c`), movable OS services (`g2d`, `audio`, `dma`,
+  `large_load`, `memory`, `ssh`, `ssh-files`, `board-net`), background load
+  (`runtime/bg_load.c`), and movable drivers (`video_decode`, `video_encode`,
+  `gpu-share`) exclude `ss_rt_core_mask()`.
+- `ss_rt_core_mask()` and `ss_bulk_core_mask()` expose the admitted masks to
+  applications. The latency application (`SUNSTONE_LATENCY_RT_CORES`) streams
+  only on `ss_bulk_core_mask()` when `ss_rt_cores` is active.
+- Images without `ss_rt_cores` execute no DSU partition writes and keep all
+  existing placement masks unchanged.
 
-The EL3 boot code checks a declaration against these hardware bounds and the
-board description before any write:
+#### Applied at EL3 start, cleared on every exit
 
-1. 1 ≤ G ≤ groups − 1, which is 3 on the A733. Scheme 0 keeps at least one
-   group, because the other cores, accelerator coherency port (ACP) requests
-   and cache stashes all allocate under scheme 0.
-2. 1 ≤ N ≤ the length of the real-time order, and at least one core stays
-   outside the set. With every core in scheme 1 the partition only shrinks the
-   cache.
-3. `CLUSTERPWRSTAT_EL1` bits [7:4] show every group powered. A powered-down
-   portion removes its group from every scheme, so a claimed group that is not
-   powered refuses the start.
+In `local_boot` ([platform/a733-smp-cached/continue.c](../../platform/a733-smp-cached/continue.c)):
 
-One scheme ID serves real-time work. Changing a core's scheme on each context
-switch would let one core serve both kinds of work, at an MSR and ISB per
-switch; the design keeps the scheme fixed per core for the boot.
+1. Each core validates `a733_rt_plan_image()` (refusal detail `0x73d`). If the
+   plan is inactive, no DSU partition register is written.
+2. When active, each core checks that `CLUSTERPARTCR_EL1` and
+   `CLUSTERTHREADSID_EL1` start at 0 (detail `0x73b` if nonzero), marks
+   `a733_l3_partition_active = 1`, writes its scheme ID (`1` for quiet cores,
+   `0` for bulk cores), issues an ISB, and verifies readback (detail `0x738`).
+3. After all eight cores pass the barrier, CPU0 verifies `CLUSTERCFR_EL1[4]`
+   and `CLUSTERPWRSTAT_EL1[7:4] == 0b1111` (detail `0x73c`), writes
+   `CLUSTERPARTCR_EL1`, issues an ISB, verifies readback (detail `0x739`), and
+   releases the secondary cores via `a733_l3_partition_ready`.
+4. `ACTLR_EL3` remains 0, so EL1 cannot alter the partition.
 
-#### Applied at OS start, cleared on every exit
+Every EL3 exit clears both registers when `a733_l3_partition_active` is nonzero:
+`a733_cached_el3_fault` ([platform/a733-smp-cached/continue.S](../../platform/a733-smp-cached/continue.S))
+clears `CLUSTERPARTCR_EL1` and `CLUSTERTHREADSID_EL1` on normal return, SMCs,
+and faults, and `failed()` in `continue.c` clears them before parking.
 
-In `local_boot` (`platform/a733-smp-cached/continue.c`), which every OS image
-runs:
+#### Registry reporting and verification
 
-1. Each core reads `CLUSTERPARTCR_EL1` and its own `CLUSTERTHREADSID_EL1`.
-   A nonzero value means a partition survived a reset that should have cleared
-   it; the core clears both and stops the boot with a new refusal detail.
-2. Each core in the real-time set writes scheme ID 1, issues an ISB and reads
-   it back (detail 0x738 on a mismatch, as now).
-3. After the barrier that follows the capture, CPU0 checks the power status,
-   writes `CLUSTERPARTCR_EL1` and reads it back (detail 0x739).
-4. A third barrier holds every core until CPU0's write is complete. The current
-   measurement code lacks it, and secondary cores can reach EL1 a few
-   microseconds before the partition exists.
+`os_obs_devices_start()` ([apps/os/obs-devices.c](../../apps/os/obs-devices.c))
+registers `rt/partition` and `rt/class/{quiet-a55,quiet-a76,streaming-a55,streaming-a76,service}`
+so applications, MicroPython, and the shell (`rt` and `info`) read the active
+partition parameters and measured per-class wake bounds.
 
-With no declaration, steps 2 to 4 do not run; step 1 still costs two register
-reads per core.
+- **Host check (`checks/rt-cores.py`):** tests plan math, way-group scaling
+  (`0x1E`, `0x3C`, `0x78`), all refusal cases, placement helpers, registry rows,
+  shell `rt` rendering for declared and undeclared images, and AArch64 EL3
+  disassembly of `continue.c` and `continue.S`.
+- **QEMU check (`checks/qemu-os-boot.py`):** boots declared (`0xc2`), declared
+  with spread service mask (`0x1f` -> `0x1d`), undeclared, and invalid (`0x03`)
+  eight-core OS images and verifies runtime affinities and EL0 `ss_obs_*` reads.
+- **Board measurement:** the latency application with 1 MiB memory streams,
+  described in the next section.
 
-Exits:
+#### Board measurement
 
-- Every entry to EL3 already clears both registers first, in the shared vector
-  entry `a733_cached_el3_fault` (`continue.S`). That covers the normal return,
-  the privileged exit SMC and `svc #119`, EL1 faults, EL3 exceptions, the
-  returning lifetime's success SMC and the resident stop.
-- `failed()` and `park()` in `continue.c` wait at EL3 without passing through
-  the vector. A core that fails there after CPU0's write leaves the partition
-  set. The design clears both registers in `failed()` before it parks.
-- A watchdog reset runs no EL3 code. It is a system reset, which returns the
-  DSU registers to 0; step 1 of the next start checks that.
+Conditions: port 3-1, returning latency images at the top CPU points, 128
+busy-phase wakes per core, values in µs (mean / max over each class's wakes).
+Three images: no declaration with streams on every core; cores 1, 6 and 7
+declared (partition 0x1E, streams on cores 2 to 5); and the same placement with
+no partition, built with the measurement-only stream mask. The declared and
+placement-only images ran three times each, alternating; the table gives the
+largest mean and largest max of the three.
+
+| Class | No declaration (1 run) | Placement only (3 runs) | Declared, with partition (3 runs) |
+| --- | --- | --- | --- |
+| Quiet A55, core 1 | 28.4 / 37.0 (streams too) | 4.8 / 7.8 | 4.9 / 7.2 |
+| Quiet A76, cores 6 and 7 | 17.0 / 21.2 (streams too) | 3.9 / 6.8 | 3.8 / 6.4 |
+| Streaming A55, cores 2 to 5 | 30.0 / 37.0 | 19.2 / 26.7 | 19.4 / 24.5 |
+| Service, core 0 | 137 / 244.8 | 11.6 / 29.5 | 10.3 / 20.6 |
+| Stream total, cores 2 to 5 (MiB) | 181 | 490 to 504 | 474 to 476 |
+
+Every run read back `CLUSTERPARTCR_EL1` 0x1E and scheme IDs 1, 1, 0, 0, 0, 0,
+1, 1 when declared, and both registers as 0 at the next undeclared boot.
+
+- **Placement gives the declared cores their latency.** A declared core runs no
+  stream, so its wake path stays in its private L2 between wakes; the partition
+  changes its largest wake by less than 1 µs, inside the run-to-run spread.
+- **The partition protects cores whose own L2 is churned.** Core 0 runs services
+  between wakes and refills its wake path from L3; its largest wake per run is
+  27.4 to 29.5 µs without the partition and 18.1 to 20.6 µs with it, and the
+  ranges do not overlap. A declared core that runs real work between wakes is in
+  the same position, which is why a declaration reserves a way group.
+- **Cost:** the bulk cores stream about 4 percent less (475 against 497 MiB on
+  average).
+
+The registry's `rt/class/*` bounds are the "declared" column when a declaration
+is active and the "no declaration" column otherwise; an undeclared image has no
+quiet class.
 
 #### What the streaming side loses
 
-With G groups the other cores keep 16 − 4G ways: 12, 8 or 4. The measured cost
-is 3.6 percent fewer sweeps with one group, for streams that reuse almost
-nothing from the L3. Under random replacement a streamed line survives one
-round of 4 MiB of sweeps with probability (15/16)^64, about 1.6 percent, with
-16 ways and (11/12)^64, about 0.4 percent, with 12 ways.
-
-Work that reuses the L3 loses more. A working set between 768 KiB and 1 MiB fits
-in 16 ways and does not fit in 12. A camera or lidar stage that revisits a
-frame tile, or CPU code feeding NPU tiles, falls in that range. No such
-workload has been measured with the partition. Device DMA into memory does not
-allocate in the L3 today: the drivers treat every device as non-coherent, and
-nothing uses the ACP or stashing. Two or three groups have not been measured
-on either side.
-
-#### Checks
-
-- **Host**: declaration cases that refuse G = 0, G = 4, N = 0 and N equal to every
-  core, and accept the latency fixture's declaration. A host test of the EL3
-  value derivation gives 0x1E, 0x3C and 0x78 and the per-core scheme IDs. A
-  check that no build option names the partition or the stream mask.
-- **QEMU**: the QEMU board description declares no L3 groups, so the start
-  code writes nothing there.
-- **Board**: one cause-build run with the latency application declaring four cores
-  and one group. Prediction: the figures of entry
-  `1794605350026314973-495cffbe` within their spread, a boot read of 0 on every
-  core, and readbacks 0x1E and scheme IDs 1, 1, 1, 1, 0, 0, 0, 0.
-
-#### Open items
-
-- Core isolation stays an open decision. The partition does not place work:
-  the scheduler still decides where streaming workers and bulk services run,
-  and this design does not change that.
-- The application's declaration is also where the scheduler's real-time core set
-  should come from when isolation is decided, so that one declaration names the
-  cores that keep an L3 way group and the cores that streaming work avoids.
-- The declaration does not pass through a session grant, as the CPU clock grant
-  does: the partition changes no voltage, clock or rail, and the image's build
-  ID covers the declaration.
-- An application on the A76 cores has no real-time set yet; the board order
-  holds only A55 cores.
+With `rt_groups` reserved for scheme 1, bulk cores keep `16 - 4 * rt_groups`
+ways (12, 8, or 4). In the board measurement above, streaming fell by about 4 percent because
+streaming traffic rarely reuses L3 lines. Workloads with a
+768 KiB to 1 MiB L3-resident working set lose more and have not been measured
+with partitioning; two- and three-group splits remain unmeasured on the board.
 
 ## Tickless idle on core 0
 

@@ -313,7 +313,7 @@ def main():
             failure('checks/scheduler-partitioned-qemu.c', line(fixture,
                 '    configASSERT(__atomic_load_n(&band_top_stale, __ATOMIC_RELAXED) == BAND_OPEN_READBACK);'))),
         'band-restore-opens-all': ('asm',
-            [('portLOAD_OPEN_MASK X1, X4 /* The band mask; X4 is restored from the frame below */', 'MOV X1, #255')],
+            [('LDR X1, [ X0, # portOPEN_MASK_OFFSET ] /* The band mask; X0 = &xPortCoreStates[core] */\n   EOR X1, X1, # 0xff', 'MOV X1, #255')],
             failure('checks/scheduler-partitioned-qemu.c', line(fixture,
                 '    configASSERT(__atomic_load_n(&band_high_samples, __ATOMIC_RELAXED) && !__atomic_load_n(&band_high_other, __ATOMIC_RELAXED));'))),
         'gate-admission-acquiring': ('adapter',
@@ -368,7 +368,7 @@ def main():
         # The SGI handler requests a switch, as the global FreeRTOS scheduler's port did.
         'empty-sgi': ('port', [('         * interrupt requests no switch. */\n',
                                 '         * interrupt requests no switch. */\n'
-                                '        ullPortYieldRequired[ portGET_CORE_ID_FROM_ISR() ] = pdTRUE;\n')],
+                                '        xPortCoreStates[ portGET_CORE_ID_FROM_ISR() ].ullPortYieldRequired = pdTRUE;\n')],
             failure('checks/scheduler-partitioned-qemu.c', line(fixture,
                 '        configASSERT(__atomic_load_n(&switches[0], __ATOMIC_ACQUIRE) == before);'))),
         'freeze-after-mark': ('adapter',

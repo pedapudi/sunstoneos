@@ -28,11 +28,10 @@
 static inline void a733_task_context_nesting_masked(uint64_t *nesting, uint64_t *critical)
 {
 #if configNUMBER_OF_CORES > 1
-    extern volatile uint64_t ullPortInterruptNestings[], ullCriticalNestings[];
     uint64_t core;
     __asm__ volatile("mrs %0, tpidr_el1" : "=r"(core));
-    *nesting = core < configNUMBER_OF_CORES ? ullPortInterruptNestings[core] : 1;
-    *critical = core < configNUMBER_OF_CORES ? ullCriticalNestings[core] : 1;
+    *nesting = core < configNUMBER_OF_CORES ? xPortCoreStates[core].ullPortInterruptNesting : 1;
+    *critical = core < configNUMBER_OF_CORES ? xPortCoreStates[core].ullCriticalNesting : 1;
 #else
     extern uint64_t ullPortInterruptNesting;
     extern volatile uint64_t ullCriticalNesting;

@@ -1109,44 +1109,50 @@ against `checks/wake-footprint-budget.json`:
 
 | Wake path | Core and IRQ | Production I-lines (rel / phys) | Production D-lines (total / non-stack) | Production instructions |
 | --- | --- | ---: | ---: | ---: |
-| `timer_expiry` | CPU 4, PPI 30 | 91 / 96 | 64 / 20 | 1,250 |
-| `cross_core` | CPU 5, SGI 3 | 93 / 99 | 68 / 21 | 1,245 |
-| `idle_exit` | CPU 1, PPI 30 from WFI | 92 / 97 | 66 / 22 | 1,257 |
+| `timer_expiry` | CPU 4, PPI 30 | 90 / 95 | 61 / 17 | 1,230 |
+| `cross_core` | CPU 5, SGI 3 | 92 / 97 | 65 / 18 | 1,225 |
+| `idle_exit` | CPU 1, PPI 30 from WFI | 91 / 96 | 63 / 19 | 1,237 |
 
 Of the remaining production data lines, 44 to 47 are stack lines from the
 exception and task SIMD/FP context frames (`configUSE_TASK_FPU_SUPPORT = 2`,
-`SUNSTONE_IRQ_FP_UNSAVED = OFF`), and 3 are shared port arrays
-(`ullPortInterruptNestings`, `ullPortYieldRequired`, `ullCriticalNestings`) in
-the protected SMP port.
+`SUNSTONE_IRQ_FP_UNSAVED = OFF`). The per-CPU port fields
+(`ullCriticalNesting`, `ullPortYieldRequired`, and `ullPortInterruptNesting`)
+sit alongside `ullPortTaskHasFPUContext`, `ullPortOpenMask`, and the idle
+counters inside the 64-byte-aligned `PortCoreState_t xPortCoreStates[]` array,
+removing cross-core false sharing on interrupt entry, exit, and critical
+sections.
 
 ### Core-class placement and L3 partitioning
 
 Code and data footprint reduction bounds the number of cache lines a wake can
 miss on, but cannot prevent a memory-streaming task on the same core from
 evicting that core's private L1 and L2 caches between wakes. Applications that
-need bounded wake latency therefore assign real-time tasks and bulk memory
-workers to disjoint cores via `ss_task_create_static_affinity_set`
+need bounded wake latency declare their real-time cores with `ss_rt_cores`
+([include/sunstone_rt.h](../../include/sunstone_rt.h)) and pin real-time and
+bulk workers onto disjoint cores
 ([separating real-time tasks from bulk memory work](../application-guide.md#separating-real-time-tasks-from-bulk-memory-work)):
 
 - **Quiet real-time cores** run only pinned real-time tasks (single-core mask
-  `SS_CORE(n)`), with no streaming tasks eligible to run or migrate onto them.
-  Their private L1/L2 caches retain the wake working set between interrupts.
-- **Bulk memory cores** run streaming producers and consumers with explicit
-  affinity masks that exclude core 0 and all quiet real-time cores.
-- **DSU L3 partitioning** (`SUNSTONE_LATENCY_L3_PARTITION=ON` in the latency
-  diagnostic) sets `CLUSTERPARTCR_EL1 = 0x1E`, with `CLUSTERTHREADSID_EL1 = 1`
-  on quiet cores and `0` on streaming cores. This reserves 4 of 16 L3 ways
-  (256 KiB) for quiet cores and confines streaming allocations to the remaining
-  12 ways (768 KiB). Partitioning protects quiet cores from cross-core L3
-  eviction; it does not prevent a streaming core from evicting its own private
-  L2.
+  `SS_CORE(n)`), with default application tasks, movable OS services, and
+  background drivers kept off `ss_rt_core_mask()`. Their private L1/L2 caches
+  retain the wake working set between interrupts.
+- **Bulk memory cores** run streaming producers and consumers pinned to
+  `ss_bulk_core_mask()` (or a subset of it), excluding core 0 and all declared
+  real-time cores.
+- **DSU L3 partitioning** derives the number of 256 KiB four-way groups from
+  the measured wake footprint (`97` instruction lines plus `65` data lines per
+  quiet core) plus `ss_rt_cores.working_set_bytes`
+  ([include/a733_rt_partition.h](../../include/a733_rt_partition.h)). EL3 sets
+  `CLUSTERPARTCR_EL1` (`0x1E` for 4 RT ways and 12 bulk ways, `0x3C` for 8 / 8,
+  `0x78` for 12 / 4) and `CLUSTERTHREADSID_EL1 = 1` on quiet cores (core 0 and
+  declared real-time cores) and `0` on bulk cores, clearing both on every exit.
+- **Registry reporting** exposes `rt/partition` and
+  `rt/class/{quiet-a55,quiet-a76,streaming-a55,streaming-a76,service}` through
+  `apps/os/obs-devices.c` so applications, MicroPython, and the shell (`rt`)
+  read the active partition state and measured per-class bounds.
 
-| Core class | Placement condition | Mean busy wake (unpartitioned / L3 partitioned) | Max busy wake (unpartitioned / L3 partitioned) |
-| --- | --- | --- | --- |
-| Quiet Cortex-A55 | Pinned RT tasks only (`STREAM_MASK` bit 0) | TBD (board measurement) | TBD (board measurement) |
-| Quiet Cortex-A76 | Pinned RT tasks only (`STREAM_MASK` bit 0) | TBD (board measurement) | TBD (board measurement) |
-| Streaming Cortex-A55 | Shares core with 1 MiB stream (`STREAM_MASK` bit 1) | TBD (board measurement) | TBD (board measurement) |
-| Streaming Cortex-A76 | Shares core with 1 MiB stream (`STREAM_MASK` bit 1) | TBD (board measurement) | TBD (board measurement) |
+The measured values are in
+[the real-time scheduler design](scheduler-realtime.md#board-measurement).
 
 ## EDF/CBS is a second-stage policy with explicit admission
 

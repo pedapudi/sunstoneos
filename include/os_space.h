@@ -11,7 +11,7 @@
  *
  * Until a space is installed os_space_active is zero and the hook is one load and one branch. */
 #include <stdint.h>
-#include "a733_smp_placement.h"
+#include "a733_rt_partition.h"
 extern uint64_t os_space_kernel_ttbr;      /* the table every core installed at boot (ASID 0) */
 extern uint8_t os_space_active;
 /* The live kernel level-1 entries for slots 0 to 15. OS platforms read through
@@ -77,7 +77,7 @@ void os_space_refuse_create(void);
              os_space_refuse_create(); } while (0)
 #define os_space_inherit(creator, created) os_space_assign((creator), (created), 0)
 static inline unsigned os_space_affinity(const void *space)
-{ return space ? A733_SMP_APPLICATION_MASK : A733_SMP_SERVICE_MASK; }
+{ return space ? a733_rt_effective_app_mask() : a733_rt_effective_service_mask(); }
 #define os_space_default_affinity(creator) \
     os_space_affinity((creator) ? (const void *)(creator)->pxTaskTag : 0)
 #endif

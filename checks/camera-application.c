@@ -21,7 +21,7 @@ int camera_session_valid(const struct camera_session *s,uint64_t n){(void)s;(voi
 static unsigned stream_stopping,stream_mode,masked,armed,sleeps,notes,critical;
 static int rearm_result=1;
 static TickType_t timeout;
-uint64_t ullPortYieldRequired[configNUMBER_OF_CORES];
+PortCoreState_t xPortCoreStates[configNUMBER_OF_CORES];
 void vTaskEnterCritical(void){++critical;}
 void vTaskExitCritical(void){--critical;}
 UBaseType_t vTaskEnterCriticalFromISR(void){++critical;return 0;}

@@ -175,56 +175,83 @@ Unit (DSU) L3 cache. A task that streams buffers larger than its core's L2
 evicts the scheduler's code and data lines between wakes. The next interrupt on
 that core then stalls while refilling those lines from L3 or DRAM.
 
-To give real-time tasks a bounded wake latency independent of bulk memory
-traffic, separate the two classes onto disjoint cores using the partitioned
-scheduler's affinity masks:
-
-1. **Pin real-time tasks to quiet cores.** Create each real-time task with
-   `ss_task_create_static_affinity_set` and a single-core mask such as
-   `SS_CORE(1)` (quiet Cortex-A55) or `SS_CORE(6)` (quiet Cortex-A76), at a
-   priority above background work on that core. Do not place any memory-streaming
-   task on those cores.
-2. **Pin bulk memory workers to separate cores.** Give every streaming or
-   large-buffer worker an explicit affinity mask that excludes both core 0 and
-   all real-time cores (for example, `SS_CORE(2) | SS_CORE(3) | SS_CORE(4) | SS_CORE(5)`).
-   Do not leave a streaming task on the default mask (`SS_CORES_A55 & ~SS_CORE(0)`),
-   because idle pull can migrate any multi-core runnable task onto an idle
-   real-time core and evict its private caches.
-3. **Keep application work off core 0.** Core 0 runs OS service tasks and shared
-   peripheral interrupts; treat it as the service core rather than a quiet
-   real-time core or a streaming core.
+An application that runs latency-critical tasks beside bulk memory traffic
+declares its real-time core set with the optional linked object `ss_rt_cores`
+([include/sunstone_rt.h](../include/sunstone_rt.h)):
 
 ```c
-#define RT_A55_MASK   SS_CORE(1)
-#define RT_A76_MASK   SS_CORE(6)
-#define BULK_MASK     (SS_CORE(2) | SS_CORE(3) | SS_CORE(4) | SS_CORE(5))
+const struct ss_rt_cores ss_rt_cores = {
+    .mask = SS_CORE(1) | SS_CORE(6) | SS_CORE(7),
+};
+```
+
+`mask` selects a subset of cores 1 to 7 using `SS_CORE(n)`. Core 0 is the
+service core and cannot be declared as an application real-time core, dedicated
+OS cores (such as core 5 when the network service owns it) are excluded, and at
+least one Cortex-A55 application core must remain outside `mask`. The optional
+`working_set_bytes` field adds L3-resident real-time application data beyond the
+OS wake working set; 0 reserves capacity for the wake working set alone.
+
+When `ss_rt_cores` has a nonzero `mask`, the OS:
+
+1. **Reserves private DSU L3 way groups at EL3 boot.** Core 0 and the declared
+   real-time cores receive DSU scheme ID 1, and all other cores keep scheme ID 0
+   ([A declared real-time core set keeps a private L3 way group](designs/scheduler-realtime.md#a-declared-real-time-core-set-keeps-a-private-l3-way-group)).
+   The number of 256 KiB four-way groups is derived from the measured wake-path
+   cache-line footprint plus `working_set_bytes` (1 to 3 groups; `0x1E`, `0x3C`,
+   or `0x78` in `CLUSTERPARTCR_EL1`). Every EL3 exit clears both partition
+   registers. Images that do not define `ss_rt_cores` leave the DSU L3
+   unpartitioned and keep all default placement masks unchanged.
+2. **Keeps bulk work, default tasks, and background drivers off declared real-time cores.**
+   Default application tasks, movable OS services, and background drivers exclude
+   `ss_rt_core_mask()`. Applications query `ss_bulk_core_mask()` to pin bulk
+   memory workers onto non-real-time cores, and pin each real-time task to a
+   single declared core with `ss_task_create_static_affinity_set`.
+3. **Publishes the active partition and measured latency bounds in the system-information registry.**
+   Applications, MicroPython, and the shell (`rt` and `info`) read `rt/partition`
+   and `rt/class/{quiet-a55,quiet-a76,streaming-a55,streaming-a76,service}` through
+   [include/sunstone_obs.h](../include/sunstone_obs.h).
+
+```c
+const struct ss_rt_cores ss_rt_cores = {
+    .mask = SS_CORE(1) | SS_CORE(6),
+};
 
 void my_app_init(void)
 {
     /* Run the main coordinator on a quiet A76 core, away from core 0 and bulk traffic. */
-    ss_main_task(3, 8192, RT_A76_MASK);
+    ss_main_task(3, 8192, SS_CORE(6));
 
     /* Pin a periodic control loop to a quiet A55 core with no streaming peers. */
     ss_task_create_static_affinity_set(
         control_task, "control", 1024, NULL, 6,
-        control_stack, &control_tcb, RT_A55_MASK);
+        control_stack, &control_tcb, SS_CORE(1));
 
-    /* Confine bulk memory workers to separate cores so they cannot evict RT L2 caches. */
+    /* Confine bulk memory workers to the OS-reported non-real-time cores. */
     ss_task_create_static_affinity_set(
         stream_task, "bulk-stream", 1024, NULL, 1,
-        stream_stack, &stream_tcb, BULK_MASK);
+        stream_stack, &stream_tcb, ss_bulk_core_mask());
 }
 ```
 
-Each core class carries a different wake-latency contract, described further in
-[wake-path cache footprint and core-class placement](designs/scheduler-partitioned.md#wake-path-cache-footprint-and-core-class-placement):
+Measured board busy-phase ready-to-running wake latency bounds per core class at
+the vendor top operating points (CPU-L 1794 MHz, CPU-B 2002 MHz, DSU 1274 MHz,
+128 busy wakes per core; reported at runtime under `rt/class/*` and described
+further in
+[wake-path cache footprint and core-class placement](designs/scheduler-partitioned.md#wake-path-cache-footprint-and-core-class-placement)):
 
-| Core class | Placement rule | Wake working set residency | Mean busy wake (no L3 partition / L3 partition) | Max busy wake (no L3 partition / L3 partition) |
-| --- | --- | --- | --- | --- |
-| Quiet Cortex-A55 | Pinned RT tasks only; no streams on core | Private L1/L2 warm; L3 protected when partitioned | TBD (board measurement) | TBD (board measurement) |
-| Quiet Cortex-A76 | Pinned RT tasks only; no streams on core | Private 256 KiB L2 warm; L3 protected when partitioned | TBD (board measurement) | TBD (board measurement) |
-| Streaming Cortex-A55 | Shares core with bulk memory streams | Private L2 cold on every wake; refills from L3/DRAM | TBD (board measurement) | TBD (board measurement) |
-| Streaming Cortex-A76 | Shares core with bulk memory streams | Private L2 cold on every wake; wider out-of-order refill window | TBD (board measurement) | TBD (board measurement) |
+| Core class | Cores when cores 1, 6 and 7 are declared | Mean / max busy wake, largest of three runs |
+| --- | --- | ---: |
+| Quiet Cortex-A55 | Declared A55 cores; no bulk work | 4.9 / 7.2 µs |
+| Quiet Cortex-A76 | Declared A76 cores; no bulk work | 3.8 / 6.4 µs |
+| Streaming Cortex-A55 | `ss_bulk_core_mask()` cores running 1 MiB memory streams | 19.4 / 24.5 µs |
+| Service (core 0) | OS services and shared peripheral interrupts | 10.3 / 20.6 µs |
+
+Without a declaration any core may share its time with bulk work; with streams on every core the A55 cores measured
+30.0 / 37.0 µs and core 0 137 / 244.8 µs. A declared core gets its latency from running no bulk work; the reserved L3
+way group protects the wake path of a core that also runs other work between wakes, and costs the bulk cores about
+4 percent of stream throughput
+([board measurement](designs/scheduler-realtime.md#board-measurement)).
 
 ## Each need is stated in the init hook, the session or the linked code
 
@@ -248,6 +275,11 @@ option names its needs ([the removal design](designs/application-manifest-remova
   `const struct ss_wifi ss_wifi` ([sunstone_wifi.h](../include/sunstone_wifi.h))
   states whether the station favours latency or power. `SS_WIFI_LOW_LATENCY`
   keeps the station awake and is what an image without the definition gets.
+- **Real-time cores and DSU L3 partitioning:** what the image links. An
+  application that defines `const struct ss_rt_cores ss_rt_cores`
+  ([sunstone_rt.h](../include/sunstone_rt.h)) names the cores reserved for its
+  real-time tasks and an optional L3-resident working set size. Without the
+  definition the DSU L3 stays unpartitioned and default affinities are unchanged.
   `SS_WIFI_LOW_POWER` lets the station doze between beacons, which saves power
   and costs latency and throughput
   ([measurements](radio-wifi.md#power-save-is-the-openers-choice-and-off-by-default)).

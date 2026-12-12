@@ -10,7 +10,28 @@
  /* *INDENT-OFF* */
  #ifdef __cplusplus
      extern "C" {
-@@ -142,10 +145,105 @@
+@@ -94,14 +97,12 @@
+             }                                            \
+         }
+     #else
+-        #define portEND_SWITCHING_ISR( xSwitchRequired )                   \
+-        {                                                                  \
+-            extern uint64_t ullPortYieldRequired[ configNUMBER_OF_CORES ]; \
+-                                                                        \
+-            if( xSwitchRequired != pdFALSE )                               \
+-            {                                                              \
+-                ullPortYieldRequired[ portGET_CORE_ID() ] = pdTRUE;        \
+-            }                                                              \
++        #define portEND_SWITCHING_ISR( xSwitchRequired )                             \
++        {                                                                    \
++            if( xSwitchRequired != pdFALSE )                                 \
++            {                                                                \
++                xPortCoreStates[ portGET_CORE_ID() ].ullPortYieldRequired = pdTRUE; \
++            }                                                                \
+         }
+     #endif /* if ( configNUMBER_OF_CORES == 1 ) */
+ #endif /* if !defined(__ASSEMBLER__) */
+@@ -142,10 +143,113 @@
      extern void vInterruptCore( uint32_t ulInterruptID, uint8_t ucCoreID );
  #endif /* if !defined(__ASSEMBLER__) */
  
@@ -24,14 +45,22 @@
 + * band (interrupt-level restores write their saved value, port.c). A
 + * zero word opens every priority (0xff), so a kernel that sets no band keeps
 + * the port's original behaviour. The core writes its own word with the API
-+ * mask held (portSET_OPEN_MASK); portASM.S reads it at portOPEN_MASK_OFFSET. */
-+    #define portOPEN_MASK_OFFSET    16
++ * mask held (portSET_OPEN_MASK); portASM.S reads it at portOPEN_MASK_OFFSET.
++ * ullCriticalNesting, ullPortYieldRequired and ullPortInterruptNesting live in
++ * the same per-core line to avoid cross-core false sharing. */
++    #define portOPEN_MASK_OFFSET          16
++    #define portCRITICAL_NESTING_OFFSET   24
++    #define portYIELD_REQUIRED_OFFSET     32
++    #define portINTERRUPT_NESTING_OFFSET  40
 +    #if !defined(__ASSEMBLER__)
 +        typedef struct PortCoreState
 +        {
 +            uint64_t ullTaskHasFPUContext;
 +            volatile uint64_t ullOwnedLocks;
 +            volatile uint64_t ullOpenMask;
++            volatile uint64_t ullCriticalNesting;
++            uint64_t ullPortYieldRequired;
++            volatile uint64_t ullPortInterruptNesting;
 +        } __attribute__( ( aligned( 64 ) ) ) PortCoreState_t;
 +        extern PortCoreState_t xPortCoreStates[];
 +
@@ -118,7 +147,13 @@
  
  /* In all GICs 255 can be written to the priority mask register to unmask all
   * (but the lowest) interrupt priority. */
-@@ -269,6 +367,20 @@
+@@ -263,12 +367,25 @@
+             eLockCount
+         } ePortRTOSLock;
+ 
+-        extern volatile uint64_t ullCriticalNestings[ configNUMBER_OF_CORES ];
+         extern void vPortRecursiveLock( uint8_t ucCoreID,
+                                         ePortRTOSLock eLockNum,
                                          BaseType_t uxAcquire );
          extern uint8_t ucPortGetCoreID( void );
          extern uint8_t ucPortGetCoreIDFromIsr( void );
@@ -139,7 +174,18 @@
      #endif /* if !defined(__ASSEMBLER__) */
  
      #define portSET_INTERRUPT_MASK()         uxPortSetInterruptMask()
-@@ -293,7 +405,7 @@
+@@ -286,14 +403,14 @@
+ 
+     #define portRELEASE_TASK_LOCK( xCoreID )                   vPortRecursiveLock( ( uint8_t ) xCoreID, eTaskLock, pdFALSE )
+     #define portGET_TASK_LOCK( xCoreID )                       vPortRecursiveLock( ( uint8_t ) xCoreID, eTaskLock, pdTRUE )
+-    #define portGET_CRITICAL_NESTING_COUNT( xCoreID )          ( ullCriticalNestings[ ( uint8_t ) xCoreID ] )
+-    #define portSET_CRITICAL_NESTING_COUNT( xCoreID, x )       ( ullCriticalNestings[ ( uint8_t ) xCoreID ] = ( x ) )
+-    #define portINCREMENT_CRITICAL_NESTING_COUNT( xCoreID )    ( ullCriticalNestings[ ( uint8_t ) xCoreID ]++ )
+-    #define portDECREMENT_CRITICAL_NESTING_COUNT( xCoreID )    ( ullCriticalNestings[ ( uint8_t ) xCoreID ]-- )
++    #define portGET_CRITICAL_NESTING_COUNT( xCoreID )          ( xPortCoreStates[ ( uint8_t ) ( xCoreID ) ].ullCriticalNesting )
++    #define portSET_CRITICAL_NESTING_COUNT( xCoreID, x )       ( xPortCoreStates[ ( uint8_t ) ( xCoreID ) ].ullCriticalNesting = ( x ) )
++    #define portINCREMENT_CRITICAL_NESTING_COUNT( xCoreID )    ( xPortCoreStates[ ( uint8_t ) ( xCoreID ) ].ullCriticalNesting++ )
++    #define portDECREMENT_CRITICAL_NESTING_COUNT( xCoreID )    ( xPortCoreStates[ ( uint8_t ) ( xCoreID ) ].ullCriticalNesting-- )
  
  #endif /* configNUMBER_OF_CORES > 1 */
  
