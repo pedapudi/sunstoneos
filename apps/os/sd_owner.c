@@ -27,6 +27,7 @@
 #include "fat32_rw.h"
 #include "sunstone_deadline.h"
 #include "sunstone_storage.h"
+#include "wifi-card.h"
 #include "a733_storage_bounds.h"
 #include <stdatomic.h>
 #include <string.h>
@@ -624,6 +625,11 @@ static int writer_classified(void *c, uint64_t sector, uint32_t count, const uin
 /* Admit the writes: the runner-delivered bounds blob (the first input, kept unchanged), verified against the card. */
 static int writes_enable(const uint8_t *blob, size_t bytes)
 {
+#if defined(SUNSTONE_A733_OS_RADIO_SCAN) && defined(SUNSTONE_A733_OS_SD_WRITE)
+    /* A writer may recover or update the FAT as soon as it mounts. Finish
+     * the startup directory walk before granting writes to any client. */
+    if (!os_wifi_card_wait()) return 0;
+#endif
     if (!start()) return 0;
     const uint64_t backups = a733_storage_bounds_backup_sectors(blob, bytes);       /* the enable's count: its re-reads */
     struct request enable = {.kind = K_ENABLE, .count = backups > UINT32_MAX ? UINT32_MAX : (uint32_t)backups, .source = blob, .bytes = bytes};

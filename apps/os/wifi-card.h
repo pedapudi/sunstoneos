@@ -9,6 +9,7 @@ int os_wifi_credential_empty(void);
 void os_wifi_record_install(const uint8_t *record);
 void os_wifi_card_load(struct fat32 *volume, const struct os_large_device *device);
 int os_wifi_card_loading(void);
+int os_wifi_card_wait(void);
 int os_wifi_card_begin(void);
 int os_wifi_card_active(void);
 /* Return the candidate index or -1. Preference compares it to the selected network. */
