@@ -1143,6 +1143,263 @@ static void test_link_loss_and_recovery(void)
     nframes = 0;
 }
 
+
+/* The mDNS check sends wire datagrams through the normal Ethernet receive and transmit paths. */
+#define MDNS_GROUP 0xe00000fbu
+#define MDNS_PORT 5353u
+
+static char discovery_log[128];
+
+void os_log_ssh(void *context, const char *message)
+{
+    (void)context;
+    snprintf(discovery_log, sizeof discovery_log, "%s", message);
+}
+
+static size_t dns_name_write(uint8_t *out, const char *name)
+{
+    size_t size = 0;
+    while (*name) {
+        size_t len = strcspn(name, ".");
+        out[size++] = (uint8_t)len;
+        memcpy(out + size, name, len);
+        size += len;
+        name += len + (name[len] == '.');
+    }
+    out[size++] = 0;
+    return size;
+}
+
+/* DNS name compression keeps each pointer relative to the packet's header. */
+static bool dns_name_read(const uint8_t *data, size_t len, size_t *offset, char out[256])
+{
+    size_t pos = *offset, used = 0;
+    bool jumped = false;
+    while (pos < len) {
+        size_t label = data[pos++];
+        if (!label) {
+            if (!jumped)
+                *offset = pos;
+            out[used] = '\0';
+            return true;
+        }
+        if ((label & 0xc0) == 0xc0 && pos < len) {
+            size_t target = (label & 0x3f) * 256 + data[pos];
+            if (target >= pos - 1)
+                return false;
+            if (!jumped)
+                *offset = pos + 1;
+            jumped = true;
+            pos = target;
+        } else {
+            if (label > 63 || pos + label > len || used + label + 1 >= 256)
+                return false;
+            if (used)
+                out[used++] = '.';
+            memcpy(out + used, data + pos, label);
+            used += label;
+            pos += label;
+        }
+    }
+    return false;
+}
+
+static void mdns_rx(const char *name, uint16_t type, uint16_t flags, uint64_t now)
+{
+    uint8_t dns[512] = {0}, udp[520], frame[554];
+    const bool response = (flags & 0x8000u) != 0;
+    wr16(dns + 2, flags);
+    wr16(dns + (response ? 6 : 4), 1);
+    size_t at = 12 + dns_name_write(dns + 12, name);
+    wr16(dns + at, type);
+    wr16(dns + at + 2, 1);
+    at += 4;
+    if (response) {
+        wr32(dns + at, 120);
+        wr16(dns + at + 4, 4);
+        wr32(dns + at + 6, GW);
+        at += 10;
+    }
+    size_t len;
+    ip_frame(frame, &len, GW, MDNS_GROUP, 17, 0, udp, udp_dgram(udp, GW, MDNS_GROUP, MDNS_PORT, MDNS_PORT, dns, at));
+    const uint8_t group_mac[] = {1, 0, 0x5e, 0, 0, 0xfb};
+    memcpy(frame, group_mac, sizeof group_mac);
+    net_rx(net, frame, len, now);
+    net_rx_end(net, now);
+}
+
+static const uint8_t *mdns_frame(unsigned from, bool response, size_t *bytes)
+{
+    for (unsigned i = from; i < nframes; ++i) {
+        const uint8_t *f = frames[i];
+        if (frame_len[i] < 54 || f[23] != 17 || rd16(f + 34) != MDNS_PORT ||
+            ((f[44] & 0x80u) != 0) != response)
+            continue;
+        CHECK(rd32(f + 30) == MDNS_GROUP && f[22] == 255);
+        *bytes = frame_len[i] - 42;
+        return f + 42;
+    }
+    return NULL;
+}
+
+static void mdns_check_records(const uint8_t *dns, size_t len, const char *host, bool goodbye, bool running)
+{
+    CHECK(dns != NULL && len >= 12);
+    if (!dns || len < 12)
+        return;
+    unsigned need = 0;
+    size_t at = 12;
+    char instance[256];
+    snprintf(instance, sizeof instance, "%.*s._ssh._tcp.local", (int)(strlen(host) - sizeof ".local" + 1), host);
+    CHECK(rd16(dns + 4) == 0);
+    unsigned records = rd16(dns + 6) + rd16(dns + 8) + rd16(dns + 10);
+    for (unsigned i = 0; i < records; ++i) {
+        char owner[256];
+        if (!dns_name_read(dns, len, &at, owner) || at + 10 > len) {
+            CHECK(0 && "DNS record header");
+            return;
+        }
+        unsigned type = rd16(dns + at), cls = rd16(dns + at + 2), ttl = rd32(dns + at + 4);
+        size_t bytes = rd16(dns + at + 8);
+        at += 10;
+        if (at + bytes > len) {
+            CHECK(0 && "DNS record data");
+            return;
+        }
+        CHECK((ttl == 0) == goodbye);
+        size_t next = at;
+        char target[256];
+        if (type == 1 && !strcmp(owner, host)) {
+            CHECK(bytes == 4 && rd32(dns + at) == ADDR && cls == 0x8001);
+            need |= 1;
+        } else if (type == 12 && !strcmp(owner, "_ssh._tcp.local")) {
+            CHECK(cls == 1 && dns_name_read(dns, len, &next, target) && !strcmp(target, instance));
+            need |= 2;
+        } else if (type == 33 && !strcmp(owner, instance)) {
+            CHECK(bytes > 6 && rd16(dns + at + 4) == 2222 && cls == 0x8001);
+            next += 6;
+            CHECK(dns_name_read(dns, len, &next, target) && !strcmp(target, host));
+            need |= 4;
+        } else if (type == 16 && !strcmp(owner, instance)) {
+            char name[256];
+            snprintf(name, sizeof name, "name=%.*s", (int)(strlen(host) - sizeof ".local" + 1), host);
+            const char *txt[] = {name, "run=0123456789abcdef", "fp=SHA256:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"};
+            for (unsigned item = 0; item < sizeof txt / sizeof txt[0]; ++item) {
+                if (item == 1 && !running)
+                    continue;
+                size_t n = strlen(txt[item]);
+                CHECK(next < at + bytes && dns[next] == n && next + 1 + n <= at + bytes &&
+                      !memcmp(dns + next + 1, txt[item], n));
+                next += 1 + n;
+            }
+            CHECK(next == at + bytes && cls == 0x8001);
+            need |= 8;
+        }
+        at += bytes;
+    }
+    CHECK(need == 15 && at == len);
+}
+
+static void test_mdns(void)
+{
+    struct net_env env = {.alloc = xalloc, .release = xfree, .secret = {7, 0, 0, 0, 0, 0, 0, 0, 31}};
+    struct net_dev dev = {.ops = &ops, .mtu = 1500, .rx_burst = 57344};
+    memcpy(dev.mac, mac, sizeof mac);
+    net = net_create(&env, &dev, NULL);
+    CHECK(net != NULL);
+    if (!net)
+        return;
+    uint8_t key[32];
+    for (unsigned i = 0; i < sizeof key; ++i)
+        key[i] = (uint8_t)i;
+    char name[NET_SSH_NAME_MAX + 1];
+    memset(name, 'a', sizeof name - 1);
+    name[sizeof name - 1] = '\0';
+    char host[sizeof name + sizeof ".local" - 1];
+    snprintf(host, sizeof host, "%s.local", name);
+    CHECK(net_ssh_discovery(net, name, 2222, UINT64_C(0x0123456789abcdef), key));
+    CHECK(net_pass(net, 0) == UINT64_MAX && nframes == 0);
+    net_set_address(net, ADDR, 0xffffff00u, GW);
+    uint64_t now = 0;
+    uint64_t next = net_pass(net, now);
+    size_t bytes = 0;
+    unsigned before = 0;
+    uint64_t last_probe = 0;
+    unsigned probes = 0;
+    do {
+        const uint8_t *probe = mdns_frame(before, false, &bytes);
+        if (probe) {
+            CHECK(bytes >= 12 && rd16(probe + 4) == 2 && rd16(probe + 8) == 3);
+            size_t at = 12;
+            char owner[256];
+            CHECK(dns_name_read(probe, bytes, &at, owner) && !strcmp(owner, host));
+            CHECK(!last_probe || now - last_probe == 250000);
+            last_probe = now;
+            before = nframes;
+            if (++probes == 3)
+                break;
+        }
+        CHECK(next > now && next < 1000000);
+        if (next <= now || next >= 1000000)
+            break;
+        now = next;
+        next = net_pass(net, now);
+    } while (true);
+    CHECK(probes == 3 && !mdns_frame(0, true, &bytes));
+
+    /* Simulate a station already using the name. The new claim restarts probing with -2. */
+    mdns_rx(host, 1, 0x8400, now + 1);
+    CHECK(strstr(discovery_log, "renamed to ") != NULL);
+    CHECK(strstr(discovery_log, "-2") != NULL);
+    strcpy(name + sizeof name - 3, "-2");
+    snprintf(host, sizeof host, "%s.local", name);
+    next = net_pass(net, ++now);
+    before = nframes;
+    const uint8_t *announcement = NULL;
+    probes = 0;
+    const uint64_t announce_by = now + 1000000;
+    while (next > now && next <= announce_by) {
+        now = next;
+        next = net_pass(net, now);
+        if ((announcement = mdns_frame(before, true, &bytes)))
+            break;
+        if (mdns_frame(before, false, &bytes))
+            ++probes;
+        before = nframes;
+    }
+    CHECK(probes == 3);
+    CHECK(announcement != NULL);
+    mdns_check_records(announcement, bytes, host, false, true);
+
+    /* Beyond the second announcement and its multicast rate limit, browse _ssh._tcp. */
+    const uint64_t query_after = now + 2000001;
+    while (next > now && next < query_after) {
+        now = next;
+        next = net_pass(net, now);
+    }
+    before = nframes;
+    mdns_rx("_ssh._tcp.local", 12, 0, query_after);
+    next = net_pass(net, query_after);
+    CHECK(next >= query_after + 20000 && next <= query_after + 120000);
+    net_pass(net, next);
+    const uint8_t *answer = mdns_frame(before, true, &bytes);
+    CHECK(answer != NULL);
+    mdns_check_records(answer, bytes, host, false, true);
+
+    /* Keep a truncated question pending at stop to exercise timeout and pbuf retirement. */
+    mdns_rx("_ssh._tcp.local", 12, 0x0200, next + 1);
+    before = nframes;
+    net_ssh_discovery_stop(net);
+    CHECK(net_control_pending(net));
+    CHECK(net_pass(net, next + 1) == UINT64_MAX);
+    const uint8_t *goodbye = mdns_frame(before, true, &bytes);
+    CHECK(goodbye != NULL);
+    mdns_check_records(goodbye, bytes, host, true, true);
+    CHECK(!net_control_pending(net));
+    net_destroy(net);
+    nframes = 0;
+}
+
 int main(void)
 {
     test_reorder();
@@ -1156,6 +1413,7 @@ int main(void)
     test_dns_config_and_expiry();
     test_first_dns_after_lease();
     test_link_loss_and_recovery();
+    test_mdns();
     if (failures) {
         printf("FAIL: %d\n", failures);
         return 1;

@@ -52,6 +52,8 @@ _Static_assert(OS_SD_PMIC_PAUSES == PMIC_PAUSES && OS_SD_GIC_TRIES == GIC_TRIES,
  * register conditions whose admitted interface supplies no notification. */
 #define REGISTER_RECHECK_US 100u
 
+extern void os_ssh_card_name_ready(const uint8_t *, size_t) __attribute__((weak));
+
 /* True when the session lists a large region that the card loads (SS_EXTENT_LARGE): the PF bank must then be authorized at
  * boot. */
 int os_large_sd_declared(void)
@@ -59,6 +61,7 @@ int os_large_sd_declared(void)
 #ifdef OS_SD_WRITE
     return 1;                           /* a write-capable image always uses the card */
 #else
+    if (os_ssh_card_name_ready) return 1;
     size_t bytes = 0;
     const struct ss_large_region *r = os_session_extent(SS_EXTENT_LARGE, &bytes);
     for (size_t i = 0; r && i < bytes / sizeof(*r); ++i)
@@ -730,7 +733,8 @@ const struct os_large_device *os_large_device(void)
 #ifdef OS_SD_WRITE
     buffer_bytes = (size_t)sunxi_mmc_dma_write_blocks(descriptor_slots, SUNXI_MMC_BLOCK_BYTES) * SUNXI_MMC_BLOCK_BYTES;
 #else
-    buffer_bytes = (size_t)sunxi_mmc_dma_blocks(descriptor_slots) * SUNXI_MMC_BLOCK_BYTES;
+    buffer_bytes = os_large_reads_card() ?
+        (size_t)sunxi_mmc_dma_blocks(descriptor_slots) * SUNXI_MMC_BLOCK_BYTES : SUNXI_MMC_BLOCK_BYTES;
 #endif
     buffers = os_owner_memory_below(SD_BUFFER_COUNT * buffer_bytes, 64, OS_MEMORY_CACHED,
                                     UINT64_C(1) << 34);

@@ -290,10 +290,12 @@ list(APPEND os_added network/net.c network/net_lwip.c network/sntp.c runtime/wal
   network/tcp/tcp_bbr.c drivers/net/aic8800_netdev.c
   drivers/net/aic8800_frame_trace.c)
 set(lwip_patched_sources core/dns.c core/netif.c core/pbuf.c core/raw.c core/udp.c
-  core/ipv4/dhcp.c core/ipv4/ip4.c core/ipv4/ip4_frag.c netif/ethernet.c)
+  core/ipv4/dhcp.c core/ipv4/ip4.c core/ipv4/ip4_frag.c core/ipv4/igmp.c netif/ethernet.c
+  apps/mdns/mdns.c apps/mdns/mdns_domain.c apps/mdns/mdns_out.c)
 foreach(name core/init.c core/def.c core/dns.c core/inet_chksum.c core/ip.c core/mem.c core/memp.c core/netif.c
     core/pbuf.c core/raw.c core/udp.c core/ipv4/dhcp.c core/ipv4/etharp.c core/ipv4/icmp.c core/ipv4/ip4.c
-    core/ipv4/ip4_addr.c core/ipv4/ip4_frag.c netif/ethernet.c)
+    core/ipv4/ip4_addr.c core/ipv4/ip4_frag.c core/ipv4/igmp.c netif/ethernet.c
+    apps/mdns/mdns.c apps/mdns/mdns_domain.c apps/mdns/mdns_out.c)
   get_filename_component(unit "${name}" NAME)
   if(name IN_LIST lwip_patched_sources)
     set(lwip_patch "${os_root}/patches/lwip-${unit}.patch")
@@ -307,6 +309,14 @@ foreach(name core/init.c core/def.c core/dns.c core/inet_chksum.c core/ip.c core
   endif()
   list(APPEND os_network_task "${lwip_unit}")
 endforeach()
+set(lwip_mdns_header "lwip/apps/mdns_priv.h")
+set(lwip_port_headers "${os_build}/lwip-port")
+file(MAKE_DIRECTORY "${lwip_port_headers}/lwip/apps")
+set(lwip_mdns_patch "${os_root}/patches/lwip-mdns_priv.h.patch")
+apply_build_patch("${lwip_port_headers}/${lwip_mdns_header}" "${os_lwip}/include/${lwip_mdns_header}" "${lwip_mdns_patch}")
+list(APPEND os_external_inputs "${os_lwip}/include/${lwip_mdns_header}")
+list(APPEND os_generated "${lwip_port_headers}/${lwip_mdns_header}")
+list(APPEND os_patches "${lwip_mdns_patch}")
 file(GLOB_RECURSE os_network_headers "${os_root}/network/*.h")
 list(FILTER os_network_headers EXCLUDE REGEX "/network/include/")
 list(APPEND os_external_inputs ${os_network_headers} "${os_root}/include/aic8800_netdev.h")
@@ -675,7 +685,7 @@ list(APPEND os_external_inputs "${os_root}/apps/os/large_sd.c")
 # LIBRARIES; the definition puts its start entry in the image's tables (apps/os/os-services.h).
 set(os_monocypher "${SUNSTONE_SOURCE_CACHE}/monocypher-4.0.2/src")
 if(EXISTS "${os_monocypher}/monocypher.c")
-  set(os_ssh_sources apps/os/ssh.c network/ssh/ssh_transport.c network/ssh/ssh_auth.c network/ssh/ssh_channel.c
+  set(os_ssh_sources apps/os/ssh.c apps/os/board-name.c network/ssh/ssh_transport.c network/ssh/ssh_auth.c network/ssh/ssh_channel.c
     network/ssh/ssh_commands.c network/ssh/ssh_crypto.c network/ssh/ssh_sftp.c network/ssh/ssh_drbg.c
     network/ssh/ssh_mlkem.c network/ssh/ssh_shell.c network/ssh/ssh_pipe.c network/ssh/ssh_editor.c
     network/ssh/ssh_file_commands.c apps/os/ssh-info.c apps/os/obs-view.c apps/os/ssh-control.c)
@@ -843,7 +853,7 @@ endif()
 if(os_include_dirs)
   target_include_directories(sunstone-a733-os-core PRIVATE ${os_include_dirs})
 endif()
-target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/network/lwip" "${os_lwip}/include")
+target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/network/lwip" "${lwip_port_headers}" "${os_lwip}/include")
 # lwIP's own warnings are not this repository's (checks/net-task.py builds it the same way).
 set_source_files_properties(${os_network_task} TARGET_DIRECTORY sunstone-a733-os-core
   PROPERTIES COMPILE_OPTIONS "-Wno-error")

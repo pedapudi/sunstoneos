@@ -82,6 +82,14 @@ void net_link_up(struct net *n, uint64_t now);
 uint32_t net_address(const struct net *n);
 /* The time client's declared server (network/sntp.h), tried after the servers DHCP option 42 lists. */
 void net_time_server(struct net *n, uint32_t addr, uint16_t port);
+
+/* The network owner publishes the SSH listener once it has an address. The inputs are copied.
+ * Stop queues the goodbye while the interface is still up. The owner drains the control frames
+ * before parking the transport. */
+#define NET_SSH_NAME_MAX 63u
+bool net_ssh_discovery(struct net *n, const char *name, uint16_t port, uint64_t run, const uint8_t fingerprint[32]);
+void net_ssh_discovery_stop(struct net *n);
+bool net_control_pending(const struct net *n);
 /* DNS through lwIP: done is called with the address, or 0 on failure, from net_resolve itself when the name is
  * cached, else from a later pass. */
 void net_resolve(struct net *n, const char *name, void (*done)(void *ctx, uint32_t addr), void *ctx, uint64_t now);

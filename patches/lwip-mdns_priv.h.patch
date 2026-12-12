@@ -1,0 +1,11 @@
+--- include/lwip/apps/mdns_priv.h
++++ include/lwip/apps/mdns_priv.h
+@@ -138,6 +138,8 @@
+   u16_t dest_port;
+   /** If all answers in packet should set cache_flush bit */
+   u8_t cache_flush;
++  /** Withdraw the records with TTL zero (RFC 6762 section 10.1). */
++  u8_t goodbye;
+   /** If reply should be sent unicast (as requested) */
+   u8_t unicast_reply_requested;
+   /** If legacy query. (tx_id needed, and write

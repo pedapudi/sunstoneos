@@ -1,0 +1,125 @@
+--- apps/mdns/mdns_out.c
++++ apps/mdns/mdns_out.c
+@@ -37,6 +37,7 @@
+  */
+ 
+ #include "lwip/apps/mdns_out.h"
++#include "sunstone_stack_callbacks.h"
+ #include "lwip/apps/mdns_priv.h"
+ #include "lwip/apps/mdns_domain.h"
+ #include "lwip/prot/dns.h"
+@@ -64,7 +65,7 @@
+ {
+   memset(&service->txtdata, 0, sizeof(struct mdns_domain));
+   if (service->txt_fn) {
+-    service->txt_fn(service, service->txt_userdata);
++    SS_STACK_CALL(lwip_mdns.txt, service->txt_fn)(service, service->txt_userdata);
+   }
+ }
+ 
+@@ -277,7 +278,7 @@
+   }
+   LWIP_DEBUGF(MDNS_DEBUG, ("MDNS: Responding with A record\n"));
+   return mdns_add_answer(reply, &host, DNS_RRTYPE_A, DNS_RRCLASS_IN, msg->cache_flush,
+-                         ttl, (const u8_t *) netif_ip4_addr(netif),
++                         msg->goodbye ? 0 : ttl, (const u8_t *) netif_ip4_addr(netif),
+                          sizeof(ip4_addr_t), NULL);
+ }
+ 
+@@ -309,7 +310,7 @@
+   }
+   LWIP_DEBUGF(MDNS_DEBUG, ("MDNS: Responding with v4 PTR record\n"));
+   return mdns_add_answer(reply, &revhost, DNS_RRTYPE_PTR, DNS_RRCLASS_IN,
+-                         msg->cache_flush, ttl, NULL, 0, &host);
++                         msg->cache_flush, msg->goodbye ? 0 : ttl, NULL, 0, &host);
+ }
+ #endif
+ 
+@@ -341,7 +342,7 @@
+   }
+   LWIP_DEBUGF(MDNS_DEBUG, ("MDNS: Responding with AAAA record\n"));
+   return mdns_add_answer(reply, &host, DNS_RRTYPE_AAAA, DNS_RRCLASS_IN, msg->cache_flush,
+-                         ttl, (const u8_t *) netif_ip6_addr(netif, addrindex),
++                         msg->goodbye ? 0 : ttl, (const u8_t *) netif_ip6_addr(netif, addrindex),
+                          sizeof(ip6_addr_p_t), NULL);
+ }
+ 
+@@ -373,7 +374,7 @@
+   }
+   LWIP_DEBUGF(MDNS_DEBUG, ("MDNS: Responding with v6 PTR record\n"));
+   return mdns_add_answer(reply, &revhost, DNS_RRTYPE_PTR, DNS_RRCLASS_IN,
+-                         msg->cache_flush, ttl, NULL, 0, &host);
++                         msg->cache_flush, msg->goodbye ? 0 : ttl, NULL, 0, &host);
+ }
+ #endif
+ 
+@@ -405,7 +406,7 @@
+   }
+   LWIP_DEBUGF(MDNS_DEBUG, ("MDNS: Responding with service type PTR record\n"));
+   return mdns_add_answer(reply, &service_dnssd, DNS_RRTYPE_PTR, DNS_RRCLASS_IN,
+-                         0, ttl, NULL, 0, &service_type);
++                         0, msg->goodbye ? 0 : ttl, NULL, 0, &service_type);
+ }
+ 
+ /** Write a servicetype -> servicename PTR RR to outpacket */
+@@ -436,7 +437,7 @@
+   }
+   LWIP_DEBUGF(MDNS_DEBUG, ("MDNS: Responding with service name PTR record\n"));
+   return mdns_add_answer(reply, &service_type, DNS_RRTYPE_PTR, DNS_RRCLASS_IN,
+-                         0, ttl, NULL, 0, &service_instance);
++                         0, msg->goodbye ? 0 : ttl, NULL, 0, &service_instance);
+ }
+ 
+ /** Write a SRV RR to outpacket */
+@@ -476,7 +477,7 @@
+   srvdata[2] = lwip_htons(service->port);
+   LWIP_DEBUGF(MDNS_DEBUG, ("MDNS: Responding with SRV record\n"));
+   return mdns_add_answer(reply, &service_instance, DNS_RRTYPE_SRV, DNS_RRCLASS_IN,
+-                         msg->cache_flush, ttl,
++                         msg->cache_flush, msg->goodbye ? 0 : ttl,
+                          (const u8_t *) &srvdata, sizeof(srvdata), &srvhost);
+ }
+ 
+@@ -508,7 +509,7 @@
+   }
+   LWIP_DEBUGF(MDNS_DEBUG, ("MDNS: Responding with TXT record\n"));
+   return mdns_add_answer(reply, &service_instance, DNS_RRTYPE_TXT, DNS_RRCLASS_IN,
+-                         msg->cache_flush, ttl, (u8_t *) &service->txtdata.name,
++                         msg->cache_flush, msg->goodbye ? 0 : ttl, (u8_t *) &service->txtdata.name,
+                          service->txtdata.length, NULL);
+ }
+ 
+@@ -928,13 +929,13 @@
+ {
+   struct mdns_host *mdns = netif_mdns_data(netif);
+ 
+-  mdns_set_timeout(netif, MDNS_MULTICAST_TIMEOUT, mdns_multicast_timeout_reset_ipv4,
++  mdns_set_timeout(netif, MDNS_MULTICAST_TIMEOUT, SS_STACK_BIND(lwip_timeout.handler, mdns_multicast_timeout_reset_ipv4),
+                    &mdns->ipv4.multicast_timeout);
+   LWIP_DEBUGF(MDNS_DEBUG, ("MDNS: multicast timeout started - IPv4\n"));
+-  mdns_set_timeout(netif, MDNS_MULTICAST_PROBE_TIMEOUT, mdns_multicast_probe_timeout_reset_ipv4,
++  mdns_set_timeout(netif, MDNS_MULTICAST_PROBE_TIMEOUT, SS_STACK_BIND(lwip_timeout.handler, mdns_multicast_probe_timeout_reset_ipv4),
+                    &mdns->ipv4.multicast_probe_timeout);
+   LWIP_DEBUGF(MDNS_DEBUG, ("MDNS: multicast probe timeout started - IPv4\n"));
+-  mdns_set_timeout(netif, MDNS_MULTICAST_TIMEOUT_25TTL, mdns_multicast_timeout_25ttl_reset_ipv4,
++  mdns_set_timeout(netif, MDNS_MULTICAST_TIMEOUT_25TTL, SS_STACK_BIND(lwip_timeout.handler, mdns_multicast_timeout_25ttl_reset_ipv4),
+                    &mdns->ipv4.multicast_timeout_25TTL);
+   LWIP_DEBUGF(MDNS_DEBUG, ("MDNS: multicast timeout 1/4 of ttl started - IPv4\n"));
+ }
+@@ -1065,13 +1066,13 @@
+ {
+   struct mdns_host *mdns = netif_mdns_data(netif);
+ 
+-  mdns_set_timeout(netif, MDNS_MULTICAST_TIMEOUT, mdns_multicast_timeout_reset_ipv6,
++  mdns_set_timeout(netif, MDNS_MULTICAST_TIMEOUT, SS_STACK_BIND(lwip_timeout.handler, mdns_multicast_timeout_reset_ipv6),
+                    &mdns->ipv6.multicast_timeout);
+   LWIP_DEBUGF(MDNS_DEBUG, ("MDNS: multicast timeout started - IPv6\n"));
+-  mdns_set_timeout(netif, MDNS_MULTICAST_PROBE_TIMEOUT, mdns_multicast_probe_timeout_reset_ipv6,
++  mdns_set_timeout(netif, MDNS_MULTICAST_PROBE_TIMEOUT, SS_STACK_BIND(lwip_timeout.handler, mdns_multicast_probe_timeout_reset_ipv6),
+                    &mdns->ipv6.multicast_probe_timeout);
+   LWIP_DEBUGF(MDNS_DEBUG, ("MDNS: multicast probe timeout started - IPv6\n"));
+-  mdns_set_timeout(netif, MDNS_MULTICAST_TIMEOUT_25TTL, mdns_multicast_timeout_25ttl_reset_ipv6,
++  mdns_set_timeout(netif, MDNS_MULTICAST_TIMEOUT_25TTL, SS_STACK_BIND(lwip_timeout.handler, mdns_multicast_timeout_25ttl_reset_ipv6),
+                    &mdns->ipv6.multicast_timeout_25TTL);
+   LWIP_DEBUGF(MDNS_DEBUG, ("MDNS: multicast timeout 1/4 of ttl started - IPv6\n"));
+ }

@@ -238,9 +238,11 @@ static int event_work(void *cookie)
     else if(!stopping&&!r->recover&&r->stage!=ONLINE&&r->stage!=SCANNED&&r->stage!=DOWN)until=event_min(until,r->config.startup_deadline_us);
     /* The address stage's bound wakes the owner itself; no DHCP retransmission has to come first. So does the serve
      * stage's end, which leaves the fence its bound before the startup deadline. */
-    if(!stopping&&(r->stage==ONLINE||r->recover)&&r->config.address)until=event_min(until,r->operation_deadline);
-    if(!stopping&&r->stage==ONLINE&&r->config.serve&&!r->address_offline)
-        until=event_min(until,r->config.startup_deadline_us-ADDRESS_FENCE_BOUND_US);
+    if(!stopping&&(r->stage==ONLINE||r->recover)&&r->config.address)
+        until=event_min(until,r->operation_deadline);
+    if(!stopping&&r->stage==ONLINE&&r->config.serve&&!r->address_offline&&
+        atomic_load_explicit(&r->address_result,memory_order_acquire))
+        until=event_min(until,r->operation_deadline-ADDRESS_FENCE_BOUND_US);
     /* The data stage's station sample (station_poll) and link-loss recovery bounds. */
     if(!stopping&&r->sample_due){if(r->sample_due<=now){r->wake_cause=3;return 1;}until=event_min(until,r->sample_due);}
     if(!stopping&&r->recover_backoff_until){if(r->recover_backoff_until<=now){r->wake_cause=6;return 1;}until=event_min(until,r->recover_backoff_until);}
@@ -1326,12 +1328,12 @@ static enum board_radio_result address_poll(struct board_radio *r,uint64_t now)
 {
     address_refill(r);
     const int resolved=atomic_load_explicit(&r->address_result,memory_order_acquire)!=0;
+    if (resolved && r->serve_fence_by) r->operation_deadline = r->serve_fence_by;
     if(now>=r->operation_deadline){
         address_record(r,AIC8800_ADDRESS_DEADLINE|(r->address_offline?AIC8800_ADDRESS_PUBLISHED:0u));return retain(r);}
     if(!resolved)return publish(r,BOARD_RADIO_PENDING);
-    /* The serve stage keeps the network up until the fence's bound before the startup deadline, its normal end; the
-     * fence then parks the network as at the address stage's end, inside the stage's bound. */
-    if(r->config.serve&&!r->serve_ended&&now<r->config.startup_deadline_us-ADDRESS_FENCE_BOUND_US&&!r->address_offline)
+    /* Leave a full fence interval for the control queue and pending SDIO transfer. */
+    if(r->config.serve&&!r->serve_ended&&now<r->operation_deadline-ADDRESS_FENCE_BOUND_US&&!r->address_offline)
         return publish(r,BOARD_RADIO_PENDING);
     /* The data stage: a resolved address is followed by the client's exchange, and the fence waits for its end. */
     if(r->config.data&&atomic_load_explicit(&r->address_resolved,memory_order_acquire)){
@@ -1345,9 +1347,17 @@ static enum board_radio_result address_poll(struct board_radio *r,uint64_t now)
 #ifdef SUNSTONE_A733_RADIO_IRQ
         /* The client has closed its sockets before data_done; the park below stops the network task's passes. */
         if(!net_address(r->session.netdev.net)){address_record(r,0);return retain(r);}
+        if (r->config.serve) {
+            net_ssh_discovery_stop(r->session.netdev.net);
+            r->session.netdev.next = 0;
+        }
 #endif
         r->address_offline=1;
     }
+#ifdef SUNSTONE_A733_RADIO_IRQ
+    if (r->config.serve && net_control_pending(r->session.netdev.net))
+        return publish(r, BOARD_RADIO_PENDING);
+#endif
     if(!a733_radio_session_park_network(&r->session))return publish(r,BOARD_RADIO_PENDING);
     address_record(r,AIC8800_ADDRESS_PUBLISHED|AIC8800_ADDRESS_FENCED);
     r->stage=SCANNED;report_progress(r);return publish(r,BOARD_RADIO_SCANNED);
@@ -1512,6 +1522,22 @@ static void owner_calls(struct board_radio *r,int live)
             const struct net_sock_opts o={.tx_size=c->ring_bytes,.rx_size=c->ring_bytes,.nodelay=1};
             struct net_sock *s=NULL;
             switch(c->op){
+            case SUNSTONE_NET_CALL_DISCOVER_SSH:
+                if (!r->config.serve || r->address_offline) break;
+                if (c->serve_until) {
+                    /* Preserve the startup bound and reserve the radio's cleanup budget
+                     * and its network fence inside the application's remaining time. */
+                    if (c->serve_until > r->platform.config.lifetime_deadline_us ||
+                        c->serve_until <= sunstone_deadline_now_us() +
+                            FAILURE_SHUTDOWN_BOUND_US + ADDRESS_FENCE_BOUND_US) break;
+                    r->serve_fence_by = c->serve_until - FAILURE_SHUTDOWN_BOUND_US;
+                }
+                result = net_ssh_discovery(d->net, c->name, c->port, r->config.lan_run, c->fingerprint);
+                break;
+            case SUNSTONE_NET_CALL_UNDISCOVER_SSH:
+                net_ssh_discovery_stop(d->net);
+                result = 1;
+                break;
             case SUNSTONE_NET_CALL_END_SERVE:
                 if(r->config.serve){r->serve_ended=true;result=1;}
                 break;
@@ -1531,7 +1557,7 @@ static void owner_calls(struct board_radio *r,int live)
             d->next=0; /* a pass sends what the call produced */
         }
         if(!done){p=&c->next;continue;}
-        *p=c->next;c->run=r->config.lan_run;call_done(c,result);
+        *p=c->next;call_done(c,result);
     }
 }
 int sunstone_net_call_post(struct sunstone_net_call *c)
@@ -1994,9 +2020,9 @@ static enum board_radio_result poll_once(struct board_radio *r)
             taken=1;
             if(r->stage!=ONLINE&&r->startup_events!=UINT64_MAX)++r->startup_events;
             if(r->startup_event.kind==AIC8800_DISPATCH_SCAN&&r->config.report_memory.allocate){
-                /* The record names no SSID in any stage: a scan hears the user's network among its neighbours, and
-                 * the record reaches the host's result files. The list keeps the BSSID, frequency and RSSI. */
-                a733_radio_report_ap(&r->report,r->startup_event.metadata.scan.bssid,r->startup_event.metadata.scan.frequency,r->startup_event.metadata.scan.rssi_dbm);
+                /* Serve sessions use scans only to select an association candidate. */
+                if (!r->config.serve)
+                    a733_radio_report_ap(&r->report,r->startup_event.metadata.scan.bssid,r->startup_event.metadata.scan.frequency,r->startup_event.metadata.scan.rssi_dbm);
                 if(r->config.associate&&r->stage==SCANNING)assoc_candidate(r,&r->startup_event);
             }
             if(!r->config.report_memory.allocate)break; /* One event per pass, as before. */

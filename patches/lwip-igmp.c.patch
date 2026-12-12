@@ -1,0 +1,46 @@
+--- core/ipv4/igmp.c
++++ core/ipv4/igmp.c
+@@ -85,6 +85,7 @@
+ #if LWIP_IPV4 && LWIP_IGMP /* don't build if not configured for use in lwipopts.h */
+ 
+ #include "lwip/igmp.h"
++#include "sunstone_stack_callbacks.h"
+ #include "lwip/debug.h"
+ #include "lwip/def.h"
+ #include "lwip/mem.h"
+@@ -142,7 +143,7 @@
+       LWIP_DEBUGF(IGMP_DEBUG, ("igmp_start: igmp_mac_filter(ADD "));
+       ip4_addr_debug_print_val(IGMP_DEBUG, allsystems);
+       LWIP_DEBUGF(IGMP_DEBUG, (") on if %p\n", (void *)netif));
+-      netif->igmp_mac_filter(netif, &allsystems, NETIF_ADD_MAC_FILTER);
++      SS_STACK_CALL(lwip_igmp.mac_filter, netif->igmp_mac_filter)(netif, &allsystems, NETIF_ADD_MAC_FILTER);
+     }
+ 
+     return ERR_OK;
+@@ -171,7 +172,7 @@
+       LWIP_DEBUGF(IGMP_DEBUG, ("igmp_stop: igmp_mac_filter(DEL "));
+       ip4_addr_debug_print_val(IGMP_DEBUG, group->group_address);
+       LWIP_DEBUGF(IGMP_DEBUG, (") on if %p\n", (void *)netif));
+-      netif->igmp_mac_filter(netif, &(group->group_address), NETIF_DEL_MAC_FILTER);
++      SS_STACK_CALL(lwip_igmp.mac_filter, netif->igmp_mac_filter)(netif, &(group->group_address), NETIF_DEL_MAC_FILTER);
+     }
+ 
+     /* free group */
+@@ -513,7 +514,7 @@
+         LWIP_DEBUGF(IGMP_DEBUG, ("igmp_joingroup_netif: igmp_mac_filter(ADD "));
+         ip4_addr_debug_print(IGMP_DEBUG, groupaddr);
+         LWIP_DEBUGF(IGMP_DEBUG, (") on if %p\n", (void *)netif));
+-        netif->igmp_mac_filter(netif, groupaddr, NETIF_ADD_MAC_FILTER);
++        SS_STACK_CALL(lwip_igmp.mac_filter, netif->igmp_mac_filter)(netif, groupaddr, NETIF_ADD_MAC_FILTER);
+       }
+ 
+       IGMP_STATS_INC(igmp.tx_join);
+@@ -617,7 +618,7 @@
+         LWIP_DEBUGF(IGMP_DEBUG, ("igmp_leavegroup_netif: igmp_mac_filter(DEL "));
+         ip4_addr_debug_print(IGMP_DEBUG, groupaddr);
+         LWIP_DEBUGF(IGMP_DEBUG, (") on if %p\n", (void *)netif));
+-        netif->igmp_mac_filter(netif, groupaddr, NETIF_DEL_MAC_FILTER);
++        SS_STACK_CALL(lwip_igmp.mac_filter, netif->igmp_mac_filter)(netif, groupaddr, NETIF_DEL_MAC_FILTER);
+       }
+ 
+       /* Free group struct */

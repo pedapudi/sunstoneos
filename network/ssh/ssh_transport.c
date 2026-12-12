@@ -232,6 +232,8 @@ void ssh_conn_sent(struct ssh_conn *c, size_t n)
     if (c->out_head == c->out_len) c->out_head = c->out_len = 0;
 }
 
+bool ssh_conn_authenticated(const struct ssh_conn *c) { return c->authenticated; }
+
 bool ssh_conn_done(const struct ssh_conn *c) { return c->phase == PH_DONE; }
 void ssh_conn_packets(const struct ssh_conn *c, uint32_t *received, uint32_t *sent) { *received = c->rx.seq; *sent = c->tx.seq; }
 unsigned ssh_conn_reason(const struct ssh_conn *c) { return c->reason; }
