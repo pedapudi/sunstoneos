@@ -6,7 +6,15 @@ RESULT = struct.Struct('<14I3QH10B2H')
 STREAM = struct.Struct('<2I2Q')
 MEASUREMENT = struct.Struct('<2I6Q20Q')
 SPP_MEASUREMENT = struct.Struct('<8I6Q')
+TX_DIAG = struct.Struct('<15Q36I4H8s8s8s8s8B3b9B4x')
 MEASURED_SIZE = RESULT.size + STREAM.size + 2 * MEASUREMENT.size
+SPP_SIZE = MEASURED_SIZE + SPP_MEASUREMENT.size
+DIAG_SIZE = SPP_SIZE + TX_DIAG.size
+NOCP_GAP_BINS = ('<2ms', '2-4.5ms', '4.5-7ms', '7-10.5ms', '10.5-16ms', '16-25ms', '25-40ms', '>=40ms')
+SUBMIT_BINS = ('<5ms', '5-10ms', '10-20ms', '20-35ms', '35-50ms', '50-70ms', '70-100ms', '>=100ms')
+SENT_BINS = ('<4ms', '4-8ms', '8-15ms', '15-25ms', '25-40ms', '40-60ms', '60-90ms', '>=90ms')
+ROLES = {0: 'central', 1: 'peripheral'}
+MODES = {0: 'active', 1: 'hold', 2: 'sniff'}
 PATHS = ('fifo', 'hci_event', 'hci_acl', 'owner_event', 'owner_acl')
 FIELDS = ('status', 'profile', 'connected', 'encrypted', 'restored', 'bonded',
           'descriptor', 'keyboard', 'gamepad', 'serial_in', 'serial_out', 'disconnected',
@@ -22,8 +30,28 @@ PAIRING_STEPS = ('auth_requested', 'link_key_requested', 'link_key_supplied', 'l
                  'pin_requested', 'local_io_rejected')
 
 
+def _decode_features(raw):
+    return {
+        'hex': raw.hex(),
+        'slot3': bool(raw[0] & 0x01),
+        'slot5': bool(raw[0] & 0x02),
+        'edr_2m': bool(raw[3] & 0x02),
+        'edr_3m': bool(raw[3] & 0x04),
+        'edr_3slot': bool(raw[4] & 0x80),
+        'edr_5slot': bool(raw[5] & 0x01),
+    }
+
+
+def _status_label(code):
+    if code == 0xff:
+        return 'unsupported_or_skipped'
+    if code == 0xfe:
+        return 'timeout'
+    return f'0x{code:02x}'
+
+
 def decode(payload):
-    if len(payload) not in (RESULT.size, MEASURED_SIZE, MEASURED_SIZE + SPP_MEASUREMENT.size):
+    if len(payload) not in (RESULT.size, MEASURED_SIZE, SPP_SIZE, DIAG_SIZE):
         raise ValueError('Unexpected Classic fixture result size.')
     record = dict(zip(FIELDS, RESULT.unpack_from(payload)))
     record['pairing_events'] = [name for bit, name in enumerate(PAIRING_STEPS)
@@ -71,6 +99,88 @@ def decode(payload):
             'hci_acl_tx_mtu': controller_mtu, 'hci_acl_tx_slots': controller_credits,
             'hci_acl_sampled_tx_peak': acl_peak,
         }
+    if len(payload) >= DIAG_SIZE:
+        fields = TX_DIAG.unpack_from(payload, SPP_SIZE)
+        (gap_min, gap_max, gap_sum, sub_min, sub_max, sub_sum, snt_min, snt_max, snt_sum,
+         tx_frames, grants_in, credits_in, tx_stalls, tx_empty_us, tx_empty_max_us) = fields[0:15]
+        (nocp_events, nocp_packets, nocp_max_batch, nocp_gap_count, tx_samples,
+         tx_cred_init, tx_cred_min, tx_cred_last,
+         max_slots_events, pkt_type_events, role_change_events, mode_change_events) = fields[15:27]
+        nocp_gap_hist = fields[27:35]
+        submit_hist = fields[35:43]
+        sent_hist = fields[43:51]
+        req_pkt_types, pkt_type_last, failed_contact, mode_interval = fields[51:55]
+        local_feat, remote_feat, remote_ext0, remote_ext1 = fields[55:59]
+        (max_slots_min, max_slots_last, pkt_type_status, role, role_last, mode_last,
+         link_quality, remote_ext_max_page) = fields[59:67]
+        rssi, tx_pwr_cur, tx_pwr_max = fields[67:70]
+        (st_lq, st_fcc, st_rssi, st_tp_cur, st_tp_max, st_role,
+         st_rfeat, st_rext0, st_rext1) = fields[70:79]
+        record['stream']['tx_diag'] = {
+            'nocp': {
+                'events': nocp_events, 'packets': nocp_packets, 'max_batch': nocp_max_batch,
+                'gap_count': nocp_gap_count,
+                'gap_min_us': gap_min if nocp_gap_count else None,
+                'gap_max_us': gap_max if nocp_gap_count else None,
+                'gap_mean_us': gap_sum / nocp_gap_count if nocp_gap_count else None,
+                'gap_hist': dict(zip(NOCP_GAP_BINS, nocp_gap_hist)),
+            },
+            'acl_latency': {
+                'samples': tx_samples,
+                'submit_to_nocp': {
+                    'min_us': sub_min if tx_samples else None,
+                    'max_us': sub_max if tx_samples else None,
+                    'mean_us': sub_sum / tx_samples if tx_samples else None,
+                    'hist': dict(zip(SUBMIT_BINS, submit_hist)),
+                },
+                'sent_to_nocp': {
+                    'min_us': snt_min if tx_samples else None,
+                    'max_us': snt_max if tx_samples else None,
+                    'mean_us': snt_sum / tx_samples if tx_samples else None,
+                    'hist': dict(zip(SENT_BINS, sent_hist)),
+                },
+            },
+            'rfcomm_tx': {
+                'frames': tx_frames, 'credit_grants_in': grants_in, 'credits_in': credits_in,
+                'credit_stalls': tx_stalls, 'credit_empty_us': tx_empty_us,
+                'credit_empty_max_us': tx_empty_max_us,
+                'credits_init': tx_cred_init, 'credits_min': tx_cred_min, 'credits_last': tx_cred_last,
+            },
+            'link': {
+                'requested_packet_types': f'0x{req_pkt_types:04x}',
+                'pkt_type_events': pkt_type_events,
+                'pkt_type_status': pkt_type_status if pkt_type_events else None,
+                'pkt_type_last': f'0x{pkt_type_last:04x}' if pkt_type_events else None,
+                'max_slots_events': max_slots_events,
+                'max_slots_min': max_slots_min if max_slots_events else None,
+                'max_slots_last': max_slots_last if max_slots_events else None,
+                'role_status': _status_label(st_role),
+                'role': ROLES.get(role, role) if st_role == 0 else None,
+                'role_change_events': role_change_events,
+                'role_last': ROLES.get(role_last, role_last) if role_change_events else None,
+                'mode_change_events': mode_change_events,
+                'mode_last': MODES.get(mode_last, mode_last) if mode_change_events else None,
+                'mode_interval': mode_interval if mode_change_events else None,
+                'link_quality_status': _status_label(st_lq),
+                'link_quality': link_quality if st_lq == 0 else None,
+                'failed_contact_status': _status_label(st_fcc),
+                'failed_contact_counter': failed_contact if st_fcc == 0 else None,
+                'rssi_status': _status_label(st_rssi),
+                'rssi': rssi if st_rssi == 0 else None,
+                'tx_power_cur_status': _status_label(st_tp_cur),
+                'tx_power_current_dbm': tx_pwr_cur if st_tp_cur == 0 else None,
+                'tx_power_max_status': _status_label(st_tp_max),
+                'tx_power_max_dbm': tx_pwr_max if st_tp_max == 0 else None,
+                'local_features': _decode_features(local_feat),
+                'remote_features_status': _status_label(st_rfeat),
+                'remote_features': _decode_features(remote_feat) if st_rfeat == 0 else None,
+                'remote_ext0_status': _status_label(st_rext0),
+                'remote_ext_max_page': remote_ext_max_page if st_rext0 == 0 else None,
+                'remote_ext_features0': _decode_features(remote_ext0) if st_rext0 == 0 else None,
+                'remote_ext1_status': _status_label(st_rext1),
+                'remote_ext_features1_hex': remote_ext1.hex() if st_rext1 == 0 else None,
+            },
+        }
     return record
 
 
@@ -110,4 +220,14 @@ def failures(result):
                     (stream.get('direction') != 'tx' and
                      result['serial_in'] > flow['rfcomm_mtu'] * flow['rfcomm_rx_frames'])):
                 errors.append('The Classic stream has inconsistent RFCOMM or HCI flow accounting.')
+        if diag := stream.get('tx_diag'):
+            nocp = diag['nocp']
+            lat = diag['acl_latency']
+            rtx = diag['rfcomm_tx']
+            if (sum(nocp['gap_hist'].values()) != nocp['gap_count'] or
+                    sum(lat['submit_to_nocp']['hist'].values()) != lat['samples'] or
+                    sum(lat['sent_to_nocp']['hist'].values()) != lat['samples'] or
+                    rtx['credit_empty_max_us'] > rtx['credit_empty_us'] or
+                    (stream.get('direction') == 'tx' and lat['samples'] == 0)):
+                errors.append('The Classic stream has inconsistent TX diagnostic accounting.')
     return errors

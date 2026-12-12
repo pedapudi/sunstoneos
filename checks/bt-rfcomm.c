@@ -538,11 +538,45 @@ static void parameter_refusal(void)
     assert(f.client.error==BT_RFCOMM_REFUSED && f.client.phase==BT_RFCOMM_CLOSED);
     assert(bt_rfcomm_release(&f.client)==1 && !f.registry.session[0]);
 }
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+static void transmit_credit_measurement(void)
+{
+    struct serial_fixture f;rsetup(&f);negotiate(&f,1);
+    const struct bt_rfcomm_transmit_measurement *tm=&f.client.transmit_measurement;
+    assert(tm->credits_init==1 && tm->credits_min==1 && tm->credits_last==1 && !tm->credit_stalls);
+    uint8_t data[32]={0x33};
+    uint64_t s1=0,s2=0;
+    assert(bt_rfcomm_send(&f.client,data,sizeof(data),100000000,&s1)==1);
+    expected_frame(&f,rout(&f),14,RFCOMM_UIH,1,data,sizeof(data),-1);
+    assert(bt_rfcomm_release_result(&f.client,s1)==1);
+    assert(tm->frames==1 && tm->credits_min==0 && tm->credits_last==0 && tm->credit_stalls==0);
+    /* Queue a second frame with 0 TX credits: stall starts, advances by 5000 us, then refill arrives. */
+    assert(bt_rfcomm_send(&f.client,data,sizeof(data),100000000,&s2)==1);
+    rpoll(&f);
+    assert(tm->credit_stalls==1 && tm->empty_since_us!=0 && tm->empty_us==0);
+    const uint64_t stall_start=tm->empty_since_us;
+    f.d.lower.f.now=stall_start+5000u;
+    rin(&f,14,RFCOMM_UIH|0x10,0,0,0,2);
+    expected_frame(&f,rout(&f),14,RFCOMM_UIH,1,data,sizeof(data),-1);
+    assert(bt_rfcomm_release_result(&f.client,s2)==1);
+    assert(tm->frames==2 && tm->credit_grants_in==1 && tm->credits_in==2);
+    assert(tm->credit_stalls==1 && tm->empty_since_us==0);
+    assert(tm->empty_us>=5000u && tm->empty_max_us==tm->empty_us);
+    assert(tm->credits_min==0 && tm->credits_last==1);
+    assert(bt_rfcomm_close(&f.client,100000000)==1);
+    expected_frame(&f,rout(&f),14,RFCOMM_DISC|0x10,1,0,0,-1);
+    rin(&f,14,RFCOMM_UA|0x10,1,0,0,-1);l2close(&f);
+    assert(bt_rfcomm_release(&f.client)==1);
+}
+#endif
 int main(void)
 {
     assert(sizeof(struct rfcomm_pn)==8 && sizeof(struct rfcomm_rpn)==8 && sizeof(struct rfcomm_msc)==2);
     data_credit_and_close();peer_close_and_collision();timeout_security_and_invalid();
     delayed_observation();grant_publication_and_close_bound();parameter_refusal();maximum_frames();
     declared_receive_window();wide_credit_grants();coalesced_receive_window();declared_transmit_window();
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    transmit_credit_measurement();
+#endif
     puts("RFCOMM source-byte framing/FCS, actual SDP/UART/HCI/ACL/L2CAP setup, independent credits, retained ownership, close, timers, security and malformed-frame checks passed.");return 0;
 }

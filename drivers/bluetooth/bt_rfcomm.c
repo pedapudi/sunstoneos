@@ -285,6 +285,58 @@ static void measure_receive(struct bt_rfcomm *q)
     }
     if(!q->rx_credits)m->empty_since_us=clock_now(q);
 }
+static void measure_tx_init(struct bt_rfcomm *q)
+{
+    struct bt_rfcomm_transmit_measurement *tm=&q->transmit_measurement;
+    tm->credits_init=q->tx_credits;
+    tm->credits_min=q->tx_credits;
+    tm->credits_last=q->tx_credits;
+    tm->credits_min_valid=1;
+}
+static void measure_tx_grant(struct bt_rfcomm *q,unsigned grant)
+{
+    if(!grant)return;
+    struct bt_rfcomm_transmit_measurement *tm=&q->transmit_measurement;
+    ++tm->credit_grants_in;
+    tm->credits_in+=grant;
+    tm->credits_last=q->tx_credits;
+    if(tm->empty_since_us) {
+        const uint64_t now=clock_now(q);
+        const uint64_t elapsed=now>tm->empty_since_us ? now-tm->empty_since_us : 0;
+        tm->empty_us+=elapsed;
+        if(elapsed>tm->empty_max_us)tm->empty_max_us=elapsed;
+        tm->empty_since_us=0;
+    }
+}
+static void measure_tx_stall(struct bt_rfcomm *q)
+{
+    struct bt_rfcomm_transmit_measurement *tm=&q->transmit_measurement;
+    if(!tm->empty_since_us) {
+        tm->empty_since_us=clock_now(q);
+        ++tm->credit_stalls;
+    }
+}
+static void measure_tx_submit(struct bt_rfcomm *q)
+{
+    struct bt_rfcomm_transmit_measurement *tm=&q->transmit_measurement;
+    ++tm->frames;
+    tm->credits_last=q->tx_credits;
+    if(!tm->credits_min_valid || q->tx_credits<tm->credits_min) {
+        tm->credits_min=q->tx_credits;
+        tm->credits_min_valid=1;
+    }
+}
+static void measure_tx_close(struct bt_rfcomm *q)
+{
+    struct bt_rfcomm_transmit_measurement *tm=&q->transmit_measurement;
+    if(tm->empty_since_us) {
+        const uint64_t now=clock_now(q);
+        const uint64_t elapsed=now>tm->empty_since_us ? now-tm->empty_since_us : 0;
+        tm->empty_us+=elapsed;
+        if(elapsed>tm->empty_max_us)tm->empty_max_us=elapsed;
+        tm->empty_since_us=0;
+    }
+}
 #endif
 static int transmit_results(struct bt_rfcomm *q)
 {
@@ -333,7 +385,12 @@ static int submit(struct bt_rfcomm *q)
             struct bt_rfcomm_buffer *t=tx_at(q,i);if(t->state!=BT_RFCOMM_QUEUED)continue;
             if(t->action==DATA) {
                 if(q->phase!=BT_RFCOMM_OPEN || clock_now(q)>=t->deadline){t->state=BT_RFCOMM_CANCELLED;continue;}
-                if(!q->tx_credits)continue;
+                if(!q->tx_credits){
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+                    measure_tx_stall(q);
+#endif
+                    continue;
+                }
             }
             if(!b || t->serial<b->serial)b=t;
         }
@@ -342,7 +399,13 @@ static int submit(struct bt_rfcomm *q)
             a733_deadline_after_saturating(clock_now(q),q->l2cap->ertx_us),&serial);
         if(result<0)return fault(q,BT_RFCOMM_LOWER);
         if(!result)return 1;
-        b->lower_serial=serial;b->state=BT_RFCOMM_SUBMITTED;if(b->action==DATA)--q->tx_credits;
+        b->lower_serial=serial;b->state=BT_RFCOMM_SUBMITTED;
+        if(b->action==DATA){
+            --q->tx_credits;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+            measure_tx_submit(q);
+#endif
+        }
     }
 }
 static int refuse_dlc(struct bt_rfcomm *q,unsigned dlci,unsigned pf)
@@ -367,6 +430,9 @@ static int control(struct bt_rfcomm *q,const struct bt_l2cap_pdu *rx,const uint8
                 uint8_t answer[8]={(uint8_t)dlci,0xe0,(uint8_t)(v[2]&63),0,(uint8_t)mtu,(uint8_t)(mtu>>8),0,grant};
                 int result=mcc(q,type,0,answer,8,PN_ACCEPT);
                 if(result==1){q->mtu=(uint16_t)mtu;q->tx_credits=v[7]&7;q->pn_pending=1;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+                    measure_tx_init(q);
+#endif
                     b->grant=grant;q->reserved_credits+=grant;}return result;
             }
             /* Renegotiation cannot reset credit ownership or increase N1. */
@@ -380,7 +446,11 @@ static int control(struct bt_rfcomm *q,const struct bt_l2cap_pdu *rx,const uint8
         if(dlci!=q->dlci || !eligible(q,rx,PN))return 1;
         if((v[1]&0xf0)!=0xe0)return fault(q,BT_RFCOMM_UNSUPPORTED);
         unsigned mtu=le16(v+4);if(mtu<23 || mtu>q->mtu)return fault(q,BT_RFCOMM_PROTOCOL);
-        q->mtu=(uint16_t)mtu;q->tx_credits=v[7]&7;done(q,DLC);return 1;
+        q->mtu=(uint16_t)mtu;q->tx_credits=v[7]&7;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        measure_tx_init(q);
+#endif
+        done(q,DLC);return 1;
     }
     if(type==0xe0) {
         if((size!=2 && size!=3) || (v[0]&3)!=3 || !(v[1]&1) || (size==3 && !(v[2]&1)))return fault(q,BT_RFCOMM_PROTOCOL);
@@ -418,6 +488,9 @@ static int control(struct bt_rfcomm *q,const struct bt_l2cap_pdu *rx,const uint8
 }
 static void enter_close(struct bt_rfcomm *q,uint64_t bound)
 {
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    measure_tx_close(q);
+#endif
     if(q->phase==BT_RFCOMM_CLOSING && q->close_deadline<bound)bound=q->close_deadline;
     q->phase=BT_RFCOMM_CLOSING;q->close_deadline=bound;done(q,0);
     const unsigned slots=tx_total(q);
@@ -483,7 +556,11 @@ static int receive_frame(struct bt_rfcomm *q,const struct bt_l2cap_pdu *rx)
         measure_receive(q);
 #endif
     }
-    q->tx_credits+=grant;return 1;
+    q->tx_credits+=grant;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    measure_tx_grant(q,grant);
+#endif
+    return 1;
 }
 static int close_lower(struct bt_rfcomm *q,const struct bt_l2cap_channel *c)
 {

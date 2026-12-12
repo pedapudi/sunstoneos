@@ -128,7 +128,17 @@ int bt_acl_init(struct bt_acl *a,struct bt_hci *h,struct bt_acl_link *links,unsi
     *a=(struct bt_acl){.hci=h,.next_link=1,.next_packet=1,
         .capacity=le16(h->identity.buffer_size+3),.credits=le16(h->identity.buffer_size+3),
         .mtu=le16(h->identity.buffer_size),.active_tx=BT_ACL_TX_SLOTS,
-        .links=links,.link_count=count,.command_link=count,.state=BT_ACL_ACTIVE};return 1;
+        .links=links,.link_count=count,.command_link=count,.state=BT_ACL_ACTIVE};
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    a->diag.requested_packet_types=acl_packet_types(h->identity.features);
+    for(unsigned i=0;i<8;++i)a->diag.local_features[i]=h->identity.features[i];
+    a->diag.status_link_quality=0xffu;a->diag.status_failed_contact=0xffu;
+    a->diag.status_rssi=0xffu;a->diag.status_tx_power_cur=0xffu;
+    a->diag.status_tx_power_max=0xffu;a->diag.status_role=0xffu;
+    a->diag.status_remote_features=0xffu;a->diag.status_remote_ext0=0xffu;
+    a->diag.status_remote_ext1=0xffu;
+#endif
+    return 1;
 }
 int bt_acl_security_register(struct bt_acl *a,const struct bt_acl_security_ops *op,void *ctx)
 {
@@ -211,7 +221,11 @@ int bt_acl_submit(struct bt_acl *a,uint64_t generation,unsigned pb,const uint8_t
     if(a->next_packet==UINT64_MAX) return fault(a);
     for(unsigned i=0;i<BT_ACL_TX_SLOTS;++i) if(a->packets[i].state==BT_ACL_TX_FREE) {
         a->packets[i]=(struct bt_acl_packet){.bytes=bytes,.length=n,.serial=a->next_packet++,
-            .link_generation=generation,.deadline=deadline,.handle_flags=(uint16_t)(l->handle|(pb<<12)),
+            .link_generation=generation,.deadline=deadline,
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+            .submit_us=a->hci->transport.now,
+#endif
+            .handle_flags=(uint16_t)(l->handle|(pb<<12)),
             .state=BT_ACL_QUEUED};*serial=a->packets[i].serial;return 1;
     }
     return 0;
@@ -258,6 +272,143 @@ int bt_acl_quiescent(const struct bt_acl *a)
 }
 static int release_record(struct bt_acl *a,const struct bt_h4_record *r)
 { return bt_hci_release(a->hci,r->serial)==1 ? 1 : fault(a); }
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+static void diag_copy8(uint8_t d[8],const uint8_t s[8]){for(unsigned i=0;i<8;++i)d[i]=s[i];}
+static unsigned diag_hist_bin(uint64_t us,const uint32_t edges[7])
+{
+    for(unsigned i=0;i<7;++i)if(us<edges[i])return i;
+    return 7;
+}
+static void diag_record_packet(struct bt_acl_tx_diag *d,const struct bt_acl_packet *t,uint64_t now)
+{
+    static const uint32_t submit_edges[7]={5000u,10000u,20000u,35000u,50000u,70000u,100000u};
+    static const uint32_t sent_edges[7]={4000u,8000u,15000u,25000u,40000u,60000u,90000u};
+    const uint64_t sub=now>=t->submit_us ? now-t->submit_us : 0;
+    const uint64_t snt=now>=t->sent_us ? now-t->sent_us : 0;
+    if(!d->tx_samples || sub<d->submit_to_nocp_min_us)d->submit_to_nocp_min_us=sub;
+    if(sub>d->submit_to_nocp_max_us)d->submit_to_nocp_max_us=sub;
+    d->submit_to_nocp_sum_us+=sub;
+    ++d->submit_to_nocp_hist[diag_hist_bin(sub,submit_edges)];
+    if(!d->tx_samples || snt<d->sent_to_nocp_min_us)d->sent_to_nocp_min_us=snt;
+    if(snt>d->sent_to_nocp_max_us)d->sent_to_nocp_max_us=snt;
+    d->sent_to_nocp_sum_us+=snt;
+    ++d->sent_to_nocp_hist[diag_hist_bin(snt,sent_edges)];
+    ++d->tx_samples;
+}
+static void diag_record_nocp(struct bt_acl_tx_diag *d,unsigned retired,uint64_t now)
+{
+    static const uint32_t gap_edges[7]={2000u,4500u,7000u,10500u,16000u,25000u,40000u};
+    ++d->nocp_events;
+    d->nocp_packets+=retired;
+    if(retired>d->nocp_max_batch)d->nocp_max_batch=retired;
+    if(d->nocp_prev_us) {
+        const uint64_t gap=now>=d->nocp_prev_us ? now-d->nocp_prev_us : 0;
+        if(!d->nocp_gap_count || gap<d->nocp_gap_min_us)d->nocp_gap_min_us=gap;
+        if(gap>d->nocp_gap_max_us)d->nocp_gap_max_us=gap;
+        d->nocp_gap_sum_us+=gap;
+        ++d->nocp_gap_hist[diag_hist_bin(gap,gap_edges)];
+        ++d->nocp_gap_count;
+    }
+    d->nocp_prev_us=now;
+}
+static void diag_observe_event(struct bt_acl *a,unsigned event,const uint8_t *p)
+{
+    struct bt_acl_tx_diag *d=&a->diag;
+    if(event==0x1b) {
+        if(!handle(a,le16(p+2)))return;
+        const uint8_t slots=p[4];
+        ++d->max_slots_events;d->max_slots_last=slots;
+        if(!d->max_slots_min || slots<d->max_slots_min)d->max_slots_min=slots;
+    } else if(event==0x1d) {
+        if(!handle(a,le16(p+3)))return;
+        ++d->pkt_type_events;d->pkt_type_status=p[2];
+        if(!p[2])d->pkt_type_last=le16(p+5);
+    } else if(event==0x12) {
+        /* Match active peer without copying or retaining any address bytes. */
+        unsigned matched=0;
+        for(unsigned i=0;i<a->link_count;++i)
+            if(a->links[i].state!=BT_ACL_UNUSED && equal(a->links[i].peer.address,p+3))matched=1;
+        if(!matched)return;
+        ++d->role_change_events;
+        if(!p[2])d->role_last=p[9];
+    } else if(event==0x14) {
+        if(!handle(a,le16(p+3)))return;
+        ++d->mode_change_events;
+        if(!p[2]){d->mode_last=p[5];d->mode_interval=le16(p+6);}
+    } else if(event==0x0b) {
+        if(!handle(a,le16(p+3)))return;
+        d->status_remote_features=p[2];
+        if(!p[2])diag_copy8(d->remote_features,p+5);
+        if(d->waiting_event==0x0b && d->step==6){d->waiting_event=0;++d->step;}
+    } else if(event==0x23) {
+        if(!handle(a,le16(p+3)))return;
+        const uint8_t page=p[5];
+        if(page==0){
+            d->status_remote_ext0=p[2];
+            if(!p[2]){d->remote_ext_max_page=p[6];diag_copy8(d->remote_ext_features0,p+7);}
+        } else if(page==1){
+            d->status_remote_ext1=p[2];
+            if(!p[2])diag_copy8(d->remote_ext_features1,p+7);
+        }
+        if(d->waiting_event==0x23 && ((d->step==7 && page==0) || (d->step==8 && page==1))){
+            d->waiting_event=0;++d->step;
+        }
+    }
+}
+static int diag_command_reply(struct bt_acl *a,const struct bt_h4_record *r,unsigned event,unsigned n,const uint8_t *p)
+{
+    struct bt_acl_tx_diag *d=&a->diag;
+    if(!d->active_cmd)return 0;
+    const unsigned op=le16(p+(event==0x0f ? 4 : 3));
+    if(op!=d->cmd_opcode || r->tag!=d->cmd_tag)return 0;
+    if(a->hci->command!=BT_HCI_IDLE)return fault(a);
+    const uint8_t status=p[event==0x0f ? 2 : 5];
+    d->active_cmd=0;
+    if(d->step==0){
+        d->status_link_quality=status;
+        if(!status && event==0x0e && n==7)d->link_quality=p[8];
+        ++d->step;
+    } else if(d->step==1){
+        d->status_failed_contact=status;
+        if(!status && event==0x0e && n==8)d->failed_contact_counter=le16(p+8);
+        ++d->step;
+    } else if(d->step==2){
+        d->status_rssi=status;
+        if(!status && event==0x0e && n==7)d->rssi=(int8_t)p[8];
+        ++d->step;
+    } else if(d->step==3){
+        d->status_tx_power_cur=status;
+        if(!status && event==0x0e && n==7)d->tx_power_current=(int8_t)p[8];
+        ++d->step;
+    } else if(d->step==4){
+        d->status_tx_power_max=status;
+        if(!status && event==0x0e && n==7)d->tx_power_max=(int8_t)p[8];
+        ++d->step;
+    } else if(d->step==5){
+        d->status_role=status;
+        if(!status && event==0x0e && n==7)d->role=p[8];
+        ++d->step;
+    } else if(d->step==6){
+        if(event==0x0f && !status){
+            d->waiting_event=0x0b;
+            d->event_deadline=a733_deadline_after_saturating(a->hci->transport.now,200000u);
+        } else {d->status_remote_features=status ? status : 0xffu;++d->step;}
+    } else if(d->step==7){
+        if(event==0x0f && !status){
+            d->waiting_event=0x23;
+            d->event_deadline=a733_deadline_after_saturating(a->hci->transport.now,200000u);
+        } else {d->status_remote_ext0=status ? status : 0xffu;++d->step;}
+    } else if(d->step==8){
+        if(event==0x0f && !status){
+            d->waiting_event=0x23;
+            d->event_deadline=a733_deadline_after_saturating(a->hci->transport.now,200000u);
+        } else {d->status_remote_ext1=status ? status : 0xffu;++d->step;}
+    } else {
+        ++d->step;
+    }
+    return release_record(a,r);
+}
+#endif
 static int credit_event(struct bt_acl *a,const struct bt_h4_record *r)
 {
     const uint8_t *p=r->storage.bytes;unsigned n=p[1],count=p[2],total=0;
@@ -278,6 +429,10 @@ static int credit_event(struct bt_acl *a,const struct bt_h4_record *r)
     }
     if(total>a->capacity-a->credits || (a->synchronous &&
        SS_STACK_LOAD(bt_acl_synchronous_ops.validate_credits, a->synchronous->validate_credits)(a->synchronous_context,p+3,count)!=1)) return fault(a);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    unsigned stream_retired=0;
+    const uint64_t now=a->hci->transport.now;
+#endif
     for(unsigned i=0;i<count;++i) {
         struct bt_acl_link *l=handle(a,le16(p+3+4*i));
         if(!l)continue;
@@ -288,9 +443,18 @@ static int credit_event(struct bt_acl *a,const struct bt_h4_record *r)
                 if(t->state==BT_ACL_SENT && t->link_generation==l->generation &&
                    (!oldest || t->serial<oldest->serial)) oldest=t;
             }
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+            if(a->diag.stream_active && oldest->length>=64u) {
+                diag_record_packet(&a->diag,oldest,now);
+                ++stream_retired;
+            }
+#endif
             oldest->state=BT_ACL_CREDIT_RETIRED;
         }
     }
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    if(stream_retired)diag_record_nocp(&a->diag,stream_retired,now);
+#endif
     a->credits+=total;
     if(a->synchronous)SS_STACK_LOAD(bt_acl_synchronous_ops.commit_credits, a->synchronous->commit_credits)(a->synchronous_context,p+3,count);
     return release_record(a,r);
@@ -370,11 +534,27 @@ static int dispatch(struct bt_acl *a,const struct bt_h4_record *r)
     if(event==0x04) return incoming_request(a,r);
     if(event==0x13) { if(n<1) return fault(a);return credit_event(a,r); }
     if(event==0xff) return release_record(a,r);
-    if(informational(event)) return n==informational(event) ? release_record(a,r) : fault(a);
-    if(event==0x0b) return n==11 ? release_record(a,r) : fault(a);
+    if(informational(event)) {
+        if(n!=informational(event)) return fault(a);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        diag_observe_event(a,event,p);
+#endif
+        return release_record(a,r);
+    }
+    if(event==0x0b) {
+        if(n!=11) return fault(a);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        diag_observe_event(a,event,p);
+#endif
+        return release_record(a,r);
+    }
     /* Completions no worker owns, such as a status acquired before its command
      * was sent, neither change command state nor return credits. */
     if(event==0x0f || event==0x0e) {
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        int diag_handled=diag_command_reply(a,r,event,n,p);
+        if(diag_handled) return diag_handled;
+#endif
         if(a->command_link==a->link_count) return release_record(a,r);
         struct bt_acl_link *l=&a->links[a->command_link];
         unsigned op=le16(p+(event==0x0f ? 4 : 3));
@@ -500,6 +680,9 @@ int bt_acl_step(struct bt_acl *a,unsigned budget,uint64_t deadline)
     if(a->synchronous && SS_STACK_LOAD(bt_acl_synchronous_ops.prepare, a->synchronous->prepare)(a->synchronous_context)!=1)
         return step_fault(a,BT_ACL_FAULT_SYNC_AFTER_HCI);
     if(a->active_tx<BT_ACL_TX_SLOTS && a->hci->transport.tx_offset==a->hci->transport.tx_length) {
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        a->packets[a->active_tx].sent_us=a->hci->transport.now;
+#endif
         a->packets[a->active_tx].state=BT_ACL_SENT;a->active_tx=BT_ACL_TX_SLOTS;
     }
     const struct bt_h4_record *r=0;
@@ -598,3 +781,64 @@ int bt_acl_receive_release(struct bt_acl *a,uint64_t serial)
     if(!a || !a->hci || a->hci->self!=a->hci || a->hci->acl_owner!=a || a->state!=BT_ACL_ACTIVE || !serial || serial>a->seen_record) return -1;
     return bt_hci_release(a->hci,serial);
 }
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+void bt_acl_diag_stream(struct bt_acl *a,unsigned active)
+{
+    if(!a)return;
+    a->diag.stream_active=active ? 1u : 0u;
+    if(active)a->diag.nocp_prev_us=0;
+}
+int bt_acl_diag_poll(struct bt_acl *a,uint64_t generation,uint64_t deadline)
+{
+    if(!a || !a->hci)return 1;
+    struct bt_acl_tx_diag *d=&a->diag;
+    if(d->done)return 1;
+    struct bt_acl_link *l=link(a,generation);
+    if(a->state!=BT_ACL_ACTIVE || a->stopping || !l || l->state!=BT_ACL_CONNECTED){
+        if(!d->active_cmd)d->done=1;
+        return d->done ? 1 : 0;
+    }
+    if(d->active_cmd)return 0;
+    const uint64_t now=a->hci->transport.now;
+    if(d->waiting_event){
+        if(now<d->event_deadline && now<deadline)return 0;
+        if(d->step==6)d->status_remote_features=0xfeu;
+        else if(d->step==7)d->status_remote_ext0=0xfeu;
+        else if(d->step==8)d->status_remote_ext1=0xfeu;
+        d->waiting_event=0;
+        ++d->step;
+    }
+    const uint8_t *sc=a->hci->identity.supported_commands;
+    while(d->step<9){
+        uint16_t op=0;uint8_t params[3]={0};size_t n=2;unsigned supported=0;
+        params[0]=(uint8_t)l->handle;params[1]=(uint8_t)(l->handle>>8);
+        switch(d->step){
+        case 0: op=0x1403;supported=(sc[15]&0x10u)!=0;break;
+        case 1: op=0x1401;supported=(sc[15]&0x04u)!=0;break;
+        case 2: op=0x1405;supported=(sc[15]&0x20u)!=0;break;
+        case 3: op=0x0c2d;params[2]=0;n=3;supported=(sc[10]&0x04u)!=0;break;
+        case 4: op=0x0c2d;params[2]=1;n=3;supported=(sc[10]&0x04u)!=0;break;
+        case 5: op=0x0809;supported=(sc[4]&0x80u)!=0;break;
+        case 6: op=0x041b;supported=(sc[2]&0x20u)!=0 && d->status_remote_features!=0;break;
+        case 7: op=0x041c;params[2]=0;n=3;supported=(sc[2]&0x40u)!=0;break;
+        case 8: op=0x041c;params[2]=1;n=3;
+            supported=(sc[2]&0x40u)!=0 && d->status_remote_ext0==0 && d->remote_ext_max_page>=1;break;
+        default: break;
+        }
+        if(!supported){++d->step;continue;}
+        if(now>=deadline){d->done=1;return 1;}
+        if(a->active_tx<BT_ACL_TX_SLOTS || a->command_link<a->link_count ||
+           a->hci->command!=BT_HCI_IDLE || !a->hci->credits || a->hci->security_ack_pending)
+            return 0;
+        uint64_t bound=a733_deadline_after_saturating(now,a->hci->command_timeout_us);
+        if(bound>deadline)bound=deadline;
+        if(bound<=now){d->done=1;return 1;}
+        const int accepted=bt_hci_request(a->hci,op,params,n,bound);
+        if(accepted==1){d->active_cmd=1;d->cmd_opcode=op;d->cmd_tag=a->hci->command_tag;return 0;}
+        if(accepted==0)return 0;
+        d->done=1;return 1;
+    }
+    d->done=1;
+    return 1;
+}
+#endif

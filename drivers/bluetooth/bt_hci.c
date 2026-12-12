@@ -189,15 +189,35 @@ static int le_complete(uint16_t op,size_t n)
         (op==0x2022 && n==6) || (op==0x202f && !n) ||
         (op==0x2018 && !n) || (op==0x201a && n==18) || (op==0x201b && n==2);
 }
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+/* Read-only Classic BR/EDR link diagnostic queries (Core 5.4 Vol 4 Part E
+ * §7.1.23, §7.1.24, §7.2.7, §7.3.35, §7.5.1, §7.5.3, §7.5.4). Measurement
+ * builds only; never admitted in shipping builds. */
+static int classic_diag_complete(uint16_t op,size_t n)
+{
+    return (op==0x0809 && n==2) || (op==0x0c2d && n==3) ||
+        (op==0x1401 && n==2) || (op==0x1403 && n==2) || (op==0x1405 && n==2);
+}
+static int classic_diag_status(uint16_t op,size_t n)
+{return (op==0x041b && n==2) || (op==0x041c && n==3);}
+#endif
 int bt_hci_request(struct bt_hci *h,uint16_t op,const uint8_t *p,size_t n,uint64_t deadline)
 {
     if(h&&h->security_ack_pending)return 0;
     const int complete=(op==0x0408 && n==6) || discovery_complete(op,n) || le_complete(op,n) ||
-        advertising_complete(op,n);
+        advertising_complete(op,n)
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        || classic_diag_complete(op,n)
+#endif
+        ;
     if((op!=0x0405 || n!=13) && (op!=0x0406 || n!=3) && (op!=0x0409 || n!=7) && (op!=0x040a || n!=7) &&
        (op!=0x0401 || n!=5) && (op!=0x200d || n!=25) && (op!=0x2013 || n!=14) &&
        (op!=0x2016 || n!=2) && (op!=0x2032 || n!=7) &&
-       (op!=0x2019 || n!=28) && (op!=0x2025 || n) && (op!=0x2026 || n!=64) && !complete)return -1;
+       (op!=0x2019 || n!=28) && (op!=0x2025 || n) && (op!=0x2026 || n!=64) &&
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+       !classic_diag_status(op,n) &&
+#endif
+       !complete)return -1;
     int result=request(h,op,p,n,deadline);
     if(result==1 && complete)h->external_command=2;
     return result;

@@ -399,11 +399,27 @@ class ClassicPeer(Peer):
         ended = False
         first_ns = None
         last_ns = None
+        prev_ns = None
         first_bytes = 0
         mismatched = False
+        rcvbuf = channel.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
+        recv_sizes = []
+        inter_read_us = []
+        fionread_max = None
+        fionread_unavailable = False
 
         def read_ready(unused, condition):
-            nonlocal received, ended, first_ns, last_ns, first_bytes, mismatched
+            nonlocal received, ended, first_ns, last_ns, prev_ns, first_bytes, mismatched
+            nonlocal fionread_max, fionread_unavailable
+            if not fionread_unavailable:
+                queued = array('i', [0])
+                try:
+                    fcntl.ioctl(channel, termios.FIONREAD, queued, True)
+                except OSError:
+                    fionread_unavailable = True
+                else:
+                    if fionread_max is None or queued[0] > fionread_max:
+                        fionread_max = queued[0]
             try:
                 data = channel.recv(min(65536, total - received))
             except BlockingIOError:
@@ -415,7 +431,11 @@ class ClassicPeer(Peer):
                 if first_ns is None:
                     first_ns = now_ns
                     first_bytes = len(data)
+                if prev_ns is not None:
+                    inter_read_us.append((now_ns - prev_ns) / 1000.0)
+                prev_ns = now_ns
                 last_ns = now_ns
+                recv_sizes.append(len(data))
                 if data != serial_stream(received, len(data)):
                     mismatched = True
                     ended = True
@@ -443,6 +463,40 @@ class ClassicPeer(Peer):
         self.record['serial_rx_span_ns'] = span_ns
         if span_ns > 0:
             self.record['serial_rx_rate_bytes_per_s'] = (received - first_bytes) * 1000000000 / span_ns
+        gap_edges = (2000.0, 4500.0, 7000.0, 10500.0, 16000.0, 25000.0, 40000.0)
+        gap_labels = ('<2ms', '2-4.5ms', '4.5-7ms', '7-10.5ms', '10.5-16ms', '16-25ms', '25-40ms', '>=40ms')
+        gap_counts = [0] * 8
+        for gap in inter_read_us:
+            bucket = next((i for i, edge in enumerate(gap_edges) if gap < edge), 7)
+            gap_counts[bucket] += 1
+        sorted_gaps = sorted(inter_read_us)
+
+        def pct(values, fraction):
+            return values[min(len(values) - 1, int(len(values) * fraction))] if values else None
+
+        diag = {
+            'socket_receive_buffer_bytes': rcvbuf,
+            'recv_calls': len(recv_sizes),
+            'recv_bytes_min': min(recv_sizes) if recv_sizes else None,
+            'recv_bytes_max': max(recv_sizes) if recv_sizes else None,
+            'recv_bytes_mean': sum(recv_sizes) / len(recv_sizes) if recv_sizes else None,
+            'fionread_max_bytes': fionread_max,
+            'inter_read_us': {
+                'count': len(sorted_gaps),
+                'min': sorted_gaps[0] if sorted_gaps else None,
+                'p50': pct(sorted_gaps, 0.50),
+                'p90': pct(sorted_gaps, 0.90),
+                'p99': pct(sorted_gaps, 0.99),
+                'max': sorted_gaps[-1] if sorted_gaps else None,
+                'mean': sum(sorted_gaps) / len(sorted_gaps) if sorted_gaps else None,
+            },
+            'inter_read_hist': dict(zip(gap_labels, gap_counts)),
+        }
+        peer_path = self.selected_device or self.created_bond
+        peer_props = self.devices.get(peer_path) if peer_path else None
+        if peer_props and 'RSSI' in peer_props:
+            diag['peer_rssi'] = int(peer_props['RSSI'])
+        self.record['serial_rx_diag'] = diag
         pending = memoryview(SERIAL)
         ack_ended = False
 

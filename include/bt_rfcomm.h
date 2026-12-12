@@ -42,6 +42,12 @@ struct bt_rfcomm_receive_measurement {
     uint64_t empty_windows, empty_us, empty_max_us;
     uint64_t empty_since_us, empty_restored_us;
 };
+struct bt_rfcomm_transmit_measurement {
+    uint64_t frames, credit_grants_in, credits_in;
+    uint64_t credit_stalls, empty_us, empty_max_us;
+    uint64_t empty_since_us;
+    uint32_t credits_init, credits_min, credits_last, credits_min_valid;
+};
 #endif
 struct bt_rfcomm {
     struct bt_rfcomm_registry *registry;
@@ -65,6 +71,7 @@ struct bt_rfcomm {
     struct bt_rfcomm_rx_slot default_receive[BT_RFCOMM_DATA];
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
     struct bt_rfcomm_receive_measurement receive_measurement;
+    struct bt_rfcomm_transmit_measurement transmit_measurement;
 #endif
 };
 /* Initialize before L2CAP; pass bt_rfcomm_admit and this registry to L2CAP init.
