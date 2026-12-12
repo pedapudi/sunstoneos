@@ -223,6 +223,14 @@ struct board_radio {
     struct a733_radio_timing timing;
     uint64_t timing_at;
     unsigned timing_state;
+    /* Link-loss recovery state machine (radio.c recover_poll): 0 while healthy. */
+    uint8_t recover,recover_attempts,recover_rescan;
+    uint32_t recover_count;
+    uint64_t recover_backoff_until,recover_step_deadline,recover_started_us,recover_restored_us;
+#ifdef SUNSTONE_RADIO_TEST_REASSOCIATE
+    atomic_uint reassoc_trigger; /* 0 idle, 1 client requested disconnect, 2 owner triggered */
+    uint8_t reassoc_done;
+#endif
 #ifdef SUNSTONE_A733_RADIO_IRQ
     /* The client's operation on the network task (aic8800_netdev.h), one at a time, as the service's requests
      * (sunstone_net.h) so the exchange's steps stay the same. Bytes move on the socket's rings from the client's core;

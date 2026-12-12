@@ -3,6 +3,7 @@
 #include "a733_radio_platform.h"
 #include "a733_range.h"
 #include "a733_radio_profile.h"
+#include "sunstone_crumb.h"
 #include "sunxi_smhc.h"
 #define CCU UINT32_C(0x02002000)
 #define SDC UINT32_C(0x04021000)
@@ -73,7 +74,10 @@ static int abort_possible(struct a733_radio_platform *p)
        a733_pmic_live(p->pmic,&p->pmic_lifetime)!=A733_PMIC_READY)return 0;
     return 1;
 }
-static enum a733_radio_platform_result fail_at(struct a733_radio_platform *p,unsigned line)
+__attribute__((weak)) void a733_radio_platform_retained_note(const struct a733_radio_platform *p,
+    unsigned line,const void *here)
+{(void)p;(void)line;(void)here;}
+static enum a733_radio_platform_result fail_at(struct a733_radio_platform *p,unsigned line,const void *here,int allow_abort)
 {
     if(line&&!p->fail_line){p->fail_line=line;p->fail_stage=p->stage;}
     /* Even a retained MMIO/ownership failure keeps the route and handler;
@@ -88,7 +92,7 @@ static enum a733_radio_platform_result fail_at(struct a733_radio_platform *p,uns
         if(p->held){SS_STACK_LOAD(a733_radio_platform_ops.leave, p->ops.leave)(p->cookie);p->held=0;}
         return A733_RADIO_RETAINED;
     }
-    if(abort_possible(p)){
+    if(allow_abort&&abort_possible(p)){
         /* The module is powered: undo that before retaining. The controller is stopped now (software
          * only); the abort steps run from the next polls with a fresh deadline. */
         p->aborting=1;p->abort_from=p->stage;p->abort_flags=1;
@@ -96,6 +100,7 @@ static enum a733_radio_platform_result fail_at(struct a733_radio_platform *p,uns
         p->deadline=p->last_now+ABORT_US;p->stage=RSTAGE_ABORT_PM1;
         return A733_RADIO_PENDING;
     }
+    if(!p->fault)a733_radio_platform_retained_note(p,line,here);
     p->fault=1;
     if(p->host.initialized)sunxi_sdio_stop(&p->host,SUNXI_SDIO_IO_ERROR);
     if(p->held){SS_STACK_LOAD(a733_radio_platform_ops.retain, p->ops.retain)(p->cookie);p->held=0;}
@@ -109,7 +114,7 @@ static enum a733_radio_platform_result fail_at(struct a733_radio_platform *p,uns
     }
     return A733_RADIO_RETAINED;
 }
-#define fail(p) fail_at((p),(unsigned)__LINE__)
+#define fail(p) fail_at((p),(unsigned)__LINE__,SUNSTONE_CRUMB_HERE(),1)
 static int observe(struct a733_radio_platform *p)
 {
     uint64_t now;
@@ -141,7 +146,12 @@ enum a733_radio_platform_result a733_radio_platform_retain(struct a733_radio_pla
     if(!p||!p->initialized||SS_STACK_LOAD(a733_radio_platform_ops.current, p->ops.current)(p->cookie)!=1)return A733_RADIO_INVALID;
     unsigned expected=0;
     if(!atomic_compare_exchange_strong_explicit(&p->busy,&expected,1,memory_order_acquire,memory_order_relaxed))return A733_RADIO_BUSY;
-    return finish(p,fail_at(p,0)); /* An outside retain is not a platform failure site. */
+    /* Refresh last_now before starting an abort so an idle period longer than ABORT_US
+     * does not give abort_poll an already-expired deadline; if time cannot be observed,
+     * retain without starting an abort. */
+    int allow_abort=1;
+    if(!p->fault&&!p->aborting&&!observe(p))allow_abort=0;
+    return finish(p,fail_at(p,0,SUNSTONE_CRUMB_HERE(),allow_abort)); /* An outside retain is not a platform failure site. */
 }
 static int rd(struct a733_radio_platform *p,uintptr_t a,uint32_t *v)
 {return timely(p)&&SS_STACK_LOAD(a733_radio_platform_ops.read, p->ops.read)(p->cookie,a,v)==1&&timely(p);}
@@ -419,9 +429,29 @@ int a733_radio_platform_event_prepare(struct a733_radio_platform *p,uint64_t *un
     unsigned expected=0;
     if(!atomic_compare_exchange_strong_explicit(&p->busy,&expected,1,memory_order_acquire,memory_order_relaxed))return -1;
     int result=-1;
-    if(!p->fault&&timely(p)){
-        p->core_call=1;result=sunxi_sdio_event_prepare(&p->host,until);p->core_call=0;
-        if(result<0)(void)fail(p);
+    if(!p->fault&&p->stage==RSTAGE_DOWN){
+        *until=0;result=0;
+    }else if(!p->fault&&timely(p)){
+        /* During platform-owned shutdown or abort, controller event preparation runs only while an accepted
+         * host operation is still draining (stop_phase 0) or the controller is actively quiescing
+         * (RSTAGE_SHUTDOWN_CONTROLLER_WAIT before QUIESCED). In every other shutdown/abort stage the
+         * platform owns the controller and a stopped or idle host is expected, never a fault. */
+        const int non_irq_shutdown=p->aborting||
+            (p->stage>RSTAGE_READY&&p->stage!=RSTAGE_SHUTDOWN_CONTROLLER_WAIT)||
+            (p->stage==RSTAGE_SHUTDOWN_CONTROLLER_WAIT&&p->host.state==SUNXI_SDIO_QUIESCED)||
+            (p->stop_requested&&p->stage<=RSTAGE_READY&&
+             (p->stop_phase>0||p->host.state==SUNXI_SDIO_READY||p->host.state==SUNXI_SDIO_UNPREPARED));
+        if(non_irq_shutdown){
+            if(p->last_now>UINT64_MAX-50u)(void)fail(p);
+            else{
+                const uint64_t next=p->last_now+50u;
+                *until=p->deadline&&p->deadline<next?p->deadline:next;
+                result=0;
+            }
+        }else{
+            p->core_call=1;result=sunxi_sdio_event_prepare(&p->host,until);p->core_call=0;
+            if(result<0)(void)fail(p);
+        }
     }else if(!p->fault)(void)fail(p);
     (void)finish(p,A733_RADIO_PENDING);return result;
 }
@@ -953,7 +983,7 @@ static enum a733_radio_platform_result abort_end(struct a733_radio_platform *p,u
 {
     if((p->abort_flags&wanted)==wanted)p->abort_flags|=ABORT_MATCHED;
     p->aborting=0;p->abort_done=1;
-    return fail_at(p,0); /* Now the ordinary retention. */
+    return fail_at(p,0,SUNSTONE_CRUMB_HERE(),0); /* Now the ordinary retention. */
 }
 static enum a733_radio_platform_result abort_poll(struct a733_radio_platform *p)
 {

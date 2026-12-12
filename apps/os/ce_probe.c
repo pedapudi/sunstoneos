@@ -194,8 +194,31 @@ static int op_poll(void *v,uint8_t block[A733_CE_PROBE_BYTES])
         ((unsigned)r&7u)<<16|((ce.engine.status_ns>>4)&3u)<<19|(ce.engine.error_ns&7u)<<21;
     return r==A733_CE_RANDOM?1:(r==A733_CE_PENDING||r==A733_CE_BUSY)?0:-1;
 }
+/* Capture the CE engine and reservoir state before a733_clock_retain() marks the
+ * shared clock registry failed, so thermal liveness does not mask a CE timeout. */
+void a733_ce_retained_note(const struct a733_ce *p,unsigned line,const void *here)
+{
+    if(p!=&ce.engine)return;
+    const unsigned fail_line=(p->fail_line?p->fail_line:line)&0xfffu;
+    const uint32_t aux=((uint32_t)p->stage&7u)|(((uint32_t)p->operation&3u)<<3)|
+        (pool.requested?1u<<5:0u)|
+        (p->config.deadline_us&&p->last_now>=p->config.deadline_us?1u<<6:0u)|
+        (((pool.count/A733_CE_PROBE_BYTES)&0xfu)<<7)|
+        (ce.retired?1u<<11:0u)|
+        (atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)?1u<<12:0u)|
+        (ce.finished?1u<<13:0u);
+    const uint32_t value=(p->status_ns&0xffffu)|((p->error_ns&0xffffu)<<16);
+    board_fail_note(SUNSTONE_CRUMB_FAIL_CE<<12|fail_line|aux<<16|SUNSTONE_CRUMB_CE_ENGINE,value,here);
+}
 /* A failure inside the controller retains its own resources. Before the engine exists the bring-up is complete and consistent (or retained by the clock code itself), no task has started, and nothing is retained, so the session returns with its record. */
-static void op_retain(void *v){(void)v;if(ce.token.id&&ce.engine.initialized)(void)a733_clock_retain(&providers.shared.clocks,&ce.token);}
+static void op_retain(void *v)
+{
+    (void)v;
+    if(ce.token.id&&ce.engine.initialized){
+        a733_ce_retained_note(&ce.engine,(unsigned)__LINE__,SUNSTONE_CRUMB_HERE());
+        (void)a733_clock_retain(&providers.shared.clocks,&ce.token);
+    }
+}
 /* The failing step's own detail for the record. Bring-up: the clock provision's first failing source line (bits 11:0)
  * and the admission denial (bits 20:12). Allocation: the step that failed (bits 3:0: 1 no ledger, 2 alloc, 3 prepare,
  * 4 handoff) and the negative umem status (bits 11:4). Request and poll: see op_poll. */
@@ -276,6 +299,7 @@ void os_ce_entropy_step(void)
     }
 }
 int os_ce_entropy_ready(void){return ce.finished&&!ce.probe.record.failed&&!pool.failed&&pool.count>=128;}
+int os_ce_entropy_pending(void){return ce.started&&!ce.retired&&!pool.failed&&!(ce.finished&&ce.probe.record.failed)&&(!ce.finished||pool.requested);}
 int os_ce_entropy_failed(void){return pool.failed||(ce.finished&&ce.probe.record.failed);}
 int os_ce_entropy_bytes(void *context,uint8_t *out,size_t n)
 {

@@ -179,6 +179,30 @@ static struct board_radio_profile profile;
 static unsigned admitted;
 /* The CPU0 supervisor samples the upload (board_radio_watch); outside the owner and quiesce code the checks extract. */
 void os_radio_watch(void){board_radio_watch(os_board_radio(),a733_smp_counter()/24u);}
+/* Capture the radio platform, session and recovery state in the RTC first-failure
+ * record before a733_clock_retain() marks the shared clock registry failed. */
+void a733_radio_platform_retained_note(const struct a733_radio_platform *p,unsigned line,const void *here)
+{
+    const struct board_radio *r=os_board_radio();
+    if(!r||p!=&r->platform)return;
+    const unsigned fail_line=(p->fail_line?p->fail_line:line)&0xfffu;
+    const uint32_t aux=(p->stage&0x3fu)|((uint32_t)(r->recover&0xfu)<<6)|
+        ((uint32_t)(r->stage&0x7u)<<10)|(p->stop_requested?1u<<13:0u)|
+        (p->deadline&&p->last_now>=p->deadline?1u<<14:0u);
+    const uint32_t low=r->session.fail_line?
+        ((r->session.fail_line&0xfffu)|((uint32_t)(r->session.fail_stage&0xfu)<<12)):
+        (((uint32_t)p->host.state&0xfu)|
+         (((uint32_t)p->host.prepare_fail&0xfu)<<4)|
+         (((uint32_t)p->host.result.error&0xfu)<<8)|
+         (0xfu<<12));
+    const uint32_t value=low|
+        (((uint32_t)r->session.transport.error&0xfu)<<16)|
+        (((uint32_t)r->session.wifi.error&0x7u)<<20)|
+        (((uint32_t)r->session.wifi.link&0x7u)<<23)|
+        ((uint32_t)(p->abort_flags&0x1fu)<<26)|
+        (atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)?1u<<31:0u);
+    board_fail_note(SUNSTONE_CRUMB_FAIL_RADIO<<12|fail_line|aux<<16,value,here);
+}
 /* The board's own radio tasks are privileged by main.c; the network runs in the radio owner, so the service adds none. */
 int os_radio_task_privileged(void (*entry)(void *),void *context){(void)entry;(void)context;return 0;}
 int os_radio_pins(struct a733_pin_handoff *pins)

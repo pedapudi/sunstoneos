@@ -103,14 +103,22 @@ int a733_radio_session_connect(struct a733_radio_session *,const struct aic8800_
 int a733_radio_session_disconnect(struct a733_radio_session *,uint16_t reason,uint64_t deadline);
 int a733_radio_session_authorize_open(struct a733_radio_session *,uint64_t record);
 int a733_radio_session_start_security(struct a733_radio_session *,const struct aic8800_supplicant_config *,uint64_t deadline);
+/* Link-loss recovery primitives: retire and detach the previous association's keys/supplicant,
+ * rearm security on a new association generation, tear down IPv4 on link loss, and resume the
+ * network task once re-authorized. */
+int a733_radio_session_retire_security(struct a733_radio_session *,uint64_t deadline);
+int a733_radio_session_finish_security(struct a733_radio_session *);
+int a733_radio_session_rearm_security(struct a733_radio_session *,const struct aic8800_supplicant_config *,uint64_t deadline);
 /* Config must name this session's transport, dispatcher and recorded owner task. Real entropy providers and completed
  * data/security authorization are required. The network task runs in this owner's polls, so it needs the event-driven
- * owner (SUNSTONE_A733_RADIO_IRQ); other builds refuse. A link loss fails the session. */
+ * owner (SUNSTONE_A733_RADIO_IRQ); other builds refuse. */
 int a733_radio_session_start_network(struct a733_radio_session *,const struct sunstone_net_config *);
 /* Owner task. Return the network to the management layer: the first call stops the network task's passes and a later
  * one parks once its last transfer has left (aic8800_netdev_park); ordinary frames are then counted and discarded
- * until the session stops. 1 when parked; 0 while the transfer is outstanding or the session is in another state. */
+ * until resumed or the session stops. 1 when parked; 0 while the transfer is outstanding or in another state. */
 int a733_radio_session_park_network(struct a733_radio_session *);
+int a733_radio_session_link_down(struct a733_radio_session *);
+int a733_radio_session_resume_network(struct a733_radio_session *);
 /* Copies are independent of the entire retained session/platform graph and blobs.
  * Event/diagnostic copies remain available after fault; their bytes grant no RF
  * or network authority. Scan completion requires a healthy runtime. */

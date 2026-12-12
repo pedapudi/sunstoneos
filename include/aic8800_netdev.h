@@ -46,7 +46,9 @@ struct aic8800_netdev {
     uint64_t generation,tx_timeout,now;
     uint64_t next;     /* net_pass's next deadline in microseconds; 0 runs a pass at the next poll */
     atomic_uint wake;  /* net_notify asked for a pass (any core) */
-    uint8_t initialized,failed,parked;
+    uint8_t initialized,failed,parked,link_lost;
+    /* Addressing configuration saved at activate so resume after reassociation restarts DHCP or static IPv4. */
+    uint8_t dhcp,address[4],netmask[4],gateway[4];
     /* The last pass ran out of room for frames: its room was used up or a reserve was refused. A pass follows as soon
      * as the data worker has room again, since nothing else would send what the stack still holds. */
     uint8_t starved,refused;
@@ -91,6 +93,11 @@ uint64_t aic8800_netdev_deadline(const struct aic8800_netdev *);
 /* Stops passes: received frames, those reordering holds among them, are dropped and nothing new is sent. 1 once no
  * transfer of ordinary frames remains. */
 int aic8800_netdev_park(struct aic8800_netdev *);
+/* Tears down IPv4/DHCP/DNS/ARP/reorder state on link loss and parks the device without faulting; 1 once no ordinary
+ * transfer remains. */
+int aic8800_netdev_link_down(struct aic8800_netdev *,uint64_t now);
+/* Resumes the network task on a newly authorized association generation after link loss, restarting DHCP or static IPv4. */
+int aic8800_netdev_resume(struct aic8800_netdev *,uint64_t now);
 /* Frames packed in the data worker and not yet on the bus, and frames put on the bus since activation. */
 unsigned aic8800_netdev_tx_depth(const struct aic8800_netdev *);
 uint64_t aic8800_netdev_sent(const struct aic8800_netdev *);

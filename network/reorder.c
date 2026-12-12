@@ -32,8 +32,23 @@ void reorder_init(struct reorder *r, uint32_t hold_us, uint32_t frame_max, reord
 void reorder_fini(struct reorder *r)
 {
     for (unsigned i = 0; i < REORDER_TIDS; i++)
-        if (r->tid[i].store)
+        if (r->tid[i].store) {
             SS_STACK_CALL(reorder.release, r->release)(r->ctx, r->tid[i].store, (size_t)REORDER_WINDOW * r->frame_max);
+            r->tid[i].store = NULL;
+        }
+}
+
+void reorder_reset(struct reorder *r)
+{
+    for (unsigned i = 0; i < REORDER_TIDS; i++) {
+        struct reorder_tid *t = &r->tid[i];
+        if (t->store)
+            SS_STACK_CALL(reorder.release, r->release)(r->ctx, t->store, (size_t)REORDER_WINDOW * r->frame_max);
+        memset(t, 0, sizeof *t);
+    }
+    r->open = false;
+    r->release_after = false;
+    r->bytes = 0;
 }
 
 /* A slot holds its MPDU's subframes one after another, each as a 2-byte length and its bytes. */

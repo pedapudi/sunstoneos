@@ -208,4 +208,7 @@ enum a733_ce_result a733_ce_cipher_task_poll(struct a733_ce *,uint8_t *,size_t);
 enum a733_ce_result a733_ce_cipher_clear_key(struct a733_ce *);
 /* Callback-free completion boundary used by the retained session owner. */
 int a733_ce_idle(const struct a733_ce *);
+/* Optional image-owned hook called immediately before a CE engine fault retains
+ * the shared clock registry, so the first-failure breadcrumb names the CE site. */
+void a733_ce_retained_note(const struct a733_ce *,unsigned line,const void *here);
 #endif

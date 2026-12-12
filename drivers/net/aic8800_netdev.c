@@ -189,6 +189,7 @@ int aic8800_netdev_activate(struct aic8800_netdev *n,const struct aic8800_networ
         !t->wifi->association_generation||!aic8800_transport_attachment_ready(t)||!aic8800_transport_data_room(t))return 0;
     memset(n,0,sizeof(*n));
     n->transport=t;n->dispatcher=c->dispatcher;n->owner=owner;n->client=client;n->tx_timeout=c->tx_timeout;
+    n->dhcp=c->dhcp;memcpy(n->address,c->address,4);memcpy(n->netmask,c->netmask,4);memcpy(n->gateway,c->gateway,4);
     n->generation=t->wifi->association_generation;n->sent_base=t->data->frames_sent;n->now=sunstone_deadline_now_us();
     n->expired_base=t->data->frames_expired;
     struct net_env env={.alloc=SS_STACK_BIND(net_env.alloc, zeroed),.release=SS_STACK_BIND(net_env.release, release),.wake_app=SS_STACK_BIND(net_env.wake_app, wake_app),.wake_task=SS_STACK_BIND(NetEnv.wake_task, wake_task),.ctx=n};
@@ -305,7 +306,14 @@ int aic8800_netdev_poll_at(struct aic8800_netdev *n,uint64_t now)
     A733_PROFILE_BEGIN(dispatch);
     aic8800_transport_poll_at(t,now);
     A733_PROFILE_END(A733_PROFILE_NET_DISPATCH,dispatch);
-    if(n->dispatcher->faulted||t->state==AIC8800_TRANSPORT_FAULT||!linked(n,t))return fault(n);
+    if(n->dispatcher->faulted||t->state==AIC8800_TRANSPORT_FAULT)return fault(n);
+    if(!linked(n,t)||t->data_link_lost||t->wifi->pktloss_detected) {
+        if(t->wifi->link==AIC8800_WIFI_LINK_UNRESOLVED||t->wifi->state==AIC8800_WIFI_FAULT)return fault(n);
+        if(!n->link_lost)(void)aic8800_netdev_link_down(n,now);
+        struct aic8800_data_result result;
+        if(t->data->state==AIC8800_DATA_DONE&&!t->data->result.eapol)(void)aic8800_transport_take_data_result(t,&result);
+        return 1;
+    }
     /* The last packed frames have left: taking the result returns the worker to idle, ready to pack. */
     struct aic8800_data_result result;
     if(t->data->state==AIC8800_DATA_DONE&&!t->data->result.eapol)(void)aic8800_transport_take_data_result(t,&result);
@@ -353,6 +361,40 @@ int aic8800_netdev_park(struct aic8800_netdev *n)
     n->parked=1;
     const struct aic8800_sdio_transport *t=n->transport;
     return !t->data_tx&&t->data->state==AIC8800_DATA_IDLE;
+}
+int aic8800_netdev_link_down(struct aic8800_netdev *n,uint64_t now)
+{
+    if(!n||!n->initialized||n->failed)return 0;
+    if(!n->link_lost) {
+        n->link_lost=1;n->parked=1;n->received=0;n->starved=0;n->refused=0;
+        reorder_reset(&n->reorder);
+        net_link_down(n->net,now);
+    }
+    const struct aic8800_sdio_transport *t=n->transport;
+    return !t->data_tx&&t->data->state==AIC8800_DATA_IDLE;
+}
+int aic8800_netdev_resume(struct aic8800_netdev *n,uint64_t now)
+{
+    if(!n||!n->initialized||n->failed||!n->link_lost||!n->parked)return 0;
+    struct aic8800_sdio_transport *t=n->transport;
+    if(n->dispatcher->faulted||t->state!=AIC8800_TRANSPORT_RUNTIME||!t->wifi||!t->data||
+        t->wifi->association_generation<=n->generation||
+        (t->wifi->link!=AIC8800_WIFI_SECURED&&t->wifi->link!=AIC8800_WIFI_ASSOCIATED_OPEN)||
+        !aic8800_transport_attachment_ready(t)||!aic8800_transport_data_room(t))return 0;
+    n->generation=t->wifi->association_generation;
+    n->link_lost=0;n->parked=0;n->received=0;n->starved=0;n->refused=0;n->next=0;n->now=now;
+    t->data_link_lost=0;
+    aic8800_address_trace_start(&n->address_trace,t->wifi->mac,t->card->host->last_now);
+    net_link_up(n->net,now);
+    if(n->dhcp)net_dhcp_start(n->net,now);
+    else{
+        const uint8_t *a=n->address,*m=n->netmask,*g=n->gateway;
+        net_set_address(n->net,(uint32_t)a[0]<<24|(uint32_t)a[1]<<16|(uint32_t)a[2]<<8|a[3],
+            (uint32_t)m[0]<<24|(uint32_t)m[1]<<16|(uint32_t)m[2]<<8|m[3],
+            (uint32_t)g[0]<<24|(uint32_t)g[1]<<16|(uint32_t)g[2]<<8|g[3]);
+    }
+    aic8800_transport_set_rx(t,rx_frame,n);
+    return 1;
 }
 unsigned aic8800_netdev_tx_depth(const struct aic8800_netdev *n)
 {

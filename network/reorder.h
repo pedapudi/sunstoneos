@@ -87,6 +87,8 @@ void reorder_end(struct reorder *r, uint64_t now);
 void reorder_rx(struct reorder *r, unsigned tid, uint16_t seq, const uint8_t *frame, size_t len, uint64_t now);
 /* Delivers tid's held frames in sequence and forgets its window, before an unmarked frame of that TID is delivered. */
 void reorder_flush(struct reorder *r, unsigned tid);
+/* Drops all held frames and resets every TID's window on link loss; keeps configuration and statistics. */
+void reorder_reset(struct reorder *r);
 /* The earliest moment a held frame must be released, or UINT64_MAX. */
 uint64_t reorder_deadline(const struct reorder *r);
 void reorder_timers(struct reorder *r, uint64_t now);

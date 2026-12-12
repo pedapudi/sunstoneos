@@ -773,7 +773,7 @@ int sunxi_sdio_take_result(struct sunxi_sdio *h, struct sunxi_sdio_result *r)
         (h->request.bytes &&
             a733_extents_overlap_prechecked((uintptr_t)r, sizeof(*r), (uintptr_t)h->request.data, h->request.bytes))) return 0;
     *r = h->result;
-    if (h->state == SUNXI_SDIO_DONE) h->state = SUNXI_SDIO_READY;
+    if (h->state == SUNXI_SDIO_DONE) { h->state = SUNXI_SDIO_READY; h->deadline = 0; }
     return 1;
 }
 int sunxi_sdio_ack_irq(struct sunxi_sdio *h)
@@ -790,9 +790,15 @@ static int event_prepare(struct sunxi_sdio *h,uint64_t *until);
  * admit its register accesses plainly (a733_radio_platform.c host_access). */
 int sunxi_sdio_event_prepare(struct sunxi_sdio *h,uint64_t *until)
 {
-    if(!h||!a733_span_excl(until,sizeof(*until))||
-       a733_extents_overlap_prechecked((uintptr_t)h,sizeof(*h),(uintptr_t)until,sizeof(*until))||
-       !h->events||h->entered||h->state==SUNXI_SDIO_FAULT)return -1;
+    if(!h)return -1;
+    if(!a733_span_excl(until,sizeof(*until))||
+       a733_extents_overlap_prechecked((uintptr_t)h,sizeof(*h),(uintptr_t)until,sizeof(*until))){
+        h->prepare_fail=SUNXI_SDIO_PREPARE_ARGS;return -1;
+    }
+    if(!h->events){h->prepare_fail=SUNXI_SDIO_PREPARE_NO_EVENTS;return -1;}
+    if(h->entered){h->prepare_fail=SUNXI_SDIO_PREPARE_ENTERED;return -1;}
+    if(h->state==SUNXI_SDIO_FAULT){h->prepare_fail=SUNXI_SDIO_PREPARE_FAULT;return -1;}
+    h->prepare_fail=SUNXI_SDIO_PREPARE_OK;
     h->entered=1;++h->calls;
     const int ready=event_prepare(h,until);
     h->entered=0;return ready;
@@ -805,11 +811,11 @@ static int event_prepare(struct sunxi_sdio *h,uint64_t *until)
     if(h->state==SUNXI_SDIO_UNPREPARED||h->state==SUNXI_SDIO_QUIESCED)return 0;
     if(h->state==SUNXI_SDIO_DONE)return 1;
     uint64_t now;
-    if(!sunxi_sdio_time(h,&now))return -1;
-    if(h->deadline&&now>=h->deadline){sunxi_sdio_stop(h,SUNXI_SDIO_TIMEOUT);return -1;}
+    if(!sunxi_sdio_time(h,&now)){h->prepare_fail=SUNXI_SDIO_PREPARE_TIME;return -1;}
+    if(h->deadline&&now>=h->deadline){h->prepare_fail=SUNXI_SDIO_PREPARE_DEADLINE;sunxi_sdio_stop(h,SUNXI_SDIO_TIMEOUT);return -1;}
     if(h->state==SUNXI_SDIO_ACTIVE||h->state==SUNXI_SDIO_READY){
         uint32_t raw,mask=event_mask(h);
-        if(!wr(h,IMASK,mask)||!barrier(h)||!rd(h,RINT,&raw))return -1;
+        if(!wr(h,IMASK,mask)||!barrier(h)||!rd(h,RINT,&raw)){h->prepare_fail=SUNXI_SDIO_PREPARE_MMIO;return -1;}
         unsigned function=(raw&SDIO_IRQ)&&!h->sdio_pending;
         h->sdio_pending|=(raw&SDIO_IRQ)!=0;
         if(raw&mask)return 1;
@@ -819,7 +825,7 @@ static int event_prepare(struct sunxi_sdio *h,uint64_t *until)
             /* A DMA read ends on the IDMAC's receive interrupt (IDIE), after data-over. Closed descriptors and a
              * write's DAT0 release trail the completion bits and raise nothing: those are observed. */
             uint32_t idst;
-            if(!rd(h,IDST,&idst))return -1;
+            if(!rd(h,IDST,&idst)){h->prepare_fail=SUNXI_SDIO_PREPARE_MMIO;return -1;}
             if(idst&(SUNXI_SMHC_IDST_RECEIVE|SUNXI_SMHC_IDST_ERRORS))return 1;
             if(!h->response_seen||!(h->result.interrupts&DATA_OVER)||
                 (!(h->request.argument&START)&&!h->dma_received))return 0;
@@ -828,32 +834,32 @@ static int event_prepare(struct sunxi_sdio *h,uint64_t *until)
         /* Completion can precede DAT0 release. No new CMD_DONE is promised. */
     }else if(h->state==SUNXI_SDIO_QUEUED){
         uint32_t status,control=0;
-        if(!rd(h,STATUS,&status))return -1;
+        if(!rd(h,STATUS,&status)){h->prepare_fail=SUNXI_SDIO_PREPARE_MMIO;return -1;}
         if(!(status&((1u<<9)|(1u<<10)))){
             if(!h->request.bytes||!h->step)return 1;
             if(resets_done(h,&control))return 1;
-            if(h->state==SUNXI_SDIO_FAULT)return -1;
+            if(h->state==SUNXI_SDIO_FAULT){h->prepare_fail=SUNXI_SDIO_PREPARE_MMIO;return -1;}
         }
     }else{
         uint32_t value;
         if(h->state==SUNXI_SDIO_PREPARING&&h->step==0)return 1;
         if(h->state==SUNXI_SDIO_PREPARING&&h->step==1){
-            if(!rd(h,GCTRL,&value))return -1;
+            if(!rd(h,GCTRL,&value)){h->prepare_fail=SUNXI_SDIO_PREPARE_MMIO;return -1;}
             if(!(value&7))return 1;
         }else if((h->state==SUNXI_SDIO_PREPARING&&h->step==2)||
                  (h->state==SUNXI_SDIO_WIDENING&&h->step==2)||
                  (h->state==SUNXI_SDIO_QUIESCING&&h->step>=2))return 1;
         else{
-            if(!rd(h,CMD,&value))return -1;
+            if(!rd(h,CMD,&value)){h->prepare_fail=SUNXI_SDIO_PREPARE_MMIO;return -1;}
             if(!(value&START)){
                 if((h->state==SUNXI_SDIO_WIDENING||h->state==SUNXI_SDIO_QUIESCING)&&h->step==0){
-                    if(!rd(h,STATUS,&value))return -1;
+                    if(!rd(h,STATUS,&value)){h->prepare_fail=SUNXI_SDIO_PREPARE_MMIO;return -1;}
                     if(!(value&SUNXI_SMHC_STATUS_BUSY))return 1;
                 }else return 1;
             }
         }
     }
-    if(now>UINT64_MAX-50){sunxi_sdio_stop(h,SUNXI_SDIO_CLOCK_ERROR);return -1;}
+    if(now>UINT64_MAX-50){h->prepare_fail=SUNXI_SDIO_PREPARE_OVERFLOW;sunxi_sdio_stop(h,SUNXI_SDIO_CLOCK_ERROR);return -1;}
     uint64_t observe=now+50;
     if(!*until||observe<*until)*until=observe;
     return 0;

@@ -32,7 +32,7 @@
            pco_ref_get_reg_class(instr->src[0]) == PCO_REG_CLASS_SPEC)
 --- a/src/imagination/pco/pco_schedule.c
 +++ b/src/imagination/pco/pco_schedule.c
-@@ -17,6 +17,184 @@
+@@ -17,6 +17,270 @@
  
  #include <stdbool.h>
  
@@ -191,6 +191,91 @@
 +   return true;
 +}
 +
++static pco_instr *next_in_block(pco_instr *instr)
++{
++   return instr && instr != pco_last_instr(instr->parent_block)
++             ? pco_next_instr(instr) : NULL;
++}
++
++static bool is_sinkable_alu(pco_instr *instr)
++{
++   if (!instr || !pco_instr_has_default_exec(instr) ||
++       (pco_instr_has_atom(instr) && pco_instr_get_atom(instr)) ||
++       (pco_instr_has_olchk(instr) && pco_instr_get_olchk(instr)) ||
++       (pco_instr_has_end(instr) && pco_instr_get_end(instr)))
++      return false;
++
++   switch (instr->op) {
++   case PCO_OP_FMAD:
++   case PCO_OP_FADD:
++   case PCO_OP_FMUL:
++   case PCO_OP_UNPCK:
++   case PCO_OP_PCK:
++   case PCO_OP_IMADD32:
++   case PCO_OP_IADD32:
++   case PCO_OP_IMUL32:
++   case PCO_OP_ADD64_32:
++   case PCO_OP_MBYP:
++   case PCO_OP_MOV:
++   case PCO_OP_MOVI32:
++   case PCO_OP_MOVS1:
++   case PCO_OP_SHIFT:
++   case PCO_OP_LOGICAL:
++   case PCO_OP_COMP:
++   case PCO_OP_VEC:
++      return true;
++   default:
++      return false;
++   }
++}
++
++/* Sink an overlapped WDF pair past independent pure-ALU instructions in the
++ * same block, preserving physical address and destination lifetimes. */
++static void sink_wdf_pair(pco_instr *first,
++                          pco_instr *second,
++                          pco_instr *wait0,
++                          pco_instr *wait1,
++                          pco_instr *addresses)
++{
++   pco_ref dst0 = first->dest[0], dst1 = second->dest[0];
++   pco_ref addr0 = first->src[2], addr1 = second->src[2];
++   pco_instr *anchor = NULL;
++
++   for (pco_instr *cur = next_in_block(addresses); cur; cur = next_in_block(cur)) {
++      if (!is_sinkable_alu(cur))
++         break;
++      bool conflict = false;
++      pco_foreach_instr_src (src, cur) {
++         if ((pco_ref_is_idx_reg(*src) &&
++              pco_ref_get_reg_class(*src) == PCO_REG_CLASS_TEMP) ||
++             overlaps_reg(*src, dst0) || overlaps_reg(*src, dst1)) {
++            conflict = true;
++            break;
++         }
++      }
++      if (conflict)
++         break;
++      pco_foreach_instr_dest (dest, cur) {
++         if (!pco_ref_is_temp(*dest) ||
++             overlaps_reg(*dest, dst0) || overlaps_reg(*dest, dst1) ||
++             overlaps_reg(*dest, addr0) || overlaps_reg(*dest, addr1)) {
++            conflict = true;
++            break;
++         }
++      }
++      if (conflict)
++         break;
++      anchor = cur;
++   }
++
++   if (anchor) {
++      list_del(&wait0->link);
++      list_del(&wait1->link);
++      list_add(&wait0->link, &anchor->link);
++      list_add(&wait1->link, &wait0->link);
++   }
++}
++
 +bool pco_schedule_ld_pair(pco_instr *addresses)
 +{
 +   pco_instr *wait1 = prev_in_block(addresses);
@@ -207,6 +292,7 @@
 +         wait1->src[0] = second->src[0];
 +         list_del(&wait0->link);
 +         list_add(&wait0->link, &second->link);
++         sink_wdf_pair(first, second, wait0, wait1, addresses);
 +      }
 +   }
 +

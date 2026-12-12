@@ -12,6 +12,7 @@
 #include "a733_clock_reference.h"
 #include "a733_ce.h"
 #include "a733_ce_digest_methods.h"
+#include "sunstone_crumb.h"
 #include <stddef.h>
 #define CCU UINT32_C(0x02002000)
 #define NS UINT32_C(0x04603000)
@@ -142,15 +143,18 @@ static int prepare(struct a733_ce *p)
 }
 static enum a733_ce_result finish(struct a733_ce *p,enum a733_ce_result r)
 {atomic_store_explicit(&p->busy,0,memory_order_release);return r;}
-static enum a733_ce_result fail_at(struct a733_ce *p,unsigned line)
+__attribute__((weak)) void a733_ce_retained_note(const struct a733_ce *p,unsigned line,const void *here)
+{(void)p;(void)line;(void)here;}
+static enum a733_ce_result fail_at(struct a733_ce *p,unsigned line,const void *here)
 {
     if (!p->fail_line) p->fail_line=line;
+    if (!p->fault) a733_ce_retained_note(p,line,here);
     p->fault=1;
     if (p->held) {SS_STACK_LOAD(a733_ce_ops.retain, p->ops.retain)(p->cookie);p->held=0;}
     if (a733_clock_retain(p->registry,&p->token)==A733_CLOCK_BUSY) return finish(p,A733_CE_BUSY);
     p->stage=FAILED;return finish(p,A733_CE_RETAINED);
 }
-#define failed(p) fail_at((p),(unsigned)__LINE__)
+#define failed(p) fail_at((p),(unsigned)__LINE__,SUNSTONE_CRUMB_HERE())
 static enum a733_ce_result poll(struct a733_ce *p,uint8_t *output,size_t output_bytes)
 {
     if (!p || !p->initialized || p->self!=(uintptr_t)p || !p->task_configured || !output ||

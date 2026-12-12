@@ -92,13 +92,16 @@ independent cached compute loads, including vector loads (`ld.2`, `ld.4`,
 (`movi32`, `add64_32`, `iadd32`, `imadd32`, `imul32`, `shift`, `mbyp`,
 `movs1`). `mark_load_pairs` tracks both the first load's vector SSA result
 and its extracted scalar component SSAs so vector slicing does not cancel
-pairing while any genuine consumer of the loaded vector or its components
-still forces serial `wdf` ordering. Register allocation keeps both addresses
-live until both waits. Post-allocation legalization checks the physical
-references and only moves the first wait across pure address operations and
-the second load when both addresses and results are available and independent.
-Each counter has one request pending. Both waits precede the first use of the
-results. See the [backend LD instruction](https://docs.imgtec.com/reference-manuals/powervr-instruction-set-reference/html/topics/backend-instruction.html)
+pairing while any consumer of the loaded vector or its components forces
+serial `wdf` ordering. Register allocation keeps both addresses live until
+both waits. Post-allocation legalization checks the physical references,
+moves the first wait across pure address operations and the second load when
+both addresses and results are available and independent, and sinks the
+paired `wdf drc0; wdf drc1` waits together past consecutive independent
+pure-ALU instructions in the same basic block that neither read nor write
+the load destinations nor overwrite the load addresses. Each counter has one
+request pending, and both waits precede the first use of the results. See
+the [backend LD instruction](https://docs.imgtec.com/reference-manuals/powervr-instruction-set-reference/html/topics/backend-instruction.html)
 and [WDF instruction](https://docs.imgtec.com/reference-manuals/powervr-instruction-set-reference/html/topics/data-access-instructions/WDF.html).
 
 The prefetch check compares two copies of the compiler that both carry
@@ -203,10 +206,10 @@ accumulator chains (`mbyp %a0, $v` -> scalar ALU updates -> `mbyp $v, %ak`)
 onto `$v` whenever `$v`'s live range already encloses `[r, w]` and has no
 other loop accesses, removes post-allocation identity `mbyp rN, rN` no-ops
 that upstream `pco_ra_func` leaves behind after rewriting SSAs and vregs to
-hardware registers, and biases `choose_accumulator_reg` to avoid 8-bank
-unified-store (`ROGUE_USC_NUM_UNIFIED_STORE_BANKS`) read collisions across
-paired `FMAD` operands and accumulators within an eight-register window of
-the lowest available temporary.
+hardware registers, and biases `choose_accumulator_reg` to minimize weighted
+8-bank unified-store (`ROGUE_USC_NUM_UNIFIED_STORE_BANKS`) read collisions
+across up to 64 co-issued `FMAD` operand and accumulator peers within an
+eight-register window of the lowest available temporary.
 
 The recurrence, register preference, loop-accumulator coalescing, multi-phase
 grouping, FP16 lowering and shared-offset changes use Mesa infrastructure and

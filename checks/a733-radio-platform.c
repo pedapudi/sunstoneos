@@ -28,6 +28,16 @@ static struct radio_model r;
 /* Every PMIC register data write, with the PM1 level and time at which it happened. */
 static struct {uint8_t reg,value;unsigned pm1;uint64_t at;} pmic_log[16];
 static unsigned pmic_log_count,stuck_enable,guard_config;
+static unsigned retained_note_calls,retained_note_line,retained_note_clocks_failed;
+void a733_radio_platform_retained_note(const struct a733_radio_platform *p,unsigned line,const void *here)
+{
+    (void)here;
+    if(p==&r.radio){
+        ++retained_note_calls;
+        retained_note_line=line;
+        retained_note_clocks_failed=atomic_load_explicit(&r.power.clocks.failed,memory_order_acquire);
+    }
+}
 static void pmic_logged(void *v,uint8_t reg,uint8_t value)
 {
     struct radio_model *m=v;assert(pmic_log_count<16);
@@ -534,11 +544,14 @@ int main(void)
         for(unsigned again=0;again<3;++again)
             assert(a733_radio_platform_retain(&r.radio)==A733_RADIO_PENDING&&r.radio.aborting&&!r.radio.fault&&!r.radio.abort_done);
         assert(!r.radio.fail_line); /* An outside retain is not a platform failure site. */
+        retained_note_calls=0;retained_note_line=0;retained_note_clocks_failed=1;
         if(hang) {
             r.power.now+=3000000; /* Past the abort's deadline. */
             status=a733_radio_platform_poll(&r.radio);
             assert(status==A733_RADIO_RETAINED&&r.radio.fault&&!r.radio.abort_done&&(r.power.pmic[0x21]&4));
             assert(!a733_radio_platform_clean(&r.radio)&&a733_clock_token_status(&r.power.clocks,&r.radio.clock)==A733_CLOCK_FAULT);
+            /* The retained-note hook ran before a733_clock_retain marked the shared clock registry failed. */
+            assert(retained_note_calls==1&&retained_note_line&&!retained_note_clocks_failed);
             continue;
         }
         status=A733_RADIO_PENDING;
@@ -552,9 +565,27 @@ int main(void)
         assert(!r.radio.fail_line&&!r.radio.refused);
         /* A completed failure shutdown leaves nothing powered: the failure is clean, nothing is retained, and the
          * record carries it. */
-        assert(a733_radio_platform_clean(&r.radio)&&!r.register_retained);
+        assert(a733_radio_platform_clean(&r.radio)&&!r.register_retained&&!retained_note_calls);
         assert(a733_clock_token_status(&r.power.clocks,&r.radio.clock)==A733_CLOCK_OK);
         assert(a733_rail_status(&r.power.rails,&r.radio.rail)!=A733_RAIL_RETAINED);
+    }
+    /* An outside retain after an idle period longer than ABORT_US (2 s) must refresh last_now before
+     * setting the abort deadline; otherwise abort_poll immediately expires and retains the clock registry. */
+    {
+        radio_setup();r.power.pmic[0x21]&=(uint8_t)~4u;r.power.pmic[0x2e]=0x3a;
+        *pmic_model_word(&r.power,0x02000048)=3u<<12;*pmic_model_word(&r.power,0x07025348)=3u<<2;
+        status=A733_RADIO_PENDING;
+        for(unsigned i=0;i<4000 && status!=A733_RADIO_READY;++i){status=radio_step();assert(status!=A733_RADIO_RETAINED);}
+        assert(r.radio.stage==RSTAGE_READY&&r.radio.power_on&&(r.power.pmic[0x21]&4));
+        retained_note_calls=0;
+        r.power.now+=2500000; /* Idle > ABORT_US without polling the platform. */
+        assert(a733_radio_platform_retain(&r.radio)==A733_RADIO_PENDING&&r.radio.aborting&&!r.radio.fault);
+        status=A733_RADIO_PENDING;
+        for(unsigned i=0;i<4000&&status!=A733_RADIO_RETAINED;++i) {
+            r.power.now+=100;(void)pmic_model_step(&r.power);status=a733_radio_platform_poll(&r.radio);
+        }
+        assert(status==A733_RADIO_RETAINED&&r.radio.abort_done&&a733_radio_platform_clean(&r.radio)&&!retained_note_calls);
+        assert(a733_clock_token_status(&r.power.clocks,&r.radio.clock)==A733_CLOCK_OK);
     }
     /* A reset left BLDO5 on at 1.8V and PG reads 1.8V: the guard accepts, the writes are skipped, the waits stay,
      * and the shutdown still turns BLDO5 off. */

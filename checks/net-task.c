@@ -586,7 +586,9 @@ static void test_lwip_fragment_release(void)
             nframes = 0;
             arp_reply(2000);
             net_pass(net, 2000);
-            CHECK(nframes == 1 && rd16(frames[0] + 12) == 0x0800 && rd16(frames[0] + 20) != 0);
+            /* With ARP_QUEUEING 1 both fragments stay queued until ARP resolves and then flush in order. */
+            CHECK(nframes == 2 && rd16(frames[0] + 12) == 0x0800 && rd16(frames[1] + 12) == 0x0800);
+            CHECK(rd16(frames[0] + 20) == 0x2000 && rd16(frames[1] + 20) != 0);
         }
         nframes = 0;
     }
@@ -941,6 +943,206 @@ static void test_dns_config_and_expiry(void)
     nframes = 0;
 }
 
+static void test_first_dns_after_lease(void)
+{
+    struct memory_budget memory = {.limit = SIZE_MAX};
+    struct net_env env = {.alloc = budget_alloc, .release = budget_release, .ctx = &memory, .secret = {9}};
+    struct net_dev dev = {.ops = &ops, .mtu = 1500, .rx_burst = 16384};
+    memcpy(dev.mac, mac, 6);
+    net = net_create(&env, &dev, NULL);
+    CHECK(net != NULL);
+    const uint32_t dns_srv = 0xc6336401u, ntp_srv = 0xc6336402u;
+    net_time_server(net, ntp_srv, 123);
+    net_dhcp_start(net, 0);
+    net_pass(net, 0);
+    dhcp_answer(2, &dns_srv, 1, 1000000);
+    net_pass(net, 1000000);
+    /* Lease arrives 50 ms before a 1 s wall-clock boundary, with an empty ARP cache. */
+    dhcp_answer(5, &dns_srv, 1, 2950000);
+    CHECK(net_address(net) == ADDR);
+    nframes = 0;
+
+    /* Start two DNS lookups before the pass where SNTP also transmits through the unresolved gateway. */
+    struct dns_result r1 = {0}, r2 = {0};
+    net_resolve(net, "first.example", got_dns, &r1, 2950000);
+    net_resolve(net, "second.example", got_dns, &r2, 2950000);
+    uint64_t next = net_pass(net, 2950000);
+    /* Only ARP requests may leave before the gateway MAC is known; DNS must not schedule a 50 ms retry. */
+    CHECK(next == 2950000 + 1000000);
+    unsigned arp_reqs = 0, udp_sent = 0;
+    for (unsigned i = 0; i < nframes; ++i) {
+        if (rd16(frames[i] + 12) == 0x0806 && rd16(frames[i] + 20) == 1)
+            ++arp_reqs;
+        if (rd16(frames[i] + 12) == 0x0800 && frames[i][23] == 17)
+            ++udp_sent;
+    }
+    CHECK(arp_reqs >= 1 && udp_sent == 0);
+    nframes = 0;
+    /* At t = 3,000,000 (50 ms later), neither DNS lookup has retried yet (only T_ARP may tick on its 1 s grid). */
+    net_pass(net, 3000000);
+    for (unsigned i = 0; i < nframes; ++i)
+        CHECK(!(rd16(frames[i] + 12) == 0x0800 && frames[i][23] == 17));
+    nframes = 0;
+
+    /* ARP reply flushes every queued client packet in one pass: both DNS queries and the SNTP request. */
+    arp_reply(3010000);
+    net_pass(net, 3010000);
+    unsigned dns_frames = 0, ntp_frames = 0;
+    unsigned dns_idx[2] = {0, 0};
+    for (unsigned i = 0; i < nframes; ++i) {
+        if (rd16(frames[i] + 12) == 0x0800 && frames[i][23] == 17) {
+            uint16_t dport = rd16(frames[i] + 36);
+            if (dport == 53 && dns_frames < 2)
+                dns_idx[dns_frames++] = i;
+            else if (dport == 123)
+                ++ntp_frames;
+        }
+    }
+    CHECK(dns_frames == 2 && ntp_frames == 1);
+    /* Save both queries before dns_answer clears nframes, then answer both. */
+    uint8_t saved[2][360];
+    size_t saved_len[2];
+    for (unsigned k = 0; k < 2; ++k) {
+        saved_len[k] = frame_len[dns_idx[k]];
+        CHECK(saved_len[k] <= sizeof saved[k]);
+        memcpy(saved[k], frames[dns_idx[k]], saved_len[k]);
+    }
+    for (unsigned k = 0; k < 2; ++k) {
+        memcpy(frames[0], saved[k], saved_len[k]);
+        frame_len[0] = saved_len[k];
+        nframes = 1;
+        dns_answer(dns_srv, 60, 0, 3020000 + k * 1000);
+    }
+    CHECK(r1.calls == 1 && r1.answer == GW && r2.calls == 1 && r2.answer == GW);
+
+    /* A dropped query started 50 ms before a 1 s grid tick waits the full 1 s before retrying. */
+    nframes = 0;
+    struct dns_result r3 = {0};
+    net_resolve(net, "retry.example", got_dns, &r3, 4950000);
+    next = net_pass(net, 4950000);
+    CHECK(find_udp_frame(53) < nframes);
+    CHECK(next == 4950000 + 1000000);
+    nframes = 0;
+    net_pass(net, 5000000);
+    CHECK(nframes == 0);
+    net_pass(net, 5950000);
+    CHECK(find_udp_frame(53) < nframes);
+    dns_answer(dns_srv, 60, 0, 5960000);
+    CHECK(r3.calls == 1 && r3.answer == GW);
+
+    net_destroy(net);
+    CHECK(memory.bytes == 0);
+    nframes = 0;
+}
+
+static void test_link_loss_and_recovery(void)
+{
+    struct memory_budget memory = {.limit = SIZE_MAX};
+    struct net_env env = {.alloc = budget_alloc, .release = budget_release, .wake_app = wake_app,
+                          .ctx = &memory, .secret = {11}};
+    struct net_dev dev = {.ops = &ops, .mtu = 1500, .rx_burst = 16384};
+    memcpy(dev.mac, mac, 6);
+    net = net_create(&env, &dev, NULL);
+    CHECK(net != NULL);
+    const uint32_t dns_srv = 0xc6336401u;
+    net_dhcp_start(net, 0);
+    net_pass(net, 0);
+    dhcp_answer(2, &dns_srv, 1, 100000);
+    net_pass(net, 100000);
+    dhcp_answer(5, &dns_srv, 1, 200000);
+    net_pass(net, 200000);
+    CHECK(net_address(net) == ADDR);
+    arp_reply(210000);
+    nframes = 0;
+
+    /* Open TCP client, UDP socket, TCP listener, pending DNS lookup, pending echo, and hold an IPv4 fragment. */
+    struct net_sock_opts so = {.tx_size = 4096, .rx_size = 4096};
+    struct net_sock *tcp_s = net_tcp_connect(net, GW, 80, &so, 220000);
+    struct net_sock *udp_s = net_udp_open(net, 5050, &so);
+    struct net_sock *lis_s = net_tcp_listen(net, 2222, &so, 4);
+    CHECK(tcp_s && udp_s && lis_s);
+    struct ss_sock ct, cu;
+    attach(&ct, tcp_s);
+    attach(&cu, udp_s);
+    CHECK(ss_sock_wait_prepare(&ct, SS_WAIT_RX));
+    CHECK(ss_sock_wait_prepare(&cu, SS_WAIT_RX));
+
+    struct dns_result dr = {0}, er = {0};
+    net_resolve(net, "midtransfer.example", got_dns, &dr, 220000);
+    net_echo(net, GW, got_dns, &er, 220000);
+    uint8_t frag[64], payload[16] = {0};
+    size_t flen = 0;
+    ip_frame(frag, &flen, GW, ADDR, 17, 0x2000, payload, 8);
+    net_rx(net, frag, flen, 220000);
+    net_pass(net, 220000);
+    nframes = 0;
+
+    /* Reorder buffer with a held gap must drop held MPDUs and free store on reorder_reset. */
+    struct reorder ro;
+    reorder_init(&ro, 50000, 1600, collect, &memory, budget_alloc, budget_release);
+    uint8_t dummy_eth[2] = {0x12, 0x34};
+    reorder_rx(&ro, 0, 10, dummy_eth, sizeof dummy_eth, 220000);
+    reorder_rx(&ro, 0, 12, dummy_eth, sizeof dummy_eth, 220000);
+    CHECK(ro.tid[0].held == 1 && ro.tid[0].store != NULL);
+    reorder_reset(&ro);
+    CHECK(ro.tid[0].held == 0 && !ro.tid[0].started && ro.tid[0].store == NULL);
+
+    /* Link loss tears down IPv4/DHCP/DNS/ARP/reassembly and wakes TCP and UDP sockets with STCP_ERR_LINK_LOST. */
+    unsigned wakes_before = wakes;
+    net_link_down(net, 300000);
+    CHECK(net_address(net) == 0 && net_gateway(net) == 0);
+    CHECK(ip_addr_isany(dns_getserver(0)));
+    CHECK(dr.calls == 1 && dr.answer == 0);
+    CHECK(er.calls == 1 && er.answer == 0);
+    CHECK((ss_sock_status(&ct) & SS_ST_ERROR) && (ss_sock_status(&ct) >> SS_ST_ERROR_SHIFT) == STCP_ERR_LINK_LOST);
+    CHECK((ss_sock_status(&cu) & SS_ST_ERROR) && (ss_sock_status(&cu) >> SS_ST_ERROR_SHIFT) == STCP_ERR_LINK_LOST);
+    CHECK(wakes >= wakes_before + 2);
+    /* Closing failed sockets while down works cleanly and emits no wire frames. */
+    net_sock_close(tcp_s);
+    net_sock_close(udp_s);
+    net_pass(net, 310000);
+    CHECK(nframes == 0);
+
+    /* Link recovery brings interface up, reacquires DHCP lease, resolves DNS and opens a fresh TCP connection.
+     * Start DHCP 300 ms past a 500 ms tick boundary (matching board startup at arbitrary monotonic time) and verify
+     * the first DHCP discover waits a full 2.0 s before retransmitting rather than firing early at 1.7 s. */
+    net_link_up(net, 10800300);
+    net_dhcp_start(net, 10800300);
+    nframes = 0;
+    uint64_t next = net_pass(net, 10800300);
+    CHECK(nframes == 1);
+    CHECK(next == 12800300);
+    net_pass(net, 12600300); /* 1.8 s after discover #1: must not resend yet */
+    CHECK(nframes == 1);
+    dhcp_answer(2, &dns_srv, 1, 12600300);
+    net_pass(net, 12600300);
+    dhcp_answer(5, &dns_srv, 1, 12650000);
+    net_pass(net, 12650000);
+    CHECK(net_address(net) == ADDR);
+    nframes = 0;
+    struct dns_result dr2 = {0};
+    net_resolve(net, "recovered.example", got_dns, &dr2, 12660000);
+    net_pass(net, 12660000);
+    arp_reply(12670000);
+    net_pass(net, 12670000);
+    dns_answer(dns_srv, 60, 0, 12680000);
+    CHECK(dr2.calls == 1 && dr2.answer == GW);
+
+    struct net_sock *tcp2 = net_tcp_connect(net, GW, 80, &so, 12690000);
+    CHECK(tcp2 != NULL);
+    nframes = 0;
+    net_pass(net, 12690000);
+    CHECK(nframes == 1 && frames[0][23] == 6 && (frames[0][47] & 0x02));
+
+    net_sock_close(tcp2);
+    net_sock_close(lis_s);
+    net_pass(net, 12700000);
+    reorder_fini(&ro);
+    net_destroy(net);
+    CHECK(memory.bytes == 0);
+    nframes = 0;
+}
+
 int main(void)
 {
     test_reorder();
@@ -952,6 +1154,8 @@ int main(void)
     test_udp_fragments();
     test_udp_reassembly();
     test_dns_config_and_expiry();
+    test_first_dns_after_lease();
+    test_link_loss_and_recovery();
     if (failures) {
         printf("FAIL: %d\n", failures);
         return 1;
