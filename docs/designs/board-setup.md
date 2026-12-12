@@ -108,10 +108,11 @@ stop the service. The session deadline bounds runs without a logout.
 
 - `wifi scan` shows the SSID, signal strength and security in a terminal.
   `wifi join NAME [SSID]` saves a WPA2 network and applies it. The SSID
-  defaults to NAME. Enter the passphrase at the hidden prompt or supply it
-  as a line on stdin. The board derives the PMK with the existing WPA
-  supplicant's PBKDF2 implementation. Switching networks can end the SSH
-  connection. `wifi list` shows each saved name and priority.
+  defaults to NAME. Enter a passphrase or a 64-digit hexadecimal WPA2 PSK
+  at the hidden prompt or on stdin. The board derives the PMK from a
+  passphrase with the WPA supplicant's PBKDF2 implementation. A hexadecimal
+  PSK supplies the PMK directly. Switching networks can end the SSH connection.
+  `wifi list` shows each saved name and priority.
   `wifi forget NAME` removes the saved profile from future association.
   An active link can continue using its negotiated session keys until it
   disconnects.

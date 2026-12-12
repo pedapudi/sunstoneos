@@ -209,6 +209,41 @@ static void confirmation_lengths(void)
         }
     }
 }
+static void associated_scan(void)
+{
+    restore_ready();
+    wifi.link=AIC8800_WIFI_SECURED;
+    wifi.station_event.channel_index=2;
+    assert(aic8800_wifi_scan(&wifi,&transport,m.now,m.now+2000));
+    aic8800_wifi_step(&wifi,&transport,m.now);
+    assert(aic8800_wifi_sent(&wifi,&transport));
+    assert(aic8800_wifi_waiting_for_confirmation(&wifi));
+    const uint8_t home[]={2,0,0,0}, off[]={3,0,0,0}, finish[]={1,0,0};
+    struct aic8800_sdio_response r={.has_message=1,.message_id=0x1009};
+    assert(aic8800_wifi_response(&wifi,&transport,&r,m.now,NULL)==AIC8800_CODEC_OK);
+    assert(!aic8800_wifi_waiting_for_confirmation(&wifi));
+    r.message_id=0x0045;r.parameter_bytes=1;r.parameters=home;
+    assert(aic8800_wifi_response(&wifi,&transport,&r,m.now,NULL)==AIC8800_CODEC_OK&&wifi.off_channel);
+    r.message_id=0x0044;r.parameter_bytes=4;r.parameters=off;
+    assert(aic8800_wifi_response(&wifi,&transport,&r,m.now,NULL)==AIC8800_CODEC_OK&&wifi.off_channel);
+    uint8_t loss[12]={1};
+    memcpy(loss+2,wifi.target.bssid,6);put32(loss+8,4);
+    r.message_id=0x0060;r.parameter_bytes=sizeof loss;r.parameters=loss;
+    assert(aic8800_wifi_response(&wifi,&transport,&r,m.now,NULL)==AIC8800_CODEC_OK);
+    assert(wifi.pktloss_count==4&&!wifi.pktloss_detected);
+    r.message_id=0x1001;r.parameter_bytes=3;r.parameters=finish;
+    assert(aic8800_wifi_response(&wifi,&transport,&r,m.now,NULL)==AIC8800_CODEC_OK);
+    assert(wifi.state==AIC8800_WIFI_SCAN_DONE&&wifi.off_channel);
+    struct aic8800_wifi_scan_summary summary;
+    assert(aic8800_transport_take_scan(&transport,&summary)&&wifi.associated_scan);
+    r.message_id=0x0044;r.parameter_bytes=4;r.parameters=home;
+    assert(aic8800_wifi_response(&wifi,&transport,&r,m.now,NULL)==AIC8800_CODEC_OK);
+    assert(!wifi.off_channel&&!wifi.associated_scan&&wifi.link==AIC8800_WIFI_SECURED);
+    r.message_id=0x0043;r.parameter_bytes=1;r.parameters=finish;
+    assert(aic8800_wifi_response(&wifi,&transport,&r,m.now,NULL)==AIC8800_CODEC_OK);
+    assert(wifi.link==AIC8800_WIFI_LINK_DOWN);
+    restore_ready();
+}
 /* The dispatcher claims a record by aic8800_wifi_takes and faults on one it claimed that the worker neither consumed,
  * held nor stopped on (aic8800_dispatch.c). Every record type in every worker state, station event held or not: the
  * handler takes exactly the records the predicate names. A scan result the worker skips is consumed, not left over. */
@@ -235,6 +270,8 @@ static unsigned agreement_records(uint8_t records[][1024],uint16_t *ids,uint16_t
     (void)RECORD(0x1805,3);
     for(unsigned v=1;v<=2;++v){uint8_t *q=RECORD(0x0043,1);q[0]=(uint8_t)v;}
     (void)RECORD(0x0043,0);
+    (void)RECORD(0x0044,4); (void)RECORD(0x0044,3);
+    (void)RECORD(0x0045,1); (void)RECORD(0x0045,0);
     for(unsigned v=1;v<=2;++v){uint8_t *q=RECORD(0x0060,12);q[0]=(uint8_t)v;put32(q+8,4);}
     (void)RECORD(0x0060,11);
     for(unsigned v=1;v<=2;++v)for(unsigned roamed=0;roamed<2;++roamed)for(unsigned status=0;status<2;++status){
@@ -379,6 +416,7 @@ int main(int argc,char **argv)
      assert(aic8800_wifi_expected_kbit(0,0,-45,ies,sizeof(ies),&width)==150000&&width==40);
      assert(aic8800_wifi_expected_kbit(1,0,-63,ies,sizeof(ies),&width)==195000&&width==80);
      ies[1]=200;assert(aic8800_wifi_expected_kbit(1,1,-40,ies,sizeof(ies),&width)==54000&&width==20);} /* malformed: no element read */
+    associated_scan();
     claim_agreement();
     puts("AIC Wi-Fi: claim agreement, source ABI/sequence, calibration, management, binding serialization, passive scan, expected rates, retained failures and confirmation lengths passed");
     return 0;

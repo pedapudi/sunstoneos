@@ -94,6 +94,7 @@ struct aic8800_wifi {
     enum aic8800_wifi_link link;
     uint64_t association_generation; /* Never reused during this lifetime. */
     uint8_t ap_index, peer_qos;
+    uint8_t off_channel, associated_scan;
     uint16_t disconnect_reason;
     uint8_t station_accepted, station_indicated;
     uint8_t station_payload[852];
@@ -140,6 +141,8 @@ int aic8800_wifi_init(struct aic8800_wifi *, const struct aic8800_wifi_config *)
  * (rwnx_cmds.h RWNX_80211_CMD_TIMEOUT_MS), and never past the worker's deadline. ticks_per_ms: the owner's clock rate. */
 #define AIC8800_WIFI_CONFIRM_MS 6000u
 int aic8800_wifi_claim(struct aic8800_wifi *, const void *owner, uint64_t now, uint64_t deadline, uint64_t ticks_per_ms);
+/* After the scan request is acknowledged, the firmware can exchange data on the home channel. */
+int aic8800_wifi_waiting_for_confirmation(const struct aic8800_wifi *);
 int aic8800_wifi_scan(struct aic8800_wifi *, const void *owner, uint64_t now, uint64_t deadline);
 /* Only the serialized transport owner admits these operations. Association
  * never means network readiness; WPA2 remains SECURITY_PENDING. */

@@ -35,7 +35,7 @@ int os_wifi_card_match(const uint8_t *ssid, size_t bytes, int *preference);
 int os_wifi_card_select(int index);
 void os_wifi_card_release(void);
 int os_wifi_name_valid(const char *name);
-int os_wifi_card_record(uint8_t out[OS_WIFI_CARD_BYTES], const char *ssid, const char *passphrase, int32_t priority);
+int os_wifi_card_record(uint8_t out[OS_WIFI_CARD_BYTES], const char *ssid, const char *secret, int32_t priority);
 int32_t os_wifi_card_priority(const uint8_t record[OS_WIFI_CARD_BYTES]);
 /* Radio owner only. Returns -1 on failure, 0 for no link change, 1 to reconnect. */
 int os_wifi_card_update(const struct os_wifi_update *update);

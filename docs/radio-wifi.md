@@ -372,8 +372,24 @@ worker. The dispatcher's claim asks the same function (`docs/radio-dispatch.md`)
 and `checks/aic8800-wifi.py` feeds every message type in every worker state to
 both and requires them to agree.
 
-After completion and aggregate drain, `aic8800_transport_take_scan` copies the
-summary and acknowledges it. This permits another scan. The summary distinguishes
+An associated scan uses the channel context from `SM_CONNECT_IND`.
+`MM_CHANNEL_PRE_SWITCH_IND` pauses station TX when firmware leaves that
+context. A normal `MM_CHANNEL_SWITCH_IND` back to the context resumes TX.
+RX continues to drain management and data records. After the immediate
+scan confirmation, the transport can send data whenever the station is
+on its home channel. Scan completion acknowledges the survey summary
+independently of channel changes. The associated scan counts packet-loss
+indications without dropping the link. Connection-loss and disconnect
+indications still reach recovery.
+
+The vendor FullMAC driver stops and starts the station queues in
+`rwnx_msg_rx.c` at lines 59–111. It completes the scan separately at
+lines 585–625. Its packet-loss handler at lines 363–381 reports the
+loss to cfg80211. SunstoneOS follows those channel and notification rules
+in `drivers/net/aic8800_wifi.c` and `drivers/net/aic8800_sdio_transport.c`.
+
+After completion, `aic8800_transport_take_scan` copies the summary and
+acknowledges it even if unrelated data I/O is in progress. This permits another scan. The summary distinguishes
 the firmware's reported count from the count of accepted native results; the
 worker does not assume that an eight-bit firmware count cannot wrap.
 

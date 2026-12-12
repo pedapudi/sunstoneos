@@ -29,4 +29,10 @@ int main(void)
     assert(profile[8] == 1 && profile[16] == 3 && profile[20] == 4 && profile[24] == 8);
     assert(!memcmp(profile + 64, pmk, sizeof pmk));
     assert(!memcmp(profile + 96, "password", 8));
+    assert(os_wifi_card_record(profile, "IEEE",
+        "F42C6FC52DF0EBEF9EBB4B90B38A5F902E83FE1B135A70E23AED762E9710A12E", 0));
+    assert(profile[16] == 1 && profile[24] == 0 && !memcmp(profile + 64, pmk, sizeof pmk));
+    for (unsigned i = 96; i < 160; ++i) assert(profile[i] == 0);
+    assert(!os_wifi_card_record(profile, "IEEE",
+        "f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12z", 0));
 }

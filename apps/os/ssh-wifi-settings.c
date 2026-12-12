@@ -104,10 +104,10 @@ static int survey(struct ss_ssh_run *run, uint64_t until)
     return ok ? 0 : 1;
 }
 
-static int passphrase(struct ss_ssh_run *run, char value[64], uint64_t until)
+static int read_secret(struct ss_ssh_run *run, char value[65], uint64_t until)
 {
     const int terminal = ss_ssh_terminal(run);
-    if (terminal && !shell_write(run, "Passphrase: ", until)) return 0;
+    if (terminal && !shell_write(run, "Passphrase or PSK: ", until)) return 0;
     size_t used = 0;
     int overflow = 0, invalid = 0;
     for (;;) {
@@ -126,7 +126,7 @@ static int passphrase(struct ss_ssh_run *run, char value[64], uint64_t until)
             continue;
         }
         if (c < 32 || c > 126) invalid = 1;
-        if (used == 63) overflow = 1;
+        if (used == 64) overflow = 1;
         else value[used++] = (char)c;
     }
     if (terminal && !shell_write(run, "\n", until)) return 0;
@@ -137,10 +137,10 @@ static int passphrase(struct ss_ssh_run *run, char value[64], uint64_t until)
 static int join(struct ss_ssh_run *run, const char *name, const char *ssid, const char *path, uint64_t until)
 {
     if (!*ssid || strlen(ssid) > 32) return -EINVAL;
-    char password[64];
+    char secret[65];
     uint8_t record[OS_WIFI_CARD_BYTES];
-    int valid = passphrase(run, password, until) && os_wifi_card_record(record, ssid, password, 0);
-    wipe(password, sizeof password);
+    int valid = read_secret(run, secret, until) && os_wifi_card_record(record, ssid, secret, 0);
+    wipe(secret, sizeof secret);
     int rc = -EINVAL;
     if (valid) {
         rc = (int)path_op(SSH_FILE_MKDIR, "/sunstone");
