@@ -1613,6 +1613,20 @@ int main(void)
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_RESUME);
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_NONE&&app.stage==ONLINE);
         assert(resume_net_calls==1&&app.recover_count==1&&!app.session.netdev.link_lost);
+        {
+            /* Run bbd48ecd: `wifi join` with a changed credential re-associates through this recovery. The shell's own
+             * connection is lost with the link, the service finishes with its last connection, and its end reaches the
+             * owner before the new lease. That end is fenced like any other; it failed the radio as a stage without
+             * a lease. (A stage that never recovered a link still fails without its lease: NO_LEASE above.) */
+            static struct board_radio before;memcpy(&before,&app,sizeof(app));
+            const unsigned parks=park_calls;const enum a733_radio_session_result result=session_result;
+            assert(!net_has_address&&!app.recover_restored_us);
+            session_result=A733_SESSION_NETWORK;atomic_store(&app.address_result,SUNSTONE_NET_OK+1u);app.serve_ended=true;
+            assert(board_radio_poll(&app)==BOARD_RADIO_SCANNED&&app.stage==SCANNED&&park_calls==parks+1);
+            assert(!atomic_load(&app.failed)&&app.address_offline&&app.report.has_address&&
+                !(app.report.address.flags&AIC8800_ADDRESS_DEADLINE)&&(app.report.address.flags&AIC8800_ADDRESS_FENCED));
+            memcpy(&app,&before,sizeof(app));session_result=result;
+        }
         /* Data-path loss while wifi.link is still SECURED: BUSY refusal with an idle transport sets event_ready so
          * the owner retries immediately, then issues explicit SM_DISCONNECT_REQ before retiring. */
         session_result=A733_SESSION_NETWORK;
