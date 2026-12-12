@@ -143,13 +143,12 @@ credential presence and entropy failure. The tail also records the number of
 matching scan results, selected frequency and RSSI, and connection and
 authorization times. It holds no SSID, key or credential byte.
 
-No stage's access point list names an SSID. A scan hears the user's network
-among its neighbours, and the record reaches the host's result files; the list
-keeps each BSSID, frequency and RSSI. `a733_radio_report_ap()` takes no SSID,
-so each entry's SSID length and bytes stay 0, and `tools/radio_result.py`
-refuses an entry where they are not. `checks/board-radio.c` checks that the
-scan-only record holds no name although the scan heard two, and
-`checks/radio-result-decode.py` checks the refusal.
+The survey records each access point's BSSID, frequency and RSSI. Association
+and later network stages count each sighting in both `sightings` and
+`aps_dropped` and publish an empty access point list. Candidate selection
+uses the scan event directly. Neither type of record contains an SSID.
+[Report writer](../../drivers/net/a733_radio_result.c),
+[association check](../../checks/board-radio.c).
 
 An association miss (a refused association, a timeout or a handshake that never
 completes) retains the radio, which runs the failure shutdown in the vendor

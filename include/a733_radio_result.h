@@ -71,7 +71,7 @@ struct a733_radio_result_head {
      * confirmation in milliseconds, modulo 65536. firmware_progress: bits 18:0 bytes of the current image sent, 30:19
      * Bluetooth table pairs written in all. Both are zero before the engine has claimed the module. */
     uint32_t chip_word, subrevision_word, firmware_flags, fail_site; /* fail_site: source line << 16 | stage of the first platform failure */
-    uint32_t ap_count, aps_reported, aps_dropped, firmware_progress; /* dropped: results not kept because memory ran out */
+    uint32_t ap_count, aps_reported, aps_dropped, firmware_progress; /* dropped: sightings omitted for privacy or lack of memory */
 };
 _Static_assert(sizeof(struct a733_radio_result_rail)==8,"rail record");
 _Static_assert(sizeof(struct a733_radio_result_function)==8,"function record");
@@ -329,7 +329,7 @@ struct aic8800_firmware;
 void a733_radio_report_firmware_progress(struct a733_radio_report *,const struct aic8800_firmware *,uint64_t ticks_per_ms);
 void a733_radio_report_identity(struct a733_radio_report *,uint32_t chip_word,uint32_t subrevision_word);
 /* One scan result; the list keeps one entry per BSSID (the latest sighting) and
- * grows as needed. When memory runs out the result is counted in aps_dropped.
+ * grows as needed. A NULL BSSID counts the sighting without storing its details. Such sightings and allocation failures increment aps_dropped.
  * The entry takes no SSID: a scan hears the user's network among its neighbours,
  * and the record reaches the host's result files. ssid_bytes stays 0, and the
  * host decoder refuses an entry whose length is not 0. */

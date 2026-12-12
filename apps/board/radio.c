@@ -1994,9 +1994,9 @@ static enum board_radio_result poll_once(struct board_radio *r)
             taken=1;
             if(r->stage!=ONLINE&&r->startup_events!=UINT64_MAX)++r->startup_events;
             if(r->startup_event.kind==AIC8800_DISPATCH_SCAN&&r->config.report_memory.allocate){
-                /* The record names no SSID in any stage: a scan hears the user's network among its neighbours, and
-                 * the record reaches the host's result files. The list keeps the BSSID, frequency and RSSI. */
-                a733_radio_report_ap(&r->report,r->startup_event.metadata.scan.bssid,r->startup_event.metadata.scan.frequency,r->startup_event.metadata.scan.rssi_dbm);
+                /* Only a survey returns a list of access points. Joining a network reports the count. */
+                const struct aic8800_wifi_scan_result *scan=&r->startup_event.metadata.scan;
+                a733_radio_report_ap(&r->report,r->config.associate?NULL:scan->bssid,scan->frequency,scan->rssi_dbm);
                 if(r->config.associate&&r->stage==SCANNING)assoc_candidate(r,&r->startup_event);
             }
             if(!r->config.report_memory.allocate)break; /* One event per pass, as before. */
