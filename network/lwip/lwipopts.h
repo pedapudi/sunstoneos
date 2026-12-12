@@ -42,7 +42,10 @@
 #define IP_REASSEMBLY 1
 #define IP_FRAG 1
 #define ETHARP_SUPPORT_STATIC_ENTRIES 0
-#define ARP_QUEUEING 0      /* A packet that waits for ARP stays in its socket's ring, not in lwIP. */
+/* lwIP's own UDP/raw clients (DNS, SNTP, echo) have no socket ring and queue on pending ARP entries; hold all DNS
+ * table slots plus concurrent SNTP and ICMP traffic while the gateway's MAC resolves. */
+#define ARP_QUEUEING 1
+#define ARP_QUEUE_LEN 8
 
 #define LWIP_NETCONN 0
 #define LWIP_SOCKET 0

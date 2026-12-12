@@ -86,7 +86,8 @@ enum stcp_state {
     STCP_CLOSE_WAIT, STCP_CLOSING, STCP_LAST_ACK, STCP_TIME_WAIT
 };
 
-enum stcp_error { STCP_OK, STCP_ERR_RESET, STCP_ERR_TIMEOUT, STCP_ERR_REFUSED, STCP_ERR_ABORTED, STCP_ERR_MEMORY };
+enum stcp_error { STCP_OK, STCP_ERR_RESET, STCP_ERR_TIMEOUT, STCP_ERR_REFUSED, STCP_ERR_ABORTED, STCP_ERR_MEMORY,
+                  STCP_ERR_LINK_LOST };
 
 struct stcp_stack *stcp_stack_create(const struct stcp_env *env, const struct stcp_params *params);
 void stcp_stack_destroy(struct stcp_stack *s);

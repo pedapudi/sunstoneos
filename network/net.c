@@ -301,6 +301,64 @@ void net_dhcp_start(struct net *n, uint64_t now)
     net_lwip_dhcp(n);
 }
 
+static void sock_publish(struct net_sock *s);
+
+void net_link_down(struct net *n, uint64_t now)
+{
+    n->now = now;
+    n->control_head = n->control_tail = 0;
+    flow_remove(&n->control);
+    for (struct net_sock *l = n->listeners; l; l = l->udp_next)
+        for (struct net_sock *a; (a = net_tcp_accept(l));)
+            net_sock_close(a);
+    for (struct net_sock *s = n->all, *next; s; s = next) {
+        next = s->all_next;
+        if (s->kind == SK_TCP) {
+            if (!(s->k.status & SS_ST_ERROR))
+                s->k.status |= SS_ST_ERROR | ((uint32_t)STCP_ERR_LINK_LOST << SS_ST_ERROR_SHIFT);
+            flow_remove(s);
+            if (s->c)
+                stcp_abort(s->c);
+            mark_dirty(s);
+        } else if (s->kind == SK_UDP) {
+            s->udp_tx.offset = 0;
+            flow_remove(s);
+            if (!(s->k.status & SS_ST_ERROR))
+                s->k.status |= SS_ST_ERROR | ((uint32_t)STCP_ERR_LINK_LOST << SS_ST_ERROR_SHIFT);
+            mark_dirty(s);
+        }
+    }
+    uint8_t discard[TCP_MIN];
+    uint32_t src, dst;
+    while (stcp_output_reset(n->tcp, discard, sizeof discard, &src, &dst))
+        ;
+    net_lwip_link_down(n);
+    /* Discard any frames lwIP queued during teardown (such as DHCPRELEASE on a dead link). */
+    n->control_head = n->control_tail = 0;
+    flow_remove(&n->control);
+    while (n->dirty) {
+        struct net_sock *s = n->dirty;
+        n->dirty = s->dirty_next;
+        s->dirty = false;
+        if (s->kind != SK_CONTROL)
+            sock_publish(s);
+    }
+    for (struct net_sock **p = &n->graves, *s; (s = *p);) {
+        if (s->polled || s->dirty || atomic_load_explicit(&s->notify_queued, memory_order_acquire)) {
+            p = &s->grave_next;
+            continue;
+        }
+        *p = s->grave_next;
+        sock_free(s);
+    }
+}
+
+void net_link_up(struct net *n, uint64_t now)
+{
+    n->now = now;
+    net_lwip_link_up(n);
+}
+
 uint32_t net_address(const struct net *n) { return n->addr; }
 
 void net_address_changed(struct net *n, uint32_t addr, uint32_t mask, uint32_t gw)
@@ -724,7 +782,7 @@ static void sock_publish(struct net_sock *s)
             k->status |= SS_ST_CONNECTED;
         if (stcp_peer_fin(c))
             k->status |= SS_ST_EOF;
-        if (st == STCP_CLOSED && stcp_error(c) != STCP_OK)
+        if (st == STCP_CLOSED && stcp_error(c) != STCP_OK && !(k->status & SS_ST_ERROR))
             k->status |= SS_ST_ERROR | (uint32_t)stcp_error(c) << SS_ST_ERROR_SHIFT;
     } else if (s->kind == SK_TCP && s->freed_conn && !(k->status & (SS_ST_EOF | SS_ST_ERROR))) {
         k->status |= SS_ST_ERROR | (uint32_t)STCP_ERR_ABORTED << SS_ST_ERROR_SHIFT;

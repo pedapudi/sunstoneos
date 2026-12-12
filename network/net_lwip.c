@@ -193,6 +193,8 @@ static uint64_t due(int t)
         if (d->t1_renew_time && d->t1_renew_time < ticks)
             ticks = d->t1_renew_time;
     }
+    if (t == T_ARP && (g_net->parked || echoes))
+        ticks = 1;
     if (t == T_DNS && g_dns_pending)
         ticks = 1;
     return ticks == UINT64_MAX ? UINT64_MAX : c->last + ticks * period;
@@ -289,8 +291,8 @@ static void status_changed(struct netif *netif)
         sunstone_dns_set_servers(NULL, 0);
     sntp_online(&g_sntp, address != 0, g_net->now);
     net_address_changed(g_net, address,
-                        lwip_ntohl(ip4_addr_get_u32(netif_ip4_netmask(netif))),
-                        lwip_ntohl(ip4_addr_get_u32(netif_ip4_gw(netif))));
+                        address ? lwip_ntohl(ip4_addr_get_u32(netif_ip4_netmask(netif))) : 0,
+                        address ? lwip_ntohl(ip4_addr_get_u32(netif_ip4_gw(netif))) : 0);
 }
 
 /* A datagram lwIP reassembled, or one the fast path left to it, for the task's own TCP or UDP. */
@@ -314,14 +316,14 @@ static u8_t raw_input(void *arg, struct raw_pcb *pcb, struct pbuf *p, const ip_a
 }
 
 /* The bytes of frames that lwIP makes in one pass besides replies, each with its 2-byte record: a DHCP message, a DNS
- * query for every table entry, and an ARP request for every ARP entry. */
+ * query for every table entry, an ARP request for every ARP entry, and one full ARP queue flushed on a reply. */
 size_t net_lwip_timer_frames(void)
 {
     const size_t eth = 14, ip = 20, udp = 8, record = 2;
     const size_t dhcp = eth + ip + udp + sizeof(struct dhcp_msg) + record;
     const size_t dns = eth + ip + udp + SIZEOF_DNS_HDR + DNS_MAX_NAME_LENGTH + 2 + 4 + record;
     const size_t arp = eth + SIZEOF_ETHARP_HDR + record;
-    return dhcp + DNS_TABLE_SIZE * dns + ARP_TABLE_SIZE * arp;
+    return dhcp + (DNS_TABLE_SIZE + ARP_QUEUE_LEN) * dns + ARP_TABLE_SIZE * arp;
 }
 
 /* RFC 792 echoes the identifier, sequence and data unchanged. The 64-bit
@@ -504,6 +506,41 @@ void net_lwip_dhcp(struct net *n)
     dhcp_start(&g_netif);
 }
 
+void net_lwip_link_down(struct net *n)
+{
+    (void)n;
+    sunstone_dns_clear();
+    while (lookups) {
+        struct lookup *l = lookups;
+        lookups = l->next;
+        if (g_dns_pending)
+            g_dns_pending--;
+        if (l->done)
+            l->done(l->ctx, 0);
+        net_lwip_free(l);
+    }
+    sunstone_dhcp_dns_discard();
+    sunstone_reass_clear();
+    netif_set_link_down(&g_netif);
+    dhcp_stop(&g_netif);
+    netif_set_addr(&g_netif, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4);
+    etharp_cleanup_netif(&g_netif);
+    memset(g_arp_used, 0, sizeof g_arp_used);
+    while (echoes) {
+        struct echo_wait *w = echoes;
+        echoes = w->next;
+        w->done(w->ctx, 0);
+        net_lwip_free(w);
+    }
+}
+
+void net_lwip_link_up(struct net *n)
+{
+    catch_up(n->now);
+    netif_set_link_up(&g_netif);
+    netif_set_up(&g_netif);
+}
+
 int net_lwip_next_hop(struct net *n, uint32_t dst, uint8_t mac[6])
 {
     if (dst == 0xffffffffu || (n->mask && (dst | n->mask) == 0xffffffffu && ((dst ^ n->addr) & n->mask) == 0)) {
@@ -579,10 +616,14 @@ void net_lwip_resolve(struct net *n, const char *name, void (*done)(void *ctx, u
     *l = (struct lookup){lookups, done, ctx};
     lookups = l;
     ip_addr_t a;
+    const bool was_idle = !g_dns_pending;
     g_dns_pending++;
     err_t e = dns_gethostbyname(name, &a, dns_found, l);
-    if (e == ERR_INPROGRESS)
+    if (e == ERR_INPROGRESS) {
+        if (was_idle)
+            g_timers[T_DNS].last = n->now;
         return;
+    }
     dns_found(name, e == ERR_OK ? &a : NULL, l);
 }
 

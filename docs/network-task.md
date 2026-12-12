@@ -72,19 +72,31 @@ frames:
 - The device declares `rx_burst`, the most bytes one receive transfer delivers with each frame counted 32 bytes
   longer. The AIC8800's transfer is at most 57,344 bytes, and each frame takes 60 bytes more than its length in it, so
   its `rx_burst` is 57,344.
-- The control ring is `rx_burst` plus the frames lwIP's timers and ARP requests can add in one pass: a DHCP message,
-  a DNS query per DNS table entry and an ARP request per ARP entry, 2,064 bytes in this configuration. The reset ring
-  holds `rx_burst` / 86 resets (666 for the AIC8800), one for each minimum-size TCP segment (54 bytes, plus 32) that
-  one transfer can carry.
+- The control ring is `rx_burst` plus the frames lwIP's timers, ARP requests and one flushed ARP queue can add in one
+  pass: a DHCP message, a DNS query per DNS table entry and per `ARP_QUEUE_LEN` slot, and an ARP request per ARP entry.
+  The reset ring holds `rx_burst` / 86 resets (666 for the AIC8800), one for each minimum-size TCP segment (54 bytes,
+  plus 32) that one transfer can carry.
 
 Frames are dropped only when frames keep arriving while the device takes none, as in the chip's pauses of 12 to
 49 ms. A test fills one transfer with full-size echo requests while the device takes nothing, checks that every reply
 is kept, and checks that a second such transfer loses replies and counts them.
 
-A flow whose next hop has no ARP entry is parked: the task asks lwIP to send an ARP request and serves the flow again
-when ARP input arrives. The data waits in the socket's own ring, so lwIP queues nothing (`ARP_QUEUEING 0`). lwIP's own
-output asks again for an ARP entry in use before it expires (`lwip:core/ipv4/etharp.c:765-781`), and a lookup does
-not, so the task sends that request itself `ARP_MAXAGE - 15` seconds after it first uses an entry.
+A socket flow whose next hop has no ARP entry is parked: the task asks lwIP to send an ARP request and serves the flow
+again when ARP input arrives, while its payload stays in the socket's own ring. lwIP's own UDP and raw clients (DNS,
+SNTP, ICMP echo) have no socket ring, so `ARP_QUEUEING 1` (`ARP_QUEUE_LEN 8`, allocated from the task's single allocator
+via `MEMP_MEM_MALLOC 1`) holds concurrent client packets on a pending ARP entry until the reply arrives and flushes them
+in order. When DNS transitions from idle to pending, its retry timer base resets to the current timestamp so the first
+retransmission waits a full `DNS_TMR_INTERVAL` (1 s). While any socket is parked or an ICMP echo is outstanding, the ARP
+timer wakes every `ARP_TMR_INTERVAL` (1 s) to retransmit lost ARP requests. lwIP's own output asks again for an ARP entry
+in use before it expires (`lwip:core/ipv4/etharp.c:765-781`), and a lookup does not, so the task sends that request
+itself `ARP_MAXAGE - 15` seconds after it first uses an entry.
+
+On link loss, `net_link_down` tears down DHCP (without transmitting `DHCPRELEASE`), clears the IPv4 address, netmask,
+gateway, DNS servers, pending DNS lookups, pending ICMP echoes, ARP entries (including queued packets), fragment
+reassembly and control-ring frames, aborts active TCP connections, and wakes TCP and UDP applications with
+`SS_ST_ERROR` carrying `STCP_ERR_LINK_LOST`. TCP listeners stay bound across recovery while unaccepted connections are
+closed. `reorder_reset` drops held receive-reordering MPDUs and frees their stores. `net_link_up` brings the interface
+back up so DHCP or a static address can be re-acquired.
 
 ## Receiving: a direct path for TCP and UDP, lwIP for the rest
 

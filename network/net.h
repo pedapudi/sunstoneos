@@ -74,6 +74,11 @@ void net_destroy(struct net *n);
 /* Addressing: a fixed address, or DHCP. net_address is 0 until one is set or leased. */
 void net_set_address(struct net *n, uint32_t addr, uint32_t mask, uint32_t gateway);
 void net_dhcp_start(struct net *n, uint64_t now);
+/* Link loss and recovery: net_link_down tears down IPv4/DHCP/DNS/ARP/reassembly state and fails open TCP and UDP
+ * sockets with STCP_ERR_LINK_LOST while leaving listeners bound; net_link_up brings the interface link back up so
+ * DHCP or a fixed address can acquire a new address. */
+void net_link_down(struct net *n, uint64_t now);
+void net_link_up(struct net *n, uint64_t now);
 uint32_t net_address(const struct net *n);
 /* The time client's declared server (network/sntp.h), tried after the servers DHCP option 42 lists. */
 void net_time_server(struct net *n, uint32_t addr, uint16_t port);
