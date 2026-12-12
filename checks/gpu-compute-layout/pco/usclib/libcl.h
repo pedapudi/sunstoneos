@@ -22,12 +22,17 @@ void host_dma_st_1(uint flags, uint2 addr, uint v0);
 void host_dma_st_2(uint flags, uint2 addr, uint v0, uint v1);
 
 static inline uint host_min_u32(uint a, uint b) { return a < b ? a : b; }
+static inline int4 host_convert_int4(float4 v)
+{
+    return (int4)((int)v.x, (int)v.y, (int)v.z, (int)v.w);
+}
 
 #define get_group_id(d) host_get_group_id(d)
 #define get_local_id(d) host_get_local_id(d)
 #define barrier(f) host_barrier(f)
 #define fma(a, b, c) host_fmaf((a), (b), (c))
 #define min(a, b) host_min_u32((a), (b))
+#define convert_int4(v) host_convert_int4(v)
 #define convert_int4_rte(v) host_convert_int4_rte(v)
 
 #define nir_load_vtxin_pco(n, offset) host_load_vtxin(offset)
