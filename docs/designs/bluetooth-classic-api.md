@@ -125,8 +125,8 @@ describe the protocol workers.
 
 ## Qualification
 
-The native fixture links as `bluetooth-classic-check` when the image includes
-the radio and Classic profile flags. Its input carries the service UUID,
+The Classic HID and SPP case of `bluetooth-check` uses the radio and Classic
+profile services. Its input carries the service UUID,
 profile and inquiry duration. HID fixture profile `0x81` selects
 device-initiated channels. Its result counts encryption, pairing,
 reports, serial bytes and disconnect events. The source-level host check
@@ -146,7 +146,7 @@ event ring holds delivered data while the private receive slots back credits
 and retain frames if the ring fills. For windows larger than four slots, RFCOMM
 publishes the full initial window right after PN negotiation, then coalesces
 credit-grant UIH frames in batches of one quarter of the window while keeping
-at least half the window in flight at the peer. `bluetooth-classic-check`
+at least half the window in flight at the peer. The Classic HID and SPP case
 declares 32 receive slots (~32 KiB, coalescing grants into 8-credit UIH frames).
 SDP, HID and audio use their own channel limits.
 The peer submits bulk socket writes and Linux forms RFCOMM frames at the
@@ -177,11 +177,11 @@ The HCI counters do not record the packet types used over the air.
 [Core 5.4 Volume 2 Part B Table 6.8](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/br-edr-controller/baseband-specification.html)
 [Radio evidence](../evidence/radio.jsonl)
 
-The `bluetooth-classic-audio-check` fixture uses the same inquiry input. For
+The Classic audio case uses the same inquiry input. For
 A2DP it also takes four SBC configuration bytes followed by complete frames.
 It checks the negotiated format and the frames transmitted or received. For
 AVRCP it requires successful peer responses to play press and release.
-The `bluetooth-classic-hfp-check` fixture takes the inquiry UUID, inquiry
+The HFP case takes the inquiry UUID, inquiry
 duration and RFCOMM channel. Its BlueZ peer uses a free channel assigned by
 Linux and verifies that BlueZ publishes the corresponding SDP record before
 writing the fixture input. The application checks 512 contiguous samples

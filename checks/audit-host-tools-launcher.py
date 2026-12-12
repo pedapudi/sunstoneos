@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SHARED = ROOT / 'platform/a733-smp-supervised/launch.c'
-APPS = ('adc', 'bluetooth', 'board', 'crypto', 'jpeg', 'jpeg-encode', 'h264', 'h264-encode', 'hevc', 'monitor',
+APPS = ('adc', 'bluetooth', 'board', 'crypto', 'jpeg', 'h264', 'h264-encode', 'hevc', 'monitor',
         'pcie', 'pcie-test', 'pwm', 'rtc', 'spi', 'storage-read', 'thermal', 'uart')
 MUTATIONS = {
     'reformatted deadline': ('start+20*A733_SMP_COUNTER_HZ;\n    CONTRACT->expires_at',

@@ -317,21 +317,33 @@ struct ss_ble {
 };
 /* Weak in the OS: an image whose application declares nothing has no LE service. */
 extern const struct ss_ble ss_ble;
+/* Define ss_bluetooth_runtime_declaration to 1 to defer Bluetooth startup
+ * until the main task selects exactly one declaration. Its storage must
+ * stay live for the session. Returns 1 on selection or -1 on refusal. */
+extern const unsigned ss_bluetooth_runtime_declaration;
+struct ss_bluetooth_classic;
+int ss_bluetooth_declare(const struct ss_ble *le, const struct ss_bluetooth_classic *classic);
 #define SS_BLE_STORAGE(roles_, links_, events_, scan_unique_, att_mtu_, security_)                             \
     static _Alignas(16) uint8_t ss_ble_link_storage_[(links_)][SS_BLE_LINK_BYTES((links_), (att_mtu_))];       \
     static struct ss_ble_event ss_ble_event_storage_[(events_) + SS_BLE_LINK_EVENTS * (links_) + 1u +          \
                                                      (((roles_) & SS_BLE_PERIPHERAL) ? 2u : 0u) +             \
                                                      ((security_) * SS_BLE_SECURITY_EVENTS * (links_))];      \
     static uint64_t ss_ble_unique_storage_[(scan_unique_) ? (scan_unique_) : 1u]
-#define SS_BLE_DECLARATION(roles_, links_, events_, scan_unique_, att_mtu_, attrs_, count_, ccc_,               \
-                           security_, io_, bonds_, keys_, saved_ccc_, state_)                                \
-    const struct ss_ble ss_ble = {(roles_), (links_), (events_), (scan_unique_), (att_mtu_),                    \
+#define SS_BLE_DECLARATION(roles_, links_, events_, scan_unique_, att_mtu_, attrs_, count_, ccc_,                \
+                           security_, io_, bonds_, keys_, saved_ccc_, state_)                                  \
+    SS_BLE_DECLARATION_NAMED(ss_ble, roles_, links_, events_, scan_unique_, att_mtu_, attrs_, count_, ccc_,     \
+                             security_, io_, bonds_, keys_, saved_ccc_, state_)
+#define SS_BLE_DECLARATION_NAMED(name_, roles_, links_, events_, scan_unique_, att_mtu_, attrs_, count_, ccc_,   \
+                                 security_, io_, bonds_, keys_, saved_ccc_, state_)                                \
+    const struct ss_ble name_ = {(roles_), (links_), (events_), (scan_unique_), (att_mtu_),                    \
                                   SS_BLE_LINK_BYTES((links_), (att_mtu_)), ss_ble_link_storage_,                \
                                   ss_ble_event_storage_, ss_ble_unique_storage_, (attrs_), (count_), (ccc_),  \
                                   (security_), (io_), (bonds_), (keys_), (saved_ccc_), (state_)}
-#define SS_BLE_DECLARE(roles_, links_, events_, scan_unique_, att_mtu_)                                        \
+#define SS_BLE_DECLARE(roles_, links_, events_, scan_unique_, att_mtu_) \
+    SS_BLE_DECLARE_NAMED(ss_ble, roles_, links_, events_, scan_unique_, att_mtu_)
+#define SS_BLE_DECLARE_NAMED(name_, roles_, links_, events_, scan_unique_, att_mtu_)                                        \
     SS_BLE_STORAGE(roles_, links_, events_, scan_unique_, att_mtu_, 0);                                       \
-    SS_BLE_DECLARATION(roles_, links_, events_, scan_unique_, att_mtu_, NULL, 0, NULL, 0, 0, 0, NULL, NULL, NULL)
+    SS_BLE_DECLARATION_NAMED(name_, roles_, links_, events_, scan_unique_, att_mtu_, NULL, 0, NULL, 0, 0, 0, NULL, NULL, NULL)
 #define SS_BLE_DECLARE_SERVER(roles_, links_, events_, scan_unique_, att_mtu_, attrs_)                         \
     SS_BLE_STORAGE(roles_, links_, events_, scan_unique_, att_mtu_, 0);                                       \
     static uint8_t ss_ble_ccc_storage_[(links_) * (sizeof(attrs_) / sizeof((attrs_)[0]))];                    \
@@ -346,12 +358,14 @@ extern const struct ss_ble ss_ble;
     SS_BLE_SECURITY_STORAGE(links_, bonds_);                                                                \
     SS_BLE_DECLARATION(roles_, links_, events_, scan_unique_, att_mtu_, NULL, 0, NULL,                         \
                        1, io_, bonds_, ss_ble_bonds_, NULL, ss_ble_security_storage_)
-#define SS_BLE_DECLARE_SECURE_SERVER(roles_, links_, events_, scan_unique_, att_mtu_, attrs_, io_, bonds_)     \
+#define SS_BLE_DECLARE_SECURE_SERVER(roles_, links_, events_, scan_unique_, att_mtu_, attrs_, io_, bonds_) \
+    SS_BLE_DECLARE_SECURE_SERVER_NAMED(ss_ble, roles_, links_, events_, scan_unique_, att_mtu_, attrs_, io_, bonds_)
+#define SS_BLE_DECLARE_SECURE_SERVER_NAMED(name_, roles_, links_, events_, scan_unique_, att_mtu_, attrs_, io_, bonds_)     \
     SS_BLE_STORAGE(roles_, links_, events_, scan_unique_, att_mtu_, 1);                                      \
     SS_BLE_SECURITY_STORAGE(links_, bonds_);                                                                \
     static uint8_t ss_ble_ccc_storage_[(links_) * (sizeof(attrs_) / sizeof((attrs_)[0]))];                    \
     static uint8_t ss_ble_bond_ccc_[((bonds_) ? (bonds_) : 1u) * (sizeof(attrs_) / sizeof((attrs_)[0]))];       \
-    SS_BLE_DECLARATION(roles_, links_, events_, scan_unique_, att_mtu_, (attrs_),                              \
+    SS_BLE_DECLARATION_NAMED(name_, roles_, links_, events_, scan_unique_, att_mtu_, (attrs_),                              \
                        sizeof(attrs_) / sizeof((attrs_)[0]), ss_ble_ccc_storage_, 1, io_, bonds_,             \
                        ss_ble_bonds_, ss_ble_bond_ccc_, ss_ble_security_storage_)
 #endif

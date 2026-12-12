@@ -34,7 +34,8 @@ IMAGES = {
         '-DSUNSTONE_HEVC_SOURCE={cache}/sources/hevc-decode',
         '-DSUNSTONE_HEVC_READER_SOURCE={cache}/sources/h264-high',
     ], 'target': 'sunstone-a733-hevc', 'elf': 'sunstone-a733-hevc.elf'},
-    'di301': {'configure': ['-DSUNSTONE_A733_OS=OFF', '-DSUNSTONE_A733_DEINTERLACE=ON'],
+    'di301': {'configure': ['-DSUNSTONE_A733_OS=OFF', '-DSUNSTONE_A733_DEINTERLACE=ON',
+                           '-DSUNSTONE_IRQ_FP_UNSAVED=ON'],
               'target': ['sunstone-a733-deinterlace', 'sunstone-a733-deinterlace-probe'],
               'elf': 'sunstone-a733-deinterlace-probe.elf'},
     # the returning video encoder check image (apps/venc-check, docs/designs/video-encode.md)
@@ -159,13 +160,8 @@ IMAGES = {
         '-DSUNSTONE_SCHED_LATENCY_TRACE=ON',
         '-DSUNSTONE_LATENCY_NPU=ON',
     ], 'target': 'sunstone-a733-os-latency', 'elf': 'sunstone-a733-os-latency.elf'},
-    # the supervised SD0 read image (apps/storage-read); the host session is modeled by checks/storage-read-fixture.py (tools/gate_session.py), at profile 2, or the profile in the image name (storage-read-p1: profile 1)
+    # The SD bus profile is specified by the session fixture, independently of the supervised read image.
     'storage-read': {'configure': [
-        '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
-        '-DSUNSTONE_A733_STORAGE_READ=ON',
-    ], 'target': 'sunstone-a733-storage-read', 'elf': 'sunstone-a733-storage-read.elf'},
-    # the supervised SD0 read image (apps/storage-read); the host session is modeled by checks/storage-read-fixture.py (tools/gate_session.py), at profile 2, or the profile in the image name (storage-read-p1: profile 1)
-    'storage-read-p1': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_A733_STORAGE_READ=ON',
     ], 'target': 'sunstone-a733-storage-read', 'elf': 'sunstone-a733-storage-read.elf'},
@@ -257,15 +253,15 @@ IMAGES = {
     'a733-applications': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_A733_OS=OFF',
-        '-DSUNSTONE_A733_ADC=ON', '-DSUNSTONE_A733_DEINTERLACE=ON', '-DSUNSTONE_A733_MONITOR=ON',
+        '-DSUNSTONE_A733_ADC=ON', '-DSUNSTONE_A733_MONITOR=ON',
         '-DSUNSTONE_A733_PCIE=ON', '-DSUNSTONE_A733_PCIE_NVME=ON', '-DSUNSTONE_A733_PCIE_TEST=ON',
         '-DSUNSTONE_A733_PWM=ON', '-DSUNSTONE_A733_RTC=ON', '-DSUNSTONE_A733_SPI=ON', '-DSUNSTONE_A733_THERMAL=ON',
-        '-DSUNSTONE_BLUETOOTH_APPLICATION=ON', '-DSUNSTONE_JPEG_ENCODE_APPLICATION=ON',
+        '-DSUNSTONE_BLUETOOTH_APPLICATION=ON',
     ], 'target': [
         'a733-smp-cached-diagnostic', 'a733-smp-observe', 'a733-smp-supervised', 'sunstone-a733-smp-cached-devices',
         'sunstone-a733-storage-maintenance', 'sunstone-a733-board', 'sunstone-a733-camera', 'sunstone-a733-gpu-render',
-        'sunstone-a733-hdmi', 'sunstone-a733-adc', 'sunstone-a733-bluetooth', 'sunstone-a733-deinterlace',
-        'sunstone-a733-jpeg-encode', 'sunstone-a733-monitor', 'sunstone-a733-pcie', 'sunstone-a733-pcie-nvme',
+        'sunstone-a733-hdmi', 'sunstone-a733-adc', 'sunstone-a733-bluetooth',
+        'sunstone-a733-monitor', 'sunstone-a733-pcie', 'sunstone-a733-pcie-nvme',
         'sunstone-a733-pcie-test', 'sunstone-a733-pwm', 'sunstone-a733-rtc', 'sunstone-a733-spi', 'sunstone-a733-thermal',
     ], 'elf': 'a733-smp-cached-diagnostic.elf'},
     # the image that links the services a core option selects: the RAM-copy DMA service, the invalidation task and the
@@ -281,55 +277,14 @@ IMAGES = {
         '-DSUNSTONE_APPLICATION=radio-scan',
         '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
     ], 'target': 'sunstone-a733-os-radio-scan', 'elf': 'sunstone-a733-os-radio-scan.elf'},
-    # the returning radio image with the Bluetooth controller service (docs/designs/bluetooth-bringup.md)
+    # The returning Bluetooth diagnostic selects its controller workload from the session.
     'ret-bluetooth-check': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_APPLICATION=bluetooth-check',
         '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
-    ], 'target': 'sunstone-a733-os-bluetooth-check', 'elf': 'sunstone-a733-os-bluetooth-check.elf'},
-    'ret-bluetooth-hid-check': {'configure': [
-        '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
-        '-DSUNSTONE_APPLICATION=bluetooth-hid-check',
-        '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
-    ], 'target': 'sunstone-a733-os-bluetooth-hid-check', 'elf': 'sunstone-a733-os-bluetooth-hid-check.elf'},
-    'ret-bluetooth-hid-sd': {'configure': [
-        '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
-        '-DSUNSTONE_APPLICATION=bluetooth-hid-check',
-        '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
-        '-DSUNSTONE_A733_OS_SD_WRITE=ON',
-    ], 'target': 'sunstone-a733-os-bluetooth-hid-check', 'elf': 'sunstone-a733-os-bluetooth-hid-check.elf'},
-    'ret-bluetooth-measure': {'configure': [
-        '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
-        '-DSUNSTONE_APPLICATION=bluetooth-check',
-        '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
+        '-DSUNSTONE_A733_OS_CLASSIC_PROFILES=ON',
         '-DSUNSTONE_A733_BLUETOOTH_MEASURE=ON',
     ], 'target': 'sunstone-a733-os-bluetooth-check', 'elf': 'sunstone-a733-os-bluetooth-check.elf'},
-    'ret-bluetooth-le-links': {'configure': [
-        '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
-        '-DSUNSTONE_APPLICATION=bluetooth-le-links-check',
-        '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
-        '-DSUNSTONE_A733_BLUETOOTH_MEASURE=ON',
-    ], 'target': 'sunstone-a733-os-bluetooth-le-links-check',
-        'elf': 'sunstone-a733-os-bluetooth-le-links-check.elf'},
-    'ret-bluetooth-classic': {'configure': [
-        '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
-        '-DSUNSTONE_APPLICATION=bluetooth-classic-check',
-        '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
-        '-DSUNSTONE_A733_OS_CLASSIC_PROFILES=ON',
-        '-DSUNSTONE_A733_BLUETOOTH_MEASURE=ON',
-    ], 'target': 'sunstone-a733-os-bluetooth-classic-check', 'elf': 'sunstone-a733-os-bluetooth-classic-check.elf'},
-    'ret-bluetooth-classic-audio': {'configure': [
-        '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
-        '-DSUNSTONE_APPLICATION=bluetooth-classic-audio-check',
-        '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
-        '-DSUNSTONE_A733_OS_CLASSIC_PROFILES=ON',
-    ], 'target': 'sunstone-a733-os-bluetooth-classic-audio-check', 'elf': 'sunstone-a733-os-bluetooth-classic-audio-check.elf'},
-    'ret-bluetooth-classic-hfp': {'configure': [
-        '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
-        '-DSUNSTONE_APPLICATION=bluetooth-classic-hfp-check',
-        '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
-        '-DSUNSTONE_A733_OS_CLASSIC_PROFILES=ON',
-    ], 'target': 'sunstone-a733-os-bluetooth-classic-hfp-check', 'elf': 'sunstone-a733-os-bluetooth-classic-hfp-check.elf'},
     # the returning radio image with the SSH service, for the SSH server's board stages
     'ret-ssh-shell': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
@@ -340,7 +295,7 @@ IMAGES = {
 }
 for profile in ('ret-gpu', 'ret-ssh-shell', 'ret-latency', 'ret-vdec', 'ret-h264-decode', 'ret-hevc-decode',
                 'ret-venc', 'ret-audio', 'os-usb-ledger', 'os-deadline-owners',
-                'ret-bluetooth-hid-check', 'ret-bluetooth-classic-audio'):
+                'ret-bluetooth-check'):
     shipping = IMAGES[profile]
     IMAGES[profile + '-kcfi'] = dict(shipping, configure=[*shipping['configure'],
         '-DSUNSTONE_STACK_KCFI_ANALYSIS=ON', '-DCMAKE_C_FLAGS=-fsanitize=kcfi', '-DCMAKE_CXX_FLAGS=-fsanitize=kcfi'])

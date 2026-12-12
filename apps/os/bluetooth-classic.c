@@ -16,6 +16,7 @@
 #include <string.h>
 
 extern const struct ss_bluetooth_classic ss_bluetooth_classic __attribute__((weak));
+const struct ss_bluetooth_classic *os_classic_declaration = &ss_bluetooth_classic;
 extern void os_application_wake_main(void);
 
 enum state { INITIAL, INQUIRING, SECURE_SETUP, CONNECTING, DISCOVERING,
@@ -82,12 +83,12 @@ static struct {
 
 int os_classic_selected(void)
 {
-    return &ss_bluetooth_classic && ss_bluetooth_classic.profiles;
+    return os_classic_declaration && os_classic_declaration->profiles;
 }
 
 int os_classic_hfp_selected(void)
 {
-    return os_classic_selected() && (ss_bluetooth_classic.profiles & SS_CLASSIC_HFP_AG);
+    return os_classic_selected() && (os_classic_declaration->profiles & SS_CLASSIC_HFP_AG);
 }
 
 unsigned os_classic_receive_bytes(void)
@@ -172,7 +173,7 @@ static int enqueue(enum ss_classic_event_type type, unsigned status, unsigned re
                    const void *data, size_t bytes)
 {
     if (classic.closing) return 1;
-    const struct ss_bluetooth_classic *d = &ss_bluetooth_classic;
+    const struct ss_bluetooth_classic *d = os_classic_declaration;
     if (bytes > d->payload_bytes) return -1;
     const uint64_t head = atomic_load_explicit(&classic.head, memory_order_relaxed);
     const uint64_t tail = atomic_load_explicit(&classic.tail, memory_order_acquire);
@@ -211,7 +212,7 @@ static int hid_event(void *context, enum bt_hid_host_event event, const uint8_t 
 
 int os_classic_init(struct bt_hci *hci, uint64_t deadline)
 {
-    const struct ss_bluetooth_classic *d = &ss_bluetooth_classic;
+    const struct ss_bluetooth_classic *d = os_classic_declaration;
     if (!os_classic_selected() || classic.acl.hci || !d->links ||
         d->links > BT_CLASSIC_HANDLES || d->channels > BT_L2CAP_DYNAMIC_CIDS ||
         !d->events || d->payload_bytes < sizeof(struct ss_classic_bond) ||
@@ -359,7 +360,7 @@ uint32_t os_classic_fault_site(void)
 
 static int begin_security(void)
 {
-    const struct ss_bluetooth_classic *d = &ss_bluetooth_classic;
+    const struct ss_bluetooth_classic *d = os_classic_declaration;
     struct bt_security_policy policy = {.deadline = classic.deadline, .report_refusal = 1,
         .allow_just_works = classic.peer.allow_just_works, .minimum_level = classic.peer.minimum_security};
     memcpy(policy.peer, classic.peer.address, sizeof(policy.peer));
@@ -489,10 +490,10 @@ static int open_profile(void)
             return 1;
         }
     } else {
-        const unsigned room = ss_bluetooth_classic.payload_bytes;
+        const unsigned room = os_classic_declaration->payload_bytes;
         const uint16_t mtu = room < BT_RFCOMM_MTU ? (uint16_t)room : BT_RFCOMM_MTU;
         r = bt_spp_begin(&classic.serial, &classic.registry, s, mtu, classic.spp_receive,
-                         ss_bluetooth_classic.events, classic.spp_transmit, classic.spp_transmit_count,
+                         os_classic_declaration->events, classic.spp_transmit, classic.spp_transmit_count,
                          classic.operation_by);
     }
     if (r != 1) return r;
@@ -655,7 +656,7 @@ static int send_output(void)
 {
     if (atomic_load_explicit(&classic.output_pending, memory_order_acquire) != 1)
         return 0;
-    uint8_t *p = ss_bluetooth_classic.output_storage;
+    uint8_t *p = os_classic_declaration->output_storage;
     if (classic.output_by <= classic.acl.hci->transport.now) {
         int r = enqueue(SS_CLASSIC_TRANSMITTED, 1, 0, NULL, 0);
         if (r == 1) atomic_store_explicit(&classic.output_pending, 0, memory_order_release);
@@ -679,7 +680,7 @@ static int send_output(void)
         return r;
     }
     const int r = bt_hid_host_output(&classic.hid, p + 1, classic.output_bytes, p,
-                                     (size_t)ss_bluetooth_classic.payload_bytes + 1, classic.output_by);
+                                     (size_t)os_classic_declaration->payload_bytes + 1, classic.output_by);
     if (r == 1) atomic_store_explicit(&classic.output_pending, 2, memory_order_release);
     return r;
 }
@@ -1087,7 +1088,7 @@ static int connect_request(const struct ss_classic_peer *peer, enum ss_classic_p
                            unsigned periods)
 {
     if (!atomic_load_explicit(&classic.ready, memory_order_acquire)) return 0;
-    const struct ss_bluetooth_classic *d = &ss_bluetooth_classic;
+    const struct ss_bluetooth_classic *d = os_classic_declaration;
     if (!peer || !timeout || !profile || (profile & (profile - 1u)) ||
         !(profile & ALL_PROFILES) || !(d->profiles & profile) || count > d->pairings || (count && !bonds) ||
         (restore_only != 0 && restore_only != 1) || (restore_only && !count) ||
@@ -1135,10 +1136,9 @@ int ss_classic_connect_discovered(const uint8_t uuid[16], unsigned periods,
 
 const struct ss_classic_event *ss_classic_event(void)
 {
-    if (!os_classic_selected()) return NULL;
     const uint64_t tail = atomic_load_explicit(&classic.tail, memory_order_relaxed);
     if (tail == atomic_load_explicit(&classic.head, memory_order_acquire)) return NULL;
-    return &ss_bluetooth_classic.event_storage[tail % ss_bluetooth_classic.events];
+    return &os_classic_declaration->event_storage[tail % os_classic_declaration->events];
 }
 
 int ss_classic_event_release(const struct ss_classic_event *event)
@@ -1164,14 +1164,14 @@ int ss_classic_send(const void *data, size_t length, uint64_t timeout)
     if (!atomic_load_explicit(&classic.accepting_io, memory_order_acquire)) return -1;
     if (atomic_load_explicit(&classic.output_pending, memory_order_acquire)) return 0;
     const size_t tx_mtu = atomic_load_explicit(&classic.tx_mtu, memory_order_acquire);
-    if (!data || !length || !timeout || length > ss_bluetooth_classic.payload_bytes ||
+    if (!data || !length || !timeout || length > os_classic_declaration->payload_bytes ||
         length > tx_mtu)
         return -1;
     classic.output_bytes = length;
     classic.output_by = limit(sunstone_deadline_now_us(), timeout);
     const size_t headroom = classic.profile == SS_CLASSIC_A2DP_SOURCE ? SS_CLASSIC_AUDIO_HEADER :
                             classic.profile & AUDIO_PROFILES ? 0u : 1u;
-    memmove(ss_bluetooth_classic.output_storage + headroom, data, length);
+    memmove(os_classic_declaration->output_storage + headroom, data, length);
     atomic_store_explicit(&classic.output_pending, 1, memory_order_release);
     os_classic_notify();
     return 1;

@@ -220,49 +220,24 @@ elseif(SUNSTONE_APPLICATION STREQUAL "time-check")
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/time-check/main.c")
   add_sunstone_image(sunstone-a733-os-time-check LIFETIME ${os_lifetime} APPLICATION time-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-check")
-  # The Bluetooth controller service runs on the radio station's owner (apps/os/bluetooth.c).
-  if(NOT SUNSTONE_A733_OS_RADIO_SCAN)
-    message(FATAL_ERROR "bluetooth-check needs SUNSTONE_A733_OS_RADIO_SCAN=ON")
+  if(NOT (SUNSTONE_A733_OS_RADIO_SCAN AND SUNSTONE_A733_OS_CLASSIC_PROFILES AND SUNSTONE_A733_BLUETOOTH_MEASURE))
+    message(FATAL_ERROR "bluetooth-check needs the radio, Classic profiles and Bluetooth measurement")
+  endif()
+  set(bluetooth_check_dir "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-check")
+  set(ble_hid_bond_disk "${bluetooth_check_dir}/bond_disk.c")
+  if(SUNSTONE_A733_OS_SD_WRITE)
+    set(ble_hid_bond_disk "${bluetooth_check_dir}/bond_card.c")
   endif()
   add_sunstone_application(bluetooth-check
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-check/main.c"
-            "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-check/peripheral.c")
-  add_sunstone_image(sunstone-a733-os-bluetooth-check LIFETIME ${os_lifetime} APPLICATION bluetooth-check)
-elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-le-links-check")
-  if(NOT SUNSTONE_A733_OS_RADIO_SCAN OR NOT SUNSTONE_A733_BLUETOOTH_MEASURE)
-    message(FATAL_ERROR "bluetooth-le-links-check needs the radio and Bluetooth measurement")
-  endif()
-  add_sunstone_application(bluetooth-le-links-check
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-le-links-check/main.c")
-  add_sunstone_image(sunstone-a733-os-bluetooth-le-links-check
-    LIFETIME ${os_lifetime} APPLICATION bluetooth-le-links-check)
-elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-hid-check")
-  if(NOT SUNSTONE_A733_OS_RADIO_SCAN)
-    message(FATAL_ERROR "bluetooth-hid-check needs SUNSTONE_A733_OS_RADIO_SCAN=ON")
-  endif()
-  set(ble_hid_bond_disk "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-hid-check/bond_disk.c")
-  if(SUNSTONE_A733_OS_SD_WRITE)
-    set(ble_hid_bond_disk "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-hid-check/bond_card.c")
-    set_source_files_properties("${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-hid-check/main.c"
-      PROPERTIES COMPILE_DEFINITIONS BLUETOOTH_HID_CARD_BONDS=1)
-  endif()
-  add_sunstone_application(bluetooth-hid-check
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-hid-check/main.c"
-            "${ble_hid_bond_disk}"
+    SOURCES "${bluetooth_check_dir}/main.c" "${bluetooth_check_dir}/le.c" "${bluetooth_check_dir}/peripheral.c"
+            "${bluetooth_check_dir}/hid.c" "${bluetooth_check_dir}/le_links.c"
+            "${bluetooth_check_dir}/classic.c" "${bluetooth_check_dir}/classic_audio.c"
+            "${bluetooth_check_dir}/classic_hfp.c" "${ble_hid_bond_disk}"
             "${SUNSTONE_SOURCE_ROOT}/drivers/storage/fat32_rw.c"
             "${SUNSTONE_SOURCE_ROOT}/drivers/storage/sunstone_fs.c")
-  add_sunstone_image(sunstone-a733-os-bluetooth-hid-check LIFETIME ${os_lifetime} APPLICATION bluetooth-hid-check)
-elseif(SUNSTONE_APPLICATION MATCHES "^bluetooth-classic-((audio|hfp)-)?check$")
-  if(NOT SUNSTONE_A733_OS_CLASSIC_PROFILES)
-    message(FATAL_ERROR "${SUNSTONE_APPLICATION} needs SUNSTONE_A733_OS_CLASSIC_PROFILES=ON")
-  endif()
-  add_sunstone_application(${SUNSTONE_APPLICATION}
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/${SUNSTONE_APPLICATION}/main.c")
-  if(SUNSTONE_A733_BLUETOOTH_MEASURE AND SUNSTONE_APPLICATION STREQUAL "bluetooth-classic-check")
-    target_compile_definitions(bluetooth-classic-check PRIVATE SUNSTONE_A733_BLUETOOTH_MEASURE=1)
-  endif()
-  add_sunstone_image(sunstone-a733-os-${SUNSTONE_APPLICATION}
-    LIFETIME ${os_lifetime} APPLICATION ${SUNSTONE_APPLICATION})
+  target_compile_definitions(bluetooth-check PRIVATE SUNSTONE_A733_BLUETOOTH_MEASURE=1
+    "$<$<BOOL:${SUNSTONE_A733_OS_SD_WRITE}>:BLUETOOTH_HID_CARD_BONDS=1>")
+  add_sunstone_image(sunstone-a733-os-bluetooth-check LIFETIME ${os_lifetime} APPLICATION bluetooth-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "ssh-shell")
   # The SSH server's board stages (docs/designs/ssh.md 11): the radio station's serve stage keeps the Wi-Fi network up
   # while the SSH service serves; built like radio-scan, with the SSH service linked. Built with SUNSTONE_A733_OS_SD_WRITE,
