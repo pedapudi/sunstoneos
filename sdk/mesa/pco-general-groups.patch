@@ -41,13 +41,13 @@
        return false;
  
     switch (pco_ref_get_reg_class(ref)) {
-@@ -191,75 +209,318 @@
+@@ -191,75 +209,335 @@
     }
  }
  
 -static bool is_groupable_float(const pco_instr *instr)
 +static bool is_scalar_temp_dest(pco_ref ref)
- {
++{
 +   return pco_ref_is_temp(ref) && pco_ref_get_bits(ref) == 32 &&
 +          pco_ref_get_chans(ref) == 1;
 +}
@@ -69,7 +69,7 @@
 +}
 +
 +static bool instr_common_groupable(const pco_instr *instr)
-+{
+ {
 +   if (pco_instr_has_atom(instr) && pco_instr_get_atom(instr))
 +      return false;
 +
@@ -195,16 +195,26 @@
  }
  
 -static bool can_pair_float(const pco_instr *first, const pco_instr *second)
-+static bool can_be_phase2_pck(const pco_instr *instr)
++static bool phase0_drives_fte(const pco_instr *instr)
  {
 -   if (!is_groupable_float(first) || !is_groupable_float(second) ||
 -       pco_instr_get_end(first) ||
 -       pco_instr_get_exec_cnd(first) != pco_instr_get_exec_cnd(second) ||
 -       !float_ops_independent(first, second))
-+   if (instr->op != PCO_OP_PCK || !instr_common_groupable(instr) ||
-+       !is_scalar_temp_dest(instr->dest[0]) ||
-+       !is_scalar_hw_src(instr->src[0]))
++   /* Every INT32_64 Phase 0 opcode (main_op = 0b111) runs on the 32/64-bit
++    * integer unit, which drives FTE in hardware and overrides the IS0 -> FTE
++    * feedthrough bypass. */
++   switch (instr->op) {
++   case PCO_OP_IMADD32:
++   case PCO_OP_IADD32:
++   case PCO_OP_IMUL32:
++   case PCO_OP_ADD64_32:
++   case PCO_OP_IMADD64:
++      return true;
++   default:
        return false;
++   }
++}
  
 -   /* The widest upper source map in pco_isa.py uses 3B11I, 2B8I, 2B8I.
 -    * Phase 0 keeps the scalar instruction's source map. */
@@ -215,6 +225,13 @@
 -      if (!ref_src_map_valid(src, phase1_srcs[s], NULL) ||
 -          pco_map_reg_bank_bits(src) > bank_bits[s] ||
 -          pco_map_reg_index_bits(src) > index_bits[s])
++static bool can_be_phase2_pck(const pco_instr *instr)
++{
++   if (instr->op != PCO_OP_PCK || !instr_common_groupable(instr) ||
++       !is_scalar_temp_dest(instr->dest[0]) ||
++       !is_scalar_hw_src(instr->src[0]))
++      return false;
++
 +   return true;
 +}
 +
@@ -391,7 +408,7 @@
     pco_instr_set_end(instr, false);
     pco_instr_set_exec_cnd(instr, PCO_EXEC_CND_E1_ZX);
  
-@@ -293,8 +554,23 @@
+@@ -293,8 +571,23 @@
     case PCO_OP_FMAD:
        igrp->variant.instr[PCO_OP_PHASE_1].main = pco_fmad_variant(instr);
        break;
@@ -416,7 +433,7 @@
     }
     igrp->variant.hdr = pco_igrp_hdr_variant(igrp);
     igrp->variant.upper_src = pco_igrp_src_variant(igrp, true);
-@@ -302,6 +578,272 @@
+@@ -302,6 +595,278 @@
     igrp->variant.dest = pco_igrp_dest_variant(igrp);
  }
  
@@ -484,6 +501,8 @@
 +
 +   case P2_PCK_INDEP_S3:
 +      assert(!igrp->hdr.w1p);
++      assert(igrp->instrs[PCO_OP_PHASE_0] &&
++             !phase0_drives_fte(igrp->instrs[PCO_OP_PHASE_0]));
 +      igrp->hdr.w1p = true;
 +      igrp->srcs.s[PCO_IO_S3] = pck->src[0];
 +      pck->src[0] = pco_ref_io(PCO_IO_IS3);
@@ -610,6 +629,7 @@
 +
 +   enum pco_exec_cnd cnd = pco_instr_get_exec_cnd(p0);
 +   bool seen_p0 = (first == p0);
++   bool seen_p1 = (p1 && first == p1);
 +   unsigned steps = 0;
 +   for (struct list_head *it = first->link.next;
 +        it != block_head && steps < PCO_GROUP_LOOKAHEAD;
@@ -619,8 +639,10 @@
 +         seen_p0 = true;
 +         continue;
 +      }
-+      if (cand == p1)
++      if (cand == p1) {
++         seen_p1 = true;
 +         continue;
++      }
 +
 +      bool has_unconsumed_before = false;
 +      for (struct list_head *chk = first->link.next; chk != it; chk = chk->next) {
@@ -661,15 +683,16 @@
 +         }
 +
 +         /* Dependent on P1 (FT1 -> IS3 -> PCK -> FT2), in-place only. */
-+         if (p1 && pco_refs_are_equal(pck_src, p1->dest[0], true) &&
++         if (p1 && seen_p1 && pco_refs_are_equal(pck_src, p1->dest[0], true) &&
 +             pco_refs_are_equal(pck_dst, p1->dest[0], true) &&
 +             instrs_independent(p0, cand)) {
 +            *out_mode = P2_PCK_DEP_P1_INPLACE;
 +            return cand;
 +         }
 +
-+         /* Independent P0 + P2_PCK (S3 -> IS0 -> FTE -> IS3 -> PCK -> FT2). */
-+         if (!p1 && instrs_independent(p0, cand) &&
++         /* Independent P0 + P2_PCK (S3 -> IS0 -> FTE -> IS3 -> PCK -> FT2).
++          * Exclude INT32_64 Phase 0 ops whose hardware unit drives FTE. */
++         if (!p1 && !phase0_drives_fte(p0) && instrs_independent(p0, cand) &&
 +             (!instr_uses_common_or_idx(p0) || !ref_uses_common_or_idx(pck_src)) &&
 +             ref_src_map_valid(pck_src, PCO_IO_S3, NULL) &&
 +             pco_map_reg_bank_bits(pck_src) <= 3 &&
@@ -689,7 +712,7 @@
  /**
   * \brief Groups PCO instructions into instruction groups.
   *
-@@ -322,35 +864,52 @@
+@@ -322,35 +887,52 @@
         */
        pco_foreach_block_in_func (block, func) {
           b = pco_builder_create(func, pco_cursor_before_block(block));
@@ -765,3 +788,46 @@
              calc_lengths(igrp, &offset_bytes);
              pco_builder_insert_igrp(&b, igrp);
           }
+--- a/src/imagination/pco/pco_validate.c
++++ b/src/imagination/pco/pco_validate.c
+@@ -413,6 +413,40 @@
+             state->instr = NULL;
+          }
+ 
++         /* INT32_64 Phase 0 ops drive FTE in hardware, overriding the IS0 -> FTE
++          * bypass. IMADD32 has no logical FTE output, so no group with IMADD32
++          * in Phase 0 may set IS0 or read FTE downstream. */
++         if (igrp->hdr.alutype == PCO_ALUTYPE_MAIN &&
++             igrp->instrs[PCO_OP_PHASE_0] &&
++             igrp->instrs[PCO_OP_PHASE_0]->op == PCO_OP_IMADD32) {
++            state->ref_cursor = REF_CURSOR_IGRP_ISS;
++            state->ref = &igrp->iss.is[0];
++            PCO_ASSERT(state,
++                       pco_ref_is_null(igrp->iss.is[0]),
++                       "IMADD32 drives FTE in Phase 0; cannot route IS0.");
++            for (unsigned i = 1; i < ARRAY_SIZE(igrp->iss.is); ++i) {
++               state->ref = &igrp->iss.is[i];
++               PCO_ASSERT(state,
++                          !pco_ref_is_io(igrp->iss.is[i]) ||
++                             pco_ref_get_io(igrp->iss.is[i]) != PCO_IO_FTE,
++                          "IMADD32 drives FTE in Phase 0; cannot read FTE.");
++            }
++            pco_foreach_instr_in_igrp (instr, igrp) {
++               if (instr->phase == PCO_OP_PHASE_0)
++                  continue;
++               state->instr = instr;
++               state->ref_cursor = REF_CURSOR_INSTR_SRC;
++               for (unsigned s = 0; s < instr->num_srcs; ++s) {
++                  state->ref = &instr->src[s];
++                  PCO_ASSERT(state,
++                             !pco_ref_is_io(instr->src[s]) ||
++                                pco_ref_get_io(instr->src[s]) != PCO_IO_FTE,
++                             "IMADD32 drives FTE in Phase 0; cannot read FTE.");
++               }
++               state->instr = NULL;
++            }
++         }
++
+          state->igrp = NULL;
+          state->cf_node = NULL;
+       }
