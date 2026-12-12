@@ -32,7 +32,7 @@
            pco_ref_get_reg_class(instr->src[0]) == PCO_REG_CLASS_SPEC)
 --- a/src/imagination/pco/pco_schedule.c
 +++ b/src/imagination/pco/pco_schedule.c
-@@ -17,6 +17,149 @@
+@@ -17,6 +17,184 @@
  
  #include <stdbool.h>
  
@@ -63,8 +63,11 @@
 +   case PCO_OP_COMP:
 +   case PCO_OP_IADD32:
 +   case PCO_OP_IMADD32:
++   case PCO_OP_IMUL32:
 +   case PCO_OP_MBYP:
 +   case PCO_OP_MOV:
++   case PCO_OP_MOVI32:
++   case PCO_OP_MOVS1:
 +   case PCO_OP_SHIFT:
 +   case PCO_OP_VEC:
 +      return true;
@@ -73,11 +76,13 @@
 +   }
 +}
 +
-+static bool reads_ssa(pco_instr *instr, pco_ref value)
++static bool reads_any_ssa(pco_instr *instr, const unsigned *vals, unsigned count)
 +{
 +   pco_foreach_instr_src_ssa (src, instr) {
-+      if (src->val == value.val)
-+         return true;
++      for (unsigned i = 0; i < count; ++i) {
++         if (src->val == vals[i])
++            return true;
++      }
 +   }
 +   return false;
 +}
@@ -86,19 +91,49 @@
 +{
 +   pco_foreach_block_in_func (block, func) {
 +      pco_instr *first = NULL;
++      /* Track the first load's SSA vector plus its scalar COMP extracts so
++       * vector extracts do not block overlap while any real consumer still does. */
++      unsigned first_vals[33];
++      unsigned num_first_vals = 0;
++
 +      pco_foreach_instr_in_block_safe (instr, block) {
 +         if (is_prefetch_load(instr) && pco_ref_is_ssa(instr->dest[0]) &&
 +             pco_ref_is_ssa(instr->src[2])) {
-+            if (first && !reads_ssa(instr, first->dest[0])) {
++            if (first && !reads_any_ssa(instr, first_vals, num_first_vals)) {
 +               pco_builder b = pco_builder_create(func, pco_cursor_after_instr(instr));
 +               /* These extra uses retain both addresses across the later LD. */
 +               pco_ld_pair_addresses(&b, first->src[2], instr->src[2]);
 +               first = NULL;
++               num_first_vals = 0;
 +            } else {
 +               first = instr;
++               first_vals[0] = instr->dest[0].val;
++               num_first_vals = 1;
 +            }
-+         } else if (first && (!is_address_alu(instr) || reads_ssa(instr, first->dest[0]))) {
++         } else if (first && instr->op == PCO_OP_COMP && is_address_alu(instr) &&
++                    pco_ref_is_ssa(instr->dest[0]) &&
++                    pco_ref_is_ssa(instr->src[0]) &&
++                    instr->src[0].val == first_vals[0]) {
++            bool seen = false;
++            for (unsigned i = 1; i < num_first_vals; ++i) {
++               if (first_vals[i] == instr->dest[0].val) {
++                  seen = true;
++                  break;
++               }
++            }
++            if (!seen) {
++               if (num_first_vals < ARRAY_SIZE(first_vals)) {
++                  first_vals[num_first_vals++] = instr->dest[0].val;
++               } else {
++                  first = NULL;
++                  num_first_vals = 0;
++               }
++            }
++         } else if (first &&
++                    (!is_address_alu(instr) ||
++                     reads_any_ssa(instr, first_vals, num_first_vals))) {
 +            first = NULL;
++            num_first_vals = 0;
 +         }
 +      }
 +   }

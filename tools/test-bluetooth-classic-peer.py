@@ -16,7 +16,7 @@ import dbus.service
 
 from bluetooth_classic_peer import (
     BT_SECURITY_MEDIUM, GAMEPAD, HID_CONTROL_PSM, HID_INTERRUPT_PSM, KEYBOARD,
-    ClassicPeer, FixtureError, GLib, MANAGER, PairingAgent, Rejected,
+    SERIAL, ClassicPeer, FixtureError, GLib, MANAGER, PairingAgent, Rejected, serial_stream,
 )
 from bluetooth_hid_peer import AGENT, AGENT_PATH
 import bluetooth_central as identity
@@ -399,6 +399,37 @@ def exercise_initiated_hid(secure):
             witness.close()
 
 
+def exercise_serial_stream():
+    fixture, board = socket.socketpair()
+    with fixture, board:
+        fixture.setblocking(False)
+        board.setblocking(False)
+        send_buffer = fixture.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF)
+        total = 4 * send_buffer
+        peer = ClassicPeer(SimpleNamespace(seconds=10, serial_stream_bytes=total), {})
+        received = bytearray()
+
+        def read_ready(channel, condition):
+            received.extend(channel.recv(send_buffer))
+            if len(received) == total:
+                peer.loop.quit()
+                return GLib.SOURCE_REMOVE
+            return GLib.SOURCE_CONTINUE
+
+        board.sendall(SERIAL)
+        watch = GLib.io_add_watch(board, GLib.PRIORITY_DEFAULT, GLib.IO_IN, read_ready)
+        try:
+            peer.serial(fixture)
+            peer.wait(lambda: len(received) == total, 'test-serial-read')
+            assert received == serial_stream(0, total)
+            assert peer.record['serial_bytes'] == total
+            queue = peer.record['serial_queue']
+            assert queue['socket_send_buffer_bytes'] == send_buffer and queue['send_calls'] >= 4
+        finally:
+            if GLib.MainContext.default().find_source_by_id(watch):
+                GLib.source_remove(watch)
+
+
 if __name__ == '__main__':
     exercise()
     exercise_identity()
@@ -406,4 +437,5 @@ if __name__ == '__main__':
     exercise_inbound_identity()
     exercise_initiated_hid(secure=True)
     exercise_initiated_hid(secure=False)
-    print('Classic service authorization, LE identity and outbound HID checks passed')
+    exercise_serial_stream()
+    print('Classic service authorization, LE identity, outbound HID and bulk serial checks passed')

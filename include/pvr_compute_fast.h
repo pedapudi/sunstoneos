@@ -13,12 +13,13 @@
 #define PVR_COMPUTE_FAST_NOTIFY SS_NOTIFY_REQUEST_WAIT
 #endif
 #define PVR_COMPUTE_FAST_PENDING 7
+#define PVR_COMPUTE_FAST_LOCKED 8
 struct pvr_compute_queue;
 struct pvr_compute_fast_entry {
     struct gpu_queue_binding *binding;
     uint32_t sequence, bindings;
     uint64_t kicked, deadline;
-    uint32_t serial, client, fault;
+    uint32_t serial, client, fault, has_write;
     atomic_uint_fast64_t done_us;
 #ifdef SUNSTONE_GPU_FAST_TIMING
     atomic_uint_fast64_t irq_counter;

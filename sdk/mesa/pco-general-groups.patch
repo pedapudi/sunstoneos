@@ -1,0 +1,767 @@
+--- a/src/imagination/pco/pco_group_instrs.c
++++ b/src/imagination/pco/pco_group_instrs.c
+@@ -116,6 +116,8 @@
+    /* Set igrp header length and decode-assist. */
+    igrp->hdr.length = igrp->enc.len.total / 2;
+    igrp->hdr.da = calc_da(igrp);
++   assert(igrp->enc.len.total <= ROGUE_MAX_INSTR_BYTES);
++   assert(igrp->hdr.da <= 15);
+ 
+    /* Set offset and update running offset byte count. */
+    igrp->enc.offset = *offset_bytes;
+@@ -171,12 +173,28 @@
+    }
+ }
+ 
++#define PCO_GROUP_LOOKAHEAD 16
++
+ static const enum pco_io phase1_srcs[] = { PCO_IO_S3, PCO_IO_S4, PCO_IO_S5 };
+ 
+-static bool is_static_scalar(pco_ref ref)
++static bool is_scalar_hw_src(pco_ref ref)
+ {
+-   if (!pco_ref_is_reg(ref) || pco_ref_get_bits(ref) != 32 ||
+-       pco_ref_get_chans(ref) != 1)
++   if (pco_ref_get_bits(ref) != 32 || pco_ref_get_chans(ref) != 1)
++      return false;
++
++   if (pco_ref_is_idx_reg(ref)) {
++      switch (pco_ref_get_reg_class(ref)) {
++      case PCO_REG_CLASS_TEMP:
++      case PCO_REG_CLASS_VTXIN:
++      case PCO_REG_CLASS_COEFF:
++      case PCO_REG_CLASS_SHARED:
++         return true;
++      default:
++         return false;
++      }
++   }
++
++   if (!pco_ref_is_reg(ref))
+       return false;
+ 
+    switch (pco_ref_get_reg_class(ref)) {
+@@ -191,75 +209,318 @@
+    }
+ }
+ 
+-static bool is_groupable_float(const pco_instr *instr)
++static bool is_scalar_temp_dest(pco_ref ref)
+ {
++   return pco_ref_is_temp(ref) && pco_ref_get_bits(ref) == 32 &&
++          pco_ref_get_chans(ref) == 1;
++}
++
++static bool refs_may_overlap(pco_ref a, pco_ref b)
++{
++   if ((!pco_ref_is_reg(a) && !pco_ref_is_idx_reg(a)) ||
++       (!pco_ref_is_reg(b) && !pco_ref_is_idx_reg(b)))
++      return false;
++
++   if (pco_ref_get_reg_class(a) != pco_ref_get_reg_class(b))
++      return false;
++
++   /* Treat any indexed access conservatively against the whole class. */
++   if (pco_ref_is_idx_reg(a) || pco_ref_is_idx_reg(b))
++      return true;
++
++   return pco_refs_are_overlapping_regs(a, b);
++}
++
++static bool instr_common_groupable(const pco_instr *instr)
++{
++   if (pco_instr_has_atom(instr) && pco_instr_get_atom(instr))
++      return false;
++
++   if (pco_instr_has_olchk(instr) && pco_instr_get_olchk(instr))
++      return false;
++
++   if (pco_instr_has_rpt(instr) && pco_instr_get_rpt(instr) != 1)
++      return false;
++
++   return true;
++}
++
++static bool is_float_alu(const pco_instr *instr)
++{
++   return instr->op == PCO_OP_FADD || instr->op == PCO_OP_FMUL ||
++          instr->op == PCO_OP_FMAD;
++}
++
++static bool can_be_phase0(const pco_instr *instr)
++{
++   unsigned reg_srcs;
++
++   if (!instr_common_groupable(instr) || !is_scalar_temp_dest(instr->dest[0]))
++      return false;
++
+    switch (instr->op) {
+    case PCO_OP_FADD:
+    case PCO_OP_FMUL:
+    case PCO_OP_FMAD:
++   case PCO_OP_MBYP:
++   case PCO_OP_UNPCK:
++   case PCO_OP_FDSX:
++   case PCO_OP_FDSXF:
++   case PCO_OP_FDSY:
++   case PCO_OP_FDSYF:
++      reg_srcs = instr->num_srcs;
+       break;
++
++   case PCO_OP_IMADD32:
++      if (!pco_ref_is_null(instr->src[3]))
++         return false;
++      reg_srcs = 3;
++      break;
++
++   case PCO_OP_IADD32:
++   case PCO_OP_IMUL32:
++      if (!pco_ref_is_null(instr->src[2]))
++         return false;
++      reg_srcs = 2;
++      break;
++
+    default:
+       return false;
+    }
+ 
+-   if (pco_instr_get_atom(instr) || pco_instr_get_olchk(instr) ||
+-       pco_instr_get_rpt(instr) != 1 || !is_static_scalar(instr->dest[0]) ||
+-       !pco_ref_is_temp(instr->dest[0]))
+-      return false;
+-
+-   for (unsigned s = 0; s < instr->num_srcs; ++s)
+-      if (!is_static_scalar(instr->src[s]))
++   /* Lower source slots support up to 3B11I, 2B8I, 3B11I.
++    * IADD32 places its second operand in S2; IMUL32 places it in S1. */
++   const enum pco_io iadd_slots[] = { PCO_IO_S0, PCO_IO_S2 };
++   const enum pco_io default_slots[] = { PCO_IO_S0, PCO_IO_S1, PCO_IO_S2 };
++   const unsigned slot_bank_bits[] = { 3, 2, 3 };
++   const unsigned slot_index_bits[] = { 11, 8, 11 };
++
++   for (unsigned s = 0; s < reg_srcs; ++s) {
++      pco_ref src = instr->src[s];
++      enum pco_io slot = instr->op == PCO_OP_IADD32 ? iadd_slots[s] : default_slots[s];
++      unsigned slot_idx = slot - PCO_IO_S0;
++      if (!is_scalar_hw_src(src) ||
++          !ref_src_map_valid(src, slot, NULL) ||
++          pco_map_reg_bank_bits(src) > slot_bank_bits[slot_idx] ||
++          pco_map_reg_index_bits(src) > slot_index_bits[slot_idx])
+          return false;
++   }
+ 
+    return true;
+ }
+ 
+-static bool float_ops_independent(const pco_instr *a, const pco_instr *b)
++static bool can_be_phase1(const pco_instr *instr)
+ {
+-   if (pco_refs_are_overlapping_regs(a->dest[0], b->dest[0]))
++   if (!instr_common_groupable(instr) || !is_scalar_temp_dest(instr->dest[0]))
+       return false;
+ 
+-   for (unsigned s = 0; s < a->num_srcs; ++s)
+-      if (pco_refs_are_overlapping_regs(a->src[s], b->dest[0]))
+-         return false;
++   switch (instr->op) {
++   case PCO_OP_FADD:
++   case PCO_OP_FMUL:
++   case PCO_OP_FMAD:
++   case PCO_OP_MBYP:
++   case PCO_OP_FDSX:
++   case PCO_OP_FDSXF:
++   case PCO_OP_FDSY:
++   case PCO_OP_FDSYF:
++      break;
++   default:
++      return false;
++   }
+ 
+-   for (unsigned s = 0; s < b->num_srcs; ++s)
+-      if (pco_refs_are_overlapping_regs(b->src[s], a->dest[0]))
++   /* The widest upper source map in pco_isa.py uses 3B11I, 2B8I, 2B8I. */
++   const unsigned bank_bits[] = { 3, 2, 2 };
++   const unsigned index_bits[] = { 11, 8, 8 };
++   for (unsigned s = 0; s < instr->num_srcs; ++s) {
++      pco_ref src = instr->src[s];
++      if (!is_scalar_hw_src(src) ||
++          !ref_src_map_valid(src, phase1_srcs[s], NULL) ||
++          pco_map_reg_bank_bits(src) > bank_bits[s] ||
++          pco_map_reg_index_bits(src) > index_bits[s])
+          return false;
++   }
+ 
+    return true;
+ }
+ 
+-static bool can_pair_float(const pco_instr *first, const pco_instr *second)
++static bool can_be_phase2_pck(const pco_instr *instr)
+ {
+-   if (!is_groupable_float(first) || !is_groupable_float(second) ||
+-       pco_instr_get_end(first) ||
+-       pco_instr_get_exec_cnd(first) != pco_instr_get_exec_cnd(second) ||
+-       !float_ops_independent(first, second))
++   if (instr->op != PCO_OP_PCK || !instr_common_groupable(instr) ||
++       !is_scalar_temp_dest(instr->dest[0]) ||
++       !is_scalar_hw_src(instr->src[0]))
+       return false;
+ 
+-   /* The widest upper source map in pco_isa.py uses 3B11I, 2B8I, 2B8I.
+-    * Phase 0 keeps the scalar instruction's source map. */
+-   const unsigned bank_bits[] = { 3, 2, 2 };
+-   const unsigned index_bits[] = { 11, 8, 8 };
+-   for (unsigned s = 0; s < second->num_srcs; ++s) {
+-      pco_ref src = second->src[s];
+-      if (!ref_src_map_valid(src, phase1_srcs[s], NULL) ||
+-          pco_map_reg_bank_bits(src) > bank_bits[s] ||
+-          pco_map_reg_index_bits(src) > index_bits[s])
++   return true;
++}
++
++static bool can_skip_instr(const pco_instr *instr, enum pco_exec_cnd cnd)
++{
++   if (!instr_common_groupable(instr) ||
++       !pco_instr_has_exec_cnd(instr) ||
++       pco_instr_get_exec_cnd(instr) != cnd ||
++       (pco_instr_has_end(instr) && pco_instr_get_end(instr)))
++      return false;
++
++   switch (instr->op) {
++   case PCO_OP_FADD:
++   case PCO_OP_FMUL:
++   case PCO_OP_FMAD:
++   case PCO_OP_FRCP:
++   case PCO_OP_FRSQ:
++   case PCO_OP_FLOG:
++   case PCO_OP_FLOGCN:
++   case PCO_OP_FEXP:
++   case PCO_OP_MBYP:
++   case PCO_OP_FDSX:
++   case PCO_OP_FDSXF:
++   case PCO_OP_FDSY:
++   case PCO_OP_FDSYF:
++   case PCO_OP_PCK:
++   case PCO_OP_UNPCK:
++   case PCO_OP_ADD64_32:
++   case PCO_OP_IMADD64:
++   case PCO_OP_IMADD32:
++   case PCO_OP_IADD32:
++   case PCO_OP_IMUL32:
++   case PCO_OP_MOVI32:
++   case PCO_OP_CBS:
++   case PCO_OP_FTB:
++   case PCO_OP_REV:
++   case PCO_OP_SHUFFLE:
++   case PCO_OP_LOGICAL:
++   case PCO_OP_SHIFT:
++   case PCO_OP_IBFE:
++   case PCO_OP_UBFE:
++   case PCO_OP_BFI:
++   case PCO_OP_COPYSIGN:
++   case PCO_OP_MIN:
++   case PCO_OP_MAX:
++   case PCO_OP_SCMP:
++   case PCO_OP_BCMP:
++   case PCO_OP_BCSEL:
++   case PCO_OP_CSEL:
++   case PCO_OP_FSIGN:
++   case PCO_OP_ISIGN:
++   case PCO_OP_FCEIL:
++   case PCO_OP_UADD_CARRY:
++   case PCO_OP_UADD_SAT:
++      break;
++   default:
++      return false;
++   }
++
++   /* Do not cross predicate reads/writes or non-temp writes (e.g., idx0, coeff). */
++   pco_foreach_instr_src (src, instr) {
++      if (pco_ref_is_pred(*src))
++         return false;
++   }
++   pco_foreach_instr_dest (dest, instr) {
++      if (pco_ref_is_null(*dest))
++         continue;
++      if (!pco_ref_is_temp(*dest))
+          return false;
+    }
+ 
+    return true;
+ }
+ 
++static bool instrs_independent(const pco_instr *a, const pco_instr *b)
++{
++   pco_foreach_instr_dest (da, a) {
++      if (pco_ref_is_null(*da))
++         continue;
++      pco_foreach_instr_dest (db, b) {
++         if (pco_ref_is_null(*db))
++            continue;
++         if (refs_may_overlap(*da, *db))
++            return false;
++      }
++      pco_foreach_instr_src (sb, b) {
++         if (refs_may_overlap(*da, *sb))
++            return false;
++      }
++   }
++
++   pco_foreach_instr_dest (db, b) {
++      if (pco_ref_is_null(*db))
++         continue;
++      pco_foreach_instr_src (sa, a) {
++         if (refs_may_overlap(*db, *sa))
++            return false;
++      }
++   }
++
++   return true;
++}
++
++static bool independent_of_range(const pco_instr *cand,
++                                 const struct list_head *start,
++                                 const struct list_head *end,
++                                 const pco_instr *ignore0,
++                                 const pco_instr *ignore1)
++{
++   for (const struct list_head *it = start; it != end; it = it->next) {
++      const pco_instr *mid = list_entry(it, pco_instr, link);
++      if (mid == ignore0 || mid == ignore1)
++         continue;
++      if (!instrs_independent(mid, cand))
++         return false;
++   }
++   return true;
++}
++
++static bool ref_uses_common_or_idx(pco_ref ref)
++{
++   if (pco_ref_is_idx_reg(ref))
++      return true;
++   if (!pco_ref_is_reg(ref))
++      return false;
++   enum pco_reg_class cls = pco_ref_get_reg_class(ref);
++   return cls == PCO_REG_CLASS_COEFF || cls == PCO_REG_CLASS_SHARED ||
++          cls == PCO_REG_CLASS_INDEX || cls == PCO_REG_CLASS_PIXOUT;
++}
++
++static bool instr_uses_common_or_idx(const pco_instr *instr)
++{
++   pco_foreach_instr_src (src, instr) {
++      if (ref_uses_common_or_idx(*src))
++         return true;
++   }
++   return false;
++}
++
++static bool can_pair_p0_p1(const pco_instr *p0, const pco_instr *p1,
++                           bool p0_is_first)
++{
++   if (!can_be_phase0(p0) || !can_be_phase1(p1))
++      return false;
++
++   if (pco_instr_get_exec_cnd(p0) != pco_instr_get_exec_cnd(p1))
++      return false;
++
++   if (p0_is_first ? pco_instr_get_end(p0) : pco_instr_get_end(p1))
++      return false;
++
++   /* Keep at most one common-store or indexed read per instruction group
++    * to avoid RogueXE common-store/index read-port conflicts. */
++   if (instr_uses_common_or_idx(p0) && instr_uses_common_or_idx(p1))
++      return false;
++
++   return instrs_independent(p0, p1);
++}
++
+ /* These phase 1 maps in pco_map.py use upper sources and write FT1.
+  * The two-result map routes FT1 to W0 and FT0 to W1. */
+-static void map_float_phase1(pco_igrp *igrp, pco_instr *instr)
++static void map_phase1(pco_igrp *igrp, pco_instr *instr)
+ {
++   assert(igrp->hdr.alutype == PCO_ALUTYPE_MAIN);
++   assert(igrp->hdr.oporg == PCO_OPORG_P0);
++   assert(igrp->hdr.w0p && !igrp->hdr.w1p);
++
+    igrp->hdr.oporg = PCO_OPORG_P0_P1;
+    igrp->hdr.w1p = true;
+-   igrp->hdr.end = pco_instr_get_end(instr);
++   if (pco_instr_get_end(instr))
++      igrp->hdr.end = true;
+    pco_instr_set_end(instr, false);
+    pco_instr_set_exec_cnd(instr, PCO_EXEC_CND_E1_ZX);
+ 
+@@ -293,8 +554,23 @@
+    case PCO_OP_FMAD:
+       igrp->variant.instr[PCO_OP_PHASE_1].main = pco_fmad_variant(instr);
+       break;
++   case PCO_OP_MBYP:
++      igrp->variant.instr[PCO_OP_PHASE_1].main = pco_mbyp_variant(instr);
++      break;
++   case PCO_OP_FDSX:
++      igrp->variant.instr[PCO_OP_PHASE_1].main = pco_fdsx_variant(instr);
++      break;
++   case PCO_OP_FDSXF:
++      igrp->variant.instr[PCO_OP_PHASE_1].main = pco_fdsxf_variant(instr);
++      break;
++   case PCO_OP_FDSY:
++      igrp->variant.instr[PCO_OP_PHASE_1].main = pco_fdsy_variant(instr);
++      break;
++   case PCO_OP_FDSYF:
++      igrp->variant.instr[PCO_OP_PHASE_1].main = pco_fdsyf_variant(instr);
++      break;
+    default:
+-      UNREACHABLE("Unsupported floating-point operation");
++      UNREACHABLE("Unsupported phase 1 operation");
+    }
+    igrp->variant.hdr = pco_igrp_hdr_variant(igrp);
+    igrp->variant.upper_src = pco_igrp_src_variant(igrp, true);
+@@ -302,6 +578,272 @@
+    igrp->variant.dest = pco_igrp_dest_variant(igrp);
+ }
+ 
++enum p2_pck_mode {
++   P2_PCK_NONE = 0,
++   P2_PCK_DEP_P0_INPLACE,
++   P2_PCK_DEP_P1_INPLACE,
++   P2_PCK_DEP_P0_DUAL,
++   P2_PCK_INDEP_S3,
++};
++
++static void map_phase2_pck(pco_igrp *igrp, pco_instr *pck, enum p2_pck_mode mode)
++{
++   assert(igrp->hdr.alutype == PCO_ALUTYPE_MAIN);
++   assert(igrp->hdr.oporg == PCO_OPORG_P0 || igrp->hdr.oporg == PCO_OPORG_P0_P1);
++
++   igrp->hdr.oporg = (igrp->hdr.oporg == PCO_OPORG_P0_P1)
++                        ? PCO_OPORG_P0_P1_P2
++                        : PCO_OPORG_P0_P2;
++   if (pco_instr_get_end(pck))
++      igrp->hdr.end = true;
++   pco_instr_set_end(pck, false);
++   pco_instr_set_exec_cnd(pck, PCO_EXEC_CND_E1_ZX);
++
++   list_del(&pck->link);
++   igrp->instrs[PCO_OP_PHASE_2_PCK] = pck;
++   pck->phase = PCO_OP_PHASE_2_PCK;
++   pck->parent_igrp = igrp;
++   ralloc_steal(igrp, pck);
++
++   switch (mode) {
++   case P2_PCK_DEP_P0_INPLACE:
++      igrp->iss.is[3] = pco_ref_io(PCO_IO_FT0);
++      pck->src[0] = pco_ref_io(PCO_IO_IS3);
++      if (igrp->hdr.w1p) {
++         assert(pco_ref_get_io(igrp->iss.is[5]) == PCO_IO_FT0);
++         igrp->iss.is[5] = pco_ref_io(PCO_IO_FT2);
++      } else {
++         assert(pco_ref_get_io(igrp->iss.is[4]) == PCO_IO_FT0);
++         igrp->iss.is[4] = pco_ref_io(PCO_IO_FT2);
++      }
++      pck->dest[0] = pco_ref_io(PCO_IO_FT2);
++      break;
++
++   case P2_PCK_DEP_P1_INPLACE:
++      assert(igrp->hdr.w1p && pco_ref_get_io(igrp->iss.is[4]) == PCO_IO_FT1);
++      igrp->iss.is[3] = pco_ref_io(PCO_IO_FT1);
++      pck->src[0] = pco_ref_io(PCO_IO_IS3);
++      igrp->iss.is[4] = pco_ref_io(PCO_IO_FT2);
++      pck->dest[0] = pco_ref_io(PCO_IO_FT2);
++      break;
++
++   case P2_PCK_DEP_P0_DUAL:
++      assert(!igrp->hdr.w1p);
++      igrp->hdr.w1p = true;
++      igrp->iss.is[3] = pco_ref_io(PCO_IO_FT0);
++      igrp->iss.is[4] = pco_ref_io(PCO_IO_FT2);
++      igrp->iss.is[5] = pco_ref_io(PCO_IO_FT0);
++      pck->src[0] = pco_ref_io(PCO_IO_IS3);
++      igrp->dests.w[1] = igrp->dests.w[0];
++      igrp->dests.w[0] = pck->dest[0];
++      pck->dest[0] = pco_ref_io(PCO_IO_FT2);
++      pco_ref_xfer_mods(&pck->dest[0], &igrp->dests.w[0], true);
++      break;
++
++   case P2_PCK_INDEP_S3:
++      assert(!igrp->hdr.w1p);
++      igrp->hdr.w1p = true;
++      igrp->srcs.s[PCO_IO_S3] = pck->src[0];
++      pck->src[0] = pco_ref_io(PCO_IO_IS3);
++      pco_ref_xfer_mods(&pck->src[0], &igrp->srcs.s[PCO_IO_S3], true);
++      igrp->iss.is[0] = pco_ref_io(PCO_IO_S3);
++      igrp->iss.is[3] = pco_ref_io(PCO_IO_FTE);
++      igrp->iss.is[4] = pco_ref_io(PCO_IO_FT2);
++      igrp->iss.is[5] = pco_ref_io(PCO_IO_FT0);
++      igrp->dests.w[1] = igrp->dests.w[0];
++      igrp->dests.w[0] = pck->dest[0];
++      pck->dest[0] = pco_ref_io(PCO_IO_FT2);
++      pco_ref_xfer_mods(&pck->dest[0], &igrp->dests.w[0], true);
++      break;
++
++   default:
++      UNREACHABLE("Invalid phase 2 pack mode");
++   }
++
++   igrp->variant.instr[PCO_OP_PHASE_2_PCK].main = pco_pck_variant(pck);
++   igrp->variant.hdr = pco_igrp_hdr_variant(igrp);
++   igrp->variant.lower_src = pco_igrp_src_variant(igrp, false);
++   igrp->variant.upper_src = pco_igrp_src_variant(igrp, true);
++   igrp->variant.iss = pco_igrp_iss_variant(igrp);
++   igrp->variant.dest = pco_igrp_dest_variant(igrp);
++}
++
++static bool has_nearby_float_partner(const pco_instr *cand,
++                                     const struct list_head *block_head)
++{
++   unsigned steps = 0;
++   for (const struct list_head *it = cand->link.next;
++        it != block_head && steps < 4; it = it->next, ++steps) {
++      const pco_instr *other = list_entry(it, pco_instr, link);
++      if (is_float_alu(other) &&
++          (can_pair_p0_p1(cand, other, true) || can_pair_p0_p1(other, cand, false)) &&
++          independent_of_range(other, cand->link.next, it, NULL, NULL))
++         return true;
++      if (!can_skip_instr(other, pco_instr_get_exec_cnd(cand)))
++         break;
++   }
++   return false;
++}
++
++static int score_pair(const pco_instr *first, const pco_instr *cand,
++                      const struct list_head *block_head)
++{
++   /* Prefer pairing two floating-point ALU operations together so dual-FMAD
++    * density is not broken by stealing a float op for an MBYP. */
++   if (is_float_alu(first) && is_float_alu(cand))
++      return 100;
++   if (first->op == PCO_OP_MBYP && is_float_alu(cand) &&
++       has_nearby_float_partner(cand, block_head))
++      return 0;
++   if (!is_float_alu(first) && !is_float_alu(cand))
++      return 60;
++   return 40;
++}
++
++static void find_phase1_partner(pco_instr *first,
++                                struct list_head *block_head,
++                                pco_instr **out_p0,
++                                pco_instr **out_p1)
++{
++   *out_p0 = first;
++   *out_p1 = NULL;
++
++   bool first_p0 = can_be_phase0(first);
++   bool first_p1 = can_be_phase1(first);
++   if (!first_p0 && !first_p1)
++      return;
++
++   int best_score = 0;
++   pco_instr *best_p0 = first;
++   pco_instr *best_p1 = NULL;
++
++   unsigned steps = 0;
++   for (struct list_head *it = first->link.next;
++        it != block_head && steps < PCO_GROUP_LOOKAHEAD;
++        it = it->next, ++steps) {
++      pco_instr *cand = list_entry(it, pco_instr, link);
++      bool skipped_any = (it != first->link.next);
++
++      if (skipped_any && pco_instr_has_end(cand) && pco_instr_get_end(cand))
++         break;
++
++      if (independent_of_range(cand, first->link.next, it, NULL, NULL)) {
++         int score = score_pair(first, cand, block_head);
++         if (score > best_score) {
++            if (first_p0 && can_pair_p0_p1(first, cand, true)) {
++               best_score = score;
++               best_p0 = first;
++               best_p1 = cand;
++               if (score >= 100)
++                  break;
++            } else if (first_p1 && can_pair_p0_p1(cand, first, false)) {
++               best_score = score;
++               best_p0 = cand;
++               best_p1 = first;
++               if (score >= 100)
++                  break;
++            }
++         }
++      }
++
++      if (!can_skip_instr(cand, pco_instr_get_exec_cnd(first)))
++         break;
++   }
++
++   *out_p0 = best_p0;
++   *out_p1 = best_p1;
++}
++
++static pco_instr *find_phase2_pck(pco_instr *first,
++                                  pco_instr *p0,
++                                  pco_instr *p1,
++                                  struct list_head *block_head,
++                                  enum p2_pck_mode *out_mode)
++{
++   *out_mode = P2_PCK_NONE;
++
++   if (!can_be_phase0(p0) || pco_instr_get_end(p0) ||
++       (p1 && pco_instr_get_end(p1)))
++      return NULL;
++
++   enum pco_exec_cnd cnd = pco_instr_get_exec_cnd(p0);
++   bool seen_p0 = (first == p0);
++   unsigned steps = 0;
++   for (struct list_head *it = first->link.next;
++        it != block_head && steps < PCO_GROUP_LOOKAHEAD;
++        it = it->next, ++steps) {
++      pco_instr *cand = list_entry(it, pco_instr, link);
++      if (cand == p0) {
++         seen_p0 = true;
++         continue;
++      }
++      if (cand == p1)
++         continue;
++
++      bool has_unconsumed_before = false;
++      for (struct list_head *chk = first->link.next; chk != it; chk = chk->next) {
++         pco_instr *m = list_entry(chk, pco_instr, link);
++         if (m != p0 && m != p1) {
++            has_unconsumed_before = true;
++            break;
++         }
++      }
++
++      if (has_unconsumed_before && pco_instr_has_end(cand) && pco_instr_get_end(cand))
++         break;
++
++      if (can_be_phase2_pck(cand) && pco_instr_get_exec_cnd(cand) == cnd &&
++          independent_of_range(cand, first->link.next, it, p0, p1)) {
++         pco_ref pck_src = cand->src[0];
++         pco_ref pck_dst = cand->dest[0];
++
++         /* Dependent on P0 (FT0 -> IS3 -> PCK -> FT2). */
++         if (seen_p0 && pco_refs_are_equal(pck_src, p0->dest[0], true) &&
++             (!p1 || instrs_independent(p1, cand))) {
++            if (pco_refs_are_equal(pck_dst, p0->dest[0], true)) {
++               *out_mode = P2_PCK_DEP_P0_INPLACE;
++               return cand;
++            }
++            if (!p1 && instrs_independent(p0, cand) == false &&
++                !refs_may_overlap(pck_dst, p0->dest[0])) {
++               bool dst_clashes_p0_src = false;
++               pco_foreach_instr_src (s, p0) {
++                  if (refs_may_overlap(pck_dst, *s))
++                     dst_clashes_p0_src = true;
++               }
++               if (!dst_clashes_p0_src) {
++                  *out_mode = P2_PCK_DEP_P0_DUAL;
++                  return cand;
++               }
++            }
++         }
++
++         /* Dependent on P1 (FT1 -> IS3 -> PCK -> FT2), in-place only. */
++         if (p1 && pco_refs_are_equal(pck_src, p1->dest[0], true) &&
++             pco_refs_are_equal(pck_dst, p1->dest[0], true) &&
++             instrs_independent(p0, cand)) {
++            *out_mode = P2_PCK_DEP_P1_INPLACE;
++            return cand;
++         }
++
++         /* Independent P0 + P2_PCK (S3 -> IS0 -> FTE -> IS3 -> PCK -> FT2). */
++         if (!p1 && instrs_independent(p0, cand) &&
++             (!instr_uses_common_or_idx(p0) || !ref_uses_common_or_idx(pck_src)) &&
++             ref_src_map_valid(pck_src, PCO_IO_S3, NULL) &&
++             pco_map_reg_bank_bits(pck_src) <= 3 &&
++             pco_map_reg_index_bits(pck_src) <= 11) {
++            *out_mode = P2_PCK_INDEP_S3;
++            return cand;
++         }
++      }
++
++      if (!can_skip_instr(cand, cnd))
++         break;
++   }
++
++   return NULL;
++}
++
+ /**
+  * \brief Groups PCO instructions into instruction groups.
+  *
+@@ -322,35 +864,52 @@
+        */
+       pco_foreach_block_in_func (block, func) {
+          b = pco_builder_create(func, pco_cursor_before_block(block));
+-         /* Instructions and groups share the block list. Save the first
+-          * ungrouped node before replacing the one or two consumed nodes. */
++         /* Instructions and groups share the block list. Advance past every
++          * consumed instruction before deleting them from the block list. */
+          struct list_head *node = block->instrs.next;
+          while (node != &block->instrs) {
+-            pco_instr *instr = list_entry(node, pco_instr, link);
+-            pco_instr *second = NULL;
+-            node = node->next;
+-            if (shader->stage == MESA_SHADER_COMPUTE && node != &block->instrs) {
+-               pco_instr *next = list_entry(node, pco_instr, link);
+-               if (can_pair_float(instr, next)) {
+-                  second = next;
+-                  node = node->next;
+-               } else if (is_groupable_float(next) &&
+-                          !pco_instr_get_end(next) &&
+-                          node->next != &block->instrs) {
+-                  pco_instr *candidate = list_entry(node->next, pco_instr, link);
+-                  /* One intervening ALU instruction can stay pending while
+-                   * an independent instruction fills the second phase. */
+-                  if (can_pair_float(instr, candidate) &&
+-                      !pco_instr_get_end(candidate) &&
+-                      float_ops_independent(next, candidate))
+-                     second = candidate;
++            pco_instr *first = list_entry(node, pco_instr, link);
++            pco_instr *p0 = first;
++            pco_instr *p1 = NULL;
++            pco_instr *p2 = NULL;
++            enum p2_pck_mode p2_mode = P2_PCK_NONE;
++
++            if (shader->stage == MESA_SHADER_COMPUTE) {
++               find_phase1_partner(first, &block->instrs, &p0, &p1);
++               p2 = find_phase2_pck(first, p0, p1, &block->instrs, &p2_mode);
++               if (p1 && !p2) {
++                  enum p2_pck_mode m0 = P2_PCK_NONE;
++                  enum p2_pck_mode m1 = P2_PCK_NONE;
++                  pco_instr *pck0 =
++                     find_phase2_pck(first, first, NULL, &block->instrs, &m0);
++                  if (pck0 && m0 == P2_PCK_DEP_P0_DUAL) {
++                     pco_instr *other = (p0 == first) ? p1 : p0;
++                     pco_instr *pck1 =
++                        find_phase2_pck(other, other, NULL, &block->instrs, &m1);
++                     if (pck1 && m1 == P2_PCK_DEP_P0_DUAL) {
++                        p0 = first;
++                        p1 = NULL;
++                        p2 = pck0;
++                        p2_mode = m0;
++                     }
++                  }
+                }
+             }
+ 
++            while (node != &block->instrs) {
++               pco_instr *cur = list_entry(node, pco_instr, link);
++               if (cur == p0 || cur == p1 || cur == p2)
++                  node = node->next;
++               else
++                  break;
++            }
++
+             igrp = pco_igrp_create(func);
+-            pco_map_igrp(igrp, instr);
+-            if (second)
+-               map_float_phase1(igrp, second);
++            pco_map_igrp(igrp, p0);
++            if (p1)
++               map_phase1(igrp, p1);
++            if (p2)
++               map_phase2_pck(igrp, p2, p2_mode);
+             calc_lengths(igrp, &offset_bytes);
+             pco_builder_insert_igrp(&b, igrp);
+          }

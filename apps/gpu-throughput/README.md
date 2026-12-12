@@ -15,26 +15,21 @@ python3 -B apps/gpu-program/compile.py compile --profile 3 --session --queue-pro
   --ninja "$ninja" --output "$programs/$variant"
 ```
 
-Use `checks/pvr-compute-fp32.cl` for `fp32-baseline` and `fp32-grouped`.
-Add `--inline-arguments` for these variants so the kernel sees the input
-pointer directly in unified registers 0–1.
-Use `sunstoneos/shaders/pvr_mimus_linear.cl` from mimus revision
-`f0f39344788c656ed0e5c20818e00b1bd054db84` for `integer-baseline` and
-`integer-grouped` with the grid argument record. The `*-baseline` variants use the pinned build and the
-`*-grouped` variants use the overlay. Keep the emitted binaries, manifests
-and headers in the local build cache.
-
-For the straight-line FP32 comparison, use the grouped build of
-`checks/pvr-compute-fp32.cl` as the control and compile
-`checks/pvr-compute-fp32-dense.cl` with the same compiler and ABI. Put the two
-headers in the `fp32-baseline` and `fp32-grouped` slots. Pass the new capture
-directory as `--dense-fp32` to `checks/pvr-compute-throughput.py` alongside
-the original comparison captures to verify the straight-line group sequence.
+Use `checks/pvr-compute-fp32-alu.cl` (profile 3 with `--inline-arguments`) for
+`fp32-baseline` and `fp32-grouped`; each lane runs 4,096 register-resident
+multiply-adds across eight independent accumulators so dispatch and memory cost
+remain small relative to ALU execution. Use `checks/pvr-compute-integer-local.cl`
+(profile 4) for `integer-baseline` and `integer-grouped` with the local-memory
+ABI and full-range boundary verification. The `*-baseline` variants use the
+pinned build and the `*-grouped` variants use the overlay. Keep the emitted
+binaries, manifests and headers in the local build cache.
 
 Configure `SUNSTONE_APPLICATION=gpu-throughput`, `SUNSTONE_A733_OS_GPU=ON` and
 `SUNSTONE_GPU_THROUGHPUT_PROGRAMS` set to the directory containing the four
-variant directories. Build `sunstone-a733-os-gpu-throughput`. The returning
+variant directories. Build `sunstone-a733-os-gpu-throughput`. The application
+runs on core 6, waits for `ss_clock_ready() && !ss_throttled()` before creating
+its first GPU context, and uses a 4 s context-create wait. The returning
 session uses `--device gpu --clock-grant --result-bytes 128` and
 `apps/gpu-throughput/host.py` as its application decoder. The result reports
-mean, median, minimum and maximum kick-to-completion intervals and derives
-GMAC/s from the total MAC count and total measured time.
+mean, median, minimum and maximum kick-to-completion intervals, GMAC/s, and
+grouped-over-baseline speedups.

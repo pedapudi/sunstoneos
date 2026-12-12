@@ -57,7 +57,9 @@ int pvr_fw_state_prepare(const struct pvr_mips_buffer b[PVR_FW_RESOURCE_COUNT],
         !a733_span_excl_nonempty(config, sizeof(*config)) ||
         !a733_span_excl_nonempty(out, sizeof(*out) * PVR_FW_RESOURCE_COUNT) ||
         config->bvnc != PVR_FW_A733_BVNC || !config->gpu_clock_hz ||
-        config->clusters != 1 || config->slc_kilobytes != 16) return 0;
+        config->clusters != 1 || config->slc_kilobytes != 16 ||
+        config->active_pm_latency_ms > PVR_FW_MAX_APM_LATENCY_MS ||
+        (config->config_flags & ~PVR_FW_CONFIG_DISABLE_CLKGATING)) return 0;
     for (unsigned i = 0; i < PVR_FW_RESOURCE_COUNT; ++i) {
         if (b[i].storage.bytes != layouts[i].allocation_bytes ||
             b[i].page_count != layouts[i].allocation_bytes / 4096 ||
@@ -105,16 +107,19 @@ int pvr_fw_state_prepare(const struct pvr_mips_buffer b[PVR_FW_RESOURCE_COUNT],
     put(system, 324, layouts[PVR_FW_SYSTEM_DATA].address, 4);
     put(system, 328, layouts[PVR_FW_UTILIZATION].address, 4);
     put(system, 344, config->gpu_clock_hz, 4);
+    put(system, 348, config->active_pm_latency_ms, 4);
     put(system, 356, 1, 4);
 
     void *runtime = b[PVR_FW_RUNTIME_CONFIG].storage.cpu;
+    put(runtime, 0, config->active_pm_latency_ms, 4);
     put(runtime, 8, 1, 1); /* Persistent active-power-management latency setting. */
     put(runtime, 12, config->gpu_clock_hz, 4);
     put(runtime, 16, config->clusters, 4);
-    /* The 16 KiB SLC allows DM overlap; initial system config_flags stays zero.
+    /* The 16 KiB SLC allows DM overlap; optional clock-gating flag only.
      * Firmware watchdog/performance counters/logging remain disabled, matching
      * the reference initializer. Independent board watchdog protection is separate.
      */
+    put(b[PVR_FW_SYSTEM_DATA].storage.cpu, 0, config->config_flags, 4);
     void *trace = b[PVR_FW_TRACE_CONTROL].storage.cpu;
     put(trace, 856, 12000, 4);
     for (unsigned i = 0; i < 2; ++i) {

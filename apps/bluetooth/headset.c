@@ -791,7 +791,7 @@ int bluetooth_headset_work_state(const struct bluetooth_application *a,struct bl
     for(unsigned i=0;i<BT_RFCOMM_SLOTS;++i){struct bluetooth_work_rfcomm_buffer *target=&out->rfcomm_tx[i];
         const struct bt_rfcomm_buffer *source=&classic.rfcomm.tx[i];BT_WORK_RFCOMM_BUFFER(TAKE)}
     for(unsigned i=0;i<BT_RFCOMM_DATA;++i){struct bluetooth_work_rfcomm_buffer *target=&out->rfcomm_rx[i];
-        const struct bt_rfcomm_buffer *source=&classic.rfcomm.rx[i];BT_WORK_RFCOMM_BUFFER(TAKE)}
+        const struct bt_rfcomm_buffer *source=&classic.rfcomm.default_receive[i].frame;BT_WORK_RFCOMM_BUFFER(TAKE)}
     for(unsigned i=0;i<classic.server.session_count;++i){struct bluetooth_work_server_session *target=&tables.servers[i];
         const struct bt_sdp_server_session *source=&classic.server.sessions[i];BT_WORK_SERVER_SESSION(TAKE)}
     for(unsigned i=0;i<classic.audio.link_count;++i){struct bluetooth_work_sco_link *target=&tables.audio[i];
@@ -810,7 +810,7 @@ int bluetooth_headset_work_state(const struct bluetooth_application *a,struct bl
             slot->peer_sequence=classic.l2cap.links[i].peer_sequence;
         }
     }
-    for(unsigned i=0;i<BT_RFCOMM_DATA;++i)out->credit_after[i]=classic.rfcomm.credit_after[i];
+    for(unsigned i=0;i<BT_RFCOMM_DATA;++i)out->credit_after[i]=classic.rfcomm.default_receive[i].credit_after;
     if(classic.audio.held_rx)for(unsigned i=0;i<a->hci.transport.count;++i)tables.held_rx[i]=classic.audio.held_rx[i];
 #define PUBLIC(name) out->headset.name=atomic_load_explicit(&voice.name,memory_order_acquire);
     PUBLIC(segment_head) PUBLIC(segment_tail) PUBLIC(segment_stop) PUBLIC(segment_flags)

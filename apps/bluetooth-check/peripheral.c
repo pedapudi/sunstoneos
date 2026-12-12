@@ -8,10 +8,20 @@ enum {
     FIXTURE, LONG_DECL, LONG_VALUE, STORED_DECL, STORED_VALUE,
     DEFERRED_DECL, DEFERRED_VALUE, NOTIFY_DECL, NOTIFY_VALUE, NOTIFY_CCC,
     INDICATE_DECL, INDICATE_VALUE, INDICATE_CCC,
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    EXACT_SERVICE, STREAM_WRITE_DECL, STREAM_WRITE_VALUE, STREAM_NOTIFY_DECL, STREAM_NOTIFY_VALUE, STREAM_NOTIFY_CCC,
+    STREAM_READY_DECL, STREAM_READY_VALUE, STREAM_READY_CCC,
+#endif
 };
 enum { LONG_BYTES = 300, SHORT_BYTES = 16 };
 static uint8_t name[1], appearance[2], long_value[LONG_BYTES], stored[SHORT_BYTES];
 static uint16_t name_length, appearance_length = sizeof(appearance), long_length, stored_length;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+enum { ATT_STREAM_BYTES = 244, STREAM_BYTES = 65536, STREAM_COUNT = (STREAM_BYTES + ATT_STREAM_BYTES - 1) / ATT_STREAM_BYTES,
+       EXACT_INTERVAL = 6, UPDATE_METHOD_PENDING = 0xff }; /* HCI interval units of 1.25 ms. */
+static uint8_t stream_write[ATT_STREAM_BYTES];
+static uint16_t stream_write_length;
+#endif
 
 /* The fixture UUID family is a7b8f017-9229-4da4-a703-469d2617f0xx. ATT sends the low byte first. */
 #define FIXTURE_UUID(id) { id, 0xf0, 0x17, 0x26, 0x9d, 0x46, 0x03, 0xa7, 0xa4, 0x4d, 0x29, 0x92, 0x17, 0xf0, 0xb8, 0xa7 }
@@ -44,6 +54,21 @@ static const struct ss_ble_attribute attributes[] = {
     [INDICATE_VALUE - 1] = { .kind = SS_BLE_VALUE, .uuid_length = 16, .uuid = FIXTURE_UUID(6),
         .properties = SS_BLE_PROP_INDICATE },
     [INDICATE_CCC - 1] = CCC,
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    [EXACT_SERVICE - 1] = { .kind = SS_BLE_PRIMARY, .uuid_length = 16, .uuid = FIXTURE_UUID(8) },
+    [STREAM_WRITE_DECL - 1] = DECLARATION,
+    [STREAM_WRITE_VALUE - 1] = { .kind = SS_BLE_VALUE, .uuid_length = 16, .uuid = FIXTURE_UUID(9),
+        .properties = SS_BLE_PROP_WRITE_COMMAND, .capacity = sizeof(stream_write),
+        .length = &stream_write_length, .data = stream_write },
+    [STREAM_NOTIFY_DECL - 1] = DECLARATION,
+    [STREAM_NOTIFY_VALUE - 1] = { .kind = SS_BLE_VALUE, .uuid_length = 16, .uuid = FIXTURE_UUID(10),
+        .properties = SS_BLE_PROP_NOTIFY },
+    [STREAM_NOTIFY_CCC - 1] = CCC,
+    [STREAM_READY_DECL - 1] = DECLARATION,
+    [STREAM_READY_VALUE - 1] = { .kind = SS_BLE_VALUE, .uuid_length = 16, .uuid = FIXTURE_UUID(11),
+        .properties = SS_BLE_PROP_INDICATE },
+    [STREAM_READY_CCC - 1] = CCC,
+#endif
 };
 /* The central fixture fills 64 data entries and tracks 256 unique advertisers. */
 SS_BLE_DECLARE_SERVER(SS_BLE_CENTRAL | SS_BLE_PERIPHERAL, 1, 64, 256, 247, attributes);
@@ -52,6 +77,7 @@ enum { NOT_REACHED = 0x200 };
 enum fixture_error {
     FIXTURE_OK, FIXTURE_TIMEOUT, FIXTURE_SET, FIXTURE_ADVERTISE,
     FIXTURE_CONNECT, FIXTURE_PARAM_REPLY, FIXTURE_GATT_REPLY, FIXTURE_UPDATE,
+    FIXTURE_TIMING, FIXTURE_STREAM,
 };
 struct peripheral_summary {
     uint32_t advertise_start, advertise_done, connected, initial_mtu;
@@ -65,6 +91,27 @@ struct peripheral_result {
     struct ss_bluetooth_status bluetooth;
     struct peripheral_summary summary;
 };
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+struct peripheral_exact {
+    uint64_t write_first_ticks, write_last_ticks, notify_us;
+    uint32_t writes, write_matches, write_bytes, notifications, notify_bytes;
+    uint32_t start_generation, end_generation;
+    uint16_t initial_interval, initial_latency, start_interval, start_latency, end_interval, end_latency;
+    uint16_t update_interval, update_latency, update_status, tx_octets, rx_octets;
+    uint8_t tx_phy, rx_phy, update_method, started, closed, method_status;
+};
+static struct {
+    struct peripheral_result peripheral;
+    struct peripheral_exact exact;
+} exact_result;
+_Static_assert(sizeof(struct bluetooth_peripheral_exact_input) == 32, "exact peer input");
+_Static_assert(sizeof(exact_result) == 400, "exact peripheral decoder result size");
+static struct ss_ble_params parameters;
+static struct ss_ble_transport transport;
+static uint32_t generation;
+static unsigned exact_mode, ready_ccc, ready_confirmed, stream_ccc, notify_in_flight;
+static uint64_t notify_started_at;
+#endif
 _Static_assert(sizeof(struct bluetooth_peripheral_input) == 28, "tools/bluetooth_central.py input size");
 _Static_assert(sizeof(struct peripheral_summary) == 88, "apps/bluetooth-check/host.py summary size");
 _Static_assert(sizeof(struct peripheral_result) == 320, "peripheral session result size");
@@ -105,6 +152,154 @@ static int matches(unsigned tag)
         if (event.data[i] != payload_byte(tag, i)) return 0;
     return 1;
 }
+
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+static unsigned stream_length(unsigned sequence)
+{
+    if (sequence >= STREAM_COUNT) return 0;
+    const unsigned remaining = STREAM_BYTES - sequence * ATT_STREAM_BYTES;
+    return remaining < ATT_STREAM_BYTES ? remaining : ATT_STREAM_BYTES;
+}
+
+static uint8_t stream_byte(unsigned sequence, unsigned index, unsigned tag)
+{
+    if (index < 2) return (uint8_t)(sequence >> (index * 8u));
+    return payload_byte(sequence + tag, index);
+}
+
+static void take_exact_event(void)
+{
+    struct peripheral_exact *s = &exact_result.exact;
+    switch (event.type) {
+    case SS_BLE_EVENT_CONNECTED:
+        s->initial_interval = event.initial_interval;
+        s->initial_latency = event.initial_latency;
+        /* Fall through to the values in effect when the SDK published CONNECTED. */
+        __attribute__((fallthrough));
+    case SS_BLE_EVENT_PARAMS_UPDATED:
+        parameters = event.params;
+        generation = event.token;
+        break;
+    case SS_BLE_EVENT_TRANSPORT:
+        if (event.length == sizeof(transport)) {
+            memcpy(&transport, event.data, sizeof(transport));
+            s->tx_phy = transport.tx_phy;
+            s->rx_phy = transport.rx_phy;
+            s->tx_octets = transport.length.tx_octets;
+            s->rx_octets = transport.length.rx_octets;
+        }
+        generation = event.token;
+        break;
+    case SS_BLE_EVENT_PARAM_UPDATE_DONE:
+        s->update_status = event.status;
+        if (event.offset) s->update_method = (uint8_t)event.offset;
+        s->method_status = event.event_type;
+        s->update_interval = event.params.interval_min;
+        s->update_latency = event.params.latency;
+        if (event.token >= generation) {
+            parameters = event.params;
+            generation = event.token;
+        }
+        if (s->update_status || s->method_status || s->update_interval != EXACT_INTERVAL || s->update_latency)
+            result.summary.error = FIXTURE_TIMING;
+        break;
+    case SS_BLE_EVENT_DISCONNECTED:
+        s->closed = 1;
+        s->end_interval = event.params.interval_min;
+        s->end_latency = event.params.latency;
+        s->end_generation = event.token;
+        break;
+    case SS_BLE_EVENT_SUBSCRIBED:
+        if (event.handle == STREAM_READY_VALUE) ready_ccc = event.status & 2;
+        if (event.handle == STREAM_NOTIFY_VALUE) stream_ccc = event.status & 1;
+        break;
+    case SS_BLE_EVENT_INDICATED:
+        if (event.handle != STREAM_READY_VALUE) break;
+        if (event.status) result.summary.error = FIXTURE_STREAM;
+        else ready_confirmed = 1;
+        break;
+    case SS_BLE_EVENT_WRITTEN:
+        if (event.handle == STREAM_WRITE_VALUE) {
+            const unsigned sequence = s->writes++;
+            const unsigned length = stream_length(sequence);
+            unsigned match = s->started && length && event.length == length;
+            for (unsigned i = 0; match && i < length; ++i)
+                match = event.data[i] == stream_byte(sequence, i, 7);
+            if (!match) {
+                result.summary.error = FIXTURE_STREAM;
+                break;
+            }
+            ++s->write_matches;
+            s->write_bytes += length;
+            if (sequence == 0) s->write_first_ticks = event.received_ticks;
+            s->write_last_ticks = event.received_ticks;
+        }
+        break;
+    case SS_BLE_EVENT_NOTIFIED:
+        if (event.handle != STREAM_NOTIFY_VALUE) break;
+        if (event.status || !notify_in_flight) result.summary.error = FIXTURE_STREAM;
+        else {
+            s->notify_bytes += stream_length(s->notifications++);
+            notify_in_flight = 0;
+            if (s->notifications == STREAM_COUNT) s->notify_us = now() - notify_started_at;
+        }
+        break;
+    default:
+        break;
+    }
+    if (s->started && generation != s->start_generation) result.summary.error = FIXTURE_TIMING;
+}
+
+static void send_exact(uint64_t until)
+{
+    if (!result.summary.connected) return;
+    struct peripheral_exact *s = &exact_result.exact;
+    if (!s->started && !s->update_method && (parameters.interval_min != EXACT_INTERVAL || parameters.latency)) {
+        if (!transport.tx_phy || transport.peer_status == SS_BLE_TRANSPORT_PENDING ||
+            transport.phy_status == SS_BLE_TRANSPORT_PENDING || transport.length_status == SS_BLE_TRANSPORT_PENDING)
+            return;
+        const struct ss_ble_params wanted = {.interval_min = EXACT_INTERVAL, .interval_max = EXACT_INTERVAL,
+                                             .supervision = parameters.supervision};
+        const uint64_t current = now();
+        if (current >= until || until - current < 1000) return;
+        const uint32_t remaining_ms = (uint32_t)((until - current) / 1000);
+        /* Two supervision periods for the HCI path and the Core's minimum initial RTX for an LE signalling retry. */
+        const uint32_t exchange_ms = 20u * wanted.supervision + 1000u;
+        const int posted = ss_ble_update_params(expected_link, &wanted,
+                                                remaining_ms < exchange_ms ? remaining_ms : exchange_ms);
+        if (posted < 0) result.summary.error = FIXTURE_TIMING;
+        if (posted == 1) s->update_method = UPDATE_METHOD_PENDING;
+        return;
+    }
+    if (!s->started) {
+        if (parameters.interval_min != EXACT_INTERVAL || parameters.latency || !ready_ccc || !stream_ccc ||
+            (s->update_method && s->update_status) || transport.tx_phy != 2 || transport.rx_phy != 2 ||
+            transport.length.tx_octets != 251 || transport.length.rx_octets != 251) return;
+        uint8_t ready[SHORT_BYTES];
+        payload(ready, sizeof(ready), 6);
+        const int posted = ss_ble_indicate(expected_link, STREAM_READY_VALUE, ready, sizeof(ready));
+        if (posted < 0) result.summary.error = FIXTURE_STREAM;
+        if (posted == 1) {
+            s->started = 1;
+            s->start_interval = parameters.interval_min;
+            s->start_latency = parameters.latency;
+            s->start_generation = generation;
+        }
+        return;
+    }
+    if (!ready_confirmed || s->write_bytes != STREAM_BYTES || !stream_ccc || notify_in_flight) return;
+    const unsigned length = stream_length(s->notifications);
+    if (!length) return;
+    uint8_t bytes[ATT_STREAM_BYTES];
+    for (unsigned i = 0; i < length; ++i) bytes[i] = stream_byte(s->notifications, i, 8);
+    const int posted = ss_ble_notify(expected_link, STREAM_NOTIFY_VALUE, bytes, (uint16_t)length);
+    if (posted < 0) result.summary.error = FIXTURE_STREAM;
+    if (posted == 1) {
+        notify_in_flight = 1;
+        if (!s->notifications) notify_started_at = now();
+    }
+}
+#endif
 
 static void access_deferred(void)
 {
@@ -160,7 +355,14 @@ static void take_event(void)
         ++s->params_updated;
         break;
     case SS_BLE_EVENT_PARAM_REQUEST:
-        if (ss_ble_param_reply(event.link, 1, 0) != 1) s->error = FIXTURE_PARAM_REPLY;
+        {
+            int accept = 1;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+            if (exact_mode) accept = event.params.interval_min == EXACT_INTERVAL &&
+                event.params.interval_max == EXACT_INTERVAL && !event.params.latency;
+#endif
+            if (ss_ble_param_reply(event.link, accept, 0) != 1) s->error = FIXTURE_PARAM_REPLY;
+        }
         break;
     case SS_BLE_EVENT_WRITTEN:
         if (event.handle == STORED_VALUE) {
@@ -226,8 +428,12 @@ static void advertise(uint64_t until)
     struct ss_ble_advertising adv = { .interval_min = interval_100_ms, .interval_max = interval_100_ms,
         .connectable = 1, .length = 21, .data = { 2, 0x01, 0x06, 17, 0x07 },
         .scan_length = 30, .scan_response = { 29, 0x21 } };
-    memcpy(adv.data + 5, attributes[FIXTURE - 1].uuid, 16);
-    memcpy(adv.scan_response + 2, attributes[FIXTURE - 1].uuid, 16);
+    unsigned service = FIXTURE;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    if (exact_mode) service = EXACT_SERVICE;
+#endif
+    memcpy(adv.data + 5, attributes[service - 1].uuid, 16);
+    memcpy(adv.scan_response + 2, attributes[service - 1].uuid, 16);
     memcpy(adv.scan_response + 18, input->nonce, sizeof(input->nonce));
     started = now();
     if (ss_ble_advertise(&adv) != 1) {
@@ -235,17 +441,40 @@ static void advertise(uint64_t until)
         return;
     }
     while (now() < until) {
-        while (ss_ble_event(&event) == 1) take_event();
+        while (ss_ble_event(&event) == 1) {
+            take_event();
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+            if (exact_mode) take_exact_event();
+#endif
+        }
         if (s->disconnect_reason != NOT_REACHED || s->error) break;
-        send_updates();
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        if (exact_mode) send_exact(until);
+        else
+#endif
+            send_updates();
         if (ss_bluetooth_status(&result.bluetooth) != 1) ss_fail(3);
         if (result.bluetooth.state == SS_BLUETOOTH_FAILED || s->error) break;
         wait(until);
     }
     if (s->disconnect_reason == NOT_REACHED) {
         if (!s->error && result.bluetooth.state == SS_BLUETOOTH_READY) s->error = FIXTURE_TIMEOUT;
-        if (s->connected) (void)ss_ble_disconnect(expected_link);
-        else (void)ss_ble_advertise_stop();
+        if (s->connected) {
+            (void)ss_ble_disconnect(expected_link);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+            if (exact_mode) {
+                /* The application kept two seconds for an HCI command and two for disconnection. */
+                const uint64_t retire_by = until + 4000000u;
+                while (s->disconnect_reason == NOT_REACHED && now() < retire_by) {
+                    while (ss_ble_event(&event) == 1) {
+                        take_event();
+                        take_exact_event();
+                    }
+                    if (s->disconnect_reason == NOT_REACHED && now() < retire_by) wait(retire_by);
+                }
+            }
+#endif
+        } else (void)ss_ble_advertise_stop();
     }
 }
 
@@ -254,6 +483,14 @@ _Noreturn void bluetooth_check_peripheral(const struct ss_grant *grant)
     /* Keep 5 s for any in-flight HCI command (2 s), disconnection (2 s) and result publication. */
     const uint64_t ready_until = grant->finish_by_us - 5000000u;
     input = grant->regions[0].base;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    exact_mode = grant->regions[0].bytes == sizeof(struct bluetooth_peripheral_exact_input);
+    if (exact_mode) {
+        if (((const struct bluetooth_peripheral_exact_input *)input)->exact != 1) ss_fail(6);
+        exact_result.exact.update_status = NOT_REACHED;
+        exact_result.exact.method_status = 0xff;
+    }
+#endif
     for (;;) {
         if (ss_bluetooth_status(&result.bluetooth) != 1) ss_fail(3);
         if (result.bluetooth.state != SS_BLUETOOTH_STARTING) break;
@@ -275,5 +512,11 @@ _Noreturn void bluetooth_check_peripheral(const struct ss_grant *grant)
         wait(grant->finish_by_us);
     }
     if (ss_bluetooth_status(&result.bluetooth) != 1) ss_fail(3);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    if (exact_mode) {
+        exact_result.peripheral = result;
+        ss_finish(&exact_result, sizeof(exact_result));
+    }
+#endif
     ss_finish(&result, sizeof(result));
 }

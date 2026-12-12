@@ -6,6 +6,14 @@
 #include <stdint.h>
 #include "sunstone_bonds.h"
 
+/* Basic L2CAP default and the bound of the native PDU store. A long
+ * RFCOMM UIH frame uses five bytes outside N1. The live controller,
+ * transport, and peer may reduce the usable SPP frame size. */
+#define SS_CLASSIC_L2CAP_MTU 672u
+#define SS_CLASSIC_L2CAP_MTU_MAX 1024u
+#define SS_CLASSIC_RFCOMM_UIH_OVERHEAD 5u
+#define SS_CLASSIC_SPP_FRAME_MAX (SS_CLASSIC_L2CAP_MTU_MAX - SS_CLASSIC_RFCOMM_UIH_OVERHEAD)
+
 enum ss_classic_profile {
     SS_CLASSIC_HID = 1u, SS_CLASSIC_SPP = 2u, SS_CLASSIC_A2DP_SOURCE = 4u,
     SS_CLASSIC_A2DP_SINK = 8u, SS_CLASSIC_AVRCP = 16u, SS_CLASSIC_HFP_AG = 32u,
@@ -155,5 +163,19 @@ int ss_classic_event_release(const struct ss_classic_event *);
  * an AVRCP response. Return 1 accepted, 0 busy, -1 invalid or inactive. */
 int ss_classic_send(const void *, size_t bytes, uint64_t timeout_us);
 int ss_classic_disconnect(uint64_t timeout_us);
+
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+struct ss_classic_spp_measurement {
+    uint32_t l2cap_rx_mtu, l2cap_tx_mtu, rfcomm_mtu, rfcomm_receive_slots;
+    uint32_t hci_acl_tx_mtu, hci_acl_tx_slots, hci_acl_sampled_tx_peak, reserved;
+    uint64_t rx_frames, credit_grant_frames, credits_granted;
+    uint64_t empty_credit_windows, empty_credit_us, empty_credit_max_us;
+};
+/* Copy the completed SPP measurement after the DISCONNECTED event.
+ * Empty windows start when the receive ledger consumes its last credit
+ * and end when the UART accepts a new grant. Only intervals followed by
+ * another data frame are counted. This cannot measure peer receive time. */
+int ss_classic_spp_measurement(struct ss_classic_spp_measurement *);
+#endif
 
 #endif

@@ -1,9 +1,11 @@
 # Bluetooth H4 and its native owner use deferred UART interrupts
 
-The shared radio owner runs UART1 H4 at 1.5 Mbaud on the board. Bluetooth
-fixture runs measure the path from H4 framing through application delivery.
-The standalone owner's headset path is host-tested. Its SDIO bootstrap uses
-precise observation deadlines while it has no SDIO event provider.
+The shared radio owner runs UART1 H4 at 3.125 Mbaud by default on the board
+(overridable via `SUNSTONE_A733_BLUETOOTH_UART_BAUD` for exact rates from 1.5 to
+3.25 Mbaud). Bluetooth fixture runs measure the path from H4 framing through
+application delivery. The standalone owner's headset path is host-tested at its
+1.5 Mbaud profile. Its SDIO bootstrap uses precise observation deadlines while
+it has no SDIO event provider.
 
 The transport opts in once with `bt_h4_irq_enable` immediately after HCI
 initialization and before any command or interrupt unmask. The Bluetooth
@@ -61,12 +63,13 @@ independently. A 1,021-byte Classic ACL payload requires 1,025 bytes with its
 four-byte HCI header. The H4 type byte is parsed separately.
 [Bluetooth Core 5.4, Vol 4 Part E §§5.4, 7.4.5 and 7.8.2](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host-controller-interface/host-controller-interface-functional-specification.html)
 
-A 64-byte receive batch takes about 427 µs on UART1 at 1.5 Mbaud with ten
-wire bits per byte. Its first byte can complete a record carried over from the
-preceding batch. Each further record takes at least three wire bytes, so one
-batch can complete at most 22 records. The owner releases records as it
-classifies the batch. Automatic RTS bounds the hardware FIFO during a receive
-pause. The host-to-controller HCI credits do not limit incoming traffic.
+A 64-byte receive batch takes about 205 µs on UART1 at the 3.125 Mbaud default
+(427 µs at 1.5 Mbaud) with ten wire bits per byte. Its first byte can complete
+a record carried over from the preceding batch. Each further record takes at
+least three wire bytes, so one batch can complete at most 22 records. The owner
+releases records as it classifies the batch. Automatic RTS bounds the hardware
+FIFO during a receive pause. The host-to-controller HCI credits do not limit
+incoming traffic.
 
 ## Short receive bursts precede command transmission
 
@@ -86,9 +89,12 @@ permit reads of RFL and refuse writes.
 On transmitter-empty service, pending RX withholds TX and disables its
 interrupt. A receive-timeout interrupt ends a short burst. After the owner
 drains RX, completes framing and releases records, the transport rearms TX
-when its eligibility predicates permit it. Header completion rearms the
-remaining ACL or SCO payload. Counts advance only the accepted suffix;
-uncertain writes retain the frame and prohibit retransmission.
+when its eligibility predicates permit it. Deferred transmitter-empty service
+fills up to the full 256-byte UART TX FIFO on one wake and continues an ACL or
+SCO payload immediately after its header in the same wake, so a 251-byte LE ACL
+packet or a 14-byte RFCOMM credit grant takes one TX interrupt. Counts advance
+only the accepted suffix; uncertain writes retain the frame and prohibit
+retransmission.
 
 Command, ACL and SCO publication arms transmitter-empty interrupts directly.
 A command created after the transport pass can therefore produce its next
@@ -245,35 +251,62 @@ to 1,500,000 baud and writes the configured value into the Bluetooth mode
 patch before starting the controller. [Vendor rate enumeration and default][aic-uart-rates]
 [Vendor D80 configuration][aic-d80-config] [Vendor mode patch][aic-mode-patch]
 
-The fitted module is wired to UART1, whose only clock input is APB_UART.
-The A733 manual v1.00 sections 4.1.6.69 and 18.10.6.2 specify an integer
-divider in APB_UART and a second integer divider with 16× oversampling
-in UART1. The 24 MHz, 32 kHz and 16 MHz sources are below the 52 MHz
-minimum UART input for 3,250,000 baud. The other two sources are
-integer divisions of the shared 2.4 GHz PLL_PERI0. Reaching the requested
-rate needs a multiple of 52 MHz at the UART input. The 2,400 MHz PLL has
-no factor of 13, so neither source can generate such a multiple with
-integer division. [Pinned clock driver](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/clk/sunxi-ng/ccu-sun60iw2.c#L465-L468)
+### APB_UART selects the wire rate from its existing parents
 
-At the board's PLL rates, the closest setting is 480 MHz divided by
-nine and then by sixteen, yielding 3,333,333 baud. Its 25,641 ppm error
-exceeds the Bluetooth UART format allowance of 5,000 ppm. The radio
-owner also requires the UART rate to match the firmware configuration.
-A 2.496 GHz PLL_PERI0 could produce 52 MHz by dividing by 2, 2 and 12.
-Retuning that PLL changes the shared clock outputs that feed MBUS, AHB
-and other peripherals. The current board configuration uses
-the 24 MHz parent and divisor one for 1,500,000 baud.
-[Board clock audit](../clock-audit.md#memory-and-buses)
+UART1 takes APB_UART. A733 User Manual v1.00 §4.1.6.69 gives five mux
+selections: SYS_CLK24M, RTC_32K, RC16M, PERI0_600M_BUS and PERI0_480M_BUS.
+A five-bit field divides the selected input by 1 through 32. Section
+4.1.6.6 derives 600 MHz from the 1.2 GHz PLL_PERI0 2X output and the 480
+MHz branch from its own integer output divider. Sections 18.10.6.2 and
+18.10.9.3–4 give the UART rate as APB_UART divided by 16 times the
+16-bit integer in DLL and DLH. The register list in §18.10.8 assigns
+offset `0xc0` to RS-485 control. The list supplies no fractional baud
+divider. The BSP's UART driver also programs DLL and DLH.
+[Pinned CCU driver](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/clk/sunxi-ng/ccu-sun60iw2.c#L95-L122)
+[APB_UART mux](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/clk/sunxi-ng/ccu-sun60iw2.c#L465-L468)
+[UART divisor](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/uart/sunxi-uart-ng-core.c#L1077-L1087)
 
-The 480 MHz parent divided by ten gives the A733 UART the 48 MHz input for
-3,000,000 baud. Selecting it would change the clock shared by UART0 through
-UART6. The D80 BSP stores a numeric `UART_BAUD` override and passes it to
-firmware. The vendor rate list and pinned D80 firmware configuration sources
-provide no controller support claim for 3,000,000 baud. [Vendor configuration parser][aic-baud-override]
+| Requested Mbaud | Parent MHz | APB divider | UART divisor | Generated Mbaud | Signed error |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1.500 | 24 | 1 | 1 | 1.500 | 0 ppm |
+| 2.000 | 480 | 15 | 1 | 2.000 | 0 ppm |
+| 2.500 | 480 | 12 | 1 | 2.500 | 0 ppm |
+| 3.000 | 480 | 10 | 1 | 3.000 | 0 ppm |
+| 3.125 | 600 | 12 | 1 | 3.125 | 0 ppm |
+| 3.250 | 480 | 9 | 1 | 3.333333 | +25,641 ppm |
+| 4.000 | 600 | 9 | 1 | 4.166667 | +41,667 ppm |
 
-At the admitted rate, a continuous 8N1 stream carries 150,000 wire bytes per
-second. Dividing by the FIFO's 128-byte receive trigger gives about 1,172
-threshold-sized bursts per second. A shorter burst can interrupt when the
+The last two rows are the nearest settings from the installed PLL leaves.
+Both exceed the UART driver's 5,000 ppm allowance. For each leaf, the
+baud target determines the product of the APB and UART divisors. The
+smallest products at or below the vendor's 3.25 Mbaud maximum are 10
+for 480 MHz and 12 for 600 MHz. That makes 3.125 Mbaud the highest exact
+host setting within that maximum. This calculation holds the PLL and
+its output dividers at their admitted settings. [Board clock audit](../clock-audit.md#memory-and-buses)
+
+Every OS image defaults `SUNSTONE_A733_BLUETOOTH_UART_BAUD` and
+`AIC8800_BT_UART_DEFAULT_BAUD` to 3,125,000 baud; an image can override
+`SUNSTONE_A733_BLUETOOTH_UART_BAUD` to any exact rate from 1,500,000 to
+3,250,000 baud for measurement. The standalone and attached headset profiles
+keep their authenticated 1,500,000 baud setting explicitly. For any rate above
+1,500,000 baud, the radio owner takes a shared PLL_PERI0 lease and exclusive
+APB_UART and UART1 leases. It proves the selected leaf is active in integer
+mode. It changes the mux only after checking that the seven main UARTs are
+gated and in reset and UART1's interrupt is masked. After draining, resetting
+and gating UART1, it restores the inherited mux and releases the leases. The
+image passes the same rate to word 5 of the D80 startup mode patch record. If
+the controller does not answer at the configured rate or APB_UART cannot be
+leased, startup fails without a silent fallback, restores APB_UART, and records
+the H4 fault reason and HCI state in `fault_detail`. The AIC8800D80 completed
+HCI identification, a GATT exchange and 100 ordered notifications at
+3.125 Mbaud in board entry `1796981362451654746-ee590f71`, then returned
+normally after restoring APB_UART. [Vendor configuration parser][aic-baud-override]
+[Radio evidence](../evidence/radio.jsonl)
+
+A continuous 8N1 stream carries up to 312,500 wire bytes per second at the
+3.125 Mbaud default and 150,000 at the 1.5 Mbaud vendor rate. The 128-byte
+FIFO trigger corresponds to about 2,441 and 1,172 threshold-sized bursts per
+second, respectively. A shorter burst can interrupt when the
 FIFO's character timeout expires. The owner drains up to one 256-byte FIFO
 on that wake and preserves each byte's line status. It parses staged data
 in 64-byte slices, with the interrupt masked until staging drains. Keeping

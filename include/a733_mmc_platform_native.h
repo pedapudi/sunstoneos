@@ -1,6 +1,7 @@
 #ifndef SUNSTONE_A733_MMC_PLATFORM_NATIVE_H
 #define SUNSTONE_A733_MMC_PLATFORM_NATIVE_H
 #include "a733_mmc_platform.h"
+#include "a733_mmc_read.h"
 #include "a733_storage_update.h"
 #include "a733_storage_bounds.h"
 struct a733_platform_locks;
@@ -107,6 +108,7 @@ static inline int a733_mmc_platform_native_module_write_allowed(enum sunxi_mmc_k
     uint32_t setting=v&(mask&~UINT32_C(0x80000000));
     if(setting==29)return 1;
     if(kind!=SUNXI_MMC_SD||!profile)return 0;
+    if (uhs && SUNSTONE_A733_OS_SD_SDR104_200 && setting == UINT32_C(0x01000000)) return 1;
     int running=uhs?(setting==UINT32_C(0x02000000)||setting==UINT32_C(0x01000001)||((setting&~31u)==UINT32_C(0x01000000)&&(setting&31u)>=3)):
         ((setting&~31u)==UINT32_C(0x01000000)&&(profile==SUNXI_MMC_SD_DEFAULT4?(setting&31u)>=7:(setting&31u)==3));
     if(running)return 1;

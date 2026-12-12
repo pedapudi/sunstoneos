@@ -23,12 +23,12 @@ UPDATE has no interrupt-request field. The reference handler scans active timeli
 ## Ownership and bounded work
 
 - The context keeps its GPU mappings, program and firmware objects for its lifetime. Each retained slot keeps independent PDS, CDM and argument storage until the caller collects the fence. CREATE sizes the backing from the caller’s declared outstanding job count.
-- Submissions serialize the CCCB and the shared KCCB with the context lock that service control uses. Lock contention returns BUSY. READY admits the retained uncached KCCB regions and the doorbell register once. Job publication uses aligned stores and orders command bytes, the write offset and the doorbell. A stale firmware read cursor can yield BUSY, and an impossible advance latches the offending values for recovery.
-- A batch stages as many complete CDM and UPDATE pairs as the retained slots and client ring permit. The staging cursor reserves space and the published cursor bounds firmware reads. One KICK publishes the final cursor. The client ring uses its mapped 4096-byte page, reserving space for padding and one empty byte. Each pair uses 184 bytes before padding and carries a distinct job reference and timeline value. A full KCCB discards the unpublished prefix. An uncertain doorbell retains the whole prefix and returns its fences for recovery.
+- Submissions serialize the CCCB and the shared KCCB with the context lock that service control uses. The uncontended path takes one CAS; lock contention sleeps on `lock_waiter` and wakes on `pvr_compute_fast_unlock`, so callers see `GPU_QUEUE_BUSY` only for real queue-full, conflict or ring-space backpressure. The service worker's deadline scan (`wait_deadline` and `pvr_compute_fast_poll`) locates the earliest uncompleted job at `entry[completed % capacity]` in O(1), independent of ring capacity. READY admits the retained uncached KCCB regions and the doorbell register once. Job publication uses aligned stores and orders command bytes, the write offset and the doorbell. A stale firmware read cursor can yield BUSY, and an impossible advance latches the offending values for recovery.
+- A batch stages up to the context's declared slot capacity (disjoint in GPU-writable ranges) and chains slots `0..N-2` into one hardware CDM control stream via `CDMCTRL_STREAM_LINK`, leaving a single fence kernel and `CDMCTRL_STREAM_TERMINATE` on slot `N-1`. The entire batch uses one pre-built 96-byte firmware compute command (with `PREVENT_ALL_OVERLAP` set only when the program uses barriers) and one 8-byte timeline UPDATE carrying the final serial — 184 bytes in the CCCB and one KICK for 1, 8, or 64 dispatches. A full KCCB discards the unpublished prefix; an uncertain doorbell retains every staged fence for recovery.
 - Fences stay context-bound, and collection can select a fence or take the oldest record. Context priorities normal, low and high map to firmware values 1, 0 and 2.
 - Application tasks run at EL0. A fixed supervisor-call gateway enters EL1t on the same task stack, calls the GPU dispatcher and restores EL0, accepting entry and exit only at the gateway's instruction sites. IRQs and task preemption stay enabled, and the dispatcher verifies the admitted caller and the argument's EL0 permissions under the OS's trusted shared-address-space contract.
 - The interrupt handler acknowledges the device before it reads the uncached timeline, publishes the completed sequence and notifies admitted clients whose fences have passed. It performs no cache maintenance, event draining, ring scan, allocation or waiting. Interrupts that arrive after the timeline snapshot remain pending. Firmware events and failures wake the service task for bounded slow-path handling.
-- Wait registration is publish, recheck, block: a completion between registration and blocking leaves a task notification pending, and an interrupt before registration is caught by the recheck. Output cache acquisition runs in the collecting caller after its fence. Notification index 1 belongs to GPU waits, and index 0 stays available to other task users.
+- Wait registration is publish, recheck, block: a completion between registration and blocking leaves a task notification pending, and an interrupt before registration is caught by the recheck. When the notification wakes a task whose waiter flag is already zero and whose fence has passed, the caller skips the redundant critical-section clear. Output cache acquisition runs in the collecting caller after its fence. Notification index 1 belongs to GPU waits, and index 0 stays available to other task users.
 - The service keeps startup, shutdown, thermal parking, recovery and cleanup. It seals direct admission before power changes and drains accepted fences before it releases device ownership. A watchdog deadline schedules failure handling only and never turns a missing fence into success. The slow watchdog checks CPU fence state once per tick and never acquires a firmware timeline to complete a job, so a missing completion interrupt faults at the job deadline and follows the isolation protocol. Failed isolation retains every slot and buffer. The GPU stays powered while accepted work exists, and idle power policy and voltage and clock transitions belong to the lifecycle owner.
 
 ## Recovery fails the timed-out job and resets the others
@@ -49,7 +49,7 @@ The recovery qualification image (`SUNSTONE_A733_OS_GPU_RECOVERY_TEST`) makes th
 
 ## Mapping and cache
 
-Mappings and the initial MMU invalidation happen once at context creation. Per-job maintenance covers the declared dirty input ranges and the acquired output ranges, and CPU output translations stay read-only. Large dirty ranges can exceed the submission budget independently of ring cost, so ring publication is measured separately and maintenance is included in the end-to-end CPU measurement. Payloads default to write-back.
+Mappings and the initial MMU invalidation happen once at context creation. Per-job maintenance covers declared write-back dirty input ranges and acquired write-back output ranges, and CPU output translations stay read-only. Bindings with `sync_bytes == 0` and leases mapped non-cacheable (`SS_ACCESS_UNCACHED`, MAIR `0x44`) perform no per-job CPU cache maintenance while retaining overlap checks. Multi-job write-back batches coalesce payload slot cleans across the contiguous ring span (one clean call, or two on ring wrap) before the KICK. Payloads default to write-back and reserve the 64-byte CDM guard region (`CDMCTRL_GUARD_SIZE_DEFAULT`) after the final slot's terminate word.
 
 ## Qualified figures
 
@@ -60,6 +60,8 @@ Mappings and the initial MMU invalidation happen once at context creation. Per-j
 | Individual and two-job KICKs at depth four | 9,656 and 12,409 jobs/s | `1796951068182903285-b2530211` |
 | Submit wall time; submit return to IRQ entry; IRQ entry to acquired fence, medians | 3.833 µs; 90.792 µs; 7.958 µs | `1796951068182903285-b2530211` |
 | IRQ C-entry to notification return: median, 99th percentile, maximum | 4.792 µs, 6.0 µs, 152 µs, with the per-GPU interrupt lock; 4.625 µs, 14.042 µs, 290 µs on the same port without it; 2.292 µs, 8.167 µs, 118 µs on the 2026-11-01 build | `1796895965976080167-c713f619`, `1796896122150278060-bab6fece`, `1793567368102223375-02dbc4e4` |
+| Chained dispatches behind one KICK and one firmware task: 1, 8 and 64 per submission | 103.1, 15.0 and 3.72 µs per job; 268,832 jobs/s at 64 | `1797014810677471893-7e725019` |
+| Firmware intervals with clock gating disabled: KICK to job start (idle, warm), job start to end | 36.4 and 44.6 µs, 61.6 µs; unchanged from clock gating enabled and from high priority | `1797014866560074186-57edbfcc` |
 | Submission wall time maximum | 51.875 µs | `1793567368102223375-02dbc4e4` |
 | Share of aggregate job time inside device scheduling and shader execution; time in 154 reference jobs | 94.6%; 339.188 ms | `1793561022387122671-06be5388`, `1793560651607761780-3cb221f5` |
 | Uncached against write-back payloads | saves 0.208 µs at the median, no tail gain | `1793564171325300569-9135052d` |
@@ -89,29 +91,35 @@ cursor again.
 
 The same interface defines firmware IDLE as waiting for a host handshake and
 the active-power-management delay as time before signalling IDLE
-(`pvr_rogue_fwif.h:105–110,1673–1684`). Both latency fields are zero in the
-open driver and the native initializer (`pvr_fw.c:404,441–442`,
-`drivers/gpu/pvr_fw_state.c:85–113`). The native owner retires power only after
-firmware acknowledgements and device isolation. The ordinary MTS doorbell
-writes zero (`pvr_ccb.c:278–280` in the open driver,
-`platform/a733/gpu_backend.c` in SunstoneOS). These fields and operations
-expose intake, idle signalling and local clock state. Firmware execution
-between these boundaries is opaque.
+(`pvr_rogue_fwif.h:105–110,1673–1684`). SunstoneOS configures both
+`active_pm_latency_ms` fields (`PVR_FW_SYSTEM_INIT + 348` and
+`PVR_FW_RUNTIME_CONFIG + 0`) to 10 ms by default (`PVR_FW_DEFAULT_APM_LATENCY_MS`,
+selectable via `SUNSTONE_GPU_APM_LATENCY_MS`, matching the vendor A733
+`SYS_RGX_ACTIVE_POWER_LATENCY_MS`), keeping `sysdata.pow_state` at
+`ROGUE_FWIF_POW_ON` across short idle gaps while hardware auto clock gating of
+CDM and USC remains governed by `PVR_FW_CONFIG_DISABLE_CLKGATING` (`BIT(8)` of
+`PVR_FW_SYSTEM_DATA + 0`, selectable via `SUNSTONE_GPU_FW_CONFIG_FLAGS`). The
+native owner retires power only after firmware acknowledgements and device
+isolation, and drains all completed owed direct-queue entries during quiesce.
+The ordinary MTS doorbell writes zero (`pvr_ccb.c:278–280` in the open driver,
+`platform/a733/gpu_backend.c` in SunstoneOS).
 
-The optional fast-timing image brackets the same MTS write with the CPU
+The optional fast-timing image brackets staging and the MTS write with the CPU
 counter for instrumented jobs. It puts PRE, CDM, POST and UPDATE in one KICK,
-then observes the firmware read cursor and completed timeline for at most
-240 µs. An acquire read of the submitted serial publishes both halves of
-each 64-bit timestamp before inspection. Ordinary interrupt-based completion
-continues independently of the observation loop. The owner holds the transport
-lock and uses the retained uncached page and admitted registers. The trace
-samples firmware power state and the SIDEKICK
-CDM and USC clocks (`pvr_rogue_cr_defs.h:222–293`) without changing them. It
-uses the published counter correlation (`platform/a733/gpu_memory.c:210–230`)
-and a hardware timer read before and after the job. The decoder reports their
-clock alignment difference and a range for the kick-to-PRE estimate. The
-counter observations bound what this test can attribute to context handling,
-command intake or wake from a local clock gate.
+then observes the KCCB read cursor, the CCCB read cursor (`control + 4`), and
+the completed timeline for at most 240 µs, alongside the caller's IRQ C-entry
+and owner-wake counters. An acquire read of the submitted serial publishes both
+halves of each 64-bit timestamp before inspection. Ordinary interrupt-based
+completion continues independently of the observation loop. The owner holds the
+transport lock and uses the retained uncached page and admitted registers. The
+trace samples firmware power state and the SIDEKICK CDM and USC clocks
+(`pvr_rogue_cr_defs.h:222–293`) without changing them. It uses the published
+counter correlation (`platform/a733/gpu_memory.c:210–230`) and a hardware timer
+read before and after the job. The decoder reports their clock alignment
+difference and a range for the kick-to-PRE estimate. The counter observations
+bound what this test can attribute to submission, KICK write, firmware KCCB and
+CCCB intake, job execution (PRE to POST), timeline publication, interrupt entry
+and owner wake.
 
 | Count-zero job at 1008 MHz | Kick to observed KCCB consumption, median bounds | Kick to PRE, median | Observed KCCB consumption to PRE, median | PRE to POST, median |
 | --- | ---: | ---: | ---: | ---: |

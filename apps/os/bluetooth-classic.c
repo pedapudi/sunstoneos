@@ -30,7 +30,6 @@ _Static_assert(BT_ACL_FAULT_TRANSMIT < 16 && BT_H4_ERROR_LINE < 16 && A733_UART_
  * The application supplies its own limit for the complete operation. */
 #define CLASSIC_RTX_US UINT64_C(1000000)
 #define CLASSIC_ERTX_US UINT64_C(60000000)
-#define CLASSIC_MTU 672u
 #define AUDIO_PROFILES (SS_CLASSIC_A2DP_SOURCE | SS_CLASSIC_A2DP_SINK | SS_CLASSIC_AVRCP)
 #define ALL_PROFILES (SS_CLASSIC_HID | SS_CLASSIC_SPP | AUDIO_PROFILES | SS_CLASSIC_HFP_AG)
 
@@ -41,6 +40,7 @@ static struct {
     struct bt_rfcomm_registry registry;
     struct bt_sdp discovery;
     struct bt_rfcomm serial;
+    struct bt_rfcomm_rx_slot *spp_receive;
     struct bt_hid_host hid;
     struct bt_classic_inquiry inquiry;
     struct bt_conn *connections;
@@ -58,6 +58,10 @@ static struct {
     _Atomic unsigned request, ready, accepting_io, output_pending, fault;
     enum state state;
     unsigned auth_started, encrypted, bonded, connected, announced, closing, stopped;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    struct ss_classic_spp_measurement spp_measurement;
+    _Atomic unsigned spp_measurement_ready;
+#endif
 } classic;
 
 /* The application fills this record before publishing CONNECT_REQUEST. The
@@ -82,7 +86,7 @@ int os_classic_hfp_selected(void)
 
 unsigned os_classic_receive_bytes(void)
 {
-    return CLASSIC_MTU + 4; /* L2CAP Basic header. */
+    return SS_CLASSIC_L2CAP_MTU_MAX + 4; /* L2CAP Basic header for the largest SPP PDU. */
 }
 
 void os_classic_event_mask(uint8_t mask[8])
@@ -165,7 +169,7 @@ static int enqueue(enum ss_classic_event_type type, unsigned status, unsigned re
     d->event_storage[slot] = (struct ss_classic_event){type, status, restored, bytes,
                                                      bytes ? payload : NULL};
     if (type == SS_CLASSIC_CONNECTED) {
-        classic.tx_mtu = classic.profile == SS_CLASSIC_HID ? CLASSIC_MTU - 1 :
+        classic.tx_mtu = classic.profile == SS_CLASSIC_HID ? SS_CLASSIC_L2CAP_MTU - 1 :
             classic.profile == SS_CLASSIC_SPP ? classic.serial.mtu :
             classic.profile == SS_CLASSIC_A2DP_SOURCE ? d->payload_bytes :
             classic.profile == SS_CLASSIC_AVRCP ? 2u : 0u;
@@ -216,8 +220,12 @@ int os_classic_init(struct bt_hci *hci, uint64_t deadline)
     if (!links || !l2links || !channels || !sessions || !classic.connections ||
         (d->pairings && !classic.keys))
         return -1;
-    uint32_t mtu = CLASSIC_MTU;
-    if ((d->profiles & SS_CLASSIC_A2DP_SINK) && d->payload_bytes < CLASSIC_MTU - SS_CLASSIC_AUDIO_HEADER)
+    if (d->profiles & SS_CLASSIC_SPP) {
+        classic.spp_receive = os_owner_memory((uint64_t)d->events * sizeof(*classic.spp_receive), 0, 0);
+        if (!classic.spp_receive) return -1;
+    }
+    uint32_t mtu = SS_CLASSIC_L2CAP_MTU;
+    if ((d->profiles & SS_CLASSIC_A2DP_SINK) && d->payload_bytes < SS_CLASSIC_L2CAP_MTU - SS_CLASSIC_AUDIO_HEADER)
         mtu = d->payload_bytes + SS_CLASSIC_AUDIO_HEADER;
     if (bt_acl_init(&classic.acl, hci, links, d->links) != 1 ||
         ((d->profiles & AUDIO_PROFILES) &&
@@ -448,7 +456,8 @@ static int open_profile(void)
     } else {
         const unsigned room = ss_bluetooth_classic.payload_bytes;
         const uint16_t mtu = room < BT_RFCOMM_MTU ? (uint16_t)room : BT_RFCOMM_MTU;
-        r = bt_spp_begin(&classic.serial, &classic.registry, s, mtu, classic.operation_by);
+        r = bt_spp_begin(&classic.serial, &classic.registry, s, mtu, classic.spp_receive,
+                         ss_bluetooth_classic.events, classic.operation_by);
     }
     if (r != 1) return r;
     if (bt_sdp_release(s) != 1) return -1;
@@ -461,19 +470,38 @@ static int serial_events(void)
     struct bt_rfcomm *s = &classic.serial;
     int progress = 0;
     if (s->phase == BT_RFCOMM_OPEN && !classic.connected) {
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        for (unsigned i = 0; i < classic.l2cap.channel_count; ++i) {
+            const struct bt_l2cap_channel *c = &classic.l2cap.channels[i];
+            if (c->generation != s->channel || c->link != classic.link) continue;
+            classic.spp_measurement.l2cap_rx_mtu = c->local_mtu;
+            classic.spp_measurement.l2cap_tx_mtu = c->remote_mtu;
+            break;
+        }
+        classic.spp_measurement.rfcomm_mtu = s->mtu;
+        classic.spp_measurement.rfcomm_receive_slots = s->receive_count;
+        classic.spp_measurement.hci_acl_tx_mtu = classic.acl.mtu;
+        classic.spp_measurement.hci_acl_tx_slots = classic.acl.capacity;
+#endif
         int r = enqueue(SS_CLASSIC_CONNECTED, 0, 0, NULL, 0);
         if (r != 1) return r;
         classic.connected = 1;
         progress = 1;
     }
-    const struct bt_rfcomm_buffer *rx = bt_rfcomm_receive(s);
-    if (rx) {
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    if (s->phase == BT_RFCOMM_OPEN) {
+        const unsigned inflight = classic.acl.capacity - classic.acl.credits;
+        if (classic.spp_measurement.hci_acl_sampled_tx_peak < inflight)
+            classic.spp_measurement.hci_acl_sampled_tx_peak = inflight;
+    }
+#endif
+    const struct bt_rfcomm_buffer *rx;
+    while ((rx = bt_rfcomm_receive(s))) {
         int r = classic.state >= CLOSING ? 1 : enqueue(SS_CLASSIC_SPP_DATA, 0, 0, rx->bytes, rx->length);
         if (r < 0) return -1;
-        if (r == 1) {
-            if (bt_rfcomm_release_receive(s, rx->serial) != 1) return -1;
-            progress = 1;
-        }
+        if (!r) break;
+        if (bt_rfcomm_release_receive(s, rx->serial) != 1) return -1;
+        progress = 1;
     }
     const struct bt_rfcomm_buffer *tx = bt_rfcomm_result(s);
     if (tx && tx->serial == classic.tx_serial) {
@@ -634,6 +662,15 @@ static int close_profile(uint64_t by)
     }
     if (classic.hid.state == BT_HID_HOST_CLOSING) return 0;
     if (classic.serial.phase == BT_RFCOMM_CLOSED) {
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        const struct bt_rfcomm_receive_measurement *rx = &classic.serial.receive_measurement;
+        classic.spp_measurement.rx_frames = rx->frames;
+        classic.spp_measurement.credit_grant_frames = rx->grant_frames;
+        classic.spp_measurement.credits_granted = rx->credits_granted;
+        classic.spp_measurement.empty_credit_windows = rx->empty_windows;
+        classic.spp_measurement.empty_credit_us = rx->empty_us;
+        classic.spp_measurement.empty_credit_max_us = rx->empty_max_us;
+#endif
         int r = bt_rfcomm_release(&classic.serial);
         if (r != 1) return r;
     } else if (classic.serial.phase != BT_RFCOMM_OFF) {
@@ -748,6 +785,10 @@ static int advance(void)
     case DISCONNECTING:
         if (closing_by && now >= closing_by) return -1;
         if (link() && link()->state != BT_ACL_CLOSED) return 0;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        if (classic.spp_measurement.rfcomm_mtu)
+            atomic_store_explicit(&classic.spp_measurement_ready, 1, memory_order_release);
+#endif
         if (enqueue(SS_CLASSIC_DISCONNECTED, classic.disconnect_status, 0,
                     &classic.security.trace, sizeof(classic.security.trace)) != 1) return 0;
         classic.state = TERMINAL;
@@ -993,3 +1034,13 @@ int ss_classic_disconnect(uint64_t timeout)
     os_classic_notify();
     return 1;
 }
+
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+int ss_classic_spp_measurement(struct ss_classic_spp_measurement *result)
+{
+    if (!result) return -1;
+    if (!atomic_load_explicit(&classic.spp_measurement_ready, memory_order_acquire)) return 0;
+    *result = classic.spp_measurement;
+    return 1;
+}
+#endif

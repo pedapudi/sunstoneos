@@ -224,7 +224,8 @@ static int service(struct a733_uart *u, struct a733_uart_byte *rx, size_t rn,
     if (dotx) {
         if (tn) {
             if (!timed && !clock_ok(u)) return u->state;
-            for (unsigned n = 0; n < budget && r->transmitted < tn; ++n) {
+            const unsigned transmit_budget = irq == 2 ? u->plan.fifo_bytes : budget;
+            for (unsigned n = 0; n < transmit_budget && r->transmitted < tn; ++n) {
                 if (!fifo_read(u, USR, &v)) return u->state;
                 if (!(v & 2u)) break;
                 /* As in sunxi-uart-ng, the 9-bit transmitter takes the

@@ -66,8 +66,8 @@ int os_classic_hfp_open(struct bt_rfcomm *serial, struct bt_rfcomm_registry *reg
             if ((!endpoint->l2cap_psm || endpoint->l2cap_psm == 3) &&
                 endpoint->rfcomm_channel && endpoint->rfcomm_channel <= 30 &&
                 (!channel || endpoint->rfcomm_channel == channel))
-                return bt_rfcomm_begin(serial, registry, discovery, i, j, BT_RFCOMM_MTU,
-                                       deadline);
+                return bt_rfcomm_begin(serial, registry, discovery, i, j,
+                                       SS_CLASSIC_L2CAP_MTU - SS_CLASSIC_RFCOMM_UIH_OVERHEAD, deadline);
         }
     }
     return BT_HFP_NO_ENDPOINT;

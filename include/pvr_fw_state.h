@@ -12,10 +12,15 @@ enum pvr_fw_resource {
     PVR_FW_OS_DATA, PVR_FW_CONNECTION, PVR_FW_OS_INIT, PVR_FW_SYSTEM_INIT,
     PVR_FW_RESOURCE_COUNT
 };
+#define PVR_FW_DEFAULT_APM_LATENCY_MS 10u
+#define PVR_FW_MAX_APM_LATENCY_MS 1000u
+#define PVR_FW_CONFIG_DISABLE_CLKGATING (1u << 8)
+
 struct pvr_fw_resource_layout { uint32_t address, bytes, allocation_bytes; };
 struct pvr_fw_state_config {
     uint64_t bvnc;
     uint32_t gpu_clock_hz, clusters, slc_kilobytes;
+    uint32_t active_pm_latency_ms, config_flags;
 };
 
 /* Immutable layout for one native A733 firmware instance. Main objects occupy

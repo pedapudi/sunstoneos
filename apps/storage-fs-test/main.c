@@ -10,6 +10,7 @@
  *   3  the power-loss check, lifetime 2: mount (the volume is dirty, so recovery runs), read the markers and the data file back,
  *      write again, delete the test files and report.
  *   4  time card identification and file operations with nine open files and a 278-byte path, then verify the files after remount.
+ *   5  measure paced writes, including 1,003-byte records, and read them back with 1,000,003-byte requests.
  * The result is struct sfq_result (qualify.h), decoded by host.py. Rates are figures only for an image at the approved top points.
  * Its session places the two inputs in that order (bounds, at most 64 KiB, then mode, 4 KiB), a 55 s run deadline (--run-us) and
  * a 2,048-byte result (--result-bytes). */
@@ -45,10 +46,8 @@ static void finish_report(void)
     if (card_open) {
         uint64_t start = ss_counter_ticks();
         int closed = ss_storage_close();
-        if (r.mode == 4) {
-            r.limits.retire_ticks = ss_counter_ticks() - start;
-            if (!closed && !r.status) r.status = E_RETIRE;
-        }
+        if (r.mode == 4) r.limits.retire_ticks = ss_counter_ticks() - start;
+        if ((r.mode == 4 || r.mode == 5) && !closed && !r.status) r.status = E_RETIRE;
         card_open = 0;
     }
     ss_finish(out.raw, sizeof out.raw);
@@ -188,7 +187,7 @@ void storage_fs_main(const struct ss_grant *grant)
     while (!ss_clock_ready()) ss_progress();
     r.cpu_hz = cpu_cycles_per_second();
     ss_progress();
-    if (mode_id < 1 || mode_id > 4 || (mode_id == 2 && mode->bytes < 12)) { r.status = E_MODE; finish_report(); }
+    if (mode_id < 1 || mode_id > 5 || (mode_id == 2 && mode->bytes < 12)) { r.status = E_MODE; finish_report(); }
     ss_activity_begin(); activity = 1;
     card_open = 1;                                          /* enabling opens the card in the owner task, even if it then refuses */
     uint64_t start = ss_counter_ticks();
@@ -226,29 +225,36 @@ void storage_fs_main(const struct ss_grant *grant)
         if (rc && !r.status) { r.status = E_UNMOUNT; r.detail = (uint64_t)-rc; }
         finish_report();
     }
-    if (mode_id == 1) {
+    if (mode_id == 1 || mode_id == 5) {
         const uint64_t deadline = finish_by > CLOSE_RESERVE_US ? (finish_by - CLOSE_RESERVE_US) * (COUNTER_HZ / 1000000u) : 0;
-        sfq_functional(&env, &r);
-        if (r.func_step) { r.status = E_FUNCTIONAL; r.detail = r.func_step; }
-        else {
-            /* The card writes at about 12 MB/s, so a producer of PACED_BYTES_PER_SECOND is the slower side: its calls show what the file
-             * API costs a caller that the card keeps up with. The unpaced steps show the card as the slower side. */
-            static const struct { uint64_t request, total, paced_total; } plan[SFQ_RATES] = {{4096, 16 * MIB, 24 * MIB}, {65536, 32 * MIB, 24 * MIB}, {MIB, 64 * MIB, 24 * MIB}};
-            for (unsigned i = 0; i < SFQ_RATES; ++i) {
-                sfq_rate(&env, &r, i, plan[i].request, plan[i].total, deadline);
-                if ((r.rate[i].status || r.rate[i].mismatches) && !r.status) { r.status = E_RATE; r.detail = i; }
-                ss_progress();
+        static const struct { uint64_t request, total; } plan[SFQ_RATES] = {{4096, 16 * MIB}, {65536, 32 * MIB}, {MIB, 64 * MIB}};
+        if (mode_id == 1) {
+            sfq_functional(&env, &r);
+            if (r.func_step) { r.status = E_FUNCTIONAL; r.detail = r.func_step; }
+        }
+        if (!r.status) {
+            /* Unpaced steps show the card as the slower side. Paced steps use a producer slower than the card's measured 12 MB/s. */
+            if (mode_id == 1) {
+                for (unsigned i = 0; i < SFQ_RATES; ++i) {
+                    sfq_rate(&env, &r, i, plan[i].request, plan[i].total, deadline);
+                    if ((r.rate[i].status || r.rate[i].mismatches) && !r.status) { r.status = E_RATE; r.detail = i; }
+                    ss_progress();
+                }
             }
             for (unsigned i = 0; i < SFQ_RATES; ++i) {
-                sfq_paced(&env, &r, i, plan[i].request, plan[i].paced_total, plan[i].request * COUNTER_HZ / PACED_BYTES_PER_SECOND, deadline);
+                sfq_paced(&env, &r, i, plan[i].request, 24 * MIB, plan[i].request * COUNTER_HZ / PACED_BYTES_PER_SECOND, deadline);
                 if ((r.paced[i].status || r.paced[i].mismatches) && !r.status) { r.status = E_RATE; r.detail = 3 + i; }
                 ss_progress();
+            }
+            if (mode_id == 5) {
+                sfq_odd(&env, &r, SFQ_ODD_WRITE_REQUEST * COUNTER_HZ / PACED_BYTES_PER_SECOND, deadline);
+                if ((r.rate[0].status || r.rate[0].mismatches) && !r.status) { r.status = E_RATE; r.detail = 6; }
             }
         }
         collect();
         rc = fwr_unmount(&volume);
         if (rc && !r.status) { r.status = E_UNMOUNT; r.detail = (uint64_t)-rc; }
-        if (!r.status && !rc) raw_rates(deadline);
+        if (mode_id == 1 && !r.status && !rc) raw_rates(deadline);
         finish_report();
     }
     if (mode_id == 3) {

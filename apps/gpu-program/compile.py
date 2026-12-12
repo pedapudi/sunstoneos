@@ -30,6 +30,11 @@ LOCAL_WORKLOAD_OVERLAY={
  'src/imagination/pco/pco_nir_io.c':'89b8bc80613bfb1302b769af566724f930c13e60cb65b9b3e8b2824bd4e411e8',
  'src/imagination/pco/pco_trans_nir.c':'ca0622e22f9b95c72e90c5d0092d201ea82e498c00a36f67c7d2d2f48b44429b',
 }
+LOCAL_COISSUE_FP16_OVERLAY={
+ **LOCAL_WORKLOAD_OVERLAY,
+ 'src/imagination/pco/pco_nir.c':'686d8619f96a85fafe269a950a0b5c0f42a2f71e4e419804bff731259f31f7a5',
+ 'src/imagination/pco/pco_trans_nir.c':'ea64ce3707540c1ff4a7c1f3dae5ba4c9a654c88afae7c47f286cf4b76fd0723',
+}
 CODE=4032
 # A native session program (--session) has no package: its code is linked
 # into the image and copied into two 4 KiB program pages at session open.
@@ -142,7 +147,7 @@ def compile_program(source,mesa,build,out,ninja,profile=1,session=False,queue_pr
     local_source_hashes = {}
     if profile==4:
         local_source_hashes={name:digest((mesa/name).read_bytes()) for name in LOCAL_SOURCE_HASHES}
-        if local_source_hashes not in (LOCAL_SOURCE_HASHES, LOCAL_COMPUTE_OVERLAY, LOCAL_WORKLOAD_OVERLAY):
+        if local_source_hashes not in (LOCAL_SOURCE_HASHES, LOCAL_COMPUTE_OVERLAY, LOCAL_WORKLOAD_OVERLAY, LOCAL_COISSUE_FP16_OVERLAY):
             raise ValueError('Pinned local-memory compiler source combination differs')
     original=(mesa/'src/imagination/pco/uscgen/pco_clc.c').read_bytes()
     if digest(original)!=CLC_HASH:raise ValueError('Pinned Mesa pco_clc source differs')
