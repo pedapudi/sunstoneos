@@ -503,6 +503,10 @@ void net_lwip_static(struct net *n, uint32_t addr, uint32_t mask, uint32_t gw)
 void net_lwip_dhcp(struct net *n)
 {
     catch_up(n->now);
+    /* Align the DHCP timers to the start time so the first retry waits the full
+     * lwIP backoff (2.0 s) instead of firing early at an inherited 500 ms phase. */
+    g_timers[T_DHCP_FINE].last = n->now;
+    g_timers[T_DHCP_COARSE].last = n->now;
     dhcp_start(&g_netif);
 }
 

@@ -1057,33 +1057,40 @@ static void test_link_loss_and_recovery(void)
     net_pass(net, 310000);
     CHECK(nframes == 0);
 
-    /* Link recovery brings interface up, reacquires DHCP lease, resolves DNS and opens a fresh TCP connection. */
-    net_link_up(net, 500000);
-    net_dhcp_start(net, 500000);
-    net_pass(net, 500000);
-    dhcp_answer(2, &dns_srv, 1, 600000);
-    net_pass(net, 600000);
-    dhcp_answer(5, &dns_srv, 1, 700000);
-    net_pass(net, 700000);
+    /* Link recovery brings interface up, reacquires DHCP lease, resolves DNS and opens a fresh TCP connection.
+     * Start DHCP 300 ms past a 500 ms tick boundary (matching board startup at arbitrary monotonic time) and verify
+     * the first DHCP discover waits a full 2.0 s before retransmitting rather than firing early at 1.7 s. */
+    net_link_up(net, 10800300);
+    net_dhcp_start(net, 10800300);
+    nframes = 0;
+    uint64_t next = net_pass(net, 10800300);
+    CHECK(nframes == 1);
+    CHECK(next == 12800300);
+    net_pass(net, 12600300); /* 1.8 s after discover #1: must not resend yet */
+    CHECK(nframes == 1);
+    dhcp_answer(2, &dns_srv, 1, 12600300);
+    net_pass(net, 12600300);
+    dhcp_answer(5, &dns_srv, 1, 12650000);
+    net_pass(net, 12650000);
     CHECK(net_address(net) == ADDR);
     nframes = 0;
     struct dns_result dr2 = {0};
-    net_resolve(net, "recovered.example", got_dns, &dr2, 710000);
-    net_pass(net, 710000);
-    arp_reply(720000);
-    net_pass(net, 720000);
-    dns_answer(dns_srv, 60, 0, 730000);
+    net_resolve(net, "recovered.example", got_dns, &dr2, 12660000);
+    net_pass(net, 12660000);
+    arp_reply(12670000);
+    net_pass(net, 12670000);
+    dns_answer(dns_srv, 60, 0, 12680000);
     CHECK(dr2.calls == 1 && dr2.answer == GW);
 
-    struct net_sock *tcp2 = net_tcp_connect(net, GW, 80, &so, 740000);
+    struct net_sock *tcp2 = net_tcp_connect(net, GW, 80, &so, 12690000);
     CHECK(tcp2 != NULL);
     nframes = 0;
-    net_pass(net, 740000);
+    net_pass(net, 12690000);
     CHECK(nframes == 1 && frames[0][23] == 6 && (frames[0][47] & 0x02));
 
     net_sock_close(tcp2);
     net_sock_close(lis_s);
-    net_pass(net, 750000);
+    net_pass(net, 12700000);
     reorder_fini(&ro);
     net_destroy(net);
     CHECK(memory.bytes == 0);
