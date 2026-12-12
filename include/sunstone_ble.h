@@ -25,6 +25,7 @@
  * notifications, as the peer of apps/bluetooth-check does. Advertising reports that find no free entry are
  * dropped and counted in the next SCAN_REPORT or SCAN_DONE event.
  * Addresses are little-endian, as the controller reports them. */
+#include "sunstone_bonds.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -154,6 +155,10 @@ int ss_ble_security_reply(unsigned link, uint32_t token, int accept, uint32_t pa
  * 0 when the declared table is full, or -1 for invalid input or state. */
 int ss_ble_bonds_clear(void);
 int ss_ble_bond_import(const struct ss_ble_bond_record *record);
+/* The version-1 file codec for callers that serialize file access through a volume owner.
+ * Decode yields 1 for an LE record, 0 for a Classic record, or -EBADMSG for invalid bytes. */
+void ss_ble_bond_encode(const struct ss_ble_bond_record *, uint8_t bytes[SS_BOND_FILE_RECORD_BYTES]);
+int ss_ble_bond_decode(struct ss_ble_bond_record *, const uint8_t bytes[SS_BOND_FILE_RECORD_BYTES]);
 /* Load replaces the cached set. Save appends and syncs one record from a BONDED event.
  * A NULL path selects /sunstone/bt/bonds. Call from the application task. Returns 0 or a negated errno. */
 struct ss_fs;
