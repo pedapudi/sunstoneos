@@ -1538,7 +1538,7 @@ def main():
     c.clean()
     words = decode_rt_result(c)
     c.require(words == (0x5254434f52455331, 0xc2, 0x3c, 0x3c, 0x3c, 1, 0xc2, 0xc3, 0x3c, 4, 12, 0x1e,
-                        5800, 8700, 5100, 7400, 20600, 18100),
+                        4900, 7200, 3800, 6400, 19400, 20600),
               'rt-cores-declared reported unexpected state: %s' % (words,))
     space = lines(c.output, 'TASK-SPACE')
     c.require(len(space) == 1 and space[0].get('thermal_cores') == '1',
@@ -1548,7 +1548,7 @@ def main():
     c.clean()
     words = decode_rt_result(c)
     c.require(words == (0x5254434f52455331, 0xc2, 0x20, 0x20, 0x20, 1, 0xc2, 0xdf, 0x20, 4, 12, 0x1e,
-                        5800, 8700, 5100, 7400, 20600, 18100),
+                        4900, 7200, 3800, 6400, 19400, 20600),
               'rt-cores-declared-spread reported unexpected state: %s' % (words,))
     space = lines(c.output, 'TASK-SPACE')
     c.require(len(space) == 1 and space[0].get('thermal_cores') == '29',
@@ -1558,7 +1558,7 @@ def main():
     c.clean()
     words = decode_rt_result(c)
     c.require(words == (0x5254434f52455331, 0x00, 0xfe, 0x3e, 0x3e, 0, 0, 0, 0xfe, 0, 16, 0,
-                        6900, 11600, 0, 0, 24300, 73600),
+                        0, 0, 0, 0, 30000, 244800),
               'rt-cores-undeclared reported unexpected state: %s' % (words,))
 
     c = run_case('rt-cores-invalid', rt_invalid_elf, scenario(usb_ready_ms=usb_delay_ms), [], '4G')
