@@ -326,12 +326,13 @@ static int new_seed(void *ctx, uint8_t out[32])
 static void card_config(void *mode)
 {
     const char *phase = mode;
+    char board_name[SS_BOARD_NAME_MAX + 1] = {0};
     struct ssh_env env = {.alloc=alloc,.release=release,.entropy=new_seed};
     uint8_t seed[32];
     const bool prepare = !strcmp(phase, "prepare");
     const bool damage = !strcmp(phase, "damage");
     if (prepare || damage) {
-        assert(os_ssh_files_mount(FILE_SLOTS, FLUSH_BYTES, &env, NULL) == 1);
+        assert(os_ssh_files_mount(FILE_SLOTS, FLUSH_BYTES, &env, NULL, board_name) == 1);
         const struct ssh_fs *f = os_ssh_file_system();
         assert(!f->mkdir(f->ctx, "/sunstone"));
         assert(!f->mkdir(f->ctx, "/sunstone/ssh"));
@@ -343,13 +344,13 @@ static void card_config(void *mode)
             assert(fd >= 0 && f->write(f->ctx, fd, UINT64_MAX, "?", 1) == 1 && !f->close(f->ctx, fd));
         }
     } else if (!strcmp(phase, "session")) {
-        assert(os_ssh_files_mount(FILE_SLOTS, FLUSH_BYTES, &env, NULL) == 1);
+        assert(os_ssh_files_mount(FILE_SLOTS, FLUSH_BYTES, &env, NULL, board_name) == 1);
         const struct ssh_fs *f = os_ssh_file_system();
         assert(f->open(f->ctx, "/sunstone/ssh/host_key", SSH_FS_READ) == -EACCES);
         assert(f->open(f->ctx, "/SUNSTONE/SSH/HOST_KEY.TMP", SSH_FS_READ) == -EACCES);
         assert(!key_draws);
     } else {
-        int rc = os_ssh_files_mount(FILE_SLOTS, FLUSH_BYTES, &env, seed);
+        int rc = os_ssh_files_mount(FILE_SLOTS, FLUSH_BYTES, &env, seed, board_name);
         if (!strcmp(phase, "invalid")) {
             assert(rc == -(7 << 8 | EINVAL) && !key_draws && !writes);
             return;
