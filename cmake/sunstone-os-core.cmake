@@ -74,9 +74,12 @@ if(NOT SUNSTONE_A733_OS AND NOT SUNSTONE_A733_OS_CORE AND NOT SUNSTONE_A733_OS_H
 endif()
 include_guard(GLOBAL)
 # Every OS image links the returning lifetime and selects it at run time from the contract magic. A service whose
-# retirement is qualified only for that lifetime (the RAM-copy DMA service, the scanning radio station) and the GPU
-# qualification builds make an image that admits the returning lifetime alone (SUNSTONE_A733_OS_RETURN_ONLY).
+# retirement is qualified only for that lifetime (the RAM-copy DMA service) and the GPU qualification builds make an
+# image that admits the returning lifetime alone (SUNSTONE_A733_OS_RETURN_ONLY). The scanning radio station retires
+# only in the returning lifetime; a resident image never retires its services, so the station image admits the
+# returning and resident lifetimes and refuses only the supervised one (SUNSTONE_A733_OS_NO_SUPERVISED).
 set(os_return_only OFF)
+set(os_no_supervised OFF)
 set(os_usb_failure_test OFF)
 set(os_usb_return OFF)
 # The USB host diagnostics run in the returning lifetime with the registered host and Type-C retirement: the
@@ -95,8 +98,11 @@ if(SUNSTONE_APPLICATION STREQUAL "usb-empty-fail" OR SUNSTONE_APPLICATION STREQU
   set(os_usb_return ON)
   set(os_return_only ON)
 endif()
-if(SUNSTONE_A733_OS_DMA OR SUNSTONE_A733_OS_RADIO_SCAN OR SUNSTONE_A733_OS_GPU_RECOVERY_TEST OR SUNSTONE_A733_OS_GPU_BISECT)
+if(SUNSTONE_A733_OS_DMA OR SUNSTONE_A733_OS_GPU_RECOVERY_TEST OR SUNSTONE_A733_OS_GPU_BISECT)
   set(os_return_only ON)
+endif()
+if(SUNSTONE_A733_OS_RADIO_SCAN)
+  set(os_no_supervised ON)
 endif()
 if(SUNSTONE_A733_OS_GPU_RECOVERY_TEST AND
    (NOT SUNSTONE_A733_OS_GPU OR NOT SUNSTONE_APPLICATION STREQUAL "gpu-lifecycle"))
@@ -780,6 +786,7 @@ target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_APPLICAT
   "$<$<BOOL:${os_usb_failure_test}>:SUNSTONE_A733_USB_FAILURE_TEST=1>"
   "$<$<BOOL:${os_usb_return}>:SUNSTONE_A733_USB_RETURN=1>"
   "$<$<BOOL:${os_return_only}>:SUNSTONE_A733_OS_RETURN_ONLY=1>"
+  "$<$<BOOL:${os_no_supervised}>:SUNSTONE_A733_OS_NO_SUPERVISED=1>"
   "$<$<BOOL:${SUNSTONE_GPU_FAST_TIMING}>:SUNSTONE_GPU_FAST_TIMING=1>"
   "$<$<BOOL:${SUNSTONE_NPU_WAKE_TIMING}>:SUNSTONE_NPU_WAKE_TIMING=1>"
   "$<$<BOOL:${SUNSTONE_ACCEL_PLL_WATCH}>:SUNSTONE_ACCEL_PLL_WATCH=1>"

@@ -85,7 +85,7 @@ struct ss_grant {
     uint32_t capture_frames;        /* I2S: exact frames; headset: profile-derived maximum; 0 without capture */
     uint32_t npu_core;              /* the core whose task may use the NPU queue (SS_NPU_CORE_NONE without it): the main core on the
                                      * A55 cluster, else a worker core, on which the application creates its producer task */
-    uint64_t finish_by_us;          /* counter microseconds; 0 when resident */
+    uint64_t finish_by_us;          /* counter microseconds; 0 in a resident session whose run has no bound */
 };
 
 /* Optional composition of trusted GPU submitters in the application
@@ -432,7 +432,8 @@ int ss_input_dropped(uint64_t *events);
 void ss_usb_wait(uint32_t wait_us);
 /* Application tasks: wait to an absolute microsecond deadline in the
  * ss_counter_ticks()/24 epoch, clipped to the granted work finish. A deadline
- * at or before the current time returns at once. The main task and workers on
+ * at or before the current time returns at once. In a resident session
+ * without a finish time (finish_by_us 0), UINT64_MAX waits without one. The main task and workers on
  * CPUs with local deadline timers use a precise timer. An unregistered worker
  * on a CPU without one rounds its timeout up past the deadline to a kernel tick. Wake hints
  * may return early; recheck the operation after each return. An exhausted

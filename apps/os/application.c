@@ -283,6 +283,9 @@ void os_application_usb_changed(void)
  * predicate or reaches the task through its notification. */
 static int application_wait_event(uint64_t until,int (*ready)(void *),void *context,unsigned wake_on_time)
 {
+    /* No wait outlasts the session. A resident session's deadline lies beyond every counter value (apps/board/main.c),
+     * so there UINT64_MAX waits without a deadline. */
+    if(until>board.session.deadline_us)until=board.session.deadline_us;
     struct os_waiter self={.task=xTaskGetCurrentTaskHandle(),.wake_on_time=wake_on_time};
     const int is_main=self.task==main_task;
     if(is_main){

@@ -1337,6 +1337,21 @@ static void station_poll(struct board_radio *r)
 #undef SAMPLING
 #undef SAMPLE_US
 }
+/* The serve stage's bound when the application names none (SUNSTONE_NET_CALL_DISCOVER_SSH's serve_until). A session
+ * that ends keeps the startup deadline, so a returning run's application still finishes inside its own time. A
+ * resident session never ends (its deadline lies beyond every counter value): its station serves for the radio's
+ * lifetime, which is the same, until power-off or the application's END_SERVE. */
+#ifdef SUNSTONE_A733_OS
+#include "a733_board_application.h"
+unsigned board_session_lifetime(void);  /* apps/os/sealed.c */
+#endif
+static uint64_t serve_bound(const struct board_radio *r)
+{
+#ifdef SUNSTONE_A733_OS
+    if(board_session_lifetime()==A733_LIFETIME_RESIDENT)return r->platform.config.lifetime_deadline_us;
+#endif
+    return r->config.startup_deadline_us;
+}
 /* The address stage once the network has started. The client's resolve waits in the network task for the lease and
  * then queries the leased DNS server. When it has replied and the data stage has ended, the network parks (no
  * DHCPRELEASE is sent, so the lease expires on the server); the session then returns to the management layer and the
@@ -2159,7 +2174,7 @@ static enum board_radio_result poll_once(struct board_radio *r)
                  * data stage's bound is the startup deadline; the runtime lease renews inside it. */
                 if(!r->address_started){
                     r->address_started=1;r->operation_deadline=r->config.data?r->config.startup_deadline_us:
-                        r->config.serve?r->config.startup_deadline_us:bounded_deadline(r,now,r->config.address_timeout_us);
+                        r->config.serve?serve_bound(r):bounded_deadline(r,now,r->config.address_timeout_us);
                 }
                 /* The network attaches once the transport is idle and the owner holds the words for the network's
                  * secret; until then each pass tries again. */
