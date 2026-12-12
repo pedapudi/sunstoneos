@@ -85,6 +85,15 @@ struct interval_summary {
     uint8_t requested, started, closed, reply_failed, command_status;
     uint16_t requested_interval;
 };
+/* RX per-event inter-packet pacing (2.5 ms = 60,000 ticks at 24 MHz splits
+ * within-event 2M packets from inter-event gaps) and TX NOCP/credit stalls. */
+enum { LE_EVENT_GAP_TICKS = 60000u };
+struct pacing_summary {
+    uint64_t rx_in_event_sum_ticks, rx_in_event_max_ticks;
+    uint64_t rx_gap_sum_ticks, rx_gap_max_ticks;
+    uint32_t rx_events, rx_in_event_count, rx_gap_count, rx_burst_max;
+    uint32_t tx_nocp_events, tx_nocp_packets, tx_credit_stalls, tx_slot_stalls;
+};
 #endif
 struct bluetooth_check_result {
     struct ss_radio_status radio;
@@ -96,6 +105,7 @@ struct bluetooth_check_result {
     struct receive_latency scan_latency, notification_latency;
     struct stream_summary stream;
     struct interval_summary exact;
+    struct pacing_summary pacing;
 #endif
 };
 _Static_assert(sizeof(struct peer_input) == 96, "the input tools/bluetooth_peer.py writes");
@@ -105,7 +115,8 @@ _Static_assert(sizeof(struct link_summary) == 152, "the link summary layout of a
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
 _Static_assert(offsetof(struct bluetooth_check_result, stream) == 712, "original Bluetooth measurement result size");
 _Static_assert(offsetof(struct bluetooth_check_result, exact) == 776, "Bluetooth stream result size");
-_Static_assert(sizeof(struct bluetooth_check_result) == 808, "Bluetooth exact interval result size");
+_Static_assert(offsetof(struct bluetooth_check_result, pacing) == 808, "Bluetooth exact interval result size");
+_Static_assert(sizeof(struct bluetooth_check_result) == 872, "Bluetooth exact interval with pacing result size");
 #else
 _Static_assert(sizeof(struct bluetooth_check_result) == 400, "bluetooth-check result size is the --result-bytes of its session");
 #endif
@@ -116,8 +127,9 @@ static const struct peer_input *in;
 static unsigned link;
 static uint16_t expected_seq;
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
-static uint32_t timing_generation;
+static uint32_t timing_generation, rx_cur_burst;
 static uint16_t current_latency;
+static uint64_t rx_prev_ticks;
 #endif
 /* The peer's address, kept only from its report to the connection request. */
 static struct { uint8_t address[6], type; } target;
@@ -164,6 +176,27 @@ static void notification(const struct ss_ble_event *e)
 {
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
     measure_receive(&result.notification_latency, e);
+    if (!rx_prev_ticks) {
+        result.pacing.rx_events = 1;
+        rx_cur_burst = 1;
+        result.pacing.rx_burst_max = 1;
+    } else {
+        const uint64_t gap = e->received_ticks - rx_prev_ticks;
+        if (gap >= LE_EVENT_GAP_TICKS) {
+            ++result.pacing.rx_events;
+            ++result.pacing.rx_gap_count;
+            result.pacing.rx_gap_sum_ticks += gap;
+            if (gap > result.pacing.rx_gap_max_ticks) result.pacing.rx_gap_max_ticks = gap;
+            rx_cur_burst = 1;
+        } else {
+            ++result.pacing.rx_in_event_count;
+            result.pacing.rx_in_event_sum_ticks += gap;
+            if (gap > result.pacing.rx_in_event_max_ticks) result.pacing.rx_in_event_max_ticks = gap;
+            ++rx_cur_burst;
+            if (rx_cur_burst > result.pacing.rx_burst_max) result.pacing.rx_burst_max = rx_cur_burst;
+        }
+    }
+    rx_prev_ticks = e->received_ticks;
 #endif
     struct link_summary *l = &result.link;
     ++l->notifications;
@@ -401,6 +434,8 @@ static int exact_interval(uint64_t until)
 static void write_stream(uint64_t until)
 {
     struct stream_summary *s = &result.stream;
+    struct ss_ble_tx_pacing before = {0}, after = {0};
+    (void)ss_ble_tx_pacing(&before);
     const uint64_t started = now();
     uint8_t packet[STREAM_CHUNK];
     for (unsigned seq = 0; seq < STREAM_COUNT; ++seq) {
@@ -416,6 +451,12 @@ static void write_stream(uint64_t until)
         s->command_bytes += length;
     }
     s->command_us = now() - started;
+    if (ss_ble_tx_pacing(&after) == 1) {
+        result.pacing.tx_nocp_events = after.nocp_events - before.nocp_events;
+        result.pacing.tx_nocp_packets = after.nocp_packets - before.nocp_packets;
+        result.pacing.tx_credit_stalls = after.credit_stalls - before.credit_stalls;
+        result.pacing.tx_slot_stalls = after.slot_stalls - before.slot_stalls;
+    }
 }
 #endif
 static void exchange(uint64_t until)

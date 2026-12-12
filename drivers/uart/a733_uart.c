@@ -103,8 +103,6 @@ static int write_reg(struct a733_uart *u, unsigned off, uint32_t v)
  * around every access. Each access still faults on an uncertain result. */
 static int fifo_read(struct a733_uart *u, unsigned off, uint32_t *v)
 { return u->ops.read32(u->context, u->plan.base + off, v) == 1 || fault_reason(u, A733_UART_ERROR_READ); }
-static int fifo_write(struct a733_uart *u, unsigned off, uint32_t v)
-{ return u->ops.write32(u->context, u->plan.base + off, v) == 1 || fault_reason(u, A733_UART_ERROR_WRITE); }
 int a733_uart_begin(struct a733_uart *u, const struct a733_uart_ops *ops, void *context,
                     const struct a733_uart_format *format, uint64_t deadline)
 {
@@ -201,16 +199,33 @@ static int service(struct a733_uart *u, struct a733_uart_byte *rx, size_t rn,
         if (!timed && !clock_ok(u)) return u->state;
         /* Do not clear the next byte's line flags without a destination. */
         const unsigned receive_budget = irq == 2 ? u->plan.fifo_bytes : budget;
-        for (unsigned n = 0; n < receive_budget && r->received < rn; ++n) {
-            if (!fifo_read(u, LSR, &v)) return u->state;
-            r->errors |= v & ERRORS; u->errors |= v & ERRORS;
+        const size_t limit = receive_budget < rn ? receive_budget : rn;
+        int (*const rd)(void *, uint64_t, uint32_t *) = u->ops.read32;
+        void *const ctx = u->context;
+        const uint64_t lsr_addr = u->plan.base + LSR;
+        const uint64_t rbr_addr = u->plan.base + RBR;
+        const unsigned rs485 = u->mode == A733_UART_MODE_RS485;
+        size_t rec = 0;
+        uint32_t errs = 0;
+        while (rec < limit) {
+            if (rd(ctx, lsr_addr, &v) != 1) {
+                r->received = rec; r->errors |= errs; u->errors |= errs;
+                fault_reason(u, A733_UART_ERROR_READ);
+                return u->state;
+            }
+            errs |= v & ERRORS;
             if (!(v & 1u)) break;
-            if (!fifo_read(u, RBR, &data)) return u->state;
+            if (rd(ctx, rbr_addr, &data) != 1) {
+                r->received = rec; r->errors |= errs; u->errors |= errs;
+                fault_reason(u, A733_UART_ERROR_READ);
+                return u->state;
+            }
             /* RS485 9-bit receive returns the address bit in RBR bit 8. */
             uint8_t status = (uint8_t)(v & ERRORS);
-            if (u->mode == A733_UART_MODE_RS485) status |= (uint8_t)((data >> 8) & A733_UART_NINTH_BIT);
-            rx[r->received++] = (struct a733_uart_byte){(uint8_t)data, status};
+            if (rs485) status |= (uint8_t)((data >> 8) & A733_UART_NINTH_BIT);
+            rx[rec++] = (struct a733_uart_byte){(uint8_t)data, status};
         }
+        r->received = rec; r->errors |= errs; u->errors |= errs;
         if (!clock_ok(u)) return u->state;
         timed = 1;
     }
@@ -225,15 +240,31 @@ static int service(struct a733_uart *u, struct a733_uart_byte *rx, size_t rn,
         if (tn) {
             if (!timed && !clock_ok(u)) return u->state;
             const unsigned transmit_budget = irq == 2 ? u->plan.fifo_bytes : budget;
-            for (unsigned n = 0; n < transmit_budget && r->transmitted < tn; ++n) {
-                if (!fifo_read(u, USR, &v)) return u->state;
+            const size_t limit = transmit_budget < tn ? transmit_budget : tn;
+            int (*const rd)(void *, uint64_t, uint32_t *) = u->ops.read32;
+            int (*const wr)(void *, uint64_t, uint32_t) = u->ops.write32;
+            void *const ctx = u->context;
+            const uint64_t usr_addr = u->plan.base + USR;
+            const uint64_t thr_addr = u->plan.base + THR;
+            /* As in sunxi-uart-ng, the 9-bit transmitter takes the
+             * ninth bit in THR bit 8 from the even-parity select. */
+            const uint32_t ninth = u->mode == A733_UART_MODE_RS485 && (u->plan.lcr & 0x10u) ? 0x100u : 0;
+            size_t sent = 0;
+            while (sent < limit) {
+                if (rd(ctx, usr_addr, &v) != 1) {
+                    r->transmitted = sent;
+                    fault_reason(u, A733_UART_ERROR_READ);
+                    return u->state;
+                }
                 if (!(v & 2u)) break;
-                /* As in sunxi-uart-ng, the 9-bit transmitter takes the
-                 * ninth bit in THR bit 8 from the even-parity select. */
-                uint32_t ninth = u->mode == A733_UART_MODE_RS485 && (u->plan.lcr & 0x10u) ? 0x100u : 0;
-                if (!fifo_write(u, THR, tx[r->transmitted] | ninth)) return u->state;
-                ++r->transmitted;
+                if (wr(ctx, thr_addr, tx[sent] | ninth) != 1) {
+                    r->transmitted = sent;
+                    fault_reason(u, A733_UART_ERROR_WRITE);
+                    return u->state;
+                }
+                ++sent;
             }
+            r->transmitted = sent;
             if (!clock_ok(u)) return u->state;
         }
         ier = (u->ier & ~2u) | (r->transmitted < tn ? 2u : 0u);

@@ -193,6 +193,10 @@ static struct {
     struct ss_bluetooth_status totals;
     struct bt_gatts_result response;
     struct server_request set;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    uint32_t slot_stalls;
+    _Atomic uint32_t pacing_nocp_events, pacing_nocp_packets, pacing_credit_stalls, pacing_slot_stalls;
+#endif
     uint32_t next_token;
 } ble;
 static struct link *link_at(unsigned i)
@@ -232,8 +236,11 @@ static uint64_t lease_now(void)
 }
 static uint32_t rd(uintptr_t a){return a733_mmio_read32_dsb_sy_both(a);}
 static void wr(uintptr_t a,uint32_t v){a733_mmio_write32_dsb_sy_both(a,v);}
-static int uart_read(void *c,uintptr_t a,uint32_t *v){(void)c;*v=rd(a);return 1;}
-static int uart_write(void *c,uintptr_t a,uint32_t v){(void)c;wr(a,v);return 1;}
+/* UART1 is mapped Device-nGnRnE; accesses to its single register page stay in
+ * program order without per-byte barriers. Callers fence at setup, teardown
+ * and serve() / GIC boundaries with a733_mmio_dsb_sy(). */
+static int uart_read(void *c,uintptr_t a,uint32_t *v){(void)c;*v=a733_mmio_read32(a);return 1;}
+static int uart_write(void *c,uintptr_t a,uint32_t v){(void)c;a733_mmio_write32(a,v);return 1;}
 static int uart_now(void *c,uint64_t *t){(void)c;*t=now_us();return 1;}
 static const struct a733_uart_ops uart_ops={uart_read,uart_write,uart_now};
 /* The image selects the service; the session's radio grant starts it. */
@@ -392,6 +399,7 @@ static void teardown(void)
         taskEXIT_CRITICAL();
         if(s<0||s==A733_UART_FAULT||(s==A733_UART_DRAINING&&!settle(drained,wall))||u->state!=A733_UART_DRAINED)
             {note(F_CLOSE_LINE,0x100u|(uint32_t)u->state);bt.phase=RETAINED;return;}
+        a733_mmio_dsb_sy();
     }
     const struct a733_uart_port_data *d=a733_uart_port_data(PORT);
     if(bt.stage>=S_GATE){
@@ -552,6 +560,7 @@ static void open_port(void)
      * does (hciattach.c:1242). */
     taskENTER_CRITICAL();
     s=a733_uart_flush(&bt.uart,now_us()+CALL_US);
+    a733_mmio_dsb_sy();
     taskEXIT_CRITICAL();
     if(s!=A733_UART_READY)ABANDON(F_FLUSH,(uint32_t)s&0xff);
     bt.wake_at=now_us()+WAKE_GAP_US;
@@ -1010,6 +1019,9 @@ static int send_att_client(unsigned i,const uint8_t *p,size_t n)
         const int sent=bt_le_send(&ble.le,i,BT_LE_CID_ATT,slots[k],p,n);
         if(sent)return sent;
     }
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    ++ble.slot_stalls;
+#endif
     return 0;
 }
 static void server_confirmation(unsigned i,struct link *k)
@@ -1304,17 +1316,18 @@ static void link_service(unsigned i,uint64_t now)
             if(!p||!att_in(i,p,n))break;
             bt_le_receive_release(&ble.le,i);
         }
-        /* A read's value and the end of an operation, which need no PDU. */
+        size_t n;
+        const uint8_t *request=bt_gatt_request(&k->gatt,&n);
+        if(request&&send_att_client(i,request,n)==1){
+            bt_gatt_sent(&k->gatt);k->att_by=now+ATT_TIMEOUT_US;
+        }
+        /* A read's value and the end of an operation (including Write Command
+         * just queued above), which need no incoming PDU. */
         while((k->gatt.state==BT_GATT_VALUE||k->gatt.state==BT_GATT_DONE)&&data_room()){
             e=slot(0,i);
             if(bt_gatt_response(&k->gatt,0,0,e)!=1)break;
             if(e->type==SS_BLE_EVENT_GATT_DONE)atomic_store_explicit(&k->gatt_busy,0,memory_order_release);
             e->link=(uint8_t)i;push();
-        }
-        size_t n;
-        const uint8_t *request=bt_gatt_request(&k->gatt,&n);
-        if(request&&send_att_client(i,request,n)==1){
-            bt_gatt_sent(&k->gatt);k->att_by=now+ATT_TIMEOUT_US;
         }
         if((bt_gatt_waiting(&k->gatt)&&now>=k->att_by)||(k->request_by&&now>=k->request_by)||
            (k->indication_by&&now>=k->indication_by)){
@@ -1363,6 +1376,12 @@ static void publish_counts(void)
     s->frames_overflow=t->frames_overflow;s->signal_replies=t->signal_replies;s->smp_replies=t->smp_replies;
     for(unsigned i=0;i<ble.le.count;++i)link_totals(&link_at(i)->le,s);
     s->le_acl_length=ble.le.acl_length;s->le_acl_packets=(uint16_t)ble.le.acl_capacity;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    atomic_store_explicit(&ble.pacing_nocp_events,ble.le.nocp_events,memory_order_relaxed);
+    atomic_store_explicit(&ble.pacing_nocp_packets,ble.le.nocp_packets,memory_order_relaxed);
+    atomic_store_explicit(&ble.pacing_credit_stalls,ble.le.credit_stalls,memory_order_relaxed);
+    atomic_store_explicit(&ble.pacing_slot_stalls,ble.slot_stalls,memory_order_release);
+#endif
 }
 
 /* --- service ------------------------------------------------------------------------------------------------------- */
@@ -1425,6 +1444,7 @@ static void serve(void)
 {
     (void)atomic_exchange_explicit(&bt.pending,0,memory_order_acquire);
     atomic_store_explicit(&ble.blocked,0,memory_order_relaxed);
+    a733_mmio_dsb_sy();
     /* Identification and configuration together are bounded like Linux's whole initialization (IDENTIFY_US). */
     const uint64_t bound=bt.phase==IDENTIFYING||bt.phase==CONFIGURING?bt.identify_by:board.session.deadline_us;
     unsigned looked=0;
@@ -1497,6 +1517,7 @@ static void serve(void)
         atomic_store_explicit(&ble.blocked,1,memory_order_seq_cst);
         looked=1;
     }
+    a733_mmio_dsb_sy();
     if(ble.declared)publish_counts();
     if(ble.pushed){ble.pushed=0;wake_reader();}
     /* The interrupt masks itself; the line is rearmed once the transport can take bytes again. A level still asserted
@@ -2019,3 +2040,14 @@ int ss_ble_event(struct ss_ble_event *e)
     if(atomic_exchange_explicit(&ble.blocked,0,memory_order_seq_cst))wake_owner();
     return 1;
 }
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+int ss_ble_tx_pacing(struct ss_ble_tx_pacing *out)
+{
+    if(!out||!granted()||!&ss_ble||!ble.declared)return 0;
+    out->slot_stalls=atomic_load_explicit(&ble.pacing_slot_stalls,memory_order_acquire);
+    out->nocp_events=atomic_load_explicit(&ble.pacing_nocp_events,memory_order_relaxed);
+    out->nocp_packets=atomic_load_explicit(&ble.pacing_nocp_packets,memory_order_relaxed);
+    out->credit_stalls=atomic_load_explicit(&ble.pacing_credit_stalls,memory_order_relaxed);
+    return 1;
+}
+#endif

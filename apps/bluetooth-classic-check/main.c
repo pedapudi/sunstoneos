@@ -36,14 +36,23 @@ struct speed_result {
 };
 _Static_assert(sizeof(struct speed_result) == 632, "host measurement layout");
 
+static uint8_t stream_byte(uint32_t index)
+{
+    const uint32_t bits = (index * UINT32_C(2654435761)) ^ ((index >> 8) * UINT32_C(2246822519));
+    return (uint8_t)(bits >> 24);
+}
+
 static int stream_matches(const uint8_t *data, uint32_t start, size_t bytes)
 {
-    for (size_t i = 0; i < bytes; ++i) {
-        const uint32_t index = start + (uint32_t)i;
-        const uint32_t bits = (index * UINT32_C(2654435761)) ^ ((index >> 8) * UINT32_C(2246822519));
-        if (data[i] != (uint8_t)(bits >> 24)) return 0;
-    }
+    for (size_t i = 0; i < bytes; ++i)
+        if (data[i] != stream_byte(start + (uint32_t)i)) return 0;
     return 1;
+}
+
+static void stream_fill(uint8_t *data, uint32_t start, size_t bytes)
+{
+    for (size_t i = 0; i < bytes; ++i)
+        data[i] = stream_byte(start + (uint32_t)i);
 }
 #endif
 
@@ -74,17 +83,39 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
      * accepting its terminal event. */
     const uint64_t connect_by = deadline - LINK_CLOSE_US;
     uint32_t expected_serial = sizeof(serial_payload);
+    uint32_t expected_tx = sizeof(serial_payload);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    uint32_t tx_stream = 0, tx_queued = 0, tx_mtu = 0;
+    uint32_t tx_inflight[8] = {0};
+    unsigned tx_head = 0, tx_tail = 0;
+    static uint8_t tx_frame[SS_CLASSIC_SPP_FRAME_MAX];
+#endif
     if (input->profile != SS_CLASSIC_HID && input->profile != SS_CLASSIC_SPP &&
         input->profile != (SS_CLASSIC_HID | DEVICE_INITIATES_HID))
         ss_fail(2);
     result.profile = input->profile & ~DEVICE_INITIATES_HID;
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
     if (grant->region_count > 1) {
-        if (grant->regions[1].bytes != sizeof(speed.expected) || result.profile != SS_CLASSIC_SPP)
+        if (result.profile != SS_CLASSIC_SPP) ss_fail(2);
+        if (grant->regions[1].bytes == sizeof(speed.expected)) {
+            memcpy(&speed.expected, grant->regions[1].base, sizeof(speed.expected));
+            if (!speed.expected) ss_fail(2);
+            expected_serial = speed.expected;
+        } else if (grant->regions[1].bytes == 2u * sizeof(speed.expected)) {
+            uint32_t counts[2] = {0};
+            memcpy(counts, grant->regions[1].base, sizeof(counts));
+            if ((counts[0] != 0) == (counts[1] != 0)) ss_fail(2);
+            if (counts[0]) {
+                speed.expected = counts[0];
+                expected_serial = counts[0];
+            } else {
+                speed.expected = counts[1];
+                tx_stream = counts[1];
+                expected_tx = counts[1];
+            }
+        } else {
             ss_fail(2);
-        memcpy(&speed.expected, grant->regions[1].base, sizeof(speed.expected));
-        if (!speed.expected) ss_fail(2);
-        expected_serial = speed.expected;
+        }
     }
 #endif
 
@@ -140,9 +171,17 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
                     speed.request_us = now() - started;
                 }
 #endif
-                if (result.profile == SS_CLASSIC_SPP &&
-                    ss_classic_send(serial_payload, sizeof(serial_payload), deadline - now()) != 1)
-                    result.status = 9;
+                if (result.profile == SS_CLASSIC_SPP) {
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+                    if (tx_stream) {
+                        const size_t mtu = ss_classic_tx_mtu();
+                        if (!mtu || mtu > sizeof(tx_frame)) result.status = 9;
+                        else tx_mtu = (uint32_t)mtu;
+                    } else
+#endif
+                        if (ss_classic_send(serial_payload, sizeof(serial_payload), deadline - now()) != 1)
+                            result.status = 9;
+                }
                 break;
             case SS_CLASSIC_HID_REPORT:
                 if (event->length == sizeof(keyboard) && !memcmp(event->data, keyboard, sizeof(keyboard)))
@@ -155,7 +194,7 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
                 break;
             case SS_CLASSIC_SPP_DATA:
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
-                if (speed.expected) {
+                if (speed.expected && !tx_stream) {
                     if (!event->length || event->length > expected_serial - result.serial_in ||
                         !stream_matches(event->data, result.serial_in, event->length)) {
                         result.status = 11;
@@ -174,9 +213,25 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
                     memcmp(event->data, serial_payload, sizeof(serial_payload)))
                     result.status = 11;
                 result.serial_in += (uint32_t)event->length;
-                result.data_us = now() - started;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+                if (!tx_stream)
+#endif
+                    result.data_us = now() - started;
                 break;
             case SS_CLASSIC_TRANSMITTED:
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+                if (tx_stream) {
+                    if (tx_head == tx_tail) { result.status = 9; break; }
+                    const uint32_t chunk = tx_inflight[tx_tail++ & 7u];
+                    result.data_us = now() - started;
+                    if (!result.serial_out) {
+                        speed.first_bytes = chunk;
+                        speed.first_us = result.data_us;
+                    }
+                    result.serial_out += chunk;
+                    break;
+                }
+#endif
                 result.serial_out += sizeof(serial_payload);
                 break;
             case SS_CLASSIC_DISCONNECTED:
@@ -199,9 +254,24 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
             if (ss_classic_event_release(event) != 1) result.status = 13;
             if (result.status) break;
         }
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        while (!result.status && tx_stream && tx_mtu && result.connected && !closing &&
+               tx_queued < tx_stream && tx_head - tx_tail < 8u) {
+            const uint64_t at = now();
+            if (at >= deadline) { result.status = 9; break; }
+            const uint32_t remaining = tx_stream - tx_queued;
+            const uint32_t chunk = remaining < tx_mtu ? remaining : tx_mtu;
+            stream_fill(tx_frame, tx_queued, chunk);
+            const int sent = ss_classic_send(tx_frame, chunk, deadline - at);
+            if (sent < 0) { result.status = 9; break; }
+            if (!sent) break;
+            tx_inflight[tx_head++ & 7u] = chunk;
+            tx_queued += chunk;
+        }
+#endif
         const int complete = result.profile == SS_CLASSIC_HID ?
             result.descriptor && result.keyboard && result.gamepad :
-            result.serial_in == expected_serial && result.serial_out == sizeof(serial_payload);
+            result.serial_in == expected_serial && result.serial_out == expected_tx;
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
         if (complete && !closing && speed.expected && ss_bluetooth_measurement(&speed.after) != 1)
             result.status = 16;
@@ -217,7 +287,7 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
     if (!result.status && (!result.disconnected || !result.encrypted || !result.bonded ||
         (result.profile == SS_CLASSIC_HID && (!result.descriptor || !result.keyboard || !result.gamepad)) ||
         (result.profile == SS_CLASSIC_SPP && (result.serial_in != expected_serial ||
-                                            result.serial_out != sizeof(serial_payload)))))
+                                            result.serial_out != expected_tx))))
         result.status = 15;
     result.elapsed_us = now() - started;
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE

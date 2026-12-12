@@ -15,6 +15,7 @@ MEASUREMENT = struct.Struct('<2I6Q20Q')
 LATENCY = struct.Struct('<6Q')
 STREAM = struct.Struct('<11H4B4H2x4I4xQ')
 EXACT = struct.Struct('<2I8H5BxH')
+PACING = struct.Struct('<4Q8I')
 MEASUREMENT_PATHS = ('fifo', 'hci-event', 'hci-acl', 'owner-event', 'owner-acl')
 CONTROLLER_BYTES = RADIO.size + BLUETOOTH.size
 INPUT_BYTES = 96
@@ -177,6 +178,23 @@ def exact_interval(values):
             'started': bool(started), 'closed': bool(closed)}
 
 
+def pacing(values):
+    (in_sum, in_max, gap_sum, gap_max, rx_events, in_count, gap_count, burst_max,
+     nocp_events, nocp_packets, credit_stalls, slot_stalls) = values
+    return {
+        'rx_events': rx_events, 'rx_burst_max': burst_max,
+        'rx_in_event_count': in_count,
+        'rx_in_event_mean_us': (in_sum / (24 * in_count)) if in_count else None,
+        'rx_in_event_max_us': (in_max / 24) if in_count else None,
+        'rx_gap_count': gap_count,
+        'rx_gap_mean_us': (gap_sum / (24 * gap_count)) if gap_count else None,
+        'rx_gap_max_us': (gap_max / 24) if gap_count else None,
+        'tx_nocp_events': nocp_events, 'tx_nocp_packets': nocp_packets,
+        'tx_packets_per_nocp': (nocp_packets / nocp_events) if nocp_events else None,
+        'tx_credit_stalls': credit_stalls, 'tx_slot_stalls': slot_stalls,
+    }
+
+
 def decode(payload):
     """Decode the result based on the native mode's structure size."""
     if len(payload) == CONTROLLER_BYTES + PERIPHERAL.size:
@@ -185,9 +203,11 @@ def decode(payload):
     measured_size = size + MEASUREMENT.size + 2 * LATENCY.size
     stream_size = measured_size + STREAM.size
     exact_size = stream_size + EXACT.size
-    if len(payload) not in (size, measured_size, stream_size, exact_size):
+    pacing_size = exact_size + PACING.size
+    if len(payload) not in (size, measured_size, stream_size, exact_size, pacing_size):
         raise ValueError(f'bluetooth-check result is {len(payload)} bytes. Expected {size}, '
-                         f'{measured_size}, {stream_size}, {exact_size} or {CONTROLLER_BYTES + PERIPHERAL.size}.')
+                         f'{measured_size}, {stream_size}, {exact_size}, {pacing_size} or '
+                         f'{CONTROLLER_BYTES + PERIPHERAL.size}.')
     reports, found, address_type, done_status = SCAN.unpack_from(payload, CONTROLLER_BYTES)
     if found > 1 or address_type > 1:
         raise ValueError('bluetooth-check scan summary has an invalid field.')
@@ -199,8 +219,10 @@ def decode(payload):
         result['measurement'] = measurement(payload, size)
     if len(payload) >= stream_size:
         result['stream'] = stream(STREAM.unpack_from(payload, measured_size))
-    if len(payload) == exact_size:
+    if len(payload) >= exact_size:
         result['exact_interval'] = exact_interval(EXACT.unpack_from(payload, stream_size))
+    if len(payload) == pacing_size:
+        result['pacing'] = pacing(PACING.unpack_from(payload, exact_size))
     return result
 
 

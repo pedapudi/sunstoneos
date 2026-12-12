@@ -471,12 +471,21 @@ static int completed(struct bt_le *le,const uint8_t *p,unsigned n)
 {
     const unsigned count=p[2];
     if(n!=1+4*count)return fault(le);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    unsigned credited=0;
+#endif
     for(unsigned k=0;k<count;++k){
         const unsigned i=find(le,le16(p+3+4*k)&0xfffu),done=le16(p+5+4*k);
         if(i==NO_LINK){++le->unknown;continue;}
         if(done>at(le,i)->unacked)return fault(le);
         at(le,i)->unacked-=done;le->acl_credits+=done;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        credited+=done;
+#endif
     }
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    if(credited){++le->nocp_events;le->nocp_packets+=credited;le->credit_stalled=0;}
+#endif
     return 1;
 }
 /* The controller discards the link's unacknowledged packets and frees their buffers (Vol 4 Part E 4.3): the credits
@@ -906,15 +915,28 @@ int bt_le_advance(struct bt_le *le,uint64_t now)
                 if(at(le,i)->state==BT_LE_CONNECTED&&transport_command(le,i,now)<0)return -1;
     }
     /* One packet at a time, the links in turn. */
-    if(!le->sending&&le->acl_credits&&t->tx_offset==t->tx_length)
-        for(unsigned k=0;k<le->count;++k){
-            const unsigned i=(le->next_tx+k)%le->count;
-            const struct bt_le_link *l=at(le,i);
-            if(l->state!=BT_LE_CONNECTED||l->tx_head==l->tx_tail)continue;
-            if(send_packet(le,i,now)<0)return -1;
-            le->next_tx=i+1;
-            break;
+    if(!le->sending&&t->tx_offset==t->tx_length){
+        if(le->acl_credits){
+            for(unsigned k=0;k<le->count;++k){
+                const unsigned i=(le->next_tx+k)%le->count;
+                const struct bt_le_link *l=at(le,i);
+                if(l->state!=BT_LE_CONNECTED||l->tx_head==l->tx_tail)continue;
+                if(send_packet(le,i,now)<0)return -1;
+                le->next_tx=i+1;
+                break;
+            }
         }
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        else if(!le->credit_stalled){
+            for(unsigned k=0;k<le->count;++k){
+                const struct bt_le_link *l=at(le,k);
+                if(l->state==BT_LE_CONNECTED&&l->tx_head!=l->tx_tail){
+                    ++le->credit_stalls;le->credit_stalled=1;break;
+                }
+            }
+        }
+#endif
+    }
     return 1;
 }
 const uint8_t *bt_le_receive(const struct bt_le *le,unsigned i,size_t *n)

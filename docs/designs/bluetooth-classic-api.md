@@ -59,9 +59,14 @@ RFCOMM opening refusal closes the L2CAP channel and ACL link, then reports
 Borrow an event with `ss_classic_event` and release it with
 `ss_classic_event_release`. An application can copy the data before release
 if it needs to retain a report. Releasing a bond event clears its key from
-the queue. The application submits a HID output report or one SPP frame
-with `ss_classic_send`. After the controller retires the frame, the owner
-publishes its completion. Disconnect waits for channel and ACL retirement.
+the queue. The application submits a HID output report or an SPP frame with
+`ss_classic_send`, sizing frames to the negotiated maximum returned by
+`ss_classic_tx_mtu()` once `SS_CLASSIC_CONNECTED` arrives. For SPP, once the
+owner copies the frame into an RFCOMM transmit slot, `ss_classic_send` accepts
+the next frame while earlier frames remain in flight (up to `BT_RFCOMM_DATA`
+frames concurrently), and the owner publishes `SS_CLASSIC_TRANSMITTED` in
+order as the controller retires each frame. Disconnect waits for channel and
+ACL retirement.
 
 The HID adaptation uses ESP-IDF v5.5.1 Bluedroid's HIDP dispatch and connection
 order. The assigned channels and their connection order follow HID Profile
@@ -123,8 +128,10 @@ reports, serial bytes and disconnect events. The source-level host check
 exercises SDP record validation, HID channel and report handling, transmission
 and close, and selection of an RFCOMM server channel.
 
-The SPP fixture can measure an ordered receive stream from BlueZ and
-the HCI and ACL dispatch costs on core 0. It declares
+The SPP fixture can measure an ordered receive stream from BlueZ (a 4-byte
+second input holding the receive byte count) or an ordered transmit stream to
+BlueZ (an 8-byte second input holding zero and the transmit byte count), along
+with the HCI and ACL dispatch costs on core 0. It declares
 `SS_CLASSIC_SPP_FRAME_MAX` payload bytes and checks the transferred content.
 SPP derives its receive MTU from the application's payload declaration,
 the L2CAP PDU store, the controller's reported ACL limit and the installed

@@ -142,6 +142,156 @@ static void sink_cancellation(void)
     assert(cancel_sink() == 0 && classic.state == OPENING);
 }
 
+int os_classic_audio_send(uint8_t *data, size_t bytes, uint64_t by)
+{
+    (void)data; (void)bytes; (void)by;
+    assert(!"SPP test must not call audio send");
+    return -1;
+}
+
+int bt_l2cap_storage_disjoint(const struct bt_l2cap *q, const void *p, size_t n)
+{
+    (void)q; (void)p; (void)n;
+    return 1;
+}
+
+int bt_l2cap_send(struct bt_l2cap *q, uint64_t channel, const uint8_t *p, size_t n, uint64_t by, uint64_t *serial)
+{
+    (void)q; (void)channel; (void)p; (void)n; (void)by; (void)serial;
+    assert(!"SPP test must not call HID L2CAP send");
+    return -1;
+}
+
+int bt_rfcomm_send(struct bt_rfcomm *q, const uint8_t *p, size_t n, uint64_t bound, uint64_t *serial)
+{
+    assert(q == &classic.serial && p && n && bound && serial);
+    for (unsigned i = 0; i < BT_RFCOMM_DATA; ++i) {
+        if (q->tx[i].state == BT_RFCOMM_FREE) {
+            q->tx[i].serial = q->next_serial++;
+            q->tx[i].length = n;
+            q->tx[i].state = BT_RFCOMM_QUEUED;
+            *serial = q->tx[i].serial;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+const struct bt_rfcomm_buffer *bt_rfcomm_receive(const struct bt_rfcomm *q)
+{
+    (void)q;
+    return NULL;
+}
+
+int bt_rfcomm_release_receive(struct bt_rfcomm *q, uint64_t serial)
+{
+    (void)q; (void)serial;
+    return -1;
+}
+
+const struct bt_rfcomm_buffer *bt_rfcomm_result(const struct bt_rfcomm *q)
+{
+    const struct bt_rfcomm_buffer *first = NULL;
+    for (unsigned i = 0; i < BT_RFCOMM_DATA; ++i) {
+        const struct bt_rfcomm_buffer *b = &q->tx[i];
+        if ((b->state == BT_RFCOMM_RETIRED || b->state == BT_RFCOMM_CANCELLED) &&
+            (!first || b->serial < first->serial))
+            first = b;
+    }
+    return first;
+}
+
+int bt_rfcomm_release_result(struct bt_rfcomm *q, uint64_t serial)
+{
+    for (unsigned i = 0; i < BT_RFCOMM_DATA; ++i) {
+        if (q->tx[i].serial == serial &&
+            (q->tx[i].state == BT_RFCOMM_RETIRED || q->tx[i].state == BT_RFCOMM_CANCELLED)) {
+            q->tx[i] = (struct bt_rfcomm_buffer){0};
+            return 1;
+        }
+    }
+    return -1;
+}
+
+static void spp_tx_pipeline(void)
+{
+    /* Negotiated RFCOMM MTU below the declared payload ceiling (e.g. 48 < 64,
+     * mirroring 1012 < SS_CLASSIC_SPP_FRAME_MAX=1019 on the board): applications
+     * must query ss_classic_tx_mtu() instead of assuming the declared ceiling. */
+    const unsigned negotiated_mtu = 48;
+    controller.transport.now = 100;
+    classic.acl.hci = &controller;
+    classic.profile = SS_CLASSIC_SPP;
+    classic.state = OPENING;
+    classic.connected = 0;
+    classic.closing = 0;
+    atomic_store(&classic.accepting_io, 0);
+    atomic_store(&classic.tx_mtu, 0);
+    atomic_store(&classic.output_pending, 0);
+    classic.serial = (struct bt_rfcomm){
+        .link = 1, .mtu = (uint16_t)negotiated_mtu, .dlci = 2,
+        .phase = BT_RFCOMM_OPEN, .next_serial = 1,
+        .receive = classic.serial.default_receive, .receive_count = BT_RFCOMM_DATA,
+    };
+    assert(ss_classic_tx_mtu() == 0);
+    assert(enqueue(SS_CLASSIC_CONNECTED, 0, 0, NULL, 0) == 1);
+    const struct ss_classic_event *connected = ss_classic_event();
+    assert(connected && connected->type == SS_CLASSIC_CONNECTED && !connected->status);
+    assert(ss_classic_tx_mtu() == negotiated_mtu);
+    assert(ss_classic_event_release(connected) == 1);
+    uint8_t payload[64];
+    memset(payload, 0x5a, sizeof(payload));
+    /* Sending the declared payload_bytes ceiling fails when negotiated MTU is smaller. */
+    assert(ss_classic_send(payload, sizeof(payload), 1000) == -1);
+    assert(ss_classic_send(payload, negotiated_mtu + 1u, 1000) == -1);
+    /* Sizing writes to ss_classic_tx_mtu() succeeds and pipelines up to BT_RFCOMM_DATA. */
+    classic.state = ACTIVE;
+    classic.connected = 1;
+    for (unsigned i = 0; i < BT_RFCOMM_DATA; ++i) {
+        const unsigned wakes = notice;
+        assert(ss_classic_send(payload, ss_classic_tx_mtu(), 1000) == 1);
+        assert(atomic_load(&classic.output_pending) == 1);
+        assert(send_output() == 1);
+        assert(atomic_load(&classic.output_pending) == 0 && notice == wakes + 1);
+    }
+    /* A fifth frame stays queued in output_pending until a slot retires. */
+    assert(ss_classic_send(payload, ss_classic_tx_mtu(), 1000) == 1);
+    assert(send_output() == 0 && atomic_load(&classic.output_pending) == 1);
+
+    /* Retire two frames at once; serial_events drains both in order and frees slots. */
+    classic.serial.tx[0].state = BT_RFCOMM_RETIRED;
+    classic.serial.tx[1].state = BT_RFCOMM_RETIRED;
+    assert(serial_events() == 1);
+    for (unsigned i = 0; i < 2; ++i) {
+        const struct ss_classic_event *e = ss_classic_event();
+        assert(e && e->type == SS_CLASSIC_TRANSMITTED && !e->status);
+        assert(ss_classic_event_release(e) == 1);
+    }
+    assert(ss_classic_event() == NULL);
+    /* The fifth frame now enters bt_rfcomm immediately. */
+    assert(send_output() == 1 && atomic_load(&classic.output_pending) == 0);
+
+    /* Disconnect clears ss_classic_tx_mtu() back to zero and refuses further sends. */
+    assert(enqueue(SS_CLASSIC_DISCONNECTED, 0, 0, NULL, 0) == 1);
+    const struct ss_classic_event *disconnected = ss_classic_event();
+    assert(disconnected && disconnected->type == SS_CLASSIC_DISCONNECTED);
+    assert(ss_classic_tx_mtu() == 0);
+    assert(ss_classic_send(payload, negotiated_mtu, 1000) == -1);
+    assert(ss_classic_event_release(disconnected) == 1);
+
+    /* A negotiated MTU larger than declared payload_bytes clamps ss_classic_tx_mtu(). */
+    classic.serial.mtu = 128;
+    assert(enqueue(SS_CLASSIC_CONNECTED, 0, 0, NULL, 0) == 1);
+    connected = ss_classic_event();
+    assert(connected && connected->type == SS_CLASSIC_CONNECTED);
+    assert(ss_classic_tx_mtu() == sizeof(payload));
+    assert(ss_classic_event_release(connected) == 1);
+    assert(enqueue(SS_CLASSIC_DISCONNECTED, 0, 0, NULL, 0) == 1);
+    disconnected = ss_classic_event();
+    assert(disconnected && disconnected->type == SS_CLASSIC_DISCONNECTED && ss_classic_tx_mtu() == 0);
+    assert(ss_classic_event_release(disconnected) == 1);
+}
+
 int main(void)
 {
     const struct ss_classic_peer peer = {.address = {1}, .minimum_security = 2};
@@ -278,5 +428,6 @@ int main(void)
     assert(profile_security() == 1);
     assert(psm(NULL, classic.link, BT_HID_CONTROL_PSM, 1) == -1);
     sink_cancellation();
+    spp_tx_pipeline();
     return 0;
 }

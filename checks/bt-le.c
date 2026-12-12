@@ -465,8 +465,14 @@ static void link_cases(void)
     at=sent(&f,&le);assert(f.tn==at+32 && f.tx[at+2]==0x10);
     assert(le.acl_credits==0 && l->unacked==3);
     at=sent(&f,&le);assert(f.tn==at); /* no credit */
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    assert(le.credit_stalls==1 && le.nocp_events==0 && le.nocp_packets==0);
+#endif
     const uint8_t back[5]={1,0x40,0,3,0};event(&f,EV_COMPLETED_PACKETS,back,5);route(&f,&le);
     assert(le.acl_credits==3 && !l->unacked);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    assert(le.credit_stalls==1 && le.nocp_events==1 && le.nocp_packets==3);
+#endif
     at=sent(&f,&le);assert(f.tn==at+28 && f.tx[at+2]==0x10 && f.tx[at+3]==23 && !memcmp(f.tx+at+5,payload+77,23));
     sent(&f,&le);assert(l->frames_out==1 && !l->large_used);
     /* The link layer's parameter request is accepted with the peer's values. */
