@@ -522,6 +522,7 @@ int os_ssh_files_mount(unsigned files, size_t each, const struct ssh_env *env, u
         card.registered = true;
     }
     ssh_files_init(&card.files, &card.fs, env);
-    if (host_seed && (rc = ssh_files_identity(&card.files, host_seed)) < 0) return mount_failed(7, rc);
+    if ((rc = ssh_files_find_identity(&card.files)) < 0) return mount_failed(7, rc);
+    if (host_seed && (rc = ssh_files_identity(&card.files, host_seed, writable)) < 0) return mount_failed(7, rc);
     return start(&card.files, files) ? 1 : mount_failed(8, -ENOMEM);
 }

@@ -155,7 +155,7 @@ int ss_ble_security_reply(unsigned link, uint32_t token, int accept, uint32_t pa
 int ss_ble_bonds_clear(void);
 int ss_ble_bond_import(const struct ss_ble_bond_record *record);
 /* Load replaces the cached set. Save appends and syncs one record from a BONDED event.
- * Call these from the application task. They return 0 on success or a negated errno. */
+ * A NULL path selects /sunstone/bt/bonds. Call from the application task. Returns 0 or a negated errno. */
 struct ss_fs;
 int ss_ble_bond_load(struct ss_fs *fs, const char *path);
 int ss_ble_bond_save(struct ss_fs *fs, const char *path, const struct ss_ble_bond_record *record);

@@ -822,6 +822,14 @@ static void sleep_or_stop(void)
 }
 static void park(void){for(;;)sleep_or_stop();}
 
+static int start_generator(void)
+{
+    ask_entropy();
+    while(!done(&ssh.entropy))sleep_or_stop();
+    ssh.entropy_busy=false;
+    return ssh.entropy.result==1 && seed_first();
+}
+
 static void task(void *unused)
 {
     (void)unused;
@@ -832,6 +840,7 @@ static void task(void *unused)
     ssh.answer=ssh.keys||!ssh.keys_bytes;
     if(ssh.keys)memcpy(ssh.keys,ssh.request.authorized_keys,ssh.keys_bytes);
 #ifdef SSH_FILES
+    if(ssh.answer&&ssh.request.card_identity)ssh.answer=start_generator();
     if(ssh.answer&&ssh.request.files)
         ssh.answer=os_ssh_files_mount(ssh.request.files,ssh.request.file_buffer_bytes,&os_ssh_environment,
                                       ssh.request.card_identity?ssh.host_seed:NULL);
@@ -853,11 +862,7 @@ static void task(void *unused)
     os_application_wake_task(ssh.waiter);
     if(ssh.answer!=1)park();
 
-    /* The generator's first seed, then the server and its host key, then the listener. */
-    ask_entropy();
-    while(!done(&ssh.entropy))sleep_or_stop();
-    ssh.entropy_busy=false;
-    if(ssh.entropy.result!=1||!seed_first()){crypto_wipe(ssh.host_seed,sizeof ssh.host_seed);park();}
+    if(!ssh.request.card_identity&&!start_generator())park();
 #ifndef SSH_FILES
     SS_STACK_TARGET(ssh_fs.open, 0);
     SS_STACK_TARGET(ssh_fs.read, 0);

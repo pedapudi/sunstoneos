@@ -7,6 +7,8 @@
 
 struct ss_fs;
 
+#define SS_BOND_FILE_PATH "/sunstone/bt/bonds"
+
 /* Width of one version-1 record written by either bond save function. */
 #define SS_BOND_FILE_RECORD_BYTES 52u
 
@@ -21,7 +23,7 @@ struct ss_classic_bond {
     uint8_t address[6], flags, key[SS_CLASSIC_LINK_KEY_BYTES];
 };
 
-/* From the application task. The path may also hold records written by
+/* From the application task. A NULL path selects SS_BOND_FILE_PATH. The file may also hold records written by
  * ss_ble_bond_save. Save appends one verified key and syncs the file.
  * Load returns one record per Classic identity, using the latest entry.
  * It returns 0 with *loaded set on success (including an absent file),

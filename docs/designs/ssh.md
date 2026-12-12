@@ -234,25 +234,29 @@ The server needs random bytes for its ephemeral X25519 key in each key exchange,
   the TRNG bytes behind it, and no more. A weak host key lets a peer on the network impersonate the board to a client
   that trusts that key; weak ephemeral keys expose the sessions an observer recorded, including past ones. A host key
   made while the TRNG is unqualified is replaced once it is qualified, and clients see one host-key change.
-- **Card identity.** A service declared with `card_identity` requires a provisioned Ed25519 key pair in
-  `/ssh/host_ed25519` and `/ssh/host_ed25519.pub`. The private key uses OpenSSH's unencrypted
-  [private-key format](https://github.com/openssh/openssh-portable/blob/master/PROTOCOL.key).
-  The service derives the public key from the seed and checks it against the private record and its public
-  companion before listening. Missing or invalid key files refuse startup. The owner can pin the public key in
-  `known_hosts`. The session-input test mode generates an ephemeral host key, and card mode keeps the provisioned
-  key across boots. Automatic provisioning requires a qualified source of entropy.
+- **Card identity.** A service declared with `card_identity` uses the 32-byte Ed25519 seed in
+  `/sunstone/ssh/host_key`. On first boot the SSH owner seeds its generator from the sources above
+  and draws the host seed. It writes the seed to a temporary file in the same directory, closes it
+  to flush its contents, and renames it before accepting connections. An existing seed of the wrong
+  length or a read error refuses startup. A later boot uses the saved seed without writing a new key.
+  The owner can pin the public key in `known_hosts`.
+- **Existing cards.** If the new identity directory is absent, a card with the original `/ssh`
+  directory uses its provisioned `host_ed25519` and `host_ed25519.pub` pair. The service checks the
+  derived public key against both OpenSSH files. A session supplied with login keys in RAM uses an
+  ephemeral host key.
 
 ## 6. Authentication
 
-Only public-key authentication exists. In card mode, the service reads `/ssh/authorized_keys` for each authentication
+Only public-key authentication exists. In card mode, the service reads `authorized_keys` in the selected identity directory for each authentication
 request through a FAT32 read cursor that can run while clients hold all file descriptors. A missing, empty or
 unreadable file grants no login. The board test image selects card mode when the write bounds are its only session
 input. A second input supplies the test mode's login keys.
 
-SFTP and the shell can read the public host key. The adapter protects the identity directory by its resolved FAT32
-cluster, covering uppercase names and short aliases. To update the login keys over SFTP, upload the replacement to
-`/ssh/authorized_keys.part-N` with a numeric suffix, then rename it over `/ssh/authorized_keys`. The rename publishes
-the complete file, so an interrupted upload leaves the live authorization file intact.
+When it mounts the volume, the file adapter identifies both SSH directories by their resolved FAT32 clusters.
+This protects the private key through SFTP and shell file commands, including case variants and FAT
+short aliases. A legacy card also serves its public companion file. To update the login keys over
+SFTP, upload `authorized_keys.part-N` with a numeric suffix in the selected identity directory, then
+rename it over `authorized_keys`. An interrupted upload leaves the live file intact.
 
 - **Format.** OpenSSH's `authorized_keys` lines: an optional options field, the key type, the base64 key and a
   comment. Only `ssh-ed25519` lines grant access.

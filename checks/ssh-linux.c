@@ -224,7 +224,7 @@ static int card_mount(const char *image, const struct ssh_env *env)
     if ((r = fwr_mount(&card_volume, &c))) return r;
     if ((r = ss_fs_init_files(&card_fs, &card_volume, pool, CARD_BUFFER_BYTES, CARD_FILES))) return r;
     ssh_files_init(&card_files, &card_fs, env);
-    return 0;
+    return ssh_files_find_identity(&card_files);
 }
 
 static volatile sig_atomic_t stopping;
@@ -367,7 +367,7 @@ int main(int argc, char **argv)
         if (r) { fprintf(stderr, "card mount failed: %d\n", r); return 1; }
         config.fs = &card_files.fs;
         if (card_identity) {
-            r = ssh_files_identity(&card_files, seed);
+            r = ssh_files_identity(&card_files, seed, true);
             if (r) { fprintf(stderr, "card identity refused: %d\n", r); return 1; }
             config.host_seed = seed;
         }

@@ -39,6 +39,12 @@ def main():
         for mode in ['rw', 'ro']:
             subprocess.run([test, image, mode, key, key.with_suffix('.pub')], check=True)
             print(f'PASS {mode} file worker, card identity and descriptor retirement')
+        for phases in [('prepare', 'create', 'reuse', 'session'), ('damage', 'invalid')]:
+            image = out / f'{phases[0]}-card.img'
+            card_image(image)
+            for phase in phases:
+                subprocess.run([test, image, phase, key, key.with_suffix('.pub')], check=True)
+        print('PASS first-boot identity, read-only reuse and malformed-key refusal')
 
 
 if __name__ == '__main__':
