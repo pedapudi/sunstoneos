@@ -24,6 +24,8 @@
 #include "../include/sunstone_time.h"
 #include "sunstone_stack_callbacks.h"
 
+#include "lwip/apps/mdns.h"
+#include "lwip/igmp.h"
 #include "lwip/dhcp.h"
 #include "lwip/prot/dhcp.h"
 #include "lwip/dns.h"
@@ -69,6 +71,25 @@ static uint8_t *g_dhcp_dns;
 static size_t g_dhcp_dns_bytes, g_dhcp_dns_capacity;
 static struct udp_pcb *g_time_pcb;
 static struct sntp g_sntp;
+static struct mdns_ssh {
+    char base[NET_SSH_NAME_MAX + 1], name[NET_SSH_NAME_MAX + 1];
+    char fingerprint[SS_MDNS_FINGERPRINT_TEXT + 1];
+    uint64_t run;
+    uint32_t addr;
+    uint16_t port;
+    unsigned suffix;
+    s8_t slot;
+    bool claimed;
+} *g_mdns;
+static struct lwip_timeout {
+    struct lwip_timeout *next;
+    uint64_t due;
+    sys_timeout_handler handler;
+    void *arg;
+} *g_timeouts;
+static bool g_timeout_failed;
+
+extern void os_log_ssh(void *, const char *) __attribute__((weak));
 /* When each ARP entry was last confirmed for the transports, which read it without refreshing it (see next_hop). */
 static struct {
     uint32_t addr;
@@ -91,7 +112,10 @@ void *net_lwip_malloc(size_t size)
 
 void *net_lwip_calloc(size_t count, size_t size)
 {
-    return size && count > SIZE_MAX / size ? NULL : net_lwip_malloc(count * size);
+    if (size && count > SIZE_MAX / size)
+        return NULL;
+    void *p = net_lwip_malloc(count * size);
+    return p ? memset(p, 0, count * size) : NULL;
 }
 
 void net_lwip_free(void *q)
@@ -118,6 +142,47 @@ uint32_t net_lwip_random(void)
 
 void sys_timeouts_init(void) {}
 
+uint32_t sys_now(void) { return (uint32_t)(g_net->now / 1000); }
+
+/* lwIP's one-shots and the existing cyclic consumers share the owner's clock. */
+void sys_timeout(uint32_t ms, sys_timeout_handler handler, void *arg)
+{
+    struct lwip_timeout *timer = net_lwip_malloc(sizeof *timer);
+    if (!timer) {
+        g_timeout_failed = true;
+        return;
+    }
+    *timer = (struct lwip_timeout){ .due = g_net->now + 1000ull * ms, .handler = handler, .arg = arg };
+    struct lwip_timeout **at = &g_timeouts;
+    while (*at && (*at)->due <= timer->due)
+        at = &(*at)->next;
+    timer->next = *at;
+    *at = timer;
+}
+
+void sys_untimeout(sys_timeout_handler handler, void *arg)
+{
+    for (struct lwip_timeout **at = &g_timeouts; *at; at = &(*at)->next) {
+        struct lwip_timeout *timer = *at;
+        if (timer->handler == handler && timer->arg == arg) {
+            *at = timer->next;
+            net_lwip_free(timer);
+            return;
+        }
+    }
+}
+
+static uint64_t run_timeouts(uint64_t now)
+{
+    while (g_timeouts && g_timeouts->due <= now && !g_timeout_failed) {
+        struct lwip_timeout timer = *g_timeouts;
+        net_lwip_free(g_timeouts);
+        g_timeouts = timer.next;
+        SS_STACK_CALL(lwip_timeout.handler, timer.handler)(timer.arg);
+    }
+    return g_timeouts ? g_timeouts->due : UINT64_MAX;
+}
+
 uint16_t sunstone_ip4_next_id(void) { return g_net->ip_id++; }
 
 /* Timers. */
@@ -127,21 +192,35 @@ struct cyclic {
     uint32_t period_ms;
 };
 
-enum { T_REASS, T_ARP, T_DHCP_COARSE, T_DHCP_FINE, T_DNS, T_COUNT };
+enum { T_REASS, T_ARP, T_DHCP_COARSE, T_DHCP_FINE, T_DNS, T_IGMP, T_COUNT };
 static const struct cyclic g_timers[T_COUNT] = {
     [T_REASS] = {NULL, IP_TMR_INTERVAL},
     [T_ARP] = {etharp_tmr, ARP_TMR_INTERVAL},
     [T_DHCP_COARSE] = {dhcp_coarse_tmr, DHCP_COARSE_TIMER_MSECS},
     [T_DHCP_FINE] = {dhcp_fine_tmr, DHCP_FINE_TIMER_MSECS},
     [T_DNS] = {NULL, DNS_TMR_INTERVAL},
+    [T_IGMP] = {igmp_tmr, IGMP_TMR_INTERVAL},
 };
 static uint64_t timer_last[T_COUNT];
+
+/* lwIP's IGMP counter is in 100 ms units. Only pending reports request a wake. */
+static unsigned igmp_ticks(bool first)
+{
+    unsigned ticks = 0;
+    for (const struct igmp_group *group = netif_igmp_data(&g_netif); group; group = group->next) {
+        if (group->timer && (!ticks || (first ? group->timer < ticks : group->timer > ticks)))
+            ticks = group->timer;
+    }
+    return ticks;
+}
 
 /* Ticks past which more change nothing, for a timer with no action due. */
 static uint64_t useful_ticks(int t)
 {
     struct dhcp *d = netif_dhcp_data(&g_netif);
     switch (t) {
+    case T_IGMP:
+        return igmp_ticks(false);
     case T_ARP:
         return ARP_MAXAGE + 1;
     case T_DHCP_FINE:
@@ -194,6 +273,11 @@ static uint64_t due(int t)
         if (d->t1_renew_time && d->t1_renew_time < ticks)
             ticks = d->t1_renew_time;
     }
+    if (t == T_IGMP) {
+        unsigned pending = igmp_ticks(true);
+        if (pending)
+            ticks = pending;
+    }
     if (t == T_ARP && (g_net->parked || echoes))
         ticks = 1;
     if (t == T_DNS && g_dns_pending)
@@ -219,13 +303,165 @@ static void time_request(uint64_t now)
     pbuf_free(p);
 }
 
+static void discovery_log(const char *message)
+{
+    if (os_log_ssh)
+        os_log_ssh(NULL, message);
+}
+
+static void discovery_txt(struct mdns_service *service, void *arg)
+{
+    const struct mdns_ssh *ssh = arg;
+    char name[sizeof "name=" + NET_SSH_NAME_MAX] = "name=";
+    const size_t len = strlen(ssh->name);
+    memcpy(name + sizeof "name=" - 1, ssh->name, len);
+    mdns_resp_add_service_txtitem(service, name, sizeof "name=" - 1 + len);
+    if (ssh->run) {
+        static const char hex[] = "0123456789abcdef";
+        char run[sizeof "run=" - 1 + 2 * sizeof ssh->run] = "run=";
+        uint64_t value = ssh->run;
+        for (size_t i = sizeof run; i > sizeof "run=" - 1; value >>= 4)
+            run[--i] = hex[value & 15];
+        mdns_resp_add_service_txtitem(service, run, sizeof run);
+    }
+    char fp[sizeof "fp=SHA256:" - 1 + sizeof ssh->fingerprint - 1] = "fp=SHA256:";
+    memcpy(fp + sizeof "fp=SHA256:" - 1, ssh->fingerprint, sizeof ssh->fingerprint - 1);
+    mdns_resp_add_service_txtitem(service, fp, sizeof fp);
+}
+
+static void discovery_result(struct netif *netif, u8_t result, s8_t slot)
+{
+    (void)slot;
+    if (result == MDNS_PROBING_SUCCESSFUL) {
+        g_mdns->claimed = true;
+        return;
+    }
+    if (g_mdns->claimed)
+        sunstone_mdns_goodbye(netif);
+    g_mdns->claimed = false;
+
+    /* Keep the suffix within one label even when the configured name already fills it. */
+    char suffix[sizeof(unsigned) * CHAR_BIT + 1];
+    unsigned value = ++g_mdns->suffix;
+    size_t end = sizeof suffix;
+    do {
+        suffix[--end] = (char)('0' + value % 10);
+        value /= 10;
+    } while (value);
+    suffix[--end] = '-';
+    size_t stem = strlen(g_mdns->base), digits = sizeof suffix - end;
+    if (stem > NET_SSH_NAME_MAX - digits)
+        stem = NET_SSH_NAME_MAX - digits;
+    memcpy(g_mdns->name, g_mdns->base, stem);
+    memcpy(g_mdns->name + stem, suffix + end, digits);
+    g_mdns->name[stem + digits] = '\0';
+
+    mdns_resp_rename_netif(netif, g_mdns->name);
+    mdns_resp_rename_service(netif, (u8_t)g_mdns->slot, g_mdns->name);
+    const char prefix[] = "mDNS name conflict, renamed to ";
+    char message[sizeof prefix + NET_SSH_NAME_MAX];
+    memcpy(message, prefix, sizeof prefix - 1);
+    memcpy(message + sizeof prefix - 1, g_mdns->name, stem + digits + 1);
+    discovery_log(message);
+}
+
+static void discovery_sync(void)
+{
+    if (!g_mdns)
+        return;
+    const uint32_t addr = netif_is_link_up(&g_netif) ? g_net->addr : 0;
+    if (g_mdns->addr == addr)
+        return;
+    g_mdns->addr = addr;
+    g_mdns->claimed = false;
+    if (mdns_resp_netif_active(&g_netif))
+        mdns_resp_remove_netif(&g_netif);
+    if (!addr)
+        return;
+    if (mdns_resp_add_netif(&g_netif, g_mdns->name) == ERR_OK) {
+        g_mdns->slot = mdns_resp_add_service(&g_netif, g_mdns->name, "_ssh", DNSSD_PROTO_TCP, g_mdns->port,
+            SS_STACK_BIND(lwip_mdns.txt, discovery_txt), g_mdns);
+        if (g_mdns->slot >= 0)
+            return;
+    }
+    discovery_log("mDNS could not start on the interface");
+    net_ssh_discovery_stop(g_net);
+}
+
+bool net_ssh_discovery(struct net *n, const char *name, uint16_t port, uint64_t run, const uint8_t fingerprint[32])
+{
+    static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    _Static_assert(NET_SSH_NAME_MAX == MDNS_LABEL_MAXLEN, "SSH hostname is one mDNS label");
+    _Static_assert(MDNS_MAX_SERVICES == 1, "mDNS frame sizing accounts for one SSH service");
+    if (n != g_net || g_mdns || !name || !port || !fingerprint || !*name || strlen(name) > NET_SSH_NAME_MAX)
+        return false;
+    struct mdns_ssh *ssh = net_lwip_calloc(1, sizeof *ssh);
+    if (!ssh)
+        return false;
+    if (sunstone_mdns_init() != ERR_OK) {
+        net_lwip_free(ssh);
+        return false;
+    }
+    if (igmp_start(&g_netif) != ERR_OK) {
+        sunstone_mdns_fini();
+        net_lwip_free(ssh);
+        return false;
+    }
+    g_netif.flags |= NETIF_FLAG_IGMP;
+    strcpy(ssh->base, name);
+    strcpy(ssh->name, name);
+    ssh->port = port;
+    ssh->run = run;
+    ssh->suffix = 1;
+    uint32_t bits = 0;
+    unsigned held = 0;
+    char *output = ssh->fingerprint;
+    for (unsigned i = 0; i < 32; ++i) {
+        bits = (bits << 8) | fingerprint[i];
+        held += 8;
+        while (held >= 6) {
+            held -= 6;
+            *output++ = alphabet[(bits >> held) & 63];
+        }
+    }
+    if (held)
+        *output++ = alphabet[(bits << (6 - held)) & 63];
+    *output = '\0';
+    g_mdns = ssh;
+    mdns_resp_register_name_result_cb(SS_STACK_BIND(lwip_mdns.result, discovery_result));
+    return true;
+}
+
+void net_ssh_discovery_stop(struct net *n)
+{
+    if (n != g_net || !g_mdns)
+        return;
+    if (g_mdns->claimed && netif_is_link_up(&g_netif) && g_net->addr)
+        sunstone_mdns_goodbye(&g_netif);
+    if (mdns_resp_netif_active(&g_netif))
+        mdns_resp_remove_netif(&g_netif);
+    sunstone_mdns_fini();
+    igmp_stop(&g_netif);
+    g_netif.flags &= (uint8_t)~NETIF_FLAG_IGMP;
+    net_lwip_free(g_mdns);
+    g_mdns = NULL;
+    g_timeout_failed = false;
+}
+
 uint64_t net_lwip_timers(struct net *n, uint64_t now)
 {
-    (void)n;
     catch_up(now);
+    discovery_sync();
+    uint64_t next = run_timeouts(now);
+    if (g_timeout_failed) {
+        discovery_log("mDNS timer allocation failed");
+        net_ssh_discovery_stop(n);
+        next = UINT64_MAX;
+    }
     if (sntp_due(&g_sntp) <= now)
         time_request(now);
-    uint64_t next = sntp_due(&g_sntp);
+    if (sntp_due(&g_sntp) < next)
+        next = sntp_due(&g_sntp);
     for (int t = 0; t < T_COUNT; t++) {
         uint64_t deadline = due(t);
         if (deadline < next)
@@ -294,6 +530,7 @@ static void status_changed(struct netif *netif)
     net_address_changed(g_net, address,
                         address ? lwip_ntohl(ip4_addr_get_u32(netif_ip4_netmask(netif))) : 0,
                         address ? lwip_ntohl(ip4_addr_get_u32(netif_ip4_gw(netif))) : 0);
+    discovery_sync();
 }
 
 /* A datagram lwIP reassembled, or one the fast path left to it, for the task's own TCP or UDP. */
@@ -324,7 +561,9 @@ size_t net_lwip_timer_frames(void)
     const size_t dhcp = eth + ip + udp + sizeof(struct dhcp_msg) + record;
     const size_t dns = eth + ip + udp + SIZEOF_DNS_HDR + DNS_MAX_NAME_LENGTH + 2 + 4 + record;
     const size_t arp = eth + SIZEOF_ETHARP_HDR + record;
-    return dhcp + (DNS_TABLE_SIZE + ARP_QUEUE_LEN) * dns + ARP_TABLE_SIZE * arp;
+    const size_t mdns = eth + ip + udp + MDNS_OUTPUT_PACKET_SIZE + record;
+    /* One probe or announcement, multicast and unicast answers, and a reply per stored question. */
+    return dhcp + (DNS_TABLE_SIZE + ARP_QUEUE_LEN) * dns + ARP_TABLE_SIZE * arp + (3 + MDNS_MAX_STORED_PKTS) * mdns;
 }
 
 /* RFC 792 echoes the identifier, sequence and data unchanged. The 64-bit
@@ -416,6 +655,7 @@ void net_lwip_init(struct net *n)
     g_rand |= 1;
     g_linear = SS_STACK_CALL(net_env.alloc, n->env.alloc)(n->env.ctx, LINEAR_MAX);
     SS_STACK_ARRAY(lwip_timer.run, g_timers, run);
+    SS_STACK_TARGET(lwip_igmp.mac_filter, 0); /* The station delivers multicast without a host MAC filter. */
     lwip_init();
     for (int t = 0; t < T_COUNT; t++)
         timer_last[t] = n->now;
@@ -441,6 +681,7 @@ void net_lwip_init(struct net *n)
 void net_lwip_fini(struct net *n)
 {
     g_closing = true;
+    net_ssh_discovery_stop(n);
     sunstone_dns_clear();
     sunstone_dhcp_dns_discard();
     sunstone_reass_clear();
