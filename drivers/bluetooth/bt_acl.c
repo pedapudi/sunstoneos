@@ -2,31 +2,32 @@
 /* Original implementation of Bluetooth Core HCI packet flow control and
  * BR/EDR link commands. Reference structures remain external. */
 #include "bt_acl.h"
-#include "bt_memory.h"
+#include "bt_classic_memory.h"
 #include "a733_range.h"
 static uint16_t le16(const uint8_t *p) { return (uint16_t)p[0]|((uint16_t)p[1]<<8); }
 static int private(const struct bt_acl *a,const void *p,size_t n)
 {
-    if(!a733_span_incl_nonempty(p,n) || !bt_range_disjoint_empty(a,sizeof(*a),p,n) || !bt_range_disjoint_empty(a->hci,sizeof(*a->hci),p,n) ||
-       !bt_range_disjoint_empty(a->hci->transport.binding.uart,sizeof(struct a733_uart),p,n)) return 0;
-    for(unsigned i=0;i<a->hci->transport.count;++i)
-        if(!bt_range_disjoint_empty(p,n,a->hci->transport.records[i].storage.bytes,
-                   a->hci->transport.records[i].storage.capacity)) return 0;
+    if(!a733_span_incl_nonempty(p,n)||!bt_acl_lower_disjoint(a,p,n))return 0;
     for(unsigned i=0;i<BT_ACL_TX_SLOTS;++i) if(a->packets[i].state!=BT_ACL_TX_FREE &&
        !bt_range_disjoint_empty(p,n,a->packets[i].bytes,a->packets[i].length)) return 0;
     return 1;
 }
 static int fault(struct bt_acl *a)
 { a->state=BT_ACL_FAULT;bt_h4_fail(&a->hci->transport);a->hci->state=BT_HCI_FAULT;return -1; }
+static int step_fault(struct bt_acl *a,enum bt_acl_fault_stage stage)
+{
+    if(!a->fault_stage)a->fault_stage=stage;
+    return fault(a);
+}
 static struct bt_acl_link *link(struct bt_acl *a,uint64_t generation)
 {
-    for(unsigned i=0;i<BT_ACL_LINKS;++i)
+    for(unsigned i=0;i<a->link_count;++i)
         if(generation && a->links[i].generation==generation) return &a->links[i];
     return 0;
 }
 static struct bt_acl_link *handle(struct bt_acl *a,unsigned value)
 {
-    for(unsigned i=0;i<BT_ACL_LINKS;++i)
+    for(unsigned i=0;i<a->link_count;++i)
         if(a->links[i].handle_valid && a->links[i].handle==value) return &a->links[i];
     return 0;
 }
@@ -36,6 +37,39 @@ static int live(enum bt_acl_link_state s)
 { return s>=BT_ACL_CONNECTED && s<=BT_ACL_DISCONNECTING; }
 static int pending(enum bt_acl_link_state s)
 { return s!=BT_ACL_UNUSED && s!=BT_ACL_CONNECTED && s!=BT_ACL_CLOSED && s!=BT_ACL_WAIT_REQUEST; }
+
+/* Core Vol 4 Part E 7.1.5 enables BR types with set bits and disables
+ * EDR types with set bits. Vol 2 Part C 3.3 and 3.5.1 give the local feature
+ * bits and their dependencies. The Link Manager selects the usable type
+ * for the remote peer after paging. */
+static uint16_t acl_packet_types(const uint8_t features[8])
+{
+    enum {
+        DM1 = 1u << 3, DH1 = 1u << 4,
+        BR_3_SLOT = (1u << 10) | (1u << 11),
+        BR_5_SLOT = (1u << 14) | (1u << 15),
+        EDR_2_DH1 = 1u << 1, EDR_3_DH1 = 1u << 2,
+        EDR_2_DH3 = 1u << 8, EDR_3_DH3 = 1u << 9,
+        EDR_2_DH5 = 1u << 12, EDR_3_DH5 = 1u << 13,
+    };
+    const unsigned br = (DM1 | DH1) |
+        ((features[0] & 0x01u) ? BR_3_SLOT : 0) |
+        ((features[0] & 0x02u) ? BR_5_SLOT : 0);
+    const unsigned disable_edr = EDR_2_DH1 | EDR_3_DH1 | EDR_2_DH3 | EDR_3_DH3 | EDR_2_DH5 | EDR_3_DH5;
+    unsigned edr = 0;
+    if (features[3] & 0x02u) {
+        edr = EDR_2_DH1;
+        if (features[4] & 0x80u) edr |= EDR_2_DH3;
+        if (features[5] & 0x01u) edr |= EDR_2_DH5;
+        if (features[3] & 0x04u) {
+            edr |= EDR_3_DH1;
+            if (features[4] & 0x80u) edr |= EDR_3_DH3;
+            if (features[5] & 0x01u) edr |= EDR_3_DH5;
+        }
+    }
+    return (uint16_t)(br | (disable_edr & ~edr));
+}
+
 /* An attempt that closed before any handle existed: no handle, packet or
  * upper-layer state can name it. A retained rejection keeps its nonzero reason. */
 static int unconnected(const struct bt_acl_link *l)
@@ -45,19 +79,23 @@ static int unconnected(const struct bt_acl_link *l)
 static int peer_slot(struct bt_acl *a,const uint8_t address[6],struct bt_acl_link **out)
 {
     *out=0;
-    for(unsigned i=0;i<BT_ACL_LINKS;++i) {
+    for(unsigned i=0;i<a->link_count;++i) {
         struct bt_acl_link *l=&a->links[i];
         if(l->state==BT_ACL_UNUSED || !equal(address,l->peer.address)) continue;
         if(!unconnected(l)) return -1;
         *out=l;return 1;
     }
-    for(unsigned i=0;i<BT_ACL_LINKS;++i) if(a->links[i].state==BT_ACL_UNUSED) {*out=&a->links[i];return 1;}
+    for(unsigned i=0;i<a->link_count;++i) if(a->links[i].state==BT_ACL_UNUSED) {*out=&a->links[i];return 1;}
     return 0;
 }
-int bt_acl_init(struct bt_acl *a,struct bt_hci *h)
+int bt_acl_init(struct bt_acl *a,struct bt_hci *h,struct bt_acl_link *links,unsigned count)
 {
     if(!a || !h || h->self!=h || h->acl_owner || a->state!=BT_ACL_OFF ||
        h->state!=BT_HCI_IDENTIFIED || h->scan_requested || h->identity.valid!=63 || h->external_command) return -1;
+    if(!count||count>BT_CLASSIC_HANDLES||!bt_classic_span(links,count,struct bt_acl_link)||
+       !bt_range_disjoint(a,sizeof(*a),links,count*sizeof(*links))||
+       !bt_range_disjoint(h,sizeof(*h),links,count*sizeof(*links))||
+       !bt_range_disjoint(h->transport.binding.uart,sizeof(struct a733_uart),links,count*sizeof(*links)))return -1;
     unsigned configured=bt_hci_configuration_complete(h);
     if((!configured && (h->configured || h->command_tag!=6 || h->configuration_deadline)) ||
        h->command!=BT_HCI_IDLE || h->transport.state!=BT_H4_ACTIVE ||
@@ -67,17 +105,19 @@ int bt_acl_init(struct bt_acl *a,struct bt_hci *h)
        !bt_range_disjoint_empty(a,sizeof(*a),h->transport.binding.uart,sizeof(struct a733_uart)) ||
        !le16(h->identity.buffer_size) || !le16(h->identity.buffer_size+3) ||
        (h->identity.features[4]&0x20u) || (h->identity.supported_commands[0]&0x30u)!=0x30u) return -1;
-    for(unsigned i=0;i<h->transport.count;++i)
-        if((!configured && h->transport.records[i].owner!=BT_H4_FREE) ||
-           !bt_range_disjoint_empty(a,sizeof(*a),h->transport.records[i].storage.bytes,h->transport.records[i].storage.capacity)) return -1;
+    if(!bt_h4_receive_disjoint(&h->transport,a,sizeof(*a))||
+       !bt_h4_receive_disjoint(&h->transport,links,count*sizeof(*links)))return -1;
+    if(!configured)for(unsigned i=0;i<h->transport.count;++i)
+        if(h->transport.records[i].owner!=BT_H4_FREE)return -1;
     if(configured && bt_hci_incoming_bound(h,1)!=1) return -1;
     /* One serialized owner: after every admission check, neither assignment
      * calls external code or can fail. The claimed address cannot be reused. */
+    for(unsigned i=0;i<count;++i)links[i]=(struct bt_acl_link){0};
     h->acl_owner=a;
     *a=(struct bt_acl){.hci=h,.next_link=1,.next_packet=1,
         .capacity=le16(h->identity.buffer_size+3),.credits=le16(h->identity.buffer_size+3),
         .mtu=le16(h->identity.buffer_size),.active_tx=BT_ACL_TX_SLOTS,
-        .command_link=BT_ACL_LINKS,.state=BT_ACL_ACTIVE};return 1;
+        .links=links,.link_count=count,.command_link=count,.state=BT_ACL_ACTIVE};return 1;
 }
 int bt_acl_security_register(struct bt_acl *a,const struct bt_acl_security_ops *op,void *ctx)
 {
@@ -85,14 +125,14 @@ int bt_acl_security_register(struct bt_acl *a,const struct bt_acl_security_ops *
         !private(a,op,sizeof(*op))||a->hci->security_owner!=ctx)return -1;
     a->security=op;a->security_context=ctx;return 1;
 }
-int bt_acl_synchronous_register(struct bt_acl *a,const struct bt_acl_synchronous_ops *op,void *ctx)
+int bt_acl_synchronous_register(struct bt_acl *a,const struct bt_acl_synchronous_ops *op,void *ctx,unsigned links)
 {
     if(!a || a->state!=BT_ACL_ACTIVE || !op || !ctx || a->synchronous || a->hci->synchronous_owner ||
-       !a->hci->synchronous_ready || !op->max_handles || op->max_handles>4 ||
+       !a->hci->synchronous_ready || !links || links>BT_CLASSIC_HANDLES-a->link_count ||
        !op->prepare || !op->acknowledgement_pending || !op->owns || !op->validate_credits || !op->commit_credits ||
        !op->validate_disconnect || !op->commit_disconnect || !op->event ||
        !private(a,op,sizeof(*op)))return -1;
-    a->synchronous=op;a->synchronous_context=ctx;a->hci->synchronous_owner=ctx;return 1;
+    a->synchronous=op;a->synchronous_context=ctx;a->synchronous_links=links;a->hci->synchronous_owner=ctx;return 1;
 }
 int bt_acl_connect(struct bt_acl *a,const struct bt_acl_peer *p,uint64_t deadline,uint64_t *generation)
 {
@@ -105,7 +145,7 @@ int bt_acl_connect(struct bt_acl *a,const struct bt_acl_peer *p,uint64_t deadlin
     struct bt_acl_link *l;int found=peer_slot(a,p->address,&l);
     if(found<0) return -1;
     /* Serialize terminal link operations, beyond the HCI command credit slot. */
-    for(unsigned i=0;i<BT_ACL_LINKS;++i) if(pending(a->links[i].state)) return 0;
+    for(unsigned i=0;i<a->link_count;++i) if(pending(a->links[i].state)) return 0;
     if(!found) return 0;
     *l=(struct bt_acl_link){.peer=*p,.generation=a->next_link++,
         .deadline=deadline,.handle=0xffff,.state=BT_ACL_CONNECT_QUEUED};
@@ -144,7 +184,7 @@ int bt_acl_disconnect(struct bt_acl *a,uint64_t generation,uint64_t deadline)
     if(!a || !a->hci || a->hci->self!=a->hci || a->hci->acl_owner!=a || a->state!=BT_ACL_ACTIVE || deadline<=a->hci->transport.now) return -1;
     struct bt_acl_link *l=link(a,generation);
     if(!l || l->state!=BT_ACL_CONNECTED) return -1;
-    for(unsigned i=0;i<BT_ACL_LINKS;++i) if(pending(a->links[i].state)) return 0;
+    for(unsigned i=0;i<a->link_count;++i) if(pending(a->links[i].state)) return 0;
     l->state=BT_ACL_DISCONNECT_QUEUED;l->deadline=deadline;l->status=0;l->reason=0;
     return 1;
 }
@@ -172,7 +212,7 @@ int bt_acl_close_admission(struct bt_acl *a,uint64_t deadline)
     if(!a->return_deadline || deadline<a->return_deadline)a->return_deadline=deadline;
     a->admission_closed=1;
     if(deadline<=a->hci->transport.now)return fault(a);
-    for(unsigned i=0;i<BT_ACL_LINKS;++i){
+    for(unsigned i=0;i<a->link_count;++i){
         struct bt_acl_link *l=&a->links[i];
         if(l->state==BT_ACL_CONNECT_QUEUED || l->state==BT_ACL_WAIT_REQUEST)l->state=BT_ACL_CLOSED;
         if(l->state==BT_ACL_ACCEPT_QUEUED){l->state=BT_ACL_REJECT_QUEUED;l->reason=0x0e;}
@@ -191,13 +231,13 @@ int bt_acl_quiescent(const struct bt_acl *a)
 {
     if(!a || !a->hci || a->hci->self!=a->hci || a->hci->acl_owner!=a ||
        a->state!=BT_ACL_ACTIVE || a->hci->state==BT_HCI_FAULT)return -1;
-    if(!a->stopping || a->command_link<BT_ACL_LINKS || a->active_tx<BT_ACL_TX_SLOTS ||
+    if(!a->stopping || a->command_link<a->link_count || a->active_tx<BT_ACL_TX_SLOTS ||
        a->hci->command!=BT_HCI_IDLE || a->hci->security_ack_pending ||
        a->hci->transport.state!=BT_H4_ACTIVE ||
        a->hci->transport.staged || a->hci->transport.assembling!=a->hci->transport.count ||
        a->hci->transport.tx_offset!=a->hci->transport.tx_length || a->credits!=a->capacity ||
        (a->synchronous && a->synchronous->acknowledgement_pending(a->synchronous_context)))return 0;
-    for(unsigned i=0;i<BT_ACL_LINKS;++i)
+    for(unsigned i=0;i<a->link_count;++i)
         if(a->links[i].state!=BT_ACL_UNUSED && a->links[i].state!=BT_ACL_CLOSED)return 0;
     for(unsigned i=0;i<BT_ACL_TX_SLOTS;++i)
         if(a->packets[i].state>=BT_ACL_QUEUED && a->packets[i].state<=BT_ACL_SENT)return 0;
@@ -210,7 +250,7 @@ static int release_record(struct bt_acl *a,const struct bt_h4_record *r)
 static int credit_event(struct bt_acl *a,const struct bt_h4_record *r)
 {
     const uint8_t *p=r->storage.bytes;unsigned n=p[1],count=p[2],total=0;
-    if(n!=1+4*count || count>BT_ACL_LINKS+(a->synchronous ? a->synchronous->max_handles : 0)) return fault(a);
+    if(n!=1+4*count || count>a->link_count+a->synchronous_links) return fault(a);
     /* Validate every handle/count, including duplicates, before changing any
      * packet or credit. Retired handles cannot identify a new generation. */
     for(unsigned i=0;i<count;++i) {
@@ -258,7 +298,7 @@ static int incoming_request(struct bt_acl *a,const struct bt_h4_record *r)
     if(!any || !a733_deadline_after(a->hci->transport.now,a->incoming_timeout_us,&deadline)) return fault(a);
     if(a->return_deadline && deadline>a->return_deadline)deadline=a->return_deadline;
     struct bt_acl_link *l=0,*unused=0;
-    for(unsigned i=0;i<BT_ACL_LINKS;++i) {
+    for(unsigned i=0;i<a->link_count;++i) {
         struct bt_acl_link *candidate=&a->links[i];
         if(candidate->state==BT_ACL_UNUSED) {if(!unused) unused=candidate;}
         else if(equal(candidate->peer.address,p+2)) l=candidate;
@@ -324,7 +364,7 @@ static int dispatch(struct bt_acl *a,const struct bt_h4_record *r)
     /* Completions no worker owns, such as a status acquired before its command
      * was sent, neither change command state nor return credits. */
     if(event==0x0f || event==0x0e) {
-        if(a->command_link==BT_ACL_LINKS) return release_record(a,r);
+        if(a->command_link==a->link_count) return release_record(a,r);
         struct bt_acl_link *l=&a->links[a->command_link];
         unsigned op=le16(p+(event==0x0f ? 4 : 3));
         unsigned expected=l->state==BT_ACL_CONNECT_STATUS ? 0x0405 :
@@ -353,12 +393,12 @@ static int dispatch(struct bt_acl *a,const struct bt_h4_record *r)
             l->state=l->status ? BT_ACL_CONNECTED : BT_ACL_DISCONNECTING;
         else return fault(a);
         if(l->status && a->admission_closed && (expected==0x0409 || expected==0x040a || expected==0x0406))return fault(a);
-        a->command_link=BT_ACL_LINKS;return release_record(a,r);
+        a->command_link=a->link_count;return release_record(a,r);
     }
     if(event==0x03) {
         if(n!=11) return fault(a);
         struct bt_acl_link *l=0;
-        for(unsigned i=0;i<BT_ACL_LINKS;++i) if(equal(a->links[i].peer.address,p+5) &&
+        for(unsigned i=0;i<a->link_count;++i) if(equal(a->links[i].peer.address,p+5) &&
             (a->links[i].state==BT_ACL_CONNECTING || a->links[i].state==BT_ACL_CONNECT_STATUS ||
              a->links[i].state==BT_ACL_ACCEPTING || a->links[i].state==BT_ACL_ACCEPT_STATUS ||
              a->links[i].state==BT_ACL_REJECTING || a->links[i].state==BT_ACL_REJECT_STATUS ||
@@ -431,18 +471,23 @@ static int dispatch(struct bt_acl *a,const struct bt_h4_record *r)
 }
 int bt_acl_step(struct bt_acl *a,unsigned budget,uint64_t deadline)
 {
-    if(!a || !a->hci || a->hci->self!=a->hci || a->hci->acl_owner!=a || a->state!=BT_ACL_ACTIVE || !deadline || !budget || budget>BT_H4_BUDGET) return -1;
+    if(!a || !a->hci || a->hci->self!=a->hci || a->hci->acl_owner!=a || a->state!=BT_ACL_ACTIVE ||
+       !deadline || !budget || budget>BT_H4_BUDGET)return -1;
     if(a->return_deadline && deadline>a->return_deadline)deadline=a->return_deadline;
-    for(unsigned i=0;i<BT_ACL_LINKS;++i) if((pending(a->links[i].state) ||
+    for(unsigned i=0;i<a->link_count;++i) if((pending(a->links[i].state) ||
         a->links[i].state==BT_ACL_WAIT_REQUEST) && deadline>a->links[i].deadline)
         deadline=a->links[i].deadline;
     for(unsigned i=0;i<BT_ACL_TX_SLOTS;++i) if(a->packets[i].state>=BT_ACL_QUEUED &&
         a->packets[i].state<=BT_ACL_SENT && deadline>a->packets[i].deadline) deadline=a->packets[i].deadline;
-    if(a->security&&a->security->prepare(a->security_context)!=1)return fault(a);
-    if(a->synchronous && a->synchronous->prepare(a->synchronous_context)!=1)return fault(a);
-    if(bt_hci_step(a->hci,budget,deadline)!=1) return fault(a);
-    if(a->security&&a->security->prepare(a->security_context)!=1)return fault(a);
-    if(a->synchronous && a->synchronous->prepare(a->synchronous_context)!=1)return fault(a);
+    if(a->security&&a->security->prepare(a->security_context)!=1)
+        return step_fault(a,BT_ACL_FAULT_SECURITY_BEFORE_HCI);
+    if(a->synchronous && a->synchronous->prepare(a->synchronous_context)!=1)
+        return step_fault(a,BT_ACL_FAULT_SYNC_BEFORE_HCI);
+    if(bt_hci_step(a->hci,budget,deadline)!=1)return step_fault(a,BT_ACL_FAULT_HCI_STEP);
+    if(a->security&&a->security->prepare(a->security_context)!=1)
+        return step_fault(a,BT_ACL_FAULT_SECURITY_AFTER_HCI);
+    if(a->synchronous && a->synchronous->prepare(a->synchronous_context)!=1)
+        return step_fault(a,BT_ACL_FAULT_SYNC_AFTER_HCI);
     if(a->active_tx<BT_ACL_TX_SLOTS && a->hci->transport.tx_offset==a->hci->transport.tx_length) {
         a->packets[a->active_tx].state=BT_ACL_SENT;a->active_tx=BT_ACL_TX_SLOTS;
     }
@@ -452,23 +497,34 @@ int bt_acl_step(struct bt_acl *a,unsigned budget,uint64_t deadline)
         if(candidate->owner==BT_H4_OWNED && candidate->serial>a->seen_record &&
            (!r || candidate->serial<r->serial)) r=candidate;
     }
-    if(r) {a->seen_record=r->serial;if(dispatch(a,r)!=1) return -1;}
-    if(a->stopping)for(unsigned i=0;i<BT_ACL_LINKS;++i){
+    if (r) {
+        BT_MEASURE_BEGIN(measure);
+        a->seen_record = r->serial;
+        const int handled = dispatch(a, r);
+        bt_measure_record(measure, r->type, r->length, 1);
+        if (handled != 1) {
+            a->fault_record = r->serial;
+            a->fault_stage = BT_ACL_FAULT_DISPATCH;
+            return -1;
+        }
+    }
+    if(a->stopping)for(unsigned i=0;i<a->link_count;++i){
         struct bt_acl_link *l=&a->links[i];
         if(l->state==BT_ACL_CONNECTING)l->state=BT_ACL_CANCEL_QUEUED;
         if(l->state==BT_ACL_CONNECTED){l->state=BT_ACL_DISCONNECT_QUEUED;l->deadline=a->return_deadline;}
     }
     if(a->active_tx<BT_ACL_TX_SLOTS || a->hci->command!=BT_HCI_IDLE ||
-       a->command_link<BT_ACL_LINKS || (a->synchronous &&
+       a->command_link<a->link_count || (a->synchronous &&
        a->synchronous->acknowledgement_pending(a->synchronous_context))) return 1;
-    for(unsigned i=0;i<BT_ACL_LINKS;++i) {
+    for(unsigned i=0;i<a->link_count;++i) {
         struct bt_acl_link *l=&a->links[i];
         if(l->state!=BT_ACL_CONNECT_QUEUED && l->state!=BT_ACL_DISCONNECT_QUEUED &&
            l->state!=BT_ACL_ACCEPT_QUEUED && l->state!=BT_ACL_REJECT_QUEUED && l->state!=BT_ACL_CANCEL_QUEUED) continue;
         uint8_t params[13]={0};size_t n;unsigned opcode;
         if(l->state==BT_ACL_CONNECT_QUEUED) {
             for(unsigned j=0;j<6;++j) params[j]=l->peer.address[j];
-            params[6]=0x06;params[7]=0x33;params[8]=l->peer.page_scan_mode;
+            const uint16_t types=acl_packet_types(a->hci->identity.features);
+            params[6]=(uint8_t)types;params[7]=(uint8_t)(types>>8);params[8]=l->peer.page_scan_mode;
             params[10]=(uint8_t)l->peer.clock_offset;params[11]=(uint8_t)(l->peer.clock_offset>>8);
             params[12]=l->peer.role_switch;n=13;opcode=0x0405;
         } else if(l->state==BT_ACL_CANCEL_QUEUED){
@@ -486,7 +542,7 @@ int bt_acl_step(struct bt_acl *a,unsigned budget,uint64_t deadline)
             if(bound>a->return_deadline)bound=a->return_deadline;
         }
         int accepted=bt_hci_request(a->hci,(uint16_t)opcode,params,n,bound);
-        if(accepted<0) return fault(a);
+        if(accepted<0)return step_fault(a,BT_ACL_FAULT_LINK_COMMAND);
         if(accepted==1) {l->state=opcode==0x0405 ? BT_ACL_CONNECT_STATUS :
             opcode==0x0409 ? BT_ACL_ACCEPT_STATUS : opcode==0x040a ? BT_ACL_REJECT_STATUS :
             opcode==0x0408 ? BT_ACL_CANCEL_STATUS : BT_ACL_DISCONNECT_STATUS;
@@ -501,7 +557,7 @@ int bt_acl_step(struct bt_acl *a,unsigned budget,uint64_t deadline)
     struct bt_acl_link *l=link(a,t->link_generation);
     if(l->state!=BT_ACL_CONNECTED || l->flush_seen) {t->state=BT_ACL_NOT_SENT;return 1;}
     int accepted=bt_h4_acl(&a->hci->transport,t->handle_flags,t->bytes,t->length,t->deadline);
-    if(accepted<0) return fault(a);
+    if(accepted<0)return step_fault(a,BT_ACL_FAULT_TRANSMIT);
     if(accepted==1) {--a->credits;t->state=BT_ACL_PARTIAL;a->active_tx=index;}
     return 1;
 }

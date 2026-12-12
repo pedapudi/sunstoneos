@@ -19,7 +19,7 @@ p.add_argument('--output',type=pathlib.Path,required=True)
 a=p.parse_args()
 root=pathlib.Path(__file__).resolve().parents[1]
 a.output.mkdir(parents=True,exist_ok=False)
-files=['include/bt_rfcomm.h','drivers/bluetooth/bt_rfcomm.c','checks/bt-rfcomm.c','checks/bt-rfcomm.py','include/a733_uart.h','drivers/uart/a733_uart.c','include/bt_h4.h','include/bt_hci.h','include/bt_memory.h',
+files=['include/bt_rfcomm.h','include/sunstone_classic.h','include/aic8800_firmware.h','cmake/sunstone-os-core.cmake','apps/os/bluetooth-measure.c','drivers/bluetooth/bt_rfcomm.c','checks/bt-rfcomm.c','checks/bt-rfcomm.py','include/a733_uart.h','drivers/uart/a733_uart.c','include/bt_h4.h','include/bt_hci.h','include/bt_memory.h','include/bt_classic_memory.h','checks/bt-classic-fixture.h',
        'drivers/bluetooth/bt_h4.c','drivers/bluetooth/bt_hci.c','checks/bt-l2cap.c','checks/bt-sdp.c','checks/bt-sdp.py','include/bt_sdp.h','drivers/bluetooth/bt_sdp.c','include/bt_l2cap.h','drivers/bluetooth/bt_l2cap.c','include/bt_acl.h','drivers/bluetooth/bt_acl.c']
 manifest={}
 for f in files:
@@ -89,16 +89,32 @@ def run(args):
         (a.output/'failed-commands.json').write_text(json.dumps(commands,indent=2)+'\n')
         print(error.output,end='')
         raise
+cmake=(root/'cmake/sunstone-os-core.cmake').read_text()
+baud_match=re.search(r'set\(SUNSTONE_A733_BLUETOOTH_UART_BAUD\s+"([0-9]+)"',cmake)
+assert baud_match,'SUNSTONE_A733_BLUETOOTH_UART_BAUD default missing in cmake/sunstone-os-core.cmake'
+default_baud=int(baud_match.group(1))
+baud_block=cmake[baud_match.start():cmake.index('SUNSTONE_A733_BLUETOOTH_UART_BAUD=${bt_uart_baud}',baud_match.start())]
+assert 'SUNSTONE_A733_OS_RADIO_SCAN' not in baud_block
+fw_baud=int(re.search(r'#define\s+AIC8800_BT_UART_DEFAULT_BAUD\s+([0-9]+)u',(root/'include/aic8800_firmware.h').read_text()).group(1))
+assert default_baud==fw_baud
 cc=shutil.which('clang-21');assert cc
 exe=a.output/'bt-rfcomm-model'
-log=run([cc,'-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-g','-Iinclude','-Ichecks','-I'+str(a.output),
-         'drivers/uart/a733_uart.c','drivers/bluetooth/bt_h4.c','drivers/bluetooth/bt_hci.c','drivers/bluetooth/bt_acl.c','drivers/bluetooth/bt_l2cap.c','drivers/bluetooth/bt_sdp.c','drivers/bluetooth/bt_rfcomm.c','checks/bt-rfcomm.c','-o',str(exe)])
+log=run([cc,'-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-g',f'-DBT_TEST_UART_BAUD={default_baud}u','-DSUNSTONE_A733_BLUETOOTH_MEASURE=1','-Iinclude','-Ichecks','-Ichecks','-I'+str(a.output),
+         'drivers/uart/a733_uart.c','drivers/bluetooth/bt_h4.c','drivers/bluetooth/bt_hci.c','drivers/bluetooth/bt_acl.c','drivers/bluetooth/bt_l2cap.c','drivers/bluetooth/bt_sdp.c','drivers/bluetooth/bt_rfcomm.c','apps/os/bluetooth-measure.c','checks/bt-rfcomm.c','-o',str(exe)])
 log+=run([str(exe)])
+# Planted mutation: reverting the default rate to 1.5 Mbaud must fail the rate check.
+mutant=a.output/'bt-rfcomm-rate-mutant'
+run([cc,'-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-g','-DBT_TEST_UART_BAUD=1500000u','-DSUNSTONE_A733_BLUETOOTH_MEASURE=1','-Iinclude','-Ichecks','-Ichecks','-I'+str(a.output),
+     'drivers/uart/a733_uart.c','drivers/bluetooth/bt_h4.c','drivers/bluetooth/bt_hci.c','drivers/bluetooth/bt_acl.c','drivers/bluetooth/bt_l2cap.c','drivers/bluetooth/bt_sdp.c','drivers/bluetooth/bt_rfcomm.c','apps/os/bluetooth-measure.c','checks/bt-rfcomm.c','-o',str(mutant)])
+mutant_run=subprocess.run([str(mutant)],cwd=root,capture_output=True,text=True)
+(a.output/'rate-mutation-failure.log').write_text(mutant_run.stdout+mutant_run.stderr)
+assert mutant_run.returncode!=0,'1.5 Mbaud default mutation unexpectedly passed in bt-rfcomm'
+manifest['rate_mutation_rejected']=True
 
 objects=[]
 for name in ['bt_rfcomm','bt_l2cap','bt_sdp']:
     obj=a.output/(name+'.o');objects.append(obj)
-    log+=run([cc,'--target=aarch64-none-elf','-std=c11','-Wall','-Wextra','-Werror','-ffreestanding','-fno-builtin','-O2','-Iinclude',
+    log+=run([cc,'--target=aarch64-none-elf','-std=c11','-Wall','-Wextra','-Werror','-ffreestanding','-fno-builtin','-O2','-Iinclude','-Ichecks',
               '-c','drivers/bluetooth/'+name+'.c','-o',str(obj)])
 (a.output/'model.log').write_text(log)
 manifest['commands']=commands

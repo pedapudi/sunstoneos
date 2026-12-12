@@ -27,6 +27,7 @@ def run_host_invariants(output):
         ROOT / 'drivers/gpu/pvr_compute_job.c',
         ROOT / 'drivers/gpu/pvr_cccb.c',
         ROOT / 'drivers/gpu/pvr_ccb.c',
+        ROOT / 'drivers/gpu/pvr_fw_state.c',
     ]
     cmd = [
         'clang-21', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',

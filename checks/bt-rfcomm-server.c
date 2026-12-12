@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* Reuse wire helpers without executing the preceding client test scenarios. */
+#include "bt-classic-fixture.h"
 #include "rfcomm-fixture.h"
 static int server_authority(void *p,uint64_t link,uint16_t uuid,uint8_t server)
 {struct serial_fixture *f=p;++f->calls;assert(link==1 && uuid==0x111f && server==7);return f->allowed ? 1 : -1;}
@@ -8,8 +9,8 @@ static void listener(struct serial_fixture *f)
     memset(f,0,sizeof(*f));f->allowed=1;struct simulation *s=&f->d.lower;
     ready(&s->f,&s->a);s->link=begin_connect(&s->f,&s->a,1);connected(&s->f,&s->a,s->link,0x23);
     s->wire_cursor=s->f.tn;s->automatic_credits=1;
-    assert(bt_rfcomm_registry_init(&f->registry,&s->q,authorize,server_authority,f)==1);
-    assert(bt_l2cap_init(&s->q,&s->a,672,1000000,60000000,bt_rfcomm_admit,&f->registry)==1);
+    assert(fixture_rfcomm_init(&f->registry,&s->q,authorize,server_authority,f)==1);
+    assert(fixture_l2cap_init(&s->q,&s->a,672,1000000,60000000,bt_rfcomm_admit,&f->registry)==1);
     /* An unrelated PSM remains owned and open during server admission. */
     assert(open_channel(s)==1);f->d.next_output=s->outputs;
     f->allowed=0;assert(bt_rfcomm_listen(&f->client,&f->registry,1,0x111f,7,160,100000000)==-1);
@@ -39,7 +40,8 @@ static void server_open(struct serial_fixture *f,unsigned mtu)
     listener(f);server_l2(f,mtu);rin(f,0,RFCOMM_SABM|0x10,1,0,0,-1);
     expected_frame(f,rout(f),0,RFCOMM_UA|0x10,1,0,0,-1);assert(f->client.mux_open);
     const uint8_t pn[]={14,0xff,7,9,200,0,9,2};server_mcc(f,RFCOMM_PN,1,pn,8);
-    unsigned selected=mtu<166 ? mtu-6 : 160;
+    const unsigned maximum=mtu-(mtu<133 ? 4 : 5);
+    const unsigned selected=maximum<160 ? maximum : 160;
     uint8_t response[]={14,0xe0,7,0,(uint8_t)selected,(uint8_t)(selected>>8),0,4};
     server_expect(f,RFCOMM_PN,0,response,8);assert(f->client.pn_ready && f->client.rx_credits==4);
     rin(f,14,RFCOMM_SABM|0x10,1,0,0,-1);expected_frame(f,rout(f),14,RFCOMM_UA|0x10,1,0,0,-1);

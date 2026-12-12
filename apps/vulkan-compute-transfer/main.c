@@ -40,14 +40,20 @@ void vulkan_compute_transfer_main(const struct ss_grant *grant)
     if (setenv("PVR_I_WANT_A_BROKEN_VULKAN_DRIVER", "1", 1)) ss_fail(2);
     if (grant->region_count == 2) {
         const char *mode_label = shader[1].base;
-        if (shader[1].bytes != 4 || memcmp(mode_label, "fir", 3) ||
-            mode_label[3] < '1' || mode_label[3] > '5') ss_fail(3);
-        const enum compute_filter_mode mode = mode_label[3] - '1';
+        const int is_fp16 = shader[1].bytes == 4 && !memcmp(mode_label, "fp16", 4);
+        const int is_fir = shader[1].bytes == 4 && !memcmp(mode_label, "fir", 3) &&
+            mode_label[3] >= '1' && mode_label[3] <= '5';
+        if (!is_fp16 && !is_fir) ss_fail(3);
         while (!ss_clock_ready() || ss_throttled()) {
             if (ss_live() < 0 || now_us() >= grant->finish_by_us) ss_fail(4);
             ss_progress();
             ss_wait_until(now_us() + 1000);
         }
+        if (is_fp16) {
+            compute_fp16_run(vk_icdGetInstanceProcAddr, shader->base, shader->bytes, now_us, read_kicks, filter);
+            ss_finish(filter, sizeof(*filter));
+        }
+        const enum compute_filter_mode mode = mode_label[3] - '1';
         compute_filter_run(vk_icdGetInstanceProcAddr, shader->base, shader->bytes, mode, now_us, read_kicks, filter);
         ss_finish(filter, sizeof(*filter) * compute_filter_cohorts(mode));
     }

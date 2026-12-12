@@ -8,6 +8,37 @@
 #include "bt_gatt.h"
 #include "bt_gatts.h"
 #include "bt_unique.h"
+#include "bt-le-ref.h"
+
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+static uint64_t clock_ticks, last_acl_received_ticks;
+static unsigned cpu_generation;
+
+uint64_t bt_measure_ticks(void) { return ++clock_ticks; }
+unsigned ss_account_core0_generation(void) { return cpu_generation; }
+
+static void measures(void)
+{
+    struct ss_bluetooth_measurement before, after;
+    assert(bt_measure_snapshot(&before));
+    assert(before.core == 0 && before.baud == 3125000u &&
+           before.hci_events && before.acl_packets && before.acl_payload_bytes && before.rx_bytes && before.tx_bytes);
+    const unsigned path = SS_BT_MEASURE_HCI_ACL;
+    const struct bt_measure_start clean = bt_measure_begin();
+    bt_measure_record(clean, HCI_ACLDATA_PKT, sizeof(struct hci_acl_hdr) + 6, 0);
+    const struct bt_measure_start interrupted = bt_measure_begin();
+    cpu_generation += 2;
+    bt_measure_record(interrupted, HCI_ACLDATA_PKT, sizeof(struct hci_acl_hdr) + 9, 0);
+    bt_measure_interrupt();
+    assert(bt_measure_snapshot(&after));
+    assert(after.uart_interrupts == before.uart_interrupts + 1u);
+    assert(after.acl_packets == before.acl_packets + 2u && after.acl_payload_bytes == before.acl_payload_bytes + 15u);
+    assert(after.path[path].count == before.path[path].count + 2u &&
+           after.path[path].interrupted == before.path[path].interrupted + 1u &&
+           after.path[path].cpu_ticks == before.path[path].cpu_ticks + 1u);
+    puts("Bluetooth measurement: clean samples counted, interrupted time excluded, ACL payload bytes matched.");
+}
+#endif
 
 /* Number Of Completed Packets (Core 5.4 Vol 4 Part E 7.7.19). */
 #define EV_COMPLETED_PACKETS 0x13u
@@ -28,6 +59,12 @@ static void route(struct fixture *f,struct bt_le *le)
 {
     step(f,64);step(f,64);
     for(const struct bt_h4_record *r;(r=bt_hci_next(&f->hci));){
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        if(r->type==HCI_ACLDATA_PKT){
+            assert(r->received_ticks>last_acl_received_ticks);
+            last_acl_received_ticks=r->received_ticks;
+        }
+#endif
         assert(bt_le_record(le,r)==1);assert(bt_hci_release(&f->hci,r->serial)==1);step(f,64);
     }
 }
@@ -51,10 +88,11 @@ static void complete(struct fixture *f,unsigned opcode,const void *ret,unsigned 
 }
 /* Setup: LE Read Buffer Size (27-byte packets, 3 of them), then the LE event mask with Remote Connection Parameter
  * Request. No host flow control: this controller refuses Host Buffer Size. */
-static void setup_mode(struct fixture *f,struct bt_le *le,unsigned security)
+static void setup_storage(struct fixture *f, struct bt_le *le, unsigned security, void *records, unsigned count)
 {
     init(f);initialize_all(f);
-    assert(bt_le_init(le,&f->hci,500,storage,STRIDE,LINKS,MTU)==1 && f->hci.acl_owner==le && le->state==BT_LE_SETUP);
+    f->hci.identity.supported_commands[25]&=~4u; /* Pre-feature-read fixture. */
+    assert(bt_le_init(le,&f->hci,500,records,STRIDE,count,MTU)==1 && f->hci.acl_owner==le && le->state==BT_LE_SETUP);
     le->security=security;
     size_t at=sent(f,le);command_at(f,at,0x2002,0,0);
     const uint8_t buffers[4]={0,27,0,3};complete(f,0x2002,buffers,4);route(f,le);
@@ -64,12 +102,17 @@ static void setup_mode(struct fixture *f,struct bt_le *le,unsigned security)
     command_at(f,at,0x2001,mask,8);complete(f,0x2001,&ok,1);route(f,le);
     assert(le->state==BT_LE_IDLE && bt_le_link(le,0)->rx_capacity==7*251);
 }
+static void setup_mode(struct fixture *f,struct bt_le *le,unsigned security)
+{
+    setup_storage(f, le, security, storage, LINKS);
+}
 static void setup(struct fixture *f,struct bt_le *le){setup_mode(f,le,0);}
 /* A setup command the controller refuses ends the session with a fault that names the command and its status. */
 static void setup_refused(void)
 {
     static struct fixture f;static struct bt_le le;
     init(&f);initialize_all(&f);
+    f.hci.identity.supported_commands[25]&=~4u;
     assert(bt_le_init(&le,&f.hci,500,storage,STRIDE,LINKS,MTU)==1);
     sent(&f,&le);
     const uint8_t buffers[4]={0,27,0,3};complete(&f,0x2002,buffers,4);route(&f,&le);
@@ -96,6 +139,246 @@ static void connect(struct fixture *f,struct bt_le *le,unsigned i,unsigned handl
     const struct bt_le_link *l=bt_le_link(le,i);
     assert(l->state==BT_LE_CONNECTED && l->handle==handle && l->current.interval_min==0x28 && l->current.supervision==0x2a);
 }
+static void le_meta(struct fixture *f,unsigned subevent,const void *data,unsigned n)
+{
+    uint8_t p[13]={(uint8_t)subevent};
+    assert(n<sizeof(p));memcpy(p+1,data,n);
+    event(f,0x3e,p,n+1);
+}
+static void transport_setup(struct fixture *f,struct bt_le *le)
+{
+    init(f);initialize_all(f);
+    uint8_t *commands=f->hci.identity.supported_commands;
+    commands[25]|=0x04u;commands[27]|=0x20u;commands[33]|=0x40u;commands[35]|=0x48u;
+    assert(bt_le_init(le,&f->hci,500,storage,STRIDE,LINKS,MTU)==1);
+    size_t at=sent(f,le);command_at(f,at,0x2002,0,0);
+    const uint8_t buffers[4]={0,251,0,14};complete(f,0x2002,buffers,4);route(f,le);
+    at=sent(f,le);command_at(f,at,BT_HCI_OP_LE_READ_LOCAL_FEATURES,0,0);
+    const struct bt_hci_rp_le_read_local_features features={.features={0x28,1}};
+    complete(f,BT_HCI_OP_LE_READ_LOCAL_FEATURES,&features,sizeof(features));route(f,le);
+    at=sent(f,le);command_at(f,at,BT_HCI_OP_LE_READ_MAX_DATA_LEN,0,0);
+    const struct bt_hci_rp_le_read_max_data_len maximum={0,251,2120,251,17040};
+    complete(f,BT_HCI_OP_LE_READ_MAX_DATA_LEN,&maximum,sizeof(maximum));route(f,le);
+    at=sent(f,le);
+    const uint8_t mask[8]={0x7f,0x08};command_at(f,at,0x2001,mask,8);
+    const uint8_t ok=0;complete(f,0x2001,&ok,1);route(f,le);
+    assert(le->state==BT_LE_IDLE&&le->acl_capacity==14);
+}
+static void read_peer_features(struct fixture *f,struct bt_le *le,unsigned handle,uint8_t dle,uint8_t phy)
+{
+    const struct bt_hci_cp_le_read_remote_features read={.handle=(uint16_t)handle};
+    const size_t at=sent(f,le);command_at(f,at,BT_HCI_OP_LE_READ_REMOTE_FEATURES,&read,sizeof(read));
+    cs(f,BT_HCI_OP_LE_READ_REMOTE_FEATURES,1,0);route(f,le);
+    const struct bt_hci_evt_le_remote_feat_complete features={.handle=(uint16_t)handle,.features={dle,phy}};
+    le_meta(f,BT_HCI_EVT_LE_REMOTE_FEAT_COMPLETE,&features,sizeof(features));route(f,le);
+}
+static void request_phy(struct fixture *f,struct bt_le *le,unsigned handle,unsigned status)
+{
+    const struct bt_hci_cp_le_set_phy phy={.handle=(uint16_t)handle,.tx_phys=BT_HCI_LE_PHY_PREFER_2M,
+                                         .rx_phys=BT_HCI_LE_PHY_PREFER_2M};
+    const size_t at=sent(f,le);command_at(f,at,BT_HCI_OP_LE_SET_PHY,&phy,sizeof(phy));
+    cs(f,BT_HCI_OP_LE_SET_PHY,1,status);route(f,le);
+}
+static void request_length(struct fixture *f,struct bt_le *le,unsigned handle,unsigned status)
+{
+    const struct bt_hci_cp_le_set_data_len length={(uint16_t)handle,251,2120};
+    const size_t at=sent(f,le);command_at(f,at,BT_HCI_OP_LE_SET_DATA_LEN,&length,sizeof(length));
+    const struct bt_hci_rp_le_set_data_len accepted={(uint8_t)status,(uint16_t)handle};
+    complete(f,BT_HCI_OP_LE_SET_DATA_LEN,&accepted,sizeof(accepted));route(f,le);
+}
+static void transport_properties(void)
+{
+    static struct fixture f;struct bt_le le;
+    transport_setup(&f,&le);connect(&f,&le,0,0x40);
+    const struct ss_ble_transport *first=&bt_le_link(&le,0)->transport;
+    assert(first->tx_phy==BT_HCI_LE_PHY_1M&&first->length.tx_octets==27&&first->maximum.tx_octets==251);
+    read_peer_features(&f,&le,0x40,0x20,1);
+    assert(first->peer_features==(SS_BLE_DATA_LENGTH|SS_BLE_PHY_2M));
+    request_phy(&f,&le,0x40,0);
+    const size_t idle=sent(&f,&le);
+    assert(f.tn==idle&&first->phy_status==SS_BLE_TRANSPORT_PENDING);
+    const struct bt_hci_evt_le_phy_update_complete phy={0,0x40,BT_HCI_LE_PHY_2M,BT_HCI_LE_PHY_2M};
+    le_meta(&f,BT_HCI_EVT_LE_PHY_UPDATE_COMPLETE,&phy,sizeof(phy));route(&f,&le);
+    request_length(&f,&le,0x40,0);
+    assert(!first->length_status&&first->length.tx_octets==27&&first->tx_phy==BT_HCI_LE_PHY_2M);
+    const struct bt_hci_evt_le_data_len_change length={0x40,251,1064,185,800};
+    le_meta(&f,BT_HCI_EVT_LE_DATA_LEN_CHANGE,&length,sizeof(length));route(&f,&le);
+    assert(first->length.tx_octets==251&&first->length.rx_octets==185&&first->length.rx_us==800);
+
+    connect(&f,&le,1,0x41);read_peer_features(&f,&le,0x41,0,0);
+    const struct ss_ble_transport *second=&bt_le_link(&le,1)->transport;
+    assert(second->phy_status==SS_BLE_TRANSPORT_UNAVAILABLE&&second->length_status==SS_BLE_TRANSPORT_UNAVAILABLE);
+    assert(second->tx_phy==BT_HCI_LE_PHY_1M&&second->length.tx_octets==27&&first->length.tx_octets==251);
+    assert(f.tn==sent(&f,&le));
+
+    transport_setup(&f,&le);connect(&f,&le,0,0x42);read_peer_features(&f,&le,0x42,0x20,1);
+    request_phy(&f,&le,0x42,0x1a);request_length(&f,&le,0x42,0x11);
+    assert(first->phy_status==0x1a&&first->length_status==0x11);
+    assert(bt_le_link(&le,0)->state==BT_LE_CONNECTED&&first->tx_phy==BT_HCI_LE_PHY_1M&&first->length.tx_octets==27);
+
+    transport_setup(&f,&le);connect(&f,&le,0,0x43);read_peer_features(&f,&le,0x43,0x20,1);
+    request_phy(&f,&le,0x43,0);
+    const uint64_t expires=bt_le_next_deadline(&le,UINT64_MAX);
+    assert(expires==f.now+40000000u);
+    assert(bt_le_advance(&le,expires)==1);request_length(&f,&le,0x43,0);
+    assert(first->phy_status==SS_BLE_TRANSPORT_TIMEOUT&&bt_le_link(&le,0)->state==BT_LE_CONNECTED);
+    puts("LE transport: optional PHY and data length, independent links, fallback and procedure deadline.");
+}
+static void exact_interval(void)
+{
+    struct fixture f;struct bt_le le;setup(&f,&le);connect(&f,&le,0,0x40);
+    struct bt_le_link *l=bt_le_link(&le,0);
+    const struct bt_le_params desired={6,6,0,0x2a};
+    assert(l->connected.interval_min==0x28&&l->timing_generation==0);
+
+    /* A Linux peripheral's 30–50 ms proposal is refused before the DUT
+     * starts its explicit update. The L2CAP result does not change the link. */
+    const uint8_t peer_request[16]={12,0,5,0,0x12,7,8,0,0x18,0,0x28,0,0,0,0x2a,0};
+    acl_in(&f,0x2040,peer_request,sizeof(peer_request));route(&f,&le);
+    assert(bt_le_update_params(&le,0,&desired,f.now+1000)==0);
+    assert(bt_le_param_reply(&le,0,0,NULL)==1);
+    const size_t rejection=sent(&f,&le);
+    const uint8_t refused[]={HCI_ACLDATA_PKT,0x40,0,10,0,6,0,5,0,0x13,7,2,0,1,0};
+    assert(f.tn==rejection+sizeof(refused)&&!memcmp(f.tx+rejection,refused,sizeof(refused)));
+    assert(l->current.interval_min==0x28);
+
+    const struct hci_cp_le_conn_update wire={.handle=0x40,.conn_interval_min=6,.conn_interval_max=6,
+                                             .supervision_timeout=0x2a};
+    assert(bt_le_update_params(&le,0,&desired,f.now+1000)==1);
+    command_at(&f,sent(&f,&le),BT_HCI_OP_LE_CONN_UPDATE,&wire,sizeof(wire));
+    cs(&f,BT_HCI_OP_LE_CONN_UPDATE,1,0);route(&f,&le);
+    assert(l->update==BT_LE_UPDATE_WAIT&&l->current.interval_min==0x28);
+    assert(bt_le_update_params(&le,0,&desired,f.now+1000)==0);
+    struct bt_hci_evt_le_conn_update_complete applied={.handle=0x40,.interval=6,.supv_timeout=0x2a};
+    le_meta(&f,BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE,&applied,sizeof(applied));route(&f,&le);
+    assert(l->update==BT_LE_UPDATE_DONE&&!l->update_status&&!l->update_command_status);
+    assert(l->update_result.interval_min==6&&l->update_generation==1&&l->timing_generation==1);
+
+    /* A return to the same interval cannot hide a change during a stream. */
+    applied.interval=11;
+    le_meta(&f,BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE,&applied,sizeof(applied));route(&f,&le);
+    applied.interval=6;
+    le_meta(&f,BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE,&applied,sizeof(applied));route(&f,&le);
+    assert(l->current.interval_min==6&&l->update_generation==1&&l->timing_generation==3);
+
+    l->update=BT_LE_UPDATE_IDLE;
+    assert(bt_le_update_params(&le,0,&desired,f.now+1000)==1);
+    (void)sent(&f,&le);cs(&f,BT_HCI_OP_LE_CONN_UPDATE,1,0x0c);route(&f,&le);
+    assert(l->update==BT_LE_UPDATE_DONE&&l->update_status==0x0c&&l->update_command_status==0x0c);
+    l->update=BT_LE_UPDATE_IDLE;
+    assert(bt_le_update_params(&le,0,&desired,f.now+1000)==1);
+    (void)sent(&f,&le);cs(&f,BT_HCI_OP_LE_CONN_UPDATE,1,0);route(&f,&le);
+    applied.status=0x3b;
+    le_meta(&f,BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE,&applied,sizeof(applied));route(&f,&le);
+    assert(l->update==BT_LE_UPDATE_DONE&&l->update_status==0x3b&&!l->update_command_status);
+    l->update=BT_LE_UPDATE_IDLE;
+    const uint64_t deadline=f.now+1000;
+    assert(bt_le_update_params(&le,0,&desired,deadline)==1);
+    assert(bt_le_next_deadline(&le,UINT64_MAX)==deadline);
+    (void)sent(&f,&le);cs(&f,BT_HCI_OP_LE_CONN_UPDATE,1,0);route(&f,&le);
+    assert(bt_le_next_deadline(&le,UINT64_MAX)==deadline);
+    f.now=deadline;
+    const uint8_t disconnect[3]={0x40,0,0x13};
+    command_at(&f,sent(&f,&le),0x0406,disconnect,sizeof(disconnect));
+    assert(l->update==BT_LE_UPDATE_DONE&&l->update_status==SS_BLE_PARAM_UPDATE_TIMEOUT&&!l->update_command_status);
+    assert(l->state==BT_LE_DISCONNECTING&&bt_le_update_params(&le,0,&desired,f.now+1000)==-1);
+    /* The late old event can still report what the link used. It cannot replace the timeout or complete a retry. */
+    applied.status=0;applied.interval=7;
+    le_meta(&f,BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE,&applied,sizeof(applied));route(&f,&le);
+    assert(l->current.interval_min==7&&l->update_result.interval_min==6&&l->update_status==SS_BLE_PARAM_UPDATE_TIMEOUT);
+    cs(&f,0x0406,1,0);route(&f,&le);
+    const uint8_t gone[4]={0,0x40,0,0x16};event(&f,HCI_EV_DISCONN_COMPLETE,gone,4);route(&f,&le);
+    bt_le_link_free(&le,0);connect(&f,&le,0,0x40);
+    assert(bt_le_update_params(&le,0,&desired,f.now+1000)==1);
+    (void)sent(&f,&le);cs(&f,BT_HCI_OP_LE_CONN_UPDATE,1,0);route(&f,&le);
+    applied.interval=6;
+    le_meta(&f,BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE,&applied,sizeof(applied));route(&f,&le);
+    assert(l->update==BT_LE_UPDATE_DONE&&!l->update_status&&l->update_result.interval_min==6);
+
+    /* An expired queued operation never leaves HCI and does not have to close the link. */
+    l->update=BT_LE_UPDATE_IDLE;
+    assert(bt_le_update_params(&le,0,&desired,f.now)==1);
+    assert(f.tn==sent(&f,&le));
+    assert(l->state==BT_LE_CONNECTED&&l->update==BT_LE_UPDATE_DONE&&
+           l->update_status==SS_BLE_PARAM_UPDATE_TIMEOUT&&l->update_command_status==0xff);
+    puts("LE interval: peer refusal, explicit central command, transient changes, caller deadline and handle retirement.");
+}
+
+static void update_acknowledgements(void)
+{
+    struct fixture f;struct bt_le le;
+    const struct bt_le_params desired={6,6,0,0x2a};
+    const uint8_t peer_request[11]={0x06,0x40,0,6,0,6,0,0,0,0x2a,0};
+    const uint8_t reply[3]={0,0x40,0};
+    const uint8_t wrong_handle[3]={0,0x41,0};
+
+    for(unsigned mode=0;mode<3;++mode){
+        setup(&f,&le);connect(&f,&le,0,0x40);
+        const unsigned opcode=mode==0?BT_HCI_OP_LE_CONN_UPDATE:BT_HCI_OP_LE_CONN_PARAM_REQ_REPLY;
+        if(mode==0)assert(bt_le_update_params(&le,0,&desired,f.now+1000)==1);
+        else{
+            event(&f,0x3e,peer_request,sizeof(peer_request));route(&f,&le);
+            assert(bt_le_param_reply(&le,0,1,0)==1);
+        }
+        (void)sent(&f,&le);
+        if(mode==0){
+            const uint8_t disallowed=0x0c;
+            complete(&f,opcode,&disallowed,1);
+        }
+        if(mode==1){
+            cs(&f,opcode,1,0);
+            assert(bt_hci_step(&f.hci,64,10000)==-1&&f.hci.state==BT_HCI_FAULT);
+            continue;
+        }
+        if(mode==2)complete(&f,opcode,wrong_handle,sizeof(wrong_handle));
+        step(&f,64);step(&f,64);
+        const struct bt_h4_record *r=bt_hci_next(&f.hci);
+        assert(r&&bt_le_record(&le,r)==-2&&le.state==BT_LE_FAULT);
+        assert(le.fault_detail==((opcode<<16)|(HCI_EV_CMD_COMPLETE<<8)|(mode==0?0x0cu:0)));
+        assert(bt_hci_release(&f.hci,r->serial)==1);
+    }
+
+    setup(&f,&le);connect(&f,&le,0,0x40);
+    event(&f,0x3e,peer_request,sizeof(peer_request));route(&f,&le);
+    assert(bt_le_param_reply(&le,0,1,0)==1);
+    (void)sent(&f,&le);complete(&f,BT_HCI_OP_LE_CONN_PARAM_REQ_REPLY,reply,sizeof(reply));route(&f,&le);
+    const uint64_t deadline=bt_le_next_deadline(&le,UINT64_MAX);
+    assert(deadline==f.now+40000000u);
+    const uint8_t disconnect[3]={0x40,0,0x13};
+    const size_t close_at=f.tn;
+    assert(bt_le_advance(&le,deadline)==1);
+    step(&f,64);step(&f,64);
+    command_at(&f,close_at,0x0406,disconnect,sizeof(disconnect));
+    assert(bt_le_link(&le,0)->state==BT_LE_DISCONNECTING);
+    struct bt_hci_evt_le_conn_update_complete late={.status=0x22,.handle=0x40};
+    le_meta(&f,BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE,&late,sizeof(late));route(&f,&le);
+    assert(bt_le_update_params(&le,0,&desired,f.now+1000)==-1);
+    puts("LE interval: command reply type and handle checks, late peer update on a retiring link.");
+}
+static void declared_multiple_links(void)
+{
+    static struct fixture f;
+    struct bt_le le;
+    enum { DECLARED = 6, ACCEPTED = DECLARED - 1 };
+    static _Alignas(16) uint8_t records[DECLARED][STRIDE];
+    setup_storage(&f, &le, 0, records, DECLARED);
+
+    /* Packet credits limit in-flight packets. The controller separately
+     * accepts links and can refuse a later Create Connection with 0x09. */
+    for (unsigned link = 0; link < ACCEPTED; ++link)
+        connect(&f, &le, link, 0x40 + link);
+    const struct bt_le_params params = {0x18, 0x28, 0, 0x2a};
+    assert(bt_le_connect(&le, ACCEPTED, 1, peer, &params, f.now + 100000) == 1);
+    (void)sent(&f, &le);
+    cs(&f, 0x200d, 1, 0x09);
+    route(&f, &le);
+    assert(bt_le_link(&le, ACCEPTED)->state == BT_LE_CLOSED && bt_le_link(&le, ACCEPTED)->status == 0x09);
+    for (unsigned link = 0; link < ACCEPTED; ++link)
+        assert(bt_le_link(&le, link)->state == BT_LE_CONNECTED);
+    assert(le.acl_capacity == 3 && le.acl_credits == 3);
+    puts("LE connection storage: five links share three packet credits; controller refusal leaves them open.");
+}
+
 /* Whether the bytes since from contain p. */
 static int contains(const struct fixture *f,size_t from,const void *p,size_t n)
 {
@@ -115,25 +398,29 @@ static void receive_store(void)
     route(&f,&le);
     size_t n=0;const uint8_t *att=bt_le_receive(&le,0,&n);
     assert(att && n==247 && att[0]==0x0b && att[246]==250 && l->frames_in==1);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    assert(bt_le_receive_ticks(&le,0)==last_acl_received_ticks);
+#endif
     bt_le_receive_release(&le,0);assert(!l->rx_used);
     /* Notifications the upper layer does not take enter while the store keeps 6 x 251 bytes for the bounded kinds:
      * ten of 24 bytes (1757 - 10 x 24 = 1517 < 1530), then the next is dropped and counted. */
     const uint8_t note[24]={20,0,4,0,0x1b,0x21,0};
+    const unsigned used=10u*(sizeof(note)+BT_LE_RX_TIMESTAMP_BYTES);
     for(unsigned k=0;k<11;++k){acl_in(&f,0x2040,note,24);route(&f,&le);}
-    assert(l->overflow==1 && l->rx_used==10*24 && l->frames_in==11 && !l->dropped);
+    assert(l->overflow==1 && l->rx_used==used && l->frames_in==11 && !l->dropped);
     /* A long notification is refused at its first packet and the rest of its packets are skipped. */
     uint8_t long_note[251]={247,0,4,0,0x1b,0x21,0};
     acl_in(&f,0x2040,long_note,27);
     for(unsigned at=27;at<251;at+=27)acl_in(&f,0x1040,long_note+at,at+27<=251?27:251-at);
     route(&f,&le);
-    assert(l->overflow==2 && !l->skip && l->rx_used==10*24 && !l->dropped);
+    assert(l->overflow==2 && !l->skip && l->rx_used==used && !l->dropped);
     /* A first packet with only the L2CAP header waits for the opcode: a notification is then refused, a response
      * kept. */
-    acl_in(&f,0x2040,note,4);route(&f,&le);assert(l->undecided && l->rx_used==10*24+4);
-    acl_in(&f,0x1040,note+4,20);route(&f,&le);assert(l->overflow==3 && l->rx_used==10*24 && !l->undecided);
+    acl_in(&f,0x2040,note,4);route(&f,&le);assert(l->undecided && l->rx_used==used+4u);
+    acl_in(&f,0x1040,note+4,20);route(&f,&le);assert(l->overflow==3 && l->rx_used==used && !l->undecided);
     const uint8_t response[9]={5,0,4,0,0x0b,1,2,3,4};
     acl_in(&f,0x2040,response,4);acl_in(&f,0x1040,response+4,5);route(&f,&le);
-    assert(l->frames_in==12 && l->rx_used==10*24+9);
+    assert(l->frames_in==12 && l->rx_used==used+sizeof(response)+BT_LE_RX_TIMESTAMP_BYTES);
     /* Bounded kinds keep their room: an indication and a full-size response enter beside the notifications. */
     const uint8_t indication[8]={4,0,4,0,0x1d,0x21,0,9};acl_in(&f,0x2040,indication,8);
     acl_in(&f,0x2040,pdu,27);
@@ -142,7 +429,17 @@ static void receive_store(void)
     assert(l->frames_in==14 && l->overflow==3 && !l->dropped);
     /* Taking the PDUs frees the store, and notifications enter again. */
     unsigned taken=0;
-    while(bt_le_receive(&le,0,&n)){bt_le_receive_release(&le,0);++taken;}
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    uint64_t last_ticks=0;
+#endif
+    while(bt_le_receive(&le,0,&n)){
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        const uint64_t ticks=bt_le_receive_ticks(&le,0);
+        assert(ticks>last_ticks);
+        last_ticks=ticks;
+#endif
+        bt_le_receive_release(&le,0);++taken;
+    }
     assert(taken==13 && !l->rx_used); /* ten notifications, two responses and the indication */
     acl_in(&f,0x2040,note,24);route(&f,&le);assert(l->frames_in==15 && l->overflow==3);
     while(bt_le_receive(&le,0,&n))bt_le_receive_release(&le,0);
@@ -180,7 +477,7 @@ static void link_cases(void)
     const uint8_t reply[14]={0x40,0,0x10,0,0x20,0,0,0,0x2c,0x01,0,0,0,0};command_at(&f,at,0x2020,reply,14);
     const uint8_t replied[3]={0,0x40,0};complete(&f,0x2020,replied,3);route(&f,&le);
     const uint8_t updated[10]={0x03,0,0x40,0,0x20,0,0,0,0x2c,0x01};event(&f,0x3e,updated,10);route(&f,&le);
-    assert(l->current.interval_min==0x20 && l->current.supervision==300 && l->updates==1 && l->params_changed &&
+    assert(l->current.interval_min==0x20 && l->current.supervision==300 && l->timing_generation==1 && l->params_changed &&
            l->connected.supervision==0x2a);
     /* A signalling update request: the response, then the central's LE Connection Update. */
     const uint8_t update[16]={12,0,5,0,0x12,7,8,0,0x18,0,0x28,0,0,0,0x2a,0};acl_in(&f,0x2040,update,16);route(&f,&le);
@@ -255,6 +552,134 @@ static void peripheral_cases(void)
     event(&f,0x3e,incoming,sizeof(incoming));route(&f,&le);
     assert(l->state==BT_LE_CONNECTED&&!l->confirmed&&l->peripheral);
     puts("LE peripheral: incoming connection, confirmation behind an ATT request, late connection retirement and link reuse.");
+}
+
+static void peripheral_update(void)
+{
+    struct fixture f;struct bt_le le;
+    const uint8_t incoming[19]={1,0,0x40,0,1,1,1,2,3,4,5,0xc6,0x28,0,0,0,0x2a,0,0};
+    const struct bt_le_params desired={6,6,0,0x2a};
+    const uint8_t sent_request[]={HCI_ACLDATA_PKT,0x40,0,16,0,12,0,5,0,0x12,1,8,0,6,0,6,0,0,0,0x2a,0};
+    const uint8_t accepted[]={6,0,5,0,0x13,1,2,0,0,0};
+    const uint8_t wrong_id[]={6,0,5,0,0x13,2,2,0,0,0};
+    const uint8_t rejected[]={6,0,5,0,0x13,1,2,0,1,0};
+    const struct bt_hci_evt_le_conn_update_complete applied={.handle=0x40,.interval=6,.supv_timeout=0x2a};
+    const struct hci_cp_le_conn_update wire={.handle=0x40,.conn_interval_min=6,.conn_interval_max=6,
+                                             .supervision_timeout=0x2a};
+    for(unsigned mode=0;mode<7;++mode){
+        setup(&f,&le);
+        le.ll_param_request=mode>=4;
+        assert(bt_le_accept(&le,0)==1);
+        event(&f,0x3e,incoming,sizeof(incoming));route(&f,&le);
+        const struct bt_le_link *l=bt_le_link(&le,0);
+        const uint64_t deadline=f.now+2000000;
+        assert(bt_le_update_params(&le,0,&desired,deadline)==1);
+        if(mode>=4){
+            command_at(&f,sent(&f,&le),BT_HCI_OP_LE_CONN_UPDATE,&wire,sizeof(wire));
+            assert(l->update_method==SS_BLE_PARAM_UPDATE_HCI);
+            cs(&f,BT_HCI_OP_LE_CONN_UPDATE,1,mode==5?0x1a:0);route(&f,&le);
+            if(mode==4){
+                le_meta(&f,BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE,&applied,sizeof(applied));route(&f,&le);
+                assert(l->update==BT_LE_UPDATE_DONE&&!l->update_status&&l->update_result.interval_min==6);
+                continue;
+            }
+            if(mode==6){
+                struct bt_hci_evt_le_conn_update_complete declined=applied;
+                declined.status=0x1a;
+                le_meta(&f,BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE,&declined,sizeof(declined));route(&f,&le);
+            }
+        }
+        const size_t start=sent(&f,&le);
+        assert(f.tn==start+sizeof(sent_request)&&!memcmp(f.tx+start,sent_request,sizeof(sent_request)));
+        assert(l->update_method==SS_BLE_PARAM_UPDATE_L2CAP);
+        acl_in(&f,0x2040,wrong_id,sizeof(wrong_id));route(&f,&le);
+        assert(l->update==BT_LE_UPDATE_L2CAP_WAIT&&l->update_command_status==0xff);
+        assert(bt_le_update_params(&le,0,&desired,deadline)==0);
+        if(mode==2){
+            acl_in(&f,0x2040,rejected,sizeof(rejected));route(&f,&le);
+            assert(l->update==BT_LE_UPDATE_DONE&&l->update_status==0x3b&&l->update_command_status==1);
+            continue;
+        }
+        if(mode==1){
+            struct bt_hci_evt_le_conn_update_complete unrelated=applied;
+            unrelated.interval=0x18;
+            le_meta(&f,BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE,&unrelated,sizeof(unrelated));route(&f,&le);
+            assert(l->update==BT_LE_UPDATE_L2CAP_WAIT&&l->current.interval_min==0x18);
+            le_meta(&f,BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE,&applied,sizeof(applied));route(&f,&le);
+            assert(l->update==BT_LE_UPDATE_L2CAP_WAIT&&!l->update_status&&l->update_result.interval_min==6);
+        }
+        acl_in(&f,0x2040,accepted,sizeof(accepted));route(&f,&le);
+        assert(!l->update_command_status);
+        if(mode==3){
+            assert(bt_le_next_deadline(&le,UINT64_MAX)==deadline);
+            const uint8_t disconnect[3]={0x40,0,0x13};
+            const size_t close_at=f.tn;
+            assert(bt_le_advance(&le,deadline)==1);
+            step(&f,64);step(&f,64);
+            command_at(&f,close_at,0x0406,disconnect,sizeof(disconnect));
+            le_meta(&f,BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE,&applied,sizeof(applied));route(&f,&le);
+            assert(l->state==BT_LE_DISCONNECTING&&l->update_status==SS_BLE_PARAM_UPDATE_TIMEOUT);
+            continue;
+        }
+        if(mode==0||mode>=5){
+            assert(l->update==BT_LE_UPDATE_L2CAP_WAIT&&l->current.interval_min==0x28);
+            /* The central can implement the accepted change using the LL parameter request. */
+            const uint8_t ll_request[11]={0x06,0x40,0,6,0,6,0,0,0,0x2a,0};
+            const uint8_t reply[14]={0x40,0,6,0,6,0,0,0,0x2a,0,0,0,0,0};
+            const uint8_t replied[3]={0,0x40,0};
+            event(&f,0x3e,ll_request,sizeof(ll_request));route(&f,&le);
+            assert(bt_le_param_reply(&le,0,1,NULL)==1);
+            command_at(&f,sent(&f,&le),BT_HCI_OP_LE_CONN_PARAM_REQ_REPLY,reply,sizeof(reply));
+            complete(&f,BT_HCI_OP_LE_CONN_PARAM_REQ_REPLY,replied,sizeof(replied));route(&f,&le);
+            assert(l->update==BT_LE_UPDATE_L2CAP_WAIT);
+            le_meta(&f,BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE,&applied,sizeof(applied));route(&f,&le);
+        }
+        assert(l->update==BT_LE_UPDATE_DONE&&!l->update_status&&l->update_result.interval_min==6);
+    }
+    puts("LE peripheral update: LL request, L2CAP fallback, refusal, matching outcomes and deadline.");
+}
+
+static void owner_update_deadline(void)
+{
+    struct fixture f;struct bt_le le;
+    const uint8_t incoming[19]={1,0,0x40,0,1,1,1,2,3,4,5,0xc6,0x28,0,0,0,0x2a,0,0};
+    const uint8_t accepted[]={6,0,5,0,0x13,1,2,0,0,0};
+    const struct bt_le_params desired={6,6,0,0x2a};
+    const struct bt_hci_evt_le_conn_update_complete applied={.handle=0x40,.interval=6,.supv_timeout=0x2a};
+    for(unsigned mode=0;mode<3;++mode){
+        setup(&f,&le);
+        const int l2cap=mode==2;
+        if(l2cap){
+            assert(bt_le_accept(&le,0)==1);
+            event(&f,0x3e,incoming,sizeof(incoming));route(&f,&le);
+        }else connect(&f,&le,0,0x40);
+        const struct bt_le_link *l=bt_le_link(&le,0);
+        const uint64_t deadline=f.now+(l2cap?2000000u:100u);
+        assert(bt_le_update_params(&le,0,&desired,deadline)==1);
+        (void)sent(&f,&le);
+        if(mode==0){
+            cs(&f,BT_HCI_OP_LE_CONN_UPDATE,1,0);route(&f,&le);
+            assert(l->update==BT_LE_UPDATE_WAIT);
+        }
+
+        /* The radio owner receives a result before its next timer pass, exactly at the caller's deadline. */
+        f.now=deadline;
+        if(mode==0)le_meta(&f,BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE,&applied,sizeof(applied));
+        if(mode==1)cs(&f,BT_HCI_OP_LE_CONN_UPDATE,1,0);
+        if(l2cap)acl_in(&f,0x2040,accepted,sizeof(accepted));
+        for(unsigned event_index=0;event_index<2;++event_index){
+            if(event_index)le_meta(&f,BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE,&applied,sizeof(applied));
+            assert(bt_hci_step(&f.hci,64,f.now+10000)==1);
+            const struct bt_h4_record *r=bt_hci_next(&f.hci);
+            assert(r&&bt_le_record(&le,r)==1&&bt_hci_release(&f.hci,r->serial)==1);
+            assert(l->state==BT_LE_DISCONNECTING&&l->update==BT_LE_UPDATE_DONE);
+            assert(l->update_status==SS_BLE_PARAM_UPDATE_TIMEOUT&&l->update_command_status==(mode==0?0:0xff));
+            assert(l->update_result.interval_min==0x28&&!l->update_generation);
+        }
+        assert(l->current.interval_min==6&&l->timing_generation==1&&l->params_changed);
+        assert(bt_le_update_params(&le,0,&desired,deadline+1000000u)==-1);
+    }
+    puts("LE update deadline: late HCI status, applied HCI event and L2CAP response retain one timeout.");
 }
 
 static void security_store(void)
@@ -493,15 +918,49 @@ static void unique(void)
     bt_unique_init(&set,memory,7);assert(!set.capacity && bt_unique_add(&set,0,a)==-1);
     puts("Duplicate filter: one report per address and address type, a full table records nothing.");
 }
+/* Three client/notify ATT slots (0, 2, 3) pipeline frames in order beside reserved server slot 1. */
+static void tx_pipeline(void)
+{
+    struct fixture f;struct bt_le le;transport_setup(&f,&le);connect(&f,&le,0,0x40);
+    read_peer_features(&f,&le,0x40,0,0);
+    struct bt_le_link *l=bt_le_link(&le,0);
+    const unsigned slots[4]={0,2,3,1};
+    uint8_t frames[4][16];
+    for(unsigned k=0;k<4;++k){
+        memset(frames[k],(int)(0x30+k),sizeof(frames[k]));
+        assert(bt_le_send(&le,0,BT_LE_CID_ATT,slots[k],frames[k],sizeof(frames[k]))==1);
+        assert(bt_le_send(&le,0,BT_LE_CID_ATT,slots[k],frames[k],sizeof(frames[k]))==0);
+    }
+    assert(l->large_used==0x0fu && l->tx_head-l->tx_tail==4u);
+    for(unsigned k=0;k<4;++k){
+        const size_t at=sent(&f,&le);
+        assert(f.tn==at+9+sizeof(frames[k]) && !memcmp(f.tx+at+9,frames[k],sizeof(frames[k])));
+    }
+    assert(l->frames_out==4 && !l->large_used && l->unacked==4 && le.acl_credits==10);
+    puts("LE TX pipeline: four large ATT slots queue in order without starving server responses.");
+}
 int main(void)
 {
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    bt_measure_setup(0,BT_TEST_UART_BAUD);
+#endif
     setup_refused();
+    transport_properties();
+    exact_interval();
+    update_acknowledgements();
     receive_store();
     link_cases();
+    tx_pipeline();
+    declared_multiple_links();
     peripheral_cases();
+    peripheral_update();
+    owner_update_deadline();
     security_store();
     gatt();
     gatt_server();
     unique();
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    measures();
+#endif
     return 0;
 }

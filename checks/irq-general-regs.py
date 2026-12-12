@@ -22,7 +22,7 @@ saved the FP registers.
 
 The check takes about 11 minutes on all walked builds. To cut that, walk only the images whose inputs changed.
 
-The walk starts at every slot of the EL1 vector table a733_cached_el1_vectors (IRQ, SVC and fault entries) and follows
+The walk starts at every slot of the EL1 vector tables (IRQ, SVC and fault entries) and follows
 every direct branch and call. An indirect call or tail call may reach every function whose address the image takes, in
 data or by ADR or ADRP and ADD, except the task-only functions of TASK_ONLY and the application's two entries in its
 table ss_application (apps/os/application.h): the init hook, which os_application_prepare calls at boot before the
@@ -77,6 +77,10 @@ GATE_RUNS = [[
     '--walk', '{build:ret-gpu}', '--walk', '{build:ret-g2d}', '--walk', '{build:ret-latency}',
     '--walk', '{build:ret-latency-bar}', '--walk', '{build:ret-latency-bar-precise}', '--walk', '{build:ret-latency-npu}',
     '--walk', '{build:ret-radio-scan}', '--walk', '{build:ret-bluetooth-check}', '--walk', '{build:ret-bluetooth-hid-check}',
+    '--walk', '{build:ret-bluetooth-hid-sd}', '--walk', '{build:ret-bluetooth-measure}',
+    '--walk', '{build:ret-bluetooth-le-links}',
+    '--walk', '{build:ret-bluetooth-classic}', '--walk', '{build:ret-bluetooth-classic-audio}',
+    '--walk', '{build:ret-bluetooth-classic-hfp}',
     '--walk', '{build:ret-ssh-shell}',
     '--walk', '{build:ret-walks-cached}', '--walk', '{build:ret-walks-uncached}',
     '--walk', '{build:storage-read}', '--walk', '{build:storage-read-p1}', '--walk', '{build:a733-applications}',
@@ -93,7 +97,7 @@ CHECK_INPUTS = ('patches/freertos-smp-asm.patch', 'patches/freertos-mask-returns
                 'CMakeLists.txt', 'cmake', 'tools/gate_images.py', 'tools/integration-gate.py', 'checks/fp-context.S',
                 # the application table whose init hook and main the walk excludes
                 'apps/os/application.h', 'apps/os/image-tables.c', 'apps/bluetooth-hid-check/bond_disk.c')
-VECTORS = 'a733_cached_el1_vectors'
+VECTORS = ('a733_cached_el1_vectors', 'a733_cached_el1_bhb_vectors')
 # Functions that reach FP code and whose addresses only task code, boot code or the secondary cores' EL3 entry uses
 # (the application's init hook and main are excluded through ss_application, rule 4, not here):
 # (name, the unit that defines it) -> (the units that may take its address, why).
@@ -165,13 +169,20 @@ class Image:
                      if s['sh_type'] == 'SHT_PROGBITS' and s['sh_flags'] & 2 and not s['sh_flags'] & 4]
         self.names, self.sized, self.address, self.symbols = {}, {}, {}, collections.defaultdict(set)
         self.objects = {}
+        self.vector_tables = {}
+        self.speculation_mitigations = 1
         for section in elf.iter_sections():
             if section.header.sh_type != 'SHT_SYMTAB':
                 continue
             for symbol in section.iter_symbols():
                 kind, value = symbol['st_info']['type'], symbol['st_value']
+                if symbol.name == 'a733_speculation_mitigations':
+                    assert symbol['st_shndx'] == 'SHN_ABS' and value in (0, 1)
+                    self.speculation_mitigations = value
                 if kind == 'STT_OBJECT' and symbol.name == APPLICATION:
                     self.objects[symbol.name] = (value, symbol['st_size'])
+                if kind == 'STT_OBJECT' and symbol.name in VECTORS:
+                    self.vector_tables[symbol.name] = (value, symbol['st_size'])
                 if not symbol.name or symbol.name.startswith('$') or kind not in ('STT_FUNC', 'STT_NOTYPE') \
                         or not self.in_code(value):
                     continue
@@ -422,14 +433,20 @@ def scan(image, address, cache):
 
 
 def vector_entries(image):
-    """The branch targets of the 16 slots of the EL1 vector table, walked instruction by instruction to the first symbol."""
-    base = image.address[VECTORS]
-    roots, seen, pending = set(), set(), [base + 0x80 * slot for slot in range(16)]
+    """Walk the slots of each installed EL1 vector table to the first named branch targets."""
+    tables = VECTORS[:1 + image.speculation_mitigations]
+    assert set(image.vector_tables) == set(tables), image.vector_tables
+    bases = set()
+    for name in tables:
+        base, size = image.vector_tables[name]
+        assert base % 2048 == 0 and size == 2048, (name, hex(base), size)
+        bases.add(base)
+    roots, seen, pending = set(), set(), [base + 0x80 * slot for base in bases for slot in range(16)]
     while pending:
         at = pending.pop()
         while at not in seen:
             seen.add(at)
-            if at != base and at in image.names and not image.name(at).startswith('.'):
+            if at not in bases and at in image.names and not image.name(at).startswith('.'):
                 roots.add(at)
                 break
             instruction = next(image.disassembler.disasm(image.words(at, 4), at), None)

@@ -77,6 +77,7 @@ class Machine:
             self.symbols={s.name:s['st_value'] for s in elf.get_section_by_name('.symtab').iter_symbols()}
             self.sizes={s.name:s['st_size'] for s in elf.get_section_by_name('.symtab').iter_symbols()}
             segments=[(s['p_vaddr'],s['p_memsz'],s['p_flags'],s.data()) for s in elf.iter_segments() if s['p_type']=='PT_LOAD']
+        self.speculation_mitigations = self.symbols.get('a733_speculation_mitigations', 1)
         assert self.symbols['a733_smp_entry']==0x41000000
         for addr,size,flags,data in segments:
             assert 0x41000000<=addr and addr+size<=0x42200000 and flags&3!=3
@@ -116,9 +117,10 @@ class Machine:
             u.mem_map_ptr(0x41000000,0x1200000,7,self.ram_pointer)
             u.mem_map(0x02000000,0x07000000)
             u.reg_write(UC_ARM64_REG_CPACR_EL1,3<<20)
-            m={'currentel':12,'spsel':1,'daif':0x3c0,'sctlr_el3':0x30c50830,'sctlr_el1':0x30d00800,
+            m={'currentel':12,'spsel':1,'daif':0x3c0,'ssbs':0,'sctlr_el3':0x30c50830,'sctlr_el1':0x30d00800,
                 'tcr_el1':0,'scr_el3':0x200,'midr_el1':0x412fd050 if c<6 else 0x413fd0b0,
                 'mpidr_el1':0x81000000|(c<<8),'clidr_el1':0x124,'pmcr_el0':0x41003000,'id_aa64mmfr0_el1':2,
+                'id_aa64pfr1_el1':0x10,
                 's3_0_c15_c3_1':0x30,'s3_0_c15_c3_0':0,'cntfrq_el0':24000000,'ctr_el0':4<<16,
                 'sp_el0':0,'sp_el1':0,'sp_el3':0,'icc_pmr_el1':0,'icc_igrpen1_el1':0,'tpidrro_el0':0,
                 'cntp_ctl_el0':0,'cntp_cval_el0':MASK,'vbar_el3':0,'vbar_el1':0,
@@ -176,7 +178,7 @@ class Machine:
         if waiting:waiting[c]=None
         self.save_sp(c)
         m[f'elr_el{level}']=pc
-        m[f'spsr_el{level}']=u.reg_read(UC_ARM64_REG_NZCV)|m['daif']|(old*4+(m['spsel'] if old else 0))
+        m[f'spsr_el{level}']=u.reg_read(UC_ARM64_REG_NZCV)|m['daif']|m['ssbs']|(old*4+(m['spsel'] if old else 0))
         m[f'esr_el{level}']=esr
         self.exceptions[c].append(irq)
         if irq and self.counting:
@@ -185,6 +187,7 @@ class Machine:
         offset=(0x200 if m['spsel'] else 0) if old==level else 0x400
         if irq:offset+=0x80
         m['currentel']=level*4;m['spsel']=1;m['daif']=0x3c0
+        m['ssbs']=(m[f'sctlr_el{level}']>>32)&(1<<12)
         u.reg_write(UC_ARM64_REG_SP,m[f'sp_el{level}'])
         u.reg_write(UC_ARM64_REG_PC,m[f'vbar_el{level}']+offset)
     def timer_level(self,c):
@@ -333,9 +336,13 @@ class Machine:
             level=m['currentel']//4;target=m[f'elr_el{level}'];spsr=m[f'spsr_el{level}']
             if self.exceptions[c]:self.exceptions[c].pop()
             self.save_sp(c);mode=spsr&15;m['currentel']=(mode>>2)*4;m['spsel']=mode&1
-            m['daif']=spsr&0x3c0;u.reg_write(UC_ARM64_REG_NZCV,spsr&0xf0000000)
+            m['daif']=spsr&0x3c0;m['ssbs']=spsr&(1<<12);u.reg_write(UC_ARM64_REG_NZCV,spsr&0xf0000000)
             u.reg_write(UC_ARM64_REG_SP,m[self.spname(c)]);u.reg_write(UC_ARM64_REG_PC,target)
-            if not m['currentel']:self.first_task.add(c)
+            if not m['currentel'] and c not in self.first_task:
+                assert bool(m['ssbs']) == (not self.speculation_mitigations), ('initial task SSBS', c)
+                assert bool(m['sctlr_el1'] & (1 << 44)) == (not self.speculation_mitigations), ('DSSBS', c)
+                assert bool(m['s3_0_c15_c1_1'] & (1 << 16)) == (c >= 6 and bool(self.speculation_mitigations)), ('static SSBD', c)
+                self.first_task.add(c)
             return
         if skip:u.reg_write(UC_ARM64_REG_PC,a+4)
     def count(self,u,a,c,op):

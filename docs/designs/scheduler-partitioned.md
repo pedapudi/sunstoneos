@@ -1,9 +1,9 @@
 # Partitioned FreeRTOS scheduling with topology-driven placement
 
-Status: **qualified on the board** (finite runs) for the owner scheduler, the control
-interrupt path and the unmasked task-lock wait; **host-tested** for the wake and
-publication models; **open** for per-object locks in this tree, one-shot timers,
-capacity hints, topology-driven placement and reservations.
+Finite board runs cover the owner scheduler, control interrupts, unmasked
+task-lock waits, per-object locks and one-shot local timers. Host models
+exercise wakes and publications. Heterogeneous placement and scheduler
+reservations remain open.
 
 Each CPU owns its scheduling state. A task, queue, semaphore, mutex, event group,
 stream buffer, notification or timer API call keeps its FreeRTOS signature and
@@ -26,7 +26,7 @@ points to a record in [the scheduler evidence](../evidence/scheduler.jsonl).
 
 | Result | Figure | Record |
 | --- | --- | --- |
-| Control path (interrupt above the API mask) wake latency, 10 kHz | maximum 3.6 µs, p99.99 3.0 µs, over 1 254 587 periods; jitter maximum 3.4 µs | `scheduler-owner-exit-guard-validation` |
+| Control path (interrupt above the API mask), 10 kHz with Mimus and without the four streaming workers | Over 1 254 587 periods, maximum wake latency 3.6 µs, p99.99 3.0 µs and maximum jitter 3.4 µs | `scheduler-owner-exit-guard-validation` |
 | Task path (woken task) wake latency, 1, 2 and 4 kHz | maximum 23.5 to 31.5 µs, p99.99 19.7 to 24.5 µs; the 10 µs target is not met | `scheduler-long-runs-kernel-verdict`, `scheduler-task-path-wake-tail` |
 | Model cost of the interrupts | 0.02 to 0.06 percent of recognition time per kHz | `scheduler-robot-target-results` |
 | Fork against global kernel, recognition time | 110.394 against 110.853 ms over a 25 s soak | `scheduler-long-runs-kernel-verdict` |
@@ -57,11 +57,11 @@ task-creation path that the routes replace.
 | Source | Change | Preserved contract |
 | --- | --- | --- |
 | `patches/freertos-partitioned-tasks.patch`, `-api.patch` | Replace the global ready and delayed lists with owner operations; route remote control; convert every blocking and priority-change path | Task handles, priority numbering, affinity APIs, notification semantics, static task allocation |
-| `patches/freertos-partitioned-objects.patch` | Route `queue.c`, `event_groups.c`, `stream_buffer.c` and `timers.c` critical sections through `ssKernelObjectEnter` and `ssKernelObjectExit` (compatibility protection by the two global locks) with owner wake publication | API signatures, ISR restrictions, queue data ordering, timeout results |
+| `patches/freertos-partitioned-objects.patch` | Use per-object locks for queues, event groups and stream buffers, with owner wake publication | API signatures, ISR restrictions, queue data ordering, timeout results |
 | `patches/freertos-partitioned-layout.patch` | Extend internal layouts and the matching `StaticTask_t`, `StaticQueue_t`, `StaticEventGroup_t`, `StaticStreamBuffer_t` | Static allocation sizes are checked; the TCB stack pointer stays first |
 | `patches/freertos-partitioned-port-asm.patch` | Owner entry and exit at interrupt exit; local interrupt exclusion | Context frame, SIMD/FPU save policy, EL0/EL1 paths, current-task register ABI |
 | `platform/a733-smp-cached/` | Dispatch the reschedule SGI and PPI30 to the local owner | Existing startup and restoration contracts |
-| `include/FreeRTOSConfig.h` | Fork feature selection, static limits | Eight fixed priorities; 1 ms `TickType_t` units; preemption enabled |
+| `include/FreeRTOSConfig.h` | Fork feature selection and image priority range | 1 ms `TickType_t` units, preemption and reserved OS priorities |
 
 No Linux GPL implementation is copied into the mechanism. The fork retains
 upstream MIT notices. [The source inventory](scheduler-research-sources.json)
@@ -263,8 +263,10 @@ at the GIC costs the owner nothing more.
 
 ### Reschedule bands: the GIC holds publications that cannot preempt
 
-Status: implemented on the A733 and QEMU platforms; the board run that measures
-latency with the masks on and off is pending.
+The A733 and QEMU use per-band reschedule SGIs. Board entry
+`1794686856094584863-be2b6699` measured the masks-on and masks-off paths.
+The full latency prediction was inconclusive. The PMR microbenchmark
+measured 18 cycles for the write and 34 with `DSB SY; ISB`.
 
 Task priorities 0 to 3 use band 1, 4 and 5 use band 2, and 6 and above
 use band 3 (`kernel/scheduler/bands.h`). The image's priority count covers
@@ -352,13 +354,13 @@ system-register synchronization ([A733 SGI contract](../cpu-continue.md)).
 | --- | --- | --- |
 | Local ready links, bitmap, current task, timeout heap | Owner CPU with local API IRQ exclusion | Owner task or IRQ scheduler entry only |
 | Incoming activation bits and dispatch word | Release/acquire atomics | Any publishing CPU; the owner consumes |
-| Queue, semaphore, mutex metadata and event waiters | The two global FIFO ticket locks in this tree (`ssKernelObjectEnter`); one FIFO lock per object in the per-object-lock design below | Calling task or permitted ISR |
+| Queue, semaphore, mutex metadata and event waiters | The object's hashed FIFO lock slot (`ssKernelObjectEnter`) | Calling task or permitted ISR |
 | Event-group bits and stream-buffer metadata | Same as queues | API callers; documented single-producer/consumer restrictions apply |
 | Notification value and state | One-CAS fast transaction, then gated FIFO fallback on conflict | Calling task or permitted ISR; uncontended local wake takes no shared lock |
 | Task wait state, generation, owner | Atomic packed state; owner commands arbitrate control changes | Waker claims a wait outcome; owner changes placement and lifetime |
 | Registry, creation and deletion, public global suspend gate | Separate administration lock (`ssKernelAdminNext`/`Serving`) and acknowledged owner commands | Task slow paths; never normal wake or switch |
 | Public `taskENTER_CRITICAL` | Recursive application lock plus local interrupt exclusion | Existing application and driver callers |
-| Global time and the tick's deadline sampling | CPU0 alone advances time with an atomic increment and reads each owner's published deadline and slice deadline; the port's tick handler takes no global lock (`ssKernelTickEnter`/`ssKernelTickExit` only defer preemption) | CPU0's timer interrupt |
+| Scheduler time and deadline sampling | Once the architectural counter epoch is published, CPU0 samples its own deadlines and CPUs 1–7 use their local timers. Before the epoch the global tick advances time and checks each owner. | Each owner's timer interrupt |
 
 Object acquisition masks API-capable local interrupts before joining the FIFO, so
 an ISR never waits on a lock held by the task it interrupted. Waiting and
@@ -906,42 +908,79 @@ numerical ordering, and no application header enters the OS.
 
 ## One-shot local timers replace periodic scheduler ticks
 
-Status: CPUs 1-7 arm their own timers in every partitioned-scheduler image on
-AArch64; CPU0 keeps its periodic 1 ms tick. The board run that showed this
-(entry 1794692009857062646-48facc67, `docs/evidence/scheduler.jsonl`) halved the
-awake fraction of CPUs 1-3 and cut CPU0's busy tick from 49,703 to 14,018 cycles.
-`configUSE_TICKLESS_IDLE` is rejected at compile time.
+The A733 OS uses a one-shot physical timer (`CNTP`, PPI30) on every core.
+At boot the platform publishes the architectural counter value that corresponds
+to the initial FreeRTOS tick and the number of counter periods per tick.
+Each CPU derives tick time from the elapsed counter periods. Software timers
+run in the timer-service task, which blocks until a command or its next expiry.
 
-A platform that publishes no counter time base keeps the periodic release: CPU0's
-PPI30 advances global time (`ssKernelTick`), samples every owner's next deadline and
-slice deadline, and forces owner service on a remote CPU when one is due.
-Secondaries then execute WFI when idle and receive only SGIs. Two builds keep the
-periodic release at compile time because they use PPI30 on CPUs 1-7 themselves: the
-control-interrupt measurement (`SUNSTONE_CONTROL_IRQ`, `SUNSTONE_LATENCY_CONTROL`)
-and the QEMU wake checks (`SS_WAKE`; target property `SUNSTONE_TIMER_PPI_CHECK`).
+Each CPU programs its earliest task deadline or time-slice boundary into its
+local timer. A time slice is armed only while a running task has a ready peer
+at the same priority. At EL1 with interrupts masked, `ssKernelTimerFinish`
+enforces the timer invariant at two return boundaries: the end of task
+selection (`ssKernelSwitch`) and the end of a serviced interrupt exit that does
+not switch tasks (`ssKernelOwnerIRQExit`). When returning to an idle task on
+any CPU, `ssKernelTimerSync` reads `CNTP_CTL_EL0` and `CNTP_CVAL_EL0` directly
+instead of trusting the software shadow (`cpu->timer_armed`). When a deadline
+or slice exists, `CNTP_CVAL_EL0` holds the earliest compare,
+`CNTP_CTL_EL0.ENABLE` is set and `CNTP_CTL_EL0.IMASK` is clear; when neither
+exists, `CNTP_CTL_EL0.ENABLE` is clear. Hardware drift therefore cannot leave a
+sleeping CPU without an alarm, and matching registers skip writes and `ISB`.
+When returning to a non-idle task, `ssKernelTimerFinish` uses the software
+shadow (`ssKernelTimerArmCached`), skipping register reads when the compare
+matches and taking an inline zero-call fast path when no deadline or slice
+exists and the timer is already stopped.
 
-The platform publishes the counter value at which kernel
-time began and the counter periods per tick when it starts CPU0's tick
-(`ss_kernel_timebase`; `platform/a733-smp-cached` and `platform/qemu-smp` do). From
-then on, kernel time on every CPU is the counter's whole periods since that epoch, and
-CPU0's tick reads only CPU0's deadlines. Each of CPUs 1-7 arms its own CNTP compare
-for the earlier of its next deadline and its slice deadline (`ssKernelLocalArm`). It
-arms at the end of every service pass, at the end of every selection and whenever its
-slice deadline changes. It writes the timer registers only when that tick changed,
-and it stops the timer when it has neither deadline. So a CPU with nothing due takes
-no timer interrupt and stays in WFI. The PPI30 handler stops the timer, and the
-interrupt exit's service expires the deadline and arms the next one. EL0 cannot write
-the timer (`CNTKCTL_EL1.EL0PTEN` is clear), so a task-level change to an earlier tick
-sends the CPU SGI 0, and the arm happens at the interrupt exit, at EL1.
-Once the epoch is published, CPUs 1-7 stop writing their deadline publication
-(`ss_deadline_unpublish`), which only CPU0's periodic release reads.
-The sub-tick wait for drivers, `sunstone_deadline_wait_until()`
-(`include/sunstone_deadline.h`, `runtime/deadline.c`), keeps one cache-line slot per
-registered owner. On CPUs 1-7, once the epoch is published, the wait enters the
-calling CPU's own deadline heap, keyed by the deadline's counter value
-(`ss_kernel_notify_take_until`), and that CPU's timer ends it. On CPU0, and before the
-epoch, the wait publishes its slot in a bitmask and shares CPU0's virtual-timer
-compare, and CPU0 reads only published slots.
+Service passes (`ssKernelServiceOnce`) expire due deadlines during task
+selection as well as outside it, because selection runs only with preemption
+enabled (`preempt == 0`) and without local object or notification locks held. A
+mandatory frame save for a task that has already blocked or suspended therefore
+expires due deadlines and switches to the woken task in one exception. Empty
+deadline heaps skip the expiry block before any trace hook runs.
+
+The local timer interrupt handler (`ss_kernel_local_timer_irq`) disables
+`CNTP_CTL_EL0` and sets the software shadow to `UINT64_MAX`. Ordinary interrupt
+exits then expire due work and update the timer before returning to a task.
+When preemption deferral, a control drain, or a global checkpoint postpones
+interrupt-exit service (or a task-context adoption inserts a deadline), the
+owner sets a per-CPU `timer_deferred` flag, which the next timer update clears.
+Three task-context paths call `ssKernelTimerRequest`: time-slice updates
+(`ssKernelSliceRefresh`), releasing the final preemption or object hold when
+`timer_deferred` is set (`ssKernelLockExitTail`), and finishing a task-context
+control drain when `timer_deferred` is set (`ssKernelControlDrain`). At EL1
+that helper updates the timer directly. At EL0, where `CNTKCTL_EL1.EL0PTEN`
+blocks timer access, it requests SGI0 whenever the required compare is earlier
+than the software shadow (including any deadline after a stopped timer), and
+the SGI0 exit enforces the invariant at EL1. A postponed compare waits for the
+existing alarm to fire and re-synchronize.
+
+The CPU0 idle task reclaims deleted tasks in task context. The final retiring
+owner publishes cleanup work after the task has no remaining owner or lifetime
+references, and signals CPU0 with SGI0 when it adds work to an empty cleanup
+word. The CPU0 idle task runs at EL1t. It masks IRQ entry using `PSTATE.I`
+while it checks for cleanup work and ready peers at idle priority. Before `WFI`
+it runs `ssKernelTimerSync` against hardware `CNTP_CTL_EL0` and `CNTP_CVAL_EL0`,
+and services any deadline that is already due. Secondary CPUs run their passive
+idle tasks at EL0t and enter `WFI` after task selection or a serviced interrupt
+exit has run `ssKernelTimerSync`. The GIC can signal a pending IRQ during the
+masked idle check. The pending IRQ wakes `WFI`, and the idle task then unmasks
+IRQ entry. [Arm Critical Interrupt Prioritization, page 7](https://documentation-service.arm.com/static/5ed6547eca06a95ce53f9321#page=7).
+
+`sunstone_deadline_wait_until()` retains a cache-line record for each registered
+owner. On a core with a local timer, `ss_kernel_notify_take_until()` puts the
+wait on that core's deadline heap using the counter value as its key. With a
+periodic CPU0 tick or before the counter epoch is published, the wait publishes
+its slot for the CPU0 virtual-timer compare (PPI27).
+
+`SUNSTONE_CPU0_PERIODIC_TICK=ON` retains the 1 ms CPU0 tick for comparisons.
+The control-interrupt and latency diagnostics that use the periodic tick also
+retain it. When a platform publishes an epoch and leaves CPU0 periodic, the
+secondaries can still own their compares. With no epoch, the periodic tick
+advances global time and checks the owner deadlines and slices it must release
+via SGIs. QEMU wake tests (`SUNSTONE_TIMER_PPI_CHECK`) and control-interrupt
+fixtures (`SUNSTONE_CONTROL_IRQ`, `SUNSTONE_LATENCY_CONTROL`) can also reserve
+the secondary timers for measurement. The partitioned scheduler rejects
+`configUSE_TICKLESS_IDLE`.
 
 The expiry of any timed notification wait, the precise wait's and a tick timeout's
 (`ulTaskNotifyTake`, `xTaskNotifyWait`) alike, finishes the wait under the notification
@@ -955,23 +994,6 @@ arguments. A suspension or an abort cancels the deadline, and the task finishes 
 wait itself, under the mask, when it runs again; a deletion cancels the deadline with
 the task.
 
-The design for the replacement: the physical generic counter defines one boot epoch,
-and the compatibility tick is `floor((counter - epoch) * 1000 / counter_hz)` reduced
-to `TickType_t` with upstream wrap behavior, computed without overflow by quotient
-and remainder; no secondary counter increments global time. Each CPU owns PPI30 and
-programs the minimum of its next timeout, slice expiry and later reservation
-boundary; an empty set disables the timer. Timer IRQ processing reads the counter,
-expires a bounded batch, selects urgent work and programs the next compare;
-remaining expired work schedules another local entry after interrupts are restored.
-EL0 callers use the privilege transition for timer programming and SGIs; the port
-orders device writes, uses ISB after timer register programming and observes GIC
-write-pending completion before readback. Software timers use the timer-service
-task, with the next command or expiry on owner deadlines. Tickless idle needs a cross-core sleep protocol. The protocol has a privileged idle entry, a sleep generation number,
-acknowledgment from every idle core, atomic cancellation of admission or a CPU0 wake
-before remote callbacks run, tick correction from the counter, and no kernel lock
-held across WFI or an acknowledgment wait. The upstream generic path is unusable
-here (its idle check rejects more than one idle ready list, and it keeps the task
-lock across the sleep).
 
 ## Primitive bounds include waiting, copying and holder progress
 
@@ -1090,13 +1112,10 @@ energy.
 8. Sweep the eight-core soak for masked spans (the 95 to 206 µs stock spans seen
    there did not recur under the mimus load).
 9. Idle pull: fix the missed pull or measure it on against off on the board.
-10. One-shot timers, capacity hints with topology-driven placement, effective-capacity
+10. Capacity hints with topology-driven placement, effective-capacity
     work splitting, EDF/CBS reservations, and the capacity, weighted-split,
     pinned-versus-unpinned and idle-wakeup measurements of the acceptance list.
 11. Heterogeneous placement and tickless timing have no physical qualification.
-12. Per-band SGIs with an owner-side priority mask (see "Every publication sends an
-    SGI"): measure the `ICC_PMR_EL1` write on the board, then design how the bands
-    share the priority mask with the API mask.
 
 ## Design review
 

@@ -38,11 +38,16 @@ def main():
         run=subprocess.run([str(executable),str(case),str(payload)],capture_output=True,text=True,env=environment())
         (args.output/f'case-{case}.log').write_text(run.stdout+run.stderr);assert not run.returncode,run.stdout+run.stderr
         if case>=5:continue
-        try:decoded=decoder.decode(payload.read_bytes())
-        except ValueError:assert case==4;continue
+        decoded=decoder.decode(payload.read_bytes())
         failures=decoder.failures(decoded)
-        assert bool(failures)==(case in (2,3)),(case,failures)
+        assert bool(failures)==(case in (2,3,4)),(case,failures)
+        if case == 4:
+            assert decoded['tag'] != decoder.TAG_DONE and 'card' not in decoded, decoded
         if case in (0,1):assert decoded['retired_idle_wakes_per_second']==0
+        if case < 4:
+            card = decoded['card']
+            assert card['hz'] == 200000000 and card['timing'] == 3 and card['signal_1v8'], card
+            assert card['sdr104_200_window'] == {'start': 30, 'width': 34}, card
     (args.output/'result.json').write_text(json.dumps(dict(passed=True,physical_access=False,cases=9,
         scope='Application control flow, native result layout and decoder; device and memory effects are modeled.'),indent=2)+'\n')
     print('PASS nine short-read application/decoder cases; storage and memory effects are modeled')

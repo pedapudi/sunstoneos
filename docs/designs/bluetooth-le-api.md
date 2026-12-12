@@ -117,7 +117,10 @@ SS_BLE_DECLARE(SS_BLE_CENTRAL, 2, 64, 256, 247);
 ```
 
 - **links:** connections at once; each has its own state, receive store and
-  transmit frames in the declared storage.
+  transmit frames in the declared storage. Each link holds four ATT transmit
+  frames: one reserved for ATT server responses and indication confirmations,
+  and three pipelined for ATT client requests and server notifications so UART
+  TX stays continuously fed while controller LE ACL credits are available.
 - **events:** ring entries for data events and scan reports. The ring adds the
   entries that link events need (previous section).
 - **scan_unique:** the table of the unique-report filter.
@@ -127,7 +130,9 @@ SS_BLE_DECLARE(SS_BLE_CENTRAL, 2, 64, 256, 247);
 
 `SS_BLE_DECLARE_SERVER` adds the server table to the same declaration. A
 connection beyond the controller's own limit fails with status 0x09
-(Connection Limit Exceeded). The `SS_BLE_DECLARE_SECURE` and
+(Connection Limit Exceeded). LE Read Buffer Size reports packet storage and
+credits, which the links share. The application declaration sizes the link
+records. The controller decides each connection's admission. The `SS_BLE_DECLARE_SECURE` and
 `SS_BLE_DECLARE_SECURE_SERVER` variants add an IO capability and the number
 of bonds the application can store. Declare zero bonds for unbonded pairing.
 
@@ -148,10 +153,22 @@ of bonds the application can store. Declare zero bonds for unbonded pairing.
 - **Connect:** `ss_ble_connect(address type, address, parameters, timeout)`
   returns a link number. Events: `CONNECTED` with the parameters,
   `DISCONNECTED` with the reason, `PARAMS_UPDATED`, and `PARAM_REQUEST`, which
-  the application answers with `ss_ble_param_reply`. The service unmasks the LE
-  Remote Connection Parameter Request event, so every change the peer asks for
-  reaches the application (Vol 6 Part B 5.1.7.2; Zephyr's `le_param_req`,
-  `conn.h:1735`; NimBLE's `BLE_GAP_EVENT_CONN_UPDATE_REQ`).
+  the application answers with `ss_ble_param_reply`. The service unmasks
+  the HCI LE Remote Connection Parameter Request event. In measurement
+  builds, `CONNECTED.initial_interval` and `initial_latency` come from the
+  controller's LE Connection Complete event. The `params` field contains the
+  current parameters when the service publishes `CONNECTED`, after the
+  ATT MTU exchange. A parameter update can occur between those events.
+  An application can post `ss_ble_update_params(link, parameters, timeout_ms)`
+  on an open link. A peripheral uses the Link Layer procedure when available
+  and falls back to LE signalling if the controllers lack support. See
+  Core 5.4 Vol 6 Part B §5.1.1 and Vol 3 Part A §4.20.
+  `PARAM_UPDATE_DONE` names the method and reports its result separately from the
+  connection update result and supplies the parameters the controller
+  reports after the procedure. A result the owner observes at or after the
+  caller's deadline yields a timeout. The owner disconnects if it sent the request. The
+  disconnection prevents a late response from completing another update on
+  the same handle. Incoming parameter requests retain their separate reply path.
 - **GATT client:** `ss_ble_gatt(link, const struct ss_ble_gatt_op *)` with one
   of: discover primary services (all or by UUID), characteristics, descriptors;
   read by handle, by UUID, or long; write with or without response; subscribe
@@ -168,6 +185,62 @@ of bonds the application can store. Declare zero bonds for unbonded pairing.
   Zephyr's `bt_gatt_discover`, `bt_gatt_read`, `bt_gatt_write` and
   `bt_gatt_subscribe` (`gatt.h:1889-2286`) and NimBLE's `ble_gattc_*`
   (`ble_gatt.h:356-579`).
+
+### Link-layer data length and PHY
+
+The radio owner reads the controller's supported commands and LE features.
+If the controller supports Data Length Extension, its LE Read Maximum Data
+Length response supplies the local transmit and receive limits. LE Read
+Buffer Size remains the independent HCI packet credit limit.
+
+For a supported connection, the radio owner reads the peer's LE features,
+requests 2M only when both ends support it, and then requests the
+controller's reported transmit length and airtime. The asynchronous PHY
+procedure does not block application data. A 1M-only peer keeps the 1M PHY,
+and a refusal or timeout leaves the current connection usable. The source
+for the procedure is Core 5.4 Vol 4 Part E §§7.8.3, 7.8.21, 7.8.33, 7.8.46
+and 7.8.49 and Vol 6 Part B §5.2. The HCI command and event layout tests use
+Zephyr v4.2.1.
+
+`SS_BLE_EVENT_TRANSPORT` reports the limits and PHY supplied by the
+controller, including each direction separately. Acceptance of the LE Set
+Data Length command records command status. The later Data Length Change
+event reports the effective packet lengths and times. The result can
+therefore show an accepted request with the previous effective values.
+
+The measured `bluetooth-check` session supports a 64 KiB stream in each
+direction. BlueZ sends notifications and the board sends Write Commands.
+The bursts use 244-byte ATT values and a final 144-byte value. Each side
+verifies the other side's data using the session seed and sequence numbers.
+
+The host fixture's `--stream --hold-interval-ms` mode requires the specified
+interval with zero peripheral latency, 2M PHY and 251 link-layer octets in
+both directions. `--exact-7p5` selects the 7.5 ms minimum. The fixture
+declines peer proposals that change the interval or permit skipped events.
+It requests a central connection update if the interval or latency differs
+and starts both bursts after observing the required conditions. A link
+generation in the SDK events counts changes to interval, peripheral latency,
+PHY and data length. The decoder requires the start and disconnection
+generations to match even if a later update restored the initial values.
+
+The reverse-role fixture connects from BlueZ to the board's GATT service.
+The board requests 7.5 ms as a peripheral and indicates readiness after
+observing the exact interval, zero latency, 2M PHY and 251 octets in both
+directions. BlueZ acquires a Write Command socket and a notification socket
+for the two 64 KiB streams. The controller's initial and applied
+parameters, the update method and the stable stream witness are captured
+without changing adapter-wide settings. [BlueZ GATT API](https://bluez.readthedocs.io/en/latest/gatt-api/)
+
+### Concurrent link fixture
+
+The `bluetooth-le-links-check` image connects to a native GATT peripheral
+and an emulated BlueZ peripheral. The native `bluetooth-check` peer publishes
+a per-run nonce in its scan response. The BlueZ peer advertises a per-run
+service UUID. Both links stay open while the application posts discovery,
+read and write requests to both. Each peer supplies a separately seeded
+300-byte value. The result records overlap time, disconnection reasons,
+shared controller packet credits, and each link's initial, current and
+requested intervals.
 
 ## Peripheral
 
@@ -281,6 +354,19 @@ Report Map. The client also runs discovery and subscription after reconnect.
 Protocol. It saves and reloads a bond through the SDK file API on a
 RAM-backed FAT32 volume for the read-only returning session. A board run
 qualified Just Works in both roles and encrypted reconnect with the reloaded
-bond. BlueZ emulated the keyboard and mouse. Physical HID peripherals and bond
-persistence across a board restart still need qualification.
+bond. BlueZ emulated the keyboard and mouse.
+
+The SD-write build of the fixture uses an admitted scratch-card FAT32 data
+partition. The pair phase creates a fresh bond file through the SDK, then
+syncs the file and unmounts and closes the card before the runner retires the
+session. The restore phase starts from FEL with a fresh runtime. It opens
+the card with writes disabled, clears the live bond table, and loads the
+same file before connecting. It requires the stored-key encryption event
+and both protected HID reports. It fails on a new bond event or any card
+write. One BlueZ fixture process retains its bond across both sessions. The
+fixture requests the 7.5 ms minimum interval in Core 5.4 Vol 6 Part B 4.5.1.
+The SD result records the negotiated interval, including peer updates.
+
+The pair and restore phases passed on port 3-3. Physical HID peripherals
+still need qualification.
 [Radio evidence](../evidence/radio.jsonl)

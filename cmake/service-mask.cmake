@@ -10,6 +10,9 @@ endif()
 # A dedicated core for the network owner (A733_SMP_NETWORK_CORE): the radio owner, which runs the network task, held
 # 44 to 45% of core 0 during a 250 Mbit/s download, so a build whose OS image starts the network gives it core 5 with
 # its interrupt. Other builds leave the owner on the service core.
-if(SUNSTONE_A733_OS_RADIO_SCAN)
+option(SUNSTONE_A733_BLUETOOTH_MEASURE "Measure Bluetooth receive processing on core 0" OFF)
+if(SUNSTONE_A733_BLUETOOTH_MEASURE)
+  add_compile_definitions(A733_SMP_NETWORK_CORE=0u)
+elseif(SUNSTONE_A733_OS_RADIO_SCAN)
   add_compile_definitions(A733_SMP_NETWORK_CORE=5u)
 endif()

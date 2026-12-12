@@ -1,8 +1,15 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* Existing lower fixtures supply setup helpers; their test mains are not run. */
+#include "bt-classic-fixture.h"
 #include "sdp-fixture.h"
 #include "bt_rfcomm.h"
 #include "rfcomm-ref.h"
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+/* This model's protocol timers use its simulated UART clock. The shared
+ * CPU instrumentation has no independent physical clock in this test. */
+unsigned ss_account_core0_generation(void) { return 0; }
+uint64_t bt_measure_ticks(void) { return 0; }
+#endif
 struct serial_fixture {
     struct discovery d;
     struct bt_rfcomm_registry registry;
@@ -66,26 +73,30 @@ static void discovery_setup(struct serial_fixture *f)
     memset(f,0,sizeof(*f));f->allowed=1;struct simulation *s=&f->d.lower;
     ready(&s->f,&s->a);s->link=begin_connect(&s->f,&s->a,1);connected(&s->f,&s->a,s->link,0x23);
     s->wire_cursor=s->f.tn;s->automatic_credits=1;
-    assert(bt_rfcomm_registry_init(&f->registry,&s->q,authorize,service_authority,f)==1);
-    assert(bt_l2cap_init(&s->q,&s->a,672,1000000,60000000,bt_rfcomm_admit,&f->registry)==1);
+    assert(fixture_rfcomm_init(&f->registry,&s->q,authorize,service_authority,f)==1);
+    assert(fixture_l2cap_init(&s->q,&s->a,672,1000000,60000000,bt_rfcomm_admit,&f->registry)==1);
     assert(bt_rfcomm_admit(&f->registry,1,1,1)==1 && bt_rfcomm_admit(&f->registry,1,5,0)==-1);
     assert(bt_sdp_begin(&f->d.client,&s->q,1,HANDSFREE_SVCLASS_ID,100000000)==1);
     unsigned out=doutput(&f->d);const struct l2cap_cmd_hdr *req=command_out(s,out,L2CAP_CONN_REQ);
     struct l2cap_conn_rsp accepted={0x60,0x40,0,0};signal_in(s,L2CAP_CONN_RSP,req->ident,&accepted,8);
     out=doutput(&f->d);req=command_out(s,out,L2CAP_CONF_REQ);
+    const uint8_t default_mtu[]={0x60,0,0,0,1,2,0xa0,2};
+    assert(!memcmp(req+1,default_mtu,sizeof(default_mtu)));
     const uint8_t ok[]={0x40,0,0,0,0,0},peer[]={0x40,0,0,0,1,2,0xa0,2};
     signal_in(s,L2CAP_CONF_RSP,req->ident,ok,6);dpoll(&f->d);signal_in(s,L2CAP_CONF_REQ,40,peer,8);
     command_out(s,doutput(&f->d),L2CAP_CONF_RSP);srequest(&f->d,1,0,0);
     struct encoded e=service();srsp(&f->d,1,e.bytes,e.n,0,0);assert(f->d.client.status==BT_SDP_COMPLETE);
     peer_close(&f->d);assert(f->d.client.phase==BT_SDP_CLOSED);
 }
-static void rsetup(struct serial_fixture *f)
+static void rsetup_receive(struct serial_fixture *f,uint16_t requested,unsigned remote,uint16_t receive_mtu,
+                           struct bt_rfcomm_rx_slot *receive,unsigned count)
 {
     discovery_setup(f);struct simulation *s=&f->d.lower;
     f->allowed=0;assert(bt_rfcomm_begin(&f->client,&f->registry,&f->d.client,0,0,160,100000000)==-1);
     assert(!f->client.channel && !f->registry.session[0]);f->allowed=1;
     assert(bt_rfcomm_begin(&f->client,&f->registry,&f->d.client,0,1,160,100000000)==-1);
-    assert(bt_rfcomm_begin(&f->client,&f->registry,&f->d.client,0,0,160,100000000)==1);
+    assert(bt_rfcomm_begin_with_receive(&f->client,&f->registry,&f->d.client,
+                                      0,0,requested,receive_mtu,receive,count,100000000)==1);
     uint64_t second=0;assert(bt_l2cap_open(&s->q,1,3,100000000,&second)==-1 && !second);
     struct bt_rfcomm other={0};assert(bt_rfcomm_begin(&other,&f->registry,&f->d.client,0,0,160,100000000)==-1);
     assert(bt_rfcomm_admit(&f->registry,1,1,1)==1 && bt_rfcomm_admit(&f->registry,1,3,1)==0);
@@ -93,22 +104,65 @@ static void rsetup(struct serial_fixture *f)
     struct l2cap_conn_req reference={L2CAP_PSM_RFCOMM,0x41};assert(!memcmp(req+1,&reference,4));
     struct l2cap_conn_rsp accepted={0x61,0x41,0,0};signal_in(s,L2CAP_CONN_RSP,req->ident,&accepted,8);
     out=rout(f);req=command_out(s,out,L2CAP_CONF_REQ);
-    const uint8_t ok[]={0x41,0,0,0,0,0},peer[]={0x41,0,0,0,1,2,0xa0,2};
+    const uint16_t expected_mtu=receive_mtu ? receive_mtu : 672;
+    const uint8_t config[]={0x61,0,0,0,1,2,(uint8_t)expected_mtu,(uint8_t)(expected_mtu>>8)};
+    assert(!memcmp(req+1,config,sizeof(config)));
+    const uint8_t ok[]={0x41,0,0,0,0,0},peer[]={0x41,0,0,0,1,2,(uint8_t)remote,(uint8_t)(remote>>8)};
     signal_in(s,L2CAP_CONF_RSP,req->ident,ok,6);rpoll(f);signal_in(s,L2CAP_CONF_REQ,41,peer,8);
     command_out(s,rout(f),L2CAP_CONF_RSP);
     expected_frame(f,rout(f),0,RFCOMM_SABM|0x10,1,0,0,-1);
 }
-static void negotiate(struct serial_fixture *f,unsigned credits)
+static void rsetup_mtu(struct serial_fixture *f,uint16_t requested,unsigned remote,uint16_t receive_mtu)
+{
+    rsetup_receive(f,requested,remote,receive_mtu,NULL,0);
+}
+static void rsetup(struct serial_fixture *f)
+{
+    rsetup_mtu(f,160,672,0);
+}
+static void negotiate_receive(struct serial_fixture *f,unsigned credits,unsigned n1,uint8_t initial)
 {
     rin(f,0,RFCOMM_UA|0x10,1,0,0,-1);
-    const uint8_t pn[]={14,0xf0,7,0,160,0,0,4};rexpect_mcc(f,RFCOMM_PN,1,pn,8);
-    uint8_t answer[]={14,0xef,7,99,160,0,88,(uint8_t)credits};minput(f,RFCOMM_PN,0,answer,8);
+    const uint8_t pn[]={14,0xf0,7,0,(uint8_t)n1,(uint8_t)(n1>>8),0,initial};rexpect_mcc(f,RFCOMM_PN,1,pn,8);
+    assert(f->client.rx_credits==initial && !f->client.reserved_credits);
+    uint8_t answer[]={14,0xef,7,99,(uint8_t)n1,(uint8_t)(n1>>8),88,(uint8_t)credits};
+    minput(f,RFCOMM_PN,0,answer,8);
     expected_frame(f,rout(f),14,RFCOMM_SABM|0x10,1,0,0,-1);
     rin(f,14,RFCOMM_UA|0x10,1,0,0,-1);
     const uint8_t msc[]={59,0x8d};rexpect_mcc(f,RFCOMM_MSC,1,msc,2);
     minput(f,RFCOMM_MSC,0,msc,2);assert(f->client.phase==BT_RFCOMM_NEGOTIATING);
     minput(f,RFCOMM_MSC,1,msc,2);rexpect_mcc(f,RFCOMM_MSC,0,msc,2);rpoll(f);
-    assert(f->client.phase==BT_RFCOMM_OPEN && f->client.tx_credits==credits && f->client.rx_credits==4);
+    assert(f->client.phase==BT_RFCOMM_OPEN && f->client.tx_credits==credits);
+}
+static void negotiate_mtu(struct serial_fixture *f,unsigned credits,unsigned n1)
+{
+    negotiate_receive(f,credits,n1,4);
+    assert(f->client.rx_credits==4);
+}
+static void negotiate(struct serial_fixture *f,unsigned credits)
+{
+    negotiate_mtu(f,credits,160);
+}
+static void maximum_frames(void)
+{
+    struct serial_fixture f;
+    const unsigned remote_mtu[]={132,133,672,1021};
+    const unsigned expected_n1[]={127,128,667,1012};
+    uint8_t data[1012];
+    for(unsigned i=0;i<sizeof(data);++i)data[i]=(uint8_t)i;
+    for(unsigned i=0;i<sizeof(remote_mtu)/sizeof(*remote_mtu);++i) {
+        const unsigned n1=expected_n1[i];
+        rsetup_mtu(&f,1019,remote_mtu[i],1017);negotiate_mtu(&f,1,n1);
+        assert(f.client.mtu==n1);
+        rin(&f,14,RFCOMM_UIH,0,data,n1,-1);
+        const struct bt_rfcomm_buffer *r=bt_rfcomm_receive(&f.client);
+        assert(r && r->length==n1 && !memcmp(r->bytes,data,n1));
+        assert(bt_rfcomm_release_receive(&f.client,r->serial)==1);
+        expected_frame(&f,rout(&f),14,RFCOMM_UIH|0x10,1,0,0,1);
+        rin(&f,14,RFCOMM_UIH|0x10,0,data,n1-1,1);
+        r=bt_rfcomm_receive(&f.client);
+        assert(r && r->length==n1-1 && !memcmp(r->bytes,data,n1-1));
+    }
 }
 static void l2close(struct serial_fixture *f)
 {
@@ -117,6 +171,99 @@ static void l2close(struct serial_fixture *f)
     struct l2cap_disconn_req pair={0x61,0x41};assert(!memcmp(req+1,&pair,4));
     signal_in(s,L2CAP_DISCONN_RSP,req->ident,&pair,4);
     for(unsigned i=0;i<30 && f->client.phase!=BT_RFCOMM_CLOSED;++i)rpoll(f);
+}
+static void declared_receive_window(void)
+{
+    struct serial_fixture f;
+    struct bt_rfcomm_rx_slot receive[8]={0};
+    rsetup_receive(&f,1019,1021,1017,receive,8);
+    negotiate_receive(&f,1,1012,7);
+    expected_frame(&f,rout(&f),14,RFCOMM_UIH|0x10,1,0,0,1);
+    assert(f.client.rx_credits==8 && !f.client.reserved_credits);
+
+    /* A full application ring retains these frames. Every credit it spent
+     * already has a slot, and no additional grant can be published. */
+    const unsigned before=f.d.lower.outputs;
+    for(uint8_t byte=0;byte<8;++byte)rin(&f,14,RFCOMM_UIH,0,&byte,1,-1);
+    assert(!f.client.rx_credits && !f.client.reserved_credits && f.d.lower.outputs==before);
+    const struct bt_rfcomm_buffer *first=bt_rfcomm_receive(&f.client);
+    assert(first && first->length==1 && first->bytes[0]==0);
+    assert(bt_rfcomm_release_receive(&f.client,first->serial)==1);
+    expected_frame(&f,rout(&f),14,RFCOMM_UIH|0x10,1,0,0,1);
+    const uint8_t last=8;rin(&f,14,RFCOMM_UIH,0,&last,1,-1);
+    assert(!f.client.rx_credits && !f.client.reserved_credits);
+
+    assert(bt_rfcomm_close(&f.client,100000000)==1);
+    expected_frame(&f,rout(&f),14,RFCOMM_DISC|0x10,1,0,0,-1);
+    rin(&f,14,RFCOMM_UA|0x10,1,0,0,-1);l2close(&f);
+    for(uint8_t byte=1;byte<=last;++byte) {
+        assert(bt_rfcomm_release(&f.client)==0);
+        first=bt_rfcomm_receive(&f.client);
+        assert(first && first->length==1 && first->bytes[0]==byte);
+        assert(bt_rfcomm_release_receive(&f.client,first->serial)==1);
+    }
+    const uint64_t old_generation=f.client.channel;
+    assert(bt_rfcomm_release(&f.client)==1 && !f.client.receive && !f.registry.session[0]);
+    const unsigned cid=f.d.lower.q.next_cid;
+    f.d.lower.q.next_cid=UINT16_MAX+1u;
+    receive[0].credit_after=123;
+    assert(bt_rfcomm_begin_with_receive(&f.client,&f.registry,&f.d.client,0,0,1019,1017,
+                                        receive,8,100000000)==BT_L2CAP_EXHAUSTED);
+    assert(!f.client.receive && !f.registry.session[0] && receive[0].credit_after==123);
+    f.d.lower.q.next_cid=cid;
+    assert(bt_rfcomm_begin_with_receive(&f.client,&f.registry,&f.d.client,0,0,1019,1017,
+                                        receive,8,100000000)==1);
+    assert(f.client.channel!=old_generation && f.client.receive==receive && f.client.receive_count==8 &&
+           !receive[0].credit_after && !f.client.rx_credits && !bt_rfcomm_receive(&f.client));
+}
+static void wide_credit_grants(void)
+{
+    struct serial_fixture f;
+    /* More free slots than PN and one UIH grant can encode together. */
+    static struct bt_rfcomm_rx_slot receive[7+UINT8_MAX+1];
+    const unsigned count=sizeof(receive)/sizeof(*receive);
+    rsetup_receive(&f,1019,1021,1017,receive,count);
+    negotiate_receive(&f,1,1012,7);
+    expected_frame(&f,rout(&f),14,RFCOMM_UIH|0x10,1,0,0,UINT8_MAX);
+    expected_frame(&f,rout(&f),14,RFCOMM_UIH|0x10,1,0,0,1);
+    assert(f.client.rx_credits==count && !f.client.reserved_credits);
+}
+static void coalesced_receive_window(void)
+{
+    struct serial_fixture f;
+    struct bt_rfcomm_rx_slot receive[32]={0};
+    rsetup_receive(&f,1019,1021,1017,receive,32);
+    negotiate_receive(&f,1,1012,7);
+    expected_frame(&f,rout(&f),14,RFCOMM_UIH|0x10,1,0,0,25);
+    assert(f.client.rx_credits==32 && !f.client.reserved_credits && f.client.rx_window_opened);
+
+    /* Releasing 1..7 frames while the peer retains >16 credits defers the UIH grant. */
+    const unsigned before=f.d.lower.outputs;
+    for(uint8_t byte=0;byte<7;++byte) {
+        rin(&f,14,RFCOMM_UIH,0,&byte,1,-1);
+        const struct bt_rfcomm_buffer *r=bt_rfcomm_receive(&f.client);
+        assert(r && r->bytes[0]==byte);
+        assert(bt_rfcomm_release_receive(&f.client,r->serial)==1);
+        rpoll(&f);
+    }
+    assert(f.d.lower.outputs==before && f.client.rx_credits==25 && !f.client.reserved_credits);
+
+    /* The eighth released frame reaches the 32/4 = 8 batch threshold and emits one grant of 8. */
+    const uint8_t eighth=7;
+    rin(&f,14,RFCOMM_UIH,0,&eighth,1,-1);
+    const struct bt_rfcomm_buffer *r=bt_rfcomm_receive(&f.client);
+    assert(r && r->bytes[0]==eighth);
+    assert(bt_rfcomm_release_receive(&f.client,r->serial)==1);
+    expected_frame(&f,rout(&f),14,RFCOMM_UIH|0x10,1,0,0,8);
+    assert(f.client.rx_credits==32 && !f.client.reserved_credits);
+
+    /* If the application falls behind until in-flight <= 16, one release grants immediately. */
+    for(uint8_t byte=0;byte<16;++byte)rin(&f,14,RFCOMM_UIH,0,&byte,1,-1);
+    assert(f.client.rx_credits==16 && !f.client.reserved_credits);
+    r=bt_rfcomm_receive(&f.client);assert(r && r->bytes[0]==0);
+    assert(bt_rfcomm_release_receive(&f.client,r->serial)==1);
+    expected_frame(&f,rout(&f),14,RFCOMM_UIH|0x10,1,0,0,1);
+    assert(f.client.rx_credits==17 && !f.client.reserved_credits);
 }
 static void data_credit_and_close(void)
 {
@@ -234,7 +381,17 @@ static void grant_publication_and_close_bound(void)
     rbytes(&f,p,n,0);assert(f.client.error==BT_RFCOMM_PROTOCOL && f.client.held_rx);
     drain_receive_credits(&f);expected_frame(&f,rout(&f),14,RFCOMM_UIH|0x10,1,0,0,1);
     assert(f.client.rx_credits==1 && !f.client.reserved_credits);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    const struct bt_rfcomm_receive_measurement *measurement=&f.client.receive_measurement;
+    assert(measurement->frames==4 && measurement->grant_frames==1 && measurement->credits_granted==1);
+    assert(measurement->empty_windows==0 && measurement->empty_restored_us>measurement->empty_since_us);
+    const uint64_t empty_us=measurement->empty_restored_us-measurement->empty_since_us;
+#endif
     rin(&f,14,RFCOMM_UIH,0,&byte,1,-1);assert(!f.client.rx_credits && f.client.phase==BT_RFCOMM_OPEN);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    assert(measurement->frames==5 && measurement->empty_windows==1 &&
+           measurement->empty_us==empty_us && measurement->empty_max_us==empty_us);
+#endif
     assert(bt_rfcomm_close(&f.client,f.d.lower.f.now+2)==1);
     f.d.lower.f.room=0;++f.d.lower.f.now;assert(bt_rfcomm_step(&f.client,64,UINT64_MAX)==1);
     unsigned submitted=0;for(unsigned i=0;i<BT_RFCOMM_SLOTS;++i)submitted+=f.client.tx[i].state==BT_RFCOMM_SUBMITTED;
@@ -248,11 +405,16 @@ static void parameter_refusal(void)
     const uint8_t pn[]={14,0xf0,7,0,160,0,0,4};rexpect_mcc(&f,RFCOMM_PN,1,pn,8);
     uint8_t p[8];unsigned n=reference_frame(p,14,RFCOMM_DM|0x10,1,0,0,-1);rbytes(&f,p,n,0);
     assert(f.client.error==BT_RFCOMM_REFUSED && f.client.held_rx && f.registry.session[0]==&f.client);
+    assert(bt_rfcomm_close(&f.client,f.d.lower.f.now+1000)==1 && !f.client.held_rx);
+    l2close(&f);
+    assert(f.client.error==BT_RFCOMM_REFUSED && f.client.phase==BT_RFCOMM_CLOSED);
+    assert(bt_rfcomm_release(&f.client)==1 && !f.registry.session[0]);
 }
 int main(void)
 {
     assert(sizeof(struct rfcomm_pn)==8 && sizeof(struct rfcomm_rpn)==8 && sizeof(struct rfcomm_msc)==2);
     data_credit_and_close();peer_close_and_collision();timeout_security_and_invalid();
-    delayed_observation();grant_publication_and_close_bound();parameter_refusal();
+    delayed_observation();grant_publication_and_close_bound();parameter_refusal();maximum_frames();
+    declared_receive_window();wide_credit_grants();coalesced_receive_window();
     puts("RFCOMM source-byte framing/FCS, actual SDP/UART/HCI/ACL/L2CAP setup, independent credits, retained ownership, close, timers, security and malformed-frame checks passed.");return 0;
 }

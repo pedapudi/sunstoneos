@@ -38,7 +38,9 @@ The tool compares the diff against `main` with the glob `docs/**`.
   validate`, `tools/evidence.py sync --check` and `checks/docs-links.py` in the
   worker's worktree, and no gate. The landing record names the gate `docs-only`.
   A Markdown file outside `docs/` is code for this purpose.
-- **Anything else.** The tool starts the gate, `tools/integration-gate.py TREE LABEL
+- **Anything else.** The tool first runs `checks/docs-links.py` on the merged tree.
+  Links cross files, so a heading renamed in a changed file can break a link in an
+  unchanged one, and path-based check selection does not see that. It then starts the gate, `tools/integration-gate.py TREE LABEL
   --reason TEXT --keep-going` with `--affected BASE..TIP` or, when it reuses a
   gate (below), `--changed PATH... --record-base BASE`, and runs the check of the gate declarations
   (`checks/gate-inputs.py`) beside it. The gate selects the checks whose inputs

@@ -140,6 +140,15 @@ int main(void)
             assert(!n.operations.write(&n, 0x02000040, adaptive));                                      /* other profiles never write it */
         }
     }
+    fresh(SUNXI_MMC_SD, SUNXI_MMC_SD_UHS_SDR104, 0);
+    a733_native_host_store(0x02002d00u, 0x8000001du);
+    a733_native_host_store(0x02002d0cu, 0x10001u);
+    assert(!n.operations.write(&n, 0x02002d00u, 0x81000000u));
+    n.bank_1v8 = 1;
+    a733_native_host_store(cur_base + SUNXI_SMHC_CLKCR, 1u << 16);
+    assert(!n.operations.write(&n, 0x02002d00u, 0x81000000u));
+    a733_native_host_store(cur_base + SUNXI_SMHC_CLKCR, 0);
+    assert(n.operations.write(&n, 0x02002d00u, 0x81000000u) == SUNSTONE_A733_OS_SD_SDR104_200);
     /* The terminal close restores the inherited module setting, in the high-speed and the UHS-I profiles, only with module and bus off. */
     for (unsigned profile = SUNXI_MMC_SD_HIGH_SPEED4; profile <= SUNXI_MMC_SD_UHS_SDR104; ++profile) {
         uintptr_t module = 0x02002d00u, bus = 0x02002d0cu;

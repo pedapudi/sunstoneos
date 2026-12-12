@@ -251,14 +251,15 @@ class PeerTest(unittest.TestCase):
             peer.pair()
         self.assertIsNone(peer.created_bond)
 
-    def test_pair_reconnect_hid_and_reverse_roles(self):
+    def exercise(self, restore_input):
         os.environ['DBUS_SYSTEM_BUS_ADDRESS'] = os.environ['DBUS_SESSION_BUS_ADDRESS']
         dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
         bluez_bus = dbus.SessionBus(private=True)
+        bluez_bus.set_exit_on_disconnect(False)
         self.addCleanup(bluez_bus.close)
         mock = MockBlueZ(bluez_bus, self)
         record = {'stage': 'prepare', 'hid_links': 0, 'reports_sent': 0, 'cleanup_errors': []}
-        peer = hid.Peer(SimpleNamespace(seconds=10, input=Path('input.bin')), record)
+        peer = hid.Peer(SimpleNamespace(seconds=10, input=Path('input.bin'), restore_input=restore_input), record)
         mock.peer = peer
 
         with patch.object(hid, 'publish_input') as publish:
@@ -270,15 +271,30 @@ class PeerTest(unittest.TestCase):
                 raise
             finally:
                 peer.close()
-        publish.assert_called_once_with(peer.args.input, b''.join(
-            value.bytes[::-1] for value in (peer.fixture_uuid, peer.rendezvous_uuid, peer.board_uuid)))
-        self.assertEqual(record, {'stage': 'complete', 'hid_links': 2, 'reports_sent': 4,
-                                  'cleanup_errors': [], 'peripheral_paired': True, 'host_bond_reused': True,
-                                  'central_paired': True, 'protected_read': True, 'protected_write': True})
-        self.assertEqual((mock.registrations, mock.pairings, mock.reports, mock.writes, mock.removals), (2, 2, 4, 1, 2))
+        payload = b''.join(value.bytes[::-1] for value in
+                           (peer.fixture_uuid, peer.rendezvous_uuid, peer.board_uuid))
+        expected = {'stage': 'complete', 'hid_links': 2, 'reports_sent': 4,
+                    'cleanup_errors': [], 'peripheral_paired': True, 'host_bond_reused': True}
+        if restore_input:
+            self.assertEqual([call.args for call in publish.call_args_list],
+                             [(peer.args.input, payload + bytes([1])), (restore_input, payload + bytes([2]))])
+            self.assertEqual((mock.registrations, mock.pairings, mock.reports, mock.writes, mock.removals),
+                             (2, 1, 4, 0, 1))
+        else:
+            publish.assert_called_once_with(peer.args.input, payload)
+            expected.update(central_paired=True, protected_read=True, protected_write=True)
+            self.assertEqual((mock.registrations, mock.pairings, mock.reports, mock.writes, mock.removals),
+                             (2, 2, 4, 1, 2))
+        self.assertEqual(record, expected)
         self.assertFalse(mock.bonded)
         self.assertFalse(mock.pairable)
         self.assertIsNone(mock.owner)
+
+    def test_pair_reconnect_hid_and_reverse_roles(self):
+        self.exercise(None)
+
+    def test_reuse_peer_bond_across_board_boots(self):
+        self.exercise(Path('restore.bin'))
 
 
 if __name__ == '__main__':

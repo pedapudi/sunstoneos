@@ -60,18 +60,18 @@
      cbnz x19, .Lpark
      mov x0, x20
      mov x1, x21
-@@ -307,10 +360,11 @@
-     b \handler
-     .space 124
+@@ -420,10 +473,11 @@
  .endm
+ .macro el1_vector_table mitigate_el0
+ .set vector_slot, 0
 -// Current EL with SP0 is never an admitted runtime context.
 -.rept 4
 +// The private storage tasks run at EL1t on their trusted SP_EL0.
-+    vector .Lsync_bhb
-+    vector .Lirq_bhb
-     vector a733_cached_cold_fault
++    el1_vector .Lsync
++    el1_vector FreeRTOS_IRQ_Handler
+     el1_vector a733_cached_cold_fault
 -.endr
-+    vector a733_cached_cold_fault
- .rept 2
-     vector .Lsync_bhb
-     vector .Lirq_bhb
++    el1_vector a733_cached_cold_fault
+     el1_vector .Lsync
+     el1_vector FreeRTOS_IRQ_Handler
+     el1_vector a733_cached_cold_fault

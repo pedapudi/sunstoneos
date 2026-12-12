@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* Reuse setup and wire helpers without executing previous ACL scenarios. */
 #define main bt_incoming_previous_scenarios
+#include "bt-classic-fixture.h"
 #include "bt-acl-incoming.c"
 #undef main
 
@@ -19,9 +20,9 @@ static void configured_handoff(unsigned partial)
     assert(f.hci.state==BT_HCI_IDENTIFIED && f.hci.configured && f.hci.command_tag==14);
     struct bt_hci copied=f.hci;unsigned before=f.accesses;
     assert(bt_hci_step(&copied,64,10000)==-1 && f.accesses==before);
-    assert(bt_acl_init(&a,&copied)==-1);
-    assert(bt_acl_init(&a,&f.hci)==1 && f.hci.acl_owner==&a);
-    assert(bt_acl_init(&second,&f.hci)==-1 && !second.hci);
+    assert(fixture_acl_init(&a,&copied)==-1);
+    assert(fixture_acl_init(&a,&f.hci)==1 && f.hci.acl_owner==&a);
+    assert(fixture_acl_init(&second,&f.hci)==-1 && !second.hci);
     struct bt_acl duplicate=a;
     assert(bt_acl_step(&duplicate,64,10000)==-1 && f.accesses==before);
     uint64_t actual=(uint64_t)f.hci.incoming_config.accept_timeout_slots*625;
@@ -51,7 +52,7 @@ static void unreserved_handoff(void)
     config_through(&f,7);config_send(&f,7);
     const uint8_t unknown[]={9,2,3,4,5,6};request(&f,unknown,1);
     config_reply(&f,7,0);step(&f,64);step(&f,64);
-    assert(bt_acl_init(&a,&f.hci)==1 && bt_acl_incoming(&a,2000)==1);
+    assert(fixture_acl_init(&a,&f.hci)==1 && bt_acl_incoming(&a,2000)==1);
     astep(&a);assert(a.links[0].state==BT_ACL_REJECT_STATUS && a.links[0].reason==0x0e);
     command(&f,&a,0,HCI_OP_REJECT_CONN_REQ);cs(&f,HCI_OP_REJECT_CONN_REQ,1,0);astep(&a);
     /* The matched rejection frees its slot. */
@@ -73,7 +74,7 @@ static void refusal_and_deadlines(void)
     /* Capability removal is a local refusal before configuration/UART mutation. */
     f.hci.identity.supported_commands[7]&=(uint8_t)~4u;
     assert(bt_hci_configure_incoming(&f.hci,&c,9000)==-1 && f.accesses==before);
-    config_identify(&f);config_start(&f);assert(bt_acl_init(&a,&f.hci)==-1);
+    config_identify(&f);config_start(&f);assert(fixture_acl_init(&a,&f.hci)==-1);
     config_send(&f,0);before=f.accesses;f.now=f.hci.command_deadline;
     assert(bt_hci_step(&f.hci,64,10000)==-1 && f.accesses==before && !f.hci.configured);
     config_identify(&f);c=configuration(&f);assert(bt_hci_configure_incoming(&f.hci,&c,2)==1);
@@ -81,8 +82,8 @@ static void refusal_and_deadlines(void)
     config_identify(&f);config_start(&f);config_send(&f,0);config_service_current=0;
     before=f.accesses;assert(bt_hci_step(&f.hci,64,10000)==-1 && f.accesses==before);
     config_identify(&f);config_start(&f);config_through(&f,8);config_service_current=0;
-    before=f.accesses;assert(bt_acl_init(&a,&f.hci)==-1 && !a.hci && !f.hci.acl_owner && f.accesses==before);
-    config_identify(&f);assert(bt_acl_init(&a,&f.hci)==1);
+    before=f.accesses;assert(fixture_acl_init(&a,&f.hci)==-1 && !a.hci && !f.hci.acl_owner && f.accesses==before);
+    config_identify(&f);assert(fixture_acl_init(&a,&f.hci)==1);
     assert(bt_acl_incoming(&a,2000)==-1 && !a.incoming_timeout_us);
     c=configuration(&f);assert(bt_hci_configure_incoming(&f.hci,&c,9000)==-1);
 }

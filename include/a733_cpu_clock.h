@@ -124,11 +124,18 @@ struct a733_cpu_clock {
     struct a733_pmic_snapshot snapshot;
     struct a733_cpu_clock_report report;
     uint64_t last_now, deadline, timer;
-    uint32_t changes, applied_mhz[A733_CPU_DOMAINS], restore_mhz[2], target_mhz, from_uv, to_uv, select;
+    uint32_t changes, applied_mhz[A733_CPU_DOMAINS], restore_mhz[A733_CPU_DOMAINS], target_mhz, from_uv, to_uv, select;
     unsigned state, after, cluster, n, p, selector, raise, thermal, failed, result, retained, critical;
     struct a733_pll_lock lock; /* The transition's lock reads (a733_pll_lock.h). */
     unsigned throttled;       /* Cluster bits lowered by THROTTLE, to restore at NORMAL. */
     unsigned throttle_failed; /* Cluster bits whose throttle lowering did not complete. */
+    unsigned cooling_work;   /* A completed step needs another owner pass before sleeping. */
+    unsigned restore_failed; /* A refused or expired restore waits for a new cooling episode. */
+    unsigned coupled_step;   /* This transition was planned from an admitted bin-4 tuple. */
+    unsigned settle_needed;  /* A completed rail raise whose clock raise did not start. */
+    unsigned heat_cancelled; /* A new thermal trip refused this restore before parking. */
+    unsigned reserve_close;  /* A returning image reserves one requested CPU-B boot transition. */
+    unsigned closing;        /* Drain the current transaction and stop automatic work. */
     unsigned inherited;       /* Inspected cluster bits; thermal changes keep voltage and require grants. */
     unsigned inspect_only;    /* The active transition only reads (a733_cpu_clock_inspect). */
     unsigned spend;           /* The active transition consumes a change at its first clock write. */
@@ -165,6 +172,10 @@ int a733_cpu_clock_init(struct a733_cpu_clock *,const struct a733_cpu_clock_conf
  * starts it; poll completes it. No access. */
 enum a733_cpu_clock_status a733_cpu_clock_request(struct a733_cpu_clock *,
     enum a733_cpu_domain,uint32_t mhz,uint64_t deadline);
+/* Returning owner. Start the next ordered transition toward CPU-B's boot
+ * point. Intermediate protective lowerings are automatic; only the final
+ * CPU-B change spends the reserved request. READY means no step is needed. */
+enum a733_cpu_clock_status a733_cpu_clock_return_big(struct a733_cpu_clock *,uint64_t deadline);
 /* Owner task, one bounded step per call, no waits longer than 20 us.
  * Exclusive domain clock lease (LITTLE also holds the DSU rate shared, the
  * DSU both cluster rates) and exclusive rail lease, then inspection and a

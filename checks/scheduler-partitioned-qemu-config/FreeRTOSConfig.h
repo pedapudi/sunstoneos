@@ -13,6 +13,11 @@
 #define INCLUDE_xTaskGetSchedulerState 1
 #define INCLUDE_xTaskAbortDelay 1
 #define configUSE_TASK_PREEMPTION_DISABLE 1
+#ifdef SS_QEMU_IDLE_TIMER
+#define INCLUDE_xTaskGetIdleTaskHandle 1
+#undef configUSE_PASSIVE_IDLE_HOOK
+#define configUSE_PASSIVE_IDLE_HOOK 1
+#endif
 #if defined(SUNSTONE_LATENCY_MODEL) && defined(SUNSTONE_LATENCY_CAUSE)
 /* Suspend an idle vCPU until its next timer or SGI. An idle loop on one
  * TCG thread would otherwise spend guest time between ping exchanges. */

@@ -3,6 +3,7 @@
  * server. AVDTP and A2DP message bytes are encoded independently here from
  * AVDTP1.3 and A2DP1.3; SBC frames come from the pinned BlueZ libsbc. */
 #define main previous_l2cap_model
+#include "bt-classic-fixture.h"
 #include "avdtp-l2cap-fixture.h"
 #undef main
 #include "bt_avdtp.h"
@@ -10,7 +11,13 @@
 #include "sdp-ref.h"
 #include "sbc/sbc.h"
 #include <math.h>
-struct local {struct simulation lower;struct bt_sdp_server server;struct bt_avdtp sink;unsigned next,ident;int allow;};
+struct local {
+    struct simulation lower;
+    struct bt_sdp_server server;
+    struct bt_avdtp sink;
+    unsigned next,ident,packets,frames,gap;
+    int allow,drop;
+};
 /* Peer signaling identifiers rotate through1..255 before any reuse. */
 static unsigned ident(struct local *d){d->ident=d->ident%255+1;return d->ident;}
 static int local_policy(void *p,uint64_t link,uint16_t psm,unsigned incoming)
@@ -18,6 +25,16 @@ static int local_policy(void *p,uint64_t link,uint16_t psm,unsigned incoming)
 static int route(void *p,uint64_t link,uint16_t psm,unsigned incoming)
 {struct local *d=p;return psm==1?bt_sdp_server_admit(&d->server,link,psm,incoming):bt_avdtp_admit(&d->sink,link,psm,incoming);}
 static const uint8_t capabilities[]={0xff,0xff,2,53};
+static int receive_audio(void *context,const uint8_t *p,size_t bytes,unsigned frames,unsigned gap)
+{
+    struct local *d=context;
+    assert(bytes && p[0]==0x9c && frames);
+    if(d->drop)return 0;
+    ++d->packets;
+    d->frames+=frames;
+    d->gap=gap;
+    return 1;
+}
 static int apoll_result(struct local *d)
 {
     d->lower.f.room=1024;++d->lower.f.now;
@@ -34,17 +51,29 @@ static unsigned out(struct local *d)
     for(unsigned i=0;i<5;++i)apoll(d);return o;
 }
 static void quiet(struct local *d){for(unsigned i=0;i<40;++i)apoll(d);assert(d->next==d->lower.outputs);}
-static void start(struct local *d)
+static void start_role(struct local *d,unsigned source)
 {
     memset(d,0,sizeof(*d));ready(&d->lower.f,&d->lower.a);
     d->lower.link=begin_connect(&d->lower.f,&d->lower.a,1);
     connected(&d->lower.f,&d->lower.a,d->lower.link,0x23);
     d->lower.wire_cursor=d->lower.f.tn;d->lower.automatic_credits=1;d->allow=1;
     const struct bt_sdp_ag_profile p={0x10001,0,0x109,0,7,0,0x10002,1};
-    assert(bt_sdp_server_init(&d->server,&d->lower.q,&p,1000,5000,local_policy,d)==1);
-    assert(bt_avdtp_init(&d->sink,&d->lower.q,capabilities,100000,local_policy,d)==1);
-    assert(bt_l2cap_init(&d->lower.q,&d->lower.a,BT_L2CAP_MTU,1000000,60000000,route,d)==1);
+    if(source==1) {
+        static struct bt_sdp_server_session sdp[FIXTURE_L2CAP_CHANNELS];
+        const struct bt_sdp_audio_profile profile={.sink_handle=0x10001,.source_handle=0x10002,
+            .target_handle=0x10003,.controller_handle=0x10004};
+        assert(bt_sdp_server_init_audio(&d->server,&d->lower.q,&profile,1000,5000,local_policy,d,sdp,
+                                        FIXTURE_L2CAP_CHANNELS)==1);
+    } else assert(fixture_sdp_init(&d->server,&d->lower.q,&p,1000,5000,local_policy,d)==1);
+    if(source==1) {
+        const uint8_t caps[]={0x2f,0xff,2,53};
+        assert(bt_avdtp_init_source(&d->sink,&d->lower.q,caps,100000,local_policy,d)==1);
+    } else if(source==2)
+        assert(bt_avdtp_init_receiver(&d->sink,&d->lower.q,capabilities,100000,local_policy,receive_audio,d)==1);
+    else assert(fixture_avdtp_init(&d->sink,&d->lower.q,capabilities,100000,local_policy,d)==1);
+    assert(fixture_l2cap_init(&d->lower.q,&d->lower.a,BT_L2CAP_MTU,1000000,60000000,route,d)==1);
 }
+static void start(struct local *d){start_role(d,0);}
 /* Peer-initiated channel; returns the local CID or 0 after a refusal. */
 static unsigned connect_channel(struct local *d,unsigned psm,unsigned remote,unsigned expected_result)
 {
@@ -248,7 +277,7 @@ static void local_close(void)
     signal_in(&d.lower,L2CAP_DISCONN_RSP,c->ident,reply,4);
     int r=1;for(unsigned i=0;i<20 && r;++i)r=apoll_result(&d);
     assert(!r && !d.sink.signal && !d.sink.media);
-    for(unsigned i=0;i<BT_L2CAP_CHANNELS;++i)assert(d.lower.q.channels[i].state==BT_L2CAP_UNUSED);
+    for(unsigned i=0;i<FIXTURE_L2CAP_CHANNELS;++i)assert(d.lower.q.channels[i].state==BT_L2CAP_UNUSED);
     const struct l2cap_conn_req req={BT_AVDTP_PSM,0x90};signal_in(&d.lower,L2CAP_CONN_REQ,ident(&d),&req,4);
     c=command_out(&d.lower,out(&d),L2CAP_CONN_RSP);struct l2cap_conn_rsp rsp;memcpy(&rsp,c+1,sizeof(rsp));assert(rsp.result==2);
     puts("AVDTP local close releases media before signaling and refuses new streams");
@@ -258,9 +287,9 @@ static void refusals(void)
     static struct local d;start(&d);struct peer p;
     const uint8_t missing[]={0xef,0xff,2,53},range[]={0xff,0xff,40,30},pool[]={0xff,0xff,1,53},blocks[]={0xff,0x7f,2,53};
     struct bt_avdtp other={0};struct bt_l2cap lower={0};
-    assert(bt_avdtp_init(&other,&lower,missing,1000,local_policy,&d)==-1 && bt_avdtp_init(&other,&lower,range,1000,local_policy,&d)==-1);
-    assert(bt_avdtp_init(&other,&lower,pool,1000,local_policy,&d)==-1 && bt_avdtp_init(&other,&lower,blocks,1000,local_policy,&d)==-1);
-    assert(bt_avdtp_init(&other,&lower,capabilities,0,local_policy,&d)==-1 && bt_avdtp_init(&other,&lower,capabilities,60000001,local_policy,&d)==-1);
+    assert(fixture_avdtp_init(&other,&lower,missing,1000,local_policy,&d)==-1 && fixture_avdtp_init(&other,&lower,range,1000,local_policy,&d)==-1);
+    assert(fixture_avdtp_init(&other,&lower,pool,1000,local_policy,&d)==-1 && fixture_avdtp_init(&other,&lower,blocks,1000,local_policy,&d)==-1);
+    assert(fixture_avdtp_init(&other,&lower,capabilities,0,local_policy,&d)==-1 && fixture_avdtp_init(&other,&lower,capabilities,60000001,local_policy,&d)==-1);
     assert(bt_avdtp_admit(&d.sink,d.lower.link,BT_AVDTP_PSM,0)==-1);
     d.allow=0;connect_channel(&d,BT_AVDTP_PSM,0x70,3);assert(!d.sink.signal);d.allow=1;
     open_signaling(&d,&p);
@@ -290,8 +319,197 @@ static void refusals(void)
     d.lower.f.now=d.sink.deadline;r=apoll_result(&d);assert(r==-1 && d.sink.error==BT_AVDTP_EXPIRED);
     puts("AVDTP refuses invalid capabilities, outgoing and denied channels, fragmented signaling, revoked security and expired responses");
 }
-int main(void)
+static unsigned accept_outgoing(struct local *d,unsigned remote,unsigned mtu)
 {
+    const struct l2cap_cmd_hdr *connect=command_out(&d->lower,out(d),L2CAP_CONN_REQ);
+    struct l2cap_conn_req request;
+    memcpy(&request,connect+1,sizeof(request));
+    assert(request.psm==0x19);
+    const unsigned local=request.scid;
+    const struct l2cap_conn_rsp accepted={(uint16_t)remote,(uint16_t)local,0,0};
+    signal_in(&d->lower,L2CAP_CONN_RSP,connect->ident,&accepted,sizeof(accepted));
+    const struct l2cap_cmd_hdr *conf=command_out(&d->lower,out(d),L2CAP_CONF_REQ);
+    const uint8_t response[]={(uint8_t)local,(uint8_t)(local>>8),0,0,0,0};
+    signal_in(&d->lower,L2CAP_CONF_RSP,conf->ident,response,sizeof(response));
+    const uint8_t options[]={(uint8_t)local,(uint8_t)(local>>8),0,0,1,2,(uint8_t)mtu,(uint8_t)(mtu>>8)};
+    signal_in(&d->lower,L2CAP_CONF_REQ,ident(d),options,sizeof(options));
+    command_out(&d->lower,out(d),L2CAP_CONF_RSP);
+    return local;
+}
+
+static void source_output(struct local *d,unsigned remote,const uint8_t *bytes,unsigned n)
+{
+    const unsigned index=out(d);
+    struct l2cap_hdr header;
+    memcpy(&header,d->lower.output[index],sizeof(header));
+    assert(header.cid==remote && header.len==n);
+    assert(!memcmp(d->lower.output[index]+sizeof(header),bytes,n));
+}
+
+static void complete_source_channel(struct local *d,unsigned cid,unsigned remote)
+{
+    const struct l2cap_cmd_hdr *close=command_out(&d->lower,out(d),L2CAP_DISCONN_REQ);
+    const uint8_t answer[]={(uint8_t)remote,(uint8_t)(remote>>8),(uint8_t)cid,(uint8_t)(cid>>8)};
+    assert(!memcmp(close+1,answer,sizeof(answer)));
+    signal_in(&d->lower,L2CAP_DISCONN_RSP,close->ident,answer,sizeof(answer));
+}
+
+static void source_stream(unsigned exact)
+{
+    static struct local d;
+    start_role(&d,1);
+    const struct bt_avdtp_rtp rtp={.ssrc=0x42878a61,.sequence=UINT16_MAX,.timestamp=UINT32_MAX-127};
+    const uint8_t endpoint[]={0x21,0x15,2,53};
+    const uint8_t invalid_frequency[]={0x31,0x15,2,53};
+    const uint8_t invalid_pool[]={0x28,0x19,2,65}; /* Mono with four subbands. */
+    assert(!bt_avdtp_sbc_endpoint_valid(d.sink.capabilities,invalid_frequency));
+    assert(!bt_avdtp_sbc_endpoint_valid(capabilities,invalid_pool));
+    assert(bt_avdtp_connect(&d.sink,d.lower.link,&rtp,invalid_frequency,100000)==-1);
+    assert(bt_avdtp_connect(&d.sink,d.lower.link,&rtp,exact?endpoint:NULL,100000)==1);
+    const unsigned signal_remote=0x72,media_remote=0x73,mtu=256;
+    const unsigned signaling=accept_outgoing(&d,signal_remote,mtu);
+    const uint8_t discover[]={0,1};
+    source_output(&d,signal_remote,discover,sizeof(discover));
+    /* A source endpoint and an occupied sink are skipped. Skip the first
+     * free sink if it offers AAC only, or if its generic SBC capabilities
+     * overlap the fixed endpoint configuration without matching it. */
+    const uint8_t endpoints[]={2,1,4,0,10,8,12,8,16,8};
+    incoming_pdu(&d.lower,signaling,endpoints,sizeof(endpoints),0);
+    const uint8_t first_caps[]={0x10,2,12};
+    source_output(&d,signal_remote,first_caps,sizeof(first_caps));
+    const uint8_t wrong_caps[]={0x22,2,1,0,7,6,0,0,0x3f,0xff,2,53};
+    incoming_pdu(&d.lower,signaling,wrong_caps,sizeof(wrong_caps),0);
+    quiet(&d);
+    const uint8_t aac[]={0x12,2,1,0,7,6,0,2,0,0,0,0};
+    const uint8_t generic[]={0x12,2,1,0,7,6,0,0,0x3f,0xff,2,53};
+    incoming_pdu(&d.lower,signaling,exact?generic:aac,sizeof(generic),0);
+    const uint8_t next_caps[]={0x20,2,16};
+    source_output(&d,signal_remote,next_caps,sizeof(next_caps));
+    const uint8_t sbc_caps[]={0x22,2,1,0,7,6,0,0,0x3f,0xff,3,35};
+    const uint8_t fixed_caps[]={0x22,2,1,0,7,6,0,0,endpoint[0],endpoint[1],endpoint[2],endpoint[3]};
+    incoming_pdu(&d.lower,signaling,exact?fixed_caps:sbc_caps,sizeof(sbc_caps),0);
+    const uint8_t set[]={0x30,3,16,4,1,0,7,6,0,0,0x21,0x15,exact?2:3,exact?53:35};
+    source_output(&d,signal_remote,set,sizeof(set));
+    const uint8_t set_ok[]={0x32,3};
+    incoming_pdu(&d.lower,signaling,set_ok,sizeof(set_ok),0);
+    const uint8_t open[]={0x40,6,16};
+    source_output(&d,signal_remote,open,sizeof(open));
+    const uint8_t open_ok[]={0x42,6};
+    incoming_pdu(&d.lower,signaling,open_ok,sizeof(open_ok),0);
+    const unsigned media=accept_outgoing(&d,media_remote,mtu);
+    const uint8_t start[]={0x50,7,16};
+    source_output(&d,signal_remote,start,sizeof(start));
+    const uint8_t start_ok[]={0x52,7};
+    incoming_pdu(&d.lower,signaling,start_ok,sizeof(start_ok),0);
+    quiet(&d);
+    assert(d.sink.stream==BT_AVDTP_STREAMING && bt_avdtp_media_mtu(&d.sink)==mtu);
+    uint8_t frame_bytes[256],packet[1024],expected[1024];
+    int16_t pcm[512],decoded[512];
+    size_t samples;
+    const unsigned n=encode(d.sink.configuration,35,1,frame_bytes,sizeof(frame_bytes),pcm,&samples);
+    assert(samples==256 && n==83);
+    memcpy(packet+13,frame_bytes,n);
+    assert(bt_avdtp_send(&d.sink,packet,mtu+1,90000)==-1);
+    packet[13]=0;
+    assert(bt_avdtp_send(&d.sink,packet,13+n,90000)==-1);
+    packet[13]=0x9c;
+    assert(bt_avdtp_send(&d.sink,packet,13+n,90000)==1);
+    assert(bt_avdtp_send(&d.sink,packet,13+n,90000)==1);
+    const uint8_t first_header[]={0x80,0x60,0xff,0xff,0xff,0xff,0xff,0x80,0x42,0x87,0x8a,0x61,1};
+    memcpy(expected,first_header,sizeof(first_header));
+    memcpy(expected+13,frame_bytes,n);
+    source_output(&d,media_remote,expected,13+n);
+    const uint8_t second_header[]={0x80,0x60,0,0,0,0,0,0,0x42,0x87,0x8a,0x61,1};
+    memcpy(expected,second_header,sizeof(second_header));
+    source_output(&d,media_remote,expected,13+n);
+    const uint8_t *wire_frame=d.lower.output[d.next-1]+4+13;
+    sbc_t decoder;
+    size_t written=0;
+    assert(!sbc_init_a2dp(&decoder,0,d.sink.configuration,4));
+    assert(sbc_decode(&decoder,wire_frame,n,decoded,sizeof(decoded),&written)==(ssize_t)n && written==512);
+    sbc_finish(&decoder);
+    assert(bt_avdtp_close(&d.sink,90000)==1);
+    const uint8_t close[]={0x60,8,16};
+    source_output(&d,signal_remote,close,sizeof(close));
+    const uint8_t close_ok[]={0x62,8};
+    incoming_pdu(&d.lower,signaling,close_ok,sizeof(close_ok),0);
+    complete_source_channel(&d,media,media_remote);
+    complete_source_channel(&d,signaling,signal_remote);
+    for(unsigned i=0;i<20 && d.sink.signal;++i)apoll(&d);
+    assert(!d.sink.signal && !d.sink.media && apoll_result(&d)==0);
+    puts(exact ? "AVDTP source skipped an earlier compatible SBC endpoint and selected the exact endpoint" :
+                 "AVDTP source negotiated SBC, sent two decodable RTP packets and closed both channels");
+}
+
+static void audio_records(void)
+{
+    static struct local d;
+    start_role(&d,1);
+    const unsigned sdp=connect_channel(&d,1,0x60,0);
+    /* A full attribute query for all four public audio records requires a
+     * length wider than eight bits. */
+    const uint8_t query[]={SDP_SVC_SEARCH_ATTR_REQ,0,1,0,15,SDP_SEQ8,3,SDP_UUID16,0x10,0x02,
+        4,0,SDP_SEQ8,5,0x0a,0,0,0xff,0xff,0};
+    incoming_pdu(&d.lower,sdp,query,sizeof(query),0);
+    const unsigned i=out(&d);
+    const uint8_t *p=d.lower.output[i]+4;
+    const unsigned n=(unsigned)p[5]<<8|p[6];
+    assert(p[0]==SDP_SVC_SEARCH_ATTR_RSP && p[7]==0x36 && n==270 &&
+           ((unsigned)p[8]<<8|p[9])==267 && !p[n+7]);
+    unsigned ids=0;
+    for(unsigned at=10;at+2<n+7;at+=2+p[at+1]) {
+        const uint8_t *rec=p+at;
+        assert(rec[0]==0x35 && rec[2]==SDP_UINT16 && rec[5]==0x0a && rec[7]==1 &&
+               rec[9]>=1 && rec[9]<=4);
+        ids|=1u<<rec[9];
+    }
+    assert(ids==30);
+}
+
+static void direct_audio_delivery(void)
+{
+    static struct local d;
+    start_role(&d,2);
+    struct peer peer;
+    open_signaling(&d,&peer);
+    const uint8_t config[]={0x21,0x15,2,35};
+    configure(&d,&peer,config);
+    uint8_t frame_bytes[256],packet[512];
+    int16_t pcm[512];
+    size_t samples;
+    const unsigned n=encode(config,35,1,frame_bytes,sizeof(frame_bytes),pcm,&samples);
+    for(unsigned i=0;i<3;++i) {
+        unsigned bytes=media_packet(packet,i,128*i,frame_bytes,1,n);
+        d.drop=i==1;
+        incoming_pdu(&d.lower,peer.media,packet,bytes,0);
+        for(unsigned j=0;j<10;++j)apoll(&d);
+    }
+    assert(d.packets==2 && d.frames==2 && d.gap==1 && d.sink.dropped==1 && !bt_avdtp_media(&d.sink));
+}
+static void write_audio_fixture(const char *path)
+{
+    /* 48 kHz, joint stereo, 16 blocks, eight subbands, loudness. */
+    const uint8_t configuration[]={0x11,0x15,2,53};
+    uint8_t compressed[BT_L2CAP_MTU];
+    int16_t pcm[4*256];
+    size_t samples;
+    unsigned bytes=encode(configuration,35,4,compressed,sizeof(compressed),pcm,&samples);
+    assert(samples==sizeof(pcm)/sizeof(pcm[0]));
+    FILE *file=fopen(path,"wb");
+    assert(file && fwrite(configuration,1,sizeof(configuration),file)==sizeof(configuration));
+    assert(fwrite(compressed,1,bytes,file)==bytes && !fclose(file));
+}
+int main(int argc,char **argv)
+{
+    if(argc==2) {
+        write_audio_fixture(argv[1]);
+        return 0;
+    }
+    assert(argc==1);
+    source_stream(0);
+    source_stream(1);
+    audio_records();
+    direct_audio_delivery();
     signaling_and_media();local_close();refusals();
     puts("AVDTP SBC sink passes over actual UART/HCI/ACL/L2CAP with the local SDP sink record");return 0;
 }

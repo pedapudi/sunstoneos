@@ -70,6 +70,9 @@ _Static_assert(sizeof(struct bluetooth_profile)==888&&offsetof(struct bluetooth_
  * supervised stage offset minus its firmware offset to that anchor.
  * firmware_generation latches that first on-time observation before HCI
  * initialization; UART or wake contention cannot move the anchor. */
+/* A 64-byte 8N1 UART batch at 1.5 Mbaud spans 427 us. It can complete one
+ * partial H4 frame and one header-only event per three remaining bytes. */
+#define BLUETOOTH_RX_RECORDS (1u+(BT_H4_BUDGET-1u)/3u)
 struct bluetooth_application {
     struct bluetooth_application *self;
     const struct bluetooth_profile *profile;
@@ -87,8 +90,10 @@ struct bluetooth_application {
     struct a733_radio_platform_config radio_config;
     struct bt_hci hci;
     struct bt_h4_binding binding;
-    struct bt_h4_storage slots[4];
-    uint8_t packets[4][1024];
+    struct bt_h4_record boot_records[BT_HCI_BOOT_RX_RECORDS];
+    uint8_t boot_packets[BT_HCI_BOOT_RX_RECORDS][BT_H4_EVENT_BYTES];
+    struct bt_h4_record *receive_records;
+    size_t receive_bytes;
     struct aic8800_dispatch_event event;
     struct aic8800_dispatch_record diagnostic;
     struct a733_radio_platform *module_radio;
@@ -163,5 +168,6 @@ int bluetooth_application_stop(struct bluetooth_application *,uint64_t deadline)
 int bluetooth_application_module_release(struct bluetooth_application *);
 void bluetooth_application_module_down(struct bluetooth_application *,int proved);
 int bluetooth_application_retain(struct bluetooth_application *);
+int bluetooth_application_receive_disjoint(const struct bluetooth_application *,const void *,size_t);
 int bluetooth_application_result(struct bluetooth_application *,struct bt_hci_identity *);
 #endif

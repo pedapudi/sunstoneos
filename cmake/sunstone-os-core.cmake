@@ -3,14 +3,17 @@ include("${CMAKE_CURRENT_LIST_DIR}/latency-instrumentation.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/codegen-align.cmake")
 option(SUNSTONE_A733_OS "Build the integrated OS image" OFF)
 option(SUNSTONE_A733_OS_SD_WRITE "OS image whose SD0 owner task writes the card under runner-admitted bounds (write-capable: the runner needs a coordinator approval record)" OFF)
+option(SUNSTONE_A733_OS_SD_SDR104_200 "Use 200 MHz SDR104 at 1.8 V on SMHC0" ON)
 option(SUNSTONE_A733_OS_USB_CLASSES "OS input, serial and camera host services" OFF)
 option(SUNSTONE_A733_OS_USB_JPEG "OS camera MJPEG hardware decoder" OFF)
 option(SUNSTONE_A733_OS_DMA "Adopted DMA0 RAM-copy service with normal retirement" OFF)
 option(SUNSTONE_A733_OS_RADIO_SCAN "Radio station that scans and returns: board workload 3, no USB host, scan-only profile, normal return" OFF)
+option(SUNSTONE_A733_OS_CLASSIC_PROFILES "Classic HID and serial profiles on the radio owner" OFF)
 option(SUNSTONE_A733_OS_GPU "OS GPU compute queue" OFF)
 option(SUNSTONE_SSH_PROFILE "The SSH service's time per stage and its stats command (apps/os/ssh.c struct conn_stats)" OFF)
 option(SUNSTONE_MICROPYTHON "Embed MicroPython in the SSH service" ON)
 option(SUNSTONE_SYSINFO_NO_RT_TASK_TIME "Omit per-task CPU time on cores 1-7 while retaining task inventory and IRQ accounting" ON)
+option(SUNSTONE_CPU0_PERIODIC_TICK "Retain CPU0's periodic scheduler tick for comparison measurements" OFF)
 option(SUNSTONE_G2D_CONVERT_VARIANTS "G2D convert variants for the g2d-convert board stage only (include/a733_g2d_convert.h)" OFF)
 if(SUNSTONE_G2D_CONVERT_VARIANTS AND NOT SUNSTONE_APPLICATION STREQUAL "g2d-convert")
   message(FATAL_ERROR "SUNSTONE_G2D_CONVERT_VARIANTS is for the g2d-convert board stage only")
@@ -33,6 +36,8 @@ if(SUNSTONE_GPU_RENDER AND NOT SUNSTONE_A733_OS_GPU)
   message(FATAL_ERROR "SUNSTONE_GPU_RENDER requires SUNSTONE_A733_OS_GPU")
 endif()
 option(SUNSTONE_GPU_FAST_TIMING "Capture optional GPU IRQ-entry counter timestamps" OFF)
+set(SUNSTONE_GPU_FW_CONFIG_FLAGS "0" CACHE STRING "Optional PowerVR firmware sysdata.config_flags bitmask")
+set(SUNSTONE_GPU_APM_LATENCY_MS "10" CACHE STRING "PowerVR active power management idle latency in milliseconds")
 option(SUNSTONE_NPU_WAKE_TIMING "Capture the NPU interrupt entry and producer resume counters in the EL0 ring" OFF)
 option(SUNSTONE_ACCEL_PLL_WATCH "Read PLL_NPU around every PLL_GPU0 write and at the next NPU completion" OFF)
 # The NSI port 6 and 18 traffic counters (include/a733_nsi_counters.h), reached by the GPU owner task through the GPU call
@@ -183,7 +188,7 @@ set(os_added apps/os/admission.c apps/os/lifetime.c apps/os/sealed.c apps/os/ide
   apps/os/usb-service.c apps/os/large.c apps/os/large_load.c apps/os/memory.c drivers/storage/sunxi_mmc.c drivers/storage/a733_mmc_platform.c drivers/storage/a733_mmc_platform_native.c drivers/storage/fat32_ro.c drivers/storage/storage_digest.c drivers/storage/storage_digest_extensions.c drivers/storage/storage_digest_ce.S kernel/appmem/app_region.c kernel/appmem/large_admit.c kernel/umem/umem.c apps/os/application.c apps/os/session.c apps/os/grants.c apps/os/usb0.c apps/os/client.c apps/os/capture.c
   runtime/deadline.c runtime/deadline-a733.c
   runtime/newlib.c runtime/newlib_smp.c runtime/newlib_syscalls_smp.c runtime/new_delete.cc runtime/cxx_terminate.cc
-  apps/os/thermal.c apps/os/i2c.c drivers/i2c/a733_i2c_bus.c apps/os/serial.c apps/os/hio.c drivers/uart/a733_uart.c drivers/uart/a733_uart_bus.c drivers/uart/a733_uart_stream.c apps/os/rtc.c drivers/rtc/a733_rtc.c apps/os/g2d.c drivers/g2d/a733_g2d.c drivers/g2d/a733_g2d_rotate.c drivers/g2d/a733_g2d_convert.c apps/os/iommu.c drivers/iommu/a733_iommu_owner.c apps/os/video_decode.c apps/os/video_encode.c apps/os/watchdog.c platform/a733-smp-cached/irq_table.c drivers/thermal/a733_thermal.c
+  apps/os/thermal.c apps/os/i2c.c drivers/i2c/a733_i2c_bus.c apps/os/serial.c apps/os/hio.c drivers/uart/a733_uart.c drivers/uart/a733_uart_bus.c drivers/uart/a733_uart_stream.c apps/os/rtc.c drivers/rtc/a733_rtc.c apps/os/g2d.c drivers/g2d/a733_g2d.c drivers/g2d/a733_g2d_rotate.c drivers/g2d/a733_g2d_convert.c apps/os/iommu.c apps/os/iommu-space.c drivers/iommu/a733_iommu_owner.c apps/os/video_decode.c apps/os/video_encode.c apps/os/watchdog.c platform/a733-smp-cached/irq_table.c drivers/thermal/a733_thermal.c
   drivers/thermal/a733_thermal_native.c drivers/gpu/gicv3_spi.c platform/a733/fault.S platform/a733/fault.c)
 if(SUNSTONE_A733_OS_SD_WRITE)
   # One SD0 owner task serves the loader's reads and the FAT32 write service (apps/os/sd_owner.c); the SD core is built with its write path.
@@ -203,6 +208,12 @@ set(os_generated "${os_build}/boot.c" "${os_build}/continue-sealed.S" "${os_buil
 # grants it with the radio device (apps/os/session.c). Its owner and client report resident progress through the
 # patched main.c.
 list(APPEND os_added apps/os/radio.c apps/os/wifi_credential.c drivers/net/a733_radio_events.c)
+if(SUNSTONE_A733_BLUETOOTH_MEASURE)
+  if(NOT SUNSTONE_A733_OS_RADIO_SCAN OR SUNSTONE_CONTROL_IRQ OR SUNSTONE_IRQ_COUNT OR SUNSTONE_LATENCY)
+    message(FATAL_ERROR "Bluetooth measurements need the radio scan image without other IRQ measurement modes")
+  endif()
+  list(APPEND os_added apps/os/bluetooth-measure.c)
+endif()
 if(SUNSTONE_A733_OS_RADIO_SCAN)
   list(APPEND os_added apps/os/radio_scan.c apps/os/ce_probe.c)
   # The Bluetooth controller service runs on the radio owner (apps/os/bluetooth.c, docs/designs/bluetooth-bringup.md).
@@ -323,6 +334,20 @@ set(os_headset_include_dirs)
 # such an image is refused at configure.
 set(SUNSTONE_BT_SECURITY_DIR "" CACHE PATH "Pinned Zephyr BR/EDR security source directory")
 set(SUNSTONE_BT_SBC_DIR "" CACHE PATH "Pinned BlueZ libsbc2.0 source directory")
+if(SUNSTONE_A733_OS_CLASSIC_PROFILES)
+  if(NOT (SUNSTONE_A733_OS_RADIO_SCAN AND SUNSTONE_BT_SECURITY_DIR AND SUNSTONE_BT_SBC_DIR))
+    message(FATAL_ERROR "Classic profiles require the radio owner and the pinned Bluetooth security and SBC inputs")
+  endif()
+  list(APPEND os_added apps/os/bluetooth-classic.c apps/os/bluetooth-classic-audio.c
+    apps/os/bluetooth-classic-hfp.c
+    drivers/bluetooth/bt_hid_host.c drivers/bluetooth/bt_spp.c
+    drivers/bluetooth/bt_classic_inquiry.c drivers/bluetooth/bt_avdtp.c drivers/bluetooth/bt_avrcp.c)
+  list(APPEND os_external_inputs
+    "${os_root}/apps/os/bluetooth-classic.h" "${os_root}/apps/os/bluetooth-classic-audio.h"
+    "${os_root}/apps/os/bluetooth-classic-hfp.h"
+    "${os_root}/include/sunstone_classic.h"
+    "${os_root}/include/sunstone_bonds.h")
+endif()
 set(os_sbc_sources)
 if(SUNSTONE_BT_SECURITY_DIR AND SUNSTONE_BT_SBC_DIR)
   set(os_bluetooth "${os_build}/bluetooth")
@@ -548,6 +573,10 @@ foreach(service audio headset gpu npu radio video-core video-decode video-encode
       set(selected TRUE)
     elseif(service STREQUAL "headset" AND source MATCHES "/(apps/os/headset\\.c|apps/bluetooth/|drivers/bluetooth/|drivers/uart/a733_uart_platform|bluetooth/|sbc/)")
       # The radio station's Bluetooth controller service keeps its transport and LE protocols in the core.
+      # Classic radio profiles also use these workers directly. The headset links the shared core in that build.
+      if(SUNSTONE_A733_OS_CLASSIC_PROFILES AND source MATCHES "/(drivers/bluetooth/bt_(acl|security|l2cap|sdp|rfcomm|hid_host|spp|classic_inquiry|sdp_server|avdtp|avrcp|hfp_ag|sco)|bluetooth/zephyr-(ssp|keys_br|security-level))\\.c$")
+        continue()
+      endif()
       if(NOT (SUNSTONE_A733_OS_RADIO_SCAN AND source MATCHES "/drivers/bluetooth/(bt_(h4|hci|le|le_security|unique|gatts?|smp|smp_crypto)|sunstone_(ble_bonds|hogp))\\.c$"))
         set(selected TRUE)
       endif()
@@ -680,6 +709,15 @@ sunstone_smp_compile(sunstone-a733-os-core)
 get_target_property(os_definitions sunstone-a733-os-core COMPILE_DEFINITIONS)
 list(FILTER os_definitions EXCLUDE REGEX "^A733_SMP_(CONTRACT|RESULT)_MAGIC=")
 set_property(TARGET sunstone-a733-os-core PROPERTY COMPILE_DEFINITIONS "${os_definitions}")
+# Control images own PPI30 separately. Tick measurements, remote releases and
+# the TLBI fixture still need a periodic interrupt on CPU0.
+if(NOT (SUNSTONE_CPU0_PERIODIC_TICK OR SUNSTONE_CONTROL_IRQ OR SUNSTONE_LATENCY_CONTROL OR
+        SUNSTONE_A733_PERF_SESSION OR SUNSTONE_LATENCY_CAUSE OR
+        SUNSTONE_APPLICATION STREQUAL "latency-cost" OR
+        (SUNSTONE_APPLICATION MATCHES "^latency(-dma)?$" AND
+         (SUNSTONE_LATENCY_TLBI OR NOT SUNSTONE_LATENCY_RELEASE_MASK MATCHES "^0x0+$"))))
+  target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_CPU0_ONESHOT=1)
+endif()
 if(SUNSTONE_A733_OS_USB_JPEG)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_OS_USB_JPEG=1)
 endif()
@@ -709,15 +747,21 @@ target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_APPLICAT
   "$<$<BOOL:${SUNSTONE_ACCEL_PLL_WATCH}>:SUNSTONE_ACCEL_PLL_WATCH=1>"
   "$<$<BOOL:${SUNSTONE_ACCEL_NSI_COUNTERS}>:SUNSTONE_ACCEL_NSI_COUNTERS=1>"
   "$<$<BOOL:${SUNSTONE_A733_OS_RADIO_SCAN}>:SUNSTONE_A733_OS_RADIO_SCAN=1>"
+  "$<$<BOOL:${SUNSTONE_A733_OS_CLASSIC_PROFILES}>:SUNSTONE_A733_OS_CLASSIC_PROFILES=1>"
   ${os_lan_peer})
 # The EL0 ring is linked too; the application's declaration selects it (apps/os/npu-session.h, os_npu_session_queued).
 target_sources(sunstone-a733-os-core PRIVATE "${os_root}/runtime/npu_app_queue.c" "${os_root}/apps/os/npu-queue.c")
 # The memory routines of the relaxed units (cmake/codegen-align.cmake); runtime/memory.c and memmove.c stay for the rest.
 target_sources(sunstone-a733-os-core PRIVATE "${os_root}/runtime/memory_unaligned.c")
 if(SUNSTONE_A733_OS_GPU)
+  target_compile_definitions(sunstone-a733-os-gpu PRIVATE
+    SUNSTONE_GPU_FW_CONFIG_FLAGS=${SUNSTONE_GPU_FW_CONFIG_FLAGS}
+    SUNSTONE_GPU_APM_LATENCY_MS=${SUNSTONE_GPU_APM_LATENCY_MS})
   target_compile_definitions(sunstone-a733-os-core PRIVATE INCLUDE_eTaskGetState=1)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_OS_GPU_LINEAR=1)
-  target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_OS_GPU=1 ${os_gpu_bisect_definitions})
+  target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_OS_GPU=1 ${os_gpu_bisect_definitions}
+    SUNSTONE_GPU_FW_CONFIG_FLAGS=${SUNSTONE_GPU_FW_CONFIG_FLAGS}
+    SUNSTONE_GPU_APM_LATENCY_MS=${SUNSTONE_GPU_APM_LATENCY_MS})
   if(SUNSTONE_A733_OS_GPU_RECOVERY_TEST)
     target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_OS_GPU_RECOVERY_TEST=1)
   endif()
@@ -739,6 +783,30 @@ target_compile_definitions(a733-board-usb2-host PRIVATE SUNSTONE_SYSINFO=1)
 if(SUNSTONE_A733_OS_RADIO_SCAN)
   target_include_directories(sunstone-a733-os-core PRIVATE "${os_tinycrypt}/lib/include")
 endif()
+if(SUNSTONE_A733_BLUETOOTH_MEASURE)
+  target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_BLUETOOTH_MEASURE=1)
+endif()
+set(SUNSTONE_A733_BLUETOOTH_UART_BAUD "3125000" CACHE STRING "OS Bluetooth UART baud rate (default 3125000; empty also selects 3125000)")
+set(bt_uart_baud "${SUNSTONE_A733_BLUETOOTH_UART_BAUD}")
+if(bt_uart_baud STREQUAL "")
+  set(bt_uart_baud "3125000")
+endif()
+if(NOT bt_uart_baud MATCHES "^[1-9][0-9]+$"
+   OR bt_uart_baud LESS 1500000 OR bt_uart_baud GREATER 3250000)
+  message(FATAL_ERROR "Bluetooth UART rate selection needs a rate from 1500000 to 3250000 baud")
+endif()
+# A733 APB_UART can divide either nominal PLL_PERI0 leaf by an integer from one through 32.
+math(EXPR bt_uart_clock "16 * ${bt_uart_baud}")
+math(EXPR bt_uart_480_rem "480000000 % ${bt_uart_clock}")
+math(EXPR bt_uart_600_rem "600000000 % ${bt_uart_clock}")
+if(NOT bt_uart_480_rem EQUAL 0 AND NOT bt_uart_600_rem EQUAL 0)
+  message(FATAL_ERROR "The Bluetooth baud rate needs an exact divisor of a nominal APB_UART parent")
+endif()
+target_compile_definitions(sunstone-a733-os-core PRIVATE
+  SUNSTONE_A733_BLUETOOTH_UART_BAUD=${bt_uart_baud})
+if(SUNSTONE_A733_OS_CLASSIC_PROFILES)
+  target_include_directories(sunstone-a733-os-core PRIVATE "${os_bluetooth}")
+endif()
 if(SUNSTONE_A733_CPU_TOPOLOGY)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_CPU_TOPOLOGY=1)
 endif()
@@ -753,6 +821,9 @@ target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/network/lwi
 set_source_files_properties(${os_network_task} TARGET_DIRECTORY sunstone-a733-os-core
   PROPERTIES COMPILE_OPTIONS "-Wno-error")
 target_compile_definitions(sunstone-a733-os-core PRIVATE PVR_GPU_PERFORMANCE=1)
+if(SUNSTONE_A733_OS_SD_SDR104_200)
+  target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_OS_SD_SDR104_200=1)
+endif()
 if(SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH)
   if(NOT SUNSTONE_APPLICATION)
     message(FATAL_ERROR "Resident completion diagnostic requires an application")

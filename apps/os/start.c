@@ -20,6 +20,7 @@
 #ifdef SUNSTONE_SYSINFO_LOG
 #include "sunstone_log_owner.h"
 #endif
+#include <stdbool.h>
 #include <string.h>
 #ifdef OS_RECOGNITION_CORE
 /* The GPU build's recognition core comes from cmake/a733-os.cmake. */
@@ -30,6 +31,10 @@ _Static_assert(BOARD_SERVICE_USB0==1&&BOARD_SERVICE_TYPEC==2&&BOARD_SERVICE_POWE
 int board_usb0_enabled(void){return os_granted(OS_GRANT_USB0);}
 int board_application_task_privileged(void (*entry)(void *),void *context)
 {
+#ifdef SUNSTONE_CPU0_ONESHOT
+    extern bool ss_kernel_active_idle_entry(void (*)(void *));
+    if (ss_kernel_active_idle_entry(entry)) return 1;
+#endif
     for(unsigned i=0;i<os_application_count;++i)
         if(os_applications[i].task_privileged(entry,context)==1)return 1;
     return 0;

@@ -2,14 +2,16 @@
 #ifndef SUNSTONE_BT_RFCOMM_H
 #define SUNSTONE_BT_RFCOMM_H
 #include "bt_sdp.h"
-#define BT_RFCOMM_MTU 512u
+#include "sunstone_classic.h"
+#define BT_RFCOMM_MTU SS_CLASSIC_SPP_FRAME_MAX
 #define BT_RFCOMM_DATA 4u
 #define BT_RFCOMM_CONTROL 4u
 #define BT_RFCOMM_SLOTS (BT_RFCOMM_DATA+BT_RFCOMM_CONTROL)
 struct bt_rfcomm;
 struct bt_rfcomm_registry {
     struct bt_l2cap *l2cap;
-    struct bt_rfcomm *session[BT_ACL_LINKS];
+    struct bt_rfcomm **session;
+    unsigned sessions;
     int (*authorize_psm)(void *,uint64_t,uint16_t,unsigned);
     int (*authorize_service)(void *,uint64_t,uint16_t,uint8_t);
     void *context;
@@ -28,24 +30,40 @@ struct bt_rfcomm_buffer {
     size_t length;
     unsigned action, accepted, grant;
     enum bt_rfcomm_buffer_state state;
-    uint8_t bytes[BT_RFCOMM_MTU+6];
+    uint8_t bytes[BT_RFCOMM_MTU+SS_CLASSIC_RFCOMM_UIH_OVERHEAD];
 };
+struct bt_rfcomm_rx_slot {
+    struct bt_rfcomm_buffer frame;
+    uint64_t credit_after;
+};
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+struct bt_rfcomm_receive_measurement {
+    uint64_t frames, grant_frames, credits_granted;
+    uint64_t empty_windows, empty_us, empty_max_us;
+    uint64_t empty_since_us, empty_restored_us;
+};
+#endif
 struct bt_rfcomm {
     struct bt_rfcomm_registry *registry;
     struct bt_l2cap *l2cap;
     uint64_t link, channel, deadline, close_deadline, next_serial;
     uint64_t request, request_after, timer, held_rx;
-    uint64_t credit_after[BT_RFCOMM_DATA];
     uint64_t admission, mux_after, pn_after, dlc_after;
     uint32_t tx_credits;
-    unsigned rx_credits, reserved_credits, next_action, waiting, request_sent;
+    unsigned rx_credits, reserved_credits, rx_window_opened, next_action, waiting, request_sent;
     unsigned peer_msc, own_msc, dlc_open, wire_closed, closing_lower;
     unsigned incoming, mux_pending, mux_open, pn_pending, pn_ready, dlc_pending;
     uint16_t service_uuid, mtu;
     uint8_t server, dlci, modem_status, line_status;
     enum bt_rfcomm_phase phase;
     enum bt_rfcomm_error error;
-    struct bt_rfcomm_buffer tx[BT_RFCOMM_SLOTS],rx[BT_RFCOMM_DATA];
+    struct bt_rfcomm_buffer tx[BT_RFCOMM_SLOTS];
+    struct bt_rfcomm_rx_slot *receive;
+    unsigned receive_count;
+    struct bt_rfcomm_rx_slot default_receive[BT_RFCOMM_DATA];
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    struct bt_rfcomm_receive_measurement receive_measurement;
+#endif
 };
 /* Initialize before L2CAP; pass bt_rfcomm_admit and this registry to L2CAP init.
  * Both callbacks are mandatory, bounded and non-reentrant. Exact1 authorizes;
@@ -55,22 +73,31 @@ struct bt_rfcomm {
  * One task owns the complete stack. Public fields are read-only. */
 int bt_rfcomm_registry_init(struct bt_rfcomm_registry *,struct bt_l2cap *,
     int (*psm)(void *,uint64_t,uint16_t,unsigned),
-    int (*service)(void *,uint64_t,uint16_t,uint8_t),void *context);
+    int (*service)(void *,uint64_t,uint16_t,uint8_t),void *context,
+    struct bt_rfcomm **sessions,unsigned session_count);
 /* Delegates unrelated PSMs unchanged. PSM3 requires a reserved outbound
  * acquisition or listener, explicit policy success and no existing session. */
 int bt_rfcomm_admit(void *,uint64_t,uint16_t,unsigned);
+int bt_rfcomm_storage_disjoint(const struct bt_rfcomm *,const void *,size_t);
 /* Uses an actual COMPLETE SDP record on this link, retaining a copy of its
- * advertised service/channel. This does not authenticate the peer. MTU23..512.
+ * advertised service/channel. This does not authenticate the peer. The
+ * requested MTU is 23..BT_RFCOMM_MTU and is bounded by both L2CAP MTUs.
  * One outbound data DLC per session; credit mode required. Control timers20s,
  * data-DLC SABM timer60s. Caller deadline independently bounds total opening.
  * Exact1 accepted,0 capacity,-1 refusal,-2 exhausted lower identity. */
 int bt_rfcomm_begin(struct bt_rfcomm *,struct bt_rfcomm_registry *,
     const struct bt_sdp *,unsigned record,unsigned endpoint,uint16_t mtu,uint64_t deadline);
+/* As above with a verified per-channel Basic L2CAP receive MTU. Zero uses
+ * the L2CAP owner's default. Optional receive slots carry the advertised
+ * credits and must stay disjoint and owned until bt_rfcomm_release succeeds. */
+int bt_rfcomm_begin_with_receive(struct bt_rfcomm *,struct bt_rfcomm_registry *,
+    const struct bt_sdp *,unsigned record,unsigned endpoint,uint16_t mtu,uint16_t receive_mtu,
+    struct bt_rfcomm_rx_slot *,unsigned receive_count,uint64_t deadline);
 /* Reserves one incoming server on an already connected link. The application
  * must publish a matching SDP record separately. Local service authorization is
  * mandatory before listener reservation and each incoming admission. Only the
  * exact L2CAP generation captured by this registry's admission can be adopted.
- * One credit-mode data DLC; server channel1..30, MTU23..512. Absolute deadline
+ * One credit-mode data DLC; server channel1..30, MTU23..BT_RFCOMM_MTU. Absolute deadline
  * bounds listening and complete setup. No pairing or incoming ACL setup occurs.
  * Return1 accepted,0 registry capacity,-1 refusal. Keep backing until release. */
 int bt_rfcomm_listen(struct bt_rfcomm *,struct bt_rfcomm_registry *,uint64_t link,
@@ -80,6 +107,8 @@ int bt_rfcomm_listen(struct bt_rfcomm *,struct bt_rfcomm_registry *,uint64_t lin
  * explicit close can recover a protocol fault only while the lower stack and
  * security authority still permit transport. No resynchronization or retries. */
 int bt_rfcomm_step(struct bt_rfcomm *,unsigned uart_budget,uint64_t deadline);
+/* Process RFCOMM after the common Classic owner has stepped L2CAP. */
+int bt_rfcomm_pump(struct bt_rfcomm *);
 /* Copies one nonempty serial-data frame. Local deadline can cancel QUEUED
  * data; accepted lower copies may finish afterward and remain owned until
  * controller retirement. RETIRED is transport retirement, not peer delivery. */

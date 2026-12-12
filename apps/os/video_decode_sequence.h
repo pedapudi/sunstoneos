@@ -30,10 +30,18 @@ static const uint32_t sequence_bytes[]={A733_HEVC_INPUT_SLOT,A733_HEVC_INPUT_SLO
 enum { SEQUENCE_SPANS=sizeof(sequence_bytes)/sizeof(sequence_bytes[0]) };
 static struct {
     struct a733_iommu_span spans[SEQUENCE_SPANS];
+    struct os_iommu_iova ranges[SEQUENCE_SPANS];
     struct vdec_sequence_report *report;
     sequence_run run;
     unsigned pictures,completed,started,dma_pending;
 } sequence;
+
+static int sequence_has_ranges(void)
+{
+    for(unsigned i=0;i<SEQUENCE_SPANS;++i)
+        if(sequence.ranges[i].masters)return 1;
+    return 0;
+}
 
 static uint8_t *sequence_alias(unsigned i)
 {
@@ -222,10 +230,11 @@ static int sequence_memory(sequence_job *job)
         if(i==HEVC_INPUT0||i==HEVC_INPUT1)access=A733_IOMMU_READ;
 #endif
         void *memory=os_owner_memory_below(bytes,4096,OS_MEMORY_CACHED,A733_IOMMU_PHYSICAL_LIMIT);
-        uint64_t base;
-        if(!memory||os_iommu_iova(bytes+2u*alignment,alignment,&base)!=1)return 0;
-        sequence.spans[i]=(struct a733_iommu_span){base+alignment,(uintptr_t)memory,bytes,access};
-        job->buffers[i].iova=base+alignment;
+        uint64_t iova=0;
+        if(!memory||os_iommu_iova(bytes,alignment,&iova,&sequence.ranges[i],A733_VIDEO_DEC_MASTERS,alignment)!=1)
+            return 0;
+        sequence.spans[i]=(struct a733_iommu_span){iova,(uintptr_t)memory,bytes,access};
+        job->buffers[i].iova=iova;
         job->buffers[i].bytes=bytes;
     }
     return 1;

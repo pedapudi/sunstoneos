@@ -76,8 +76,11 @@ struct sunxi_mmc_mode_event { uint8_t from, to, reason, signal_1v8, error, proto
 #define SUNXI_MMC_SIGNAL_POLL 2u
 #define SUNXI_MMC_SIGNAL_1V8 1u  /* Bank switch to 1.8 V is admitted. */
 #define SUNXI_MMC_SIGNAL_300M 2u /* A stable 300 MHz module parent exists. */
+#define SUNXI_MMC_SIGNAL_SDR104_200 4u /* Platform admits 400 MHz module with SDR104 at 1.8 V. */
+#define SUNXI_MMC_SIGNAL_CAPS (SUNXI_MMC_SIGNAL_1V8 | SUNXI_MMC_SIGNAL_300M | SUNXI_MMC_SIGNAL_SDR104_200)
 /* sd_module divisor flag: divide the 300 MHz parent instead of 400 MHz. */
 #define SUNXI_MMC_MODULE_300M 0x100u
+#define SUNXI_MMC_DIVISOR_SDR104_200 1u /* PERI0_400M / 1, then a fixed divide by two for the card. */
 /* sd_module divisor 0x200 (UHS-I profile): the identification clock again, the 24 MHz oscillator divided by 30, for a restart. */
 #define SUNXI_MMC_MODULE_IDENT 0x200u
 #define SUNXI_MMC_TUNING_REPEATS 20u
@@ -124,8 +127,9 @@ struct sunxi_mmc_ops {
     /* SD-only negotiated profile: called with card output stopped and UPDATE
      * completed. Provider owns stable PERI0_400M and changes only the selected
      * module to 400MHz/divisor (N=1), preserving other writers. The UHS-I
-     * profile may also pass divisor 2, or SUNXI_MMC_MODULE_300M|1 for the
-     * PERI0_300M parent. Exactly1 completes; uncertainty is terminal. */
+     * profile may also pass divisor 2, or 1 for an admitted 200 MHz card
+     * clock. SUNXI_MMC_MODULE_300M|1 selects the 300 MHz parent. Exactly 1
+     * completes the change. Uncertain hardware state is terminal. */
     int (*sd_module)(void *,uintptr_t token,unsigned divisor);
     /* Move 1..SUNXI_MMC_FIFO_WORDS words through the FIFO register in order.
      * The core sizes each burst from one STATUS sample: reads take at most the
@@ -178,6 +182,7 @@ struct sunxi_mmc_card {
      * decode register configuration and do not measure frequency. timing is
      * the CMD6 access mode: 0 default, 1 high speed or SDR25, 3 SDR104. */
     uint8_t signal_1v8, uhs_outcome, uhs_caps, sample_delay, tuning_start, tuning_width;
+    uint8_t tuning_200_attempted, tuning_200_start, tuning_200_width;
     uint8_t reentered; /* identified at 1.8 V with no CMD11 (sunxi_mmc_reenter) */
     /* The bus speed mode steps taken after the first selection, each with its reason (timing 0 default or SDR12, 1 high speed or SDR25, 2 SDR50,
      * 3 SDR104); mode_steps counts all, the first SUNXI_MMC_MODE_LOG are kept. The ceiling in force is the highest timing still allowed. */

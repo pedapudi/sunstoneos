@@ -1697,12 +1697,37 @@ static uint64_t wait_deadline(struct pvr_gpu_service *s)
         for (struct pvr_compute_queue *c = q; c; c = pvr_compute_queue_next(c)) {
             if (!atomic_load(&c->fast.enabled)) continue;
             const uint32_t complete = atomic_load_explicit(&c->fast.completed, memory_order_acquire);
+            const uint32_t submitted = atomic_load_explicit(&c->fast.submitted, memory_order_acquire);
             uint64_t job_end = 0;
-            for (unsigned i = 0; i < c->fast.capacity; ++i) {
-                const struct pvr_compute_fast_entry *e = &c->fast.entry[i];
-                if (e->serial > complete && !e->fault && (!job_end || e->deadline < job_end)) job_end = e->deadline;
+            unsigned collectable = 0;
+            if (c->fast.capacity) {
+                /* Consecutive serials 1, 2, ... occupy slot (serial - 1) % capacity with
+                 * non-decreasing deadlines, so slot (complete % capacity) gives the
+                 * earliest uncompleted deadline in O(1), independent of ring capacity. */
+                const struct pvr_compute_fast_entry *next = &c->fast.entry[complete % c->fast.capacity];
+                if (next->serial == complete + 1 && !next->fault) {
+                    job_end = next->deadline;
+                } else if (submitted > complete) {
+                    uint32_t span = submitted - complete;
+                    if (span > c->fast.capacity) span = c->fast.capacity;
+                    for (uint32_t k = 0; k < span; ++k) {
+                        const struct pvr_compute_fast_entry *e =
+                            &c->fast.entry[(complete + k) % c->fast.capacity];
+                        if (e->serial > complete && !e->fault && (!job_end || e->deadline < job_end))
+                            job_end = e->deadline;
+                    }
+                }
+                if (closing && c->fast.used) {
+                    const uint32_t in_flight = submitted > complete ? submitted - complete : 0u;
+                    if (!job_end || c->fast.used > in_flight) collectable = 1;
+                }
             }
             atomic_store_explicit(&c->fast.armed_deadline, job_end, memory_order_release);
+            if (collectable) {
+                pvr_compute_fast_unlock(q);
+                xTaskNotifyGive(s->worker);
+                return PVR_GPU_SERVICE_WAIT_CONTENTION;
+            }
             if (job_end && job_end < end) end = job_end;
         }
         pvr_compute_fast_unlock(q);

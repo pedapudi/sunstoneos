@@ -1,7 +1,7 @@
 /* Bluetooth controller service, linked into every radio station image and started when the session grants the bluetooth
  * device, which needs the radio device (docs/designs/bluetooth-bringup.md). The AIC8800D80's
- * Bluetooth controller is reached over UART1 with H4 framing at 1,500,000 baud and RTS/CTS; the radio's SDIO firmware
- * load already configured it (drivers/net/aic8800_firmware.c, mode record). The module has one owner, the radio owner
+ * Bluetooth controller is reached over UART1 with H4 framing and RTS/CTS. The UART rate comes from the radio's SDIO
+ * firmware configuration (drivers/net/aic8800_firmware.c, mode record). The module has one owner, the radio owner
  * task: this service runs on that task as the module's second client, through os_bluetooth_poll and
  * os_bluetooth_next_deadline. In the open state, an IRQ, an application post or a due deadline starts a service pass.
  *
@@ -31,6 +31,7 @@
 #include "net-observe.h"
 #endif
 #include "application.h"
+#include "owner-memory.h"
 #include "quiesce.h"
 #include "../board/application.h"
 #include "a733_uart.h"
@@ -41,6 +42,9 @@
 #include "a733_pins.h"
 #include "gicv3_spi.h"
 #include "bt_hci.h"
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+#include "bluetooth-classic.h"
+#endif
 #include "bt_le.h"
 #include "bt_le_security.h"
 #include "bt_unique.h"
@@ -57,9 +61,8 @@
 #define CCU UINT32_C(0x02002000)
 #define OSC UINT32_C(0x07090160)
 #define PORT 1u
-#define CLOCK_HZ 24000000u
-/* aic_bsp_driver.h:415 (AICBT_UART_BAUD_1_5M); 24 MHz / 16 with divisor 1, so the rate is exact. */
-#define BAUD 1500000u
+#define APB_UART_SELECT UINT32_C(0x0700001f)
+#define APB_UART_MAX_HZ 160000000u  /* A733 User Manual 4.1.4.3. */
 #define OWNER UINT64_C(0x4254554152543100)   /* "BTUART1" */
 #define CALL_US 20000u                       /* one driver call under the critical section */
 #define SETTLE_US 50000u                     /* open and close steps that settle in microseconds */
@@ -103,13 +106,19 @@ static struct {
     struct gicv3_spi gic;
     struct bt_hci hci;
     struct bt_h4_binding binding;
-    struct bt_h4_storage slots[4];
-    uint8_t packets[4][1024];
+    struct bt_h4_record boot_records[BT_HCI_BOOT_RX_RECORDS];
+    uint8_t boot_packets[BT_HCI_BOOT_RX_RECORDS][BT_H4_EVENT_BYTES];
+    struct bt_h4_record *receive_records;
     uint64_t wake_at, identify_by, close_by;
     /* Set Event Mask during CONFIGURING: 0 to send, 1 sent, 2 done. */
     unsigned mask_step;
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+    unsigned classic;
+    _Atomic uint64_t hfp_irq_at;   /* Interrupt time plus one. */
+    _Atomic uint64_t hfp_irq_budget;
+#endif
     uint64_t mask_tag;
-    uint32_t inherited_parent;
+    uint32_t inherited_parent, selected_parent;
     atomic_uint pending, masked, live, closed, close_wanted;
     _Atomic uint32_t state;
     struct ss_bluetooth_status status;
@@ -119,8 +128,8 @@ static struct {
 extern const struct ss_ble ss_ble __attribute__((weak));
 /* Link event kinds, one bit each in a link's queued set, and the requests an application posts to a link. */
 enum { K_CONNECTED = 1u, K_DISCONNECTED = 2u, K_PARAMS = 4u, K_REQUEST = 8u,
-       K_PROMPT = 16u, K_ENCRYPTED = 32u, K_BONDED = 64u };
-enum { W_CONNECT = 1u, W_DISCONNECT = 2u, W_REPLY = 4u, W_GATT = 8u };
+       K_PROMPT = 16u, K_ENCRYPTED = 32u, K_BONDED = 64u, K_TRANSPORT = 128u, K_UPDATE_DONE = 256u };
+enum { W_CONNECT = 1u, W_DISCONNECT = 2u, W_REPLY = 4u, W_GATT = 8u, W_UPDATE = 16u };
 /* A link as the application sees it: FREE; CONNECTING until CONNECTED is queued; OPEN; ENDED once its last event
  * (DISCONNECTED, or CONNECTED with a failure) is queued. Taking that event frees it. */
 enum { L_FREE, L_CONNECTING, L_OPEN, L_ENDED };
@@ -134,10 +143,11 @@ struct server_request {
 struct link {
     /* Application to owner: each request's arguments are written before its bit in wanted. */
     atomic_uint wanted, queued;
-    _Atomic uint32_t phase, gatt_busy, mtu;
+    _Atomic uint32_t phase, gatt_busy, mtu, update_busy;
     uint8_t connect_type, connect_address[6];
-    uint32_t connect_ms, reply_accept, reply_given;
-    struct bt_le_params connect_params, reply_params;
+    uint32_t reply_accept, reply_given;
+    union { uint32_t connect_ms; uint64_t update_by; };
+    struct bt_le_params connect_params, reply_params; /* Open links reuse connect_params for W_UPDATE. */
     struct ss_ble_gatt_op op;
     uint8_t op_data[SS_BLE_DATA_MAX];
     struct server_request server_tx;
@@ -154,6 +164,9 @@ struct link {
     _Alignas(16) struct bt_le_link le;
 };
 _Static_assert(sizeof(struct link)<=SS_BLE_LINK_STATE,"the per-link state include/sunstone_ble.h sizes the storage for");
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+_Static_assert(SS_BLE_RX_TIMESTAMP_BYTES==BT_LE_RX_TIMESTAMP_BYTES,"BLE timestamp storage");
+#endif
 /* Event kinds that carry data or scan reports and use the declaration's `events` entries; the rest use the entries
  * reserved per link and for SCAN_DONE. */
 static int data_kind(unsigned type)
@@ -226,6 +239,14 @@ static const struct a733_uart_ops uart_ops={uart_read,uart_write,uart_now};
 /* The image selects the service; the session's radio grant starts it. */
 static int granted(void){const struct os_session *s=os_session_admitted();
     return s&&(s->granted&OS_GRANT_RADIO)&&(os_session_devices()&SS_DEVICE_BLUETOOTH);}
+/* Read during radio construction, before the firmware mode record is written. */
+#ifndef SUNSTONE_A733_BLUETOOTH_UART_BAUD
+#define SUNSTONE_A733_BLUETOOTH_UART_BAUD AIC8800_BT_UART_DEFAULT_BAUD
+#endif
+uint32_t os_bluetooth_boot_baud(void)
+{
+    return granted()?SUNSTONE_A733_BLUETOOTH_UART_BAUD:0;
+}
 static int lock(uint64_t deadline)
 {return a733_platform_lock_enter(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK,deadline)==1;}
 static void unlock(void){a733_platform_lock_leave(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK);}
@@ -233,6 +254,18 @@ static int update(uintptr_t a,uint32_t mask,uint32_t value)
 {
     wr(a,(rd(a)&~mask)|(value&mask));
     return (rd(a)&mask)==(value&mask);
+}
+static int restore_parent(const struct a733_uart_port_data *d,uint64_t limit)
+{
+    if(!bt.selected_parent)return 1;
+    if(!lock(limit))return 0;
+    const uint32_t current=rd(d->parent_register)&APB_UART_SELECT;
+    const uint32_t original=bt.inherited_parent&APB_UART_SELECT;
+    const int ok=current==original ||
+        (current==bt.selected_parent&&update(d->parent_register,APB_UART_SELECT,original));
+    unlock();
+    if(ok)bt.selected_parent=0;
+    return ok;
 }
 /* Controller bits that settle within microseconds and raise no interrupt: short sleeps on the precise timer. The radio
  * owner's wait takes notification index 0, which also carries the radio's own wake hints, so a hint that ends one of
@@ -301,6 +334,41 @@ static int binding_current(void *context,uint64_t firmware,uint64_t uart)
     return firmware==1&&uart==bt.clock.id&&atomic_load_explicit(&bt.live,memory_order_acquire)&&module_ready();
 }
 
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+static int synchronous_current(void *context, const struct bt_h4_binding *binding,
+                               uint64_t generation, uint64_t latency)
+{
+    const uint64_t irq = atomic_load_explicit(&bt.hfp_irq_at, memory_order_acquire);
+    const uint64_t budget = atomic_load_explicit(&bt.hfp_irq_budget, memory_order_relaxed);
+    return context == &bt && binding == &bt.hci.transport.binding &&
+        bt.hci.transport.deferred_irq && bt.uart.plan.mcr == 0x22u &&
+        generation == binding->uart_generation && budget && latency == 5 * budget &&
+        binding_current(NULL, binding->firmware_generation, binding->uart_generation) &&
+        (!irq || now_us() - (irq - 1) <= budget);
+}
+
+static int configure_synchronous(void)
+{
+    if (bt.uart.plan.fcr != A733_UART_FCR_HALF || !bt.uart.plan.actual_baud) return -1;
+    /* A 256-byte 8N1 FIFO has one half remaining after the trigger.
+     * The receive timeout follows four character times. Even a burst
+     * arriving just before successive timeouts triggers within four
+     * half-FIFO wire times. Bound the IRQ-to-drain part by the remaining
+     * half-FIFO wire time and check it again before rearming the IRQ. */
+    const uint64_t baud = bt.uart.plan.actual_baud;
+    const uint64_t bits = 10u * (bt.uart.plan.fifo_bytes / 2u);
+    const uint64_t budget = (bits * 1000000u + baud - 1) / baud;
+    atomic_store_explicit(&bt.hfp_irq_budget, budget, memory_order_relaxed);
+    const struct bt_hci_incoming_config configuration = {
+        .service_generation = bt.hci.transport.binding.uart_generation,
+        .receive_latency_us = 5 * budget,
+        .synchronous_audio = 1,
+        .current = synchronous_current, .context = &bt,
+    };
+    return bt_hci_configure_outgoing_audio(&bt.hci, &configuration, bt.identify_by);
+}
+#endif
+
 /* --- close -------------------------------------------------------------------------------------------------------- */
 /* Back to the leases from stage: the line masked, the FIFOs empty and the line idle, the controller reset and gated, PM3
  * low, the pins and the clock returned. A step that fails retains the port with its resources (RETAINED). */
@@ -339,6 +407,7 @@ static void teardown(void)
         if(r!=A733_PINS_OK){note(F_CLOSE_PINS,(uint32_t)r);bt.phase=RETAINED;return;}
     }
     if(bt.stage>=S_CLOCK){
+        if(!restore_parent(d,limit)){note(F_CLOSE_CLOCK,1);bt.phase=RETAINED;return;}
         if(a733_clock_release(&providers.shared.clocks,&bt.clock,limit)!=A733_CLOCK_OK){note(F_CLOSE_CLOCK,0);bt.phase=RETAINED;return;}
     }
     bt.stage=S_NONE;bt.phase=CLOSED;
@@ -375,29 +444,62 @@ static void record_pm2(void)
     bt.status.pm2_function=c.function;bt.status.pm2_pull=c.pull;
     bt.status.pm2_level=(uint8_t)((rd(f.mux_address+0x10)>>2)&1);
 }
-/* The parent must be what the divisor assumes: APB_UART on the normalized 24 MHz reference, no divider. */
-static int parent_valid(const struct a733_uart_port_data *d)
+/* PLL_PERI0 leaves and gate bits are from A733 UM 4.1.6.6, 4.1.6.249 and 4.1.6.258.
+ * APB_UART uses the integer divider M in 4.1.6.69. The UART then divides by 16. */
+static uint32_t faster_parent(uint32_t clock_hz)
 {
-    const uint32_t v=rd(d->parent_register);
-    bt.inherited_parent=v;
-    return !(v&UINT32_C(0x0300001f))&&(v>>24)==0&&a733_clock_ref24_valid(rd(OSC),rd(CCU));
+    if(!clock_hz||clock_hz>APB_UART_MAX_HZ)return 0;
+    const uint32_t pll=rd(CCU+0xa0);
+    if(!a733_clock_peri0_valid(pll)||(rd(CCU+0xa8)&(1u<<31))||
+       (rd(CCU+0xac)&((1u<<31)|(1u<<27)|(1u<<20))))return 0;
+    const uint32_t gates=rd(CCU+0x1908),active=rd(CCU+0x1988);
+    const unsigned n=((pll>>8)&255)+1,p2=((pll>>2)&7)+1;
+    const uint32_t gates480=(1u<<8)|(1u<<7),gates600=(1u<<11)|(1u<<9);
+    const uint32_t div480=480000000u/clock_hz,div600=600000000u/clock_hz;
+    if(24u*n==480u*p2&&(gates&(gates480|(gates480<<16)))==(gates480|(gates480<<16))&&
+       (active&(gates480<<16))==(gates480<<16)&&div480&&div480<=32&&div480*clock_hz==480000000u)
+        return (4u<<24)|(div480-1u);
+    if((gates&(gates600|(gates600<<16)))==(gates600|(gates600<<16))&&
+       (active&(gates600<<16))==(gates600<<16)&&div600&&div600<=32&&div600*clock_hz==600000000u)
+        return (3u<<24)|(div600-1u);
+    return 0;
+}
+/* The local and parent claims exclude other native clients. Hardware may
+ * still have an inherited console or other main UART with its clock enabled. */
+static unsigned parent_setup(const struct a733_uart_port_data *d,uint32_t clock_hz)
+{
+    bt.inherited_parent=rd(d->parent_register);
+    if((bt.inherited_parent&APB_UART_SELECT)||!a733_clock_ref24_valid(rd(OSC),rd(CCU)))return 1;
+    if(clock_hz==24000000u)return 0;
+    const uint32_t selection=faster_parent(clock_hz);
+    if(!selection)return 2;
+    for(unsigned i=0;i<A733_UART_PORT_COUNT;++i){
+        const struct a733_uart_port_data *port=a733_uart_port_data(i);
+        if(port->parent==A733_UART_PARENT_APB_UART&&(rd(port->bgr)&(port->gate|port->reset)))return 0x10u+i;
+    }
+    bt.selected_parent=selection;
+    return update(d->parent_register,APB_UART_SELECT,selection)?0:3;
 }
 #define ABANDON(step,detail) do{fail((step),(detail));return;}while(0)
 static void open_port(void)
 {
     const struct a733_uart_port_data *d=a733_uart_port_data(PORT);
     const uint64_t limit=lease_now()+SETTLE_US,wall=now_us()+SETTLE_US;
+    const uint32_t baud=os_board_radio()->session.firmware.config.bluetooth_baud;
+    const int faster=baud!=AIC8800_BT_UART_VENDOR_BAUD;
+    const uint32_t clock_hz=16u*baud;
     bt.status.open_us=now_us();
     record_pm2();
-    if(!d||!parent_valid(d))ABANDON(F_PARENT,bt.inherited_parent);
+    if(!d||baud<AIC8800_BT_UART_VENDOR_BAUD||baud>AIC8800_BT_UART_MAX_VENDOR_BAUD)ABANDON(F_PARENT,baud);
+    const a733_clock_mask_t shared=faster?A733_CLOCK_PERI0:A733_CLOCK_APB_UART;
+    const a733_clock_mask_t exclusive=A733_CLOCK_UART1|(faster?A733_CLOCK_APB_UART:0);
     enum a733_clock_result c=A733_CLOCK_BUSY;
     while(c==A733_CLOCK_BUSY&&lease_now()<limit){
-        c=a733_clock_acquire(&providers.shared.clocks,OWNER,A733_CLOCK_APB_UART,A733_CLOCK_UART1,limit,&bt.clock);
+        c=a733_clock_acquire(&providers.shared.clocks,OWNER,shared,exclusive,limit,&bt.clock);
         if(c==A733_CLOCK_BUSY)delay_us(50);
     }
     if(c!=A733_CLOCK_OK)ABANDON(F_CLOCK,(uint32_t)c);
     bt.stage=S_CLOCK;
-    if(rd(d->parent_register)!=bt.inherited_parent)ABANDON(F_PARENT,rd(d->parent_register));
     /* UART1 must be unused: gate and reset closed. An enabled controller is refused, not reset. */
     if(!lock(limit))ABANDON(F_GATE,1);
     const uint32_t bgr=rd(d->bgr),both=d->gate|d->reset;
@@ -427,8 +529,10 @@ static void open_port(void)
     bt.stage=S_PINS;
     /* Gate on with reset asserted, a hold, then reset released. */
     if(!lock(limit))ABANDON(F_GATE,2);
-    int ok=update(d->bgr,both,d->gate);
+    const unsigned parent_error=parent_setup(d,clock_hz);
+    int ok=!parent_error&&update(d->bgr,both,d->gate);
     unlock();
+    if(parent_error)ABANDON(F_PARENT,parent_error);
     bt.stage=S_GATE;
     if(!ok)ABANDON(F_GATE,3);
     delay_us(10);
@@ -437,13 +541,13 @@ static void open_port(void)
     unlock();
     bt.stage=S_RESET;
     if(!ok)ABANDON(F_RESET,rd(d->bgr));
-    const struct a733_uart_format wire={PORT,8,2,0,1,CLOCK_HZ,BAUD,5000};
+    const struct a733_uart_format wire={PORT,8,2,0,1,clock_hz,baud,5000};
     bt.uart=(struct a733_uart){0};
     int s=a733_uart_begin(&bt.uart,&uart_ops,NULL,&wire,now_us()+CALL_US*5);
     if(s<0||s==A733_UART_FAULT)ABANDON(F_BEGIN,(uint32_t)s&0xff);
     bt.stage=S_UART;
     while(bt.uart.state==A733_UART_CONFIGURING)if(!settle(configured,wall))ABANDON(F_BEGIN,0x100u);
-    if(bt.uart.state!=A733_UART_READY||bt.uart.plan.actual_baud!=BAUD)ABANDON(F_BEGIN,0x200u|(uint32_t)bt.uart.state);
+    if(bt.uart.state!=A733_UART_READY||bt.uart.plan.actual_baud!=baud)ABANDON(F_BEGIN,0x200u|(uint32_t)bt.uart.state);
     /* Whatever the controller sent before the port existed is not a frame boundary: empty the FIFOs first, as hciattach
      * does (hciattach.c:1242). */
     taskENTER_CRITICAL();
@@ -458,13 +562,18 @@ static void start_hci(void)
     enum a733_pins_result r=a733_pins_write_outputs(&providers.shared.pins,&bt.pins,A733_PIN_M,1u<<PM3,1u<<PM3,
         lease_now()+SETTLE_US);
     if(r!=A733_PINS_OK)ABANDON(F_WAKE,(uint32_t)r);
-    for(unsigned i=0;i<4;++i)bt.slots[i]=(struct bt_h4_storage){bt.packets[i],sizeof(bt.packets[i])};
+    for(unsigned i=0;i<BT_HCI_BOOT_RX_RECORDS;++i)
+        bt.boot_records[i].storage=(struct bt_h4_storage){bt.boot_packets[i],sizeof(bt.boot_packets[i])};
     bt.binding=(struct bt_h4_binding){.uart=&bt.uart,.firmware_generation=1,.uart_generation=bt.clock.id,
-        .frame_timeout_us=COMMAND_US,.baud=BAUD,.current=binding_current,.context=NULL};
+        .frame_timeout_us=COMMAND_US,.baud=bt.uart.plan.actual_baud,.current=binding_current,.context=NULL};
     atomic_store_explicit(&bt.live,1,memory_order_release);
     bt.identify_by=now_us()+IDENTIFY_US;
-    if(bt_hci_init(&bt.hci,&bt.binding,bt.slots,4,bt.identify_by,COMMAND_US)!=1)ABANDON(F_HCI_INIT,bt.hci.state);
+    if(bt_hci_init(&bt.hci,&bt.binding,bt.boot_records,BT_HCI_BOOT_RX_RECORDS,bt.identify_by,COMMAND_US)!=1)
+        ABANDON(F_HCI_INIT,bt.hci.state);
     if(bt_h4_irq_enable(&bt.hci.transport,bt.identify_by)!=1)ABANDON(F_IRQ_ENABLE,bt.hci.transport.state);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    bt_measure_setup(portGET_CORE_ID(),bt.uart.plan.actual_baud);
+#endif
     bt.stage=S_IRQ;
     bt.phase=IDENTIFYING;
 }
@@ -486,6 +595,9 @@ static struct ss_ble_event *slot(unsigned type,unsigned link)
     struct ss_ble_event *e=&ble.ring[atomic_load_explicit(&ble.head,memory_order_relaxed)%ble.capacity];
     memset(e,0,offsetof(struct ss_ble_event,data));
     e->offset=0;e->token=0;e->passkey=0;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    e->received_ticks=0;
+#endif
     e->type=(uint8_t)type;e->link=(uint8_t)link;
     return e;
 }
@@ -585,9 +697,10 @@ static int lists_uuid(const uint8_t *d,unsigned n,const uint8_t *uuid,unsigned l
     return 0;
 }
 /* One advertising report: the scan's filters, then a free entry, then the unique filter. */
-static void report(unsigned event_type,unsigned address_type,const uint8_t *address,const uint8_t *data,unsigned length,
-                   int8_t rssi)
+static void report(const struct bt_h4_record *rec,unsigned event_type,unsigned address_type,const uint8_t *address,
+                   const uint8_t *data,unsigned length,int8_t rssi)
 {
+    (void)rec;
     const struct ss_ble_scan *s=&scan.s;
     ++bt.status.reports_received;
     if((s->min_rssi!=-128&&rssi<s->min_rssi)||(s->match_address&&(address_type!=s->address_type||memcmp(address,s->address,6)))||
@@ -600,14 +713,18 @@ static void report(unsigned event_type,unsigned address_type,const uint8_t *addr
         if(added<0)++bt.status.reports_unfiltered;
     }
     struct ss_ble_event *e=slot(SS_BLE_EVENT_SCAN_REPORT,0);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    e->received_ticks=rec->received_ticks;
+#endif
     e->event_type=(uint8_t)event_type;e->address_type=(uint8_t)address_type;memcpy(e->address,address,6);
     e->rssi=rssi;e->length=(uint16_t)length;memcpy(e->data,data,length);
     push();++bt.status.reports_queued;
 }
 /* LE Advertising Report (LE Meta 0x3e, subevent 0x02): Num_Reports reports of event type, address type, address, data
  * length, data and RSSI, in sequence; data is 0 to 31 bytes (Vol 4 Part E 7.7.65.2). Malformed: -1. */
-static int le_reports(const uint8_t *p,unsigned n)
+static int le_reports(const struct bt_h4_record *rec,unsigned n)
 {
+    const uint8_t *p=rec->storage.bytes;
     if(n<2||!p[3])return -1;
     const unsigned count=p[3];
     unsigned at=4;
@@ -620,7 +737,7 @@ static int le_reports(const uint8_t *p,unsigned n)
     at=4;
     for(unsigned i=0;i<count;++i){
         const unsigned length=p[at+8];
-        report(p[at],p[at+1],p+at+2,p+at+9,length,(int8_t)p[at+9+length]);
+        report(rec,p[at],p[at+1],p+at+2,p+at+9,length,(int8_t)p[at+9+length]);
         at+=10+length;
     }
     return 1;
@@ -641,7 +758,7 @@ static int scan_record(const struct bt_h4_record *rec)
         else if(scan.step==SC_ENABLE){scan.end=now_us()+(uint64_t)scan.s.duration_ms*1000u;scan.step=SC_SCANNING;}
         return 1;
     }
-    if(scan.step!=SC_NONE&&event==0x3e&&n>=1&&p[2]==0x02)return le_reports(p,n);
+    if(scan.step!=SC_NONE&&event==0x3e&&n>=1&&p[2]==0x02)return le_reports(rec,n);
     return -1;
 }
 
@@ -776,10 +893,32 @@ static int declaration_valid(void)
 /* After identification: the event mask, then, for an application that declares Bluetooth LE use, the LE setup
  * (bt_le_init). The mask is the specification's default (bits 0 to 44) with LE Meta (bit 61) added, which LE events
  * need; Linux sets the same bit. */
+static int install_receive_records(void);
 static void configure(void)
 {
     if(bt.mask_step==0){
         uint8_t mask[8]={0xff,0xff,0xff,0xff,0xff,0x1f,0x00,0x20};
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+        if(os_classic_selected()){
+            if(&ss_ble)ABANDON(F_DECLARATION,1);
+            if(bt.hci.state==BT_HCI_CONFIGURING)return;
+            if(!bt.classic){
+                if(!bt.hci.synchronous_ready){
+                    const int installed=install_receive_records();
+                    if(installed<0)ABANDON(F_SETUP,3);
+                    if(!installed)return;
+                    if(os_classic_hfp_selected()){
+                        if(configure_synchronous()!=1)ABANDON(F_SETUP,4);
+                        return;
+                    }
+                }
+                if(os_classic_init(&bt.hci,board.session.deadline_us)!=1)ABANDON(F_DECLARATION,2);
+                bt.classic=1;
+            }
+            if(bt.hci.synchronous_ready){bt.mask_step=2;return;}
+            os_classic_event_mask(mask);
+        }
+#endif
         if(&ss_ble&&ss_ble.security)mask[5]|=0x80u; /* Encryption Key Refresh Complete */
         const int r=bt_hci_request(&bt.hci,0x0c01,mask,8,now_us()+COMMAND_US);
         if(r<0)ABANDON(F_SETUP,1);
@@ -811,6 +950,33 @@ static int configure_record(const struct bt_h4_record *rec)
     return 1;
 }
 static int configured_done(void){return bt.mask_step==2&&(!&ss_ble||(ble.declared&&ble.le.state==BT_LE_IDLE));}
+/* One receive batch can finish a partial frame in one byte, then hold a
+ * three-byte H4 event for every three remaining bytes. UART1 uses 8N1 at the
+ * configured controller rate (3.125 Mbaud by default, 205 us per 64 bytes and
+ * 410 us per 128-byte FIFO trigger). The owner drains this batch before taking
+ * more bytes. RTS protects the hardware FIFO during a service delay
+ * independently of HCI packet credits. */
+static int install_receive_records(void)
+{
+    const unsigned count=1u+(BT_H4_BUDGET-1u)/3u;
+    if(!bt.receive_records){
+        /* Controller buffer lengths describe host TX. Include the entire
+         * largest supported incoming L2CAP PDU even if the controller could
+         * accept only smaller fragments in the other direction. */
+        unsigned incoming=ble.declared?ble.le.pdu_max+4u:0;
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+        if(os_classic_selected())incoming=os_classic_receive_bytes();
+#endif
+        const size_t capacity=bt_hci_receive_capacity(&bt.hci,ble.le.acl_length,incoming);
+        if(!capacity)return -1;
+        bt.receive_records=os_owner_memory(count*(sizeof(*bt.receive_records)+capacity),0,OS_MEMORY_CACHED);
+        if(!bt.receive_records)return -1;
+        uint8_t *bytes=(uint8_t *)(bt.receive_records+count);
+        for(unsigned i=0;i<count;++i)
+            bt.receive_records[i].storage=(struct bt_h4_storage){bytes+i*capacity,capacity};
+    }
+    return bt_hci_use_receive(&bt.hci,bt.receive_records,count);
+}
 
 /* --- links --------------------------------------------------------------------------------------------------------- */
 static void set_params(struct ss_ble_params *to,const struct bt_le_params *from)
@@ -834,6 +1000,17 @@ static int server_response(unsigned i,const uint8_t *p,size_t n)
     const int sent=bt_le_send(&ble.le,i,BT_LE_CID_ATT,1,p,n);
     if(sent==1)++bt.status.att_served;
     return sent==1;
+}
+/* Pipeline ATT client commands and server notifications across slots 0, 2 and
+ * 3 while leaving slot 1 reserved for ATT responses and confirmations. */
+static int send_att_client(unsigned i,const uint8_t *p,size_t n)
+{
+    static const unsigned slots[]={0,2,3};
+    for(unsigned k=0;k<sizeof(slots)/sizeof(slots[0]);++k){
+        const int sent=bt_le_send(&ble.le,i,BT_LE_CID_ATT,slots[k],p,n);
+        if(sent)return sent;
+    }
+    return 0;
 }
 static void server_confirmation(unsigned i,struct link *k)
 {
@@ -891,6 +1068,9 @@ static int att_server(unsigned i,const uint8_t *p,size_t n)
     if(type==SS_BLE_EVENT_WRITTEN||type==SS_BLE_EVENT_WRITE_REQUEST){
         e->length=(uint16_t)(n-3);
         if(e->length)memcpy(e->data,p+3,e->length);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        e->received_ticks=bt_le_receive_ticks(&ble.le,i);
+#endif
     }
     if(type==SS_BLE_EVENT_WRITTEN){
         store_value(&ss_ble.attributes[r->handle-1],p+3,e->length);
@@ -960,7 +1140,7 @@ static void server_update(unsigned i,struct link *k,struct server_request *w,uns
         p[0]=indicate?0x1d:0x1b;
         put16(p+1,w->handle);
         if(w->length)memcpy(p+3,w->data,w->length);
-        if(bt_le_send(&ble.le,i,BT_LE_CID_ATT,0,p,w->length+3u)!=1)return;
+        if(send_att_client(i,p,w->length+3u)!=1)return;
     }
     if(indicate&&!status){
         k->indication_handle=w->handle;k->indication_by=now+ATT_TIMEOUT_US;
@@ -990,6 +1170,9 @@ static int att_in(unsigned i,const uint8_t *p,size_t n)
         struct ss_ble_event *e=slot(op==0x1b?SS_BLE_EVENT_NOTIFICATION:SS_BLE_EVENT_INDICATION,i);
         e->handle=(uint16_t)le16(p+1);e->length=(uint16_t)(n-3);memcpy(e->data,p+3,n-3);
         e->security=(uint8_t)bt_le_receive_security(&ble.le,i);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        e->received_ticks=bt_le_receive_ticks(&ble.le,i);
+#endif
         if(op==0x1b){e->dropped=k->le.overflow-k->overflow_reported;k->overflow_reported=k->le.overflow;}
         push();
         if(op==0x1b)++bt.status.notifications;else ++bt.status.indications;
@@ -1021,8 +1204,10 @@ static void link_end(unsigned i)
     if(!status)status=0x1f; /* Unspecified Error: never 0, which means success */
     e->status=(uint16_t)status;
     if(!k->connected_queued){e->address_type=k->le.peer_type;memcpy(e->address,k->le.peer,6);}
+    else{set_params(&e->params,&k->le.current);e->token=k->le.timing_generation;}
     atomic_store_explicit(&k->server_token,0,memory_order_release);
     atomic_store_explicit(&k->gatt_busy,0,memory_order_release);
+    atomic_store_explicit(&k->update_busy,0,memory_order_release);
     atomic_store_explicit(&k->phase,L_ENDED,memory_order_release);
     if(ss_ble.security)bt_le_security_end(&ble.security,i);
     push();k->ended=1;
@@ -1041,11 +1226,25 @@ static void link_connected(unsigned i)
     struct ss_ble_event *e;
     if(!link_event(i,K_CONNECTED,SS_BLE_EVENT_CONNECTED,&e))return;
     e->address_type=l->peer_type;memcpy(e->address,l->peer,6);set_params(&e->params,&l->current);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    e->initial_interval=l->connected.interval_min;e->initial_latency=l->connected.latency;
+#endif
     e->event_type=l->peripheral?SS_BLE_PERIPHERAL:SS_BLE_CENTRAL;
+    e->token=l->timing_generation;
     e->mtu=(uint16_t)k->gatt.mtu;
     atomic_store_explicit(&k->mtu,k->gatt.mtu,memory_order_release);
     atomic_store_explicit(&k->phase,L_OPEN,memory_order_release);
     push();k->connected_queued=1;l->params_changed=0;++bt.status.connections;++ble.open_links;
+}
+static int link_update_event(unsigned i,const struct bt_le_params *params,unsigned status,unsigned command,
+                             unsigned method,uint32_t generation)
+{
+    struct ss_ble_event *e;
+    if(!link_event(i,K_UPDATE_DONE,SS_BLE_EVENT_PARAM_UPDATE_DONE,&e))return 0;
+    set_params(&e->params,params);e->status=(uint16_t)status;e->event_type=(uint8_t)command;
+    e->offset=(uint16_t)method;e->token=generation;
+    push();
+    return 1;
 }
 /* The link's requests, received PDUs, GATT client, events and timers. */
 static void link_service(unsigned i,uint64_t now)
@@ -1068,6 +1267,15 @@ static void link_service(unsigned i,uint64_t now)
         const int r=l->state==BT_LE_CONNECTED?bt_le_param_reply(&ble.le,i,(int)k->reply_accept,
                                                                 k->reply_given?&k->reply_params:0):-1;
         if(r){atomic_fetch_and_explicit(&k->wanted,~W_REPLY,memory_order_acq_rel);k->request_reported=0;}
+    }
+    if(want&W_UPDATE){
+        const int expired=now>=k->update_by;
+        const int r=expired?-1:bt_le_update_params(&ble.le,i,&k->connect_params,k->update_by);
+        if(r){
+            atomic_fetch_and_explicit(&k->wanted,~W_UPDATE,memory_order_acq_rel);
+            if(r<0&&l->state==BT_LE_CONNECTED)
+                (void)link_update_event(i,&l->current,expired?SS_BLE_PARAM_UPDATE_TIMEOUT:0x12,0xff,0,l->timing_generation);
+        }
     }
     if(want&W_GATT){
         struct ss_ble_gatt_op op=k->op;op.data=k->op_data;
@@ -1105,7 +1313,7 @@ static void link_service(unsigned i,uint64_t now)
         }
         size_t n;
         const uint8_t *request=bt_gatt_request(&k->gatt,&n);
-        if(request&&bt_le_send(&ble.le,i,BT_LE_CID_ATT,0,request,n)==1){
+        if(request&&send_att_client(i,request,n)==1){
             bt_gatt_sent(&k->gatt);k->att_by=now+ATT_TIMEOUT_US;
         }
         if((bt_gatt_waiting(&k->gatt)&&now>=k->att_by)||(k->request_by&&now>=k->request_by)||
@@ -1116,14 +1324,21 @@ static void link_service(unsigned i,uint64_t now)
         if(tx==SERVER_NOTIFY||tx==SERVER_INDICATE)server_update(i,k,&k->server_tx,tx,now);
         if(!k->connected_queued&&k->gatt.state==BT_GATT_IDLE&&!k->gatt.exchanging)link_connected(i);
         if(k->connected_queued&&l->params_changed&&link_event(i,K_PARAMS,SS_BLE_EVENT_PARAMS_UPDATED,&e)){
-            set_params(&e->params,&l->current);push();l->params_changed=0;
+            set_params(&e->params,&l->current);e->token=l->timing_generation;push();l->params_changed=0;
+        }
+        if(k->connected_queued&&l->transport_changed&&link_event(i,K_TRANSPORT,SS_BLE_EVENT_TRANSPORT,&e)){
+            e->length=sizeof(l->transport);memcpy(e->data,&l->transport,e->length);
+            e->token=l->timing_generation;push();l->transport_changed=0;
         }
         if(k->connected_queued&&l->request!=BT_LE_REQUEST_NONE&&!k->request_reported&&
            link_event(i,K_REQUEST,SS_BLE_EVENT_PARAM_REQUEST,&e)){
             set_params(&e->params,&l->request_params);push();k->request_reported=1;
         }
     }
-    if(l->state==BT_LE_CLOSED&&!k->ended)link_end(i);
+    if(k->connected_queued&&l->update==BT_LE_UPDATE_DONE&&
+       link_update_event(i,&l->update_result,l->update_status,l->update_command_status,l->update_method,l->update_generation))
+        l->update=BT_LE_UPDATE_IDLE;
+    if(l->state==BT_LE_CLOSED&&!k->ended&&l->update!=BT_LE_UPDATE_DONE)link_end(i);
 }
 static void links_advance(void)
 {
@@ -1153,7 +1368,14 @@ static void publish_counts(void)
 /* --- service ------------------------------------------------------------------------------------------------------- */
 void os_bluetooth_irq(void)
 {
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    bt_measure_interrupt();
+#endif
     (void)gicv3_spi_mask(&bt.gic);
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+    if(atomic_load_explicit(&bt.hfp_irq_budget,memory_order_relaxed))
+        atomic_store_explicit(&bt.hfp_irq_at,now_us()+1,memory_order_release);
+#endif
     atomic_store_explicit(&bt.masked,1,memory_order_release);
     atomic_store_explicit(&bt.pending,1,memory_order_release);
     BaseType_t woken=pdFALSE;
@@ -1210,8 +1432,23 @@ static void serve(void)
         if(now_us()>=bound)ABANDON(F_DEADLINE,bt.hci.stage);
         const uint64_t before=progress();
         ble.deferred=0;
-        if(bt_hci_step(&bt.hci,BT_H4_BUDGET,bound)!=1)ABANDON(F_HCI,(uint32_t)bt.hci.state<<8|bt.hci.stage);
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+        if(bt.classic&&(bt.phase==OPEN||bt.phase==CLOSING)){
+            const uint64_t old_classic=os_classic_progress();
+            if(os_classic_step(BT_H4_BUDGET,bound)!=1){
+                note(F_LINK,os_classic_fault_detail());
+                bt.phase=RETAINED;
+                publish(SS_BLUETOOTH_FAILED);
+                return;
+            }
+            if(old_classic!=os_classic_progress()||before!=progress())continue;
+            break;
+        }
+#endif
+        if(bt_hci_step(&bt.hci,BT_H4_BUDGET,bound)!=1)
+            ABANDON(F_HCI,(uint32_t)bt.hci.transport.fault_reason<<16|(uint32_t)bt.hci.state<<8|bt.hci.stage);
         for(const struct bt_h4_record *r;(r=bt_hci_next(&bt.hci));){
+            BT_MEASURE_BEGIN(measure);
             int taken=bt.phase==CONFIGURING?configure_record(r):-1;
             if(!active())return;
             if(taken<0&&ble.declared&&(bt.phase==OPEN||bt.phase==CLOSING)){
@@ -1236,13 +1473,20 @@ static void serve(void)
             }
             if(taken<0)++bt.status.unsolicited;
             if(bt_hci_release(&bt.hci,r->serial)!=1)ABANDON(F_RELEASE,0);
+            bt_measure_record(measure,r->type,r->length,1);
         }
         if(bt.phase==IDENTIFYING&&bt.hci.state==BT_HCI_IDENTIFIED){capture_identity();bt.phase=CONFIGURING;}
         if(bt.phase==CONFIGURING){configure();if(!active())return;}
         links_advance();
         if(!active())return;
         if(bt.phase==CONFIGURING&&configured_done()){
-            bt.status.ready_us=now_us();bt.phase=OPEN;publish(SS_BLUETOOTH_READY);
+            int installed=1;
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+            if(!bt.classic)
+#endif
+                installed=install_receive_records();
+            if(installed<0)ABANDON(F_SETUP,3);
+            if(installed==1){bt.status.ready_us=now_us();bt.phase=OPEN;publish(SS_BLUETOOTH_READY);}
         }
         if(ble.declared&&(bt.phase==OPEN||bt.phase==CLOSING)){
             scan_advance();
@@ -1258,9 +1502,27 @@ static void serve(void)
     /* The interrupt masks itself; the line is rearmed once the transport can take bytes again. A level still asserted
      * after the rearm interrupts again at once. */
     if(bt_h4_irq_ready(&bt.hci.transport)&&atomic_exchange_explicit(&bt.masked,0,memory_order_acq_rel)){
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+        const uint64_t budget=atomic_load_explicit(&bt.hfp_irq_budget,memory_order_relaxed);
+        uint64_t rearm_by=0;
+        if(budget){
+            if(!synchronous_current(&bt,&bt.hci.transport.binding,
+                bt.hci.transport.binding.uart_generation,5*budget))ABANDON(F_SETUP,5);
+            const uint64_t irq=atomic_exchange_explicit(&bt.hfp_irq_at,0,memory_order_acq_rel);
+            rearm_by=(irq ? irq - 1 : now_us())+budget;
+        }
+#endif
         /* Cleared first: an interrupt during the rearm masks the line again and records it. */
         int r=0;
-        for(unsigned tries=0;tries<100&&!r;++tries){r=gicv3_spi_rearm(&bt.gic);if(!r)delay_us(10);}
+        for(unsigned tries=0;tries<100&&!r;++tries){
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+            if(rearm_by&&now_us()>=rearm_by)ABANDON(F_SETUP,5);
+#endif
+            r=gicv3_spi_rearm(&bt.gic);if(!r)delay_us(10);
+        }
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+        if(rearm_by&&now_us()>rearm_by)ABANDON(F_SETUP,5);
+#endif
         if(r<=0)ABANDON(F_GIC,(uint32_t)r|0x100u);
     }
 }
@@ -1313,6 +1575,15 @@ void os_bluetooth_poll(void)
         break;
     case OPEN:
         if(closing){
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+            if(bt.classic){
+                bt.close_by=board.session.deadline_us;
+                bt.phase=CLOSING;
+                (void)os_classic_stop(bt.close_by);
+                serve();
+                break;
+            }
+#endif
             /* The links are disconnected first, for at most DISCONNECT_US. */
             if(!bluetooth_idle()){
                 for(unsigned i=0;i<ble.le.count;++i)(void)bt_le_disconnect(&ble.le,i);
@@ -1322,6 +1593,17 @@ void os_bluetooth_poll(void)
         break;
     case CLOSING:
         serve();
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+        if(bt.classic){
+            if(bt.phase==CLOSING&&os_classic_stopped())teardown();
+            else if(bt.phase==CLOSING&&now_us()>=bt.close_by){
+                note(F_DEADLINE,0x10000u);
+                bt.phase=RETAINED;
+                publish(SS_BLUETOOTH_FAILED);
+            }
+            break;
+        }
+#endif
         if(bt.phase==CLOSING&&(bluetooth_idle()||now_us()>=bt.close_by))teardown();
         break;
     default:break;
@@ -1349,12 +1631,17 @@ uint64_t os_bluetooth_next_deadline(uint64_t until)
         if(h4&&h4<next)next=h4;
         if(bt.hci.command!=BT_HCI_IDLE&&bt.hci.command_deadline<next)next=bt.hci.command_deadline;
         if(scan.step==SC_SCANNING&&scan.end<next)next=scan.end;
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+        if(bt.classic)next=os_classic_deadline(next);
+#endif
         if(ble.declared){
             next=bt_le_next_deadline(&ble.le,next);
             if(ss_ble.security&&ble.security.ecc.kind&&ble.security.ecc.deadline<next)next=ble.security.ecc.deadline;
             for(unsigned i=0;i<ble.le.count;++i){
                 const struct link *k=link_at(i);
                 if(k->le.state!=BT_LE_CONNECTED)continue;
+                if((atomic_load_explicit(&k->wanted,memory_order_acquire)&W_UPDATE)&&k->update_by<next)
+                    next=k->update_by;
                 if(ss_ble.security)next=bt_le_security_deadline(&ble.security,i,next);
                 if(bt_gatt_waiting(&k->gatt)&&k->att_by<next)next=k->att_by;
                 if(k->request_by&&k->request_by<next)next=k->request_by;
@@ -1377,8 +1664,18 @@ static enum os_quiesce_result quiesce_step(struct os_quiesce *q)
 {
     atomic_store_explicit(&bt.close_wanted,1,memory_order_release);
     const int c=os_bluetooth_closed();
-    if(c<0){(void)os_quiesce_fault(q,SUNSTONE_CRUMB_FAIL_SITE(BOARD),0x140u|bt.status.fault,SUNSTONE_CRUMB_HERE());
-        return OS_QUIESCE_FAULT;}
+    if(c<0){
+        uint32_t site=SUNSTONE_CRUMB_FAIL_SITE(BOARD), detail=0x140u|bt.status.fault;
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+        if(bt.classic&&bt.status.fault==F_LINK&&bt.status.fault_detail){
+            detail=bt.status.fault_detail;
+            const uint32_t wire=os_classic_fault_site();
+            if(wire)site=(SUNSTONE_CRUMB_FAIL_BOARD<<12)|wire;
+        }
+#endif
+        (void)os_quiesce_fault(q,site,detail,SUNSTONE_CRUMB_HERE());
+        return OS_QUIESCE_FAULT;
+    }
     if(c>0){os_quiesce_complete(q);return OS_QUIESCE_DONE;}
     if(board.handles[5])xTaskNotifyGive(board.handles[5]);
     return OS_QUIESCE_PENDING;
@@ -1408,6 +1705,12 @@ int ss_bluetooth_status(struct ss_bluetooth_status *status)
     *status=bt.status;status->state=state;
     return 1;
 }
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+int ss_bluetooth_measurement(struct ss_bluetooth_measurement *result)
+{
+    return result&&granted()&&bt_measure_snapshot(result);
+}
+#endif
 
 /* --- Bluetooth LE for the application (include/sunstone_ble.h) ----------------------------------------------------- */
 static void wake_owner(void)
@@ -1415,6 +1718,9 @@ static void wake_owner(void)
     atomic_store_explicit(&bt.pending,1,memory_order_release);
     if(board.handles[5])xTaskNotifyGive(board.handles[5]);
 }
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+void os_classic_notify(void){wake_owner();}
+#endif
 /* The LE service runs: a valid declaration and a ready controller. 1 ready, 0 still starting, -1 never. */
 static int ble_ready(void)
 {
@@ -1538,6 +1844,18 @@ int ss_ble_param_reply(unsigned i,int accept,const struct ss_ble_params *params)
     if(params)k->reply_params=(struct bt_le_params){params->interval_min,params->interval_max,params->latency,
                                                     params->supervision};
     post(k,W_REPLY);
+    return 1;
+}
+int ss_ble_update_params(unsigned i,const struct ss_ble_params *params,uint32_t timeout_ms)
+{
+    if(!link_valid(i)||!params||!timeout_ms)return -1;
+    struct link *k=link_at(i);
+    if(atomic_load_explicit(&k->phase,memory_order_acquire)!=L_OPEN)return -1;
+    if(atomic_exchange_explicit(&k->update_busy,1,memory_order_acq_rel))return 0;
+    k->connect_params=(struct bt_le_params){params->interval_min,params->interval_max,params->latency,
+                                           params->supervision};
+    k->update_by=now_us()+(uint64_t)timeout_ms*1000u;
+    post(k,W_UPDATE);
     return 1;
 }
 int ss_ble_gatt(unsigned i,const struct ss_ble_gatt_op *op)
@@ -1691,6 +2009,11 @@ int ss_ble_event(struct ss_ble_event *e)
         atomic_fetch_and_explicit(&k->queued,~K_PROMPT,memory_order_acq_rel);break;
     case SS_BLE_EVENT_ENCRYPTED:atomic_fetch_and_explicit(&k->queued,~K_ENCRYPTED,memory_order_acq_rel);break;
     case SS_BLE_EVENT_BONDED:atomic_fetch_and_explicit(&k->queued,~K_BONDED,memory_order_acq_rel);break;
+    case SS_BLE_EVENT_TRANSPORT:atomic_fetch_and_explicit(&k->queued,~K_TRANSPORT,memory_order_acq_rel);break;
+    case SS_BLE_EVENT_PARAM_UPDATE_DONE:
+        atomic_fetch_and_explicit(&k->queued,~K_UPDATE_DONE,memory_order_acq_rel);
+        atomic_store_explicit(&k->update_busy,0,memory_order_release);
+        break;
     default:atomic_fetch_add_explicit(&ble.data_taken,1,memory_order_acq_rel);break;
     }
     if(atomic_exchange_explicit(&ble.blocked,0,memory_order_seq_cst))wake_owner();

@@ -18,9 +18,10 @@ a=p.parse_args()
 a.output=a.output.resolve();a.source=a.source.resolve();a.spec=a.spec.resolve()
 root=pathlib.Path(__file__).resolve().parents[1]
 a.output.mkdir(parents=True,exist_ok=False)
-files=['checks/bt-hfp-ag.c','checks/bt-hfp-ag.py','checks/bt-config-fixture.h','include/a733_uart.h','drivers/uart/a733_uart.c','include/bt_h4.h','include/bt_hci.h','include/bt_memory.h','include/a733_range.h',
+files=['checks/bt-hfp-ag.c','checks/bt-hfp-ag.py','checks/bt-config-fixture.h','include/a733_uart.h','drivers/uart/a733_uart.c','include/bt_h4.h','include/bt_hci.h','include/bt_memory.h','include/bt_classic_memory.h','checks/bt-classic-fixture.h','include/a733_range.h','include/aic8800_firmware.h','cmake/sunstone-os-core.cmake',
        'drivers/bluetooth/bt_h4.c','drivers/bluetooth/bt_hci.c','checks/bt-acl-incoming.c','checks/bt-acl-incoming.py','checks/bt-config.c','checks/bt-config.py','include/bt_acl.h','drivers/bluetooth/bt_acl.c']
 files += ['include/'+name+'.h' for name in ['bt_l2cap','bt_sdp','bt_rfcomm','bt_sdp_server','bt_hfp_ag']]
+files += ['include/sunstone_classic.h', 'include/sunstone_bonds.h']
 files += ['drivers/bluetooth/'+name+'.c' for name in ['bt_l2cap','bt_sdp','bt_rfcomm','bt_sdp_server','bt_hfp_ag']]
 manifest={}
 for f in files:
@@ -55,11 +56,27 @@ def run(args):
     with (a.output/'build.log').open('a') as log: log.write(result.stdout)
     if result.returncode: raise SystemExit(result.stdout)
     return result.stdout
+cmake=(root/'cmake/sunstone-os-core.cmake').read_text()
+baud_match=re.search(r'set\(SUNSTONE_A733_BLUETOOTH_UART_BAUD\s+"([0-9]+)"',cmake)
+assert baud_match,'SUNSTONE_A733_BLUETOOTH_UART_BAUD default missing in cmake/sunstone-os-core.cmake'
+default_baud=int(baud_match.group(1))
+baud_block=cmake[baud_match.start():cmake.index('SUNSTONE_A733_BLUETOOTH_UART_BAUD=${bt_uart_baud}',baud_match.start())]
+assert 'SUNSTONE_A733_OS_RADIO_SCAN' not in baud_block
+fw_baud=int(re.search(r'#define\s+AIC8800_BT_UART_DEFAULT_BAUD\s+([0-9]+)u',(root/'include/aic8800_firmware.h').read_text()).group(1))
+assert default_baud==fw_baud
 cc=shutil.which('clang-21');assert cc
 exe=a.output/'bt-config-model'
-log=run([cc,'-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-g','-Iinclude','-I'+str(a.output),
+log=run([cc,'-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-g',f'-DBT_TEST_UART_BAUD={default_baud}u','-Iinclude','-I'+str(a.output),
          'drivers/uart/a733_uart.c','drivers/bluetooth/bt_h4.c','drivers/bluetooth/bt_hci.c','drivers/bluetooth/bt_acl.c','checks/bt-config.c','-o',str(exe)])
 log+=run([str(exe)])
+# Planted mutation: reverting the default rate to 1.5 Mbaud must fail the rate check.
+mutant=a.output/'bt-config-rate-mutant'
+run([cc,'-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-g','-DBT_TEST_UART_BAUD=1500000u','-Iinclude','-I'+str(a.output),
+     'drivers/uart/a733_uart.c','drivers/bluetooth/bt_h4.c','drivers/bluetooth/bt_hci.c','drivers/bluetooth/bt_acl.c','checks/bt-config.c','-o',str(mutant)])
+mutant_run=subprocess.run([str(mutant)],cwd=a.output/'inputs',capture_output=True,text=True)
+(a.output/'rate-mutation-failure.log').write_text(mutant_run.stdout+mutant_run.stderr)
+assert mutant_run.returncode!=0,'1.5 Mbaud default mutation unexpectedly passed in bt-config'
+manifest['rate_mutation_rejected']=True
 
 objects=[]
 for name in ['bt_hci','bt_acl','bt_l2cap','bt_sdp','bt_rfcomm','bt_sdp_server','bt_hfp_ag']:

@@ -1,4 +1,5 @@
 #define main previous_l2cap_model
+#include "bt-classic-fixture.h"
 #include "bt-l2cap.c"
 #undef main
 #include "bt_sdp_server.h"
@@ -28,10 +29,10 @@ static void start_profile(struct local *d,unsigned mtu,const struct bt_sdp_ag_pr
     d->lower.link=begin_connect(&d->lower.f,&d->lower.a,1);
     connected(&d->lower.f,&d->lower.a,d->lower.link,0x23);
     d->lower.wire_cursor=d->lower.f.tn;d->lower.automatic_credits=1;d->allow=1;
-    assert(bt_sdp_server_init(&d->server,&d->lower.q,profile,1000,5000,local_policy,d)==1);
-    assert(bt_sdp_server_init(&d->server,&d->lower.q,profile,1000,5000,local_policy,d)==-1);
-    assert(bt_rfcomm_registry_init(&d->registry,&d->lower.q,route,service_policy,d)==1);
-    assert(bt_l2cap_init(&d->lower.q,&d->lower.a,672,1000000,60000000,bt_rfcomm_admit,&d->registry)==1);
+    assert(fixture_sdp_init(&d->server,&d->lower.q,profile,1000,5000,local_policy,d)==1);
+    assert(fixture_sdp_init(&d->server,&d->lower.q,profile,1000,5000,local_policy,d)==-1);
+    assert(fixture_rfcomm_init(&d->registry,&d->lower.q,route,service_policy,d)==1);
+    assert(fixture_l2cap_init(&d->lower.q,&d->lower.a,672,1000000,60000000,bt_rfcomm_admit,&d->registry)==1);
     const struct l2cap_conn_req req={SDP_PSM,0x60};signal_in(&d->lower,L2CAP_CONN_REQ,40,&req,sizeof(req));
     unsigned out=sout(d);const struct l2cap_cmd_hdr *c=command_out(&d->lower,out,L2CAP_CONN_RSP);
     const uint8_t expected[]={0x40,0,0x60,0,0,0,0,0};assert(!memcmp(c+1,expected,8));
@@ -204,7 +205,7 @@ static void sink_record(void)
     const struct bt_sdp_ag_profile bad[]={{0x10001,9,0x109,9,7,0,0x10001,1},{0x10001,9,0x109,9,7,0,0x20000,0},
         {0x10001,9,0x109,9,7,0,0x20000,16},{0x10001,9,0x109,9,7,0,0,1},{0x10001,9,0x109,9,7,0,0xffff,1}};
     for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);++i){struct bt_sdp_server s={0};struct bt_l2cap l={0};
-        assert(bt_sdp_server_init(&s,&l,&bad[i],1000,5000,local_policy,&d)==-1);}
+        assert(fixture_sdp_init(&s,&l,&bad[i],1000,5000,local_policy,&d)==-1);}
     const struct bt_sdp_ag_profile profile={0x10001,9,0x109,9,7,0,0x10002,4};start_profile(&d,672,&profile);
     const uint8_t sink[]={SDP_SEQ8,3,SDP_UUID16,0x11,0x0b,0,4,0};
     request_send(&d,SDP_SVC_SEARCH_REQ,1,sink,sizeof(sink));p=response(&d,SDP_SVC_SEARCH_RSP,1,&n);

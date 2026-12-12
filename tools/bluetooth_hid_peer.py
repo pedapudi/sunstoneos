@@ -283,6 +283,7 @@ class Peer:
     def prepare(self):
         dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
         self.bus = dbus.SystemBus(private=True)
+        self.bus.set_exit_on_disconnect(False)
         self.bluez = self.bus.get_name_owner(BLUEZ)
         self.manager = self.interface('/', OBJECT_MANAGER)
         managed = self.call(self.manager.GetManagedObjects)
@@ -498,8 +499,9 @@ class Peer:
         self.prepare()
         self.record['stage'] = 'register-peripheral'
         self.serve()
-        publish_input(self.args.input, b''.join(value.bytes[::-1] for value in
-                                               (self.fixture_uuid, self.rendezvous_uuid, self.board_uuid)))
+        payload = b''.join(value.bytes[::-1] for value in
+                           (self.fixture_uuid, self.rendezvous_uuid, self.board_uuid))
+        publish_input(self.args.input, payload + bytes([1]) if self.args.restore_input else payload)
         self.record['stage'] = 'rendezvous'
         self.hid_exchange(reconnect=False)
         self.record['stage'] = 'refresh-peripheral'
@@ -509,12 +511,15 @@ class Peer:
         self.retire_server()
         self.advertisement.service = str(self.reconnect_uuid)
         self.serve()
+        if self.args.restore_input:
+            publish_input(self.args.restore_input, payload + bytes([2]))
         self.record['stage'] = 'reconnect-rendezvous'
         self.hid_exchange(reconnect=True)
         self.record['stage'] = 'retire-peripheral'
         self.retire_server()
         self.forget_bond()
-        self.central_exchange()
+        if not self.args.restore_input:
+            self.central_exchange()
         self.record['stage'] = 'complete'
 
     def close(self):
@@ -543,6 +548,7 @@ class Peer:
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('--input', type=Path, required=True, help='path for the session input')
+    parser.add_argument('--restore-input', type=Path, help='second boot input for the SD bond check')
     parser.add_argument('--record', type=Path, required=True, help='path for the result')
     parser.add_argument('--seconds', type=int, default=1800, help='maximum duration including queue wait')
     args = parser.parse_args(argv)

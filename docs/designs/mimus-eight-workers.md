@@ -18,7 +18,7 @@ The adapter uses seven static worker slots. Each has a 64 KiB stack, private que
 
 Each worker keeps the supervised checkpoints around its callback. A fault, stale acknowledgement or session revocation cannot manufacture a join or release a borrowed context, and the terminal path retains unfinished work. Native progress is reported only after the whole range operation joins.
 
-In the admitted native configuration worker 0 is the recognition task on Cortex-A76 core 6, worker 1 uses A76 core 7, and workers 2 through 7 use A55 cores 0 through 5. Emulator indices map directly to cores 0 through 7. Ranges are divided by item count with no heterogeneous speed ratio. Inference workers run at priority 3 in the OS profile described in [mimus-os-eight-workers.md](mimus-os-eight-workers.md), where the A55 workers run at priority 2 below the OS services.
+In the admitted native configuration worker 0 is the recognition task on Cortex-A76 core 6, worker 1 uses A76 core 7, and workers 2 through 7 use A55 cores 0 through 5. Emulator indices map directly to cores 0 through 7. The engine measures each worker with the dot-product kernel `MimusDotprod4x8` and divides extended-split work using the resulting weights (`parallel_runtime.cc`). Inference workers run at priority 3 in the OS profile described in [mimus-os-eight-workers.md](mimus-os-eight-workers.md), where the A55 workers run at priority 2 below the OS services.
 
 ## Build selection
 
@@ -41,4 +41,4 @@ Records: [mimus-eight-workers.jsonl](../evidence/mimus-eight-workers.jsonl). Row
 ## Open work
 
 1. Measure native eight-worker recognition speed, service latency and recovery on a board.
-2. Decide an unequal range split from measured A55 and A76 speeds.
+2. Measure native utilization with the calibrated split under concurrent services.

@@ -61,6 +61,11 @@ int pvr_compute_job_build(const struct pvr_compute_job_config *,
  * pointer constants at bytes 80-111, and the 60-byte program at byte 128.
  * grid_cdm: the 60-byte stream of one grid kernel, the fence kernel and
  * the terminate word; pds and fence are offsets in the PDS heap. */
+#define PVR_COMPUTE_CMD_PREVENT_ALL_OVERLAP (1u << 2)
+#define PVR_COMPUTE_CMD_SINGLE_CORE (1u << 5)
+
+void pvr_compute_job_command_flags(unsigned char compute[96], uint64_t border,
+                                   uint64_t cdm, uint64_t resume, uint32_t flags);
 void pvr_compute_job_command(unsigned char compute[96], uint64_t border,
                              uint64_t cdm, uint64_t resume);
 void pvr_compute_job_fence_pds(void *fence);
@@ -96,6 +101,9 @@ int pvr_compute_job_grid_inline(void *pds, const struct gpu_queue_lease_info *le
 unsigned pvr_compute_job_pds_data_units(unsigned abi);
 int pvr_compute_job_grid_cdm_data(void *cdm, uint32_t pds, uint32_t fence, const uint32_t groups[3],
                                   unsigned common_words, unsigned data_units);
+/* Replace the trailing fence+terminate in a 60-byte grid CDM slot with a
+ * CDMCTRL_STREAM_LINK to the next 4-byte-aligned GPU CDM address. */
+void pvr_compute_job_grid_cdm_link(void *cdm, uint64_t next_cdm_gpu);
 
 
 enum pvr_compute_job_phase { PVR_JOB_NEW, PVR_JOB_CHECK_FENCE, PVR_JOB_PUBLISH,

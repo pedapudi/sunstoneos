@@ -20,9 +20,9 @@ static struct sunstone_deadline_slot slots[SUNSTONE_DEADLINE_SLOTS];
 static atomic_uint_fast64_t published[(SUNSTONE_DEADLINE_SLOTS+63u)/64u];
 #define DEADLINE_SLOTS SUNSTONE_DEADLINE_SLOTS
 #endif
-/* Two paths end a wait. On CPUs 1-7 with the scheduler's counter time base, the kernel's precise wait
- * (kernel/scheduler/freertos.c, ss_kernel_notify_take_until) puts the deadline in that CPU's own deadline heap and that
- * CPU's timer ends it. Elsewhere (CPU0, a kernel without it, the host models) the wait publishes its slot: bit i of
+/* The kernel puts a precise wait on a CPU with a local deadline timer in that CPU's deadline heap
+ * (kernel/scheduler/freertos.c, ss_kernel_notify_take_until). The recorded fallback for a CPU
+ * without a local deadline timer publishes its slot: bit i of
  * `published` is set while slot i waits on this path, CPU0 programs its deadline timer for the earliest published slot,
  * and sunstone_deadline_irq notifies it. CPU0 reads only the published slots, so it never reads the line of a wait that
  * its own CPU's timer ends. A published wait stays published if its task moves to another CPU; a wait in a CPU's heap
@@ -125,7 +125,7 @@ static struct sunstone_deadline_slot *earliest(uint64_t *first)
         }
     return slot;
 }
-/* CPU0's path, inside the critical section: the slot becomes visible to CPU0's scan, and CPU0 programs its compare. */
+/* The fallback publishes the slot while holding the critical section. CPU0 programs the shared compare. */
 static void publish(struct sunstone_deadline_slot *s)
 {
     publish_slot(s,true);
@@ -173,7 +173,7 @@ static int wait_recorded(struct sunstone_deadline_slot *s,uint64_t until)
         s->woken_us=now;taskEXIT_CRITICAL();return SUNSTONE_DEADLINE_EXPIRED;
     }
     atomic_store_explicit(&s->deadline,until,memory_order_release);
-    /* CPU0's path publishes inside the critical section that arms the slot, so it takes the shared kernel lock once.
+    /* The fallback publishes inside the critical section that arms the slot, so it takes the shared kernel lock once.
      * The critical section keeps the task on its CPU while this decides. */
     const bool own=ss_kernel_own_deadlines&&key!=UINT64_MAX&&ss_kernel_own_deadlines();
     if(!own)publish(s);
@@ -195,7 +195,7 @@ static int wait_recorded(struct sunstone_deadline_slot *s,uint64_t until)
         atomic_store_explicit(&s->deadline,0,memory_order_release);
         return SUNSTONE_DEADLINE_NOTIFIED;
     }
-    /* The task moved to CPU0 between the decision and the kernel's mask: CPU0's path instead. */
+    /* Migration may have taken the task to a CPU without a local deadline timer. */
     if(own){taskENTER_CRITICAL();publish(s);taskEXIT_CRITICAL();}
     (void)ulTaskNotifyTakeIndexed(index,pdTRUE,portMAX_DELAY);
     taskENTER_CRITICAL();

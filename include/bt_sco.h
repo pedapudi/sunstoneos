@@ -2,7 +2,6 @@
 #ifndef SUNSTONE_BT_SCO_H
 #define SUNSTONE_BT_SCO_H
 #include "bt_hfp_ag.h"
-#define BT_SCO_LINKS 4u
 #define BT_SCO_PACKETS 8u
 #define BT_SCO_BYTES 255u
 struct bt_sco_security {uint64_t generation;unsigned secure_connections;};
@@ -47,9 +46,10 @@ struct bt_sco {
     struct bt_acl *acl;
     const struct bt_sco *self;
     struct bt_sco_binding binding;
-    struct bt_sco_link links[BT_SCO_LINKS];
+    struct bt_sco_link *links;
+    unsigned link_count;
     struct bt_sco_packet tx[BT_SCO_PACKETS],rx[BT_SCO_PACKETS];
-    uint64_t next_link,next_packet,now,held_rx[BT_H4_SLOTS];
+    uint64_t next_link,next_packet,now,*held_rx;
     /* One Reject Synchronous Connection Request for a request no link expects:
      * 0 idle,1 queued,2 awaiting status,3 awaiting the failed completion. */
     uint64_t refuse_deadline,refuse_tag,refuse_acknowledgement;
@@ -66,10 +66,11 @@ struct bt_sco {
  * transparent HCI bytes over T1/T2 eSCO; the application owns H2 and codec data.
  * All objects, callbacks, context and lower backing are disjoint and survive
  * faults. Register once per controller generation, no unregister/reinit.
- * Four peer/audio identities and eight copied packets per direction; closed
+ * Caller supplies the audio identities and a serial per H4 receive record. Closed
  * handles and peers stay quarantined except for explicit completed local
  * close/reopen of the same authenticated service connection. */
-int bt_sco_init(struct bt_sco *,struct bt_acl *,const struct bt_sco_binding *);
+int bt_sco_init(struct bt_sco *,struct bt_acl *,const struct bt_sco_binding *,
+                struct bt_sco_link *,unsigned link_count,uint64_t *held_rx);
 /* Bind actual AG READY and live ACL. listening1 awaits an incoming synchronous
  * request after querying remote features;0 initiates. A synchronous request no
  * link awaits is refused with reason0x0d, one at a time; while a refusal is

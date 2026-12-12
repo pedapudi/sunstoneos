@@ -169,7 +169,7 @@ void kernel_main(void)
     static PVR_GPU_SERVICE_TABLE(service_table, 1);
     platform_init();memset(arena,0xa5,sizeof(arena));memset(list_backing,0xa5,sizeof(list_backing));
     config.firmware=gpu_firmware;config.firmware_bytes=(size_t)(gpu_firmware_end-gpu_firmware);
-    config.state=(struct pvr_fw_state_config){PVR_FW_A733_BVNC,123456789,1,16};
+    config.state=(struct pvr_fw_state_config){.bvnc=PVR_FW_A733_BVNC,.gpu_clock_hz=123456789,.clusters=1,.slc_kilobytes=16};
     config.queue=(struct pvr_ccb_ops){read_mem,write_mem,barrier,list_kick};
     config.start=(struct pvr_gpu_start_ops){list_now,read_reg,write_reg,started,publish};
     config.control=(struct pvr_gpu_control_ops){list_now,irq_read,irq_write,compat,event};

@@ -185,7 +185,7 @@ IMAGES = {
     'smp-models': {'configure': [], 'target': ['smp-kernel-model', 'smp-context-model', 'smp8-soak-model'], 'elf': 'smp-kernel-model.elf'},
     'scheduler-control-models': {'configure': [], 'target': ['scheduler-partitioned-qemu', 'scheduler-partitioned-storm-qemu',
                   'scheduler-objects-qemu', 'scheduler-yield-qemu', 'scheduler-yield-storm-qemu',
-                  'scheduler-partitioned-heap-qemu', 'scheduler-precise-qemu'],
+                  'scheduler-partitioned-heap-qemu', 'scheduler-precise-qemu', 'scheduler-idle-timer-qemu'],
         'elf': 'scheduler-partitioned-qemu.elf'},
     'scheduler-admission-model': {'configure': [], 'target': 'scheduler-admission-qemu',
                                   'elf': 'scheduler-admission-qemu.elf'},
@@ -292,6 +292,44 @@ IMAGES = {
         '-DSUNSTONE_APPLICATION=bluetooth-hid-check',
         '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
     ], 'target': 'sunstone-a733-os-bluetooth-hid-check', 'elf': 'sunstone-a733-os-bluetooth-hid-check.elf'},
+    'ret-bluetooth-hid-sd': {'configure': [
+        '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
+        '-DSUNSTONE_APPLICATION=bluetooth-hid-check',
+        '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
+        '-DSUNSTONE_A733_OS_SD_WRITE=ON',
+    ], 'target': 'sunstone-a733-os-bluetooth-hid-check', 'elf': 'sunstone-a733-os-bluetooth-hid-check.elf'},
+    'ret-bluetooth-measure': {'configure': [
+        '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
+        '-DSUNSTONE_APPLICATION=bluetooth-check',
+        '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
+        '-DSUNSTONE_A733_BLUETOOTH_MEASURE=ON',
+    ], 'target': 'sunstone-a733-os-bluetooth-check', 'elf': 'sunstone-a733-os-bluetooth-check.elf'},
+    'ret-bluetooth-le-links': {'configure': [
+        '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
+        '-DSUNSTONE_APPLICATION=bluetooth-le-links-check',
+        '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
+        '-DSUNSTONE_A733_BLUETOOTH_MEASURE=ON',
+    ], 'target': 'sunstone-a733-os-bluetooth-le-links-check',
+        'elf': 'sunstone-a733-os-bluetooth-le-links-check.elf'},
+    'ret-bluetooth-classic': {'configure': [
+        '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
+        '-DSUNSTONE_APPLICATION=bluetooth-classic-check',
+        '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
+        '-DSUNSTONE_A733_OS_CLASSIC_PROFILES=ON',
+        '-DSUNSTONE_A733_BLUETOOTH_MEASURE=ON',
+    ], 'target': 'sunstone-a733-os-bluetooth-classic-check', 'elf': 'sunstone-a733-os-bluetooth-classic-check.elf'},
+    'ret-bluetooth-classic-audio': {'configure': [
+        '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
+        '-DSUNSTONE_APPLICATION=bluetooth-classic-audio-check',
+        '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
+        '-DSUNSTONE_A733_OS_CLASSIC_PROFILES=ON',
+    ], 'target': 'sunstone-a733-os-bluetooth-classic-audio-check', 'elf': 'sunstone-a733-os-bluetooth-classic-audio-check.elf'},
+    'ret-bluetooth-classic-hfp': {'configure': [
+        '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
+        '-DSUNSTONE_APPLICATION=bluetooth-classic-hfp-check',
+        '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
+        '-DSUNSTONE_A733_OS_CLASSIC_PROFILES=ON',
+    ], 'target': 'sunstone-a733-os-bluetooth-classic-hfp-check', 'elf': 'sunstone-a733-os-bluetooth-classic-hfp-check.elf'},
     # the returning radio image with the SSH service, for the SSH server's board stages
     'ret-ssh-shell': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',

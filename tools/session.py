@@ -508,6 +508,8 @@ def build_session(plan, fact_file=FACTS, host=None, entropy=secrets.randbits):
                                                       'epoch': epoch, 'generation': generation, 'clusters': 3,
                                                       'max_mhz': [points['cpu-l'][0], points['cpu-b'][0]],
                                                       'perf': plan.get('perf', 0), 'reserved': bytes(28)})
+        if plan.get('clock_changes') is not None:
+            grant['changes'] = plan['clock_changes']
         if not grant['clusters']:
             grant['epoch'] = grant['generation'] = 0       # a record that grants nothing names no session
         services[host.CPU_GRANT] = pack('cpu_grant', grant)
@@ -556,11 +558,15 @@ def time_server(text):
 
 def build(image, out, npu=None, inputs=(), decoder=None, fact_file=FACTS, npu_pool=(0, 0),
           clock_grant=False, perf=None, device_profile=None, lifetime_seconds=None, outputs=(), run_us=None,
-          return_reserve_us=None, result_bytes=None, devices=(), large=None, time=None):
+          return_reserve_us=None, result_bytes=None, devices=(), large=None, time=None, clock_changes=None):
     """Write OUT/template/session.bin, input files and session.json; returns the record. time is the declared time
     server, (address bytes, port); the record keeps its port only, since the address is the local network's."""
     host = records()
     plan = describe(image, npu, host, clock_grant, perf, device_profile, devices, large)
+    if clock_changes is not None:
+        if 'cpu_grant' not in plan['services'] or not 1 <= clock_changes <= 64:
+            raise SessionError('clock changes: a grant and a value from 1 to 64 are required')
+        plan['clock_changes'] = clock_changes
     if time is not None:
         if not plan['devices'] & host.abi.DEVICES['radio']:
             raise SessionError('time server: the session must grant the radio device')
@@ -782,6 +788,7 @@ def main(argv=None):
     b.add_argument('--result-bytes', type=int, help='the most bytes ss_finish publishes (default 48, the failure record)')
     b.add_argument('--device', action='append', default=[], metavar='NAME', help='a device class to grant (repeat)')
     b.add_argument('--clock-grant', action='store_true', help='grant the CPU clock at the reviewed points')
+    b.add_argument('--clock-changes', type=int, metavar='N', help='transition allowance for the CPU clock grant')
     b.add_argument('--perf', choices=('high', 'low'), help='with --clock-grant: the performance-mode service and its boot mode')
     b.add_argument('--decoder', type=Path, help='the application decoder, copied to OUT/decoder.py')
     b.add_argument('--device-profile', choices=tuple(DEVICE_PROFILES),
@@ -807,7 +814,8 @@ def main(argv=None):
                            npu_pool=args.npu_pool, clock_grant=args.clock_grant, perf=args.perf, device_profile=args.device_profile,
                            lifetime_seconds=args.lifetime_seconds, outputs=args.output, run_us=args.run_us,
                            return_reserve_us=args.return_reserve_us, result_bytes=args.result_bytes, devices=args.device,
-                           large=args.large, time=time_server(args.time_server) if args.time_server else None)
+                           large=args.large, time=time_server(args.time_server) if args.time_server else None,
+                           clock_changes=args.clock_changes)
             print('wrote %s (%d bytes, profile %s, services %s)' % (args.out / 'template/session.bin', record['session_bytes'],
                                                                    record['profile'], ', '.join(record['services'])))
             print('submit with: board.py submit %s --template %s%s%s ...' % (

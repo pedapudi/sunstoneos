@@ -1,46 +1,46 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* Original implementation of Core5.4 HCI and HFP1.9 audio procedures. */
 #include "bt_sco.h"
-#include "bt_memory.h"
+#include "bt_classic_memory.h"
 static unsigned le16(const uint8_t *p){return p[0]|((unsigned)p[1]<<8);}
 static void put16(uint8_t *p,unsigned x){p[0]=(uint8_t)x;p[1]=(uint8_t)(x>>8);}
 static void put32(uint8_t *p,unsigned x){put16(p,x);put16(p+2,x>>16);}
 static int equal(const uint8_t *a,const uint8_t *b)
 {for(unsigned i=0;i<6;++i)if(a[i]!=b[i])return 0;return 1;}
 static struct bt_sco_link *link(struct bt_sco *q,uint64_t id)
-{for(unsigned i=0;i<BT_SCO_LINKS;++i)if(id && q->links[i].generation==id)return &q->links[i];return 0;}
+{for(unsigned i=0;i<q->link_count;++i)if(id && q->links[i].generation==id)return &q->links[i];return 0;}
 static struct bt_sco_link *handle(struct bt_sco *q,unsigned h)
-{for(unsigned i=0;i<BT_SCO_LINKS;++i)if(q->links[i].handle_valid && q->links[i].handle==h)return &q->links[i];return 0;}
+{for(unsigned i=0;i<q->link_count;++i)if(q->links[i].handle_valid && q->links[i].handle==h)return &q->links[i];return 0;}
 static struct bt_acl_link *parent(struct bt_sco *q,uint64_t id)
-{for(unsigned i=0;i<BT_ACL_LINKS;++i)if(id && q->acl->links[i].generation==id)return &q->acl->links[i];return 0;}
+{for(unsigned i=0;i<q->acl->link_count;++i)if(id && q->acl->links[i].generation==id)return &q->acl->links[i];return 0;}
 static int fault(struct bt_sco *q,enum bt_sco_error e)
-{if(!q->error)q->error=e;for(unsigned i=0;i<BT_SCO_LINKS;++i)if(q->links[i].phase!=BT_SCO_UNUSED && q->links[i].phase!=BT_SCO_CLOSED)q->links[i].phase=BT_SCO_RETAINED;return -1;}
+{if(!q->error)q->error=e;for(unsigned i=0;i<q->link_count;++i)if(q->links[i].phase!=BT_SCO_UNUSED && q->links[i].phase!=BT_SCO_CLOSED)q->links[i].phase=BT_SCO_RETAINED;return -1;}
 static int valid(const struct bt_sco *q)
 {return q && q->self==q && q->initialized && q->acl && q->acl->state==BT_ACL_ACTIVE &&
  q->acl->synchronous_context==q && q->acl->hci->self==q->acl->hci && q->acl->hci->acl_owner==q->acl &&
  q->acl->hci->synchronous_owner==q && q->acl->hci->synchronous_ready && !q->error;}
 static int lower_external(const struct bt_acl *a,const void *p,size_t n)
 {
-    const struct bt_h4 *h=&a->hci->transport;
-    if(!bt_range_disjoint(a,sizeof(*a),p,n) || !bt_range_disjoint(a->hci,sizeof(*a->hci),p,n) ||
-       !bt_range_disjoint(h->binding.uart,sizeof(*h->binding.uart),p,n))return 0;
-    for(unsigned i=0;i<h->count;++i)if(!bt_range_disjoint(h->records[i].storage.bytes,h->records[i].storage.capacity,p,n))return 0;
+    if(!bt_acl_lower_disjoint(a,p,n))return 0;
     for(unsigned i=0;i<BT_ACL_TX_SLOTS;++i)if(a->packets[i].state!=BT_ACL_TX_FREE &&
         !bt_range_disjoint(a->packets[i].bytes,a->packets[i].length,p,n))return 0;
     return 1;
 }
 static int ag_external(const struct bt_hfp_ag *a,const void *p,size_t n)
 {
-    if(!bt_range_disjoint(a,sizeof(*a),p,n) || !bt_range_disjoint(a->rfcomm,sizeof(*a->rfcomm),p,n) ||
-       !bt_range_disjoint(a->registry,sizeof(*a->registry),p,n) || !bt_range_disjoint(a->rfcomm->l2cap,sizeof(*a->rfcomm->l2cap),p,n))return 0;
-    for(unsigned i=0;i<BT_ACL_LINKS;++i)if(a->registry->session[i] &&
-        !bt_range_disjoint(a->registry->session[i],sizeof(struct bt_rfcomm),p,n))return 0;
+    if(!bt_range_disjoint(a,sizeof(*a),p,n) || !bt_rfcomm_storage_disjoint(a->rfcomm,p,n) ||
+       !bt_range_disjoint(a->registry,sizeof(*a->registry),p,n) || !bt_l2cap_storage_disjoint(a->rfcomm->l2cap,p,n)||
+       !bt_range_disjoint(a->registry->session,a->registry->sessions*sizeof(*a->registry->session),p,n))return 0;
+    for(unsigned i=0;i<a->registry->sessions;++i)if(a->registry->session[i] &&
+        !bt_rfcomm_storage_disjoint(a->registry->session[i],p,n))return 0;
     return 1;
 }
 static int external(const struct bt_sco *q,const void *p,size_t n)
 {
-    if(!bt_range_disjoint(q,sizeof(*q),p,n) || !lower_external(q->acl,p,n))return 0;
-    for(unsigned i=0;i<BT_SCO_LINKS;++i)if(q->links[i].phase!=BT_SCO_UNUSED && !ag_external(q->links[i].ag,p,n))return 0;
+    if(!bt_range_disjoint(q,sizeof(*q),p,n)||!lower_external(q->acl,p,n)||
+       !bt_range_disjoint(q->links,q->link_count*sizeof(*q->links),p,n)||
+       !bt_range_disjoint(q->held_rx,q->acl->hci->transport.count*sizeof(*q->held_rx),p,n))return 0;
+    for(unsigned i=0;i<q->link_count;++i)if(q->links[i].phase!=BT_SCO_UNUSED && !ag_external(q->links[i].ag,p,n))return 0;
     return 1;
 }
 static int ag_current(struct bt_sco *q,const struct bt_hfp_ag *a,uint64_t generation,uint64_t channel,
@@ -52,7 +52,7 @@ static int ag_current(struct bt_sco *q,const struct bt_hfp_ag *a,uint64_t genera
        !a->rfcomm->l2cap || a->rfcomm->l2cap->acl!=q->acl)return 0;
     struct bt_acl_link *p=parent(q,generation);
     if(!p || p->state!=BT_ACL_CONNECTED || !p->handle_valid || p->flush_seen)return 0;
-    unsigned found=0;for(unsigned i=0;i<BT_ACL_LINKS;++i)found+=a->registry->session[i]==a->rfcomm;
+    unsigned found=0;for(unsigned i=0;i<a->registry->sessions;++i)found+=a->registry->session[i]==a->rfcomm;
     return found==1 && a->registry->authorize_service(a->registry->context,generation,a->rfcomm->service_uuid,a->rfcomm->server)==1 &&
         q->binding.security(q->binding.context,a,security)==1 && security->generation && security->secure_connections<=1;
 }
@@ -64,7 +64,7 @@ static int prepare(void *ctx)
     q->now=h->now;
     if(q->binding.current(q->binding.context,&h->binding,q->binding.scheduling_generation,q->binding.service_latency_us)!=1)
         return fault(q,BT_SCO_IDENTITY);
-    for(unsigned i=0;i<BT_SCO_LINKS;++i){struct bt_sco_link *l=&q->links[i];
+    for(unsigned i=0;i<q->link_count;++i){struct bt_sco_link *l=&q->links[i];
         if(l->phase==BT_SCO_UNUSED || l->phase==BT_SCO_CLOSED)continue;
         struct bt_sco_security s={0};
         if(!ag_current(q,l->ag,l->acl_generation,l->channel,&s) || s.generation!=l->security.generation ||
@@ -94,7 +94,7 @@ static int acknowledgement_pending(void *ctx)
 {
     struct bt_sco *q=ctx;
     if(q->refuse==2)return 1;
-    if(q->command_link>=BT_SCO_LINKS)return 0;
+    if(q->command_link>=q->link_count)return 0;
     enum bt_sco_phase p=q->links[q->command_link].phase;
     return p==BT_SCO_FEATURE_STATUS || p==BT_SCO_SETUP_STATUS || p==BT_SCO_REJECT_STATUS || p==BT_SCO_DISCONNECT_STATUS;
 }
@@ -147,7 +147,7 @@ static void disconnect_commit(void *ctx,const struct bt_h4_record *r)
             else if(t->state==BT_SCO_QUEUED)t->state=BT_SCO_NOT_SENT;
         }
     }
-    if(q->command_link<BT_SCO_LINKS && &q->links[q->command_link]==l)q->command_link=BT_SCO_LINKS;
+    if(q->command_link<q->link_count && &q->links[q->command_link]==l)q->command_link=q->link_count;
 }
 static int release(struct bt_sco *q,const struct bt_h4_record *r)
 {return bt_hci_release(q->acl->hci,r->serial)==1 ? 1 : fault(q,BT_SCO_LOWER);}
@@ -170,7 +170,7 @@ static unsigned profile(struct bt_sco *q,struct bt_sco_link *l,unsigned type)
 }
 static int completed_failure(struct bt_sco *q,struct bt_sco_link *l,unsigned status)
 {
-    l->status=(uint8_t)status;q->command_link=BT_SCO_LINKS;
+    l->status=(uint8_t)status;q->command_link=q->link_count;
     if(q->stop_deadline){l->phase=BT_SCO_CLOSED;return 1;}
     /* Retry only the finite HFP transport fallback after an actual terminal
      * setup event. Command refusal and timeout do not enter this path. */
@@ -194,16 +194,16 @@ static int synchronous_event(void *ctx,const struct bt_h4_record *r)
         struct bt_sco_link *l=handle(q,le16(p)&0xfff);
         if(!l)return 0;
         unsigned held=0;
-        for(unsigned i=0;i<BT_H4_SLOTS;++i)held|=q->held_rx[i]==r->serial;
+        for(unsigned i=0;i<q->acl->hci->transport.count;++i)held|=q->held_rx[i]==r->serial;
         if(l->phase!=BT_SCO_OPEN && l->phase!=BT_SCO_DISCONNECT_QUEUED && l->phase!=BT_SCO_DISCONNECT_STATUS && l->phase!=BT_SCO_DISCONNECT_WAIT &&
            !(l->phase==BT_SCO_CLOSED && held && r->serial<l->closed_after))return fault(q,BT_SCO_PROTOCOL);
         if(q->next_packet==UINT64_MAX)return fault(q,BT_SCO_IDENTITY);
-        unsigned slot=BT_H4_SLOTS,earlier=0;
+        unsigned slot=q->acl->hci->transport.count,earlier=0;
         for(unsigned i=0;i<q->acl->hci->transport.count;++i){
             if(&q->acl->hci->transport.records[i]==r)slot=i;
             if(q->held_rx[i] && q->held_rx[i]<r->serial)earlier=1;
         }
-        if(slot==BT_H4_SLOTS)return fault(q,BT_SCO_IDENTITY);
+        if(slot==q->acl->hci->transport.count)return fault(q,BT_SCO_IDENTITY);
         if(!earlier)for(unsigned i=0;i<BT_SCO_PACKETS;++i)if(q->rx[i].state==BT_SCO_FREE){
             struct bt_sco_packet *t=&q->rx[i];*t=(struct bt_sco_packet){.serial=q->next_packet++,
                 .link=l->generation,.acquired=r->serial,.length=p[2],.status=(le16(p)>>12)&3,.state=BT_SCO_RECEIVED};
@@ -223,7 +223,7 @@ static int synchronous_event(void *ctx,const struct bt_h4_record *r)
             if(!q->stop_deadline)q->refuse_deadline=a733_deadline_after_saturating(q->now,q->binding.response_timeout_us);
             return release(q,r);
         }
-        if(q->command_link>=BT_SCO_LINKS)return 0;
+        if(q->command_link>=q->link_count)return 0;
         struct bt_sco_link *l=&q->links[q->command_link];
         unsigned op=le16(p+(event==0x0f ? 4 : 3));
         unsigned expected=l->phase==BT_SCO_FEATURE_STATUS ? 0x041b :
@@ -235,17 +235,17 @@ static int synchronous_event(void *ctx,const struct bt_h4_record *r)
         if(l->status){
             if(q->stop_deadline&&(l->phase==BT_SCO_DISCONNECT_STATUS||l->phase==BT_SCO_REJECT_STATUS))return fault(q,BT_SCO_REFUSED);
             l->phase=l->phase==BT_SCO_DISCONNECT_STATUS ? BT_SCO_OPEN : BT_SCO_CLOSED;
-            q->command_link=BT_SCO_LINKS;
+            q->command_link=q->link_count;
         }else ++l->phase; /* Each STATUS enum is followed by its WAIT. */
         return release(q,r);
     }
     if(event==0x0b){
         if(n!=11)return fault(q,BT_SCO_PROTOCOL);
-        if(q->command_link>=BT_SCO_LINKS)return 0;
+        if(q->command_link>=q->link_count)return 0;
         struct bt_sco_link *l=&q->links[q->command_link];
         if(le16(p+3)!=l->acl_handle || (l->phase!=BT_SCO_FEATURE_WAIT && l->phase!=BT_SCO_FEATURE_STATUS))return 0;
         if(l->phase!=BT_SCO_FEATURE_WAIT || r->serial<=l->acknowledgement)return fault(q,BT_SCO_PROTOCOL);
-        q->command_link=BT_SCO_LINKS;l->status=p[2];
+        q->command_link=q->link_count;l->status=p[2];
         if(p[2])l->phase=BT_SCO_CLOSED;
         else {for(unsigned i=0;i<8;++i)l->features[i]=p[5+i];
             l->profile=profile(q,l,l->requested ? l->request_type :
@@ -262,7 +262,7 @@ static int synchronous_event(void *ctx,const struct bt_h4_record *r)
         if(p[11]==1)return 0;
         if(p[11]!=0 && p[11]!=2)return fault(q,BT_SCO_PROTOCOL);
         struct bt_sco_link *l=0;
-        for(unsigned i=0;i<BT_SCO_LINKS;++i)if(q->links[i].phase!=BT_SCO_UNUSED && equal(q->links[i].address,p+2))l=&q->links[i];
+        for(unsigned i=0;i<q->link_count;++i)if(q->links[i].phase!=BT_SCO_UNUSED && equal(q->links[i].address,p+2))l=&q->links[i];
         if(!l || !l->listening || l->requested || (l->phase!=BT_SCO_LISTENING &&
             l->phase!=BT_SCO_FEATURE_QUEUED && l->phase!=BT_SCO_FEATURE_STATUS && l->phase!=BT_SCO_FEATURE_WAIT)){
             /* No link expects this request; it never consumes a link identity.
@@ -288,19 +288,19 @@ static int synchronous_event(void *ctx,const struct bt_h4_record *r)
         if(q->refuse==3 && q->now<q->refuse_deadline && p[2] && equal(q->refuse_address,p+5) &&
            r->serial>q->refuse_acknowledgement){
             q->refuse=0;return release(q,r);}
-        if(q->command_link>=BT_SCO_LINKS)return p[2] ? 0 : fault(q,BT_SCO_IDENTITY);
+        if(q->command_link>=q->link_count)return p[2] ? 0 : fault(q,BT_SCO_IDENTITY);
         struct bt_sco_link *l=&q->links[q->command_link];
         if(!equal(l->address,p+5))return p[2] ? 0 : fault(q,BT_SCO_IDENTITY);
         if((l->phase!=BT_SCO_SETUP_WAIT && l->phase!=BT_SCO_REJECT_WAIT) || r->serial<=l->acknowledgement)return fault(q,BT_SCO_PROTOCOL);
         if(p[2]){completed_failure(q,l,p[2]);return release(q,r);}
         unsigned h=le16(p+3),type=l->profile<=2||l->codec==2 ? 2 : 0;
         if(l->phase==BT_SCO_REJECT_WAIT || h>0xeff || handle(q,h) || p[11]!=type || p[18]!=(l->codec==2?3:2))return fault(q,BT_SCO_PROTOCOL);
-        for(unsigned i=0;i<BT_ACL_LINKS;++i)if(q->acl->links[i].handle_valid && q->acl->links[i].handle==h)return fault(q,BT_SCO_IDENTITY);
+        for(unsigned i=0;i<q->acl->link_count;++i)if(q->acl->links[i].handle_valid && q->acl->links[i].handle==h)return fault(q,BT_SCO_IDENTITY);
         if((!type && (p[12] || p[13] || le16(p+14) || le16(p+16))) ||
            (type && (!p[12] || !le16(p+14) || !le16(p+16))))return fault(q,BT_SCO_PROTOCOL);
         l->handle=(uint16_t)h;l->handle_valid=1;l->type=p[11];l->interval=p[12];l->retransmission=p[13];
         l->rx_packet_length=(uint16_t)le16(p+14);l->tx_packet_length=(uint16_t)le16(p+16);
-        l->phase=BT_SCO_OPEN;l->status=0;q->command_link=BT_SCO_LINKS;return release(q,r);
+        l->phase=BT_SCO_OPEN;l->status=0;q->command_link=q->link_count;return release(q,r);
     }
     if(event==0x2d){
         if(n!=9)return fault(q,BT_SCO_PROTOCOL);
@@ -314,8 +314,9 @@ static int synchronous_event(void *ctx,const struct bt_h4_record *r)
     }
     return 0;
 }
-static const struct bt_acl_synchronous_ops operations={BT_SCO_LINKS,prepare,acknowledgement_pending,owns,credits_valid,credits_commit,disconnect_valid,disconnect_commit,synchronous_event};
-int bt_sco_init(struct bt_sco *q,struct bt_acl *a,const struct bt_sco_binding *b)
+static const struct bt_acl_synchronous_ops operations={prepare,acknowledgement_pending,owns,credits_valid,credits_commit,disconnect_valid,disconnect_commit,synchronous_event};
+int bt_sco_init(struct bt_sco *q,struct bt_acl *a,const struct bt_sco_binding *b,
+                struct bt_sco_link *links,unsigned count,uint64_t *held_rx)
 {
     if(!q || !a || !b || q->initialized || q->self || a->state!=BT_ACL_ACTIVE || !a->hci ||
        a->hci->self!=a->hci || a->hci->acl_owner!=a || !a->hci->synchronous_ready || a->synchronous ||
@@ -323,12 +324,21 @@ int bt_sco_init(struct bt_sco *q,struct bt_acl *a,const struct bt_sco_binding *b
        !b->response_timeout_us || b->response_timeout_us>60000000 ||
        !lower_external(a,q,sizeof(*q)) || !lower_external(a,b,sizeof(*b)) || !bt_range_disjoint(q,sizeof(*q),b,sizeof(*b)))return -1;
     struct bt_hci *h=a->hci;
+    size_t link_bytes=count*sizeof(*links),held_bytes=h->transport.count*sizeof(*held_rx);
+    if(!count||count>BT_CLASSIC_HANDLES-a->link_count||!bt_classic_span(links,count,struct bt_sco_link)||
+       !bt_classic_span(held_rx,h->transport.count,uint64_t)||
+       !bt_range_disjoint(links,link_bytes,held_rx,held_bytes)||
+       !bt_range_disjoint(q,sizeof(*q),links,link_bytes)||!bt_range_disjoint(q,sizeof(*q),held_rx,held_bytes)||
+       !bt_range_disjoint(b,sizeof(*b),links,link_bytes)||!bt_range_disjoint(b,sizeof(*b),held_rx,held_bytes)||
+       !lower_external(a,links,link_bytes)||!lower_external(a,held_rx,held_bytes))return -1;
     if(!bt_hci_synchronous_supported(h) || bt_hci_incoming_bound(h,b->response_timeout_us)!=1 ||
        b->current(b->context,&h->transport.binding,b->scheduling_generation,b->service_latency_us)!=1)return -1;
-    if(bt_acl_synchronous_register(a,&operations,q)!=1)return -1;
-    *q=(struct bt_sco){.self=q,.acl=a,.binding=*b,.next_link=1,.next_packet=1,.now=h->transport.now,
+    if(bt_acl_synchronous_register(a,&operations,q,count)!=1)return -1;
+    for(unsigned i=0;i<count;++i)links[i]=(struct bt_sco_link){0};
+    for(unsigned i=0;i<h->transport.count;++i)held_rx[i]=0;
+    *q=(struct bt_sco){.self=q,.acl=a,.links=links,.link_count=count,.held_rx=held_rx,.binding=*b,.next_link=1,.next_packet=1,.now=h->transport.now,
         .capacity=le16(h->identity.buffer_size+5),.credits=le16(h->identity.buffer_size+5),
-        .mtu=h->identity.buffer_size[2],.command_link=BT_SCO_LINKS,.active_tx=BT_SCO_PACKETS,.initialized=1};return 1;
+        .mtu=h->identity.buffer_size[2],.command_link=count,.active_tx=BT_SCO_PACKETS,.initialized=1};return 1;
 }
 int bt_sco_open(struct bt_sco *q,const struct bt_hfp_ag *ag,unsigned listening,uint64_t deadline,uint64_t *id)
 {
@@ -338,9 +348,9 @@ int bt_sco_open(struct bt_sco *q,const struct bt_hfp_ag *ag,unsigned listening,u
     if((ag->local_codecs&&(ag->hf_features&128)&&!ag->selected_codec)||
        !ag_current(q,ag,ag->link,ag->channel,&s) || !ag_external(ag,q,sizeof(*q)) || !ag_external(ag,id,sizeof(*id)))return -1;
     struct bt_acl_link *p=parent(q,ag->link);
-    for(unsigned i=0;i<BT_SCO_LINKS;++i)if(q->links[i].phase!=BT_SCO_UNUSED && equal(q->links[i].address,p->peer.address))return -1;
+    for(unsigned i=0;i<q->link_count;++i)if(q->links[i].phase!=BT_SCO_UNUSED && equal(q->links[i].address,p->peer.address))return -1;
     if(prepare(q)!=1)return -1;
-    for(unsigned i=0;i<BT_SCO_LINKS;++i)if(q->links[i].phase==BT_SCO_UNUSED){
+    for(unsigned i=0;i<q->link_count;++i)if(q->links[i].phase==BT_SCO_UNUSED){
         struct bt_sco_link *l=&q->links[i];*l=(struct bt_sco_link){.ag=ag,.security=s,.generation=q->next_link++,
             .acl_generation=ag->link,.channel=ag->channel,.deadline=deadline,.acl_handle=p->handle,
             .handle=0xffff,.listening=listening,.codec=ag->selected_codec==2?2:1,.phase=BT_SCO_FEATURE_QUEUED};
@@ -359,14 +369,14 @@ int bt_sco_reopen(struct bt_sco *q,uint64_t old,uint64_t deadline,uint64_t *id)
        security.generation!=l->security.generation||security.secure_connections!=l->security.secure_connections||
        prepare(q)!=1)return -1;
     struct bt_h4 *h=&q->acl->hci->transport;
-    if(q->active_tx<BT_SCO_PACKETS||q->command_link<BT_SCO_LINKS||q->refuse||
-       q->acl->active_tx<BT_ACL_TX_SLOTS||q->acl->command_link<BT_ACL_LINKS||
+    if(q->active_tx<BT_SCO_PACKETS||q->command_link<q->link_count||q->refuse||
+       q->acl->active_tx<BT_ACL_TX_SLOTS||q->acl->command_link<q->acl->link_count||
        q->acl->hci->command!=BT_HCI_IDLE||h->tx_offset<h->tx_length||
        h->assembling<h->count||h->stage_offset<h->staged)return 0;
     for(unsigned i=0;i<BT_SCO_PACKETS;++i)
         if((q->tx[i].link==old&&q->tx[i].state!=BT_SCO_FREE)||
            (q->rx[i].link==old&&q->rx[i].state!=BT_SCO_FREE))return 0;
-    for(unsigned i=0;i<BT_H4_SLOTS;++i)if(q->held_rx[i])return 0;
+    for(unsigned i=0;i<q->acl->hci->transport.count;++i)if(q->held_rx[i])return 0;
     for(unsigned i=0;i<h->count;++i)if(h->records[i].owner!=BT_H4_FREE)return 0;
     /* The old handle has been deleted by confirmed local disconnect (Core
      * 5.4 Vol4E 4.3, 5.3, 7.7.5); no old host record can name it on rearm. */
@@ -406,7 +416,7 @@ static int stopping(struct bt_sco *q)
 {
     if(!q->stop_deadline)return 1;
     if(q->now>=q->stop_deadline)return fault(q,BT_SCO_EXPIRED);
-    for(unsigned i=0;i<BT_SCO_LINKS;++i){struct bt_sco_link *l=&q->links[i];
+    for(unsigned i=0;i<q->link_count;++i){struct bt_sco_link *l=&q->links[i];
         if(l->phase==BT_SCO_FEATURE_QUEUED||l->phase==BT_SCO_LISTENING||l->phase==BT_SCO_SETUP_QUEUED){
             if(l->requested){l->reason=0x0d;l->phase=BT_SCO_REJECT_QUEUED;}
             else l->phase=BT_SCO_CLOSED;
@@ -432,11 +442,11 @@ int bt_sco_service(struct bt_sco *q)
     if(r && synchronous_event(q,r)<0)return -1;
     if(stopping(q)!=1)return -1;
     if(q->active_tx<BT_SCO_PACKETS || q->acl->active_tx<BT_ACL_TX_SLOTS ||
-       q->acl->hci->command!=BT_HCI_IDLE || q->acl->command_link<BT_ACL_LINKS)return 1;
+       q->acl->hci->command!=BT_HCI_IDLE || q->acl->command_link<q->acl->link_count)return 1;
     /* A refusal past its response bound is left to the controller timeout,
      * and a missing failed completion no longer reserves the next one. */
     if((q->refuse==1 || q->refuse==3) && q->now>=q->refuse_deadline)q->refuse=0;
-    if(q->command_link==BT_SCO_LINKS && q->refuse==1){
+    if(q->command_link==q->link_count && q->refuse==1){
         uint8_t p[7];for(unsigned j=0;j<6;++j)p[j]=q->refuse_address[j];p[6]=0x0d;
         uint64_t bound=a733_deadline_after_saturating(q->now,q->binding.response_timeout_us);
         if(q->stop_deadline&&bound>q->refuse_deadline)bound=q->refuse_deadline;
@@ -446,8 +456,8 @@ int bt_sco_service(struct bt_sco *q)
         if(result==1){q->refuse=2;q->refuse_tag=q->acl->hci->command_tag;}
         return 1;
     }
-    if(q->command_link==BT_SCO_LINKS && q->refuse!=2){
-        for(unsigned i=0;i<BT_SCO_LINKS;++i){struct bt_sco_link *l=&q->links[i];
+    if(q->command_link==q->link_count && q->refuse!=2){
+        for(unsigned i=0;i<q->link_count;++i){struct bt_sco_link *l=&q->links[i];
             uint8_t p[63]={0};unsigned op=0;size_t n=0;
             if(l->phase==BT_SCO_FEATURE_QUEUED){op=0x041b;n=2;put16(p,l->acl_handle);}
             else if(l->phase==BT_SCO_SETUP_QUEUED){op=l->listening ? 0x043e : 0x043d;n=l->listening ? 63 : 59;parameters(l,p);}
@@ -474,7 +484,7 @@ int bt_sco_step(struct bt_sco *q,unsigned budget,uint64_t deadline)
     if(!valid(q) || !budget || budget>BT_H4_BUDGET || !deadline)return -1;
     if(prepare(q)!=1||stopping(q)!=1)return -1;
     if(q->stop_deadline&&deadline>q->stop_deadline)deadline=q->stop_deadline;
-    for(unsigned i=0;i<BT_SCO_LINKS;++i)if(q->links[i].phase!=BT_SCO_UNUSED&&q->links[i].phase!=BT_SCO_CLOSED&&
+    for(unsigned i=0;i<q->link_count;++i)if(q->links[i].phase!=BT_SCO_UNUSED&&q->links[i].phase!=BT_SCO_CLOSED&&
         q->links[i].phase!=BT_SCO_OPEN&&deadline>q->links[i].deadline)deadline=q->links[i].deadline;
     if(bt_acl_step(q->acl,budget,deadline)!=1)return fault(q,BT_SCO_LOWER);
     return bt_sco_service(q);
@@ -532,9 +542,9 @@ int bt_sco_quiescent(const struct bt_sco *q)
 {
     if(!valid(q)||!q->stop_deadline)return -1;
     if(!q->stop_close)return 0;
-    if(q->command_link<BT_SCO_LINKS||q->active_tx<BT_SCO_PACKETS||q->refuse||q->credits!=q->capacity)return 0;
-    for(unsigned i=0;i<BT_SCO_LINKS;++i)if(q->links[i].phase!=BT_SCO_UNUSED&&q->links[i].phase!=BT_SCO_CLOSED)return 0;
+    if(q->command_link<q->link_count||q->active_tx<BT_SCO_PACKETS||q->refuse||q->credits!=q->capacity)return 0;
+    for(unsigned i=0;i<q->link_count;++i)if(q->links[i].phase!=BT_SCO_UNUSED&&q->links[i].phase!=BT_SCO_CLOSED)return 0;
     for(unsigned i=0;i<BT_SCO_PACKETS;++i)if(q->tx[i].state!=BT_SCO_FREE||q->rx[i].state!=BT_SCO_FREE)return 0;
-    for(unsigned i=0;i<BT_H4_SLOTS;++i)if(q->held_rx[i])return 0;
+    for(unsigned i=0;i<q->acl->hci->transport.count;++i)if(q->held_rx[i])return 0;
     return 1;
 }
