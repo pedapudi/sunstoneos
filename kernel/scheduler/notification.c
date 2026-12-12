@@ -96,8 +96,11 @@ SS_WAKE_HOT void ss_notification_gate_end(struct ss_notification_guard *g)
     ss_owner_event(g->backend);
 #endif
     uint64_t waiters = atomic_exchange_explicit(&n->owner_waiters, 0, memory_order_acquire);
-    if (__builtin_expect(waiters && n->owner_wake, 0))
-        SS_STACK_CALL(notification.owner_wake, n->owner_wake)(n->owner_context, n, waiters);
+    if (__builtin_expect(waiters != 0, 0)) {
+        void (*wake)(void *, struct ss_notification *, uint64_t) =
+            SS_STACK_LOAD(notification.owner_wake, n->owner_wake);
+        if (wake) wake(n->owner_context, n, waiters);
+    }
 }
 struct ss_notification_result ss_notification_apply(struct ss_notification *n,
     enum ss_notification_action action, uint32_t value,

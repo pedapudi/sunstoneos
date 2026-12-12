@@ -305,7 +305,7 @@ SS_WAKE_HOT unsigned ss_owner_drain(struct ss_owner *o, ss_owner_inspect inspect
     unsigned single_slot, single_prio;
     if (take_single_hint(o, &single_slot, &single_prio)) {
         SS_KERNEL_PERTURB(SS_PERTURB_OWNER_DRAIN);
-        inspect(ctx, single_slot, single_prio);
+        SS_STACK_CALL(owner.inspect, inspect)(ctx, single_slot, single_prio);
         count = 1;
     } else {
         merge(o);
