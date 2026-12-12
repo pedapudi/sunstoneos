@@ -94,6 +94,7 @@ int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *ctx)
 /* An SSH channel with no pending input or output. Any attempted payload relay
  * fails here; a direct SDK transfer touches only the edge. */
 const struct ssh_command *ssh_cmd_definition(const struct ssh_cmd *c){return c->def;}
+bool ssh_cmd_terminal(const struct ssh_cmd *c){return c->chan&&c->chan->pty;}
 uint64_t *ssh_cmd_state(struct ssh_cmd *c){return c->state;}
 struct ssh_pipe *ssh_cmd_pipe(const struct ssh_cmd *c,bool output){return output?c->output:c->input;}
 int ssh_cmd_argc(const struct ssh_cmd *c){return c->argc;}

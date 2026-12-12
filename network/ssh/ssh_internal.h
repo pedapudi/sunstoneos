@@ -96,7 +96,7 @@ struct ssh_cmd {
     char **argv;                /* argc + 1 pointers into words, allocated for each command line. */
     struct ssh_pipe *input, *output;
     size_t input_bytes, output_bytes;
-    bool application_io;
+    bool application_io, private_input;
     uint64_t state[4];
     uint64_t wake_us, period_us, next_us;
     bool started, finished, admitted, handles_interrupt;
@@ -119,6 +119,7 @@ struct ssh_chan {
     enum ssh_chan_mode mode;
     uint32_t credit;            /* Bytes the client may still send: window less received plus returned. */
     bool pty, eof_in, eof_sent, close_sent, close_received, interrupted, finished, prompt_due, shell_exit, in_escape;
+    bool private_input;          /* A parsed stage reserves input through its completion. */
     int exit_status;
     char *line;                 /* The shell's line being edited, config.line_bytes. */
     size_t line_len;
@@ -205,6 +206,7 @@ char *ssh_shell_path(struct ssh_chan *, const char *);
 void ssh_shell_free_path(struct ssh_chan *, char *);
 /* Channel input and output for the SFTP server: bytes taken from the input ring, and bytes sent as channel data. */
 size_t ssh_chan_read(struct ssh_chan *ch, uint8_t *out, size_t n);
+void ssh_chan_discard_input(struct ssh_chan *ch);
 size_t ssh_chan_write(struct ssh_chan *ch, const uint8_t *data, size_t n, bool err);
 /* Paths are relative to "/", the served root: writes the absolute path with "." and ".." resolved, ".." stopping at the
  * root, and no repeated or trailing "/". False for a NUL in the path or a result longer than cap - 1 bytes. */

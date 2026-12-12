@@ -287,9 +287,28 @@ static int trap_int(struct ssh_cmd *cmd)
     }
     return st[0] == 2 ? 42 : SSH_CMD_MORE;
 }
+/* Complete after one line, leaving any queued input to the shell's privacy handling. */
+static int private_receive(struct ssh_cmd *cmd)
+{
+    static const char sample[] = "synthetic private line";
+    static const char prompt[] = "Passphrase: ";
+    uint64_t *st = ssh_cmd_state(cmd);
+    if (ssh_cmd_terminal(cmd) && st[0] < sizeof prompt - 1) {
+        st[0] += ssh_cmd_write(cmd, prompt + st[0], sizeof prompt - 1 - st[0]);
+        if (st[0] < sizeof prompt - 1) return SSH_CMD_MORE;
+    }
+    uint8_t byte;
+    while (ssh_cmd_read(cmd, &byte, 1)) {
+        if (byte == '\r' || byte == '\n') return st[1] == sizeof sample - 1 ? 0 : 1;
+        if (st[1] == sizeof sample - 1 || byte != (uint8_t)sample[st[1]++]) return 1;
+    }
+    return ssh_cmd_input_ended(cmd) ? 1 : SSH_CMD_MORE;
+}
+
 static const struct ssh_command commands[] = {
-    { "hold", "discard input until it ends", hold, NULL, hold_stop },
-    { "trap-int", "handle foreground interrupts", trap_int, NULL, NULL },
+    { .name = "private", .step = private_receive, .private_input_subcommand = "receive" },
+    { "hold", "discard input until it ends", hold, NULL, hold_stop, NULL },
+    { "trap-int", "handle foreground interrupts", trap_int, NULL, NULL, NULL },
 };
 
 static void *limited_alloc(void *ctx, size_t n)

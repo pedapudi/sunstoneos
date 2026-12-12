@@ -119,6 +119,13 @@ size_t ssh_chan_read(struct ssh_chan *ch, uint8_t *out, size_t n)
     return n;
 }
 
+void ssh_chan_discard_input(struct ssh_chan *ch)
+{
+    memset(ch->in, 0, ch->window);
+    ch->unacked += (uint32_t)ch->in_len;
+    ch->in_head = ch->in_len = 0;
+}
+
 static void return_window(struct ssh_chan *ch)
 {
     /* Half the window, so the client is never stalled by an adjustment it has not yet received. */
@@ -178,6 +185,7 @@ size_t ssh_cmd_readable(const struct ssh_cmd *cmd)
 {
     return cmd->input ? available(cmd->input, false) : cmd->chan->in_len;
 }
+bool ssh_cmd_terminal(const struct ssh_cmd *cmd) { return cmd->chan->pty; }
 bool ssh_cmd_input_ended(const struct ssh_cmd *cmd)
 {
     return cmd->input ? ssh_pipe_eof(cmd->input) : cmd->chan->eof_in && !cmd->chan->in_len;

@@ -315,4 +315,4 @@ void os_python_stop(void)
     if (atomic_load(&service.phase)!=IDLE) release_job();
     service.fs=NULL;
 }
-const struct ssh_command os_python_command={"python","python [path.py | --raw]",step,NULL,stop};
+const struct ssh_command os_python_command={"python","python [path.py | --raw]",step,NULL,stop, NULL};

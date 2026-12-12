@@ -139,13 +139,13 @@ static int exit_cmd(struct ssh_cmd *cmd)
 }
 
 static const struct ssh_command general[] = {
-    { "help", "list the commands", help, NULL, NULL },
-    { "echo", "write the arguments", echo, NULL, NULL },
-    { "cat", "copy input, or FILE..., to output", cat, NULL, cat_stop },
-    { "uptime", "time since the board started", uptime, NULL, NULL },
-    { "watch", "repeat COMMAND every INTERVAL seconds", watch_usage, NULL, NULL },
-    { "sleep", "wait SECONDS", sleep_cmd, NULL, NULL },
-    { "exit", "end the session", exit_cmd, NULL, NULL },
+    { "help", "list the commands", help, NULL, NULL, NULL },
+    { "echo", "write the arguments", echo, NULL, NULL, NULL },
+    { "cat", "copy input, or FILE..., to output", cat, NULL, cat_stop, NULL },
+    { "uptime", "time since the board started", uptime, NULL, NULL, NULL },
+    { "watch", "repeat COMMAND every INTERVAL seconds", watch_usage, NULL, NULL, NULL },
+    { "sleep", "wait SECONDS", sleep_cmd, NULL, NULL, NULL },
+    { "exit", "end the session", exit_cmd, NULL, NULL, NULL },
 };
 const struct ssh_command *ssh_builtin(const struct ssh_server *s, size_t i)
 {
