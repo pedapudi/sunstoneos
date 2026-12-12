@@ -1,22 +1,21 @@
 --- continue.S
 +++ continue.S
-@@ -307,10 +307,11 @@
-     b \handler
-     .space 124
- .endm
+@@ -411,10 +411,11 @@
+ .type a733_cached_el1_vectors,%object
+ a733_cached_el1_vectors:
+ .set vector_slot, 0
 -// Current EL with SP0 is never an admitted runtime context.
 -.rept 4
--    vector a733_cached_cold_fault
--.endr
 +// The private NPU bootstrap, PMIC and worker run at EL1t on SP_EL0.
-+    vector .Lsync_bhb
-+    vector .Lirq_bhb
-+    vector a733_cached_cold_fault
-+    vector a733_cached_cold_fault
- .rept 2
-     vector .Lsync_bhb
-     vector .Lirq_bhb
-@@ -336,10 +337,15 @@
++    el1_vector .Lsync
++    el1_vector FreeRTOS_IRQ_Handler
+     el1_vector a733_cached_cold_fault
+-.endr
++    el1_vector a733_cached_cold_fault
+     el1_vector .Lsync
+     el1_vector FreeRTOS_IRQ_Handler
+     el1_vector a733_cached_cold_fault
+@@ -443,10 +444,15 @@
      stp x0, x1, [sp, #-16]!
      mrs x0, esr_el1
      and x0, x0, #0xffff

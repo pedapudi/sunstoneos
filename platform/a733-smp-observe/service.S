@@ -8,7 +8,7 @@ a733_observe_svc:
 a733_observe_svc_return:
     ret
 .size a733_observe_svc,.-a733_observe_svc
-// Entered after the canonical BHB sequence, with x0/x1 restored. Only this
+// Entered from the synchronous vector, with x0/x1 restored. Only this
 // handler returns; faults retain the original non-returning monitor path.
 .global a733_observe_exception
 .type a733_observe_exception,%function

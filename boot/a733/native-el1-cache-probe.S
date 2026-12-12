@@ -127,14 +127,8 @@ el1_return_checkpoint:
 el1_return_checkpoint_continue:
 #endif
     msr daifset, #15
-    // Match the production BHB/Speculative-AT exception-entry ordering.
+    // Match the production Speculative-AT exception-entry ordering.
     // AArch64 EL1 translation controls have one copy, not security banks.
-    mov x16, #24
-.Lbhb:
-    b .Lbhb_next
-.Lbhb_next:
-    subs x16, x16, #1
-    b.ne .Lbhb
     mrs x16, tcr_el1
     orr x16, x16, #(1 << 7)
     orr x16, x16, #(1 << 23)

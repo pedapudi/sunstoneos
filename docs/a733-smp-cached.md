@@ -78,22 +78,17 @@ instruction barrier while EL3 runs. Before entering EL1, the image restores
 SCTLR, executes an instruction barrier, and restores TCR last. The ordering
 follows pinned Trusted Firmware-A `context.S` and `el3_common_macros.S`.
 
-Every EL3 exception entry clears branch history with a 24-iteration loop
-followed by `DSB SY` and `ISB`. It then blocks EL1 table walks before accessing
-the retained report.
+Every EL3 exception entry blocks EL1 table walks before accessing the retained
+report.
 
-Startup selects the EL1 vector table after checking the core's identity.
-The Cortex-A55 table and the current-EL slots on Cortex-A76 enter their
-handlers directly. The lower-EL slots on Cortex-A76 clear branch history
-before dispatch using 24 iterations and the `DSB NSH` and `ISB` sequence.
-The board's Cortex-A76 CPUs report `ID_AA64ISAR1_EL1.SB` as zero. The IRQ
-entry saves its loop counter on the EL1 stack, while the synchronous entry
-uses the same stackless register save as the exception classifier.
-Fatal EL1 entries issue a stackless SMC to the EL3 monitor.
-[Arm iteration counts](https://documentation-service.arm.com/static/6582fe1db52744113be61756#page=5),
-[Linux CPU selection](https://github.com/torvalds/linux/blob/e5f0a698b34ed76002dc5cff3804a61c80233a7a/arch/arm64/kernel/proton-pack.c#L795),
-[Linux exception slots](https://github.com/torvalds/linux/blob/e5f0a698b34ed76002dc5cff3804a61c80233a7a/arch/arm64/kernel/entry.S#L734),
-[Linux barriers](https://github.com/torvalds/linux/blob/e5f0a698b34ed76002dc5cff3804a61c80233a7a/arch/arm64/include/asm/assembler.h#L96).
+Every core uses the single EL1 vector table (`a733_cached_el1_vectors`), which
+enters its synchronous and IRQ handlers directly without Spectre branch-history
+clearing under the trusted-application model
+([Security settings](status/security.md)). Fatal EL1 entries issue a stackless
+SMC to the EL3 monitor.
+
+EL1 entry requires `FEAT_SSBS` on every core, sets `SCTLR_EL1.DSSBS` so
+exceptions enter EL1 with `SSBS=1`, and sets `SSBS` in the initial EL1 state.
 
 Before EL1 cache enablement, a separate vector table has only stackless fatal
 handlers. It remains installed through control-register verification. A failed
@@ -104,7 +99,8 @@ ownership. Unsupported contexts and recursive report failures park.
 The only TLB invalidations are the cold-entry local operations in the coherence
 component. They include the required duplicated invalidation sequence. This
 image has no runtime remapping, shared TLB invalidation or CPU power-down path.
-The A76 static store-bypass control remains set throughout execution.
+CPU coherence setup clears inherited `CPUACTLR2_EL1` bit 16 on Cortex-A76 so
+store-to-load forwarding stays enabled.
 
 ## Retained results and external admission
 
@@ -215,7 +211,7 @@ Focused checks on the corrected image passed all eight transitions with inherite
 `SCR_EL3.SIF=1`. A sticky SIF bit refused entry before any EL1 core started.
 Terminal report states refused repeat writes. Both pre-enable and uncertain
 post-enable EL1 exceptions reached the retained EL3 report with an unusable EL1
-stack and 24 branch-history iterations at each exception level.
+stack.
 
 Evidence is under `~/.cache/sunstoneos/evidence/`:
 

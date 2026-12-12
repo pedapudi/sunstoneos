@@ -13,7 +13,7 @@ from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X29, UC_ARM64_REG_LR, UC_ARM64_REG_SP, UC_ARM64_REG_PC
 ROOT = Path(__file__).resolve().parents[1]
-GATE_RUNS = [['--evidence', '{output}'], ['--evidence', '{output}', '--speculation-off']]
+GATE_RUNS = [['--evidence', '{output}']]
 SOURCES = ['include/a733_cpu_coherence.h', 'platform/a733/cpu_coherence.c', 'platform/a733/cpu_coherence.S',
            'checks/a733-cpu-coherence.c', 'checks/a733-cpu-coherence.py']
 TF = Path.home() / '.cache/sunstoneos/sources/cpu-continue'
@@ -75,20 +75,17 @@ bic x1, x1, #\\bit
 msr \\reg, x1
 .endm
 '''
-    # Compare against the pinned CPU's enable and disable sequences.
-    for operation in ('set', 'clear'):
-        statement = re.search(r'^\s*sysreg_bit_'
-                              + operation + r' CORTEX_A76_CPUACTLR2_EL1, '
-                              r'CORTEX_A76_CPUACTLR2_EL1_DISABLE_LOAD_PASS_STORE$', texts['a76'], re.M)[0]
-        name = f'ref_ssbd_{operation}'
-        assembly += f'.global {name}\n{name}:\n{statement}\nisb\nret\n'
+    # Compare against the pinned CPU's clear sequence for inherited CPUACTLR2 bit 16.
+    statement = re.search(r'^\s*sysreg_bit_clear CORTEX_A76_CPUACTLR2_EL1, '
+                          r'CORTEX_A76_CPUACTLR2_EL1_DISABLE_LOAD_PASS_STORE$', texts['a76'], re.M)[0]
+    assembly += f'.global ref_a76_clear_actlr2_bit16\nref_a76_clear_actlr2_bit16:\n{statement}\nisb\nret\n'
     (out / 'reference.S').write_text(assembly)
     for cpu in ('a55', 'a76'):
         shutil.copyfile(TF / f'include/lib/cpus/aarch64/cortex_{cpu}.h', out / f'cortex_{cpu}.h')
     (out / 'lib').mkdir(); (out / 'lib/utils_def.h').write_text('#define U(x) x\n#define ULL(x) x\n#define BIT(x) (1 << (x))\n')
     return selected
 
-def emulate(path, selected, speculation_off):
+def emulate(path, selected):
     with path.open('rb') as f:
         elf = ELFFile(f)
         segments = [(s['p_vaddr'], s.data()) for s in elf.iter_segments() if s['p_type'] == 'PT_LOAD']
@@ -111,7 +108,7 @@ def emulate(path, selected, speculation_off):
             's3_0_c15_c3_1': 0x30, 's3_0_c15_c3_0': 0, 'cntfrq_el0': 24000000,
             'ctr_el0': 4<<16, 's3_6_c15_c8_0': 0}
         for reg in ['s3_0_c15_c1_0','s3_0_c15_c1_1','s3_0_c15_c1_2','s3_0_c15_c1_4','s3_0_c15_c3_3']: model[reg] = 1<<40
-        if speculation_off and core >= 6:
+        if core >= 6:
             model['s3_0_c15_c1_1'] |= 1 << 16
         trace, patches, clock = [], {}, [24]
         def gpr(s): return 0 if s in ('xzr','wzr') else uc.reg_read(GPR[int(s[1:])])
@@ -155,7 +152,8 @@ def emulate(path, selected, speculation_off):
                 if name.endswith('_778703') and ref['clidr_el1']&(7<<6):continue
                 rcall(name)
             if cpu == 'a76':
-                rcall('ref_ssbd_clear' if speculation_off else 'ref_ssbd_set')
+                rcall('ref_a76_clear_actlr2_bit16')
+                assert not (native['s3_0_c15_c1_1'] & (1 << 16)), (cpu, rev)
             keys=['s3_0_c15_c1_0','s3_0_c15_c1_1','s3_0_c15_c1_2','s3_0_c15_c1_4']
             assert {k:native[k] for k in keys}=={k:ref[k] for k in keys}, (cpu,rev)
             assert patches==rpatches,(cpu,rev,patches,rpatches)
@@ -225,7 +223,7 @@ def emulate(path, selected, speculation_off):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--evidence',type=Path,required=True)
-    p.add_argument('--speculation-off', action='store_true');a=p.parse_args()
+    a=p.parse_args()
     out=a.evidence.resolve();assert ROOT not in [out,*out.parents];out.mkdir(parents=True,exist_ok=False)
     commands=[]
     def run(cmd,name):
@@ -233,9 +231,8 @@ def main():
     for s in SOURCES:
         dest=out/'source'/s;dest.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(ROOT/s,dest)
     selected=references(out)
-    policy_flags = ['-DSUNSTONE_A733_SPECULATION_OFF=1'] if a.speculation_off else []
     run(['clang-21','-std=c11','-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
-         *policy_flags,'-I',str(ROOT/'include'),str(ROOT/SOURCES[1]),str(ROOT/SOURCES[3]),'-o',str(out/'host')],'host-build.log')
+         '-I',str(ROOT/'include'),str(ROOT/SOURCES[1]),str(ROOT/SOURCES[3]),'-o',str(out/'host')],'host-build.log')
     run([str(out/'host')],'host-run.log')
     (out/'stubs.c').write_text('''#include "a733_cpu_coherence.h"
 void *memcpy(void*d,const void*s,size_t n){unsigned char*a=d;const unsigned char*b=s;while(n--)*a++=*b++;return d;}
@@ -245,13 +242,12 @@ uint64_t a733_cached_el1_table_sum[8] __attribute__((aligned(64)));
 int check_native(unsigned core){if(a733_cpu_coherence_init(&state,&a733_cpu_coherence_native_ops,0,core,1,10000)!=1)return -1;for(unsigned i=0;i<200;++i){int r=a733_cpu_coherence_poll(&state);if(r)return r;}return -1;}
 ''')
     flags=['clang-21','--target=aarch64-none-elf','-march=armv8-a','-mgeneral-regs-only','-O2','-ffreestanding','-fno-builtin','-fno-stack-protector','-Wall','-Wextra','-Werror','-fstack-usage','-I',str(ROOT/'include'),'-I',str(out)]
-    flags += policy_flags
     objs=[]
     for source,name in [(ROOT/SOURCES[1],'core'),(ROOT/SOURCES[2],'assembly'),(out/'stubs.c','stubs'),(out/'reference.S','reference')]:
         obj=out/(name+'.o');run(flags+['-c',str(source),'-o',str(obj)],name+'-build.log');objs.append(str(obj))
     (out/'link.ld').write_text('ENTRY(check_native)\nSECTIONS { . = 0x41000000; .text : { *(.text*) } .rodata : { *(.rodata*) } . = 0x41200000; .data : { *(.data*) } .bss (NOLOAD) : { *(.bss*) } /DISCARD/ : { *(.comment) *(.note*) } }\n')
     run([str(Path.home()/'.cache/sunstoneos/host/usr/bin/ld.lld-21'),'-T',str(out/'link.ld'),*objs,'-o',str(out/'coherence.elf')],'link.log')
-    cases=emulate(out/'coherence.elf',selected,a.speculation_off)
+    cases=emulate(out/'coherence.elf',selected)
     result={'passed':True,'scope':'Host controller/table checks and native instruction paths with modeled system registers and cache instructions; no physical coherency or image integration.',
       'commands':commands,'inputs':{s:sha(ROOT/s) for s in SOURCES},'reference_revision':REV,
       'reference_inputs':{str(p.relative_to(TF)):sha(p) for p in TF.rglob('*') if p.is_file() and p.suffix in ('.h','.S')},

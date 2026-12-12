@@ -33,16 +33,13 @@ int a733_cpu_coherence_plan(struct a733_cpu_coherence_plan *out,
         if(r<=0x10)p.actlr|=BIT(6); /* 1073348. */
         if(r<=0x40)p.actlr|=BIT(13); /* 1262606/1275112/1868343. */
         p.actlr2=BIT(0)|BIT(22); /* 2356586, 3888013. */
-#ifndef SUNSTONE_A733_SPECULATION_OFF
-        p.actlr2|=A76_DISABLE_LOAD_PASS_STORE; /* Static CVE-2018-3639 mitigation. */
-#endif
         if(r<=0x20)p.actlr2|=BIT(59)|BIT(15)|BIT(11); /* 1130799/1165347/1207823. */
         if(r<=0x40)p.actlr2|=BIT(2); /* 1791580. */
         if(r<=0x30)p.actlr3=BIT(10); /* 1257314. */
         if(r<=0x20)p.ectlr|=UINT64_C(3)<<24; /* 1220197. */
         if(r<=0x30)p.ectlr|=BIT(51); /* 1262888. */
         p.patch=2; /* 1946160. */
-        p.requirements|=A733_CPU_COHERENCE_BHB|A733_CPU_COHERENCE_POWER_DSB|A733_CPU_COHERENCE_TLBI;
+        p.requirements|=A733_CPU_COHERENCE_POWER_DSB|A733_CPU_COHERENCE_TLBI;
     }
     /* DSU workarounds attached to both core implementations by pinned TF-A. */
     unsigned d=(unsigned)(id->clusteridr&255);
@@ -145,10 +142,8 @@ int a733_cpu_coherence_poll(struct a733_cpu_coherence *s)
                 ++s->index;return 0; /* Only primary writes shared DSU. */
             }
             s->value=v|mask;
-#ifdef SUNSTONE_A733_SPECULATION_OFF
-            /* Clear inherited SSBD on A76 while preserving the errata and unrelated controls. */
+            /* Clear inherited load-pass-store disable on A76 while preserving errata and unrelated controls. */
             if(s->core>=6 && reg==A733_COH_ACTLR2)s->value&=~A76_DISABLE_LOAD_PASS_STORE;
-#endif
             s->phase=1;
         } else if(s->phase==1) {
             if(writereg(s,reg,s->value)!=1)return -1;

@@ -1,15 +1,11 @@
 --- port.c
 +++ port.c
-@@ -142,8 +142,15 @@
+@@ -142,8 +142,11 @@
  #define portEL1                          ( ( StackType_t ) 0x04 )
  #define portEL0                          ( ( StackType_t ) 0x00 )
  
-+#ifdef SUNSTONE_A733_SPECULATION_OFF
-+    /* The cached A733 entry admits FEAT_SSBS on every CPU. */
-+    #define portINITIAL_SSBS             ( ( StackType_t ) ( 1U << 12 ) )
-+#else
-+    #define portINITIAL_SSBS             ( ( StackType_t ) 0 )
-+#endif
++/* The cached A733 entry admits FEAT_SSBS on every CPU. */
++#define portINITIAL_SSBS                 ( ( StackType_t ) ( 1U << 12 ) )
 +
 -#define portINITIAL_PSTATE_EL0           ( portEL0 | portSP_EL0 )
 -#define portINITIAL_PSTATE_EL1           ( portEL1 | portSP_EL0 )
