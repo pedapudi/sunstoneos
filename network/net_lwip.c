@@ -655,6 +655,7 @@ void net_lwip_init(struct net *n)
     g_rand |= 1;
     g_linear = SS_STACK_CALL(net_env.alloc, n->env.alloc)(n->env.ctx, LINEAR_MAX);
     SS_STACK_ARRAY(lwip_timer.run, g_timers, run);
+    SS_STACK_EMPTY_IF_DEAD(lwip_mdns.result, net_ssh_discovery);
     SS_STACK_TARGET(lwip_igmp.mac_filter, 0); /* The station delivers multicast without a host MAC filter. */
     lwip_init();
     for (int t = 0; t < T_COUNT; t++)
