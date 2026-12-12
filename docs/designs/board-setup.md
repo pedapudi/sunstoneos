@@ -1,6 +1,6 @@
 # Setting up a board: names, networks, keys and a login
 
-**Status: design.** Nothing in this document is implemented yet. It builds on
+**Stage 3 is implemented and host-tested.** Card setup uses
 the SSH server ([ssh.md](ssh.md)), the Wi-Fi credential record
 ([wifi-credentials.md](../wifi-credentials.md)), Bluetooth bond files
 ([include/sunstone_bonds.h](../../include/sunstone_bonds.h)) and autonomous

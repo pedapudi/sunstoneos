@@ -254,6 +254,11 @@ as returning entry. Cold card boot retains stage 2's static-OFF contract.
   in memory. The host copy is zeroed after the upload and the result records `wifi_delivered`. A preserving run
   includes the record's extent in its saved and restored DRAM.
 
+An association run without `--wifi` requires an image that links the card
+configuration loader. The runner checks the same radio grant and workload,
+initializes the record to zero, and verifies the wipe after the run. This
+prevents a record left in DRAM from taking precedence over the card.
+
 ## The runner checks the image's own admission before the board
 
 `check` and `submit` run, on the host, the same EL3 admission code the image runs
