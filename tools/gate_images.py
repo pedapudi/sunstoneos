@@ -34,7 +34,8 @@ IMAGES = {
         '-DSUNSTONE_HEVC_SOURCE={cache}/sources/hevc-decode',
         '-DSUNSTONE_HEVC_READER_SOURCE={cache}/sources/h264-high',
     ], 'target': 'sunstone-a733-hevc', 'elf': 'sunstone-a733-hevc.elf'},
-    'di301': {'configure': ['-DSUNSTONE_A733_OS=OFF', '-DSUNSTONE_A733_DEINTERLACE=ON'],
+    'di301': {'configure': ['-DSUNSTONE_A733_OS=OFF', '-DSUNSTONE_A733_DEINTERLACE=ON',
+                           '-DSUNSTONE_IRQ_FP_UNSAVED=ON'],
               'target': ['sunstone-a733-deinterlace', 'sunstone-a733-deinterlace-probe'],
               'elf': 'sunstone-a733-deinterlace-probe.elf'},
     # the returning video encoder check image (apps/venc-check, docs/designs/video-encode.md)
@@ -252,14 +253,14 @@ IMAGES = {
     'a733-applications': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_A733_OS=OFF',
-        '-DSUNSTONE_A733_ADC=ON', '-DSUNSTONE_A733_DEINTERLACE=ON', '-DSUNSTONE_A733_MONITOR=ON',
+        '-DSUNSTONE_A733_ADC=ON', '-DSUNSTONE_A733_MONITOR=ON',
         '-DSUNSTONE_A733_PCIE=ON', '-DSUNSTONE_A733_PCIE_NVME=ON', '-DSUNSTONE_A733_PCIE_TEST=ON',
         '-DSUNSTONE_A733_PWM=ON', '-DSUNSTONE_A733_RTC=ON', '-DSUNSTONE_A733_SPI=ON', '-DSUNSTONE_A733_THERMAL=ON',
         '-DSUNSTONE_BLUETOOTH_APPLICATION=ON',
     ], 'target': [
         'a733-smp-cached-diagnostic', 'a733-smp-observe', 'a733-smp-supervised', 'sunstone-a733-smp-cached-devices',
         'sunstone-a733-storage-maintenance', 'sunstone-a733-board', 'sunstone-a733-camera', 'sunstone-a733-gpu-render',
-        'sunstone-a733-hdmi', 'sunstone-a733-adc', 'sunstone-a733-bluetooth', 'sunstone-a733-deinterlace',
+        'sunstone-a733-hdmi', 'sunstone-a733-adc', 'sunstone-a733-bluetooth',
         'sunstone-a733-monitor', 'sunstone-a733-pcie', 'sunstone-a733-pcie-nvme',
         'sunstone-a733-pcie-test', 'sunstone-a733-pwm', 'sunstone-a733-rtc', 'sunstone-a733-spi', 'sunstone-a733-thermal',
     ], 'elf': 'a733-smp-cached-diagnostic.elf'},

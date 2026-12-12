@@ -80,7 +80,7 @@ GATE_RUNS = [[
     '--walk', '{build:ret-radio-scan}', '--walk', '{build:ret-bluetooth-check}',
     '--walk', '{build:ret-ssh-shell}',
     '--walk', '{build:ret-walks-cached}', '--walk', '{build:ret-walks-uncached}',
-    '--walk', '{build:storage-read}', '--walk', '{build:a733-applications}',
+    '--walk', '{build:storage-read}', '--walk', '{build:a733-applications}', '--walk', '{build:di301}',
     '--walk', '{build:cpu-reliability-model}',
     '--output', '{output}']]
 CHECK_INPUTS = ('patches/freertos-smp-asm.patch', 'patches/freertos-mask-returns.patch', 'patches/freertos-latency-asm.patch',
