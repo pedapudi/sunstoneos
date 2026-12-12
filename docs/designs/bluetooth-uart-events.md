@@ -107,6 +107,27 @@ The shared radio owner uses plain `a733_mmio_read32` and `a733_mmio_write32`
 inside its UART1 register callbacks and issues `a733_mmio_dsb_sy()` at setup,
 teardown, and `serve()` / GIC boundaries.
 
+### UART1 FIFO CPU floor under polled MMIO
+
+The `a733_uart.c` FIFO loop checks line status before every received byte
+(`LSR` at `0x02501014`, then `RBR` at `0x02501000`) and FIFO space before
+every transmitted byte (`USR` at `0x0250107c`, then `THR` at `0x02501000`),
+matching the Linux `sunxi-uart-ng` receive sequence. Each byte therefore
+executes two synchronous `Device-nGnRnE` APB accesses across the A733
+interconnect to `APB_UART` (50 MHz, 20 ns bus cycle at 3.125 Mbaud). Each
+synchronous APB round trip takes about 165–170 ns (8 to 8.5 APB cycles),
+setting a hardware MMIO floor of about 330–340 ns/byte for two accesses per
+byte.
+
+The inner loop caches callback pointers, register addresses, mode flags and
+running counts in registers across calls, leaving roughly 15–25 ns/byte of
+indirect-call and loop instructions plus 5–7 ns/byte of amortized per-burst
+setup (`IIR` read, deadline checks and the trailing empty `LSR` read). Total
+FIFO CPU time therefore sits near 345–370 ns/byte (about 9% of Core 0 at
+252 kB/s Classic SPP and about 5% at 135 kB/s LE). Going below the
+330–340 ns/byte synchronous APB floor requires UART1 DMA (DMA request 15)
+rather than CPU loop tuning.
+
 Command, ACL and SCO publication arms transmitter-empty interrupts directly.
 A command created after the transport pass can therefore produce its next
 owner event. No scheduler tick is needed to discover it.
@@ -225,7 +246,8 @@ to the CPU time totals. For a Classic session the owner timings cover ACL
 record dispatch. The LE fixture also measures application delivery.
 
 In the measurement build the central Bluetooth fixture requests a 7.5 ms
-connection interval and reads notifications as they arrive. The scan and
+connection interval (or an explicit minimum/maximum interval override) and
+reads notifications as they arrive. The scan and
 notification latency starts when H4 finishes framing the last packet that
 caused the application event. The application samples the counter when it
 takes that event. This measures timestamped events from framing through
@@ -233,6 +255,14 @@ application receipt. Radio airtime and waiting for the UART to deliver the
 packet occur before the timestamp. The ATT receive store appends a timestamp
 to the completed PDU and reserves timestamp memory beside its ordinary
 payload budget.
+
+In stream-exact mode (`SS_BLE_MEASURE_STREAM_EXACT`), the central fixture also
+records LE pacing telemetry: receive connection-event count (splitting
+consecutive packets separated by at least 2.5 ms), maximum packets per event,
+mean and maximum inter-packet spacing within and across events, and transmit
+pacing from `ss_ble_tx_pacing` (`Number Of Completed Packets` event count,
+completed packet count, zero-credit stalls in `bt_le`, and busy client-slot
+stalls in the Bluetooth owner).
 
 The linker maps quantify the native Bluetooth code and static writable
 memory. Instruction bytes sum the Bluetooth owner, its protocol objects
@@ -460,19 +490,32 @@ and integer-packet truncation:
 
 At the AIC8800D80's enforced 13.75 ms interval, 10 packets require `13,770 µs`
 and cannot fit; 9 packets (`159,709 B/s`) is the hard physical limit and 8
-packets (`141,964 B/s`) is the practical ceiling with a 2.76 ms guard.
+packets (`141,964 B/s`) is the ceiling with a 2.76 ms fixed guard.
 Board run `1796982443528697982-34595b42` at 13.75 ms delivered `135,213 B/s`
-RX (7.62 packets/event) and `131,877 B/s` TX (7.43 packets/event), within
-5 to 7% of the 8-packet/event mark. At 50 ms (`1796981362451654746-ee590f71`),
-200-byte notifications delivered `157,222 B/s`, which is 95.6% of their
-164,474 B/s continuous 2M PHY ceiling.
+RX (7.62 packets/event) and `131,877 B/s` TX (7.43 packets/event).
 
-At 3.125 Mbaud, **the LE 2M air interface binds both directions**
-(`159,709 B/s` at 13.75 ms, up to `175,288 B/s` continuous, versus
-`297,852 B/s` on UART1). The controller's 14 LE ACL buffers hold 19.5 ms of
-2M air time (`14 × 1,392 µs`), while UART1 refills each 256-byte packet in
-`819 µs`, so TX buffers do not starve when the host feeds UART1 without
-half-duplex RX stalls.
+The fixed-guard column in the table above assumes the controller and peer fill
+each connection event up to a constant 2–3 ms guard independent of `T_CI`.
+When a controller enforces a proportional air-time duty cycle or per-packet
+scheduling overhead, or when the peer paces writes/notifications through a
+high-level host stack (such as BlueZ D-Bus per-packet signals and method
+calls), sustained throughput stays near 74–80% of the continuous 2M ceiling
+(about 130–140 kB/s, or 1.75–1.88 ms/packet) even at 50 ms instead of climbing
+to 165 kB/s. Entry `1796981362451654746-ee590f71` (`157,222 B/s` for 100
+200-byte notifications) predates `interval_summary` recording, so its active
+connection interval is unknown, and its short 100-packet first-to-last window
+omits the trailing inter-event idle gap while dividing all 100 packets by 99
+inter-packet intervals. The `pacing` telemetry in `apps/bluetooth-check`
+distinguishes these mechanisms on the board by reporting within-event packet
+spacing, inter-event idle gaps, packets per event, and TX controller credit
+stalls directly.
+
+At 3.125 Mbaud, **the LE 2M air interface and link-layer/peer pacing bind both
+directions** (below the `159,709 B/s` 13.75 ms physical limit and `175,288 B/s`
+continuous 2M limit, versus `297,852 B/s` on UART1). The controller's 14 LE
+ACL buffers hold 19.5 ms of 2M air time (`14 × 1,392 µs`), while UART1 refills
+each 256-byte packet in `819 µs`, so TX buffers do not starve when the host
+feeds UART1 without half-duplex RX stalls.
 
 ### Summary of binding limits at 3.125 Mbaud
 
@@ -481,9 +524,9 @@ half-duplex RX stalls.
 | Classic SPP RX (`N1 = 1,012`, 3-DH5) | 307,936 B/s | 269,867 B/s | BR/EDR 3-DH5 air |
 | Classic SPP TX (`N1 = 1,012`, 3-DH5) | 308,236 B/s | 269,867 B/s | BR/EDR 3-DH5 air |
 | Classic SPP RX (`N1 = 667`, 2-DH5) | 302,522 B/s | 177,867 B/s | BR/EDR 2-DH5 air |
-| LE 2M RX / TX, 244 B ATT, 13.75 ms | 297,852 B/s | 159,709 B/s (9 pkts) / 141,964 B/s (8 pkts) | LE 2M air at 13.75 ms |
-| LE 2M RX / TX, 244 B ATT, 50.00 ms | 297,852 B/s | 170,800 B/s (35 pkts) / 165,920 B/s (34 pkts) | LE 2M air at 50 ms |
-| LE 2M RX, 200 B ATT, 50.00 ms | 294,811 B/s | 164,474 B/s (continuous) / 156,000 B/s (39 pkts) | LE 2M air |
+| LE 2M RX / TX, 244 B ATT, 13.75 ms | 297,852 B/s | 159,709 B/s (9 pkts) / 141,964 B/s (8 pkts) | LE 2M air / controller & peer pacing |
+| LE 2M RX / TX, 244 B ATT, 50.00 ms | 297,852 B/s | 175,288 B/s (continuous) / 165,920 B/s (fixed 2 ms guard) | LE 2M controller / peer pacing (~130–140 kB/s observed) |
+| LE 2M RX, 200 B ATT, continuous | 294,811 B/s | 164,474 B/s | LE 2M air |
 
 ## Host checks cover idle waits and retained failure
 
