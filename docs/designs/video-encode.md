@@ -102,6 +102,16 @@ For JPEG the owner writes the 623-byte header before it starts the device
 and appends the end-of-image marker after completion. The caller can
 request a SHA-256 digest of the file.
 
+The JPEG register executor selects the encoder in the shared TOP block and
+pulses bit 24 of TOP+4. Before triggering, it clears observed stale status
+and requires clean low status bits. Completion requires a fresh low nibble
+of 1 and a nonempty, byte-aligned entropy stream with room for the end
+marker. The CPU supplies the header and 128 reciprocal quantization words.
+The device writes the entropy stream through IOMMU master 3. The
+[reference manifest](../vendor-firmware/jpeg-encode-sources.json) pins the
+effective A733 libraries used for the host instruction trace. No vendor
+library executes in the OS.
+
 ## Board stages
 
 Stage 1 is one run of the `venc-check` image (`-DSUNSTONE_APPLICATION=venc-check`) on a board with the session grant of the

@@ -5,7 +5,7 @@
  * JpegInit/JpegEncEncode/jpeg_set_quant_tbl. Standard Huffman tables and quality
  * scaling originate in the Independent JPEG Group specification/implementation.
  * This file contains format data; the foreign codec library is not linked.
- * Provenance and preserved original notices: apps/jpeg-encode/sources.json. */
+ * Provenance and preserved original notices: docs/vendor-firmware/jpeg-encode-sources.json. */
 #include "a733_video_jpeg_encode.h"
 const uint8_t a733_jpeg_encode_header[A733_JPEG_ENCODE_HEADER_BYTES]={
  0xff,0xd8,0xff,0xe0,0x00,0x10,0x4a,0x46,0x49,0x46,0x00,0x01,0x01,0x00,0x00,0x01,

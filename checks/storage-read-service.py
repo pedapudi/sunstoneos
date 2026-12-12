@@ -2,14 +2,28 @@
 """New two-client SD0 composition cases against one actual native image."""
 import argparse,copy,hashlib,importlib.util,json,struct
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from elftools.elf.elffile import ELFFile
 from unicorn import UC_HOOK_MEM_WRITE
 from unicorn.arm64_const import UC_ARM64_REG_X0
 ROOT=Path(__file__).resolve().parents[1]
-GATE_RUNS = [['--image', '{elf:storage-read-p1}', '--session', '{session:storage-read-p1}', '--output', '{output}']]
+GATE_RUNS = [['--image', '{elf:storage-read}', '--output', '{output}']]
 def module(name,path):
  s=importlib.util.spec_from_file_location(name,path);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);return m
 base=module('storage_read_service_model',ROOT/'checks/storage-read-native.py')
+
+
+def default_session(image, output):
+    """Build the 25 MHz PIO session from the identity of the shared SD0 image."""
+    fixture = module('storage_read_fixture', ROOT / 'checks/storage-read-fixture.py')
+    output.parent.mkdir(parents=True, exist_ok=True)
+    session = output.with_name(output.name + '-session.bin')
+    with TemporaryDirectory(dir=output.parent) as scratch:
+        template, _ = fixture.produce(image, Path(scratch) / 'fixture', sd_profile=1)
+        session.write_bytes(template.read_bytes())
+    return session
+
+
 class Machine(base.Machine):
  def __init__(self,image,session,byte_addressed=False):
   self.current=1;self.present=True;self.incoming=bytearray();self.dirty=set();self.created=[];self.byte_addressed=byte_addressed
@@ -258,6 +272,7 @@ def run(image,session,out,cases=None):
  return results
 if __name__=='__main__':
  p=argparse.ArgumentParser(description=__doc__)
- for n in ('image','session','output'):p.add_argument('--'+n,type=Path,required=True)
+ for n in ('image','output'):p.add_argument('--'+n,type=Path,required=True)
+ p.add_argument('--session',type=Path,help='override the modeled 25 MHz PIO session')
  p.add_argument('--case',action='append',choices=['two-clients-repeat', 'ranges-identity', 'max-ticket-exhaustion', 'queued-cancel-retains-active', 'removal-permanent', 'usb-partial-cancel-terminal', 'usb-retention-overrides-rejection', 'usb-fragmentation-ack-reuse', 'usb-disconnect-retains', 'unread-deadline', 'byte-addressed-read'])
- a=p.parse_args();run(a.image,a.session,a.output,a.case)
+ a=p.parse_args();run(a.image,a.session or default_session(a.image,a.output),a.output,a.case)
