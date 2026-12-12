@@ -612,7 +612,7 @@
     AND x0, x0, 255
  #endif
  savefuncontextgpregs
-@@ -1108,15 +1195,18 @@
+@@ -1108,18 +1195,22 @@
  ERET
  
  Exit_IRQ_No_Context_Switch:
@@ -635,6 +635,6 @@
  
  ERET
 +   .size FreeRTOS_IRQ_Handler, .-FreeRTOS_IRQ_Handler
-
+ 
  /******************************************************************************
   * If the application provides an implementation of vApplicationIRQHandler(),
