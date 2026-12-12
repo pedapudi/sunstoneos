@@ -15,7 +15,7 @@ CHECK_INPUTS = [
     'drivers/bluetooth/bt_le_security.c',
     'drivers/storage/fat32_rw.c',
     'drivers/storage/sunstone_fs.c',
-    'apps/bluetooth-hid-check/bond_card.c',
+    'apps/bluetooth-check/bond_card.c',
     'include/sunstone_ble.h',
     'include/sunstone_bonds.h',
     'drivers/bluetooth/bt_bond_record.h',
@@ -27,7 +27,7 @@ CHECK_INPUTS = [
     'include/fat32_dir.h',
     'include/sunstone_storage.h',
     'include/sunstone_app.h',
-    'apps/bluetooth-hid-check/bond_card.h',
+    'apps/bluetooth-check/bond_card.h',
 ]
 SOURCES = [name for name in CHECK_INPUTS if name.endswith('.c')]
 GATE_RUNS = [['--output', '{output}']]
@@ -41,7 +41,7 @@ def main():
     binary = out / 'bt-bond-file'
     subprocess.run([str(harness.CLANG), '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                     *harness.SANITIZE, '-ffunction-sections', '-fdata-sections',
-                    '-I', str(ROOT / 'include'), '-I', str(ROOT / 'apps/bluetooth-hid-check'),
+                    '-I', str(ROOT / 'include'), '-I', str(ROOT / 'apps/bluetooth-check'),
                     *(str(ROOT / name) for name in SOURCES), '-Wl,--gc-sections', '-o', str(binary)], check=True)
 
     first, sectors = 2048, 73728

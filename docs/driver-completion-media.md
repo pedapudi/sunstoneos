@@ -58,7 +58,7 @@ manifests supply their revision, URL, hash and license.
 | HDMI | `hdmi-research/kernel/bsp/drivers/drm/sunxi_device/hardware/lowlevel_hdmi20/` | [HDMI source pins](../sources.lock.json) |
 | DP | `displayport-native/bsp/drivers/` | [DisplayPort manifest](../apps/displayport/sources.json) |
 | Cedrus | `hevc-decode/cedrus_regs.h`, `hevc-decode/cedrus_h265.c`, `h264-native/cedrus_h264.c` | [HEVC manifest](../apps/hevc/sources.json), [H.264 manifest](../apps/h264/sources.json) |
-| Encoder | Binary-derived register inventories and source comparison | [JPEG encoder manifest](../apps/jpeg-encode/sources.json), [H.264 encoder manifest](../apps/h264-encode/sources.json) |
+| Encoder | Binary-derived register inventories and source comparison | [JPEG encoder manifest](vendor-firmware/jpeg-encode-sources.json), [H.264 encoder manifest](../apps/h264-encode/sources.json) |
 | DE | Display `sunxi_device/hardware/lowlevel_de/de_top.c` | [Display source pins](../sources.lock.json) |
 | G2D | `g2d-assessment-20261020/g2d_rcq/` | [G2D manifest](../apps/g2d/sources.json) |
 | DI | `deinterlace-native/bsp/drivers/di/drv_div3x/lowlevel_v3x/di301/` | [DI manifest](../apps/deinterlace/sources.json) |

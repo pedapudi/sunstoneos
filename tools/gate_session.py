@@ -18,7 +18,6 @@ cannot build the session and the gate then fails the step, naming it.
 import argparse
 import importlib.util
 from pathlib import Path
-import re
 import sys
 import tempfile
 from unittest.mock import patch
@@ -74,9 +73,7 @@ def storage_read_session(image, scratch):
     fixture = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fixture)
     out = Path(scratch) / 'storage-read-fixture'
-    # storage-read images named -pN run the fixture at SD profile N (the image directory carries the name); the default is profile 2.
-    named = re.search(r'storage-read-p([0-3])', str(image))
-    fixture.produce(image, out, False, int(named.group(1)) if named else 2)
+    fixture.produce(image, out, sd_profile=2)
     return (out / 'session-template.bin').read_bytes()
 
 

@@ -106,7 +106,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-125 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+136 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -235,4 +235,15 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1797067569177808947-3d64debb` | 2026-12-12 | 3-1 | `54cb72b72dac` | returned | passed | run_total 38.64 s, ce_blocks 13, ce_irqs 13, ce_wait_wakes 26, ce_wait_timer_wakes 13, us_connect 2510.8 ms, recovered_rate 270.6 Mbit/s |
 | `1797069951820872309-c254d72e` | 2026-12-12 | 3-1 | `5b3165b59fda` | returned | passed | run_total 26.13 s, board_rx 78300 B/s, board_tx 114600 B/s, rx_burst_max 34, rx_events 13, peer_notify_span 7.55 ms |
 | `1797069995039799976-bf3625f4` | 2026-12-12 | 3-1 | `5b3165b59fda` | returned | passed | run_total 26.077 s, board_rx 117200 B/s, board_tx 134800 B/s, rx_burst_max 8, rx_events 36 |
+| `1797105496821574074-2d6e29d8` | 2026-12-12 | 3-3 | `93a4cb851b8e` | returned | passed | run_total 25.725 s, peer_reads 4, peer_matching_writes 1, peer_notifications_sent 100, peer_disconnections 1 |
+| `1797105603368711396-385e2977` | 2026-12-12 | 3-3 | `93a4cb851b8e` | returned | passed | run_total 30.262 s, peer_hid_links 2, peer_reports_sent 4 |
+| `1797105711771443562-cdac0474` | 2026-12-12 | 3-1 | `93a4cb851b8e` | returned | passed | run_total 55.148 s, matching_writes 1 |
+| `1797105741838417981-75a96d3b` | 2026-12-12 | 3-3 | `93a4cb851b8e` | returned | passed | run_total 25.081 s, peak_links 2, overlapping_operation_rounds 3, read_bytes_per_peer 300 |
+| `1797105822327007436-fc37f1b4` | 2026-12-12 | 3-3 | `93a4cb851b8e` | returned | passed | run_total 24.49 s |
+| `1797105889107150935-016fd971` | 2026-12-12 | 3-3 | `93a4cb851b8e` | returned | passed | run_total 35.119 s, exact_serial_receive_bytes 524288 |
+| `1797105960151082615-613dba7f` | 2026-12-12 | 3-3 | `93a4cb851b8e` | returned | passed | run_total 24.533 s |
+| `1797106016928408090-742e4dd4` | 2026-12-12 | 3-3 | `93a4cb851b8e` | returned | passed | run_total 33.53 s, sbc_frames 4, sbc_bytes 332 |
+| `1797106080284418109-3dc2f355` | 2026-12-12 | 3-3 | `93a4cb851b8e` | returned | passed | run_total 26.133 s |
+| `1797106130390980930-76974796` | 2026-12-12 | 3-3 | `93a4cb851b8e` | returned | passed | run_total 33.919 s, tone_hz 500 Hz, capture_samples 512, capture_sample_rate 8000 Hz, capture_packets_lost 0 |
+| `1797106193970173734-154be66d` | 2026-12-12 | 3-3 | `93a4cb851b8e` | returned | passed | run_total 24.101 s, receive_bytes 65536, transmit_bytes 65536 |
 <!-- evidence-table:end -->

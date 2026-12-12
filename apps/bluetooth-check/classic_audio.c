@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include "cases.h"
 #include "sunstone_app.h"
 #include "sunstone_ble.h"
 #include "sunstone_classic.h"
@@ -9,8 +10,8 @@
  * connection, configuration, one media result and disconnection must fit. */
 enum { MEDIA_PAYLOAD_BYTES = 672 - SS_CLASSIC_AUDIO_HEADER, MEDIA_EVENTS = 6 };
 /* One link holds two AVDTP channels, an AVRCP channel and a local SDP channel. */
-SS_BLUETOOTH_CLASSIC_PROFILES(1, 4, 1, SS_CLASSIC_A2DP_SOURCE | SS_CLASSIC_A2DP_SINK |
-                              SS_CLASSIC_AVRCP, MEDIA_EVENTS, MEDIA_PAYLOAD_BYTES);
+SS_BLUETOOTH_CLASSIC_SYNC_PROFILES_TX_NAMED(bt_check_classic_audio_declaration,
+    1, 4, 0, 1, SS_CLASSIC_A2DP_SOURCE | SS_CLASSIC_A2DP_SINK | SS_CLASSIC_AVRCP, MEDIA_EVENTS, MEDIA_EVENTS, MEDIA_PAYLOAD_BYTES);
 /* One AVDTP response interval, two L2CAP channel closes and the ACL close. */
 #define CLOSE_US (UINT64_C(6000000) + 3 * UINT64_C(1000000))
 enum { CONFIGURATION_BYTES = 4, AVRCP_PLAY = 0x44 };
@@ -33,11 +34,6 @@ _Static_assert(sizeof(struct fixture_result) == 80, "host result");
 static uint64_t now(void)
 {
     return ss_counter_ticks() / 24u;
-}
-
-void bluetooth_classic_audio_check_init(void)
-{
-    ss_main_task(2, 16384, SS_CORE(2));
 }
 
 static unsigned event_status(struct fixture_result *out, const struct ss_classic_event *event,
@@ -116,7 +112,7 @@ static int complete(const struct fixture_result *out, size_t bytes)
     }
 }
 
-void bluetooth_classic_audio_check_main(const struct ss_grant *grant)
+void bt_check_classic_audio_run(const struct ss_grant *grant)
 {
     struct fixture_result out = {0};
     const uint64_t started = now();

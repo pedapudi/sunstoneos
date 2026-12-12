@@ -882,8 +882,7 @@ The gpu-display and hdmi-audio applications already run eight passes per tick.
    `CFG_TUD_VENDOR_RX_NEED_ZLP=1`. That option requires the host to end every
    request whose length is a multiple of 512 with a zero-length packet, a
    protocol change for `tools/usb-mimus.py` and the other host tools. Larger
-   transmit transfers also need the 512-byte caps removed from
-   [apps/jpeg-encode/usb0.c](../../apps/jpeg-encode/usb0.c) and
+   transmit transfers also need the 512-byte cap removed from
    [apps/h264-encode/usb0.c](../../apps/h264-encode/usb0.c).
 4. **Double buffering.** Setting DPB allows at most two packets per poll and
    needs driver changes that are untested. It helps only after step 1.

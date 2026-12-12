@@ -1,7 +1,9 @@
 # Setting up a board: names, networks, keys and a login
 
-Names, discovery and bench login are board-qualified. Stage 3 card
-configuration is implemented and host-tested. Card setup uses
+Names, discovery and bench login are board-qualified. The write-capable radio
+image joins from the card and creates its SSH host key on first boot. The
+[stage 3 evidence](../evidence/board-setup.jsonl) records the public fingerprint
+for the stage 4 repeat-boot check. Card setup uses
 the SSH server ([ssh.md](ssh.md)), the Wi-Fi credential record
 ([wifi-credentials.md](../wifi-credentials.md)), Bluetooth bond files
 ([include/sunstone_bonds.h](../../include/sunstone_bonds.h)) and autonomous
@@ -169,5 +171,5 @@ Each stage is one deliverable, gated once and run on the board once.
    applied immediately. Board check: join a second network from the shell,
    reboot, the board rejoins it; pair a device, reboot, the bond restores.
 
-Stages 1 and 2 serve the bench today. Stage 3 precedes 4 because the resident
-image reads its configuration from the card.
+Stages 1 through 3 serve the bench. The stage 4 resident image uses the same
+card configuration.

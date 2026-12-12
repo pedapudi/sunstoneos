@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include "cases.h"
 #ifdef BLUETOOTH_HID_CARD_BONDS
 #include "bond_card.h"
 #include "sunstone_bonds.h"
@@ -47,7 +48,7 @@ static struct ss_ble_attribute attributes[] = {
 
 /* One connection at a time. Discovery uses the service UUID filter. The two HID
  * reports and the GATT records from one full ATT response fit the event ring. */
-SS_BLE_DECLARE_SECURE_SERVER(SS_BLE_CENTRAL | SS_BLE_PERIPHERAL, 1, 16, 0, 64, attributes,
+SS_BLE_DECLARE_SECURE_SERVER_NAMED(bt_check_hid_declaration, SS_BLE_CENTRAL | SS_BLE_PERIPHERAL, 1, 16, 0, 64, attributes,
                              SS_BLE_NO_INPUT_NO_OUTPUT, 1);
 
 enum stage {
@@ -479,12 +480,7 @@ static int card_run(const struct ss_span *bounds, int restore)
 }
 #endif
 
-void bluetooth_hid_check_init(void)
-{
-    ss_main_task(2, 16384, SS_CORE(2));
-}
-
-void bluetooth_hid_check_main(const struct ss_grant *grant)
+void bt_check_hid_run(const struct ss_grant *grant)
 {
     const uint64_t started = now();
     if (!grant || grant->finish_by_us <= started + CLOSE_RESERVE_US ||

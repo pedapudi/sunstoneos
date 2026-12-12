@@ -8,11 +8,10 @@ clock/reset providers, decoder IOMMU mappings, guarded buffers and copied USB
 output, and decodes sequences of up to eight images in one session. Its central
 image links and focused software checks pass. Physical
 decoding, memory confinement, completion and numerical conformance remain
-unqualified. The [native JPEG encoder](jpeg-encode-native.md) now implements a
-one-job VGA NV12/quality75 path with authenticated upload and retained copied
-JPEG output. The [native H.264 encoder](h264-encode-native.md) implements a retained
-VGA NV12 Baseline sequence of one IDR and up to 29 P pictures at fixed QP 26,
-with caller upload and indexed copied AnnexB output. Focused models pass; physical encoding remains unqualified.
+unqualified for that standalone decoder. The returning
+[OS encoder](designs/video-encode.md) serves JPEG from NV12 and produces
+H.264 streams. The [video status](status/video.md) lists board qualification
+by codec, image size and operation.
 
 This document is for engineers implementing FreeRTOS device drivers. A video
 engine (VE) contains several codec register groups. An IOMMU master identifies a

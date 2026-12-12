@@ -4,7 +4,7 @@ import argparse,hashlib,importlib.util,json,struct
 from pathlib import Path
 from elftools.elf.elffile import ELFFile
 ROOT=Path(__file__).resolve().parents[1]
-GATE_RUNS = [['--image', '{elf:storage-read-p1}', '--session', '{session:storage-read-p1}', '--output', '{output}']]
+GATE_RUNS = [['--image', '{elf:storage-read}', '--output', '{output}']]
 def module(name,path):
  s=importlib.util.spec_from_file_location(name,path);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);return m
 service=module('sd_modes_service',ROOT/'checks/storage-read-service.py')
@@ -181,4 +181,14 @@ def run(image,sessions,out,early_only=False,layout_only=False,board_live_only=Fa
  (out/'result.json').write_text(json.dumps({'image_sha256':hashlib.sha256(image.read_bytes()).hexdigest(),'cases':results,'scope':('Actual linked board_live loads with healthy, fatal and expired shared-board fields, using current DWARF layout. Counter hooked; no controller/protocol tests repeated.' if board_live_only else 'Current linked board embedding layout, actual native client and USB0 fragmented request/copy/TX callback/ack; provider returns, card/MMIO/time/scheduling modeled. No host HID execution, CPU/startup or physical qualification.' if layout_only else 'Actual linked session/start and copied API before construction and after early mapping failure; board/provider/time/scheduling hooks modeled. No card commands, startup or physical qualification.' if early_only else 'Actual linked owner/core/native filter, session/parser and two copied clients; shared provider returns, MMIO/card/time/scheduling modeled. No startup or physical qualification.')},indent=2)+'\n')
  print('Current linked board liveness layout passed.' if board_live_only else 'Current linked SD/client/USB0 layout composition passed.' if layout_only else 'Actual native early copied diagnostics passed.' if early_only else 'Actual native SD4 default/HS negotiation and native/USB repeated copied reads passed.')
 if __name__=='__main__':
- p=argparse.ArgumentParser(description=__doc__);p.add_argument('--image',type=Path,required=True);p.add_argument('--session',type=Path,action='append',required=True);p.add_argument('--output',type=Path,required=True);p.add_argument('--early-copy-only',action='store_true');p.add_argument('--layout-only',action='store_true');p.add_argument('--board-live-only',action='store_true');a=p.parse_args();assert sum((a.layout_only,a.early_copy_only,a.board_live_only))<=1;run(a.image,a.session,a.output,a.early_copy_only,a.layout_only,a.board_live_only)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--image', type=Path, required=True)
+    parser.add_argument('--session', type=Path, action='append', help='override the modeled 25 MHz PIO session')
+    parser.add_argument('--output', type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--early-copy-only', action='store_true')
+    mode.add_argument('--layout-only', action='store_true')
+    mode.add_argument('--board-live-only', action='store_true')
+    args = parser.parse_args()
+    sessions = args.session or [service.default_session(args.image, args.output)]
+    run(args.image, sessions, args.output, args.early_copy_only, args.layout_only, args.board_live_only)

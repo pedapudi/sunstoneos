@@ -4,6 +4,8 @@
 
 #include <stdint.h>
 struct bt_hci;
+struct ss_bluetooth_classic;
+extern const struct ss_bluetooth_classic *os_classic_declaration;
 
 int os_classic_selected(void);
 int os_classic_hfp_selected(void);

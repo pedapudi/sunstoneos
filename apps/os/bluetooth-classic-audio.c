@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "sunstone_stack_callbacks.h"
+#include "bluetooth-classic.h"
 #include "bluetooth-classic-audio.h"
 #include "bt_avdtp.h"
 #include "bt_avrcp.h"
@@ -54,7 +55,7 @@ static int announce(const struct bt_avdtp *avdtp)
     if (avdtp && !audio.configured) {
         const size_t mtu = bt_avdtp_media_mtu(avdtp);
         const size_t payload = mtu > SS_CLASSIC_AUDIO_HEADER ? mtu - SS_CLASSIC_AUDIO_HEADER : 0;
-        const unsigned declared = ss_bluetooth_classic.payload_bytes;
+        const unsigned declared = os_classic_declaration->payload_bytes;
         const unsigned maximum = payload < declared ? (unsigned)payload : declared;
         const int r = SS_STACK_LOAD(classic_audio.publish, audio.publish)(SS_CLASSIC_AUDIO_CONFIG, maximum, 0,
                                     avdtp->configuration, sizeof(avdtp->configuration));
@@ -104,7 +105,7 @@ int os_classic_audio_init(struct bt_l2cap *lower,
                           int (*publish)(enum ss_classic_event_type, unsigned, unsigned, const void *, size_t),
                           int (*authorize)(void *, uint64_t, uint16_t, unsigned), void *context)
 {
-    const struct ss_bluetooth_classic *d = &ss_bluetooth_classic;
+    const struct ss_bluetooth_classic *d = os_classic_declaration;
     if (audio.lower || !lower || !publish || !authorize || !d->links)
         return -1;
     audio.lower = lower;
@@ -172,7 +173,7 @@ int os_classic_audio_begin(unsigned profile, uint64_t link, const uint8_t endpoi
         if (bt_sdp_server_init_audio(&audio.sdp, audio.lower, &record, audio.lower->timeout_us,
                                      audio.lower->ertx_us, SS_STACK_BIND(bt_sdp_server.policy, policy),
                                      NULL, audio.sessions,
-                                     ss_bluetooth_classic.links) != 1)
+                                     os_classic_declaration->links) != 1)
             return -1;
         audio.profile = profile;
         audio.link = link;
