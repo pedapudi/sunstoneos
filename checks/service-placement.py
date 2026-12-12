@@ -70,6 +70,8 @@ CORE0 = {
 RADIO = {
     'os_radio_irq': 'a733_radio_events_begin requires the owner on the route\'s core; apps/os/main.patch pins the owner to '
                     'A733_SMP_NETWORK_CORE, the core of the route',
+    'os_ce_irq': 'the crypto engine belongs to the radio service (apps/os/ce_probe.c) and runs in the radio owner task; '
+                 'routing INTID 200 to A733_SMP_NETWORK_CORE keeps completion notifications on the owner\'s core',
     'os_bluetooth_irq': 'the Bluetooth controller service runs on the radio owner; its line goes to the radio owner\'s core, '
                         'so the handler\'s notification never crosses cores',
     'os_uart1_irq': 'UART1 in an image that links both owners: the Bluetooth service on the radio owner, or the headset, '

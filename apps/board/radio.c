@@ -13,7 +13,10 @@
 extern void os_ce_entropy_begin(void) __attribute__((weak));
 extern void os_ce_entropy_step(void) __attribute__((weak));
 extern int os_ce_entropy_ready(void) __attribute__((weak));
-extern int os_ce_entropy_pending(void) __attribute__((weak));
+extern int os_ce_entropy_prepare(uint64_t *until) __attribute__((weak));
+extern int os_ce_entropy_waiting(void) __attribute__((weak));
+extern void os_ce_entropy_note_wake(int deadline_expired) __attribute__((weak));
+extern void os_ce_entropy_stats(unsigned *blocks,unsigned *irqs,unsigned *wait_wakes,unsigned *wait_deadline_wakes) __attribute__((weak));
 extern int os_ce_entropy_failed(void) __attribute__((weak));
 extern int os_ce_entropy_bytes(void *,uint8_t *,size_t) __attribute__((weak));
 extern void os_ce_entropy_wipe(void) __attribute__((weak));
@@ -242,11 +245,19 @@ static int event_work(void *cookie)
     if(!stopping&&r->sample_due){if(r->sample_due<=now){r->wake_cause=3;return 1;}until=event_min(until,r->sample_due);}
     if(!stopping&&r->recover_backoff_until){if(r->recover_backoff_until<=now){r->wake_cause=6;return 1;}until=event_min(until,r->recover_backoff_until);}
     if(!stopping&&r->recover&&r->recover_step_deadline){if(r->recover_step_deadline<=now){r->wake_cause=6;return 1;}until=event_min(until,r->recover_step_deadline);}
-    /* An in-flight CE TRNG refill has a 2 s engine deadline; wake on a short cadence until it completes. */
-    if(!stopping&&r->config.associate&&r->stage!=SHUTTING_DOWN&&r->stage!=DOWN&&
-       os_ce_entropy_pending&&os_ce_entropy_pending()){
-        if(now>UINT64_MAX-50u)return -1;
-        until=event_min(until,now+50u);
+    /* An in-flight CE TRNG task is driven by its completion interrupt (INTID 200); prepare returns
+     * 1 when software work or a completed block is ready now, 0 with until bounded by the 2 s CE
+     * deadline while waiting on hardware, or -1 on a GIC/engine fault. */
+    if(!stopping&&(r->config.associate||r->config.entropy_only)&&r->stage!=SHUTTING_DOWN&&r->stage!=DOWN&&
+       os_ce_entropy_prepare){
+        const int ce_ready=os_ce_entropy_prepare(&until);
+        if(ce_ready){r->wake_cause=12;return ce_ready;}
+    }
+    if(!stopping&&r->config.entropy_only&&os_ce_entropy_waiting&&os_ce_entropy_waiting()){
+        if(until<=now){r->wake_cause=6;return 1;}
+        r->event_until=until;
+        {const int c=certify(os_radio_owner_blocked_until,until);if(c){r->wake_cause=4;return c>0?1:-1;}}
+        return 0;
     }
     if(stopping&&r->stage!=DOWN&&!a733_radio_platform_clean(p))until=event_min(until,p->deadline);
     /* The publisher always knows this immutable owner handle. Registering
@@ -605,7 +616,11 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
         A733_PROFILE_BEGIN(prepared);
         const int work=event_work(r);
         A733_PROFILE_END(A733_PROFILE_EVENT_WORK,prepared);
-        const int woke=work<0?0:work?1:sunstone_deadline_wait_until(r->event_until)!=SUNSTONE_DEADLINE_ERROR;
+        const int ce_wait=!work&&os_ce_entropy_waiting&&os_ce_entropy_waiting();
+        const int wait_result=work?SUNSTONE_DEADLINE_NOTIFIED:sunstone_deadline_wait_until(r->event_until);
+        if(ce_wait&&wait_result!=SUNSTONE_DEADLINE_ERROR&&os_ce_entropy_note_wake)
+            os_ce_entropy_note_wake(wait_result==SUNSTONE_DEADLINE_EXPIRED);
+        const int woke=work<0?0:work?1:wait_result!=SUNSTONE_DEADLINE_ERROR;
         const unsigned cause=work?1u:0u;
         const uint64_t running=sunstone_deadline_now_us(),irq=atomic_exchange_explicit(&r->events.irq_us,0,memory_order_relaxed);
         radio_timeline_log(r->timeline,RADIO_TL_WAKE,(irq&&irq>=blocked&&irq<=running)|(cause&7u)<<1,
@@ -624,8 +639,10 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
     int work=event_work(r);
     if(work)return work;
     const uint64_t blocked=sunstone_deadline_now_us();
+    const int ce_wait=os_ce_entropy_waiting&&os_ce_entropy_waiting();
     int result=sunstone_deadline_wait_until(r->event_until);
     if(result==SUNSTONE_DEADLINE_ERROR)return -1;
+    if(ce_wait&&os_ce_entropy_note_wake)os_ce_entropy_note_wake(result==SUNSTONE_DEADLINE_EXPIRED);
     const uint64_t running=sunstone_deadline_now_us(),irq=atomic_exchange_explicit(&r->events.irq_us,0,memory_order_relaxed);
     if(irq&&irq>=blocked&&irq<=running&&!r->platform.stop_requested&&!r->platform.aborting&&
        r->session.transport.initialized&&!r->session.transport.pending)
@@ -920,6 +937,15 @@ static void assoc_update(struct board_radio *r)
     a->flags|=1u; /* the entropy is unqualified: bring-up only */
     if(r->session.wifi.band_5g)a->flags|=128u; /* the firmware's stack-start confirmation offers 5 GHz */
     if(r->cand_found)a->flags=(a->flags&~(3u<<9))|(uint32_t)r->cand_width<<9;
+    if(os_ce_entropy_stats){
+        unsigned blocks=0,irqs=0,wakes=0,deadlines=0;
+        os_ce_entropy_stats(&blocks,&irqs,&wakes,&deadlines);
+        if(blocks>31u)blocks=31u;
+        if(irqs>31u)irqs=31u;
+        if(wakes>31u)wakes=31u;
+        if(deadlines>31u)deadlines=31u;
+        a->flags=(a->flags&0x7ffu)|(1u<<11)|(blocks<<12)|(irqs<<17)|(wakes<<22)|(deadlines<<27);
+    }
     a->link=(uint32_t)r->session.wifi.link;a->status=r->session.wifi.station_event.status;
     a->supplicant=(uint32_t)r->session.supplicant.state;a->rsn=(uint32_t)r->session.supplicant.rsn_state;
     a->eapol_rx=r->session.supplicant.eapol_rx;a->eapol_tx=r->session.supplicant.eapol_tx;

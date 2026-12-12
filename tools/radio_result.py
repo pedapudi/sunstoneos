@@ -279,6 +279,13 @@ def decode(data):
             'candidates': values['candidates'], 'frequency_mhz': values['frequency_rssi'] & 0xffff,
             'rssi_dbm': rssi - 65536 if rssi >= 32768 else rssi,
             'ms_connect_mod_65536': values['ms_connect'], 'ms_authorized_mod_65536': values['ms_authorized']}
+        if values['flags'] & (1 << 11):
+            result['association']['ce_entropy'] = {
+                'blocks': (values['flags'] >> 12) & 31,
+                'irqs': (values['flags'] >> 17) & 31,
+                'wait_wakes': (values['flags'] >> 22) & 31,
+                'wait_deadline_wakes': (values['flags'] >> 27) & 31,
+            }
     result['rsn'] = None
     fault_bytes = FAULT_BYTES if flags & 4096 else 0
     trace_bytes = trace_size(data) if flags & 8192 else 0

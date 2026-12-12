@@ -86,8 +86,10 @@ _Static_assert(sizeof(struct a733_radio_result_head)%4==0,"head alignment");
  * only), 1 a scan result carried the credential's SSID, 2 its RSN element offers PSK and CCMP, 3 a target was built, 4 the CE
  * entropy reservoir was ready, 5 the credential was present at EL1, 6 the CE entropy source failed or is missing, 7 the
  * firmware's stack-start confirmation offers 5 GHz, 8 a scan result with the credential's SSID was on 5 GHz, 10:9 the
- * width the chosen access point's expected rate assumes (0 20 MHz, 1 40 MHz, 2 80 MHz; aic8800_wifi_expected_kbit). The
- * chosen one is the candidate with the highest expected rate. candidates: scan results with the credential's SSID.
+ * width the chosen access point's expected rate assumes (0 20 MHz, 1 40 MHz, 2 80 MHz; aic8800_wifi_expected_kbit);
+ * bit 11 CE interrupt stats present in bits 31:12: bits 16:12 completed 32-byte TRNG blocks, 21:17 CE INTID 200
+ * completion interrupts delivered, 26:22 owner wakes while CE was in WAIT, 31:27 owner deadline wakes while CE was in
+ * WAIT (each 5-bit count saturating at 31). The chosen one is the candidate with the highest expected rate. candidates: scan results with the credential's SSID.
  * frequency_rssi: low 16 bits the matched access point's frequency in MHz, high 16 bits its RSSI in dBm as int16.
  * ms_connect and ms_authorized: the clock reading in milliseconds, modulo 65536, when connect started and when the
  * supplicant authorized. */

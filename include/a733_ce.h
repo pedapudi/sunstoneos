@@ -208,6 +208,13 @@ enum a733_ce_result a733_ce_cipher_task_poll(struct a733_ce *,uint8_t *,size_t);
 enum a733_ce_result a733_ce_cipher_clear_key(struct a733_ce *);
 /* Callback-free completion boundary used by the retained session owner. */
 int a733_ce_idle(const struct a733_ce *);
+/* Callback-free stage queries for interrupt-driven waiting (drivers/crypto/a733_ce_events.c). */
+int a733_ce_submitting(const struct a733_ce *);
+int a733_ce_waiting(const struct a733_ce *);
+/* Task-context check of CE_ISR_NS under the register lock after unmasking INTID 200 in WAIT:
+ * returns 1 if completion/error is latched (or stage is no longer WAIT), 0 if hardware is still
+ * running, -2 if busy, or -1 on fault/timeout. */
+int a733_ce_wait_status(struct a733_ce *);
 /* Optional image-owned hook called immediately before a CE engine fault retains
  * the shared clock registry, so the first-failure breadcrumb names the CE site. */
 void a733_ce_retained_note(const struct a733_ce *,unsigned line,const void *here);

@@ -247,10 +247,14 @@ void os_ce_probe_step(void);
 int os_ce_probe_done(void);
 int os_ce_probe_failed(void);
 /* The association stage's unqualified CE entropy (apps/os/ce_probe.c). */
+void os_ce_irq(void);
 void os_ce_entropy_begin(void);
 void os_ce_entropy_step(void);
 int os_ce_entropy_ready(void);
-int os_ce_entropy_pending(void);
+int os_ce_entropy_prepare(uint64_t *until);
+int os_ce_entropy_waiting(void);
+void os_ce_entropy_note_wake(int deadline_expired);
+void os_ce_entropy_stats(unsigned *blocks,unsigned *irqs,unsigned *wait_wakes,unsigned *wait_deadline_wakes);
 int os_ce_entropy_failed(void);
 int os_ce_entropy_bytes(void *,uint8_t *,size_t);
 void os_ce_entropy_wipe(void);

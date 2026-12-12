@@ -234,7 +234,7 @@ if(SUNSTONE_A733_BLUETOOTH_MEASURE)
   list(APPEND os_added apps/os/bluetooth-measure.c)
 endif()
 if(SUNSTONE_A733_OS_RADIO_SCAN)
-  list(APPEND os_added apps/os/radio_scan.c apps/os/ce_probe.c)
+  list(APPEND os_added apps/os/radio_scan.c apps/os/ce_probe.c drivers/crypto/a733_ce_events.c)
   # The Bluetooth controller service runs on the radio owner (apps/os/bluetooth.c, docs/designs/bluetooth-bringup.md).
   # It is in every radio station image; a session that declares the bluetooth device starts it.
   list(APPEND os_added apps/os/bluetooth.c drivers/bluetooth/bt_h4.c drivers/bluetooth/bt_hci.c drivers/bluetooth/bt_le.c

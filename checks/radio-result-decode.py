@@ -78,6 +78,12 @@ def main():
                      'rsn_psk_ccmp': True, 'target_built': True, 'entropy_ready': True, 'credential_present': True,
                      'entropy_failed': False, 'firmware_offers_5ghz': False, 'ssid_heard_on_5ghz': False, 'expected_width_mhz': 20, 'candidates': 2, 'frequency_mhz': 2437, 'rssi_dbm': -41,
                      'ms_connect_mod_65536': 15000, 'ms_authorized_mod_65536': 15900}, assoc
+    assert 'ce_entropy' not in assoc
+    # Association tail with CE interrupt stats (flags bit 11): 9 blocks, 9 IRQs, 10 wait wakes, 0 deadline wakes.
+    ce_flags = 0x3f | (1 << 11) | (9 << 12) | (9 << 17) | (10 << 22) | (0 << 27)
+    tail_ce = struct.pack('<12I', 6, 6, 0, 2, 9, 4, 4, ce_flags, 2, 2437 | (0x10000 * 0xffd7), 15000, 15900)
+    assoc_ce = radio_result.decode(bytes(a) + tail_ce)['association']
+    assert assoc_ce['ce_entropy'] == {'blocks': 9, 'irqs': 9, 'wait_wakes': 10, 'wait_deadline_wakes': 0}, assoc_ce
     assert radio_result.decode(RECORD)['association'] is None
     # An access point entry holds BSSID, RSSI, frequency and channel. An entry with an SSID length or SSID bytes is
     # refused, and the error names no byte of it.

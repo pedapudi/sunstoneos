@@ -328,6 +328,33 @@ enum a733_ce_result a733_ce_digest_poll(struct a733_ce *p,uint8_t *state,size_t 
 int a733_ce_idle(const struct a733_ce *p)
 {return p && p->initialized && p->self==(uintptr_t)p && !p->fault &&
     !p->key_dirty && !atomic_load_explicit(&p->busy,memory_order_acquire) && (p->stage==ADMIT || p->stage==DONE);}
+int a733_ce_submitting(const struct a733_ce *p)
+{return p && p->initialized && p->self==(uintptr_t)p && !p->fault && p->stage==SUBMIT;}
+int a733_ce_waiting(const struct a733_ce *p)
+{return p && p->initialized && p->self==(uintptr_t)p && !p->fault && p->stage==WAIT;}
+int a733_ce_wait_status(struct a733_ce *p)
+{
+    if (!p || !p->initialized || p->self!=(uintptr_t)p) return -1;
+    if (atomic_exchange_explicit(&p->busy,1,memory_order_acquire)) return -2;
+    if (p->stage==FAILED || p->fault) { (void)finish(p,A733_CE_RETAINED); return -1; }
+    if (p->stage!=WAIT) { (void)finish(p,A733_CE_PENDING); return 1; }
+    if (!timely(p)) { (void)failed(p); return -1; }
+    enum a733_clock_result token=a733_clock_token_status(p->registry,&p->token);
+    if (token==A733_CLOCK_BUSY) { (void)finish(p,A733_CE_BUSY); return -2; }
+    if (token!=A733_CLOCK_OK) { (void)failed(p); return -1; }
+    int lock=SS_STACK_LOAD(a733_ce_ops.enter, p->ops.enter)(p->cookie,p->config.deadline_us);
+    if (!lock) {
+        if (!timely(p)) { (void)failed(p); return -1; }
+        (void)finish(p,A733_CE_BUSY); return -2;
+    }
+    p->held=1;
+    uint32_t isr=0;
+    if (lock!=1 || !timely(p) || !rd(p,NS+12,&isr) || !timely(p)) { (void)failed(p); return -1; }
+    SS_STACK_LOAD(a733_ce_ops.leave, p->ops.leave)(p->cookie);p->held=0;
+    if (!timely(p)) { (void)failed(p); return -1; }
+    (void)finish(p,A733_CE_PENDING);
+    return (isr&0x30u)!=0 ? 1 : 0;
+}
 
 enum a733_ce_result a733_ce_poll(struct a733_ce *p,uint8_t output[32])
 {if (!p || p->operation==2) return A733_CE_INVALID;return poll(p,output,32);}

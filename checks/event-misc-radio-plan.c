@@ -9,10 +9,19 @@
 enum { STARTING,CONNECTING,SECURING,ONLINE,SCANNING,SCANNED,SHUTTING_DOWN,DOWN };
 static struct board_radio radio;
 static struct a733_native_usb shared;
-static unsigned ready,certificates,late,entropy_pending,prepares;
+static unsigned ready,certificates,late,prepares,ce_waiting;
+static int ce_prepare_ret;
+static uint64_t ce_deadline;
 int os_radio_owner_blocked_until(uint64_t until) __attribute__((weak));
-int os_ce_entropy_pending(void) __attribute__((weak));
-int os_ce_entropy_pending(void){return (int)entropy_pending;}
+int os_ce_entropy_prepare(uint64_t *until) __attribute__((weak));
+int os_ce_entropy_waiting(void) __attribute__((weak));
+int os_ce_entropy_prepare(uint64_t *until)
+{
+    if(ce_prepare_ret)return ce_prepare_ret;
+    if(ce_deadline&&(!*until||ce_deadline<*until))*until=ce_deadline;
+    return 0;
+}
+int os_ce_entropy_waiting(void){return (int)ce_waiting;}
 /* late: the owner's timer matures while it prepares the wait, and the OS certificate (board_service_blocked_until)
  * refuses a deadline that is no longer in the future. */
 int os_radio_owner_blocked_until(uint64_t until)
@@ -58,10 +67,18 @@ static void owner(void *unused)
     /* A matured timer is work, not a refusal: -1 here parked the owner silently (runs 3d0af815 to 49022362). */
     radio.session.transport.deadline=host_time_us()+123;late=1;assert(event_work(&radio)==1);late=0;
     radio.session.transport.deadline=4000000;
-    /* An in-flight CE TRNG refill must wake the owner on a short cadence instead of sleeping past its 2 s bound. */
-    radio.config.associate=1;entropy_pending=1;
-    assert(!event_work(&radio)&&radio.event_until==host_time_us()+50);
-    entropy_pending=0;radio.config.associate=0;
+    /* An in-flight CE TRNG refill uses INTID 200: event_work must bound until to the 2 s CE deadline
+     * (with zero 50 us polling cadence), return 1 immediately when ready, and propagate faults. */
+    radio.config.associate=1;ce_prepare_ret=0;ce_deadline=host_time_us()+2000000;
+    assert(!event_work(&radio)&&radio.event_until==ce_deadline);
+    ce_prepare_ret=1;assert(event_work(&radio)==1);
+    ce_prepare_ret=-1;assert(event_work(&radio)==-1);
+    ce_prepare_ret=0;ce_deadline=0;radio.config.associate=0;
+    /* Standalone entropy_only stage waiting on CE INTID 200 skips the 50 us UNPREPARED cadence. */
+    radio.config.entropy_only=1;radio.platform.host.state=SUNXI_SDIO_UNPREPARED;
+    ce_waiting=1;ce_deadline=host_time_us()+2000000;
+    assert(!event_work(&radio)&&radio.event_until==ce_deadline);
+    ce_waiting=0;ce_deadline=0;radio.config.entropy_only=0;radio.platform.host.state=SUNXI_SDIO_READY;
     /* During link-loss recovery the owner must still wake for the operation deadline and recovery step deadline. */
     radio.stage=CONNECTING;radio.recover=1;radio.config.address=1;
     radio.operation_deadline=2500000;radio.recover_step_deadline=3000000;

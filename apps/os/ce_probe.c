@@ -6,6 +6,7 @@
 #include "../board/application.h"
 #include "a733_ce.h"
 #include "a733_ce_clock.h"
+#include "a733_ce_events.h"
 #include "a733_ce_native.h"
 #include "a733_ce_probe.h"
 #include "a733_mapping_check.h"
@@ -13,6 +14,7 @@
 #include "aarch64_device_memory.h"
 #include "os_radio_result.h"
 #include "sunstone_crumb.h"
+#include "sunstone_deadline.h"
 #include "sunstone_stack_callbacks.h"
 #include "umem.h"
 #include <string.h>
@@ -30,12 +32,14 @@ static struct {
     struct a733_ce_probe probe;
     struct a733_ce engine;
     struct a733_ce_clock clock;
+    struct a733_ce_events events;
     struct a733_ce_config config;
     struct a733_clock_token token;
     struct umem_buf buffer;
     struct a733_ce_memory *memory;
     uint64_t physical;
-    unsigned started, finished, buffer_state;
+    unsigned started, finished, buffer_state, rwp_retry;
+    unsigned blocks, wait_wakes, wait_deadline_wakes;
     /* Why the last admission was refused, for the record: bit 0 scheduler, 1 board, 2 mapping, 3 GIC mask, bits 7:4 the
      * first unmapped address of mappings() plus one; bit 8 the clock token was refused. */
     unsigned denied;
@@ -60,10 +64,10 @@ static int device(uintptr_t a)
     return a733_mapping_check(aarch64_device_translate,a,a,&rule);
 }
 /* The CE register page (non-secure bank at +0x000, whose page also holds the secure bank, which is never touched),
- * the clock controller, the RTC word and the GIC word that masks the CE interrupts. */
+ * the clock controller, the RTC word and the GIC pages that mask and route the CE interrupts. */
 static unsigned unmapped(void)
 {
-    static const uintptr_t addresses[]={0x02002000,0x02003000,0x07090160,0x04603000,0x03400118};
+    static const uintptr_t addresses[]={0x02002000,0x02003000,0x07090160,0x04603000,0x03400118,0x03406640};
     for(unsigned i=0;i<sizeof(addresses)/sizeof(addresses[0]);++i)if(!device(addresses[i]))return i+1;
     return 0;
 }
@@ -175,7 +179,26 @@ static int op_configure(void *v)
         .read=SS_STACK_BIND(a733_ce_ops.read, a733_ce_native_read),
         .write=SS_STACK_BIND(a733_ce_ops.write, a733_ce_native_write),
         .sync=SS_STACK_BIND(a733_ce_ops.sync, a733_ce_native_sync)};
-    return a733_ce_init(&ce.engine,&ce.config,&ops,&ce,&providers.shared.clocks,&ce.token,ce.memory)?1:-1;
+    if(!a733_ce_init(&ce.engine,&ce.config,&ops,&ce,&providers.shared.clocks,&ce.token,ce.memory))return -1;
+    return a733_ce_events_init(&ce.events,&ce.engine,xTaskGetCurrentTaskHandle())&&
+           a733_ce_events_begin(&ce.events)?1:-1;
+}
+static enum a733_ce_result poll_engine(uint8_t block[A733_CE_PROBE_BYTES])
+{
+    if(a733_ce_submitting(&ce.engine)){
+        /* Unmask INTID 200 while CE_ICR_NS/CE_ISR_NS are quiet, before SUBMIT writes CE_TLR_NS,
+         * so even a sub-microsecond completion cannot miss an edge or level. */
+        int armed=a733_ce_events_arm_before_submit(&ce.events);
+        if(armed<0)return A733_CE_RETAINED;
+        if(!armed){ce.rwp_retry=1;return A733_CE_BUSY;}
+        ce.rwp_retry=0;
+    }
+    enum a733_ce_result r=a733_ce_poll(&ce.engine,block);
+    if(r==A733_CE_RANDOM){
+        ++ce.blocks;
+        if(!a733_ce_events_disarm(&ce.events))return A733_CE_RETAINED;
+    }
+    return r;
 }
 static int op_request(void *v,uint64_t deadline)
 {
@@ -187,7 +210,7 @@ static int op_request(void *v,uint64_t deadline)
 static int op_poll(void *v,uint8_t block[A733_CE_PROBE_BYTES])
 {
     (void)v;
-    enum a733_ce_result r=a733_ce_poll(&ce.engine,block);
+    enum a733_ce_result r=poll_engine(block);
     /* For the record if this poll is the last: the controller's first failing source line (bits 11:0), its stage (14:12),
      * its fault flag (15), this result (18:16), the status word's task bits (20:19) and the error word's low bits (23:21). */
     ce.detail=(ce.engine.fail_line&0xfffu)|((unsigned)ce.engine.stage&7u)<<12|(ce.engine.fault?1u<<15:0)|
@@ -214,6 +237,7 @@ void a733_ce_retained_note(const struct a733_ce *p,unsigned line,const void *her
 static void op_retain(void *v)
 {
     (void)v;
+    (void)a733_ce_events_disarm(&ce.events);
     if(ce.token.id&&ce.engine.initialized){
         a733_ce_retained_note(&ce.engine,(unsigned)__LINE__,SUNSTONE_CRUMB_HERE());
         (void)a733_clock_retain(&providers.shared.clocks,&ce.token);
@@ -278,6 +302,7 @@ int os_ce_probe_failed(void){return ce.finished&&ce.probe.record.failed;}
  * least 128 bytes. bytes: the supplicant's entropy callback, all-or-nothing, in the owner task only; consumed bytes are
  * zeroed. failed: the engine or a task failed; nothing more is drawn. Health tests are at hardware defaults and nothing
  * here qualifies the source. */
+void os_ce_irq(void){a733_ce_events_irq(&ce.events);}
 void os_ce_entropy_begin(void){ce.quiet=1;os_ce_probe_start();}
 void os_ce_entropy_step(void)
 {
@@ -291,15 +316,53 @@ void os_ce_entropy_step(void)
         if(r==A733_CE_PENDING)pool.requested=1;else if(r!=A733_CE_BUSY)pool.failed=1;
     }else if(pool.requested){
         uint8_t block[A733_CE_PROBE_BYTES];
-        enum a733_ce_result r=a733_ce_poll(&ce.engine,block);
+        enum a733_ce_result r=poll_engine(block);
         if(r==A733_CE_RANDOM){
             for(unsigned i=0;i<sizeof(block);++i){pool.bytes[pool.count+i]=block[i];((volatile uint8_t *)block)[i]=0;}
             pool.count+=A733_CE_PROBE_BYTES;pool.requested=0;
-        }else if(r!=A733_CE_PENDING&&r!=A733_CE_BUSY)pool.failed=1;
+        }else if(r!=A733_CE_PENDING&&r!=A733_CE_BUSY){(void)a733_ce_events_disarm(&ce.events);pool.failed=1;}
     }
 }
 int os_ce_entropy_ready(void){return ce.finished&&!ce.probe.record.failed&&!pool.failed&&pool.count>=128;}
-int os_ce_entropy_pending(void){return ce.started&&!ce.retired&&!pool.failed&&!(ce.finished&&ce.probe.record.failed)&&(!ce.finished||pool.requested);}
+int os_ce_entropy_prepare(uint64_t *until)
+{
+    if(!until||!ce.started||ce.retired||pool.failed||(ce.finished&&ce.probe.record.failed))return 0;
+    if(ce.rwp_retry){
+        ce.rwp_retry=0;
+        uint64_t t=sunstone_deadline_now_us();
+        if(t>UINT64_MAX-50u)return -1;
+        if(!*until||t+50u<*until)*until=t+50u;
+        return 0;
+    }
+    if(!ce.finished){
+        if(ce.probe.stage==A733_CE_PROBE_REQUESTED&&a733_ce_waiting(&ce.engine))
+            return a733_ce_events_prepare(&ce.events,until);
+        return 1;
+    }
+    if(pool.requested){
+        if(a733_ce_waiting(&ce.engine))return a733_ce_events_prepare(&ce.events,until);
+        return 1;
+    }
+    if(pool.count+A733_CE_PROBE_BYTES<=sizeof(pool.bytes))return 1;
+    return 0;
+}
+int os_ce_entropy_waiting(void)
+{
+    return ce.started&&!ce.retired&&!pool.failed&&!(ce.finished&&ce.probe.record.failed)&&
+        a733_ce_waiting(&ce.engine);
+}
+void os_ce_entropy_note_wake(int deadline_expired)
+{
+    ++ce.wait_wakes;
+    if(deadline_expired)++ce.wait_deadline_wakes;
+}
+void os_ce_entropy_stats(unsigned *blocks,unsigned *irqs,unsigned *wait_wakes,unsigned *wait_deadline_wakes)
+{
+    if(blocks)*blocks=ce.blocks;
+    if(irqs)*irqs=atomic_load_explicit(&ce.events.interrupts,memory_order_relaxed);
+    if(wait_wakes)*wait_wakes=ce.wait_wakes;
+    if(wait_deadline_wakes)*wait_deadline_wakes=ce.wait_deadline_wakes;
+}
 int os_ce_entropy_failed(void){return pool.failed||(ce.finished&&ce.probe.record.failed);}
 int os_ce_entropy_bytes(void *context,uint8_t *out,size_t n)
 {
@@ -329,21 +392,31 @@ void os_ce_entropy_wipe(void)
  * only its token is released. 1: retired, or the CE never started. 0: a task is still in flight, or the register lock
  * is busy, before the deadline. Negative: the CE stays retained, and the value names the unmet step for the 0x905
  * fault (1 the clock, 2 the deadline, 3 the engine faulted or the task failed, 4 the engine not idle, 5 the clock
- * refused after a write, 6 the token, 7 the page). */
+ * refused after a write, 6 the token, 7 the page, 8 INTID 200 retirement). */
 int os_ce_retire_step(uint64_t deadline_us)
 {
     if(ce.retired||!ce.started){ce.retired=1;return 1;}
     uint64_t t;
     if(now(&ce,&t)!=1)return -1;
     if(ce.engine.initialized&&!a733_ce_idle(&ce.engine)){
-        if(ce.engine.fault)return -3;
+        if(ce.engine.fault){(void)a733_ce_events_disarm(&ce.events);return -3;}
         uint8_t block[A733_CE_PROBE_BYTES];
         enum a733_ce_result r=a733_ce_poll(&ce.engine,block);
         for(unsigned i=0;i<sizeof(block);++i)((volatile uint8_t *)block)[i]=0;
-        if(r==A733_CE_PENDING||r==A733_CE_BUSY)return t<deadline_us?0:-2;
-        if(r!=A733_CE_RANDOM)return -3;
+        if(r==A733_CE_PENDING||r==A733_CE_BUSY){
+            if(t<deadline_us)return 0;
+            (void)a733_ce_events_disarm(&ce.events);
+            return -2;
+        }
+        if(r!=A733_CE_RANDOM){(void)a733_ce_events_disarm(&ce.events);return -3;}
         pool.requested=0;
-        if(!a733_ce_idle(&ce.engine))return -4;
+        if(!a733_ce_idle(&ce.engine)){(void)a733_ce_events_disarm(&ce.events);return -4;}
+    }
+    /* Retire INTID 200 (masked, inactive, pending cleared, secure INTID 201 masked) before gating CE clocks. */
+    {
+        int irq=a733_ce_events_retire(&ce.events);
+        if(irq<0)return -8;
+        if(!irq)return t<deadline_us?0:-2;
     }
     if(ce.clock.state==A733_CE_CLOCK_READY){
         if(!a733_ce_clock_retire(&ce.clock)){
