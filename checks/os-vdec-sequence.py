@@ -6,7 +6,8 @@ import json
 import struct
 from pathlib import Path
 
-from unicorn.arm64_const import UC_ARM64_REG_PC, UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2
+from unicorn.arm64_const import (UC_ARM64_REG_PC, UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2,
+                                 UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X5)
 
 from harness import Image, hook_addresses
 
@@ -79,6 +80,8 @@ def run(elf, codec, scenario, reference):
         alloc = ARENA
         next_io = base.IOVA_BASE
         spans = []
+        reserved = {}
+        state['decode_ranges'] = reserved
         scans = []
         cache = []
         events = []
@@ -97,9 +100,14 @@ def run(elf, codec, scenario, reference):
 
         def iova(m):
             nonlocal next_io
-            size, alignment, result = (m.reg_read(reg) for reg in (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2))
-            at = (next_io+alignment-1)&-alignment
-            next_io = at + size
+            size, alignment, result, record, masters, guard = (
+                m.reg_read(reg) for reg in (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2,
+                                            UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X5))
+            assert masters == 0xc0 and guard == alignment and record not in reserved
+            at = (next_io + guard + alignment - 1) & -alignment
+            next_io = at + size + guard
+            reserved[record] = (at, size)
+            put(record + image.layouts['os_iommu_iova']['masters'], masters, 2)
             put(result, at, 8)
             ret(m, 1)
 
@@ -107,6 +115,9 @@ def run(elf, codec, scenario, reference):
             masters, address, count = (m.reg_read(reg) for reg in (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2))
             assert masters == 0xc0 and not spans
             spans.extend(struct.unpack('<QQQI4x', uc.mem_read(address+i*32, 32)) for i in range(count))
+            apertures = dict(reserved.values())
+            assert {span[0] for span in spans} == apertures.keys()
+            assert all(0 < span[2] <= apertures[span[0]] for span in spans)
             events.append('attach')
             ret(m, 1)
 
@@ -212,6 +223,7 @@ def run(elf, codec, scenario, reference):
             assert result == 1 and get(vd+layout['result']) == 1
             assert get(vd+layout['dev.phase']) == enums['OS_DEVICE_CLOSED']
             assert state['detaches'] == [(0xc0,len(ccu.writes))] and len(ccu.writes)>before_close
+            assert all(get(record + image.layouts['os_iommu_iova']['masters'], 2) == 0 for record in reserved)
             assert scans == [6,7]*5
             assert ccu.words[0xa88] == 0x01000000 and ccu.words[0xa8c] == 0
             put(OUT+20, 1)
