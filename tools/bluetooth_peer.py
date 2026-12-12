@@ -14,7 +14,8 @@ The readable characteristic holds a 300-byte value and the board expects a 200-b
 as apps/bluetooth-check/main.c derives them. Once the board subscribes to the notifying characteristic, the peer sends
 all its notifications at once: a 16-bit sequence number, then content derived from the seed and the number. The peer
 also accepts Write Commands on a separate characteristic in stream mode. It verifies 64 KiB of commands and sends
-64 KiB of notifications. With --stream --hold-interval-ms, the board waits for the specified interval, LE 2M and
+64 KiB of notifications, advertising WriteAcquired/NotifyAcquired so BlueZ uses AcquireWrite/AcquireNotify SEQPACKET
+sockets (falling back to D-Bus WriteValue/PropertiesChanged if BlueZ declines) and recording write_path/notify_path. With --stream --hold-interval-ms, the board waits for the specified interval, LE 2M and
 251 link-layer octets in each direction before sending. --exact-7p5 requests the minimum interval. The default burst remains 100 values of 200 bytes. The peer
 serves for --seconds, or until SIGINT or SIGTERM, then unregisters both and writes a JSON record to --record: the
 counts of reads, of writes and of writes that matched, of subscriptions and notifications sent, and of connections
@@ -31,6 +32,7 @@ import argparse
 import json
 import secrets
 import signal
+import socket
 import sys
 import time
 import uuid
@@ -39,6 +41,7 @@ from pathlib import Path
 import dbus
 import dbus.mainloop.glib
 import dbus.service
+import dbus.types
 from gi.repository import GLib
 
 try:
@@ -109,6 +112,20 @@ class Advertisement(dbus.service.Object):
 
 
 CHARACTERISTIC = 'org.bluez.GattCharacteristic1'
+SOCKET_END = GLib.IO_HUP | GLib.IO_ERR | GLib.IO_NVAL
+
+
+class NotSupported(dbus.DBusException):
+    _dbus_error_name = 'org.bluez.Error.NotSupported'
+
+
+class NotPermitted(dbus.DBusException):
+    _dbus_error_name = 'org.bluez.Error.NotPermitted'
+
+
+def _remove_source(source_id):
+    if source_id is not None and GLib.MainContext.default().find_source_by_id(source_id):
+        GLib.source_remove(source_id)
 
 
 class Characteristic(dbus.service.Object):
@@ -120,12 +137,29 @@ class Characteristic(dbus.service.Object):
         self.value, self.expected, self.seed, self.record = value, expected, seed, record
         self.identity = identity
         self.stream, self.first_command_ns = stream, None
+        self.write_sock = self.write_watch = None
+        self.write_mtu = 0
+        self.notify_sock = self.notify_watch = self.notify_timer = None
+        self.notify_mtu = self.notify_seq = 0
+        self.first_notify_ns = None
         super().__init__(bus, path)
 
     def values(self):
-        return {CHARACTERISTIC: {
+        props = {
             'Service': dbus.ObjectPath(self.service_path), 'UUID': self.characteristic,
-            'Flags': dbus.Array(self.flags, signature='s')}}
+            'Flags': dbus.Array(self.flags, signature='s'),
+        }
+        # BlueZ GattCharacteristic1: presence of WriteAcquired / NotifyAcquired
+        # on a server characteristic advertises AcquireWrite / AcquireNotify.
+        if self.stream and 'write-without-response' in self.flags:
+            props['WriteAcquired'] = dbus.Boolean(self.write_sock is not None)
+        if self.stream and 'notify' in self.flags:
+            props['NotifyAcquired'] = dbus.Boolean(self.notify_sock is not None)
+        return {CHARACTERISTIC: props}
+
+    @dbus.service.method(PROPERTIES, in_signature='ss', out_signature='v')
+    def Get(self, interface, prop):
+        return self.values()[interface][prop]
 
     @dbus.service.method(PROPERTIES, in_signature='s', out_signature='a{sv}')
     def GetAll(self, interface):
@@ -142,6 +176,10 @@ class Characteristic(dbus.service.Object):
     @dbus.service.method(CHARACTERISTIC, in_signature='aya{sv}', sender_keyword='sender')
     def WriteValue(self, value, options, sender):
         if self.stream:
+            if self.write_sock is not None:
+                raise NotPermitted()
+            if self.record.get('write_path', 'none') == 'none':
+                self.record['write_path'] = 'dbus'
             self.write_command(bytes(value), int(options.get('offset', 0)))
             return
         matched = int(options.get('offset', 0)) == 0 and bytes(value) == self.expected
@@ -162,25 +200,162 @@ class Characteristic(dbus.service.Object):
         if not offset and sequence < STREAM_COUNT and value == notification(self.seed, sequence, stream_length(sequence)):
             self.record['commands_matching'] += 1
 
+    def _close_write(self):
+        watch, self.write_watch = self.write_watch, None
+        _remove_source(watch)
+        sock, self.write_sock = self.write_sock, None
+        if sock is not None:
+            sock.close()
+
+    def _close_notify(self):
+        timer, self.notify_timer = self.notify_timer, None
+        _remove_source(timer)
+        watch, self.notify_watch = self.notify_watch, None
+        _remove_source(watch)
+        sock, self.notify_sock = self.notify_sock, None
+        if sock is not None:
+            sock.close()
+
+    def close(self):
+        self._close_write()
+        self._close_notify()
+
+    @dbus.service.method(CHARACTERISTIC, in_signature='a{sv}', out_signature='hq')
+    def AcquireWrite(self, options):
+        if not (self.stream and 'write-without-response' in self.flags):
+            raise NotSupported()
+        self._close_write()
+        mtu = int(options.get('mtu', 0)) or (STREAM_CHUNK + 3)
+        local, remote = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET | socket.SOCK_NONBLOCK)
+        self.write_sock = local
+        self.write_mtu = mtu
+        self.record['write_path'] = 'socket'
+        self.record['write_mtu'] = mtu
+        self.write_watch = GLib.io_add_watch(local, GLib.PRIORITY_DEFAULT, GLib.IO_IN | SOCKET_END,
+                                             self._read_write_socket)
+        unix_fd = dbus.types.UnixFd(remote)
+        remote.close()
+        return unix_fd, dbus.UInt16(mtu)
+
+    def _read_write_socket(self, sock, condition):
+        ended = False
+        read_size = max(self.write_mtu, STREAM_CHUNK) + 16
+        while self.write_sock is sock:
+            try:
+                data = sock.recv(read_size)
+            except BlockingIOError:
+                break
+            except OSError:
+                ended = True
+                break
+            if not data:
+                ended = True
+                break
+            self.write_command(data, 0)
+        if ended or bool(condition & SOCKET_END) or self.write_sock is not sock:
+            self.write_watch = None
+            self._close_write()
+            return GLib.SOURCE_REMOVE
+        return GLib.SOURCE_CONTINUE
+
+    @dbus.service.method(CHARACTERISTIC, in_signature='a{sv}', out_signature='hq')
+    def AcquireNotify(self, options):
+        if not (self.stream and 'notify' in self.flags):
+            raise NotSupported()
+        self._close_notify()
+        mtu = int(options.get('mtu', 0)) or (STREAM_CHUNK + 3)
+        local, remote = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET | socket.SOCK_NONBLOCK)
+        self.notify_sock = local
+        self.notify_mtu = mtu
+        self.notify_seq = 0
+        self.first_notify_ns = None
+        self.record['subscriptions'] += 1
+        self.record['notify_path'] = 'socket'
+        self.record['notify_mtu'] = mtu
+        self.notify_watch = GLib.io_add_watch(local, GLib.PRIORITY_DEFAULT, SOCKET_END, self._notify_hup)
+        self.notify_timer = GLib.timeout_add(NOTIFY_DELAY_MS, self._start_notify_socket)
+        unix_fd = dbus.types.UnixFd(remote)
+        remote.close()
+        return unix_fd, dbus.UInt16(mtu)
+
+    def _start_notify_socket(self):
+        self.notify_timer = None
+        if self.notify_sock is None:
+            return False
+        watch, self.notify_watch = self.notify_watch, None
+        _remove_source(watch)
+        self.notify_watch = GLib.io_add_watch(self.notify_sock, GLib.PRIORITY_DEFAULT, GLib.IO_OUT | SOCKET_END,
+                                              self._write_notify_socket)
+        return False
+
+    def _write_notify_socket(self, sock, condition):
+        if self.notify_sock is not sock or bool(condition & SOCKET_END):
+            self.notify_watch = None
+            self._close_notify()
+            return GLib.SOURCE_REMOVE
+        while self.notify_seq < STREAM_COUNT:
+            packet = notification(self.seed, self.notify_seq, stream_length(self.notify_seq))
+            try:
+                sent = sock.send(packet)
+            except BlockingIOError:
+                self.record['notify_would_block'] = self.record.get('notify_would_block', 0) + 1
+                return GLib.SOURCE_CONTINUE
+            except OSError:
+                self.notify_watch = None
+                self._close_notify()
+                return GLib.SOURCE_REMOVE
+            if sent != len(packet):
+                self.record['errors'].append('short-notify-send')
+                self.notify_watch = None
+                self._close_notify()
+                return GLib.SOURCE_REMOVE
+            now = time.monotonic_ns()
+            if self.first_notify_ns is None:
+                self.first_notify_ns = now
+            self.record['notify_span_ns'] = now - self.first_notify_ns
+            self.record['notifications_sent'] += 1
+            self.notify_seq += 1
+        # Keep the socket open after queueing the final packet so bluetoothd
+        # drains the socket buffer before disconnect/HUP.
+        self.notify_watch = GLib.io_add_watch(sock, GLib.PRIORITY_DEFAULT, SOCKET_END, self._notify_hup)
+        return GLib.SOURCE_REMOVE
+
+    def _notify_hup(self, sock, condition):
+        self.notify_watch = None
+        self._close_notify()
+        return GLib.SOURCE_REMOVE
+
     @dbus.service.method(CHARACTERISTIC)
     def StartNotify(self):
+        if self.notify_sock is not None:
+            raise NotPermitted()
         # The notifications go from the main loop after this call has replied, so they never depend on whether BlueZ
         # records the board's subscription before or after the reply.
+        if self.stream:
+            self.record['notify_path'] = 'dbus'
         self.record['subscriptions'] += 1
-        GLib.timeout_add(NOTIFY_DELAY_MS, self.notify_all)
+        self.notify_timer = GLib.timeout_add(NOTIFY_DELAY_MS, self.notify_all)
 
     def notify_all(self):
+        self.notify_timer = None
         # Give BlueZ the entire burst so the board can measure drops while its reader is paused.
+        first_ns = None
         for sequence in range(STREAM_COUNT if self.stream else NOTIFICATIONS):
             length = stream_length(sequence) if self.stream else NOTIFICATION_BYTES
             value = dbus.Array(notification(self.seed, sequence, length), signature='y')
             self.PropertiesChanged(CHARACTERISTIC, {'Value': value}, [])
+            now = time.monotonic_ns()
+            if first_ns is None:
+                first_ns = now
+            if self.stream:
+                self.record['notify_span_ns'] = now - first_ns
             self.record['notifications_sent'] += 1
         return False
 
     @dbus.service.method(CHARACTERISTIC)
     def StopNotify(self):
         self.record['unsubscriptions'] += 1
+        self._close_notify()
 
     @dbus.service.signal(PROPERTIES, signature='sa{sv}as')
     def PropertiesChanged(self, interface, changed, invalidated):
@@ -387,6 +562,9 @@ def serve(args, record, loop, identify=False):
                                           reply_handler=lambda: registered('advertised'), error_handler=failed)
         loop.run()
     finally:
+        for obj in objects:
+            if isinstance(obj, Characteristic):
+                obj.close()
         for call, path in ((advertising.UnregisterAdvertisement, advertisement.path), (gatt.UnregisterApplication, ROOT)):
             try:
                 call(dbus.ObjectPath(path), timeout=2)
@@ -416,7 +594,9 @@ def main(argv=None):
         args.held_interval = int(slots)
     record = empty_record()
     if args.stream:
-        record.update(commands=0, commands_matching=0, command_bytes=0, command_span_ns=0)
+        record.update(commands=0, commands_matching=0, command_bytes=0, command_span_ns=0,
+                      write_path='none', notify_path='none', write_mtu=0, notify_mtu=0,
+                      notify_span_ns=0, notify_would_block=0)
     loop = GLib.MainLoop()
     try:
         for number in (signal.SIGINT, signal.SIGTERM):
