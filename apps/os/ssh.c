@@ -13,6 +13,7 @@
 #include "a733_smp_placement.h"
 #include "a733_rt_partition.h"
 #include "sockring.h"
+#include "net.h"
 #ifdef SUNSTONE_SSH_PROFILE
 #include "a733_counter_time.h"
 #include "boot.h"
@@ -789,6 +790,39 @@ static void discover_ssh(void)
                                              .serve_until = ssh.serve_until};
     storage_digest_bytes(key, sizeof key, ssh.discover.fingerprint);
     post(&ssh.discover, SUNSTONE_NET_CALL_DISCOVER_SSH);
+}
+
+int os_ssh_hostname(char name[SS_BOARD_NAME_MAX + 1], const char *requested)
+{
+    _Static_assert(SS_BOARD_NAME_MAX == NET_SSH_NAME_MAX, "SSH discovery returns one DNS label");
+    if (!name) return -EINVAL;
+    char label[SS_BOARD_NAME_MAX + 1];
+    if (requested) {
+#ifdef SSH_FILES
+        size_t bytes = strlen(requested);
+        if (!bytes || bytes > SS_BOARD_NAME_MAX || requested[bytes - 1] == '\n' ||
+            !os_board_name_parse(label, (const uint8_t *)requested, bytes)) return -EINVAL;
+        struct ssh_file_request dir = { .op = SSH_FILE_STAT, .path = "/sunstone" };
+        int rc = (int)os_ssh_file_call(&dir);
+        if (rc == -ENOENT) {
+            dir.op = SSH_FILE_MKDIR;
+            rc = (int)os_ssh_file_call(&dir);
+            if (rc == -EEXIST) rc = 0;
+        }
+        if (rc < 0) return rc;
+        label[bytes] = '\n';
+        rc = os_ssh_file_replace(SS_BOARD_NAME_PATH, "/sunstone/.name.tmp", label, bytes + 1);
+        if (rc < 0) return rc;
+        label[bytes] = 0;
+#else
+        return -EROFS;
+#endif
+    }
+    struct sunstone_net_call call = { .op = SUNSTONE_NET_CALL_SSH_HOSTNAME,
+        .task = xTaskGetCurrentTaskHandle(), .name = requested ? label : NULL, .hostname = name };
+    if (!sunstone_net_call_post(&call)) return -ENETDOWN;
+    while (!done(&call)) (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    return call.result == 1 ? 0 : -ENETDOWN;
 }
 
 /* ss_ssh_stop: ends every connection, whose channels close their files and remove unfinished replacements, unmounts the

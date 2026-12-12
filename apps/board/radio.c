@@ -1568,6 +1568,12 @@ static void owner_calls(struct board_radio *r,int live)
             done=result=1;
             if(c->sock)net_sock_close(c->sock);
             if(!d->parked)d->next=0;
+        }else if(c->op==SUNSTONE_NET_CALL_SSH_HOSTNAME){
+            done=1;
+            if(d->initialized&&!d->failed){
+                result=net_ssh_hostname(d->net,c->name,c->hostname);
+                if(!d->parked)d->next=0;
+            }
         }else if(network&&(c->op!=SUNSTONE_NET_CALL_UDP||net_address(d->net))){
             done=1;
             const struct net_sock_opts o={.tx_size=c->ring_bytes,.rx_size=c->ring_bytes,.nodelay=1};

@@ -18,10 +18,12 @@ void *sunstone_net_memory(size_t bytes);
 void sunstone_net_memory_release(void *memory);
 
 struct login_request { const uint8_t **data; size_t *bytes; };
+struct replace_request { const char *path, *temp; const void *data; size_t bytes; };
 
 struct job {
     struct job *next;
     struct login_request *login; /* synchronous authentication lookup, private to the SSH task */
+    const struct replace_request *replace;
     struct ssh_file_request request;
     struct job *handle;          /* reserved close for a successful open */
     TaskHandle_t waiter;
@@ -117,6 +119,25 @@ static bool rooted(const char *path)
         if (!*path) return true;
         ++path;
     }
+}
+
+static int replace_file(const struct replace_request *r)
+{
+    if (!writable) return -EROFS;
+    if (mount->volume->open_files >= file_limit) return -EMFILE;
+    const struct ssh_fs *fs = &mount->fs;
+    int fd = SS_STACK_CALL(ssh_volume_ops.open, fs->open)(fs->ctx, r->temp,
+        SSH_FS_WRITE | SSH_FS_CREATE | SSH_FS_TRUNCATE);
+    if (fd < 0) return fd;
+    long written = SS_STACK_CALL(ssh_volume_ops.write, fs->write)(fs->ctx, fd, 0, r->data, r->bytes);
+    int rc = SS_STACK_CALL(ssh_volume_ops.close, fs->close)(fs->ctx, fd);
+    if (rc < 0) clean = false;
+    if (written < 0) rc = (int)written;
+    else if ((size_t)written != r->bytes) rc = -EIO;
+    if (!rc) rc = SS_STACK_CALL(ssh_volume_ops.rename, fs->rename)(fs->ctx, r->temp, r->path);
+    if (rc < 0)
+        (void)SS_STACK_CALL(ssh_volume_ops.remove, fs->remove)(fs->ctx, r->temp);
+    return rc;
 }
 
 static int validate(const struct ssh_file_request *r, bool borrowed)
@@ -259,6 +280,7 @@ static void serve(struct job *j)
     taskEXIT_CRITICAL();
     long result;
     if (j->login) result = ssh_files_login_keys(mount, j->login->data, j->login->bytes);
+    else if (j->replace) result = replace_file(j->replace);
     else result = skip ? -ECANCELED : execute(&j->request);
     struct job *unused = j->handle;
     taskENTER_CRITICAL();
@@ -338,23 +360,39 @@ static int stop(void)
     }
 }
 
-int os_ssh_file_login_keys(const uint8_t **data, size_t *bytes)
+/* The caller keeps the request and its operands on the stack until the owner replies. */
+static int call_borrowed(struct job *j)
 {
-    struct login_request login = { data, bytes };
-    struct job j = { .login=&login, .waiter=xTaskGetCurrentTaskHandle(), .notify_index=SS_NOTIFY_REQUEST_WAIT };
+    j->waiter = xTaskGetCurrentTaskHandle();
+    j->notify_index = SS_NOTIFY_REQUEST_WAIT;
     taskENTER_CRITICAL();
     bool online = admitting;
-    if (online) enqueue(&j);
+    if (online) enqueue(j);
     taskEXIT_CRITICAL();
-    if (!online) return 0;
+    if (!online) return -ENODEV;
     xTaskNotifyGive(worker);
     for (;;) {
         taskENTER_CRITICAL();
-        bool done = j.done;
+        bool done = j->done;
         taskEXIT_CRITICAL();
-        if (done) return (int)j.result;
+        if (done) return (int)j->result;
         (void)ulTaskNotifyTakeIndexed(SS_NOTIFY_REQUEST_WAIT, pdTRUE, portMAX_DELAY);
     }
+}
+
+int os_ssh_file_login_keys(const uint8_t **data, size_t *bytes)
+{
+    struct login_request login = { data, bytes };
+    struct job j = { .login = &login };
+    return call_borrowed(&j) == 1;
+}
+
+int os_ssh_file_replace(const char *path, const char *temp, const void *data, size_t bytes)
+{
+    if (!rooted(path) || !rooted(temp) || !strcmp(path, temp) || (!data && bytes)) return -EINVAL;
+    const struct replace_request replace = { path, temp, data, bytes };
+    struct job j = { .replace = &replace };
+    return call_borrowed(&j);
 }
 
 long os_ssh_file_call(struct ssh_file_request *r)

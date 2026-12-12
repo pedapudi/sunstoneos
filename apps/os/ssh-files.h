@@ -10,6 +10,8 @@ int os_ssh_file_login_keys(const uint8_t **data, size_t *bytes);
 const struct ssh_file_ops *os_ssh_file_queue(void);
 const struct ssh_fs *os_ssh_file_system(void);
 long os_ssh_file_call(struct ssh_file_request *request);
+/* Write and close the sibling temporary file before replacing path. The caller reserves the temp name. */
+int os_ssh_file_replace(const char *path, const char *temp, const void *data, size_t bytes);
 void os_ssh_file_worker(void *unused);
 /* Closes admission, drains accepted requests and closes every remaining descriptor before unmount. */
 int os_ssh_files_unmount(void);

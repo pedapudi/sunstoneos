@@ -1349,9 +1349,11 @@ static void test_mdns(void)
 
     /* Simulate a station already using the name. The new claim restarts probing with -2. */
     mdns_rx(host, 1, 0x8400, now + 1);
-    CHECK(strstr(discovery_log, "renamed to ") != NULL);
-    CHECK(strstr(discovery_log, "-2") != NULL);
+    CHECK(strstr(discovery_log, "mDNS name conflict") != NULL);
+    char effective[sizeof name];
+    CHECK(net_ssh_hostname(net, NULL, effective));
     strcpy(name + sizeof name - 3, "-2");
+    CHECK(!strcmp(effective, name));
     snprintf(host, sizeof host, "%s.local", name);
     next = net_pass(net, ++now);
     before = nframes;
@@ -1385,6 +1387,32 @@ static void test_mdns(void)
     const uint8_t *answer = mdns_frame(before, true, &bytes);
     CHECK(answer != NULL);
     mdns_check_records(answer, bytes, host, false, true);
+
+    /* Rename a claimed host. The old name gets a goodbye, then the new
+     * host and service instance probe and announce with the same SSH identity. */
+    static const char renamed[] = "test-rename";
+    before = nframes;
+    CHECK(net_ssh_hostname(net, renamed, effective) && !strcmp(effective, renamed));
+    CHECK(net_control_pending(net));
+    now = next + 1;
+    next = net_pass(net, now);
+    const uint8_t *withdrawal = mdns_frame(before, true, &bytes);
+    CHECK(withdrawal != NULL);
+    mdns_check_records(withdrawal, bytes, host, true, true);
+    CHECK(net_ssh_hostname(net, NULL, effective) && !strcmp(effective, renamed));
+    snprintf(host, sizeof host, "%s.local", renamed);
+    before = nframes;
+    announcement = NULL;
+    const uint64_t renamed_by = now + 1000000;
+    while (next > now && next <= renamed_by) {
+        now = next;
+        next = net_pass(net, now);
+        if ((announcement = mdns_frame(before, true, &bytes)))
+            break;
+        before = nframes;
+    }
+    CHECK(announcement != NULL);
+    mdns_check_records(announcement, bytes, host, false, true);
 
     /* Keep a truncated question pending at stop to exercise timeout and pbuf retirement. */
     mdns_rx("_ssh._tcp.local", 12, 0x0200, next + 1);
