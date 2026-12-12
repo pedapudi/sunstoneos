@@ -69,11 +69,12 @@ def load_wifi(name, fingerprint=None):
 
 
 def check_wifi_stage(args):
-    """The association stage joins the stored network, so it needs a credential name; submit refuses the run here, before the
-    image is copied or any device is touched, when none is named. A name with no stored credential is refused by load_wifi."""
-    prepare = images.load('radio_scan_prepare', ROOT/'tools/radio_scan_prepare.py')
-    require(getattr(args, 'radio_stage_limit', 0) < prepare.ASSOCIATE_STAGE or getattr(args, 'wifi', None),
-            '--radio-stage-limit %d joins the stored network: name it with --wifi NAME (tools/wifi-credential.py add NAME).' % getattr(args, 'radio_stage_limit', 0))
+    """An association run needs an uploaded credential or a radio image that reads the card."""
+    if images.card_wifi_requested(args):
+        with Path(args.image).open('rb') as stream:
+            is_elf = stream.read(4) == b'\x7fELF'
+        require(is_elf and 'os_wifi_card_load' in images.symbols(args.image),
+                'This radio image needs --wifi NAME to associate. It has no card configuration loader.')
 
 
 def save(path, value, durable=True):
@@ -573,7 +574,7 @@ class Live:
 
     def mark_residue(self, region):
         save(self.residue_marker(), {'port': self.args.port, 'address': region['address'], 'bytes': region['bytes'],
-                                     'reason': 'a Wi-Fi credential upload began; the region is not shown to be zero',
+                                     'reason': 'the radio session may populate the Wi-Fi credential region',
                                      'evidence': str(self.evidence), 'time': time.time()})
 
     def region_is_zero(self, region):
@@ -645,15 +646,19 @@ class Live:
                                  'credential runs are refused until a zero write succeeds.' % error) from None
 
     def deliver_credential(self, plan):
-        """Upload the credential as its own input, then zero the host copy. Only the name and fingerprint are recorded."""
-        if self.credential is None:
-            return
+        """Initialize the credential region before launch, including an empty record for card startup."""
         region = plan.get('credential')
-        require(region and region['bytes'] == len(self.credential), 'The session has no Wi-Fi credential region.')
+        if self.credential is None and region is None:
+            return
+        require(region and (self.credential is None or region['bytes'] == len(self.credential)),
+                'The session has no Wi-Fi credential region.')
         # The marker is durable before the first byte leaves this process: a crash, a hang or a board that never returns
         # then leaves a record that the region may hold the credential.
         self.credential_region = {'address': region['address'], 'bytes': region['bytes']}
         self.mark_residue(self.credential_region)
+        if self.credential is None:
+            self.upload_credential(region['address'], bytes(region['bytes']))
+            return
         self.upload_credential(region['address'], self.credential)
         self.credential[:] = bytes(len(self.credential))
         self.credential = None
@@ -1799,7 +1804,8 @@ def run_image(args, backend=Live):
                     result['dram_mode'] = 'sram-only'
                 else:
                     timed('dram', owner.dram)
-                    timed('credential-residue', lambda: owner.clear_stale_residue(credential is not None))
+                    timed('credential-residue', lambda: owner.clear_stale_residue(
+                        credential is not None or images.card_wifi_requested(args)))
                 if helper_only or info['entry_guard'] or args.kind == 'npu':
                     timed('rails', owner.rails)
                 if helper_only:

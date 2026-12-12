@@ -49,7 +49,7 @@ struct ss_ssh {
     size_t python_heap_bytes, python_stack_bytes, python_ring_bytes;
     /* A returning application's main task can accept a request to drain the service and finish. */
     unsigned allow_restart;
-    /* Use /ssh/host_ed25519 and its public companion from the card. Reload /ssh/authorized_keys at each
+    /* Use /sunstone/ssh/host_key from the card, creating it on first use. Reload its authorized_keys at each
      * authentication. Requires files and an empty in-memory authorized_keys declaration. */
     bool card_identity;
 };

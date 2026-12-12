@@ -129,6 +129,7 @@ void a733_radio_report_ap(struct a733_radio_report *r,const uint8_t bssid[6],uin
     if(r->head.aps_reported!=UINT32_MAX)++r->head.aps_reported;
     if(r->scan.sightings!=UINT32_MAX)++r->scan.sightings;
     r->has_scan=1;
+    if(!bssid){if(r->head.aps_dropped!=UINT32_MAX)++r->head.aps_dropped;return;}
     size_t slot=r->ap_count;
     for(size_t i=0;i<r->ap_count;++i)
         if(!memcmp(r->aps[i].bssid,bssid,6)){slot=i;break;} /* One entry per BSSID: the latest sighting. */

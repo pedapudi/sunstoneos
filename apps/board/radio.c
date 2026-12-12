@@ -6,6 +6,9 @@
 #include "a733_storage_digest.h"
 #include "sunstone_wifi_credential.h"
 #include "sunstone_wifi.h"
+#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
+#include "../os/wifi-card.h"
+#endif
 #include "sunstone_net_memory.h"
 #include <string.h>
 #include "a733_radio_profile.h"
@@ -1002,10 +1005,22 @@ static void wipe_pmk(struct board_radio *r)
 static void assoc_candidate(struct board_radio *r,const struct aic8800_dispatch_event *e)
 {
     const struct aic8800_wifi_scan_result *sc=&e->metadata.scan;
-    const uint8_t *ssid,*pmk,*password;size_t ssid_bytes,password_bytes;
-    if(!sc->has_ssid||!ss_wifi_credential||ss_wifi_credential(&ssid,&ssid_bytes,&pmk,&password,&password_bytes)!=0)return;
-    r->assoc.flags|=32u;
-    if(ssid_bytes!=sc->ssid_bytes||memcmp(ssid,sc->ssid,ssid_bytes))return;
+    if(!sc->has_ssid)return;
+    int preference=0;
+#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
+    int card_index=-1;
+    if(os_wifi_card_active()){
+        card_index=os_wifi_card_match(sc->ssid,sc->ssid_bytes,&preference);
+        if(card_index<0)return;
+        r->assoc.flags|=32u;
+    }else
+#endif
+    {
+        const uint8_t *ssid,*pmk,*password;size_t ssid_bytes,password_bytes;
+        if(!ss_wifi_credential||ss_wifi_credential(&ssid,&ssid_bytes,&pmk,&password,&password_bytes)!=0)return;
+        r->assoc.flags|=32u;
+        if(ssid_bytes!=sc->ssid_bytes||memcmp(ssid,sc->ssid,ssid_bytes))return;
+    }
     ++r->assoc.candidates;r->assoc.flags|=2u;
     if(sc->band)r->assoc.flags|=256u; /* the credential's SSID heard on 5 GHz */
     const uint8_t *element=NULL;size_t n=0;int passed=0,became=0;
@@ -1026,7 +1041,10 @@ static void assoc_candidate(struct board_radio *r,const struct aic8800_dispatch_
             unsigned width=20;
             const uint32_t kbit=aic8800_wifi_expected_kbit(sc->band,r->config.session.wifi.he,
                 sc->rssi_dbm,e->payload+36,e->bytes-36u,&width);
-            if(!r->cand_found||kbit>r->cand_kbit||(kbit==r->cand_kbit&&sc->rssi_dbm>r->cand_rssi)){
+            if(!r->cand_found||preference>0||(!preference&&(kbit>r->cand_kbit||(kbit==r->cand_kbit&&sc->rssi_dbm>r->cand_rssi)))){
+#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
+                if(card_index>=0&&!os_wifi_card_select(card_index)){memset(t->ap_rsn,0,sizeof(t->ap_rsn));t->ap_rsn_bytes=0;return;}
+#endif
                 r->cand_kbit=kbit;r->cand_width=(uint8_t)(width==80?2u:width==40?1u:0u);
                 memcpy(r->cand_bssid,sc->bssid,6);memcpy(r->cand_rsn,t->ap_rsn,n);r->cand_rsn_bytes=(uint16_t)n;
                 r->cand_frequency=sc->frequency;r->cand_rssi=sc->rssi_dbm;r->cand_found=1;became=1;
@@ -2020,9 +2038,10 @@ static enum board_radio_result poll_once(struct board_radio *r)
             taken=1;
             if(r->stage!=ONLINE&&r->startup_events!=UINT64_MAX)++r->startup_events;
             if(r->startup_event.kind==AIC8800_DISPATCH_SCAN&&r->config.report_memory.allocate){
-                /* Serve sessions use scans only to select an association candidate. */
+                /* Only a survey returns a list of access points. Joining a network reports the count. */
+                const struct aic8800_wifi_scan_result *scan=&r->startup_event.metadata.scan;
                 if (!r->config.serve)
-                    a733_radio_report_ap(&r->report,r->startup_event.metadata.scan.bssid,r->startup_event.metadata.scan.frequency,r->startup_event.metadata.scan.rssi_dbm);
+                    a733_radio_report_ap(&r->report,r->config.associate?NULL:scan->bssid,scan->frequency,scan->rssi_dbm);
                 if(r->config.associate&&r->stage==SCANNING)assoc_candidate(r,&r->startup_event);
             }
             if(!r->config.report_memory.allocate)break; /* One event per pass, as before. */
@@ -2076,6 +2095,9 @@ static enum board_radio_result poll_once(struct board_radio *r)
     if(now>=r->session.deadline)return retain(r);
     if(r->stage==SCANNED)return publish(r,BOARD_RADIO_SCANNED);
     if(r->stage==STARTING&&r->config.report_memory.allocate&&!r->scan_started){
+#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
+        if(r->config.associate&&os_wifi_card_loading())return publish(r,BOARD_RADIO_PENDING);
+#endif
         uint64_t deadline=bounded_deadline(r,now,r->config.scan_timeout_us);
         if(a733_radio_session_scan(&r->session,deadline)){
             r->scan_started=1;r->operation_deadline=deadline;r->stage=SCANNING;

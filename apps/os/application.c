@@ -21,6 +21,7 @@
 #include "sunstone_ble.h"
 #include "sunstone_deadline.h"
 #include "sunstone_wifi_credential.h"
+#include "wifi-card.h"
 #include "wallclock.h"
 #ifdef SUNSTONE_A733_OS_GPU
 #include "gpu-share.h"
@@ -469,7 +470,15 @@ void ss_usb_wait(uint32_t wait_us)
 }
 int ss_throttled(void){return os_thermal_throttled();}
 void os_wifi_credential_poll(void)
-{if((os_application_finished()||!board_live(NULL))&&!os_wifi_credential_wiped())os_wifi_credential_wipe();}
+{
+    if(os_application_finished()||!board_live(NULL)){
+        if(!os_wifi_credential_wiped())os_wifi_credential_wipe();
+#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
+        /* This poll runs on the radio owner. A fault handler can wipe the record without entering the scheduler. */
+        os_wifi_card_release();
+#endif
+    }
+}
 #ifndef SUNSTONE_A733_OS_RADIO_SCAN
 void ss_radio_status(struct ss_radio_status *status){*status=(struct ss_radio_status){0};}
 int ss_bluetooth_status(struct ss_bluetooth_status *status){(void)status;return 0;}

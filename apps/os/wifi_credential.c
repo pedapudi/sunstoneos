@@ -4,6 +4,7 @@
  * once and gives the supplicant pointers into it, and wipes it at the end of the session and on a fault. The value
  * never goes into a result word, a failure note or a diagnostic: nothing in this file formats or records a byte of it. */
 #include "sunstone_wifi_credential.h"
+#include "wifi-card.h"
 #include <stdatomic.h>
 #include <string.h>
 
@@ -30,30 +31,31 @@ static void zero(volatile uint8_t *p, size_t n)
     __asm__ volatile("" ::: "memory");
 }
 
-static uint32_t word(unsigned offset)
+static uint32_t word(const volatile uint8_t *record, unsigned offset)
 {
     uint32_t v = 0;
-    for (unsigned i = 4; i--;) v = v << 8 | SS_WIFI_CREDENTIAL_BASE[offset + i];
+    for (unsigned i = 4; i--;) v = v << 8 | record[offset + i];
     return v;
 }
 
 /* Every byte of [from, to) is zero. */
-static int zeros(unsigned from, unsigned to)
+static int zeros(const volatile uint8_t *record, unsigned from, unsigned to)
 {
     uint8_t any = 0;
-    for (unsigned i = from; i < to; ++i) any |= SS_WIFI_CREDENTIAL_BASE[i];
+    for (unsigned i = from; i < to; ++i) any |= record[i];
     return !any;
 }
 
-static int valid(uint32_t flags, uint32_t ssid_bytes, uint32_t password_bytes)
+int os_wifi_record_valid(const volatile uint8_t *record)
 {
+    uint32_t flags = word(record, 16), ssid_bytes = word(record, 20), password_bytes = word(record, 24);
     for (unsigned i = 0; i < 8; ++i)
-        if (SS_WIFI_CREDENTIAL_BASE[i] != (uint8_t)RECORD_MAGIC[i]) return 0;
-    return word(8) == RECORD_VERSION && !word(12) && (flags & FLAG_PMK) && !(flags & ~(FLAG_PMK | FLAG_PASSWORD)) &&
-        ssid_bytes >= 1 && ssid_bytes <= 32 && !word(28) &&
+        if (record[i] != (uint8_t)RECORD_MAGIC[i]) return 0;
+    return word(record, 8) == RECORD_VERSION && !word(record, 12) && (flags & FLAG_PMK) && !(flags & ~(FLAG_PMK | FLAG_PASSWORD)) &&
+        ssid_bytes >= 1 && ssid_bytes <= 32 && !word(record, 28) &&
         ((flags & FLAG_PASSWORD) ? password_bytes >= 1 && password_bytes <= 64 : password_bytes == 0) &&
-        zeros(SSID_OFFSET + ssid_bytes, PMK_OFFSET) && zeros(PASSWORD_OFFSET + password_bytes, 160) &&
-        zeros(160, SS_WIFI_CREDENTIAL_RECORD_BYTES);
+        zeros(record, SSID_OFFSET + ssid_bytes, PMK_OFFSET) && zeros(record, PASSWORD_OFFSET + password_bytes, 160) &&
+        zeros(record, 160, SS_WIFI_CREDENTIAL_RECORD_BYTES);
 }
 
 int ss_wifi_credential(const uint8_t **ssid, size_t *ssid_len, const uint8_t **pmk32, const uint8_t **password,
@@ -63,10 +65,10 @@ int ss_wifi_credential(const uint8_t **ssid, size_t *ssid_len, const uint8_t **p
     *ssid = *pmk32 = *password = NULL;
     *ssid_len = *password_len = 0;
     if (atomic_load_explicit(&wiped, memory_order_acquire)) return -E_NOENT;
-    uint32_t flags = word(16), ssid_bytes = word(20), password_bytes = word(24);
-    if (zeros(0, SS_WIFI_CREDENTIAL_RECORD_BYTES)) return -E_NOENT;
-    if (!valid(flags, ssid_bytes, password_bytes)) return -E_INVAL;
     volatile uint8_t *base = SS_WIFI_CREDENTIAL_BASE;
+    uint32_t flags = word(base, 16), ssid_bytes = word(base, 20), password_bytes = word(base, 24);
+    if (zeros(base, 0, SS_WIFI_CREDENTIAL_RECORD_BYTES)) return -E_NOENT;
+    if (!os_wifi_record_valid(base)) return -E_INVAL;
     *ssid = (const uint8_t *)(uintptr_t)(base + SSID_OFFSET);
     *ssid_len = ssid_bytes;
     *pmk32 = (const uint8_t *)(uintptr_t)(base + PMK_OFFSET);
@@ -75,6 +77,19 @@ int ss_wifi_credential(const uint8_t **ssid, size_t *ssid_len, const uint8_t **p
         *password_len = password_bytes;
     }
     return 0;
+}
+
+int os_wifi_credential_empty(void)
+{
+    return !atomic_load_explicit(&wiped, memory_order_acquire) && zeros(SS_WIFI_CREDENTIAL_BASE, 0, SS_WIFI_CREDENTIAL_RECORD_BYTES);
+}
+
+void os_wifi_record_install(const uint8_t *record)
+{
+    if (atomic_load_explicit(&wiped, memory_order_acquire)) return;
+    for (size_t i = 0; i < SS_WIFI_CREDENTIAL_RECORD_BYTES; ++i) SS_WIFI_CREDENTIAL_BASE[i] = record[i];
+    /* A failure on another core may have started the terminal wipe during this copy. */
+    if (atomic_load_explicit(&wiped, memory_order_acquire)) os_wifi_credential_wipe();
 }
 
 int os_wifi_credential_wiped(void){return atomic_load_explicit(&wiped, memory_order_acquire);}

@@ -416,7 +416,7 @@ def session_rule_cases(host):
         assert detail and text in detail, (workload, devices, admission, detail)
     # prepare names the rule wherever a credential is named, after the host admission of the session it uploads.
     source = inspect.getsource(images.prepare)
-    branch = source[source.index("if getattr(args, 'wifi', None):"):]
+    branch = source[source.index("if getattr(args, 'wifi', None) or card_wifi_requested(args):"):]
     assert branch.index('credential_session(session, host_admission,') < branch.index("plan['credential'] ="), branch[:400]
     assert source.index('host_admission = preflight_admission(') < source.index('credential_session(')
     passed('credential-refused-unless-the-session-has-the-radio-grant-a-radio-workload-and-host-admission')
@@ -480,6 +480,13 @@ def main():
     queue_cases(wifi, config, work)
     refusal_cases(wifi, config, work)
     board_side_cases(wifi, work)
+    card_check = work/'card-wifi'
+    subprocess.run(['clang', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT/'include'),
+                    '-I', str(ROOT/'checks/deadline-host'), '-DSUNSTONE_A733_OS_SD_WRITE', '-DSUNSTONE_A733_OS_RADIO_SCAN',
+                    str(ROOT/'checks/card-wifi.c'), str(ROOT/'apps/os/wifi_card.c'), str(ROOT/'drivers/storage/fat32_ro.c'),
+                    '-o', str(card_check)], check=True)
+    subprocess.run([card_check], check=True)
+    passed('card-loader-real-fat-directory-upload-precedence-available-network-priority-and-wipe')
     assert snapshot_real_residue() == real, 'the check left a file in the live credential-residue directory'
     passed('no-file-left-in-the-live-credential-residue-directory')
     board.save(work/'results.json', rows)

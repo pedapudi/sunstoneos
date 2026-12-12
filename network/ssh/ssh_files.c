@@ -21,24 +21,39 @@ enum path_use { PATH_READ, PATH_WRITE, PATH_REPLACE };
  * bypass the identity boundary. All paths reaching this adapter already have their dot components resolved. */
 static int path_access(struct ssh_files *f, const char *path, enum path_use use)
 {
-    if (!f->identity_dir || !path[1]) return 0;
-    char first[FWR_NAME_MAX + 2u];
-    size_t length = 1;
-    while (path[length] && path[length] != '/') ++length;
-    if (length >= sizeof first) return -ENAMETOOLONG;
-    memcpy(first, path, length);
-    first[length] = 0;
-    struct ss_dir dir;
-    int rc = ss_opendir(f->volume, first, &dir);
-    if (rc == -ENOENT || rc == -ENOTDIR) return 0;
-    if (rc < 0) return rc;
-    if (dir.position.first != f->identity_dir) return 0;
+    if ((!f->identity_dir && !f->legacy_dir) || !path[1]) return 0;
+    char prefix[2u * (FWR_NAME_MAX + 1u) + 1u];
+    const char *part = path + 1, *name;
+    for (;;) {
+        size_t len = strcspn(part, "/");
+        size_t end = (size_t)(part - path) + len;
+        if (len > FWR_NAME_MAX || end >= sizeof prefix) return -ENAMETOOLONG;
+        memcpy(prefix, path, end);
+        prefix[end] = 0;
+        struct ss_dir dir;
+        int rc = ss_opendir(f->volume, prefix, &dir);
+        if (rc == -ENOENT || rc == -ENOTDIR) return 0;
+        if (rc < 0) return rc;
+        if (part == path + 1 && f->config_dir && dir.position.first == f->config_dir) {
+            if (!path[end]) return use == PATH_READ ? 0 : -EACCES;
+            part = path + end + 1;
+            continue;
+        }
+        if (dir.position.first == f->legacy_dir) {
+            if (f->identity_dir || strcmp(prefix, "/ssh")) return -EACCES;
+            name = path + end;
+            if (use == PATH_READ && !strcmp(name, "/host_ed25519.pub")) return 0;
+        } else if (dir.position.first == f->identity_dir) {
+            if (strcmp(prefix, "/sunstone/ssh")) return -EACCES;
+            name = path + end;
+        } else return 0;
+        break;
+    }
 
-    if (use != PATH_WRITE && !strcmp(path, "/ssh/authorized_keys")) return 0;
-    if (use == PATH_READ && !strcmp(path, "/ssh/host_ed25519.pub")) return 0;
-    static const char temporary[] = "/ssh/authorized_keys.part-";
-    if (!strncmp(path, temporary, sizeof temporary - 1u)) {
-        const char *suffix = path + sizeof temporary - 1u;
+    if (use != PATH_WRITE && !strcmp(name, "/authorized_keys")) return 0;
+    static const char temporary[] = "/authorized_keys.part-";
+    if (!strncmp(name, temporary, sizeof temporary - 1u)) {
+        const char *suffix = name + sizeof temporary - 1u;
         if (*suffix >= '0' && *suffix <= '9') {
             while (*suffix >= '0' && *suffix <= '9') ++suffix;
             if (!*suffix) return 0;

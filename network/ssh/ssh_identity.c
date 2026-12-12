@@ -95,15 +95,11 @@ static bool public_matches(const uint8_t *p, size_t n, const uint8_t pub[32])
     return key && !memcmp(key, pub, 32u);
 }
 
-int ssh_files_identity(struct ssh_files *f, uint8_t seed[32])
+static int legacy_identity(struct ssh_files *f, uint8_t seed[32])
 {
-    struct ss_dir dir;
-    int rc = ss_opendir(f->volume, "/ssh", &dir);
-    if (rc < 0) return rc;
-    if (dir.position.first == f->volume->volume->root) return -EINVAL;
     uint8_t *raw, pub[32];
     size_t n;
-    rc = load_file(f, "/ssh/host_ed25519", &raw, &n);
+    int rc = load_file(f, "/ssh/host_ed25519", &raw, &n);
     struct fwr_volume *volume = f->volume->volume;
     crypto_wipe(volume->cfg.cluster_buffer, volume->csize);
     if (rc < 0) return rc;
@@ -121,8 +117,73 @@ int ssh_files_identity(struct ssh_files *f, uint8_t seed[32])
         crypto_wipe(seed, 32u);
         return rc;
     }
-    f->identity_dir = dir.position.first;
     return 0;
+}
+
+static int directory(struct ssh_files *f, const char *path, uint32_t *cluster)
+{
+    struct ss_dir dir;
+    int rc = ss_opendir(f->volume, path, &dir);
+    if (rc == -ENOENT) return 0;
+    if (rc < 0) return rc;
+    if (dir.position.first == f->volume->volume->root) return -EINVAL;
+    *cluster = dir.position.first;
+    return 0;
+}
+
+static int card_seed(struct ssh_files *f, bool writable, uint8_t seed[32])
+{
+    static const char path[] = "/sunstone/ssh/host_key";
+    static const char temp[] = "/sunstone/ssh/host_key.tmp";
+    struct ss_stat st;
+    int rc = ss_stat(f->volume, path, &st);
+    if (!rc) {
+        if (st.is_directory || st.size != 32) return -EINVAL;
+        struct fwr_cursor cursor = {0};
+        size_t n = 0;
+        return !fwr_read_cursor(f->volume->volume, &cursor, path, 0, seed, 32, &n) && n == 32 ? 0 : -EIO;
+    }
+    if (rc != -ENOENT) return rc;
+    if (!writable) return -EROFS;
+    if (!f->env->entropy ||
+        SS_STACK_CALL(ssh_env.entropy, f->env->entropy)(f->env->ctx, seed) != 1) return -EIO;
+    int fd = ss_open(f->volume, temp, SS_O_CREAT | SS_O_WRONLY | SS_O_TRUNC);
+    if (fd < 0) return fd;
+    ssize_t written = ss_write(f->volume, fd, seed, 32);
+    rc = ss_close(f->volume, fd); /* close flushes the file before rename publishes it */
+    if (written != 32) return written < 0 ? (int)written : -EIO;
+    return rc < 0 ? rc : ss_rename(f->volume, temp, path);
+}
+
+int ssh_files_find_identity(struct ssh_files *f)
+{
+    int rc = directory(f, "/ssh", &f->legacy_dir);
+    if (!rc) rc = directory(f, "/sunstone", &f->config_dir);
+    if (!rc && f->config_dir) rc = directory(f, "/sunstone/ssh", &f->identity_dir);
+    return rc;
+}
+
+int ssh_files_identity(struct ssh_files *f, uint8_t seed[32], bool writable)
+{
+    int rc;
+    if (!f->identity_dir && f->legacy_dir) return legacy_identity(f, seed);
+    if (!f->identity_dir) {
+        if (!writable) return -EROFS;
+        if (!f->config_dir) {
+            rc = ss_mkdir(f->volume, "/sunstone");
+            if (rc < 0) return rc;
+            if ((rc = directory(f, "/sunstone", &f->config_dir)) < 0) return rc;
+        }
+        if ((rc = ss_mkdir(f->volume, "/sunstone/ssh")) < 0 ||
+            (rc = directory(f, "/sunstone/ssh", &f->identity_dir)) < 0) return rc;
+    }
+    rc = card_seed(f, writable, seed);
+    struct fwr_volume *v = f->volume->volume;
+    crypto_wipe(v->cfg.cluster_buffer, v->csize);
+    /* At startup no request owns a file. The first writer used the first pool buffer. */
+    if (f->volume->pool_buffers) crypto_wipe(f->volume->pool, 32);
+    if (rc < 0) crypto_wipe(seed, 32);
+    return rc;
 }
 
 void ssh_files_forget_keys(struct ssh_files *f)
@@ -136,7 +197,8 @@ void ssh_files_forget_keys(struct ssh_files *f)
 int ssh_files_login_keys(struct ssh_files *f, const uint8_t **keys, size_t *bytes)
 {
     ssh_files_forget_keys(f);
-    if (load_file(f, "/ssh/authorized_keys", &f->login_keys, &f->login_keys_bytes) < 0) return 0;
+    const char *path = f->identity_dir ? "/sunstone/ssh/authorized_keys" : "/ssh/authorized_keys";
+    if (load_file(f, path, &f->login_keys, &f->login_keys_bytes) < 0) return 0;
     *keys = f->login_keys;
     *bytes = f->login_keys_bytes;
     return 1;

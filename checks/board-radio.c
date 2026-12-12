@@ -862,13 +862,13 @@ int main(void)
         const struct a733_radio_report *report=board_radio_report(&app);
         assert(report->has_assoc&&report->assoc.stage==6&&report->assoc.eapol_rx==2&&report->assoc.eapol_tx==2&&
             report->assoc.link==AIC8800_WIFI_SECURED&&(report->assoc.flags&0x3f)==0x3f&&report->assoc.candidates==2);
-        assert(report->ap_count==2&&!report->aps[0].ssid_bytes&&!report->aps[1].ssid_bytes);
+        assert(!report->ap_count&&!report->aps&&report->scan.sightings==3&&report->head.aps_dropped==3);
         /* The passing candidate's RSN summary: CCMP group and pairwise, PSK, version 1. */
         assert(report->has_rsn&&report->rsn.check==A733_RADIO_RSN_PASSED&&report->rsn.group==4&&report->rsn.pairwise==1u<<4&&
             report->rsn.akm==1u<<2&&report->rsn.version==1&&!report->rsn.capabilities&&!report->rsn.parse_result&&
             report->rsn.flags==(1u|8u|16u));
         uint8_t record[512];size_t bytes=a733_radio_report_encode(report,record,sizeof(record));
-        assert(bytes==a733_radio_report_bytes(report)&&bytes==sizeof(report->head)+2*sizeof(struct a733_radio_result_ap)+
+        assert(bytes==a733_radio_report_bytes(report)&&bytes==sizeof(report->head)+
             sizeof(struct a733_radio_scan_counts)+sizeof(struct a733_radio_assoc)+sizeof(struct a733_radio_rsn)+
             sizeof(struct aic8800_transport_trace));
         assert(report->has_trace&&!report->has_fault&&(record[37]&32u)&&!memcmp(record+bytes-sizeof(struct aic8800_transport_trace),&report->trace,sizeof(struct aic8800_transport_trace)));

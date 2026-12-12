@@ -315,16 +315,73 @@ static void run(void *unused)
     assert((writes != 0) == (grant != 0));
 }
 
+static unsigned key_draws;
+static int new_seed(void *ctx, uint8_t out[32])
+{
+    ++key_draws;
+    for (unsigned i = 0; i < 32; ++i) out[i] = (uint8_t)(i + 1);
+    return 1;
+}
+
+static void card_config(void *mode)
+{
+    const char *phase = mode;
+    char board_name[SS_BOARD_NAME_MAX + 1] = {0};
+    struct ssh_env env = {.alloc=alloc,.release=release,.entropy=new_seed};
+    uint8_t seed[32];
+    const bool prepare = !strcmp(phase, "prepare");
+    const bool damage = !strcmp(phase, "damage");
+    if (prepare || damage) {
+        assert(os_ssh_files_mount(FILE_SLOTS, FLUSH_BYTES, &env, NULL, board_name) == 1);
+        const struct ssh_fs *f = os_ssh_file_system();
+        assert(!f->mkdir(f->ctx, "/sunstone"));
+        assert(!f->mkdir(f->ctx, "/sunstone/ssh"));
+        import_file(f, "/sunstone/ssh/authorized_keys", public_key);
+        assert(!f->mkdir(f->ctx, "/ssh"));
+        import_file(f, "/ssh/host_ed25519", host_key);
+        if (damage) {
+            int fd = f->open(f->ctx, "/sunstone/ssh/host_key", SSH_FS_WRITE|SSH_FS_CREATE|SSH_FS_TRUNCATE);
+            assert(fd >= 0 && f->write(f->ctx, fd, UINT64_MAX, "?", 1) == 1 && !f->close(f->ctx, fd));
+        }
+    } else if (!strcmp(phase, "session")) {
+        assert(os_ssh_files_mount(FILE_SLOTS, FLUSH_BYTES, &env, NULL, board_name) == 1);
+        const struct ssh_fs *f = os_ssh_file_system();
+        assert(f->open(f->ctx, "/sunstone/ssh/host_key", SSH_FS_READ) == -EACCES);
+        assert(f->open(f->ctx, "/SUNSTONE/SSH/HOST_KEY.TMP", SSH_FS_READ) == -EACCES);
+        assert(!key_draws);
+    } else {
+        int rc = os_ssh_files_mount(FILE_SLOTS, FLUSH_BYTES, &env, seed, board_name);
+        if (!strcmp(phase, "invalid")) {
+            assert(rc == -(7 << 8 | EINVAL) && !key_draws && !writes);
+            return;
+        }
+        assert(rc == 1 && key_draws == (unsigned)grant);
+        for (unsigned i = 0; i < 32; ++i) assert(seed[i] == i + 1);
+        const struct ssh_fs *f = os_ssh_file_system();
+        const uint8_t *keys;
+        size_t n;
+        assert(os_ssh_file_login_keys(&keys, &n) && n > 12 && !memcmp(keys, "ssh-ed25519 ", 12));
+        assert(f->open(f->ctx, "/SUNSTONE/SSH/HOST_KEY", SSH_FS_READ) == -EACCES);
+        assert(f->open(f->ctx, "/SSH/host_ed25519", SSH_FS_READ) == -EACCES);
+        assert(f->open(f->ctx, "/sunstone/ssh/host_key.tmp", SSH_FS_READ) == -EACCES);
+        assert(f->rename(f->ctx, "/SUNSTONE", "/other") < 0);
+    }
+    assert(os_ssh_files_unmount() && !registered && !pool);
+    assert((writes != 0) == (grant != 0));
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 5);
     host_key = argv[3];
     public_key = argv[4];
-    grant = !strcmp(argv[2], "rw");
+    bool legacy = !strcmp(argv[2], "rw") || !strcmp(argv[2], "ro");
+    grant = !strcmp(argv[2], "rw") || !strcmp(argv[2], "prepare") ||
+            !strcmp(argv[2], "create") || !strcmp(argv[2], "damage");
     disk = fopen(argv[1], grant ? "r+b" : "rb");
     assert(disk && !fseek(disk, 0, SEEK_END));
     sectors = (uint64_t)ftell(disk) / FWR_SECTOR;
-    host_rtos_run(run, NULL, 3, 100000);
+    host_rtos_run(legacy ? run : card_config, argv[2], 3, 100000);
     assert(!fclose(disk));
     return 0;
 }

@@ -25,7 +25,7 @@ static const struct ss_ble_attribute attributes[] = {
 SS_BLE_DECLARE_SECURE_SERVER(SS_BLE_PERIPHERAL, 1, 0, 0, 23, attributes,
                              SS_BLE_NO_INPUT_NO_OUTPUT, LE_PEERS);
 
-static const char path[] = "/BONDS.BIN";
+static const char path[] = SS_BOND_FILE_PATH;
 static const char corrupt_path[] = "/CORRUPT.BIN";
 static const char overflow_path[] = "/OVERFLOW.BIN";
 
@@ -136,30 +136,32 @@ static int card_write(void *context, uint64_t lba, uint32_t count, const uint8_t
 
 static void save(struct ss_fs *fs)
 {
+    assert(!ss_mkdir(fs, "/sunstone"));
+    assert(!ss_mkdir(fs, "/sunstone/bt"));
     struct ss_ble_bond_record le = le_bond(1);
-    assert(!ss_ble_bond_save(fs, path, &le));
+    assert(!ss_ble_bond_save(fs, NULL, &le));
     struct ss_classic_bond classic = {.key = {0x30}};
     for (unsigned i = 0; i < CLASSIC_PEERS; ++i) {
         classic.address[0] = (uint8_t)(i + 1);
-        assert(!ss_classic_bond_save(fs, path, &classic));
+        assert(!ss_classic_bond_save(fs, NULL, &classic));
     }
     classic.address[0] = 1; /* same address bytes as LE, distinct transport */
     classic.key[0] = 0x31;
     classic.flags = SS_CLASSIC_BOND_AUTHENTICATED | SS_CLASSIC_BOND_SECURE_CONNECTIONS;
     int fd = ss_open(fs, path, SS_O_WRONLY | SS_O_APPEND);
     assert(fd >= 0 && ss_write(fs, fd, "partial", 7) == 7 && !ss_close(fs, fd));
-    assert(!ss_classic_bond_save(fs, path, &classic));
+    assert(!ss_classic_bond_save(fs, NULL, &classic));
 
     for (unsigned i = 2; i <= LE_PEERS; ++i) {
         le = le_bond(i);
-        assert(!ss_ble_bond_save(fs, path, &le));
+        assert(!ss_ble_bond_save(fs, NULL, &le));
     }
     le = le_bond(1);
     le.bond.ltk[0] = 0x11;
-    assert(!ss_ble_bond_save(fs, path, &le)); /* replace an identity in the full table */
+    assert(!ss_ble_bond_save(fs, NULL, &le)); /* replace an identity in the full table */
     le.ccc_handle = CCC + 1;
     le.ccc_bits = 1;
-    assert(!ss_ble_bond_save(fs, path, &le));
+    assert(!ss_ble_bond_save(fs, NULL, &le));
 
     for (unsigned i = 1; i <= LE_PEERS + 1; ++i) {
         le = le_bond(i);
@@ -180,7 +182,7 @@ static void save(struct ss_fs *fs)
 static void restore(struct ss_fs *fs)
 {
     require_empty_le_table();
-    assert(!ss_ble_bond_load(fs, path));
+    assert(!ss_ble_bond_load(fs, NULL));
     for (unsigned i = 0; i < ss_ble.bonds; ++i) {
         struct ss_ble_bond_record expected = le_bond(i + 1);
         if (!i)
@@ -195,12 +197,12 @@ static void restore(struct ss_fs *fs)
 
     struct ss_classic_bond classic[CLASSIC_PEERS] = {0};
     size_t count = 0;
-    assert(!ss_classic_bond_load(fs, path, classic, CLASSIC_PEERS, &count) && count == CLASSIC_PEERS);
+    assert(!ss_classic_bond_load(fs, NULL, classic, CLASSIC_PEERS, &count) && count == CLASSIC_PEERS);
     for (unsigned i = 0; i < count; ++i)
         assert(classic[i].address[0] == i + 1 && classic[i].key[0] == (i ? 0x30 : 0x31));
     assert(classic[0].flags == (SS_CLASSIC_BOND_AUTHENTICATED | SS_CLASSIC_BOND_SECURE_CONNECTIONS));
 
-    assert(ss_classic_bond_load(fs, path, classic, CLASSIC_PEERS - 1, &count) == -ENOSPC && !count);
+    assert(ss_classic_bond_load(fs, NULL, classic, CLASSIC_PEERS - 1, &count) == -ENOSPC && !count);
     const struct ss_classic_bond empty[CLASSIC_PEERS - 1] = {0};
     assert(!memcmp(classic, empty, sizeof(empty)));
     assert(ss_ble_bond_load(fs, corrupt_path) == -EBADMSG);

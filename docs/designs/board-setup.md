@@ -1,7 +1,7 @@
 # Setting up a board: names, networks, keys and a login
 
-**Status.** Names, discovery and the bench login are implemented. Card provisioning,
-resident SSH and settings commands remain design work. This builds on
+Names, discovery and bench login are board-qualified. Stage 3 card
+configuration is implemented and host-tested. Card setup uses
 the SSH server ([ssh.md](ssh.md)), the Wi-Fi credential record
 ([wifi-credentials.md](../wifi-credentials.md)), Bluetooth bond files
 ([include/sunstone_bonds.h](../../include/sunstone_bonds.h)) and autonomous
@@ -10,7 +10,7 @@ card boot ([card-boot.md](card-boot.md), board-qualified on port 3-3).
 ## What a user does
 
 1. Write a SunstoneOS card on the host and give it the networks and public keys
-   to use: `tools/sunstone.py card init --wifi NAME --key ~/.ssh/id_ed25519.pub
+   to use: `tools/sunstone.py card init TARGET --wifi NAME --key ~/.ssh/id_ed25519.pub
    [--name NAME]`.
 2. Power the board. It joins a configured network and answers SSH.
 3. List the boards on the network with `tools/sunstone.py boards` and log in
@@ -53,19 +53,20 @@ board to appear on the network, and starts `ssh`.
 - **A host key that lasts.** A board booted from its card keeps one Ed25519
   host key in the card's identity directory (ssh.md section 5), so
   `known_hosts` stays valid across boots. Queue runs keep their per-run key.
-- **Credentials at rest stay with the board.** Wi-Fi passwords and PMKs on the
-  card are encrypted with a key derived from a secret only that board can read
-  (the A733's secure storage key or another eFuse-held secret reachable only at
-  EL3 or EL1). A card moved to another board, or read on a host, yields no
-  credential. Decryption happens at EL1 into the existing credential record
-  (`SS_WIFI_CREDENTIAL_ADDRESS`, EL1-only), so the supplicant path is
-  unchanged. Authorized keys and Bluetooth bonds stay in their existing files;
-  link keys are encrypted the same way. If no such secret is reachable, that
-  is reported, and credentials are not written to the card in clear text.
-- **The host writes the card's first configuration.** `card init` encrypts
-  nothing itself. It writes the credential in a provisioning file that the
-  board encrypts and replaces on first boot, and it states that the
-  provisioning file holds the credential in clear text until then.
+- **Credentials live on the card in plain files, as on Linux.** The threat
+  model is the one Linux and Raspberry Pi OS use for `wpa_supplicant.conf`
+  and `/etc/ssh`: whoever holds the card or controls the board holds its
+  Wi-Fi passwords, host key and Bluetooth link keys. SunstoneOS keeps them
+  out of logs, results and evidence, and loads the Wi-Fi credential at EL1
+  into the existing credential record (`SS_WIFI_CREDENTIAL_ADDRESS`), so the
+  supplicant path is unchanged. Encrypting them with a board-held key would
+  protect only a card removed from the board; it needs a factory-programmed
+  hardware key whose presence on these boards is unknown, and it would make a
+  card moved to a replacement board lose its configuration. Applications are
+  trusted ([application guide](../application-guide.md#limits-today)), so
+  file permissions would add nothing either.
+- **The host writes the card's first configuration.** `card init` writes the
+  same files the board writes; there is no separate provisioning format.
 - **Settings changed on the board persist.** The shell commands write the
   card's configuration through the FAT32 owner with the same write-then-rename
   publication `authorized_keys` already uses.
@@ -108,11 +109,33 @@ The FAT32 data partition holds one directory, `/sunstone/`:
 | File | Contents | Written by |
 |---|---|---|
 | `name` | The board's name, one line; absent means the default | host `card init`, shell `hostname` |
-| `wifi/NAME.cred` | One network: SSID, encrypted PMK and password, priority | board (from provisioning or `wifi join`) |
-| `wifi/NAME.provision` | One network in clear text, consumed at first boot | host `card init` |
+| `wifi/NAME` | One network: SSID, PMK and password, priority | host `card init`, shell `wifi join` |
 | `ssh/authorized_keys` | OpenSSH lines, Ed25519 only | host, shell, SFTP |
-| `ssh/host_key` | The board's Ed25519 host key, encrypted like credentials | board, at first boot |
-| `bt/bonds` | Bluetooth bond records, link keys encrypted | board |
+| `ssh/host_key` | The board's Ed25519 host key | board, at first boot |
+| `bt/bonds` | Bluetooth bond records (existing `ss_classic_bond_save` format) | board |
+
+### File formats
+
+For `card init`, `TARGET` is the mounted data partition or a regular image
+file. Image editing uses mtools and accepts either a FAT32 volume or an MBR
+card image with one FAT32 partition. Initialization adds the public key to
+`authorized_keys` and preserves existing keys.
+
+`name` contains one DNS host label and a newline. Each `wifi/NAME` file
+holds the [256-byte Wi-Fi credential record](../../include/sunstone_wifi_credential.h)
+followed by a signed 32-bit little-endian priority. `card init` sets
+priority to zero. An uploaded credential takes precedence for its session.
+On card startup the radio selects the available compatible network with
+the highest priority. The filename identifies the configuration independently
+of its SSID.
+
+`ssh/authorized_keys` contains OpenSSH Ed25519 public-key lines.
+`ssh/host_key` holds the 32 raw bytes of the Ed25519 seed. On first use the
+SSH service writes the seed to a temporary file and closes it before renaming
+it to `host_key`. An unreadable or malformed key fails startup so a storage
+error cannot silently change the board's identity. `bt/bonds` uses the
+existing [52-byte Bluetooth bond records](../../include/sunstone_bonds.h).
+An absent bond file represents an empty pairing list.
 
 ## Stages
 
@@ -130,11 +153,11 @@ Each stage is one deliverable, gated once and run on the board once.
    against the pinned host key. Logging out of the last connection ends the
    run, so the board returns to the queue early. Board check: a session of
    several minutes with an idle period, then logout returning the board.
-3. **Card configuration and protected credentials.** The `/sunstone/` layout,
-   the board-held key and the encryption of credentials, host keys and link
-   keys, `card init`, and the first-boot provisioning. Board check: a card
-   provisioned on the host joins Wi-Fi from its encrypted record, and the
-   same card in a simulated second board (a different key) refuses to decrypt.
+3. **Card configuration.** The `/sunstone/` layout, `card init`, the OS
+   reading the configured networks into the credential record and the host
+   key from the card. Board check: a card written by `card init` makes a
+   radio image join Wi-Fi with no `--wifi` option, and two runs show the
+   same host key fingerprint.
 4. **The resident system image.** A card-booted image with Wi-Fi, mDNS, SSH,
    the shell and MicroPython that runs until power-off, on boards outside the
    bench. On a bench board it is tested through card boot's boot-once arming,
@@ -146,5 +169,5 @@ Each stage is one deliverable, gated once and run on the board once.
    applied immediately. Board check: join a second network from the shell,
    reboot, the board rejoins it; pair a device, reboot, the bond restores.
 
-Stages 1 and 2 serve the bench today. Stage 3 precedes 4 so that no card ever
-holds a credential in clear text beyond provisioning.
+Stages 1 and 2 serve the bench today. Stage 3 precedes 4 because the resident
+image reads its configuration from the card.

@@ -1,0 +1,196 @@
+"""Initialize the /sunstone directory on a mounted card or FAT32 image."""
+import base64
+import fcntl
+import importlib
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import struct
+import subprocess
+
+from storage_bounds import partition_extent
+
+
+SSH_KEYS = 'ssh/authorized_keys'
+
+
+def public_configuration(public_key_path, name=None):
+    """The optional board name and public key to add to authorized_keys."""
+    files = {}
+    if name is not None:
+        if not re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?', name):
+            raise ValueError('The board name must be a DNS host label of 1 to 63 characters.')
+        files['name'] = name.encode('ascii') + b'\n'
+
+    lines = Path(public_key_path).read_bytes().strip().splitlines()
+    fields = lines[0].split() if len(lines) == 1 else []
+    header = b'\0\0\0\x0bssh-ed25519\0\0\0\x20'
+    if len(fields) < 2 or fields[0] != b'ssh-ed25519':
+        raise ValueError('Expected one OpenSSH Ed25519 public key.')
+    blob = base64.b64decode(fields[1], validate=True)
+    if len(blob) != len(header) + 32 or not blob.startswith(header):
+        raise ValueError('Invalid OpenSSH Ed25519 public key.')
+    files[SSH_KEYS] = b'ssh-ed25519 ' + base64.b64encode(blob) + b'\n'
+    return files
+
+
+def configuration(profile, public_key_path, name=None):
+    wifi = importlib.import_module('wifi-credential')
+    wifi.check_name(profile)
+    if profile.endswith('.'):
+        raise ValueError('A FAT filename cannot end with a dot.')
+    files = public_configuration(public_key_path, name)
+    files['wifi/' + profile] = wifi.board_record(wifi.load(profile)) + struct.pack('<i', 0)
+    return files
+
+
+def add_key(existing, key):
+    fields = key.split()
+    if any(line.split()[:2] == fields for line in existing.splitlines()):
+        return existing
+    return existing + (b'\n' if existing and not existing.endswith(b'\n') else b'') + key
+
+
+def fsync_directory(path):
+    fd = os.open(path, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+class MountedCard:
+    def __init__(self, target):
+        self.root = target / 'sunstone'
+
+    def mkdirs(self):
+        for directory in (self.root, *(self.root / child for child in ('wifi', 'ssh', 'bt'))):
+            if directory.is_symlink():
+                raise ValueError('Card configuration directory is a symbolic link.')
+            directory.mkdir(exist_ok=True)
+            fsync_directory(directory.parent)
+
+    def keys(self):
+        try:
+            fd = os.open(self.root / SSH_KEYS, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            return b''
+        with os.fdopen(fd, 'rb') as stream:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError('authorized_keys must be a regular file.')
+            return stream.read()
+
+    def publish(self, relative, data):
+        path = self.root / relative
+        tmp = path.with_name('.init-' + secrets.token_hex(8))
+        fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        try:
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(tmp, path)
+            fsync_directory(path.parent)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+class ImageCard:
+    """Let mtools edit the FAT directory and stream each file over a pipe."""
+    def __init__(self, target):
+        with target.open('rb') as image:
+            size = os.fstat(image.fileno()).st_size
+            header = image.read(512)
+            if len(header) != 512:
+                raise ValueError('Card image is shorter than its boot sector.')
+            start, end = 0, size // 512
+            if header[82:90] != b'FAT32   ':
+                start, end = partition_extent(header)
+                image.seek(start * 512)
+                header = image.read(512)
+            if (len(header) != 512 or header[510:] != b'\x55\xaa' or
+                    header[11:13] != b'\x00\x02' or header[17:19] != b'\x00\x00' or
+                    header[22:24] != b'\x00\x00' or
+                    not 0 < int.from_bytes(header[32:36], 'little') <= end - start or end * 512 > size):
+                raise ValueError('Card image does not contain a bounded FAT32 data volume.')
+        self.image = str(target.absolute()) + f'@@{start * 512}'
+
+    def run(self, program, *args, data=b''):
+        try:
+            result = subprocess.run([program, '-i', self.image, *args], input=data,
+                                    capture_output=True, check=False)
+        except FileNotFoundError:
+            raise ValueError('Install mtools to initialize a card image.') from None
+        if result.returncode:
+            raise ValueError(f'{program} could not update the FAT32 image.')
+        return result.stdout
+
+    def children(self, directory):
+        rows = self.run('mdir', '-a', '-b', directory).splitlines()
+        return {row.rstrip(b'/').rsplit(b'/', 1)[-1].lower(): row.endswith(b'/') for row in rows}
+
+    def mkdirs(self):
+        for parent, children in [('::/', ('sunstone',)), ('::/sunstone/', ('wifi', 'ssh', 'bt'))]:
+            existing = self.children(parent)
+            for child in children:
+                if child.encode() not in existing:
+                    self.run('mmd', parent + child)
+                elif not existing[child.encode()]:
+                    raise ValueError('A regular file occupies a card configuration directory.')
+
+    def keys(self):
+        if b'authorized_keys' not in self.children('::/sunstone/ssh/'):
+            return b''
+        return self.run('mcopy', '::/sunstone/' + SSH_KEYS, '-')
+
+    def publish(self, relative, data):
+        path = '::/sunstone/' + relative
+        parent, name = path.rsplit('/', 1)
+        if self.children(parent + '/').get(name.lower().encode()):
+            raise ValueError('A directory occupies a card configuration file.')
+        tmp = parent + '/.init-' + secrets.token_hex(8)
+        try:
+            self.run('mcopy', '-', tmp, data=data)
+            self.run('mren', '-D', 'o', tmp, path)
+        except ValueError:
+            if tmp.rsplit('/', 1)[1].encode() in self.children(parent + '/'):
+                self.run('mdel', tmp)
+            raise
+
+
+def init(args):
+    files = configuration(args.wifi, args.key, args.name)
+    target = args.target
+    if target.is_dir():
+        card = MountedCard(target)
+    elif target.is_file():
+        card = ImageCard(target)
+    else:
+        raise ValueError('Choose a mounted partition directory or a regular card image.')
+    # Serialize edits to the authorized_keys list across simultaneous card init commands.
+    fd = os.open(target, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        card.mkdirs()
+        keys = card.keys()
+        files[SSH_KEYS] = add_key(keys, files[SSH_KEYS])
+        for path, data in files.items():
+            if path != SSH_KEYS or data != keys:
+                card.publish(path, data)
+        if isinstance(card, ImageCard):
+            os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def add_parser(commands):
+    card = commands.add_parser('card', help='configure a SunstoneOS card')
+    sub = card.add_subparsers(required=True)
+    setup = sub.add_parser('init', help='write configuration to a mounted data partition or FAT32 image')
+    setup.add_argument('target', type=Path, help='mounted data partition directory or regular card image')
+    setup.add_argument('--wifi', required=True, metavar='NAME', help='stored Wi-Fi credential')
+    setup.add_argument('--key', required=True, type=Path, metavar='PUB', help='OpenSSH Ed25519 public key')
+    setup.add_argument('--name', metavar='NAME', help='board DNS host label')
+    setup.set_defaults(action=init)

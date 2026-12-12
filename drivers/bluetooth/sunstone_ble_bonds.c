@@ -54,7 +54,7 @@ static int append(struct ss_fs *fs, const char *path, uint8_t bytes[SS_BOND_FILE
     for (size_t i = 0; i < sizeof(crc); ++i)
         bytes[BOND_CHECKSUM + i] = (uint8_t)(crc >> (8u * i));
 
-    int r = ss_open(fs, path, SS_O_WRONLY | SS_O_CREAT | SS_O_APPEND);
+    int r = ss_open(fs, path ? path : SS_BOND_FILE_PATH, SS_O_WRONLY | SS_O_CREAT | SS_O_APPEND);
     if (r >= 0) {
         const int fd = r;
         struct ss_stat st;
@@ -76,7 +76,7 @@ static int append(struct ss_fs *fs, const char *path, uint8_t bytes[SS_BOND_FILE
 
 int ss_ble_bond_save(struct ss_fs *fs, const char *path, const struct ss_ble_bond_record *record)
 {
-    if (!fs || !path || !record)
+    if (!fs || !record)
         return -EINVAL;
     uint8_t bytes[SS_BOND_FILE_RECORD_BYTES] = {'S', 'B', BOND_LE, 1};
     memcpy(bytes + 4, &record->bond, sizeof(record->bond));
@@ -88,7 +88,7 @@ int ss_ble_bond_save(struct ss_fs *fs, const char *path, const struct ss_ble_bon
 
 int ss_classic_bond_save(struct ss_fs *fs, const char *path, const struct ss_classic_bond *bond)
 {
-    if (!fs || !path || !bt_classic_bond_valid(bond))
+    if (!fs || !bt_classic_bond_valid(bond))
         return -EINVAL;
     uint8_t bytes[SS_BOND_FILE_RECORD_BYTES] = {'S', 'B', BOND_CLASSIC, 1};
     memcpy(bytes + 4, bond, sizeof(*bond));
@@ -98,7 +98,7 @@ int ss_classic_bond_save(struct ss_fs *fs, const char *path, const struct ss_cla
 static int load(struct ss_fs *fs, const char *path, enum bond_kind kind,
                 int (*import)(void *, const uint8_t *), void *context)
 {
-    const int fd = ss_open(fs, path, SS_O_RDONLY);
+    const int fd = ss_open(fs, path ? path : SS_BOND_FILE_PATH, SS_O_RDONLY);
     if (fd < 0)
         return fd == -ENOENT ? 0 : fd;
 
@@ -138,7 +138,7 @@ static int import_le(void *context, const uint8_t *bytes)
 
 int ss_ble_bond_load(struct ss_fs *fs, const char *path)
 {
-    if (!fs || !path || ss_ble_bonds_clear() != 1)
+    if (!fs || ss_ble_bonds_clear() != 1)
         return -EINVAL;
     const int r = load(fs, path, BOND_LE, SS_STACK_BIND(bond_file.import, import_le), NULL);
     if (r)
@@ -180,7 +180,7 @@ int ss_classic_bond_load(struct ss_fs *fs, const char *path,
     if (!loaded)
         return -EINVAL;
     *loaded = 0;
-    if (!fs || !path || (capacity && !records) || capacity > SIZE_MAX / sizeof(*records))
+    if (!fs || (capacity && !records) || capacity > SIZE_MAX / sizeof(*records))
         return -EINVAL;
     struct classic_records store = {.records = records, .capacity = capacity};
     const int r = load(fs, path, BOND_CLASSIC, SS_STACK_BIND(bond_file.import, import_classic), &store);
