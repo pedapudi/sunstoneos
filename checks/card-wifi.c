@@ -99,6 +99,8 @@ int main(void)
     assert(os_wifi_card_match(&id,1,&rank)>=0 && rank<0); /* higher-priority winner survives a later scan result */
     id=6; assert(os_wifi_card_match(&id,1,&rank)<0); /* invalid file never selected */
     os_wifi_credential_wipe();
+    assert(!os_wifi_card_select(0)); /* fault handler can stop use before the owner gets CPU time */
+    os_wifi_card_release();
     assert(!allocation && !os_wifi_card_begin() && !os_wifi_card_select(0));
     for (size_t i=0; i<sizeof buffer; ++i) assert(!buffer[i]);
     return 0;

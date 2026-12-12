@@ -88,7 +88,8 @@ void os_wifi_record_install(const uint8_t *record)
 {
     if (atomic_load_explicit(&wiped, memory_order_acquire)) return;
     for (size_t i = 0; i < SS_WIFI_CREDENTIAL_RECORD_BYTES; ++i) SS_WIFI_CREDENTIAL_BASE[i] = record[i];
-
+    /* A failure on another core may have started the terminal wipe during this copy. */
+    if (atomic_load_explicit(&wiped, memory_order_acquire)) os_wifi_credential_wipe();
 }
 
 int os_wifi_credential_wiped(void){return atomic_load_explicit(&wiped, memory_order_acquire);}
@@ -96,10 +97,6 @@ int os_wifi_credential_wiped(void){return atomic_load_explicit(&wiped, memory_or
 void os_wifi_credential_wipe(void)
 {
     atomic_store_explicit(&wiped, 1, memory_order_release);
-#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
-    /* Also synchronizes with a selection that started before the end of the session. */
-    os_wifi_card_release();
-#endif
     zero(SS_WIFI_CREDENTIAL_BASE, SS_WIFI_CREDENTIAL_RECORD_BYTES);
 #if defined(__aarch64__)
     /* The block is write-back: clean the lines so that DRAM holds zeros, not just the cache. */

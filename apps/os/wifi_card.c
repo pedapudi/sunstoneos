@@ -128,8 +128,8 @@ static int compare(const struct network *a, const struct network *b)
 
 int os_wifi_card_match(const uint8_t *ssid, size_t bytes, int *preference)
 {
+    /* After the loader publishes the snapshot only the radio owner uses or releases it. */
     int best = -1;
-    taskENTER_CRITICAL();
     for (int i = 0; i < count; ++i) {
         const uint8_t *r = profiles[i].record;
         if (bytes == r[20] && !memcmp(r + 32, ssid, bytes) &&
@@ -137,23 +137,21 @@ int os_wifi_card_match(const uint8_t *ssid, size_t bytes, int *preference)
     }
     if (best >= 0)
         *preference = selected < 0 ? 1 : compare(&profiles[best], &profiles[selected]);
-    taskEXIT_CRITICAL();
     return best;
 }
 int os_wifi_card_select(int index)
 {
-    taskENTER_CRITICAL();
     int ok = index >= 0 && index < count && !os_wifi_credential_wiped();
     if (ok && selected != index) {
         selected = index;
         os_wifi_record_install(profiles[index].record);
     }
-    taskEXIT_CRITICAL();
     return ok;
 }
 void os_wifi_card_release(void)
 {
-    if (atomic_load_explicit(&state, memory_order_acquire) == UNUSED) return;
+    unsigned s = atomic_load_explicit(&state, memory_order_acquire);
+    if (s == UNUSED || s == CLOSED) return;
     taskENTER_CRITICAL();
     struct network *old = profiles;
     int n = count;
