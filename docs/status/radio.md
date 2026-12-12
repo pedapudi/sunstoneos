@@ -106,7 +106,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-112 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+113 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -222,4 +222,5 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796983320498800501-e7b44724` | 2026-12-11 | 3-3 | `5429707737a0` | returned | passed | run_total 39.326 s, configured_baud 3.125e+06 baud, verified_payload 524288 B, payload_rate 201021 B/s, request_to_last 2.62077e+06 us, request_to_first 17675 us, uart_rx_wire 534527 B, uart_tx_wire 4991 B, uart_rx_wire_busy 65.27 %, l2cap_rx_mtu 1017 B, l2cap_tx_mtu 1021 B, rfcomm_n1 1012 B, rfcomm_rx_frames 527, rfcomm_credit_window 8, rfcomm_grant_frames 359, rfcomm_grants 527, empty_credit_us 5662 us, hci_tx_acl_limit 1021 B, hci_tx_acl_credits 9, hci_tx_acl_sampled_peak 4, peer_enqueue 2.54314e+06 us, peer_would_block 0, normal_return 1 |
 | `radio-host-uplink-counters` | 2026-12-11 |  | `` | not-run | passed | live_internet_bytes_retransmitted 1.57 %, tcp_segments_retransmitted_since_boot 554763 segments, tcp_segments_sent_since_boot_approx 3.76e+07 segments, tcp_retransmission_rate_since_boot 1.47 %, wireless_frames_failed_after_retries 181 frames |
 | `radio-lan-sender-window` | 2026-12-11 |  | `` | not-run | passed | lan_download 36.479 Mbit/s, sender_retransmissions 354, sender_data_segments 19732, sender_median_cwnd 23 segments, sender_median_rtt 6407 µs, receiver_window_limited 0 µs, sender_buffer_limited 0 µs |
+| `1797056610930089671-00c5b9ee` | 2026-12-12 | 3-1 | `d00150d32e1c` | returned | passed | run_total 31.827 s, dhcp_ack 2015 ms, dhcp_discovers 2, dns_query_after_ack 3 ms, dns_response_after_query 25 ms, dns_retries 0, owner_stall_max 8.7 ms |
 <!-- evidence-table:end -->
