@@ -9,7 +9,7 @@ card boot ([card-boot.md](card-boot.md), board-qualified on port 3-3).
 ## What a user does
 
 1. Write a SunstoneOS card on the host and give it the networks and public keys
-   to use: `tools/sunstone.py card init --wifi NAME --key ~/.ssh/id_ed25519.pub
+   to use: `tools/sunstone.py card init TARGET --wifi NAME --key ~/.ssh/id_ed25519.pub
    [--name NAME]`.
 2. Power the board. It joins a configured network and answers SSH.
 3. List the boards on the network with `tools/sunstone.py boards` and log in
@@ -85,6 +85,29 @@ The FAT32 data partition holds one directory, `/sunstone/`:
 | `ssh/authorized_keys` | OpenSSH lines, Ed25519 only | host, shell, SFTP |
 | `ssh/host_key` | The board's Ed25519 host key | board, at first boot |
 | `bt/bonds` | Bluetooth bond records (existing `ss_classic_bond_save` format) | board |
+
+### File formats
+
+For `card init`, `TARGET` is the mounted data partition or a regular image
+file. Image editing uses mtools and accepts either a FAT32 volume or an MBR
+card image with one FAT32 partition. Initialization adds the public key to
+`authorized_keys` and preserves existing keys.
+
+`name` contains one DNS host label and a newline. Each `wifi/NAME` file
+holds the [256-byte Wi-Fi credential record](../../include/sunstone_wifi_credential.h)
+followed by a signed 32-bit little-endian priority. `card init` sets
+priority to zero. An uploaded credential takes precedence for its session.
+On card startup the radio selects the available compatible network with
+the highest priority. The filename identifies the configuration independently
+of its SSID.
+
+`ssh/authorized_keys` contains OpenSSH Ed25519 public-key lines.
+`ssh/host_key` holds the 32 raw bytes of the Ed25519 seed. On first use the
+SSH service writes the seed to a temporary file and closes it before renaming
+it to `host_key`. An unreadable or malformed key fails startup so a storage
+error cannot silently change the board's identity. `bt/bonds` uses the
+existing [52-byte Bluetooth bond records](../../include/sunstone_bonds.h).
+An absent bond file represents an empty pairing list.
 
 ## Stages
 
