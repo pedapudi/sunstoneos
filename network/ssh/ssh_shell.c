@@ -109,6 +109,7 @@ static void finish_stage(struct ssh_cmd *cmd, int status, bool cancel)
 {
     if (cmd->finished) return;
     if (cancel) stop_stage(cmd);
+    if (cmd->private_input && !cmd->input) ssh_chan_discard_input(cmd->chan);
     ssh_pipe_end(cmd->input, false);
     ssh_pipe_end(cmd->output, true);
     cmd->admitted = cmd->started = false;
@@ -134,6 +135,10 @@ void ssh_shell_stop(struct ssh_chan *ch)
     struct ssh_program *p = ch->program;
     if (!p) return;
     if (p->current < p->count) release_job(p, &p->jobs[p->current]);
+    if (ch->private_input) {
+        ssh_chan_discard_input(ch);
+        ch->private_input = false;
+    }
     drop(ch, p->jobs, p->job_slots * sizeof *p->jobs);
     drop(ch, p->storage, p->slots * sizeof *p->storage);
     drop(ch, p->order, p->slots * sizeof *p->order);
@@ -154,6 +159,19 @@ static struct ssh_cmd *stage(struct ssh_chan *ch, char **argv)
 static bool redirect(enum ssh_token t)
 {
     return t == SSH_TOKEN_IN || t == SSH_TOKEN_OUT || t == SSH_TOKEN_APPEND;
+}
+
+static void resolve_command(struct ssh_cmd *cmd)
+{
+    /* Resolve the wrapped name before admission. An interrupt can cancel a parsed line
+     * before any stage starts or takes its input. */
+    int name = cmd->argc >= 3 && !strcmp(cmd->argv[0], "watch") ? 2 : 0;
+    cmd->def = ssh_find_command(cmd->chan->conn->server, cmd->argv[name]);
+    const char *subcommand = cmd->def ? cmd->def->private_input_subcommand : NULL;
+    if (subcommand && cmd->argc > name + 1 && !strcmp(cmd->argv[name + 1], subcommand)) {
+        cmd->private_input = true;
+        cmd->chan->private_input = true;
+    }
 }
 
 static int parse(struct ssh_chan *ch, const char *line, size_t len)
@@ -200,6 +218,7 @@ static int parse(struct ssh_chan *ch, const char *line, size_t len)
         } else {
             if (!cmd) return t == SSH_TOKEN_END && last == SSH_TOKEN_SEMI ? 0 : 2;
             p->argv[front++] = NULL;
+            resolve_command(cmd);
             if (t == SSH_TOKEN_PIPE) {
                 if (sink) return 2;
             } else {
@@ -287,7 +306,7 @@ static int missing_command(struct ssh_cmd *cmd)
     }
     return 127;
 }
-static const struct ssh_command missing = { "", NULL, missing_command, NULL, NULL };
+static const struct ssh_command missing = { "", NULL, missing_command, NULL, NULL, NULL };
 
 static int admit(struct ssh_chan *ch, struct pipeline *j)
 {
@@ -306,7 +325,6 @@ static int admit(struct ssh_chan *ch, struct pipeline *j)
             cmd->argc -= 2;
             name = cmd->argv[0];
         }
-        cmd->def = ssh_find_command(s, name);
         if (!cmd->def) {
             SS_STACK_TABLE(ssh_command.step, missing, step);
             cmd->def = &missing;

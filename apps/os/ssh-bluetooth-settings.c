@@ -1,0 +1,460 @@
+#include "ssh-bluetooth-settings.h"
+
+#include "application.h"
+#include "ssh-files.h"
+#include "a733_counter_time.h"
+#include "sunstone_app.h"
+#include "sunstone_ble.h"
+#include "sunstone_deadline.h"
+#include "sunstone_ssh.h"
+
+#include <errno.h>
+#include <string.h>
+
+/* Use the scan queue and advertiser counts in the BLE API example. Keep one copy of each
+ * discovered advertiser for numbered selection. A compact list of local bonds fits one page. */
+enum { SCAN_EVENTS = 64, SCAN_PEERS = 256, BONDS = 4096 / SS_BOND_FILE_RECORD_BYTES, ATT_MTU = 23 };
+SS_BLE_DECLARE_SECURE(SS_BLE_CENTRAL, 1, SCAN_EVENTS, SCAN_PEERS, ATT_MTU, SS_BLE_NO_INPUT_NO_OUTPUT, BONDS);
+
+enum {
+    SCAN_MS = 10240,     /* Maximum legacy advertising interval, Core Vol 6 Part B 4.4.2.2. */
+    SCAN_WINDOW = 160,  /* Listen continuously for 100 ms at each primary advertising channel. */
+    SMP_US = 30000000,  /* SMP timeout, Core Vol 3 Part H 3.4. */
+    HCI_US = 2000000,   /* Binding's HCI command timeout, apps/os/bluetooth.c. */
+    CLOSE_US = HCI_US + 420000, /* Also allow the default supervision timeout after a lost link. */
+};
+
+struct peer {
+    uint8_t type, address[6];
+    int8_t rssi;
+};
+static struct peer peers[SCAN_PEERS];
+static size_t peers_seen;
+static bool initialized;
+
+struct bond_file {
+    uint8_t *data;
+    size_t bytes, allocated;
+};
+
+static uint64_t now_us(void)
+{
+    return a733_counter_time_us(ss_counter_ticks());
+}
+
+static void erase(void *ptr, size_t bytes)
+{
+    volatile uint8_t *p = ptr;
+    while (bytes--)
+        *p++ = 0;
+}
+
+static void release_file(struct bond_file *file)
+{
+    if (!file->data)
+        return;
+    erase(file->data, file->allocated);
+    (void)ss_memory_release(file->data);
+    *file = (struct bond_file){0};
+}
+
+static int read_file(struct bond_file *file, size_t extra)
+{
+    const long fd = os_ssh_settings_file_call(&(struct ssh_file_request){
+        .op = SSH_FILE_OPEN, .path = SS_BOND_FILE_PATH, .flags = SSH_FS_READ,
+    });
+    if (fd < 0 && fd != -ENOENT)
+        return (int)fd;
+    int rc = 0;
+    if (fd >= 0) {
+        struct ssh_file_request stat = {.op = SSH_FILE_FSTAT, .fd = (int)fd};
+        rc = (int)os_ssh_settings_file_call(&stat);
+        if (!rc && (stat.st.directory || stat.st.size > SIZE_MAX - extra))
+            rc = -EINVAL;
+        if (!rc)
+            file->bytes = (size_t)stat.st.size / SS_BOND_FILE_RECORD_BYTES * SS_BOND_FILE_RECORD_BYTES;
+    }
+    const size_t size = file->bytes + extra;
+    if (!rc && size) {
+        void *memory = NULL;
+        if (ss_memory_acquire(size, SS_MEMORY_READ | SS_MEMORY_WRITE, &memory) != SS_MEMORY_OK)
+            rc = -ENOMEM;
+        else {
+            file->data = memory;
+            file->allocated = size;
+        }
+    }
+    if (!rc && file->bytes) {
+        const long got = os_ssh_settings_file_call(&(struct ssh_file_request){
+            .op = SSH_FILE_READ, .fd = (int)fd, .data = file->data, .bytes = file->bytes,
+        });
+        if (got < 0 || (size_t)got != file->bytes)
+            rc = got < 0 ? (int)got : -EIO;
+    }
+    if (fd >= 0) {
+        const int closed = (int)os_ssh_settings_file_call(&(struct ssh_file_request){.op = SSH_FILE_CLOSE, .fd = (int)fd});
+        if (!rc)
+            rc = closed;
+    }
+    if (rc)
+        release_file(file);
+    return rc;
+}
+
+static int install_bonds(const struct bond_file *file)
+{
+    if (ss_ble_bonds_clear() != 1)
+        return -EBUSY;
+    for (size_t off = 0; off < file->bytes; off += SS_BOND_FILE_RECORD_BYTES) {
+        struct ss_ble_bond_record record;
+        const int kind = ss_ble_bond_decode(&record, file->data + off);
+        /* This central only pairs and has no local GATT subscriptions to restore. */
+        const int imported = kind == 1 && !record.ccc_handle ? ss_ble_bond_import(&record) : 1;
+        erase(&record, sizeof record);
+        if (kind < 0 || imported != 1) {
+            (void)ss_ble_bonds_clear();
+            return kind < 0 ? kind : imported == 0 ? -ENOSPC : -EBADMSG;
+        }
+    }
+    return 0;
+}
+
+static int restore(void)
+{
+    struct bond_file file = {0};
+    int rc = read_file(&file, 0);
+    if (!rc)
+        rc = install_bonds(&file);
+    release_file(&file);
+    return rc;
+}
+
+int shell_bluetooth_restore(uint64_t until)
+{
+    struct ss_bluetooth_status status;
+    while (ss_bluetooth_status(&status)) {
+        if (status.state == SS_BLUETOOTH_FAILED)
+            return -EIO;
+        if (status.state == SS_BLUETOOTH_READY) {
+            const int rc = restore();
+            initialized = !rc;
+            return rc;
+        }
+        if (now_us() >= until)
+            return -ETIMEDOUT;
+        ss_wait_until(until);
+    }
+    return -ENODEV;
+}
+
+static bool same_identity(const struct ss_ble_bond *a, const struct ss_ble_bond *b)
+{
+    return a->address_type == b->address_type && !memcmp(a->address, b->address, sizeof a->address);
+}
+
+/* Preserve Classic records and other LE identities byte for byte. A fresh key supersedes all
+ * earlier records for its identity, including the old key's subscription changes. */
+static int change_bonds(const struct ss_ble_bond *identity, const struct ss_ble_bond_record *add)
+{
+    static const char temp[] = "/sunstone/bt/bonds.tmp";
+    int rc = (int)os_ssh_settings_file_call(&(struct ssh_file_request){.op = SSH_FILE_MKDIR, .path = "/sunstone"});
+    if (rc < 0 && rc != -EEXIST)
+        return rc;
+    rc = (int)os_ssh_settings_file_call(&(struct ssh_file_request){.op = SSH_FILE_MKDIR, .path = "/sunstone/bt"});
+    if (rc < 0 && rc != -EEXIST)
+        return rc;
+
+    struct bond_file file = {0};
+    rc = read_file(&file, add ? SS_BOND_FILE_RECORD_BYTES : 0);
+    if (rc)
+        return rc;
+    size_t kept = 0;
+    for (size_t off = 0; off < file.bytes; off += SS_BOND_FILE_RECORD_BYTES) {
+        struct ss_ble_bond_record record;
+        const int kind = ss_ble_bond_decode(&record, file.data + off);
+        const bool remove = kind == 1 && same_identity(&record.bond, identity);
+        erase(&record, sizeof record);
+        if (kind < 0) {
+            rc = kind;
+            break;
+        }
+        if (!remove) {
+            memmove(file.data + kept, file.data + off, SS_BOND_FILE_RECORD_BYTES);
+            kept += SS_BOND_FILE_RECORD_BYTES;
+        }
+    }
+    if (!rc && add) {
+        ss_ble_bond_encode(add, file.data + kept);
+        kept += SS_BOND_FILE_RECORD_BYTES;
+    }
+    if (!rc && !add && kept == file.bytes)
+        rc = -ENOENT;
+    if (!rc) {
+        file.bytes = kept;
+        rc = os_ssh_file_replace(SS_BOND_FILE_PATH, temp, file.data, file.bytes);
+        if (!rc && !add) {
+            rc = install_bonds(&file);
+            if (rc)
+                initialized = false;
+        }
+    }
+    release_file(&file);
+    return rc;
+}
+
+static int event_ready(void *context)
+{
+    return ss_ble_event(context);
+}
+
+/* Recheck after registering the wait so an event between checking the ring and sleeping is delivered. */
+static bool next_event(struct ss_ble_event *event, uint64_t until)
+{
+    struct ss_bluetooth_status status;
+    for (;;) {
+        if (event->type)
+            erase(event, sizeof *event);
+        if (ss_ble_event(event))
+            return true;
+        if (now_us() >= until || !ss_bluetooth_status(&status) || status.state != SS_BLUETOOTH_READY)
+            return false;
+        if (os_application_wait_ready(until, event_ready, event) == SUNSTONE_DEADLINE_ERROR)
+            return false;
+        if (event->type)
+            return true;
+    }
+}
+
+static bool output(struct ss_ssh_run *run, const char *text, uint64_t until)
+{
+    size_t left = strlen(text);
+    while (left) {
+        const size_t sent = ss_ssh_write(run, text, left);
+        text += sent;
+        left -= sent;
+        if (left && (ss_ssh_state(run) & (SS_SSH_INTERRUPTED | SS_SSH_GONE) ||
+                     !ss_ssh_wait(run, SS_SSH_ROOM, until)))
+            return false;
+    }
+    return true;
+}
+
+static char *decimal(char *out, unsigned number)
+{
+    char reverse[10];
+    size_t length = 0;
+    do {
+        reverse[length++] = (char)('0' + number % 10);
+        number /= 10;
+    } while (number);
+    while (length)
+        *out++ = reverse[--length];
+    return out;
+}
+
+static bool usable(const struct ss_ble_event *event)
+{
+    /* Legacy ADV_IND and ADV_DIRECT_IND. Connect accepts public and random addresses. */
+    return event->type == SS_BLE_EVENT_SCAN_REPORT && event->event_type <= 1 && event->address_type <= 1;
+}
+
+static bool scan(struct peer *match, const uint8_t *uuid, uint64_t until)
+{
+    const uint64_t now = now_us();
+    if (now >= until || until - now < (uint64_t)SCAN_MS * 1000u + 3u * HCI_US)
+        return false;
+    struct ss_ble_scan request = {.interval = SCAN_WINDOW, .window = SCAN_WINDOW, .duration_ms = SCAN_MS,
+                                  .unique = 1, .min_rssi = -128};
+    if (uuid) {
+        request.uuid_length = 16;
+        memcpy(request.uuid, uuid, sizeof request.uuid);
+    }
+    if (ss_ble_scan(&request) != 1)
+        return false;
+    struct ss_ble_event event = {0};
+    const uint64_t done_by = now + (uint64_t)SCAN_MS * 1000u + 3u * HCI_US;
+    bool found = false;
+    if (!uuid)
+        peers_seen = 0;
+    while (next_event(&event, done_by)) {
+        if (event.type == SS_BLE_EVENT_SCAN_DONE)
+            return !event.status && (!uuid || found);
+        if (!usable(&event))
+            continue;
+        struct peer item = {.type = event.address_type, .rssi = event.rssi};
+        memcpy(item.address, event.address, sizeof item.address);
+        if (uuid && !found) {
+            *match = item;
+            found = true;
+            (void)ss_ble_scan_stop();
+        } else if (!uuid && peers_seen < SCAN_PEERS) {
+            peers[peers_seen++] = item;
+        }
+    }
+    /* Without SCAN_DONE the owner has not released the scan slot. */
+    initialized = false;
+    return false;
+}
+
+static unsigned hex(char c)
+{
+    if (c >= '0' && c <= '9')
+        return (unsigned)(c - '0');
+    if (c >= 'a' && c <= 'f')
+        return (unsigned)(c - 'a') + 10;
+    if (c >= 'A' && c <= 'F')
+        return (unsigned)(c - 'A') + 10;
+    return 16;
+}
+
+static bool parse_uuid(const char *text, uint8_t bytes[16])
+{
+    if (strlen(text) != 36)
+        return false;
+    for (unsigned i = 0; i < 16; ++i) {
+        if ((i == 4 || i == 6 || i == 8 || i == 10) && *text++ != '-')
+            return false;
+        const unsigned high = hex(*text++), low = hex(*text++);
+        if (high >= 16 || low >= 16)
+            return false;
+        bytes[15u - i] = (uint8_t)(high << 4 | low);
+    }
+    return true;
+}
+
+static size_t ordinal(const char *s, size_t limit)
+{
+    size_t parsed = 0;
+    for (; *s; ++s) {
+        const unsigned digit = (unsigned)(*s - '0');
+        if (digit > 9 || parsed > limit / 10)
+            return 0;
+        parsed = parsed * 10 + digit;
+    }
+    return parsed <= limit ? parsed : 0;
+}
+
+static bool close_link(unsigned link, uint64_t until)
+{
+    (void)ss_ble_disconnect(link);
+    struct ss_ble_event event = {0};
+    while (next_event(&event, until)) {
+        const bool closed = event.link == link && (event.type == SS_BLE_EVENT_DISCONNECTED ||
+            (event.type == SS_BLE_EVENT_CONNECTED && event.status));
+        erase(&event, sizeof event);
+        if (closed)
+            return true;
+    }
+    return false;
+}
+
+static const char *pair(const struct peer *peer, uint64_t until)
+{
+    const uint64_t now = now_us();
+    if (now >= until || until - now < (uint64_t)SCAN_MS * 1000u + SMP_US + CLOSE_US)
+        return NULL;
+    unsigned link;
+    if (ss_ble_connect(peer->type, peer->address, NULL, SCAN_MS, &link) != 1)
+        return NULL;
+
+    struct ss_ble_bond_record record = {0};
+    struct ss_ble_event event = {0};
+    bool ended = false, encrypted = false, restored = false, bonded = false;
+    const uint64_t connect_by = now + (uint64_t)SCAN_MS * 1000u;
+    const uint64_t secure_by = connect_by + SMP_US;
+    uint64_t deadline = connect_by;
+    while (next_event(&event, deadline)) {
+        if (event.link != link)
+            continue;
+        if (event.type == SS_BLE_EVENT_DISCONNECTED ||
+            (event.type == SS_BLE_EVENT_CONNECTED && event.status)) {
+            ended = true;
+            break;
+        }
+        if (event.type == SS_BLE_EVENT_CONNECTED) {
+            if (ss_ble_secure(link, SS_BLE_ENCRYPTED) != 1)
+                break;
+            deadline = secure_by;
+        } else if (event.type == SS_BLE_EVENT_PARAM_REQUEST) {
+            (void)ss_ble_param_reply(link, 1, NULL);
+        } else if (event.type == SS_BLE_EVENT_ENCRYPTED) {
+            if (event.status)
+                break;
+            encrypted = true;
+            restored = event.restored;
+        } else if (event.type == SS_BLE_EVENT_BONDED) {
+            if (event.status || event.length != sizeof record)
+                break;
+            memcpy(&record, event.data, sizeof record);
+            bonded = true;
+        }
+        if (encrypted && (restored || bonded))
+            break;
+    }
+    erase(&event, sizeof event);
+    const uint64_t close_by = now_us() + CLOSE_US;
+    const bool closed = ended || close_link(link, close_by < until ? close_by : until);
+    const char *result = NULL;
+    if (closed && encrypted && (restored || (bonded && !change_bonds(&record.bond, &record))))
+        result = restored ? "Bond restored.\n" : "Bond saved.\n";
+    else if (!closed || restore())
+        initialized = false;
+    erase(&record, sizeof record);
+    return result;
+}
+
+int shell_bluetooth(struct ss_ssh_run *run, int argc, const char *const *argv, uint64_t until)
+{
+    static const char usage[] = "Usage: bt scan|list; bt pair NUMBER|UUID; bt forget NUMBER\n";
+    if (!initialized) {
+        (void)output(run, "Bluetooth settings are unavailable.\n", until);
+        return 1;
+    }
+    if (argc == 2 && !strcmp(argv[1], "scan")) {
+        if (scan(NULL, NULL, until)) {
+            for (size_t i = 0; i < peers_seen; ++i) {
+                char row[32];
+                char *p = decimal(row, (unsigned)i + 1);
+                *p++ = '\t';
+                const int signal = peers[i].rssi;
+                if (signal < 0)
+                    *p++ = '-';
+                p = decimal(p, (unsigned)(signal < 0 ? -signal : signal));
+                memcpy(p, " dBm\n", sizeof " dBm\n");
+                if (!output(run, row, until))
+                    return 1;
+            }
+            return 0;
+        }
+    } else if (argc == 2 && !strcmp(argv[1], "list")) {
+        for (size_t i = 0; i < ss_ble.bonds; ++i) {
+            if (!ss_ble.bond_storage[i].level)
+                continue;
+            char row[24];
+            char *p = decimal(row, (unsigned)i + 1);
+            *p++ = '\n';
+            *p = 0;
+            if (!output(run, row, until))
+                return 1;
+        }
+        return 0;
+    } else if (argc == 3 && !strcmp(argv[1], "forget")) {
+        const size_t index = ordinal(argv[2], ss_ble.bonds);
+        if (index && ss_ble.bond_storage[index - 1].level && !change_bonds(&ss_ble.bond_storage[index - 1], NULL))
+            return output(run, "Bond forgotten.\n", until) ? 0 : 1;
+    } else if (argc == 3 && !strcmp(argv[1], "pair")) {
+        uint8_t uuid[16];
+        struct peer peer;
+        const size_t index = ordinal(argv[2], peers_seen);
+        if (index || (parse_uuid(argv[2], uuid) && scan(&peer, uuid, until))) {
+            const char *result = pair(index ? &peers[index - 1] : &peer, until);
+            if (result)
+                return output(run, result, until) ? 0 : 1;
+        }
+    } else {
+        (void)output(run, usage, until);
+        return 2;
+    }
+    (void)output(run, "Bluetooth operation failed.\n", until);
+    return 1;
+}

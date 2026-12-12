@@ -13,6 +13,7 @@
 #include "a733_smp_placement.h"
 #include "a733_rt_partition.h"
 #include "sockring.h"
+#include "net.h"
 #ifdef SUNSTONE_SSH_PROFILE
 #include "a733_counter_time.h"
 #include "boot.h"
@@ -130,6 +131,7 @@ struct ss_ssh_run {
     struct ssh_pipe *input, *output;    /* used directly by the application's task */
     struct ss_ssh_run *next_bind;       /* the stages binding on the SSH task */
     bool accepted;                      /* under the critical section; the rings are attached with it */
+    bool terminal;                      /* the outer SSH channel has a PTY */
     struct ss_kernel kernel;            /* the service's side */
     struct ss_sock app;                 /* the application's side */
     _Atomic(TaskHandle_t) waiter;       /* the application's task in ss_ssh_wait or ss_ssh_exit */
@@ -138,7 +140,7 @@ struct ss_ssh_run {
     _Atomic unsigned exited, done, released;
 };
 _Static_assert(sizeof(struct ss_shared)<=128u,"SS_SSH_RUN_BYTES counts a 128-byte shared page");
-struct app_command { char *name, *help; };
+struct app_command { const char *name, *help, *private_input_subcommand; };
 struct pipe_waiter { TaskHandle_t task; }; /* shared across iterations of watch */
 struct acceptor {
     struct acceptor *next;
@@ -296,7 +298,7 @@ static struct ss_ssh_run *run_new(struct ssh_cmd *cmd)
     for(int i=0;i<argc;++i){const size_t n=strlen(ssh_cmd_arg(cmd,i))+1u;memcpy(w,ssh_cmd_arg(cmd,i),n);argv[i]=w;w+=n;}
     argv[argc]=NULL;
     *r=(struct ss_ssh_run){.command=(unsigned)(uintptr_t)ssh_cmd_ctx(cmd),.argc=argc,.argv=argv,
-        .next_run=ssh.runs};
+        .next_run=ssh.runs,.terminal=ssh_cmd_terminal(cmd)};
     ssh.runs=r;
     return r;
 }
@@ -572,7 +574,7 @@ static int stats_cmd(struct ssh_cmd *cmd)
     return ssh_cmd_write(cmd,text,n)==n?0:1;
 }
 static const struct ssh_command commands[]={
-    {"stats","where the previous connection's time went",stats_cmd,NULL,NULL},
+    {"stats","where the previous connection's time went",stats_cmd,NULL,NULL, NULL},
 };
 #define SSH_COMMANDS commands
 #define SSH_COMMAND_COUNT (sizeof commands/sizeof commands[0])
@@ -693,7 +695,8 @@ static int configure_commands(struct ssh_config *config)
     size_t used = 0;
     for (size_t i = 0; i < ssh.app_count; ++i)
         ssh.table[used++] = (struct ssh_command){ssh.app[i].name, ssh.app[i].help,
-            SS_STACK_BIND(ssh_command.step, app_step), (void *)(uintptr_t)i, SS_STACK_BIND(ssh_command.stop, app_stop)};
+            SS_STACK_BIND(ssh_command.step, app_step), (void *)(uintptr_t)i, SS_STACK_BIND(ssh_command.stop, app_stop),
+            ssh.app[i].private_input_subcommand};
 #ifdef SUNSTONE_SSH_PROFILE
     SS_STACK_ARRAY(ssh_command.step, commands, step);
     SS_STACK_ARRAY(ssh_command.stop, commands, stop);
@@ -787,6 +790,39 @@ static void discover_ssh(void)
                                              .serve_until = ssh.serve_until};
     storage_digest_bytes(key, sizeof key, ssh.discover.fingerprint);
     post(&ssh.discover, SUNSTONE_NET_CALL_DISCOVER_SSH);
+}
+
+int os_ssh_hostname(char name[SS_BOARD_NAME_MAX + 1], const char *requested)
+{
+    _Static_assert(SS_BOARD_NAME_MAX == NET_SSH_NAME_MAX, "SSH discovery returns one DNS label");
+    if (!name) return -EINVAL;
+    char label[SS_BOARD_NAME_MAX + 1];
+    if (requested) {
+#ifdef SSH_FILES
+        size_t bytes = strlen(requested);
+        if (!bytes || bytes > SS_BOARD_NAME_MAX || requested[bytes - 1] == '\n' ||
+            !os_board_name_parse(label, (const uint8_t *)requested, bytes)) return -EINVAL;
+        struct ssh_file_request dir = { .op = SSH_FILE_STAT, .path = "/sunstone" };
+        int rc = (int)os_ssh_file_call(&dir);
+        if (rc == -ENOENT) {
+            dir.op = SSH_FILE_MKDIR;
+            rc = (int)os_ssh_file_call(&dir);
+            if (rc == -EEXIST) rc = 0;
+        }
+        if (rc < 0) return rc;
+        label[bytes] = '\n';
+        rc = os_ssh_file_replace(SS_BOARD_NAME_PATH, "/sunstone/.name.tmp", label, bytes + 1);
+        if (rc < 0) return rc;
+        label[bytes] = 0;
+#else
+        return -EROFS;
+#endif
+    }
+    struct sunstone_net_call call = { .op = SUNSTONE_NET_CALL_SSH_HOSTNAME,
+        .task = xTaskGetCurrentTaskHandle(), .name = requested ? label : NULL, .hostname = name };
+    if (!sunstone_net_call_post(&call)) return -ENETDOWN;
+    while (!done(&call)) (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    return call.result == 1 ? 0 : -ENETDOWN;
 }
 
 /* ss_ssh_stop: ends every connection, whose channels close their files and remove unfinished replacements, unmounts the
@@ -1028,7 +1064,9 @@ int ss_ssh_serve(const struct ss_ssh *config)
         const struct ss_ssh_command *c=&config->commands[i];
         if(!c->name||!*c->name){atomic_store(&ssh.requested,0u);return 0;}
         if(__builtin_add_overflow(bytes,strlen(c->name)+1u,&bytes)||
-           __builtin_add_overflow(bytes,(c->help?strlen(c->help):0u)+1u,&bytes)){
+           __builtin_add_overflow(bytes,(c->help?strlen(c->help):0u)+1u,&bytes)||
+           (c->private_input_subcommand&&
+            __builtin_add_overflow(bytes,strlen(c->private_input_subcommand)+1u,&bytes))){
             atomic_store(&ssh.requested,0u);return 0;
         }
     }
@@ -1040,6 +1078,13 @@ int ss_ssh_serve(const struct ss_ssh *config)
             const struct ss_ssh_command *c=&config->commands[i];
             size_t n=strlen(c->name)+1u;memcpy(w,c->name,n);app[i].name=w;w+=n;
             n=c->help?strlen(c->help):0u;memcpy(w,c->help?c->help:"",n);w[n]=0;app[i].help=w;w+=n+1u;
+            app[i].private_input_subcommand=NULL;
+            if(c->private_input_subcommand){
+                n=strlen(c->private_input_subcommand)+1u;
+                memcpy(w,c->private_input_subcommand,n);
+                app[i].private_input_subcommand=w;
+                w+=n;
+            }
         }
         ssh.app=app;ssh.app_count=config->command_count;
     }
@@ -1139,6 +1184,11 @@ size_t ss_ssh_read(struct ss_ssh_run *r,void *data,size_t n)
 {
     if(!r||!n||gone(r))return 0;
     return r->input?ssh_pipe_read(r->input,data,n):ss_sock_recv(&r->app,data,n);
+}
+
+bool ss_ssh_terminal(const struct ss_ssh_run *r)
+{
+    return r&&r->terminal&&!r->input&&!r->output;
 }
 
 size_t ss_ssh_write(struct ss_ssh_run *r,const void *data,size_t n)

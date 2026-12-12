@@ -30,6 +30,7 @@ struct ssh_command {
     /* Called once, or NULL, when the channel ends while the command runs (the client closed it, or the connection
      * ended): step is not called again, and the command's state goes with the channel. */
     void (*stop)(struct ssh_cmd *cmd);
+    const char *private_input_subcommand;
 };
 
 /* A pipeline edge has one producer and one consumer. A worker retains its borrowed edge
@@ -75,6 +76,7 @@ size_t ssh_cmd_write_err(struct ssh_cmd *cmd, const void *data, size_t n); /* St
 size_t ssh_cmd_room(const struct ssh_cmd *cmd);    /* Output bytes the next write takes at least. */
 size_t ssh_cmd_read(struct ssh_cmd *cmd, void *data, size_t n);            /* Standard input. */
 size_t ssh_cmd_readable(const struct ssh_cmd *cmd);
+bool ssh_cmd_terminal(const struct ssh_cmd *cmd);  /* The channel has a PTY. */
 bool ssh_cmd_input_ended(const struct ssh_cmd *cmd); /* The client sent EOF and every input byte was read. */
 bool ssh_cmd_interrupted(const struct ssh_cmd *cmd); /* Ctrl-C on a terminal, or the client's INT signal. */
 /* A running standalone command can handle terminal Ctrl-C or the SSH INT signal itself.

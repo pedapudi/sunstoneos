@@ -15,6 +15,9 @@
 struct ss_ssh_command {
     const char *name;
     const char *help;                   /* one line for the shell's help command */
+    /* For this first argument, discard unread channel input on completion or interrupt.
+     * Set for commands that prompt for secrets so queued bytes cannot reach the shell editor. */
+    const char *private_input_subcommand;
 };
 
 struct ss_ssh {
@@ -87,6 +90,8 @@ struct ss_ssh_run *ss_ssh_accept(void *memory, uint32_t input_bytes, uint32_t ou
                                  unsigned *command, int *argc, const char *const **argv);
 /* Copies up to n bytes of input; 0 when none waits (see ss_ssh_state for its end). */
 size_t ss_ssh_read(struct ss_ssh_run *run, void *data, size_t n);
+/* True for direct terminal input and output. The command receives its input without echo. */
+bool ss_ssh_terminal(const struct ss_ssh_run *run);
 /* Copies up to n bytes of output into the output ring; returns the bytes taken, 0 when the ring is full or the run is
  * gone. On a terminal each line feed reaches the client as CR LF. */
 size_t ss_ssh_write(struct ss_ssh_run *run, const void *data, size_t n);
@@ -103,5 +108,9 @@ unsigned ss_ssh_state(const struct ss_ssh_run *run);
  * the run is gone, and the memory is the application's again. At the grant's finish_by_us it returns without that, and
  * the memory stays the run's to the session's end. The run must not be used afterwards. */
 void ss_ssh_exit(struct ss_ssh_run *run, int status);
+
+/* The board shell delegates its settings commands and startup bond restore to the OS service. */
+int ss_ssh_board_setting(struct ss_ssh_run *run, int argc, const char *const *argv, uint64_t until_us);
+void ss_ssh_board_settings_restore(uint64_t until_us);
 
 #endif

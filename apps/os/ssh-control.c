@@ -144,8 +144,8 @@ static int reboot(struct ssh_cmd *cmd)
 }
 
 const struct ssh_command os_ssh_control_commands[] = {
-    {"ping", "send one IPv4 echo to HOST or gateway [TIMEOUT_MS]", query, (void *)SUNSTONE_NET_CALL_PING, stop_query},
-    {"nslookup", "resolve HOST [TIMEOUT_MS]", query, (void *)SUNSTONE_NET_CALL_LOOKUP, stop_query},
-    {"reboot", "request an orderly return through the session supervisor", reboot, NULL, NULL},
+    {"ping", "send one IPv4 echo to HOST or gateway [TIMEOUT_MS]", query, (void *)SUNSTONE_NET_CALL_PING, stop_query, NULL},
+    {"nslookup", "resolve HOST [TIMEOUT_MS]", query, (void *)SUNSTONE_NET_CALL_LOOKUP, stop_query, NULL},
+    {"reboot", "request an orderly return through the session supervisor", reboot, NULL, NULL, NULL},
 };
 const size_t os_ssh_control_command_count = sizeof os_ssh_control_commands / sizeof os_ssh_control_commands[0];

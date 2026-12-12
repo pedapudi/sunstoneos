@@ -88,6 +88,7 @@ void net_time_server(struct net *n, uint32_t addr, uint16_t port);
  * before parking the transport. */
 #define NET_SSH_NAME_MAX 63u
 bool net_ssh_discovery(struct net *n, const char *name, uint16_t port, uint64_t run, const uint8_t fingerprint[32]);
+bool net_ssh_hostname(struct net *n, const char *requested, char name[NET_SSH_NAME_MAX + 1]);
 void net_ssh_discovery_stop(struct net *n);
 bool net_control_pending(const struct net *n);
 /* DNS through lwIP: done is called with the address, or 0 on failure, from net_resolve itself when the name is

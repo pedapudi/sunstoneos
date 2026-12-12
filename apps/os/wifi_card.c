@@ -16,24 +16,15 @@ static atomic_uint state;
 struct network {
     uint8_t record[SS_WIFI_CREDENTIAL_RECORD_BYTES];
     int32_t priority;
-    char name[41]; /* same alias accepted by tools/wifi-credential.py */
+    char name[OS_WIFI_NAME_BYTES];
 };
 static struct network *profiles;
-static int count, selected = -1;
+static int count, selected = -1, preferred = -1;
 
-static int alnum_ascii(char c)
-{
-    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
-}
 static int profile_file(const struct fat32_entry *e)
 {
-    if ((e->attributes & FAT32_ATTR_DIRECTORY) || e->size != SS_WIFI_CREDENTIAL_RECORD_BYTES + 4 ||
-        !alnum_ascii(e->name[0])) return 0;
-    size_t n = strlen(e->name);
-    if (n >= sizeof profiles->name) return 0;
-    for (size_t i = 1; i < n; ++i)
-        if (!alnum_ascii(e->name[i]) && e->name[i] != '_' && e->name[i] != '.' && e->name[i] != '-') return 0;
-    return 1;
+    return !(e->attributes & FAT32_ATTR_DIRECTORY) && e->size == OS_WIFI_CARD_BYTES &&
+        os_wifi_name_valid(e->name);
 }
 
 static void clear(void *base, size_t bytes)
@@ -96,8 +87,7 @@ static int read_profiles(struct fat32 *v, uint32_t directory, const struct os_la
         if (*used == capacity) { clear(sector, 512); rc = FAT32_BAD_DIR; break; }
         struct network *n = &list[(*used)++];
         memcpy(n->record, sector, sizeof n->record);
-        const uint8_t *p = sector + sizeof n->record;
-        n->priority = (int32_t)((uint32_t)p[3] << 24 | (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0]);
+        n->priority = os_wifi_card_priority(sector);
         memcpy(n->name, e.name, strlen(e.name) + 1);
         clear(sector, 512);
     }
@@ -122,6 +112,9 @@ __attribute__((noinline)) void os_wifi_card_load(struct fat32 *v, const struct o
 
 static int compare(const struct network *a, const struct network *b)
 {
+    if (a == b) return 0;
+    if (preferred >= 0 && (a == &profiles[preferred] || b == &profiles[preferred]))
+        return a == &profiles[preferred] ? 1 : -1;
     if (a->priority != b->priority) return a->priority > b->priority ? 1 : -1;
     return strcmp(b->name, a->name);
 }
@@ -148,6 +141,63 @@ int os_wifi_card_select(int index)
     }
     return ok;
 }
+static char folded(char c)
+{
+    return c >= 'A' && c <= 'Z' ? (char)(c + ('a' - 'A')) : c;
+}
+
+static int same_name(const char *a, const char *b)
+{
+    while (*a && folded(*a) == folded(*b)) { ++a; ++b; }
+    return folded(*a) == folded(*b);
+}
+
+int os_wifi_card_update(const struct os_wifi_update *u)
+{
+    if (os_wifi_credential_wiped() || !os_wifi_name_valid(u->name)) return -1;
+    int i = 0;
+    while (i < count && !same_name(profiles[i].name, u->name)) ++i;
+    if (!u->record) {
+        if (i == count) return 0; /* A bench upload is independent of the files. */
+        if (preferred == i) preferred = -1;
+        else if (preferred > i) --preferred;
+        if (selected == i) {
+            /* Retire the configuration immediately. The live link already owns its session keys. */
+            selected = -1;
+            os_wifi_record_clear();
+        }
+        else if (selected > i) --selected;
+        --count;
+        memmove(&profiles[i], &profiles[i + 1], (size_t)(count - i) * sizeof *profiles);
+        clear(&profiles[count], sizeof *profiles);
+        return 0;
+    }
+    if (!os_wifi_record_valid(u->record)) return -1;
+    if (i == count) {
+        if (count == INT_MAX || (size_t)(count + 1) > SIZE_MAX / sizeof *profiles) return -1;
+        struct network *list = sunstone_net_memory((size_t)(count + 1) * sizeof *list);
+        if (!list) return -1;
+        if (count) memcpy(list, profiles, (size_t)count * sizeof *list);
+        release(profiles, count);
+        profiles = list;
+        ++count;
+    }
+    const uint8_t *ssid, *pmk, *password;
+    size_t ssid_bytes, password_bytes;
+    int reconnect = ss_wifi_credential(&ssid, &ssid_bytes, &pmk, &password, &password_bytes) != 0 ||
+        ssid_bytes != u->record[20] || memcmp(ssid, u->record + 32, ssid_bytes) ||
+        memcmp(pmk, u->record + 64, 32);
+    memcpy(profiles[i].record, u->record, sizeof profiles[i].record);
+    strcpy(profiles[i].name, u->name);
+    profiles[i].priority = os_wifi_card_priority(u->record);
+    preferred = i;
+    /* Keep the existing association when it already uses this SSID and PMK. */
+    selected = reconnect ? -1 : i;
+    if (!reconnect) os_wifi_record_install(profiles[i].record);
+    atomic_store_explicit(&state, LOADED, memory_order_release);
+    return reconnect;
+}
+
 void os_wifi_card_release(void)
 {
     unsigned s = atomic_load_explicit(&state, memory_order_acquire);
@@ -155,7 +205,7 @@ void os_wifi_card_release(void)
     taskENTER_CRITICAL();
     struct network *old = profiles;
     int n = count;
-    profiles = NULL; count = 0; selected = -1;
+    profiles = NULL; count = 0; selected = preferred = -1;
     atomic_store_explicit(&state, CLOSED, memory_order_release);
     taskEXIT_CRITICAL();
     release(old, n);
