@@ -186,7 +186,10 @@ static int files_mkdir(void *ctx, const char *path)
     if (rc < 0) return rc;
     struct ssh_files *f = of(ctx);
     rc = ss_mkdir(f->volume, path);
-    if (!rc && !f->config_dir) rc = ssh_files_find_identity(f);
+    if (!rc && !f->config_dir) {
+        struct ss_dir config;
+        if (!ss_opendir(f->volume, "/sunstone", &config)) f->config_dir = config.position.first;
+    }
     return rc;
 }
 
