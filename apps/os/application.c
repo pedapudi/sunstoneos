@@ -916,6 +916,8 @@ static int npu_retired(void){return os_npu_complete();}
 /* The storage service, in an image that links it (apps/os/storage.c). */
 extern void os_storage_retire(void) __attribute__((weak));
 extern int os_storage_retired(void) __attribute__((weak));
+/* The wait's callback is linked in every write-capable image, so that its binding exists where the service is not. */
+static int storage_retired(void){return os_storage_retired&&os_storage_retired();}
 #endif
 _Noreturn void ss_finish(const void *data,size_t bytes)
 {
@@ -939,7 +941,7 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
      * card holds a clean volume whatever the lifetime. */
     if(os_storage_retire){
         os_storage_retire();
-        application_wait_for(os_storage_retired,0x764);
+        application_wait_for(storage_retired,0x764);
     }
 #endif
     /* The closed NPU mailbox takes no further run, and its owner publishes its report. */
