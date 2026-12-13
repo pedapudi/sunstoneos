@@ -1086,32 +1086,33 @@ def boot_once_cases(out):
     # --usb0-run: the commands run over USB0 while the image's OS device is on the port (bcdDevice 0100, during the modeled
     # 1 s lifetime that ends 16 s before the gate's reset), then a refused request and the first command again. The wait,
     # its deadline and the pass rule are those of the same boot without the option.
-    def usb0(failing=None):
-        calls=[]
+    def usb0(failing=None,commands=('info','log')):
+        calls=[];boots=[200]
         def setup(model):
             fel=model.discover
             model.ROM_REVISION,model.OS_REVISION='02b3','0100'
             def running():return model.pending and model.reset_at-17<=model.clock<model.reset_at-16
             def discover(port,revision='02b3'):
                 if revision=='0100':
-                    if running():return Path('/MODEL/003/200')
+                    if running():return Path('/MODEL/003/%d'%boots[-1])
                     raise ValueError('found 0')
                 if model.pending and model.clock<model.reset_at:raise ValueError('found 0')
                 return fel(port)
             model.discover=discover
             def run(node,line,seconds):
-                assert node==Path('/MODEL/003/200') and running() and 0<seconds,(node,seconds)
+                assert node==Path('/MODEL/003/%d'%boots[-1]) and running() and 0<seconds,(node,seconds)
                 calls.append(line)
                 if line==failing:raise OSError(19,'injected: the device left')
+                if line=='reboot':boots.append(boots[-1]+1)   # the card boots again: a new device node
                 return 0,('output of '+line).encode()
             def refused(node,seconds):
                 calls.append('refused');return 'unknown operation 0xff'
             console=types.SimpleNamespace(run=run,refused=refused)
             model.console=console
         def configure(args):
-            args.boot_once_slot=out/'slot.json';args.approved_by='coordinator';args.usb0_run=['info','log']
+            args.boot_once_slot=out/'slot.json';args.approved_by='coordinator';args.usb0_run=list(commands)
         real_load=images.load
-        name='card-once-usb0'+('-'+failing if failing else '')
+        name='card-once-usb0'+('-'+failing if failing else '')+('-'+'-'.join(commands).replace(' ','_') if commands!=('info','log') else '')
         with patch.object(images,'boot_once_slot',return_value=slot),\
              patch.object(images,'load',lambda n,path:console_of[0] if n=='board_usb0_console' else real_load(n,path)):
             console_of=[None]
@@ -1129,6 +1130,15 @@ def boot_once_cases(out):
     boot=result['boot_once'];hooked=boot['usb0_run']
     assert boot['passed'] and calls==['info','log'] and hooked['ended']=='step failed' and 'injected' in hooked['steps'][1]['error'],hooked
     passed('boot-once-usb0-run-failure-is-recorded-and-the-boot-still-ends-as-before')
+    # The stop commands: after reboot the steps go on with the next boot's device; after reboot usb they end.
+    result,model,owner,calls=usb0(commands=('info','reboot'))
+    hooked=result['boot_once']['usb0_run']
+    assert calls==['info','reboot','refused','info'] and hooked['ended']=='complete' and len(hooked['rebooted_s'])==1,hooked
+    passed('boot-once-usb0-run-follows-a-reboot-to-the-next-boot')
+    result,model,owner,calls=usb0(commands=('reboot usb','info'))
+    hooked=result['boot_once']['usb0_run']
+    assert calls==['reboot usb'] and hooked['ended']=='reboot usb' and 'rebooted_s' not in hooked,hooked
+    passed('boot-once-usb0-run-ends-after-reboot-usb')
     job={'image':'/image.elf','directory':str(out),'options':{'boot_once_slot':'/slot.json','usb0_run':['info','log -n 5']}}
     command=board.Queue.runner_command(job,'3-1')
     assert 'usb0_run' in board.FROZEN_OPTIONS and command[-4:]==['--usb0-run','info','--usb0-run','log -n 5'],command

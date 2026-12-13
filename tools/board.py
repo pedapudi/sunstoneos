@@ -900,27 +900,35 @@ class Live:
         """--usb0-run: once the OS USB0 device (bcdDevice 0x0100) appears on this port with access, run each command on a
         newly opened channel (tools/usb0_console.py), then a request the OS must refuse, then the first command again to show
         the OS kept serving. Records each step under boot_once.usb0_run. Every failure is recorded and ends the steps; a FEL
-        device on the port ends the search. Nothing here changes the boot's wait, deadline or pass rule."""
+        device on the port ends the search. Nothing here changes the boot's wait, deadline or pass rule.
+
+        The stop commands (apps/os/ssh-info.c) change what follows them. After `reboot` exits 0 the card boots again, so
+        the steps go on with the OS device of the next boot, a new device node (rebooted_s). After `reboot usb` the board
+        resets to FEL and the steps end there. After `halt` the OS keeps USB0 and the steps go on with the same device."""
         console = images.load('board_usb0_console', ROOT/'tools/usb0_console.py')
         result = record['usb0_run'] = {'commands': list(commands), 'steps': []}
         started = self.now()
-        node = None
-        while node is None and self.now() < deadline:
-            for revision, kind in ((self.access.OS_REVISION, 'os'), (self.access.ROM_REVISION, 'fel')):
-                try:
-                    found = self.access.discover(self.args.port, revision=revision)
-                except (OSError, ValueError):
-                    continue
-                if kind == 'fel':
-                    result['ended'] = 'FEL enumerated before the OS device'
-                    self.journal()
-                    return
-                if os.access(found, os.R_OK | os.W_OK):
-                    node = found
-            if node is None:
+
+        def os_device(previous=None):
+            """The accessible OS USB0 device on the port other than PREVIOUS; None, with result['ended'], if FEL comes
+            first or the deadline passes."""
+            while self.now() < deadline:
+                for revision, kind in ((self.access.OS_REVISION, 'os'), (self.access.ROM_REVISION, 'fel')):
+                    try:
+                        found = self.access.discover(self.args.port, revision=revision)
+                    except (OSError, ValueError):
+                        continue
+                    if kind == 'fel':
+                        result['ended'] = 'FEL enumerated before the OS device'
+                        return None
+                    if found != previous and os.access(found, os.R_OK | os.W_OK):
+                        return found
                 self.sleep(.05)
-        if node is None:
             result['ended'] = 'no accessible OS USB0 device before the deadline'
+            return None
+
+        node = os_device()
+        if node is None:
             self.journal()
             return
         result['os_device_s'] = round(self.now()-started, 3)
@@ -945,6 +953,17 @@ class Live:
                 return
             step['seconds'] = round(self.now()-started-step['at_s'], 3)
             self.journal()
+            if kind == 'run' and step['status'] == 0 and line.split()[:1] == ['reboot']:
+                if line.split() == ['reboot', 'usb']:
+                    result['ended'] = 'reboot usb'
+                    self.journal()
+                    return
+                node = os_device(node)
+                if node is None:
+                    self.journal()
+                    return
+                result.setdefault('rebooted_s', []).append(round(self.now()-started, 3))
+                self.journal()
         result['ended'] = 'complete'
         self.journal()
 
