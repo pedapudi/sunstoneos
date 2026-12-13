@@ -47,5 +47,4 @@ static inline int os_npu_session_queued(const struct os_npu_session *n){return n
 #define OS_NPU_OBSERVE 1u
 static inline int os_npu_session_flags_admitted(const struct os_npu_session *n,int returning)
 {return !(n->flags&~OS_NPU_OBSERVE)&&(returning||!(n->flags&OS_NPU_OBSERVE));}
-#define OS_NPU_WORK_US UINT64_C(60000000)
 #endif

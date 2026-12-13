@@ -302,6 +302,17 @@ elseif(SUNSTONE_APPLICATION STREQUAL "memory-acquire")
   add_sunstone_application(memory-acquire
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/memory-acquire/main.c")
   add_sunstone_image(sunstone-a733-os-memory-acquire LIFETIME ${os_lifetime} APPLICATION memory-acquire)
+elseif(SUNSTONE_APPLICATION STREQUAL "nc-qualify")
+  # The board qualification of the ledger's non-cacheable conversion (docs/designs/ledger-nc.md).
+  if(NOT SUNSTONE_A733_DRAM_DECODE_PROBE)
+    message(FATAL_ERROR "nc-qualify needs -DSUNSTONE_A733_DRAM_DECODE_PROBE=ON")
+  endif()
+  add_sunstone_application(nc-qualify
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/nc-qualify/main.c")
+  add_sunstone_image(sunstone-a733-os-nc-qualify LIFETIME ${os_lifetime} APPLICATION nc-qualify)
+elseif(SUNSTONE_APPLICATION STREQUAL "npu-soak")
+  include("${SUNSTONE_SOURCE_ROOT}/apps/npu-soak/cmake/application.cmake")
+  add_sunstone_image(sunstone-a733-os-npu-soak LIFETIME ${os_lifetime} APPLICATION npu-soak)
 elseif(SUNSTONE_APPLICATION STREQUAL "slot1-test")
   if(NOT SUNSTONE_A733_DRAM_DECODE_PROBE)
     message(FATAL_ERROR "slot1-test needs -DSUNSTONE_A733_DRAM_DECODE_PROBE=ON")
