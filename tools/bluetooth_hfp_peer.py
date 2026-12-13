@@ -17,6 +17,8 @@ not page after, and connects to the gateway itself. The board disconnects
 after the fourth capture."""
 
 import argparse
+import fcntl
+import os
 from errno import EAGAIN, ECONNRESET, EINPROGRESS, ENOPROTOOPT, ENOTCONN, EPIPE
 import json
 import math
@@ -81,6 +83,32 @@ RECONNECTS = ('link-loss', 'unreachable', 'incoming')
 SDP_PSM, SDP_SEARCH_ATTRIBUTE, SDP_SEARCH_ATTRIBUTE_RESPONSE = 1, 0x06, 0x07
 SDP_AG_QUERY = bytes((0x35, 3, 0x19, 0x11, 0x1f, 0x04, 0x00, 0x35, 3, 0x09, 0x00, 0x04, 0))
 SDP_RFCOMM_CHANNEL = bytes((0x19, 0x00, 0x03, 0x08))
+
+
+# The host has one Bluetooth adapter. Two peers at once share its profiles,
+# inquiry marker and power, and void each other's runs, so each peer holds
+# this lock for its whole life. A caller that already holds it (a run script
+# covering several stages) passes its descriptor in PEER_LOCK_FD.
+PEER_LOCK = Path.home() / '.cache/sunstoneos/locks/bluetooth-peer.lock'
+PEER_LOCK_FD = 'SUNSTONE_BLUETOOTH_PEER_LOCK_FD'
+
+
+def hold_peer_lock():
+    """Wait for the host's peer lock; the kernel releases it when the process exits."""
+    PEER_LOCK.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(PEER_LOCK, 'a')
+    inherited = os.environ.get(PEER_LOCK_FD)
+    if inherited is not None:
+        fd = int(inherited)
+        own, given = os.fstat(handle.fileno()), os.fstat(fd)
+        if (own.st_dev, own.st_ino) != (given.st_dev, given.st_ino):
+            raise SystemExit(f'{PEER_LOCK_FD} does not name {PEER_LOCK}')
+        handle.close()
+        # The caller's open file already holds the lock, so this returns at once.
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return fd
+    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    return handle
 
 
 def service_record(service, channel):
@@ -641,6 +669,7 @@ def main():
         parser.error('--replace-identified-fixture-bond requires --identify-central-input')
     if args.seconds <= 0 or not 1 <= args.inquiry_periods <= 0x30:
         parser.error('a positive deadline and 1 to 48 inquiry periods are required')
+    lock = hold_peer_lock()
     record = {'stage': 'initial', 'bonded': False, 'channels': 0, 'at_responses': 0,
               'pcm_packets': 0, 'pcm_samples': 0, 'pcm_bytes': 0, 'cleanup_errors': [], 'ag_features': None,
               'codec_selections': [], 'activations': 0, 'bvra_off': 0, 'unexpected_lines': 0, 'streams': []}
