@@ -10,6 +10,7 @@ tools/board_state.py
 tools/board_usb_power.py
 tools/board_probe.py
 tools/usb-access.py
+tools/usb0_console.py
 tools/usb_guard.py
 tools/wifi-credential.py
 tools/a733-returning-host.py
