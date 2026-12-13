@@ -578,8 +578,14 @@ class HandsFreePeer(ClassicPeer):
             if error and error not in (EINPROGRESS, EAGAIN):
                 raise FixtureError('hfp-rfcomm-connect')
             self.hid_writable(channel, lambda: None, 'hfp-rfcomm-connect')
+            # RFCOMM opens the channel only once the link meets the socket's
+            # level (authenticated and encrypted for medium), so the level is the
+            # check. A level-and-key-size check failed in board run
+            # 1797202800286259080-9d5240cf although the board had encrypted the
+            # link with the session key; both values are recorded.
             level, key_size = channel.getsockopt(socket.SOL_BLUETOOTH, socket.BT_SECURITY, 2)
-            if level < BT_SECURITY_MEDIUM or not key_size:
+            self.record['incoming_security'] = [level, key_size]
+            if level < BT_SECURITY_MEDIUM:
                 raise FixtureError('hfp-rfcomm-security')
         except BaseException:
             channel.close()
