@@ -58,6 +58,7 @@ MOVABLE = {
 # Owners bound to core 0, with the start function whose task creation the check reads (None: pinned elsewhere).
 CORE0 = {
     'os_rtc_irq': ('os_rtc_start', 'alarms are rare; moving it changes nothing measurable'),
+    'os_ce_irq': ('os_ce_start', 'a733_ce_events_begin requires the owner on the route\'s core; TRNG refills are rare'),
     'os_i2c_irq_': ('os_i2c_start', 'the owner\'s critical section excludes its handler only on the same core'),
     'os_serial_irq_': ('os_serial_start', 'the owner\'s critical section excludes its handler only on the same core'),
     'os_hio_irq': ('os_hio_start', 'the owner\'s pin-manager calls and the handler share only atomics and the status register, which the handler alone acknowledges'),
@@ -70,8 +71,6 @@ CORE0 = {
 RADIO = {
     'os_radio_irq': 'a733_radio_events_begin requires the owner on the route\'s core; apps/os/main.patch pins the owner to '
                     'A733_SMP_NETWORK_CORE, the core of the route',
-    'os_ce_irq': 'the crypto engine belongs to the radio service (apps/os/ce_probe.c) and runs in the radio owner task; '
-                 'routing INTID 200 to A733_SMP_NETWORK_CORE keeps completion notifications on the owner\'s core',
     'os_bluetooth_irq': 'the Bluetooth controller service runs on the radio owner; its line goes to the radio owner\'s core, '
                         'so the handler\'s notification never crosses cores',
     'os_uart1_irq': 'UART1 in an image that links both owners: the Bluetooth service on the radio owner, or the headset, '

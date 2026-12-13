@@ -33,7 +33,7 @@ struct board_radio_config {
     unsigned scan_only,first_run_guard;
     /* The association stage (BOARD_RADIO_STAGE_ASSOCIATE), on a scan-only owner: after the scan the owner picks the access
      * point that carries the stored credential's SSID, joins it on its scan channel and runs the four-way handshake with the
-     * CE entropy of apps/os/ce_probe.c (UNQUALIFIED, bring-up only), then stops at SCANNED with the supplicant authorized.
+     * CE owner's entropy (apps/os/ce.c; UNQUALIFIED, bring-up only), then stops at SCANNED with the supplicant authorized.
      * No address is requested. connect_timeout_us bounds the authentication and association exchange; security_timeout_us the
      * four-way handshake; both stop at the session deadline. */
     unsigned associate;

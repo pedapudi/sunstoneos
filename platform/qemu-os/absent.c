@@ -35,6 +35,12 @@ void board_host_task(void *unused) { (void)unused; ABSENT("usb host task"); }
 int a733_usb_platform_native_read(void *c, uintptr_t a, uint32_t *v) { (void)c; (void)a; (void)v; return 0; }
 int a733_usb_platform_native_write(void *c, uintptr_t a, uint32_t v) { (void)c; (void)a; (void)v; return 0; }
 
+/* No Crypto Engine: its owner (apps/os/ce.c) is not linked, its start creates no task and INTID 200 never fires. */
+struct a733_pin_handoff;
+int os_ce_start(void) { return 1; }
+int os_ce_task_privileged(void (*entry)(void *), void *context) { (void)entry; (void)context; return 0; }
+int os_ce_pins(struct a733_pin_handoff *pins) { return pins != 0; }
+void os_ce_irq(void) { ABSENT("CE interrupt"); }
 /* No radio: workload 2 starts neither the radio owner nor the network client. */
 const struct board_radio_chip_id *board_radio_chip_id(void) { return 0; }
 int board_radio_startup(struct board_radio *r, struct a733_native_usb *u, struct board_radio_ce_provider *c,

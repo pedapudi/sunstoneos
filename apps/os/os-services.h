@@ -124,6 +124,7 @@
 #define OS_START_ROWS(X) \
     X("thermal", os_thermal, os_thermal_start, OS_ALWAYS, 1) \
     X("large", os_large, os_large_start, OS_ALWAYS, 0) \
+    X("ce", os_ce, os_ce_start, OS_ALWAYS, 1) \
     X("tlbi", os_tlbi, os_tlbi_start, OS_WITH_TLBI, 1) \
     X("npu", os_npu, os_npu_start, OS_ALWAYS, 4) \
     X("audio", os_audio, os_capture_start, OS_ALWAYS, 3) \
