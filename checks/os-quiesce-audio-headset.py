@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Check audio and headset return steps with native owners and modeled replies."""
+"""Check audio and headset return steps with native owners and modeled replies.
+
+Each mutant of an owner (apps/os/audio.c, apps/os/headset.c) breaks its retirement or wakes it by the tick; its replay must fail.
+A mutant's verdict follows from this check's own files, the owner's compile command and the mutated text, so it is
+recorded under their content (checks/result_cache.py control) and runs again only when one of them changes; --all-mutants
+runs every one."""
 import argparse
 import hashlib
 import importlib.util
@@ -9,6 +14,9 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+
+from harness import CACHE
+import result_cache
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--build', '{build:headset}', '--output', '{output}']]
@@ -51,7 +59,13 @@ def main():
     parser.add_argument('--build', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--owner', choices=('audio', 'headset'), action='append')
+    parser.add_argument('--all-mutants', action='store_true', help='run every mutant, recorded verdicts included')
     args = parser.parse_args()
+    verdicts = None if args.all_mutants else CACHE / 'gate-results/os-quiesce-audio-headset'
+    checker = result_cache.checker(*(ROOT / name for name in (
+        'checks/os-quiesce-audio-headset.py', 'checks/os-image-audio.py', 'checks/os-image-audio.c', 'checks/os-image-headset.py',
+        'checks/os-image-headset.c', 'checks/harness.py', 'checks/result_cache.py')))
+    recorded = 0
     args.output.mkdir(parents=True, exist_ok=True)
     temporary = args.output / 'tmp'
     temporary.mkdir(exist_ok=True)
@@ -122,15 +136,20 @@ def main():
             fixture = (ROOT / 'checks/os-image-audio.c').read_text()
             for name, (old, new, mode) in replacements.items():
                 assert old in text
-                mutant = args.output / (name + '.c')
-                mutant.write_text(text.replace(old, new, 1))
-                replay = args.output / (name + '-fixture.c')
-                replay.write_text(fixture.replace('"../apps/os/audio.c"', '"' + str(mutant.resolve()) + '"'))
-                changed = [str(replay.resolve()) if arg == str(ROOT / 'checks/os-image-audio.c') else arg for arg in command]
-                changed += ['-I' + str(ROOT / 'checks'), '-I' + str(ROOT / 'apps/os')]
-                parts, names = model.image(changed, args.output, name)
-                result, _ = model.run(parts, names, mode, 16000)
-                assert result != 1, (name, 'accepted unsafe retirement')
+                mutated = text.replace(old, new, 1)
+
+                def control():
+                    mutant = args.output / (name + '.c')
+                    mutant.write_text(mutated)
+                    replay = args.output / (name + '-fixture.c')
+                    replay.write_text(fixture.replace('"../apps/os/audio.c"', '"' + str(mutant.resolve()) + '"'))
+                    changed = [str(replay.resolve()) if arg == str(ROOT / 'checks/os-image-audio.c') else arg for arg in command]
+                    changed += ['-I' + str(ROOT / 'checks'), '-I' + str(ROOT / 'apps/os')]
+                    parts, names = model.image(changed, args.output, name)
+                    result, _ = model.run(parts, names, mode, 16000)
+                    assert result != 1, (name, 'accepted unsafe retirement')
+                    return {'mutant': name, 'result': result}
+                recorded += result_cache.control(verdicts, result_cache.key(checker, name, mutated, json.dumps(command), str(mode)), control)[1]
                 rejected += 1
         else:
             fixture = (ROOT / 'checks/os-image-headset.c').read_text()
@@ -142,22 +161,27 @@ def main():
             }
             for name, (old, new, mode) in replacements.items():
                 assert old in text
-                mutant = args.output / (name + '.c')
-                mutant.write_text(text.replace(old, new, 1))
-                replay = args.output / (name + '-fixture.c')
-                replay.write_text(fixture.replace('"../apps/os/headset.c"', '"' + str(mutant.resolve()) + '"'))
-                changed = [str(replay.resolve()) if arg == str(ROOT / 'checks/os-image-headset.c') else arg for arg in command]
-                changed += ['-I' + str(ROOT / 'checks'), '-I' + str(ROOT / 'apps/os')]
-                parts, names = model.image(changed, args.output, name)
-                result, _ = model.run(parts, names, mode, 16000)
-                assert result != 1, (name, 'accepted a scheduler tick wake')
+                mutated = text.replace(old, new, 1)
+
+                def control():
+                    mutant = args.output / (name + '.c')
+                    mutant.write_text(mutated)
+                    replay = args.output / (name + '-fixture.c')
+                    replay.write_text(fixture.replace('"../apps/os/headset.c"', '"' + str(mutant.resolve()) + '"'))
+                    changed = [str(replay.resolve()) if arg == str(ROOT / 'checks/os-image-headset.c') else arg for arg in command]
+                    changed += ['-I' + str(ROOT / 'checks'), '-I' + str(ROOT / 'apps/os')]
+                    parts, names = model.image(changed, args.output, name)
+                    result, _ = model.run(parts, names, mode, 16000)
+                    assert result != 1, (name, 'accepted a scheduler tick wake')
+                    return {'mutant': name, 'result': result}
+                recorded += result_cache.control(verdicts, result_cache.key(checker, name, mutated, json.dumps(command), str(mode)), control)[1]
                 rejected += 1
         records[owner] = {'cases': cases, 'mutants_rejected': rejected,
                           'source_sha256': hashlib.sha256(text.encode()).hexdigest(), 'command': command}
     record = {'passed': True, 'physical_access': False, 'owners': records}
     (args.output / 'result.json').write_text(json.dumps(record, indent=2) + '\n')
     print('PASS return owners: ' + ', '.join(owners) + '; delayed completion, retained faults, capture regressions; '
-          + str(sum(r['mutants_rejected'] for r in records.values())) + ' mutants rejected')
+          + str(sum(r['mutants_rejected'] for r in records.values())) + ' mutants rejected (%d by their recorded verdicts)' % recorded)
 
 
 if __name__ == '__main__':
