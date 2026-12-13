@@ -1,7 +1,7 @@
 #include "ssh-bluetooth-settings.h"
 
 #include "application.h"
-#include "ssh-files.h"
+#include "storage.h"
 #include "a733_counter_time.h"
 #include "sunstone_app.h"
 #include "sunstone_ble.h"
@@ -30,7 +30,7 @@ struct peer {
 };
 static struct peer peers[SCAN_PEERS];
 static size_t peers_seen;
-static bool initialized;
+static bool initialized, restored_once;
 
 struct bond_file {
     uint8_t *data;
@@ -60,7 +60,7 @@ static void release_file(struct bond_file *file)
 
 static int read_file(struct bond_file *file, size_t extra)
 {
-    const long fd = os_ssh_settings_file_call(&(struct ssh_file_request){
+    const long fd = os_storage_settings_file_call(&(struct ssh_file_request){
         .op = SSH_FILE_OPEN, .path = SS_BOND_FILE_PATH, .flags = SSH_FS_READ,
     });
     if (fd < 0 && fd != -ENOENT)
@@ -68,7 +68,7 @@ static int read_file(struct bond_file *file, size_t extra)
     int rc = 0;
     if (fd >= 0) {
         struct ssh_file_request stat = {.op = SSH_FILE_FSTAT, .fd = (int)fd};
-        rc = (int)os_ssh_settings_file_call(&stat);
+        rc = (int)os_storage_settings_file_call(&stat);
         if (!rc && (stat.st.directory || stat.st.size > SIZE_MAX - extra))
             rc = -EINVAL;
         if (!rc)
@@ -85,14 +85,14 @@ static int read_file(struct bond_file *file, size_t extra)
         }
     }
     if (!rc && file->bytes) {
-        const long got = os_ssh_settings_file_call(&(struct ssh_file_request){
+        const long got = os_storage_settings_file_call(&(struct ssh_file_request){
             .op = SSH_FILE_READ, .fd = (int)fd, .data = file->data, .bytes = file->bytes,
         });
         if (got < 0 || (size_t)got != file->bytes)
             rc = got < 0 ? (int)got : -EIO;
     }
     if (fd >= 0) {
-        const int closed = (int)os_ssh_settings_file_call(&(struct ssh_file_request){.op = SSH_FILE_CLOSE, .fd = (int)fd});
+        const int closed = (int)os_storage_settings_file_call(&(struct ssh_file_request){.op = SSH_FILE_CLOSE, .fd = (int)fd});
         if (!rc)
             rc = closed;
     }
@@ -129,22 +129,15 @@ static int restore(void)
     return rc;
 }
 
-int shell_bluetooth_restore(uint64_t until)
+/* The bonds on the card are installed once, by the first settings command after Bluetooth is ready, so that neither
+ * the application's start nor the shell waits for Bluetooth. */
+static void restore_once(void)
 {
     struct ss_bluetooth_status status;
-    while (ss_bluetooth_status(&status)) {
-        if (status.state == SS_BLUETOOTH_FAILED)
-            return -EIO;
-        if (status.state == SS_BLUETOOTH_READY) {
-            const int rc = restore();
-            initialized = !rc;
-            return rc;
-        }
-        if (now_us() >= until)
-            return -ETIMEDOUT;
-        ss_wait_until(until);
-    }
-    return -ENODEV;
+    if (restored_once || !ss_bluetooth_status(&status) || status.state != SS_BLUETOOTH_READY)
+        return;
+    restored_once = true;
+    initialized = !restore();
 }
 
 static bool same_identity(const struct ss_ble_bond *a, const struct ss_ble_bond *b)
@@ -157,10 +150,10 @@ static bool same_identity(const struct ss_ble_bond *a, const struct ss_ble_bond 
 static int change_bonds(const struct ss_ble_bond *identity, const struct ss_ble_bond_record *add)
 {
     static const char temp[] = "/sunstone/bt/bonds.tmp";
-    int rc = (int)os_ssh_settings_file_call(&(struct ssh_file_request){.op = SSH_FILE_MKDIR, .path = "/sunstone"});
+    int rc = (int)os_storage_settings_file_call(&(struct ssh_file_request){.op = SSH_FILE_MKDIR, .path = "/sunstone"});
     if (rc < 0 && rc != -EEXIST)
         return rc;
-    rc = (int)os_ssh_settings_file_call(&(struct ssh_file_request){.op = SSH_FILE_MKDIR, .path = "/sunstone/bt"});
+    rc = (int)os_storage_settings_file_call(&(struct ssh_file_request){.op = SSH_FILE_MKDIR, .path = "/sunstone/bt"});
     if (rc < 0 && rc != -EEXIST)
         return rc;
 
@@ -191,7 +184,7 @@ static int change_bonds(const struct ss_ble_bond *identity, const struct ss_ble_
         rc = -ENOENT;
     if (!rc) {
         file.bytes = kept;
-        rc = os_ssh_file_replace(SS_BOND_FILE_PATH, temp, file.data, file.bytes);
+        rc = os_storage_file_replace(SS_BOND_FILE_PATH, temp, file.data, file.bytes);
         if (!rc && !add) {
             rc = install_bonds(&file);
             if (rc)
@@ -406,6 +399,7 @@ static const char *pair(const struct peer *peer, uint64_t until)
 int shell_bluetooth(struct ss_ssh_run *run, int argc, const char *const *argv, uint64_t until)
 {
     static const char usage[] = "Usage: bt scan|list; bt pair NUMBER|UUID; bt forget NUMBER\n";
+    restore_once();
     if (!initialized) {
         (void)output(run, "Bluetooth settings are unavailable.\n", until);
         return 1;

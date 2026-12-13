@@ -695,6 +695,19 @@ endif()
 add_library(sunstone-a733-os-sd OBJECT EXCLUDE_FROM_ALL "${os_root}/apps/os/large_sd.c")
 target_link_libraries(sunstone-a733-os-sd PRIVATE sunstone-os-settings)
 list(APPEND os_external_inputs "${os_root}/apps/os/large_sd.c")
+# The storage service (apps/os/storage.c, include/sunstone_storage.h): the card's FAT32 data partition, mounted when the OS
+# starts under the session's write bounds, and the one FAT32 writer for SSH, the settings and the application. An image
+# links it when its application lists sunstone-a733-os-storage in LIBRARIES, in a write-capable build; the definition
+# puts its start entry in the image's tables (apps/os/os-services.h).
+if(SUNSTONE_A733_OS_SD_WRITE)
+  set(os_storage_sources apps/os/storage.c network/ssh/ssh_files.c drivers/storage/fat32_rw.c drivers/storage/sunstone_fs.c)
+  list(TRANSFORM os_storage_sources PREPEND "${os_root}/")
+  add_library(sunstone-a733-os-storage OBJECT EXCLUDE_FROM_ALL ${os_storage_sources})
+  target_link_libraries(sunstone-a733-os-storage PRIVATE sunstone-os-settings)
+  target_include_directories(sunstone-a733-os-storage PRIVATE "${os_root}/network" "${os_root}/network/ssh")
+  target_compile_definitions(sunstone-a733-os-storage PRIVATE SUNSTONE_A733_OS_STORAGE=1 INTERFACE SUNSTONE_A733_OS_STORAGE=1)
+  list(APPEND os_external_inputs ${os_storage_sources})
+endif()
 # The SSH service (apps/os/ssh.c): the SSH transport over the shell every image links (network/ssh), Monocypher's primitives, pinned in sources.lock.json
 # (python3 tools/fetch-sources.py monocypher), and libcrux's ML-KEM-768 (third_party/libcrux-mlkem768). An image links it when its application lists sunstone-a733-os-ssh in
 # LIBRARIES; the definition puts its start entry in the image's tables (apps/os/os-services.h).
@@ -704,10 +717,9 @@ if(EXISTS "${os_monocypher}/monocypher.c")
     network/ssh/ssh_crypto.c network/ssh/ssh_sftp.c network/ssh/ssh_drbg.c network/ssh/ssh_mlkem.c
     network/ssh/ssh_editor.c network/ssh/ssh_file_commands.c apps/os/ssh-control.c)
   if(SUNSTONE_A733_OS_SD_WRITE)
-    # The card's files for SFTP and the file commands (struct ss_ssh files): the service runs its own FAT32 service and file
-    # calls over the SD owner's device, since it never calls the application's code.
-    list(APPEND os_ssh_sources apps/os/ssh-files.c network/ssh/ssh_files.c network/ssh/ssh_identity.c
-      drivers/storage/fat32_rw.c drivers/storage/sunstone_fs.c)
+    # The card's files for SFTP and the file commands (struct ss_ssh files) come from the storage service, which the image
+    # then links too; the host identity and login keys on the card are read on its worker.
+    list(APPEND os_ssh_sources network/ssh/ssh_identity.c)
   endif()
   if(SUNSTONE_A733_OS_SD_WRITE AND SUNSTONE_APPLICATION STREQUAL "ssh-shell")
     list(APPEND os_ssh_sources apps/os/ssh-settings.c apps/os/ssh-wifi-settings.c apps/os/ssh-bluetooth-settings.c)

@@ -120,17 +120,7 @@ static int legacy_identity(struct ssh_files *f, uint8_t seed[32])
     return 0;
 }
 
-static int directory(struct ssh_files *f, const char *path, uint32_t *cluster)
-{
-    struct ss_dir dir;
-    int rc = ss_opendir(f->volume, path, &dir);
-    if (rc == -ENOENT) return 0;
-    if (rc < 0) return rc;
-    if (dir.position.first == f->volume->volume->root) return -EINVAL;
-    *cluster = dir.position.first;
-    return 0;
-}
-
+/* seed holds a fresh candidate from the seeded generator; it is published when the card has no seed yet. */
 static int card_seed(struct ssh_files *f, bool writable, uint8_t seed[32])
 {
     static const char path[] = "/sunstone/ssh/host_key";
@@ -145,22 +135,12 @@ static int card_seed(struct ssh_files *f, bool writable, uint8_t seed[32])
     }
     if (rc != -ENOENT) return rc;
     if (!writable) return -EROFS;
-    if (!f->env->entropy ||
-        SS_STACK_CALL(ssh_env.entropy, f->env->entropy)(f->env->ctx, seed) != 1) return -EIO;
     int fd = ss_open(f->volume, temp, SS_O_CREAT | SS_O_WRONLY | SS_O_TRUNC);
     if (fd < 0) return fd;
     ssize_t written = ss_write(f->volume, fd, seed, 32);
-    rc = ss_close(f->volume, fd); /* close flushes the file before rename publishes it */
+    rc = ss_close_secret(f->volume, fd); /* close flushes the file before rename publishes it */
     if (written != 32) return written < 0 ? (int)written : -EIO;
     return rc < 0 ? rc : ss_rename(f->volume, temp, path);
-}
-
-int ssh_files_find_identity(struct ssh_files *f)
-{
-    int rc = directory(f, "/ssh", &f->legacy_dir);
-    if (!rc) rc = directory(f, "/sunstone", &f->config_dir);
-    if (!rc && f->config_dir) rc = directory(f, "/sunstone/ssh", &f->identity_dir);
-    return rc;
 }
 
 int ssh_files_identity(struct ssh_files *f, uint8_t seed[32], bool writable)
@@ -172,26 +152,16 @@ int ssh_files_identity(struct ssh_files *f, uint8_t seed[32], bool writable)
         if (!f->config_dir) {
             rc = ss_mkdir(f->volume, "/sunstone");
             if (rc < 0) return rc;
-            if ((rc = directory(f, "/sunstone", &f->config_dir)) < 0) return rc;
+            if ((rc = ssh_files_directory(f, "/sunstone", &f->config_dir)) < 0) return rc;
         }
         if ((rc = ss_mkdir(f->volume, "/sunstone/ssh")) < 0 ||
-            (rc = directory(f, "/sunstone/ssh", &f->identity_dir)) < 0) return rc;
+            (rc = ssh_files_directory(f, "/sunstone/ssh", &f->identity_dir)) < 0) return rc;
     }
     rc = card_seed(f, writable, seed);
     struct fwr_volume *v = f->volume->volume;
     crypto_wipe(v->cfg.cluster_buffer, v->csize);
-    /* At startup no request owns a file. The first writer used the first pool buffer. */
-    if (f->volume->pool_buffers) crypto_wipe(f->volume->pool, 32);
     if (rc < 0) crypto_wipe(seed, 32);
     return rc;
-}
-
-void ssh_files_forget_keys(struct ssh_files *f)
-{
-    if (!f->login_keys) return;
-    SS_STACK_CALL(ssh_env.release, f->env->release)(f->env->ctx, f->login_keys, f->login_keys_bytes);
-    f->login_keys = NULL;
-    f->login_keys_bytes = 0;
 }
 
 int ssh_files_login_keys(struct ssh_files *f, const uint8_t **keys, size_t *bytes)
