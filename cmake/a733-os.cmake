@@ -334,6 +334,16 @@ elseif(SUNSTONE_APPLICATION STREQUAL "storage-write-test")
             "${SUNSTONE_SOURCE_ROOT}/apps/storage-write-test/sha256_ce.S"
             "${SUNSTONE_SOURCE_ROOT}/drivers/storage/fat32_rw.c")
   add_sunstone_image(sunstone-a733-os-storage-write-test LIFETIME ${os_lifetime} APPLICATION storage-write)
+elseif(SUNSTONE_APPLICATION STREQUAL "storage-check")
+  # The storage service as an application without a network sees it (apps/storage-check/main.c): a boot count on the
+  # card, read and rewritten each session. Write-capable, so the runner needs the coordinator's approval record.
+  if(NOT SUNSTONE_A733_OS_SD_WRITE)
+    message(FATAL_ERROR "storage-check needs -DSUNSTONE_A733_OS_SD_WRITE=ON")
+  endif()
+  add_sunstone_application(storage-check
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/storage-check/main.c"
+    LIBRARIES sunstone-a733-os-storage)
+  add_sunstone_image(sunstone-a733-os-storage-check LIFETIME ${os_lifetime} APPLICATION storage-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "storage-fs-test")
   # Qualifies the SDK file API (include/sunstone_fs.h) on the card; write-capable like storage-write-test, so the runner needs
   # the coordinator's approval record for its bounds.
