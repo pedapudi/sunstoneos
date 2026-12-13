@@ -139,7 +139,8 @@ _Noreturn void platform_panic(const char *name, unsigned code) {
 _Noreturn void a733_smp_exit_privileged(unsigned status, uint64_t detail) {
     __asm__ volatile("msr daifset, #15" ::: "memory");
     qemu_os_puts("STOP status="); qemu_os_dec(status);
-    qemu_os_puts(" detail="); qemu_os_dec(detail); qemu_os_puts("\n");
+    qemu_os_puts(" detail="); qemu_os_dec(detail);
+    qemu_os_puts(" t_us="); qemu_os_dec(a733_smp_counter() / 24); qemu_os_puts("\n");
     platform_exit_privileged(status ? 3 : 0);
 }
 _Noreturn void platform_exception(void) {

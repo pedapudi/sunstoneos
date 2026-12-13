@@ -1048,7 +1048,11 @@ def main():
     crumb = lines(c.output, 'RESULT-CRUMB')
     c.require(len(crumb) == 1 and int(crumb[0]['word'], 16) == adler32(data),
               'the bench session did not finish its application: %s' % crumb)
-    c.require('STOP status=5 detail=0' in c.output and int(lines(c.output, 'FAILURE-RECORD')[0]['t_us']) < 4_000_000, 'the bench session did not stop renewal at completion: %s' % c.output[-400:])
+    stop = lines(c.output, 'STOP status=5 detail=0')
+    c.require(len(stop) == 1 and int(stop[0]['t_us']) < 4_000_000, 'the bench session did not stop renewal at completion: %s' % c.output[-400:])
+    # The completion closes admission; a board task that then fails for that reason records nothing.
+    c.require('FAILURE-RECORD' not in c.output and 'LATER-FAILURE' not in c.output,
+              'the completed bench session recorded a failure after its stop: %s' % c.output[-400:])
     c = run_case('resident-service-stall', os_elf, scenario(fault=5, usb_ready_ms=usb_delay_ms, hold_ms=4000, lifetime=2), run_us=0)
     c.failed_with('BOARD')
     c.require('STOP status=5 detail=2' in c.output, 'the supervisor did not name the stalled transport')
