@@ -29,7 +29,6 @@
 struct umem *os_large_umem(void);
 
 #define CE_OWNER UINT64_C(0x434550524f4245) /* "CEPROBE" */
-#define STEP_BOUND_US 2000000u
 static struct {
     struct a733_ce_probe probe;
     struct a733_ce engine;
