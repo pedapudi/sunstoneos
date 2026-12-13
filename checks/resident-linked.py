@@ -215,7 +215,9 @@ def main():
     assert m.call(1, 'a733_usb_poll_enable', (0,)) == 0 and m.stop == 'usb-suspended'
     assert m.u64(m.s['a733_fault_pending']) == 0
     m.call(0, 'resident_supervisor')
-    assert m.stop == 'park' and m.u32(0x07090104) == 0x01115000 and m.u32(0x07090110)
+    # The USB owner failed because the completed session had closed admission: that failure records nothing, so the
+    # completion's stop record is the whole result (apps/board/main.c board_fail_note).
+    assert m.stop == 'park' and m.u32(0x07090104) == 0x01115000 and not m.u32(0x07090110)
     rows.append('completion-close-usb-race-has-detail-zero')
     (args.out / 'results.json').write_text(json.dumps(
         {'physical_access': False, 'cases': rows, 'usb_provider_records': usb_records,
