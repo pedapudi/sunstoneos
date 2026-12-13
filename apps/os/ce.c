@@ -1,7 +1,14 @@
-/* The CE bring-up and unqualified entropy reservoir of the radio service (docs/status/security.md, "CE board probe"):
- * the vendor's non-secure bring-up with a reset-and-gate cycle at admission, a buffer from the unified allocator, an
- * initial 32-byte TRNG task, and interrupt-driven reservoir refills for the association and later stages (5 to 8). */
+/* The Crypto Engine's owner, in every image (docs/status/security.md, "CE board probe"). One owner task on core 0
+ * performs every CE step: the vendor's non-secure bring-up with a reset-and-gate cycle at admission, a buffer from the
+ * unified allocator, an initial 32-byte TRNG task, and interrupt-driven refills of an unqualified entropy reservoir
+ * (INTID 200, routed to core 0, wakes it). Consumers never touch the engine. A consumer asks for the reservoir once
+ * (os_ce_entropy_want), which starts the bring-up on first use and names the task to notify after each refill or a
+ * failure; it then takes bytes from any task (os_ce_entropy_bytes, all or nothing), which asks the owner to refill.
+ * A session that never asks leaves the CE untouched. The CE's own quiesce step, on the owner, wipes the reservoir and
+ * retires the engine (os_ce_retire_step), independent of its consumers: the radio station and the SSH service. */
 #include "os.h"
+#include "os-task.h"
+#include "quiesce.h"
 #include "../board/application.h"
 #include "a733_ce.h"
 #include "a733_ce_clock.h"
@@ -39,8 +46,13 @@ static struct {
     unsigned detail; /* The failing step's own detail for the record, set where the step fails. */
     unsigned retired; /* os_ce_retire_step proved the CE down: nothing more reaches the engine. */
 } ce;
-/* The association stage's reservoir of CE bytes: UNQUALIFIED, for bring-up only (docs/radio-entropy.md). */
+/* The reservoir of CE bytes: UNQUALIFIED, for bring-up only (docs/radio-entropy.md). The owner appends and consumers
+ * take, each inside the kernel critical section; requested is the owner's alone. */
 static struct { uint8_t bytes[256]; unsigned count, requested, failed; } pool;
+/* The consumers to notify, at most one per consumer: the radio owner and the SSH service. */
+#define CE_WAITERS 2u
+static struct { TaskHandle_t owner, waiters[CE_WAITERS]; atomic_uint wanted; StaticTask_t tcb; } service;
+SS_LINKED_TASKS(ce_owner, service.tcb);
 
 static uint64_t deadline_us(void){return board.session.deadline_us-10000;}
 static int now(void *v,uint64_t *n){return v==&ce?a733_counter_clock_now(&providers.shared.counter,n):0;}
@@ -272,14 +284,8 @@ static void probe_step(void)
     if(r)ce.finished=1;
 }
 
-/* The unqualified entropy source of the association stage. begin: once, in the owner task. step: one bounded step per
- * pass (the bring-up and the one 32-byte task of the probe, then refills of the reservoir). ready: the reservoir holds at
- * least 128 bytes. bytes: the supplicant's entropy callback, all-or-nothing, in the owner task only; consumed bytes are
- * zeroed. failed: the engine or a task failed; nothing more is drawn. Health tests are at hardware defaults and nothing
- * here qualifies the source. */
-void os_ce_irq(void){a733_ce_events_irq(&ce.events);}
-void os_ce_entropy_begin(void){probe_start();}
-void os_ce_entropy_step(void)
+/* Owner task only: one bounded step of the bring-up (the probe and its one 32-byte task), then of the refills. */
+static void entropy_step(void)
 {
     if(!ce.started||pool.failed||ce.retired)return;
     if(!ce.finished){probe_step();if(ce.finished&&ce.probe.record.failed)pool.failed=1;return;}
@@ -293,20 +299,24 @@ void os_ce_entropy_step(void)
         uint8_t block[A733_CE_PROBE_BYTES];
         enum a733_ce_result r=poll_engine(block);
         if(r==A733_CE_RANDOM){
-            for(unsigned i=0;i<sizeof(block);++i){pool.bytes[pool.count+i]=block[i];((volatile uint8_t *)block)[i]=0;}
-            pool.count+=A733_CE_PROBE_BYTES;pool.requested=0;
+            taskENTER_CRITICAL();
+            if(!pool.failed){for(unsigned i=0;i<sizeof(block);++i)pool.bytes[pool.count+i]=block[i];pool.count+=A733_CE_PROBE_BYTES;}
+            taskEXIT_CRITICAL();
+            for(unsigned i=0;i<sizeof(block);++i)((volatile uint8_t *)block)[i]=0;
+            pool.requested=0;
         }else if(r!=A733_CE_PENDING&&r!=A733_CE_BUSY){(void)a733_ce_events_disarm(&ce.events);pool.failed=1;}
     }
 }
-int os_ce_entropy_ready(void){return ce.finished&&!ce.probe.record.failed&&!pool.failed&&pool.count>=128;}
-int os_ce_entropy_prepare(uint64_t *until)
+/* Owner task only: 1 when a step is ready now; 0 to wait, with *until bounded by the CE task's deadline or the RWP retry
+ * while the engine works, or left as it is when there is nothing to do; -1 on a GIC or engine fault. */
+static int entropy_prepare(uint64_t *until)
 {
-    if(!until||!ce.started||ce.retired||pool.failed||(ce.finished&&ce.probe.record.failed))return 0;
+    if(!ce.started||ce.retired||pool.failed||(ce.finished&&ce.probe.record.failed))return 0;
     if(ce.rwp_retry){
         ce.rwp_retry=0;
         uint64_t t=sunstone_deadline_now_us();
         if(t>UINT64_MAX-50u)return -1;
-        if(!*until||t+50u<*until)*until=t+50u;
+        if(t+50u<*until)*until=t+50u;
         return 0;
     }
     if(!ce.finished){
@@ -318,19 +328,39 @@ int os_ce_entropy_prepare(uint64_t *until)
         if(a733_ce_waiting(&ce.engine))return a733_ce_events_prepare(&ce.events,until);
         return 1;
     }
-    if(pool.count+A733_CE_PROBE_BYTES<=sizeof(pool.bytes))return 1;
-    return 0;
+    return pool.count+A733_CE_PROBE_BYTES<=sizeof(pool.bytes);
 }
-int os_ce_entropy_waiting(void)
+static void notify_waiters(void)
 {
-    return ce.started&&!ce.retired&&!pool.failed&&!(ce.finished&&ce.probe.record.failed)&&
-        a733_ce_waiting(&ce.engine);
+    for(unsigned i=0;i<CE_WAITERS;++i){
+        TaskHandle_t w=__atomic_load_n(&service.waiters[i],__ATOMIC_ACQUIRE);
+        if(w)xTaskNotifyGive(w);
+    }
 }
-void os_ce_entropy_note_wake(int deadline_expired)
+/* Zero the reservoir and the blocks in flight, and clean them to DRAM: the bytes seeded nonces and keys. */
+static void entropy_wipe(void)
 {
-    ++ce.wait_wakes;
-    if(deadline_expired)++ce.wait_deadline_wakes;
+    taskENTER_CRITICAL();
+    volatile uint8_t *b=pool.bytes;
+    for(unsigned i=0;i<sizeof(pool.bytes);++i)b[i]=0;
+    pool.count=0;pool.failed=1;
+    taskEXIT_CRITICAL();
+    clean(pool.bytes,sizeof(pool.bytes));
 }
+void os_ce_irq(void){a733_ce_events_irq(&ce.events);}
+int os_ce_entropy_want(TaskHandle_t waiter)
+{
+    if(!service.owner||!waiter)return 0;
+    unsigned i=0;
+    for(;i<CE_WAITERS;++i){
+        TaskHandle_t empty=NULL;
+        if(__atomic_compare_exchange_n(&service.waiters[i],&empty,waiter,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)||empty==waiter)break;
+    }
+    if(i==CE_WAITERS)return 0;
+    if(!atomic_exchange_explicit(&service.wanted,1,memory_order_acq_rel))xTaskNotifyGive(service.owner);
+    return 1;
+}
+int os_ce_entropy_ready(void){return ce.finished&&!ce.probe.record.failed&&!pool.failed&&pool.count>=128;}
 void os_ce_entropy_stats(unsigned *blocks,unsigned *irqs,unsigned *wait_wakes,unsigned *wait_deadline_wakes)
 {
     if(blocks)*blocks=ce.blocks;
@@ -342,24 +372,20 @@ int os_ce_entropy_failed(void){return pool.failed||(ce.finished&&ce.probe.record
 int os_ce_entropy_bytes(void *context,uint8_t *out,size_t n)
 {
     (void)context;
-    if(!out||!n||n>pool.count||pool.failed)return 0;
-    for(size_t i=0;i<n;++i)out[i]=pool.bytes[i];
-    for(size_t i=0;i+n<pool.count;++i)pool.bytes[i]=pool.bytes[i+n];
-    for(size_t i=pool.count-n;i<pool.count;++i)((volatile uint8_t *)pool.bytes)[i]=0;
-    pool.count-=(unsigned)n;
-    return 1;
-}
-/* Zero the reservoir and the blocks in flight, and clean them to DRAM: the bytes seeded the handshake's nonces. EL1 only. */
-void os_ce_entropy_wipe(void)
-{
-    volatile uint8_t *b=pool.bytes;
-    for(unsigned i=0;i<sizeof(pool.bytes);++i)b[i]=0;
-    pool.count=0;pool.requested=0;pool.failed=1;
-    clean(pool.bytes,sizeof(pool.bytes));
+    int taken=0;
+    taskENTER_CRITICAL();
+    if(out&&n&&n<=pool.count&&!pool.failed){
+        for(size_t i=0;i<n;++i)out[i]=pool.bytes[i];
+        for(size_t i=0;i+n<pool.count;++i)pool.bytes[i]=pool.bytes[i+n];
+        for(size_t i=pool.count-n;i<pool.count;++i)((volatile uint8_t *)pool.bytes)[i]=0;
+        pool.count-=(unsigned)n;taken=1;
+    }
+    taskEXIT_CRITICAL();
+    if(taken&&service.owner)xTaskNotifyGive(service.owner); /* room for a refill */
+    return taken;
 }
 
-/* The CE's retirement in the registered return of the association stage, in the radio owner task like every other CE
- * step, after the module is down and the reservoir wiped. A TRNG task still in flight (a reservoir refill, or the
+/* The CE's retirement in its quiesce step, on the owner task like every other CE step, after the reservoir is wiped. A TRNG task still in flight (a reservoir refill, or the
  * bring-up's own task) is polled to completion and its block zeroed; the controller must then be idle (a733_ce_idle).
  * The CE is taken down by the reverse of its bring-up (a733_ce_clock_retire: reset held, gates and the MBUS gate
  * closed, read back), its clock token released, and the descriptor page, which held the last random blocks, returned
@@ -368,7 +394,7 @@ void os_ce_entropy_wipe(void)
  * is busy, before the deadline. Negative: the CE stays retained, and the value names the unmet step for the 0x905
  * fault (1 the clock, 2 the deadline, 3 the engine faulted or the task failed, 4 the engine not idle, 5 the clock
  * refused after a write, 6 the token, 7 the page, 8 INTID 200 retirement). */
-int os_ce_retire_step(uint64_t deadline_us)
+static int os_ce_retire_step(uint64_t deadline_us)
 {
     if(ce.retired||!ce.started){ce.retired=1;return 1;}
     uint64_t t;
@@ -419,4 +445,57 @@ int os_ce_retire_step(uint64_t deadline_us)
         memset(&ce.buffer,0,sizeof(ce.buffer));ce.memory=NULL;ce.physical=0;
     }
     ce.retired=1;return 1;
+}
+
+/* The CE's own return: the owner wipes the reservoir, then retires the engine. A fault's value is 0x905 with the unmet
+ * retirement step (os_ce_retire_step) in bits 31:16, the value the radio's return recorded when it retired the CE. */
+static enum os_quiesce_result ce_quiesce_step(struct os_quiesce *q)
+{
+    if(os_quiesce_result(q)==OS_QUIESCE_PENDING&&service.owner)xTaskNotifyGive(service.owner);
+    return os_quiesce_result(q);
+}
+static struct os_quiesce ce_quiesce={.owner=OS_QUIESCE_CE,.order=OS_QUIESCE_DEVICES,.step=ce_quiesce_step};
+/* As entropy_prepare's RWP retry: the register lock or the GIC's RWP is busy, and neither has an interrupt. */
+#define RETIRE_RETRY_US 50u
+static void ce_owner(void *unused)
+{
+    (void)unused;
+    if(sunstone_deadline_register()!=1){pool.failed=1;notify_waiters();for(;;)vTaskSuspend(NULL);}
+    unsigned wiped=0;
+    for(;;){
+        const uint64_t limit=board.session.deadline_us;
+        uint64_t until=limit;
+        if(os_quiesce_requested(&ce_quiesce)){
+            if(os_quiesce_result(&ce_quiesce)!=OS_QUIESCE_PENDING){(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);continue;}
+            if(!wiped){entropy_wipe();wiped=1;notify_waiters();}
+            const int r=os_ce_retire_step(os_cpu_return_deadline_us());
+            if(r>0){os_quiesce_complete(&ce_quiesce);continue;}
+            if(r<0){(void)os_quiesce_fault(&ce_quiesce,SUNSTONE_CRUMB_FAIL_BOARD<<12|0x905u,0x905u|(uint32_t)-r<<16,SUNSTONE_CRUMB_HERE());continue;}
+            const uint64_t t=sunstone_deadline_now_us();
+            if(t<UINT64_MAX-RETIRE_RETRY_US&&t+RETIRE_RETRY_US<until)until=t+RETIRE_RETRY_US;
+        }else if(atomic_load_explicit(&service.wanted,memory_order_acquire)){
+            if(!ce.started)probe_start();
+            const unsigned before=pool.count,failed=(unsigned)os_ce_entropy_failed();
+            entropy_step();
+            if(pool.count!=before||(unsigned)os_ce_entropy_failed()!=failed)notify_waiters();
+            const int ready=entropy_prepare(&until);
+            if(ready<0){(void)a733_ce_events_disarm(&ce.events);pool.failed=1;notify_waiters();}
+            else if(ready)continue;
+        }
+        if(sunstone_deadline_now_us()>=until){(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);continue;}
+        const int waited=sunstone_deadline_wait_until(until);
+        if(waited==SUNSTONE_DEADLINE_ERROR){pool.failed=1;notify_waiters();for(;;)vTaskSuspend(NULL);}
+        if(ce.started&&!ce.retired&&a733_ce_waiting(&ce.engine)){++ce.wait_wakes;if(waited==SUNSTONE_DEADLINE_EXPIRED)++ce.wait_deadline_wakes;}
+    }
+}
+int os_ce_task_privileged(void (*entry)(void *),void *context){return !context&&entry==ce_owner;}
+int os_ce_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
+int os_ce_start(void)
+{
+    SS_STACK_TARGET(os_quiesce.step, ce_quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
+    if(!os_session_admitted()||!os_quiesce_register(&ce_quiesce))return 0;
+    /* Core 0, where INTID 200 is routed: a733_ce_events_begin requires the owner on the route's core. */
+    service.owner=os_guarded_task_create_affinity(ce_owner,"os-ce",2048,NULL,4,&service.tcb,1);
+    return service.owner!=NULL;
 }

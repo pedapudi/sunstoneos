@@ -97,8 +97,9 @@ static struct {
     struct ssh_drbg drbg;
     uint8_t seed[SSH_SEED_BYTES];
     uint8_t host_seed[32];
-    struct sunstone_net_call entropy, listen, accept, refuse, discover, withdraw;
-    bool entropy_busy, accept_busy;
+    struct sunstone_net_call listen, accept, refuse, discover, withdraw;
+    bool reseed_wanted, accept_busy;
+    uint64_t seeds; /* TRNG seeds taken, for the nonce */
     struct ss_sock listener;
     struct ssh_server *server;
     struct conn *conns;
@@ -226,18 +227,19 @@ static bool listener_accept_ready(void)
         (!atomic_load_explicit(&ssh.refuse.state,memory_order_relaxed)||done(&ssh.refuse));
 }
 
-static void ask_entropy(void)
+/* The seed's TRNG bytes, from the CE owner's reservoir (apps/os/ce.c), all or nothing; the owner notifies this task
+ * after each refill, so a short reservoir is retried at the next wake. */
+static bool take_seed(void)
 {
-    ssh.entropy=(struct sunstone_net_call){.entropy=ssh.seed,.entropy_bytes=sizeof ssh.seed};
-    post(&ssh.entropy,SUNSTONE_NET_CALL_ENTROPY);
-    ssh.entropy_busy=true;
+    if(!os_ce_entropy_bytes(NULL,ssh.seed,sizeof ssh.seed))return false;
+    ++ssh.seeds;return true;
 }
-/* The radio's receive statistics and the counter: neither secret nor assessed, carried as the nonce and the
- * additional input so that two seeds with the same TRNG bytes still differ. */
+/* The counter and the seed count: neither secret nor assessed, carried as the nonce and the additional input so that
+ * two seeds with the same TRNG bytes still differ. */
 static void statistics(uint8_t out[24])
 {
     const uint64_t t=a733_smp_counter();
-    memcpy(out,&ssh.entropy.rx_frames,8);memcpy(out+8,&ssh.entropy.rx_rssi_sum,8);memcpy(out+16,&t,8);
+    memset(out,0,24);memcpy(out,&t,8);memcpy(out+8,&ssh.seeds,8);
 }
 
 static void kernel_call(void *ctx){sunstone_net_call_notify(ctx);}
@@ -663,7 +665,7 @@ static void accept_one(void)
     k->ssh=c;k->sock=s;
     ss_sock_attach(&k->ring,ssh.accept.shared,ssh.accept.tx,ssh.accept.rx,SS_STACK_BIND(ss_sock.kernel_call, kernel_call),s);
     k->next=ssh.conns;ssh.conns=k;
-    if(!ssh.entropy_busy)ask_entropy();
+    ssh.reseed_wanted=true;
 }
 
 /* The memory owner maps these extents into the application's ASID. Its hold
@@ -872,10 +874,12 @@ static void park(void){for(;;)sleep_or_stop();}
 
 static int start_generator(void)
 {
-    ask_entropy();
-    while(!done(&ssh.entropy))sleep_or_stop();
-    ssh.entropy_busy=false;
-    return ssh.entropy.result==1 && seed_first();
+    if(!os_ce_entropy_want(owner))return false;
+    while(!take_seed()){
+        if(os_ce_entropy_failed())return false;
+        sleep_or_stop();
+    }
+    return seed_first();
 }
 
 static void task(void *unused)
@@ -954,7 +958,7 @@ static void task(void *unused)
     for(;;){
         if(atomic_load_explicit(&ssh.stop,memory_order_acquire)==1)stop_service();
         runs_sweep();
-        if(ssh.entropy_busy&&done(&ssh.entropy)){ssh.entropy_busy=false;if(ssh.entropy.result==1)reseed();}
+        if(ssh.reseed_wanted&&take_seed()){ssh.reseed_wanted=false;reseed();}
         if(ssh.accept_busy&&done(&ssh.accept)){
             ssh.accept_busy=false;
             if(ssh.accept.result==1){ss_sock_rx_consume(&ssh.listener,1);accept_one();}

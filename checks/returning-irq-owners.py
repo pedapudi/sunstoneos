@@ -40,7 +40,6 @@ GRANTED = {
     'os_usb0_irq': ('USB0', 'apps/os/usb0.c: the USB0 task suspends unless os_granted(OS_GRANT_USB0)'),
     'os_audio_irq': ('AUDIO', 'apps/os/audio.c: the I2S stream starts only under os_granted(OS_GRANT_AUDIO)'),
     'os_radio_irq': ('RADIO', 'apps/os/session.c: the radio device bit grants the radio station'),
-    'os_ce_irq': ('RADIO', 'apps/os/ce_probe.c: the CE belongs to the radio station under OS_GRANT_RADIO and retires in os_ce_retire_step'),
     'os_headset_uart_irq': ('HEADSET', 'apps/os/session.c: the headset device bit grants the headset'),
     'os_bluetooth_irq': ('RADIO', 'apps/os/session.c: the bluetooth device bit needs the radio device, and '
                          'apps/os/bluetooth.c opens UART1 only under both'),
@@ -51,7 +50,8 @@ GRANTED = {
 # (docs/designs/failure-return-audit.md), and the hardware-facts probe takes its lines itself. In a session that starts
 # no owner for such a line its controller stays in reset or with its interrupt disabled; this check does not cover that.
 UNGATED = {'os_hio_irq', 'os_thermal_irq', 'board_host_irq', 'os_npu_irq', 'os_sd_irq', 'os_g2d_irq', 'os_video_decode_irq', 'os_video_encode_irq',
-           'os_gpu_queue_irq', 'os_rtc_irq', 'os_typec_irq', 'os_hw_facts_irq'}
+           'os_gpu_queue_irq', 'os_rtc_irq', 'os_typec_irq', 'os_hw_facts_irq',
+           'os_ce_irq'}  # apps/os/ce.c: its owner starts in every session and retires the CE in its own quiesce step
 UNGATED_PREFIXES = ('os_i2c_irq_', 'os_serial_irq_')
 SENTINEL = 0x7fff0000
 

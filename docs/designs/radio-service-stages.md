@@ -713,18 +713,19 @@ Without that authority, Bluetooth retains FAULT. Returning headset admission
 remains excluded pending physical reset-route and accessory qualification
 ([Bluetooth return](bluetooth-return.md)).
 
-A scan-only return reports DONE after DOWN readbacks, transport and PMIC
-retirement, and credential cleanup. An association return also retires the
-crypto engine before DONE (`os_ce_retire_step` in `apps/os/ce_probe.c`): a TRNG
+A scan-only or association return reports DONE after DOWN readbacks, transport
+and PMIC retirement, and credential cleanup. The crypto engine is not the
+radio's: its owner retires it in its own quiesce step (`os_ce_retire_step` in
+`apps/os/ce.c`), after wiping the reservoir: a TRNG
 task still in flight is polled to completion and its block zeroed, the
 controller must be idle, and `a733_ce_clock_retire` takes the CE down by the
 reverse of its bring-up (bus gate, MBUS gate, clock gate, module gate, both
 resets, then the clock source, each read back under the register lock). The
 clock token is then released, and the descriptor page is returned from the
 device, zeroed, cleaned and freed to the ledger. A CE that cannot be proved down
-keeps FAULT value `0x905` with the unmet step in bits 31:16 (1 clock, 2
+keeps the CE's FAULT value `0x905` with the unmet step in bits 31:16 (1 clock, 2
 deadline, 3 engine fault or failed task, 4 not idle, 5 clock refused after a
-write, 6 token, 7 page). Full-station and entropy-only sessions retain FAULT
+write, 6 token, 7 page, 8 INTID 200). Full-station and entropy-only sessions retain FAULT
 value `0x905`: the full station's own entropy source and the entropy stage have
 no retirement path.
 
