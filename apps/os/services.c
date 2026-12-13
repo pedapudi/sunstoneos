@@ -163,21 +163,12 @@ static int stops_on_finish(void)
     return os_application_finish_by_us()!=0;
 #endif
 }
-/* Read by apps/board/main.c board_fail_note as data, not through a call: the fail path is reachable from EL3 before the
- * MMU is on, where this unit's relaxed-alignment code must not run (checks/codegen-alignment.py). */
-unsigned board_resident_completed;
-#define completion_stop board_resident_completed
-int board_resident_completion_stop(void){return completion_stop;}
+/* A bounded session ends through the stop routine (D2), so a renewal that stops is never its completion: a board_live
+ * refusal, which bypasses renewal, records 0xfff when no selected service has gone stale. */
 static uint64_t resident_stop_detail(void)
 {
     if(!stops_on_finish())return stop_detail;
-    /* A board_live refusal bypasses renewal. It must not look like the
-     * completion, even when no selected service has gone stale. */
-    if(!completion_stop)return stop_detail?stop_detail:0xfff;
-#ifdef SUNSTONE_A733_FAULT_PAGE
-    if(__atomic_load_n(&a733_fault_pending,__ATOMIC_RELAXED))return 0xfff;
-#endif
-    return stop_detail;
+    return stop_detail?stop_detail:0xfff;
 }
 #ifdef SUNSTONE_A733_OS_GPU
 /* A GPU loss: a GPU fault ended the boot, or the recognizer went silent while
