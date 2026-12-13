@@ -132,9 +132,10 @@ int os_stop_request(enum os_stop_target t)
     if(atomic_compare_exchange_strong_explicit(&target,&none,t,memory_order_acq_rel,memory_order_acquire)){
         atomic_store_explicit(&closing,1,memory_order_release);
     }else{
-        /* A halt takes a later reboot; the classes it has already stopped stay done (apps/os/quiesce.h). */
+        /* A halt takes a later reboot, a CRITICAL reading or its bounded session's finish time; the classes it has
+         * already stopped stay done (apps/os/quiesce.h). */
         unsigned halt=OS_STOP_HALT;
-        if((t!=OS_STOP_REBOOT&&t!=OS_STOP_REBOOT_USB&&t!=OS_STOP_THERMAL)||
+        if(t==OS_STOP_HALT||
            !atomic_compare_exchange_strong_explicit(&target,&halt,t,memory_order_acq_rel,memory_order_acquire))return 0;
     }
     /* The supervisor (board.handles[7]) takes the stop at its next wake: this notification, not its 20 ms period. */
@@ -468,7 +469,13 @@ int os_stop_supervise(void *supervisor)
     const uint64_t now=a733_smp_counter()/24;
     const enum os_stop_target t=os_stop_target();
     const int halt=t==OS_STOP_HALT;
-    if(halt&&atomic_load_explicit(&halted,memory_order_acquire))return board_resident_halt_renew(supervisor);
+    if(halt&&atomic_load_explicit(&halted,memory_order_acquire)){
+        /* A bounded session's run ends at its finish time even when halted (D2): the halt becomes its DEADLINE reset,
+         * inside the session's lifetime, which renewal must not outlive. */
+        const uint64_t finish=os_application_finish_by_us();
+        if(!finish||now<finish||!os_stop_request(OS_STOP_DEADLINE))return board_resident_halt_renew(supervisor);
+        return stop_renew(supervisor,now);
+    }
     /* USB0 carries the command's reply and, in a halt, the next command; the reset ends it with the board. */
     os_quiesce_exclude(1u<<OS_QUIESCE_USB0);
     SS_STACK_TARGET(os_quiesce.note,board_fail_note);
