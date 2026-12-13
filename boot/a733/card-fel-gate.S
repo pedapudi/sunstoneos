@@ -11,7 +11,7 @@
 .macro progress value
     movw r2,#\value
     movt r2,#A733_CARD_FEL_STAGE
-    str r2,[r6]
+    str r2,[r0]
     dsb sy
 .endm
 a733_card_fel_gate:
@@ -20,8 +20,7 @@ a733_card_fel_gate:
     ldr r1,[r0]
     ldr r2,=0x5aa5a55a
     ldr r4,=A733_CARD_FEL_RTC_MARKER
-    ldr r6,=0x07090104
-    mov r8,#0                 /* Final value of GP2: zero clears the request. */
+    mov r8,#0                 /* The record's flags, gathered below. */
     cmp r1,r2
     beq requested
     /* The runner's boot-once value takes the cold path once, with the marker set. */
@@ -39,12 +38,18 @@ a733_card_fel_gate:
     cmp r2,#0
     beq cold
 warm:
-    /* The marker is set or unknown: every warm or unknown reset selects FEL.
-     * Progress goes to the record word, so LAST keeps the image's breadcrumb. */
+    /* The marker is set or unknown: every warm or unknown reset selects FEL. */
     orr r8,r8,#A733_CARD_FEL_RECORD_WARM
-    movt r8,#A733_CARD_FEL_STAGE
-    mov r6,r0
+    b selected
 requested:
+    /* The vendor FEL request, written before a reset by the OS's stops that end
+     * in FEL (apps/os/boot.patch) and by the runner. Its record carries the
+     * request flag, which the warm path never sets. */
+    mov r8,#(A733_CARD_FEL_RECORD_WARM|A733_CARD_FEL_RECORD_REQUESTED)
+selected:
+    /* Progress and the record go to GP2, so LAST keeps the image's breadcrumb
+     * or stop record. The first progress store consumes a request. */
+    movt r8,#A733_CARD_FEL_STAGE
     progress A733_CARD_FEL_ENTRY
     mov r7,#1                 /* Local translation/cache entry. */
     mrc p15,0,r1,c1,c0,0
@@ -75,9 +80,8 @@ requested:
     ldr r5,=0x02050014
     ldr r1,[r5]
     uxth r1,r1
-    cmp r8,#0
-    andne r2,r1,#0xff
-    orrne r8,r8,r2
+    and r2,r1,#0xff
+    orr r8,r8,r2
     /* A disarm is safe in every WDT0 state; after a watchdog reset the
      * configuration and output words are unmeasured. */
     cmp r3,#0
@@ -97,7 +101,7 @@ requested:
     bne watchdog_refused
 mode_checked:
     progress A733_CARD_FEL_MODE_CHECKED
-    mov r7,#6                 /* Apply the policy while the request remains pending. */
+    mov r7,#6                 /* Apply the policy. */
     ldr r2,=0x16aa0000
     /* A re-arm first disarms: every WDT0 arming that the board has shown to
      * expire started from mode 0 (docs/designs/card-boot-chain.md). */
@@ -117,49 +121,37 @@ mode_checked:
     strne r2,[r5,#-8]
     dsb sy
     progress A733_CARD_FEL_WATCHDOG_SET
-    mov r7,#0
 clear:
-    /* Clear the request, or store the warm record, with readback. */
+    /* Store the record, with readback. */
     str r8,[r0]
     dsb sy
     isb
     ldr r2,[r0]
     cmp r2,r8
-    bne clear_failed
-    orrs r2,r7,r8             /* Only an unrefused request records more progress. */
-    bne enter_rom
-    progress A733_CARD_FEL_REQUEST_CLEARED
-    b enter_rom
-watchdog_refused:
-    /* WDT0 is left as found; FEL keeps the board reachable over USB. */
-    movw r2,#0x80
-    orr r2,r2,r7
-    movt r2,#A733_CARD_FEL_STAGE
-    str r2,[r6]
-    dsb sy
-    cmp r8,#0
-    orrne r8,r8,r7,lsl #8
-    b clear
-clear_failed:
-    progress 0x84
-    mov r7,#4
+    beq enter_rom
+    progress 0x84             /* The record did not read back. */
 enter_rom:
     mov r0,#0
     mcr p15,0,r0,c7,c5,6
     dsb sy
     isb
     mov r0,#0x20
-    orrs r2,r7,r8
-    bne branch_rom
-    progress A733_CARD_FEL_BEFORE_ROM
-branch_rom:
     bx r0
+watchdog_refused:
+    /* WDT0 is left as found; FEL keeps the board reachable over USB. */
+    movw r2,#0x80
+    orr r2,r2,r7
+    movt r2,#A733_CARD_FEL_STAGE
+    str r2,[r0]
+    dsb sy
+    orr r8,r8,r7,lsl #8
+    b clear
 refuse:
     /* Translation or caches on, or a ROM redirect armed: ROM 0x20 is unsafe. */
     movw r2,#0x80
     orr r2,r2,r7
     movt r2,#A733_CARD_FEL_STAGE
-    str r2,[r6]
+    str r2,[r0]
     dsb sy
 parked:
     wfi

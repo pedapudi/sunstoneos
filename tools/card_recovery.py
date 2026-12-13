@@ -12,11 +12,13 @@ PROFILE_MAGIC = 0x314c454644524143
 ENTRY = GATE = 0x52000
 PROFILE_ADDRESS, SRAM_END = 0x52400, 0x52d80
 RTC_TAG, RTC_LAST, RTC_FLAG = 0x07090100, 0x07090104, 0x07090108
-FEL_FLAG, RTC_STAGE, FINAL_VALUE = 0x5aa5a55a, 0x0c02, 5
+FEL_FLAG, RTC_STAGE = 0x5aa5a55a, 0x0c02
 # The cold-boot marker and the gate record (include/a733_card_fel_gate.h).
-RTC_MARKER, MARKER_SET, RECORD_WARM = 0x070901f0, 0x16aa, 0x4000
+RTC_MARKER, MARKER_SET, RECORD_WARM, RECORD_REQUESTED = 0x070901f0, 0x16aa, 0x4000, 0x0800
+# The record flags a request entry leaves in GP2; the profile carries them in its sixth word.
+REQUEST_RECORD = RECORD_WARM | RECORD_REQUESTED
 PROFILE = struct.Struct('<9Q32s')
-PROFILE_VERSION = 4
+PROFILE_VERSION = 5
 # The proof's entry state: the vendor FEL request, or no request with the
 # cold-boot marker set, which a watchdog return through the card presents.
 ENTRY_REQUEST, ENTRY_WARM = 1, 2
@@ -109,7 +111,7 @@ def inspect(image):
     _, marker = object_at('a733_card_fel_profile', PROFILE_ADDRESS, PROFILE.size)
     magic, version, size, gate, length, stage, final, watchdog, entry, digest = PROFILE.unpack(marker)
     require((magic, version, size, gate, stage, final, watchdog) ==
-            (PROFILE_MAGIC, PROFILE_VERSION, PROFILE.size, GATE, RTC_STAGE, FINAL_VALUE, GATE_WATCHDOG) and
+            (PROFILE_MAGIC, PROFILE_VERSION, PROFILE.size, GATE, RTC_STAGE, REQUEST_RECORD, GATE_WATCHDOG) and
             entry in (ENTRY_REQUEST, ENTRY_WARM) and 8 <= length <= GATE_LIMIT and length % 4 == 0,
             'Unsupported card recovery profile, gate extent, entry or WDT0 policy.')
     section, gate_bytes = object_at('a733_card_fel_gate_image', GATE, length, executable=True)
@@ -119,7 +121,7 @@ def inspect(image):
             'Card recovery gate requires its exact executable section and the profile WDT0 policy word.')
     require(hashlib.sha256(gate_bytes).digest() == digest, 'Card recovery gate identity differs.')
     return {'profile': {'version': PROFILE_VERSION, 'gate_address': GATE, 'gate_bytes': length, 'gate_watchdog': watchdog,
-                        'rtc_stage': stage, 'final_value': final, 'entry': entry, 'gate_sha256': digest.hex()},
+                        'rtc_stage': stage, 'request_record': final, 'entry': entry, 'gate_sha256': digest.hex()},
             'uploads': uploads, 'watchdog': {'mode': 0x41, 'gate_mode': watchdog, 'session_seconds': 60}}
 
 
@@ -170,17 +172,15 @@ def gate_return(plan, before, seconds):
 
 
 def expected_flag(plan):
-    """GP2 after the gate: the request path clears it; the warm path stores its
-    record with the WDT0 mode the runner armed before the execute request."""
-    if plan['profile']['entry'] == ENTRY_REQUEST:
-        return 0
-    return RTC_STAGE << 16 | RECORD_WARM | plan['watchdog']['mode'] & 0xff
+    """GP2 after the gate: its record, with the request flag on the request path,
+    and the WDT0 mode the runner armed before the execute request."""
+    flags = REQUEST_RECORD if plan['profile']['entry'] == ENTRY_REQUEST else RECORD_WARM
+    return RTC_STAGE << 16 | flags | plan['watchdog']['mode'] & 0xff
 
 
 def expected_last(plan):
-    """The request path ends its progress in LAST; the warm path leaves the
-    value the runner's arm cleared."""
-    return RTC_STAGE << 16 | FINAL_VALUE if plan['profile']['entry'] == ENTRY_REQUEST else 0
+    """Both paths leave LAST as the runner's arm cleared it: the gate's progress goes to GP2."""
+    return 0
 
 
 def accepted(plan, record):
@@ -210,7 +210,7 @@ def capture(owner, plan):
                b'ARM32 SRAM gate read the cold-boot marker, recorded the warm entry and selected FEL.\n')
     return {'valid': True, 'payload': payload,
             'report': {'epoch': plan['epoch'], 'entry': plan['profile']['entry'], 'rtc_flag': flag,
-                       'stage': RTC_STAGE, 'value': FINAL_VALUE,
+                       'stage': RTC_STAGE, 'request_record': REQUEST_RECORD,
                        'watchdog_before': returned['before'], 'watchdog_after': returned['after'],
                        'seconds_after_exe': owner.record['card_recovery_return']['seconds_after_exe'],
                        'gate_sha256': plan['profile']['gate_sha256']}}

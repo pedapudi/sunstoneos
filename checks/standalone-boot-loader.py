@@ -795,6 +795,7 @@ def main():
                             ('gate-refused-step-high', dict(gp2=0x0c028ab1, **armed)),
                             ('gate-cold-bit-clear', dict(gp2=0x0c0200b1, **armed)),
                             ('gate-vendor-request', dict(gp2=0x5aa5a55a, **armed)),
+                            ('gate-request-record', dict(gp2=0x0c0248b1, **armed)),
                             ('gate-boot-once-value', dict(gp2=0xb0070c02, **armed)),
                             ('gate-wdt-0x41-gp2-zero', dict(gp2=0, mode=0x41, config=1, output=2)),
                             ('gate-wdt-0xb1-gp2-zero', dict(gp2=0, **armed)),

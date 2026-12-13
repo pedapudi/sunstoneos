@@ -304,6 +304,7 @@ class Model:
                 i+=2
             elif op in ('exe','reset64'):
                 entry_mode=self.registers.get(board.crumbs.WDT_MODE,0)
+                last_before=self.registers.get(board.crumbs.RTC+0x104,0)
                 self.launched=True
                 self.pending=True
                 self.registers[board.crumbs.RTC+0x100]=0x5c0d0001
@@ -339,15 +340,15 @@ class Model:
                 if self.variant.startswith('recovery-'):
                     recovery=images.load('model_card_recovery',ROOT/'tools/card_recovery.py')
                     assert args[i]=='exe' and kw['timeout']==recovery.EXE_SECONDS
+                    self.registers[board.crumbs.RTC+0x104]=last_before  # the gate keeps LAST (D3)
                     if self.variant.startswith('recovery-warm'):
                         # No request: the gate reads the marker and stores its warm record with the mode it read.
                         requested=self.registers.get(recovery.RTC_FLAG)==recovery.FEL_FLAG or self.variant=='recovery-warm-as-request'
-                        self.registers[board.crumbs.RTC+0x104]=0x0c020005 if requested else 0
-                        self.registers[recovery.RTC_FLAG]=0 if requested else 0x0c024000|entry_mode
+                        self.registers[recovery.RTC_FLAG]=0x0c024000|(0x800 if requested else 0)|entry_mode
                         if self.variant=='recovery-warm-record':self.registers[recovery.RTC_FLAG]^=0x8000
                     else:
-                        self.registers[recovery.RTC_FLAG]=0
-                        self.registers[board.crumbs.RTC+0x104]=0x0c020005
+                        # The request: the gate's record with the request flag; LAST stays as the runner cleared it (D3).
+                        self.registers[recovery.RTC_FLAG]=0x0c024800|entry_mode
                     # The gate re-arms WDT0 at 16 s instead of disarming it.
                     self.registers[board.crumbs.WDT_MODE]=recovery.GATE_WATCHDOG
                     if self.variant=='recovery-warm-rearm-expires':self.second_reset_at=self.clock+recovery.INTERVAL_SECONDS
@@ -485,8 +486,8 @@ def lifecycle(root,variant,restore=False,dirty=None,grant='absent',resident=Fals
                 plan['watchdog']['mode']=0x41
             if recovery:
                 plan.update(format='card-fel-recovery',nonce=1,launch=['exe','0x52000'],launch_seconds=2,uploads=[(0x52000,args.image)],
-                    profile={'version':4,'gate_address':0x52000,'gate_bytes':len(CARD_GATE),'gate_watchdog':0xb1,'rtc_stage':0x0c02,
-                             'final_value':5,'entry':entry,'gate_sha256':images.hashlib.sha256(CARD_GATE).hexdigest()},
+                    profile={'version':5,'gate_address':0x52000,'gate_bytes':len(CARD_GATE),'gate_watchdog':0xb1,'rtc_stage':0x0c02,
+                             'request_record':0x4800,'entry':entry,'gate_sha256':images.hashlib.sha256(CARD_GATE).hexdigest()},
                     watchdog={'mode':0x41,'gate_mode':0xb1,'session_seconds':60})
             if grant!='absent':plan['cpu_grant_raises']=grant
             return plan
@@ -530,7 +531,7 @@ def card_recovery_fixture(root, legacy=False, entry=1):
         '.global a733_card_fel_gate_watchdog\n.type a733_card_fel_gate_watchdog,%object\n'
         'a733_card_fel_gate_watchdog: .word '+str(recovery.GATE_WATCHDOG)+'\n.size a733_card_fel_gate_watchdog,4\n'
         '.section .profile,"a"\n.balign 8\n.global a733_card_fel_profile\n.type a733_card_fel_profile,%object\n'
-        'a733_card_fel_profile:\n.quad '+','.join(map(str,(recovery.PROFILE_MAGIC,4,104,recovery.GATE,len(CARD_GATE),0x0c02,5,
+        'a733_card_fel_profile:\n.quad '+','.join(map(str,(recovery.PROFILE_MAGIC,recovery.PROFILE_VERSION,104,recovery.GATE,len(CARD_GATE),0x0c02,recovery.REQUEST_RECORD,
                                                          recovery.GATE_WATCHDOG,entry)))+
         '\n.byte '+','.join(map(str,digest))+'\n.size a733_card_fel_profile,104\n')
     script=root/'fixture.ld'
@@ -691,7 +692,7 @@ def card_recovery_cases(out,image=None):
             assert uploads and model.calls[launch-1]==flag_write and uploads[-1]<launch-1
         if expected:
             assert result['outcome']=='returned'
-            assert result['return_report']['rtc_flag']==(0 if entry==1 else 0x0c024041)
+            assert result['return_report']['rtc_flag']==(0x0c024841 if entry==1 else 0x0c024041)
             assert model.registers[recovery.RTC_FLAG]==0  # the runner cleared the gate record after reading it
             assert len(result['instances'])>=3 and not owner.failed
             # The gate left WDT0 re-armed; the runner read it, then disarmed it over FEL.
@@ -703,8 +704,8 @@ def card_recovery_cases(out,image=None):
             # Without re-enumeration WDT0 resets to FEL; the crumbs still show the gate's last step.
             assert result['outcome']=='watchdog-reset' and not owner.failed
             back=result['card_recovery_return']
-            assert back['rtc_flag']==0 and back['seconds_after_exe']>=recovery.INTERVAL_SECONDS
-            assert owner.record['watchdog_return']['words']['last']==0x0c020005
+            assert back['rtc_flag']==0x0c024841 and back['seconds_after_exe']>=recovery.INTERVAL_SECONDS
+            assert owner.record['watchdog_return']['words']['last']==0
             assert owner.record['watchdog_return']['before']==(1 if variant=='recovery-no-reenumerate' else recovery.GATE_WATCHDOG)
             assert model.registers[board.crumbs.WDT_MODE]==0
         if variant in ('recovery-disconnect','recovery-timeout'):
@@ -1068,7 +1069,7 @@ def boot_once_cases(out):
     assert result['outcome']=='watchdog-reset' and board.result_passed(result,decoded=False) and result['expected_reset'],result
     assert boot['gp2_written']==board.crumbs.BOOT_ONCE==boot['gp2_readback'] and boot['passed'],boot
     assert boot['reset_words']['flag']==0x0c0240b1 and boot['reset_words']['marker']==board.crumbs.MARKER_KEYED,boot
-    assert boot['gate']=={'cold':False,'warm':True,'unmarked':False,'once':False,'refused_step':0,'mode':0xb1},boot['gate']
+    assert boot['gate']=={'cold':False,'warm':True,'unmarked':False,'once':False,'requested':False,'refused_step':0,'mode':0xb1},boot['gate']
     assert boot['last']==board.crumbs.EL3_STOP<<16|0x5000 and boot['stop_value']==0x5000 and boot['decoded']['last']['stage']==0x0111,boot
     assert boot['deadline']==terms and 13<boot['seconds_to_return']<terms['total_s'],boot
     assert result['boot_once_slot']==slot and result['dram_mode']=='sram-only' and not result['launch_attempted']
@@ -1406,7 +1407,7 @@ def transport_cases(out):
             # The session's own WDT0 reset (mode 0x41) passed through the card gate; the runner cleared its record.
             session=result['power_epoch'][1]
             assert session['words']['flag']==0x0c024041 and session['flag_after']==0,(variant,session)
-            assert session['gate']=={'cold':False,'warm':True,'unmarked':False,'once':False,'refused_step':0,'mode':0x41}
+            assert session['gate']=={'cold':False,'warm':True,'unmarked':False,'once':False,'requested':False,'refused_step':0,'mode':0x41}
         if variant.startswith('card-watchdog-'):
             # The gate disarmed WDT0; the record's low byte is the mode the image armed, so the return is a watchdog reset.
             armed=int(variant.rsplit('-',1)[1],16)
@@ -1422,7 +1423,7 @@ def transport_cases(out):
             reset=next(i for i,c in enumerate(model.calls) if '0x16aa0041' in c)
             assert clear<reset
         if variant=='card-cold-record':
-            assert result['power_epoch'][0]['gate']=={'cold':True,'warm':False,'unmarked':False,'once':False,'refused_step':0,'mode':0}
+            assert result['power_epoch'][0]['gate']=={'cold':True,'warm':False,'unmarked':False,'once':False,'requested':False,'refused_step':0,'mode':0}
             contact=result['power_epoch'][0]['contact']
             assert contact=={'rtc_100':0x5c0dc5f9,'rtc_104':0x0c030007,'rtc_108':0x0c028000,'rtc_10c':0x19cf2,'rtc_110':0xfa030001,
                              'rtc_114':0x96000010,'rtc_118':0x41019db8,'rtc_11c':0x47008000,'wdt_status':1,

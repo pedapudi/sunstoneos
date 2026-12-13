@@ -107,7 +107,8 @@ MARKER, MARKER_KEYED, MARKER_SET = RTC + 0x1f0, 0x16aa16aa, 0x16aa
 # The keyed write that would clear bits 15:0, used only by the runner's approved --marker-clear-test.
 MARKER_CLEAR = 0x16aa0000
 FEL_REQUEST, GATE_STAGE = 0x5aa5a55a, 0x0c02
-GATE_FLAGS = {'cold': 0x8000, 'warm': 0x4000, 'unmarked': 0x2000, 'once': 0x1000}  # include/a733_card_fel_gate.h
+GATE_FLAGS = {'cold': 0x8000, 'warm': 0x4000, 'unmarked': 0x2000, 'once': 0x1000,
+              'requested': 0x0800}  # include/a733_card_fel_gate.h
 # GP2 value that makes the card gate take its cold path once with the marker set (include/a733_card_fel_gate.h).
 BOOT_ONCE = 0xb0070c02
 
@@ -155,7 +156,7 @@ def gate_record(flag):
     if flag >> 16 != GATE_STAGE:
         return None
     record = {name: bool(flag & bit) for name, bit in GATE_FLAGS.items()}
-    record.update(refused_step=flag >> 8 & 0xf, mode=flag & 0xff)
+    record.update(refused_step=flag >> 8 & 7, mode=flag & 0xff)
     return record
 
 
@@ -547,7 +548,7 @@ def decode(words, epoch, elf=None):
             value = result['last']['value']
             result['last']['gate_progress'] = {
                 1: 'entry', 2: 'mode checked', 3: 'watchdog set to the profile mode',
-                4: 'request cleared', 5: 'before ROM branch',
+                4: 'request cleared (gate before D3)', 5: 'before ROM branch (gate before D3)',
                 0x81: 'refused local cache/MMU state', 0x82: 'refused ROM redirect',
                 0x83: 'refused watchdog mode/configuration/output',
                 0x84: 'request clear readback failed', 0x86: 'watchdog readback differs from the profile mode',
