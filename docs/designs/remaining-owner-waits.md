@@ -218,8 +218,14 @@ an absolute microsecond deadline or notification. Each permanent owner registers
 once and rechecks its device predicate after every wake. The service certificate
 in [`services.c`](../../apps/os/services.c) authenticates the owner's actual
 wait sequence and retains a bounded observation window after wake.
-`board_service_blocked_until()` publishes the certificate. It does not prove
-device completion. The PMIC wrapper needs deadline registration before using
+`board_service_blocked_until()` publishes the certificate. Its argument is a
+hard cutoff: past it, a service that has not reported is stale at once. An
+owner whose certificate is the end of its own wait uses
+`board_service_blocked_wait()`, which adds the service's reporting window
+after that end, so the owner can wake and report; the caller's own budget and
+the session stay hard. The radio, the NPU owner and the application's waits
+use it; audio, the headset, USB2, Type-C and USB0 pass budgets or the
+session's deadline. A certificate does not prove device completion. The PMIC wrapper needs deadline registration before using
 these certificates.
 
 The supervisor has no exported earliest-expiry helper. Its next check must cover

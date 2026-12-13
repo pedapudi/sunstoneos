@@ -109,16 +109,16 @@ enum a733_radio_session_result a733_radio_session_retain(struct a733_radio_sessi
 /* The association stage's collaborators: the stored credential, the CE reservoir and the supplicant's checks. */
 static struct aic8800_wifi_target assoc_target;
 static struct aic8800_supplicant_config assoc_security;
-static unsigned entropy_begins,entropy_steps,entropy_is_ready,entropy_is_failed;
+static unsigned entropy_begins,entropy_is_ready,entropy_is_failed;
 static const uint8_t cred_ssid[14]={'w','i','p','e','-','p','r','o','b','e','-','n','e','t'},
     cred_pmk[32]={0x31,0x38,0x3f,0x46,0x4d,0x54,0x5b,0x62,0x69,0x70,0x77,0x7e,0x85,0x8c,0x93,0x9a,
     0xa1,0xa8,0xaf,0xb6,0xbd,0xc4,0xcb,0xd2,0xd9,0xe0,0xe7,0xee,0xf5,0xfc,0x03,0x0a};
 static unsigned cred_present=1;
-void os_ce_entropy_begin(void){++entropy_begins;}
-void os_ce_entropy_step(void){++entropy_steps;}
+/* The CE owner's registration (apps/os/ce.c): counted, and the owner's task is always there. */
+int os_ce_entropy_want(TaskHandle_t waiter){assert(waiter);++entropy_begins;return 1;}
 int os_ce_entropy_ready(void){return entropy_is_ready;}
 int os_ce_entropy_failed(void){return entropy_is_failed;}
-/* The reservoir holds ce_bytes bytes; each draw takes from it, all or nothing, as apps/os/ce_probe.c does. */
+/* The reservoir holds ce_bytes bytes; each draw takes from it, all or nothing, as apps/os/ce.c does. */
 static size_t ce_bytes;static unsigned ce_draws;
 int os_ce_entropy_bytes(void *c,uint8_t *o,size_t n)
 {(void)c;if(n>ce_bytes)return 0;for(size_t i=0;i<n;++i)o[i]=(uint8_t)(0xa0+ce_draws*n+i);ce_bytes-=n;++ce_draws;return 1;}

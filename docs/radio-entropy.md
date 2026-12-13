@@ -17,7 +17,7 @@ The dedicated entropy client cannot have another request owner.
 ## The association stage's bring-up source is not this adapter
 
 The association stage (`--radio-stage-limit 5`) does not construct this adapter. It passes the supplicant a callback that
-draws from the unqualified reservoir of `apps/os/ce_probe.c` (see [entropy](entropy.md)). That is for bring-up on the board
+draws from the CE owner's unqualified reservoir (`apps/os/ce.c`) (see [entropy](entropy.md)). That is for bring-up on the board
 only, never for production: nothing in the stage qualifies the source, and the profile must declare the entropy
 unqualified before the stage runs. The qualification requirement below applies to every production use.
 

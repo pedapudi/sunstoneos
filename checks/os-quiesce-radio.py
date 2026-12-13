@@ -8,7 +8,7 @@ import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ['apps/os/radio.c', 'apps/os/ce_probe.c', 'apps/os/quiesce.c', 'apps/os/quiesce.h',
+CHECK_INPUTS = ['apps/os/radio.c', 'apps/os/quiesce.c', 'apps/os/quiesce.h',
                 'apps/os/radio_scan.c', 'apps/board/main.c', 'apps/os/main.patch',
                 'apps/radio-scan/main.c', 'cmake/a733-os.cmake']
 PRELUDE = r'''
@@ -68,9 +68,6 @@ static enum a733_radio_session_result a733_radio_session_poll(void *s){(void)s;+
 static enum a733_radio_session_result a733_radio_session_retain(void *s){(void)s;++retain_calls;return A733_SESSION_RETAINED;}
 static void os_wifi_credential_poll(void){++wipe_polls;}
 static int os_wifi_credential_wiped(void){return wiped;}
-/* The scanning build: the association stage retires its CE (apps/os/ce_probe.c) before the return completes. */
-static int ce_retire=1;static unsigned ce_calls;static uint64_t ce_deadline;
-static int os_ce_retire_step(uint64_t d){++ce_calls;ce_deadline=d;return ce_retire;}
 static void os_radio_scan_step(struct board_radio *r,int result){(void)r;(void)result;}
 '''
 CASES = r'''
@@ -83,7 +80,7 @@ static void reset(void)
     atomic_store(&radio_quiesce.fault_state,0);
     atomic_store(&armed_classes,1u<<OS_QUIESCE_DEVICES);
     shutdown_started=module_notified=stop_calls=release_calls=poll_calls=retain_calls=0;
-    down_calls=down_proved=peer=wiped=wipe_polls=headset=ce_calls=0;ce_retire=1;ce_deadline=0;
+    down_calls=down_proved=peer=wiped=wipe_polls=headset=0;
     stop_accept=release_accept=1;release_ready=0;failing=1;deadline=2500000;
     session_result=A733_SESSION_PENDING;clean=abort_passes=abort_left=0;
 }
@@ -117,19 +114,15 @@ int main(void)
     os_quiesce_complete(&radio_quiesce);assert(os_quiesce_result(&radio_quiesce)==OS_QUIESCE_FAULT);
     reset();r.config.scan_only=0;session_result=A733_SESSION_DOWN;
     assert(os_radio_quiesce_poll(&r,0)==2&&radio_quiesce.value==0x905&&poll_calls==1);
-    /* Association: the return waits for the CE's retirement, then for the credential wipe, then completes. */
-    reset();r.config.scan_only=1;r.config.associate=1;session_result=A733_SESSION_DOWN;ce_retire=0;wiped=1;
-    assert(os_radio_quiesce_poll(&r,0)==1&&ce_calls==1&&ce_deadline==deadline&&!wipe_polls);
-    assert(os_quiesce_result(&radio_quiesce)==OS_QUIESCE_PENDING);
-    ce_retire=1;assert(os_radio_quiesce_poll(&r,0)==2&&ce_calls==2&&wipe_polls==1);
+    /* Association: the return waits for the credential wipe, then completes; the CE retires in its own owner's return
+     * (apps/os/ce.c), so nothing here waits for it. */
+    reset();r.config.scan_only=1;r.config.associate=1;session_result=A733_SESSION_DOWN;wiped=0;
+    assert(os_radio_quiesce_poll(&r,0)==1&&wipe_polls==1&&os_quiesce_result(&radio_quiesce)==OS_QUIESCE_PENDING);
+    wiped=1;assert(os_radio_quiesce_poll(&r,0)==2&&wipe_polls==2);
     assert(os_quiesce_result(&radio_quiesce)==OS_QUIESCE_DONE&&!fatal);
-    /* A CE that stays retained (here its task failed) keeps the return's fault, with the unmet step. */
-    reset();r.config.associate=1;session_result=A733_SESSION_DOWN;ce_retire=-3;wiped=1;
-    assert(os_radio_quiesce_poll(&r,0)==2&&radio_quiesce.value==(0x905u|3u<<16)&&!wipe_polls);
-    assert(os_quiesce_result(&radio_quiesce)==OS_QUIESCE_FAULT&&!fatal);
-    /* The full station's own entropy source has no retirement: still refused, and its CE is not touched here. */
+    /* The full station has no qualified return: still refused. */
     reset();r.config.scan_only=0;r.config.associate=1;session_result=A733_SESSION_DOWN;
-    assert(os_radio_quiesce_poll(&r,0)==2&&radio_quiesce.value==0x905&&!ce_calls);
+    assert(os_radio_quiesce_poll(&r,0)==2&&radio_quiesce.value==0x905);
     r.config.scan_only=1;
     /* A failed scan station closes before it reports (docs/designs/failure-return-audit.md). Board run
      * 1794712987077481541-5b26ea3e failed in MANAGEMENT and its quiesce kept FAULT until the 3 s bound (0x742). */
@@ -141,10 +134,9 @@ int main(void)
     assert(os_radio_quiesce_poll(&r,0)==1&&abort_passes==2&&wipe_polls==1&&!stop_calls&&!poll_calls);
     assert(os_quiesce_result(&radio_quiesce)==OS_QUIESCE_PENDING);
     wiped=1;assert(os_radio_quiesce_poll(&r,0)==2&&os_quiesce_result(&radio_quiesce)==OS_QUIESCE_DONE&&!fatal);
-    /* Association: the closed station still retires its CE before the return completes. */
-    reset();r.config.associate=1;r.platform.aborting=0;r.platform.abort_done=1;clean=1;ce_retire=0;wiped=1;
-    assert(os_radio_quiesce_poll(&r,0)==1&&ce_calls==1&&os_quiesce_result(&radio_quiesce)==OS_QUIESCE_PENDING);
-    ce_retire=1;assert(os_radio_quiesce_poll(&r,0)==2&&os_quiesce_result(&radio_quiesce)==OS_QUIESCE_DONE);
+    /* Association: the closed station completes once the credential is wiped. */
+    reset();r.config.associate=1;r.platform.aborting=0;r.platform.abort_done=1;clean=1;wiped=1;
+    assert(os_radio_quiesce_poll(&r,0)==2&&os_quiesce_result(&radio_quiesce)==OS_QUIESCE_DONE);
     /* A shutdown step that failed to read back keeps FAULT with the session's site. */
     reset();r.config.associate=0;r.platform.abort_done=1;clean=0;
     assert(os_radio_quiesce_poll(&r,0)==2&&radio_quiesce.value==(328u<<16|0x100u|9u));
@@ -397,12 +389,10 @@ def main():
     body = source[source.index('static enum os_quiesce_result radio_quiesce_step'):source.index('static struct board_radio_profile profile;')]
     body += source[source.index('int os_radio_start(void)'):]
     marker = '    if(!os_radio_quiesce_requested())return 0;'
-    retire = 'int ce=os_ce_retire_step(os_stop_deadline_us());'
     variants = {'radio': body,
                 'removed-registration': body.replace('os_quiesce_register(&radio_quiesce)', '1'),
-                'exit-in-window': body.replace(marker, marker + '\n    platform_exit(6);'),
-                'association-without-ce-retirement': body.replace(retire, 'int ce=1;')}
-    assert body.count('os_quiesce_register(&radio_quiesce)') == 1 and body.count(marker) == 1 and body.count(retire) == 2
+                'exit-in-window': body.replace(marker, marker + '\n    platform_exit(6);')}
+    assert body.count('os_quiesce_register(&radio_quiesce)') == 1 and body.count(marker) == 1
     compiler = shutil.which('clang-21') or shutil.which('clang')
     results = []
     for name, variant in variants.items():
@@ -419,7 +409,7 @@ def main():
     application(out, compiler)
     observer(out, compiler)
     owner_loop(out, compiler, args.main_patch.resolve())
-    print('PASS radio return, Bluetooth peer proof, association CE retirement and fault, four caught mutations, scan injection and actual owner loop')
+    print('PASS radio return, Bluetooth peer proof, association credential wipe, three caught mutations, scan injection and actual owner loop')
 
 
 if __name__ == '__main__':

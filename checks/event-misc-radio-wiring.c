@@ -84,11 +84,10 @@ static int board_radio_client_wait(void *r)
 #include "radio-loops.inc"
 static int board_service_deadline_register(unsigned service){assert(service==5||service==6);++registered[service];return 1;}
 static int board_service_blocked_until(unsigned service,uint64_t until){assert(until>host_time_us());++certificates[service];return 1;}
+static int board_service_blocked_wait(unsigned service,uint64_t until,uint64_t cutoff){assert(cutoff==UINT64_MAX);return board_service_blocked_until(service,until);}
 static void *os_board_radio(void){return &radio;}
 static unsigned irq_calls;
 static void board_radio_irq(void *r){assert(r==&radio);++irq_calls;}
-/* The services' reporting windows (os-services.h): a certificate runs to the wait's end plus the window. */
-static const struct {const char *name;uint64_t window_us;} os_services[7]={[5]={"radio",1000000},[6]={"network",1000000}};
 #include "radio-shims.inc"
 static void owner(void *unused)
 {

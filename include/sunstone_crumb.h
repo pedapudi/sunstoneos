@@ -117,16 +117,17 @@
 #define SUNSTONE_CRUMB_QUIESCE_VIDEO_ENCODE 0x12u
 #define SUNSTONE_CRUMB_QUIESCE_HIO 0x13u
 #define SUNSTONE_CRUMB_QUIESCE_BLUETOOTH 0x14u
-#define SUNSTONE_CRUMB_QUIESCE_APPLICATION 0x15u
-#define SUNSTONE_CRUMB_QUIESCE_STORAGE_SERVICE 0x16u
+#define SUNSTONE_CRUMB_QUIESCE_CE 0x15u
+#define SUNSTONE_CRUMB_QUIESCE_APPLICATION 0x16u
+#define SUNSTONE_CRUMB_QUIESCE_STORAGE_SERVICE 0x17u
 #define SUNSTONE_CRUMB_FAIL_USB0 0xbu       /* USB0 guard; layout in sunstone_usb0_stop.h */
-/* CE clock bring-up failure (apps/os/ce_probe.c, drivers/crypto/a733_ce_clock.c) and CE engine retention
+/* CE clock bring-up failure (apps/os/ce.c, drivers/crypto/a733_ce_clock.c) and CE engine retention
  * (drivers/crypto/a733_ce.c, aux bit 14 set via SUNSTONE_CRUMB_CE_ENGINE).
  * When SUNSTONE_CRUMB_CE_ENGINE is clear (clock bring-up): the site's line field is the failing line of
  * a733_ce_clock.c and aux is a733_ce_clock_fail_aux() (bits 3:0 CE_BGR, bits 12:4 CE_CLK, bit 13 write refused);
  * FAR holds the last CCU 0x5e4 read and ELR the 0x5e4 word read at entry (register words, not addresses).
  * When SUNSTONE_CRUMB_CE_ENGINE is set (engine retention): the site's line field is the failing line of a733_ce.c
- * (or ce_probe.c); aux holds stage[2:0], operation[4:3], pool.requested[5], expired[6], pool blocks[10:7],
+ * (or apps/os/ce.c); aux holds stage[2:0], operation[4:3], pool.requested[5], expired[6], pool blocks[10:7],
  * ce.retired[11], clocks.failed[12], ce.finished[13], marker[14]=1; FAR holds status_ns[15:0] | error_ns[15:0]<<16;
  * ELR holds the failing statement address. */
 #define SUNSTONE_CRUMB_FAIL_CE 0xdu

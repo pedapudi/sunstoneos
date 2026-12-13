@@ -43,6 +43,18 @@ int board_service_blocked_until(unsigned service,uint64_t deadline)
     if(ok){blocked[service].deadline=deadline;blocked[service].sequence=r.sequence+1;}
     taskEXIT_CRITICAL();return ok;
 }
+/* A wait's certificate (board_service_blocked_until) for an owner that sleeps until wait_end: it wakes there and has
+ * its service's window to report, so the operation cutoff is wait_end plus the window, never past cutoff (the caller's
+ * own budget or end, which stays hard) or the session's end. A cutoff at wait_end itself would make every expiring wait
+ * stale until the owner's next report (resident runs 1797185989290152909-59eef3f7, 1797186464093981957-8017fdc1). */
+int board_service_blocked_wait(unsigned service,uint64_t wait_end,uint64_t cutoff)
+{
+    if(service>=OS_SERVICES)return 0;
+    const uint64_t window=service==OS_SERVICE_APPLICATION?os_application_window_us:os_services[service].window_us;
+    const uint64_t limit=wait_end>UINT64_MAX-window?UINT64_MAX:wait_end+window,end=board_runtime_deadline_us();
+    if(cutoff>end)cutoff=end;
+    return board_service_blocked_until(service,limit<cutoff?limit:cutoff);
+}
 void board_service_progress(unsigned service)
 {
     /* Zero means never; the counter is nonzero once the image runs. */

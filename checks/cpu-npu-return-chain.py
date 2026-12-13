@@ -143,6 +143,7 @@ class Native(terminal.KernelPages, owners.Model):
         self.notify_wait = layout.address('ulTaskGenericNotifyTake')
         # The client's service health window is the board's, not under test (as in checks/cpu-npu-integration.py).
         self.hooks[layout.address('board_service_blocked_until')] = lambda: 1
+        self.hooks[layout.address('board_service_blocked_wait')] = lambda: 1
         self.uc.mem_map(POOL, POOL_BYTES)
         self.uc.mem_map(THERMAL_ROWS, THERMAL_BYTES)
         readings, rf = layout.address('readings', 'apps/os/thermal.c'), layout.layouts['os_thermal_readings']

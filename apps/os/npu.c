@@ -143,7 +143,7 @@ static int wait_until(uint64_t until,unsigned owner,int idle)
     struct npu_service_wake_record *r=&os_npu_owner_wakes[owner];
     const uint64_t start=sunstone_deadline_now_us(),limit=wait_limit();
     if(until>limit)until=limit;
-    if(owner==1&&!board_service_blocked_until(OS_SERVICE_NPU,until))return fail();
+    if(owner==1&&!board_service_blocked_wait(OS_SERVICE_NPU,until,limit))return fail();
     ++r->waits;
     const int result=sunstone_deadline_wait_until(until);
     if(result==SUNSTONE_DEADLINE_ERROR)return fail();

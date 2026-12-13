@@ -193,7 +193,7 @@ int main(void)
     assert(!provision(&m,&clock)&&clock.fail_line==CE_LINE_MBUS_UP&&clock.state==A733_CE_CLOCK_RETAINED&&m.retained==1);
     assert(clock.entry_mbus==4&&clock.seen_mbus==0x104&&clock.seen_clk==0x81000000&&clock.seen_bgr==0x30003&&!clock.write_refused);
     assert(a733_ce_clock_fail_aux(&clock)==(3u|12u|1u<<9|1u<<12)); /* BGR bits 0, 1, 16, 17; CLK bits 24 and 31 */
-    /* The words apps/os/ce_probe.c gives board_fail_note, for the decoder case in checks/ce-clock.py. */
+    /* The words apps/os/ce.c gives board_fail_note, for the decoder case in checks/ce-clock.py. */
     printf("RECORD %#x %#x %#x\n",SUNSTONE_CRUMB_FAIL_CE<<12|(clock.fail_line&0xfffu)|a733_ce_clock_fail_aux(&clock)<<16,
         clock.seen_mbus,clock.entry_mbus);
     /* A bring-up write that does not read back fails at that step's own line, and is not a refused write. */
