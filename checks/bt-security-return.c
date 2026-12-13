@@ -40,6 +40,28 @@ static void configure_security(struct fixture *f,struct bt_acl *a,struct bt_secu
     }
     assert(s->configured && !s->count && !s->pending);
 }
+/* A host that accepts incoming connections enables page scan only after the
+ * Secure Connections write: the modeled controller answers that write with
+ * Command Disallowed (0x0c) once it scans (Core 5.4 Vol 4 Part E 7.3.92). */
+static void page_scan_last(struct fixture *f,struct bt_acl *a,struct bt_security *s)
+{
+    s->policy.page_scan=1;
+    unsigned scanning=0,written=0,count=0;uint16_t ops[12];
+    for(unsigned pass=0;!s->configured && pass<16;++pass){
+        assert(bt_security_service(s,10000)==1);if(!s->pending)continue;
+        astep(a);unsigned op=f->hci.opcode;assert(count<12);ops[count++]=(uint16_t)op;
+        if(op==0x0c55 || op==0x0c79){uint8_t p[]={1,(uint8_t)op,0x0c,0,1};event(f,HCI_EV_CMD_COMPLETE,p,sizeof(p));}
+        else if(op==0x1004){
+            uint8_t page=s->commands[s->first].bytes[0];
+            uint8_t p[14]={1,4,16,0,page,2,0,page==2 ? 1 : 0};
+            event(f,HCI_EV_CMD_COMPLETE,p,sizeof(p));
+        }else if(op==0x0c7a){written=1;cc(f,op,1,1,scanning ? 0x0c : 0);}
+        else{if(op==0x0c1a)scanning=1;cc(f,op,1,1,0);}
+        astep(a);
+    }
+    assert(s->configured && !s->count && !s->pending && written && scanning);
+    assert(count>=2 && ops[count-1]==0x0c1a && f->tx[f->tn-1]==2);
+}
 static void configured(struct fixture *f,struct bt_acl *a,struct bt_security *s)
 {
     configure_security(f,a,s,0);
@@ -303,6 +325,8 @@ int main(int argc,char **argv)
         refused_bond(&f,&a,&s,which-12);
     }else if(which==16){
         expire_pairing(&f,&a,&s);
+    }else if(which==17){
+        page_scan_last(&f,&a,&s);
     }else if(which==5 || which==6){
         configured(&f,&a,&s);uint64_t gen=begin_connect_types(&f,&a,1,0x331e);
         assert(bt_security_attach(&s,gen)==1);

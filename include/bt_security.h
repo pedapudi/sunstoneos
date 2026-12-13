@@ -14,6 +14,11 @@ struct bt_security_policy {
     unsigned allow_just_works,minimum_level;
     uint64_t deadline;
     unsigned report_refusal;
+    /* 1: enable page scan (Write Scan Enable 0x02) as the last configuration
+     * command, for a host that accepts incoming connections. The controller
+     * refuses Write Secure Connections Host Support while page scanning
+     * (Core 5.4 Vol 4 Part E 7.3.92), so scan follows it. */
+    unsigned page_scan;
 };
 struct bt_security {
     const struct bt_security *self;

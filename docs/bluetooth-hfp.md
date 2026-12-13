@@ -37,7 +37,11 @@ keeps that stack.
 The OS gateway serves the configured headset for the whole session. It pages
 the headset at session start. Between connections it keeps page scan on,
 publishes the AG SDP record (handle `0x10000`, RFCOMM channel 1) and listens on
-that channel. It accepts a connection from the configured or bonded peer only;
+that channel. Page scan starts after the security module's Secure Connections
+setup, as its last configuration command: the controller refuses Write Secure
+Connections Host Support while it scans or pages (Core 5.4 Vol 4 Part E
+7.3.92). The first board run, with scan enabled during HCI configuration,
+faulted on that refusal. It accepts a connection from the configured or bonded peer only;
 the controller's accept timeout refuses any other peer. The link key from the
 session's first bond stays in owner memory, so a reconnection does not pair
 again (`ENCRYPTED` with restored 1, no `BONDED`).

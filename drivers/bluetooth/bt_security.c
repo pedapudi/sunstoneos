@@ -277,7 +277,7 @@ int bt_security_init(struct bt_security *s,struct bt_acl *a,TaskHandle_t task,
     if(!s||active||!a||!a->hci||a->state!=BT_ACL_ACTIVE||!task||task!=xTaskGetCurrentTaskHandle()||
         !recovery||!policy||!timeout||timeout>60000000||policy->deadline<=a->hci->transport.now||
         policy->minimum_level<2||policy->minimum_level>3||policy->allow_just_works>1||
-        policy->report_refusal>1||policy->pin[16]||!(a->hci->identity.features[6]&8)||
+        policy->report_refusal>1||policy->page_scan>1||policy->pin[16]||!(a->hci->identity.features[6]&8)||
         (atomic_load_explicit(recovery,memory_order_acquire)&4)||
         !bt_acl_lower_disjoint(a,s,sizeof(*s))||
         !bt_range_disjoint_empty(s,sizeof(*s),policy,sizeof(*policy))||!bt_range_disjoint_empty(s,sizeof(*s),recovery,sizeof(*recovery)))return -1;
@@ -385,9 +385,12 @@ int bt_security_service(struct bt_security *s,uint64_t deadline)
         case 0:op=0x0c56;break;
         case 1:op=0x0c55;n=0;break;
         case 2:op=0x1004;byte=0;break;
-        case 3:if(s->extended_pages<2){s->configured=1;return 1;}op=0x1004;byte=2;break;
-        case 4:if(!s->secure_supported){s->configured=1;return 1;}op=0x0c7a;break;
+        case 3:if(s->extended_pages<2){s->configuration_stage=6;return 1;}op=0x1004;byte=2;break;
+        case 4:if(!s->secure_supported){s->configuration_stage=6;return 1;}op=0x0c7a;break;
         case 5:op=0x0c79;n=0;break;
+        /* Page scan last: Core 5.4 Vol 4 Part E 7.3.92 refuses the Secure
+         * Connections write while the controller scans or pages. */
+        case 6:if(!s->policy.page_scan){s->configured=1;return 1;}op=0x0c1a;byte=2;break;
         default:s->configured=1;return 1;
         }
         if(queue(s,op,&byte,n)!=1)return -1;

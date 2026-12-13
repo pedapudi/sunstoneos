@@ -19,9 +19,6 @@ struct bt_hci_incoming_config {
      * credits and erroneous data reporting before page scan or any ACL. Zero
      * preserves the eight-command Classic-only configuration. */
     unsigned synchronous_audio;
-    /* 1: the host also runs inquiry, so Inquiry Complete and Extended Inquiry
-     * Result are unmasked (the outgoing audio configuration always does). */
-    unsigned inquiry;
     /* Exact1 authenticates an actual scheduling/flow-control bound for this
      * firmware/UART lifetime. Includes wire/FIFO/staging backlog and maximum
      * owner-task service delay, including the last scan command/readback and

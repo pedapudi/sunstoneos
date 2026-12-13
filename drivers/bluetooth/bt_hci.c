@@ -117,7 +117,6 @@ static int configure_classic(struct bt_hci *h,const struct bt_hci_incoming_confi
                              uint64_t deadline,unsigned outgoing_audio)
 {
     if(!h || h->self!=h || !c || !c->current || !c->service_generation || !c->receive_latency_us || c->synchronous_audio>1 ||
-       c->inquiry>1 ||
        (c->synchronous_audio && !bt_hci_synchronous_supported(h)) ||
        h->state!=BT_HCI_IDENTIFIED || h->scan_requested || h->identity.valid!=63 || h->command_tag!=6 ||
        h->acl_owner || h->configured || h->configuration_stage || h->configuration_deadline ||
@@ -279,7 +278,8 @@ int bt_hci_security_request(struct bt_hci *h,const void *owner,uint16_t op,const
     size_t bytes=op==0x040b?22:op==0x040c?6:op==0x040d?23:op==0x040e?6:
         op==0x0411?2:op==0x0413?3:op==0x042b?9:op==0x042c?6:op==0x042d?6:
         op==0x042e?10:op==0x042f?6:op==0x0434?7:op==0x1408?2:
-        op==0x0c56?1:op==0x0c55?0:op==0x1004?1:op==0x0c7a?1:op==0x0c79?0:SIZE_MAX;
+        op==0x0c56?1:op==0x0c55?0:op==0x1004?1:op==0x0c7a?1:op==0x0c79?0:
+        op==0x0c1a&&p&&n==1&&p[0]==2?1:SIZE_MAX;
     if(!h||h->security_owner!=owner||!owner||bytes!=n)return -1;
     if(h->security_ack_pending)return 0;
     int result=request(h,op,p,n,deadline);
@@ -424,7 +424,7 @@ int bt_hci_step(struct bt_hci *h, unsigned budget, uint64_t deadline)
         unsigned op=config_opcode(h,stage);
         if(op==0x0c01) {
             copy(params,config_mask,8);n=8;
-            if(h->outgoing_audio || c->inquiry){params[0]|=1u;params[5]|=0x40u;}
+            if(h->outgoing_audio){params[0]|=1u;params[5]|=0x40u;}
         }
         else if(op==0x0c05) n=1;
         else if(op==0x0c16) {params[0]=(uint8_t)c->accept_timeout_slots;params[1]=(uint8_t)(c->accept_timeout_slots>>8);n=2;}

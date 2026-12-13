@@ -453,7 +453,9 @@ static int begin_security(void)
 {
     const struct ss_bluetooth_classic *d = os_classic_declaration;
     if (resident() && begin_incoming() != 1) return -1;
-    struct bt_security_policy policy = {.deadline = classic.deadline, .report_refusal = 1,
+    /* The resident gateway's page scan starts after the security module's
+     * Secure Connections setup, which the controller refuses while it scans. */
+    struct bt_security_policy policy = {.deadline = classic.deadline, .report_refusal = 1, .page_scan = resident(),
         .allow_just_works = classic.peer.allow_just_works, .minimum_level = classic.peer.minimum_security};
     memcpy(policy.peer, classic.peer.address, sizeof(policy.peer));
     memcpy(policy.pin, classic.peer.pin, sizeof(policy.pin));
