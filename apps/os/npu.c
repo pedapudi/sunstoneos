@@ -903,6 +903,8 @@ int os_npu_pool_prepare(struct umem *led,uint16_t owner)
 {
     /* Not granted: no reservation, published range or guard. */
     if(!os_granted(OS_GRANT_NPU))return 1;
+    /* Refuse a granted NPU service if its fixed interrupt/owner core is declared real-time. */
+    if(a733_rt_effective_rt_mask() & OS_NPU_AFFINITY)return REFUSE();
     const struct os_session *s=os_session_admitted();
     if(!s||!led||npu.prepared||npu.attempted)return 1;
     const struct os_npu_session *g=&s->npu;

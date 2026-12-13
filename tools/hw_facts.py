@@ -452,7 +452,7 @@ FROM_SOURCE = 'from-source'
 ROUTES = (  # INTID, core, stored (Secure) priority, route-table file and line, images
     (71, 0, 0xd8, 'apps/os/image-tables.c:68', 'every OS image'),
     (187, 0, 0xd8, 'apps/os/image-tables.c:73', 'images with SUNSTONE_BOARD_USB2_IRQ'),
-    (97, 0, 0xd8, 'apps/os/image-tables.c:77', 'every OS image but the probe (OS_NPU_CORE is the service core, apps/os/npu.h)'),
+    (97, 1, 0xd8, 'apps/os/image-tables.c:77', 'every OS image but the probe (OS_NPU_CORE is 1, apps/os/npu.h:6)'),
     (143, 0, 0xd8, 'apps/os/image-tables.c:98-100', 'images with the DMA service, and resident images (I2S)'),
     (95, 0, 0xd8, 'apps/os/image-tables.c:105', 'GPU images (the service core)'),
     (149, 0, 0xd8, 'apps/isp0/irq.h:26', 'ISP0 image'), (153, 0, 0xd8, 'apps/isp0/irq.h:26', 'ISP0 image'),

@@ -3,13 +3,8 @@
 #include "npu_runtime.h"
 #include "sunstone_app.h"
 /* The image links no graph (applications register them at run time). */
-/* The service core (include/a733_smp_placement.h): the NPU's completions can reach tens of thousands a second, and cores 1-7 are
- * the application cores whose worst-case latency the scheduler is judged on (docs/designs/service-placement.md). The EL0 ring's
- * producer must run on this core too, because the queue lock is a local interrupt mask. The host build of the queue's open path
- * (checks/os-npu-service.py) has one core and defines it as 0. */
-#ifndef OS_NPU_CORE
-#include "a733_smp_placement.h"
-#define OS_NPU_CORE A733_SMP_SERVICE_CORE
+#ifndef OS_NPU_CORE /* the host build of the queue's open path (checks/os-npu-service.py) has one core */
+#define OS_NPU_CORE 1u
 #endif
 #include "npu-session.h"
 /* The core that the NPU's interrupt is routed to and on which the EL0 queue accepts a submission. It is the one source of the

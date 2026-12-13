@@ -1,7 +1,7 @@
 /* Concurrent GPU, NPU and CPU streaming work in the one OS image, with the completion latency of each accelerator.
  *
- * The main task on core 6 owns the GPU queue and waits for its completions (IRQ95 on core 6). The NPU producer on core 0
- * owns the EL0 ring and waits for its completions (IRQ97 on core 0). Streaming workers on cores 2-5 and 7 read and rewrite
+ * The main task on core 6 owns the GPU queue and waits for its completions (IRQ95 on core 6). The NPU producer on core 1
+ * owns the EL0 ring and waits for its completions (IRQ97 on core 1). Streaming workers on cores 2-5 and 7 read and rewrite
  * 4 MiB each of the stream region. Five phases run in order: the GPU alone, the NPU alone, both, both with streaming, and
  * GPU close and reopen cycles while NPU jobs stay in flight under streaming. Each accelerator phase has a serial segment
  * (one job at a time, a blocking wait, the completion latency of every job) and a pipelined segment of one second (the job
@@ -86,7 +86,7 @@ _Static_assert(GPU_ELEMENTS % GPU_LANE_ELEMENTS == 0, "each lane adds whole grou
 #define STREAM_BYTES (4u << 20)
 #define HISTOGRAM 16384u                /* buckets of HISTOGRAM_SHIFT ticks: 2 ticks each, up to 1.365 ms */
 #define HISTOGRAM_SHIFT 1u
-#define NPU_CORE 0u             /* the service core, where the OS puts the NPU interrupt (apps/os/npu.h) */
+#define NPU_CORE 1u
 #define MAIN_CORE 6u
 #define ALL_STREAMS ((1u << STREAM_WORKERS) - 1u)
 
@@ -390,7 +390,7 @@ static void chase_end(void)
 }
 #endif
 
-/* The NPU producer (core 0). */
+/* The NPU producer (core 1). */
 static struct ss_npu_queue *queue;
 static ss_npu_handle relu;                 /* the graph of the current command, one of graphs */
 static const uint8_t *npu_reference;

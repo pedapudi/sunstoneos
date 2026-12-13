@@ -84,7 +84,7 @@ start. Stage 1 accepts the warning for its run and measures its effect:
 The application [accel-overlap](../../apps/accel-overlap/README.md) runs on the A76 cluster with seven workers:
 
 - Core 6 runs the main task, which owns the GPU queue and waits for its completions. IRQ95 is routed to core 6.
-- Core 1 runs the NPU producer, which owns the EL0 ring and waits for its completions. IRQ97 is routed to core 1. (Superseded: the NPU's owner, producer and IRQ97 are on the service core 0 in every image since the always-running series; `OS_NPU_CORE`, apps/os/npu.h.)
+- Core 1 runs the NPU producer, which owns the EL0 ring and waits for its completions. IRQ97 is routed to core 1.
 - Cores 2, 3, 4, 5 and 7 each run a streaming worker that reads, checks and rewrites 4 MiB of DRAM per sweep.
 
 Five phases run in order: the GPU alone, the NPU alone, both, both with streaming, and three GPU close-and-reopen cycles
