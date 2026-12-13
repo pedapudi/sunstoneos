@@ -546,7 +546,15 @@ def skip_crumbs(uc, image, crumbs=None, failures=None):
         if log is not None:
             log.append((machine.reg_read(UC_ARM64_REG_X0), machine.reg_read(UC_ARM64_REG_X1)))
         machine.reg_write(UC_ARM64_REG_PC, address + 4)
-    return hook_addresses(uc, instruction_sites(image.parts, lambda word: word in (CRUMB_SVC, FAIL_SVC, RESULT_SVC)), step)
+    parts = tuple((base, data if isinstance(data, bytes) else bytes(data)) for base, data in image.parts)
+    if parts not in _SVC_SITES:
+        _SVC_SITES[parts] = instruction_sites(parts, lambda word: word in (CRUMB_SVC, FAIL_SVC, RESULT_SVC))
+    return hook_addresses(uc, _SVC_SITES[parts], step)
+
+
+# The SVC sites of each loaded image content, keyed by its parts: checks that build a machine per case would otherwise scan
+# every word of the image in Python once per case.
+_SVC_SITES = {}
 
 
 def hook_addresses(uc, addresses, callback):
