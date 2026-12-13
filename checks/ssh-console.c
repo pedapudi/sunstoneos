@@ -97,20 +97,34 @@ int main(void)
     /* A shell error and an unknown command end with a status and a message. */
     assert(run("big 'open", 512, &n) == 2 && n);
     assert(run("nothing-here", 512, &n) > 0 && n);
-    /* A streaming line ends at CONSOLE_RUN_US with 124; the sleeps between its lines follow its own deadline. */
-    uint64_t start = clock_us;
+    /* A streaming line runs while its host asks once a bulk wait (SS_HOST_CONSOLE_WAIT_MS); the sleeps between its
+     * lines follow its own deadline. */
+    uint64_t start = clock_us, asked = clock_us;
     assert(os_console_begin("stream", 6) == 1);
     size_t lines = 0;
     int status = -1;
-    while (status < 0) {
+    for (; clock_us - start < 10000000u; clock_us += 250000) {
         step();
         n = 0;
         status = os_console_output(got, sizeof got, &n);
         lines += n / 5;
-        assert(slept <= CONSOLE_IDLE_POLL_US / 1000u);
+        assert(status < 0 && slept <= CONSOLE_IDLE_POLL_US / 1000u);
+        if ((clock_us - start) % (1000u * SS_HOST_CONSOLE_WAIT_MS) == 0) {
+            os_console_asked();
+            asked = clock_us;
+        }
+    }
+    assert(lines >= 9);
+    /* A host that stops asking has gone: the line ends with 124 once a wait and a transfer pass, at most one idle poll
+     * late. */
+    while (status < 0) {
+        step();
+        n = 0;
+        status = os_console_output(got, sizeof got, &n);
         clock_us += 250000;
     }
-    assert(status == CONSOLE_TIMED_OUT && clock_us - start >= CONSOLE_RUN_US && lines >= CONSOLE_RUN_US / 1000000u);
+    assert(status == CONSOLE_TIMED_OUT && clock_us - asked >= CONSOLE_HOST_GONE_US &&
+           clock_us - asked <= CONSOLE_HOST_GONE_US + CONSOLE_IDLE_POLL_US + 250000u);
     /* A begin while a line runs cancels it (0, call again); the next begin starts the new line. */
     assert(os_console_begin("stream", 6) == 1);
     step();
@@ -128,6 +142,6 @@ int main(void)
     assert(atomic_load(&console.state) == FINISHED);
     os_console_end();
     assert(atomic_load(&console.state) == IDLE && usb0_wakes);
-    puts("PASS console: output before status, shell errors, the run bound, cancel by begin and by end");
+    puts("PASS console: output before status, shell errors, the host-silence bound, cancel by begin and by end");
     return 0;
 }

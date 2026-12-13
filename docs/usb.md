@@ -259,9 +259,13 @@ with the stack bound the stack tool proves for its entry. A request with
 `SS_HOST_CONSOLE_RUN` carries the line's length in `argument`, and the line
 follows; replies carry output pages of at most `count` bytes, state 0 while
 the command runs and state 1 with the exit status in `total` at its end; a
-request without the flag asks for the next page. A command that runs 60 s ends
-with status 124, and `log -f`, whose follower belongs to the SSH service,
-refuses on the console.
+request without the flag asks for the next page. The host waits at most
+`SS_HOST_CONSOLE_WAIT_MS` (1 s) for a frame and then asks again with the same
+request, so a running command whose host has not asked for one wait and one
+transfer (2 s) has lost its host and ends with status 124. A streaming command
+therefore runs as long as its host keeps reading, and the host's own deadline
+ends it with a channel reset. `log -f`, whose follower belongs to the SSH
+service, refuses on the console.
 
 The host resets the channel with vendor request `0x01` (type `0x40`, value,
 index and length 0). The reset, a bus reset with its new configuration and a

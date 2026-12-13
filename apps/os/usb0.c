@@ -111,6 +111,7 @@ static void usb0_assert(void);
 #pragma weak os_console_begin
 #pragma weak os_console_output
 #pragma weak os_console_end
+#pragma weak os_console_asked
 /* A device-stack assertion stalls the request (TU_ASSERT returns false): log the first, count them all. */
 static unsigned asserts;
 static void usb0_assert(void)
@@ -212,6 +213,7 @@ static void console_request(void)
     if(request.flags||request.argument){refuse(request.op,"malformed console request");return;}
     if(!console_active&&!console_run){refuse(request.op,"no command is running");return;}
     console_count=request.count;console_wait=1;
+    if(os_console_asked)os_console_asked();
 }
 static void os_request(void)
 {

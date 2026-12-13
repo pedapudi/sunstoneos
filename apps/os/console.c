@@ -5,7 +5,8 @@
  * The commands run on this task, never on the USB0 owner's stack: the owner only copies the line in and the output
  * out. The task's stack is the build's proven bound for its entry (OS_TASK_STACK_WORDS, tools/task-stack-depth.py).
  * The table is the registry and log commands (apps/os/ssh-info.c), which read OS state and change nothing. A command
- * that streams (top, watch, log -i) is bounded by CONSOLE_RUN_US; log -f, whose follower belongs to the SSH service,
+ * that streams (top, watch, log -i) runs while its host keeps asking (CONSOLE_HOST_GONE_US); log -f, whose follower
+ * belongs to the SSH service,
  * refuses on a local channel.
  *
  * Ownership. usb0 is the USB0 owner task, console this task.
@@ -36,11 +37,13 @@
 #define CONSOLE_RING 4096u
 /* The engine's queue between a command and the ring. */
 #define CONSOLE_OUT 1024u
-/* A command still running this long after it started ends with status 124, as timeout(1) reports: a streaming command
- * on a host that stopped asking holds nothing past it. */
-#define CONSOLE_RUN_US 60000000u
+/* A command still running when its host has not asked for one bulk wait and one transfer (SS_HOST_CONSOLE_WAIT_MS each,
+ * include/sunstone_session.h) ends with status 124, as timeout(1) reports: its host has gone, and a streaming command
+ * holds nothing past it. The run, RUN request or not, counts as an ask. */
+#define CONSOLE_HOST_GONE_US (2u * 1000u * SS_HOST_CONSOLE_WAIT_MS)
 #define CONSOLE_TIMED_OUT 124
-/* The longest sleep between passes of a running command with no deadline of its own: how late CONSOLE_RUN_US ends. */
+/* The longest sleep between passes of a running command with no deadline of its own: how late CONSOLE_HOST_GONE_US
+ * ends. */
 #define CONSOLE_IDLE_POLL_US 1000000u
 
 enum { IDLE, STARTING, RUNNING, FINISHED };
@@ -54,7 +57,8 @@ static struct {
     uint8_t ring[CONSOLE_RING];
     struct ssh_server *server;
     struct ssh_conn *conn;
-    uint64_t started_us;
+    /* When the host last asked for output (sunstone_deadline_now_us); written by usb0, read by console. */
+    _Atomic uint64_t asked_us;
     /* The line's exit status once the engine has given it (ssh_local_poll frees the channel then); its last output may
      * still wait for room in the ring. SSH_CMD_MORE while the line runs. */
     int ended;
@@ -94,9 +98,15 @@ int os_console_begin(const char *line, size_t bytes)
     atomic_store_explicit(&console.head, 0, memory_order_relaxed);
     atomic_store_explicit(&console.tail, 0, memory_order_relaxed);
     atomic_store_explicit(&console.cancel, false, memory_order_relaxed);
+    atomic_store_explicit(&console.asked_us, sunstone_deadline_now_us(), memory_order_relaxed);
     atomic_store_explicit(&console.state, STARTING, memory_order_release);
     xTaskNotifyGive(console_task);
     return 1;
+}
+
+void os_console_asked(void)
+{
+    atomic_store_explicit(&console.asked_us, sunstone_deadline_now_us(), memory_order_relaxed);
 }
 
 int os_console_output(uint8_t *out, size_t cap, size_t *taken)
@@ -157,14 +167,18 @@ static void step(void)
     unsigned state = atomic_load_explicit(&console.state, memory_order_acquire);
     uint64_t now = sunstone_deadline_now_us();
     if (state == STARTING) {
-        console.started_us = now;
         console.ended = SSH_CMD_MORE;
         if (ssh_local_start(console.conn, console.line, console.line_bytes, now)) { finish(1); return; }
         atomic_store_explicit(&console.state, RUNNING, memory_order_release);
     } else if (state != RUNNING) return;
     if (atomic_load_explicit(&console.cancel, memory_order_acquire)) { finish(130); return; }
-    /* The bound is on running the line; output of a line that has ended waits only for the host. */
-    if (console.ended == SSH_CMD_MORE && now - console.started_us >= CONSOLE_RUN_US) { finish(CONSOLE_TIMED_OUT); return; }
+    /* The bound is on running the line; output of a line that has ended waits only for the host. An ask after now (from
+     * the other core) is no silence. */
+    uint64_t asked = atomic_load_explicit(&console.asked_us, memory_order_relaxed);
+    if (console.ended == SSH_CMD_MORE && now > asked && now - asked >= CONSOLE_HOST_GONE_US) {
+        finish(CONSOLE_TIMED_OUT);
+        return;
+    }
     for (;;) {
         uint64_t deadline = UINT64_MAX;
         if (console.ended == SSH_CMD_MORE) console.ended = ssh_local_poll(console.conn, now, &deadline);
@@ -172,7 +186,7 @@ static void step(void)
         const uint8_t *rest;
         if (console.ended != SSH_CMD_MORE && !ssh_conn_output(console.conn, &rest)) { finish(console.ended); return; }
         if (!moved && deadline > now) {
-            uint64_t until = console.started_us + CONSOLE_RUN_US;
+            uint64_t until = atomic_load_explicit(&console.asked_us, memory_order_relaxed) + CONSOLE_HOST_GONE_US;
             if (deadline > until) deadline = until;
             if (deadline > now + CONSOLE_IDLE_POLL_US) deadline = now + CONSOLE_IDLE_POLL_US;
             TickType_t ticks = (TickType_t)((deadline - now + 999u) / 1000u * configTICK_RATE_HZ / 1000u);

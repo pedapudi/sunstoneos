@@ -105,6 +105,7 @@ static bool tud_control_status(uint8_t port,const tusb_control_request_t *setup)
 int os_console_begin(const char *line,size_t bytes) __attribute__((weak));
 int os_console_output(uint8_t *out,size_t cap,size_t *taken) __attribute__((weak));
 void os_console_end(void) __attribute__((weak));
+void os_console_asked(void) __attribute__((weak));
 static char console_line[SS_HOST_CONSOLE_LINE_MAX];
 static size_t console_bytes,console_printed;
 static unsigned console_ends,console_running;
@@ -122,6 +123,9 @@ int os_console_output(uint8_t *out,size_t cap,size_t *taken)
     console_running=0;return (int)console_bytes;
 }
 void os_console_end(void){++console_ends;console_running=0;}
+/* Each request for the running command's output is an ask: the console ends a command whose host stops asking. */
+static unsigned console_asks;
+void os_console_asked(void){assert(console_running);++console_asks;}
 static uint32_t tud_vendor_write_available(void){return FIFO_BYTES-(tx_bytes-tx_done);}
 static uint32_t tud_vendor_write(const void *p,uint32_t n)
 {
@@ -198,7 +202,9 @@ static void channel_cases(void)
     assert(h.op==SS_HOST_CONSOLE_OP&&h.state==SS_HOST_CONSOLE_OUTPUT&&h.bytes==4&&!h.offset&&!memcmp(wire+sizeof(h),"log ",4));
     size_t offset=4;
     for(;;){
+        unsigned asks=console_asks;
         feed((struct ss_host_request){.op=SS_HOST_CONSOLE_OP,.count=4});
+        assert(console_asks==asks+1);
         h=os_frame_sent();
         assert(h.offset==offset&&!memcmp(wire+sizeof(h),text+offset,h.bytes));
         offset+=h.bytes;
@@ -206,7 +212,10 @@ static void channel_cases(void)
         assert(h.state==SS_HOST_CONSOLE_OUTPUT&&h.bytes);
     }
     assert(offset==sizeof text-1&&h.total==sizeof text-1);
+    /* A host whose bulk wait ended just as the command did asks again: refused, and no ask. */
+    unsigned asks=console_asks;
     refused_with((struct ss_host_request){.op=SS_HOST_CONSOLE_OP,.count=4},"no command is running");
+    assert(console_asks==asks);
     /* The vendor reset request ends a running command and drops a half-read line. */
     feed_bytes(&run,sizeof run);
     exchange();     /* the line is whole: the next pass starts it */

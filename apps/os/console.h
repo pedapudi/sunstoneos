@@ -11,6 +11,8 @@ int os_console_begin(const char *line, size_t bytes);
 /* Takes up to CAP bytes of output into OUT, *TAKEN of them: -1 while the command runs or output remains, else its exit
  * status, once, after which the console is idle. */
 int os_console_output(uint8_t *out, size_t cap, size_t *taken);
+/* The host asked for the running command's output; a command whose host stops asking ends (apps/os/console.c). */
+void os_console_asked(void);
 /* Ends the command, if any, and drops its output. */
 void os_console_end(void);
 #endif
