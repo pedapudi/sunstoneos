@@ -1161,6 +1161,17 @@ flag later, write a header without it, or select the other slot.
    supply profile blocks today ([USB platform](../usb-platform.md#open-work-a-usb0-device-session-on-the-control-profile)).
 2. A host-presence word, separate from the marker, if a robot without a host
    must reboot its card image after a hang.
-3. Measure redirect-word retention across a WDT0 reset on port 3-1 before
+3. The OS cannot open the card after a card boot. Its SD platform admits
+   only a passive PF0 to PF6 mux or the ROM's JTAG route
+   (`a733_mmc_sd0_inherited_mux` in `include/a733_mmc_platform.h`), which is
+   what FEL leaves. A card boot leaves boot0's SD transfer state on SDC0 and
+   PF0 to PF5, which stage 2 admits (`boot/a733/stage2/admission.c`). Run
+   `1797126182402133721-30a7f8b0` stopped at this refusal
+   ([board setup, stage 4](board-setup.md#the-stage-4-image-and-its-two-sessions)).
+   Either the OS takes over that transfer state as a third known route, with
+   the controller, clock and reset fields stage 2 checks, or stage 2 returns
+   SDC0 and the pins to their reset state before it enters the OS. Both need
+   the field-by-field comparison with boot0's state first.
+4. Measure redirect-word retention across a WDT0 reset on port 3-1 before
    relaxing rule 5, and narrow the gate's refusal to the word that ROM `0x20`
    reads (`0x070501d4`); that change needs a first-stage write.

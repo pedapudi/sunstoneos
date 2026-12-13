@@ -261,3 +261,32 @@ then `tools/board.py submit IMG --kind cpu-return --lifetime resident
 --boot-once-slot S/plan/plan.json --approved-by coordinator`. The runner
 admits it without the stop-on-finish test profile because the slot's session
 bounds the run, and it waits that bound longer for the board's return.
+The run needs `--storage-write` and the scratch descriptor, because the image
+can write the card. A boot-once run delivers no input, so the runner finds the
+scratch bounds among the slot's asset extents. The submission pre-flight runs
+the image's admission on the slot's own session (`os-session.bin` beside the
+manifest), because the runner sends no session.
+
+Results on port 3-1 (2026-12-12; slot B generation 6, run bound 300 s):
+
+- **Install.** A FEL run of the image with the stored network put the card
+  network file at `/sunstone/wifi/bench` over SFTP. The board advertised
+  `sunstone-ea9684` with host key
+  `SHA256:pYUtCIgiBH9eTRY82BJYcanUOnNCtUboaqebuA3OLIY`.
+- **Boot-once card boot (failed).** Run `1797126182402133721-30a7f8b0` reached
+  the OS. The application then failed when it opened the card, before any
+  login: `apps/os/large_sd.c` stage 6, the `A733_MMC_INIT_MUX` refusal at
+  `drivers/storage/a733_mmc_platform.c:484`. The OS's SD platform takes over
+  the PF pins only from a passive mux or the ROM's JTAG route, which is what
+  FEL leaves. A card boot leaves boot0's SD transfer state instead (PF0 to PF5
+  in function 2), which stage 2 itself admits
+  (`boot/a733/stage2/admission.c`). The SSH shell reads its identity from the
+  card at start, so it stops there. The bounded session then ended as designed:
+  the board returned in 33.8 s with GP2 `0x0c0240b1` and LAST `0x01115000`.
+- **Identity and cleanup.** A second FEL run, `1797127107198513365-669ac70e`,
+  advertised the same name and host key, removed `/sunstone/wifi/bench` and
+  found `/sunstone/wifi` empty. The scratch card holds no network file.
+
+Login by name, the return at logout or `reboot`, and the same identity after a
+card boot stay open until the OS's SD open admits the card-boot handoff
+([card boot, open work](card-boot.md#open-work)).
