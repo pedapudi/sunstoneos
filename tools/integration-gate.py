@@ -267,10 +267,15 @@ def main(argv=None):
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument('--affected', metavar='RANGE', help='select indexed checks for BASE..HEAD and one supervised OS baseline')
     selection.add_argument('--changed', nargs='+', metavar='PATH', help='select indexed checks for repository paths and one OS baseline')
+    parser.add_argument('--only', nargs='*', metavar='CHECK',
+                        help='with --changed: run these indexed checks (file names in checks/) in place of the checks the paths select, '
+                        'with the OS baseline and the images they use; none runs the baseline alone (tools/land.py passes the checks '
+                        'whose inputs differ from every recorded tree it compared)')
     parser.add_argument('--record-base', metavar='COMMIT',
-                        help='with --changed: on a pass, write gate-record.json with COMMIT as its base. The caller states that every '
-                        'check the paths do not affect has passed on a tree that differs from this one only by those paths '
-                        '(tools/land.py passes the main commit it merged)')
+                        help='with --changed: on a pass, write gate-record.json with COMMIT as its base. A record stands for a pass, '
+                        'on its tree, of the OS baseline build and of every check the gate can run. The caller vouches for the checks '
+                        'this gate does not run: each has the same inputs here as in the tree of a passing record whose base is a '
+                        'commit main was landed at (tools/land.py passes the main commit it merged)')
     parser.add_argument('--full', action='store_true', help='explicit broad integration milestone: all core and application central targets, every OS variant and all listed checks')
     parser.add_argument('--cache', type=Path, default=Path(os.environ.get('SUNSTONE_CACHE', Path.home() / '.cache/sunstoneos')))
     parser.add_argument('--build-root', type=Path, help='build and gate evidence directory; defaults to CACHE/build')
@@ -318,6 +323,8 @@ def main(argv=None):
                                                  cwd=source).returncode:
             parser.error('--record-base must name a commit that HEAD contains')
         args.record_base = resolved.stdout.strip()
+    if args.only is not None and not args.changed:
+        parser.error('--only applies only to --changed')
     # A gate runs in one of the host's slots, whoever starts it: a direct call waits its turn behind the gates that wait before it
     # (a landing goes ahead of workers). The full suite takes its own lock so that it blocks no landing. The slot is held until
     # the process exits.
@@ -393,6 +400,15 @@ def main(argv=None):
             else:
                 index = selector.indexer.generate()
                 affected_plan = selector.plan(args.affected, args.changed, index=index)
+                if args.only is not None:
+                    unknown = sorted(set(args.only) - set(index))
+                    if unknown:
+                        parser.error('--only names checks that are not in the index: ' + ', '.join(unknown))
+                    # Each named check is selected as if its own file had changed (it is always one of its own inputs), and only
+                    # the named checks are kept.
+                    own = selector.plan(changed=['checks/' + name for name in args.only], index=index) if args.only else {'checks': []}
+                    affected_plan['checks'] = [check for check in own['checks'] if check['check'] in args.only]
+                    affected_plan['only'] = sorted(args.only)
                 if explicit:
                     own = selector.plan(changed=['checks/%s.py' % name for name in explicit], index=index)
                     present = {check['check'] for check in affected_plan['checks']}
@@ -1018,15 +1034,25 @@ def main(argv=None):
         # No step failed, but these said nothing about the code: the gate is not a pass until they run again.
         note('INCONCLUSIVE selected integration checks: ' + ', '.join(inconclusive) + '; run them again')
         return conclude(1)
-    record_base = args.record_base or ((affected_plan or {}).get('revisions') or [None])[0]
+    revisions = (affected_plan or {}).get('revisions')
+    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=source, text=True).strip()
+    # An --affected range speaks for this tree only when its end is the checked-out commit.
+    record_base = args.record_base or (revisions[0] if revisions and revisions[1] == head else None)
     if affected_plan and record_base and not changes:
         # tools/land.py reuses this pass for a landing: the tree it ran on, the commit on main that the pass's evidence starts
         # from, and the checks it selected with their inputs. A landing gate (--changed with --record-base) writes one too, so the
-        # next landing compares its tree with the tree that landed last (docs/landing.md, "The gate runs once").
+        # next landing compares its tree with the tree that landed last (docs/landing.md, "The gate runs once"). A copy goes to
+        # CACHE/gate-records with the output directory, so that the landing finds the record whatever --build-root was.
         tree_hash = subprocess.check_output(['git', 'rev-parse', 'HEAD^{tree}'], cwd=source, text=True).strip()
         selected = [c['check'] for c in affected_plan['checks']]
-        (output / 'gate-record.json').write_text(json.dumps({'tree': tree_hash, 'base': record_base, 'checks': {
-            name: index[name].get('inputs', []) for name in selected if name in index}}, indent=1) + '\n')
+        record = {'tree': tree_hash, 'base': record_base, 'checks': {
+            name: index[name].get('inputs', []) for name in selected if name in index}}
+        (output / 'gate-record.json').write_text(json.dumps(record, indent=1) + '\n')
+        records = cache / 'gate-records'
+        records.mkdir(parents=True, exist_ok=True)
+        name = '%s-%s.json' % (output.name, hashlib.sha256(str(output).encode()).hexdigest()[:12])
+        (records / (name + '.tmp')).write_text(json.dumps({**record, 'output': str(output)}, indent=1) + '\n')
+        os.replace(records / (name + '.tmp'), records / name)
     note('PASS selected integration checks; unselected behavior is not revalidated')
     return conclude(0)
 
