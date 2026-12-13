@@ -880,14 +880,20 @@ int main(void)
         assert(report->has_trace&&!report->has_fault&&(record[37]&32u)&&!memcmp(record+bytes-sizeof(struct aic8800_transport_trace),&report->trace,sizeof(struct aic8800_transport_trace)));
         for(size_t i=0;i+8<=bytes;++i)assert(memcmp(record+i,cred_ssid,8)&&memcmp(record+i,cred_pmk,8));
         a733_radio_report_release(&app.report);
-        /* No candidate, and a missing credential, end as a retained failure with the record. */
+        /* No candidate (here a missing credential) is a retry, not a failure: recovery waits wpa_supplicant's 5 s scan
+         * interval before scanning again, inside the station's end. This profile's end (8 ms) comes first, so the wait
+         * ends there and the station retains with the record, as a returning session's station does at its end. */
         memset(&app,0,sizeof(app));scan_events_left=0;scan_finished=0;report_used=0;scheduler=taskSCHEDULER_NOT_STARTED;atomic_store(&recovery_state,1);
         cred_present=0;assert(board_radio_init(&app,&assoc));scheduler=taskSCHEDULER_RUNNING;time_us=100;app.session.dispatcher.initialized=1;
         entropy_is_ready=1;
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==SCANNING);
         scan_events_left=3;scan_finished=1;
         (void)board_radio_poll(&app);
-        assert(board_radio_poll(&app)==BOARD_RADIO_RETAINED&&!app.cand_found&&connects==conns+1);
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&!app.cand_found&&connects==conns+1&&app.recover==RECOVER_BACKOFF&&
+            app.retry_kind==RETRY_NETWORK&&app.recover_backoff_until==assoc.startup_deadline_us&&!atomic_load(&app.failed));
+        assert((board_radio_state(&app)>>30)==RETRY_NETWORK&&(board_radio_state(&app)&(1u<<22))&&!(board_radio_state(&app)&(1u<<19)));
+        time_us=assoc.startup_deadline_us;
+        assert(board_radio_poll(&app)==BOARD_RADIO_RETAINED&&connects==conns+1);
         cred_present=1;
         /* Each RSN condition the PSK candidate test refuses, as the record names it. The results carry the credential's
          * SSID, none passes, and the summary comes from the strongest (-41 dBm). */
@@ -920,7 +926,8 @@ int main(void)
                 assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==SCANNING);
                 scan_events_left=3;scan_finished=1;
                 (void)board_radio_poll(&app);
-                assert(board_radio_poll(&app)==BOARD_RADIO_RETAINED&&!app.cand_found&&app.assoc.candidates==2&&!(app.assoc.flags&4u));
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_BACKOFF&&!app.cand_found&&
+                    app.assoc.candidates==2&&!(app.assoc.flags&4u));
                 const struct a733_radio_report *refused=board_radio_report(&app);
                 const struct a733_radio_rsn *s=&refused->rsn;
                 if(!(refused->has_rsn&&s->check==cases[k].check&&s->group==cases[k].group&&s->pairwise==cases[k].pairwise&&
@@ -980,14 +987,19 @@ int main(void)
                 assert(board_radio_poll(&app)==BOARD_RADIO_DOWN); /* polled again after the wipe */
                 break;
             case HANDSHAKE_TIMEOUT:{
-                /* A key add awaiting its confirmation when the handshake bound passes: the record names the site. */
+                /* A key add awaiting its confirmation when the handshake bound passes. The key add's own bound lies inside
+                 * the handshake's (aic8800_supplicant.c command_deadline), so the security worker has faulted and the
+                 * transport fails the session: the record names the site. (A handshake bound that passes with nothing
+                 * held is a retry: the handshake retry case below.) */
                 app.session.security.state=AIC8800_SECURITY_WAITING;app.session.security.operation=AIC8800_SECURITY_ADD;
                 app.session.security.expected_cfm=37;app.session.supplicant.initialized=1;app.session.supplicant.count=1;
                 app.session.supplicant.actions[0].kind=AIC8800_SUPPLICANT_KEY;app.session.supplicant.action_active=1;
                 app.session.supplicant.completed=1;
                 app.session.transport.trace_tx_id=36;app.session.transport.trace_tx_flags=3;app.session.transport.trace_credit=4;
                 app.session.transport.trace_status_reads=1;app.session.transport.irq_wait=1;irq_views=0;
-                time_us=app.operation_deadline+1;end=board_radio_poll(&app);
+                time_us=app.operation_deadline+1;
+                {const enum a733_radio_session_result saved=session_result;session_result=A733_SESSION_RETAINED;
+                 end=board_radio_poll(&app);session_result=saved;}
                 const struct a733_radio_report *failed=&app.report;const struct aic8800_fault_site *f=&failed->fault;
                 assert(failed->has_fault&&f->security==AIC8800_SECURITY_WAITING&&f->expected_cfm==37&&!f->cfm_bytes&&
                     (f->supplicant>>4)==1&&f->actions==(1u|2u|8u)&&f->ms==(uint16_t)((app.operation_deadline+1)/1000u));
@@ -1544,8 +1556,8 @@ int main(void)
         a733_radio_report_release(&app.report);
     }
     /* Link-loss recovery: unsolicited link loss parks the network, retires/finishes keys, backs off by one beacon
-     * interval (102.4 ms), retries direct connect, falls back to passive scan on refusal after doubled backoff
-     * (204.8 ms), reconnects, rearms security (wiping the owner's PMK copy) and resumes the network. Also verify
+     * interval (102.4 ms), retries direct connect, falls back to passive scan on refusal after wpas_connection_failed's
+     * 100 ms, reconnects, rearms security (wiping the owner's PMK copy) and resumes the network. Also verify
      * data-path loss issues an explicit firmware disconnect before retiring keys. */
 #ifdef SUNSTONE_A733_RADIO_IRQ
     {
@@ -1592,10 +1604,11 @@ int main(void)
         /* At backoff expiry: direct reconnect to stored AP. */
         time_us+=1;
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_CONNECT&&connects==conns0+1);
-        /* Direct reconnect refused (AP moved channel): doubles backoff to 204.8 ms and sets rescan. */
+        /* Direct reconnect refused (AP moved channel): a connection failure, so wpas_connection_failed's first wait,
+         * 100 ms, and a rescan. */
         app.session.wifi.link=AIC8800_WIFI_LINK_DOWN;app.session.wifi.state=AIC8800_WIFI_READY;
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_BACKOFF&&app.recover_rescan==1);
-        assert(app.recover_backoff_until==time_us+2u*RECOVER_BEACON_US);
+        assert(app.recover_backoff_until==time_us+100000u&&app.retry_kind==RETRY_CONNECT&&app.conn_failures==1);
         time_us=app.recover_backoff_until;
         /* Starts passive scan, hears AP, connects, rearms security (wiping PMK), authorizes and resumes network. */
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_SCAN&&scan_calls==scans0+1);
@@ -1612,7 +1625,8 @@ int main(void)
             /* Run bbd48ecd: `wifi join` with a changed credential re-associates through this recovery. The shell's own
              * connection is lost with the link, the service finishes with its last connection, and its end reaches the
              * owner before the new lease. That end is fenced like any other; it failed the radio as a stage without
-             * a lease. (A stage that never recovered a link still fails without its lease: NO_LEASE above.) */
+             * a lease. (A measurement stage still fails without its lease: NO_LEASE above. A serve stage's end without
+             * one parks: lwIP's DHCP never gives up, so no lease yet is not a station failure.) */
             static struct board_radio before;memcpy(&before,&app,sizeof(app));
             const unsigned parks=park_calls;const enum a733_radio_session_result result=session_result;
             assert(!net_has_address&&!app.recover_restored_us);
@@ -1664,9 +1678,97 @@ int main(void)
         assert(board_radio_stop_result(&app,A733_SESSION_DOWN)==BOARD_RADIO_DOWN&&app.stage==DOWN&&app.wiped);
         a733_radio_report_release(&app.report);
     }
+    /* Offline acquisition (docs/designs/radio-service-stages.md, "Retries"): a station that has never had a link. A
+     * refused connection waits wpas_connection_failed's 100 ms; a handshake whose bound passes with nothing held, or
+     * that the supplicant fails, disconnects, retires and waits wpas_auth_failed's 10 s, then 20 s; the first handshake
+     * that completes hands back to the initial path, which starts the network. The serve stage's end at the idle point
+     * stops at SCANNED with no failure. */
+    {
+        memset(&app,0,sizeof(app));scheduler=taskSCHEDULER_NOT_STARTED;atomic_store(&recovery_state,1);report_used=0;
+        scan_events_left=0;scan_finished=0;net_has_address=0;staged=1;park_ok=1;
+        disconnect_calls=retire_sec_calls=finish_sec_calls=rearm_sec_calls=resume_net_calls=0;
+        struct board_radio_config off=scan_only;
+        off.associate=1;off.address=1;off.serve=1;off.scan_timeout_us=1000000;off.connect_timeout_us=1000000;
+        off.security_timeout_us=1000000;off.address_timeout_us=10000000;off.startup_deadline_us=200000000;
+        off.platform.lifetime_deadline_us=300000000;off.resolve_timeout=5000;
+        off.resolve_name="example.com";off.resolve_bytes=11;
+        off.session.wifi.channel_count=2;off.session.wifi.channels[0].frequency=2412;off.session.wifi.channels[1].frequency=2437;
+        off.security=(struct aic8800_supplicant_config){.entropy=os_ce_entropy_bytes,.entropy_record=9,.beacon_record=9,
+            .ticks_per_second=1000000,.command_timeout=1000};
+        off.network=(struct sunstone_net_config){.bootstrap=task,.clients={client_task},
+            .network={.dhcp=1,.entropy_record=9,.tx_timeout=5,.address_timeout=5}};
+        assert(board_radio_init(&app,&off));
+        scheduler=taskSCHEDULER_RUNNING;time_us=1000;session_result=A733_SESSION_MANAGEMENT;
+        app.session.dispatcher.initialized=1;app.session.deadline=250000000;
+        /* The scan hears the network (the candidate as assoc_candidate records it). */
+#define HEAR() do{app.cand_found=1;app.cand_frequency=2437;memcpy(app.cand_bssid,"\x02\x00\x00\x00\x00\x01",6);\
+        memcpy(app.cand_rsn,rsn_psk_ccmp,sizeof(rsn_psk_ccmp));app.cand_rsn_bytes=sizeof(rsn_psk_ccmp);}while(0)
+        HEAR();app.session.wifi.state=AIC8800_WIFI_READY;
+        /* The initial connect, refused. */
+        app.stage=CONNECTING;app.operation_deadline=time_us+1000000;app.session.wifi.link=AIC8800_WIFI_LINK_DOWN;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_BACKOFF&&app.retry_kind==RETRY_CONNECT&&
+            app.recover_backoff_until==time_us+100000u&&app.operation_deadline==off.startup_deadline_us&&!atomic_load(&app.failed));
+        /* The rescan finds it and connects; the handshake starts. */
+        const unsigned scans=scan_calls,conns=connects;
+        time_us=app.recover_backoff_until;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_SCAN&&scan_calls==scans+1);
+        scan_finished=1;HEAR();
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_CONNECT&&connects==conns+1);
+        app.session.wifi.link=AIC8800_WIFI_SECURITY_PENDING;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_SECURITY);
+        app.session.wifi.link=AIC8800_WIFI_SECURITY_PENDING;app.session.supplicant.initialized=1;
+        app.session.supplicant.state=AIC8800_SUPPLICANT_HANDSHAKE;
+        app.session.transport.supplicant=&app.session.supplicant;app.session.transport.security=&app.session.security;
+        /* Its bound passes with nothing held: disconnect, retire, finish, then wpas_auth_failed's first 10 s. */
+        time_us=app.recover_step_deadline;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_DISCONNECT&&disconnect_calls==1&&
+            app.retry_kind==RETRY_AUTH);
+        app.session.wifi.link=AIC8800_WIFI_LINK_DOWN;app.session.wifi.state=AIC8800_WIFI_READY;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_RETIRE);
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&retire_sec_calls==1);
+        app.session.supplicant.state=AIC8800_SUPPLICANT_RETIRED;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_BACKOFF&&finish_sec_calls==1&&
+            app.recover_backoff_until==time_us+10000000u&&app.auth_failures==1);
+        /* The next handshake: the supplicant fails it (a wrong passphrase); the wait becomes 20 s. */
+        time_us=app.recover_backoff_until;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_SCAN);
+        HEAR();assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_CONNECT);
+        app.session.wifi.link=AIC8800_WIFI_SECURITY_PENDING;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_SECURITY&&rearm_sec_calls==1);
+        app.session.supplicant.state=AIC8800_SUPPLICANT_FAILED;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_DISCONNECT&&disconnect_calls==2);
+        app.session.wifi.link=AIC8800_WIFI_LINK_DOWN;app.session.wifi.state=AIC8800_WIFI_READY;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_RETIRE);
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&retire_sec_calls==2);
+        app.session.supplicant.state=AIC8800_SUPPLICANT_RETIRED;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_BACKOFF&&
+            app.recover_backoff_until==time_us+20000000u&&app.auth_failures==2);
+        /* While it waits, the state word names the wait; the serve stage's end at this idle point stops the station. */
+        assert((board_radio_state(&app)>>30)==RETRY_AUTH&&(board_radio_state(&app)&(1u<<22)));
+        {
+            static struct board_radio before;memcpy(&before,&app,sizeof(app));
+            app.serve_ended=true;
+            assert(board_radio_poll(&app)==BOARD_RADIO_SCANNED&&app.stage==SCANNED&&!app.recover&&!atomic_load(&app.failed));
+            memcpy(&app,&before,sizeof(app));
+        }
+        /* The third handshake completes: both counts clear, and the network that never started starts from the
+         * initial path's authorized branch. */
+        time_us=app.recover_backoff_until;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_SCAN);
+        HEAR();assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_CONNECT);
+        app.session.wifi.link=AIC8800_WIFI_SECURITY_PENDING;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_SECURITY&&rearm_sec_calls==2);
+        app.session.wifi.link=AIC8800_WIFI_SECURED;app.session.supplicant.state=AIC8800_SUPPLICANT_AUTHORIZED;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_RESUME&&!app.auth_failures&&!app.conn_failures);
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_NONE&&app.stage==SECURING&&!resume_net_calls);
+        (void)board_radio_poll(&app);
+        assert(app.address_started&&app.operation_deadline==off.startup_deadline_us&&!atomic_load(&app.failed));
+#undef HEAR
+        a733_radio_report_release(&app.report);
+    }
 #endif
     #ifdef SUNSTONE_A733_RADIO_IRQ
-    puts("PASS board radio (event owner): provider wiring, observed WPA2 checkpoints, the address, HTTP and local exchanges on the network task, link-loss recovery, retained entropy fault and the scan-only staged service");
+    puts("PASS board radio (event owner): provider wiring, observed WPA2 checkpoints, the address, HTTP and local exchanges on the network task, link-loss recovery, offline acquisition retries, retained entropy fault and the scan-only staged service");
 #else
     puts("PASS board radio: provider wiring, observed WPA2 checkpoints, the network refused, retained entropy fault and the scan-only staged service");
 #endif

@@ -390,8 +390,10 @@ int main(int argc,char **argv)
         assert(k->last_reason==skips[corrupt-1].reason&&k->last_frequency==skips[corrupt-1].frequency);
         assert(k->last_bytes==skips[corrupt-1].bytes&&k->last_band==skips[corrupt-1].band);
     }
+    /* A nonzero completion status ends the scan with its results and keeps the status, as the reference does. */
     restore_ready();final_status=7;assert(aic8800_transport_scan(&transport,m.now+2000));run_scan();
-    assert(wifi.summary.status==7&&wifi.error==AIC8800_WIFI_STATUS_ERROR);wifi_fault();
+    assert(wifi.state==AIC8800_WIFI_SCAN_DONE&&wifi.summary.status==7&&!wifi.error);
+    idle();assert(aic8800_transport_take_scan(&transport,&summary)&&summary.status==7);final_status=0;
     restore_ready();drop_scan=1;assert(aic8800_transport_scan(&transport,m.now+2000));
     for(unsigned i=0;i<500&&wifi.state!=AIC8800_WIFI_WAITING;++i)step();
     assert(scan_count==1);m.now=wifi.command_deadline;step();assert(wifi.error==AIC8800_WIFI_TIME_ERROR);

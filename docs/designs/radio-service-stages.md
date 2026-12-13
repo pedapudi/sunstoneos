@@ -693,8 +693,9 @@ frames before parking the network. The module then shuts down in order.
 Enumeration, firmware loading and the scan need neither entropy qualification
 nor a WPA2 profile. Association needs keys, so entropy qualification and the
 credential (`ss_wifi_credential()` in `include/sunstone_wifi_credential.h`)
-gate that stage and the address stage after it. A session with no credential stops after the scan and
-returns normally; its result is the record up to `scanned`.
+gate that stage and the address stage after it. A measurement session with no credential stops after the scan and
+returns normally; its result is the record up to `scanned`. A serving station (stage limit 8) with no credential and no
+network file on the card idles without scanning until `wifi join` adds one ([Retries](#retries)).
 
 ## Registered return and admission limits
 
@@ -1379,7 +1380,7 @@ In the vendor FullMAC driver (`aic8800_fdrv/rwnx_msg_rx.c`), deauthentication, d
 
 SunstoneOS adds two checks beyond the vendor handler:
 
-1. **Ordinary-frame discard vs. EAPOL fault:** When `SM_DISCONNECT_IND` or `MM_CONNECTION_LOSS_IND` drops the link cleanly (`AIC8800_WIFI_LINK_DOWN`), `aic8800_data_observe` discards unsent or unconfirmed ordinary Ethernet frames and returns the data worker to idle so recovery can run. An EAPOL transmit interrupted by disconnect or an unsupported roam (`AIC8800_WIFI_LINK_UNRESOLVED`) still faults and retains the session.
+1. **Frame discard vs. unresolved link:** When `SM_DISCONNECT_IND` or `MM_CONNECTION_LOSS_IND` drops the link cleanly (`AIC8800_WIFI_LINK_DOWN`), `aic8800_data_observe` discards unsent or unconfirmed frames, EAPOL frames included (their handshake has failed with the link), and returns the data worker to idle so recovery can run. A transmit interrupted by an unsupported roam (`AIC8800_WIFI_LINK_UNRESOLVED`) still faults and retains the session.
 2. **Data-path stall classification:** When a held data frame expires after the stall probe (`AIC8800_PROBE_AFTER_MS`), if the firmware answered `MM_GET_STA_INFO_REQ` (`0x0075`) during that hold, the SDIO transport sets `data_link_lost` rather than faulting permanently. A chip that does not answer the probe still fails with `AIC8800_TRANSPORT_DATA_ERROR`.
 
 ### Teardown, application notification and recovery sequence
@@ -1387,6 +1388,55 @@ SunstoneOS adds two checks beyond the vendor handler:
 1. **Network teardown (`aic8800_netdev_link_down`, `net_link_down`):** Drops all receive-reordering windows (`reorder_reset`), stops DHCP without transmitting `DHCPRELEASE`, clears IPv4 address, netmask, gateway, DNS servers, pending DNS lookups, pending ICMP echoes, ARP entries (including queued packets), IPv4 reassembly buffers and control-ring frames. Open TCP and UDP sockets receive `SS_ST_ERROR` with `STCP_ERR_LINK_LOST` and wake their application tasks immediately; `task_receive` maps this code to `SUNSTONE_NET_LINK_LOST`. TCP listeners stay bound across recovery while unaccepted connections are closed. Socket close operations (`SUNSTONE_NET_CALL_CLOSE`, `NET_OP_CLOSE`) remain admitted while recovering; new socket or query operations fail fast with `SUNSTONE_NET_LINK_LOST`. `os_observe_wifi` publishes the `connecting`, `securing`, `online`, `link` and `addressed` state changes on `net/wifi0`.
 2. **Disconnect and key retirement (`board_radio` `recover_poll`):** Parks the network back to `MANAGEMENT`. If the firmware link is still up (data-path stall, `MM_PKTLOSS_IND` or self-triggered test), the owner issues `SM_DISCONNECT_REQ` (`0x1803`, reason 3) and waits for `AIC8800_WIFI_LINK_DOWN`. It then calls `a733_radio_session_retire_security` (skipping port close and pairwise key delete because the firmware station is gone, deleting every valid group key with `MM_KEY_DEL_REQ`, running `wpa_sm_deinit`, and zeroing PMK and supplicant memory) followed by `a733_radio_session_finish_security`.
 3. **Backoff and rejoin:** Backoff starts at one IEEE 802.11 beacon interval (`100 TU = 102.4 ms`) and doubles on each failed attempt (`102.4 ms`, `204.8 ms`, `409.6 ms`, ...), capped by the connect timeout and always bounded by the session and stage deadlines. The owner sleeps on `recover_backoff_until` in `event_work` with zero tick polling. The first attempt connects directly to the last BSSID and channel. If refused, timed out or interrupted mid-handshake, the next attempt runs a passive scan to rediscover the stored SSID and RSN element (handling channel changes or another AP in the ESS), rebuilds target and security parameters from `ss_wifi_credential()`, rearms the supplicant (`a733_radio_session_rearm_security`), immediately zeroes the owner PMK copy, completes the four-way handshake, and resumes the network (`a733_radio_session_resume_network`) to acquire a fresh DHCP lease or restore the static address.
+
+### Retries
+
+Network absence is a normal state, not a failure: the station retries every
+failure that leaves the device working, for as long as it serves. One machine
+(`recover_poll` in `apps/board/radio.c`) handles a lost link and every
+acquisition that ended without one (no configured network in a scan, a refused
+connection, a failed four-way handshake). It takes the module back to idle
+(link down, supplicant retired, PMK wiped), waits, scans again and joins. Only
+the loss of the device (an SDIO or firmware fault: a missing confirmation or
+indication, a malformed message, a security or data-path fault) or the
+station's end retains the module.
+
+The wait depends on what failed. The values are wpa_supplicant 2.12's
+(`~/.cache/sunstoneos/sources/radio/stacks/wpa_supplicant-2.12/wpa_supplicant/`):
+
+| Failure | Wait | Source |
+|---|---|---|
+| Lost link | 102.4 ms (one beacon interval), doubling per attempt to a shift of 6, capped at the association timeout | 802.11 beacon interval, 100 TU |
+| No configured network in the scan, never linked | 5 s, constant | `scan_interval`, `wpa_supplicant.c:6650` |
+| Refused connection | 100 ms, 500 ms, 1 s for the first three; a fourth counts as an authentication failure | `wpas_connection_failed`, `wpa_supplicant.c:9157-9175` |
+| Failed handshake, or link lost during it | 10, 20, 30, 60, 90, 120, 300 s as the count passes 1, 2, 3, 5, 10, 50 | `wpas_auth_failed`, `wpa_supplicant.c:9599-9611` |
+
+A completed handshake clears both failure counts (`wpa_supplicant.c:1264-1265`).
+A missing DHCP lease is not a failure: the address stage keeps asking, as
+lwIP's DHCP client does, and only a measurement stage (no serve) gives up.
+The supplicant's handshake bound or a disconnect during the handshake moves it
+to `AIC8800_SUPPLICANT_FAILED` (`drivers/net/aic8800_supplicant.c`), which
+drops further EAPOL frames and can be retired; `AIC8800_SUPPLICANT_FAULT`
+stays for internal faults. A scan confirmation with a nonzero status ends the
+scan with no results rather than faulting (`aic8800_wifi.c`, as
+`rwnx_rx_scanu_start_cfm` does).
+
+With no configured network (no credential in the radio asset and no network
+file on the card) the station waits in the backoff step with no timer and
+does not scan, as wpa_supplicant does not scan without an enabled network
+(`scan.c:1101`). `wifi join` and `wifi scan` work there: a join clears the
+wait and the failure counts and scans at once, and a scan runs while the
+station is idle.
+
+Every wait is the owner's timed block (`event_work`), so the owner keeps
+reporting to the supervisor while it waits. In a resident session the
+station's end is the lifetime deadline, so it retries until power is removed.
+In a returning or supervised session it is the startup deadline inside the
+session, and the station stops there and returns within the session's bound.
+`board_radio_state` carries the retry kind in bits 31:30 while recovering;
+the SSH shell puts that word in its failure record when its run's bound
+passes with the station still running (`apps/ssh-shell/main.c`,
+`wait_station`).
 
 ### Self-caused disconnect test option
 

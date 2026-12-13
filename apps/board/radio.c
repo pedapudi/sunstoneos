@@ -35,6 +35,19 @@ static uint32_t bluetooth_boot_baud(void)
     return os_bluetooth_boot_baud?os_bluetooth_boot_baud():0;
 }
 enum { STARTING,CONNECTING,SECURING,ONLINE,SCANNING,SCANNED,SHUTTING_DOWN,DOWN };
+/* The recovery machine's steps (recover_poll). */
+enum {
+    RECOVER_NONE,
+    RECOVER_PARK,
+    RECOVER_DISCONNECT,
+    RECOVER_RETIRE,
+    RECOVER_FINISH,
+    RECOVER_BACKOFF,
+    RECOVER_SCAN,
+    RECOVER_CONNECT,
+    RECOVER_SECURITY,
+    RECOVER_RESUME
+};
 #ifdef SUNSTONE_A733_RADIO_IRQ
 /* The network task runs in the owner's event-driven passes and serves the local and HTTP exchanges. Without the
  * radio's interrupt there is no network: a full station refuses its client (board_radio_client_poll). */
@@ -242,7 +255,10 @@ static int event_work(void *cookie)
     }
     r->event_caller_due=0;until=event_min(until,r->event_caller_limit);
     if(p->stop_requested)until=event_min(until,p->stop_deadline);
-    else if(!stopping&&!r->recover&&r->stage!=ONLINE&&r->stage!=SCANNED&&r->stage!=DOWN)until=event_min(until,r->config.startup_deadline_us);
+    /* The station's end before its network has started (poll_once): the lifetime in a resident session, the stage's end
+     * inside the session otherwise. Retries wait inside it. */
+    else if(!stopping&&!atomic_load_explicit(&r->network_started,memory_order_relaxed)&&
+            r->stage!=ONLINE&&r->stage!=SCANNED&&r->stage!=DOWN)until=event_min(until,r->config.startup_deadline_us);
     /* The address stage's bound wakes the owner itself; no DHCP retransmission has to come first. So does the serve
      * stage's end, which leaves the fence its bound before the startup deadline. */
     if(!stopping&&(r->stage==ONLINE||r->recover)&&r->config.address)
@@ -769,6 +785,7 @@ static uint64_t bounded_deadline(struct board_radio *r,uint64_t now,uint64_t dur
 {
     uint64_t end=r->session.deadline;
     if(end>r->config.startup_deadline_us)end=r->config.startup_deadline_us;
+    if(end<=now)return now; /* the caller's step is refused; the stage's own bound ends it */
     return duration<end-now?now+duration:end;
 }
 enum board_radio_result board_radio_external_failure(struct board_radio *r)
@@ -895,7 +912,8 @@ uint32_t board_radio_trail(const struct board_radio *r)
  * board_resident_stop_fail). Read from core 0 without the owner's cooperation, so a field can be one step stale. Bits:
  * 3:0 the board stage, 9:4 the platform stage, 13:10 the SDIO host state, 16:14 the card state, 17 card network
  * loading, 18 card network loaded, 19 failed, 20 PMIC ready, 21 scan started, 22 recovering, 27:23 the last wake
- * cause, 28 transport initialized, 29 network initialized. */
+ * cause, 28 transport initialized, 29 network initialized, 31:30 while recovering the wait's kind (RETRY_LINK 0,
+ * RETRY_NETWORK 1, RETRY_CONNECT 2, RETRY_AUTH 3; radio.c retry_wait_us). */
 uint32_t board_radio_state(const struct board_radio *r)
 {
     if(!r||!r->constructed)return 0;
@@ -908,7 +926,8 @@ uint32_t board_radio_state(const struct board_radio *r)
         card<<17|(atomic_load_explicit(&r->failed,memory_order_relaxed)?1u:0u)<<19|
         (atomic_load_explicit(&r->config.shared->pmic_ready,memory_order_relaxed)?1u:0u)<<20|
         (r->scan_started?1u:0u)<<21|(r->recover?1u:0u)<<22|SAT(r->wake_cause,5)<<23|
-        (r->session.transport.initialized?1u:0u)<<28|(r->session.netdev.initialized?1u:0u)<<29;
+        (r->session.transport.initialized?1u:0u)<<28|(r->session.netdev.initialized?1u:0u)<<29|
+        (r->recover?(uint32_t)(r->retry_kind&3u)<<30:0u);
 #undef SAT
 }
 static enum board_radio_result publish(struct board_radio *r,enum board_radio_result result)
@@ -1397,12 +1416,11 @@ static enum board_radio_result address_poll(struct board_radio *r,uint64_t now)
     if(!r->address_offline){
 #ifdef SUNSTONE_A733_RADIO_IRQ
         /* The client has closed its sockets before data_done; the park below stops the network task's passes.
-         * A stage that ends without its lease fails. A service that ends while the network takes its lease again after
-         * a link recovery does not: a re-join from the shell loses the shell's own connection with the link
-         * (net_link_down), the service finishes with its last connection, and its end is fenced like any other. In run
+         * A measurement stage that ends without its lease fails. A serve stage does not: lwIP's DHCP client never gives
+         * up (it retries at 1, 2, 4, ... 32 s, then every 60 s; dhcp.c DHCP_REQUEST_BACKOFF_SEQUENCE), so a serve
+         * stage without a lease is a network without a DHCP answer yet, and its end is fenced like any other. In run
          * bbd48ecd the station had re-associated and sent its DHCP discover when this failed it. */
-        const int leasing=r->config.serve&&r->recover_count&&!r->recover_restored_us;
-        if(!net_address(r->session.netdev.net)&&!leasing){address_record(r,0);return retain(r);}
+        if(!net_address(r->session.netdev.net)&&!r->config.serve){address_record(r,0);return retain(r);}
         if (r->config.serve) {
             net_ssh_discovery_stop(r->session.netdev.net);
             r->session.netdev.next = 0;
@@ -1540,6 +1558,14 @@ static int serve_query(struct sunstone_net_call *c,struct aic8800_netdev *d,int 
     if(d->net)net_query_cancel(d->net,q);
     return 1;
 }
+#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
+/* A survey (wifi scan) takes the scanner only while no join needs it: online, or waiting between attempts. */
+static int scan_idle(const struct board_radio *r)
+{
+    return r->session.transport.initialized&&r->session.wifi.state==AIC8800_WIFI_READY&&
+        ((r->stage==ONLINE&&!r->recover)||r->recover==RECOVER_BACKOFF);
+}
+#endif
 static void owner_calls(struct board_radio *r,int live)
 {
     /* Terminal state closes producer admission in the same exchange that takes
@@ -1569,7 +1595,7 @@ static void owner_calls(struct board_radio *r,int live)
                     live_survey=NULL;
                     done=result=1;
                 }
-            }else if(!network||!r->config.serve||live_survey)done=1;
+            }else if(!r->config.serve||live_survey||!scan_idle(r))done=1;
             else {
                 const uint64_t now=sunstone_deadline_now_us();
                 uint64_t deadline=now+r->config.scan_timeout_us;
@@ -1582,10 +1608,15 @@ static void owner_calls(struct board_radio *r,int live)
             }
         }else if(c->op==SUNSTONE_NET_CALL_WIFI_UPDATE){
             done=1;
-            if(r->config.serve&&r->session.netdev.initialized)
+            if(r->config.serve&&live>=0&&r->session.transport.initialized)
                 result=wifi_update(r,c->wifi_update);
         }
 #endif
+        else if(c->op==SUNSTONE_NET_CALL_END_SERVE&&live>=0){
+            /* Online, the address stage fences the network; offline, recovery ends at its idle point. */
+            done=1;
+            if(r->config.serve){r->serve_ended=true;result=1;r->event_ready=1;}
+        }
         else if(c->op==SUNSTONE_NET_CALL_ENTROPY){
             while(c->entropy_done<c->entropy_bytes&&os_ce_entropy_bytes){
                 size_t n=c->entropy_bytes-c->entropy_done;if(n>4u)n=4u;
@@ -1627,9 +1658,6 @@ static void owner_calls(struct board_radio *r,int live)
             case SUNSTONE_NET_CALL_UNDISCOVER_SSH:
                 net_ssh_discovery_stop(d->net);
                 result = 1;
-                break;
-            case SUNSTONE_NET_CALL_END_SERVE:
-                if(r->config.serve){r->serve_ended=true;result=1;}
                 break;
             case SUNSTONE_NET_CALL_LISTEN:
                 s=net_tcp_listen(d->net,c->port,&o,c->backlog);
@@ -1761,27 +1789,33 @@ static int task_ready(struct board_radio *r)
     return !r->net_wait||!ss_sock_wait_prepare(&r->net_sock,r->net_wait);
 }
 #endif
-/* Link-loss recovery (docs/designs/radio-service-stages.md).
- * Backoff starts at one IEEE 802.11 beacon interval (100 TU = 102.4 ms) and doubles
- * per failed attempt, capped at the association timeout and always bounded by the
- * session and stage deadlines. */
+/* Recovery (docs/designs/radio-service-stages.md, "Retries"). One machine retries a lost link and every acquisition
+ * that ended without one: no configured network in a scan, a refused connection, a failed handshake. It takes the
+ * module back to idle (link down, supplicant retired), waits, scans again and joins. Only a lost device (an SDIO or
+ * firmware fault: a missing confirmation or indication, a malformed message) or the station's end retains the module.
+ * The wait depends on what failed (retry_wait_us):
+ * - RETRY_LINK, a lost link: one IEEE 802.11 beacon interval (100 TU = 102.4 ms), doubling per failed attempt up to a
+ *   shift of 6 (6.55 s), capped at the association timeout. The link was up a moment ago.
+ * - RETRY_NETWORK, no configured network in the scan of a station that has had no link: wpa_supplicant 2.12's
+ *   scan_interval, 5 s, without increase (wpa_supplicant.c:6650).
+ * - RETRY_CONNECT, a refused connection: wpas_connection_failed's 100 ms, 500 ms and 1 s for the first three
+ *   consecutive failures (wpa_supplicant.c:9166-9175); a fourth counts as an authentication failure (:9157-9160).
+ * - RETRY_AUTH, a failed handshake or a link lost during it (wpa_supplicant's WRONG_KEY, events.c:5149):
+ *   wpas_auth_failed's temporary disable, 10, 20, 30, 60, 90, 120 and 300 s as the count passes 1, 2, 3, 5, 10 and 50
+ *   (wpa_supplicant.c:9599-9611). It keeps a wrong passphrase from being tried every few seconds.
+ * A completed handshake clears both counts, as wpa_supplicant does on COMPLETED (wpa_supplicant.c:1264-1265). With no
+ * configured network the station waits for one (wifi join) and does not scan, as wpa_supplicant does not scan without an
+ * enabled network (scan.c:1101). Every wait is the owner's timed block (event_work), so the owner keeps reporting. */
 #define RECOVER_BEACON_US 102400u
-enum {
-    RECOVER_NONE,
-    RECOVER_PARK,
-    RECOVER_DISCONNECT,
-    RECOVER_RETIRE,
-    RECOVER_FINISH,
-    RECOVER_BACKOFF,
-    RECOVER_SCAN,
-    RECOVER_CONNECT,
-    RECOVER_SECURITY,
-    RECOVER_RESUME
-};
+enum { RETRY_LINK, RETRY_NETWORK, RETRY_CONNECT, RETRY_AUTH };
+/* A step's deadline: inside the session, the address stage's bound, and before the network has started the station's
+ * end (the lifetime in a resident session, the stage's end otherwise). */
 static uint64_t recover_deadline(const struct board_radio *r,uint64_t now,uint64_t duration)
 {
     uint64_t end=r->session.deadline;
     if(r->config.address&&r->operation_deadline&&end>r->operation_deadline)end=r->operation_deadline;
+    if(!atomic_load_explicit(&r->network_started,memory_order_relaxed)&&end>r->config.startup_deadline_us)
+        end=r->config.startup_deadline_us;
     if(end<=now)return now;
     return duration<end-now?now+duration:end;
 }
@@ -1789,26 +1823,65 @@ static uint64_t recover_connect_span(const struct board_radio *r)
 {
     return r->config.connect_timeout_us?r->config.connect_timeout_us:r->config.association_timeout_us;
 }
-static void recover_schedule_backoff(struct board_radio *r,uint64_t now)
+static uint64_t retry_wait_us(struct board_radio *r,unsigned kind)
 {
+    if(kind==RETRY_NETWORK)return UINT64_C(5000000);
+    if(kind==RETRY_CONNECT){
+        static const uint32_t first[]={100000u,500000u,1000000u};
+        if(r->conn_failures<UINT8_MAX)++r->conn_failures;
+        if(r->conn_failures<=3u)return first[r->conn_failures-1u];
+        kind=RETRY_AUTH;
+    }
+    if(kind==RETRY_AUTH){
+        if(r->auth_failures<UINT8_MAX)++r->auth_failures;
+        const unsigned n=r->auth_failures;
+        return UINT64_C(1000000)*(n>50u?300u:n>10u?120u:n>5u?90u:n>3u?60u:n>2u?30u:n>1u?20u:10u);
+    }
     const unsigned shift=r->recover_attempts<6u?r->recover_attempts:6u;
     uint64_t wait=(uint64_t)RECOVER_BEACON_US<<shift;
     const uint64_t cap=recover_connect_span(r);
-    if(cap&&wait>cap)wait=cap;
-    r->recover_backoff_until=recover_deadline(r,now,wait);
+    return cap&&wait>cap?cap:wait;
+}
+/* The attempt failed as kind says: rescan after its wait. A missed network after a lost link keeps the link's wait. */
+static void recover_failed(struct board_radio *r,unsigned kind)
+{
+    if(r->recover_attempts<255u)++r->recover_attempts;
+    r->recover_rescan=1;
+    r->retry_kind=(uint8_t)(kind==RETRY_NETWORK&&atomic_load_explicit(&r->network_started,memory_order_relaxed)?
+        RETRY_LINK:kind);
+}
+static void recover_schedule_backoff(struct board_radio *r,uint64_t now)
+{
+    r->recover_backoff_until=recover_deadline(r,now,retry_wait_us(r,r->retry_kind));
     r->recover_step_deadline=0;
     r->recover=RECOVER_BACKOFF;
     r->stage=CONNECTING;
+}
+/* Whether a network is configured: the session's credential, or a profile on the card (apps/os/wifi_card.c). */
+static int station_configured(void)
+{
+#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
+    return !os_wifi_credential_empty()||os_wifi_card_profiles()>0;
+#else
+    return 1;
+#endif
 }
 static void recover_begin(struct board_radio *r,uint64_t now)
 {
     r->recover_started_us=now;r->recover_restored_us=0;
     r->recover_attempts=0;r->recover_rescan=0;r->recover_backoff_until=0;r->recover_step_deadline=0;
+    r->retry_kind=RETRY_LINK;
 #if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
     if(os_wifi_card_active()&&os_wifi_credential_empty())r->recover_rescan=1;
 #endif
     r->station_asking=0;r->sample_due=0;
     r->recover=RECOVER_PARK;r->stage=CONNECTING;
+}
+/* Leaves recovery at the idle point once the serve stage has ended: no link, the network parked or never started. */
+static enum board_radio_result recover_end(struct board_radio *r)
+{
+    r->recover=RECOVER_NONE;r->recover_backoff_until=0;r->recover_step_deadline=0;
+    r->stage=SCANNED;report_progress(r);return publish(r,BOARD_RADIO_SCANNED);
 }
 #if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN) && defined(SUNSTONE_A733_RADIO_IRQ)
 static int wifi_update(struct board_radio *r, const struct os_wifi_update *update)
@@ -1818,6 +1891,9 @@ static int wifi_update(struct board_radio *r, const struct os_wifi_update *updat
         if(!r->recover){
             (void)a733_radio_session_link_down(&r->session);
             recover_begin(r,sunstone_deadline_now_us());
+        }else if(r->recover==RECOVER_BACKOFF){
+            /* A new network ends the wait for the old one, and its failures are its own. */
+            r->recover_backoff_until=0;r->conn_failures=0;r->auth_failures=0;
         }
         r->recover_rescan=1;
         r->event_ready=1;
@@ -1862,6 +1938,16 @@ static void recover_retry_if_idle(struct board_radio *r)
     (void)r;
 #endif
 }
+/* Takes the link down for the next attempt, from any state that holds one. */
+static enum board_radio_result recover_disconnect(struct board_radio *r,uint64_t now)
+{
+    const uint64_t dl=recover_deadline(r,now,recover_connect_span(r));
+    if(dl<=now)return retain(r);
+    if(a733_radio_session_disconnect(&r->session,3u,dl)){
+        r->recover_step_deadline=dl;r->recover=RECOVER_DISCONNECT;
+    }else recover_retry_if_idle(r);
+    return publish(r,BOARD_RADIO_PENDING);
+}
 static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,enum a733_radio_session_result result)
 {
     if(r->config.address)address_refill(r);
@@ -1874,14 +1960,8 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
     case RECOVER_PARK:
         if(result==A733_SESSION_NETWORK&&!a733_radio_session_park_network(&r->session))
             return publish(r,BOARD_RADIO_PENDING);
-        if(r->session.wifi.link!=AIC8800_WIFI_LINK_DOWN){
-            const uint64_t dl=recover_deadline(r,now,recover_connect_span(r));
-            if(dl<=now)return retain(r);
-            if(a733_radio_session_disconnect(&r->session,3u,dl)){
-                r->recover_step_deadline=dl;r->recover=RECOVER_DISCONNECT;
-            }else recover_retry_if_idle(r);
-            return publish(r,BOARD_RADIO_PENDING);
-        }
+        if(r->session.wifi.link==AIC8800_WIFI_LINK_UNRESOLVED)return retain(r);
+        if(r->session.wifi.link!=AIC8800_WIFI_LINK_DOWN)return recover_disconnect(r,now);
         r->session.transport.data_link_lost=0;r->session.wifi.pktloss_detected=0;
         r->recover=RECOVER_RETIRE;
         /* fall through */
@@ -1923,8 +2003,12 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
         return publish(r,BOARD_RADIO_PENDING);
     case RECOVER_BACKOFF:
         if(result!=A733_SESSION_MANAGEMENT)return publish(r,BOARD_RADIO_PENDING);
+        if(r->serve_ended)return recover_end(r);
         if(now<r->recover_backoff_until)return publish(r,BOARD_RADIO_PENDING);
         r->recover_backoff_until=0;
+        /* No configured network: idle until wifi join (wifi_update) wakes the owner. */
+        if(r->config.associate&&!station_configured()){r->retry_kind=RETRY_NETWORK;return publish(r,BOARD_RADIO_PENDING);}
+        if(r->config.associate&&!r->recover_rescan&&!assoc_build(r))r->recover_rescan=1; /* the profile was forgotten */
         if(r->recover_rescan&&r->config.associate){
             r->cand_found=0;r->cand_rsn_bytes=0;r->cand_kbit=0;
             const uint64_t span=r->config.scan_timeout_us?r->config.scan_timeout_us:r->config.association_timeout_us;
@@ -1935,7 +2019,6 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
             }else recover_retry_if_idle(r);
             return publish(r,BOARD_RADIO_PENDING);
         }
-        if(r->config.associate&&!assoc_build(r))return retain(r);
         {
             const uint64_t dl=recover_deadline(r,now,recover_connect_span(r));
             if(dl<=now)return retain(r);
@@ -1950,7 +2033,7 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
         {
             struct aic8800_wifi_scan_summary summary;
             if(!a733_radio_session_take_scan(&r->session,&summary))return publish(r,BOARD_RADIO_PENDING);
-            if(r->cand_found&&assoc_build(r)){
+            if(!r->serve_ended&&r->cand_found&&assoc_build(r)){
                 const uint64_t dl=recover_deadline(r,now,recover_connect_span(r));
                 if(dl<=now)return retain(r);
                 if(a733_radio_session_connect(&r->session,&r->config.target,dl)){
@@ -1958,8 +2041,7 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
                     return publish(r,BOARD_RADIO_PENDING);
                 }
             }
-            if(r->recover_attempts<255u)++r->recover_attempts;
-            r->recover_rescan=1;
+            recover_failed(r,RETRY_NETWORK);
             recover_schedule_backoff(r,now);
         }
         return publish(r,BOARD_RADIO_PENDING);
@@ -1967,6 +2049,11 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
         if(now>=r->recover_step_deadline)return retain(r);
         if(result!=A733_SESSION_MANAGEMENT)return publish(r,BOARD_RADIO_PENDING);
         if(r->session.wifi.link==AIC8800_WIFI_LINK_UNRESOLVED)return retain(r);
+        if(r->serve_ended&&r->session.wifi.state==AIC8800_WIFI_READY&&
+           (r->session.wifi.link==AIC8800_WIFI_SECURITY_PENDING||r->session.wifi.link==AIC8800_WIFI_ASSOCIATED_OPEN)){
+            if(r->config.associate)wipe_pmk(r);
+            return recover_disconnect(r,now);
+        }
         if(r->session.wifi.link==AIC8800_WIFI_SECURITY_PENDING){
             const uint64_t dl=recover_deadline(r,now,r->config.security_timeout_us);
             if(dl<=now)return retain(r);
@@ -1981,6 +2068,7 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
         }
         if(r->session.wifi.link==AIC8800_WIFI_ASSOCIATED_OPEN){
             if(a733_radio_session_authorize_open(&r->session,r->config.target.connection_authority)){
+                r->conn_failures=0;r->auth_failures=0;
                 r->recover_step_deadline=0;r->recover=RECOVER_RESUME;
 #ifdef SUNSTONE_A733_RADIO_IRQ
                 r->event_ready=1;
@@ -1990,8 +2078,7 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
         }
         if(r->session.wifi.link==AIC8800_WIFI_LINK_DOWN&&r->session.wifi.state==AIC8800_WIFI_READY){
             if(r->config.associate)wipe_pmk(r);
-            if(r->recover_attempts<255u)++r->recover_attempts;
-            r->recover_rescan=1;
+            recover_failed(r,RETRY_CONNECT);
             recover_schedule_backoff(r,now);
         }
         return publish(r,BOARD_RADIO_PENDING);
@@ -2000,25 +2087,20 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
         if(result!=A733_SESSION_MANAGEMENT)return publish(r,BOARD_RADIO_PENDING);
         if(r->session.wifi.link==AIC8800_WIFI_LINK_UNRESOLVED)return retain(r);
         if(r->session.wifi.link==AIC8800_WIFI_LINK_DOWN){
-            if(r->recover_attempts<255u)++r->recover_attempts;
-            r->recover_rescan=1;r->recover_step_deadline=0;
+            recover_failed(r,RETRY_AUTH);
+            r->recover_step_deadline=0;
             r->recover=RECOVER_RETIRE;
 #ifdef SUNSTONE_A733_RADIO_IRQ
             r->event_ready=1;
 #endif
             return publish(r,BOARD_RADIO_PENDING);
         }
-        if(now>=r->recover_step_deadline){
-            if(r->recover_attempts<255u)++r->recover_attempts;
-            r->recover_rescan=1;
-            const uint64_t dl=recover_deadline(r,now,recover_connect_span(r));
-            if(dl<=now)return retain(r);
-            if(a733_radio_session_disconnect(&r->session,3u,dl)){
-                r->recover_step_deadline=dl;r->recover=RECOVER_DISCONNECT;
-            }else recover_retry_if_idle(r);
-            return publish(r,BOARD_RADIO_PENDING);
+        if(now>=r->recover_step_deadline||r->serve_ended||r->session.supplicant.state==AIC8800_SUPPLICANT_FAILED){
+            if(!r->serve_ended)recover_failed(r,RETRY_AUTH);
+            return recover_disconnect(r,now);
         }
         if(r->session.wifi.link==AIC8800_WIFI_SECURED&&r->session.supplicant.state==AIC8800_SUPPLICANT_AUTHORIZED){
+            r->conn_failures=0;r->auth_failures=0;
             r->recover_step_deadline=0;r->recover=RECOVER_RESUME;
 #ifdef SUNSTONE_A733_RADIO_IRQ
             r->event_ready=1;
@@ -2027,6 +2109,17 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
         return publish(r,BOARD_RADIO_PENDING);
     case RECOVER_RESUME:
         if(result!=A733_SESSION_MANAGEMENT)return publish(r,BOARD_RADIO_PENDING);
+        if(!r->session.netdev.initialized){
+            /* The network has never started: the initial path's authorized branch starts it and takes the address
+             * stage's bound from there. */
+            r->recover=RECOVER_NONE;r->recover_attempts=0;r->recover_rescan=0;r->recover_step_deadline=0;
+            r->address_started=0;r->operation_deadline=recover_deadline(r,now,r->config.security_timeout_us);
+            r->stage=SECURING;
+#ifdef SUNSTONE_A733_RADIO_IRQ
+            r->event_ready=1;
+#endif
+            return publish(r,BOARD_RADIO_PENDING);
+        }
         if(!a733_radio_session_resume_network(&r->session)){
             recover_retry_if_idle(r);
             return publish(r,BOARD_RADIO_PENDING);
@@ -2041,6 +2134,17 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
     default:
         return retain(r);
     }
+}
+/* An acquisition of the initial path that ended without a link: recovery takes the module back to idle and retries
+ * after the wait kind sets. */
+static enum board_radio_result acquire_retry(struct board_radio *r,uint64_t now,enum a733_radio_session_result result,
+    unsigned kind)
+{
+    recover_begin(r,now);
+    recover_failed(r,kind);
+    /* Before the address stage the station's end bounds recovery (recover_deadline reads it as the address bound). */
+    if(!r->address_started)r->operation_deadline=r->config.startup_deadline_us;
+    return recover_poll(r,now,result);
 }
 static enum board_radio_result poll_once(struct board_radio *r);
 /* One owner pass; the event build also counts the pass and its time (struct a733_radio_phase). */
@@ -2224,6 +2328,8 @@ static enum board_radio_result poll_once(struct board_radio *r)
 #if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
         if(r->config.associate&&os_wifi_card_loading())return publish(r,BOARD_RADIO_PENDING);
 #endif
+        /* No configured network: no scan; recovery idles until one is joined. */
+        if(r->config.associate&&!station_configured())return acquire_retry(r,now,result,RETRY_NETWORK);
         uint64_t deadline=bounded_deadline(r,now,r->config.scan_timeout_us);
         if(a733_radio_session_scan(&r->session,deadline)){
             r->scan_started=1;r->operation_deadline=deadline;r->stage=SCANNING;
@@ -2237,10 +2343,12 @@ static enum board_radio_result poll_once(struct board_radio *r)
             if(r->stage==SCANNED)return publish(r,BOARD_RADIO_SCANNED);
         }
     }else if(r->stage==STARTING&&r->config.associate){
-        if(!r->cand_found)return retain(r); /* no scan result carried the credential's SSID with a usable RSN element */
+        if(r->serve_ended){r->stage=SCANNED;report_progress(r);return publish(r,BOARD_RADIO_SCANNED);}
+        /* No scan result carried a configured SSID with a usable RSN element, or the profile went: scan again. */
+        if(!r->cand_found)return acquire_retry(r,now,result,RETRY_NETWORK);
         if(!os_ce_entropy_ready())return publish(r,BOARD_RADIO_PENDING);
         r->assoc.stage=2;r->assoc.flags|=16u;
-        if(!assoc_build(r))return retain(r);
+        if(!assoc_build(r))return acquire_retry(r,now,result,RETRY_NETWORK);
         uint64_t deadline=bounded_deadline(r,now,r->config.connect_timeout_us);
         if(a733_radio_session_connect(&r->session,&r->config.target,deadline)){
             r->operation_deadline=deadline;r->stage=CONNECTING;r->assoc.stage=3;r->assoc.ms_connect=(uint32_t)(now/1000u)&0xffffu;
@@ -2259,13 +2367,26 @@ static enum board_radio_result poll_once(struct board_radio *r)
                 r->operation_deadline=deadline;r->stage=SECURING;r->assoc.stage=5;
                 if(r->config.associate)wipe_pmk(r);
             }
+        }else if(r->session.wifi.link==AIC8800_WIFI_LINK_DOWN){
+            /* The access point refused the connection. */
+            if(r->session.wifi.state!=AIC8800_WIFI_READY)return publish(r,BOARD_RADIO_PENDING);
+            if(r->config.associate)wipe_pmk(r);
+            return acquire_retry(r,now,result,RETRY_CONNECT);
         }else if(r->session.wifi.link!=AIC8800_WIFI_CONNECTING)return retain(r);
         if(r->session.wifi.link==AIC8800_WIFI_SECURITY_PENDING&&r->assoc.stage<4)r->assoc.stage=4;
     }else if(r->stage==SECURING){
-        if(now>=r->operation_deadline||r->session.supplicant.state==AIC8800_SUPPLICANT_FAULT){
+        if(r->session.supplicant.state==AIC8800_SUPPLICANT_FAULT||(r->address_started&&now>=r->operation_deadline)){
             if(r->address_started)address_record(r,now>=r->operation_deadline?AIC8800_ADDRESS_DEADLINE:0u);
             return retain(r);
         }
+        /* The handshake failed (its bound, the supplicant's failure, or the access point's disconnection, which is how
+         * a wrong passphrase ends), or the link went before the network started. */
+        const int authorized=r->session.wifi.link==AIC8800_WIFI_SECURED&&
+            r->session.supplicant.state==AIC8800_SUPPLICANT_AUTHORIZED;
+        if(!authorized&&(now>=r->operation_deadline||r->session.supplicant.state==AIC8800_SUPPLICANT_FAILED||
+           (r->session.wifi.link!=AIC8800_WIFI_SECURITY_PENDING&&r->session.wifi.link!=AIC8800_WIFI_SECURED)))
+            return acquire_retry(r,now,result,r->address_started?RETRY_LINK:RETRY_AUTH);
+        if(authorized){r->conn_failures=0;r->auth_failures=0;}
         if(r->config.associate){
             if(r->session.wifi.link==AIC8800_WIFI_SECURED&&r->session.supplicant.state==AIC8800_SUPPLICANT_AUTHORIZED){
                 /* Authorized. The trace keeps the slowest confirmation. Without the address stage this is the end. */

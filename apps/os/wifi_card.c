@@ -53,6 +53,7 @@ int os_wifi_card_begin(void)
 }
 int os_wifi_card_loading(void) { return atomic_load_explicit(&state, memory_order_acquire) == LOADING; }
 int os_wifi_card_active(void) { return atomic_load_explicit(&state, memory_order_acquire) == LOADED; }
+int os_wifi_card_profiles(void) { return os_wifi_card_active() ? count : 0; }
 
 static int read_profiles(struct fat32 *v, uint32_t directory, const struct os_large_device *device,
                          struct network **out, int *used)
