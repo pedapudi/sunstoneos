@@ -39,7 +39,7 @@ PREAMBLE = r'''
 #undef SUNSTONE_CRUMB_HERE
 #define SUNSTONE_CRUMB_HERE() ((const void *)0x1234)
 static int requested, failing;
-int os_cpu_return_requested(void){return requested;}
+int os_stop_requested(void){return requested;}
 int os_cpu_return_failing(void){return failing;}
 static unsigned notified;
 static void xTaskNotifyGive(void *p){assert(p);++notified;}
@@ -111,7 +111,7 @@ static _Atomic uint64_t read_closed_us;
 static uint64_t model_now=10,return_deadline=UINT64_MAX;
 static uint64_t now_us(void){return model_now;}
 static uint64_t sunstone_deadline_now_us(void){return now_us();}
-static uint64_t os_cpu_return_deadline_us(void){return return_deadline;}
+static uint64_t os_stop_deadline_us(void){return return_deadline;}
 static void sd_pause(void){model_now+=OS_SD_PAUSE_US;}
 static void os_application_wake_main(void){}
 static int opened=1;
@@ -201,8 +201,8 @@ def main():
     loader=(ROOT/'apps/os/large_load.c').read_text()
     start=function(loader,'os_large_start')
     assert start.index('os_sd_quiesce_register') < start.index('os_guarded_task_create_affinity')
-    assert 'os_cpu_return_requested()' in function(owner,'post')
-    assert 'os_cpu_return_requested()' in function(owner,'start')
+    assert 'os_stop_requested()' in function(owner,'post')
+    assert 'os_stop_requested()' in function(owner,'start')
     assert 'owner_quiesce_step()' in function(owner,'owner_main')
     # Extract the shared close body after the conditional public function name.
     a=native.index('/* Restore the clock, the pins and the rail when the last region has loaded. */')

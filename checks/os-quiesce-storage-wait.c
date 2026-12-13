@@ -46,8 +46,8 @@ static atomic_uint close_proven;
 static struct device_memory_lease descriptor_lease;
 static struct device_memory_pool descriptor_pool={.initialized=1};
 static uint64_t now_us(void){return clock_us;}
-static uint64_t os_cpu_return_deadline_us(void){return closing;}
-static int os_cpu_return_requested(void){return requested;}
+static uint64_t os_stop_deadline_us(void){return closing;}
+static int os_stop_requested(void){return requested;}
 static int board_live(void *p){(void)p;return 1;}
 static int in_region(const uint8_t *p,size_t n){(void)p;(void)n;return 1;}
 static int write_fail(unsigned s,enum a733_mmc_platform_result r,uint64_t b,uint32_t n)

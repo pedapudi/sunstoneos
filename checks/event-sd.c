@@ -30,7 +30,7 @@ int os_large_reads_card(void){return loader_reads;}
 /* The refused-open case (mode 14) requests the CPU return after the first storage call has passed its own check and
  * before the owner's open: the first check answers no, every later one yes. */
 static unsigned return_checks;
-static int os_cpu_return_requested(void){return mode==14&&++return_checks>1;}
+static int os_stop_requested(void){return mode==14&&++return_checks>1;}
 static struct { struct { atomic_uint pmic_ready; } shared; } providers;
 static _Atomic(TaskHandle_t) pmic_waiter;
 static struct a733_mmc_platform platform;

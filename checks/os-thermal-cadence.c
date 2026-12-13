@@ -34,7 +34,7 @@ int board_live(void *v){(void)v;return 1;}
 uint32_t board_live_refusal(void){return 0;}
 /* This fixture measures normal service cadence before any return claim. The
  * real registry must leave thermal faults on their ordinary board-fail path. */
-int os_cpu_return_requested(void){return 0;}
+int os_stop_requested(void){return 0;}
 int os_cpu_return_failing(void){return 0;}
 int os_application_deadline(void){return 1;}
 unsigned os_application_activity_generation(void){return 7;}

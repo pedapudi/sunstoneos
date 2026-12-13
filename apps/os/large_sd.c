@@ -166,7 +166,7 @@ static uint64_t now_us(void)
  * A return request closes admission even before that bound is published. */
 static uint64_t sd_deadline(uint64_t deadline)
 {
-    uint64_t closing=os_cpu_return_deadline_us();
+    uint64_t closing=os_stop_deadline_us();
     if(closing&&closing<deadline)deadline=closing;
     return deadline;
 }
@@ -182,12 +182,12 @@ static uint64_t read_attempt_us(uint32_t blocks, uint32_t block_bytes)
 }
 static int sd_time_left(uint64_t deadline)
 {
-    if(os_cpu_return_requested()&&!os_cpu_return_deadline_us())return 0;
+    if(os_stop_requested()&&!os_stop_deadline_us())return 0;
     return now_us()<sd_deadline(deadline);
 }
 static int sd_admission(void)
 {
-    if(os_cpu_return_requested())return 0;
+    if(os_stop_requested())return 0;
     return 1;
 }
 static void sd_pause(void)
@@ -609,7 +609,7 @@ static int sd_read(void *unused, uint64_t sector, uint32_t count, uint8_t *out)
 {
     (void)unused;
 #ifndef OS_SD_WRITE
-    if(os_cpu_return_requested())return 0;
+    if(os_stop_requested())return 0;
 #endif
     if (!count || count > buffer_bytes / 512u || sector + count > card.sectors) return 0;
     uint8_t *dma = buffers + SD_BOUNCE_BUFFER * buffer_bytes;
@@ -621,7 +621,7 @@ static int sd_submit(void *unused, uint64_t sector, uint32_t count, uint8_t *dma
 {
     (void)unused;
 #ifndef OS_SD_WRITE
-    if(os_cpu_return_requested())return 0;
+    if(os_stop_requested())return 0;
 #endif
     if (!count || count > buffer_bytes / 512u || sector + count > card.sectors) return 0;
     enum a733_mmc_platform_result r;
@@ -698,7 +698,7 @@ const struct os_large_device *os_large_device(void)
 {
 #ifndef OS_SD_WRITE
     unsigned state=SD_UNOPENED;
-    if(os_cpu_return_requested()||!atomic_compare_exchange_strong_explicit(&storage_state,&state,SD_OPENING,memory_order_acq_rel,memory_order_acquire))return NULL;
+    if(os_stop_requested()||!atomic_compare_exchange_strong_explicit(&storage_state,&state,SD_OPENING,memory_order_acq_rel,memory_order_acquire))return NULL;
 #endif
     if (!os_large_sd_declared() || opened) return DIAGP(1, opened);
 #ifndef OS_SD_WRITE

@@ -323,7 +323,7 @@ static int owner_quiesce_step(void)
 /* A CPU return requested before the first storage call's open prevents the open's first hardware access. */
 static int owner_open_allowed(void)
 {
-    if(!os_cpu_return_requested())return 1;
+    if(!os_stop_requested())return 1;
     atomic_store_explicit(&storage_state,SD_CLOSED,memory_order_release);
     os_quiesce_complete(&storage_quiesce);return 0;
 }
@@ -459,7 +459,7 @@ static void wait_request(struct request *r)
 static int post(_Atomic(struct request *) *slot, struct request *r, int wait)
 {
     atomic_fetch_add(&posting,1);
-    if(atomic_load(&closed)||os_cpu_return_requested()){
+    if(atomic_load(&closed)||os_stop_requested()){
         atomic_fetch_sub_explicit(&posting,1,memory_order_release);return 0;
     }
     atomic_fetch_or(&caller_core_mask, 1u << portGET_CORE_ID());
@@ -520,7 +520,7 @@ static int wait_ready(void)
  * before the open has finished waits for its result. */
 static int start(void)
 {
-    if(os_cpu_return_requested())return 0;
+    if(os_stop_requested())return 0;
     unsigned state=SD_UNOPENED;
     if(atomic_compare_exchange_strong_explicit(&storage_state,&state,SD_STARTING,memory_order_acq_rel,memory_order_acquire))
         xTaskNotifyGive(owner);

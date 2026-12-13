@@ -47,7 +47,7 @@ static struct provider_container {struct a733_native_usb shared;} *provider_page
 static unsigned closing,failing,granted=1,fatal,parked,starts,hardware,ready,runs;
 static uint32_t fatal_site,fatal_value;
 static jmp_buf ending;
-int os_cpu_return_requested(void){return closing;}
+int os_stop_requested(void){return closing;}
 int os_cpu_return_failing(void){return failing;}
 static int board_live(void *p){(void)p;return 1;}
 static int os_granted(unsigned mask){assert(mask==64);return granted;}

@@ -56,12 +56,12 @@ int board_radio_profile_runtime(struct board_radio_profile *o, const struct boar
 { (void)o; (void)i; (void)s; (void)d; ABSENT("radio profile"); }
 
 /* The returning lifetime's units (apps/os/cpu-return*.c) are not linked: the virtual board's scenarios run the supervised
- * and resident lifetimes, whose paths test os_returning() or os_cpu_return_requested() before any other entry. */
+ * and resident lifetimes, whose paths test os_returning() or os_stop_requested() before any other entry. */
 #include "../../apps/os/cpu-return.h"
 uint32_t os_cpu_return_entry_refusal;
-int os_cpu_return_requested(void) { return 0; }
+int os_stop_requested(void) { return 0; }
 int os_cpu_return_failing(void) { return 0; }
-uint64_t os_cpu_return_deadline_us(void) { return 0; }
+uint64_t os_stop_deadline_us(void) { return 0; }
 int os_cpu_return_pmic_fault(uint32_t site,uint32_t value,const void *caller)
 { (void)site;(void)value;(void)caller;return 0; }
 uint64_t os_cpu_return_cutoff(void) { return UINT64_MAX; }

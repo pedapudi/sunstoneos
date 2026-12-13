@@ -59,9 +59,9 @@ def main():
     passed,log=run('current',helpers);assert passed,log;print(log.strip())
     mutations={
         'no-shared-deadline':helpers.replace('if(closing&&closing<deadline)deadline=closing;','(void)closing;'),
-        'retry-after-return':helpers.replace('if(os_cpu_return_requested())return 0;',''),
+        'retry-after-return':helpers.replace('if(os_stop_requested())return 0;',''),
         'poll-after-expiry':helpers.replace('if(!sd_time_left(config.lifetime_deadline_us)){d->r=A733_MMC_ERROR;return 1;}',''),
-        'unknown-deadline':helpers.replace('if(os_cpu_return_requested()&&!os_cpu_return_deadline_us())return 0;',''),
+        'unknown-deadline':helpers.replace('if(os_stop_requested()&&!os_stop_deadline_us())return 0;',''),
     }
     for name,text in mutations.items():assert not run(name,text)[0],name
     print('PASS 17 native storage wait cases and 4 deadline/admission mutants; hardware is modeled')

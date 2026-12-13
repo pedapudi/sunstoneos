@@ -213,7 +213,7 @@ static void serve(void)
 {
     if(os_quiesce_result(&headset_quiesce)!=OS_QUIESCE_PENDING)return;
     if(os_quiesce_requested(&headset_quiesce)){
-        int stopped=bluetooth_application_stop(&app,os_cpu_return_deadline_us());
+        int stopped=bluetooth_application_stop(&app,os_stop_deadline_us());
         if(stopped<0)(void)os_quiesce_fault(&headset_quiesce,SUNSTONE_CRUMB_FAIL_SITE(BOARD),
             0x110u|(app.stop_fault<<12),SUNSTONE_CRUMB_HERE());
         else if(stopped)os_quiesce_complete(&headset_quiesce);
@@ -288,7 +288,7 @@ static int wait_until(unsigned service,unsigned index,uint64_t until,uint64_t li
     return r;
 }
 static uint64_t wait_limit(void)
-{return os_quiesce_requested(&headset_quiesce)?os_cpu_return_deadline_us():board.session.deadline_us;}
+{return os_quiesce_requested(&headset_quiesce)?os_stop_deadline_us():board.session.deadline_us;}
 #ifdef SUNSTONE_A733_OS_HEADSET_IRQ
 static int irq_mask(void)
 {

@@ -43,7 +43,7 @@ static int a733_task_context_owner_el1(TaskHandle_t t)
 {return !invalid_context&&t==dma.pool.service.worker&&t;}
 static TaskHandle_t xSemaphoreGetMutexHolder(void *m)
 {return held==(uintptr_t)m?dma.pool.service.worker:NULL;}
-static uint64_t os_cpu_return_deadline_us(void){return deadline;}
+static uint64_t os_stop_deadline_us(void){return deadline;}
 static int board_live(void *p){assert(!p);return alive;}
 static int a733_counter_clock_now(void *c,uint64_t *v)
 {assert(c==&providers.shared.counter);*v=now++;return !clock_bad;}

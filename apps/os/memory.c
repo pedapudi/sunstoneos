@@ -94,7 +94,7 @@ static int main_request_done(void)
 }
 static int post(struct request *r)
 {
-    if (!service || (os_cpu_return_requested() && !(r->shared && r->release))) return SS_MEMORY_FAILED;
+    if (!service || (os_stop_requested() && !(r->shared && r->release))) return SS_MEMORY_FAILED;
     r->waiter = xTaskGetCurrentTaskHandle();
     atomic_init(&r->done, 0);
     struct request *head = atomic_load(&pending);

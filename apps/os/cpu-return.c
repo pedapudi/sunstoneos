@@ -73,7 +73,7 @@ __attribute__((noinline)) static void bounded(void)
 }
 uint64_t os_cpu_return_cutoff(void)
 {return (board.session.deadline_us-OS_CPU_RETURN_RESERVE_US)*24;}
-uint64_t os_cpu_return_deadline_us(void)
+uint64_t os_stop_deadline_us(void)
 {
     uint64_t since=atomic_load_explicit(&return_since_us,memory_order_acquire);
     if(!since||board.session.deadline_us<=10000)return 0;
@@ -81,15 +81,15 @@ uint64_t os_cpu_return_deadline_us(void)
     return limit<session?limit:session;
 }
 static uint64_t return_lock_deadline(void *unused)
-{(void)unused;return os_cpu_return_deadline_us();}
+{(void)unused;return os_stop_deadline_us();}
 static int return_pin_now(void *context,uint64_t *now)
 {
     struct a733_native_usb *p=context;
     if(!a733_counter_clock_now(&p->counter,now))return 0;
-    uint64_t deadline=os_cpu_return_deadline_us();
+    uint64_t deadline=os_stop_deadline_us();
     return !deadline||*now<deadline;
 }
-int os_cpu_return_requested(void){return atomic_load_explicit(&closing,memory_order_acquire);}
+int os_stop_requested(void){return atomic_load_explicit(&closing,memory_order_acquire);}
 /* Task-context gates retain the original NPU fault. The EL3 terminal calls
  * ready() after selecting its Secure Device stack; its health read stays
  * side-effect free because breadcrumb SVC is not available at EL3. */
@@ -154,7 +154,7 @@ int os_cpu_return_start(void)
  * collected every job and every worker's explicit terminal acknowledgment. */
 void os_cpu_return_begin(const uint8_t *text,size_t bytes)
 {
-    if((!text&&bytes)||bytes>os_application_result_capacity()||os_cpu_return_requested()||
+    if((!text&&bytes)||bytes>os_application_result_capacity()||os_stop_requested()||
        a733_smp_counter()>=completion_cutoff())fail(0x738);
 #ifdef SUNSTONE_A733_OS_GPU_LINEAR
     if(!os_gpu_return_ready())fail(0x740);
@@ -313,7 +313,7 @@ void os_cpu_return_supervise(void)
     /* Live and before the deadline: restart WDT0. fail() never returns, and a
      * stalled supervisor stops the restarts, so WDT0 resets one interval later. */
     sunstone_watchdog_restart();
-    if(!os_cpu_return_requested()){
+    if(!os_stop_requested()){
         /* The radio's stall watch (apps/os/radio.c), in images with the radio station. */
         if(os_radio_watch)os_radio_watch();
         uint64_t cutoff=os_cpu_return_cutoff();

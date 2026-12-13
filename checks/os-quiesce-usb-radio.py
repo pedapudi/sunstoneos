@@ -18,8 +18,8 @@ PRELUDE = r'''
 #include <stdlib.h>
 static unsigned returning=1, failing=1, registered, notifications, fatal, closing, application_wakes;
 static uint64_t published_deadline;
-static int os_cpu_return_requested(void) {return closing;}
-static uint64_t os_cpu_return_deadline_us(void) {return published_deadline;}
+static int os_stop_requested(void) {return closing;}
+static uint64_t os_stop_deadline_us(void) {return published_deadline;}
 static struct {
  void *handles[8]; struct { uint64_t deadline_us; } session;
  struct {unsigned core_started,stop_phase; struct {unsigned marker;} core; struct {unsigned stop_phase;} platform;} host;
@@ -195,7 +195,7 @@ def usb(out):
             'board.typec.provider.dropped[4]))os_usb_failure_checkpoint(2);') in patch
     # The Type-C provider and power task keep polling while a return's deadline is unpublished: they monitor an
     # energized output on a 10 ms freshness lease, shorter than the supervisor's 20 ms cadence (apps/os/typec-wait.h).
-    assert patch.count('os_returning()&&os_cpu_return_requested()&&!os_cpu_return_deadline_us()') == 0
+    assert patch.count('os_returning()&&os_stop_requested()&&!os_stop_deadline_us()') == 0
     assert '(!os_usb_quiesce_start||!os_usb_quiesce_start())' in patch
     print('PASS USB return: original owner orders halt, IRQ, broker, platform and Type-C proofs; faults stay latched; four mutants fail')
 

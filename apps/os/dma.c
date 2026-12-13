@@ -78,7 +78,7 @@ int os_dma_pins(struct a733_pin_handoff *unused)
 {(void)unused;return os_session_admitted()!=NULL;}
 static int mask_timely(void)
 {
-    uint64_t shared=os_cpu_return_deadline_us();
+    uint64_t shared=os_stop_deadline_us();
     if(shared&&shared<dma.mask_deadline)dma.mask_deadline=shared;
     if(!shared&&!board_live(NULL)){dma.mask_fault=6;return 0;}
     if(!a733_counter_clock_now(&providers.shared.counter,&dma.mask_now)||
@@ -92,7 +92,7 @@ static int mask(void *cookie)
     if(irq!=&dma.irq||!a733_task_context_owner_el1(worker)){dma.mask_fault=5;return -1;}
     for(unsigned i=0;i<A733_PLATFORM_LOCK_COUNT;++i)
         if(xSemaphoreGetMutexHolder(providers.shared.locks.mutex[i])==worker){dma.mask_fault=5;return -1;}
-    dma.mask_deadline=os_cpu_return_deadline_us();
+    dma.mask_deadline=os_stop_deadline_us();
     /* Explicit application retirement can precede supervisor closing. The
      * admitted session bounds it until the shared return deadline exists. */
     if(!dma.mask_deadline)dma.mask_deadline=board.session.deadline_us;

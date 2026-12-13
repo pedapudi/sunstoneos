@@ -35,7 +35,7 @@ static struct { struct { uint64_t deadline_us; } session; } board;
 static uint64_t now_us,return_deadline;
 static unsigned calls,waits,registered,stalled,notification;
 static int register_ok=1,wait_ok=1;
-static uint64_t os_cpu_return_deadline_us(void){return return_deadline;}
+static uint64_t os_stop_deadline_us(void){return return_deadline;}
 static int board_live(void *p){(void)p;return 1;}
 static int a733_counter_clock_now(void *p,uint64_t *out){(void)p;*out=now_us;return 1;}
 static int a733_task_context_owner_el1(TaskHandle_t t){return t==(void *)1;}

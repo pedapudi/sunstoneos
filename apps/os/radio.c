@@ -85,7 +85,7 @@ int os_radio_quiesce_poll(struct board_radio *r,int result)
         radio_module_stopped(r);return 2;
     }
     if(!shutdown_started){
-        uint64_t deadline=os_cpu_return_deadline_us();
+        uint64_t deadline=os_stop_deadline_us();
         if(!deadline)return 1;
 #ifdef SUNSTONE_A733_OS_RADIO_SCAN
         if(r->config.scan_only&&atomic_load_explicit(&r->failed,memory_order_acquire)){
@@ -99,7 +99,7 @@ int os_radio_quiesce_poll(struct board_radio *r,int result)
             }
             radio_module_stopped(r);
             if(r->config.associate){
-                int ce=os_ce_retire_step(os_cpu_return_deadline_us());
+                int ce=os_ce_retire_step(os_stop_deadline_us());
                 if(!ce)return 1;
                 if(ce<0){radio_quiesce_refuse(0x905u|(uint32_t)-ce<<16);return 2;}
             }
@@ -143,7 +143,7 @@ int os_radio_quiesce_poll(struct board_radio *r,int result)
         /* The association stage's CE: drained, taken down, its token and page
          * released (apps/os/ce_probe.c), before the return may complete. */
         if(r->config.associate){
-            int ce=os_ce_retire_step(os_cpu_return_deadline_us());
+            int ce=os_ce_retire_step(os_stop_deadline_us());
             if(!ce)return 1;
             if(ce<0){radio_quiesce_refuse(0x905u|(uint32_t)-ce<<16);return 2;}
         }

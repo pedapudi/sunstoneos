@@ -75,7 +75,7 @@
 + * During a return, or after a recorded failure, the return or that failure carries the record. */
 +static __attribute__((noinline)) _Noreturn void board_park_at(uint32_t site,uint32_t value,const void *caller)
 +{
-+    if(!atomic_load_explicit(&board.fatal,memory_order_acquire)&&!os_cpu_return_requested()&&!os_cpu_return_failing())
++    if(!atomic_load_explicit(&board.fatal,memory_order_acquire)&&!os_stop_requested()&&!os_cpu_return_failing())
 +        board_fail_at(site,value,caller);
 +    park();
 +}

@@ -39,7 +39,7 @@ static void usb_fail_at(uint32_t site,uint32_t value,const void *caller)
 #define usb_fail_value(v) usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),(v),SUNSTONE_CRUMB_HERE())
 /* The failure claimant closes admission before the supervisor publishes D. */
 static int usb_return_unpublished(void)
-{return os_returning()&&os_cpu_return_requested()&&!os_cpu_return_deadline_us();}
+{return os_returning()&&os_stop_requested()&&!os_stop_deadline_us();}
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
 static atomic_uint usb_failure_checkpoints;
 void os_usb_failure_checkpoint(unsigned bits)
@@ -639,9 +639,9 @@ stopped:
     if(os_quiesce_requested(&usb_quiesce)){
         atomic_store_explicit(&storage.state,4,memory_order_release);
         for(;;){
-            int result=usb_return_poll(os_cpu_return_deadline_us());
+            int result=usb_return_poll(os_stop_deadline_us());
             if(result)break;
-            usb_return_wait(os_cpu_return_deadline_us());
+            usb_return_wait(os_stop_deadline_us());
         }
         for(;;)vTaskSuspend(NULL);
     }

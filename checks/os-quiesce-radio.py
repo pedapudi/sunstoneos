@@ -23,9 +23,9 @@ static struct { void *handles[8]; } board;
 #define OS_RADIO_WORKLOAD 3u
 #undef SUNSTONE_CRUMB_HERE
 #define SUNSTONE_CRUMB_HERE() ((const void *)1)
-int os_cpu_return_requested(void){return requested;}
+int os_stop_requested(void){return requested;}
 int os_cpu_return_failing(void){return failing;}
-static uint64_t os_cpu_return_deadline_us(void){return deadline;}
+static uint64_t os_stop_deadline_us(void){return deadline;}
 static int os_returning(void){return returning;}
 static int os_granted(unsigned grant){return grant==OS_GRANT_HEADSET&&headset;}
 static void xTaskNotifyGive(void *task){assert(task);++notifications;}
@@ -397,7 +397,7 @@ def main():
     body = source[source.index('static enum os_quiesce_result radio_quiesce_step'):source.index('static struct board_radio_profile profile;')]
     body += source[source.index('int os_radio_start(void)'):]
     marker = '    if(!os_radio_quiesce_requested())return 0;'
-    retire = 'int ce=os_ce_retire_step(os_cpu_return_deadline_us());'
+    retire = 'int ce=os_ce_retire_step(os_stop_deadline_us());'
     variants = {'radio': body,
                 'removed-registration': body.replace('os_quiesce_register(&radio_quiesce)', '1'),
                 'exit-in-window': body.replace(marker, marker + '\n    platform_exit(6);'),

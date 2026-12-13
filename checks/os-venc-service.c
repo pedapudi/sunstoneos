@@ -65,7 +65,7 @@ const struct ss_grant *ss_grant(void){
 unsigned board_session_lifetime(void){return A733_LIFETIME_RETURN;}
 static uint64_t model_return_deadline,model_open_ready_at,model_open_limit,model_close_limit;
 static unsigned model_open_calls,model_open_cancelled;
-uint64_t os_cpu_return_deadline_us(void){return model_return_deadline;}
+uint64_t os_stop_deadline_us(void){return model_return_deadline;}
 uint64_t ss_counter_ticks(void){return host_counter();}
 int os_quiesce_register(struct os_quiesce *q){(void)q;return 1;}
 int os_quiesce_fault(struct os_quiesce *q,uint32_t site,uint32_t value,const void *caller){(void)q;(void)caller;printf("quiesce fault site %#x value %#x\n",site,value);return 0;}

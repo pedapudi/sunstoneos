@@ -1,7 +1,7 @@
 #include "quiesce.h"
 #include "sunstone_stack_callbacks.h"
 
-extern int os_cpu_return_requested(void);
+extern int os_stop_requested(void);
 extern int os_cpu_return_failing(void);
 static struct os_quiesce *owners;
 static atomic_flag registration = ATOMIC_FLAG_INIT;
@@ -12,7 +12,7 @@ int os_quiesce_register(struct os_quiesce *q)
 {
     if(!q||!q->step||q->order>OS_QUIESCE_TERMINALS)return 0;
     if(atomic_flag_test_and_set_explicit(&registration,memory_order_acquire))return 0;
-    int ok=!sealed&&!os_cpu_return_requested()&&!q->registered;
+    int ok=!sealed&&!os_stop_requested()&&!q->registered;
     for(struct os_quiesce *p=owners;ok&&p;p=p->next)if(p->owner==q->owner)ok=0;
     if(ok){q->next=owners;owners=q;q->registered=1;}
     atomic_flag_clear_explicit(&registration,memory_order_release);
@@ -69,7 +69,7 @@ void os_quiesce_note_faults(void (*note)(uint32_t,uint32_t,const void *))
 }
 enum os_quiesce_result os_quiesce_step(void (*note)(uint32_t,uint32_t,const void *))
 {
-    if(!os_cpu_return_requested())return OS_QUIESCE_PENDING;
+    if(!os_stop_requested())return OS_QUIESCE_PENDING;
     if(atomic_flag_test_and_set_explicit(&registration,memory_order_acquire))return OS_QUIESCE_PENDING;
     sealed=1;
     atomic_flag_clear_explicit(&registration,memory_order_release);

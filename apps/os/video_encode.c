@@ -187,7 +187,7 @@ static uint64_t bound_work_deadline(uint64_t requested)
 static uint64_t close_deadline(void)
 {
     const uint64_t session=session_deadline();
-    uint64_t until=os_cpu_return_deadline_us();
+    uint64_t until=os_stop_deadline_us();
     if(!until){
         const uint64_t at=lease_now();
         until=at>UINT64_MAX-OS_FAILURE_RETURN_US?UINT64_MAX:at+OS_FAILURE_RETURN_US;

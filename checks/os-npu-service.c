@@ -88,7 +88,7 @@ TaskHandle_t os_task_create_static_affinity_set(const void *space, TaskFunction_
 
 /* These runtime cases execute before the supervisor requests a return. The
  * registry remains real; no application client publishes retirement here. */
-int os_cpu_return_requested(void){return 0;}
+int os_stop_requested(void){return 0;}
 int os_cpu_return_failing(void){return 0;}
 #ifndef UNGRANTED_CASE
 int os_npu_complete(void){abort();}
