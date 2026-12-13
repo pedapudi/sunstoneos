@@ -235,7 +235,7 @@ int os_large_start(void)
     int need_loader = os_large_count() || os_ssh_card_name_ready;
 #if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
     const struct board_radio_profile *profile = os_radio_profile();
-    load_wifi = profile && board_radio_stage_associates(board_radio_profile_stage_limit(profile)) && os_wifi_card_begin();
+    load_wifi = profile && board_radio_stage_associates(board_radio_stage(profile)) && os_wifi_card_begin();
     if (load_wifi) {
         wifi_read_done = xEventGroupCreateStatic(&wifi_read_state);
         need_loader = 1;

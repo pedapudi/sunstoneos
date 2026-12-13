@@ -2533,6 +2533,8 @@ static const char address_name[]="example.com";
 static const char data_name[]="speed.cloudflare.com";
 static const char data_request[]="GET /__down?bytes=90000000 HTTP/1.1\r\nHost: speed.cloudflare.com\r\nConnection: close\r\n\r\n";
 #define DATA_BODY_BYTES 90000000u
+/* A board image without a session's device choice always runs the station (apps/board/radio.h). */
+__attribute__((weak)) int board_radio_station(void){return 1;}
 /* A scan-only profile (version 7) needs no entropy qualification, crypto engine,
  * credential or TCP exchange, and association_timeout_us bounds its scan. Every
  * other field keeps its meaning. */
@@ -2587,6 +2589,7 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
         !startup_profile_valid(f,expected,id)||!a733_ranges_disjoint(r,sizeof(*r),providers,provider_bytes)||
         !a733_ranges_disjoint(r,sizeof(*r),f,sizeof(*f)))return 0;
     if(board_radio_profile_scan_only(f)){
+        const unsigned stage=board_radio_stage(f);
         /* Scan-only: no crypto engine or entropy source is built, and the first-run guard is asked for
          * until the supply route is confirmed on the board. */
         p->used=1;p->shared=shared;p->profile=f;
@@ -2594,21 +2597,21 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
             .network={.bootstrap=owner,.clients={client}},
             .admit=SS_STACK_BIND(a733_radio_platform_native.admit, radio_authorize),.admission_context=p,.startup_deadline_us=f->startup_deadline_us,
             .scan_only=1,.first_run_guard=1,.scan_timeout_us=f->association_timeout_us,
-            .associate=board_radio_stage_associates(board_radio_profile_stage_limit(f)),
+            .associate=board_radio_stage_associates(stage),
             .connect_timeout_us=f->refill_timeout_us,.security_timeout_us=f->security_timeout_us,
-            .address=board_radio_stage_addresses(board_radio_profile_stage_limit(f)),
+            .address=board_radio_stage_addresses(stage),
             .address_timeout_us=(uint64_t)f->client_timeout_ticks*(1000000u/configTICK_RATE_HZ)+ADDRESS_FENCE_BOUND_US,
             .resolve_name=address_name,.resolve_bytes=sizeof(address_name)-1u,
-            .data=board_radio_profile_stage_limit(f)==BOARD_RADIO_STAGE_DATA,
+            .data=stage==BOARD_RADIO_STAGE_DATA,
             .data_request=data_request,.data_request_bytes=sizeof(data_request)-1u,.data_body_bytes=DATA_BODY_BYTES,
-            .lan=board_radio_profile_stage_limit(f)==BOARD_RADIO_STAGE_DATA,
-            .serve=board_radio_profile_stage_limit(f)==BOARD_RADIO_STAGE_SERVE,
+            .lan=stage==BOARD_RADIO_STAGE_DATA,
+            .serve=stage==BOARD_RADIO_STAGE_SERVE,
             .resolve_timeout=(TickType_t)f->client_timeout_ticks,
-            .enumeration_only=board_radio_profile_stage_limit(f)!=BOARD_RADIO_STAGE_SCAN&&
-                !board_radio_stage_associates(board_radio_profile_stage_limit(f)),
+            .enumeration_only=stage!=BOARD_RADIO_STAGE_SCAN&&
+                !board_radio_stage_associates(stage),
             .security={.entropy=SS_STACK_BIND(aic8800_supplicant_config.entropy, os_ce_entropy_bytes),.entropy_record=f->platform_authority,.beacon_record=f->platform_authority,
                 .ticks_per_second=1000000,.command_timeout=f->command_timeout_us,.key_mgmt=AIC8800_SUPPLICANT_PSK},
-            .four_bit=board_radio_profile_stage_limit(f)==BOARD_RADIO_STAGE_FIRMWARE, /* the firmware upload needs 4 bits at 25 MHz */
+            .four_bit=stage==BOARD_RADIO_STAGE_FIRMWARE, /* the firmware upload needs 4 bits at 25 MHz */
             .report_memory={SS_STACK_BIND(a733_radio_allocator.allocate, report_allocate),
                 SS_STACK_BIND(a733_radio_allocator.release, report_release),NULL}};
         sc.session=(struct a733_radio_session_config){.owner_task=owner,.owner=f->session_owner,
@@ -2618,9 +2621,9 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
                 .bluetooth_baud=bluetooth_boot_baud()},
             .runtime={.binding_timeout=f->binding_timeout_us},.wifi=wifi_config(f),
             .enumeration_only=sc.enumeration_only,
-            .identity_only=board_radio_profile_stage_limit(f)>=BOARD_RADIO_STAGE_IDENTITY&&
-                !board_radio_stage_associates(board_radio_profile_stage_limit(f)),
-            .firmware_only=board_radio_profile_stage_limit(f)==BOARD_RADIO_STAGE_FIRMWARE};
+            .identity_only=stage>=BOARD_RADIO_STAGE_IDENTITY&&
+                !board_radio_stage_associates(stage),
+            .firmware_only=stage==BOARD_RADIO_STAGE_FIRMWARE};
 #ifdef SUNSTONE_RADIO_TEST_TABLE_BURSTS
         sc.session.firmware.table_verify=1;
 #endif

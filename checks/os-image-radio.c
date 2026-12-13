@@ -68,13 +68,14 @@ void os_check_run(void)
     nominal();session.granted|=OS_GRANT_AUDIO;PROFILE->ce.owner=session.audio.dma.owner;reseal();
     check(!os_radio_pins(&pins),16);
     nominal();session.board.workload=4;check(!os_radio_pins(&pins),17);
-    /* The bluetooth device without the radio device: the radio owner serves the controller with the station off, so
-     * only a profile that stops at the firmware stage is admitted (the nominal profile's stage is the scan, 0). */
-    nominal();devices=SS_DEVICE_BLUETOOTH;check(!os_radio_pins(&pins),40);
+    /* The bluetooth device without the radio device: the radio owner serves the controller and the station stays off,
+     * so the radio runs to the firmware stage whatever stage the profile names; with the radio device it runs to the
+     * profile's stage. */
     for(unsigned stage=0;stage<=BOARD_RADIO_STAGE_SERVE;++stage){
         nominal();devices=SS_DEVICE_BLUETOOTH;PROFILE->network_reserved[0]=(uint8_t)stage;reseal();
-        check((os_radio_pins(&pins)==1)==(stage==BOARD_RADIO_STAGE_FIRMWARE),41);
-        devices=SS_DEVICE_RADIO|SS_DEVICE_BLUETOOTH;check(os_radio_pins(&pins)==1,42);
+        check(os_radio_pins(&pins)==1&&!board_radio_station()&&board_radio_stage(os_radio_profile())==BOARD_RADIO_STAGE_FIRMWARE,40);
+        devices=SS_DEVICE_RADIO|SS_DEVICE_BLUETOOTH;
+        check(os_radio_pins(&pins)==1&&board_radio_station()&&board_radio_stage(os_radio_profile())==stage,41);
     }
     nominal();session.board.radio_profile_bytes=sizeof(*PROFILE)-8;check(!os_radio_pins(&pins),18);
     nominal();session.board.radio_profile_address=UINT64_C(0x43001000);check(!os_radio_pins(&pins),19);

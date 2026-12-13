@@ -152,7 +152,6 @@ PROFILE_ALTERNATIVES = {
                               'os_audio_return_pin_profile')),
 }
 RADIO_SCAN_SOURCES = ('tools/radio_scan_prepare.py', 'docs/designs/radio-vendor-power-sequence.md')
-RADIO_FIRMWARE_STAGE = 3    # BOARD_RADIO_STAGE_FIRMWARE (apps/board/radio.h): the module up, the station off
 # What the other classes need and the facts file does not pin: a grant of any of them is refused or left out.
 DEVICE_FACTS = {'usb-storage': 'the USB storage workload (workload 0 with the storage service and its card facts)',
                 'usb-keyboard': 'a host workload unless the session selects --device-profile usb-host',
@@ -506,11 +505,9 @@ def build_session(plan, fact_file=FACTS, host=None, entropy=secrets.randbits):
         scan = load('session_tool_radio_scan', ROOT / RADIO_SCAN_SOURCES[0])
         prefix = bytearray(prefix)
         try:
-            # Without the radio device the station stays off: the profile runs to the firmware's start confirmation and
-            # holds the module there for the Bluetooth controller (apps/os/radio.c refuses any other stage then).
-            station = plan['devices'] & host.abi.DEVICES['radio']
-            _, plan['uploads'] = scan.apply(prefix, bytes.fromhex(selected['sources'][RADIO_SCAN_SOURCES[1]]),
-                                              stage_limit=0 if station else RADIO_FIRMWARE_STAGE,
+            # Without the radio device the station stays off whatever stage the profile names (board_radio_station,
+            # apps/os/radio.c), so one profile serves both.
+            _, plan['uploads'] = scan.apply(prefix, bytes.fromhex(selected['sources'][RADIO_SCAN_SOURCES[1]]), stage_limit=0,
                                               image=Path(plan['image']).read_bytes())
         except (OSError, ValueError) as error:
             raise SessionError('radio-scan: %s' % error) from None

@@ -338,6 +338,14 @@ static inline int board_radio_stage_associates(unsigned stage)
 static inline int board_radio_stage_addresses(unsigned stage)
 {return stage==BOARD_RADIO_STAGE_ADDRESS||stage==BOARD_RADIO_STAGE_DATA||stage==BOARD_RADIO_STAGE_SERVE;}
 static inline unsigned board_radio_profile_stage_limit(const struct board_radio_profile *f){return f->network_reserved[0];}
+/* Whether the session runs the Wi-Fi station. The radio owner owns the module for every client of it; when the session
+ * grants the owner without the station (the OS's bluetooth device without its radio device) the radio runs only to the
+ * firmware stage and holds the module there for the Bluetooth controller. A board image without that choice always runs
+ * the station (the weak default in radio.c); the OS answers from the session (apps/os/radio.c). */
+int board_radio_station(void);
+/* The stage the radio runs to: the profile's limit with the station, the firmware stage without it. */
+static inline unsigned board_radio_stage(const struct board_radio_profile *f)
+{return board_radio_station()?board_radio_profile_stage_limit(f):BOARD_RADIO_STAGE_FIRMWARE;}
 static inline int board_radio_profile_scan_only(const struct board_radio_profile *f)
 {return f&&f->version==BOARD_RADIO_PROFILE_SCAN_VERSION;}
 /* Wire timing fields are 32-bit ticks, widened into the actual TickType_t.

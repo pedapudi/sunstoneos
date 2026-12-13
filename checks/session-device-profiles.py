@@ -86,8 +86,8 @@ def main():
 
     refusal('a named radio has no implicit scan grant', lambda: session.describe(args.radio_elf, devices=('radio',)), 'radio')
 
-    # The radio owner for the Bluetooth controller alone: the same profile producer, the station off (the profile stops at
-    # the firmware stage, 3), and no radio device.
+    # The radio owner for the Bluetooth controller alone: the same profile and producer, and no radio device (the OS keeps
+    # the station off then, apps/os/radio.c).
     out = args.output / 'bluetooth'
     record = session.build(args.radio_elf, out, clock_grant=True, device_profile='radio-scan', devices=('bluetooth',))
     raw = (out / 'template/session.bin').read_bytes()
@@ -95,7 +95,7 @@ def main():
     assert not report['problems'] and report['devices'] == names['bluetooth'], report
     assert report['prefix']['workload'] == 3 and 'RADIO' in record['quiesce_actors']
     profile = (out / record['uploads'][0]['file']).read_bytes()
-    assert profile[scan.STAGE_LIMIT_OFFSET] == session.RADIO_FIRMWARE_STAGE and not profile[scan.ENTROPY_UNQUALIFIED_OFFSET]
+    assert profile == (args.output / 'radio' / uploads[0]['file']).read_bytes()
     verdict = session.admit(args.radio_elf, raw)
     assert verdict['admitted'], verdict
     passed.append('Bluetooth-only session: radio owner with the station off, accepted by image EL3 admission')

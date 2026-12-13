@@ -250,7 +250,7 @@ def one_build(build, out):
         run('radio workload without the radio device', ('session_decode', 'workload'),
             edit_session=lambda s: struct.pack_into('<I', s, SESSION_DEVICES, struct.unpack_from('<I', s, SESSION_DEVICES)[0] & ~radio))
         # The radio owner serves either client of the module: the bluetooth device alone grants it, with the station off
-        # (apps/os/radio.c admits only a firmware-stage profile then, at EL1). It still excludes the headset.
+        # (board_radio_station, apps/os/radio.c, runs the radio only to the firmware stage then). It still excludes the headset.
         bluetooth, headset = host.abi.DEVICES['bluetooth'], host.abi.DEVICES['audio-headset']
         def devices(edit):
             return lambda s: struct.pack_into('<I', s, SESSION_DEVICES, edit(struct.unpack_from('<I', s, SESSION_DEVICES)[0]))
