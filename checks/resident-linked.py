@@ -51,7 +51,7 @@ class Model(trace.Trace):
                          if s.name == 'seen' and s['st_value'] == seen)
         self.uc.mem_write(seen, struct.pack('<%dQ' % count, *([1] * count)))
         self.finished = layout.address('finished', 'apps/os/application.c')
-        self.completion = layout.address('completion_stop')
+        self.completion = layout.address('board_resident_completed')
         self.put32(self.finished, 1)
         # The record admission publishes (os_result_memory, apps/os/application.c); the model places it on the fixed record.
         self.put64(layout.address('published', 'apps/os/application.c'), self.s['ss_result_record'])
