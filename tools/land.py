@@ -223,33 +223,70 @@ def gate_failures(summary):
     return [l for l in lines if re.match(r'(FAIL|SKIP|INCOMPLETE)\b', l)]
 
 
-def prior_gate(args, worktree, tip):
-    """The recorded passing gate whose tree differs least from the tip's tree: (gate directory name, differing paths), or None.
+def landed_tips(cache):
+    """The commits tools/land.py has set main to (CACHE/landings.jsonl)."""
+    try:
+        lines = (cache / 'landings.jsonl').read_text().splitlines()
+    except OSError:
+        return set()
+    tips = set()
+    for line in lines:
+        try:
+            tips.add(json.loads(line)['tip'])
+        except (ValueError, KeyError, TypeError):
+            continue
+    return tips
+
+
+def prior_records(args, worktree, tip):
+    """The recorded passing gates that can stand for the tip's checks: [(gate directory name, tree, differing paths)], closest first.
 
     tools/integration-gate.py writes gate-record.json for a passing gate on a clean tree that ran --affected, or --changed with
-    --record-base: a landing gate (verify) records the tree it landed, so the next landing differs from it only by its own files."""
-    records = sorted((args.cache / 'build').glob('gate-*/gate-record.json'), key=lambda p: p.stat().st_mtime, reverse=True)
-    best = None
-    for record in records[:50]:
+    --record-base, and a copy with its output directory in CACHE/gate-records; records from before that copy are found in
+    CACHE/build/gate-*/. A record is usable when its base is a commit that a landing set main to: a record's claim rests on its
+    base passing every check, and only a landing establishes that (a worker's range that starts at its own commit does not).
+    A record whose differing paths include all of another's selects, by the tip's inputs, every check that one selects, so it is
+    dropped; it costs a selection of about 16 s and rarely narrows the intersection (verify). Reading one record takes three git
+    calls; the newest 50 bound the scan to about two seconds. Dropping a record can only add checks to the intersection."""
+    found = [*(args.cache / 'gate-records').glob('*.json'), *(args.cache / 'build').glob('gate-*/gate-record.json')]
+    landed, rows, seen = landed_tips(args.cache), [], set()
+    for record in sorted(found, key=lambda p: p.stat().st_mtime, reverse=True):
         try:
             data = json.loads(record.read_text())
             tree, gate_base = data['tree'], data['base']
-        except (OSError, ValueError, KeyError):
+            output = Path(data.get('output') or record.parent).resolve()
+        except (OSError, ValueError, KeyError, TypeError):
             continue
-        # The gate covered every change since a commit that is already on main, and its tree is in this repository.
-        if git(worktree, 'cat-file', '-e', tree + '^{tree}', check=False).returncode or not is_ancestor(worktree, gate_base, BRANCH):
+        if output in seen:
+            continue                        # the same gate through both locations
+        if len(seen) == 50:
+            break
+        seen.add(output)
+        if gate_base not in landed or not is_ancestor(worktree, gate_base, BRANCH):
+            continue
+        if git(worktree, 'cat-file', '-e', tree + '^{tree}', check=False).returncode:
             continue
         paths = out(worktree, 'diff', '--name-only', tree, tip + '^{tree}').splitlines()
-        if best is None or len(paths) < len(best[1]):
-            best = (record.parent.name, paths)
-    return best
+        rows.append((output.name, tree, paths))
+    rows.sort(key=lambda row: len(row[2]))
+    kept = []
+    for row in rows:
+        if not any(set(other[2]) <= set(row[2]) for other in kept):
+            kept.append(row)
+    return kept
 
 
-def affected_checks(args, tree, paths):
-    done = subprocess.run(args.affected_command + ['--changed', *paths, '--json'], cwd=tree, capture_output=True, text=True)
-    if done.returncode:
-        raise Refused('the affected-check selection failed:\n%s' % (done.stderr or done.stdout).strip()[-1500:])
-    return json.loads(done.stdout)['checks']
+def affected_checks(args, tree, records):
+    """One set of check names per record: the checks whose inputs in TREE, or in the record's tree, include a path that differs.
+
+    One selection takes about 16 s (the index of the tree and the inventory of the record's tree), so they run side by side."""
+    processes = [subprocess.Popen(args.affected_command + ['--from', since, '--changed', *paths, '--json'], cwd=tree,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _, since, paths in records]
+    results = [process.communicate() + (process.returncode,) for process in processes]
+    for stdout, stderr, code in results:
+        if code:
+            raise Refused('the affected-check selection failed:\n%s' % (stderr or stdout).strip()[-1500:])
+    return [{check['check'] for check in json.loads(stdout)['checks']} for stdout, _, _ in results]
 
 
 def verify(args, worktree, base, tip, names, label):
@@ -264,17 +301,25 @@ def verify(args, worktree, base, tip, names, label):
     # Links span files, so a heading renamed in one changed file can break a link in an unchanged one. The check reads
     # every document in seconds, so every landing runs it on the merged tree (a DE352 rename broke three links, 2026-12-11).
     run_step('checks/docs-links.py', args.links_command, tree)
-    # The landing reuses a passing gate (docs/landing.md): only the checks that a path differing from that gate's tree
-    # affects run again. With no prior gate, every check the branch affects runs.
-    prior = prior_gate(args, worktree, tip)
+    # The landing reuses passing gates (docs/landing.md, "The gate runs once"). Each usable record stands for a pass of every check
+    # on its tree, so a check passes on the tip if its inputs are the same as in any one record's tree: only the checks whose
+    # inputs differ from every record's tree run, and the OS baseline builds unless a record's tree differs from the tip only in
+    # docs/. With no usable record, every check the branch affects runs.
+    records = prior_records(args, worktree, tip)
     scope = ['--affected', '%s..%s' % (base, tip)]
-    if prior:
-        # The pass becomes the record that the next landing compares with: its evidence starts at the main commit merged here.
-        scope = ['--changed', *prior[1], '--record-base', base]
-        if not prior[1] or not affected_checks(args, tree, prior[1]):
+    if records:
+        name, _, paths = records[0]
+        # A record of the tip's own tree drops every other one; it leaves nothing to select.
+        checks = set.intersection(*affected_checks(args, tree, records)) if paths else set()
+        baseline = not any(docs_only(paths) for _, _, paths in records)
+        if not checks and not baseline:
             run_step('checks/gate-inputs.py', args.registry_command + ['--output', str(args.cache / 'build' / ('registry-' + label + '.json'))], tree)
-            print('reusing gate %s: no check is affected by the %d paths that differ from its tree' % (prior[0], len(prior[1])))
-            return 'reused-' + prior[0]
+            print('reusing gate %s: no check has inputs that differ from every one of %d recorded trees' % (name, len(records)))
+            return 'reused-' + name
+        # The pass becomes a record that later landings compare with: its evidence starts at the main commit merged here.
+        scope = ['--changed', *paths, '--record-base', base, '--only', *sorted(checks)]
+        print('%d checks have inputs that differ from each of %d recorded trees (closest: gate %s); they run with the OS baseline'
+              % (len(checks), len(records), name))
     # The gate starts beside the registry check, which refuses in seconds what the gate would refuse at its
     # end. If the registry check refuses, the gate is stopped by its own process group.
     command = gate_argv(args, tree) + [str(tree), label, '--reason', args.reason, '--keep-going', *scope]

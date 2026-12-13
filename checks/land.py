@@ -39,17 +39,25 @@ with open(cache / "gate-args", "a") as log:
     log.write(" ".join(sys.argv[3:]) + "\\n")
 runs = cache / "gate-runs"
 runs.write_text(runs.read_text() + label + "\\n" if runs.exists() else label + "\\n")
-(cache / "build" / ("gate-" + label)).mkdir(parents=True)
-# The record of a passing gate on a clean tree: the real gate writes one for --affected, and for --changed with --record-base.
+build_root = Path(sys.argv[sys.argv.index("--build-root") + 1]) if "--build-root" in sys.argv else cache / "build"
+output = build_root / ("gate-" + label)
+output.mkdir(parents=True)
+# The record of a passing gate on a clean tree: the real gate writes one for --affected, and for --changed with --record-base,
+# and a copy with its output directory in CACHE/gate-records. The stub writes the copy only for a gate with --build-root, so that
+# the glob of CACHE/build/gate-*/, which finds records written before the copy existed, stays covered.
 if (cache / "record-on").exists() and ("--affected" in sys.argv or "--record-base" in sys.argv):
     import json, subprocess
     git = lambda *a: subprocess.run(["git", "-C", worktree, *a], capture_output=True, text=True).stdout.strip()
     base = git("rev-parse", sys.argv[sys.argv.index("--record-base") + 1] if "--record-base" in sys.argv
                else sys.argv[sys.argv.index("--affected") + 1].split("..")[0])
-    (cache / "build" / ("gate-" + label) / "gate-record.json").write_text(json.dumps({"tree": git("rev-parse", "HEAD^{tree}"), "base": base, "checks": {}}))
+    record = {"tree": git("rev-parse", "HEAD^{tree}"), "base": base, "checks": {}}
+    (output / "gate-record.json").write_text(json.dumps(record))
+    if "--build-root" in sys.argv:
+        (cache / "gate-records").mkdir(exist_ok=True)
+        (cache / "gate-records" / ("gate-" + label + ".json")).write_text(json.dumps({**record, "output": str(output)}))
 failed = (cache / "gate-fail").exists() or (Path(worktree) / "bad.txt").exists()
 summary = "FAIL kernel\\n" if failed else "PASS selected\\n"
-(cache / "build" / ("gate-" + label) / "summary.txt").write_text(summary)
+(output / "summary.txt").write_text(summary)
 advance = cache / "advance"
 if advance.exists():
     advance.unlink()
@@ -62,11 +70,13 @@ sys.exit(1 if failed else 0)
 '''
 
 
-# Stub of checks/affected.py --changed PATH... --json: each path under tools/input selects one check of its own name.
+# Stub of checks/affected.py --from TREE --changed PATH... --json: each path under tools/input selects one check of its own name,
+# and every path under tools/pair/ selects pair.py, a check with more than one input.
 AFFECTED = '''import json, sys
 from pathlib import Path
 paths = sys.argv[sys.argv.index("--changed") + 1:-1]
-print(json.dumps({"checks": [{"check": Path(p).stem + ".py"} for p in paths if p.startswith("tools/input")]}))
+checks = {Path(p).stem + ".py" for p in paths if p.startswith("tools/input")} | {"pair.py" for p in paths if p.startswith("tools/pair/")}
+print(json.dumps({"checks": [{"check": c} for c in sorted(checks)]}))
 '''
 
 STEP = '''import os, sys
@@ -290,6 +300,7 @@ def run(root):
     union_merge(root / 'union')
     gate_lock(root / 'gatelock')
     reuse_gate(fx)
+    intersect_gate(fx)
     stale_guard(fx)
     default_gate(root / 'defaultgate')
     land_queue(root / 'queue')
@@ -360,14 +371,24 @@ def land_queue(root):
     passed('an entry already on main is skipped and a moved worktree is refused while the next entry lands')
 
 
+def agent_gate(fx, worker, *extra):
+    """A worker's own affected gate on its branch, as the stub writes it."""
+    env = {**ENV, 'LAND_CHECK_CACHE': str(fx.cache), 'LAND_CHECK_MAIN': str(fx.main)}
+    done = subprocess.run([sys.executable, str(fx.root / 'gate.py'), str(worker), 'agent-' + worker.name, '--reason', 'x',
+                           '--affected', 'main..HEAD', *extra], env=env, cwd=worker, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+
+
+def only(args):
+    """The checks a landing gate was narrowed to, or None when its command has no --only."""
+    words = args.split()
+    return words[words.index('--only') + 1:] if '--only' in words else None
+
+
 def reuse_gate(fx):
     """A landing reuses a passing affected gate: no rerun when nothing it covered changed, a partial rerun when a merged path
     affects a check, a full affected run when no prior gate exists."""
-    def agent_gate(worker):
-        env = {**ENV, 'LAND_CHECK_CACHE': str(fx.cache), 'LAND_CHECK_MAIN': str(fx.main)}
-        done = subprocess.run([sys.executable, str(fx.root / 'gate.py'), str(worker), 'agent-' + worker.name, '--reason', 'x',
-                               '--affected', 'main..HEAD'], env=env, cwd=worker, capture_output=True, text=True)
-        assert done.returncode == 0, done.stderr
+    agent = lambda worker: agent_gate(fx, worker)
     def move_main(name):
         commit(fx.main, name, 'x\n', 'main moves: ' + name)
         git(fx.main, 'push', '-q', 'origin', 'main')
@@ -384,8 +405,8 @@ def reuse_gate(fx):
     (fx.cache / 'record-on').write_text('')
     w = fx.worker('reuse')
     commit(w, 'reuse.txt', 'x\n', 'branch work')
-    agent_gate(w)
-    move_main('unrelated.txt')
+    agent(w)
+    move_main('docs/unrelated.md')        # a path outside docs/ would make the OS baseline build (intersect_gate)
     runs, steps = fx.gate_runs(), len(fx.steps())
     result = fx.land(w)
     assert result.returncode == 0, result.stderr
@@ -395,13 +416,14 @@ def reuse_gate(fx):
     passed('a passing gate is reused when the merge affects no check')
     w = fx.worker('partial')
     commit(w, 'partial.txt', 'x\n', 'branch work')
-    agent_gate(w)
+    agent(w)
     move_main('tools/input.py')
     runs = fx.gate_runs()
     result = fx.land(w)
     assert result.returncode == 0, result.stderr
     args = fx.gate_args()[-1]
     assert fx.gate_runs() == runs + 1 and '--changed tools/input.py' in args and '--affected' not in args, args
+    assert only(args) == ['input.py'], args
     assert fx.records()[-1]['gate'].startswith('land-partial-')
     passed('a merged path that affects a check reruns only the affected checks')
     # Two landings in a row. Both branches start from the same main commit and each changes one input; the first lands,
@@ -428,6 +450,58 @@ def reuse_gate(fx):
     assert [c['check'] for c in selected] == ['input-second.py'], selected
     print('measured: the second of two landings selected %d check' % len(selected))
     passed('a landing gate records the landed tree: the next landing reruns only the checks its own files affect')
+
+
+def intersect_gate(fx):
+    """A landing runs only the checks whose inputs differ from every usable recorded tree: the worker's and main's last landing.
+    Each case lands a branch whose worker gate ran before main moved, and main moves by a landing, so both records count."""
+    builds = fx.root / 'worker-builds'
+    def pair(name, main_files, branch_files):
+        """Two workers from one main commit: the branch's gate runs first, then the main side lands, then the branch lands."""
+        side, branch = fx.worker(name + '-main'), fx.worker(name + '-branch')
+        for path, text in branch_files:
+            commit(branch, path, text, 'branch: ' + path)
+        agent_gate(fx, branch, '--build-root', str(builds))
+        for path, text in main_files:
+            commit(side, path, text, 'main: ' + path)
+        result = fx.land(side)
+        assert result.returncode == 0, result.stderr
+        runs = fx.gate_runs()
+        result = fx.land(branch)
+        assert result.returncode == 0, result.stderr
+        return result, fx.gate_runs() - runs
+
+    w = fx.worker('rooted')
+    commit(w, 'tools/input-rooted.py', 'x\n', 'branch work')
+    agent_gate(fx, w, '--build-root', str(builds))
+    assert (builds / 'gate-agent-rooted' / 'gate-record.json').exists() and not (fx.cache / 'build' / 'gate-agent-rooted').exists()
+    runs = fx.gate_runs()
+    result = fx.land(w)
+    assert result.returncode == 0, result.stderr
+    assert fx.gate_runs() == runs and fx.records()[-1]['gate'] == 'reused-gate-agent-rooted', (result.stdout, fx.records()[-1])
+    passed('a worker gate recorded under a --build-root is found and reused')
+
+    result, ran = pair('disjoint', [('tools/pair/m.txt', 'x\n'), ('tools/input-dm.py', 'x\n')],
+                       [('tools/pair/b.txt', 'x\n'), ('tools/input-db.py', 'x\n')])
+    assert ran == 1 and only(fx.gate_args()[-1]) == ['pair.py'], fx.gate_args()[-1]
+    passed('disjoint changes on the two sides rerun only the check that both affect')
+
+    result, ran = pair('apart', [('tools/input-am.py', 'x\n')], [('tools/input-ab.py', 'x\n')])
+    assert ran == 1 and only(fx.gate_args()[-1]) == [], fx.gate_args()[-1]
+    passed('no check common to the two sides: no check reruns, and the OS baseline builds')
+
+    result, ran = pair('docside', [('docs/side.md', 'x\n')], [('tools/input-ds.py', 'x\n')])
+    assert ran == 0 and fx.records()[-1]['gate'] == 'reused-gate-agent-docside-branch', (result.stdout, fx.records()[-1])
+    passed('the main side changed only docs/: the worker gate is reused and nothing builds')
+
+    w = fx.worker('both-base')
+    commit(w, 'tools/input-both.py', 'a\n1\n2\n3\nb\n', 'a file both sides edit')
+    result = fx.land(w)
+    assert result.returncode == 0, result.stderr
+    result, ran = pair('both', [('tools/input-both.py', 'a\n1\n2\n3\nmain\n')], [('tools/input-both.py', 'branch\n1\n2\n3\nb\n')])
+    assert (fx.main / 'tools/input-both.py').read_text() == 'branch\n1\n2\n3\nmain\n'
+    assert ran == 1 and only(fx.gate_args()[-1]) == ['input-both.py'], fx.gate_args()[-1]
+    passed('a file changed on both sides differs from both recorded trees, so its check reruns')
 
 
 def stale_guard(fx):
