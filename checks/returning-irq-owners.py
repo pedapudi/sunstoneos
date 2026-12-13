@@ -4,12 +4,13 @@
 The CPU return saves the distributor state of every routed line and refuses to restore a line it cannot clear
 (apps/os/cpu-return-spi.c, reason 32). A line is cleared by its owner, which acknowledges or quiesces its controller
 before the return. A line whose owner the returning lifetime never starts has no one to clear it: 506a03ff3 routed
-INTID 188 (USB0) in every image, the MUSB kept the boot ROM's FEL state, a bus event held the line, and every
-returning run that reached the return stopped there.
+INTID 188 (USB0) in every image, the MUSB kept the boot ROM's FEL state, and every returning run that reached the
+return stopped there. The boot ROM hands over with that line enabled (every return report in the board queue), so the
+save refused it.
 
 USB0 is the one exception, by design: INTID 188 is routed in every image so that USB0 serves in every lifetime that
-grants it, and the return keeps that line's pending bit as the ROM device's level (apps/os/cpu-return-spi.c
-level_held; checks/cpu-return-spi-table.py runs it). HELD names it, and the check requires the exception in the source.
+grants it, and the return keeps that line's enable and pending bits as the ROM device's state (apps/os/cpu-return-spi.c
+rom_held; checks/cpu-return-spi-table.py runs it). HELD names it, and the check requires the exception in the source.
 
 For each built returning image the check reads the route table (a733_irq_routes) and, for each handler whose owner
 runs only under a session grant, runs the image's own os_composition_refused(grant, A733_LIFETIME_RETURN) in the
@@ -103,7 +104,7 @@ def refusals(image, routes, held=HELD):
     for intid, (_, handler) in sorted(routes.items()):
         if handler in held:
             line, text = held[handler]
-            if intid != line or text not in spi or 'level_held(id)' not in spi:
+            if intid != line or text not in spi or 'rom_held(id)' not in spi:
                 out.append('INTID %d reaches %s without the return keeping its level (apps/os/cpu-return-spi.c)' % (intid, handler))
         elif handler in GRANTED:
             name, where = GRANTED[handler]

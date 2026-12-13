@@ -88,7 +88,7 @@ void fixture_monitor_mapping(void){
             assert text.count('saved_count=0;') == 1
             text = text.replace('saved_count=0;', '')
         else:
-            # The return before the USB0 line was routed everywhere: every routed line's pending bit refuses.
+            # The return before the USB0 line was routed everywhere: every routed line's enable and pending bits refuse.
             old = 'return id==OS_USB0_INTID?1u<<(id%32):0;'
             assert text.count(old) == 1
             text = text.replace(old, 'return 0;')
@@ -214,20 +214,27 @@ def run(path, profile, case):
     u.hook_add(UC_HOOK_MEM_WRITE, write)
     u.hook_add(UC_HOOK_MEM_READ, read)
     last = [ident for ident in ids if ident != 188][-1]
+    usb0_enable = GIC+0x100+188//32*4
+    # The boot ROM hands over with the USB0 line enabled: GICD_ISENABLER5 is 0x10000000 in all 1,398 return reports
+    # (run/return-report.bin, the runtime's record of the ROM's enable words) in the board queue to 2026-12-13.
+    put(usb0_enable, 1<<(188%32))
+    def runtime_disable():
+        # The runtime writes GICD_ICENABLER for every line after the save and before the restore.
+        put(usb0_enable, get(usb0_enable) & ~(1<<(188%32)))
     if case in ('save-enabled', 'save-pending', 'save-active'):
         base = {'save-enabled':0x100, 'save-pending':0x200, 'save-active':0x300}[case]
         put(GIC+base+last//32*4, 1<<(last%32))
-    if case in ('usb0-pending-save', 'usb0-enabled-save'):
-        # The ROM's MUSB may hold its level line from before the boot: the save keeps a pending 188, never an enabled one.
-        put(GIC+(0x200 if case == 'usb0-pending-save' else 0x100)+188//32*4, 1<<(188%32))
+    if case == 'usb0-pending-save':
+        # The ROM's MUSB may also hold its level line from before the boot: the save keeps that pending bit too.
+        put(GIC+0x200+188//32*4, 1<<(188%32))
     invoke('os_cpu_return_spi_save')
     saved_count = image.address('saved_count')
     if case == 'usb0-pending-save':
         assert get(saved_count) == expected, (case, 'held line refused at save')
         return {'case':case, 'routes':expected, 'saved':True}
     if case == 'usb0-enabled-save':
-        assert get(saved_count) == 0, (case, 'enabled USB0 line saved')
-        return {'case':case, 'routes':expected, 'refused':True}
+        assert get(saved_count) == expected, (case, 'held line refused at save')
+        return {'case':case, 'routes':expected, 'saved':True}
     if case == 'usb0-held':
         # usb0-held: in a returning lifetime no owner serves the MUSB, which stays as the boot ROM's FEL service left it.
         # A bus event during the session (the host suspending the idle link) raises its level line, INTID 188, after
@@ -235,6 +242,7 @@ def run(path, profile, case):
         # survive it with the line routed in every image.
         state['held'] = 188
         put(GIC+0x200+188//32*4, get(GIC+0x200+188//32*4) | 1<<(188%32))
+        runtime_disable()
         result = invoke('os_cpu_return_spi_restore')
         assert result, (case, 'routed held line', 188 in ids, get(saved_count))
         return {'case':case, 'routes':expected, 'usb0_routed':188 in ids, 'restored':bool(result)}
@@ -259,12 +267,14 @@ def run(path, profile, case):
             put(count, expected)
         if case == 'resave-enabled':
             assert all(not get(snapshot['st_value']+i*stride+fields['valid']) for i in range(expected))
+        runtime_disable()
         restored = invoke('os_cpu_return_spi_restore')
         assert get(saved_count) == 0 and not restored, (case, 'old save survived refused re-save', restored)
         return {'case':case, 'routes':expected, 'refused':True}
     for address in original:
         put(address, 0, 8 if address >= GIC+0x6000 else 4)
     state['post_clean'] = True
+    runtime_disable()
     if case == 'restore-control':
         put(GIC, 1<<31)
     elif case == 'restore-enabled':
@@ -300,7 +310,7 @@ def main():
         rows.extend(run(image, profile, case) for case in cases)
     rejected, mutants = [], {}
     for name, case in (('hardcap-four', 'success'), ('stale-resave', 'resave-table'), ('usb0-level-refused', 'usb0-held'),
-                       ('usb0-level-refused', 'usb0-pending-save')):
+                       ('usb0-level-refused', 'usb0-pending-save'), ('usb0-level-refused', 'usb0-enabled-save')):
         if name not in mutants:
             mutants[name] = compile_image(args, 'gpu-headset', name)[0]
         image = mutants[name]

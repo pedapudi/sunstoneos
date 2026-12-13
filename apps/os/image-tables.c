@@ -277,8 +277,8 @@ const struct a733_irq_route a733_irq_routes[] = {
 #endif
     /* The USB0 device controller (udc, GIC_SPI 156) in every image: its owner (apps/os/usb0-wait.h) enables it when the
      * session grants USB0. The returning lifetime refuses USB0 (apps/os/grants.c), so there the MUSB stays as the boot
-     * ROM's FEL service left it and its level line may be asserted; the CPU return keeps that line's pending bit as the
-     * ROM device's state (apps/os/cpu-return-spi.c, level_held). */
+     * ROM's FEL service left it, enabled and possibly asserted; the CPU return keeps that line's enable and pending bits
+     * as the ROM device's state (apps/os/cpu-return-spi.c, rom_held). */
     {188,0,0xd8,os_usb0_irq},
 #ifdef SUNSTONE_A733_HW_FACTS
     {97,0,0xd8,os_hw_facts_irq},{143,0,0xd8,os_hw_facts_irq},{95,0,0xd8,os_hw_facts_irq},
