@@ -1,10 +1,12 @@
 #ifndef SUNSTONE_OS_CONSOLE_H
 #define SUNSTONE_OS_CONSOLE_H
-/* The USB0 console (apps/os/console.c). The SSH service starts it when the session grants USB0; the USB0 owner calls
- * the rest, through weak references, since only images that link the SSH service have it. */
+/* The USB0 console (apps/os/console.c), in every image: the start list starts it (apps/os/os-services.h) when the
+ * session grants USB0, and the USB0 owner calls the rest. */
 #include <stddef.h>
 #include <stdint.h>
+struct a733_pin_handoff;
 int os_console_start(void);
+int os_console_pins(struct a733_pin_handoff *pins);
 /* 1 for the console's task: it runs at EL1, as the SSH service's task that runs the same commands does, since the
  * engine's memory (sunstone_net_memory) and the registry's owner memory are mapped for EL1 only. */
 int os_console_task_privileged(void (*entry)(void *), void *context);

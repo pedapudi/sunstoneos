@@ -1,6 +1,7 @@
 /* The USB0 console (SS_HOST_CONSOLE_OP, include/sunstone_session.h): one shell command line at a time from the host,
- * run by the SSH engine's command table on a local channel (network/ssh/ssh.h ssh_local_*), with the output passed to
- * the USB0 owner through a ring.
+ * run by the shell on a local channel (network/ssh/ssh.h ssh_local_*, network/ssh/ssh_session.c), with the output
+ * passed to the USB0 owner through a ring. Every image links it and the shell; the SSH service, when linked, is the
+ * shell's other transport and runs the same table.
  *
  * The commands run on this task, never on the USB0 owner's stack: the owner only copies the line in and the output
  * out. The task's stack is the build's proven bound for its entry (OS_TASK_STACK_WORDS, tools/task-stack-depth.py).
@@ -209,9 +210,13 @@ static void task(void *unused)
 }
 
 int os_console_task_privileged(void (*entry)(void *), void *context) { return !context && entry == task; }
+int os_console_pins(struct a733_pin_handoff *pins) { return pins != NULL; }
 
+/* A session without the USB0 grant has no host to serve: nothing starts. */
 int os_console_start(void)
 {
+    if (!os_session_admitted()) return 0;
+    if (!os_granted(OS_GRANT_USB0)) return 1;
     SS_STACK_TABLE(ssh_env.alloc, console_environment, alloc);
     SS_STACK_TABLE(ssh_env.release, console_environment, release);
     SS_STACK_TABLE(ssh_pipe.alloc, console_environment, alloc);

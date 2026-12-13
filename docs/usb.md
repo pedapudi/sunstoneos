@@ -252,10 +252,14 @@ of the OUT stream; the session keeps running. Only broken invariants of the
 OS itself still stop it.
 
 Operation `0x81` (`SS_HOST_CONSOLE_OP`) runs one shell command line on the
-OS's own registry and log commands (`apps/os/ssh-info.c`), through the SSH
-engine's local channel (`ssh_local_*` in `network/ssh/ssh.h`). The commands run
-on a console task on the service core at priority 2, never on the USB0 owner,
-with the stack bound the stack tool proves for its entry. A request with
+OS's own command table (`apps/os/ssh-info.c`), through the shell's local
+channel (`ssh_local_*` in `network/ssh/ssh.h`, `network/ssh/ssh_session.c`).
+Every OS image links the shell, the table and the console, with no radio and
+no network; the SSH service, when an image links it, is the shell's second
+transport and serves the same table. The shell's file commands, redirection
+and line editor come with the SSH service. The commands run on a console task
+at EL1 on the service core at priority 2, never on the USB0 owner, with the
+stack bound the stack tool proves for its entry. A request with
 `SS_HOST_CONSOLE_RUN` carries the line's length in `argument`, and the line
 follows; replies carry output pages of at most `count` bytes, state 0 while
 the command runs and state 1 with the exit status in `total` at its end; a

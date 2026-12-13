@@ -68,36 +68,6 @@ struct ssh_server *ssh_server_create(const struct ssh_env *env, const struct ssh
     return s;
 }
 
-struct ssh_server *ssh_server_create_local(const struct ssh_env *env, const struct ssh_config *config)
-{
-    if (!env || !env->alloc || !env->release || !config) return NULL;
-    struct ssh_server *s = SS_STACK_CALL(ssh_env.alloc, env->alloc)(env->ctx, sizeof *s);
-    if (!s) return NULL;
-    s->env = *env;
-    s->config = *config;
-    s->config.host_seed = NULL;
-    s->config.fs = NULL;
-    s->config.files = NULL;
-    if (!s->config.channel_window) s->config.channel_window = SSH_MIN_PAYLOAD_BYTES;
-    if (!s->config.line_bytes) s->config.line_bytes = 4096;
-    if (!s->config.out_bytes) s->config.out_bytes = SSH_MIN_PAYLOAD_BYTES;
-    s->local = true;
-    return s;
-}
-
-struct ssh_conn *ssh_local_open(struct ssh_server *s)
-{
-    if (!s || !s->local) return NULL;
-    struct ssh_conn *c = zalloc(s, sizeof *c);
-    if (!c) return NULL;
-    c->server = s;
-    c->phase = PH_PACKETS;
-    c->out_cap = s->config.out_bytes;
-    c->out = zalloc(s, c->out_cap);
-    if (!c->out) { ssh_conn_free(c); return NULL; }
-    return c;
-}
-
 void ssh_server_destroy(struct ssh_server *s)
 {
     if (!s) return;
@@ -109,28 +79,6 @@ void ssh_server_destroy(struct ssh_server *s)
 void ssh_server_host_key(const struct ssh_server *s, uint8_t public_key[32]) { memcpy(public_key, s->host_public, 32); }
 
 /* Output. */
-
-static size_t out_free(struct ssh_conn *c, size_t need)
-{
-    if (c->out_head && c->out_cap - c->out_len < need) {
-        memmove(c->out, c->out + c->out_head, c->out_len - c->out_head);
-        c->out_len -= c->out_head;
-        c->out_head = 0;
-    }
-    return c->out_cap - c->out_len;
-}
-
-/* A local channel's output is the command's bytes, unframed. */
-size_t ssh_local_room(const struct ssh_conn *c) { return c->out_cap - (c->out_len - c->out_head); }
-
-size_t ssh_local_append(struct ssh_conn *c, const uint8_t *data, size_t n)
-{
-    size_t room = out_free(c, n);
-    if (n > room) n = room;
-    memcpy(c->out + c->out_len, data, n);
-    c->out_len += n;
-    return n;
-}
 
 size_t ssh_out_room(const struct ssh_conn *c)
 {
@@ -155,7 +103,7 @@ static bool is_kex_message(uint8_t type)
 
 static bool frame(struct ssh_conn *c, const uint8_t *payload, size_t len)
 {
-    if (SSH_WIRE(len) > out_free(c, SSH_WIRE(len))) return false;
+    if (SSH_WIRE(len) > ssh_out_free(c, SSH_WIRE(len))) return false;
     bool sealed = c->tx.cipher.on;
     size_t pad = 8 - ((sealed ? 1 : 5) + len) % 8;
     if (pad < 4) pad += 8;
@@ -261,18 +209,6 @@ void ssh_conn_free(struct ssh_conn *c)
     release(s, c->payload, c->payload_cap);
     crypto_wipe(c, sizeof *c);
     release(s, c, sizeof *c);
-}
-
-size_t ssh_conn_output(struct ssh_conn *c, const uint8_t **data)
-{
-    *data = c->out + c->out_head;
-    return c->out_len - c->out_head;
-}
-
-void ssh_conn_sent(struct ssh_conn *c, size_t n)
-{
-    c->out_head += n;
-    if (c->out_head == c->out_len) c->out_head = c->out_len = 0;
 }
 
 bool ssh_conn_authenticated(const struct ssh_conn *c) { return c->authenticated; }

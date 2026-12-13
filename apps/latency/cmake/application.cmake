@@ -27,7 +27,8 @@ endif()
 if(SUNSTONE_LATENCY_SYSINFO_TOP)
   # The shell scanner retains OS registry handles. The fixture schedules it on
   # its CPU0 worker and copies the completed report after all workers stop.
-  target_sources(sunstone-a733-os-core PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../top.c" "${SUNSTONE_SOURCE_ROOT}/apps/os/obs-view.c")
+  # The registry's text views (apps/os/obs-view.c) are in every image with the shell.
+  target_sources(sunstone-a733-os-core PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../top.c")
   target_include_directories(sunstone-a733-os-core PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/os")
   if(SUNSTONE_LATENCY_RELEASE_MASK MATCHES "^0x0+$")
     target_sources(sunstone-a733-os-core PRIVATE "${SUNSTONE_SOURCE_ROOT}/runtime/latency_clock_park.c")

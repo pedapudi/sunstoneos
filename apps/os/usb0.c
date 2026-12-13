@@ -106,12 +106,8 @@ static void usb0_assert(void);
 #ifdef SUNSTONE_SYSINFO_LOG
 #include "sunstone_log_owner.h"
 #endif
-/* The console, in images that link the SSH service. */
+/* The console (apps/os/console.c), in every image. */
 #include "console.h"
-#pragma weak os_console_begin
-#pragma weak os_console_output
-#pragma weak os_console_end
-#pragma weak os_console_asked
 /* A device-stack assertion stalls the request (TU_ASSERT returns false): log the first, count them all. */
 static unsigned asserts;
 static void usb0_assert(void)
@@ -166,7 +162,7 @@ static void channel_reset(void)
     used=0;line_need=line_used=0;
     app_waiting=app_frame=app_success=0;
     console_run=console_wait=console_active=0;
-    if(os_console_end)os_console_end();
+    os_console_end();
     tud_vendor_read_flush();
     stale_in=usbd_edpt_busy(0,0x81);
     tud_vendor_write_clear();
@@ -202,7 +198,6 @@ static void refuse(uint8_t op,const char *why)
 }
 static void console_request(void)
 {
-    if(!os_console_begin){refuse(request.op,"this image has no console commands");return;}
     if(!request.count||request.offset){refuse(request.op,"malformed console request");return;}
     if(request.flags==SS_HOST_CONSOLE_RUN){
         if(!request.argument||request.argument>sizeof line){refuse(request.op,"a command line has 1 to 256 bytes");return;}
@@ -213,7 +208,7 @@ static void console_request(void)
     if(request.flags||request.argument){refuse(request.op,"malformed console request");return;}
     if(!console_active&&!console_run){refuse(request.op,"no command is running");return;}
     console_count=request.count;console_wait=1;
-    if(os_console_asked)os_console_asked();
+    os_console_asked();
 }
 static void os_request(void)
 {

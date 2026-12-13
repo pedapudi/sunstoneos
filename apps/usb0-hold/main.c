@@ -1,7 +1,7 @@
 /* usb0-hold: an application that does nothing until shortly before its finish time, so that a bounded session keeps the
- * OS running while the host talks to it over USB0 (docs/usb.md, "The OS host channel and console"). The image links the
- * SSH service for its command table, which the USB0 console runs; the session grants usb-device and no radio, so no
- * network starts. The result is the seconds it held. */
+ * OS running while the host talks to it over USB0 (docs/usb.md, "The OS host channel and console"). The image links
+ * neither the radio nor the SSH service: the console and its command table are in every image. The session grants
+ * usb-device. The result is the seconds it held. */
 #include "sunstone_app.h"
 #include "a733_counter_time.h"
 
