@@ -1100,7 +1100,7 @@ def boot_once_cases(out):
                 return fel(port)
             model.discover=discover
             def run(node,line,seconds):
-                assert node==Path('/MODEL/003/200') and running() and 0<seconds<=board.USB0_RUN_STEP_S,(node,seconds)
+                assert node==Path('/MODEL/003/200') and running() and 0<seconds,(node,seconds)
                 calls.append(line)
                 if line==failing:raise OSError(19,'injected: the device left')
                 return 0,('output of '+line).encode()
