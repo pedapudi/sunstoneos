@@ -120,7 +120,7 @@ before session expiry. `os_audio_wake_record` has the same six-counter layout
 as the DMA record. Idle notifications count incoming requests; idle timeouts
 count expiry of the admitted session wait. Board wake rates remain unmeasured.
 
-The [native capture and return check](../../checks/os-quiesce-audio-headset.py)
+The [native capture and return check](../../checks/os-quiesce-audio.py)
 runs `os_audio_task` with modeled RTOS boundaries. Its event cases cover an
 idle request, a busy period reply with no new period, progress racing a reply,
 period publication and exact operation expiry. The same check retains PCM,
@@ -129,6 +129,8 @@ wait or treat reply hints as device progress fail. These owner checks execute
 no physical DMA, I2S or FreeRTOS context switch.
 
 ## The headset segment client blocks on publication
+
+The OS headset library and its segment client were retired on 2026-12-13; this section and the next record what they did. A headset is now a Hands-Free peer of the Bluetooth controller service ([HFP](../bluetooth-hfp.md)), which runs on the radio owner and wakes on the UART1 interrupt.
 
 The headset segment client waits on its notification until the admitted session
 deadline. A new recognition generation, segment publication and quiesce request
@@ -153,7 +155,7 @@ counts blocked microseconds and incoming notifications. The transport owner
 counts its total waits, wakes and timer expiries. Physical wake rates remain
 unmeasured. Physical headset qualification remains open.
 
-The [headset check](../../checks/os-quiesce-audio-headset.py) retains startup,
+The headset check (`checks/os-quiesce-audio-headset.py`, retired with the library; the audio half is now `checks/os-quiesce-audio.py`) retained startup,
 segment, shared-module and failure-return cases. It also runs the client and
 standalone owner loops with modeled RTOS boundaries. The event cases cover
 idle publication, the cadence boundary after an early notification and session

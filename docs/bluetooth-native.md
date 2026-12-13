@@ -161,7 +161,9 @@ are copied and hashed before compilation and execution; raw results reside in
 the wake pins and a bootstrap-only radio session. `bluetooth_application_attach`
 instead serves Bluetooth on a module that a full Wi-Fi radio session owns, so
 the module is powered and its firmware loaded once for both. The integrated
-OS image uses it when it has both the radio and the headset
+OS image used it for its headset library until that library was retired on
+2026-12-13; the OS image now serves Bluetooth with its own controller service
+on the radio owner
 ([OS image](os-image.md#one-owner-serves-the-aic8800-module)).
 
 The attachment runs before the scheduler and before any task has polled the
@@ -289,7 +291,7 @@ checks exercise the import and restored HCI exchange, and save and load
 both record types in separate processes on a FAT32 image. Physical
 qualification of Classic bond persistence is pending.
 
-An integrated headset application can register Classic capacity with
+An application of the integrated OS image can register Classic capacity with
 `SS_BLUETOOTH_CLASSIC_DECLARE(links, channels, synchronous_links, pairings)`
 from `include/sunstone_classic.h`. The declaration sizes the ACL table, L2CAP
 channels, SCO identities and RAM key pool. ACL capacity also sizes the per-link

@@ -99,8 +99,6 @@ int os_application_gpu_share_bind(struct pvr_compute_queue *q)
 #include "runtime.h"
 #endif
 #include <string.h>
-/* The headset library's capture length: absent (null) in an image that does not link it. */
-extern int os_headset_capture_frames(uint32_t *) __attribute__((weak));
 #include "npu.h"
 #include "sunstone_npu_service.h"
 #include "cpu-return.h"
@@ -788,9 +786,6 @@ int os_application_prepare(void)
     const struct ss_run_fact *run=os_session_run();
     if(!run)return 0;
     if(grant.devices&SS_DEVICE_AUDIO_I2S)grant.capture_frames=s->audio.capture_samples;
-    if(grant.devices&SS_DEVICE_AUDIO_HEADSET){
-        if(!os_headset_capture_frames||!os_headset_capture_frames(&grant.capture_frames))return 0;
-    }
     /* Large regions come from the ledger before any task exists; a refusal stops the application. */
     if(!os_large_prepare())return 0;
     /* board.session holds the contract-derived absolute deadline. The

@@ -48,7 +48,6 @@ MOVABLE = {
     'os_thermal_irq': 'kernel critical section on both sides',
     'board_host_irq': 'kernel critical section on both sides (USB2 with its interrupt)',
     'os_sd_irq': 'atomics; the owner waits for INTID 193 to be masked and inactive before it reconfigures the controller',
-    'os_headset_uart_irq': 'kernel critical section on both sides',
     'os_g2d_irq': 'kernel critical section around the handler and the owner\'s timeout disarm',
     'os_video_decode_irq': 'atomics and a distributor mask; the owner already runs on core 4',
     'os_video_encode_irq': 'atomics and a distributor mask; the owner already runs on core 5',
@@ -74,8 +73,6 @@ RADIO = {
                  'routing INTID 200 to A733_SMP_NETWORK_CORE keeps completion notifications on the owner\'s core',
     'os_bluetooth_irq': 'the Bluetooth controller service runs on the radio owner; its line goes to the radio owner\'s core, '
                         'so the handler\'s notification never crosses cores',
-    'os_uart1_irq': 'UART1 in an image that links both owners: the Bluetooth service on the radio owner, or the headset, '
-                    'whose kernel critical section excludes its handler on any core',
 }
 DEVICE = {
     'os_npu_irq': 'bound to the grant core: os_npu_irq_bind and checks/latency-npu.py compare route and owner',

@@ -7,7 +7,6 @@
 #include <stdlib.h>
 #define SUNSTONE_A733_OS 1
 #define SUNSTONE_A733_RADIO_IRQ 1
-#define OS_GRANT_HEADSET 64u
 #define OS_SERVICE_RADIO 5u
 #define OS_SERVICE_NETWORK 6u
 #define SUNSTONE_CRUMB_HERE() ((const void *)1)
@@ -18,25 +17,19 @@ static struct {unsigned platform;} radio;
 static struct {TaskHandle_t handles[8];_Atomic unsigned radio_result,radio_bytes,watchdog_state,fatal;struct {unsigned provider;} typec;} board;
 static struct {struct {_Atomic unsigned pmic_ready;} shared;} providers;
 static jmp_buf pass_end;
-static unsigned mode,requested,terminal,headset=1,live=1,faults,revokes,waits,polls,progress,parks,board_fails,claims,claim,module_polls,notices,registered[7],certificates[7];
-static uint64_t module_until=4000000;
+static unsigned mode,requested,terminal,live=1,faults,revokes,waits,polls,progress,parks,board_fails,claims,claim,notices,registered[7],certificates[7];
 static int os_radio_quiesce_parked(void){return terminal;}
 static int os_radio_quiesce_requested(void){return requested;}
 static int os_radio_quiesce_poll(void *r,int result){assert(r==&radio);(void)result;return 1;}
-static void module_step(void){++module_polls;}
-static uint64_t module_deadline(uint64_t until){assert(until==5000000);return module_until;}
-static int module_pending(void){return 1;}
-static void (*os_module_poll)(void)=module_step;
-static uint64_t (*os_module_next_deadline)(uint64_t)=module_deadline;
-static int (*os_headset_quiesce_pending)(void)=module_pending;
 /* An image without the Bluetooth controller service. */
 static void (*os_bluetooth_poll)(void);
 static uint64_t (*os_bluetooth_next_deadline)(uint64_t);
 static int (*os_bluetooth_closed)(void);
-static int os_granted(unsigned grant){assert(grant==OS_GRANT_HEADSET);return headset;}
 static void os_wifi_credential_poll(void){}
 static int board_live(void *unused){assert(!unused);return live;}
-static uint64_t board_runtime_deadline_us(void){return 5000000;}
+/* Mode 5: once the owner loop runs, the runtime has no deadline left, so the owner has no bound to wait to and fails. */
+static unsigned no_deadline;
+static uint64_t board_runtime_deadline_us(void){return no_deadline?0:5000000;}
 static int board_radio_external_failure(void *r){assert(r==&radio);return 0;}
 static enum board_radio_result board_radio_poll(void *r){assert(r==&radio);++polls;return BOARD_RADIO_PENDING;}
 static int board_radio_client_poll(void *r){assert(r==&radio);++polls;return 1;}
@@ -69,7 +62,7 @@ static void notice_peer(void *unused)
 }
 static int board_radio_owner_wait(void *r,uint64_t until)
 {
-    assert(r==&radio&&until==(headset?module_until:5000000));assert(host_time_us()==0);++waits;
+    assert(r==&radio&&until==5000000);assert(host_time_us()==0);++waits;
     if(mode==2)return -1;
     assert(sunstone_deadline_wait_until(until)==SUNSTONE_DEADLINE_NOTIFIED);
     assert(host_time_us()==2000000);longjmp(pass_end,1);
@@ -104,7 +97,7 @@ static void owner(void *unused)
         taskYIELD();
     }
     if(mode==4)requested=1;
-    if(mode==5)module_until=0;
+    if(mode==5)no_deadline=1;
     if(!setjmp(pass_end)){if(index==6)radio_client(NULL);else radio_owner(NULL);}
     if(mode<2)assert(waits==1&&polls==1&&!parks&&!faults&&!revokes&&progress==1);
     else if(mode==4)assert(parks==1&&!waits&&!polls&&!faults);

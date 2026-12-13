@@ -1,5 +1,7 @@
 # Bluetooth H4 and its native owner use deferred UART interrupts
 
+The OS headset library (`apps/os/headset.c`) that parts of this describe was retired on 2026-12-13. A Bluetooth headset is now a Hands-Free peer of the Bluetooth controller service's HFP gateway on the radio owner (`apps/os/bluetooth.c`, `apps/os/bluetooth-classic-hfp.c`, [HFP](../bluetooth-hfp.md)), whose stop is the radio quiesce (`apps/os/radio.c`), and the application frames its own segments. The standalone Bluetooth image keeps `apps/bluetooth`.
+
 The shared radio owner runs UART1 H4 at 3.125 Mbaud by default on the board
 (overridable via `SUNSTONE_A733_BLUETOOTH_UART_BAUD` for exact rates from 1.5 to
 3.25 Mbaud). Bluetooth fixture runs measure the path from H4 framing through
@@ -543,7 +545,7 @@ deadlines, faults and a FIFO query with pending BUSY. Forty-one active/retired
 timer pairs exercise the application query. Six negative controls include the
 shorter FIFO read that leaves the half-full burst incomplete after one wake.
 
-The [native binding check](../../checks/os-headset-uart-events.py) executes the
+The native binding check (`checks/os-headset-uart-events.py`, retired with the headset library) executed the
 actual OS owner, FreeRTOS kernel, deadline backend and quiesce registry. Its
 UART/GIC and application boundaries are modeled. It covers idle, short receive
 timeout, copied upper work, software RX backlog before TX, blocked credit,
@@ -557,7 +559,7 @@ The standalone active-H4 owner records zero idle wakes per second; the precise
 polling profile wakes 1,000 times per second. These host figures do not measure
 physical WFI residency or receive latency.
 
-The [wire admission check](../../checks/os-headset-uart-profile.py) starts with
+The wire admission check (`checks/os-headset-uart-profile.py`, retired with the headset library) started with
 a modeled immutable external profile. It validates the frozen bytes through
 the Bluetooth preparation checks and the OS asset adapter, then loads the
 adapter's exact upload plan into the native image emulator. The actual native

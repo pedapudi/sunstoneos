@@ -18,7 +18,9 @@ import sys
 from harness import CACHE, CLANG, SANITIZE, environment
 
 ROOT = Path(__file__).resolve().parents[1]
-GATE_RUNS = [['--build', '{build:headset}', '--output', '{output}']]
+# The standalone Bluetooth image's build (in the central applications build) supplies the pinned Zephyr security header and
+# the compile command of apps/bluetooth/headset.c.
+GATE_RUNS = [['--build', '{build:a733-applications}', '--output', '{output}']]
 
 
 def main():
@@ -72,7 +74,7 @@ def main():
     upper = ['-DSUNSTONE_AIC8800_RSN=1', '-DINCLUDE_xSemaphoreGetMutexHolder=1',
              '-DSUNSTONE_BLUETOOTH_HEADSET=1', '-I' + str(ROOT / 'network/include'),
              '-I' + str(ROOT / 'apps/bluetooth'), '-I' + str(kernel / 'include'),
-             '-I' + str(kernel / 'portable/GCC/ARM_AARCH64_SRE'), '-I' + str(a.build / 'os-image/bluetooth')]
+             '-I' + str(kernel / 'portable/GCC/ARM_AARCH64_SRE'), '-I' + str(a.build / 'bluetooth-application/security')]
     commands = []
 
     def run(label, command, succeeds=True):

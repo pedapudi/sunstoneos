@@ -24,7 +24,7 @@ runner prepares. This check prepares the session and contract of each built imag
               radio device with the full station's workload 1, or with the storage-free workload 2, is refused as
               session_decode (devices), and a session without the radio device as session_decode (workload); the
               bluetooth device in place of the radio device grants the radio owner alone and is admitted, and with the
-              headset device as well it is refused as session_decode (devices);
+              retired headset device as well it is refused as session_decode (devices);
 and that the stop the board records for the unnamed (1, 1) admission stop equals the refusal in every case.
 Usage: admission-preflight.py --build BUILD_DIR [--build BUILD_DIR ...] --output DIR, where each BUILD_DIR is a configured
 build of one OS image with an application, built with its sunstone-a733-os-*.elf target.
@@ -250,12 +250,13 @@ def one_build(build, out):
         run('radio workload without the radio device', ('session_decode', 'workload'),
             edit_session=lambda s: struct.pack_into('<I', s, SESSION_DEVICES, struct.unpack_from('<I', s, SESSION_DEVICES)[0] & ~radio))
         # The radio owner serves either client of the module: the bluetooth device alone grants it, with the station off
-        # (board_radio_station, apps/os/radio.c, runs the radio only to the firmware stage then). It still excludes the headset.
+        # (board_radio_station, apps/os/radio.c, runs the radio only to the firmware stage then). The headset device is
+        # retired (a headset is a Hands-Free peer of the bluetooth device), and every session that names it is refused.
         bluetooth, headset = host.abi.DEVICES['bluetooth'], host.abi.DEVICES['audio-headset']
         def devices(edit):
             return lambda s: struct.pack_into('<I', s, SESSION_DEVICES, edit(struct.unpack_from('<I', s, SESSION_DEVICES)[0]))
         run('bluetooth device without the radio device', None, edit_session=devices(lambda d: d & ~radio | bluetooth))
-        run('bluetooth device with the headset', ('session_decode', 'devices'),
+        run('bluetooth device with the retired headset device', ('session_decode', 'devices'),
             edit_session=devices(lambda d: d & ~radio | bluetooth | headset))
     # The message the runner prints names the numbers of the lifetime terms.
     variant = with_run(session, host, run_us=bound + 1)

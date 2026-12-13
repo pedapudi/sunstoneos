@@ -128,8 +128,6 @@ int os_time_server(uint8_t address[4],uint16_t *port)
 }
 /* The named refusal: *why is the A733_DECODE_* sub-term of the rule that refused the session (include/a733_admission_refusal.h). */
 #define REFUSE(sub) do{if(why)*why=(sub);return 0;}while(0)
-/* The headset library's start entry: absent (null) in an image that does not link it. */
-extern int os_headset_start(void) __attribute__((weak));
 extern int os_video_decode_start(void) __attribute__((weak));
 extern int os_video_encode_start(void) __attribute__((weak));
 int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,unsigned *why)
@@ -151,8 +149,10 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
     if(session_extent(raw,bytes,SS_EXTENT_USB_MEMORY,NULL))REFUSE(A733_DECODE_EXTENT);
 #endif
     if(!time_server_valid(raw,bytes,h->devices))REFUSE(A733_DECODE_EXTENT);
-    uint32_t capture=h->devices&(SS_DEVICE_AUDIO_I2S|SS_DEVICE_AUDIO_HEADSET);
-    if(capture&&(capture&(capture-1)))REFUSE(A733_DECODE_DEVICES);
+    /* The headset device is retired: a Bluetooth headset is a Hands-Free peer of the bluetooth device's HFP gateway
+     * (include/sunstone_classic.h), and no image grants bit 3. */
+    if(h->devices&SS_DEVICE_AUDIO_HEADSET)REFUSE(A733_DECODE_DEVICES);
+    const uint32_t capture=h->devices&SS_DEVICE_AUDIO_I2S;
 #ifndef SUNSTONE_A733_OS_USB_CLASSES
     if(h->devices&(SS_DEVICE_USB_MOUSE|SS_DEVICE_USB_SERIAL|SS_DEVICE_USB_CAMERA))REFUSE(A733_DECODE_DEVICES);
     if((h->devices&SS_DEVICE_USB_KEYBOARD)&&!(h->devices&SS_DEVICE_USB_STORAGE))REFUSE(A733_DECODE_DEVICES);
@@ -164,17 +164,13 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
 #endif
         if((capture&&!audio_return)||!(h->flags&SS_SESSION_BIND_SID))REFUSE(A733_DECODE_DEVICES);
     }
-    /* The headset and the video decoder are linked only into an image whose application lists them in LIBRARIES, the GPU
+    /* The video decoder and encoder are linked only into an image whose application lists them in LIBRARIES, the GPU
      * service only into a GPU image and the radio station only into its own build. */
-    if((h->devices&SS_DEVICE_AUDIO_HEADSET)&&!os_headset_start)REFUSE(A733_DECODE_DEVICES);
     if((h->devices&SS_DEVICE_VIDEO_DECODE)&&!os_video_decode_start)REFUSE(A733_DECODE_DEVICES);
     if((h->devices&SS_DEVICE_VIDEO_ENCODE)&&!os_video_encode_start)REFUSE(A733_DECODE_DEVICES);
 #ifndef SUNSTONE_A733_OS_RADIO_SCAN
     if(h->devices&(SS_DEVICE_RADIO|SS_DEVICE_BLUETOOTH))REFUSE(A733_DECODE_DEVICES);
 #endif
-    /* The Bluetooth controller service runs on the radio owner once the radio firmware has started, and it owns UART1,
-     * which the headset service also drives: one session grants at most one of them. */
-    if((h->devices&SS_DEVICE_BLUETOOTH)&&(h->devices&SS_DEVICE_AUDIO_HEADSET))REFUSE(A733_DECODE_DEVICES);
 #ifndef SUNSTONE_A733_OS_GPU
     if(h->devices&SS_DEVICE_GPU)REFUSE(A733_DECODE_DEVICES);
 #endif
@@ -188,8 +184,8 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
     /* The radio owner owns the AIC8800 module for every client of it: the Wi-Fi station (the radio device) and the
      * Bluetooth controller (the bluetooth device). Either device needs this image's radio workload in the board prefix,
      * which makes main.c create the owner and EL3 read the radio profile: the full station (1) runs with USB storage,
-     * the scanning station (3) without the USB host. Without the radio device the station stays off: the radio pins
-     * entry admits only a firmware-stage profile then (apps/os/radio.c). Without either device a radio workload
+     * the scanning station (3) without the USB host. Without the radio device the station stays off: the radio runs
+     * only to the firmware stage then (board_radio_station, apps/os/radio.c). Without either device a radio workload
      * differs from the computed one and is refused below. */
     const int radio=!!(h->devices&(SS_DEVICE_RADIO|SS_DEVICE_BLUETOOTH));
     if(radio){
@@ -202,7 +198,6 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
     /* Each service extent that the session carries is copied and grants its service. A service is granted only when
      * the image has it, and the I2S receive record only with the I2S device. An absent record grants nothing. */
     if(radio)out->granted|=OS_GRANT_RADIO; /* the radio owner, whichever of its clients the session grants */
-    if(h->devices&SS_DEVICE_AUDIO_HEADSET)out->granted|=OS_GRANT_HEADSET;
     if(h->devices&SS_DEVICE_USB_DEVICE)out->granted|=OS_GRANT_USB0;
     {
         /* The declared records (apps/os/os-services.h). need is 0 for an optional record, OS_RECORD_LINKED for one the

@@ -156,7 +156,7 @@ RADIO_SCAN_SOURCES = ('tools/radio_scan_prepare.py', 'docs/designs/radio-vendor-
 DEVICE_FACTS = {'usb-storage': 'the USB storage workload (workload 0 with the storage service and its card facts)',
                 'usb-keyboard': 'a host workload unless the session selects --device-profile usb-host',
                 'audio-i2s': 'a linked Secure DMA0 claim unless the session selects --device-profile audio-i2s',
-                'audio-headset': 'the Bluetooth profile digest and the headset extent',
+                'audio-headset': 'nothing: the headset library is retired; a headset is a Hands-Free peer of --device bluetooth',
                 'usb-mouse': 'the USB class services, which the returning lifetime excludes',
                 'usb-serial': 'a host workload unless the session selects --device-profile usb-serial',
                 'usb-camera': 'a host workload unless the session selects --device-profile usb-camera',
@@ -214,7 +214,8 @@ def quiesce_actors(plan):
         if record not in by_record:
             raise SessionError('quiesce: no service grant for record %s' % record)
         actors.add(by_record[record])
-    device_owners = {'audio-i2s': 'AUDIO', 'audio-headset': 'HEADSET', 'usb-device': 'USB0'}
+    # The retired headset device (bit 3) has no owner; the session decode refuses it (apps/os/host.py).
+    device_owners = {'audio-i2s': 'AUDIO', 'audio-headset': None, 'usb-device': 'USB0'}
     devices = plan.get('devices', 0)
     known_devices = 0
     for bit in tool.DEVICES.values():
@@ -225,7 +226,8 @@ def quiesce_actors(plan):
         if not devices & bit:
             continue
         owner = device_owners.get(name, 'USB' if name.startswith('usb-') else name.upper().replace('-', '_'))
-        actors.add(owner)
+        if owner:
+            actors.add(owner)
     workload = plan.get('workload', plan.get('prefix', {}).get('workload', 2))
     if workload in (0, 1, 4):
         actors.add('USB')

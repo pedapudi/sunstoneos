@@ -51,7 +51,8 @@ boot mode, finite change budget, GPU rail authority and combined clock evidence.
 See [the OS service](os-image.md#performance-mode-service-usb0-operation-8)
 and [resident authority](designs/resident-performance.md). Resident CPU grants
 and every NPU composition remain restricted to recorded input; supervised
-GPU builds also exclude microphone, radio and headset services.
+GPU builds also exclude microphone and radio services (the radio owner covers
+Bluetooth).
 
 ## Switching from the host
 

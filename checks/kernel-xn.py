@@ -35,7 +35,7 @@ from elftools.elf.elffile import ELFFile
 
 ROOT = Path(__file__).resolve().parents[1]
 # Every OS image the gate builds.
-GATE_RUNS = [['--image', '{elf:sup}', '--image', '{elf:headset}', '--image', '{elf:os-usb-ledger}', '--image',
+GATE_RUNS = [['--image', '{elf:sup}', '--image', '{elf:os-usb-ledger}', '--image',
                '{elf:resident-stop}', '--image', '{elf:card-profile}', '--image', '{elf:ret-npu-load}', '--image',
                '{elf:ret-gpu}', '--image', '{elf:ret-latency}', '--image', '{elf:ret-radio-scan}', '--image',
                '{elf:ret-walks-cached}', '--image', '{elf:ret-walks-uncached}', '--output', '{output}']]

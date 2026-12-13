@@ -25,8 +25,8 @@ compositions and supervised recorded recognition with two or eight inference
 workers. Eight workers require admitted A76 cores.
 Recorded GPU recognition composes with CPU clock control, the separate NPU
 application and performance commands in either lifetime. Eight-worker control
-requires admitted A76 cores. Supervised GPU builds exclude microphone, radio
-and headset services; resident CPU-grant and NPU profiles are also restricted
+requires admitted A76 cores. Supervised GPU builds exclude microphone and radio
+services (the radio owner, Wi-Fi or Bluetooth); resident CPU-grant and NPU profiles are also restricted
 to recorded input. The NPU application does not accelerate mimus exact sums.
 See [eight-worker GPU ownership](designs/gpu-eight-workers.md),
 [CPU/GPU startup](designs/gpu-cpu-clock.md) and
@@ -229,7 +229,7 @@ worker EL1 and creates it before the scheduler starts.
 stops unless:
 
 - supervised builds use recorded recognition with two or eight workers and
-  exclude microphone, radio and headset services; CPU clock control requires
+  exclude microphone and radio services; CPU clock control requires
   admitted A76 workers and its exact session grant; optional NPU and performance
   services must satisfy their own session and runtime authority checks;
 - `A733_GPU_OUTPUT_EL0_READ_ONLY` is not given: the branch sets it itself,

@@ -46,7 +46,7 @@ for another reason does not end the call.
 | SD owner callers | 1 | the owner | No |
 | Native GPU fence waits | 2 | the completion interrupt, transport-lock release or precise deadline | The wait rechecks its fence after every hint |
 | Native GPU lifecycle waits | 2 for an application task | a registered service publication or precise deadline | The wait rechecks its phase or queue predicate; it removes late service hints |
-| NPU, DMA, GPU service and Bluetooth waits (`drivers/npu`, `drivers/dma`, `drivers/gpu`, `apps/os/npu*.c`, `apps/os/headset.c`) | 0 in their own service tasks | their device interrupts and callers | They run in OS service tasks, not in an application task; the application reaches them through queues and flags |
+| NPU, DMA, GPU service and Bluetooth waits (`drivers/npu`, `drivers/dma`, `drivers/gpu`, `apps/os/npu*.c`, `apps/os/bluetooth*.c`) | 0 in their own service tasks | their device interrupts and callers | They run in OS service tasks, not in an application task; the application reaches them through queues and flags |
 
 The [GPU owner wait design](designs/gpu-owner-events.md) defines native GPU registration,
 sequence rechecks and late-hint removal. GPU lifecycle and direct fence waits run

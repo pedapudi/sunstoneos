@@ -128,7 +128,7 @@ def check(image, application=None):
     if application != 'none' and 'os_cpu_return_watchdog' in names_defined:
         marker = struct.unpack_from('<5Q', read('os_cpu_return_watchdog'))
         assert marker[1] == 3 and marker[4] == 0, 'the watchdog marker is not version 3 with no lifetime: %r' % (marker,)
-    features = {'audio': 'os_audio_stream_open', 'radio': 'os_radio_start', 'headset': 'os_headset_start',
+    features = {'audio': 'os_audio_stream_open', 'radio': 'os_radio_start',
                 'npu': 'os_npu_start', 'gpu_queue': 'os_gpu_queue_start',
                 'cpu_clock': 'os_cpu_clock_step', 'perf_modes': 'os_perf_boot_mode'}
     result = {'interrupts': routes, 'applications': starts, 'application': application,

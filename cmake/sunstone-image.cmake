@@ -257,7 +257,7 @@ function(add_sunstone_image target)
     # a write-capable image the sd start row counts the owner instead, and the loader adds no slot.
     target_compile_definitions(${target} PRIVATE SUNSTONE_A733_OS_LARGE_SD=1)
   endif()
-  # Services with large dependencies (the headset with its Bluetooth stack and mSBC codec, the video decoder) are linked
+  # Services with large dependencies (the video decoder and encoder) are linked
   # because the application's registration lists them in LIBRARIES (add_sunstone_application); each carries the definition
   # that puts its start entry in the image's tables (apps/os/os-services.h).
   # The video decoder and encoder services share one unit core (drivers/video/a733_video_unit.c), linked once for an image that
@@ -405,7 +405,7 @@ function(add_sunstone_image target)
         get_target_property(library_type "${library}" TYPE)
       endif()
       if(TARGET "${library}" AND library_type STREQUAL "OBJECT_LIBRARY")
-        # An OS service that the application links (the headset, the video decoder): OS code, reported like the core's.
+        # An OS service that the application links (the video decoder or encoder): OS code, reported like the core's.
         list(APPEND symbol_arguments --memory-objects "$<TARGET_OBJECTS:${library}>")
       elseif(TARGET "${library}")
         list(APPEND symbol_arguments --application-library "$<TARGET_FILE:${library}>")

@@ -182,7 +182,7 @@ image's `.bss` stay EL0-writable, as the memory architecture records.
 
 ### Device owners
 
-A device owner is the OS code that drives a device for a session: the NPU runtime, the audio capture buffer, the headset, the USB host service. An owner takes its memory from the ledger when the session's grant is made, through one helper, `os_owner_memory` (`apps/os/owner-memory.h`), and keeps no static pool. The helper takes a size, an alignment and attributes, and returns zeroed memory owned by the kernel for the rest of the session. No owner gives the memory back: the session's end (the ROM return or the reset) ends it.
+A device owner is the OS code that drives a device for a session: the NPU runtime, the audio capture buffer, the USB host service (and, until its retirement on 2026-12-13, the headset). An owner takes its memory from the ledger when the session's grant is made, through one helper, `os_owner_memory` (`apps/os/owner-memory.h`), and keeps no static pool. The helper takes a size, an alignment and attributes, and returns zeroed memory owned by the kernel for the rest of the session. No owner gives the memory back: the session's end (the ROM return or the reset) ends it.
 
 | Attribute | Meaning |
 | --- | --- |

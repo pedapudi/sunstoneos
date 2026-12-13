@@ -1,5 +1,7 @@
 # Headset voice-recognition activation and optional call control
 
+The OS headset library (`apps/os/headset.c`) whose activation path this describes was retired on 2026-12-13. A Bluetooth headset is now a Hands-Free peer of the Bluetooth controller service's HFP gateway on the radio owner (`apps/os/bluetooth.c`, `apps/os/bluetooth-classic-hfp.c`, [HFP](../bluetooth-hfp.md)), whose stop is the radio quiesce (`apps/os/radio.c`), and the application frames its own segments. The standalone Bluetooth image keeps `apps/bluetooth`.
+
 Status: implemented and host-tested; no board result qualifies it. Physical
 activation latency, and whether the target headset stays connected to an
 audio gateway that advertises no call feature, need a board run.

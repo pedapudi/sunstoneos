@@ -222,7 +222,7 @@ grants.
 | `ss_progress()` | One atomic store into the application's supervision record. |
 | `ss_throttled()` | Thermal load hint. |
 | `ss_clock_ready()` | 1 once the CPU clock owner has finished the grant's requests, or when the image grants no CPU operating points. |
-| `ss_capture(sequence, &pcm, &bytes)` | PCM in the format given to `ss_capture_open`, with `capture_frames` exact for I2S and an upper bound for headset segments. The 64 bytes before the samples belong to the caller, so an application writes a WAV header in place without a copy. |
+| `ss_capture(sequence, &pcm, &bytes)` | PCM in the format given to `ss_capture_open`, with `capture_frames` exact for I2S. (The retired headset device's segments used it too; a headset's audio now arrives as Bluetooth Classic events.) The 64 bytes before the samples belong to the caller, so an application writes a WAV header in place without a copy. |
 | `ss_host_recv(&request, wait_us)`, `ss_host_send(&reply)` | A mailbox for one 16-byte request in the application's range and its reply. The application's declaration bounds each reply's payload. The USB0 owner wakes the waiting task and passes the next request after the previous reply transfers. |
 | `ss_storage_read(sector, data)`, `ss_key_report(&report)` | One 512-byte read from the USB storage leaf, and the next boot-keyboard report, both served by the OS USB2 owner. |
 | `ss_npu_model_count()`, `ss_npu_model_info(index, &model)`, `ss_npu_model_find(name, &index)` | Discover immutable image-linked model names, tensor counts and concatenated byte sizes. Find resolves a semantic name to the image-local index. |
@@ -301,12 +301,12 @@ of that field for its own operations.
   identity hook, admission and supervised boot). It also contains the OS services, admission,
   start, supervision, thermal and watchdog code, the interrupt table and fault
   capture, and the C and C++ runtime. Each device service (I2S capture,
-  headset, GPU) and each selectable OS service (radio station, NPU client) is
+  GPU, the video decoder and encoder) and each selectable OS service (radio station, NPU client) is
   a separate object library.
 - **`add_sunstone_application(name SOURCES ... [LIBRARIES ...] [INPUTS ...] [TASK_PRIORITY_MAX n] [TASK_COUNT n])`**:
   an object library of the application's sources, compiled with the core's
   flags. `LIBRARIES` lists the OS services that the application links beyond
-  the core's, such as the headset and video decoder. `TASK_PRIORITY_MAX`
+  the core's, such as the video decoder and encoder. `TASK_PRIORITY_MAX`
   declares the highest task priority the application uses. The image sizes
   the priority queues for that declaration and the standard levels 0 to 7.
   The scheduler's single 32-bit priority bitmap can represent levels 0 to 31.
@@ -594,7 +594,7 @@ The source format is the opened sample rate, channel count and signed
 little-endian sample width. Replay accepts one or two channels and 16-, 24- or
 32-bit containers. The region length after the offset contains whole frames,
 and the requested window fits the source, capture storage and the format's frame
-bounds. A granted I2S or headset device excludes replay. Opening replay changes
+bounds. A granted I2S device excludes replay. Opening replay changes
 no device ownership and is allowed once per image lifetime.
 
 One application task then calls `ss_capture` with consecutive sequences
@@ -618,7 +618,7 @@ failed replay. With `paced=0`, copied windows are available immediately.
 - `checks/sunstone-app-abi.py`: the compiled layout of the interface and
   hello-compute at input boundaries.
 - `checks/os-audio-replay.py`: the production capture implementation compiled
-  without I2S or headset support, under AddressSanitizer,
+  without I2S support, under AddressSanitizer,
   UndefinedBehaviorSanitizer and AArch64 instruction emulation. No host check
   executes the linked instructions of a generic application with this capture
   path.

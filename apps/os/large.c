@@ -307,7 +307,6 @@ struct export_state {
     unsigned count;
     uint16_t owner;
 };
-int os_headset_memory(void) __attribute__((weak));
 int os_thermal_memory(void);
 static int export_one(void *ctx, const struct umem_extent *e)
 {
@@ -720,13 +719,12 @@ int os_large_prepare(void)
      * (os_npu_start refuses); it does not stop the application. */
     if (!os_npu_pool_prepare(&ledger, owner_asid)) return large_failed(9);
     /* The device owners whose memory the application's tasks reach take it now, before the tables are built
-     * (owner-memory.h): GPU client and peer records, thermal readings, granted I2S PCM, headset state and DMA copy buffers. */
+     * (owner-memory.h): GPU client and peer records, thermal readings, granted I2S PCM and DMA copy buffers. */
 #ifdef SUNSTONE_A733_OS_GPU
     os_gpu_client_memory();
 #endif
     extern int os_dma_memory(void) __attribute__((weak));
     if (!os_thermal_memory() || !os_audio_capture_memory() ||
-        (os_headset_memory && !os_headset_memory()) ||
         (os_dma_memory && !os_dma_memory())) return large_failed(10);
     /* Results and responses the application writes for the host (apps/os/application.c). */
     if (!os_result_memory() || !os_host_memory()) return large_failed(11);

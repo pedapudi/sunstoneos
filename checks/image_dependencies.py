@@ -57,7 +57,7 @@ def locations(cache=CACHE):
         # No lock entry pins these Zephyr files; the directory's own sources.json names each file's URL and SHA-256 (docs/bluetooth-native.md).
         'bt_security': (sources / 'bluetooth-security-zephyr-v4.2.1', 'directory',
                         'populate %s from the files in its sources.json (docs/bluetooth-native.md)' % (sources / 'bluetooth-security-zephyr-v4.2.1')),
-        # The pinned libsbc of the headset's mSBC codec; apps/bluetooth/msbc-source.json names each file's SHA-256.
+        # The pinned libsbc of the HFP gateway's mSBC codec (drivers/bluetooth/bt_msbc.c); apps/bluetooth/msbc-source.json names each file's SHA-256.
         'bt_sbc': (sources / 'bluetooth-msbc', 'directory',
                    'populate %s from the files in apps/bluetooth/msbc-source.json (docs/bluetooth-native.md)' % (sources / 'bluetooth-msbc')),
     }

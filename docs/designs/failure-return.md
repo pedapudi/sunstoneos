@@ -156,7 +156,7 @@ interrupt controller before the claim, so that it cannot repeat.
 source, order, stop proof and remaining gap. Registration precedes startup;
 closing refuses new registrations. The registry publishes all requests in an
 order class before releasing that class to its tasks. This preserves shared
-radio/headset ownership. A successful completion cannot overwrite FAULT.
+radio ownership (the Wi-Fi station and the Bluetooth controller on one owner task). A successful completion cannot overwrite FAULT.
 
 USB host, partial radio startup, scan-only radio, I2S audio and closed DMA services
 have native retirement proofs. Their callbacks report DONE only after those

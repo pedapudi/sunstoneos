@@ -28,12 +28,8 @@ extern int ss_wifi_credential(const uint8_t **,size_t *,const uint8_t **,const u
 /* The session's declared time server (apps/os/session.c), in the OS image only. */
 extern int os_time_server(uint8_t address[4],uint16_t *port) __attribute__((weak));
 extern uint32_t os_bluetooth_boot_baud(void) __attribute__((weak));
-extern uint32_t os_headset_boot_baud(void) __attribute__((weak));
 static uint32_t bluetooth_boot_baud(void)
-{
-    if(os_headset_boot_baud){const uint32_t baud=os_headset_boot_baud();if(baud)return baud;}
-    return os_bluetooth_boot_baud?os_bluetooth_boot_baud():0;
-}
+{return os_bluetooth_boot_baud?os_bluetooth_boot_baud():0;}
 enum { STARTING,CONNECTING,SECURING,ONLINE,SCANNING,SCANNED,SHUTTING_DOWN,DOWN };
 /* The recovery machine's steps (recover_poll). */
 enum {

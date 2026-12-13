@@ -33,15 +33,13 @@ CHECK_INPUTS = ['checks/returning-irq-owners.py', 'apps/os/image-tables.c', 'app
 
 A733_LIFETIME_RETURN = 3  # enum a733_lifetime, include/a733_board_application.h
 # Grant bits: OS_GRANT_ROWS in apps/os/os-services.h.
-GRANT = {'NPU': 1 << 0, 'AUDIO': 1 << 1, 'CPU_CLOCK': 1 << 2, 'DMA': 1 << 3, 'RADIO': 1 << 4, 'HEADSET': 1 << 5,
-         'USB0': 1 << 6}
+GRANT = {'NPU': 1 << 0, 'AUDIO': 1 << 1, 'CPU_CLOCK': 1 << 2, 'DMA': 1 << 3, 'RADIO': 1 << 4, 'USB0': 1 << 6}
 # Handlers whose owner starts only when the session grants a service, with the grant and where the owner checks it.
 GRANTED = {
     'os_usb0_irq': ('USB0', 'apps/os/usb0.c: the USB0 task suspends unless os_granted(OS_GRANT_USB0)'),
     'os_audio_irq': ('AUDIO', 'apps/os/audio.c: the I2S stream starts only under os_granted(OS_GRANT_AUDIO)'),
     'os_radio_irq': ('RADIO', 'apps/os/session.c: the radio or the bluetooth device bit grants the radio owner'),
     'os_ce_irq': ('RADIO', 'apps/os/ce_probe.c: the CE belongs to the radio station under OS_GRANT_RADIO and retires in os_ce_retire_step'),
-    'os_headset_uart_irq': ('HEADSET', 'apps/os/session.c: the headset device bit grants the headset'),
     'os_bluetooth_irq': ('RADIO', 'apps/os/session.c: the bluetooth device bit grants the radio owner, and '
                          'apps/os/bluetooth.c opens UART1 only under both'),
     'os_dma0_irq': ('DMA', 'apps/os/dma.c: the RAM-copy service owns DMA0 when granted, else the I2S stream'),

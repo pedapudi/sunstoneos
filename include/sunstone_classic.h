@@ -110,7 +110,7 @@ struct ss_bluetooth_classic {
 
 extern const struct ss_bluetooth_classic ss_bluetooth_classic;
 
-/* Registration for the existing Classic audio-headset service. */
+/* A Classic registration with link, channel, synchronous-link and pairing counts only, no profiles. */
 #define SS_BLUETOOTH_CLASSIC_DECLARE(links_, channels_, synchronous_, pairings_) \
     const struct ss_bluetooth_classic ss_bluetooth_classic = { \
         .links = (links_), .channels = (channels_), .synchronous_links = (synchronous_), .pairings = (pairings_) \

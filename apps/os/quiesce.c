@@ -77,7 +77,7 @@ enum os_quiesce_result os_quiesce_step(void (*note)(uint32_t,uint32_t,const void
     unsigned faults=0;
     for(unsigned order=OS_QUIESCE_QUEUES;order<=OS_QUIESCE_TERMINALS;++order){
         unsigned pending=0;
-        /* Peers can share an owner task (radio and headset). Publish the
+        /* Peers can share an owner task (the radio and the Bluetooth controller). Publish the
          * whole class before one callback can park that task. */
         for(struct os_quiesce *p=owners;p;p=p->next)
             if(p->order==order)atomic_store_explicit(&p->requested,1,memory_order_release);

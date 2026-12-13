@@ -1,6 +1,6 @@
 #ifndef SUNSTONE_OS_OWNER_MEMORY_H
 #define SUNSTONE_OS_OWNER_MEMORY_H
-/* The memory of a device owner (the NPU runtime, the capture buffer, the headset, the USB service), taken from the unified
+/* The memory of a device owner (the NPU runtime, the capture buffer, the USB service), taken from the unified
  * ledger when the session's grant is made (docs/designs/unified-memory.md, "Device owners"). Every size comes from the
  * application's declaration; no owner keeps a static pool. The memory is kernel-owned for the session's lifetime: no owner
  * gives it back until its device mapping and all DMA references have retired.

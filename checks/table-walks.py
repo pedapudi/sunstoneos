@@ -53,8 +53,6 @@ class PublicationModel(LEDGER.Model):
         # allocation, export and application table builder execute normally.
         names = ['os_npu_pool_prepare', 'os_thermal_memory', 'os_result_memory',
                  'board_fail_note']
-        if image.symbols.get('os_headset_memory', set()) - {0}:
-            names.append('os_headset_memory')
         self.peripherals = {image.address(name): name for name in names}
         harness.hook_addresses(self.u, self.peripherals, self.code)
 

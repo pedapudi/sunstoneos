@@ -1,13 +1,8 @@
 /* EL3 publishes application inputs before CPU mappings take effect. For a radio workload it also reads the four chip-ID
  * words and publishes the radio profile span, as the board image does for its
- * radio workloads. For a session that grants the headset, the headset library
- * (os_headset_identity) reads the Bluetooth profile and publishes it, and
- * this hook reads and publishes the chip-ID words, as the Bluetooth image
- * does (apps/bluetooth/identity.c). The profile span holds the radio profile
- * at 0x43000000, the Bluetooth profile at OS_HEADSET_PROFILE_ADDRESS and the
- * shared firmware from 0x43010000; a headset session publishes the whole
- * 1 MiB span. Cached start.S clears BSS before this hook,
- * so the records below keep their values. */
+ * radio workloads: the radio profile at 0x43000000 and the firmware from
+ * 0x43010000, which the Bluetooth controller shares with the station. Cached
+ * start.S clears BSS before this hook, so the records below keep their values. */
 #include "os.h"
 #include "../board/identity.h"
 #include "../board/session.h"
@@ -15,8 +10,6 @@
 #include "a733_mmio.h"
 #include "boot.h"
 #include "application.h"
-/* The headset library's profile copy: absent (null) in an image that does not link it. */
-extern int os_headset_identity(const struct a733_board_session *,uint64_t) __attribute__((weak));
 static struct board_radio_chip_id identity;
 static unsigned attempted;
 int board_identity_prepare(uint64_t deadline)
@@ -31,16 +24,10 @@ int board_identity_prepare(uint64_t deadline)
     unsigned inputs=0;const struct ss_input_fact *in=os_session_inputs(&inputs);
     for(unsigned i=0;i<inputs;++i)
         if(a733_cpu_coherence_publish(in[i].address,in[i].bytes,deadline)!=1)return 0;
-    /* The sealed session's device grant; the session decode later ties it to the workload. */
-    if(os_session_devices()&SS_DEVICE_AUDIO_HEADSET){
-        if(!os_headset_identity||!os_headset_identity(s,deadline))return 0;
-    }else{
-        /* Only the radio station and the headset read the profile span and the chip ID; any other session leaves them
-         * unread. */
-        if(!os_radio_workload(s->workload))return 1;
-        if(a733_cpu_coherence_publish(s->radio_profile_address,s->radio_profile_bytes,deadline)!=1||
-           a733_cpu_coherence_publish(0x43010000,0xf0000,deadline)!=1)return 0;
-    }
+    /* Only the radio owner reads the profile span and the chip ID; any other session leaves them unread. */
+    if(!os_radio_workload(s->workload))return 1;
+    if(a733_cpu_coherence_publish(s->radio_profile_address,s->radio_profile_bytes,deadline)!=1||
+       a733_cpu_coherence_publish(0x43010000,0xf0000,deadline)!=1)return 0;
     /* The session binds secure SID ownership and exclusion evidence. These
      * four read-only words are the entire admitted access. */
     for(unsigned i=0;i<4;++i){

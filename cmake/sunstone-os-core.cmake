@@ -367,19 +367,22 @@ list(APPEND os_external_inputs ${os_npu_headers}
   "${os_root}/platform/a733/npu_irq.c" "${os_root}/include/a733_npu_irq.h"
   "${os_root}/drivers/npu/nbg_command.h")
 set(os_include_dirs)
-set(os_headset_include_dirs)
-# The headset service: the Bluetooth stack, its pinned Zephyr security sources and the mSBC codec with its pinned libsbc
-# sources. They form the headset object library below, which an image links only when its application declares the
-# audio-headset device (cmake/sunstone-image.cmake); without both source directories the library does not exist and
-# such an image is refused at configure.
+# The Bluetooth controller service's Classic profiles (SUNSTONE_A733_OS_CLASSIC_PROFILES): the BR/EDR workers, their pinned
+# Zephyr security sources and the HFP gateway's mSBC codec with its pinned libsbc sources, all in the core with the
+# controller service on the radio owner (docs/designs/bluetooth-bringup.md). The standalone Bluetooth image takes the same
+# pins (cmake/a733-bluetooth.cmake).
 set(SUNSTONE_BT_SECURITY_DIR "" CACHE PATH "Pinned Zephyr BR/EDR security source directory")
 set(SUNSTONE_BT_SBC_DIR "" CACHE PATH "Pinned BlueZ libsbc2.0 source directory")
+set(os_sbc_sources)
 if(SUNSTONE_A733_OS_CLASSIC_PROFILES)
   if(NOT (SUNSTONE_A733_OS_RADIO_SCAN AND SUNSTONE_BT_SECURITY_DIR AND SUNSTONE_BT_SBC_DIR))
     message(FATAL_ERROR "Classic profiles require the radio owner and the pinned Bluetooth security and SBC inputs")
   endif()
   list(APPEND os_added apps/os/bluetooth-classic.c apps/os/bluetooth-classic-audio.c
     apps/os/bluetooth-classic-hfp.c
+    drivers/bluetooth/bt_security.c drivers/bluetooth/bt_acl.c drivers/bluetooth/bt_l2cap.c
+    drivers/bluetooth/bt_sdp.c drivers/bluetooth/bt_sdp_server.c drivers/bluetooth/bt_rfcomm.c
+    drivers/bluetooth/bt_hfp_ag.c drivers/bluetooth/bt_sco.c
     drivers/bluetooth/bt_hid_host.c drivers/bluetooth/bt_spp.c
     drivers/bluetooth/bt_classic_inquiry.c drivers/bluetooth/bt_avdtp.c drivers/bluetooth/bt_avrcp.c
     drivers/bluetooth/bt_msbc.c)
@@ -388,9 +391,6 @@ if(SUNSTONE_A733_OS_CLASSIC_PROFILES)
     "${os_root}/apps/os/bluetooth-classic-hfp.h"
     "${os_root}/include/sunstone_classic.h"
     "${os_root}/include/sunstone_bonds.h")
-endif()
-set(os_sbc_sources)
-if(SUNSTONE_BT_SECURITY_DIR AND SUNSTONE_BT_SBC_DIR)
   set(os_bluetooth "${os_build}/bluetooth")
   execute_process(COMMAND "${Python3_EXECUTABLE}" "${os_root}/apps/bluetooth/security-source.py"
     --source "${SUNSTONE_BT_SECURITY_DIR}" --output "${os_bluetooth}" RESULT_VARIABLE os_security_status)
@@ -404,22 +404,12 @@ if(SUNSTONE_BT_SECURITY_DIR AND SUNSTONE_BT_SBC_DIR)
     string(JSON name MEMBER "${os_security_record}" sources ${index})
     list(APPEND os_external_inputs "${SUNSTONE_BT_SECURITY_DIR}/${name}")
   endforeach()
-  list(APPEND os_added apps/os/headset.c apps/bluetooth/bluetooth.c apps/bluetooth/headset.c apps/bluetooth/pcm.c
-    drivers/uart/a733_uart.c drivers/uart/a733_uart_platform.c drivers/uart/a733_uart_platform_native.c
-    drivers/bluetooth/bt_h4.c drivers/bluetooth/bt_hci.c drivers/bluetooth/bt_security.c drivers/bluetooth/bt_acl.c
-    drivers/bluetooth/bt_l2cap.c drivers/bluetooth/bt_sdp.c drivers/bluetooth/bt_sdp_server.c
-    drivers/bluetooth/bt_rfcomm.c drivers/bluetooth/bt_hfp_ag.c drivers/bluetooth/bt_sco.c)
   list(APPEND os_sources "${os_bluetooth}/zephyr-ssp.c" "${os_bluetooth}/zephyr-keys_br.c"
     "${os_bluetooth}/zephyr-security-level.c")
   list(APPEND os_external_inputs "${os_root}/apps/bluetooth/security-source.json"
     "${os_root}/apps/bluetooth/security-source.py"
     "${os_bluetooth}/zephyr-security-wire.h")
-  file(GLOB os_bluetooth_headers "${os_root}/apps/bluetooth/*.h")
-  list(APPEND os_external_inputs ${os_bluetooth_headers})
-  list(APPEND os_headset_include_dirs "${os_bluetooth}")
-  # The Bluetooth image's mSBC codec (cmake/a733-bluetooth.cmake) with its pinned libsbc sources, checked against
-  # apps/bluetooth/msbc-source.json. The profile's mode chooses CVSD or mSBC at run time, so the codec is always linked
-  # with the headset.
+  # The pinned libsbc sources, checked against apps/bluetooth/msbc-source.json.
   file(READ "${os_root}/apps/bluetooth/msbc-source.json" os_sbc_manifest)
   string(JSON os_sbc_count LENGTH "${os_sbc_manifest}" sources)
   math(EXPR os_sbc_last "${os_sbc_count}-1")
@@ -436,10 +426,8 @@ if(SUNSTONE_BT_SECURITY_DIR AND SUNSTONE_BT_SBC_DIR)
   # The libsbc license (LGPL-2.1-or-later) and its pinned source record stay beside the build that links the codec.
   file(COPY "${SUNSTONE_BT_SBC_DIR}/COPYING.LIB" "${os_root}/apps/bluetooth/msbc-source.json"
     DESTINATION "${os_bluetooth}/msbc-license")
-  list(APPEND os_added apps/bluetooth/msbc.c apps/bluetooth/playback.c)
   set(os_sbc_sources "${SUNSTONE_BT_SBC_DIR}/sbc/sbc.c" "${SUNSTONE_BT_SBC_DIR}/sbc/sbc_primitives.c")
   list(APPEND os_sources ${os_sbc_sources})
-  list(APPEND os_headset_include_dirs "${SUNSTONE_BT_SBC_DIR}")
 endif()
 # A76 placement, CPU operating-point grants and the performance-mode service are in every image, and a session grants
 # them (docs/designs/one-os-image-cpu.md). The admission record reads the CPU clock words once before the scheduler.
@@ -606,21 +594,12 @@ list(REMOVE_DUPLICATES os_sources)
 # Device implementations are separate object libraries. Each selected owner
 # receives the same OS configuration; the core itself holds shared services.
 set(os_service_targets)
-foreach(service audio headset gpu npu radio video-core video-decode video-encode)
+foreach(service audio gpu npu radio video-core video-decode video-encode)
   set(service_sources)
   foreach(source IN LISTS os_sources)
     set(selected FALSE)
     if(service STREQUAL "audio" AND source MATCHES "/(apps/os/audio\\.c|drivers/audio/|drivers/dma/|platform/a733/dma[^/]*)")
       set(selected TRUE)
-    elseif(service STREQUAL "headset" AND source MATCHES "/(apps/os/headset\\.c|apps/bluetooth/|drivers/bluetooth/|drivers/uart/a733_uart_platform|bluetooth/|sbc/)")
-      # The radio station's Bluetooth controller service keeps its transport and LE protocols in the core.
-      # Classic radio profiles also use these workers directly. The headset links the shared core in that build.
-      if(SUNSTONE_A733_OS_CLASSIC_PROFILES AND source MATCHES "/(drivers/bluetooth/bt_(acl|security|l2cap|sdp|rfcomm|hid_host|spp|classic_inquiry|sdp_server|avdtp|avrcp|hfp_ag|sco|msbc)|bluetooth/zephyr-(ssp|keys_br|security-level)|sbc/sbc(_primitives)?)\\.c$")
-        continue()
-      endif()
-      if(NOT (SUNSTONE_A733_OS_RADIO_SCAN AND source MATCHES "/drivers/bluetooth/(bt_(h4|hci|le|le_security|unique|gatts?|smp|smp_crypto)|sunstone_(ble_bonds|hogp))\\.c$"))
-        set(selected TRUE)
-      endif()
     elseif(service STREQUAL "gpu" AND source MATCHES "/(apps/os/gpu\\.c|drivers/gpu/pvr_|drivers/gpu/a733_gpu_(power|platform|performance)|platform/a733/gpu_(reserved|mimus|compute_reserved|graphics_memory|memory|vm_memory|backend)|gpu-firmware\\.S)")
       set(selected TRUE)
     elseif(service STREQUAL "npu" AND source MATCHES "/(apps/os/npu[^/]*|drivers/npu/|platform/a733/npu_native\\.c|npu-models\\.c|npu_admitted_models\\.c)")
@@ -666,15 +645,6 @@ foreach(service audio headset gpu npu radio video-core video-decode video-encode
       list(APPEND os_external_inputs ${video_encode_binding})
       target_compile_definitions(sunstone-a733-os-video-encode PRIVATE SUNSTONE_A733_OS_VIDEO_ENCODE=1
         INTERFACE SUNSTONE_A733_OS_VIDEO_ENCODE=1)
-    elseif(service STREQUAL "headset")
-      # Linked into an image whose application lists it in LIBRARIES, not into every image. The image's tables take its
-      # start entry from the definition.
-      target_compile_definitions(sunstone-a733-os-headset INTERFACE SUNSTONE_A733_OS_HEADSET=1
-        PRIVATE SUNSTONE_A733_OS_HEADSET=1
-        SUNSTONE_BLUETOOTH_HEADSET=1 SUNSTONE_BLUETOOTH_CAPTURE_PROFILE=1 SUNSTONE_BLUETOOTH_MSBC=1)
-      target_include_directories(sunstone-a733-os-headset BEFORE PRIVATE ${os_headset_include_dirs})
-      set_source_files_properties(${os_sbc_sources} TARGET_DIRECTORY sunstone-a733-os-headset
-        PROPERTIES COMPILE_DEFINITIONS SBC_HIGH_PRECISION=1)
     else()
       list(APPEND os_service_targets sunstone-a733-os-${service})
     endif()
@@ -781,7 +751,6 @@ endif()
 target_compile_options(sunstone-a733-os-core PRIVATE "$<$<COMPILE_LANGUAGE:C>:-fstack-size-section>")
 target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_APPLICATION=1 SUNSTONE_BOARD_USB2_DUAL=1 SUNSTONE_A733_OS=1 SUNSTONE_NATIVE_PASSIVE_IDLE_STACK=1 SUNSTONE_A733_RADIO_IRQ=1 SUNSTONE_TASK_DEADLINES=1 SUNSTONE_A733_IRQ_TABLE=1 SUNSTONE_A733_FAULT_PAGE=1
   SUNSTONE_STACK_CALLBACK_METADATA=1
-  SUNSTONE_A733_OS_HEADSET_IRQ=1
   SUNSTONE_CRUMBS=1
   "$<$<BOOL:${SUNSTONE_A733_OS_STACK_WATERMARK}>:SUNSTONE_A733_OS_STACK_WATERMARK=1>"
   # The image's tables hold the deadline slots, sized by the services the image links (include/sunstone_deadline.h).

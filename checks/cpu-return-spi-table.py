@@ -19,7 +19,7 @@ from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_LR, UC_ARM64_REG_P
 from harness import Image, machine, save, environment
 
 ROOT = Path(__file__).resolve().parents[1]
-GATE_RUNS = [['--build', '{build:headset}', '--output', '{output}']]
+GATE_RUNS = [['--build', '{build:ret-radio-scan}', '--output', '{output}']]
 CHECK_INPUTS = ['apps/os/cpu-return-spi.c', 'apps/os/cpu-return.h', 'apps/os/cpu-return-spi.h', 'apps/os/image-tables.c',
                 'checks/cpu-return-spi-table.py', 'platform/a733-smp-cached/irq_table.h',
                 'platform/a733-smp-cached/irq_table.c', 'platform/a733-smp-cached/memory.c',
@@ -77,7 +77,7 @@ void fixture_monitor_mapping(void){
     flags += ['-I'+str(args.tree/'apps/os'), '-I'+str(args.tree/'platform/a733-smp-cached'),
               '-USUNSTONE_A733_HW_FACTS', '-USUNSTONE_A733_OS_SD_WRITE',
               '-USUNSTONE_A733_OS_GPU', '-USUNSTONE_BOARD_USB2_IRQ',
-              '-DSUNSTONE_A733_OS_HEADSET=1', '-DSUNSTONE_A733_OS_HEADSET_IRQ=1']
+              '-DSUNSTONE_A733_OS_RADIO_SCAN=1']
     if 'gpu' in profile:
         flags += ['-DSUNSTONE_A733_OS_GPU=1']
     if 'usb' in profile:
@@ -161,8 +161,9 @@ def run(path, profile, case):
     assert get(count) == get(capacity) == expected
     ids = [get(image.address('a733_irq_routes')+16*i, 2) for i in range(expected)]
     assert {35,71,97} <= set(ids)
-    # The fixture application declares neither I2S capture nor the radio, so neither owner runs and neither line is routed.
-    assert not {143,194} & set(ids), (case, 'I2S or radio route without its owner')
+    # The fixture application declares no I2S capture, so its owner never runs and its line is not routed. The radio station's
+    # build routes the module's line (194) and UART1 (35) to the radio owner.
+    assert 143 not in ids and 194 in ids, (case, 'I2S route without its owner, or radio station without its line')
     # The fixture application declares no USB device, so the USB0 owner never runs and its line is not routed.
     assert (188 in ids) == (mutant_route(path)), (case, 'USB0 route without its owner')
     if 'gpu' in profile:
@@ -291,14 +292,14 @@ def main():
     cases = ('success', 'save-enabled', 'save-pending', 'save-active', 'resave-overflow',
              'resave-table', 'resave-enabled', 'restore-control', 'restore-enabled',
              'restore-active-deadline', 'restore-readback', 'usb0-held')
-    for profile in ('headset', 'gpu-headset', 'usb-gpu-headset'):
+    for profile in ('radio', 'gpu-radio', 'usb-gpu-radio'):
         image, mapping_hash, table_hash = compile_image(args, profile)
         rows.extend(run(image, profile, case) for case in cases)
     rejected = []
     for name, case in (('hardcap-four', 'success'), ('stale-resave', 'resave-table'), ('usb0-route-always', 'usb0-held')):
-        image, _, _ = compile_image(args, 'gpu-headset', name)
+        image, _, _ = compile_image(args, 'gpu-radio', name)
         try:
-            run(image, 'gpu-headset', case)
+            run(image, 'gpu-radio', case)
         except AssertionError as error:
             diagnostic = {'hardcap-four': 'declaration-sized save refused', 'stale-resave': 'old save survived refused re-save',
                           'usb0-route-always': 'routed held line'}[name]

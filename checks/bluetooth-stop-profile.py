@@ -28,7 +28,6 @@ def check(output, firmware):
     output.mkdir(parents=True, exist_ok=True)
     prep = load('stop_profile_prepare', ROOT / 'apps/bluetooth/prepare.py')
     observer = load('stop_profile_observe', ROOT / 'apps/bluetooth/observe.py')
-    assets = load('stop_profile_assets', ROOT / 'apps/os/radio-assets.py')
     cache, evidence = {}, {}
     passed = []
 
@@ -185,55 +184,8 @@ def check(output, firmware):
             assert status['state'] in ('pending', 0) and data == b''
             passed.append(decoder.__name__ + '-version-' + str(version))
 
-    # Run the real OS asset validator through the native firmware catalogue.
-    # All topology statements below are synthetic host inputs kept in memory.
-    os_raw = bytearray(808)
-    os_raw[:592] = session
-    struct.pack_into('<I', os_raw, 400, 0)
-    struct.pack_into('<4Q', os_raw, 456, 103, 107, 109, 113)
-    struct.pack_into('<Q', os_raw, 616, 127)
-    context = {'identity': 'host-fixture', 'port': 'host-only'}
-    proof = {'schema': 'a733-radio-sdio-id-v1', **context}
-    for group, keys in assets.FACTS.items():
-        fact = {'schema': 'a733-radio-sdio-id-v1-' + group, **context,
-                **{key: True for key in keys}, 'scope': 'Host parser fixture; no physical authority'}
-        if group == 'topology':
-            fact['rails'] = {'vbat': 'dcdc1', 'pg': 'bldo5', 'pm': 'cldo1', 'vddio': 'bldo5'}
-        if group == 'pins':
-            for key, offset in [('expected', 256), ('desired', 280)]:
-                fact[key] = [list(profile[offset + 3*i:offset + 3*i + 3]) for i in range(8)]
-            fact['pm_latch'] = 4
-        if group == 'startup':
-            fact.update(fabric=[1, 2, 3], fabric_hz=[400000000, 200000000, 24000000],
-                        peri0_400mhz_branch_verified=True)
-        proof[group] = document(group + '.json', fact)
-    asset_doc = {'schema': assets.SCHEMA, **context, 'epoch': 31, 'generation': 37, 'lease': 41,
-                 'headset_profile': frozen('profile.bin', profile), 'platform': document('platform.json', proof),
-                 'payloads': payloads, **{'bluetooth_' + key: ref for key, ref in evidence.items()}}
-
-    def os_admission(doc=asset_doc, data=profile, cache_=cache):
-        item = {'radio_assets': document('assets.json', doc), **context}
-        cache_[item['radio_assets']['path']] = cache[item['radio_assets']['path']]
-        return assets.validate(item, bound(data, os_raw), {'radio': False, 'headset': True, 'msbc': False},
-                               cache_, prep.board, prep, require, frozen=True, model_pin=models)
-
-    assert len(os_admission()) == 5
-    passed.append('os-reset-evidence')
-    missing = copy.deepcopy(asset_doc)
-    missing.pop('bluetooth_stop')
-    refused('os-missing-reset-evidence', lambda: os_admission(missing))
-    changed = copy.deepcopy(asset_doc)
-    changed['bluetooth_stop'] = evidence['wiring']
-    refused('os-other-reset-evidence', lambda: os_admission(changed))
-    missing_cache = {key: value for key, value in cache.items() if key != evidence['stop']['path']}
-    refused('os-unfrozen-reset-evidence', lambda: os_admission(cache_=missing_cache))
-    legacy_doc = copy.deepcopy(asset_doc)
-    legacy_doc['headset_profile'] = frozen('legacy-profile.bin', legacy)
-    legacy_doc.pop('bluetooth_stop')
-    assert len(os_admission(legacy_doc, legacy)) == 5
-    passed.append('os-legacy-without-reset-authority')
     result = {'passed': True, 'cases': passed, 'count': len(passed),
-              'scope': 'Host admission and copied-result parsing; no physical Bluetooth reset qualification'}
+              'scope': 'Standalone Bluetooth image admission and copied-result parsing; no physical Bluetooth reset qualification'}
     (output / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
     print(json.dumps({'passed': True, 'cases': len(passed)}))
 

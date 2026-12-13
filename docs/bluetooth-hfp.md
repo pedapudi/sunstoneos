@@ -19,6 +19,27 @@ Actual security admission and synchronous audio transport remain required.
 Successful AT exchange establishes control state only. Headset audio requires
 a separate controller and application path.
 
+In the integrated OS image that path is the Bluetooth controller service on the
+radio owner, which a session starts with the bluetooth device
+(`apps/os/bluetooth-classic-hfp.c`, `include/sunstone_classic.h`). An
+application asks for the gateway with `ss_classic_peer.hfp_features`:
+`SS_CLASSIC_HFP_WIDEBAND` negotiates mSBC, which the OS decodes to 16 kHz PCM
+(`drivers/bluetooth/bt_msbc.c`), with CVSD otherwise or after the controller
+refuses the mSBC setup; `SS_CLASSIC_HFP_VOICE_RECOGNITION` offers voice
+recognition activation, reported as `SS_CLASSIC_HFP_VOICE`, and the audio
+connection is open exactly while recognition is on. The application frames
+what it receives (mimus cuts one segment per activation and writes its WAV).
+The OS headset library (`apps/os/headset.c` with the `apps/bluetooth` stack),
+which drove the same engine from its own module owner, was retired on
+2026-12-13; the standalone Bluetooth image (`cmake/a733-bluetooth.cmake`)
+keeps that stack.
+
+The OS gateway connects outward only. It pages the configured headset at
+session start; it does not publish the AG SDP record, page scan or listen on
+RFCOMM, so a headset switched on later does not connect. It does not page again
+after a page failure or reconnect after a drop. Accepting the headset's own
+connection needs controller work and was never board-run in an OS image.
+
 ## Either device can initiate the control connection
 
 HFP sections 4.2 and 6.1 require both AG and HF to support RFCOMM initiation,

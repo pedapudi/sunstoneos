@@ -37,7 +37,7 @@ enum {
     SS_DEVICE_USB_STORAGE = 1u << 0,   /* USB2 host, mass-storage leaf */
     SS_DEVICE_USB_KEYBOARD = 1u << 1,  /* USB2 host, boot-protocol keyboard leaf */
     SS_DEVICE_AUDIO_I2S = 1u << 2,     /* I2S0 microphone capture */
-    SS_DEVICE_AUDIO_HEADSET = 1u << 3, /* Bluetooth headset capture */
+    SS_DEVICE_AUDIO_HEADSET = 1u << 3, /* retired, never granted: a headset is a Hands-Free peer of SS_DEVICE_BLUETOOTH (sunstone_classic.h) */
     SS_DEVICE_GPU = 1u << 4,
     SS_DEVICE_USB_MOUSE = 1u << 5,
     SS_DEVICE_USB_SERIAL = 1u << 6,
@@ -60,8 +60,7 @@ enum {
 
 /* Capture format, given to ss_capture_open. Samples are little-endian signed
  * integers, channels interleaved. min_frames..max_frames bounds the frames of
- * one capture: the session's capture length with I2S, the headset's segment
- * bound, or the replay window. */
+ * one capture: the session's capture length with I2S, or the replay window. */
 struct ss_audio_format {
     uint32_t rate_hz;
     uint16_t channels, bits;
@@ -84,7 +83,7 @@ struct ss_grant {
     uint32_t worker_cores;          /* one bit per granted worker core */
     uint32_t region_count;
     const struct ss_span *regions;  /* the session's inputs, then its outputs, in run-description order */
-    uint32_t capture_frames;        /* I2S: exact frames; headset: profile-derived maximum; 0 without capture */
+    uint32_t capture_frames;        /* I2S: exact frames; 0 without capture */
     uint32_t npu_core;              /* the core whose task may use the NPU queue (SS_NPU_CORE_NONE without it): the main core on the
                                      * A55 cluster, else a worker core, on which the application creates its producer task */
     uint64_t finish_by_us;          /* counter microseconds; 0 in a resident session whose run has no bound */
@@ -252,12 +251,10 @@ size_t ss_heap_peak(void);
  * rate, and the session's capture length must lie within min_frames..max_frames.
  * With no device, open waits for a ledger buffer of max_frames for replay.
  * The application's tasks can read and write the PCM and headroom. The capture
- * service retains the allocation for the session. The headset uses 16 kHz mono
- * 16-bit PCM with max_frames at least grant->capture_frames and its own storage.
+ * service retains the allocation for the session.
  * 1 opened or previously opened in the same format, -1 refused. */
 int ss_capture_open(const struct ss_audio_format *format);
-/* Capture grant->capture_frames frames (up to that bound for a headset
- * segment, which may end early) for sequence number `sequence` in the
+/* Capture grant->capture_frames frames for sequence number `sequence` in the
  * open's format from the granted capture device; a later sequence releases
  * earlier buffers. 1: *pcm and *bytes describe the samples, and the
  * SS_CAPTURE_HEADROOM bytes before *pcm are the caller's to overwrite (for

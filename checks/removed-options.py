@@ -37,9 +37,10 @@ REMOVED = {
     'SUNSTONE_A733_OS_PERF_BOOT': 'the boot mode comes from the session (tools/session.py --perf)',
     'SUNSTONE_A733_OS_AUDIO': 'every OS image links I2S capture; the session grants it (SS_DEVICE_AUDIO_I2S)',
     'SUNSTONE_A733_OS_RADIO': 'every OS image links the Wi-Fi station; the session grants it (SS_DEVICE_RADIO)',
-    'SUNSTONE_A733_OS_HEADSET': 'an image links the headset library when its application declares audio-headset; '
-                                'the session grants it',
-    'SUNSTONE_A733_OS_MSBC': 'mSBC is always linked with the headset; the Bluetooth profile mode selects it',
+    'SUNSTONE_A733_OS_HEADSET': 'the headset library is retired; a headset is a Hands-Free peer of the bluetooth '
+                                'device\'s HFP gateway (SUNSTONE_A733_OS_CLASSIC_PROFILES)',
+    'SUNSTONE_A733_OS_MSBC': 'mSBC is in the core with the Classic profiles (drivers/bluetooth/bt_msbc.c); '
+                             'the HFP codec negotiation selects it',
     'SUNSTONE_A733_OS_NPU': 'every OS image links the NPU service; the session\'s NPU bounds grant it '
                             '(os_granted(OS_GRANT_NPU))',
     'SUNSTONE_A733_OS_NPU_QUEUE': 'every OS image links the NPU ring; the session\'s in_flight above one selects it',
@@ -51,18 +52,6 @@ ALLOWED = {
         'drops the entry from a build directory configured before the removal',
     ('tools/host_admission.py', 'SUNSTONE_A733_OS_CPU_RETURN'):
         'builds the admission harness of an image built before the removal from that image\'s own flags',
-    ('apps/os/os-services.h', 'SUNSTONE_A733_OS_HEADSET'):
-        'the image build defines the name for the headset library and the image tables that reference it',
-    ('cmake/sunstone-image.cmake', 'SUNSTONE_A733_OS_HEADSET'): 'defines the name for an image that links the headset',
-    ('apps/os/image-tables.c', 'SUNSTONE_A733_OS_HEADSET'):
-        'the image tables route the headset UART only in an image that links the headset library',
-    ('cmake/sunstone-os-core.cmake', 'SUNSTONE_A733_OS_HEADSET'): 'defines the name for the headset library',
-    ('checks/os-audio-replay.py', 'SUNSTONE_A733_OS_HEADSET'):
-        'asserts that the image build does not define the name for the capture unit',
-    ('checks/os-image-headset.py', 'SUNSTONE_A733_OS_HEADSET'):
-        'asserts that the image build defines the name for the headset unit',
-    ('checks/cpu-return-spi-table.py', 'SUNSTONE_A733_OS_HEADSET'):
-        'compiles the route-table unit with the name that the image build defines for an image that links the headset',
     ('checks/removed-options.py', None): 'this check',
 }
 NAMES = '|'.join(sorted(REMOVED, key=len, reverse=True))

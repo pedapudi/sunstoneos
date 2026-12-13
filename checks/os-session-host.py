@@ -116,11 +116,11 @@ def main():
     assert len(large_wire) > 4096
     assert host.session_decode(large_wire, identity)['run']['outputs'] == many['outputs']
     refused(lambda: host.session_decode(large_wire, identity, capacity=len(large_wire) - 1), 'staging or sealed extent')
-    # A session that grants the headset has no audio extent.
-    headset_prefix = bytearray(prefix)
-    struct.pack_into('<I', headset_prefix, 400, 0)
-    headset_wire = host.session_bytes(headset_prefix, services, run_desc, 1 | 8)
-    assert host.AUDIO not in host.session_decode(headset_wire, identity)['extents']
+    # The headset device (bit 3) is retired: a session that names it is refused.
+    storage_prefix = bytearray(prefix)
+    struct.pack_into('<I', storage_prefix, 400, 0)
+    refused(lambda: host.session_decode(host.session_bytes(storage_prefix, services, run_desc, 1 | 8), identity),
+            'headset device is retired')
     # An I2S session's capture length must name some frames; ss_capture_open checks it against the format's bounds.
     i2s_thermal = bytearray(services[host.THERMAL])
     struct.pack_into('<Q', i2s_thermal, 16, host.PREFIX_BYTES + len(i2s_thermal) + host.SERVICE_BYTES[host.AUDIO])
@@ -129,7 +129,7 @@ def main():
         audio = bytearray(host.SERVICE_BYTES[host.AUDIO])
         struct.pack_into('<3Q', audio, 0, host.SERVICE_MAGIC[host.AUDIO], host.SERVICE_VERSION[host.AUDIO], len(audio))
         struct.pack_into('<I', audio, 164, samples)
-        return host.session_bytes(headset_prefix, {host.THERMAL: bytes(i2s_thermal), host.AUDIO: bytes(audio)}, run_desc,
+        return host.session_bytes(storage_prefix, {host.THERMAL: bytes(i2s_thermal), host.AUDIO: bytes(audio)}, run_desc,
                                   1 | 4)
     for samples in (1, 16000, 1 << 24):
         assert struct.unpack_from('<I', host.session_decode(i2s_session(samples), identity)['extents'][host.AUDIO],
@@ -154,7 +154,7 @@ def main():
     cases = ['compiled-application', 'C-result-producer', 'result-symbol-fixed-record', 'run-fact-from-description',
              'host-placed-inputs-and-outputs', 'typed-session-with-224-outputs',
              'framed-result', 'framed-result-not-ready', 'truncated-result-frame', 'typed-session-producer',
-             'input-upload', 'headset-without-I2S-extent', 'I2S-capture-length-nonzero', 'actual-bundle-producer',
+             'input-upload', 'retired-headset-device-refused', 'I2S-capture-length-nonzero', 'actual-bundle-producer',
              'actual-empty-input-bundle-and-result', 'changed-frozen-input',
              'actual-slot-generation-binder', 'assigned-slot-refused',
              'slot-binder-CPU-generation', 'slot-binder-no-cluster-preserved']

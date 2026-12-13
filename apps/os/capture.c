@@ -6,11 +6,9 @@
 #include "boot.h"
 #include "owner-memory.h"
 #include <string.h>
-/* The headset library's capture: absent (null) in an image that does not link it. */
-extern int os_headset_capture(unsigned,const uint8_t **,size_t *) __attribute__((weak));
 /* The open's format, and the buffer it took: the headroom and declared PCM capacity,
- * held for the application's tasks to read and, in replay, write until the session ends. The headset
- * delivers its own WAV and takes no buffer. Only the application task that owns capture changes it. */
+ * held for the application's tasks to read and, in replay, write until the session ends. Only the application task that
+ * owns capture changes it. */
 static struct {struct ss_audio_format format;uint8_t *buffer;size_t capacity;} opened;
 /* Recorded input uses the same copied output and caller headroom as device
  * capture. Only the application task accesses this state. Input authentication
@@ -28,7 +26,7 @@ int ss_capture_replay_open(uint32_t region,uint64_t offset,uint32_t frames,uint3
     unsigned inputs=0;(void)os_session_inputs(&inputs);
     /* The replay reads an input of the session: the grant's first spans. */
     if(!g||ss_live()!=1||!opened.buffer||replay.opened||paced>1||
-       (g->devices&(SS_DEVICE_AUDIO_I2S|SS_DEVICE_AUDIO_HEADSET))||
+       (g->devices&SS_DEVICE_AUDIO_I2S)||
        region>=g->region_count||region>=inputs||
        !frames||frames<f->min_frames||frames>f->max_frames)return 0;
     const struct ss_span *s=&g->regions[region];
@@ -102,11 +100,6 @@ int ss_capture_open(const struct ss_audio_format *f)
     if(opened.format.rate_hz)return same(f,&opened.format)?1:-1;
     if(f->rate_hz<8000||f->rate_hz>192000||!f->channels||f->channels>2||(f->bits!=16&&f->bits!=24&&f->bits!=32)||
        !f->min_frames||f->min_frames>f->max_frames)return -1;
-    if(g->devices&SS_DEVICE_AUDIO_HEADSET){
-        /* The headset delivers 16 kHz mono 16-bit samples, at most capture_frames of them, inside its own WAV. */
-        if(f->rate_hz!=16000||f->channels!=1||f->bits!=16||g->capture_frames>f->max_frames)return -1;
-        opened.format=*f;return 1;
-    }
     if(g->devices&SS_DEVICE_AUDIO_I2S){
         if(os_audio_capture_open(f)!=1)return -1;
         opened.format=*f;
@@ -125,11 +118,5 @@ int ss_capture(uint32_t sequence,void **pcm,size_t *bytes)
     if(!g||!sequence||!pcm||!bytes||ss_live()!=1)return -1;
     if(replay.opened)return replay_read(sequence,pcm,bytes);
     if(g->devices&SS_DEVICE_AUDIO_I2S)return os_audio_capture_read(sequence,pcm,bytes);
-    if(g->devices&SS_DEVICE_AUDIO_HEADSET){
-        if(!opened.format.rate_hz)return -1;
-        const uint8_t *wav;size_t n;int r=os_headset_capture?os_headset_capture(sequence,&wav,&n):-1;
-        if(r!=1)return r;if(n<44||!(n-44)||n%2||n-44>(size_t)g->capture_frames*2)return -1;
-        *pcm=(void *)(wav+44);*bytes=n-44;return 1;
-    }
     return -1;
 }

@@ -24,16 +24,8 @@
 #else
 #define OS_WITH_DMA(...)
 #endif
-/* The headset is an object library that an image links when its application lists it in LIBRARIES
- * (add_sunstone_application): SUNSTONE_A733_OS_HEADSET is defined for that library and for the image's own tables,
- * never for the OS core, which reaches the library through weak references. */
-#ifdef SUNSTONE_A733_OS_HEADSET
-#define OS_WITH_HEADSET(...) __VA_ARGS__
-#else
-#define OS_WITH_HEADSET(...)
-#endif
-/* The video decoder service likewise (SUNSTONE_A733_OS_VIDEO_DECODE): an image links it when its application lists
- * sunstone-a733-os-video-decode in LIBRARIES. */
+/* The video decoder service is an object library (SUNSTONE_A733_OS_VIDEO_DECODE): an image links it when its application
+ * lists sunstone-a733-os-video-decode in LIBRARIES. */
 #ifdef SUNSTONE_A733_OS_VIDEO_DECODE
 #define OS_WITH_VIDEO_DECODE(...) __VA_ARGS__
 #else
@@ -78,14 +70,14 @@
 
 /* X(NAME, bit, with): a service that a session grants, its bit in the granted set (OS_GRANT_NAME) and the option that
  * links its code (OS_LINKED_NAME is 1 when it is linked). A session cannot grant a service whose code the image lacks.
- * The headset's code is linked per image, so the session decode tests a weak reference instead. */
+ * Bit 5 was the retired headset's (the headset is now a Hands-Free peer of the Bluetooth controller, which RADIO
+ * grants); it stays unused so that no other grant takes its meaning. */
 #define OS_GRANT_ROWS(X) \
     X(NPU, 0, OS_ALWAYS) \
     X(AUDIO, 1, OS_ALWAYS) \
     X(CPU_CLOCK, 2, OS_ALWAYS) \
     X(DMA, 3, OS_WITH_DMA) \
     X(RADIO, 4, OS_ALWAYS) \
-    X(HEADSET, 5, OS_ALWAYS) \
     X(USB0, 6, OS_ALWAYS)
 
 /* X(GRANT, extent, field, bytes, magic, version, need): the record a granted service carries, as the session extent of
@@ -124,7 +116,6 @@
     X("dma", os_dma, os_dma_start, OS_WITH_DMA, 2) \
     X("radio", os_radio, os_radio_start, OS_ALWAYS, 0) \
     X("bluetooth", os_bluetooth, os_bluetooth_start, OS_WITH_BLUETOOTH, 0) \
-    X("headset", os_headset, os_headset_start, OS_WITH_HEADSET, 2) \
     X("i2c", os_i2c, os_i2c_start, OS_ALWAYS, 1) \
     X("serial", os_serial, os_serial_start, OS_ALWAYS, 1) \
     X("hio", os_hio, os_hio_start, OS_ALWAYS, 1) \
@@ -138,15 +129,14 @@
 
 /* X(NAME, name, window_us, grant, with): a task the supervisor watches, after the board's five and the application
  * (OS_SERVICE_NAME, in this order). It must report within window_us, and only when the session grants every service in
- * grant (0: every session). Every id is in every image; the headset's tasks exist only in an image that links the headset. */
+ * grant (0: every session). Every id is in every image. The Bluetooth controller service runs on the radio owner and
+ * reports as RADIO. */
 #define OS_SUPERVISED_ROWS(X) \
     X(THERMAL, "thermal", 1000000, 0, OS_ALWAYS) \
     X(NPU, "npu", 5000000, OS_GRANT_NPU, OS_ALWAYS) \
     X(AUDIO, "audio", 1000000, OS_GRANT_AUDIO, OS_ALWAYS) \
     X(RADIO, "radio", 1000000, OS_GRANT_RADIO, OS_ALWAYS) \
-    X(NETWORK, "network", 1000000, OS_GRANT_RADIO, OS_ALWAYS) \
-    X(BLUETOOTH, "bluetooth", 1000000, OS_GRANT_HEADSET, OS_ALWAYS) \
-    X(HEADSET, "headset", 1000000, OS_GRANT_HEADSET, OS_ALWAYS)
+    X(NETWORK, "network", 1000000, OS_GRANT_RADIO, OS_ALWAYS)
 
 /* What the rows define. */
 #define OS_GRANT_BIT_(NAME, bit, with) OS_GRANT_##NAME = 1u << (bit),
@@ -157,7 +147,7 @@ enum { OS_GRANT_ROWS(OS_GRANT_LINKED_) };
 enum { OS_SERVICE_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_SERVICE_ID_) OS_SERVICES };
 /* The deadline owners of the image, one slot each (runtime/deadline.c): every task that can register one. The image's
  * own tables size the slots from this sum (apps/os/image-tables.c), since only they see the services that the image
- * links per application (the headset and the video decoder). The terms:
+ * links per application (the video decoder and encoder). The terms:
  * - each linked start entry's owners column, with the DMA0 pool's two tasks (dma-boot and dma-service) counted once in
  *   an image that links both the audio and the dma rows: platform/a733/dma_pool_session.c creates them for one pool
  *   session per boot (its instance, which a second initialization refuses);

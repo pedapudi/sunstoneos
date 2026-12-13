@@ -15,11 +15,10 @@ PRELUDE = r'''
 #include "quiesce.h"
 #include <assert.h>
 #include <stdlib.h>
-static unsigned requested,returning=1,failing=1,notifications,fatal,headset;
+static unsigned requested,returning=1,failing=1,notifications,fatal;
 static uint64_t deadline=2500000;
 static struct { void *handles[8]; } board;
 #define OS_GRANT_RADIO 16u
-#define OS_GRANT_HEADSET 64u
 #define OS_RADIO_WORKLOAD 3u
 #undef SUNSTONE_CRUMB_HERE
 #define SUNSTONE_CRUMB_HERE() ((const void *)1)
@@ -27,7 +26,6 @@ int os_cpu_return_requested(void){return requested;}
 int os_cpu_return_failing(void){return failing;}
 static uint64_t os_cpu_return_deadline_us(void){return deadline;}
 static int os_returning(void){return returning;}
-static int os_granted(unsigned grant){return grant==OS_GRANT_HEADSET&&headset;}
 static void xTaskNotifyGive(void *task){assert(task);++notifications;}
 static void platform_exit(unsigned detail){(void)detail;abort();}
 static void board_fail_at(uint32_t site,uint32_t value,const void *caller)
@@ -53,17 +51,13 @@ static enum board_radio_result board_radio_external_failure(struct board_radio *
 {++abort_passes;if(abort_left&&!--abort_left){r->platform.aborting=0;r->platform.abort_done=1;}return BOARD_RADIO_RETAINED;}
 static struct os_session {unsigned granted;struct {unsigned workload;} board;} session;
 static const struct os_session *os_session_admitted(void){return &session;}
-static unsigned stop_calls,release_calls,poll_calls,retain_calls,wiped,wipe_polls,stop_accept=1,release_accept=1,peer;
-static unsigned down_calls,down_proved;
-static int release_ready;
+static unsigned stop_calls,poll_calls,retain_calls,wiped,wipe_polls,stop_accept=1;
 static uint64_t accepted_deadline;
 static enum a733_radio_session_result session_result=A733_SESSION_PENDING;
 static enum board_radio_result board_radio_stop_result(struct board_radio *r,enum a733_radio_session_result status)
 {(void)r;return status==A733_SESSION_DOWN?BOARD_RADIO_DOWN:BOARD_RADIO_RETAINED;}
 static int a733_radio_session_stop(void *s,uint64_t d)
 {(void)s;++stop_calls;accepted_deadline=d;return stop_accept;}
-static int a733_radio_session_stop_release(void *s){(void)s;++release_calls;return release_accept;}
-static int a733_radio_session_peer_stopped(void *s){(void)s;return peer;}
 static enum a733_radio_session_result a733_radio_session_poll(void *s){(void)s;++poll_calls;return session_result;}
 static enum a733_radio_session_result a733_radio_session_retain(void *s){(void)s;++retain_calls;return A733_SESSION_RETAINED;}
 static void os_wifi_credential_poll(void){++wipe_polls;}
@@ -74,17 +68,15 @@ static int os_ce_retire_step(uint64_t d){++ce_calls;ce_deadline=d;return ce_reti
 static void os_radio_scan_step(struct board_radio *r,int result){(void)r;(void)result;}
 '''
 CASES = r'''
-int os_headset_module_release_ready(void){return release_ready;}
-void os_headset_module_down(int proved){++down_calls;down_proved=(unsigned)proved;}
 static void reset(void)
 {
     atomic_store(&radio_quiesce.result,OS_QUIESCE_PENDING);
     atomic_store(&radio_quiesce.requested,1);
     atomic_store(&radio_quiesce.fault_state,0);
     atomic_store(&armed_classes,1u<<OS_QUIESCE_DEVICES);
-    shutdown_started=module_notified=stop_calls=release_calls=poll_calls=retain_calls=0;
-    down_calls=down_proved=peer=wiped=wipe_polls=headset=ce_calls=0;ce_retire=1;ce_deadline=0;
-    stop_accept=release_accept=1;release_ready=0;failing=1;deadline=2500000;
+    shutdown_started=stop_calls=poll_calls=retain_calls=0;
+    wiped=wipe_polls=ce_calls=0;ce_retire=1;ce_deadline=0;
+    stop_accept=1;failing=1;deadline=2500000;
     session_result=A733_SESSION_PENDING;clean=abort_passes=abort_left=0;
 }
 int main(void)
@@ -96,21 +88,15 @@ int main(void)
     struct board_radio r={.config.scan_only=1};
     assert(!os_radio_quiesce_poll(&r,0));requested=1;
     assert(os_quiesce_step(NULL)==OS_QUIESCE_PENDING&&notifications==2);
-    reset();headset=1;
-    assert(os_radio_quiesce_poll(&r,0)==1&&stop_calls==1&&poll_calls==1&&!release_calls);
+    reset();
+    assert(os_radio_quiesce_poll(&r,0)==1&&stop_calls==1&&poll_calls==1);
     assert(accepted_deadline==deadline); /* The remaining supervisor window, not now+3s. */
-    release_ready=1;
-    assert(os_radio_quiesce_poll(&r,0)==1&&stop_calls==1&&release_calls==1&&poll_calls==2);
-    session_result=A733_SESSION_DOWN;peer=1;
-    assert(os_radio_quiesce_poll(&r,0)==1&&down_calls==1&&down_proved==1&&wipe_polls==1);
+    assert(os_radio_quiesce_poll(&r,0)==1&&stop_calls==1&&poll_calls==2);
+    session_result=A733_SESSION_DOWN;
+    assert(os_radio_quiesce_poll(&r,0)==1&&wipe_polls==1);
     wiped=1;assert(os_radio_quiesce_poll(&r,0)==2&&os_radio_quiesce_parked());
-    assert(os_quiesce_result(&radio_quiesce)==OS_QUIESCE_DONE&&!fatal&&down_calls==1);
+    assert(os_quiesce_result(&radio_quiesce)==OS_QUIESCE_DONE&&!fatal&&!retain_calls);
     reset();deadline=0;assert(os_radio_quiesce_poll(&r,0)==1&&!stop_calls&&!poll_calls);
-    reset();headset=1;release_ready=-1;
-    assert(os_radio_quiesce_poll(&r,0)==2&&retain_calls==1&&!release_calls&&!poll_calls);
-    assert(radio_quiesce.value==0x906&&os_quiesce_result(&radio_quiesce)==OS_QUIESCE_FAULT&&!down_proved);
-    reset();headset=1;session_result=A733_SESSION_DOWN;release_ready=1;
-    wiped=1;assert(os_radio_quiesce_poll(&r,0)==2&&down_calls==1&&!down_proved);
     reset();session_result=A733_SESSION_RETAINED;r.platform.fail_line=19;r.platform.fail_stage=7;
     assert(os_radio_quiesce_poll(&r,0)==2&&radio_quiesce.value==(19u<<16|7));
     assert(os_quiesce_result(&radio_quiesce)==OS_QUIESCE_FAULT&&!fatal);
@@ -149,10 +135,7 @@ int main(void)
     reset();r.config.associate=0;r.platform.abort_done=1;clean=0;
     assert(os_radio_quiesce_poll(&r,0)==2&&radio_quiesce.value==(328u<<16|0x100u|9u));
     assert(os_quiesce_result(&radio_quiesce)==OS_QUIESCE_FAULT&&!stop_calls&&!fatal);
-    /* A Bluetooth client shared the module, which the shutdown powered off under it: FAULT stays. */
-    reset();headset=1;clean=1;
-    assert(os_radio_quiesce_poll(&r,0)==2&&os_quiesce_result(&radio_quiesce)==OS_QUIESCE_FAULT);
-    atomic_store(&r.failed,0);r.session.fail_line=0;r.session.fail_stage=0;headset=0;
+    atomic_store(&r.failed,0);r.session.fail_line=0;r.session.fail_stage=0;
     reset();failing=0;session_result=A733_SESSION_RETAINED;
     assert(os_radio_quiesce_poll(&r,0)==2&&os_quiesce_result(&radio_quiesce)==OS_QUIESCE_FAULT&&!fatal);
     /* The return's bound with the owner stopped: the radio's quiesce is still PENDING, so the bound records the trail
@@ -296,7 +279,6 @@ def owner_loop(out, compiler, main_patch):
 #include <stddef.h>
 #define SUNSTONE_A733_OS 1
 #define SUNSTONE_A733_OS_RADIO_SCAN 1
-#define OS_GRANT_HEADSET 64u
 #define OS_SERVICE_RADIO 5u
 #define SUNSTONE_CRUMB_HERE() ((const void *)1)
 enum board_radio_result {BOARD_RADIO_PENDING,BOARD_RADIO_SCANNED,BOARD_RADIO_RETAINED,BOARD_RADIO_INVALID};
@@ -304,16 +286,12 @@ static struct {unsigned platform;} radio;
 static struct {_Atomic unsigned radio_result,watchdog_state;struct {unsigned provider;} typec;} board;
 static struct {struct {_Atomic unsigned pmic_ready;} shared;} providers;
 static jmp_buf pass_end;
-static unsigned requested,terminal,headset=1,headset_pending=1,live=1,quiesce_result=1;
-static unsigned board_polls,quiesce_polls,module_polls,scan_steps,delays,parks,progress,credentials,external,revokes;
+static unsigned requested,terminal,live=1,quiesce_result=1;
+static unsigned board_polls,quiesce_polls,scan_steps,delays,parks,progress,credentials,external,revokes;
 static int os_radio_quiesce_parked(void){return terminal;}
 static int os_radio_quiesce_requested(void){return requested;}
 static int os_radio_quiesce_poll(void *r,int result)
 {assert(r==&radio);(void)result;++quiesce_polls;return requested?(int)quiesce_result:0;}
-static void module_step(void){++module_polls;}
-static int module_pending(void){return headset_pending;}
-static void (*os_module_poll)(void)=module_step;
-static int (*os_headset_quiesce_pending)(void)=module_pending;
 /* The Bluetooth controller service (apps/os/bluetooth.c): polled on every pass, and the owner parks only once it has
  * closed its port. */
 static unsigned bluetooth_open,bluetooth_polls;
@@ -321,7 +299,6 @@ static void bluetooth_step(void){++bluetooth_polls;}
 static int bluetooth_closed(void){return !bluetooth_open;}
 static void (*os_bluetooth_poll)(void)=bluetooth_step;
 static int (*os_bluetooth_closed)(void)=bluetooth_closed;
-static int os_granted(unsigned grant){assert(grant==OS_GRANT_HEADSET);return headset;}
 static void os_wifi_credential_poll(void){++credentials;}
 static int board_live(void *unused){assert(!unused);return live;}
 static int board_radio_external_failure(void *r){assert(r==&radio);++external;return 0;}
@@ -343,32 +320,30 @@ static void board_fail_at(uint32_t site,uint32_t value,const void *caller){(void
 #define PARK(value) ((void)(value),park())
 '''
     cases = r'''
-static void pass(unsigned request,unsigned done,unsigned pending,unsigned result,unsigned admitted)
+static void pass(unsigned request,unsigned done,unsigned result,unsigned admitted)
 {
-    requested=request;terminal=done;headset_pending=pending;quiesce_result=result;live=admitted;
-    board_polls=quiesce_polls=module_polls=bluetooth_polls=scan_steps=delays=parks=progress=credentials=external=revokes=0;
+    requested=request;terminal=done;quiesce_result=result;live=admitted;
+    board_polls=quiesce_polls=bluetooth_polls=scan_steps=delays=parks=progress=credentials=external=revokes=0;
     atomic_store(&board.radio_result,0);atomic_store(&providers.shared.pmic_ready,1);
     if(!setjmp(pass_end))radio_owner(NULL);
     assert(credentials==1&&!external&&!revokes&&!board_fails);
-    assert(module_polls==headset&&bluetooth_polls==1);
+    assert(bluetooth_polls==1);
     unsigned stopped=done||(request&&result==2);
-    assert(parks==(stopped&&!pending&&!bluetooth_open)&&delays==!parks&&progress==!parks);
+    assert(parks==(stopped&&!bluetooth_open)&&delays==!parks&&progress==!parks);
     assert(board_polls==(!request&&!done)&&scan_steps==board_polls);
     assert(quiesce_polls==(request&&!done));
 }
 int main(void)
 {
-    pass(1,0,1,1,1); /* Pending return submits no ordinary radio work. */
-    pass(1,0,1,2,1); /* Radio done, Bluetooth still needs its owner pass. */
-    pass(1,1,1,2,1); /* Subsequent passes continue Bluetooth without another stop. */
-    pass(1,1,0,2,1); /* Park only after the headset becomes terminal. */
-    pass(1,0,0,2,1); /* Immediate terminal result still polls the shared module. */
-    pass(1,0,1,1,0); /* Return bypasses the old external-failure path too. */
-    pass(0,0,1,1,1); /* Normal admission still polls radio and its observer. */
+    pass(1,0,1,1); /* Pending return submits no ordinary radio work. */
+    pass(1,0,2,1); /* Immediate terminal result still polls the Bluetooth controller service, then parks. */
+    pass(1,1,2,1); /* A terminal radio parks without another stop. */
+    pass(1,0,1,0); /* Return bypasses the old external-failure path too. */
+    pass(0,0,1,1); /* Normal admission still polls radio and its observer. */
     bluetooth_open=1;
-    pass(1,1,0,2,1); /* A terminal radio does not park while Bluetooth still holds UART1. */
+    pass(1,0,2,1); /* A terminal radio does not park while Bluetooth still holds UART1. */
+    pass(1,1,2,1); /* Subsequent passes keep serving Bluetooth until it closes. */
     bluetooth_open=0;
-    headset=0;pass(0,0,1,1,1);
     return 0;
 }
 '''
@@ -419,7 +394,7 @@ def main():
     application(out, compiler)
     observer(out, compiler)
     owner_loop(out, compiler, args.main_patch.resolve())
-    print('PASS radio return, Bluetooth peer proof, association CE retirement and fault, four caught mutations, scan injection and actual owner loop')
+    print('PASS radio return, Bluetooth port closure, association CE retirement and fault, four caught mutations, scan injection and actual owner loop')
 
 
 if __name__ == '__main__':

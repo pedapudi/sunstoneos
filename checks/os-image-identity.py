@@ -2,25 +2,19 @@
 """Check the linked integrated OS image's EL3 publication hook for its workloads.
 
 Only board_identity_prepare (apps/os/identity.c) executes, under unicorn. The
-exception level, cache state, session validation, cache publication, the
-headset profile rules and the four SID words are modeled; shared CPU startup
-does not run. Every image links the radio station; the build's link check
-names whether it links the headset:
+exception level, cache state, session validation, cache publication and the
+four SID words are modeled; shared CPU startup does not run. Every image links
+the radio owner:
 
 - every build publishes the session's input regions, and a second call
   publishes nothing;
 - every build admits workloads 0 to 4; the session decode ties the workload to
   the device grant;
-- for a session that does not grant the headset, the radio workloads 1 and 3
-  publish the radio profile and firmware span, read the four chip-ID words and
-  publish them with the session's SID authority; the other workloads publish
-  only the inputs;
-- in a build that links the headset (its application declares the device), a
-  session that grants it copies the 832-byte Bluetooth profile from
-  0x43008000, after the radio profile, and publishes the copy, the 1 MiB
-  profile span, which covers both profiles, and the chip-ID record for every
-  admitted workload; it refuses another profile size and a profile that the
-  headset rules refuse. A build without the headset refuses such a session.
+- the radio workloads 1 and 3 publish the radio profile and firmware span, read
+  the four chip-ID words and publish them with the session's SID authority; the
+  other workloads publish only the inputs. The hook reads no device bit: the
+  retired headset device's bit 3 changes nothing here (the session decode
+  refuses it).
 """
 import argparse
 import hashlib
@@ -36,17 +30,15 @@ from harness import load_segments, map_segments
 from unicorn import arm64_const as reg
 GATE_RUNS = [
     ['--build', '{build:sup}', '--output', '{output}'],
-    ['--build', '{build:headset}', '--output', '{output}'],
 ]
 
 SESSION = 0x50001000
 SEALED = 0x50002000            # the sealed session: the board prefix, then the typed session header
 DEVICES = 592 + 24             # devices in struct ss_session_header
-HEADSET = 1 << 3               # SS_DEVICE_AUDIO_HEADSET
+RETIRED = 1 << 3               # SS_DEVICE_AUDIO_HEADSET, retired
 WORKLOAD, SID_AUTHORITY, PROFILE_ADDRESS, PROFILE_BYTES = 400, 312, 352, 360
 SID_WORDS = (0x11223344, 0x55667788, 0x99aabbcc, 0xddeeff00)
 DEADLINE = 100000
-PROFILE_V3_BYTES, PROFILE_V4_BYTES = 832, 888
 # The session's inputs (struct ss_input_fact in the INPUTS extent of the sealed session): address, bytes, digest.
 INPUTS = [(0x44000000, 4096), (0x44200000, 3 << 20)]
 assets = [(address, size, DEADLINE) for address, size in INPUTS]
@@ -60,7 +52,7 @@ def main():
     args = parser.parse_args()
     image = args.build / 'sunstone-a733-os.elf'
     config = json.loads((args.build / 'os-image/link-check.json').read_text())
-    radio, headset = config.get('radio', False), config.get('headset', False)
+    radio = config.get('radio', False)
     assert radio, 'every OS image links the radio station'
     with image.open('rb') as source:
         elf = ELFFile(source)
@@ -78,13 +70,10 @@ def main():
     hooks = {symbol('board_session_snapshot'): 'snapshot', symbol('board_session_sealed'): 'sealed',
              symbol('os_session_sealed_bytes'): 'sealed-bytes', symbol('a733_smp_counter'): 'counter',
              symbol('a733_board_session_valid'): 'valid', symbol('a733_cpu_coherence_publish'): 'publish'}
-    if headset:
-        hooks[symbol('os_headset_profile_valid')] = 'profile'
 
-    def run(workload, profile_bytes=PROFILE_V3_BYTES, profile_valid=1, calls_made=1, devices=0):
+    def run(workload, calls_made=1, devices=0):
         cpu = harness_machine()
-        map_segments(cpu, segments, extra=((0x50000000, 0x100000), (0x03006000, 0x1000),
-                                           (0x43008000, PROFILE_V4_BYTES)))
+        map_segments(cpu, segments, extra=((0x50000000, 0x100000), (0x03006000, 0x1000)))
         session = bytearray(592)
         struct.pack_into('<I', session, WORKLOAD, workload)
         struct.pack_into('<Q', session, SID_AUTHORITY, 0x5151)
@@ -96,17 +85,13 @@ def main():
         sealed = bytearray(session + header + body)
         cpu.mem_write(SEALED, bytes(sealed))
         cpu.mem_write(0x03006200, struct.pack('<4I', *SID_WORDS))
-        profile = bytes((i * 7 + 3) & 255 for i in range(profile_bytes))
-        version = 4 if profile_bytes == PROFILE_V4_BYTES else 3
-        profile = profile[:8] + struct.pack('<2I', version, profile_bytes) + profile[16:]
-        cpu.mem_write(0x43008000, profile)
         reads = {}
         for insn in Cs(CS_ARCH_ARM64, CS_MODE_ARM).disasm(bytes(cpu.mem_read(entry, length)), entry):
             if insn.mnemonic == 'mrs':
                 target, name = insn.op_str.lower().split(', ')
                 assert name in ('currentel', 'sctlr_el3'), name
                 reads[insn.address] = (getattr(reg, 'UC_ARM64_REG_' + target.upper()), 12 if name == 'currentel' else 0)
-        calls, returned, checked = [], [], []
+        calls, returned = [], []
 
         def ret(value):
             cpu.reg_write(reg.UC_ARM64_REG_X0, value)
@@ -136,10 +121,6 @@ def main():
                     ret(1000)
                 elif kind == 'valid':
                     ret(1)
-                elif kind == 'profile':
-                    copy = cpu.reg_read(reg.UC_ARM64_REG_X1)
-                    checked.append(bytes(cpu.mem_read(copy, profile_bytes)) == profile and cpu.reg_read(reg.UC_ARM64_REG_X0) == SESSION)
-                    ret(profile_valid)
                 else:
                     calls.append(tuple(cpu.reg_read(reg.UC_ARM64_REG_X0 + n) for n in range(3)))
                     ret(1)
@@ -148,7 +129,7 @@ def main():
         cpu.reg_write(reg.UC_ARM64_REG_SP, 0x500f0000)
         cpu.reg_write(reg.UC_ARM64_REG_LR, 0x500ff000)
         cpu.emu_start(entry, 0, count=1000000)
-        return cpu, calls, returned, checked, profile
+        return cpu, calls, returned
 
     def record(cpu, calls):
         """The published chip-ID record: the session's SID authority and the four words."""
@@ -162,48 +143,28 @@ def main():
     # radio's publications and chip-ID read happen only for the radio workloads 1 and 3.
     admitted = (0, 1, 2, 3, 4)
     n = len(assets)        # the manifest's INPUT regions, published first; an image with no application has none
-    for workload, devices in [(w, d) for w in (0, 1, 2, 3, 4, 6, 8) for d in (0, HEADSET)]:
-        cpu, calls, returned, checked, profile = run(workload, devices=devices)
-        accepted = workload in admitted and (headset or not devices)
+    for workload, devices in [(w, d) for w in (0, 1, 2, 3, 4, 6, 8) for d in (0, RETIRED)]:
+        cpu, calls, returned = run(workload, devices=devices)
+        accepted = workload in admitted
         assert returned == [int(accepted)], (workload, devices, returned)
         if not accepted:
-            assert calls == assets[:len(calls)] and not checked and len(calls) <= len(assets), (workload, calls)
-        elif devices:
-            assert checked == [True] and len(calls) == n + 3, (checked, calls)
-            copy = calls[n][0]
-            assert calls[:n] == assets and calls[n][1:] == (PROFILE_V4_BYTES, DEADLINE) and calls[n + 1] == (0x43000000, 0x100000, DEADLINE)
-            assert bytes(cpu.mem_read(copy, PROFILE_V3_BYTES)) == profile
-            assert bytes(cpu.mem_read(copy + PROFILE_V3_BYTES, PROFILE_V4_BYTES - PROFILE_V3_BYTES)) == bytes(PROFILE_V4_BYTES - PROFILE_V3_BYTES)
-            record(cpu, calls)
+            assert calls == assets[:len(calls)] and len(calls) <= len(assets), (workload, calls)
         elif workload in (1, 3):
             assert calls[:n + 2] == assets + [(0x43000000, 1872, DEADLINE), (0x43010000, 0xf0000, DEADLINE)], calls
             assert len(calls) == n + 3, calls
             record(cpu, calls)
         else:
             assert calls == assets, calls
-        cases.append({'workload': workload, 'headset': bool(devices), 'accepted': accepted, 'publications': len(calls)})
+        cases.append({'workload': workload, 'devices': devices, 'accepted': accepted, 'publications': len(calls)})
     workload = 1
-    _, calls, returned, _, _ = run(workload, calls_made=2)
+    _, calls, returned = run(workload, calls_made=2)
     assert returned[0] == 1 and returned[1] == 0 and len(calls) == len(assets) + 3, returned
     cases.append({'workload': workload, 'second-call-refused': True})
-    if headset:
-        cpu, calls, returned, checked, profile = run(admitted[0], devices=HEADSET, profile_bytes=PROFILE_V4_BYTES)
-        assert returned == [1] and checked == [True] and len(calls) == n + 3
-        assert calls[:n] == assets and calls[n][1:] == (PROFILE_V4_BYTES, DEADLINE)
-        assert bytes(cpu.mem_read(calls[n][0], PROFILE_V4_BYTES)) == profile
-        record(cpu, calls)
-        cases.append({'workload': admitted[0], 'profile-size-888': 'accepted'})
-        for name, change in (('profile-size-752', {'profile_bytes': 752}), ('profile-refused', {'profile_valid': 0})):
-            _, calls, returned, _, _ = run(admitted[0], devices=HEADSET, **change)
-            assert returned == [0] and calls == assets, (name, returned, calls)
-            cases.append({'workload': 4, name: 'refused'})
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps({'passed': True, 'image_sha256': hashlib.sha256(image.read_bytes()).hexdigest(),
-                                       'radio': radio, 'headset': headset, 'cases': cases, 'physical_access': False},
+                                       'radio': radio, 'cases': cases, 'physical_access': False},
                                       indent=2) + '\n')
-    print('PASS OS identity hook (%s): workloads %s admitted, others refused, %d cases' %
-          ('radio and headset' if headset else 'radio',
-           list(admitted), len(cases)))
+    print('PASS OS identity hook (radio): workloads %s admitted, others refused, %d cases' % (list(admitted), len(cases)))
 
 
 if __name__ == '__main__':

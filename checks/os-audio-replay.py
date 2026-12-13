@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check generic recorded and paced capture under sanitizers and AArch64 emulation.
 
-The production capture unit is compiled with I2S/headset features absent. Only
+The production capture unit is compiled with the I2S feature absent. Only
 the authenticated grant, clock, application liveness and the memory service
 that holds the open's buffer are modeled. The open's format and buffer, a
 repeated open, output bytes, frame counts, source preservation, container
@@ -37,7 +37,6 @@ def main():
     compiled_root = str(Path(unit['file']).resolve().parents[2])
     flags = [flag.replace(compiled_root, str(ROOT)) for flag in shlex.split(unit['command'])]
     flags = flags[:flags.index('-o')]
-    assert '-DSUNSTONE_A733_OS_HEADSET=1' not in flags
     cross = flags + [str(ROOT / 'checks/os-audio-replay.c'), str(ROOT / 'runtime/memory.c'),
                      '-nostdlib', '--ld-path=' + str(LLD), '-Wl,-Ttext=0x41000000',
                      '-Wl,-e,audio_replay_run', '-Wl,--gc-sections', '-o', str(a.output / 'replay.elf')]

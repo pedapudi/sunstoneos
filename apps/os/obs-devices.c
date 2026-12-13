@@ -314,7 +314,7 @@ static const struct linked_device linked[] = {
     {"thermal",OS_OBS_SENSOR,0,0}, {"sd",OS_OBS_STORAGE,0,0}, {"npu",OS_OBS_ENGINE,0,OS_GRANT_NPU},
     {"audio",OS_OBS_AUDIO,0,OS_GRANT_AUDIO}, {"dma",OS_OBS_DMA,0,OS_GRANT_DMA},
     {"radio",OS_OBS_RADIO,0,OS_GRANT_RADIO}, {"bluetooth",OS_OBS_RADIO,SS_DEVICE_BLUETOOTH,0},
-    {"headset",OS_OBS_AUDIO,0,OS_GRANT_HEADSET}, {"video-decode",OS_OBS_ENGINE,SS_DEVICE_VIDEO_DECODE,0},
+    {"video-decode",OS_OBS_ENGINE,SS_DEVICE_VIDEO_DECODE,0},
     {"video-encode",OS_OBS_ENGINE,SS_DEVICE_VIDEO_ENCODE,0}, {"gpu-queue",OS_OBS_ENGINE,SS_DEVICE_GPU,0}
 };
 static struct os_obs_device linked_rows[COUNT(linked)];

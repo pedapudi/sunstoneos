@@ -22,9 +22,7 @@ static void radio_quiesce_expired(struct os_quiesce *);
 static struct os_quiesce radio_quiesce={
     .owner=OS_QUIESCE_RADIO,.order=OS_QUIESCE_DEVICES,.step=radio_quiesce_step,.expired=radio_quiesce_expired
 };
-static unsigned shutdown_started,module_notified;
-extern int os_headset_module_release_ready(void) __attribute__((weak));
-extern void os_headset_module_down(int proved) __attribute__((weak));
+static unsigned shutdown_started;
 /* The Bluetooth controller service (apps/os/bluetooth.c): 1 closed, 0 open, -1 retained. Absent outside the radio station. */
 extern int os_bluetooth_closed(void) __attribute__((weak));
 static enum os_quiesce_result radio_quiesce_step(struct os_quiesce *q)
@@ -51,12 +49,6 @@ static void radio_quiesce_refuse(uint32_t value)
     if(!os_radio_quiesce_fault(value,SUNSTONE_CRUMB_HERE()))
         board_fail_at(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x901u,value,SUNSTONE_CRUMB_HERE());
 }
-static void radio_module_stopped(struct board_radio *r)
-{
-    if(!module_notified&&os_headset_module_down&&os_granted(OS_GRANT_HEADSET)){
-        os_headset_module_down(a733_radio_session_peer_stopped(&r->session));module_notified=1;
-    }
-}
 static enum board_radio_result radio_terminal_result(struct board_radio *r,enum a733_radio_session_result result)
 {
     enum board_radio_result terminal=board_radio_stop_result(r,result);
@@ -72,10 +64,9 @@ static enum board_radio_result radio_terminal_result(struct board_radio *r,enum 
  * its protocol release authorizes the shared module's physical shutdown. */
 /* docs/designs/failure-return-audit.md, "A faulted device service closes before it reports". The failure shutdown
  * that retain() runs on this task is the vendor-order close (docs/designs/radio-vendor-power-sequence.md); a step
- * that fails leaves the platform unclean, and the fault then stays. A shared Bluetooth client never released the
- * module before that shutdown, so a headset session keeps its fault. */
+ * that fails leaves the platform unclean, and the fault then stays. */
 int os_radio_failure_closed(const struct board_radio *r)
-{return r->config.scan_only&&!os_granted(OS_GRANT_HEADSET)&&a733_radio_platform_clean(&r->platform);}
+{return r->config.scan_only&&a733_radio_platform_clean(&r->platform);}
 int os_radio_quiesce_poll(struct board_radio *r,int result)
 {
     (void)result;
@@ -83,7 +74,7 @@ int os_radio_quiesce_poll(struct board_radio *r,int result)
     if(os_quiesce_result(&radio_quiesce)!=OS_QUIESCE_PENDING){
         if(os_quiesce_result(&radio_quiesce)==OS_QUIESCE_FAULT)
             (void)radio_terminal_result(r,A733_SESSION_RETAINED);
-        radio_module_stopped(r);return 2;
+        return 2;
     }
     if(!shutdown_started){
         uint64_t deadline=os_cpu_return_deadline_us();
@@ -96,9 +87,8 @@ int os_radio_quiesce_poll(struct board_radio *r,int result)
             if(!os_radio_failure_closed(r)){
                 radio_quiesce_refuse(r->platform.fail_line?r->platform.fail_line<<16|(r->platform.fail_stage&0xffffu):
                     r->session.fail_line<<16|0x100u|(r->session.fail_stage&0xfeffu));
-                (void)radio_terminal_result(r,A733_SESSION_RETAINED);radio_module_stopped(r);return 2;
+                (void)radio_terminal_result(r,A733_SESSION_RETAINED);return 2;
             }
-            radio_module_stopped(r);
             if(r->config.associate){
                 int ce=os_ce_retire_step(os_cpu_return_deadline_us());
                 if(!ce)return 1;
@@ -112,31 +102,20 @@ int os_radio_quiesce_poll(struct board_radio *r,int result)
         /* Bluetooth's UART1 closes before the module loses power; a retained port leaves its own fault record. */
         if(os_bluetooth_closed&&!os_bluetooth_closed())return 1;
         if(!a733_radio_session_stop(&r->session,deadline)){
-            radio_quiesce_refuse(0x904u);(void)radio_terminal_result(r,A733_SESSION_RETAINED);radio_module_stopped(r);return 2;
+            radio_quiesce_refuse(0x904u);(void)radio_terminal_result(r,A733_SESSION_RETAINED);return 2;
         }
         shutdown_started=1;
-    }
-    if(os_granted(OS_GRANT_HEADSET)){
-        int release=os_headset_module_release_ready?os_headset_module_release_ready():-1;
-        if(release<0){
-            (void)a733_radio_session_retain(&r->session);
-            radio_quiesce_refuse(0x906u);(void)radio_terminal_result(r,A733_SESSION_RETAINED);radio_module_stopped(r);return 2;
-        }
-        if(release&&!a733_radio_session_stop_release(&r->session)){
-            radio_quiesce_refuse(0x907u);(void)radio_terminal_result(r,A733_SESSION_RETAINED);radio_module_stopped(r);return 2;
-        }
     }
     enum a733_radio_session_result stopped=a733_radio_session_poll(&r->session);
     if(stopped==A733_SESSION_RETAINED||stopped==A733_SESSION_INVALID){
         radio_quiesce_refuse(r->platform.fail_line?r->platform.fail_line<<16|(r->platform.fail_stage&0xffffu):
             r->session.fail_line<<16|0x100u|(r->session.fail_stage&0xfeffu));
-        (void)radio_terminal_result(r,stopped);radio_module_stopped(r);return 2;
+        (void)radio_terminal_result(r,stopped);return 2;
     }
     if(stopped==A733_SESSION_DOWN){
         if(radio_terminal_result(r,stopped)!=BOARD_RADIO_DOWN){
-            radio_quiesce_refuse(0x908u);radio_module_stopped(r);return 2;
+            radio_quiesce_refuse(0x908u);return 2;
         }
-        radio_module_stopped(r);
         /* The full station also owns its own CE entropy source and DMA, and
          * WLAN shutdown supplies no drain or memory-release proof for it. */
         if(!r->config.scan_only){radio_quiesce_refuse(0x905u);return 2;}

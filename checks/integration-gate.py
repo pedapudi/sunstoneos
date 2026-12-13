@@ -263,14 +263,14 @@ def plan(value=None, changed=None, index=None):
         self.assertIn('-DSUNSTONE_APPLICATION=example', configured[1])
 
     def test_selected_variant_only(self):
-        result = self.run_gate('--reason', 'Headset wiring', '--variant', 'headset')
+        result = self.run_gate('--reason', 'Supervised image wiring', '--variant', 'sup')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = self.records()
         self.assertEqual(len(calls), 2)
-        self.assertIn('-DSUNSTONE_APPLICATION=headset-fixture', calls[0])
+        self.assertIn('-DSUNSTONE_IRQ_FP_UNSAVED=ON', calls[0])
         self.assertIn('-DEXAMPLE_DIR=', calls[0])
         self.assertIn('-DSUNSTONE_APPLICATION=', calls[0])
-        self.assertEqual(calls[0][2], str(self.sandbox / 'build' / ('gate-os-headset-' + self.tree(self.source))))
+        self.assertEqual(calls[0][2], str(self.sandbox / 'build' / ('gate-os-sup-' + self.tree(self.source))))
 
     def test_affected_runs_one_baseline_and_deduplicates_core_checks(self):
         result = self.run_gate('--affected', 'HEAD~1..HEAD', '--check', 'progress', '--fail-fast')   # the fixed order of the steps
@@ -848,7 +848,7 @@ exec "$REAL" "$@"
         self.assertIn('SKIP check-kernel: central-build did not pass', summary)
         self.assertIn('SKIP check-soak8: central-build did not pass', summary)
         self.assertIn('PASS check-pmic-tree', summary)
-        self.assertIn('PASS os-headset-build', summary)
+        self.assertIn('PASS os-sup-build', summary)
         self.assertFalse(any('tools/check-kernel.py' in call for call in self.records()))
 
     def test_checks_run_in_parallel_and_qemu_checks_run_alone(self):
@@ -868,14 +868,19 @@ exec "$REAL" "$@"
     def test_images_build_side_by_side_with_their_share_of_the_cores(self):
         self.full_catalogue()
         self.env['GATE_TEST_BUILD_SLEEP'] = '0.4'
-        result = self.run_gate('--reason', 'Parallel builds', '--full')
+        # The gate has one OS variant, so a check that names two recipe images supplies the builds that run side by side.
+        self.env['GATE_TEST_DECLARED'] = json.dumps({'two-images.py': {
+            'pure_host': True, 'required_arguments': ['--output'],
+            'gate': {'runs': [['--output', '{output}', '--image', '{elf:ret-gpu}', '--image', '{elf:ret-npu-load}']]}}})
+        result = self.run_gate('--reason', 'Parallel builds', '--full', '--changed', 'declared')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         count, jobs, _ = gate_slots.image_builds(gate_slots.load_config(), 12)    # a full gate builds with -j 12
         self.assertGreater(count, 1)
-        builds = [c for c in self.records() if c[0] == 'cmake' and c[1:2] == ['--build'] and '/gate-os-' in c[2]]
+        built = ('/gate-os-', '/gate-img-')
+        builds = [c for c in self.records() if c[0] == 'cmake' and c[1:2] == ['--build'] and any(b in c[2] for b in built)]
         self.assertGreaterEqual(len(builds), 2)
         self.assertTrue(all(c[c.index('-j') + 1] == str(jobs) for c in builds), builds)
-        spans = [s for s in self.intervals() if '/gate-os-' in s[0]]
+        spans = [s for s in self.intervals() if any(b in s[0] for b in built)]
         self.assertEqual(len(spans), len(builds))
         self.assertTrue(any(self.overlap(a, b) for a in spans for b in spans if a is not b))
         events = sorted([(span[1], 1) for span in spans] + [(span[2], -1) for span in spans])

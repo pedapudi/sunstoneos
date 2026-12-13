@@ -11,8 +11,9 @@ declares and supplies the shared event and payload storage it can consume.
 The session grants the radio and Bluetooth devices. The application chooses
 Classic or LE for that session. The radio owner's one H4 connection serves
 the selected host. The Classic security worker binds one peer for the
-controller lifetime. The audio-headset service has its existing independent
-registration and runs when the session grants that service.
+controller lifetime. The separate audio-headset service was retired on
+2026-12-13: a headset is a Hands-Free peer of this interface's HFP gateway
+(`ss_classic_peer.hfp_features`, [HFP](../bluetooth-hfp.md)).
 
 ## Connecting and reading input
 

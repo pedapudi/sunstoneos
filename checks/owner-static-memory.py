@@ -4,10 +4,10 @@ owners that take their memory from the unified ledger when the session's grant i
 docs/designs/unified-memory.md, Device owners).
 
 The owners are the NPU runtime (apps/os/npu.c and apps/os/npu-queue.c), the capture buffer (apps/os/capture.c, which holds
-it from the memory service at ss_capture_open), the I2S stream (apps/os/audio.c), the headset (apps/os/headset.c and apps/bluetooth/) and the USB
+it from the memory service at ss_capture_open), the I2S stream (apps/os/audio.c) and the USB
 service and class drivers (apps/os/usb-service.c and drivers/usb/host/). The build's linker map (os-image/image.map) names the
 object of every input section, and the OS compiles with -fdata-sections, so each static object is its own section. Objects of
-4 KiB or less (control words, pointers, the headset profile that EL3 copies before any ledger exists) stay in the image.
+4 KiB or less (control words, pointers) stay in the image.
 
 Before reading the build, the check verifies that its parser rejects a linked NPU direct queue or work buffer.
 """
@@ -17,10 +17,10 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-GATE_RUNS = [['--build', '{build:sup}', '--output', '{output}'], ['--build', '{build:headset}', '--output', '{output}']]
+GATE_RUNS = [['--build', '{build:sup}', '--output', '{output}']]
 BOUND = 4096
-OWNERS = ('apps/os/npu.c', 'apps/os/npu-queue.c', 'apps/os/capture.c', 'apps/os/audio.c', 'apps/os/headset.c',
-          'apps/bluetooth/', 'apps/os/usb-service.c', 'drivers/usb/host/')
+OWNERS = ('apps/os/npu.c', 'apps/os/npu-queue.c', 'apps/os/capture.c', 'apps/os/audio.c',
+          'apps/os/usb-service.c', 'drivers/usb/host/')
 # One input section of an lld map: VMA, LMA, size, alignment, then object:(section).
 LINE = re.compile(r'^\s*[0-9a-f]+\s+[0-9a-f]+\s+([0-9a-f]+)\s+\d+\s+(\S+):\((\.(?:bss|data|tbss|tdata)\.[^)]*)\)\s*$')
 

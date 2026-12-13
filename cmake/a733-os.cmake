@@ -175,15 +175,6 @@ elseif(SUNSTONE_APPLICATION STREQUAL "usb-webcam")
   add_sunstone_application(usb-webcam
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/usb-webcam/main.c")
   add_sunstone_image(sunstone-a733-os-usb-webcam LIFETIME return APPLICATION usb-webcam)
-elseif(SUNSTONE_APPLICATION STREQUAL "headset-fixture")
-  # Links the headset library with the Bluetooth stack and mSBC.
-  if(NOT TARGET sunstone-a733-os-headset)
-    message(FATAL_ERROR "headset-fixture links the headset, which needs SUNSTONE_BT_SECURITY_DIR and SUNSTONE_BT_SBC_DIR")
-  endif()
-  add_sunstone_application(headset-fixture
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/headset-fixture/main.c"
-    LIBRARIES sunstone-a733-os-headset)
-  add_sunstone_image(sunstone-a733-os LIFETIME ${os_lifetime} APPLICATION headset-fixture)
 elseif(SUNSTONE_APPLICATION STREQUAL "radio-scan")
   if(NOT SUNSTONE_A733_OS_RADIO_SCAN)
     message(FATAL_ERROR "radio-scan needs SUNSTONE_A733_OS_RADIO_SCAN=ON")

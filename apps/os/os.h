@@ -2,7 +2,7 @@
 #define SUNSTONE_OS_H
 /* Integrated OS image (docs/os-image.md): the board composition plus a
  * continuous thermal service, optional I2S microphone receive, an optional
- * radio station, an optional Bluetooth headset, one fixed interrupt table and
+ * radio owner (the Wi-Fi station and the Bluetooth controller), one fixed interrupt table and
  * one fixed start list. */
 #include "a733_board_application.h"
 #include "sunstone_app.h"
@@ -255,47 +255,9 @@ void os_ce_entropy_wipe(void);
 /* The CE's retirement in the association stage's return: 1 retired, 0 pending, negative retained (apps/os/ce_probe.c). */
 int os_ce_retire_step(uint64_t deadline_us);
 #endif
-/* The headset service (apps/os/headset.c, with the Bluetooth stack and the
- * mSBC codec) is an object library that an image links only when its
- * application lists it in its LIBRARIES (cmake/sunstone-application.cmake). The OS core
- * reaches it through weak references: in an image without it, a session that
- * grants the headset device is refused (apps/os/session.c).
- *
- * The Bluetooth profile address. The radio profile occupies 0x43000000 and
- * the Bluetooth profile follows it in the first 64 KiB; the firmware spans
- * from 0x43010000 serve both. */
-#define OS_HEADSET_PROFILE_ADDRESS UINT64_C(0x43008000)
-/* Repeated capture modes: CVSD (2) and wideband mSBC with CVSD fallback (3). */
-static inline int os_headset_mode_valid(unsigned mode)
-{
-    return mode==2||mode==3;
-}
-/* The Bluetooth profile that EL3 copied from OS_HEADSET_PROFILE_ADDRESS and
- * published (os_headset_identity, called by identity.c for a session that
- * grants the headset); NULL before. Valid for the OS workloads and the
- * repeated capture modes only, with owners distinct from the board's. */
-struct bluetooth_profile;
-const struct bluetooth_profile *os_headset_profile(void);
-int os_headset_profile_valid(const struct a733_board_session *,const struct bluetooth_profile *);
-/* EL3, before CPU mappings take effect: copy and validate the profile, and
- * publish the copy and the 1 MiB profile span. 1 on success. */
-int os_headset_identity(const struct a733_board_session *,uint64_t deadline);
-/* The capture length of the admitted profile in 16 kHz frames. 1 on success. */
-int os_headset_capture_frames(uint32_t *frames);
-void os_headset_task(void *);
-int os_headset_task_privileged(void (*)(void *),void *);
-int os_headset_pins(struct a733_pin_handoff *);
-int os_headset_start(void);
-/* Internal EL0-safe headset buffer interface: the 16 kHz WAV of the
- * headset segment recorded for generation g, which the headset button starts
- * (and, in workload 4, the request itself). */
-int os_headset_capture(unsigned g,const uint8_t **wav,size_t *bytes);
-/* When the session grants the radio, one module owner serves Wi-Fi and
- * Bluetooth: the board's radio owner task calls this after each radio poll
- * (apps/os/main.patch). Otherwise the headset runs its own owner task. */
+/* The board's radio, for the OS services that serve its module's clients (apps/os/main.patch). */
 struct board_radio;
 struct board_radio *os_board_radio(void);
-void os_module_poll(void);
 #ifdef SUNSTONE_A733_OS_GPU
 void os_gpu_client_memory(void);
 #define OS_GPU_CLIENT 7u
@@ -314,7 +276,7 @@ int os_gpu_retire(void);
 int os_gpu_return_ready(void);
 int os_gpu_return_started(void);
 #endif
-/* The recognizer's capture source: the I2S microphone or the headset. */
+/* The recognizer's capture source: the I2S microphone. */
 int os_capture(unsigned g,const uint8_t **wav,size_t *bytes);
 
 /* Resident services after the board's own (apps/board/application.h): the linked application reports as the first of them,

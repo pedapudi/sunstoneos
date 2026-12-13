@@ -127,11 +127,14 @@ device or the radio device grants the radio owner (the radio workload in the
 board prefix). Without the radio device the Wi-Fi station stays off: the
 session's radio profile stops at the firmware stage (stage limit 3), which
 `apps/os/radio.c` requires then, and `tools/session.py` and
-`tools/board_images.py` write. The headset service also drives UART1, so the session admission grants
-the bluetooth device or the headset, never both (`apps/os/session.c`), and the
-UART1 interrupt goes to whichever the session granted
-(`apps/os/image-tables.c`). The Bluetooth service (`apps/os/bluetooth.c`) runs
-on the radio owner task as the module's second client:
+`tools/board_images.py` write. The Bluetooth service is UART1's only owner in
+the OS image, and the UART1 interrupt goes to it on the radio owner's core
+(`apps/os/image-tables.c`). The headset library that also drove UART1 was
+retired on 2026-12-13: a Bluetooth headset is a Hands-Free peer of this
+service's HFP gateway (`include/sunstone_classic.h`, [HFP](../bluetooth-hfp.md)),
+and the session decode refuses the old headset device in every session. The
+Bluetooth service (`apps/os/bluetooth.c`) runs on the radio owner task as the
+module's second client:
 
 1. It waits until the radio session reports firmware start confirmation with
    the Bluetooth patch applied. The Wi-Fi stages continue independently.

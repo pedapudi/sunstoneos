@@ -84,7 +84,7 @@ def symbol_bytes(elf, name):
 
 # The start entries that apps/os/session.c tests as weak references: a session may grant a device only when the image links its
 # service. The harness defines each one that the image defines, so that the decode judges the grant as the image would.
-LINKED_STARTS = ('os_headset_start', 'os_video_decode_start', 'os_video_encode_start')
+LINKED_STARTS = ('os_video_decode_start', 'os_video_encode_start')
 
 
 def linked_starts(image):

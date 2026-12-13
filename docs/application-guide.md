@@ -285,7 +285,7 @@ option names its needs ([the removal design](designs/application-manifest-remova
   ([measurements](radio-wifi.md#power-save-is-the-openers-choice-and-off-by-default)).
   The OS reads the statement when it opens the station.
 - **OS services beyond the core's:** `LIBRARIES` of `add_sunstone_application`,
-  such as the headset and video-decoder services and the SD card loader
+  such as the video decoder and encoder services and the SD card loader
   (`sunstone-a733-os-sd`), which an application links when it uses large
   regions that load from the card.
 

@@ -1,5 +1,5 @@
 /* Actual capture implementation; only grants, clock, liveness and the memory service are modeled.
- * No headset feature is compiled into this fixture, and no grant names the I2S
+ * No capture device is compiled into this fixture, and no grant names the I2S
  * device: the I2S stream entries stop the check if a replay reaches them. */
 #include "../apps/os/capture.c"
 #ifdef AUDIO_REPLAY_HOST

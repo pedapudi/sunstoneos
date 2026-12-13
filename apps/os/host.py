@@ -264,8 +264,9 @@ def session_decode(raw, identity=None, admit=False, *, capacity=STAGING_BYTES):
     run = None
     if admit or identity is not None:
         # The image routes every linked service's interrupt; the EL3 admission bounds the grant by the services it links.
-        capture = devices & 12
-        require(capture in (0, 4, 8), 'Multiple capture devices granted.')
+        # The headset device (bit 3) is retired: a headset is a Hands-Free peer of the bluetooth device (apps/os/session.c).
+        require(not devices & abi.DEVICES['audio-headset'], 'The headset device is retired; use the bluetooth device.')
+        capture = devices & abi.DEVICES['audio-i2s']
 
         dedicated_audio = devices == abi.DEVICES['audio-i2s'] and AUDIO in extents
         require(devices & 1 or flags & BIND_SID and (not capture or dedicated_audio),
@@ -275,13 +276,10 @@ def session_decode(raw, identity=None, admit=False, *, capacity=STAGING_BYTES):
         if devices & (abi.DEVICES['radio'] | abi.DEVICES['bluetooth']):
             # The radio owner, the module's one owner, for the Wi-Fi station (radio) or the Bluetooth controller
             # (bluetooth): the full station's workload (1) with USB storage, the scanning station's (3) without the USB
-            # host. Without the radio device the station stays off (apps/os/radio.c admits only a firmware-stage profile).
+            # host. Without the radio device the station stays off (board_radio_station, apps/os/radio.c).
             require(workload == (1 if devices & 1 else 3), 'Board workload differs from the radio owner grant.')
         else:
             require(workload == expected or workload == 4 and devices & 3 == 3, 'Board workload differs from device grant.')
-        if devices & abi.DEVICES['bluetooth']:
-            # The Bluetooth controller service runs on the radio owner and owns UART1, which the headset also drives.
-            require(not devices & abi.DEVICES['audio-headset'], 'The bluetooth device excludes the headset.')
         run = decode_run(extents)
         run_placed(run)
         if capture == abi.DEVICES['audio-i2s']:

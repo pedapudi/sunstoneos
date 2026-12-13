@@ -6,8 +6,10 @@ I2S0 capture, playback, cyclic cancellation and drain use the FreeRTOS DMA
 service, the cyclic stream driver and the native cache adapter. The OS links the
 I2S0 receive service. The session builder creates its audio extent for the
 [returning audio fixture](../designs/os-i2s-return.md). Secure EL3 checks and
-establishes the DMA0 handoff in the running image. The headset service links
-into applications that declare the headset device. See [OS composition](../designs/one-os-image.md).
+establishes the DMA0 handoff in the running image. The headset service library
+was retired on 2026-12-13; a Bluetooth headset's microphone reaches the
+application through the Bluetooth controller service's HFP gateway
+([HFP](../bluetooth-hfp.md)). See [OS composition](../designs/one-os-image.md).
 
 **Board-qualified scope:** A standalone returning diagnostic exercises I2S0
 internal loopback on port 3-3, including cyclic cancellation, drain and raw-ring
@@ -22,9 +24,9 @@ ROM. External microphone and headset operation remain unqualified.
 | Standalone I2S0 internal loopback, cyclic cancellation and drain, raw-ring overrun | qualified on the board | 16 kHz mono, 32-bit samples, 72 copied periods in three rounds | [audio.jsonl](../evidence/audio.jsonl) |
 | Returning OS capture from a biased I2S0 input | qualified on the board | Four 4,096-byte periods at 16 kHz mono. Open took 0.738 ms. Capture through stop took 514.143 ms for 512 ms of nominal PCM time. | [design and validation](../designs/os-i2s-return.md), [audio evidence](../evidence/audio.jsonl) |
 | HDMI audio streaming through I2S3, four 4,096-byte periods, up to 576,000 frames | host-tested | 50,177 frames and 50 periods in the modeled run | [design](../designs/hdmi-audio-streaming.md), `hdmi-audio-streaming-software` |
-| Bluetooth headset voice-recognition capture (CVSD and mSBC segments) | host-tested | 2,090,169 owner instructions per 48,000-byte CVSD segment. mSBC decode adds about 36,800 instructions per 60-byte frame | [design](../designs/bluetooth-voice-recognition.md), `bluetooth-voice-recognition-measure` |
-| I2S and native UART owner notification waits | host-tested | modeled quiet I2S/UART rates 1,000 to 0 wakes/s; headset segment client 4 to 0 wakes/s | [audio owner](../designs/dma-audio-owner-events.md), [UART owner](../designs/bluetooth-uart-events.md) |
-| Capture buffer and headset state from the unified ledger at admission | host-tested | headset fixture image `.bss` 3,210,688 to 1,905,296 bytes; an EL0 write to the capture buffer passes in QEMU and faults when it is taken for EL1 only | [unified memory](../designs/unified-memory.md) (Device owners), `checks/qemu-os-boot.py`, `checks/os-image-headset.py` |
+| Bluetooth headset voice-recognition capture (CVSD and mSBC) | host-tested in the controller's HFP gateway; the OS headset library that measured the segments is retired (2026-12-13) | headset library: 2,090,169 owner instructions per 48,000-byte CVSD segment; mSBC decode adds about 36,800 instructions per 60-byte frame | [HFP](../bluetooth-hfp.md), `checks/bt-classic-profiles.py`, `checks/bt-msbc.py`; earlier [design](../designs/bluetooth-voice-recognition.md), `bluetooth-voice-recognition-measure` |
+| I2S and native UART owner notification waits | host-tested | modeled quiet I2S/UART rates 1,000 to 0 wakes/s; the retired headset segment client 4 to 0 wakes/s | [audio owner](../designs/dma-audio-owner-events.md), [UART owner](../designs/bluetooth-uart-events.md) |
+| Capture buffer from the unified ledger at admission | host-tested | an EL0 write to the capture buffer passes in QEMU and faults when it is taken for EL1 only; the retired headset's state came from the ledger too (headset fixture image `.bss` 3,210,688 to 1,905,296 bytes) | [unified memory](../designs/unified-memory.md) (Device owners), `checks/qemu-os-boot.py` |
 | External microphone and headset operation | open | none | open work 3 |
 
 ## Open work

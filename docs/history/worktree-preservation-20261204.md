@@ -29,7 +29,7 @@ The preservation branches and bundle are local. Reviewed feature integrations ar
 
 An independent comparison against the integration baseline found the direct self-suspend implementation in `ssKernelSuspendCurrent`; the saved branch differs mainly in tracing and diagnostics. The boot-info correction and native interrupt-encoding check are separate reviewed integrations.
 
-The current [Bluetooth owner](../../apps/bluetooth/bluetooth.c), [headset service](../../apps/os/headset.c) and [protocol consumer](../../apps/bluetooth/headset.c) contain authenticated reset authority, bounded owner-side return, per-consumer progress and response deadlines. The protocol loop also drains voice/audio between consumers. The preserved shutdown branches remain available for any later reconciliation.
+The current [Bluetooth owner](../../apps/bluetooth/bluetooth.c), headset service (`apps/os/headset.c`, retired 2026-12-13) and [protocol consumer](../../apps/bluetooth/headset.c) contain authenticated reset authority, bounded owner-side return, per-consumer progress and response deadlines. The protocol loop also drains voice/audio between consumers. The preserved shutdown branches remain available for any later reconciliation.
 
 The current [SD owner](../../apps/os/sd_owner.c) tracks transaction consistency and retirement faults. The current [shutdown registry](../../apps/os/quiesce.c) revisits completed callbacks, retains late faults and reports faults despite pending earlier owners. These findings preserve the distinction between incorporated code and its still-limited hardware qualification.
 

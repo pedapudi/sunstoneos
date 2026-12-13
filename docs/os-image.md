@@ -176,8 +176,12 @@ The wire form is unchanged: a record is present only for a granted service, and
 the thermal record's size field names the board prefix plus the records present.
 A service whose code the image does not link cannot be granted. I2S capture, the
 radio station, the A76, CPU clock and performance code are in every image. The
-headset service, with the Bluetooth stack and mSBC, is a library linked into an
-image whose application declares the `audio-headset` device. The NPU service, its
+Bluetooth controller service is in every radio station image, with its Classic
+profiles (the HFP gateway and its mSBC decoder among them) when the build sets
+`SUNSTONE_A733_OS_CLASSIC_PROFILES`. The headset service library that the
+`audio-headset` device once linked was retired on 2026-12-13; a headset is a
+Hands-Free peer of the bluetooth device ([HFP](bluetooth-hfp.md)), and every
+session that names the old device is refused. The NPU service, its
 EL0 ring and its diagnostic observer are in every image too: the session's NPU
 bounds grant the service, `in_flight` above one selects the ring, and `observe`
 admits the observer in a returning session. The contract magic selects the
@@ -186,15 +190,14 @@ lifetime ([the design](designs/one-os-image.md)).
 A service that is not granted touches no hardware. Its start entry returns before
 it authorizes a pin, binds a callback, creates a task or reads a register, the
 supervisor requires no progress from it, and the EL3 identity hook reads the radio
-profile and the chip ID only for the radio workloads 1 and 3, or for a session
-that grants the headset. Every service has its id in every
+profile and the chip ID only for the radio workloads 1 and 3. Every service has its id in every
 image (`OS_SERVICE_*`).
 
 The compositions that admission refuses are one table, `refused_compositions` in
-`apps/os/grants.c`, each row with its reason: the NPU with I2S capture, the radio
-or the headset, I2S with the DMA service, resident CPU grants with I2S or the
+`apps/os/grants.c`, each row with its reason: the NPU with I2S capture or the radio
+owner (Wi-Fi or Bluetooth), I2S with the DMA service, resident CPU grants with I2S or the
 radio, and the NPU with CPU grants outside a recorded or performance-mode image.
-Image-level rows refuse I2S capture, the radio and the headset in a returning
+Image-level rows refuse I2S capture and the radio in a returning
 image (the scanning image keeps the radio), in an image with the USB camera
 decoder and in a supervised GPU image.
 `checks/os-session-grants.py` lists them and checks the wire sizes.
@@ -261,13 +264,14 @@ starts the image's returning path.
 
 ## Capture services
 
-The OS I2S and headset services expose PCM through `ss_capture()`, with 64
+The OS I2S service exposes PCM through `ss_capture()`, with 64
 writable bytes before the samples for an application container header.
-I2S capture uses the admitted exact frame count. Headset capture returns an
-actual segment no longer than the immutable profile's bound. Mimus writes
+I2S capture uses the admitted exact frame count. Mimus writes
 its WAV header in that headroom and processes the same sample buffer.
-The generic headset provider validates capture geometry and the complete
-profile digest; application model identities belong to the application.
+Headset audio no longer goes through `ss_capture()`: the Bluetooth controller
+service delivers the HFP gateway's PCM as Classic events
+(`include/sunstone_classic.h`), and the application cuts and frames its own
+segments.
 
 ## Thermal service
 
@@ -279,8 +283,10 @@ measurements are in the [service record](os-image-history.md#thermal-service).
 
 ## One owner serves the AIC8800 module
 
-The radio and headset profiles share the existing radio owner and firmware
-load. The OS owns UART, SDIO, Wi-Fi and Bluetooth device service state.
+The radio owner is the module's one owner: it loads the firmware and serves the
+Wi-Fi station and the Bluetooth controller service, which a session grants with
+the radio or the bluetooth device. The OS owns UART, SDIO, Wi-Fi and Bluetooth
+device service state.
 [The shared-owner record](os-image-history.md#one-owner-serves-the-aic8800-module)
 retains the supported wiring, firmware and scheduling constraints.
 

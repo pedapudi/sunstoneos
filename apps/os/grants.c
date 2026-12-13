@@ -62,8 +62,7 @@ static const struct {unsigned services;const char *reason;unsigned lifetimes;} r
     {OS_GRANT_USB0,"the returning lifetime has no qualified shutdown of the USB0 device owner",
         LIFETIME(A733_LIFETIME_RETURN)},
     {OS_GRANT_NPU|OS_GRANT_AUDIO,"the NPU profile requires the recorded recognition composition, not live I2S capture"},
-    {OS_GRANT_NPU|OS_GRANT_RADIO,"the NPU profile requires the recorded recognition composition, not the radio station"},
-    {OS_GRANT_NPU|OS_GRANT_HEADSET,"the NPU profile requires the recorded recognition composition, not live headset capture"},
+    {OS_GRANT_NPU|OS_GRANT_RADIO,"the NPU profile requires the recorded recognition composition, not the radio owner (Wi-Fi or Bluetooth)"},
     {OS_GRANT_AUDIO|OS_GRANT_DMA,"one DMA0 owner and INTID 143: the adopted RAM-copy service excludes the I2S stream"},
 #ifndef SUNSTONE_A733_OS_AUDIO_RETURN
     {OS_GRANT_AUDIO,"the returning image links no Secure DMA0 preparation for I2S",LIFETIME(A733_LIFETIME_RETURN)},
@@ -71,21 +70,17 @@ static const struct {unsigned services;const char *reason;unsigned lifetimes;} r
 #ifndef SUNSTONE_A733_OS_RADIO_SCAN
     {OS_GRANT_RADIO,"the returning lifetime shuts down only the scanning radio station",LIFETIME(A733_LIFETIME_RETURN)},
 #endif
-    {OS_GRANT_HEADSET,"the returning lifetime has no qualified shutdown of the Bluetooth module",LIFETIME(A733_LIFETIME_RETURN)},
     {OS_GRANT_NPU|OS_GRANT_DMA,"the returning lifetime has no qualified retirement of the NPU beside the RAM-copy service",
         LIFETIME(A733_LIFETIME_RETURN)},
 #ifdef SUNSTONE_A733_OS_USB_JPEG
     {OS_GRANT_AUDIO,"the USB camera decoder owns run-time non-cacheable allocation; the I2S stream needs allocator serialization"},
-    {OS_GRANT_RADIO,"the USB camera decoder owns run-time non-cacheable allocation; the radio station needs allocator serialization"},
-    {OS_GRANT_HEADSET,"the USB camera decoder owns run-time non-cacheable allocation; the headset needs allocator serialization"},
+    {OS_GRANT_RADIO,"the USB camera decoder owns run-time non-cacheable allocation; the radio owner (Wi-Fi or Bluetooth) needs allocator serialization"},
     {OS_GRANT_NPU,"the USB camera decoder owns run-time non-cacheable allocation; the NPU service needs allocator serialization"},
 #endif
 #ifdef SUNSTONE_A733_OS_GPU
     {OS_GRANT_AUDIO,"the supervised GPU queue requires the recorded recognition composition, not live I2S capture",
         LIFETIME(A733_LIFETIME_SUPERVISED)|LIFETIME(A733_LIFETIME_RETURN)},
-    {OS_GRANT_RADIO,"the supervised GPU queue requires the recorded recognition composition, not the radio station",
-        LIFETIME(A733_LIFETIME_SUPERVISED)|LIFETIME(A733_LIFETIME_RETURN)},
-    {OS_GRANT_HEADSET,"the supervised GPU queue requires the recorded recognition composition, not live headset capture",
+    {OS_GRANT_RADIO,"the supervised GPU queue requires the recorded recognition composition, not the radio owner (Wi-Fi or Bluetooth)",
         LIFETIME(A733_LIFETIME_SUPERVISED)|LIFETIME(A733_LIFETIME_RETURN)},
 #endif
     {OS_GRANT_CPU_CLOCK|OS_GRANT_AUDIO,"resident CPU grants require the recorded-card session profile",
