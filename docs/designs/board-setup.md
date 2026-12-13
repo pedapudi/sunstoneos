@@ -267,26 +267,50 @@ scratch bounds among the slot's asset extents. The submission pre-flight runs
 the image's admission on the slot's own session (`os-session.bin` beside the
 manifest), because the runner sends no session.
 
-Results on port 3-1 (2026-12-12; slot B generation 6, run bound 300 s):
+The network file reaches the card through the shell: `wifi join NAME SSID`
+reads the passphrase or a 64-hex-digit key from standard input and writes
+`/sunstone/wifi/NAME`, and `wifi forget NAME` removes it. SFTP cannot read or
+write `/sunstone/wifi` or `/sunstone/bt` (`network/ssh/ssh_files.c`).
 
-- **Install.** A FEL run of the image with the stored network put the card
-  network file at `/sunstone/wifi/bench` over SFTP. The board advertised
+When the card is opened after a card boot, the OS's SD platform takes the
+card over from boot0's transfer state: PF0 to PF5 in the SD function, the
+SMHC0 bus gate open and its reset released. It resets the controller before
+the first command, as it does from the reset state that FEL leaves
+(`a733_mmc_sd0_inherited_mux` in `include/a733_mmc_platform.h` and the
+BASELINE and ENABLE steps in `drivers/storage/a733_mmc_platform.c`). Stage 2
+admits and keeps the same state (`boot/a733/stage2/admission.c`).
+
+Stage 4 is board-qualified on port 3-1 (2026-12-12, slot A generation 9,
+run bound 300 s, [evidence](../evidence/board-setup.jsonl)):
+
+- **Install.** A FEL run of the image saved the network file with
+  `wifi join bench`, and `wifi list` showed `bench 0`. The board advertised
   `sunstone-ea9684` with host key
-  `SHA256:pYUtCIgiBH9eTRY82BJYcanUOnNCtUboaqebuA3OLIY`.
-- **Boot-once card boot (failed).** Run `1797126182402133721-30a7f8b0` reached
-  the OS. The application then failed when it opened the card, before any
-  login: `apps/os/large_sd.c` stage 6, the `A733_MMC_INIT_MUX` refusal at
-  `drivers/storage/a733_mmc_platform.c:484`. The OS's SD platform takes over
-  the PF pins only from a passive mux or the ROM's JTAG route, which is what
-  FEL leaves. A card boot leaves boot0's SD transfer state instead (PF0 to PF5
-  in function 2), which stage 2 itself admits
-  (`boot/a733/stage2/admission.c`). The SSH shell reads its identity from the
-  card at start, so it stops there. The bounded session then ended as designed:
-  the board returned in 33.8 s with GP2 `0x0c0240b1` and LAST `0x01115000`.
-- **Identity and cleanup.** A second FEL run, `1797127107198513365-669ac70e`,
-  advertised the same name and host key, removed `/sunstone/wifi/bench` and
-  found `/sunstone/wifi` empty. The scratch card holds no network file.
+  `SHA256:pYUtCIgiBH9eTRY82BJYcanUOnNCtUboaqebuA3OLIY`
+  (`1797128065345625367-a785c7b5`).
+- **Boot 1.** With no host action after arming, the client found the board
+  by name 23.3 s after submission, with the same host key; `wifi list`
+  showed `bench 0`; logout ended the bounded session. The board returned
+  40.8 s after submission with GP2 `0x0c0240b1`, LAST `0x01115000` and a
+  zero fault word (`1797130497543643313-9bec1148`).
+- **Boot 2.** The same name and host key; `wifi forget bench` exited 0 and
+  `wifi list` was then empty, so the scratch card holds no network file;
+  `reboot` ended the session with the same return record, 40.8 s after
+  submission (`1797130556281932566-2a63dd67`).
 
-Login by name, the return at logout or `reboot`, and the same identity after a
-card boot stay open until the OS's SD open admits the card-boot handoff
-([card boot, open work](card-boot.md#open-work)).
+Two earlier boot-once runs of this stage failed and led to the current
+image:
+
+- In `1797128588474980066-24eefb4f` the supervisor stopped renewal 12.15 s
+  after power-on because the radio service was silent or stale (stop detail
+  `0xa`); no other failure was recorded and nobody logged in. The cause is
+  not known: the failure did not recur in the three later boots. When a
+  service stops renewal now, the supervisor's failure record carries the
+  radio's state word (`board_radio_state` in `apps/board/radio.c`) as its
+  value and the reason and age of the stop (`board_resident_stop_record` in
+  `apps/os/services.c`) as its caller word.
+- In `1797130139584938171-bc63d87b` login, `wifi list` and logout worked,
+  but after the completion stop closed admission the radio's failure
+  shutdown found its deadline passed and recorded a failure, so the fault
+  word was `0xfa5b0400`. A completed session's stop is the result, so
+  `board_fail_note` (`apps/board/main.c`) records nothing after it.
