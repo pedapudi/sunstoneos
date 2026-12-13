@@ -39,6 +39,10 @@ BAND_PROBES = 2
 BAND_BINS = 8
 WAKE_MAGIC = 0x5353574b53454731
 WAKE_FOOTER_MAGIC = 0x5353574b53454631
+NC_MAGIC = 0x5353414c4e433031  # non-cacheable allocation load section (apps/latency/nc.h)
+NC_FOOTER_MAGIC = 0x5353464c4e433031
+NC_HEADER = '<18Q'
+NC_BYTES = struct.calcsize(NC_HEADER)
 NPU_MAGIC = 0x5353414c4e505531  # stage 3b NPU load section (apps/latency/npu.h)
 NPU_FOOTER_MAGIC = 0x5353464c4e505531
 NPU_HEADER = '<3Q8I3Q4I'
@@ -1083,6 +1087,32 @@ def peel_wake_segments(payload, result_size=None):
     return payload[:at], payload[at:at + length]
 
 
+def peel_nc(payload):
+    """Split the non-cacheable allocation section, which comes last, from the result."""
+    if len(payload) < 64 or struct.unpack_from('<Q', payload, len(payload) - 64)[0] != NC_FOOTER_MAGIC:
+        return payload, b''
+    _, version, size, at, length, *rest = struct.unpack_from('<8Q', payload, len(payload) - 64)
+    if (version != 1 or size != len(payload) or length != NC_BYTES or at % 64 or
+            at + length > len(payload) - 64 or any(rest) or any(payload[at + length:-64])):
+        raise ValueError('non-cacheable allocation footer offsets, padding or report size are invalid')
+    return payload[:at], payload[at:at + length]
+
+
+def decode_nc(payload, frequency):
+    """The non-cacheable allocation load: the buffers taken (each call converts one chunk's cache policy) and given back during
+    the busy phase, and the time of the calls (apps/latency/nc.h)."""
+    (magic, version, size, chunk_bytes, max_chunks, core, complete, started, stopped, acquired, released, hit_limit,
+     acquire_sum, acquire_max, release_sum, release_max, first_base, last_base) = struct.unpack_from(NC_HEADER, payload)
+    if (magic, version, size) != (NC_MAGIC, 1, NC_BYTES) or not complete or not acquired or released != acquired:
+        raise ValueError('non-cacheable allocation section is invalid, incomplete or took buffers that it did not give back')
+    return {'complete': complete, 'chunk_bytes': chunk_bytes, 'max_chunks': max_chunks, 'core': core, 'acquired': acquired,
+            'released': released, 'hit_limit': hit_limit, 'first_base': hex(first_base), 'last_base': hex(last_base), 'busy_us': (stopped - started) * 1e6 / frequency,
+            'acquire_us_mean': acquire_sum * 1e6 / frequency / acquired if acquired else None,
+            'acquire_us_max': acquire_max * 1e6 / frequency,
+            'release_us_mean': release_sum * 1e6 / frequency / released if released else None,
+            'release_us_max': release_max * 1e6 / frequency}
+
+
 def peel_npu(payload):
     """Split the stage 3b NPU section, which comes last, from the result."""
     if len(payload) < 64 or struct.unpack_from('<Q', payload, len(payload) - 64)[0] != NPU_FOOTER_MAGIC:
@@ -1636,6 +1666,7 @@ def decode(payload, dma=False):
     if top_tail is not None:
         payload, workload_tail = peel_workload_report(payload)
     result_size = len(payload)
+    payload, nc_tail = peel_nc(payload)
     payload, npu_tail = peel_npu(payload)
     payload, wake_tail = peel_wake_segments(payload, result_size)
     payload, band_tail = peel_bands(payload, result_size)
@@ -1892,4 +1923,8 @@ def decode(payload, dma=False):
             raise ValueError('NPU load report requires the traced cause profile')
         result['npu'] = decode_npu(npu_tail, frequency, stream_mask)
         result['npu']['wakes'] = npu_subphase_wakes(result['cores'], result['npu'], frequency)
+    if nc_tail:
+        if not cause_tail or not scheduler_tail:
+            raise ValueError('non-cacheable allocation report requires the traced cause profile')
+        result['nc'] = decode_nc(nc_tail, frequency)
     return result

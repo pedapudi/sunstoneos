@@ -1,19 +1,19 @@
 /* ssh-shell: the application of the SSH server's board stages (docs/designs/ssh.md 11). It starts the SSH service
- * with the session's first input as authorized_keys and its one command, relay, then waits, as radio-scan does, until
- * the radio station has finished its serve stage (apps/board/radio.h BOARD_RADIO_STAGE_SERVE) or failed, and finishes
- * with the radio's summary and the relay's counts. A host logs in over the board's Wi-Fi while the serve stage keeps
- * the network up. DNS-SD publishes the service (tools/ssh_board.py).
- * It requires the radio device, which grants it the OS radio station.
+ * with the session's first input as authorized_keys and its one command, relay, then serves until a client asks the
+ * session to finish (logout in a bench-v1 session, or restart), whatever the radio is doing; it then stops the service,
+ * waits until the radio has fenced the network, and finishes with the radio's summary and the relay's counts. A host
+ * logs in over the board's Wi-Fi while the serve stage keeps the network up. DNS-SD publishes the service
+ * (tools/ssh_board.py). It requires the radio device, which grants it the OS radio station.
  *
  * relay [STATUS] copies its input to its output in the application's relay task, on its own core, through the run's
  * rings (include/sunstone_ssh.h ss_ssh_accept), and exits with STATUS (0 without one) once its input has ended and its
  * output has left; at an interrupt it exits with 130, as a shell's command does at SIGINT.
  *
- * Built with SUNSTONE_A733_OS_SD_WRITE (SSH_SHELL_FILES), it also gives the service the card's FAT32 data partition for
- * SFTP and the shell's file commands: the session's first input is then the card's write bounds, which it enables
- * (ss_storage_enable) before ss_ssh_serve. If there is a second input it provides authorized_keys for the test;
- * with only the write bounds the service reads its host key and authorized_keys from the card. After the serve stage
- * the application stops the service, which unmounts the volume, and closes the card. */
+ * Built with SUNSTONE_A733_OS_SD_WRITE (SSH_SHELL_FILES), it links the storage service, which mounts the card's FAT32
+ * data partition when the OS starts under the session's first input, the card's write bounds; the SSH service uses
+ * that volume for SFTP and the shell's file commands. If there is a second input it provides authorized_keys for the
+ * test; with only the write bounds the service reads its host key and authorized_keys from the card. The volume is
+ * unmounted when the application finishes (ss_finish). */
 #include "a733_counter_time.h"
 #include "sunstone_app.h"
 #include "sunstone_task_capacity.h"
@@ -56,11 +56,11 @@ struct ssh_shell_result {
     uint32_t interrupted;   /* runs ended by an interrupt, with 130 */
     uint32_t gone;          /* runs whose channel closed first; ss_ssh_exit freed each */
     int32_t answer;         /* ss_ssh_serve's: 1, 0, or the files step and status that failed (include/sunstone_ssh.h) */
-    uint32_t enabled;       /* ss_storage_enable's result; 2 in an image without the card's files */
-    uint32_t stopped;       /* ss_ssh_stop's: 1 when the service ended and its volume was unmounted clean */
-    uint32_t closed;        /* ss_storage_close's result; 2 in an image without the card's files */
+    int32_t storage;        /* ss_storage_mounted's: 2 writable, 1 read-only, negative without a volume; 0 without the
+                               storage service */
+    uint32_t stopped;       /* ss_ssh_stop's: 1 when the service ended */
 };
-_Static_assert(sizeof(struct ssh_shell_result) == 48, "ssh-shell result size is the --result-bytes of its session");
+_Static_assert(sizeof(struct ssh_shell_result) == 44, "ssh-shell result, within the session's default 48 result bytes");
 
 enum shell_command { RELAY,
 #ifdef SSH_SHELL_FILES
@@ -182,15 +182,16 @@ void ssh_shell_init(void)
 {
     ss_main_task(2, 4096, SS_CORE(2));
 }
-static void wait_station(uint64_t until, struct ss_radio_status *status, bool allow_finish)
+/* Serving: until a client asks the session to finish, whatever the radio is doing. Finishing: until the radio has
+ * fenced the network after the service drained. */
+static void wait_station(uint64_t until, struct ss_radio_status *status, bool finishing)
 {
     for (;;) {
         if (ss_live() < 0) ss_fail(1);
         ss_progress();
         ss_radio_status(status);
         if (a733_counter_time_us(ss_counter_ticks()) >= until) ss_fail(2);
-        if (status->done) return;
-        if (allow_finish && ss_ssh_finish_requested()) return;
+        if (finishing ? status->done : ss_ssh_finish_requested()) return;
         /* The main task keeps a service wake received before it registers this wait. */
         ss_wait_until(until);
     }
@@ -231,36 +232,26 @@ void ssh_shell_main(const struct ss_grant *grant)
     ssh.refresh_us = 250000;  /* the shell's requested four samples per second */
     publish_fixture();
 #endif
-    result.enabled = result.closed = 2;
 #ifdef SSH_SHELL_FILES
-    result.enabled = (uint32_t)ss_storage_enable(grant->regions[0].base, grant->regions[0].bytes);
-    if (result.enabled) {
-        ssh.files = FILES;
-        ssh.file_buffer_bytes = FILE_BUFFER_BYTES;
-    }
+    /* The storage service mounted the card under the session's first input, the write bounds, when the OS started. */
+    result.storage = ss_storage_mounted();
+    ssh.files = FILES;
+    ssh.file_buffer_bytes = FILE_BUFFER_BYTES;
 #endif
     /* A resident session without a finish time serves until power-off: no deadline (sunstone_app.h). */
     const uint64_t until = grant->finish_by_us ? grant->finish_by_us : UINT64_MAX;
     relay_until = until;
-    if (result.enabled || !ssh.card_identity) result.answer = ss_ssh_serve(&ssh);
+    result.answer = ss_ssh_serve(&ssh);
     result.serving = result.answer == 1;
-#ifdef SSH_SHELL_FILES
-    if (result.serving) ss_ssh_board_settings_restore(until);
-#endif
     if (result.serving && !ss_task_create_static_affinity_set(relay_task, "relay", RELAY_STACK_WORDS, NULL, 2,
                                                               relay_stack, &relay_tcb, SS_CORE(RELAY_CORE)))
         ss_fail(4);
     struct ss_radio_status status;
-    wait_station(until, &status, true);
+    wait_station(until, &status, false);
     result.stopped = (uint32_t)ss_ssh_stop();
-#ifdef SSH_SHELL_FILES
-    result.closed = (uint32_t)ss_storage_close();   /* enabling opened the card even when it then refused */
-#endif
-    if (ss_ssh_finish_requested()) {
-        if (!result.stopped || !result.closed) ss_fail(7);
-        /* The drained service asked the network owner to fence this serve stage. */
-        wait_station(until, &status, false);
-    }
+    if (!result.stopped) ss_fail(7);
+    /* The drained service asked the network owner to fence this serve stage. */
+    wait_station(until, &status, true);
 #ifdef SUNSTONE_SYSINFO
     ss_obs_retire(&fixture);
 #endif

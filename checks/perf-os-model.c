@@ -300,6 +300,20 @@ int main(void)
     m.level=A733_THERMAL_NORMAL;(void)tick();
     r=usb(OS_PERF_READ,0,0);r=wait(r.number,100);assert(r.read_ok==0x1f);
     ++cases;
+    /* A stop during a snapshot: the closing driver counts as busy, so the pass drains its request and releases its
+     * shared rail lease, which the close's exclusive lease needs, and a later command is refused with nothing changed. */
+    r=usb(OS_PERF_READ,0,0);(void)tick();assert(m.outstanding && m.leases);
+    cpu.closing=1;r=wait(r.number,100);
+    assert(!r.read_ok && !m.leases && !m.outstanding);
+    {
+        const unsigned before=m.requests;
+        r=usb(OS_PERF_SWITCH,0x200|3u,board.session.epoch);r=wait(r.number,10);
+        assert(r.result==A733_PERF_RESULT_REFUSED && m.requests==before && !m.leases);
+    }
+    /* The model then reopens the driver, which no stop does, so the later cases start from a fresh readback. */
+    cpu.closing=0;
+    r=usb(OS_PERF_READ,0,0);r=wait(r.number,100);assert(r.read_ok==0x1f);
+    ++cases;
     /* Refusals: the grant's changes, the thermal level, a block not owned
      * (the GPU), the DSU named. Each completes its number with nothing changed. */
     struct { const char *name; uint32_t selection; unsigned changes, level; enum a733_perf_reason reason; } refusals[]={

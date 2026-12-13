@@ -1,5 +1,5 @@
 #include "ssh-bluetooth-settings.h"
-#include "ssh-files.h"
+#include "storage.h"
 #include "sunstone_app.h"
 #include "sunstone_ble.h"
 #include "sunstone_ssh.h"
@@ -89,7 +89,7 @@ int ss_ble_bond_import(const struct ss_ble_bond_record *r)
     return 1;
 }
 
-long os_ssh_settings_file_call(struct ssh_file_request *r)
+long os_storage_settings_file_call(struct ssh_file_request *r)
 {
     switch (r->op) {
     case SSH_FILE_MKDIR: return -EEXIST;
@@ -105,7 +105,7 @@ long os_ssh_settings_file_call(struct ssh_file_request *r)
     default: abort();
     }
 }
-int os_ssh_file_replace(const char *path, const char *temp, const void *data, size_t bytes)
+int os_storage_file_replace(const char *path, const char *temp, const void *data, size_t bytes)
 {
     assert(!strcmp(path, SS_BOND_FILE_PATH) && !strcmp(temp, SS_BOND_FILE_PATH ".tmp"));
     assert(bytes <= sizeof disk);
@@ -168,21 +168,13 @@ static void command(const char *action, const char *arg, int status, const char 
 
 int main(void)
 {
-    assert(shell_bluetooth_restore(UNTIL) == -ENODEV);
+    static const char uuid[] = "00112233-4455-6677-8899-aabbccddeeff";
+    command("list", NULL, 1, "Bluetooth settings are unavailable.\n");   /* Bluetooth not ready: nothing restored yet */
+    ss_ble_bond_encode(&bond, disk);
+    disk_bytes = sizeof disk;
     granted = true;
-    assert(!shell_bluetooth_restore(UNTIL));
-    command("scan", NULL, 0, "1\t-42 dBm\n");
-    command("pair", "1/2", 1, "Bluetooth operation failed.\n");
-    fail_write = true;
-    command("pair", "1", 1, "Bluetooth operation failed.\n");
-    command("list", NULL, 0, "");
-    assert(!disk_bytes);
-    fail_write = false;
-    command("pair", "00112233-4455-6677-8899-aabbccddeeff", 0, "Bond saved.\n");
-    command("list", NULL, 0, "1\n");
-    assert(disk_bytes == sizeof disk);
-    assert(ss_ble_bonds_clear() && !shell_bluetooth_restore(UNTIL));
-    command("pair", "00112233-4455-6677-8899-aabbccddeeff", 0, "Bond restored.\n");
+    command("list", NULL, 0, "1\n");   /* the first command once Bluetooth is ready installs the card's bond */
+    command("pair", uuid, 0, "Bond restored.\n");
     fail_write = true;
     command("forget", "1", 1, "Bluetooth operation failed.\n");
     command("list", NULL, 0, "1\n");
@@ -190,4 +182,14 @@ int main(void)
     command("forget", "1", 0, "Bond forgotten.\n");
     assert(!disk_bytes);
     command("list", NULL, 0, "");
+    command("scan", NULL, 0, "1\t-42 dBm\n");
+    command("pair", "1/2", 1, "Bluetooth operation failed.\n");
+    fail_write = true;
+    command("pair", "1", 1, "Bluetooth operation failed.\n");
+    command("list", NULL, 0, "");
+    assert(!disk_bytes);
+    fail_write = false;
+    command("pair", uuid, 0, "Bond saved.\n");
+    command("list", NULL, 0, "1\n");
+    assert(disk_bytes == sizeof disk);
 }

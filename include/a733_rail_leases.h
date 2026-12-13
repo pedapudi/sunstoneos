@@ -86,7 +86,6 @@ struct a733_rail_leases {
     int (*sealed_now)(void *, uint64_t *);
     void *sealed_context;
     unsigned sharers[A733_RAIL_COUNT];  /* Shared holders of each output. */
-    uint32_t floor_uv[2];              /* DCDC3 and DCDC5 boot baselines; 0 unrecorded. */
     struct a733_rail_borrow_slot borrows[A733_RAIL_BORROWS];
 };
 static inline int a733_rail_storage_disjoint(const struct a733_rail_leases *m,
@@ -147,12 +146,6 @@ enum a733_rail_result a733_rail_end_borrow(struct a733_rail_leases *, const stru
 enum a733_rail_result a733_rail_pin(struct a733_rail_leases *, const struct a733_rail_token *,
     a733_rail_mask_t rails);
 enum a733_rail_result a733_rail_unpin(struct a733_rail_leases *, const struct a733_rail_token *);
-/* Voltage floor of a CPU rail, DCDC3 or DCDC5, under an exclusive token of
- * it. The first call records observed_uv, the selector voltage the holder read
- * before any write, as the rail's boot baseline; every call returns that
- * baseline in floor_uv. No writer lowers the rail below it. */
-enum a733_rail_result a733_rail_floor(struct a733_rail_leases *, const struct a733_rail_token *,
-    enum a733_rail, uint32_t observed_uv, uint32_t *floor_uv);
 /* Call only after independent consumer quiescence/restoration or cancellation
  * before device access. A token with an outstanding borrow or pin returns BUSY. READY means the slot is free and the token is stale.
  */

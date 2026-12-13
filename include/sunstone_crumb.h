@@ -125,7 +125,7 @@
  * a733_ce_clock.c and aux is a733_ce_clock_fail_aux() (bits 3:0 CE_BGR, bits 12:4 CE_CLK, bit 13 write refused);
  * FAR holds the last CCU 0x5e4 read and ELR the 0x5e4 word read at entry (register words, not addresses).
  * When SUNSTONE_CRUMB_CE_ENGINE is set (engine retention): the site's line field is the failing line of a733_ce.c
- * (or ce_probe.c); aux holds stage[2:0], operation[4:3], pool.requested[5], expired[6], pool blocks[10:7],
+ * (or apps/os/ce.c); aux holds stage[2:0], operation[4:3], pool.requested[5], expired[6], pool blocks[10:7],
  * ce.retired[11], clocks.failed[12], ce.finished[13], marker[14]=1; FAR holds status_ns[15:0] | error_ns[15:0]<<16;
  * ELR holds the failing statement address. */
 #define SUNSTONE_CRUMB_FAIL_CE 0xdu

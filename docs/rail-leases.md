@@ -92,12 +92,14 @@ Only trusted privileged code handles these records. Exact authentication and
 address checks detect stale tokens and copied ledgers; they do not provide a
 hostile-task memory sandbox.
 
-## CPU rails keep a boot-baseline floor
+## CPU rails hold no floor
 
-For DCDC3 and DCDC5, `a733_rail_floor` records the first selector voltage that
-the exclusive holder reads as the rail's boot baseline and returns it on every
-later call. The [CPU clock driver](cpu-clock.md) never sets a target below it.
-The floor stays in the ledger after the driver releases its token.
+DCDC3 and DCDC5 have one exclusive holder, the
+[CPU clock driver](cpu-clock.md), which sets each rail to the voltage its
+consumers' rates need: DCDC3 feeds only CPU-B, DCDC5 only CPU-L and the DSU.
+The ledger records no boot baseline. boot0 writes no CPU rail, so the first
+reading is the PMIC's 800 mV default or what an earlier image left raised,
+and neither is a voltage any consumer needs.
 
 ## Measured cost
 
