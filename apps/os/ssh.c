@@ -1023,6 +1023,7 @@ int os_ssh_task_privileged(void (*entry)(void *),void *context)
 #ifdef SUNSTONE_MICROPYTHON
     if(os_python_task_privileged(entry,context))return 1;
 #endif
+    if(os_console_task_privileged(entry,context))return 1;
     return !context&&entry==task;
 }
 int os_ssh_pins(struct a733_pin_handoff *pins){return pins!=NULL;}

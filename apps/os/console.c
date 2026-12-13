@@ -208,6 +208,8 @@ static void task(void *unused)
     }
 }
 
+int os_console_task_privileged(void (*entry)(void *), void *context) { return !context && entry == task; }
+
 int os_console_start(void)
 {
     SS_STACK_TABLE(ssh_env.alloc, console_environment, alloc);
