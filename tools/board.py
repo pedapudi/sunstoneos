@@ -2131,6 +2131,8 @@ def preflight_record(args, source, directory):
         return {'admitted': None, 'preflight': 'not applicable', 'reason': 'not a typed-session OS image'}
     if not images.enters_image(args):
         return {'admitted': None, 'preflight': 'not applicable', 'reason': 'the run does not enter the image'}
+    if getattr(args, 'boot_once_slot', None):
+        return boot_once_preflight(args, source, pinned)
     words = images.offline_words() if typed or info.get('finite_npu') or args.kind not in ('probe', 'usb-class') else {}
     if words is None:
         return {'admitted': None, 'unavailable': 'no recorded board words on this machine (board_images.offline_words)'}
@@ -2155,6 +2157,23 @@ def preflight_record(args, source, directory):
     if pinned:
         return check_preflight(args, info, plan)
     return plan.get('host_admission') or {'admitted': None, 'unavailable': 'no host admission in the plan'}
+
+
+def boot_once_preflight(args, source, pinned):
+    """A boot-once run sends no session: the card boots the slot's own, whose bound copy lies beside the manifest
+    (images.boot_once_slot). The image's admission runs on that session with a nonzero epoch in place of the one stage 2
+    stamps at entry (boot/a733/stage2/loader.c), and on the launch contract derived from it (apps/os/prepare.py)."""
+    copy = Path(args.boot_once_slot).parent/'os-session.bin'
+    if not copy.is_file():
+        return {'admitted': None, 'unavailable': 'the boot-once slot has no os-session.bin beside its manifest'}
+    raw = bytearray(copy.read_bytes())
+    struct.pack_into('<Q', raw, 24, 1)
+    tree = args.host_tree or ROOT
+    _, address, identity = images.load('boot_once_image_parts', tree/'tools/check-a733-smp.py').image_parts(Path(source))
+    _, contract = images.load('boot_once_request', tree/'apps/os/prepare.py').request_bytes(address, identity, bytes(raw))
+    return images.preflight_admission(source, bytes(raw), contract, None, getattr(args, 'lifetime', 'returning'),
+                                      source_tree=tree if pinned else None, binary=getattr(args, 'admission_harness', None),
+                                      image_origin=getattr(args, 'image_origin', None))
 
 
 def application_inputs(args, info, evidence):
