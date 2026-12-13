@@ -73,6 +73,7 @@ struct conn {
     bool eof, closing;
     unsigned restart; /* 1 while the reply is queued, 2 while TCP awaits its acknowledgment */
     uint64_t restart_ack;
+    uint64_t restart_until; /* The acknowledgment's wait ends here: the connection's RTO when the reply was taken. */
     bool held;      /* Received bytes wait that the engine cannot take until its output leaves. */
 #ifdef SUNSTONE_SSH_PROFILE
     struct conn_stats stats;
@@ -92,6 +93,7 @@ static struct {
     uint64_t serve_until;
     char name[SS_BOARD_NAME_MAX + 1];
     bool restart_reply; /* SSH task only, consumed after it steps the requesting connection */
+    unsigned restart_target; /* enum os_stop_target: RETURN finishes the application, a resident target stops */
     struct sunstone_net_call end_serve;
 
     uint8_t *keys;
@@ -777,15 +779,26 @@ static void finish_after_logout(bool logged_in)
 
 /* Once the engine has copied the reply and channel status into the socket,
  * wait for the peer's cumulative acknowledgment. A disconnected caller can
- * leave immediately. Only the SSH task owns the connection and these states. */
-static void restart_progress(struct conn *k,size_t waiting,bool ended)
+ * leave immediately. Only the SSH task owns the connection and these states.
+ * The wait is bounded by the connection's retransmission timeout as the reply is
+ * taken (power-plan D9): an acknowledgment later than that means a lost segment,
+ * and the stop goes on without it. Returns when to step again, or UINT64_MAX. */
+static uint64_t restart_progress(struct conn *k,size_t waiting,bool ended)
 {
     if(ssh.restart_reply){k->restart=1;ssh.restart_reply=false;}
-    if(!k->restart)return;
-    if(k->restart==1&&!waiting){k->restart=2;k->restart_ack=k->ring.tx_prod;}
-    if(!ended&&(k->restart!=2||(int64_t)(atomic_load_explicit(&k->ring.sh->tx_cons,memory_order_acquire)-k->restart_ack)<0))return;
+    if(!k->restart)return UINT64_MAX;
+    const uint64_t now=now_us();
+    if(k->restart==1&&!waiting){
+        k->restart=2;k->restart_ack=k->ring.tx_prod;
+        const uint32_t rto=atomic_load_explicit(&k->ring.sh->rto_us,memory_order_relaxed);
+        k->restart_until=now+(rto?rto:1000000u);   /* 0: no connection yet; RFC 6298's initial 1 s */
+    }
+    if(!ended&&(k->restart!=2||((int64_t)(atomic_load_explicit(&k->ring.sh->tx_cons,memory_order_acquire)-k->restart_ack)<0&&
+       now<k->restart_until)))return k->restart==2?k->restart_until:UINT64_MAX;
     k->restart=0;
-    request_finish();
+    if(ssh.restart_target==OS_STOP_RETURN)request_finish();
+    else (void)os_stop_request((enum os_stop_target)ssh.restart_target);
+    return UINT64_MAX;
 }
 
 /* The read-only loader closes the card before publishing the label. The
@@ -1026,7 +1039,7 @@ static void task(void *unused)
             const uint8_t *out;
             const size_t waiting=ssh_conn_output(k->ssh,&out);
             if(ssh_conn_done(k->ssh)&&(!waiting||(ss_sock_status(&k->ring)&SS_ST_ERROR))){
-                restart_progress(k,waiting,true);
+                (void)restart_progress(k,waiting,true);
                 profile_closed(k);
                 ss_sock_shutdown(&k->ring);
                 k->close=(struct sunstone_net_call){.sock=k->sock};post(&k->close,SUNSTONE_NET_CALL_CLOSE);
@@ -1040,7 +1053,8 @@ static void task(void *unused)
             if(what&&!ss_sock_wait_prepare(&k->ring,what))again=true;
             /* The kernel publishes acknowledged stream bytes and wakes a registered
              * socket waiter. Test after registration to cover an ACK during this pass. */
-            restart_progress(k,waiting,false);
+            const uint64_t r=restart_progress(k,waiting,false);
+            if(r<next)next=r;
             pk=&k->next;
         }
         finish_after_logout(logged_in);
@@ -1149,9 +1163,14 @@ int ss_ssh_serve(const struct ss_ssh *config)
 /* --- the application's side of its commands' runs -------------------------------------------------------------------- */
 static int serving(void){return answered()&&ssh.answer==1;}
 static int stopped(void){return atomic_load_explicit(&ssh.stop,memory_order_acquire)==2;}
+/* The returning lifetime's restart (the application finishes) where the application allows it. A resident session's
+ * stop commands (apps/os/ssh-info.c) need only a serving SSH service. */
 int os_ssh_restart_allowed(void)
-{return ssh.request.allow_restart&&(os_returning()||bench_resident())&&serving()&&!atomic_load(&ssh.stop);}
-void os_ssh_restart_reply(void){ssh.restart_reply=true;}
+{
+    if(!serving()||atomic_load(&ssh.stop))return 0;
+    return os_returning()?ssh.request.allow_restart:board_session_lifetime()==A733_LIFETIME_RESIDENT;
+}
+void os_ssh_restart_reply(unsigned target){ssh.restart_target=target;ssh.restart_reply=true;}
 int ss_ssh_finish_requested(void)
 {return atomic_load_explicit(&ssh.finish_requested,memory_order_acquire)!=0;}
 int ss_ssh_stop(void)

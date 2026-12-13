@@ -114,6 +114,13 @@ int os_stop_critical(uint32_t site,uint32_t value,const void *caller)
 int os_stop_deadline_request(void){return os_stop_request(OS_STOP_DEADLINE);}
 int os_stop_resident(void){return !os_returning()&&atomic_load_explicit(&target,memory_order_acquire)!=OS_STOP_NONE;}
 int os_stop_halted(void){return atomic_load_explicit(&halted,memory_order_acquire);}
+/* Whether os_stop_request would take T now: no stop yet, or a halt that a reboot or a CRITICAL reading follows. */
+int os_stop_acceptable(enum os_stop_target t)
+{
+    if(board_session_lifetime()!=A733_LIFETIME_RESIDENT||t<OS_STOP_REBOOT||t>OS_STOP_HALT)return 0;
+    const unsigned now=atomic_load_explicit(&target,memory_order_acquire);
+    return now==OS_STOP_NONE||(now==OS_STOP_HALT&&(t==OS_STOP_REBOOT||t==OS_STOP_REBOOT_USB||t==OS_STOP_THERMAL));
+}
 int os_stop_request(enum os_stop_target t)
 {
     /* The resident lifetime only: the returning lifetime has its own stop, and the supervised lifetime's supervisor steps
@@ -418,6 +425,16 @@ extern struct board_radio *os_board_radio(void) __attribute__((weak));
 extern uint32_t board_radio_state(const struct board_radio *) __attribute__((weak));
 static uint64_t class_since,class_bound,renewed,park_since;
 static unsigned class_at=~0u,class_ceiling,overran,parking;
+static uint64_t drain_since;
+/* USB0 (apps/os/usb0.c) and its console (apps/os/console.c). */
+extern int os_usb0_sending(void);
+#include "console.h"
+#include "sunstone_session.h"
+/* The host's last reply has left: the console holds no command or status and USB0 no frame. The wait for it is bounded
+ * by one bulk wait and one transfer of the host (SS_HOST_CONSOLE_WAIT_MS each), as a console command's own host bound
+ * (apps/os/console.c CONSOLE_HOST_GONE_US). A session without USB0 has nothing to drain. */
+#define STOP_REPLY_US (2u*1000u*SS_HOST_CONSOLE_WAIT_MS)
+static int reply_drained(void){return !os_granted(OS_GRANT_USB0)||(os_console_idle()&&!os_usb0_sending());}
 /* WDT0 is restarted every OS_RENEW_US while the stop is inside its bound, as board_resident_renew does outside it. */
 static int stop_renew(void *supervisor,uint64_t now)
 {
@@ -483,6 +500,9 @@ int os_stop_supervise(void *supervisor)
         atomic_store_explicit(&halted,1,memory_order_release);
         return stop_renew(supervisor,now);
     }
+    /* The command's reply reaches its host before the reset: once drained, or at the host's bound (D9). */
+    if(!drain_since)drain_since=now;
+    if(!parking&&!reply_drained()&&now-drain_since<STOP_REPLY_US)return stop_renew(supervisor,now);
     park_secondaries(now);
     /* Every terminal runs at the highest priority on its own core; one that has not run by the shared bound leaves its
      * core unparked in the record, and the reset goes ahead. */

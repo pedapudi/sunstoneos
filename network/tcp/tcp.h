@@ -186,6 +186,8 @@ enum stcp_bbr_state {
     STCP_BBR_PROBE_UP, STCP_BBR_PROBE_RTT
 };
 void stcp_info(const struct stcp_conn *c, struct stcp_info *out);
+/* The connection's current retransmission timeout (RFC 6298), between rto_min_us and rto_max_us. */
+uint32_t stcp_rto_us(const struct stcp_conn *c);
 
 /* The Internet checksum (RFC 1071) of the IPv4 pseudo-header and a TCP segment; 0 means valid. */
 uint16_t stcp_checksum(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len);

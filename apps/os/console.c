@@ -210,6 +210,8 @@ static void task(void *unused)
 }
 
 int os_console_task_privileged(void (*entry)(void *), void *context) { return !context && entry == task; }
+int os_console_server(const struct ssh_server *server) { return server && server == console.server; }
+int os_console_idle(void) { return atomic_load_explicit(&console.state, memory_order_acquire) == IDLE; }
 int os_console_pins(struct a733_pin_handoff *pins) { return pins != NULL; }
 
 /* A session without the USB0 grant has no host to serve: nothing starts. */

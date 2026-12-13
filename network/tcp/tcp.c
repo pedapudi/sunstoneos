@@ -971,6 +971,8 @@ void stcp_addresses(const struct stcp_conn *c, uint32_t *local, uint32_t *remote
 enum stcp_state stcp_state(const struct stcp_conn *c) { return c->state; }
 enum stcp_error stcp_error(const struct stcp_conn *c) { return c->error; }
 
+uint32_t stcp_rto_us(const struct stcp_conn *c) { return c->rto_us; }
+
 void stcp_info(const struct stcp_conn *c, struct stcp_info *o)
 {
     *o = c->stats;

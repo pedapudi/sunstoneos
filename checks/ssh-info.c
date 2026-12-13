@@ -1,6 +1,8 @@
 /* Exercise the production registry, log batch and shell step against a client
  * window one byte wide. Time advances only when the fixture allows it. */
 #include "ssh-info.h"
+#include "cpu-return.h"
+#include "console.h"
 #include "sunstone_obs_owner.h"
 #include "sunstone_log_owner.h"
 #include <assert.h>
@@ -41,6 +43,8 @@ int __wrap_ss_obs_schema(struct ss_obs_reader *reader, struct ss_obs_buf *buf)
 struct ssh_cmd {
     uint64_t state[4], now, wake;
     bool interrupted, local;
+    void *ctx;
+    struct ssh_server *server;
     unsigned argc;
     const char **argv;
     size_t used;
@@ -65,6 +69,18 @@ size_t ssh_cmd_write(struct ssh_cmd *cmd, const void *s, size_t n)
     return 1;
 }
 size_t ssh_cmd_write_err(struct ssh_cmd *cmd, const void *s, size_t n) { return ssh_cmd_write(cmd, s, n); }
+void *ssh_cmd_ctx(const struct ssh_cmd *cmd) { return cmd->ctx; }
+struct ssh_server *ssh_cmd_server(const struct ssh_cmd *cmd) { return cmd->server; }
+/* The stop commands' collaborators: the console's server, the session's lifetime, the stop routine and SSH. */
+static struct ssh_server *const console_server = (struct ssh_server *)&console_server;
+int os_console_server(const struct ssh_server *s) { return s == console_server; }
+static unsigned lifetime = A733_LIFETIME_RESIDENT, current = OS_STOP_NONE, requested, ssh_target = ~0u;
+static bool serving;
+unsigned board_session_lifetime(void) { return lifetime; }
+int os_stop_acceptable(enum os_stop_target t) { return current == OS_STOP_NONE || (current == OS_STOP_HALT && t != OS_STOP_HALT); }
+int os_stop_request(enum os_stop_target t) { assert(os_stop_acceptable(t)); requested = current = t; return 1; }
+int os_ssh_restart_allowed(void) { return serving; }
+void os_ssh_restart_reply(unsigned t) { ssh_target = t; }
 static unsigned directory_locks;
 void os_obs_directory_lock(void) { ++directory_locks; }
 void os_obs_directory_unlock(void) {}
@@ -388,12 +404,56 @@ static void logging(void)
     cmd.interrupted=true;
     assert(def->step(&cmd)==130 && !armed && !cmd.state[0]);
 }
+/* reboot, reboot usb and halt: the reply first, then the stop (console) or the reply's acknowledgment (SSH). */
+static void stops(void)
+{
+    struct ssh_cmd cmd = COMMAND("reboot", "usb");
+    cmd.server = console_server;
+    const struct ssh_command *def = command("reboot");
+    while ((cmd.wake = UINT64_MAX, def->step(&cmd)) == SSH_CMD_MORE) assert(!requested);
+    assert(!strcmp(cmd.output, "rebooting to the USB loader\n") && requested == OS_STOP_REBOOT_USB);
+    cmd = COMMAND("halt");
+    cmd.server = console_server;
+    cmd.ctx = (void *)1;
+    current = requested = OS_STOP_NONE;
+    while (command("halt")->step(&cmd) == SSH_CMD_MORE) {}
+    assert(!strcmp(cmd.output, "halting\n") && requested == OS_STOP_HALT);
+    cmd = COMMAND("halt");
+    cmd.server = console_server;
+    cmd.ctx = (void *)1;
+    requested = 0;
+    while (command("halt")->step(&cmd) == SSH_CMD_MORE) {}
+    assert(!strcmp(cmd.output, "a stop is already running\n") && !requested);
+    cmd = COMMAND("reboot", "now");
+    while (def->step(&cmd) == SSH_CMD_MORE) {}
+    assert(!strcmp(cmd.output, "usage: reboot [usb] | halt\n"));
+    /* Over SSH the stop waits for the reply's acknowledgment: the SSH service takes the target. */
+    current = OS_STOP_NONE;
+    cmd = COMMAND("reboot");
+    while (def->step(&cmd) == SSH_CMD_MORE) {}
+    assert(!strcmp(cmd.output, "unavailable in this session\n") && ssh_target == ~0u);
+    serving = true;
+    cmd = COMMAND("reboot");
+    while (def->step(&cmd) == SSH_CMD_MORE) assert(ssh_target == ~0u);
+    assert(!strcmp(cmd.output, "rebooting\n") && ssh_target == OS_STOP_REBOOT && !requested);
+    /* The returning lifetime keeps only SSH's reboot, the application's finish. */
+    lifetime = A733_LIFETIME_RETURN;
+    cmd = COMMAND("reboot");
+    while (def->step(&cmd) == SSH_CMD_MORE) {}
+    assert(!strcmp(cmd.output, "return to boot ROM requested\n") && ssh_target == OS_STOP_RETURN);
+    cmd = COMMAND("halt");
+    cmd.ctx = (void *)1;
+    cmd.server = console_server;
+    while (command("halt")->step(&cmd) == SSH_CMD_MORE) {}
+    assert(!strcmp(cmd.output, "unavailable in this session\n") && !requested);
+}
 int main(void)
 {
+    stops();
     status();
     rates();
     rate_storage();
     logging();
-    puts("PASS registry status, private load samples, partial writes, boot log and follow deadlines");
+    puts("PASS stop commands reply before they stop; registry status, private load samples, partial writes, boot log and follow deadlines");
     return 0;
 }

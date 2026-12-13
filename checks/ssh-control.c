@@ -18,8 +18,7 @@ struct ssh_cmd {
     bool interrupt;
 };
 static struct sunstone_net_call *pending;
-static unsigned allocations, releases, restarts;
-static bool restart_allowed;
+static unsigned allocations, releases;
 static const uint32_t peer_address = UINT32_C(0xc0000201);  /* RFC 5737 TEST-NET-1 */
 TaskHandle_t xTaskGetCurrentTaskHandle(void) { return (void *)1; }
 void *sunstone_net_memory(size_t bytes) { allocations++; return malloc(bytes); }
@@ -27,8 +26,6 @@ void sunstone_net_memory_release(void *ptr) { releases++; free(ptr); }
 uint64_t sunstone_net_query_timeout_us(void) { return 1000; }
 void sunstone_net_query_cancel(struct sunstone_net_query *q) { atomic_store(&q->canceled, true); }
 int sunstone_net_call_post(struct sunstone_net_call *c) { assert(!pending); pending=c; return 1; }
-int os_ssh_restart_allowed(void) { return restart_allowed; }
-void os_ssh_restart_reply(void) { restarts++; }
 static void answer(enum sunstone_net_result e)
 {
     assert(pending);
@@ -104,10 +101,4 @@ int main(void)
     answer(SUNSTONE_NET_CANCELED);
     assert(allocations==releases);
 
-    c=command("reboot"); c.argc=1;
-    assert(flush(&c)==1 && restarts==0 && !strcmp(c.out,"restart unavailable in this session\n"));
-    restart_allowed=true;
-    c=command("reboot"); c.argc=1;
-    assert(c.def->step(&c)==SSH_CMD_MORE && restarts==0);
-    assert(flush(&c)==0 && restarts==1 && !strcmp(c.out,"return to boot ROM requested\n"));
 }
