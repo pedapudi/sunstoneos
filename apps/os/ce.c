@@ -8,6 +8,8 @@
  * retires the engine (os_ce_retire_step), independent of its consumers: the radio station and the SSH service. */
 #include "os.h"
 #include "os-task.h"
+#include "sunstone_task_capacity.h"
+#include "cpu-return.h"
 #include "quiesce.h"
 #include "../board/application.h"
 #include "a733_ce.h"
