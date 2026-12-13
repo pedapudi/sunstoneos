@@ -2510,6 +2510,9 @@ class Queue:
                 target = directory/(name+path.suffix)
                 if path.resolve() != target.resolve():
                     shutil.copy2(path, target)
+                    # The slot's bound session copy travels with its manifest: boot_once_slot reads the run bound from it.
+                    if name == 'boot_once_slot' and (path.parent/'os-session.bin').is_file():
+                        shutil.copy2(path.parent/'os-session.bin', directory/'os-session.bin')
                 options[name] = str(target)
         if getattr(args, 'decoder_origin', None):
             options['decoder_origin'] = str(args.decoder_origin)
