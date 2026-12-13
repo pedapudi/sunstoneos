@@ -157,6 +157,14 @@ def scratch_cases(module, out, approvals, made):
     refused(go, 'another card or port')
     module.card_approval_path(CID33, approvals).write_text(json.dumps({'card_cid': CID33, 'port': '3-3'}))
     refused(lambda: go(desc=dict(descriptor, storage_bounds=made['3-3']['descriptor']['storage_bounds'])), 'one of storage_bounds, storage_scratch and storage_boot_area')
+    # A boot-once run uploads no input: the slot's asset extents must hold the encoding, and a run input does not stand in.
+    def slot(assets, input_file=blob_file):
+        args = SimpleNamespace(approved_by='coordinator', storage_write=True, port='3-3', input=[str(input_file)] if input_file else [],
+                               host_tree=None, boot_once_assets=assets)
+        return module.admit(descriptor, args, 'deadbeef', approvals=approvals)
+    assert slot(['00' * 32, hashlib.sha256(blob).hexdigest()], None) == blob
+    refused(lambda: slot(['00' * 32]), 'boot-once slot has no asset')
+    refused(lambda: slot([hashlib.sha256(module.encode_scratch((1, 61067264), CID33)).hexdigest()], None), 'boot-once slot has no asset')
 
 
 def _write(path, data):
@@ -198,6 +206,7 @@ def main():
             ('scratch partition not compared', "    require(entry.get('partition') == partition,", "    require(True or entry.get('partition') == partition,"),
             ('scratch card record not required', "    require(record.is_file(), f'No coordinator", "    require(True or record.is_file(), f'No coordinator"),
             ('scratch listing not required', "    require(entry,", "    require(True or entry,"),
+            ('boot-once slot assets not compared', "        require(hashlib.sha256(blob).hexdigest() in staged,", "        require(True or hashlib.sha256(blob).hexdigest() in staged,"),
             ('restore point replaced', "    require(card_cid not in points, 'This card already has a restore point; it is never replaced.')\n", '')):
         assert original.count(old) == 1, (name, original.count(old))
         mutant = out / ('mutant-' + name.replace(' ', '-') + '.py')

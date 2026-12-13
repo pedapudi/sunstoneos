@@ -213,7 +213,12 @@ def admit_scratch(descriptor, args, approvals=None, scratch=None):
     require(entry.get('port') == args.port, f'The scratch card {cid} is on port {entry.get("port")}, not on port {args.port}.')
     require(entry.get('partition') == partition, 'The partition differs from the scratch card\'s listed partition.')
     blob = encode_scratch(tuple(partition), cid)
-    require(args.input and Path(args.input[0]).read_bytes() == blob, 'The first input must be the encoding of storage_scratch.')
+    # A boot-once run uploads nothing: the card slot carries the bounds as an asset extent (board_images.boot_once_slot).
+    staged = getattr(args, 'boot_once_assets', None)
+    if staged is not None:
+        require(hashlib.sha256(blob).hexdigest() in staged, 'The boot-once slot has no asset holding the encoding of storage_scratch.')
+    else:
+        require(args.input and Path(args.input[0]).read_bytes() == blob, 'The first input must be the encoding of storage_scratch.')
     record = card_approval_path(cid, approvals)
     require(record.is_file(), f'No coordinator approval record for the scratch card ({record.name}).')
     data = json.loads(record.read_text())

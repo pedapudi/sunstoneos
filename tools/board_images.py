@@ -521,9 +521,11 @@ def policy(info, args, session=None):
         require(approved, '--boot-once-slot requires --approved-by coordinator.')
         require(getattr(args, 'lifetime', 'returning') == 'resident',
                 '--boot-once-slot runs the slot\'s bounded resident image and requires --lifetime resident.')
-        require(not getattr(args, 'marker_clear_test', False) and not getattr(args, 'wifi', None) and not args.storage_write,
-                '--boot-once-slot is incompatible with --marker-clear-test, --wifi and --storage-write.')
-        boot_once_slot(args)
+        require(not getattr(args, 'marker_clear_test', False) and not getattr(args, 'wifi', None),
+                '--boot-once-slot is incompatible with --marker-clear-test and --wifi.')
+        # A card-writing image booted from the slot takes its write bounds from the slot, not from a run input: the
+        # scratch admission (tools/storage_bounds.py) finds them among the slot's asset extents.
+        args.boot_once_assets = [e['sha256'] for e in boot_once_slot(args).get('extents', ()) if e.get('kind') == 2]
     require(not getattr(args, 'boot_once_measure', None) or getattr(args, 'boot_once_slot', None),
             '--boot-once-measure applies only to a --boot-once-slot run.')
     # The radio stage limit shapes the radio profile; an image without the radio's result channel has none.
