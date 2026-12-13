@@ -134,8 +134,7 @@ struct a733_cpu_clock {
     unsigned coupled_step;   /* This transition was planned from an admitted bin-4 tuple. */
     unsigned settle_needed;  /* A completed rail raise whose clock raise did not start. */
     unsigned heat_cancelled; /* A new thermal trip refused this restore before parking. */
-    unsigned reserve_close;  /* A returning image reserves one requested CPU-B boot transition. */
-    unsigned closing;        /* Drain the current transaction and stop automatic work. */
+    unsigned closing;        /* Set by a733_cpu_clock_close: no request, no automatic work, no raise. */
     unsigned inherited;       /* Inspected cluster bits; thermal changes keep voltage and require grants. */
     unsigned inspect_only;    /* The active transition only reads (a733_cpu_clock_inspect). */
     unsigned spend;           /* The active transition consumes a change at its first clock write. */
@@ -168,14 +167,29 @@ int a733_cpu_clock_init(struct a733_cpu_clock *,const struct a733_cpu_clock_conf
  * CRITICAL, which this driver keeps once seen. A DSU point also needs a CPU-L
  * grant, at most three quarters of the faster cluster's rate rounded down to
  * 26 MHz, a voltage no higher than that of CPU-L's granted maximum, and a
- * DCDC5 voltage that already covers it: the DSU writes no voltage. PENDING
- * starts it; poll completes it. No access. */
+ * DCDC5 voltage that already covers it: the DSU writes no voltage. Refused
+ * once closing. PENDING starts it; poll completes it. No access. */
 enum a733_cpu_clock_status a733_cpu_clock_request(struct a733_cpu_clock *,
     enum a733_cpu_domain,uint32_t mhz,uint64_t deadline);
-/* Returning owner. Start the next ordered transition toward CPU-B's boot
- * point. Intermediate protective lowerings are automatic; only the final
- * CPU-B change spends the reserved request. READY means no step is needed. */
-enum a733_cpu_clock_status a733_cpu_clock_return_big(struct a733_cpu_clock *,uint64_t deadline);
+/* Owner task, at a stop. Sets closing, which refuses every later request, ends
+ * automatic thermal work and lets a transition in flight lower but not raise.
+ * Once idle, each call reads the live rates and starts one step toward the
+ * boot points of the granted domains: CPU-B and CPU-L at 1014 MHz and the DSU
+ * (with a CPU-L grant) at a733_cpu_clock_dsu_top(bin, 1014, 1014), 598 MHz in
+ * bin 4, all 800 mV points. It only lowers; a domain at or below its point is
+ * left as it is. The order keeps the DSU within the vendor dsufreq rule at every
+ * step: CPU-B first when the DSU fits the cap that CPU-B's boot point leaves,
+ * otherwise the DSU first (not below 910 MHz while CPU-B is at 1488 MHz or
+ * more, with CPU-B then stepping to 1404 MHz), CPU-L last. A lowering writes
+ * its rail after the clock. Then each granted supply whose last confirmed
+ * voltage is not the one its cluster's rate needs is settled as
+ * a733_cpu_clock_settle does. Every step is permitted at every thermal level,
+ * including CRITICAL, consumes no change and needs no budget. PENDING: a step
+ * started, poll completes it. READY: every granted domain is at or below its
+ * point and every granted supply is confirmed at its rate's voltage. BUSY: a
+ * transition is still in flight. REFUSED: a domain's rate does not decode, or
+ * no step can be planned (an unbinned chip with a CPU-L grant). */
+enum a733_cpu_clock_status a733_cpu_clock_close(struct a733_cpu_clock *,uint64_t deadline);
 /* Owner task, one bounded step per call, no waits longer than 20 us.
  * Exclusive domain clock lease (LITTLE also holds the DSU rate shared, the
  * DSU both cluster rates) and exclusive rail lease, then inspection and a
@@ -210,7 +224,7 @@ enum a733_cpu_clock_status a733_cpu_clock_return_big(struct a733_cpu_clock *,uin
 enum a733_cpu_clock_status a733_cpu_clock_poll(struct a733_cpu_clock *);
 /* Owner task. A read-only pass over one domain that needs no grant: the
  * leases, the inspection reads and one PMIC snapshot, whose voltage it keeps
- * in rail_uv and which records the rail's boot floor. A supported source point
+ * in rail_uv. A supported source point
  * with adequate CPU/DSU voltage becomes eligible for granted thermal lowering;
  * other inherited rates remain reportable without becoming eligible. It writes no clock or
  * PMIC register and consumes no change. PENDING starts it; poll completes it
@@ -218,10 +232,10 @@ enum a733_cpu_clock_status a733_cpu_clock_poll(struct a733_cpu_clock *);
 enum a733_cpu_clock_status a733_cpu_clock_inspect(struct a733_cpu_clock *,enum a733_cpu_domain,uint64_t deadline);
 /* Owner task. Lowers the rail of LITTLE or BIG to the voltage its present
  * rate needs: that of the lowest operating point at or above it (for LITTLE
- * also the DSU's share), never below the rail's boot floor. It writes no clock register. A raise that expired
- * after its voltage write leaves the rail above the rate it kept; a return
- * settles both clusters so that no rail stays raised for a clock that did
- * not change. Needs the cluster in the session grant; consumes no change and
+ * also the DSU's share). It writes no clock register. A raise that expired
+ * after its voltage write leaves the rail above the rate it kept; thermal
+ * cooling settles it, and a733_cpu_clock_close settles each granted cluster
+ * the same way, so that no rail stays raised for a clock that did not change. Needs the cluster in the session grant; consumes no change and
  * is permitted at every thermal level, because it only lowers a voltage at
  * an unchanged rate. Some operating point must cover the present rate, and
  * the rail must already be at or above its voltage. PENDING starts it; poll completes it with

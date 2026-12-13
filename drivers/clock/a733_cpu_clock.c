@@ -46,6 +46,7 @@
 #define LOW_B_MHZ 1404u
 #define LOW_DSU_MHZ 910u
 #define FAST_B_MHZ 1488u /* Vendor dsufreq BIG_CORE_THRESHOLD_EXT. */
+#define BOOT_MHZ 1014u /* boot0's CPU-L and CPU-B point, 800 mV in every bin: the close's cluster target. */
 enum { USER, LOWER, RESTORE }; /* Who started the transition. */
 enum { S_IDLE,S_CLOCK,S_RAIL,S_INSPECT,S_READ,S_VOLTAGE,S_WRITTEN,S_SETTLE,S_PARK,S_UPDATE,
     S_LOCK,S_UNPARK,S_RELEASE };
@@ -275,17 +276,19 @@ static int coordinated(const struct a733_cpu_clock *c)
         !c->inherited && c->applied_mhz[A733_CPU_LITTLE] && c->applied_mhz[A733_CPU_BIG] &&
         c->applied_mhz[A733_CPU_DSU];
 }
-/* A throttle lowering needs only a level below CRITICAL. Any other
+/* While closing, any lowering and no raise, at every thermal level: a lower
+ * rate at a lower voltage only reduces heat, so CRITICAL does not stop it.
+ * Otherwise a throttle lowering needs only a level below CRITICAL. Any other
  * transition needs a valid reading from the domain's sensor, read before the
  * level, and a level that admits the point. The DSU has no sensor of its own
- * and uses CPUL, beside it on DCDC5. */
+ * and uses CPUL, beside it on DCDC5. The caller has set c->raise. */
 static int permitted(struct a733_cpu_clock *c,unsigned cluster,uint32_t mhz,unsigned thermal)
 {
     static const unsigned sensor[3]={3,0,3}; /* Physical channels CPUL, CPUB and CPUL. */
     unsigned seen=a733_thermal_policy_seen(c->policy),now=level(c);
+    if(c->closing)return !c->raise;
     if(now==A733_THERMAL_CRITICAL)return 0;
     if(thermal==LOWER)return 1;
-    if(c->closing)return thermal==USER && cluster==A733_CPU_BIG && mhz==A733_CPU_CLOCK_THROTTLE_MHZ;
     if(thermal==RESTORE && now==A733_THERMAL_THROTTLE)c->heat_cancelled=1;
     return (seen&BIT(sensor[cluster])) && (now==A733_THERMAL_NORMAL || (thermal==USER &&
         mhz<=(cluster==A733_CPU_DSU ? A733_CPU_CLOCK_DSU_THROTTLE_MHZ : A733_CPU_CLOCK_THROTTLE_MHZ)));
@@ -402,8 +405,8 @@ enum a733_cpu_clock_status a733_cpu_clock_request(struct a733_cpu_clock *c,
     if(!c || c->self!=c || (unsigned)cluster>=A733_CPU_DOMAINS)return A733_CPU_CLOCK_INVALID;
     if(c->failed)return A733_CPU_CLOCK_RETAINED;
     if(c->state!=S_IDLE)return A733_CPU_CLOCK_BUSY;
-    if(!granted(c,cluster,mhz) || (!c->closing && c->reserve_close && c->changes<=1) ||
-       !row(cluster,mhz) || !permitted(c,cluster,mhz,USER))return A733_CPU_CLOCK_REFUSED;
+    if(c->closing || !granted(c,cluster,mhz) || !row(cluster,mhz) || !permitted(c,cluster,mhz,USER))
+        return A733_CPU_CLOCK_REFUSED;
     if(!time_now(c))return fault(c);
     if(c->last_now>=deadline)return A733_CPU_CLOCK_EXPIRED;
     /* The owner's choice replaces any pending restore of this cluster. */
@@ -411,29 +414,6 @@ enum a733_cpu_clock_status a733_cpu_clock_request(struct a733_cpu_clock *c,
     return start(c,cluster,mhz,deadline,USER);
 }
 
-enum a733_cpu_clock_status a733_cpu_clock_return_big(struct a733_cpu_clock *c,uint64_t deadline)
-{
-    if(!c || c->self!=c || !c->closing)return A733_CPU_CLOCK_INVALID;
-    if(c->failed)return A733_CPU_CLOCK_RETAINED;
-    if(c->state!=S_IDLE)return A733_CPU_CLOCK_BUSY;
-    const uint32_t *rate=c->applied_mhz;
-    const uint32_t floor=A733_CPU_CLOCK_THROTTLE_MHZ;
-    if(rate[A733_CPU_BIG]<=floor)return A733_CPU_CLOCK_READY;
-    if(coordinated(c) && (uint64_t)rate[A733_CPU_DSU]*1000000u>
-        dsu_cap((uint64_t)rate[A733_CPU_LITTLE]*1000000u,(uint64_t)floor*1000000u)) {
-        /* Keep the vendor's fast-B DSU floor until CPU-B leaves that range. */
-        unsigned domain=A733_CPU_DSU;
-        uint32_t target;
-        if(rate[A733_CPU_BIG]<FAST_B_MHZ)target=a733_cpu_clock_dsu_top(COOLED_BIN,floor,floor);
-        else if(rate[A733_CPU_DSU]>LOW_DSU_MHZ)target=LOW_DSU_MHZ;
-        else {domain=A733_CPU_BIG;target=LOW_B_MHZ;}
-        if(!target || level(c)==A733_THERMAL_CRITICAL)return A733_CPU_CLOCK_REFUSED;
-        if(!time_now(c))return fault(c);
-        if(c->last_now>=deadline)return A733_CPU_CLOCK_EXPIRED;
-        return start(c,domain,target,deadline,LOWER);
-    }
-    return a733_cpu_clock_request(c,A733_CPU_BIG,floor,deadline);
-}
 enum a733_cpu_clock_status a733_cpu_clock_settle(struct a733_cpu_clock *c,enum a733_cpu_domain cluster,uint64_t deadline)
 {
     if(!c || c->self!=c || (cluster!=A733_CPU_LITTLE && cluster!=A733_CPU_BIG))return A733_CPU_CLOCK_INVALID;
@@ -444,6 +424,67 @@ enum a733_cpu_clock_status a733_cpu_clock_settle(struct a733_cpu_clock *c,enum a
     if(c->last_now>=deadline)return A733_CPU_CLOCK_EXPIRED;
     enum a733_cpu_clock_status r=start(c,cluster,0,deadline,USER);
     c->settling=1;return r;
+}
+/* The close's next lowering of a granted domain toward boot0's cluster point and the DSU point that the vendor dsufreq
+ * rule gives for it, in an order that keeps every intermediate state within that rule: the DSU at most three quarters
+ * of the faster cluster rounded down to 26 MHz, and at least 910 MHz while CPU-B runs at 1488 MHz or more
+ * (sunxi-dsufreq.c lines 284-291 and 316-323). CPU-B goes first when the DSU fits the cap that CPU-B's boot point
+ * leaves, as cpufreq lowers one cluster at a time. Otherwise the DSU steps down first, as dsufreq lowers it before the
+ * cluster that bounds it (cpufreq-dt.c lines 85-109); held at 910 MHz by a fast CPU-B, CPU-B steps to 1404 MHz, whose
+ * cap still covers 910. CPU-L goes last, with the DSU at its target. A domain at or below its target is left alone, and
+ * without a CPU-L grant the DSU is not this session's to change. 1: *domain and *mhz name the step; 0: nothing to lower;
+ * -1: no step can be planned. */
+static int close_step(unsigned clusters,unsigned bin,const uint32_t mhz[A733_CPU_DOMAINS],unsigned *domain,uint32_t *to)
+{
+    const unsigned dsu_owned=!!(clusters&BIT(A733_CPU_LITTLE)),big_owned=!!(clusters&BIT(A733_CPU_BIG));
+    const uint32_t dsu_to=dsu_owned ? a733_cpu_clock_dsu_top(bin,BOOT_MHZ,BOOT_MHZ) : 0;
+    if(dsu_owned && !dsu_to)return -1;
+    const uint64_t dsu_hz=(uint64_t)mhz[A733_CPU_DSU]*1000000u;
+    if(big_owned && mhz[A733_CPU_BIG]>BOOT_MHZ &&
+       (!dsu_owned || dsu_hz<=dsu_cap((uint64_t)mhz[A733_CPU_LITTLE]*1000000u,(uint64_t)BOOT_MHZ*1000000u))) {
+        *domain=A733_CPU_BIG;*to=BOOT_MHZ;return 1;
+    }
+    if(dsu_owned && mhz[A733_CPU_DSU]>dsu_to) {
+        if(mhz[A733_CPU_BIG]<FAST_B_MHZ){*domain=A733_CPU_DSU;*to=dsu_to;}
+        else if(mhz[A733_CPU_DSU]>LOW_DSU_MHZ){*domain=A733_CPU_DSU;*to=LOW_DSU_MHZ;}
+        else if(big_owned){*domain=A733_CPU_BIG;*to=LOW_B_MHZ;}
+        else return -1;
+        return 1;
+    }
+    if(dsu_owned && mhz[A733_CPU_LITTLE]>BOOT_MHZ){*domain=A733_CPU_LITTLE;*to=BOOT_MHZ;return 1;}
+    return 0;
+}
+static uint32_t cover_mv(const struct a733_cpu_clock_report *r,unsigned cluster);
+enum a733_cpu_clock_status a733_cpu_clock_close(struct a733_cpu_clock *c,uint64_t deadline)
+{
+    if(!c || c->self!=c)return A733_CPU_CLOCK_INVALID;
+    c->closing=1;
+    if(c->failed)return A733_CPU_CLOCK_RETAINED;
+    if(c->state!=S_IDLE)return A733_CPU_CLOCK_BUSY;
+    struct a733_cpu_clock_report r;
+    if(!a733_cpu_clock_report(c->ops.read,c->cookie,&r))return fault(c);
+    const unsigned clusters=c->config.grant.session ? c->config.grant.clusters : 0;
+    uint32_t mhz[A733_CPU_DOMAINS];
+    for(unsigned d=0;d<A733_CPU_DOMAINS;++d) {
+        if(!r.domain[d].decoded)return A733_CPU_CLOCK_REFUSED;
+        mhz[d]=(uint32_t)(r.domain[d].hz/1000000u);
+    }
+    unsigned domain=0;uint32_t to=0;
+    const int step=close_step(clusters,r.binned ? r.bin : A733_CPU_VF_ENVELOPE+1u,mhz,&domain,&to);
+    if(step<0)return A733_CPU_CLOCK_REFUSED;
+    /* Then each granted supply at the voltage its cluster's rate needs (for DCDC5 also the DSU's share), as
+     * a733_cpu_clock_settle sets it: a raise that expired after its voltage write, or a rail left raised by an earlier
+     * image, is lowered here. A supply read at that voltage needs nothing. */
+    unsigned settle=0;
+    if(!step) {
+        for(;settle<2;++settle)
+            if((clusters&BIT(settle)) && c->rail_uv[supply(settle)]!=cover_mv(&r,settle)*1000u)break;
+        if(settle==2)return A733_CPU_CLOCK_READY;
+    }
+    if(!time_now(c))return fault(c);
+    if(c->last_now>=deadline)return A733_CPU_CLOCK_EXPIRED;
+    enum a733_cpu_clock_status s=start(c,step ? domain : settle,to,deadline,USER);
+    c->settling=!step;return s;
 }
 enum a733_cpu_clock_status a733_cpu_clock_inspect(struct a733_cpu_clock *c,enum a733_cpu_domain cluster,
     uint64_t deadline)
@@ -519,6 +560,7 @@ static enum a733_cpu_clock_status inspect(struct a733_cpu_clock *c)
         if(r->bin==COOLED_BIN && c->thermal!=USER && b->hz>=(uint64_t)FAST_B_MHZ*1000000u &&
             c->target_mhz<LOW_DSU_MHZ)return finish(c,A733_CPU_CLOCK_REFUSED);
     }
+    c->raise=d->hz<(uint64_t)c->target_mhz*1000000u;
     c->p=c->target_mhz<676u ? 1u : 0u;
     c->n=(c->target_mhz<<c->p)/26u;
     /* With a pattern or frequency modulation enabled, N alone may not define
@@ -532,7 +574,7 @@ static enum a733_cpu_clock_status inspect(struct a733_cpu_clock *c)
        (!inherited_mv(c) || d->hz!=(uint64_t)c->applied_mhz[c->cluster]*1000000u ||
         (c->thermal==LOWER && d->hz<=(uint64_t)c->target_mhz*1000000u)))
         return finish(c,A733_CPU_CLOCK_REFUSED);
-    c->to_uv=mv*1000u;c->raise=d->hz<(uint64_t)c->target_mhz*1000000u;c->select=d->select;
+    c->to_uv=mv*1000u;c->select=d->select;
     if(c->coupled_step) {
         const struct a733_cpu_clock_domain *l=&r->domain[A733_CPU_LITTLE],*b=&r->domain[A733_CPU_BIG],*s=&r->domain[A733_CPU_DSU];
         const uint64_t hz=(uint64_t)c->target_mhz*1000000u;
@@ -569,23 +611,13 @@ static enum a733_cpu_clock_status settle_inspect(struct a733_cpu_clock *c,const 
     c->state=S_READ;return A733_CPU_CLOCK_PENDING;
 }
 /* Wait for the current PMIC request. 1: result copied and reaped. 2: the
- * request expired before bus admission, so it had no bus effects; reaped.
- * With floor, a completed read of an enabled, decoded selector first records
- * the rail's boot baseline in the ledger and returns it in *floor, before the
- * request is reaped: a busy ledger leaves the request outstanding, so the
- * next poll repeats both steps. */
-static int collect(struct a733_cpu_clock *c,uint32_t *floor,enum a733_cpu_clock_status *out)
+ * request expired before bus admission, so it had no bus effects; reaped. */
+static int collect(struct a733_cpu_clock *c,enum a733_cpu_clock_status *out)
 {
     enum a733_pmic_status s=a733_pmic_result(c->pmic,&c->request,&c->snapshot);
     if(s==A733_PMIC_PENDING || s==A733_PMIC_BUSY){*out=A733_CPU_CLOCK_PENDING;return 0;}
     if(s!=A733_PMIC_COMPLETE && s!=A733_PMIC_EXPIRED){*out=fault_status(c,s);return 0;}
     if(s==A733_PMIC_COMPLETE && c->snapshot.rail!=rail_of(c->cluster)){*out=fault(c);return 0;}
-    if(floor && s==A733_PMIC_COMPLETE && c->snapshot.enabled && c->snapshot.decoded) {
-        enum a733_rail_result f=a733_rail_floor(c->rails,&c->rail,rail_of(c->cluster),
-            c->snapshot.programmed_uv,floor);
-        if(f==A733_RAIL_BUSY){*out=A733_CPU_CLOCK_PENDING;return 0;}
-        if(f!=A733_RAIL_READY){*out=fault_status(c,f);return 0;}
-    }
     enum a733_pmic_status reaped=a733_pmic_reap(c->pmic,&c->request);
     if(reaped==A733_PMIC_BUSY){*out=A733_CPU_CLOCK_PENDING;return 0;}
     if(reaped!=A733_PMIC_COMPLETE){*out=fault_status(c,reaped);return 0;}
@@ -606,7 +638,7 @@ static enum a733_cpu_clock_status voltage(struct a733_cpu_clock *c)
 static enum a733_cpu_clock_status written(struct a733_cpu_clock *c)
 {
     enum a733_cpu_clock_status out;
-    int k=collect(c,0,&out);
+    int k=collect(c,&out);
     if(!k)return out;
     /* Expired before the bus: the voltage is unchanged. A raise has not yet
      * touched the PLL; a lowering keeps its lower rate at the higher voltage. */
@@ -690,7 +722,7 @@ static enum a733_cpu_clock_status coordinated_cooling(struct a733_cpu_clock *c,u
         return A733_CPU_CLOCK_READY;
     }
     c->throttle_failed=0;
-    if(!c->throttled || c->restore_failed || c->changes<=c->reserve_close)return A733_CPU_CLOCK_READY;
+    if(!c->throttled || c->restore_failed)return A733_CPU_CLOCK_READY;
     /* Restore CPU-L first. If CPU-B needs the DSU's fast-cluster minimum,
      * bring the DSU up as far as the present clocks allow. A low saved CPU-L
      * can need the 1404 CPU-B bridge to make 910 available. */
@@ -735,8 +767,7 @@ enum a733_cpu_clock_status a733_cpu_clock_poll(struct a733_cpu_clock *c)
                !(c->throttle_failed&BIT(i))) {
                 /* An inherited point's lowering consumes its change at the
                  * first clock write (S_PARK), not when it starts. */
-                if((c->inherited&BIT(i)) && (c->changes<=c->reserve_close ||
-                   !granted(c,i,A733_CPU_CLOCK_THROTTLE_MHZ)))continue;
+                if((c->inherited&BIT(i)) && !granted(c,i,A733_CPU_CLOCK_THROTTLE_MHZ))continue;
                 c->restore_mhz[i]=c->applied_mhz[i];
                 enum a733_cpu_clock_status r=start(c,i,A733_CPU_CLOCK_THROTTLE_MHZ,c->last_now+THERMAL_US,LOWER);
                 c->spend=!!(c->inherited&BIT(i));
@@ -748,7 +779,7 @@ enum a733_cpu_clock_status a733_cpu_clock_poll(struct a733_cpu_clock *c)
             c->throttle_failed&=~BIT(i);
             if(!(c->throttled&BIT(i)))continue;
             c->throttled&=~BIT(i);
-            if(c->changes>c->reserve_close && granted(c,i,c->restore_mhz[i]) && c->restore_mhz[i]>c->applied_mhz[i]) {
+            if(granted(c,i,c->restore_mhz[i]) && c->restore_mhz[i]>c->applied_mhz[i]) {
                 --c->changes;return start(c,i,c->restore_mhz[i],c->last_now+THERMAL_US,RESTORE);
             }
         }
@@ -793,11 +824,10 @@ enum a733_cpu_clock_status a733_cpu_clock_poll(struct a733_cpu_clock *c)
     }
     case S_INSPECT:return inspect(c);
     case S_READ: {
-        /* The rail's first reading is its boot baseline, kept by the ledger:
-         * the target never falls below it, whatever the operating point. */
+        /* The target is the operating point's voltage and, for CPU-L, the DSU's share of DCDC5, which inspection
+         * computed: DCDC5 feeds only CPU-L and the DSU and DCDC3 only CPU-B, so no other consumer bounds it. */
         enum a733_cpu_clock_status out;
-        uint32_t floor=0;
-        int k=collect(c,&floor,&out);
+        int k=collect(c,&out);
         if(!k)return out;
         if(k==2)return finish(c,A733_CPU_CLOCK_EXPIRED);
         if(!c->snapshot.enabled || !c->snapshot.decoded)return finish(c,A733_CPU_CLOCK_REFUSED);
@@ -811,7 +841,6 @@ enum a733_cpu_clock_status a733_cpu_clock_poll(struct a733_cpu_clock *c)
         }
         c->from_uv=c->snapshot.programmed_uv;c->selector=c->snapshot.selector;
         c->snapshot=(struct a733_pmic_snapshot){0};
-        if(c->to_uv<floor)c->to_uv=floor;
         /* The DSU changes only its clock: the present DCDC5 voltage must
          * already cover the target point. */
         if(c->cluster==A733_CPU_DSU){

@@ -7,8 +7,9 @@
  * driver. It inspects both clusters read-only, then requests each cluster
  * that the session's grant names at the grant's highest point once (and, for
  * a grant of both clusters, the DSU), and afterwards lets the driver follow
- * the thermal level. A grant that names
- * no cluster leaves every clock and voltage unchanged. */
+ * the thermal level. At a stop it closes the driver (a733_cpu_clock_close):
+ * every granted domain to its boot point and each granted rail to 800 mV. A
+ * grant that names no cluster leaves every clock and voltage unchanged. */
 #ifdef SUNSTONE_SYSINFO
 #include "os_obs_devices.h"
 #endif
@@ -102,11 +103,8 @@ static struct {
 } owner;
 enum { START, INSPECT, REQUEST, FOLLOW };
 static unsigned entry_checked;
-/* The return's next step (see the return block in the owner): 0 the CPU-B lowering, 1 the CPU-L settle, 2 the CPU-B
- * settle, RETURN_SETTLED all started or skipped. return_started: the step before return_step is in flight, 1 the
- * lowering, 2 a settle. */
-enum { RETURN_SETTLED=3 };
-static unsigned return_request,return_step,return_started,return_settles;
+/* A step of a733_cpu_clock_close is in flight; close_steps counts those started. */
+static unsigned close_started,close_steps;
 static unsigned return_clock_last;
 static enum os_quiesce_result clock_quiesce_step(struct os_quiesce *q)
 {
@@ -211,10 +209,11 @@ static void publish(void)
 #endif
 }
 /* The thermal task retries clock and performance-mode work in one millisecond. Once both
- * owners are idle it sleeps until a notification or its next sensor reading. */
+ * owners are idle it sleeps until a notification or its next sensor reading. A stop keeps
+ * the retry until the close is done; after that nothing is left to retry. */
 int os_cpu_clock_busy(void)
 {
-    if(os_cpu_return_requested())return 1; /* the return lowers CPU-B within its bounded window */
+    if(os_cpu_return_requested())return !os_cpu_return_clock_done();
     return os_granted(OS_GRANT_CPU_CLOCK)&&
         (owner.phase!=FOLLOW||owner.driver.state!=0||owner.driver.cooling_work||(owner.perf&&os_perf_busy()));
 }
@@ -235,6 +234,32 @@ static int refused(uint32_t site,const void *here,uint32_t status)
     return -1;
 }
 #define REFUSED(status) refused(SUNSTONE_CRUMB_FAIL_SITE(CPU_CLOCK),SUNSTONE_CRUMB_HERE(),(uint32_t)(status))
+/* The stop's close, after each driver burst that is not PENDING. A transition in flight when the stop came ends as it
+ * ends (closing lets it lower but not raise); each step of the close must complete. Steps start once the supervisor
+ * requests this owner's quiesce class, after the device owners. */
+static int close_clocks(struct a733_cpu_clock *c,enum a733_cpu_clock_status r)
+{
+    if(close_started&&r!=A733_CPU_CLOCK_COMPLETE)return REFUSED(r);
+    if(r==A733_CPU_CLOCK_COMPLETE&&!c->inspect_only&&!c->settling)++owner.count;
+    close_started=0;
+    if(!os_quiesce_requested(&clock_quiesce))return 1;
+    enum a733_cpu_clock_status s=a733_cpu_clock_close(c,later(REQUEST_US));
+    if(s==A733_CPU_CLOCK_PENDING){
+        close_started=1;++close_steps;return_clock_progress(c->settling?6u:2u);return 1;
+    }
+    if(s!=A733_CPU_CLOCK_READY)return REFUSED(s);
+    return_clock_progress(4);
+    /* The FEL ROM resets the CPU-L and DSU PLLs on a return but not CPU-B's, so the next image of a returning lifetime
+     * starts from CPU-B as this one leaves it (os_cpu_admit requires boot0's 1014 MHz). */
+    struct a733_cpu_clock_report final;
+    if(!a733_cpu_clock_report(read_word,NULL,&final)||!final.domain[A733_CPU_BIG].decoded||
+       final.domain[A733_CPU_BIG].source!=3||final.domain[A733_CPU_BIG].hz!=UINT64_C(1014000000)||
+       c->clock.id||c->rail.id||c->request.id)return REFUSED(0);
+    os_cpu_return_rail_uv[0]=c->rail_uv[0];os_cpu_return_rail_uv[1]=c->rail_uv[1];
+    publish();
+    atomic_store_explicit(&return_done,1,memory_order_release);
+    return_clock_progress(5);return 1;
+}
 int os_cpu_clock_step(const struct a733_thermal_policy *policy)
 {
     struct a733_cpu_clock *c=&owner.driver;
@@ -242,7 +267,13 @@ int os_cpu_clock_step(const struct a733_thermal_policy *policy)
     if(!os_granted(OS_GRANT_CPU_CLOCK))return 0;
     if(atomic_load_explicit(&return_done,memory_order_acquire))return 1;
     if(os_quiesce_result(&clock_quiesce)==OS_QUIESCE_FAULT)return -1;
-    if(owner.phase==START&&!os_cpu_return_requested()){
+    /* A stop may come in any phase, including before the raises finish: an application need not wait for
+     * ss_clock_ready(). From then on the driver is closing, so the owner starts no inspection or request, the driver
+     * no thermal transition, and a transition in flight finishes without raising. The close then lowers every granted
+     * domain that is above its boot point and settles each granted rail to the voltage its cluster's rate needs
+     * (a733_cpu_clock_close): both rails end at 800 mV, the CPU-B rate at boot0's 1014 MHz. */
+    const int stopping=os_cpu_return_requested();
+    if(owner.phase==START){
         /* The session is read once, here: later steps (1 kHz while the driver works) need nothing from it. */
         const struct os_session *s=os_session_admitted();
         SS_STACK_TABLE(a733_cpu_clock_ops.now, clock_ops, now);
@@ -253,79 +284,16 @@ int os_cpu_clock_step(const struct a733_thermal_policy *policy)
         if(!s||!a733_cpu_clock_grant_load(&s->cpu_clock,s->board.epoch,s->board.generation,&config)||
            !a733_cpu_clock_init(c,&config,&clock_ops,&owner,&providers.shared.clocks,&providers.shared.rails,
                &providers.shared.pmic,policy))return REFUSED(0);
-        c->reserve_close=os_returning()&&config.grant.max_mhz[A733_CPU_BIG]>A733_CPU_CLOCK_THROTTLE_MHZ;
         owner.perf=config.grant.perf!=0;
         owner.phase=INSPECT;owner.cluster=A733_CPU_LITTLE;
-        if(a733_cpu_clock_inspect(c,A733_CPU_LITTLE,later(REQUEST_US))!=A733_CPU_CLOCK_PENDING)return REFUSED(0);
-        return 1;
-    }
-    /* No automatic restoration may raise a clock during successful close.
-     * Existing thermal lowering remains permitted and bounded. */
-    if(os_cpu_return_requested()){
-        return_clock_progress(return_request?3u:1u);c->closing=1;
-    }
-    /* START has no active driver when close precedes the first owner pass. */
-    enum a733_cpu_clock_status r=owner.phase==START ? A733_CPU_CLOCK_READY : a733_cpu_clock_burst(c,BURST_US);
-    /* A return may be requested in any phase, including before the raises
-     * finish: an application need not wait for ss_clock_ready(). From then
-     * on the owner starts no inspection or request of its own. A transition
-     * already in flight finishes first. Then CPU-B, if a transition left it
-     * above boot0's 1014 MHz, is lowered to that point, which also returns
-     * DCDC3 to its floor; the ROM return resets CPU-L and the DSU
-     * (docs/designs/cpu-top-opp.md). With CPU-B not raised nothing is
-     * written and no change is consumed. Then each granted cluster whose rail
-     * this owner read is settled (a733_cpu_clock_settle): an expired raise or
-     * a thermal lowering that left DCDC5 or DCDC3 above the rate its cluster
-     * kept is lowered to that rate's point, so a grant that raised a rail
-     * without changing a clock returns it. A settle writes only when the rail
-     * is above the point and consumes no change. The ROM return then resets
-     * CPU-L and the DSU; DCDC5 above 800 mV for a CPU-L that ran raised is
-     * left to the runner's rail helper, which lowers both rails. */
-    if(os_cpu_return_requested()){
-        c->closing=1;
-        return_clock_progress(return_request?3u:1u);
-        if(r==A733_CPU_CLOCK_RETAINED||r==A733_CPU_CLOCK_INVALID)return REFUSED(r);
-        if(r==A733_CPU_CLOCK_PENDING)return 1;
-        if(!os_quiesce_requested(&clock_quiesce))return 1;
-        /* A lowering that ended other than COMPLETE leaves CPU-B's rate unproven. A settle that was refused or expired
-         * wrote nothing (a fault after its write is RETAINED, refused above): its rail stays as read, which the
-         * published readback shows, for the runner's rail helper. */
-        if(return_started==1){
-            if(r!=A733_CPU_CLOCK_COMPLETE)return REFUSED(r);
-            ++owner.count;
+        /* A stop before the first pass inspects nothing: the close reads what it needs. */
+        if(!stopping){
+            if(a733_cpu_clock_inspect(c,A733_CPU_LITTLE,later(REQUEST_US))!=A733_CPU_CLOCK_PENDING)return REFUSED(0);
+            return 1;
         }
-        if(return_started==2&&r!=A733_CPU_CLOCK_COMPLETE&&r!=A733_CPU_CLOCK_REFUSED&&r!=A733_CPU_CLOCK_EXPIRED)return REFUSED(r);
-        return_started=0;
-        while(return_step<RETURN_SETTLED){
-            const unsigned step=return_step;
-            enum a733_cpu_clock_status s;
-            if(step==0){
-                if(c->applied_mhz[A733_CPU_BIG]<=A733_CPU_CLOCK_THROTTLE_MHZ){++return_step;continue;}
-                return_clock_progress(2);
-                s=a733_cpu_clock_return_big(c,later(REQUEST_US));
-                return_request=1;
-            }else{
-                ++return_step;
-                const unsigned cluster=step==1?A733_CPU_LITTLE:A733_CPU_BIG;
-                if(!(c->config.grant.clusters&(1u<<cluster))||!c->rail_uv[cluster])continue;
-                return_clock_progress(6);++return_settles;
-                s=a733_cpu_clock_settle(c,(enum a733_cpu_domain)cluster,later(REQUEST_US));
-            }
-            if(s!=A733_CPU_CLOCK_PENDING)return REFUSED(s);
-            return_started=step?2u:1u;return 1;
-        }
-        return_clock_progress(4);
-        struct a733_cpu_clock_report final;
-        if(!a733_cpu_clock_report(read_word,NULL,&final)||!final.domain[A733_CPU_BIG].decoded||
-           final.domain[A733_CPU_BIG].source!=3||final.domain[A733_CPU_BIG].hz!=UINT64_C(1014000000)||
-           c->clock.id||c->rail.id||c->request.id)return REFUSED(0);
-        os_cpu_return_rail_uv[0]=c->rail_uv[0];os_cpu_return_rail_uv[1]=c->rail_uv[1];
-        /* The lowering is a change: the published record names CPU-B at 1014 MHz and DCDC3's confirmed readback, as the
-         * rails read at close do. The settles change no clock; the record carries their confirmed voltages. */
-        if(return_request||return_settles)publish();
-        atomic_store_explicit(&return_done,1,memory_order_release);
-        return_clock_progress(5);return 1;
     }
+    if(stopping){c->closing=1;return_clock_progress(close_steps?3u:1u);}
+    enum a733_cpu_clock_status r=a733_cpu_clock_burst(c,BURST_US);
     /* The performance-mode service (a grant with perf) replaces the one-request-per-cluster
      * start: its boot switch moves the CPU domains to the boot mode, and it
      * then serves USB0 operation 8 (apps/os/perf.c). It sees every burst
@@ -335,12 +303,14 @@ int os_cpu_clock_step(const struct a733_thermal_policy *policy)
      * service's readback would only add PMIC snapshots. Its refusal records
      * the service's state word (os_perf_fault_word). */
     if(owner.phase==FOLLOW&&owner.perf) {
+        /* During a stop too: a closing driver makes the service release its shared rail lease and refuse commands. */
         int ready=os_perf_step(c,policy,(int)r);
         if(ready<0)return REFUSED(os_perf_fault_word((int)r));
-        if(ready)publish_ready();
+        if(ready&&!stopping)publish_ready();
     }
     if(r==A733_CPU_CLOCK_RETAINED||r==A733_CPU_CLOCK_INVALID)return REFUSED(r);
     if(r==A733_CPU_CLOCK_PENDING)return 1;
+    if(stopping)return close_clocks(c,r);
     if(r==A733_CPU_CLOCK_COMPLETE&&owner.phase!=INSPECT)++owner.count;
     if(r!=A733_CPU_CLOCK_READY)publish();
     if(owner.phase==INSPECT){

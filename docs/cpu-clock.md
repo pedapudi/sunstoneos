@@ -155,8 +155,7 @@ applied each domain's point. At the first passive trip it caps CPU-L, CPU-B
 and the DSU at 1196, 1404 and 910 MHz. At the lower cooling stage it caps the
 clusters at 1014 MHz. The vendor's three-quarters rule leaves 754 MHz for
 the DSU, so the fastest supported row it can use is 598 MHz. These points
-are rated at 800 mV on bin 4. The rail ledger preserves the observed boot
-floor. A cluster already below its cap stays there.
+are rated at 800 mV on bin 4. A cluster already below its cap stays there.
 
 The clock owner lowers the DSU before reducing any cluster that would
 otherwise leave the DSU above its cap. As long as CPU-B runs at 1488 MHz or
@@ -171,10 +170,43 @@ The driver keeps each pre-throttle rate until it can safely restore it.
 When cooling clears, CPU-L can release voltage and ratio constraints on
 the DSU. A restored CPU-B above 1488 MHz first needs at least 910 MHz on the
 DSU. A low saved CPU-L rate can require a CPU-B step through 1404 MHz.
-Each restoration spends one change. If the session will return with CPU-B
-above its boot rate, it keeps one change for that return. Shutdown drains
-the active transaction, stops automatic restoration and returns CPU-B to
-1014 MHz in the same DSU order.
+Each restoration spends one change.
+
+## A stop closes every granted domain to 800 mV
+
+At a stop the owner calls `a733_cpu_clock_close`. The vendor drivers lower
+nothing at suspend; the close exists because a returning image hands the
+chip to the next image, which expects boot0's CPU-B point
+(`os_cpu_admit`), and because no rail should stay raised once nothing runs
+at speed. The call sets the driver closing: requests are refused, automatic
+thermal work stops, and a transition in flight may finish a lowering but not
+a raise. Once the driver is idle, each call reads the live rates and starts
+one lowering toward the boot points: CPU-B and CPU-L at 1014 MHz, boot0's
+point and 800 mV in every bin, and, with a CPU-L grant, the DSU at
+`a733_cpu_clock_dsu_top(bin, 1014, 1014)`, 598 MHz on bin 4 (the vendor
+rule gives 754 MHz, which is not a DSU row).
+
+The order keeps the DSU within the vendor dsufreq rule in every
+intermediate state (`sunxi-dsufreq.c` lines 284–291 and 316–323): CPU-B
+first when the DSU fits the cap that CPU-B's boot point leaves, as cpufreq
+lowers one cluster at a time; otherwise the DSU first, as dsufreq lowers it
+before the cluster that bounds it (`cpufreq-dt.c` lines 85–109), but not
+below 910 MHz while CPU-B runs at 1488 MHz or more, in which case CPU-B
+steps to 1404 MHz first; CPU-L last. From the top points (1794, 2002 and
+1274 MHz) that is three clock steps, CPU-B, the DSU to 598 MHz and CPU-L,
+with two voltage writes. Each lowering writes its rail after the clock.
+
+The close then settles each granted rail whose last confirmed voltage is not
+the one its cluster's rate needs, as `a733_cpu_clock_settle` does: a rail
+left raised by a raise that expired after its voltage write, or by an earlier
+image (a watchdog reset does not reset the PMIC), ends at 800 mV. A rail the
+owner never read is read once. The close compares live rates and only lowers:
+a session that raised nothing writes no clock and no rail at 800 mV, and a
+card-boot session, whose DSU boot0 left at 780 MHz, gets one DSU step to
+598 MHz. The close consumes no change and is permitted at every thermal
+level, including CRITICAL, because a lowering only reduces heat. Every step
+must complete: an expired or refused step fails the stop rather than return
+with a rail between two voltages.
 
 Partial grants and other bins use the independent cluster caps. An
 inherited point can be lowered to 1014 MHz under a grant, keeping the
@@ -192,8 +224,8 @@ eligible for automatic transitions.
 Before an inherited lowering or restoration, the driver acquires the clock
 and rail leases and rereads the source. The source must still match the
 tracked rate; a lowering also requires a source above 1014 MHz. The observed
-voltage must cover the source point, target point, shared DSU requirement and
-recorded rail floor. Insufficient voltage refuses the transition. These
+voltage must cover the source point, target point and shared DSU
+requirement. Insufficient voltage refuses the transition. These
 inherited thermal transitions never write a PMIC selector, including during
 restoration. A completed explicit owner request returns the cluster to the
 ordinary requested-transition policy.
@@ -226,13 +258,10 @@ step and waits at most 20 µs:
    selector must decode.
 5. Compute the target voltage: the target point's voltage, and for CPU-L at
    least the voltage of the lowest DSU point at or above the current DSU
-   rate. The target never falls below the rail's boot baseline: the first
-   snapshot of each rail records its voltage as a floor in the
-   [rail ledger](rail-leases.md) (`a733_rail_floor`), which keeps it after the
-   driver releases the rail. A rail inherited at 950 mV therefore stays at
-   950 mV when a lower point needs only 900 mV. The driver records the floor
-   before it reaps the snapshot request, so a ledger held on another core
-   only delays both steps to the next poll.
+   rate. DCDC5 feeds only CPU-L and the DSU, and DCDC3 only CPU-B, so no
+   other consumer needs more. The voltage read first is not kept as a floor:
+   boot0 writes no CPU rail, so it is the PMIC's 800 mV default or what an
+   earlier image left.
 6. When raising the rate, write a higher voltage first, then wait
    `|ΔV| ÷ 250 µV/µs`, the board device tree's ramp delay, rounded up to whole
    milliseconds as the vendor regulator driver rounds it
@@ -335,7 +364,7 @@ high DCDC3 until successful lock qualification, mux reselection and settling.
 `checks/cpu-clock-model.c --close-update-only` covers staged N during raise
 and close, wrong N after completion, stuck UPDATE and read failure. The model
 keeps visible and staged N separate, instead of making an N write immediately
-visible. The close case first inspects the 800 mV boot floor and performs the
+visible. The close case first inspects DCDC3 at 800 mV and performs the
 actual top raise. It then checks that all five lowering clock writes precede
 the single DCDC3 write back to 800 mV. The old driver fails this case.
 
@@ -376,8 +405,7 @@ kernel moves the DSU from the rate that the boot firmware leaves.
 
 `a733_cpu_clock_inspect` runs a read-only pass over one domain without a
 grant: the leases, the report and the domain's pattern and LFM words, and
-one PMIC snapshot, whose voltage it keeps and which records the rail's boot
-floor. It also records supported inherited points for granted thermal control.
+one PMIC snapshot, whose voltage it keeps. It also records supported inherited points for granted thermal control.
 The inspection writes no clock or PMIC register and consumes no change.
 `a733_cpu_clock_burst` polls once and then keeps polling while the cluster
 is parked, up to a time budget and a bounded number of polls, so an owner that
@@ -404,8 +432,8 @@ After a CPU-return run the board runner reads the owner's last publication from
 image RAM and reports it as `cpu_clock` in the return report: the applied CPU-L
 and CPU-B points and voltages, the completed transition count, the DSU point,
 the pattern bits and the longest park (`decode_clock` in
-`apps/os/cpu-return-host.py`). `published: false` means the owner closed in
-START, before its first inspection. `cpu_rails` holds the DCDC5 and DCDC3
+`apps/os/cpu-return-host.py`). The close always republishes, so
+`published: false` means the owner never finished a close. `cpu_rails` holds the DCDC5 and DCDC3
 readbacks the owner last confirmed before the close.
 
 ## Failure handling keeps ownership after any write
@@ -499,10 +527,8 @@ PLL write while that cluster's mux selects the PLL. Its cases cover:
   table, all with no register access;
 - raises with and without a voltage write, lowering with the voltage written
   last, and CPU-B on DCDC3;
-- a boot baseline of 950 mV on DCDC5 that a lowering to a 900 mV point keeps,
-  with the floor still recorded in the ledger afterwards, and a busy ledger
-  during the floor call, after which the transition completes without a
-  fault;
+- DCDC5 inherited at 950 mV with the DSU at 988 MHz: CPU-L at 1014 MHz writes
+  nothing, and its lowering to 416 MHz writes the DSU's 900 mV;
 - the envelope for code 0;
 - THROTTLE refusal and automatic lowering; the raise back at NORMAL, which
   consumes a change and writes no voltage; a lowering after a stale channel
@@ -523,6 +549,12 @@ PLL write while that cluster's mux selects the PLL. Its cases cover:
 - grant records that grant nothing or grant both clusters, one refusal for
   each field rule, and a loaded grant that admits its point through the
   driver;
+- the close from the top points (also at CRITICAL), from a DSU above every
+  cap, from a fast CPU-B held by the DSU's 910 MHz floor, from THROTTLE's
+  intermediate point, from FEL and card-boot words with nothing raised, with
+  rails raised by an earlier image, for a CPU-B-only grant, for an inherited
+  raised CPU-L and with a raise in flight: every state within the vendor DSU
+  rule and covered by its rail, no change consumed, both rails at 800 mV;
 - cycle timing on a Cortex-A55 and a Cortex-A76 core, a fractional rate, a
   missing report, and refusals for two cores, a mismatched or changed
   identity, a nonzero Aff0, a counter that does not advance or goes back,
