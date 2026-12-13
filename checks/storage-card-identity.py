@@ -164,6 +164,11 @@ def scratch_cases(module, out, approvals, made):
         return module.admit(descriptor, args, 'deadbeef', approvals=approvals)
     assert slot(['00' * 32, hashlib.sha256(blob).hexdigest()], None) == blob
     refused(lambda: slot(['00' * 32]), 'boot-once slot has no asset')
+    # The runner's check after freezing its inputs (verify_delivered): the slot still holds the bounds and nothing was delivered.
+    staged = SimpleNamespace(storage_admission=hashlib.sha256(blob).hexdigest(), boot_once_assets=[hashlib.sha256(blob).hexdigest()], input=[])
+    module.verify_delivered(staged)
+    refused(lambda: module.verify_delivered(SimpleNamespace(vars(staged), boot_once_assets=['00' * 32])), 'no longer holds')
+    refused(lambda: module.verify_delivered(SimpleNamespace(vars(staged), input=[str(blob_file)])), 'no longer holds')
     refused(lambda: slot([hashlib.sha256(module.encode_scratch((1, 61067264), CID33)).hexdigest()], None), 'boot-once slot has no asset')
 
 
@@ -206,6 +211,7 @@ def main():
             ('scratch partition not compared', "    require(entry.get('partition') == partition,", "    require(True or entry.get('partition') == partition,"),
             ('scratch card record not required', "    require(record.is_file(), f'No coordinator", "    require(True or record.is_file(), f'No coordinator"),
             ('scratch listing not required', "    require(entry,", "    require(True or entry,"),
+            ('boot-once delivery not compared', "        require(admitted in staged and not args.input,", "        require(True or admitted in staged and not args.input,"),
             ('boot-once slot assets not compared', "        require(hashlib.sha256(blob).hexdigest() in staged,", "        require(True or hashlib.sha256(blob).hexdigest() in staged,"),
             ('restore point replaced', "    require(card_cid not in points, 'This card already has a restore point; it is never replaced.')\n", '')):
         assert original.count(old) == 1, (name, original.count(old))

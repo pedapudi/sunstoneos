@@ -460,6 +460,11 @@ def verify_delivered(args):
     admitted = getattr(args, 'storage_admission', None)
     if admitted is None:
         return
+    staged = getattr(args, 'boot_once_assets', None)
+    if staged is not None:
+        # A boot-once run delivers no input: the card boots the slot whose asset extents the admission compared.
+        require(admitted in staged and not args.input, 'The boot-once slot no longer holds the admitted storage bounds.')
+        return
     require(args.input and hashlib.sha256(Path(args.input[0]).read_bytes()).hexdigest() == admitted,
             'The delivered first input differs from the admitted storage bounds.')
     candidate = getattr(args, 'storage_candidate', None)
