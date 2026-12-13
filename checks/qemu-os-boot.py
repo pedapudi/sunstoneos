@@ -105,7 +105,8 @@ EXCLUDED = [
      'the AIC8800 radio, its SDIO transport and the network task (which runs in the radio owner), and the chip-ID '
      'read: the virtual board has no radio '
      '(platform/qemu-os/absent.c); apps/os/radio.c is linked and stays ungranted'),
-    (r'^drivers/crypto/', 'the Crypto Engine, which the virtual board does not model'),
+    (r'^drivers/crypto/|^apps/os/ce\.c$', 'the Crypto Engine and its owner, which the virtual board does not model; '
+     'absent.c starts no CE owner'),
     (r'^drivers/usb/(?!a733_usb_platform\.c$)|^apps/os/usb0\.c$|^apps/os/client\.c$|^platform/a733/typec_native\.c$',
      'the USB controllers, Type-C and the USB2 owner: board.c gives a fixed-state USB device transport instead; the '
      'platform adapter a733_usb_platform.c is linked'),
