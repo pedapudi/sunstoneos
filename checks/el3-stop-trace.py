@@ -228,8 +228,9 @@ def differences(traces, reference, labels):
                 resident_expected = dict(expected[name], result=[
                     [offset, size, hex(int(value, 16) + 24) if offset == 64 else value]
                     for offset, size, value in expected[name]['result']])
-                if name.startswith('stop-6-'):
-                    # Status 6 is the resident stop routine's reset ending (apps/os/boot.patch resident_reset): it reads
+                if label == 'word2' and name.startswith('stop-6-'):
+                    # Status 6 under the resident lifetime word is the stop routine's reset ending (apps/os/boot.patch
+                    # resident_reset; before admission writes the word, word0-res, it parks as before): it reads
                     # the ROM redirect words (zero here, so none is cleared), disarms WDT0 and writes WDT_SRST_REG, where
                     # the board resets. The rest of the trace is the reference's.
                     reset = {'stop': 'system-reset',
