@@ -841,6 +841,19 @@ value `0x5000`) and no fault; the outcome is then `watchdog-reset` with
 `expected_reset: true`. Any other words give the same outcome with a
 `first_failure` that lists the expected and observed words.
 
+`--usb0-run COMMAND` (repeatable) talks to the image while it runs. Once the
+OS USB0 device (the ROM's IDs with bcdDevice `0x0100`) appears on the port
+with access, the runner runs each command over USB0 on a newly opened channel
+(`tools/usb0_console.py`, `SS_HOST_CONSOLE_OP` in
+`include/sunstone_session.h`), then sends a request the OS must refuse, then
+runs the first command again. Each step is bounded by 10 s and all of them by
+the boot's deadline. `boot_once.usb0_run` records each step's exit status and
+output, the refusal's reason, or the first failure, which ends the steps. The
+wait, its deadline and the pass rule are those of the same boot without the
+option. The slot's session must grant `usb-device`. Outside a run,
+`tools/sunstone.py usb --port P run COMMAND` does the same under the port's
+board lock, so it refuses while a run holds the port.
+
 `--boot-once-measure os` adds to a boot-once run the measurement of the OS
 row's WDT0 arming after boot0 ([card-boot-chain.md](designs/card-boot-chain.md),
 "Measuring the OS row"). It requires `--approved-by coordinator` and is
