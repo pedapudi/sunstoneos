@@ -21,7 +21,6 @@ REQUEST = struct.Struct('<BBHIQ')       # struct ss_host_request (include/sunsto
 FRAME = struct.Struct('<8I2Q16s')        # struct ss_host_frame (include/sunstone_session.h)
 REPLY_BYTES = 4096                       # the payload a reply may carry; the OS sends less when its page is smaller
 DRAIN_MS = 50                            # one IN read that finds nothing ends the drain
-TRANSFER_MS = 1000                       # each OUT transfer and control request
 
 
 def header_constant(name):
@@ -33,6 +32,9 @@ CONSOLE_OP, RUN = header_constant('SS_HOST_CONSOLE_OP'), header_constant('SS_HOS
 LINE_MAX, REFUSED = header_constant('SS_HOST_CONSOLE_LINE_MAX'), header_constant('SS_HOST_REFUSED')
 RESET_REQUEST, FRAME_MAGIC = header_constant('SS_HOST_RESET_REQUEST'), header_constant('SS_FRAME_MAGIC')
 OUTPUT, DONE = 0, 1     # SS_HOST_CONSOLE_OUTPUT, SS_HOST_CONSOLE_DONE
+# The bulk wait for a frame and the bound of each OUT transfer and control request. A console client that gets no frame
+# in one wait asks again; the OS ends a running command whose host has not asked for a wait and a transfer.
+TRANSFER_MS = header_constant('SS_HOST_CONSOLE_WAIT_MS')
 
 
 class Refused(RuntimeError):
@@ -84,15 +86,19 @@ class Channel:
         if self.device.write(OUT_ENDPOINT, data, TRANSFER_MS) != len(data):
             raise RuntimeError('Incomplete request.')
 
-    def receive(self, op, deadline):
+    def receive(self, op, deadline, again=None):
+        """The next frame for OP. The OS replies once output exists; each bulk wait that ends without a frame calls
+        AGAIN, which asks again, and DEADLINE bounds the whole wait."""
         while True:
             left = deadline - time.monotonic()
             if left <= 0:
                 raise TimeoutError('No reply from the OS before the deadline.')
             try:
-                return frame(bytes(self.device.read(IN_ENDPOINT, FRAME.size + REPLY_BYTES, max(1, int(left * 1000)))), op)
+                return frame(bytes(self.device.read(IN_ENDPOINT, FRAME.size + REPLY_BYTES,
+                                                    max(1, min(TRANSFER_MS, int(left * 1000))))), op)
             except self.usb.core.USBTimeoutError:
-                continue    # The OS replies once output exists; the deadline bounds the wait.
+                if again:
+                    again()
 
     def close(self):
         self.usb.util.dispose_resources(self.device)
@@ -112,7 +118,8 @@ def run(node, line, seconds, output=None, usb=None):
         channel.send(CONSOLE_OP, RUN, REPLY_BYTES, 0, len(data), data)
         received = bytearray()
         while True:
-            state, total, offset, payload = channel.receive(CONSOLE_OP, deadline)
+            state, total, offset, payload = channel.receive(
+                CONSOLE_OP, deadline, lambda: channel.send(CONSOLE_OP, 0, REPLY_BYTES))
             if state == REFUSED:
                 finished = True
                 raise Refused(payload.decode(errors='replace'))

@@ -13,6 +13,9 @@ enum ssh_token {
  * if out is supplied. bytes receives its decoded length. Completion accepts an unfinished quote or escape. */
 enum ssh_token ssh_shell_token(const char *line, size_t len, size_t *cursor, char *out, size_t *bytes,
                                bool incomplete);
+/* The shell's word separators and operator bytes (ssh_shell.c). */
+static inline bool ssh_shell_blank(char k) { return k == ' ' || k == '\t'; }
+static inline bool ssh_shell_operator(char k) { return k == '|' || k == '&' || k == ';' || k == '<' || k == '>'; }
 
 struct ssh_completion;
 struct ssh_edit_bytes { char *data; size_t size, capacity; };

@@ -100,11 +100,12 @@ IMAGE_TARGET = 'sunstone-a733-os'
 IMAGE_CONFIGURE = ['-DSUNSTONE_APPLICATION=', '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
                    '-DSUNSTONE_EXTERNAL_APPLICATIONS=']
 EXCLUDED = [
-    (r'^drivers/net/|^apps/board/radio\.c$|^apps/os/radio_profile(_supervised)?\.c$|^network/(?!allocator\.c$)|'
+    (r'^drivers/net/|^apps/board/radio\.c$|^apps/os/radio_profile(_supervised)?\.c$|^network/(?!allocator\.c$|ssh/)|'
      r'^apps/os/identity\.c$',
      'the AIC8800 radio, its SDIO transport and the network task (which runs in the radio owner), and the chip-ID '
      'read: the virtual board has no radio '
-     '(platform/qemu-os/absent.c); apps/os/radio.c is linked and stays ungranted'),
+     '(platform/qemu-os/absent.c); apps/os/radio.c is linked and stays ungranted. The shell (network/ssh) is linked: '
+     'the console and the OS command table use it'),
     (r'^drivers/crypto/|^apps/os/ce\.c$', 'the Crypto Engine and its owner, which the virtual board does not model; '
      'absent.c starts no CE owner'),
     (r'^drivers/usb/(?!a733_usb_platform\.c$)|^apps/os/usb0\.c$|^apps/os/client\.c$|^platform/a733/typec_native\.c$',
@@ -268,6 +269,7 @@ class Image:
             *first, generated, ROOT / 'platform/qemu-os', ROOT / 'apps/os', ROOT / 'apps/board',
             ROOT / 'platform/a733-smp-cached', ROOT / 'include',
             self.kernel / 'include', self.work / 'freertos', ROOT / 'network/include', ROOT / 'network',
+            ROOT / 'network/ssh',
             rsn / 'src', rsn / 'src/utils')] + [
             '-isystem', str(self.libc.parent.parent / 'include')]
 
@@ -1255,6 +1257,16 @@ def main():
     c.require(tag == 0x4c4152474245 and rounds == 20000, 'switch benchmark result %#x' % tag)
     switch_cost = {'rounds': rounds, 'same_space_ticks': same, 'different_space_ticks': different,
                    'note': 'QEMU instruction time (-icount shift=0), not hardware cycles'}
+
+    # An application task on the service core runs below every service task there (include/os_space.h), and the session
+    # ends cleanly while two of them spin there.
+    mode3 = struct.pack('<QQ', 3, LARGE_FOLD) + bytes(4080)
+    c = run_case('large-service-core-priority-cap', large_elf, scenario(usb_ready_ms=usb_delay_ms), mode3, '4G',
+                 [(RAMDISK_ADDRESS, good)])
+    c.clean()
+    seen = struct.unpack('<7Q', bytes.fromhex(c.finished['result']))
+    c.require(seen == (0x4c4152474350, 1, 5, 1, 5, 1, 2),
+              'priorities created on core 0, off it, moved onto it, untagged there, tagged again: %s' % (seen[1:6],))
 
     # Regions that exceed the board's upper memory stop the start before any task runs.
     c = run_case('large-regions-too-big', large_big_elf, scenario(usb_ready_ms=usb_delay_ms), memory='4G')

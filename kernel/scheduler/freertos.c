@@ -1030,6 +1030,19 @@ static bool ssKernelAddTask(TCB_t *t, const void *const *requested_space)
     uint64_t mask = (uint64_t)t->uxCoreAffinityMask &
                     ((UINT64_C(1) << configNUMBER_OF_CORES) - 1);
     if (!mask) return false;
+#ifdef SUNSTONE_OS_SPACE_H
+    {
+        /* The tag os_space_assign gives the task below. */
+        TCB_t *creator = ssKernelSelf();
+        const void *space = requested_space ? *requested_space : t->pxTaskTag ? (const void *)t->pxTaskTag :
+                            creator ? (const void *)creator->pxTaskTag : NULL;
+        unsigned placed = os_space_placed_priority(space, (unsigned)t->uxPriority, mask, a733_rt_effective_service_mask());
+        t->uxPriority = placed;
+#if ( configUSE_MUTEXES == 1 )
+        t->uxBasePriority = placed;
+#endif
+    }
+#endif
 #ifdef SUNSTONE_SYSINFO_ACCOUNT
     struct ss_account_task *account = ss_account_task_create(t->pcTaskName);
     if (!account) return false;
@@ -3460,26 +3473,44 @@ static void ssKernelWaitCleanup(unsigned slot, uint64_t incarnation)
 
 enum ssKernelCommand { SS_K_PRIORITY, SS_K_AFFINITY, SS_K_SUSPEND, SS_K_RESUME,
                        SS_K_ABORT, SS_K_DELETE, SS_K_PREEMPT, SS_K_MOVE };
-struct ssKernelMutation { enum ssKernelCommand command; uint64_t argument; unsigned slot; bool changed; };
+#ifndef SUNSTONE_OS_SPACE_H
+#define OS_SPACE_SERVICE_CORE_PRIORITY 0u   /* no application spaces: no mutation carries a service mask */
+#endif
+/* service: for a tagged (application) task, the service cores whose use caps its priority (os_space_placed_priority). */
+struct ssKernelMutation { enum ssKernelCommand command; uint64_t argument; unsigned slot; bool changed; uint64_t service; };
+static void ssKernelSetBase(struct ss_control_state *state, unsigned priority)
+{
+    /* Donation repair owns effective priority while inheritance exceeds
+     * the previous base. Lowering a base must not discard that donation. */
+    if (state->effective_priority == state->priority || state->effective_priority < priority)
+        state->effective_priority = priority;
+    state->priority = priority;
+}
 static bool ssKernelMutateState(void *opaque, struct ss_control_state *state)
 {
     struct ssKernelMutation *m = opaque;
     switch (m->command) {
-    case SS_K_PRIORITY:
-        if (state->priority == m->argument) return false;
-        /* Donation repair owns effective priority while inheritance exceeds
-         * the previous base. Lowering a base must not discard that donation. */
-        if (state->effective_priority == state->priority || state->effective_priority < m->argument)
-            state->effective_priority = (unsigned)m->argument;
-        state->priority = (unsigned)m->argument;
+    case SS_K_PRIORITY: {
+        unsigned priority = (unsigned)m->argument;
+        if ((m->service & state->affinity) && priority > OS_SPACE_SERVICE_CORE_PRIORITY)
+            priority = OS_SPACE_SERVICE_CORE_PRIORITY;
+        if (state->priority == priority) return false;
+        ssKernelSetBase(state, priority);
         return true;
-    case SS_K_AFFINITY:
-        if (state->affinity == m->argument) return false;
+    }
+    case SS_K_AFFINITY: {
+        /* Also the tag's re-placement (ssKernelTagged): the same mask with a cap to apply. */
+        bool changed = state->affinity != m->argument;
 #ifdef SUNSTONE_SYSINFO_NO_RT_TASK_TIME
-        ss_account_task_affinity(ssKernelTasks[m->slot].account,m->argument);
+        if (changed) ss_account_task_affinity(ssKernelTasks[m->slot].account,m->argument);
 #endif
         state->affinity = m->argument;
-        return true;
+        if ((m->service & state->affinity) && state->priority > OS_SPACE_SERVICE_CORE_PRIORITY) {
+            ssKernelSetBase(state, OS_SPACE_SERVICE_CORE_PRIORITY);
+            changed = true;
+        }
+        return changed;
+    }
     case SS_K_SUSPEND:
         if (state->suspended) return false;
         state->suspended = true;
@@ -4023,6 +4054,11 @@ static bool ssKernelCommand(TaskHandle_t handle, enum ssKernelCommand command,
         return resumed;
     }
     struct ssKernelMutation mutation = { .command = command, .argument = argument, .slot = pin.slot };
+#ifdef SUNSTONE_OS_SPACE_H
+    /* A tagged task's priority and affinity follow os_space_placed_priority (include/os_space.h). */
+    if ((command == SS_K_PRIORITY || command == SS_K_AFFINITY) && handle->pxTaskTag)
+        mutation.service = a733_rt_effective_service_mask();
+#endif
     uint64_t sequence = ss_control_publish(&ssKernelControl, pin.slot, SS_STACK_BIND(control.mutate, ssKernelMutate), &mutation);
     SS_LTRACE_CMD_STAMP(trace_command, 2);
     bool changed = mutation.changed;
@@ -4104,6 +4140,17 @@ static bool ssKernelCommand(TaskHandle_t handle, enum ssKernelCommand command,
         ssKernelWaitCleanup(slot, incarnation);
     if (!from_isr && ssKernelCPUs[ssKernelCPUId()].reschedule && ssKernelCanPreempt()) portYIELD();
     return changed;
+}
+/* vTaskSetApplicationTaskTag: a task tagged after its creation (ss_large_attach) takes the application's placement
+ * (os_space_placed_priority) at once, through its unchanged affinity. */
+static void ssKernelTagged(TaskHandle_t handle, const void *tag)
+{
+#ifdef SUNSTONE_OS_SPACE_H
+    if (!handle) handle = ssKernelSelf();
+    if (tag) (void)ssKernelCommand(handle, SS_K_AFFINITY, (uint64_t)handle->uxCoreAffinityMask, false);
+#else
+    (void)handle; (void)tag;
+#endif
 }
 static void ssKernelCommandsDetach(void)
 {

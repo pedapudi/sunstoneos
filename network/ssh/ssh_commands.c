@@ -7,6 +7,11 @@
 #include "ssh_file_commands.h"
 #include <stdlib.h>
 
+/* The file commands (ssh_file_commands.c) come with the SSH service; an image without it has no files to name. */
+#pragma weak ssh_file_builtin
+#pragma weak ssh_cat_files
+#pragma weak ssh_file_stop
+
 /* Output fields retain their byte offset even when a whole row exceeds the pipe's capacity. */
 static bool field(struct ssh_cmd *cmd, const char *text, size_t size, uint64_t *offset)
 {
@@ -64,13 +69,17 @@ static int echo(struct ssh_cmd *cmd)
 
 static void cat_stop(struct ssh_cmd *cmd)
 {
-    if (cmd->argc > 1) ssh_file_stop(cmd);
+    if (cmd->argc > 1 && ssh_file_stop) ssh_file_stop(cmd);
 }
 
 /* cat: copies standard input to standard output until the input ends; cat FILE... writes the files. */
 static int cat(struct ssh_cmd *cmd)
 {
-    if (ssh_cmd_argc(cmd) > 1) return ssh_cat_files(cmd);
+    if (ssh_cmd_argc(cmd) > 1) {
+        if (ssh_cat_files) return ssh_cat_files(cmd);
+        static const char none[] = "cat: no files here\n";
+        return ssh_cmd_write_err(cmd, none, sizeof none - 1) ? 1 : SSH_CMD_MORE;
+    }
     struct ssh_chan *ch = cmd->chan;
     for (;;) {
         if (ssh_cmd_interrupted(cmd)) return 130;
@@ -153,5 +162,5 @@ const struct ssh_command *ssh_builtin(const struct ssh_server *s, size_t i)
     SS_STACK_ARRAY(ssh_command.stop, general, stop);
     const size_t n = sizeof general / sizeof general[0];
     if (i < n) return &general[i];
-    return ssh_file_builtin(s, i - n);
+    return ssh_file_builtin ? ssh_file_builtin(s, i - n) : NULL;
 }

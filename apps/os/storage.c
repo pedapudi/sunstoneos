@@ -19,6 +19,7 @@
  * A client may leave a request running when it goes away (an SSH channel that disconnects). Its copied operands and
  * its reserved close record then outlive it. */
 #include "storage.h"
+#include "sunstone_log.h"
 #include "sunstone_board_name.h"
 #include "ssh_files.h"
 #include "os-task.h"
@@ -486,6 +487,7 @@ static int mount_card(void)
     SS_STACK_TARGET(fwr_config.now, 0);
     if ((rc = fwr_mount(&card.volume, c))) return mount_failed(5, rc);
     card.mounted = true;
+    os_log_milestone("card mounted");
     if (ss_fs_init_files(&card.fs, &card.volume, NULL, FWR_SECTOR, 0)) return mount_failed(6, FWR_INVALID);
     SS_STACK_TABLE(ssh_env.alloc, environment, alloc);
     SS_STACK_TABLE(ssh_env.release, environment, release);

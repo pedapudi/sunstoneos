@@ -1,6 +1,7 @@
 /* Application execution and the EL0-safe calls. Device ownership stays in the
  * USB, capture, thermal and clock service tasks. */
 #include "os.h"
+#include "sunstone_log.h"
 #include "sunstone_stack_callbacks.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
@@ -123,6 +124,7 @@ int os_task_at_el1(void)
     return !(tag&portTASK_REGISTER_TCB_MASK)||(int)((tag>>portTASK_REGISTER_EL1_BIT)&1u);
 }
 static atomic_uint_fast64_t finish_by;
+static _Atomic uint64_t main_ticks;  /* the counter as main_entry calls the application's main; 0 before */
 const struct ss_grant *ss_grant(void)
 {
     if (!atomic_load_explicit(&prepared,memory_order_acquire)) return NULL;
@@ -687,9 +689,22 @@ static void main_entry(void *unused)
     if(os_usb_failure_state()&4u)usb_port_report();
     usb_empty_measure();
 #else
+    atomic_store_explicit(&main_ticks,a733_smp_counter(),memory_order_release);
     ss_application.main(&grant);ss_fail(0x755);
 #endif
 }
+#ifdef SUNSTONE_SYSINFO_LOG
+/* The main task runs at EL0 and cannot write the log: it dates its entry, after the input hashes, and the USB0 owner
+ * logs the date once it sees it. */
+void os_application_log_main(void)
+{
+    static bool logged;
+    uint64_t ticks=atomic_load_explicit(&main_ticks,memory_order_acquire);
+    if(logged||!ticks)return;
+    logged=true;
+    os_log_milestone_at("application main",ticks);
+}
+#endif
 int os_application_start(void)
 {return !ss_application.main||atomic_load_explicit(&prepared,memory_order_acquire);}
 uint64_t os_application_finish_by_us(void)
@@ -701,6 +716,7 @@ int os_application_deadline(void)
 }
 int os_large_prepare(void);
 const uint64_t *os_large_tag(void);
+const void *os_large_task_tag(void);
 /* Without a placement call, the main task uses the linked stack bound when
  * available, priority 2 alongside the storage tasks, and the application
  * affinity shared by tasks without an explicit placement. */
@@ -846,18 +862,18 @@ int os_application_prepare(void)
     for (unsigned i = 0; i < count; ++i) {
         struct gpu_peer *peer = &gpu_peers[i];
         const struct ss_gpu_share *declaration = peer->declaration;
-        peer->task = xTaskCreateStaticAffinitySet(peer_entry, declaration->name,
+        /* Created in the application's space, so the kernel places it as an application task (os_space_placed_priority). */
+        peer->task = os_task_create_static_affinity_set(os_large_task_tag(), peer_entry, declaration->name,
             stack_bytes[i + 1] / sizeof(StackType_t), peer, declaration->priority,
             stacks[i + 1], &peer->task_state, (UBaseType_t)1 << peer->grant.main_core);
         if (!peer->task) return 0;
-        ss_large_attach(peer->task);
     }
 #endif
-    main_task=xTaskCreateStaticAffinitySet(main_entry,ss_application.name,stack_bytes[0]/sizeof(StackType_t),NULL,
-        placement.priority,stacks[0],&main_task_state,
-        (UBaseType_t)main_affinity);
+    /* The main task runs in the application's address space. Its tag at creation lets the kernel place it below the service
+     * tasks when its affinity includes a service core (os_space_placed_priority). */
+    main_task=os_task_create_static_affinity_set(os_large_task_tag(),main_entry,ss_application.name,
+        stack_bytes[0]/sizeof(StackType_t),NULL,placement.priority,stacks[0],&main_task_state,(UBaseType_t)main_affinity);
     if(!main_task)return 0;
-    ss_large_attach(main_task);     /* the main task runs in the application's address space */
     return 1;
 }
 /* The kit's task creation (include/sunstone_app.h): the new task runs in the application's space, whichever task or hook calls.
@@ -971,8 +987,10 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
     if(returning)os_cpu_return_begin(data,bytes);
     for(;;)vTaskSuspend(NULL);
 }
-/* One frame is enough because the USB owner accepts a new request only after
- * completing all transfers of the previous response. */
+/* Two reply pages. The OS's own replies (the result record, thermal reports, the console and refusals) use os_frame,
+ * which only the USB0 owner writes. An application's reply uses mailbox.frame, which its task writes at EL0, so a pending
+ * application request never holds an OS reply back. One page each is enough because the USB0 owner queues one frame at
+ * a time and builds the next only after the previous one has gone. */
 extern const uint32_t ss_host_reply_limits[SS_HOST_OPERATION_COUNT] __attribute__((weak));
 _Static_assert(SS_HOST_OPERATION_COUNT==SS_HOST_OS_FIRST,"application operation range");
 enum host_state {HOST_EMPTY, HOST_OFFERED, HOST_RECEIVING, HOST_RECEIVED, HOST_REPLYING, HOST_REPLY};
@@ -982,34 +1000,43 @@ static struct {
     struct ss_host_request request;
     struct ss_host_frame *frame;
 } mailbox;
+static struct ss_host_frame *os_frame;
+static size_t os_frame_bytes;
 
 int os_host_memory(void)
 {
     if(!os_granted(OS_GRANT_USB0))return 1;
+    /* An application's reply length is independent of the request count. */
+    size_t app=0;
+    if(ss_application.main){
+        if(ss_host_reply_limits){
+            for(unsigned op=0;op<SS_HOST_OPERATION_COUNT;++op){
+                uint32_t bytes=ss_host_reply_limits[op];
+                if(op>=SS_HOST_OS_REPORT_FIRST&&op<=SS_HOST_OS_REPORT_LAST&&bytes)return 0;
+                if(app<bytes)app=bytes;
+            }
+        }else app=SS_HOST_PAYLOAD_BYTES;
+        if(app>SIZE_MAX-sizeof(*mailbox.frame))return 0;
+    }
+    /* The OS's own replies: the result record, the thermal report and a console page. */
     size_t page=sizeof(struct ss_result)+published_capacity;
     if(page<OS_RESULT_FIXED_BYTES)page=OS_RESULT_FIXED_BYTES;
     if(os_granted(OS_GRANT_CPU_CLOCK)){
         size_t thermal=os_thermal_report_capacity();
         if(page<thermal)page=thermal;
     }
-    /* The OS paginates records using the request's uint16_t count. An
-     * application's reply length is independent of the request count. */
+    if(page<OS_HOST_CONSOLE_PAGE)page=OS_HOST_CONSOLE_PAGE;
+    /* The OS paginates records using the request's uint16_t count. */
     if(page>UINT16_MAX)page=UINT16_MAX;
-    if(ss_application.main){
-        if(ss_host_reply_limits){
-            for(unsigned op=0;op<SS_HOST_OPERATION_COUNT;++op){
-                uint32_t bytes=ss_host_reply_limits[op];
-                if(op>=SS_HOST_OS_REPORT_FIRST&&op<=SS_HOST_OS_REPORT_LAST&&bytes)return 0;
-                if(page<bytes)page=bytes;
-            }
-        }else if(page<SS_HOST_PAYLOAD_BYTES)page=SS_HOST_PAYLOAD_BYTES;
-    }
-    if(page>SIZE_MAX-sizeof(*mailbox.frame))return 0;
-    mailbox.frame=os_owner_memory(sizeof(*mailbox.frame)+page,0,
-        ss_application.main?OS_MEMORY_EL0_WRITE:OS_MEMORY_CACHED);
+    os_frame=os_owner_memory(sizeof(*os_frame)+page,0,OS_MEMORY_CACHED);
+    if(!os_frame)return 0;
+    os_frame_bytes=page;
+    if(!ss_application.main)return 1;
+    mailbox.frame=os_owner_memory(sizeof(*mailbox.frame)+app,0,OS_MEMORY_EL0_WRITE);
     return mailbox.frame!=NULL;
 }
-struct ss_host_frame *os_host_frame(void){return mailbox.frame;}
+struct ss_host_frame *os_host_frame(void){return os_frame;}
+size_t os_host_frame_bytes(void){return os_frame_bytes;}
 static int host_request_pending(void){return atomic_load_explicit(&mailbox.state,memory_order_seq_cst)!=HOST_EMPTY;}
 int os_host_offer(const struct ss_host_request *request)
 {
@@ -1067,3 +1094,13 @@ struct ss_host_frame *os_host_reply(void)
     return atomic_load_explicit(&mailbox.state,memory_order_acquire)==HOST_REPLY?mailbox.frame:NULL;
 }
 void os_host_delivered(void){atomic_store_explicit(&mailbox.state,HOST_EMPTY,memory_order_release);}
+/* The host reset the channel or left: withdraw a request the application has not taken, and drop a reply it finished.
+ * 0 while the application holds the request; the USB0 owner then drops the reply when it comes (os_host_delivered). */
+int os_host_abandon(void)
+{
+    unsigned state=HOST_OFFERED;
+    if(atomic_compare_exchange_strong_explicit(&mailbox.state,&state,HOST_EMPTY,memory_order_acq_rel,memory_order_acquire))
+        return 1;
+    if(state==HOST_REPLY)os_host_delivered();
+    return state==HOST_EMPTY||state==HOST_REPLY;
+}

@@ -1106,11 +1106,13 @@ static void install_space(uint64_t kernel_ttbr)
 }
 const uint64_t *os_large_tag(void) { return admitted ? &owner_ttbr : 0; }
 
+/* Every task of the application carries the tag, with or without a space: it tells the runtime that index 0 of the task
+ * is the application's, and the task-switch hook acts on it only once a space is installed. The kernel places a tagged
+ * task below the service tasks on a service core (include/os_space.h os_space_placed_priority). */
+const void *os_large_task_tag(void) { return &owner_ttbr; }
 void ss_large_attach(void *task)
 {
-    /* Every task of the application carries the tag, with or without a space: it tells the runtime that index 0 of
-     * the task is the application's, and the task-switch hook acts on it only once a space is installed. */
-    if (task) vTaskSetApplicationTaskTag((TaskHandle_t)task, (TaskHookFunction_t)(uintptr_t)&owner_ttbr);
+    if (task) vTaskSetApplicationTaskTag((TaskHandle_t)task, (TaskHookFunction_t)(uintptr_t)os_large_task_tag());
 }
 
 static unsigned state_of(unsigned i) { return __atomic_load_n(&slots[i].state, __ATOMIC_ACQUIRE); }

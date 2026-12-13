@@ -11,7 +11,7 @@ extern "C" {
 #endif
 
 enum ss_log_level { SS_LOG_INFO, SS_LOG_WARNING, SS_LOG_ERROR };
-enum ss_log_subsystem { SS_LOG_BOOT, SS_LOG_RADIO, SS_LOG_SSH };
+enum ss_log_subsystem { SS_LOG_BOOT, SS_LOG_RADIO, SS_LOG_SSH, SS_LOG_USB };
 enum ss_log_kind { SS_LOG_MESSAGE, SS_LOG_OVERWRITTEN, SS_LOG_DROPPED };
 
 #define SS_LOG_CORES 8u /* A733 hardware core count. */
@@ -65,6 +65,13 @@ int os_log_local_changed(const struct ss_log_cursor *);
 int os_log_arm(struct ss_log_waiter *, const struct ss_log_cursor *);
 void os_log_disarm(struct ss_log_waiter *);
 void os_log_ssh(void *context, const char *line);
+/* Boot milestones: "EVENT ticks=N", N the counter (CNTPCT_EL0, 24 MHz, zero at reset) at the event, so a line logged
+ * after its event still dates it. _at gives the ticks; the boot form goes in the sealed boot prefix (before
+ * os_log_boot_ready). The events: stage-2 handoff, application main, card mounted, Wi-Fi link up, address leased, SSH
+ * listening; the boot prefix's OS_LOG_READY record dates EL1 ready by its own ticks. */
+void os_log_milestone(const char *event);
+void os_log_milestone_at(const char *event, uint64_t ticks);
+void os_log_boot_milestone(const char *event, uint64_t ticks);
 
 #ifdef __cplusplus
 }

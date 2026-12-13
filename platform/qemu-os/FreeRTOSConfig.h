@@ -12,6 +12,9 @@
 #define configENABLE_MPU 0
 #define configUSE_PASSIVE_IDLE_HOOK 1
 #define configIDLE_AFFINITY 1
+/* A reader only: checks/qemu-os/large-main.c reads the priority the kernel gave an application task on the service
+ * core (include/os_space.h os_space_placed_priority). */
+#define INCLUDE_uxTaskPriorityGet 1
 /* IRQ entry saves the FP and SIMD registers: checks/qemu-os-boot.py builds
  * the QEMU OS images inside its own run, so checks/irq-general-regs.py does
  * not walk them (docs/driver-validation.md, rule 7). */

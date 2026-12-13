@@ -443,6 +443,11 @@ const struct ssh_command ssh_file_sink = { ">", NULL, sink, NULL, ssh_file_stop,
 
 int ssh_file_prepare(struct ssh_cmd *cmd)
 {
+    /* The shell runs a redirection's stage through its definition (ssh_shell.c). */
+    SS_STACK_TABLE(ssh_command.step, ssh_file_source, step);
+    SS_STACK_TABLE(ssh_command.stop, ssh_file_source, stop);
+    SS_STACK_TABLE(ssh_command.step, ssh_file_sink, step);
+    SS_STACK_TABLE(ssh_command.stop, ssh_file_sink, stop);
     return file_run(cmd, cmd->def == &ssh_file_source ? SOURCE : SINK, true);
 }
 

@@ -23,6 +23,7 @@
 #include "ssh_drbg.h"
 #include "ssh-control.h"
 #include "ssh-info.h"
+#include "console.h"
 #include "sunstone_log.h"
 #include "sunstone_board_name.h"
 #include "../board/identity.h"
@@ -996,6 +997,7 @@ static void task(void *unused)
     if(!ssh.server)park();
     while(!done(&ssh.listen))sleep_or_stop();
     if(ssh.listen.result!=1)park();
+    os_log_milestone("SSH listening");
     ss_sock_attach(&ssh.listener,ssh.listen.shared,ssh.listen.tx,ssh.listen.rx,SS_STACK_BIND(ss_sock.kernel_call, kernel_call),ssh.listen.sock);
 #ifndef SSH_FILES
     while (!atomic_load_explicit(&card_name_ready, memory_order_acquire)) sleep_or_stop();
