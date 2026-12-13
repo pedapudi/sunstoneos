@@ -25,7 +25,13 @@ enum ss_classic_event_type {
     SS_CLASSIC_CONNECTED, SS_CLASSIC_HID_REPORT, SS_CLASSIC_SPP_DATA,
     SS_CLASSIC_HID_UNPLUG, SS_CLASSIC_TRANSMITTED, SS_CLASSIC_DISCONNECTED,
     SS_CLASSIC_AUDIO_CONFIG, SS_CLASSIC_AUDIO_DATA, SS_CLASSIC_AVRCP_COMMAND, SS_CLASSIC_HFP_PCM,
+    SS_CLASSIC_HFP_VOICE,
 };
+/* ss_classic_peer.hfp_features: wideband speech (mSBC, 16 kHz) when the
+ * controller and the Hands-Free unit both support it, and voice recognition
+ * activation (HFP 1.9 section 4.25). */
+#define SS_CLASSIC_HFP_WIDEBAND 1u
+#define SS_CLASSIC_HFP_VOICE_RECOGNITION 2u
 
 enum ss_classic_pairing_step {
     SS_CLASSIC_PAIR_AUTH_REQUEST = 1u << 0,
@@ -71,9 +77,18 @@ struct ss_classic_inquiry_trace {
  * After an ACL attempt its payload is an ss_classic_pairing_trace.
  * An unmatched inquiry carries counts in ss_classic_inquiry_trace.
  *
- * HFP PCM carries
- * signed 16-bit little-endian CVSD output at 8 kHz. The status is the HCI
- * synchronous packet's loss indication. A sample may span event boundaries. */
+ * For HFP, SS_CLASSIC_AUDIO_CONFIG starts each audio connection; its status
+ * is the sample rate of the HFP PCM that follows: 8000 for CVSD, 16000 for
+ * mSBC. HFP PCM carries signed 16-bit little-endian mono samples. For CVSD the
+ * status is the HCI synchronous packet's loss indication and a sample may span
+ * event boundaries. For mSBC the owner decodes: each event is one 7.5 ms frame
+ * of 120 samples (240 bytes); a frame that was lost or does not decode is an
+ * event with nonzero status and no data, in its place in the stream.
+ * SS_CLASSIC_HFP_VOICE reports voice recognition: status 1 when it turns on
+ * (the Hands-Free unit's AT+BVRA=1 or the application's request), 0 when it
+ * turns off. With voice recognition the audio connection is open exactly while
+ * it is on; without it the audio connection opens with the service level
+ * connection. */
 struct ss_classic_event {
     enum ss_classic_event_type type;
     uint32_t status, restored;
@@ -139,6 +154,8 @@ struct ss_classic_peer {
     /* A2DP Source only. Match this exact advertised SBC endpoint format.
      * All zero selects any compatible endpoint. */
     uint8_t source_sbc_endpoint[4];
+    /* HFP AG only: SS_CLASSIC_HFP_WIDEBAND, SS_CLASSIC_HFP_VOICE_RECOGNITION. */
+    uint8_t hfp_features;
 };
 
 /* Start an outgoing Classic ACL and select a profile on the existing radio task.
@@ -175,7 +192,9 @@ size_t ss_classic_tx_mtu(void);
 /* For HID, send a report-protocol output report. For SPP, send one RFCOMM data
  * frame up to ss_classic_tx_mtu() bytes. For an A2DP source, send whole SBC
  * frames in the negotiated format. For AVRCP, send the operation byte and the
- * released flag. The owner copies the request before submission. TRANSMITTED
+ * released flag. For HFP with voice recognition, send one byte: 1 starts it
+ * (+BVRA: 1), 0 ends it (+BVRA: 0); SS_CLASSIC_HFP_VOICE reports the change,
+ * and there is no TRANSMITTED event. The owner copies the request before submission. TRANSMITTED
  * means transport retirement or an AVRCP response. Return 1 accepted, 0 busy,
  * -1 invalid or inactive. */
 int ss_classic_send(const void *, size_t bytes, uint64_t timeout_us);

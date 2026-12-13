@@ -18,7 +18,10 @@ int os_classic_hfp_init(struct bt_acl *, struct bt_security *,
 /* Other results follow bt_rfcomm_begin. */
 enum { BT_HFP_NO_ENDPOINT = 2 };
 int os_classic_hfp_open(struct bt_rfcomm *, struct bt_rfcomm_registry *,
-                       const struct bt_sdp *, uint8_t channel, uint64_t deadline);
+                       const struct bt_sdp *, uint8_t channel, unsigned features, uint64_t deadline);
+/* The application's voice recognition request (ss_classic_send): 1 queued, -1
+ * when the connection did not ask for voice recognition. */
+int os_classic_hfp_voice(unsigned on);
 int os_classic_hfp_service(void);
 int os_classic_hfp_pump(struct bt_rfcomm *);
 int os_classic_hfp_close(struct bt_rfcomm *, uint64_t deadline);

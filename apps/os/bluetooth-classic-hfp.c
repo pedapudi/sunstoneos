@@ -2,18 +2,40 @@
 #include "sunstone_stack_callbacks.h"
 #include "bluetooth-classic.h"
 #include "bluetooth-classic-hfp.h"
+#include "bt_msbc.h"
 #include "bt_sco.h"
 #include "bt_sdp.h"
 #include "bt_security.h"
 #include "owner-memory.h"
+#include <stdatomic.h>
+
+/* An HFP loss marker: a PCM event with this status and no data. */
+#define HFP_LOST 2u
 
 static struct hfp_worker {
     struct bt_hfp_ag ag;
     struct bt_sco sco;
     struct bt_security *security;
+    struct bt_msbc *msbc;
     int (*publish)(enum ss_classic_event_type, unsigned, unsigned, const void *, size_t);
-    uint64_t deadline, stream, progress, closing;
-    unsigned connected, retired;
+    uint64_t deadline, stream, progress, closing, next_silence;
+    /* voice: the state last reported; local_voice: the application's state
+     * for a Hands-Free unit without voice recognition, whose audio the
+     * application opens and closes itself (HFP section 4.11). */
+    unsigned connected, retired, features, voice, local_voice, announced, fallback;
+    /* Audio the application's full event queue could not take, as packets
+     * (CVSD) or frames (mSBC); the next PCM event is then a loss marker. */
+    unsigned dropped;
+    /* The receive position in the packet being decoded and the decoded frame
+     * not yet published (0 none, 1 PCM, 2 lost). */
+    size_t offset;
+    unsigned decoded;
+    uint8_t pcm[BT_MSBC_PCM];
+    /* The silence unit being sent; offset 0 starts a new one. */
+    uint8_t silence[BT_MSBC_FRAME];
+    unsigned silence_offset;
+    /* The application's voice recognition request: 0 none, 1 off, 2 on. */
+    _Atomic unsigned voice_request;
 } *hfp;
 
 static int current(void *context, const struct bt_h4_binding *binding, uint64_t generation,
@@ -52,15 +74,23 @@ int os_classic_hfp_init(struct bt_acl *acl, struct bt_security *security,
         .security = SS_STACK_BIND(bt_sco_binding.security, authorized), .context = hci,
     };
     if (bt_sco_init(&worker->sco, acl, &binding, storage, links, held) != 1) return -1;
+    /* The wideband codec exists when the controller can carry transparent
+     * eSCO (LMP features: eSCO link, page 0 byte 3 bit 7; transparent
+     * synchronous data, byte 2 bit 3), the bits bt_sco requires for mSBC. */
+    if ((hci->identity.features[2] & 8) && (hci->identity.features[3] & 0x80) &&
+        !(worker->msbc = bt_msbc_create()))
+        return -1;
     hfp = worker;
     return 1;
 }
 
 int os_classic_hfp_open(struct bt_rfcomm *serial, struct bt_rfcomm_registry *registry,
-                        const struct bt_sdp *discovery, uint8_t channel, uint64_t deadline)
+                        const struct bt_sdp *discovery, uint8_t channel, unsigned features,
+                        uint64_t deadline)
 {
     if (!hfp || discovery->service_uuid != BT_HFP_HANDS_FREE_SERVICE) return -1;
     hfp->deadline = deadline;
+    hfp->features = features;
     for (unsigned i = 0; i < discovery->records; ++i) {
         const struct bt_sdp_record *record = bt_sdp_record(discovery, i);
         if (!record || !record->matches_class) continue;
@@ -76,18 +106,101 @@ int os_classic_hfp_open(struct bt_rfcomm *serial, struct bt_rfcomm_registry *reg
     return BT_HFP_NO_ENDPOINT;
 }
 
+static int publish(enum ss_classic_event_type type, unsigned status, const void *data, size_t bytes)
+{
+    return SS_STACK_LOAD(classic_hfp.publish, hfp->publish)(type, status, 0, data, bytes);
+}
+
+/* Audio goes to the application or, when its queue is full, is dropped and
+ * counted: holding it would hold the controller's receive records, and with
+ * them the service level connection. 1 taken, 0 dropped, -1 fault. */
+static int audio(unsigned status, const void *data, size_t bytes)
+{
+    if (hfp->dropped) {
+        const int marked = SS_STACK_LOAD(classic_hfp.publish, hfp->publish)(SS_CLASSIC_HFP_PCM, HFP_LOST,
+                                                                            hfp->dropped, NULL, 0);
+        if (marked < 0) return -1;
+        if (!marked) return ++hfp->dropped, 0;
+        hfp->dropped = 0;
+    }
+    const int sent = publish(SS_CLASSIC_HFP_PCM, status, data, bytes);
+    if (sent < 0) return -1;
+    if (!sent) ++hfp->dropped;
+    return sent;
+}
+
+static const struct bt_sco_link *stream(void)
+{
+    for (unsigned i = 0; i < hfp->sco.link_count; ++i)
+        if (hfp->sco.links[i].generation == hfp->stream) return &hfp->sco.links[i];
+    return NULL;
+}
+
 static int receive(void)
 {
     const struct bt_sco_packet *packet = bt_sco_receive(&hfp->sco);
     if (!packet) return 0;
     if (packet->link != hfp->stream) return -1;
-    if (!hfp->closing) {
-        const int sent = SS_STACK_LOAD(classic_hfp.publish, hfp->publish)(SS_CLASSIC_HFP_PCM, packet->status, 0,
-                                      packet->bytes, packet->length);
-        if (sent != 1) return sent;
+    const struct bt_sco_link *link = stream();
+    if (!link) return -1;
+    if (!hfp->closing && link->phase == BT_SCO_OPEN) {
+        if (!hfp->announced) {
+            /* The rate of the PCM that follows, before the first of this audio connection. */
+            const int sent = publish(SS_CLASSIC_AUDIO_CONFIG, link->codec == 2 ? 16000u : 8000u, NULL, 0);
+            if (sent != 1) return sent;
+            hfp->announced = 1;
+        }
+        if (link->codec != 2) {
+            if (audio(packet->status, packet->bytes, packet->length) < 0) return -1;
+        } else {
+            for (;;) {
+                if (hfp->decoded && audio(hfp->decoded == 1 ? 0 : HFP_LOST, hfp->decoded == 1 ? hfp->pcm : NULL,
+                                          hfp->decoded == 1 ? BT_MSBC_PCM : 0) < 0)
+                    return -1;
+                hfp->decoded = 0;
+                if (hfp->offset == packet->length) break;
+                hfp->decoded = (unsigned)bt_msbc_receive(hfp->msbc, packet->bytes[hfp->offset++],
+                                                         packet->status, hfp->pcm);
+            }
+        }
     }
+    hfp->offset = 0;
     if (bt_sco_release_receive(&hfp->sco, packet->serial) != 1) return -1;
     ++hfp->progress;
+    return 1;
+}
+
+/* Uplink silence keeps the audio connection carrying valid speech frames in
+ * both directions while the application sends none (the headset library did
+ * the same): a 60-byte mSBC silence unit every 7.5 ms, or CVSD zero samples
+ * at their own rate. */
+static int release_sent(void)
+{
+    const struct bt_sco_packet *sent = bt_sco_result(&hfp->sco);
+    return sent && bt_sco_release_result(&hfp->sco, sent->serial) != 1 ? -1 : 0;
+}
+
+static int silence(const struct bt_sco_link *link)
+{
+    struct bt_sco *sco = &hfp->sco;
+    if (release_sent() < 0) return -1;
+    const uint64_t now = sco->acl->hci->transport.now;
+    if (link->phase != BT_SCO_OPEN || hfp->closing || now < hfp->next_silence || !sco->mtu) return 0;
+    const unsigned wide = link->codec == 2;
+    if (wide && !hfp->silence_offset) bt_msbc_silence(hfp->msbc, hfp->silence);
+    else if (!wide) for (unsigned i = 0; i < sizeof(hfp->silence); ++i) hfp->silence[i] = 0;
+    size_t bytes = wide ? BT_MSBC_FRAME - hfp->silence_offset : sizeof(hfp->silence);
+    if (bytes > sco->mtu) bytes = wide ? sco->mtu : sco->mtu & ~1u;
+    if (!bytes) return -1;
+    uint64_t serial;
+    const int r = bt_sco_send(sco, hfp->stream, hfp->silence + (wide ? hfp->silence_offset : 0), bytes,
+                              now + sco->acl->hci->command_timeout_us, &serial);
+    if (r != 1) return r;
+    if (wide && (hfp->silence_offset += (unsigned)bytes) < BT_MSBC_FRAME) return 1;
+    hfp->silence_offset = 0;
+    const uint64_t period = wide ? BT_MSBC_FRAME_US : bytes / 2 * 125u;
+    /* Keep the cadence; after a stall start it again from now. */
+    hfp->next_silence = hfp->next_silence + period > now ? hfp->next_silence + period : now + period;
     return 1;
 }
 
@@ -97,17 +210,56 @@ int os_classic_hfp_service(void)
     return bt_sco_service(&hfp->sco);
 }
 
+int os_classic_hfp_voice(unsigned on)
+{
+    if (!hfp || !(hfp->features & SS_CLASSIC_HFP_VOICE_RECOGNITION) || on > 1) return -1;
+    atomic_store_explicit(&hfp->voice_request, on + 1, memory_order_release);
+    return 1;
+}
+
+/* Open the audio connection: the codec is selected first when both sides
+ * negotiate codecs (mSBC when both have it, CVSD after an mSBC setup the
+ * controller refused), and a voice recognition activation reopens the slot
+ * its previous activation closed. 0 waits, 1 opened, -1 fault. */
+static int open_audio(struct bt_hfp_ag *ag, unsigned voice)
+{
+    if (ag->local_codecs && (ag->hf_features & 128)) {
+        const unsigned desired = !hfp->fallback && (ag->peer_codecs & 4) ? 2 : 1;
+        if (ag->selected_codec != desired) {
+            if (!ag->offered_codec && bt_hfp_ag_select_codec(ag, desired) < 0) return -1;
+            return 0;
+        }
+    }
+    hfp->announced = 0;
+    hfp->offset = hfp->decoded = hfp->silence_offset = 0;
+    hfp->next_silence = 0;
+    if (hfp->msbc) bt_msbc_resync(hfp->msbc);
+    /* An activation has two response intervals for the setup and its fallback;
+     * the audio of a session without voice recognition opens within the
+     * connection's own deadline, as before. */
+    const uint64_t deadline = hfp->sco.acl->hci->transport.now + 2 * hfp->sco.binding.response_timeout_us;
+    if (!hfp->stream)
+        return bt_sco_open(&hfp->sco, ag, 0, voice ? deadline : hfp->deadline, &hfp->stream) < 0 ? -1 : 1;
+    const struct bt_sco_link *link = stream();
+    if (link && link->phase == BT_SCO_CLOSED && link->codec == 2 && link->fallback_allowed)
+        return bt_sco_retry_cvsd(&hfp->sco, hfp->stream, deadline, &hfp->stream) == 1 ? 1 : -1;
+    return bt_sco_reopen(&hfp->sco, hfp->stream, deadline, &hfp->stream);
+}
+
 int os_classic_hfp_pump(struct bt_rfcomm *serial)
 {
     if (!hfp || serial->phase == BT_RFCOMM_OFF) return 0;
     struct bt_hfp_ag *ag = &hfp->ag;
+    const unsigned voice = (hfp->features & SS_CLASSIC_HFP_VOICE_RECOGNITION) != 0;
     if (ag->phase == BT_HFP_AG_OFF) {
         if (bt_rfcomm_pump(serial) < 0) return -1;
         if (serial->phase != BT_RFCOMM_OPEN || hfp->closing) return 0;
         static const uint8_t indicators[BT_HFP_AG_INDICATORS] = {0};
-        /* Basic CVSD needs no codec-negotiation or call-control feature. */
+        /* No telephony: codec negotiation for wideband speech and voice
+         * recognition activation are the only features offered. */
+        const unsigned codecs = hfp->msbc && (hfp->features & SS_CLASSIC_HFP_WIDEBAND) ? 6u : 0u;
         if (bt_hfp_ag_init(ag, serial, indicators, hfp->deadline,
-                           hfp->sco.acl->hci->command_timeout_us, 0, 0) != 1)
+                           hfp->sco.acl->hci->command_timeout_us, codecs, voice) != 1)
             return -1;
     }
     /* Keep the AG and its authenticated RFCOMM channel live until SCO retires. */
@@ -115,21 +267,55 @@ int os_classic_hfp_pump(struct bt_rfcomm *serial)
     if (hfp->closing) return receive() < 0 ? -1 : 0;
     if (ag->phase != BT_HFP_AG_READY)
         return ag->phase == BT_HFP_AG_INITIALIZING ? 0 : -1;
-    if (!hfp->stream) {
-        const int started = bt_sco_open(&hfp->sco, ag, 0, hfp->deadline, &hfp->stream);
-        return started < 0 ? -1 : 0;
-    }
-    /* This gateway attaches one audio stream to the selected ACL lifetime. */
-    const struct bt_sco_link *stream = &hfp->sco.links[0];
-    if (stream->phase == BT_SCO_CLOSED || stream->phase == BT_SCO_RETAINED) return -1;
-    if (stream->phase != BT_SCO_OPEN) return 0;
     if (!hfp->connected) {
-        const int announced = SS_STACK_LOAD(classic_hfp.publish, hfp->publish)(SS_CLASSIC_CONNECTED, 0, 0, NULL, 0);
+        const int announced = publish(SS_CLASSIC_CONNECTED, 0, NULL, 0);
         if (announced != 1) return announced;
         hfp->connected = 1;
         ++hfp->progress;
     }
-    return receive() < 0 ? -1 : 1;
+    const struct bt_sco_link *link = hfp->stream ? stream() : NULL;
+    if (hfp->stream && !link) return -1;
+    if (voice) {
+        /* Any activation is admitted while the service runs; audio the
+         * application does not take is dropped and marked (audio()). */
+        ag->voice_admit = 1;
+        const unsigned remote = (ag->hf_features & BT_HFP_AG_HF_VOICE) != 0;
+        const unsigned request = atomic_exchange_explicit(&hfp->voice_request, 0, memory_order_acq_rel);
+        if (request && !remote) hfp->local_voice = request - 1;
+        else if (request && request - 1 != ag->recognition) {
+            const int queued = bt_hfp_ag_voice(ag, request - 1);
+            if (queued < 0) return -1;
+            if (!queued) atomic_store_explicit(&hfp->voice_request, request, memory_order_release);
+        }
+        const unsigned active = remote ? ag->recognition : hfp->local_voice;
+        if (active != hfp->voice) {
+            const int sent = publish(SS_CLASSIC_HFP_VOICE, active, NULL, 0);
+            if (sent != 1) return sent;
+            hfp->voice = active;
+            ++hfp->progress;
+        }
+    }
+    const unsigned wanted = !voice || hfp->voice;
+    if (!link || (link->phase == BT_SCO_CLOSED && (link->local_closed || link->fallback_allowed))) {
+        /* A closed slot reopens only after this owner closed it, or for the
+         * CVSD retry, once its packets are released. */
+        if (receive() < 0 || release_sent() < 0) return -1;
+        if (!wanted) return 0;
+        if (link && link->fallback_allowed) hfp->fallback = 1;
+        return open_audio(ag, voice) < 0 ? -1 : 0;
+    }
+    if (link->phase == BT_SCO_CLOSED || link->phase == BT_SCO_RETAINED) return -1;
+    if (link->phase == BT_SCO_OPEN && !wanted) {
+        /* Recognition ended: close the audio connection once queued silence has gone. */
+        if (release_sent() < 0 || receive() < 0) return -1;
+        const struct bt_h4 *h4 = &hfp->sco.acl->hci->transport;
+        if (hfp->sco.active_tx < BT_SCO_PACKETS || h4->tx_offset < h4->tx_length) return 0;
+        return bt_sco_close(&hfp->sco, hfp->stream, hfp->sco.acl->hci->transport.now +
+                            2 * hfp->sco.binding.response_timeout_us) != 1 ? -1 : 0;
+    }
+    if (link->phase != BT_SCO_OPEN) return receive() < 0 ? -1 : 0;
+    if (silence(link) < 0 || receive() < 0) return -1;
+    return 1;
 }
 
 int os_classic_hfp_close(struct bt_rfcomm *serial, uint64_t deadline)
@@ -172,7 +358,7 @@ uint64_t os_classic_hfp_deadline(uint64_t until)
 {
     if (!hfp) return until;
     const struct bt_hfp_ag *ag = &hfp->ag;
-    const struct bt_sco_link *sco = &hfp->sco.links[0];
+    const struct bt_sco_link *sco = hfp->stream && stream() ? stream() : &hfp->sco.links[0];
     const uint64_t deadlines[] = {
         ag->phase == BT_HFP_AG_INITIALIZING ? ag->setup_deadline : 0,
         ag->phase == BT_HFP_AG_READY || ag->phase == BT_HFP_AG_INITIALIZING ? ag->line_deadline : 0,
@@ -180,6 +366,7 @@ uint64_t os_classic_hfp_deadline(uint64_t until)
             ag->response_deadline : 0,
         sco->phase != BT_SCO_OPEN && sco->phase != BT_SCO_CLOSED ? sco->deadline : 0,
         hfp->sco.refuse ? hfp->sco.refuse_deadline : 0,
+        sco->phase == BT_SCO_OPEN && !hfp->closing ? hfp->next_silence + 1 : 0,
     };
     for (unsigned i = 0; i < sizeof(deadlines) / sizeof(*deadlines); ++i)
         if (deadlines[i] && deadlines[i] < until) until = deadlines[i];

@@ -381,7 +381,8 @@ if(SUNSTONE_A733_OS_CLASSIC_PROFILES)
   list(APPEND os_added apps/os/bluetooth-classic.c apps/os/bluetooth-classic-audio.c
     apps/os/bluetooth-classic-hfp.c
     drivers/bluetooth/bt_hid_host.c drivers/bluetooth/bt_spp.c
-    drivers/bluetooth/bt_classic_inquiry.c drivers/bluetooth/bt_avdtp.c drivers/bluetooth/bt_avrcp.c)
+    drivers/bluetooth/bt_classic_inquiry.c drivers/bluetooth/bt_avdtp.c drivers/bluetooth/bt_avrcp.c
+    drivers/bluetooth/bt_msbc.c)
   list(APPEND os_external_inputs
     "${os_root}/apps/os/bluetooth-classic.h" "${os_root}/apps/os/bluetooth-classic-audio.h"
     "${os_root}/apps/os/bluetooth-classic-hfp.h"
@@ -614,7 +615,7 @@ foreach(service audio headset gpu npu radio video-core video-decode video-encode
     elseif(service STREQUAL "headset" AND source MATCHES "/(apps/os/headset\\.c|apps/bluetooth/|drivers/bluetooth/|drivers/uart/a733_uart_platform|bluetooth/|sbc/)")
       # The radio station's Bluetooth controller service keeps its transport and LE protocols in the core.
       # Classic radio profiles also use these workers directly. The headset links the shared core in that build.
-      if(SUNSTONE_A733_OS_CLASSIC_PROFILES AND source MATCHES "/(drivers/bluetooth/bt_(acl|security|l2cap|sdp|rfcomm|hid_host|spp|classic_inquiry|sdp_server|avdtp|avrcp|hfp_ag|sco)|bluetooth/zephyr-(ssp|keys_br|security-level))\\.c$")
+      if(SUNSTONE_A733_OS_CLASSIC_PROFILES AND source MATCHES "/(drivers/bluetooth/bt_(acl|security|l2cap|sdp|rfcomm|hid_host|spp|classic_inquiry|sdp_server|avdtp|avrcp|hfp_ag|sco|msbc)|bluetooth/zephyr-(ssp|keys_br|security-level)|sbc/sbc(_primitives)?)\\.c$")
         continue()
       endif()
       if(NOT (SUNSTONE_A733_OS_RADIO_SCAN AND source MATCHES "/drivers/bluetooth/(bt_(h4|hci|le|le_security|unique|gatts?|smp|smp_crypto)|sunstone_(ble_bonds|hogp))\\.c$"))
@@ -865,6 +866,13 @@ if(SUNSTONE_A733_HW_FACTS)
 endif()
 if(os_include_dirs)
   target_include_directories(sunstone-a733-os-core PRIVATE ${os_include_dirs})
+endif()
+if(SUNSTONE_A733_OS_CLASSIC_PROFILES)
+  # The HFP gateway's wideband codec (drivers/bluetooth/bt_msbc.c) and its pinned libsbc are in the core with the
+  # other Classic workers.
+  target_include_directories(sunstone-a733-os-core PRIVATE "${SUNSTONE_BT_SBC_DIR}")
+  set_source_files_properties(${os_sbc_sources} TARGET_DIRECTORY sunstone-a733-os-core
+    PROPERTIES COMPILE_DEFINITIONS SBC_HIGH_PRECISION=1)
 endif()
 target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/network/lwip" "${lwip_port_headers}" "${os_lwip}/include")
 # lwIP's own warnings are not this repository's (checks/net-task.py builds it the same way).

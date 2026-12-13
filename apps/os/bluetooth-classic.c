@@ -3,6 +3,7 @@
 #include "bluetooth-classic.h"
 #include "bluetooth-classic-audio.h"
 #include "bluetooth-classic-hfp.h"
+#include "bt_msbc.h"
 #include "bt_hid_host.h"
 #include "bt_classic_inquiry.h"
 #include "bt_security.h"
@@ -187,7 +188,8 @@ static int enqueue(enum ss_classic_event_type type, unsigned status, unsigned re
         size_t tx_mtu = classic.profile == SS_CLASSIC_HID ? SS_CLASSIC_L2CAP_MTU - 1 :
             classic.profile == SS_CLASSIC_SPP ? classic.serial.mtu :
             classic.profile == SS_CLASSIC_A2DP_SOURCE ? d->payload_bytes :
-            classic.profile == SS_CLASSIC_AVRCP ? 2u : 0u;
+            classic.profile == SS_CLASSIC_AVRCP ? 2u :
+            classic.profile == SS_CLASSIC_HFP_AG && (classic.peer.hfp_features & SS_CLASSIC_HFP_VOICE_RECOGNITION) ? 1u : 0u;
         if (tx_mtu > d->payload_bytes) tx_mtu = d->payload_bytes;
         atomic_store_explicit(&classic.tx_mtu, tx_mtu, memory_order_release);
         atomic_store_explicit(&classic.accepting_io, tx_mtu != 0, memory_order_release);
@@ -484,7 +486,7 @@ static int open_profile(void)
         }
     } else if (classic.profile == SS_CLASSIC_HFP_AG) {
         r = os_classic_hfp_open(&classic.serial, &classic.registry, s,
-                                classic.peer.hfp_rfcomm_channel, classic.operation_by);
+                                classic.peer.hfp_rfcomm_channel, classic.peer.hfp_features, classic.operation_by);
         if (r == BT_HFP_NO_ENDPOINT) {
             close_connecting(classic.acl.hci->transport.now, SS_CLASSIC_PROFILE_REFUSED);
             return 1;
@@ -666,6 +668,12 @@ static int send_output(void)
         const size_t bytes = classic.output_bytes + (classic.profile == SS_CLASSIC_A2DP_SOURCE ?
             SS_CLASSIC_AUDIO_HEADER : 0);
         const int r = os_classic_audio_send(p, bytes, classic.output_by);
+        if (r == 1) atomic_store_explicit(&classic.output_pending, 0, memory_order_release);
+        return r;
+    }
+    if (os_classic_hfp_selected() && classic.profile == SS_CLASSIC_HFP_AG) {
+        /* A voice recognition request; SS_CLASSIC_HFP_VOICE reports its effect. */
+        const int r = os_classic_hfp_voice(p[1]);
         if (r == 1) atomic_store_explicit(&classic.output_pending, 0, memory_order_release);
         return r;
     }
@@ -1097,6 +1105,9 @@ static int connect_request(const struct ss_classic_peer *peer, enum ss_classic_p
         (peer->accept_hid_channels && (profile != SS_CLASSIC_HID || d->channels < 3)) ||
         !os_classic_audio_endpoint_valid(profile, peer->source_sbc_endpoint) ||
         peer->hfp_rfcomm_channel > 30 || (peer->hfp_rfcomm_channel && profile != SS_CLASSIC_HFP_AG) ||
+        (peer->hfp_features & ~(SS_CLASSIC_HFP_WIDEBAND | SS_CLASSIC_HFP_VOICE_RECOGNITION)) ||
+        (peer->hfp_features && profile != SS_CLASSIC_HFP_AG) ||
+        ((peer->hfp_features & SS_CLASSIC_HFP_WIDEBAND) && d->payload_bytes < BT_MSBC_PCM) ||
         peer->minimum_security < 2 || peer->minimum_security > 3 || peer->pin[16])
         return -1;
     if (atomic_load_explicit(&classic.request, memory_order_acquire) != NO_REQUEST) return 0;
@@ -1165,7 +1176,7 @@ int ss_classic_send(const void *data, size_t length, uint64_t timeout)
     if (atomic_load_explicit(&classic.output_pending, memory_order_acquire)) return 0;
     const size_t tx_mtu = atomic_load_explicit(&classic.tx_mtu, memory_order_acquire);
     if (!data || !length || !timeout || length > os_classic_declaration->payload_bytes ||
-        length > tx_mtu)
+        length > tx_mtu || (classic.profile == SS_CLASSIC_HFP_AG && *(const uint8_t *)data > 1))
         return -1;
     classic.output_bytes = length;
     classic.output_by = limit(sunstone_deadline_now_us(), timeout);

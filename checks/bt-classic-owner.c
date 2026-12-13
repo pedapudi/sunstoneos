@@ -4,6 +4,9 @@
 
 SS_BLUETOOTH_CLASSIC_PROFILES_TX(1, 2, 1, SS_CLASSIC_HID | SS_CLASSIC_SPP, 2, 12, 64);
 
+/* This owner declares no HFP gateway; the send path still names its voice request. */
+int os_classic_hfp_voice(unsigned on) { (void)on; return -1; }
+
 static struct bt_hci controller;
 static unsigned notice, refusal, secure;
 static struct bt_acl_link page;
