@@ -613,13 +613,15 @@ static void expect_steps(const unsigned *domains,size_t count)
     assert(a733_cpu_clock_poll(&cpu)==A733_CPU_CLOCK_READY);
 }
 
-/* The vendor dsufreq rule in every state the close passes through: the DSU at most three quarters of the faster
- * cluster, rounded down to 26 MHz, and at least 910 MHz while CPU-B runs at 1488 MHz or more. */
+/* The vendor dsufreq rule in every state the close passes through while the DSU is above boot0's 780 MHz: at most
+ * three quarters of the faster cluster, rounded down to 26 MHz, and at least 910 MHz while CPU-B runs at 1488 MHz or
+ * more. A DSU at or below 780 MHz is boot0's own state, which the close returns to (boot0 leaves it above the 754 MHz
+ * cap of its 1014 MHz clusters). */
 static void dsu_rule(void)
 {
     const uint64_t l=rate(A733_CPU_LITTLE),b=rate(A733_CPU_BIG),s=rate(A733_CPU_DSU);
     uint64_t cap=(l>b ? l : b)*3u/4u;cap-=cap%26000000u;
-    assert(s<=cap && (b<1488000000u || s>=910000000u));
+    assert((s<=cap || s<=780000000u) && (b<1488000000u || s>=910000000u));
 }
 /* Run a733_cpu_clock_close to READY: each step completes, keeps every rate covered and the vendor DSU rule, consumes no
  * change and releases its leases. steps lists the clock steps' domains in order (a settle is 3 + its cluster). */
@@ -846,13 +848,13 @@ static void close_cases(void)
     cm.count=cm.writes=0;
     close_expect(0,0,0);
     assert(!cm.writes && !cm.count);
-    /* Nothing raised, card boot words (boot0: CPU-L and CPU-B at 1014 MHz, the DSU at 780 MHz): the DSU goes to the
-     * rule's 598 MHz, with no voltage write. Its step reads DCDC5, so only DCDC3 is read by a settle. */
-    static const unsigned card[]={A733_CPU_DSU,3u+A733_CPU_BIG};
+    /* Nothing raised, card boot words (boot0: CPU-L and CPU-B at 1014 MHz, the DSU at 780 MHz): boot0's state is the
+     * close's target, so no clock step; each rail is read once and needs no write. */
+    static const unsigned card[]={3u+A733_CPU_LITTLE,3u+A733_CPU_BIG};
     setup(0x00000496,4,30,30,30,&top);*word(PLL(0))=L0(39);*word(SEL(0))=0x03000000;
     assert(heat(50000)==A733_THERMAL_NORMAL);
     close_expect(card,2,0);
-    expect_rates(1014,1014,598,800,800);
+    assert(!cm.writes);expect_rates(1014,1014,780,800,800);
     /* Rails left raised by an earlier image (a watchdog reset does not reset the PMIC) and read at inspection: the
      * close lowers both to 800 mV whatever was read first. */
     setup(0x00000496,4,50,55,30,&top);*word(PLL(0))=L0(39);*word(SEL(0))=0x03000000;
@@ -862,9 +864,8 @@ static void close_cases(void)
         assert(run(400)==A733_CPU_CLOCK_COMPLETE);
     }
     assert(cpu.inherited==3 && cpu.rail_uv[0]==1000000 && cpu.rail_uv[1]==1050000);
-    static const unsigned raised[]={A733_CPU_DSU,3u+A733_CPU_LITTLE,3u+A733_CPU_BIG};
-    close_expect(raised,3,2);
-    expect_rates(1014,1014,598,800,800);
+    close_expect(card,2,2);
+    expect_rates(1014,1014,780,800,800);
     /* A CPU-B-only grant is never coordinated and has no authority over the DSU: CPU-B goes straight to its boot point
      * with boot0's 780 MHz DSU above the 754 MHz cap, and CPU-L's rail is not this session's. */
     const struct a733_cpu_clock_grant big_only={77,2,{0,2002},2,0};
@@ -904,7 +905,7 @@ static void close_cases(void)
     close_expect(0,0,0);
     expect_rates(494,1014,494,800,800);
     puts("PASS close: top points (also at CRITICAL) in 3 steps, DSU above every cap, fast CPU-B over the 910 MHz floor, "
-        "nothing raised from FEL and card boot words, rails raised by an earlier image, a CPU-B-only grant, an inherited "
+        "nothing raised from FEL and card boot words (no clock step), rails raised by an earlier image, a CPU-B-only grant, an inherited "
         "raised CPU-L and a raise in flight; every case at 1014/1014 MHz with both rails at 800 mV and no change used");
 }
 int main(int argc,char **argv)

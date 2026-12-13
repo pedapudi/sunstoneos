@@ -173,11 +173,14 @@ enum a733_cpu_clock_status a733_cpu_clock_request(struct a733_cpu_clock *,
     enum a733_cpu_domain,uint32_t mhz,uint64_t deadline);
 /* Owner task, at a stop. Sets closing, which refuses every later request, ends
  * automatic thermal work and lets a transition in flight lower but not raise.
- * Once idle, each call reads the live rates and starts one step toward the
- * boot points of the granted domains: CPU-B and CPU-L at 1014 MHz and the DSU
- * (with a CPU-L grant) at a733_cpu_clock_dsu_top(bin, 1014, 1014), 598 MHz in
- * bin 4, all 800 mV points. It only lowers; a domain at or below its point is
- * left as it is. The order keeps the DSU within the vendor dsufreq rule at every
+ * Once idle, each call reads the live rates and starts one step back to
+ * boot0's state for what the session raised above it: CPU-B and CPU-L to
+ * 1014 MHz and, with a CPU-L grant, a DSU above boot0's 780 MHz to
+ * a733_cpu_clock_dsu_top(bin, 1014, 1014), 598 MHz in bin 4, which the
+ * cluster lowerings need under the cap; all are 800 mV points. It only
+ * lowers; a domain at or below its point, and a DSU at or below 780 MHz, are
+ * left as they are, so a session that raised nothing gets no clock step. While
+ * the DSU is raised the order keeps it within the vendor dsufreq rule at every
  * step: CPU-B first when the DSU fits the cap that CPU-B's boot point leaves,
  * otherwise the DSU first (not below 910 MHz while CPU-B is at 1488 MHz or
  * more, with CPU-B then stepping to 1404 MHz), CPU-L last. A lowering writes

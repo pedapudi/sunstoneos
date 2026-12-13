@@ -181,13 +181,17 @@ chip to the next image, which expects boot0's CPU-B point
 at speed. The call sets the driver closing: requests are refused, automatic
 thermal work stops, and a transition in flight may finish a lowering but not
 a raise. Once the driver is idle, each call reads the live rates and starts
-one lowering toward the boot points: CPU-B and CPU-L at 1014 MHz, boot0's
-point and 800 mV in every bin, and, with a CPU-L grant, the DSU at
-`a733_cpu_clock_dsu_top(bin, 1014, 1014)`, 598 MHz on bin 4 (the vendor
-rule gives 754 MHz, which is not a DSU row).
+one lowering of what the session raised above boot0's state: CPU-B and
+CPU-L to 1014 MHz, boot0's point and 800 mV in every bin, and, with a CPU-L
+grant, a DSU above boot0's 780 MHz. A raised DSU goes to
+`a733_cpu_clock_dsu_top(bin, 1014, 1014)`, 598 MHz on bin 4, below boot0's
+780 MHz, because the cluster lowerings need it under the cap (the vendor
+rule gives 754 MHz, which is not a DSU row). A DSU at or below 780 MHz is
+left alone: boot0's own state, 780 MHz beside two 1014 MHz clusters, is
+26 MHz above that cap, and it is where the close returns to.
 
-The order keeps the DSU within the vendor dsufreq rule in every
-intermediate state (`sunxi-dsufreq.c` lines 284–291 and 316–323): CPU-B
+While the DSU is raised, the order keeps it within the vendor dsufreq rule
+in every intermediate state (`sunxi-dsufreq.c` lines 284–291 and 316–323): CPU-B
 first when the DSU fits the cap that CPU-B's boot point leaves, as cpufreq
 lowers one cluster at a time; otherwise the DSU first, as dsufreq lowers it
 before the cluster that bounds it (`cpufreq-dt.c` lines 85–109), but not
@@ -201,9 +205,8 @@ the one its cluster's rate needs, as `a733_cpu_clock_settle` does: a rail
 left raised by a raise that expired after its voltage write, or by an earlier
 image (a watchdog reset does not reset the PMIC), ends at 800 mV. A rail the
 owner never read is read once. The close compares live rates and only lowers:
-a session that raised nothing writes no clock and no rail at 800 mV, and a
-card-boot session, whose DSU boot0 left at 780 MHz, gets one DSU step to
-598 MHz. The close consumes no change and is permitted at every thermal
+a session that raised nothing, from FEL or card-boot words, gets no clock
+step and writes no rail that is already at 800 mV. The close consumes no change and is permitted at every thermal
 level, including CRITICAL, because a lowering only reduces heat. Every step
 must complete: an expired or refused step fails the stop rather than return
 with a rail between two voltages.
@@ -551,7 +554,8 @@ PLL write while that cluster's mux selects the PLL. Its cases cover:
   driver;
 - the close from the top points (also at CRITICAL), from a DSU above every
   cap, from a fast CPU-B held by the DSU's 910 MHz floor, from THROTTLE's
-  intermediate point, from FEL and card-boot words with nothing raised, with
+  intermediate point, from FEL and card-boot words with nothing raised (no
+  clock step, the card-boot DSU kept at 780 MHz), with
   rails raised by an earlier image, for a CPU-B-only grant, for an inherited
   raised CPU-L and with a raise in flight: every state within the vendor DSU
   rule and covered by its rail, no change consumed, both rails at 800 mV;

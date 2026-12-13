@@ -47,6 +47,7 @@
 #define LOW_DSU_MHZ 910u
 #define FAST_B_MHZ 1488u /* Vendor dsufreq BIG_CORE_THRESHOLD_EXT. */
 #define BOOT_MHZ 1014u /* boot0's CPU-L and CPU-B point, 800 mV in every bin: the close's cluster target. */
+#define BOOT_DSU_MHZ 780u /* boot0's DSU point (ddr-entry.S), 800 mV in every bin: the close's DSU target. */
 enum { USER, LOWER, RESTORE }; /* Who started the transition. */
 enum { S_IDLE,S_CLOCK,S_RAIL,S_INSPECT,S_READ,S_VOLTAGE,S_WRITTEN,S_SETTLE,S_PARK,S_UPDATE,
     S_LOCK,S_UNPARK,S_RELEASE };
@@ -425,26 +426,29 @@ enum a733_cpu_clock_status a733_cpu_clock_settle(struct a733_cpu_clock *c,enum a
     enum a733_cpu_clock_status r=start(c,cluster,0,deadline,USER);
     c->settling=1;return r;
 }
-/* The close's next lowering of a granted domain toward boot0's cluster point and the DSU point that the vendor dsufreq
- * rule gives for it, in an order that keeps every intermediate state within that rule: the DSU at most three quarters
- * of the faster cluster rounded down to 26 MHz, and at least 910 MHz while CPU-B runs at 1488 MHz or more
- * (sunxi-dsufreq.c lines 284-291 and 316-323). CPU-B goes first when the DSU fits the cap that CPU-B's boot point
- * leaves, as cpufreq lowers one cluster at a time. Otherwise the DSU steps down first, as dsufreq lowers it before the
- * cluster that bounds it (cpufreq-dt.c lines 85-109); held at 910 MHz by a fast CPU-B, CPU-B steps to 1404 MHz, whose
- * cap still covers 910. CPU-L goes last, with the DSU at its target. A domain at or below its target is left alone, and
- * without a CPU-L grant the DSU is not this session's to change. 1: *domain and *mhz name the step; 0: nothing to lower;
- * -1: no step can be planned. */
+/* The close's next lowering. It lowers only what the session raised above boot0's state: CPU-L and CPU-B to 1014 MHz,
+ * and the DSU only when it is above boot0's 780 MHz. A raised DSU then goes below 780 MHz, to the point the vendor
+ * dsufreq rule gives for both clusters at 1014 MHz (598 MHz in bin 4), because the cluster lowerings need it under the
+ * cap; a DSU at or below 780 MHz is left alone, since boot0's own state is where the close returns to. While the DSU is
+ * raised, the order keeps every intermediate state within the vendor rule: the DSU at most three quarters of the faster
+ * cluster rounded down to 26 MHz, and at least 910 MHz while CPU-B runs at 1488 MHz or more (sunxi-dsufreq.c lines
+ * 284-291 and 316-323). CPU-B goes first when the DSU fits the cap that CPU-B's boot point leaves, as cpufreq lowers one
+ * cluster at a time. Otherwise the DSU steps down first, as dsufreq lowers it before the cluster that bounds it
+ * (cpufreq-dt.c lines 85-109); held at 910 MHz by a fast CPU-B, CPU-B steps to 1404 MHz, whose cap still covers 910.
+ * CPU-L goes last. A session that raised nothing gets no step. Without a CPU-L grant the DSU is not this session's to
+ * change. 1: *domain and *mhz name the step; 0: nothing to lower; -1: no step can be planned. */
 static int close_step(unsigned clusters,unsigned bin,const uint32_t mhz[A733_CPU_DOMAINS],unsigned *domain,uint32_t *to)
 {
     const unsigned dsu_owned=!!(clusters&BIT(A733_CPU_LITTLE)),big_owned=!!(clusters&BIT(A733_CPU_BIG));
-    const uint32_t dsu_to=dsu_owned ? a733_cpu_clock_dsu_top(bin,BOOT_MHZ,BOOT_MHZ) : 0;
-    if(dsu_owned && !dsu_to)return -1;
+    const unsigned dsu_raised=dsu_owned && mhz[A733_CPU_DSU]>BOOT_DSU_MHZ;
+    const uint32_t dsu_to=dsu_raised ? a733_cpu_clock_dsu_top(bin,BOOT_MHZ,BOOT_MHZ) : 0;
+    if(dsu_raised && !dsu_to)return -1;
     const uint64_t dsu_hz=(uint64_t)mhz[A733_CPU_DSU]*1000000u;
     if(big_owned && mhz[A733_CPU_BIG]>BOOT_MHZ &&
-       (!dsu_owned || dsu_hz<=dsu_cap((uint64_t)mhz[A733_CPU_LITTLE]*1000000u,(uint64_t)BOOT_MHZ*1000000u))) {
+       (!dsu_raised || dsu_hz<=dsu_cap((uint64_t)mhz[A733_CPU_LITTLE]*1000000u,(uint64_t)BOOT_MHZ*1000000u))) {
         *domain=A733_CPU_BIG;*to=BOOT_MHZ;return 1;
     }
-    if(dsu_owned && mhz[A733_CPU_DSU]>dsu_to) {
+    if(dsu_raised) {
         if(mhz[A733_CPU_BIG]<FAST_B_MHZ){*domain=A733_CPU_DSU;*to=dsu_to;}
         else if(mhz[A733_CPU_DSU]>LOW_DSU_MHZ){*domain=A733_CPU_DSU;*to=LOW_DSU_MHZ;}
         else if(big_owned){*domain=A733_CPU_BIG;*to=LOW_B_MHZ;}
