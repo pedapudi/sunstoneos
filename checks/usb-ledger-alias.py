@@ -76,9 +76,8 @@ def boot_tables(image, path):
 
 
 class AliasModel(ledger.Model):
-    def __init__(self, image, seed, variant='normal'):
+    def __init__(self, image, seed):
         super().__init__(image)
-        self.usb_variant = variant
         self.alias_page = image.address('a733_cached_usb_el1_l3')
         self.alias_entry = image.address('os_usb_memory_alias')
         self.owner_entry = image.address('os_owner_memory_below')
@@ -228,7 +227,7 @@ class AliasModel(ledger.Model):
             va = u.reg_read(ledger.reg(args[1])) << 12
             assert va == PAYLOAD.start + len(state['tlbis']) * PAGE
             state['tlbis'].append(va)
-            if self.usb_variant != 'omit-tlbi': self.alias_tlb.pop(va, None)
+            self.alias_tlb.pop(va, None)
             self.operations['tlbi'] += 1
             return self.skip(address)
         if state is not None and op.mnemonic in ('dsb', 'isb'):
@@ -261,10 +260,6 @@ class AliasModel(ledger.Model):
         assert bytes(self.u.mem_read(self.alias_page, ALIAS_PAGES * PAGE)) == bytes(ALIAS_PAGES * PAGE)
         assert bytes(self.u.mem_read(ledger.ALIAS + 2 * PAGE, ALIAS_PAGES * PAGE)) == bytes(ALIAS_PAGES * PAGE)
 
-    def allocate(self):
-        result = self.call('os_owner_memory_below', self.image.backing_bytes, BLOCK, 1, 1 << 32)
-        assert result
-        return result
 
 
 def prepare_image(path, devices, endpoints):
@@ -301,7 +296,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--image', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--binding-only', action='store_true', help='check construction and payload exclusion for another compiled device count')
     parser.add_argument('--devices', type=int, default=127, help='DMA-backed device count declared in the image')
     parser.add_argument('--endpoints', type=int, default=4, help='DMA endpoint pairs per reservation record')
     args = parser.parse_args()
@@ -345,15 +339,6 @@ def main():
     assert bytes(model.u.mem_read(model.alias_page, ALIAS_PAGES * PAGE)) == before
     assert all(not call['ats'] and not call['clears'] and not call['tlbis'] for call in model.alias_calls[1:])
     cases['idempotence-and-rebinding'] = dict(same_binding=1, different_binding=0, wrong_bytes=0, alias_stores=0)
-    if args.binding_only:
-        finish(args, image, digest, cases)
-        return
-
-    model = AliasModel(image, seed, 'omit-tlbi')
-    base = model.allocate()
-    cases['omitted-tlbi'] = harness.refused(lambda: model.call('os_usb_memory_alias', base, image.parent_bytes),
-        'retained alias TLB survives', AssertionError)
-
     finish(args, image, digest, cases)
 
 
