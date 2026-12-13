@@ -20,7 +20,7 @@ Pass the selected decoder with `--decoder` and reserve its output with
 | 3 | Two simultaneous LE links with a native peripheral and `tools/bluetooth_peer.py`. Use the decoder's CLI to prepare both board inputs. Run the native peripheral with selector 1 and the same decoder. | `le_links_host.py` | 160 test board, 320 native peer |
 | 4 | Classic HID or serial transfer with `tools/bluetooth_classic_peer.py` | `classic_host.py` | 96 basic exchange, 960 serial stream |
 | 5 | A2DP source or sink, or AVRCP media control, with `tools/bluetooth_audio_peer.py` | `classic_audio_host.py` | 80 |
-| 6 | HFP gateway and SCO tone capture with `tools/bluetooth_hfp_peer.py` | `classic_hfp_host.py` | 56 |
+| 6 | HFP gateway and SCO tone capture with `tools/bluetooth_hfp_peer.py` | `classic_hfp_host.py` | 128 |
 | 7 | LE timing and stream measurement with the LE peer tools | `host.py` for central, `peripheral_exact_host.py` for the exact-interval peripheral | 712 measured central, 776 streamed central, 872 exact-interval central, 400 exact-interval peripheral |
 
 The application reads the selector after the OS authenticates the session

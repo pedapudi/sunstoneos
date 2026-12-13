@@ -6,10 +6,18 @@ Without options it sends CVSD. --msbc FILE (tools/bluetooth_msbc_tone.py)
 offers codec negotiation with mSBC and sends those frames over transparent
 eSCO when the gateway selects it. --voice offers voice recognition and
 starts two activations with AT+BVRA=1; the board ends the first (+BVRA: 0)
-and the second by disconnecting."""
+and the second by disconnecting.
+
+--reconnect ends the connection three times, each after the board's capture,
+and checks that the gateway gets the hands-free unit back: (a) the adapter
+loses the link without a disconnection and the gateway pages it back; (b) the
+adapter also stays unreachable (not connectable) for a while and the gateway
+keeps paging; (c) the unit releases the connection, which the gateway does
+not page after, and connects to the gateway itself. The board disconnects
+after the fourth capture."""
 
 import argparse
-from errno import ECONNRESET, ENOPROTOOPT, ENOTCONN, EPIPE
+from errno import EAGAIN, ECONNRESET, EINPROGRESS, ENOPROTOOPT, ENOTCONN, EPIPE
 import json
 import math
 from pathlib import Path
@@ -22,8 +30,8 @@ import uuid
 import dbus
 
 from bluetooth_central import METHOD_SECONDS
-from bluetooth_classic_peer import ClassicPeer
-from bluetooth_hid_peer import ADAPTER, FixtureError, publish_input
+from bluetooth_classic_peer import BT_SECURITY_MEDIUM, ClassicPeer
+from bluetooth_hid_peer import ADAPTER, DEVICE, FixtureError, publish_input
 from bluetooth_peer import GLib, signal_add
 
 SAMPLE_RATE, TONE_HZ = 8000, 500
@@ -49,6 +57,30 @@ MSBC_FRAME, MSBC_UNIT, MSBC_PERIOD_NS = 57, 60, 7500000
 # The board captures 32 tone periods per activation: 64 ms at either rate.
 CAPTURE_SECONDS = 32 / TONE_HZ
 RX_END = GLib.IO_HUP | GLib.IO_ERR | GLib.IO_NVAL
+# Linux include/uapi/linux/rfkill.h: struct rfkill_event and its codes.
+RFKILL_EVENT = struct.Struct('=IBBBB')
+RFKILL_TYPE_BLUETOOTH, RFKILL_OP_CHANGE = 2, 2
+# The board keeps the controller defaults of Core 5.4 Vol 4 Part E sections
+# 6.21 and 6.6: it notices a lost link after 20 s and gives up a page after
+# 5.12 s. Its longest backoff step is 64 s (BlueZ plugins/policy.c, cited in
+# apps/os/bluetooth-classic.c). One reconnection fits within their sum plus
+# a few method timeouts for teardown, security and the service level.
+SUPERVISION_SECONDS, PAGE_SECONDS, BACKOFF_SECONDS = 20, 5.12, 64
+RECONNECT_SECONDS = SUPERVISION_SECONDS + BACKOFF_SECONDS + PAGE_SECONDS + 6 * METHOD_SECONDS
+# Each outage starts once the board has had more than its capture: the peer
+# sends this much audio. The adapter then stays off long enough for its
+# controller to stop answering. In (b) the adapter stays unreachable after
+# power-on; the gateway's first pages (1, 2 and 4 s after its failures, each
+# up to a page timeout) fall inside the window. In (c) the peer waits this
+# long before it connects, to see that the gateway does not page.
+AUDIO_HOLD_SECONDS, OFF_SECONDS, UNREACHABLE_SECONDS, RELEASED_SECONDS = 1, 3, 45, 10
+RECONNECTS = ('link-loss', 'unreachable', 'incoming')
+# Core 5.4 Vol 3 Part B sections 4.7 and 4.8: ServiceSearchAttributeRequest
+# and its response, the HFP AG class (Assigned Numbers), the protocol
+# descriptor list (0x0004) and the RFCOMM UUID followed by its uint8 channel.
+SDP_PSM, SDP_SEARCH_ATTRIBUTE, SDP_SEARCH_ATTRIBUTE_RESPONSE = 1, 0x06, 0x07
+SDP_AG_QUERY = bytes((0x35, 3, 0x19, 0x11, 0x1f, 0x04, 0x00, 0x35, 3, 0x09, 0x00, 0x04, 0))
+SDP_RFCOMM_CHANNEL = bytes((0x19, 0x00, 0x03, 0x08))
 
 
 def service_record(service, channel):
@@ -75,6 +107,7 @@ class HandsFreePeer(ClassicPeer):
         self.codec = 1     # CVSD until the gateway selects another codec
         self.msbc = args.msbc.read_bytes() if getattr(args, 'msbc', None) else None
         self.voice = bool(getattr(args, 'voice', False))
+        self.reconnect = bool(getattr(args, 'reconnect', False))
         if self.msbc is not None and (not self.msbc or len(self.msbc) % (4 * MSBC_FRAME)):
             raise FixtureError('hfp-msbc-file')
 
@@ -253,11 +286,12 @@ class HandsFreePeer(ClassicPeer):
             connection.close()
             raise
 
-    def transmit(self, connection, mtu, channel):
+    def transmit(self, connection, mtu, channel, hold=False):
         # CVSD: each write carries one 3 ms interval of signed 16-bit samples
         # (SCO_OPTIONS reports a transport capacity). mSBC: each 7.5 ms one
         # 60-byte H2 unit, in writes no larger than the capacity. The control
-        # channel is read meanwhile for the gateway's +BVRA: 0.
+        # channel is read meanwhile for the gateway's +BVRA: 0. With hold, the
+        # audio stays open after the capture time for the caller to end.
         wide = self.codec == 2
         if not wide and mtu < PCM_PACKET_BYTES:
             raise FixtureError('hfp-sco-mtu')
@@ -361,8 +395,15 @@ class HandsFreePeer(ClassicPeer):
         lines = GLib.io_add_watch(channel.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN | RX_END, control)
         try:
             send()
-            audio_end = time.monotonic() + CAPTURE_SECONDS + 2 * METHOD_SECONDS
-            self.wait(lambda: bool(terminal), 'hfp-sco-close', min(self.deadline, audio_end))
+            if hold:
+                audio_end = time.monotonic() + CAPTURE_SECONDS + AUDIO_HOLD_SECONDS
+                self.wait(lambda: bool(terminal) or time.monotonic() >= audio_end, 'hfp-sco-hold',
+                          min(self.deadline, audio_end + 1))
+                if not terminal:
+                    terminal.append(None)
+            else:
+                audio_end = time.monotonic() + CAPTURE_SECONDS + 2 * METHOD_SECONDS
+                self.wait(lambda: bool(terminal), 'hfp-sco-close', min(self.deadline, audio_end))
         finally:
             if timer is not None:
                 GLib.source_remove(timer)
@@ -373,6 +414,177 @@ class HandsFreePeer(ClassicPeer):
             raise terminal[0]
         if stream['samples'] < CAPTURE_SECONDS * (16000 if wide else SAMPLE_RATE):
             raise FixtureError('hfp-sco-incomplete')
+
+    def service_level(self, channel):
+        # HFP 1.9 section 4.2.1: the HF starts the service level connection
+        # on every RFCOMM connection, whichever side opened it.
+        self.lines.clear()
+        features = (HF_VOICE if self.voice else 0) | (HF_CODECS if self.msbc is not None else 0)
+
+        def brsf(line):
+            if not line.startswith(b'+BRSF: '):
+                return False
+            self.record['ag_features'] = int(line[7:])
+            return True
+        self.at(channel, b'AT+BRSF=%d' % features, brsf)
+        if features & HF_CODECS and self.record['ag_features'] & 512:
+            self.at(channel, b'AT+BAC=1,2', None)
+        self.at(channel, b'AT+CIND=?', lambda line: line.startswith(b'+CIND: ') and b'"call"' in line)
+        self.at(channel, b'AT+CIND?', lambda line: line == b'+CIND: 0,0,0,0,0,0,0')
+
+    def connection(self, channel, outage=None):
+        # One service level connection and its captures. With an outage the
+        # peer ends the connection while the audio still runs and returns
+        # the next connection's channel.
+        self.service_level(channel)
+        with self.listen_sco() as listen:
+            self.at(channel, b'AT+CMER=3,0,0,1', None)
+            self.record['stage'] = 'service-level'
+            for activation in range(2 if self.voice else 1):
+                if self.voice:
+                    if not self.record['ag_features'] & 4:
+                        raise FixtureError('hfp-ag-voice')
+                    self.at(channel, b'AT+BVRA=1', None)
+                    self.record['activations'] += 1
+                audio, mtu = self.await_audio(channel, listen)
+                with audio:
+                    self.record['stage'] = 'synchronous'
+                    self.transmit(audio, mtu, channel, hold=outage is not None)
+                    if outage is not None:
+                        return outage()
+                # The board ends the first activation with +BVRA: 0 and the last
+                # by disconnecting.
+                if activation == 0 and self.voice and self.record['bvra_off'] != 1:
+                    self.line_until_bvra_off(channel)
+        return None
+
+    def pause(self, seconds):
+        end = time.monotonic() + seconds
+        self.wait(lambda: time.monotonic() >= end, 'hfp-pause', min(self.deadline, end + 1))
+
+    def set_adapter(self, name, value):
+        if name not in self.saved_properties:
+            self.saved_properties[name] = bool(self.call(self.adapter_properties.Get, ADAPTER, name))
+        self.call(self.adapter_properties.Set, ADAPTER, name, dbus.Boolean(value, variant_level=1))
+
+    def rfkill(self, blocked):
+        # Soft-block only this adapter's switch; the kernel closes the device
+        # without disconnecting its links (net/bluetooth/hci_core.c
+        # hci_rfkill_set_block), and its controller is reset at power-on.
+        name = str(self.adapter).rsplit('/', 1)[-1]
+        switches = list(Path('/sys/class/bluetooth', name).glob('rfkill*'))
+        if len(switches) != 1:
+            raise FixtureError('hfp-rfkill-switch')
+        index = int((switches[0] / 'index').read_text())
+        with open('/dev/rfkill', 'wb', buffering=0) as control:
+            control.write(RFKILL_EVENT.pack(index, RFKILL_TYPE_BLUETOOTH, RFKILL_OP_CHANGE, int(blocked), 0))
+
+    def power_on(self):
+        deadline = min(self.deadline, time.monotonic() + 2 * METHOD_SECONDS)
+        while not self.call(self.adapter_properties.Get, ADAPTER, 'Powered'):
+            if time.monotonic() >= deadline:
+                raise FixtureError('hfp-power-on')
+            try:
+                self.call(self.adapter_properties.Set, ADAPTER, 'Powered', dbus.Boolean(True, variant_level=1))
+            except dbus.DBusException as error:
+                if error.get_dbus_name() not in ('org.bluez.Error.Busy', 'org.bluez.Error.InProgress',
+                                                 'org.bluez.Error.Blocked', 'org.bluez.Error.Failed'):
+                    raise
+                self.pause(0.25)
+
+    def lose_link(self, profile, unreachable):
+        # (a) and (b): the link ends without a disconnection, as when the
+        # headset's battery runs out or it leaves range.
+        scenario = RECONNECTS[1 if unreachable else 0]
+        if unreachable:
+            self.set_adapter('Connectable', False)
+        try:
+            self.rfkill(True)
+            self.pause(OFF_SECONDS)
+        finally:
+            self.rfkill(False)
+        self.wait(lambda: profile.channel is None, 'hfp-' + scenario + '-close')
+        self.power_on()
+        if unreachable:
+            # BlueZ may restore the connectable mode at power-on.
+            self.set_adapter('Connectable', False)
+            self.pause(UNREACHABLE_SECONDS)
+            self.set_adapter('Connectable', True)
+        reachable = time.monotonic()
+        self.wait(lambda: profile.channel is not None, 'hfp-' + scenario,
+                  min(self.deadline, reachable + RECONNECT_SECONDS))
+        self.record['reconnections'].append({'scenario': scenario, 'seconds': round(time.monotonic() - reachable, 3)})
+        return profile.channel
+
+    def query_gateway(self, local, remote):
+        # The gateway's HFP AG record names the RFCOMM channel to connect.
+        with socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP) as query:
+            query.setblocking(False)
+            query.bind((local, 0, 0, socket.BDADDR_BREDR))
+            error = query.connect_ex((remote, SDP_PSM, 0, socket.BDADDR_BREDR))
+            if error and error not in (EINPROGRESS, EAGAIN):
+                raise FixtureError('hfp-sdp-connect')
+            self.hid_writable(query, lambda: None, 'hfp-sdp-connect')
+            request = struct.pack('>BHH', SDP_SEARCH_ATTRIBUTE, 1, len(SDP_AG_QUERY)) + SDP_AG_QUERY
+            deadline = min(self.deadline, time.monotonic() + METHOD_SECONDS)
+            self.ready(query, GLib.IO_OUT, lambda: query.send(request), 'hfp-sdp-send', deadline)
+            response = self.ready(query, GLib.IO_IN, lambda: query.recv(1024), 'hfp-sdp-receive', deadline)
+        if (len(response) < 8 or response[0] != SDP_SEARCH_ATTRIBUTE_RESPONSE or
+                struct.unpack('>H', response[1:3])[0] != 1 or response[-1] != 0):
+            raise FixtureError('hfp-sdp-response')
+        at = response.find(SDP_RFCOMM_CHANNEL)
+        if at < 0 or at + 4 >= len(response) or not 1 <= response[at + 4] <= 30:
+            raise FixtureError('hfp-sdp-ag-record')
+        return response[at + 4]
+
+    def connect_gateway(self):
+        local = str(self.call(self.adapter_properties.Get, ADAPTER, 'Address'))
+        remote = str(self.properties()['Address'])
+        server = self.query_gateway(local, remote)
+        channel = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
+        try:
+            channel.setblocking(False)
+            channel.setsockopt(socket.SOL_BLUETOOTH, socket.BT_SECURITY, bytes((BT_SECURITY_MEDIUM, 0)))
+            channel.bind((local, 0))
+            error = channel.connect_ex((remote, server))
+            if error and error not in (EINPROGRESS, EAGAIN):
+                raise FixtureError('hfp-rfcomm-connect')
+            self.hid_writable(channel, lambda: None, 'hfp-rfcomm-connect')
+            level, key_size = channel.getsockopt(socket.SOL_BLUETOOTH, socket.BT_SECURITY, 2)
+            if level < BT_SECURITY_MEDIUM or not key_size:
+                raise FixtureError('hfp-rfcomm-security')
+        except BaseException:
+            channel.close()
+            raise
+        self.record['channels'] += 1
+        return channel
+
+    def release_and_connect(self, profile):
+        # (c): the unit ends the connection (HCI 0x13). HFP 1.9 section 4.2.2
+        # leaves the next connection to the user, so the gateway waits; the
+        # unit connects to it.
+        self.call(self.interface(self.device, DEVICE).Disconnect)
+        released = time.monotonic()
+        self.wait(lambda: not self.devices.get(self.device, {}).get('Connected'), 'hfp-release')
+        self.wait(lambda: profile.channel is None, 'hfp-release-close')
+        self.pause(RELEASED_SECONDS)
+        if profile.channel is not None or self.devices.get(self.device, {}).get('Connected'):
+            raise FixtureError('hfp-paged-after-release')
+        channel = self.connect_gateway()
+        self.record['reconnections'].append({'scenario': RECONNECTS[2],
+                                             'seconds': round(time.monotonic() - released, 3)})
+        return channel
+
+    def await_closed(self, channel):
+        def read():
+            try:
+                return channel.recv(256)
+            except OSError as error:
+                if error.errno in (ECONNRESET, ENOTCONN, EPIPE):
+                    return b''
+                raise
+        while self.ready(channel, GLib.IO_IN, read, 'hfp-rfcomm-close'):
+            pass
 
     def run(self):
         self.setup()
@@ -389,45 +601,26 @@ class HandsFreePeer(ClassicPeer):
         self.record['stage'] = 'registered'
         # The gateway's hfp_features (apps/bluetooth-check/classic_hfp.c): wideband with --msbc, voice with --voice.
         gateway = (1 if self.msbc is not None else 0) | (2 if self.voice else 0)
-        publish_input(self.args.input, self.fixture_uuid.bytes[::-1] + bytes([self.args.inquiry_periods, server, gateway]))
+        reconnects = len(RECONNECTS) if self.reconnect else 0
+        publish_input(self.args.input, self.fixture_uuid.bytes[::-1] +
+                      bytes([self.args.inquiry_periods, server, gateway, reconnects]))
         self.wait(lambda: profile.channel is not None, 'hfp-rfcomm')
         if not self.bond_present(self.properties()):
             raise FixtureError('hfp-bond')
         self.record['bonded'] = True
         self.record['stage'] = 'rfcomm'
-        channel = profile.channel
-        features = (HF_VOICE if self.voice else 0) | (HF_CODECS if self.msbc is not None else 0)
-
-        def brsf(line):
-            if not line.startswith(b'+BRSF: '):
-                return False
-            self.record['ag_features'] = int(line[7:])
-            return True
-        self.at(channel, b'AT+BRSF=%d' % features, brsf)
-        if features & HF_CODECS and self.record['ag_features'] & 512:
-            self.at(channel, b'AT+BAC=1,2', None)
-        self.at(channel, b'AT+CIND=?', lambda line: line.startswith(b'+CIND: ') and b'"call"' in line)
-        self.at(channel, b'AT+CIND?', lambda line: line == b'+CIND: 0,0,0,0,0,0,0')
-        with self.listen_sco() as listen:
-            self.at(channel, b'AT+CMER=3,0,0,1', None)
-            self.record['stage'] = 'service-level'
-            for activation in range(2 if self.voice else 1):
-                if self.voice:
-                    if not self.record['ag_features'] & 4:
-                        raise FixtureError('hfp-ag-voice')
-                    self.at(channel, b'AT+BVRA=1', None)
-                    self.record['activations'] += 1
-                audio, mtu = self.await_audio(channel, listen)
-                with audio:
-                    self.record['stage'] = 'synchronous'
-                    self.transmit(audio, mtu, channel)
-                # The board ends the first activation with +BVRA: 0 and the last
-                # by disconnecting.
-                if activation == 0 and self.voice and self.record['bvra_off'] != 1:
-                    self.line_until_bvra_off(channel)
-        self.wait(lambda: profile.channel is None, 'hfp-rfcomm-close')
+        if not self.reconnect:
+            self.connection(profile.channel)
+            self.wait(lambda: profile.channel is None, 'hfp-rfcomm-close')
+        else:
+            self.record['reconnections'] = []
+            channel = self.connection(profile.channel, lambda: self.lose_link(profile, False))
+            channel = self.connection(channel, lambda: self.lose_link(profile, True))
+            channel = self.connection(channel, lambda: self.release_and_connect(profile))
+            with channel:
+                self.connection(channel)
+                self.await_closed(channel)
         self.record['stage'] = 'complete'
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -439,7 +632,11 @@ def main():
     parser.add_argument('--replace-identified-fixture-bond', action='store_true')
     parser.add_argument('--msbc', type=Path, help='mSBC tone frames from tools/bluetooth_msbc_tone.py: offer wideband speech')
     parser.add_argument('--voice', action='store_true', help='offer voice recognition and start two activations')
+    parser.add_argument('--reconnect', action='store_true',
+                        help='end the connection three ways after each capture and check that the gateway reconnects')
     args = parser.parse_args()
+    if args.reconnect and args.voice:
+        parser.error('--reconnect runs without --voice')
     if args.replace_identified_fixture_bond and not args.identify_central_input:
         parser.error('--replace-identified-fixture-bond requires --identify-central-input')
     if args.seconds <= 0 or not 1 <= args.inquiry_periods <= 0x30:

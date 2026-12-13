@@ -54,6 +54,10 @@ class BlueZ(dbus.service.Object):
         self.hfp_profile = self.hfp_uuid = None
         self.hfp_published = hfp_published
         self.at_requests = self.pcm_samples = self.connect_calls = 0
+        # HFP reconnection: connections opened, the last one the board ends,
+        # and the peer's tone position when the current connection opened.
+        self.hfp_connections, self.hfp_last, self.pcm_base = 0, 1, 0
+        self.unreachable = False
         self.source_selection = source_selection
         self.explicit_configurations = 0
         self.foreign_configured = False
@@ -260,11 +264,17 @@ class BlueZ(dbus.service.Object):
         if self.role == 'hfp':
             self.open_hfp()
 
-    def open_hfp(self):
+    def open_hfp(self, offer=True):
         control, remote = socket.socketpair()
         media, peer_media = socket.socketpair(type=socket.SOCK_SEQPACKET)
-        self.sockets = control, remote, media, peer_media
+        self.sockets += (control, remote, media, peer_media)
         self.hf_io, self.hf_audio = remote, media
+        # The peer's audio socket is nonblocking (HandsFreePeer.open_audio).
+        media.setblocking(False)
+        self.hfp_connections += 1
+        self.at_requests = self.pcm_samples = 0
+        self.pcm_base = self.peer.record['pcm_samples']
+        final = self.hfp_connections == self.hfp_last
         commands = {
             b'AT+BRSF=0\r': b'+BRSF: 0',
             b'AT+CIND=?\r': b'+CIND: ("service",(0,1)),("call",(0,1))',
@@ -297,14 +307,17 @@ class BlueZ(dbus.service.Object):
                 if not self.pcm_samples:
                     peer_media.sendall(bytes(48))
                 samples = struct.unpack(f'<{len(packet) // 2}h', packet)
-                position = self.pcm_samples
+                position = self.pcm_base + self.pcm_samples
                 assert self.at_requests == len(commands)
                 assert samples == tuple(hfp.TONE[(position + i) % hfp.PERIOD] for i in range(len(samples)))
                 self.pcm_samples += len(samples)
                 if self.pcm_samples >= hfp.CAPTURE_SAMPLES:
-                    peer_media.close()
-                    remote.close()
-                    self.disconnected()
+                    # Only the last connection ends from the board; the peer
+                    # ends the others while its audio runs.
+                    if final:
+                        peer_media.close()
+                        remote.close()
+                        self.disconnected()
                     return audio.GLib.SOURCE_REMOVE
             except Exception as error:
                 self.failed(error)
@@ -313,6 +326,9 @@ class BlueZ(dbus.service.Object):
 
         for sock, callback in ((remote, respond), (peer_media, capture)):
             audio.GLib.io_add_watch(sock.fileno(), audio.GLib.PRIORITY_DEFAULT, audio.GLib.IO_IN, callback)
+        if not offer:
+            control.setblocking(False)
+            return control
         self.remote(self.hfp_profile, 'org.bluez.Profile1').NewConnection(
             dbus.ObjectPath(BOARD), UnixFd(control.fileno()), dbus.Dictionary({}, signature='sv'),
             reply_handler=lambda: None, error_handler=self.failed)
@@ -362,6 +378,22 @@ class BlueZ(dbus.service.Object):
             self.disconnected()
         else:
             self.configure(success, error)
+
+    def drop_hfp(self):
+        # The board's ends of the current connection close, as a lost link does.
+        for sock in (self.hf_io, self.hf_audio):
+            sock.shutdown(socket.SHUT_RDWR)
+
+    def reopen_hfp(self):
+        # The gateway pages the peer back once it is reachable.
+        if not self.unreachable:
+            audio.GLib.timeout_add(50, lambda: self.defer(self.open_hfp) and False)
+
+    @dbus.service.method(audio.DEVICE)
+    def Disconnect(self):
+        self.drop_hfp()
+        self.connected = False
+        self.changed({'Connected': dbus.Boolean(False)})
 
     def disconnected(self):
         self.closed = True
@@ -512,7 +544,7 @@ def exercise_hfp():
 
     def publish(path, data):
         assert path == args.input
-        assert data == peer.fixture_uuid.bytes[::-1] + bytes([8, FIXTURE_RFCOMM_CHANNEL, 0])
+        assert data == peer.fixture_uuid.bytes[::-1] + bytes([8, FIXTURE_RFCOMM_CHANNEL, 0, 0])
         assert fake.marker == str(peer.fixture_uuid) and fake.hfp_uuid != fake.marker
         assert set(fake.profiles.values()) == {fake.marker, fake.hfp_uuid}
         fake.defer(fake.pair)
@@ -555,6 +587,97 @@ def exercise_hfp():
     assert fake.agent is None and not fake.profiles and not record['cleanup_errors']
 
 
+def exercise_hfp_reconnect():
+    """Three outages, each after a capture, then the board's disconnection."""
+    bus = dbus.SessionBus(private=True)
+    fake = BlueZ(bus, 'hfp', b'')
+    fake.hfp_last = 4
+    args = SimpleNamespace(seconds=60, inquiry_periods=8, input=Path('mock-hfp-input.bin'), reconnect=True)
+    record = dict(channels=0, at_responses=0, pcm_samples=0, pcm_packets=0, pcm_bytes=0, cleanup_errors=[],
+                  codec_selections=[], activations=0, bvra_off=0, unexpected_lines=0, streams=[])
+    peer = fake.peer = hfp.HandsFreePeer(args, record)
+    switches, adapter = [], []
+
+    def publish(path, data):
+        assert data[-4:] == bytes([8, FIXTURE_RFCOMM_CHANNEL, 0, len(hfp.RECONNECTS)])
+        fake.defer(fake.pair)
+
+    def rfkill(blocked):
+        switches.append(blocked)
+        if blocked:
+            fake.drop_hfp()
+
+    def set_adapter(name, value):
+        assert name == 'Connectable'
+        adapter.append(value)
+        fake.unreachable = not value
+        fake.reopen_hfp()
+
+    def connect_gateway():
+        assert not fake.connected
+        fake.connected = True
+        record['channels'] += 1
+        return fake.open_hfp(offer=False)
+
+    try:
+        with (patch.object(hfp, 'publish_input', side_effect=publish),
+              patch.object(peer, 'available_rfcomm_channel', return_value=FIXTURE_RFCOMM_CHANNEL),
+              patch.object(peer, 'listen_sco', return_value=nullcontext()),
+              patch.object(peer, 'open_audio', side_effect=lambda _: (fake.hf_audio, 96)),
+              patch.object(peer, 'rfkill', side_effect=rfkill),
+              patch.object(peer, 'power_on', side_effect=fake.reopen_hfp),
+              patch.object(peer, 'set_adapter', side_effect=set_adapter),
+              patch.object(peer, 'pause'),
+              patch.object(peer, 'connect_gateway', side_effect=connect_gateway)):
+            peer.run()
+    except hfp.FixtureError:
+        if fake.error:
+            raise fake.error
+        raise
+    finally:
+        try:
+            peer.close()
+        finally:
+            fake.close()
+    assert record['stage'] == 'complete' and record['channels'] == 4 and fake.hfp_connections == 4
+    assert switches == [True, False, True, False] and adapter == [False, False, True]
+    assert [r['scenario'] for r in record['reconnections']] == list(hfp.RECONNECTS)
+    assert record['at_responses'] == 16 and len(record['streams']) == 4
+    assert all(stream['samples'] >= hfp.CAPTURE_SAMPLES for stream in record['streams'])
+    assert fake.removed and not record['cleanup_errors']
+
+
+def exercise_sdp_query():
+    """The peer reads the RFCOMM channel from the gateway's HFP AG record."""
+    peer = hfp.HandsFreePeer(SimpleNamespace(seconds=5), {})
+    class Board(socket.socket):
+        def bind(self, address):
+            assert address == ('local', 0, 0, 0)
+
+        def connect_ex(self, address):
+            assert address == ('remote', hfp.SDP_PSM, 0, 0)
+            return 0
+
+    near, gateway = socket.socketpair(type=socket.SOCK_SEQPACKET)
+    board = Board(fileno=near.detach())
+    # The record of drivers/bluetooth/bt_sdp_server.c: one attribute list
+    # with the protocol descriptor list, L2CAP then RFCOMM channel 1.
+    lists = bytes((0x35, 0x13, 0x35, 0x11, 0x09, 0x00, 0x04, 0x35, 0x0c, 0x35, 0x03, 0x19, 0x01, 0x00,
+                   0x35, 0x05, 0x19, 0x00, 0x03, 0x08, 0x01))
+    gateway.send(struct.pack('>BHHH', hfp.SDP_SEARCH_ATTRIBUTE_RESPONSE, 1, len(lists) + 3, len(lists)) +
+                 lists + b'\0')
+    sockets = SimpleNamespace(AF_BLUETOOTH=socket.AF_BLUETOOTH, SOCK_SEQPACKET=socket.SOCK_SEQPACKET,
+                              BTPROTO_L2CAP=socket.BTPROTO_L2CAP, BDADDR_BREDR=0,
+                              socket=Mock(return_value=board))
+    with (patch.object(hfp, 'socket', sockets), patch.object(peer, 'hid_writable'),
+          patch.object(peer, 'ready', side_effect=lambda sock, readiness, operation, *rest: operation())):
+        peer.loop = None
+        assert peer.query_gateway('local', 'remote') == 1
+    request = gateway.recv(64)
+    assert request[0] == hfp.SDP_SEARCH_ATTRIBUTE and request[5:] == hfp.SDP_AG_QUERY
+    gateway.close()
+
+
 def exercise_unpublished_hfp():
     bus = dbus.SessionBus(private=True)
     fake = BlueZ(bus, 'hfp', b'', hfp_published=False)
@@ -591,6 +714,8 @@ def main():
     exercise('source', args.sbc, 'foreign-endpoint')
     exercise('source', args.sbc, 'direct-avdtp')
     exercise_hfp()
+    exercise_hfp_reconnect()
+    exercise_sdp_query()
     exercise_unpublished_hfp()
     print('Classic audio peer roles, scoped A2DP endpoint selection and missing HFP advertisement checks passed.')
 
