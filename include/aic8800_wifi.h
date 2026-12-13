@@ -143,6 +143,15 @@ int aic8800_wifi_init(struct aic8800_wifi *, const struct aic8800_wifi_config *)
 int aic8800_wifi_claim(struct aic8800_wifi *, const void *owner, uint64_t now, uint64_t deadline, uint64_t ticks_per_ms);
 /* After the scan request is acknowledged, the firmware can exchange data on the home channel. */
 int aic8800_wifi_waiting_for_confirmation(const struct aic8800_wifi *);
+/* The station is associated. Only a connect, a disconnect or the firmware's own indication changes that: a scan or a
+ * liveness request on the association (aic8800_wifi_scan, aic8800_wifi_probe) makes the worker busy and leaves the
+ * link, its keys and its open port as they were, as the vendor's scan on a connected interface does
+ * (rwnx_main.c rwnx_cfg80211_scan sends SCANU_START_REQ and touches nothing else). */
+int aic8800_wifi_associated(const struct aic8800_wifi *);
+/* A command of this worker is on its way to the chip or awaits its confirmation, so no other worker's command may go.
+ * A scan the firmware has acknowledged leaves the command lane free while it runs: the vendor's command queue waits
+ * for SCANU_START_CFM_ADDTIONAL only (rwnx_msg_tx.c rwnx_send_scanu_req), and key commands follow during the scan. */
+int aic8800_wifi_command_pending(const struct aic8800_wifi *);
 int aic8800_wifi_scan(struct aic8800_wifi *, const void *owner, uint64_t now, uint64_t deadline);
 /* Only the serialized transport owner admits these operations. Association
  * never means network readiness; WPA2 remains SECURITY_PENDING. */

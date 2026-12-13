@@ -566,8 +566,13 @@ static int admit(struct aic8800_sdio_transport *t, uint64_t now)
         if (t->wifi && aic8800_wifi_waiting_for_confirmation(t->wifi)) { t->phase = RX_STATUS; return 1; }
 #ifdef SUNSTONE_AIC8800_RSN
         if(t->supplicant) {
-            aic8800_supplicant_step(t->supplicant,now);
-            if(t->supplicant->state==AIC8800_SUPPLICANT_FAULT) {fail(t,AIC8800_TRANSPORT_DATA_ERROR);return 1;}
+            /* The supplicant's key and port commands share the command lane with the Wi-Fi worker's. A Wi-Fi command
+             * about to go (a scan requested between two polls) goes first: the security worker refuses a command while
+             * the lane is taken, and the supplicant stops on a refusal. Its queued work waits for the confirmation. */
+            if(!aic8800_wifi_command_pending(t->wifi)) {
+                aic8800_supplicant_step(t->supplicant,now);
+                if(t->supplicant->state==AIC8800_SUPPLICANT_FAULT) {fail(t,AIC8800_TRANSPORT_DATA_ERROR);return 1;}
+            }
             if(t->security->state==AIC8800_SECURITY_WAITING){t->phase=RX_STATUS;return 1;}
         }
 #endif

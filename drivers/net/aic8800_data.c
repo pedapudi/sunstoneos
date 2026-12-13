@@ -17,9 +17,8 @@ static int equal(const uint8_t *a,const uint8_t *b,unsigned n){return memcmp(a,b
 static int linked(const struct aic8800_data *d)
 {
     const struct aic8800_wifi *w=d->wifi;
-    /* A liveness request in flight (aic8800_wifi_probe) leaves the link as it was. */
-    return w&&(w->state==AIC8800_WIFI_READY||(w->probing&&w->state!=AIC8800_WIFI_FAULT))&&w->association_generation&&
-        (w->link==AIC8800_WIFI_ASSOCIATED_OPEN||w->link==AIC8800_WIFI_SECURITY_PENDING||w->link==AIC8800_WIFI_SECURED);
+    /* A scan or a liveness request in flight leaves the link as it was: frames go and come while one runs. */
+    return aic8800_wifi_associated(w)&&w->association_generation;
 }
 static int active(const struct aic8800_data *d)
 { return d->state==AIC8800_DATA_REQUEST||d->state==AIC8800_DATA_WAITING; }

@@ -256,11 +256,22 @@ and does not subtract a separate integrity trailer on this path. SunstoneOS foll
 that layout. This adapter does not perform an independent CCMP decrypt or
 message-integrity check.
 
-Authorization lasts while the association stands: the same generation, a link
-that is securing or secured, and a Wi-Fi worker that is idle or answering a
-liveness request (`MM_GET_STA_INFO_REQ`). In run 22efd11d, before the liveness
-request counted, the first statistics request revoked authorization for the rest
-of the association.
+Authorization lasts while the association stands: the same generation and a
+link that is securing or secured. Only a connect, a disconnect or a firmware
+indication changes the link. A scan or a liveness request
+(`MM_GET_STA_INFO_REQ`) on the association makes the Wi-Fi worker busy and
+leaves the port open (`aic8800_wifi_associated`). Only a port confirmation sets
+authorization again, so a revocation lasts for the rest of the association: the
+first statistics request closed the port in run 22efd11d, and a scan from the
+shell closed it in run 17e72aa6, when a busy worker still counted as a lost
+link.
+
+Key and port commands share the firmware's command lane with the Wi-Fi worker's
+commands. The security worker starts one only when the Wi-Fi worker has none on
+its way or awaiting confirmation (`aic8800_wifi_command_pending`). A scan that
+the firmware has acknowledged leaves the lane free, so a group rekey during a
+scan installs its key. The transport steps the supplicant only while the lane
+is free; queued key work waits for the scan's acknowledgement.
 
 The upstream implementation prevents reinstalling the same pairwise or group key
 when authenticated messages are retransmitted. The native key worker also avoids
@@ -356,7 +367,8 @@ construct synthetic access-point messages and expected station responses.
 
 Passing cases cover the four-way handshake, group renewal, equal-replay
 refusal, authenticated higher-replay retransmissions without key reinstallation,
-decrypted receive ownership, authorization kept through a liveness request, and confirmed key
+decrypted receive ownership, authorization kept through a liveness request and through a scan
+on the association, a group rekey during that scan, and confirmed key
 retirement. Focused failure cases cover invalid message authentication, oversized
 EAPOL length, entropy refusal, rejected keys, uncertain transmission, deadline
 expiry and generation revocation. A retransmission burst verifies that the oldest

@@ -7,15 +7,16 @@ static int equal(const uint8_t *a,const uint8_t *b,unsigned n)
 {unsigned diff=0;for(unsigned i=0;i<n;++i)diff|=a[i]^b[i];return !diff;}
 void aic8800_security_zero(void *p,size_t n)
 {volatile uint8_t *q=p;while(n--)*q++=0;}
-/* The association this worker serves still stands. A liveness request in flight (aic8800_wifi_probe) leaves the link
- * as it was, as in aic8800_data.c linked(); revoking authorization for one would close the port for good. */
+/* The association this worker serves still stands. The Wi-Fi worker's own commands on it, a scan or a liveness request,
+ * leave the link as it was (aic8800_wifi_associated), as in aic8800_data.c linked(). Nothing but a port confirmation
+ * sets authorized again, so taking a busy worker for a lost link closes the port for good: the liveness request did
+ * in run 22efd11d and the scan in run 17e72aa6, after which the station received and never sent. */
 static int link_kept(const struct aic8800_security *s)
 {const struct aic8800_wifi *w=s->wifi;
- return w&&w->association_generation==s->generation&&(w->state==AIC8800_WIFI_READY||(w->probing&&w->state!=AIC8800_WIFI_FAULT))&&
-    (w->link==AIC8800_WIFI_SECURITY_PENDING||w->link==AIC8800_WIFI_SECURED);}
-/* ... and the Wi-Fi worker is idle, so a key or port command may start. */
+ return aic8800_wifi_associated(w)&&w->association_generation==s->generation&&w->link!=AIC8800_WIFI_ASSOCIATED_OPEN;}
+/* ... and the Wi-Fi worker has no command outstanding, so a key or port command may start. */
 static int same_link(const struct aic8800_security *s)
-{return link_kept(s)&&s->wifi->state==AIC8800_WIFI_READY;}
+{return link_kept(s)&&!aic8800_wifi_command_pending(s->wifi);}
 static int active(const struct aic8800_security *s)
 {return s->state==AIC8800_SECURITY_REQUEST||s->state==AIC8800_SECURITY_WAITING;}
 void aic8800_security_stop(struct aic8800_security *s,const void *owner)

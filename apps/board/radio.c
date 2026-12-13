@@ -1376,8 +1376,13 @@ static enum board_radio_result address_poll(struct board_radio *r,uint64_t now)
     }
     if(!r->address_offline){
 #ifdef SUNSTONE_A733_RADIO_IRQ
-        /* The client has closed its sockets before data_done; the park below stops the network task's passes. */
-        if(!net_address(r->session.netdev.net)){address_record(r,0);return retain(r);}
+        /* The client has closed its sockets before data_done; the park below stops the network task's passes.
+         * A stage that ends without its lease fails. A service that ends while the network takes its lease again after
+         * a link recovery does not: a re-join from the shell loses the shell's own connection with the link
+         * (net_link_down), the service finishes with its last connection, and its end is fenced like any other. In run
+         * bbd48ecd the station had re-associated and sent its DHCP discover when this failed it. */
+        const int leasing=r->config.serve&&r->recover_count&&!r->recover_restored_us;
+        if(!net_address(r->session.netdev.net)&&!leasing){address_record(r,0);return retain(r);}
         if (r->config.serve) {
             net_ssh_discovery_stop(r->session.netdev.net);
             r->session.netdev.next = 0;

@@ -338,6 +338,49 @@ static void in_place_cases(void)
     transport.flow_reference=0;chip.enabled=0;chip.queued=0;aggregate_case=0;
     checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
 }
+/* A scan on the association (`wifi scan` from a shell on the link it scans). The association stands while the Wi-Fi
+ * worker is busy with it: a frame packed before the request is neither dropped nor a fault, the open port keeps its
+ * authority, and frames arrive. Frames go once the firmware has acknowledged the request, wait while it is off the
+ * association's channel (MM_CHANNEL_PRE_SWITCH_IND to MM_CHANNEL_SWITCH_IND, as the vendor stops and starts the
+ * interface's queues, rwnx_msg_rx.c), and go as before once the scan has completed. */
+static void associated_scan_cases(void)
+{
+    struct aic8800_data_result result;struct aic8800_wifi_scan_summary summary;uint8_t record[32];
+    const uint8_t home[]={2,0,0,0},finish[]={1,0,0};
+    checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
+    wifi.station_event.channel_index=2;wifi_commands=0;
+    m.card[1][3]=2; /* the chip at its reserve: a command goes, a data frame waits */
+    assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
+    assert(aic8800_transport_scan(&transport,m.now+5000)&&wifi.associated_scan);
+    for(unsigned i=0;i<400&&wifi.state!=AIC8800_WIFI_WAITING;++i)step();
+    assert(wifi_commands==1&&aic8800_wifi_waiting_for_confirmation(&wifi)&&transport.state==AIC8800_TRANSPORT_RUNTIME);
+    assert(data.state==AIC8800_DATA_REQUEST&&data.frames==1&&data.open_authority==5&&!sent_data);
+    m.card[1][3]=3;for(unsigned i=0;i<100;++i)step();
+    assert(!sent_data); /* the request's confirmation serializes the command lane */
+    memset(record,0,sizeof(record));message(record,0x1009,finish,2);rx(record,sizeof(record));
+    bus_done();assert(sent_data==1&&wifi.state==AIC8800_WIFI_WAITING);
+    for(unsigned i=0;i<400&&data.state!=AIC8800_DATA_DONE;++i)step();
+    assert(aic8800_transport_take_data_result(&transport,&result)&&result.bus_transferred&&!result.expired);
+    memset(&rx_log,0,sizeof(rx_log));rx(rx_packet,128);wait_rx(1);assert(rx_log.frames[0].generation==1);idle();
+    memset(record,0,sizeof(record));message(record,0x0045,home,1);rx(record,sizeof(record));
+    for(unsigned i=0;i<400&&!wifi.off_channel;++i)step();
+    assert(wifi.off_channel&&!aic8800_transport_data_room(&transport));idle();
+    assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
+    for(unsigned i=0;i<100;++i)step();
+    assert(sent_data==1&&data.state==AIC8800_DATA_REQUEST&&transport.state==AIC8800_TRANSPORT_RUNTIME);
+    memset(record,0,sizeof(record));message(record,0x0044,home,4);rx(record,sizeof(record));
+    for(unsigned i=0;i<400&&sent_data<2;++i)step();
+    assert(sent_data==2&&!wifi.off_channel);
+    for(unsigned i=0;i<400&&data.state!=AIC8800_DATA_DONE;++i)step();
+    assert(aic8800_transport_take_data_result(&transport,&result)&&result.bus_transferred);
+    memset(record,0,sizeof(record));message(record,0x1001,finish,3);rx(record,sizeof(record));
+    for(unsigned i=0;i<400&&wifi.state!=AIC8800_WIFI_SCAN_DONE;++i)step();
+    idle();assert(aic8800_transport_take_scan(&transport,&summary)&&wifi.state==AIC8800_WIFI_READY&&!wifi.associated_scan);
+    assert(data.open_authority==5&&aic8800_transport_data_room(&transport)==AIC8800_DATA_AGGREGATE);
+    assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
+    for(unsigned i=0;i<400&&sent_data<3;++i)step();
+    assert(sent_data==3&&transport.state==AIC8800_TRANSPORT_RUNTIME);
+}
 int main(int argc,char **argv)
 {
     assert(argc==3||(argc==4&&(!strcmp(argv[3],"--retained-disconnect")||!strcmp(argv[3],"--high-bit-cfm"))));FILE *f=fopen(argv[1],"rb");assert(f);assert(fread(expected,1536,2,f)==2&&fgetc(f)==EOF);assert(!fclose(f));
@@ -726,8 +769,9 @@ int main(int argc,char **argv)
         assert(transport.data_link_lost&&transport.state==AIC8800_TRANSPORT_RUNTIME&&data.state==AIC8800_DATA_IDLE);
         chip.enabled=0;chip.wedged=0;
     }
+    associated_scan_cases();
     checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
     assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));late_bus=1;
     bus_done();assert(data.state==AIC8800_DATA_FAULT&&data.result.bus_transferred);retained_fault();
-    puts("AIC data: source descriptors, credits, packed transfers, in-place packing and transfer confirmations, EAPOL status, open-port authority, retained RX, reorder-flagged and A-MSDU receive, generation revocation, recoverable link loss and uncertain completion passed");return 0;
+    puts("AIC data: source descriptors, credits, packed transfers, in-place packing and transfer confirmations, EAPOL status, open-port authority, retained RX, reorder-flagged and A-MSDU receive, generation revocation, a scan on the association, recoverable link loss and uncertain completion passed");return 0;
 }

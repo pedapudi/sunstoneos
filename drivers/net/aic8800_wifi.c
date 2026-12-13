@@ -69,6 +69,12 @@ static int station_up(const struct aic8800_wifi *w)
     return w->link==AIC8800_WIFI_ASSOCIATED_OPEN||w->link==AIC8800_WIFI_SECURITY_PENDING||
         w->link==AIC8800_WIFI_SECURED;
 }
+int aic8800_wifi_associated(const struct aic8800_wifi *w)
+{ return w&&w->state!=AIC8800_WIFI_FAULT&&station_up(w); }
+int aic8800_wifi_command_pending(const struct aic8800_wifi *w)
+{
+    return w->state==AIC8800_WIFI_PREPARING||w->state==AIC8800_WIFI_REQUEST||aic8800_wifi_waiting_for_confirmation(w);
+}
 int aic8800_wifi_scan(struct aic8800_wifi *w,const void *owner,uint64_t now,uint64_t deadline)
 {
     if(!w||!w->initialized||w->owner!=owner||w->state!=AIC8800_WIFI_READY||

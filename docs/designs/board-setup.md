@@ -6,9 +6,14 @@ image joins from the card and creates its SSH host key on first boot. The
 for the repeat-boot check. The writable shell supports Wi-Fi, Bluetooth LE and
 hostname settings. On the board, joining with a hidden 64-hex-digit key,
 forgetting a network, renaming the board and pairing an LE peer persist across
-a fresh start. Two defects are open: `wifi scan` while associated stops SSH
-traffic after the scan, and `wifi join` of the associated network while
-connected ends the link with a radio failure. Card setup uses
+a fresh start. `wifi scan` runs on the associated station while the terminal
+stays usable: the reply arrives when the scan completes, about 5.3 s, and
+transfers then run at the rate they had before it. `wifi join` of the associated
+network with an unchanged key changes nothing on the link. With a changed key,
+or after `wifi forget`, it re-associates in about 5 s through the link-loss
+recovery ([radio service stages](radio-service-stages.md)), which closes open
+connections, the shell's own included; a bench session ends there without a
+radio failure. Card setup uses
 the SSH server ([ssh.md](ssh.md)), the Wi-Fi credential record
 ([wifi-credentials.md](../wifi-credentials.md)), Bluetooth bond files
 ([include/sunstone_bonds.h](../../include/sunstone_bonds.h)) and autonomous

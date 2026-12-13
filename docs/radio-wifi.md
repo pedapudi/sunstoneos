@@ -372,6 +372,15 @@ worker. The dispatcher's claim asks the same function (`docs/radio-dispatch.md`)
 and `checks/aic8800-wifi.py` feeds every message type in every worker state to
 both and requires them to agree.
 
+A scan on an associated station leaves the association as it was. The data
+worker and the security worker judge the link by `aic8800_wifi_associated`,
+which a busy Wi-Fi worker does not change, so the open port, its keys and the
+packed frames stay through the scan. The vendor's scan on a connected interface
+sends `SCANU_START_REQ` and changes nothing else (`rwnx_main.c`
+`rwnx_cfg80211_scan`). `checks/aic8800-supplicant.py --case scan` runs a scan
+on a secured link with the real supplicant, and `checks/aic8800-data.py` runs
+one on an open link with frames in both directions.
+
 An associated scan uses the channel context from `SM_CONNECT_IND`.
 `MM_CHANNEL_PRE_SWITCH_IND` pauses station TX when firmware leaves that
 context. A normal `MM_CHANNEL_SWITCH_IND` back to the context resumes TX.

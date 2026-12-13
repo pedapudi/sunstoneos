@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Every case; the gate reads this list literally.
 GATE_RUNS = [
     ['--upstream', '{cache}/sources/radio/stacks/wpa_supplicant-2.12', '--evidence', '{output}', '--case', 'lifecycle'],
+    ['--upstream', '{cache}/sources/radio/stacks/wpa_supplicant-2.12', '--evidence', '{output}', '--case', 'scan'],
     ['--upstream', '{cache}/sources/radio/stacks/wpa_supplicant-2.12', '--evidence', '{output}', '--case', 'key-link'],
     ['--upstream', '{cache}/sources/radio/stacks/wpa_supplicant-2.12', '--evidence', '{output}', '--case', 'key-failure'],
     ['--upstream', '{cache}/sources/radio/stacks/wpa_supplicant-2.12', '--evidence', '{output}', '--case', 'key-timeout'],
