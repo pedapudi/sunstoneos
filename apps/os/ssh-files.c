@@ -1,6 +1,7 @@
 /* One worker owns the mounted volume and every file and directory descriptor. The shell may leave a request
  * running when a channel disconnects. Its copied operands and its reserved close record then outlive the channel. */
 #include "ssh-files.h"
+#include "sunstone_log.h"
 #include "sunstone_board_name.h"
 #include "ssh_files.h"
 #include "os-task.h"
@@ -560,6 +561,7 @@ int os_ssh_files_mount(unsigned files, size_t each, const struct ssh_env *env, u
     SS_STACK_TARGET(fwr_config.now, 0);
     if ((rc = fwr_mount(&card.volume, c))) return mount_failed(5, rc);
     card.mounted = true;
+    os_log_milestone("card mounted");
     uint8_t line[SS_BOARD_NAME_READ_BYTES];
     size_t bytes;
     if (fwr_read(&card.volume, SS_BOARD_NAME_PATH, 0, line, sizeof line, &bytes) == FWR_OK)

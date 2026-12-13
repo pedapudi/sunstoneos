@@ -24,6 +24,33 @@ uint64_t os_log_ticks(void)
     return ss_counter_ticks();
 }
 
+#define MILESTONE_TEXT (OS_LOG_MILESTONE_BYTES + 1u)
+static size_t milestone_text(char out[MILESTONE_TEXT], const char *event, uint64_t ticks)
+{
+    static const char suffix[] = " ticks=";
+    char digits[20];
+    size_t n = 0, d = 0;
+    do digits[d++] = (char)('0' + ticks % 10u); while ((ticks /= 10u) && d < sizeof digits);
+    for (; *event && n < MILESTONE_TEXT - sizeof suffix - sizeof digits; ++event) out[n++] = *event;
+    for (size_t i = 0; i < sizeof suffix - 1; ++i) out[n++] = suffix[i];
+    while (d) out[n++] = digits[--d];
+    out[n] = 0;
+    return n;
+}
+void os_log_milestone_at(const char *event, uint64_t ticks)
+{
+    char text[MILESTONE_TEXT];
+    size_t n = milestone_text(text, event, ticks);
+    os_log_append(portGET_CORE_ID(), SS_LOG_INFO, SS_LOG_BOOT, text, n);
+}
+void os_log_milestone(const char *event) { os_log_milestone_at(event, os_log_ticks()); }
+void os_log_boot_milestone(const char *event, uint64_t ticks)
+{
+    char text[MILESTONE_TEXT];
+    (void)milestone_text(text, event, ticks);
+    os_log_boot_append(SS_LOG_INFO, text);
+}
+
 void os_log_radio(unsigned level, const char *event)
 {
     os_log_append(portGET_CORE_ID(), level, SS_LOG_RADIO, event, strlen(event));

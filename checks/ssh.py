@@ -48,7 +48,7 @@ ENGINE = ['network/ssh/ssh_drbg.c', 'network/ssh/ssh_transport.c', 'network/ssh/
 CARD = ['network/ssh/ssh_files.c', 'network/ssh/ssh_identity.c', 'drivers/storage/fat32_rw.c',
         'drivers/storage/sunstone_fs.c']
 CHECK_INPUTS = ['network/ssh', 'third_party/libcrux-mlkem768', 'drivers/storage/storage_digest.c', 'include/a733_storage_digest.h',
-                'checks/ssh-pipe.c', 'checks/ssh-editor.c', 'checks/ssh-linux.c', 'checks/ssh-kat.c', 'drivers/storage/fat32_rw.c', 'drivers/storage/sunstone_fs.c',
+                'checks/ssh-pipe.c', 'checks/ssh-console.c', 'apps/os/console.c', 'apps/os/console.h', 'checks/ssh-editor.c', 'checks/ssh-linux.c', 'checks/ssh-kat.c', 'drivers/storage/fat32_rw.c', 'drivers/storage/sunstone_fs.c',
                 'include/fat32_rw.h', 'include/sunstone_fs.h']
 # The card image: one FAT32 partition from sector CARD_BASE, 512 MiB with 4 KiB clusters (FAT32 needs 65525 clusters).
 CARD_BASE = 2048
@@ -76,8 +76,10 @@ def build(out, monocypher):
                                                                     'drivers/storage/storage_digest.c']),
                                 ('ssh-pipe', 'checks/ssh-pipe.c', ['network/ssh/ssh_pipe.c']),
                                 ('ssh-editor', 'checks/ssh-editor.c', ['network/ssh/ssh_editor.c']),
-                                ('ssh-linux', 'checks/ssh-linux.c', ENGINE + CARD)]:
-        subprocess.run([str(harness.CLANG), *flags, *(['-pthread'] if name == 'ssh-pipe' else []), str(ROOT / main), *[str(ROOT / s) for s in sources], *lib,
+                                ('ssh-linux', 'checks/ssh-linux.c', ENGINE + CARD),
+                                ('ssh-console', 'checks/ssh-console.c', ENGINE)]:
+        subprocess.run([str(harness.CLANG), *flags, *(['-pthread'] if name == 'ssh-pipe' else []),
+                        *([f'-I{ROOT / "apps/os"}'] if name == 'ssh-console' else []), str(ROOT / main), *[str(ROOT / s) for s in sources], *lib,
                         '-o', str(out / name)], check=True)
 
 
@@ -571,6 +573,15 @@ def main():
                             env={**os.environ, **SANITIZER_ENV})
     check('a declared 64 KiB packet fits, and the connection refuses insufficient backing memory',
           budget.returncode == 0, budget.stderr)
+    local = subprocess.run([str(out / 'ssh-linux'), '--local'], capture_output=True, text=True,
+                           env={**os.environ, **SANITIZER_ENV})
+    check('a local channel runs one line at a time with no input, its output bounded and taken in pieces, and its end '
+          'drops a running line', local.returncode == 0, local.stderr)
+    console = subprocess.run([str(out / 'ssh-console')], capture_output=True, text=True,
+                             env={**os.environ, **SANITIZER_ENV})
+    print(console.stdout, end='')
+    check('the USB0 console passes all output before the status, bounds a running line and ends on cancel',
+          console.returncode == 0, console.stderr)
     mlkem_against_openssl(out)
 
     keys = {}

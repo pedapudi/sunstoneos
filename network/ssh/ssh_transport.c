@@ -68,6 +68,36 @@ struct ssh_server *ssh_server_create(const struct ssh_env *env, const struct ssh
     return s;
 }
 
+struct ssh_server *ssh_server_create_local(const struct ssh_env *env, const struct ssh_config *config)
+{
+    if (!env || !env->alloc || !env->release || !config) return NULL;
+    struct ssh_server *s = SS_STACK_CALL(ssh_env.alloc, env->alloc)(env->ctx, sizeof *s);
+    if (!s) return NULL;
+    s->env = *env;
+    s->config = *config;
+    s->config.host_seed = NULL;
+    s->config.fs = NULL;
+    s->config.files = NULL;
+    if (!s->config.channel_window) s->config.channel_window = SSH_MIN_PAYLOAD_BYTES;
+    if (!s->config.line_bytes) s->config.line_bytes = 4096;
+    if (!s->config.out_bytes) s->config.out_bytes = SSH_MIN_PAYLOAD_BYTES;
+    s->local = true;
+    return s;
+}
+
+struct ssh_conn *ssh_local_open(struct ssh_server *s)
+{
+    if (!s || !s->local) return NULL;
+    struct ssh_conn *c = zalloc(s, sizeof *c);
+    if (!c) return NULL;
+    c->server = s;
+    c->phase = PH_PACKETS;
+    c->out_cap = s->config.out_bytes;
+    c->out = zalloc(s, c->out_cap);
+    if (!c->out) { ssh_conn_free(c); return NULL; }
+    return c;
+}
+
 void ssh_server_destroy(struct ssh_server *s)
 {
     if (!s) return;
@@ -88,6 +118,18 @@ static size_t out_free(struct ssh_conn *c, size_t need)
         c->out_head = 0;
     }
     return c->out_cap - c->out_len;
+}
+
+/* A local channel's output is the command's bytes, unframed. */
+size_t ssh_local_room(const struct ssh_conn *c) { return c->out_cap - (c->out_len - c->out_head); }
+
+size_t ssh_local_append(struct ssh_conn *c, const uint8_t *data, size_t n)
+{
+    size_t room = out_free(c, n);
+    if (n > room) n = room;
+    memcpy(c->out + c->out_len, data, n);
+    c->out_len += n;
+    return n;
 }
 
 size_t ssh_out_room(const struct ssh_conn *c)
@@ -188,6 +230,7 @@ void ssh_disconnect(struct ssh_conn *c, unsigned reason, const char *why)
 
 struct ssh_conn *ssh_conn_open(struct ssh_server *s, uint64_t now_us)
 {
+    if (s->local) return NULL;
     struct ssh_conn *c = zalloc(s, sizeof *c);
     if (!c) return NULL;
     c->server = s;

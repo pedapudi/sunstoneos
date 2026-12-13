@@ -7,6 +7,12 @@
 #define saved os_return_irq_saved
 static unsigned saved_count __attribute__((section(".bss.a733_smp_monitor")));
 #define GICD UINT32_C(0x03400000)
+/* The USB0 controller's line is routed in every image (apps/os/image-tables.c), but only the returning lifetime returns,
+ * and it refuses USB0 (apps/os/grants.c): no owner enables the line, and the MUSB stays the boot ROM's FEL device, whose
+ * level line can be asserted at the save and again after the restore clears it. That pending bit is the ROM device's
+ * level, not an interrupt the OS took, so it is kept; the line enabled or active still refuses. */
+#define OS_USB0_INTID 188u
+static uint32_t level_held(unsigned id){return id==OS_USB0_INTID?1u<<(id%32):0;}
 static void barrier(void){__asm__ volatile("dsb sy":::"memory");}
 static uint32_t rd(uint32_t o){uint32_t v=*(volatile uint32_t *)(uintptr_t)(GICD+o);barrier();return v;}
 static void wr(uint32_t o,uint32_t v){*(volatile uint32_t *)(uintptr_t)(GICD+o)=v;barrier();}
@@ -17,7 +23,7 @@ void os_cpu_return_spi_save(void)
     for(unsigned i=0;i<a733_irq_route_count;++i)saved[i].valid=0;
     for(unsigned i=0;i<a733_irq_route_count;++i){
         unsigned id=a733_irq_routes[i].intid;
-        if(((rd(0x100+id/32*4)|rd(0x200+id/32*4)|rd(0x300+id/32*4))&(1u<<(id%32))))return;
+        if(((rd(0x100+id/32*4)|(rd(0x200+id/32*4)&~level_held(id))|rd(0x300+id/32*4))&(1u<<(id%32))))return;
         saved[i].intid=id;
         saved[i].group=rd(0x80+id/32*4);saved[i].modifier=rd(0xd00+id/32*4);
         saved[i].config=rd(0xc00+id/16*4);saved[i].priority=rd(0x400+id/4*4);
@@ -36,7 +42,7 @@ int os_cpu_return_spi_restore(void)
         unsigned id=saved[i].intid;const uint32_t bit=1u<<(id%32),word=id/32*4;
         while(rd(0x300+word)&bit)if(a733_smp_counter()>=a733_qualification_report.deadline)return 0;
         wr(0x280+word,bit);
-        if(rd(0x200+word)&bit)return 0;
+        if(rd(0x200+word)&bit&~level_held(id))return 0;
         wr(0x80+word,saved[i].group);wr(0xd00+word,saved[i].modifier);
         wr(0xc00+id/16*4,saved[i].config);wr(0x400+id/4*4,saved[i].priority);
         *(volatile uint64_t *)(uintptr_t)(GICD+0x6000+id*8)=saved[i].route;barrier();

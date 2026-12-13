@@ -23,6 +23,7 @@
 #include "ssh_drbg.h"
 #include "ssh-control.h"
 #include "ssh-info.h"
+#include "console.h"
 #include "sunstone_log.h"
 #include "sunstone_board_name.h"
 #include "../board/identity.h"
@@ -945,6 +946,7 @@ static void task(void *unused)
     if(!ssh.server)park();
     while(!done(&ssh.listen))sleep_or_stop();
     if(ssh.listen.result!=1)park();
+    os_log_milestone("SSH listening");
     ss_sock_attach(&ssh.listener,ssh.listen.shared,ssh.listen.tx,ssh.listen.rx,SS_STACK_BIND(ss_sock.kernel_call, kernel_call),ssh.listen.sock);
 #ifndef SSH_FILES
     while (!atomic_load_explicit(&card_name_ready, memory_order_acquire)) sleep_or_stop();
@@ -1027,6 +1029,8 @@ int os_ssh_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
 int os_ssh_start(void)
 {
     if(!os_session_admitted())return 0;
+    /* The USB0 console runs the same registry commands without a network (apps/os/console.c). */
+    if(os_granted(OS_GRANT_USB0)&&!os_console_start())return 0;
     owner=os_guarded_task_create_affinity(task,"os-ssh",48u * 1024u / sizeof(StackType_t),NULL,SSH_PRIORITY, &owner_tcb,a733_rt_effective_service_mask());
     return owner!=NULL;
 }

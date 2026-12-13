@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Exercise the native mailbox and frame exchange with a modeled USB FIFO."""
+"""Exercise the native mailbox and frame exchange with a modeled USB FIFO: application replies, paged OS results, refusals
+of malformed or unknown requests, the console operation, and the channel reset (vendor request, mount, unmount) with a
+request the application holds or a packet in flight."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -8,7 +10,7 @@ from harness import CLANG, environment
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
-CHECK_INPUTS = ['apps/os/application.c', 'apps/os/large.c', 'apps/os/usb0.c',
+CHECK_INPUTS = ['apps/os/application.c', 'apps/os/application.h', 'apps/os/large.c', 'apps/os/usb0.c', 'apps/os/console.h',
                 'apps/os/thermal.c', 'include/sunstone_app.h', 'include/sunstone_session.h',
                 'include/sunstone_stack_callbacks.h']
 
@@ -34,6 +36,9 @@ enum { OS_GRANT_USB0=1, OS_GRANT_CPU_CLOCK=2, OS_GRANT_NPU=4, OS_MEMORY_CACHED=0
 enum { SMALL_OP=1, LARGE_OP=9, FIFO_BYTES=4096, PANEL_BYTES=512 };
 
 static uint8_t source[LARGE_REPLY], wire[sizeof(struct ss_host_frame)+LARGE_REPLY];
+static uint8_t rxbuf[1024];
+static size_t rx_len;
+static size_t os_bytes, app_bytes;
 static struct {struct ss_result header; uint8_t payload[2*UINT16_MAX];} result;
 static size_t published_capacity=sizeof(result.payload), alloc_bytes, allocated, rx_cursor, tx_bytes, tx_done;
 static struct ss_host_request rx;
@@ -50,10 +55,12 @@ typedef void *TaskHandle_t;
 static void app(const struct ss_grant *grant){(void)grant;}
 static const struct {void (*main)(const struct ss_grant *);} ss_application={app};
 static int os_granted(unsigned mask){return mask==OS_GRANT_USB0;}
+/* The OS's own frame is kernel memory; the application's mailbox frame is the one EL0 writes. */
 static void *os_owner_memory(size_t bytes,size_t align,unsigned attrs)
 {
-    assert(!align&&attrs==OS_MEMORY_EL0_WRITE);
+    assert(!align&&(attrs==OS_MEMORY_EL0_WRITE||attrs==OS_MEMORY_CACHED));
     ++allocated;alloc_bytes=bytes;
+    if(attrs==OS_MEMORY_CACHED)os_bytes=bytes;else app_bytes=bytes;
     return deny_alloc?NULL:calloc(1,bytes);
 }
 size_t os_thermal_report_capacity(void){return 0;}
@@ -73,14 +80,48 @@ static int application_wait_until_unless(uint64_t until,int (*done)(void)){(void
 static void os_usb0_notify(void){++notifications;}
 static _Noreturn void stop(unsigned site,int result_code){(void)result_code;reason=site;longjmp(stopped,1);}
 
-static unsigned tud_vendor_available(void){return sizeof(rx)-rx_cursor;}
+static unsigned tud_vendor_available(void){return (unsigned)(rx_len-rx_cursor);}
 static unsigned tud_vendor_read(void *p,unsigned n)
 {
     if(n>7)n=7;
-    memcpy(p,(uint8_t *)&rx+rx_cursor,n);
+    memcpy(p,rxbuf+rx_cursor,n);
     rx_cursor+=n;
     return n;
 }
+static void tud_vendor_read_flush(void){rx_cursor=rx_len;}
+/* Bytes the controller holds (one packet) still reach the host; the FIFO behind them is dropped. */
+static size_t held;
+static void tud_vendor_write_clear(void){tx_bytes=tx_done+held;}
+static int in_busy;
+static bool usbd_edpt_busy(uint8_t port,uint8_t address){assert(!port&&address==0x81);return in_busy;}
+typedef struct {
+    struct {uint8_t recipient:5,type:2,direction:1;} bmRequestType_bit;
+    uint8_t bRequest;uint16_t wValue,wIndex,wLength;
+} tusb_control_request_t;
+enum { TUSB_DIR_OUT=0, TUSB_REQ_TYPE_VENDOR=2, TUSB_REQ_RCPT_DEVICE=0, CONTROL_STAGE_SETUP=1, CONTROL_STAGE_ACK=3 };
+static unsigned statuses;
+static bool tud_control_status(uint8_t port,const tusb_control_request_t *setup){(void)port;(void)setup;++statuses;return true;}
+/* The console (apps/os/console.h): a command prints its line back, then ends with the line's length as its status. */
+int os_console_begin(const char *line,size_t bytes) __attribute__((weak));
+int os_console_output(uint8_t *out,size_t cap,size_t *taken) __attribute__((weak));
+void os_console_end(void) __attribute__((weak));
+static char console_line[SS_HOST_CONSOLE_LINE_MAX];
+static size_t console_bytes,console_printed;
+static unsigned console_ends,console_running;
+int os_console_begin(const char *line,size_t bytes)
+{
+    assert(bytes&&bytes<=sizeof console_line&&!console_running);
+    memcpy(console_line,line,bytes);console_bytes=bytes;console_printed=0;console_running=1;return 1;
+}
+int os_console_output(uint8_t *out,size_t cap,size_t *taken)
+{
+    assert(console_running);
+    size_t n=console_bytes-console_printed;if(n>cap)n=cap;
+    memcpy(out,console_line+console_printed,n);console_printed+=n;*taken=n;
+    if(n)return -1;
+    console_running=0;return (int)console_bytes;
+}
+void os_console_end(void){++console_ends;console_running=0;}
 static uint32_t tud_vendor_write_available(void){return FIFO_BYTES-(tx_bytes-tx_done);}
 static uint32_t tud_vendor_write(const void *p,uint32_t n)
 {
@@ -102,10 +143,117 @@ const uint32_t ss_host_reply_limits[SS_HOST_OPERATION_COUNT]={
 };
 #endif
 
-static void feed(struct ss_host_request r)
+static void feed_bytes(const void *p,size_t n)
 {
-    rx=r;rx_cursor=0;
+    assert(rx_cursor==rx_len&&n<=sizeof rxbuf);
+    memcpy(rxbuf,p,n);rx_len=n;rx_cursor=0;
     while(tud_vendor_available())exchange();
+}
+static void feed(struct ss_host_request r){rx=r;feed_bytes(&r,sizeof r);}
+/* One OS frame, all of it sent: its header in h, its payload at wire+sizeof(h). */
+static struct ss_host_frame os_frame_sent(void)
+{
+    tx_bytes=tx_done=0;
+    for(unsigned i=0;i<8&&!frame_bytes;++i)exchange();
+    assert(frame_bytes);
+    size_t bytes=frame_bytes;
+    while(tx_done<bytes){exchange();size_t n=tx_bytes-tx_done;assert(n);tx_done+=n;tud_vendor_tx_cb(0,n);}
+    assert(!frame_bytes);
+    struct ss_host_frame h;memcpy(&h,wire,sizeof(h));
+    assert(h.magic==SS_FRAME_MAGIC&&sizeof(h)+h.bytes==bytes);
+    return h;
+}
+static void refused_with(struct ss_host_request r,const char *why)
+{
+    feed(r);
+    struct ss_host_frame h=os_frame_sent();
+    assert(h.op==r.op&&h.state==SS_HOST_REFUSED&&h.bytes==strlen(why)&&!memcmp(wire+sizeof(h),why,h.bytes));
+}
+static void reset_request(void)
+{
+    tusb_control_request_t setup={{TUSB_REQ_RCPT_DEVICE,TUSB_REQ_TYPE_VENDOR,TUSB_DIR_OUT},SS_HOST_RESET_REQUEST,0,0,0};
+    unsigned before=statuses;
+    assert(tud_vendor_control_xfer_cb(0,CONTROL_STAGE_SETUP,&setup)&&statuses==before+1);
+    assert(tud_vendor_control_xfer_cb(0,CONTROL_STAGE_ACK,&setup)&&statuses==before+1);
+}
+static void channel_cases(void)
+{
+    struct ss_host_request req;
+    /* Unknown and malformed requests are refused, with the rest of the OUT stream; the OS keeps serving. */
+    refused_with((struct ss_host_request){.op=0x90},"no such operation in this session");
+    refused_with((struct ss_host_request){.op=SS_HOST_RESULT_OP},"malformed result request");
+    refused_with((struct ss_host_request){.op=SS_HOST_CONSOLE_OP,.count=64},"no command is running");
+    refused_with((struct ss_host_request){.op=SS_HOST_CONSOLE_OP,.flags=SS_HOST_CONSOLE_RUN,.count=64,
+        .argument=SS_HOST_CONSOLE_LINE_MAX+1},"a command line has 1 to 256 bytes");
+    refused_with((struct ss_host_request){.op=SS_HOST_CONSOLE_OP,.flags=SS_HOST_CONSOLE_RUN},"malformed console request");
+    refused_with((struct ss_host_request){.op=SS_HOST_CONSOLE_OP,.flags=7,.count=8},"malformed console request");
+    /* A console command: the line follows its request, possibly in pieces; output pages of count bytes, then the end
+     * with the exit status. */
+    static const char text[]="log -i usb";
+    struct {struct ss_host_request r;char line[sizeof text-1];} __attribute__((packed)) run=
+        {{.op=SS_HOST_CONSOLE_OP,.flags=SS_HOST_CONSOLE_RUN,.count=4,.argument=sizeof text-1},{0}};
+    memcpy(run.line,text,sizeof text-1);
+    feed_bytes(&run,sizeof run);
+    struct ss_host_frame h=os_frame_sent();
+    assert(h.op==SS_HOST_CONSOLE_OP&&h.state==SS_HOST_CONSOLE_OUTPUT&&h.bytes==4&&!h.offset&&!memcmp(wire+sizeof(h),"log ",4));
+    size_t offset=4;
+    for(;;){
+        feed((struct ss_host_request){.op=SS_HOST_CONSOLE_OP,.count=4});
+        h=os_frame_sent();
+        assert(h.offset==offset&&!memcmp(wire+sizeof(h),text+offset,h.bytes));
+        offset+=h.bytes;
+        if(h.state==SS_HOST_CONSOLE_DONE)break;
+        assert(h.state==SS_HOST_CONSOLE_OUTPUT&&h.bytes);
+    }
+    assert(offset==sizeof text-1&&h.total==sizeof text-1);
+    refused_with((struct ss_host_request){.op=SS_HOST_CONSOLE_OP,.count=4},"no command is running");
+    /* The vendor reset request ends a running command and drops a half-read line. */
+    feed_bytes(&run,sizeof run);
+    exchange();     /* the line is whole: the next pass starts it */
+    assert(console_running);
+    unsigned ends=console_ends;
+    tx_bytes=tx_done=0;reset_request();
+    assert(!console_running&&console_ends==ends+1&&!frame_bytes);
+    feed_bytes(&run,sizeof run.r+3);
+    reset_request();
+    feed((struct ss_host_request){.op=0x90});
+    h=os_frame_sent();assert(h.state==SS_HOST_REFUSED&&h.op==0x90);
+    /* Any other control request is not this interface's. */
+    tusb_control_request_t other={{TUSB_REQ_RCPT_DEVICE,TUSB_REQ_TYPE_VENDOR,TUSB_DIR_OUT},SS_HOST_RESET_REQUEST,1,0,0};
+    assert(!tud_vendor_control_xfer_cb(0,CONTROL_STAGE_SETUP,&other));
+    other.wValue=0;other.bRequest=2;assert(!tud_vendor_control_xfer_cb(0,CONTROL_STAGE_SETUP,&other));
+    /* A reset withdraws a request the application has not taken. */
+    feed((struct ss_host_request){.op=SMALL_OP});
+    assert(app_waiting);
+    reset_request();
+    assert(!app_waiting&&!app_abandoned&&ss_host_recv(&req,0)==0);
+    /* A request the application holds at the reset: its reply is dropped when it comes, and the next request waits
+     * for that. Disconnect and configuration reset the same way. */
+    feed((struct ss_host_request){.op=SMALL_OP});
+    assert(ss_host_recv(&req,0)==1);
+    tud_umount_cb();
+    assert(app_abandoned);
+    refused_with((struct ss_host_request){.op=SMALL_OP},"an application request is pending");
+    struct ss_host_reply small={.version=1,.state=1,.bytes=3,.data=source};
+    assert(ss_host_send(&small)==1);
+    tud_mount_cb();
+    exchange();
+    assert(!app_abandoned&&!os_host_reply());
+    feed((struct ss_host_request){.op=SMALL_OP});
+    assert(app_waiting&&ss_host_recv(&req,0)==1&&ss_host_send(&small)==1);
+    h=os_frame_sent();assert(h.op==SMALL_OP&&h.state==1&&h.bytes==3&&!os_host_reply());
+    /* A packet in flight at the reset completes after it: that completion is not the next frame's. */
+    feed((struct ss_host_request){.op=0x90});
+    tx_bytes=tx_done=0;exchange();exchange();
+    assert(frame_bytes&&tx_bytes);
+    held=tx_bytes<PANEL_BYTES?tx_bytes:PANEL_BYTES;in_busy=1;
+    reset_request();
+    in_busy=0;
+    assert(!frame_bytes&&tx_bytes==held);
+    tud_vendor_tx_cb(0,(uint32_t)held);
+    held=0;
+    feed((struct ss_host_request){.op=0x90});
+    h=os_frame_sent();assert(h.state==SS_HOST_REFUSED);
 }
 static void drain(size_t bytes)
 {
@@ -131,26 +279,27 @@ int main(void)
     deny_alloc=1;
     assert(!os_host_memory()&&allocated==1);
     deny_alloc=0;
-    assert(os_host_memory()&&allocated==2);
+    assert(os_host_memory()&&allocated==3);
+    /* The OS's frame holds a uint16_t page of the result; the application's its own largest reply. */
+    assert(os_bytes==sizeof(struct ss_host_frame)+UINT16_MAX);
 #ifdef LEGACY
     const uint32_t max_reply=SS_HOST_PAYLOAD_BYTES;
-    assert(alloc_bytes==sizeof(struct ss_host_frame)+UINT16_MAX);
 #else
     const uint32_t max_reply=LARGE_REPLY;
-    assert(alloc_bytes==sizeof(struct ss_host_frame)+max_reply);
 #endif
+    assert(app_bytes==sizeof(struct ss_host_frame)+max_reply);
     for(size_t i=0;i<sizeof(source);++i)source[i]=(i*17+i/509)%251;
     result.header.bytes=sizeof(result);
     memcpy(result.payload,source,sizeof(source));
     struct ss_host_request req;
     struct ss_host_reply reply={.version=34,.state=1,.total=987654,.bytes=max_reply+1,.tag={4,7,9},.data=source};
     feed((struct ss_host_request){.op=LARGE_OP,.offset=593,.count=0});
-    assert(waiting&&ss_host_recv(&req,0)==1&&req.op==LARGE_OP&&ss_host_recv(&req,0)==0);
+    assert(app_waiting&&ss_host_recv(&req,0)==1&&req.op==LARGE_OP&&ss_host_recv(&req,0)==0);
     assert(ss_host_send(&reply)==-1&&!notifications);
     reply.bytes=max_reply;
     assert(ss_host_send(&reply)==1&&notifications==1&&ss_host_send(&reply)==-1);
     memset(source,0,sizeof(source));
-    export_live=0;exchange();assert(waiting&&!tx_bytes);
+    export_live=0;exchange();assert(app_waiting&&!tx_bytes);
     export_live=1;exchange();assert(app_frame);
     drain(sizeof(struct ss_host_frame)+max_reply);
     struct ss_host_frame h;memcpy(&h,wire,sizeof(h));
@@ -165,6 +314,7 @@ int main(void)
     assert(h.op==SS_HOST_RESULT_OP&&h.state==1&&h.bytes==UINT16_MAX&&h.total==sizeof(result)&&h.offset==23);
     assert(memcmp(wire+sizeof(h),(uint8_t *)&result+23,h.bytes)==0);
 
+    channel_cases();
     tx_bytes=tx_done=0;
     feed((struct ss_host_request){.op=SMALL_OP});
     assert(ss_host_recv(&req,0)==1);
@@ -188,9 +338,11 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     app = (ROOT / 'apps/os/application.c').read_text()
+    page = next(line for line in (ROOT / 'apps/os/application.h').read_text().splitlines()
+                if line.startswith('#define OS_HOST_CONSOLE_PAGE '))
     usb = (ROOT / 'apps/os/usb0.c').read_text()
     source = args.output / 'usb0-host-reply.c'
-    source.write_text(FIXTURE + app[app.index('extern const uint32_t ss_host_reply_limits'):] +
+    source.write_text(page + '\n' + FIXTURE + app[app.index('extern const uint32_t ss_host_reply_limits'):] +
                       usb[usb.index('static _Alignas(8) union'):usb.index('void board_usb0_task')] + CASES)
     for mode in ('declared', 'legacy', 'invalid'):
         binary = args.output / mode
@@ -198,7 +350,8 @@ def main():
                         '-fsanitize=address,undefined', '-I', ROOT / 'include', '-I', ROOT / 'apps/os',
                         '-D' + mode.upper(), source, '-o', binary], check=True, env=environment())
         subprocess.run([binary], check=True, env=environment())
-    print('PASS USB0 declared and legacy replies, paged OS results, and transfer failure ownership')
+    print('PASS USB0 declared and legacy replies, paged OS results, refusals, the console, channel resets and transfer '
+          'failure ownership')
 
 
 if __name__ == '__main__':

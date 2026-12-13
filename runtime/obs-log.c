@@ -249,6 +249,6 @@ int ss_log_next(struct ss_log_cursor *c, struct ss_log_record *rec, void *payloa
 
 const char *ss_log_subsystem_name(unsigned subsystem)
 {
-    static const char *const names[] = {"boot", "radio", "ssh"};
+    static const char *const names[] = {"boot", "radio", "ssh", "usb"};
     return subsystem < sizeof(names) / sizeof(*names) ? names[subsystem] : "unknown";
 }

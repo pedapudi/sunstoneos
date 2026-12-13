@@ -137,9 +137,10 @@ __attribute__((used,retain)) const struct os_application os_applications[] = {
 const unsigned os_application_count=sizeof(os_applications)/sizeof(os_applications[0]);
 #ifdef SUNSTONE_SYSINFO_LOG
 #include "sunstone_log_owner.h"
-/* The sealed prefix holds both startup markers and the name of every linked start hook. */
+/* The sealed prefix holds both startup markers, the stage-2 handoff milestone and the name of every linked start hook. */
 #define LOG_START_WORDS(name, prefix, start, with, owners) with(+ SS_LOG_RECORD_WORDS(sizeof(name)-1))
 uint64_t os_log_boot_words[SS_LOG_RECORD_WORDS(sizeof(OS_LOG_START)-1) + SS_LOG_RECORD_WORDS(sizeof(OS_LOG_READY)-1)
+                           + SS_LOG_RECORD_WORDS(OS_LOG_MILESTONE_BYTES)
                            OS_START_ROWS(LOG_START_WORDS)
 #ifdef SUNSTONE_APPLICATION_ENTRY
                            + SS_LOG_RECORD_WORDS(sizeof(SUNSTONE_APPLICATION_NAME)-1)
@@ -274,13 +275,11 @@ const struct a733_irq_route a733_irq_routes[] = {
 #ifdef SUNSTONE_A733_OS_VIDEO_ENCODE
     {80,0,0xd8,os_video_encode_irq},
 #endif
-    /* The USB0 device controller (udc, GIC_SPI 156) in resident images only: its owner (apps/os/usb0-wait.h) runs only when
-     * the session grants it, which the returning lifetime refuses (apps/os/grants.c). Without an owner the MUSB stays as the
-     * boot ROM's FEL service left it, its level line can stay asserted, and the CPU return refuses a routed line that it
-     * cannot clear (apps/os/cpu-return-spi.c, reason 32). */
-#ifdef SUNSTONE_IMAGE_RESIDENT
+    /* The USB0 device controller (udc, GIC_SPI 156) in every image: its owner (apps/os/usb0-wait.h) enables it when the
+     * session grants USB0. The returning lifetime refuses USB0 (apps/os/grants.c), so there the MUSB stays as the boot
+     * ROM's FEL service left it and its level line may be asserted; the CPU return keeps that line's pending bit as the
+     * ROM device's state (apps/os/cpu-return-spi.c, level_held). */
     {188,0,0xd8,os_usb0_irq},
-#endif
 #ifdef SUNSTONE_A733_HW_FACTS
     {97,0,0xd8,os_hw_facts_irq},{143,0,0xd8,os_hw_facts_irq},{95,0,0xd8,os_hw_facts_irq},
 #endif

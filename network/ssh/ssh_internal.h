@@ -135,6 +135,7 @@ struct ssh_chan {
 struct ssh_server {
     struct ssh_env env;
     struct ssh_config config;
+    bool local;                 /* ssh_server_create_local: commands only, no connection. */
     struct ssh_rng rng;
     uint8_t host_secret[64], host_public[32];
 };
@@ -177,6 +178,10 @@ struct ssh_conn {
     struct ssh_chan *chans;
     uint32_t next_chan_id;
 };
+
+/* A local connection's queued output (ssh_local_open): room for plain bytes, and their append. */
+size_t ssh_local_room(const struct ssh_conn *c);
+size_t ssh_local_append(struct ssh_conn *c, const uint8_t *data, size_t n);
 
 /* Transport, for the connection layer. */
 size_t ssh_out_room(const struct ssh_conn *c);              /* Payload bytes the next packet may carry. */

@@ -1,0 +1,16 @@
+#ifndef SUNSTONE_OS_CONSOLE_H
+#define SUNSTONE_OS_CONSOLE_H
+/* The USB0 console (apps/os/console.c). The SSH service starts it when the session grants USB0; the USB0 owner calls
+ * the rest, through weak references, since only images that link the SSH service have it. */
+#include <stddef.h>
+#include <stdint.h>
+int os_console_start(void);
+/* Starts LINE: 1 once started, 0 while the console ends the command before it (call again after the next wake),
+ * -1 when the console is not running or the line has no bytes or too many. */
+int os_console_begin(const char *line, size_t bytes);
+/* Takes up to CAP bytes of output into OUT, *TAKEN of them: -1 while the command runs or output remains, else its exit
+ * status, once, after which the console is idle. */
+int os_console_output(uint8_t *out, size_t cap, size_t *taken);
+/* Ends the command, if any, and drops its output. */
+void os_console_end(void);
+#endif
