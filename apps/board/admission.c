@@ -54,13 +54,11 @@ int a733_board_session_valid(const struct a733_board_session *s,uint64_t now)
        s->usb0_cold_reference!=1
 #endif
        )return 0;
-    /* The bank-L latch (PL0-PL13, a733_pins.h): a host workload's Type-C pins need it, and in the OS every session
-     * carries it for the halt's status LED on PL7 (apps/os/cpu-return.c halt_led). */
+    /* The bank-L latch (PL0-PL13, a733_pins.h): a host workload's Type-C pins need it, and an OS session may carry it
+     * for the halt's status LED on PL7 (apps/os/cpu-return.c halt_led); tools/session-facts.json gives it to every
+     * profile. Sessions from the reviewed templates (tools/board_images.py) have none, and their halt stays dark. */
     const int latch=s->latch_identity||s->latch_owner||s->latch_known_mask||s->latch_value;
     if(latch&&(!s->latch_identity||!s->latch_owner||s->latch_known_mask!=0x3fff||(s->latch_value&~UINT32_C(0x3fff))))return 0;
-#ifdef SUNSTONE_A733_OS
-    if(!latch)return 0;
-#endif
     if(a733_board_host_workload(s->workload)){
         if(!latch||
        s->source_min_mv<4750||s->source_max_mv>5500||s->source_min_mv>s->source_max_mv||
