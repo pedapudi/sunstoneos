@@ -24,6 +24,12 @@ runner prepares. This check prepares the session and contract of each built imag
               radio device with the full station's workload 1, or with the storage-free workload 2, is refused as
               session_decode (devices), and a session without the radio device as session_decode (workload);
 and that the stop the board records for the unnamed (1, 1) admission stop equals the refusal in every case.
+The cases above run on every build, because each depends on the image: its profile, its session and its admission
+definitions. Two parts test the runner's tools and not the image, and run on the first build only: a queued copy of the
+ELF uses its frozen admission harness (tools/host_admission.py), and the submission path (tools/board.py submit) admits
+the image, refuses a run deadline longer than the session lifetime, refuses an unavailable pre-flight and records an
+override. Each submission inspects and prepares the image again (several seconds a time), so running them per image
+doubled the check's time and tested nothing more.
 Usage: admission-preflight.py --build BUILD_DIR [--build BUILD_DIR ...] --output DIR, where each BUILD_DIR is a configured
 build of one OS image with an application, built with its sunstone-a733-os-*.elf target.
 """
@@ -123,7 +129,7 @@ def with_run(session, host, run_us=None, reserve_us=None):
     return variant
 
 
-def one_build(build, out):
+def one_build(build, out, tools=True):
     admission = load('admission_preflight_host_admission', ROOT / 'tools/host_admission.py')
     crumbs = load('admission_preflight_crumbs', ROOT / 'tools/a733-crumbs.py')
     board = load('admission_preflight_board', ROOT / 'tools/board.py')
@@ -164,35 +170,17 @@ def one_build(build, out):
         assert admission.preflight(image, large, template, build=located, cache=cache)['admitted']
         cases.append('typed session larger than the former host mapping')
 
-    # A copied image has no CMake build. A legacy cache identifies harnesses by image digest.
-    # A pinned submission must identify the harness by both its image and source revision.
-    queued_image = work / 'image.elf'
-    shutil.copyfile(image, queued_image)
-    pinned_cache = work / 'harness-cache'
-    legacy = pinned_cache / Path(report['harness']).parent.name
-    legacy.mkdir(parents=True)
-    shutil.copy2(report['harness'], legacy / 'host_admission')
-    try:
-        admission.build_harness(queued_image, cache=pinned_cache, source_tree=ROOT)
-    except admission.Unavailable as error:
-        assert 'submitted revision' in str(error), str(error)
-    else:
-        raise AssertionError('a copied image used an unversioned admission harness')
-    built = admission.build_harness(queued_image, cache=pinned_cache, source_tree=ROOT, image_origin=image)
-    assert admission.build_harness(queued_image, cache=pinned_cache, source_tree=ROOT) == built
-    frozen = work / 'host_admission'
-    shutil.copy2(built, frozen)
-    replay = admission.preflight(queued_image, session, contract, cache=work / 'empty-cache',
-                                 source_tree=ROOT, binary=frozen)
-    assert replay['admitted'] and replay['harness'] == str(frozen), replay
-    cases.append('queued ELF uses its frozen admission harness')
+    if tools:
+        queued(admission, image, session, contract, report, work, cases)
+
+    # The image's harness, built (or found) once: each case below changes only the session and the contract it is given.
+    binary = admission.build_harness(image, located, cache)
 
     def run(label, expected, run_us=None, reserve_us=None, launcher_seconds=None, edit=None, delay=0, edit_session=None):
         """Run the admission of a variant; expected is None (admitted) or (term, sub) of the board's stop."""
         variant = with_run(session, host, run_us, reserve_us)
         if edit_session:
             edit_session(variant)
-        binary = admission.build_harness(image, located, cache)
         completed, now = admission.completed_contract(contract, launcher_seconds or seconds, facts['contract_magic'])
         completed = bytearray(completed)
         completed[CONTRACT_DIGEST:CONTRACT_DIGEST + 32] = hashlib.sha256(bytes(variant)).digest()   # the runner digests the session it sends
@@ -263,9 +251,35 @@ def one_build(build, out):
     # session keeps its lifetime, so the refused submission names a run deadline longer than the longest session
     # (tools/session_lifetime.py MAX_SECONDS).
     lifetime = load('admission_preflight_lifetime', ROOT / 'tools/session_lifetime.py')
-    too_long = too_long_template(board, work / 'too-long', lifetime.MAX_SECONDS * 1_000_000)
-    submit(board, admission, image, too_long, located, cache, work, cases)
+    if tools:
+        too_long = too_long_template(board, work / 'too-long', lifetime.MAX_SECONDS * 1_000_000)
+        submit(board, admission, image, too_long, located, cache, work, cases)
     return cases, seconds, (run_us, reserve_us), message
+
+
+def queued(admission, image, session, contract, report, work, cases):
+    """A copied image has no CMake build. A legacy cache identifies harnesses by image digest.
+    A pinned submission must identify the harness by both its image and source revision."""
+    queued_image = work / 'image.elf'
+    shutil.copyfile(image, queued_image)
+    pinned_cache = work / 'harness-cache'
+    legacy = pinned_cache / Path(report['harness']).parent.name
+    legacy.mkdir(parents=True)
+    shutil.copy2(report['harness'], legacy / 'host_admission')
+    try:
+        admission.build_harness(queued_image, cache=pinned_cache, source_tree=ROOT)
+    except admission.Unavailable as error:
+        assert 'submitted revision' in str(error), str(error)
+    else:
+        raise AssertionError('a copied image used an unversioned admission harness')
+    built = admission.build_harness(queued_image, cache=pinned_cache, source_tree=ROOT, image_origin=image)
+    assert admission.build_harness(queued_image, cache=pinned_cache, source_tree=ROOT) == built
+    frozen = work / 'host_admission'
+    shutil.copy2(built, frozen)
+    replay = admission.preflight(queued_image, session, contract, cache=work / 'empty-cache',
+                                 source_tree=ROOT, binary=frozen)
+    assert replay['admitted'] and replay['harness'] == str(frozen), replay
+    cases.append('queued ELF uses its frozen admission harness')
 
 
 def submit(board, admission, image, refused_template, located, cache, work, cases):
@@ -340,8 +354,8 @@ def main():
     a = ap.parse_args()
     a.output.mkdir(parents=True, exist_ok=True)
     os.environ['SUNSTONE_CACHE'] = str(a.output / 'cache-root')     # the harness cache of this run, read by tools/host_admission.py
-    for build in a.build:
-        cases, seconds, (run_us, reserve_us), message = one_build(build, a.output)
+    for index, build in enumerate(a.build):
+        cases, seconds, (run_us, reserve_us), message = one_build(build, a.output, tools=index == 0)
         print(f'PASS admission pre-flight {build.name}: lifetime {seconds} s, run_us {run_us}, return_reserve_us {reserve_us}; ' + '; '.join(cases))
         print('  example refusal: ' + message)
 
