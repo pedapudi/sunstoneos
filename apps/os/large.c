@@ -783,7 +783,9 @@ int os_large_prepare(void)
 #include <stdatomic.h>
 
 /* The ledger's lock: the kernel's critical section, which also works before the scheduler starts. Run-time allocations (the NPU
- * service's tables, a published device range) take it; admission takes it too, uncontended. */
+ * service's tables, a published device range) take it; admission takes it too, uncontended. The ledger releases it while a
+ * chunk's cache policy changes (umem convert_range), so no caller may hold another critical section around a request that can
+ * convert: the release would change nothing and the conversion would run with interrupts masked. */
 static void ledger_lock(void *ctx) { (void)ctx; taskENTER_CRITICAL(); }
 static void ledger_unlock(void *ctx) { (void)ctx; taskEXIT_CRITICAL(); }
 uint16_t os_large_gpu_asid(void) { return admitted ? owner_asid : 0; }

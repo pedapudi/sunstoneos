@@ -1,6 +1,10 @@
 # Non-cacheable device memory from the unified ledger
 
-Status: **implemented and host-tested**. The linked instruction model checks
+Status: **implemented, host-tested, and qualified on the board for conversion and
+mismatched-attribute aliases** (`apps/nc-qualify`, port 3-1, entry
+`1797183530912073036-38c97390`: eight buffers converted from chunks just filled with
+dirty write-back poison read zero, held their patterns after a 64 MiB eviction sweep and
+read back identically from an A76 and an A55 core). The linked instruction model checks
 conversion, cache maintenance, translation invalidation and USB payload aliases.
 The USB memory path has no board result. One empty-port run on port 3-1 remains
 pending physical recovery. [The records](../evidence/ledger-nc.jsonl) identify
@@ -23,6 +27,15 @@ or one still covered by a private application level-1 block. The policy layer
 validates every registered descriptor's physical address and old attribute
 before performing maintenance. A live allocation anywhere in the chunk prevents
 conversion, including a request for a different free page in that chunk.
+
+The ledger claims the chunks of a request under its lock, converts them with the lock
+released, and files them again under the lock (`convert_range`, `kernel/umem/umem.c`). The
+conversion needs nothing of the ledger, because a claimed chunk is an allocated extent that no
+other request can reach, and it is too long to hold the kernel's critical section for: a
+chunk took at most about 105 us to convert and hand off on core 0, and with the section held
+a wake on another core waited up to 175 to 184 us at its worst (the latency diagnostic with
+`SUNSTONE_LATENCY_NC`, three runs; with the lock released 46 to 58 us, the same as with no
+allocation load). The caller must not hold the ledger's lock or an enclosing critical section.
 
 The conversion sequence is:
 
