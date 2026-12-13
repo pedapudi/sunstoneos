@@ -11,6 +11,7 @@
  * the real registry with an unrequested owner descriptor. */
 static struct os_quiesce report_quiesce={.owner=OS_QUIESCE_NPU,.order=OS_QUIESCE_QUEUES};
 int os_stop_requested(void){return 0;}
+uint64_t os_stop_deadline_us(void){return 0;}  /* no stop: the NPU's end is the session's */
 int os_cpu_return_failing(void){return 0;}
 int os_npu_quiesce_fault(uint32_t site,uint32_t value,const void *caller)
 {return os_quiesce_fault(&report_quiesce,site,value,caller);}

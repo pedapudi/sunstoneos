@@ -84,6 +84,9 @@ class Trace(prior.Model):
         self.loads = []
         self.uc.hook_add(UC_HOOK_MEM_READ, self.load)
         self.uc.hook_add(UC_HOOK_MEM_UNMAPPED, self.unmapped)
+        # A resident stop's reset ending (status 6) writes WDT_SRST_REG with its key and bit 0 (apps/os/boot.patch
+        # resident_reset): the board resets there, so the trace ends there.
+        self.uc.hook_add(UC_HOOK_MEM_WRITE, self.srst, begin=0x02050008, end=0x0205000b)
         if not hasattr(image, 'admission'):
             image.admission = local_symbols(image.path, 'admission').get('admission')
         self.admission = image.admission
@@ -93,6 +96,11 @@ class Trace(prior.Model):
             return False
         uc.mem_map(a & ~0xfff, 0x1000)
         return True
+
+    def srst(self, uc, access, a, size, value, unused):
+        if a == 0x02050008 and value == 0x16aa0001:
+            self.stop = 'system-reset'
+            uc.emu_stop()
 
     def load(self, uc, access, a, size, value, unused):
         self.loads.append((self.core, a, size))
