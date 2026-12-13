@@ -891,6 +891,26 @@ uint32_t board_radio_trail(const struct board_radio *r)
     return atomic_load_explicit(&r->trail_client,memory_order_relaxed)<<23|
         (atomic_load_explicit(&r->trail_owner,memory_order_relaxed)&0x7fffffu);
 }
+/* Where the owner stands, for the supervisor's record when the radio's service stops reporting (apps/os/services.c,
+ * board_resident_stop_fail). Read from core 0 without the owner's cooperation, so a field can be one step stale. Bits:
+ * 3:0 the board stage, 9:4 the platform stage, 13:10 the SDIO host state, 16:14 the card state, 17 card network
+ * loading, 18 card network loaded, 19 failed, 20 PMIC ready, 21 scan started, 22 recovering, 27:23 the last wake
+ * cause, 28 transport initialized, 29 network initialized. */
+uint32_t board_radio_state(const struct board_radio *r)
+{
+    if(!r||!r->constructed)return 0;
+#define SAT(v,bits) ((uint32_t)((unsigned)(v)<(1u<<(bits))?(unsigned)(v):(1u<<(bits))-1u))
+    uint32_t card=0;
+#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
+    card=(os_wifi_card_loading()?1u:0u)|(os_wifi_card_active()?2u:0u);
+#endif
+    return SAT(r->stage,4)|SAT(r->platform.stage,6)<<4|SAT(r->platform.host.state,4)<<10|SAT(r->platform.card.state,3)<<14|
+        card<<17|(atomic_load_explicit(&r->failed,memory_order_relaxed)?1u:0u)<<19|
+        (atomic_load_explicit(&r->config.shared->pmic_ready,memory_order_relaxed)?1u:0u)<<20|
+        (r->scan_started?1u:0u)<<21|(r->recover?1u:0u)<<22|SAT(r->wake_cause,5)<<23|
+        (r->session.transport.initialized?1u:0u)<<28|(r->session.netdev.initialized?1u:0u)<<29;
+#undef SAT
+}
 static enum board_radio_result publish(struct board_radio *r,enum board_radio_result result)
 {
     trail_owner(r);

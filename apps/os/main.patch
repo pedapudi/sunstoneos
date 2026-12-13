@@ -346,7 +346,7 @@
 +                /* Successful diagnostic completion closes admission without
 +                 * inventing a failure record. Real failures retain theirs. */
 +                if(board_resident_completion_stop())fail_close();
-+                else board_fail(NULL);
++                else{const uint64_t w=board_resident_stop_record();board_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),(uint32_t)w,(const void *)(uintptr_t)(w>>32));}
                  if(a733_board_host_workload(board.session.workload))a733_typec_revoke(&board.typec.provider);
                  /* Status 5: renewal stopped. The reason reaches this core's
                   * retained slot, and on core 0 the resident result. */

@@ -402,6 +402,7 @@ int board_radio_watchdog(struct board_radio *,uint64_t *progress,uint64_t *deadl
  *   0     set when that poll came at or after the stage's bound (the address and data stage's own, else the startup's)
  * A receive status above 0 with no card interrupt latched, enabled or pending names a lost interrupt. */
 uint32_t board_radio_trail(const struct board_radio *);
+uint32_t board_radio_state(const struct board_radio *);
 /* The stall watch (radio.c): called by the CPU0 supervisor about every 20 ms with the system counter in microseconds. */
 void board_radio_watch(struct board_radio *,uint64_t now_us);
 /* Configured client task: one bounded TCP open/connect/send/checked receive/

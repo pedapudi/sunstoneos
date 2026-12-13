@@ -60,6 +60,11 @@ void board_service_progress(unsigned service)
         atomic_store_explicit(&seen[service],a733_smp_counter()/24|1,memory_order_release);
     }
 }
+/* Why the first service in *first was judged, with its age in microseconds: 1 its blocked wait's record is missing or
+ * failed, or the wait's own limit passed; 2 woken or expired from a blocked wait and not back within its window; 3 it
+ * has not reported yet; 4 its last report is older than its window. The supervisor's stop record carries them. */
+static unsigned stale_reason;
+static uint64_t stale_age_us;
 /* As os_services_healthy; *first is the first stale service, or else the
  * first silent one. */
 static int services_state(uint64_t now,unsigned *first)
@@ -105,7 +110,7 @@ static int services_state(uint64_t now,unsigned *first)
             uint64_t limit=blocked[i].deadline,sequence=blocked[i].sequence;
             int recorded=sunstone_deadline_slot_record(slot,&r);
             taskEXIT_CRITICAL();
-            if(!recorded||r.failed||(limit&&now>=limit)){*first=i;return 0;}
+            if(!recorded||r.failed||(limit&&now>=limit)){*first=i;stale_reason=1;stale_age_us=limit&&now>=limit?now-limit:0;return 0;}
             if(limit&&r.sequence==sequence&&r.deadline_us<=limit){
                 /* Alarm expiry can be a successful hold. Its certificate
                  * survives wake until real progress, bounded by both the
@@ -114,7 +119,7 @@ static int services_state(uint64_t now,unsigned *first)
                     r.woken_us:r.deadline_us;
                 /* A lost or late alarm cannot extend the device deadline.
                  * Early device notification starts the same window sooner. */
-                if(now>=observation&&now-observation>window){*first=i;return 0;}
+                if(now>=observation&&now-observation>window){*first=i;stale_reason=2;stale_age_us=now-observation;return 0;}
                 if(r.woken_us){
                     continue;
                 }
@@ -122,9 +127,9 @@ static int services_state(uint64_t now,unsigned *first)
             }
         }
         uint64_t t=atomic_load_explicit(&seen[i],memory_order_acquire);
-        if(!t){if(!pending)*first=i;pending=1;continue;}
+        if(!t){if(!pending){*first=i;stale_reason=3;stale_age_us=0;}pending=1;continue;}
         /* A record newer than now comes from another core's later read. */
-        if(t<now&&now-t>window){*first=i;return 0;}
+        if(t<now&&now-t>window){*first=i;stale_reason=4;stale_age_us=now-t;return 0;}
     }
     return pending?-1:1;
 }
@@ -185,6 +190,21 @@ uint64_t board_resident_stop_detail(void)
 #else
 uint64_t board_resident_stop_detail(void){return resident_stop_detail();}
 #endif
+struct board_radio;
+struct board_radio *os_board_radio(void) __attribute__((weak));
+uint32_t board_radio_state(const struct board_radio *) __attribute__((weak));
+/* Supervising task only: the failure record of a refused renewal, as the supervisor's board_fail_at value (bits 31:0)
+ * and caller (bits 63:32). The value is the stopped service's own state where it has one (the radio's and the
+ * network's: board_radio_state); the caller word is the reason (services_state) in bits 31:28 and the age in
+ * milliseconds, saturated, in bits 27:0. */
+uint64_t board_resident_stop_record(void)
+{
+    const uint64_t service=stop_detail?stop_detail-1:OS_SERVICES;
+    const uint32_t value=(service==OS_SERVICE_RADIO||service==OS_SERVICE_NETWORK)&&os_board_radio&&board_radio_state?
+        board_radio_state(os_board_radio()):0;
+    const uint64_t ms=stale_age_us/1000;
+    return value|(uint64_t)((uint32_t)(stale_reason&15u)<<28|(uint32_t)(ms<0xfffffffu?ms:0xfffffffu))<<32;
+}
 /* Supervising task only. */
 int board_resident_renew(void *supervisor,uint64_t first_expiry)
 {

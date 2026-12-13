@@ -98,6 +98,8 @@ int board_resident_renew(void *supervisor,uint64_t first_expiry);
  * or still silent at the first expiry; 0 for a pending fault or a failed
  * renewal. */
 uint64_t board_resident_stop_detail(void);
+/* The failure record of a refused renewal (apps/os/services.c): value in bits 31:0, caller in bits 63:32. */
+uint64_t board_resident_stop_record(void);
 /* The OS image admits both lifetimes (apps/os/admission.c); EL1 reads the
  * admitted one from the sealed session (apps/os/sealed.c). A supervised
  * session reports no progress: nothing renews its watchdog. */
