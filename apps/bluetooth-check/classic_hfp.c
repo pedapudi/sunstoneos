@@ -3,22 +3,30 @@
 #include "sunstone_app.h"
 #include "sunstone_classic.h"
 
-/* One encryption event, bond, profile open and close, plus one packet per
- * slot available to the application while it checks a contiguous tone. */
+/* One encryption event, bond and profile open, then a stream of audio
+ * events: an mSBC frame (240 bytes) every 7.5 ms, a CVSD packet every 3.75 ms.
+ * The queue holds 24 of them, 90 ms of wideband audio, so the task's wakeups
+ * need not keep pace frame by frame; a full queue drops audio and the owner
+ * marks the drop. */
 SS_BLUETOOTH_CLASSIC_SYNC_PROFILES_TX_NAMED(bt_check_classic_hfp_declaration,
-    1, 1, 1, 1, SS_CLASSIC_HFP_AG, 6, 6, UINT8_MAX);
+    1, 1, 1, 1, SS_CLASSIC_HFP_AG, 24, 6, UINT8_MAX);
 
-enum { SAMPLE_RATE = 8000, TONE_HZ = 500, PERIOD = SAMPLE_RATE / TONE_HZ,
-       SAMPLES = PERIOD * 32 };
+enum { TONE_HZ = 500, PERIODS = 32, VOICE = SS_CLASSIC_HFP_VOICE_RECOGNITION };
 /* Budget one response interval each for SCO, RFCOMM/L2CAP and ACL close. */
 #define CLOSE_US ((UINT64_C(2) + 2 + 1 + 1) * UINT64_C(1000000))
 
+/* The peer's inquiry UUID and duration, its Hands-Free RFCOMM channel, and
+ * the gateway's hfp_features for this run. */
 struct fixture_input {
-    uint8_t uuid[16], inquiry_periods, rfcomm_channel;
+    uint8_t uuid[16], inquiry_periods, rfcomm_channel, features;
 };
+/* The tone fields are the last capture's; first_* the first capture's when the
+ * run has two (voice recognition: one per activation). */
 struct fixture_result {
     uint32_t status, failure_detail, encrypted, bonded, connected, disconnected;
     uint32_t packets, loss_packets, samples, mean_absolute, tone_per_mille;
+    uint32_t features, rate, voice_on, voice_off, captures, loss_markers, dropped;
+    uint32_t first_mean_absolute, first_tone_per_mille;
     uint64_t elapsed_us;
 };
 struct tone {
@@ -26,8 +34,8 @@ struct tone {
     uint32_t absolute;
     uint8_t low, partial;
 };
-_Static_assert(sizeof(struct fixture_input) == 18, "inquiry input");
-_Static_assert(sizeof(struct fixture_result) == 56, "host result");
+_Static_assert(sizeof(struct fixture_input) == 19, "inquiry input");
+_Static_assert(sizeof(struct fixture_result) == 88, "host result");
 
 static uint64_t now(void)
 {
@@ -42,15 +50,20 @@ static unsigned magnitude(int32_t value)
 static void receive(struct fixture_result *out, struct tone *tone,
                     const struct ss_classic_event *event)
 {
+    const unsigned period = out->rate / TONE_HZ, samples = period * PERIODS;
     ++out->packets;
     if (event->status) {
         ++out->loss_packets;
-        /* Start a new contiguous observation after a lost packet. */
+        if (!event->length) {
+            ++out->loss_markers;
+            out->dropped += event->restored;
+        }
+        /* Start a new contiguous observation after a lost packet or frame. */
         *tone = (struct tone){0};
         out->samples = 0;
         return;
     }
-    for (size_t i = 0; i < event->length && out->samples < SAMPLES; ++i) {
+    for (size_t i = 0; i < event->length && out->samples < samples; ++i) {
         if (!tone->partial) {
             tone->low = event->data[i];
             tone->partial = 1;
@@ -58,16 +71,15 @@ static void receive(struct fixture_result *out, struct tone *tone,
         }
         tone->partial = 0;
         const int32_t value = (int16_t)(tone->low | (unsigned)event->data[i] << 8);
-        const unsigned phase = out->samples++ % PERIOD;
-        tone->in_phase += phase < PERIOD / 2 ? value : -value;
-        tone->quadrature += (phase + PERIOD / 4) % PERIOD < PERIOD / 2 ? value : -value;
+        const unsigned phase = out->samples++ % period;
+        tone->in_phase += phase < period / 2 ? value : -value;
+        tone->quadrature += (phase + period / 4) % period < period / 2 ? value : -value;
         tone->absolute += magnitude(value);
     }
-    if (out->samples == SAMPLES) {
-        out->mean_absolute = tone->absolute / SAMPLES;
-        if (tone->absolute)
-            out->tone_per_mille = (uint64_t)(magnitude(tone->in_phase) + magnitude(tone->quadrature)) *
-                                  1000u / tone->absolute;
+    if (out->samples == samples) {
+        out->mean_absolute = tone->absolute / samples;
+        out->tone_per_mille = tone->absolute ?
+            (uint32_t)((uint64_t)(magnitude(tone->in_phase) + magnitude(tone->quadrature)) * 1000u / tone->absolute) : 0;
     }
 }
 
@@ -79,13 +91,19 @@ void bt_check_classic_hfp_run(const struct ss_grant *grant)
         grant->finish_by_us <= started + CLOSE_US) ss_fail(1);
 
     const struct fixture_input *input = grant->regions[0].base;
-    if (!input->rfcomm_channel) ss_fail(1);
+    if (!input->rfcomm_channel ||
+        (input->features & ~(SS_CLASSIC_HFP_WIDEBAND | SS_CLASSIC_HFP_VOICE_RECOGNITION))) ss_fail(1);
     const struct ss_classic_peer policy = {.allow_just_works = 1, .minimum_security = 2,
-                                           .hfp_rfcomm_channel = input->rfcomm_channel};
+                                           .hfp_rfcomm_channel = input->rfcomm_channel,
+                                           .hfp_features = input->features};
+    /* Without voice recognition one capture ends the run; with it, two
+     * activations: the application ends the first (+BVRA: 0) and the peer
+     * starts the second, which reopens the audio connection. */
+    const unsigned wanted = input->features & VOICE ? 2 : 1;
     const uint64_t run_by = grant->finish_by_us - CLOSE_US;
-    struct fixture_result out = {0};
+    struct fixture_result out = {.features = input->features};
     struct tone tone = {0};
-    int requested = 0, closing = 0;
+    int requested = 0, closing = 0, capturing = 0, ending = 0;
     while (!out.status && !out.disconnected) {
         const uint64_t at = now();
         const uint64_t deadline = closing ? grant->finish_by_us : run_by;
@@ -116,12 +134,44 @@ void bt_check_classic_hfp_run(const struct ss_grant *grant)
                 else ++out.bonded;
                 break;
             case SS_CLASSIC_CONNECTED:
-                if (event->status || out.encrypted != 1) out.status = 6;
+                if (event->status || out.encrypted != 1 || out.connected) out.status = 6;
                 else ++out.connected;
                 break;
+            case SS_CLASSIC_HFP_VOICE:
+                /* Only with voice recognition, alternating on and off. */
+                if (!(input->features & VOICE) || out.connected != 1 || event->status > 1 ||
+                    event->status != (out.voice_on == out.voice_off)) out.status = 13;
+                else if (event->status) ++out.voice_on;
+                else {
+                    ++out.voice_off;
+                    capturing = ending = 0;
+                }
+                break;
+            case SS_CLASSIC_AUDIO_CONFIG:
+                /* Each audio connection names its rate; both captures use one codec. */
+                if (out.connected != 1 || (event->status != 8000 && event->status != 16000) ||
+                    (out.rate && out.rate != event->status) ||
+                    ((input->features & VOICE) && out.voice_on != out.voice_off + 1)) out.status = 14;
+                else {
+                    out.rate = event->status;
+                    out.samples = 0;
+                    tone = (struct tone){0};
+                    capturing = out.captures < wanted;
+                }
+                break;
             case SS_CLASSIC_HFP_PCM:
-                if (out.connected != 1 || (!event->status && !event->length)) out.status = 7;
-                else if (out.samples < SAMPLES) receive(&out, &tone, event);
+                if (out.connected != 1 || !out.rate || (!event->status && !event->length)) out.status = 7;
+                else if (capturing) {
+                    receive(&out, &tone, event);
+                    if (out.samples == out.rate / TONE_HZ * PERIODS) {
+                        if (!out.captures++) {
+                            out.first_mean_absolute = out.mean_absolute;
+                            out.first_tone_per_mille = out.tone_per_mille;
+                        }
+                        capturing = 0;
+                        ending = out.captures < wanted;
+                    }
+                } else ++out.packets;
                 break;
             case SS_CLASSIC_DISCONNECTED:
                 if (event->status) {
@@ -137,7 +187,17 @@ void bt_check_classic_hfp_run(const struct ss_grant *grant)
             if (out.status) break;
         }
         if (out.status || out.disconnected) break;
-        if (!closing && out.samples == SAMPLES) {
+        if (ending == 1) {
+            /* End the first activation from the gateway: one byte 0. */
+            static const uint8_t off = 0;
+            const int sent = ss_classic_send(&off, 1, CLOSE_US);
+            if (sent < 0) {
+                out.status = 15;
+                break;
+            }
+            if (sent) ending = 2;
+        }
+        if (!closing && out.captures == wanted) {
             closing = ss_classic_disconnect(CLOSE_US);
             if (closing != 1) {
                 out.status = 11;
@@ -150,8 +210,9 @@ void bt_check_classic_hfp_run(const struct ss_grant *grant)
     /* A quiet or unrelated stream has little energy at the transmitted
      * frequency. Phase is unknown after codec delay and packet boundaries. */
     if (!out.status && (out.encrypted != 1 || out.bonded != 1 || out.connected != 1 ||
-        out.disconnected != 1 || out.samples != SAMPLES || out.mean_absolute < 16 ||
-        out.tone_per_mille < 700)) out.status = 12;
+        out.disconnected != 1 || out.captures != wanted || out.mean_absolute < 16 ||
+        out.tone_per_mille < 700 || (wanted == 2 && (out.first_mean_absolute < 16 ||
+        out.first_tone_per_mille < 700 || out.voice_on != 2 || out.voice_off < 1)))) out.status = 12;
     out.elapsed_us = now() - started;
     ss_finish(&out, sizeof(out));
 }

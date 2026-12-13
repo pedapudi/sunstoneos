@@ -506,12 +506,13 @@ def exercise_hfp():
     bus = dbus.SessionBus(private=True)
     fake = BlueZ(bus, 'hfp', b'')
     args = SimpleNamespace(seconds=5, inquiry_periods=8, input=Path('mock-hfp-input.bin'))
-    record = dict(channels=0, at_responses=0, pcm_samples=0, pcm_packets=0, cleanup_errors=[])
+    record = dict(channels=0, at_responses=0, pcm_samples=0, pcm_packets=0, pcm_bytes=0, cleanup_errors=[],
+                  codec_selections=[], activations=0, bvra_off=0, unexpected_lines=0, streams=[])
     peer = fake.peer = hfp.HandsFreePeer(args, record)
 
     def publish(path, data):
         assert path == args.input
-        assert data == peer.fixture_uuid.bytes[::-1] + bytes([8, FIXTURE_RFCOMM_CHANNEL])
+        assert data == peer.fixture_uuid.bytes[::-1] + bytes([8, FIXTURE_RFCOMM_CHANNEL, 0])
         assert fake.marker == str(peer.fixture_uuid) and fake.hfp_uuid != fake.marker
         assert set(fake.profiles.values()) == {fake.marker, fake.hfp_uuid}
         fake.defer(fake.pair)
@@ -550,7 +551,7 @@ def exercise_hfp():
     assert fake.at_requests == record['at_responses'] == 4 and fake.removed
     assert record['pcm_samples'] == fake.pcm_samples >= hfp.CAPTURE_SAMPLES
     assert record['pcm_bytes'] == 2 * fake.pcm_samples == 48 * record['pcm_packets']
-    assert record['sco_rx_packets'] == 1 and record['sco_rx_bytes'] == 48
+    assert record['streams'][0]['rx_packets'] == 1 and record['streams'][0]['rx_bytes'] == 48
     assert fake.agent is None and not fake.profiles and not record['cleanup_errors']
 
 

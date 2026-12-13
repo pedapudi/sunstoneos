@@ -174,10 +174,25 @@ static int receive(void)
  * both directions while the application sends none (the headset library did
  * the same): a 60-byte mSBC silence unit every 7.5 ms, or CVSD zero samples
  * at their own rate. */
+/* Every result the pool holds. The controller reports completed packets in
+ * batches, and one release a pass would keep a batch's results in the pool
+ * until it filled. */
 static int release_sent(void)
 {
-    const struct bt_sco_packet *sent = bt_sco_result(&hfp->sco);
-    return sent && bt_sco_release_result(&hfp->sco, sent->serial) != 1 ? -1 : 0;
+    for (const struct bt_sco_packet *sent; (sent = bt_sco_result(&hfp->sco));)
+        if (bt_sco_release_result(&hfp->sco, sent->serial) != 1) return -1;
+    return 0;
+}
+
+/* A slot for the next silence packet. With none, the controller's completion
+ * event frees one and wakes the service; the cadence is not a deadline then. */
+static int silence_room(void)
+{
+    for (unsigned i = 0; i < BT_SCO_PACKETS; ++i)
+        if (hfp->sco.tx[i].state == BT_SCO_FREE ||
+            (hfp->sco.tx[i].state >= BT_SCO_RETIRED && hfp->sco.tx[i].state <= BT_SCO_NOT_SENT))
+            return 1;
+    return 0;
 }
 
 static int silence(const struct bt_sco_link *link)
@@ -246,7 +261,7 @@ static int open_audio(struct bt_hfp_ag *ag, unsigned voice)
     return bt_sco_reopen(&hfp->sco, hfp->stream, deadline, &hfp->stream);
 }
 
-int os_classic_hfp_pump(struct bt_rfcomm *serial)
+static int pump(struct bt_rfcomm *serial)
 {
     if (!hfp || serial->phase == BT_RFCOMM_OFF) return 0;
     struct bt_hfp_ag *ag = &hfp->ag;
@@ -318,6 +333,15 @@ int os_classic_hfp_pump(struct bt_rfcomm *serial)
     return 1;
 }
 
+/* The profile is open (1) from the service level connection on: with voice
+ * recognition the audio waits for an activation that may never come, and the
+ * connection's opening deadline must not end a ready service. */
+int os_classic_hfp_pump(struct bt_rfcomm *serial)
+{
+    const int r = pump(serial);
+    return r < 0 ? -1 : hfp && hfp->connected ? 1 : r;
+}
+
 int os_classic_hfp_close(struct bt_rfcomm *serial, uint64_t deadline)
 {
     if (!hfp) return 1;
@@ -327,6 +351,11 @@ int os_classic_hfp_close(struct bt_rfcomm *serial, uint64_t deadline)
             hfp->closing = deadline;
             ++hfp->progress;
         }
+        /* The pool is quiescent only once every result and received packet
+         * is released; the pump no longer sends silence that would. */
+        if (release_sent() < 0) return -1;
+        while (bt_sco_receive(&hfp->sco))
+            if (receive() < 0) return -1;
         const int drained = bt_sco_quiescent(&hfp->sco);
         if (drained != 1) return drained;
         hfp->retired = 1;
@@ -366,7 +395,7 @@ uint64_t os_classic_hfp_deadline(uint64_t until)
             ag->response_deadline : 0,
         sco->phase != BT_SCO_OPEN && sco->phase != BT_SCO_CLOSED ? sco->deadline : 0,
         hfp->sco.refuse ? hfp->sco.refuse_deadline : 0,
-        sco->phase == BT_SCO_OPEN && !hfp->closing ? hfp->next_silence + 1 : 0,
+        sco->phase == BT_SCO_OPEN && !hfp->closing && silence_room() ? hfp->next_silence + 1 : 0,
     };
     for (unsigned i = 0; i < sizeof(deadlines) / sizeof(*deadlines); ++i)
         if (deadlines[i] && deadlines[i] < until) until = deadlines[i];
