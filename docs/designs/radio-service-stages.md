@@ -1429,7 +1429,12 @@ wait and the failure counts and scans at once, and a scan runs while the
 station is idle.
 
 Every wait is the owner's timed block (`event_work`), so the owner keeps
-reporting to the supervisor while it waits. In a resident session the
+reporting to the supervisor while it waits. Each block's supervision
+certificate runs to the wait's end plus the service's 1 s reporting window
+(`radio_blocked_until` in `apps/os/radio.c`): the supervisor treats the
+certificate as a cutoff, and a cutoff at the wait's own end made every
+expiring wait stale until the owner's next report, which stopped resident
+runs during the module's bring-up, on main as well. In a resident session the
 station's end is the lifetime deadline, so it retries until power is removed.
 In a returning or supervised session it is the startup deadline inside the
 session, and the station stops there and returns within the session's bound.
