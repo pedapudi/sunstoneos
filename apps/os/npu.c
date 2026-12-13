@@ -903,6 +903,8 @@ int os_npu_pool_prepare(struct umem *led,uint16_t owner)
 {
     /* Not granted: no reservation, published range or guard. */
     if(!os_granted(OS_GRANT_NPU))return 1;
+    /* Refuse a granted NPU service if its fixed interrupt/owner core is declared real-time. */
+    if(a733_rt_effective_rt_mask() & OS_NPU_AFFINITY)return REFUSE();
     const struct os_session *s=os_session_admitted();
     if(!s||!led||npu.prepared||npu.attempted)return 1;
     const struct os_npu_session *g=&s->npu;
@@ -1044,8 +1046,6 @@ int os_npu_start(void)
     extern int os_npu_diagnostic_bind(struct npu_runtime *) __attribute__((weak));
     /* Not granted: no binding, task, interrupt or register access. */
     if(!os_granted(OS_GRANT_NPU))return 1;
-    /* Refuse a granted NPU service if its fixed interrupt/owner core is declared real-time. */
-    if(a733_rt_effective_rt_mask() & OS_NPU_AFFINITY)return REFUSE();
     os_accel_event(OS_ACCEL_NPU, OS_ACCEL_ADMIT, 0);
     SS_STACK_TARGET(os_quiesce.step, npu_quiesce_step);
     SS_STACK_TARGET(os_quiesce.expired, 0);
@@ -1061,12 +1061,12 @@ int os_npu_start(void)
     if(!npu.prepared)return REFUSE();
     if(!os_npu_sdk_bind(&RT))return REFUSE();
     const struct a733_board_session *b=&s->board;
+    /* The NPU's work ends with the session: the deadline less the 10 ms that the other owners keep. A resident session's
+     * deadline is UINT64_MAX/24 us (apps/board/main.c), so a resident NPU has no end of its own and runs for as long as the
+     * session does; the thermal gate and the health window below still bound every request. When the stop routine exists
+     * (power-plan D1), its stop deadline is the second end of this value: npu.end is read by wait_limit(), capped(), watch()
+     * and the startup configuration below, so lower it once where the stop predicate is set. */
     npu.end=board.session.deadline_us-10000;
-    if(os_lifetime()==A733_LIFETIME_RESIDENT){
-        uint64_t begun;
-        if(!clock_now(&begun)||begun>UINT64_MAX-OS_NPU_WORK_US)return REFUSE();
-        if(npu.end>begun+OS_NPU_WORK_US)npu.end=begun+OS_NPU_WORK_US;
-    }
     const struct a733_npu_startup_config startup={{{b->fabric[0],b->fabric[1],b->fabric[2]},
         {b->fabric_hz[0],b->fabric_hz[1],b->fabric_hz[2]}},g->owner,npu.end,g->pck_client};
     const struct a733_npu_startup_providers p={&providers.shared.counter,&providers.shared.clocks,
