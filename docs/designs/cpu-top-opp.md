@@ -181,8 +181,10 @@ On port 3-3 that is DCDC3 `0xb7` and CPU-B 2002 MHz (N = 77), DCDC5 `0xb2` and C
 
 Lower points are optional performance modes. A managed bin-4 thermal
 transition reduces the DSU and clusters in the order allowed by their
-ratio and voltage requirements. Both supplies reach 800 mV if the rail
-ledger recorded that floor. CRITICAL ends the session.
+ratio and voltage requirements. A stop lowers every granted domain to its
+boot point and both supplies to 800 mV
+([the close](../cpu-clock.md#a-stop-closes-every-granted-domain-to-800-mv)).
+CRITICAL ends the session.
 [Thermal policy and clock order](../cpu-clock.md#the-thermal-policy-selects-operating-points)
 
 The OS image's clock owner (`apps/os/cpu.c`) requests CPU-B, then CPU-L, each once its own sensor has a reading, and, for a grant of both clusters only, then the DSU at the point that `a733_cpu_clock_dsu_top` derives from the rates that CPU-L and CPU-B reached. A one-cluster grant leaves the DSU at its boot point. `apps/os/admission.c` accepts a grant of both clusters. Each grant is bound to one session; a standing per-board record for the top points, which the resident lifetime also needs, is not implemented.
@@ -193,7 +195,7 @@ The FEL boot ROM programs the CPU-L and DSU PLLs (N = 38) and selects their muxe
 
 - Every image that raises CPU-B lowers it to 1014 MHz before a successful return. The workload's relock raises CPU-B; on the completed path, after all seven secondaries are OFF, CPU0 lowers it at EL3 with the relock's own sequence (`top_opp_lower_b` in `boot/a733/top-opp-relock.c`).
 - Only a failed run can return with CPU-B raised (a deadline return after the relock, a completed workload whose lowering refused or failed, or a step image that fails between raising and lowering). DCDC3 is then at least at the raised point's voltage, because every raise writes the voltage first, and each such outcome ends the lifetime with a power removal.
-- Paths that lower DCDC3 or assume CPU-B at 1014 MHz refuse a raised CPU-B. The driver lowers DCDC3 only after lowering CPU-B in the same transition and never below the rail's first reading in the image. Step images admit only CPU-B at 1014 MHz and hold its clock lease during a direct DCDC3 write. The board bundles refuse any clock word other than the boot words. The integrated OS image refuses to start unless CPU-B reads 1014 MHz (`os_cpu_admit`). The workload's relock reads DCDC3 and refuses unless it is at 1050 mV, and its lowering refuses unless CPU-B reads the relock's word.
+- Paths that lower DCDC3 or assume CPU-B at 1014 MHz refuse a raised CPU-B. The driver lowers DCDC3 only after lowering CPU-B in the same transition, or in a settle at an unchanged CPU-B rate, and never below the voltage CPU-B's rate needs. Step images admit only CPU-B at 1014 MHz and hold its clock lease during a direct DCDC3 write. The board bundles refuse any clock word other than the boot words. The integrated OS image refuses to start unless CPU-B reads 1014 MHz (`os_cpu_admit`). The workload's relock reads DCDC3 and refuses unless it is at 1050 mV, and its lowering refuses unless CPU-B reads the relock's word.
 - The performance-mode toggle follows the same rule: an image may raise CPU-B for its own run and lowers it before any ROM return. The integrated OS image ends at a terminal halt and a power removal, so it needs no lowering.
 - The rail-return helper (board bundle 33) lowers DCDC3 with CPU-B held, then DCDC5 with CPU-L and the DSU held, after checking the boot clock words; a rail already at 800 mV gets no write. `tools/dev-run.py` runs it before the launch and after a normal return for an image that links the CPU-return entry guard (`checks/cpu-rails-return.c`, `checks/os-cpu-return-rails.py`).
 

@@ -17,7 +17,7 @@ CHECK_INPUTS = [
     'apps/os/ssh-bluetooth-settings.c',
     'drivers/bluetooth/sunstone_ble_bonds.c',
     'apps/os/ssh-bluetooth-settings.h',
-    'apps/os/ssh-files.h',
+    'apps/os/storage.h',
     'network/ssh/ssh_file_request.h',
     'include/sunstone_ble.h',
     'include/sunstone_bonds.h',
@@ -36,7 +36,7 @@ def main():
                            flags=['-ffunction-sections', '-fdata-sections', '-fsanitize-address-globals-dead-stripping'],
                            shim=False, link=['-Wl,--gc-sections'])
     subprocess.run([test], check=True, env=host_rtos.environment())
-    print('Bluetooth shell parsing, bond replacement, restore and private output passed.')
+    print('Bluetooth shell parsing, bond replacement, restore at the first command once ready and private output passed.')
 
 
 if __name__ == '__main__':

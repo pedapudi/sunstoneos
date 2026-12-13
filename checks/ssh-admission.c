@@ -283,8 +283,8 @@ static void test_internal_stages(void)
     clean();
 }
 
-const struct ssh_file_ops *os_ssh_file_queue(void){return NULL;}
-const struct ssh_fs *os_ssh_file_system(void){return NULL;}
+const struct ssh_file_ops *os_storage_file_queue(void){return NULL;}
+const struct ssh_fs *os_storage_file_system(void){return NULL;}
 _Noreturn void ss_fail(uint32_t detail){abort();}
 int os_application_wait_unless(uint64_t until,int (*ready)(void))
 {
@@ -391,6 +391,40 @@ static void test_logout(void)
     ssh.finish_requested = 0;
 }
 
+/* ss_ssh_stop closes the listening socket, at once when the network has answered the listen, or when it answers. */
+static struct sunstone_net_call *posted;
+int sunstone_net_call_post(struct sunstone_net_call *c)
+{
+    posted=c;
+    atomic_store(&c->state,SUNSTONE_NET_CALL_POSTED);
+    return 1;
+}
+static void test_listener_close(void)
+{
+    struct net_sock *const sock=(struct net_sock *)&posted;
+    for(int result=1;result>=0;--result){
+        ssh.listen=(struct sunstone_net_call){0};
+        ssh.unlisten=(struct sunstone_net_call){0};
+        ssh.listen_posted=ssh.listener_closed=false;
+        posted=NULL;
+        close_listener();
+        assert(!posted&&!ssh.listener_closed);           /* no listen was posted */
+        post(&ssh.listen,SUNSTONE_NET_CALL_LISTEN);ssh.listen_posted=true;
+        posted=NULL;
+        close_listener();
+        assert(!posted&&!ssh.listener_closed);           /* the listen is still the network's */
+        ssh.listen.sock=sock;ssh.listen.result=result;
+        atomic_store(&ssh.listen.state,SUNSTONE_NET_CALL_DONE);
+        close_listener();
+        assert(ssh.listener_closed);
+        if(result)assert(posted==&ssh.unlisten&&ssh.unlisten.op==SUNSTONE_NET_CALL_CLOSE&&ssh.unlisten.sock==sock);
+        else assert(!posted);                            /* a refused listen holds no socket */
+        posted=NULL;
+        close_listener();
+        assert(!posted);                                 /* once */
+    }
+}
+
 static void test_board_name(void)
 {
     char name[SS_BOARD_NAME_MAX + 1];
@@ -417,6 +451,7 @@ int main(void)
     test_restart();
     test_logout();
     test_board_name();
+    test_listener_close();
     test_ring_memory();
     ssh.app_count=1;ssh.answer=1;ssh.requested=2;
     first.def=second.def=&os_python_command;
@@ -428,6 +463,6 @@ int main(void)
     test_watch();
     test_cancel();
     test_internal_stages();
-    puts("SSH app pipeline admission, timeout, direct transfer, watch, EOF, logout, board name and cancellation pass");
+    puts("SSH app pipeline admission, timeout, direct transfer, watch, EOF, logout, board name, listener close and cancellation pass");
     return 0;
 }

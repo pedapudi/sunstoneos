@@ -1,7 +1,7 @@
 # Design: one owner for supply rails and one for power domains
 
 Status: **implemented and host-tested** (state word, rail ledger, lock-free
-PMIC time reads, CPU-rail floor); **open** for the items under "Open work".
+PMIC time reads); **open** for the items under "Open work".
 The power-domain owner and the PMIC service task are designed and recorded in
 [power-domains.md](power-domains.md). Physical behavior is unqualified until
 board evidence exists. Section numbers refer to
@@ -60,9 +60,10 @@ request).
 
 DCDC3 (big cluster) and DCDC5 (little cluster and DSU) accept an exclusive
 mask with one holder, the CPU clock driver `drivers/clock/a733_cpu_clock.c`.
-The driver records each cluster's boot baseline from its first selector read
-and sets the voltage target to the larger of that baseline and the operating
-point, through `a733_rail_floor` in the ledger. `a733_pmic_submit_write` with
+The driver sets the voltage target to the operating point's voltage, and for
+DCDC5 at least the DSU's share; no consumer other than these clusters and the
+DSU is on either rail, so the ledger keeps no boot-baseline floor (boot0
+writes no CPU rail). `a733_pmic_submit_write` with
 its expected-selector check is the only writer, so a refused or expired
 lowering keeps the higher voltage. The settle wait blocks for whole ticks
 until 300 µs before the deadline, then spins on raw counter ticks as the PMIC
@@ -158,8 +159,8 @@ merge base with the implementation (record `power-authority-host-measurements`).
    per transaction on INTID 235) replaces the byte spin when the measured CPU
    voltage-change rate exceeds 10 per second or the engine is qualified on the
    board. It is not designed in detail.
-7. The CPU clock driver's core placement mask for its settle spin and a
-   ledger-held floor record are preconditions for its production callers.
+7. The CPU clock driver's core placement mask for its settle spin is a
+   precondition for its production callers.
 8. Board evidence: S_TWI0 SCL rate, DCDC3 and DCDC5 readbacks and spins,
    unchanged DCDC2–5 selectors after PSCI CPU_ON with a bus capture showing no
    other S_TWI0 master, PCK600 times, USB0 and audio latency with PMIC

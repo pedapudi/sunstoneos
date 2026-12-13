@@ -18,8 +18,15 @@ void aic8800_supplicant_stop_at(struct aic8800_supplicant *s,unsigned site)
     if(s->state!=AIC8800_SUPPLICANT_FAULT&&!s->stop_site)s->stop_site=(uint16_t)site;
     s->state=AIC8800_SUPPLICANT_FAULT;if(s->security)aic8800_security_stop(s->security,s->owner);
 }
+void aic8800_supplicant_fail(struct aic8800_supplicant *s)
+{
+    if(!s||!s->initialized||(s->state!=AIC8800_SUPPLICANT_HANDSHAKE&&s->state!=AIC8800_SUPPLICANT_AUTHORIZED))return;
+    if(s->security)s->security->authorized=0;
+    s->state=AIC8800_SUPPLICANT_FAILED;
+}
 static struct aic8800_supplicant_action *reserve(struct aic8800_supplicant *s)
 {
+    if(s->state==AIC8800_SUPPLICANT_FAILED)return 0; /* nothing new starts once the handshake has failed */
     if(s->state==AIC8800_SUPPLICANT_FAULT||s->count==AIC8800_SUPPLICANT_ACTIONS){aic8800_supplicant_stop(s);return 0;}
     struct aic8800_supplicant_action *a=&s->actions[(s->head+s->count)%AIC8800_SUPPLICANT_ACTIONS];
     aic8800_security_zero(a,sizeof(*a));++s->count;return a;
@@ -30,8 +37,10 @@ static void set_state(void *ctx,enum wpa_states state)
     if(state!=WPA_COMPLETED&&s->state==AIC8800_SUPPLICANT_AUTHORIZED){s->security->authorized=0;s->state=AIC8800_SUPPLICANT_HANDSHAKE;}
 }
 static enum wpa_states get_state(void *ctx){return (enum wpa_states)((struct aic8800_supplicant *)ctx)->rsn_state;}
-static void deauth(void *ctx,u16 reason){(void)reason;aic8800_supplicant_stop(ctx);}
-static void reconnect(void *ctx){aic8800_supplicant_stop(ctx);}
+/* The RSN machine gives up on this association (a bad MIC, an unexpected message): the handshake failed, as with a wrong
+ * passphrase. Recovery disconnects and retries (apps/board/radio.c). */
+static void deauth(void *ctx,u16 reason){(void)reason;aic8800_supplicant_fail(ctx);}
+static void reconnect(void *ctx){aic8800_supplicant_fail(ctx);}
 static void *network(void *ctx){return ctx;}
 static int bssid(void *ctx,u8 *out){struct aic8800_supplicant *s=ctx;os_memcpy(out,s->wifi->target.bssid,6);return 0;}
 static int beacon(void *ctx)
@@ -194,14 +203,20 @@ void aic8800_supplicant_observe(struct aic8800_supplicant *s,uint64_t now)
 {
     if(!s||!s->owner||s->state==AIC8800_SUPPLICANT_FAULT||s->state==AIC8800_SUPPLICANT_RETIRED)return;
     if(now<s->last_now||s->generation!=s->wifi->association_generation||
-        (s->state!=AIC8800_SUPPLICANT_AUTHORIZED&&now>=s->deadline)||
         s->security->state==AIC8800_SECURITY_FAULT||s->data->state==AIC8800_DATA_FAULT){aic8800_supplicant_stop(s);return;}
+    /* A handshake past its bound failed (the access point stopped answering); retirement or a new association past its
+     * bound is a fault. Once failed, only the firmware's own bounds on its held work apply. */
+    if(now>=s->deadline&&s->state!=AIC8800_SUPPLICANT_AUTHORIZED&&s->state!=AIC8800_SUPPLICANT_FAILED){
+        if(s->state!=AIC8800_SUPPLICANT_HANDSHAKE){aic8800_supplicant_stop(s);return;}
+        aic8800_supplicant_fail(s);
+    }
     s->last_now=now;
     if(s->wifi->link!=AIC8800_WIFI_SECURITY_PENDING&&s->wifi->link!=AIC8800_WIFI_SECURED&&
         s->state!=AIC8800_SUPPLICANT_RETIRING){
-        /* Idle link loss revokes authorization; explicit retirement owns deletes. */
+        /* Link loss revokes authorization; explicit retirement owns deletes. Loss with work in hand fails the handshake:
+         * the work drains (aic8800_supplicant_step) and retirement follows. */
         s->security->authorized=0;
-        if(s->count||s->action_active||s->port_pending)aic8800_supplicant_stop(s);
+        if(s->count||s->action_active||s->port_pending)aic8800_supplicant_fail(s);
     }
 }
 static uint64_t command_deadline(struct aic8800_supplicant *s,uint64_t now)
@@ -214,11 +229,31 @@ static uint64_t command_deadline(struct aic8800_supplicant *s,uint64_t now)
 }
 static void pop(struct aic8800_supplicant *s)
 {aic8800_security_zero(&s->actions[s->head],sizeof(s->actions[0]));s->head=(s->head+1)%AIC8800_SUPPLICANT_ACTIONS;--s->count;s->action_active=0;}
+/* A failed handshake: the confirmation of work the firmware holds still arrives (or that worker's own bound faults it);
+ * queued work and a held frame are dropped. A frame the data worker discarded at link loss left it idle. */
+static void drain(struct aic8800_supplicant *s)
+{
+    if(s->action_active){
+        if(s->actions[s->head].kind==AIC8800_SUPPLICANT_EAPOL){
+            if(s->data->state==AIC8800_DATA_DONE)s->data->state=AIC8800_DATA_IDLE;
+            else if(s->data->state!=AIC8800_DATA_IDLE)return;
+        }else if(s->security->state==AIC8800_SECURITY_DONE)s->security->state=AIC8800_SECURITY_IDLE;
+        else return;
+        s->action_active=0;
+    }
+    if(s->port_pending){
+        if(s->security->state!=AIC8800_SECURITY_DONE)return;
+        s->security->state=AIC8800_SECURITY_IDLE;s->port_pending=0;
+    }
+    aic8800_security_zero(s->actions,sizeof(s->actions));s->head=s->count=0;
+    aic8800_security_zero(s->deferred_rx,sizeof(s->deferred_rx));s->deferred_bytes=0;
+}
 void aic8800_supplicant_step(struct aic8800_supplicant *s,uint64_t now)
 {
     if(!s||!s->owner)return;
     aic8800_supplicant_observe(s,now);
     if(s->state==AIC8800_SUPPLICANT_FAULT||s->state==AIC8800_SUPPLICANT_RETIRED)return;
+    if(s->state==AIC8800_SUPPLICANT_FAILED){drain(s);return;}
     uint64_t deadline=command_deadline(s,now);if(!deadline){aic8800_supplicant_stop(s);return;}
     if(s->state==AIC8800_SUPPLICANT_RETIRING){
         if(s->security->state==AIC8800_SECURITY_DONE){
@@ -282,6 +317,7 @@ int aic8800_supplicant_receive(struct aic8800_supplicant *s,const struct aic8800
         frame->generation!=s->generation||s->state==AIC8800_SUPPLICANT_RETIRING||
         s->state==AIC8800_SUPPLICANT_RETIRED)return 0;
     aic8800_supplicant_observe(s,now);if(s->state==AIC8800_SUPPLICANT_FAULT)return 0;
+    if(s->state==AIC8800_SUPPLICANT_FAILED){if(s->dropped_eapol!=UINT32_MAX)++s->dropped_eapol;return 1;}
     if(os_memcmp(frame->ethernet+6,s->wifi->target.bssid,6))return 0;
     if(s->eapol_rx!=UINT32_MAX)++s->eapol_rx;
     /* Retain receive order and keep the bus free for outstanding confirmations.
@@ -306,9 +342,10 @@ int aic8800_supplicant_retire(struct aic8800_supplicant *s,uint64_t now,uint64_t
         s->state==AIC8800_SUPPLICANT_RETIRING||s->action_active||s->port_pending||
         s->data->state!=AIC8800_DATA_IDLE||s->security->state!=AIC8800_SECURITY_IDLE||deadline<=now||
         now<s->last_now||deadline>s->owner->deadline||s->wifi->link==AIC8800_WIFI_LINK_UNRESOLVED)return 0;
-    if(s->wifi->link!=AIC8800_WIFI_LINK_DOWN&&(s->count||s->deferred_bytes))return 0;
-    if(s->wifi->link==AIC8800_WIFI_LINK_DOWN) {
-        /* Discard queued unstarted handshake actions and deferred EAPOL from the dead link. */
+    const int failed=s->state==AIC8800_SUPPLICANT_FAILED;
+    if(s->wifi->link!=AIC8800_WIFI_LINK_DOWN&&!failed&&(s->count||s->deferred_bytes))return 0;
+    if(s->wifi->link==AIC8800_WIFI_LINK_DOWN||failed) {
+        /* Discard queued unstarted handshake actions and deferred EAPOL from the dead link or the failed handshake. */
         aic8800_security_zero(s->actions,sizeof(s->actions));
         aic8800_security_zero(s->deferred_rx,sizeof(s->deferred_rx));
         s->head=s->count=0;s->deferred_bytes=0;

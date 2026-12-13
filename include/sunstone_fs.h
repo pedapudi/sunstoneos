@@ -71,6 +71,8 @@ int64_t ss_fs_service(struct ss_fs *);
 ssize_t ss_read(struct ss_fs *, int fd, void *out, size_t n);
 int ss_fsync(struct ss_fs *, int fd);
 int ss_close(struct ss_fs *, int fd);
+/* The same, then wipe the writer's buffer, which held a secret: the descriptor may have had any of the pool's buffers. */
+int ss_close_secret(struct ss_fs *, int fd);
 /* Only position queries and SEEK_END on read descriptors: a writable descriptor stays at its end. */
 int64_t ss_lseek(struct ss_fs *, int fd, int64_t offset, int whence);
 int ss_ftruncate(struct ss_fs *, int fd, uint64_t size);

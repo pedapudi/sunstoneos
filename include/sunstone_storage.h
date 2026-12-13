@@ -1,11 +1,44 @@
 #ifndef SUNSTONE_STORAGE_H
 #define SUNSTONE_STORAGE_H
-/* Card writes for an application, in an image built with SUNSTONE_A733_OS_SD_WRITE (docs/sd-card.md). The
- * application links the FAT32 service (fat32_rw.h) and the POSIX-like calls (sunstone_fs.h) into itself; these calls give it
- * the block device. Callable at EL0 from the application's task; the card is owned by the OS's SD owner task. */
-#include <stddef.h>
-#include <stdint.h>
+/* The card for an application, in an image built with SUNSTONE_A733_OS_SD_WRITE (docs/sd-card.md). Callable at EL0 from
+ * the application's tasks; the card is owned by the OS's SD owner task.
+ *
+ * The storage service. An application that lists sunstone-a733-os-storage in LIBRARIES uses the card's FAT32 data
+ * partition through the OS: the service mounts it when the OS starts, under the session's first input as the card's
+ * write bounds (the runner admits that input for every write-capable image), and unmounts it when the application
+ * finishes. Paths are absolute, rooted at the volume, without "." or ".." components. The board's private settings
+ * (/sunstone/wifi, /sunstone/bt and the SSH identity, network/ssh/ssh_files.c) are refused. A negative return is
+ * a negated errno value; -ENODEV means there is no mounted volume. Each call waits for the startup mount first. */
+#define SS_FILE_READ 1u
+#define SS_FILE_WRITE 2u
+#define SS_FILE_CREATE 4u
+#define SS_FILE_TRUNCATE 8u
+#define SS_FILE_EXCLUSIVE 16u
+#define SS_FILE_APPEND 32u
+/* 2 when the volume is mounted writable, 1 when read-only (the owner refused the bounds), otherwise negative: the
+ * startup step that failed in bits 15:8 of its negation and its status in bits 7:0 (apps/os/storage.c mount_card). */
+int ss_storage_mounted(void);
+/* Declare the flush buffers: at most files descriptors open at once, each writer with a buffer of each bytes (a
+ * multiple of 512). The first declaration in the session sizes them, and a later one within it returns 0; until one
+ * is made no file opens. 0 or a negated errno value. */
+int ss_storage_files(unsigned files, size_t each);
+/* A descriptor, or a negated errno value. A file opened for writing accepts writes only at its end. */
+int ss_file_open(const char *path, unsigned flags);
+/* Bytes read (0 at the end) or written, or a negated errno value. */
+long ss_file_read(int fd, uint64_t offset, void *data, size_t bytes);
+long ss_file_write(int fd, uint64_t offset, const void *data, size_t bytes);
+/* Flushes a writer's data and metadata to the card before it returns. */
+int ss_file_close(int fd);
+int ss_file_stat(const char *path, uint64_t *size, int *directory);
+int ss_file_mkdir(const char *path);
+/* Removes a file or an empty directory. */
+int ss_file_remove(const char *path);
+/* Replaces to when it exists. */
+int ss_file_rename(const char *from, const char *to);
 
+/* The block device, for an application that runs its own FAT32 service (fat32_rw.h, sunstone_fs.h) or writes raw
+ * sectors, in an image without the storage service; in an image with it these calls are refused, so that the volume has
+ * one writer. */
 struct fwr_device;
 /* Verify the runner-delivered bounds (the application's first input, its blob and length) against the card and open the
  * writes: 1 on success. Nothing can be written before this succeeds, and only inside the bounds. */

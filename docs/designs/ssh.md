@@ -446,17 +446,20 @@ directory listing, remove, mkdir, rmdir and rename, with POSIX meanings and nega
 without one refuses the subsystem. The host check serves a directory through POSIX calls with the board's rules, and
 a FAT32 disk image through the board's own file code (`checks/ssh-linux.c --card`).
 
-The application declares how many regular files can be open and how many bytes each write buffer holds
-(`files` and `file_buffer_bytes` in `include/sunstone_ssh.h`). Before `ss_ssh_serve` answers, the service
-finds the card's FAT32 partition and sizes its mount from the boot sector. A writable mount reserves one
-flush buffer per declared file, registers the buffers with the SD owner for direct writes, and recovers a
-dirty volume. A read-only mount serves a clean volume without allocating flush buffers.
+The volume is the storage service's ([SD card](../sd-card.md#the-storage-service), `apps/os/storage.c`): it mounts the
+card's FAT32 partition when the OS starts, under the session's write bounds, and recovers a dirty volume there. SSH
+uses it and does not own it. The application declares how many regular files can be open and how many bytes each
+write buffer holds (`files` and `file_buffer_bytes` in `include/sunstone_ssh.h`); before `ss_ssh_serve` answers, the
+service declares them to the storage service, which on a writable volume reserves one flush buffer per declared file
+and registers the buffers with the SD owner for direct writes. A read-only volume needs no flush buffers. Without a
+volume the service serves no files, unless its identity is on the card, when it serves nothing.
 
-The file worker serializes requests from SFTP, shell commands and Python. When the declared number of regular
-files is open, another open returns `EMFILE` until a client closes a file. Login can still read the private
-key policy through a separate FAT cursor. The SD owner carries out each card request. A common allocation-unit
-write takes 0.35 to 0.75 s. `ss_ssh_stop` closes the connections, drains the file worker and unmounts the
-volume before the application closes the card.
+The storage worker serializes requests from SFTP, shell commands, Python, the settings commands and the
+application. When the declared number of regular files is open, another open returns `EMFILE` until a client closes
+a file. Login reads the private key policy on the worker through a separate FAT cursor; the host identity is read
+there too, and on first boot published from a seed the service draws from its generator. The SD owner carries out
+each card request. A common allocation-unit write takes 0.35 to 0.75 s. `ss_ssh_stop` closes the connections, which
+closes their files, and the listening socket; the volume stays mounted until the application finishes.
 
 | SFTP | Board file service | Gap |
 | --- | --- | --- |

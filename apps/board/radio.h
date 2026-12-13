@@ -223,8 +223,10 @@ struct board_radio {
     struct a733_radio_timing timing;
     uint64_t timing_at;
     unsigned timing_state;
-    /* Link-loss recovery state machine (radio.c recover_poll): 0 while healthy. */
-    uint8_t recover,recover_attempts,recover_rescan;
+    /* Recovery state machine (radio.c recover_poll): 0 while healthy. It retries a lost link and every acquisition
+     * that ended without one. retry_kind names the wait in progress (radio.c retry_wait_us); conn_failures and
+     * auth_failures are wpa_supplicant's consecutive connection and authentication failure counts. */
+    uint8_t recover,recover_attempts,recover_rescan,retry_kind,conn_failures,auth_failures;
     uint32_t recover_count;
     uint64_t recover_backoff_until,recover_step_deadline,recover_started_us,recover_restored_us;
 #ifdef SUNSTONE_RADIO_TEST_REASSOCIATE

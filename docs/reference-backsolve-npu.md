@@ -838,7 +838,7 @@ fault state; the reply to the waiting application did not arrive. The reasons th
   Whether the reply or the wait was lost on the board is not shown by R1: the record could not say. The failure record
   of the next image therefore carries a mark for each step from the capture to the wrapper's read of the reply.
 - The wrapper's wait window: `call()` waits `min(2000 ms, (end - now))` for the reply, where `end` is the session
-  end (`npu.end`, the board session deadline minus 10 ms and at most 60 s after the start) or, once thermal STOP is
+  end (`npu.end`, the board session deadline minus 10 ms) or, once thermal STOP is
   set, the STOP deadline. STOP is set by `os_npu_close`, by a failure, by the bootstrap when the first deadline
   (start plus 1 s) has passed, and by `watch()` when the thermal gate has not been refreshed for 4 s beyond its
   deadline; a STOP deadline is `capped(now)`, that is at most 5 s after the call that set it. So the window can be

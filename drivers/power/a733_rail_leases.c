@@ -183,19 +183,6 @@ enum a733_rail_result a733_rail_unpin(struct a733_rail_leases *m,const struct a7
     if(faulted(m))return leave(m,A733_RAIL_RETAINED);
     --h->pins;return leave(m,A733_RAIL_READY);
 }
-enum a733_rail_result a733_rail_floor(struct a733_rail_leases *m,const struct a733_rail_token *t,
-    enum a733_rail rail,uint32_t observed_uv,uint32_t *floor_uv)
-{
-    if(!m || m->self!=m || !t || !floor_uv || !observed_uv ||
-       (rail!=A733_RAIL_DCDC3 && rail!=A733_RAIL_DCDC5))return A733_RAIL_INVALID;
-    enum a733_rail_result r=enter(m);if(r!=A733_RAIL_READY)return r;
-    struct a733_rail_holder *h=find(m,t);
-    if(!h || !(h->slot.exclusive&A733_RAIL_BIT(rail)))return leave(m,A733_RAIL_INVALID);
-    if(faulted(m))return leave(m,A733_RAIL_RETAINED);
-    uint32_t *f=&m->floor_uv[rail==A733_RAIL_DCDC5];
-    if(!*f)*f=observed_uv;
-    *floor_uv=*f;return leave(m,A733_RAIL_READY);
-}
 enum a733_rail_result a733_rail_release(struct a733_rail_leases *m,const struct a733_rail_token *t,uint64_t deadline)
 {
     if(!m || m->self!=m || !t)return A733_RAIL_INVALID;

@@ -226,3 +226,30 @@ void ssh_files_init(struct ssh_files *f, struct ss_fs *volume, const struct ssh_
             .ctx = f },
         .volume = volume, .env = env };
 }
+
+int ssh_files_directory(struct ssh_files *f, const char *path, uint32_t *cluster)
+{
+    struct ss_dir dir;
+    int rc = ss_opendir(f->volume, path, &dir);
+    if (rc == -ENOENT) return 0;
+    if (rc < 0) return rc;
+    if (dir.position.first == f->volume->volume->root) return -EINVAL;
+    *cluster = dir.position.first;
+    return 0;
+}
+
+int ssh_files_find_identity(struct ssh_files *f)
+{
+    int rc = ssh_files_directory(f, "/ssh", &f->legacy_dir);
+    if (!rc) rc = ssh_files_directory(f, "/sunstone", &f->config_dir);
+    if (!rc && f->config_dir) rc = ssh_files_directory(f, "/sunstone/ssh", &f->identity_dir);
+    return rc;
+}
+
+void ssh_files_forget_keys(struct ssh_files *f)
+{
+    if (!f->login_keys) return;
+    SS_STACK_CALL(ssh_env.release, f->env->release)(f->env->ctx, f->login_keys, f->login_keys_bytes);
+    f->login_keys = NULL;
+    f->login_keys_bytes = 0;
+}

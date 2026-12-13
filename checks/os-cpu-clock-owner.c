@@ -5,8 +5,7 @@
 #define a733_cpu_clock_inspect model_inspect
 #define a733_cpu_clock_burst model_burst
 #define a733_cpu_clock_request model_request
-#define a733_cpu_clock_return_big model_return_big
-#define a733_cpu_clock_settle model_settle
+#define a733_cpu_clock_close model_close
 #define a733_cpu_clock_report(read,cookie,out) model_report(read,cookie,out) /* function-like: the struct tag keeps its name */
 #define os_quiesce_requested model_quiesce_requested
 #include "../apps/os/cpu.c"
@@ -14,8 +13,7 @@
 #undef a733_cpu_clock_inspect
 #undef a733_cpu_clock_burst
 #undef a733_cpu_clock_request
-#undef a733_cpu_clock_return_big
-#undef a733_cpu_clock_settle
+#undef a733_cpu_clock_close
 #undef a733_cpu_clock_report
 #undef os_quiesce_requested
 struct board_application board;
@@ -25,7 +23,7 @@ void board_fail_note(uint32_t site,uint32_t value,const void *caller){(void)call
 static struct os_session session;
 static struct a733_thermal_policy thermal_policy;
 static uint64_t time_us=100;
-static unsigned inspections,requests,domains[3],targets[3],pending,selected,returning,settles,settled[2];
+static unsigned inspections,requests,domains[3],targets[3],pending,selected,returning,settles,settled[2],lowered;
 static enum a733_cpu_clock_status pending_status=A733_CPU_CLOCK_COMPLETE;
 volatile unsigned os_check_result;
 static void check(int ok,unsigned code)
@@ -52,7 +50,8 @@ uint32_t os_perf_fault_word(int burst){check(session.cpu_clock.perf!=0,92);retur
 /* The supervised lifetime: the returning units (apps/os/cpu-return*.c) are outside this owner model, and the entry guard
  * that the returning lifetime adds is never reached. */
 unsigned board_session_lifetime(void){return A733_LIFETIME_SUPERVISED;}
-/* Modes 4-6 request the return after the inspections, and the clock owner's quiesce class with it. */
+/* Modes 4-6 request the return after the inspections, mode 7 before the first step, and the clock owner's quiesce class
+ * with it. */
 int os_cpu_return_requested(void){return (int)returning;}
 int model_quiesce_requested(const struct os_quiesce *q){return returning&&q==&clock_quiesce;}
 /* CPU-B at boot0's 1014 MHz through its PLL (source 3), the other domains at their boot points. */
@@ -95,19 +94,23 @@ enum a733_cpu_clock_status model_request(struct a733_cpu_clock *c,enum a733_cpu_
     c->applied_mhz[d]=target;
     pending=1;return A733_CPU_CLOCK_PENDING;
 }
-enum a733_cpu_clock_status model_return_big(struct a733_cpu_clock *c,uint64_t end)
+/* The close (checks/cpu-clock-model.c has the driver's): one step per call while the driver is idle, a raised CPU-B
+ * lowered to 1014 MHz first, then each rail that is not at 800 mV (or was never read) settled to it, then READY. Mode 5's
+ * first settle expires instead. */
+enum a733_cpu_clock_status model_close(struct a733_cpu_clock *c,uint64_t end)
 {
-    check(c->closing,98);
-    return model_request(c,A733_CPU_BIG,A733_CPU_CLOCK_THROTTLE_MHZ,end);
-}
-/* A settle lowers the cluster's rail to its rate's point: 800 mV for CPU-L at 494 MHz and CPU-B at 1014 MHz in bin 4.
- * Mode 5's first settle expires instead. */
-enum a733_cpu_clock_status model_settle(struct a733_cpu_clock *c,enum a733_cpu_domain d,uint64_t end)
-{
-    check(returning&&settles<2&&end>time_us&&d<2&&c->rail_uv[d],30);
-    settled[settles++]=d;
-    if(selected==5)pending_status=A733_CPU_CLOCK_EXPIRED;else c->rail_uv[d]=800000;
-    pending=1;return A733_CPU_CLOCK_PENDING;
+    check(returning&&c->closing&&!pending&&end>time_us,30);
+    if(c->applied_mhz[A733_CPU_BIG]>A733_CPU_CLOCK_THROTTLE_MHZ){
+        c->settling=0;c->cluster=A733_CPU_BIG;c->applied_mhz[A733_CPU_BIG]=A733_CPU_CLOCK_THROTTLE_MHZ;++lowered;
+        pending=1;return A733_CPU_CLOCK_PENDING;
+    }
+    for(unsigned d=0;d<2;++d)if(c->rail_uv[d]!=800000){
+        check(settles<2,98);
+        c->settling=1;c->cluster=d;settled[settles++]=d;
+        if(selected==5)pending_status=A733_CPU_CLOCK_EXPIRED;else c->rail_uv[d]=800000;
+        pending=1;return A733_CPU_CLOCK_PENDING;
+    }
+    return A733_CPU_CLOCK_READY;
 }
 void os_cpu_owner_check(unsigned mode)
 {
@@ -120,6 +123,16 @@ void os_cpu_owner_check(unsigned mode)
         g->changes=4;}
     if(mode==3)g->perf=1;
     thermal_policy.initialized=1;atomic_init(&thermal_policy.published_seen,0);
+    if(mode==7){
+        /* A stop before the first step: START loads the grant, inspects nothing and goes straight to the close, which
+         * settles both rails (never read) and records them. */
+        returning=1;
+        check(os_cpu_clock_step(&thermal_policy)==1&&!inspections&&owner.driver.closing&&settles==1,23);
+        check(os_cpu_clock_step(&thermal_policy)==1&&settles==2,24);
+        check(os_cpu_clock_step(&thermal_policy)==1&&os_cpu_return_clock_done()&&!os_cpu_clock_busy(),25);
+        check(os_cpu_return_rail_uv[0]==800000&&os_cpu_return_rail_uv[1]==800000&&!requests&&!fail_notes,26);
+        goto done;
+    }
     check(os_cpu_clock_step(&thermal_policy)==1,5);
     check(os_cpu_clock_step(&thermal_policy)==1,6);
     check(os_cpu_clock_step(&thermal_policy)==1&&inspections==2&&!requests,7);
@@ -133,21 +146,22 @@ void os_cpu_owner_check(unsigned mode)
         const unsigned before=owner.count;
         returning=1;
         check(os_cpu_clock_busy(),94);
-        if(mode==6)check(os_cpu_clock_step(&thermal_policy)==1&&requests==1&&targets[0]==1014&&!settles,31);
+        if(mode==6)check(os_cpu_clock_step(&thermal_policy)==1&&owner.driver.closing&&lowered==1&&!settles,31);
         check(os_cpu_clock_step(&thermal_policy)==1&&settles==1&&settled[0]==A733_CPU_LITTLE,32);
         if(mode==5){
-            /* An expired settle wrote nothing: the return goes on, and its readback shows DCDC5 still at 1000 mV for the
-             * runner's rail helper. A retained settle would fail the return (RETAINED refuses at the step's top). */
-            check(os_cpu_clock_step(&thermal_policy)==1&&settles==2&&!fail_notes,33);
-            check(os_cpu_clock_step(&thermal_policy)==1&&os_cpu_return_clock_done()&&!fail_notes,38);
-            check(os_cpu_return_rail_uv[0]==1000000&&os_cpu_return_rail_uv[1]==1050000,39);
+            /* Every step of the close must complete: an expired settle may have left its rail anywhere between the two
+             * voltages, so the close fails, and the session with it, rather than return with an unknown rail. */
+            check(os_cpu_clock_step(&thermal_policy)==-1&&settles==1&&fail_notes==1&&!os_cpu_return_clock_done(),33);
+            check(fail_value==A733_CPU_CLOCK_EXPIRED&&os_cpu_clock_busy(),38);
             goto done;
         }
         check(os_cpu_clock_step(&thermal_policy)==1&&settles==2&&settled[1]==A733_CPU_BIG,34);
         check(os_cpu_clock_step(&thermal_policy)==1&&os_cpu_return_clock_done()&&!fail_notes,35);
         check(os_cpu_return_rail_uv[0]==800000&&os_cpu_return_rail_uv[1]==800000,36);
-        /* Only the CPU-B lowering is a change; the settles change no clock. */
-        check(owner.count==before+(mode==6)&&requests==(mode==6),37);
+        /* Only the CPU-B lowering is a change; the settles change no clock. No request is made while closing. Once
+         * done, the owner is idle, so the thermal task stops its 1 ms retry. */
+        check(owner.count==before+(mode==6)&&!requests&&!os_cpu_clock_busy(),37);
+        check(os_cpu_clock_step(&thermal_policy)==1&&settles==2&&!fail_notes,39);
         goto done;
     }
     if(mode==3){

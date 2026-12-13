@@ -25,7 +25,10 @@ struct ssh_files {
 void ssh_files_init(struct ssh_files *f, struct ss_fs *volume, const struct ssh_env *env);
 /* Identify both private directories before exposing the mounted volume to any SSH client. */
 int ssh_files_find_identity(struct ssh_files *f);
-/* Read the card seed, or publish one from the seeded generator if absent and writable.
+/* The first cluster of a directory other than the root, or leave cluster unchanged when path is absent. */
+int ssh_files_directory(struct ssh_files *f, const char *path, uint32_t *cluster);
+/* Read the card seed into seed, or, if absent and writable, publish seed: the caller fills it from the seeded
+ * generator first. Runs on the storage worker (apps/os/storage.c os_storage_exclusive).
  * Cards with only the original /ssh directory use their provisioned OpenSSH pair. */
 int ssh_files_identity(struct ssh_files *f, uint8_t seed[32], bool writable);
 int ssh_files_login_keys(struct ssh_files *f, const uint8_t **keys, size_t *bytes);
