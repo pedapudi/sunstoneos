@@ -706,6 +706,7 @@ int os_application_deadline(void)
 }
 int os_large_prepare(void);
 const uint64_t *os_large_tag(void);
+const void *os_large_task_tag(void);
 /* Without a placement call, the main task uses the linked stack bound when
  * available, priority 2 alongside the storage tasks, and the application
  * affinity shared by tasks without an explicit placement. */
@@ -854,18 +855,18 @@ int os_application_prepare(void)
     for (unsigned i = 0; i < count; ++i) {
         struct gpu_peer *peer = &gpu_peers[i];
         const struct ss_gpu_share *declaration = peer->declaration;
-        peer->task = xTaskCreateStaticAffinitySet(peer_entry, declaration->name,
+        /* Created in the application's space, so the kernel places it as an application task (os_space_placed_priority). */
+        peer->task = os_task_create_static_affinity_set(os_large_task_tag(), peer_entry, declaration->name,
             stack_bytes[i + 1] / sizeof(StackType_t), peer, declaration->priority,
             stacks[i + 1], &peer->task_state, (UBaseType_t)1 << peer->grant.main_core);
         if (!peer->task) return 0;
-        ss_large_attach(peer->task);
     }
 #endif
-    main_task=xTaskCreateStaticAffinitySet(main_entry,ss_application.name,stack_bytes[0]/sizeof(StackType_t),NULL,
-        placement.priority,stacks[0],&main_task_state,
-        (UBaseType_t)main_affinity);
+    /* The main task runs in the application's address space. Its tag at creation lets the kernel place it below the service
+     * tasks when its affinity includes a service core (os_space_placed_priority). */
+    main_task=os_task_create_static_affinity_set(os_large_task_tag(),main_entry,ss_application.name,
+        stack_bytes[0]/sizeof(StackType_t),NULL,placement.priority,stacks[0],&main_task_state,(UBaseType_t)main_affinity);
     if(!main_task)return 0;
-    ss_large_attach(main_task);     /* the main task runs in the application's address space */
     return 1;
 }
 /* The kit's task creation (include/sunstone_app.h): the new task runs in the application's space, whichever task or hook calls.
