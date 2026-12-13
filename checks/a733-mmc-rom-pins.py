@@ -17,5 +17,5 @@ command=['/usr/bin/clang-21','-std=c11','-O1','-g','-Wall','-Wextra','-Werror','
 for name,cmd in [('build',command),('run',[str(a.output/'check'),*(['--remaining'] if a.remaining else ['--mismatch'] if a.mismatch else [])])]:
  result=subprocess.run(cmd,cwd=ROOT,capture_output=True,text=True);(a.output/(name+'.log')).write_text(result.stdout+result.stderr)
  assert result.returncode==0,(name,result.stdout,result.stderr)
-(a.output/'result.json').write_text(json.dumps(dict(passed=True,physical_access=False,cases=3 if a.remaining else 1 if a.mismatch else 5,source=ref(source),inputs=[ref(ROOT/x) for x in sources],command=command,scope='Changed ROM pin handoff only; actual shared pin/clock/rail/PMIC/MMC implementation, modeled card/MMIO/time; previous test main never executed.'),indent=2)+'\n')
+(a.output/'result.json').write_text(json.dumps(dict(passed=True,physical_access=False,cases=3 if a.remaining else 1 if a.mismatch else 9,source=ref(source),inputs=[ref(ROOT/x) for x in sources],command=command,scope='ROM and card-boot (boot0) pin handoffs; actual shared pin/clock/rail/PMIC/MMC implementation, modeled card/MMIO/time; previous test main never executed.'),indent=2)+'\n')
 print((a.output/'run.log').read_text(),end='')

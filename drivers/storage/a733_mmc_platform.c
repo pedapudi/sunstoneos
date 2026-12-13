@@ -497,7 +497,8 @@ uint64_t a733_mmc_platform_init_report(struct a733_mmc_platform *p,const struct 
     unsigned slot=a733_mmc_slot(c->kind,c->emmc_host);
     *p=(struct a733_mmc_platform){.config=*c,.ops=*o,.cookie=cookie,.clocks=clocks,.pins=pins,
         .rails=rails,.pmic=pmic,.power=identity,.shared=shared,.deadline=c->deadline_us,
-        .base=A733_MMC_BASE(slot),.module=A733_MMC_MODULE(slot),.bus=A733_MMC_BUS(slot),.running_module=0x8000001d};
+        .base=A733_MMC_BASE(slot),.module=A733_MMC_MODULE(slot),.bus=A733_MMC_BUS(slot),.running_module=0x8000001d,
+        .inherited=sd?a733_mmc_sd0_inherited_mux(c->expected):0};
     struct sunxi_mmc_config cfg={{
         SS_STACK_BIND(sunxi_mmc_ops.read32, core_read), SS_STACK_BIND(sunxi_mmc_ops.write32, core_write),
         SS_STACK_BIND(sunxi_mmc_ops.barrier, core_barrier), SS_STACK_BIND(sunxi_mmc_ops.now_us, core_now),
@@ -610,8 +611,10 @@ static enum a733_mmc_platform_result registers(struct a733_mmc_platform *p)
     int ok=1;
     if(p->stage==BASELINE) {
         uint32_t enabled,pending,active;
+        /* The module clock is gated. The bus is closed, or open (gate passing, reset deasserted) after boot0's transfers
+         * on the card-boot route; ENABLE then resets the controller from either. */
         ok=rd(p,p->module,&p->initial_module)&&!(p->initial_module&BIT(31))&&
-            rd(p,p->bus,&p->initial_bus)&&!(p->initial_bus&0x10001u)&&
+            rd(p,p->bus,&p->initial_bus)&&(!(p->initial_bus&0x10001u)||(p->inherited==3&&(p->initial_bus&0x10001u)==0x10001u))&&
             rd(p,GIC+0x118,&enabled)&&rd(p,GIC+0x218,&pending)&&rd(p,GIC+0x318,&active)&&
             !((enabled|pending|active)&irq_bit(p))&&wr(p,GIC+0x198,irq_bit(p));
         if(ok)p->stage=GIC_WAIT;
@@ -619,7 +622,7 @@ static enum a733_mmc_platform_result registers(struct a733_mmc_platform *p)
         r=masked(p);ok=r>=0;if(r==1)p->stage=PINS;
     } else if(p->stage==ENABLE) {
         ok=masked(p)==1&&update(p,p->module,0x87001f1f,p->initial_module&0x87001f1f,29)&&
-            update(p,p->bus,0x10001,0,1)&&update(p,p->module,0x87001f1f,29,0x8000001d);
+            update(p,p->bus,0x10001,p->initial_bus&0x10001,1)&&update(p,p->module,0x87001f1f,29,0x8000001d);
         if(ok){p->reset_since=p->last_now;p->stage=RESET_WAIT;}
     } else if(p->stage==RESET_WAIT) {
         uint32_t v;ok=rd(p,p->bus,&v)&&(v&0x10001u)==1;

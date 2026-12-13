@@ -50,18 +50,23 @@ struct a733_mmc_platform_config {
     uint8_t pf_switchable;
     uint16_t write_dma_segment;  /* 0 or SUNXI_MMC_BLOCK_BYTES, same as the core configuration. */
 };
-/* Fixed ROM JTAG route, not permission to take over a debugger. The caller's
- * physical authority must exclude debug clients before this exact handoff.
- * 1: input/disabled, 2: observed PF0/1/3/5 JTAG with PF2/4/6 disabled. */
+/* The SD0 pin states the platform takes over, by the PF0..PF6 functions it finds.
+ * 1: input/disabled. 2: the fixed ROM JTAG route that FEL leaves, PF0/1/3/5
+ * JTAG with PF2/4/6 disabled; not permission to take over a debugger, so the
+ * caller's physical authority must exclude debug clients before this handoff.
+ * 3: boot0's SD transfer route that a card boot leaves, PF0..PF5 in the SD
+ * function with PF6 an input or disabled (boot/a733/stage2/admission.c); the
+ * controller then comes with its bus open, and the open resets it. */
 static inline unsigned a733_mmc_sd0_inherited_mux(const struct a733_pin_config *pins)
 {
     static const uint8_t rom[7]={3,3,15,3,15,3,15};
-    unsigned passive=1,jtag=1;
+    unsigned passive=1,jtag=1,boot0=1;
     for(unsigned i=0;i<7;++i){
         passive&=pins[i].function==0||pins[i].function==15;
         jtag&=pins[i].function==rom[i];
+        boot0&=i<6?pins[i].function==2:pins[i].function==0||pins[i].function==15;
     }
-    return passive?1:jtag?2:0;
+    return passive?1:jtag?2:boot0?3:0;
 }
 enum a733_mmc_platform_result { A733_MMC_PENDING, A733_MMC_BUSY,
     A733_MMC_READY, A733_MMC_COMPLETE, A733_MMC_RETAINED, A733_MMC_INVALID,
@@ -121,6 +126,7 @@ struct a733_mmc_platform {
     uintptr_t base, module, bus;
     uint64_t last_now, deadline, reset_since;
     uint32_t initial_module, initial_bus, voltage_mode, running_module;
+    unsigned inherited;              /* the SD0 pin route found at init (a733_mmc_sd0_inherited_mux); 0 for eMMC */
     unsigned initialized, stage, fault, held, clock_retained, rail_retained;
     unsigned rail_index, core_call;
     /* Where the first fault arose, for the owner's report: the source line of fail(), why timely() refused (1 the operation's deadline,
