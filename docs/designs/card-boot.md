@@ -572,6 +572,21 @@ image refuses with reason 32's condition. The SD driver is unchanged, and the
 CARD_RD_THLD read threshold (manual 11.3.8.30) stays open work for the SD
 reads, because the close and this stop do not involve it.
 
+**Correction, 2026-12-13.** The level line was not the cause. The runtime's
+report (`run/return-report.bin`) records the boot ROM's enable words, and
+all 1,398 return reports in the board queue show `GICD_ISENABLER5` as
+`0x10000000`: the ROM hands over with INTID 188 enabled, and no other line.
+`os_cpu_return_spi_save()` refuses to save when a routed line is enabled, so
+with 188 routed it saved nothing and every restore refused. The storage
+write `1797186584737690959-9ae2fab3` (port 3-1) repeated the stop with 188
+routed again in every image and only its pending bit kept. The save now keeps
+188's enable and pending bits as the ROM's state (`rom_held`), which the
+runtime's ICENABLER write before the restore and its write-back of the ROM's
+enable words after it already handle. With that image, the header write
+`1797187008998876256-59903b08` returned with `RETURN_ROM`. The SPI table
+fixture starts every case from the ROM's enable word, and the previous save
+fails it.
+
 The rewrite with the fixed image (`510b8b43`, run
 `1796753759973490219-66ae8fab`) met every prediction: status 0, four write
 calls, 247,296 bytes, no mismatch, no re-zero, read-back `15bffc5a…` and
