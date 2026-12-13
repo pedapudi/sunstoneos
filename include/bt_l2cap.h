@@ -126,6 +126,11 @@ int bt_l2cap_close(struct bt_l2cap *,uint64_t channel,uint64_t deadline);
  * partial reassembly are released. Expired/uncertain channels remain quarantined.
  * Reclaimed slots receive fresh wire CIDs and opaque generations. */
 int bt_l2cap_release_channel(struct bt_l2cap *,uint64_t channel);
+/* Retire an ended ACL link (CLOSED, or an unanswered incoming reservation)
+ * after every channel and PDU of it is released: the link's signaling state is
+ * reset and bt_acl_retire frees its slot for the peer's next connection.
+ * Exact1 retired,0 something of the link is still held,-1 refusal. */
+int bt_l2cap_retire_link(struct bt_l2cap *,uint64_t link);
 /* Copies one basic-mode SDU. Payload length may be zero. Output serial and
  * payload must be disjoint from every worker, retained buffer and each other.
  * Completion means all controller credits retired; it does not prove delivery. */

@@ -149,6 +149,43 @@ static void secure_bond(struct fixture *f,struct bt_acl *a,struct bt_security *s
         assert((s->trace.steps&SS_CLASSIC_PAIR_NEW_KEY) && s->trace.key_type==
             (sc ? BT_LK_UNAUTH_COMBINATION_P256 : BT_LK_UNAUTH_COMBINATION_P192));
     assert(bt_security_bond(s,gen+1,&result,&restored)==0);
+    if(use_saved)return;
+    /* The link is lost (Connection Timeout). The ended generation detaches,
+     * its slot retires, and the peer's next connection restores this
+     * session's new key from the key table with no new pairing. */
+    assert(bt_security_detach(s,gen)==-1); /* Still connected. */
+    struct hci_ev_disconn_complete lost={0,0x23,0x08};
+    event(f,HCI_EV_DISCONN_COMPLETE,&lost,sizeof(lost));astep(a);
+    assert(slot_of(a,gen)->state==BT_ACL_CLOSED && s->connections[0].br.link_key);
+    assert(bt_security_detach(s,gen)==1 && bt_security_detach(s,gen)==-1 && !s->connections[0].attached);
+    assert(bt_acl_retire(a,gen)==1 && !slot_of(a,gen));
+    uint64_t again=begin_connect_types(f,a,1,0x331e);
+    assert(again>gen && bt_security_attach(s,again)==1);
+    connected(f,a,again,0x24);
+    assert(bt_security_start(s,again)==1);
+    const uint8_t next[]={0x24,0};
+    security_command(f,a,s,BT_HCI_OP_AUTH_REQUESTED,next,sizeof(next));
+    cs(f,BT_HCI_OP_AUTH_REQUESTED,1,0);astep(a);
+    event(f,0x17,bond.address,sizeof(bond.address));astep(a);
+    struct bt_hci_cp_link_key_reply reply={0};
+    memcpy(reply.bdaddr.val,bond.address,sizeof(bond.address));
+    memcpy(reply.link_key,bond.key,sizeof(bond.key));
+    security_command(f,a,s,BT_HCI_OP_LINK_KEY_REPLY,&reply,sizeof(reply));
+    uint8_t ack[]={1,0x0b,0x04,0,1,2,3,4,5,6};
+    event(f,HCI_EV_CMD_COMPLETE,ack,sizeof(ack));astep(a);
+    const uint8_t again_authenticated[]={0,0x24,0};
+    event(f,0x06,again_authenticated,sizeof(again_authenticated));astep(a);
+    const uint8_t again_enable[]={0x24,0,1};
+    security_command(f,a,s,BT_HCI_OP_SET_CONN_ENCRYPT,again_enable,sizeof(again_enable));
+    cs(f,BT_HCI_OP_SET_CONN_ENCRYPT,1,0);astep(a);
+    const uint8_t again_encrypted[]={0,0x24,0,sc ? 2 : 1};
+    event(f,0x08,again_encrypted,sizeof(again_encrypted));astep(a);
+    security_command(f,a,s,0x1408,next,sizeof(next));
+    const uint8_t again_size[]={1,0x08,0x14,0,0x24,0,SS_CLASSIC_LINK_KEY_BYTES};
+    event(f,HCI_EV_CMD_COMPLETE,again_size,sizeof(again_size));astep(a);
+    assert(bt_security_bond(s,again,&result,&restored)==1 && restored==1);
+    assert(!memcmp(&result,&bond,sizeof(result)));
+    assert((s->trace.steps&SS_CLASSIC_PAIR_KEY_REPLY) && !(s->trace.steps&SS_CLASSIC_PAIR_NEW_KEY));
 }
 static void refused_bond(struct fixture *f,struct bt_acl *a,struct bt_security *s,unsigned mode)
 {

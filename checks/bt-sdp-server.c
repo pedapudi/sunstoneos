@@ -229,8 +229,24 @@ static void sink_record(void)
     request_send(&plain,SDP_SVC_ATTR_REQ,7,attrs,sizeof(attrs));p=response(&plain,SDP_ERROR_RSP,7,&n);assert(get16be(p+5)==2);
     puts("SDP server optional A2DP sink record, searches and absence pass");
 }
+/* An owner that admits incoming links only after it may start the server on
+ * an active L2CAP worker, while that worker holds no channel. */
+static void active_init(void)
+{
+    struct local d;memset(&d,0,sizeof(d));ready(&d.lower.f,&d.lower.a);
+    d.lower.link=begin_connect(&d.lower.f,&d.lower.a,1);connected(&d.lower.f,&d.lower.a,d.lower.link,0x23);
+    d.lower.wire_cursor=d.lower.f.tn;d.lower.automatic_credits=1;d.allow=1;
+    assert(fixture_rfcomm_init(&d.registry,&d.lower.q,route,service_policy,&d)==1);
+    assert(fixture_l2cap_init(&d.lower.q,&d.lower.a,672,1000000,60000000,bt_rfcomm_admit,&d.registry)==1);
+    const struct bt_sdp_ag_profile profile={0x10001,9,0x109,9,7,0,0,0};
+    assert(fixture_sdp_init(&d.server,&d.lower.q,&profile,1000,5000,local_policy,&d)==1);
+    static struct bt_sdp_server late;static struct bt_sdp_server_session sessions[1];
+    uint64_t channel=0;assert(bt_l2cap_open(&d.lower.q,d.lower.link,1,100000000,&channel)==1);
+    assert(bt_sdp_server_init(&late,&d.lower.q,&profile,1000,5000,local_policy,&d,sessions,1)==-1 && !late.initialized);
+    puts("SDP server starts on an active L2CAP worker only before its first channel");
+}
 int main(void)
 {
     assert(sizeof(sdp_pdu_hdr_t)==5 && SDP_SVC_SEARCH_REQ==2 && SDP_SVC_ATTR_REQ==4);
-    search_and_attributes();errors_and_bounds();sink_record();continuation_lifetimes();ownership();close_pending_tx();close_and_short();return 0;
+    search_and_attributes();errors_and_bounds();sink_record();continuation_lifetimes();ownership();close_pending_tx();close_and_short();active_init();return 0;
 }

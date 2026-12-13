@@ -2401,6 +2401,18 @@
     "archive": "bluetooth-hfp/unit/test-hfp.c",
     "sha256": "e135fc33d58dee7113f0e52be16a65181746e2638b5aa05f14e091caa9053125"
   },
+  "bluetooth-hfp-plugins-policy-c": {
+    "revision": "0845b8f6ef2ac004b1c953cf4fe4ca3458cd8e36",
+    "url": "https://raw.githubusercontent.com/bluez/bluez/0845b8f6ef2ac004b1c953cf4fe4ca3458cd8e36/plugins/policy.c",
+    "archive": "bluetooth-hfp/plugins/policy.c",
+    "sha256": "8a04d2168a7ea767065e4b9edf060a7a8b8e063a28089ba641cb6a15d0b63144"
+  },
+  "bluetooth-hfp-src-main-conf": {
+    "revision": "0845b8f6ef2ac004b1c953cf4fe4ca3458cd8e36",
+    "url": "https://raw.githubusercontent.com/bluez/bluez/0845b8f6ef2ac004b1c953cf4fe4ca3458cd8e36/src/main.conf",
+    "archive": "bluetooth-hfp/src/main.conf",
+    "sha256": "a4e59cbe09e0b3059108ead92d581d930fb9c461ba6c533a40a809af6cb2a9d0"
+  },
   "gpu-native-pvr_rogue_heap_config-h": {
     "revision": "2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f",
     "url": "https://raw.githubusercontent.com/orangepi-xunlong/linux-orangepi/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/gpu/imagination/pvr_rogue_heap_config.h",

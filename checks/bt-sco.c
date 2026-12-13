@@ -295,6 +295,25 @@ static void closed_held_receive(void)
     assert(audio_poll(&f)==-1 && f.q.error==BT_SCO_PROTOCOL);
     puts("Known audio RX retained before disconnect drains after confirmed close; newly acquired late RX remains refused.");
 }
+/* Link loss ends the synchronous link and then its ACL (Connection Timeout).
+ * The closed slot retires only once its ACL has ended, so the peer's next
+ * connection can open audio; a setup the host had not sent yet closes with
+ * its ACL. */
+static void link_loss_retire(void)
+{
+    struct audio_fixture f;opened(&f);struct simulation *s=&f.g.rf.d.lower;
+    const uint8_t sco_lost[]={0,0,0,0x08};event(&s->f,5,sco_lost,4);assert(audio_poll(&f)==1);
+    assert(f.q.links[0].phase==BT_SCO_CLOSED && bt_sco_retire(&f.q,f.link)==-1);
+    const uint8_t acl_lost[]={0,0x23,0,0x08};event(&s->f,5,acl_lost,4);assert(audio_poll(&f)==1);
+    assert(s->a.links[0].state==BT_ACL_CLOSED);
+    assert(bt_sco_retire(&f.q,f.link+1)==-1 && bt_sco_retire(&f.q,f.link)==1);
+    assert(f.q.links[0].phase==BT_SCO_UNUSED && bt_sco_retire(&f.q,f.link)==-1);
+    audio_start(&f,0,0);s=&f.g.rf.d.lower;
+    assert(f.q.links[0].phase==BT_SCO_FEATURE_QUEUED);
+    event(&s->f,5,acl_lost,4);assert(audio_poll(&f)==1);
+    assert(f.q.links[0].phase==BT_SCO_CLOSED && bt_sco_retire(&f.q,f.link)==1);
+    puts("Link loss closes and retires the synchronous slot once its ACL has ended.");
+}
 static void close_local(struct audio_fixture *f,unsigned status_code)
 {
     assert(bt_sco_close(&f->q,f->link,100000)==1);command(f,0x0406);status(f,0x0406,0);
@@ -357,4 +376,4 @@ static void reopen_cases(void)
     puts("PASS local-close receipt, copied/H4 drain, unchanged security, generation refusal and five same-slot/handle reopenings");
 }
 int main(int argc,char **argv)
-{(void)config_ready;if(argc==2&&!strcmp(argv[1],"--reopen")){reopen_cases();return 0;}if(argc==2 && !strcmp(argv[1],"--close-held")){closed_held_receive();return 0;}if(argc!=2 || strcmp(argv[1],"--remaining"))acknowledgement_backlog();outgoing_audio_configuration();credits_and_audio();mixed_refusal();incoming_and_fallback();refusals_and_partial();stray_refusal();stray_refusal_expiry();puts("New synchronous audio composition passed; prior Bluetooth scenario suites were not executed.");return 0;}
+{(void)config_ready;if(argc==2&&!strcmp(argv[1],"--reopen")){reopen_cases();return 0;}if(argc==2 && !strcmp(argv[1],"--close-held")){closed_held_receive();return 0;}if(argc!=2 || strcmp(argv[1],"--remaining"))acknowledgement_backlog();outgoing_audio_configuration();credits_and_audio();mixed_refusal();incoming_and_fallback();refusals_and_partial();stray_refusal();stray_refusal_expiry();link_loss_retire();puts("New synchronous audio composition passed; prior Bluetooth scenario suites were not executed.");return 0;}

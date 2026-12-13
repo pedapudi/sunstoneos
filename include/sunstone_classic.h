@@ -65,6 +65,10 @@ struct ss_classic_pairing_trace {
 #define SS_CLASSIC_OPERATION_TIMEOUT 0x100u
 #define SS_CLASSIC_PROFILE_REFUSED 0x101u
 #define SS_CLASSIC_INQUIRY_UNMATCHED 0x102u
+/* The HFP Hands-Free unit released the service level connection. */
+#define SS_CLASSIC_PROFILE_CLOSED 0x103u
+/* SS_CLASSIC_DISCONNECTED's restored field: the HFP gateway is reconnecting. */
+#define SS_CLASSIC_RECONNECTING 1u
 
 struct ss_classic_inquiry_trace {
     uint16_t extended_reports, reports_with_128bit_services;
@@ -76,6 +80,20 @@ struct ss_classic_inquiry_trace {
  * SS_CLASSIC_PROFILE_REFUSED for a confirmed profile opening refusal.
  * After an ACL attempt its payload is an ss_classic_pairing_trace.
  * An unmatched inquiry carries counts in ss_classic_inquiry_trace.
+ *
+ * The HFP gateway (SS_CLASSIC_HFP_AG) serves for the whole session. When a
+ * connection ends, or the first attempt fails, DISCONNECTED arrives once with
+ * restored SS_CLASSIC_RECONNECTING and the status of that end, and the gateway
+ * connects the configured peer again: ENCRYPTED (restored 1 when the link key
+ * of this session or of an imported bond served; BONDED only for a new key)
+ * and CONNECTED follow. Further failed attempts of the same outage send no
+ * event. After link loss or a failed page it pages the peer on BlueZ's
+ * backoff (1, 2, 4, 8, 16, 32 s, then every 64 s); after the peer ended the
+ * connection (HCI 0x13 or 0x15, SS_CLASSIC_PROFILE_CLOSED) or refused it
+ * (0x05, 0x06, 0x18, SS_CLASSIC_PROFILE_REFUSED) it waits for the peer to
+ * connect, which it accepts at any time between connections (HFP 1.9 section
+ * 4.2.2). Only ss_classic_disconnect ends the service: DISCONNECTED with
+ * restored 0 is the last event. Data sent during an outage is refused (-1).
  *
  * For HFP, SS_CLASSIC_AUDIO_CONFIG starts each audio connection; its status
  * is the sample rate of the HFP PCM that follows: 8000 for CVSD, 16000 for

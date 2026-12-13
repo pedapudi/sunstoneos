@@ -200,6 +200,15 @@ int bt_acl_listen(struct bt_acl *a,const uint8_t address[6],uint64_t deadline,ui
     for(unsigned j=0;j<6;++j) l->peer.address[j]=address[j];
     *generation=l->generation;return 1;
 }
+int bt_acl_retire(struct bt_acl *a,uint64_t generation)
+{
+    if(!a || !a->hci || a->hci->self!=a->hci || a->hci->acl_owner!=a || a->state!=BT_ACL_ACTIVE) return -1;
+    struct bt_acl_link *l=link(a,generation);
+    if(!l || (l->state!=BT_ACL_CLOSED && (l->state!=BT_ACL_WAIT_REQUEST || l->request_serial))) return -1;
+    for(unsigned i=0;i<BT_ACL_TX_SLOTS;++i)
+        if(a->packets[i].state!=BT_ACL_TX_FREE && a->packets[i].link_generation==generation) return 0;
+    *l=(struct bt_acl_link){0};return 1;
+}
 int bt_acl_disconnect(struct bt_acl *a,uint64_t generation,uint64_t deadline)
 {
     if(!a || !a->hci || a->hci->self!=a->hci || a->hci->acl_owner!=a || a->state!=BT_ACL_ACTIVE || deadline<=a->hci->transport.now) return -1;
@@ -479,10 +488,16 @@ static int incoming_request(struct bt_acl *a,const struct bt_h4_record *r)
         else if(equal(candidate->peer.address,p+2)) l=candidate;
     }
     if(l) {
-        /* Until the caller reserves this peer again, its new page gets no reply
-         * and the controller's accept timeout refuses it. */
-        if(unconnected(l) && !a->admission_closed)return release_record(a,r);
         if(unconnected(l) && a->admission_closed){l->state=BT_ACL_WAIT_REQUEST;l->deadline=deadline;}
+        /* A page from a peer this slot does not await gets no host reply when
+         * the peer is not reserved again since its attempt closed, the link it
+         * held has ended and is not retired yet, or this host is paging it at
+         * the same time. The controller's accept timeout refuses it (Core 5.4 Vol 4
+         * Part E 7.3.14), and that failed completion is released below. */
+        const unsigned outgoing=!l->incoming && l->state>=BT_ACL_CONNECT_QUEUED && l->state<=BT_ACL_CONNECTING;
+        const unsigned cancelling=l->state>=BT_ACL_CANCEL_QUEUED && l->state<=BT_ACL_CANCELLING;
+        if(unconnected(l) || (l->state==BT_ACL_CLOSED && l->handle_valid) || outgoing || cancelling)
+            return release_record(a,r);
         if(l->state!=BT_ACL_WAIT_REQUEST || l->deadline<=a->hci->transport.now) return fault(a);
         if(l->deadline>deadline) l->deadline=deadline;
         l->state=a->admission_closed ? BT_ACL_REJECT_QUEUED : BT_ACL_ACCEPT_QUEUED;
@@ -596,6 +611,10 @@ static int dispatch(struct bt_acl *a,const struct bt_h4_record *r)
              a->links[i].state==BT_ACL_CANCEL_QUEUED || a->links[i].state==BT_ACL_CANCEL_STATUS ||
              a->links[i].state==BT_ACL_CANCELLING)) l=&a->links[i];
         if(!l) return p[2] ? release_record(a,r) : fault(a);
+        /* Connection Accept Timeout Exceeded ends only an incoming request
+         * (Core 5.4 Vol 1 Part F 2.16): here the refused page of a peer this
+         * host is itself paging, which leaves the outgoing attempt pending. */
+        if(p[2]==0x10 && !l->incoming)return release_record(a,r);
         unsigned cancelling=l->state==BT_ACL_CANCEL_STATUS || l->state==BT_ACL_CANCELLING;
         unsigned cancel_wait=l->state==BT_ACL_CANCEL_STATUS;
         if(cancelling){

@@ -34,11 +34,42 @@ which drove the same engine from its own module owner, was retired on
 2026-12-13; the standalone Bluetooth image (`cmake/a733-bluetooth.cmake`)
 keeps that stack.
 
-The OS gateway connects outward only. It pages the configured headset at
-session start; it does not publish the AG SDP record, page scan or listen on
-RFCOMM, so a headset switched on later does not connect. It does not page again
-after a page failure or reconnect after a drop. Accepting the headset's own
-connection needs controller work and was never board-run in an OS image.
+The OS gateway serves the configured headset for the whole session. It pages
+the headset at session start. Between connections it keeps page scan on,
+publishes the AG SDP record (handle `0x10000`, RFCOMM channel 1) and listens on
+that channel. It accepts a connection from the configured or bonded peer only;
+the controller's accept timeout refuses any other peer. The link key from the
+session's first bond stays in owner memory, so a reconnection does not pair
+again (`ENCRYPTED` with restored 1, no `BONDED`).
+
+When a connection ends, or the first page fails, the application receives
+`SS_CLASSIC_DISCONNECTED` once, with restored `SS_CLASSIC_RECONNECTING` and the
+status of that end. `SS_CLASSIC_CONNECTED` follows when the headset is back. The
+next step depends on how the connection ended:
+
+- After link loss or a failed page, the gateway pages the headset again until it
+  answers or the session ends. The interval follows BlueZ's reconnect policy:
+  1, 2, 4, 8, 16, 32 and 64 seconds, then 64 seconds for every later attempt.
+  The sources are `plugins/policy.c` lines 62 and 65 (seven attempts on these
+  intervals) and line 731 (the last interval is kept), and `src/main.conf`
+  line 335 ("the last interval is repeated"), BlueZ revision `0845b8f6`, pinned
+  in `sources.lock.json`. BlueZ stops after seven attempts. The gateway keeps
+  paging, because nothing but the session's end bounds its service.
+- After the headset ends the connection, the gateway does not page. This covers
+  HCI reasons 0x13 and 0x15 and `SS_CLASSIC_PROFILE_CLOSED`, a release of the
+  service level connection. HFP 1.9 section 4.2.2 leaves the next connection
+  after an explicit release to a user action, and section 4.3 counts switching
+  Bluetooth off as one. BlueZ reconnects only after link loss
+  (`plugins/policy.c` line 751). The gateway also does not page after a
+  refusal: reasons 0x05, 0x06 and 0x18, and `SS_CLASSIC_PROFILE_REFUSED`. In
+  both cases it waits for the headset to connect.
+
+A final `SS_CLASSIC_DISCONNECTED` with status 0 and restored 0 follows the
+application's `ss_classic_disconnect`. `checks/bt-classic-reconnect.c` checks the
+backoff, the wait-only cases, the events and incoming acceptance against stubbed
+lower layers. The bluetooth-check HFP case with `tools/bluetooth_hfp_peer.py
+--reconnect` covers link loss, a peer that stays unreachable, and a release
+followed by the headset's own connection.
 
 ## Either device can initiate the control connection
 
@@ -59,8 +90,9 @@ bits must agree with implemented behavior and the AT feature exchange.
 The local SDP server answers discovery requests and retains response and
 continuation ownership. Its profile configuration must match the active AG
 listener. Incoming ACL handling reserves an authorized peer and processes actual
-connection request, command status and connection completion events. Existing
-finite ACL peer and handle lifetimes still constrain reconnect behavior.
+connection request, command status and connection completion events. After a
+connection ends, the gateway retires the link in its SCO, security, L2CAP and
+ACL owners, so that the same peer can connect again under a fresh generation.
 
 The RFCOMM registry can delegate unrelated PSM authorization to the SDP server.
 Both components must preserve the actual link and service security policy.

@@ -67,6 +67,17 @@ static int prepare(void *ctx)
         return fault(q,BT_SCO_IDENTITY);
     for(unsigned i=0;i<q->link_count;++i){struct bt_sco_link *l=&q->links[i];
         if(l->phase==BT_SCO_UNUSED || l->phase==BT_SCO_CLOSED)continue;
+        const struct bt_acl_link *acl=parent(q,l->acl_generation);
+        if(!acl || acl->state==BT_ACL_CLOSED){
+            /* The ACL ended, and with it its synchronous links and security
+             * (Core 5.4 Vol 4 Part E 7.7.5): nothing more can be set up or
+             * carried. A step not yet sent ends here; a sent command still
+             * takes its events under its deadline. */
+            if(l->phase==BT_SCO_FEATURE_QUEUED || l->phase==BT_SCO_LISTENING || l->phase==BT_SCO_SETUP_QUEUED ||
+               l->phase==BT_SCO_REJECT_QUEUED)l->phase=BT_SCO_CLOSED;
+            else if(l->phase!=BT_SCO_OPEN && q->now>=l->deadline)return fault(q,BT_SCO_EXPIRED);
+            continue;
+        }
         struct bt_sco_security s={0};
         if(!ag_current(q,l->ag,l->acl_generation,l->channel,&s) || s.generation!=l->security.generation ||
            s.secure_connections!=l->security.secure_connections)return fault(q,BT_SCO_SECURITY);
@@ -535,6 +546,18 @@ int bt_sco_close(struct bt_sco *q,uint64_t generation,uint64_t deadline)
     if(!valid(q) || deadline<=q->acl->hci->transport.now)return -1;
     struct bt_sco_link *l=link(q,generation);if(!l || l->phase!=BT_SCO_OPEN)return -1;
     if(prepare(q)!=1)return -1;l->deadline=deadline;l->phase=BT_SCO_DISCONNECT_QUEUED;return 1;
+}
+int bt_sco_retire(struct bt_sco *q,uint64_t generation)
+{
+    if(!valid(q))return -1;
+    struct bt_sco_link *l=link(q,generation);if(!l||l->phase!=BT_SCO_CLOSED)return -1;
+    const struct bt_acl_link *p=parent(q,l->acl_generation);
+    if(p&&p->state!=BT_ACL_CLOSED)return -1;
+    if(q->command_link<q->link_count&&&q->links[q->command_link]==l)return 0;
+    for(unsigned i=0;i<BT_SCO_PACKETS;++i)
+        if((q->tx[i].link==generation&&q->tx[i].state!=BT_SCO_FREE)||
+           (q->rx[i].link==generation&&q->rx[i].state!=BT_SCO_FREE))return 0;
+    *l=(struct bt_sco_link){0};return 1;
 }
 int bt_sco_close_admission(struct bt_sco *q,uint64_t deadline)
 {

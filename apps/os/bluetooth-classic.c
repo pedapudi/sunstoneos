@@ -9,6 +9,7 @@
 #include "bt_security.h"
 #include "bt_spp.h"
 #include "bt_sco.h"
+#include "bt_sdp_server.h"
 #include "owner-memory.h"
 #include "sunstone_classic.h"
 #include "sunstone_deadline.h"
@@ -20,8 +21,9 @@ extern const struct ss_bluetooth_classic ss_bluetooth_classic __attribute__((wea
 const struct ss_bluetooth_classic *os_classic_declaration = &ss_bluetooth_classic;
 extern void os_application_wake_main(void);
 
+/* RECOVERING and WAITING serve the resident HFP gateway between connections. */
 enum state { INITIAL, INQUIRING, SECURE_SETUP, CONNECTING, DISCOVERING,
-             OPENING, ACTIVE, CLOSING, DISCONNECTING, TERMINAL };
+             OPENING, ACTIVE, CLOSING, DISCONNECTING, RECOVERING, WAITING, TERMINAL };
 enum { NO_REQUEST, CONNECT_REQUEST, CONNECT_TAKEN };
 enum fault_site {
     INQUIRY_HCI = 1, INQUIRY_RECORD, INQUIRY_SEND, LOWER_STEP, LOWER_RELEASE,
@@ -33,6 +35,20 @@ _Static_assert(BT_ACL_FAULT_TRANSMIT < 16 && BT_H4_ERROR_LINE < 16 && A733_UART_
  * The application supplies its own limit for the complete operation. */
 #define CLASSIC_RTX_US UINT64_C(1000000)
 #define CLASSIC_ERTX_US UINT64_C(60000000)
+/* Between a failed or lost connection and the next page of the configured
+ * Hands-Free unit: BlueZ's reconnect intervals in seconds (plugins/policy.c:65
+ * at revision 0845b8f6, pinned in sources bluetooth-hfp), indexed by attempt
+ * (policy.c:731) with the last repeated once they run out (src/main.conf:335).
+ * BlueZ stops after seven attempts (policy.c:62, 823); the resident gateway
+ * pages for as long as its session serves. */
+static const uint8_t reconnect_seconds[] = {1, 2, 4, 8, 16, 32, 64};
+/* The host's bound to answer a Connection Request; the controller's 5 s
+ * accept timeout (bluetooth.c configure_synchronous) refuses it after. */
+#define INCOMING_RESPONSE_US CLASSIC_RTX_US
+/* Bound of a non-final teardown: RFCOMM closes within its 20 s close bound
+ * and Disconnect within the default 20 s link supervision timeout (Core 5.4
+ * Vol 4 Part E 7.3.42); a close still open after both is not a peer's delay. */
+#define TEARDOWN_US UINT64_C(45000000)
 #define AUDIO_PROFILES (SS_CLASSIC_A2DP_SOURCE | SS_CLASSIC_A2DP_SINK | SS_CLASSIC_AVRCP)
 #define ALL_PROFILES (SS_CLASSIC_HID | SS_CLASSIC_SPP | AUDIO_PROFILES | SS_CLASSIC_HFP_AG)
 
@@ -49,6 +65,9 @@ static struct {
     unsigned spp_transmit_count, l2cap_tx_count;
     struct bt_hid_host hid;
     struct bt_classic_inquiry inquiry;
+    /* The gateway's SDP record for the Hands-Free unit's own connection. */
+    struct bt_sdp_server server;
+    struct bt_sdp_server_session *server_sessions;
     struct bt_conn *connections;
     struct bt_keys_link_key *keys;
 
@@ -57,6 +76,14 @@ static struct {
     uint8_t inquiry_uuid[16];
     size_t bonds, output_bytes;
     uint64_t deadline, operation_by, link, tx_serial, output_by, progress;
+    /* The resident gateway: the application's per-attempt time, the bound of
+     * a non-final teardown, the next page, the attempt count since the last
+     * connection, whether this connection came from the peer, whether the
+     * application has been told of this outage, and whether the gateway pages
+     * (after link loss or failure) or only waits for the peer (after it
+     * ended the connection; HFP 1.9 section 4.2.2). */
+    uint64_t attempt_us, teardown_by, retry_at;
+    unsigned attempt, incoming, outage, paging, detached;
     _Atomic size_t tx_mtu;
     uint32_t failure, failure_site, disconnect_status;
     _Atomic uint64_t closing_by;
@@ -79,7 +106,7 @@ static struct {
     uint8_t uuid[16];
     unsigned profile, restore_only, inquiry_periods;
     size_t bonds;
-    uint64_t deadline;
+    uint64_t deadline, timeout;
 } request;
 
 int os_classic_selected(void)
@@ -124,6 +151,26 @@ static uint64_t limit(uint64_t now, uint64_t timeout)
     return earlier(result, classic.deadline);
 }
 
+/* The HFP gateway serves for the whole session: a connection that ends is
+ * followed by the next one instead of ending the service. */
+static int resident(void)
+{
+    return classic.profile == SS_CLASSIC_HFP_AG;
+}
+
+/* The application's close (ss_classic_disconnect or os_classic_stop) is final. */
+static int final_close(void)
+{
+    return atomic_load_explicit(&classic.closing_by, memory_order_acquire) != 0;
+}
+
+static uint64_t close_by(void)
+{
+    const uint64_t app = atomic_load_explicit(&classic.closing_by, memory_order_acquire);
+    if (!app) return classic.teardown_by;
+    return classic.teardown_by ? earlier(app, classic.teardown_by) : app;
+}
+
 static struct bt_acl_link *link(void)
 {
     if (!classic.link) return NULL;
@@ -144,10 +191,26 @@ static int authorized(void *context, uint64_t acl, uint16_t psm_id, unsigned inc
     return bt_security_authorized(&classic.security, acl, &generation, &sc) == 1 ? 1 : -1;
 }
 
+static int link_ended(void);
+
+/* SDP needs no link security (Core 5.4 Vol 3 Part C 5.2.2.8, security level
+ * 0; Linux opens SDP at BT_SECURITY_SDP, net/bluetooth/hci_conn.c:2385 in
+ * sources bluetooth-audio): the Hands-Free unit reads the gateway's record
+ * before it secures the link for RFCOMM. Only the configured peer's link. */
+static int sdp_policy(void *context, uint64_t acl, uint16_t psm_id, unsigned incoming)
+{
+    (void)context;
+    return acl == classic.link && psm_id == 1 && incoming && resident() && !link_ended() &&
+        classic.state < CLOSING ? 1 : -1;
+}
+
 static int psm(void *context, uint64_t acl, uint16_t psm_id, unsigned incoming)
 {
+    if (resident() && incoming && psm_id == 1)
+        return classic.server.initialized ? bt_sdp_server_admit(&classic.server, acl, psm_id, incoming) : 0;
     int r = authorized(context, acl, psm_id, incoming);
     if (r != 1) return r;
+    if (resident() && incoming) return psm_id == 3 && classic.incoming && classic.state < CLOSING;
     if (classic.profile & AUDIO_PROFILES)
         return os_classic_audio_admit(acl, psm_id, incoming);
     if (incoming)
@@ -164,6 +227,12 @@ static int psm(void *context, uint64_t acl, uint16_t psm_id, unsigned incoming)
 
 static int service(void *context, uint64_t acl, uint16_t uuid, uint8_t server)
 {
+    if (resident() && classic.incoming) {
+        /* The gateway's own server channel. Until the link is secured the
+         * listener waits (0) and admits nothing. */
+        if (uuid != BT_HFP_AG_SERVICE || server != OS_CLASSIC_HFP_CHANNEL || acl != classic.link) return -1;
+        return authorized(context, acl, 3, 1) == 1 ? 1 : 0;
+    }
     const uint16_t expected = classic.profile == SS_CLASSIC_HFP_AG ?
         BT_HFP_HANDS_FREE_SERVICE : BT_SPP_SERVICE;
     if (uuid != expected || !server || server > 30) return 0;
@@ -223,8 +292,9 @@ int os_classic_init(struct bt_hci *hci, uint64_t deadline)
         return -1;
 
     /* HID has control and interrupt channels. Audio reserves an SDP server
-     * channel beside AVRCP or AVDTP. AVDTP uses signaling and media channels. */
-    unsigned channels_required = d->profiles & (SS_CLASSIC_HID | SS_CLASSIC_AVRCP) ? 2 : 1;
+     * channel beside AVRCP or AVDTP. AVDTP uses signaling and media channels.
+     * The HFP gateway serves its SDP record beside the RFCOMM channel. */
+    unsigned channels_required = d->profiles & (SS_CLASSIC_HID | SS_CLASSIC_AVRCP | SS_CLASSIC_HFP_AG) ? 2 : 1;
     if (d->profiles & (SS_CLASSIC_A2DP_SOURCE | SS_CLASSIC_A2DP_SINK))
         channels_required = 3 + ((d->profiles & SS_CLASSIC_AVRCP) != 0);
     if (d->channels < channels_required) return -1;
@@ -274,6 +344,9 @@ int os_classic_init(struct bt_hci *hci, uint64_t deadline)
                               classic.l2cap_tx, classic.l2cap_tx_count) != 1)
         return -1;
     if (os_classic_hfp_selected() && os_classic_hfp_init(&classic.acl, &classic.security, SS_STACK_BIND(classic_hfp.publish, enqueue)) != 1)
+        return -1;
+    if (os_classic_hfp_selected() &&
+        !(classic.server_sessions = os_owner_memory((size_t)d->links * sizeof(*classic.server_sessions), 0, 0)))
         return -1;
     classic.deadline = deadline;
     return 1;
@@ -360,9 +433,26 @@ uint32_t os_classic_fault_site(void)
     return classic.failure_site;
 }
 
+/* The resident gateway takes the configured Hands-Free unit's own connection
+ * (HFP 1.9 section 4.2.2) besides paging it: incoming ACL is enabled before
+ * any attempt, and its SDP record names the gateway's RFCOMM channel
+ * (section 6.3) with the features its +BRSF answer gives. */
+static int begin_incoming(void)
+{
+    if (bt_acl_incoming(&classic.acl, INCOMING_RESPONSE_US) != 1) return -1;
+    const unsigned brsf = os_classic_hfp_brsf(classic.peer.hfp_features);
+    const struct bt_sdp_ag_profile ag = {.handle = 0x10000u, .version = 0x0109u,
+        .rfcomm_channel = OS_CLASSIC_HFP_CHANNEL, .brsf_features = brsf,
+        .supported_features = (uint16_t)((brsf & 31u) | ((brsf >> 4) & 32u))};
+    return bt_sdp_server_init(&classic.server, &classic.l2cap, &ag, CLASSIC_RTX_US, 2 * CLASSIC_RTX_US,
+                              SS_STACK_BIND(bt_sdp_server.policy, sdp_policy), NULL,
+                              classic.server_sessions, os_classic_declaration->links);
+}
+
 static int begin_security(void)
 {
     const struct ss_bluetooth_classic *d = os_classic_declaration;
+    if (resident() && begin_incoming() != 1) return -1;
     struct bt_security_policy policy = {.deadline = classic.deadline, .report_refusal = 1,
         .allow_just_works = classic.peer.allow_just_works, .minimum_level = classic.peer.minimum_security};
     memcpy(policy.peer, classic.peer.address, sizeof(policy.peer));
@@ -384,12 +474,17 @@ static int begin_security(void)
 
 static void close_connecting(uint64_t now, uint32_t status)
 {
+    classic.disconnect_status = status;
+    classic.state = CLOSING;
+    if (resident()) {
+        /* This connection ends; the gateway serves on. */
+        if (!classic.teardown_by) classic.teardown_by = limit(now, TEARDOWN_US);
+        return;
+    }
     const uint64_t by = limit(now, CLASSIC_RTX_US);
     uint64_t unset = 0;
     (void)atomic_compare_exchange_strong_explicit(&classic.closing_by, &unset, by,
         memory_order_release, memory_order_relaxed);
-    classic.disconnect_status = status;
-    classic.state = CLOSING;
 }
 
 static int secure_link(void)
@@ -420,6 +515,13 @@ static int secure_link(void)
         return 1;
     }
     if (connected->state != BT_ACL_CONNECTED) return 0;
+    if (resident() && classic.incoming && classic.serial.phase == BT_RFCOMM_OFF) {
+        /* Bound now: the Hands-Free unit asks for the channel as soon as its
+         * own security completes. */
+        const int r = os_classic_hfp_listen(&classic.serial, &classic.registry, classic.link,
+                                            classic.peer.hfp_features, classic.operation_by);
+        if (r != 1) return r;
+    }
     if (!classic.auth_started) {
         int r = bt_security_start(&classic.security, classic.link);
         if (r != 1) return r;
@@ -453,6 +555,10 @@ static int secure_link(void)
                                    classic.operation_by);
         if (r == 1) classic.state = OPENING;
         return r;
+    }
+    if (resident() && classic.incoming) {
+        classic.state = OPENING;
+        return 1;
     }
     const uint16_t uuid = classic.profile == SS_CLASSIC_HID ? BT_HID_SERVICE :
         classic.profile == SS_CLASSIC_HFP_AG ? BT_HFP_HANDS_FREE_SERVICE : BT_SPP_SERVICE;
@@ -556,9 +662,17 @@ static int serial_events(void)
     return progress;
 }
 
+static int link_ended(void)
+{
+    const struct bt_acl_link *l = link();
+    return !l || l->state == BT_ACL_CLOSED;
+}
+
 static int profile_security(void)
 {
     if (classic.state < DISCOVERING || classic.state >= DISCONNECTING) return 1;
+    /* Its channels ended with the link: the profiles close without security. */
+    if (resident() && link_ended()) return 1;
     /* A listener bound before authentication must be able to retire even
      * when authentication fails. In CLOSING it can only drain and close. */
     if (classic.state == CLOSING && classic.hid.incoming &&
@@ -572,6 +686,7 @@ static int profile_security(void)
 static int serial_open_failed(void)
 {
     const struct bt_rfcomm *serial = &classic.serial;
+    if (resident() && link_ended()) return 0; /* advance() reports the link's reason. */
     if (classic.state != OPENING ||
         (serial->error != BT_RFCOMM_REFUSED && serial->phase != BT_RFCOMM_CLOSED))
         return 0;
@@ -703,6 +818,7 @@ static int close_profile(uint64_t by)
         if (s->phase != BT_SDP_CLOSING && bt_sdp_close(s, by) != 1) return -1;
         return 0;
     }
+    if (resident() && !final_close()) return os_classic_hfp_end(&classic.serial, by);
     if (os_classic_hfp_selected()) {
         const int closed = os_classic_hfp_close(classic.profile == SS_CLASSIC_HFP_AG ? &classic.serial : NULL, by);
         if (closed != 1 || classic.profile == SS_CLASSIC_HFP_AG) return closed;
@@ -744,7 +860,8 @@ static int connection_expired(uint64_t now)
     if (acl->state != BT_ACL_CONNECTED || !classic.auth_started ||
         classic.security.pending || classic.security.count) return -1;
     close_connecting(now, SS_CLASSIC_OPERATION_TIMEOUT);
-    return bt_security_stop(&classic.security, classic.deadline);
+    /* The resident gateway keeps security for the peer's next connection. */
+    return resident() ? 1 : bt_security_stop(&classic.security, classic.deadline);
 }
 
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
@@ -822,6 +939,137 @@ static void capture_tx_diag(void)
 }
 #endif
 
+/* After explicit termination (HCI 0x13 Remote User Terminated Connection,
+ * 0x15 Remote Device Terminated due to Power Off, or the Hands-Free unit's
+ * release of the service level connection) the gateway waits for the
+ * Hands-Free unit's own connection: HFP 1.9 section 4.2.2 has both sides wait
+ * for an explicit user action then, and section 4.3 makes switching the
+ * unit's Bluetooth off such a release. A security or profile refusal (0x05
+ * Authentication Failure, 0x06 PIN or Key Missing, 0x18 Pairing Not Allowed)
+ * waits as well: paging again would repeat it. After link loss or a failed
+ * page the gateway pages again on the backoff (BlueZ reconnects only after
+ * link loss too, plugins/policy.c:751). */
+static unsigned pages_after(uint32_t status)
+{
+    switch (status) {
+    case 0x05: case 0x06: case 0x13: case 0x15: case 0x18:
+    case SS_CLASSIC_PROFILE_REFUSED: case SS_CLASSIC_PROFILE_CLOSED:
+        return 0;
+    default:
+        return 1;
+    }
+}
+
+/* Detach and retire the ended or unanswered link: 1 done, 0 pending. */
+static int retire_link(void)
+{
+    if (!classic.link) return 1;
+    if (!classic.detached) {
+        const int detached = bt_security_detach(&classic.security, classic.link);
+        if (detached != 1) return detached;
+        classic.detached = 1;
+    }
+    const int retired = bt_l2cap_retire_link(&classic.l2cap, classic.link);
+    if (retired != 1) return retired;
+    classic.link = 0;
+    classic.detached = 0;
+    return 1;
+}
+
+/* Release what the ended connection held, so the peer's next one starts afresh:
+ * its audio slot, the SDP server sessions, its security record (the link key
+ * stays) and its ACL slot. 1 done, 0 pending, -1 fault. */
+static int recover(uint64_t now)
+{
+    /* A listener or channel the link's end left open closes first. */
+    const int ended = os_classic_hfp_end(&classic.serial, limit(now, TEARDOWN_US));
+    if (ended != 1) return ended;
+    const int audio = os_classic_hfp_recover();
+    if (audio != 1) return audio;
+    for (unsigned i = 0; i < classic.server.session_count; ++i) {
+        const struct bt_sdp_server_session *q = &classic.server.sessions[i];
+        if (!q->channel || q->link != classic.link) continue;
+        if (!q->closing && bt_sdp_server_close(&classic.server, q->channel, limit(now, TEARDOWN_US)) != 1)
+            return -1;
+        if (bt_sdp_server_pump(&classic.server) < 0) return -1;
+        if (q->tx_serial) return 0;
+        const int released = bt_sdp_server_release_channel(&classic.server, q->channel);
+        if (released != 1) return released;
+    }
+    const int retired = retire_link();
+    if (retired != 1) return retired;
+    classic.auth_started = classic.encrypted = classic.bonded = classic.connected = 0;
+    classic.incoming = 0;
+    classic.teardown_by = 0;
+    atomic_store_explicit(&classic.output_pending, 0, memory_order_release);
+    return 1;
+}
+
+/* Answer the Hands-Free unit's SDP queries and free each session its peer
+ * closed (or that failed), so the next query on any link finds one. */
+static int serve_sdp(void)
+{
+    if (!classic.server.initialized) return 1;
+    if (bt_sdp_server_pump(&classic.server) < 0) return -1;
+    const uint64_t now = classic.acl.hci->transport.now;
+    for (unsigned i = 0; i < classic.server.session_count; ++i) {
+        const struct bt_sdp_server_session *q = &classic.server.sessions[i];
+        if (!q->channel || q->tx_serial) continue;
+        const struct bt_l2cap_channel *c = NULL;
+        for (unsigned j = 0; j < classic.l2cap.channel_count; ++j)
+            if (classic.l2cap.channels[j].generation == q->channel &&
+                classic.l2cap.channels[j].state != BT_L2CAP_UNUSED) c = &classic.l2cap.channels[j];
+        if (!c) continue;
+        if (q->error && !q->closing && c->state == BT_L2CAP_OPEN &&
+            bt_sdp_server_close(&classic.server, q->channel, limit(now, CLASSIC_RTX_US)) != 1)
+            return -1;
+        if (c->state == BT_L2CAP_CLOSED && c->completion == BT_L2CAP_CONFIRMED &&
+            bt_sdp_server_release_channel(&classic.server, q->channel) < 0)
+            return -1;
+    }
+    return 1;
+}
+
+/* Wait for the configured peer's own connection and, when the gateway pages,
+ * for the next page on the backoff. */
+static int await_peer(uint64_t now)
+{
+    const int r = bt_acl_listen(&classic.acl, classic.peer.address, classic.deadline, &classic.link);
+    if (r != 1) return r;
+    if (bt_security_attach(&classic.security, classic.link) != 1) return -1;
+    const unsigned at = classic.attempt < sizeof(reconnect_seconds) ? classic.attempt :
+        (unsigned)sizeof(reconnect_seconds) - 1u;
+    classic.retry_at = classic.paging ? limit(now, reconnect_seconds[at] * UINT64_C(1000000)) : 0;
+    if (classic.attempt < UINT32_MAX) ++classic.attempt;
+    classic.state = WAITING;
+    return 1;
+}
+
+static int page_peer(uint64_t operation_by)
+{
+    struct bt_acl_peer p = {.page_scan_mode = classic.peer.page_scan_mode,
+        .role_switch = classic.peer.role_switch, .clock_offset = classic.peer.clock_offset};
+    memcpy(p.address, classic.peer.address, sizeof(p.address));
+    const int r = bt_acl_connect(&classic.acl, &p, operation_by, &classic.link);
+    if (r != 1) return r;
+    if (bt_security_attach(&classic.security, classic.link) != 1) return -1;
+    classic.operation_by = operation_by;
+    classic.incoming = 0;
+    return 1;
+}
+
+/* The final DISCONNECTED once the application closes between connections:
+ * status 0, as for its close of a live connection. */
+static int finish(void)
+{
+    const int retired = retire_link();
+    if (retired != 1) return retired;
+    if (enqueue(SS_CLASSIC_DISCONNECTED, 0, 0, &classic.security.trace, sizeof(classic.security.trace)) != 1)
+        return 0;
+    classic.state = TERMINAL;
+    return 1;
+}
+
 static int advance(void)
 {
     struct bt_hci *hci = classic.acl.hci;
@@ -832,8 +1080,28 @@ static int advance(void)
         atomic_store_explicit(&classic.tx_mtu, 0, memory_order_release);
         classic.state = CLOSING;
     }
+    if (resident() && classic.state >= DISCOVERING && classic.state <= ACTIVE && !close_by()) {
+        /* This connection ends when its link does, or when the Hands-Free
+         * unit releases the service level connection. */
+        const struct bt_acl_link *l = link();
+        if (!l) return -1;
+        if (l->state == BT_ACL_CLOSED) {
+            classic.disconnect_status = l->reason ? l->reason : l->status;
+            classic.teardown_by = limit(now, TEARDOWN_US);
+            classic.state = CLOSING;
+            return 1;
+        }
+        if (classic.state == ACTIVE && classic.serial.phase != BT_RFCOMM_OPEN) {
+            close_connecting(now, SS_CLASSIC_PROFILE_CLOSED);
+            return 1;
+        }
+    }
     if (classic.state != INITIAL && classic.state < ACTIVE && now >= classic.operation_by) {
         if (classic.state == CONNECTING) return connection_expired(now);
+        if (resident() && classic.state != SECURE_SETUP && classic.state != INQUIRING) {
+            close_connecting(now, SS_CLASSIC_OPERATION_TIMEOUT);
+            return 1;
+        }
         if (classic.state == OPENING && classic.peer.accept_hid_channels) {
             close_connecting(now, SS_CLASSIC_OPERATION_TIMEOUT);
             return 1;
@@ -851,6 +1119,7 @@ static int advance(void)
             classic.inquiry_periods = request.inquiry_periods;
             classic.bonds = request.bonds;
             classic.operation_by = request.deadline;
+            classic.attempt_us = request.timeout;
             memcpy(classic.inquiry_uuid, request.uuid, sizeof(classic.inquiry_uuid));
             memset(&request, 0, sizeof(request));
             atomic_store_explicit(&classic.request, CONNECT_TAKEN, memory_order_release);
@@ -865,7 +1134,11 @@ static int advance(void)
     case INQUIRING:
         break;
     case SECURE_SETUP:
-        if (classic.security.configured) {
+        if (classic.security.configured && resident()) {
+            const int paged = page_peer(classic.operation_by);
+            if (paged != 1) return paged;
+            classic.state = CONNECTING;
+        } else if (classic.security.configured) {
             struct bt_acl_peer p = {.page_scan_mode = classic.peer.page_scan_mode,
                 .role_switch = classic.peer.role_switch, .clock_offset = classic.peer.clock_offset};
             memcpy(p.address, classic.peer.address, sizeof(p.address));
@@ -884,10 +1157,14 @@ static int advance(void)
     case DISCOVERING:
         return open_profile();
     case OPENING:
-        if (classic.connected) classic.state = ACTIVE;
+        if (classic.connected) {
+            classic.state = ACTIVE;
+            classic.attempt = classic.outage = 0;
+            classic.disconnect_status = 0;
+        }
         break;
     case ACTIVE:
-        if (classic.hid.state == BT_HID_HOST_CLOSED || classic.serial.phase == BT_RFCOMM_CLOSED ||
+        if (classic.hid.state == BT_HID_HOST_CLOSED || (!resident() && classic.serial.phase == BT_RFCOMM_CLOSED) ||
             ((classic.profile & AUDIO_PROFILES) && os_classic_audio_disconnected())) {
             const uint64_t by = limit(now, CLASSIC_RTX_US);
             atomic_store_explicit(&classic.closing_by, by, memory_order_release);
@@ -895,7 +1172,8 @@ static int advance(void)
         }
         return send_output();
     case CLOSING: {
-        if (now >= closing_by) return -1;
+        const uint64_t by = close_by();
+        if (now >= by) return -1;
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
         if (!classic.closing && classic.profile == SS_CLASSIC_SPP && !classic.tx_diag_done) {
             const uint64_t diag_by = closing_by > UINT64_C(1000000) ?
@@ -907,22 +1185,25 @@ static int advance(void)
             classic.tx_diag_done = 1;
         }
 #endif
-        int r = close_profile(closing_by);
+        int r = close_profile(by);
         if (r != 1) return r;
         struct bt_acl_link *l = link();
         if (l && l->state != BT_ACL_CLOSED) {
             if (l->state != BT_ACL_CONNECTED) {
-                if (!classic.acl.stopping && bt_acl_stop(&classic.acl, closing_by) != 1) return -1;
+                /* An attempt still resolving ends on its own before the next. */
+                if (resident() && !final_close()) return 0;
+                if (!classic.acl.stopping && bt_acl_stop(&classic.acl, by) != 1) return -1;
                 return 0;
             }
-            r = bt_acl_disconnect(&classic.acl, classic.link, closing_by);
+            r = bt_acl_disconnect(&classic.acl, classic.link, by);
             if (r != 1) return r;
         }
         classic.state = DISCONNECTING;
         break;
     }
-    case DISCONNECTING:
-        if (closing_by && now >= closing_by) return -1;
+    case DISCONNECTING: {
+        const uint64_t by = close_by();
+        if (by && now >= by) return -1;
         if (link() && link()->state != BT_ACL_CLOSED) return 0;
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
         if (classic.spp_measurement.rfcomm_mtu) {
@@ -933,10 +1214,49 @@ static int advance(void)
             atomic_store_explicit(&classic.spp_measurement_ready, 1, memory_order_release);
         }
 #endif
+        if (resident() && !final_close()) {
+            /* One event an outage: the application learns the connection ended
+             * and that the gateway is reconnecting; CONNECTED follows. */
+            if (!classic.outage) {
+                if (enqueue(SS_CLASSIC_DISCONNECTED, classic.disconnect_status, SS_CLASSIC_RECONNECTING,
+                            &classic.security.trace, sizeof(classic.security.trace)) != 1) return 0;
+                classic.outage = 1;
+            }
+            classic.paging = pages_after(classic.disconnect_status);
+            classic.state = RECOVERING;
+            return 1;
+        }
         if (enqueue(SS_CLASSIC_DISCONNECTED, classic.disconnect_status, 0,
                     &classic.security.trace, sizeof(classic.security.trace)) != 1) return 0;
         classic.state = TERMINAL;
         break;
+    }
+    case RECOVERING: {
+        const int r = recover(now);
+        if (r != 1) return r;
+        if (final_close()) return finish();
+        return await_peer(now);
+    }
+    case WAITING: {
+        const struct bt_acl_link *l = link();
+        if (!l) return -1;
+        if (l->state != BT_ACL_WAIT_REQUEST) {
+            /* The Hands-Free unit's own connection. */
+            classic.incoming = 1;
+            classic.operation_by = limit(now, classic.attempt_us);
+            classic.state = CONNECTING;
+            return 1;
+        }
+        if (final_close()) return finish();
+        if (!classic.retry_at || now < classic.retry_at) return 0;
+        const int retired = retire_link();
+        if (retired != 1) return retired;
+        const int paged = page_peer(limit(now, classic.attempt_us));
+        if (paged != 1) return paged;
+        classic.retry_at = 0;
+        classic.state = CONNECTING;
+        return 1;
+    }
     case TERMINAL:
         break;
     }
@@ -994,6 +1314,7 @@ int os_classic_step(unsigned budget, uint64_t deadline)
     if (os_classic_hfp_selected() && !classic.stopped && os_classic_hfp_service() != 1)
         return failed(PROFILE_STEP);
     if (profiles() < 0) return failed(PROFILE_STEP);
+    if (serve_sdp() < 0) return failed(PROFILE_STEP);
     const int advanced = advance();
     if (advanced < 0) return failed(OWNER_STEP);
     if (advanced == 1 && classic.profile == SS_CLASSIC_SPP && classic.serial.phase == BT_RFCOMM_OPEN &&
@@ -1064,9 +1385,11 @@ uint64_t os_classic_deadline(uint64_t until)
     if (!classic.acl.hci) return until;
     if (classic.state != INITIAL && classic.state < ACTIVE) until = earlier(until, classic.operation_by);
     if (classic.state == CLOSING || classic.state == DISCONNECTING) {
-        const uint64_t close_by = atomic_load_explicit(&classic.closing_by, memory_order_relaxed);
-        if (close_by) until = earlier(until, close_by);
+        const uint64_t by = close_by();
+        if (by) until = earlier(until, by);
     }
+    if (classic.state == WAITING && classic.retry_at) until = earlier(until, classic.retry_at);
+    if (classic.server.initialized) until = bt_sdp_server_deadline(&classic.server, until);
     if (classic.profile & AUDIO_PROFILES) until = os_classic_audio_deadline(until);
     if (os_classic_hfp_selected()) until = os_classic_hfp_deadline(until);
     if (classic.serial.timer) until = earlier(until, classic.serial.timer);
@@ -1123,6 +1446,7 @@ static int connect_request(const struct ss_classic_peer *peer, enum ss_classic_p
     request.inquiry_periods = periods;
     if (uuid) memcpy(request.uuid, uuid, sizeof(request.uuid));
     request.deadline = limit(sunstone_deadline_now_us(), timeout);
+    request.timeout = timeout;
     if (count) memmove(d->bond_storage, bonds, count * sizeof(*bonds));
     atomic_store_explicit(&classic.request, CONNECT_REQUEST, memory_order_release);
     os_classic_notify();

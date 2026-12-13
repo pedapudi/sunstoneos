@@ -117,6 +117,7 @@ static int configure_classic(struct bt_hci *h,const struct bt_hci_incoming_confi
                              uint64_t deadline,unsigned outgoing_audio)
 {
     if(!h || h->self!=h || !c || !c->current || !c->service_generation || !c->receive_latency_us || c->synchronous_audio>1 ||
+       c->inquiry>1 ||
        (c->synchronous_audio && !bt_hci_synchronous_supported(h)) ||
        h->state!=BT_HCI_IDENTIFIED || h->scan_requested || h->identity.valid!=63 || h->command_tag!=6 ||
        h->acl_owner || h->configured || h->configuration_stage || h->configuration_deadline ||
@@ -423,7 +424,7 @@ int bt_hci_step(struct bt_hci *h, unsigned budget, uint64_t deadline)
         unsigned op=config_opcode(h,stage);
         if(op==0x0c01) {
             copy(params,config_mask,8);n=8;
-            if(h->outgoing_audio){params[0]|=1u;params[5]|=0x40u;}
+            if(h->outgoing_audio || c->inquiry){params[0]|=1u;params[5]|=0x40u;}
         }
         else if(op==0x0c05) n=1;
         else if(op==0x0c16) {params[0]=(uint8_t)c->accept_timeout_slots;params[1]=(uint8_t)(c->accept_timeout_slots>>8);n=2;}

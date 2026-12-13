@@ -107,6 +107,11 @@ const struct bt_sco_packet *bt_sco_receive(const struct bt_sco *);
 int bt_sco_release_result(struct bt_sco *,uint64_t serial);
 int bt_sco_release_receive(struct bt_sco *,uint64_t serial);
 int bt_sco_close(struct bt_sco *,uint64_t link,uint64_t deadline);
+/* Free a CLOSED slot whose ACL link has ended (CLOSED, or already retired), once
+ * every packet of it is released, so the peer's next ACL connection can open
+ * audio. The ACL's Disconnection Complete ended the synchronous handles on it
+ * (Core 5.4 Vol 4 Part E 7.1.6). Exact1 retired,0 packets held,-1 refusal. */
+int bt_sco_retire(struct bt_sco *,uint64_t link);
 /* Permanently close setup and data admission. Unsubmitted attempts end locally;
  * accepted commands retain their original completion bounds. An accepted setup
  * completes before its resulting link is disconnected. Progress uses step().

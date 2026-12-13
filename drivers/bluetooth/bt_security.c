@@ -344,6 +344,17 @@ int bt_security_attach(struct bt_security *s,uint64_t generation)
     s->trace=(struct ss_classic_pairing_trace){0};
     return 1;
 }
+int bt_security_detach(struct bt_security *s,uint64_t generation)
+{
+    if(!live(s)||s->entered)return -1;
+    struct bt_conn *c=connection(s,generation);if(!c)return -1;
+    const struct bt_acl_link *l=NULL;
+    for(unsigned i=0;i<s->acl->link_count;++i)if(s->acl->links[i].generation==generation)l=&s->acl->links[i];
+    if(!l||(l->state!=BT_ACL_CLOSED&&(l->state!=BT_ACL_WAIT_REQUEST||l->request_serial)))return -1;
+    /* A queued or acknowledged command may still name the ended handle. */
+    if(c->references||s->pending||s->count||s->allocated)return 0;
+    *c=(struct bt_conn){0};return 1;
+}
 int bt_security_start(struct bt_security *s,uint64_t generation)
 {
     if(!live(s)||s->stopping||!s->configured||s->entered)return -1;

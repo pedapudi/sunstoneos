@@ -68,14 +68,24 @@ lifetime. Existing links can continue ACL transmission and retire controller
 credits while connection commands progress.
 
 A reserved or outbound attempt keeps its slot, address and generation after
-refusal or disconnection. Its caller may reserve the same peer again only when
-that attempt closed before a handle existed. A request from a peer that is being
-accepted, being rejected, connecting or has held a handle faults and retains the
-controller lifetime. So do an incoming/outbound address collision and an
-uncertain terminal event. A refused Reject command also keeps its slot, because
-the controller's request remains open. Timeout retains ownership. There is no
-automatic cancellation, reconnect after disconnection or reset. Fresh capacity
-requires qualified external recovery and a new controller/UART generation.
+refusal or disconnection. Its caller may reserve the same peer again when that
+attempt closed before a handle existed, or after `bt_acl_retire` freed the slot
+of a closed link. The caller retires the upper owners first:
+`bt_sco_retire`, `bt_security_detach` and `bt_l2cap_retire_link`.
+
+Some requests get no host reply, and the controller's connection accept timeout
+refuses them on air (Core 5.4 Vol 4 Part E 7.3.14). This happens when the peer
+is not reserved again since its attempt closed, when the link it held has ended
+but is not retired yet, when this host is paging the same peer, and when every
+slot is busy. The failed completion that follows, including the 0x10
+collision completion, is released.
+
+A request from a peer that is being accepted or being rejected faults and keeps
+the controller lifetime. So does an uncertain terminal event. A refused Reject
+command also keeps its slot, because the controller's request remains open.
+Timeout retains ownership. There is no automatic cancellation or reset. Fresh
+capacity after a fault requires qualified external recovery and a new
+controller/UART generation.
 
 Valid SCO and eSCO requests remain retained for the synchronous audio owner.
 They do not consume ACL attempt slots. Malformed requests fault the worker.

@@ -21,6 +21,16 @@ static int disjoint(struct bt_sdp_server *s)
        !bt_l2cap_storage_disjoint(l,s->sessions,bytes)||!bt_acl_lower_disjoint(l->acl,s->sessions,bytes))return 0;
     s->lower_checked=1;return 1;
 }
+/* The server is in place before a peer can open SDP: before L2CAP starts, or
+ * on an active worker that holds no channel yet, whose owner admits incoming
+ * links only after this. */
+static int before_channels(const struct bt_l2cap *l)
+{
+    if(l->state==BT_L2CAP_OFF)return 1;
+    if(l->state!=BT_L2CAP_ACTIVE)return 0;
+    for(unsigned i=0;i<l->channel_count;++i)if(l->channels[i].state!=BT_L2CAP_UNUSED)return 0;
+    return 1;
+}
 static int init(struct bt_sdp_server *s,struct bt_l2cap *l,
     uint64_t response,uint64_t query,int (*policy)(void *,uint64_t,uint16_t,unsigned),void *ctx,
     struct bt_sdp_server_session *sessions,unsigned count)
@@ -39,7 +49,7 @@ int bt_sdp_server_init(struct bt_sdp_server *s,struct bt_l2cap *l,const struct b
     uint64_t response,uint64_t query,int (*policy)(void *,uint64_t,uint16_t,unsigned),void *ctx,
     struct bt_sdp_server_session *sessions,unsigned count)
 {
-    if(!s || !l || !p || l->state!=BT_L2CAP_OFF ||
+    if(!s || !l || !p || !before_channels(l) ||
        !bt_range_disjoint(p,sizeof(*p),sessions,count*sizeof(*sessions))||
        !bt_range_disjoint(s,sizeof(*s),p,sizeof(*p))||
        (p->handle && (p->handle<0x10000 || !p->rfcomm_channel || p->rfcomm_channel>30 || p->version!=0x0109)) ||

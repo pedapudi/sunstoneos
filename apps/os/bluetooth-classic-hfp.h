@@ -5,6 +5,10 @@
 #include "sunstone_classic.h"
 
 #define BT_HFP_HANDS_FREE_SERVICE 0x111eu
+#define BT_HFP_AG_SERVICE 0x111fu
+/* The gateway's RFCOMM server channel, which its SDP record names; the
+ * Hands-Free unit learns it there (HFP 1.9 section 6.3), so any of 1..30 serves. */
+#define OS_CLASSIC_HFP_CHANNEL 1u
 
 struct bt_acl;
 struct bt_rfcomm;
@@ -19,6 +23,20 @@ int os_classic_hfp_init(struct bt_acl *, struct bt_security *,
 enum { BT_HFP_NO_ENDPOINT = 2 };
 int os_classic_hfp_open(struct bt_rfcomm *, struct bt_rfcomm_registry *,
                        const struct bt_sdp *, uint8_t channel, unsigned features, uint64_t deadline);
+/* Listen for the Hands-Free unit's RFCOMM connection on an incoming link,
+ * from its connection on; the channel is admitted once the link is secured.
+ * Results as bt_rfcomm_listen. */
+int os_classic_hfp_listen(struct bt_rfcomm *, struct bt_rfcomm_registry *, uint64_t link,
+                          unsigned features, uint64_t deadline);
+/* End this connection's audio and service level connection and release them,
+ * keeping the audio worker: 1 ended, 0 pending, -1 fault. After the ACL link
+ * has ended, recover retires its audio slot and resets the worker for the
+ * peer's next connection, with the same results. */
+/* The gateway's supported features in AT+BRSF terms for these ss_classic_peer
+ * hfp_features, which the SDP record advertises (HFP 1.9 section 6.3). */
+unsigned os_classic_hfp_brsf(unsigned features);
+int os_classic_hfp_end(struct bt_rfcomm *, uint64_t deadline);
+int os_classic_hfp_recover(void);
 /* The application's voice recognition request (ss_classic_send): 1 queued, -1
  * when the connection did not ask for voice recognition. */
 int os_classic_hfp_voice(unsigned on);

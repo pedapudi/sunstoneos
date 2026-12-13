@@ -172,7 +172,11 @@ int bt_rfcomm_listen(struct bt_rfcomm *q,struct bt_rfcomm_registry *r,uint64_t l
         if(!r->session[i]){if(slot==r->sessions)slot=i;continue;}
         if(r->session[i]->link==link || !bt_rfcomm_storage_disjoint(r->session[i],q,sizeof(*q)))return -1;
     }
-    if(!live_link(r->l2cap,link) || SS_STACK_LOAD(bt_rfcomm_registry.authorize_service, r->authorize_service)(r->context,link,uuid,server)!=1)return -1;
+    /* 0: the link is not secured yet. The listener then admits nothing until
+     * it is (bt_rfcomm_admit), so it can be bound when the link connects and
+     * the peer's channel request, sent once its own security completes, never
+     * finds the server channel missing. */
+    if(!live_link(r->l2cap,link) || SS_STACK_LOAD(bt_rfcomm_registry.authorize_service, r->authorize_service)(r->context,link,uuid,server)<0)return -1;
     if(slot==r->sessions)return 0;
     for(unsigned i=0;i<r->l2cap->channel_count;++i)if(r->l2cap->channels[i].state!=BT_L2CAP_UNUSED &&
         r->l2cap->channels[i].link==link && r->l2cap->channels[i].psm==3)return -1;
@@ -585,11 +589,39 @@ static int close_lower(struct bt_rfcomm *q,const struct bt_l2cap_channel *c)
     }
     return 1;
 }
+/* The session's ACL link has ended: its matched Disconnection Complete closed
+ * every channel on it, and the controller holds nothing more of it. */
+static int link_ended(const struct bt_rfcomm *q)
+{
+    for(unsigned i=0;i<q->l2cap->acl->link_count;++i)
+        if(q->l2cap->acl->links[i].generation==q->link)return q->l2cap->acl->links[i].state==BT_ACL_CLOSED;
+    return 1;
+}
+/* Close a session whose link ended without its security authority, which ended
+ * with the link: nothing is admitted or sent any more, frames that arrived are
+ * discarded, and the confirmed lower channel is released (HFP 1.9 section 4.3:
+ * the service level connection goes with its RFCOMM channel). */
+static int wind_down(struct bt_rfcomm *q)
+{
+    if(transmit_results(q)!=1)return fault(q,BT_RFCOMM_LOWER);
+    if(q->incoming && !q->channel && !adopt(q)){q->phase=BT_RFCOMM_CLOSED;return 0;}
+    const struct bt_l2cap_channel *c=channel(q);if(!c || c->link!=q->link)return fault(q,BT_RFCOMM_LOWER);
+    for(unsigned i=0;i<BT_L2CAP_PDUS;++i){const struct bt_l2cap_pdu *rx=&q->l2cap->rx[i];
+        if(rx->state==BT_L2CAP_RECEIVED && rx->channel==q->channel &&
+           bt_l2cap_release_receive(q->l2cap,rx->serial)!=1)return fault(q,BT_RFCOMM_LOWER);}
+    q->held_rx=0;
+    if(q->phase!=BT_RFCOMM_CLOSING)enter_close(q,a733_deadline_after_saturating(clock_now(q),20000000));
+    q->wire_closed=1;
+    if(c->state==BT_L2CAP_CLOSED && c->completion==BT_L2CAP_CONFIRMED)return close_lower(q,c);
+    return 1;
+}
 int bt_rfcomm_step(struct bt_rfcomm *q,unsigned budget,uint64_t bound)
 {
     if(!q || q->phase==BT_RFCOMM_OFF || q->phase==BT_RFCOMM_FAULT)return -1;
     if(q->phase==BT_RFCOMM_CLOSED)return 0;
-    if(!authorized(q))return fault(q,BT_RFCOMM_SECURITY);
+    /* As bt_rfcomm_pump: an ended link or a listener awaiting security is no fault. */
+    if(!link_ended(q) && !authorized(q) && (!q->incoming || q->channel || q->admission))
+        return fault(q,BT_RFCOMM_SECURITY);
     if(bt_l2cap_step(q->l2cap,budget,bound)!=1)return fault(q,BT_RFCOMM_LOWER);
     return bt_rfcomm_pump(q);
 }
@@ -597,7 +629,12 @@ int bt_rfcomm_pump(struct bt_rfcomm *q)
 {
     if(!q || q->phase==BT_RFCOMM_OFF || q->phase==BT_RFCOMM_FAULT)return -1;
     if(q->phase==BT_RFCOMM_CLOSED)return 0;
-    if(!authorized(q))return fault(q,BT_RFCOMM_SECURITY);
+    if(link_ended(q))return wind_down(q);
+    if(!authorized(q)) {
+        if(!q->incoming || q->channel || q->admission)return fault(q,BT_RFCOMM_SECURITY);
+        if(clock_now(q)>=q->deadline){q->error=BT_RFCOMM_EXPIRED;q->phase=BT_RFCOMM_CLOSED;return 0;}
+        return 1;
+    }
     if(transmit_results(q)!=1)return fault(q,BT_RFCOMM_LOWER);
     if(q->incoming && !q->channel) {
         if(!adopt(q)) {
@@ -706,7 +743,11 @@ int bt_rfcomm_release_result(struct bt_rfcomm *q,uint64_t serial)
 int bt_rfcomm_close(struct bt_rfcomm *q,uint64_t bound)
 {
     if(!q || q->phase==BT_RFCOMM_OFF || q->phase==BT_RFCOMM_CLOSED || q->phase==BT_RFCOMM_CLOSING ||
-       bound<=clock_now(q) || !authorized(q) || q->l2cap->state!=BT_L2CAP_ACTIVE)return -1;
+       bound<=clock_now(q) || q->l2cap->state!=BT_L2CAP_ACTIVE)return -1;
+    if(link_ended(q)){enter_close(q,bound);q->wire_closed=1;return 1;}
+    /* A listener that admitted nothing closes at once, secured or not. */
+    if(q->incoming && !q->channel && !q->admission){q->phase=BT_RFCOMM_CLOSED;return 1;}
+    if(!authorized(q))return -1;
     if(q->incoming && !q->channel && !adopt(q)) {q->phase=BT_RFCOMM_CLOSED;return 1;}
     unsigned normal=q->phase==BT_RFCOMM_OPEN;
     enter_close(q,bound);if(normal)q->next_action=DISC;else q->wire_closed=1;

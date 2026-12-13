@@ -236,6 +236,24 @@ int bt_l2cap_release_channel(struct bt_l2cap *q,uint64_t identity)
     for(unsigned i=0;i<BT_L2CAP_PDUS;++i)if(q->rx[i].state!=BT_L2CAP_FREE && q->rx[i].channel==identity)return 0;
     *c=(struct bt_l2cap_channel){0};return 1;
 }
+int bt_l2cap_retire_link(struct bt_l2cap *q,uint64_t generation)
+{
+    if(!q || q->state!=BT_L2CAP_ACTIVE)return -1;
+    const unsigned li=link_index(q,generation);
+    if(li==q->acl->link_count)return -1;
+    const enum bt_acl_link_state state=q->acl->links[li].state;
+    if(state!=BT_ACL_CLOSED && state!=BT_ACL_WAIT_REQUEST)return -1;
+    for(unsigned i=0;i<q->channel_count;++i)if(q->channels[i].state!=BT_L2CAP_UNUSED && q->channels[i].link==generation)return 0;
+    const struct bt_l2cap_pdu *tx=bt_l2cap_tx_pdus(q);
+    const unsigned tx_count=bt_l2cap_tx_count(q);
+    for(unsigned i=0;i<tx_count;++i)if(tx[i].state!=BT_L2CAP_FREE && tx[i].link==generation)return 0;
+    for(unsigned i=0;i<BT_L2CAP_PDUS;++i)if(q->rx[i].state!=BT_L2CAP_FREE && q->rx[i].link==generation)return 0;
+    if(q->links[li].assembling!=BT_L2CAP_PDUS)return 0;
+    const int retired=bt_acl_retire(q->acl,generation);
+    /* The next link in this slot starts its own identifier rotation and request cache. */
+    if(retired==1)q->links[li]=(struct bt_l2cap_link){.next_id=1,.assembling=BT_L2CAP_PDUS};
+    return retired;
+}
 /* Parse complete TLVs before updating either direction's negotiated MTU.
  * Mandatory unknown options are echoed; hints are ignored. */
 static int options(const uint8_t *p,unsigned n,unsigned *mtu,uint8_t *reply,unsigned *reply_n)

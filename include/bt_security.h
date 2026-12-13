@@ -52,12 +52,19 @@ int bt_security_import_bond(struct bt_security *,const struct ss_classic_bond *)
 int bt_security_bond(struct bt_security *,uint64_t acl_generation,
                      struct ss_classic_bond *,unsigned *restored);
 /* Attach a reserved actual ACL generation before lower connection polling.
- * Handles are borrowed only from that exact connected slot. No handle reuse or
- * key-slot reclamation is admitted during the controller lifetime. The peer is
- * attached again only after its earlier attempt closed before any handle
- * existed, with no key, borrow, result or queued command. Each reserved ACL
+ * Handles are borrowed only from that exact connected slot. No key-slot
+ * reclamation is admitted during the controller lifetime. The peer is attached
+ * again after its earlier attempt closed before any handle existed, with no
+ * key, borrow, result or queued command, or after bt_security_detach. Each reserved ACL
  * slot has a security connection in the declared storage. */
 int bt_security_attach(struct bt_security *,uint64_t acl_generation);
+/* Detach an ended generation (its ACL CLOSED, or an unanswered incoming
+ * reservation) before the ACL slot is retired, so the slot's next generation
+ * attaches with fresh connection state. Link keys stay in the key table: the
+ * peer's next connection in this owner lifetime restores its key with Link Key
+ * Request Reply and needs no new pairing. Exact1 detached,0 a command is
+ * still queued or acknowledged,-1 refusal. */
+int bt_security_detach(struct bt_security *,uint64_t acl_generation);
 /* One ACL/HCI step, then at most one queued command submission. */
 int bt_security_step(struct bt_security *,unsigned budget,uint64_t deadline);
 /* Upper HFP/SCO workers already advance ACL: this only pumps copied security

@@ -361,7 +361,17 @@ static void local_disconnect_data(void)
     assert(s.q.state==BT_L2CAP_ACTIVE && s.a.links[0].state==BT_ACL_CLOSED && !bt_l2cap_receive(&s.q));
     assert(s.q.channels[0].state==BT_L2CAP_CLOSED && s.q.channels[0].completion==BT_L2CAP_CONFIRMED);
     for(unsigned i=0;i<s.f.hci.transport.count;++i)assert(s.f.hci.transport.records[i].owner==BT_H4_FREE);
+    /* The ended link retires only once its channel is released; the peer's
+     * next connection then takes the slot with fresh signaling state. */
+    assert(bt_l2cap_retire_link(&s.q,s.link)==0);
     assert(bt_l2cap_release_channel(&s.q,identity)==1);
+    assert(bt_l2cap_retire_link(&s.q,s.link+1)==-1);
+    assert(bt_l2cap_retire_link(&s.q,s.link)==1 && s.a.links[0].state==BT_ACL_UNUSED);
+    assert(s.q.links[0].next_id==1 && s.q.links[0].assembling==BT_L2CAP_PDUS && !s.q.links[0].peer_sequence);
+    assert(bt_l2cap_retire_link(&s.q,s.link)==-1);
+    struct bt_acl_peer peer={{1,2,3,4,5,6},1,0,0x8123};uint64_t next=0;
+    assert(bt_acl_connect(&s.a,&peer,5000,&next)==1 && next>s.link && s.a.links[0].generation==next);
+    assert(bt_l2cap_retire_link(&s.q,next)==-1); /* A link still connecting is not retired. */
 }
 static void declared_channel_capacity(void)
 {
@@ -386,6 +396,6 @@ int main(void)
 {
     data_and_close();incoming_and_duplicate();early_response_and_fault();unknown_options_and_bounds();local_disconnect_data();declared_channel_capacity();
     timeout_context();
-    puts("Native UART/HCI/ACL/L2CAP: channel negotiation both directions, source-defined bytes, fragments/credits, duplicate/late signaling, peer data during local disconnect and retained faults passed.");
+    puts("Native UART/HCI/ACL/L2CAP: channel negotiation both directions, source-defined bytes, fragments/credits, duplicate/late signaling, peer data during local disconnect, ended-link retirement and reuse, and retained faults passed.");
     return 0;
 }

@@ -3,7 +3,7 @@
 #include "bt-classic-fixture.h"
 #include "rfcomm-fixture.h"
 static int server_authority(void *p,uint64_t link,uint16_t uuid,uint8_t server)
-{struct serial_fixture *f=p;++f->calls;assert(link==1 && uuid==0x111f && server==7);return f->allowed ? 1 : -1;}
+{struct serial_fixture *f=p;++f->calls;assert(link==1 && uuid==0x111f && server==7);return f->allowed==1 ? 1 : f->allowed==2 ? 0 : -1;}
 static void listener(struct serial_fixture *f)
 {
     memset(f,0,sizeof(*f));f->allowed=1;struct simulation *s=&f->d.lower;
@@ -128,9 +128,43 @@ static void allocation_refusal_and_live_identity(void)
     assert(bt_rfcomm_close(&f.client,100000000)==1 && bt_rfcomm_release(&f.client)==1);
     assert(bt_rfcomm_listen(&f.client,&f.registry,1,0x111f,7,160,100000000)==-1 && !f.registry.session[0]);
 }
+/* A listener bound when its link connects waits, admitting nothing, until the
+ * service authority reports the link secured (0 before), then admits. */
+static void listen_before_security(void)
+{
+    struct serial_fixture f;listener(&f);assert(bt_rfcomm_close(&f.client,100000000)==1 && bt_rfcomm_release(&f.client)==1);
+    f.allowed=2;assert(bt_rfcomm_listen(&f.client,&f.registry,1,0x111f,7,160,100000000)==1);
+    for(unsigned i=0;i<4;++i)rpoll(&f);
+    assert(f.client.phase==BT_RFCOMM_LISTENING && !f.client.error);
+    struct l2cap_conn_req early={3,0x61};signal_in(&f.d.lower,L2CAP_CONN_REQ,49,&early,4);
+    const struct l2cap_cmd_hdr *r=command_out(&f.d.lower,rout(&f),L2CAP_CONN_RSP);
+    assert(((const struct l2cap_conn_rsp *)(r+1))->result==3 && !f.client.admission && !f.client.channel);
+    f.allowed=1;server_l2(&f,672);
+    assert(f.client.phase==BT_RFCOMM_NEGOTIATING);
+    /* An unsecured listener closes at once. */
+    listener(&f);assert(bt_rfcomm_close(&f.client,100000000)==1 && bt_rfcomm_release(&f.client)==1);
+    f.allowed=2;assert(bt_rfcomm_listen(&f.client,&f.registry,1,0x111f,7,160,100000000)==1);
+    assert(bt_rfcomm_close(&f.client,100000000)==1 && f.client.phase==BT_RFCOMM_CLOSED && bt_rfcomm_release(&f.client)==1);
+}
+/* The link is lost (Connection Timeout) under an open session: its channels
+ * ended with it, so the session closes without its security authority. */
+static void link_lost(void)
+{
+    struct serial_fixture f;server_open(&f,64);
+    /* The step that takes Disconnection Complete ends the link's security too. */
+    const uint8_t lost[]={0,0x23,0,0x08};event(&f.d.lower.f,HCI_EV_DISCONN_COMPLETE,lost,sizeof(lost));
+    rpoll(&f);f.allowed=0;
+    for(unsigned i=0;i<6 && f.client.phase!=BT_RFCOMM_CLOSED;++i)rpoll(&f);
+    assert(f.d.lower.a.links[0].state==BT_ACL_CLOSED && f.client.phase==BT_RFCOMM_CLOSED && !f.client.error);
+    assert(bt_rfcomm_release(&f.client)==1);
+    /* So does a listener on a link that ends before any admission. */
+    listener(&f);event(&f.d.lower.f,HCI_EV_DISCONN_COMPLETE,lost,sizeof(lost));rpoll(&f);f.allowed=0;
+    for(unsigned i=0;i<4 && f.client.phase!=BT_RFCOMM_CLOSED;++i)rpoll(&f);
+    assert(f.client.phase==BT_RFCOMM_CLOSED && bt_rfcomm_release(&f.client)==1);
+}
 int main(void)
 {
     server_data_and_close();before_and_after_admission();early_negotiation_and_security();
-    allocation_refusal_and_live_identity();
-    puts("Incoming RFCOMM responder direction, PN/MSC/credits, exact L2CAP admission, collision/security and retained close checks passed over native lower stack.");return 0;
+    allocation_refusal_and_live_identity();listen_before_security();link_lost();
+    puts("Incoming RFCOMM responder direction, PN/MSC/credits, exact L2CAP admission, collision/security, listening before security, link loss and retained close checks passed over native lower stack.");return 0;
 }

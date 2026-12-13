@@ -38,7 +38,8 @@ struct bt_sdp_server {
     struct bt_sdp_server_session *sessions;
     unsigned session_count;
 };
-/* Zero-init before L2CAP initialization. Profile is copied and immutable;
+/* Zero-init before L2CAP initialization, or on an active L2CAP worker holding
+ * no channel whose owner admits no incoming link yet. Profile is copied and immutable;
  * caller must establish that its actual AG service implements every advertised
  * capability and owns this RFCOMM channel. HFP1.9 encoding is supported; no
  * compliance, pairing, key or audio authority is inferred. Current profile

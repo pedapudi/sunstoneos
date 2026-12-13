@@ -1,0 +1,345 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* The resident HFP gateway between connections, against one fake ACL slot:
+ * one DISCONNECTED an outage, paging on BlueZ's backoff after a failed page
+ * or link loss, waiting for the peer's own connection after it ended the
+ * connection, and the application's final close. */
+#include "../apps/os/bluetooth-classic.c"
+#include <assert.h>
+#include <stdio.h>
+
+SS_BLUETOOTH_CLASSIC_SYNC_PROFILES(1, 2, 1, 1, SS_CLASSIC_HFP_AG, 8, 64);
+
+#define UNUSED_CALL(...) do { assert(!"unexpected call"); return -1; } while (0)
+
+static struct bt_hci controller;
+static struct bt_acl_link slot;
+static uint64_t next_generation = 1, attached, listened_until;
+static unsigned pages, listens, ends, recoveries, disconnects, listeners;
+
+void os_application_wake_main(void) {}
+void os_classic_notify(void) {}
+uint64_t sunstone_deadline_now_us(void) { return controller.transport.now; }
+TaskHandle_t xTaskGetCurrentTaskHandle(void) { return NULL; }
+
+int bt_acl_connect(struct bt_acl *a, const struct bt_acl_peer *peer, uint64_t deadline, uint64_t *generation)
+{
+    assert(a == &classic.acl && slot.state == BT_ACL_UNUSED && deadline > controller.transport.now);
+    assert(!memcmp(peer->address, classic.peer.address, 6));
+    slot = (struct bt_acl_link){.generation = next_generation++, .state = BT_ACL_CONNECTING, .deadline = deadline};
+    memcpy(slot.peer.address, peer->address, 6);
+    *generation = slot.generation;
+    ++pages;
+    return 1;
+}
+
+int bt_acl_listen(struct bt_acl *a, const uint8_t address[6], uint64_t deadline, uint64_t *generation)
+{
+    assert(a == &classic.acl && slot.state == BT_ACL_UNUSED && !memcmp(address, classic.peer.address, 6));
+    slot = (struct bt_acl_link){.generation = next_generation++, .state = BT_ACL_WAIT_REQUEST,
+                                .incoming = 1, .deadline = deadline};
+    memcpy(slot.peer.address, address, 6);
+    *generation = slot.generation;
+    listened_until = deadline;
+    ++listens;
+    return 1;
+}
+
+int bt_security_attach(struct bt_security *s, uint64_t generation)
+{
+    assert(s == &classic.security && !attached && generation == slot.generation);
+    attached = generation;
+    return 1;
+}
+
+int bt_security_detach(struct bt_security *s, uint64_t generation)
+{
+    assert(s == &classic.security && attached == generation && generation == slot.generation);
+    assert(slot.state == BT_ACL_CLOSED || slot.state == BT_ACL_WAIT_REQUEST);
+    attached = 0;
+    return 1;
+}
+
+int bt_l2cap_retire_link(struct bt_l2cap *q, uint64_t generation)
+{
+    assert(q == &classic.l2cap && !attached && generation == slot.generation);
+    slot = (struct bt_acl_link){0};
+    return 1;
+}
+
+int bt_acl_disconnect(struct bt_acl *a, uint64_t generation, uint64_t deadline)
+{
+    assert(a == &classic.acl && generation == slot.generation && slot.state == BT_ACL_CONNECTED);
+    assert(deadline > controller.transport.now);
+    slot.state = BT_ACL_DISCONNECT_QUEUED;
+    ++disconnects;
+    return 1;
+}
+
+int bt_security_refusal(struct bt_security *s, uint64_t generation)
+{
+    assert(s == &classic.security && generation == slot.generation);
+    return 0;
+}
+
+int bt_security_start(struct bt_security *s, uint64_t generation)
+{
+    assert(s == &classic.security && generation == slot.generation && slot.state == BT_ACL_CONNECTED);
+    return 1;
+}
+
+int bt_security_bond(struct bt_security *s, uint64_t generation, struct ss_classic_bond *bond, unsigned *restored)
+{
+    assert(s == &classic.security && generation == slot.generation);
+    memset(bond, 0, sizeof(*bond));
+    *restored = 1; /* The key this session's pairing left in the key table. */
+    return 1;
+}
+
+int os_classic_hfp_listen(struct bt_rfcomm *serial, struct bt_rfcomm_registry *registry, uint64_t link,
+                          unsigned features, uint64_t deadline)
+{
+    assert(serial == &classic.serial && registry == &classic.registry && link == slot.generation);
+    assert(features == classic.peer.hfp_features && deadline == classic.operation_by);
+    serial->phase = BT_RFCOMM_LISTENING;
+    ++listeners;
+    return 1;
+}
+
+int os_classic_hfp_end(struct bt_rfcomm *serial, uint64_t deadline)
+{
+    assert(serial == &classic.serial && deadline > controller.transport.now);
+    serial->phase = BT_RFCOMM_OFF;
+    ++ends;
+    return 1;
+}
+
+int os_classic_hfp_recover(void)
+{
+    assert(slot.state == BT_ACL_CLOSED);
+    ++recoveries;
+    return 1;
+}
+
+int os_classic_hfp_close(struct bt_rfcomm *serial, uint64_t deadline) { (void)serial; (void)deadline; UNUSED_CALL(); }
+int os_classic_hfp_open(struct bt_rfcomm *serial, struct bt_rfcomm_registry *registry, const struct bt_sdp *s,
+                        uint8_t channel, unsigned features, uint64_t deadline)
+{ (void)serial; (void)registry; (void)s; (void)channel; (void)features; (void)deadline; UNUSED_CALL(); }
+int os_classic_hfp_voice(unsigned on) { (void)on; UNUSED_CALL(); }
+unsigned os_classic_hfp_brsf(unsigned features) { (void)features; assert(!"unexpected call"); return 0; }
+int bt_acl_incoming(struct bt_acl *a, uint64_t timeout) { (void)a; (void)timeout; UNUSED_CALL(); }
+int bt_acl_stop(struct bt_acl *a, uint64_t deadline) { (void)a; (void)deadline; UNUSED_CALL(); }
+int bt_classic_inquiry_init(struct bt_classic_inquiry *q, struct bt_hci *h, const uint8_t uuid[16],
+                            unsigned periods, uint64_t deadline)
+{ (void)q; (void)h; (void)uuid; (void)periods; (void)deadline; UNUSED_CALL(); }
+int bt_hid_host_begin(struct bt_hid_host *h, const struct bt_sdp *s, unsigned record, uint64_t deadline,
+                      int (*publish)(void *, enum bt_hid_host_event, const uint8_t *, size_t), void *context)
+{ (void)h; (void)s; (void)record; (void)deadline; (void)publish; (void)context; UNUSED_CALL(); }
+int bt_hid_host_close(struct bt_hid_host *h, uint64_t deadline) { (void)h; (void)deadline; UNUSED_CALL(); }
+int bt_hid_host_descriptor(const struct bt_sdp *s, unsigned record, const uint8_t **descriptor, size_t *bytes)
+{ (void)s; (void)record; (void)descriptor; (void)bytes; UNUSED_CALL(); }
+int bt_hid_host_listen(struct bt_hid_host *h, struct bt_l2cap *q, uint64_t acl, uint64_t deadline,
+                       int (*publish)(void *, enum bt_hid_host_event, const uint8_t *, size_t), void *context)
+{ (void)h; (void)q; (void)acl; (void)deadline; (void)publish; (void)context; UNUSED_CALL(); }
+int bt_hid_host_output(struct bt_hid_host *h, const uint8_t *p, size_t n, uint8_t *scratch, size_t room,
+                       uint64_t deadline)
+{ (void)h; (void)p; (void)n; (void)scratch; (void)room; (void)deadline; UNUSED_CALL(); }
+int bt_rfcomm_close(struct bt_rfcomm *q, uint64_t bound) { (void)q; (void)bound; UNUSED_CALL(); }
+int bt_rfcomm_release(struct bt_rfcomm *q) { (void)q; UNUSED_CALL(); }
+int bt_rfcomm_send(struct bt_rfcomm *q, const uint8_t *p, size_t n, uint64_t bound, uint64_t *serial)
+{ (void)q; (void)p; (void)n; (void)bound; (void)serial; UNUSED_CALL(); }
+int bt_sdp_begin(struct bt_sdp *s, struct bt_l2cap *q, uint64_t link, uint16_t uuid, uint64_t deadline)
+{ (void)s; (void)q; (void)link; (void)uuid; (void)deadline; UNUSED_CALL(); }
+int bt_sdp_close(struct bt_sdp *s, uint64_t bound) { (void)s; (void)bound; UNUSED_CALL(); }
+int bt_sdp_release(struct bt_sdp *s) { (void)s; UNUSED_CALL(); }
+int bt_sdp_server_close(struct bt_sdp_server *s, uint64_t channel, uint64_t bound)
+{ (void)s; (void)channel; (void)bound; UNUSED_CALL(); }
+int bt_sdp_server_init(struct bt_sdp_server *s, struct bt_l2cap *l, const struct bt_sdp_ag_profile *p,
+                       uint64_t response, uint64_t query, int (*policy)(void *, uint64_t, uint16_t, unsigned),
+                       void *context, struct bt_sdp_server_session *sessions, unsigned count)
+{ (void)s; (void)l; (void)p; (void)response; (void)query; (void)policy; (void)context; (void)sessions; (void)count; UNUSED_CALL(); }
+int bt_sdp_server_pump(struct bt_sdp_server *s) { (void)s; UNUSED_CALL(); }
+int bt_sdp_server_release_channel(struct bt_sdp_server *s, uint64_t channel) { (void)s; (void)channel; UNUSED_CALL(); }
+int bt_security_import_bond(struct bt_security *s, const struct ss_classic_bond *bond) { (void)s; (void)bond; UNUSED_CALL(); }
+int bt_security_init(struct bt_security *s, struct bt_acl *a, TaskHandle_t task, atomic_uint *recovery,
+                     const struct bt_security_policy *policy, uint64_t timeout, struct bt_conn *connections,
+                     struct bt_keys_link_key *keys, unsigned count)
+{ (void)s; (void)a; (void)task; (void)recovery; (void)policy; (void)timeout; (void)connections; (void)keys; (void)count; UNUSED_CALL(); }
+int bt_security_stop(struct bt_security *s, uint64_t deadline) { (void)s; (void)deadline; UNUSED_CALL(); }
+int bt_spp_begin(struct bt_rfcomm *q, struct bt_rfcomm_registry *r, const struct bt_sdp *s, uint16_t mtu,
+                 struct bt_rfcomm_rx_slot *receive, unsigned receive_count, struct bt_rfcomm_buffer *transmit,
+                 unsigned transmit_count, uint64_t deadline)
+{ (void)q; (void)r; (void)s; (void)mtu; (void)receive; (void)receive_count; (void)transmit; (void)transmit_count; (void)deadline; UNUSED_CALL(); }
+int os_classic_audio_begin(unsigned profile, uint64_t link, const uint8_t endpoint[4], uint64_t deadline)
+{ (void)profile; (void)link; (void)endpoint; (void)deadline; UNUSED_CALL(); }
+int os_classic_audio_close(uint64_t by) { (void)by; UNUSED_CALL(); }
+int os_classic_audio_disconnected(void) { UNUSED_CALL(); }
+int os_classic_audio_send(uint8_t *data, size_t bytes, uint64_t by) { (void)data; (void)bytes; (void)by; UNUSED_CALL(); }
+
+uint64_t bt_sdp_server_deadline(const struct bt_sdp_server *s, uint64_t until) { (void)s; assert(!"unexpected call"); return until; }
+uint64_t os_classic_audio_deadline(uint64_t until) { assert(!"unexpected call"); return until; }
+uint64_t os_classic_hfp_deadline(uint64_t until) { return until; }
+
+/* Step the owner until it waits (the radio task steps again while its
+ * progress stamp changes); return the number of steps that progressed. */
+static unsigned settle(void)
+{
+    unsigned steps = 0;
+    for (;;) {
+        const enum state before = classic.state;
+        const int r = advance();
+        assert(r >= 0);
+        if (r != 1 && classic.state == before) break;
+        assert(++steps < 16);
+    }
+    return steps;
+}
+
+static const struct ss_classic_event *take(enum ss_classic_event_type type)
+{
+    const struct ss_classic_event *event = ss_classic_event();
+    assert(event && event->type == type);
+    return event;
+}
+
+static void release(const struct ss_classic_event *event)
+{
+    assert(ss_classic_event_release(event) == 1);
+}
+
+/* A page that fails without a handle (Core 5.4 Vol 1 Part F 2.4, Page Timeout). */
+static void page_fails(void)
+{
+    assert(classic.state == CONNECTING && slot.state == BT_ACL_CONNECTING);
+    slot.state = BT_ACL_CLOSED;
+    slot.status = 0x04;
+    settle();
+    assert(classic.state == WAITING && slot.state == BT_ACL_WAIT_REQUEST && attached == slot.generation);
+}
+
+/* A connection the peer accepted reaches ACTIVE, as the profiles would take it. */
+static void opened(void)
+{
+    assert(classic.state == CONNECTING);
+    slot.state = BT_ACL_CONNECTED;
+    slot.handle_valid = 1;
+    classic.state = OPENING;
+    classic.connected = 1;
+    classic.serial.phase = BT_RFCOMM_OPEN;
+    settle();
+    assert(classic.state == ACTIVE && !classic.attempt && !classic.outage);
+}
+
+static void backoff(void)
+{
+    /* plugins/policy.c:65 with the last interval repeated (src/main.conf:335). */
+    static const uint64_t seconds[] = {1, 2, 4, 8, 16, 32, 64, 64, 64};
+    for (unsigned i = 0; i < sizeof(seconds) / sizeof(*seconds); ++i) {
+        assert(classic.state == WAITING && classic.paging);
+        assert(classic.retry_at == controller.transport.now + seconds[i] * 1000000u);
+        assert(os_classic_deadline(UINT64_MAX) == classic.retry_at);
+        const unsigned before = pages;
+        controller.transport.now = classic.retry_at - 1;
+        assert(settle() == 0 && pages == before && classic.state == WAITING);
+        controller.transport.now = classic.retry_at;
+        settle();
+        assert(pages == before + 1 && classic.state == CONNECTING && !classic.incoming);
+        assert(classic.operation_by == controller.transport.now + classic.attempt_us);
+        page_fails();
+        assert(ss_classic_event() == NULL); /* One event an outage. */
+    }
+}
+
+int main(void)
+{
+    /* The explicit ends and refusals wait; link loss, failed pages and the
+     * gateway's own timeouts page again. */
+    static const uint32_t waits[] = {0x05, 0x06, 0x13, 0x15, 0x18, SS_CLASSIC_PROFILE_REFUSED, SS_CLASSIC_PROFILE_CLOSED};
+    static const uint32_t pages_again[] = {0x04, 0x08, 0x16, 0x22, 0x3e, SS_CLASSIC_OPERATION_TIMEOUT};
+    for (unsigned i = 0; i < sizeof(waits) / sizeof(*waits); ++i) assert(!pages_after(waits[i]));
+    for (unsigned i = 0; i < sizeof(pages_again) / sizeof(*pages_again); ++i) assert(pages_after(pages_again[i]));
+
+    classic.acl.hci = &controller;
+    classic.acl.links = &slot;
+    classic.acl.link_count = 1;
+    classic.deadline = UINT64_C(1) << 40;
+    controller.transport.now = 1000;
+    atomic_store(&classic.ready, 1);
+    classic.profile = SS_CLASSIC_HFP_AG;
+    classic.peer = (struct ss_classic_peer){.address = {2, 0, 0, 0, 0, 1}, .minimum_security = 2,
+                                            .hfp_features = SS_CLASSIC_HFP_VOICE_RECOGNITION};
+    classic.attempt_us = 60000000;
+    classic.operation_by = controller.transport.now + classic.attempt_us;
+    classic.security.configured = 1;
+    classic.state = SECURE_SETUP;
+
+    /* The first page fails: DISCONNECTED once, reconnecting, then the backoff. */
+    settle();
+    assert(pages == 1 && classic.state == CONNECTING);
+    page_fails();
+    const struct ss_classic_event *event = take(SS_CLASSIC_DISCONNECTED);
+    assert(event->status == 0x04 && event->restored == SS_CLASSIC_RECONNECTING);
+    release(event);
+    assert(listens == 1 && listened_until == classic.deadline && recoveries == 1);
+    backoff();
+
+    /* Paged back: connected, then the link is lost (0x08): DISCONNECTED once
+     * and the backoff starts again from its first interval. */
+    controller.transport.now = classic.retry_at;
+    settle();
+    opened();
+    slot.state = BT_ACL_CLOSED;
+    slot.reason = 0x08;
+    const unsigned ended = ends;
+    settle();
+    assert(ends > ended && classic.state == WAITING && classic.paging);
+    event = take(SS_CLASSIC_DISCONNECTED);
+    assert(event->status == 0x08 && event->restored == SS_CLASSIC_RECONNECTING);
+    release(event);
+    assert(classic.retry_at == controller.transport.now + 1000000u);
+
+    /* The peer connects itself before the next page: accepted. */
+    slot.state = BT_ACL_ACCEPT_QUEUED;
+    slot.request_serial = 9;
+    settle();
+    assert(classic.state != WAITING && classic.incoming && classic.retry_at);
+    slot.state = BT_ACL_CONNECTED;
+    slot.handle_valid = 1;
+    settle();
+    assert(listeners == 1 && classic.serial.phase == BT_RFCOMM_LISTENING && classic.state == OPENING);
+    event = take(SS_CLASSIC_ENCRYPTED);
+    assert(event->restored == 1); /* The session's key: no new pairing and no BONDED. */
+    release(event);
+    assert(ss_classic_event() == NULL);
+    classic.connected = 1;
+    classic.serial.phase = BT_RFCOMM_OPEN;
+    settle();
+    assert(classic.state == ACTIVE);
+
+    /* The Hands-Free unit releases the service level connection: the gateway
+     * disconnects and only waits for the unit's own connection. */
+    classic.serial.phase = BT_RFCOMM_CLOSING;
+    settle();
+    assert(disconnects == 1 && classic.state == DISCONNECTING);
+    slot.state = BT_ACL_CLOSED;
+    slot.reason = 0x16;
+    settle();
+    event = take(SS_CLASSIC_DISCONNECTED);
+    assert(event->status == SS_CLASSIC_PROFILE_CLOSED && event->restored == SS_CLASSIC_RECONNECTING);
+    release(event);
+    assert(classic.state == WAITING && !classic.paging && !classic.retry_at);
+    const unsigned paged = pages;
+    controller.transport.now += UINT64_C(3600000000);
+    assert(settle() == 0 && pages == paged && os_classic_deadline(UINT64_MAX) == UINT64_MAX);
+
+    /* The application's close ends the service between connections. */
+    assert(ss_classic_disconnect(1000000) == 1);
+    settle();
+    assert(classic.state == TERMINAL && slot.state == BT_ACL_UNUSED && !attached);
+    event = take(SS_CLASSIC_DISCONNECTED);
+    assert(event->status == 0 && event->restored == 0);
+    release(event);
+    assert(ss_classic_event() == NULL);
+    puts("Resident HFP gateway: one DISCONNECTED an outage, BlueZ backoff 1..64 s repeating 64 s, "
+         "incoming acceptance between connections, wait-only after explicit release, final close passed.");
+    return 0;
+}

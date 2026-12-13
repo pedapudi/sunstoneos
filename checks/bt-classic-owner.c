@@ -4,8 +4,22 @@
 
 SS_BLUETOOTH_CLASSIC_PROFILES_TX(1, 2, 1, SS_CLASSIC_HID | SS_CLASSIC_SPP, 2, 12, 64);
 
-/* This owner declares no HFP gateway; the send path still names its voice request. */
+/* This owner declares no HFP gateway; the send path still names its voice
+ * request, its listener and its SDP record's admission. */
 int os_classic_hfp_voice(unsigned on) { (void)on; return -1; }
+int os_classic_hfp_listen(struct bt_rfcomm *serial, struct bt_rfcomm_registry *registry, uint64_t link,
+                          unsigned features, uint64_t deadline)
+{
+    (void)serial; (void)registry; (void)link; (void)features; (void)deadline;
+    assert(!"No HFP listener without the gateway");
+    return -1;
+}
+int bt_sdp_server_admit(void *server, uint64_t link, uint16_t psm, unsigned incoming)
+{
+    (void)server; (void)link; (void)psm; (void)incoming;
+    assert(!"No SDP record without the gateway");
+    return -1;
+}
 
 static struct bt_hci controller;
 static unsigned notice, refusal, secure;

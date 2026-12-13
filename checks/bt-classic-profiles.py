@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Verify Classic HID channel order, report framing and the SDP serial endpoint."""
+"""Verify Classic HID channel order, report framing, the SDP serial endpoint and
+the resident HFP gateway's reconnection between connections."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -9,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = [
     'checks/bt-classic-profiles.c',
     'checks/bt-classic-owner.c',
+    'checks/bt-classic-reconnect.c',
     'apps/os/bluetooth-classic.c',
     'apps/os/bluetooth-classic.h',
     'apps/os/bluetooth-classic-audio.h',
@@ -50,6 +52,13 @@ def main():
                     '-I', security, ROOT / 'checks/bt-classic-owner.c',
                     ROOT / 'drivers/bluetooth/bt_hid_host.c', '-o', owner], check=True)
     subprocess.run([owner], check=True)
+    reconnect = options.output.resolve() / 'classic-reconnect'
+    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O1', '-g',
+                    '-fsanitize=address,undefined', '-fno-pie', '-no-pie',
+                    '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                    '-I', ROOT / 'checks/npu-startup-host', '-I', ROOT / 'include',
+                    '-I', security, ROOT / 'checks/bt-classic-reconnect.c', '-o', reconnect], check=True)
+    subprocess.run([reconnect], check=True)
 
 
 if __name__ == '__main__':

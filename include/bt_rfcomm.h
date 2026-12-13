@@ -110,7 +110,10 @@ int bt_rfcomm_begin_with_receive(struct bt_rfcomm *,struct bt_rfcomm_registry *,
     struct bt_rfcomm_rx_slot *,unsigned receive_count,uint64_t deadline);
 /* Reserves one incoming server on an already connected link. The application
  * must publish a matching SDP record separately. Local service authorization is
- * mandatory before listener reservation and each incoming admission. Only the
+ * mandatory for each incoming admission and every later step; the listener may
+ * be reserved while the service callback still answers 0 (link not secured
+ * yet), and then waits, admitting nothing, until it answers 1. A link that
+ * ends closes the session without its security (its channels ended with it). Only the
  * exact L2CAP generation captured by this registry's admission can be adopted.
  * One credit-mode data DLC; server channel1..30, MTU23..BT_RFCOMM_MTU. Absolute deadline
  * bounds listening and complete setup. No pairing or incoming ACL setup occurs.

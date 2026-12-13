@@ -4,12 +4,12 @@
 /* Core 5.4 Vol 4 Part E 5.4.2: connection handles 0x0000 through 0x0eff. */
 #define BT_CLASSIC_HANDLES 0x0f00u
 #define BT_ACL_TX_SLOTS 16u
-/* Outbound and admitted attempts keep their slot for this controller lifetime.
- * Handles and connected peer addresses are never reused, including after
- * disconnect. Only the same peer may retake a slot whose attempt closed before
- * any handle existed, under a fresh generation. A rejected unknown peer's slot
- * is freed once its failed Connection Complete is matched. New capacity
- * requires externally proven controller recovery and a new HCI/UART generation. */
+/* Outbound and admitted attempts keep their slot, address and handle until the
+ * caller retires the closed link (bt_acl_retire); only then may the peer connect
+ * again or the controller's handle name a new link. Only the same peer may
+ * retake a slot whose attempt closed before any handle existed, under a fresh
+ * generation. A rejected unknown peer's slot is freed once its failed
+ * Connection Complete is matched. */
 enum bt_acl_link_state { BT_ACL_UNUSED, BT_ACL_CONNECT_QUEUED,
     BT_ACL_CONNECT_STATUS, BT_ACL_CONNECTING, BT_ACL_CONNECTED,
     BT_ACL_DISCONNECT_QUEUED, BT_ACL_DISCONNECT_STATUS, BT_ACL_DISCONNECTING,
@@ -144,7 +144,8 @@ int bt_acl_connect(struct bt_acl *, const struct bt_acl_peer *, uint64_t deadlin
  * This scalar bounds classification through terminal completion; it is not a
  * controller setting. Unknown peers are rejected with reason0x0e; with no free
  * slot they get no reply and the controller's accept timeout refuses them. A
- * request from a retained address and uncertain command outcomes retain a fault. */
+ * page from a reserved-elsewhere or ended peer gets no reply; uncertain command
+ * outcomes retain a fault. */
 int bt_acl_incoming(struct bt_acl *, uint64_t response_timeout_us);
 /* Reserve one copied peer address and a generation for incoming connection
  * admission. This permits baseband connection only: the address and received
@@ -155,6 +156,13 @@ int bt_acl_incoming(struct bt_acl *, uint64_t response_timeout_us);
  * handle. A matched request sends Accept with role1 (remain peripheral). */
 int bt_acl_listen(struct bt_acl *, const uint8_t address[6], uint64_t deadline,
                   uint64_t *link_generation);
+/* Free the slot of a CLOSED link, or of a reservation whose request has not
+ * arrived, so the peer may connect again under a fresh generation and the
+ * controller may give the old handle to a new link: its matched Disconnection
+ * Complete ended that handle (Core 5.4 Vol 4 Part E 7.7.5). The caller first
+ * retires every upper object naming the generation; packets of the link must be
+ * released. Exact1 retired,0 packets still held,-1 refusal. */
+int bt_acl_retire(struct bt_acl *, uint64_t link_generation);
 /* Only reason0x13 (local user termination) is currently emitted. */
 int bt_acl_disconnect(struct bt_acl *, uint64_t link_generation, uint64_t deadline);
 /* Close connection/listen admission while permitting upper-layer close data.

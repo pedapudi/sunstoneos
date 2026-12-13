@@ -123,6 +123,8 @@ static void initialize_all(struct fixture *f)
 static void astep(struct bt_acl *a) {assert(bt_acl_step(a,64,10000)==1);}
 static void ready(struct fixture *f,struct bt_acl *a)
 { init(f);initialize_all(f);memset(a,0,sizeof(*a));assert(fixture_acl_init(a,&f->hci)==1); }
+static struct bt_acl_link *slot_of(struct bt_acl *a,uint64_t generation)
+{for(unsigned i=0;i<FIXTURE_ACL_LINKS;++i)if(a->links[i].generation==generation)return &a->links[i];return 0;}
 static uint64_t begin_connect_types(struct fixture *f,struct bt_acl *a,unsigned address,uint16_t types)
 {
     struct bt_acl_peer peer={{(uint8_t)address,2,3,4,5,6},1,0,0x8123};uint64_t generation=0;
@@ -132,7 +134,7 @@ static uint64_t begin_connect_types(struct fixture *f,struct bt_acl *a,unsigned 
     const uint8_t header[]={HCI_COMMAND_PKT,5,4,sizeof(ref)};
     assert(f->tn==before+sizeof(header)+sizeof(ref));
     assert(!memcmp(f->tx+before,header,sizeof(header)) && !memcmp(f->tx+before+4,&ref,sizeof(ref)));
-    assert(a->links[generation-1].state==BT_ACL_CONNECT_STATUS);
+    assert(slot_of(a,generation)->state==BT_ACL_CONNECT_STATUS);
     return generation;
 }
 static uint64_t begin_connect(struct fixture *f,struct bt_acl *a,unsigned address)
@@ -142,11 +144,11 @@ static uint64_t begin_connect(struct fixture *f,struct bt_acl *a,unsigned addres
 static void connected(struct fixture *f,struct bt_acl *a,uint64_t generation,unsigned h)
 {
     cs(f,HCI_OP_CREATE_CONN,1,0);astep(a);
-    assert(a->links[generation-1].state==BT_ACL_CONNECTING);
+    assert(slot_of(a,generation)->state==BT_ACL_CONNECTING);
     struct hci_ev_conn_complete e={0,(uint16_t)h,{{0}},1,0};
-    memcpy(e.bdaddr.b,a->links[generation-1].peer.address,6);
+    memcpy(e.bdaddr.b,slot_of(a,generation)->peer.address,6);
     event(f,HCI_EV_CONN_COMPLETE,&e,sizeof(e));astep(a);
-    assert(a->links[generation-1].state==BT_ACL_CONNECTED);
+    assert(slot_of(a,generation)->state==BT_ACL_CONNECTED);
 }
 static uint64_t queue(struct bt_acl *a,uint64_t generation,const uint8_t *p,size_t n)
 {
@@ -270,8 +272,6 @@ static void repeated_rejections(void)
     accept_link(&f,&a,0,0x23);
     assert(a.links[0].generation==g && a.links[0].handle==0x23 && a.credits==2);
 }
-static struct bt_acl_link *slot_of(struct bt_acl *a,uint64_t generation)
-{for(unsigned i=0;i<FIXTURE_ACL_LINKS;++i)if(a->links[i].generation==generation)return &a->links[i];return 0;}
 static uint64_t create(struct fixture *f,struct bt_acl *a,unsigned address)
 {
     struct bt_acl_peer peer={{(uint8_t)address,2,3,4,5,6},1,0,0x8123};uint64_t generation=0;
@@ -314,6 +314,25 @@ static void failed_attempt_retry(void)
     struct bt_acl_peer retained={{7,2,3,4,5,6},1,0,0x8123};uint64_t untouched=99;
     assert(bt_acl_connect(&a,&retained,5000,&untouched)==-1 && untouched==99);
     peer[0]=7;assert(bt_acl_listen(&a,peer,5000,&untouched)==-1 && untouched==99);
+    /* Until it is retired, the ended link's peer gets no reply to a page. */
+    size_t quiet=f.tn;request(&f,peer,1);astep(&a);assert(f.tn==quiet && o->state==BT_ACL_CLOSED);
+    /* Retirement frees the slot: the peer connects again under a new
+     * generation and the controller may reuse the handle. A packet of the
+     * link holds retirement until it is released. */
+    assert(bt_acl_retire(&a,third)==1 && o->state==BT_ACL_UNUSED && bt_acl_retire(&a,third)==-1);
+    uint64_t fourth=create(&f,&a,7);assert(fourth>third && slot_of(&a,fourth)==o);
+    cs(&f,HCI_OP_CREATE_CONN,1,0);astep(&a);terminal(&f,o,0,0x24);astep(&a);
+    assert(o->state==BT_ACL_CONNECTED && o->handle==0x24 && o->generation==fourth);
+    const uint8_t data[]={4,5};uint64_t held=queue(&a,fourth,data,2);
+    disconnect_event(&f,0x24);astep(&a);assert(o->state==BT_ACL_CLOSED);
+    assert(bt_acl_retire(&a,fourth)==0 && bt_acl_result(&a)->serial==held && bt_acl_release(&a,held)==1);
+    assert(bt_acl_retire(&a,fourth)==1);
+    /* A reservation whose request has not arrived is retired the same way;
+     * one whose request arrived is not. */
+    uint64_t waiting=0;assert(bt_acl_listen(&a,peer,5000,&waiting)==1 && slot_of(&a,waiting)==o);
+    assert(bt_acl_retire(&a,waiting)==1 && o->state==BT_ACL_UNUSED);
+    assert(bt_acl_listen(&a,peer,5000,&waiting)==1);request(&f,peer,1);astep(&a);
+    assert(o->state!=BT_ACL_WAIT_REQUEST && o->request_serial && bt_acl_retire(&a,waiting)==-1);
 }
 static void interleaved(void)
 {
@@ -389,8 +408,16 @@ static void refusal_paths(void)
     assert(bt_acl_step(&a,64,10000)==-1 && f.accesses==before && a.links[0].state==BT_ACL_WAIT_REQUEST);
     enable(&f,&a);peer[0]=1;request(&f,peer,1);astep(&a);f.now=2001;
     assert(bt_acl_step(&a,64,10000)==-1 && a.links[0].state==BT_ACL_REJECT_STATUS);
+    /* A page from the peer this host is paging gets no reply, and the accept
+     * timeout that refuses it leaves the outgoing attempt pending. */
     enable(&f,&a);listen_peer(&a,1);uint64_t existing=begin_connect(&f,&a,7);
-    request(&f,a.links[existing-1].peer.address,1);assert(bt_acl_step(&a,64,10000)==-1);
+    cs(&f,HCI_OP_CREATE_CONN,1,0);astep(&a);
+    before=f.tn;request(&f,a.links[existing-1].peer.address,1);astep(&a);
+    assert(f.tn==before && !bt_acl_receive(&a) && a.links[existing-1].state==BT_ACL_CONNECTING);
+    terminal(&f,&a.links[existing-1],0x10,0);astep(&a);
+    assert(!bt_acl_receive(&a) && a.links[existing-1].state==BT_ACL_CONNECTING);
+    terminal(&f,&a.links[existing-1],0,0x25);astep(&a);
+    assert(a.links[existing-1].state==BT_ACL_CONNECTED && a.links[existing-1].handle==0x25);
 }
 static void synchronous_and_stale(void)
 {
@@ -419,6 +446,6 @@ static void synchronous_and_stale(void)
 int main(void)
 {
     incoming_data();rejected();repeated_rejections();failed_attempt_retry();interleaved();refusal_paths();synchronous_and_stale();
-    puts("Incoming ACL UART/H4/HCI composition: copied peer admission, actual Accept/Reject wire commands, terminal correlation, rejected-slot and failed-attempt reuse, ACL credits, security retention, bounded quarantine and fault paths passed.");
+    puts("Incoming ACL UART/H4/HCI composition: copied peer admission, actual Accept/Reject wire commands, terminal correlation, rejected-slot, failed-attempt and retired-link reuse, unawaited pages, ACL credits, security retention, bounded quarantine and fault paths passed.");
     return 0;
 }

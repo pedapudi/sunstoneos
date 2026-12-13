@@ -376,13 +376,19 @@ static int configure_synchronous(void)
     const uint64_t bits = 10u * (bt.uart.plan.fifo_bytes / 2u);
     const uint64_t budget = (bits * 1000000u + baud - 1) / baud;
     atomic_store_explicit(&bt.hfp_irq_budget, budget, memory_order_relaxed);
+    /* The gateway also takes the headset's own connection (HFP 1.9 section
+     * 4.2.2: the Hands-Free unit may reconnect after link loss), so page scan
+     * is on. The Core defaults serve: Connection Accept Timeout 0x1f40
+     * (5.0 s, Core 5.4 Vol 4 Part E 7.3.14), Page Scan Interval 0x0800 and
+     * Window 0x0012 (1.28 s and 11.25 ms, 7.3.19/7.3.20). */
     const struct bt_hci_incoming_config configuration = {
+        .accept_timeout_slots = 0x1f40u, .page_interval_slots = 0x0800u, .page_window_slots = 0x0012u,
         .service_generation = bt.hci.transport.binding.uart_generation,
         .receive_latency_us = 5 * budget,
-        .synchronous_audio = 1,
+        .synchronous_audio = 1, .inquiry = 1,
         .current = SS_STACK_BIND(bt_hci_incoming_config.current, synchronous_current), .context = &bt,
     };
-    return bt_hci_configure_outgoing_audio(&bt.hci, &configuration, bt.identify_by);
+    return bt_hci_configure_incoming(&bt.hci, &configuration, bt.identify_by);
 }
 #endif
 

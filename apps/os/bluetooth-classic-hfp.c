@@ -18,7 +18,9 @@ static struct hfp_worker {
     struct bt_security *security;
     struct bt_msbc *msbc;
     int (*publish)(enum ss_classic_event_type, unsigned, unsigned, const void *, size_t);
-    uint64_t deadline, stream, progress, closing, next_silence;
+    /* closing: the owner stops (final); ending: this connection ends and the
+     * worker stays for the peer's next connection. */
+    uint64_t deadline, stream, progress, closing, ending, next_silence;
     /* voice: the state last reported; local_voice: the application's state
      * for a Hands-Free unit without voice recognition, whose audio the
      * application opens and closes itself (HFP section 4.11). */
@@ -106,6 +108,24 @@ int os_classic_hfp_open(struct bt_rfcomm *serial, struct bt_rfcomm_registry *reg
     return BT_HFP_NO_ENDPOINT;
 }
 
+unsigned os_classic_hfp_brsf(unsigned features)
+{
+    /* As the AG's +BRSF answer (pump): codec negotiation with a local mSBC
+     * codec and wideband asked for, voice recognition when asked for. */
+    return (hfp && hfp->msbc && (features & SS_CLASSIC_HFP_WIDEBAND) ? 512u : 0u) |
+        (features & SS_CLASSIC_HFP_VOICE_RECOGNITION ? BT_HFP_AG_VOICE : 0u);
+}
+
+int os_classic_hfp_listen(struct bt_rfcomm *serial, struct bt_rfcomm_registry *registry, uint64_t link,
+                          unsigned features, uint64_t deadline)
+{
+    if (!hfp) return -1;
+    hfp->deadline = deadline;
+    hfp->features = features;
+    return bt_rfcomm_listen(serial, registry, link, BT_HFP_AG_SERVICE, OS_CLASSIC_HFP_CHANNEL,
+                            SS_CLASSIC_L2CAP_MTU - SS_CLASSIC_RFCOMM_UIH_OVERHEAD, deadline);
+}
+
 static int publish(enum ss_classic_event_type type, unsigned status, const void *data, size_t bytes)
 {
     return SS_STACK_LOAD(classic_hfp.publish, hfp->publish)(type, status, 0, data, bytes);
@@ -143,7 +163,7 @@ static int receive(void)
     if (packet->link != hfp->stream) return -1;
     const struct bt_sco_link *link = stream();
     if (!link) return -1;
-    if (!hfp->closing && link->phase == BT_SCO_OPEN) {
+    if (!hfp->closing && !hfp->ending && link->phase == BT_SCO_OPEN) {
         if (!hfp->announced) {
             /* The rate of the PCM that follows, before the first of this audio connection. */
             const int sent = publish(SS_CLASSIC_AUDIO_CONFIG, link->codec == 2 ? 16000u : 8000u, NULL, 0);
@@ -200,7 +220,7 @@ static int silence(const struct bt_sco_link *link)
     struct bt_sco *sco = &hfp->sco;
     if (release_sent() < 0) return -1;
     const uint64_t now = sco->acl->hci->transport.now;
-    if (link->phase != BT_SCO_OPEN || hfp->closing || now < hfp->next_silence || !sco->mtu) return 0;
+    if (link->phase != BT_SCO_OPEN || hfp->closing || hfp->ending || now < hfp->next_silence || !sco->mtu) return 0;
     const unsigned wide = link->codec == 2;
     if (wide && !hfp->silence_offset) bt_msbc_silence(hfp->msbc, hfp->silence);
     else if (!wide) for (unsigned i = 0; i < sizeof(hfp->silence); ++i) hfp->silence[i] = 0;
@@ -279,7 +299,10 @@ static int pump(struct bt_rfcomm *serial)
     }
     /* Keep the AG and its authenticated RFCOMM channel live until SCO retires. */
     if (bt_hfp_ag_pump(ag, BT_HFP_AG_LINE) < 0) return -1;
-    if (hfp->closing) return receive() < 0 ? -1 : 0;
+    /* The service level connection ends with its RFCOMM channel (HFP 1.9
+     * section 4.3), when the peer or the link ends it. */
+    if (hfp->closing || hfp->ending || ag->phase == BT_HFP_AG_CLOSING || ag->phase == BT_HFP_AG_CLOSED)
+        return receive() < 0 ? -1 : 0;
     if (ag->phase != BT_HFP_AG_READY)
         return ag->phase == BT_HFP_AG_INITIALIZING ? 0 : -1;
     if (!hfp->connected) {
@@ -372,6 +395,67 @@ int os_classic_hfp_close(struct bt_rfcomm *serial, uint64_t deadline)
     if (serial->phase != BT_RFCOMM_CLOSING && bt_rfcomm_close(serial, deadline) != 1)
         return -1;
     return 0;
+}
+
+int os_classic_hfp_end(struct bt_rfcomm *serial, uint64_t deadline)
+{
+    if (!hfp) return 1;
+    if (!hfp->ending) {
+        hfp->ending = 1;
+        ++hfp->progress;
+    }
+    if (release_sent() < 0) return -1;
+    while (bt_sco_receive(&hfp->sco))
+        if (receive() < 0) return -1;
+    const struct bt_sco_link *link = hfp->stream ? stream() : NULL;
+    if (hfp->stream && !link) return -1;
+    if (link && link->phase == BT_SCO_OPEN) {
+        const struct bt_h4 *h4 = &hfp->sco.acl->hci->transport;
+        if (hfp->sco.active_tx < BT_SCO_PACKETS || h4->tx_offset < h4->tx_length) return 0;
+        return bt_sco_close(&hfp->sco, hfp->stream, deadline) == 1 ? 0 : -1;
+    }
+    /* A setup or disconnect in flight takes its events first. */
+    if (link && link->phase != BT_SCO_CLOSED) return link->phase == BT_SCO_RETAINED ? -1 : 0;
+    if (!serial || serial->phase == BT_RFCOMM_OFF) return 1;
+    if (serial->phase == BT_RFCOMM_FAULT) return -1;
+    struct bt_hfp_ag *ag = &hfp->ag;
+    if (ag->phase == BT_HFP_AG_FAULT) return -1;
+    if (ag->phase != BT_HFP_AG_OFF) {
+        /* The AG closes its channel while it is open; one the peer or the
+         * link already closes takes the AG to CLOSED as it is pumped. */
+        if (ag->phase != BT_HFP_AG_CLOSING && ag->phase != BT_HFP_AG_CLOSED && serial->phase == BT_RFCOMM_OPEN)
+            return bt_hfp_ag_close(ag, deadline) == 1 ? 0 : -1;
+        if (ag->phase != BT_HFP_AG_CLOSED && bt_hfp_ag_pump(ag, BT_HFP_AG_LINE) < 0) return -1;
+        if (ag->phase != BT_HFP_AG_CLOSED) return 0;
+        if (bt_hfp_ag_release(ag) != 1) return -1;
+    }
+    if (serial->phase == BT_RFCOMM_CLOSED) {
+        for (const struct bt_rfcomm_buffer *b; (b = bt_rfcomm_receive(serial));)
+            if (bt_rfcomm_release_receive(serial, b->serial) != 1) return -1;
+        for (const struct bt_rfcomm_buffer *b; (b = bt_rfcomm_result(serial));)
+            if (bt_rfcomm_release_result(serial, b->serial) != 1) return -1;
+        return bt_rfcomm_release(serial);
+    }
+    if (serial->phase != BT_RFCOMM_CLOSING && bt_rfcomm_close(serial, deadline) != 1) return -1;
+    return bt_rfcomm_pump(serial) < 0 ? -1 : 0;
+}
+
+int os_classic_hfp_recover(void)
+{
+    if (!hfp) return 1;
+    if (release_sent() < 0) return -1;
+    while (bt_sco_receive(&hfp->sco))
+        if (receive() < 0) return -1;
+    if (hfp->stream) {
+        const int retired = bt_sco_retire(&hfp->sco, hfp->stream);
+        if (retired != 1) return retired;
+    }
+    hfp->stream = hfp->ending = hfp->next_silence = 0;
+    hfp->connected = hfp->voice = hfp->local_voice = hfp->announced = hfp->fallback = hfp->dropped = 0;
+    hfp->offset = hfp->decoded = hfp->silence_offset = 0;
+    atomic_store_explicit(&hfp->voice_request, 0, memory_order_release);
+    ++hfp->progress;
+    return 1;
 }
 
 uint64_t os_classic_hfp_progress(void)
