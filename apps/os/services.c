@@ -161,7 +161,10 @@ static int stops_on_finish(void)
     return os_application_finish_by_us()!=0;
 #endif
 }
-static unsigned completion_stop;
+/* Read by apps/board/main.c board_fail_note as data, not through a call: the fail path is reachable from EL3 before the
+ * MMU is on, where this unit's relaxed-alignment code must not run (checks/codegen-alignment.py). */
+unsigned board_resident_completed;
+#define completion_stop board_resident_completed
 int board_resident_completion_stop(void){return completion_stop;}
 static uint64_t resident_stop_detail(void)
 {

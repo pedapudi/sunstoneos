@@ -131,15 +131,16 @@ uint32_t board_live_refusal(void)
         (now>=atomic_load_explicit(&board.live_until,memory_order_acquire)?1u<<29:0)|
         (now>=board.session.deadline_us?1u<<30:0)|(uint32_t)((now/1000)&0x0fffffff);
 }
-/* An OS image's completed bounded session (apps/os/services.c): it closes admission on purpose. */
-int board_resident_completion_stop(void) __attribute__((weak));
+/* An OS image's completed bounded session (apps/os/services.c): it closes admission on purpose. A data word, so the fail
+ * path reachable from EL3 calls no code of a relaxed-alignment unit. */
+extern unsigned board_resident_completed __attribute__((weak));
 /* EL0 or EL1. The first caller records its site in the breadcrumb words. Once a completed session has closed
  * admission, a task that fails records nothing: the closed admission is the cause, the session's own stop record is the
  * result, and the watchdog reset follows (a radio's failure shutdown after the close found its deadline passed, run
  * 1797130139584938171-bc63d87b). A failure between the completion and the close is still recorded. */
 __attribute__((noinline)) void board_fail_note(uint32_t site,uint32_t value,const void *caller)
 {
-    if(board_resident_completion_stop&&board_resident_completion_stop()&&
+    if(&board_resident_completed&&*(volatile unsigned *)&board_resident_completed&&
        atomic_load_explicit(&board.fatal,memory_order_acquire))return;
 #ifdef SUNSTONE_CRUMBS
     if(board_fail_record_wanted(&fail_recorded,&fail_first_site,&fail_second_recorded,site))sunstone_crumb_fail(site,value,caller);
