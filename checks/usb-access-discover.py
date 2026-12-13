@@ -25,7 +25,7 @@ spec.loader.exec_module(access)
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 parser.add_argument('--output', type=Path, required=True, help='new directory for the fixture sysfs tree')
 scratch = parser.parse_args().output
-scratch.mkdir()
+scratch.mkdir(parents=True)
 if True:
     sys_usb = scratch/'sys'
     device = sys_usb/'3-1'
