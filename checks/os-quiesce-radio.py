@@ -221,12 +221,13 @@ def observer(out, compiler):
 #include <stdint.h>
 enum {RUNNING,SCANNED,DOWN,FAILED};
 enum {BOARD_RADIO_SCANNED,BOARD_RADIO_DOWN,BOARD_RADIO_RETAINED,BOARD_RADIO_INVALID};
-static _Atomic unsigned state,stage_seen;
+static _Atomic unsigned state,stage_seen,state_word;
 static unsigned requested,published,noted;
 struct a733_radio_assoc {unsigned stage,link,status,eapol_rx,eapol_tx;};
 struct board_radio {struct {unsigned associate;} config;struct {unsigned fail_line,fail_stage;} platform,session;
     struct a733_radio_assoc assoc;unsigned address_started;};
 static uint32_t board_radio_trail(const struct board_radio *r){(void)r;return 0;}
+static uint32_t board_radio_state(const struct board_radio *r){(void)r;return 0;}
 struct a733_radio_report {struct {unsigned stage;} head;};
 static struct a733_radio_report report={.head.stage=7};
 static const struct a733_radio_report *board_radio_report(struct board_radio *r){(void)r;return &report;}

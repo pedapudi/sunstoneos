@@ -183,9 +183,11 @@ void ss_thermal_status(struct ss_thermal_status *status);
  * has reached and whether it is finished. Copies a snapshot; images without the station report
  * zero. stage is the enum a733_radio_stage of include/a733_radio_result.h; done is 1 once the
  * scan has completed, or the station has failed, so that the application can finish and the OS
- * can shut the module down and publish the full result. */
+ * can shut the module down and publish the full result. state is the radio owner's state word as
+ * its last pass left it (board_radio_state in apps/board/radio.c: the owner's stage, whether it is
+ * recovering and the kind of wait), for a failure record; zero without the station. */
 struct ss_radio_status {
-    uint32_t stage, failed, done, reserved;
+    uint32_t stage, failed, done, state;
 };
 void ss_radio_status(struct ss_radio_status *status);
 /* The Bluetooth controller of the radio module (docs/designs/bluetooth-bringup.md), in every radio station image, for a

@@ -188,7 +188,10 @@ static void wait_station(uint64_t until, struct ss_radio_status *status, bool al
         if (ss_live() < 0) ss_fail(1);
         ss_progress();
         ss_radio_status(status);
-        if (a733_counter_time_us(ss_counter_ticks()) >= until) ss_fail(2);
+        /* The run's bound with the station still running (offline, it retries until then): the failure record carries
+         * the radio's state word, and bit 16 of the detail says whether the SSH service was serving (its host key's
+         * generator seeded from the CE). */
+        if (a733_counter_time_us(ss_counter_ticks()) >= until) ss_fail_value(2u | (result.serving ? 1u << 16 : 0u), status->state);
         if (status->done) return;
         if (allow_finish && ss_ssh_finish_requested()) return;
         /* The main task keeps a service wake received before it registers this wait. */
