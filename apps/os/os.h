@@ -332,6 +332,9 @@ int board_service_deadline_register(unsigned);
  * An alarm may mature normally; the owner must then check the device and
  * report real progress within its service window and this absolute budget. */
 int board_service_blocked_until(unsigned,uint64_t);
+/* The certificate of a wait that ends at its first argument's time: that end plus the service's window, within the
+ * second argument (the caller's own hard cutoff; UINT64_MAX for none) and the session (apps/os/services.c). */
+int board_service_blocked_wait(unsigned,uint64_t,uint64_t);
 void os_usb0_notify(void);
 int os_application_finished(void);
 int os_application_succeeded(void);

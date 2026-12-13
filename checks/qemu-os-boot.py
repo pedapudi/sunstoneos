@@ -790,7 +790,7 @@ def main():
         """An application whose waits are given their event between the test and the registration."""
         image = Image(out / 'build-wake-race', extra_sources=['checks/qemu-os/wake-race.c'])
         application = image.application('wake-race', ['checks/qemu-os/wake-race-main.c'], devices=['usb-device'])
-        return image.build(application, wraps=['board_service_blocked_until'])
+        return image.build(application, wraps=['board_service_blocked_wait'])
 
     def build_heap(name):
         """An application whose heap grows beyond the linked 4096 bytes, so that the ledger serves it (step 1 of
@@ -809,7 +809,7 @@ def main():
         """An application that is started while the transport becomes ready between its liveness test and its wait."""
         image = Image(out / 'build-usb-race', extra_sources=['checks/qemu-os/usb-race.c'])
         application = image.application('hello-compute', ['apps/hello-compute/main.c'], devices=['usb-device'])
-        return image.build(application, wraps=['board_service_blocked_until'])
+        return image.build(application, wraps=['board_service_blocked_wait'])
 
     def build_slot1():
         """An application with memory in level-1 slot 1 above the EL0 window."""

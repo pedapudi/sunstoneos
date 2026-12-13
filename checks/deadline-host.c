@@ -305,8 +305,24 @@ static void services_cases(void *unused)
     host_timer_hold_until(0);
     assert(os_services_healthy(host_time_us())==0);
     board_service_progress(1);assert(os_services_healthy(host_time_us())==1);
+    /* A wait's certificate (board_service_blocked_wait): the wait expires and the owner keeps its window (100 us) to
+     * report; a certificate at the wait's own end would be stale at the expiry. */
+    uint64_t t=host_time_us();
+    assert(board_service_blocked_wait(1,t+200,UINT64_MAX));
+    assert(sunstone_deadline_wait_until(t+200)==SUNSTONE_DEADLINE_EXPIRED);
+    assert(os_services_healthy(host_time_us())==1);
+    host_advance_us(99);assert(os_services_healthy(host_time_us())==1);
+    host_advance_us(1);assert(host_time_us()==t+300&&os_services_healthy(host_time_us())==0);
+    board_service_progress(1);assert(os_services_healthy(host_time_us())==1);
+    /* The caller's own cutoff stays hard: a lost or late alarm cannot extend it. */
+    t=host_time_us();
+    assert(board_service_blocked_wait(1,t+100,t+150));
+    assert(sunstone_deadline_wait_until(t+100)==SUNSTONE_DEADLINE_EXPIRED);
+    host_advance_us(49);assert(os_services_healthy(host_time_us())==1);
+    host_advance_us(1);assert(os_services_healthy(host_time_us())==0);
+    board_service_progress(1);assert(os_services_healthy(host_time_us())==1);
     assert(!host_critical_depth());
-    puts("PASS service owner binding, actual-wait sequence, mature holds, lost/late alarm bounds, operation expiry and failed-wait progress");
+    puts("PASS service owner binding, actual-wait sequence, mature holds, lost/late alarm bounds, operation expiry, failed-wait progress and wait certificates with the service window");
 }
 int main(int argc,char **argv)
 {

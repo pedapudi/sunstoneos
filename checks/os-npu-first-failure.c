@@ -101,6 +101,7 @@ int sunstone_deadline_wait_until(uint64_t until)
     now_value=until;return SUNSTONE_DEADLINE_EXPIRED;
 }
 int board_service_blocked_until(unsigned service,uint64_t until){(void)service;(void)until;return 1;}
+int board_service_blocked_wait(unsigned service,uint64_t until,uint64_t cutoff){(void)cutoff;return board_service_blocked_until(service,until);}
 void vTaskSuspend(TaskHandle_t task){assert(!task);longjmp(suspended,1);}
 /* The modeled session grants no performance service (apps/os/perf.c), so a stopped bootstrap suspends. */
 int os_perf_enabled(void){return 0;}
