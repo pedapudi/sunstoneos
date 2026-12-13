@@ -362,10 +362,20 @@ int main(int argc,char **argv)
     if(!strcmp(argv[2],"bad-mic")) {
         inject(5);settled();vectors[7][81]^=1;inject(7);settled();
         assert(!key_adds&&!ports&&eapol_tx==1&&!aic8800_security_open(&security));
-        vectors[7][81]^=1;vectors[7][2]=0xff;inject(7);wait_sup_raw();idle();
+        const uint8_t length=vectors[7][2];vectors[7][81]^=1;vectors[7][2]=0xff;inject(7);wait_sup_raw();idle();
         assert(!key_adds&&!ports&&eapol_tx==1);m.now=supplicant.deadline;step();
-        assert(supplicant.state==AIC8800_SUPPLICANT_FAULT);retained_fault();
-        puts("RSN input refusal: invalid MIC and oversized EAPOL length do not install keys or authorize data");return 0;
+        /* The handshake's bound passes with nothing held, as with a wrong passphrase: the handshake failed, the transport
+         * stays up, and the pair retires and detaches for the next association (apps/board/radio.c recovery). */
+        assert(supplicant.state==AIC8800_SUPPLICANT_FAILED&&transport.state!=AIC8800_TRANSPORT_FAULT&&
+            !aic8800_security_open(&security));
+        vectors[7][2]=length;inject(7);settled();assert(supplicant.dropped_eapol==1&&!key_adds); /* taken and dropped */
+        /* The owner retries the request until the transport is idle (a power-save wake may be in progress). */
+        {unsigned i=0;while(i<1000&&!aic8800_transport_retire_security(&transport,m.now+10000)){step();++i;}assert(i<1000);}
+        for(unsigned i=0;i<3000&&supplicant.state!=AIC8800_SUPPLICANT_RETIRED;++i)step();
+        assert(supplicant.state==AIC8800_SUPPLICANT_RETIRED&&transport.state!=AIC8800_TRANSPORT_FAULT&&!deletes);
+        assert(allzero(supplicant.config.pmk,32)&&allzero(supplicant.small,sizeof(supplicant.small)));
+        idle();assert(aic8800_transport_finish_security(&transport)&&!transport.supplicant&&!data.security);
+        puts("RSN input refusal: invalid MIC and oversized EAPOL length do not install keys or authorize data; the handshake's bound then fails it without a fault, and it retires");return 0;
     }
     if(!strcmp(argv[2],"window")) {
         /* The board's receive ownership: the session's management stage drives the transport only through the

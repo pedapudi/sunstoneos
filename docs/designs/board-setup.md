@@ -98,7 +98,8 @@ The FAT32 name file contains a DNS host label of 1 to 63 ASCII letters,
 digits and interior hyphens, optionally followed by a line ending. The default
 hash serializes the four chip SID registers in increasing order with each
 word little-endian. The read-only bench image reads the file through the SD
-loader. An image with the SSH file service reads it from its existing mount.
+loader. An image with the storage service reads it in the service's startup
+pass ([SD card](../sd-card.md#the-storage-service)).
 
 The responder runs the BSD-licensed lwIP `src/apps/mdns` sources from
 [the pinned revision](https://github.com/lwip-tcpip/lwip/tree/af676ca4fc19cdd4f2950a0ec3c8c2828ee7ef75/src/apps/mdns).
@@ -132,7 +133,11 @@ stop the service. The session deadline bounds runs without a logout.
 - `hostname` shows the current name. `hostname NAME` saves the label and
   starts a new mDNS probe on the current link.
 
-The file worker closes each temporary file before renaming it. The shell's
+The saved Bluetooth bonds are installed by the first `bt` command once
+Bluetooth is ready, so neither the application's start nor the shell waits
+for Bluetooth.
+
+The storage worker closes each temporary file before renaming it. The shell's
 file commands and SFTP deny access to the Wi-Fi and Bluetooth credential
 directories, including through FAT aliases. The card itself holds plain files.
 

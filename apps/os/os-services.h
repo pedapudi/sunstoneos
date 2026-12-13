@@ -75,6 +75,13 @@
 #else
 #define OS_WITH_SD_WRITE(...)
 #endif
+/* The storage service (apps/os/storage.c): an image links it when its application lists sunstone-a733-os-storage in
+ * LIBRARIES. */
+#ifdef SUNSTONE_A733_OS_STORAGE
+#define OS_WITH_STORAGE(...) __VA_ARGS__
+#else
+#define OS_WITH_STORAGE(...)
+#endif
 
 /* X(NAME, bit, with): a service that a session grants, its bit in the granted set (OS_GRANT_NAME) and the option that
  * links its code (OS_LINKED_NAME is 1 when it is linked). A session cannot grant a service whose code the image lacks.
@@ -133,6 +140,7 @@
     X("video-encode", os_video_encode, os_video_encode_start, OS_WITH_VIDEO_ENCODE, 1) \
     X("gpu-queue", os_gpu_queue, os_gpu_queue_start_entry, OS_WITH_GPU, 1) \
     X("sd", os_sd, os_sd_start, OS_WITH_SD_WRITE, 1) \
+    X("storage", os_storage, os_storage_start, OS_WITH_STORAGE, 0) \
     X("ssh", os_ssh, os_ssh_start, OS_WITH_SSH, OS_SSH_DEADLINE_OWNERS)
 
 /* X(NAME, name, window_us, grant, with): a task the supervisor watches, after the board's five and the application

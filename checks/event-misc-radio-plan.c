@@ -75,11 +75,14 @@ static void owner(void *unused)
     ce_prepare_ret=-1;assert(event_work(&radio)==-1);
     ce_prepare_ret=0;ce_deadline=0;radio.config.associate=0;
     /* During link-loss recovery the owner must still wake for the operation deadline and recovery step deadline. */
-    radio.stage=CONNECTING;radio.recover=1;radio.config.address=1;
+    radio.stage=CONNECTING;radio.recover=1;radio.config.address=1;atomic_store(&radio.network_started,1);
     radio.operation_deadline=2500000;radio.recover_step_deadline=3000000;
     assert(!event_work(&radio)&&radio.event_until==2500000);
     radio.recover_step_deadline=1500000;
     assert(!event_work(&radio)&&radio.event_until==1500000);
+    /* Before the network has started, recovery also wakes at the station's end (the startup deadline). */
+    atomic_store(&radio.network_started,0);radio.recover_step_deadline=0;
+    assert(!event_work(&radio)&&radio.event_until==radio.config.startup_deadline_us);
     radio.stage=ONLINE;radio.recover=0;radio.config.address=0;radio.operation_deadline=0;radio.recover_step_deadline=0;
     radio.session.transport.state=AIC8800_TRANSPORT_START_CONFIRMED;
     assert(!aic8800_transport_event_deadline(&radio.session.transport,host_time_us()));

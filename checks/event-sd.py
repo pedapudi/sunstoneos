@@ -103,6 +103,8 @@ def main():
                   function(owner,'wait_ready')+'\n'+function(owner,'start')+'\n'+
                   function(owner,'proxy_poll')+'\n'+function(owner,'finish')+'\n'+backups+'\n'+
                   function(owner,'request_bound_us')+'\n'+function(owner,'wait_request')+'\n'+function(owner,'post')+'\n'+function(owner,'os_large_device_close')+'\n'+
+                  # The application's calls, refused in an image that links the storage service (its weak start entry).
+                  line(owner,'extern int os_storage_start(void)')+'\n'+
                   '\n'.join(function(owner,n) for n in ('writes_enable','reads_open','ss_storage_enable','ss_storage_open_read'))+'\n')
     (args.output/'event-sd-production.h').write_text(production)
     sources = ['checks/event-sd.c', 'runtime/deadline.c']

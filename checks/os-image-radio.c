@@ -80,15 +80,15 @@ void os_check_run(void)
         nominal();session.board.workload=w;session.granted=0;attributes=0x44;PROFILE->ce.owner=33;
         check(os_radio_pins(&pins)==1&&!pins.authorized[A733_PIN_B]&&os_radio_start()==1,25);
     }
-    /* Resident bounds: fixed bootstrap and startup offsets from the session
-     * start, and the session's unbounded lifetime for the radio and client. */
+    /* Resident bounds: a fixed bootstrap offset from the session start, and the session's unbounded lifetime for the
+     * radio, its station (the startup deadline) and the client. */
     static struct board_radio_profile out;uint8_t digest[32],expected[32];
     struct a733_board_session *b=&session.board;
     nominal();b->session_start_ticks=24*UINT64_C(5000000);b->deadline_us=UINT64_MAX/24;
     check(board_radio_profile_runtime(&out,PROFILE,b,digest)==1,30);
     check(out.version==BOARD_RADIO_PROFILE_SCAN_VERSION&&out.platform.handoff==9&&out.ce.handoff==9,31);
     check(out.bootstrap_deadline_us==5000000+OS_RADIO_BOOTSTRAP_US&&out.platform.deadline_us==out.bootstrap_deadline_us&&
-        out.ce.deadline_us==out.bootstrap_deadline_us&&out.startup_deadline_us==5000000+OS_RADIO_STARTUP_US,32);
+        out.ce.deadline_us==out.bootstrap_deadline_us&&out.startup_deadline_us==out.platform.lifetime_deadline_us,32);
     check(out.platform.lifetime_deadline_us==UINT64_MAX/24-10000&&out.client_deadline_us==out.platform.lifetime_deadline_us,33);
     storage_digest_bytes(&out,sizeof(out),expected);check(!memcmp(digest,expected,32),34);
     /* A 60-second session, a profile that already carries a deadline and a

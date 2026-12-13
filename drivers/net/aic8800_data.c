@@ -52,9 +52,10 @@ void aic8800_data_observe(struct aic8800_data *d,const void *owner,uint64_t now)
     d->last_now=now;d->completion_deadline=0;
     if(!linked(d)||d->open_generation!=d->wifi->association_generation)d->open_authority=0;
     if(active(d)&&(!linked(d)||d->result.generation!=d->wifi->association_generation)) {
-        /* Unsent or unconfirmed ordinary frames on a clean link loss are discarded so the
-         * transport stays alive for recovery; EAPOL or unresolved-link TX still faults. */
-        if(!d->result.eapol&&d->wifi->link==AIC8800_WIFI_LINK_DOWN&&
+        /* Unsent or unconfirmed frames on a clean link loss are discarded so the transport stays alive for recovery.
+         * An EAPOL frame's handshake has failed with the link (aic8800_supplicant_fail), which takes the idle worker as
+         * the frame's end. Unresolved-link TX still faults. */
+        if(d->wifi->link==AIC8800_WIFI_LINK_DOWN&&
             ((d->state==AIC8800_DATA_REQUEST&&!d->lent)||d->state==AIC8800_DATA_WAITING)) {
             d->frames_expired+=d->frames?d->frames:d->lent;
             d->frames=0;d->lent=0;d->result.expired=1;d->state=AIC8800_DATA_IDLE;
