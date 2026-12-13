@@ -37,15 +37,10 @@ if 'os_gpu_bisect_configuration' in image.symbols:
     version,stage,limit=struct.unpack('<3I',raw)
     assert version==1 and 2<=stage<=4, 'Opened diagnostic fixtures require stage 2, 3 or 4'
     report_version,report_value=3,(stage<<32)|limit
-enums={}
+enums=dict(image.enums);client_bytes=image.sizes['pvr_compute_queue_client']
+# The private GPU state is the type of the static gpu in apps/os/gpu.c: only that unit's DIEs are read.
 with a.image.open('rb') as f:
-    dwarf=ELFFile(f).get_dwarf_info()
-    for cu in dwarf.iter_CUs():
-        for die in cu.iter_DIEs():
-            if die.tag=='DW_TAG_structure_type' and die.attributes.get('DW_AT_name') and die.attributes['DW_AT_name'].value==b'pvr_compute_queue_client' and 'DW_AT_byte_size' in die.attributes:
-                client_bytes=die.attributes['DW_AT_byte_size'].value
-            if die.tag=='DW_TAG_enumerator':
-                enums[die.attributes['DW_AT_name'].value.decode()]=die.attributes['DW_AT_const_value'].value
+    for cu in ELFFile(f).get_dwarf_info().iter_CUs():
         if cu.get_top_DIE().attributes['DW_AT_name'].value.decode().endswith('/apps/os/gpu.c'):
             for die in cu.iter_DIEs():
                 if die.tag=='DW_TAG_variable' and die.attributes.get('DW_AT_name') and die.attributes['DW_AT_name'].value==b'gpu':
