@@ -22,11 +22,21 @@ FLAGS = ['-std=gnu11', '-g', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-missing
          '-Wno-sign-compare', *SANITIZE]
 
 
-def build(output, sources, name, defines=(), includes=(), flags=(), shim=True, link=(), deadline=None):
+def unit_object(output, source):
+    """The object that build(output, ...) compiles source to."""
+    path = Path(source)
+    path = path if path.is_absolute() else ROOT / path
+    return Path(output) / (hashlib.sha1(str(path).encode()).hexdigest()[:8] + '-' + path.name + '.o')
+
+
+def build(output, sources, name, defines=(), includes=(), flags=(), shim=True, link=(), deadline=None, objects=()):
     """Compile sources and the shim into output/name; return the executable path.
 
     Each source is a path under the repository root or an absolute path. Include
-    paths are searched after checks/host and the kernel, before include/.
+    paths are searched after checks/host and the kernel, before include/. objects are
+    linked as they are: units an earlier build compiled (unit_object) with the same
+    command, which a mutant that changes another unit can reuse (pass deadline when
+    runtime/deadline.c is among them).
     """
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
@@ -40,7 +50,7 @@ def build(output, sources, name, defines=(), includes=(), flags=(), shim=True, l
     if shim and deadline:
         units.append(str(HOST / 'host_deadline.c'))
     # The kernel is third-party code: its own warnings are not the fixture's.
-    objects = []
+    prebuilt, objects = list(map(str, objects)), []
     # The kernel and the shim are the same for every check that uses the same flags, so
     # their objects are shared across runs and checks. The key covers the full command,
     # the unit and every shim header; a write is atomic, so concurrent builds are safe.
@@ -58,9 +68,10 @@ def build(output, sources, name, defines=(), includes=(), flags=(), shim=True, l
     for source in sources:
         path = Path(source)
         path = path if path.is_absolute() else ROOT / path
-        obj = output / (hashlib.sha1(str(path).encode()).hexdigest()[:8] + '-' + path.name + '.o')
+        obj = unit_object(output, path)
         subprocess.run([*command, '-c', str(path), '-o', str(obj)], check=True, env=environment())
         objects.append(str(obj))
+    objects += prebuilt
     subprocess.run([str(CLANG), *SANITIZE, *link, *objects, '-o', str(target)], check=True, env=environment())
     return target
 
