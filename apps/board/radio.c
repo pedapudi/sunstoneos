@@ -257,16 +257,10 @@ static int event_work(void *cookie)
     /* An in-flight CE TRNG task is driven by its completion interrupt (INTID 200); prepare returns
      * 1 when software work or a completed block is ready now, 0 with until bounded by the 2 s CE
      * deadline while waiting on hardware, or -1 on a GIC/engine fault. */
-    if(!stopping&&(r->config.associate||r->config.entropy_only)&&r->stage!=SHUTTING_DOWN&&r->stage!=DOWN&&
+    if(!stopping&&r->config.associate&&r->stage!=SHUTTING_DOWN&&r->stage!=DOWN&&
        os_ce_entropy_prepare){
         const int ce_ready=os_ce_entropy_prepare(&until);
         if(ce_ready){r->wake_cause=12;return ce_ready;}
-    }
-    if(!stopping&&r->config.entropy_only&&os_ce_entropy_waiting&&os_ce_entropy_waiting()){
-        if(until<=now){r->wake_cause=6;return 1;}
-        r->event_until=until;
-        {const int c=certify(os_radio_owner_blocked_until,until);if(c){r->wake_cause=4;return c>0?1:-1;}}
-        return 0;
     }
     if(stopping&&r->stage!=DOWN&&!a733_radio_platform_clean(p))until=event_min(until,p->deadline);
     /* The publisher always knows this immutable owner handle. Registering
@@ -1341,6 +1335,21 @@ static void station_poll(struct board_radio *r)
 #undef SAMPLING
 #undef SAMPLE_US
 }
+/* The serve stage's bound when the application names none (SUNSTONE_NET_CALL_DISCOVER_SSH's serve_until). A session
+ * that ends keeps the startup deadline, so a returning run's application still finishes inside its own time. A
+ * resident session never ends (its deadline lies beyond every counter value): its station serves for the radio's
+ * lifetime, which is the same, until power-off or the application's END_SERVE. */
+#ifdef SUNSTONE_A733_OS
+#include "a733_board_application.h"
+unsigned board_session_lifetime(void);  /* apps/os/sealed.c */
+#endif
+static uint64_t serve_bound(const struct board_radio *r)
+{
+#ifdef SUNSTONE_A733_OS
+    if(board_session_lifetime()==A733_LIFETIME_RESIDENT)return r->platform.config.lifetime_deadline_us;
+#endif
+    return r->config.startup_deadline_us;
+}
 /* The address stage once the network has started. The client's resolve waits in the network task for the lease and
  * then queries the leased DNS server. When it has replied and the data stage has ended, the network parks (no
  * DHCPRELEASE is sent, so the lease expires on the server); the session then returns to the management layer and the
@@ -2046,9 +2055,6 @@ static enum board_radio_result poll_once(struct board_radio *r)
             atomic_load_explicit(&r->entropy.fault,memory_order_acquire)||
             atomic_load_explicit(&r->config.entropy.source->engine->fault,memory_order_acquire))return retain(r);
     }
-    /* The entropy stage runs outside the radio platform and session (apps/os/ce_probe.c): nothing is polled, so the
-     * module stays unpowered. */
-    if(r->config.entropy_only){r->stage=SCANNED;return BOARD_RADIO_SCANNED;}
     if(r->config.associate&&r->stage!=SHUTTING_DOWN&&r->stage!=DOWN){
         /* The unqualified CE entropy of the association stage runs in this task beside the radio. A failure ends the stage
          * as a clean radio failure with the record. */
@@ -2259,7 +2265,7 @@ static enum board_radio_result poll_once(struct board_radio *r)
                  * data stage's bound is the startup deadline; the runtime lease renews inside it. */
                 if(!r->address_started){
                     r->address_started=1;r->operation_deadline=r->config.data?r->config.startup_deadline_us:
-                        r->config.serve?r->config.startup_deadline_us:bounded_deadline(r,now,r->config.address_timeout_us);
+                        r->config.serve?serve_bound(r):bounded_deadline(r,now,r->config.address_timeout_us);
                 }
                 /* The network attaches once the transport is idle and the owner holds the words for the network's
                  * secret; until then each pass tries again. */
@@ -2461,7 +2467,6 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
                 !board_radio_stage_associates(board_radio_profile_stage_limit(f)),
             .security={.entropy=SS_STACK_BIND(aic8800_supplicant_config.entropy, os_ce_entropy_bytes),.entropy_record=f->platform_authority,.beacon_record=f->platform_authority,
                 .ticks_per_second=1000000,.command_timeout=f->command_timeout_us,.key_mgmt=AIC8800_SUPPLICANT_PSK},
-            .entropy_only=board_radio_profile_stage_limit(f)==BOARD_RADIO_STAGE_ENTROPY,
             .four_bit=board_radio_profile_stage_limit(f)==BOARD_RADIO_STAGE_FIRMWARE, /* the firmware upload needs 4 bits at 25 MHz */
             .report_memory={SS_STACK_BIND(a733_radio_allocator.allocate, report_allocate),
                 SS_STACK_BIND(a733_radio_allocator.release, report_release),NULL}};

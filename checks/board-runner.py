@@ -1055,10 +1055,10 @@ def boot_once_cases(out):
     flag,slot=board.crumbs.RESET_WORDS['flag'],{'runtime_sha256':'0'*64,'slot':'A','generation':1}
     terms=board.boot_once_deadline(1)
     assert terms=={'start_s':3,'gate_watchdog_s':16,'slot_load_s':30,'resident_session_s':1,'final_watchdog_s':16,'margin_s':10,'total_s':76},terms
-    def run(variant):
+    def run(variant,record=slot,name=None):
         def configure(args):args.boot_once_slot=out/'slot.json';args.approved_by='coordinator'
-        with patch.object(images,'boot_once_slot',return_value=slot):
-            return lifecycle(out/variant,variant,resident=True,configure=configure)
+        with patch.object(images,'boot_once_slot',return_value=record):
+            return lifecycle(out/(name or variant),variant,resident=True,configure=configure)
     def assert_no_launch(model):
         assert not any(c[0] in ('exe','reset64') for c in model.calls),'The card boot launches nothing.'
         first=next(i for i,c in enumerate(model.calls) if c[:3]==['writel',hex(flag),hex(board.crumbs.BOOT_ONCE)])
@@ -1079,6 +1079,10 @@ def boot_once_cases(out):
     assert model.registers[flag]==0 and not model.quarantined,'The gate record is cleared at the return.'
     assert [c for c in model.calls if c[:1]==['version']].__len__()==1,'No second FEL contact before the card boot ends.'
     passed('boot-once-pass')
+    # A slot session that bounds the application's run (a bench card boot) extends the resident term by that bound.
+    result,model,owner=run('card-once-pass',dict(slot,run_us=2_000_001),'card-once-bounded')
+    assert result['boot_once']['passed'] and result['boot_once']['deadline']==board.boot_once_deadline(4),result['boot_once']
+    passed('boot-once-deadline-covers-the-slot-session-run-bound')
     result,model,owner=run('card-once-gp2-stuck')
     assert result['outcome']=='refused-before-launch' and 'read back' in result['first_failure']['detail'],result
     assert result['boot_once']['gp2_readback']==0 and not any(hex(board.WDT_SRST) in c for c in model.calls) and model.registers[flag]==0
@@ -1113,6 +1117,15 @@ def boot_once_cases(out):
         real_load=images.load
         with patch.object(images,'load',lambda name,path:types.SimpleNamespace(classify=lambda _:'no-core') if name=='storage_bounds' else real_load(name,path)):
             images.policy(info,args)
+    # Without the stop-on-finish profile a resident boot-once run needs a slot session that bounds the application's run.
+    plain={'generic':True,'dma':False,'symbols':{},'descriptor':{}}
+    for run_us,admitted in ((None,False),(0,False),(600_000_000,True)):
+        with patch.object(images,'boot_once_slot',return_value=dict(slot,run_us=run_us)),\
+             patch.object(images,'load',lambda name,path:types.SimpleNamespace(classify=lambda _:'no-core') if name=='storage_bounds' else real_load(name,path)):
+            try:images.policy(plain,args)
+            except ValueError as error:assert not admitted and 'bounds the application' in str(error),(run_us,error)
+            else:assert admitted,('an unbounded resident session admitted',run_us)
+    passed('boot-once-resident-without-profile-needs-a-bounded-slot-session')
     job={'image':'/image.elf','directory':str(out),'options':{'boot_once_slot':'/slot.json','approved_by':'coordinator','lifetime':'resident'}}
     command=board.Queue.runner_command(job,'3-1')
     assert 'boot_once_slot' in board.FROZEN_OPTIONS and command[command.index('--boot-once-slot')+1]=='/slot.json',command
@@ -1225,7 +1238,22 @@ def boot_once_slot_cases(out):
     args.boot_once_measure='os'
     with patch.object(images,'load',lambda name,path:types.SimpleNamespace(flat_runtime=lambda image:runtime,flat_area=lambda image:None)
                       if name=='boot_once_runtime' else real_load(name,path)):
-        assert images.boot_once_slot(args)['slot']=='A'
+        assert images.boot_once_slot(args)['slot']=='A' and images.boot_once_slot(args)['run_us'] is None
+    # The plan directory's bound session copy gives the run bound when it is the session extent's bytes.
+    copy=out/'os-session.bin'
+    host=types.SimpleNamespace(session_decode=lambda raw:{'extents':raw},decode_run=lambda raw:{'run_us':int(raw)})
+    stub=lambda name,path:(types.SimpleNamespace(flat_runtime=lambda image:runtime,flat_area=lambda image:None,host=host)
+                           if name=='boot_once_runtime' else real_load(name,path))
+    for content,expected in ((b'90000000',90000000),(b'7',None)):
+        copy.write_bytes(content)
+        manifest.write_text(manifest.read_text().replace('1'*64,images.hashlib.sha256(b'90000000').hexdigest()))
+        with patch.object(images,'load',stub):
+            try:found=images.boot_once_slot(args)['run_us']
+            except ValueError as error:assert expected is None and 'os-session.bin differs' in str(error),error
+            else:assert found==expected,(content,found)
+    copy.rename(out/'os-session.bin.used')
+    write(images.hashlib.sha256(runtime).hexdigest())
+    passed('boot-once-slot-run-bound-from-the-bound-session-copy')
     args.boot_once_measure=args.approved_by=None
     for measure in ('stage2','stage2-expiry'):
         args.boot_once_measure,args.approved_by=measure,'coordinator'

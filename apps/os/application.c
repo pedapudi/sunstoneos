@@ -283,6 +283,9 @@ void os_application_usb_changed(void)
  * predicate or reaches the task through its notification. */
 static int application_wait_event(uint64_t until,int (*ready)(void *),void *context,unsigned wake_on_time)
 {
+    /* UINT64_MAX asks for no deadline of the caller's own (sunstone_app.h); the session's deadline bounds the wait, and
+     * a resident session's lies beyond every counter value (apps/board/main.c). The deadline wait refuses UINT64_MAX. */
+    if(until==UINT64_MAX)until=board.session.deadline_us;
     struct os_waiter self={.task=xTaskGetCurrentTaskHandle(),.wake_on_time=wake_on_time};
     const int is_main=self.task==main_task;
     if(is_main){

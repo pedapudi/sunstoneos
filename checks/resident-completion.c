@@ -1,5 +1,7 @@
 /* Production resident supervision with modeled service progress and WDT0.
- * The FreeRTOS shim supplies task context; no hardware is accessed. */
+ * The FreeRTOS shim supplies task context; no hardware is accessed. The
+ * second argument is the application's finish time: nonzero for a bounded
+ * session, which stops at completion as the stop-on-finish diagnostic does. */
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -9,11 +11,18 @@
 #include "application.h"
 static uint64_t ticks=12000000;
 static unsigned reloads,finished,succeeded;
+static uint64_t finish_by;
+#ifdef SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH
+#define STOPS 1
+#else
+#define STOPS (finish_by!=0)
+#endif
 uint64_t a733_fault_pending;
 uint64_t board_runtime_deadline_us(void){return UINT64_MAX;}
 int os_watchdog_reload(void *owner){assert(owner==&ticks);++reloads;return 1;}
 int os_application_finished(void){return finished;}
 int os_application_succeeded(void){return succeeded;}
+uint64_t os_application_finish_by_us(void){return finish_by;}
 int os_npu_complete(void){return 0;}
 static void model_main(const struct ss_grant *grant){(void)grant;}
 const struct ss_application ss_application={.name="model",.main=model_main};
@@ -34,9 +43,7 @@ static void task(void *argument)
     host_advance_us(1000000);ticks=host_counter();
     if(mode==0){ /* board_live refusal bypasses renewal entirely. */
         assert(!board_resident_completion_stop());
-#ifdef SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH
-        assert(board_resident_stop_detail()==0xfff);
-#endif
+        assert(board_resident_stop_detail()==(STOPS?0xfff:0));
         return;
     }
     if(mode==1){ /* Completion cannot hide selected services that never report. */
@@ -56,23 +63,23 @@ static void task(void *argument)
         if(mode==4)assert(board_resident_stop_detail()!=0);
         return;
     }
-#ifdef SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH
-    if(succeeded){
+    if(STOPS&&succeeded){
         assert(result==0&&reloads==before&&board_resident_completion_stop());
         assert(board_resident_stop_detail()==0);
         a733_fault_pending=1; /* A later fault cannot retain a successful detail. */
         assert(board_resident_stop_detail()!=0);
-    }else assert(result==1&&!board_resident_completion_stop());
-#else
-    assert(result==1&&!board_resident_completion_stop());
-    host_advance_us(1000000);ticks=host_counter();
-    for(unsigned i=0;i<OS_SERVICES;++i)board_service_progress(i);
-    assert(board_resident_renew(&ticks,4*24000000)==1&&reloads==before+1);
-#endif
+    }else if(STOPS)assert(result==1&&!board_resident_completion_stop());
+    else{
+        assert(result==1&&!board_resident_completion_stop());
+        host_advance_us(1000000);ticks=host_counter();
+        for(unsigned i=0;i<OS_SERVICES;++i)board_service_progress(i);
+        assert(board_resident_renew(&ticks,4*24000000)==1&&reloads==before+1);
+    }
 }
 int main(int argc,char **argv)
 {
-    assert(argc==2);unsigned mode=(unsigned)atoi(argv[1]);
+    assert(argc==3);unsigned mode=(unsigned)atoi(argv[1]);
+    finish_by=strtoull(argv[2],NULL,0);
     host_rtos_run(task,&mode,2,10000000);
     puts("PASS resident completion");return 0;
 }

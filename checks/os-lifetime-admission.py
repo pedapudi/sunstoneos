@@ -30,7 +30,10 @@ requires:
                  another lifetime (60 s against the 97 s of the cases above) a contract of that lifetime is admitted,
                  and a contract of the other lifetime is refused as timing (diagnostic);
   returning-only image (SUNSTONE_A733_OS_RETURN_ONLY; os_contract_profile names only the returning magic): the
-    returning cases above; the supervised and resident contracts are refused as magic_version (magic) with the word 0.
+    returning cases above; the supervised and resident contracts are refused as magic_version (magic) with the word 0;
+  image without the supervised lifetime (SUNSTONE_A733_OS_NO_SUPERVISED, such as a radio station image; the profile
+    names the resident and returning magics): the resident, returning, crossed and FEL flag cases above; the
+    supervised contract is refused as magic_version (magic) with the word 0.
 The session carries the lifetime (lifetime_seconds of the board prefix); the startup seconds come from the build's compile
 commands for apps/os/admission.c.
 Usage: os-lifetime-admission.py --image ELF [--image ELF ...] --output DIR
@@ -86,7 +89,7 @@ SECONDS, OTHER_SECONDS = 97, 60
 
 
 def build_seconds(image):
-    """(startup seconds, returning-only) for apps/os/admission.c in the image's build (the image's directory)."""
+    """(startup seconds, admitted lifetimes) for apps/os/admission.c in the image's build (the image's directory)."""
     commands = json.loads((Path(image).parent / 'compile_commands.json').read_text())
     rows = [r for r in commands if r['file'].endswith('apps/os/admission.c')]
     assert len(rows) == 1, (image, len(rows))
@@ -94,7 +97,11 @@ def build_seconds(image):
     defines = dict(w[2:].split('=', 1) for w in words if w.startswith('-D') and '=' in w)
     assert 'A733_BOARD_SUPERVISED_SECONDS' not in defines, 'the OS build compiles a session lifetime'
     startup = int(defines.get('A733_BOARD_STARTUP_SECONDS', '1').rstrip('uU'), 0)
-    return startup, 'SUNSTONE_A733_OS_RETURN_ONLY' in defines
+    if 'SUNSTONE_A733_OS_RETURN_ONLY' in defines:
+        return startup, {'returning'}
+    if 'SUNSTONE_A733_OS_NO_SUPERVISED' in defines:
+        return startup, {'resident', 'returning'}
+    return startup, {'supervised', 'resident', 'returning'}
 
 
 class Admission:
@@ -190,7 +197,7 @@ def one_image(path):
     image = sealed.Image(path)
     image.layouts.update(harness.Image(path, layout_names={'os_session'}).layouts)
     seconds = SECONDS
-    startup, returning = build_seconds(path)
+    startup, admitted = build_seconds(path)
     profile = struct.unpack('<3Q', bytes(sealed.Machine(image).uc.mem_read(image.address('os_contract_profile'), 24)))
     sup, res, ret = (MAGIC['A733_OS_CONTRACT_MAGIC'], MAGIC['A733_OS_RESIDENT_CONTRACT_MAGIC'],
                      MAGIC['A733_OS_RETURN_CONTRACT_MAGIC'])
@@ -198,18 +205,16 @@ def one_image(path):
     magic_refused = refusal('A733_REFUSAL_MAGIC_VERSION', 'A733_MAGIC_MAGIC')
     diagnostic = refusal('A733_REFUSAL_TIMING', 'A733_TIMING_DIAGNOSTIC')
     fields = refusal('A733_REFUSAL_TIMING', 'A733_TIMING_WATCHDOG_FIELDS')
-    returning_case = ('returning', ret, False, 3, MAGIC['A733_OS_RETURN_RESULT_MAGIC'])
-    if returning:
-        lifetimes = [returning_case]
-        assert profile == (0, 0, ret), [hex(p) for p in profile]
-        for name, magic, resident in (('supervised', sup, False), ('resident', res, True)):
+    every = [('supervised', sup, False, 1, MAGIC['A733_OS_RESULT_MAGIC']),
+             ('resident', res, True, 2, MAGIC['A733_OS_RESIDENT_RESULT_MAGIC']),
+             ('returning', ret, False, 3, MAGIC['A733_OS_RETURN_RESULT_MAGIC'])]
+    lifetimes = [entry for entry in every if entry[0] in admitted]
+    assert profile == tuple(entry[1] if entry[0] in admitted else 0 for entry in every), [hex(p) for p in profile]
+    for name, magic, resident, _, _ in every:
+        if name not in admitted:
             a = Admission(image)
             assert a.admit(a.contract(magic, resident, seconds, startup)) == magic_refused and a.lifetime() == 0, name
-            cases[f'returning-only-refuses-{name}-magic'] = True
-    else:
-        lifetimes = [('supervised', sup, False, 1, MAGIC['A733_OS_RESULT_MAGIC']),
-                     ('resident', res, True, 2, MAGIC['A733_OS_RESIDENT_RESULT_MAGIC']), returning_case]
-        assert profile == (sup, res, ret), [hex(p) for p in profile]
+            cases[f'refuses-{name}-magic'] = True
     for i, (name, magic, resident, word, result) in enumerate(lifetimes):
         a = Admission(image)
         assert a.lifetime() == 0
@@ -236,10 +241,12 @@ def one_image(path):
             a = Admission(image, OTHER_SECONDS)
             assert a.admit(a.contract(magic, False, seconds, startup)) == diagnostic and a.lifetime() == 0, name
             cases[f'{name}-lifetime-from-session'] = True
-    if returning:
+    if 'resident' not in admitted:
         return seconds, cases
     for name, magic, resident in (('resident-magic-supervised-timing', res, False),
                                   ('supervised-magic-resident-timing', sup, True)):
+        if magic == sup and 'supervised' not in admitted:
+            continue
         a = Admission(image)
         assert a.admit(a.contract(magic, resident, seconds, startup)) == diagnostic, name
         assert a.lifetime() == 0 and a.word('os_admitting_lifetime') == 0
@@ -265,7 +272,8 @@ def main():
     (a.output / 'results.json').write_text(json.dumps(report, indent=2) + '\n')
     print(f'PASS os lifetime admission: {total} cases over {len(a.image)} images; the OS image admits the three lifetimes '
           'by magic with their own terms, writes the lifetime once and derives the result magic and the policy word '
-          'from it; a returning-only image admits only the returning magic, under the supervised terms')
+          'from it; a returning-only image admits only the returning magic, under the supervised terms, and an image '
+          'without the supervised lifetime refuses its magic')
 
 
 if __name__ == '__main__':

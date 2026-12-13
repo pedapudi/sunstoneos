@@ -121,16 +121,29 @@ def monitor_check(elf_bytes, binary, package):
     package.validate_monitor(binary)
 
 
-def cold_profile(raw, image, linked):
+def cold_profile(raw, image, linked, radio_asset=None):
     decoded = template_check(raw, image)
     module('cold_board_prefix', 'apps/board/prepare.py').session_check(raw[:host.PREFIX_BYTES], usb_reference_modes=(1,), lifetime=True)
     host.session_lifetime.check_thermal(host.session_seconds(raw))
     require(struct.unpack_from('<3Q', raw) == (0x4153373342535332, 2, host.PREFIX_BYTES) and
             struct.unpack_from('<Q', raw, 40)[0] and raw[48:80].hex() == linked['build_id'],
             'Cold board prefix differs from the linked image.')
-    require(decoded['devices'] == 0 and decoded['flags'] == host.BIND_SID and
-            struct.unpack_from('<I', raw, 400)[0] == 2,
-            'Card profile requires workload 2, SID binding and no device grants.')
+    if decoded['devices'] == host.abi.DEVICES['radio']:
+        # A radio station (radio_cold): stage 2 loads its profile and firmware from the slot (radio_asset). The resident
+        # lifetime refuses a CPU clock grant together with the radio (apps/os/grants.c).
+        scan = module('cold_radio', 'tools/radio_scan_prepare.py')
+        address, size = struct.unpack_from('<2Q', raw, scan.SESSION['radio_profile_address'])
+        digest = raw[scan.SESSION['radio_profile_digest']:scan.SESSION['radio_profile_digest'] + 32]
+        require(decoded['flags'] == host.BIND_SID and struct.unpack_from('<I', raw, 400)[0] == 3 and
+                host.CPU_GRANT not in decoded['extents'],
+                'A radio card profile requires workload 3, SID binding and no CPU clock grant.')
+        require(radio_asset is not None and address == scan.PROFILE_ADDRESS and 0 < size <= len(radio_asset) and
+                hashlib.sha256(radio_asset[:size]).digest() == digest,
+                'The radio card profile names a radio profile that its radio asset does not hold.')
+    else:
+        require(decoded['devices'] == 0 and decoded['flags'] == host.BIND_SID and
+                struct.unpack_from('<I', raw, 400)[0] == 2,
+                'Card profile requires workload 2, SID binding and no device grants.')
     require(set(decoded['extents']) <= {host.THERMAL, host.CPU_GRANT, host.INPUTS, host.RUN_FACT},
             'Card profile supports only thermal, CPU, input and run records.')
     require(raw[80:112] == raw[280:312], 'Qualification and recovery identities differ.')
@@ -162,7 +175,9 @@ def cold_profile(raw, image, linked):
 
 def asset_check(decoded, assets):
     """Every input fact has one exact asset slice at the address the session places it; every other asset byte is zero."""
-    require(len(assets) <= 2, 'A card slot has room for at most two prepacked assets.')
+    slots = module('card_slots', 'tools/boot-slots.py')
+    # The header's other extents hold the image, the session and the application area (tools/boot-slots.py).
+    require(len(assets) <= slots.EXTENTS - 3, 'A card slot has room for at most %d prepacked assets.' % (slots.EXTENTS - 3))
     facts = decoded['extents'].get(host.INPUTS, b'')
     require(len(facts) % host.INPUT.size == 0, 'Input fact count differs.')
     covered = [[] for _ in assets]
@@ -241,6 +256,43 @@ def policy_check(policy_raw, raw, image_sha, stage2_sha, linked, decoded, card, 
         require(p['cpu'] == expected and [little, big] == expected['max_mhz'],
                 'CPU policy or grant differs from the SID bin vendor maxima.')
     return p, frozen
+
+
+def cold_session(raw, sid_words):
+    """A card slot's cold session from a typed FEL session (tools/session.py build) of the same image.
+
+    Stage 2 refuses persisted epochs and generations and checks the board's SID before entry, so the cold form zeroes
+    the board and CPU-grant epoch and generation (the slot planner writes the slot generation) and binds the four SID
+    words of the target board (docs/designs/autonomous-card-os.md): sid_evidence is their SHA-256, sid_authority the
+    first 8 digest bytes with bit 0 set. The lease and every other byte are the template's."""
+    require(len(sid_words) == 4 and all(type(w) is int and 0 <= w < 2**32 for w in sid_words), 'Four 32-bit SID words.')
+    decoded = host.session_decode(raw, raw[48:80].hex())
+    require(decoded['flags'] & host.BIND_SID, 'The session does not bind the SID (tools/session.py sets it).')
+    result = bytearray(canonical_session(raw))
+    digest = hashlib.sha256(struct.pack('<4I', *sid_words)).digest()
+    result[320:352] = digest
+    struct.pack_into('<Q', result, 312, struct.unpack_from('<Q', digest)[0] | 1)
+    return bytes(result)
+
+
+def radio_cold(raw, image, stage_limit):
+    """(session, asset) for a radio station's card slot, from a typed session that grants the radio
+    (tools/session.py build --device radio --device-profile radio-scan).
+
+    A FEL run's runner uploads the radio profile and its four firmware images (tools/radio_scan_prepare.py apply); a card
+    boot has no runner, so they become one slot asset from the profile's address, with zero between them. Stage 2
+    requires the Wi-Fi credential record inside that span to be zero, so the station reads the card's network
+    (boot/a733/stage2/loader.c prepare_card_wifi). The session's prefix is patched as the runner patches it, with the
+    same evidence, and the stage limit selects the radio profile (8 keeps the network up for the SSH service)."""
+    scan = module('cold_radio', 'tools/radio_scan_prepare.py')
+    prefix = bytearray(raw[:host.PREFIX_BYTES])
+    evidence = hashlib.sha256((ROOT / 'docs/designs/radio-vendor-power-sequence.md').read_bytes()).digest()
+    _, uploads = scan.apply(prefix, evidence, stage_limit=stage_limit, image=image)
+    end = max(address + len(data) for address, _, data in uploads)
+    asset = bytearray(end - scan.PROFILE_ADDRESS)
+    for address, _, data in uploads:
+        asset[address - scan.PROFILE_ADDRESS:address - scan.PROFILE_ADDRESS + len(data)] = data
+    return bytes(prefix) + raw[host.PREFIX_BYTES:], bytes(asset)
 
 
 def template_check(raw, image):
@@ -467,7 +519,8 @@ def prepare(args):
               ('image', 'link_check', 'session', 'policy', 'stage2', 'stage2_elf', 'allocation', 'card', 'boot0')}
     sd_status = read(args.sd_status_report) if getattr(args, 'sd_status_report', None) else None
     assets = [(load, read(path)) for path, load in (slots.parse_load(value) for value in args.asset)]
-    require(len(assets) <= 2, 'A card slot has room for at most two prepacked assets.')
+    # The header's other extents hold the image, the session and the application area (tools/boot-slots.py).
+    require(len(assets) <= slots.EXTENTS - 3, 'A card slot has room for at most %d prepacked assets.' % (slots.EXTENTS - 3))
     boot0 = inputs['boot0']
     require(len(boot0) == package.BOOT0_BYTES and sha(boot0) == package.BOOT0_HASH, 'Pinned boot0 identity differs.')
     packer = read(args.packer) if getattr(args, 'packer', None) else None
@@ -562,7 +615,6 @@ def prepare(args):
                       'Verified range backups before the backup-first storage sessions',
                       'Cold predecessor, remote writers, cache and CPU ownership admitted before loading',
                       'Native OS session admission after stage-2 publication',
-                      'Resolve BOOT-high cold entry versus BOOT-low EL1 watchdog renewal',
                       'Memory, rail, thermal, autonomous boot and watchdog recovery qualification',
                       'Recovery for interrupted boot0 and monitor-package installation']}
         slots.write_new(out / 'bundle.json', (json.dumps(result, indent=2) + '\n').encode())
@@ -571,3 +623,32 @@ def prepare(args):
                 path.chmod(0o400)
         publish(out, output)
     return result
+
+
+if __name__ == '__main__':
+    import argparse
+    parser = argparse.ArgumentParser(description='Write the cold card session of a typed FEL session (cold_session).')
+    parser.add_argument('command', choices=('cold-session',))
+    parser.add_argument('template', type=Path, help='session.bin from tools/session.py build')
+    parser.add_argument('--image', type=Path, required=True, help='the image the session was built for')
+    parser.add_argument('--link-check', type=Path, required=True, help="the image's link-check.json")
+    parser.add_argument('--sid', type=lambda v: int(v, 0), nargs=4, required=True, metavar='WORD')
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--radio-stage-limit', type=int, help='for a session that grants the radio: the radio profile\'s '
+                        'stage limit (tools/radio_scan_prepare.py); writes the radio asset to --radio-asset')
+    parser.add_argument('--radio-asset', type=Path, help='the radio asset to load at 0x43000000')
+    args = parser.parse_args()
+    raw, image, asset = args.template.read_bytes(), args.image.read_bytes(), None
+    require((args.radio_stage_limit is None) == (args.radio_asset is None),
+            '--radio-stage-limit and --radio-asset go together.')
+    if args.radio_asset:
+        raw, asset = radio_cold(raw, image, args.radio_stage_limit)
+    cold = cold_session(raw, args.sid)
+    cold_profile(cold, image, metadata(args.link_check.read_bytes()), asset)
+    with open(args.output, 'xb') as out:
+        out.write(cold)
+    if asset is not None:
+        with open(args.radio_asset, 'xb') as out:
+            out.write(asset)
+        print(sha(asset), args.radio_asset)
+    print(sha(cold), args.output)

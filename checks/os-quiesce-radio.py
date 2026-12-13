@@ -36,7 +36,7 @@ static void board_fail_at(uint32_t site,uint32_t value,const void *caller)
 enum a733_radio_session_result {A733_SESSION_PENDING,A733_SESSION_BUSY,A733_SESSION_DOWN,A733_SESSION_RETAINED,A733_SESSION_INVALID};
 enum board_radio_result {BOARD_RADIO_DOWN,BOARD_RADIO_RETAINED,BOARD_RADIO_INVALID};
 struct board_radio {
-    struct {unsigned scan_only,associate,entropy_only;} config;
+    struct {unsigned scan_only,associate;} config;
     struct {unsigned fail_line,fail_stage,aborting,abort_done;} platform;
     struct {unsigned fail_line,fail_stage,stop_requested;} session;
     atomic_uint failed;
@@ -131,11 +131,9 @@ int main(void)
     reset();r.config.scan_only=0;r.config.associate=1;session_result=A733_SESSION_DOWN;
     assert(os_radio_quiesce_poll(&r,0)==2&&radio_quiesce.value==0x905&&!ce_calls);
     r.config.scan_only=1;
-    reset();r.config.associate=0;r.config.entropy_only=1;
-    assert(os_radio_quiesce_poll(&r,0)==2&&radio_quiesce.value==0x905&&!stop_calls);
     /* A failed scan station closes before it reports (docs/designs/failure-return-audit.md). Board run
      * 1794712987077481541-5b26ea3e failed in MANAGEMENT and its quiesce kept FAULT until the 3 s bound (0x742). */
-    reset();r.config.scan_only=1;r.config.associate=0;r.config.entropy_only=0;atomic_store(&r.failed,1);
+    reset();r.config.scan_only=1;r.config.associate=0;atomic_store(&r.failed,1);
     r.platform.fail_line=0;r.session.fail_line=328;r.session.fail_stage=9;
     r.platform.aborting=1;r.platform.abort_done=0;abort_left=2;clean=1;
     assert(os_radio_quiesce_poll(&r,0)==1&&abort_passes==1&&!stop_calls); /* the shutdown continues on this task */
@@ -155,7 +153,7 @@ int main(void)
     reset();headset=1;clean=1;
     assert(os_radio_quiesce_poll(&r,0)==2&&os_quiesce_result(&radio_quiesce)==OS_QUIESCE_FAULT);
     atomic_store(&r.failed,0);r.session.fail_line=0;r.session.fail_stage=0;headset=0;
-    reset();r.config.entropy_only=0;failing=0;session_result=A733_SESSION_RETAINED;
+    reset();failing=0;session_result=A733_SESSION_RETAINED;
     assert(os_radio_quiesce_poll(&r,0)==2&&os_quiesce_result(&radio_quiesce)==OS_QUIESCE_FAULT&&!fatal);
     /* The return's bound with the owner stopped: the radio's quiesce is still PENDING, so the bound records the trail
      * (code 0x90b). A quiesce that already reported a fault or completed keeps its own result. */
@@ -224,18 +222,13 @@ def observer(out, compiler):
 enum {RUNNING,SCANNED,DOWN,FAILED};
 enum {BOARD_RADIO_SCANNED,BOARD_RADIO_DOWN,BOARD_RADIO_RETAINED,BOARD_RADIO_INVALID};
 static _Atomic unsigned state,stage_seen;
-static unsigned requested,starts,steps,published,noted;
+static unsigned requested,published,noted;
 struct a733_radio_assoc {unsigned stage,link,status,eapol_rx,eapol_tx;};
-struct board_radio {struct {unsigned entropy_only,associate;} config;struct {unsigned fail_line,fail_stage;} platform,session;
+struct board_radio {struct {unsigned associate;} config;struct {unsigned fail_line,fail_stage;} platform,session;
     struct a733_radio_assoc assoc;unsigned address_started;};
 static uint32_t board_radio_trail(const struct board_radio *r){(void)r;return 0;}
 struct a733_radio_report {struct {unsigned stage;} head;};
 static struct a733_radio_report report={.head.stage=7};
-static int os_radio_quiesce_requested(void){return requested;}
-static void os_ce_probe_start(void){++starts;}
-static void os_ce_probe_step(void){++steps;}
-static int os_ce_probe_done(void){return 0;}
-static int os_ce_probe_failed(void){return 0;}
 static const struct a733_radio_report *board_radio_report(struct board_radio *r){(void)r;return &report;}
 static void publish(struct board_radio *r){(void)r;++published;}
 static uint32_t fault_value;
@@ -250,14 +243,10 @@ static int os_radio_failure_closed(const struct board_radio *r){(void)r;return c
 ''' + publisher + body + r'''
 int main(void)
 {
-    struct board_radio r={.config.entropy_only=1};
-    os_radio_scan_step(&r,BOARD_RADIO_SCANNED);assert(starts==1&&steps==1);
-    requested=1;os_radio_scan_step(&r,BOARD_RADIO_RETAINED);
-    assert(starts==1&&steps==1&&atomic_load(&state)==FAILED&&!noted&&!published&&wakes==1);
-    r.config.entropy_only=0;atomic_store(&state,RUNNING);
-    os_radio_scan_step(&r,BOARD_RADIO_SCANNED);assert(atomic_load(&state)==SCANNED&&atomic_load(&stage_seen)==7&&wakes==2);
-    os_radio_scan_step(&r,BOARD_RADIO_SCANNED);assert(wakes==2);
-    os_radio_scan_step(&r,BOARD_RADIO_DOWN);assert(atomic_load(&state)==DOWN&&published==1&&wakes==3);
+    struct board_radio r={0};
+    os_radio_scan_step(&r,BOARD_RADIO_SCANNED);assert(atomic_load(&state)==SCANNED&&atomic_load(&stage_seen)==7&&wakes==1);
+    os_radio_scan_step(&r,BOARD_RADIO_SCANNED);assert(wakes==1);
+    os_radio_scan_step(&r,BOARD_RADIO_DOWN);assert(atomic_load(&state)==DOWN&&published==1&&wakes==2);
     /* An association miss names its codes in the first failure record: status 17, link down, one EAPOL frame each way,
      * stage 5 (securing). */
     struct board_radio a={.config.associate=1,.assoc={.stage=5,.link=0,.status=17,.eapol_rx=1,.eapol_tx=1}};

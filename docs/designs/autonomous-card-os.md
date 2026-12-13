@@ -212,8 +212,11 @@ constant-size session stamping.
    both candidate loads during fallback. WDT0 arms after loading, so a
    pre-entry hardware stall has no established watchdog recovery.
 4. Provide recovery for interruption of the monitor and boot0 writes.
-5. Resolve EL1 watchdog renewal requiring BOOT input low while cold resident
-   admission permits it high. This discrepancy remains open for card boot.
+5. Resolved 2026-12-12: EL1 resident renewal no longer reads the BOOT input
+   (`apps/os/watchdog.c`). A resident reset goes to the card gate, which
+   chooses FEL itself, so the FEL-launched requirement that BOOT read low does
+   not apply; the boards read it high, as EL3 resident admission already
+   allows.
 6. Build the external application's session with CPU clock grants for
    the vendor-point cold profile. The pinned recorded session carries no clock
    grant; its host bundle cannot qualify that profile. The ordinary-file fixture explicitly records `cpu_authority: false`.

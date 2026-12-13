@@ -19,6 +19,13 @@
 #else
 #define OS_RETURN_ONLY 0
 #endif
+/* The scanning radio station's image also admits the resident lifetime, which never retires the station, and refuses
+ * the supervised one (SUNSTONE_A733_OS_NO_SUPERVISED). */
+#if OS_RETURN_ONLY || defined(SUNSTONE_A733_OS_NO_SUPERVISED)
+#define OS_SUPERVISES 0
+#else
+#define OS_SUPERVISES 1
+#endif
 #if defined(SUNSTONE_A733_OS_USB_CLASSES) && !defined(SUNSTONE_A733_USB_RETURN)
 #define OS_RETURNS 0
 #else
@@ -27,7 +34,7 @@
 /* The OS contract magics this image admits, by lifetime (supervised, resident, returning; 0 for a lifetime it does not
  * admit). Offline card preparation and the runner's launcher read these compiled constants, so a session cannot
  * relabel an image's lifetime. */
-__attribute__((used,retain)) const uint64_t os_contract_profile[3]={OS_RETURN_ONLY?0:A733_OS_CONTRACT_MAGIC,
+__attribute__((used,retain)) const uint64_t os_contract_profile[3]={OS_SUPERVISES?A733_OS_CONTRACT_MAGIC:0,
     OS_RETURN_ONLY?0:A733_OS_RESIDENT_CONTRACT_MAGIC,OS_RETURNS?A733_OS_RETURN_CONTRACT_MAGIC:0};
 /* The lifetime admission verified from the contract magic (enum a733_lifetime), 0 before. EL3 monitor memory: the
  * admission below writes it once, when the contract passes, and the EL3 boot reads it for the watchdog readback, the
@@ -39,7 +46,7 @@ unsigned os_admitting_lifetime __attribute__((section(".bss.a733_smp_monitor")))
 /* The lifetime that an OS contract magic names, among those this image admits; 0 for any other magic. */
 static unsigned os_contract_lifetime(uint64_t magic)
 {
-    if(!OS_RETURN_ONLY&&magic==A733_OS_CONTRACT_MAGIC)return A733_LIFETIME_SUPERVISED;
+    if(OS_SUPERVISES&&magic==A733_OS_CONTRACT_MAGIC)return A733_LIFETIME_SUPERVISED;
     if(!OS_RETURN_ONLY&&magic==A733_OS_RESIDENT_CONTRACT_MAGIC)return A733_LIFETIME_RESIDENT;
     if(OS_RETURNS&&magic==A733_OS_RETURN_CONTRACT_MAGIC)return A733_LIFETIME_RETURN;
     return 0;

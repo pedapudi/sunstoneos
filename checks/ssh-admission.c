@@ -72,11 +72,9 @@ TaskHandle_t xTaskGetCurrentTaskHandle(void){return (void *)current_task;}
 void os_application_wake_task(TaskHandle_t t){assert((uintptr_t)t<=WRITER);++wake_count[(uintptr_t)t];}
 BaseType_t xTaskGenericNotify(TaskHandle_t t,UBaseType_t i,uint32_t value,eNotifyAction act,uint32_t *prev)
 {return pdPASS;}
-const struct ss_grant *ss_grant(void)
-{
-    static const struct ss_grant grant={.finish_by_us=200};
-    return &grant;
-}
+/* The session's finish time: 200 us, or none in a resident session without a run bound (test_restart). */
+static struct ss_grant test_grant={.finish_by_us=200};
+const struct ss_grant *ss_grant(void){return &test_grant;}
 int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *ctx)
 {
     assert(!critical);
@@ -321,7 +319,13 @@ static void test_restart(void)
     lifetime=A733_LIFETIME_RETURN;
     assert(!os_ssh_restart_allowed());
     ssh.request.allow_restart=1;
+    /* A resident session restarts only on the bench, where its run has a finish time (apps/os/ssh.c bench_resident). */
     lifetime=A733_LIFETIME_RESIDENT;
+    assert(os_ssh_restart_allowed());
+    test_grant.finish_by_us=0;
+    assert(!os_ssh_restart_allowed());
+    lifetime=A733_LIFETIME_SUPERVISED;
+    test_grant.finish_by_us=200;
     assert(!os_ssh_restart_allowed());
     lifetime=A733_LIFETIME_RETURN;
     assert(os_ssh_restart_allowed());

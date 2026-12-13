@@ -40,13 +40,13 @@ FIRMWARE_DIR = FIRMWARE_ROOT / FIRMWARE_SETS[0][0]
 FIRMWARE = FIRMWARE_SETS[0][1]
 SCAN_SUPERVISED_VERSION = 8
 # How far the session runs (BOARD_RADIO_STAGE_* in apps/board/radio.h): 0 a full run (the scan), 1 enumeration, 2
-# enumeration plus the chip-ID words, 3 through the firmware upload, 4 the CE entropy stage alone (the module stays
-# unpowered), 5 association with the stored network and the four-way handshake (unqualified CE entropy, bring-up only),
+# enumeration plus the chip-ID words, 3 through the firmware upload (stage 4 is removed), 5 association with the stored
+# network and the four-way handshake (unqualified CE entropy, bring-up only),
 # 6 association, then DHCP and one DNS lookup through the leased server (the same entropy), 7 the address stage for the
 # data host, then one HTTP GET over TCP to it, 8 the address stage, then the network stays up for the OS services' sockets
 # (an SSH server's) until the startup deadline. It is a submit-time option (board.py submit --radio-stage-limit N), frozen
 # in the queue entry.
-STAGE_LIMITS = (0, 1, 2, 3, 4, 5, 6, 7, 8)
+STAGE_LIMITS = (0, 1, 2, 3, 5, 6, 7, 8)
 ASSOCIATE_STAGE = 5
 ADDRESS_STAGE = 6
 DATA_STAGE = 7

@@ -198,7 +198,7 @@ static void wait_station(uint64_t until, struct ss_radio_status *status, bool al
 
 void ssh_shell_main(const struct ss_grant *grant)
 {
-    if (!grant || !grant->finish_by_us || !grant->region_count) ss_fail(2);
+    if (!grant || !grant->region_count) ss_fail(2);
 #ifdef SSH_SHELL_FILES
     const unsigned keys = 1;
 #else
@@ -226,7 +226,7 @@ void ssh_shell_main(const struct ss_grant *grant)
     ssh.python_ring_bytes = RELAY_RING_BYTES;
 #endif
 #ifdef SUNSTONE_SYSINFO
-    ssh.allow_restart = 1;  /* The service admits this only in a returning session. */
+    ssh.allow_restart = 1;  /* The service admits this only in a session that ends: returning, or bounded resident. */
     ssh.history_bytes = 512;  /* keep the fixture's editor commands and its partially typed line */
     ssh.refresh_us = 250000;  /* the shell's requested four samples per second */
     publish_fixture();
@@ -239,7 +239,8 @@ void ssh_shell_main(const struct ss_grant *grant)
         ssh.file_buffer_bytes = FILE_BUFFER_BYTES;
     }
 #endif
-    const uint64_t until = grant->finish_by_us;
+    /* A resident session without a finish time serves until power-off: no deadline (sunstone_app.h). */
+    const uint64_t until = grant->finish_by_us ? grant->finish_by_us : UINT64_MAX;
     relay_until = until;
     if (result.enabled || !ssh.card_identity) result.answer = ss_ssh_serve(&ssh);
     result.serving = result.answer == 1;

@@ -32,7 +32,8 @@ struct ss_ssh {
      * grant. The server copies them during the call, so a session input (ss_grant()->regions) serves. */
     const void *authorized_keys;
     size_t authorized_keys_bytes;
-    /* Finish a returning run when its last authenticated connection closes. */
+    /* Finish the run when its last authenticated connection closes; the session needs a finish time. A resident
+     * session with a finish time, a bench card boot, does this without the flag. */
     bool finish_on_logout;
     const struct ss_ssh_command *commands;
     size_t command_count;
@@ -50,7 +51,8 @@ struct ss_ssh {
     uint64_t refresh_us;
     /* Interpreter memory reserved when the service starts. Set all three to zero to omit the interpreter. */
     size_t python_heap_bytes, python_stack_bytes, python_ring_bytes;
-    /* A returning application's main task can accept a request to drain the service and finish. */
+    /* The application's main task can accept a request to drain the service and finish (reboot), in a returning
+     * session or a resident one with a finish time. */
     unsigned allow_restart;
     /* Use /sunstone/ssh/host_key from the card, creating it on first use. Reload its authorized_keys at each
      * authentication. Requires files and an empty in-memory authorized_keys declaration. */

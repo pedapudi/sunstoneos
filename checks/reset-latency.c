@@ -43,6 +43,9 @@ uint64_t a733_fault_pending;
 static void model_main(const struct ss_grant *grant){(void)grant;}
 const struct ss_application ss_application={.name="model",.main=model_main};
 int os_application_finished(void){return 0;}
+/* The modeled session has no run bound, so completion never ends it (services.c stops_on_finish). */
+uint64_t os_application_finish_by_us(void){return 0;}
+int os_application_succeeded(void){return 0;}
 /* The modeled NPU service never finishes, so it keeps the periodic-progress path as every other service. */
 int os_npu_complete(void){return 0;}
 const struct os_session *os_session_admitted(void)

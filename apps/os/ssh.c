@@ -1033,6 +1033,11 @@ int os_ssh_start(void)
 
 /* --- application call --------------------------------------------------------------------------------------------- */
 static int answered(void){return atomic_load_explicit(&ssh.requested,memory_order_acquire)==2;}
+/* The application calls this at EL0, which cannot read CurrentEL (os_lifetime): the sealed copy answers there. */
+static int bench_resident(void)
+{return board_session_lifetime()==A733_LIFETIME_RESIDENT&&ss_grant()&&ss_grant()->finish_by_us;}
+/* The session's finish time; UINT64_MAX, no deadline, in a resident session without one (sunstone_app.h). */
+static uint64_t session_until(void){const uint64_t f=ss_grant()->finish_by_us;return f?f:UINT64_MAX;}
 int ss_ssh_serve(const struct ss_ssh *config)
 {
     unsigned idle=0;
@@ -1040,7 +1045,7 @@ int ss_ssh_serve(const struct ss_ssh *config)
        (config->packet_bytes&&config->packet_bytes<SSH_MIN_PACKET_BYTES)||
        (config->card_identity&&(!config->files||config->authorized_keys_bytes))||
        (config->authorized_keys_bytes&&!config->authorized_keys)||
-       (config->finish_on_logout&&(!os_returning()||!ss_grant()->finish_by_us))||
+       (config->finish_on_logout&&!ss_grant()->finish_by_us)||
        (config->command_count&&!config->commands)||config->command_count>SIZE_MAX/sizeof(struct app_command)||
 #ifndef SSH_FILES
        config->files||
@@ -1084,7 +1089,10 @@ int ss_ssh_serve(const struct ss_ssh *config)
         ssh.app=app;ssh.app_count=config->command_count;
     }
     ssh.request=*config;ssh.waiter=xTaskGetCurrentTaskHandle();
-    if(config->finish_on_logout)ssh.serve_until=ss_grant()->finish_by_us;
+    /* A resident session with a finish time is a bench card boot: the last logout ends it, as finish_on_logout does,
+     * and so does reboot, so the board returns to the host. A resident session without one never ends this way. */
+    if(bench_resident())ssh.request.finish_on_logout=true;
+    if(ssh.request.finish_on_logout)ssh.serve_until=ss_grant()->finish_by_us;
     atomic_store_explicit(&ssh.requested,1,memory_order_release);
     xTaskNotifyGive(owner);
     while(!answered())
@@ -1096,7 +1104,7 @@ int ss_ssh_serve(const struct ss_ssh *config)
 static int serving(void){return answered()&&ssh.answer==1;}
 static int stopped(void){return atomic_load_explicit(&ssh.stop,memory_order_acquire)==2;}
 int os_ssh_restart_allowed(void)
-{return ssh.request.allow_restart&&os_returning()&&serving()&&!atomic_load(&ssh.stop);}
+{return ssh.request.allow_restart&&(os_returning()||bench_resident())&&serving()&&!atomic_load(&ssh.stop);}
 void os_ssh_restart_reply(void){ssh.restart_reply=true;}
 int ss_ssh_finish_requested(void)
 {return atomic_load_explicit(&ssh.finish_requested,memory_order_acquire)!=0;}
@@ -1261,7 +1269,7 @@ void ss_ssh_exit(struct ss_ssh_run *r,int status)
     xTaskNotifyGive(owner);
     /* The service ends the run within its next passes, or the channel's end does; only the session's end stops the wait,
      * and the run then stays the service's. */
-    const uint64_t until=ss_grant()->finish_by_us;
+    const uint64_t until=session_until();
     while(!run_done(r)){
         if(now_us()>=until||os_application_wait_ready(until,SS_STACK_BIND(app_wait_ready, run_done),r)==SUNSTONE_DEADLINE_ERROR){
             set_waiter(r,NULL,false);

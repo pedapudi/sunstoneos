@@ -77,14 +77,14 @@ SHA-256 of bytes 0..479.
 | 0 | Magic `0x41533733534c4f54` (`AS73SLOT` read as big-endian bytes) |
 | 8, 12 | Version 1; slot index, 0 for A and 1 for B |
 | 16, 24 | Generation, nonzero; its bitwise complement |
-| 32, 36 | Extent count, 1..4; flags: bit 0 the autonomous-boot flag ([card boot, stage 4](designs/card-boot.md#stage-4-autonomous-power-on)), other bits zero |
+| 32, 36 | Extent count, 1..6; flags: bit 0 the autonomous-boot flag ([card boot, stage 4](designs/card-boot.md#stage-4-autonomous-power-on)), other bits zero |
 | 40 | Entry address, 4-byte aligned, inside the runtime image |
 | 48..63 | Reserved, zero |
 | 64 + 64*i | Extent i: first sector, byte length, load address, kind, reserved word, SHA-256 |
-| 320..479 | Reserved, zero |
+| 448..479 | Reserved, zero |
 | 480..511 | SHA-256 of bytes 0..479 |
 
-Extent 0 has kind 1 and holds the runtime image. Extents 1..3 have kind 2 and
+Extent 0 has kind 1 and holds the runtime image. Extents 1..5 have kind 2 and
 hold assets, except that at most one of them may have kind 3 and hold the
 [application image area](designs/application-memory-layout.md#application-image-area):
 the image's load segments from `0x80000000`, with zero gaps between them.
@@ -93,7 +93,11 @@ Unused extents are zero. Every used extent must start at or beyond sector
 must lie in `0x41000000..0x47000000`, below the monitor reservation that holds
 the loader; that of a kind 3 extent must lie in `0x80000000..0x100000000`, the
 area of `tools/memory_layout.py`. Within one header, extents may not overlap on
-the card or in memory.
+the card or in memory. Six extents fill the header up to its last 32 reserved
+bytes; the first loaders read four, and a header written for four reads the
+same to both, since its fifth and sixth extents are zero. A radio station's
+slot uses five: the runtime, the session, the radio profile and firmware at
+`0x43000000`, the storage bounds input and the application area.
 
 ## The loader selects the newest verified slot
 
@@ -318,7 +322,7 @@ board and optional grant generation both equal the selected slot generation.
 
 The OS image's armed boot reads WDT0, the redirect words and the FEL flag
 back against this contract before it admits it. A slot has one image and at
-most three further extents: assets, and at most one area extent. [Cold OS preparation](designs/autonomous-card-os.md) combines
+most five further extents: assets, and at most one area extent. [Cold OS preparation](designs/autonomous-card-os.md) combines
 both models in one span at `0x44000000`, preserving their fixed addresses.
 The other two assets are the session and the WAV. `boot-slots.py plan
 --os-session` accepts an unassigned zero-epoch recorded template and binds

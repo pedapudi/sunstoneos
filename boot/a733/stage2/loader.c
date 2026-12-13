@@ -30,7 +30,10 @@
  * not only a boot-once boot (rule 3 of docs/designs/card-boot.md, stage 4).
  * tools/boot-slots.py sets it only for a stop-on-finish image. */
 #define SLOT_FLAG_AUTONOMOUS 1u
-#define SLOT_EXTENTS 4u
+/* Six extents fill the header up to its last 32 reserved bytes: the image, the session, the application area and
+ * three assets, such as a radio station's profile and firmware and one input. A header written for four extents
+ * reads the same, since its unused extents and reserved bytes are zero. */
+#define SLOT_EXTENTS 6u
 #define EXTENT_IMAGE 1u
 #define EXTENT_ASSET 2u
 /* The application image area: the image's load segments from 0x80000000,
@@ -67,7 +70,7 @@ struct slot_header {
     uint32_t count, flags;
     uint64_t entry, reserved0[2];
     struct slot_extent extent[SLOT_EXTENTS];
-    uint8_t reserved1[160], sha256[32]; /* SHA-256 of bytes 0..479. */
+    uint8_t reserved1[32], sha256[32]; /* SHA-256 of bytes 0..479. */
 };
 _Static_assert(sizeof(struct slot_extent) == 64, "slot extent ABI");
 _Static_assert(offsetof(struct slot_header, extent) == 64, "slot header ABI");

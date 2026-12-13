@@ -1,7 +1,6 @@
-/* The entropy stage of the radio service (docs/status/security.md, "CE board probe"): the vendor's non-secure bring-up
- * with a reset-and-gate cycle at admission, a buffer from the unified allocator, one 32-byte TRNG task, and the record.
- * The CE belongs to the radio service under the radio grant (its only user, WPA2 needs the entropy); the stage runs in
- * the radio owner task from os_radio_scan_step when the profile's stage limit is the entropy stage. */
+/* The CE bring-up and unqualified entropy reservoir of the radio service (docs/status/security.md, "CE board probe"):
+ * the vendor's non-secure bring-up with a reset-and-gate cycle at admission, a buffer from the unified allocator, an
+ * initial 32-byte TRNG task, and interrupt-driven reservoir refills for the association and later stages (5 to 8). */
 #include "os.h"
 #include "../board/application.h"
 #include "a733_ce.h"
@@ -12,7 +11,6 @@
 #include "a733_mapping_check.h"
 #include "a733_mmio.h"
 #include "aarch64_device_memory.h"
-#include "os_radio_result.h"
 #include "sunstone_crumb.h"
 #include "sunstone_deadline.h"
 #include "sunstone_stack_callbacks.h"
@@ -20,11 +18,6 @@
 #include <string.h>
 
 struct umem *os_large_umem(void);
-
-/* The record goes out through the radio's descriptor (include/os_radio_result.h); tools/radio_result_channel.py tells it
- * from a radio record by its magic. */
-extern struct os_radio_result_descriptor os_radio_result_descriptor;
-static struct a733_ce_probe_record published __attribute__((aligned(64)));
 
 #define CE_OWNER UINT64_C(0x434550524f4245) /* "CEPROBE" */
 #define STEP_BOUND_US 2000000u
@@ -44,7 +37,6 @@ static struct {
      * first unmapped address of mappings() plus one; bit 8 the clock token was refused. */
     unsigned denied;
     unsigned detail; /* The failing step's own detail for the record, set where the step fails. */
-    unsigned quiet;  /* The bring-up runs for the association stage's entropy: no CE record is published. */
     unsigned retired; /* os_ce_retire_step proved the CE down: nothing more reaches the engine. */
 } ce;
 /* The association stage's reservoir of CE bytes: UNQUALIFIED, for bring-up only (docs/radio-entropy.md). */
@@ -256,22 +248,7 @@ static void op_retain(void *v)
  * 4 handoff) and the negative umem status (bits 11:4). Request and poll: see op_poll. */
 static unsigned op_detail(void *v){(void)v;return ce.detail;}
 
-static void publish(void)
-{
-    if(ce.finished)return;
-    ce.finished=1;
-    if(ce.quiet)return;
-    published=ce.probe.record;
-    clean(&published,sizeof(published));
-    os_radio_result_descriptor.address=(uint64_t)(uintptr_t)&published;
-    os_radio_result_descriptor.bytes=sizeof(published);
-    os_radio_result_descriptor.magic=OS_RADIO_RESULT_MAGIC;
-    clean(&os_radio_result_descriptor,sizeof(os_radio_result_descriptor));
-}
-
-/* Entry points for the grant wiring. start: once, in the owner task, before the first step. step: one bounded step per
- * pass of the owner task. done: 1 once the record is published (success or failure). */
-void os_ce_probe_start(void)
+static void probe_start(void)
 {
     if(ce.started)return;
     ce.started=1;
@@ -287,7 +264,7 @@ void os_ce_probe_start(void)
         .detail=SS_STACK_BIND(a733_ce_probe_ops.detail, op_detail)};
     a733_ce_probe_init(&ce.probe,&ops);
 }
-void os_ce_probe_step(void)
+static void probe_step(void)
 {
     if(!ce.started||ce.finished||ce.retired)return;
     int r=a733_ce_probe_step(&ce.probe);
@@ -300,10 +277,8 @@ void os_ce_probe_step(void)
         else board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|SUNSTONE_CRUMB_FAIL_RETURN,
             ce.probe.record.failure_stage,__builtin_return_address(0));
     }
-    if(r)publish();
+    if(r)ce.finished=1;
 }
-int os_ce_probe_done(void){return ce.finished;}
-int os_ce_probe_failed(void){return ce.finished&&ce.probe.record.failed;}
 
 /* The unqualified entropy source of the association stage. begin: once, in the owner task. step: one bounded step per
  * pass (the bring-up and the one 32-byte task of the probe, then refills of the reservoir). ready: the reservoir holds at
@@ -311,11 +286,11 @@ int os_ce_probe_failed(void){return ce.finished&&ce.probe.record.failed;}
  * zeroed. failed: the engine or a task failed; nothing more is drawn. Health tests are at hardware defaults and nothing
  * here qualifies the source. */
 void os_ce_irq(void){a733_ce_events_irq(&ce.events);}
-void os_ce_entropy_begin(void){ce.quiet=1;os_ce_probe_start();}
+void os_ce_entropy_begin(void){probe_start();}
 void os_ce_entropy_step(void)
 {
     if(!ce.started||pool.failed||ce.retired)return;
-    if(!ce.finished){os_ce_probe_step();if(ce.finished&&ce.probe.record.failed)pool.failed=1;return;}
+    if(!ce.finished){probe_step();if(ce.finished&&ce.probe.record.failed)pool.failed=1;return;}
     if(ce.probe.record.failed)return;
     uint64_t t;
     if(now(&ce,&t)!=1)return;

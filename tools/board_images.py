@@ -501,9 +501,14 @@ def policy(info, args, session=None):
         require(info.get('generic') and not info.get('dma') and args.kind == 'cpu-return',
                 'Resident FEL qualification requires a generic CPU OS image.')
         require(not preserving(args), 'Resident watchdog reset loses DRAM; --preserve-dram is incompatible.')
-        require('os_resident_test_profile' in info.get('symbols', {}) and
-                symbol_bytes(args.image, 'os_resident_test_profile') == struct.pack('<3Q', 0x3154534554525353, 1, 0x5000),
-                'Resident FEL qualification requires the linked stop-on-finish test profile.')
+        # The run must end by itself, so the board returns to FEL: the linked stop-on-finish test profile ends any resident
+        # session at its application's completion, and any OS image ends a session whose run description bounds the
+        # application's run (apps/os/services.c, stops_on_finish). Only a boot-once slot carries its own session.
+        profile = ('os_resident_test_profile' in info.get('symbols', {}) and
+                   symbol_bytes(args.image, 'os_resident_test_profile') == struct.pack('<3Q', 0x3154534554525353, 1, 0x5000))
+        require(profile or (getattr(args, 'boot_once_slot', None) and boot_once_slot(args).get('run_us')),
+                'Resident FEL qualification requires the linked stop-on-finish test profile, or a boot-once slot whose '
+                'session bounds the application\'s run.')
     require(not getattr(args, 'marker_clear_test', False) or approved, '--marker-clear-test requires --approved-by coordinator.')
     if getattr(args, 'rearm_expiry', None):
         recovery = info.get('card_fel_recovery')
@@ -880,6 +885,9 @@ def boot_once_slot(args):
     image, whose SHA-256 must equal the hash of the flat runtime built from the submitted ELF (apps/os/card.py). An image
     with an application image area needs the one kind 3 extent with the area's load address and SHA-256 (flat_area), and
     an image without one needs none. The run then names exactly what the card boots; no byte of the card is read or written.
+    The record's run_us is the application run bound of the slot's session: the plan directory's os-session.bin, the bound
+    copy that tools/boot-slots.py wrote, whose SHA-256 must equal the session extent's (load 0x41f00000). It is None when
+    the manifest has no session extent or the directory no copy.
 
     It first requires a measured watchdog recovery for every stage of the chain (tools/boot_chain.py): a stage that hangs
     with no WDT0 reset leaves the board off USB until the card is removed."""
@@ -919,7 +927,15 @@ def boot_once_slot(args):
     require(named == ([] if area is None else [(area[0], hashlib.sha256(area[1]).hexdigest())]),
             'The slot manifest\'s application area extents %s differ from the submitted image\'s; the card would boot '
             'another application.' % named)
-    return {'manifest_sha256': hashlib.sha256(raw).hexdigest(), 'slot': manifest.get('slot'),
+    session = [e for e in extents if isinstance(e, dict) and e.get('kind') == 2 and e.get('load') == 0x41f00000]
+    copy = path.parent / 'os-session.bin'
+    run_us = None
+    if len(session) == 1 and copy.is_file():
+        bound = copy.read_bytes()
+        require(hashlib.sha256(bound).hexdigest() == session[0].get('sha256'),
+                'The plan directory\'s os-session.bin differs from the slot manifest\'s session extent.')
+        run_us = card.host.decode_run(card.host.session_decode(bound)['extents'])['run_us']
+    return {'manifest_sha256': hashlib.sha256(raw).hexdigest(), 'slot': manifest.get('slot'), 'run_us': run_us,
             'generation': manifest.get('generation'), 'entry': manifest.get('entry'),
             'runtime_sha256': digest, 'runtime_bytes': len(flat),
             'extents': [{k: e.get(k) for k in ('name', 'kind', 'load', 'bytes', 'sha256')} for e in extents]}

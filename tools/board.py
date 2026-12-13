@@ -1505,7 +1505,9 @@ def boot_once_deadline(session_seconds, measure=None):
     start_s: the software reset request's bound; the reset enters the gate's cold path.
     gate_watchdog_s: the gate's 16 s WDT0 bounds boot0, DRAM training and the package load up to the stage-2 monitor.
     slot_load_s: the monitor restarts WDT0 while it loads the slot; the loader's whole-load bound.
-    resident_session_s: the image's declared session duration (its watchdog marker), the bound the resident lifetime uses.
+    resident_session_s: the image's declared session duration (its watchdog marker), the bound the resident lifetime uses,
+    plus the application run bound of the slot's session when it has one (the run starts after the image's start-up and
+    ends the session, apps/os/services.c stops_on_finish).
     final_watchdog_s: the image stops renewing and the gate's 0xb1 arming expires, 16 s nominal after the last restart;
     the board measured 16.97 to 18.17 s, which the margin covers.
     margin_s: FEL re-enumeration after the final reset.
@@ -1775,8 +1777,9 @@ def run_image(args, backend=Live):
                 if boot_slot is not None:
                     # The card boots instead of an upload: nothing is launched, no DRAM is brought up, the board is away.
                     result['dram_mode'] = 'sram-only'
-                    timed('boot-once', lambda: owner.boot_once(info['watchdog']['session_seconds'],
-                                                               getattr(args, 'boot_once_measure', None)))
+                    # A slot session that bounds the application's run extends the image's declared session by that bound.
+                    session_seconds = info['watchdog']['session_seconds'] + -(-(boot_slot.get('run_us') or 0) // 1000000)
+                    timed('boot-once', lambda: owner.boot_once(session_seconds, getattr(args, 'boot_once_measure', None)))
                     boot = result['boot_once'] = owner.record['boot_once']
                     result.update(outcome='watchdog-reset', dram_lost=True, rom_returned=True, expected_reset=boot['passed'])
                     if not boot['passed']:

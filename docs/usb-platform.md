@@ -282,3 +282,18 @@ separates no-access metadata BUSY from I/O failure. It retries only polls withou
 a successful write; partial write/reset state stays retained. Focused software
 checks pass. The corrected image remains physically unqualified and requires
 fresh admission after the failed lifetime's cold recovery.
+
+## Open work: a USB0 device session on the control profile
+
+No OS session yet grants the USB0 device. A session that does would stop in
+the supply check on both boards: the control profile of
+`tools/session-facts.json` gives DCDC9 1.2 V and ELDO6 0.9 V, and the boards
+are programmed at handoff to 1.24 V and 0.8 V. The `usb-host` profile already
+cites those programmed values (register `0x1a` = `0xc8` and `0x3f` = `0x0c`,
+docs/power.md), and on port 3-1 the first USB host run with the control
+values stopped in the SUPPLY phase (entry `1796754875879109206-38965e28`). The
+USB platform compares each rail exactly and writes none. A device-mode session
+needs the control profile's two values corrected to the programmed ones, or a
+device profile that takes the `usb-host` supply words. The bench card image
+does not need USB0: it returns through its SSH service
+([card boot, open work](designs/card-boot.md#open-work)).

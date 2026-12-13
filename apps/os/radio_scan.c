@@ -71,20 +71,6 @@ static void publish(struct board_radio *r)
 void os_radio_scan_step(struct board_radio *r, int result)
 {
     unsigned current = atomic_load_explicit(&state, memory_order_acquire);
-    if (r->config.entropy_only) {
-        if(os_radio_quiesce_requested()){
-            if(result==BOARD_RADIO_RETAINED||result==BOARD_RADIO_INVALID)
-                publish_state(FAILED);
-            return;
-        }
-        /* The CE entropy stage replaces the radio's own work: no platform poll, no shutdown to do. */
-        if (current == RUNNING) {
-            os_ce_probe_start();
-            os_ce_probe_step();
-            if (os_ce_probe_done()) publish_state(os_ce_probe_failed() ? FAILED : DOWN);
-        }
-        return;
-    }
     const struct a733_radio_report *seen = board_radio_report(r);
 #ifdef SUNSTONE_SYSINFO_NET
     os_observe_wifi(r->stage, result == BOARD_RADIO_DOWN ? AIC8800_WIFI_LINK_DOWN : r->session.wifi.link,
