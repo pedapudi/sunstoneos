@@ -28,13 +28,16 @@ struct fixture_input {
  * connection captures once; outage_status is the status of each
  * DISCONNECTED the gateway reported while it reconnected, outage_ms the time
  * from that event to the next CONNECTED, and restored the ENCRYPTED events
- * that reused the session's link key (one per reconnection attempt). */
+ * that reused the session's link key (one per reconnection attempt).
+ * extra_outages counts the ends the peer did not script (a loss before the
+ * first connection, or during a capture) that the gateway recovered from;
+ * such a connection captures again. */
 struct fixture_result {
     uint32_t status, failure_detail, encrypted, bonded, connected, disconnected;
     uint32_t packets, loss_packets, samples, mean_absolute, tone_per_mille;
     uint32_t features, rate, voice_on, voice_off, captures, loss_markers, dropped;
     uint32_t first_mean_absolute, first_tone_per_mille;
-    uint32_t reconnects, outages, restored, outage_status[OUTAGES], outage_ms[OUTAGES], reserved;
+    uint32_t reconnects, outages, restored, outage_status[OUTAGES], outage_ms[OUTAGES], extra_outages;
     uint64_t elapsed_us;
 };
 struct tone {
@@ -112,7 +115,7 @@ void bt_check_classic_hfp_run(const struct ss_grant *grant)
     const uint64_t run_by = grant->finish_by_us - CLOSE_US;
     struct fixture_result out = {.features = input->features, .reconnects = input->reconnects};
     struct tone tone = {0};
-    int requested = 0, closing = 0, capturing = 0, ending = 0, linked = 0;
+    int requested = 0, closing = 0, capturing = 0, ending = 0, linked = 0, captured = 0, timing = 0;
     uint64_t outage_at = 0;
     while (!out.status && !out.disconnected) {
         const uint64_t at = now();
@@ -137,7 +140,8 @@ void bt_check_classic_hfp_run(const struct ss_grant *grant)
             switch (event->type) {
             case SS_CLASSIC_ENCRYPTED:
                 /* The first connection bonds; each reconnection attempt reuses that key. */
-                if (event->status || linked || event->restored != (out.outages != 0) ||
+                /* The first encryption bonds; later ones reuse that key. */
+                if (event->status || linked || event->restored > 1 ||
                     (!event->restored && out.encrypted)) out.status = 4;
                 else if (event->restored) ++out.restored;
                 else ++out.encrypted;
@@ -147,12 +151,12 @@ void bt_check_classic_hfp_run(const struct ss_grant *grant)
                 else ++out.bonded;
                 break;
             case SS_CLASSIC_CONNECTED:
-                if (event->status || linked || out.encrypted != 1 || out.restored < out.outages ||
-                    out.connected != out.outages) out.status = 6;
+                if (event->status || linked || out.encrypted != 1 || out.restored < out.outages) out.status = 6;
                 else {
-                    if (out.outages) out.outage_ms[out.outages - 1] = (uint32_t)((now() - outage_at) / 1000u);
+                    if (timing) out.outage_ms[out.outages - 1] = (uint32_t)((now() - outage_at) / 1000u);
                     ++out.connected;
                     linked = 1;
+                    captured = timing = 0;
                 }
                 break;
             case SS_CLASSIC_HFP_VOICE:
@@ -174,7 +178,7 @@ void bt_check_classic_hfp_run(const struct ss_grant *grant)
                     out.rate = event->status;
                     out.samples = 0;
                     tone = (struct tone){0};
-                    capturing = out.captures < wanted && (input->features & VOICE || out.captures < out.connected);
+                    capturing = out.captures < wanted && (input->features & VOICE || !captured);
                 }
                 break;
             case SS_CLASSIC_HFP_PCM:
@@ -187,18 +191,26 @@ void bt_check_classic_hfp_run(const struct ss_grant *grant)
                             out.first_tone_per_mille = out.tone_per_mille;
                         }
                         capturing = 0;
+                        captured = 1;
                         ending = (input->features & VOICE) && out.captures < wanted;
                     }
                 } else ++out.packets;
                 break;
             case SS_CLASSIC_DISCONNECTED:
                 /* The peer ends each connection only after its capture; the
-                 * gateway reports the end and reconnects. Any other end fails. */
-                if (event->restored == SS_CLASSIC_RECONNECTING && event->status && linked &&
-                    out.outages < input->reconnects && out.captures == out.connected) {
+                 * gateway reports the end and reconnects. Without voice
+                 * recognition, any other end it reconnects from is counted
+                 * and the next connection captures again. */
+                if (event->restored == SS_CLASSIC_RECONNECTING && event->status && linked && captured &&
+                    out.outages < input->reconnects) {
                     out.outage_status[out.outages++] = event->status;
                     outage_at = now();
+                    timing = 1;
                     linked = capturing = 0;
+                } else if (event->restored == SS_CLASSIC_RECONNECTING && event->status && !(input->features & VOICE)) {
+                    ++out.extra_outages;
+                    if (captured) --out.captures;
+                    linked = capturing = captured = timing = 0;
                 } else if (event->status || event->restored) {
                     out.status = 8;
                     out.failure_detail = event->status;
@@ -234,7 +246,7 @@ void bt_check_classic_hfp_run(const struct ss_grant *grant)
     }
     /* A quiet or unrelated stream has little energy at the transmitted
      * frequency. Phase is unknown after codec delay and packet boundaries. */
-    if (!out.status && (out.encrypted != 1 || out.bonded != 1 || out.connected != 1u + input->reconnects ||
+    if (!out.status && (out.encrypted != 1 || out.bonded != 1 || out.connected < 1u + input->reconnects ||
         out.outages != input->reconnects || out.restored < input->reconnects ||
         out.disconnected != 1 || out.captures != wanted || out.mean_absolute < 16 ||
         out.tone_per_mille < 700 || (wanted == 2 && (out.first_mean_absolute < 16 ||

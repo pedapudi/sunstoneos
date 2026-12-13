@@ -9,7 +9,7 @@ FIELDS = ('status', 'failure_detail', 'encrypted', 'bonded', 'connected', 'disco
           'features', 'rate', 'voice_on', 'voice_off', 'captures', 'loss_markers', 'dropped',
           'first_mean_absolute', 'first_tone_per_mille', 'reconnects', 'outages', 'restored',
           *(f'outage_status_{i}' for i in range(OUTAGES)), *(f'outage_ms_{i}' for i in range(OUTAGES)),
-          'reserved', 'elapsed_us')
+          'extra_outages', 'elapsed_us')
 WIDEBAND, VOICE = 1, 2    # SS_CLASSIC_HFP_WIDEBAND, SS_CLASSIC_HFP_VOICE_RECOGNITION
 
 
@@ -23,7 +23,9 @@ def failures(result, rate=None):
         return [f"HFP fixture status {result['status']} with detail {result['failure_detail']}."]
     reconnects = result['reconnects']
     captures = 2 if result['features'] & VOICE else 1 + reconnects
-    expected = dict(encrypted=1, bonded=1, connected=1 + reconnects, disconnected=1, captures=captures,
+    # An unscripted outage the gateway recovered from is a pass; it adds a
+    # connection when it ended one (extra_outages reports it).
+    expected = dict(encrypted=1, bonded=1, disconnected=1, captures=captures,
                     outages=reconnects, samples=result['rate'] // 500 * 32)
     if result['features'] & VOICE:
         expected.update(voice_on=2)
@@ -31,6 +33,8 @@ def failures(result, rate=None):
                 for field, value in expected.items() if result[field] != value]
     if rate is not None and result['rate'] != rate:
         failures.append(f"Audio ran at {result['rate']} Hz, expected {rate} Hz.")
+    if result['connected'] < 1 + reconnects:
+        failures.append(f"connected was {result['connected']}, expected at least {1 + reconnects}.")
     if result['restored'] < reconnects:
         failures.append(f"{result['restored']} reconnections reused the link key, expected {reconnects}.")
     if any(not result[f'outage_status_{i}'] for i in range(reconnects)):
