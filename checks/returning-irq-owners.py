@@ -29,7 +29,8 @@ from unicorn.arm64_const import UC_ARM64_REG_LR, UC_ARM64_REG_PC, UC_ARM64_REG_S
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'checks'))
-from harness import Image, machine, save  # noqa: E402
+from elftools.elf.elffile import ELFFile  # noqa: E402
+from harness import load_segments, machine, map_segments, save  # noqa: E402
 
 GATE_RUNS = [['--output', '{output}', '--image', '{elf:ret-g2d}', '--image', '{elf:ret-vdec}', '--image', '{elf:ret-venc}', '--image', '{elf:ret-rtc}',
               '--image', '{elf:ret-serial}', '--image', '{elf:ret-gpu}', '--image', '{elf:ret-npu-load}',
@@ -75,27 +76,34 @@ def load(name, path):
 placement = load('returning_irq_placement', ROOT/'checks/service-placement.py')
 
 
-def refused_in_return(image, grant):
-    """Run the image's os_composition_refused(grant, A733_LIFETIME_RETURN); nonzero is the refusing row plus one."""
-    u = machine()
-    mapped = []
-    for at, data in image.parts:
-        if not data:
-            continue
-        low, high = at & ~0xfff, (at + len(data) + 0xfff) & ~0xfff
-        for page in range(low, high, 0x1000):
-            if page not in mapped:
-                u.mem_map(page, 0x1000)
-                mapped.append(page)
-        u.mem_write(at, data)
-    u.mem_map(SENTINEL, 0x10000)
-    u.reg_write(UC_ARM64_REG_SP, SENTINEL + 0x8000)
-    u.reg_write(UC_ARM64_REG_LR, SENTINEL)
-    u.reg_write(UC_ARM64_REG_W0, grant)
-    u.reg_write(UC_ARM64_REG_W1, A733_LIFETIME_RETURN)
-    u.emu_start(image.address('os_composition_refused'), SENTINEL, count=100000)
-    assert u.reg_read(UC_ARM64_REG_PC) == SENTINEL, 'os_composition_refused did not return'
-    return u.reg_read(UC_ARM64_REG_W0)
+class Linked:
+    """The image's load segments in one emulated machine, and the address of its os_composition_refused (symbol table
+    only: the function is pure and the check needs no type information)."""
+
+    def __init__(self, path):
+        with open(path, 'rb') as stream:
+            elf = ELFFile(stream)
+            segments = load_segments(elf)
+            found = {int(s['st_value']) for s in elf.get_section_by_name('.symtab').iter_symbols()
+                     if s.name == 'os_composition_refused'} - {0}
+        assert len(found) == 1, ('os_composition_refused', path, found)
+        self.entry = found.pop()
+        self.machine = machine()
+        map_segments(self.machine, segments, extra=((SENTINEL, 0x10000),))
+        self.rows = {}
+
+    def refused_in_return(self, grant):
+        """Run the image's os_composition_refused(grant, A733_LIFETIME_RETURN); nonzero is the refusing row plus one."""
+        if grant not in self.rows:
+            u = self.machine
+            u.reg_write(UC_ARM64_REG_SP, SENTINEL + 0x8000)
+            u.reg_write(UC_ARM64_REG_LR, SENTINEL)
+            u.reg_write(UC_ARM64_REG_W0, grant)
+            u.reg_write(UC_ARM64_REG_W1, A733_LIFETIME_RETURN)
+            u.emu_start(self.entry, SENTINEL, count=100000)
+            assert u.reg_read(UC_ARM64_REG_PC) == SENTINEL, 'os_composition_refused did not return'
+            self.rows[grant] = u.reg_read(UC_ARM64_REG_W0)
+        return self.rows[grant]
 
 
 def refusals(image, routes, held=HELD):
@@ -108,7 +116,7 @@ def refusals(image, routes, held=HELD):
                 out.append('INTID %d reaches %s without the return keeping its level (apps/os/cpu-return-spi.c)' % (intid, handler))
         elif handler in GRANTED:
             name, where = GRANTED[handler]
-            row = refused_in_return(image, GRANT[name])
+            row = image.refused_in_return(GRANT[name])
             if row:
                 out.append('INTID %d reaches %s, whose owner needs the %s grant (%s); the returning lifetime refuses it '
                            '(refused_compositions row %d)' % (intid, handler, name, where, row - 1))
@@ -125,7 +133,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     rows = []
     for path in args.image:
-        image = Image(path, set())
+        image = Linked(path)
         routes = placement.routes(path)
         found = refusals(image, routes)
         assert not found, '%s: %s' % (path, '; '.join(found))
