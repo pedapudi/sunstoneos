@@ -89,13 +89,15 @@ class AliasModel(ledger.Model):
         self.u.mem_write(ledger.ALIAS, seed['a733_cached_el1_l1'])
         self.u.mem_write(ledger.ALIAS + PAGE, seed['a733_cached_el1_l2'])
         self.u.mem_write(ledger.ALIAS + 2 * PAGE, seed['a733_cached_usb_el1_l3'])
-        self.table_regions.append((ledger.ALIAS + 2 * PAGE, ledger.ALIAS + (2 + ALIAS_PAGES) * PAGE))
+        self.table_region(ledger.ALIAS + 2 * PAGE, ledger.ALIAS + (2 + ALIAS_PAGES) * PAGE)
         area = seed.get('a733_cached_el1_area_l2')
         if area:
             alias = ledger.ALIAS + ledger.BLOCK - len(area)
             self.u.mem_map(alias, len(area))
             self.u.mem_write(alias, area)
-            self.table_regions.append((alias, alias + len(area)))
+            self.table_region(alias, alias + len(area))
+        for word in (self.alias_bound, self.pool_published):
+            self.watch(word, word + 8)
         harness.hook_addresses(self.u, [self.alias_entry, self.owner_entry], self.code)
         immediate_masks = harness.instruction_sites(image.parts, lambda word:
             word & 0xfffff0ff in (0xd50340df, 0xd50340ff))

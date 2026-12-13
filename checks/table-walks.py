@@ -47,6 +47,8 @@ class PublicationModel(LEDGER.Model):
         self.active_address = image.address('os_space_active')
         self.dirty, self.cleaned = set(), set()
         self.trace = dict(stores=0, maintenance=0, published=False, barrier=None)
+        self.watch(self.arena, self.arena + 13 * 4096)
+        self.watch(self.active_address, self.active_address + 8)
         self.allocation, self.allocation_returns = None, set()
         harness.hook_addresses(self.u, [image.address('umem_alloc')], self.allocate)
         # Peripheral memory admission is outside this case. The ledger,
