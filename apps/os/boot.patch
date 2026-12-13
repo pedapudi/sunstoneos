@@ -1,6 +1,6 @@
 --- boot.c
 +++ boot-os.c
-@@ -2,7 +2,15 @@
+@@ -2,8 +2,17 @@
  #include "a733_device_memory_layout.h"
  #endif
  #include "cached.h"
@@ -14,9 +14,11 @@
  #include "session.h"
 +#include "irq_table.h"
  #include "a733_cpu_continue.h"
++#include "a733_card_fel_gate.h"
  #include <stddef.h>
  static struct a733_smp_contract admission __attribute__((section(".bss.a733_smp_monitor")));
-@@ -17,16 +25,41 @@
+ static struct a733_cpu_start power[7] __attribute__((section(".bss.a733_smp_monitor")));
+@@ -17,16 +26,73 @@
  }
  static uint32_t read32(uintptr_t a) {barrier();uint32_t v=*(volatile uint32_t *)a;barrier();return v;}
  static void write32(uintptr_t a,uint32_t v) {barrier();*(volatile uint32_t *)a=v;barrier();}
@@ -27,6 +29,37 @@
 +{
 +    const unsigned word=*(volatile unsigned *)&a733_smp_lifetime;
 +    return word==A733_LIFETIME_RETURN||(!word&&admission.magic==A733_OS_RETURN_CONTRACT_MAGIC);
++}
++/* The resident stop's reset ending (power-plan D1 and D3; os_stop_supervise in apps/os/cpu-return.c), on core 0 with
++ * cores 1-7 parked at EL1 and the EL3_STOP crumb in LAST. GP2 names where the next boot goes: boot-once runs the card
++ * again (a reboot); the boot ROM's FEL request returns to the USB loader (reboot usb, the session deadline, a CRITICAL
++ * reading). The reset is the stage-2 loader's (boot/a733/stage2/loader.c system_reset): with WDT0 disarmed first, as
++ * the manual asks of WDT_SRST_REG (A733 manual 8.3.6.3), and the ROM redirect words cleared, since the gate refuses a
++ * nonzero one. If the board still runs 100 ms later the reset did not happen: GP2 is cleared, so the gate takes its warm
++ * path and keeps LAST, and WDT0 is armed again in the gate's order (output, configuration, mode, restart), the arming
++ * the board has shown to expire. */
++static void resident_reset(unsigned target)
++{
++    /* The record's other words, where no failure (FAULT) or result (ELR 'RSLT') holds them: the owners that faulted or
++     * overran, the radio's state and the 'STOP' marker (apps/os/cpu-return.h). */
++    const uintptr_t rtc=SUNSTONE_CRUMB_RTC;
++    const volatile struct os_stop_record *record=&os_stop_record;
++    if(record->magic==OS_STOP_RECORD_MAGIC&&!read32(rtc+SUNSTONE_CRUMB_FAULT)&&
++       read32(rtc+SUNSTONE_CRUMB_ELR)!=SUNSTONE_CRUMB_RESULT_MAGIC){
++        write32(rtc+SUNSTONE_CRUMB_ESR,record->faulted);write32(rtc+SUNSTONE_CRUMB_FAR,record->radio);
++        write32(rtc+SUNSTONE_CRUMB_ELR,OS_STOP_RECORD_MAGIC);
++    }
++    const uintptr_t gp2=rtc+0x108u;
++    write32(gp2,target==OS_STOP_REBOOT?A733_CARD_FEL_BOOT_ONCE:UINT32_C(0x5aa5a55a));
++    static const uintptr_t redirect[]={0x070501c0,0x070501c4,0x070501d4};
++    for(unsigned i=0;i<3;++i)if(read32(redirect[i]))write32(redirect[i],0);
++    write32(0x02050014,0x16aa0000u);
++    write32(0x02050008,0x16aa0001u);
++    const uint64_t from=a733_smp_counter();
++    while(a733_smp_counter()-from<A733_SMP_COUNTER_HZ/10u){}
++    write32(gp2,0);
++    write32(0x02050018,0x16aa0002u);write32(0x02050010,0x16aa0001u);
++    write32(0x02050014,0x16aa00b1u);write32(SUNSTONE_CRUMB_WDT_RESTART,0x14afu);
 +}
  _Noreturn void a733_smp_stop(unsigned status,uint64_t detail)
  {
@@ -53,6 +86,7 @@
 +    if(ret&&(read32(0x02050014)&0xffff)==SUNSTONE_CRUMB_WATCHDOG_MODE){
 +        write32(0x02050014,0x16aa0001u);write32(SUNSTONE_CRUMB_WDT_RESTART,0x14afu);
 +    }
++    if(a733_smp_lifetime==A733_LIFETIME_RESIDENT&&status==OS_STOP_STATUS)resident_reset((unsigned)detail&7u);
      for(;;)__asm__ volatile("wfe");
  }
 +/* A breadcrumb of the returning lifetime, after admission wrote the word. */
@@ -60,7 +94,7 @@
  static int boot_state(void)
  {
      uint64_t el,mpidr,sctlr;unsigned core;
-@@ -74,17 +107,46 @@
+@@ -74,17 +140,46 @@
      uint64_t *out=(uint64_t *)&admission;
      for(unsigned i=0;i<sizeof(admission)/8;++i)out[i]=in[i];
      barrier();
@@ -111,7 +145,9 @@
      RESULT->generation=admission.generation;RESULT->start_counter=a733_smp_counter();
      RESULT->status=UINT64_MAX;RESULT->stage=1;
      extern int board_session_prepare(const struct a733_smp_contract *);
-@@ -96,7 +158,13 @@
+@@ -94,9 +189,15 @@
+     #endif
+     extern int board_identity_prepare(uint64_t);
      if(!board_identity_prepare(admission.startup_deadline))a733_smp_stop(3,0x30a);
 -    if(a733_cpu_coherence_publish(A733_STORAGE_SESSION_ADDRESS,4096,admission.startup_deadline)!=1)
 +    if(a733_cpu_coherence_publish(A733_STORAGE_SESSION_ADDRESS,admission.reserved[1],admission.startup_deadline)!=1)
@@ -126,7 +162,7 @@
      /* GICv3 security/routing sequence follows the existing EL3 monitor. */
      uint32_t ctlr=read32(0x03400000),banks=(read32(0x03400004)&31)+1;
      if(ctlr&(1u<<6))a733_smp_stop(2,2);
-@@ -108,22 +176,37 @@
+@@ -108,22 +209,37 @@
      for(unsigned i=1;i<banks;++i)write32(0x03400180+i*4,UINT32_MAX);
      wait_clear(0x03400000,1u<<31);
      write32(0x03400000,(ctlr&~7u)|0x30);wait_clear(0x03400000,1u<<31);

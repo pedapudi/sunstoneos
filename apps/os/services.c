@@ -67,7 +67,7 @@ static unsigned stale_reason;
 static uint64_t stale_age_us;
 /* As os_services_healthy; *first is the first stale service, or else the
  * first silent one. */
-static int services_state(uint64_t now,unsigned *first)
+static int services_watched(uint64_t now,unsigned *first,unsigned watched)
 {
     int pending=0;
     /* The supervisor is the sole reader. The admitted session is sealed for
@@ -88,7 +88,7 @@ static int services_state(uint64_t now,unsigned *first)
     for(unsigned i=0;i<OS_SERVICES;++i){
         /* main.c creates these three tasks only for host workloads. Keep
          * their stable service IDs without demanding reports from absent tasks. */
-        if(!(required&(1u<<i)))continue;
+        if(!(required&watched&(1u<<i)))continue;
         if(i==OS_SERVICE_APPLICATION&&(!ss_application.main||os_application_finished()))continue;
         const uint64_t window=i==OS_SERVICE_APPLICATION?os_application_window_us:os_services[i].window_us;
         /* The finite caller publishes only after actual local stop. Its
@@ -133,6 +133,8 @@ static int services_state(uint64_t now,unsigned *first)
     }
     return pending?-1:1;
 }
+/* Every required service (the session's set). */
+static int services_state(uint64_t now,unsigned *first){return services_watched(now,first,~0u);}
 /* The application's supervision window (ss_progress_window); its row of os_services names it. */
 uint64_t os_application_window_us=1000000;
 int os_services_healthy(uint64_t now)
@@ -208,28 +210,61 @@ uint64_t board_resident_stop_record(void)
     const uint64_t ms=stale_age_us/1000;
     return value|(uint64_t)((uint32_t)(stale_reason&15u)<<28|(uint32_t)(ms<0xfffffffu?ms:0xfffffffu))<<32;
 }
-/* Supervising task only. */
-int board_resident_renew(void *supervisor,uint64_t first_expiry)
+/* Supervising task only: renewal while the watched services report within their windows. 1 renewed or not yet due, 0
+ * refused, -1 a watched service has not reported yet; *first names the service behind 0 or -1. */
+static int renew(void *supervisor,uint64_t now,unsigned watched,unsigned *first)
 {
     static uint64_t renewed;
-    uint64_t ticks=a733_smp_counter(),now=ticks/24;
-    unsigned first=0;
 #ifdef SUNSTONE_A733_FAULT_PAGE
     /* A core in the EL3 fault handler has marked its byte; that core may be
      * parked with services that still report. One relaxed load: the byte is
      * the only datum, and the next 20 ms pass sees a later store. */
     if(__atomic_load_n(&a733_fault_pending,__ATOMIC_RELAXED))return 0;
 #endif
-    int healthy=services_state(now,&first);
-    /* Services start after the supervisor's first pass. Until each has
-     * reported once, renewal waits and the loader's first expiry bounds
-     * startup. Records never return to zero, so this precedes any renewal. */
-    if(healthy<0){if(ticks<first_expiry)return 1;stop_detail=first+1;return 0;}
-    if(!healthy){stop_detail=first+1;return 0;}
-    /* Completion ends the session only after selected services report.
-     * Application failures and a refusal before this call keep their records. */
-    if(stops_on_finish()&&os_application_succeeded()){completion_stop=1;return 0;}
+    /* services_state names a service only when one is stale or silent; a fault byte or a failed reload names none. */
+    const int healthy=services_watched(now,first,watched);
+    if(healthy!=1)return healthy;
     if(renewed&&now-renewed<OS_RENEW_US)return 1;
     if(os_watchdog_reload(supervisor)!=1)return 0;
     renewed=now;return 1;
+}
+/* apps/os/cpu-return.c, linked in every OS image. Weak: the host models of this supervisor link no stop. */
+extern int os_stop_deadline_request(void) __attribute__((weak));
+/* Supervising task only. */
+int board_resident_renew(void *supervisor,uint64_t first_expiry)
+{
+    const uint64_t ticks=a733_smp_counter(),now=ticks/24;
+    unsigned first=OS_SERVICES;
+    const int r=renew(supervisor,now,~0u,&first);
+    /* Services start after the supervisor's first pass. Until each has
+     * reported once, renewal waits and the loader's first expiry bounds
+     * startup. Records never return to zero, so this precedes any renewal. */
+    if(r<0&&ticks<first_expiry)return 1;
+    if(r!=1){if(first<OS_SERVICES)stop_detail=first+1;return 0;}
+    /* A bounded session (its application has a finish time) ends through the stop routine (power-plan D2), once the
+     * selected services report: when its application finishes, or one application window before the finish time, so
+     * the application, told by ss_stop_requested, finishes inside the window it declared before the finish time fails
+     * it; at the finish time itself when the run is no longer than the window, so the run is not cut short before it
+     * starts. The finish time is published as the run starts (apps/os/application.c), which this pass first sees within
+     * one supervisor period. */
+    static uint64_t run_seen;
+    const uint64_t finish=os_application_finish_by_us(),window=os_application_window_us;
+    if(finish&&!run_seen)run_seen=now;
+    const uint64_t stop_at=!finish?0:finish>window&&finish-window>run_seen?finish-window:finish;
+    if(stops_on_finish()&&(os_application_succeeded()||(stop_at&&now>=stop_at))&&os_stop_deadline_request)
+        (void)os_stop_deadline_request();
+    return 1;
+}
+/* Supervising task only, in a halt's quiet state (apps/os/cpu-return.c): the owners a halt keeps are the PMIC, USB0 and
+ * thermal monitoring; every other service has stopped and reports nothing. Renewal follows those three exactly as
+ * board_resident_renew follows the session's set, so a halted board whose USB0 or thermal owner stops is reset. */
+/* BOARD_SERVICE_PMIC and BOARD_SERVICE_USB0 (apps/board/application.h, checked by apps/os/start.c), and thermal. */
+#define HALT_SERVICES ((1u<<0)|(1u<<1)|(1u<<OS_SERVICE_THERMAL))
+int board_resident_halt_renew(void *supervisor)
+{
+    unsigned first=OS_SERVICES;
+    const int r=renew(supervisor,a733_smp_counter()/24,
+        HALT_SERVICES,&first);
+    if(r!=1){if(first<OS_SERVICES)stop_detail=first+1;return 0;}
+    return 1;
 }

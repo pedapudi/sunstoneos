@@ -20,7 +20,7 @@
      // All fatal paths converge here without using an EL1 stack or RAM.
      // Ordinary NS WB memory is safe only after every EL3 context adopted it.
      mrs x3, sctlr_el3
-@@ -415,6 +423,58 @@
+@@ -415,6 +423,62 @@
      add x5, x5, #128
      subs x6, x6, #1
      b.ne .Lstorage_adopted
@@ -29,7 +29,9 @@
 +    // the checks above proved this core's EL3 identity map; the success SMC
 +    // left earlier. x20 is 4 for an exception, as in the report. Uses x2-x7.
 +    // Returning and resident faults survive reset. The resident supervisor's
-+    // deliberate status-5 SMC is a stop record, not an exception record.
++    // deliberate status-5 SMC and the resident stop's status-6 reset ending
++    // (apps/os/cpu-return.c os_stop_supervise) are stop records, not
++    // exception records.
 +    cmp w9, #OS_LIFETIME_RETURN_WORD
 +    b.eq .Lcrumb_fault_lifetime
 +    cmp w9, #OS_LIFETIME_RESIDENT_WORD
@@ -37,7 +39,9 @@
 +    mrs x3, esr_el3
 +    lsr x4, x3, #26
 +    cmp x4, #0x17
-+    ccmp x20, #5, #0, eq
++    b.ne .Lcrumb_fault_lifetime
++    cmp x20, #5
++    ccmp x20, #6, #4, ne
 +    b.eq .Lcrumb_fault_done
 +.Lcrumb_fault_lifetime:
 +    mrs x3, esr_el3
@@ -79,7 +83,7 @@
      // Use this core's reserved Secure Device stack regardless of the fault's SP.
      adrp x3, a733_cpu_entry_stacks
      add x3, x3, :lo12:a733_cpu_entry_stacks
-@@ -514,14 +574,159 @@
+@@ -514,14 +578,159 @@
      stp x0, x1, [sp, #-16]!
      mrs x0, esr_el1
      and x0, x0, #0xffff

@@ -18,6 +18,7 @@
 #include "cached.h"
 #include <string.h>
 #include "npu.h"
+#include "a733_mmio.h"
 /* The host arms WDT0 in this mode before launch, waits for the session
  * length plus one interval, and reads the breadcrumbs at this address after a
  * watchdog reset (apps/os/cpu-return-host.py). Version 3: the session carries
@@ -28,6 +29,10 @@ __attribute__((used,retain)) const uint64_t os_cpu_return_watchdog[5]={
 };
 static atomic_uint closing,thermal_done,pmic_done,ready;
 static atomic_uint_fast64_t return_since_us;
+/* A resident stop: its target (os_stop_request), the deadline of the class being stepped (0 in a halt's quiet state),
+ * the secondary cores parked (1 << core) and the halt's quiet state. */
+static atomic_uint target,parked,halted;
+static atomic_uint_fast64_t stop_deadline;
 /* Failure return (docs/designs/failure-return.md). failing: a failure claimed
  * the return, so the same stop sequence runs as for success and the first
  * failure leaves with it. prefail: that failure came before the scheduler
@@ -75,6 +80,7 @@ uint64_t os_cpu_return_cutoff(void)
 {return (board.session.deadline_us-OS_CPU_RETURN_RESERVE_US)*24;}
 uint64_t os_stop_deadline_us(void)
 {
+    if(!os_returning())return atomic_load_explicit(&stop_deadline,memory_order_acquire);
     uint64_t since=atomic_load_explicit(&return_since_us,memory_order_acquire);
     if(!since||board.session.deadline_us<=10000)return 0;
     uint64_t limit=since+OS_FAILURE_RETURN_US,session=board.session.deadline_us-10000;
@@ -90,6 +96,44 @@ static int return_pin_now(void *context,uint64_t *now)
     return !deadline||*now<deadline;
 }
 int os_stop_requested(void){return atomic_load_explicit(&closing,memory_order_acquire);}
+enum os_stop_target os_stop_target(void)
+{
+    if(!os_stop_requested())return OS_STOP_NONE;
+    if(os_returning())return OS_STOP_RETURN;
+    return (enum os_stop_target)atomic_load_explicit(&target,memory_order_acquire);
+}
+/* The thermal owner at a CRITICAL reading (apps/os/thermal.c): the reading starts a stop, the resident lifetime's
+ * recorded as thermal or the returning lifetime's failure return, and 1 means the thermal task, the CPU clock owner's
+ * only caller, is to keep stepping that owner until its close is done. 0 with no CPU clock grant, a close already done,
+ * or no stop running: the thermal fault then ends the session as before. */
+int os_stop_critical(uint32_t site,uint32_t value,const void *caller)
+{
+    const int stopping=os_returning()?os_cpu_return_owner_failure(site,value,caller):os_stop_request(OS_STOP_THERMAL);
+    return os_granted(OS_GRANT_CPU_CLOCK)&&!os_cpu_return_clock_done()&&(stopping||os_stop_requested());
+}
+int os_stop_deadline_request(void){return os_stop_request(OS_STOP_DEADLINE);}
+int os_stop_resident(void){return !os_returning()&&atomic_load_explicit(&target,memory_order_acquire)!=OS_STOP_NONE;}
+int os_stop_halted(void){return atomic_load_explicit(&halted,memory_order_acquire);}
+int os_stop_request(enum os_stop_target t)
+{
+    /* The resident lifetime only: the returning lifetime has its own stop, and the supervised lifetime's supervisor steps
+     * none (apps/os/main.patch supervise). */
+    if(board_session_lifetime()!=A733_LIFETIME_RESIDENT||t<OS_STOP_REBOOT||t>OS_STOP_HALT)return 0;
+    /* The target first, then the stop: a reader that sees closing (os_stop_target) sees its target. In a resident
+     * session nothing else sets closing (os_cpu_return_begin and failure_claim are the returning lifetime's). */
+    unsigned none=OS_STOP_NONE;
+    if(atomic_compare_exchange_strong_explicit(&target,&none,t,memory_order_acq_rel,memory_order_acquire)){
+        atomic_store_explicit(&closing,1,memory_order_release);
+    }else{
+        /* A halt takes a later reboot; the classes it has already stopped stay done (apps/os/quiesce.h). */
+        unsigned halt=OS_STOP_HALT;
+        if((t!=OS_STOP_REBOOT&&t!=OS_STOP_REBOOT_USB&&t!=OS_STOP_THERMAL)||
+           !atomic_compare_exchange_strong_explicit(&target,&halt,t,memory_order_acq_rel,memory_order_acquire))return 0;
+    }
+    /* The supervisor (board.handles[7]) takes the stop at its next wake: this notification, not its 20 ms period. */
+    if(board.handles[7])xTaskNotifyGive(board.handles[7]);
+    return 1;
+}
 /* Task-context gates retain the original NPU fault. The EL3 terminal calls
  * ready() after selecting its Secure Device stack; its health read stays
  * side-effect free because breadcrumb SVC is not available at EL3. */
@@ -103,10 +147,22 @@ int os_cpu_return_ready(void)
     if(os_granted(OS_GRANT_NPU)&&!os_npu_complete())return 0;
     return 1;
 }
+/* A resident stop's end of a secondary core: interrupts masked, its timers and its GIC group off, so it takes no
+ * interrupt and writes no breadcrumb again, and WFI. The core stays at EL1 (an EL3 entry would mark the fault page,
+ * apps/os/services.c board_resident_renew) until the reset or the removal of power. */
+static _Noreturn void park_core(unsigned core)
+{
+    __asm__ volatile("msr daifset,#15\n msr cntp_ctl_el0,xzr\n msr cntv_ctl_el0,xzr\n msr icc_igrpen1_el1,xzr\n dsb sy\n isb"
+        :::"memory");
+    atomic_fetch_or_explicit(&parked,1u<<core,memory_order_release);
+    for(;;)__asm__ volatile("wfi":::"memory");
+}
 static void terminal(void *argument)
 {
     unsigned core=(unsigned)(uintptr_t)argument;
-    if(ulTaskNotifyTake(pdTRUE,portMAX_DELAY)!=1||portGET_CORE_ID()!=core||!os_cpu_return_devices_ready()||!os_cpu_return_ready())fail(0x737);
+    if(ulTaskNotifyTake(pdTRUE,portMAX_DELAY)!=1||portGET_CORE_ID()!=core)fail(0x737);
+    if(!os_returning()){if(!core)fail(0x737);park_core(core);}
+    if(!os_cpu_return_devices_ready()||!os_cpu_return_ready())fail(0x737);
     sunstone_crumb(SUNSTONE_CRUMB_TERMINAL,core);
     a733_qualification_worker_done(core);
 }
@@ -131,6 +187,9 @@ static struct os_quiesce terminal_quiesce={.owner=OS_QUIESCE_TERMINAL_OWNER,
     .order=OS_QUIESCE_TERMINALS,.step=terminal_quiesce_step};
 int os_cpu_return_start(void)
 {
+    /* Every lifetime registers the PMIC and terminal owners and creates the terminals: a resident stop parks the
+     * secondary cores with them. Only the returning lifetime checks its workload and deadline. */
+    if(!os_returning())goto owners;
 #ifdef SUNSTONE_A733_OS_RADIO_SCAN
     if(board.session.workload!=3||board.session.deadline_us<=OS_CPU_RETURN_RESERVE_US+10000)return 0;
 #elif defined(SUNSTONE_A733_USB_RETURN)
@@ -138,6 +197,7 @@ int os_cpu_return_start(void)
 #else
     if(board.session.workload!=2||board.session.deadline_us<=OS_CPU_RETURN_RESERVE_US+10000)return 0;
 #endif
+owners:
     providers.shared.locks.deadline=SS_STACK_BIND(a733_platform_locks.deadline,return_lock_deadline);
     providers.shared.pin_native.locks.now=SS_STACK_BIND(a733_pin_lock.now,return_pin_now);
     SS_STACK_TARGET(os_quiesce.step,pmic_quiesce_step);
@@ -349,4 +409,89 @@ void os_cpu_return_supervise(void)
     for(unsigned c=1;c<8;++c)xTaskNotifyGive(terminal_handle[c]);
     xTaskNotifyGive(terminal_handle[0]);
     for(;;)vTaskSuspend(NULL);
+}
+/* The resident stop (power-plan D1). The supervisor steps it on each pass; nothing here waits. */
+extern int os_watchdog_reload(void *supervisor);
+extern int board_resident_halt_renew(void *supervisor);
+struct board_radio;
+extern struct board_radio *os_board_radio(void) __attribute__((weak));
+extern uint32_t board_radio_state(const struct board_radio *) __attribute__((weak));
+static uint64_t class_since,class_bound,renewed,park_since;
+static unsigned class_at=~0u,class_ceiling,overran,parking;
+/* WDT0 is restarted every OS_RENEW_US while the stop is inside its bound, as board_resident_renew does outside it. */
+static int stop_renew(void *supervisor,uint64_t now)
+{
+    if(renewed&&now-renewed<OS_RENEW_US)return 1;
+    if(os_watchdog_reload(supervisor)!=1)return 0;
+    renewed=now;return 1;
+}
+/* The secondary cores' terminals (park_core); each takes its core at the highest priority. */
+static void park_secondaries(uint64_t now)
+{
+    if(parking)return;
+    parking=1;park_since=now;
+    for(unsigned c=1;c<8;++c)xTaskNotifyGive(terminal_handle[c]);
+}
+static int secondaries_parked(void){return atomic_load_explicit(&parked,memory_order_acquire)==0xfeu;}
+/* The stop record's words beyond LAST's 12-bit detail, for the EL3 stop to store beside LAST (boot.patch
+ * resident_reset): EL1 has no mapping of the RTC words, and the call carries one 64-bit detail. Core 0 writes it, cleans
+ * it to the point of coherency and makes the call on the same core. */
+struct os_stop_record os_stop_record;
+static void stop_record(void)
+{
+    os_stop_record.faulted=os_quiesce_faulted();
+    os_stop_record.radio=os_board_radio&&board_radio_state&&os_board_radio()?board_radio_state(os_board_radio()):0;
+    os_stop_record.magic=OS_STOP_RECORD_MAGIC;
+    __asm__ volatile("dc civac,%0\n dsb sy"::"r"(&os_stop_record):"memory");
+}
+int os_stop_supervise(void *supervisor)
+{
+    /* A device failure closed admission: the failure's watchdog ending, as outside a stop. */
+    if(atomic_load_explicit(&board.fatal,memory_order_acquire))return 0;
+    const uint64_t now=a733_smp_counter()/24;
+    const enum os_stop_target t=os_stop_target();
+    const int halt=t==OS_STOP_HALT;
+    if(halt&&atomic_load_explicit(&halted,memory_order_acquire))return board_resident_halt_renew(supervisor);
+    /* USB0 carries the command's reply and, in a halt, the next command; the reset ends it with the board. */
+    os_quiesce_exclude(1u<<OS_QUIESCE_USB0);
+    SS_STACK_TARGET(os_quiesce.note,board_fail_note);
+    unsigned at;
+    const unsigned ceiling=halt?OS_QUIESCE_CLOCK:OS_QUIESCE_PMIC;
+    const enum os_quiesce_result r=os_quiesce_step_to(board_fail_note,(enum os_quiesce_order)ceiling,&at);
+    /* A reboot after a halt resumes at the halt's end, with the bound of the class it then enters. */
+    if(at!=class_at||ceiling!=class_ceiling){
+        class_at=at;class_ceiling=ceiling;class_since=now;
+        class_bound=at<=OS_QUIESCE_TERMINALS?os_quiesce_class_bound((enum os_quiesce_order)at,OS_FAILURE_RETURN_US):
+            OS_FAILURE_RETURN_US;
+        atomic_store_explicit(&stop_deadline,class_since+class_bound,memory_order_release);
+    }
+    if(r==OS_QUIESCE_PENDING){
+        /* Past the class's bound the owners still stopping record where they stood and the stop goes on (D9). */
+        if(now-class_since>=class_bound){
+            os_quiesce_overrun((enum os_quiesce_order)at,SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_CPU_RETURN<<12|0x745);
+            os_quiesce_note_faults(board_fail_note);overran=1;
+        }
+        return stop_renew(supervisor,now);
+    }
+    if(halt){
+        /* Cores 1-7 stay in the kernel's idle WFI with interrupts on, not parked: the service mask can place the
+         * thermal owner and the console there, and a parked core could strand a task that holds a lock core 0 needs
+         * (the C library's allocator lock, the platform register lock) or a kernel call that waits for every core.
+         * With their work stopped they wake only for the tick. */
+        atomic_store_explicit(&stop_deadline,0,memory_order_release);
+        sunstone_crumb(SUNSTONE_CRUMB_CLOSE,OS_STOP_HALT);
+        atomic_store_explicit(&halted,1,memory_order_release);
+        return stop_renew(supervisor,now);
+    }
+    park_secondaries(now);
+    /* Every terminal runs at the highest priority on its own core; one that has not run by the shared bound leaves its
+     * core unparked in the record, and the reset goes ahead. */
+    if(!secondaries_parked()&&now-park_since<OS_FAILURE_RETURN_US)return stop_renew(supervisor,now);
+    const uint32_t faulted=os_quiesce_faulted();
+    const unsigned detail=(unsigned)t|(overran?OS_STOP_DETAIL_OVERRUN:0)|(faulted?OS_STOP_DETAIL_FAULT:0)|
+        (secondaries_parked()?0:OS_STOP_DETAIL_UNPARKED);
+    if(portGET_CORE_ID()!=0)fail(0x73f);
+    stop_record();
+    a733_smp_exit_privileged(OS_STOP_STATUS,detail);
+    return 0;   /* the EL3 stop did not take the call: renewal stops and WDT0 ends the session */
 }
