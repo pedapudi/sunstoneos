@@ -87,6 +87,8 @@ int ssh_cmd_argc(const struct ssh_cmd *cmd);
 const char *ssh_cmd_arg(const struct ssh_cmd *cmd, int i);
 void *ssh_cmd_ctx(const struct ssh_cmd *cmd);
 uint64_t ssh_cmd_now(const struct ssh_cmd *cmd);
+/* True for a command on a local channel (ssh_local_open), which has no client: no terminal, no input. */
+bool ssh_cmd_local(const struct ssh_cmd *cmd);
 void ssh_cmd_wake_at(struct ssh_cmd *cmd, uint64_t when_us); /* Step again at this time, or earlier. */
 uint64_t *ssh_cmd_state(struct ssh_cmd *cmd);        /* Four words the command owns, zero at its start. */
 struct ssh_server *ssh_cmd_server(const struct ssh_cmd *cmd);
@@ -198,5 +200,19 @@ bool ssh_conn_done(const struct ssh_conn *c);
 void ssh_conn_packets(const struct ssh_conn *c, uint32_t *received, uint32_t *sent);
 /* Why it ended: an SSH disconnect reason (RFC 4253 11.1), or 0 for an orderly end. */
 unsigned ssh_conn_reason(const struct ssh_conn *c);
+
+/* Local commands: the server's command table run with no client and no transport, for an OS console that carries its
+ * own framing (apps/os/console.c). A local server needs neither entropy nor a host key and opens no SSH connection.
+ * A local connection runs one command line at a time, as an exec request does, with no input and no terminal; its
+ * output is plain bytes, taken with ssh_conn_output and ssh_conn_sent, at most config.out_bytes queued. */
+struct ssh_server *ssh_server_create_local(const struct ssh_env *env, const struct ssh_config *config);
+struct ssh_conn *ssh_local_open(struct ssh_server *s);
+/* Starts LINE. Returns 0, or 1 while a line runs or for no memory. */
+int ssh_local_start(struct ssh_conn *c, const char *line, size_t n, uint64_t now_us);
+/* Runs the line; returns SSH_CMD_MORE with *deadline lowered to when to call again, or the exit status once the line
+ * has finished and its output is queued. */
+int ssh_local_poll(struct ssh_conn *c, uint64_t now_us, uint64_t *deadline);
+/* Ends the line, stopping its commands, and drops its queued output. */
+void ssh_local_end(struct ssh_conn *c);
 
 #endif

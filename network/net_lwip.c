@@ -90,6 +90,8 @@ static struct lwip_timeout {
 static bool g_timeout_failed;
 
 extern void os_log_ssh(void *, const char *) __attribute__((weak));
+/* Boot milestones in the OS log (include/sunstone_log_owner.h); absent outside the OS. */
+extern void os_log_milestone(const char *) __attribute__((weak));
 /* When each ARP entry was last confirmed for the transports, which read it without refreshing it (see next_hop). */
 static struct {
     uint32_t addr;
@@ -551,6 +553,8 @@ static void status_changed(struct netif *netif)
     const uint32_t address = lwip_ntohl(ip4_addr_get_u32(netif_ip4_addr(netif)));
     if (!address)
         sunstone_dns_set_servers(NULL, 0);
+    else if (!g_net->addr && os_log_milestone)
+        os_log_milestone("address leased");
     sntp_online(&g_sntp, address != 0, g_net->now);
     net_address_changed(g_net, address,
                         address ? lwip_ntohl(ip4_addr_get_u32(netif_ip4_netmask(netif))) : 0,
@@ -811,6 +815,8 @@ void net_lwip_link_down(struct net *n)
 void net_lwip_link_up(struct net *n)
 {
     catch_up(n->now);
+    if (!netif_is_link_up(&g_netif) && os_log_milestone)
+        os_log_milestone("Wi-Fi link up");
     netif_set_link_up(&g_netif);
     netif_set_up(&g_netif);
 }

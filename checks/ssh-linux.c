@@ -360,8 +360,87 @@ static int packet_budget(void)
     return ok ? 0 : 1;
 }
 
+/* print-local: 300 bytes of a counted pattern, then whether the line runs on a local channel (status 0 when it does). */
+static int print_local(struct ssh_cmd *cmd)
+{
+    uint64_t *st = ssh_cmd_state(cmd);
+    while (st[0] < 300) {
+        char c = (char)('a' + st[0] % 26);
+        if (!ssh_cmd_write(cmd, &c, 1)) return SSH_CMD_MORE;
+        ++st[0];
+    }
+    return ssh_cmd_local(cmd) ? 0 : 1;
+}
+static const struct ssh_command local_commands[] = {
+    { "hold", "discard input until it ends", hold, NULL, hold_stop, NULL },
+    { "trap-int", "handle foreground interrupts", trap_int, NULL, NULL, NULL },
+    { "print-local", "300 bytes, then whether the channel is local", print_local, NULL, NULL, NULL },
+};
+/* Runs LINE on CONN to its end, taking output STEP bytes at a time; returns the status, the output in OUT. */
+static int local_run(struct ssh_conn *conn, const char *line, size_t step, char *out, size_t cap)
+{
+    if (ssh_local_start(conn, line, strlen(line), 0)) return -1;
+    if (!ssh_local_start(conn, "echo again", 10, 0)) return -2;   /* one line at a time */
+    size_t used = 0;
+    int rc = SSH_CMD_MORE;
+    for (unsigned pass = 0; pass < 10000; ++pass) {
+        uint64_t deadline = UINT64_MAX;
+        /* The status comes once the line has ended and all its output is queued; the channel is then free. */
+        if (rc == SSH_CMD_MORE) rc = ssh_local_poll(conn, pass, &deadline);
+        const uint8_t *data;
+        size_t n = ssh_conn_output(conn, &data);
+        if (n > step) n = step;
+        if (used + n >= cap) return -3;
+        memcpy(out + used, data, n);
+        used += n;
+        ssh_conn_sent(conn, n);
+        out[used] = 0;
+        if (rc != SSH_CMD_MORE && !ssh_conn_output(conn, &data)) return rc;
+    }
+    return -5;
+}
+/* The local channel (apps/os/console.c): the command table with no client, no input and no terminal, its output
+ * plain bytes bounded by out_bytes. */
+static int local_channel(void)
+{
+    const struct ssh_env env = { .alloc = zalloc, .release = release };
+    struct ssh_config config = { .commands = local_commands, .command_count = 3, .out_bytes = 64 };
+    struct ssh_server *server = ssh_server_create_local(&env, &config);
+    if (!server || ssh_conn_open(server, 0)) { fprintf(stderr, "local server\n"); return 1; }
+    struct ssh_conn *conn = ssh_local_open(server);
+    if (!conn) { fprintf(stderr, "local open\n"); return 1; }
+    static char out[4096];
+    int rc = local_run(conn, "echo one two", 3, out, sizeof out);
+    if (rc != 0 || strcmp(out, "one two\n")) { fprintf(stderr, "echo: %d [%s]\n", rc, out); return 1; }
+    rc = local_run(conn, "print-local", 7, out, sizeof out);
+    if (rc != 0 || strlen(out) != 300 || out[26] != 'a' || out[299] != 'a' + 299 % 26) {
+        fprintf(stderr, "print-local: %d %zu\n", rc, strlen(out)); return 1;
+    }
+    rc = local_run(conn, "hold", 64, out, sizeof out);       /* input has ended at the start */
+    if (rc != 0 || *out) { fprintf(stderr, "hold: %d [%s]\n", rc, out); return 1; }
+    rc = local_run(conn, "no-such-command", 64, out, sizeof out);
+    if (rc <= 0 || !*out) { fprintf(stderr, "unknown: %d [%s]\n", rc, out); return 1; }
+    rc = local_run(conn, "echo 'open", 64, out, sizeof out);
+    if (rc != 2 || !strstr(out, "syntax")) { fprintf(stderr, "syntax: %d [%s]\n", rc, out); return 1; }
+    /* Ending a running line stops it and drops its output; the next line runs. */
+    if (ssh_local_start(conn, "trap-int", 8, 0)) return 1;
+    uint64_t deadline = UINT64_MAX;
+    if (ssh_local_poll(conn, 0, &deadline) != SSH_CMD_MORE) { fprintf(stderr, "trap-int ended\n"); return 1; }
+    const uint8_t *data;
+    if (!ssh_conn_output(conn, &data)) { fprintf(stderr, "trap-int printed nothing\n"); return 1; }
+    ssh_local_end(conn);
+    if (ssh_conn_output(conn, &data)) { fprintf(stderr, "output kept after the end\n"); return 1; }
+    rc = local_run(conn, "echo after", 64, out, sizeof out);
+    if (rc != 0 || strcmp(out, "after\n")) { fprintf(stderr, "after: %d [%s]\n", rc, out); return 1; }
+    ssh_local_end(conn);
+    ssh_conn_free(conn);
+    ssh_server_destroy(server);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--local")) return local_channel();
     if (argc == 2 && !strcmp(argv[1], "--packet-budget")) return packet_budget();
     const char *port_file = NULL, *card_image = NULL;
     struct ssh_config config = { .commands = commands, .command_count = sizeof commands / sizeof commands[0], .history_bytes = 4096, .pipe_bytes = 17 };

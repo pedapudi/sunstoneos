@@ -929,7 +929,8 @@ class Live:
             step = {'kind': kind, 'command': line, 'at_s': round(self.now()-started, 3)}
             result['steps'].append(step)
             try:
-                seconds = min(USB0_RUN_STEP_S, deadline-self.now())
+                # The boot's deadline bounds every step; the OS bounds each command itself (apps/os/console.c).
+                seconds = deadline-self.now()
                 if seconds <= 0:
                     raise TimeoutError('the boot deadline passed')
                 if kind == 'refused':
@@ -1491,7 +1492,6 @@ BOOT_ONCE_MEASURES = {
     'stage2-expiry': {'start': 'srst', 'gp2': 0x0c0240b1, 'last': 0x0c030e00, 'stop_s': 26, 'fallback_s': 26},
 }
 BOOT_ONCE_SLOT_LOAD_S = 30      # the stage-2 loader's bound for the whole slot load (docs/boot-slots.md)
-USB0_RUN_STEP_S = 10            # --usb0-run: one command's bound; the boot's deadline bounds them all
 BOOT_ONCE_MARGIN_S = 10         # the FEL re-enumeration margin every runner wait uses
 
 

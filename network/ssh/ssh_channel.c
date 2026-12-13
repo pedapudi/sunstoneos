@@ -48,6 +48,7 @@ void ssh_channels_free(struct ssh_conn *c)
 
 static size_t data_limit(const struct ssh_chan *ch, size_t header)
 {
+    if (ch->conn->server->local) return ch->close_sent ? 0 : ssh_local_room(ch->conn);
     if (!ssh_can_send_data(ch->conn) || ch->eof_sent || ch->close_sent) return 0;
     size_t room = ssh_out_room(ch->conn);
     if (room <= header) return 0;
@@ -64,6 +65,12 @@ size_t ssh_chan_write(struct ssh_chan *ch, const uint8_t *data, size_t n, bool e
     size_t limit = data_limit(ch, header);
     if (!limit || (!n && !ch->pending_lf)) return 0;
     struct ssh_conn *c = ch->conn;
+    if (c->server->local) {
+        /* Standard error and output share the one stream. */
+        size_t used = ssh_local_append(c, data, n);
+        if (used) ++ch->progress;
+        return used;
+    }
     uint8_t *p = c->payload;
     size_t used = 0, out = 0;
     bool lf = false, cr = ch->previous_cr;
@@ -202,6 +209,7 @@ int ssh_cmd_argc(const struct ssh_cmd *cmd) { return cmd->argc; }
 const char *ssh_cmd_arg(const struct ssh_cmd *cmd, int i) { return i >= 0 && i < cmd->argc ? cmd->argv[i] : NULL; }
 void *ssh_cmd_ctx(const struct ssh_cmd *cmd) { return cmd->def->ctx; }
 uint64_t ssh_cmd_now(const struct ssh_cmd *cmd) { return cmd->chan->conn->now; }
+bool ssh_cmd_local(const struct ssh_cmd *cmd) { return cmd->chan->conn->server->local; }
 void ssh_cmd_wake_at(struct ssh_cmd *cmd, uint64_t when_us) { if (when_us < cmd->wake_us) cmd->wake_us = when_us; }
 uint64_t *ssh_cmd_state(struct ssh_cmd *cmd) { return cmd->state; }
 struct ssh_server *ssh_cmd_server(const struct ssh_cmd *cmd) { return cmd->chan->conn->server; }
@@ -448,4 +456,53 @@ bool ssh_global_request(struct ssh_conn *c, struct ssh_rd *r)
         ssh_send(c, &b, 1);
     }
     return true;
+}
+
+/* Local channels (ssh.h): one exec channel at a time on a connection without a transport. */
+
+#define LOCAL_INPUT 16u         /* The input ring of a channel with no input: ended at once and never filled. */
+
+int ssh_local_start(struct ssh_conn *c, const char *line, size_t n, uint64_t now_us)
+{
+    if (!c->server->local || c->chans) return 1;
+    struct ssh_chan *ch = zalloc(c, sizeof *ch);
+    if (!ch) return 1;
+    ch->window = LOCAL_INPUT;
+    ch->in = zalloc(c, ch->window);
+    if (!ch->in) { release(c, ch, sizeof *ch); return 1; }
+    ch->conn = c;
+    ch->mode = CHAN_EXEC;
+    ch->eof_in = true;
+    c->chans = ch;
+    c->now = now_us;
+    int rc = ssh_shell_start(ch, line, n);
+    if (!ch->program) {
+        ch->exit_status = rc;
+        ch->finished = true;
+        ch->diagnostic = rc == 2 ? "shell syntax error\n" : rc ? "out of memory\n" : NULL;
+    }
+    return 0;
+}
+
+int ssh_local_poll(struct ssh_conn *c, uint64_t now_us, uint64_t *deadline)
+{
+    struct ssh_chan *ch = c->chans;
+    if (!ch) return 0;
+    c->now = now_us;
+    if (ch->program) ssh_shell_poll(ch, deadline);
+    if (ch->diagnostic) {
+        const char *msg = ch->diagnostic;
+        size_t sent = ssh_chan_write(ch, (const uint8_t *)msg, strlen(msg), false);
+        ch->diagnostic = msg[sent] ? msg + sent : NULL;
+    }
+    if (!ch->finished || ch->diagnostic) return SSH_CMD_MORE;
+    int status = ch->exit_status;
+    free_chan(ch);
+    return status;
+}
+
+void ssh_local_end(struct ssh_conn *c)
+{
+    if (c->chans) free_chan(c->chans);
+    c->out_head = c->out_len = 0;
 }

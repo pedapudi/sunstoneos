@@ -117,6 +117,11 @@ static void start(struct info_run *r, struct ssh_cmd *cmd)
         } else goto usage;
     }
     if (log && have_interval && !follow) goto usage;
+    /* The log has one follower per consumer (SS_LOG_FOLLOW_SSH), which belongs to the SSH service's task. */
+    if (follow && ssh_cmd_local(cmd)) {
+        message(r, 2, "log -f follows over SSH only\n");
+        return;
+    }
     if ((timed || follow) && !r->interval_us) {
         message(r, 2, "no refresh period declared: supply -i SECONDS\n");
         return;

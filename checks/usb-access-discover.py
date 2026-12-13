@@ -91,6 +91,7 @@ if True:
         bcdDevice = 0x0100
         def __init__(self):
             self.inbound, self.events, self.pieces = [b'stale reply of an earlier client'], [], []
+            self.slow = False
         def get_active_configuration(self):
             return 1
         def ctrl_transfer(self, request_type, request, value, index, data, timeout):
@@ -110,13 +111,19 @@ if True:
             elif flags == console.RUN and line == b'info':
                 assert argument == len(line) and count == console.REPLY_BYTES
                 self.reply(console.OUTPUT, op, b'first ')
+            elif flags == console.RUN and line == b'slow':
+                self.slow = True    # no output within the host's bulk wait
             elif flags == console.RUN:
                 self.reply(console.REFUSED, op, b'no such command')
+            elif self.slow:
+                self.slow = False
+                self.reply(console.DONE, op, b'late', total=0)
             else:
                 self.reply(console.DONE, op, b'second', total=3, offset=6)
             return len(data)
         def read(self, endpoint, size, timeout):
             assert endpoint == console.IN_ENDPOINT and size == console.FRAME.size + console.REPLY_BYTES
+            assert timeout <= console.TRANSFER_MS, timeout   # one bulk wait at most (SS_HOST_CONSOLE_WAIT_MS)
             if self.inbound:
                 return self.inbound.pop(0)
             if self.pieces:
@@ -132,6 +139,11 @@ if True:
     assert pieces == [b'first ', b'second'] and not fake.inbound, (pieces, fake.inbound)
     assert fake.events[0] == 'reset' and fake.events[1][:5] == (console.CONSOLE_OP, console.RUN, console.REPLY_BYTES, 0, 4)
     assert fake.events[2][:3] == (console.CONSOLE_OP, 0, console.REPLY_BYTES) and len(fake.events) == 3, fake.events
+    # A command with no output for a bulk wait: the client asks again, which tells the OS its host is still there.
+    fake.events = []
+    assert console.run(node, 'slow', 3, usb=usb) == (0, b'late')
+    assert [e[:3] for e in fake.events[1:]] == [(console.CONSOLE_OP, console.RUN, console.REPLY_BYTES),
+                                                (console.CONSOLE_OP, 0, console.REPLY_BYTES)], fake.events
     try:
         console.run(node, 'frobnicate', 2, usb=usb)
     except console.Refused as error:
@@ -169,4 +181,5 @@ if True:
     finally:
         Device.write = write
 print('PASS usb-access-discover: ENODEV and ENOENT during re-enumeration read as absent; other errors propagate; '
-      'the OS USB0 device is not FEL; the console client resets, drains, follows frames and reports refusals')
+      'the OS USB0 device is not FEL; the console client resets, drains, follows frames, asks again after each bulk '
+      'wait and reports refusals')

@@ -1256,6 +1256,16 @@ def main():
     switch_cost = {'rounds': rounds, 'same_space_ticks': same, 'different_space_ticks': different,
                    'note': 'QEMU instruction time (-icount shift=0), not hardware cycles'}
 
+    # An application task on the service core runs below every service task there (include/os_space.h), and the session
+    # ends cleanly while two of them spin there.
+    mode3 = struct.pack('<QQ', 3, LARGE_FOLD) + bytes(4080)
+    c = run_case('large-service-core-priority-cap', large_elf, scenario(usb_ready_ms=usb_delay_ms), mode3, '4G',
+                 [(RAMDISK_ADDRESS, good)])
+    c.clean()
+    seen = struct.unpack('<7Q', bytes.fromhex(c.finished['result']))
+    c.require(seen == (0x4c4152474350, 1, 5, 1, 5, 1, 2),
+              'priorities created on core 0, off it, moved onto it, untagged there, tagged again: %s' % (seen[1:6],))
+
     # Regions that exceed the board's upper memory stop the start before any task runs.
     c = run_case('large-regions-too-big', large_big_elf, scenario(usb_ready_ms=usb_delay_ms), memory='4G')
     c.require(c.main is None and not lines(c.output, 'LARGE-ADMITTED'), 'the application started although the ledger refused its regions')

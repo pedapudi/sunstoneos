@@ -110,6 +110,10 @@ SS_STATIC_ASSERT(sizeof(struct ss_extent) == 8 && sizeof(struct ss_input_fact) =
 #define SS_HOST_CONSOLE_OP 0x81u
 #define SS_HOST_CONSOLE_RUN 1u
 #define SS_HOST_CONSOLE_LINE_MAX 256u
+/* The host's bulk wait for a console frame, and the bound of each of its OUT transfers: a host that gets no frame in this
+ * time sends the same request again, so a waiting host asks at least once a wait plus a transfer. The OS ends a running
+ * command whose host has not asked for that long (status 124): the host has gone (D9, the USB0 bound is the host's). */
+#define SS_HOST_CONSOLE_WAIT_MS 1000u
 enum { SS_HOST_CONSOLE_OUTPUT = 0, SS_HOST_CONSOLE_DONE = 1 };
 /* The OS answers a request it refuses with a header frame of state SS_HOST_REFUSED, the request's op, and the reason as
  * text in the payload, and keeps serving. */
