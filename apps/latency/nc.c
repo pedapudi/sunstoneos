@@ -62,5 +62,8 @@ int latency_nc_done(void) { return atomic_load_explicit(&finished, memory_order_
 void latency_nc_setup(struct latency_nc_report *out)
 {
     if (!report.acquired) ss_fail_value(LATENCY_NC_FAIL_NONE, 0);
+    report.magic = LATENCY_NC_MAGIC; report.version = LATENCY_NC_VERSION; report.bytes = sizeof report;
+    report.chunk_bytes = LATENCY_NC_CHUNK_BYTES; report.max_chunks = LATENCY_NC_MAX_CHUNKS; report.core = LATENCY_NC_CORE;
+    report.complete = 1;
     *out = report;
 }

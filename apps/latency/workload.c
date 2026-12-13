@@ -1011,10 +1011,8 @@ void latency_workload_run(struct latency_result *out)
 #endif
 #ifdef SUNSTONE_LATENCY_NC
     /* Last, after every other section. */
-    struct latency_nc_report nc = {.magic = LATENCY_NC_MAGIC, .version = LATENCY_NC_VERSION, .bytes = sizeof(nc),
-        .chunk_bytes = LATENCY_NC_CHUNK_BYTES, .max_chunks = LATENCY_NC_MAX_CHUNKS, .core = LATENCY_NC_CORE};
+    struct latency_nc_report nc;
     latency_nc_setup(&nc);
-    nc.complete = 1;
     out->nc = nc;
     const uint64_t nc_footer[8] = {LATENCY_NC_FOOTER_MAGIC, LATENCY_NC_VERSION, sizeof(*out),
         offsetof(struct latency_result, nc), sizeof(out->nc), 0, 0, 0};
