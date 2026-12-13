@@ -108,7 +108,8 @@ struct a733_clock_holder {
     unsigned retained;
 };
 struct a733_clock_leases {
-    atomic_uint busy;
+    atomic_uint lock;    /* The table lock; its holder runs with interrupts masked (a733_clock_leases.c). */
+    uint32_t saved_irq;  /* The holder's DAIF from before it took the lock. */
     uint64_t next_generation, last_now;
     struct a733_clock_holder *holders;
     unsigned free_slot, holder_count, index_mask, index_bits;
@@ -130,7 +131,11 @@ static inline int a733_clock_storage_disjoint(const struct a733_clock_leases *m,
  * Supply one holder record per declared simultaneous reservation and reserve
  * those records exclusively for the registry for its lifetime.
  * now returns exactly 1, uses monotonic microseconds, and must be bounded and
- * non-reentrant. Calls use a nonblocking atomic lock; BUSY never spins.
+ * non-reentrant; it runs with interrupts masked. Every call takes the table
+ * lock for one short section with the caller's interrupts masked, and a call
+ * on another core waits for that section to end. BUSY therefore always names
+ * a lease conflict or a full table, never another call in progress; only
+ * a733_clock_acquire and a733_clock_reclaim_audio return it. Callers run at EL1.
  * No MMIO, scheduler, allocation, or hardware-state discovery occurs here.
  * Every relevant clock writer must use this ONE registry plus the common
  * register mutex. Legacy resource managers must be bound before coexistence.
@@ -297,14 +302,12 @@ enum a733_clock_result a733_clock_reclaim_audio(struct a733_clock_leases *,
 enum a733_clock_result a733_clock_publish_stable(struct a733_clock_leases *,
     const struct a733_clock_token *, a733_clock_mask_t parents, uint64_t deadline,
     struct a733_clock_token *);
-/* Read-only, nonblocking observation under the registry lock. OK requires an
- * exact live token in a healthy registry; BUSY admits no conclusion. One slot
- * is compared. No time sample, state change, token release, or hardware
- * access occurs. */
+/* Read-only observation under the registry lock. OK requires an exact live
+ * token in a healthy registry. One slot is compared. No time sample, state
+ * change, token release, or hardware access occurs. */
 enum a733_clock_result a733_clock_token_status(struct a733_clock_leases *,const struct a733_clock_token *);
 /* Retain all reservations and prohibit later acquisition/release/publication.
- * BUSY means the caller must retry this metadata operation before relinquishing
- * its existing exclusive ownership. No physical action or implicit reset. */
+ * No physical action or implicit reset. */
 enum a733_clock_result a733_clock_retain(struct a733_clock_leases *, const struct a733_clock_token *);
 extern uintptr_t a733_clock_failed_by; /* The first retain caller's return address: a diagnostic. */
 /* Retain one token: its reservations stay held forever, and release, publication and status of this token report FAULT. The registry

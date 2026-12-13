@@ -37,7 +37,7 @@ static int provider_checkpoint_ready(void)
         app.used==1 && !app.creating && app.client && app.pmic_task && app.bootstrap_task &&
         app.client!=app.pmic_task && app.client!=app.bootstrap_task && app.pmic_task!=app.bootstrap_task &&
         app.registry.initialized && !atomic_load(&app.registry.failed) &&
-        app.registry.next_generation==1 && !atomic_load(&app.registry.busy) &&
+        app.registry.next_generation==1 && !atomic_load(&app.registry.lock) &&
         app.locks.initialized && !atomic_load(&app.locks.retained) &&
         app.gpu.initialized && !app.gpu.failed && !app.gpu.stage &&
         app.gpu.client_count==1 && pck && zero_bytes(pck,sizeof(*pck)) &&

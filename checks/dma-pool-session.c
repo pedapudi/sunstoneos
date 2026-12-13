@@ -178,11 +178,11 @@ static void client(void *unused)
     configASSERT(session.pool->allocations[session.lease.slot].state==DEVICE_MEMORY_DEVICE);
     configASSERT(session.pool->allocations[session.lease.slot].generation==session.lease.generation);
     configASSERT(session.startup.token.id && device_accesses && moved);
-    /* Fixture-only authority fault injection through the actual registry.
-     * Production clients never receive this private token or registry. */
+    /* Fixture-only authority fault injection: the registry's fault flag, as a733_clock_retain sets it. This client
+     * runs at EL0 and the registry's calls are for EL1. Production clients never receive this private registry. */
     fault_accesses=device_accesses;fault_cache_calls=cache_calls;
     atomic_store_explicit(&expect_fault,1,memory_order_release);
-    configASSERT(a733_clock_retain(&registry,&session.startup.token)==A733_CLOCK_FAULT);
+    atomic_store_explicit(&registry.failed,1,memory_order_release);
     (void)request(DMA_SERVICE_OPEN,0,0);
     platform_panic("authority fault returned to client",0);
 }

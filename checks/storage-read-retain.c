@@ -18,11 +18,11 @@ int main(void)
  assert(a733_rail_acquire(&m.power.rails,42,A733_RAIL_BIT(A733_RAIL_DCDC1),0,1000000,&m.platform.rail)==A733_RAIL_PENDING);
  uint8_t borrowed[512]={7};m.platform.core.borrowed=borrowed;m.platform.core.borrowed_bytes=512;
  m.power.now=20000000; /* Structural ownership remains valid after all deadlines. */
- atomic_store(&m.power.clocks.busy,1);atomic_store(&m.power.rails.busy,1);
+ atomic_store(&m.power.rails.busy,1);
  unsigned accesses=m.accesses;
  assert(a733_mmc_platform_retain(&m.platform)==A733_MMC_BUSY&&m.platform.fault);
- assert(m.accesses==accesses&&!m.platform.clock_retained&&!m.platform.rail_retained);
- atomic_store(&m.power.clocks.busy,0);atomic_store(&m.power.rails.busy,0);
+ assert(m.accesses==accesses&&m.platform.clock_retained&&!m.platform.rail_retained);
+ atomic_store(&m.power.rails.busy,0);
  assert(a733_mmc_platform_retain(&m.platform)==A733_MMC_RETAINED);
  assert(m.platform.clock_retained&&m.platform.rail_retained&&m.accesses==accesses);
  assert(m.platform.core.borrowed==borrowed&&borrowed[0]==7&&m.platform.pin.id==0);

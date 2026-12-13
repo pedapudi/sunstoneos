@@ -20,7 +20,7 @@ struct model {
     struct reg regs[40];unsigned count;
     uint64_t now;
     unsigned scrubs,held,reads,writes,starts,pending,published,acquired,health_writes,authorizations;
-    unsigned fail_health_write,finish_late,retain_busy,retained;
+    unsigned fail_health_write,finish_late,retained;
 };
 static uint32_t *reg(struct model *m,uintptr_t a)
 {
@@ -40,10 +40,7 @@ static int enter(void *v,uint64_t d)
 static void leave(void *v)
 {
     struct model *m=v;assert(m->held);m->held=0;
-    if (m->finish_late && m->acquired) {
-        m->now=m->service.deadline;
-        if (m->retain_busy) atomic_store(&m->registry.busy,1);
-    }
+    if (m->finish_late && m->acquired) m->now=m->service.deadline;
 }
 static void retain(void *v) {struct model *m=v;assert(m->held);++m->retained;}
 static int read_reg(void *v,uintptr_t a,uint32_t *out)
@@ -177,16 +174,13 @@ int main(void)
         assert(m.service.filled==32 && m.service.need_request);*reg(&m,stale[i])=1;
         assert(a733_ce_entropy_poll(&m.service,g,out,64)==A733_CE_ENTROPY_RETAINED);assert(m.starts==1);terminal(&m,g,out,64);
     }
-    /* Timeout and late publication with registry contention perform metadata-only retries. */
+    /* A timeout and a late publication retain. */
     for (unsigned late=0;late<2;++late) {
         setup(&m,0);g=request(&m,32,10000);until_start(&m,g,out,32,1);
-        if (late) {complete(&m);m.finish_late=1;m.retain_busy=1;}
-        else {m.now=10000;atomic_store(&m.registry.busy,1);}
-        assert(a733_ce_entropy_poll(&m.service,g,out,32)==A733_CE_ENTROPY_BUSY);empty_staging(&m);unchanged(out,32);
-        unsigned reads=m.reads,writes=m.writes;
-        assert(a733_ce_entropy_poll(&m.service,g,out,32)==A733_CE_ENTROPY_BUSY);
-        assert(reads==m.reads && writes==m.writes);
-        atomic_store(&m.registry.busy,0);terminal(&m,g,out,32);
+        if (late) {complete(&m);m.finish_late=1;}
+        else m.now=10000;
+        assert(a733_ce_entropy_poll(&m.service,g,out,32)==A733_CE_ENTROPY_RETAINED);empty_staging(&m);unchanged(out,32);
+        terminal(&m,g,out,32);
     }
     /* Refuse aliases and invalid sizes without modifying a live request. */
     setup(&m,0);g=0;

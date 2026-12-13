@@ -143,7 +143,7 @@ static int session_now(void *context,uint64_t *out)
     /* Simulate another owner's actual registry mutex at the transition between
      * accepted transport renewal and platform authentication of that bound. */
     if(renewed_from&&!contended&&session.renew_pending&&session.transport.deadline>renewed_from){
-        atomic_store(&r.power.clocks.busy,1);contended=1;
+        atomic_store(&r.power.rails.busy,1);contended=1;
     }
     return radio_now(context,out);
 }
@@ -338,7 +338,7 @@ static void session_worker(void *unused)
             assert(a733_radio_session_poll(&session)==A733_SESSION_BUSY&&session.renew_pending);
             assert(accesses==m.accesses+r.accesses&&cursor==session.transport.cursor&&
                 retired==session.dispatcher.retired_records);
-            atomic_store(&r.power.clocks.busy,0);contention_done=1;
+            atomic_store(&r.power.rails.busy,0);contention_done=1;
         }
         if(status==A733_SESSION_RETAINED){
             assert(atomic_load(&inject_fault)&&m.accesses+r.accesses==io_at_fault);

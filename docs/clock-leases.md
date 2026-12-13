@@ -130,9 +130,15 @@ generation. Status, release and retention compare one record. Publication
 keeps the record and issues a new generation in the same operation.
 
 The registry occupies 80 bytes, and each holder occupies one 64-byte cache
-line. The nonblocking registry lock serializes the 128-bit scope comparisons.
-Status takes 49 AArch64 instructions with either 42 or 129 active holders in
-the lease cost model (`checks/rail-leases-cost.py`). Successful metadata changes
+line. The registry lock serializes the 128-bit scope comparisons. A call holds
+it for one section with the caller's interrupts masked, so the holder is never
+preempted and a call on another core waits only for the sections ahead of it.
+A section compares one record, or passes once over the records for an
+acquisition, and samples the time at most once. The lock is therefore never a
+result: `BUSY` means that another holder's lease conflicts or that every record
+is in use, and only acquisition and the audio parent's reclaim return it.
+Callers run at EL1. Status takes 52 AArch64 instructions with either 42 or 129
+active holders in the lease cost model (`checks/rail-leases-cost.py`). Successful metadata changes
 require a monotonic clock sample before the caller's deadline. Callbacks must
 be bounded and non-reentrant.
 

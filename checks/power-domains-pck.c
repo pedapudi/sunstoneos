@@ -822,15 +822,15 @@ int main(int argc,char **argv)
     assert(settle(&fr,0)==A733_POWER_ROW_REFUSED);
 
     /* The verification budget starts when the provider is READY: startup
-     * held off for 200 ms by another holder of the clock registry still
+     * held off for 200 ms by another holder of the PMIC provider still
      * verifies both rails. */
     setup();
     struct a733_rail_token l4=domains_rail(73,A733_RAIL_DCDC4);struct a733_power_domain_row late_start={0};
     assert(a733_power_domain_row_init(&late_start,&d.owner,5,73,&l4));
-    atomic_store(&m.clocks.busy,1);const uint64_t held_from=m.now;
+    atomic_store(&m.provider.busy,1);const uint64_t held_from=m.now;
     while(m.now-held_from<200000){service_step();m.now+=TICK_US;}
     assert(!(a733_power_authority_load(&m.rails.authority)&(A733_POWER_PROVIDER_READY|A733_POWER_SUPPLY_DONE)));
-    atomic_store(&m.clocks.busy,0);domains_boot();
+    atomic_store(&m.provider.busy,0);domains_boot();
     assert((a733_power_authority_load(&m.rails.authority)&(A733_POWER_DCDC2_VERIFIED|A733_POWER_DCDC4_VERIFIED))==
         (A733_POWER_DCDC2_VERIFIED|A733_POWER_DCDC4_VERIFIED));
 

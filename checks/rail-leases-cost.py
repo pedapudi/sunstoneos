@@ -234,6 +234,8 @@ def measure(root):
 CLOCK_STATUS_BUDGET = (
     ('registry entry, one slot lookup comparing the four token fields, registry exit (design measurement, docs/designs/power-authority.md)', 45),
     ('a retained token reports FAULT: load the retained bit of the slot, test it, select the result (a6124e535, SD0 fault isolation)', 6),
+    ('the table lock is taken with interrupts masked, so a concurrent call waits for the section and BUSY is only a lease conflict: '
+     'read DAIF, mask, restore', 3),
 )
 
 

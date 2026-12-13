@@ -55,16 +55,18 @@ static int clock_now(void *context,uint64_t *out)
 }
 static int enter(void *context,uint64_t deadline)
 {(void)context;privileged();return a733_platform_lock_enter(&locks,A733_PLATFORM_REGISTER_LOCK,deadline);}
+/* While a case pauses the stream, the pin manager finds its lock held by another task. */
+static int pins_enter(void *context,uint64_t deadline){return get(&paused)?0:enter(context,deadline);}
 static void leave(void *context)
 {
     (void)context;privileged();a733_platform_lock_leave(&locks,A733_PLATFORM_REGISTER_LOCK);
     if(get(&pause_open) && audio.tokens[A733_AUDIO_LOCAL-1].id &&
         !bindings[0].pin_lease.id && !ccu[0x120c/4]) {
-        atomic_store(&clocks.busy,1);set(&pause_open,0);set(&paused,1);
+        set(&pause_open,0);set(&paused,1);
     }
     if(get(&pause_close) && bindings[0].pin_lease.id && !ccu[0x120c/4] &&
         !(ccu[0x1200/4]&(1u<<31))) {
-        atomic_store(&clocks.busy,1);set(&pause_close,0);set(&paused,2);
+        set(&pause_close,0);set(&paused,2);
     }
 }
 static void locked(void)
@@ -226,7 +228,7 @@ static void open_stream(unsigned job)
         configASSERT(get(&paused)==1);unsigned io=get(&io_count);
         struct dma_service_reply r=request(DMA_SERVICE_STATUS,job,0,0);
         configASSERT(r.phase==DMA_SERVICE_OPENING && r.holds_buffers && get(&io_count)==io);
-        atomic_store(&clocks.busy,0);set(&paused,0);
+        set(&paused,0);
     }
     (void)wait_phase(job,DMA_SERVICE_READY);
 }
@@ -238,7 +240,7 @@ static void close_stream(unsigned job)
         configASSERT(get(&paused)==2);unsigned io=get(&io_count);
         struct dma_service_reply r=request(DMA_SERVICE_STATUS,job,0,0);
         configASSERT(r.phase==DMA_SERVICE_CLOSING && r.holds_buffers && get(&io_count)==io);
-        atomic_store(&clocks.busy,0);set(&paused,0);
+        set(&paused,0);
     }
     (void)wait_phase(job,DMA_SERVICE_CLOSED);
 }
@@ -379,10 +381,10 @@ static void client(void *unused)
     configASSERT(request(DMA_SERVICE_REAP,1,0,0).result==DMA_SERVICE_OK);close_stream(1);
 
     tx_mode=0;open_stream(0);
-    /* A busy registry leaves GET output empty and makes no device access. */
-    atomic_store(&clocks.busy,1);unsigned io=get(&io_count);
+    /* A pin lock that another task holds leaves GET output empty and makes no device access. */
+    set(&paused,3);unsigned io=get(&io_count);
     r=request(DMA_SERVICE_PERIOD_GET,0,0,0);configASSERT(r.result==DMA_SERVICE_BUSY && !r.period.ticket);
-    configASSERT(get(&io_count)==io);atomic_store(&clocks.busy,0);
+    configASSERT(get(&io_count)==io);set(&paused,0);
     configASSERT(request(DMA_SERVICE_SUBMIT,0,frequency,0).result==DMA_SERVICE_OK);
     vTaskDelay(3);set(&late_drain,1);set(&requested,1);
     r=wait_phase(0,DMA_SERVICE_RECOVERY);
@@ -421,7 +423,7 @@ void kernel_main(void)
     struct a733_audio_operations backend={.enter=enter,.leave=leave,.now_us=clock_now,.read=read_reg,.write=write_reg};
     configASSERT(a733_audio_leases_init(&audio,&clocks,7,&backend,NULL));
     configASSERT(a733_audio_parent_init(&parent,&audio.operations,&audio,0,100000));
-    struct a733_pins_operations pops={enter,leave,clock_now,read_reg,write_reg};
+    struct a733_pins_operations pops={pins_enter,leave,clock_now,read_reg,write_reg};
     configASSERT(a733_pins_init(&pins,&pops,NULL,A733_PINS_PB_MASK));
     for(unsigned j=0;j<2;++j) {
         struct a733_pin_request req[]={{5,{0,0,0},{3,0,0}},{6,{0,0,0},{3,0,0}},

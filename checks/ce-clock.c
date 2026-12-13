@@ -1,11 +1,14 @@
 /* The CE clock bring-up (drivers/crypto/a733_ce_clock.c) against a register model that enforces the native write rules. */
+#define _POSIX_C_SOURCE 200809L
 #include "a733_ce_clock.h"
 #include "sunstone_crumb.h"
 #include <assert.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #define CCU UINT32_C(0x02002000)
 struct reg {uintptr_t a;uint32_t v;};
 struct model {
@@ -19,9 +22,10 @@ struct model {
     uintptr_t stuck; /* A register whose writes are accepted but never take effect. */
     uintptr_t refuse; /* A register whose writes the callback refuses. */
     unsigned flip_after;uint32_t flip_bits; /* After that many writes, another writer flips these 0x5e4 bits. */
-    /* Inject transient clock-registry contention (A733_CLOCK_BUSY) or a registry fault after a specific write. */
-    unsigned busy_on_write,busy_on_read_after_write,busy_ticks,busy_permanent,busy_injected;
-    unsigned fault_on_write;
+    unsigned fault_on_write; /* After that many writes, the registry faults. */
+    /* The next registry section that samples the time stays inside the registry until the waiting call returns or
+     * has been waiting for HOLD_NS. */
+    _Atomic unsigned hold,inside,calling,returned;
     uint32_t log[32][2];
 };
 static uint32_t *reg(struct model *m,uintptr_t a)
@@ -29,11 +33,18 @@ static uint32_t *reg(struct model *m,uintptr_t a)
     for(unsigned i=0;i<m->count;++i)if(m->regs[i].a==a)return &m->regs[i].v;
     assert(m->count<40);m->regs[m->count]=(struct reg){a,0};return &m->regs[m->count++].v;
 }
+#define HOLD_NS INT64_C(250000000)
+static int64_t monotonic_ns(void)
+{struct timespec t;assert(!clock_gettime(CLOCK_MONOTONIC,&t));return (int64_t)t.tv_sec*1000000000+t.tv_nsec;}
 static int now(void *v,uint64_t *n)
 {
     struct model *m=v;
-    if(m->busy_ticks&&!m->busy_permanent&&--m->busy_ticks==0)
-        atomic_store_explicit(&m->registry.busy,0,memory_order_release);
+    if(atomic_exchange(&m->hold,0)){
+        atomic_store(&m->inside,1);
+        while(!atomic_load(&m->calling))sched_yield();
+        const int64_t start=monotonic_ns();
+        while(!atomic_load(&m->returned)&&monotonic_ns()-start<HOLD_NS)sched_yield();
+    }
     *n=atomic_fetch_add_explicit(&m->now,1,memory_order_relaxed)+1;
     return 1;
 }
@@ -44,12 +55,6 @@ static void retain(void *v){struct model *m=v;assert(m->held);++m->retained;}
 static int read_reg(void *v,uintptr_t a,uint32_t *out)
 {
     struct model *m=v;assert(m->held);*out=*reg(m,a);
-    if(m->busy_on_read_after_write&&m->writes==m->busy_on_read_after_write){
-        m->busy_on_read_after_write=0;
-        m->busy_ticks=3;
-        ++m->busy_injected;
-        atomic_store_explicit(&m->registry.busy,1,memory_order_release);
-    }
     return 1;
 }
 /* The native allowlist (a733_ce_native.c a733_ce_clock_native_write): the same transitions, up and down. */
@@ -74,12 +79,6 @@ static int write_reg(void *v,uintptr_t a,uint32_t value)
     ++m->writes;
     if(a!=m->stuck)*reg(m,a)=value;
     if(m->flip_bits&&m->writes==m->flip_after)*reg(m,CCU+0x5e4)^=m->flip_bits;
-    if(m->busy_on_write&&m->writes==m->busy_on_write){
-        m->busy_on_write=0;
-        m->busy_ticks=3;
-        ++m->busy_injected;
-        atomic_store_explicit(&m->registry.busy,1,memory_order_release);
-    }
     if(m->fault_on_write&&m->writes==m->fault_on_write){
         m->fault_on_write=0;
         atomic_store_explicit(&m->registry.failed,1,memory_order_release);
@@ -116,44 +115,31 @@ static void *clock_peer(void *unused)
 {
     (void)unused;
     struct a733_clock_token ths={0},sd={0};
-    while(a733_clock_acquire(&peer.m->registry,9u,A733_CLOCK_FABRIC|A733_CLOCK_REF|A733_CLOCK_OSC,
-                             A733_CLOCK_THS,UINT64_C(100000000),&ths)==A733_CLOCK_BUSY){}
-    assert(ths.id);
+    assert(a733_clock_acquire(&peer.m->registry,9u,A733_CLOCK_FABRIC|A733_CLOCK_REF|A733_CLOCK_OSC,
+                              A733_CLOCK_THS,UINT64_C(100000000),&ths)==A733_CLOCK_OK);
     while(!atomic_load_explicit(&peer.stop,memory_order_acquire)){
-        (void)a733_clock_token_status(&peer.m->registry,&ths);
-        if(a733_clock_acquire(&peer.m->registry,10u,A733_CLOCK_FABRIC|A733_CLOCK_REF|A733_CLOCK_OSC,
-                              A733_CLOCK_SDC0,UINT64_C(100000000),&sd)==A733_CLOCK_OK){
-            (void)a733_clock_token_status(&peer.m->registry,&sd);
-            while(a733_clock_release(&peer.m->registry,&sd,UINT64_C(100000000))==A733_CLOCK_BUSY){}
-            sd.id=0;
-        }
+        assert(a733_clock_token_status(&peer.m->registry,&ths)==A733_CLOCK_OK);
+        assert(a733_clock_acquire(&peer.m->registry,10u,A733_CLOCK_FABRIC|A733_CLOCK_REF|A733_CLOCK_OSC,
+                                  A733_CLOCK_SDC0,UINT64_C(100000000),&sd)==A733_CLOCK_OK);
+        assert(a733_clock_token_status(&peer.m->registry,&sd)==A733_CLOCK_OK);
+        assert(a733_clock_release(&peer.m->registry,&sd,UINT64_C(100000000))==A733_CLOCK_OK);
         atomic_fetch_add_explicit(&peer.ops,1,memory_order_relaxed);
     }
-    while(a733_clock_release(&peer.m->registry,&ths,UINT64_C(100000000))==A733_CLOCK_BUSY){}
+    assert(a733_clock_release(&peer.m->registry,&ths,UINT64_C(100000000))==A733_CLOCK_OK);
+    return NULL;
+}
+
+static void *held_acquire(void *v)
+{
+    struct model *m=v;struct a733_clock_token ths;
+    assert(a733_clock_acquire(&m->registry,9u,A733_CLOCK_FABRIC|A733_CLOCK_REF|A733_CLOCK_OSC,
+                              A733_CLOCK_THS,UINT64_C(100000000),&ths)==A733_CLOCK_OK);
     return NULL;
 }
 
 int main(void)
 {
     struct model m;struct a733_ce_clock clock;
-#ifdef CE_CLOCK_EXPECT_BUSY_FAILURE
-    /* Mutated pre-fix live(): reproduce both exact board failures on port 3-1.
-     * 1) 1796975500222648248-32d292d7: BUSY after write #7 (CCU+0xac0 = 0x01000000) post-write readback. */
-    setup(&m,0x81000000,0x30003,4);m.busy_on_read_after_write=7;
-    assert(!provision(&m,&clock)&&m.busy_injected==1);
-    assert(clock.fail_line==CE_LINE_CLK_SRC&&clock.state==A733_CE_CLOCK_RETAINED&&m.retained==1);
-    assert(clock.entry_mbus==4&&clock.seen_mbus==0&&clock.seen_clk==0x01000000&&clock.seen_bgr==0&&!clock.write_refused);
-    printf("REPRO_CLK %#x %#x %#x\n",SUNSTONE_CRUMB_FAIL_CE<<12|(clock.fail_line&0xfffu)|a733_ce_clock_fail_aux(&clock)<<16,
-        clock.seen_mbus,clock.entry_mbus);
-    /* 2) 1797112868223541189-36ba2a84: BUSY after write #11 (CCU+0x5e4 = 4) before post-write readback. */
-    setup(&m,0x81000000,0x30003,4);m.busy_on_write=11;
-    assert(!provision(&m,&clock)&&m.busy_injected==1);
-    assert(clock.fail_line==CE_LINE_MBUS_SET&&clock.state==A733_CE_CLOCK_RETAINED&&m.retained==1);
-    assert(clock.entry_mbus==4&&clock.seen_mbus==0&&clock.seen_clk==0x81000000&&clock.seen_bgr==0x30001&&!clock.write_refused);
-    printf("REPRO_MBUS %#x %#x %#x\n",SUNSTONE_CRUMB_FAIL_CE<<12|(clock.fail_line&0xfffu)|a733_ce_clock_fail_aux(&clock)<<16,
-        clock.seen_mbus,clock.entry_mbus);
-    return 0;
-#endif
     /* The board's entry state: enabled and out of reset, the MBUS word with only the CE bit (queue entry of the first
      * entropy run: CE_CLK 0x81000000, CE_BGR 0x30003, CCU 0x5e4 = 4). Taken down, then brought up, in the vendor order. */
     setup(&m,0x81000000,0x30003,4);
@@ -218,27 +204,23 @@ int main(void)
     setup(&m,0,0,0);m.refuse=CCU+0xac4;
     assert(!provision(&m,&clock)&&clock.write_refused&&clock.fail_line==CE_LINE_BGR_RESETS);
     assert(a733_ce_clock_fail_aux(&clock)>>13==1u&&(a733_ce_clock_fail_aux(&clock)>>4&0x1ffu)==1u<<5);
-    /* Transient A733_CLOCK_BUSY after write #7 readback (0x0ac0 = 0x01000000, the 32d292d7 point) retries cleanly. */
-    setup(&m,0x81000000,0x30003,4);m.busy_on_read_after_write=7;
-    assert(provision(&m,&clock)==1&&m.busy_injected==1&&clock.state==A733_CE_CLOCK_READY&&!m.held&&!m.retained);
-    assert(*reg(&m,CCU+0xac0)==0x81000000&&*reg(&m,CCU+0xac4)==0x30003&&*reg(&m,CCU+0x5e4)==4);
-    /* Transient A733_CLOCK_BUSY after write #11 (0x05e4 = 4, the 36ba2a84 point) retries cleanly. */
-    setup(&m,0x81000000,0x30003,4);m.busy_on_write=11;
-    assert(provision(&m,&clock)==1&&m.busy_injected==1&&clock.state==A733_CE_CLOCK_READY&&!m.held&&!m.retained);
-    assert(*reg(&m,CCU+0xac0)==0x81000000&&*reg(&m,CCU+0xac4)==0x30003&&*reg(&m,CCU+0x5e4)==4);
-    /* Transient A733_CLOCK_BUSY during retirement (after 0x05e4 = 0) retries cleanly. */
-    m.busy_on_write=m.writes+2;
-    assert(a733_ce_clock_retire(&clock)==1&&m.busy_injected==2&&clock.state==A733_CE_CLOCK_RETIRED&&!m.held&&!m.retained);
-    assert(*reg(&m,CCU+0x5e4)==0);
-    /* Permanent A733_CLOCK_BUSY terminates at the caller deadline instead of hanging. */
-    setup(&m,0x81000000,0x30003,4);m.busy_on_write=11;m.busy_permanent=1;
-    assert(!provision(&m,&clock)&&m.busy_injected==1&&clock.state==A733_CE_CLOCK_RETAINED&&m.retained==1);
-    assert(atomic_load_explicit(&m.now,memory_order_relaxed)>=1000000u);
-    /* A real registry fault still fails immediately without spinning to the deadline. */
+    /* A registry fault fails the bring-up at the step that meets it. */
     setup(&m,0x81000000,0x30003,4);m.fault_on_write=11;
     assert(!provision(&m,&clock)&&clock.fail_line==CE_LINE_MBUS_SET&&clock.state==A733_CE_CLOCK_RETAINED&&m.retained==1);
-    assert(atomic_load_explicit(&m.now,memory_order_relaxed)<10000u);
-    /* Real two-thread SMP contention: peer hammers THS token status and SDC0 acquire/release across 200 cycles. */
+    /* A call that arrives while another thread is inside the registry waits for that section and then answers: the
+     * registry's own lock is never a result. The peer's acquire stays inside its section until the status call has
+     * returned or has waited HOLD_NS, so a registry that answered BUSY to contention would do so here. */
+    setup(&m,0x81000000,0x30003,4);
+    pthread_t holder;
+    atomic_store(&m.hold,1);assert(pthread_create(&holder,NULL,held_acquire,&m)==0);
+    while(!atomic_load(&m.inside))sched_yield();
+    atomic_store(&m.calling,1);
+    const enum a733_clock_result waited=a733_clock_token_status(&m.registry,&m.token);
+    atomic_store(&m.returned,1);
+    assert(pthread_join(holder,NULL)==0);
+    assert(waited==A733_CLOCK_OK);
+    /* Two threads: the peer checks its THS token and takes and releases SDC0 through 200 bring-up and retirement
+     * cycles, and no call of either thread reports anything but its lease's state. */
     setup(&m,0x81000000,0x30003,4);
     peer.m=&m;atomic_store_explicit(&peer.stop,0,memory_order_release);atomic_store_explicit(&peer.ops,0,memory_order_release);
     pthread_t th;assert(pthread_create(&th,NULL,clock_peer,NULL)==0);
@@ -255,6 +237,6 @@ int main(void)
     atomic_store_explicit(&peer.stop,1,memory_order_release);
     assert(pthread_join(th,NULL)==0);
     assert(atomic_load_explicit(&peer.ops,memory_order_relaxed)>0);
-    puts("PASS CE clock bring-up and retirement: the board's enabled entry state is cycled in the vendor order, neighbors preserved, held-in-reset brought up, other states refused without a write; a ready CE retires by the reverse sequence, a moved state is refused without a write, a failed readback retains; each failing step has its own line and the CE words for the first failure record; transient A733_CLOCK_BUSY retries cleanly under single-step and concurrent SMP contention");
+    puts("PASS CE clock bring-up and retirement: the board's enabled entry state is cycled in the vendor order, neighbors preserved, held-in-reset brought up, other states refused without a write; a ready CE retires by the reverse sequence, a moved state is refused without a write, a failed readback retains; each failing step has its own line and the CE words for the first failure record; a registry fault fails at its step; a registry call made while another thread is inside the registry waits and answers, alone and through 200 concurrent cycles");
     return 0;
 }

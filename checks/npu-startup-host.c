@@ -573,7 +573,7 @@ static int resident_retune(unsigned first)
         if(variant==5)++s.rail.id;
         if(variant==6)++s.pck.token;
         if(variant==7)++s.row.owner;
-        if(variant==8)atomic_store(&m.clocks.busy,1);
+        if(variant==8)atomic_store(&m.rails.busy,1);
         if(variant==9)r.register_busy=1;
         if(variant==10)r.expire_at_write=writes+1;
         if(variant==11)s.last_now=m.now+1;
@@ -581,7 +581,7 @@ static int resident_retune(unsigned first)
         const int result=variant==2 ? a733_npu_startup_retune(&s,target) :
             a733_npu_startup_retune_until(&s,target,variant==3 ? m.now : deadline);
         bootstrap_running=0;
-        if(variant==8)atomic_store(&m.clocks.busy,0);
+        if(variant==8)atomic_store(&m.rails.busy,0);
         const int wanted=variant<2 ? 1 : (variant>=4 && variant<=7) || variant==10 || variant==12 ? -1 : 0;
         assert(result==wanted && s.config.deadline_us==original);
         assert((s.failed!=0)==(wanted<0));

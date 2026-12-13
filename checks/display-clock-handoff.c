@@ -9,7 +9,7 @@ static struct native_model {
     struct a733_media_clock media;
     struct a733_display_pll pll;
     uint32_t ccu[0x2000/4],domains[10][3],osc,pck;
-    unsigned setup,held,retained,reads,writes,late,busy_after_publish,auth_pending;
+    unsigned setup,held,retained,reads,writes,late,auth_pending;
 } n;
 #define DISPLAY_MODEL_RESOURCE_ID (n.media.token.id)
 /* The register fixture checks the issuing media clock’s live token. */
@@ -67,7 +67,6 @@ static int consumer_now(void *v,uint64_t *out)
     assert(v==&m);
     if(n.late && handoff.transferred) {
         *out=handoff.scanout.deadline;
-        if(n.busy_after_publish)atomic_store(&n.registry.busy,1);
         return 1;
     }
     return now(v,out);
@@ -177,9 +176,7 @@ int main(void)
     assert(!a733_display_handoff_init(&handoff,&handoff.config));memset(&handoff,0,sizeof(handoff));
     bind();struct a733_display_handoff duplicate={0};c=config();assert(!a733_display_handoff_init(&duplicate,&c));
     struct a733_display_handoff copied=handoff;assert(a733_display_handoff_poll(&copied)==DISPLAY_SCANOUT_FAULT_RETAINED);
-    atomic_store(&n.registry.busy,1);unsigned calls=m.calls;uint64_t before=m.now;
-    assert(a733_display_handoff_poll(&handoff)==DISPLAY_SCANOUT_PENDING && calls==m.calls && before==m.now);
-    atomic_store(&n.registry.busy,0);n.auth_pending=1;
+    unsigned calls;uint64_t before;n.auth_pending=1;
     assert(a733_display_handoff_poll(&handoff)==DISPLAY_SCANOUT_PENDING && !handoff.resources.id && !handoff.transferred);
     assert(run_handoff()==DISPLAY_SCANOUT_READY);
     assert(handoff.transferred && handoff.clock.id>handoff.original.id && n.media.token.id==handoff.clock.id && n.media.transferred && n.pll.transferred);
@@ -195,21 +192,18 @@ int main(void)
     assert(!a733_display_handoff_request(&handoff,DISPLAY_SCANOUT_OBSERVE,m.now+10000));
     assert(a733_display_handoff_poll(&handoff)==DISPLAY_SCANOUT_FAULT_RETAINED && calls==m.calls);
     assert(n.registry.failed && handoff.clock.id>handoff.original.id && n.media.token.id==handoff.clock.id);
-    puts("actual media/PLL publication and scanout start; copied/duplicate source, BUSY and post-adoption mutation passed");
+    puts("actual media/PLL publication and scanout start; copied/duplicate source and post-adoption mutation passed");
 
     restore_sources();bind();n.pll.config.context=&m;calls=m.calls;
     assert(a733_display_handoff_poll(&handoff)==DISPLAY_SCANOUT_FAULT_RETAINED);
     assert(n.registry.failed && !handoff.transferred && handoff.clock.id==handoff.original.id && !handoff.resources.id && calls==m.calls);
-    restore_sources();bind();n.late=n.busy_after_publish=1;
-    assert(a733_display_handoff_poll(&handoff)==DISPLAY_SCANOUT_PENDING && handoff.failed && !handoff.retained);
+    restore_sources();bind();n.late=1;
+    assert(a733_display_handoff_poll(&handoff)==DISPLAY_SCANOUT_FAULT_RETAINED && handoff.failed && n.registry.failed);
     assert(handoff.clock.id>handoff.original.id && n.media.token.id==handoff.clock.id && n.media.transferred && n.pll.transferred);
     assert(handoff.scanout.ownership.resources.id==handoff.clock.id && !handoff.scanout.phy.initialized);
     calls=m.calls;before=m.now;
-    assert(a733_display_handoff_poll(&handoff)==DISPLAY_SCANOUT_PENDING && m.calls==calls && m.now==before);
-    atomic_store(&n.registry.busy,0);
-    assert(a733_display_handoff_poll(&handoff)==DISPLAY_SCANOUT_FAULT_RETAINED && n.registry.failed);
     assert(a733_display_handoff_poll(&handoff)==DISPLAY_SCANOUT_FAULT_RETAINED && m.calls==calls && m.now==before);
-    puts("prepublication refusal and postpublication deadline with BUSY retention preserve the only live token");
+    puts("prepublication refusal and postpublication deadline with retention preserve the only live token");
     free(register_checkpoint);return 0;
 }
 

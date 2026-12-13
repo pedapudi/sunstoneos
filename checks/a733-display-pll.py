@@ -113,7 +113,7 @@ run([a.cc, '--target=aarch64-none-elf', '-std=c11', '-O2', '-Wall', '-Wextra', '
 run(['/usr/lib/llvm-21/bin/llvm-size', str(obj)], 'size.log')
 run(['/usr/lib/llvm-21/bin/llvm-nm', '-u', str(obj)], 'undefined.log')
 record = {
-    'purpose': ('Final time failure with busy registry retention; reuse unchanged sequence evidence'
+    'purpose': ('Final time failure with registry retention; reuse unchanged sequence evidence'
                 if a.case == 'final-retain' else
                 'Source-ordered PLL activation/retuning, intermediate rates, shared ownership and retained faults'),
     'commands': commands, 'references': pins,

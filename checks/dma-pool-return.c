@@ -16,7 +16,6 @@ static StaticTask_t client_state;
 static StackType_t client_stack[3072];
 static uint64_t frequency,initial_deadline;
 static atomic_uint_fast64_t observed_deadline;
-static atomic_uint busy_calls;
 static atomic_uint platform_reads,device_accesses;
 static unsigned platform_before,device_before;
 static unsigned started,moved,invalidated;
@@ -55,7 +54,7 @@ BaseType_t __wrap_a733_dma_pool_task_privileged(TaskFunction_t entry,void *argum
 extern int __real_a733_platform_lock_enter(struct a733_platform_locks *,enum a733_platform_lock,uint64_t);
 int __wrap_a733_platform_lock_enter(struct a733_platform_locks *p,enum a733_platform_lock which,uint64_t deadline)
 {
-    if(DMA_RETURN_CASE==6&&xTaskGetCurrentTaskHandle()==session.bootstrap){
+    if(DMA_RETURN_CASE==4&&xTaskGetCurrentTaskHandle()==session.bootstrap){
         uint64_t now;configASSERT(a733_counter_clock_now(&clock_source,&now));
         configASSERT(deadline<=now+(1000000u+configTICK_RATE_HZ-1)/configTICK_RATE_HZ);
     }
@@ -85,7 +84,7 @@ int __wrap_a733_dma_platform_native_read(void *cookie,uintptr_t address,uint32_t
 int __wrap_a733_dma_platform_native_write(void *cookie,uintptr_t address,uint32_t value)
 {
     (void)cookie;
-    configASSERT((DMA_RETURN_CASE==4||DMA_RETURN_CASE==7)&&!retirement_started);
+    configASSERT((DMA_RETURN_CASE==2||DMA_RETURN_CASE==5)&&!retirement_started);
     configASSERT(xTaskGetCurrentTaskHandle()==session.bootstrap&&!session.startup.retired);
     configASSERT(address==CCU+0x704||address==CCU+0x5e4||address==DMA+0x28||address==DMA+0x34||address==DMA+0x38);
     *reg(address)=value;return 1;
@@ -138,9 +137,7 @@ enum a733_dma_platform_result __wrap_a733_dma_startup_retire(struct a733_dma_sta
     uint64_t old=atomic_load_explicit(&observed_deadline,memory_order_acquire);
     configASSERT(!old||old==deadline);
     atomic_store_explicit(&observed_deadline,deadline,memory_order_release);
-    enum a733_dma_platform_result result=__real_a733_dma_startup_retire(startup,deadline);
-    if(result==A733_DMA_PLATFORM_BUSY)atomic_fetch_add_explicit(&busy_calls,1,memory_order_release);
-    return result;
+    return __real_a733_dma_startup_retire(startup,deadline);
 }
 static void preserved(void)
 {
@@ -154,27 +151,18 @@ static void preserved(void)
 static _Noreturn void fatal(void *unused)
 {
     (void)unused;
-    configASSERT(DMA_RETURN_CASE==1||DMA_RETURN_CASE==2);
+    configASSERT(DMA_RETURN_CASE==1);
     configASSERT(retirement_started&&xTaskGetCurrentTaskHandle()==session.bootstrap);
     configASSERT(atomic_load_explicit(&session.state,memory_order_acquire)==A733_DMA_POOL_FAILED);
     configASSERT(!atomic_load_explicit(&session.retired,memory_order_acquire)&&!session.startup.retired);
     configASSERT(dma_service_retired(&session.service)&&session.startup.failed);
     preserved();
-    if(DMA_RETURN_CASE==1){
         configASSERT(session.startup.retire_fault==4&&platform_reads>platform_before);
-        configASSERT(session.startup.platform.retire_fault==A733_DMA_RETIRE_CONTROLLER);
-        configASSERT(session.startup.retire_read_address==DMA+A733_DMA_REG_CPU_ROUTE);
-        configASSERT(session.startup.retire_read_result==1&&session.startup.retire_read_value==0);
-        configASSERT(session.startup.retire_token_result==A733_CLOCK_OK);
-        platform_puts("PASS DMA pool return: changed route refuses final acknowledgment\n");
-    }else{
-        configASSERT(observed_deadline&&session.startup.retire_deadline==observed_deadline);
-        configASSERT(session.startup.retire_fault==2&&session.startup.retire_now>=observed_deadline);
-        configASSERT(platform_reads==platform_before);
-        configASSERT(session.startup.retire_token_result==A733_CLOCK_BUSY);
-        configASSERT(!session.startup.platform.retire_fault&&!session.startup.retire_read_address);
-        platform_puts("PASS DMA pool return: registry BUSY expires within fixed 50000 us\n");
-    }
+    configASSERT(session.startup.platform.retire_fault==A733_DMA_RETIRE_CONTROLLER);
+    configASSERT(session.startup.retire_read_address==DMA+A733_DMA_REG_CPU_ROUTE);
+    configASSERT(session.startup.retire_read_result==1&&session.startup.retire_read_value==0);
+    configASSERT(session.startup.retire_token_result==A733_CLOCK_OK);
+    platform_puts("PASS DMA pool return: changed route refuses final acknowledgment\n");
     platform_exit(0);
 }
 static int rearm(void *cookie)
@@ -196,7 +184,7 @@ static struct dma_service_reply request(enum dma_service_operation op,uint64_t t
 static void client(void *unused)
 {
     (void)unused;
-    if(DMA_RETURN_CASE==6){
+    if(DMA_RETURN_CASE==4){
         while(!atomic_load_explicit(&lock_held,memory_order_acquire))vTaskDelay(1);
         while(!atomic_load_explicit(&startup_busy,memory_order_acquire))vTaskDelay(1);
         uint64_t now;configASSERT(a733_counter_clock_now(&clock_source,&now));
@@ -220,7 +208,7 @@ static void client(void *unused)
     saved_token=session.startup.token;saved_config=session.startup.platform.config;
     saved_allocation=session.pool->allocations[session.lease.slot];
     struct dma_service_reply reply={0};
-    if(DMA_RETURN_CASE!=7){
+    if(DMA_RETURN_CASE!=5){
         unsigned char *src=session.mappings[0][0].cpu,*dst=session.mappings[0][1].cpu;
         for(unsigned i=0;i<4096;++i){src[i]=(unsigned char)(i*29);dst[i]=0xa5;}
         configASSERT(request(DMA_SERVICE_OPEN,0).result==DMA_SERVICE_OK);
@@ -243,9 +231,8 @@ static void client(void *unused)
     configASSERT(dma_service_retired(&session.service));
     device_before=device_accesses;platform_before=platform_reads;retirement_started=1;
     if(DMA_RETURN_CASE==1)dma[0x34/4]^=1;
-    if(DMA_RETURN_CASE==2||DMA_RETURN_CASE==3)atomic_store_explicit(&registry.busy,1,memory_order_release);
     uint64_t before;configASSERT(a733_counter_clock_now(&clock_source,&before));
-    if(DMA_RETURN_CASE==5){
+    if(DMA_RETURN_CASE==3){
         return_bound=before+10000;
         configASSERT(a733_dma_pool_session_return_limit(&session,return_bound)==1);
         configASSERT(a733_dma_pool_session_return_limit(&session,return_bound)==1);
@@ -254,17 +241,10 @@ static void client(void *unused)
     }
     configASSERT(a733_dma_pool_session_retire(&session)==0);
     for(unsigned i=0;i<1000&&!atomic_load_explicit(&observed_deadline,memory_order_acquire);++i)vTaskDelay(1);
-    if(DMA_RETURN_CASE==5)configASSERT(observed_deadline==return_bound);
+    if(DMA_RETURN_CASE==3)configASSERT(observed_deadline==return_bound);
     else configASSERT(observed_deadline>=before+50000&&observed_deadline<before+100000);
-    if(DMA_RETURN_CASE==2||DMA_RETURN_CASE==3){
-        for(unsigned i=0;i<3;++i){
-            vTaskDelay(1);configASSERT(atomic_load_explicit(&busy_calls,memory_order_acquire)>0);
-            configASSERT(!atomic_load_explicit(&session.retired,memory_order_acquire)&&platform_reads==platform_before);
-        }
-        if(DMA_RETURN_CASE==3)atomic_store_explicit(&registry.busy,0,memory_order_release);
-    }
     for(unsigned i=0;i<1000&&!atomic_load_explicit(&session.retired,memory_order_acquire);++i)vTaskDelay(1);
-    configASSERT(DMA_RETURN_CASE==0||DMA_RETURN_CASE==3||DMA_RETURN_CASE==4||DMA_RETURN_CASE==5||DMA_RETURN_CASE==7);
+    configASSERT(DMA_RETURN_CASE==0||DMA_RETURN_CASE==2||DMA_RETURN_CASE==3||DMA_RETURN_CASE==5);
     configASSERT(a733_dma_pool_session_retire(&session)==1&&session.startup.retired);
     configASSERT(!session.startup.retire_fault&&!session.startup.platform.retire_fault);
     configASSERT(session.startup.retire_token_result==A733_CLOCK_OK);
@@ -272,11 +252,10 @@ static void client(void *unused)
     configASSERT(!session.startup.register_held&&xSemaphoreGetMutexHolder(locks.mutex[0])==NULL);
     preserved();unsigned last=platform_reads;
     for(unsigned i=0;i<10;++i){vTaskDelay(1);configASSERT(a733_dma_pool_session_retire(&session)==1);preserved();configASSERT(platform_reads==last);}
-    platform_puts(DMA_RETURN_CASE==7?
-        "PASS DMA pool return: unopened stream keeps descriptor/period allocation and retires cold controller\n":DMA_RETURN_CASE==4?
-        "PASS DMA pool return: cold-started controller retains admitted initial policy and verifies final routes\n":DMA_RETURN_CASE==5?
-        "PASS DMA pool return: shared return bound clamps final verification and refuses extension\n":DMA_RETURN_CASE==3?
-        "PASS DMA pool return: transient registry BUSY preserves deadline and completes\n":
+    platform_puts(DMA_RETURN_CASE==5?
+        "PASS DMA pool return: unopened stream keeps descriptor/period allocation and retires cold controller\n":DMA_RETURN_CASE==2?
+        "PASS DMA pool return: cold-started controller retains admitted initial policy and verifies final routes\n":DMA_RETURN_CASE==3?
+        "PASS DMA pool return: shared return bound clamps final verification and refuses extension\n":
         "PASS DMA pool return: copy, CLOSE, collected RETIRE, worker acknowledgment and final bootstrap acknowledgment\n");
     platform_exit(0);
 }
@@ -305,13 +284,13 @@ void kernel_main(void)
         .allowed={.fabric={0x03000002,0x82000001,0x84000001},.rate_hz={200000000,400000000,200000000},
             .expected_cpu=1,.desired_cpu=1,.owner=7,.handoff=123,.deadline_us=initial_deadline},
         .controller=DMA,.evidence=123,.owned_channels=0xffff,.service_channels=1,.established=A733_DMA_HANDOFF_REQUIRED};
-    if(DMA_RETURN_CASE==4||DMA_RETURN_CASE==7){handoff.allowed.cold=1;handoff.allowed.expected_cpu=0;handoff.allowed.route_change_mask=1;}
+    if(DMA_RETURN_CASE==2||DMA_RETURN_CASE==5){handoff.allowed.cold=1;handoff.allowed.expected_cpu=0;handoff.allowed.route_change_mask=1;}
     const struct a733_dma_pool_config config={&handoff,&clock_source,&registry,&locks,frequency/100,1024,4,1,fatal,NULL};
-    configASSERT(DMA_RETURN_CASE==7?
+    configASSERT(DMA_RETURN_CASE==5?
         a733_dma_pool_session_stream_init(&session,&config,&stream_profile,4,8192):
         a733_dma_pool_session_init(&session,&config));
-    configASSERT(session.count==1&&session.extent.bytes==(DMA_RETURN_CASE==7?11u:3u)*4096);
-    if(DMA_RETURN_CASE==7){
+    configASSERT(session.count==1&&session.extent.bytes==(DMA_RETURN_CASE==5?11u:3u)*4096);
+    if(DMA_RETURN_CASE==5){
         const struct a733_i2s_stream_profile *profile=&session.service.jobs[0].stream.stream;
         configASSERT((uintptr_t)profile->rx_staging==session.extent.cpu+9u*4096u&&profile->rx_staging_bytes==8192);
         for(unsigned i=0;i<4;++i){
@@ -329,8 +308,8 @@ void kernel_main(void)
     ccu[0x1908/4]=0x8fff0fff;ccu[0x1988/4]=0x0fff0000;
     for(unsigned i=0;i<3;++i)ccu[(i==0?0x500:i==1?0x580:0x588)/4]=handoff.allowed.fabric[i];
     ccu[0x5e4/4]=0x40303;ccu[0x704/4]=0x10001;dma[0x34/4]=1;dma[0x28/4]=4;
-    if(DMA_RETURN_CASE==4||DMA_RETURN_CASE==7){ccu[0x5e4/4]&=~1u;ccu[0x704/4]=0;dma[0x34/4]=0;dma[0x28/4]=0;}
-    if(DMA_RETURN_CASE==6)configASSERT(xTaskCreateStaticAffinitySet(locker,"return-lock",2048,NULL,6,locker_stack,&locker_state,1));
+    if(DMA_RETURN_CASE==2||DMA_RETURN_CASE==5){ccu[0x5e4/4]&=~1u;ccu[0x704/4]=0;dma[0x34/4]=0;dma[0x28/4]=0;}
+    if(DMA_RETURN_CASE==4)configASSERT(xTaskCreateStaticAffinitySet(locker,"return-lock",2048,NULL,6,locker_stack,&locker_state,1));
     TaskHandle_t task=xTaskCreateStaticAffinitySet(client,"return-client",3072,NULL,2,client_stack,&client_state,2);
     configASSERT(task&&dma_service_bind(&session.service,0,task,1));
     vTaskStartScheduler();platform_panic("scheduler returned",0);

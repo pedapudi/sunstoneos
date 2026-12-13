@@ -36,7 +36,7 @@ static int enter(void *c,uint64_t deadline)
 static void leave(void *c)
 {
     struct fixture *f=c;assert(f->locked);f->locked=0;++f->leaves;
-    if(f->expire_final && f->final_seen){f->now=f->config.deadline_us;atomic_store(&f->registry.busy,1);}
+    if(f->expire_final && f->final_seen)f->now=f->config.deadline_us;
 }
 static void retain(void *c){struct fixture *f=c;assert(f->locked);++f->retains;}
 static int readreg(void *c,uintptr_t a,uint32_t *v)
@@ -177,10 +177,7 @@ int main(void)
     init(&f,1);f.stick_write=4;assert(run(&f)==A733_USB_PLATFORM_RETAINED && f.retains==1);
     init(&f,1);f.tight_wait=1;
     assert(run(&f)==A733_USB_PLATFORM_RETAINED);terminal(&f);
-    init(&f,1);f.expire_final=1;assert(run(&f)==A733_USB_PLATFORM_BUSY);
-    reads=f.reads;writes=f.writes;assert(a733_usb_platform_poll(&f.p)==A733_USB_PLATFORM_BUSY);
-    assert(f.reads==reads && f.writes==writes && f.p.token.id==f.before.id);
-    atomic_store(&f.registry.busy,0);assert(run(&f)==A733_USB_PLATFORM_RETAINED);terminal(&f);
+    init(&f,1);f.expire_final=1;assert(run(&f)==A733_USB_PLATFORM_RETAINED);terminal(&f);
     puts("PASS: cold/adopted reference, native ownership, source delays, detached core, all DMA refusals and retained failures");
     return 0;
 }

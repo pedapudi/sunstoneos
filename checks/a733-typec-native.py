@@ -337,7 +337,7 @@ if args.block_only:
  raise SystemExit(0)
 assert all(which in checkpoints for which in (1,2,3,4))
 legacy_cases=[] if args.stop_only else [(1,1,'attach-cc2-detach'),(2,2,'external-vbus-refusal'),(3,3,'retained-i2c-independent-power-off'),
- (4,3,'provider-stall-power-off'),(5,3,'invalid-host-token'),(6,3,'registry-busy-pending-shutdown'),(7,4,'pre-pin-authority-loss'),
+ (4,3,'provider-stall-power-off'),(5,3,'invalid-host-token'),(6,3,'pin-lock-pending-shutdown'),(7,4,'pre-pin-authority-loss'),
  (8,3,'steady-monitor-100ms'),(8,3,'steady-monitor-100ms-poll-mutant'),
  (9,1,'empty-port-idle-100ms'),(9,1,'empty-port-idle-100ms-poll-mutant'),(10,1,'attach-debug-accessory-rd-rd-detach'),
  (11,2,'sink-leaves-before-vbus-then-returns'),(12,1,'contact-opens-at-debounce-entry')]

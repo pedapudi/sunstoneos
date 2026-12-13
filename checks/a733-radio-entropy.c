@@ -17,7 +17,7 @@ static TaskHandle_t current,mutex_owner;
 static BaseType_t scheduler;
 static struct a733_radio_entropy *live_adapter;
 static struct model *live_model;
-static unsigned give_fault,leave_busy,pool_calls;
+static unsigned give_fault,pool_calls;
 struct backing {struct model model;StaticSemaphore_t mutex;struct a733_counter_clock clock;};
 struct qualification {struct a733_ce_session *engine;unsigned calls,accepted;};
 TaskHandle_t xTaskGetCurrentTaskHandle(void) {return current;}
@@ -39,17 +39,12 @@ BaseType_t xQueueGenericSend(QueueHandle_t queue,const void *item,TickType_t wai
 }
 static int qualified(void *cookie,const struct a733_ce_session *e,uint64_t record)
 {struct qualification *q=cookie;assert(e==q->engine && record==19);++q->calls;return q->accepted;}
-static void fixture_leave(void *cookie)
-{
-    struct model *m=cookie;leave(cookie);
-    if(leave_busy && m->acquired==8) {leave_busy=0;atomic_store(&m->registry.busy,1);}
-}
 static void init(struct backing *b,struct qualification *q,struct a733_radio_entropy *a)
 {
     memset(b,0,sizeof(*b));memset(a,0,sizeof(*a));setup(&b->model,0);
     q->engine=b->model.service.engine;q->calls=0;q->accepted=0;
     scheduler=taskSCHEDULER_NOT_STARTED;current=OWNER;mutex_owner=NULL;pool_calls=0;
-    live_adapter=a;live_model=&b->model;give_fault=leave_busy=0;
+    live_adapter=a;live_model=&b->model;give_fault=0;
     b->clock.initialized=1;atomic_init(&b->clock.failed,0);
     b->model.registry.now=a733_counter_clock_now;b->model.registry.context=&b->clock;
     struct a733_radio_entropy_config c={.source=&b->model.service,.owner=OWNER,.consumer=IP,
@@ -110,13 +105,6 @@ int main(void)
     assert(a733_radio_entropy_bytes(&a,out,256-A733_RADIO_ENTROPY_SEQUENCE_RESERVE));
     for(unsigned i=0;i<256-A733_RADIO_ENTROPY_SEQUENCE_RESERVE;++i)assert(out[i]==(uint8_t)(32+i));
 
-    /* A completed refill survives final-token contention without another task. */
-    init(&b,&q,&a);b.model.service.engine->binding.ops.leave=fixture_leave;
-    b.model.service.engine->controller.ops.leave=fixture_leave;leave_busy=1;
-    assert(fill(&b,&a)==A733_RADIO_ENTROPY_BUSY && a.staged && !a.count && b.model.starts==8);
-    atomic_store(&b.model.registry.busy,0);
-    assert(a733_radio_entropy_poll(&a)==A733_RADIO_ENTROPY_READY && a.count==256 && b.model.starts==8);
-
     /* Fault publication after the pool unlock cannot expose completed bytes. */
     init(&b,&q,&a);give_fault=1;
     assert(fill(&b,&a)==A733_RADIO_ENTROPY_RETAINED && !a.count);
@@ -137,15 +125,14 @@ int main(void)
     assert(b.model.reads==reads && b.model.writes==writes);
     cleared(b.model.service.staging,sizeof(b.model.service.staging));cleared(a.reservoir,sizeof(a.reservoir));
 
-    /* Another typed client's fault is visible even before registry retention. */
+    /* Another typed client's fault is visible while that client still holds the pool. */
     init(&b,&q,&a);assert(fill(&b,&a)==A733_RADIO_ENTROPY_READY);
     reads=b.model.reads;writes=b.model.writes;current=OTHER;mutex_owner=OTHER;
-    atomic_store(&b.model.registry.busy,1);
-    assert(a733_ce_session_retain(b.model.service.engine)==A733_CE_BUSY);
-    assert(atomic_load(&b.model.service.engine->fault) && !atomic_load(&b.model.registry.failed));
+    assert(a733_ce_session_retain(b.model.service.engine)==A733_CE_RETAINED);
+    assert(atomic_load(&b.model.service.engine->fault) && atomic_load(&b.model.registry.failed));
     current=IP;memset(out,0xa5,sizeof(out));assert(!a733_radio_entropy_bytes(&a,out,32));unchanged(out,sizeof(out));
     current=OWNER;assert(a733_radio_entropy_poll(&a)==A733_RADIO_ENTROPY_BUSY && atomic_load(&a.fault));
-    mutex_owner=NULL;atomic_store(&b.model.registry.busy,0);
+    mutex_owner=NULL;
     assert(a733_radio_entropy_poll(&a)==A733_RADIO_ENTROPY_RETAINED);
     assert(b.model.reads==reads && b.model.writes==writes);
 

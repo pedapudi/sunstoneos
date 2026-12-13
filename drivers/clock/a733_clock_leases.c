@@ -3,7 +3,7 @@
 #include "a733_range.h"
 #include <stddef.h>
 
-/* Masks and tokens are private metadata under the existing 32-bit lock.
+/* Masks and tokens are private metadata under the 32-bit table lock.
  * Wider masks require rebuilding every consumer; no 128-bit atomic is used. */
 _Static_assert(ATOMIC_INT_LOCK_FREE==2,"registry fault publication must be lock-free");
 _Static_assert(sizeof(atomic_uint)==sizeof(uint32_t),"32-bit atomic required");
@@ -36,17 +36,40 @@ static a733_clock_mask_t parents(a733_clock_mask_t mask)
     if((mask|p)&A733_CLOCK_REF)p|=A733_CLOCK_OSC;
     return p;
 }
+/* The table lock. Its holder keeps its core's interrupts masked from taking the lock to dropping it, so no task or
+ * handler preempts it: every section runs to its end, and a caller on another core waits only for the sections ahead
+ * of it. A section is one slot compare or one pass over the holders plus at most one `now` sample, with no call that
+ * blocks. A waiter keeps its interrupts open between attempts. Contention is therefore never a result: BUSY is a lease
+ * conflict or a full table. Callers run at EL1; hosted builds have no interrupts to mask. */
+#if defined(__aarch64__) && !__STDC_HOSTED__
+static inline uint32_t irq_mask(void)
+{uint64_t saved;__asm__ volatile("mrs %0, daif\n msr daifset, #2":"=r"(saved)::"memory");return (uint32_t)saved;}
+static inline void irq_restore(uint32_t saved){__asm__ volatile("msr daif, %0"::"r"((uint64_t)saved):"memory");}
+static inline void relax(void){__asm__ volatile("yield");}
+#else
+static inline uint32_t irq_mask(void){return 0;}
+static inline void irq_restore(uint32_t saved){(void)saved;}
+static inline void relax(void){}
+#endif
+static enum a733_clock_result leave(struct a733_clock_leases *m,enum a733_clock_result r)
+{
+    const uint32_t saved=m->saved_irq;
+    atomic_store_explicit(&m->lock,0,memory_order_release);
+    irq_restore(saved);
+    return r;
+}
 static enum a733_clock_result enter(struct a733_clock_leases *m)
 {
     if(!m || !m->initialized)return A733_CLOCK_INVALID;
-    unsigned expected=0;
-    if(!atomic_compare_exchange_strong_explicit(&m->busy,&expected,1,memory_order_acquire,memory_order_relaxed))
-        return A733_CLOCK_BUSY;
-    if(atomic_load_explicit(&m->failed,memory_order_acquire)) {atomic_store_explicit(&m->busy,0,memory_order_release);return A733_CLOCK_FAULT;}
+    for(;;){
+        const uint32_t saved=irq_mask();
+        if(!atomic_exchange_explicit(&m->lock,1,memory_order_acquire)){m->saved_irq=saved;break;}
+        irq_restore(saved);
+        while(atomic_load_explicit(&m->lock,memory_order_relaxed))relax();
+    }
+    if(atomic_load_explicit(&m->failed,memory_order_acquire))return leave(m,A733_CLOCK_FAULT);
     return A733_CLOCK_OK;
 }
-static enum a733_clock_result leave(struct a733_clock_leases *m,enum a733_clock_result r)
-{atomic_store_explicit(&m->busy,0,memory_order_release);return r;}
 /* Latch the registry fault, and report it in the bound power-authority word. */
 static enum a733_clock_result fail(struct a733_clock_leases *m)
 {
@@ -88,7 +111,7 @@ int a733_clock_leases_init(struct a733_clock_leases *m,int (*now)(void *,uint64_
         .index_mask=(unsigned)((UINT64_C(1)<<bits)-1)};
     for(unsigned i=0;i<count;++i)
         holders[i]=(struct a733_clock_holder){.token.owner=(uint64_t)i+1};
-    atomic_init(&m->busy,0);atomic_init(&m->failed,0);return 1;
+    atomic_init(&m->lock,0);atomic_init(&m->failed,0);return 1;
 }
 enum a733_clock_result a733_clock_acquire(struct a733_clock_leases *m,uint64_t owner,
     a733_clock_mask_t shared,a733_clock_mask_t exclusive,uint64_t deadline,struct a733_clock_token *out)

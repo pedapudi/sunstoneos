@@ -25,7 +25,7 @@ static int now(void *ctx,uint64_t *n)
 {
     struct fixture *f=ctx;*n=f->now;
     if(f->final_time_fault && f->leaves && ++f->post_leave_observations==2) {
-        *n=f->config.deadline;atomic_store(&f->registry.busy,1);
+        *n=f->config.deadline;
     }
     return 1;
 }
@@ -136,9 +136,7 @@ static void fault_cases(const struct fixture *saved)
     assert(f.pll.error==A733_DISPLAY_PLL_VERIFY && f.writes==1);
     restore(&f,saved);f.late_write=1;tick(&f);
     assert(f.pll.error==A733_DISPLAY_PLL_TIME && f.writes==1 && f.retained==1);
-    restore(&f,saved);atomic_store(&f.registry.busy,1);tick(&f);
-    assert(!f.writes && f.pll.state==A733_DISPLAY_PLL_PENDING);
-    atomic_store(&f.registry.busy,0);f.fail_auth=1;
+    restore(&f,saved);f.fail_auth=1;
     /* Saved checkpoint is immediately before the first write. The prior
      * successful authentication remains valid under the held mutex; failure
      * at the next authentication must retain the already attempted write. */
@@ -151,18 +149,15 @@ static void final_retention(void)
     f.final_time_fault=1;
     for(unsigned i=0;!f.pll.fault && i<10000;++i)tick(&f);
     assert(f.pll.fault && f.pll.error==A733_DISPLAY_PLL_TIME);
-    assert(f.pll.state==A733_DISPLAY_PLL_PENDING && !f.registry.failed);
+    assert(f.pll.state==A733_DISPLAY_PLL_FAULT_RETAINED && f.registry.failed);
     assert(f.post_leave_observations==2 && f.leaves==1 && !f.held && !f.retained);
     unsigned reads=f.reads,writes=f.writes,auths=f.auths,barriers=f.barriers;
-    /* While registry metadata is busy, ownership remains reserved and the
-     * failed operation cannot publish readiness or invoke another callback. */
-    tick(&f);assert(f.pll.state==A733_DISPLAY_PLL_PENDING);
-    atomic_store(&f.registry.busy,0);tick(&f);
-    assert(f.pll.state==A733_DISPLAY_PLL_FAULT_RETAINED && f.registry.failed);
+    /* The failed operation publishes no readiness and invokes no further callback. */
+    tick(&f);assert(f.pll.state==A733_DISPLAY_PLL_FAULT_RETAINED);
     assert(f.reads==reads && f.writes==writes && f.auths==auths && f.barriers==barriers);
     assert(f.leaves==1 && f.post_leave_observations==2 && !f.retained);
     finish(&f,A733_DISPLAY_PLL_FAULT_RETAINED);
-    puts("display PLL: final time failure waits for registry retention without publishing readiness");
+    puts("display PLL: final time failure retains the registry without publishing readiness");
 }
 int main(int argc,char **argv)
 {

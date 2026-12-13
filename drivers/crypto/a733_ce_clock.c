@@ -11,18 +11,11 @@
 static int live(struct a733_ce_clock *p)
 {
     uint64_t t;
-    if(p->self!=p||p->state!=A733_CE_CLOCK_ATTEMPTING)return 0;
-    for(;;){
-        if(SS_STACK_LOAD(a733_ce_clock_ops.authorize, p->ops.authorize)(p->cookie)!=1||
-           SS_STACK_LOAD(a733_ce_clock_ops.now_us, p->ops.now_us)(p->cookie,&t)!=1||
-           !a733_deadline_admit(t,&p->last_now,p->config.deadline_us))return 0;
-        const enum a733_clock_result r=a733_clock_token_status(p->registry,&p->token);
-        if(r==A733_CLOCK_OK)return 1;
-        if(r!=A733_CLOCK_BUSY)return 0;
-#ifdef __aarch64__
-        __asm__ volatile("yield":::"memory");
-#endif
-    }
+    if(p->self!=p||p->state!=A733_CE_CLOCK_ATTEMPTING||
+       SS_STACK_LOAD(a733_ce_clock_ops.authorize, p->ops.authorize)(p->cookie)!=1||
+       a733_clock_token_status(p->registry,&p->token)!=A733_CLOCK_OK||
+       SS_STACK_LOAD(a733_ce_clock_ops.now_us, p->ops.now_us)(p->cookie,&t)!=1)return 0;
+    return a733_deadline_admit(t,&p->last_now,p->config.deadline_us);
 }
 static int read32(struct a733_ce_clock *p,uintptr_t a,uint32_t *v)
 {
@@ -71,16 +64,7 @@ static int fail_at(struct a733_ce_clock *p,unsigned line)
     /* A failure before any write changed nothing: leave the lock and keep the token, so the owner can end the session
      * normally with its record. Once a write was attempted its completion may be uncertain: never unlock it. */
     if(p->held){if(p->writes)SS_STACK_LOAD(a733_ce_clock_ops.retain, p->ops.retain)(p->cookie);else{SS_STACK_LOAD(a733_ce_clock_ops.leave, p->ops.leave)(p->cookie);p->held=0;}}
-    if(p->writes){
-        uint64_t t;
-        while(a733_clock_retain(p->registry,&p->token)==A733_CLOCK_BUSY){
-            if(SS_STACK_LOAD(a733_ce_clock_ops.now_us, p->ops.now_us)(p->cookie,&t)!=1||
-               !a733_deadline_admit(t,&p->last_now,p->config.deadline_us))break;
-#ifdef __aarch64__
-            __asm__ volatile("yield":::"memory");
-#endif
-        }
-    }
+    if(p->writes)(void)a733_clock_retain(p->registry,&p->token);
     return 0;
 }
 #define failed(p) fail_at((p),(unsigned)__LINE__)

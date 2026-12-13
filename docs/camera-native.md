@@ -152,7 +152,7 @@ outputs and never changes their voltages.
 One designated privileged FreeRTOS task advances capture. The existing PMIC
 provider task must run independently to complete queued supply observations.
 Each register access rechecks the media, selected TWI clock and rail leases. When the
-clock registry or rail ledger reports BUSY, another task holds its metadata lock;
+rail ledger reports BUSY, another task holds its metadata lock;
 the binding then repeats only the status read until the boot deadline. Any other
 result, or the deadline, faults the capture with all resources retained.
 The constructor runs once during serialized primary memory preparation. All

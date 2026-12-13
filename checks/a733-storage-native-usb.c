@@ -24,7 +24,7 @@ void vTaskDelay(TickType_t ticks)
 {
     (void)ticks;
     if(atomic_load(&state.failed))longjmp(stopped,1);
-    ++delays;atomic_store(&u->clocks.busy,0);
+    ++delays;atomic_store(&u->rails.busy,0);
 }
 int a733_counter_clock_now(void *c,uint64_t *out)
 {(void)c;*out=clock_now;if(clock_next){clock_now=clock_next;clock_next=0;}return 1;}
@@ -91,14 +91,12 @@ int main(void)
     setup();uint32_t value;
     state.boot.mmc.owner=1001;state.mmc.config=state.boot.mmc;
     assert(mmc_admit(&state,&state.mmc.config,&u->usb.token)==1);
-    atomic_store(&u->clocks.busy,1);assert(mmc_admit(&state,&state.mmc.config,&u->usb.token)==0);atomic_store(&u->clocks.busy,0);
     assert(usb_authorize(u,&u->usb.config,&u->usb.token)==1);
     assert(usb_read(u,0x02000000,&value)&&usb_write(u,0x02000000,0)&&io_calls==2);
-    atomic_store(&u->clocks.busy,1);assert(usb_authorize(u,&u->usb.config,&u->usb.token)==0);atomic_store(&u->clocks.busy,0);
     atomic_store(&u->rails.busy,1);assert(usb_authorize(u,&u->usb.config,&u->usb.token)==0);atomic_store(&u->rails.busy,0);
     /* a733_pmic_live takes no lock: a held provider object does not delay it. */
     atomic_store(&u->pmic.busy,1);assert(usb_authorize(u,&u->usb.config,&u->usb.token)==1);atomic_store(&u->pmic.busy,0);
-    atomic_store(&u->clocks.busy,1);a733_usb_poll();assert(delays==1&&dcd_calls==1);
+    atomic_store(&u->rails.busy,1);a733_usb_poll();assert(delays==1&&dcd_calls==1);
     /* Fault published before the callback's post-mutex check. */
     assert(a733_clock_retain(&u->clocks,&u->usb.token)==A733_CLOCK_FAULT);
     assert(!usb_read(u,0x02000000,&value)&&!usb_write(u,0x02000000,0)&&io_calls==2);

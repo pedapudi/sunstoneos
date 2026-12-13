@@ -59,12 +59,11 @@ static void *const camera_task=(void *)0x1234;
 static unsigned preparation=1,reject_camera;
 #define WORD(a) (*pmic_model_word(&pm,(a)))
 
-/* Modes 12/13 model another task inside the clock and rail registries. Mode 12
+/* Modes 12/13 model another task inside the rail registry. Mode 12
  * leaves after a bounded interval; mode 13 never leaves before the deadline. */
 int a733_counter_clock_now(void *context,uint64_t *out)
 {
     assert(context==&counter);*out=++pm.now;if(STREAM)stream_engine();
-    if(busy_until && pm.now>=busy_until)atomic_store(&pm.clocks.busy,0);
     if(busy_until && pm.now>=busy_until+20){atomic_store(&pm.rails.busy,0);busy_until=0;}
     return 1;
 }
@@ -181,7 +180,7 @@ uint32_t a733_camera_model_load(uintptr_t a)
     if(a>=0x05800000 && a<0x05840000)rearm_checks(a,camera_word(a),0,0);
     if((mode==12 || mode==13) && !busy_seen && camera.state==A733_CAMERA_NATIVE_CAPTURE &&
        a>=0x05830000 && a<0x05831000){
-        atomic_store(&pm.clocks.busy,1);atomic_store(&pm.rails.busy,1);
+        atomic_store(&pm.rails.busy,1);
         busy_seen=1;busy_until=mode==12?pm.now+40:0;
     }
     if(a==0x05810004 && (common[1]&2))common[1]=(common[1]&0x1f7)|8|((common[1]&0x1f0)<<12);
@@ -654,7 +653,7 @@ int main(int argc,char **argv)
         if(mode==3)assert(frames==1 && !cache_syncs && !camera.capture.fenced && parser[3]==1);
         if(mode==4 || mode==5 || mode==9)assert(frames==1 && cache_syncs==1);
         if(mode==6)assert(frames==1 && !cache_syncs && camera.capture.iommu.state==A733_IOMMU_FAULT);
-        if(mode==13)assert(!frames && pm.now>=boot.deadline_us && atomic_load(&pm.clocks.busy));
+        if(mode==13)assert(!frames && pm.now>=boot.deadline_us && atomic_load(&pm.rails.busy));
         /* A rearm fault keeps every lease and mapping and never rewrites SCAP. */
         if(mode>=16 && mode<=18)assert(frames==1 && cache_syncs==1 && rearms==1 && scap_writes==(mode==18) && camera.discarded==1 &&
             camera.capture.state==A733_CAPTURE_FAULT && camera.capture.dma.owner==A733_CAMERA_DEVICE &&
@@ -684,7 +683,7 @@ int main(int argc,char **argv)
         unsigned written=mode==14?400u*640:A733_CAMERA_NATIVE_PLANE_BYTES;
         for(unsigned p=0;p<2;p++)for(unsigned i=0;i<A733_CAMERA_NATIVE_PLANE_BYTES;i++)
             assert(((uint8_t *)payload.cpu)[p*A733_CAMERA_NATIVE_PLANE_BYTES+i]==(i<written?(uint8_t)(i*17+p*31+DISCARDS*101):A733_CAMERA_NATIVE_FILL));
-        if(mode==12)assert(!busy_until && !atomic_load(&pm.clocks.busy) && !atomic_load(&pm.rails.busy));
+        if(mode==12)assert(!busy_until && !atomic_load(&pm.rails.busy));
         assert(a733_camera_native_copy(&camera,0,(A733_CAMERA_NATIVE_PLANE_BYTES-1),output,0,2)==-1);
         assert(a733_camera_native_copy(&camera,0,0,camera.memory,0,1)==-1);
         assert(camera.capture.route.state==A733_ROUTE_ARMED && camera.capture.receiver.state==A733_CSI_ARMED);

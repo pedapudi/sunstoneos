@@ -16,15 +16,14 @@ struct model {
     struct event events[800];
     /* XO_CTRL0 with DCXO enabled and stable; PLL_REF is ccu[0]. */
     uint32_t osc;
-    /* Another task holds a registry for busy_hold clock reads, starting at
+    /* Another task holds the power registry for busy_hold clock reads, starting at
      * write busy_write or at the first pending drain. */
-    struct a733_clock_leases *clocks;struct a733_gpu_resource_manager *power;
+    struct a733_gpu_resource_manager *power;
     unsigned busy_write,busy_drain,busy_hold,busy_seen;
 };
 static void busy_release(struct model*m)
 {
     if(!m->busy_hold||--m->busy_hold)return;
-    if(m->clocks)atomic_store_explicit(&m->clocks->busy,0,memory_order_release);
     if(m->power)atomic_store_explicit(&m->power->busy,0,memory_order_release);
 }
 static int now(void *v,uint64_t *n) {struct model*m=v;busy_release(m);*n=++m->now;return 1;}
@@ -50,7 +49,7 @@ static int write_reg(void*v,uintptr_t a,unsigned width,uint32_t value)
     struct model*m=v;assert(m->lock&&m->memory&&m->writes<800);
     m->events[m->writes++]=(struct event){(uint32_t)a,width,value};
     if(m->busy_write&&m->writes==m->busy_write) {
-        atomic_store_explicit(&m->clocks->busy,1,memory_order_release);++m->busy_seen;
+        atomic_store_explicit(&m->power->busy,1,memory_order_release);++m->busy_seen;
         m->busy_hold=m->fail==17?0:8; /* Zero never releases. */
     }
     if(m->fail==6)return -1;
@@ -140,7 +139,7 @@ int main(int argc,char**argv)
         assert(a733_clock_acquire(&clocks,99,scopes,A733_CLOCK_VE_DEC,100000,&c.clock)==A733_CLOCK_OK);
         struct a733_video_platform_ops ops={now,admit,memory,drain,enter,leave,read_reg,write_reg,0,0};
         struct a733_video_platform p={0};assert(a733_video_platform_init(&p,&c,&ops,&m));
-        m.clocks=&clocks;m.power=&power;
+        m.power=&power;
         if(test==18){m.busy_write=100;m.busy_drain=1;}
         if(fail==17)m.busy_write=100;
         if(fail==14)m.osc&=~0x10000000u; /* DCXO disabled. */

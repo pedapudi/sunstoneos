@@ -125,10 +125,6 @@ static void bootstrap(void *unused)
         struct a733_clock_token altered=bad_time.token;++altered.owner;
         configASSERT(a733_clock_token_status(&bad_registry,&altered)==A733_CLOCK_INVALID);
         configASSERT(bad_registry.last_now==observed);
-        atomic_store(&bad_registry.busy,1);
-        configASSERT(a733_clock_token_status(&bad_registry,&bad_time.token)==A733_CLOCK_BUSY);
-        configASSERT(a733_dma_startup_prepared(&bad_time,DMA,1)==0 && !bad_time.failed);
-        atomic_store(&bad_registry.busy,0);
         configASSERT(a733_clock_retain(&bad_registry,&bad_time.token)==A733_CLOCK_FAULT);
         configASSERT(a733_clock_token_status(&bad_registry,&bad_time.token)==A733_CLOCK_FAULT);
         configASSERT(a733_dma_startup_prepared(&bad_time,DMA,1)==-1 && bad_time.failed);
