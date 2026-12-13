@@ -26,7 +26,7 @@ import a733_tcr
 
 # This OS application has no pinned upper-memory inputs; the cases below add
 # their own reservation fixture without depending on an external application.
-GATE_RUNS = [['--image', '{elf:ret-walks-cached}', '--output', '{output}']]
+GATE_RUNS = [['--image', '{elf:sup}', '--output', '{output}']]
 CHECK_INPUTS = ['apps/os/large.c', 'apps/os/owner-memory.h', 'kernel/umem/umem.c',
                 'kernel/umem/umem_policy.c', 'arch/aarch64/umem_cpu.c',
                 'arch/aarch64/device_memory.c', 'include/umem.h', 'include/umem_policy.h',
