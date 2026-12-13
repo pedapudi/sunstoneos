@@ -280,7 +280,8 @@ class ClassicPeer(Peer):
         properties.update(changed)
         for name in invalidated:
             properties.pop(name, None)
-        if path == self.selected_device:
+        # Waits read the identified or claimed device's properties.
+        if path is not None and path in (self.selected_device, self.device):
             self.loop.quit()
 
     def witness(self, event):

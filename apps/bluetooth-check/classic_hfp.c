@@ -26,12 +26,15 @@ struct fixture_input {
 /* The tone fields are the last capture's; first_* the first capture's when the
  * run has two (voice recognition: one per activation). With reconnects, each
  * connection captures once; outage_status is the status of each
- * DISCONNECTED the gateway reported while it reconnected, outage_ms the time
+ * DISCONNECTED the gateway reported while it reconnected, with OUTAGE_ACCEPTED
+ * set when the gateway accepted the peer's next connection rather than
+ * paging (CONNECTED's restored SS_CLASSIC_ACCEPTED), outage_ms the time
  * from that event to the next CONNECTED, and restored the ENCRYPTED events
  * that reused the session's link key (one per reconnection attempt).
  * extra_outages counts the ends the peer did not script (a loss before the
  * first connection, or during a capture) that the gateway recovered from;
  * such a connection captures again. */
+#define OUTAGE_ACCEPTED 0x80000000u
 struct fixture_result {
     uint32_t status, failure_detail, encrypted, bonded, connected, disconnected;
     uint32_t packets, loss_packets, samples, mean_absolute, tone_per_mille;
@@ -151,9 +154,13 @@ void bt_check_classic_hfp_run(const struct ss_grant *grant)
                 else ++out.bonded;
                 break;
             case SS_CLASSIC_CONNECTED:
-                if (event->status || linked || out.encrypted != 1 || out.restored < out.outages) out.status = 6;
+                if (event->status || linked || event->restored > SS_CLASSIC_ACCEPTED || out.encrypted != 1 ||
+                    out.restored < out.outages) out.status = 6;
                 else {
-                    if (timing) out.outage_ms[out.outages - 1] = (uint32_t)((now() - outage_at) / 1000u);
+                    if (timing) {
+                        out.outage_ms[out.outages - 1] = (uint32_t)((now() - outage_at) / 1000u);
+                        if (event->restored) out.outage_status[out.outages - 1] |= OUTAGE_ACCEPTED;
+                    }
                     ++out.connected;
                     linked = 1;
                     captured = timing = 0;

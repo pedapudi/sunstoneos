@@ -11,10 +11,20 @@ FIELDS = ('status', 'failure_detail', 'encrypted', 'bonded', 'connected', 'disco
           *(f'outage_status_{i}' for i in range(OUTAGES)), *(f'outage_ms_{i}' for i in range(OUTAGES)),
           'extra_outages', 'elapsed_us')
 WIDEBAND, VOICE = 1, 2    # SS_CLASSIC_HFP_WIDEBAND, SS_CLASSIC_HFP_VOICE_RECOGNITION
+OUTAGE_ACCEPTED = 0x80000000   # classic_hfp.c: the gateway accepted the next connection
+# The ends after which the gateway waits for the peer instead of paging
+# (pages_after in apps/os/bluetooth-classic.c): the peer ended or refused the
+# connection, or released the service level (SS_CLASSIC_PROFILE_*).
+WAITS_AFTER = {0x05, 0x06, 0x13, 0x15, 0x18, 0x101, 0x103}
 
 
 def decode(payload):
-    return dict(zip(FIELDS, RESULT.unpack(payload)))
+    result = dict(zip(FIELDS, RESULT.unpack(payload)))
+    for i in range(OUTAGES):
+        status = result[f'outage_status_{i}']
+        result[f'outage_status_{i}'] = status & ~OUTAGE_ACCEPTED
+        result[f'outage_accepted_{i}'] = int(bool(status & OUTAGE_ACCEPTED))
+    return result
 
 
 def failures(result, rate=None):
@@ -37,8 +47,14 @@ def failures(result, rate=None):
         failures.append(f"connected was {result['connected']}, expected at least {1 + reconnects}.")
     if result['restored'] < reconnects:
         failures.append(f"{result['restored']} reconnections reused the link key, expected {reconnects}.")
-    if any(not result[f'outage_status_{i}'] for i in range(reconnects)):
-        failures.append('An outage was reported without its status.')
+    for i in range(min(reconnects, result['outages'])):
+        status, accepted = result[f'outage_status_{i}'], result[f'outage_accepted_{i}']
+        if not status:
+            failures.append(f'Outage {i} was reported without its status.')
+        elif accepted != (status in WAITS_AFTER):
+            failures.append(f"After outage {i} (status {status:#x}) the gateway "
+                            f"{'accepted the peer' if accepted else 'paged'}, expected it to "
+                            f"{'wait for the peer' if status in WAITS_AFTER else 'page'}.")
     if result['features'] & VOICE and result['voice_off'] < 1:
         failures.append('The first activation did not end.')
     tones = [(result['mean_absolute'], result['tone_per_mille'])]

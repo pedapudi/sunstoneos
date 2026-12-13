@@ -230,6 +230,16 @@ static void opened(void)
     assert(classic.state == ACTIVE && !classic.attempt && !classic.outage);
 }
 
+/* The HFP worker's CONNECTED (restored 0) leaves the owner naming who
+ * opened the connection. */
+static void connected(unsigned origin)
+{
+    assert(ss_classic_event() == NULL && enqueue(SS_CLASSIC_CONNECTED, 0, 0, NULL, 0) == 1);
+    const struct ss_classic_event *event = take(SS_CLASSIC_CONNECTED);
+    assert(!event->status && event->restored == origin);
+    release(event);
+}
+
 static void backoff(void)
 {
     /* plugins/policy.c:65 with the last interval repeated (src/main.conf:335). */
@@ -288,6 +298,7 @@ int main(void)
     controller.transport.now = classic.retry_at;
     settle();
     opened();
+    connected(0); /* The gateway paged. */
     slot.state = BT_ACL_CLOSED;
     slot.reason = 0x08;
     const unsigned ended = ends;
@@ -315,6 +326,7 @@ int main(void)
     classic.serial.phase = BT_RFCOMM_OPEN;
     settle();
     assert(classic.state == ACTIVE);
+    connected(SS_CLASSIC_ACCEPTED);
 
     /* The Hands-Free unit releases the service level connection: the gateway
      * disconnects and only waits for the unit's own connection. */
@@ -341,6 +353,6 @@ int main(void)
     release(event);
     assert(ss_classic_event() == NULL);
     puts("Resident HFP gateway: one DISCONNECTED an outage, BlueZ backoff 1..64 s repeating 64 s, "
-         "incoming acceptance between connections, wait-only after explicit release, final close passed.");
+         "incoming acceptance between connections (CONNECTED names the opener), wait-only after explicit release, final close passed.");
     return 0;
 }

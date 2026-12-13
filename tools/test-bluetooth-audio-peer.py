@@ -587,8 +587,12 @@ def exercise_hfp():
     assert fake.agent is None and not fake.profiles and not record['cleanup_errors']
 
 
-def exercise_hfp_reconnect():
-    """Three outages, each after a capture, then the board's disconnection."""
+def exercise_hfp_reconnect(gateway_pages=True):
+    """Three outages, each after a capture, then the board's disconnection.
+    gateway_pages: after (a) and (b) the gateway pages the peer back, as after
+    a silent loss (0x08); otherwise it waits, as after the controller's
+    power-off (0x15), and the peer connects itself once a paging gateway
+    would have paged (the board's timings are zero here)."""
     bus = dbus.SessionBus(private=True)
     fake = BlueZ(bus, 'hfp', b'')
     fake.hfp_last = 4
@@ -606,12 +610,15 @@ def exercise_hfp_reconnect():
         switches.append(blocked)
         if blocked:
             fake.drop_hfp()
+            fake.connected = False
+            fake.changed({'Connected': dbus.Boolean(False)})
 
     def set_adapter(name, value):
         assert name == 'Connectable'
         adapter.append(value)
         fake.unreachable = not value
-        fake.reopen_hfp()
+        if gateway_pages:
+            fake.reopen_hfp()
 
     def connect_gateway():
         assert not fake.connected
@@ -625,7 +632,9 @@ def exercise_hfp_reconnect():
               patch.object(peer, 'listen_sco', return_value=nullcontext()),
               patch.object(peer, 'open_audio', side_effect=lambda _: (fake.hf_audio, 96)),
               patch.object(peer, 'rfkill', side_effect=rfkill),
-              patch.object(peer, 'power_on', side_effect=fake.reopen_hfp),
+              patch.object(peer, 'power_on', side_effect=fake.reopen_hfp if gateway_pages else None),
+              patch.multiple(hfp, SUPERVISION_SECONDS=0, FIRST_BACKOFF_SECONDS=0, BACKOFF_SECONDS=0,
+                             PAGE_SECONDS=0),
               patch.object(peer, 'set_adapter', side_effect=set_adapter),
               patch.object(peer, 'pause'),
               patch.object(peer, 'connect_gateway', side_effect=connect_gateway)):
@@ -642,6 +651,8 @@ def exercise_hfp_reconnect():
     assert record['stage'] == 'complete' and record['channels'] == 4 and fake.hfp_connections == 4
     assert switches == [True, False, True, False] and adapter == [False, False, True]
     assert [r['scenario'] for r in record['reconnections']] == list(hfp.RECONNECTS)
+    openers = ['gateway', 'gateway'] if gateway_pages else ['unit', 'unit']
+    assert [r['opener'] for r in record['reconnections']] == openers + ['unit']
     assert record['at_responses'] == 16 and len(record['streams']) == 4
     assert all(stream['samples'] >= hfp.CAPTURE_SAMPLES for stream in record['streams'])
     assert fake.removed and not record['cleanup_errors']
@@ -715,6 +726,7 @@ def main():
     exercise('source', args.sbc, 'direct-avdtp')
     exercise_hfp()
     exercise_hfp_reconnect()
+    exercise_hfp_reconnect(gateway_pages=False)
     exercise_sdp_query()
     exercise_unpublished_hfp()
     print('Classic audio peer roles, scoped A2DP endpoint selection and missing HFP advertisement checks passed.')

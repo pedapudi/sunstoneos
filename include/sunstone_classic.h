@@ -69,6 +69,9 @@ struct ss_classic_pairing_trace {
 #define SS_CLASSIC_PROFILE_CLOSED 0x103u
 /* SS_CLASSIC_DISCONNECTED's restored field: the HFP gateway is reconnecting. */
 #define SS_CLASSIC_RECONNECTING 1u
+/* SS_CLASSIC_CONNECTED's restored field from the HFP gateway: it accepted
+ * the peer's connection (0: it paged the peer). */
+#define SS_CLASSIC_ACCEPTED 1u
 
 struct ss_classic_inquiry_trace {
     uint16_t extended_reports, reports_with_128bit_services;

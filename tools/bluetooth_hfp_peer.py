@@ -64,10 +64,11 @@ RFKILL_EVENT = struct.Struct('=IBBBB')
 RFKILL_TYPE_BLUETOOTH, RFKILL_OP_CHANGE = 2, 2
 # The board keeps the controller defaults of Core 5.4 Vol 4 Part E sections
 # 6.21 and 6.6: it notices a lost link after 20 s and gives up a page after
-# 5.12 s. Its longest backoff step is 64 s (BlueZ plugins/policy.c, cited in
-# apps/os/bluetooth-classic.c). One reconnection fits within their sum plus
-# a few method timeouts for teardown, security and the service level.
-SUPERVISION_SECONDS, PAGE_SECONDS, BACKOFF_SECONDS = 20, 5.12, 64
+# 5.12 s. Its first backoff step is 1 s and its longest 64 s (BlueZ
+# plugins/policy.c, cited in apps/os/bluetooth-classic.c). One reconnection
+# fits within their sum plus a few method timeouts for teardown, security and
+# the service level.
+SUPERVISION_SECONDS, PAGE_SECONDS, FIRST_BACKOFF_SECONDS, BACKOFF_SECONDS = 20, 5.12, 1, 64
 RECONNECT_SECONDS = SUPERVISION_SECONDS + BACKOFF_SECONDS + PAGE_SECONDS + 6 * METHOD_SECONDS
 # Each outage starts once the board has had more than its capture: the peer
 # sends this much audio. The adapter then stays off long enough for its
@@ -532,17 +533,24 @@ class HandsFreePeer(ClassicPeer):
                 self.pause(0.25)
 
     def lose_link(self, profile, unreachable):
-        # (a) and (b): the link ends without a disconnection, as when the
-        # headset's battery runs out or it leaves range.
+        # (a) and (b): the radio goes off, as when the headset's battery runs
+        # out or it leaves range. The controller may still end the link as it
+        # shuts down (HCI 0x15 in board run 1797204663948351767-aea944bd); the
+        # gateway then waits, as after any power-off, and the unit connects
+        # itself like a headset that comes back. After a silent loss (0x08)
+        # the gateway pages, and the unit waits as long as that can take.
+        # The board reports which side opened each connection.
         scenario = RECONNECTS[1 if unreachable else 0]
         if unreachable:
             self.set_adapter('Connectable', False)
+        off = time.monotonic()
         try:
             self.rfkill(True)
             self.pause(OFF_SECONDS)
         finally:
             self.rfkill(False)
-        self.wait(lambda: profile.channel is None, 'hfp-' + scenario + '-close')
+        linked = lambda: profile.channel is not None or self.devices.get(self.device, {}).get('Connected')
+        self.wait(lambda: not linked(), 'hfp-' + scenario + '-close')
         self.power_on()
         if unreachable:
             # BlueZ may restore the connectable mode at power-on.
@@ -550,10 +558,23 @@ class HandsFreePeer(ClassicPeer):
             self.pause(UNREACHABLE_SECONDS)
             self.set_adapter('Connectable', True)
         reachable = time.monotonic()
-        self.wait(lambda: profile.channel is not None, 'hfp-' + scenario,
-                  min(self.deadline, reachable + RECONNECT_SECONDS))
-        self.record['reconnections'].append({'scenario': scenario, 'seconds': round(time.monotonic() - reachable, 3)})
-        return profile.channel
+        # A paging gateway starts its page by: in (a), the supervision timeout
+        # after the radio went off plus its first backoff step; in (b), its
+        # longest step after the unit became reachable, since its pages failed
+        # meanwhile. Each plus one page and one method timeout for teardown.
+        paged_by = (reachable + BACKOFF_SECONDS if unreachable else
+                    off + SUPERVISION_SECONDS + FIRST_BACKOFF_SECONDS) + PAGE_SECONDS + METHOD_SECONDS
+        self.wait(lambda: linked() or time.monotonic() >= paged_by, 'hfp-' + scenario + '-page',
+                  min(self.deadline, paged_by + 1))
+        if linked():
+            self.wait(lambda: profile.channel is not None, 'hfp-' + scenario,
+                      min(self.deadline, reachable + RECONNECT_SECONDS))
+            channel, opener = profile.channel, 'gateway'
+        else:
+            channel, opener = self.connect_gateway(), 'unit'
+        self.record['reconnections'].append({'scenario': scenario, 'opener': opener,
+                                             'seconds': round(time.monotonic() - reachable, 3)})
+        return channel
 
     def query_gateway(self, local, remote):
         # The gateway's HFP AG record names the RFCOMM channel to connect.
@@ -616,7 +637,7 @@ class HandsFreePeer(ClassicPeer):
         if profile.channel is not None or self.devices.get(self.device, {}).get('Connected'):
             raise FixtureError('hfp-paged-after-release')
         channel = self.connect_gateway()
-        self.record['reconnections'].append({'scenario': RECONNECTS[2],
+        self.record['reconnections'].append({'scenario': RECONNECTS[2], 'opener': 'unit',
                                              'seconds': round(time.monotonic() - released, 3)})
         return channel
 

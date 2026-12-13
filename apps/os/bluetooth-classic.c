@@ -245,6 +245,9 @@ static int enqueue(enum ss_classic_event_type type, unsigned status, unsigned re
     if (classic.closing) return 1;
     const struct ss_bluetooth_classic *d = os_classic_declaration;
     if (bytes > d->payload_bytes) return -1;
+    /* The gateway's CONNECTED (published by its HFP worker) names who opened
+     * the connection. */
+    if (type == SS_CLASSIC_CONNECTED && resident()) restored = classic.incoming ? SS_CLASSIC_ACCEPTED : 0;
     const uint64_t head = atomic_load_explicit(&classic.head, memory_order_relaxed);
     const uint64_t tail = atomic_load_explicit(&classic.tail, memory_order_acquire);
     if (head - tail == d->events) return 0;

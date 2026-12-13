@@ -48,8 +48,9 @@ again (`ENCRYPTED` with restored 1, no `BONDED`).
 
 When a connection ends, or the first page fails, the application receives
 `SS_CLASSIC_DISCONNECTED` once, with restored `SS_CLASSIC_RECONNECTING` and the
-status of that end. `SS_CLASSIC_CONNECTED` follows when the headset is back. The
-next step depends on how the connection ended:
+status of that end. `SS_CLASSIC_CONNECTED` follows when the headset is back,
+with restored `SS_CLASSIC_ACCEPTED` when the headset opened the connection and 0
+when the gateway paged it. The next step depends on how the connection ended:
 
 - After link loss or a failed page, the gateway pages the headset again until it
   answers or the session ends. The interval follows BlueZ's reconnect policy:
@@ -73,7 +74,12 @@ application's `ss_classic_disconnect`. `checks/bt-classic-reconnect.c` checks th
 backoff, the wait-only cases, the events and incoming acceptance against stubbed
 lower layers. The bluetooth-check HFP case with `tools/bluetooth_hfp_peer.py
 --reconnect` covers link loss, a peer that stays unreachable, and a release
-followed by the headset's own connection.
+followed by the headset's own connection. The peer loses the link by switching
+its radio off. Its controller may still end the link as it shuts down (0x15, in
+board run `1797204663948351767-aea944bd`) or go silent (0x08). The peer waits as
+long as a paging gateway could take and then connects itself, as a headset that
+comes back does. From the board's result alone, the decoder requires a page
+after 0x08 and an accepted connection after 0x13 or 0x15.
 
 ## Either device can initiate the control connection
 
