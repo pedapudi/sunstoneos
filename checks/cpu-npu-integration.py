@@ -41,6 +41,7 @@ class Model(terminal.KernelPages,owner.Model):
   assert self.grants & terminal.GRANTS['NPU'], 'the application must declare the NPU service'
   self.deadline_wait=layout.address('sunstone_deadline_wait_until')
   self.hooks[layout.address('board_service_blocked_until')]=lambda:1 # the service's health window is the board's, not under test
+  self.hooks[layout.address('board_service_blocked_wait')]=lambda:1
   self.put32(self.n+self.nf['started'],1);self.put32(self.n+self.nf['active'],1)
   self.put32(self.n+self.nf['opened'],1);self.put64(self.n+self.nf['end'],55000000)
   self.put64(self.n+self.nf['initial_deadline'],55000000)

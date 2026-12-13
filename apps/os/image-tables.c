@@ -177,9 +177,7 @@ extern void os_sd_irq(void);
 #ifdef SUNSTONE_A733_RADIO_IRQ
 extern void os_radio_irq(void);
 #endif
-#if defined(SUNSTONE_A733_RADIO_IRQ) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
 extern void os_ce_irq(void);
-#endif
 #ifdef SUNSTONE_A733_OS_RADIO_SCAN
 extern void os_bluetooth_irq(void);
 #if defined(SUNSTONE_A733_OS_HEADSET) && defined(SUNSTONE_A733_OS_HEADSET_IRQ)
@@ -227,12 +225,10 @@ const struct a733_irq_route a733_irq_routes[] = {
 #if defined(SUNSTONE_A733_RADIO_IRQ) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
     {194,A733_SMP_NETWORK_CORE,0xd8,os_radio_irq},
 #endif
-    /* Non-secure Crypto Engine completion interrupt (GIC SPI 168, INTID 200): the CE belongs to the radio
-     * service (apps/os/ce_probe.c) and runs in the radio owner task on A733_SMP_NETWORK_CORE. Secure INTID 201
-     * stays permanently masked. */
-#if defined(SUNSTONE_A733_RADIO_IRQ) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
-    {200,A733_SMP_NETWORK_CORE,0xd8,os_ce_irq},
-#endif
+    /* Non-secure Crypto Engine completion interrupt (GIC SPI 168, INTID 200), in every image: the CE owner
+     * (apps/os/ce.c) runs on core 0, where a733_ce_events_begin requires the route. Secure INTID 201 stays
+     * permanently masked. */
+    {200,0,0xd8,os_ce_irq},
     /* DMA0's one line: in an image with the RAM-copy service the handler of whichever of the two the session granted.
      * The I2S stream owns the line in resident images and in the returning audio fixture. The hardware-facts
      * probe takes the line itself. */

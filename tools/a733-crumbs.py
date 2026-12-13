@@ -409,7 +409,7 @@ def board_failure(words, defines, elf):
             if caller:
                 record['caller_source'] = symbolize(elf, caller - 4 if site >> 31 else caller)
             return record
-        # apps/os/ce_probe.c: a CE clock bring-up failure. ELR and FAR are register words, not addresses.
+        # apps/os/ce.c: a CE clock bring-up failure. ELR and FAR are register words, not addresses.
         bgr = (aux & 3) | (aux >> 2 & 3) << 16
         clk = (aux >> 4 & 31) | (aux >> 9 & 7) << 24 | (aux >> 12 & 1) << 31
         record.update(site_kind='a733_ce_clock.c line', caller_kind='register word',

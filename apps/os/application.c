@@ -291,11 +291,7 @@ static int application_wait_event(uint64_t until,int (*ready)(void *),void *cont
     struct os_waiter self={.task=xTaskGetCurrentTaskHandle(),.wake_on_time=wake_on_time};
     const int is_main=self.task==main_task;
     if(is_main){
-        uint64_t limit=board.session.deadline_us;
-        uint64_t window=os_application_window_us;
-        uint64_t health=until>UINT64_MAX-window?UINT64_MAX:until+window;
-        if(health>limit)health=limit;
-        if(!board_service_blocked_until(OS_SERVICE_APPLICATION,health))return SUNSTONE_DEADLINE_ERROR;
+        if(!board_service_blocked_wait(OS_SERVICE_APPLICATION,until,UINT64_MAX))return SUNSTONE_DEADLINE_ERROR;
     }
     os_wait_begin(&self);
     int result=0;
