@@ -70,7 +70,7 @@ with loader close, but excludes interrupted writes and transport recovery
 Board results are records in [`docs/evidence/storage.jsonl`](../evidence/storage.jsonl); add one with `tools/evidence.py add`. Design records are in [sd-uhs](../evidence/sd-uhs.jsonl), [sd-uhs-recovery](../evidence/sd-uhs-recovery.jsonl), [sd-dma](../evidence/sd-dma.jsonl), [storage-write](../evidence/storage-write.jsonl), [mmc-multiblock-write](../evidence/mmc-multiblock-write.jsonl), [region-test-file-write](../evidence/region-test-file-write.jsonl) and [spi-native-dma](../evidence/spi-native-dma.jsonl). Earlier prose evidence is in [the historical log](../history/status-storage-20261101.md).
 
 <!-- evidence-table:begin -->
-91 records in `docs/evidence/storage.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+102 records in `docs/evidence/storage.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -165,4 +165,15 @@ Board results are records in [`docs/evidence/storage.jsonl`](../evidence/storage
 | `1796969303782380014-8ee9ba71` | 2026-12-11 | 3-1 | `f040db2ac28e` | returned | passed | run_total 26.469 s, load_rate 86.173 MB/s, tuning_width 31 taps, file_bytes 4.2112e+06 B, clock 200 MHz, restarts 0 |
 | `1796969420188911776-0c775606` | 2026-12-11 | 3-3 | `16a840ab07d1` | returned | passed | run_total 10.338 s, capture_sectors 33 sectors |
 | `1796969450950308092-63ac2282` | 2026-12-11 | 3-3 | `30fa1781d552` | returned | passed | run_total 40.41 s, clock 200 MHz, window_width 31 taps, flush_data 8.3714e+07 B, flushes 27, mismatches 0, restarts 0, odd_read_rate 69.331 MB/s, paced_4k_max 1.6799 ms, paced_64k_max 0.0671 ms |
+| `1797185130068442806-8953b9bc` | 2026-12-13 | 3-1 | `4f99d0e428fc` | returned | passed | run_total 24.066 s, total 24.07 s |
+| `1797185185483863202-3170fd58` | 2026-12-13 | 3-1 | `4f99d0e428fc` | returned | passed | run_total 23.945 s, total 24 s |
+| `1797185256246359072-42140fbf` | 2026-12-13 | 3-1 | `72023a7b305d` | returned | passed | run_total 26.134 s, total 26.13 s |
+| `1797185382584911019-6b4987a3` | 2026-12-13 | 3-1 | `98bf051ab1d1` | failure-return | failed | run_total 42.555 s |
+| `1797185503275248764-e33d198d` | 2026-12-13 | 3-1 | `98bf051ab1d1` | returned | passed | run_total 42.575 s, total 42.58 s |
+| `1797185564227151538-46ef5e77` | 2026-12-13 | 3-1 | `98bf051ab1d1` | returned | passed | run_total 26.056 s, total 26.06 s |
+| `1797185616036072184-6ee4023e` | 2026-12-13 | 3-1 | `4f99d0e428fc` | watchdog-reset | passed | run_total 32.071 s, return 28.36 s |
+| `1797185663988924307-a897de27` | 2026-12-13 | 3-1 | `4f99d0e428fc` | watchdog-reset | passed | run_total 30.986 s, return 28.4 s |
+| `1797185796271287970-ce8b1087` | 2026-12-13 | 3-1 | `b36713649296` | returned | inconclusive | run_total 43.04 s |
+| `1797185865806898023-19a42a09` | 2026-12-13 | 3-1 | `b36713649296` | returned | passed | run_total 46.223 s, total 46.22 s |
+| `1797185935167439789-01d9975f` | 2026-12-13 | 3-1 | `b36713649296` | returned | passed | run_total 43.566 s, total 43.57 s |
 <!-- evidence-table:end -->
