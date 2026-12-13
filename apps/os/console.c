@@ -223,6 +223,14 @@ int os_console_start(void)
     SS_STACK_TABLE(ssh_pipe.release, console_environment, release);
     SS_STACK_ARRAY(ssh_command.step, os_ssh_info_commands, step);
     SS_STACK_ARRAY(ssh_command.stop, os_ssh_info_commands, stop);
+    /* The console's server binds none of the shell's other callbacks: no pipeline admission or binding, no shell wake
+     * (it polls on its own task), and no application pipe ends with their own wake or release. Only the SSH service binds
+     * them (apps/os/ssh.c). */
+    SS_STACK_TARGET(ssh_config.admit_pipeline, 0);
+    SS_STACK_TARGET(ssh_config.bind_pipeline, 0);
+    SS_STACK_TARGET(ssh_config.wake_shell, 0);
+    SS_STACK_TARGET(ssh_pipe.wake, 0);
+    SS_STACK_TARGET(ssh_pipe.release_ctx, 0);
     const struct ssh_config config = { .commands = os_ssh_info_commands, .command_count = os_ssh_info_command_count,
         .out_bytes = CONSOLE_OUT, .refresh_us = 1000000u };
     console.server = ssh_server_create_local(&console_environment, &config);

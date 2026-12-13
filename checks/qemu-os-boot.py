@@ -267,6 +267,7 @@ class Image:
             *first, generated, ROOT / 'platform/qemu-os', ROOT / 'apps/os', ROOT / 'apps/board',
             ROOT / 'platform/a733-smp-cached', ROOT / 'include',
             self.kernel / 'include', self.work / 'freertos', ROOT / 'network/include', ROOT / 'network',
+            ROOT / 'network/ssh',
             rsn / 'src', rsn / 'src/utils')] + [
             '-isystem', str(self.libc.parent.parent / 'include')]
 
