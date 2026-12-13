@@ -469,7 +469,7 @@ static void ce_owner(void *unused)
         if(os_quiesce_requested(&ce_quiesce)){
             if(os_quiesce_result(&ce_quiesce)!=OS_QUIESCE_PENDING){(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);continue;}
             if(!wiped){entropy_wipe();wiped=1;notify_waiters();}
-            const int r=os_ce_retire_step(os_cpu_return_deadline_us());
+            const int r=os_ce_retire_step(os_stop_deadline_us());
             if(r>0){os_quiesce_complete(&ce_quiesce);continue;}
             if(r<0){(void)os_quiesce_fault(&ce_quiesce,SUNSTONE_CRUMB_FAIL_BOARD<<12|0x905u,0x905u|(uint32_t)-r<<16,SUNSTONE_CRUMB_HERE());continue;}
             const uint64_t t=sunstone_deadline_now_us();
