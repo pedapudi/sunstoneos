@@ -91,8 +91,9 @@
 /* X(GRANT, extent, field, bytes, magic, version, need): the record a granted service carries, as the session extent of
  * that type, copied to the field of struct os_session. A record that is present grants its service. need says when the
  * record must be present: 0 never (an optional service), OS_RECORD_LINKED whenever the image links the service, or a
- * device bit, which the session must hold exactly when the record is present. The radio has no record: the radio
- * device bit, with a radio workload in the board prefix, grants it (apps/os/session.c). */
+ * device bit, which the session must hold exactly when the record is present. The radio has no record: RADIO is the
+ * radio owner, the AIC8800 module's one owner, granted by the radio or the bluetooth device bit with a radio workload in
+ * the board prefix (apps/os/session.c); the Wi-Fi station runs only with the radio device bit. */
 #define OS_RECORD_LINKED 0xffffffffu
 #define OS_RECORD_ROWS(X) \
     X(AUDIO, SS_EXTENT_AUDIO, audio, OS_AUDIO_SESSION_BYTES, OS_AUDIO_SESSION_MAGIC, OS_AUDIO_SESSION_VERSION, SS_DEVICE_AUDIO_I2S) \

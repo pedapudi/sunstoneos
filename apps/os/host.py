@@ -272,15 +272,16 @@ def session_decode(raw, identity=None, admit=False, *, capacity=STAGING_BYTES):
                 'A session without storage requires SID binding and admits only dedicated I2S capture.')
         workload = struct.unpack_from('<I', raw, 400)[0]
         expected = 0 if devices & 0xe2 else 0 if devices & 1 else 2
-        if devices & abi.DEVICES['radio']:
-            # The radio station: the full station (1) with USB storage, the scanning station (3) without the USB host.
-            require(workload == (1 if devices & 1 else 3), 'Board workload differs from the radio grant.')
+        if devices & (abi.DEVICES['radio'] | abi.DEVICES['bluetooth']):
+            # The radio owner, the module's one owner, for the Wi-Fi station (radio) or the Bluetooth controller
+            # (bluetooth): the full station's workload (1) with USB storage, the scanning station's (3) without the USB
+            # host. Without the radio device the station stays off (apps/os/radio.c admits only a firmware-stage profile).
+            require(workload == (1 if devices & 1 else 3), 'Board workload differs from the radio owner grant.')
         else:
             require(workload == expected or workload == 4 and devices & 3 == 3, 'Board workload differs from device grant.')
         if devices & abi.DEVICES['bluetooth']:
             # The Bluetooth controller service runs on the radio owner and owns UART1, which the headset also drives.
-            require(devices & abi.DEVICES['radio'] and not devices & abi.DEVICES['audio-headset'],
-                    'The bluetooth device needs the radio device and excludes the headset.')
+            require(not devices & abi.DEVICES['audio-headset'], 'The bluetooth device excludes the headset.')
         run = decode_run(extents)
         run_placed(run)
         if capture == abi.DEVICES['audio-i2s']:

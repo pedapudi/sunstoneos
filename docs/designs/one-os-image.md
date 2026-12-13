@@ -204,7 +204,8 @@ Today's rules, and what each becomes at admission:
 | --- | --- | --- |
 | AUDIO and HEADSET | convenience: one recognizer source | admission rule, already present (at most one capture device) |
 | DMA and AUDIO | one DMA0 owner and INTID 143 | admission refuses a session granting both |
-| Radio with headset | shared AIC8800 owner | not a refusal; the owner is chosen from the granted set |
+| Radio or bluetooth device | one AIC8800 owner, the radio owner | either device grants the radio owner (`OS_GRANT_RADIO`, the radio workload); the Wi-Fi station runs only with the radio device, so a Bluetooth-only session's radio profile stops at the firmware stage. The refusals below that name the radio therefore apply to the Bluetooth controller too |
+| Bluetooth and headset | both drive UART1 | admission refuses a session granting both |
 | Resident with CPU grant and audio, radio or headset | policy: "recorded-card session profile" | admission refuses it until a measurement lifts it |
 | NPU with audio, radio, headset | policy: "recorded recognition" | admission refuses it until a measurement lifts it |
 | USB JPEG with audio, radio, headset, NPU, GPU linear | allocator serialization | admission refuses it; fixed by allocator work, not by this design |

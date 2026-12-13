@@ -754,13 +754,20 @@ def prepare(args, info, live, out, *, dma_binding=None):
         struct.pack_into('<I', prefix, LIFETIME_OFFSET, session_lifetime)
     radio_profile = None
     if 'os_radio_result_descriptor' in (info.get('symbols') or {}):
-        # The scanning radio image: a workload 3 session that grants the radio device, a scan-only radio profile and
-        # the firmware it names.
-        devices |= records.abi.DEVICES['radio']
+        # The scanning radio image: a workload 3 session whose radio owner owns the module, a scan-only radio profile
+        # and the firmware it names. The owner serves the Wi-Fi station (the radio device) or, when the session grants
+        # the Bluetooth controller without the radio device, the controller alone with the station off: the profile
+        # then stops at the firmware stage (3), the only stage apps/os/radio.c admits without the radio device.
+        stage_limit = getattr(args, 'radio_stage_limit', 0)
+        if devices & records.abi.DEVICES['bluetooth'] and not devices & records.abi.DEVICES['radio']:
+            require(stage_limit in (0, 3), 'A Bluetooth session without the radio device keeps the station off: its '
+                    'radio stage limit is 3 (the firmware stage), not %d.' % stage_limit)
+            stage_limit = 3
+        else:
+            devices |= records.abi.DEVICES['radio']
         scan = load('radio_scan_prepare', ROOT/'tools/radio_scan_prepare.py')
         reference = (ROOT/'docs/designs/radio-vendor-power-sequence.md').read_bytes()
-        radio_profile = scan.apply(prefix, hashlib.sha256(reference).digest(),
-                                   stage_limit=getattr(args, 'radio_stage_limit', 0),
+        radio_profile = scan.apply(prefix, hashlib.sha256(reference).digest(), stage_limit=stage_limit,
                                    image=Path(args.image).read_bytes())
     if records.JPEG in services:
         # The JPEG service embeds the same board prefix. Rebind its session

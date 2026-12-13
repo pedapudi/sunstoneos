@@ -1,5 +1,5 @@
 /* Bluetooth controller service, linked into every radio station image and started when the session grants the bluetooth
- * device, which needs the radio device (docs/designs/bluetooth-bringup.md). The AIC8800D80's
+ * device; the radio device, the Wi-Fi station, is optional (docs/designs/bluetooth-bringup.md). The AIC8800D80's
  * Bluetooth controller is reached over UART1 with H4 framing and RTS/CTS. The UART rate comes from the radio's SDIO
  * firmware configuration (drivers/net/aic8800_firmware.c, mode record). The module has one owner, the radio owner
  * task: this service runs on that task as the module's second client, through os_bluetooth_poll and
@@ -253,7 +253,7 @@ static int uart_read(void *c,uintptr_t a,uint32_t *v){(void)c;*v=a733_mmio_read3
 static int uart_write(void *c,uintptr_t a,uint32_t v){(void)c;a733_mmio_write32(a,v);return 1;}
 static int uart_now(void *c,uint64_t *t){(void)c;*t=now_us();return 1;}
 static const struct a733_uart_ops uart_ops={uart_read,uart_write,uart_now};
-/* The image selects the service; the session's radio grant starts it. */
+/* The image selects the service; the session's bluetooth device starts it, on the radio owner that device grants. */
 static int granted(void){const struct os_session *s=os_session_admitted();
     return s&&(s->granted&OS_GRANT_RADIO)&&(os_session_devices()&SS_DEVICE_BLUETOOTH);}
 /* Read during radio construction, before the firmware mode record is written. */

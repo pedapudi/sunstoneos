@@ -28,9 +28,11 @@ extern "C" {
 
 /* Devices an application uses. USB0, the host channel, and the thermal
  * service are always present and have no bit. The NPU client is an OS service
- * that the image selects, not an application device. The radio station is in
- * every image; the session grants it with SS_DEVICE_RADIO and a radio
- * workload in the board prefix (1 with USB storage, 3 without). */
+ * that the image selects, not an application device. The radio module has
+ * one owner, which a radio workload in the board prefix (1 with USB storage,
+ * 3 without) creates; the session grants it with either of the module's
+ * clients, SS_DEVICE_RADIO (the Wi-Fi station) or SS_DEVICE_BLUETOOTH. Without
+ * SS_DEVICE_RADIO the station stays off. */
 enum {
     SS_DEVICE_USB_STORAGE = 1u << 0,   /* USB2 host, mass-storage leaf */
     SS_DEVICE_USB_KEYBOARD = 1u << 1,  /* USB2 host, boot-protocol keyboard leaf */
@@ -45,7 +47,7 @@ enum {
     SS_DEVICE_G2D = 1u << 10,          /* G2D 2D engine, memory to memory */
     SS_DEVICE_VIDEO_DECODE = 1u << 11, /* Video decoder */
     SS_DEVICE_VIDEO_ENCODE = 1u << 12, /* Video encoder */
-    SS_DEVICE_BLUETOOTH = 1u << 13,    /* Bluetooth controller of the radio module; needs SS_DEVICE_RADIO */
+    SS_DEVICE_BLUETOOTH = 1u << 13,    /* Bluetooth controller of the radio module */
     SS_DEVICE_ALL = (1u << 14) - 1
 };
 enum {
@@ -189,7 +191,7 @@ struct ss_radio_status {
 };
 void ss_radio_status(struct ss_radio_status *status);
 /* The Bluetooth controller of the radio module (docs/designs/bluetooth-bringup.md), in every radio station image, for a
- * session that grants SS_DEVICE_BLUETOOTH with SS_DEVICE_RADIO. The OS starts it once the radio firmware runs:
+ * session that grants SS_DEVICE_BLUETOOTH, with or without SS_DEVICE_RADIO. The OS starts it once the radio firmware runs:
  * UART1 H4 at 1,500,000 baud, HCI Reset, the controller's identification and its event mask, then, for an application
  * that declares Bluetooth LE use (include/sunstone_ble.h), the LE buffers and event mask. The identification fields
  * are fixed once state leaves STARTING. The counters cover the whole session.

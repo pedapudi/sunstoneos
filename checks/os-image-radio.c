@@ -28,6 +28,9 @@ struct board_application board;
 volatile unsigned os_check_result;
 static struct os_session session;
 static unsigned attributes=0xff;
+/* The sealed session header's device grant (apps/os/session.c): the radio device, the Wi-Fi station, by default. */
+static uint32_t devices=SS_DEVICE_RADIO;
+uint32_t os_session_devices(void){return devices;}
 #define PROFILE ((struct board_radio_profile *)(uintptr_t)UINT64_C(0x43000000))
 const struct os_session *os_session_admitted(void){return &session;}
 int aarch64_device_translate(uintptr_t address,int write,struct aarch64_translation *t)
@@ -46,7 +49,7 @@ static void nominal(void)
     session.board.radio_profile_address=UINT64_C(0x43000000);session.board.radio_profile_bytes=sizeof(*PROFILE);
     session.thermal_owner=15;session.audio.dma.owner=17;
     storage_digest_bytes(PROFILE,sizeof(*PROFILE),session.board.radio_profile_digest);
-    attributes=0xff;
+    attributes=0xff;devices=SS_DEVICE_RADIO;
 }
 static void reseal(void){storage_digest_bytes(PROFILE,sizeof(*PROFILE),session.board.radio_profile_digest);}
 void os_check_run(void)
@@ -65,6 +68,14 @@ void os_check_run(void)
     nominal();session.granted|=OS_GRANT_AUDIO;PROFILE->ce.owner=session.audio.dma.owner;reseal();
     check(!os_radio_pins(&pins),16);
     nominal();session.board.workload=4;check(!os_radio_pins(&pins),17);
+    /* The bluetooth device without the radio device: the radio owner serves the controller with the station off, so
+     * only a profile that stops at the firmware stage is admitted (the nominal profile's stage is the scan, 0). */
+    nominal();devices=SS_DEVICE_BLUETOOTH;check(!os_radio_pins(&pins),40);
+    for(unsigned stage=0;stage<=BOARD_RADIO_STAGE_SERVE;++stage){
+        nominal();devices=SS_DEVICE_BLUETOOTH;PROFILE->network_reserved[0]=(uint8_t)stage;reseal();
+        check((os_radio_pins(&pins)==1)==(stage==BOARD_RADIO_STAGE_FIRMWARE),41);
+        devices=SS_DEVICE_RADIO|SS_DEVICE_BLUETOOTH;check(os_radio_pins(&pins)==1,42);
+    }
     nominal();session.board.radio_profile_bytes=sizeof(*PROFILE)-8;check(!os_radio_pins(&pins),18);
     nominal();session.board.radio_profile_address=UINT64_C(0x43001000);check(!os_radio_pins(&pins),19);
     /* An uncached or otherwise different mapping of the profile is refused. */

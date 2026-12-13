@@ -85,6 +85,22 @@ def main():
     passed.append('profile and four firmware uploads match existing runner producer and session digest')
 
     refusal('a named radio has no implicit scan grant', lambda: session.describe(args.radio_elf, devices=('radio',)), 'radio')
+
+    # The radio owner for the Bluetooth controller alone: the same profile producer, the station off (the profile stops at
+    # the firmware stage, 3), and no radio device.
+    out = args.output / 'bluetooth'
+    record = session.build(args.radio_elf, out, clock_grant=True, device_profile='radio-scan', devices=('bluetooth',))
+    raw = (out / 'template/session.bin').read_bytes()
+    report = session.inspect(raw, args.radio_elf)
+    assert not report['problems'] and report['devices'] == names['bluetooth'], report
+    assert report['prefix']['workload'] == 3 and 'RADIO' in record['quiesce_actors']
+    profile = (out / record['uploads'][0]['file']).read_bytes()
+    assert profile[scan.STAGE_LIMIT_OFFSET] == session.RADIO_FIRMWARE_STAGE and not profile[scan.ENTROPY_UNQUALIFIED_OFFSET]
+    verdict = session.admit(args.radio_elf, raw)
+    assert verdict['admitted'], verdict
+    passed.append('Bluetooth-only session: radio owner with the station off, accepted by image EL3 admission')
+    refusal('bluetooth needs the radio owner\'s profile', lambda: session.describe(args.radio_elf, devices=('bluetooth',)),
+            'radio-scan')
     data = session.facts()
     mutations = [('missing profile facts', lambda d: d['device_profiles'].pop('radio-scan'), 'no reviewed facts'),
                  ('wrong board profile', lambda d: d['device_profiles']['radio-scan'].update(board_profile='npu'), 'board profile control'),

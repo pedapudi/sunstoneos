@@ -7,7 +7,7 @@
  * so its ss_wait_until returns
  * early.
  *
- * A session uses Bluetooth by granting SS_DEVICE_BLUETOOTH with SS_DEVICE_RADIO, and the application declares what it
+ * A session uses Bluetooth by granting SS_DEVICE_BLUETOOTH (SS_DEVICE_RADIO adds the Wi-Fi station), and the application declares what it
  * needs with SS_BLE_DECLARE(roles, links, events, scan_unique, att_mtu), which defines the constant ss_ble and the
  * storage the service uses. A central with one link, 64 queue entries, 256 advertisers per unique scan and an ATT_MTU
  * of 247 declares SS_BLE_DECLARE(SS_BLE_CENTRAL, 1, 64, 256, 247).

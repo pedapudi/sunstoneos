@@ -122,8 +122,12 @@ configures coexistence.
 The AIC8800 module has one owner, the radio owner task. Every radio station
 image (`SUNSTONE_A733_OS_RADIO_SCAN`) links the Bluetooth service, and a session
 starts it when the application declares the bluetooth device
-(`SS_DEVICE_BLUETOOTH`, bit 13, `--device bluetooth`), which needs the radio
-device. The headset service also drives UART1, so the session admission grants
+(`SS_DEVICE_BLUETOOTH`, bit 13, `--device bluetooth`). Either the bluetooth
+device or the radio device grants the radio owner (the radio workload in the
+board prefix). Without the radio device the Wi-Fi station stays off: the
+session's radio profile stops at the firmware stage (stage limit 3), which
+`apps/os/radio.c` requires then, and `tools/session.py` and
+`tools/board_images.py` write. The headset service also drives UART1, so the session admission grants
 the bluetooth device or the headset, never both (`apps/os/session.c`), and the
 UART1 interrupt goes to whichever the session granted
 (`apps/os/image-tables.c`). The Bluetooth service (`apps/os/bluetooth.c`) runs

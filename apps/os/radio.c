@@ -1,9 +1,10 @@
-/* Radio station entry of the integrated OS image (docs/os-image.md). The
- * board composition owns the radio in workload 1: main.c starts the radio
- * owner and the network client, with the crypto engine entropy source that
- * the WPA2 supplicant uses, before the start list runs. It refuses radio and
- * crypto engine owners equal to a board owner, but it cannot see the owners
- * the OS session adds. This entry refuses those collisions before any
+/* Radio owner entry of the integrated OS image (docs/os-image.md). The
+ * board composition owns the AIC8800 module in the radio workload: main.c
+ * starts the radio owner and the network client before the start list runs.
+ * The session grants the owner for the Wi-Fi station (the radio device) or
+ * for the Bluetooth controller alone (the bluetooth device), and then the
+ * station stays off. main.c refuses radio and crypto engine owners equal to
+ * a board owner, but it cannot see the owners the OS session adds. This entry refuses those collisions before any
  * provider is constructed. */
 #include "os.h"
 #include "sunstone_stack_callbacks.h"
@@ -223,6 +224,11 @@ int os_radio_pins(struct a733_pin_handoff *pins)
     for(size_t i=0;i<sizeof(profile);++i)((uint8_t *)&profile)[i]=source[i];
     uint8_t hash[32];storage_digest_bytes(&profile,sizeof(profile),hash);
     if(memcmp(hash,s->board.radio_profile_digest,32))return 0;
+    /* Without the radio device the owner serves the module's other client, Bluetooth, and the station stays off: the
+     * profile runs through the firmware's start confirmation and holds the module there (BOARD_RADIO_STAGE_FIRMWARE),
+     * with no Wi-Fi start, scan or association. */
+    if(!(os_session_devices()&SS_DEVICE_RADIO)&&board_radio_profile_stage_limit(&profile)!=BOARD_RADIO_STAGE_FIRMWARE)
+        return 0;
     uint64_t owners[]={s->thermal_owner,(s->granted&OS_GRANT_AUDIO)?s->audio.dma.owner:0};
     for(unsigned i=0;i<sizeof(owners)/sizeof(owners[0]);++i)
         if(owners[i]&&(owners[i]==profile.platform.owner||owners[i]==profile.ce.owner))return 0;

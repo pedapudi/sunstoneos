@@ -142,10 +142,17 @@ DEVICE_PROFILES = {
     'usb-camera': ('usb-camera', ('os_usb_service_init', 'os_usb_quiesce_start', 'ss_usb_camera_acquire')),
     'usb-serial': ('usb-serial', ('os_usb_service_init', 'os_usb_quiesce_start', 'ss_usb_serial_identity')),
     'radio-scan': ('radio', ('os_radio_start', 'os_radio_result_descriptor')),
+}
+# The radio owner owns the AIC8800 module for each of its clients: the radio-scan profile serves the Wi-Fi station (the radio
+# device) or, without it, the Bluetooth controller alone (the bluetooth device), with the station off. A profile whose
+# selection is listed here may be chosen by any of these devices instead of its own.
+PROFILE_ALTERNATIVES = {
+    'radio-scan': ('bluetooth',),
     'audio-i2s': ('audio-i2s', ('os_audio_return_profile', 'os_audio_return_prepare', 'os_audio_return_restore',
                               'os_audio_return_pin_profile')),
 }
 RADIO_SCAN_SOURCES = ('tools/radio_scan_prepare.py', 'docs/designs/radio-vendor-power-sequence.md')
+RADIO_FIRMWARE_STAGE = 3    # BOARD_RADIO_STAGE_FIRMWARE (apps/board/radio.h): the module up, the station off
 # What the other classes need and the facts file does not pin: a grant of any of them is refused or left out.
 DEVICE_FACTS = {'usb-storage': 'the USB storage workload (workload 0 with the storage service and its card facts)',
                 'usb-keyboard': 'a host workload unless the session selects --device-profile usb-host',
@@ -165,11 +172,16 @@ def devices_for(devices, symbols, names, device_profile=None):
     selected = DEVICE_PROFILES.get(device_profile)
     if device_profile is not None and selected is None:
         raise SessionError('device profile: unsupported selection %s' % device_profile)
-    if selected and selected[0] not in devices:
-        raise SessionError('device profile: %s requires --device %s' % (device_profile, selected[0]))
+    choices = (selected[0], *PROFILE_ALTERNATIVES.get(device_profile, ())) if selected else ()
+    if selected and not set(choices) & set(devices):
+        raise SessionError('device profile: %s requires --device %s' % (device_profile, ' or '.join(choices)))
+    if 'bluetooth' in devices and device_profile != 'radio-scan':
+        raise SessionError('devices: bluetooth runs on the radio owner, whose profile --device-profile radio-scan supplies')
     granted = 0
     for name in sorted(set(devices)):
-        required_symbols = selected[1] if selected and name == selected[0] else (GRANTABLE[name],) if name in GRANTABLE else ()
+        required_symbols = (selected[1] if selected and name == selected[0] else (GRANTABLE[name],) if name in GRANTABLE else ())
+        if selected and name in choices[1:] and selected[0] not in devices:
+            required_symbols = (*required_symbols, *selected[1])
         missing = [symbol for symbol in required_symbols if symbol not in symbols]
         if required_symbols and not missing:
             granted |= names[name]
@@ -218,7 +230,8 @@ def quiesce_actors(plan):
     workload = plan.get('workload', plan.get('prefix', {}).get('workload', 2))
     if workload in (0, 1, 4):
         actors.add('USB')
-    if workload in (1, 3):
+    # The radio owner runs for either client of the module, the Wi-Fi station (radio) or the Bluetooth controller.
+    if workload in (1, 3) or devices & tool.DEVICES['bluetooth']:
         actors.add('RADIO')
     if (plan.get('storage') or {'os_sd_owner_task', 'os_sd_quiesce_register'} & set(plan.get('symbols', {})) or
             any(row.get('source_bytes', 0) for row in plan.get('large', ()))):
@@ -437,7 +450,8 @@ def describe(image, npu=None, host=None, clock_grant=False, perf=None, device_pr
             raise SessionError('audio-i2s: the image has no valid capture profile')
         plan['services'].append('audio')
         plan['audio'] = {'owner': owner, 'capture_samples': frames}
-    if device_profile and granted & names[DEVICE_PROFILES[device_profile][0]]:
+    selection = (DEVICE_PROFILES[device_profile][0], *PROFILE_ALTERNATIVES.get(device_profile, ())) if device_profile else ()
+    if device_profile and any(granted & names[name] for name in selection):
         if 'npu' in plan['services']:
             raise SessionError('device profile: %s has no reviewed NPU combination' % device_profile)
         plan['device_profile'] = device_profile
@@ -492,7 +506,11 @@ def build_session(plan, fact_file=FACTS, host=None, entropy=secrets.randbits):
         scan = load('session_tool_radio_scan', ROOT / RADIO_SCAN_SOURCES[0])
         prefix = bytearray(prefix)
         try:
-            _, plan['uploads'] = scan.apply(prefix, bytes.fromhex(selected['sources'][RADIO_SCAN_SOURCES[1]]), stage_limit=0,
+            # Without the radio device the station stays off: the profile runs to the firmware's start confirmation and
+            # holds the module there for the Bluetooth controller (apps/os/radio.c refuses any other stage then).
+            station = plan['devices'] & host.abi.DEVICES['radio']
+            _, plan['uploads'] = scan.apply(prefix, bytes.fromhex(selected['sources'][RADIO_SCAN_SOURCES[1]]),
+                                              stage_limit=0 if station else RADIO_FIRMWARE_STAGE,
                                               image=Path(plan['image']).read_bytes())
         except (OSError, ValueError) as error:
             raise SessionError('radio-scan: %s' % error) from None
