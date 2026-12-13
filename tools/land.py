@@ -245,9 +245,9 @@ def prior_records(args, worktree, tip):
     --record-base, and a copy with its output directory in CACHE/gate-records; records from before that copy are found in
     CACHE/build/gate-*/. A record is usable when its base is a commit that a landing set main to: a record's claim rests on its
     base passing every check, and only a landing establishes that (a worker's range that starts at its own commit does not).
-    A record whose differing paths include all of another's selects every check that one selects, so it cannot narrow the
-    intersection (verify) and is dropped. Reading one record takes three git calls; the newest 50 bound the scan to about two
-    seconds, and fewer records only means more checks run."""
+    A record whose differing paths include all of another's selects, by the tip's inputs, every check that one selects, so it is
+    dropped; it costs a selection of about 16 s and rarely narrows the intersection (verify). Reading one record takes three git
+    calls; the newest 50 bound the scan to about two seconds. Dropping a record can only add checks to the intersection."""
     found = [*(args.cache / 'gate-records').glob('*.json'), *(args.cache / 'build').glob('gate-*/gate-record.json')]
     landed, rows, seen = landed_tips(args.cache), [], set()
     for record in sorted(found, key=lambda p: p.stat().st_mtime, reverse=True):
