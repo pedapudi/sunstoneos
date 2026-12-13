@@ -1071,15 +1071,12 @@ int os_ssh_task_privileged(void (*entry)(void *),void *context)
 #ifdef SUNSTONE_MICROPYTHON
     if(os_python_task_privileged(entry,context))return 1;
 #endif
-    if(os_console_task_privileged(entry,context))return 1;
     return !context&&entry==task;
 }
 int os_ssh_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
 int os_ssh_start(void)
 {
     if(!os_session_admitted())return 0;
-    /* The USB0 console runs the same registry commands without a network (apps/os/console.c). */
-    if(os_granted(OS_GRANT_USB0)&&!os_console_start())return 0;
     owner=os_guarded_task_create_affinity(task,"os-ssh",48u * 1024u / sizeof(StackType_t),NULL,SSH_PRIORITY, &owner_tcb,a733_rt_effective_service_mask());
     return owner!=NULL;
 }

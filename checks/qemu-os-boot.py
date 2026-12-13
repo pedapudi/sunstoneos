@@ -100,11 +100,12 @@ IMAGE_TARGET = 'sunstone-a733-os'
 IMAGE_CONFIGURE = ['-DSUNSTONE_APPLICATION=', '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
                    '-DSUNSTONE_EXTERNAL_APPLICATIONS=']
 EXCLUDED = [
-    (r'^drivers/net/|^apps/board/radio\.c$|^apps/os/radio_profile(_supervised)?\.c$|^network/(?!allocator\.c$)|'
+    (r'^drivers/net/|^apps/board/radio\.c$|^apps/os/radio_profile(_supervised)?\.c$|^network/(?!allocator\.c$|ssh/)|'
      r'^apps/os/identity\.c$',
      'the AIC8800 radio, its SDIO transport and the network task (which runs in the radio owner), and the chip-ID '
      'read: the virtual board has no radio '
-     '(platform/qemu-os/absent.c); apps/os/radio.c is linked and stays ungranted'),
+     '(platform/qemu-os/absent.c); apps/os/radio.c is linked and stays ungranted. The shell (network/ssh) is linked: '
+     'the console and the OS command table use it'),
     (r'^drivers/crypto/|^apps/os/ce\.c$', 'the Crypto Engine and its owner, which the virtual board does not model; '
      'absent.c starts no CE owner'),
     (r'^drivers/usb/(?!a733_usb_platform\.c$)|^apps/os/usb0\.c$|^apps/os/client\.c$|^platform/a733/typec_native\.c$',
@@ -268,6 +269,7 @@ class Image:
             *first, generated, ROOT / 'platform/qemu-os', ROOT / 'apps/os', ROOT / 'apps/board',
             ROOT / 'platform/a733-smp-cached', ROOT / 'include',
             self.kernel / 'include', self.work / 'freertos', ROOT / 'network/include', ROOT / 'network',
+            ROOT / 'network/ssh',
             rsn / 'src', rsn / 'src/utils')] + [
             '-isystem', str(self.libc.parent.parent / 'include')]
 

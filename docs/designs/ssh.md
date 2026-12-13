@@ -68,8 +68,12 @@ must not be used for keys.
 
 ### Shell, tasks and the application
 
-- **The SSH channel supplies the console.** The engine edits a line and dispatches a command from its table.
-  SSH `exec` uses that table too. Each command runs in an existing task. [Channel engine](../../network/ssh/ssh_channel.c)
+- **The shell has two transports.** The shell (parser, dispatcher, built-ins, pipes and a session with its output)
+  is in every OS image with the OS's command table (`apps/os/ssh-info.c`), and the USB0 console runs it on a local
+  channel with no network (`docs/usb.md`, "The OS host channel and console"). The SSH channel is its second
+  transport: it adds the line editor, the file commands, redirection and SFTP, and SSH `exec` and the shell use the
+  same table. Each command runs in an existing task. [Sessions](../../network/ssh/ssh_session.c) ·
+  [SSH channel](../../network/ssh/ssh_channel.c)
 - **One application per image** (`docs/application-guide.md:17`), linked into the image and started once; owners
   reclaim nothing when it ends (`docs/application-guide.md:436`). Applications run at EL0 in their own translation
   table but are trusted: kernel memory is writable from EL0 (`docs/application-guide.md:29-34`). Calls into the OS are
@@ -376,7 +380,10 @@ void ss_ssh_exit(struct ss_ssh_run *r, int status); /* the exit status, after th
 
 The line editor supports backspace, Ctrl-U, Ctrl-C, history, completion and Ctrl-D on an empty line.
 A terminal gets echo and CR LF output. A nonterminal channel accepts lines as sent.
-The shell and SSH exec use the same command parser. [Editor](../../network/ssh/ssh_editor.c) · [Parser](../../network/ssh/ssh_shell.c)
+The shell and SSH exec use the same command parser, and so does the USB0 console, which has no editor, files or
+redirection: the file commands come with the SSH service and the shell refers to them weakly, so in an image without
+it a redirection does not parse and `cat FILE` reports no files. [Editor](../../network/ssh/ssh_editor.c) ·
+[Parser](../../network/ssh/ssh_shell.c) · [Tokens](../../network/ssh/ssh_token.c)
 
 Each shell channel owns its working directory, draft line and history. Up/down recall earlier lines and restore
 the draft when the user moves past the newest entry. Tab completes a command name at a command position, a registry
@@ -403,7 +410,7 @@ stage reserves writable spans and commits bytes. The consumer peeks those same s
 split a span in two. This adds the ring storage and index updates, with no forwarding task, intermediate payload
 copy or separate socket. A single command still writes directly to the channel. Existing read/write calls wrap the
 span operations for commands that copy bytes themselves. Terminal translation happens only at the outer channel.
-[Command operations](../../network/ssh/ssh_channel.c) · [Ring spans and wait handshake](../../network/sockring.h)
+[Command operations](../../network/ssh/ssh_session.c) · [Ring spans and wait handshake](../../network/sockring.h)
 
 Allocate edges at pipeline admission from the endpoints' declared byte requirements. An edge satisfying two
 minimum capacities takes the larger one. The SSH service takes rings used by built-ins and the interpreter from

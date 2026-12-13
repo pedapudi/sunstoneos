@@ -3,6 +3,12 @@
 #include <sunstone_stack_callbacks.h>
 #include "ssh_file_commands.h"
 
+/* Redirection reads and writes files through the file commands (ssh_file_commands.c), which come with the SSH service:
+ * without them a redirection does not parse. */
+#pragma weak ssh_file_source
+#pragma weak ssh_file_sink
+#pragma weak ssh_file_prepare
+
 #include <errno.h>
 #include <limits.h>
 
@@ -196,6 +202,7 @@ static int parse(struct ssh_chan *ch, const char *line, size_t len)
             ++front;
         } else if (redirect(t)) {
             if (!cmd || (t == SSH_TOKEN_IN ? (source || job->count > 1) : sink != NULL)) return 2;
+            if (!ssh_file_prepare) return 2;
             if (ssh_shell_token(line, len, &pos, word, &bytes, false) != SSH_TOKEN_WORD) return 2;
             written += bytes + 1;
             back -= 3;
@@ -205,13 +212,9 @@ static int parse(struct ssh_chan *ch, const char *line, size_t len)
             file->argv[1] = word;
             file->argv[2] = NULL;
             if (t == SSH_TOKEN_IN) {
-                SS_STACK_TABLE(ssh_command.step, ssh_file_source, step);
-                SS_STACK_TABLE(ssh_command.stop, ssh_file_source, stop);
                 file->def = &ssh_file_source;
                 source = file;
             } else {
-                SS_STACK_TABLE(ssh_command.step, ssh_file_sink, step);
-                SS_STACK_TABLE(ssh_command.stop, ssh_file_sink, stop);
                 file->def = &ssh_file_sink;
                 sink = file;
             }
@@ -278,7 +281,7 @@ int ssh_shell_start(struct ssh_chan *ch, const char *line, size_t len)
 
 static bool is_file(const struct ssh_cmd *cmd)
 {
-    return cmd->def == &ssh_file_source || cmd->def == &ssh_file_sink;
+    return ssh_file_prepare && (cmd->def == &ssh_file_source || cmd->def == &ssh_file_sink);
 }
 
 static int error(struct ssh_program *p, const char *name, const char *msg, int status)
@@ -432,8 +435,8 @@ void ssh_shell_poll(struct ssh_chan *ch, uint64_t *deadline)
         return;
     }
     p->status = cmds[j->count - 1]->status;
-    if (cmds[j->count - 1]->def == &ssh_file_sink && !p->status) p->status = cmds[j->count - 2]->status;
-    if (cmds[0]->def == &ssh_file_source && !p->status && cmds[0]->status != 141) p->status = cmds[0]->status;
+    if (ssh_file_prepare && cmds[j->count - 1]->def == &ssh_file_sink && !p->status) p->status = cmds[j->count - 2]->status;
+    if (ssh_file_prepare && cmds[0]->def == &ssh_file_source && !p->status && cmds[0]->status != 141) p->status = cmds[0]->status;
 advance:
     release_job(p, j);
     if (!diagnostic(ch, p)) return;
