@@ -2036,6 +2036,14 @@ def check_image(args):
         save(evidence/'admission.json', report)
         print(json.dumps(report, indent=2))
         return 0
+    if getattr(args, 'boot_once_slot', None):
+        # The card boots the slot's own session: nothing is uploaded, and the pre-flight is the submission's.
+        report = {**source_record, 'admitted': True, 'physical_access': False, 'image_sha256': images.sha(args.image),
+                  'watchdog': info['watchdog'], 'uploads': [],
+                  'preflight': apply_override(args, boot_once_preflight(args, args.image, bool(getattr(args, 'session_revision', None))))}
+        save(evidence/'admission.json', report)
+        print(json.dumps(report, indent=2))
+        return 0
     live = json.loads(args.state.read_text()) if args.state else {}
     require(info.get('native_probe') or info.get('card_fel_recovery') or live.get('words'),
             'Offline application preparation requires --state with captured words.')
