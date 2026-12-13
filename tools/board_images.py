@@ -756,9 +756,12 @@ def prepare(args, info, live, out, *, dma_binding=None):
         struct.pack_into('<I', prefix, LIFETIME_OFFSET, session_lifetime)
     radio_profile = None
     if 'os_radio_result_descriptor' in (info.get('symbols') or {}):
-        # The scanning radio image: a workload 3 session that grants the radio device, a scan-only radio profile and
-        # the firmware it names.
-        devices |= records.abi.DEVICES['radio']
+        # The scanning radio image: a workload 3 session whose radio owner owns the module, a scan-only radio profile
+        # and the firmware it names. The owner serves the Wi-Fi station (the radio device) or, when the session grants
+        # the Bluetooth controller without the radio device, the controller alone: the station then stays off whatever
+        # stage the profile names (board_radio_station, apps/os/radio.c).
+        if not devices & records.abi.DEVICES['bluetooth']:
+            devices |= records.abi.DEVICES['radio']
         scan = load('radio_scan_prepare', ROOT/'tools/radio_scan_prepare.py')
         reference = (ROOT/'docs/designs/radio-vendor-power-sequence.md').read_bytes()
         radio_profile = scan.apply(prefix, hashlib.sha256(reference).digest(),
