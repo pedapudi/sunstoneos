@@ -3,6 +3,9 @@
 #include "ssh-info.h"
 #include "obs-text.h"
 #include "sunstone_log.h"
+#include "cpu-return.h"
+#include "console.h"
+#include <string.h>
 
 struct info_run {
     struct os_obs_view *view;
@@ -273,6 +276,48 @@ static int step(struct ssh_cmd *cmd)
     return SSH_CMD_MORE;
 }
 
+/* reboot, reboot usb and halt (power-plan D1), from the USB0 console or SSH. The reply goes first: the console's stop
+ * is taken once the reply is queued, and the reset waits for USB0 to deliver it (apps/os/cpu-return.c); SSH's once the
+ * client has acknowledged it or the connection's RTO has passed (apps/os/ssh.c restart_progress). In the returning
+ * lifetime only SSH's plain reboot remains, the application's finish. State: [0] the reply, [1] bytes of it sent, [2]
+ * its status plus one. */
+extern int os_ssh_restart_allowed(void) __attribute__((weak));
+extern void os_ssh_restart_reply(unsigned target) __attribute__((weak));
+static const char *const stop_replies[] = {
+    "usage: reboot [usb] | halt\n", "unavailable in this session\n", "a stop is already running\n",
+    "rebooting\n", "rebooting to the USB loader\n", "halting\n", "return to boot ROM requested\n",
+};
+static int stop_step(struct ssh_cmd *cmd)
+{
+    uint64_t *st = ssh_cmd_state(cmd);
+    const bool halt = ssh_cmd_ctx(cmd) != NULL, console = os_console_server(ssh_cmd_server(cmd));
+    const int argc = ssh_cmd_argc(cmd);
+    const bool usb = !halt && argc == 2 && !strcmp(ssh_cmd_arg(cmd, 1), "usb");
+    const enum os_stop_target target = halt ? OS_STOP_HALT : usb ? OS_STOP_REBOOT_USB : OS_STOP_REBOOT;
+    if (!st[2]) {
+        unsigned reply, status = 1;
+        if (argc != 1 && !usb) reply = 0;
+        else if (os_returning()) {
+            reply = 1;
+            if (!console && target == OS_STOP_REBOOT && os_ssh_restart_allowed && os_ssh_restart_allowed()) reply = 6, status = 0;
+        } else if (!console && !(os_ssh_restart_allowed && os_ssh_restart_allowed())) reply = 1;
+        else if (!os_stop_acceptable(target)) reply = 2;
+        else reply = target == OS_STOP_HALT ? 5 : usb ? 4 : 3, status = 0;
+        st[0] = reply;
+        st[2] = status + 1;
+    }
+    const char *line = stop_replies[st[0]];
+    const size_t length = strlen(line);
+    const int status = (int)st[2] - 1;
+    st[1] += status ? ssh_cmd_write_err(cmd, line + st[1], length - st[1]) : ssh_cmd_write(cmd, line + st[1], length - st[1]);
+    if (st[1] < length) return SSH_CMD_MORE;
+    if (!status) {
+        if (console) (void)os_stop_request(target);
+        else os_ssh_restart_reply(st[0] == 6 ? OS_STOP_RETURN : target);
+    }
+    return status;
+}
+
 #define CMD(label, description) {.name=label, .help=description, .step=step, .stop=stop}
 const struct ssh_command os_ssh_info_commands[] = {
     CMD("info", "read any registry object, including app objects"),
@@ -293,5 +338,7 @@ const struct ssh_command os_ssh_info_commands[] = {
     CMD("bt", "show Bluetooth controller state"),
     CMD("dmesg", "show retained boot and runtime messages"),
     CMD("log", "read the log; -f follows new messages [-i seconds]"),
+    {.name="reboot", .help="stop the board and boot the card again; reboot usb returns to the USB loader", .step=stop_step},
+    {.name="halt", .help="stop the board's work and wait, the LED flashing slowly", .step=stop_step, .ctx=(void *)1},
 };
 const size_t os_ssh_info_command_count = sizeof os_ssh_info_commands / sizeof *os_ssh_info_commands;

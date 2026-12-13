@@ -20,7 +20,7 @@ def main():
     args=parser.parse_args();args.output.mkdir(parents=True,exist_ok=True)
     source=(ROOT/'apps/os/large_sd.c').read_text()
     helpers='#include "sunstone_stack_callbacks.h"\n'
-    helpers+='\n'.join(owner_check.function(source,n) for n in ['sd_deadline','sd_attempt_deadline','read_attempt_us','sd_time_left','sd_admission','sd_pause','recover_blocking'])
+    helpers+='\n'.join(owner_check.function(source,n) for n in ['sd_closing','sd_deadline','sd_attempt_deadline','read_attempt_us','sd_time_left','sd_admission','sd_pause','recover_blocking'])
     helpers+='\n'+owner_check.function((ROOT/'drivers/storage/sunxi_mmc.c').read_text(),'sunxi_mmc_au_sectors')
     drive=source.index('struct drive {')
     helpers+='\n'+source[drive:source.index('};',drive)+2]+'\n'
@@ -59,9 +59,9 @@ def main():
     passed,log=run('current',helpers);assert passed,log;print(log.strip())
     mutations={
         'no-shared-deadline':helpers.replace('if(closing&&closing<deadline)deadline=closing;','(void)closing;'),
-        'retry-after-return':helpers.replace('if(os_cpu_return_requested())return 0;',''),
+        'retry-after-return':helpers.replace('if(sd_closing())return 0;',''),
         'poll-after-expiry':helpers.replace('if(!sd_time_left(config.lifetime_deadline_us)){d->r=A733_MMC_ERROR;return 1;}',''),
-        'unknown-deadline':helpers.replace('if(os_cpu_return_requested()&&!os_cpu_return_deadline_us())return 0;',''),
+        'unknown-deadline':helpers.replace('if(sd_closing()&&!os_stop_deadline_us())return 0;',''),
     }
     for name,text in mutations.items():assert not run(name,text)[0],name
     print('PASS 17 native storage wait cases and 4 deadline/admission mutants; hardware is modeled')

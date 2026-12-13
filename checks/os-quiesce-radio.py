@@ -22,9 +22,9 @@ static struct { void *handles[8]; } board;
 #define OS_RADIO_WORKLOAD 3u
 #undef SUNSTONE_CRUMB_HERE
 #define SUNSTONE_CRUMB_HERE() ((const void *)1)
-int os_cpu_return_requested(void){return requested;}
+int os_stop_requested(void){return requested;}
 int os_cpu_return_failing(void){return failing;}
-static uint64_t os_cpu_return_deadline_us(void){return deadline;}
+static uint64_t os_stop_deadline_us(void){return deadline;}
 static int os_returning(void){return returning;}
 static void xTaskNotifyGive(void *task){assert(task);++notifications;}
 static void platform_exit(unsigned detail){(void)detail;abort();}

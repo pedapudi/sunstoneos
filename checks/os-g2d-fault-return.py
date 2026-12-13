@@ -222,7 +222,7 @@ def run_case(image, layout, steps, name, fault_step, ccu_words, stuck=None, sche
         'a733_platform_lock_enter': lambda m: ret(m, 1),
         'a733_platform_lock_leave': lambda m: ret(m),
         'board_live': lambda m: ret(m, 1),
-        'os_cpu_return_requested': lambda m: ret(m, state['requested']),
+        'os_stop_requested': lambda m: ret(m, state['requested']),
         'os_cpu_return_failing': lambda m: ret(m, 0),
         'os_application_wake_task': lambda m: ret(m),
         'gicv3_spi_mask': mask,

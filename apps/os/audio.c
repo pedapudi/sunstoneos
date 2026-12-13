@@ -163,7 +163,7 @@ static int worker(void)
 static int now(void *v,uint64_t *out)
 {
     if(v!=audio||!worker()||!a733_counter_clock_now(&providers.shared.counter,out))return 0;
-    uint64_t limit=os_cpu_return_requested()?os_cpu_return_deadline_us():0;
+    uint64_t limit=os_stop_requested()?os_stop_deadline_us():0;
     return !limit||*out<limit;
 }
 static int enter(void *v,uint64_t d)
@@ -177,8 +177,8 @@ static int enter(void *v,uint64_t d)
         if(xSemaphoreGetMutexHolder(locks->mutex[i])==self){fail();return 0;}
     uint64_t t;
     if(!now(v,&t))return 0;
-    if(os_cpu_return_requested()){
-        uint64_t limit=os_cpu_return_deadline_us();
+    if(os_stop_requested()){
+        uint64_t limit=os_stop_deadline_us();
         if(!limit)return 0; /* The supervisor has not published its deadline. */
         if(d>limit)d=limit;
     }
@@ -259,7 +259,7 @@ static int step(void)
     audio->await_event=0;
     if(returning){
         if(!audio->return_deadline){
-            audio->return_deadline=os_cpu_return_deadline_us();
+            audio->return_deadline=os_stop_deadline_us();
             if(!audio->return_deadline||a733_dma_pool_session_return_limit(&audio->pool,audio->return_deadline)!=1)return -1;
         }
         if(a733_smp_counter()/24>=audio->return_deadline)return -1;
@@ -401,7 +401,7 @@ static int pass(void)
         if(atomic_load_explicit(&audio->failed,memory_order_acquire))refusal|=UINT32_C(1)<<31;
         fail_with(stage,FAIL_LIVE,refusal,SUNSTONE_CRUMB_HERE());return 0;
     }
-    const int capture_progress=audio->capture_pcm&&!os_cpu_return_requested()&&
+    const int capture_progress=audio->capture_pcm&&!os_stop_requested()&&
         !os_quiesce_requested(&audio_quiesce)&&capture_step();
     if(step()<0){fail();return 0;}
     if(!audio->pending)BOARD_PROGRESS(OS_SERVICE_AUDIO);
@@ -495,7 +495,7 @@ static int mask(void *cookie)
     if(!a733_task_context_owner_el1(audio->pool.service.worker))return -1;
     for(unsigned i=0;i<A733_PLATFORM_LOCK_COUNT;++i)
         if(xSemaphoreGetMutexHolder(providers.shared.locks.mutex[i])==xTaskGetCurrentTaskHandle())return -1;
-    const uint64_t end=os_cpu_return_deadline_us();
+    const uint64_t end=os_stop_deadline_us();
     if(!end||a733_smp_counter()/24>=end)return -1;
     if(!sunstone_deadline_register())return -1;
     if(gicv3_spi_mask(&irq->spi)!=1)return -1;

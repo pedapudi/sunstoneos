@@ -7,12 +7,12 @@
 #define idle_deadline() ((uint64_t)idle_ticks())
 #endif
 #define a733_thermal_stop event_stop
-#define os_cpu_return_requested cadence_no_return_requested
+#define os_stop_requested cadence_no_return_requested
 #define main cadence_fixture_main
 #include "os-thermal-cadence.c"
 #undef main
 #undef a733_thermal_stop
-#undef os_cpu_return_requested
+#undef os_stop_requested
 #include "sunstone_deadline.h"
 
 static unsigned stops,stop_done;
@@ -26,7 +26,7 @@ enum a733_thermal_result event_stop(struct a733_thermal *driver,uint64_t until)
     ++stops;return A733_THERMAL_STOPPED;
 }
 void os_cpu_return_thermal_done(void){++stop_done;}
-int os_cpu_return_requested(void){return returning;}
+int os_stop_requested(void){return returning;}
 unsigned board_session_lifetime(void){return A733_LIFETIME_RETURN;}
 void board_service_progress(unsigned service){(void)service;abort();}
 

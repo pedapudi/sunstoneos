@@ -84,6 +84,9 @@ class Trace(prior.Model):
         self.loads = []
         self.uc.hook_add(UC_HOOK_MEM_READ, self.load)
         self.uc.hook_add(UC_HOOK_MEM_UNMAPPED, self.unmapped)
+        # A resident stop's reset ending (status 6) writes WDT_SRST_REG with its key and bit 0 (apps/os/boot.patch
+        # resident_reset): the board resets there, so the trace ends there.
+        self.uc.hook_add(UC_HOOK_MEM_WRITE, self.srst, begin=0x02050008, end=0x0205000b)
         if not hasattr(image, 'admission'):
             image.admission = local_symbols(image.path, 'admission').get('admission')
         self.admission = image.admission
@@ -93,6 +96,11 @@ class Trace(prior.Model):
             return False
         uc.mem_map(a & ~0xfff, 0x1000)
         return True
+
+    def srst(self, uc, access, a, size, value, unused):
+        if a == 0x02050008 and value == 0x16aa0001:
+            self.stop = 'system-reset'
+            uc.emu_stop()
 
     def load(self, uc, access, a, size, value, unused):
         self.loads.append((self.core, a, size))
@@ -220,6 +228,18 @@ def differences(traces, reference, labels):
                 resident_expected = dict(expected[name], result=[
                     [offset, size, hex(int(value, 16) + 24) if offset == 64 else value]
                     for offset, size, value in expected[name]['result']])
+                if label == 'word2' and name.startswith('stop-6-'):
+                    # Status 6 under the resident lifetime word is the stop routine's reset ending (apps/os/boot.patch
+                    # resident_reset; before admission writes the word, word0-res, it parks as before): it reads
+                    # the ROM redirect words (zero here, so none is cleared), disarms WDT0 and writes WDT_SRST_REG, where
+                    # the board resets. The rest of the trace is the reference's.
+                    reset = {'stop': 'system-reset',
+                             'mmio': [['store', '0x2050014', 4, '0x16aa0000'], ['store', '0x2050008', 4, '0x16aa0001']],
+                             'mmio_loads': [['load', '0x70501c0', 4], ['load', '0x70501c4', 4], ['load', '0x70501d4', 4]]}
+                    if {k: stripped.get(k) for k in reset} != reset:
+                        found.append((label, name, 'resident reset ending differs', stripped))
+                    stripped = {k: v for k, v in stripped.items() if k not in reset}
+                    resident_expected = {k: v for k, v in resident_expected.items() if k not in reset}
                 if stripped != resident_expected:
                     found.append((label, name, stripped, resident_expected))
                 stores = {int(x[1], 16): int(x[3], 16) for x in got['mmio'] if rtc(x)}

@@ -58,7 +58,7 @@ uint32_t a733_typec_diagnostic(void)
     const uint64_t since=(a733_smp_counter()/24-typec_where_at)/1000;
     extern unsigned os_usb_failure_state(void);extern int os_cpu_return_failing(void);
     return (typec_where&15u)<<24|(uint32_t)(since>63?63:since)<<18|(os_usb_failure_state()&15u)<<8|
-        !!os_cpu_return_requested()<<12|!!os_cpu_return_deadline_us()<<13|!!os_cpu_return_failing()<<14;
+        !!os_stop_requested()<<12|!!os_stop_deadline_us()<<13|!!os_cpu_return_failing()<<14;
 }
 #include "owner-wakes.h"
 #define TYPEC_COUNT_WAKE(service) atomic_fetch_add_explicit((service)==BOARD_SERVICE_TYPEC?&os_usb_owner_wakes.typec:\

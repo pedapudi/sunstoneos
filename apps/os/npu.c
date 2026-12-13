@@ -124,10 +124,17 @@ static int fail(void);
 /* Bootstrap and mailbox wait telemetry. Only the named task writes its row. */
 struct npu_service_wake_record os_npu_owner_wakes[2];
 enum { RESTART_NONE, RESTART_ASKED, RESTART_DONE, RESTART_REFUSED };
+/* The NPU's end: the session's (npu.end), or the stop's deadline once a stop has published one (os_stop_deadline_us, the
+ * QUEUES class's bound in a resident stop), whichever is first. Every reader of the end comes here. */
+static uint64_t end(void)
+{
+    const uint64_t stop=os_stop_deadline_us();
+    return stop&&stop<npu.end?stop:npu.end;
+}
 static uint64_t wait_limit(void)
 {
-    const uint64_t gate=atomic_load_explicit(&npu.gate,memory_order_acquire);
-    uint64_t limit=(gate&STOP)&&(gate>>3)<npu.end?gate>>3:npu.end;
+    const uint64_t gate=atomic_load_explicit(&npu.gate,memory_order_acquire),last=end();
+    uint64_t limit=(gate&STOP)&&(gate>>3)<last?gate>>3:last;
     const uint64_t transition=atomic_load_explicit(&npu.transition_by,memory_order_acquire);
     return transition&&transition<limit?transition:limit;
 }
@@ -264,7 +271,7 @@ static void fatal(void *v)
 static int live(void)
 {return npu.started&&board_live(NULL)&&!atomic_load_explicit(&npu.failed,memory_order_acquire);}
 static uint64_t capped(uint64_t now)
-{return now>npu.end||npu.end-now<5000000?npu.end:now+5000000;}
+{const uint64_t last=end();return now>last||last-now<5000000?last:now+5000000;}
 void os_npu_thermal(int allow,int stop,uint64_t until,uint64_t now)
 {
     if(!npu.started)return;
@@ -300,7 +307,7 @@ static int claim(void)
 }
 #define WATCH_REFUSE(want,got) do { \
     *why=(struct watch_failure){.line=__LINE__,.expected=(uint64_t)(want),.observed=(uint64_t)(got), \
-        .now=sampled,.end=npu.end,.gate=gate_sampled?word:atomic_load_explicit(&npu.gate,memory_order_acquire), \
+        .now=sampled,.end=end(),.gate=gate_sampled?word:atomic_load_explicit(&npu.gate,memory_order_acquire), \
         .where=SUNSTONE_CRUMB_HERE()};return 0; \
 } while(0)
 static int watch(uint64_t *now,struct watch_failure *why)
@@ -312,7 +319,7 @@ static int watch(uint64_t *now,struct watch_failure *why)
     if(!board_live(NULL))WATCH_REFUSE(1,0);
     if(!clock_now(now))WATCH_REFUSE(1,0);
     sampled=*now;
-    if(*now>=npu.end)WATCH_REFUSE(npu.end,*now);
+    if(*now>=end())WATCH_REFUSE(end(),*now);
     word=atomic_load_explicit(&npu.gate,memory_order_acquire);gate_sampled=1;
     const uint64_t until=word>>3;
     if(!(word&STOP)&&*now>=until&&*now-until>=4000000) {
@@ -1063,9 +1070,9 @@ int os_npu_start(void)
     const struct a733_board_session *b=&s->board;
     /* The NPU's work ends with the session: the deadline less the 10 ms that the other owners keep. A resident session's
      * deadline is UINT64_MAX/24 us (apps/board/main.c), so a resident NPU has no end of its own and runs for as long as the
-     * session does; the thermal gate and the health window below still bound every request. When the stop routine exists
-     * (power-plan D1), its stop deadline is the second end of this value: npu.end is read by wait_limit(), capped(), watch()
-     * and the startup configuration below, so lower it once where the stop predicate is set. */
+     * session does; the thermal gate and the health window below still bound every request. A stop's deadline is the
+     * second end of this value (end()), read by wait_limit(), capped() and watch(); the startup configuration below is
+     * made before any stop. */
     npu.end=board.session.deadline_us-10000;
     const struct a733_npu_startup_config startup={{{b->fabric[0],b->fabric[1],b->fabric[2]},
         {b->fabric_hz[0],b->fabric_hz[1],b->fabric_hz[2]}},g->owner,npu.end,g->pck_client};

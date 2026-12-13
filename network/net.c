@@ -789,6 +789,7 @@ static void sock_publish(struct net_sock *s)
         struct stcp_conn *c = s->c;
         k->tx_cons = s->tx_committed - stcp_tx_used(c);
         k->rx_prod = s->rx_given + stcp_readable(c);
+        k->rto_us = stcp_rto_us(c);
         enum stcp_state st = stcp_state(c);
         if (st >= STCP_ESTABLISHED || st == STCP_CLOSED)
             k->status |= SS_ST_CONNECTED;

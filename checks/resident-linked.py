@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Execute resident completion through the linked supervisor, exit hook and vectors.
+"""Execute resident completion through the linked supervisor, stop routine, exit hook and vectors.
 
 Service timestamps, the admitted session, PMIC replies and Type-C cleanup are
-modeled inputs. USB0 startup, application success, supervision, failure recording
-and EL3 stop code execute.
+modeled inputs. USB0 startup, application success, supervision, the DEADLINE
+stop (power-plan D2), failure recording and EL3 stop code execute. The other
+tasks do not run, so the stop's owners and secondary cores meet their bounds
+rather than finish.
 """
 import argparse
 import importlib.util
@@ -15,6 +17,11 @@ from elftools.elf.elffile import ELFFile
 from harness import Image
 
 ROOT = Path(__file__).resolve().parents[1]
+# The DEADLINE stop's LAST word, stage 0x0111 and status 6 in bits 31:12, target 4 in bits 2:0 (apps/os/cpu-return.h).
+STOP_LAST, DEADLINE, UNPARKED = 0x01116, 4, 0x20
+# Supervisor passes for a stop: six classes and the park at the shared 3 s bound, the reply drain's 2 s, at PASS_US each,
+# with margin; and the instruction budget they take.
+STOP_PASSES, STOP_BUDGET = 80, 40000000
 GATE_RUNS = [['{elf:resident-stop}', '--out', '{output}']]
 CHECK_INPUTS = ['apps/os/application.c', 'apps/os/main.patch', 'apps/os/services.c',
                 'apps/os/boot.patch', 'apps/os/vectors.patch', 'apps/os/sealed-lifetime.h',
@@ -51,8 +58,8 @@ class Model(trace.Trace):
                          if s.name == 'seen' and s['st_value'] == seen)
         self.uc.mem_write(seen, struct.pack('<%dQ' % count, *([1] * count)))
         self.finished = layout.address('finished', 'apps/os/application.c')
-        self.completion = layout.address('board_resident_completed')
         self.put32(self.finished, 1)
+        self.passes = 0     # supervisor passes to run on past the first; each advances the counter by PASS_US
         # The record admission publishes (os_result_memory, apps/os/application.c); the model places it on the fixed record.
         self.put64(layout.address('published', 'apps/os/application.c'), self.s['ss_result_record'])
         self.put64(self.s['ss_result_record'] + 40, 1)
@@ -61,11 +68,23 @@ class Model(trace.Trace):
                       self.s['a733_typec_revoke']: lambda: 1,
                       # The supervisor's precise observation deadline (apps/os/supervisor-wait.c) is
                       # outside this model; each case decides on its first pass.
-                      self.s['os_supervisor_wait_init']: lambda: 1}
+                      self.s['os_supervisor_wait_init']: lambda: 1,
+                      # WDT0's restart (apps/os/watchdog.c) needs the maintenance task and the platform lock, which
+                      # this model does not run; renewal's other conditions execute.
+                      self.s['os_watchdog_reload']: lambda: 1}
+
+    PASS_US = 500000
 
     def code(self, uc, address, size, unused):
         if address == self.s['os_supervisor_wait_next']:
-            # A pass that does not stop renewal waits for its next observation.
+            # A pass that does not stop renewal waits for its next observation: the case ends there, or the model
+            # returns from the wait PASS_US later for the next pass.
+            if self.passes > 0:
+                self.passes -= 1
+                self.time += self.PASS_US * 24
+                uc.reg_write(prior.fault.REGS[0], 0)
+                uc.reg_write(prior.UC_ARM64_REG_PC, uc.reg_read(prior.UC_ARM64_REG_LR))
+                return
             self.stop = 'observation-wait'
             uc.emu_stop()
             return
@@ -135,6 +154,7 @@ def main():
         m.put32(m.finished, 0)
         assert m.call(0, 'os_application_succeeded') == 0
         rows.append('application-result-%d' % status)
+    supervisor = layout.address('supervise', 'os-image/main.c')
     for kind in ('completion', 'board-failure-before', 'board-failure-after', 'fault'):
         m = Model(image, layout)
         if kind == 'board-failure-before':
@@ -142,17 +162,24 @@ def main():
         if kind == 'fault':
             m.put64(m.s['a733_fault_pending'], 1)
         if kind == 'board-failure-after':
-            assert m.call(0, 'board_resident_renew', (0, 4 * 24000000)) == 0
-            assert m.uc.mem_read(m.completion, 1) == b'\1'
+            # The completion requests the DEADLINE stop; a failure after it ends the session as a failure.
+            assert m.call(0, 'board_resident_renew', (0, 4 * 24000000)) == 1
+            assert m.call(0, 'os_stop_requested') and m.u32(layout.address('target', 'apps/os/cpu-return.c')) == DEADLINE
             m.call(0, 'board_fail_at', (0x5123, 9, 0x41001234))
-        m.s['resident_supervisor'] = layout.address('supervise', 'os-image/main.c')
-        m.call(0, 'resident_supervisor')
-        assert m.stop == 'park', (kind, m.stop)
+        m.s['resident_supervisor'] = supervisor
+        m.passes = STOP_PASSES
+        m.call(0, 'resident_supervisor', budget=STOP_BUDGET)
         last, fault = m.u32(0x07090104), m.u32(0x07090110)
         if kind == 'completion':
-            assert last == 0x01115000 and not fault, (hex(last), hex(fault))
-        else:
-            assert last != 0x01115000 or fault, (kind, hex(last), hex(fault))
+            # The completed application's session ends through the DEADLINE stop: EL3 writes LAST, GP2 and resets.
+            assert m.stop == 'system-reset' and not fault, (m.stop, hex(last), hex(fault))
+            # No owner overran or faulted; cores 1-7 do not run in this model, so the record flags them unparked.
+            assert last >> 12 == STOP_LAST and last & 0xfff == DEADLINE | UNPARKED, hex(last)
+            assert m.u32(0x07090108) == 0x5aa5a55a
+            rows.append('completion-deadline-stop-detail-%x' % (last & 0xfff))
+            continue
+        assert m.stop == 'park', (kind, m.stop)
+        assert last >> 12 != STOP_LAST or fault, (kind, hex(last), hex(fault))
         assert not any(0x02050000 <= a < 0x02051000 for _, a, _, _ in m.writes)
         rows.append(kind)
     build = args.elf.resolve().parent
@@ -214,18 +241,6 @@ def main():
     assert m.stop == 'return' and not m.u32(0x07090110) and not m.u32(0x07090114), (m.stop, hex(m.u32(0x07090114)))
     assert m.u64(m.s['a733_fault_pending']) == 0
     rows.append('device-stack-assertion-serves-on')
-    m = USBModel(image, layout, 2)
-    m.put32(m.finished, 1)
-    assert m.call(0, 'board_resident_renew', (0, 4 * 24000000)) == 0
-    assert m.uc.mem_read(m.completion, 1) == b'\1'
-    m.call(0, 'a733_storage_maintenance_stop', (5,))
-    assert m.call(1, 'a733_usb_poll_enable', (0,)) == 0 and m.stop == 'usb-suspended'
-    assert m.u64(m.s['a733_fault_pending']) == 0
-    m.call(0, 'resident_supervisor')
-    # The USB owner failed because the completed session had closed admission: that failure records nothing, so the
-    # completion's stop record is the whole result (apps/board/main.c board_fail_note).
-    assert m.stop == 'park' and m.u32(0x07090104) == 0x01115000 and not m.u32(0x07090110)
-    rows.append('completion-close-usb-race-has-detail-zero')
     (args.out / 'results.json').write_text(json.dumps(
         {'physical_access': False, 'cases': rows, 'usb_provider_records': usb_records,
          'forced_guard_codes': reason_records}, indent=2) + '\n')

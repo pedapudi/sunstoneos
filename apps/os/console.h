@@ -20,4 +20,9 @@ int os_console_output(uint8_t *out, size_t cap, size_t *taken);
 void os_console_asked(void);
 /* Ends the command, if any, and drops its output. */
 void os_console_end(void);
+struct ssh_server;
+/* 1 for the console's own command server: a command learns its transport. */
+int os_console_server(const struct ssh_server *server);
+/* 1 while no command runs and no reply is held: the host has taken the last command's status. */
+int os_console_idle(void);
 #endif

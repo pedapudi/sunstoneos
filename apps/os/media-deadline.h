@@ -23,7 +23,7 @@ static inline uint64_t os_media_return_clip(uint64_t deadline, uint64_t session_
  * failure. Once return starts, the supervisor supplies the shared cutoff. */
 static inline uint64_t os_media_close_deadline(uint64_t now, uint64_t session_guard)
 {
-    uint64_t limit = os_cpu_return_deadline_us();
+    uint64_t limit = os_stop_deadline_us();
     if (!limit)
         limit = now > UINT64_MAX - OS_FAILURE_RETURN_US ? UINT64_MAX : now + OS_FAILURE_RETURN_US;
     return limit < session_guard ? limit : session_guard;

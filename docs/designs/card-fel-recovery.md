@@ -33,8 +33,7 @@ and the warm path without it, require translation and data caches off and the
 known clear ROM redirect words; otherwise the gate records a refusal and
 parks, because ROM `0x20` is then unsafe. The gate then disables and
 invalidates the instruction cache and applies its WDT0 policy (below) with
-readback. It then clears the request, or stores its warm record, with
-barriers and readback, invalidates the branch predictor and branches to ARM
+readback. It then stores its record, with barriers and readback, invalidates the branch predictor and branches to ARM
 ROM `0x20`. A watchdog refusal records its code, leaves WDT0 as found and
 still enters FEL. An unconfirmed clear enters FEL with a failure code. The
 gate changes no voltage, clock or secondary power policy.
@@ -50,13 +49,17 @@ mode, system-reset configuration and reset output. A disarm needs none of
 them: WDT0 reads mode `1` after a watchdog reset, and its configuration and
 output words after that reset are unmeasured.
 
-On the requested path the gate records its progress in the RTC LAST word,
-`0x07090104`, as stage `0x0c02` in the high half and a value in the low half
-([codes](../../include/a733_card_fel_gate.h)). Each store is followed by a DSB.
-On the warm path the same values go to RTC general-purpose register 2
-(`0x07090108`) and end in the gate record described below, so LAST keeps the
-breadcrumb of the image that was running. The gate leaves the fault, ESR,
-ELR and FAR words unchanged.
+On both paths the gate records its progress in RTC general-purpose register 2
+(`0x07090108`), as stage `0x0c02` in the high half and a value in the low half
+([codes](../../include/a733_card_fel_gate.h)), and ends in the gate record
+described below. Each store is followed by a DSB. LAST keeps the breadcrumb or
+stop record of the image that was running: the OS's `reboot usb`, deadline and
+CRITICAL-thermal stops write their record to LAST and the request to GP2 before
+the reset (DECISIONS D3), and the record must survive the gate. The first
+progress store consumes the request. The gate leaves the fault, ESR, ELR and
+FAR words unchanged. Gates built before D3 wrote the requested path's progress
+to LAST, ending at `0x0c020005`, and cleared GP2; the 3-3 card's first stage
+`15bffc5a…` is one.
 
 | Value | Meaning |
 | --- | --- |
@@ -105,8 +108,10 @@ The proof therefore uploads the gate to `0x52000` and executes it there.
 The proof ELF ([sources](../../apps/card-fel-recovery/)) contains two read-only
 loads. The first holds the exact gate code at `0x52000` followed by the policy
 word `0xb1`. The second is a 96-byte profile at `0x52400`. The profile names
-its version, the gate address and code length, the RTC stage `0x0c02`, the
-final progress value 5, the WDT0 policy and the code's SHA-256. The runner's
+its version (5), the gate address and code length, the RTC stage `0x0c02`,
+the record flags of a request entry (WARM and REQUESTED, `0x4800`; version 4
+held the final LAST progress value 5 instead), the WDT0 policy and the code's
+SHA-256. The runner's
 admission ([tools/card_recovery.py](../../tools/card_recovery.py)) requires an
 AArch32 executable entered at `0x52000`, loads only inside
 `0x52000..0x52d80`, code matching the profile hash, and a policy word equal to
@@ -162,8 +167,9 @@ and by the time from the execute request to the new instance:
 | ROM re-enumerated | `0xb1`, still counting | under 16 s | `returned`; WDT0 disarmed over FEL |
 | No re-enumeration | `1`, the reset remnant | 16 s or more | `watchdog-reset`; proof failed |
 
-Acceptance requires the first row together with the request zero, LAST
-`0x0c020005`, the matching session tag, no fault word and WDT0 mode zero after
+Acceptance requires the first row together with GP2 holding the request
+record `0x0c024841` (WARM, REQUESTED and the entry mode `0x41`), LAST as the
+runner cleared it, the matching session tag, no fault word and WDT0 mode zero after
 the runner's disarm. Any other receipt fails the proof; a normal return with an
 invalid receipt quarantines the instance. The ROM's FEL entry clears SRAM
 `0x44000..0xf4000`, so the runner reads no SRAM after the return.
@@ -355,8 +361,8 @@ lie outside every partition.
   ([card-boot-chain.md](card-boot-chain.md)), and continues at
   boot0's reset stub `0x47b00`; if boot0 then hangs, the watchdog reset reaches
   the warm path and FEL. A marker that does not read back selects FEL.
-- **Gate record.** The warm and cold paths leave the LAST and fault words
-  unchanged, so a hung image's breadcrumbs survive the reset. The gate keeps
+- **Gate record.** Every path leaves the LAST and fault words unchanged, so a
+  hung image's breadcrumbs and a stopped OS's stop record survive the reset. The gate keeps
   its record in RTC general-purpose register 2 (`0x07090108`)
   ([constants](../../include/a733_card_fel_gate.h)). The record never equals
   the request value `0x5aa5a55a`. Its fields are:
@@ -365,7 +371,9 @@ lie outside every partition.
   - bit 14: the latest entry selected FEL;
   - bit 13: the cold path's marker did not read back;
   - bit 12: the cold path ran because GP2 held the boot-once value;
-  - bits 11:8: the refused watchdog step;
+  - bit 11: the latest entry found the vendor request (set with bit 14; the
+    warm path never sets it, so a watchdog reset never reads as a request);
+  - bits 10:8: the refused watchdog step (3 or 6);
   - bits 7:0: the WDT0 mode read at entry.
 
   The stage-2 monitor consumes a cold record (COLD set; WARM, UNMARKED and the

@@ -132,20 +132,9 @@ static int query(struct ssh_cmd *cmd)
     return output(cmd, line, 0);
 }
 
-static int reboot(struct ssh_cmd *cmd)
-{
-    uint64_t *st = ssh_cmd_state(cmd);
-    if (ssh_cmd_argc(cmd) != 1) return output(cmd, "usage: reboot\n", 2);
-    if (!st[2]) st[2] = os_ssh_restart_allowed() ? 1 : 2;
-    if (st[2] == 2) return output(cmd, "restart unavailable in this session\n", 1);
-    int result = output(cmd, "return to boot ROM requested\n", 0);
-    if (result == 0) os_ssh_restart_reply();
-    return result;
-}
-
 const struct ssh_command os_ssh_control_commands[] = {
     {"ping", "send one IPv4 echo to HOST or gateway [TIMEOUT_MS]", query, (void *)SUNSTONE_NET_CALL_PING, stop_query, NULL},
     {"nslookup", "resolve HOST [TIMEOUT_MS]", query, (void *)SUNSTONE_NET_CALL_LOOKUP, stop_query, NULL},
-    {"reboot", "request an orderly return through the session supervisor", reboot, NULL, NULL, NULL},
+    /* reboot, reboot usb and halt are the shell's in every transport (apps/os/ssh-info.c). */
 };
 const size_t os_ssh_control_command_count = sizeof os_ssh_control_commands / sizeof os_ssh_control_commands[0];

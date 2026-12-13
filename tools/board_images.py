@@ -20,6 +20,9 @@ from radio_scan_prepare import ASSOCIATING_STAGES
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER_DRAM = memory_layout.record()['runner_dram']
+# The stop-on-finish diagnostic's identity (apps/os/services.c, os_resident_test_profile): version 2 ends with the
+# DEADLINE stop, LAST value 0x6004 (power-plan D2).
+STOP_ON_FINISH_PROFILE = struct.pack('<3Q', 0x3154534554525353, 2, 0x6004)
 CACHE = Path.home() / '.cache/sunstoneos'
 CONTROL = CACHE/'evidence/wdt-breadcrumbs-1031/control/offline-proof/prepared'
 # The ladder-wdt4 build manifest binds the firmware image (SHA-256 54f859f7...ccd0ea8af) to this commit.
@@ -505,7 +508,7 @@ def policy(info, args, session=None):
         # session at its application's completion, and any OS image ends a session whose run description bounds the
         # application's run (apps/os/services.c, stops_on_finish). Only a boot-once slot carries its own session.
         profile = ('os_resident_test_profile' in info.get('symbols', {}) and
-                   symbol_bytes(args.image, 'os_resident_test_profile') == struct.pack('<3Q', 0x3154534554525353, 1, 0x5000))
+                   symbol_bytes(args.image, 'os_resident_test_profile') == STOP_ON_FINISH_PROFILE)
         require(profile or (getattr(args, 'boot_once_slot', None) and boot_once_slot(args).get('run_us')),
                 'Resident FEL qualification requires the linked stop-on-finish test profile, or a boot-once slot whose '
                 'session bounds the application\'s run.')

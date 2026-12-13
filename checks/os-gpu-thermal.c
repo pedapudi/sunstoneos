@@ -49,7 +49,7 @@ uint64_t os_cpu_return_cutoff(void){return UINT64_MAX;}
 /* Link the actual registry, with no return requested in this supervised
  * thermal model. Its retained descriptor also references terminal callbacks;
  * reaching those callbacks is outside the model and fails the case. */
-int os_cpu_return_requested(void){return 0;}
+int os_stop_requested(void){return 0;}
 int os_cpu_return_failing(void){return 0;}
 const struct ss_application ss_application={0};
 const struct ss_grant *ss_grant(void){check(0,41);return NULL;}

@@ -27,7 +27,7 @@
 /* The GPU build's recognition core comes from cmake/a733-os.cmake. */
 _Static_assert(OS_RECOGNITION_CORE==A733_SMP_APPLICATION_CORE,"recognition core differs from the placement header");
 #endif
-_Static_assert(BOARD_SERVICE_USB0==1&&BOARD_SERVICE_TYPEC==2&&BOARD_SERVICE_POWER==3&&BOARD_SERVICE_USB2==4,
+_Static_assert(BOARD_SERVICE_PMIC==0&&BOARD_SERVICE_USB0==1&&BOARD_SERVICE_TYPEC==2&&BOARD_SERVICE_POWER==3&&BOARD_SERVICE_USB2==4,
     "USB service selection IDs");
 int board_usb0_enabled(void){return os_granted(OS_GRANT_USB0);}
 int board_application_task_privileged(void (*entry)(void *),void *context)
@@ -38,6 +38,9 @@ int board_application_task_privileged(void (*entry)(void *),void *context)
 #endif
     for(unsigned i=0;i<os_application_count;++i)
         if(SS_STACK_CALL(os_applications.task_privileged, os_applications[i].task_privileged)(entry,context)==1)return 1;
+    /* A resident stop's terminal parks its core with EL1 instructions (apps/os/cpu-return.c park_core). The returning
+     * lifetime's terminals keep EL0: their ROM return enters EL1 through its own call. */
+    if(!os_returning()&&os_cpu_return_task_privileged(entry,context)==1)return 1;
     return 0;
 }
 int board_application_pins(struct a733_pin_handoff *pins)
@@ -64,8 +67,8 @@ int board_application_start(void)
         if(started!=1){
             board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),i,(const void *)os_applications[i].start);return 0;}
     }
-    /* The returning lifetime's per-core terminal tasks (apps/os/cpu-return.c). */
-    if(os_returning()&&!os_cpu_return_start()){
+    /* The stop's PMIC and terminal owners and its per-core terminal tasks, in every lifetime (apps/os/cpu-return.c). */
+    if(!os_cpu_return_start()){
         board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0xfffe,(const void *)os_cpu_return_start);return 0;}
 #ifdef SUNSTONE_SYSINFO
     /* Grants and start entries now describe the devices and tasks present in this image. */

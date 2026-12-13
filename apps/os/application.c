@@ -19,6 +19,8 @@
 #include "a733_mapping_check.h"
 #include "a733_storage_digest.h"
 #include "sunstone_crumb.h"
+#include "quiesce.h"
+#include "cpu-return.h"
 #include "sunstone_ble.h"
 #include "sunstone_deadline.h"
 #include "sunstone_wifi_credential.h"
@@ -227,6 +229,27 @@ static void os_wake(TaskHandle_t task)
 }
 /* The OS services that the application's end waits for (the NPU's retirement) wake the main task through here. */
 void os_application_wake_main(void){os_wake(main_task);}
+/* The application's step of a stop (apps/os/cpu-return.c), the WORK class before every service: ss_stop_requested turns true and
+ * the main task's wait returns, and the step is done once the application has finished. Its bound is the window the
+ * application declared (ss_progress_window): the time it may already spend without reporting. An application still
+ * running at the bound is recorded with its latest progress site (0x769). In the returning lifetime a stop begins only
+ * after the result or a claimed failure, so the step is done at once. */
+static unsigned stop_told;
+static enum os_quiesce_result application_quiesce_step(struct os_quiesce *q)
+{
+    if(!main_task||os_application_finished()||os_cpu_return_failing())return OS_QUIESCE_DONE;
+    q->bound_us=os_application_window_us;
+    if(!stop_told){stop_told=1;os_wake(main_task);}
+    return OS_QUIESCE_PENDING;
+}
+static void application_quiesce_expired(struct os_quiesce *q)
+{
+    (void)os_quiesce_fault(q,SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_APPLICATION<<12|0x769,
+        os_application_progress_site(),SUNSTONE_CRUMB_HERE());
+}
+static struct os_quiesce application_quiesce={.owner=OS_QUIESCE_APPLICATION,.order=OS_QUIESCE_WORK,
+    .step=application_quiesce_step,.expired=application_quiesce_expired};
+int ss_stop_requested(void){return os_stop_requested();}
 /* The same wake-up from an interrupt handler, for a device whose completion interrupt ends an application task's wait
  * (the header I2C class). The kernel critical section is the one os_wake takes; the notification is given from the ISR and
  * the caller yields at the end of its handler when *woken is set. */
@@ -471,7 +494,7 @@ void ss_usb_wait(uint32_t wait_us)
 int ss_throttled(void){return os_thermal_throttled();}
 void os_wifi_credential_poll(void)
 {
-    if(os_application_finished()||!board_live(NULL)){
+    if(os_application_finished()||!board_live(NULL)||os_stop_requested()){
         if(!os_wifi_credential_wiped())os_wifi_credential_wipe();
 #if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
         /* This poll runs on the radio owner. A fault handler can wipe the record without entering the scheduler. */
@@ -712,7 +735,8 @@ uint64_t os_application_finish_by_us(void)
 int os_application_deadline(void)
 {
     uint64_t limit=os_application_finish_by_us();
-    return !limit||os_application_finished()||a733_smp_counter()/24<limit;
+    /* Once a stop runs, its own bounds end the session (apps/os/cpu-return.c), not the finish time. */
+    return !limit||os_application_finished()||os_stop_requested()||a733_smp_counter()/24<limit;
 }
 int os_large_prepare(void);
 const uint64_t *os_large_tag(void);
@@ -869,6 +893,9 @@ int os_application_prepare(void)
         if (!peer->task) return 0;
     }
 #endif
+    SS_STACK_TARGET(os_quiesce.step, application_quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, application_quiesce_expired);
+    if(!os_quiesce_register(&application_quiesce))return 0;
     /* The main task runs in the application's address space. Its tag at creation lets the kernel place it below the service
      * tasks when its affinity includes a service core (os_space_placed_priority). */
     main_task=os_task_create_static_affinity_set(os_large_task_tag(),main_entry,ss_application.name,
@@ -934,10 +961,14 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
     application_wait_for(peer_finished,0x75d);
     if(!os_gpu_queue_quiesce())ss_fail(0x75e);
 #endif
-    /* The returning lifetime retires its devices before the ROM return. */
+    /* Every lifetime retires the GPU and the NPU here: they stop only through the application's own close, which the
+     * returning lifetime's ROM return and a resident stop's device classes (apps/os/cpu-return.c) both need, also when
+     * the stop comes long after the finish. A resident session bounds the NPU's wait by the application's declared
+     * window (ss_progress_window), as its own finish has no supervisor cutoff. */
     const int returning=os_returning();
+    const uint64_t window_end=a733_smp_counter()/24+os_application_window_us;
 #ifdef SUNSTONE_A733_OS_GPU
-    if(returning&&!os_gpu_retire())ss_fail(0x757);
+    if(!os_gpu_retire())ss_fail(0x757);
 #endif
 #ifdef SUNSTONE_A733_OS_USB_CLASSES
     os_usb_service_retire();
@@ -955,10 +986,11 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
     (void)ss_npu_service_retire();
     /* SDK CLOSE transfers no bootstrap/local-stop authority. Wait for its
      * immutable client report and revalidate the live IRQ/runtime state. */
-    while(returning&&!os_npu_retirement_check()){
+    while(!os_npu_retirement_check()){
         /* Give up one second before the supervisor's cutoff, so that this failure, which names the unmet conditions,
          * is the first one recorded rather than the supervisor's. The stop takes milliseconds. */
         if(ss_live()<0||a733_smp_counter()+OS_NPU_RETIREMENT_MARGIN_TICKS>=os_cpu_return_cutoff()||
+           (!returning&&a733_smp_counter()/24>=window_end)||
            (grant.finish_by_us&&a733_smp_counter()/24+OS_NPU_RETIREMENT_MARGIN_TICKS/24>=grant.finish_by_us))
             ss_fail_value(0x75f,os_npu_retirement_state());
         ss_progress();
@@ -966,6 +998,7 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
          * ends one second before the supervisor's cutoff, where the check above names the unmet conditions. */
         uint64_t giveup=os_cpu_return_cutoff()/24-OS_NPU_RETIREMENT_MARGIN_TICKS/24;
         if(grant.finish_by_us&&grant.finish_by_us-OS_NPU_RETIREMENT_MARGIN_TICKS/24<giveup)giveup=grant.finish_by_us-OS_NPU_RETIREMENT_MARGIN_TICKS/24;
+        if(!returning&&window_end<giveup)giveup=window_end;
         if(application_wait_until_unless(giveup,SS_STACK_BIND(app_wait_unless,npu_retired))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);
     }
     /* The Wi-Fi credential does not leave RAM here: the wipe's cache maintenance (dc civac) traps at EL0, where
@@ -984,7 +1017,7 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
     r->status=SS_RESULT_FINISHED;
     atomic_store_explicit(&finished,1,memory_order_release);
 
-    if(returning)os_cpu_return_begin(data,bytes);
+    if(os_returning())os_cpu_return_begin(data,bytes);
     for(;;)vTaskSuspend(NULL);
 }
 /* Two reply pages. The OS's own replies (the result record, thermal reports, the console and refusals) use os_frame,

@@ -112,7 +112,10 @@ def plan(value=None, changed=None, index=None):
                            'output_option': entry.get('output_option', '--output')})
     if set(changed or []) & {'tools/git-hooks/pre-push', 'checks/harness.py', 'checks/pre-push-hook.py', 'untracked-hook-input.txt'}:
         checks.append({'check': 'pre-push-hook.py', 'status': 'runnable', 'needs': [], 'output': True})
-    return {'baseline': 'sup', 'revisions': ['base', 'head'] if value else None, 'range': value, 'changed': changed, 'checks': checks}
+    # The range's end resolves to the checked-out commit when it names HEAD, as checks/affected.py resolves it.
+    head = value and (subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=Path(__file__).resolve().parents[1], text=True).strip()
+                      if value.endswith('..HEAD') else value.rsplit('.', 1)[1])
+    return {'baseline': 'sup', 'revisions': ['base', head] if value else None, 'range': value, 'changed': changed, 'checks': checks}
 ''')
         (selector.parent / 'pre-push-hook.py').write_text('CHECK_INPUTS = ("untracked-hook-input.txt",)\nprint("fake hook fixture")\n')
         hook = source / 'tools/git-hooks/pre-push'
@@ -303,6 +306,37 @@ def plan(value=None, changed=None, index=None):
             result = self.run_gate(*args, label='refused')
             self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
             self.assertIn('--record-base', result.stderr)
+
+    def test_records_are_indexed_in_the_cache_and_need_the_range_to_end_at_head(self):
+        # A record under any --build-root has a copy, with its output directory, in CACHE/gate-records (tools/land.py reads it).
+        builds = self.sandbox / 'worker-builds'
+        result = self.run_gate('--affected', 'base..HEAD', '--build-root', str(builds), label='rooted')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        record = json.loads((builds / 'gate-rooted/gate-record.json').read_text())
+        copies = list((self.sandbox / 'gate-records').glob('gate-rooted-*.json'))
+        self.assertEqual(len(copies), 1, copies)
+        self.assertEqual(json.loads(copies[0].read_text()), {**record, 'output': str(builds / 'gate-rooted')})
+        # A range that ends at another commit says nothing about the checked-out tree.
+        result = self.run_gate('--affected', 'base..other', label='elsewhere')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse((self.sandbox / 'build/gate-elsewhere/gate-record.json').exists())
+
+    def test_only_narrows_a_changed_selection_and_still_records(self):
+        # tools/land.py runs the checks whose inputs differ from every recorded tree; none builds the OS baseline alone.
+        for only, expected in ((['progress.py'], ['checks/progress.py']), ([], [])):
+            self.calls.unlink(missing_ok=True)
+            label = 'only-%d' % len(only)
+            result = self.run_gate('--changed', 'focused.py', '--record-base', 'HEAD', '--only', *only, label=label)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            calls = self.records()
+            self.assertEqual([call[1] for call in calls if call[0] == 'python'], expected)
+            self.assertTrue(any(call[0] == 'cfg.sh' and '-DSUNSTONE_A733_OS=ON' in call for call in calls), calls)
+            record = json.loads((self.sandbox / 'build' / ('gate-' + label) / 'gate-record.json').read_text())
+            self.assertEqual(sorted(record['checks']), only)
+        for args in (('--changed', 'focused.py', '--only', 'nonesuch.py'), ('--affected', 'base..HEAD', '--only', 'focused.py')):
+            result = self.run_gate(*args, label='refused')
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn('--only', result.stderr)
 
     def test_parallel_checks_start_longest_first_by_earlier_timings(self):
         # The selection lists focused.py before progress.py. One worker shows the start order: the longest recorded step first.

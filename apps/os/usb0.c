@@ -129,6 +129,9 @@ static _Alignas(8) union {
 /* The frame being sent. */
 static const uint8_t *output;
 static size_t frame_bytes,sent,transferred;
+/* 1 while a frame is queued or in flight: the owner's copy of frame_bytes != 0 for other tasks (os_usb0_sending). */
+static atomic_uint sending;
+int os_usb0_sending(void){return (int)atomic_load_explicit(&sending,memory_order_acquire);}
 static unsigned stale_in;       /* 1: an IN transfer queued before the last channel reset has yet to complete */
 /* The request being read, and a console line after it. */
 static struct ss_host_request request;
@@ -149,7 +152,10 @@ void tud_vendor_tx_cb(uint8_t interface,uint32_t bytes)
     if(stale_in){stale_in=0;return;}
     if(interface||!board_live(NULL)||bytes>sent-transferred||(app_success&&usb0_export_live()<0))stop(USB0_STOP_TX_TRANSFER,0);
     transferred+=bytes;
-    if(transferred==frame_bytes&&sent==frame_bytes){if(app_frame)os_host_delivered();frame_bytes=0;app_frame=0;}
+    if(transferred==frame_bytes&&sent==frame_bytes){
+        if(app_frame)os_host_delivered();
+        frame_bytes=0;app_frame=0;atomic_store_explicit(&sending,0,memory_order_release);
+    }
 }
 /* Drop every request, reply and command of the channel, and both FIFOs: on the host's reset request, at configuration
  * and at disconnect (a bus reset is followed by configuration). Bytes of a packet the controller already holds still
@@ -158,7 +164,7 @@ static void channel_reset(void)
 {
     if(app_frame)os_host_delivered();
     if(app_waiting&&!os_host_abandon())app_abandoned=1;
-    output=NULL;frame_bytes=sent=transferred=0;
+    output=NULL;frame_bytes=sent=transferred=0;atomic_store_explicit(&sending,0,memory_order_release);
     used=0;line_need=line_used=0;
     app_waiting=app_frame=app_success=0;
     console_run=console_wait=console_active=0;
@@ -179,7 +185,7 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport,uint8_t stage,const tusb_control_
     return tud_control_status(rhport,setup);
 }
 static void queue(const void *data,size_t bytes)
-{output=data;frame_bytes=bytes;sent=transferred=0;usb0_service_again=1;}
+{output=data;frame_bytes=bytes;sent=transferred=0;usb0_service_again=1;atomic_store_explicit(&sending,bytes!=0,memory_order_release);}
 static struct ss_host_frame *os_reply(unsigned state,size_t bytes,uint32_t total,uint32_t offset,uint8_t op)
 {
     struct ss_host_frame *h=os_host_frame();

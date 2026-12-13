@@ -35,7 +35,7 @@ class Model(entry.Model):
   self.put32(layout.address('granted_word','apps/os/grants.c'),0x80000000|grants)
   self.hooks={layout.address('a733_cpu_clock_burst'):lambda:0,
    layout.address('os_session_admitted'):lambda:0,
-   layout.address('os_cpu_return_requested'):lambda:0,
+   layout.address('os_stop_requested'):lambda:0,
    layout.address('a733_cpu_clock_request'):self.request,
    layout.address('a733_counter_clock_now'):self.now,
    layout.address('a733_clock_token_status'):lambda:0}
@@ -92,7 +92,7 @@ class ReturnModel(Model):
   self.closed=[];self.flights=0
   self.quiesce=layout.address('clock_quiesce','apps/os/cpu.c')
   assert self.call(0,'os_cpu_quiesce_register')==1
-  self.hooks[layout.address('os_cpu_return_requested')]=lambda:self.closing
+  self.hooks[layout.address('os_stop_requested')]=lambda:self.closing
   self.hooks[layout.address('a733_cpu_clock_burst')]=self.burst
   self.hooks[layout.address('a733_cpu_clock_inspect')]=self.inspect
   self.hooks[layout.address('os_cpu_return_entry_guard')]=self.guard

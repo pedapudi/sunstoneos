@@ -9,7 +9,7 @@
 #include <string.h>
 
 static int requested, failing;
-int os_cpu_return_requested(void) { return requested; }
+int os_stop_requested(void) { return requested; }
 int os_cpu_return_failing(void) { return failing; }
 
 struct actor {

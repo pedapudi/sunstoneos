@@ -309,6 +309,8 @@ static void test_file_declaration(void)
 static unsigned restart_wakes, lifetime;
 void os_application_wake_main(void){++restart_wakes;}
 unsigned board_session_lifetime(void){return lifetime;}
+static unsigned stops[OS_STOP_HALT+1];
+int os_stop_request(enum os_stop_target t){++stops[t];return 1;}
 
 static void test_restart(void)
 {
@@ -319,26 +321,49 @@ static void test_restart(void)
     lifetime=A733_LIFETIME_RETURN;
     assert(!os_ssh_restart_allowed());
     ssh.request.allow_restart=1;
-    /* A resident session restarts only on the bench, where its run has a finish time (apps/os/ssh.c bench_resident). */
+    /* A resident session's stop commands need only the serving service, with or without a finish time. */
     lifetime=A733_LIFETIME_RESIDENT;
     assert(os_ssh_restart_allowed());
     test_grant.finish_by_us=0;
-    assert(!os_ssh_restart_allowed());
+    assert(os_ssh_restart_allowed());
     lifetime=A733_LIFETIME_SUPERVISED;
     test_grant.finish_by_us=200;
     assert(!os_ssh_restart_allowed());
     lifetime=A733_LIFETIME_RETURN;
     assert(os_ssh_restart_allowed());
-    os_ssh_restart_reply();
-    restart_progress(&k,20,false);
+    os_ssh_restart_reply(OS_STOP_RETURN);
+    assert(restart_progress(&k,20,false)==UINT64_MAX);
     assert(!ss_ssh_finish_requested());
-    restart_progress(&k,0,false);
+    /* The reply taken: the wait for its acknowledgment ends at the connection's RTO as read then. */
+    atomic_store(&shared.rto_us,300000);
+    const uint64_t taken=clock_us;
+    assert(restart_progress(&k,0,false)==taken+300000);
+    atomic_store(&shared.rto_us,60000000);
     atomic_store(&shared.tx_cons,99);
-    restart_progress(&k,0,false);
+    assert(restart_progress(&k,0,false)==taken+300000);
     assert(!ss_ssh_finish_requested()&&!restart_wakes);
     atomic_store(&shared.tx_cons,100);
-    restart_progress(&k,0,false);
+    assert(restart_progress(&k,0,false)==UINT64_MAX);
     assert(ss_ssh_finish_requested()&&restart_wakes==1);
+    /* A resident stop goes on without the acknowledgment once the RTO has passed. */
+    lifetime=A733_LIFETIME_RESIDENT;
+    k.ring.tx_prod=200;
+    os_ssh_restart_reply(OS_STOP_REBOOT_USB);
+    atomic_store(&shared.rto_us,200000);
+    assert(restart_progress(&k,0,false)==clock_us+200000);
+    clock_us+=199999;
+    assert(restart_progress(&k,0,false)==clock_us+1&&!stops[OS_STOP_REBOOT_USB]);
+    clock_us+=1;
+    assert(restart_progress(&k,0,false)==UINT64_MAX&&stops[OS_STOP_REBOOT_USB]==1&&!k.restart);
+    /* An acknowledged halt stops at once; a closed connection does not wait. */
+    k.ring.tx_prod=300;
+    os_ssh_restart_reply(OS_STOP_HALT);
+    (void)restart_progress(&k,0,false);
+    atomic_store(&shared.tx_cons,300);
+    assert(restart_progress(&k,0,false)==UINT64_MAX&&stops[OS_STOP_HALT]==1);
+    os_ssh_restart_reply(OS_STOP_REBOOT);
+    assert(restart_progress(&k,5,true)==UINT64_MAX&&stops[OS_STOP_REBOOT]==1);
+    lifetime=A733_LIFETIME_RETURN;
     atomic_store(&ssh.stop,1);
     assert(!os_ssh_restart_allowed());
     atomic_store(&ssh.stop,0);

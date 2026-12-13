@@ -211,8 +211,9 @@ def main():
     m = linked.Model(image, layout)
     seen = layout.address('seen', 'apps/os/services.c')
     m.put64(seen + 8, 0)
-    assert m.call(0, 'board_resident_renew', (0, 4 * 24000000)) == 0
-    assert m.uc.mem_read(m.completion, 1) == b'\1'
+    # Renewal goes on, and the finished application's completion requests the DEADLINE stop (power-plan D2).
+    assert m.call(0, 'board_resident_renew', (0, 4 * 24000000)) == 1
+    assert m.call(0, 'os_stop_requested') and m.u32(layout.address('target', 'apps/os/cpu-return.c')) == linked.DEADLINE
     rows.append({'case': 'ungranted-usb0-not-supervised'})
     (args.out / 'results.json').write_text(json.dumps({'physical_access': False, 'provider_capacities': capacities,
                                                         'cases': rows}, indent=2) + '\n')
