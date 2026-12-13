@@ -48,7 +48,7 @@ static int xSemaphoreTake(unsigned mutex, unsigned wait)
 static int xSemaphoreGive(unsigned mutex) { assert(holder[mutex]==1); holder[mutex]=0; ++gives; return 1; }
 static int clock_now(void *unused, uint64_t *now) { (void)unused; *now=clock_us; return clock_ok; }
 static uint64_t dynamic_limit(void *unused) { (void)unused; return limit_us; }
-static uint64_t os_cpu_return_deadline_us(void) { return limit_us; }
+static uint64_t os_stop_deadline_us(void) { return limit_us; }
 struct a733_native_usb { int counter; struct a733_platform_locks locks; int (*live)(void *); void *context; };
 static int always_live(void *unused) { (void)unused; return 1; }
 struct a733_pins_locks { int (*now)(void *,uint64_t *); void *cookie; };
@@ -117,7 +117,7 @@ def main():
     source = (ROOT / 'platform/a733/shared_locks.c').read_text()
     source = source[source.index('static uint64_t lock_deadline('):source.index('void a733_platform_lock_leave(')]
     os_source = (ROOT / 'apps/os/cpu-return.c').read_text()
-    source += os_source[os_source.index('static int return_pin_now('):os_source.index('int os_cpu_return_requested(')]
+    source += os_source[os_source.index('static int return_pin_now('):os_source.index('int os_stop_requested(')]
     pins = (ROOT / 'drivers/pinctrl/a733_pins_native.c').read_text()
     source += pins[pins.index('static int native_read('):pins.index('int a733_pins_native_init(')]
     native = (ROOT / 'platform/a733/native_usb.c').read_text()

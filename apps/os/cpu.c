@@ -148,7 +148,7 @@ void a733_cpu_clock_retained_note(const struct a733_cpu_clock *c,
         (owner.phase&3u)<<8|(owner.cluster&3u)<<10|(c->result&7u)<<12;
     unsigned authority=a733_power_authority_load(&providers.shared.rails.authority);
     uint32_t value=(status&0xffu)|(c->target_mhz&0x7ffu)<<8|
-        (uint32_t)!!c->inspect_only<<19|(uint32_t)!!os_cpu_return_requested()<<20|
+        (uint32_t)!!c->inspect_only<<19|(uint32_t)!!os_stop_requested()<<20|
         (uint32_t)!!atomic_load_explicit(&providers.shared.counter.failed,memory_order_acquire)<<21|
         (uint32_t)!!atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)<<22|
         (uint32_t)!!(authority&A733_POWER_LEDGER_FAULT)<<23|
@@ -163,7 +163,7 @@ void a733_cpu_clock_pll_mismatch_note(const struct a733_cpu_clock *c,
 {
     if(c!=&owner.driver)return;
     uint32_t aux=(c->n&255u)|(c->cluster&3u)<<8|(c->state&15u)<<10|
-        (uint32_t)!!os_cpu_return_requested()<<14;
+        (uint32_t)!!os_stop_requested()<<14;
     sunstone_crumb_fail(SUNSTONE_CRUMB_FAIL_CPU_PLL<<12|(line&0xfffu)|aux<<16,pll,here);
 }
 static int clock_now(void *v,uint64_t *out)
@@ -213,7 +213,7 @@ static void publish(void)
  * the retry until the close is done; after that nothing is left to retry. */
 int os_cpu_clock_busy(void)
 {
-    if(os_cpu_return_requested())return !os_cpu_return_clock_done();
+    if(os_stop_requested())return !os_cpu_return_clock_done();
     return os_granted(OS_GRANT_CPU_CLOCK)&&
         (owner.phase!=FOLLOW||owner.driver.state!=0||owner.driver.cooling_work||(owner.perf&&os_perf_busy()));
 }
@@ -272,7 +272,7 @@ int os_cpu_clock_step(const struct a733_thermal_policy *policy)
      * no thermal transition, and a transition in flight finishes without raising. The close then lowers every granted
      * domain that is above its boot point and settles each granted rail to the voltage its cluster's rate needs
      * (a733_cpu_clock_close): both rails end at 800 mV, the CPU-B rate at boot0's 1014 MHz. */
-    const int stopping=os_cpu_return_requested();
+    const int stopping=os_stop_requested();
     if(owner.phase==START){
         /* The session is read once, here: later steps (1 kHz while the driver works) need nothing from it. */
         const struct os_session *s=os_session_admitted();

@@ -52,7 +52,7 @@ uint32_t os_perf_fault_word(int burst){check(session.cpu_clock.perf!=0,92);retur
 unsigned board_session_lifetime(void){return A733_LIFETIME_SUPERVISED;}
 /* Modes 4-6 request the return after the inspections, mode 7 before the first step, and the clock owner's quiesce class
  * with it. */
-int os_cpu_return_requested(void){return (int)returning;}
+int os_stop_requested(void){return (int)returning;}
 int model_quiesce_requested(const struct os_quiesce *q){return returning&&q==&clock_quiesce;}
 /* CPU-B at boot0's 1014 MHz through its PLL (source 3), the other domains at their boot points. */
 int model_report(int (*read)(void *,uintptr_t,uint32_t *),void *cookie,struct a733_cpu_clock_report *r)

@@ -85,7 +85,7 @@ int os_radio_quiesce_poll(struct board_radio *r,int result)
         radio_module_stopped(r);return 2;
     }
     if(!shutdown_started){
-        uint64_t deadline=os_cpu_return_deadline_us();
+        uint64_t deadline=os_stop_deadline_us();
         if(!deadline)return 1;
 #ifdef SUNSTONE_A733_OS_RADIO_SCAN
         if(r->config.scan_only&&atomic_load_explicit(&r->failed,memory_order_acquire)){
@@ -133,7 +133,8 @@ int os_radio_quiesce_poll(struct board_radio *r,int result)
         radio_module_stopped(r);
         /* The full station also owns its own CE entropy source and DMA, and
          * WLAN shutdown supplies no drain or memory-release proof for it. */
-        if(!r->config.scan_only){radio_quiesce_refuse(0x905u);return 2;}
+        /* A resident stop ends in a reset or a halt that leaves the radio down, so it needs no such proof. */
+        if(!r->config.scan_only&&os_returning()){radio_quiesce_refuse(0x905u);return 2;}
 #ifndef SUNSTONE_A733_OS_RADIO_SCAN
         if(r->config.associate){radio_quiesce_refuse(0x905u);return 2;}
 #endif
@@ -218,5 +219,5 @@ int os_radio_start(void)
     if(!s||s->board.workload!=OS_RADIO_WORKLOAD||!board.handles[5]||!board.handles[6])return 0;
     SS_STACK_TARGET(os_quiesce.step, radio_quiesce_step);
     SS_STACK_TARGET(os_quiesce.expired, radio_quiesce_expired);
-    return !os_returning()||os_quiesce_register(&radio_quiesce);
+    return os_quiesce_register(&radio_quiesce);
 }

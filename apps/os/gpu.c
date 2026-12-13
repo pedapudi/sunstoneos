@@ -140,7 +140,8 @@ static int service_init(unsigned core)
      * graphics owners are the only installers of a reserved job's admission. */
     if (gpu.firmware.config.compute || gpu.firmware.config.graphics) return 0;
     SS_STACK_TARGET(pvr_compute_job_config.admit, 0);
-    if(os_returning())gpu.firmware.config.park=SS_STACK_BIND(pvr_gpu_service_config.park, return_park);
+    /* Every lifetime: the application's finish retires the GPU before any stop's QUEUES class completes. */
+    gpu.firmware.config.park=SS_STACK_BIND(pvr_gpu_service_config.park, return_park);
     if (!pvr_gpu_service_init(&gpu.service, &gpu.firmware.config, OS_GPU_PRIORITY, (UBaseType_t)1 << core,
                               client_table, client_table_bytes)) return 0;
     /* Admission precedes the scheduler, so no provider callback can race

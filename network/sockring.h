@@ -53,6 +53,8 @@ struct ss_shared {
     _Atomic uint64_t rx_prod;               /* Kernel: bytes written to the RX ring. */
     _Atomic uint32_t kernel_sleeping;       /* Kernel: set while it does not read this socket's indices. */
     _Atomic uint32_t status;                /* Kernel: SS_ST_*. */
+    _Atomic uint32_t rto_us;                /* Kernel: a stream socket's current retransmission timeout; 0 before it has
+                                               a connection. How long an acknowledgement of sent bytes may take. */
     uint32_t tx_size, rx_size;              /* Written by the kernel before the application sees the page. */
 };
 
@@ -96,6 +98,7 @@ struct ss_kernel {
     uint64_t rx_seen;           /* The application's rx_cons as last read and accepted. */
     uint32_t request_seen;
     uint32_t status;            /* Published. */
+    uint32_t rto_us;            /* Published. */
 };
 
 void ss_kernel_init(struct ss_kernel *k, struct ss_shared *sh, uint8_t *tx, uint32_t tx_size, uint8_t *rx,

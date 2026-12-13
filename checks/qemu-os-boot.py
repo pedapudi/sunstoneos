@@ -1044,15 +1044,17 @@ def main():
     c.clean()
     c.require(c.finished is not None and bytes.fromhex(c.finished['result']) == expected,
               'the resident session did not finish from boot0\'s APB1 with the FEL value in the session')
-    # A session whose run is bounded (a bench card boot, 2 s here) ends at the application's completion: the supervisor
-    # stops renewal with detail 0, the completion (apps/os/services.c stops_on_finish), well before the first expiry.
-    c = run_case('resident-bench-completion-stops', no_usb_elf,
+    # A session whose run is bounded (a bench card boot, 2 s here) ends at the application's completion through the stop
+    # routine's DEADLINE ending (power-plan D2, apps/os/services.c). The virtual board links no stop routine
+    # (platform/qemu-os/absent.c), so the request goes nowhere and the supervisor keeps renewing: the application's
+    # result is recorded and renewal does not stop at the completion, as it did before D2.
+    c = run_case('resident-bench-completion-requests-stop', no_usb_elf,
                  scenario(fault=4, usb_ready_ms=60000, hold_ms=5000, lifetime=2))
     crumb = lines(c.output, 'RESULT-CRUMB')
     c.require(len(crumb) == 1 and int(crumb[0]['word'], 16) == adler32(data),
               'the bench session did not finish its application: %s' % crumb)
-    stop = lines(c.output, 'STOP status=5 detail=0')
-    c.require(len(stop) == 1 and int(stop[0]['t_us']) < 4_000_000, 'the bench session did not stop renewal at completion: %s' % c.output[-400:])
+    stop = [x for x in lines(c.output, 'STOP status=5 detail=0') if int(x['t_us']) < 4_000_000]
+    c.require(not stop, 'the bench session stopped renewal at completion, the completion-by-watchdog D2 removed: %s' % stop)
     c = run_case('resident-service-stall', os_elf, scenario(fault=5, usb_ready_ms=usb_delay_ms, hold_ms=4000, lifetime=2), run_us=0)
     c.failed_with('BOARD')
     c.require('STOP status=5 detail=2' in c.output, 'the supervisor did not name the stalled transport')

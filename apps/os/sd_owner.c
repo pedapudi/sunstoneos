@@ -168,6 +168,13 @@ static enum os_quiesce_result storage_quiesce_step(struct os_quiesce *q)
 }
 static struct os_quiesce storage_quiesce={.owner=OS_QUIESCE_STORAGE,
     .order=OS_QUIESCE_DEVICES,.step=storage_quiesce_step};
+/* The card closes to new work once the stop reaches it. A returning stop comes after the application's finish, which
+ * unmounted the volume, so it closes at once. A resident stop first lets the application finish and the storage service
+ * unmount (the WORK and QUEUES classes, apps/os/storage.c), which still write; the card closes with its DEVICES class.
+ * Weak: the host checks of the returning lifetime link no resident stop. */
+extern int os_stop_resident(void) __attribute__((weak));
+int os_sd_closing(void)
+{return os_stop_requested()&&(!os_stop_resident||!os_stop_resident()||os_quiesce_requested(&storage_quiesce));}
 int os_sd_quiesce_register(void)
 {
     SS_STACK_TARGET(os_quiesce.step, storage_quiesce_step);
@@ -323,7 +330,7 @@ static int owner_quiesce_step(void)
 /* A CPU return requested before the first storage call's open prevents the open's first hardware access. */
 static int owner_open_allowed(void)
 {
-    if(!os_cpu_return_requested())return 1;
+    if(!os_sd_closing())return 1;
     atomic_store_explicit(&storage_state,SD_CLOSED,memory_order_release);
     os_quiesce_complete(&storage_quiesce);return 0;
 }
@@ -459,7 +466,7 @@ static void wait_request(struct request *r)
 static int post(_Atomic(struct request *) *slot, struct request *r, int wait)
 {
     atomic_fetch_add(&posting,1);
-    if(atomic_load(&closed)||os_cpu_return_requested()){
+    if(atomic_load(&closed)||os_sd_closing()){
         atomic_fetch_sub_explicit(&posting,1,memory_order_release);return 0;
     }
     atomic_fetch_or(&caller_core_mask, 1u << portGET_CORE_ID());
@@ -520,7 +527,7 @@ static int wait_ready(void)
  * before the open has finished waits for its result. */
 static int start(void)
 {
-    if(os_cpu_return_requested())return 0;
+    if(os_sd_closing())return 0;
     unsigned state=SD_UNOPENED;
     if(atomic_compare_exchange_strong_explicit(&storage_state,&state,SD_STARTING,memory_order_acq_rel,memory_order_acquire))
         xTaskNotifyGive(owner);

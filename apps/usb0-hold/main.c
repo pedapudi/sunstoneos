@@ -21,7 +21,8 @@ void usb0_hold_main(const struct ss_grant *grant)
 {
     if (!grant->finish_by_us || grant->finish_by_us <= FINISH_EARLY_US) ss_fail(2);
     const uint64_t start = a733_counter_time_us(ss_counter_ticks()), until = grant->finish_by_us - FINISH_EARLY_US;
-    for (uint64_t now = start; now < until; now = a733_counter_time_us(ss_counter_ticks())) {
+    /* A stop (a console command, apps/os/ssh-info.c) ends the hold early: the stop's first step waits for this finish. */
+    for (uint64_t now = start; now < until && !ss_stop_requested(); now = a733_counter_time_us(ss_counter_ticks())) {
         if (ss_live() < 0) ss_fail(1);
         ss_progress();
         ss_wait_until(now + STEP_US < until ? now + STEP_US : until);

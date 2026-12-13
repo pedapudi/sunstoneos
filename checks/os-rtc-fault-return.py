@@ -147,7 +147,7 @@ def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_afte
         'gicv3_spi_mask': lambda m: ret(m, 1),
         'gicv3_spi_masked': masked,
         'gicv3_spi_rearm': lambda m: ret(m, -1),
-        'os_cpu_return_requested': lambda m: ret(m, state['requested']),
+        'os_stop_requested': lambda m: ret(m, state['requested']),
         'os_cpu_return_failing': lambda m: ret(m, 0),
         'os_application_wake_task': lambda m: ret(m),
         'xTaskGenericNotify': lambda m: ret(m, 1),

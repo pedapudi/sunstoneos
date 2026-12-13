@@ -35,7 +35,7 @@ int os_quiesce_fault(struct os_quiesce *q,uint32_t site,uint32_t value,const voi
     if(!atomic_exchange(&q->fault_state,2)){q->site=site;q->value=value;q->caller=caller;++quiesce_notes;}
     atomic_store(&q->result,OS_QUIESCE_FAULT);return 1;
 }
-uint64_t os_cpu_return_deadline_us(void){check(on_owner,150);++deadline_calls;return return_deadline;}
+uint64_t os_stop_deadline_us(void){check(on_owner,150);++deadline_calls;return return_deadline;}
 static struct os_session session;
 static unsigned radio_granted; /* the session grants the radio: the headset shares the radio's module owner */
 static uint64_t start_us,end_us;

@@ -42,9 +42,14 @@ WDT_RESTART=0x0205000c
 MARKER=card.RTC_MARKER
 KEYED=0x16aa16aa
 STAGE=card.RTC_STAGE<<16
-WARM,COLD,UNMARKED,ONCE=0x4000,0x8000,0x2000,0x1000
+WARM,COLD,UNMARKED,ONCE,REQUESTED=0x4000,0x8000,0x2000,0x1000,0x0800
 BOOT_ONCE=crumbs.BOOT_ONCE
-IMAGE_CRUMB=0x01115000          # an image's own LAST breadcrumb, which a warm entry keeps
+IMAGE_CRUMB=0x01116004          # an image's own LAST record (here an OS DEADLINE stop), which every entry keeps (D3)
+
+
+def requested(mode,step=0):
+    """GP2 after a request entry: the gate record with the request flag, the refused step and the mode read at entry."""
+    return STAGE|WARM|REQUESTED|step<<8|mode
 WDT_MODE,WDT_CONFIG,WDT_OUTPUT=0x02050014,0x02050010,0x02050018
 
 
@@ -148,25 +153,27 @@ def request_cases(name,raw,policy,code,cases):
         for state in (0,FEL_SCTLR):
             m=Machine(raw,base=base,sctlr=state)
             assert m.run()=='rom' and m.after==raw
-            assert m.regs[card.RTC_FLAG]==0 and m.regs[WDT_MODE]==policy and m.regs[MARKER]==0
+            assert m.regs[card.RTC_FLAG]==requested(0x41) and m.regs[WDT_MODE]==policy and m.regs[MARKER]==0
+            assert m.regs[card.RTC_LAST]==IMAGE_CRUMB  # D3: the stop record survives the gate
             assert m.restarts==(policy!=0)
             assert not m.sctlr & 0x1005 and m.untouched()
             writes=m.writes()
-            progress=[value for kind,address,value in writes if address==card.RTC_LAST]
-            assert progress==[STAGE|n for n in range(1,6)]
-            assert all(e[1]in (card.RTC_LAST,card.RTC_FLAG,WDT_MODE,WDT_RESTART)for e in writes)
-            order=[e[1] for e in writes if e[1] in (WDT_MODE,WDT_RESTART,card.RTC_FLAG)]
-            assert order==[*([WDT_MODE] if policy else []),WDT_MODE,*([WDT_RESTART] if policy else []),card.RTC_FLAG]
+            progress=[value for kind,address,value in writes if address==card.RTC_FLAG]
+            assert progress==[STAGE|n for n in range(1,4)]+[requested(0x41)]
+            assert all(e[1]in (card.RTC_FLAG,WDT_MODE,WDT_RESTART)for e in writes)
+            order=[e[1] for e in writes if e[1] in (WDT_MODE,WDT_RESTART)]
+            assert order==[*([WDT_MODE] if policy else []),WDT_MODE,*([WDT_RESTART] if policy else [])]
+            assert writes[-1][1]==card.RTC_FLAG  # the record is the last write, after the watchdog policy
             # A re-arm starts from mode 0; a disarm is a single write.
             modes=[value for kind,address,value in writes if address==WDT_MODE]
             assert modes==([0x16aa0000,0x16aa0000|policy] if policy else [0x16aa0000]),modes
             mode=next(i for i,e in enumerate(m.events)if e[0]=='write'and e[1]==WDT_MODE)
             assert any(e[0]=='cache'for e in m.events[:mode])
             for i,e in enumerate(m.events):
-                if e[0]=='write'and e[1]==card.RTC_LAST:
+                if e[0]=='write'and e[1]==card.RTC_FLAG:
                     assert m.events[i+1][0]=='dsb'
-            words={key:m.regs.get(crumbs.RTC+offset,0)for key,offset in crumbs.WORDS.items()}
-            assert crumbs.decode(words,0x123)['last']['gate_progress']=='before ROM branch'
+            record=crumbs.gate_record(m.regs[card.RTC_FLAG])
+            assert record['requested'] and record['warm'] and not record['cold'] and record['mode']==0x41
             cases.append('%s-request-ARM32-%x-SCTLR-%x'%(name,base,state))
     # Translation, caches or an armed ROM redirect make ROM 0x20 unsafe: park.
     for case,address,value,expected in (
@@ -176,8 +183,8 @@ def request_cases(name,raw,policy,code,cases):
         m=Machine(raw)
         if address is None:m.sctlr |= value
         else:m.regs[address]=value
-        assert m.run()=='park' and m.regs[card.RTC_LAST]==STAGE|expected
-        assert m.regs[card.RTC_FLAG]==card.FEL_FLAG and m.restarts==0
+        assert m.run()=='park' and m.regs[card.RTC_FLAG]==STAGE|expected
+        assert m.regs[card.RTC_LAST]==IMAGE_CRUMB and m.restarts==0
         assert not any(e[1]==WDT_MODE for e in m.writes())
         cases.append(name+'-request-parks-on-'+case)
     # Unmeasured WDT0 configuration or output: a disarm needs neither and
@@ -185,39 +192,41 @@ def request_cases(name,raw,policy,code,cases):
     for case,address,value in (('watchdog-mode',WDT_MODE,0x31),('watchdog-config',WDT_CONFIG,2),
                                ('watchdog-output',WDT_OUTPUT,1)):
         m=Machine(raw);m.regs[address]=value
-        assert m.run()=='rom' and m.regs[card.RTC_FLAG]==0
+        mode=m.regs[WDT_MODE]
+        assert m.run()=='rom' and m.regs[card.RTC_LAST]==IMAGE_CRUMB
         if policy==0:
-            assert m.regs[WDT_MODE]==0 and m.regs[card.RTC_LAST]==STAGE|5
+            assert m.regs[WDT_MODE]==0 and m.regs[card.RTC_FLAG]==requested(mode)
         else:
-            assert m.regs[card.RTC_LAST]==STAGE|0x83 and m.restarts==0
+            assert m.regs[card.RTC_FLAG]==requested(mode,3) and m.restarts==0
             assert not any(e[1]==WDT_MODE for e in m.writes())
         cases.append(name+'-request-'+case+'-enters-FEL')
     # The previous gate refused and parked here: WDT0 reads 1 after a watchdog
     # reset and its configuration and output after that reset are unmeasured.
     m=Machine(raw);m.regs.update({WDT_MODE:1,WDT_CONFIG:0,WDT_OUTPUT:0x1f})
-    assert m.run()=='rom' and m.regs[card.RTC_FLAG]==0
-    assert m.regs[card.RTC_LAST]==(STAGE|5 if policy==0 else STAGE|0x83)
+    assert m.run()=='rom' and m.regs[card.RTC_LAST]==IMAGE_CRUMB
+    assert m.regs[card.RTC_FLAG]==(requested(1) if policy==0 else requested(1,3))
     assert m.regs[WDT_MODE]==(0 if policy==0 else 1)
     cases.append(name+'-request-after-watchdog-reset-unmeasured-registers-enters-FEL')
     for mode in (0,1,0x41,0xb1):
         m=Machine(raw);m.regs[WDT_MODE]=mode
-        assert m.run()=='rom' and m.regs[card.RTC_FLAG]==0 and m.regs[WDT_MODE]==policy
+        assert m.run()=='rom' and m.regs[card.RTC_FLAG]==requested(mode) and m.regs[WDT_MODE]==policy
         cases.append(name+'-request-recognized-watchdog-%x'%mode)
     m=Machine(raw);m.regs[WDT_MODE]=0;m.regs[WDT_CONFIG]=2
-    assert m.run()=='rom' and m.regs[card.RTC_FLAG]==0
-    assert m.regs[card.RTC_LAST]==(STAGE|5 if policy==0 else STAGE|0x83)
+    assert m.run()=='rom' and m.regs[card.RTC_LAST]==IMAGE_CRUMB
+    assert m.regs[card.RTC_FLAG]==(requested(0) if policy==0 else requested(0,3))
     cases.append(name+'-request-WDT0-off-configuration')
-    for variant,last,flag in (('stuck-mode',0x86,0),('stuck-clear',0x84,card.FEL_FLAG)):
+    # A mode that does not read back is recorded as refused step 6; a GP2 that takes no write keeps the request.
+    for variant,flag in (('stuck-mode',requested(0x41,6)),('stuck-clear',card.FEL_FLAG)):
         m=Machine(raw,variant=variant)
-        assert m.run()=='rom' and m.regs[card.RTC_LAST]==STAGE|last and m.regs[card.RTC_FLAG]==flag
+        assert m.run()=='rom' and m.regs[card.RTC_LAST]==IMAGE_CRUMB and m.regs[card.RTC_FLAG]==flag
         assert m.regs[WDT_MODE]==(policy if variant=='stuck-clear' else 0x41)
         cases.append(name+'-request-'+variant)
     cold=next(i.address for i in Cs(CS_ARCH_ARM,CS_MODE_ARM).disasm(code,card.GATE)
               if i.mnemonic=='ldr' and i.op_str.startswith('r2, [pc') and
               struct.unpack_from('<I',code,((i.address+8)-card.GATE)+int(i.op_str.split('#')[1].rstrip(']'),0))[0]==KEYED)
-    for text,last,flag in (('r2, [r5]',0x86,0),('r8, [r0]',0x84,card.FEL_FLAG)):
+    for text,flag in (('r2, [r5]',requested(0x41,6)),('r8, [r0]',STAGE|0x84)):
         m=Machine(without(raw,store(code,text,cold)));assert m.run()=='rom'
-        assert m.regs[card.RTC_LAST]==STAGE|last and m.regs[card.RTC_FLAG]==flag
+        assert m.regs[card.RTC_LAST]==IMAGE_CRUMB and m.regs[card.RTC_FLAG]==flag
         cases.append(name+'-mutation-omitted-'+text)
     return cold
 
@@ -230,7 +239,7 @@ def warm_cases(name,raw,policy,code,cold,cases):
         assert m.run()=='rom' and m.regs[card.RTC_LAST]==IMAGE_CRUMB and m.untouched()
         assert m.regs[MARKER]==KEYED and not any(e[1]==MARKER for e in m.writes())
         refused=policy!=0 and (config,output)!=(1,2)
-        assert m.regs[card.RTC_FLAG]==STAGE|WARM|(0x300 if refused else 0)|1
+        assert m.regs[card.RTC_FLAG]==STAGE|WARM|(0x300 if refused else 0)|1  # never REQUESTED (Neon 14)
         assert m.regs[WDT_MODE]==(1 if refused else policy) and m.restarts==(policy!=0 and not refused)
         assert all(e[1] in (card.RTC_FLAG,WDT_MODE,WDT_RESTART) for e in m.writes())
         cases.append('%s-watchdog-return-config-%x-output-%x-enters-FEL'%(name,config,output))
@@ -351,6 +360,12 @@ def main():
     assert m.regs[card.RTC_FLAG]==card.expected_flag({'profile':warm['profile'],'watchdog':{'mode':0x41}})
     assert m.regs[card.RTC_LAST]==IMAGE_CRUMB
     cases.append('warm-proof-records-entry-mode-and-rearms')
+    # The request proof as the runner sets it: the receipt's GP2 and LAST are the ones this code leaves.
+    m=Machine(upload);m.regs[WDT_MODE]=0x41;m.regs[card.RTC_LAST]=0
+    assert m.run()=='rom' and m.regs[WDT_MODE]==0xb1 and m.restarts==1
+    plan={'profile':info['profile'],'watchdog':{'mode':0x41}}
+    assert m.regs[card.RTC_FLAG]==card.expected_flag(plan) and m.regs[card.RTC_LAST]==card.expected_last(plan)
+    cases.append('request-proof-records-request-and-keeps-LAST')
     # The runner's last transaction before exe is an RTC MMIO command. In the
     # reviewed tool every MMIO command first runs aw_disable_icache, so execute
     # that helper's instructions from its pinned source and then the gate.
@@ -378,6 +393,7 @@ def main():
     assert len(sector)==1024 and sector[:length]==code and struct.unpack_from('<I',sector,length)[0]==0
     assert not any(sector[length+4:])
     m=Machine(sector,base=0x83000);assert m.run()=='rom' and m.regs[WDT_MODE]==0 and m.restarts==0
+    assert m.regs[card.RTC_FLAG]==requested(0x41) and m.regs[card.RTC_LAST]==IMAGE_CRUMB
     m=Machine(sector,base=0x83000,entry='warm');m.regs[WDT_MODE]=1
     assert m.run()=='rom' and m.regs[WDT_MODE]==0 and m.regs[card.RTC_FLAG]==STAGE|WARM|1
     m=Machine(sector,base=0x83000,entry='cold');assert m.run()=='cold' and m.regs[MARKER]==KEYED

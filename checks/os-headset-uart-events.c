@@ -54,9 +54,9 @@ unsigned board_session_lifetime(void){return A733_LIFETIME_RETURN;}
 void board_service_progress(unsigned service)
 {assert(service==OS_SERVICE_BLUETOOTH||service==OS_SERVICE_HEADSET);}
 int os_granted(unsigned mask){return mask&&(grants&mask)==mask;}
-int os_cpu_return_requested(void){return (int)closing;}
+int os_stop_requested(void){return (int)closing;}
 int os_cpu_return_failing(void){return (int)closing;}
-uint64_t os_cpu_return_deadline_us(void){return return_until;}
+uint64_t os_stop_deadline_us(void){return return_until;}
 int board_service_deadline_register(unsigned service)
 {assert(service==OS_SERVICE_BLUETOOTH||service==OS_SERVICE_HEADSET);return sunstone_deadline_register();}
 int board_service_blocked_until(unsigned service,uint64_t until)

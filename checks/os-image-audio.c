@@ -130,9 +130,9 @@ int a733_platform_lock_enter(struct a733_platform_locks *locks,enum a733_platfor
     if(lock_delay_ticks){model_ticks+=(uint64_t)lock_delay_ticks*24000000/configTICK_RATE_HZ;return model_ticks/24<d;}
     return 0; /* Ordinary contention or an already released late acquisition. */
 }
-int os_cpu_return_requested(void){return model_failing!=0;}
+int os_stop_requested(void){return model_failing!=0;}
 int os_cpu_return_failing(void){return model_failing!=0;}
-uint64_t os_cpu_return_deadline_us(void){return return_deadline_pending?0:3000000;}
+uint64_t os_stop_deadline_us(void){return return_deadline_pending?0:3000000;}
 void os_quiesce_complete(struct os_quiesce *q)
 {check(service_retired&&pool_retired&&parent_retired&&!audio->pending&&!held_ticket&&phase==DMA_SERVICE_CLOSED,182);atomic_store(&q->result,OS_QUIESCE_DONE);}
 int a733_dma_pool_session_return_limit(struct a733_dma_pool_session *s,uint64_t d)

@@ -289,7 +289,7 @@ def main():
         ('thermal-table-size',156,'I',card.host.session_lifetime.MAX_SECONDS),
         ('deadline',160,'Q',1),('session-start',168,'Q',1),('reload-after',176,'Q',1),
         ('topology',184,'Q',0),('cold-master',192,'Q',0),('memory-authority',200,'Q',0),('recovery-authority',208,'Q',0),
-        ('host-authority',408,'Q',1),('radio-authority',352,'Q',1),('prefix-reserved',582,'B',1),
+        ('host-authority',472,'Q',1),('latch-incomplete',424,'I',1),('radio-authority',352,'Q',1),('prefix-reserved',582,'B',1),
         ('USB-supply',512,'I',1),('fabric-rate',500,'I',0))]
     invalid += [('thermal-'+name, thermal_offset+offset, fmt, value) for name,offset,fmt,value in (
         ('owner',24,'Q',0),('authority',32,'Q',0),('APB-parent',168,'I',1<<24),('APB-rate',172,'I',1),

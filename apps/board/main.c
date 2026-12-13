@@ -131,17 +131,9 @@ uint32_t board_live_refusal(void)
         (now>=atomic_load_explicit(&board.live_until,memory_order_acquire)?1u<<29:0)|
         (now>=board.session.deadline_us?1u<<30:0)|(uint32_t)((now/1000)&0x0fffffff);
 }
-/* An OS image's completed bounded session (apps/os/services.c): it closes admission on purpose. A data word, so the fail
- * path reachable from EL3 calls no code of a relaxed-alignment unit. */
-extern unsigned board_resident_completed __attribute__((weak));
-/* EL0 or EL1. The first caller records its site in the breadcrumb words. Once a completed session has closed
- * admission, a task that fails records nothing: the closed admission is the cause, the session's own stop record is the
- * result, and the watchdog reset follows (a radio's failure shutdown after the close found its deadline passed, run
- * 1797130139584938171-bc63d87b). A failure between the completion and the close is still recorded. */
+/* EL0 or EL1. The first caller records its site in the breadcrumb words. */
 __attribute__((noinline)) void board_fail_note(uint32_t site,uint32_t value,const void *caller)
 {
-    if(&board_resident_completed&&*(volatile unsigned *)&board_resident_completed&&
-       atomic_load_explicit(&board.fatal,memory_order_acquire))return;
 #ifdef SUNSTONE_CRUMBS
     if(board_fail_record_wanted(&fail_recorded,&fail_first_site,&fail_second_recorded,site))sunstone_crumb_fail(site,value,caller);
 #else
@@ -465,6 +457,10 @@ void a733_smp_diagnostic_start(void)
     b.pmic.owner=s->pmic_owner;b.pmic.identity=s->generation;b.pmic.startup_deadline=s->deadline_us;
     for(unsigned i=0;i<2;++i)b.pmic.pins[i]=(struct a733_pin_config){s->pmic_pins[i][0],s->pmic_pins[i][1],s->pmic_pins[i][2]};
     b.pins.authorized[A733_PIN_L]=UINT32_C(3);
+#ifdef SUNSTONE_A733_OS
+    /* PL7, the status LED, which the OS's halt flashes (apps/os/cpu-return.c halt_led) under the session's bank-L latch. */
+    b.pins.authorized[A733_PIN_L]|=UINT32_C(1)<<7;
+#endif
     if(a733_board_host_workload(s->workload)){
         b.pins.authorized[A733_PIN_L]|=(UINT32_C(1)<<8)|(UINT32_C(1)<<9)|(UINT32_C(1)<<12)|(UINT32_C(1)<<13);
         /* PL9, the FUSB302 INT_N, is an EINT (platform/a733/typec_native.c); no other bank-L pin takes one. */

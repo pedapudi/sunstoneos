@@ -223,7 +223,7 @@ def main():
         if owner != 'TERMINAL_OWNER':
             run(binary, 3, i);cases += 1
     run(binary, 4);cases += 1
-    orders = ('QUEUES', 'DEVICES', 'CLOCK', 'THERMAL', 'PMIC', 'TERMINALS')
+    orders = ('WORK', 'QUEUES', 'DEVICES', 'CLOCK', 'THERMAL', 'PMIC', 'TERMINALS')
     earliest = min(range(len(required)), key=lambda i: orders.index(expected_order(required[i])))
     for mode in (6, 8):
         run(binary, mode, earliest);cases += 1
@@ -246,7 +246,7 @@ def main():
     ]
     if len({expected_order(owner) for owner in required}) < len(required):
         changes.append(('peer-not-requested',
-                        'if(p->order==order)atomic_store_explicit(&p->requested,1,memory_order_release);',
+                        'if(p->order==order&&!skipped(p))atomic_store_explicit(&p->requested,1,memory_order_release);',
                         '(void)p;'))
     for name, old, new in changes:
         assert registry.count(old) == 1, name
@@ -280,7 +280,7 @@ def main():
     mutants += 1
     # Fault reporting is independent of class advancement. An unrequested
     # later owner can fail while the first class is still waiting.
-    a, b = function_span(registry, 'os_quiesce_step')
+    a, b = function_span(registry, 'os_quiesce_step_to')
     driven = registry[a:b]
     assert driven.count('os_quiesce_note_faults(note);') == 2
     bad = build(root, args.output, required, 'mutant-pending-hides-later-fault',
@@ -288,10 +288,12 @@ def main():
     assert not run(bad, 6, earliest, success=False), 'a pending class hid a later fault'
     mutants += 1
     cpu = sources['apps/os/cpu-return.c']
+    # The returning supervisor's flush; the resident stop (os_stop_supervise, later in the file) has its own.
     flush = 'os_quiesce_note_faults(board_fail_note);'
-    assert cpu.count(flush) == 1
+    a, b = function_span(cpu, 'os_cpu_return_supervise')
+    assert cpu[a:b].count(flush) == 1 and a <= cpu.index(flush) < b
     assert 'supervisor must report pending fault records before timeout' in source_problems(
-        {**sources, 'apps/os/cpu-return.c': cpu.replace(flush, '')}, required)
+        {**sources, 'apps/os/cpu-return.c': cpu.replace(flush, '', 1)}, required)
     mutants += 1
     expire = 'os_quiesce_expire();'
     assert cpu.count(expire) == 1

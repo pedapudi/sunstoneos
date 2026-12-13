@@ -108,8 +108,13 @@ def session_check(raw,usb_reference_modes=(1,2),lifetime=False):
     require(all(owners) and len(set(owners))==len(owners) and not any(raw[582:588]) and
             struct.unpack_from('<2I',raw,512)==(3300000,3300000) and all(struct.unpack_from('<3I',raw,500)),
             'Invalid board owners, reserved fields, supplies or fabric.')
+    # The bank-L latch (apps/board/admission.c): complete when present; an OS session may carry it, for the halt's
+    # status LED on PL7, other board sessions only for a host workload.
+    identity,owner,known,value=struct.unpack_from('<2Q2I',raw,408)
+    latch=any(raw[408:432])
+    require(not latch or (identity and owner and known==0x3fff and not value&~0x3fff),'Incomplete bank-L latch.')
     if not host_workload:
-        require(not any(raw[408:432]+raw[472:488]+raw[528:532]+raw[536:564]+raw[570:582]),
+        require((lifetime or not latch) and not any(raw[472:488]+raw[528:532]+raw[536:564]+raw[570:582]),
                 'A workload without USB host tasks carries host authority or supplies.')
     if not workload&1:
         require(not any(raw[352:400]+raw[432:456]),'A workload without radio carries radio state.')

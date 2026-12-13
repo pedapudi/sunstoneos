@@ -160,6 +160,10 @@ int ss_memory_acquire(uint64_t bytes, unsigned access, void **base);
 int ss_memory_release(void *base);
 /* 1 live with the granted devices ready, 0 not ready yet, -1 ended. */
 int ss_live(void);
+/* 1 once the OS stops: a `reboot`, `reboot usb` or `halt` command, or the end of a bounded session (its finish time less
+ * the window ss_progress_window declared). The main task's waits return when it begins. The application then finishes
+ * (ss_finish) within that window; one still running at its end is recorded, and a reboot goes ahead without it. */
+int ss_stop_requested(void);
 /* One atomic store: this application's supervision record. */
 void ss_progress(void);
 /* Read-only 24 MHz system counter; cached startup grants EL0 access. The

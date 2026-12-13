@@ -107,7 +107,12 @@ MARKER, MARKER_KEYED, MARKER_SET = RTC + 0x1f0, 0x16aa16aa, 0x16aa
 # The keyed write that would clear bits 15:0, used only by the runner's approved --marker-clear-test.
 MARKER_CLEAR = 0x16aa0000
 FEL_REQUEST, GATE_STAGE = 0x5aa5a55a, 0x0c02
-GATE_FLAGS = {'cold': 0x8000, 'warm': 0x4000, 'unmarked': 0x2000, 'once': 0x1000}  # include/a733_card_fel_gate.h
+# The OS's resident stop in LAST (stage EL3_STOP, status OS_STOP_STATUS) and its record words (apps/os/cpu-return.h).
+OS_STOP_STATUS, OS_STOP_RECORD_MAGIC = 6, 0x53544f50   # 'STOP' in ELR
+OS_STOP_TARGETS = {2: 'reboot', 3: 'reboot usb', 4: 'deadline', 5: 'thermal'}
+OS_STOP_FLAGS = {'overrun': 0x8, 'faulted': 0x10, 'unparked': 0x20}
+GATE_FLAGS = {'cold': 0x8000, 'warm': 0x4000, 'unmarked': 0x2000, 'once': 0x1000,
+              'requested': 0x0800}  # include/a733_card_fel_gate.h
 # GP2 value that makes the card gate take its cold path once with the marker set (include/a733_card_fel_gate.h).
 BOOT_ONCE = 0xb0070c02
 
@@ -155,7 +160,7 @@ def gate_record(flag):
     if flag >> 16 != GATE_STAGE:
         return None
     record = {name: bool(flag & bit) for name, bit in GATE_FLAGS.items()}
-    record.update(refused_step=flag >> 8 & 0xf, mode=flag & 0xff)
+    record.update(refused_step=flag >> 8 & 7, mode=flag & 0xff)
     return record
 
 
@@ -547,7 +552,7 @@ def decode(words, epoch, elf=None):
             value = result['last']['value']
             result['last']['gate_progress'] = {
                 1: 'entry', 2: 'mode checked', 3: 'watchdog set to the profile mode',
-                4: 'request cleared', 5: 'before ROM branch',
+                4: 'request cleared (gate before D3)', 5: 'before ROM branch (gate before D3)',
                 0x81: 'refused local cache/MMU state', 0x82: 'refused ROM redirect',
                 0x83: 'refused watchdog mode/configuration/output',
                 0x84: 'request clear readback failed', 0x86: 'watchdog readback differs from the profile mode',
@@ -584,6 +589,10 @@ def decode(words, epoch, elf=None):
                 named = 'bounded(): board.fatal is set; the NPU service\'s first failure is at source line %d of apps/os/npu.c' % (d & 0x3ff)
             if named:
                 result['last']['return_stop'] = named
+            if v >> 12 == OS_STOP_STATUS:
+                # The OS's resident stop (apps/os/cpu-return.c os_stop_supervise, apps/os/cpu-return.h).
+                result['last']['stop'] = {'target': OS_STOP_TARGETS.get(d & 7, 'unknown %d' % (d & 7)),
+                                          **{name: bool(d & bit) for name, bit in OS_STOP_FLAGS.items()}}
             if v >> 12 == 1:
                 legacy = {1: 'unnamed admission refusal (an image built before the refusal names)',
                           2: 'watchdog or reset-redirect state differs from the admitted profile'}
@@ -604,6 +613,9 @@ def decode(words, epoch, elf=None):
         result['fault'] = {'core': (fault >> 20) & 15, 'level': level, 'vector_slot': (fault >> 8) & 255,
                            'x0': fault & 255, 'esr' if level == 3 or fault & 255 == 4 else 'detail': hex(words['esr']),
                            'elr': hex(words['elr']), 'far': hex(words['far'])}
+    if fault >> 24 != defines['FAULT_MAGIC'] and words['elr'] == OS_STOP_RECORD_MAGIC:
+        # The OS's stop record beside its EL3 stop, where no failure or result holds the words (apps/os/boot.patch).
+        result['stop_record'] = {'faulted_owners': hex(words['esr']), 'radio_state': hex(words['far'])}
     if fault >> 24 != defines['FAULT_MAGIC'] and words['elr'] == defines['RESULT_MAGIC']:
         # A finished application's result beside the stop reason (sunstone_crumb_result).
         result['result'] = {'payload_bytes': words['esr'], 'first_word': hex(words['far'])}

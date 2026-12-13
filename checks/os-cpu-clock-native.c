@@ -13,7 +13,7 @@ uint32_t os_perf_fault_word(int burst){(void)burst;return 0;}
 /* The supervised lifetime: the returning units (apps/os/cpu-return*.c) are outside this adapter, and its branches are
  * not taken. */
 unsigned board_session_lifetime(void){return A733_LIFETIME_SUPERVISED;}
-int os_cpu_return_requested(void){return 0;}
+int os_stop_requested(void){return 0;}
 int os_cpu_return_failing(void){return 0;}
 /* A readiness publication wakes the application's main task (apps/os/application.c); no application runs here. */
 void os_application_wake_main(void){}

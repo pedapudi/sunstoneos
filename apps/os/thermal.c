@@ -40,6 +40,7 @@ static struct os_thermal_service {
     uint64_t next_read,rearm_deadline;
     uint32_t cpu_critical_millicelsius;
     uint32_t critical_word;               /* the reading behind a CRITICAL stop, for the failure record (critical_reading) */
+    unsigned critical_close;              /* CRITICAL began a stop; this task steps the CPU clock's close before retaining */
 } thermal;
 SS_LINKED_TASKS(thermal, thermal.task);
 /* The host copies this optional telemetry after the owner has stopped. All
@@ -392,9 +393,33 @@ static uint32_t lost_liveness(void)
 static int fault_from(uint32_t site,const void *here)
 {cancel_from(site,here);thermal.retaining=1;(void)mask();return -1;}
 #define fault() fault_from(SUNSTONE_CRUMB_FAIL_SITE(THERMAL),SUNSTONE_CRUMB_HERE())
+/* A CRITICAL reading stops the session (power-plan D1): the resident lifetime's stop recorded as thermal (a reset to the
+ * USB loader), the returning lifetime's failure return. This task is the CPU clock owner's only caller, and the clocks
+ * that CRITICAL found raised are the ones to lower, so it keeps stepping the owner, which closes when the stop's CLOCK
+ * class asks, and retains its own token only after that (cpu-close handoff). Until then the load stays CRITICAL: the
+ * NPU is cancelled and no new GPU or CPU raise is admitted. Without a CPU clock grant, or once no stop can begin, the
+ * fault ends the session as before. */
+static int critical_from(uint32_t site,const void *here)
+{
+    thermal.critical_word=critical_reading();
+    if(!os_stop_critical(site,thermal.critical_word,here))return fault_from(site,here);
+    os_npu_thermal(0,1,0,a733_smp_counter()/24);
+    atomic_store_explicit(&load_state,A733_THERMAL_CRITICAL,memory_order_release);
+    publish_status(A733_THERMAL_CRITICAL);
+    os_application_wake_main();
+    thermal.critical_close=1;
+    return 1;
+}
+#define critical() critical_from(SUNSTONE_CRUMB_FAIL_SITE(THERMAL),SUNSTONE_CRUMB_HERE())
 /* Owner task only. 1 after a completed bounded step, -1 once failed. */
 static int step(void)
 {
+    if(thermal.critical_close){
+        (void)mask();
+        /* In a stop the owner is busy until its close is done (os_cpu_clock_busy). */
+        if(os_cpu_clock_step(&thermal.policy)<0||!os_cpu_clock_busy())return fault();
+        return 1;
+    }
     /* A driver fault retained the clock token, which is what owner() then sees; the driver's own fault site names the
      * cause, and lost_liveness() would hide it behind the registry's flag. */
     if(!owner()&&!thermal.retaining){thermal.critical_word=thermal.driver.fault?0:lost_liveness();cancel();thermal.retaining=1;}
@@ -431,8 +456,8 @@ static int step(void)
         /* A read that faulted the driver has already retained the clock token, and the next pass would find only the lost
          * owner. Stop now, with the driver's fault site as the failure value: it names the cause, which the reading behind
          * a CRITICAL level (from the invalid read) does not. */
-        if(level==A733_THERMAL_CRITICAL||thermal.driver.fault){
-            thermal.critical_word=thermal.driver.fault?0:critical_reading();return fault();}
+        if(thermal.driver.fault){thermal.critical_word=0;return fault();}
+        if(level==A733_THERMAL_CRITICAL)return critical();
         /* The final missing channel may arrive without changing policy level,
          * so the transition callback alone cannot release startup throttling. */
         publish_load(level);
@@ -451,7 +476,7 @@ static int step(void)
         if((state&3)==A733_THERMAL_NORMAL&&n>(state>>2)){
             enum a733_thermal_level level=a733_thermal_policy_update(&thermal.policy,n,A733_THERMAL_AGAIN,NULL);
             record_reading(n,level);
-            if(level==A733_THERMAL_CRITICAL){thermal.critical_word=critical_reading();return fault();}
+            if(level==A733_THERMAL_CRITICAL)return critical();
             publish_load(level);
             os_npu_thermal(0,1,0,n);
         }

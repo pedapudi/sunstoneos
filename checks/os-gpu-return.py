@@ -185,7 +185,7 @@ for case in cases:
         sf(result_address,'ss_result','payload_bytes',len(text),8)
         invoke('os_cpu_return_begin',SCRATCH + 0x1000,len(text))
         assert state['exit']==(0x738 if case=='begin-expired' else None),(case,state)
-        assert bool(invoke('os_cpu_return_requested'))==(case!='begin-expired')
+        assert bool(invoke('os_stop_requested'))==(case!='begin-expired')
         (a.output/(case+'-result.bin')).write_bytes(u.mem_read(result_address,56))
         assert state['requests']==([] if parked else [2])+[enums['PVR_GPU_SERVICE_PARK']]
     else:assert get(image.address('os_gpu_return_report'),8)==0

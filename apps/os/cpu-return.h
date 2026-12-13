@@ -21,10 +21,49 @@ struct board_radio;
 void os_radio_scan_step(struct board_radio *,int result);
 #endif
 uint64_t os_cpu_return_cutoff(void);
-/* Published before owner requests. Zero until closing is supervised; otherwise
- * the absolute shared return bound, clipped to the session's final guard. */
-uint64_t os_cpu_return_deadline_us(void);
-int os_cpu_return_requested(void);
+/* The one stop routine (apps/os/cpu-return.c, power-plan D1). A trigger sets the stop and its target; the supervisor
+ * steps the registered owners (apps/os/quiesce.c) class by class and ends the session by the target:
+ * RETURN  the returning lifetime's terminal (the application's result or a claimed failure);
+ * REBOOT, REBOOT_USB  the `reboot` and `reboot usb` commands: a system reset with GP2 asking the card gate for one card
+ *         boot or for FEL (power-plan D3);
+ * DEADLINE  a bounded resident session's end (its finish time or its application's finish): reset to FEL as REBOOT_USB;
+ * THERMAL  a CRITICAL temperature in a resident session: the CPU close, then reset to FEL as REBOOT_USB;
+ * HALT    the `halt` command: owners stop except USB0, the PMIC and thermal; secondary cores park; the board waits for
+ *         its power to be removed, or for `reboot` or `reboot usb`. */
+enum os_stop_target {
+    OS_STOP_NONE, OS_STOP_RETURN, OS_STOP_REBOOT, OS_STOP_REBOOT_USB, OS_STOP_DEADLINE, OS_STOP_THERMAL, OS_STOP_HALT
+};
+/* The EL3 exit status of a resident stop's reset ending (a733_smp_exit_privileged); its detail is the stop record's
+ * LAST detail: bits 2:0 the target, bit 3 an owner ran past its bound, bit 4 an owner faulted, bit 5 a secondary core
+ * did not park. */
+#define OS_STOP_STATUS 6u
+#define OS_STOP_DETAIL_OVERRUN 0x8u
+#define OS_STOP_DETAIL_FAULT 0x10u
+#define OS_STOP_DETAIL_UNPARKED 0x20u
+/* With FAULT clear and no result in them, a reset ending's ELR word holds this marker ('STOP'), ESR the owners that
+ * faulted or overran (1 << owner, os_quiesce_faulted) and FAR the radio's state word (board_radio_state), or 0. */
+#define OS_STOP_RECORD_MAGIC 0x53544f50u
+/* A resident trigger. 1: taken; 0: refused (a returning session, which ends by its own triggers; a stop already
+ * running, except that a halt takes a later REBOOT or REBOOT_USB). Any task or EL1 context; it notifies the supervisor. */
+int os_stop_request(enum os_stop_target);
+enum os_stop_target os_stop_target(void);
+/* 1 once a halt has reached its quiet state. */
+int os_stop_halted(void);
+/* Resident supervisor pass while a stop runs: steps the stop and renews WDT0 while the current class is inside its
+ * bound. Returns 0 when renewal is refused, for the caller's failure exit; the reset ending does not return. */
+int os_stop_supervise(void *supervisor);
+/* 1 once a stop of the resident lifetime (any target but RETURN) has begun. */
+int os_stop_resident(void);
+int os_stop_acceptable(enum os_stop_target t);
+/* Written by core 0 at EL1 just before the reset ending's call; read by the EL3 stop (apps/os/boot.patch). */
+struct os_stop_record { uint32_t magic, faulted, radio, reserved; };
+extern struct os_stop_record os_stop_record;
+int os_stop_critical(uint32_t site,uint32_t value,const void *caller);
+/* Published before owner requests. Zero until closing is supervised and in a halt's quiet state; otherwise
+ * the absolute bound of the class being stepped (a returning stop: the shared return bound, clipped to the session's
+ * final guard). */
+uint64_t os_stop_deadline_us(void);
+int os_stop_requested(void);
 /* Failure return (docs/designs/failure-return.md). */
 int os_cpu_return_failing(void);
 int os_cpu_return_prescheduler_requested(void);

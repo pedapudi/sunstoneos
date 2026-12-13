@@ -1,7 +1,8 @@
 /* Production resident supervision with modeled service progress and WDT0.
  * The FreeRTOS shim supplies task context; no hardware is accessed. The
  * second argument is the application's finish time: nonzero for a bounded
- * session, which stops at completion as the stop-on-finish diagnostic does. */
+ * session, whose completion requests the stop routine's DEADLINE ending (D2)
+ * as the stop-on-finish diagnostic's does, and renewal goes on into the stop. */
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -10,7 +11,10 @@
 #include "os.h"
 #include "application.h"
 static uint64_t ticks=12000000;
-static unsigned reloads,finished,succeeded;
+static unsigned reloads,finished,succeeded,deadline_requests;
+/* Declared weak as apps/os/services.c declares it, before this definition. */
+int os_stop_deadline_request(void) __attribute__((weak));
+int os_stop_deadline_request(void){++deadline_requests;return 1;}
 static uint64_t finish_by;
 #ifdef SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH
 #define STOPS 1
@@ -42,14 +46,13 @@ static void task(void *argument)
     unsigned mode=*(unsigned *)argument;
     host_advance_us(1000000);ticks=host_counter();
     if(mode==0){ /* board_live refusal bypasses renewal entirely. */
-        assert(!board_resident_completion_stop());
         assert(board_resident_stop_detail()==(STOPS?0xfff:0));
         return;
     }
     if(mode==1){ /* Completion cannot hide selected services that never report. */
         finished=succeeded=1;
         assert(board_resident_renew(&ticks,4*24000000)==1);
-        assert(!reloads&&!board_resident_completion_stop());return;
+        assert(!reloads&&!deadline_requests);return;
     }
     for(unsigned i=0;i<OS_SERVICES;++i)board_service_progress(i);
     assert(board_resident_renew(&ticks,4*24000000)==1&&reloads==1);
@@ -59,18 +62,16 @@ static void task(void *argument)
     unsigned before=reloads;
     int result=board_resident_renew(&ticks,4*24000000);
     if(mode==3||mode==4){
-        assert(result==0&&reloads==before&&!board_resident_completion_stop());
+        assert(result==0&&reloads==before&&!deadline_requests);
         if(mode==4)assert(board_resident_stop_detail()!=0);
         return;
     }
     if(STOPS&&succeeded){
-        assert(result==0&&reloads==before&&board_resident_completion_stop());
-        assert(board_resident_stop_detail()==0);
-        a733_fault_pending=1; /* A later fault cannot retain a successful detail. */
-        assert(board_resident_stop_detail()!=0);
-    }else if(STOPS)assert(result==1&&!board_resident_completion_stop());
+        /* The completion is a stop request, not a renewal that stops: this pass renewed nothing new (OS_RENEW_US). */
+        assert(result==1&&reloads==before&&deadline_requests==1);
+    }else if(STOPS)assert(result==1&&!deadline_requests);
     else{
-        assert(result==1&&!board_resident_completion_stop());
+        assert(result==1&&!deadline_requests);
         host_advance_us(1000000);ticks=host_counter();
         for(unsigned i=0;i<OS_SERVICES;++i)board_service_progress(i);
         assert(board_resident_renew(&ticks,4*24000000)==1&&reloads==before+1);
