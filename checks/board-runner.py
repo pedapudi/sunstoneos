@@ -144,11 +144,11 @@ class Model:
                 if early:
                     self.registers[board.crumbs.RTC+0x110]=0x0c040c02
             else:
-                # The OS stopped renewing the gate's 0xb1 arming, which stage 2 and the OS only restarted; its expiry reset
-                # the board through the warm path.
-                self.registers[flag]=0x0c0240b1
+                # The OS's stop at the finish time (or after `reboot usb`, stop_target 3) reset the system through EL3 with
+                # WDT0 disarmed and the FEL request in GP2; the gate kept LAST and stored its request record (D2, D3).
+                self.registers[flag]=0x0c024800
                 self.registers[board.crumbs.RTC+0x100]=0x5c0d0001
-                self.registers[board.crumbs.RTC+0x104]=board.crumbs.EL3_STOP<<16|0x5000
+                self.registers[board.crumbs.RTC+0x104]=board.crumbs.EL3_STOP<<16|0x6000|getattr(self,'stop_target',4)
             self.registers[board.crumbs.WDT_MODE]=0
             return
         self.registers[flag]=0x0c024000|self.registers[board.crumbs.WDT_MODE]&0xff
@@ -323,8 +323,13 @@ class Model:
                 elif self.variant == 'wrong-return-session':
                     self.registers[board.crumbs.RTC+0x100] ^= 1
                 if self.variant.startswith('resident-'):
-                    self.registers[board.crumbs.WDT_MODE] = 1
-                    self.registers[board.crumbs.RTC+0x104] = board.crumbs.EL3_STOP << 16 | 0x5000
+                    # The DEADLINE stop's ending: EL3 disarmed WDT0 and reset with the FEL request; the card gate kept LAST
+                    # and stored its request record (D2, D3). resident-watchdog is the old ending, a WDT0 expiry.
+                    old = self.variant == 'resident-watchdog'
+                    self.registers[board.crumbs.WDT_MODE] = 1 if old else 0
+                    self.registers[board.crumbs.RESET_WORDS['flag']] = 0 if old else 0x0c024800
+                    self.registers[board.crumbs.RTC+0x104] = board.crumbs.EL3_STOP << 16 | (0x5000 if old else 0x6004)
+                    if self.variant == 'resident-overrun':self.registers[board.crumbs.RTC+0x104] |= 0x8
                     if self.variant == 'resident-stale':self.registers[board.crumbs.RTC+0x100] ^= 1
                     if self.variant == 'resident-wrong-status':self.registers[board.crumbs.RTC+0x104] ^= 0x1000
                     if self.variant == 'resident-wrong-stage':self.registers[board.crumbs.RTC+0x104] ^= 1 << 16
@@ -336,6 +341,7 @@ class Model:
                     if self.variant == 'resident-malformed-fault':self.registers[board.crumbs.RTC+0x110] = 1
                     if self.variant == 'resident-normal':
                         self.registers[board.crumbs.WDT_MODE] = 0
+                        self.registers[board.crumbs.RESET_WORDS['flag']] = 0
                         self.registers[board.crumbs.RTC+0x104] = board.crumbs.RETURN_ROM << 16
                 if self.variant.startswith('recovery-'):
                     recovery=images.load('model_card_recovery',ROOT/'tools/card_recovery.py')
@@ -730,7 +736,7 @@ def resident_cases(out):
     """A resident test succeeds only at its declared retained stop, never by reading DRAM."""
     for variant in ('resident-stop', 'resident-stale', 'resident-wrong-status', 'resident-wrong-stage',
                     'resident-secondary', 'resident-fault', 'resident-failure', 'resident-malformed-fault',
-                    'resident-cleanup', 'resident-normal'):
+                    'resident-cleanup', 'resident-normal', 'resident-watchdog', 'resident-overrun'):
         result, model, owner = lifecycle(out/variant, variant, resident=True)
         expected = variant == 'resident-stop'
         assert board.result_passed(result) == expected, (variant, result)
@@ -743,7 +749,7 @@ def resident_cases(out):
             assert result['first_failure'] is None and not owner.armed and not model.quarantined
         if variant=='resident-cleanup':
             assert result['breadcrumbs']['last']['stage']==board.crumbs.EL3_STOP
-            assert result['breadcrumbs']['last']['value']==0x5000 and result['cleanup_failure']
+            assert result['breadcrumbs']['last']['value']==0x6004 and result['cleanup_failure']
         passed(variant)
     # The same retained stop under another lifetime remains a failed watchdog run.
     result, _, _ = lifecycle(out/'returning-resident-stop', 'resident-stop')
@@ -753,7 +759,7 @@ def resident_cases(out):
     args=arguments(root, '--lifetime', 'resident', development=True)
     info={'generic':True,'symbols':{'os_resident_test_profile':(0,24)},'descriptor':{}}
     args.kind='cpu-return'
-    marker=struct.pack('<3Q',0x3154534554525353,1,0x5000)
+    marker=struct.pack('<3Q',0x3154534554525353,2,0x6004)
     bounds=types.SimpleNamespace(classify=lambda _: 'read-only')
     with patch.object(images, 'symbol_bytes', return_value=marker), patch.object(images, 'load', return_value=bounds):
         images.policy(info,args)
@@ -1055,7 +1061,8 @@ def boot_once_cases(out):
     runner waits with no FEL session for the card boot to end in the image's watchdog reset."""
     flag,slot=board.crumbs.RESET_WORDS['flag'],{'runtime_sha256':'0'*64,'slot':'A','generation':1}
     terms=board.boot_once_deadline(1)
-    assert terms=={'start_s':3,'gate_watchdog_s':16,'slot_load_s':30,'resident_session_s':1,'final_watchdog_s':16,'margin_s':10,'total_s':76},terms
+    assert terms=={'start_s':3,'gate_watchdog_s':16,'slot_load_s':30,'resident_session_s':1,'stop_s':23,'reset_fallback_s':16,
+                   'margin_s':10,'total_s':99},terms
     def run(variant,record=slot,name=None):
         def configure(args):args.boot_once_slot=out/'slot.json';args.approved_by='coordinator'
         with patch.object(images,'boot_once_slot',return_value=record):
@@ -1068,9 +1075,10 @@ def boot_once_cases(out):
     boot=result['boot_once']
     assert result['outcome']=='watchdog-reset' and board.result_passed(result,decoded=False) and result['expected_reset'],result
     assert boot['gp2_written']==board.crumbs.BOOT_ONCE==boot['gp2_readback'] and boot['passed'],boot
-    assert boot['reset_words']['flag']==0x0c0240b1 and boot['reset_words']['marker']==board.crumbs.MARKER_KEYED,boot
-    assert boot['gate']=={'cold':False,'warm':True,'unmarked':False,'once':False,'requested':False,'refused_step':0,'mode':0xb1},boot['gate']
-    assert boot['last']==board.crumbs.EL3_STOP<<16|0x5000 and boot['stop_value']==0x5000 and boot['decoded']['last']['stage']==0x0111,boot
+    assert boot['reset_words']['flag']==0x0c024800 and boot['reset_words']['marker']==board.crumbs.MARKER_KEYED,boot
+    assert boot['gate']=={'cold':False,'warm':True,'unmarked':False,'once':False,'requested':True,'refused_step':0,'mode':0},boot['gate']
+    assert boot['last']==board.crumbs.EL3_STOP<<16|0x6004 and boot['stop_value']==0x6004 and boot['decoded']['last']['stage']==0x0111,boot
+    assert boot['decoded']['last']['stop']=={'target':'deadline','overrun':False,'faulted':False,'unparked':False},boot
     assert boot['deadline']==terms and 13<boot['seconds_to_return']<terms['total_s'],boot
     assert result['boot_once_slot']==slot and result['dram_mode']=='sram-only' and not result['launch_attempted']
     assert_no_launch(model)
@@ -1105,6 +1113,7 @@ def boot_once_cases(out):
                 calls.append(line)
                 if line==failing:raise OSError(19,'injected: the device left')
                 if line=='reboot':boots.append(boots[-1]+1)   # the card boots again: a new device node
+                if line=='reboot usb':model.stop_target=3       # the boot ends with the REBOOT_USB stop
                 return 0,('output of '+line).encode()
             def refused(node,seconds):
                 calls.append('refused');return 'unknown operation 0xff'
@@ -1139,6 +1148,7 @@ def boot_once_cases(out):
     result,model,owner,calls=usb0(commands=('reboot usb','info'))
     hooked=result['boot_once']['usb0_run']
     assert calls==['reboot usb'] and hooked['ended']=='reboot usb' and 'rebooted_s' not in hooked,hooked
+    assert result['boot_once']['passed'] and result['boot_once']['expected']['last']==board.crumbs.EL3_STOP<<16|0x6003,result['boot_once']
     passed('boot-once-usb0-run-ends-after-reboot-usb')
     job={'image':'/image.elf','directory':str(out),'options':{'boot_once_slot':'/slot.json','usb0_run':['info','log -n 5']}}
     command=board.Queue.runner_command(job,'3-1')
@@ -1167,7 +1177,7 @@ def boot_once_cases(out):
     # Admission: coordinator approval, the resident lifetime, and the frozen queue option.
     info={'generic':True,'dma':False,'symbols':{'os_resident_test_profile':0},'descriptor':{}}
     args=arguments(out,'--kind','cpu-return',development=True);args.boot_once_slot=out/'slot.json'
-    profile=struct.pack('<3Q',0x3154534554525353,1,0x5000)
+    profile=struct.pack('<3Q',0x3154534554525353,2,0x6004)
     with patch.object(images,'symbol_bytes',return_value=profile),patch.object(images,'boot_once_slot',return_value=slot):
         for lifetime,approved,word in (('resident',None,'coordinator'),('returning','coordinator','resident')):
             args.lifetime,args.approved_by=lifetime,approved

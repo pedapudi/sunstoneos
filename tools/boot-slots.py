@@ -38,7 +38,8 @@ AREA = 3
 # docs/designs/card-boot.md, stage 4). Only an image that stops itself may carry it: the linked stop-on-finish
 # profile (apps/os/services.c, os_resident_test_profile) ends renewal when the application finishes.
 AUTONOMOUS = 1
-STOP_ON_FINISH_PROFILE = struct.pack('<3Q', 0x3154534554525353, 1, 0x5000)
+# Version 2: the profile ends with the DEADLINE stop, LAST value 0x6004 (power-plan D2; version 1's 0x5000 is deleted).
+STOP_ON_FINISH_PROFILE = struct.pack('<3Q', 0x3154534554525353, 2, 0x6004)
 LOAD_BASE, LOAD_LIMIT = memory_layout.record()['boot_slot_load']
 AREA_BASE, AREA_LIMIT = memory_layout.record()['app_area']
 HEADER = struct.Struct('<QIIQQIIQ16x')

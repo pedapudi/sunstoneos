@@ -156,9 +156,11 @@ int os_services_healthy(uint64_t now)
 static uint64_t stop_detail;
 #ifdef SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH
 /* Immutable diagnostic identity, consumed by the runner before selecting an
- * expected reset. */
+ * expected reset: magic, version and the LAST value of the stop the profile
+ * ends with, the DEADLINE stop (OS_STOP_STATUS 6 << 12 | OS_STOP_DEADLINE 4).
+ * Version 1 ended with the completion stop 0x5000, deleted by power-plan D2. */
 __attribute__((used,retain)) const uint64_t os_resident_test_profile[3]={
-    UINT64_C(0x3154534554525353),1,0x5000};
+    UINT64_C(0x3154534554525353),2,0x6004};
 #endif
 /* Whether completion ends a resident session: always in the stop-on-finish
  * diagnostic, otherwise when the session bounds the application's run (its

@@ -226,10 +226,18 @@ and verifies the readbacks. The runner creates a fresh session identity and
 authenticates the complete typed session. Its observation bound remains the
 image's session duration, 60 seconds for the hello-compute diagnostic.
 
-The expected end retains outcome `watchdog-reset` and records
-`expected_reset: true`. Success requires the session's RTC tag, an EL3 stop on
-core 0 with stage `0x0111` and value `0x5000`, no fault or board-failure record,
-and no cleanup failure. Every other reset fails. The runner disarms WDT0 on the
+The session ends with the OS's DEADLINE stop (power-plan D2): at its finish
+time the OS runs its stop routine and EL3 writes LAST, sets the FEL request in
+GP2, disarms WDT0 and resets the system through `WDT_SRST_REG`. The card gate
+keeps LAST and stores its request record (D3); a board without the gate keeps
+the request itself. The runner recognizes that reset by the record or the
+request in GP2, since WDT0 then reads disarmed. The expected end retains
+outcome `watchdog-reset` and records `expected_reset: true`. Success requires
+the session's RTC tag, an EL3 stop on core 0 with stage `0x0111` and value
+`0x6004` (status 6, target DEADLINE, no overrun, faulted-owner or unparked-core
+flag), no fault or board-failure record, and no cleanup failure. Every other
+reset fails, including the WDT0 expiry with value `0x5000` that ended sessions
+before D2. The runner disarms WDT0 on the
 new FEL instance and reads no DRAM result or application output. The status and
 submit commands accept this exact expected end as successful.
 
@@ -807,12 +815,13 @@ After the normal first contact, which sets the marker and clears GP2, the runner
 1. writes the boot-once value `0xb0070c02` to GP2 and reads it back together with
    the marker. A value that does not read back, or a marker that is not set,
    clears GP2 again and refuses the run before any reset;
-2. arms WDT0 in mode `0x41` and lets it expire, as the session reset does. It
-   uploads and executes nothing and brings up no DRAM;
+2. resets the system through `WDT_SRST_REG` from a disarmed WDT0. It uploads
+   and executes nothing and brings up no DRAM;
 3. waits with no FEL session. The card gate takes its cold path once, boot0
    trains DRAM and loads the package, the stage-2 monitor loads the slot and
-   enters the image, which runs its test and stops renewing WDT0. The
-   watchdog then resets the board through the gate's warm path into FEL;
+   enters the image, which runs its test. At its finish time the OS stops
+   (DEADLINE) and EL3 resets the system with the FEL request, which the gate's
+   requested path turns into FEL;
 4. reads, in the one transaction that also disarms WDT0, the reset words and the
    breadcrumb words, then clears GP2.
 
@@ -821,14 +830,15 @@ in seconds from the arming of WDT0:
 
 | Term | Seconds | Source |
 | --- | --- | --- |
-| `arm_expiry_s` | 4 | the interval of WDT0 mode `0x41` |
+| `start_s` | 3 | the software reset request's bound |
 | `gate_watchdog_s` | 16 | the gate's cold-path WDT0 (`0xb1`), which covers boot0, DRAM training (about 5.1 s) and the package load |
 | `slot_load_s` | 30 | the stage-2 loader's bound for the whole slot load |
 | `resident_session_s` | the image's session duration, 60 for the hello-compute diagnostic | the watchdog marker the image declares, as for `--lifetime resident` |
-| `final_watchdog_s` | 4 | the interval of WDT0 mode `0x41` after the monitor enters the image |
+| `stop_s` | 23 | the OS's stop after the finish time: six quiesce classes and the park of cores 1-7 at the shared 3 s bound (`OS_FAILURE_RETURN_US`, chosen) and the console reply's 2 s drain; an image whose owners declare longer bounds can end unresolved |
+| `reset_fallback_s` | 16 | EL3's WDT0 `0xb1` arming if its software reset does not come |
 | `margin_s` | 10 | FEL re-enumeration, as in every other wait |
 
-The total is 124 s for a 60 s session. A board that has not reappeared by then
+The total is 158 s for a 60 s session. A board that has not reappeared by then
 is a no-return: the instance is quarantined, the port pauses, and the runner
 never retries or resets again.
 
@@ -836,8 +846,9 @@ The result records `boot_once`: the value written and read back, the marker,
 the deadline terms, the seconds to return, WDT0 mode before and after the
 return, the reset words with the gate record decoded, the breadcrumb words and
 their decoding, the LAST word and the stop value. The pass is the gate's warm
-record `0x0c024041`, the marker `0x16aa16aa`, LAST `0x01115000` (stage `0x0111`,
-value `0x5000`) and no fault; the outcome is then `watchdog-reset` with
+request record `0x0c024800` (WARM, REQUESTED, the disarmed mode 0), the marker
+`0x16aa16aa`, LAST `0x01116004` (stage `0x0111`, the DEADLINE stop; `0x01116003`
+after a `reboot usb` over USB0) and no fault; the outcome is then `watchdog-reset` with
 `expected_reset: true`. Any other words give the same outcome with a
 `first_failure` that lists the expected and observed words.
 
