@@ -19,7 +19,6 @@ import json
 import hashlib
 from pathlib import Path
 import struct
-from elftools.elf.elffile import ELFFile
 from unicorn.arm64_const import UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_LR
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,7 +29,7 @@ spec.loader.exec_module(prior)
 spec = importlib.util.spec_from_file_location('os_return_records', ROOT / 'apps/os/host.py')
 records = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(records)
-from harness import Image, save
+from harness import Image, save, symbol_table
 # A granted admission takes the NPU's device state (startup, runtime and task control blocks) from the unified ledger
 # (device_take in apps/os/npu.c), and `npu` holds its address. The models place it in mapped image RAM above the image's device
 # pool and below the fixtures at 0x41f00000.
@@ -130,16 +129,13 @@ class Model(prior.Model):
         self.sweep_order = []
         self.swept = set()
         self.regions = cleaned_regions(image.path)
-        with image.path.open('rb') as stream:
-            elf = ELFFile(stream)
-            symbols = list(elf.get_section_by_name('.symtab').iter_symbols())
-            self.local = {}
-            for name in ('ready', 'arrived'):
-                matches = [s for s in symbols if s.name == name]
-                assert len(matches) == 1, ('ambiguous local native hook', name)
-                self.local[name] = matches[0]['st_value']
-            stacks, = elf.get_section_by_name('.symtab').get_symbol_by_name('a733_cpu_el1_stacks')
-            self.el1_stack_bytes = stacks['st_size'] // 8
+        self.local = {}
+        for name in ('ready', 'arrived'):
+            matches = [value for symbol, value, *_ in symbol_table(image.path) if symbol == name]
+            assert len(matches) == 1, ('ambiguous local native hook', name)
+            self.local[name] = matches[0]
+        stacks, = [size for symbol, _, size, *_ in symbol_table(image.path) if symbol == 'a733_cpu_el1_stacks']
+        self.el1_stack_bytes = stacks // 8
         self.el1_stack_tops = [self.s['a733_cpu_el1_stacks'] + (c + 1) * self.el1_stack_bytes for c in range(8)]
         self.el1_stack_used = [0] * 8
         if 'os_el1_stack_used_bytes' in self.s:

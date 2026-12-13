@@ -64,26 +64,16 @@ import importlib.util
 import json
 import struct
 from pathlib import Path
-from elftools.elf.elffile import ELFFile
 import unicorn
 from unicorn.arm64_const import UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_LR
-from harness import Image as Layouts, save
+from harness import Image as Layouts, save, symbol_table
 
 ROOT = Path(__file__).resolve().parents[1]
-# The case groups. The gate runs them as five steps side by side, balanced by their measured host time on 2026-11-13 (one run of
-# every group took 342 s: el0 91 s, negative 68 s, registered 35 s, startup 31 s, the rest 2 to 22 s each); the five runs cover
-# every group exactly once, which the assertion below enforces.
+# The case groups (--case runs a subset). The gate runs every group in one step: the cases share one parse of the image
+# (harness.Image and harness.symbol_table memoize it), and all of them took 38 s on 2026-12-13.
 CASE_GROUPS = ('npu-report', 'startup', 'running', 'registered', 'repeat-device', 'escalation', 'device-first', 'panic',
                'unexpected-interrupt', 'el0', 'el0-second', 'negative', 'baseline')
-GATE_RUNS = [['{elf:ret-npu-load}', '--out', '{output}', '--case', 'el0'],
-             ['{elf:ret-npu-load}', '--out', '{output}', '--case', 'negative'],
-             ['{elf:ret-npu-load}', '--out', '{output}', '--case', 'registered', '--case', 'startup'],
-             ['{elf:ret-npu-load}', '--out', '{output}', '--case', 'npu-report', '--case', 'panic', '--case', 'running',
-              '--case', 'baseline'],
-             ['{elf:ret-npu-load}', '--out', '{output}', '--case', 'repeat-device', '--case', 'escalation', '--case', 'device-first',
-              '--case', 'unexpected-interrupt', '--case', 'el0-second']]
-_GATE_GROUPS = [run[i + 1] for run in GATE_RUNS for i, word in enumerate(run) if word == '--case']
-assert sorted(_GATE_GROUPS) == sorted(CASE_GROUPS), 'the gate runs must cover every case group exactly once'
+GATE_RUNS = [['{elf:ret-npu-load}', '--out', '{output}']]
 sys.path.insert(0, str(ROOT / 'tools'))
 import board_images
 
@@ -159,11 +149,10 @@ class Failure(terminal.Model):
 
 def symbols(path):
     """Every symbol by name, with its addresses; static objects included."""
-    with Path(path).open('rb') as stream:
-        table = {}
-        for s in ELFFile(stream).get_section_by_name('.symtab').iter_symbols():
-            if s.name:
-                table.setdefault(s.name, []).append(int(s['st_value']))
+    table = {}
+    for name, value, *_ in symbol_table(path):
+        if name:
+            table.setdefault(name, []).append(value)
     return table
 
 

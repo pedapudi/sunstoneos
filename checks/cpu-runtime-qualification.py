@@ -13,7 +13,6 @@ import json
 import re
 import struct
 from pathlib import Path
-from elftools.elf.elffile import ELFFile
 from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_WRITE, UC_HOOK_MEM_READ
 from unicorn.arm64_const import UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_LR
 
@@ -176,9 +175,7 @@ class Model:
             self.put64(self.s['a733_cached_el3_l2']+i*8,(0x40000000+i*0x200000)|0x725)
             self.put64(self.s['a733_cached_el3_l3']+i*8,(0x42000000+i*4096)|(1<<54)|0x443)
         self.put64(self.s['a733_cached_el3_l2']+128,self.s['a733_cached_el3_l3']|3)
-        with open(self.image.path,'rb') as f:
-            elf=ELFFile(f)
-            arrived=next(x['st_value'] for x in elf.get_section_by_name('.symtab').iter_symbols() if x.name=='arrived')
+        arrived=next(value for name,value,*_ in fault.symbol_table(self.image.path) if name=='arrived')
         contexts=[]
         for c in range(8):
             self.core=c;self.reg[c].update(scr_el3=0x531,sctlr_el3=0x1005,
