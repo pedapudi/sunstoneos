@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
-"""Check radio scan publications and strict public work waits with real RTOS delivery."""
+"""Check radio scan publications and strict public work waits with real RTOS delivery.
+
+Each mutation must fail its named case. A mutation's verdict follows from this check's own files and the mutated texts
+(extracted from the scan app, producer and runtime), so it is recorded under their content (checks/result_cache.py control)
+and runs again only when one of them changes; --all-mutants runs every one."""
 import argparse
 import json
 from pathlib import Path
 import subprocess
 import sys
 import host_rtos
-from harness import environment
+from harness import CACHE, environment
+import result_cache
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['apps/radio-scan/main.c', 'apps/os/radio_scan.c',
                 'apps/os/application.c', 'include/sunstone_app.h', 'runtime/deadline.c',
-                'apps/board/radio.h', 'checks/event-radio-scan.c', 'checks/event-radio-scan.py']
+                'apps/board/radio.h', 'checks/event-radio-scan.c', 'checks/event-radio-scan.py', 'checks/result_cache.py']
 GATE_RUNS = [['--output', '{output}']]
 
 
@@ -29,7 +34,9 @@ def function(text, name):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--all-mutants', action='store_true', help='run every mutation, recorded verdicts included')
     args = parser.parse_args()
+    verdicts = None if args.all_mutants else CACHE / 'gate-results/event-radio-scan'
     args.output.mkdir(parents=True, exist_ok=False)
     app = (ROOT/'apps/radio-scan/main.c').read_text()
     producer = (ROOT/'apps/os/radio_scan.c').read_text()
@@ -77,17 +84,26 @@ def main():
         ('tick-rounded-deadline', app, producer_unit, runtime_unit.replace(
             'if(application_wait_until(until)==', 'if(application_wait_until((until/1000+1)*1000)=='), 18),
     ]
+    checker = result_cache.checker(Path(__file__), ROOT/'checks/event-radio-scan.c', ROOT/'checks/host_rtos.py', ROOT/'checks/harness.py',
+                                   *sorted(f for f in (ROOT/'checks/host').rglob('*') if f.is_file()),
+                                   extra=(result_cache.compiler(host_rtos.CLANG, host_rtos.FLAGS),))
+    recorded = 0
     for name, radio_app, radio_producer, os_wait, case in mutations:
         assert (radio_app, radio_producer, os_wait) != (app, producer_unit, runtime_unit), name
-        control = build(args.output/name, radio_app, radio_producer, os_wait)
-        failed = subprocess.run([str(control), str(case)], capture_output=True, text=True, env=environment(), timeout=20)
-        (args.output/(name+'.log')).write_text(failed.stdout+failed.stderr)
-        assert failed.returncode, ('mutation passed', name)
+
+        def control():
+            executable = build(args.output/name, radio_app, radio_producer, os_wait)
+            failed = subprocess.run([str(executable), str(case)], capture_output=True, text=True, env=environment(), timeout=20)
+            (args.output/(name+'.log')).write_text(failed.stdout+failed.stderr)
+            assert failed.returncode, ('mutation passed', name)
+            return dict(mutation=name, case=case)
+
+        recorded += result_cache.control(verdicts, result_cache.key(checker, name, radio_app, radio_producer, os_wait, str(case)), control)[1]
     (args.output/'results.json').write_text(json.dumps(dict(passed=True, physical_access=False,
         cases=rows, negative_controls=[m[0] for m in mutations],
         scope='Actual scan app/producer/status and public/private wait code with real FreeRTOS/deadline delivery; device effects modeled.'),
         indent=2)+'\n')
-    print('PASS radio scan:', len(rows), 'cases;', len(mutations), 'mutations rejected')
+    print('PASS radio scan:', len(rows), 'cases;', len(mutations), 'mutations rejected (%d by their recorded verdicts)' % recorded)
 
 
 if __name__ == '__main__':
