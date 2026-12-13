@@ -19,6 +19,9 @@ PRELUDE = r'''
 static unsigned returning=1, failing=1, registered, notifications, fatal, closing, application_wakes;
 static uint64_t published_deadline;
 static int os_stop_requested(void) {return closing;}
+/* The returning lifetime: no resident stop holds a failure, and no owner is excluded (apps/os/quiesce.c). */
+static int resident_stop(void) {return 0;}
+static int skipped(const struct os_quiesce *q) {(void)q; return 0;}
 static uint64_t os_stop_deadline_us(void) {return published_deadline;}
 static struct {
  void *handles[8]; struct { uint64_t deadline_us; } session;
@@ -89,8 +92,9 @@ int main(void)
     os_usb_failure_checkpoint(2);assert(os_usb_failure_ready());
     os_usb_failure_checkpoint(1);assert(os_usb_failure_ready());
     assert(application_wakes==2);
-    returning=0;assert(os_usb_quiesce_start()&&registered==0);
-    returning=1;assert(os_usb_quiesce_start()&&registered==1);
+    /* Every lifetime registers the owner (power-plan D1: a resident stop steps it too). */
+    returning=0;assert(os_usb_quiesce_start()&&registered==1);
+    returning=1;
     board.handles[4]=(void *)1;
     assert(usb_quiesce.step(&usb_quiesce)==OS_QUIESCE_PENDING&&notifications==1);
     usb_stop_fault(0x801,2);

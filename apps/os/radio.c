@@ -138,7 +138,8 @@ int os_radio_quiesce_poll(struct board_radio *r,int result)
         radio_module_stopped(r);
         /* The full station also owns its own CE entropy source and DMA, and
          * WLAN shutdown supplies no drain or memory-release proof for it. */
-        if(!r->config.scan_only){radio_quiesce_refuse(0x905u);return 2;}
+        /* A resident stop ends in a reset or a halt that leaves the radio down, so it needs no such proof. */
+        if(!r->config.scan_only&&os_returning()){radio_quiesce_refuse(0x905u);return 2;}
 #ifdef SUNSTONE_A733_OS_RADIO_SCAN
         /* The association stage's CE: drained, taken down, its token and page
          * released (apps/os/ce_probe.c), before the return may complete. */
@@ -237,5 +238,5 @@ int os_radio_start(void)
     if(!s||s->board.workload!=OS_RADIO_WORKLOAD||!board.handles[5]||!board.handles[6])return 0;
     SS_STACK_TARGET(os_quiesce.step, radio_quiesce_step);
     SS_STACK_TARGET(os_quiesce.expired, radio_quiesce_expired);
-    return !os_returning()||os_quiesce_register(&radio_quiesce);
+    return os_quiesce_register(&radio_quiesce);
 }

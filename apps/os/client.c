@@ -19,7 +19,6 @@ static struct os_quiesce usb_quiesce={
 /* Called before the board creates its host, Type-C and power tasks. */
 int os_usb_quiesce_start(void)
 {
-    if(!os_returning())return 1;
     SS_STACK_TARGET(os_quiesce.step, usb_quiesce_step);
     SS_STACK_TARGET(os_quiesce.expired, 0);
     return os_quiesce_register(&usb_quiesce);
@@ -39,7 +38,7 @@ static void usb_fail_at(uint32_t site,uint32_t value,const void *caller)
 #define usb_fail_value(v) usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),(v),SUNSTONE_CRUMB_HERE())
 /* The failure claimant closes admission before the supervisor publishes D. */
 static int usb_return_unpublished(void)
-{return os_returning()&&os_stop_requested()&&!os_stop_deadline_us();}
+{return os_stop_requested()&&!os_stop_deadline_us();}
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
 static atomic_uint usb_failure_checkpoints;
 void os_usb_failure_checkpoint(unsigned bits)

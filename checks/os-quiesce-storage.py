@@ -40,6 +40,8 @@ PREAMBLE = r'''
 #define SUNSTONE_CRUMB_HERE() ((const void *)0x1234)
 static int requested, failing;
 int os_stop_requested(void){return requested;}
+/* The returning lifetime: the card closes at the stop (apps/os/sd_owner.c os_sd_closing). */
+static int os_sd_closing(void){return os_stop_requested();}
 int os_cpu_return_failing(void){return failing;}
 static unsigned notified;
 static void xTaskNotifyGive(void *p){assert(p);++notified;}
@@ -201,8 +203,8 @@ def main():
     loader=(ROOT/'apps/os/large_load.c').read_text()
     start=function(loader,'os_large_start')
     assert start.index('os_sd_quiesce_register') < start.index('os_guarded_task_create_affinity')
-    assert 'os_stop_requested()' in function(owner,'post')
-    assert 'os_stop_requested()' in function(owner,'start')
+    assert 'os_sd_closing()' in function(owner,'post')
+    assert 'os_sd_closing()' in function(owner,'start')
     assert 'owner_quiesce_step()' in function(owner,'owner_main')
     # Extract the shared close body after the conditional public function name.
     a=native.index('/* Restore the clock, the pins and the rail when the last region has loaded. */')
@@ -212,7 +214,7 @@ def main():
         depth+=(native[end]=='{')-(native[end]=='}');end+=1
     close='static void close_owner(void)\n'+native[a:end]
     tracker=owner[owner.index('/* Owner-only fields;'):owner.index('static enum os_quiesce_result storage_quiesce_step')]
-    deadlines='\n'.join(function(native,name) for name in ('sd_deadline','sd_attempt_deadline','sd_time_left'))
+    deadlines='\n'.join(function(native,name) for name in ('sd_closing','sd_deadline','sd_attempt_deadline','sd_time_left'))
     variants={'owner':PREAMBLE+OWNER_SETUP+tracker+adapter(owner)+'\n'+function(owner,'owner_quiesce_step')+'\n'+function(owner,'owner_open_allowed')+OWNER_TEST,
               'read':PREAMBLE+READ_SETUP+deadlines+'\n'+adapter(native)+'\n'+close+READ_TEST}
     def check(text,name,cases):

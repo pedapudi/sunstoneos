@@ -19,6 +19,8 @@
  * A client may leave a request running when it goes away (an SSH channel that disconnects). Its copied operands and
  * its reserved close record then outlive it. */
 #include "storage.h"
+#include "quiesce.h"
+#include "sd_hw.h"
 #include "sunstone_board_name.h"
 #include "ssh_files.h"
 #include "os-task.h"
@@ -586,10 +588,15 @@ static void storage_worker(void *unused)
 /* The worker drives the SD0 owner's requests and the volume's buffers from the kernel's table. */
 int os_storage_task_privileged(void (*entry)(void *), void *context) { return !context && entry == storage_worker; }
 int os_storage_pins(struct a733_pin_handoff *pins) { return pins != NULL; }
+static enum os_quiesce_result storage_quiesce_step(struct os_quiesce *);
+static struct os_quiesce storage_quiesce;
 int os_storage_start(void)
 {
     ready_group = xEventGroupCreateStatic(&ready_storage);
     if (!ready_group) return 0;
+    SS_STACK_TARGET(os_quiesce.step, storage_quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
+    if (!os_quiesce_register(&storage_quiesce)) return 0;
 #ifdef SUNSTONE_A733_OS_RADIO_SCAN
     /* A station that associates and holds no uploaded credential takes its networks from this pass. */
     const struct board_radio_profile *profile = os_radio_profile();
@@ -798,6 +805,43 @@ void os_storage_retire(void)
     xTaskNotifyGive(worker);
 }
 int os_storage_retired(void) { return atomic_load_explicit(&state, memory_order_acquire) != MOUNTED; }
+
+/* A stop's storage step (apps/os/cpu-return.c), in the QUEUES class after the application's, so the volume is unmounted
+ * before the SD0 owner closes the card in DEVICES (apps/os/sd_owner.c): the same retirement as the application's finish,
+ * asked without waiting. Its bound counts the writes left: each queued job's flush buffer, the declared buffers (the
+ * dirty data a close can still flush), and per declared file a directory entry, a FAT run and its second FAT copy, plus
+ * the unmount's FSInfo and clean flag; each write is one SD0 write command, bounded by OS_SD_WRITE_US (sd_hw.h, from the
+ * SD specification's busy bound, not a measured p99). */
+static uint64_t retire_bound(void)
+{
+    const uint64_t chunk = (uint64_t)OS_SD_SECTORS * 512u;
+    uint64_t jobs = 0;
+    taskENTER_CRITICAL();
+    for (const struct job *j = head; j; j = j->next) ++jobs;
+    taskEXIT_CRITICAL();
+    const uint64_t each = card.each ? (card.each + chunk - 1) / chunk : 0;
+    const uint64_t writes = jobs * (each ? each : 1) + (card.pool_bytes + chunk - 1) / chunk + 3u * file_limit + 2u;
+    return writes * OS_SD_WRITE_US;
+}
+/* Weak: the host checks link no resident stop. */
+extern int os_stop_resident(void) __attribute__((weak));
+static enum os_quiesce_result storage_quiesce_step(struct os_quiesce *q)
+{
+    /* The returning lifetime keeps its order (power-plan D1): the application's finish unmounts, and a failure return
+     * leaves the volume to the SD0 owner's close as before. */
+    if (!os_stop_resident || !os_stop_resident()) return OS_QUIESCE_DONE;
+    const unsigned s = atomic_load_explicit(&state, memory_order_acquire);
+    if (s == STARTING) return OS_QUIESCE_PENDING;
+    if (s != MOUNTED) return OS_QUIESCE_DONE;
+    if (!q->bound_us) q->bound_us = retire_bound();
+    taskENTER_CRITICAL();
+    if (admitting) { admitting = false; retiring = true; }
+    taskEXIT_CRITICAL();
+    xTaskNotifyGive(worker);
+    return OS_QUIESCE_PENDING;
+}
+static struct os_quiesce storage_quiesce = {.owner = OS_QUIESCE_STORAGE_SERVICE, .order = OS_QUIESCE_QUEUES,
+    .step = storage_quiesce_step};
 int os_storage_clean(void) { return clean; }
 
 /* --- the application kit (include/sunstone_storage.h) ------------------------------------------------------------- */

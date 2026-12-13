@@ -31,6 +31,8 @@ int os_large_reads_card(void){return loader_reads;}
  * before the owner's open: the first check answers no, every later one yes. */
 static unsigned return_checks;
 static int os_stop_requested(void){return mode==14&&++return_checks>1;}
+/* The returning lifetime: the card closes at the stop (apps/os/sd_owner.c os_sd_closing). */
+static int os_sd_closing(void){return os_stop_requested();}
 static struct { struct { atomic_uint pmic_ready; } shared; } providers;
 static _Atomic(TaskHandle_t) pmic_waiter;
 static struct a733_mmc_platform platform;

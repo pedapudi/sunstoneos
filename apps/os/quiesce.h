@@ -5,8 +5,11 @@
 #include "sunstone_crumb.h"
 
 enum os_quiesce_result { OS_QUIESCE_PENDING, OS_QUIESCE_DONE, OS_QUIESCE_FAULT };
+/* WORK is the application's own finish (a resident stop's first step); QUEUES the services that drain requests into
+ * devices (the storage service, GPU and NPU queues); then the devices, the CPU clock, thermal, the PMIC and the
+ * returning lifetime's terminals. */
 enum os_quiesce_order {
-    OS_QUIESCE_QUEUES, OS_QUIESCE_DEVICES, OS_QUIESCE_CLOCK,
+    OS_QUIESCE_WORK, OS_QUIESCE_QUEUES, OS_QUIESCE_DEVICES, OS_QUIESCE_CLOCK,
     OS_QUIESCE_THERMAL, OS_QUIESCE_PMIC, OS_QUIESCE_TERMINALS
 };
 enum os_quiesce_owner {
@@ -31,6 +34,8 @@ enum os_quiesce_owner {
     OS_QUIESCE_VIDEO_ENCODE=SUNSTONE_CRUMB_QUIESCE_VIDEO_ENCODE,
     OS_QUIESCE_HIO=SUNSTONE_CRUMB_QUIESCE_HIO,
     OS_QUIESCE_BLUETOOTH=SUNSTONE_CRUMB_QUIESCE_BLUETOOTH,
+    OS_QUIESCE_APPLICATION=SUNSTONE_CRUMB_QUIESCE_APPLICATION,
+    OS_QUIESCE_STORAGE_SERVICE=SUNSTONE_CRUMB_QUIESCE_STORAGE_SERVICE,
 };
 /* Each service owns one descriptor for the session. Registration precedes
  * task creation or device access. The supervisor alone invokes step, which
@@ -48,6 +53,9 @@ struct os_quiesce {
     void (*expired)(struct os_quiesce *);
     enum os_quiesce_owner owner;
     enum os_quiesce_order order;
+    /* Microseconds this owner may take to stop once its class is requested, derived beside its step from its own source;
+     * 0 takes the stop's shared bound. The class's bound is the largest of its owners'. */
+    uint64_t bound_us;
     atomic_uint requested, result, fault_state;
     uint32_t site, value;
     const void *caller;
@@ -64,8 +72,20 @@ int os_quiesce_drained_before(enum os_quiesce_order);
 void os_quiesce_note_faults(void (*note)(uint32_t,uint32_t,const void *));
 /* Supervisor only, at the return's bound, before the faults are noted: each owner still PENDING records its progress. */
 void os_quiesce_expire(void);
-/* One supervisor pass. Faults are reported once and other owners still run.
+/* One supervisor pass over the classes up to CEILING. Faults are reported once and other owners still run.
  * DONE means every owner completed; FAULT means all steps ran but at least
- * one owner could not establish safe retirement. */
+ * one owner could not establish safe retirement. *AT is the class still pending, or CEILING + 1 when none is. */
+enum os_quiesce_result os_quiesce_step_to(void (*note)(uint32_t,uint32_t,const void *),enum os_quiesce_order ceiling,
+    unsigned *at);
+/* The returning stop's pass: every class. */
 enum os_quiesce_result os_quiesce_step(void (*note)(uint32_t,uint32_t,const void *));
+/* Owners the stop leaves running (1 << owner); they are never requested and count as drained. */
+void os_quiesce_exclude(unsigned owners);
+/* The bound of a class: its owners' largest bound_us, SHARED_US for an owner that declares none. */
+uint64_t os_quiesce_class_bound(enum os_quiesce_order,uint64_t shared_us);
+/* Supervisor only, when a class has run past its bound in a stop that goes on (a resident stop): each owner still
+ * PENDING records where it stood (its expired callback) and is then FAULT with SITE, so the later classes run. */
+void os_quiesce_overrun(enum os_quiesce_order,uint32_t site);
+/* The owners whose result is FAULT, 1 << owner. */
+uint32_t os_quiesce_faulted(void);
 #endif

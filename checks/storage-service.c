@@ -12,6 +12,8 @@
 #include "sunstone_session.h"
 #include "a733_storage_digest.h"
 #include "wifi-card.h"
+#include "quiesce.h"
+#include "sd_hw.h"
 #include "../apps/board/application.h"
 #include <assert.h>
 #include <errno.h>
@@ -194,6 +196,26 @@ static void retire(void)
 {
     os_storage_retire();
     while (!os_storage_retired()) (void)ulTaskNotifyTake(pdTRUE, 10);
+}
+
+/* The stop routine's storage step (apps/os/cpu-return.c steps it from the supervisor): the same retirement, asked
+ * without waiting, with a bound derived from the writes left. */
+static struct os_quiesce *stop_owner;
+int os_stop_resident(void) { return 1; }
+int os_quiesce_register(struct os_quiesce *q)
+{
+    assert(!stop_owner && q->owner == OS_QUIESCE_STORAGE_SERVICE && q->order == OS_QUIESCE_QUEUES);
+    stop_owner = q;
+    return 1;
+}
+static void stop_retire(void)
+{
+    enum os_quiesce_result r;
+    while ((r = stop_owner->step(stop_owner)) == OS_QUIESCE_PENDING) {
+        assert(stop_owner->bound_us >= 2u * OS_SD_WRITE_US);
+        (void)ulTaskNotifyTake(pdTRUE, 1);
+    }
+    assert(r == OS_QUIESCE_DONE && os_storage_retired());
 }
 
 static long finish(void *ticket, struct ssh_file_request *out)
@@ -500,7 +522,8 @@ static void card_config(void *mode)
         assert(f->open(f->ctx, "/sunstone/ssh/host_key.tmp", SSH_FS_READ) == -EACCES);
         assert(f->rename(f->ctx, "/SUNSTONE", "/other") < 0);
     }
-    retire();
+    /* The created card retires through the stop's step; the others through the application's finish. */
+    if (!strcmp(phase, "create")) stop_retire(); else retire();
     assert(os_storage_clean() && !registered && !pool && !owner_bytes);
     assert((writes != 0) == (grant != 0));
 }

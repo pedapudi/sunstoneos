@@ -180,14 +180,26 @@ static uint64_t read_attempt_us(uint32_t blocks, uint32_t block_bytes)
 {
     return SUNXI_SD_READ_ACCESS_US + OS_SD_PAUSE_US + sunxi_mmc_wire_us(card.card_hz, card.bus_width, blocks, block_bytes);
 }
+/* The card's own closing (apps/os/sd_owner.c os_sd_closing) where the SD0 owner serves writes; otherwise any stop. */
+#ifdef OS_SD_WRITE
+int os_sd_closing(void);
+#endif
+static int sd_closing(void)
+{
+#ifdef OS_SD_WRITE
+    return os_sd_closing();
+#else
+    return os_stop_requested();
+#endif
+}
 static int sd_time_left(uint64_t deadline)
 {
-    if(os_stop_requested()&&!os_stop_deadline_us())return 0;
+    if(sd_closing()&&!os_stop_deadline_us())return 0;
     return now_us()<sd_deadline(deadline);
 }
 static int sd_admission(void)
 {
-    if(os_stop_requested())return 0;
+    if(sd_closing())return 0;
     return 1;
 }
 static void sd_pause(void)
@@ -698,7 +710,7 @@ const struct os_large_device *os_large_device(void)
 {
 #ifndef OS_SD_WRITE
     unsigned state=SD_UNOPENED;
-    if(os_stop_requested()||!atomic_compare_exchange_strong_explicit(&storage_state,&state,SD_OPENING,memory_order_acq_rel,memory_order_acquire))return NULL;
+    if(sd_closing()||!atomic_compare_exchange_strong_explicit(&storage_state,&state,SD_OPENING,memory_order_acq_rel,memory_order_acquire))return NULL;
 #endif
     if (!os_large_sd_declared() || opened) return DIAGP(1, opened);
 #ifndef OS_SD_WRITE
