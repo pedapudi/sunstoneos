@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Run the PCIe host models and compare write traces with an earlier revision.
+"""Run the PCIe host models and, with --baseline-rev, compare write traces with an earlier revision.
 
 The core, endpoint-test, general function and NVMe models run against the
-current tree. Only the Gen1 trace driver also builds against --baseline-rev.
+current tree. --baseline-rev builds the Gen1 trace driver against the current
+tree and the earlier revision and requires identical register-write traces; it
+is a refactoring comparison, so without it no trace is built.
 """
 import argparse
 import hashlib
@@ -101,11 +103,11 @@ for mode in NVME_MODES:
 boundary = build(ROOT, "checks/a733-pcie-nvme.c", "nvme-boundary", NVME_UNITS, "undefined")
 for mode in NVME_BOUNDARY_MODES:
     run([boundary, mode]); results["nvme-" + mode] = "PASS"
-trace = build(ROOT, "checks/a733-pcie-trace.c", "trace")
-current = {mode: run([trace, mode]) for mode in TRACE_MODES}
-for mode, text in current.items():
-    (out / ("trace-" + mode + ".txt")).write_text(text)
 if args.baseline_rev:
+    trace = build(ROOT, "checks/a733-pcie-trace.c", "trace")
+    current = {mode: run([trace, mode]) for mode in TRACE_MODES}
+    for mode, text in current.items():
+        (out / ("trace-" + mode + ".txt")).write_text(text)
     # Build the unchanged trace driver against the earlier sources.
     archive = subprocess.run(["git", "-C", str(ROOT), "archive", args.baseline_rev],
                              capture_output=True, check=True).stdout
