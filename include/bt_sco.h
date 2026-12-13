@@ -59,6 +59,8 @@ struct bt_sco {
     uint64_t stop_deadline;
     unsigned stop_close;
     enum bt_sco_error error;
+    /* The first link's phase when the error was recorded, before RETAINED. */
+    enum bt_sco_phase fault_phase;
 };
 /* One serialized task owns the entire stack. Init requires optional pre-link
  * HCI audio configuration/readback; no guessed firmware/PCM routing. HCI path0,

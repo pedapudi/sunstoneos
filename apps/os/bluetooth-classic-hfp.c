@@ -239,6 +239,16 @@ static int silence(const struct bt_sco_link *link)
     return 1;
 }
 
+unsigned os_classic_hfp_sco_fault(void)
+{
+    if (!hfp) return 0;
+    const struct bt_sco_link *link = hfp->stream ? stream() : NULL;
+    unsigned acl = 31;
+    for (unsigned i = 0; link && i < hfp->sco.acl->link_count; ++i)
+        if (hfp->sco.acl->links[i].generation == link->acl_generation) acl = hfp->sco.acl->links[i].state & 31u;
+    return ((unsigned)hfp->sco.error & 15u) | ((unsigned)hfp->sco.fault_phase & 31u) << 4 | acl << 9;
+}
+
 int os_classic_hfp_service(void)
 {
     if (!hfp || hfp->retired) return 1;

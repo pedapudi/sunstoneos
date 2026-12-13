@@ -493,7 +493,18 @@ class HandsFreePeer(ClassicPeer):
     def set_adapter(self, name, value):
         if name not in self.saved_properties:
             self.saved_properties[name] = bool(self.call(self.adapter_properties.Get, ADAPTER, name))
-        self.call(self.adapter_properties.Set, ADAPTER, name, dbus.Boolean(value, variant_level=1))
+        # Just after power-on BlueZ may still be applying its own settings and
+        # answers Busy; retry within one method timeout.
+        deadline = min(self.deadline, time.monotonic() + METHOD_SECONDS)
+        while True:
+            try:
+                self.call(self.adapter_properties.Set, ADAPTER, name, dbus.Boolean(value, variant_level=1))
+                return
+            except dbus.DBusException as error:
+                if (error.get_dbus_name() not in ('org.bluez.Error.Busy', 'org.bluez.Error.InProgress') or
+                        time.monotonic() >= deadline):
+                    raise
+                self.pause(0.25)
 
     def rfkill(self, blocked):
         # Soft-block only this adapter's switch; the kernel closes the device

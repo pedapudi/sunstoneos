@@ -126,6 +126,7 @@ int os_classic_hfp_open(struct bt_rfcomm *serial, struct bt_rfcomm_registry *reg
 { (void)serial; (void)registry; (void)s; (void)channel; (void)features; (void)deadline; UNUSED_CALL(); }
 int os_classic_hfp_voice(unsigned on) { (void)on; UNUSED_CALL(); }
 unsigned os_classic_hfp_brsf(unsigned features) { (void)features; assert(!"unexpected call"); return 0; }
+unsigned os_classic_hfp_sco_fault(void) { return 0; }
 int bt_acl_incoming(struct bt_acl *a, uint64_t timeout) { (void)a; (void)timeout; UNUSED_CALL(); }
 int bt_acl_stop(struct bt_acl *a, uint64_t deadline) { (void)a; (void)deadline; UNUSED_CALL(); }
 int bt_classic_inquiry_init(struct bt_classic_inquiry *q, struct bt_hci *h, const uint8_t uuid[16],

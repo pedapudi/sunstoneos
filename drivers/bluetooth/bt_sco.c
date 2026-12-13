@@ -15,7 +15,9 @@ static struct bt_sco_link *handle(struct bt_sco *q,unsigned h)
 static struct bt_acl_link *parent(struct bt_sco *q,uint64_t id)
 {for(unsigned i=0;i<q->acl->link_count;++i)if(id && q->acl->links[i].generation==id)return &q->acl->links[i];return 0;}
 static int fault(struct bt_sco *q,enum bt_sco_error e)
-{if(!q->error)q->error=e;for(unsigned i=0;i<q->link_count;++i)if(q->links[i].phase!=BT_SCO_UNUSED && q->links[i].phase!=BT_SCO_CLOSED)q->links[i].phase=BT_SCO_RETAINED;return -1;}
+{if(!q->error){q->error=e;
+    for(unsigned i=0;i<q->link_count;++i)if(q->links[i].phase!=BT_SCO_UNUSED){q->fault_phase=q->links[i].phase;break;}}
+    for(unsigned i=0;i<q->link_count;++i)if(q->links[i].phase!=BT_SCO_UNUSED && q->links[i].phase!=BT_SCO_CLOSED)q->links[i].phase=BT_SCO_RETAINED;return -1;}
 static int valid(const struct bt_sco *q)
 {return q && q->self==q && q->initialized && q->acl && q->acl->state==BT_ACL_ACTIVE &&
  q->acl->synchronous_context==q && q->acl->hci->self==q->acl->hci && q->acl->hci->acl_owner==q->acl &&
