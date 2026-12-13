@@ -64,7 +64,7 @@ def main():
         driver.write_text(variant)
         exe = out / name
         command = [str(CLANG), '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-                   '-Iinclude', *SANITIZE, '-Wl,--wrap=a733_rail_floor',
+                   '-Iinclude', *SANITIZE,
                    'checks/cpu-update-latency.c', str(driver), *UNITS, '-o', str(exe)]
         if name != 'fixed':
             command.insert(1, '-D' + ('EXPECT_PREMATURE_VERIFY' if name == 'premature' else 'EXPECT_STAGE_FAILURE') + '=1')

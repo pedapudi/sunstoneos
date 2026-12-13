@@ -5,7 +5,7 @@
 #define TRAP(name) void name(void){__asm__ volatile("brk #0");for(;;){}}
 TRAP(a733_clock_acquire) TRAP(a733_clock_release) TRAP(a733_clock_retain) TRAP(a733_counter_clock_now)
 TRAP(a733_pmic_decode) TRAP(a733_pmic_reap) TRAP(a733_pmic_result) TRAP(a733_pmic_submit) TRAP(a733_pmic_submit_write)
-TRAP(a733_rail_acquire) TRAP(a733_rail_floor) TRAP(a733_rail_poll) TRAP(a733_rail_release) TRAP(a733_rail_retain)
+TRAP(a733_rail_acquire) TRAP(a733_rail_poll) TRAP(a733_rail_release) TRAP(a733_rail_retain)
 /* The ungranted adapter step cannot publish applied OPPs either. The admitted
  * owner fixture receives and checks real clock publications. */
 TRAP(os_obs_clock)

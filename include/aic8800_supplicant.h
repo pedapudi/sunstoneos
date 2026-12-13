@@ -26,9 +26,12 @@ enum aic8800_supplicant_key_mgmt { AIC8800_SUPPLICANT_PSK, AIC8800_SUPPLICANT_SA
  * WAIT means the received frame was discarded and nothing is sent. */
 enum aic8800_supplicant_sae_result { AIC8800_SUPPLICANT_SAE_FAILED, AIC8800_SUPPLICANT_SAE_WAIT,
     AIC8800_SUPPLICANT_SAE_SEND, AIC8800_SUPPLICANT_SAE_ACCEPTED };
+/* FAILED: the handshake ended without a fault (its bound passed, the access point disconnected during it, or the
+ * RSN machine asked to deauthenticate or reconnect). Work the firmware holds completes, queued work is dropped, and the
+ * owner retires and rearms it for the next association. FAULT stays for this driver's own or the firmware's errors. */
 enum aic8800_supplicant_state { AIC8800_SUPPLICANT_NEW, AIC8800_SUPPLICANT_HANDSHAKE,
     AIC8800_SUPPLICANT_AUTHORIZED, AIC8800_SUPPLICANT_RETIRING,
-    AIC8800_SUPPLICANT_RETIRED, AIC8800_SUPPLICANT_FAULT };
+    AIC8800_SUPPLICANT_RETIRED, AIC8800_SUPPLICANT_FAULT, AIC8800_SUPPLICANT_FAILED };
 enum aic8800_supplicant_action_kind { AIC8800_SUPPLICANT_EAPOL, AIC8800_SUPPLICANT_KEY };
 struct aic8800_supplicant_action {
     enum aic8800_supplicant_action_kind kind;
@@ -71,6 +74,7 @@ struct aic8800_supplicant {
 int aic8800_supplicant_init(struct aic8800_supplicant *,const struct aic8800_supplicant_config *);
 int aic8800_supplicant_claim(struct aic8800_supplicant *,struct aic8800_sdio_transport *,
     struct aic8800_security *,uint64_t,uint64_t);
+void aic8800_supplicant_fail(struct aic8800_supplicant *);
 void aic8800_supplicant_observe(struct aic8800_supplicant *,uint64_t);
 void aic8800_supplicant_step(struct aic8800_supplicant *,uint64_t);
 int aic8800_supplicant_receive(struct aic8800_supplicant *,const struct aic8800_data_frame *,uint64_t);

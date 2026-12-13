@@ -17,8 +17,8 @@ local stop, retained power ownership and the separate restart consumer.
 
 ## Lifetime and thermal ownership
 
-The NPU work deadline is the earlier of the board deadline minus 10 ms and
-60 seconds after runtime preparation. The resident board lifetime can continue
+The NPU work deadline is the board deadline minus 10 ms. A resident board
+deadline is UINT64_MAX/24 microseconds, so a resident NPU has no end of its own. The board lifetime continues
 after that finite application completes. The NPU service has a five-second
 health window, which covers the existing request's two-second send and
 two-second collection limits. The application reports health before requests
@@ -50,7 +50,7 @@ The health table adds one eight-byte timestamp and one 16-byte service
 descriptor; each supervisor pass checks the published result and existing
 atomic stopped, fault and IRQ state, with up to six acquire loads in the
 stopped predicate.
-Startup adds one counter read to cap the work deadline. This integration adds
+This integration adds
 no per-inference model hashes, address translations or allocations.
 
 ## Card layout and admission

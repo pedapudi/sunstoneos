@@ -46,6 +46,7 @@ int os_wifi_card_begin(void)
 }
 int os_wifi_card_loading(void) { return atomic_load_explicit(&state, memory_order_acquire) == LOADING; }
 int os_wifi_card_active(void) { return atomic_load_explicit(&state, memory_order_acquire) == LOADED; }
+int os_wifi_card_profiles(void) { return os_wifi_card_active() ? count : 0; }
 
 /* The storage service's startup pass (apps/os/storage.c) adds each network file, then publishes them at once. Only
  * that pass runs while the state is LOADING, and the radio owner reads the list only after it is LOADED. */

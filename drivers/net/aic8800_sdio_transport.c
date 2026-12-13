@@ -472,6 +472,14 @@ static int event_actions(const struct aic8800_sdio_transport *t)
     if(!s||s->state==AIC8800_SUPPLICANT_FAULT||s->state==AIC8800_SUPPLICANT_RETIRED)return 0;
     if(s->state==AIC8800_SUPPLICANT_RETIRING)
         return t->security&&(t->security->state==AIC8800_SECURITY_IDLE||t->security->state==AIC8800_SECURITY_DONE);
+    if(s->state==AIC8800_SUPPLICANT_FAILED){
+        /* Draining a failed handshake (aic8800_supplicant_step): a held confirmation, or queued work to drop. */
+        if(s->action_active)return s->actions[s->head].kind==AIC8800_SUPPLICANT_EAPOL?
+            t->data&&(t->data->state==AIC8800_DATA_DONE||t->data->state==AIC8800_DATA_IDLE):
+            t->security&&t->security->state==AIC8800_SECURITY_DONE;
+        if(s->port_pending)return t->security&&t->security->state==AIC8800_SECURITY_DONE;
+        return s->count||s->deferred_bytes;
+    }
     if(s->count){
         if(!s->action_active)return 1;
         return s->actions[s->head].kind==AIC8800_SUPPLICANT_EAPOL?
@@ -998,7 +1006,9 @@ uint64_t aic8800_transport_event_deadline(const struct aic8800_sdio_transport *t
         until=earlier_timer(until,t->security->deadline);
 #ifdef SUNSTONE_AIC8800_RSN
     if(t->supplicant){
-        if(t->supplicant->state!=AIC8800_SUPPLICANT_AUTHORIZED&&t->supplicant->state!=AIC8800_SUPPLICANT_RETIRED)
+        /* A failed handshake has no bound of its own: its held work keeps the workers' bounds. */
+        if(t->supplicant->state!=AIC8800_SUPPLICANT_AUTHORIZED&&t->supplicant->state!=AIC8800_SUPPLICANT_RETIRED&&
+           t->supplicant->state!=AIC8800_SUPPLICANT_FAILED)
             until=earlier_timer(until,t->supplicant->deadline);
         if(t->supplicant->sae&&!t->supplicant->sae_accepted&&t->supplicant->state==AIC8800_SUPPLICANT_NEW)
             until=earlier_timer(until,t->supplicant->sae_deadline);

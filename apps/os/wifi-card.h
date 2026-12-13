@@ -32,6 +32,8 @@ int os_wifi_card_load(const char *name, const uint8_t record[OS_WIFI_CARD_BYTES]
 void os_wifi_card_loaded(void);
 int os_wifi_card_loading(void);
 int os_wifi_card_active(void);
+/* The profiles loaded from the card or joined since; 0 before the card has loaded. Radio owner only. */
+int os_wifi_card_profiles(void);
 /* Return the candidate index or -1. Preference compares it to the selected network. */
 int os_wifi_card_match(const uint8_t *ssid, size_t bytes, int *preference);
 int os_wifi_card_select(int index);
