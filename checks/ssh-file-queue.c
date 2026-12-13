@@ -114,6 +114,14 @@ static void *alloc(void *ctx, size_t bytes)
 }
 static void release(void *ctx, void *p, size_t bytes) { free(p); }
 
+/* The boot milestone of a mount (apps/os/ssh-files.c): logged once the volume is mounted, never on a failed mount. */
+static unsigned card_mounted;
+void os_log_milestone(const char *event)
+{
+    assert(!strcmp(event, "card mounted"));
+    ++card_mounted;
+}
+
 void *os_guarded_task_stack(uint32_t words)
 {
     static StackType_t stack[48u * 1024u / sizeof(StackType_t)];
@@ -236,8 +244,10 @@ static void run(void *unused)
     uint8_t seed[32];
     char board_name[SS_BOARD_NAME_MAX + 1] = {0};
     assert(os_ssh_files_mount(FILE_SLOTS, SIZE_MAX & ~(size_t)(FWR_SECTOR - 1), &env, NULL, board_name) == -(6 << 8));
+    assert(!card_mounted);
     assert(!owner_bytes && !registered && !pool);
     assert(os_ssh_files_mount(FILE_SLOTS, FLUSH_BYTES, &env, grant ? NULL : seed, board_name) == 1);
+    assert(card_mounted == 1);
     assert(!board_name[0]);
     assert(registered == (grant ? FILE_SLOTS * FLUSH_BYTES : 0));
     assert(owner_bytes == registered);
