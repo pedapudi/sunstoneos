@@ -1439,9 +1439,8 @@ station's end is the lifetime deadline, so it retries until power is removed.
 In a returning or supervised session it is the startup deadline inside the
 session, and the station stops there and returns within the session's bound.
 `board_radio_state` carries the retry kind in bits 31:30 while recovering;
-the SSH shell puts that word in its failure record when its run's bound
-passes with the station still running (`apps/ssh-shell/main.c`,
-`wait_station`).
+the supervisor's stop record carries that word when the radio or network
+service stops reporting (`board_resident_stop_record` in `apps/os/services.c`).
 
 ### Self-caused disconnect test option
 
