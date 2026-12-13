@@ -281,6 +281,15 @@ static int open_audio(struct bt_hfp_ag *ag, unsigned voice)
     return bt_sco_reopen(&hfp->sco, hfp->stream, deadline, &hfp->stream);
 }
 
+/* The audio connection's ACL has ended (lost or disconnected) or left the pool. */
+static int audio_link_ended(const struct bt_sco_link *link)
+{
+    const struct bt_acl *acl = hfp->sco.acl;
+    for (unsigned i = 0; i < acl->link_count; ++i)
+        if (acl->links[i].generation == link->acl_generation) return acl->links[i].state == BT_ACL_CLOSED;
+    return 1;
+}
+
 static int pump(struct bt_rfcomm *serial)
 {
     if (!hfp || serial->phase == BT_RFCOMM_OFF) return 0;
@@ -342,7 +351,12 @@ static int pump(struct bt_rfcomm *serial)
         if (link && link->fallback_allowed) hfp->fallback = 1;
         return open_audio(ag, voice) < 0 ? -1 : 0;
     }
-    if (link->phase == BT_SCO_CLOSED || link->phase == BT_SCO_RETAINED) return -1;
+    /* The headset or a lost link ended the audio connection; with link loss
+     * its Disconnection Complete may come before the ACL's. The gateway keeps
+     * the service level connection, and the owner ends the connection when
+     * the ACL goes. */
+    if (link->phase == BT_SCO_CLOSED) return receive() < 0 || release_sent() < 0 ? -1 : 0;
+    if (link->phase == BT_SCO_RETAINED) return -1;
     if (link->phase == BT_SCO_OPEN && !wanted) {
         /* Recognition ended: close the audio connection once queued silence has gone. */
         if (release_sent() < 0 || receive() < 0) return -1;
@@ -410,6 +424,10 @@ int os_classic_hfp_end(struct bt_rfcomm *serial, uint64_t deadline)
     const struct bt_sco_link *link = hfp->stream ? stream() : NULL;
     if (hfp->stream && !link) return -1;
     if (link && link->phase == BT_SCO_OPEN) {
+        /* The controller ends a lost ACL's synchronous connection with its own
+         * Disconnection Complete (Core 5.4 Vol 4 Part E 7.7.5); a Disconnect
+         * for that handle would be refused. */
+        if (audio_link_ended(link)) return 0;
         const struct bt_h4 *h4 = &hfp->sco.acl->hci->transport;
         if (hfp->sco.active_tx < BT_SCO_PACKETS || h4->tx_offset < h4->tx_length) return 0;
         return bt_sco_close(&hfp->sco, hfp->stream, deadline) == 1 ? 0 : -1;
