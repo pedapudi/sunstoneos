@@ -3,7 +3,8 @@
 
 Dependency coverage comes from check-index.py, including literal CHECK_INPUTS declared
 by checks. Git ranges use both endpoint inventories, retaining dependencies
-removed by a deletion or rename. Textual inference cannot find every dynamically
+removed by a deletion or rename; --changed with --from TREE does the same with
+the inventory of that tree (tools/land.py compares a recorded gate's tree). Textual inference cannot find every dynamically
 assembled path; the result is a selection aid, not proof of complete coverage.
 Any deleted or renamed path also selects docs-links.py, because a document may link to it.
 """
@@ -59,7 +60,7 @@ def needs(entry):
             ([entry['input_reason']] if entry.get('input_reason') else [])) or ['additional inputs']
 
 
-def plan(value=None, changed=None, index=None):
+def plan(value=None, changed=None, index=None, since=None):
     index = index if index is not None else indexer.generate()
     selected = set()
     revisions = None
@@ -70,6 +71,8 @@ def plan(value=None, changed=None, index=None):
         for revision in dict.fromkeys(revisions):
             selected.update(indexer.select(inventory(revision), changed))
     changed = changed or []
+    if since:
+        selected.update(indexer.select(inventory(since), changed))
     selected.update(indexer.select(index, changed))
     # A path that is gone from the checkout (deleted, or renamed away) may be one a document links to: the check of document
     # links costs under a second, so any deletion or rename selects it.
@@ -91,10 +94,14 @@ def main(argv=None):
     selection = parser.add_mutually_exclusive_group(required=True)
     selection.add_argument('range', nargs='?')
     selection.add_argument('--changed', nargs='+', metavar='PATH')
+    parser.add_argument('--from', dest='since', metavar='TREE',
+                        help='with --changed: also select by the inputs the checks had in TREE, a commit or tree')
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)
+    if args.since and not args.changed:
+        parser.error('--from applies only to --changed')
     try:
-        result = plan(args.range, args.changed)
+        result = plan(args.range, args.changed, since=args.since)
     except (ValueError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
     if args.json:

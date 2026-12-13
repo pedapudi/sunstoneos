@@ -42,7 +42,7 @@ The tool compares the diff against `main` with the glob `docs/**`.
   Links cross files, so a heading renamed in a changed file can break a link in an
   unchanged one, and path-based check selection does not see that. It then starts the gate, `tools/integration-gate.py TREE LABEL
   --reason TEXT --keep-going` with `--affected BASE..TIP` or, when it reuses a
-  gate (below), `--changed PATH... --record-base BASE`, and runs the check of the gate declarations
+  gate (below), `--changed PATH... --record-base BASE --only CHECK...`, and runs the check of the gate declarations
   (`checks/gate-inputs.py`) beside it. The gate selects the checks whose inputs
   the diff touches and reports every failure. If that check finds a check that
   declares no `GATE_RUNS`, `GATE_BOARD` or `GATE_WAIVED`, the tool stops the gate and refuses.
@@ -63,29 +63,58 @@ an early result runs `tools/integration-gate.py TREE LABEL --reason TEXT
 --affected main..HEAD` once on a clean tree before requesting a landing.
 
 A passing gate on a clean tree writes `gate-record.json` in its output: the git
-tree it ran on, a base commit, and the checks it selected with their inputs. Two
-kinds of gate write one:
+tree it ran on, a base commit, and the checks it selected with their inputs. It
+also writes a copy with its output directory under
+`~/.cache/sunstoneos/gate-records/`, so the landing finds the record whatever
+`--build-root` the gate used. Two kinds of gate write one:
 
-- **A gate with `--affected BASE..HEAD`.** The base is `BASE`. The checks it ran
-  passed on the tree, and every other check has the same inputs as at `BASE`.
-- **A landing gate.** It runs `--changed PATH...` over the files that differ from
-  an earlier recorded tree, and `tools/land.py` passes `--record-base` with the
-  `main` commit that it merged into the branch. The checks it ran passed on the
-  tree, and every other check has the same inputs as in the earlier recorded tree.
+- **A gate with `--affected BASE..HEAD`,** where `HEAD` is the commit checked
+  out. The base is `BASE`. The checks it ran passed on the tree, and every other
+  check has the same inputs as at `BASE`.
+- **A landing gate.** It runs `--changed PATH... --only CHECK...`, and
+  `tools/land.py` passes `--record-base` with the `main` commit that it merged
+  into the branch. The checks it ran passed on the tree, and every other check
+  has the same inputs as in the tree of an earlier usable record.
 
-A record whose base is on `main` therefore stands for a pass of every check on
-its tree, given that every commit on `main` passed the checks of its landing.
-At landing, the tool picks the recorded gate whose base is already on `main`
-and whose tree differs least from the merged tip, and applies one rule: **every
-check affected by any file that differs from that gate's tree is run on the
-landed tree.**
+A record is usable when its base is a commit that a landing set `main` to
+(`~/.cache/sunstoneos/landings.jsonl`). A usable record stands for a pass, on its
+tree, of every check the gate can run and of the OS baseline build, given that
+every commit a landing set `main` to passed the same. A worker gate whose range
+starts at its own commit does not qualify: nothing showed that every check passed
+at that commit.
 
-- If no check is affected by those files, the gate is the landing's evidence and
-  nothing reruns. The landing record names the gate `reused-` and the gate's
-  directory; the check of the gate declarations still runs.
-- Otherwise the tool runs the gate with `--changed` over the differing files: those
-  checks and the build of every image they use.
-- With no such gate, the tool runs `--affected BASE..TIP`, every check the branch affects.
+The OS baseline (`sup`) is not an indexed check. Its inputs are taken to be every
+path outside `docs/`. Checks that inspect an OS image do not list the OS sources
+among their inputs; the baseline build is what covers a change to those sources
+(`checks/check-index.py`).
+
+At landing, the tool reads the newest 50 records and keeps the usable ones. For
+each, it lists the paths where the record's tree differs from the merged tip. It
+drops a record whose paths include all of another's, because that record cannot
+narrow the result. For each remaining record it selects the affected checks with
+`checks/affected.py --from TREE --changed PATH...`. The selection reads the
+inputs in both the tip and the record's tree, as an `--affected` range reads both
+endpoints. The selections run side by side, about 16 s each. Then it applies one
+rule: **a check runs again only when its inputs differ from every remaining
+record's tree.** A check whose inputs match one record's tree has that record's
+result. The OS baseline builds unless some record's tree differs from the tip only
+in `docs/`.
+
+- If no check is selected and the baseline is covered, the closest record is the
+  landing's evidence and nothing reruns. The landing record names the gate
+  `reused-` and that gate's directory. The check of the gate declarations still
+  runs.
+- Otherwise the tool runs the gate with `--changed` over the closest record's
+  paths and `--only` with the selected checks: those checks, the images they use,
+  and the baseline. An empty `--only` builds the baseline alone.
+- With no usable record, the tool runs `--affected BASE..TIP`, every check the
+  branch affects.
+
+A landing usually has two records: the worker's gate on its branch and the last
+landing's gate. Their paths are `main`'s files since the worker merged `main`,
+and the branch's own files. So the checks that rerun are those affected by both,
+the only places where the merge can change a result. A file edited on both sides
+differs from both trees, so its checks rerun.
 
 Because each landing gate records the tree it landed, the next landing compares
 its merged tip with that tree. The differing files are the branch's own, plus
@@ -231,9 +260,9 @@ steps in 911 s. The items below are ordered by the time they would save.
    selects every check that inspects a linked OS image. Before changing the selection, measure which input files
    account for most selected checks. One candidate change is for a check to skip when the linked image and every other
    input it declares are byte-identical to those of its last passing run.
-2. **A branch is often gated twice.** Workers have run a full `--affected` gate on their branch and then waited for the
-   landing gate as well. A worker runs the checks its change affects; the landing gate is the gate. A worker gate that
-   is run is still reused when its tree differs least from the merged tip.
+2. **A branch is often gated twice.** Workers run an `--affected` gate on their branch, and the landing gated it again.
+   Since 2026-12-13 the landing reruns only the checks whose inputs differ from both the worker's tree and the last
+   landed tree ("The gate runs once").
 3. **Explicit full suites share host resources with landing gates.** A requested `tools/full-gate.py` run holds
    its own lock but shares the host's cores with landing gates. If this contention delays a landing, schedule
    the required full suite after the affected landing checks.
@@ -257,7 +286,10 @@ steps in 911 s. The items below are ordered by the time they would save.
 worker worktrees in the new directory `DIR`, and replaces the gate with a stub.
 It covers a code landing in affected mode, the three cases of the rule above
 (a reused gate, a partial rerun and the full run when no gate exists), two
-landings in a row in which the second reruns only the checks its own files affect, the `docs/`-only landing that runs the
+landings in a row in which the second reruns only the checks its own files affect,
+a worker record under a `--build-root`, two records with disjoint changes (only
+the check common to both reruns; with none in common, only the baseline builds;
+with a `docs/`-only side, nothing runs), a file changed on both sides, the `docs/`-only landing that runs the
 evidence and link checks and no gate, a default code landing that starts no full
 suite, explicit full-suite opt-in after a code landing, a landing when `main`
 moves during the gate, the refusals for unmerged
