@@ -462,6 +462,42 @@ static void stop_record(void)
     os_stop_record.magic=OS_STOP_RECORD_MAGIC;
     __asm__ volatile("dc civac,%0\n dsb sy"::"r"(&os_stop_record):"memory");
 }
+/* The status LED in a halt, which "slowly flashes" (the owner, power-plan D1): PL7, active high (docs/board-wiring.md), on
+ * and off for 1 s each (0.5 Hz, chosen), stepped by the supervisor's pass. The lease expects PL7 as it is at reset, IO
+ * disabled (function 15, pull 0, drive 1: A733 User Manual V1.00 18.14.7.2, 18.14.7.5, 18.14.7.6), and the manager
+ * checks the bank's present outputs against the session's bank-L latch before it writes PL_DAT (drivers/pinctrl/
+ * a733_pins.c latch_consistent). Whether boot0 leaves PL7 or PL_DAT at reset on a card boot is unknown; a pin found
+ * otherwise is refused, not guessed at. A refusal is logged and the halt goes on dark. A busy pin lock is tried again on
+ * the next pass; the 1 ms lock bound is chosen to keep the pass short. DCDC1 also feeds the LED through R85
+ * (docs/pwm.md), so the off half is dimmer, not necessarily dark. */
+#define LED_OWNER UINT64_C(0x4c45445f504c3700)   /* "LED_PL7" */
+#define LED_HALF_US 1000000u
+#define LED_LOCK_US 1000u
+extern void os_log_milestone(const char *event) __attribute__((weak));
+static struct a733_pin_lease_banked led;
+static unsigned led_state,led_level;   /* led_state: 0 not leased, 1 flashing, 2 refused */
+static uint64_t led_since;
+static void led_note(const char *event){if(os_log_milestone)os_log_milestone(event);}
+static void halt_led(void)
+{
+    uint64_t now=0;
+    if(led_state==2||a733_counter_clock_now(&providers.shared.counter,&now)!=1)return;
+    enum a733_pins_result r;
+    if(!led_state){
+        const struct a733_pin_request_banked q={.bank=A733_PIN_L,.pin=7,.expected={15,0,1},.desired={1,0,1},.output_value=1};
+        r=a733_pins_acquire_banked(&providers.shared.pins,LED_OWNER,&q,1,&led,now+LED_LOCK_US);
+        if(r==A733_PINS_BUSY)return;
+        if(r!=A733_PINS_OK){led_state=2;led_note(r==A733_PINS_CONFLICT?"halt LED PL7 refused: not at reset":
+            "halt LED PL7 refused");return;}
+        led_state=1;led_level=1;led_since=now;led_note("halt LED PL7 flashing");return;
+    }
+    if(now-led_since<LED_HALF_US)return;
+    r=a733_pins_write_outputs(&providers.shared.pins,&led,A733_PIN_L,UINT32_C(1)<<7,led_level?0:UINT32_C(1)<<7,
+        now+LED_LOCK_US);
+    if(r==A733_PINS_BUSY)return;
+    if(r!=A733_PINS_OK){led_state=2;led_note("halt LED PL7 write failed");return;}
+    led_level^=1u;led_since=now;
+}
 int os_stop_supervise(void *supervisor)
 {
     /* A device failure closed admission: the failure's watchdog ending, as outside a stop. */
@@ -473,7 +509,7 @@ int os_stop_supervise(void *supervisor)
         /* A bounded session's run ends at its finish time even when halted (D2): the halt becomes its DEADLINE reset,
          * inside the session's lifetime, which renewal must not outlive. */
         const uint64_t finish=os_application_finish_by_us();
-        if(!finish||now<finish||!os_stop_request(OS_STOP_DEADLINE))return board_resident_halt_renew(supervisor);
+        if(!finish||now<finish||!os_stop_request(OS_STOP_DEADLINE)){halt_led();return board_resident_halt_renew(supervisor);}
         return stop_renew(supervisor,now);
     }
     /* USB0 carries the command's reply and, in a halt, the next command; the reset ends it with the board. */

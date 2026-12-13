@@ -457,6 +457,10 @@ void a733_smp_diagnostic_start(void)
     b.pmic.owner=s->pmic_owner;b.pmic.identity=s->generation;b.pmic.startup_deadline=s->deadline_us;
     for(unsigned i=0;i<2;++i)b.pmic.pins[i]=(struct a733_pin_config){s->pmic_pins[i][0],s->pmic_pins[i][1],s->pmic_pins[i][2]};
     b.pins.authorized[A733_PIN_L]=UINT32_C(3);
+#ifdef SUNSTONE_A733_OS
+    /* PL7, the status LED, which the OS's halt flashes (apps/os/cpu-return.c halt_led) under the session's bank-L latch. */
+    b.pins.authorized[A733_PIN_L]|=UINT32_C(1)<<7;
+#endif
     if(a733_board_host_workload(s->workload)){
         b.pins.authorized[A733_PIN_L]|=(UINT32_C(1)<<8)|(UINT32_C(1)<<9)|(UINT32_C(1)<<12)|(UINT32_C(1)<<13);
         /* PL9, the FUSB302 INT_N, is an EINT (platform/a733/typec_native.c); no other bank-L pin takes one. */
