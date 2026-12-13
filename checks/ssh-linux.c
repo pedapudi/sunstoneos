@@ -386,6 +386,8 @@ int main(int argc, char **argv)
         if (r) { fprintf(stderr, "card mount failed: %d\n", r); return 1; }
         config.fs = &card_files.fs;
         if (card_identity) {
+            /* The candidate a card without a seed publishes, as the board's service draws it from its generator. */
+            if (!entropy(NULL, seed)) { fprintf(stderr, "no entropy\n"); return 1; }
             r = ssh_files_identity(&card_files, seed, true);
             if (r) { fprintf(stderr, "card identity refused: %d\n", r); return 1; }
             config.host_seed = seed;

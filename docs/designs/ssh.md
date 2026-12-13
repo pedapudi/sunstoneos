@@ -60,8 +60,9 @@ moves the board's Wi-Fi network onto [the SunstoneOS TCP](../network-tcp.md); ev
 The only source is the CE's true random number generator (TRNG), whose 32-byte blocks are conditioned by SHA-256 in
 the engine. Its status is **board-tested, unqualified** (`docs/status/radio.md:18`): it delivers 32 bytes in about
 4 ms on the board, but its health tests run at hardware defaults and nothing characterizes the source
-(`docs/entropy.md:20-25`), so "no production key may come from it" (`docs/status/radio.md:10`). The radio owner holds
-a 256-byte reservoir that only its own task may draw from (`os_ce_entropy_bytes`, `apps/os/ce_probe.c:256`). No
+(`docs/entropy.md:20-25`), so "no production key may come from it" (`docs/status/radio.md:10`). The CE owner holds
+a 256-byte reservoir that any task may take from, all or nothing (`os_ce_entropy_bytes`, `apps/os/ce.c`); the SSH
+service takes its seeds from it directly and is notified after each refill. No
 generator for other services exists; the lwIP random function is an xorshift generator (`network/net_lwip.c:77`) and
 must not be used for keys.
 
@@ -218,15 +219,13 @@ The server needs random bytes for its ephemeral X25519 key in each key exchange,
   at each accepted connection; the engine draws 32 bytes from it before each key exchange into its own ChaCha20
   generator with fast key erasure, which makes the padding and cookies.
 - **Sources.** Each source is stated with what it is credited:
-  - The CE's TRNG: 32 bytes per seed, from the radio owner's reservoir through an entropy call. It is the one source
+  - The CE's TRNG: 32 bytes per seed, taken from the CE owner's reservoir (`apps/os/ce.c`). It is the one source
     the seed relies on. It is unqualified, so its min-entropy is unknown (section 1, Entropy).
   - Timer jitter: the 24 MHz counter's increments across 512 short memory walks, hashed into the seed's entropy input.
     It is not assessed (SP 800-90B), so it is credited with none. It is mixed in so that a fault that makes the TRNG
     repeat its output does not alone make the generator's state predictable.
-  - The radio's receive statistics: the count of received frames and the sum of their RSSI, read by the radio owner
-    with the TRNG bytes. Another station on the channel influences them, so they are credited with none. With the
-    counter's value they form the instantiation's nonce and each reseed's additional input, so two seeds from equal
-    TRNG bytes still differ.
+  - The counter's value and the count of seeds taken, credited with none. They form the instantiation's nonce and each
+    reseed's additional input, so two seeds from equal TRNG bytes still differ.
 - **What an unqualified source means for the keys.** The generator adds no entropy; its output is as unpredictable as
   the TRNG bytes behind it, and no more. A weak host key lets a peer on the network impersonate the board to a client
   that trusts that key; weak ephemeral keys expose the sessions an observer recorded, including past ones. A host key
@@ -446,17 +445,20 @@ directory listing, remove, mkdir, rmdir and rename, with POSIX meanings and nega
 without one refuses the subsystem. The host check serves a directory through POSIX calls with the board's rules, and
 a FAT32 disk image through the board's own file code (`checks/ssh-linux.c --card`).
 
-The application declares how many regular files can be open and how many bytes each write buffer holds
-(`files` and `file_buffer_bytes` in `include/sunstone_ssh.h`). Before `ss_ssh_serve` answers, the service
-finds the card's FAT32 partition and sizes its mount from the boot sector. A writable mount reserves one
-flush buffer per declared file, registers the buffers with the SD owner for direct writes, and recovers a
-dirty volume. A read-only mount serves a clean volume without allocating flush buffers.
+The volume is the storage service's ([SD card](../sd-card.md#the-storage-service), `apps/os/storage.c`): it mounts the
+card's FAT32 partition when the OS starts, under the session's write bounds, and recovers a dirty volume there. SSH
+uses it and does not own it. The application declares how many regular files can be open and how many bytes each
+write buffer holds (`files` and `file_buffer_bytes` in `include/sunstone_ssh.h`); before `ss_ssh_serve` answers, the
+service declares them to the storage service, which on a writable volume reserves one flush buffer per declared file
+and registers the buffers with the SD owner for direct writes. A read-only volume needs no flush buffers. Without a
+volume the service serves no files, unless its identity is on the card, when it serves nothing.
 
-The file worker serializes requests from SFTP, shell commands and Python. When the declared number of regular
-files is open, another open returns `EMFILE` until a client closes a file. Login can still read the private
-key policy through a separate FAT cursor. The SD owner carries out each card request. A common allocation-unit
-write takes 0.35 to 0.75 s. `ss_ssh_stop` closes the connections, drains the file worker and unmounts the
-volume before the application closes the card.
+The storage worker serializes requests from SFTP, shell commands, Python, the settings commands and the
+application. When the declared number of regular files is open, another open returns `EMFILE` until a client closes
+a file. Login reads the private key policy on the worker through a separate FAT cursor; the host identity is read
+there too, and on first boot published from a seed the service draws from its generator. The SD owner carries out
+each card request. A common allocation-unit write takes 0.35 to 0.75 s. `ss_ssh_stop` closes the connections, which
+closes their files, and the listening socket; the volume stays mounted until the application finishes.
 
 | SFTP | Board file service | Gap |
 | --- | --- | --- |

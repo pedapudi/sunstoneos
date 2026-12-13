@@ -19,16 +19,18 @@ struct os_wifi_update {
     const char *name;
     const uint8_t *record; /* NULL forgets; otherwise OS_WIFI_CARD_BYTES bytes */
 };
-struct fat32;
-struct os_large_device;
 int os_wifi_record_valid(const volatile uint8_t *record);
 int os_wifi_credential_empty(void);
 void os_wifi_record_install(const uint8_t *record);
 void os_wifi_record_clear(void);
-void os_wifi_card_load(struct fat32 *volume, const struct os_large_device *device);
-int os_wifi_card_loading(void);
-int os_wifi_card_wait(void);
+/* The storage service's startup pass (apps/os/storage.c): begin when the OS starts, load each network file of
+ * /sunstone/wifi (1 when it was taken), then publish them with loaded, which ends the radio's wait whether or not the
+ * volume mounted. The runner looks for os_wifi_card_load to know that an image reads its networks from the card
+ * (tools/board.py check_wifi_stage). */
 int os_wifi_card_begin(void);
+int os_wifi_card_load(const char *name, const uint8_t record[OS_WIFI_CARD_BYTES]);
+void os_wifi_card_loaded(void);
+int os_wifi_card_loading(void);
 int os_wifi_card_active(void);
 /* The profiles loaded from the card or joined since; 0 before the card has loaded. Radio owner only. */
 int os_wifi_card_profiles(void);

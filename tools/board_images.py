@@ -528,6 +528,8 @@ def policy(info, args, session=None):
         args.boot_once_assets = [e['sha256'] for e in boot_once_slot(args).get('extents', ()) if e.get('kind') == 2]
     require(not getattr(args, 'boot_once_measure', None) or getattr(args, 'boot_once_slot', None),
             '--boot-once-measure applies only to a --boot-once-slot run.')
+    require(not getattr(args, 'usb0_run', None) or (getattr(args, 'boot_once_slot', None) and not getattr(args, 'boot_once_measure', None)),
+            '--usb0-run applies only to a --boot-once-slot run that enters the image.')
     # The radio stage limit shapes the radio profile; an image without the radio's result channel has none.
     require(not getattr(args, 'radio_stage_limit', 0) or 'os_radio_result_descriptor' in (info.get('symbols') or {}),
             '--radio-stage-limit applies only to the radio scan image.')

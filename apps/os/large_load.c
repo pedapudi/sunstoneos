@@ -26,21 +26,6 @@ static struct fat32 volume;
 static struct storage_digest digest;
 static uint64_t loaded_offset;
 static unsigned current;
-#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
-#include "os.h"
-#include "../board/application.h"
-#include "wifi-card.h"
-#include "event_groups.h"
-static int load_wifi;
-static StaticEventGroup_t wifi_read_state;
-static EventGroupHandle_t wifi_read_done;
-/* The writable mount can recover a dirty FAT. Wait until the read-only
- * configuration pass has finished touching the volume before permitting it. */
-int os_wifi_card_wait(void)
-{
-    return !wifi_read_done || (xEventGroupWaitBits(wifi_read_done, 1, pdFALSE, pdTRUE, portMAX_DELAY) & 1);
-}
-#endif
 /* Microseconds from the architectural counter (24 MHz on the board), which the loader's EL1 can read. The FreeRTOS tick
  * has a 1 ms step and produced loads that agreed to the microsecond. */
 static uint64_t counter_ticks(void) { uint64_t v; __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(v) :: "memory"); return v; }
@@ -176,9 +161,6 @@ static size_t read_card_name(const struct os_large_device *d, uint8_t sector[512
 int os_large_reads_card(void)
 {
     int card = 0;
-#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
-    card = load_wifi;
-#endif
     for (unsigned i = 0; i < os_large_count(); ++i) card |= !(os_large_record(i)->flags & SS_LARGE_UNFILLED);
     return card;
 }
@@ -202,13 +184,6 @@ static void loader(void *unused)
     }
     uint8_t name_sector[512];
     size_t name_bytes = mounted && os_ssh_card_name_ready ? read_card_name(d, name_sector) : 0;
-#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
-    if (load_wifi) {
-        os_wifi_card_load(mounted ? &volume : NULL, d);
-        xEventGroupSetBits(wifi_read_done, 1);
-        xTaskNotifyGive(board.handles[5]);
-    }
-#endif
     for (unsigned i = 0; i < os_large_count(); ++i) {
         if (os_large_record(i)->flags & SS_LARGE_UNFILLED) { unfilled(i); continue; }
         if (!d) { os_large_finish(i, SS_LARGE_FAILED, (uint32_t)FAT32_IO); continue; }
@@ -232,15 +207,7 @@ int os_large_start(void)
     if(os_sd_quiesce_register&&!os_sd_quiesce_register())return 0;
     /* The service of the application's run-time memory requests (apps/os/memory.c). */
     if(!os_memory_start())return 0;
-    int need_loader = os_large_count() || os_ssh_card_name_ready;
-#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
-    const struct board_radio_profile *profile = os_radio_profile();
-    load_wifi = profile && board_radio_stage_associates(board_radio_stage(profile)) && os_wifi_card_begin();
-    if (load_wifi) {
-        wifi_read_done = xEventGroupCreateStatic(&wifi_read_state);
-        need_loader = 1;
-    }
-#endif
+    const int need_loader = os_large_count() || os_ssh_card_name_ready;
     if (!need_loader) return 1;
     return os_guarded_task_create_affinity(loader, "large-load", 2048, NULL, PRIORITY, &task_state, a733_rt_effective_service_mask()) != NULL;
 }

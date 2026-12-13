@@ -13,16 +13,12 @@
 #include <string.h>
 #include "a733_radio_profile.h"
 /* Present in the OS image only (apps/os); the association stage fails cleanly without them. */
-extern void os_ce_entropy_begin(void) __attribute__((weak));
-extern void os_ce_entropy_step(void) __attribute__((weak));
+/* The CE owner's reservoir (apps/os/ce.c); absent outside the OS image. */
+extern int os_ce_entropy_want(TaskHandle_t) __attribute__((weak));
 extern int os_ce_entropy_ready(void) __attribute__((weak));
-extern int os_ce_entropy_prepare(uint64_t *until) __attribute__((weak));
-extern int os_ce_entropy_waiting(void) __attribute__((weak));
-extern void os_ce_entropy_note_wake(int deadline_expired) __attribute__((weak));
 extern void os_ce_entropy_stats(unsigned *blocks,unsigned *irqs,unsigned *wait_wakes,unsigned *wait_deadline_wakes) __attribute__((weak));
 extern int os_ce_entropy_failed(void) __attribute__((weak));
 extern int os_ce_entropy_bytes(void *,uint8_t *,size_t) __attribute__((weak));
-extern void os_ce_entropy_wipe(void) __attribute__((weak));
 extern int os_radio_quiesce_fault(uint32_t,const void *) __attribute__((weak));
 extern int ss_wifi_credential(const uint8_t **,size_t *,const uint8_t **,const uint8_t **,size_t *) __attribute__((weak));
 /* The session's declared time server (apps/os/session.c), in the OS image only. */
@@ -266,14 +262,6 @@ static int event_work(void *cookie)
     if(!stopping&&r->sample_due){if(r->sample_due<=now){r->wake_cause=3;return 1;}until=event_min(until,r->sample_due);}
     if(!stopping&&r->recover_backoff_until){if(r->recover_backoff_until<=now){r->wake_cause=6;return 1;}until=event_min(until,r->recover_backoff_until);}
     if(!stopping&&r->recover&&r->recover_step_deadline){if(r->recover_step_deadline<=now){r->wake_cause=6;return 1;}until=event_min(until,r->recover_step_deadline);}
-    /* An in-flight CE TRNG task is driven by its completion interrupt (INTID 200); prepare returns
-     * 1 when software work or a completed block is ready now, 0 with until bounded by the 2 s CE
-     * deadline while waiting on hardware, or -1 on a GIC/engine fault. */
-    if(!stopping&&r->config.associate&&r->stage!=SHUTTING_DOWN&&r->stage!=DOWN&&
-       os_ce_entropy_prepare){
-        const int ce_ready=os_ce_entropy_prepare(&until);
-        if(ce_ready){r->wake_cause=12;return ce_ready;}
-    }
     if(stopping&&r->stage!=DOWN&&!a733_radio_platform_clean(p))until=event_min(until,p->deadline);
     /* The publisher always knows this immutable owner handle. Registering
      * before this acquire check preserves readiness published before sleep. */
@@ -631,10 +619,7 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
         A733_PROFILE_BEGIN(prepared);
         const int work=event_work(r);
         A733_PROFILE_END(A733_PROFILE_EVENT_WORK,prepared);
-        const int ce_wait=!work&&os_ce_entropy_waiting&&os_ce_entropy_waiting();
         const int wait_result=work?SUNSTONE_DEADLINE_NOTIFIED:sunstone_deadline_wait_until(r->event_until);
-        if(ce_wait&&wait_result!=SUNSTONE_DEADLINE_ERROR&&os_ce_entropy_note_wake)
-            os_ce_entropy_note_wake(wait_result==SUNSTONE_DEADLINE_EXPIRED);
         const int woke=work<0?0:work?1:wait_result!=SUNSTONE_DEADLINE_ERROR;
         const unsigned cause=work?1u:0u;
         const uint64_t running=sunstone_deadline_now_us(),irq=atomic_exchange_explicit(&r->events.irq_us,0,memory_order_relaxed);
@@ -654,10 +639,8 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
     int work=event_work(r);
     if(work)return work;
     const uint64_t blocked=sunstone_deadline_now_us();
-    const int ce_wait=os_ce_entropy_waiting&&os_ce_entropy_waiting();
     int result=sunstone_deadline_wait_until(r->event_until);
     if(result==SUNSTONE_DEADLINE_ERROR)return -1;
-    if(ce_wait&&os_ce_entropy_note_wake)os_ce_entropy_note_wake(result==SUNSTONE_DEADLINE_EXPIRED);
     const uint64_t running=sunstone_deadline_now_us(),irq=atomic_exchange_explicit(&r->events.irq_us,0,memory_order_relaxed);
     if(irq&&irq>=blocked&&irq<=running&&!r->platform.stop_requested&&!r->platform.aborting&&
        r->session.transport.initialized&&!r->session.transport.pending)
@@ -1024,7 +1007,6 @@ static void wipe_secrets(struct board_radio *r)
     SCRUB(s->transport.setup_confirmation);SCRUB(s->transport.last_result);
     SCRUB(s->wifi);SCRUB(s->data);SCRUB(s->security);SCRUB(s->supplicant);SCRUB(s->dispatcher);
     SCRUB(r->net_random); /* drawn from the same reservoir as the handshake's nonces */
-    if(os_ce_entropy_wipe)os_ce_entropy_wipe();
 }
 static void wipe_pmk(struct board_radio *r)
 {
@@ -1613,18 +1595,7 @@ static void owner_calls(struct board_radio *r,int live)
             done=1;
             if(r->config.serve){r->serve_ended=true;result=1;r->event_ready=1;}
         }
-        else if(c->op==SUNSTONE_NET_CALL_ENTROPY){
-            while(c->entropy_done<c->entropy_bytes&&os_ce_entropy_bytes){
-                size_t n=c->entropy_bytes-c->entropy_done;if(n>4u)n=4u;
-                if(!os_ce_entropy_bytes(NULL,c->entropy+c->entropy_done,n))break;
-                c->entropy_done+=n;
-            }
-            if(c->entropy_done==c->entropy_bytes){
-                const struct aic8800_data *t=r->session.transport.data;
-                c->rx_frames=t?t->rx_mpdus:0;c->rx_rssi_sum=t?t->rx_rssi_sum:0;
-                done=result=1;
-            }else if(!os_ce_entropy_bytes)done=1;
-        }else if(c->op==SUNSTONE_NET_CALL_CLOSE&&d->initialized&&!d->failed){
+        else if(c->op==SUNSTONE_NET_CALL_CLOSE&&d->initialized&&!d->failed){
             done=result=1;
             if(c->sock)net_sock_close(c->sock);
             if(!d->parked)d->next=0;
@@ -2176,12 +2147,11 @@ static enum board_radio_result poll_once(struct board_radio *r)
             atomic_load_explicit(&r->config.entropy.source->engine->fault,memory_order_acquire))return retain(r);
     }
     if(r->config.associate&&r->stage!=SHUTTING_DOWN&&r->stage!=DOWN){
-        /* The unqualified CE entropy of the association stage runs in this task beside the radio. A failure ends the stage
-         * as a clean radio failure with the record. */
-        if(!os_ce_entropy_begin||!os_ce_entropy_step||!os_ce_entropy_ready||!os_ce_entropy_failed||!os_ce_entropy_bytes){
+        /* The association stage draws the CE owner's unqualified entropy (apps/os/ce.c), which notifies this task after
+         * each refill. A CE failure ends the stage as a clean radio failure with the record. */
+        if(!os_ce_entropy_want||!os_ce_entropy_ready||!os_ce_entropy_failed||!os_ce_entropy_bytes){
             r->assoc.flags|=64u;return retain(r);}
-        if(!r->entropy_begun){os_ce_entropy_begin();r->entropy_begun=1;}
-        os_ce_entropy_step();
+        if(!r->entropy_begun)r->entropy_begun=(unsigned)os_ce_entropy_want(xTaskGetCurrentTaskHandle());
         if(os_ce_entropy_failed()){r->assoc.flags|=64u;return retain(r);}
         A733_PROFILE_END(A733_PROFILE_ENTROPY,entropy_began);
     }

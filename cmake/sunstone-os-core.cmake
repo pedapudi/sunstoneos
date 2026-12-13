@@ -197,7 +197,7 @@ set(os_added apps/os/admission.c apps/os/lifetime.c apps/os/sealed.c apps/os/ide
   apps/os/usb-service.c apps/os/large.c apps/os/large_load.c apps/os/memory.c apps/os/shared-heap.c drivers/storage/sunxi_mmc.c drivers/storage/a733_mmc_platform.c drivers/storage/a733_mmc_platform_native.c drivers/storage/fat32_ro.c drivers/storage/storage_digest.c drivers/storage/storage_digest_extensions.c drivers/storage/storage_digest_ce.S kernel/appmem/app_region.c kernel/appmem/large_admit.c kernel/umem/umem.c apps/os/application.c apps/os/session.c apps/os/grants.c apps/os/usb0.c apps/os/client.c apps/os/capture.c
   runtime/deadline.c runtime/deadline-a733.c
   runtime/newlib.c runtime/newlib_smp.c runtime/newlib_syscalls_smp.c runtime/new_delete.cc runtime/cxx_terminate.cc
-  apps/os/thermal.c apps/os/i2c.c drivers/i2c/a733_i2c_bus.c apps/os/serial.c apps/os/hio.c drivers/uart/a733_uart.c drivers/uart/a733_uart_bus.c drivers/uart/a733_uart_stream.c apps/os/rtc.c drivers/rtc/a733_rtc.c apps/os/g2d.c drivers/g2d/a733_g2d.c drivers/g2d/a733_g2d_rotate.c drivers/g2d/a733_g2d_convert.c apps/os/iommu.c apps/os/iommu-space.c drivers/iommu/a733_iommu_owner.c apps/os/video_decode.c apps/os/video_encode.c apps/os/watchdog.c platform/a733-smp-cached/irq_table.c drivers/thermal/a733_thermal.c
+  apps/os/thermal.c apps/os/i2c.c drivers/i2c/a733_i2c_bus.c apps/os/serial.c apps/os/hio.c drivers/uart/a733_uart.c drivers/uart/a733_uart_bus.c drivers/uart/a733_uart_stream.c apps/os/rtc.c drivers/rtc/a733_rtc.c apps/os/ce.c drivers/crypto/a733_ce_events.c apps/os/g2d.c drivers/g2d/a733_g2d.c drivers/g2d/a733_g2d_rotate.c drivers/g2d/a733_g2d_convert.c apps/os/iommu.c apps/os/iommu-space.c drivers/iommu/a733_iommu_owner.c apps/os/video_decode.c apps/os/video_encode.c apps/os/watchdog.c platform/a733-smp-cached/irq_table.c drivers/thermal/a733_thermal.c
   drivers/thermal/a733_thermal_native.c drivers/gpu/gicv3_spi.c platform/a733/fault.S platform/a733/fault.c)
 if(SUNSTONE_A733_OS_SD_WRITE)
   # One SD0 owner task serves the loader's reads and the FAT32 write service (apps/os/sd_owner.c); the SD core is built with its write path.
@@ -243,7 +243,7 @@ if(SUNSTONE_A733_OS_RADIO_SCAN)
   if(SUNSTONE_A733_OS_SD_WRITE)
     list(APPEND os_added apps/os/wifi_card.c apps/os/wifi-card-format.c)
   endif()
-  list(APPEND os_added apps/os/radio_scan.c apps/os/ce_probe.c drivers/crypto/a733_ce_events.c)
+  list(APPEND os_added apps/os/radio_scan.c)
   # The Bluetooth controller service runs on the radio owner (apps/os/bluetooth.c, docs/designs/bluetooth-bringup.md).
   # It is in every radio station image; a session that declares the bluetooth device starts it.
   list(APPEND os_added apps/os/bluetooth.c drivers/bluetooth/bt_h4.c drivers/bluetooth/bt_hci.c drivers/bluetooth/bt_le.c
@@ -660,6 +660,19 @@ endif()
 add_library(sunstone-a733-os-sd OBJECT EXCLUDE_FROM_ALL "${os_root}/apps/os/large_sd.c")
 target_link_libraries(sunstone-a733-os-sd PRIVATE sunstone-os-settings)
 list(APPEND os_external_inputs "${os_root}/apps/os/large_sd.c")
+# The storage service (apps/os/storage.c, include/sunstone_storage.h): the card's FAT32 data partition, mounted when the OS
+# starts under the session's write bounds, and the one FAT32 writer for SSH, the settings and the application. An image
+# links it when its application lists sunstone-a733-os-storage in LIBRARIES, in a write-capable build; the definition
+# puts its start entry in the image's tables (apps/os/os-services.h).
+if(SUNSTONE_A733_OS_SD_WRITE)
+  set(os_storage_sources apps/os/storage.c network/ssh/ssh_files.c drivers/storage/fat32_rw.c drivers/storage/sunstone_fs.c)
+  list(TRANSFORM os_storage_sources PREPEND "${os_root}/")
+  add_library(sunstone-a733-os-storage OBJECT EXCLUDE_FROM_ALL ${os_storage_sources})
+  target_link_libraries(sunstone-a733-os-storage PRIVATE sunstone-os-settings)
+  target_include_directories(sunstone-a733-os-storage PRIVATE "${os_root}/network" "${os_root}/network/ssh")
+  target_compile_definitions(sunstone-a733-os-storage PRIVATE SUNSTONE_A733_OS_STORAGE=1 INTERFACE SUNSTONE_A733_OS_STORAGE=1)
+  list(APPEND os_external_inputs ${os_storage_sources})
+endif()
 # The SSH service (apps/os/ssh.c) with its engine (network/ssh), Monocypher's primitives, pinned in sources.lock.json
 # (python3 tools/fetch-sources.py monocypher), and libcrux's ML-KEM-768 (third_party/libcrux-mlkem768). An image links it when its application lists sunstone-a733-os-ssh in
 # LIBRARIES; the definition puts its start entry in the image's tables (apps/os/os-services.h).
@@ -670,10 +683,9 @@ if(EXISTS "${os_monocypher}/monocypher.c")
     network/ssh/ssh_mlkem.c network/ssh/ssh_shell.c network/ssh/ssh_pipe.c network/ssh/ssh_editor.c
     network/ssh/ssh_file_commands.c apps/os/ssh-info.c apps/os/obs-view.c apps/os/ssh-control.c)
   if(SUNSTONE_A733_OS_SD_WRITE)
-    # The card's files for SFTP and the file commands (struct ss_ssh files): the service runs its own FAT32 service and file
-    # calls over the SD owner's device, since it never calls the application's code.
-    list(APPEND os_ssh_sources apps/os/ssh-files.c network/ssh/ssh_files.c network/ssh/ssh_identity.c
-      drivers/storage/fat32_rw.c drivers/storage/sunstone_fs.c)
+    # The card's files for SFTP and the file commands (struct ss_ssh files) come from the storage service, which the image
+    # then links too; the host identity and login keys on the card are read on its worker.
+    list(APPEND os_ssh_sources network/ssh/ssh_identity.c)
   endif()
   if(SUNSTONE_A733_OS_SD_WRITE AND SUNSTONE_APPLICATION STREQUAL "ssh-shell")
     list(APPEND os_ssh_sources apps/os/ssh-settings.c apps/os/ssh-wifi-settings.c apps/os/ssh-bluetooth-settings.c)

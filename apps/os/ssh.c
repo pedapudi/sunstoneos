@@ -33,7 +33,8 @@
 #include <errno.h>
 #include "monocypher.h"
 #ifdef SSH_FILES
-#include "ssh-files.h"
+#include "storage.h"
+#include "ssh_files.h"
 #include "sunstone_fs.h"
 #endif
 #include <stdatomic.h>
@@ -97,8 +98,10 @@ static struct {
     struct ssh_drbg drbg;
     uint8_t seed[SSH_SEED_BYTES];
     uint8_t host_seed[32];
-    struct sunstone_net_call entropy, listen, accept, refuse, discover, withdraw;
-    bool entropy_busy, accept_busy;
+    struct sunstone_net_call listen, unlisten, accept, refuse, discover, withdraw;
+    bool listen_posted, listener_closed;
+    bool reseed_wanted, accept_busy;
+    uint64_t seeds; /* TRNG seeds taken, for the nonce */
     struct ss_sock listener;
     struct ssh_server *server;
     struct conn *conns;
@@ -179,11 +182,31 @@ static int entropy(void *ctx,uint8_t out[32])
     ssh_drbg_generate(&ssh.drbg,out,32,NULL,0);
     return 1;
 }
+#ifdef SSH_FILES
+/* The card's login keys and host identity are read and written on the storage worker, between its other requests. */
+struct login_request { const uint8_t **data; size_t *bytes; };
+static int login_run(struct ssh_files *f,void *context)
+{
+    struct login_request *l=context;
+    return ssh_files_login_keys(f,l->data,l->bytes);
+}
+static int login_keys(const uint8_t **data,size_t *bytes)
+{
+    struct login_request login={data,bytes};
+    return os_storage_exclusive(SS_STACK_BIND(storage_exclusive.run, login_run),&login)==1;
+}
+struct identity_request { uint8_t *seed; bool writable; };
+static int identity_run(struct ssh_files *f,void *context)
+{
+    struct identity_request *r=context;
+    return ssh_files_identity(f,r->seed,r->writable);
+}
+#endif
 static int authorized_keys(void *ctx,const uint8_t **data,size_t *bytes)
 {
     (void)ctx;
 #ifdef SSH_FILES
-    if(ssh.request.card_identity)return os_ssh_file_login_keys(data,bytes);
+    if(ssh.request.card_identity)return login_keys(data,bytes);
 #endif
     *data=ssh.keys;*bytes=ssh.keys_bytes;
     return 1;
@@ -226,18 +249,19 @@ static bool listener_accept_ready(void)
         (!atomic_load_explicit(&ssh.refuse.state,memory_order_relaxed)||done(&ssh.refuse));
 }
 
-static void ask_entropy(void)
+/* The seed's TRNG bytes, from the CE owner's reservoir (apps/os/ce.c), all or nothing; the owner notifies this task
+ * after each refill, so a short reservoir is retried at the next wake. */
+static bool take_seed(void)
 {
-    ssh.entropy=(struct sunstone_net_call){.entropy=ssh.seed,.entropy_bytes=sizeof ssh.seed};
-    post(&ssh.entropy,SUNSTONE_NET_CALL_ENTROPY);
-    ssh.entropy_busy=true;
+    if(!os_ce_entropy_bytes(NULL,ssh.seed,sizeof ssh.seed))return false;
+    ++ssh.seeds;return true;
 }
-/* The radio's receive statistics and the counter: neither secret nor assessed, carried as the nonce and the
- * additional input so that two seeds with the same TRNG bytes still differ. */
+/* The counter and the seed count: neither secret nor assessed, carried as the nonce and the additional input so that
+ * two seeds with the same TRNG bytes still differ. */
 static void statistics(uint8_t out[24])
 {
     const uint64_t t=a733_smp_counter();
-    memcpy(out,&ssh.entropy.rx_frames,8);memcpy(out+8,&ssh.entropy.rx_rssi_sum,8);memcpy(out+16,&t,8);
+    memset(out,0,24);memcpy(out,&t,8);memcpy(out+8,&ssh.seeds,8);
 }
 
 static void kernel_call(void *ctx){sunstone_net_call_notify(ctx);}
@@ -663,7 +687,7 @@ static void accept_one(void)
     k->ssh=c;k->sock=s;
     ss_sock_attach(&k->ring,ssh.accept.shared,ssh.accept.tx,ssh.accept.rx,SS_STACK_BIND(ss_sock.kernel_call, kernel_call),s);
     k->next=ssh.conns;ssh.conns=k;
-    if(!ssh.entropy_busy)ask_entropy();
+    ssh.reseed_wanted=true;
 }
 
 /* The memory owner maps these extents into the application's ASID. Its hold
@@ -729,8 +753,10 @@ static int configure_commands(struct ssh_config *config)
         .app_pipe_release=SS_STACK_BIND(ssh_pipe.release, app_pipe_release),
         .wake_shell=SS_STACK_BIND(ssh_config.wake_shell, wake_service)};
 #ifdef SSH_FILES
-    config->fs = os_ssh_file_system();
-    config->files = os_ssh_file_queue();
+    if (ssh.request.files) {
+        config->fs = os_storage_file_system();
+        config->files = os_storage_file_queue();
+    }
 #endif
     return 1;
 }
@@ -803,15 +829,15 @@ int os_ssh_hostname(char name[SS_BOARD_NAME_MAX + 1], const char *requested)
         if (!bytes || bytes > SS_BOARD_NAME_MAX || requested[bytes - 1] == '\n' ||
             !os_board_name_parse(label, (const uint8_t *)requested, bytes)) return -EINVAL;
         struct ssh_file_request dir = { .op = SSH_FILE_STAT, .path = "/sunstone" };
-        int rc = (int)os_ssh_file_call(&dir);
+        int rc = (int)os_storage_file_call(&dir);
         if (rc == -ENOENT) {
             dir.op = SSH_FILE_MKDIR;
-            rc = (int)os_ssh_file_call(&dir);
+            rc = (int)os_storage_file_call(&dir);
             if (rc == -EEXIST) rc = 0;
         }
         if (rc < 0) return rc;
         label[bytes] = '\n';
-        rc = os_ssh_file_replace(SS_BOARD_NAME_PATH, "/sunstone/.name.tmp", label, bytes + 1);
+        rc = os_storage_file_replace(SS_BOARD_NAME_PATH, "/sunstone/.name.tmp", label, bytes + 1);
         if (rc < 0) return rc;
         label[bytes] = 0;
 #else
@@ -825,9 +851,19 @@ int os_ssh_hostname(char name[SS_BOARD_NAME_MAX + 1], const char *requested)
     return call.result == 1 ? 0 : -ENETDOWN;
 }
 
-/* ss_ssh_stop: ends every connection, whose channels close their files and remove unfinished replacements, unmounts the
- * volume, answers, and serves no more. A socket whose close the network does not perform (its serve stage has ended) keeps
- * its connection's record. */
+/* ss_ssh_stop: ends every connection, whose channels close their files and remove unfinished replacements, closes the
+ * listener, answers, and serves no more. The volume stays mounted: it belongs to the storage service. A socket whose close
+ * the network does not perform (its serve stage has ended) keeps its connection's record. A listen still in the network's
+ * hands is closed when it completes. */
+/* Close the listening socket once the network has answered the listen (a stopped service cannot cancel it). */
+static void close_listener(void)
+{
+    if(!ssh.listen_posted||ssh.listener_closed||!done(&ssh.listen))return;
+    ssh.listener_closed=true;
+    if(ssh.listen.result!=1)return;
+    ssh.unlisten=(struct sunstone_net_call){.sock=ssh.listen.sock};
+    post(&ssh.unlisten,SUNSTONE_NET_CALL_CLOSE);
+}
 static void stop_service(void)
 {
     /* The radio owns the listener until it fences the network. */
@@ -850,16 +886,17 @@ static void stop_service(void)
     ssh_server_destroy(ssh.server);ssh.server=NULL;
     crypto_wipe(ssh.host_seed,sizeof ssh.host_seed);
     release(NULL,ssh.keys,ssh.keys_bytes);ssh.keys=NULL;
-    int clean=1;
-#ifdef SSH_FILES
-    clean=os_ssh_files_unmount();
-#endif
-    if(clean&&atomic_load_explicit(&ssh.finish_requested,memory_order_acquire))
+    close_listener();
+    if(atomic_load_explicit(&ssh.finish_requested,memory_order_acquire))
         post(&ssh.end_serve,SUNSTONE_NET_CALL_END_SERVE);
-    ssh.stop_answer=clean;
+    ssh.stop_answer=1;
     atomic_store_explicit(&ssh.stop,2,memory_order_release);
     os_application_wake_task(ssh.stop_waiter);
-    for(;;){runs_sweep();(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);}
+    for(;;){
+        runs_sweep();
+        close_listener();
+        (void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
+    }
 }
 
 /* The service's waits before it serves: each wake also looks for ss_ssh_stop, so that a service that never served answers it. */
@@ -872,10 +909,12 @@ static void park(void){for(;;)sleep_or_stop();}
 
 static int start_generator(void)
 {
-    ask_entropy();
-    while(!done(&ssh.entropy))sleep_or_stop();
-    ssh.entropy_busy=false;
-    return ssh.entropy.result==1 && seed_first();
+    if(!os_ce_entropy_want(owner))return false;
+    while(!take_seed()){
+        if(os_ce_entropy_failed())return false;
+        sleep_or_stop();
+    }
+    return seed_first();
 }
 
 static void task(void *unused)
@@ -888,10 +927,27 @@ static void task(void *unused)
     ssh.answer=ssh.keys||!ssh.keys_bytes;
     if(ssh.keys)memcpy(ssh.keys,ssh.request.authorized_keys,ssh.keys_bytes);
 #ifdef SSH_FILES
-    if(ssh.answer&&ssh.request.card_identity)ssh.answer=start_generator();
-    if(ssh.answer&&ssh.request.files)
-        ssh.answer=os_ssh_files_mount(ssh.request.files,ssh.request.file_buffer_bytes,&os_ssh_environment,
-                                      ssh.request.card_identity?ssh.host_seed:NULL, ssh.name);
+    /* The storage service mounted the card when the OS started; SSH uses the volume and does not own it. Without a
+     * volume the service serves no files, unless its identity lives on the card. */
+    const int storage=ssh.answer&&ssh.request.files?os_storage_mounted():0;
+    if(storage>0){
+        uint8_t line[SS_BOARD_NAME_READ_BYTES];
+        const size_t n=os_storage_board_name(line);
+        if(n)(void)os_board_name_parse(ssh.name,line,n);
+        const int rc=os_storage_declare(ssh.request.files,ssh.request.file_buffer_bytes);
+        if(rc<0)ssh.answer=-(int)(8u<<8|((unsigned)-rc&255u));
+    }else ssh.request.files=0;
+    if(ssh.answer==1&&ssh.request.card_identity){
+        if(storage<=0)ssh.answer=storage<0?storage:-ENODEV;
+        else if(!start_generator())ssh.answer=0;
+        else{
+            /* A card without a seed takes a fresh one from the seeded generator. */
+            ssh_drbg_generate(&ssh.drbg,ssh.host_seed,sizeof ssh.host_seed,NULL,0);
+            struct identity_request identity={ssh.host_seed,storage==2};
+            const int rc=os_storage_exclusive(SS_STACK_BIND(storage_exclusive.run, identity_run),&identity);
+            if(rc<0)ssh.answer=-(int)(7u<<8|((unsigned)-rc&255u));
+        }
+    }
 #endif
     struct ssh_config config;
     if(ssh.answer==1)ssh.answer=configure_commands(&config);
@@ -900,12 +956,7 @@ static void task(void *unused)
         ssh.answer=os_python_configure(ssh.request.python_heap_bytes,ssh.request.python_stack_bytes,
                                      ssh.request.python_ring_bytes,config.fs,SS_STACK_BIND(os_python_service.wake_ssh, python_wake_ssh));
 #endif
-#ifdef SSH_FILES
-    if(ssh.answer!=1){
-        crypto_wipe(ssh.host_seed,sizeof ssh.host_seed);
-        (void)os_ssh_files_unmount();
-    }
-#endif
+    if(ssh.answer!=1)crypto_wipe(ssh.host_seed,sizeof ssh.host_seed);
     atomic_store_explicit(&ssh.requested,2,memory_order_release);
     os_application_wake_task(ssh.waiter);
     if(ssh.answer!=1)park();
@@ -941,7 +992,7 @@ static void task(void *unused)
     crypto_wipe(ssh.host_seed,sizeof ssh.host_seed);
     ssh.listen=(struct sunstone_net_call){.port=ssh.request.port?ssh.request.port:22u,
         .backlog=ssh.request.pending_opens,.ring_bytes=ssh.request.tcp_buffer_bytes};
-    if(ssh.server)post(&ssh.listen,SUNSTONE_NET_CALL_LISTEN);
+    if(ssh.server){post(&ssh.listen,SUNSTONE_NET_CALL_LISTEN);ssh.listen_posted=true;}
     if(!ssh.server)park();
     while(!done(&ssh.listen))sleep_or_stop();
     if(ssh.listen.result!=1)park();
@@ -954,7 +1005,7 @@ static void task(void *unused)
     for(;;){
         if(atomic_load_explicit(&ssh.stop,memory_order_acquire)==1)stop_service();
         runs_sweep();
-        if(ssh.entropy_busy&&done(&ssh.entropy)){ssh.entropy_busy=false;if(ssh.entropy.result==1)reseed();}
+        if(ssh.reseed_wanted&&take_seed()){ssh.reseed_wanted=false;reseed();}
         if(ssh.accept_busy&&done(&ssh.accept)){
             ssh.accept_busy=false;
             if(ssh.accept.result==1){ss_sock_rx_consume(&ssh.listener,1);accept_one();}
@@ -1015,9 +1066,6 @@ static void task(void *unused)
 
 int os_ssh_task_privileged(void (*entry)(void *),void *context)
 {
-#ifdef SSH_FILES
-    if(!context&&entry==os_ssh_file_worker)return 1;
-#endif
 #ifdef SUNSTONE_MICROPYTHON
     if(os_python_task_privileged(entry,context))return 1;
 #endif

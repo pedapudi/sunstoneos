@@ -105,7 +105,8 @@ EXCLUDED = [
      'the AIC8800 radio, its SDIO transport and the network task (which runs in the radio owner), and the chip-ID '
      'read: the virtual board has no radio '
      '(platform/qemu-os/absent.c); apps/os/radio.c is linked and stays ungranted'),
-    (r'^drivers/crypto/', 'the Crypto Engine, which the virtual board does not model'),
+    (r'^drivers/crypto/|^apps/os/ce\.c$', 'the Crypto Engine and its owner, which the virtual board does not model; '
+     'absent.c starts no CE owner'),
     (r'^drivers/usb/(?!a733_usb_platform\.c$)|^apps/os/usb0\.c$|^apps/os/client\.c$|^platform/a733/typec_native\.c$',
      'the USB controllers, Type-C and the USB2 owner: board.c gives a fixed-state USB device transport instead; the '
      'platform adapter a733_usb_platform.c is linked'),
@@ -790,7 +791,7 @@ def main():
         """An application whose waits are given their event between the test and the registration."""
         image = Image(out / 'build-wake-race', extra_sources=['checks/qemu-os/wake-race.c'])
         application = image.application('wake-race', ['checks/qemu-os/wake-race-main.c'], devices=['usb-device'])
-        return image.build(application, wraps=['board_service_blocked_until'])
+        return image.build(application, wraps=['board_service_blocked_wait'])
 
     def build_heap(name):
         """An application whose heap grows beyond the linked 4096 bytes, so that the ledger serves it (step 1 of
@@ -809,7 +810,7 @@ def main():
         """An application that is started while the transport becomes ready between its liveness test and its wait."""
         image = Image(out / 'build-usb-race', extra_sources=['checks/qemu-os/usb-race.c'])
         application = image.application('hello-compute', ['apps/hello-compute/main.c'], devices=['usb-device'])
-        return image.build(application, wraps=['board_service_blocked_until'])
+        return image.build(application, wraps=['board_service_blocked_wait'])
 
     def build_slot1():
         """An application with memory in level-1 slot 1 above the EL0 window."""

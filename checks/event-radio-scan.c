@@ -24,6 +24,10 @@ static uint64_t os_application_window_us=1000000;
 static struct {struct {uint64_t deadline_us;} session;} board={.session={3000000}};
 static int board_service_blocked_until(unsigned service,uint64_t until)
 {assert(service==OS_SERVICE_APPLICATION&&until<=board.session.deadline_us);return 1;}
+/* As apps/os/services.c: the wait's end plus the window, within the session. */
+static int board_service_blocked_wait(unsigned service,uint64_t until,uint64_t cutoff)
+{const uint64_t w=os_application_window_us,end=board.session.deadline_us;uint64_t limit=until>UINT64_MAX-w?UINT64_MAX:until+w;
+ if(cutoff>end)cutoff=end;return board_service_blocked_until(service,limit<cutoff?limit:cutoff);}
 static uint64_t a733_smp_counter(void){return host_time_us()*24;}
 unsigned sunstone_deadline_notify_index(void){return SS_NOTIFY_DEADLINE;}
 _Noreturn void ss_fail(uint32_t code)

@@ -232,17 +232,19 @@ elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-check")
 elseif(SUNSTONE_APPLICATION STREQUAL "ssh-shell")
   # The SSH server's board stages (docs/designs/ssh.md 11): the radio station's serve stage keeps the Wi-Fi network up
   # while the SSH service serves; built like radio-scan, with the SSH service linked. Built with SUNSTONE_A733_OS_SD_WRITE,
-  # it serves the card's files too (stage 5): the session's first input is then the card's write bounds, which the runner
-  # admits with the coordinator's approval record (tools/storage_bounds.py).
+  # it links the storage service and serves the card's files too (stage 5): the session's first input is then the card's
+  # write bounds, which the runner admits with the coordinator's approval record (tools/storage_bounds.py).
   if(NOT SUNSTONE_A733_OS_RADIO_SCAN OR NOT TARGET sunstone-a733-os-ssh)
     message(FATAL_ERROR "ssh-shell needs SUNSTONE_A733_OS_RADIO_SCAN=ON and Monocypher (tools/fetch-sources.py monocypher)")
   endif()
+  set(ssh_shell_libraries sunstone-a733-os-ssh sunstone-a733-os-sd)
   if(SUNSTONE_A733_OS_SD_WRITE)
     set_source_files_properties("${SUNSTONE_SOURCE_ROOT}/apps/ssh-shell/main.c" PROPERTIES COMPILE_DEFINITIONS SSH_SHELL_FILES=1)
+    list(APPEND ssh_shell_libraries sunstone-a733-os-storage)
   endif()
   add_sunstone_application(ssh-shell
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/ssh-shell/main.c"
-    LIBRARIES sunstone-a733-os-ssh sunstone-a733-os-sd)
+    LIBRARIES ${ssh_shell_libraries})
   add_sunstone_image(sunstone-a733-os-ssh-shell LIFETIME ${os_lifetime} APPLICATION ssh-shell)
   target_sources(sunstone-a733-os-ssh-shell PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/os/core_load.c")
 elseif(SUNSTONE_APPLICATION STREQUAL "large-region-test")
@@ -334,6 +336,16 @@ elseif(SUNSTONE_APPLICATION STREQUAL "storage-write-test")
             "${SUNSTONE_SOURCE_ROOT}/apps/storage-write-test/sha256_ce.S"
             "${SUNSTONE_SOURCE_ROOT}/drivers/storage/fat32_rw.c")
   add_sunstone_image(sunstone-a733-os-storage-write-test LIFETIME ${os_lifetime} APPLICATION storage-write)
+elseif(SUNSTONE_APPLICATION STREQUAL "storage-check")
+  # The storage service as an application without a network sees it (apps/storage-check/main.c): a boot count on the
+  # card, read and rewritten each session. Write-capable, so the runner needs the coordinator's approval record.
+  if(NOT SUNSTONE_A733_OS_SD_WRITE)
+    message(FATAL_ERROR "storage-check needs -DSUNSTONE_A733_OS_SD_WRITE=ON")
+  endif()
+  add_sunstone_application(storage-check
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/storage-check/main.c"
+    LIBRARIES sunstone-a733-os-storage)
+  add_sunstone_image(sunstone-a733-os-storage-check LIFETIME ${os_lifetime} APPLICATION storage-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "storage-fs-test")
   # Qualifies the SDK file API (include/sunstone_fs.h) on the card; write-capable like storage-write-test, so the runner needs
   # the coordinator's approval record for its bounds.

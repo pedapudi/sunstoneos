@@ -240,21 +240,16 @@ const struct board_radio_profile *os_radio_profile(void);
  * terminal result through this observer. It starts no shutdown of its own. */
 struct board_radio;
 void os_radio_scan_step(struct board_radio *,int result);
-/* The association stage's unqualified CE entropy (apps/os/ce_probe.c). */
+#endif
+/* The CE owner's unqualified entropy reservoir (apps/os/ce.c), in every image. want: once per consumer task, which the
+ * owner notifies after each refill and on a failure; the first call starts the bring-up. 1 registered, 0 not (no owner
+ * yet, or no free slot). ready: the reservoir holds at least 128 bytes. bytes: all or nothing, from any task. */
 void os_ce_irq(void);
-void os_ce_entropy_begin(void);
-void os_ce_entropy_step(void);
+int os_ce_entropy_want(TaskHandle_t waiter);
 int os_ce_entropy_ready(void);
-int os_ce_entropy_prepare(uint64_t *until);
-int os_ce_entropy_waiting(void);
-void os_ce_entropy_note_wake(int deadline_expired);
-void os_ce_entropy_stats(unsigned *blocks,unsigned *irqs,unsigned *wait_wakes,unsigned *wait_deadline_wakes);
 int os_ce_entropy_failed(void);
 int os_ce_entropy_bytes(void *,uint8_t *,size_t);
-void os_ce_entropy_wipe(void);
-/* The CE's retirement in the association stage's return: 1 retired, 0 pending, negative retained (apps/os/ce_probe.c). */
-int os_ce_retire_step(uint64_t deadline_us);
-#endif
+void os_ce_entropy_stats(unsigned *blocks,unsigned *irqs,unsigned *wait_wakes,unsigned *wait_deadline_wakes);
 /* The board's radio, for the OS services that serve its module's clients (apps/os/main.patch). */
 struct board_radio;
 struct board_radio *os_board_radio(void);
@@ -294,6 +289,9 @@ int board_service_deadline_register(unsigned);
  * An alarm may mature normally; the owner must then check the device and
  * report real progress within its service window and this absolute budget. */
 int board_service_blocked_until(unsigned,uint64_t);
+/* The certificate of a wait that ends at its first argument's time: that end plus the service's window, within the
+ * second argument (the caller's own hard cutoff; UINT64_MAX for none) and the session (apps/os/services.c). */
+int board_service_blocked_wait(unsigned,uint64_t,uint64_t);
 void os_usb0_notify(void);
 int os_application_finished(void);
 int os_application_succeeded(void);

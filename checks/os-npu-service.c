@@ -120,6 +120,9 @@ int board_service_blocked_until(unsigned service,uint64_t until)
     assert(sunstone_deadline_owner_record(npu.client,&record)&&!record.armed&&!record.failed);
     return 1;
 }
+/* As apps/os/services.c: the wait's end plus the NPU row's 5 s window, within the caller's cutoff. */
+int board_service_blocked_wait(unsigned service,uint64_t until,uint64_t cutoff)
+{const uint64_t limit=until>UINT64_MAX-5000000u?UINT64_MAX:until+5000000u;return board_service_blocked_until(service,limit<cutoff?limit:cutoff);}
 uint32_t board_live_refusal(void) { return live_value ? 0 : UINT32_C(1) << 28; }
 static unsigned board_failures;
 static uint32_t first_site, first_value, first_caller;

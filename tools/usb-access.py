@@ -60,7 +60,13 @@ def selected_port(port=None):
     return os.environ.get("SUNSTONE_USB_PORT") if port is None else port
 
 
-def discover(port=None):
+# bcdDevice tells the boot ROM's FEL device from an OS image's USB0 device, which keeps the ROM's IDs so that the
+# access rule below grants it too (apps/board/usb0_service.h USB0_BCD; tools/usb0_console.py).
+ROM_REVISION, OS_REVISION = "02b3", "0100"
+
+
+def discover(port=None, revision=ROM_REVISION):
+    """The one 1f3a:efe8 device with this bcdDevice: the FEL device unless REVISION names the OS device."""
     port = selected_port(port)
     if port is not None:
         board_lock_path(port)  # Validate before resolving any sysfs path.
@@ -68,8 +74,8 @@ def discover(port=None):
     for device in ([SYS_USB / port] if port is not None else SYS_USB.iterdir()):
         try:
             ids = tuple((device / key).read_text().strip()
-                        for key in ("idVendor", "idProduct"))
-            if ids == ("1f3a", "efe8"):
+                        for key in ("idVendor", "idProduct", "bcdDevice"))
+            if ids == ("1f3a", "efe8", revision):
                 bus = int((device / "busnum").read_text())
                 number = int((device / "devnum").read_text())
                 matches.append(DEV_USB / f"{bus:03}/{number:03}")
@@ -81,7 +87,7 @@ def discover(port=None):
                 continue
             raise
     if len(matches) != 1:
-        raise ValueError(f"Expected one FEL device{' on port ' + port if port else '; select --port when multiple boards are attached'}; found {len(matches)}.")
+        raise ValueError(f"Expected one {'FEL' if revision == ROM_REVISION else 'OS USB0'} device{' on port ' + port if port else '; select --port when multiple boards are attached'}; found {len(matches)}.")
     return matches[0]
 
 
@@ -367,7 +373,7 @@ def require_rom(node):
             raise ValueError("This USB instance failed to recover; its cached ROM descriptor "
                              "does not prove FEL is running. " + blocked["reason"])
     device = target(node)
-    if (device / "bcdDevice").read_text().strip() != "02b3":
+    if (device / "bcdDevice").read_text().strip() != ROM_REVISION:
         raise ValueError("USB device is not the verified A733 ROM service; do not send FEL requests.")
 
 
