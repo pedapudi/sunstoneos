@@ -303,7 +303,6 @@ for profile in ('ret-gpu', 'ret-ssh-shell', 'ret-latency', 'ret-vdec', 'ret-h264
 BUNDLES = {
     'opp33': ['--bundle', '33'],
     'opp33-dcdc3': ['--bundle', '33', '--cpu-return-dcdc3-800'],
-    'storage-read-returning': {'builder': 'apps/storage-read-returning/build.py', 'args': []},
 }
 
 

@@ -77,20 +77,9 @@ def main():
         with patch.object(sys, 'argv', ['fixture.py', str(destination), '--ffmpeg', 'unused-ffmpeg']):
             fixture.main()
     refuses('h264-fixture', fixture_prepare)
-    returning = module('artifact_storage_read_input', 'tools/storage-read-returning.py')
-    returning_input = args.output / 'returning-input.bin'
-    returning_input.write_bytes(b'version-one-input')
-    try:
-        returning.main(['input', '--config', str(args.output / 'unused-config.json'),
-                        '--output', str(returning_input)])
-    except FileExistsError:
-        assert returning_input.read_bytes() == b'version-one-input'
-        cases['returning-input'] = {'passed': True}
-    else:
-        raise AssertionError('Returning read input reused an existing artifact filename.')
     (args.output / 'results.json').write_text(json.dumps(cases, indent=2) + '\n')
     assert all(row['passed'] for row in cases.values()), cases
-    print('PASS: eleven artifact producers refuse stale outputs and preserve version one without redirection.')
+    print('PASS: ten artifact producers refuse stale outputs and preserve version one without redirection.')
 
 
 if __name__ == '__main__':
