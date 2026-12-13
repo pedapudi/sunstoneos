@@ -156,6 +156,7 @@ int os_radio_quiesce_poll(struct board_radio *r,int result)
     return 1;
 }
 #ifdef SUNSTONE_A733_RADIO_IRQ
+uint64_t board_runtime_deadline_us(void);
 static unsigned radio_wait_registered[2];
 void os_radio_irq(void){board_radio_irq(os_board_radio());}
 static int radio_blocked_until(unsigned service,unsigned index,uint64_t until)
@@ -165,7 +166,13 @@ static int radio_blocked_until(unsigned service,unsigned index,uint64_t until)
         if(!board_service_deadline_register(service))return 0;
         radio_wait_registered[index-5]=1;
     }
-    return board_service_blocked_until(service,until);
+    /* The certificate is the supervisor's operation cutoff (apps/os/services.c services_state): past it, a service that
+     * has not reported is stale at once. A wait that ends at until leaves the owner to wake and report after it, so the
+     * cutoff is until plus the service's reporting window (os_services), inside the runtime. A cutoff equal to until
+     * made every expiring wait stale until the owner's next report: resident runs 1797185989290152909-59eef3f7 and
+     * 1797186464093981957-8017fdc1 (main) stopped there during the module's bring-up. */
+    const uint64_t window=os_services[service].window_us,end=board_runtime_deadline_us();
+    return board_service_blocked_until(service,until<end&&window<end-until?until+window:end);
 }
 int os_radio_owner_blocked_until(uint64_t until)
 {return radio_blocked_until(OS_SERVICE_RADIO,5,until);}

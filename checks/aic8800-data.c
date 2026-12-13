@@ -400,8 +400,10 @@ int main(int argc,char **argv)
         for(unsigned i=0;i<400&&transport.state!=AIC8800_TRANSPORT_FAULT;++i)step();
         assert(raw_log.count==1&&raw_log.last_id==0x1805);
         assert(wifi.station_event.kind==AIC8800_WIFI_DISCONNECTION);
-        assert(data.error==AIC8800_DATA_LINK_ERROR&&data.result.bus_transferred);retained_fault();
-        puts("AIC data: unsolicited disconnect retains the raw and parsed event during uncertain EAPOL TX");return 0;
+        /* The handshake that sent the frame failed with the link (aic8800_supplicant_fail): the frame is discarded as an
+         * ordinary one is, and the transport stays up for recovery. */
+        assert(data.state==AIC8800_DATA_IDLE&&data.result.expired&&transport.state!=AIC8800_TRANSPORT_FAULT);
+        puts("AIC data: unsolicited disconnect keeps the raw and parsed event and discards the EAPOL frame awaiting its confirmation");return 0;
     }
     checkpoint(1);frame(0);assert(!aic8800_transport_authorize_open_data(&transport,5));
     assert(!aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
@@ -457,7 +459,9 @@ int main(int argc,char **argv)
     wifi.link=AIC8800_WIFI_LINK_UNRESOLVED;step();assert(!data.open_authority&&data.state==AIC8800_DATA_IDLE);
 
     checkpoint(1);frame(1);assert(aic8800_transport_send_data(&transport,ethernet,18,m.now+2000));
-    bus_done();wifi.link=AIC8800_WIFI_LINK_DOWN;step();assert(data.state==AIC8800_DATA_FAULT&&data.result.bus_transferred);retained_fault();
+    /* An EAPOL frame awaiting its confirmation when the link goes down is discarded: its handshake has failed. */
+    bus_done();wifi.link=AIC8800_WIFI_LINK_DOWN;step();
+    assert(data.state==AIC8800_DATA_IDLE&&data.result.expired&&transport.state!=AIC8800_TRANSPORT_FAULT);
     checkpoint(1);frame(1);assert(aic8800_transport_send_data(&transport,ethernet,18,m.now+2000));
     uncertain_write=1;for(unsigned i=0;i<500&&transport.state!=AIC8800_TRANSPORT_FAULT;++i)step();
     assert(data.state==AIC8800_DATA_FAULT&&!data.result.bus_transferred&&data.request[2]==1);retained_fault();

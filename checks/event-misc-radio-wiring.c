@@ -87,6 +87,8 @@ static int board_service_blocked_until(unsigned service,uint64_t until){assert(u
 static void *os_board_radio(void){return &radio;}
 static unsigned irq_calls;
 static void board_radio_irq(void *r){assert(r==&radio);++irq_calls;}
+/* The services' reporting windows (os-services.h): a certificate runs to the wait's end plus the window. */
+static const struct {const char *name;uint64_t window_us;} os_services[7]={[5]={"radio",1000000},[6]={"network",1000000}};
 #include "radio-shims.inc"
 static void owner(void *unused)
 {

@@ -74,11 +74,34 @@ static void *h_virt(void *c, uint64_t phys)
         }
     }
 }
+/* The conversion runs with the lock released, as another core's request would find the ledger: the chunk being converted is
+ * claimed, so a request for it is refused, a request elsewhere is served, and the ledger is consistent. */
+static unsigned converting_requests;
+static void convert_hook_extra(uint64_t chunk)
+{
+    static int inside;
+    if (inside) return;
+    inside = 1;
+    ++converting_requests;
+    struct umem_buf b;
+    struct umem_request pin = {.bytes = UMEM_PAGE, .owner = 9, .policy = UMEM_NC, .flags = UMEM_AT | UMEM_NO_CONVERT | UMEM_RAW, .base = chunk};
+    CHECK(umem_alloc(&ledger, &pin, &b) != UMEM_OK, "a chunk under conversion is not allocatable", chunk, 0);
+    CHECK(umem_check(&ledger) == 0, "consistent during a conversion", umem_check(&ledger), 0);
+    struct umem_request other = {.bytes = UMEM_PAGE, .owner = 9, .policy = UMEM_WB, .flags = UMEM_RAW};
+    const int served = umem_alloc(&ledger, &other, &b);      /* a case may have left no spare cells: then it is refused whole */
+    CHECK(umem_check(&ledger) == 0, "consistent after a request during a conversion", umem_check(&ledger), served);
+    if (served == UMEM_OK) {
+        CHECK(b.base < chunk || b.base >= chunk + UMEM_CHUNK, "the claimed chunk was handed out", b.base, chunk);
+        CHECK(umem_free(&ledger, &b) == UMEM_OK, "free during a conversion", chunk, 0);
+    }
+    inside = 0;
+}
 static int h_convert(void *c, uint64_t chunk, unsigned policy)
 {
     (void)c;
     ++converts;
-    CHECK(locks == 1, "convert outside the lock", 0, 0);
+    CHECK(locks == 0, "convert under the lock", locks, 0);
+    convert_hook_extra(chunk);
     CHECK(!(chunk & (UMEM_CHUNK - 1)) && chunk >= LOW && chunk < DRAM_END, "convert chunk", chunk, 0);
     for (uint64_t p = (chunk - DRAM_BASE) / UMEM_PAGE; p < (chunk - DRAM_BASE + UMEM_CHUNK) / UMEM_PAGE; ++p)
         CHECK(!page_owner[p], "converted chunk holds an allocated page", chunk, p);

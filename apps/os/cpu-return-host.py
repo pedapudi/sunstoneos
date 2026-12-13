@@ -365,8 +365,8 @@ def decode_record(copied, p, result, record, evidence):
 def decode_rails(raw):
     """The clock owner's last confirmed PMIC readbacks; zero means unread.
 
-    These readings precede the external helper's rail normalization. START
-    can close before any inspection and reports both rails as unread.
+    These readings follow the owner's close, which settles every granted rail,
+    and precede the external helper's rail normalization.
     """
     dcdc5, dcdc3 = struct.unpack('<2I', raw)
     return {'dcdc5_uv': dcdc5 or None, 'dcdc3_uv': dcdc3 or None,

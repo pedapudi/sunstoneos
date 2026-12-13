@@ -635,9 +635,10 @@ firmware bus-time lower bound is 0.242 s, versus 46.689 s at one bit and 400 kHz
 ([firmware budget](board-radio.md)). Actual startup latency remains unmeasured.
 The resident radio build
 replaces the bounds with [radio_profile.c](../apps/os/radio_profile.c):
-bootstrap 120 s and startup 130 s after the session start, and the session's
-unbounded lifetime for the radio and its client. These offsets are
-configuration, not a board measurement. A listener then waits for its peer
+bootstrap 120 s after the session start, and the session's unbounded
+lifetime for the radio, its station (the startup deadline, 130 s until
+2026-12-13) and its client. The bootstrap offset is configuration, not a board
+measurement. A listener then waits for its peer
 for the life of the session.
 
 A resident slot needs the radio profile and firmware span as a third asset at

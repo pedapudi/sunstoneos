@@ -224,7 +224,7 @@
 +        if(os_bluetooth_poll)os_bluetooth_poll();
 +        if(parked&&(!os_headset_quiesce_pending||!os_headset_quiesce_pending())&&
 +           (!os_bluetooth_closed||os_bluetooth_closed()))PARK(board_radio_trail(&radio));
-+        /* A failed radio stops reporting, so the resident watchdog resets the board; a guard refusal changed nothing and keeps reporting. */
++        /* A failed radio stops reporting, so the resident watchdog resets the board; a failure that left nothing powered (a guard refusal or a completed failure shutdown) keeps reporting, as the network client does. */
 +        if(atomic_load_explicit(&board.radio_result,memory_order_acquire)!=3||a733_radio_platform_clean(&radio.platform))BOARD_PROGRESS(OS_SERVICE_RADIO);
 +#ifdef SUNSTONE_A733_RADIO_IRQ
 +        uint64_t until=board_runtime_deadline_us();
@@ -290,8 +290,8 @@
          }
 +radio_client_wait:
 +        if(os_radio_quiesce_requested())PARK(board_radio_trail(&radio));
-+        if(board_live(NULL)&&atomic_load_explicit(&board.radio_result,memory_order_acquire)!=3)
-+            BOARD_PROGRESS(OS_SERVICE_NETWORK);
++        if(board_live(NULL)&&(atomic_load_explicit(&board.radio_result,memory_order_acquire)!=3||
++           a733_radio_platform_clean(&radio.platform)))BOARD_PROGRESS(OS_SERVICE_NETWORK);
 +#ifdef SUNSTONE_A733_RADIO_IRQ
 +        int waited=board_radio_client_wait(&radio);
 +        if(waited<0){

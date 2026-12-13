@@ -326,34 +326,67 @@ static int chunk_index(const struct umem *u, uint64_t addr, uint64_t *index)
     return 1;
 }
 
-/* Make every chunk of [lo, hi) carry `policy`. Each chunk that differs must lie in a free extent. */
+/* Make every chunk of [lo, hi) carry `policy`. Each chunk that differs must lie in a free extent.
+ *
+ * The conversion of a chunk is 32,768 cache operations and a broadcast translation invalidate (umem_policy_convert), far
+ * longer than the kernel's masking budget, and it needs nothing of the ledger: the chunk is free, so no device and no task
+ * uses it, and once it is carved out of the free lists no other request can reach it. So the chunks are claimed under the
+ * lock, converted with the lock released, and filed again under the lock. The caller must hold the ledger's lock once and no
+ * enclosing critical section, or the release changes nothing. Requests that run meanwhile see only the chunks left free. */
 static int convert_range(struct umem *u, uint64_t lo, uint64_t hi, unsigned policy)
 {
+    C *claimed = 0, **tail = &claimed;      /* the claimed chunks in address order, chained through e.next */
+    int r = UMEM_OK;
     for (uint64_t c = lo; c < hi; c += UMEM_CHUNK) {
         uint64_t index;
-        if (!chunk_index(u, c, &index)) return UMEM_NO_SPACE;
+        if (!chunk_index(u, c, &index)) { r = UMEM_NO_SPACE; break; }
         if (u->chunk_policy[index] == policy) continue;
-        int r = ensure(u, 4);
-        if (r) return r;
+        r = ensure(u, 4);
+        if (r) break;
         C *f = tree_floor(u, c);
-        if (!f || !(f->e.flags & E_FREE) || f->e.base + f->e.bytes < c + UMEM_CHUNK || f->e.policy == policy)
-            return UMEM_NO_SPACE;
-        const uint8_t old = f->e.policy;
-        C *x = carve(u, f, c, UMEM_CHUNK);
-        uint64_t dirty = x->e.flags & E_DIRTY;
-        const uint16_t last = x->e.last_owner;
-        r = u->hooks.convert_chunk ? SS_STACK_CALL(umem_hooks.convert_chunk, u->hooks.convert_chunk)(u->hooks.ctx, c, policy) : UMEM_HW;
-        if (r) {
-            x->e.policy = old;
-            release_extent(u, x, dirty, last);
-            return UMEM_HW;
+        if (!f || !(f->e.flags & E_FREE) || f->e.base + f->e.bytes < c + UMEM_CHUNK || f->e.policy == policy) {
+            r = UMEM_NO_SPACE;
+            break;
         }
-        u->chunk_policy[index] = (uint8_t)policy;
-        x->e.policy = (uint8_t)policy;
-        release_extent(u, x, 0, last);       /* the conversion invalidated the chunk */
-        (void)dirty;
+        C *x = claim(u, f, c, UMEM_CHUNK, UMEM_OWNER_KERNEL);   /* an allocated extent until filed; keeps its old policy */
+        *tail = x;
+        tail = &x->e.next;
     }
-    return UMEM_OK;
+    C *failed = 0;
+    const int released = claimed && !r;
+    if (released) {
+        const unsigned exact_first = u->exact_first;   /* the field belongs to the request in progress */
+        totals_changed(u);
+        unlock(u);
+        for (C *x = claimed; x; x = x->e.next)
+            if (u->hooks.convert_chunk ?
+                SS_STACK_CALL(umem_hooks.convert_chunk, u->hooks.convert_chunk)(u->hooks.ctx, x->e.base, policy) : UMEM_HW) {
+                failed = x;
+                break;
+            }
+        lock(u);
+        u->exact_first = exact_first;
+    }
+    /* File every claimed chunk: those before a refusal carry the new policy, the others keep their old one. */
+    int converted = !r;
+    for (C *x = claimed, *next; x; x = next) {
+        next = x->e.next;
+        x->e.next = 0;
+        x->e.generation = 0;
+        if (x == failed) converted = 0;
+        const uint16_t last = x->e.last_owner;
+        if (converted) {
+            uint64_t index;
+            (void)chunk_index(u, x->e.base, &index);
+            u->chunk_policy[index] = (uint8_t)policy;
+            x->e.policy = (uint8_t)policy;
+            release_extent(u, x, 0, last);        /* the conversion invalidated the chunk */
+        } else {
+            release_extent(u, x, x->e.flags & E_DIRTY, last);
+        }
+    }
+    if (released) totals_changed(u);        /* the totals published before the release no longer hold */
+    return failed ? UMEM_HW : r;
 }
 
 /* ---- allocation ---- */
@@ -380,6 +413,8 @@ static int alloc_locked(struct umem *u, uint64_t bytes, uint64_t align, const st
         lo = cs & ~(UMEM_CHUNK - 1);
         hi = align_up(cs + bytes, UMEM_CHUNK);
         int r = convert_range(u, lo, hi, policy);
+        /* Other requests ran while the lock was released: they may have used the spare cells that the claim needs. */
+        if (!r) r = ensure(u, 2);
         if (r) return r;
     }
     if (!f) return UMEM_NO_SPACE;

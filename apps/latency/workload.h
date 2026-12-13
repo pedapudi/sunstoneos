@@ -19,6 +19,12 @@
 #else
 #define LATENCY_NPU_LIMIT 0U
 #endif
+#ifdef SUNSTONE_LATENCY_NC
+#include "nc.h"
+#define LATENCY_NC_LIMIT 4096U
+#else
+#define LATENCY_NC_LIMIT 0U
+#endif
 #ifdef SUNSTONE_LATENCY_CAUSE
 #include "latency_cause.h"
 #include "cause-ping.h"
@@ -29,7 +35,7 @@
 /* The result size a session must grant (--result-bytes of tools/session.py): the traced
  * and control profiles 131072 bytes and the cause profile 147456.
  * Each cause section adds its own allowance: service cycles 32768, band
- * probes 4096, wake segments 65536 and the NPU load 4096. */
+ * probes 4096, wake segments 65536, the NPU load 4096 and the non-cacheable allocation load 4096. */
 #ifdef SUNSTONE_LATENCY_CAUSE
 #ifdef SUNSTONE_LATENCY_SERVICE_CYCLES
 #define LATENCY_SERVICE_LIMIT 32768U
@@ -46,7 +52,7 @@
 #else
 #define LATENCY_WAKE_LIMIT 0U
 #endif
-#define LATENCY_RESULT_LIMIT (147456U + LATENCY_SERVICE_LIMIT + LATENCY_BAND_LIMIT + LATENCY_WAKE_LIMIT + LATENCY_NPU_LIMIT)
+#define LATENCY_RESULT_LIMIT (147456U + LATENCY_SERVICE_LIMIT + LATENCY_BAND_LIMIT + LATENCY_WAKE_LIMIT + LATENCY_NPU_LIMIT + LATENCY_NC_LIMIT)
 #else
 #define LATENCY_RESULT_LIMIT 131072U
 #endif
@@ -162,6 +168,11 @@ struct latency_result {
     struct latency_npu_report npu __attribute__((aligned(64)));
     uint64_t npu_footer[8] __attribute__((aligned(64)));
 #endif
+#ifdef SUNSTONE_LATENCY_NC
+    /* The non-cacheable allocation section, after every other, with its own footer. */
+    struct latency_nc_report nc __attribute__((aligned(64)));
+    uint64_t nc_footer[8] __attribute__((aligned(64)));
+#endif
 };
 _Static_assert(offsetof(struct latency_result, core) == 320 &&
     offsetof(struct latency_result, phases) == 5440 &&
@@ -228,7 +239,13 @@ _Static_assert(offsetof(struct latency_result, npu) == LATENCY_WAKE_END, "NPU se
 #else
 #define LATENCY_NPU_END LATENCY_WAKE_END
 #endif
-_Static_assert(LATENCY_NPU_END == sizeof(struct latency_result) && sizeof(struct latency_result) <= LATENCY_RESULT_LIMIT,
+#ifdef SUNSTONE_LATENCY_NC
+_Static_assert(offsetof(struct latency_result, nc) == LATENCY_NPU_END, "non-cacheable allocation section follows the footer before it");
+#define LATENCY_NC_END (offsetof(struct latency_result, nc_footer) + 64)
+#else
+#define LATENCY_NC_END LATENCY_NPU_END
+#endif
+_Static_assert(LATENCY_NC_END == sizeof(struct latency_result) && sizeof(struct latency_result) <= LATENCY_RESULT_LIMIT,
     "the cause sections end the result and fit the declared result region");
 #endif
 

@@ -762,6 +762,9 @@ void latency_workload_init(void)
 #ifdef SUNSTONE_LATENCY_NPU
     latency_npu_init();
 #endif
+#ifdef SUNSTONE_LATENCY_NC
+    latency_nc_init();
+#endif
 #ifdef SUNSTONE_LATENCY_BAND_SWITCH
     for (unsigned i = 0; i < LATENCY_BAND_PROBES; ++i) {
         probe_task[i] = ss_task_create_static_affinity_set(probe_worker, "latency-band-probe", 1024,
@@ -832,6 +835,9 @@ void latency_workload_run(struct latency_result *out)
         if (on && !next_on) npu_off(&npu_report.runs[1]);
     }
 #else
+#ifdef SUNSTONE_LATENCY_NC
+    latency_nc_start();
+#endif
     atomic_store_explicit(&phase, BUSY, memory_order_release);
     start_own();
 #endif
@@ -847,6 +853,17 @@ void latency_workload_run(struct latency_result *out)
     if (SUNSTONE_LATENCY_CONTROL_MODE == LATENCY_CONTROL_BUSY) qualify_control();
 #endif
     ss_latency_phase_set(SS_LAT_PHASE_NONE);
+#ifdef SUNSTONE_LATENCY_NC
+    /* The buffers go back after the measured phases: the task finishes its last acquire and releases them. */
+    {
+        latency_nc_stop();
+        const uint64_t waiting = ss_latency_now();
+        while (!latency_nc_done()) {
+            if (ss_latency_now() - waiting > ss_latency_counter_frequency()) ss_fail_value(LATENCY_NC_FAIL_STOP, 0);
+            wait_tick();
+        }
+    }
+#endif
     /* Measurement is complete. Stop background traffic before draining the
      * modeled DMA client; completion IRQs remain enabled throughout cleanup. */
     atomic_store_explicit(&stop_load, 1, memory_order_release);
@@ -991,5 +1008,14 @@ void latency_workload_run(struct latency_result *out)
     const uint64_t npu_footer[8] = {LATENCY_NPU_FOOTER_MAGIC, LATENCY_NPU_VERSION, sizeof(*out),
         offsetof(struct latency_result, npu), sizeof(out->npu), 0, 0, 0};
     for (unsigned word = 0; word < 8; ++word) out->npu_footer[word] = npu_footer[word];
+#endif
+#ifdef SUNSTONE_LATENCY_NC
+    /* Last, after every other section. */
+    struct latency_nc_report nc;
+    latency_nc_setup(&nc);
+    out->nc = nc;
+    const uint64_t nc_footer[8] = {LATENCY_NC_FOOTER_MAGIC, LATENCY_NC_VERSION, sizeof(*out),
+        offsetof(struct latency_result, nc), sizeof(out->nc), 0, 0, 0};
+    for (unsigned word = 0; word < 8; ++word) out->nc_footer[word] = nc_footer[word];
 #endif
 }

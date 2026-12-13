@@ -268,7 +268,7 @@ static enum a733_perf_reason admit(void *v,unsigned blocks,unsigned cpu)
         return A733_PERF_THERMAL;
     /* Reserve restores for the three domains and a CPU-B bridge when the
      * saved CPU-L rate cannot admit the fast CPU-B minimum DSU rate. */
-    if(cpu && perf.cpu->changes<cpu+A733_CPU_DOMAINS+1u+perf.cpu->reserve_close)return A733_PERF_BUDGET;
+    if(cpu && perf.cpu->changes<cpu+A733_CPU_DOMAINS+1u)return A733_PERF_BUDGET;
     if((blocks&A733_PERF_BIT(A733_PERF_NPU)) && !os_npu_perf_ready())return A733_PERF_NOT_READY;
 #ifdef SUNSTONE_A733_OS_GPU
     if((blocks&A733_PERF_BIT(A733_PERF_GPU)) && !os_gpu_perf_ready())return A733_PERF_NOT_READY;
@@ -323,7 +323,9 @@ int os_perf_step(struct a733_cpu_clock *cpu,const struct a733_thermal_policy *po
         (void)a733_perf_init(&perf.engine,cpu->report.sid_word,owned,&ops,&perf);
     }
     const unsigned level=a733_thermal_policy_level(policy);
-    perf.cpu_busy=burst==A733_CPU_CLOCK_PENDING || burst==A733_CPU_CLOCK_BUSY;
+    /* A closing driver counts as busy for good: a readback pass then releases its shared rail lease at once and
+     * admission refuses every command, so the close's exclusive rail lease is never held off by this service. */
+    perf.cpu_busy=cpu->closing || burst==A733_CPU_CLOCK_PENDING || burst==A733_CPU_CLOCK_BUSY;
     if((level!=perf.thermal_level || (!perf.cpu_pending && burst!=A733_CPU_CLOCK_READY)) &&
        (perf.engine.record.read_ok || (perf.engine.phase && !perf.cancelled))) {
         perf.engine.record.read_ok=0;perf.engine.record.mode=A733_PERF_UNKNOWN;

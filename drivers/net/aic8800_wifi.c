@@ -492,8 +492,10 @@ enum aic8800_codec_result aic8800_wifi_response(struct aic8800_wifi *w,const voi
     }
     if(w->phase==SCAN&&r->message_id==0x1001) {
         if(r->parameter_bytes<3){aic8800_wifi_stop(w,owner,AIC8800_WIFI_MESSAGE_ERROR);return AIC8800_CODEC_MALFORMED;}
+        /* A nonzero status ends the scan with the results it reported, as in the reference (rwnx_msg_rx.c
+         * rwnx_rx_scanu_start_cfm completes the scan unaborted whatever the status); the summary keeps it. */
         completed(w);w->summary.status=r->parameters[1];w->summary.reported_results=r->parameters[2];w->scan_done=1;
-        if(w->summary.status)aic8800_wifi_stop(w,owner,AIC8800_WIFI_STATUS_ERROR);else finish_scan(w);
+        finish_scan(w);
         return AIC8800_CODEC_OK;
     }
     /* The bytes read below: a confirmation is longer only by fields or padding this driver does not use
