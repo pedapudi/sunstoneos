@@ -228,6 +228,17 @@ def differences(traces, reference, labels):
                 resident_expected = dict(expected[name], result=[
                     [offset, size, hex(int(value, 16) + 24) if offset == 64 else value]
                     for offset, size, value in expected[name]['result']])
+                if name.startswith('stop-6-'):
+                    # Status 6 is the resident stop routine's reset ending (apps/os/boot.patch resident_reset): it reads
+                    # the ROM redirect words (zero here, so none is cleared), disarms WDT0 and writes WDT_SRST_REG, where
+                    # the board resets. The rest of the trace is the reference's.
+                    reset = {'stop': 'system-reset',
+                             'mmio': [['store', '0x2050014', 4, '0x16aa0000'], ['store', '0x2050008', 4, '0x16aa0001']],
+                             'mmio_loads': [['load', '0x70501c0', 4], ['load', '0x70501c4', 4], ['load', '0x70501d4', 4]]}
+                    if {k: stripped.get(k) for k in reset} != reset:
+                        found.append((label, name, 'resident reset ending differs', stripped))
+                    stripped = {k: v for k, v in stripped.items() if k not in reset}
+                    resident_expected = {k: v for k, v in resident_expected.items() if k not in reset}
                 if stripped != resident_expected:
                     found.append((label, name, stripped, resident_expected))
                 stores = {int(x[1], 16): int(x[3], 16) for x in got['mmio'] if rtc(x)}
