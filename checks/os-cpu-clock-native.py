@@ -230,8 +230,8 @@ steps.command('link-owner-' + hashlib.sha256(owner_obj.read_bytes() + policy_obj
 owner_image = Image(owner_elf)
 for mode, name in enumerate(('both-clusters-big-little-dsu-then-follow-without-perf', 'no-grant-read-only',
                                'retained-request-not-ready', 'perf-service-failure-recorded',
-                               'return-settles-rails-left-by-expired-raises', 'return-keeps-the-readback-of-an-expired-settle',
-                               'return-lowers-cpu-b-then-settles')):
+                               'close-settles-rails-left-by-expired-raises', 'close-fails-on-an-expired-settle',
+                               'close-lowers-cpu-b-then-settles', 'stop-in-start-closes-without-inspecting')):
     cpu = harness_machine()
     cpu.mem_map(0x41000000, 0x400000)
     cpu.mem_map(0x200000, 0x10000)
