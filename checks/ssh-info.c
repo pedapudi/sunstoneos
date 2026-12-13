@@ -40,7 +40,7 @@ int __wrap_ss_obs_schema(struct ss_obs_reader *reader, struct ss_obs_buf *buf)
 #define COUNT(a) (sizeof(a) / sizeof(*(a)))
 struct ssh_cmd {
     uint64_t state[4], now, wake;
-    bool interrupted;
+    bool interrupted, local;
     unsigned argc;
     const char **argv;
     size_t used;
@@ -52,6 +52,7 @@ uint64_t ssh_cmd_refresh_us(const struct ssh_cmd *cmd) { (void)cmd; return 10; }
 void ssh_cmd_wake_at(struct ssh_cmd *cmd, uint64_t deadline) { cmd->wake = deadline; }
 bool ssh_cmd_interrupted(const struct ssh_cmd *cmd) { return cmd->interrupted; }
 int ssh_cmd_argc(const struct ssh_cmd *cmd) { return (int)cmd->argc; }
+bool ssh_cmd_local(const struct ssh_cmd *cmd) { return cmd->local; }
 const char *ssh_cmd_arg(const struct ssh_cmd *cmd, int i)
 {
     return (unsigned)i < cmd->argc ? cmd->argv[i] : NULL;
@@ -367,6 +368,11 @@ static void logging(void)
     run(&cmd,0);
     assert(strstr(cmd.output,"before readers\n") && strstr(cmd.output,"core=7 seq=0 overwritten=1\n"));
     assert(strstr(cmd.output,"\\x0aZZ") && strlen(cmd.output)>sizeof payload);
+    /* The follower belongs to the SSH service: the USB0 console's local channel is refused it. */
+    cmd=COMMAND("log","-f");
+    cmd.local=true;
+    run(&cmd,2);
+    assert(strstr(cmd.output,"log -f follows over SSH only\n") && !armed);
     cmd=COMMAND("log","-f");
     until_asleep(&cmd);
     size_t start=cmd.used;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""List SunstoneOS boards on the LAN or start an interactive bench login."""
+"""List SunstoneOS boards on the LAN, start an interactive bench login, or run a command over USB0."""
 import argparse
 from contextlib import contextmanager
 import fcntl
@@ -199,6 +199,29 @@ def ssh(args):
     os.execvp(command[0], command)
 
 
+def usb_run(args):
+    """Run one command on the OS over USB0 under the port's board lock (tools/usb0_console.py). A runner that holds the
+    lock, such as a board.py run, makes this refuse; the two never share the device."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('sunstone_usb_access', ROOT / 'tools/usb-access.py')
+    access = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(access)
+    sys.path.insert(0, str(ROOT / 'tools'))
+    import usb0_console
+    node = access.discover(args.port, revision=access.OS_REVISION)
+    out = sys.stdout.buffer
+    try:
+        with access.board_lock(node) as node:
+            status, _ = usb0_console.run(node, args.command, args.timeout, output=lambda data: (out.write(data), out.flush()))
+    except BlockingIOError as error:
+        raise ValueError(f'{error.strerror}; a board run holds the port, so try again when it ends') from None
+    except usb0_console.Refused as error:
+        raise ValueError(f'the OS refused the command: {error}') from None
+    except TimeoutError as error:
+        raise ValueError(str(error)) from None
+    return status
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest='action', required=True)
@@ -222,19 +245,27 @@ def main(argv=None):
     login.add_argument('--image', type=Path, help='use a built returning ssh-shell ELF')
     login.add_argument('--state', type=Path, help='use this saved board runner capture for offline admission')
     login.set_defaults(action=ssh)
+    over_usb = sub.add_parser('usb', help='talk to a running OS over USB0')
+    over_usb.add_argument('--port', choices=PORTS, help='USB port of the board (default: the only OS device attached)')
+    usb_actions = over_usb.add_subparsers(dest='usb_action', required=True)
+    run = usb_actions.add_parser('run', help='run one shell command, such as info or log, and print its output')
+    run.add_argument('command', help='the command line, quoted as one argument')
+    run.add_argument('--timeout', default=10, type=duration, metavar='SECONDS',
+                     help='how long the command may run (default %(default)s)')
+    run.set_defaults(action=usb_run)
     if find_spec('sunstone_card') is not None:
         import sunstone_card
         sunstone_card.add_parser(sub)
     args = p.parse_args(argv)
     try:
-        args.action(args)
-    except (SSHError, ValueError) as error:
+        status = args.action(args)
+    except (SSHError, ValueError, RuntimeError) as error:
         p.exit(1, f'sunstone: {error}\n')
     except OSError as error:
         p.exit(1, 'sunstone: ' + (error.strerror or type(error).__name__) + '\n')
     except KeyboardInterrupt:
         return 130
-    return 0
+    return status if isinstance(status, int) else 0
 
 
 if __name__ == '__main__':

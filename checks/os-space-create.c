@@ -41,5 +41,14 @@ int main(void)
     assert(os_space_affinity(kernel)==EXPECTED_SERVICE_MASK);
     assert(os_space_affinity(space_b)==EXPECTED_APPLICATION_MASK);
     assert(A733_SMP_SERVICE_CORE==0u);
+    /* An application task whose mask touches a service core runs below every service task there; an OS task and an
+     * application task off the service cores keep their priority. */
+    const uint64_t service_mask=EXPECTED_SERVICE_MASK;
+    assert(os_space_placed_priority(space_a,7,1,service_mask)==OS_SPACE_SERVICE_CORE_PRIORITY);
+    assert(os_space_placed_priority(space_a,2,0x3,service_mask)==OS_SPACE_SERVICE_CORE_PRIORITY);
+    assert(os_space_placed_priority(space_a,1,1,service_mask)==1 && os_space_placed_priority(space_a,0,1,service_mask)==0);
+    assert(os_space_placed_priority(kernel,4,1,service_mask)==4);
+    assert(os_space_placed_priority(space_a,7,EXPECTED_APPLICATION_MASK,service_mask)==7);
+    assert(OS_SPACE_SERVICE_CORE_PRIORITY<2u);  /* below the SD owner and the console, the lowest service tasks */
     puts("os-space-create host case passed");
 }

@@ -128,7 +128,9 @@ def cold_profile(raw, image, linked, radio_asset=None):
     require(struct.unpack_from('<3Q', raw) == (0x4153373342535332, 2, host.PREFIX_BYTES) and
             struct.unpack_from('<Q', raw, 40)[0] and raw[48:80].hex() == linked['build_id'],
             'Cold board prefix differs from the linked image.')
-    if decoded['devices'] == host.abi.DEVICES['radio']:
+    # usb-device is the wired host channel (include/sunstone_session.h SS_HOST_CONSOLE_OP); it may join either profile.
+    usb = host.abi.DEVICES['usb-device']
+    if decoded['devices'] & ~usb == host.abi.DEVICES['radio']:
         # A radio station (radio_cold): stage 2 loads its profile and firmware from the slot (radio_asset). The resident
         # lifetime refuses a CPU clock grant together with the radio (apps/os/grants.c).
         scan = module('cold_radio', 'tools/radio_scan_prepare.py')
@@ -141,9 +143,9 @@ def cold_profile(raw, image, linked, radio_asset=None):
                 hashlib.sha256(radio_asset[:size]).digest() == digest,
                 'The radio card profile names a radio profile that its radio asset does not hold.')
     else:
-        require(decoded['devices'] == 0 and decoded['flags'] == host.BIND_SID and
+        require(not decoded['devices'] & ~usb and decoded['flags'] == host.BIND_SID and
                 struct.unpack_from('<I', raw, 400)[0] == 2,
-                'Card profile requires workload 2, SID binding and no device grants.')
+                'Card profile requires workload 2, SID binding and no device grant other than usb-device.')
     require(set(decoded['extents']) <= {host.THERMAL, host.CPU_GRANT, host.INPUTS, host.RUN_FACT},
             'Card profile supports only thermal, CPU, input and run records.')
     require(raw[80:112] == raw[280:312], 'Qualification and recovery identities differ.')

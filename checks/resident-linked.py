@@ -188,7 +188,7 @@ def main():
     assert usb_records[0]['record'] != usb_records[1]['record']
     reason_records = []
     for entry, arguments, reason, result in (
-            ('a733_usb_assert', (), 4, 0), ('a733_usb_poll_enable', (0,), 2, 0),
+            ('a733_usb_poll_enable', (0,), 2, 0),
             ('a733_usb_prepare', (), 1, 0xffffffff),
             ('board_usb0_provider_fail', (0,), 23, 0)):
         m = USBModel(image, layout, 2)
@@ -206,7 +206,14 @@ def main():
         assert decoded['provider_result'] == (result if result < 0x80000000 else result - (1 << 32))
         reason_records.append(site & 0xfff)
         rows.append('guard-refusal-' + entry)
-    assert len(set(reason_records)) == 4
+    assert len(set(reason_records)) == 3
+    # A device-stack assertion follows a request the host can send (an invalid request type, endpoint or configuration
+    # index, TinyUSB device/usbd.c): the call fails, TinyUSB stalls the request, and the OS serves on (apps/os/usb0.c).
+    m = USBModel(image, layout, 2)
+    m.call(1, 'a733_usb_assert')
+    assert m.stop == 'return' and not m.u32(0x07090110) and not m.u32(0x07090114), (m.stop, hex(m.u32(0x07090114)))
+    assert m.u64(m.s['a733_fault_pending']) == 0
+    rows.append('device-stack-assertion-serves-on')
     m = USBModel(image, layout, 2)
     m.put32(m.finished, 1)
     assert m.call(0, 'board_resident_renew', (0, 4 * 24000000)) == 0

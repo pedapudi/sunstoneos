@@ -3926,7 +3926,7 @@
  }
  /*-----------------------------------------------------------*/
  
-@@ -5178,31 +2173,16 @@
+@@ -5178,31 +2173,18 @@
      void vTaskSetApplicationTaskTag( TaskHandle_t xTask,
                                       TaskHookFunction_t pxHookFunction )
      {
@@ -3963,7 +3963,9 @@
 +((TCB_t *)pin.descriptor->task)->pxTaskTag = pxHookFunction;
 +ssKernelObjectLeaveFromISR(irq);
 +ss_kernel_handle_put(&pin);
-+portCLEAR_INTERRUPT_MASK(ss_handle_irq); traceRETURN_vTaskSetApplicationTaskTag();
++portCLEAR_INTERRUPT_MASK(ss_handle_irq);
++ssKernelTagged(xTask, (const void *)pxHookFunction);
++traceRETURN_vTaskSetApplicationTaskTag();
 +}
  
  #endif /* configUSE_APPLICATION_TASK_TAG */

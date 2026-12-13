@@ -135,6 +135,7 @@ struct ssh_chan {
 struct ssh_server {
     struct ssh_env env;
     struct ssh_config config;
+    bool local;                 /* ssh_server_create_local: commands only, no connection. */
     struct ssh_rng rng;
     uint8_t host_secret[64], host_public[32];
 };
@@ -177,6 +178,19 @@ struct ssh_conn {
     struct ssh_chan *chans;
     uint32_t next_chan_id;
 };
+
+/* A channel's end (ssh_session.c), and the SSH transport's half of a channel (ssh_channel.c): its editor and file
+ * transfer state, the payload bytes its next data message may carry, and that message. */
+void ssh_chan_free(struct ssh_chan *ch);
+void ssh_chan_transport_free(struct ssh_chan *ch);
+size_t ssh_chan_data_room(const struct ssh_chan *ch, bool err);
+size_t ssh_chan_send(struct ssh_chan *ch, const uint8_t *data, size_t n, bool err);
+/* Free bytes at the end of a connection's output queue, after moving its unsent bytes to the front when NEED does not
+ * fit (ssh_session.c). */
+size_t ssh_out_free(struct ssh_conn *c, size_t need);
+/* A local connection's queued output (ssh_local_open): room for plain bytes, and their append. */
+size_t ssh_local_room(const struct ssh_conn *c);
+size_t ssh_local_append(struct ssh_conn *c, const uint8_t *data, size_t n);
 
 /* Transport, for the connection layer. */
 size_t ssh_out_room(const struct ssh_conn *c);              /* Payload bytes the next packet may carry. */

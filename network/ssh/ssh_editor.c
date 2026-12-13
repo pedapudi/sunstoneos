@@ -1,67 +1,6 @@
 /* Shell tokenization and per-channel line editing (docs/designs/ssh.md, section 8). */
 #include "ssh_editor.h"
 
-static bool blank(char k)
-{
-    return k == ' ' || k == '\t';
-}
-
-static bool operator_byte(char k)
-{
-    return k == '|' || k == '&' || k == ';' || k == '<' || k == '>';
-}
-
-enum ssh_token ssh_shell_token(const char *line, size_t len, size_t *cursor, char *out, size_t *bytes,
-                               bool incomplete)
-{
-    size_t i = *cursor;
-    while (i < len && blank(line[i])) ++i;
-    *bytes = 0;
-    *cursor = i;
-    if (i == len) return SSH_TOKEN_END;
-
-    char k = line[i];
-    if (operator_byte(k)) {
-        *cursor = ++i;
-        if (k == ';') return SSH_TOKEN_SEMI;
-        if (k == '|') return SSH_TOKEN_PIPE;
-        if (k == '<') return SSH_TOKEN_IN;
-        if (i < len && line[i] == k) {
-            ++*cursor;
-            return k == '&' ? SSH_TOKEN_AND : SSH_TOKEN_APPEND;
-        }
-        return k == '&' ? SSH_TOKEN_INVALID : SSH_TOKEN_OUT;
-    }
-
-    size_t n = 0;
-    char quote = 0;
-    while (i < len) {
-        k = line[i];
-        if (!quote && (blank(k) || operator_byte(k))) break;
-        ++i;
-        if (quote) {
-            if (k == quote) { quote = 0; continue; }
-        } else if (k == '\'' || k == '"') {
-            quote = k;
-            continue;
-        } else if (k == '\\') {
-            if (i == len) {
-                if (incomplete) break;
-                *cursor = i;
-                return SSH_TOKEN_INVALID;
-            }
-            k = line[i++];
-        }
-        if (!k) { *cursor = i; return SSH_TOKEN_INVALID; }
-        if (out) out[n] = k;
-        ++n;
-    }
-    *cursor = i;
-    *bytes = n;
-    if (out) out[n] = 0;
-    return quote && !incomplete ? SSH_TOKEN_INVALID : SSH_TOKEN_WORD;
-}
-
 #include "ssh_internal.h"
 #include <sunstone_stack_callbacks.h>
 #include "ssh_file_commands.h"
@@ -242,7 +181,7 @@ static void candidate(void *ctx, const char *name)
 
 static bool needs_escape(char k)
 {
-    return blank(k) || operator_byte(k) || k == '\'' || k == '"' || k == '\\';
+    return ssh_shell_blank(k) || ssh_shell_operator(k) || k == '\'' || k == '"' || k == '\\';
 }
 
 static void finish_completion(struct ssh_chan *ch)
@@ -293,7 +232,7 @@ static bool completion_context(struct ssh_chan *ch, struct ssh_completion *c, bo
 {
     size_t i = 0, len = ch->line_len, n = 0;
     for (;;) {
-        while (i < len && blank(ch->line[i])) ++i;
+        while (i < len && ssh_shell_blank(ch->line[i])) ++i;
         c->start = i;
         enum ssh_token tok = ssh_shell_token(ch->line, len, &i, c->buffer, &n, true);
         if (tok == SSH_TOKEN_INVALID) return false;

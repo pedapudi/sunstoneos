@@ -82,33 +82,6 @@ void ssh_sftp_free(struct ssh_chan *ch)
     ch->sftp = NULL;
 }
 
-bool ssh_path_normalize(const uint8_t *in, size_t n, char *out, size_t cap)
-{
-    size_t len = 0;
-    out[0] = '/';
-    len = 1;
-    size_t i = 0;
-    while (i < n) {
-        while (i < n && in[i] == '/') i++;
-        size_t start = i;
-        while (i < n && in[i] != '/') i++;
-        size_t k = i - start;
-        if (!k || (k == 1 && in[start] == '.')) continue;
-        if (k == 2 && in[start] == '.' && in[start + 1] == '.') {
-            while (len > 1 && out[len - 1] != '/') len--;
-            if (len > 1) len--;
-            continue;
-        }
-        for (size_t j = start; j < i; j++) if (!in[j]) return false;
-        if (len + (len > 1) + k + 1 > cap) return false;
-        if (len > 1) out[len++] = '/';
-        memcpy(out + len, in + start, k);
-        len += k;
-    }
-    out[len] = 0;
-    return true;
-}
-
 static unsigned status_of(int err)
 {
     switch (-err) {

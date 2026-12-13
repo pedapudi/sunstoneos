@@ -232,3 +232,57 @@ packet: 128 ticks for the 64 KiB response. Idle and abandoned hosts cost one pas
 per tick and no burst exceeds its budget. The shared descriptors of two linked
 images match the per-application copies they replaced. These models have no
 retained check; they are recorded in [the evidence file](evidence/usb-service.jsonl).
+
+## The OS host channel and console
+
+An OS image answers on USB0 when its session grants `usb-device`. It enumerates
+as `1f3a:efe8`, like the boot ROM, because the host's access rule grants only
+those IDs; `tools/usb-access.py discover()` tells the two apart by device
+revision: `02b3` is the ROM's FEL service and `0100` the OS.
+
+Requests are the 16-byte `ss_host_request` and replies the 64-byte
+`ss_host_frame` header with its payload (`include/sunstone_session.h`).
+Operations below `0x80`, other than the OS reports 5 to 8, belong to the
+application (`ss_host_recv`, `ss_host_send`); the OS owns `0x80` and up. The OS
+replies from its own frame, so an application reply in flight never shares a
+buffer with an OS reply. A request the OS cannot serve, malformed, unknown, or
+arriving while an earlier application request is pending, gets a frame with
+state `SS_HOST_REFUSED` (2) and the reason as text, and the OS drops the rest
+of the OUT stream; the session keeps running. Only broken invariants of the
+OS itself still stop it.
+
+Operation `0x81` (`SS_HOST_CONSOLE_OP`) runs one shell command line on the
+OS's own command table (`apps/os/ssh-info.c`), through the shell's local
+channel (`ssh_local_*` in `network/ssh/ssh.h`, `network/ssh/ssh_session.c`).
+Every OS image links the shell, the table and the console, with no radio and
+no network; the SSH service, when an image links it, is the shell's second
+transport and serves the same table. The shell's file commands, redirection
+and line editor come with the SSH service. The commands run on a console task
+at EL1 on the service core at priority 2, never on the USB0 owner, with the
+stack bound the stack tool proves for its entry. A request with
+`SS_HOST_CONSOLE_RUN` carries the line's length in `argument`, and the line
+follows; replies carry output pages of at most `count` bytes, state 0 while
+the command runs and state 1 with the exit status in `total` at its end; a
+request without the flag asks for the next page. The host waits at most
+`SS_HOST_CONSOLE_WAIT_MS` (1 s) for a frame and then asks again with the same
+request, so a running command whose host has not asked for one wait and one
+transfer (2 s) has lost its host and ends with status 124. A streaming command
+therefore runs as long as its host keeps reading, and the host's own deadline
+ends it with a channel reset. `log -f`, whose follower belongs to the SSH
+service, refuses on the console.
+
+The host resets the channel with vendor request `0x01` (type `0x40`, value,
+index and length 0). The reset, a bus reset with its new configuration and a
+disconnect all drop the request being read, any reply in flight, the
+console's command and both FIFOs. An application request that the
+application already holds is abandoned: its reply is dropped when it comes. A
+packet the controller already held still completes after the reset; the
+OS ignores that completion and the host drains it.
+
+`tools/sunstone.py usb [--port P] run "COMMAND"` runs one line through the
+board lock (`tools/usb0_console.py`); a board run's `--usb0-run` does the same
+inside its lock once the OS device appears. `log` lists the boot milestones as
+lines `EVENT ticks=N`, where N is CNTPCT_EL0 (24 MHz, zero at reset) at the
+event: `stage-2 handoff`, `application main`, `card mounted`, `Wi-Fi link up`,
+`address leased` and `SSH listening`. EL1 readiness is the boot prefix's
+`OS services ready` record, dated by the record's own `ticks=`.

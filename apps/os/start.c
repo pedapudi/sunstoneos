@@ -47,6 +47,7 @@ int board_application_pins(struct a733_pin_handoff *pins)
 {
 #ifdef SUNSTONE_SYSINFO_LOG
     os_log_boot_start();
+    os_log_boot_milestone("stage-2 handoff",board.session.session_start_ticks);
 #endif
     for(unsigned i=0;i<os_application_count;++i)if(SS_STACK_CALL(os_applications.pins, os_applications[i].pins)(pins)!=1)return 0;
     return 1;

@@ -76,6 +76,20 @@ void os_space_refuse_create(void);
          } else if (os_space_app_init_active) \
              os_space_refuse_create(); } while (0)
 #define os_space_inherit(creator, created) os_space_assign((creator), (created), 0)
+/* An application task may run on a service core only below every service task there: the stop chain (the USB0 owner and
+ * the supervisor at 4, the PMIC owner at 3, apps/os/main.patch), the thermal owner (4) and the SD owner and the USB0
+ * console (2) are then never starved by application work. The kernel lowers the base priority of a tagged task whose
+ * affinity includes a service core to OS_SPACE_SERVICE_CORE_PRIORITY at creation and at every priority or affinity
+ * change. The whole mask counts, not the core the task runs on now: the scheduler may move a task to any core of its
+ * mask. A donated priority (a service task waiting on a mutex the application holds) is kept: the service task waits on
+ * the application either way, and the donation shortens that wait. Priority 1 while the SD owner is at 2. */
+#define OS_SPACE_SERVICE_CORE_PRIORITY 1u
+static inline unsigned os_space_placed_priority(const void *space, unsigned priority, uint64_t affinity,
+                                                uint64_t service_mask)
+{
+    return space && (affinity & service_mask) && priority > OS_SPACE_SERVICE_CORE_PRIORITY ?
+        OS_SPACE_SERVICE_CORE_PRIORITY : priority;
+}
 static inline unsigned os_space_affinity(const void *space)
 { return space ? a733_rt_effective_app_mask() : a733_rt_effective_service_mask(); }
 #define os_space_default_affinity(creator) \

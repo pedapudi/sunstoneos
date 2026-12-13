@@ -6,8 +6,8 @@
  *   USB0_PID, USB0_PRODUCT, USB0_SERIAL   required
  *   USB0_LIVE(), USB0_PROVIDERS          required
  *   USB0_BCD (0x0100), USB0_INTERFACE ("Capture")   optional
- *   USB0_PID_SELECT(): the product ID chosen at run time, in place of
- *   USB0_PID, for an image that takes it from its admitted session   optional
+ *   USB0_ASSERT(): a TinyUSB assertion, which then fails its call; the
+ *   default stops the service   optional
  * and a static _Noreturn stop(void) carrying the application's own failure
  * and retention policy. The header supplies the descriptors, the TinyUSB
  * platform hooks, provider startup and usb0_service_run().
@@ -76,12 +76,7 @@ static const tusb_desc_device_t usb0_device={.bLength=sizeof(tusb_desc_device_t)
 static const uint8_t usb0_hs[]={TUD_CONFIG_DESCRIPTOR(1,1,0,TUD_CONFIG_DESC_LEN+TUD_VENDOR_DESC_LEN,0,100),TUD_VENDOR_DESCRIPTOR(0,4,0x02,0x81,512)};
 static const uint8_t usb0_fs[]={TUD_CONFIG_DESCRIPTOR(1,1,0,TUD_CONFIG_DESC_LEN+TUD_VENDOR_DESC_LEN,0,100),TUD_VENDOR_DESCRIPTOR(0,4,0x02,0x81,64)};
 static const tusb_desc_device_qualifier_t usb0_qualifier={.bLength=sizeof(tusb_desc_device_qualifier_t),.bDescriptorType=TUSB_DESC_DEVICE_QUALIFIER,.bcdUSB=0x200,.bMaxPacketSize0=64,.bNumConfigurations=1};
-#ifdef USB0_PID_SELECT
-const uint8_t *tud_descriptor_device_cb(void)
-{static tusb_desc_device_t device;device=usb0_device;device.idProduct=USB0_PID_SELECT();return (const uint8_t *)&device;}
-#else
 const uint8_t *tud_descriptor_device_cb(void){return (const uint8_t *)&usb0_device;}
-#endif
 const uint8_t *tud_descriptor_device_qualifier_cb(void){return (const uint8_t *)&usb0_qualifier;}
 const uint8_t *tud_descriptor_configuration_cb(uint8_t i){return i?NULL:tud_speed_get()==TUSB_SPEED_HIGH?usb0_hs:usb0_fs;}
 const uint8_t *tud_descriptor_other_speed_configuration_cb(uint8_t i)
@@ -132,7 +127,10 @@ void a733_usb_prepare(void)
 void a733_usb_poll_enable(bool enable){if(!USB0_LIVE())USB0_STOP(USB0_STOP_POLL_ENABLE,0);polling=enable;}
 void a733_usb_trace(uint32_t event,uint32_t a,uint32_t b)
 {(void)event;(void)a;(void)b;if(!USB0_LIVE())USB0_STOP(USB0_STOP_TRACE,0);}
-void a733_usb_assert(void){USB0_STOP(USB0_STOP_ASSERT,0);}
+#ifndef USB0_ASSERT
+#define USB0_ASSERT() USB0_STOP(USB0_STOP_ASSERT,0)
+#endif
+void a733_usb_assert(void){USB0_ASSERT();}
 uint32_t tusb_time_millis_api(void){return (uint32_t)(a733_smp_counter()/24000);}
 void tusb_time_delay_ms_api(uint32_t ms){if(ms>150||!USB0_LIVE())USB0_STOP(USB0_STOP_DELAY,(int)ms);vTaskDelay(pdMS_TO_TICKS(ms));}
 /* Acquire the USB rails and controller through the shared providers, then

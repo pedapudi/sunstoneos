@@ -141,7 +141,8 @@
     X("gpu-queue", os_gpu_queue, os_gpu_queue_start_entry, OS_WITH_GPU, 1) \
     X("sd", os_sd, os_sd_start, OS_WITH_SD_WRITE, 1) \
     X("storage", os_storage, os_storage_start, OS_WITH_STORAGE, 0) \
-    X("ssh", os_ssh, os_ssh_start, OS_WITH_SSH, OS_SSH_DEADLINE_OWNERS)
+    X("ssh", os_ssh, os_ssh_start, OS_WITH_SSH, OS_SSH_DEADLINE_OWNERS) \
+    X("console", os_console, os_console_start, OS_ALWAYS, 0)
 
 /* X(NAME, name, window_us, grant, with): a task the supervisor watches, after the board's five and the application
  * (OS_SERVICE_NAME, in this order). It must report within window_us, and only when the session grants every service in

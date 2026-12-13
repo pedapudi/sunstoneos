@@ -59,6 +59,50 @@ static uint64_t round_trips(void)
     return ss_counter_ticks() - start;
 }
 
+static void parked(void *unused)
+{
+    (void)unused;
+    for (;;) (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+}
+
+/* Mode 3: an application task whose affinity includes the service core runs at priority 1 at most, whatever it asks
+ * (include/os_space.h os_space_placed_priority): at creation, when moved there, and when tagged after creation. Two of
+ * them then spin on core 0 without yielding, which at 5 would starve the OS's tasks there. */
+#define TAG_CAP UINT64_C(0x4c4152474350)        /* "LARGCP" */
+static StaticTask_t spinner_state[3];
+static StackType_t spinner_stack[3][512];
+static void spinner(void *unused)
+{
+    (void)unused;
+    (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    for (volatile uint64_t n = 0;; ++n) {}
+}
+static void capped(const struct ss_grant *grant)
+{
+    const UBaseType_t main_core = (UBaseType_t)1 << grant->main_core;
+    uint64_t seen[7] = {TAG_CAP};
+    TaskHandle_t t[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        t[i] = xTaskCreateStaticAffinitySet(spinner, "spin", 512, NULL, 5, spinner_stack[i], &spinner_state[i],
+                                            i ? main_core : 1u);
+        if (!t[i]) ss_fail(0xe07);
+    }
+    seen[1] = uxTaskPriorityGet(t[0]);          /* created on core 0: 1 */
+    seen[2] = uxTaskPriorityGet(t[1]);          /* on the main task's core, blocked: 5 */
+    vTaskCoreAffinitySet(t[1], 1u);
+    seen[3] = uxTaskPriorityGet(t[1]);          /* moved to core 0: 1 */
+    vTaskSetApplicationTaskTag(t[2], 0);        /* an OS task now */
+    vTaskCoreAffinitySet(t[2], 1u);
+    seen[4] = uxTaskPriorityGet(t[2]);          /* an OS task on core 0 keeps 5 */
+    ss_large_attach(t[2]);
+    seen[5] = uxTaskPriorityGet(t[2]);          /* tagged again: 1 */
+    xTaskNotifyGive(t[0]);
+    xTaskNotifyGive(t[1]);
+    vTaskDelay(20);                             /* two spin on core 0 */
+    seen[6] = 2;
+    ss_finish(seen, sizeof(seen));
+}
+
 static void intruder(void *unused)
 {
     (void)unused;
@@ -96,6 +140,7 @@ void large_test_main(const struct ss_grant *grant)
     size_t bytes;
     volatile const uint64_t *p = ss_large_base(LARGE_TEST_LARGE_WEIGHTS, &bytes);
     if (!p || bytes != (1u << 30) || status.loaded != FILE_BYTES || status.total != FILE_BYTES) ss_fail(0xe01);
+    if (mode == 3) capped(grant);
     if (mode == 2) {
         main_handle = xTaskGetCurrentTaskHandle();
         peer_handle = xTaskCreateStaticAffinitySet(peer, "peer", 512, NULL, 3, peer_stack, &peer_state,

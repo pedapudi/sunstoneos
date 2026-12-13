@@ -306,6 +306,15 @@ def main():
     struct.pack_into('<I', extended, 156, 3601)
     card.cold_profile(bytes(extended), base.image, linked)
     passed('extended-cold-session-lifetime')
+    # The wired host channel (usb-device) joins a card profile; another device class does not.
+    devices_at = card.host.PREFIX_BYTES + 24
+    for devices, admitted in ((card.host.abi.DEVICES['usb-device'], True),
+                              (card.host.abi.DEVICES['usb-device'] | card.host.abi.DEVICES['usb-storage'], False)):
+        changed = bytearray(original);struct.pack_into('<I', changed, devices_at, devices)
+        try:card.cold_profile(bytes(changed), base.image, linked)
+        except ValueError as error:assert not admitted, ('usb-device refused', error)
+        else:assert admitted, ('a device class beside usb-device admitted', devices)
+    passed('cold-profile-admits-usb-device-only')
     # Refusals run before the model applies any plan.
     refusal(base,args.output,'model-without-explicit-flag',{'model_fixture':False})
     refusal(base,args.output,'bad-link-report',report_edit=lambda d:d.update(build_id='0'*64))

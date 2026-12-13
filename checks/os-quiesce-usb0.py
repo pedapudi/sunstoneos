@@ -180,7 +180,7 @@ def main():
     assert 'USB0' in device and 'USB' not in device
     assert 'USB' in host and 'USB0' not in host
     source = (ROOT / 'apps/os/usb0.c').read_text()
-    body = source[source.index('enum { USB0_UNSTARTED'):source.index('/* The product ID names')]
+    body = source[source.index('enum { USB0_UNSTARTED'):source.index("/* The ROM's IDs in every lifetime")]
     task = function(source, 'board_usb0_task')
     assert task.index('os_quiesce_register(&usb0_quiesce)') < task.index('usb0_claim_start') < task.index('usb0_service_start')
     assert '#define USB0_LIVE() usb0_live()' in source

@@ -4,14 +4,19 @@
 The CPU return saves the distributor state of every routed line and refuses to restore a line it cannot clear
 (apps/os/cpu-return-spi.c, reason 32). A line is cleared by its owner, which acknowledges or quiesces its controller
 before the return. A line whose owner the returning lifetime never starts has no one to clear it: 506a03ff3 routed
-INTID 188 (USB0) in every image, the MUSB kept the boot ROM's FEL state, a bus event held the line, and every
-returning run that reached the return stopped there.
+INTID 188 (USB0) in every image, the MUSB kept the boot ROM's FEL state, and every returning run that reached the
+return stopped there. The boot ROM hands over with that line enabled (every return report in the board queue), so the
+save refused it.
+
+USB0 is the one exception, by design: INTID 188 is routed in every image so that USB0 serves in every lifetime that
+grants it, and the return keeps that line's enable and pending bits as the ROM device's state (apps/os/cpu-return-spi.c
+rom_held; checks/cpu-return-spi-table.py runs it). HELD names it, and the check requires the exception in the source.
 
 For each built returning image the check reads the route table (a733_irq_routes) and, for each handler whose owner
 runs only under a session grant, runs the image's own os_composition_refused(grant, A733_LIFETIME_RETURN) in the
 emulator. A route whose owner's grant the returning lifetime refuses fails the check. Every handler must be named
-below, so a new route needs a decision. The mutation case appends the USB0 route to a real image's table, as
-506a03ff3 did, and must fail.
+below, so a new route needs a decision. The mutation case treats the USB0 route as an ordinary granted one, as before
+the exception, and must fail.
 """
 import argparse
 import importlib.util
@@ -29,7 +34,8 @@ from harness import Image, machine, save  # noqa: E402
 GATE_RUNS = [['--output', '{output}', '--image', '{elf:ret-g2d}', '--image', '{elf:ret-vdec}', '--image', '{elf:ret-venc}', '--image', '{elf:ret-rtc}',
               '--image', '{elf:ret-serial}', '--image', '{elf:ret-gpu}', '--image', '{elf:ret-npu-load}',
               '--image', '{elf:ret-radio-scan}', '--image', '{elf:ret-latency}']]
-CHECK_INPUTS = ['checks/returning-irq-owners.py', 'apps/os/image-tables.c', 'apps/os/grants.c', 'apps/os/os-services.h']
+CHECK_INPUTS = ['checks/returning-irq-owners.py', 'apps/os/image-tables.c', 'apps/os/grants.c', 'apps/os/os-services.h',
+                'apps/os/cpu-return-spi.c']
 
 A733_LIFETIME_RETURN = 3  # enum a733_lifetime, include/a733_board_application.h
 # Grant bits: OS_GRANT_ROWS in apps/os/os-services.h.
@@ -46,6 +52,9 @@ GRANTED = {
                          'apps/os/bluetooth.c opens UART1 only under both'),
     'os_dma0_irq': ('DMA', 'apps/os/dma.c: the RAM-copy service owns DMA0 when granted, else the I2S stream'),
 }
+# Handlers routed without their owner in the returning lifetime, whose line the return keeps pending as the device's own
+# level: the handler, its INTID and the source text of the exception.
+HELD = {'os_usb0_irq': (188, '#define OS_USB0_INTID 188u')}
 # Handlers whose owner no grant gates. The Type-C, power and USB2 owners start for host workloads, which the returning
 # lifetime admits; the others start whenever the image links them. Each quiesces its controller in the registered return
 # (docs/designs/failure-return-audit.md), and the hardware-facts probe takes its lines itself. In a session that starts
@@ -89,10 +98,15 @@ def refused_in_return(image, grant):
     return u.reg_read(UC_ARM64_REG_W0)
 
 
-def refusals(image, routes):
+def refusals(image, routes, held=HELD):
     out = []
+    spi = (ROOT/'apps/os/cpu-return-spi.c').read_text()
     for intid, (_, handler) in sorted(routes.items()):
-        if handler in GRANTED:
+        if handler in held:
+            line, text = held[handler]
+            if intid != line or text not in spi or 'rom_held(id)' not in spi:
+                out.append('INTID %d reaches %s without the return keeping its level (apps/os/cpu-return-spi.c)' % (intid, handler))
+        elif handler in GRANTED:
             name, where = GRANTED[handler]
             row = refused_in_return(image, GRANT[name])
             if row:
@@ -115,10 +129,9 @@ def main():
         routes = placement.routes(path)
         found = refusals(image, routes)
         assert not found, '%s: %s' % (path, '; '.join(found))
-        # 506a03ff3: the USB0 route in every image. Its owner's grant must be refused here, so the route would fail.
-        mutant = dict(routes)
-        mutant[188] = (0, 'os_usb0_irq')
-        assert refusals(image, mutant), '%s: the USB0 route without its owner was accepted' % path
+        # 506a03ff3: the USB0 route in every image, without the return's exception. Its owner's grant is refused here.
+        assert routes.get(188, (0, None))[1] == 'os_usb0_irq', '%s: INTID 188 is not routed' % path
+        assert refusals(image, routes, held={}), '%s: the USB0 route without the exception was accepted' % path
         rows.append({'image': str(path), 'routes': {str(k): v[1] for k, v in sorted(routes.items())}})
         print('PASS %s: %d routes, each owner runs in the returning lifetime; the USB0 mutation fails'
               % (path.name, len(routes)))

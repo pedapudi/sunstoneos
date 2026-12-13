@@ -798,6 +798,8 @@ class Live:
         enumerated_at = None
         while True:
             try:
+                # Only the ROM's FEL device (bcdDevice 0x02b3): an OS image's USB0 device keeps the ROM's IDs and is
+                # not a return.
                 node = self.access.discover(self.args.port)
                 current = self.access.identity(node)
                 if current != old:
@@ -828,7 +830,7 @@ class Live:
         self.sanity()
         self.record['fresh_fel'] = True
 
-    def boot_once(self, session_seconds, measure=None):
+    def boot_once(self, session_seconds, measure=None, usb0_run=()):
         """Boot the card once under test control: write the boot-once value to GP2, reset through WDT0 and launch nothing.
 
         The first-stage gate on the card replaces the value with its cold record and boots boot0, DRAM training, the stage-2
@@ -838,7 +840,10 @@ class Live:
         contact are read in one transaction before the gate record is cleared, and are recorded as boot_once.
 
         With `measure`, the card's stopping stage 2 never enters the image and the pass is its stop (BOOT_ONCE_MEASURES);
-        the wait has no session term. For 'os' the epoch starts with the runner's 0x41 expiry instead."""
+        the wait has no session term. For 'os' the epoch starts with the runner's 0x41 expiry instead.
+
+        With `usb0_run` (--usb0-run), the runner runs those commands over USB0 while the image runs (usb0_commands()); the
+        wait ends at the same deadline and the pass rule is unchanged."""
         flag, marker = crumbs.RESET_WORDS['flag'], crumbs.MARKER
         stop = BOOT_ONCE_MEASURES[measure] if measure else None
         terms = boot_once_deadline(0 if measure else session_seconds, measure)
@@ -869,7 +874,9 @@ class Live:
         self.recovery_deadline = armed_at+terms['total_s']
         record['reset_armed'] = True
         self.journal()
-        self.wait(terms['total_s'], old)
+        if usb0_run:
+            self.usb0_commands(record, armed_at+terms['total_s'], usb0_run)
+        self.wait(max(0, armed_at+terms['total_s']-self.now()), old)
         record['seconds_to_return'] = round(self.now()-armed_at, 3)
         self.returned()
         back = self.record['watchdog_return']
@@ -887,6 +894,58 @@ class Live:
             observed['tag'] = words['tag']
         record['expected'], record['observed'] = expected, observed
         record['passed'] = bool(observed == expected and (measure or decoded['session']) and not decoded.get('board_failure'))
+        self.journal()
+
+    def usb0_commands(self, record, deadline, commands):
+        """--usb0-run: once the OS USB0 device (bcdDevice 0x0100) appears on this port with access, run each command on a
+        newly opened channel (tools/usb0_console.py), then a request the OS must refuse, then the first command again to show
+        the OS kept serving. Records each step under boot_once.usb0_run. Every failure is recorded and ends the steps; a FEL
+        device on the port ends the search. Nothing here changes the boot's wait, deadline or pass rule."""
+        console = images.load('board_usb0_console', ROOT/'tools/usb0_console.py')
+        result = record['usb0_run'] = {'commands': list(commands), 'steps': []}
+        started = self.now()
+        node = None
+        while node is None and self.now() < deadline:
+            for revision, kind in ((self.access.OS_REVISION, 'os'), (self.access.ROM_REVISION, 'fel')):
+                try:
+                    found = self.access.discover(self.args.port, revision=revision)
+                except (OSError, ValueError):
+                    continue
+                if kind == 'fel':
+                    result['ended'] = 'FEL enumerated before the OS device'
+                    self.journal()
+                    return
+                if os.access(found, os.R_OK | os.W_OK):
+                    node = found
+            if node is None:
+                self.sleep(.05)
+        if node is None:
+            result['ended'] = 'no accessible OS USB0 device before the deadline'
+            self.journal()
+            return
+        result['os_device_s'] = round(self.now()-started, 3)
+        steps = [('run', line) for line in commands] + [('refused', None), ('run', commands[0])]
+        for kind, line in steps:
+            step = {'kind': kind, 'command': line, 'at_s': round(self.now()-started, 3)}
+            result['steps'].append(step)
+            try:
+                # The boot's deadline bounds every step; the OS bounds each command itself (apps/os/console.c).
+                seconds = deadline-self.now()
+                if seconds <= 0:
+                    raise TimeoutError('the boot deadline passed')
+                if kind == 'refused':
+                    step['reason'] = console.refused(node, seconds=seconds)
+                else:
+                    step['status'], output = console.run(node, line, seconds)
+                    step['output'] = output.decode(errors='replace')
+            except Exception as error:      # Recorded: the OS may have left, or failed.
+                step['error'] = f'{type(error).__name__}: {error}'[:300]
+                result['ended'] = 'step failed'
+                self.journal()
+                return
+            step['seconds'] = round(self.now()-started-step['at_s'], 3)
+            self.journal()
+        result['ended'] = 'complete'
         self.journal()
 
     def watch_expiry(self, armed_at, variant):
@@ -1779,7 +1838,8 @@ def run_image(args, backend=Live):
                     result['dram_mode'] = 'sram-only'
                     # A slot session that bounds the application's run extends the image's declared session by that bound.
                     session_seconds = info['watchdog']['session_seconds'] + -(-(boot_slot.get('run_us') or 0) // 1000000)
-                    timed('boot-once', lambda: owner.boot_once(session_seconds, getattr(args, 'boot_once_measure', None)))
+                    timed('boot-once', lambda: owner.boot_once(session_seconds, getattr(args, 'boot_once_measure', None),
+                                                               getattr(args, 'usb0_run', None) or ()))
                     boot = result['boot_once'] = owner.record['boot_once']
                     result.update(outcome='watchdog-reset', dram_lost=True, rom_returned=True, expected_reset=boot['passed'])
                     if not boot['passed']:
@@ -3005,7 +3065,7 @@ class Queue:
 # The caller-controlled launch options a submission freezes in its queue entry.
 # Frozen options whose False differs from leaving them out: --no-restore-rails opts out of the automatic restoration.
 NEGATABLE_OPTIONS = ('restore_rails',)
-FROZEN_OPTIONS = ('kind','lifetime','approved_by','storage_write','host_tree','fel','rail_helper','ddr_build','ddr_restore','training_dir','restore_rails','preserve_dram','preserve_budget_s','decode_application','objcopy','no_preflight','npu_pool','radio_stage_limit','marker_clear_test','verify','boot_once_slot','rearm_expiry','boot_once_measure')
+FROZEN_OPTIONS = ('kind','lifetime','approved_by','storage_write','host_tree','fel','rail_helper','ddr_build','ddr_restore','training_dir','restore_rails','preserve_dram','preserve_budget_s','decode_application','objcopy','no_preflight','npu_pool','radio_stage_limit','marker_clear_test','verify','boot_once_slot','rearm_expiry','boot_once_measure','usb0_run')
 
 
 def radio_stage_limit(text):
@@ -3056,6 +3116,10 @@ def run_options(parser, submit=False):
                         'arming; stage2: resets the system through WDT_SRST_REG, and the runner starts the epoch the same way). Allowed '
                         'when tools/boot_chain.py measurable() admits STAGE; requires --approved-by coordinator '
                         '(docs/designs/card-boot.md, stage 2).')
+    parser.add_argument('--usb0-run', action='append', metavar='COMMAND',
+                        help='With --boot-once-slot, once the OS USB0 device appears, run COMMAND (repeatable) over USB0, then a '
+                        'request the OS must refuse and the first command again, and record their output (tools/usb0_console.py). '
+                        'The slot\'s session must grant usb-device.')
     parser.add_argument('--no-preflight', metavar='REASON',
                         help='Queue or check an image whose host pre-flight cannot run; REASON is recorded in the entry and the result.')
     parser.add_argument('--descriptor', type=Path, help='Hash-bound image metadata; defaults to IMAGE.board.json.')

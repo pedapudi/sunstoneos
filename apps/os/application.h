@@ -99,14 +99,20 @@ uint32_t os_application_progress_site(void);
  * and mark the application finished. The caller holds the failure return. */
 void os_application_failed(const struct ss_failure *,uint64_t epoch,uint64_t generation);
 void os_application_usb_ready(void);
+/* Logs the application main milestone once main has been entered (include/sunstone_log.h). */
+void os_application_log_main(void);
 void os_application_host_observed(int);
 int os_application_export_live(void);
-/* Reserve the shared response frame before building the application's mappings. */
+/* Reserve the reply pages before building the application's mappings. */
 int os_host_memory(void);
-/* USB0 owner only. The application owns the frame while preparing its reply. */
+/* The OS's reply page, USB0 owner only, and its payload capacity in bytes. */
+#define OS_HOST_CONSOLE_PAGE 4096u
 struct ss_host_frame *os_host_frame(void);
+size_t os_host_frame_bytes(void);
+/* The application's request and reply. The application owns its page while preparing its reply. */
 int os_host_offer(const struct ss_host_request *);
 struct ss_host_frame *os_host_reply(void);
+int os_host_abandon(void);
 /* Wake the USB0 owner (apps/os/usb0-wait.h): after the application's reply, and after a renewed USB2 observation while
  * the owner's output waits on the export lease. No effect before the owner starts. */
 void os_usb0_notify(void);

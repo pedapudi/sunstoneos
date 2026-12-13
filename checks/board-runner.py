@@ -1083,6 +1083,56 @@ def boot_once_cases(out):
     result,model,owner=run('card-once-pass',dict(slot,run_us=2_000_001),'card-once-bounded')
     assert result['boot_once']['passed'] and result['boot_once']['deadline']==board.boot_once_deadline(4),result['boot_once']
     passed('boot-once-deadline-covers-the-slot-session-run-bound')
+    # --usb0-run: the commands run over USB0 while the image's OS device is on the port (bcdDevice 0100, during the modeled
+    # 1 s lifetime that ends 16 s before the gate's reset), then a refused request and the first command again. The wait,
+    # its deadline and the pass rule are those of the same boot without the option.
+    def usb0(failing=None):
+        calls=[]
+        def setup(model):
+            fel=model.discover
+            model.ROM_REVISION,model.OS_REVISION='02b3','0100'
+            def running():return model.pending and model.reset_at-17<=model.clock<model.reset_at-16
+            def discover(port,revision='02b3'):
+                if revision=='0100':
+                    if running():return Path('/MODEL/003/200')
+                    raise ValueError('found 0')
+                if model.pending and model.clock<model.reset_at:raise ValueError('found 0')
+                return fel(port)
+            model.discover=discover
+            def run(node,line,seconds):
+                assert node==Path('/MODEL/003/200') and running() and 0<seconds,(node,seconds)
+                calls.append(line)
+                if line==failing:raise OSError(19,'injected: the device left')
+                return 0,('output of '+line).encode()
+            def refused(node,seconds):
+                calls.append('refused');return 'unknown operation 0xff'
+            console=types.SimpleNamespace(run=run,refused=refused)
+            model.console=console
+        def configure(args):
+            args.boot_once_slot=out/'slot.json';args.approved_by='coordinator';args.usb0_run=['info','log']
+        real_load=images.load
+        name='card-once-usb0'+('-'+failing if failing else '')
+        with patch.object(images,'boot_once_slot',return_value=slot),\
+             patch.object(images,'load',lambda n,path:console_of[0] if n=='board_usb0_console' else real_load(n,path)):
+            console_of=[None]
+            def setup_and_bind(model):setup(model);console_of[0]=model.console
+            return lifecycle(out/name,'card-once-pass',resident=True,configure=configure,setup=setup_and_bind)+(calls,)
+    result,model,owner,calls=usb0()
+    boot=result['boot_once'];hooked=boot['usb0_run']
+    assert boot['passed'] and boot['deadline']==terms and board.result_passed(result,decoded=False),boot
+    assert calls==['info','log','refused','info'] and hooked['ended']=='complete' and hooked['commands']==['info','log'],hooked
+    assert [s.get('output') for s in hooked['steps']]==['output of info','output of log',None,'output of info'],hooked
+    assert hooked['steps'][2]['reason']=='unknown operation 0xff' and all(s.get('status')==0 for s in hooked['steps'] if s['kind']=='run'),hooked
+    assert_no_launch(model)
+    passed('boot-once-usb0-run-records-commands-refusal-and-rerun')
+    result,model,owner,calls=usb0('log')
+    boot=result['boot_once'];hooked=boot['usb0_run']
+    assert boot['passed'] and calls==['info','log'] and hooked['ended']=='step failed' and 'injected' in hooked['steps'][1]['error'],hooked
+    passed('boot-once-usb0-run-failure-is-recorded-and-the-boot-still-ends-as-before')
+    job={'image':'/image.elf','directory':str(out),'options':{'boot_once_slot':'/slot.json','usb0_run':['info','log -n 5']}}
+    command=board.Queue.runner_command(job,'3-1')
+    assert 'usb0_run' in board.FROZEN_OPTIONS and command[-4:]==['--usb0-run','info','--usb0-run','log -n 5'],command
+    passed('boot-once-usb0-run-is-frozen-into-the-runner-command')
     result,model,owner=run('card-once-gp2-stuck')
     assert result['outcome']=='refused-before-launch' and 'read back' in result['first_failure']['detail'],result
     assert result['boot_once']['gp2_readback']==0 and not any(hex(board.WDT_SRST) in c for c in model.calls) and model.registers[flag]==0
@@ -1126,6 +1176,15 @@ def boot_once_cases(out):
             except ValueError as error:assert not admitted and 'bounds the application' in str(error),(run_us,error)
             else:assert admitted,('an unbounded resident session admitted',run_us)
     passed('boot-once-resident-without-profile-needs-a-bounded-slot-session')
+    for slot_path,measured in ((None,None),(out/'slot.json','os')):
+        args.boot_once_slot,args.boot_once_measure,args.usb0_run=slot_path,measured,['info']
+        with patch.object(images,'boot_once_slot',return_value=slot),patch.object(images,'symbol_bytes',return_value=profile),\
+             patch.object(images,'load',lambda name,path:types.SimpleNamespace(classify=lambda _:'no-core') if name=='storage_bounds' else real_load(name,path)):
+            try:images.policy(info,args)
+            except ValueError as error:assert '--usb0-run' in str(error),error
+            else:raise AssertionError(('--usb0-run admitted',slot_path,measured))
+    args.boot_once_slot,args.boot_once_measure,args.usb0_run=out/'slot.json',None,None
+    passed('usb0-run-applies-only-to-a-boot-once-slot-that-enters-the-image')
     job={'image':'/image.elf','directory':str(out),'options':{'boot_once_slot':'/slot.json','approved_by':'coordinator','lifetime':'resident'}}
     command=board.Queue.runner_command(job,'3-1')
     assert 'boot_once_slot' in board.FROZEN_OPTIONS and command[command.index('--boot-once-slot')+1]=='/slot.json',command

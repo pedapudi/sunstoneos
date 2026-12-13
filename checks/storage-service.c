@@ -159,6 +159,14 @@ void sunstone_net_memory_release(void *memory)
     free(h);
 }
 
+/* The boot milestone of a mount (apps/os/storage.c): logged once the volume is mounted, never on a failed mount. */
+static unsigned card_mounted;
+void os_log_milestone(const char *event)
+{
+    assert(!strcmp(event, "card mounted"));
+    ++card_mounted;
+}
+
 void *os_guarded_task_stack(uint32_t words)
 {
     static StackType_t stack[48u * 1024u / sizeof(StackType_t)];
@@ -342,6 +350,7 @@ static void run(void *unused)
 {
     assert(os_storage_start());
     assert(os_storage_mounted() == (grant ? 2 : 1) && ss_storage_mounted() == os_storage_mounted());
+    assert(card_mounted == 1);
     assert(enables == 1 && read_opens == !grant);
     /* Before a declaration the volume opens no file; a declaration too large for memory is refused. */
     assert(os_storage_file_call(&(struct ssh_file_request){.op=SSH_FILE_OPEN,.path="/script.py",.flags=SSH_FS_READ}) ==

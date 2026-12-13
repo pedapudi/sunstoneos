@@ -101,6 +101,26 @@ SS_STATIC_ASSERT(sizeof(struct ss_extent) == 8 && sizeof(struct ss_input_fact) =
 #define SS_HOST_OS_FIRST 0x80u
 /* Paged read of the complete ss_result record, including its header. */
 #define SS_HOST_RESULT_OP 0x80u
+/* One OS shell command line (apps/os/console.c; tools/usb0_console.py). A request with SS_HOST_CONSOLE_RUN in flags starts
+ * a command: argument is the line's length, 1 to SS_HOST_CONSOLE_LINE_MAX bytes, and the line follows the request on the
+ * OUT endpoint. A request with flags 0 asks for the running command's next output. count bounds a reply's payload. The
+ * reply comes once output exists or the command has finished: state SS_HOST_CONSOLE_OUTPUT carries output of a command
+ * still running, SS_HOST_CONSOLE_DONE carries the last output and the exit status in total. offset counts the command's
+ * output bytes before this frame. A RUN while a command runs ends that command and drops its output. */
+#define SS_HOST_CONSOLE_OP 0x81u
+#define SS_HOST_CONSOLE_RUN 1u
+#define SS_HOST_CONSOLE_LINE_MAX 256u
+/* The host's bulk wait for a console frame, and the bound of each of its OUT transfers: a host that gets no frame in this
+ * time sends the same request again, so a waiting host asks at least once a wait plus a transfer. The OS ends a running
+ * command whose host has not asked for that long (status 124): the host has gone (D9, the USB0 bound is the host's). */
+#define SS_HOST_CONSOLE_WAIT_MS 1000u
+enum { SS_HOST_CONSOLE_OUTPUT = 0, SS_HOST_CONSOLE_DONE = 1 };
+/* The OS answers a request it refuses with a header frame of state SS_HOST_REFUSED, the request's op, and the reason as
+ * text in the payload, and keeps serving. */
+#define SS_HOST_REFUSED 2u
+/* The vendor control request (OUT, device recipient, wValue, wIndex and wLength 0) that resets the channel: the OS drops
+ * any request, reply or command in progress and both FIFOs. A host sends it after opening the device. */
+#define SS_HOST_RESET_REQUEST 0x01u
 struct ss_host_frame {
     uint32_t magic, version, state, bytes, total, offset, storage, op;
     uint64_t epoch, generation;

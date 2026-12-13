@@ -80,16 +80,6 @@ void ssh_server_host_key(const struct ssh_server *s, uint8_t public_key[32]) { m
 
 /* Output. */
 
-static size_t out_free(struct ssh_conn *c, size_t need)
-{
-    if (c->out_head && c->out_cap - c->out_len < need) {
-        memmove(c->out, c->out + c->out_head, c->out_len - c->out_head);
-        c->out_len -= c->out_head;
-        c->out_head = 0;
-    }
-    return c->out_cap - c->out_len;
-}
-
 size_t ssh_out_room(const struct ssh_conn *c)
 {
     size_t free = c->out_cap - (c->out_len - c->out_head);
@@ -113,7 +103,7 @@ static bool is_kex_message(uint8_t type)
 
 static bool frame(struct ssh_conn *c, const uint8_t *payload, size_t len)
 {
-    if (SSH_WIRE(len) > out_free(c, SSH_WIRE(len))) return false;
+    if (SSH_WIRE(len) > ssh_out_free(c, SSH_WIRE(len))) return false;
     bool sealed = c->tx.cipher.on;
     size_t pad = 8 - ((sealed ? 1 : 5) + len) % 8;
     if (pad < 4) pad += 8;
@@ -188,6 +178,7 @@ void ssh_disconnect(struct ssh_conn *c, unsigned reason, const char *why)
 
 struct ssh_conn *ssh_conn_open(struct ssh_server *s, uint64_t now_us)
 {
+    if (s->local) return NULL;
     struct ssh_conn *c = zalloc(s, sizeof *c);
     if (!c) return NULL;
     c->server = s;
@@ -218,18 +209,6 @@ void ssh_conn_free(struct ssh_conn *c)
     release(s, c->payload, c->payload_cap);
     crypto_wipe(c, sizeof *c);
     release(s, c, sizeof *c);
-}
-
-size_t ssh_conn_output(struct ssh_conn *c, const uint8_t **data)
-{
-    *data = c->out + c->out_head;
-    return c->out_len - c->out_head;
-}
-
-void ssh_conn_sent(struct ssh_conn *c, size_t n)
-{
-    c->out_head += n;
-    if (c->out_head == c->out_len) c->out_head = c->out_len = 0;
 }
 
 bool ssh_conn_authenticated(const struct ssh_conn *c) { return c->authenticated; }
