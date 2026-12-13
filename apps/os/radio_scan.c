@@ -29,7 +29,7 @@ const uint32_t os_radio_result_version __attribute__((used,retain)) = A733_RADIO
 static struct radio_timeline timeline;
 struct radio_timeline *board_radio_timeline(void){return &timeline;}
 enum { RUNNING, SCANNED, DOWN, FAILED };
-static _Atomic unsigned state, stage_seen, state_word;
+static _Atomic unsigned state, stage_seen;
 static unsigned published;
 static void publish_state(unsigned next)
 {
@@ -78,7 +78,6 @@ void os_radio_scan_step(struct board_radio *r, int result)
         r->session.netdev.initialized ? r->session.netdev.net : NULL, a733_smp_counter() / 24);
 #endif
     if (seen) atomic_store_explicit(&stage_seen, seen->head.stage, memory_order_release);
-    atomic_store_explicit(&state_word, board_radio_state(r), memory_order_relaxed);
     if (result == BOARD_RADIO_SCANNED && current == RUNNING) {
         publish_state(SCANNED);
         current = SCANNED;
@@ -119,5 +118,4 @@ void ss_radio_status(struct ss_radio_status *status)
     unsigned s = atomic_load_explicit(&state, memory_order_acquire);
     *status = (struct ss_radio_status){0, s == FAILED, s != RUNNING, 0};
     status->stage = atomic_load_explicit(&stage_seen, memory_order_acquire);
-    status->state = atomic_load_explicit(&state_word, memory_order_relaxed);
 }

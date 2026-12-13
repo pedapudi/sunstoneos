@@ -56,7 +56,6 @@ static uint32_t fault_value;
 static int os_radio_quiesce_fault(uint32_t value,const void *here)
 {(void)here;fault_value=value;++faults;return 1;}
 static int os_radio_failure_closed(const struct board_radio *r){(void)r;return 0;}
-static uint32_t board_radio_state(const struct board_radio *r){(void)r;return 0x40400002u;} /* recovering, RETRY_NETWORK */
 static void board_fail_note(uint32_t site,uint32_t value,const void *here)
 {(void)site;(void)value;(void)here;assert(0);}
 #define SUNSTONE_CRUMB_FAIL_SITE(group) 0u
@@ -123,7 +122,7 @@ static void producer_cases(void)
     assert(!atomic_load(&main_wake_pending));
     report.head.stage=7;os_radio_scan_step(&radio,BOARD_RADIO_SCANNED);
     struct ss_radio_status status;ss_radio_status(&status);
-    assert(status.stage==7&&status.done&&!status.failed&&status.state==0x40400002u&&atomic_exchange(&main_wake_pending,0));
+    assert(status.stage==7&&status.done&&!status.failed&&atomic_exchange(&main_wake_pending,0));
     os_radio_scan_step(&radio,BOARD_RADIO_SCANNED);assert(!atomic_load(&main_wake_pending));
     os_radio_scan_step(&radio,BOARD_RADIO_DOWN);
     assert(publications==1&&atomic_exchange(&main_wake_pending,0));
