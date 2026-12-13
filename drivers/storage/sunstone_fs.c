@@ -1,6 +1,7 @@
 #include "sunstone_fs.h"
 #include <errno.h>
 #include <limits.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -224,13 +225,17 @@ int ss_fsync(struct ss_fs *fs, int fd)
     return r ? FAIL(r) : 0;
 }
 
-int ss_close(struct ss_fs *fs, int fd)
+static int close_file(struct ss_fs *fs, int fd, bool secret)
 {
     struct ss_fs_file *f = get(fs, fd);
     if (!f) return -EBADF;
     int r = 0;
     if (f->writable) {
         r = fwr_close(&f->file);
+        if (secret) {
+            volatile uint8_t *b = f->file.buffer;
+            for (size_t i = 0; i < fs->buffer_bytes; ++i) b[i] = 0;
+        }
         struct ss_fs_file **writer = &fs->writers;
         while (*writer != f) writer = &(*writer)->next_writer;
         *writer = f->next_writer;
@@ -242,6 +247,8 @@ int ss_close(struct ss_fs *fs, int fd)
     free_idle_slots(fs);
     return r ? FAIL(r) : 0;
 }
+int ss_close(struct ss_fs *fs, int fd) { return close_file(fs, fd, false); }
+int ss_close_secret(struct ss_fs *fs, int fd) { return close_file(fs, fd, true); }
 
 int64_t ss_lseek(struct ss_fs *fs, int fd, int64_t offset, int whence)
 {

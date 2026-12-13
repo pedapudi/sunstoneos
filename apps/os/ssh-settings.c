@@ -20,7 +20,3 @@ int ss_ssh_board_setting(struct ss_ssh_run *run, int argc, const char *const *ar
     return shell_write(run, name, until) && shell_write(run, "\n", until) ? 0 : 1;
 }
 
-void ss_ssh_board_settings_restore(uint64_t until)
-{
-    (void)shell_bluetooth_restore(until);
-}

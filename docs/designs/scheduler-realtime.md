@@ -430,7 +430,7 @@ When `ss_rt_cores` is active, placement enforces separation automatically:
 - Default OS service and application affinities (`os_space_affinity` in
   [include/os_space.h](../../include/os_space.h)), default main-task placement
   (`apps/os/application.c`), movable OS services (`g2d`, `audio`, `dma`,
-  `large_load`, `memory`, `ssh`, `ssh-files`, `board-net`), background load
+  `large_load`, `memory`, `ssh`, `storage`, `board-net`), background load
   (`runtime/bg_load.c`), and movable drivers (`video_decode`, `video_encode`,
   `gpu-share`) exclude `ss_rt_core_mask()`.
 - `ss_rt_core_mask()` and `ss_bulk_core_mask()` expose the admitted masks to

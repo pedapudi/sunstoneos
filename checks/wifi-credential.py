@@ -485,10 +485,10 @@ def main():
                     '-I', str(ROOT/'checks/deadline-host'), '-DSUNSTONE_A733_OS_SD_WRITE', '-DSUNSTONE_A733_OS_RADIO_SCAN',
                     '-ffunction-sections', '-Wl,--gc-sections',
                     str(ROOT/'checks/card-wifi.c'), str(ROOT/'apps/os/wifi_card.c'),
-                    str(ROOT/'apps/os/wifi-card-format.c'), str(ROOT/'drivers/storage/fat32_ro.c'),
+                    str(ROOT/'apps/os/wifi-card-format.c'),
                     '-o', str(card_check)], check=True)
     subprocess.run([card_check], check=True)
-    passed('card-loader-real-fat-directory-upload-precedence-available-network-priority-and-wipe')
+    passed('card-network-list-upload-precedence-validation-priority-and-wipe')
     assert snapshot_real_residue() == real, 'the check left a file in the live credential-residue directory'
     passed('no-file-left-in-the-live-credential-residue-directory')
     board.save(work/'results.json', rows)

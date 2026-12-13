@@ -1,7 +1,6 @@
-/* Card configuration for the radio owner. The loader reads the directory once at startup.
+/* Card configuration for the radio owner. The storage service reads the directory once at startup.
  * A scan result selects a record only after the radio has checked the access point's security. */
 #include "wifi-card.h"
-#include "app_large.h"
 #include "sunstone_stack_callbacks.h"
 #include "sunstone_wifi_credential.h"
 #include "sunstone_net_memory.h"
@@ -20,12 +19,6 @@ struct network {
 };
 static struct network *profiles;
 static int count, selected = -1, preferred = -1;
-
-static int profile_file(const struct fat32_entry *e)
-{
-    return !(e->attributes & FAT32_ATTR_DIRECTORY) && e->size == OS_WIFI_CARD_BYTES &&
-        os_wifi_name_valid(e->name);
-}
 
 static void clear(void *base, size_t bytes)
 {
@@ -54,56 +47,35 @@ int os_wifi_card_begin(void)
 int os_wifi_card_loading(void) { return atomic_load_explicit(&state, memory_order_acquire) == LOADING; }
 int os_wifi_card_active(void) { return atomic_load_explicit(&state, memory_order_acquire) == LOADED; }
 
-static int read_profiles(struct fat32 *v, uint32_t directory, const struct os_large_device *device,
-                         struct network **out, int *used)
+/* The storage service's startup pass (apps/os/storage.c) adds each network file, then publishes them at once. Only
+ * that pass runs while the state is LOADING, and the radio owner reads the list only after it is LOADED. */
+static struct network *staged;
+static int staged_count;
+int os_wifi_card_load(const char *name, const uint8_t record[OS_WIFI_CARD_BYTES])
 {
-    struct fat32_dir d;
-    struct fat32_entry e;
-    int rc, capacity = 0;
-    fat32_dir_open(v, &d, directory);
-    while ((rc = fat32_dir_next(v, &d, &e)) > 0) {
-        if (!profile_file(&e)) continue;
-        if (capacity == INT_MAX) return 0;
-        ++capacity;
-    }
-    if (rc < 0 || !capacity || (size_t)capacity > SIZE_MAX / sizeof **out) return 0;
-    struct network *list = sunstone_net_memory((size_t)capacity * sizeof *list);
+    if (!os_wifi_card_loading() || !os_wifi_name_valid(name) || !os_wifi_record_valid(record) ||
+        staged_count == INT_MAX || (size_t)staged_count + 1 > SIZE_MAX / sizeof *staged) return 0;
+    struct network *list = sunstone_net_memory((size_t)(staged_count + 1) * sizeof *list);
     if (!list) return 0;
-    *out = list;
-    fat32_dir_open(v, &d, directory);
-    uint8_t *sector = device->buffers;
-    while ((rc = fat32_dir_next(v, &d, &e)) > 0) {
-        if (!profile_file(&e)) continue;
-        struct fat32_file file;
-        rc = fat32_open(v, &e, &file);
-        if (rc < 0) break;
-        /* Read directly into the loader's private DMA buffer, bypassing the SD owner's metadata bounce buffer. */
-        const struct fat32_async *io = &device->async;
-        if (SS_STACK_CALL(fat32_async.submit, io->submit)(io->context, fat32_cluster_sector(v, file.first_cluster),
-                                                         1, sector) != 1) { rc = FAT32_IO; break; }
-        do { rc = SS_STACK_CALL(fat32_async.poll, io->poll)(io->context); } while (!rc);
-        if (rc < 0) break; /* The SD owner retains a failed transfer. */
-        if (!os_wifi_record_valid(sector)) { clear(sector, 512); continue; }
-        if (*used == capacity) { clear(sector, 512); rc = FAT32_BAD_DIR; break; }
-        struct network *n = &list[(*used)++];
-        memcpy(n->record, sector, sizeof n->record);
-        n->priority = os_wifi_card_priority(sector);
-        memcpy(n->name, e.name, strlen(e.name) + 1);
-        clear(sector, 512);
-    }
-    return rc == 0;
+    if (staged_count) memcpy(list, staged, (size_t)staged_count * sizeof *list);
+    release(staged, staged_count);
+    staged = list;
+    struct network *n = &staged[staged_count++];
+    memcpy(n->record, record, sizeof n->record);
+    n->priority = os_wifi_card_priority(record);
+    memcpy(n->name, name, strlen(name) + 1);
+    return 1;
 }
 
-__attribute__((noinline)) void os_wifi_card_load(struct fat32 *v, const struct os_large_device *device)
+void os_wifi_card_loaded(void)
 {
-    struct fat32_entry entry;
-    struct network *list = NULL;
-    int used = 0;
-    int ok = device && v && fat32_lookup(v, "/sunstone/wifi", &entry) == FAT32_OK && (entry.attributes & FAT32_ATTR_DIRECTORY) &&
-        read_profiles(v, entry.first_cluster, device, &list, &used);
+    struct network *list = staged;
+    int used = staged_count;
+    staged = NULL;
+    staged_count = 0;
     taskENTER_CRITICAL();
     if (os_wifi_card_loading()) {
-        if (ok) { profiles = list; count = used; list = NULL; }
+        profiles = list; count = used; list = NULL;
         atomic_store_explicit(&state, LOADED, memory_order_release);
     }
     taskEXIT_CRITICAL();

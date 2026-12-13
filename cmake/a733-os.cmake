@@ -241,17 +241,19 @@ elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-check")
 elseif(SUNSTONE_APPLICATION STREQUAL "ssh-shell")
   # The SSH server's board stages (docs/designs/ssh.md 11): the radio station's serve stage keeps the Wi-Fi network up
   # while the SSH service serves; built like radio-scan, with the SSH service linked. Built with SUNSTONE_A733_OS_SD_WRITE,
-  # it serves the card's files too (stage 5): the session's first input is then the card's write bounds, which the runner
-  # admits with the coordinator's approval record (tools/storage_bounds.py).
+  # it links the storage service and serves the card's files too (stage 5): the session's first input is then the card's
+  # write bounds, which the runner admits with the coordinator's approval record (tools/storage_bounds.py).
   if(NOT SUNSTONE_A733_OS_RADIO_SCAN OR NOT TARGET sunstone-a733-os-ssh)
     message(FATAL_ERROR "ssh-shell needs SUNSTONE_A733_OS_RADIO_SCAN=ON and Monocypher (tools/fetch-sources.py monocypher)")
   endif()
+  set(ssh_shell_libraries sunstone-a733-os-ssh sunstone-a733-os-sd)
   if(SUNSTONE_A733_OS_SD_WRITE)
     set_source_files_properties("${SUNSTONE_SOURCE_ROOT}/apps/ssh-shell/main.c" PROPERTIES COMPILE_DEFINITIONS SSH_SHELL_FILES=1)
+    list(APPEND ssh_shell_libraries sunstone-a733-os-storage)
   endif()
   add_sunstone_application(ssh-shell
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/ssh-shell/main.c"
-    LIBRARIES sunstone-a733-os-ssh sunstone-a733-os-sd)
+    LIBRARIES ${ssh_shell_libraries})
   add_sunstone_image(sunstone-a733-os-ssh-shell LIFETIME ${os_lifetime} APPLICATION ssh-shell)
   target_sources(sunstone-a733-os-ssh-shell PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/os/core_load.c")
 elseif(SUNSTONE_APPLICATION STREQUAL "large-region-test")

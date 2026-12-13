@@ -27,7 +27,6 @@
 #include "fat32_rw.h"
 #include "sunstone_deadline.h"
 #include "sunstone_storage.h"
-#include "wifi-card.h"
 #include "a733_storage_bounds.h"
 #include <stdatomic.h>
 #include <string.h>
@@ -625,11 +624,6 @@ static int writer_classified(void *c, uint64_t sector, uint32_t count, const uin
 /* Admit the writes: the runner-delivered bounds blob (the first input, kept unchanged), verified against the card. */
 static int writes_enable(const uint8_t *blob, size_t bytes)
 {
-#if defined(SUNSTONE_A733_OS_RADIO_SCAN) && defined(SUNSTONE_A733_OS_SD_WRITE)
-    /* A writer may recover or update the FAT as soon as it mounts. Finish
-     * the startup directory walk before granting writes to any client. */
-    if (!os_wifi_card_wait()) return 0;
-#endif
     if (!start()) return 0;
     const uint64_t backups = a733_storage_bounds_backup_sectors(blob, bytes);       /* the enable's count: its re-reads */
     struct request enable = {.kind = K_ENABLE, .count = backups > UINT32_MAX ? UINT32_MAX : (uint32_t)backups, .source = blob, .bytes = bytes};
@@ -681,14 +675,22 @@ int os_sd_release_file_region(void *base, size_t bytes)
     return post(&writer_slot, &r, 1);
 }
 
+/* --- the storage service (apps/os/storage.c, sd-file-region.h) ------------------------------------------------------- */
+int os_sd_writes_enable(const void *bounds, size_t bytes) { return writes_enable(bounds, bytes); }
+int os_sd_reads_open(void) { return reads_open(); }
+int os_sd_file_region(void *base, size_t bytes) { return write_region(base, bytes); }
+int os_sd_file_device(struct fwr_device *d) { return writer_device(d); }
+
 /* --- the application kit (include/sunstone_storage.h) ------------------------------------------------------------------- */
-int ss_storage_enable(const void *bounds, size_t bytes) { return writes_enable(bounds, bytes); }
-int ss_storage_open_read(void) { return reads_open(); }
-int ss_storage_region(void *base, size_t bytes) { return write_region(base, bytes); }
-int ss_storage_device(struct fwr_device *d) { return writer_device(d); }
+/* In an image that links the storage service, its worker is the card's only user: the volume has one writer. */
+extern int os_storage_start(void) __attribute__((weak));
+int ss_storage_enable(const void *bounds, size_t bytes) { return !os_storage_start && writes_enable(bounds, bytes); }
+int ss_storage_open_read(void) { return !os_storage_start && reads_open(); }
+int ss_storage_region(void *base, size_t bytes) { return !os_storage_start && write_region(base, bytes); }
+int ss_storage_device(struct fwr_device *d) { return !os_storage_start && writer_device(d); }
 int ss_storage_close(void)
 {
-    if (!hw) return 0;
+    if (!hw || os_storage_start) return 0;
     struct request r = {.kind = K_CLOSE};
     return post(&writer_slot, &r, 1);
 }
