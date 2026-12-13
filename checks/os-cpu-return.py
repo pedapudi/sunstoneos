@@ -11,7 +11,10 @@ Cortex-A55 on cores 0 to 5, Cortex-A76 on 6 and 7),
 records every DC CISW operand per core and checks that each secondary covers its
 L1 and L2, that core 0 covers L1, L2 and L3, that core 0's L3 sweep follows every
 secondary's last operation, and that no core stores to Normal memory after its own
-first operation.
+first operation. A self-test presents cores 6 and 7 with the A55 geometry and requires the
+operand check to refuse the sweep; its verdict follows from this check's files, the measured
+facts and the sweep code, so it is recorded under their content (checks/result_cache.py
+control) and runs again only when one of them changes (--all-mutants runs it every time).
 """
 import argparse
 import importlib.util
@@ -29,7 +32,8 @@ spec.loader.exec_module(prior)
 spec = importlib.util.spec_from_file_location('os_return_records', ROOT / 'apps/os/host.py')
 records = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(records)
-from harness import Image, save, symbol_table
+from harness import CACHE, Image, save, symbol_table
+import result_cache
 # A granted admission takes the NPU's device state (startup, runtime and task control blocks) from the unified ledger
 # (device_take in apps/os/npu.c), and `npu` holds its address. The models place it in mapped image RAM above the image's device
 # pool and below the fixtures at 0x41f00000.
@@ -292,6 +296,7 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--epoch', type=lambda value: int(value, 0), default=prior.EPOCH)
     parser.add_argument('--case', action='append')
+    parser.add_argument('--all-mutants', action='store_true', help='run the A55-geometry self-test even when its verdict is recorded')
     args = parser.parse_args()
     prior.EPOCH = args.epoch
     args.out.mkdir(parents=True, exist_ok=False)
@@ -428,14 +433,23 @@ def main():
     # geometry, and the check of the operands must fail.
     if not args.case:
         a55 = {**CCSIDR, 6: CCSIDR[0], 7: CCSIDR[0]}
-        model = Model(image, ccsidr=a55)
-        assert model.execute(model.initialize(), budget=4000000) == 'rom'
-        try:
-            assert_sweeps(model)
-        except AssertionError:
-            rows.append({'name': 'a76-with-a55-geometry', 'outcome': 'refused', 'sweep_operations': [len(x) for x in model.sweeps]})
-        else:
+
+        def control():
+            model = Model(image, ccsidr=a55)
+            assert model.execute(model.initialize(), budget=4000000) == 'rom'
+            try:
+                assert_sweeps(model)
+            except AssertionError:
+                return {'name': 'a76-with-a55-geometry', 'outcome': 'refused', 'sweep_operations': [len(x) for x in model.sweeps]}
             raise AssertionError('cores 6 and 7 swept with the A55 geometry and the check accepted it')
+
+        # It tests the operand check against the sweep code, which is what it reads besides this check and its models.
+        identity = result_cache.checker(*(ROOT / name for name in (
+            'checks/os-cpu-return.py', 'checks/cpu-runtime-qualification.py', 'checks/fault-capture.py', 'checks/harness.py',
+            'checks/result_cache.py', 'apps/os/host.py', 'docs/hardware/a733-facts.json', 'arch/aarch64/cache.S',
+            'apps/os/return-terminal.patch')), extra=('a76-with-a55-geometry',))
+        row, reused = result_cache.control(None if args.all_mutants else CACHE / 'gate-results/os-cpu-return', identity, control)
+        rows.append(dict(row, recorded=reused))
     save(args.out / 'results.json', {'physical_access': False, 'cases': rows,
          'image_sha256': hashlib.sha256(args.elf.read_bytes()).hexdigest(),
          'checker_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
