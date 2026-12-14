@@ -418,8 +418,8 @@ oversubscribe the host for every other gate (a load average of 64 to 70 on 24 co
 `--jobs 6` beside a landing gate, behind the QEMU and model timeouts of that day). A landing gate and `--full` keep their own rules. Change a measurement there, not the code, when the host or the gate changes.
 
 The steps whose result depends on wall time hold the exclusive `~/.cache/sunstoneos/gate-timing.lock` while they run and run alone in
-their gate: the soak, `smp-ticket-lock.py`, `tick-footprint-budget.py`, `gpu-conformance.py`, `land.py`, `submit-wait.py` and the `SERIAL_CHECKS`. The two CPU/NPU
-checks (`cpu-npu-concurrency.py`, `cpu-npu-return-chain.py`) need no lock: their producer runs the application's threads on a
+their gate: the soak, `smp-ticket-lock.py`, `tick-footprint-budget.py`, `gpu-conformance.py`, `land.py`, `submit-wait.py` and the `SERIAL_CHECKS`. The CPU/NPU
+check `cpu-npu-concurrency.py` needs no lock: its producer runs the application's threads on a
 virtual counter (`checks/cpu-npu-concurrency/producer.c`), so two runs write the same receipt whatever the host load.
 `scheduler-control-linked.py` needs no lock either: the wake bound of its yield models is the critical path described above, counted in
 instructions, and its worst values (41,924 and 17,022 instructions) were the same in a run on a host at a load of about 20 and in a run
