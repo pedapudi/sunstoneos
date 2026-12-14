@@ -163,7 +163,7 @@ set(os_added apps/os/main.c apps/os/admission.c apps/os/identity.c apps/os/irq.c
   apps/os/ssh-info.c apps/os/obs-view.c apps/os/console.c)
 # One SD0 owner task serves the storage service (apps/os/sd_owner.c); the SD core is built with its write path, which
 # writes only inside the card's fence, built from the card's partition table (drivers/storage/a733_storage_fence.c).
-list(APPEND os_added apps/os/sd_owner.c drivers/storage/a733_storage_bounds.c drivers/storage/a733_storage_fence.c drivers/storage/a733_storage_update.c drivers/storage/storage_wait.c)
+list(APPEND os_added apps/os/sd_owner.c drivers/storage/a733_storage_bounds.c drivers/storage/a733_storage_fence.c drivers/storage/storage_wait.c)
 set(os_patches "${os_root}/apps/os/boot.patch" "${os_root}/apps/os/continue-boot.patch" "${os_root}/apps/os/vectors.patch")
 set(os_link_base "${storage_build}/link.ld")
 # The USB host and its class services take their non-cacheable memory from the ledger (apps/os/usb-memory.c).

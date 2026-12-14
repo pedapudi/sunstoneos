@@ -57,8 +57,7 @@ endforeach()
 set(storage_extra
   platform/a733-storage-maintenance/main.c platform/a733-storage-maintenance/admission.c
   platform/a733-storage-maintenance/session.c
-  platform/a733-storage-update/bootstrap.c platform/a733-storage-update/worker.c platform/a733-storage-update/usb.c
-  drivers/storage/a733_storage_update.c drivers/storage/storage_digest.c drivers/storage/storage_update_usb.c
+  drivers/storage/storage_digest.c
   drivers/storage/a733_mmc_platform.c drivers/storage/a733_mmc_platform_native.c drivers/storage/sunxi_mmc.c
   drivers/clock/a733_clock_leases.c drivers/power/a733_rail_leases.c
   drivers/power/a733_pmic.c drivers/power/a733_pmic_native.c drivers/power/a733_pmic_consumer.c drivers/i2c/a733_i2c.c
@@ -67,7 +66,7 @@ set(storage_extra
   drivers/gpu/a733_gpu_resources.c drivers/gpu/a733_gpu_resources_native.c
   drivers/usb/a733_usb_platform.c drivers/usb/a733_usb_platform_native.c
   platform/a733/counter_clock.c platform/a733/shared_locks.c platform/a733/native_usb.c
-  drivers/watchdog/a733_maintenance_watchdog.c platform/a733/maintenance_watchdog.c
+  platform/a733/maintenance_watchdog.c
   arch/aarch64/device_memory.c)
 list(TRANSFORM storage_extra PREPEND "${storage_root}/")
 list(APPEND storage_sources ${storage_extra} "${storage_build}/boot.c" "${storage_build}/platform.c"

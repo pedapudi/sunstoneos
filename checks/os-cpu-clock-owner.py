@@ -31,7 +31,7 @@ spec=importlib.util.spec_from_file_location('owner_return_host',ROOT/'apps/os/cp
 return_host=importlib.util.module_from_spec(spec);spec.loader.exec_module(return_host)
 class Model(prior.Model):
  """The clock words of boot0 (CPU-L and the DSU on their PLLs at 1014 and 494 MHz class rates, CPU-B at 1014), SID bin
- 4, the thermal policy with every sensor read, and the owner's driver granted both clusters up to bin 4's top points."""
+ 4, and the thermal policy with every sensor read."""
  def __init__(self,image,layout,owner_fields):
   super().__init__(image);self.layout=layout
   for a,n in ((0x08871000,0x3000),(0x03006000,0x1000)):
@@ -40,9 +40,7 @@ class Model(prior.Model):
   for i,(pll,mux) in enumerate(zip((0xf8802600,0xf8802700,0xf8802600),(0x03010000,0x03000000,0x03010105))):
    self.put32(0x08871000+4096*i,pll);self.put32(0x0887101c+4096*i,mux)
   self.owner=layout.address('owner','apps/os/cpu.c');self.c=self.owner;self.p=0x41ee0000
-  c=layout.layouts['a733_cpu_clock'];p=layout.layouts['a733_thermal_policy'];g=layout.layouts['a733_cpu_clock_grant']
-  grant=self.c+c['config']+layout.layouts['a733_cpu_clock_config']['grant']
-  self.put32(grant+g['clusters'],3);self.put32(grant+g['max_mhz'],1794);self.put32(grant+g['max_mhz']+4,2002)
+  c=layout.layouts['a733_cpu_clock'];p=layout.layouts['a733_thermal_policy']
   self.put32(self.c+c['inherited'],3)
   self.put32(self.c+c['rail_uv'],800000);self.put32(self.c+c['rail_uv']+4,800000)
   self.put32(self.c+c['report']+layout.layouts['a733_cpu_clock_report']['sid_word'],0x400)
@@ -50,8 +48,6 @@ class Model(prior.Model):
   self.put32(self.p+p['published_seen'],31)
   for i in range(5):self.put64(self.p+p['seen_us']+i*8,1000000)
   self.read_callback=layout.address('read_word','apps/os/cpu.c')
-  # The boot record that EL3 admission wrote (apps/os/admission.c): the owner names its generation in the grant.
-  self.put64(layout.address('record','apps/os/admission.c')+layout.layouts['os_boot']['generation'],GENERATION)
   self.requests=[];self.crumb_trace=[]
   self.put32(self.owner+owner_fields['phase'],2)
   self.hooks={layout.address('a733_cpu_clock_burst'):lambda:0,
@@ -59,6 +55,9 @@ class Model(prior.Model):
    layout.address('a733_cpu_clock_request'):self.request,
    layout.address('a733_counter_clock_now'):self.now,
    layout.address('a733_clock_token_status'):lambda:0}
+  # The boot report that the thermal start reads before the scheduler (os_cpu_admit): its bin names the top points the
+  # owner requests.
+  assert self.call(0,'a733_cpu_clock_report',(self.read_callback,0,layout.address('report','apps/os/cpu.c')))==1
  def now(self):self.put64(self.uc.reg_read(prior.fault.REGS[1]),1000100);return 1
  def request(self):self.requests.append((self.uc.reg_read(prior.fault.REGS[1]),self.uc.reg_read(prior.fault.REGS[2])));return 1
  def code(self,uc,a,size,unused):
@@ -71,8 +70,6 @@ class Model(prior.Model):
 
 # Boot (boot0) and top-point PLL/mux words of CPU-L, CPU-B and the DSU.
 BOOT=((0xf8802600,0x03010000),(0xf8802700,0x03000000),(0xf8802600,0x03010105))
-# The boot generation the owner names in its grant (os_boot()->generation); the model writes it into the record.
-GENERATION=0x5eed
 TOP={0:(1794,0xf8804500,0x03000000),1:(2002,0xf8804d00,0x03000000),2:(1274,0xf8803100,0x03000105)}
 READY,PENDING,COMPLETE,EXPIRED,RETAINED=0,1,2,6,7
 def point(d,mhz):
@@ -94,15 +91,10 @@ class ReturnModel(Model):
  def __init__(self,image,layout,owner_fields,phase,cluster,raised=(),flight=None):
   super().__init__(image,layout,owner_fields)
   self.fields=owner_fields;self.cf=layout.layouts['a733_cpu_clock']
-  # What the production initializer sets for the close: self, the session and its adapters.
+  # What the production initializer sets for the close: self and its adapters.
   self.put64(self.c+self.cf['self'],self.c);self.put64(self.c+self.cf['cookie'],self.owner)
   ops=self.c+self.cf['ops']
   self.put64(ops,layout.address('clock_now','apps/os/cpu.c'));self.put64(ops+8,layout.address('clock_read','apps/os/cpu.c'))
-  grant=self.c+self.cf['config']+layout.layouts['a733_cpu_clock_config']['grant']
-  self.put32(grant+layout.layouts['a733_cpu_clock_grant']['session'],GENERATION)
-  # The boot report that the thermal start reads before the scheduler (os_cpu_admit): the owner publishes a domain it
-  # never applied at that rate.
-  assert self.call(0,'a733_cpu_clock_report',(self.read_callback,0,layout.address('report','apps/os/cpu.c')))==1
   self.initial_owner_phase=phase
   self.put32(self.owner+owner_fields['phase'],phase);self.put32(self.owner+owner_fields['cluster'],cluster)
   if phase==3:self.put32(self.owner+owner_fields['ready'],1)
@@ -155,7 +147,7 @@ class ReturnModel(Model):
  def words(self):return tuple((self.u32(0x08871000+4096*d),self.u32(0x0887101c+4096*d)) for d in range(3))
 
 def returns(image,layout,members):
- """A return in every phase closes every granted domain to its boot point, lowers only, and leaves both rails at 800 mV."""
+ """A return in every phase closes every domain to its boot point, lowers only, and leaves both rails at 800 mV."""
  rows=[]
  def run(name,m,steps,closed,readbacks=(800000,800000)):
   """steps: (scripted burst results for this step, expected step result); closed: the close's completed steps."""
@@ -199,24 +191,22 @@ def returns(image,layout,members):
   else:assert all(value>>12!=5 for value in trace),(name,'failed return reported done',trace)
   rows.append({'name':name,'passed':True,'closed':m.closed,'returned':ok,'clock_return_breadcrumbs':trace})
  F=0xffffffff
- # Before the first owner pass: the owner initializes the driver with a grant of both clusters up to bin 4's top points
- # under this boot's generation, inspects nothing, and the close reads each rail (never read: the initializer leaves 0)
- # and settles it, here to 800 mV with no write. The initializer is modeled as the production one leaves the driver.
+ # Before the first owner pass: the owner initializes the driver with its owner word, inspects nothing, and the close
+ # reads each rail (never read: the initializer leaves 0) and settles it, here to 800 mV with no write. The initializer
+ # is modeled as the production one leaves the driver.
  m=ReturnModel(image,layout,members,0,0)
- m.uc.mem_write(m.c,bytes(members['phase']));grants=[]
+ m.uc.mem_write(m.c,bytes(members['phase']));owners=[]
  m.put64(m.c+m.cf['self'],m.c);m.put64(m.c+m.cf['cookie'],m.owner)
  m.put64(m.c+m.cf['ops'],layout.address('clock_now','apps/os/cpu.c'));m.put64(m.c+m.cf['ops']+8,layout.address('clock_read','apps/os/cpu.c'))
- config_layout=layout.layouts['a733_cpu_clock_config'];grant_layout=layout.layouts['a733_cpu_clock_grant']
+ config_layout=layout.layouts['a733_cpu_clock_config']
  def init():
-  config=m.uc.reg_read(prior.fault.REGS[1])+config_layout['grant']
-  g=bytes(m.uc.mem_read(config,grant_layout['perf']+4))
-  grants.append((struct.unpack_from('<Q',g,grant_layout['session'])[0],struct.unpack_from('<I',g,grant_layout['clusters'])[0],
-                 struct.unpack_from('<2I',g,grant_layout['max_mhz'])))
-  m.uc.mem_write(m.c+m.cf['config']+config_layout['grant'],g)
+  config=bytes(m.uc.mem_read(m.uc.reg_read(prior.fault.REGS[1]),8))
+  owners.append(struct.unpack_from('<Q',config,config_layout['owner'])[0])
+  m.uc.mem_write(m.c+m.cf['config']+config_layout['owner'],config)
   return 1
  m.hooks[layout.address('a733_cpu_clock_init')]=init
  run('return-in-START',m,[((READY,),1)],[('settle',0),('settle',1)])
- assert grants==[(GENERATION,3,(TOP[0][0],TOP[1][0]))],grants
+ assert len(owners)==1 and owners[0],owners
  # CPU-L's inspection in flight: it finishes (no change); CPU-B is never inspected; nothing is above its boot point.
  m=ReturnModel(image,layout,members,1,0);m.put32(m.c+m.cf['inspect_only'],1)
  run('return-in-INSPECT',m,[((PENDING,),1),((COMPLETE,),1)],[])
@@ -236,7 +226,7 @@ def returns(image,layout,members):
  # Thermal lowering left CPU-B at 1014 MHz: CPU-L and the DSU are still lowered.
  m=ReturnModel(image,layout,members,3,3,raised=(0,2))
  run('return-in-FOLLOW-after-CPU-B-lowered',m,[((READY,),1)],[(2,598),(0,1014)])
- # A close step that cannot finish before its deadline ends the session.
+ # A close step that cannot finish before its deadline fails the close.
  run('return-lowering-expired',ReturnModel(image,layout,members,3,3,raised=(0,1,2)),
      [((READY,),1),((EXPIRED,),F)],[])
  # A raise can confirm 1050 mV, then expire before changing CPU-B's PLL. The applied point stays at 1014 MHz; the
@@ -330,7 +320,7 @@ def retained_diagnostics(image,layout,members):
 
 def main():
  p=argparse.ArgumentParser(description=__doc__);p.add_argument('elf',type=Path);p.add_argument('--out',type=Path,required=True);a=p.parse_args();a.out.mkdir(parents=True,exist_ok=False)
- names={'a733_cpu_clock','a733_cpu_clock_grant','a733_cpu_clock_config','a733_cpu_clock_report','a733_thermal_policy','board_provider','a733_native_usb','a733_counter_clock','a733_clock_leases','a733_rail_leases','os_quiesce','os_boot'}
+ names={'a733_cpu_clock','a733_cpu_clock_config','a733_cpu_clock_report','a733_thermal_policy','board_provider','a733_native_usb','a733_counter_clock','a733_clock_leases','a733_rail_leases','os_quiesce','os_boot'}
  layout=Image(a.elf,names);image=prior.fault.Image(a.elf)
  with a.elf.open('rb') as f:
   dwarf=ELFFile(f).get_dwarf_info();members=None

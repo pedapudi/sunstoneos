@@ -60,7 +60,7 @@ def main():
     mutations={
         'no-shared-deadline':helpers.replace('if(closing&&closing<deadline)deadline=closing;','(void)closing;'),
         'retry-after-return':helpers.replace('if(sd_closing())return 0;',''),
-        'poll-after-expiry':helpers.replace('if(!sd_time_left(config.lifetime_deadline_us)){d->r=A733_MMC_ERROR;return 1;}',''),
+        'poll-after-expiry':helpers.replace('if(!sd_time_left(OS_NO_DEADLINE_US)){d->r=A733_MMC_ERROR;return 1;}',''),
         'unknown-deadline':helpers.replace('if(sd_closing()&&!os_stop_deadline_us())return 0;',''),
         # The close polls past its deadline, or frees the buffers before the controller proved them closed.
         'close-poll-after-deadline':helpers.replace('if(!sd_time_left(deadline)){r=A733_MMC_ERROR;break;}',''),

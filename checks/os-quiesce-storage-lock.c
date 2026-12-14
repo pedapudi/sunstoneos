@@ -8,12 +8,6 @@ static unsigned loads,stores;
 uint32_t a733_native_host_load(uintptr_t address){(void)address;++loads;return 0;}
 void a733_native_host_store(uintptr_t address,uint32_t value){(void)address;(void)value;++stores;}
 int a733_native_host_current(void *binding){(void)binding;return context_ok;}
-int a733_storage_update_mmio(const struct a733_storage_update *u,uintptr_t a,uint32_t v)
-{(void)u;(void)a;(void)v;return 0;}
-int a733_storage_update_fifo(const struct a733_storage_update *u,uintptr_t a,unsigned c)
-{(void)u;(void)a;(void)c;return 0;}
-int a733_storage_update_owned(const struct a733_storage_update *u,const struct a733_mmc_platform *p)
-{(void)u;(void)p;return 0;}
 #include "storage-native-current.c"
 static int admit_model(void *c,const struct a733_mmc_platform_config *p,const struct a733_clock_token *t)
 {(void)c;(void)p;(void)t;return 1;}

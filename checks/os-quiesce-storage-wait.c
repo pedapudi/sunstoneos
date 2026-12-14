@@ -18,7 +18,9 @@
 #define PLATX(r) (r)
 static struct {struct {atomic_uint pmic_ready;} shared;} providers;
 static struct a733_mmc_platform platform;
-static struct a733_mmc_platform_config config={.deadline_us=5000000,.lifetime_deadline_us=60000000};
+/* As apps/os/os.h: a bound no operation reaches. */
+#define OS_NO_DEADLINE_US (UINT64_MAX/24u)
+static struct a733_mmc_platform_config config={.deadline_us=5000000};
 static struct sunxi_mmc_result result;
 static struct sunxi_mmc_card card={.card_hz=25000000,.bus_width=4};
 static unsigned blocks_in_flight;
@@ -149,7 +151,7 @@ int main(int argc,char **argv)
          * read after the one-sector budget, including one actual restart. */
         blocks_in_flight=last_count=2040;
         last_dma=payload;
-        if(scenario==16)config.lifetime_deadline_us=150000u;
+        if(scenario==16)closing=150000u; /* the stop deadline passes during the wait */
         int ok=hw_wait_async();
         if(scenario==16)assert(!ok && retained==1 && !takes && clock_us==150000u);
         else {

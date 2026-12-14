@@ -262,7 +262,7 @@ static int setup(void)
     s.pmic_config = (struct a733_pmic_config){.owner = PMIC_OWNER, .identity = generation,
         .startup_deadline = s.end, .pins = {{2, 1, 1}, {2, 1, 1}}};
     s.config = (struct a733_mmc_platform_config){.owner = owner, .handoff = handoff, .topology = generation ^ owner,
-        .deadline_us = s.start + IDENTIFY_US, .lifetime_deadline_us = s.start + LIFETIME_US,
+        .deadline_us = s.start + IDENTIFY_US,
         .kind = SUNXI_MMC_SD, .voltage_mask = 0x00300000, .sd_profile = SUNXI_MMC_SD_HIGH_SPEED4, .dma_slots = SUNXI_MMC_DMA_SLOTS(DMA_BUFFER), .dma = DESCRIPTORS,
         .observe_s18 = 1};          /* ACMD41 carries S18R and the card's S18A is kept in the OCR; CMD11 is never sent */
     if (!s.config.topology) return 0;
@@ -311,7 +311,7 @@ static int fat_read(void *unused, uint64_t sector, uint32_t count, uint8_t *out)
     if (r != A733_MMC_PENDING) return 0;
     do { r = a733_mmc_platform_poll(&s.platform); } while ((r == A733_MMC_PENDING || r == A733_MMC_BUSY) && live(NULL));
     if (r != A733_MMC_COMPLETE) return 0;
-    do { r = a733_mmc_platform_take(&s.platform, &s.result, s.config.lifetime_deadline_us); } while (r == A733_MMC_BUSY);
+    do { r = a733_mmc_platform_take(&s.platform, &s.result, (s.start + LIFETIME_US)); } while (r == A733_MMC_BUSY);
     if (r != A733_MMC_READY || s.result.error != SUNXI_MMC_OK || s.result.received != count * 512u) return 0;
     memcpy(out, dma, count * 512u);
     return 1;
@@ -366,7 +366,7 @@ static int async_poll(void *unused)
     enum a733_mmc_platform_result r = a733_mmc_platform_poll(&s.platform);
     if (r == A733_MMC_PENDING || r == A733_MMC_BUSY) return live(NULL) ? 0 : -1;
     if (r != A733_MMC_COMPLETE) return -1;
-    do { r = a733_mmc_platform_take(&s.platform, &s.result, s.config.lifetime_deadline_us); } while (r == A733_MMC_BUSY);
+    do { r = a733_mmc_platform_take(&s.platform, &s.result, (s.start + LIFETIME_US)); } while (r == A733_MMC_BUSY);
     return r == A733_MMC_READY && s.result.error == SUNXI_MMC_OK && s.result.received == async_blocks * 512u ? 1 : -1;
 }
 static struct storage_digest load_digest;
@@ -461,7 +461,7 @@ static int step(void)
             if (r == A733_MMC_COMPLETE) break;
             if (r != A733_MMC_PENDING && r != A733_MMC_BUSY) return stop(16);
         }
-        do { r = a733_mmc_platform_take(&s.platform, &s.result, s.config.lifetime_deadline_us); } while (r == A733_MMC_BUSY);
+        do { r = a733_mmc_platform_take(&s.platform, &s.result, (s.start + LIFETIME_US)); } while (r == A733_MMC_BUSY);
         if (r != A733_MMC_READY || s.result.error != SUNXI_MMC_OK || s.result.received != SUNXI_MMC_SD_STATUS_BYTES) return stop(16);
         memcpy(status_copy, st, sizeof status_copy);
         status_us = (counter() - t0) / 24; status_result = 1;
@@ -516,7 +516,7 @@ static int step(void)
             if (r != A733_MMC_PENDING && r != A733_MMC_BUSY) return stop(6);
         }
     case TAKE:
-        r = a733_mmc_platform_take(&s.platform, &s.result, s.config.lifetime_deadline_us);
+        r = a733_mmc_platform_take(&s.platform, &s.result, (s.start + LIFETIME_US));
         if (r == A733_MMC_BUSY) return 0;
         if (r != A733_MMC_READY || s.result.error != SUNXI_MMC_OK || s.result.received != cur_blocks * 512u) return stop(7);
         if (s.done < SDP_MAX_READS) crcs[s.done] = (s.input.phase[cur_phase].flags & SDP_PH_QUICK) ? 0 : crc32(buffer, cur_blocks * 512u);
@@ -541,7 +541,7 @@ static int step(void)
             if (r == A733_MMC_COMPLETE) break;
             if (r != A733_MMC_PENDING && r != A733_MMC_BUSY) return stop(8);
         }
-        do { r = a733_mmc_platform_take(&s.platform, &s.result, s.config.lifetime_deadline_us); } while (r == A733_MMC_BUSY);
+        do { r = a733_mmc_platform_take(&s.platform, &s.result, (s.start + LIFETIME_US)); } while (r == A733_MMC_BUSY);
         if (r != A733_MMC_READY || s.result.error != SUNXI_MMC_OK || s.result.received != n * 512u) return stop(8);
         memcpy((void *)REPORT->sector[s.captured], buffer, n * 512u);
         s.captured += n; s.run_done += n;
@@ -572,8 +572,8 @@ static int close_card(void)
     if (!s.done || s.done != plan_total || !quiet() || atomic_load_explicit(&s.failed, memory_order_acquire)) return 0;
     enum a733_mmc_platform_result r;
     do {
-        if (now_us() >= s.config.lifetime_deadline_us) return 0;
-        r = a733_mmc_platform_close(&s.platform, s.config.lifetime_deadline_us);
+        if (now_us() >= (s.start + LIFETIME_US)) return 0;
+        r = a733_mmc_platform_close(&s.platform, (s.start + LIFETIME_US));
         if (r == A733_MMC_BUSY || r == A733_MMC_PENDING) vTaskDelay(1);
     } while (r == A733_MMC_BUSY || r == A733_MMC_PENDING);
     if (r != A733_MMC_CLOSED) return 0;

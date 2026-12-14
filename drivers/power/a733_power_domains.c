@@ -172,9 +172,6 @@ static void command(struct a733_power_domains *d,struct a733_power_domain *m,uin
 {
     uint64_t now;
     if(!clock(d,&now)){fail_service(d);fail_domain(d,m);return;}
-    /* The service deadline is also an admission bound. An expired session
-     * cannot program delays or request another power transition. */
-    if(now>=d->config.deadline){fail_domain(d,m);return;}
     const uintptr_t base=A733_POWER_PCK_DOMAIN(m->id);
     if(on || !m->delays_ready) {
         /* The pinned delay row, each word read back (pck600_domains.c lines
@@ -196,12 +193,10 @@ static void command(struct a733_power_domains *d,struct a733_power_domain *m,uin
         }
         m->delays_ready=1;
         if(!clock(d,&now)){fail_service(d);fail_domain(d,m);return;}
-        if(now>=d->config.deadline){fail_domain(d,m);return;}
     }
     if(m->id==4)sunstone_crumb(SUNSTONE_CRUMB_NPU_PPU_POLICY,on);
     if(!wr(d,base,(policy&~UINT32_C(15))|(on ? 8 : 0)) || !clock(d,&now) ||
        !a733_deadline_after(now,A733_POWER_PCK_BOUND_US,&m->deadline)){fail_domain(d,m);return;}
-    if(m->deadline>d->config.deadline)m->deadline=d->config.deadline;
     m->command_at=now;m->state=on ? A733_POWER_DOMAIN_ON_WAIT : A733_POWER_DOMAIN_OFF_WAIT;
     struct a733_power_transition *t=&d->transition[slot(m->id)];
     *t=(struct a733_power_transition){.policy_before=t->policy_before,.status_before=t->status_before,
@@ -318,7 +313,11 @@ static int verify(struct a733_power_domains *d,uint64_t now)
         d->supply_request=(struct a733_pmic_request){0};d->supply_stage=V_RELEASE;return 1;
     }
     if(d->supply_stage==V_RELEASE) {
-        enum a733_rail_result r=a733_rail_release(p->rails,&d->supply_token,d->config.deadline);
+        /* The release follows the verification, which may have ended at its
+         * deadline: it gets one more verification budget after that. */
+        uint64_t release_by;
+        if(!a733_deadline_after(d->verify_deadline,A733_POWER_SUPPLY_BUDGET_US,&release_by)){d->supply_stage=V_DONE;return 0;}
+        enum a733_rail_result r=a733_rail_release(p->rails,&d->supply_token,release_by);
         if(r==A733_RAIL_BUSY)return 1;
         d->supply_stage=V_DONE;return 0;
     }
@@ -443,7 +442,6 @@ uint32_t a733_power_service_step(struct a733_power_domains *d)
     if(tick)return 1;
     uint64_t until=UINT64_MAX;
     if(d->supply_stage!=V_DONE)until=d->verify_at>now ? d->verify_at : now+d->config.tick_us;
-    if(d->config.deadline>now && d->config.deadline<until)until=d->config.deadline;
     if(d->config.idle_us && now+d->config.idle_us<until)until=now+d->config.idle_us;
     if(until==UINT64_MAX)return UINT32_MAX;
     const uint64_t ticks=(until-now+d->config.tick_us-1)/d->config.tick_us;
@@ -454,7 +452,7 @@ int a733_power_domains_init(struct a733_power_domains *d,struct a733_pmic *p,
     const struct a733_power_domain_ops *o,void *context,const struct a733_power_service_config *c)
 {
     if(!d || d->self || !p || p->self!=p || !o || !o->read || !o->write || !o->notify || !c ||
-       !c->owner || !c->deadline || !c->tick_us || !a733_ranges_disjoint(d,sizeof(*d),p,sizeof(*p)) ||
+       !c->owner || !c->tick_us || !a733_ranges_disjoint(d,sizeof(*d),p,sizeof(*p)) ||
        !a733_ranges_disjoint(d,sizeof(*d),o,sizeof(*o)) || !a733_ranges_disjoint(d,sizeof(*d),c,sizeof(*c)))return 0;
     const struct a733_power_domain_ops ops=*o;const struct a733_power_service_config config=*c;
     *d=(struct a733_power_domains){.pmic=p,.ops=ops,.context=context,.config=config};

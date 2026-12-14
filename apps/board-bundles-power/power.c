@@ -413,7 +413,7 @@ static int power_init(TaskFunction_t client, const char *name, unsigned domain_r
         !a733_gpu_resources_native_use_pmic(&p->gpu_native, &p->gpu, &p->pmic))
         return 0;
     static const struct a733_power_domain_ops domain_ops = {domain_read, domain_write, domain_notify};
-    const struct a733_power_service_config service_config = {BB_POWER_PMIC_OWNER, p->deadline,
+    const struct a733_power_service_config service_config = {BB_POWER_PMIC_OWNER,
                                                              1000000u / configTICK_RATE_HZ, 0};
     if (!a733_power_domains_native_init(&p->domains_native, p->service) ||
         !a733_power_domains_init(&p->domains, &p->pmic, &domain_ops, p, &service_config))
