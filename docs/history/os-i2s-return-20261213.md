@@ -13,7 +13,7 @@ handoff uses the live session lease after the runner reseeds the template.
 
 The A733 User Manual sections 4.1.6.84, 4.1.6.85 and 13.1.7 describe the
 DMA0 MBUS and bus gates, reset, channel security, global busy status and
-CPU/MCU IRQ routing. The [standalone returning I2S diagnostic](../../apps/i2s/probe-platform.c)
+CPU/MCU IRQ routing. The standalone returning I2S diagnostic (`apps/i2s/probe-platform.c`, removed)
 opens the gated controller at Secure EL3, waits for idle, configures and reads
 back its Nonsecure channels, and restores the original state after DMA and
 interrupt drain. [Vendor BL31](../designs/gpu-vendor-default.md) writes the same security
