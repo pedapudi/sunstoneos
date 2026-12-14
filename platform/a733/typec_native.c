@@ -221,7 +221,10 @@ static int bus_clear(struct a733_typec_native *n,uint64_t until)
      * bits 19:16, SCL seen low under a forced low in bit 20 and SDA seen high between pulses in bit 21. */
     const uint32_t after=a733_mmio_read32_dsb_sy_both(BASE+0x20);
     if((after&0x3f)==0x30)return 1;
-    if(!n->check_address){n->check_address=(uint32_t)(BASE+0x20);
+    /* A containment's clear (until set) runs with the controller stopped mid-transfer: given the lines back, it still
+     * drives SCL low until the gate and reset that follow (entry 1797273178851669843-e3b34459 read 0x10 after it). That
+     * is no fault of the bus, and recording it would hide the fault that started the containment. */
+    if(!until&&!n->check_address){n->check_address=(uint32_t)(BASE+0x20);
         n->check_value=(after&255u)|(n->lcr_found&255u)<<8|pulses<<16|scl_low<<20|sda_high<<21;}
     return 0;
 }
