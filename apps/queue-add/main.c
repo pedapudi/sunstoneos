@@ -5,7 +5,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 
-void queue_add_main(const struct ss_grant *grant);
+void queue_add_main(void);
 void queue_add_init(void);
 
 #define ELEMENTS 65u
@@ -25,12 +25,11 @@ void queue_add_init(void)
 {
     ss_main_task(2, 4096, SS_CORE(2));
 }
-void queue_add_main(const struct ss_grant *grant)
+void queue_add_main(void)
 {
     /* The CPU fills the input, which the GPU reads; the GPU writes the output, which the CPU only reads. */
     void *in, *out;
-    if (!(grant->devices & SS_DEVICE_GPU) ||
-        ss_memory_acquire(ELEMENTS * 8u, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_GPU_READ, &in) != SS_MEMORY_OK ||
+    if (ss_memory_acquire(ELEMENTS * 8u, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_GPU_READ, &in) != SS_MEMORY_OK ||
         ss_memory_acquire(ELEMENTS * 4u, SS_MEMORY_READ | SS_MEMORY_GPU_WRITE, &out) != SS_MEMORY_OK)
         ss_fail(1);
     uint32_t *input = in;
@@ -69,7 +68,7 @@ void queue_add_main(const struct ss_grant *grant)
         /* Startup thermal admission may park a healthy device until the first
          * complete sensor set. PARKED owns no job; yield before retrying it. */
         while ((submitted = gpu_queue_submit(context, &job)) == GPU_QUEUE_PARKED) {
-            if (ss_live() < 0 || xTaskGetTickCount() - began >= WAIT_TICKS) break;
+            if (ss_stop_requested() || xTaskGetTickCount() - began >= WAIT_TICKS) break;
             ss_progress();
             vTaskDelay(1);
         }

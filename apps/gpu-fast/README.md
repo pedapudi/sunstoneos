@@ -1,6 +1,6 @@
 # Measure GPU queue latency and throughput
 
-The returning benchmark uses the existing vector-add shader with element count
+The benchmark uses the existing vector-add shader with element count
 zero. Firmware executes the ordinary compute and fence commands; every shader
 lane exits before input or output access. The zero-job input opens and closes
 the same context as a control.
@@ -10,10 +10,10 @@ Select `SUNSTONE_A733_OS=ON`, `SUNSTONE_APPLICATION=gpu-fast` and
 `tools/configure.py`. The target is `sunstone-a733-os-gpu-fast`.
 
 `prepare.py --jobs 0|10000 --cache writeback|uncached --priority normal|high --output DIRECTORY`
-writes the 16-byte input. Build a session with `tools/session.py build`,
-`--device gpu --clock-grant`, the generated input, a 160-byte result and
-`apps/gpu-fast/host.py` as the application decoder. Submit through the board
-queue with `--kind gpu-return` and `--decode-application`.
+writes the 16-byte input as `DIRECTORY/config`. Pass it to the runner as
+`--input config=DIRECTORY/config`; the application reads it as `/input/config`. The application declares the larger of its
+two results, 32,800 bytes (`ss_result_bytes`); `apps/gpu-fast/host.py` decodes
+either.
 
 The measured input creates a 64-slot compute context, warms 64 jobs and records:
 
@@ -35,7 +35,7 @@ creation.
 ## Measure the firmware dispatch interval
 
 Use `prepare.py --dispatch --cache writeback|uncached --priority normal|high --output DIRECTORY`
-and a 32,800-byte result for the full 8-stage dispatch attribution diagnostic.
+for the full 8-stage dispatch attribution diagnostic, whose result is 32,800 bytes.
 It uses the same `sunstone-a733-os-gpu-fast` image.
 
 The diagnostic keeps two compute contexts open. After 64 warmup jobs, it runs

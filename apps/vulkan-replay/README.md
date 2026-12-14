@@ -2,7 +2,7 @@
 
 The application renders one frame that Mesa's PowerVR Vulkan driver recorded on
 the host (`tools/gpu-vulkan.py`, docs/designs/gpu-graphics.md, "First
-milestone"). It copies the replay package from its session input into memory
+milestone"). It reads the replay package from its input file into memory
 the GPU reads, takes 4 MiB that only the GPU writes, opens the GPU with both as
 leases and calls `gpu_render_replay` (include/gpu_render.h). The render path
 copies the package into the GPU-written memory, maps every recorded buffer at
@@ -26,13 +26,15 @@ frames 2 to 100.
 
 Select `SUNSTONE_APPLICATION=vulkan-replay` and
 `SUNSTONE_GPU_RENDER=ON`; the target is `sunstone-a733-os-vulkan-replay`. The
-session's one input is `replay.bin`; the result is 18,872 bytes.
+application reads the package as `/input/replay.bin` (pass it to the runner as
+`--input PATH/replay.bin`); the result is 18,872 bytes. The application declares
+the larger result of the FENCE comparison, 18,900 bytes (`ss_result_bytes`).
 
 ## Comparing the firmware FENCE word
 
-Give the session a second input containing the eight ASCII bytes `FENCE212`
-to run the comparison. Keep the same first input as the 100-frame replay and
-reserve 18,900 result bytes. The application builds the target with one frame
+Give the run a second input, `/input/fence`, containing the eight ASCII bytes
+`FENCE212` (`--input fence=PATH`), to run the comparison. Keep the same package
+as the 100-frame replay; the result is 18,900 bytes. The application builds the target with one frame
 and draws two more frames. Before each of those draws the CPU writes 2 to the
 same uncached word. Geometry waits on an ordinary firmware FENCE (opcode 212)
 with a required value of 2 for the control and 1 for the test.

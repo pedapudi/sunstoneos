@@ -110,7 +110,7 @@ RECORD_SIZE = layout(RECORD)[1]
 SIZE = HEADER.size + DONE_SIZE + RECORD_SIZE + PIXELS
 CHECK_MAGIC = 0x4b434456
 INFO_MAGIC = 0x49444556
-STATUS = {1: 'decoded-and-closed', 2: 'open-refused', 3: 'close-failed', 4: 'decode-failed', 5: 'no-region'}
+STATUS = {1: 'decoded-and-closed', 2: 'open-refused', 3: 'close-failed', 4: 'decode-failed', 5: 'no-memory'}
 ROW = {0: 'idle', 1: 'pending', 2: 'on', 3: 'off', 4: 'refused', 5: 'failed'}
 STEPS = {0: 'none', 1: 'rail', 2: 'clock', 3: 'pck-lease', 4: 'supply', 5: 'config', 6: 'entry-words', 7: 'entry',
          8: 'row', 9: 'row-timeout', 10: 'decode', 11: 'decode-input', 12: 'decode-output', 13: 'decode-memory',

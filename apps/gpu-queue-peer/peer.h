@@ -1,7 +1,7 @@
 #ifndef SUNSTONE_GPU_QUEUE_PEER_H
 #define SUNSTONE_GPU_QUEUE_PEER_H
 #include "sunstone_app.h"
-void gpu_queue_peer_main(const struct ss_grant *);
+void gpu_queue_peer_main(void);
 void gpu_queue_peer_release(void);
 /* 1 once the peer owns an accepted queue slot; 0 on timeout. */
 int gpu_queue_peer_accepted(uint32_t wait_ticks);

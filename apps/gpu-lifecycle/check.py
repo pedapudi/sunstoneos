@@ -21,7 +21,7 @@ generated.mkdir(parents=True, exist_ok=True)
 (generated/'task.h').write_text('TickType_t xTaskGetTickCount(void);\nvoid vTaskDelay(TickType_t);\n')
 fixture = r'''
 #include "sunstone_app.h"
-void gpu_lifecycle_main(const struct ss_grant *grant);
+void gpu_lifecycle_main(void);
 #include "gpu_queue.h"
 #include <assert.h>
 #include <setjmp.h>
@@ -37,10 +37,12 @@ static uint64_t counter_ticks=2400;
 static unsigned idle_waits;
 int ss_main_task(unsigned priority,uint32_t stack_bytes,uint32_t affinity){(void)priority;(void)stack_bytes;(void)affinity;return 0;}
 int ss_progress_window(uint64_t window_us){(void)window_us;return 0;}
-void gpu_queue_peer_main(const struct ss_grant *g) {(void)g;}
+void gpu_queue_peer_main(void) {}
 void gpu_queue_peer_release(void) {assert(submits==1 && !releases);++releases;}
 int gpu_queue_peer_accepted(uint32_t ticks) {assert(ticks==50 && submits==1 && releases==1);accepted=mode!=14;return accepted;}
 int gpu_queue_peer_wait(uint32_t ticks) {assert(ticks==4000 && releases==1);++peers;return mode!=11;}
+/* The peer saw the recovery's reset and resubmitted once (apps/gpu-queue-peer/main.c). */
+unsigned gpu_queue_peer_resets(void) {assert(GPU_LIFECYCLE_RECOVERY && peers==1);return 1;}
 static unsigned acquires;
 int ss_memory_acquire(uint64_t bytes,unsigned access,void **base)
 {
@@ -100,7 +102,7 @@ uint64_t ss_counter_ticks(void){return mode==21 && idle_waits?2376:counter_ticks
 void ss_usb_wait(uint32_t us)
 {assert(creates==1 && !submits && us==(idle_waits?750000:1000000));
  counter_ticks+=(uint64_t)(idle_waits?us:250000)*24;++idle_waits;}
-int ss_live(void){return (mode==16 && delays==2) || (mode==19 && idle_waits)?-1:1;}
+int ss_stop_requested(void){return (mode==16 && delays==2) || (mode==19 && idle_waits);}
 void ss_progress(void) {}
 _Noreturn void ss_fail(uint32_t detail){terminal=detail;longjmp(done,1);}
 _Noreturn void ss_fail_value(uint32_t detail,uint32_t value)
@@ -115,11 +117,10 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
 int main(int argc,char **argv)
 {
  assert(argc==3);mode=strtoul(argv[1],0,10);fail_at=strtoul(argv[2],0,10);
- struct ss_grant g={.devices=SS_DEVICE_GPU};
- output[65]=0x12345678;output[66]=0x87654321;if(mode==1)g.devices=0;
+ output[65]=0x12345678;output[66]=0x87654321;
  if(mode==17)ticks=UINT64_MAX-100;
  if(mode==20)counter_ticks=UINT64_MAX-100;
- if(!setjmp(done))gpu_lifecycle_main(&g);
+ if(!setjmp(done))gpu_lifecycle_main();
 #if GPU_LIFECYCLE_FAIL_AFTER_SUBMIT
  if(!mode){assert(terminal==0x770 && terminal_value==0x47505501 && creates==1 &&
   submits==1 && accepted==1 && releases==1 && !waits && !closes && !opens && !recovers);
@@ -129,7 +130,7 @@ int main(int argc,char **argv)
  if(mode==5)expected=GPU_LIFECYCLE_RECOVERY && fail_at==1?9:5;
  if(mode==12)expected=6;if(mode==13)expected=GPU_LIFECYCLE_RECOVERY && fail_at==1?9:5;
  if(mode==14)expected=12;
- assert(terminal==expected && creates==(mode!=1));
+ assert(terminal==expected && creates==1);
  if(!mode || mode==15){assert(submits==(GPU_LIFECYCLE_RECOVERY?2:10) && waits==submits);assert(closes==(GPU_LIFECYCLE_RECOVERY?1:10));assert(opens==(GPU_LIFECYCLE_RECOVERY?0:9));assert(recovers==GPU_LIFECYCLE_RECOVERY && releases==1 && peers==1);}
  if(mode==4 || (mode>=16 && mode<=18))assert(submits==fail_at && waits==submits-1);
  if(mode>=19)assert(!submits && !waits && idle_waits==(mode==20?0:1));
@@ -152,7 +153,7 @@ for recovery in (0, 1):
     binary=a.build/('lifecycle-'+str(recovery))
     subprocess.run([a.cc,*flags,*definitions,'-fsanitize=address,undefined','-fno-sanitize-recover=all',
                     str(a.build/'fixture.c'),str(ROOT/'apps/gpu-lifecycle/main.c'),'-o',str(binary)],check=True)
-    selected=[(mode,1) for mode in ((0,1,2,3,4,5,6,7,8,11,13,15,16,17,18,19,20,21) if not recovery else (0,1,2,3,4,5,7,9,10,11,13,14,15,16,17,18,19,20,21))]
+    selected=[(mode,1) for mode in ((0,2,3,4,5,6,7,8,11,13,15,16,17,18,19,20,21) if not recovery else (0,2,3,4,5,7,9,10,11,13,14,15,16,17,18,19,20,21))]
     selected += ([(mode,10) for mode in (4,5,6,7,12,13,15,16,17,18)] + [(8,9)] if not recovery else [(mode,2) for mode in (4,5,6,13,15,16,17,18)])
     for mode,at in selected:
         subprocess.run([str(binary),str(mode),str(at)],check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})

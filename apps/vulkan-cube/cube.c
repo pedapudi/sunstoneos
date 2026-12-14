@@ -245,7 +245,7 @@ void cube_run(PFN_vkGetInstanceProcAddr gipa, const struct cube_scene *scene, st
         CHECK(v.EndCommandBuffer(cmd));
         start = cube_now_us();
         CHECK(v.QueueSubmit(queue, 1, &submit, fence));
-        /* The existing render session budgets 200 ms per job. If its fence
+        /* The render budgets 200 ms per job. If its fence
          * is still pending, the service must retain the submitted objects. */
         VkResult done = v.WaitForFences(v.d, 1, &fence, VK_TRUE, UINT64_C(200000000));
         if (done != VK_SUCCESS) { out->vk_result = done; out->failure_line = __LINE__; return; }

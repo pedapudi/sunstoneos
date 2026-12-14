@@ -31,15 +31,11 @@
  * apps/g2d-convert/host.py rebuilds the frames from the seed and decodes the result. */
 #include "sunstone_app.h"
 #include "sunstone_g2d.h"
-#include "sunstone_large.h"
 #include <string.h>
 #include "a733_g2d_csc_tables.h"
 
-void g2d_convert_main(const struct ss_grant *grant);
+void g2d_convert_main(void);
 void g2d_convert_init(void);
-#define G2D_CONVERT_LARGE_SURFACE 0u
-#define G2D_CONVERT_LARGE_SOURCE 1u
-#define G2D_CONVERT_LARGE_REFERENCE 2u
 
 #define G2D_CONVERT_MAGIC UINT32_C(0x56433247) /* "G2CV" */
 #define G2D_CONVERT_SEED UINT32_C(0xbb67ae85)
@@ -67,7 +63,7 @@ void g2d_convert_init(void);
 #define LANCZOS_VERTICAL 1u
 enum {DONE = 1, REFUSED = 2, CLOSE_FAILED = 3, RUN_FAILED = 4, NO_SURFACE = 5};
 enum {UNSCALED = 0, RAMP = 1, RANDOM = 2};
-/* The six operations: the packed format, the frame and its kind, the output size, stride and offset in the region
+/* The six operations: the packed format, the frame and its kind, the output size, stride and offset in the memory
  * "surface", and the variant. Both unscaled conversions share one output rectangle, refilled before each. */
 static const struct {uint32_t format; uint64_t frame; uint32_t kind, ow, oh, stride, offset, variant;} plan[OPS] = {
     {SS_G2D_FORMAT_YUYV, FRAME_P, UNSCALED, FW, FH, CONV_STRIDE, 0, 0},
@@ -106,6 +102,8 @@ struct g2d_convert_result {
 };
 _Static_assert(sizeof(struct g2d_convert_op) == 344 && offsetof(struct g2d_convert_op, done) == 96,
                "apps/g2d-convert/host.py decodes this layout");
+/* The result, with its sampled rows, is larger than the OS's fixed 48-byte record. */
+const uint32_t ss_result_bytes = sizeof(struct g2d_convert_result);
 _Static_assert(offsetof(struct g2d_convert_result, clock_line) == 96 && offsetof(struct g2d_convert_result, info) == 224 &&
                offsetof(struct g2d_convert_result, closed) == 616 && offsetof(struct g2d_convert_result, op) == 648 &&
                offsetof(struct g2d_convert_result, conv_row) == 2712 && sizeof(struct g2d_convert_result) == 416360,
@@ -174,7 +172,7 @@ static int finish_call(int (*call)(void *), void *arg)
     for (;;) {
         const int r = call(arg);
         if (r) return r;
-        if (ss_live() < 0) ss_fail(1);
+        if (ss_stop_requested()) ss_fail(1);
         ss_progress();
         ss_g2d_wait(100000);
     }
@@ -183,13 +181,11 @@ static int open_call(void *info) { return ss_g2d_open(info); }
 static int close_call(void *closed) { return ss_g2d_close(closed); }
 static struct ss_g2d_job job;
 static int run_call(void *done) { return ss_g2d_run(&job, done); }
-static uint8_t *region(unsigned index, size_t bytes)
+/* Memory the CPU fills and reads and the engine reads or writes, taken with ss_memory_acquire; null when none is free. */
+static uint8_t *surface_memory(size_t bytes)
 {
-    int ready;
-    do { ss_progress(); ready = ss_large_wait(index, 100000); } while (ready == 0 && ss_live() >= 0);
-    size_t capacity = 0;
-    uint8_t *base = ready == 1 ? ss_large_base(index, &capacity) : NULL;
-    return base && capacity >= bytes ? base : NULL;
+    void *base = NULL;
+    return ss_memory_acquire(bytes, SS_MEMORY_READ | SS_MEMORY_WRITE, &base) == SS_MEMORY_OK ? base : NULL;
 }
 static uint32_t word(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 /* Frame P: luma from the seed, 4 bytes a word, then every fourth row replaced by (x - 8 + y) mod 256, so each such
@@ -279,16 +275,16 @@ void g2d_convert_init(void)
 {
     ss_main_task(2, 8192, SS_CORE(6));
 }
-void g2d_convert_main(const struct ss_grant *grant)
+void g2d_convert_main(void)
 {
     static struct g2d_convert_result result;
     result.magic = G2D_CONVERT_MAGIC;
     result.stage = 10;
     result.seed = G2D_CONVERT_SEED;
-    result.main_core = grant ? grant->main_core : UINT32_MAX;
+    result.main_core = ss_main_core();
     result.start_ticks = ss_counter_ticks();
-    uint8_t *surface = region(G2D_CONVERT_LARGE_SURFACE, 0x400000), *source = region(G2D_CONVERT_LARGE_SOURCE, SOURCE_BYTES);
-    uint8_t *reference = region(G2D_CONVERT_LARGE_REFERENCE, (size_t)REF_STRIDE * FH);
+    uint8_t *surface = surface_memory(0x400000), *source = surface_memory(SOURCE_BYTES);
+    uint8_t *reference = surface_memory((size_t)REF_STRIDE * FH);
     if (!surface || !source || !reference) {
         result.status = NO_SURFACE;
         ss_finish(&result, sizeof(result));
@@ -296,10 +292,10 @@ void g2d_convert_main(const struct ss_grant *grant)
     }
     frames(source);
     result.source_crc_before = source_crc(source);
-    /* The CPU clock owner finishes the grant's requests (CPU-B to its top point) before any timing; the line it
+    /* The CPU clock owner finishes the boot's raise (CPU-B to its top point) before any timing; the line it
      * reports is recorded, not required. */
     while (!ss_clock_ready()) {
-        if (ss_live() < 0) ss_fail(2);
+        if (ss_stop_requested()) ss_fail(2);
         ss_progress();
         ss_wait_until(ss_counter_ticks() / 24 + 1000);
     }
@@ -321,9 +317,9 @@ void g2d_convert_main(const struct ss_grant *grant)
                                      .variant = plan[k].variant, .w = FW, .h = FH, .ow = plan[k].ow, .oh = plan[k].oh,
                                      .out_offset = plan[k].offset, .out_stride = plan[k].stride, .kind = plan[k].kind};
         job = (struct ss_g2d_job){.op = SS_G2D_CONVERT,
-            .source = {.region = G2D_CONVERT_LARGE_SOURCE, .format = plan[k].format, .offset = plan[k].frame,
+            .source = {.base = (uintptr_t)source, .format = plan[k].format, .offset = plan[k].frame,
                        .width = FW, .height = FH, .stride = PACKED_STRIDE},
-            .output = {.region = G2D_CONVERT_LARGE_SURFACE, .format = 0, .offset = plan[k].offset, .width = plan[k].ow,
+            .output = {.base = (uintptr_t)surface, .format = 0, .offset = plan[k].offset, .width = plan[k].ow,
                        .height = plan[k].oh, .stride = plan[k].stride},
             .w = FW, .h = FH, .ow = plan[k].ow, .oh = plan[k].oh, .csc = SS_G2D_CSC_BT601_LIMITED,
             .reserved = plan[k].variant};

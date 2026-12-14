@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build apps/g2d-convert/main.c on the host and decode its result with apps/g2d-convert/host.py.
 
-checks/g2d-convert-host/sdk.c supplies the SDK: host buffers for the three large regions, a clock at the approved
+checks/g2d-convert-host/sdk.c supplies the SDK: host buffers for the three memory extents, a clock at the approved
 points, and an ss_g2d_run that performs each packed convert on the CPU with the engine's model (each pair read in the
 format code's order, the scaler's horizontal and then vertical pass with each position rounded to the nearest phase,
 the linear vertical bank or with the variant the Lanczos one, the derived table with luma kept, an unscaled row's last
