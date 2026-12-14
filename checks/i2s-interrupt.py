@@ -37,7 +37,8 @@ apply_build_patch("{build}/interrupt-port.c" "{build}/sunstone/freertos-smp/port
 set_source_files_properties("{build}/interrupt-port.c" PROPERTIES
   COMPILE_DEFINITIONS "npu_service_task_privileged=i2s_interrupt_task_privileged")
 get_target_property(sources i2s-stream-model SOURCES)
-list(FILTER sources EXCLUDE REGEX "checks/|i2s-stream-port.c$")
+# Drop the stream model's own check and port by their repository paths: an output directory may itself contain "checks/".
+list(FILTER sources EXCLUDE REGEX "^checks/|^{ROOT}/checks/|/i2s-stream-port\\.c$")
 list(APPEND sources checks/i2s-interrupt.c drivers/audio/dma_service_i2s_irq.c "{build}/interrupt-port.c")
 set(absolute_sources)
 foreach(source IN LISTS sources)

@@ -1630,7 +1630,7 @@ BOOT_ONCE_RETURN_RECORD = crumbs.GATE_STAGE << 16 | crumbs.GATE_FLAGS['warm'] | 
 BOOT_ONCE_STOP = crumbs.EL3_STOP << 16 | resident_stop_value(OS_STOP_DEADLINE)
 # The stop's own bound after the finish time, for the wait: six quiesce classes (WORK to PMIC) at the shared bound
 # OS_FAILURE_RETURN_US, 3 s, a chosen value (apps/os/cpu-return.h); the console reply's drain, 2 x SS_HOST_CONSOLE_WAIT_MS
-# (include/sunstone_session.h); and the park of cores 1-7 at the shared bound. An image whose owners declare longer bounds
+# (include/sunstone_host.h); and the park of cores 1-7 at the shared bound. An image whose owners declare longer bounds
 # (an application window, storage writes) can take longer; its run then ends unresolved at the deadline, not misjudged.
 STOP_CLASSES, STOP_SHARED_S, STOP_REPLY_S = 6, 3, 2
 STOP_BOUND_S = STOP_CLASSES * STOP_SHARED_S + STOP_REPLY_S + STOP_SHARED_S

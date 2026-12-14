@@ -83,7 +83,7 @@ import result_cache  # noqa: E402
 
 # The gate builds whose configuration sets SUNSTONE_IRQ_FP_UNSAVED; main refuses a GATE_RUNS that walks a different set.
 GATE_RUNS = [[
-    '--walk', '{build:sup}', '--walk', '{build:os-usb-ledger}',
+    '--walk', '{build:sup}', '--walk', '{build:os-all-services}', '--walk', '{build:os-usb-ledger}',
     '--walk', '{build:resident-stop}', '--walk', '{build:card-profile}', '--walk', '{build:ret-npu-load}',
     '--walk', '{build:ret-gpu}', '--walk', '{build:ret-g2d}', '--walk', '{build:ret-latency}',
     '--walk', '{build:ret-latency-bar}', '--walk', '{build:ret-latency-bar-precise}', '--walk', '{build:ret-latency-npu}',

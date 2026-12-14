@@ -256,7 +256,7 @@ output are modeled. Injected reference output checks copying, lifetime and resul
 verification; it does not execute numerical inference. No peripheral MMIO or board
 communication occurred. Earlier fixed-model and constituent checks were reused.
 
-The [live runtime client](../apps/npu-runtime/README.md) supplies arbitrary
+The live runtime client (since removed) supplies arbitrary
 same-shape inputs to that unchanged selected model and copies numerical output
 through this API. Its USB task owns one mailbox; the designated NPU client owns
 all service calls, REAP and terminal CLOSE. The compiled-model catalogue and

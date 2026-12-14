@@ -13,6 +13,7 @@
 #include "owner-memory.h"
 #include "sunstone_classic.h"
 #include "sunstone_deadline.h"
+#include "a733_range.h"
 
 #include <stdatomic.h>
 #include <string.h>
@@ -40,7 +41,7 @@ _Static_assert(BT_ACL_FAULT_TRANSMIT < 16 && BT_H4_ERROR_LINE < 16 && A733_UART_
  * at revision 0845b8f6, pinned in sources bluetooth-hfp), indexed by attempt
  * (policy.c:731) with the last repeated once they run out (src/main.conf:335).
  * BlueZ stops after seven attempts (policy.c:62, 823); the resident gateway
- * pages for as long as its session serves. */
+ * pages for as long as the OS runs. */
 static const uint8_t reconnect_seconds[] = {1, 2, 4, 8, 16, 32, 64};
 /* The host's bound to answer a Connection Request; the controller's 5 s
  * accept timeout (bluetooth.c configure_synchronous) refuses it after. */
@@ -147,11 +148,10 @@ static uint64_t earlier(uint64_t first, uint64_t second)
 
 static uint64_t limit(uint64_t now, uint64_t timeout)
 {
-    const uint64_t result = timeout > UINT64_MAX - now ? UINT64_MAX : now + timeout;
-    return earlier(result, classic.deadline);
+    return earlier(a733_deadline_after_saturating(now, timeout), classic.deadline);
 }
 
-/* The HFP gateway serves for the whole session: a connection that ends is
+/* The HFP gateway serves for as long as the OS runs: a connection that ends is
  * followed by the next one instead of ending the service. */
 static int resident(void)
 {

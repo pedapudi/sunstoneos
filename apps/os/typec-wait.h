@@ -10,7 +10,7 @@
  *   power task (platform/a733/typec_native.c); PMIC readiness, once, before the provider starts; a stop request
  *   (apps/os/client.c).
  * - a deadline: the provider's wait_until (drivers/usb/a733_typec.c) and the power task's next lease expiry
- *   (a733_typec_native_power_next), each capped at the service deadline, where the loop revokes the provider.
+ *   (a733_typec_native_power_next).
  *
  * The USB2 host task waits in its ATTACH phase for the provider's first publication (a733_usb2_host_deadline): the
  * provider notifies it once when that publication appears and once when the provider is revoked
@@ -105,9 +105,8 @@ static void typec_owner_wait(unsigned service,uint64_t until)
     unsigned *precise=&typec_wait.precise[service-BOARD_SERVICE_TYPEC];
     TYPEC_COUNT_WAKE(service);
     if(!*precise){vTaskDelay(1);return;}
-    const uint64_t now=typec_now_us(),revoke=service_deadline(),limit=OS_NO_DEADLINE_US;
+    const uint64_t now=typec_now_us(),limit=OS_NO_DEADLINE_US;
     if(now>=limit){(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);return;}
-    if(now<revoke&&until>revoke)until=revoke;
     if(until>limit)until=limit;
     if(until<=now)return;
     if(service==BOARD_SERVICE_TYPEC)TYPEC_WHERE(3);

@@ -1,23 +1,27 @@
 #!/usr/bin/env python3
-"""Exercise the USB and radio return adapters without hardware access."""
+"""Exercise the USB and radio stop adapters without hardware access."""
 import argparse
 from pathlib import Path
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ['apps/os/client.c', 'apps/os/main.patch', 'apps/os/quiesce.h',
+CHECK_INPUTS = ['apps/os/client.c', 'apps/os/main.c', 'apps/os/quiesce.h',
                 'checks/os-quiesce-radio.py', 'apps/os/quiesce.c', 'apps/os/radio.c', 'apps/os/radio_scan.c',
                 'apps/board/radio.c', 'include/sunstone_stack_callbacks.h']
 
 PRELUDE = r'''
 #define SUNSTONE_A733_USB_FAILURE_TEST 1
 #include "quiesce.h"
+#include "os-services.h"
 #include "sunstone_stack_callbacks.h"
 #include <assert.h>
 #include <stdlib.h>
 static unsigned returning=1, failing=1, registered, notifications, fatal, closing, application_wakes;
 static uint64_t published_deadline;
+/* Whether a class call has opened the USB host (apps/os/services.c). */
+static int usb_opened=1;
+static int os_service_started(enum os_service s) {assert(s==OS_SERVICE_USB_HOST); return usb_opened;}
 static int os_stop_requested(void) {return closing;}
 /* The returning lifetime: no resident stop holds a failure, and no owner is excluded (apps/os/quiesce.c). */
 static int resident_stop(void) {return 0;}
@@ -94,6 +98,10 @@ int main(void)
     returning=0;assert(os_usb_quiesce_start()&&registered==1);
     returning=1;
     board.handles[4]=(void *)1;
+    /* A USB host that no call opened has touched nothing: the stop completes without waking its owner. */
+    usb_opened=0;
+    assert(usb_quiesce.step(&usb_quiesce)==OS_QUIESCE_DONE&&notifications==0);
+    atomic_store(&usb_quiesce.result,OS_QUIESCE_PENDING);usb_opened=1;
     assert(usb_quiesce.step(&usb_quiesce)==OS_QUIESCE_PENDING&&notifications==1);
     usb_stop_fault(0x801,2);
     assert(usb_quiesce.step(&usb_quiesce)==OS_QUIESCE_FAULT);
@@ -190,16 +198,16 @@ def usb(out):
     assert 'if(board.host.platform.phase==6u&&!board.host.core_started)os_usb_failure_checkpoint(1);' in source
     assert 'if(os_quiesce_requested(&usb_quiesce))goto stopped;' in source
     assert 'if(os_quiesce_requested(&usb_quiesce))break;' in source
-    patch = (ROOT / 'apps/os/main.patch').read_text()
+    patch = (ROOT / 'apps/os/main.c').read_text()
     # Checkpoint 2: the provider waits in LOOK on its toggle interrupt, or has abandoned a toggle result (a733_typec dropped[]).
     assert ('if(board.typec.provider.state==A733_TYPEC_LOOK&&(board.typec.provider.wait_irq||board.typec.provider.dropped[0]||\n'
-            '+           board.typec.provider.dropped[1]||board.typec.provider.dropped[2]||board.typec.provider.dropped[3]||'
+            '           board.typec.provider.dropped[1]||board.typec.provider.dropped[2]||board.typec.provider.dropped[3]||'
             'board.typec.provider.dropped[4]))os_usb_failure_checkpoint(2);') in patch
     # The Type-C provider and power task keep polling while a return's deadline is unpublished: they monitor an
     # energized output on a 10 ms freshness lease, shorter than the supervisor's 20 ms cadence (apps/os/typec-wait.h).
     assert patch.count('os_returning()&&os_stop_requested()&&!os_stop_deadline_us()') == 0
     assert '(!os_usb_quiesce_start||!os_usb_quiesce_start())' in patch
-    print('PASS USB return: original owner orders halt, IRQ, broker, platform and Type-C proofs; faults stay latched; four mutants fail')
+    print('PASS USB stop: original owner orders halt, IRQ, broker, platform and Type-C proofs; faults stay latched; four mutants fail')
 
 
 def radio(out):

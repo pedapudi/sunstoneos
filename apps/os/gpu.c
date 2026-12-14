@@ -49,7 +49,7 @@ static struct {
     struct a733_gpu_platform power;
     struct device_memory_pool firmware_wb, firmware_nc;
     struct a733_gpu_reserved firmware;
-    struct a733_gpu_queue session;
+    struct a733_gpu_queue queue;
 #ifdef SUNSTONE_GPU_RENDER
     struct a733_gpu_render render;
 #else
@@ -97,7 +97,7 @@ static int previous_gpu_loss(void)
 }
 /* The GPU's owner tokens and its power-controller client are distinct from every other owner's by construction. */
 _Static_assert(OS_GPU_CLIENT!=A733_BOARD_USB2_PCK_CLIENT&&OS_GPU_CLIENT!=A733_BOARD_NPU_PCK_CLIENT,"the GPU's PCK client");
-_Static_assert(OS_GPU_FIRMWARE_OWNER!=A733_BOARD_NPU_OWNER&&OS_GPU_SESSION_OWNER!=A733_BOARD_NPU_OWNER,"the GPU's owner tokens");
+_Static_assert(OS_GPU_FIRMWARE_OWNER!=A733_BOARD_NPU_OWNER&&OS_GPU_QUEUE_OWNER!=A733_BOARD_NPU_OWNER,"the GPU's owner tokens");
 
 static int return_park(void *context,uint64_t deadline);
 static void power_changed(void *unused)
@@ -152,7 +152,7 @@ static uint64_t recovery_limit(void *unused)
 {
     (void)unused;
     if (!board_live(NULL)) return 0;
-    uint64_t end=atomic_load_explicit(&board.live_until,memory_order_acquire);
+    uint64_t end=OS_NO_DEADLINE_US;
     if (os_returning()) {
         const uint64_t cutoff=os_cpu_return_cutoff()/24;
         if (cutoff<end) end=cutoff;
@@ -206,17 +206,17 @@ static int gpu_start_body(unsigned core)
         !a733_gpu_reserved_prepare_pools(&gpu.firmware, OS_GPU_FIRMWARE_OWNER, gpu_firmware,
             (size_t)(gpu_firmware_end - gpu_firmware), 400000000, &gpu.firmware_wb, &gpu.firmware_nc))
         return start_refused(9);
-    gpu.session.ledger = os_large_umem();
-    if (!gpu.session.ledger) return start_refused(10);
-    if(!(gpu.component=a733_gpu_queue_prepare(&gpu.session,&gpu.firmware,&gpu.service,OS_GPU_SESSION_OWNER,
+    gpu.queue.ledger = os_large_umem();
+    if (!gpu.queue.ledger) return start_refused(10);
+    if(!(gpu.component=a733_gpu_queue_prepare(&gpu.queue,&gpu.firmware,&gpu.service,OS_GPU_QUEUE_OWNER,
                                             SS_STACK_BIND(a733_gpu_queue.lease_of, os_large_gpu_lease),
                                             SS_STACK_BIND(a733_gpu_queue.lease_drop, os_large_gpu_lease_drop))))return start_refused(10);
 #ifdef SUNSTONE_GPU_RENDER
-    if(!a733_gpu_render_prepare(&gpu.render,&gpu.firmware,&gpu.service,gpu.component,OS_GPU_SESSION_OWNER,gpu.session.ledger))
+    if(!a733_gpu_render_prepare(&gpu.render,&gpu.firmware,&gpu.service,gpu.component,OS_GPU_QUEUE_OWNER,gpu.queue.ledger))
         return start_refused(15);
     gpu.firmware.config.compute_heap = &gpu.render.heap;
 #else
-    if (!pvr_fw_heap_init(&gpu.compute_heap, gpu.session.ledger, &gpu.firmware.memory.firmware[2]))
+    if (!pvr_fw_heap_init(&gpu.compute_heap, gpu.queue.ledger, &gpu.firmware.memory.firmware[2]))
         return start_refused(10);
     gpu.firmware.config.compute_heap = &gpu.compute_heap;
 #endif
@@ -254,13 +254,8 @@ static int runtime_fault(int result)
 static int runtime_window(struct gpu_wait *wait, uint64_t budget)
 {
     if (!board_live(NULL)) return runtime_fault(OS_GPU_CALL_LOST);
-    uint64_t limit = atomic_load_explicit(&board.live_until, memory_order_acquire);
     const uint64_t now = a733_smp_counter() / 24;
-    if (limit <= 10000 || now >= limit - 10000) return runtime_fault(OS_GPU_CALL_TIMEOUT);
-    limit -= 10000;
-    /* Subtract before adding so an invalid lifetime cannot wrap the deadline. */
-    uint64_t span = limit - now < budget ? limit - now : budget;
-    *wait = (struct gpu_wait){.end = now + span, .last = now};
+    *wait = (struct gpu_wait){.end = now + budget, .last = now};
     return 1;
 }
 static int runtime_live(struct gpu_wait *wait)
@@ -347,7 +342,7 @@ static int runtime_reopen(void)
     return gpu.parked && runtime_open(PVR_GPU_SERVICE_OPEN, UINT64_MAX);
 }
 #ifdef SUNSTONE_GPU_RENDER
-/* The same session and return bounds used by recovery apply to live requests. */
+/* The bound recovery uses (recovery_limit) applies to live requests. */
 uint64_t os_gpu_vulkan_deadline(void)
 {
     if (!gpu.started || gpu.failed || gpu.retired || os_quiesce_requested(&gpu_quiesce) ||
@@ -575,7 +570,7 @@ static int gpu_return_untouched_body(int supervisor)
     const struct a733_gpu_platform *p=&gpu.power;
     const struct a733_gpu_backend *b=&gpu.backend;
     const struct pvr_gpu_service *s=&gpu.service;
-    const struct pvr_compute_queue *m=&gpu.session.component;
+    const struct pvr_compute_queue *m=&gpu.queue.component;
     const int unconstructed=zero_bytes(&gpu,sizeof(gpu));
     const int cold=!unconstructed&&!gpu.constructor_refusal;
     const TaskHandle_t client=unconstructed?os_application_main_task():os_gpu_client_task;
@@ -627,7 +622,7 @@ static int gpu_return_untouched_body(int supervisor)
             !c->completions || uxQueueMessagesWaiting(c->completions)) return 0;
     }
     if(m->owner) {
-        if(m->owner!=&gpu.session || m->service!=s ||
+        if(m->owner!=&gpu.queue || m->service!=s ||
            (m->phase!=PVR_COMPUTE_QUEUE_BOUND &&
             (m->phase!=PVR_COMPUTE_QUEUE_FAILED || (cold&&!refused_create))))return 0;
     } else if(!zero_bytes(m,sizeof(*m)))return 0;
@@ -766,14 +761,10 @@ enum a733_perf_status os_gpu_perf_action(enum a733_perf_action action,uint32_t v
     gpu.performance.last=now;
     if(start) {
         if(gpu.performance.ticket)return A733_PERF_FAILED;
-        uint64_t end=atomic_load_explicit(&board.live_until,memory_order_acquire);
-        if(end<=10000 || now>=end-10000)return A733_PERF_EXPIRED;
-        end-=10000;
-        gpu.performance.end=deadline<end ? deadline : end;gpu.performance.action=action;
+        gpu.performance.end=deadline;gpu.performance.action=action;
         if(action==A733_PERF_HOLD) {
             if(gpu.performance.end>UINT64_MAX-3*A733_PERF_ACCEL_US)return A733_PERF_REFUSED;
             gpu.performance.outer=gpu.performance.end+3*A733_PERF_ACCEL_US;
-            if(end<gpu.performance.outer)gpu.performance.outer=end;
         } else if(action!=A733_PERF_READ && gpu.performance.outer && gpu.performance.outer<gpu.performance.end)
             gpu.performance.end=gpu.performance.outer;
     }

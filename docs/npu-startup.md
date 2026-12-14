@@ -273,7 +273,7 @@ whole-board power removal. Normal stopped startup can use the explicit
 bindings remain terminal. A later image in the same power lifetime starts again by
 adoption. The board image supplies
 [thermal admission and orderly stop](history/npu-board-20261213.md#thermal-admission-and-orderly-stop),
-and the optional [finite thermal image](../apps/npu-finite/ENTRY.md) supplies
+and the optional finite thermal image (since removed) supplies
 polling admission and bounded cleanup through the same sensor policy.
 The supervised OS profile also supplies an NPU client with thermal admission
 and an orderly-stop gate in `apps/os/npu.c`. The ordinary numerical image has
@@ -356,7 +356,7 @@ The baseline interrupt consumer has an opt-in software composition for two
 inference requests separated by CLOSE, local stop and restart. Build it with
 `apps/npu-interrupt/build.py --restart --evidence PATH`. Its identity is
 `npu-interrupt-restart-return-v1`; it accepts neither the large graph nor the
-thermal or checkpoint profile. The [interrupt host](../apps/npu-interrupt/host.py)
+thermal or checkpoint profile. The interrupt host (since removed)
 prepares and captures this diagnostic using its own exact-image restart admission.
 Same-instance physical restart remains unqualified.
 
@@ -433,7 +433,7 @@ ordinary interrupt image cannot acquire restart authority by changing its
 manifest. Built manifests continue to report `physical_admission=false`.
 
 Use `apps/npu-interrupt/host.py session`, `prepare`, `validate` and `run` with
-the existing [finite entry procedure](../apps/npu-finite/ENTRY.md). The session
+the finite entry procedure (since removed). The session
 remains 456 bytes with a 232-byte boot payload. The entry schema remains
 `a733-npu-interrupt-finite-entry-v1`, with the distinct execution profile above.
 In addition to the ordinary finite and interrupt evidence, its `restart` field

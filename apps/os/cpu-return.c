@@ -69,7 +69,7 @@ __attribute__((noinline)) static void bounded(void)
     const int late=a733_smp_counter()/24>=OS_NO_DEADLINE_US-10000;
     const unsigned npu_line=atomic_load_explicit(&os_npu_first_failure.ready,memory_order_acquire)==2?os_npu_first_failure.site&0xfffu:0;
     const unsigned detail=os_cpu_return_bounded_detail(atomic_load_explicit(&board.fatal,memory_order_acquire),a733_smp_counter()/24,
-        atomic_load_explicit(&board.live_until,memory_order_acquire),OS_NO_DEADLINE_US,late,npu_line);
+        OS_NO_DEADLINE_US,OS_NO_DEADLINE_US,late,npu_line);
     if(!detail)return;
     board_fail_at(SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_CPU_RETURN<<12|0x736|(uint32_t)((OS_NO_DEADLINE_US/1000000)&0x7fff)<<16,
         board_live_refusal()|(late?1u<<31:0),__builtin_return_address(0));
@@ -77,14 +77,7 @@ __attribute__((noinline)) static void bounded(void)
 }
 uint64_t os_cpu_return_cutoff(void)
 {return (OS_NO_DEADLINE_US-OS_CPU_RETURN_RESERVE_US)*24;}
-uint64_t os_stop_deadline_us(void)
-{
-    if(!os_returning())return atomic_load_explicit(&stop_deadline,memory_order_acquire);
-    uint64_t since=atomic_load_explicit(&return_since_us,memory_order_acquire);
-    if(!since||OS_NO_DEADLINE_US<=10000)return 0;
-    uint64_t limit=since+OS_FAILURE_RETURN_US,session=OS_NO_DEADLINE_US-10000;
-    return limit<session?limit:session;
-}
+uint64_t os_stop_deadline_us(void){return atomic_load_explicit(&stop_deadline,memory_order_acquire);}
 static uint64_t return_lock_deadline(void *unused)
 {(void)unused;return os_stop_deadline_us();}
 static int return_pin_now(void *context,uint64_t *now)
@@ -110,7 +103,6 @@ int os_stop_critical(uint32_t site,uint32_t value,const void *caller)
     const int stopping=os_returning()?os_cpu_return_owner_failure(site,value,caller):os_stop_request(OS_STOP_THERMAL);
     return !os_cpu_return_clock_done()&&(stopping||os_stop_requested());
 }
-int os_stop_deadline_request(void){return os_stop_request(OS_STOP_DEADLINE);}
 int os_stop_resident(void){return !os_returning()&&atomic_load_explicit(&target,memory_order_acquire)!=OS_STOP_NONE;}
 int os_stop_halted(void){return atomic_load_explicit(&halted,memory_order_acquire);}
 /* Whether os_stop_request would take T now: no stop yet, or a halt that a reboot or a CRITICAL reading follows. */
@@ -131,8 +123,8 @@ int os_stop_request(enum os_stop_target t)
     if(atomic_compare_exchange_strong_explicit(&target,&none,t,memory_order_acq_rel,memory_order_acquire)){
         atomic_store_explicit(&closing,1,memory_order_release);
     }else{
-        /* A halt takes a later reboot, a CRITICAL reading or its bounded session's finish time; the classes it has
-         * already stopped stay done (apps/os/quiesce.h). */
+        /* A halt takes a later reboot or a CRITICAL reading; the classes it has already stopped stay done
+         * (apps/os/quiesce.h). */
         unsigned halt=OS_STOP_HALT;
         if(t==OS_STOP_HALT||
            !atomic_compare_exchange_strong_explicit(&target,&halt,t,memory_order_acq_rel,memory_order_acquire))return 0;
@@ -421,7 +413,7 @@ static uint64_t drain_since;
 /* USB0 (apps/os/usb0.c) and its console (apps/os/console.c). */
 extern int os_usb0_sending(void);
 #include "console.h"
-#include "sunstone_session.h"
+#include "sunstone_host.h"
 /* The host's last reply has left: the console holds no command or status and USB0 no frame. The wait for it is bounded
  * by one bulk wait and one transfer of the host (SS_HOST_CONSOLE_WAIT_MS each), as a console command's own host bound
  * (apps/os/console.c CONSOLE_HOST_GONE_US). A session without USB0 has nothing to drain. */
