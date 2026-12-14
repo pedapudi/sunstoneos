@@ -35,7 +35,7 @@ int sunstone_memory_acquire_measured(uint64_t bytes, unsigned access, void **bas
 int os_large_release(uint64_t base, unsigned held);
 /* Memory a device class takes for the application at open (os_memory_held_acquire): mapped with the CPU access given, never
  * with GPU access, and given back only through os_large_release(base, 1). */
-int os_large_acquire_held(uint64_t bytes, unsigned access, uint64_t *base);
+int os_large_acquire_held(uint64_t bytes, unsigned access, uint32_t devices, uint64_t *base);
 /* os_memory_held_acquire and os_memory_held_release, the memory service's form of both, are in owner-memory.h. */
 #include "owner-memory.h"
 int os_large_gpu_lease(const void *context, uint64_t address, uint64_t *bytes, unsigned *access);

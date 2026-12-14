@@ -844,7 +844,7 @@ static const struct umem_space_ops space_ops = {UMEM_SPACE_CPU, space_map, space
 #define HELD 0x80u
 _Static_assert(!(HELD & (SS_ACCESS_READ | SS_ACCESS_WRITE | SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE | SS_ACCESS_UNCACHED)),
                "the held mark is outside the access bits");
-static int acquire(uint64_t bytes, unsigned access, unsigned held, uint64_t heap_end, uint64_t *base,
+static int acquire(uint64_t bytes, unsigned access, unsigned held, uint32_t devices, uint64_t heap_end, uint64_t *base,
                    struct os_memory_prepare_times *times)
 {
     const unsigned cpu = access & (APP_REGION_READ | APP_REGION_WRITE), uncached = access & SS_ACCESS_UNCACHED;
@@ -859,7 +859,8 @@ static int acquire(uint64_t bytes, unsigned access, unsigned held, uint64_t heap
     struct umem_buf b;
     struct umem_request r = {.bytes = (bytes + APP_REGION_BLOCK - 1) & ~(APP_REGION_BLOCK - 1), .align = APP_REGION_BLOCK,
                              .owner = owner_asid, .access = (uint8_t)((access & ~cpu_only) | (held ? HELD : 0)),
-                             .base = heap_end, .phys_min = heap_end, .flags = cpu_only ? UMEM_CPU_ONLY : 0,
+                             .base = heap_end, .phys_min = heap_end, .device_mask = devices,
+                             .flags = cpu_only ? UMEM_CPU_ONLY : 0,
                              .policy = uncached ? UMEM_NC : UMEM_WB};
     if (heap_end && !(heap_end & (APP_REGION_BLOCK - 1))) r.flags |= UMEM_AT;
     int s = umem_alloc(&ledger, &r, &b);
@@ -897,9 +898,9 @@ static int acquire(uint64_t bytes, unsigned access, unsigned held, uint64_t heap
 }
 int os_large_acquire(uint64_t bytes, unsigned access, uint64_t heap_end, uint64_t *base,
                      struct os_memory_prepare_times *times)
-{ return acquire(bytes, access, 0, heap_end, base, times); }
-int os_large_acquire_held(uint64_t bytes, unsigned access, uint64_t *base)
-{ return acquire(bytes, access, 1, 0, base, NULL); }
+{ return acquire(bytes, access, 0, 0, heap_end, base, times); }
+int os_large_acquire_held(uint64_t bytes, unsigned access, uint32_t devices, uint64_t *base)
+{ return acquire(bytes, access, 1, devices, 0, base, NULL); }
 /* Only an extent that os_large_acquire mapped has the space's mapping record, so the stacks and the owners' memory
  * are refused. Memory that a device space maps, such as a GPU queue's lease, stays: the ledger
  * would refuse to free it, so the CPU mapping is left as it is. Memory a device class holds is given back only by that

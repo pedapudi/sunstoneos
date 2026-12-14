@@ -28,6 +28,7 @@
 struct request {
     uint64_t bytes, base;      /* base is the address to release, or the current heap end when growing the heap */
     unsigned access, release, held, shared; /* held: memory a device class takes and gives back (os_memory_held_acquire) */
+    uint32_t devices;          /* held: the devices that reach it (UMEM_DEV_*), whose address limits place it */
     int status;
     struct os_memory_prepare_times *times;
     TaskHandle_t waiter;
@@ -56,7 +57,7 @@ static int execute(struct request *r)
     if (r->shared)
         return r->release ? os_large_shared_release(r->base) : os_large_shared_acquire(r->bytes, &r->base);
     if (r->release) return os_large_release(r->base, r->held);
-    if (r->held) return os_large_acquire_held(r->bytes, r->access, &r->base);
+    if (r->held) return os_large_acquire_held(r->bytes, r->access, r->devices, &r->base);
     return os_large_acquire(r->bytes, r->access, r->base, &r->base, r->times);
 }
 static void serve(struct request *r)
@@ -145,9 +146,11 @@ int ss_memory_release(void *base)
 /* A device class's memory for the application (apps/os/application.h): a capture buffer, a serial ring, a USB input queue.
  * The class holds it from its open to its close, so ss_memory_release refuses it. */
 int os_memory_held_acquire(uint64_t bytes, unsigned access, void **base)
+{ return os_memory_device_acquire(bytes, access, 0, base); }
+int os_memory_device_acquire(uint64_t bytes, unsigned access, uint32_t devices, void **base)
 {
     if (!base) return SS_MEMORY_INVALID;
-    struct request r = {.bytes = bytes, .access = access, .held = 1};
+    struct request r = {.bytes = bytes, .access = access, .held = 1, .devices = devices};
     const int status = post(&r);
     if (status == SS_MEMORY_OK) *base = (void *)(uintptr_t)r.base;
     return status;

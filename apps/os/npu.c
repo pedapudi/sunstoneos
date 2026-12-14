@@ -965,12 +965,11 @@ static int construct(void)
     /* The reservation is the application's memory: its tensor windows and its ring are in it, so the memory service maps
      * it in the application's space. The NPU reaches it through its own page tables, whose entries the driver limits to
      * 4 GiB of physical address until a board test covers more, and whose tables share one 4 GiB physical window
-     * (drivers/npu/a733_npu_mmu.c; docs/designs/unified-memory.md): an extent the ledger placed beyond 4 GiB is given
-     * back and the open fails, rather than handing the NPU addresses it has not been shown to reach. */
+     * (drivers/npu/a733_npu_mmu.c; docs/designs/unified-memory.md). The request names the NPU, so the ledger places the
+     * extent within the NPU's limit (UMEM_DEV_NPU, kernel/umem/umem.c device_limit) and its alignment rule. */
     void *pool=NULL;
-    if(os_memory_held_acquire(need,SS_MEMORY_READ|SS_MEMORY_WRITE,&pool)!=SS_MEMORY_OK)return REFUSE(0x803);
+    if(os_memory_device_acquire(need,SS_MEMORY_READ|SS_MEMORY_WRITE,UMEM_DEV_NPU,&pool)!=SS_MEMORY_OK)return REFUSE(0x803);
     const uint64_t base=(uintptr_t)pool;
-    if(base+need>(UINT64_C(1)<<32)){(void)os_memory_held_release(pool);return REFUSE(0x812);}
     npu.pool=pool;
     (void)clock_now(&reserve_end);
     if(!a733_mapping_check_stride(aarch64_device_translate,(uintptr_t)base,base,need,0x200000,&wb))return REFUSE(0x806);

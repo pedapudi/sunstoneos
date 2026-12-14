@@ -27,6 +27,9 @@
  * whole 2 MiB blocks, zeroed. ss_memory_release refuses it; only os_memory_held_release gives it back. Both return an
  * SS_MEMORY_ status. */
 int os_memory_held_acquire(uint64_t bytes, unsigned access, void **base);
+/* The same for memory a device reaches as well: devices (UMEM_DEV_*) names them, and the ledger places the extent within
+ * every named device's physical address limit and alignment rule (kernel/umem/umem.c). */
+int os_memory_device_acquire(uint64_t bytes, unsigned access, uint32_t devices, void **base);
 int os_memory_held_release(void *base);
 
 enum { OS_MEMORY_CACHED = 0, OS_MEMORY_DEVICE = 1u << 0, OS_MEMORY_EL0_READ = 1u << 1, OS_MEMORY_EL0_WRITE = 1u << 2 };
