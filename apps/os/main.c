@@ -293,7 +293,7 @@ static void radio_owner(void *unused)
             if(r==BOARD_RADIO_RETAINED||r==BOARD_RADIO_INVALID){
                 atomic_store_explicit(&board.radio_result,3,memory_order_release);
                 /* A failure that left nothing powered (a guard refusal, or a completed failure shutdown) is not a
-                 * board failure: the session ends normally with the record. */
+                 * board failure: the OS runs on with the record. */
                 if(!a733_radio_platform_clean(&radio.platform)&&
                    !os_radio_quiesce_fault((uint32_t)r,SUNSTONE_CRUMB_HERE())){
                     board_fail_at(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x90du,board_radio_trail(&radio),SUNSTONE_CRUMB_HERE());
