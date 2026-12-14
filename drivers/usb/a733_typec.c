@@ -32,8 +32,13 @@ static int clock_read(struct a733_typec *s)
 {uint64_t n;if(SS_STACK_CALL(a733_typec_ops.now, s->config.ops.now)(s->config.context,&n)!=1||n<s->now)return 0;s->now=n;return 1;}
 static void fault(struct a733_typec *s)
 {
+    /* Before LOOK no STATUS0 or measurement has been read: a failed transfer there reports the I2C engine's last
+     * status, the byte it had reached and its address-NACK restarts in those fields instead. */
+    const struct a733_twi *b=s->config.bus;
+    const int early=s->state<A733_TYPEC_LOOK&&s->bus_failed&&b;
     if(!s->fault_record)s->fault_record=UINT32_C(1)<<31|((unsigned)s->state&31u)|(s->step&15u)<<5|(s->measure_result&1u)<<9|
-        (uint32_t)s->status<<10|(uint32_t)(s->measure_word&127u)<<18|(uint32_t)(s->measure_switch>>2&63u)<<25;
+        (uint32_t)(early?b->last_status&255u:s->status)<<10|(uint32_t)((early?b->index:s->measure_word)&127u)<<18|
+        (uint32_t)((early?(b->nacks>63?63u:b->nacks):s->measure_switch>>2)&63u)<<25;
     a733_typec_revoke(s);
     s->wait_until=0;s->wait_irq=0;
     if(!s->shutdown_attempted){

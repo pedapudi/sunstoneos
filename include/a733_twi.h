@@ -39,6 +39,9 @@ struct a733_twi {
     uint32_t divider,last_status;
     uint16_t reg;
     uint8_t address,value,received,index,phase,reading,held,entered,register_bytes;
+    /* An address not acknowledged ends with a STOP and the transfer starts again (a733_twi_poll); nacks counts those
+     * restarts in this transfer, saturating. */
+    uint8_t nacked,nacks;
     uint8_t block[40],length;
     enum a733_twi_state state;
 };

@@ -91,7 +91,8 @@ struct a733_typec {
     uint32_t observation_revoke;
     /* The provider at its first fault, a diagnostic: bit 31 set, state in bits 4:0, step 8:5, the last measurement's
      * result in bit 9, STATUS0 as last read in 17:10, the measurement's MEASURE word in 24:18 and its switch's MEAS_CC
-     * and pull-up bits (Switches0 7:2) in 30:25. */
+     * and pull-up bits (Switches0 7:2) in 30:25. A failed transfer before LOOK puts the I2C engine's last status in 17:10,
+     * the byte it had reached (a733_twi index) in 24:18 and its address-NACK restarts (up to 63) in 30:25. */
     uint32_t fault_record;
     /* When the provider task next calls a733_typec_poll, set by each poll: 0 at once (the poll made progress, or an
      * I2C transfer is in flight), UINT64_MAX on an event only, otherwise an absolute time in microseconds. wait_irq

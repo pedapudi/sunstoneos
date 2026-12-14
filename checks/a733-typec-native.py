@@ -163,7 +163,10 @@ def fusb_read(reg):
  return state['fusb'].get(reg,0)
 def fusb_write(reg,value):
  status()
- if reg==0xc and value==1:state['fusb']={1:0x80,0xa:255,0xe:255,0xf:1};state['interrupt']=state['interrupta']=0
+ # A device busy with an internal function does not acknowledge its address (UM10204 rev. 7 3.1.6). The data sheet
+ # gives no SW_RES recovery time, so the model NACKs the next two addresses after SW_RES: the driver must STOP and start
+ # the transfer again (a733_twi acknowledge polling). This is a modelling choice, not a measured FUSB302 time.
+ if reg==0xc and value==1:state['fusb']={1:0x80,0xa:255,0xe:255,0xf:1};state['interrupt']=state['interrupta']=0;state['fusb_nacks']=2
  else:state['fusb'][reg]=value
  if reg==8 and not value&1:state['toggled']=False
  status();state['events'].append(['fusb',reg,value,test_time()])
@@ -292,7 +295,10 @@ def write(uc,access,a,n,value,context):
  if value==0x68:
   assert wire in (0,3);b['status']=8 if wire==0 else 0x10;b['wire']=wire+1
  elif value in (0x48,0x4c):
-  if wire==1:assert data==(0x6c if base==0x07083000 else 0x44);b['status']=0x18
+  if wire in (1,4) and base==0x07084000 and state.get('fusb_nacks'):
+   assert data==(0x44 if wire==1 else 0x45);state['fusb_nacks']-=1;state['nacked_addresses']=state.get('nacked_addresses',0)+1
+   b['status']=0x20 if wire==1 else 0x48;b['nacked']=True
+  elif wire==1:assert data==(0x6c if base==0x07083000 else 0x44);b['status']=0x18
   elif wire==2:b['selected']=data;b['status']=0x28
   elif wire==3:
    assert base==0x07084000;fusb_write(b['selected'],data);b['status']=0x28
@@ -301,12 +307,14 @@ def write(uc,access,a,n,value,context):
   else:raise AssertionError(('wire',base,wire,data))
   b['wire']=wire+1
  elif value==0x58:
-  assert wire==4 or wire>=6
+  assert wire==4 or wire>=6 or b.pop('nacked',False)
   delay=250 if base==0x07084000 and b['selected']==0x40 and variable('typec_delay_stop') else 25
   if delay==250:put(symbols['typec_delay_stop'],0);state['delayed_stop']=True
   b.update(control=0x58,stop=True,due=test_time()+delay);return
  else:raise AssertionError(('control',value))
- if base==0x07084000 and variable('typec_wire_fault'):b['status']=0x20
+ # The injected wire fault answers every byte with 0x20; after the write address that is a NACK, which the engine STOPs
+ # and starts again until its deadline, so the STOP model accepts it there.
+ if base==0x07084000 and variable('typec_wire_fault'):b['status']=0x20;b['nacked']=b['wire']==2
  b['control']=0x48|(value&4);b['due']=test_time()+90
 # Only special instructions need callbacks; ordinary instructions execute natively.
 for base,data in segments:
@@ -340,6 +348,8 @@ else:
  if args.block_only:put(symbols['typec_block_only'],1)
  execute('attach-cc1-block-read' if args.block_only else 'attach-cc1-delayed-stop-detach',symbols['typec_native_check'])
 assert state['delayed_stop']
+# The two addresses NACKed after SW_RES were STOPped and started again: bring-up completed through them.
+assert state.get('nacked_addresses',0)==2,state.get('nacked_addresses')
 if not args.resume:(out/'nominal-trace.json').write_text(json.dumps(state,indent=2)+'\n')
 # Source-derived expectations applied to the actual native trace, independently
 # of controller state fields. No additional device execution is required.

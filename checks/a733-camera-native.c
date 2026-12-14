@@ -442,7 +442,7 @@ static void setup(void)
 }
 /* The second concrete consumer uses S_TWI1 and an eight-bit register address.
  * This small bus model exercises only that changed width and cancellation. */
-struct short_bus { uint32_t words[0x308/4]; uint64_t now; unsigned held,current,retained,step,stops,busy; };
+struct short_bus { uint32_t words[0x308/4]; uint64_t now; unsigned held,current,retained,step,stops,busy,nak,nacked; };
 static int short_now(void *v,uint64_t *t){*t=++((struct short_bus *)v)->now;return 1;}
 static int short_current(void *v){return ((struct short_bus *)v)->current;}
 static int short_auth(void *v){return !((struct short_bus *)v)->retained;}
@@ -459,10 +459,12 @@ static int short_write(void *v,uintptr_t a,uint32_t x)
     static const unsigned data[]={0,0x44,0x40,0,0x45,0};
     static const unsigned command[]={0x68,0x48,0x48,0x68,0x48,0x48};
     static const unsigned status[]={8,0x18,0x28,0x10,0x40,0x58};
+    /* An address NACK (status 0x20 after the write address) is ended with a STOP and the transfer starts again. */
+    if(x==0x58&&b->nak&&b->step==2){b->nak=0;b->step=0;b->words[3]=0x40;b->words[4]=0xf8;++b->stops;++b->nacked;return 1;}
     if(x==0x58){assert(b->step==6);b->words[3]=0x40;b->words[4]=0xf8;++b->stops;return 1;}
     assert(b->step<6 && x==command[b->step]);
     if(data[b->step])assert(b->words[2]==data[b->step]);
-    b->words[3]=0x48;b->words[4]=status[b->step++];
+    b->words[3]=0x48;b->words[4]=b->nak&&b->step==1?0x20:status[b->step];++b->step;
     if(b->step==6)b->words[2]=0xa5;return 1;
 }
 static void short_case(void)
@@ -476,14 +478,18 @@ static void short_case(void)
     int result=0;for(unsigned i=0;i<30 && !result;i++)result=a733_twi_poll(&s);
     uint8_t x=0;assert(result==1 && b.stops==1 && !b.held);
     assert(a733_twi_take(&s,&x)==1 && x==0xa5);
+    b.step=0;b.nak=1;x=0;assert(a733_twi_request(&s,0x22,0x40,1,0,1500)==0);
+    result=0;for(unsigned i=0;i<60 && !result;i++)result=a733_twi_poll(&s);
+    assert(result==1 && b.nacked==1 && s.nacks==1 && b.stops==3 && !b.held && !b.retained);
+    assert(a733_twi_take(&s,&x)==1 && x==0xa5);
     b.step=0;assert(a733_twi_request(&s,0x22,0x40,1,0,2000)==0);
     assert(a733_twi_poll(&s)==0 && b.held);assert(a733_twi_poll(&s)==0);
     b.current=0;enum a733_twi_state before=s.state;
     assert(a733_twi_retain(&s)==-1 && s.state==before && !b.retained);
     assert(a733_twi_poll(&s)==-1 && s.state==before);
     b.current=1;assert(a733_twi_retain(&s)==-1 && s.state==A733_TWI_FAULT && b.retained==1 && b.held);
-    assert(a733_twi_retain(&s)==-1 && a733_twi_poll(&s)==-1 && b.retained==1 && b.stops==1);
-    puts("PASS S_TWI1 byte address, copied result, wrong-task refusal and retained cancellation");
+    assert(a733_twi_retain(&s)==-1 && a733_twi_poll(&s)==-1 && b.retained==1 && b.stops==3);
+    puts("PASS S_TWI1 byte address, copied result, an address NACK STOPped and started again, wrong-task refusal and retained cancellation");
 }
 static void routing_checks(void)
 {
