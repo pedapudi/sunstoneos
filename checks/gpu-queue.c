@@ -9,6 +9,7 @@
 #define event firmware_fixture_event
 #define irq_read firmware_fixture_irq_read
 #define irq_write firmware_fixture_irq_write
+#define CLIENT_LEVEL 4  /* every task starts at EL1t, as in an OS image (__wrap_pvr_gpu_service_task_privileged) */
 #include "pvr-gpu-service.c"
 #undef kernel_main
 #undef owner
@@ -656,6 +657,10 @@ int __wrap_aarch64_device_translate(uintptr_t a, int w, struct aarch64_translati
         live_policy[(a-LIVE_MEMORY)/UMEM_CHUNK] == UMEM_NC) t->attributes = 0x44;
     return ok;
 }
+/* Every task starts at EL1t, as every task of an OS image does (docs/designs/app-abi.md): the clients call the GPU
+ * dispatcher directly (runtime/gpu_call.S). The port asks this for each task it creates. */
+BaseType_t __wrap_pvr_gpu_service_task_privileged(TaskFunction_t entry, void *argument)
+{ (void)entry; (void)argument; return pdTRUE; }
 /* Marker the runner's instruction trace splits job windows by. */
 __attribute__((noinline)) void fixture_mark(uint32_t what) { __asm__ volatile("" :: "r"(what) : "memory"); }
 
@@ -830,7 +835,7 @@ static void client(void *unused)
         metric("component-phase",compute->phase);metric("component-error",compute->error);
         metric("service-phase",service.phase);metric("service-error",service.error);
         metric("vm-phase",session.vm.phase);metric("table-pages",session.requirements.table_pages);}
-    configASSERT(level()==0 && created==GPU_QUEUE_OK);
+    configASSERT(level()==CLIENT_LEVEL && created==GPU_QUEUE_OK);
     configASSERT(leases[0].address==FIXTURE_OUTPUT && leases[1].address==FIXTURE_WEIGHTS &&
         leases[2].address==FIXTURE_WEIGHTS+(8u<<20) && leases[3].address==FIXTURE_INPUT);
     struct gpu_queue_record r;

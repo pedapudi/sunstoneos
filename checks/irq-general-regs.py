@@ -93,7 +93,7 @@ GATE_RUNS = [[
     '--walk', '{build:cpu-reliability-model}',
     '--output', '{output}', '--cache', '{cache}/gate-results/irq-general-regs']]
 CHECK_INPUTS = ('patches/freertos-smp-asm.patch', 'patches/freertos-mask-returns.patch', 'patches/freertos-latency-asm.patch',
-                'patches/freertos-partitioned-port-asm.patch', 'patches/freertos-gpu-call.patch',
+                'patches/freertos-partitioned-port-asm.patch',
                 'platform/a733-smp-cached/FreeRTOSConfig.h', 'platform/qemu-os/FreeRTOSConfig.h',
                 'platform/a733-smp-cached/platform.c', 'platform/a733-smp-cached/irq_table.c',
                 'platform/a733-smp-cached/continue.S', 'kernel/scheduler', 'drivers', 'docs/driver-validation.md',

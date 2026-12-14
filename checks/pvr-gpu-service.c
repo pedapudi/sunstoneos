@@ -45,6 +45,11 @@ static unsigned char *resource(unsigned id)
 { configASSERT(id < PVR_FW_RESOURCE_COUNT); return config.resources[id].storage.cpu; }
 static uint64_t level(void)
 { register uint64_t result __asm__("x0"); __asm__ volatile("svc #120" : "=r"(result) :: "memory"); return result; }
+/* The exception level the client tasks run at: EL0 here, EL1t (4) where a check starts every task privileged, as
+ * gpu-queue.c does. */
+#ifndef CLIENT_LEVEL
+#define CLIENT_LEVEL 0
+#endif
 /* Latency measurement: the number of scheduler ticks in which the worker made
  * at least one backend callback. Worker CPU time that crosses a tick boundary
  * counts like a wait, so pacing assertions use the worker's own wait
@@ -389,8 +394,8 @@ static int isolate(void *ctx)
 static struct pvr_gpu_service_reply request(enum pvr_gpu_service_operation op, uint64_t us)
 {
     struct pvr_gpu_service_request r = {op, us}; struct pvr_gpu_service_reply reply; uint64_t ticket;
-    configASSERT(level() == 0 && pvr_gpu_service_send(&service, &r, 100, &ticket));
-    configASSERT(pvr_gpu_service_collect(&service, ticket, &reply, 1000) && level() == 0);
+    configASSERT(level() == CLIENT_LEVEL && pvr_gpu_service_send(&service, &r, 100, &ticket));
+    configASSERT(pvr_gpu_service_collect(&service, ticket, &reply, 1000) && level() == CLIENT_LEVEL);
     return reply;
 }
 static struct pvr_gpu_service_reply wait_phase(enum pvr_gpu_service_phase phase)
@@ -427,7 +432,7 @@ static void wait_statistic(unsigned statistic, int64_t value)
 static void supervisor(void *arg)
 {
     (void)arg; uint64_t ticket = 42; struct pvr_gpu_service_request r = {PVR_GPU_SERVICE_STATUS, 0};
-    configASSERT(level() == 0 && !pvr_gpu_service_send(&service, &r, 0, &ticket) && ticket == 42);
+    configASSERT(level() == CLIENT_LEVEL && !pvr_gpu_service_send(&service, &r, 0, &ticket) && ticket == 42);
     wait_flag(&publish_waiting, 1);
     vTaskCoreAffinitySet(service.worker, 2); set(&publish_release, 1);
     vTaskSuspend(NULL);
