@@ -702,15 +702,22 @@ runner and its session helpers, then kills the frozen processes. This prevents
 termination handlers from issuing device cleanup commands or spawning helpers.
 Stop waits at most three seconds for freezing and three seconds for exit. It
 archives the claim only after the session has no live processes and the host
-port lock is free. It sends no board commands and performs no reset or retry.
+port lock is free. It then stops the board, so that an OS does not serve on
+until the next run's contact reclaim (entry 1797254609910500557-08f5b96a): under
+the port lock, an OS serving USB0 is sent `reboot usb` and its return to FEL is
+awaited with the runner's own reclaim (`Queue.stop_board`, `Live.reclaim_os`);
+a board already in FEL is left alone. The outcome is recorded under
+`host_stop.board` (`fel`, `no-return` or `unreachable`) and in the entry's
+`host-stop/run.json`, and the lock is released. An OS that does not answer
+fails the command and leaves the port paused, as a failed reclaim does.
 
 A missing or reused runner identity, a live runner without a recorded isolated
 session, surviving helpers or a held port lock leaves the claim and pause in
 place. The ledger records the refusal for coordinator inspection. Stop retains
 an existing runner result, including its failure and quarantine. If no result
 exists, it records `host-error`, a cancellation with unverified board retirement,
-and `quarantined: true`. Host retirement is recorded under `host_stop`; it does
-not establish board recovery. The port stays paused until the coordinator
+and `quarantined: true`. Host retirement is recorded under `host_stop`; a board
+stop that reached FEL does not establish DRAM ownership or clear a quarantine. The port stays paused until the coordinator
 investigates and explicitly resumes it. Failed USB instance records remain in
 force.
 

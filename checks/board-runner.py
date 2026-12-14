@@ -2110,8 +2110,15 @@ time.sleep(600)
         with queue.locked() as state:
             next(j for j in state['jobs'] if j['id']==job['id'])['process']=identity
         return child,identity,board.process_identity(int(ready.read_text()))
+    # The board half of a stop (Queue.stop_board) is modeled here: these fake runners have no board, and the real one
+    # would reach a real port. stop_board_cases checks it against a modeled board.
+    board_stops=[]
+    def fake_stop_board(self,port,evidence):
+        board_stops.append(port)
+        return {'state':'fel'}
     try:
-        with patch.object(board,'port_idle',side_effect=idle):
+        with (patch.object(board,'port_idle',side_effect=idle),
+              patch.object(board.Queue,'stop_board',autospec=True,side_effect=fake_stop_board)):
             a=submit('3-1','cancel fake A');a_process,a_identity,a_helper=launch(a,'3-1')
             b=submit('3-3','preserve fake B');b_process,b_identity,b_helper=launch(b,'3-3')
             queued=submit('3-1','queued A stays queued')
@@ -2125,6 +2132,7 @@ time.sleep(600)
                 assert board.main(['--queue',str(queue.root),'stop','3-1','--entry',a['id'],'--reason','cancel fake run'])==0
             result=json.loads(Path(a['result_path']).read_text())
             assert result['outcome']=='host-error' and result['quarantined'] and result['host_stop']['host_retired']
+            assert result['host_stop']['board']=={'state':'fel'} and board_stops==['3-1']
             assert idle('3-1') and not board.process_alive(a_identity) and not board.process_alive(a_helper)
             assert board.process_alive(b_identity) and board.process_alive(b_helper) and not idle('3-3')
             assert queue.claim('3-1') is None and queue.job(queued['id'])['state']=='queued'
@@ -2242,6 +2250,49 @@ time.sleep(600)
                 identity=board.process_identity(child.pid)
                 if identity and identity['session']==child.pid:board.retire_process_group(identity)
             child.wait(timeout=3)
+
+
+def stop_board_cases(out):
+    """Queue.stop_board against a modeled port: an OS serving USB0 gets `reboot usb` and the board reaches FEL; a board
+    already in FEL gets nothing; an OS that does not answer is recorded as no-return."""
+    root=out/'stop-board';root.mkdir()
+    queue=board.Queue(root/'queue')
+    def model(os_node, fel, answers):
+        calls=[]
+        class Port:
+            def __init__(self,args,evidence,record,guard=None):
+                self.args,self.evidence,self.record=args,evidence,record
+                self.access=types.SimpleNamespace(discover=self.discover,board_lock=self.board_lock)
+            def discover(self,port):
+                calls.append(('discover',port))
+                if not fel:raise ValueError('no FEL device')
+                return '/dev/fel'
+            @contextlib.contextmanager
+            def board_lock(self,node):
+                calls.append(('lock',node))
+                try:yield node
+                finally:calls.append(('unlock',node))
+            def os_node(self):return os_node
+            def reclaim_os(self,node,phase):
+                calls.append(('reboot usb',node,phase))
+                entry={'phase':phase,'node':node};self.record.setdefault('reclaimed',[]).append(entry)
+                if not answers:raise board.NoReturn('The OS did not answer `reboot usb`')
+                entry['fel_s']=0.7;return '/dev/fel'
+            def journal(self):board.save(self.evidence/'run.json',self.record)
+        return Port,calls
+    backend,calls=model('/dev/os',False,True)
+    state=queue.stop_board('3-3',root/'served',backend=backend)
+    assert state['state']=='fel' and state['reclaimed']['phase']=='host-stop',state
+    assert calls==[('lock','/dev/os'),('reboot usb','/dev/os','host-stop'),('unlock','/dev/os')],calls
+    assert json.loads((root/'served/run.json').read_text())['board_stop']==state
+    passed('host-stop-sends-reboot-usb-to-a-serving-os-and-waits-for-fel')
+    backend,calls=model(None,True,True)
+    assert queue.stop_board('3-3',root/'fel',backend=backend)=={'state':'fel'} and calls==[('discover','3-3')]
+    passed('host-stop-leaves-a-board-in-fel-alone')
+    backend,calls=model('/dev/os',False,False)
+    state=queue.stop_board('3-3',root/'silent',backend=backend)
+    assert state['state']=='no-return' and 'did not answer' in state['detail'] and ('unlock','/dev/os') in calls,state
+    passed('host-stop-records-an-os-that-does-not-answer')
 
 
 def artifacts(out):
@@ -2900,7 +2951,7 @@ def main():
     if 'daemon-code' in groups:daemon_code_cases(args.out)
     if 'daemon' in groups:
         with patch.object(board,'port_idle',return_value=True):daemon_cases(args.out)
-    if 'stop' in groups:stop_cases(args.out)
+    if 'stop' in groups:stop_cases(args.out);stop_board_cases(args.out)
     if 'artifacts' in groups:artifacts(args.out)
     if 'reports' in groups:report_cases(args.out,args.hello)
     if 'gpu-capture' in groups:gpu_capture_cases(args.out,args.gpu_image)
