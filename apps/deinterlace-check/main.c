@@ -8,9 +8,9 @@
  *  2. MOTION of frame A with frame B next, from a zero motion history (RESTART).
  *  3. MOTION of frame B with frame A next, reading run 2's history.
  * The frames share a still background; a bright bar moves 20 pixels between the fields of a frame and 40 between
- * frames, so a weave combs it. For the MOTION runs the report gives the output's digest and how many bytes outside the
- * bar's rows differ from the woven frame; the prediction is none, since a still area is woven. Inputs and output are
- * in separate memory, so the engine reads the inputs through a read-only mapping. */
+ * frames, so a weave combs it. For the MOTION runs the report gives the output's digest, how many bytes outside the
+ * bar's rows differ from the woven frame and each row's count; docs/os-device-services.md (DI301) records what the
+ * board showed. Inputs and output are in separate memory, so the engine reads the inputs through a read-only mapping. */
 #include "sunstone_app.h"
 #include "sunstone_deinterlace.h"
 #include <string.h>

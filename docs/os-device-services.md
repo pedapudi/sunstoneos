@@ -161,7 +161,18 @@ and the owner's wake. If the engine then reads idle, its planes are unmapped and
 if it stays busy, its planes stay mapped and every run is refused until the close, which resets the block before it
 detaches the master.
 
-MOTION has not run on the board, and which instant its output shows is not yet measured.
+MOTION first ran on the board in runs 1797255642790784268-baf0766c and 1797255878073446650-5c806405
+(`apps/deinterlace-check`, 640 x 480, a bar moving across a still ramp). The rows of the top field pass unchanged.
+In the bottom field's rows:
+
+- Luma is woven where the picture is still, and interpolated from the rows around it within about three rows of the
+  moving bar. On a restart (zero motion history) every luma row of the bottom field is interpolated; this fits a
+  detector that weaves a pixel only once it has been still in an earlier run, which no source states.
+- Chroma is interpolated vertically everywhere, even where nothing moves. That is what the vendor programs for
+  one-frame output: `dit_mode_chroma` is set, but `motion_blend_chroma_en` (bit 20) is set only for two-frame output
+  (di301.c, the DIT setting), and its film-mode path never weaves chroma ("for safety").
+
+Which instant the moving bar shows is not yet measured.
 
 ### Sharing DE_SYS
 
