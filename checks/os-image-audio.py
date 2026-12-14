@@ -134,8 +134,15 @@ def main():
                 results['accepted-rates'] = accepted
     # Every image links the I2S service: the OS image holds a pointer to the stream's state, which the ledger supplies
     # when a session opens the stream, and no state of its own.
+    # Other units (the Bluetooth Classic audio and HFP services) have a static named audio too; the local symbols that
+    # follow audio.c's STT_FILE entry are apps/os/audio.c's.
     with (args.build / 'sunstone-a733-os.elf').open('rb') as stream:
-        state = [s for s in ELFFile(stream).get_section_by_name('.symtab').iter_symbols() if s.name == 'audio']
+        state, unit = [], None
+        for s in ELFFile(stream).get_section_by_name('.symtab').iter_symbols():
+            if s['st_info']['type'] == 'STT_FILE':
+                unit = s.name
+            elif s.name == 'audio' and unit == 'audio.c':
+                state.append(s)
     assert len(state) == 1 and state[0]['st_size'] == 8, [s['st_size'] for s in state]
     results['state-from-the-ledger'] = 1
     record = {'passed': True, 'physical_access': False, 'cases': results, 'command': command,

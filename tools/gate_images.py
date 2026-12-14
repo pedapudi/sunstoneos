@@ -94,13 +94,14 @@ IMAGES = {
     'ret-serial': {'configure': [
         '-DSUNSTONE_APPLICATION=serial-loopback',
     ], 'target': 'sunstone-a733-os-serial-loopback', 'elf': 'sunstone-a733-os-serial-loopback.elf'},
-    # the RTC and serial images built with the service mask spread over cores 0 to 4 (cmake/service-mask.cmake), in which
-    # checks/service-placement.py tells an owner bound to core 0 from one created on the service mask
+    # the RTC and serial images built with the service mask spread over cores 0 to 3 (cmake/service-mask.cmake), in which
+    # checks/service-placement.py tells an owner bound to core 0 from one created on the service mask. Every OS image
+    # dedicates core 5 to the network owner, so core 4 is the applications' A55 core.
     'ret-rtc-spread': {'configure': [
-        '-DSUNSTONE_APPLICATION=rtc-alarm', '-DSUNSTONE_SERVICE_MASK=0x1Fu',
+        '-DSUNSTONE_APPLICATION=rtc-alarm', '-DSUNSTONE_SERVICE_MASK=0x0Fu',
     ], 'target': 'sunstone-a733-os-rtc-alarm', 'elf': 'sunstone-a733-os-rtc-alarm.elf'},
     'ret-serial-spread': {'configure': [
-        '-DSUNSTONE_APPLICATION=serial-loopback', '-DSUNSTONE_SERVICE_MASK=0x1Fu',
+        '-DSUNSTONE_APPLICATION=serial-loopback', '-DSUNSTONE_SERVICE_MASK=0x0Fu',
     ], 'target': 'sunstone-a733-os-serial-loopback', 'elf': 'sunstone-a733-os-serial-loopback.elf'},
     # the returning latency diagnostic image
     'ret-latency': {'configure': [
