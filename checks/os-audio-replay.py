@@ -2,10 +2,11 @@
 """Check generic recorded and paced capture under sanitizers and AArch64 emulation.
 
 The production capture unit is compiled with the I2S feature absent. Only
-the authenticated grant, clock, application liveness and the memory service
-that holds the open's buffer are modeled. The open's format and buffer, a
-repeated open, output bytes, frame counts, source preservation, container
-headroom, pacing, EOF and refusals execute the actual C implementation. No board or USB device is opened.
+the clock, application liveness and the memory service that holds the open's
+buffer are modeled; the application hands replay its recorded PCM directly. The
+open's format and buffer, one source per boot, output bytes, frame counts,
+source preservation, container headroom, pacing, EOF and refusals execute the
+actual C implementation. No board or USB device is opened.
 """
 import argparse
 import hashlib
@@ -21,9 +22,9 @@ from unicorn.arm64_const import UC_ARM64_REG_SP, UC_ARM64_REG_X0
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--build', '{build:sup}', '--output', '{output}']]
 CASES = ['recorded-sequences-tail-and-headroom', 'paced-windows-and-stale-sequences',
-         'short-tail-refused', 'grant-range-and-lifecycle-refusals',
+         'short-tail-refused', 'format-range-memory-and-lifecycle-refusals',
          'all-container-formats-after-WAV-header', 'clock-regression-retained',
-         'source-required-and-ended-session', 'fractional-deadline-and-late-consumer']
+         'source-required-and-application-ended', 'fractional-deadline-and-late-consumer']
 
 
 def main():
