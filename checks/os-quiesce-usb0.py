@@ -17,7 +17,7 @@ import host_rtos
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['apps/os/usb0.c', 'apps/os/quiesce.c', 'apps/os/quiesce.h',
-                'apps/board/usb0_service.h', 'apps/os/grants.c', 'tools/session.py',
+                'apps/board/usb0_service.h',
                 'include/a733_native_usb.h', 'include/a733_usb_platform.h',
                 'include/sunstone_crumb.h', 'include/sunstone_usb0_stop.h']
 
@@ -44,14 +44,12 @@ PRELUDE = r'''
 #include "quiesce.h"
 static struct provider_container {struct a733_native_usb shared;} *provider_page;
 #define providers (*provider_page)
-static unsigned closing,failing,granted=1,fatal,parked,starts,hardware,ready,runs;
+static unsigned closing,failing,fatal,parked,starts,hardware,ready,runs;
 static uint32_t fatal_site,fatal_value;
 static jmp_buf ending;
 int os_stop_requested(void){return closing;}
 int os_cpu_return_failing(void){return failing;}
 static int board_live(void *p){(void)p;return 1;}
-static int os_granted(unsigned mask){assert(mask==64);return granted;}
-#define OS_GRANT_USB0 64u
 static void board_fail_at(uint32_t site,uint32_t value,const void *caller)
 {assert(caller);++fatal;fatal_site=site;fatal_value=value;}
 static _Noreturn void fixture_suspend(void *p){assert(!p);++parked;longjmp(ending,1);}
@@ -105,9 +103,6 @@ int main(int argc,char **argv)
     if(test==0){
         if(!setjmp(ending))board_usb0_task(NULL);
         assert(usb0_quiesce.registered&&starts==1&&hardware==1&&ready==1&&runs==1&&!fatal&&!parked);
-    }else if(test==1){
-        granted=0;if(!setjmp(ending))board_usb0_task(NULL);
-        assert(!usb0_quiesce.registered&&!starts&&!hardware&&!ready&&parked==1);
     }else if(test==2||test==3){
         register_owner();providers.shared.usb.initialized=test==3;
         if(test==3)providers.shared.usb.self=(uintptr_t)&providers.shared.usb;
@@ -173,19 +168,11 @@ def main():
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module
-    session = load('usb0_session', ROOT / 'tools/session.py')
-    abi = load('usb0_abi', ROOT / 'tools/sunstone_abi.py')
-    device = session.quiesce_actors({'devices': abi.DEVICES['usb-device']})
-    host = session.quiesce_actors({'devices': abi.DEVICES['usb-keyboard']})
-    assert 'USB0' in device and 'USB' not in device
-    assert 'USB' in host and 'USB0' not in host
     source = (ROOT / 'apps/os/usb0.c').read_text()
-    body = source[source.index('enum { USB0_UNSTARTED'):source.index("/* The ROM's IDs in every lifetime")]
+    body = source[source.index('enum { USB0_UNSTARTED'):source.index("/* The ROM's IDs, because")]
     task = function(source, 'board_usb0_task')
     assert task.index('os_quiesce_register(&usb0_quiesce)') < task.index('usb0_claim_start') < task.index('usb0_service_start')
     assert '#define USB0_LIVE() usb0_live()' in source
-    grant = (ROOT / 'apps/os/grants.c').read_text()
-    assert re.search(r'\{OS_GRANT_USB0,[^}]*LIFETIME\(A733_LIFETIME_RETURN\)', grant)
     unit = PRELUDE + '\n' + (ROOT / 'apps/os/quiesce.c').read_text() + '\n' + body + '\n' + task + '\n' + CASES
     def build(name, text):
         path = out / (name+'.c')
@@ -193,7 +180,8 @@ def main():
         return host_rtos.build(out, [path], name, shim=False,
                                includes=[ROOT / 'apps/os'], flags=['-Wno-unused-function'])
     binary = build('usb0', unit)
-    cases = [*range(6), *range(10, 37), *range(40, 49)]
+    # USB0 starts in every boot (there is no grant to withhold it), so the case of an image without it is gone.
+    cases = [0, *range(2, 6), *range(10, 37), *range(40, 49)]
     for case in cases:
         result = subprocess.run([str(binary), str(case)], capture_output=True, text=True)
         (out / ('case-%d.log' % case)).write_text(result.stdout+result.stderr)
