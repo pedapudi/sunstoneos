@@ -281,6 +281,8 @@ class Live:
         self.sequence = 0
         self.ddr_arguments = []
         self.armed = False
+        # S_WDG armed beside WDT0 for the rail helper (arm_s_wdg); every WDT0 disarm also disarms it while set.
+        self.s_wdg_armed = False
         self.deadline = None
         self.journal_error = None
         self.fel = None               # gate_slots.BoardFel: held while this runner does FEL work, released while the board runs
@@ -794,6 +796,7 @@ class Live:
 
     def arm_s_wdg(self):
         """Arm S_WDG, the CPUS-domain watchdog, beside WDT0: WDT0's 16 s mode, whole-system reset, the RTC clock."""
+        self.s_wdg_armed = True     # before the first write, so a failure part way through is disarmed too
         self.tx('writel', hex(S_WDG_MODE), hex(crumbs.KEY), 'writel', hex(S_WDG_OUTPUT), hex(crumbs.KEY|2),
                 'writel', hex(S_WDG_CONFIG), hex(crumbs.KEY|1), 'writel', hex(S_WDG_MODE), hex(crumbs.KEY|0xb1),
                 'writel', hex(S_WDG_RESTART), '0x14af')
@@ -803,10 +806,22 @@ class Live:
 
     def disarm_s_wdg(self):
         """Disarm S_WDG after a return that was not a reset (the helper's RMR); the ROM disarms it only on its reset path."""
-        mode = int(self.tx('writel', hex(S_WDG_MODE), hex(crumbs.KEY), 'readl', hex(S_WDG_MODE)), 16)
-        require(not mode & 1, 'S_WDG did not disarm.')
+        raw = self.tx('writel', hex(S_WDG_MODE), hex(crumbs.KEY), 'readl', hex(S_WDG_MODE))
+        try:
+            mode = int(raw, 16)
+        except ValueError as error:
+            self.failed = True
+            raise TransportFailure('Invalid S_WDG disarm readback; state unknown.') from error
+        if mode & 1:
+            self.failed = True
+            raise TransportFailure('S_WDG disarm readback stayed enabled; state unknown.')
+        self.s_wdg_armed = False
 
     def disarm(self):
+        # The failure paths that disarm WDT0 come here, so an S_WDG the runner armed is disarmed with it; left armed, it
+        # would reset the board about 18 s later, in the middle of the next run.
+        if self.s_wdg_armed:
+            self.disarm_s_wdg()
         raw = self.tx('writel', hex(crumbs.WDT_MODE), hex(crumbs.KEY), 'readl', hex(crumbs.WDT_MODE))
         try:
             value = int(raw,16)
