@@ -124,22 +124,6 @@
                          [destination_symbol] "i" ((__UINTPTR_TYPE__)(target)),    \
                          [depth] "i" (maximum))
 
-/* A pinned external library whose source cannot carry the markers above: its
- * indirect calls are declared from the caller, beside the use. units names the
- * library's source files, entries the functions its callers may enter, and
- * targets every function whose address the library takes, as name@file.c
- * for a local symbol; each list is space-separated. The analysis resolves
- * each unmarked indirect transfer in the units to every target, and rejects
- * the declaration unless the targets are exactly the function addresses the
- * units' code and data produce, no entry has a parameter that can carry a
- * function pointer, and every call into the units from outside them enters
- * through an entry (tools/task-stack-depth.py). */
-#define SS_STACK_EXTERNAL_UNITS(units, entries, targets)                           \
-    __asm__ volatile (SS_STACK_RECORD("0", "11")                                   \
-                      ".asciz \"" units "\"\n\t"                                   \
-                      ".asciz \"" entries "\"\n\t"                                 \
-                      ".asciz \"" targets "\"\n\t" SS_STACK_RECORD_END :::)
-
 #else
 
 #define SS_STACK_CALL(slot, pointer) (pointer)
@@ -152,7 +136,6 @@
 #define SS_STACK_EMPTY_IF_DEAD(slot, producer) ((void)0)
 #define SS_STACK_REQUIRE(slot, prerequisite) ((void)0)
 #define SS_STACK_BOUND_CALLS(caller, target, maximum) ((void)0)
-#define SS_STACK_EXTERNAL_UNITS(units, entries, targets) ((void)0)
 
 #endif
 #endif

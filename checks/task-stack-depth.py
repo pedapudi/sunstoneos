@@ -106,64 +106,6 @@ unsigned dynamic(unsigned n)
 }
 '''
 
-# A library that cannot carry markers (unit.c) and its caller's declaration (caller.c). unit.c takes the addresses of
-# deep and shallow in code and of tabled in writable data, and calls through them; each -D variant breaks one
-# condition the declaration must meet.
-UNIT = '''
-typedef unsigned (*step)(unsigned);
-struct unit_state { step run; };
-struct unit_handle { unsigned mode; void *priv; };
-static unsigned deep(unsigned n) { volatile unsigned d[256]; d[n % 256] = n; return d[n % 256]; }
-static unsigned shallow(unsigned n) { volatile unsigned d[4]; d[n % 4] = n; return d[n % 4]; }
-static unsigned tabled(unsigned n) { volatile unsigned d[16]; d[n % 16] = n; return d[n % 16]; }
-static struct unit_state state;
-step volatile unit_table[2] = {tabled, tabled};
-void unit_init(struct unit_handle *h, unsigned mode) { state.run = mode ? deep : shallow; h->priv = &state; }
-unsigned unit_run(struct unit_handle *h, unsigned n)
-{
-    struct unit_state *s = h->priv;
-    return s->run(n) + unit_table[n & 1](n);
-}
-unsigned unit_internal(unsigned n) { return state.run(n); }
-#ifdef POINTER_ENTRY
-unsigned unit_register(step run, unsigned n) { return run(n); }
-#endif
-#ifdef OUTSIDE_HOOK
-extern step volatile caller_hook;
-unsigned unit_hooked(unsigned n) { return caller_hook(n); }
-#endif
-'''
-
-CALLER = '''
-#include "sunstone_stack_callbacks.h"
-struct unit_handle { unsigned mode; void *priv; };
-void unit_init(struct unit_handle *h, unsigned mode);
-unsigned unit_run(struct unit_handle *h, unsigned n);
-unsigned unit_internal(unsigned n);
-#ifndef TARGETS
-#define TARGETS "deep@unit.c shallow@unit.c tabled@unit.c"
-#endif
-#ifndef ENTRIES
-#define ENTRIES "unit_init unit_run"
-#endif
-#ifdef OUTSIDE_HOOK
-unsigned (*volatile caller_hook)(unsigned);
-#endif
-unsigned unit_entry(unsigned n)
-{
-#ifndef UNDECLARED
-    SS_STACK_EXTERNAL_UNITS("unit.c", ENTRIES, TARGETS);
-#endif
-    struct unit_handle h;
-    unit_init(&h, n & 1);
-#ifdef BYPASS
-    return unit_internal(n);
-#else
-    return unit_run(&h, n);
-#endif
-}
-'''
-
 ASSEMBLY = '''
 .section .rodata.fixture,"a"
 .balign 8
@@ -690,60 +632,13 @@ def check(args):
         return binary
 
     tool = [sys.executable, str(ROOT / 'tools/task-stack-depth.py')]
-    external = external_units(args, output, compiler, tool)
     checked = type_image('kcfi', '-fsanitize=kcfi')
     subprocess.run([*tool, type_image('typed-shipping'), '--kcfi-image', checked], check=True)
     wrong = type_image('wrong', '-DWRONG_CALLBACK_TYPE')
     wrong_checked = type_image('wrong-kcfi', '-DWRONG_CALLBACK_TYPE', '-fsanitize=kcfi')
     result = subprocess.run([*tool, wrong, '--kcfi-image', wrong_checked], capture_output=True, text=True)
     assert result.returncode == 1 and 'fixture.typed: mismatched@task.c' in result.stderr, result.stderr
-    print(f'PASS task-stack-depth: {report["bytes"]} bytes through the linked callback table, '
-          f'{external} bytes through a declared external unit and its six refusals')
-
-
-def external_units(args, output, compiler, tool):
-    """A declared external unit resolves its calls to its targets; each broken condition rejects the declaration."""
-    work = output / 'external'
-    work.mkdir(exist_ok=True)
-    (work / 'unit.c').write_text(UNIT)
-    (work / 'caller.c').write_text(CALLER)
-    spec = work / 'spec.json'
-    spec.write_text(json.dumps({'roots': {'task': 'unit_entry'}}))
-
-    def image(name, *flags):
-        objects = []
-        for unit in ('unit', 'caller'):
-            obj = work / f'{name}-{unit}.o'
-            subprocess.run([*compiler, '-fstack-usage', *flags, '-c', work / f'{unit}.c', '-o', obj], check=True, cwd=work)
-            objects.append(obj)
-        binary = work / f'{name}.elf'
-        subprocess.run([args.lld, '--no-relax', '-e', 'unit_entry', *objects, '-o', binary], check=True)
-        return binary
-
-    def run(name, *flags, error=None):
-        process = subprocess.run([*tool, image(name, *flags), '--spec', spec, '--output', work / f'{name}.json'],
-                                 capture_output=True, text=True)
-        if error:
-            assert process.returncode == 1 and error in process.stderr, (name, process.stderr)
-            return None
-        assert process.returncode == 0, (name, process.stderr)
-        return json.loads((work / f'{name}.json').read_text())['task']
-
-    frames = {}
-    report = run('declared')
-    for unit in ('unit', 'caller'):
-        for line in (work / f'declared-{unit}.su').read_text().splitlines():
-            location, size, _ = line.split('\t')
-            frames[location.rsplit(':', 1)[1]] = int(size)
-    assert report['bytes'] == frames['unit_entry'] + frames['unit_run'] + frames['deep'], (report, frames)
-    run('undeclared', '-DUNDECLARED', error='unresolved blr')
-    run('missing-target', '-DTARGETS="deep@unit.c shallow@unit.c"', error='undeclared tabled@unit.c')
-    run('stale-target', '-DTARGETS="deep@unit.c shallow@unit.c tabled@unit.c unit_internal"', error='never taken unit_internal')
-    run('pointer-entry', '-DPOINTER_ENTRY', '-DENTRIES="unit_init unit_run unit_register"',
-        error='entry unit_register has a parameter that can carry a function pointer')
-    run('bypassed-entry', '-DBYPASS', error='at unit_internal, which is not a declared entry')
-    run('outside-hook', '-DOUTSIDE_HOOK', error='the units address writable data outside their variables')
-    return report['bytes']
+    print(f'PASS task-stack-depth: {report["bytes"]} bytes through the linked callback table')
 
 
 if __name__ == '__main__':
