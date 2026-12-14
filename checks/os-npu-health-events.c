@@ -11,9 +11,8 @@ static unsigned client_events,bootstrap_events,failures,quiesce_faults;
 /* These events precede any stop. Fault capture declines the event so the
  * board failure sink runs; no retirement observer is invoked. */
 uint64_t os_stop_deadline_us(void){return 0;}  /* no stop has published a deadline: the NPU's end is npu.end */
-int os_quiesce_fault_at(struct os_quiesce *q,uint32_t order,uint32_t site,uint32_t value,const void *caller)
-{assert(q==&npu_quiesce&&site);(void)order;(void)value;(void)caller;++quiesce_faults;return 0;}
-int os_service_started(enum os_service service){(void)service;return 1;} /* the NPU's retirement is not modeled */
+int os_quiesce_fault(struct os_quiesce *q,uint32_t site,uint32_t value,const void *caller)
+{assert(q==&npu_quiesce&&site);(void)value;(void)caller;++quiesce_faults;return 0;}
 enum os_quiesce_result os_quiesce_result(const struct os_quiesce *q)
 {(void)q;assert(0);return OS_QUIESCE_PENDING;}
 int os_npu_complete(void){assert(0);return 0;}
