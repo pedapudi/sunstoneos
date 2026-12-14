@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare the GPU benchmark's typed input."""
+"""Write the GPU benchmark's input, the file the application reads as /input/config."""
 import argparse
 from pathlib import Path
 import struct
@@ -17,7 +17,7 @@ def main():
     a.output.mkdir(parents=True,exist_ok=True)
     cache=int(a.cache=='uncached')
     flags=int(a.dispatch) | (int(a.priority=='high') << 1)
-    (a.output/'input.bin').write_bytes(struct.pack('<4I',0x31464750,32 if a.dispatch else a.jobs,cache,flags))
+    (a.output/'config').write_bytes(struct.pack('<4I',0x31464750,32 if a.dispatch else a.jobs,cache,flags))
 
 
 if __name__=='__main__':

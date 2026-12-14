@@ -79,7 +79,7 @@ static int submit_ready(struct gpu_queue_context context, const struct gpu_queue
     for (;;) {
         const int status = gpu_queue_submit_fence(context, job, fence);
         if (fence->serial || (status != GPU_QUEUE_BUSY && !(first && status == GPU_QUEUE_PARKED)) ||
-            ss_live() < 0 || xTaskGetTickCount() - began >= WAIT_TICKS)
+            ss_stop_requested() || xTaskGetTickCount() - began >= WAIT_TICKS)
             return status;
         ss_progress();
         vTaskDelay(1);
@@ -316,14 +316,16 @@ static uint32_t verify_bw_probe(const uint32_t *src, const volatile uint32_t *ou
 }
 
 void gpu_layout_bench_init(void);
-void gpu_layout_bench_main(const struct ss_grant *grant);
+void gpu_layout_bench_main(void);
+/* The 400-byte result is larger than the OS's fixed 48-byte record. */
+const uint32_t ss_result_bytes = sizeof(struct layout_bench_result);
 
 void gpu_layout_bench_init(void)
 {
     ss_main_task(2, 16384, SS_CORE(6));
 }
 
-void gpu_layout_bench_main(const struct ss_grant *grant)
+void gpu_layout_bench_main(void)
 {
     const struct gpu_queue_program *const programs[VARIANTS] = {
         gemm_f32, gemm_i32_exact, gemm_i8_f32_exact, gemm_f16,
@@ -331,8 +333,7 @@ void gpu_layout_bench_main(const struct ss_grant *grant)
         gemm_f32, bw_probe, bw_probe, bw_probe_ld16,
     };
     void *in_mem = NULL, *out_mem = NULL, *src_mem = NULL;
-    if (!(grant->devices & SS_DEVICE_GPU) || grant->region_count ||
-        ss_memory_acquire(IN_LEASE_BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_GPU_READ, &in_mem) != SS_MEMORY_OK ||
+    if (ss_memory_acquire(IN_LEASE_BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_GPU_READ, &in_mem) != SS_MEMORY_OK ||
         ss_memory_acquire(OUT_LEASE_BYTES, SS_MEMORY_READ | SS_MEMORY_GPU_WRITE, &out_mem) != SS_MEMORY_OK ||
         ss_memory_acquire(SRC_MEM_BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE, &src_mem) != SS_MEMORY_OK)
         ss_fail(1);

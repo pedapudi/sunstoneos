@@ -28,8 +28,8 @@ Configure `SUNSTONE_APPLICATION=gpu-throughput` and
 `SUNSTONE_GPU_THROUGHPUT_PROGRAMS` set to the directory containing the four
 variant directories. Build `sunstone-a733-os-gpu-throughput`. The application
 runs on core 6, waits for `ss_clock_ready() && !ss_throttled()` before creating
-its first GPU context, and uses a 4 s context-create wait. The returning
-session uses `--device gpu --clock-grant --result-bytes 128` and
-`apps/gpu-throughput/host.py` as its application decoder. The result reports
+its first GPU context (until the OS stops), and uses a 4 s context-create wait.
+It has no input files and declares its 128-byte result (`ss_result_bytes`);
+`apps/gpu-throughput/host.py` decodes it. The result reports
 mean, median, minimum and maximum kick-to-completion intervals, GMAC/s, and
 grouped-over-baseline speedups.

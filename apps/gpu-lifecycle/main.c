@@ -26,7 +26,7 @@
 GPU_QUEUE_PEER_COMPOSITION(gpu_queue_program);
 #endif
 
-void gpu_lifecycle_main(const struct ss_grant *grant);
+void gpu_lifecycle_main(void);
 void gpu_lifecycle_init(void);
 
 struct lifecycle_result {
@@ -35,6 +35,8 @@ struct lifecycle_result {
     uint32_t kick_to_done_us[CYCLES];
 };
 _Static_assert(sizeof(struct lifecycle_result) == 88, "lifecycle result size is the one the host decodes");
+/* The 88-byte result is larger than the OS's fixed 48-byte record. */
+const uint32_t ss_result_bytes = sizeof(struct lifecycle_result);
 
 static int submit_ready(struct gpu_queue_context context, const struct gpu_queue_job *job)
 {
@@ -43,7 +45,7 @@ static int submit_ready(struct gpu_queue_context context, const struct gpu_queue
     /* Thermal parking queues no job. Allow bounded startup or reopen settling
      * while the thermal owner runs; other results still stop the diagnostic. */
     while ((result = gpu_queue_submit(context, job)) == GPU_QUEUE_PARKED) {
-        if (ss_live() < 0 || xTaskGetTickCount() - began >= SUBMIT_WAIT_TICKS) break;
+        if (ss_stop_requested() || xTaskGetTickCount() - began >= SUBMIT_WAIT_TICKS) break;
         ss_progress();
         vTaskDelay(1);
     }
@@ -74,12 +76,11 @@ void gpu_lifecycle_init(void)
     ss_main_task(2, 4096, SS_CORE(2));
     ss_progress_window(5000000);
 }
-void gpu_lifecycle_main(const struct ss_grant *grant)
+void gpu_lifecycle_main(void)
 {
     /* The CPU fills the input, which the GPU reads; the GPU writes the output, which the CPU only reads. */
     void *in, *out;
-    if (!(grant->devices & SS_DEVICE_GPU) ||
-        ss_memory_acquire(ELEMENTS * 8u, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_GPU_READ, &in) != SS_MEMORY_OK ||
+    if (ss_memory_acquire(ELEMENTS * 8u, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_GPU_READ, &in) != SS_MEMORY_OK ||
         ss_memory_acquire(ELEMENTS * 4u, SS_MEMORY_READ | SS_MEMORY_GPU_WRITE, &out) != SS_MEMORY_OK)
         ss_fail(1);
     uint32_t *input = in;
@@ -100,7 +101,7 @@ void gpu_lifecycle_main(const struct ss_grant *grant)
     ss_progress();
     for (;;) {
         const uint64_t now = ss_counter_ticks();
-        if (now < began || ss_live() < 0) ss_fail(13);
+        if (now < began || ss_stop_requested()) ss_fail(13);
         if (now >= idle_until) break;
         ss_usb_wait((uint32_t)((idle_until - now + 23) / 24));
     }

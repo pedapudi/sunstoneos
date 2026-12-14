@@ -37,5 +37,5 @@ Configure with `SUNSTONE_A733_OS=ON`,
 `SUNSTONE_GPU_LAYOUT_BENCH_PROGRAMS` pointing to the directory containing the
 ten compiled program subdirectories (`gemm-f32/program.h`, ...,
 `bw-probe-ld16/program.h`). Build `sunstone-a733-os-gpu-layout-bench`. The
-returning session uses `--device gpu --clock-grant --result-bytes 400` and
-`apps/gpu-layout-bench/host.py` as its decoder.
+application declares its 400-byte result (`ss_result_bytes`) and has no input
+files; `apps/gpu-layout-bench/host.py` decodes the result.
