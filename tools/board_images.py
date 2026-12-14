@@ -412,7 +412,9 @@ def inspect(image, kind, descriptor=None, host_tree=None, manifest=None, enters=
             returning = load('inspect_return_geometry', physical_tree/'apps/os/cpu-return-host.py')
             geometry = returning.geometry(Path(image))
             if kind == 'gpu-return':
-                require('gpu_receipt' in geometry, 'GPU kind requires the linked GPU return receipt.')
+                # Every OS image links the GPU queue and its receipt; the GPU kind is an application that submits work.
+                require('gpu_receipt' in geometry and 'gpu_queue_submit' in names,
+                        'GPU kind requires an application that submits GPU work.')
         elif not generic and enters:
             legacy = legacy_host(host_tree, pinned)
             geometry = legacy.geometry(Path(image))
@@ -518,6 +520,9 @@ def card_write_devices(args, session=None):
         if session is None:
             session = session_template(args)[1].read_bytes()
         records = load('card_write_records', ROOT/'apps/os/host.py')
+        if len(session) == 904 and struct.unpack_from('<Q', session, 592)[0] != records.SESSION_MAGIC:
+            # The reviewed legacy control template: prepare gives the typed session it makes from it no device.
+            return 0
         return records.session_decode(session)['devices']
     except (OSError, ValueError, struct.error):
         return None
@@ -571,7 +576,13 @@ def policy(info, args, session=None):
     if 'usb_vbus_probe_profile' in info.get('symbols', {}):
         require(approved and args.port == '3-1', 'PL8 VBUS probe requires coordinator approval on port 3-1.')
     if info.get('usb_class'):
-        require(approved, 'USB class launch requires --approved-by coordinator after review of source and current-cutoff evidence.')
+        # Every OS image links the USB class services (apps/os/usb-service.c), so the session decides whether a run
+        # serves them: a session granting a USB host class is a USB class launch. An unreadable session counts as one.
+        devices, names = card_write_devices(args, session), card_devices()
+        host_classes = sum(names[n] for n in ('usb-storage', 'usb-keyboard', 'usb-mouse', 'usb-serial', 'usb-camera'))
+        if devices is None or devices & host_classes:
+            require(approved, 'USB class launch requires --approved-by coordinator after review of source and '
+                    'current-cutoff evidence.')
     storage = d.get('storage_write') or args.storage_write
     # Bounded card writes (tools/storage_bounds.py): classification is default-deny. A read-only image
     # and an image without an SD core pass unchanged; any other image, and any write request, needs
@@ -932,6 +943,8 @@ def prepare(args, info, live, out, *, dma_binding=None):
     # A fixed-format (non-generic) session has no daemon-decoded grant: None makes the runner restore the rails
     # (board.py rail_restore_choice), the same as a grant record it cannot read.
     plan['cpu_grant_raises'] = cpu_grant_raises(admitted['extents'].get(records.CPU_GRANT)) if admitted else None
+    # The session's device grants, which say which linked services published a record (capture).
+    plan['devices'] = admitted['devices'] if admitted else None
     plan['preserve_regions'] = preservation_regions(plan)
     validate_uploads(plan)
     return plan
@@ -1350,7 +1363,16 @@ def capture(owner, plan, args):
             except (ValueError, KeyError, struct.error) as error:
                 valid = False
                 decoded.update(npu_capture_status='malformed', npu_error=str(error))
-        if 'radio_result' in geo:
+        radio_granted = plan.get('devices') is None or plan['devices'] & (ABI.DEVICES['radio'] | ABI.DEVICES['bluetooth'])
+        if 'radio_result' in geo and not radio_granted:
+            # Every OS image links the radio owner; a session granting neither radio nor bluetooth starts no radio
+            # service, so its descriptor stays unpublished (all zero).
+            if any(copied['radio-descriptor']):
+                valid = False
+                decoded.update(radio_capture_status='malformed', radio_error='radio result published without a grant')
+            else:
+                decoded['radio_capture_status'] = 'not-granted'
+        elif 'radio_result' in geo:
             # The record is as long as its scan list: read it whole from where the descriptor says.
             decoded['radio_descriptor_sha256'] = hashlib.sha256(copied['radio-descriptor']).hexdigest()
             try:
