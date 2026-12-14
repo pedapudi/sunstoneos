@@ -50,6 +50,8 @@ class Model(prior.Model):
   self.put32(self.p+p['published_seen'],31)
   for i in range(5):self.put64(self.p+p['seen_us']+i*8,1000000)
   self.read_callback=layout.address('read_word','apps/os/cpu.c')
+  # The boot record that EL3 admission wrote (apps/os/admission.c): the owner names its generation in the grant.
+  self.put64(layout.address('record','apps/os/admission.c')+layout.layouts['os_boot']['generation'],GENERATION)
   self.requests=[];self.crumb_trace=[]
   self.put32(self.owner+owner_fields['phase'],2)
   self.hooks={layout.address('a733_cpu_clock_burst'):lambda:0,
@@ -69,6 +71,8 @@ class Model(prior.Model):
 
 # Boot (boot0) and top-point PLL/mux words of CPU-L, CPU-B and the DSU.
 BOOT=((0xf8802600,0x03010000),(0xf8802700,0x03000000),(0xf8802600,0x03010105))
+# The boot generation the owner names in its grant (os_boot()->generation); the model writes it into the record.
+GENERATION=0x5eed
 TOP={0:(1794,0xf8804500,0x03000000),1:(2002,0xf8804d00,0x03000000),2:(1274,0xf8803100,0x03000105)}
 READY,PENDING,COMPLETE,EXPIRED,RETAINED=0,1,2,6,7
 def point(d,mhz):
@@ -95,7 +99,7 @@ class ReturnModel(Model):
   ops=self.c+self.cf['ops']
   self.put64(ops,layout.address('clock_now','apps/os/cpu.c'));self.put64(ops+8,layout.address('clock_read','apps/os/cpu.c'))
   grant=self.c+self.cf['config']+layout.layouts['a733_cpu_clock_config']['grant']
-  self.put32(grant+layout.layouts['a733_cpu_clock_grant']['session'],77)
+  self.put32(grant+layout.layouts['a733_cpu_clock_grant']['session'],GENERATION)
   # The boot report that the thermal start reads before the scheduler (os_cpu_admit): the owner publishes a domain it
   # never applied at that rate.
   assert self.call(0,'a733_cpu_clock_report',(self.read_callback,0,layout.address('report','apps/os/cpu.c')))==1
@@ -104,15 +108,14 @@ class ReturnModel(Model):
   if phase==3:self.put32(self.owner+owner_fields['ready'],1)
   self.put32(self.c+self.cf['applied_mhz'],494);self.put32(self.c+self.cf['applied_mhz']+4,1014)
   for d in raised:self.apply(d,TOP[d])
-  self.flight=flight;self.script=[];self.inspections=[];self.guards=0;self.bursts=0;self.closing=1
+  self.flight=flight;self.script=[];self.inspections=[];self.bursts=0;self.closing=1
   self.closed=[];self.flights=0
   self.quiesce=layout.address('clock_quiesce','apps/os/cpu.c')
   assert self.call(0,'os_cpu_quiesce_register')==1
   self.hooks[layout.address('os_stop_requested')]=lambda:self.closing
   self.hooks[layout.address('a733_cpu_clock_burst')]=self.burst
   self.hooks[layout.address('a733_cpu_clock_inspect')]=self.inspect
-  self.hooks[layout.address('os_cpu_return_entry_guard')]=self.guard
-  assert self.call(0,'os_quiesce_step',(0,))==0
+  assert self.pass_()==0
  def field(self,name):return self.u32(self.c+self.cf[name])
  def rail(self,d,uv):self.put32(self.c+self.cf['rail_uv']+4*d,uv)
  def apply(self,d,point):
@@ -137,7 +140,9 @@ class ReturnModel(Model):
   return r
  def inspect(self):
   self.inspections.append(self.uc.reg_read(prior.fault.REGS[1]));self.put32(self.c+self.cf['inspect_only'],1);return PENDING
- def guard(self):self.guards+=1;return 1
+ def pass_(self):
+  """The supervisor's stop pass over every quiesce class (os_quiesce_step_to up to OS_QUIESCE_TERMINALS)."""
+  return self.call(0,'os_quiesce_step_to',(0,6,0))&0xffffffff
  def request(self):
   self.requests.append((self.uc.reg_read(prior.fault.REGS[1]),self.uc.reg_read(prior.fault.REGS[2])));return PENDING
  def result(self):return self.u32(self.quiesce+self.layout.layouts['os_quiesce']['result'])
@@ -145,7 +150,7 @@ class ReturnModel(Model):
   # The close takes one owner step per transition; then it reports done.
   for _ in range(8):
    if self.u32(self.layout.address('return_done','apps/os/cpu.c')) or self.step()!=1:break
-  self.call(0,'os_quiesce_step',(0,));return self.result()==1
+  self.pass_();return self.result()==1
  def failed(self):return self.result()==2
  def words(self):return tuple((self.u32(0x08871000+4096*d),self.u32(0x0887101c+4096*d)) for d in range(3))
 
@@ -156,7 +161,7 @@ def returns(image,layout,members):
   """steps: (scripted burst results for this step, expected step result); closed: the close's completed steps."""
   for script,expected in steps:
    m.script=list(script);assert m.step()==expected,(name,script,expected)
-  assert not m.requests and not m.inspections and not m.guards,(name,m.requests,m.inspections,m.guards)
+  assert not m.requests and not m.inspections,(name,m.requests,m.inspections)
   ok=all(e!=0xffffffff for _,e in steps)
   assert m.done()==ok and m.failed()==(not ok),(name,m.done(),m.failed())
   assert m.closed==closed,(name,m.closed)
@@ -194,19 +199,24 @@ def returns(image,layout,members):
   else:assert all(value>>12!=5 for value in trace),(name,'failed return reported done',trace)
   rows.append({'name':name,'passed':True,'closed':m.closed,'returned':ok,'clock_return_breadcrumbs':trace})
  F=0xffffffff
- # Before the first owner pass: the driver is initialized from the session, nothing is inspected, and the close reads
- # each rail (never read: the initializer leaves 0) and settles it, here to 800 mV with no write.
+ # Before the first owner pass: the owner initializes the driver with a grant of both clusters up to bin 4's top points
+ # under this boot's generation, inspects nothing, and the close reads each rail (never read: the initializer leaves 0)
+ # and settles it, here to 800 mV with no write. The initializer is modeled as the production one leaves the driver.
  m=ReturnModel(image,layout,members,0,0)
- m.uc.mem_write(m.c,bytes(members['phase']));setup=[]
+ m.uc.mem_write(m.c,bytes(members['phase']));grants=[]
  m.put64(m.c+m.cf['self'],m.c);m.put64(m.c+m.cf['cookie'],m.owner)
  m.put64(m.c+m.cf['ops'],layout.address('clock_now','apps/os/cpu.c'));m.put64(m.c+m.cf['ops']+8,layout.address('clock_read','apps/os/cpu.c'))
- grant=m.c+m.cf['config']+layout.layouts['a733_cpu_clock_config']['grant']
- for name,value in (('session',77),('clusters',3)):m.put32(grant+layout.layouts['a733_cpu_clock_grant'][name],value)
- m.hooks[layout.address('os_session_admitted')]=lambda:0x41ed0000
- m.hooks[layout.address('a733_cpu_clock_grant_load')]=lambda:setup.append('grant') or 1
- m.hooks[layout.address('a733_cpu_clock_init')]=lambda:setup.append('init') or 1
+ config_layout=layout.layouts['a733_cpu_clock_config'];grant_layout=layout.layouts['a733_cpu_clock_grant']
+ def init():
+  config=m.uc.reg_read(prior.fault.REGS[1])+config_layout['grant']
+  g=bytes(m.uc.mem_read(config,grant_layout['perf']+4))
+  grants.append((struct.unpack_from('<Q',g,grant_layout['session'])[0],struct.unpack_from('<I',g,grant_layout['clusters'])[0],
+                 struct.unpack_from('<2I',g,grant_layout['max_mhz'])))
+  m.uc.mem_write(m.c+m.cf['config']+config_layout['grant'],g)
+  return 1
+ m.hooks[layout.address('a733_cpu_clock_init')]=init
  run('return-in-START',m,[((READY,),1)],[('settle',0),('settle',1)])
- assert setup==['grant','init'],setup
+ assert grants==[(GENERATION,3,(TOP[0][0],TOP[1][0]))],grants
  # CPU-L's inspection in flight: it finishes (no change); CPU-B is never inspected; nothing is above its boot point.
  m=ReturnModel(image,layout,members,1,0);m.put32(m.c+m.cf['inspect_only'],1)
  run('return-in-INSPECT',m,[((PENDING,),1),((COMPLETE,),1)],[])
@@ -320,7 +330,7 @@ def retained_diagnostics(image,layout,members):
 
 def main():
  p=argparse.ArgumentParser(description=__doc__);p.add_argument('elf',type=Path);p.add_argument('--out',type=Path,required=True);a=p.parse_args();a.out.mkdir(parents=True,exist_ok=False)
- names={'a733_cpu_clock','a733_cpu_clock_grant','a733_cpu_clock_config','a733_cpu_clock_report','a733_thermal_policy','os_thermal_service','a733_thermal','board_provider','a733_native_usb','a733_counter_clock','a733_clock_leases','a733_rail_leases','os_quiesce'}
+ names={'a733_cpu_clock','a733_cpu_clock_grant','a733_cpu_clock_config','a733_cpu_clock_report','a733_thermal_policy','board_provider','a733_native_usb','a733_counter_clock','a733_clock_leases','a733_rail_leases','os_quiesce','os_boot'}
  layout=Image(a.elf,names);image=prior.fault.Image(a.elf)
  with a.elf.open('rb') as f:
   dwarf=ELFFile(f).get_dwarf_info();members=None
@@ -337,15 +347,17 @@ def main():
   'published':True,'cpu_l_mhz':1794,'cpu_b_mhz':2002,'cpu_l_mv':1000,'cpu_b_mv':1050,'transitions':3,'dsu_mhz':1274,
   'pattern_bits':2,'parked_max_us':31,'source':'CPU clock owner publication at return'}
  rows.append({'name':'clock-publication-readout','passed':True})
+ # CPU-B's top point first, then CPU-L's, one request a pass while each is in flight.
  m=Model(image,layout,members);assert m.step()==1 and m.requests==[(1,2002)]
- m.put32(0x08873000,0);assert m.step()==1 and m.requests==[(1,2002),(0,1794)]
- rows.append({'name':'guard-before-first-request-and-once-only','passed':True})
- m=Model(image,layout,members);m.put32(0x08873000,0);assert m.step()==0xffffffff and m.requests==[]
- rows.append({'name':'bad-initial-DSU-refuses-first-request','passed':True})
- m=Model(image,layout,members);pf=layout.layouts['a733_thermal_policy'];m.put32(m.p+pf['published_seen'],15)
- assert m.step()==1 and not m.requests;m.put32(m.p+pf['published_seen'],31)
+ assert m.step()==1 and m.requests==[(1,2002),(0,1794)]
+ rows.append({'name':'requests-CPU-B-then-CPU-L','passed':True})
+ # Each request waits for its domain's sensor: CPU-B for channel 0 (bit 0), CPU-L for channel 3 (bit 3).
+ m=Model(image,layout,members);pf=layout.layouts['a733_thermal_policy'];m.put32(m.p+pf['published_seen'],31&~1)
+ assert m.step()==1 and not m.requests;m.put32(m.p+pf['published_seen'],1)
  assert m.step()==1 and m.requests==[(1,2002)]
- rows.append({'name':'wait-all-five-before-first-request','passed':True})
+ assert m.step()==1 and m.requests==[(1,2002)];m.put32(m.p+pf['published_seen'],9)
+ assert m.step()==1 and m.requests==[(1,2002),(0,1794)]
+ rows.append({'name':'each-request-waits-for-its-sensor','passed':True})
  # The formatter must publish the applied DSU point, not its boot snapshot.
  m=Model(image,layout,members);cf=layout.layouts['a733_cpu_clock'];reported=[]
  assert m.call(0,'os_cpu_admit')==1
@@ -368,14 +380,8 @@ def main():
  assert m.step()==1 and m.call(0,'os_cpu_clock_ready')==1 and formatted_dsu()==1274
  assert m.u32(m.owner+members['count'])==3
  rows.append({'name':'formatter-publishes-completed-DSU-point','passed':True})
- tf=layout.layouts['os_thermal_service'];df=layout.layouts['a733_thermal']
- for name,change,expected in [('ready',lambda m,t:None,1),('uninitialized',lambda m,t:m.put32(t+tf['driver']+df['initialized'],0),0),('faulted',lambda m,t:m.put32(t+tf['driver']+df['fault'],1),0),('retaining',lambda m,t:m.put32(t+tf['retaining'],1),0),('inactive',lambda m,t:m.put32(t+tf['active'],0),0),('failed',lambda m,t:m.put32(t+tf['failed'],1),0)]:
-  m=Model(image,layout,members);m.check_ready_fixture=False;t=layout.address('thermal','apps/os/thermal.c')
-  m.put32(t+tf['active'],1);m.put32(t+tf['driver']+df['initialized'],1);change(m,t)
-  assert m.call(0,'os_cpu_return_thermal_ready')==expected,name
-  rows.append({'name':'actual-THS-accessor-'+name,'passed':True})
  rows+=returns(image,layout,members)
  rows+=retained_diagnostics(image,layout,members)
- save(a.out/'results.json',{'scope':'actual patched owner/guard/readiness with modeled driver API, counter and clock-token status; no hardware','cases':rows})
- print('PASS',len(rows),'owner ordering/readiness/return cases')
+ save(a.out/'results.json',{'scope':'the image\'s clock owner, close planner and failure setters with a modeled driver API, counter and clock-token status; no hardware','cases':rows})
+ print('PASS os CPU clock owner:',len(rows),'ordering, publication, stop and retained-failure cases')
 if __name__=='__main__':main()
