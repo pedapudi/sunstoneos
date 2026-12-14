@@ -15,7 +15,8 @@ def main():
     spec=importlib.util.spec_from_file_location('application_events',ROOT/'checks/event-misc-application.py')
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
     source=(ROOT/'apps/os/client.c').read_text()
-    production=module.function(source,'usb_return_wait')+module.function(source,'usb_poll_wait')
+    # Every image binds the USB2 host interrupt (apps/os/client.c host_wait); the unbound 1 ms poll profile is gone.
+    production=module.function(source,'usb_return_wait')
     (args.output/'usb-return-events.inc').write_text(production)
     exe=host_rtos.build(args.output/'build',['checks/event-misc-usb-return.c','runtime/deadline.c'],
                         'usb-return-events',includes=[args.output],link=['-Wl,--wrap=sunstone_deadline_wait_until'])
@@ -32,7 +33,6 @@ def main():
     (args.output/'usb-return-events.inc').write_text(production)
     (args.output/'result.json').write_text(json.dumps({'passed':True,'physical_access':False,'mutation_rejected':True,
         'publication_wait_idle_poll_wakes_per_second_before':1000,
-        'publication_wait_idle_poll_wakes_per_second_after':0,'retirement_retry_us':50,
-        'unbound_reference_poll_interval_us':1000},indent=2)+'\n')
+        'publication_wait_idle_poll_wakes_per_second_after':0,'retirement_retry_us':50},indent=2)+'\n')
     print('PASS USB publication wait, precise retirement retry and tick-wake mutation')
 if __name__=='__main__':main()
