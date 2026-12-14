@@ -19,7 +19,9 @@ check, and so does a board source that the image links already.
 Cases: normal start to the first application and its normal finish; the zero
 sealed deadline that refused every application wait with failure 0x757
 (negative control: the check must fail with the earlier apps/os/services.c);
-sensors not yet read at application start; an OS service that fails to start.
+sensors not yet read at application start; an OS service that fails to start;
+tasks created with xTaskCreate beyond the boot slot count, deleted and created
+again, and a task stack that overflows into its guard page.
 
 Every case also counts the image's deadline-owner registrations. The board
 wraps sunstone_deadline_register and reports, before each exit, how many tasks
@@ -819,6 +821,13 @@ def main():
         application = image.application('heap-test', ['checks/qemu-os/heap-ctor-main.c'])
         return image.build(application)
 
+    def build_tasks():
+        """An application that creates tasks with xTaskCreate from its init hook and its main task, more than the
+        image's boot slot count, deletes and re-creates them, and overflows one task's stack (checks/qemu-os/tasks-main.c)."""
+        image = Image(out / 'build-tasks', extra_defines=['-DQEMU_OS_UPPER=1'])
+        application = image.application('tasks-test', ['checks/qemu-os/tasks-main.c'])
+        return image.build(application)
+
     def build_usb_race():
         """An application that is started while the transport becomes ready between its liveness test and its wait."""
         image = Image(out / 'build-usb-race', extra_sources=['checks/qemu-os/usb-race.c'])
@@ -894,6 +903,7 @@ def main():
         storage_write_elf = pool.submit(build_storage_write)
         heap_elf = pool.submit(build_heap, 'build-heap')
         heap_ctor = pool.submit(build_heap_ctor, 'build-heap-ctor')
+        tasks_elf = pool.submit(build_tasks)
         slot1_elf = pool.submit(build_slot1).result()
         slot1_direct_elf = pool.submit(build_slot1_direct).result()
         heap_elf = heap_elf.result()
@@ -1303,6 +1313,26 @@ def main():
     tag, block, dirty, own, peak, linked = struct.unpack('<6Q', bytes.fromhex(c.finished['result']))
     c.require(tag == 0x4354524f48454150 and linked <= block and dirty == 0 and own >= block + 1024 and peak == own + 1024 - linked,
               'constructor result tag %#x block %#x dirty %d main block %#x peak %d linked heap %#x' % (tag, block, dirty, own, peak, linked))
+    # Dynamic task creation (checks/qemu-os/tasks-main.c): the init hook's task runs; the main task's 300 tasks, more
+    # than the image's boot slot count, all run, so the slot table grew; after they are deleted, 300 more run, and their
+    # stacks reuse the deleted ones' addresses (the lowest stack address of each round is the same).
+    tasks_elf = tasks_elf.result()
+    c = run_case('tasks-created-deleted-recreated', tasks_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(0), '4G')
+    c.clean()
+    tag, created, ran, again, ran_again, lowest, lowest_again, init = struct.unpack('<8Q', bytes.fromhex(c.finished['result']))
+    c.require(tag == 0x5441534b53204f4b and (created, ran, again, ran_again) == (300,) * 4 and init == 1 and
+              lowest and lowest_again == lowest,
+              'tasks result tag %#x created %d ran %d, again %d ran %d, lowest stacks %#x %#x, init task ran %d' %
+              (tag, created, ran, again, ran_again, lowest, lowest_again, init))
+    # A task whose recursion runs off the bottom of its stack writes the unmapped guard page below it. On the virtual
+    # board the exception entry finds SP_EL0 there, outside every task stack (platform/qemu-os/start.S, check_task_sp),
+    # and stops the board: the overflow ends the run instead of writing memory below the stack.
+    c = run_case('task-stack-overflow-guard', tasks_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(1), '4G')
+    violation = lines(c.output, 'SP-EL0-VIOLATION')
+    c.require(c.status == 6 and len(violation) == 1 and c.finished is None, 'the overflow did not stop the board: status %d' % c.status)
+    sp = int(violation[0]['SP_EL0'], 16)
+    c.require(sp >= 1 << 36 and sp & 0xfff >= 0xf00, 'SP_EL0 %#x is not just below a stack page' % sp)
+
     # Memory that ss_memory_acquire takes above the 48 MiB window lies in level-1 slot 1.
     c = run_case('memory-in-slot-1', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(0), '4G')
     c.clean()

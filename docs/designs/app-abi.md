@@ -314,6 +314,13 @@ of that field for its own operations.
   a static task control block or array to include its capacity in the image.
   `TASK_COUNT` covers application workers outside those contributions,
   including tasks awaiting retirement. The OS counts the main task separately.
+  These counts size the scheduler's tables at boot; they are not a limit. An
+  application may also create tasks with `xTaskCreate`, from its init hook or
+  any task: the TCB comes from the heap, the stack from the guarded stack
+  allocator above an unmapped guard page, and the scheduler's tables grow when
+  they are full, so memory bounds the number of tasks. `vTaskDelete` returns
+  both. The caller's stack size and the guard page protect such a task; the
+  stack-depth proof (`tools/task-stack-depth.py`) covers the OS's own tasks.
 - **`add_sunstone_image(target LIFETIME supervised|return APPLICATION name)`**:
   the image. It compiles `apps/os/image-tables.c` with the application's name
   and entry point, links the core, the device services and the application,
