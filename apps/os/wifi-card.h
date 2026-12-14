@@ -40,6 +40,9 @@ int os_wifi_card_select(int index);
 void os_wifi_card_release(void);
 int os_wifi_name_valid(const char *name);
 int os_wifi_card_record(uint8_t out[OS_WIFI_CARD_BYTES], const char *ssid, const char *secret, int32_t priority);
+/* The session's delivered record (os_wifi_delivered_copy) as a card file of priority 0, through the encoder
+ * os_wifi_card_record uses. EL1 only. Returns 0, or os_wifi_delivered_copy's refusal with out untouched. */
+int os_wifi_delivered_card_record(uint8_t out[OS_WIFI_CARD_BYTES]);
 int32_t os_wifi_card_priority(const uint8_t record[OS_WIFI_CARD_BYTES]);
 /* Radio owner only. Returns -1 on failure, 0 for no link change, 1 to reconnect. */
 int os_wifi_card_update(const struct os_wifi_update *update);

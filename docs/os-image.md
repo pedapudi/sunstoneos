@@ -199,12 +199,9 @@ profile and the chip ID only for the radio workloads 1 and 3. Every service has 
 image (`OS_SERVICE_*`).
 
 The compositions that admission refuses are one table, `refused_compositions` in
-`apps/os/grants.c`, each row with its reason: the NPU with I2S capture or the radio
-owner (Wi-Fi or Bluetooth), resident CPU grants with I2S or the
-radio, and the NPU with CPU grants outside a recorded or performance-mode image.
-Image-level rows refuse I2S capture and the radio in a returning
-image (the scanning image keeps the radio), in an image with the USB camera
-decoder and in a supervised GPU image.
+`apps/os/grants.c`, each row with its reason: resident CPU grants with I2S capture, and,
+in a returning session, the USB0 device owner and (outside the I2S return fixture) I2S
+capture.
 `checks/os-session-grants.py` lists them and checks the wire sizes.
 
 ### Adding a service

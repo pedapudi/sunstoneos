@@ -407,10 +407,14 @@ static int failed_event(enum fault_site site, uint64_t serial)
             length = fault_record->length > 0x7fff ? 0x7fff : (unsigned)fault_record->length;
         }
         /* A synchronous owner's fault has no record: the length field
-         * carries the SCO error, link phase and ACL state instead. */
+         * carries the SCO error, link phase, ACL state and late bit instead,
+         * and the type field the IDENTITY check. */
         if (!type && (classic.acl.fault_stage == BT_ACL_FAULT_SYNC_BEFORE_HCI ||
-                      classic.acl.fault_stage == BT_ACL_FAULT_SYNC_AFTER_HCI) && os_classic_hfp_selected())
-            length = os_classic_hfp_sco_fault() & 0x7fffu;
+                      classic.acl.fault_stage == BT_ACL_FAULT_SYNC_AFTER_HCI) && os_classic_hfp_selected()) {
+            const unsigned sco = os_classic_hfp_sco_fault();
+            length = sco & 0x7fffu;
+            type = sco >> 16 & 7u;
+        }
         const unsigned uart_errors = uart ? uart->errors : 0;
         const unsigned line_errors = ((uart_errors & 0x1e) >> 1) | ((uart_errors & 0x80) >> 3);
         /* There are no packet bytes in this word. The record type was accepted

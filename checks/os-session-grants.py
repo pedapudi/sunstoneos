@@ -169,20 +169,17 @@ def main():
         names = lambda g: '+'.join(n for n, b in grants.items() if g & b)
         tables[lifetime] = sorted({names(g): sets[g][2] for g in sets
                                    if sets[g][1] and not any(sets[h][1] for h in sets if h != g and h & g == h)}.items())
-    # Resident CPU grants are refused beside live capture and the radio owner in the resident lifetime only.
+    # Resident CPU grants are refused beside live capture in the resident lifetime only.
     cpu = grants['CPU_CLOCK']
-    for other in ('AUDIO', 'RADIO'):
-        assert rows[2][cpu | grants[other]][1] and not rows[1][cpu | grants[other]][1], other
-    # The radio owner serving the Bluetooth controller alone (RADIO without STATION) was measured beside the NPU
-    # (apps/os/grants.c): admitted in both lifetimes; with the station refused in both.
-    npu, station = grants['NPU'], grants['RADIO'] | grants['STATION']
+    assert rows[2][cpu | grants['AUDIO']][1] and not rows[1][cpu | grants['AUDIO']][1]
+    # The NPU, CPU grants and the radio owner (station and Bluetooth controller) were measured together
+    # (docs/designs/one-os-image.md): admitted in both lifetimes.
     for lifetime in (1, 2):
-        assert not rows[lifetime][npu | grants['RADIO']][1], lifetime
-        assert rows[lifetime][npu | station][1], lifetime
+        assert not rows[lifetime][grants['NPU'] | cpu | grants['RADIO']][1], lifetime
     # The NPU and live I2S capture share no hardware: the NPU has its own clock client, interrupt and pool, and the I2S
     # stream has DMA0 and its pins. They are admitted together in every lifetime that admits each.
     for lifetime in (1, 2):
-        assert not rows[lifetime][npu | grants['AUDIO']][1], lifetime
+        assert not rows[lifetime][grants['NPU'] | grants['AUDIO']][1], lifetime
     # The grant bits are distinct, one per row, and every record names a grant. The supervised ids follow the application
     # (5) in row order, every row's grant is a set of declared grants, and every service has its id in every image.
     assert len(grants) == len(set(grants.values())) and all(b and not b & (b - 1) for b in grants.values()), grants

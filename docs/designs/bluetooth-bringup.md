@@ -114,8 +114,27 @@ The Bluetooth side is the co-antenna mode in the mode record. The Wi-Fi side is
 `MM_SET_COEX_REQ` with Bluetooth on and null-CTS protection on, which the vendor
 sends when a station interface opens (`aic8800/aic8800_fdrv/rwnx_main.c:956-958`,
 `rwnx_msg_tx.c:894-921`). SunstoneOS's Wi-Fi start already sends that message
-with the same values (`drivers/net/aic8800_wifi.c:192-193`). No HCI command
+with the same values (`drivers/net/aic8800_wifi.c`, case `COEX`). No HCI command
 configures coexistence.
+
+The message (`aic8800_fdrv/lmac_msg.h:1403-1410`, 16 bytes with the padding
+before the two words) has six fields. The vendor driver gives none of them a
+comment, so each meaning below past "what the vendor sends" is read from the
+field's name and is not confirmed:
+
+| Offset | Field | Vendor station value | Meaning |
+|---|---|---|---|
+| 0 | `bt_on` | 1 (every call) | Bluetooth shares the antenna |
+| 1 | `disable_coexnull` | 0 (1 for an access point, and before the reset at stop) | By name, turns off the null-data frames with which a station asks its access point to hold traffic while Bluetooth has the antenna |
+| 2 | `enable_nullcts` | 1 (0 for an access point) | By name, CTS-to-self that reserves the medium for Bluetooth |
+| 3 | `enable_periodic_timer` | 0 (every call) | Not described |
+| 4 | `coex_timeslot_set` | 0 (every call) | By name, applies `coex_timeslot` |
+| 8, 12 | `coex_timeslot[2]` | never written | Not described: no unit, and no side named |
+
+No field names SCO or eSCO, and no vendor call sets the time-slot fields, so
+this message gives no documented way to raise eSCO's priority over Wi-Fi. The
+controller's own arbitration of SCO slots against Wi-Fi is inside the two
+firmwares.
 
 ## The Bluetooth service is the module's second client on the radio owner
 

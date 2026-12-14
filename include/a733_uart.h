@@ -124,6 +124,10 @@ int a733_uart_rx_irq(struct a733_uart *,unsigned enabled,uint64_t deadline);
 /* Hold or release the transmitter (HALT bit 0, with the forced-configuration bit the BSP leaves set): data written
  * while held collects in the TX FIFO, which shows its depth. The register is read back. READY, no DMA lease. */
 int a733_uart_hold_tx(struct a733_uart *,unsigned hold,uint64_t deadline);
+/* Hold or release the peer's transmitter through flow control: MCR[1] low de-asserts rts_n even with automatic flow
+ * control (manual 18.10.9.9), so a peer that honours it stops sending; release restores the plan's MCR. The register is
+ * read back. READY, no DMA lease, and a plan with automatic RTS/CTS (MCR 0x22); otherwise -1. */
+int a733_uart_hold_rx(struct a733_uart *,unsigned hold,uint64_t deadline);
 /* Empty both FIFOs: FCR with both reset bits, then the planned value, as configuration does. READY, no DMA lease. */
 int a733_uart_flush(struct a733_uart *,uint64_t deadline);
 /* TX and RX FIFO levels (TFL 0x80, RFL 0x84): 1 filled, -1 refused or faulted. Reads change no state. */
