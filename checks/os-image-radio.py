@@ -1,88 +1,39 @@
 #!/usr/bin/env python3
-"""Run the integrated OS image's radio entry against a modeled session and profile.
+"""The radio profile the OS image builds from the volume's /sunstone/firmware/radio-profile.bin, on the host.
 
-checks/os-image-radio.c includes apps/os/radio.c and the lifetime's radio profile
-bounds (apps/os/radio_profile.c) unchanged. This runner compiles it with the exact flags of
-apps/os/radio.c from a configured radio OS build (configure it with
-CMAKE_EXPORT_COMPILE_COMMANDS=ON) and runs it once under unicorn:
-
-- the radio pins entry admits workload 1 with an authenticated profile whose
-  radio and crypto engine owners differ from the thermal owner and, in an
-  audio build, the DMA owner;
-- it refuses a changed profile, either owner equal to one of those owners,
-  another workload, another profile size or address, and a profile page with
-  other memory attributes;
-- the start entry requires the board's radio owner and network client tasks;
-- in a resident session, the radio profile bounds give bootstrap and startup
-  fixed offsets from the session start and the radio and its client the
-  session's lifetime, and refuse a 60-second session, a profile that already
-  carries a deadline and a changed profile;
-- in a supervised session, the board's bounds apply: a session that ends the
-  supervised lifetime after it starts gets the board's offsets, where they
-  fit, and an unbounded session is refused.
-
-No device, radio or network is modeled.
+checks/os-image-radio.c includes apps/os/radio_profile.c unchanged, with a modeled boot record, and shows for each stage
+the station may run to that the words naming the board and this boot (owner tokens, handoff, wiring identity, bus
+fabric) come from include/a733_board.h and the boot record whatever the file holds, that a file's record words are kept
+and a file without them takes the boot's generation, that the radio, the station's startup and the client have no end
+(the OS runs until stopped) while the firmware bootstrap keeps its configured 120 s, and that a profile of another layout,
+with network fields that disagree with its stage, or read into its own output is refused. No device, radio or network is
+modeled.
 """
 import argparse
-import hashlib
-import json
 from pathlib import Path
-import shlex
 import subprocess
-from elftools.elf.elffile import ELFFile
-from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_INTR
-from harness import machine as harness_machine
-from unicorn.arm64_const import UC_ARM64_REG_SP
+
+from harness import CLANG, SANITIZE, environment
+from host_rtos import KERNEL
 
 ROOT = Path(__file__).resolve().parents[1]
-GATE_RUNS = [['--build', '{build:sup}', '--output', '{output}']]
+GATE_RUNS = [['--output', '{output}']]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--build', type=Path, required=True, help='OS build with compile_commands.json')
-    parser.add_argument('--lld', type=Path, default=Path.home() / '.cache/sunstoneos/host/usr/lib/llvm-21/bin/ld.lld')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
-    out = args.output.resolve()
-    out.mkdir(parents=True, exist_ok=False)
-    commands = json.loads((args.build / 'compile_commands.json').read_text())
-    unit = next(u for u in commands if u['file'].endswith('/apps/os/radio.c'))
-    flags = shlex.split(unit['command'])
-    flags = flags[:flags.index('-o')]
-    image = out / 'os-image-radio.elf'
-    command = flags + [str(ROOT / 'checks/os-image-radio.c'), str(ROOT / 'drivers/storage/storage_digest.c'),
-                       str(ROOT / 'runtime/memory.c'), str(ROOT / 'runtime/memmove.c'), '-nostdlib',
-                       '--ld-path=' + str(args.lld), '-Wl,-Ttext=0x41000000', '-Wl,-e,os_check_run',
-                       '-Wl,--gc-sections', '-o', str(image)]
-    subprocess.run(command, check=True)
-    with image.open('rb') as stream:
-        elf = ELFFile(stream)
-        segments = [(int(p['p_vaddr']), bytes(p.data()), int(p['p_memsz']))
-                    for p in elf.iter_segments() if p['p_type'] == 'PT_LOAD']
-        symbols = {s.name: int(s['st_value']) for s in elf.get_section_by_name('.symtab').iter_symbols()}
-    uc = harness_machine()
-    pages = set()
-    for address, data, size in segments:
-        for page in range(address & ~4095, (address + size + 4095) & ~4095, 4096):
-            if page not in pages:
-                uc.mem_map(page, 4096)
-                pages.add(page)
-        uc.mem_write(address, data)
-    uc.mem_map(0x43000000, 0x1000)
-    uc.mem_map(0x50000000, 0x10000)
-    uc.reg_write(UC_ARM64_REG_SP, 0x5000f000)
-    uc.hook_add(UC_HOOK_INTR, lambda machine, interrupt, unused: machine.emu_stop())
-    uc.emu_start(symbols['os_check_run'], 0, count=50000000)
-    result = int.from_bytes(uc.mem_read(symbols['os_check_result'], 4), 'little')
-    assert result == 1, 'radio entry check stopped with code %d' % result
-    sources = ['apps/os/radio.c', 'checks/os-image-radio.c', 'apps/os/radio_profile.c', 'apps/os/radio_profile_supervised.c',
-               'apps/board/radio_profile.c']
-    (out / 'result.json').write_text(json.dumps({
-        'passed': True, 'physical_access': False, 'lifetimes': ['resident', 'supervised'], 'command': command,
-        'sources': {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in sources}},
-        indent=2) + '\n')
-    print('PASS OS radio entry: owner admission and refusals, start, resident and supervised profile bounds')
+    args.output.mkdir(parents=True, exist_ok=False)
+    exe = args.output / 'os-image-radio'
+    subprocess.run([CLANG, '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *SANITIZE,
+                    '-Iinclude', '-Iapps/os', '-Iapps/board', '-Iplatform/a733-smp-cached', '-Ichecks/host',
+                    '-I' + str(KERNEL / 'include'), 'checks/os-image-radio.c', '-o', exe],
+                   cwd=ROOT, env=environment(), check=True)
+    done = subprocess.run([exe], capture_output=True, text=True, env=environment())
+    (args.output / 'check.log').write_text(done.stdout + done.stderr)
+    assert done.returncode == 0, done.stdout + done.stderr
+    print(done.stdout, end='')
 
 
 if __name__ == '__main__':
