@@ -16,6 +16,9 @@ import struct
 import subprocess
 import sys
 ROOT=Path(__file__).resolve().parents[1]
+GATE_WAIVED = ('stale | its launcher step reads checks/a733-smp-supervised-launch.py, deleted in 159967470, and its subject is '
+               'the supervised admission of the standalone a733-smp-supervised image, which the standalone images\' stream '
+               'converts or deletes')
 
 def module(name,path):
     spec=importlib.util.spec_from_file_location(name,path)

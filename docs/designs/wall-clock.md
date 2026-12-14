@@ -10,9 +10,10 @@ synchronization, uncertainty, and sample age through the time status API.
 ## SNTP uses the radio station's UDP path
 
 The board starts the radio station, associates, and acquires a network
-configuration before the network task sends an SNTP request. The session
-can declare a server for a local run. Servers supplied by DHCP take
-precedence. The time client shares the network task's packet and timer
+configuration before the network task sends an SNTP request. Servers
+supplied by DHCP option 42 come first. A local run can name one more server
+in the file `/sunstone/time` on the volume, one line holding an IPv4 address
+and a port (`os_time_server` in [the radio owner](../../apps/os/radio.c)). The time client shares the network task's packet and timer
 processing. [Radio startup and service stages](radio-service-stages.md)
 
 The client checks the reply's origin against its request token. It computes

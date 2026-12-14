@@ -17,9 +17,9 @@ the board description supplies them behind the interfaces the OS already uses:
 | Thermal sensors (THS) | `mmio.c` models the update flags that clear by writing one and the data registers. Each sensor has a first-reading time, a period, a temperature and a slope from the scenario; the efuse words describe the factory calibration |
 | PMIC and its bus | `mmio.c` models the S_TWI0 controller (START, address, byte and STOP events that finish after the documented bit times, with the controller's status codes) and the AXP register file that the power provider reads and writes. The provider driver is the A733 one |
 | Power domains, clock and rail leases, pins | The A733 cores with their adapters; the adapters read inherited register state that the board seeds as boot0 leaves it |
-| Launch contract | The stage-2 loader's part is `kernel_main` in `board.c`. It stamps the contract's times and admits it with the OS's own admission (`apps/os/admission.c`). The board is not converted to the OS's boot record (`os_boot`, `apps/os/os-boot.h`): `board.c` still seals a session with `apps/board/session.c`, and the check still builds one with `apps/os/host.py`, although the OS reads none |
+| Launch contract | The bench launcher's and EL3's part is `kernel_main` in `board.c`. It stamps the bench contract's times and watchdog words as `apps/os/bench-launch.c` does, admits it with the OS's own admission (`a733_smp_contract_valid`, `apps/os/admission.c`) and writes the boot record (`os_boot_prepare`). The contract's volume is the FAT32 image the check loads into DRAM, which the storage service mounts |
 | USB device transport | `board_usb0_task` in `board.c` reports a fixed state, enumerated and ready, a scenario-set time after its task starts, and carries no requests. A scenario fault makes it stall or stay silent |
-| Watchdog WDT0 (resident lifetime) | `mmio.c` holds the interval that the loader arms; a write of `0x14af` to the control register restarts it. The board's monitor ends the run with status 5 when the interval passes |
+| Watchdog WDT0 | `mmio.c` holds the interval that the loader arms; a write of `0x14af` to the control register restarts it. The board's monitor ends the run with status 5 when the interval passes |
 | Shared peripheral interrupt controller | `gicv3_spi_*` in `board.c` hold an enable flag; the thermal interrupt never fires |
 | NPU, GPU, Type-C, USB host, radio | Not linked or absent; `absent.c` names any call that reaches them. They are optional services (`apps/os/os-services.h`), and the check's applications open none of them |
 
@@ -77,6 +77,6 @@ accepts either as the designed stop.
 ## Limits
 
 The model checks protocol and sequencing, not electrical behavior or timing
-on silicon. The OS CPU clock owner, the returning lifetime, newlib and the C++
+on silicon. The OS CPU clock owner, the CPU return (`apps/os/cpu-return.c`), newlib and the C++
 runtime are not linked. The board description does not model unlisted
 registers: they behave as memory.

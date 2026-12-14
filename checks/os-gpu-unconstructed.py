@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Run actual application finish and CPU return with an unconstructed GPU.
+"""Run the actual application finish with an unconstructed GPU.
 
-Admission globals, the clock and current task are modeled. The linked GPU
-startup/retirement, result writer, receipt producer and CPU-return gate execute.
-Both an absent GPU grant and a granted GPU whose constructor never ran must
-return an untouched receipt. Wrong ownership, missing admission, expired time
-or nonzero GPU state must refuse before device or worker callbacks. Firmware,
-scheduling and physical recovery remain outside this check.
+The boot record, the published result record, the clock and the current task are modeled. The linked finish
+(ss_finish, apps/os/application.c), GPU quiescence and retirement, result writer and receipt producer execute.
+A GPU whose constructor never ran must return an untouched receipt that names this boot (os_boot). A finish from
+another task, without a published result record, with the GPU's client bound, or with any nonzero GPU state must
+refuse before device or worker callbacks. Firmware, scheduling and physical recovery remain outside this check.
 """
 import argparse
 import hashlib
@@ -32,8 +31,7 @@ def require(ok,reason):
 
 
 def run_image(path,output):
-    image=Image(path,{'ss_application','ss_grant','ss_result','board_application','a733_board_session',
-                      'a733_gpu_platform','a733_perf_control'})
+    image=Image(path,{'os_boot','a733_gpu_platform'})
     private=[]
     with path.open('rb') as stream:
         for cu in ELFFile(stream).get_dwarf_info().iter_CUs():
@@ -49,8 +47,7 @@ def run_image(path,output):
     gpu_bytes,gpu_fields=private[0]
     # The GPU service reads the application's task from the same handle ss_finish checks (os_application_main_task), so
     # a finish from the main task always names it: there is no case with the application task unknown.
-    cases=['no-gpu-grant','granted-never-constructed','wrong-task','missing-admission',
-           'bound-gpu-client','expired-cutoff','nonzero-platform-performance']
+    cases=['never-constructed','wrong-task','no-result-record','bound-gpu-client','nonzero-platform-performance']
     cases += ['nonzero-'+field for field in gpu_fields]
     rows=[]
     for case in cases:
@@ -65,32 +62,26 @@ def run_image(path,output):
         app_task_address=image.address('main_task','/apps/os/application.c');task=image.address('main_task_state','/apps/os/application.c')
         put(app_task_address,task,8)
         assert task,'Image must register an application task'
-        grant=image.address('grant','/apps/os/application.c')
-        prepared=image.address('prepared','/apps/os/application.c')
-        put(image.address('main_task','/apps/os/application.c'),task,8)
-        board=image.address('board');session=field(board,'board_application','session')
-        put(field(session,'a733_board_session','deadline_us'),60000000,8)
-        put(field(session,'a733_board_session','epoch'),123,8);put(field(session,'a733_board_session','generation'),456,8)
-        put(prepared,1);put(field(grant,'ss_grant','devices'),16 if case=='granted-never-constructed' else 0)
+        # The boot record EL3 admission published (apps/os/admission.c): the receipt names its epoch and generation.
+        record=image.address('record','apps/os/admission.c')
+        put(field(record,'os_boot','epoch'),123,8);put(field(record,'os_boot','generation'),456,8)
         # The record that admission publishes (os_result_memory, apps/os/application.c), modeled in scratch memory.
         published,capacity=SCRATCH + 0x2000,64
         u.mem_write(published,struct.pack('<7Q',0x31544c5553455241,1,56+capacity,123,456,0,0))
-        put(image.address('published','/apps/os/application.c'),published,8)
+        put(image.address('published','/apps/os/application.c'),0 if case=='no-result-record' else published,8)
         put(image.address('published_capacity','/apps/os/application.c'),capacity,8)
         fixed=image.address('ss_result_record')   # names the published record (status SS_RESULT_PUBLISHED)
         u.mem_write(fixed,struct.pack('<7Q',0x31544c5553455241,1,104,123,456,3,16))
         assert bytes(u.mem_read(gpu,gpu_bytes))==bytes(gpu_bytes),'GPU state must start wholly zero'
-        state={'clock_us':1000000,'task':task,'terminal':None,'cpu_return_entries':0,'retire_entries':0,'quiesce_entries':0,'worker_callbacks':[]}
+        state={'clock_us':1000000,'task':task,'terminal':None,'retire_entries':0,'quiesce_entries':0,'worker_callbacks':[]}
         if case=='wrong-task':state['task']=task+16
-        elif case=='missing-admission':put(prepared,0)
         elif case=='bound-gpu-client':put(image.address('os_gpu_client_task','/apps/os/gpu.c'),task,8)
-        elif case=='expired-cutoff':state['clock_us']=55000000
         elif case=='nonzero-platform-performance':put(gpu+gpu_fields['power']+image.layouts['a733_gpu_platform']['perf'],1,1)
         elif case.startswith('nonzero-'):put(gpu+gpu_fields[case.removeprefix('nonzero-')],1,1)
         callbacks=('eTaskGetState','uxQueueMessagesWaiting','pvr_gpu_service_send_epoch',
                    'pvr_gpu_service_collect','a733_gpu_backend_stopped')
         names=['a733_smp_counter','ucPortGetCoreID','xTaskGetCurrentTaskHandle','board_live','os_gpu_queue_quiesce','board_fail','board_fail_at','platform_exit',
-               'vTaskSuspend','os_gpu_retire','os_cpu_return_begin',*callbacks]
+               'vTaskSuspend','os_gpu_retire',*callbacks]
         hooks={image.address(name):name for name in names}
         def ret(value=0):u.reg_write(UC_ARM64_REG_X0,value);u.reg_write(UC_ARM64_REG_PC,u.reg_read(UC_ARM64_REG_LR))
         def hook(machine,address,size,unused):
@@ -98,7 +89,6 @@ def run_image(path,output):
             if name=='a733_smp_counter':ret(state['clock_us']*24)
             elif name=='ucPortGetCoreID':ret(6)         # the application's core: the scheduler port reads it from a user-visible register
             elif name=='xTaskGetCurrentTaskHandle':ret(state['task'])
-            elif name=='os_cpu_return_begin':state['cpu_return_entries']+=1
             elif name=='os_gpu_retire':state['retire_entries']+=1
             elif name=='os_gpu_queue_quiesce':state['quiesce_entries']+=1
             elif name=='board_live':ret(1)
@@ -124,18 +114,18 @@ def run_image(path,output):
             u.emu_start(image.address(name),SCRATCH,count=1000000+24*gpu_bytes)
             assert (state['terminal'] is not None) if terminal else u.reg_read(UC_ARM64_REG_PC)==SCRATCH,(case,name,'execution budget or unexpected terminal')
             return u.reg_read(UC_ARM64_REG_X0)&0xffffffff
-        if case=='no-gpu-grant':assert call('os_gpu_queue_start_entry')==1
         payload=b'GPU-free application result\n' if capacity>=28 else b'GPU-free'
         assert 0<len(payload)<=capacity,(str(path),'fixture payload exceeds registered result capacity')
         u.mem_write(SCRATCH + 0x1000,payload)
         call('ss_finish',SCRATCH + 0x1000,len(payload),terminal=True)
-        success=case in ('no-gpu-grant','granted-never-constructed')
+        success=case=='never-constructed'
         result_address=published;receipt=bytes(u.mem_read(image.address('os_gpu_return_report'),64))
         finished=get(image.address('finished','/apps/os/application.c'))
         closing=get(image.address('closing','/apps/os/cpu-return.c'))
         passed=not state['worker_callbacks'] and state['retire_entries']<=1 and state['quiesce_entries']<=1
         if success:
-            passed=passed and state['retire_entries']==1 and state['quiesce_entries']==1 and state['terminal']=='application-suspended' and state['cpu_return_entries']==1 and finished==1 and closing==1
+            # The finish publishes and suspends its task; it requests no stop (closing stays 0).
+            passed=passed and state['retire_entries']==1 and state['quiesce_entries']==1 and state['terminal']=='application-suspended' and finished==1 and closing==0
             if passed:
                 result=bytes(u.mem_read(result_address,56+len(payload)))
                 assert struct.unpack_from('<7Q',result)==(0x31544c5553455241,1,
@@ -147,10 +137,10 @@ def run_image(path,output):
                 (output/(path.stem+'-'+case+'-receipt.bin')).write_bytes(receipt)
                 (output/(path.stem+'-'+case+'-result.bin')).write_bytes(result)
         else:
-            detail=0x756 if case=='wrong-task' else 0x757 if case in ('missing-admission','bound-gpu-client','expired-cutoff') else 0x75e
+            detail=0x756 if case in ('wrong-task','no-result-record') else 0x757 if case=='bound-gpu-client' else 0x75e
             failure=state.get('failure',{})
             passed=passed and state['terminal']=='located-failure' and failure.get('site')==(0x80004000|detail) and \
-                failure.get('value')==detail and bool(failure.get('caller')) and state['cpu_return_entries']==0 and \
+                failure.get('value')==detail and bool(failure.get('caller')) and \
                 finished==0 and closing==0 and receipt==bytes(64)
         rows.append(dict(case=case,passed=passed,expected_success=success,payload_bytes=len(payload),result_capacity=capacity,finished=finished,closing=closing,model=state))
     return dict(image=str(path),image_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),cases=rows,passed=all(r['passed'] for r in rows))

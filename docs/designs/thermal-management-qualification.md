@@ -2,7 +2,7 @@
 
 Finite thermal acquisition and the bin-4 intermediate clock step and recovery
 are board-qualified. The clock result covers real CPU heating with the fixture's
-44 °C passive threshold and the returning profile's 70 °C critical limit.
+44 °C passive threshold and the run's 70 °C critical limit.
 Production trip, floor and critical shutdown qualification remain open.
 [Board status and records](../status/power-thermal.md)
 
@@ -13,10 +13,12 @@ The hardware matrix records physical acquisition and normal return from the fini
 The driver implements all five sensors, factory calibration, alarm and
 critical status, deferred interrupt handling and stale-sample protection.
 [The thermal reference](../thermal.md) pins the five-channel layout and IRQ71.
-The OS CPU limit can lower the critical trip, and cannot raise the normal
-110 °C critical threshold. The session profiles use the vendor trips (90 °C
-passive, 110 °C critical); the 70 °C qualification limit was removed on
-2026-12-13 ([thermal reference](../thermal.md)).
+The OS uses the vendor trips (90 °C passive, 110 °C critical;
+`drivers/thermal/a733_thermal.c` `trips`); the 70 °C qualification limit was
+removed on 2026-12-13 ([thermal reference](../thermal.md)). A test image can
+lower the CPU critical trip with the build definition
+`SUNSTONE_THERMAL_TEST_CRITICAL_MC` (`apps/os/thermal.c`), and nothing raises it
+above 110 °C.
 The real-heat fixture confirms available intermediate points, PMIC selectors,
 the return to top during the workload, and restoration of the persistent
 selectors after native retirement.
@@ -37,10 +39,10 @@ interrupt is inactive. The physical result must distinguish alarm, critical
 and data-ready causes. It must not require heating the chip to its normal
 critical temperature.
 
-A separate CPU case should lower the session critical limit below its observed
-temperature and demonstrate bounded submission stop, worker termination,
-secondary OFF proofs and normal return. The trip and session must be reviewed
-against the actual admission predicate before building. No unchecked numeric
+A separate CPU case should build a test image whose
+`SUNSTONE_THERMAL_TEST_CRITICAL_MC` is below its observed temperature and
+demonstrate bounded submission stop, worker termination, secondary OFF proofs
+and normal return. The trip must be reviewed before building. No unchecked numeric
 trip value is proposed here.
 
 Each image needs the existing host-armed WDT0 and RTC breadcrumb path. A

@@ -21,8 +21,8 @@ it does not establish a SunstoneOS boot chain or authorize writing either card.
 The source assessment and exact reference hashes are preserved under
 `~/.cache/sunstoneos/evidence/microsd-boot-package-20261020/`.
 
-The current SunstoneOS entry requires EL3 and a sealed launch contract supplied
-by the RAM loader. Packing that ELF as U-Boot does not establish either
+The current SunstoneOS entry requires EL3 and a launch contract, written by
+stage 2 or by the bench runner, that EL3 admits. Packing that ELF as U-Boot does not establish either
 precondition. The pinned monitor's header and inspected code use `0x48000000`,
 which is also the start of the current extended device pool. Retaining that
 monitor would require an explicit memory reservation and a compatible CPU

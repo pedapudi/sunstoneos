@@ -141,7 +141,7 @@ def el3_problems(graph, classes):
             continue
         seen[at] = parent
         stack.extend((callee, at) for callee in calls.get(at, ()))
-    assert {'a733_smp_contract_valid', 'a733_cached_prepare'} <= {names[a] for a in seen}, \
+    assert {'a733_smp_contract_valid', 'os_boot_prepare', 'a733_cached_prepare'} <= {names[a] for a in seen}, \
         'the walk from the EL3 roots no longer reaches the contract admission'
     found = []
     for at in sorted(seen, key=lambda a: (names[a], a)):
@@ -202,7 +202,8 @@ def main():
     assert not reached, '\n'.join(reached[:20])
     # Mutation: the contract admission, which runs at EL3, listed as relaxed.
     changed = dict(classes, relaxed=classes['relaxed'] + [r'/apps/os/admission\.c$'])
-    assert any(line.startswith('a733_smp_contract_valid ') for line in el3_problems(graph, changed)), \
+    assert any(line.startswith('a733_smp_contract_valid ') or 'a733_smp_contract_refusal' in line
+               for line in el3_problems(graph, changed)), \
         'a relaxed unit reachable from EL3 passed the check'
     mutants.append({'mutation': 'listed apps/os/admission.c, which the EL3 boot calls, as relaxed', 'refused': True})
     (args.output / 'result.json').write_text(json.dumps({'counts': count, 'mutations': mutants}, indent=1))

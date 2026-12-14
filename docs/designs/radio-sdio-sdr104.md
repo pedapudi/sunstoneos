@@ -110,9 +110,9 @@ retries (`sunxi-mmc-v5p3x.c`, retry give-up).
   settling interval, and enumerates again without S18R. BLDO5 and CLDO1 stay on, so
   the recovery writes no rail. A second failure retains the platform with its
   record, as any startup failure does.
-- **Board runs.** Every step runs in the returning lifetime with its usual
-  watchdog return; a card left in a bad state is reset by the next run's
-  power-up, which drives PM1 low first.
+- **Board runs.** Every step is a bench run, bounded by the runner and the
+  watchdog; a card left in a bad state is reset by the next run's power-up,
+  which drives PM1 low first.
 
 ## Decisions for the coordinator
 

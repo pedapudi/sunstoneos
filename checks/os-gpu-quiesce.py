@@ -24,7 +24,7 @@ p.add_argument('--image',type=Path,required=True)
 p.add_argument('--output',type=Path,required=True)
 p.add_argument('--case',action='append',choices=CASES)
 a=p.parse_args();a.output.mkdir(parents=True,exist_ok=False)
-types={'ss_application','board_application','a733_board_session','pvr_gpu_service','pvr_compute_queue',
+types={'pvr_gpu_service','pvr_compute_queue',
        'a733_gpu_queue','a733_gpu_platform','a733_gpu_backend','pvr_gpu_service_request','pvr_gpu_service_reply',
        'pvr_gpu_service_client','pvr_compute_queue_client','pvr_gpu_service_config','pvr_compute_fast'}
 image=Image(a.image,types);enums=dict(image.enums);client_bytes=image.sizes['pvr_compute_queue_client']
@@ -48,10 +48,8 @@ for case in a.case or CASES:
     gpu=image.address('gpu','/apps/os/gpu.c');service=field(gpu,'gpu_private','service')
     q=field(field(gpu,'gpu_private','queue'),'a733_gpu_queue','component')
     backend=field(gpu,'gpu_private','backend');power=field(gpu,'gpu_private','power')
-    board=image.address('board');session=field(board,'board_application','session')
     # The main task's handle, as the OS sets it when it creates the task: the address of its task storage.
     task=image.address('main_task_state','/apps/os/application.c');put(image.address('main_task','/apps/os/application.c'),task,8)
-    sf(session,'a733_board_session','deadline_us',60000000,8)
     state={'time':100,'operation':None,'ticket':0,'requests':[],'deadlines':[],'waits':0,'creates':0,'delays':0}
     clients=SCRATCH + 0x10000
     if case!='unconstructed':

@@ -152,9 +152,9 @@ in a design or status document.
   tests a prediction from that diff and changes one variable against a
   known-good image and input. Write the prediction in the run's evidence
   record before the run. Never guess one power cycle at a time.
-- Make every failure observable. Returning images, which hand the board back to
-  the USB boot ROM when they finish, run under the host-armed WDT0 watchdog
-  and record progress in RTC breadcrumbs that survive its reset
+- Make every failure observable. A bench run, which the runner ends with
+  `reboot usb` or at its own time limit, runs under the host-armed WDT0
+  watchdog, and the image records progress in RTC breadcrumbs that survive its reset
   ([include/sunstone_crumb.h](include/sunstone_crumb.h), decoded by
   `tools/a733-crumbs.py`). Run development images with `tools/dev-run.py`.
   The [board runner and run queue](docs/board-runner.md) provide fresh-FEL

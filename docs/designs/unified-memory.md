@@ -220,7 +220,7 @@ channel. The allocator rounds the DMA0 data to the application table's
 2 MiB mapping granularity, so descriptors and data have separate permissions.
 
 Standalone images keep linker reservations because they start the device
-without OS application admission or its ledger. This includes cached memory
+without the OS's ledger. This includes cached memory
 diagnostics and standalone board, GPU, NPU, DMA, I2S, camera, display, G2D, ISP,
 JPEG, video codec, deinterlacer, SPI, UART, PCIe and storage profiles.
 The reservation symbols also remain available to the boot code, with empty
@@ -390,7 +390,7 @@ int umem_unmap(struct umem *, struct umem_buf, const struct umem_space_ops *, vo
 
 The NPU stream takes four things from it:
 
-- The pool becomes a set of `umem_alloc` calls at admission, sized by `npu_runtime_reservation`.
+- The pool becomes a set of `umem_alloc` calls at the NPU's open, sized by `npu_runtime_reservation`.
 - The table arena becomes one `umem_alloc` with `window` 4 GiB and the computed size.
 - Each region and tensor becomes a `umem_map` into the application's NPU space.
 - The slot, region and buffer counts size their arrays from the declaration at start, and the arrays come from the ledger.
@@ -438,8 +438,8 @@ A run that returns a different result changes the device-width table of "Each de
 ### Step 3: the device and uncached pools
 
 **Scope.** OS device owners use the ledger as described under Device owners.
-Standalone images require admission before they can use the ledger in place of
-their linked reservations. The remaining design work includes providing an
+Standalone images keep their linked reservations, since they start without the
+OS's ledger. The remaining design work includes providing an
 IOVA allocator for the camera and letting the IOMMU builder take the span
 count from its caller.
 

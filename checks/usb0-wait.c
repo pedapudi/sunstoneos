@@ -34,11 +34,12 @@ static unsigned notified, notifications;
 static void xTaskNotifyGive(TaskHandle_t t) { if (t) { notified = 1; ++notifications; } }
 static void vTaskNotifyGiveFromISR(TaskHandle_t t, BaseType_t *w) { if (critical != 1) abort(); xTaskNotifyGive(t); *w = pdTRUE; }
 #define BOARD_SERVICE_USB0 1u
-static struct { struct { uint64_t deadline_us; } session; } board;
+/* apps/os/os.h: the owner's waits have no deadline of their own; the stop bounds the OS. */
+#define OS_NO_DEADLINE_US (UINT64_MAX/24)
 static struct { struct { struct { uint64_t wait_until; } usb; } shared; } providers;
 static unsigned registered, certificates;
 static int board_service_deadline_register(unsigned s) { registered = s == BOARD_SERVICE_USB0; return registered; }
-static int board_service_blocked_until(unsigned s, uint64_t d) { ++certificates; return s == BOARD_SERVICE_USB0 && d == board.session.deadline_us; }
+static int board_service_blocked_until(unsigned s, uint64_t d) { ++certificates; return s == BOARD_SERVICE_USB0 && d == OS_NO_DEADLINE_US; }
 static int os_application_export_live(void) { return 1; }
 struct a733_native_usb { int unused; };
 static struct a733_native_usb model_providers;
@@ -194,7 +195,7 @@ static void reset(void)
     wakes = idle_wakes = timer_wakes = irqs = packets = 0; max_awake_ns = busy_ns = 0;
     notified = notifications = 0; stop_reason = 0; certificates = 0;
     memset(&usb0_irq, 0, sizeof(usb0_irq)); atomic_store(&usb0_lease_wait, 0);
-    board.session.deadline_us = 3600000000ull; providers.shared.usb.wait_until = 0;
+    providers.shared.usb.wait_until = 0;
 }
 static void report(const char *name)
 {

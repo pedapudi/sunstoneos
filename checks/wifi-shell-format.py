@@ -9,7 +9,7 @@ import host_rtos
 
 ROOT = host_rtos.ROOT
 CHECK_INPUTS = ['checks/wifi-shell-format.c', 'apps/os/wifi-card-format.c', 'apps/os/wifi-card.h',
-                'include/sunstone_wifi_credential.h', 'cmake/radio-security.cmake', 'sources.lock.json']
+                'cmake/radio-security.cmake', 'sources.lock.json']
 GATE_RUNS = [['--output', '{output}']]
 
 

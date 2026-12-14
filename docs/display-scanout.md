@@ -169,8 +169,8 @@ these sources to an existing admitted native image.
 The image must supply authenticated initial isolation and drain, stable supplies,
 remote-writer exclusion, analog-profile provenance and a selected panel's real
 power, reset and command-controller sequence. Neither a selected panel nor a
-qualified cold PLL profile is provided. The standalone application below requires
-these physical inputs. Register reads and numeric generations cannot establish
+qualified cold PLL profile is provided. Any image that runs the coordinator
+needs these physical inputs. Register reads and numeric generations cannot establish
 them. The shared retained IOMMU provider must keep all other masters
 excluded for the complete session.
 
@@ -201,187 +201,24 @@ against the FreeRTOS headers and cached-port headers. The coordinator object is
 polling and 176 for leaf initialization. Task sizing must also include the
 nested controller planners and provider callbacks.
 
-## Standalone retained DSI application
+## The standalone DSI application was deleted
 
-`apps/dsi-scanout` builds `sunstone-a733-dsi-scanout` without selecting a panel.
-The image composes the actual PMIC, rail and clock leases, pin manager,
-media-clock and PLL producers, display IOMMU and native scanout provider. Its
-single privileged owner creates an immutable XRGB8888 color-bar framebuffer,
-starts the DE1/LCD1/DSI1 route, and copies one controller observation to USB0.
-The observation does not establish visible pixels, panel readiness or electrical
-correctness. No panel is selected or attached, and physical qualification is
-false.
-
-The private target uses the existing extended memory provider unchanged. Entry
-must reserve and exclude aliases and remote writers from the complete 768 MiB
-write-back pool `[0x48000000,0x78000000)` and 16 MiB uncached pool
-`[0x78000000,0x79000000)`. The runtime validates both full pools before releasing
-the scheduler. DSI uses the uncached pool for 32 KiB of aligned IOMMU tables and
-one page-rounded framebuffer including explicit, qualified fetch padding. A
-1280×720 image with 5120-byte pitch occupies 3,686,400 bytes before padding;
-1920×1080 with 7680-byte pitch occupies 8,294,400 bytes. Both fit the 16 MiB pool.
-Narrower valid modes remain available within the existing planners' constraints;
-this path does not admit modes beyond their limits.
-
-Entry must also find every power domain the media clock selects already ON.
-The DE, VO0 and IOMMU groups select PCK domains 0, 1, 2, 3, 8 and 9 (registers
-at `0x07060000 + 0x1000*n`); each command and status register must read ON
-(low four bits 8). The image powers none of them. The power-domain owner in
-`drivers/power/a733_power_domains.c` powers domain 1 (DE_SYS) for a
-registered row ([docs/power-domains.md](power-domains.md)); it has no entry
-for domain 9 (VO0), although the pinned sun60iw2 PCK600 table gives domain 9
-the same delay row. The DSI image registers no row, and no owner entry exists
-for the IOMMU group's domains 0, 2, 3, 8 and 9. The electrical record's
-`de_vo_power_stable` fact asserts this state. If a domain reads OFF, the
-media-clock stability check refuses the first baseline step and the session
-retains every acquired lease and allocation.
-
-`profile.py` encodes a caller-supplied value-only panel JSON and a bound 592-byte
-board prefix into a sealed 4096-byte session. No command sequence or electrical
-values are supplied by default. The profile includes exact timing and rates,
-seven qualified initial PLL words and their generations, supplies, pin states,
-fetch padding, and bounded GPIO, delay and LP packet steps. DSI1 uses the pinned
-real-silicon PD10–PD19 mux4 route with four lanes. Optional power, reset and
-backlight pins are explicit. The actual timing, PLL, pin and packet validators
-run before providers. Up to 48 steps and 1536 payload bytes are admitted; LP
-packets run before video, and GPIO/delay steps may continue after video. A panel
-that requires unsupported reads or another initialization mechanism needs a
-further implementation.
-
-`prepare.py` binds the selected image, complete session, full memory reservation,
-initial isolation, electrical/PLL record and selected-panel record. The board
-prefix must already bind the initial qualification and recovery digest, memory
-and wiring authority; the value encoder does not manufacture those facts. Each
-DSI fact record must identify the exact profile values and image, include frozen
-source evidence, and state that physical access established the required facts.
-The panel record also requires a model and datasheet. Model-only records are
-not launch authority. The private 288-byte supervised boot record carries the
-existing extended-memory layout and separate full-session and entry digests.
-Its retained copy and sealed session survive ordinary BSS clearing. The private
-linker bounds the heap, including the exception stack, below the uploaded
-session. Shared CPU, GIC and memory-provider sources are unchanged.
-
-The display PLL holds the common register mutex from its first to its last
-poll and performs one register operation per poll. While it holds the mutex,
-the owner task yields between polls instead of sleeping one tick, so the
-nominal sequence of about 150 polls finishes in milliseconds. The PLL lock
-filter has no timeout shorter than the session deadline. If one hold lasts
-5 ms, the task returns to one poll per tick for the rest of that hold, so a PLL
-that never locks does not keep lower-priority tasks off the core until the
-deadline.
-
-After video starts, the owner completes the explicit post-video steps, obtains a
-native controller observation and scans display IOMMU faults. It publishes a
-256-byte immutable result with session/frame hashes, geometry, generations,
-controller state and raw observations. For the generated color bars, the frame
-hash is measured from the framebuffer after it is written. For a version 2
-replay session, it is the sealed slot 0 hash: the input path committed slot 0
-only after hashing its stored bytes to that value, and no CPU writes the slot
-afterwards. It continues bounded controller and
-IOMMU observations while the original result remains immutable. A deadline,
-uncertain access or fault closes admission and retains memory and resources.
-There is no successful STOP, release, retry or panel power-down claim: the
-existing provider still lacks a DE drain proof.
-
-The USB0 response has a 128-byte header with magic `0x31525344`, version 1,
-status, copied byte count, epoch/generation, session and payload SHA256 hashes,
-and zero reserved bytes. Status 1 appends exactly 256 bytes; pending or failure
-has no payload. `observe.py` validates identity, dimensions, allocation extent,
-frame hash, panel identity and completed controller/IOMMU state. `capture.py`
-preserves that copied observation under the existing supervised claim and
-frozen-bundle workflow. It never sends desktop events or storage commands.
-
-Offline application evidence is under
-`~/.cache/sunstoneos/evidence/dsi-scanout-application-20261019/`. Actual producer
-composition passes at 720p and 1080p with explicit model-only electrical and panel
-inputs; mapping mismatch, IOMMU fault and expiry retain both allocations. The
-linked private serializer, admission and seal execute with modeled boundaries;
-real host decoding and durable capture validate the copied observations. The
-selected SRAM launcher cases execute only its private admission and handoff
-boundary. Root separately reviewed linked startup geometry and retained
-lifetimes; shared cache/table setup, GIC, secondary startup and devices were not
-executed in these checks. Existing provider/planner evidence remains applicable.
-A selected panel, qualified analog profile, actual rail and bank voltages,
-connector/cable verification, initial isolation, fetch-padding proof and
-supervised physical recovery remain prerequisites for a physical run.
-
-## Caller-uploaded immutable frame replay
-
-Session version 2 adds replay to the same 4096-byte DSI session and existing
-startup contract. Version 1 retains the single generated-frame behavior and its
-response format. `profile.py --frame` accepts exactly two complete padded
-XRGB8888 files, hashes them and binds their identities in the session suffix.
-Both use the selected profile's pitch and dimensions. No upload can change a
-published slot. Subsequent requests select either admitted slot repeatedly;
-a third novel frame requires a new supervised session and recovery.
-
-The replay bank is `[frame0][frame1][RCQ0][RCQ1]`, where each RCQ page is 4096
-bytes. Admission requires
-`32768 + 2 * align_up(pitch * height + fetch_padding, 4096) + 8192 <= 16777216`.
-The 32 KiB term is the separate IOMMU table allocation. With illustrative 4 KiB
-padding per frame, 1080p occupies 16,637,952 bytes in the uncached pool, leaving
-139,264 bytes; 720p occupies 7,421,952 bytes. Actual padding still needs a
-physical burst-bound qualification. The USB task uses a bounded 512-byte stack
-fragment rather than allocating another full framebuffer. Entry still requires
-the complete 784 MiB extended-memory authority.
-
-The suffix starts at byte 3584: four LE64 words contain magic
-`0x3150524433375341`, version 1, two slots and the padded bytes per frame. Two
-SHA256 hashes follow; the remaining 416 bytes are zero. These values are covered
-by the existing complete-session seal, image identity and physical fact records.
-Replay memory qualification must also establish that RCQ reads use display
-master 8 through the admitted IOVA path and that command arenas remain immutable.
-Neither source inspection nor modeled translation establishes those physical
-facts.
-
-Runtime uploads use copied 96-byte headers: LE32 magic `0x55495344`, version 1,
-operation and slot; LE64 epoch, generation, authority, sequence and payload
-bytes; a 32-byte hash and eight zero reserved bytes. Operation 1 uploads a slot
-once, with sequence `slot+1` and exactly the admitted padded frame extent.
-Operation 2 has no payload or hash and selects a committed slot using a strictly
-increasing presentation sequence. The actual codec upload convention is reused:
-each fragment is bounded by its current phase, and generation, epoch, authority,
-monotonic time and deadline remain bound through hashing and publication.
-The USB task hashes each fragment back from the uncached bank right after
-copying it, so the slot hash is complete when the last fragment arrives. A
-refused last fragment leaves the running hash unchanged.
-Providers cannot start DSI scanout until both complete copies are hash-checked.
-
-A presentation follows the [DE352 RCQ protocol](display-engine.md#de352-replay-over-an-immutable-frame-ring),
-then the existing controller observation and IOMMU fault scan. A copied replay
-result reports sequence, slot, session/frame hashes, generations, allocation
-extents, RCQ completion and a later DE frame-end observation. USB response
-version 2 discriminates this result from the version 1 single-frame observation.
-The next request credit becomes available only after copied USB transmission
-completes. The pixel bank and command pages remain immutable throughout.
-
-`prepare.py --frame` freezes the two files in the protected bundle and rechecks
-their hashes before use. `capture.py --present-slot` specifies a bounded order
-of at most 256 selections; its default order is 0,1,0. The host sends the frozen
-uploads, issues one presentation at a time, binds each response to the outstanding
-sequence/slot and durably copies the 256-byte status. A mismatched response never
-becomes an observed success. The actual shared supervisor entry accepts
-`dsi_result`; direct capture helpers alone do not establish that integration.
-
-Focused evidence is under
-`~/.cache/sunstoneos/evidence/display-frame-present-20261019/`. Actual native
-application composition performs two copied uploads and three presentations at
-720p and 1080p. A wrong address readback retains the bank and tables. Copied-input
-checks cover immutable slots, identities, sequence, digest and commit deadlines;
-linked checks execute the serializer, completion credit and bounded RCQ submit
-helper, and real host capture preserves the copied results. Root separately
-reviews retained layout on the selected ELF. Unchanged startup, version 1 and
-provider evidence is reused. No physical display, DMA confinement, visible
-output or retirement is qualified. No panel is selected or attached. Arbitrary
-new-frame streaming and safe old-buffer recycling remain explicit requirements.
-
+<a id="caller-uploaded-immutable-frame-replay"></a>
+`apps/dsi-scanout` (`sunstone-a733-dsi-scanout`) was a standalone image that ran
+this coordinator with its own board record, launcher, color-bar frame and
+two-frame replay over USB0. It was deleted with the other standalone display
+applications; an OS display service that runs the coordinator comes in a
+separate stream. Its offline evidence remains under
+`~/.cache/sunstoneos/evidence/dsi-scanout-application-20261019/` and
+`~/.cache/sunstoneos/evidence/display-frame-present-20261019/`. No physical
+scanout ran, and no panel is selected or attached.
 
 ## Source gap blocks arbitrary-frame streaming
 
-Arbitrary-frame upload and old-slot reuse remain unsupported. The native input
-path commits each of two sealed hashes once, and USB completion restores only
-presentation-request credit. It grants no pixel-write permission. The default
-host order remains 0,1,0. RCQ completion and a later DE frame-end are reported
+Arbitrary-frame upload and old-slot reuse remain unsupported. The deleted
+application's input path committed each of two hashes once, and its USB
+completion restored only presentation-request credit, never pixel-write
+permission. RCQ completion and a later DE frame-end are reported
 observations; they do not prove that the old pixels are no longer being fetched.
 The core retirement query therefore refuses every slot.
 

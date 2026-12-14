@@ -147,12 +147,10 @@ then output on.
 
 That precedent does not establish the board's state or physical safety. The
 manual warns that enabling a PLL can disturb other PLLs, and independent
-selectors do not remove that analogue risk. The session record's clock
-evidence therefore binds these conditions: independent DRAM and PHY sources,
-exclusive PLL_NPU consumers and writers, no autonomous parent-selector
-writers, and supervised acceptance of the cross-PLL disturbance risk. Each
-session is a single supervised attempt that ends with whole-board power
-removal. Unlike the Linux helper, which only warns on a lock failure, the
+selectors do not remove that analogue risk. A safe enable therefore depends
+on conditions that the image does not check: independent DRAM and PHY sources,
+exclusive PLL_NPU consumers and writers, and no autonomous parent-selector
+writers; the cross-PLL disturbance risk remains. Unlike the Linux helper, which only warns on a lock failure, the
 sequencer retains the failure without opening the output.
 
 ## Native write rules

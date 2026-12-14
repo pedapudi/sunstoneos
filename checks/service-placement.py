@@ -76,20 +76,20 @@ CORE0 = {
                        'core the handler runs only between the owner\'s single writes, and both clear the enable once live '
                        'is clear'),
     'os_hio_irq': ('os_hio_start', 'the owner\'s pin-manager calls and the handler share only atomics and the status register, which the handler alone acknowledges'),
-    'os_usb0_irq': (None, 'the owner rearms only after its handler returned on the same core; apps/os/main.patch pins it there'),
-    'os_typec_irq': (None, 'the Type-C provider rearms only after its handler returned on the same core; apps/os/main.patch pins it '
+    'os_usb0_irq': (None, 'the owner rearms only after its handler returned on the same core; apps/os/main.c pins it there'),
+    'os_typec_irq': (None, 'the Type-C provider rearms only after its handler returned on the same core; apps/os/main.c pins it '
                      'and the power task there'),
     'os_gpu_queue_irq': (None, 'os_gpu_queue_start_entry starts the GPU worker on the service core, which keeps the GPU\'s '
                          'interrupt work off the application\'s cores'),
 }
 RADIO = {
-    'os_radio_irq': 'a733_radio_events_begin requires the owner on the route\'s core; apps/os/main.patch pins the owner to '
+    'os_radio_irq': 'a733_radio_events_begin requires the owner on the route\'s core; apps/os/main.c pins the owner to '
                     'A733_SMP_NETWORK_CORE, the core of the route',
     'os_bluetooth_irq': 'the Bluetooth controller service runs on the radio owner; its line goes to the radio owner\'s core, '
                         'so the handler\'s notification never crosses cores',
 }
 DEVICE = {
-    'os_npu_irq': 'bound to the grant core: os_npu_irq_bind and checks/latency-npu.py compare route and owner',
+    'os_npu_irq': 'bound to the application\'s NPU core (ss_npu_core): os_npu_irq_bind and checks/latency-npu.py compare route and owner',
     'os_hw_facts_irq': 'the hardware-facts probe takes the line itself; no service owns it',
 }
 

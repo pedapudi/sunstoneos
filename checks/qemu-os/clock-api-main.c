@@ -3,6 +3,8 @@
 
 void clock_api_main(void);
 void clock_api_init(void);
+/* The PASS message is 53 bytes, more than the 48 bytes of the fixed record. */
+const uint32_t ss_result_bytes = 64;
 
 #include "FreeRTOS.h"
 #include "task.h"

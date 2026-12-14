@@ -2,7 +2,9 @@
 /* Compares the application helpers that moved onto include/a733_range.h and
  * include/a733_mapping_check.h with the inline code they replaced. Each
  * former form is copied here verbatim apart from the translate callback, and
- * both forms run against the same translation model over many seeds. */
+ * both forms run against the same translation model over many seeds. The
+ * comment above each former form names where it was; most of those standalone
+ * images were deleted on 2026-12-13, and the copies here are their record. */
 #include "a733_mapping_check.h"
 #include "a733_range.h"
 #include <stdio.h>

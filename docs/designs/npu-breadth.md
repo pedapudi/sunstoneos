@@ -156,8 +156,10 @@ and a held reply arrives within that wait plus
 max(D, H + C) + P + G + H + 2C. H is the check time of the largest read-only
 region of any slot that may be loaded. A LOAD with n steps completes within
 n × (G + max(D, W)) under steady load. With one slot, a load runs on an idle worker.
-`checks/npu-runtime-bounds.py` computes the three bounds for each image and
-refuses an image whose client collect timeout is shorter than the reply bound.
+`checks/npu-runtime-bounds.py` computed the three bounds for each standalone
+NPU image and refused one whose client collect timeout was shorter than the
+reply bound. It was deleted on 2026-12-13 with those images; no remaining image
+has a client collect timeout.
 
 While W > D the NPU completes one job per G + W. Later changes, each with its
 own design and applying while the measured W / D exceeds 1:

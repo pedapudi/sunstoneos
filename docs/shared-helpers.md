@@ -102,9 +102,9 @@ zero length as disjoint), `drivers/net/a733_radio_entropy.c` `contains`, and the
 | --- | --- | --- | --- | --- |
 | Admit a sample | Refuse a sample earlier than the last one or at or after the deadline; store it only on admission | `a733_deadline_admit(now, &last, deadline)` | 51 | `timely()` in `drivers/thermal/a733_thermal.c`, `drivers/adc/a733_adc.c`, `drivers/crypto/a733_ce.c` |
 | Store, then compare | Refuse only a backward sample, store it, then compare with one or more deadlines | `a733_monotonic_advance(now, &last)` followed by the caller's comparisons | 16 | `timely()` in `drivers/pci/a733_pcie.c`, `drivers/pwm/a733_pwm.c`, `drivers/storage/a733_mmc_platform.c`, `drivers/usb/a733_usb2_platform.c` |
-| Plain comparison | `now < deadline` with no stored sample, or with extra state | none | 7 local | `drivers/gpu/pvr_compute_service.c`, `platform/a733/gpu_disposal.c`, `apps/rtc-returning/main.c` |
+| Plain comparison | `now < deadline` with no stored sample, or with extra state | none | 7 local | `drivers/gpu/pvr_compute_service.c`, `platform/a733/gpu_disposal.c` |
 | Overflow-checked sum | `*out = now + delta` unless the sum overflows | `a733_deadline_after(now, delta, &out)` | 53 | `drivers/usb/a733_typec.c`, `drivers/usb/a733_typec_pd.c`, `drivers/net/aic8800_*.c` |
-| Saturating sum | `now + delta`, or UINT64_MAX when the sum overflows; a saturated bound never expires | `a733_deadline_after_saturating(now, delta)` | 7 | `drivers/bluetooth/bt_avdtp.c`, `bt_hfp_ag.c`, `bt_rfcomm.c` and `bt_sco.c`; `apps/bluetooth/headset.c` |
+| Saturating sum | `now + delta`, or UINT64_MAX when the sum overflows; a saturated bound never expires | `a733_deadline_after_saturating(now, delta)` | 7 | `drivers/bluetooth/bt_avdtp.c`, `bt_hfp_ag.c`, `bt_rfcomm.c` and `bt_sco.c` |
 
 The caller samples its clock and refuses a failed sample before calling
 `a733_deadline_admit()`. Several samplers also record a failure reason or test a
@@ -118,8 +118,8 @@ clobber. The accessor name states where the barriers are.
 | Variant | Meaning | Helper | Files | Example callers |
 | --- | --- | --- | --- | --- |
 | Fenced on both sides | DSB SY; access; DSB SY | `a733_mmio_readN_dsb_sy_both`, `a733_mmio_writeN_dsb_sy_both` | 49 | `read32`/`write32` in the native adapters other than the PMIC adapter's S_TWI0 accesses, `apps/*/native.c` register loads |
-| Completion after | Access; DSB SY | `a733_mmio_readN_dsb_sy_after`, `a733_mmio_writeN_dsb_sy_after` | 29 | `platform/a733/dma_native.c` reads, `apps/rtc/*.c` writes, `apps/npu-interrupt/irq-route.c`, the PMIC adapter's S_TWI0 control write (qualified for snapshots on the board; [pmic-runtime.md](pmic-runtime.md)) |
-| Fenced sequence | DSB SY, then several accesses, such as a read-modify-write check | `a733_mmio_dsb_sy()` with the plain accessors | 21 | read-modify-write paths in the native adapters, `apps/rtc/*.c` status reads |
+| Completion after | Access; DSB SY | `a733_mmio_readN_dsb_sy_after`, `a733_mmio_writeN_dsb_sy_after` | 29 | `platform/a733/dma_native.c` reads, the PMIC adapter's S_TWI0 control write (qualified for snapshots on the board; [pmic-runtime.md](pmic-runtime.md)) |
+| Fenced sequence | DSB SY, then several accesses, such as a read-modify-write check | `a733_mmio_dsb_sy()` with the plain accessors | 21 | read-modify-write paths in the native adapters |
 | Plain | One volatile access, no barrier, no memory clobber | `a733_mmio_readN`, `a733_mmio_writeN` | 24 | the accesses that follow `a733_mmio_dsb_sy()`; `drivers/pci/a733_pcie_native.c` 8- and 16-bit accesses |
 
 A file can contain more than one placement. The barrier forms compile for
@@ -144,17 +144,15 @@ use them. A `struct a733_mapping_rule` states the rule:
 
 | Rule family | Rule | Example callers |
 | --- | --- | --- |
-| Device registers, read and write | `READ_WRITE`, `{0x00, ANY}`, identity | `mapped` in `platform/a733/hdmi_native.c`, `drivers/display/a733_display_framebuffer.c`, `apps/displayport/native.c`; `at` in `typec_native.c` |
-| Device registers, write, outer shareable | `WRITE`, `{0x00, OUTER}`, identity | `device` in `drivers/video/a733_video_unit.c` and `apps/g2d/native.c`, `h264_device` in `apps/h264/native.c`; page lists in `apps/adc/native.c` |
-| Device registers, one direction | `READ` or `WRITE`, `{0x00, ANY}`, identity | `platform/a733/maintenance_watchdog.c` `mappings`, `apps/gpu-finite/finite.c` |
+| Device registers, read and write | `READ_WRITE`, `{0x00, ANY}`, identity | `mapped` in `platform/a733/hdmi_native.c`, `drivers/display/a733_display_framebuffer.c`; `at` in `typec_native.c` |
+| Device registers, write, outer shareable | `WRITE`, `{0x00, OUTER}`, identity | `device` in `drivers/video/a733_video_unit.c` |
+| Device registers, one direction | `READ` or `WRITE`, `{0x00, ANY}`, identity | `platform/a733/maintenance_watchdog.c` `mappings` |
 | NPU device registers | `{0x00, ANY}` or `{0x04, ANY}`, given physical address | `device_mapping` in `platform/a733/npu_native.c` |
 | Write-back pools and images | `WRITE` or `READ`, `{0xff, INNER}`, identity | `memory_reservations.c`, `dma_pool_session.c` `image`, `gpu_reserved.c` `private_image` |
-| Write-back with offset | `WRITE`, `{0xff, INNER}`, physical offset, 64-byte stride | descriptor memory in `apps/crypto/native.c` |
 | Normal-NC pool | `READ_WRITE`, `{0x44, OUTER \| INNER}`, same SH, identity | `memory_uncached.c`, NC pages in `device_memory_layout.c` |
 | Display mapping | `READ_WRITE`, given attribute with `OUTER \| INNER` unless the attribute is 0x00, same SH, given physical address | `a733_display_native_mapping()` |
 | USB2 buffers | `WRITE`, given attribute with `OUTER \| INNER` for 0x44 and `ANY` otherwise, identity | `mappings` in `drivers/usb/a733_usb2_native.c` |
 | GPU output spans | `WRITE`, `{0xff, ANY}` or `{0x44, ANY}`, physical address not compared | `output_span` in `platform/a733/gpu_backend.c` |
-| HDMI audio buffers | `READ` or `WRITE`, `{0x44, OUTER \| INNER}`, given physical address, 4 KiB stride; the PCM source pages `READ`, `{0xff, INNER}`, identity | `dma_mapping` and `hdmi_audio_boot` in `apps/hdmi-audio/native.c` |
 
 Ranges use one of three walks:
 
@@ -319,21 +317,21 @@ The copies that a migration could replace are:
   `drivers/crypto/a733_ce_cipher.c`, `a733_ce_hash.c` and `a733_ce_entropy.c`,
   and tests in the Wi-Fi units `drivers/net/aic8800_*.c`. Several of them
   record a failure or test other state in the same expression.
-- MMIO: the AArch32 `rd`/`wr` accessors of the five `platform/*/launch.c`
+- MMIO: the AArch32 `rd`/`wr` accessors of the `platform/*/launch.c`
   files place the barrier after the access; the other ordered accesses are in
   `drivers/usb/a733_usb_platform_native.c`,
   `drivers/storage/a733_mmc_platform_native.c`, the SMP platform,
   interrupt-table and observer USB units under `platform/`,
   `apps/storage-read-single-core/monitor.c` and the stage-2 loader and
   admission under `boot/a733/stage2/`.
-- Mapping checks: the direct calls in `platform/a733-smp-cached/devices.c`,
-  `apps/board/main.c` (the radio profile pages) and
+- Mapping checks: the direct calls in `platform/a733-smp-cached/devices.c` and
   `apps/storage-read-single-core/runtime.c`.
 
 `enum a733_dma_cache` is the cache operation type of the DMA controller's
 callback table, so its uses stay with that interface. The counts come from
-source patterns and the behavioral range classification; read each copy before
-replacing it.
+source patterns and the behavioral range classification, taken before the
+standalone images were deleted on 2026-12-13, so the file counts include files
+that are gone; read each copy before replacing it.
 
 ## Checks
 
