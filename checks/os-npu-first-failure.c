@@ -43,7 +43,6 @@ unsigned os_lifetime(void){return A733_LIFETIME_SUPERVISED;}
 void board_service_progress(unsigned service){(void)service;}
 uint32_t board_live_refusal(void){return live_value?0:UINT32_C(1)<<28;}
 void os_application_wake_main(void){}   /* the application's end wait (apps/os/application.c); no application runs here */
-int os_task_at_el1(void){return 1;}   /* the failure records are made as the NPU's own (EL1) tasks here */
 void board_fail_note(uint32_t site,uint32_t value,const void *caller)
 {if(!first_site){first_site=site;first_value=value;first_caller=caller;}}
 void board_fail(void *context){assert(!context);++board_failures;live_value=0;}

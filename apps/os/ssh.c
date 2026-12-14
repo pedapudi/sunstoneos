@@ -1032,13 +1032,6 @@ static void task(void *unused)
     }
 }
 
-int os_ssh_task_privileged(void (*entry)(void *),void *context)
-{
-#ifdef SUNSTONE_MICROPYTHON
-    if(os_python_task_privileged(entry,context))return 1;
-#endif
-    return !context&&entry==task;
-}
 int os_ssh_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
 int os_ssh_start(void)
 {

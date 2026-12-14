@@ -5,6 +5,8 @@
 #include "application.h"
 #include "ssh_internal.h"
 #include <assert.h>
+/* os_memory_held_acquire serves whole 2 MiB blocks (apps/os/memory.c). */
+#define HELD_BLOCK UINT64_C(0x200000)
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -63,7 +65,7 @@ int os_memory_held_acquire(uint64_t n,unsigned access,void **base)
 {
     assert(access==(SS_MEMORY_READ|SS_MEMORY_WRITE));
     if(refuse_mapping)return SS_MEMORY_NO_SPACE;
-    *base=take(APP_LEDGER,n,OS_MEMORY_EL0_BLOCK);
+    *base=take(APP_LEDGER,n,HELD_BLOCK);
     return SS_MEMORY_OK;
 }
 int os_memory_held_release(void *p){give(APP_LEDGER,p);return SS_MEMORY_OK;}
@@ -154,12 +156,12 @@ static void admit_both(void)
     assert(!ssh.acceptors->bound&&!ssh.acceptors->next->bound);
     assert(first.application_io&&second.application_io);
     edge=ssh_pipe_connect(&server,&first,&second,BOARD_RING_BYTES);
-    assert(edge&&charged[APP_LEDGER]==OS_MEMORY_EL0_BLOCK&&!live[OWNER_LEDGER]);
+    assert(edge&&charged[APP_LEDGER]==HELD_BLOCK&&!live[OWNER_LEDGER]);
     if(internal_stages){
         struct ssh_cmd source={0},sink={0};
         source_edge=ssh_pipe_connect(&server,&source,&first,BOARD_RING_BYTES);
         sink_edge=ssh_pipe_connect(&server,&second,&sink,BOARD_RING_BYTES);
-        assert(source_edge&&sink_edge&&charged[APP_LEDGER]==3*OS_MEMORY_EL0_BLOCK);
+        assert(source_edge&&sink_edge&&charged[APP_LEDGER]==3*HELD_BLOCK);
     }
     if(!timeout_during_setup)assert(bind_pipeline(NULL,stages,2)==0);
 }

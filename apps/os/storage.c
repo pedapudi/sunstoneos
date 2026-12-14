@@ -568,7 +568,6 @@ static void storage_worker(void *unused)
 
 /* --- OS start ----------------------------------------------------------------------------------------------------- */
 /* The worker drives the SD0 owner's requests and the volume's buffers from the kernel's table. */
-int os_storage_task_privileged(void (*entry)(void *), void *context) { return !context && entry == storage_worker; }
 int os_storage_pins(struct a733_pin_handoff *pins) { return pins != NULL; }
 static enum os_quiesce_result storage_quiesce_step(struct os_quiesce *);
 static struct os_quiesce storage_quiesce;

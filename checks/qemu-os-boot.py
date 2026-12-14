@@ -775,8 +775,8 @@ def main():
         return image.build(application)
 
     def build_storage_write_space(name='build-storage-write-space', service_mask=()):
-        """The storage-write image with the upper memory mapped, so that the application has an address space and its
-        main task a tag; the owner is created by the OS start list. service_mask, when given, defines the build's
+        """The storage-write image with the upper memory mapped, so that the application's main task has a tag; the
+        owner is created by the OS start list. service_mask, when given, defines the build's
         A733_SMP_SERVICE_MASK (include/a733_smp_placement.h)."""
         return build_storage_write(name, ['-DQEMU_OS_UPPER=1', '-DQEMU_OS_SD_OWNER=1', *service_mask])
 
@@ -1024,13 +1024,12 @@ def main():
     c.failed_with('APPLICATION', 0xb03)
     c.require(c.main is not None and c.main['name'] == 'latency', 'latency did not reach its main entry')
 
-    # The same application with its task creations made direct FreeRTOS calls (the mutation): the real init hook, run by the image's own
-    # application start with os_space_app_init_active set, ends in the image's os_space_refuse_create with the detail 0x7a1 and never
-    # reaches the main entry; the unmutated image above did.
-    c = run_case('latency-init-hook-direct-creation-refused', latency_direct_elf, scenario(usb_ready_ms=usb_delay_ms), None)
-    c.require('FAILURE-RECORD group=APPLICATION detail=0x7a1' in c.output and 'PANIC board application startup' in c.output,
-              'the direct creation in the latency init hook was not refused with detail 0x7a1: %s' % c.output[-400:])
-    c.require(c.main is None, 'the latency application reached its main entry after a direct creation in its init hook')
+    # The same application with its task creations made direct FreeRTOS calls (the mutation): the real init hook creates its
+    # tasks with FreeRTOS itself, and the application reaches its main entry on core 6 as the unmutated image above does.
+    c = run_case('latency-init-hook-direct-creation', latency_direct_elf, scenario(linger_us=1, usb_ready_ms=usb_delay_ms), None)
+    c.clean()
+    c.require(c.main is not None and c.main['name'] == 'latency' and c.main['core'] == '6' and c.main['live'] == '1',
+              'latency with direct creations in its init hook did not reach its main entry on core 6')
 
     # 7. The resident lifetime: a supervisor renews the four-second watchdog while every
     # service reports. A healthy session outlives the first expiry; a transport that stalls
@@ -1190,8 +1189,7 @@ def main():
     c.require(by[('mmio.0x07064000', 0)]['status'] == 'unmeasured', 'the PPU word was read although its gate is closed')
 
     # 11. Large regions. The OS takes them from the ledger before the scheduler starts and a loader task fills them from
-    # a RAM disk through the FAT32 reader and two buffers. The application waits for the region, reads it at EL0 in its
-    # own address space and reports.
+    # a RAM disk through the FAT32 reader and two buffers. The application waits for the region, reads it and reports.
     good = ramdisk(out, 'disk-good', {'sunstone-test': {'sunstone-region-test.bin': LARGE_FILE}})
     wrong = bytearray(LARGE_FILE)
     wrong[1 << 20] ^= 1
@@ -1206,7 +1204,7 @@ def main():
     # The ledger places a 1 GiB region in the first level-1 slot that the application image area leaves free.
     region_base = -(-max(a + n for a, n in host.memory_layout.app_extents(large_elf)) // (1 << 30)) * (1 << 30)
     c.require(len(admitted) == 1 and (int(admitted[0]['base'], 16), int(admitted[0]['bytes'], 16)) == (region_base, 1 << 30)
-              and admitted[0]['state'] == '0' and admitted[0]['asid'] == '1',
+              and admitted[0]['state'] == '0',
               'admission differs: %s' % [a['line'] for a in admitted])
     c.require(c.finished is not None and c.finished['status'] == '1', 'the application did not finish')
     tag, fold = struct.unpack('<QQ', bytes.fromhex(c.finished['result']))
@@ -1243,13 +1241,6 @@ def main():
               and not words[4] & 0x1fffff, 'region %#x at %#x' % (words[3], words[4]))
     c.require(all(t > 0 for t in words[8:8 + 24 + 6]), 'a pass has no time: %s' % (words[8:38],))
     c.require(words[38] == (256 << 20) // 8 and words[39] == 0, 'integrity: %d words, %d mismatches' % (words[38], words[39]))
-    # A second EL0 task that runs in no application space reads the region: a permission fault, reported with the region's address.
-    c = run_case('large-region-other-space-faults', large_elf, scenario(usb_ready_ms=usb_delay_ms), mode1, '4G', [(RAMDISK_ADDRESS, good)])
-    c.failed_with('APPLICATION', 0xe24)
-    c.require(int(c.failure['value'], 16) == region_base, 'the fault address is %s' % c.failure['value'])
-    # The kernel's upper slots are split for free-chunk policy conversion;
-    # an untagged task therefore fails the EL0 permission check at level 2.
-    c.require(int(c.failure['site'], 16) == 0x800e4e24, 'the record holds the site %s: not a level 2 permission fault on a read' % c.failure['site'])
     # The provider is present but the device fails: at the metadata, at the start of a request, in the middle of the
     # stream, or there is no device. The loader fails the region with its status; the application is told and returns.
     # The file is larger than five requests (4 MiB = 32 requests of 128 KiB), so the mid-stream failure falls inside it.
@@ -1260,15 +1251,6 @@ def main():
         tag, error = struct.unpack('<QQ', bytes.fromhex(c.finished['result']))
         c.require(c.finished['status'] == '1' and tag == 0x4c415247464c and error == status,
                   'device fault %s: result %#x %#x, expected status %#x' % (name, tag, error, status))
-
-    # The task switch: a round trip between two tasks on one core, with and without a TTBR0 write at each switch.
-    mode2 = struct.pack('<QQ', 2, LARGE_FOLD) + bytes(4080)
-    c = run_case('large-region-switch-cost', large_elf, scenario(usb_ready_ms=usb_delay_ms), mode2, '4G', [(RAMDISK_ADDRESS, good)])
-    c.clean()
-    tag, same, different, rounds = struct.unpack('<4Q', bytes.fromhex(c.finished['result']))
-    c.require(tag == 0x4c4152474245 and rounds == 20000, 'switch benchmark result %#x' % tag)
-    switch_cost = {'rounds': rounds, 'same_space_ticks': same, 'different_space_ticks': different,
-                   'note': 'QEMU instruction time (-icount shift=0), not hardware cycles'}
 
     # An application task on the service core runs below every service task there (include/os_space.h), and the session
     # ends cleanly while two of them spin there.
@@ -1306,17 +1288,7 @@ def main():
     c.require(tag == 0x48454150204f4b and base == hole + (4 << 20) and blocker == base + (2 << 20)
               and growth >= blocker + (2 << 20),
               'heap result tag %#x hole %#x base %#x blocker %#x growth %#x' % (tag, hole, base, blocker, growth))
-    # A task that is in no application space creates a task: the child stays out, and its read of the heap is a
-    # permission fault at the first byte.
-    c = run_case('heap-other-space-faults', heap_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(1), '4G', stale_at)
-    c.failed_with('APPLICATION', 0xe24)
-    c.require(int(c.failure['value'], 16) == heap_base, 'heap fault address %s, the heap starts at %#x' % (c.failure['value'], heap_base))
-    # The application's writable space ends at the heap's block: a write to the next byte, memory the OS holds or maps
-    # read-only (the thermal reading table), is a permission fault.
-    c = run_case('heap-end-faults', heap_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(2), '4G', stale_at)
-    c.failed_with('APPLICATION', 0xe24)
-    c.require(int(c.failure['value'], 16) == heap_base + (2 << 20), 'the byte after the heap block faults at %s, expected %#x' % (c.failure['value'], heap_base + (2 << 20)))
-    # A worker attached to the application's space writes the heap and the main task reads it.
+    # A worker of the application writes the heap and the main task reads it.
     c = run_case('heap-worker-shares', heap_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(3), '4G', stale_at)
     c.clean()
     tag, base, size, peak, fold = struct.unpack('<5Q', bytes.fromhex(c.finished['result']))
@@ -1324,7 +1296,7 @@ def main():
     for i in range(4096):
         expected_fold ^= (0x9e3779b97f4a7c15 * (i + 1)) & (2 ** 64 - 1)
     c.require(tag == 0x48454150204f4b and fold == expected_fold and peak == 1, 'worker result %#x fold %#x, expected %#x; writer shares the main task tag: %d' % (tag, fold, expected_fold, peak))
-    # A task of a task of the application creates a task that writes the heap: no call puts any of them in the space.
+    # A task of a task of the application creates a task that writes the heap: each carries the application's tag with no call.
     c = run_case('heap-grandchild-shares', heap_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(4), '4G', stale_at)
     c.clean()
     tag, base, size, peak, fold = struct.unpack('<5Q', bytes.fromhex(c.finished['result']))
@@ -1336,7 +1308,7 @@ def main():
     tag, block, dirty, own, peak, linked = struct.unpack('<6Q', bytes.fromhex(c.finished['result']))
     c.require(tag == 0x4354524f48454150 and linked <= block and dirty == 0 and own >= block + 1024 and peak == own + 1024 - linked,
               'constructor result tag %#x block %#x dirty %d main block %#x peak %d linked heap %#x' % (tag, block, dirty, own, peak, linked))
-    # Memory that ss_memory_acquire takes above the 48 MiB window lies in level-1 slot 1 and is mapped for its application alone.
+    # Memory that ss_memory_acquire takes above the 48 MiB window lies in level-1 slot 1.
     c = run_case('memory-in-slot-1', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(0), '4G')
     c.clean()
     admitted = lines(c.output, 'LARGE-ADMITTED')
@@ -1347,11 +1319,8 @@ def main():
     c.require(tag == 0x534c4f5431 and 0x48000000 <= address and address + size <= 0x79000000 and not address & 0x1fffff
               and size == 64 << 20 and fold == expected_fold,
               'slot 1 memory result %#x at %#x, %#x bytes, fold %#x' % (tag, address, size, fold))
-    c = run_case('memory-in-slot-1-end-faults', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(1), '4G')
-    c.failed_with('APPLICATION', 0xe24)
-    c.require(int(c.failure['value'], 16) == address + size, 'the byte after the slot 1 memory faults at %s, expected %#x' % (c.failure['value'], address + size))
 
-    # 1 GiB: level-1 slot 2, mapped for its application alone; the byte after it is a kernel block.
+    # 1 GiB: level-1 slot 2.
     c = run_case('memory-in-upper', upper_elf, scenario(usb_ready_ms=usb_delay_ms, limit_ms=60000), heap_input(0), '4G')
     c.clean()
     tag, address, size, fold = struct.unpack('<4Q', bytes.fromhex(c.finished['result']))
@@ -1360,10 +1329,6 @@ def main():
         expected_fold ^= (0x9e3779b97f4a7c15 * (i + 1)) & (2 ** 64 - 1)
     c.require(tag == 0x534c4f5431 and address >= 0x80000000 and not address & 0x3fffffff and size == 1 << 30 and fold == expected_fold,
               'upper memory result %#x at %#x, %#x bytes, fold %#x' % (tag, address, size, fold))
-    c = run_case('memory-in-upper-end-faults', upper_elf, scenario(usb_ready_ms=usb_delay_ms, limit_ms=60000), heap_input(1), '4G')
-    c.failed_with('APPLICATION', 0xe24)
-    c.require(int(c.failure['value'], 16) == address + size,
-              'the byte after the upper memory faults at %s, expected %#x' % (c.failure['value'], address + size))
 
     # The main stack's virtual span starts above installed DRAM and leaves its first page unmapped.
     c = run_case('main-stack-overflow-hits-guard', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(2), '4G')
@@ -1378,21 +1343,23 @@ def main():
               int(c.failure['value'], 16) == 0x200c, 'admission did not report stack backing exhaustion')
 
     # A task that the application creates in its init hook, which the OS calls before the scheduler where no task creates
-    # anything, runs in the application's space: it stores to the main task's ledger stack and to a region, and the main
-    # task reads both. The child carries the main task's tag.
+    # anything, stores to the main task's ledger stack and to a region, and the main task reads both. The child carries the
+    # application's tag.
     c = run_case('init-hook-task-shares-space', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(3), '4G')
     c.clean()
     tag, stack_word, region_word, child_tag, service_tag = struct.unpack('<5Q', bytes.fromhex(c.finished['result']))
     c.require(tag == 0x534c4f5433 and stack_word == 0x1111222233334444 and region_word == 0x5555666677778888 and child_tag != 0,
               'init-hook task result %#x stack %#x region %#x tag %#x' % (tag, stack_word, region_word, child_tag))
-    # An OS task that the hook starts through os_task_create_static(NULL, ...) stays out of the space.
+    # An OS task that the hook starts through os_task_create_static(NULL, ...) carries no application tag.
     c.require(service_tag == 0, 'the OS service task started in the init hook took the application tag %#x' % service_tag)
-    # A task that the hook creates by a direct FreeRTOS call has no space to take: the OS fails the session at the creation, with
-    # the detail 0x7a1, instead of running the task in the kernel's table.
-    c = run_case('init-hook-direct-creation-refused', slot1_direct_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(3), '4G')
-    # The hook runs during application startup, so the session ends in the startup panic, with the record the creation made.
-    c.require('FAILURE-RECORD group=APPLICATION detail=0x7a1' in c.output and 'PANIC board application startup' in c.output,
-              'the direct creation in the init hook was not refused with detail 0x7a1: %s' % c.output[-400:])
+    # A task that the hook creates by a direct FreeRTOS call is the application's as well, with the same result.
+    c = run_case('init-hook-direct-creation', slot1_direct_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(3), '4G')
+    c.clean()
+    tag, stack_word, region_word, child_tag, service_tag = struct.unpack('<5Q', bytes.fromhex(c.finished['result']))
+    c.require(tag == 0x534c4f5433 and stack_word == 0x1111222233334444 and region_word == 0x5555666677778888 and child_tag != 0
+              and service_tag == 0,
+              'direct init-hook task result %#x stack %#x region %#x tag %#x service tag %#x'
+              % (tag, stack_word, region_word, child_tag, service_tag))
 
     # Memory while the application runs: zeroed after an earlier owner wrote it, usable from a worker core, 1 GiB at once,
     # and only memory the call returned can be given back.
@@ -1408,12 +1375,6 @@ def main():
     # GPU memory that no queue leases is given back; uncached memory takes CPU and GPU write and reads back what the CPU
     # wrote; write-back memory refuses CPU and GPU write together (invalid, 1).
     c.require(gpu == 0x0100000000, 'GPU memory word %#x' % gpu)
-    c = run_case('memory-released-faults', memory_elf, scenario(usb_ready_ms=usb_delay_ms, limit_ms=60000), heap_input(1), '4G')
-    c.failed_with('APPLICATION', 0xe24)
-    c.require(not int(c.failure['value'], 16) & 0x1fffff, 'the released memory faulted at %s' % c.failure['value'])
-    c = run_case('memory-read-only-write-faults', memory_elf, scenario(usb_ready_ms=usb_delay_ms, limit_ms=60000), heap_input(2), '4G')
-    c.failed_with('APPLICATION', 0xe24)
-    c.require(not int(c.failure['value'], 16) & 0x1fffff, 'the read-only memory faulted at %s' % c.failure['value'])
 
     # The transport becomes ready between the main task's liveness test and its wait: the wake-up finds no waiter, and the
     # task must still start, not sleep to the session deadline.
@@ -1511,16 +1472,16 @@ def main():
     d = decode_result(c)
     c.require(d['status'] == 0 and d['au_sectors'] == 8192, 'enable did not succeed: status %d, diagnostic %s' % (d['status'], [d['diag%d' % i] for i in range(4)]))
     # The SD owner is created by the OS start list and opens the card for the application's first storage call, made from a
-    # task that has an address space: the owner is an OS task and must carry no application tag, so that it runs in the
-    # kernel's space (include/os_space.h). The main task, by contrast, is tagged.
-    c = run_case('storage-write-owner-in-kernel-space', storage_write_space_elf, scenario(usb_ready_ms=usb_delay_ms), [blob, mode4], '4G',
+    # tagged task: the owner is an OS task and must carry no application tag, so that the kernel places it as a service
+    # (include/os_space.h). The main task, by contrast, is tagged.
+    c = run_case('storage-write-owner-untagged', storage_write_space_elf, scenario(usb_ready_ms=usb_delay_ms), [blob, mode4], '4G',
                  [(RAMDISK_ADDRESS, card_image())])
     c.clean()
     d = decode_result(c)
-    c.require(d['status'] == 0 and d['au_sectors'] == 8192, 'enable did not succeed with an address space: status %d' % d['status'])
+    c.require(d['status'] == 0 and d['au_sectors'] == 8192, 'enable did not succeed with a tagged main task: status %d' % d['status'])
     space = lines(c.output, 'TASK-SPACE')
-    c.require(len(space) == 1 and space[0].get('main') == '1' and space[0].get('sdowner') == '0' and space[0].get('sdentry') == '0',
-              'the application main task must be tagged and the SD owner untagged, and in the kernel\'s table at its first instruction: %s' % (space,))
+    c.require(len(space) == 1 and space[0].get('main') == '1' and space[0].get('sdowner') == '0',
+              'the application main task must be tagged and the SD owner untagged: %s' % (space,))
     c.require(space[0].get('sdowner_cores') == '1' and space[0].get('thermal_cores') == '1',
               'the SD owner or the thermal service runs outside the service core: %s' % (space,))
     # The same image built with the service mask spread over cores 0 to 4 (docs/designs/service-placement.md, stage 2), which
@@ -1626,7 +1587,7 @@ def main():
               'invalid ss_rt_cores containing core 0 was not refused before application entry: status %d' % c.status)
 
     elapsed = time.monotonic() - started
-    summary = {'large_region_switch_cost': switch_cost, 'passed': True, 'physical_access': False, 'seconds': round(elapsed, 2), 'build_seconds': round(built, 2),
+    summary = {'passed': True, 'physical_access': False, 'seconds': round(elapsed, 2), 'build_seconds': round(built, 2),
                'qemu_sha256': hashlib.sha256(QEMU.read_bytes()).hexdigest(),
                'images': {p.parent.name: hashlib.sha256(p.read_bytes()).hexdigest()
                           for p in (os_elf, no_usb_elf, control_elf, latency_elf, el0_elf, tls_elf,

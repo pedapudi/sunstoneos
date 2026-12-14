@@ -170,7 +170,7 @@ static int mapped(struct npu_runtime_region r)
     static const struct a733_mapping_rule wb={A733_MAPPING_WRITE,1,
         {{A733_MAIR_NORMAL_WB,A733_SH_INNER}},0,1};
     return r.cpu&&r.bytes&&!((r.cpu|r.bytes)&63)&&
-        a733_mapping_check_stride(os_large_translate_el0,r.cpu,r.physical,r.bytes,4096,&wb);
+        a733_mapping_check_stride(aarch64_device_translate,r.cpu,r.physical,r.bytes,4096,&wb);
 }
 /* Tensor links the application chose at open, after the scheduler started (ss_npu_queue_open_linked). The table is copied
  * once from the queue, which the application can write; every edge is checked against the loaded graphs and against the

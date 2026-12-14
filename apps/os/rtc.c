@@ -331,7 +331,6 @@ void os_rtc_task(void *unused)
         if(now_us()<next)(void)sunstone_deadline_wait_until(next);
     }
 }
-int os_rtc_task_privileged(void (*entry)(void *),void *context){return !context&&entry==os_rtc_task;}
 int os_rtc_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
 /* A FAULT service that its close can settle first gets that close: DONE when every close step read back, FAULT (site
  * 0x921) when one failed or when the close cannot settle the driver (apps/os/device-fault.h). The report value is the

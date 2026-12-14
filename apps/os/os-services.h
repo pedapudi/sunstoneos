@@ -83,7 +83,7 @@
     X(CPU_CLOCK, SS_EXTENT_CPU_GRANT, cpu_clock, OS_CPU_CLOCK_SESSION_BYTES, A733_CPU_CLOCK_GRANT_MAGIC, A733_CPU_CLOCK_GRANT_VERSION, 0)
 
 /* X(name, prefix, start, with, owners): an entry of the fixed start list, in list order, before the application's own
- * (apps/os/start.c). The entry's functions are prefix_task_privileged, prefix_pins and start. owners is the number of
+ * (apps/os/start.c). The entry's functions are prefix_pins and start. owners is the number of
  * tasks the entry can create whose entry function registers a deadline owner (sunstone_deadline_register): the tasks its
  * start function creates, and the tasks those tasks create. The count assumes that each creation call creates one task.
  * checks/deadline-owners.py derives the same number from the linked code of each image and refuses a column that
@@ -176,8 +176,8 @@ enum { OS_SERVICE_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_SERVICE_ID_) OS_SERVICE
 #define OS_SERVICE_GRANTS {[1] = OS_GRANT_USB0, OS_SUPERVISED_ROWS(OS_SERVICE_GRANT_)}
 /* The start list's entries and their prototypes (struct os_application, apps/os/application.h). */
 #define OS_START_PROTOTYPE_(name, prefix, start, with, owners) \
-    int prefix##_task_privileged(void (*)(void *), void *); int prefix##_pins(struct a733_pin_handoff *); int start(void);
+    int prefix##_pins(struct a733_pin_handoff *); int start(void);
 #define OS_START_PROTOTYPES OS_START_ROWS(OS_START_PROTOTYPE_)
-#define OS_START_ENTRY_(name, prefix, start, with, owners) with({name, prefix##_task_privileged, prefix##_pins, start},)
+#define OS_START_ENTRY_(name, prefix, start, with, owners) with({name, prefix##_pins, start},)
 #define OS_START_TABLE OS_START_ROWS(OS_START_ENTRY_)
 #endif

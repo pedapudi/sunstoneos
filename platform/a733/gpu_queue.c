@@ -389,8 +389,8 @@ int a733_gpu_queue_create(struct a733_gpu_queue *s, const struct gpu_queue_conte
                    SS_ACCESS_GPU_WRITE | SS_ACCESS_UNCACHED))) return cancel_create(s);
         for (unsigned j = 0; j < i; ++j)
             if (!a733_extents_disjoint_checked(address, bytes, q->lease[j].address, q->lease[j].bytes)) return cancel_create(s);
-        /* GPU output has no CPU write translation in the application's space, at EL0 or EL1: the memory was mapped
-         * read-only there (app_space_set_access). The kernel's own view writes it only to zero it, before the clean. */
+        /* Write-back GPU output has no CPU write translation: the ledger mapped it read-only in the kernel's table
+         * (apps/os/large.c space_map), so no CPU store leaves a dirty line over it. The ledger zeroes it before that. */
         const unsigned mair = (a & SS_ACCESS_UNCACHED) ? 0x44u : 0xffu;
         if (!a733_gpu_identity_mapped(address, bytes, mair, !!(a & SS_ACCESS_WRITE))) return cancel_create(s);
         q->lease[i] = (struct gpu_queue_lease_info){address, bytes, a, 0};
