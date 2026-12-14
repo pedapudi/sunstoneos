@@ -337,7 +337,8 @@ The image mounts the card's FAT32 partition and reads these files from it:
 | `/sunstone/ssh/authorized_keys`, `/sunstone/name` | SSH public keys; the board's name | `tools/sunstone.py card init` |
 | `/sunstone/firmware/radio-profile.bin` | The radio profile | `apps/os/card.py files --radio-profile` |
 | `/sunstone/firmware/NAME` | A radio firmware image, under the name the image's firmware catalogue gives it | `apps/os/card.py files --firmware-for ELF` |
-| `/APPLICATION/NAME` | An input of an application, in the directory named after the application | `apps/os/card.py files --file APPLICATION/NAME=FILE` |
+| `/input/NAME` | An input of the application | `apps/os/card.py files --file input/NAME=FILE` |
+| `/output/NAME` | An output the application writes | The application |
 
 `card.py files TARGET` writes into a mounted partition directory, or into a
 card image file through mtools. `--firmware-for ELF` selects the firmware set
@@ -347,13 +348,33 @@ firmware file whose size or hash differs from that set
 and renamed, so a reader sees the previous file or the complete new one. The
 command prints each file's size and SHA-256 and never its contents.
 
-For `apps/all-services` the application files are `all-services/config.bin`,
-`all-services/models.region`, `all-services/vectors.region`,
-`all-services/hfp.bin` and `all-services/lan-peer.bin`.
+For `apps/all-services` the inputs are `input/config`, `input/models`,
+`input/vectors`, `input/hfp-peer` and `input/lan-peer`
+([all-services](../apps/all-services/README.md)).
 
 On the bench nobody can remove a card. The board's own `wifi` command writes
 a credential file on a running board. No host tool yet writes the other files
 to a card that is in a board.
+
+## The OS writes only the FAT32 partition and an opened slot
+
+The OS builds its card write fence when it opens the card, from the card's own
+partition table and identity
+([a733_storage_fence.h](../include/a733_storage_fence.h),
+`fence_build` in [sd_owner.c](../apps/os/sd_owner.c)). The fence's one standing
+range is the FAT32 partition: the MBR's one entry of type `0x0b` or `0x0c`, and
+only when it starts at or after sector 139264, past boot0, the TOC1 package,
+both slot headers and the slot payloads. A card whose partition starts lower,
+or that has no such partition, is mounted read-only. Every write command is
+checked against the fence, which is bound to the card's CID, so a card swapped
+under the OS is not written.
+
+`os_sd_slot_update_begin(slot, first, sectors)` opens one slot's header sector
+and a payload extent inside sectors 40960..139263 for the duration of an update;
+`os_sd_slot_write` writes whole sectors inside that window, and
+`os_sd_slot_update_end` closes it. Only OS code on the storage worker can make
+these calls; no application call reaches them, and no OS command uses them yet.
+`checks/storage-fence.py` covers the fence's edges and the slot window.
 
 ## Install, update and rollback
 

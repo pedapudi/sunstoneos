@@ -83,8 +83,8 @@ board to appear on the network, and starts `ssh`.
   publication `authorized_keys` already uses.
 - **The test bench keeps working.** Boards served by `tools/board.py` must
   return to FEL at every reset (card-boot.md). The interactive login on those
-  boards is a queued run with a declared lifetime, ended by the run's own
-  deadline or by the user logging out, never a resident image.
+  boards is a queued run, ended by `reboot usb` from the shell or by the
+  runner's wait, after which the runner reclaims the board with `reboot usb`.
 
 ## Bench discovery and login
 
@@ -107,12 +107,13 @@ The network owner runs its callbacks at one-shot deadlines and uses the
 network allocator. One declared SSH service uses one service slot. The owner
 withdraws the claimed records before fencing the radio transmit path.
 
-`tools/sunstone.py ssh --port P [--minutes N] [--key K]` queues a returning
-shell image with the public key and an interactive mode input. Set
-`SUNSTONE_WIFI_PROFILE` to the runner-managed profile for the bench. The SSH service
-counts authenticated connections so the host's key scan cannot end the run.
-A closed final connection wakes the application to withdraw the records and
-stop the service. The session deadline bounds runs without a logout.
+`tools/sunstone.py ssh --port P [--minutes N] [--key K]` queues the shell
+image with the public key and the mode as files on the bench volume
+(`/input/authorized_keys`, `/input/mode`). Set
+`SUNSTONE_WIFI_PROFILE` to the runner-managed profile for the bench. The run
+ends when the user runs `reboot usb` in the shell, or at the runner's wait
+(`--run-seconds`, from `--minutes`), when the runner sends `reboot usb` over
+USB0. Logging out does not end it.
 
 ## Shell settings
 
@@ -165,10 +166,11 @@ card image with one FAT32 partition. Initialization adds the public key to
 `authorized_keys` and preserves existing keys.
 
 `name` contains one DNS host label and a newline. Each `wifi/NAME` file
-holds the [256-byte Wi-Fi credential record](../../include/sunstone_wifi_credential.h)
-followed by a signed 32-bit little-endian priority. `card init` sets
-priority to zero. An uploaded credential takes precedence for its session.
-On card startup the radio selects the available compatible network with
+holds the 256-byte Wi-Fi credential record ([Wi-Fi
+credentials](../wifi-credentials.md)) followed by a signed 32-bit
+little-endian priority. `card init` sets priority to zero. On the bench the
+runner writes the file it delivers with `--wifi` into the bench volume's
+`/sunstone/wifi/`. At startup the radio selects the available compatible network with
 the highest priority. The filename identifies the configuration independently
 of its SSID.
 
@@ -192,10 +194,10 @@ Each stage is one deliverable, gated once and run on the board once.
    board it names; a forced name collision ends with one board renamed.
 2. **Interactive login on bench boards.** `tools/sunstone.py ssh --port P
    [--minutes N]`: submits the shell image with the user's public key and a
-   lifetime of N minutes, waits for that run's DNS-SD record, and runs `ssh`
-   against the pinned host key. Logging out of the last connection ends the
-   run, so the board returns to the queue early. Board check: a session of
-   several minutes with an idle period, then logout returning the board.
+   wait of N minutes, waits for that run's DNS-SD record, and runs `ssh`
+   against the pinned host key. `reboot usb` in the shell ends the run, so
+   the board returns to the queue early. Board check: a login of several
+   minutes with an idle period, then `reboot usb` returning the board.
 3. **Card configuration.** The `/sunstone/` layout, `card init`, the OS
    reading the configured networks into the credential record and the host
    key from the card. Board check: a card written by `card init` makes a
@@ -215,74 +217,23 @@ Each stage is one deliverable, gated once and run on the board once.
 Stages 1 through 3 serve the bench. The stage 4 resident image uses the same
 card configuration.
 
-### The stage 4 image and its two sessions
+### The stage 4 image
 
 The resident image is the SSH shell application (`-DSUNSTONE_APPLICATION=ssh-shell`;
-MicroPython is on by default); its session grants card writes (`--device card-write`,
-with the card's bounds as the first input). It admits every lifetime. In the resident lifetime the station serves
-the network up to its lifetime deadline, and the SSH service and the shell
-take a zero finish time as no deadline.
+MicroPython is on by default). It runs until the OS stops: `reboot`,
+`reboot usb` or `halt` from the shell or over USB0. It writes its files (the
+board name, the host key, network files and bonds) on the card's FAT32
+partition, which the OS's write fence allows on every card the tools prepare
+([boot slots](../boot-slots.md#the-os-writes-only-the-fat32-partition-and-an-opened-slot)).
+Its slot holds only the image; `tools/card-boot.py` plans it from the ELF
+([install, update and rollback](../boot-slots.md#install-update-and-rollback)),
+and the plan's payload and header go to the card with mode 10 writes.
 
-A bench slot and a production slot hold the same image and differ only in the
-session:
-
-- **Bench.** The run description bounds the application's run (`--run-us`,
-  300 s on port 3-1). The application then has a finish time, and the SSH
-  service ends it when the last authenticated connection closes or when a
-  user runs `reboot`. Without a login the bound ends it. When the application
-  ends, the supervisor stops renewing WDT0 (`apps/os/services.c`,
-  `stops_on_finish`), and the card gate's `0xb1` arming expires and returns
-  the board to FEL. A boot-once run of this slot ends in the stop-on-finish
-  record: GP2 `0x0c0240b1`, LAST `0x01115000`.
-- **Production.** The run description has no bound (`run_us` 0). The
-  application has no finish time, `reboot` answers that restart is
-  unavailable, and the image serves until power is removed.
-
-The slot has five extents: the runtime at `0x41000000`, the session at
-`0x41f00000`, the radio profile and its four firmware images at `0x43000000`,
-the card's storage bounds at `0x44000000`, and the application area at
-`0x80000000` ([boot slots](../boot-slots.md)). Stage 2 requires the Wi-Fi
-credential record inside the radio asset to be zero, so the station joins a
-network from `/sunstone/wifi/` on the card. The steps for port 3-1, with `IMG`
-the built ELF and `S` a work directory:
-
-```
-apps/os/card.py card-bounds --card-image CARD --cid CID --output S/bounds.bin
-tools/session.py build IMG --out S/t --input S/bounds.bin --device radio --device card-write \
-    --device-profile radio-scan --run-us 300000000        # omit --run-us for production
-apps/os/card.py cold-session S/t/template/session.bin --image IMG \
-    --link-check BUILD/os-image/sunstone-a733-os-ssh-shell/link-check.json \
-    --card-image CARD --cid CID --bounds S/bounds.bin \
-    --sid W0 W1 W2 W3 --radio-stage-limit 8 --radio-asset S/radio.bin --output S/session.bin
-tools/boot-slots.py plan --allocation ALLOCATION --card-image MODEL --image S/runtime.bin@0x41000000 \
-    --entry 0x41000000 --os-session S/session.bin --asset S/radio.bin@0x43000000 \
-    --asset S/bounds.bin@0x44000000 --area S/application.bin@0x80000000 --output S/plan
-```
-
-`S/bounds.bin` is the card's write bounds, the session's first input. The
-OS writes its own files on a card boot (the storage service's results, the
-board name, settings and the network file) with no runner to admit them, so
-the card session grants `card-write` and carries the bounds itself.
-`card-bounds` reads them from `CARD`, a capture of the card the slot goes on
-(an ordinary file, never the device): the FAT32 volume from the MBR's FAT32
-entry and the boot sector's `BPB_TotSec32`, as one range with the card's CID
-`CID` (`tools/storage_bounds.py` `volume` and `card_write_input`). It is the
-whole volume and not only its data area, because a file write also changes
-the FATs and the FSInfo sector. `cold-session` refuses a template without the
-grant, and both it and `boot-slots.py plan` refuse bounds that leave the
-volume; on the card, the OS's enable holds every write to the range and the
-FAT32 layer's guard to the FATs, FSInfo and data area. `runtime.bin` and `application.bin` are `card.py
-flat_runtime` and `flat_area` of the ELF; the SID words are the board's. The
-plan's payload and header go to the card with mode 10 writes. A bench boot is
-then `tools/board.py submit IMG --kind cpu-return --lifetime resident
---boot-once-slot S/plan/plan.json --approved-by coordinator`. The runner
-admits it without the stop-on-finish test profile because the slot's session
-bounds the run, and it waits that bound longer for the board's return.
-The run needs `--storage-write` and the scratch descriptor, because the image
-can write the card. A boot-once run delivers no input, so the runner finds the
-scratch bounds among the slot's asset extents. The submission pre-flight runs
-the image's admission on the slot's own session (`os-session.bin` beside the
-manifest), because the runner sends no session.
+On a bench board the slot is tested with one boot-once run
+(`tools/board.py submit IMG --kind cpu-return --lifetime resident
+--boot-once-slot PLAN/plan.json --approved-by coordinator`). The runner
+reclaims the serving OS with `reboot usb` at the run's deadline, and the next
+reset returns the board to FEL ([boot the card once](../board-runner.md#boot-the-card-once)).
 
 The network file reaches the card through the shell: `wifi join NAME SSID`
 reads the passphrase or a 64-hex-digit key from standard input and writes
@@ -298,7 +249,9 @@ BASELINE and ENABLE steps in `drivers/storage/a733_mmc_platform.c`). Stage 2
 admits and keeps the same state (`boot/a733/stage2/admission.c`).
 
 Stage 4 is board-qualified on port 3-1 (2026-12-12, slot A generation 9,
-run bound 300 s, [evidence](../evidence/board-setup.jsonl)):
+[evidence](../evidence/board-setup.jsonl)). The slot format of that date
+carried a session beside the image with a 300 s run bound, which ended each
+boot:
 
 - **Install.** A FEL run of the image saved the network file with
   `wifi join bench`, and `wifi list` showed `bench 0`. The board advertised
@@ -329,5 +282,5 @@ image:
 - In `1797130139584938171-bc63d87b` login, `wifi list` and logout worked,
   but after the completion stop closed admission the radio's failure
   shutdown found its deadline passed and recorded a failure, so the fault
-  word was `0xfa5b0400`. A completed session's stop is the result, so
+  word was `0xfa5b0400`. A finished application's stop is the result, so
   `board_fail_note` (`apps/board/main.c`) records nothing after it.
