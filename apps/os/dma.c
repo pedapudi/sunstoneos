@@ -1,9 +1,10 @@
 /* Fixed RAM-copy catalogue, adopted DMA0 and explicit normal retirement.
- * DMA0 has one owner per boot (platform/a733/dma_pool_session.c). Without the I2S stream this service is that owner:
- * its pool session, worker and INTID 143 handler. In a session that grants the I2S stream too, the audio service's
- * pool is the owner (apps/os/audio.c): it carries this record's channels as RAM-copy jobs after the stream's, and this
- * service binds the application's task to them as the pool's second client, keeps the copy buffers, and leaves the
- * pool's interrupt and retirement to the audio service. */
+ * The OS owns DMA0 from startup (apps/os/dma-open.c) and this service runs in every session the OS owns it in
+ * (os_dma_owned), on channel 1 (OS_DMA_COPY_CHANNELS). DMA0 has one owner per boot (platform/a733/dma_pool_session.c).
+ * Without the I2S stream this service is that owner: its pool session, worker and INTID 143 handler. In a session that
+ * grants the I2S stream too, the audio service's pool is the owner (apps/os/audio.c): it carries the copy channel as a
+ * RAM-copy job after the stream's, and this service binds the application's task to it as the pool's second client,
+ * keeps the copy buffers, and leaves the pool's interrupt and retirement to the audio service. */
 #include "sunstone_accel_obs.h"
 #include "os.h"
 #include "sunstone_stack_callbacks.h"
@@ -24,9 +25,6 @@
 #include "a733_task_context.h"
 #include "sunstone_deadline.h"
 
-__attribute__((used,retain)) const uint64_t os_dma_profile[3]={
-    UINT64_C(0x41533733444d4131),1,4096
-};
 static struct {
     struct a733_dma_handoff handoff;
     struct a733_dma_pool_config config;
@@ -137,14 +135,29 @@ static int mask(void *cookie)
         if(sunstone_deadline_wait_until(retry)<0){dma.mask_fault=7;return -1;}
     }
 }
+int os_dma0_handoff(uint16_t service_channels,uint64_t deadline_us,struct a733_dma_handoff *out)
+{
+    const struct os_session *s=os_session_admitted();
+    if(!s||!out||!service_channels)return 0;
+    /* DMA0 as the EL3 step leaves it (apps/os/dma-open.c): open, every channel routed to the CPU and none to the MCU,
+     * auto gate 4. The board prefix names the fabric (admission compared it with the board's), and its lease names this
+     * session as the handoff identity. The established facts are the ones the EL3 step and the admitted lifetime
+     * give. */
+    *out=(struct a733_dma_handoff){
+        .allowed={.expected_cpu=OS_DMA0_CPU_ROUTE,.desired_cpu=OS_DMA0_CPU_ROUTE,.owner=OS_DMA0_OWNER,
+                  .handoff=s->board.lease,.deadline_us=deadline_us,.cold=0},
+        .controller=0x04601000,.evidence=s->board.lease,.established=OS_AUDIO_DMA_ESTABLISHED(os_lifetime()),
+        .owned_channels=0xffff,.service_channels=service_channels};
+    for(unsigned i=0;i<3;++i){out->allowed.fabric[i]=s->board.fabric[i];out->allowed.rate_hz[i]=s->board.fabric_hz[i];}
+    return 1;
+}
 int os_dma_memory(void);
 int os_dma_memory(void)
 {
     if(!os_granted(OS_GRANT_DMA))return 1;
     const struct os_session *s=os_session_admitted();
     if(!s||dma.data)return 0;
-    const size_t descriptors=(size_t)__builtin_popcount(s->dma.handoff.service_channels)*DEVICE_MEMORY_PAGE;
-    if(!descriptors)return 0;
+    const size_t descriptors=(size_t)__builtin_popcount(OS_DMA_COPY_CHANNELS)*DEVICE_MEMORY_PAGE;
     /* Allocate data before the application page tables are published. Its
      * writable blocks contain only the copy's input/output, never DMA links. */
     void *data=os_owner_memory_below(2*descriptors,DEVICE_MEMORY_PAGE,OS_MEMORY_EL0_WRITE,A733_DMA0_DATA_LIMIT);
@@ -163,7 +176,8 @@ int os_dma_copy_data(void **data,size_t *bytes)
 }
 int os_dma_start(void)
 {
-    /* Admission granted the RAM-copy service with its record; without it no DMA0 state is touched. */
+    /* The decode grants the RAM-copy service wherever the OS owns DMA0 (os_dma_owned); elsewhere no DMA0 state is
+     * touched. */
     if(!os_granted(OS_GRANT_DMA))return 1;
     const struct os_session *s=os_session_admitted();
     uint64_t now;
@@ -177,15 +191,14 @@ int os_dma_start(void)
         /* The audio service started first (OS_START_ROWS) and its pool carries this record's channels after the
          * stream's. The application's task is the pool's second client, bound to the first of those jobs. */
         struct a733_dma_pool_session *pool=os_audio_dma_pool();
-        if(!pool||!pool->ram_count||pool->ram_count!=(unsigned)__builtin_popcount(s->dma.handoff.service_channels))
+        if(!pool||!pool->ram_count||pool->ram_count!=(unsigned)__builtin_popcount(OS_DMA_COPY_CHANNELS))
             return 0;
         dma.p=pool;dma.job=pool->count;dma.slot=1;
         return dma_service_bind(&pool->service,1,os_application_main_task(),1u<<dma.job)&&
             dma_service_bind_event(&pool->service,1,SS_STACK_BIND(dma_service_client.notify, client_event),&dma);
     }
     dma.p=&dma.pool;
-    dma.handoff=s->dma.handoff;
-    dma.handoff.allowed.deadline_us=now+100000;
+    if(!os_dma0_handoff(OS_DMA_COPY_CHANNELS,now+100000,&dma.handoff))return 0;
     dma.config=(struct a733_dma_pool_config){
         .handoff=&dma.handoff,.clock=&providers.shared.counter,
         .registry=&providers.shared.clocks,.locks=&providers.shared.locks,

@@ -50,8 +50,8 @@ REMOVED = {
     'SUNSTONE_A733_OS_CLASSIC_PROFILES': 'every OS image links the Bluetooth Classic profiles with the controller service; '
                                          'the application\'s Classic declaration selects them',
     'SUNSTONE_A733_OS_GPU': 'every OS image links the GPU queue; the session\'s gpu device grants it',
-    'SUNSTONE_A733_OS_DMA': 'every OS image links the RAM-copy service; the session\'s DMA record grants it '
-                            '(os_granted(OS_GRANT_DMA))',
+    'SUNSTONE_A733_OS_DMA': 'every OS image links the RAM-copy service and runs it in every session, on the DMA0 the OS '
+                            'owns from startup (apps/os/dma-open.c)',
     'SUNSTONE_A733_OS_SD_WRITE': 'every OS image links the SD0 owner and its bounded writer; the session\'s card-write grant '
                                  '(SS_DEVICE_CARD_WRITE) enables writes within the bounds that are its first input',
 }

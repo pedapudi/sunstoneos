@@ -10,7 +10,6 @@ import secrets
 import shutil
 import struct
 import subprocess
-from typing import NamedTuple
 from elftools.common.exceptions import ELFError
 from elftools.elf.elffile import ELFFile
 
@@ -32,19 +31,6 @@ GPU_TEMPLATE = CACHE/'evidence/sol-gpu-completion-1031/prepared'
 CLANG, LLD = Path('/usr/bin/clang-21'), CACHE/'host/usr/bin/ld.lld-21'
 NPU_ENTRY_GATES = {0x070101ac: 1, 0x020025c0: 1 << 6, 0x020025e0: 1 << 18}
 NPU_PCK4 = (0x07064000, 0x07064008)
-DMA_EXTENT, DMA_MAGIC = 7, 0x41533733444d4131
-DMA_FACTS = ('dma_bus_enabled', 'dma_reset_deasserted', 'dma_mbus_enabled',
-             'dma_exclusive_writers', 'cpu_quiet', 'mcu_quiet', 'producers_quiet',
-             'prior_bus_drained', 'irq_masked', 'watchdog_recovery')
-
-
-class DmaAdmission(NamedTuple):
-    session: bytes
-    authority: bytes
-    identity: tuple
-    port: str
-    image_sha256: str
-    identity_verified: bool
 
 
 def load(name, path):
@@ -398,10 +384,6 @@ def inspect(image, kind, descriptor=None, host_tree=None, manifest=None, enters=
             marker['mode'] & 0xff0f == 1 and 1 <= marker['mode'] >> 4 <= 11 and
             1 <= marker['session_seconds'] <= SESSION.MAX_SECONDS, 'Invalid watchdog marker.')
     generic = 'ss_result_record' in names
-    dma = 'os_dma_profile' in names
-    if dma:
-        require(generic and symbol_bytes(image, 'os_dma_profile') == struct.pack('<3Q', DMA_MAGIC, 1, 4096),
-                'Unsupported native DMA return profile.')
     geometry = legacy = None
     if kind != 'probe':
         require(generic or 'os_cpu_return_output' in names, 'No returning application result in image.')
@@ -430,7 +412,7 @@ def inspect(image, kind, descriptor=None, host_tree=None, manifest=None, enters=
     return {'symbols': names, 'watchdog': marker, 'generic': generic,
             'entry_guard': 'os_cpu_return_entry_profile' in names, 'descriptor': descriptor,
             'failure_return': 'os_cpu_return_failure' in names,
-            'report_geometry': geometry, 'legacy_host': legacy, 'dma': dma,
+            'report_geometry': geometry, 'legacy_host': legacy,
             'usb_class': 'os_usb_service_dispatch' in names}
 
 
@@ -438,77 +420,6 @@ def session_template(args):
     template = Path(args.template or (GPU_TEMPLATE if args.kind == 'gpu-return' else CONTROL))
     path = template/'session.bin' if (template/'session.bin').is_file() else template/'board/session-template.bin'
     return template, Path(getattr(args, 'records', None) or path)
-
-
-def dma_admission(args, info, live=None):
-    """Authenticate the original DMA record before reseeding any session identity.
-
-    Offline admission binds supplied facts. The runner verifies their original
-    USB instance under its lock before resetting, then preserves these bytes.
-    """
-    if not info.get('generic'):
-        return None
-    template, path = session_template(args)
-    raw = path.read_bytes()
-    records = load('runner_dma_records', ROOT/'apps/os/host.py')
-    typed = len(raw) >= 600 and struct.unpack_from('<Q', raw, 592)[0] == records.SESSION_MAGIC
-    extents = records.session_decode(raw)['extents'] if typed else {}
-    service = extents.get(DMA_EXTENT)
-    # Every OS image links the RAM-copy service (apps/os/dma.c); a session grants it with its record.
-    require(not service or info.get('dma'), 'DMA service extent for an image without the native DMA profile.')
-    if service is None:
-        return None
-    require(len(service) == 160 and struct.unpack_from('<3Q', service) == (DMA_MAGIC, 1, 160),
-            'Invalid DMA service extent.')
-    fabric = struct.unpack_from('<6I', service, 56)
-    expected_cpu, expected_mcu, desired_cpu, desired_mcu, route_mask = struct.unpack_from('<5I', service, 80)
-    owner, handoff, deadline, cold = struct.unpack_from('<3QI', service, 104)
-    controller, evidence, established, owned, channels = struct.unpack_from('<2QI2H', service, 136)
-    epoch, generation, lease = struct.unpack_from('<3Q', raw, 24)
-    # The terms of apps/os/admission.c (OS_GRANT_DMA) that need no image: an adopted controller bound to this session, the
-    # established facts of some lifetime (OS_AUDIO_DMA_ESTABLISHED: 0x5f supervised, 0x3f otherwise; the image's own
-    # admission, which policy() runs, checks the one its lifetime gives), and service channels routed to the CPU.
-    require(fabric == struct.unpack_from('<6I', raw, 488) and owner and
-            handoff == evidence == lease and not deadline and not cold and not route_mask and
-            expected_cpu == desired_cpu and expected_mcu == desired_mcu and channels and not channels & ~desired_cpu and
-            controller == 0x04601000 and established in (0x3f, 0x5f) and owned == 0xffff,
-            'DMA requires an adopted DMA0 configuration bound to this session, with drained ownership.')
-    audio = extents.get(records.AUDIO)
-    if audio is not None:
-        # With the I2S stream DMA0 has one owner (apps/os/audio.c): both records describe the same platform and owner,
-        # and the copy channels are disjoint from the stream's channel 0.
-        require(audio[56:104] == service[56:104] and audio[104:112] == service[104:112] and
-                audio[120:132] == service[120:132] and audio[136:144] == service[136:144] and
-                audio[152:156] == service[152:156] and audio[156:158] == service[156:158] and not channels & 1,
-                'DMA and I2S records must describe one DMA0 owner and platform, with disjoint channels.')
-    authority_path = template/'dma-authority.json'
-    require(authority_path.is_file(), 'DMA requires template/dma-authority.json with physical authority.')
-    data = authority_path.read_bytes()
-    require(hashlib.sha256(data).digest() == service[24:56], 'DMA authority digest differs from service record.')
-    authority = json.loads(data)
-    require(isinstance(authority, dict), 'DMA authority must be an object.')
-    identity = live.get('identity') if live is not None else authority.get('identity')
-    require(isinstance(identity, list) and len(identity) == 5 and all(type(x) is int for x in identity),
-            'DMA requires the USB instance identity captured under the board lock.')
-    expected = dict(identity=identity, port=args.port, image_sha256=sha(args.image),
-                    epoch=epoch, generation=generation, lease=lease, controller=controller,
-                    service_channels=channels, dma_evidence=evidence, dma_handoff=handoff,
-                    configuration_sha256=hashlib.sha256(service[56:160]).hexdigest())
-    security = load('runner_dma_security', ROOT/'tools/dma-nonsecure-access.py')
-    security.validate(data, expected, None, require)
-    require(all(authority.get(name) is True for name in DMA_FACTS) and
-            type(authority.get('dma_autogate')) is int and authority['dma_autogate'] == 4,
-            'DMA inherited gates, drain, exclusion or recovery facts are incomplete.')
-    return DmaAdmission(raw, data, tuple(identity), args.port, expected['image_sha256'], live is not None)
-
-
-def bind_dma_identity(admission, args, identity):
-    """Bind frozen facts to the original instance under the runner's port lock."""
-    require(isinstance(admission, DmaAdmission) and admission.port == args.port and
-            admission.image_sha256 == sha(args.image) and tuple(identity) == admission.identity,
-            'DMA authority does not cover the original locked USB instance.')
-    return admission._replace(identity_verified=True)
-
 
 
 def card_write_devices(args, session=None):
@@ -715,7 +626,7 @@ def submitted_run_regions(records, decoded, inputs, out, image):
     return uploads, outputs
 
 
-def prepare(args, info, live, out, *, dma_binding=None):
+def prepare(args, info, live, out):
     pinned = bool(getattr(args, 'session_revision', None))
     tree = getattr(args, 'host_tree', None) or ROOT
     physical_tree = ROOT if pinned else tree
@@ -767,13 +678,7 @@ def prepare(args, info, live, out, *, dma_binding=None):
     # The reviewed legacy control template also supplies board/thermal/CPU facts
     # for the OS-only hello-compute control; no application asset is copied.
     template, session_path = session_template(args)
-    admission = dma_binding if dma_binding is not None else dma_admission(args, info, live)
-    if admission is not None:
-        require(isinstance(admission, DmaAdmission) and admission.identity_verified and info.get('dma') and
-                admission.port == args.port and admission.image_sha256 == sha(args.image),
-                'DMA preparation requires frozen authority bound to the original USB instance.')
-    dma_authority = admission.authority if admission is not None else None
-    raw = admission.session if admission is not None else session_path.read_bytes()
+    raw = session_path.read_bytes()
     application = load('session_image_info', tree/'apps/os/host.py').image_info(args.image)['application']
     if struct.unpack_from('<Q', raw, 592)[0] == records.SESSION_MAGIC:
         old = records.session_decode(raw)
@@ -834,22 +739,6 @@ def prepare(args, info, live, out, *, dma_binding=None):
         if struct.unpack_from('<I', grant, 64)[0] > 2 or any(grant[68:96]):
             grant[64:96] = bytes(32)
         services[records.CPU_GRANT] = grant
-    if records.AUDIO in services:
-        # The I2S owner's handoff and evidence name the session by its lease (tools/session.py); the returning fixture's
-        # record names none (0), since its lease is assigned after sealing, and keeps them.
-        audio = bytearray(services[records.AUDIO])
-        named = struct.unpack_from('<Q', audio, 112)[0], struct.unpack_from('<Q', audio, 144)[0]
-        if any(named):
-            require(named == (struct.unpack_from('<Q', raw, 40)[0],) * 2,
-                    'The I2S record names a lease other than its template session\'s.')
-            struct.pack_into('<Q', audio, 112, lease)
-            struct.pack_into('<Q', audio, 144, lease)
-        services[records.AUDIO] = audio
-    if DMA_EXTENT in services:
-        dma = bytearray(services[DMA_EXTENT])
-        struct.pack_into('<Q', dma, 112, lease)
-        struct.pack_into('<Q', dma, 144, lease)
-        services[DMA_EXTENT] = dma
     findings, derived = dev.state_check(live['words'])
     require(not findings, '; '.join(findings))
     thermal = bytearray(services[records.THERMAL])
@@ -869,8 +758,6 @@ def prepare(args, info, live, out, *, dma_binding=None):
     expected_services = records.set_npu_pool_request(services, *pool) if pinned else None
     meta = producer.prepare(args.image, prefix, dict(services), list(inputs), out, devices=devices, flags=flags,
                             npu_pool=pool, run=template_run)
-    if dma_authority is not None:
-        write(out/'dma-authority.json', dma_authority)
     session = (out/'session.bin').read_bytes()
     admitted = policy(info, args, session)
     if pinned:

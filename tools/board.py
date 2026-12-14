@@ -289,7 +289,6 @@ class Live:
         self.unsynced_readbacks = []  # evidence files whose sync is deferred to sync_evidence()
         self.recovery_deadline = None
         self.recovering = False
-        self.dma_binding = None
         self.credential = None  # bytearray: the Wi-Fi record, held in this process only and zeroed once delivered
         self.credential_region = None  # {'address', 'bytes'} once an upload began: the runner must zero it on every exit
         self.reset_since_dram = False  # a fresh FEL instance since the last DRAM bring-up: its DRAM must be brought up again to be written
@@ -1431,14 +1430,12 @@ class Live:
     def prepare(self, info):
         if 'usb_vbus_probe_profile' in info.get('symbols', {}):
             usb_power.admit_diagnostic(self)
-        if info.get('dma') and images.dma_admission(self.args, info) is not None:
-            require(self.dma_binding is not None, 'DMA runner has no original-instance admission.')
         live = {} if info.get('native_probe') or self.args.kind=='probe' else self.live_state(info.get('finite_npu',False))
         if live.get('words'):
             self.record['live_words'] = dict(live['words'])
         if images.npu_on_required(info):
             live['words'].update(self.npu_on_state())
-        plan = images.prepare(self.args, info, live, self.evidence/'bundle', dma_binding=self.dma_binding)
+        plan = images.prepare(self.args, info, live, self.evidence/'bundle')
         if getattr(self.args, 'session_revision', None):
             check_preflight(self.args, info, plan)
         plan['failure_return'] = bool(info.get('failure_return'))
@@ -1934,7 +1931,6 @@ def run_image(args, backend=Live):
             finite.original.session_profile(args.records.read_bytes(), (456,224,232,72,96,128))
         args.image = frozen
         helper_only = args.kind == 'rail-helper'
-        dma_binding = None
         boot_slot = None
         if helper_only:
             require(result['image_sha256'] == state.RAIL_HELPER_SHA256,
@@ -1956,7 +1952,6 @@ def run_image(args, backend=Live):
                         'The image does not receive a Wi-Fi credential (it does not link ss_wifi_credential); refused before device access.')
                 # Every OS image links the receiver; only a session that grants the radio device reads the credential and
                 # wipes it at the session end, which the preparation checks (tools/board_images.py credential_session).
-            dma_binding = images.dma_admission(args, info)
             application_inputs(args, info, evidence)
             images.load('storage_bounds', ROOT/'tools/storage_bounds.py').verify_delivered(args)
             if info.get('card_fel_recovery'):
@@ -1972,8 +1967,6 @@ def run_image(args, backend=Live):
             try:
                 timed('identity', owner.sanity)
                 timed('usb-source-off', lambda: owner.usb_source_off('admission'))
-                if dma_binding is not None:
-                    owner.dma_binding = timed('dma-identity', lambda: images.bind_dma_identity(dma_binding, args, owner.identity))
                 if boot_slot is not None:
                     # The card boots instead of an upload: nothing is launched, no DRAM is brought up, the board is away.
                     result['dram_mode'] = 'sram-only'
@@ -2295,12 +2288,7 @@ def check_preflight(args, info, plan):
 
 
 def offline_plan(args, info, live, out):
-    # Offline preparation can use the identity in the capture or the signed-off template.
-    # run_image independently verifies the live instance under the port lock before reset.
-    dma = images.dma_admission(args, info, live if live.get('identity') is not None else None)
-    if dma is not None:
-        dma = images.bind_dma_identity(dma, args, dma.identity)
-    return images.prepare(args, info, live, out, dma_binding=dma)
+    return images.prepare(args, info, live, out)
 
 
 def preflight_submission(args, source, directory):
@@ -2357,7 +2345,7 @@ def preflight_record(args, source, directory):
             if pinned:
                 plan = offline_plan(frozen, info, {'words': words}, Path(scratch)/'bundle')
             else:
-                plan = images.prepare(frozen, info, {'words': words}, Path(scratch)/'bundle', dma_binding=None)
+                plan = images.prepare(frozen, info, {'words': words}, Path(scratch)/'bundle')
         except images.AdmissionRefusal:
             raise
         except (ValueError, OSError, KeyError) as error:
@@ -2779,8 +2767,6 @@ class Queue:
                 else:
                     (destination/'board').mkdir()
                     shutil.copy2(template/'board/session-template.bin',destination/'board/session-template.bin')
-                if (template/'dma-authority.json').is_file():
-                    shutil.copy2(template/'dma-authority.json', destination/'dma-authority.json')
             options['template'] = str(directory/'template')
         # The image's own admission, on the exact session and contract, before the board could be touched.
         try:

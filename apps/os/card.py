@@ -38,6 +38,7 @@ BUNDLE = 'sunstone-card-boot-bundle-v1'
 SCOPE = 'resident-cold-boot'
 EVIDENCE = {'qualification': 80, 'wiring': 216, 'memory': 248, 'recovery': 280}
 PCK_CLIENT = 540     # the board prefix's PCK600 client (tools/session.py PREFIX pck_client)
+OS_DMA0_OWNER = host.abi.c_constant('OS_DMA0_OWNER')  # DMA0's owner token, the OS's in every session (apps/os/os.h)
 THERMAL_EVIDENCE = dict(zip(('thermal_initial', 'thermal_electrical', 'thermal_clocks', 'thermal_supervision'),
                             (40, 72, 104, 136)))
 
@@ -208,20 +209,16 @@ def cold_profile(raw, image, linked, radio_asset=None, card_write=None):
                 'Cold NPU owner or clock client aliases another provider.')
         require(pool == (0, 0) or (pool[1] and pool[0] >= SLOT_LOAD_LIMIT),
                 'Cold NPU pool request reaches the slot extents.')
-    # The RAM-copy service's DMA0 record is admitted only with a physical authority (tools/board_images.py dma_admission,
-    # tools/dma-nonsecure-access.py): a runner record of the gates it found open, the writers it excluded and the channels'
-    # non-secure state, bound to the USB instance it held under its lock. A card entry has no runner, and its own cold
-    # start cannot supply that record: DMA0 is gated and in reset then, and after EL1 releases the reset the channels'
-    # security is the register's reset value, which the manual contradicts (A733 User Manual V1.00 13.1.4.4 against
-    # 13.1.7.1; docs/dma.md). Until something before EL1 opens DMA0 and sets the channels, a card session carries none.
-    require(host.DMA not in decoded['extents'], 'A card session cannot carry the DMA0 RAM-copy record: it has no DMA0 authority.')
+    # The OS owns DMA0 from startup on a cold entry as on a FEL one: the image's EL3 opens it and sets every channel
+    # Non-secure before EL1 (apps/os/dma-open.c), and the RAM-copy service runs in every session, so the session carries
+    # no DMA0 record and needs no runner authority (the decode refuses a DMA extent). The I2S stream takes its channel of
+    # that DMA0; its record names the stream's owner token, which must not alias another provider's or DMA0's own
+    # (OS_DMA0_OWNER, apps/os/os.h).
     audio = decoded['extents'].get(host.AUDIO)
     if audio is not None:
-        # The I2S owner adopts the board lease as on a FEL entry (audio_cold, tools/session.py); its owner token must not
-        # alias another provider's.
         layout = module('cold_session_layout', 'tools/session.py')
         owner, = struct.unpack_from('<Q', audio, layout.offset('audio', 'owner'))
-        others = {thermal_owner, *owners}
+        others = {thermal_owner, *owners, OS_DMA0_OWNER}
         for kind in (host.CPU_GRANT, host.NPU):
             if kind in decoded['extents']:
                 others.add(struct.unpack_from('<Q', decoded['extents'][kind], 24)[0])

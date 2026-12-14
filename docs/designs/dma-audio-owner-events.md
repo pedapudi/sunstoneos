@@ -89,12 +89,13 @@ once to close a refresh racing its counter read. The
 [readiness check](../../checks/event-owner-readiness.py) covers both expiry
 interleavings and rejects missing or periodic hints.
 
-Physical RAM-copy admission remains closed without current nonsecure controller,
-descriptor/data, reset-lifetime and writer-exclusion authority. The
-[DMA access contract](../dma-pool-session.md) requires those facts; historical
-I2S probe provisioning does not establish a later OS session's permissions.
-The typed session builder has no DMA record producer. Software wait evidence
-does not replace either requirement.
+In the OS image those facts come from the image itself (2026-12-13): its EL3
+opens DMA0 before EL1, sets every channel Non-secure by a Secure write and
+read-back, and routes every channel to the CPU (`apps/os/dma-open.c`), so the
+RAM-copy service runs in every session without a DMA record or runner
+authority. The standalone images keep the
+[DMA access contract](../dma-pool-session.md). Software wait evidence does not
+replace a physical copy; a card boot of `dma-events` is the first.
 
 ## The I2S owner waits for requests, replies and completed periods
 

@@ -73,13 +73,14 @@
  * record must be present: 0 never (an optional service), OS_RECORD_LINKED whenever the image links the service, or a
  * device bit, which the session must hold exactly when the record is present. The radio has no record: RADIO is the
  * radio owner, the AIC8800 module's one owner, granted by the radio or the bluetooth device bit with a radio workload in
- * the board prefix (apps/os/session.c); the Wi-Fi station runs only with the radio device bit. */
+ * the board prefix (apps/os/session.c); the Wi-Fi station runs only with the radio device bit. DMA has no record either:
+ * the OS owns DMA0 from startup and derives its handoff (apps/os/dma-open.c, os_dma0_handoff), and the decode grants the
+ * RAM-copy service in every session the OS owns DMA0 in (os_dma_owned). */
 #define OS_RECORD_LINKED 0xffffffffu
 #define OS_RECORD_ROWS(X) \
     X(AUDIO, SS_EXTENT_AUDIO, audio, OS_AUDIO_SESSION_BYTES, OS_AUDIO_SESSION_MAGIC, OS_AUDIO_SESSION_VERSION, SS_DEVICE_AUDIO_I2S) \
     X(NPU, SS_EXTENT_NPU, npu, OS_NPU_SESSION_BYTES, OS_NPU_SESSION_MAGIC, OS_NPU_SESSION_VERSION, 0) \
-    X(CPU_CLOCK, SS_EXTENT_CPU_GRANT, cpu_clock, OS_CPU_CLOCK_SESSION_BYTES, A733_CPU_CLOCK_GRANT_MAGIC, A733_CPU_CLOCK_GRANT_VERSION, 0) \
-    X(DMA, SS_EXTENT_DMA, dma, OS_DMA_SESSION_BYTES, OS_DMA_SESSION_MAGIC, OS_DMA_SESSION_VERSION, 0)
+    X(CPU_CLOCK, SS_EXTENT_CPU_GRANT, cpu_clock, OS_CPU_CLOCK_SESSION_BYTES, A733_CPU_CLOCK_GRANT_MAGIC, A733_CPU_CLOCK_GRANT_VERSION, 0)
 
 /* X(name, prefix, start, with, owners): an entry of the fixed start list, in list order, before the application's own
  * (apps/os/start.c). The entry's functions are prefix_task_privileged, prefix_pins and start. owners is the number of

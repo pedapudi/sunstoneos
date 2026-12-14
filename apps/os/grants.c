@@ -67,7 +67,9 @@ static const struct {unsigned services;const char *reason;unsigned lifetimes;} r
      * loss against the runs alone. The station beside the NPU is not measured. */
     {OS_GRANT_NPU|OS_GRANT_STATION,"the NPU profile requires the recorded recognition composition, not the Wi-Fi station"},
 #ifndef SUNSTONE_A733_OS_AUDIO_RETURN
-    {OS_GRANT_AUDIO,"the returning image links no Secure DMA0 preparation for I2S",LIFETIME(A733_LIFETIME_RETURN)},
+    /* The OS's EL3 opens and closes DMA0 in this lifetime too (apps/os/dma-open.c), but only the fixture's EL3 puts the
+     * I2S stream's audio parent and clocks back as the ROM handed them over (apps/os/audio-return.c). */
+    {OS_GRANT_AUDIO,"the returning image links no Secure restore of the I2S audio clocks",LIFETIME(A733_LIFETIME_RETURN)},
 #endif
     {OS_GRANT_CPU_CLOCK|OS_GRANT_AUDIO,"resident CPU grants require the recorded-card session profile",
         LIFETIME(A733_LIFETIME_RESIDENT)},

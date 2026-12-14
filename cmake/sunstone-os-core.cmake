@@ -312,6 +312,8 @@ list(APPEND os_added apps/os/audio.c apps/os/dma.c platform/a733/dma_pool_sessio
     drivers/dma/dma_service_i2s.c drivers/dma/dma_service_i2s_stream.c drivers/audio/a733_i2s.c
     drivers/audio/a733_i2s_stream.c drivers/audio/a733_i2s_platform.c drivers/audio/a733_i2s_platform_native.c
     drivers/audio/a733_audio_leases.c drivers/audio/dma_service_i2s_irq.c)
+# Secure EL3 opens DMA0 for them before EL1 when a resident or supervised session asks EL1 to adopt it (apps/os/dma-open.c).
+list(APPEND os_added apps/os/dma-open.c)
 # The NPU service is in every image, and a session grants it (docs/designs/one-os-image.md).
 list(APPEND os_added apps/os/npu.c apps/os/npu-declaration.c apps/os/npu-graph-index.c apps/os/npu-client.c apps/os/npu-irq.c
   platform/a733/npu_native.c runtime/counter_clock.c drivers/npu/a733_npu_runtime.c drivers/npu/a733_npu_runtime_interim.c drivers/npu/npu_pool.c drivers/npu/npu_declaration.c

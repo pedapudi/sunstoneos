@@ -69,15 +69,28 @@ unsigned os_lifetime(void);
 _Static_assert(sizeof(struct os_audio_session)==OS_AUDIO_SESSION_BYTES&&
     offsetof(struct os_audio_session,dma)==56&&offsetof(struct os_audio_session,audio_cold)==160,
     "OS audio session geometry");
-#define OS_DMA_SESSION_MAGIC UINT64_C(0x41533733444d4131)
-#define OS_DMA_SESSION_BYTES 160u
-#define OS_DMA_SESSION_VERSION 1u
-struct os_dma_session {
-    uint64_t magic, version, bytes;
-    uint8_t evidence[32];
-    struct a733_dma_handoff handoff;
-};
-_Static_assert(sizeof(struct os_dma_session)==OS_DMA_SESSION_BYTES,"DMA service record");
+/* DMA0 is the OS's from startup (apps/os/dma-open.c): Secure EL3 opens it before EL1, sets every channel Non-secure and
+ * routes every channel to the CPU, and EL1 adopts it for the RAM-copy service and the I2S stream, which share it through
+ * one owner (apps/os/dma.c). The one exception is the returning I2S fixture's lifetime, whose own EL3 step owns DMA0
+ * (apps/os/audio-return.c). No session record describes DMA0: the OS derives its handoff (os_dma0_handoff). */
+static inline int os_dma_owned(void)
+{
+#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
+    return os_lifetime()!=A733_LIFETIME_RETURN;
+#else
+    return 1;
+#endif
+}
+#define OS_DMA0_CPU_ROUTE UINT32_C(0xffff)
+/* DMA0's owner token in the clock registry; admission refuses a session whose other owner tokens equal it. */
+#define OS_DMA0_OWNER UINT64_C(0x304144534f533733)
+/* The RAM-copy service's channel: channel 1, beside the I2S stream's channel 0. */
+#define OS_DMA_COPY_CHANNELS UINT16_C(0x0002)
+#define OS_DMA_STREAM_CHANNELS UINT16_C(0x0001)
+/* The handoff of DMA0 as the EL3 step leaves it, for the given service channels and startup deadline: the board fabric
+ * and lease, the routes above, the lifetime's established facts (OS_AUDIO_DMA_ESTABLISHED). 0 without an admitted
+ * session. */
+int os_dma0_handoff(uint16_t service_channels,uint64_t deadline_us,struct a733_dma_handoff *out);
 /* The CPU clock grant record is 96 bytes on the wire (include/a733_cpu_clock.h). With A76 admission, the decoded grant
  * names this boot's epoch. The loader requires a zero persisted grant epoch; OS admission stamps its private copy
  * after the loader stamps the board epoch. */
@@ -105,7 +118,6 @@ struct os_session {
     struct os_audio_session audio;
     /* The CPU clock driver's grant record (include/a733_cpu_clock.h). */
     struct a733_cpu_clock_grant_record cpu_clock;
-    struct os_dma_session dma;
     uint32_t granted;  /* OS_GRANT_* */
 };
 _Static_assert(offsetof(struct os_session,cpu_critical_millicelsius)==804&&
