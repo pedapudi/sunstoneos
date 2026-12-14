@@ -1200,7 +1200,7 @@ def boot_once_cases(out):
     assert boot['gate']['cold'] and boot['gate']['once'] and boot['observed']['last']==0 and not boot['passed']
     assert_no_launch(model)
     passed('boot-once-different-record-fails-and-reports-it')
-    # Admission: coordinator approval, the resident lifetime, and the frozen queue option.
+    # Admission: coordinator approval, --lifetime resident, and the frozen queue option.
     info={'generic':True,'dma':False,'symbols':{},'descriptor':{}}
     args=arguments(out,'--kind','cpu-return',development=True);args.boot_once_slot=out/'slot.json'
     with patch.object(images,'boot_once_slot',return_value=slot):
