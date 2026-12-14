@@ -46,10 +46,10 @@ CHECK_INPUTS = ['drivers/video/a733_video_platform.c', 'drivers/video/a733_video
                 'drivers/pinctrl/a733_pin_tables.c', 'drivers/power/a733_pmic_consumer.c', 'drivers/gpu/a733_gpu_power.c',
                 'drivers/power/a733_power_domains.c', 'checks/a733-video-cold.c', 'checks/a733-video-platform.c', 'checks/power-domains-model.h',
                 'checks/a733-pmic.c', 'include/a733_pll_lock.h', 'include/a733_video_platform.h', 'include/a733_video_unit.h',
-                'include/a733_power_domains.h', 'include/a733_power_domain_row.h', 'apps/jpeg/fixture.py',
-                'apps/jpeg/fixtures.json', 'checks/result_cache.py']
+                'include/a733_power_domains.h', 'include/a733_power_domain_row.h', 'apps/vdec-check/fixture.py',
+                'apps/vdec-check/fixtures.json', 'checks/result_cache.py']
 # The check's own machinery and fixture: with the mutated text, what a mutant's verdict follows from.
-CHECKER = [Path(__file__), ROOT / 'checks/harness.py', *(ROOT / name for name in CHECK_INPUTS if name.startswith(('checks/', 'apps/jpeg/')))]
+CHECKER = [Path(__file__), ROOT / 'checks/harness.py', *(ROOT / name for name in CHECK_INPUTS if name.startswith(('checks/', 'apps/vdec-check/')))]
 LOG_SHA256 = '58ebb5de9912c5c19c82363f51375300ea653df9cf3381721612971ccf233707'
 MUTANTS = [
     ('drivers/video/a733_video_unit.c',
@@ -165,7 +165,7 @@ verdicts = None if args.all_mutants else CACHE / 'gate-results/video-cold'
 out = args.output.resolve()
 out.mkdir(parents=True, exist_ok=False)
 assert hashlib.sha256(ROM.read_bytes()).hexdigest() == ROM_SHA256, 'published nonsecure ROM differs'
-spec = importlib.util.spec_from_file_location('jpeg_fixture', ROOT / 'apps/jpeg/fixture.py')
+spec = importlib.util.spec_from_file_location('jpeg_fixture', ROOT / 'apps/vdec-check/fixture.py')
 fixture = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fixture)
 jpeg = out / 'nonconstant.jpg'
