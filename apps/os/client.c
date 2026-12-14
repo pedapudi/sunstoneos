@@ -601,6 +601,9 @@ void board_host_task(void *unused)
     if(!sunstone_deadline_register()){usb_fail();for(;;)vTaskSuspend(NULL);}
     if(os_quiesce_requested(&usb_quiesce))goto stopped;
     (void)unused;board.host.dual_leaf=!!(os_session_devices()&SS_DEVICE_USB_KEYBOARD);
+#ifdef SUNSTONE_A733_USB_FAILURE_TEST
+    found_clocks();
+#endif
     static const struct os_usb_service_ops service_ops={.wake=usb_request_wake,
         .release=usb_release,.write=usb_write,.configure=usb_configure,
         .configured=usb_configured,.changed=usb_changed,.control=usb_control,.cancel=usb_cancel,
