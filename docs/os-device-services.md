@@ -397,6 +397,11 @@ the HDMI and display-engine drivers in `drivers/display` implement, written as s
 - Listing the outputs or reading the modes brings the VO1 blocks up from reset. It then reads the hot-plug line, and for
   the modes the sink's EDID over DDC, and puts the blocks back in reset. A DDC byte read sleeps for its transfer time
   (about 38 bits at 51.5 kHz) before it checks the done bit.
+- The bring-up opens the VO1 top and TCON TV0 first. The top then routes TCON TV0's clock to the HDMI controller, and
+  only after that does the bring-up release the controller's resets and open its clocks. This is the vendor's order
+  (u-boot `__sunxi_hdmi_init_resource`). Without the routing, the controller's first register access stalls the bus
+  until the watchdog resets the board (run 1797258793203367683-e443d16a). With it, the controller answers (run
+  1797259092521154405-97b538b4).
 - The modes are the EDID's timings that the service can drive, on an HDMI sink. That is 720p60 only, the one mode the
   standalone HDMI images ran. Its PHY PLL settings are the vendor's table rows for the board's 26 MHz oscillator, which
   give 73.9375 MHz rather than the nominal 74.25 MHz (`ss_display_info().pixel_hz`). Every other mode needs a new PLL
