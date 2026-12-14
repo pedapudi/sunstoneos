@@ -311,4 +311,6 @@ const struct ss_run_fact *os_session_run(void);
 int os_services_healthy(uint64_t now_us);
 /* Resident WDT0 renewal from the supervising task (watchdog.c); 1 renewed. */
 int os_watchdog_reload(void *supervisor);
+/* The next WDT0 reset's destination in GP2 (apps/os/watchdog.c): running 1 boots the card again, 0 enters FEL. */
+int os_watchdog_policy(void *supervisor,int running);
 #endif

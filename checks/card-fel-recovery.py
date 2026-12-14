@@ -44,6 +44,7 @@ KEYED=0x16aa16aa
 STAGE=card.RTC_STAGE<<16
 WARM,COLD,UNMARKED,ONCE,REQUESTED=0x4000,0x8000,0x2000,0x1000,0x0800
 BOOT_ONCE=crumbs.BOOT_ONCE
+RUNNING=crumbs.RUNNING
 IMAGE_CRUMB=0x01116004          # an image's own LAST record (here an OS DEADLINE stop), which every entry keeps (D3)
 
 
@@ -328,6 +329,35 @@ def boot_once_cases(name,raw,cases):
     cases.append(name+'-cold-power-on-with-boot-once')
 
 
+def running_cases(name,raw,cases):
+    """A serving resident OS's running value (include/a733_card_fel_gate.h A733_CARD_FEL_RUNNING): its hang reset takes
+    the cold path as a power-up does (no ONCE), and the cold record spends the value."""
+    for mode in (0xb1,0x41,1):
+        m=Machine(raw,entry='warm');m.regs.update({card.RTC_FLAG:RUNNING,WDT_MODE:mode})
+        assert m.run()=='cold' and m.regs[MARKER]==KEYED and m.untouched()
+        assert m.regs[card.RTC_FLAG]==STAGE|COLD|mode and m.regs[card.RTC_LAST]==IMAGE_CRUMB
+        assert (m.regs[WDT_OUTPUT],m.regs[WDT_CONFIG],m.regs[WDT_MODE],m.restarts)==(2,1,0xb1,1)
+        assert [e[1] for e in m.writes()]==[MARKER,card.RTC_FLAG,WDT_MODE,WDT_OUTPUT,WDT_CONFIG,WDT_MODE,WDT_RESTART]
+        assert [e[2] for e in m.writes() if e[1]==WDT_MODE]==[0x16aa0000,0x16aa0000|card.GATE_WATCHDOG]
+        cases.append('%s-running-hang-from-mode-%x-takes-the-cold-path'%(name,mode))
+        # Spent: a hang of boot0 or stage 2 (the gate's record still in GP2) or of the OS before it serves again (stage 2
+        # cleared GP2) enters FEL.
+        for before in (m.regs[card.RTC_FLAG],0):
+            n=Machine(raw,entry='warm');n.regs.update({card.RTC_FLAG:before,MARKER:KEYED,WDT_MODE:0xb1})
+            assert n.run()=='rom' and n.regs[card.RTC_FLAG]&WARM
+        cases.append('%s-running-spent-by-its-cold-path-later-resets-enter-FEL'%(name,))
+    # A running value that does not give way to the cold record keeps FEL, never boot0's stub.
+    m=Machine(raw,entry='warm',variant='stuck-clear');m.regs.update({card.RTC_FLAG:RUNNING})
+    assert m.run()=='rom' and m.regs[card.RTC_FLAG]==RUNNING
+    cases.append(name+'-running-unconsumed-enters-FEL')
+    for value in (RUNNING^1,RUNNING^0x80000000,RUNNING&0xffff):
+        m=Machine(raw,entry='warm');m.regs.update({card.RTC_FLAG:value})
+        assert m.run()=='rom'
+    cases.append(name+'-near-running-values-enter-FEL')
+    # The value differs from every other word the gate tests.
+    assert RUNNING not in (BOOT_ONCE,0x5aa5a55a) and RUNNING>>16!=card.RTC_STAGE
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--image',type=Path,required=True)
@@ -354,6 +384,7 @@ def main():
         warm_cases(name,raw,policy,code,cold,cases)
         cold_cases(name,raw,cases)
         boot_once_cases(name,raw,cases)
+        running_cases(name,raw,cases)
     # The warm proof as the runner sets it: WDT0 armed at 0x41, marker set.
     m=Machine(upload,entry='warm');m.regs[WDT_MODE]=0x41
     assert m.run()=='rom' and m.regs[WDT_MODE]==0xb1 and m.restarts==1

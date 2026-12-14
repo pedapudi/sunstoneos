@@ -28,6 +28,11 @@ a733_card_fel_gate:
     cmp r1,r2
     moveq r8,#A733_CARD_FEL_RECORD_ONCE
     beq cold
+    /* A serving OS's running value: its hang reset boots the card again, as a
+     * power-up does, with no ONCE flag; the cold record spends the value. */
+    ldr r2,=A733_CARD_FEL_RUNNING
+    cmp r1,r2
+    beq cold
     /* An earlier gate record keeps its cold-path flag for this power epoch. */
     lsr r2,r1,#16
     movw r3,#A733_CARD_FEL_STAGE
@@ -38,7 +43,9 @@ a733_card_fel_gate:
     cmp r2,#0
     beq cold
 warm:
-    /* The marker is set or unknown: every warm or unknown reset selects FEL. */
+    /* The marker is set or unknown: every other warm or unknown reset selects
+     * FEL: a hang before the OS served (GP2 zero, or the gate's own record
+     * after a hang in boot0 or stage 2), a stop that hung, or a stray value. */
     orr r8,r8,#A733_CARD_FEL_RECORD_WARM
     b selected
 requested:
@@ -157,7 +164,8 @@ parked:
     wfi
     b parked
 cold:
-    /* The RTC supply was lost: mark this power epoch, then continue to boot0. */
+    /* The RTC supply was lost, the runner asked for one card boot, or a
+     * serving OS hung: mark this power epoch, then continue to boot0. */
     ldr r2,=A733_CARD_FEL_MARKER_KEYED
     str r2,[r4]
     dsb sy

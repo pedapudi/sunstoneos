@@ -519,14 +519,16 @@ def policy(info, args, session=None):
         require(info.get('generic') and args.kind == 'cpu-return',
                 'Resident FEL qualification requires a generic CPU OS image.')
         require(not preserving(args), 'Resident watchdog reset loses DRAM; --preserve-dram is incompatible.')
-        # The run must end by itself, so the board returns to FEL: the linked stop-on-finish test profile ends any resident
-        # session at its application's completion, and any OS image ends a session whose run description bounds the
-        # application's run (apps/os/services.c, stops_on_finish). Only a boot-once slot carries its own session.
+        # The board must come back to FEL: the linked stop-on-finish test profile ends any resident session at its
+        # application's completion, and any OS image ends a session whose run description bounds the application's run
+        # (apps/os/services.c, stops_on_finish). A boot-once slot carries its own session; one with no end that grants
+        # usb-device is reclaimed at the run's deadline with `reboot usb` (tools/board.py reclaim_os).
         profile = ('os_resident_test_profile' in info.get('symbols', {}) and
                    symbol_bytes(args.image, 'os_resident_test_profile') == STOP_ON_FINISH_PROFILE)
-        require(profile or (getattr(args, 'boot_once_slot', None) and boot_once_slot(args).get('run_us')),
+        slot = boot_once_slot(args) if getattr(args, 'boot_once_slot', None) else {}
+        require(profile or slot.get('run_us') or (slot.get('devices') and slot['devices'] & card_devices()['usb-device']),
                 'Resident FEL qualification requires the linked stop-on-finish test profile, or a boot-once slot whose '
-                'session bounds the application\'s run.')
+                'session bounds the application\'s run or grants usb-device, so the runner can reclaim it.')
     require(not getattr(args, 'marker_clear_test', False) or approved, '--marker-clear-test requires --approved-by coordinator.')
     if getattr(args, 'rearm_expiry', None):
         recovery = info.get('card_fel_recovery')
@@ -975,6 +977,11 @@ def boot_once_slot(args):
             'generation': manifest.get('generation'), 'entry': manifest.get('entry'),
             'runtime_sha256': digest, 'runtime_bytes': len(flat),
             'extents': [{k: e.get(k) for k in ('name', 'kind', 'load', 'bytes', 'sha256')} for e in extents]}
+
+
+def card_devices():
+    """The session device bits by name (include/sunstone_session.h, through apps/os/host.py)."""
+    return load('board_session_abi', ROOT/'tools/sunstone_abi.py').DEVICES
 
 
 def preserving(args):
