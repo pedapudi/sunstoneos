@@ -86,7 +86,7 @@ def main():
 
     sources = ['checks/rt-cores.c', 'apps/os/obs-devices.c', 'apps/os/obs-view.c',
                'runtime/obs.c', 'drivers/usb/host/serial.c']
-    includes = [ROOT / 'apps/os', ROOT / 'apps/board', ROOT / 'platform/a733-smp-cached',
+    includes = [ROOT / 'apps/os', ROOT / 'apps/os/config', ROOT / 'platform/a733-smp-cached',
                 ROOT / 'drivers/usb', ROOT / 'network/include']
     base_defines = ['SUNSTONE_COUNTER_MODEL=1', 'SUNSTONE_SYSINFO=1']
 

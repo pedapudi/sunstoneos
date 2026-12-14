@@ -73,7 +73,7 @@ controllers use this pattern.
 
 ### 1.3 Supervised applications
 
-[apps/board](../../apps/board/) is the shared board composition. It
+[apps/os](../../apps/os/) is the shared board composition. It
 constructs every provider inside one structure, `struct a733_native_usb`
 ([include/a733_native_usb.h](../../include/a733_native_usb.h)), and runs the
 USB0 vendor channel that carries evidence to the host, the Type-C
@@ -82,7 +82,7 @@ session is a page uploaded by the host at `0x41f00000`, copied into private
 memory and checked against a SHA-256 digest held in the contract.
 
 A device application plugs into the board through three functions declared in
-[apps/board/application.h](../../apps/board/application.h):
+[apps/os/board.h](../../apps/os/board.h):
 `board_application_task_privileged`, `board_application_pins` and
 `board_application_start`. Each application also supplies:
 
@@ -210,7 +210,7 @@ application (`gpu-5`).
 
 ### Evidence
 
-- apps/board/main.c lines 331-333 call
+- apps/os/main.c lines 331-333 call
   `board_application_start()` and panic on failure.
 - `apps/npu-convolution/native.c` (since removed)
   lines 195-196 return pointers into the NPU application's own clock,
@@ -320,7 +320,7 @@ Because behaviour depends on where each line lands, the copies differ:
 
 - Most device handlers run before the core check and the diagnostic-deadline
   exit. The USB2 handler runs after the deadline check and only on core 0.
-- The board USB2 route (apps/board/host_irq_route.h)
+- The board USB2 route (apps/os/host_irq_route.h)
   refuses inherited pending or active state, checks the deadline, programs the
   route while distributor groups are disabled and reads back every register.
   The monitor, ADC, thermal and PWM routes do none of this.
@@ -347,7 +347,7 @@ application's `masked` flag, while the application's ISR masks it through
   INTIDs 70 and 71 directly.
 - apps/monitor/platform.patch inserts
   its dispatch before `unsigned c=core();` and the deadline check;
-  apps/board/host_irq_platform.patch
+  apps/os/host_irq_platform.patch
   inserts `if(interrupt==187 && !c)` after it.
 - [drivers/pwm/a733_pwm.c](../../drivers/pwm/a733_pwm.c) lines 244-247 write
   `GIC+0x108`.
@@ -410,7 +410,7 @@ two incompatible meanings:
 
 - In board images, `reserved[0]` is the session address, `reserved[1]` its
   size and `reserved[2..5]` its SHA-256
-  (apps/board/session.c lines 20-27).
+  (apps/os/session.c lines 20-27).
 - In images with the 768 MiB extended device memory, the same words are the
   layout identifier, reservation identity and WB/NC bounds
   ([platform/a733/device_memory_layout.c](../../platform/a733/device_memory_layout.c)
@@ -501,7 +501,7 @@ disagree (`cpu-startup-4`):
 | Copy | `SCR_EL3` | `MDCR_EL3`, `MDCR_EL2` | `SCTLR_EL2` | Entry admission | Set/way invalidate at entry |
 | --- | --- | --- | --- | --- | --- |
 | [platform/a733/monitor.S](../../platform/a733/monitor.S) and [monitor.c](../../platform/a733/monitor.c) | `0x505` (RES1 bits 4-5 clear) | not written | `0` | none | yes |
-| [apps/storage-read-single-core/monitor.c](../../apps/storage-read-single-core/monitor.c) and [start.S](../../apps/storage-read-single-core/start.S) | `0x505` | not written | `0` | yes | yes |
+| apps/storage-read-single-core/monitor.c and start.S | `0x505` | not written | `0` | yes | yes |
 | [platform/a733/cpu_continue.S](../../platform/a733/cpu_continue.S), [platform/a733-smp-cached/continue.S](../../platform/a733-smp-cached/continue.S) | `0x535` (TF-A) | `MTPME`, `0` | RES1 | yes | no |
 
 The Arm architecture leaves the `MDCR` trap fields UNKNOWN after a warm
@@ -867,7 +867,7 @@ that do not exist (`usb-10`).
 ### Proposed design
 
 Add one fixed-configuration service, `drivers/usb/usb0_service.c` (or
-`apps/board/result_usb.c`). It takes a `const` descriptor:
+`apps/os/result_usb.c`). It takes a `const` descriptor:
 
 - PID, product and serial strings, result magic;
 - `live()` and `fail()` callbacks supplied by the application;
@@ -1275,7 +1275,7 @@ Findings: `build-system-8`, `build-system-13`, `build-system-14`,
 - **Launcher generation** (`x-bounds-1`). About 14 `prepare.py` scripts
   rewrite the shared launcher's deadline, magic and session-size validation
   with unguarded `str.replace`. A missed anchor fails closed, because image
-  admission (apps/board/admission.c lines
+  admission (apps/os/admission.c lines
   91-94) rejects any deadline other than the configured ones, but the refusal
   is opaque.
 - **TinyUSB requirement** (`build-system-14`). The root guards TinyUSB use
@@ -1319,7 +1319,7 @@ Findings: `build-system-8`, `build-system-13`, `build-system-14`,
    `--fuzz=0` to reject existing hunks; regenerate them in the same change.
 2. Move build identities to the shared function. Every identity changes once.
 3. Convert the board-derived recipes in batches; count compile commands for
-   `apps/board/session.c` in `compile_commands.json` to confirm sharing.
+   `apps/os/session.c` in `compile_commands.json` to confirm sharing.
 4. Convert the single-core variants, starting with the stacked PWM patch.
 5. Convert launcher generation.
 
@@ -1371,7 +1371,7 @@ and about 24 per-device wrappers.
   under the old key.
 - **Unreachable success exit** (`host-tools-11`). After a capture,
   `run_session` holds board ownership in an endless loop, as
-  [docs/a733-smp-supervised.md](../a733-smp-supervised.md) documents, so its
+  [docs/a733-smp-supervised.md](../history/a733-smp-supervised-20261214.md) documents, so its
   final `print` and `return 0` never run. Proposal: print the summary inside
   `retain_after_capture` after saving and before quarantine, and remove the
   dead branch.

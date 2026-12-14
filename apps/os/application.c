@@ -14,7 +14,7 @@
 #include "os_space.h"
 #include "a733_rt_partition.h"
 #include "sunstone_notify.h"
-#include "../board/application.h"
+#include "board.h"
 #include "a733_mapping_check.h"
 #include "a733_storage_digest.h"
 #include "sunstone_crumb.h"

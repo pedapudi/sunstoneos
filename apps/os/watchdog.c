@@ -14,7 +14,7 @@
  * the input high (docs/board-wiring.md), as the EL3 resident admission
  * already allows (apps/os/boot.c). */
 #include "os.h"
-#include "../board/application.h"
+#include "board.h"
 #include "a733_maintenance_watchdog_internal.h"
 #include "a733_counter_clock.h"
 #include "a733_mapping_check.h"

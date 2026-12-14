@@ -27,7 +27,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=False)
     exe = args.output / 'os-image-radio'
     subprocess.run([CLANG, '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *SANITIZE,
-                    '-Iinclude', '-Iapps/os', '-Iapps/board', '-Iplatform/a733-smp-cached', '-Ichecks/host',
+                    '-Iinclude', '-Iapps/os', '-Iapps/os/config', '-Iplatform/a733-smp-cached', '-Ichecks/host',
                     '-I' + str(KERNEL / 'include'), 'checks/os-image-radio.c', '-o', exe],
                    cwd=ROOT, env=environment(), check=True)
     done = subprocess.run([exe], capture_output=True, text=True, env=environment())

@@ -22,7 +22,7 @@ struct a733_pmic_snapshot {
  * every legacy reader, remote/secure owner, DMA/IRQ handler and autonomous PMU
  * writer. Device mappings, PL voltage/pullups and recovery must already be
  * established. While it has issued no selector write, the provider may use
- * supervised RAM recovery under docs/a733-smp-supervised.md, retaining every
+ * supervised RAM recovery under docs/history/a733-smp-supervised-20261214.md, retaining every
  * lease until manual power removal.
  * An identity or register read does not prove these facts. This first profile
  * adopts an enabled, idle APBS1 bus: source0 detected DCXO or source4

@@ -128,7 +128,7 @@ static void rx(const uint8_t *p,unsigned n)
 {
     idle();memset(receive,0,sizeof(receive));memcpy(receive,p,n);m.card[1][4]=1;
 }
-/* The board's event-driven owner (apps/board/radio.c event_work): it polls only when the transport reports work, a
+/* The board's event-driven owner (apps/os/board-radio.c event_work): it polls only when the transport reports work, a
  * card interrupt is latched, or the transport's next deadline comes; otherwise it sleeps. The card raises its
  * interrupt while a receive record waits. Returns the owner wakes until done(), or 0 when the owner would sleep with
  * no wake left before limit ticks. */

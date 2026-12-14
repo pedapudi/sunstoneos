@@ -15,7 +15,7 @@ the mailbox coordinates execution after it starts.
 Host sanitizer checks, instruction emulation and freestanding AArch64 compilation
 pass. Core 1 reaches the physical EL3 arrival report and powers itself off before
 release. Cache coherence, per-core interrupt setup and eight-core FreeRTOS
-startup remain outstanding. The [startup record](a733-smp-supervised.md) holds
+startup remain outstanding. The [startup record](history/a733-smp-supervised-20261214.md) holds
 the physical evidence and the later interrupt-initialization failure.
 
 ## The boot owner reserves memory before starting a CPU

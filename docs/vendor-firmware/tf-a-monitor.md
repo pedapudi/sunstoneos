@@ -366,7 +366,7 @@ configured (observed, upstream `gicv3_distif_init`, `gicv3_cpuif_enable`).
 
 The distributor reports `GICD_IIDR = 0x0201643b`, GIC-600 r1p6, and each
 redistributor frame `n` reports `GICR_PWRR = n << 8` (confirmed on a board:
-[ROM interrupt-frame reads](../a733-smp-supervised.md#returning-diagnostics)).
+[ROM interrupt-frame reads](../history/a733-smp-supervised-20261214.md#returning-diagnostics)).
 
 ## CPU errata and implementation-defined registers
 

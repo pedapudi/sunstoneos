@@ -11,7 +11,7 @@
 #include "a733_rt_partition.h"
 #include "perf.h"
 #include "npu.h"
-#include "../board/application.h"
+#include "board.h"
 #include "a733_mapping_check.h"
 #include "aarch64_device_memory.h"
 #include "umem.h"

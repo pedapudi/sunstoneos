@@ -1,4 +1,4 @@
-/* Host shim of apps/board/application.h: the providers that apps/os/perf.c uses. */
+/* Host shim of apps/os/board.h: the providers that apps/os/perf.c uses. */
 #ifndef SUNSTONE_BOARD_APPLICATION_H
 #define SUNSTONE_BOARD_APPLICATION_H
 #include "a733_pmic.h"

@@ -99,7 +99,7 @@ CHECK_INPUTS = ('patches/freertos-smp-asm.patch', 'patches/freertos-mask-returns
                 'platform/a733-smp-cached/continue.S', 'kernel/scheduler', 'drivers', 'docs/driver-validation.md',
                 # the configuration chain that sets configSS_IRQ_SAVES_FP, and the builds the check discovers it in
                 'include/FreeRTOSConfig.h',
-                'apps/board/FreeRTOSConfig.h',
+                'apps/os/config/FreeRTOSConfig.h',
                 'CMakeLists.txt', 'cmake', 'tools/gate_images.py', 'tools/integration-gate.py', 'checks/fp-context.S',
                 # the application table whose init hook and main the walk excludes
                 'apps/os/application.h', 'apps/os/image-tables.c',
@@ -132,7 +132,6 @@ TASK_ONLY = {
     ('worker', APP): ((APP,), 'the cpu-gemm task entry of the CPU and NPU load application, which its init hook '
                       'creates'),
     ('worker', 'platform/a733-smp-cached/diagnostic.c'): (('platform/a733-smp-cached/diagnostic.c',), FP_TASK),
-    ('worker', 'platform/a733-smp-observe/diagnostic.c'): (('platform/a733-smp-observe/diagnostic.c',), FP_TASK),
     ('main_entry', 'a733-smp-cached-diagnostic.dir/application.c'): (
         ('a733-smp-cached-diagnostic.dir/application.c',), 'the cpu-rel-main task entry of the CPU reliability model '
         '(checks/cpu-reliability-model/application.c), which its init creates'),

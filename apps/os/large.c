@@ -9,7 +9,7 @@
 #include "os_obs_devices.h"
 #endif
 #include "sunstone_stack_callbacks.h"
-#include "../board/application.h"
+#include "board.h"
 #include "sunstone_crumb.h"
 #include "os.h"
 #include "application.h"

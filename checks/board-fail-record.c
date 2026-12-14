@@ -1,8 +1,8 @@
-/* Which failure notes reach the vector's first-failure call (apps/board/fail_record.h): the first, and one device failure after an
+/* Which failure notes reach the vector's first-failure call (apps/os/fail_record.h): the first, and one device failure after an
  * application's. Groups: 4 application, 8 NPU, 7 board. */
 #include <assert.h>
 #include <stdio.h>
-#include "../apps/board/fail_record.h"
+#include "../apps/os/fail_record.h"
 
 static atomic_uint recorded, first, second;
 static unsigned note(unsigned group) { return (unsigned)board_fail_record_wanted(&recorded, &first, &second, (uint32_t)group << 12 | 0x1e5u | 0x80000000u); }

@@ -152,7 +152,7 @@ a device, so no cache maintenance occurs.
 | Accelerator (`apps/npu-convolution/native.c`) | 3, core 0 |
 | GPU display (`apps/gpu-display/main.c`) | 2, core 0 |
 | HDMI (`apps/hdmi/main.c`) | 3, core 0 |
-| DisplayPort and G2D (`apps/board/main.c`) | 3, core 0 |
+| DisplayPort and G2D (`apps/os/main.c`) | 3, core 0 |
 
 In the accelerator image the service at priority 3 on core 0 ties with
 `gpu-service` and preempts the `gpu-compute` client (priority 2, core 0). While

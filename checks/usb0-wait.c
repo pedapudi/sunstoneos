@@ -1,5 +1,5 @@
 /* Host model of the OS USB0 owner's waits (apps/os/usb0-wait.h) around the shared service loop
- * (apps/board/usb0_service.h). Both are compiled as written.
+ * (apps/os/usb0_service.h). Both are compiled as written.
  *
  * Modeled: time; the controller's level interrupt, asserted from the moment a host collects an armed IN packet or
  * delivers an OUT packet until the next pass reads the controller; the distributor's enable bit; the owner's
@@ -67,7 +67,7 @@ static uint64_t usb0_now_us(void);
 #endif
 #define USB0_START_WAIT() usb0_wait_start()
 #define USB0_RETRY_WAIT() usb0_wait_retry()
-#include "../apps/board/usb0_service.h"
+#include "../apps/os/usb0_service.h"
 #include "../apps/os/usb0-wait.h"
 
 #define FIFO 4096u

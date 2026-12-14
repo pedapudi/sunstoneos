@@ -49,7 +49,7 @@ int a733_xhci_interrupt_begin(struct a733_xhci *x)
 int a733_xhci_interrupt_finish(struct a733_xhci *x)
 {assert(!host_critical_depth()&&x->irq_service);++finishes;x->irq_service=0;return 1;}
 #ifndef SUNSTONE_HOST_IRQ_SOURCE
-#define SUNSTONE_HOST_IRQ_SOURCE "../apps/board/host_irq.c"
+#define SUNSTONE_HOST_IRQ_SOURCE "../apps/os/host_irq.c"
 #endif
 #include SUNSTONE_HOST_IRQ_SOURCE
 static void irq_isr(void *unused){(void)unused;board_host_irq();}

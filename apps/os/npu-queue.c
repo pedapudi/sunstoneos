@@ -11,7 +11,7 @@
 #include "aarch64_device_memory.h"
 #include "a733_mapping_check.h"
 #include "sunstone_crumb.h"
-#include "../board/application.h"
+#include "board.h"
 #include "app_large.h"
 #include <string.h>
 /* The CPU's own instructions of the adapter: on the board they are the real ones; a host build of the open path (the check

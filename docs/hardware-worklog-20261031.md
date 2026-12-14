@@ -485,10 +485,10 @@ to the stated scope:
   follow it.
   The [USB observer](a733-smp-observe.md) publishes validated bounded result
   frames from the cached diagnostic. Host and instruction checks pass. Its
-  [separate launcher](a733-smp-observe-host.md) preserves received frames before
+  [separate launcher](history/a733-smp-observe-host-20261214.md) preserves received frames before
   observing ROM return. The exact offline bundle is prepared; physical USB
   timing, independent recovery and complete-image execution remain unqualified.
-  The separate [supervised observer](a733-smp-supervised.md) uses manual
+  The separate [supervised observer](history/a733-smp-supervised-20261214.md) uses manual
   reconnection and leaves the watchdog disabled. Physical attempts, including the corrected secure-priority image, produced
   no native result; scheduler execution remains unobserved. The full instruction
   model now covers Secure priority access and passes actual FreeRTOS scheduling
@@ -524,7 +524,7 @@ to the stated scope:
   and responsive ROM return. Evidence:
   `primary-interrupt-probe-20261018/physical-002/runtime/session.json`.
   Its stackless handler does not establish general context saving or scheduling.
-  The subsequent [production-handler diagnostic](a733-smp-supervised.md) passes
+  The subsequent [production-handler diagnostic](history/a733-smp-supervised-20261214.md) passes
   timer/self-interrupt delivery through the actual FreeRTOS vector and IRQ handler.
   It checks nine general registers, all 32 vector registers, FP controls and SP.
   Cached stack/nesting writes and cleaning of all 192 lines in the three owned

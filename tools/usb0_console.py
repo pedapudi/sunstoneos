@@ -15,7 +15,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 VENDOR, PRODUCT = 0x1f3a, 0xefe8
-OS_REVISION = '0100'    # apps/board/usb0_service.h USB0_BCD
+OS_REVISION = '0100'    # apps/os/usb0_service.h USB0_BCD
 OUT_ENDPOINT, IN_ENDPOINT = 0x02, 0x81
 REQUEST = struct.Struct('<BBHIQ')       # struct ss_host_request (include/sunstone_app.h)
 FRAME = struct.Struct('<8I2Q16s')        # struct ss_host_frame (include/sunstone_host.h)

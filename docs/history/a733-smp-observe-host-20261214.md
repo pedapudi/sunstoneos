@@ -6,7 +6,7 @@ result over USB before reset. Physical launch remains blocked until the
 coordinator supplies the independent recovery, protected FEL input, memory and
 platform admission evidence. Source and model checks do not qualify the board.
 
-The implementation is [the host tool](../tools/check-a733-smp-observe.py) and
+The implementation is the host tool (tools/check-a733-smp-observe.py, deleted on 2026-12-14) and
 `platform/a733-smp-observe/launch.{S,c,ld}`. The existing uncached launcher and
 host tool remain separate. The observer imports only library functions from the
 old host tool; import does not discover devices or execute its command line.

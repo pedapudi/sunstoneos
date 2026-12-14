@@ -20,7 +20,7 @@
 #include "sunstone_task_capacity.h"
 #include "cpu-return.h"
 #include "quiesce.h"
-#include "../board/application.h"
+#include "board.h"
 #include "a733_audio_leases.h"
 #include "a733_i2s_platform_native.h"
 #include "a733_dma_pool_session.h"

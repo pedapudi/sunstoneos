@@ -393,7 +393,7 @@ The modeled board predictions are in `gpu-conformance-board-launches`.
    times are recorded. The board evidence records wall time per launch and per
    slot.
 4. **1920 x 1080 launch.** `apps/gpu-render/usb.c` moves to the loop in
-   `apps/board/usb0_service.h` (13 ticks per 64 KiB); the plan then admits the
+   `apps/os/usb0_service.h` (13 ticks per 64 KiB); the plan then admits the
    launch from its updated tick parameters. Owner: the USB0 evidence channel.
 5. **255 x 129 driver case.** `checks/gpu-texture.c` gains one `gpu_render_case`
    with a 255 x 129 frame, using `result_pixel()` and the existing per-word

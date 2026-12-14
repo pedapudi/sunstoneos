@@ -35,7 +35,7 @@ FIRMWARE_SETS = [
 FIRMWARE_DIR = FIRMWARE_ROOT / FIRMWARE_SETS[0][0]
 FIRMWARE = FIRMWARE_SETS[0][1]
 SCAN_SUPERVISED_VERSION = 8
-# How far the radio runs (BOARD_RADIO_STAGE_* in apps/board/radio.h): 0 a full run (the scan), 1 enumeration, 2
+# How far the radio runs (BOARD_RADIO_STAGE_* in apps/os/radio.h): 0 a full run (the scan), 1 enumeration, 2
 # enumeration plus the chip-ID words, 3 through the firmware upload (stage 4 is removed), 5 association with the stored
 # network and the four-way handshake (unqualified CE entropy, bring-up only),
 # 6 association, then DHCP and one DNS lookup through the leased server (the same entropy), 7 the address stage for the
@@ -55,7 +55,7 @@ ENTROPY_UNQUALIFIED_OFFSET = 1862   # network_reserved[1]: 1 on the association,
 # returned at the identity stage (run 1793750775070389039-2a278fd8, port 3-1): chip word 0xfb078820, revision 7 (U03,
 # which the vendor drives with the u02 firmware set, aic_bsp_8800d80.c:676-690), not an H part, subrevision word 0x821.
 IDENTITY = {'chip_word': 0xfb078820, 'subrevision_word': 0x821}
-# Offsets of struct board_radio_profile (apps/board/radio.h) and its members.
+# Offsets of struct board_radio_profile (apps/os/radio.h) and its members.
 PROFILE = {'magic': 0, 'version': 8, 'bytes': 12, 'platform_authority': 16, 'platform_evidence': 88, 'platform': 184,
            'radio_identity': 496, 'transport': 512, 'bootstrap': 544, 'wifi': 568, 'firmware_address': 432,
            'firmware_bytes': 464, 'session_owner': 1224, 'runtime_lease_us': 1240, 'renew_margin_us': 1248,
@@ -207,7 +207,7 @@ def address_profile(raw):
     and waits 10 s; a request waits 5 s for its ACK. 12 s holds two discovers, or one discover and the request with its
     full wait. The resolve, 16 s: it waits in the network service for the lease, then sends one A query and waits up to
     the rest of its bound (at least 4 s once the lease came within 12 s). The owner's stage bound adds 1 s for the
-    offline fence (apps/board/radio.c). Each frame's transmission is bounded at 2 s and its time in the queue at 3 s.
+    offline fence (apps/os/board-radio.c). Each frame's transmission is bounded at 2 s and its time in the queue at 3 s.
     The lease cap is 10 minutes; the stage ends long before it. The data stage uses the same bounds."""
     raw[PROFILE['network_dhcp']] = 1
     struct.pack_into('<II', raw, PROFILE['address_timeout_ticks'], 12000, 600000)

@@ -309,7 +309,7 @@ The copies that a migration could replace are:
   `a733_extents_disjoint_prechecked()`.
 - Deadlines: `timely()` in `drivers/usb/a733_usb_platform.c` admits a sample
   as `a733_deadline_admit()` does and also records a failure, which would stay
-  at the call site. `later()` in `apps/board/radio.c` matches
+  at the call site. `later()` in `apps/os/board-radio.c` matches
   `a733_deadline_after_saturating()`. The table does not count samplers,
   because many are inline tests in functions with other names. Examples are
   `clock_ok()` in `drivers/uart/a733_uart.c`, `time_ok()` in

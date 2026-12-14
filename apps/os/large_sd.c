@@ -10,7 +10,7 @@
 #include "task.h"
 #include "app_region.h"
 #include "owner-memory.h"
-#include "../board/application.h"
+#include "board.h"
 #include "os.h"
 #include "a733_mmc_platform_native.h"
 #include "a733_mapping_check.h"

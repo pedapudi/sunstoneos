@@ -28,7 +28,7 @@ def build_and_run(services, output, name, fault_page, step, compiler):
     defines = DEFINES + [f'SERVICES_SOURCE="{services}"'] + (['SUNSTONE_A733_FAULT_PAGE=1'] if fault_page else [])
     binary = host_rtos.build(output, ['checks/reset-latency.c', 'runtime/deadline.c'], name, defines=defines, deadline=True,
                              includes=[ROOT / 'checks/usb-diagnostic-protocol/include',
-                                       ROOT / 'platform/a733-smp-cached', ROOT / 'apps/os', ROOT / 'apps/board'])
+                                       ROOT / 'platform/a733-smp-cached', ROOT / 'apps/os', ROOT / 'apps/os/config'])
     out = subprocess.run([str(binary), str(step)], check=True, capture_output=True, text=True,
                          env=environment()).stdout
     return [json.loads(line) for line in out.splitlines()]

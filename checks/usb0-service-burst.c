@@ -1,4 +1,4 @@
-/* Host model of the shared USB0 service loop (apps/board/usb0_service.h).
+/* Host model of the shared USB0 service loop (apps/os/usb0_service.h).
  *
  * Only TinyUSB's vendor stream, the polled controller and time are modeled:
  * 512-byte bulk packets, a 4 KiB TX FIFO and a host that collects a written IN
@@ -27,7 +27,7 @@ static _Noreturn void stop(void) { stopped = 1; longjmp(finish, 2); }
 #define USB0_SERIAL "model"
 #define USB0_LIVE() model_live
 #define USB0_PROVIDERS (&model_providers)
-#include "../apps/board/usb0_service.h"
+#include "../apps/os/usb0_service.h"
 
 #define TICK_US 1000u
 #define FIFO 4096u

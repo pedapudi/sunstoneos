@@ -10,7 +10,7 @@
 #include "sunstone_stack_callbacks.h"
 #include "a733_rt_partition.h"
 #include "application.h"
-#include "../board/application.h"
+#include "board.h"
 #include "a733_dma_pool_session.h"
 #include "device-memory.h"
 #include "dma_address_width.h"

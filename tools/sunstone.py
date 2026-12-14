@@ -28,8 +28,8 @@ DEFAULT_KEY = Path.home() / '.ssh/id_ed25519'
 # The radio firmware's bootstrap bound (OS_RADIO_BOOTSTRAP_US, apps/os/radio_profile.c). The station then has no deadline
 # of its own, so this is the budget for the network to come up, not a measured time.
 STARTUP_SECONDS = 120
-FENCE_SECONDS = 1  # Radio's ADDRESS_FENCE_BOUND_US, apps/board/radio.c.
-RADIO_CLEANUP_SECONDS = 3  # Radio's FAILURE_SHUTDOWN_BOUND_US, apps/board/radio.c.
+FENCE_SECONDS = 1  # Radio's ADDRESS_FENCE_BOUND_US, apps/os/board-radio.c.
+RADIO_CLEANUP_SECONDS = 3  # Radio's FAILURE_SHUTDOWN_BOUND_US, apps/os/board-radio.c.
 # Arm to the application's main(): EL3 startup and OS setup, 1.03 to 1.20 s measured on the 2026-11-02 runs, with margin.
 SETUP_SECONDS = 3
 REFERENCE = 'docs/designs/board-setup.md#stages'

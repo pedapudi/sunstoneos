@@ -195,8 +195,7 @@ establishes no RAM-restoration proof. The fix remains on the unmerged
 
 The host-armed `0xb1` returning profile is distinct from the existing
 four-second `0x41` launcher contracts. The latter are written by
-[the SMP launcher](../platform/a733-smp/launch.c),
-[observer launcher](../platform/a733-smp-observe/launch.c) and
+[the SMP launcher](../platform/a733-smp/launch.c) and
 [stage-2 loader](../boot/a733/stage2/loader.c).
 Their validators and [maintenance reload verifier](../platform/a733/maintenance_watchdog.c)
 require their own mode, configuration and output values. The returning image's

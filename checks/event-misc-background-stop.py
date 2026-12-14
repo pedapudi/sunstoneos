@@ -60,7 +60,7 @@ def main():
             '-ffreestanding','-fno-builtin','-mgeneral-regs-only','-include','stdint.h','-DSUNSTONE_BG_LOAD=1','-DSUNSTONE_TLBI_ISSUER=0','-DSUNSTONE_TLBI_CORE=5',
             '-DconfigUSE_APPLICATION_TASK_TAG=1','-DINCLUDE_xTaskGetCurrentTaskHandle=1',
             '-I'+str(ROOT/'platform/a733-smp-cached'),'-I'+str(ROOT/'include'),'-I'+str(ROOT/'apps/os'),
-            '-I'+str(ROOT/'apps/board'),'-I'+str(ROOT/'runtime/include'),'-Wno-unused-function',
+            '-I'+str(ROOT/'apps/os/config'),'-I'+str(ROOT/'apps/os'),'-I'+str(ROOT/'runtime/include'),'-Wno-unused-function',
             '-I'+str(a.smp_build/'freertos-smp/include'),'-I'+str(a.smp_build/'freertos-a733-smp-cached'),
             '-isystem',str(cache/'host/arm-gnu-toolchain-14.3.rel1-x86_64-aarch64-none-elf/aarch64-none-elf/include')]
         commands=[]

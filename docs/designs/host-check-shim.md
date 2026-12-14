@@ -42,7 +42,7 @@ Each converted check links the real compilation unit of the code it tests and ru
 | `reset-latency.py` | `apps/os/services.c`, `runtime/deadline.c` | `services.c` without the pending-park word |
 | `gpu-clients.py` | `drivers/gpu/gpu_queue.c`, `apps/os/gpu-share.c` | A `gpu_queue.c` with reversible close; a foreign task joining as the peer |
 | `gpu-texture-frame.py` | `drivers/gpu/pvr_gpu_service.c` compiled whole, render and texture units | Three scheduling mutants with `--verify-mutations` (burst overrun, task starvation, submission delay) |
-| `usb-host-deadline.py` | `runtime/deadline.c`, `apps/board/host_irq.c` | Burst bound raised by one; retry rounded up to 5 ms |
+| `usb-host-deadline.py` | `runtime/deadline.c`, `apps/os/host_irq.c` | Burst bound raised by one; retry rounded up to 5 ms |
 | `usb-host-ready-work.py` (and `usb-host-irq.c`) | USB host ready-work source, host IRQ source | The original wait condition; claiming a pending IRQ without masking the source |
 | `usb-keyboard-client.py` | `apps/os/client.c` compiled whole | Dropping the reader-claim test |
 | `queue-add.py` | `apps/queue-add/main.c` | Removing the stop test in the wait loop |

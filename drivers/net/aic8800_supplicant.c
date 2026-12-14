@@ -38,7 +38,7 @@ static void set_state(void *ctx,enum wpa_states state)
 }
 static enum wpa_states get_state(void *ctx){return (enum wpa_states)((struct aic8800_supplicant *)ctx)->rsn_state;}
 /* The RSN machine gives up on this association (a bad MIC, an unexpected message): the handshake failed, as with a wrong
- * passphrase. Recovery disconnects and retries (apps/board/radio.c). */
+ * passphrase. Recovery disconnects and retries (apps/os/board-radio.c). */
 static void deauth(void *ctx,u16 reason){(void)reason;aic8800_supplicant_fail(ctx);}
 static void reconnect(void *ctx){aic8800_supplicant_fail(ctx);}
 static void *network(void *ctx){return ctx;}

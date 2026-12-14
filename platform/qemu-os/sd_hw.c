@@ -18,7 +18,7 @@
 #include "qemu_os.h"
 #include "sunstone_deadline.h"
 #include "a733_platform_locks.h"
-#include "../../apps/board/application.h"
+#include "../../apps/os/board.h"
 
 #define DISK ((uint8_t *)(uintptr_t)QEMU_OS_CARD_ADDRESS)
 #define DISK_SECTORS 2048u
