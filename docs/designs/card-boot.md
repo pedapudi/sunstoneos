@@ -186,12 +186,25 @@ in place of the older one and takes the cold path.
   `tools/a733-crumbs.py` decodes it as `card_loop`.
 - If the calendar did not run, every interval would read as zero, and the third
   hang reset of a power epoch would enter FEL. That still protects the host.
+- The window is ten minutes of RTC time. On the internal RC an RTC second is
+  about 1.19 s; in the board proof below the calendar ran at 0.73 of real time,
+  so the window was about 13.7 minutes. The RTC service selects the 32.768 kHz
+  crystal at OS start when it is healthy (`apps/os/rtc.c`;
+  [RTC design](rtc-rc-alarm.md), -72 ppm), and the RTC domain keeps that
+  selection across watchdog resets. From the first boot of a power epoch, the
+  window is therefore real time. The window is not scaled for the RC.
 
 [`checks/card-fel-recovery.py`](../../checks/card-fel-recovery.py) runs the gate
 under Unicorn through loops 103, 250 and 310 s apart, midnight and the wrap,
 foreign TAG values, and the entries that must not count. A test build with
 `-DSUNSTONE_TEST_HANG_AFTER_RUNNING_S=N` hangs its supervisor N seconds after it
 writes the running value; it is the board proof's deliberately hanging image.
+
+On 3-1 (run `1797235068947722947-f69ebead`), a boot-once of a slot with that
+image (N = 5) took three OS boots 33 s apart, with one USB0 connection each,
+and then FEL at 99 s. Nothing followed. TAG read `0xb172972f` (held, with the
+first two times), and GP2 `0x0c0240b1` recorded a warm entry from WDT0. That run
+predates the selection at OS start.
 
 ## Rejected escapes
 
