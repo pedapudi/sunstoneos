@@ -82,10 +82,20 @@ static size_t stream_bank(const struct a733_dma_pool_session *s)
 {
     return DEVICE_MEMORY_PAGE+s->periods*s->period_stride;
 }
+/* The stream's part of the allocation: its banks and the RX staging period. The RAM-copy part follows it. */
+static size_t streams_bytes(const struct a733_dma_pool_session *s)
+{
+    return s->periods?s->count*stream_bank(s)+s->rx_staging_bytes:0;
+}
 static size_t allocation_bytes(const struct a733_dma_pool_session *s)
 {
-    if(s->periods)return s->count*stream_bank(s)+s->rx_staging_bytes;
-    return (size_t)s->count*DEVICE_MEMORY_PAGE*(client_data.bytes?1:3);
+    return streams_bytes(s)+(size_t)s->ram_count*DEVICE_MEMORY_PAGE*(client_data.bytes?1:3);
+}
+/* Whether [cpu, cpu+bytes) lies in one of the RAM-copy banks (descriptors, sources, destinations). */
+static int ram_range(const struct a733_dma_pool_session *s,uintptr_t cpu,size_t bytes)
+{
+    return s->ram_count&&(contains(ram_banks[0],cpu,bytes)||contains(ram_banks[1],cpu,bytes)||
+        contains(ram_banks[2],cpu,bytes));
 }
 static size_t mapping_bytes(const struct a733_dma_pool_session *s)
 {
@@ -107,12 +117,13 @@ static int parent(const struct a733_dma_pool_session *s)
         r->first==owned_record.first && r->pages==owned_record.pages &&
         r->state==DEVICE_MEMORY_DEVICE && s->count && s->count<=DMA_SERVICE_JOBS &&
         owned_extent.bytes==allocation_bytes(s) &&
-        (!s->periods || ((s->count==1 || s->count==2) && s->periods>=2 && s->periods<=A733_I2S_STREAM_PERIODS));
+        (s->periods ? (s->count==1 || s->count==2) && s->periods>=2 && s->periods<=A733_I2S_STREAM_PERIODS &&
+                      s->count+s->ram_count<=DMA_SERVICE_JOBS : s->ram_count==s->count);
 }
 static int exact_mapping(struct a733_dma_pool_session *s,const struct a733_dma_mapping *m)
 {
     if(!parent(s) || !m || (unsigned)m->access>A733_DMA_DESCRIPTORS) return 0;
-    if(!s->periods){
+    if(!s->periods || ram_range(s,(uintptr_t)m->cpu,m->bytes)){
         unsigned bank=m->access==A733_DMA_DESCRIPTORS?0:m->access==A733_DMA_READ?1:2;
         const struct device_memory_extent e=ram_banks[bank];
         uintptr_t cpu=(uintptr_t)m->cpu;
@@ -158,11 +169,9 @@ static void write_reg(void *cookie,uintptr_t address,uint32_t value)
 static void cache(void *cookie,enum a733_dma_cache operation,void *cpu,size_t bytes)
 {
     struct a733_dma_pool_session *s=cookie;worker_owner(s);
-    if(!s->periods){
+    if(!s->periods || ram_range(s,(uintptr_t)cpu,bytes)){
         uintptr_t start=(uintptr_t)cpu;
-        if(bytes!=DEVICE_MEMORY_PAGE || start%DEVICE_MEMORY_PAGE ||
-           (!contains(ram_banks[0],start,bytes) && !contains(ram_banks[1],start,bytes) &&
-            !contains(ram_banks[2],start,bytes)))fail(s);
+        if(bytes!=DEVICE_MEMORY_PAGE || start%DEVICE_MEMORY_PAGE || !ram_range(s,start,bytes))fail(s);
         a733_dma_native_operations.cache(&s->native,operation,cpu,bytes);
         return;
     }
@@ -331,13 +340,18 @@ static int initialize(struct a733_dma_pool_session *s,const struct a733_dma_pool
        !image(holders,holder_bytes,1)) return 0;
     for(unsigned i=0;i<sizeof(objects)/sizeof(objects[0]);++i)
         if(!a733_ranges_disjoint_nonempty(objects[i],sizes[i],holders,holder_bytes)) return 0;
+    /* A stream session's own channels are the service channels that are not RAM-copy channels; a RAM-only session
+     * copies on every service channel. Checked before the startup takes the handoff. */
+    const uint16_t ram_channels=stream?c->ram_channels:c->handoff->service_channels;
+    const uint16_t stream_channels=stream?(uint16_t)(c->handoff->service_channels&~ram_channels):0;
+    if((!stream && c->ram_channels) || (ram_channels&~c->handoff->service_channels)) return 0;
     if(!image((const void *)(uintptr_t)c->fatal,4,0) ||
        (c->fatal_cookie && !image(c->fatal_cookie,1,1)) ||
        !(supervised?a733_dma_startup_supervised_init(&s->startup,c->handoff,c->clock,c->registry,c->locks):
          a733_dma_startup_init(&s->startup,c->handoff,c->clock,c->registry,c->locks))) return 0;
     if(stream){
         struct a733_i2s_plan plan;
-        uint16_t channels=c->handoff->service_channels;
+        uint16_t channels=stream_channels;
         if(!image(stream,sizeof(*stream),0) || !stream->stream.cookie ||
            !image(stream->stream.cookie,sizeof(struct a733_i2s_platform),1) ||
            periods<2 || periods>A733_I2S_STREAM_PERIODS || !period_bytes || period_bytes>A733_DMA_MAX_SEGMENT_BYTES ||
@@ -354,20 +368,22 @@ static int initialize(struct a733_dma_pool_session *s,const struct a733_dma_pool
         if(stream->stream.cyclic&&stream->stream.direction==A733_I2S_RECEIVE)
             s->rx_staging_bytes=s->period_stride;
     }
-    for(unsigned ch=0;ch<A733_DMA_CHANNELS;++ch)
-        if(c->handoff->service_channels&(1u<<ch)) ++s->count;
+    s->count=(unsigned)__builtin_popcount(stream?stream_channels:ram_channels);
+    s->ram_count=(unsigned)__builtin_popcount(ram_channels);
     s->copy_bytes=c->copy_bytes;
-    const size_t bank=(size_t)s->count*DEVICE_MEMORY_PAGE;
-    if(ledger_pool && (stream ? client_data.bytes!=0 : client_data.bytes!=2*bank))return 0;
+    const size_t bank=(size_t)s->ram_count*DEVICE_MEMORY_PAGE;
+    if(ledger_pool && client_data.bytes!=2*bank)return 0;
     if(!device_memory_acquire(pool,c->handoff->allowed.owner,allocation_bytes(s),
                               &s->lease,&s->extent)) return 0;
     instance=s;owned_pool=pool;owned_lease=s->lease;owned_extent=s->extent;
     s->pool=pool;s->admitted=1;
     struct device_memory_allocation *record=device_memory_lookup(pool,s->lease);
     record->state=DEVICE_MEMORY_DEVICE;owned_record=*record;
+    /* Two windows per stream channel (descriptors, periods) and three for the RAM-copy channels. */
+    static struct dma_memory_window windows[7];
+    unsigned window_count=0,ports_count=0;
+    static struct dma_fifo_port ports[2];
     if(stream){
-        static struct dma_memory_window windows[4];
-        static struct dma_fifo_port ports[2];
         unsigned width=stream->stream.format.container_bits/8;
         for(unsigned j=0;j<s->count;++j){
             if(stream[j].stream.rx_staging||stream[j].stream.rx_staging_bytes||
@@ -383,13 +399,30 @@ static int initialize(struct a733_dma_pool_session *s,const struct a733_dma_pool
             uintptr_t base=s->extent.cpu+j*stream_bank(s);
             uint64_t physical=s->extent.physical+j*stream_bank(s);
             uintptr_t port=direction==A733_I2S_RECEIVE?A733_I2S0_RXFIFO:A733_I2S0_TXFIFO;
-            windows[2*j]=(struct dma_memory_window){base,physical,4096,DMA_MEMORY_ROLE(A733_DMA_DESCRIPTORS)};
-            windows[2*j+1]=(struct dma_memory_window){base+DEVICE_MEMORY_PAGE,physical+DEVICE_MEMORY_PAGE,periods*s->period_stride,DMA_MEMORY_ROLE(role)};
-            ports[j]=(struct dma_fifo_port){port,3,1u<<width,1u<<8,
+            windows[window_count++]=(struct dma_memory_window){base,physical,4096,DMA_MEMORY_ROLE(A733_DMA_DESCRIPTORS)};
+            windows[window_count++]=(struct dma_memory_window){base+DEVICE_MEMORY_PAGE,physical+DEVICE_MEMORY_PAGE,periods*s->period_stride,DMA_MEMORY_ROLE(role)};
+            ports[ports_count++]=(struct dma_fifo_port){port,3,1u<<width,1u<<8,
                 direction==A733_I2S_RECEIVE?A733_DMA_READ:A733_DMA_WRITE};
         }
-        if(!a733_dma_native_init(&s->native,c->handoff->controller,c->handoff->controller,
-            windows,2*s->count,ports,s->count,c->fatal,c->fatal_cookie))goto failed;
+    }
+    if(s->ram_count){
+        /* The RAM-copy banks: descriptors after the stream's part of the allocation, then the source and destination
+         * pages in the backing's data span or after the descriptors. */
+        const uintptr_t descriptors=s->extent.cpu+streams_bytes(s);
+        const uint64_t descriptors_physical=s->extent.physical+streams_bytes(s);
+        struct device_memory_extent data=client_data;
+        if(!data.bytes)data=(struct device_memory_extent){descriptors+bank,descriptors_physical+bank,2*bank};
+        ram_banks[0]=(struct device_memory_extent){descriptors,descriptors_physical,bank};
+        ram_banks[1]=(struct device_memory_extent){data.cpu,data.physical,bank};
+        ram_banks[2]=(struct device_memory_extent){data.cpu+bank,data.physical+bank,bank};
+        const enum a733_dma_access roles[]={A733_DMA_DESCRIPTORS,A733_DMA_READ,A733_DMA_WRITE};
+        for(unsigned i=0;i<3;++i)
+            windows[window_count++]=(struct dma_memory_window){ram_banks[i].cpu,ram_banks[i].physical,bank,DMA_MEMORY_ROLE(roles[i])};
+    }
+    if(!a733_dma_native_init(&s->native,c->handoff->controller,c->handoff->controller,
+        windows,window_count,ports_count?ports:NULL,ports_count,c->fatal,c->fatal_cookie))goto failed;
+    if(stream){
+        const unsigned width=stream->stream.format.container_bits/8;
         unsigned channel=0;
         for(unsigned j=0;j<s->count;++j){
             enum a733_i2s_direction direction=stream[j].stream.direction;
@@ -399,7 +432,7 @@ static int initialize(struct a733_dma_pool_session *s,const struct a733_dma_pool
             uintptr_t port=direction==A733_I2S_RECEIVE?A733_I2S0_RXFIFO:A733_I2S0_TXFIFO;
             struct a733_dma_mapping *maps=j?s->duplex_mappings:s->stream_mappings;
             struct a733_dma_segment *segments=&s->segments[j*A733_I2S_STREAM_PERIODS];
-            while(!(c->handoff->service_channels&(1u<<channel)))++channel;
+            while(!(stream_channels&(1u<<channel)))++channel;
             for(unsigned i=0;i<periods;++i){
                 const size_t offset=DEVICE_MEMORY_PAGE+i*s->period_stride;
                 uintptr_t cpu=base+offset;uint64_t bus=physical+offset;
@@ -414,29 +447,21 @@ static int initialize(struct a733_dma_pool_session *s,const struct a733_dma_pool
             if(!exact_mapping(s,&s->jobs[j].transfer.descriptors) ||
                !a733_i2s_stream_valid(&s->stream_profiles[j].stream,&s->jobs[j].transfer))goto failed;
         }
-    }else{
-        static struct dma_memory_window windows[3];
-        const enum a733_dma_access roles[]={A733_DMA_DESCRIPTORS,A733_DMA_READ,A733_DMA_WRITE};
-        struct device_memory_extent data=client_data;
-        if(!data.bytes)data=(struct device_memory_extent){s->extent.cpu+bank,s->extent.physical+bank,2*bank};
-        ram_banks[0]=(struct device_memory_extent){s->extent.cpu,s->extent.physical,bank};
-        ram_banks[1]=(struct device_memory_extent){data.cpu,data.physical,bank};
-        ram_banks[2]=(struct device_memory_extent){data.cpu+bank,data.physical+bank,bank};
-        for(unsigned i=0;i<3;++i)
-            windows[i]=(struct dma_memory_window){ram_banks[i].cpu,ram_banks[i].physical,bank,DMA_MEMORY_ROLE(roles[i])};
-        if(!a733_dma_native_init(&s->native,c->handoff->controller,c->handoff->controller,
-            windows,3,NULL,0,c->fatal,c->fatal_cookie)) goto failed;
-        unsigned job=0;
-        for(unsigned ch=0;ch<A733_DMA_CHANNELS;++ch) if(c->handoff->service_channels&(1u<<ch)) {
-            size_t off=job*4096u;
+    }
+    {
+        /* The RAM-copy jobs follow the stream's, one per RAM-copy channel. */
+        const unsigned first=stream?s->count:0;
+        unsigned job=first;
+        for(unsigned ch=0;ch<A733_DMA_CHANNELS;++ch) if(ram_channels&(1u<<ch)) {
+            size_t off=(job-first)*4096u;
             uintptr_t desc=ram_banks[0].cpu+off,src=ram_banks[1].cpu+off,dst=ram_banks[2].cpu+off;
             uint64_t physical=ram_banks[0].physical+off,read=ram_banks[1].physical+off,write=ram_banks[2].physical+off;
-            s->segments[job]=(struct a733_dma_segment){{read,0,4,8},{write,0,4,8},s->copy_bytes};
+            s->ram_segments[job-first]=(struct a733_dma_segment){{read,0,4,8},{write,0,4,8},s->copy_bytes};
             s->mappings[job][0]=(struct a733_dma_mapping){(void *)src,read,4096,A733_DMA_READ};
             s->mappings[job][1]=(struct a733_dma_mapping){(void *)dst,write,4096,A733_DMA_WRITE};
             s->jobs[job]=(struct dma_service_job){.kind=DMA_SERVICE_RAM,.channel=ch,
                 .transfer={{(void *)desc,physical,4096,A733_DMA_DESCRIPTORS},
-                           &s->segments[job],1,s->mappings[job],2}};
+                           &s->ram_segments[job-first],1,s->mappings[job],2}};
             if(!exact_mapping(s,&s->jobs[job].transfer.descriptors) ||
                !exact_mapping(s,&s->mappings[job][0]) || !exact_mapping(s,&s->mappings[job][1])) goto failed;
             ++job;
@@ -480,7 +505,7 @@ static int initialize(struct a733_dma_pool_session *s,const struct a733_dma_pool
     SS_STACK_TABLE(a733_dma_operations.validate_mapping, operations, validate_mapping);
     SS_STACK_TABLE(a733_dma_operations.validate_fifo, operations, validate_fifo);
     if(!dma_service_init_deferred(&s->service,&operations,s,c->handoff->controller,
-        c->handoff->service_channels,c->drain_ticks,s->jobs,s->count,protected,protected_count,
+        c->handoff->service_channels,c->drain_ticks,s->jobs,(stream?s->count:0)+s->ram_count,protected,protected_count,
         c->priority,c->affinity,&activation)) goto failed;
     atomic_store_explicit(&s->state,A733_DMA_POOL_WAITING,memory_order_release);
     return 1;
@@ -492,6 +517,8 @@ failed:
 
 int a733_dma_pool_session_init(struct a733_dma_pool_session *s,const struct a733_dma_pool_config *c)
 {return initialize(s,c,NULL,0,0,0);}
+int a733_dma_pool_session_supervised_init(struct a733_dma_pool_session *s,const struct a733_dma_pool_config *c)
+{return initialize(s,c,NULL,0,0,1);}
 int a733_dma_pool_session_stream_init(struct a733_dma_pool_session *s,const struct a733_dma_pool_config *c,
     const struct dma_service_i2s_stream_profile *profile,unsigned periods,unsigned bytes)
 {return profile?initialize(s,c,profile,periods,bytes,0):0;}

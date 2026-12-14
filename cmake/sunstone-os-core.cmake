@@ -6,7 +6,6 @@ option(SUNSTONE_A733_OS_SD_WRITE "OS image whose SD0 owner task writes the card 
 option(SUNSTONE_A733_OS_SD_SDR104_200 "Use 200 MHz SDR104 at 1.8 V on SMHC0" ON)
 option(SUNSTONE_A733_OS_USB_CLASSES "OS input, serial and camera host services" OFF)
 option(SUNSTONE_A733_OS_USB_JPEG "OS camera MJPEG hardware decoder" OFF)
-option(SUNSTONE_A733_OS_DMA "Adopted DMA0 RAM-copy service with normal retirement" OFF)
 option(SUNSTONE_SSH_PROFILE "The SSH service's time per stage and its stats command (apps/os/ssh.c struct conn_stats)" OFF)
 option(SUNSTONE_MICROPYTHON "Embed MicroPython in the SSH service" ON)
 option(SUNSTONE_SYSINFO_NO_RT_TASK_TIME "Omit per-task CPU time on cores 1-7 while retaining task inventory and IRQ accounting" ON)
@@ -66,10 +65,9 @@ if(NOT SUNSTONE_A733_OS AND NOT SUNSTONE_A733_OS_CORE AND NOT SUNSTONE_A733_OS_H
   return()
 endif()
 include_guard(GLOBAL)
-# Every OS image links the returning lifetime and selects it at run time from the contract magic. A service whose
-# retirement is qualified only for that lifetime (the RAM-copy DMA service) and the GPU qualification builds make an
-# image that admits the returning lifetime alone (SUNSTONE_A733_OS_RETURN_ONLY). The radio owner's quiesce is registered
-# in every lifetime, and the one stop routine steps it in each, so the radio admits every lifetime.
+# Every OS image links the returning lifetime and selects it at run time from the contract magic. The GPU qualification
+# builds make an image that admits the returning lifetime alone (SUNSTONE_A733_OS_RETURN_ONLY). The radio owner's
+# quiesce is registered in every lifetime, and the one stop routine steps it in each, so the radio admits every lifetime.
 set(os_return_only OFF)
 set(os_usb_failure_test OFF)
 set(os_usb_return OFF)
@@ -79,9 +77,8 @@ set(os_usb_return OFF)
 # lifetime.
 if(SUNSTONE_APPLICATION STREQUAL "usb-empty-fail" OR SUNSTONE_APPLICATION STREQUAL "usb-webcam" OR
    SUNSTONE_APPLICATION STREQUAL "usbserial-probe" OR SUNSTONE_APPLICATION STREQUAL "esp-flash")
-  if(NOT SUNSTONE_A733_OS_USB_CLASSES OR SUNSTONE_A733_OS_USB_JPEG OR SUNSTONE_A733_OS_SD_WRITE OR
-     SUNSTONE_A733_OS_DMA)
-    message(FATAL_ERROR "${SUNSTONE_APPLICATION} requires USB classes without JPEG, SD writes or DMA")
+  if(NOT SUNSTONE_A733_OS_USB_CLASSES OR SUNSTONE_A733_OS_USB_JPEG OR SUNSTONE_A733_OS_SD_WRITE)
+    message(FATAL_ERROR "${SUNSTONE_APPLICATION} requires USB classes without JPEG or SD writes")
   endif()
   if(SUNSTONE_APPLICATION STREQUAL "usb-empty-fail")
     set(os_usb_failure_test ON)
@@ -89,7 +86,7 @@ if(SUNSTONE_APPLICATION STREQUAL "usb-empty-fail" OR SUNSTONE_APPLICATION STREQU
   set(os_usb_return ON)
   set(os_return_only ON)
 endif()
-if(SUNSTONE_A733_OS_DMA OR SUNSTONE_A733_OS_GPU_RECOVERY_TEST OR SUNSTONE_A733_OS_GPU_BISECT)
+if(SUNSTONE_A733_OS_GPU_RECOVERY_TEST OR SUNSTONE_A733_OS_GPU_BISECT)
   set(os_return_only ON)
 endif()
 if(SUNSTONE_A733_OS_GPU_RECOVERY_TEST AND
@@ -102,9 +99,6 @@ if(SUNSTONE_A733_OS_USB_CLASSES AND os_return_only AND NOT os_usb_return)
 endif()
 if(SUNSTONE_A733_OS_USB_CLASSES AND NOT SUNSTONE_BOARD_USB2_IRQ)
   message(FATAL_ERROR "USB class services require SUNSTONE_BOARD_USB2_IRQ=ON")
-endif()
-if(SUNSTONE_A733_OS_USB_JPEG AND SUNSTONE_A733_OS_GPU_LINEAR)
-  message(FATAL_ERROR "USB JPEG owns runtime NC allocation; other device owners need allocator serialization")
 endif()
 if(SUNSTONE_A733_OS_USB_JPEG AND NOT SUNSTONE_A733_OS_USB_CLASSES)
   message(FATAL_ERROR "USB JPEG requires USB class services")
@@ -328,16 +322,10 @@ list(APPEND os_generated "${os_build}/main.c")
 # supervised ones.
 list(REMOVE_ITEM os_sources "${os_root}/apps/board/radio_profile.c")
 list(APPEND os_added apps/os/radio_profile.c apps/os/radio_profile_supervised.c)
-if(SUNSTONE_A733_OS_DMA)
-  list(APPEND os_added apps/os/dma.c platform/a733/dma_pool_session.c platform/a733/dma_startup.c
-    platform/a733/dma_native.c drivers/dma/dma_memory.c drivers/dma/a733_dma.c drivers/dma/a733_dma_controller.c
-    drivers/dma/a733_dma_platform.c drivers/dma/a733_dma_platform_native.c drivers/dma/dma_service.c
-    drivers/dma/dma_service_i2s.c drivers/dma/dma_service_i2s_stream.c drivers/audio/a733_i2s.c
-    drivers/audio/a733_i2s_stream.c drivers/audio/dma_service_i2s_irq.c)
-endif()
-# The I2S capture service is in every image, and a session grants it (docs/designs/one-os-image.md). Its sources are
-# the I2S image's receive composition (cmake/a733-i2s-application.cmake).
-list(APPEND os_added apps/os/audio.c platform/a733/dma_pool_session.c platform/a733/dma_startup.c
+# The I2S capture service and the RAM-copy service are in every image, and a session grants each (docs/designs/
+# one-os-image.md). They share DMA0's one owner (apps/os/dma.c). The sources are the I2S image's receive composition
+# (cmake/a733-i2s-application.cmake).
+list(APPEND os_added apps/os/audio.c apps/os/dma.c platform/a733/dma_pool_session.c platform/a733/dma_startup.c
     platform/a733/dma_native.c drivers/dma/dma_memory.c drivers/dma/a733_dma.c drivers/dma/a733_dma_controller.c
     drivers/dma/a733_dma_platform.c drivers/dma/a733_dma_platform_native.c drivers/dma/dma_service.c
     drivers/dma/dma_service_i2s.c drivers/dma/dma_service_i2s_stream.c drivers/audio/a733_i2s.c
@@ -938,9 +926,6 @@ if(NOT SUNSTONE_TLBI_ISSUER STREQUAL "")
 endif()
 if(SUNSTONE_A733_OS_SD_WRITE)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_OS_SD_WRITE=1)
-endif()
-if(SUNSTONE_A733_OS_DMA)
-  target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_OS_DMA=1)
 endif()
 # Every function of the OS, its device objects and the application starts on a 16-byte boundary. Otherwise a function's
 # address modulo 8 depends on the size of all code linked before it, so an unrelated OS change can move an application's

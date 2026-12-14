@@ -1,6 +1,6 @@
 # The same arithmetic runs as a CPU control when the application is built without its graph.
-if(SUNSTONE_A733_OS_DMA OR SUNSTONE_A733_OS_USB_CLASSES)
-  message(FATAL_ERROR "The CPU/NPU diagnostic requires an OS image without the DMA and USB class services")
+if(SUNSTONE_A733_OS_USB_CLASSES)
+  message(FATAL_ERROR "The CPU/NPU diagnostic requires an OS image without the USB class services")
 endif()
 set(cpu_npu_sources "${CMAKE_CURRENT_LIST_DIR}/../main.c" "${CMAKE_CURRENT_LIST_DIR}/../platform-puts.c")
 # Neither the OS image nor the application links the graph or the input: the runner uploads them as the session's two inputs,

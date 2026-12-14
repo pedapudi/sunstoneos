@@ -26,8 +26,8 @@ qualification condition; normal ownership retention and drain checks still run.
 
 The coordinator includes [the application registration](cmake/application.cmake)
 from the `dma-events` branch of `cmake/a733-os.cmake`. Select
-`SUNSTONE_A733_OS=ON`, `SUNSTONE_A733_OS_DMA=ON` and
-`SUNSTONE_APPLICATION=dma-events`; build `sunstone-a733-os-dma-events`.
+`SUNSTONE_A733_OS=ON` and
+`SUNSTONE_APPLICATION=dma-events`; every OS image links the RAM-copy service; build `sunstone-a733-os-dma-events`.
 A session needs the typed 160-byte DMA record and actual
 DMA0 handoff, access and recovery authority. The required facts are in
 [the pool contract](../../docs/dma-pool-session.md); the application cannot

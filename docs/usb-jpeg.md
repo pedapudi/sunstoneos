@@ -22,8 +22,10 @@ status and IOMMU checks. COPIED authorizes that private output; it establishes n
 DMA drain. Input, output mappings, power, clocks and allocator leases remain
 reserved after success and failure until whole-board power removal. Failure never
 retries setup or resets the decoder. The USB frame lease must remain immutable
-through the synchronous input gather. Allocation must be serialized with other
-users of the uncached pool; the pool has no internal lock.
+through the synchronous input gather. Its allocations from the uncached pool
+are serialized with every other user's by the pool's own lock: acquire, release
+and retain run inside the kernel critical section, which serializes every core
+(`include/device_memory_pool.h`, `include/a733_memory_critical.h`).
 
 The standalone JPEG image and the OS consumer share
 `apps/jpeg/native-shared.h`. This preserves the existing source-backed platform

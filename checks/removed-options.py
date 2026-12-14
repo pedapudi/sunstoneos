@@ -50,6 +50,8 @@ REMOVED = {
     'SUNSTONE_A733_OS_CLASSIC_PROFILES': 'every OS image links the Bluetooth Classic profiles with the controller service; '
                                          'the application\'s Classic declaration selects them',
     'SUNSTONE_A733_OS_GPU': 'every OS image links the GPU queue; the session\'s gpu device grants it',
+    'SUNSTONE_A733_OS_DMA': 'every OS image links the RAM-copy service; the session\'s DMA record grants it '
+                            '(os_granted(OS_GRANT_DMA))',
 }
 # Uses that stay on purpose: (tree-relative path, option) -> reason.
 ALLOWED = {

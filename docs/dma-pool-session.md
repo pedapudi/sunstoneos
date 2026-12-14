@@ -310,7 +310,12 @@ The RAM-copy profile uses finite RAM transfers on DMA0. The I2S constructors,
 period rings with the same service owner: for each direction one descriptor page
 and two to eight period pages, each admitted only for its own memory role and
 the matching FIFO route. A duplex profile registers one such bank per direction
-on two channels. The same catalogue serves finite and hardware-linked cyclic
+on two channels. A stream session's `ram_channels` add RAM-copy jobs on further
+service channels after the stream's: one descriptor page each after the stream's
+allocation, and a source and a destination page each in the backing's data
+span. The stream and the copies then share one worker and DMA0's one interrupt
+line, which the OS uses when a session grants both (apps/os/audio.c, dma.c).
+The same catalogue serves finite and hardware-linked cyclic
 stream profiles, and the controller implements cyclic transmit and receive. The
 I2S stream driver disables its DMA requests before any DMA drain. DMA1,
 interrupts, IOMMU operation and wider peripheral modes remain part of the

@@ -205,15 +205,11 @@ const struct a733_irq_route a733_irq_routes[] = {
      * (apps/os/ce.c) runs on core 0, where a733_ce_events_begin requires the route. Secure INTID 201 stays
      * permanently masked. */
     {200,0,0xd8,os_ce_irq},
-    /* DMA0's one line: in an image with the RAM-copy service the handler of whichever of the two the session granted.
-     * The I2S stream owns the line in resident images and in the returning audio fixture. The hardware-facts
-     * probe takes the line itself. */
+    /* DMA0's one line, to the pool's owner: the I2S stream's when the session grants it, which then also serves the
+     * RAM-copy channels, the RAM-copy service's otherwise (os_dma0_irq). The hardware-facts probe takes the line
+     * itself. */
 #ifndef SUNSTONE_A733_HW_FACTS
-#ifdef SUNSTONE_A733_OS_DMA
     {143,0,0xd8,os_dma0_irq},
-#elif defined(SUNSTONE_IMAGE_RESIDENT) || defined(SUNSTONE_A733_OS_AUDIO_RETURN)
-    {143,0,0xd8,os_audio_irq},
-#endif
 #endif
     /* The GPU (GIC_SPI 63) on the service core, where os_gpu_queue_start_entry runs its worker. */
     {95,A733_SMP_SERVICE_CORE,0xd8,os_gpu_queue_irq},

@@ -191,9 +191,6 @@ def devices_for(devices, symbols, names, device_profile=None):
     return granted
 
 
-# Services whose records the facts do not pin, refused when the image links them. Every image links the I2S service and
-# the radio station; a session grants them only with the audio-i2s or radio device, which devices_for leaves out or refuses.
-UNSUPPORTED = {'os_dma_profile': 'DMA service record and its physical authority'}
 
 
 def quiesce_actors(plan):
@@ -401,10 +398,6 @@ def describe(image, npu=None, host=None, clock_grant=False, perf=None, device_pr
     if info['application'] is None:
         raise SessionError('image: %s has no application, so it is not a typed-session OS image' % image)
     symbols, elf = read_symbols(image)
-    for name, what in UNSUPPORTED.items():
-        if name in symbols:
-            raise SessionError('services: the image links %s (symbol %s), and tools/session-facts.json pins no facts for its %s'
-                               % (name.split('_')[1], name, what))
     if 'ss_result_record' not in symbols or 'os_cpu_return_watchdog' not in symbols:
         raise SessionError('image: %s is not a returning OS image (no ss_result_record or os_cpu_return_watchdog)' % image)
     names = host.abi.DEVICES
