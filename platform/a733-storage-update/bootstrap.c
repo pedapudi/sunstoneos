@@ -117,7 +117,6 @@ int a733_storage_native_start(const struct a733_storage_native_boot *b,struct a7
     atomic_init(&n->transport.connected,0);atomic_init(&n->transport.lost,0);
     for(unsigned i=0;i<4;++i)atomic_init(&n->transport.accepted_hash[i],0);
     struct a733_native_usb_config providers={.identity=b->identity,.pmic=b->pmic,.pins=b->pins,.usb=b->usb};
-    memcpy(providers.usb_supply_uv,b->usb_supply_uv,sizeof(providers.usb_supply_uv));
     /* USB0 and SD host supplies. */
     static struct a733_rail_holder rail_holders[2];
     /* PMIC, USB0 and SD host. */

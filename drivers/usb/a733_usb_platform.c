@@ -11,7 +11,7 @@ enum { ACQUIRE, AUTHORIZE, BASELINE, REF_OFF, REF_SELECT, REF_ENABLE, WAIT_REF,
     DEVICE_RESET, DEVICE_GATE, WAIT_DEVICE, CORE_CHECK, PHY_CONTROL, PHY_RESET,
     ROUTE, TUNE, FORCE_DEVICE, VERIFY, PUBLISH, COMPLETE, FAULTED, ROM_CHECK, ROM_MASK, ROM_DISCONNECT, ROM_WAIT_DISCONNECT,
     ROM_RESET_ASSERT, ROM_WAIT_RESET, ROM_RESET_RELEASE, ROM_WAIT_RELEASE, ROM_CORE_CHECK,
-    ROM_WAIT_SOFTCONN };
+    ROM_WAIT_SOFTCONN, BLOCK_RESET, WAIT_BLOCK_RESET }; /* The block reset precedes BASELINE; numbered last. */
 static const uint32_t fabric_offsets[]={0x500,0x580,0x588};
 static const uint32_t fabric_masks[]={0x0300001f,0x8700001f,0x8700001f};
 static const unsigned parent_mhz[3][8]={
@@ -269,7 +269,7 @@ enum a733_usb_platform_result a733_usb_platform_poll(struct a733_usb_platform *p
         int r=SS_STACK_CALL(a733_usb_platform_ops.authorize, p->ops.authorize)(p->cookie,&p->config,&p->token);
         if(r!=0&&r!=1){record(p,A733_USB_FAILURE_AUTHORITY,0,0,0,0,0,r);return failed(p);}
         if(!timely(p))return failed(p);
-        if (r) p->stage=BASELINE;
+        if (r) p->stage=p->config.cold_reference==A733_USB_ROM_DEVICE?BASELINE:BLOCK_RESET;
         return finish(p,A733_USB_PLATFORM_PENDING);
     }
     if (p->stage==PUBLISH) {
@@ -284,10 +284,10 @@ enum a733_usb_platform_result a733_usb_platform_poll(struct a733_usb_platform *p
         if (!timely(p)) return failed(p);
         p->stage=COMPLETE;return finish(p,A733_USB_PLATFORM_PREPARED);
     }
-    if (p->stage==WAIT_REF || p->stage==WAIT_DEVICE ||
+    if (p->stage==WAIT_BLOCK_RESET || p->stage==WAIT_REF || p->stage==WAIT_DEVICE ||
         p->stage==ROM_WAIT_DISCONNECT || p->stage==ROM_WAIT_RESET || p->stage==ROM_WAIT_RELEASE) {
         if (p->last_now<p->wait_until) return finish(p,A733_USB_PLATFORM_PENDING);
-        ++p->stage;return finish(p,A733_USB_PLATFORM_PENDING);
+        p->stage=p->stage==WAIT_BLOCK_RESET?BASELINE:p->stage+1;return finish(p,A733_USB_PLATFORM_PENDING);
     }
     int entered=SS_STACK_CALL(a733_usb_platform_ops.enter, p->ops.enter)(p->cookie,p->config.deadline_us);
     if (entered!=0) p->held=1;
@@ -299,6 +299,16 @@ enum a733_usb_platform_result a733_usb_platform_poll(struct a733_usb_platform *p
     if (!timely(p)) return failed(p);
     int ok=0;unsigned clear=0,next=p->stage+1;
     switch (p->stage) {
+    /* Whatever the boot left (the ROM's FEL device, a card boot's cold block, a stopped OS), the start puts USB0 in
+     * its reset state and runs the documented init from there: PHY reset and USB0 clock gate (CCU+0x1300 bits 30,
+     * 31), then the device, EHCI and OHCI resets and bus gates (CCU+0x1304), cleared. The 1 ms hold is the reset
+     * interval of the physically exercised drivers/usb/a733_usb.c sequence. */
+    case BLOCK_RESET:{
+        static const uint32_t found[5]={0x1300,0x1304,0x1308,0x130c,0x1340};
+        ok=1;for(unsigned i=0;ok&&i<5;++i)ok=rd(p,CCU+found[i],&p->found[i]);
+        ok=ok&&update(p,CCU+0x1304,0x01110000,0,0)&&update(p,CCU+0x1304,0x111,0,0)&&
+            update(p,CCU+0x1300,0xc0000000u,0,0)&&wait_start(p,1000);
+        break;}
     case BASELINE:ok=stable(p)&&(p->config.cold_reference==A733_USB_ROM_DEVICE?rom_baseline(p):cold(p));break;
     case ROM_CHECK:ok=rom_baseline(p)&&rom_pio(p);break;
     case ROM_MASK:ok=rom_pio(p)&&update(p,USB+0x48,UINT32_MAX,0,0)&&

@@ -86,6 +86,9 @@ struct a733_usb_platform {
     uint64_t last_now, wait_until;
     a733_clock_mask_t shared, exclusive;
     uint32_t reference; /* Admitted gate/selector; retained through verification. */
+    /* CCU+0x1300, 0x1304, 0x1308, 0x130c and 0x1340 as the start found them, before the USB0 block reset: a
+     * diagnostic of what the boot handed over (a card boot, a FEL launch or a watchdog reset). */
+    uint32_t found[5];
     unsigned parent_mhz[3], stage, step, initialized, fault, held, wrote;
     struct a733_usb_failure failure;
     uintptr_t last_address;
