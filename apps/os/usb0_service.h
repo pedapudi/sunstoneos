@@ -12,7 +12,7 @@
  * and retention policy. The header supplies the descriptors, the TinyUSB
  * platform hooks, provider startup and usb0_service_run().
  *
- * Include it only from images whose build identity hashes the apps/board
+ * Include it only from images whose build identity hashes the apps/os
  * headers (board_inputs and the board single-core glob); in any other image a
  * change here would not change the build ID.
  *

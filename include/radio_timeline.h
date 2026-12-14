@@ -66,7 +66,7 @@ enum radio_timeline_kind {
     RADIO_TL_LOAD_IP,    /* unused: kept so that the later kinds keep their numbers */
     RADIO_TL_LOAD_PASS,  /* a the phase, b the kind of owner pass (enum radio_timeline_pass), us their microseconds */
     RADIO_TL_LOAD_PASSES,/* a the phase, b the kind of owner pass, us how many */
-    /* The HTTP exchange's download, kept in the list only (apps/board/radio.c data_received): every 100 ms from the
+    /* The HTTP exchange's download, kept in the list only (apps/os/board-radio.c data_received): every 100 ms from the
      * first response byte, b the milliseconds since it and us not a time but the body bytes received by then. */
     RADIO_TL_DATA_BYTES,
     /* The network task's TCP counts when a phase ends (struct aic8800_tcp_trace in aic8800_tcp_trace.h), kept in the
@@ -74,13 +74,13 @@ enum radio_timeline_kind {
      * a = AIC8800_TCP_COUNTS is the exchange connection's pacing waits since it opened (struct stcp_info). */
     RADIO_TL_TCP_COUNT,
     /* The network task's receive reordering when a phase ends (network/reorder.h, include/aic8800_netdev.h), kept in
-     * the list only: a the count (apps/board/radio.c reorder_counts), b the phase that ended, us its value since the
+     * the list only: a the count (apps/os/board-radio.c reorder_counts), b the phase that ended, us its value since the
      * network started. */
     RADIO_TL_REORDER_COUNT,
     /* The diagnostic profile build's regions so far when a phase ends (include/a733_radio_profile.h), kept in the list
      * only: a the region (plus 128 for its count), b the phase that ended, us its microseconds or count. */
     RADIO_TL_PROFILE,
-    /* The network task's download sampled every 100 ms by the owner (apps/board/radio.c sample_follow), kept in the list
+    /* The network task's download sampled every 100 ms by the owner (apps/os/board-radio.c sample_follow), kept in the list
      * only: a the measure, b the milliseconds since the download phase began, us its value over the interval. */
     RADIO_TL_SAMPLE,
     RADIO_TL_KINDS
@@ -101,7 +101,7 @@ struct radio_timeline_passes { uint64_t us[RADIO_PASS_KINDS]; uint32_t n[RADIO_P
 /* Ring slots not trusted when copying, for a writer that claimed one but has not finished writing it. */
 #define RADIO_TIMELINE_MARGIN 64u
 #define RADIO_TIMELINE_NO_CUT 0xffffu
-/* Echoes. The phase whose echoes are followed: the current-flow uploads (apps/board/radio.c, the phase of every upload
+/* Echoes. The phase whose echoes are followed: the current-flow uploads (apps/os/board-radio.c, the phase of every upload
  * after the reference one). An echo window spans the echo's time on the board, 100 to 200 ms in run
  * 1796853912497247831-22d6c99a, at about 35,000 events a second: up to 7,000 events. The list holds 6 events per echo
  * (RX, TAKE, REPLY, WRITE, SENT, and room for one repeat) at the peer's 100 echoes a second (tools/lan_peer.py

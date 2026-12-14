@@ -20,7 +20,7 @@ def main():
     # The fixture skips os.h; it takes the no-deadline value from it.
     far = next(l for l in (ROOT / 'apps/os/os.h').read_text().splitlines() if l.startswith('#define OS_NO_DEADLINE_US '))
     (out / 'os-limits.h').write_text('#include <stdint.h>\n' + far + '\n')
-    includes = [out, ROOT / 'apps/os', ROOT / 'apps/board']
+    includes = [out, ROOT / 'apps/os', ROOT / 'apps/os/config']
     def build(name, client=None, quiet=False):
         defs = defines + (['KEYBOARD_CLIENT_SOURCE="%s"' % client] if client else [])
         return host_rtos.build(out, ['checks/usb-keyboard-client.c', 'apps/os/quiesce.c', 'runtime/deadline.c'], name, defines=defs, includes=includes,

@@ -48,7 +48,7 @@ def main():
 
     common = [args.cc, '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
               '-fsanitize=address,undefined', '-ffunction-sections', '-fdata-sections']
-    os_flags = [ '-Wno-unused-function', '-Iapps/board',
+    os_flags = [ '-Wno-unused-function', '-Iapps/os/config', '-Iapps/os',
                 '-Iplatform/a733-smp-cached', '-Inetwork/include',
                 '-I' + str(args.freertos / 'include'),
                 '-I' + str(args.freertos / 'portable/GCC/ARM_CR82')]

@@ -16,7 +16,7 @@ enum aic8800_tcp_count { AIC8800_TCP_SEGMENTS, AIC8800_TCP_OUT_OF_ORDER, AIC8800
     AIC8800_TCP_RANGES_FULL, AIC8800_TCP_ACKS, AIC8800_TCP_WINDOW_MIN, AIC8800_TCP_WINDOW_LAST, AIC8800_TCP_WINDOW_SCALE,
     AIC8800_TCP_COUNTS };
 #define AIC8800_TCP_RANGES 16u
-/* Measures of the connection over an interval, which the image's sampler takes and clears (apps/board/radio.c
+/* Measures of the connection over an interval, which the image's sampler takes and clears (apps/os/board-radio.c
  * sample_follow); times in microseconds, kept only when the callers give a time (the device does).
  * SEGMENTS: data segments received. ACKS: pure acknowledgements written. ACK_DELAY: from the oldest data segment an
  * acknowledgement covers reaching the stack to the acknowledgement's write. ACKED: the bytes each newly acknowledges.

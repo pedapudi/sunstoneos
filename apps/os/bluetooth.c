@@ -35,7 +35,7 @@
 #include "application.h"
 #include "owner-memory.h"
 #include "quiesce.h"
-#include "../board/application.h"
+#include "board.h"
 #include "a733_uart.h"
 #include "a733_uart_bus.h"
 #include "a733_clock_reference.h"

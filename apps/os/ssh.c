@@ -26,7 +26,7 @@
 #include "console.h"
 #include "sunstone_log.h"
 #include "sunstone_board_name.h"
-#include "../board/identity.h"
+#include "identity.h"
 #include "cpu-return.h"
 #ifdef SUNSTONE_MICROPYTHON
 #include "python-service.h"

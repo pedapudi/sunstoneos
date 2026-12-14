@@ -7,7 +7,7 @@
 #include "os.h"
 #include "sunstone_stack_callbacks.h"
 #include "cpu-return.h"
-#include "../board/application.h"
+#include "board.h"
 #include "application.h"
 #include "boot.h"
 #include "owner-memory.h"

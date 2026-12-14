@@ -16,7 +16,7 @@ import result_cache
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['apps/radio-scan/main.c', 'apps/os/radio_scan.c',
                 'apps/os/application.c', 'include/sunstone_app.h', 'runtime/deadline.c',
-                'apps/board/radio.h', 'checks/event-radio-scan.c', 'checks/event-radio-scan.py', 'checks/result_cache.py']
+                'apps/os/radio.h', 'checks/event-radio-scan.c', 'checks/event-radio-scan.py', 'checks/result_cache.py']
 GATE_RUNS = [['--output', '{output}']]
 
 
@@ -41,7 +41,7 @@ def main():
     app = (ROOT/'apps/radio-scan/main.c').read_text()
     producer = (ROOT/'apps/os/radio_scan.c').read_text()
     runtime = (ROOT/'apps/os/application.c').read_text()
-    board = (ROOT/'apps/board/radio.h').read_text()
+    board = (ROOT/'apps/os/radio.h').read_text()
     enum = board[board.index('enum board_radio_result {'):]
     enum = enum[:enum.index('};')+2]
     declarations = producer[producer.index('enum { RUNNING'):producer.index('static unsigned published;')]

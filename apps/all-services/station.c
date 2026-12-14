@@ -11,7 +11,7 @@
  * takes the round trip from the send time it carried. */
 #include <sunstone_stack_callbacks.h>
 #include "station.h"
-#include "../board/radio.h"
+#include "../os/radio.h"
 #include "../os/application.h"
 #include "sunstone_deadline.h"
 #include "../../network/sockring.h"

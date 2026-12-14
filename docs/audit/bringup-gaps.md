@@ -100,7 +100,7 @@ and NPU. Three mechanisms prevent combination:
   different devices cannot be combined into one handler.
 - The board composition exposes one link-time application hook,
   `board_application_start` in
-  [application.h](../../apps/board/application.h). Twenty-three files define it,
+  [application.h](../../apps/os/board.h). Twenty-three files define it,
   so any two board applications produce duplicate symbols.
 - Eleven images, including I2S, HDMI, camera, GPU render and NPU runtime,
   define their own `a733_smp_diagnostic_start` and never use the board

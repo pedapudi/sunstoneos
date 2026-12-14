@@ -32,7 +32,7 @@ moves the board's Wi-Fi network onto [the SunstoneOS TCP](../network-tcp.md); ev
   side wakes it when the flag is set. [Network API](../../network/net.h) · [Build placement](../../cmake/service-mask.cmake)
 - **What a server needed, and now has.** The task woke one client task for every socket, and sockets were opened only
   by the radio owner on a request word from that one client, which connects and never listens
-  (`apps/board/radio.c` `owner_serve`). Three additions serve an OS service ([section 2](#2-layers-and-placement)): a
+  (`apps/os/board-radio.c` `owner_serve`). Three additions serve an OS service ([section 2](#2-layers-and-placement)): a
   socket names the task its wake goes to (`net_sock_set_app`, `network/net.h`), the radio owner performs an OS
   service's calls (`struct sunstone_net_call`, `include/sunstone_net.h`), and the radio's serve stage keeps the
   network up after its address stage. The application socket interface is still stage 4 of
@@ -124,7 +124,7 @@ must not be used for keys.
   shell history and the optional MicroPython service. [SSH service declaration](../../include/sunstone_ssh.h)
 - **Network calls.** The network task belongs to the radio owner, so the service asks the owner for a listening
   socket, each accept and each close, and for TRNG bytes, with a `struct sunstone_net_call` that it posts onto a
-  lock-free list and the owner performs at its next pass (`apps/board/radio.c` `owner_calls`). The listener and its
+  lock-free list and the owner performs at its next pass (`apps/os/board-radio.c` `owner_calls`). The listener and its
   connections wake the service's task. Bytes move on the sockets' rings from the service's own task, as the radio's
   client moves its own.
 - **The service task** sleeps until a socket wake, a call's completion or its earliest deadline. TCP takes the

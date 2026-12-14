@@ -1,7 +1,7 @@
 /* The scan-only radio profile that tools/radio_scan_prepare.py writes, against the native code that consumes it:
  * struct layout, startup validation, the firmware, Wi-Fi and runtime initializations and the platform's pin and rail
  * rules. Usage: radio-scan-profile PROFILE FIRMWARE-DIR (the four images in their catalogue order). */
-#include "../apps/board/radio.h"
+#include "../apps/os/radio.h"
 #include "a733_storage_digest.h"
 #include <assert.h>
 #include <stdio.h>

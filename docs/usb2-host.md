@@ -506,7 +506,7 @@ Unused report tails and bytes 352–511 are zero. Interface protocol values are
 0 generic, 1 keyboard and 2 mouse; these identify the interface rather than
 asserting report semantics.
 
-`apps/board/observe.py` checks the explicit kind, identity, sequences, extents
+`apps/os/observe.py` checks the explicit kind, identity, sequences, extents
 and reserved fields. `tools/check-a733-board-supervised.py` saves HID capture as
 `hid-input.json` and never reports it as a storage read. The original raw frames
 remain durable evidence. The separate `--sector-output` decoder option refuses

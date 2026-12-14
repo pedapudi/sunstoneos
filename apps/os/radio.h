@@ -53,14 +53,14 @@ struct board_radio_config {
     /* The data stage (BOARD_RADIO_STAGE_DATA), on an address-stage owner: when the resolve returns an address, the client
      * opens a TCP connection to it on port 80, sends data_request (data_request_bytes long, at most one network payload),
      * and receives an HTTP response whose body is data_body_bytes long, then closes the socket. The owner waits for the
-     * exchange before the offline fence; the stage's bound is the traffic's end (apps/board/radio.c traffic_bound), and
+     * exchange before the offline fence; the stage's bound is the traffic's end (apps/os/board-radio.c traffic_bound), and
      * the client's own bound ends early enough for the close and the fence. */
     unsigned data;
     const char *data_request;
     unsigned data_request_bytes;
     uint32_t data_body_bytes;
     /* With data: first ask the local network for a measurement peer (tools/lan_peer.py) by one UDP broadcast, repeated;
-     * when one answers, the exchange runs with it in place of the HTTP request (apps/board/radio.c, lan_submit). */
+     * when one answers, the exchange runs with it in place of the HTTP request (apps/os/board-radio.c, lan_submit). */
     unsigned lan;
     /* The serve stage (BOARD_RADIO_STAGE_SERVE), on an address-stage owner: after the resolve, the network stays up for the
      * OS services' calls (sunstone_net.h struct sunstone_net_call) until one fence bound before the startup deadline,
@@ -326,12 +326,12 @@ struct board_radio_profile {
  * is 1). The profile sets network_dhcp, address_timeout_ticks and lease_cap_ticks, tx_timeout_us and queue_timeout_ticks
  * for the network, and client_timeout_ticks for the resolve. */
 #define BOARD_RADIO_STAGE_ADDRESS 6u
-/* 7: the address stage, resolving the data host's name, then one HTTP GET over TCP to it (apps/board/radio.c), or, when
+/* 7: the address stage, resolving the data host's name, then one HTTP GET over TCP to it (apps/os/board-radio.c), or, when
  * a measurement peer on the local network answers first, a measured exchange with that peer. The profile is the address
  * stage's. */
 #define BOARD_RADIO_STAGE_DATA 7u
 /* 8: the address stage, then the network stays up for the OS services' sockets (an SSH server's) until the traffic's
- * end (apps/board/radio.c traffic_bound), which ends the stage normally. The profile is the address stage's. */
+ * end (apps/os/board-radio.c traffic_bound), which ends the stage normally. The profile is the address stage's. */
 #define BOARD_RADIO_STAGE_SERVE 8u
 static inline int board_radio_stage_associates(unsigned stage)
 {return stage>=BOARD_RADIO_STAGE_ASSOCIATE&&stage<=BOARD_RADIO_STAGE_SERVE;}
@@ -393,7 +393,7 @@ uint64_t board_radio_completed_transfers(const struct board_radio *);
 int board_radio_watchdog(struct board_radio *,uint64_t *progress,uint64_t *deadline);
 /* The address and data stages' progress as the client and the owner last wrote it, for a failure record when the stage
  * fails or its owner has stopped (apps/os/radio_scan.c, apps/os/radio.c). Any task may read it. Bits:
- *   31:28 the local exchange's step (LAN_OPEN_UDP 1 to LAN_REPORT 15 in apps/board/radio.c; 0 before it starts;
+ *   31:28 the local exchange's step (LAN_OPEN_UDP 1 to LAN_REPORT 15 in apps/os/board-radio.c; 0 before it starts;
  *         the upload's end also reads 15)
  *   27:23 bytes the stack has taken in that step's phase (upload, download or the current frame), 128 KiB units, at
  *         most 31

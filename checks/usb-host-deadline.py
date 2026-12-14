@@ -21,7 +21,7 @@ def main():
     runtime = args.deadline_source/'runtime/deadline.c'
     header = args.deadline_source/'include/sunstone_deadline.h'
     link = ['-Wl,--wrap=ulTaskGenericNotifyTake']
-    includes = [ROOT/'apps/board', ROOT/'apps/os', ROOT/'checks/usb-diagnostic-protocol/include']
+    includes = [ROOT/'apps/os/config',ROOT/'apps/os', ROOT/'checks/usb-diagnostic-protocol/include']
     def build(name, deadline_c, defines=()):
         return host_rtos.build(out, ['checks/usb-host-deadline.c', deadline_c], name, defines=defines,
                                includes=[args.deadline_source/'include', *includes], link=link, deadline=True,
@@ -35,11 +35,11 @@ def main():
     controls = {}
     for name, old, new in (('batch-bound', '(irq.draining||schedule.ready)&&++irq.burst<32', '(irq.draining||schedule.ready)&&++irq.burst<33'),
                            ('retry-rounded-up', 'now+50', 'now+5000')):
-        mutant = host_rtos.mutated(out, 'apps/board/host_irq.c', old, new, name+'.c')
+        mutant = host_rtos.mutated(out, 'apps/os/host_irq.c', old, new, name+'.c')
         done = host_rtos.run(build('control-'+name, runtime, ['HOST_IRQ_SOURCE="%s"' % mutant]))
         assert done.returncode != 0, ('control passed', name)
         controls[name] = 'fails'
-    inputs = [runtime, header, ROOT/'checks/host/host_rtos.c', ROOT/'apps/board/host_irq.c', ROOT/'apps/board/host_irq.h',
+    inputs = [runtime, header, ROOT/'checks/host/host_rtos.c', ROOT/'apps/os/host_irq.c', ROOT/'apps/os/host_irq.h',
               ROOT/'checks/usb-host-deadline.c', Path(__file__)]
     record = dict(result='PASS', hardware_access=False, negative_controls=controls, command=command,
                   inputs={str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in inputs},

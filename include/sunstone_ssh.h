@@ -1,7 +1,7 @@
 /* The SSH server, an OS service (docs/designs/ssh.md). An image has it when its application lists
  * sunstone-a733-os-ssh in LIBRARIES, and it serves once the application calls ss_ssh_serve: no call, no server. It runs
  * on the service cores and serves on the board's Wi-Fi network while the radio's serve stage keeps the network up
- * (apps/board/radio.h BOARD_RADIO_STAGE_SERVE). */
+ * (apps/os/radio.h BOARD_RADIO_STAGE_SERVE). */
 #ifndef SUNSTONE_SSH_H
 #define SUNSTONE_SSH_H
 

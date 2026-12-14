@@ -2504,7 +2504,7 @@ static const char address_name[]="example.com";
 static const char data_name[]="speed.cloudflare.com";
 static const char data_request[]="GET /__down?bytes=90000000 HTTP/1.1\r\nHost: speed.cloudflare.com\r\nConnection: close\r\n\r\n";
 #define DATA_BODY_BYTES 90000000u
-/* A board image always runs the station; the OS image answers from what opened its radio (apps/board/radio.h). */
+/* A board image always runs the station; the OS image answers from what opened its radio (apps/os/radio.h). */
 __attribute__((weak)) int board_radio_station(void){return 1;}
 /* Where a firmware image may lie. A board image's launcher uploads the four images into the span that EL3 publishes
  * with the profile, 0x43010000 to 0x43100000, so nothing outside it is firmware. The OS image reads them from files into

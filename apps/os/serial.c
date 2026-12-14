@@ -22,7 +22,7 @@
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
-#include "../board/application.h"
+#include "board.h"
 #include "a733_uart.h"
 #include "a733_uart_bus.h"
 #include "a733_uart_stream.h"

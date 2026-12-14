@@ -24,7 +24,7 @@ def main():
     binary = host_rtos.build(args.out, ['checks/resident-completion.c', 'runtime/deadline.c'], 'production',
                              defines=definitions,
                              includes=[ROOT / 'checks/usb-diagnostic-protocol/include',
-                                       ROOT / 'platform/a733-smp-cached', ROOT / 'apps/os', ROOT / 'apps/board'])
+                                       ROOT / 'platform/a733-smp-cached', ROOT / 'apps/os', ROOT / 'apps/os/config'])
     for mode, name in enumerate(('liveness-bypass', 'silent-services', 'failed-result',
                                  'fault-before-stop', 'stale-service', 'successful-completion')):
         subprocess.run([str(binary), str(mode)], check=True, env=environment(), capture_output=True)

@@ -99,7 +99,7 @@ CHECK_INPUTS = ('patches/freertos-smp-asm.patch', 'patches/freertos-mask-returns
                 'platform/a733-smp-cached/continue.S', 'kernel/scheduler', 'drivers', 'docs/driver-validation.md',
                 # the configuration chain that sets configSS_IRQ_SAVES_FP, and the builds the check discovers it in
                 'include/FreeRTOSConfig.h',
-                'apps/board/FreeRTOSConfig.h',
+                'apps/os/config/FreeRTOSConfig.h',
                 'CMakeLists.txt', 'cmake', 'tools/gate_images.py', 'tools/integration-gate.py', 'checks/fp-context.S',
                 # the application table whose init hook and main the walk excludes
                 'apps/os/application.h', 'apps/os/image-tables.c',

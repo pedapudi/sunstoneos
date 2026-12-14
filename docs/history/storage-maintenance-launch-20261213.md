@@ -125,7 +125,7 @@ existing `USBExchange`, `Client`, `backup` or `apply` implementation. USB revisi
 permanently ends communication and quarantines that instance. No reconnect retry
 resumes a partially completed storage session.
 
-The active USB task follows the [shared USB0 burst policy](../../apps/board/usb0_service.h):
+The active USB task follows the [shared USB0 burst policy](../../apps/os/usb0_service.h):
 at most 200 microseconds or 64 passes, with up to 125 microseconds of polling
 after recent progress, then a one-tick fairness delay. An idle first pass ends
 the burst immediately. Maintenance polls the controller before TinyUSB

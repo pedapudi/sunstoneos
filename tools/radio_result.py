@@ -411,7 +411,7 @@ def decode_profile(raw):
     return out
 
 
-# The diagnostic TCP trace build (SUNSTONE_NET_TCP_TRACE, apps/board/radio.c tcp_trace) carries the exchange
+# The diagnostic TCP trace build (SUNSTONE_NET_TCP_TRACE, apps/os/board-radio.c tcp_trace) carries the exchange
 # connection's TCP state at the end of each upload phase, and samples of its bytes in flight and unsent, in the same way.
 TCP_TRACE_MARK = b'SSTCPTR1'
 
@@ -751,7 +751,7 @@ def decode_transport_trace(raw):
 
 
 def decode_stall_crumbs(esr, elr, far):
-    """The stalled upload's board failure (apps/board/radio.c stall_fail, site 0x90c): the owner's last three samples of
+    """The stalled upload's board failure (apps/os/board-radio.c stall_fail, site 0x90c): the owner's last three samples of
     the stack's pools, newest first (250 ms apart), and the lowest free network buffer count, from the breadcrumbs' ESR,
     ELR and FAR words. Images through run f3522ea6 held MM_GET_STA_INFO answers here instead."""
     if esr & 0xfff != 0x90c or esr >> 12 & 15 != 1:

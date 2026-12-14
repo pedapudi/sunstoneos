@@ -72,7 +72,7 @@ either lifetime.
 
 The supervised lifetime keeps the existing bounded contract for the first
 physical runs. The resident lifetime defines `SUNSTONE_BOARD_RESIDENT`. Its
-board contract check (`apps/board/admission.c`) requires the armed watchdog
+board contract check (`apps/os/admission.c`) requires the armed watchdog
 fields, zero FEL fields, `diagnostic_deadline == UINT64_MAX` and
 `expires_at == armed_at + 4 s`. In both lifetimes the session keeps the
 supervised layout, with every timer, RTC and deadline field zero.
@@ -114,7 +114,7 @@ each loop exists yet. One radio owner pass repeats session polls with a
 500-microsecond elapsed-time budget checked between bounded steps, then sleeps one tick
 ([board radio](board-radio.md)); the network client never waits on its
 socket queues. The radio owner and network client are the board's own tasks
-in `apps/board/main.c`; the radio build compiles that file with a build patch
+in `apps/os/main.c`; the radio build compiles that file with a build patch
 (`apps/os/main.patch`, since replaced by `apps/os/main.c`) that adds the two reports. A radio
 failure, including an absent access point, a refused association or a failed
 TCP exchange, stops both reports, and the watchdog resets the board. A
@@ -675,7 +675,7 @@ image, and the module has no second independent load.
   that module as a second client (`bluetooth_application_attach`). The radio
   owner task polls the application after each radio poll through
   `os_module_poll`, which the radio build's [main.patch](../apps/os/main.patch)
-  adds to `apps/board/main.c`. The client takes the session's firmware
+  adds to `apps/os/main.c`. The client takes the session's firmware
   generation while Wi-Fi is up, reconnecting or recovering.
 
 Each client has its own lease and its own failure:

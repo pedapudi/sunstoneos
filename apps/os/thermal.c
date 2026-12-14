@@ -16,7 +16,7 @@
 #include "quiesce.h"
 #include "owner-memory.h"
 #include "platform.h"
-#include "../board/application.h"
+#include "board.h"
 #include "a733_thermal.h"
 #include "a733_thermal_native.h"
 #include "gicv3_spi.h"

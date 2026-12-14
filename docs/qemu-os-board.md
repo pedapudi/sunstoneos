@@ -7,7 +7,7 @@ It lives in `platform/qemu-os` and is exercised by `checks/qemu-os-boot.py`
 
 ## Division of work
 
-Nothing under `apps/os`, `apps/board` or the driver cores differs from the
+Nothing under `apps/os` or the driver cores differs from the
 A733 image. The A733 hardware and the stage-2 loader do not exist in QEMU, so
 the board description supplies them behind the interfaces the OS already uses:
 

@@ -14,7 +14,7 @@
 #include "wifi-card.h"
 #include "quiesce.h"
 #include "sd_hw.h"
-#include "../apps/board/application.h"
+#include "../apps/os/board.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>

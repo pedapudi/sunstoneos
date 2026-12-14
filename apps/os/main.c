@@ -3,7 +3,7 @@
  * from boot. The USB host and the radio are optional services: their tasks exist from boot and wait for the first open
  * (os_service_await) before they touch their hardware. Board facts come from include/a733_board.h and this boot's
  * identity from the boot record (os-boot.h). */
-#include "../board/application.h"
+#include "board.h"
 #include "os.h"
 #include "os-task.h"
 #include "supervisor-wait.h"
@@ -125,7 +125,7 @@ __attribute__((noinline)) void board_fail_at(uint32_t site,uint32_t value,const 
 /* This hook is used by the existing cached EL1/EL3 fatal paths. It only closes
  * atomic admission; those paths record their own fault, and EL3 cannot use
  * the breadcrumb SVC. The independent watchdog owns recovery from stopped CPUs. */
-/* (a733_storage_maintenance_note, apps/board/stop_note.h) The hook that every EL3 stop and every privileged exit calls (apps/os/continue.S and platform.c), from EL1 or from EL3 on any core, with the exit's status.
+/* (a733_storage_maintenance_note, apps/os/stop_note.h) The hook that every EL3 stop and every privileged exit calls (apps/os/continue.S and platform.c), from EL1 or from EL3 on any core, with the exit's status.
  * It closes admission for the whole board, so a stop with a non-zero status records the first failure itself when nothing has: a fatal stop with no record is a defect. A status of
  * zero is a clean exit and leaves no note. From EL1 the note goes through the SVC like board_fail's; EL3 cannot use the SVC and writes the words directly
  * (sunstone_crumb_el3_fail). The value is 0xfc00 | level. */

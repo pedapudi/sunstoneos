@@ -13,7 +13,7 @@ static struct ss_obs_writer observed_clock;
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
-#include "../board/application.h"
+#include "board.h"
 #include "a733_rtc.h"
 #include "a733_platform_locks.h"
 #include "a733_mmio.h"

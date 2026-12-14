@@ -20,7 +20,7 @@ def main():
     out.mkdir(parents=True, exist_ok=False)
     units = [ROOT/'checks/usb-host-ready-work.c', ROOT/'drivers/usb/a733_xhci.c',
              ROOT/'runtime/device_memory_pool.c']
-    inputs = units + [ROOT/'checks/usb-host-irq.c', ROOT/'apps/board/host_irq.c', ROOT/'apps/board/host_irq.h',
+    inputs = units + [ROOT/'checks/usb-host-irq.c', ROOT/'apps/os/host_irq.c', ROOT/'apps/os/host_irq.h',
                       ROOT/'checks/a733-xhci-detach.c', ROOT/'checks/register_latency.h',
                       ROOT/'include/a733_xhci.h', ROOT/'checks/harness.py', Path(__file__).resolve()]
     steps = {}
@@ -41,7 +41,7 @@ def main():
         # Build through the shared host shim; the log keeps the same name as before.
         host_rtos.build(out, ['checks/usb-host-ready-work.c', 'drivers/usb/a733_xhci.c', 'runtime/device_memory_pool.c'],
                         binary.name, defines=['SUNSTONE_USB_HOST_GENERIC=1', *extra],
-                        includes=[ROOT/'checks', ROOT/'apps/board'], link=link)
+                        includes=[ROOT/'checks', ROOT/'apps/os/config',ROOT/'apps/os'], link=link)
         steps[binary.name+'-build'] = dict(command=['host_rtos.build', binary.name], exit=0, output='')
 
     binary = out/'ready-work'
@@ -49,7 +49,7 @@ def main():
     for case in ('normal', 'long-delay', 'stuck', 'return-irq', 'return-no-irq'):
         run(case, [binary, case])
     # Compile the original wait condition into the same real-core fixture.
-    source = (ROOT/'apps/board/host_irq.c').read_text()
+    source = (ROOT/'apps/os/host_irq.c').read_text()
     condition = '(irq.draining||(board.host.core_started&&a733_xhci_work_pending(&board.host.core)))'
     assert source.count(condition) == 1
     original = out/'host-irq-original.c'
@@ -60,15 +60,15 @@ def main():
     run('reject-original-wait', [baseline], 'ready software step slept for a tick')
     # The owner's interrupt mask, claim and rearm code on the same kernel and shim.
     irq_binary = host_rtos.build(out, ['checks/usb-host-irq.c'], 'host-irq', defines=['SUNSTONE_USB_HOST_GENERIC=1'],
-                                 includes=[ROOT/'checks', ROOT/'apps/board'], link=link + ['-Wl,--wrap=xTaskGetSchedulerState'])
+                                 includes=[ROOT/'checks', ROOT/'apps/os/config',ROOT/'apps/os'], link=link + ['-Wl,--wrap=xTaskGetSchedulerState'])
     run('host-irq', [irq_binary])
     # Negative control: claiming a pending interrupt without masking the source must fail it.
-    mutant = host_rtos.mutated(out, 'apps/board/host_irq.c',
+    mutant = host_rtos.mutated(out, 'apps/os/host_irq.c',
                                'else if(irq.draining||atomic_load_explicit(&irq.pending,memory_order_acquire))r=quiescent_mask();',
                                'else if(irq.draining)r=quiescent_mask();', 'claim-unmasked.c')
     control = host_rtos.build(out, ['checks/usb-host-irq.c'], 'host-irq-control', flags=['-w'],
                               defines=['SUNSTONE_USB_HOST_GENERIC=1', 'SUNSTONE_HOST_IRQ_SOURCE="%s"' % mutant],
-                              includes=[ROOT/'checks', ROOT/'apps/board'], link=link + ['-Wl,--wrap=xTaskGetSchedulerState'])
+                              includes=[ROOT/'checks', ROOT/'apps/os/config',ROOT/'apps/os'], link=link + ['-Wl,--wrap=xTaskGetSchedulerState'])
     run('reject-unmasked-claim', [control], 'Assertion')
     result = dict(result='PASS', hardware_access=False, steps=steps,
                   inputs={str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs},
