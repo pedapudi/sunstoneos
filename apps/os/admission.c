@@ -9,6 +9,7 @@
 #include "a733_admission_refusal.h"
 #include "a733_cpu_coherence.h"
 #include "boot.h"
+#include "app_region.h"
 #include <stddef.h>
 #include <string.h>
 #ifndef __aarch64__
@@ -19,12 +20,12 @@ int a733_cpu_coherence_flush(uint64_t,uint64_t,uint64_t);
 /* The OS contract's magic and version, for the tools that write it (the card's stage 2 and the runner's launcher). */
 __attribute__((used,retain)) const uint64_t os_contract_profile[2]={A733_OS_CONTRACT_MAGIC,OS_CONTRACT_VERSION};
 uint64_t a733_smp_result_magic(void){return A733_OS_RESULT_MAGIC;}
-/* Where a bench volume may lie: in the memory the ledger manages, which starts above the image, its EL3 monitor block
- * and the stage-2 loader's window (0x48000000, apps/os/large.c APP_REGION_FLOOR), because the ledger is what keeps
- * every other owner out of the range; outside the application image area; below 4 GiB because the runner's FEL writes
- * have 32-bit addresses; on a 2 MiB boundary because the ledger holds the range in level-2 blocks; whole 512-byte
- * sectors. */
-#define OS_VOLUME_FLOOR UINT64_C(0x48000000)
+/* Where a bench volume may lie: in the memory the ledger manages (apps/os/large.c), because the ledger is what keeps
+ * every other owner out of the range, so at or above the ledger's floor (APP_REGION_FLOOR, include/app_region.h: below
+ * it are the image, its EL3 monitor block and the stage-2 loader's window); outside the application image area; below
+ * 4 GiB because the runner's FEL writes have 32-bit addresses; on a 2 MiB boundary because the ledger holds the range
+ * in level-2 blocks; whole 512-byte sectors. */
+#define OS_VOLUME_FLOOR APP_REGION_FLOOR
 extern uint8_t __app_image_start[],__app_image_end[];
 static int volume_placed(uint64_t base,uint64_t bytes)
 {
