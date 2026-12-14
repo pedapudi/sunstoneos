@@ -31,7 +31,7 @@ static unsigned notes, late_fault;
  * store. An owner may observe that store before the class release. */
 void os_quiesce_publication_probe(struct os_quiesce *q)
 {
-    static unsigned seen[OS_QUIESCE_TERMINALS+1];
+    static unsigned seen[OS_QUIESCE_PMIC+1];
     if(mode!=7)return;
     unsigned peers=0;
     for(unsigned i=0;i<COUNT;++i)peers+=actors[i].step.order==q->order;

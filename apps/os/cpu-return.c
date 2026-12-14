@@ -5,7 +5,6 @@
 #include "os-task.h"
 #include "sunstone_stack_callbacks.h"
 #include "sunstone_task_capacity.h"
-#include "cpu-return-step.h"
 #include "quiesce.h"
 #include "application.h"
 #include "os.h"
@@ -254,7 +253,7 @@ int os_stop_supervise(void *supervisor)
     /* A reboot after a halt resumes at the halt's end, with the bound of the class it then enters. */
     if(at!=class_at||ceiling!=class_ceiling){
         class_at=at;class_ceiling=ceiling;class_since=now;
-        class_bound=at<=OS_QUIESCE_TERMINALS?os_quiesce_class_bound((enum os_quiesce_order)at,OS_FAILURE_RETURN_US):
+        class_bound=at<=OS_QUIESCE_PMIC?os_quiesce_class_bound((enum os_quiesce_order)at,OS_FAILURE_RETURN_US):
             OS_FAILURE_RETURN_US;
         atomic_store_explicit(&stop_deadline,class_since+class_bound,memory_order_release);
     }

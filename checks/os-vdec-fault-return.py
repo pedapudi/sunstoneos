@@ -2,8 +2,7 @@
 """Execute the linked return of a faulted video decoder service (apps/os/video_decode.c) through the production quiesce
 registry.
 
-The image's own os_quiesce_register, os_quiesce_step_to over every class (os_quiesce_step, which the image inlines
-into its one caller), decoder quiesce step, owner task and decoder platform binding run
+The image's own os_quiesce_register, os_quiesce_step_to over every class, decoder quiesce step, owner task and decoder platform binding run
 under AArch64 emulation, with the owner task run between supervisor passes as its task would be. The binding is
 initialized by its own a733_video_platform_init from a configuration at the vendor point; the decoder is then left as
 the stage-1 board run 1794712072331160946-bd447f26 left it, refused in hold B (cold step 4) with PLL_VE0 running and
@@ -483,7 +482,7 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
     state['requested'] = 1
     start, results, events = state['time'], [], None
     while state['time'] - start < BOUND_US:
-        result = call(image.address('os_quiesce_step_to'), NOTE, image.enums['OS_QUIESCE_TERMINALS'], 0) & 0xffffffff
+        result = call(image.address('os_quiesce_step_to'), NOTE, image.enums['OS_QUIESCE_PMIC'], 0) & 0xffffffff
         results.append(result)
         if result == QUIESCE['DONE']:
             break
@@ -494,7 +493,7 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
             state['slice_done'] = False
             enter(task, 0, stack=STACKS + 0x40000)
             writer = uc.context_save()
-            enter(image.address('os_quiesce_step_to'), NOTE, image.enums['OS_QUIESCE_TERMINALS'], 0)
+            enter(image.address('os_quiesce_step_to'), NOTE, image.enums['OS_QUIESCE_PMIC'], 0)
             reader = uc.context_save()
             events = cores.run(writer, reader, schedule, lambda: state['slice_done'],
                                lambda: uc.reg_read(UC_ARM64_REG_PC) == SENTINEL)

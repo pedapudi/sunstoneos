@@ -575,7 +575,7 @@ def decode(words, epoch, elf=None):
             result['last']['status'] = v >> 12 if v >> 12 < 15 else '15 or more'
             result['last']['detail'] = hex(v & 0xfff)
             d = v & 0xfff
-            # the supervisor's stops of a return (apps/os/cpu-return.c, cpu-return-step.h)
+            # the supervisor's stops in older images' records (their cpu-return-step.h); no current image emits these
             named = {0x736: 'bounded(): the session deadline passed', 0x744: 'bounded(): board.fatal is set (no NPU record)',
                      0x741: 'devices not ready in a normal return', 0x742: 'the failure return took longer than 3 s',
                      0x73c: 'no return request before the cutoff'}.get(d)

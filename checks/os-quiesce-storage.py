@@ -75,13 +75,13 @@ int main(int argc,char **argv)
     if(test==6)atomic_store(&posting,1);
     if(test==7)atomic_store(&storage_state,SD_STARTING);
     requested=failing=1;
-    enum os_quiesce_result r=os_quiesce_step(NULL);
+    enum os_quiesce_result r=os_quiesce_step_to(NULL,OS_QUIESCE_PMIC,NULL);
     if(test==0||test==3){assert(r==OS_QUIESCE_DONE);assert(close_calls==0);return 0;}
     if(test==2||test==5){assert(r==OS_QUIESCE_FAULT);assert(close_calls==0);return 0;}
     assert(r==OS_QUIESCE_PENDING);assert(close_calls==0);assert(notified);
     if(test==7){
         assert(!owner_open_allowed());assert(storage_state==SD_CLOSED);
-        assert(os_quiesce_step(NULL)==OS_QUIESCE_DONE);assert(!close_calls);return 0;
+        assert(os_quiesce_step_to(NULL,OS_QUIESCE_PMIC,NULL)==OS_QUIESCE_DONE);assert(!close_calls);return 0;
     }
     struct request writer={0};writer_slot=&writer;
     assert(owner_quiesce_step());
@@ -91,7 +91,7 @@ int main(int argc,char **argv)
         assert(owner_quiesce_step());
     }
     assert(writer.done==-1);
-    r=os_quiesce_step(NULL);
+    r=os_quiesce_step_to(NULL,OS_QUIESCE_PMIC,NULL);
     if(test==2){assert(r==OS_QUIESCE_FAULT);assert(close_calls==0);assert(storage_quiesce.site==0x1902);}
     else if(test==4){assert(r==OS_QUIESCE_FAULT);assert(close_calls==1);}
     else {assert(r==OS_QUIESCE_DONE);assert(close_calls==1);}

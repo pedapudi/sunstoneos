@@ -35,7 +35,7 @@ static int earlier_recorded(uint32_t order)
 
 int os_quiesce_register(struct os_quiesce *q)
 {
-    if(!q||!q->step||q->order>OS_QUIESCE_TERMINALS)return 0;
+    if(!q||!q->step||q->order>OS_QUIESCE_PMIC)return 0;
     if(atomic_flag_test_and_set_explicit(&registration,memory_order_acquire))return 0;
     int ok=!sealed&&!os_stop_requested()&&!q->registered;
     for(struct os_quiesce *p=owners;ok&&p;p=p->next)if(p->owner==q->owner)ok=0;
@@ -177,7 +177,7 @@ enum os_quiesce_result os_quiesce_step_to(void (*note)(uint32_t,uint32_t,const v
     atomic_flag_clear_explicit(&registration,memory_order_release);
     os_quiesce_note_faults(note);
     unsigned faults=0;
-    for(unsigned order=OS_QUIESCE_WORK;order<=ceiling&&order<=OS_QUIESCE_TERMINALS;++order){
+    for(unsigned order=OS_QUIESCE_WORK;order<=ceiling&&order<=OS_QUIESCE_PMIC;++order){
         unsigned pending=0;
         if(at)*at=order;
         /* Peers can share an owner task (the radio and the Bluetooth controller). Publish the
@@ -208,5 +208,3 @@ enum os_quiesce_result os_quiesce_step_to(void (*note)(uint32_t,uint32_t,const v
     if(at)*at=ceiling+1u;
     return faults?OS_QUIESCE_FAULT:OS_QUIESCE_DONE;
 }
-enum os_quiesce_result os_quiesce_step(void (*note)(uint32_t,uint32_t,const void *))
-{return os_quiesce_step_to(note,OS_QUIESCE_TERMINALS,NULL);}

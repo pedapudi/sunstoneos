@@ -79,10 +79,10 @@ int main(void)
     struct board_radio r={.config.scan_only=1};
     assert(!os_radio_quiesce_poll(&r,0));requested=1;
     /* A radio that was never opened holds no hardware: the stop closes it at once and wakes no task. */
-    assert(os_quiesce_step(NULL)==OS_QUIESCE_DONE&&!notifications&&atomic_load(&built)==RADIO_CLOSED);
+    assert(os_quiesce_step_to(NULL,OS_QUIESCE_PMIC,NULL)==OS_QUIESCE_DONE&&!notifications&&atomic_load(&built)==RADIO_CLOSED);
     /* A built radio: the stop wakes its owner and client tasks, which run the shutdown. */
     atomic_store(&built,RADIO_BUILT);atomic_store(&radio_quiesce.result,OS_QUIESCE_PENDING);
-    assert(os_quiesce_step(NULL)==OS_QUIESCE_PENDING&&notifications==2);
+    assert(os_quiesce_step_to(NULL,OS_QUIESCE_PMIC,NULL)==OS_QUIESCE_PENDING&&notifications==2);
     reset();
     assert(os_radio_quiesce_poll(&r,0)==1&&stop_calls==1&&poll_calls==1);
     assert(accepted_deadline==deadline); /* The remaining supervisor window, not now+3s. */

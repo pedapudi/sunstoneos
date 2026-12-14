@@ -138,8 +138,8 @@ class ReturnModel(Model):
  def inspect(self):
   self.inspections.append(self.uc.reg_read(prior.fault.REGS[1]));self.put32(self.c+self.cf['inspect_only'],1);return PENDING
  def pass_(self):
-  """The supervisor's stop pass over every quiesce class (os_quiesce_step_to up to OS_QUIESCE_TERMINALS)."""
-  return self.call(0,'os_quiesce_step_to',(0,6,0))&0xffffffff
+  """The supervisor's stop pass over every quiesce class (os_quiesce_step_to up to OS_QUIESCE_PMIC, the last)."""
+  return self.call(0,'os_quiesce_step_to',(0,5,0))&0xffffffff
  def request(self):
   self.requests.append((self.uc.reg_read(prior.fault.REGS[1]),self.uc.reg_read(prior.fault.REGS[2])));return PENDING
  def result(self):return self.u32(self.quiesce+self.layout.layouts['os_quiesce']['result'])

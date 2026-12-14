@@ -5,12 +5,11 @@
 #include "sunstone_crumb.h"
 
 enum os_quiesce_result { OS_QUIESCE_PENDING, OS_QUIESCE_DONE, OS_QUIESCE_FAULT };
-/* WORK is the application's own finish (a resident stop's first step); QUEUES the services that drain requests into
- * devices (the storage service, GPU and NPU queues); then the devices, the CPU clock, thermal, the PMIC and the
- * returning lifetime's terminals. */
+/* WORK is the application's own finish (a stop's first step); QUEUES the services that drain requests into devices
+ * (the storage service, GPU and NPU queues); then the devices, the CPU clock, thermal and the PMIC, the last class. */
 enum os_quiesce_order {
     OS_QUIESCE_WORK, OS_QUIESCE_QUEUES, OS_QUIESCE_DEVICES, OS_QUIESCE_CLOCK,
-    OS_QUIESCE_THERMAL, OS_QUIESCE_PMIC, OS_QUIESCE_TERMINALS
+    OS_QUIESCE_THERMAL, OS_QUIESCE_PMIC
 };
 enum os_quiesce_owner {
     OS_QUIESCE_NPU=SUNSTONE_CRUMB_QUIESCE_NPU,
@@ -23,7 +22,6 @@ enum os_quiesce_owner {
     OS_QUIESCE_CPU_CLOCK=SUNSTONE_CRUMB_QUIESCE_CPU_CLOCK,
     OS_QUIESCE_THERMAL_OWNER=SUNSTONE_CRUMB_QUIESCE_THERMAL_OWNER,
     OS_QUIESCE_PMIC_OWNER=SUNSTONE_CRUMB_QUIESCE_PMIC_OWNER,
-    OS_QUIESCE_TERMINAL_OWNER=SUNSTONE_CRUMB_QUIESCE_TERMINAL_OWNER,
     OS_QUIESCE_USB0=SUNSTONE_CRUMB_QUIESCE_USB0,
     OS_QUIESCE_I2C=SUNSTONE_CRUMB_QUIESCE_I2C,
     OS_QUIESCE_RTC=SUNSTONE_CRUMB_QUIESCE_RTC,
@@ -109,8 +107,6 @@ void os_quiesce_expire(void);
  * one owner could not establish safe retirement. *AT is the class still pending, or CEILING + 1 when none is. */
 enum os_quiesce_result os_quiesce_step_to(void (*note)(uint32_t,uint32_t,const void *),enum os_quiesce_order ceiling,
     unsigned *at);
-/* The returning stop's pass: every class. */
-enum os_quiesce_result os_quiesce_step(void (*note)(uint32_t,uint32_t,const void *));
 /* Owners the stop leaves running (1 << owner); they are never requested and count as drained. */
 void os_quiesce_exclude(unsigned owners);
 /* The bound of a class: its owners' largest bound_us, SHARED_US for an owner that declares none. */
