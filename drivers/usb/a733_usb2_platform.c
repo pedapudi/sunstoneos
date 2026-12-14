@@ -111,6 +111,13 @@ static int update(struct a733_usb2_platform *p,uintptr_t a,uint32_t m,uint32_t v
     uint32_t r,got;if(!rd(p,a,&r))return 0;uint32_t next=(r&~m)|v;
     return (next==r||(permitted(p)&&SS_STACK_CALL(a733_usb2_platform.write, p->ops.write)(p->cookie,a,next)==1&&permitted(p)))&&rd(p,a,&got)&&got==next;
 }
+/* DCTL.CSFTRST clears itself when the core soft reset completes, so the write is not read back as update's are; GLOBAL
+ * waits for the bit to clear. Run/Stop is cleared with it, as dwc3_core_soft_reset does. */
+static int soft_reset(struct a733_usb2_platform *p)
+{
+    uint32_t r;return rd(p,DWC+0xc704,&r)&&permitted(p)&&
+        SS_STACK_CALL(a733_usb2_platform.write, p->ops.write)(p->cookie,DWC+0xc704,(r&~B(31))|B(30))==1&&permitted(p);
+}
 int a733_usb3_read32(struct a733_usb2_platform *p,uintptr_t a,uint32_t *v)
 {return p->config.superspeed&&p->held&&!p->ss_failed&&permitted(p)&&SS_STACK_CALL(a733_usb2_platform.read, p->ops.read)(p->cookie,a,v)==1&&permitted(p);}
 int a733_usb3_write32(struct a733_usb2_platform *p,uintptr_t a,uint32_t v)
@@ -256,7 +263,9 @@ static int parents(struct a733_usb2_platform *p)
 }
 static int masked(struct a733_usb2_platform *p)
 {return ck(p,0x03400000,B(31),0)&&ck(p,0x03400114,B(27),0)&&ck(p,0x03400214,B(27),0)&&ck(p,0x03400314,B(27),0);}
-static int globals(struct a733_usb2_platform *p)
+/* The controller's PHY interface, which Linux's dwc3_phy_setup programs before the PHYs are initialised (core.c
+ * dwc3_core_init): the identity and hardware parameters checked, then the UTMI interface and both suspend enables. */
+static int phy_interface(struct a733_usb2_platform *p)
 {
     uint32_t id,revision,mode,power,phy;
     if(!rd(p,DWC+0xc120,&id)||(id>>16)!=0x3331||!rd(p,DWC+0xc1a0,&revision)||(p->config.revision?revision!=p->config.revision:!supported(revision))||
@@ -264,9 +273,16 @@ static int globals(struct a733_usb2_platform *p)
         ((power>>24)&3)>1||!rd(p,DWC+0xc14c,&phy)||(((phy>>2)&3)!=1&&((phy>>2)&3)!=3)||
         (p->config.superspeed&&(!(phy&3)||(phy&3)>2)))return 0;
     /* Board phy_type=utmi: eight-bit interface, source-defined turnaround9.
-     * Both suspend quirks and ENBLSLPM are disabled for the active profile. */
-    if(!update(p,DWC+0xc200,0x80003d58,9u<<10)||!update(p,DWC+0xc2c0,B(31)|B(17),0))return 0;
-    p->revision=revision;uint32_t ctl=(1500u<<19)|B(12);
+     * Both suspend quirks and ENBLSLPM are disabled for the active profile; UX_EXIT_PX (GUSB3PIPECTL bit 27) is
+     * cleared, as dwc3_phy_setup does for every PHY. */
+    p->revision=revision;
+    return update(p,DWC+0xc200,0x80003d58,9u<<10)&&update(p,DWC+0xc2c0,B(31)|B(27)|B(17),0);
+}
+static int globals(struct a733_usb2_platform *p)
+{
+    uint32_t power,revision=p->revision;
+    if(!rd(p,DWC+0xc144,&power)||((power>>24)&3)>1)return 0;
+    uint32_t ctl=(1500u<<19)|B(12);
     if(revision==0x3230302a&&((power>>24)&3))ctl|=1;
     /* 24MHz reference: integer period41ns, residual adjustment2032, decrement10. */
     return update(p,DWC+0xc110,0xfff8383b,ctl)&&
@@ -334,27 +350,45 @@ enum a733_usb2_result a733_usb2_platform_poll(struct a733_usb2_platform *p)
             rd(p,CCU+0x1364,&p->baseline_found[4])&&rd(p,0x06c00008,&p->baseline_found[5])&&
             update(p,CCU+0x135c,B(16),0)&&update(p,CCU+0x1348,B(31),0)&&update(p,CCU+0x1350,B(31),0)&&
             update(p,CCU+0x1354,B(31),0)&&update(p,CCU+0x1364,B(31),0)&&update(p,0x06c00008,0x330010,0);break;
-        case CLOCKS:ok=update(p,CCU+0x1348,0x87000000,0x80000000)&&
+        /* The block reset is held 1 ms, USB0's reset interval (a733_usb_platform.c BLOCK_RESET). The clocks and the
+         * route word's clock selects are then set with the PHY still in reset (route bit 4, USB3P1_USB2P0_PHY_RSTN,
+         * stays 0), the block reset is released, and the controller's PHY interface is programmed. */
+        case CLOCKS:if(p->last_now-p->phase_at<1000u)return finish(p,A733_USB2_PENDING);
+            ok=update(p,CCU+0x1348,0x87000000,0x80000000)&&
             update(p,CCU+0x1350,0x8100001f,0x81000000)&&update(p,CCU+0x1354,0x8700001f,0x80000000)&&
-            update(p,CCU+0x1364,0x8700001f,p->config.superspeed?0:0x81000003)&&update(p,0x06c00008,0x330010,p->config.superspeed?0x30010:0x130010)&&
-            update(p,CCU+0x135c,B(16),B(16));break;
+            update(p,CCU+0x1364,0x8700001f,p->config.superspeed?0:0x81000003)&&update(p,0x06c00008,0x330010,p->config.superspeed?0x30000:0x130000)&&
+            update(p,CCU+0x135c,B(16),B(16))&&phy_interface(p);break;
         /* The PHY as found and after setup, and the RTC domain's DCXO_SERDES gates (0x0709016c bits 5:4), which a warm
          * watchdog reset keeps, for the host's failure report: since the owner's power cycle the xHCI reset never
          * completes (entries 1797232170154560786-8f299a5a, 1797232903259859083-aec1e004), while the same code connected
          * before it. PHY+0x28 is only read: a write of its bit 0 did not hold (entry 1797233198583571387-afc37006). */
+        /* SIDDQ is cleared before the PHY's reset is released, the order of Linux's phy_init(u2phy) (phy-sunxi-plat.c:
+         * SIDDQ, then PHYTUNE) before phy_init(combo0_usb), which sets route bit 4. Released with SIDDQ still set, the
+         * PHY got no power-on reset after its analog powered up. Its ready bit (PHY+0x24 bit 3, which the controller's
+         * resets wait for) then set 0.65-0.8 s after SIDDQ on one board (entry 1797284589408805462-07cf1405) and never on
+         * the other (1797284589094374787-b66214aa), where the xHCI reset hung. With the PHY reset released after SIDDQ
+         * it set 0.3 ms after the release on both (1797285987501864372-d68555b5, 1797285987796319041-92afb141). */
         case PHY_SETUP:ok=ck(p,PHY+0x10,0x107183,0x2000)&&rd(p,PHY+0x10,&p->phy_ctl_found)&&rd(p,PHY+0x28,&p->phy_rst_found)&&
             rd(p,0x0709016c,&p->rtc_serdes_found)&&
-            update(p,PHY+0x18,UINT32_MAX,0x143338d6)&&update(p,PHY+0x10,0x428,0x420)&&
-            rd(p,PHY+0x10,&p->phy_ctl_after)&&rd(p,PHY+0x28,&p->phy_rst_after);break;
+            update(p,PHY+0x10,0x428,0x420)&&update(p,PHY+0x18,UINT32_MAX,0x143338d6)&&
+            rd(p,PHY+0x10,&p->phy_ctl_after)&&rd(p,PHY+0x28,&p->phy_rst_after)&&update(p,0x06c00008,B(4),B(4));break;
         case SS_SETUP:
             if(p->config.superspeed){int r=a733_usb3_phy_poll(p);if(r<0)ok=0;else if(!r)return finish(p,A733_USB2_PENDING);}
-            break;
-        case GLOBAL:ok=globals(p)&&rd(p,DWC+0xc110,&p->gctl_after)&&rd(p,DWC+0xc200,&p->gusb2phycfg_after);
+            /* With the PHYs up, the core soft reset (dwc3_core_soft_reset). */
+            ok=ok&&soft_reset(p);break;
+        /* DWC_usb31 1.90a and later clear CSFTRST once every clock domain has synchronised; Linux bounds that at
+         * 200 ms (dwc3_core_soft_reset, core.c:330-342: 10 polls 20 ms apart). Measured here: READY about 2.2 ms after
+         * PHY_SETUP on both ports, CSFTRST included (entries 1797286364428859124-90f4e46d, 1797286364783595838
+         * -141d3fde). A PHY whose clock never starts holds it set, and the platform faults at the bound. Then GCTL
+         * with the host role, GUCTL and GFLADJ. */
+        case GLOBAL:{uint32_t dctl;ok=rd(p,DWC+0xc704,&dctl);
+            if(ok&&(dctl&B(30))){if(p->last_now-p->phase_at<200000u)return finish(p,A733_USB2_PENDING);ok=0;break;}}
+            ok=ok&&globals(p)&&rd(p,DWC+0xc110,&p->gctl_after)&&rd(p,DWC+0xc200,&p->gusb2phycfg_after);
             if(ok&&p->config.superspeed){
             ok=rd(p,DWC+0xd024,&p->ss_dwc_before);
             if(ok){p->ss_published|=2;ok=update(p,DWC+0xd024,B(30),B(30));}}break;
         default:ok=0;break;}
-        if(!ok)return finish(p,fault(p));++p->phase;break;}}
+        if(!ok||!timely(p))return finish(p,fault(p));++p->phase;p->phase_at=p->last_now;break;}}
     return finish(p,p->phase==READY?A733_USB2_READY:A733_USB2_PENDING);
 }
 int a733_usb2_platform_live(struct a733_usb2_platform *p,uint64_t generation,uint64_t deadline)
@@ -430,7 +464,7 @@ uint32_t a733_usb2_platform_mask(uintptr_t a)
     case CCU+0x1348:return 0x87000000;case CCU+0x1350:return 0x8100001f;
     case CCU+0x1354:case CCU+0x1364:return 0x8700001f;case CCU+0x135c:return B(16);
     case 0x06c00008:return 0x330010;case PHY+0x10:return 0x428;case PHY+0x18:return UINT32_MAX;
-    case DWC+0xc200:return 0x80003d58;case DWC+0xc2c0:return B(31)|B(17);
+    case DWC+0xc200:return 0x80003d58;case DWC+0xc2c0:return B(31)|B(27)|B(17);case DWC+0xc704:return B(31)|B(30);
     case DWC+0xc110:return 0xfff8383b;case DWC+0xc12c:return 0xffc00000;case DWC+0xc630:return 0xff3fff00;
     default:return 0;}
 }

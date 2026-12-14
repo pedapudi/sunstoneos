@@ -65,8 +65,10 @@ enum { P_CAP,P_EXT,P_HALTED,P_RESET,P_RESET_WAIT,P_MEMORY,P_DCBAA,P_COMMAND,
  * controller that never leaves reset is reported failed, with the phase and registers in its deadline source, and the
  * platform gates its block and holds it in reset (a733_usb2_platform.c block_off), instead of the USB host waiting on it
  * forever. The value is Linux's xHCI reset timeout, XHCI_RESET_LONG_USEC (10 s, drivers/usb/host/xhci.h; xhci_gen_setup
- * and resume use it), taken as the reference value, not as a hardware figure: how long a good reset takes on this board
- * is not measured. */
+ * and resume use it), taken as the reference value, not as a hardware figure. A good reset takes about 80 us on both
+ * board ports (entries 1797286364428859124-90f4e46d, 1797286364783595838-141d3fde). The resets that never completed
+ * waited on a USB2 PHY that had not started; the platform's core soft reset now waits on the same PHY clock and faults
+ * at 200 ms (a733_usb2_platform.c GLOBAL), before HCRST is written. */
 #define HCRST_US 10000000u
 enum { S_NONE,S_DRAIN,S_RESET_WAIT,S_CHECK_HALTED,S_DISABLE_IRQ,S_HALT,S_HALT_WAIT,S_DONE };
 /* 40 us at 250 ns per unit, the Linux xhci-plat interval. */

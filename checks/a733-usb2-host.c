@@ -20,7 +20,8 @@ static struct a733_twi bus;
 static _Alignas(4096) uint8_t dma[A733_XHCI_MEMORY_BYTES];
 static uint32_t registers[0x8000/4];
 static unsigned reg_fault,lose_on_lock,platform_writes,commands,transfers,events,event_cycle=1;
-static unsigned bad_status,hold_bulk,short_data,bad_config,short_descriptor;
+static unsigned bad_status,hold_bulk,short_data,bad_config,short_descriptor,phy_clock,phy_dead;
+static uint64_t csftrst_at;
 static unsigned bot_case,bot_fault,bot_stalls,bot_commands,bot_controls,bot_reads,bot_delays;
 static uint64_t bot_wait;
 static unsigned stall_case,stall_seen,recovery_commands,recovery_delay,stall_events;
@@ -93,6 +94,15 @@ static int write_reg(void *v,uintptr_t a,uint32_t value)
     if(a==0x06c01000&&(value&(1u<<8))&&!(*p&(1u<<8))){
         reg_latency_schedule(&ss_ready_effect,m.now,200,1,1);ss_ready_effect.stuck=ss_bad==5;
     }
+    /* The USB2 PHY's clock starts only on a rising edge of its reset (route word bit 4, USB3P1_USB2P0_PHY_RSTN) while
+     * SIDDQ (PHY+0x10 bit 3) is clear: released in SIDDQ, the PHY gets no power-on reset after its analog powers up and
+     * its clock did not start on 3-1 (entry 1797284589094374787-b66214aa). SIDDQ or the reset stops it. In phy-dead
+     * it never starts. */
+    if(a==0x06c00008&&!(*p&(1u<<4))&&(value&(1u<<4)))phy_clock=!phy_dead&&!(*pmic_model_word(v,0x06b00010)&(1u<<3));
+    if((a==0x06c00008&&!(value&(1u<<4)))||(a==0x06b00010&&(value&(1u<<3))))phy_clock=0;
+    /* DCTL.CSFTRST: the controller clears it once its clock domains, the PHY's among them, have synchronised; the
+     * model clears it at once when the PHY clock runs, and never otherwise. */
+    if(a==0x06a0c704&&(value&(1u<<30))){csftrst_at=m.now;if(phy_clock)value&=~(1u<<30);}
     if(!(stop_bad_read&&n.platform.stop_phase&&a==0x0200335c))*p=value;
     ++platform_writes;return 1;
 }
@@ -167,7 +177,8 @@ extern void usb2_source_reference(uint32_t *);
 static void prepare(void)
 {
     for(unsigned i=0;i<10000;++i){observe_role();enum a733_usb2_result r=a733_usb2_platform_poll(&n.platform);
-        if(r==A733_USB2_READY)return;
+        /* HCRST, which follows READY, completes only with the PHY clock running. */
+        if(r==A733_USB2_READY){assert(phy_clock);return;}
         if(r==A733_USB2_RETAINED)fprintf(stderr,"platform phase%u now%llu writes%u\n",n.platform.phase,(unsigned long long)m.now,platform_writes);
         assert(r!=A733_USB2_RETAINED);assert(pmic_model_step(&m)!=A733_PMIC_RETAINED);m.now+=20;}
     assert(0);
@@ -954,6 +965,12 @@ int main(int argc,char **argv)
                shared[2]==*pmic_model_word(&m,0x06c00008)&&(shared[1]&(1u<<16)));
         unsigned writes=platform_writes;assert(a733_usb2_platform_poll(&n.platform)==A733_USB2_RETAINED&&platform_writes==writes);
         puts("PASS Cadence PMA timeout retains before controller DMA publication; host gated and reset, SERDES kept");return 0;}
+    if(!strcmp(mode,"phy-dead")){
+        phy_dead=1;
+        for(unsigned i=0;i<20000&&!n.platform.failed;++i){observe_role();a733_usb2_platform_poll(&n.platform);pmic_model_step(&m);m.now+=20;}
+        assert(n.platform.failed&&!n.core_started&&n.platform.phase==12&&csftrst_at&&
+            m.now-csftrst_at>=200000&&m.now-csftrst_at<200100&&!(*pmic_model_word(&m,0x0200335c)&(1u<<16)));
+        puts("PASS a USB2 PHY whose clock does not start: the core soft reset faults the platform 200 ms after DCTL.CSFTRST, block reset");return 0;}
     prepare();if(ss_mode){assert(ss_halfwords>100&&ss_ready_pending_reads&&!ss_ready_effect.pending&&
         !!(*pmic_model_word(&m,0x06c01000)&(1u<<12))==ss_reverse&&*pmic_model_word(&m,0x06a0d024)==(1u<<30));}
     assert(platform_writes&&*pmic_model_word(&m,0x02003364)==(ss_mode?0:0x81000003));

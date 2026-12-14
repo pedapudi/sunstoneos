@@ -42,7 +42,10 @@ static void unlock(void *v){struct pmic_model *p=v;assert(p->register_held);p->r
 static void retain(void *v){assert(((struct pmic_model *)v)->register_held);}
 static int read_reg(void *v,uintptr_t a,uint32_t *out){assert(m.register_held&&a733_usb2_platform_address(a,0));*out=*pmic_model_word(v,a);return 1;}
 static int write_reg(void *v,uintptr_t a,uint32_t value)
-{assert(m.register_held&&a733_usb2_platform_address(a,1));uint32_t *p=pmic_model_word(v,a);assert(!((*p^value)&~a733_usb2_platform_mask(a)));*p=value;return 1;}
+{assert(m.register_held&&a733_usb2_platform_address(a,1));uint32_t *p=pmic_model_word(v,a);assert(!((*p^value)&~a733_usb2_platform_mask(a)));
+    /* DCTL.CSFTRST clears once the core's clocks have synchronised; the PHY's start is modeled in a733-usb2-host.c. */
+    if(a==0x06a0c704)value&=~BIT(30);
+    *p=value;return 1;}
 static int unused_half(void *v,uintptr_t a,uint16_t *out){(void)v;(void)a;(void)out;assert(0);return 0;}
 static int unused_half_write(void *v,uintptr_t a,uint16_t value){(void)v;(void)a;(void)value;assert(0);return 0;}
 static int unused_prepare(void *v,uint64_t d){(void)v;(void)d;assert(0);return -1;}
