@@ -35,7 +35,7 @@
  * The first fault after entry fills FAULT, ESR, ELR and FAR; later ones leave
  * them. The success SMC (x0 = 0) records nothing.
  *
- * The first board failure (board_fail_at, apps/board/main.c) fills the same
+ * The first board failure (board_fail_at, apps/os/main.c) fills the same
  * words, from EL0 or EL1, through SVC #0x5c0e, before any later exit:
  *   FAULT 0xfa << 24 | core << 20 | 0xb << 16 | SPSR_EL1.M << 8 (0 EL0, 4/5 EL1)
  *   ESR   site: group << 12 | source line or detail, aux << 16 (bits 30:16),

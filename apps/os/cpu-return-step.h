@@ -4,7 +4,7 @@
 /* One bound shared by all registered owners, for both return modes. */
 static inline int os_cpu_return_expired(uint64_t now_us,uint64_t since_us,uint64_t limit_us)
 {return now_us-since_us>=limit_us;}
-/* bounded(): the supervisor's check that the board is live. board_live() is the three terms below (apps/board/main.c; live_until is the
+/* bounded(): the supervisor's check that the board is live. board_live() is the three terms below (apps/os/main.c; live_until is the
  * session deadline in this lifetime). The EL3 stop detail says which one refused, so that a stop is told apart from the record's
  * first failure: 0x736 is kept for the session deadline, 0x744 for board.fatal without a device record, and 0x800 | the source line of
  * the NPU service's first failure (os_npu_first_failure) when board.fatal is set and the NPU recorded one. 0 means live. */

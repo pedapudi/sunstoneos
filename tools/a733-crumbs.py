@@ -37,7 +37,7 @@ USB0_REASONS = {int(value): name.lower().replace('_', ' ') for name, value in re
 GUARD_RAIL_LINE = next((i for i, line in enumerate(
     (Path(__file__).resolve().parents[1] / 'apps/os/cpu-return-entry.c').read_text().splitlines(), 1)
     if 'return REFUSE((c->rail_uv[0]/' in line), None)
-# board_live_refusal() bits (apps/board/main.c) and bounded()'s margin bit.
+# board_live_refusal() bits (apps/os/main.c) and bounded()'s margin bit.
 LIVE_REFUSAL = ((28, 'board.fatal already set'), (29, 'service window (live_until) expired'),
                 (30, 'session deadline passed'), (31, 'within 10 ms of the deadline'))
 # Watchdog interval for mode bits 7:4 (drivers/watchdog/a733_watchdog.c).

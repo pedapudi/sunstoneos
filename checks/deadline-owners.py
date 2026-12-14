@@ -12,7 +12,7 @@ From the disassembly and symbol table of each image the check builds:
 - the direct call graph: bl and b to the first instruction of a function;
 - every task creation: a call of xTaskCreateStatic, xTaskCreateStaticAffinitySet or one of the OS and kit wrappers
   (CREATE), with its entry function taken from the argument register (an adrp and add pair, adr or mov). A creation
-  whose entry is loaded from a constant array (including the board's guarded stack records in apps/board/main.c)
+  whose entry is loaded from a constant array (including the board's guarded stack records in apps/os/main.c)
   creates one task for each function in the array that no other creation in the same function names;
 - the tasks that register: a creation whose entry function reaches sunstone_deadline_register through direct calls,
   without passing another task creation.
