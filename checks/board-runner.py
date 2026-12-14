@@ -2807,7 +2807,8 @@ def decode(payload):
                               [p.read_text() for p in queue.glob('entries/*/runner.log')]))
     def revision():
         return json.loads(record.read_text())['started_revision'] if record.is_file() else None
-    common = [image, '--kind','probe', '--port','3-1', '--verify','readback', '--decoder',worker/decoder]
+    # --run-seconds passes through both CLIs and the exec into the daemon's runner, and is frozen with the submission.
+    common = [image, '--kind','probe', '--port','3-1', '--verify','readback', '--decoder',worker/decoder, '--run-seconds','120']
     submit = ['submit', *common, '--no-wait', '--worker','fixture', '--hypothesis','Decode the four captured words.',
               '--reference','docs/board-runner.md#submit-a-frozen-image-and-hypothesis']
     try:
@@ -2823,6 +2824,7 @@ def decode(payload):
         second = Path(cli(worker, *submit).stdout.splitlines()[-1])
         entry = json.loads((second.parent.parent/'entry.json').read_text())
         assert entry['state'] == 'queued' and entry['session_revision'] == submitted
+        assert entry['options']['run_seconds'] == 120, entry['options']
         assert not second.exists() and revision() == started
 
         policy = 'tools/cpu-reviewed-points.json'
@@ -2854,6 +2856,7 @@ def decode(payload):
             assert result['decoded'] == {'stage':10,'failed':20,'no_device':30,'done':40}, result
             assert result['host_tree_git_revision'] == submitted and result['daemon_git_revision'] == started
         passed('submitted-ABI-admitted-and-decoded-after-the-worker-branch-advances')
+        passed('check-and-submit-take-run-seconds-through-the-daemon-runner')
         passed('policy-path-named-by-check-and-submit')
         passed('approved-policy-content-admitted-and-later-edit-refused')
         passed('daemon-exec-follows-main-after-running-and-queued-children-finish')
