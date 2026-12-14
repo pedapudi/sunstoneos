@@ -9,10 +9,9 @@
 
 /* The workers, in the order of the result's worker table and status bits. */
 enum { W_NPU, W_HFP, W_GPU, W_DMA, W_CAPTURE, W_STORAGE, W_WIFI, W_USB, WORKERS };
-/* A worker's state: its service did not open on this board (W_NOT_GRANTED, kept as the record's name for "not
- * available"); the configuration gives no input for it (the NPU graph, the HFP peer, the LAN peer or the capture frame
+/* A worker's state: its service did not open on this board (W_NOT_AVAILABLE); the configuration gives no input for it (the NPU graph, the HFP peer, the LAN peer or the capture frame
  * count); running; finished with its checks passed; failed. */
-enum { W_NOT_GRANTED, W_NO_INPUT, W_RUNNING, W_DONE, W_FAILED };
+enum { W_NOT_AVAILABLE, W_NO_INPUT, W_RUNNING, W_DONE, W_FAILED };
 /* Why the run ended: the configured window or the OS's stop (a `reboot` or `halt` command). END_FINISH and END_LIVE
  * are no longer produced; their numbers stay so that the decoder reads older results. */
 enum { END_NONE, END_WINDOW, END_STOP, END_FINISH, END_LIVE };
@@ -88,20 +87,20 @@ struct wifi_totals {
     uint32_t errors, bad, rtt_max_us, period_us, payload_bytes, ring_bytes;
 };
 
-/* The USB host classes (main.c usb_poll). classes: the granted class bits. A storage sector read twice must read the
+/* The USB host classes (main.c usb_poll). reserved0: 0. A storage sector read twice must read the
  * same (the application never writes the device): storage_mismatches. Serial: attachments seen, and the halts the host
  * recovered on the latest. Camera: frames acquired and released; camera_failures counts refused releases. */
 struct usb_totals {
     uint64_t storage_bytes, camera_bytes;
-    uint32_t classes, storage_reads, storage_failures, storage_mismatches, storage_max_us;
+    uint32_t reserved0, storage_reads, storage_failures, storage_mismatches, storage_max_us;
     uint32_t input_events, input_dropped, serial_attachments, serial_halts, camera_frames, camera_failures, reserved;
 };
 
 struct result {
     uint64_t tag;
-    uint32_t version, status, end_reason, devices;  /* status: bit w set when worker w failed; devices: 0 (no grant exists) */
+    uint32_t version, status, end_reason, reserved0;  /* status: bit w set when worker w failed; reserved0: 0 */
     uint32_t main_core, capture_frames, rows, loop_gap_max_us;
-    uint64_t finish_by_us, begin_us, end_us, elapsed_us;   /* finish_by_us: 0, the run has no finish time */
+    uint64_t reserved1, begin_us, end_us, elapsed_us;   /* reserved1: 0 */
     uint32_t thermal_samples, level_max, throttled_samples, level_seconds[3];
     int32_t temp_max[5];
     uint32_t reserved;
