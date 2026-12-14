@@ -115,7 +115,7 @@ def inspect(image, usb_pool=None):
         object_at('sunstone_probe_input',m['input_address'],m['input_bytes'])
         require(not (p<m['input_address']+m['input_bytes'] and m['input_address']<p+n),'Probe input overlaps output.')
     else:require(m['input_address']==0,'Empty probe input must have address zero.')
-    return {'marker':m,'uploads':uploads,'watchdog':{'mode':m['watchdog_mode'],'session_seconds':m['seconds']},
+    return {'marker':m,'uploads':uploads,'watchdog':{'mode':m['watchdog_mode'],'seconds':m['seconds']},
             'storage_read_only':bool(m['flags']&STORAGE_READ_ONLY),'payload_zeroed_by_image':zeroed}
 
 
@@ -150,5 +150,5 @@ def receipt(raw,plan):
     require(r['cleanup']==7 and r['retired']==0xfe and not r['failure_site'] and r['watchdog_mode']==0,
             'Probe receipt lacks complete cleanup/retirement.')
     require(r['payload_bytes']<=plan['marker']['payload_bytes'] and r['start_ticks']<=r['end_ticks'] and
-            r['end_ticks']-r['start_ticks']<=plan['watchdog']['session_seconds']*24000000,'Probe receipt exceeds payload/time bounds.')
+            r['end_ticks']-r['start_ticks']<=plan['watchdog']['seconds']*24000000,'Probe receipt exceeds payload/time bounds.')
     return r

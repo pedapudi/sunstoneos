@@ -252,7 +252,7 @@ def main():
     real_load = board.images.load
     def load(name, path):
         if name == 'native_probe_contract':
-            return types.SimpleNamespace(inspect=lambda *a, **kw: {'watchdog': {'mode': 0xb1, 'session_seconds': 20}})
+            return types.SimpleNamespace(inspect=lambda *a, **kw: {'watchdog': {'mode': 0xb1, 'seconds': 20}})
         return real_load(name, path)
     names = {'usb_vbus_probe_profile': 1, 'sunstone_probe_marker': 1}
     for mode, valid in ((0, True), (1, True), (10, True), (2, False)):

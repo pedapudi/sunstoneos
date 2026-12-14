@@ -238,10 +238,10 @@ def inspect(image, kind, descriptor=None, host_tree=None, enters=True, *, pinned
                 'descriptor':descriptor,'native_probe':native,'usb_class':usb_class}
     marker = host.watchdog_marker(image) if names else descriptor.get('watchdog')
     require(marker is not None, 'Image does not admit the host-armed watchdog; rebuild with RTC breadcrumbs.')
-    # An OS image's marker names only the WDT0 mode (version 4); a raw probe's also its compiled session length.
-    require(set(marker) in ({'mode'}, {'mode', 'session_seconds'}) and all(type(v) is int for v in marker.values()) and
+    # An OS image's marker names only the WDT0 mode (version 4); a raw probe's also its compiled run length in seconds.
+    require(set(marker) in ({'mode'}, {'mode', 'seconds'}) and all(type(v) is int for v in marker.values()) and
             marker['mode'] & 0xff0f == 1 and 1 <= marker['mode'] >> 4 <= 11 and
-            1 <= marker.get('session_seconds', 1) < 1 << 32, 'Invalid watchdog marker.')
+            1 <= marker.get('seconds', 1) < 1 << 32, 'Invalid watchdog marker.')
     generic = 'ss_result_record' in names
     geometry = None
     if kind != 'probe':
@@ -844,7 +844,7 @@ def capture(owner, plan, args):
     # The published result record is in ledger DRAM that the OS took at admission; the fixed record names it.
     published_error = None
     try:
-        location = records.host.published_location(copied['output-record'], plan['epoch'], plan['generation'])
+        location = records.host.published_location(copied['output-record'], plan['epoch'])
         if location is not None:
             copied['result-record'] = owner.read(location[0], location[1], out/'result-record.bin')
     except (ValueError, struct.error) as error:
@@ -914,14 +914,13 @@ def capture(owner, plan, args):
                 # as its result and halted. It is never an application result.
                 valid = False
                 try:
-                    decoded['failure'], payload = application.decode_failure(
-                        copied['output-record'], plan['epoch'], plan['generation'])
+                    decoded['failure'], payload = application.decode_failure(copied['output-record'], plan['epoch'])
                     decoded['output_capture_status'] = 'failure'
                 except (ValueError, KeyError, struct.error) as error:
                     decoded.update(output_capture_status='failure-record-absent', output_error=str(error))
             else:
                 require('result-record' in copied, published_error or 'The fixed result record publishes no record.')
-                payload = application.decode_result(copied['result-record'], plan['epoch'], plan['generation'])
+                payload = application.decode_result(copied['result-record'], plan['epoch'])
                 decoded['output_capture_status'] = 'decoded'
         except (ValueError, KeyError, struct.error) as error:
             valid = False

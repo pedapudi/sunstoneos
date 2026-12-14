@@ -51,7 +51,10 @@ IMAGES = {
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_APPLICATION=hello-compute',
     ], 'target': 'sunstone-a733-os-hello', 'elf': 'sunstone-a733-os-hello.elf'},
-    # the returning NPU image of apps/cpu-npu-concurrency (apps/cpu-npu-concurrency/README.md)
+    # the returning NPU image of apps/cpu-npu-concurrency (apps/cpu-npu-concurrency/README.md). Its artifacts map
+    # (name -> model, inputs, references of the catalogue models) is a host file made by hand on 2026-10-24; no tool in
+    # the tree writes it, and its shufflenet-v2-published entry comes from the vendor SDK example, so the gate cannot
+    # rebuild it. The file name is that file's, not a board session's.
     'ret-npu-load': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_MIMUS_BOARD_APPLICATION=ON',

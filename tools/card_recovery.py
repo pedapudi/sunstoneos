@@ -122,7 +122,7 @@ def inspect(image):
     require(hashlib.sha256(gate_bytes).digest() == digest, 'Card recovery gate identity differs.')
     return {'profile': {'version': PROFILE_VERSION, 'gate_address': GATE, 'gate_bytes': length, 'gate_watchdog': watchdog,
                         'rtc_stage': stage, 'request_record': final, 'entry': entry, 'gate_sha256': digest.hex()},
-            'uploads': uploads, 'watchdog': {'mode': 0x41, 'gate_mode': watchdog, 'session_seconds': 60}}
+            'uploads': uploads, 'watchdog': {'mode': 0x41, 'gate_mode': watchdog, 'seconds': 60}}
 
 
 def prepare(info, inputs, out):

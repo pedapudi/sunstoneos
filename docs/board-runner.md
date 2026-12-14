@@ -261,8 +261,9 @@ from captured board words (`--state`), and the runner builds it again under the 
 | `0x52000` | `launch.bin`, at most `0xc00` bytes | `apps/os/bench-launch.c` with `platform/a733-smp-observe/launch.S` |
 
 The contract is `struct a733_smp_contract` (`platform/a733-smp-cached/boot.h`, 224 bytes) as the runner writes it:
-magic 0, version 3, size 224, a random odd 62-bit epoch, generation and lease (the epoch's low 16 bits tag the RTC
-breadcrumbs), `inverse_generation`, the image's build ID, and three words that the OS names through a union over
+magic 0, version 3, size 224, a random odd 62-bit epoch, generation and lease (the epoch names the run: its low 16 bits tag the RTC
+breadcrumbs, and a result record or USB0 result frame is this run's when it carries the epoch; the result's generation word
+is reserved and not read), `inverse_generation`, the image's build ID, and three words that the OS names through a union over
 `reserved[0..2]`: `boot_source` 2 (bench; 1 is a card boot), `volume_base` and `volume_bytes`. The timing and watchdog
 words and the FEL and redirect words are zero.
 
@@ -630,7 +631,7 @@ keep their FEL read-back.
 | Outcome | Meaning |
 | --- | --- |
 | `returned` | For an OS bench run: the result was read over USB0 after the halt and the board stopped with `reboot usb` (EL3 stop crumb on core 0, reset words of the stop); for a probe image: matching return breadcrumbs and a valid retirement report. In both, a success result record. The output is recorded, and `decoded` holds the application decoder's result. This does not qualify the device's complete functionality. |
-| `failure-return` | The run ended as `returned` but with a result record that is not a success record: a result with a nonzero status, a foreign session or a malformed report. The breadcrumbs and the result record describe the failure ([where failures end](designs/failure-return.md#where-failures-end)). The result is failed (exit status 1) and `first_failure` holds the record. The port is not quarantined and not paused. |
+| `failure-return` | The run ended as `returned` but with a result record that is not a success record: a result with a nonzero status, a result of another run (another epoch) or a malformed report. The breadcrumbs and the result record describe the failure ([where failures end](designs/failure-return.md#where-failures-end)). The result is failed (exit status 1) and `first_failure` holds the record. The port is not quarantined and not paused. |
 | `watchdog-reset` | A new permitted FEL instance returned with WDT0 still enabled. Breadcrumbs identify the last stage and any first fault. DRAM is lost. The runner disarms WDT0 on the fresh instance and releases it: the result records `dram_released_by_reset`, the instance is not quarantined, and the port is not paused. |
 | `no-return` | No accessible new FEL instance appeared within the watchdog window and margin. Recovery is unresolved. |
 | `refused-before-launch` | Image, session, helper or prerequisite validation stopped the submitted image before launch. Earlier setup helpers may have run. |
@@ -754,7 +755,7 @@ Native probes follow [the probe contract](board-probe-contract.md) and use
 `board.py check` for host-only admission. A raw watchdog-reset diagnostic
 requires `IMAGE.board.json`, schema `sunstone-board-probe-v1`, bound
 to the image SHA-256. It names entry `0x41000000`, report `0x42000000`, watchdog
-mode and session duration, `purpose: watchdog-reset-diagnostic`, storage-write
+mode and run length in seconds (`watchdog: {mode, seconds}`), `purpose: watchdog-reset-diagnostic`, storage-write
 intent and any operating points.
 Declarations describe a reviewed probe; they do not establish electrical facts.
 

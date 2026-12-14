@@ -991,7 +991,7 @@ class Live:
         if measure:
             observed['tag'] = words['tag']
         record['expected'], record['observed'] = expected, observed
-        record['passed'] = bool(observed == expected and (measure or decoded['session']) and not decoded.get('board_failure'))
+        record['passed'] = bool(observed == expected and (measure or decoded['this_run']) and not decoded.get('board_failure'))
         self.journal()
 
     def usb0_commands(self, record, deadline, commands):
@@ -1542,7 +1542,7 @@ class Live:
             # reclaim_os), and EL3's reset, WDT0 disarmed (D2). RTC SRAM is authoritative after reset; no DRAM result
             # survives.
             self.record['expected_reset'] = bool(
-                stopped and decoded.get('session') and
+                stopped and decoded.get('this_run') and
                 decoded.get('last', {}).get('stage') == crumbs.EL3_STOP and
                 decoded['last']['value'] == resident_stop_value(OS_STOP_REBOOT_USB) and decoded['last'].get('core') == 0 and
                 not decoded.get('fault') and not words['fault'] and not decoded.get('board_failure') and
@@ -1551,7 +1551,7 @@ class Live:
         if plan.get('lifetime') == 'resident':
             raise UnresolvedReturn('Resident qualification returned without its expected watchdog reset.')
         if plan.get('format') == 'card-fel-recovery':
-            if not (gate_armed and decoded['session'] and recovery.accepted(plan, self.record)):
+            if not (gate_armed and decoded['this_run'] and recovery.accepted(plan, self.record)):
                 raise UnresolvedReturn('Card recovery lacks the matching retained SRAM gate receipt.')
             self.record['normal_return'] = True
             usb_power.enforce(self)
@@ -1559,7 +1559,7 @@ class Live:
         # An image that links the failure return may return after its first
         # failure; the record is then in the breadcrumbs and in its result.
         # Any other return that carries a failure record stays unresolved.
-        if not (decoded['session'] and decoded.get('last',{}).get('stage') == crumbs.RETURN_ROM and
+        if not (decoded['this_run'] and decoded.get('last',{}).get('stage') == crumbs.RETURN_ROM and
                 decoded['last']['value'] == 0 and not decoded.get('fault') and
                 (not decoded.get('board_failure') or plan.get('failure_return'))):
             raise UnresolvedReturn('Return lacks the matching RETURN_ROM breadcrumb.')
@@ -1646,7 +1646,7 @@ class Live:
         require(not after & 1, 'WDT0 did not disarm after return.')
         self.record['dram_lost'] = True
         last = decoded.get('last', {})
-        stopped = (decoded.get('session') and last.get('stage') == crumbs.EL3_STOP and last.get('core') == 0 and
+        stopped = (decoded.get('this_run') and last.get('stage') == crumbs.EL3_STOP and last.get('core') == 0 and
                    resident_stop_reset(self.record['watchdog_return']['reset_words']))
         reclaimed = any(entry['phase'] == 'stop' for entry in self.record.get('reclaimed', ()))
         if captured is not None and reclaimed and stopped and last['value'] == resident_stop_value(OS_STOP_REBOOT_USB):
@@ -3151,7 +3151,7 @@ def input_argument(text):
 def run_limit(plan):
     """How long the runner lets a launched run take before it reclaims or waits out the board: the OS plan's own limit
     (--run-seconds), or the compiled length that a probe image's watchdog marker names."""
-    return plan['run_seconds'] if 'run_seconds' in plan else plan['watchdog']['session_seconds']
+    return plan['run_seconds'] if 'run_seconds' in plan else plan['watchdog']['seconds']
 
 
 def radio_stage_limit(text):

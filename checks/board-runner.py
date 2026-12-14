@@ -501,7 +501,7 @@ def lifecycle(root,variant,restore=False,dirty=None,resident=False,recovery=Fals
                 plan.update(format='card-fel-recovery',nonce=1,launch=['exe','0x52000'],launch_seconds=2,uploads=[(0x52000,args.image)],
                     profile={'version':5,'gate_address':0x52000,'gate_bytes':len(CARD_GATE),'gate_watchdog':0xb1,'rtc_stage':0x0c02,
                              'request_record':0x4800,'entry':entry,'gate_sha256':images.hashlib.sha256(CARD_GATE).hexdigest()},
-                    watchdog={'mode':0x41,'gate_mode':0xb1,'session_seconds':60})
+                    watchdog={'mode':0x41,'gate_mode':0xb1,'seconds':60})
             if bench is not None:
                 host=images.load('checked_return_host',ROOT/'apps/os/cpu-return-host.py')
                 plan.update(format='generic',return_host=host,image_ram=host.IMAGE_RAM,input_regions=[],
@@ -1456,7 +1456,7 @@ def transport_cases(out):
             assert 'decoded' not in saved and saved['decoder_failures']==[] and 'bytes' in saved['decode_error']['decoded'],saved
             assert not board.result_passed(saved) and any(l.startswith('decode error: ') for l in board.result_summary(saved))
         if variant=='watchdog-before-entry':
-            assert result['dram_lost'] and not result['breadcrumbs']['session']
+            assert result['dram_lost'] and not result['breadcrumbs']['this_run']
         if variant in ('missing-return','wrong-return-epoch','watchdog-before-entry'):
             assert not any(c[0]=='read' and int(c[1],0)>=0x41000000 for c in model.calls[model.calls.index(['exe','0x52000'])+1:])
         passed('restore-and-classification-'+variant)
@@ -1648,7 +1648,7 @@ def upload_verify_cases(out):
 
 def development_dram_cases(out):
     """A development run transfers no DRAM; --preserve-dram keeps the save, restore and DRAM quarantine."""
-    normal={'session':True,'last':{'stage':board.crumbs.RETURN_ROM,'value':0}}
+    normal={'this_run':True,'last':{'stage':board.crumbs.RETURN_ROM,'value':0}}
     for preserve in (False,True):
         root=out/('dram-mode-'+('preserve' if preserve else 'development'));root.mkdir()
         args=arguments(root,development=not preserve)
@@ -2233,7 +2233,7 @@ def artifacts(out):
     image=root/'watchdog-probe.bin'
     board.save(Path(str(image)+'.board.json'),{'schema':'sunstone-board-probe-v1','purpose':'watchdog-reset-diagnostic','image_sha256':images.sha(image),
         'entry':0x41000000,'report_address':0x42000000,'storage_write':False,'operating_points':[],
-        'watchdog':{'mode':0x41,'session_seconds':1}})
+        'watchdog':{'mode':0x41,'seconds':1}})
     from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM
     uc=Uc(UC_ARCH_ARM64,UC_MODE_ARM)
     uc.mem_map(0x41000000,4096);uc.mem_write(0x41000000,image.read_bytes())
@@ -2242,7 +2242,7 @@ def artifacts(out):
     tag,last=struct.unpack('<2I',uc.mem_read(board.crumbs.RTC+0x100,8))
     assert tag==0x5c0d0001 and last==0x01010000
     decoded=board.crumbs.decode(dict(tag=tag,last=last,time=0,fault=0,esr=0,elr=0,far=0),1)
-    assert decoded['session'] and decoded['last']['name']=='EL3_ENTRY'
+    assert decoded['this_run'] and decoded['last']['name']=='EL3_ENTRY'
     import zlib
     (root/'hello-expected.bin').write_bytes(struct.pack('<IIQ',zlib.adler32(b'SunstoneOS board control\n'),0,len(b'SunstoneOS board control\n')))
     passed('watchdog-probe-real-instructions-and-control-expectation')

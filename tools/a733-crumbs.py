@@ -451,7 +451,7 @@ def board_failure(words, defines, elf):
 
 
 # The stage-2 monitor's progress words (boot/a733/stage2/marks.h, docs/designs/card-boot-chain.md "Stage-2 progress
-# words"). They share the RTC words with the session breadcrumbs and are told apart by the tag.
+# words"). They share the RTC words with the OS's breadcrumbs and are told apart by the tag.
 STAGE2_TAG = 0x53320001
 STAGE2_STEPS = {1: 'entry: gate record consumed (detail 1), absent (0) or clear not read back (2)', 2: 'counter',
                 3: 'remote writers', 4: 'CPU owner and cache clean', 5: 'card open', 6: 'slot A header',
@@ -509,12 +509,12 @@ def decode(words, epoch, elf=None):
         return {'stage': number, 'name': stages.get(number, 'UNKNOWN'), 'value': word & 0xffff}
     result = {'words': {k: hex(v) for k, v in words.items()}}
     tag = words['tag']
-    result['session'] = (tag >> 16 == defines['TAG_MAGIC'] and (tag & 0xffff) == (epoch & 0xffff))
+    result['this_run'] = (tag >> 16 == defines['TAG_MAGIC'] and (tag & 0xffff) == (epoch & 0xffff))
     if tag == STAGE2_TAG:
         result['stage2'] = decode_stage2(words)
         result['summary'] = result['stage2']['summary']
         return result
-    if not result['session']:
+    if not result['this_run']:
         result['summary'] = ('no breadcrumb of this run: the image stopped before its EL3 entry '
                              'or did not write RTC words')
         return result
