@@ -39,7 +39,6 @@ platform/a733-smp-cached/boot.h
 
 # Readable physical addresses, DRAM ownership, watchdog and mandatory retirement.
 tools/memory_layout.py
-tools/dma-nonsecure-access.py
 tools/radio_result_channel.py
 apps/os/cpu-return-host.py
 apps/npu-finite/*.py
