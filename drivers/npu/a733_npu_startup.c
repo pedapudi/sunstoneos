@@ -290,11 +290,16 @@ static enum a733_npu_platform_result fault_at(struct a733_npu_startup *s,uint32_
     return RETAINED;
 }
 /* Before local PLL/NPU writes: release tokens. Established shared gates
- * persist for the resource manager lifetime. Uncertain gate effects use fault. */
+ * persist for the resource manager lifetime. Uncertain gate effects use fault.
+ * A refusal is often the startup deadline itself (the supply wait ends there now that the PMIC provider has no
+ * startup deadline), so the releases get one bounded wait from the raw time, as contain() does; a failed or
+ * overflowing read keeps the startup deadline. */
 static enum a733_npu_platform_result refuse_at(struct a733_npu_startup *s,uint32_t site,const void *where)
 {
     STARTUP_STATE_FAIL(s,s->stage,site,where);(void)site;(void)where;
-    const uint64_t deadline=s->config.deadline_us;
+    uint64_t deadline=s->config.deadline_us,t;
+    if(SS_STACK_CALL(npu_startup_ops.now, s->ops.now)(s->cookie,&t)==1 && t<=UINT64_MAX-A733_NPU_CONTAIN_US &&
+       t+A733_NPU_CONTAIN_US>deadline)deadline=t+A733_NPU_CONTAIN_US;
     if(s->pck.token)(void)a733_gpu_resources_release(s->providers.pck,s->config.pck_client,s->pck.token,deadline);
     if(s->rail.id)(void)a733_rail_release(s->providers.rails,&s->rail,deadline);
     if(s->clock.id)(void)a733_clock_release(s->providers.clocks,&s->clock,deadline);
