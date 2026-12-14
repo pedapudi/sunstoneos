@@ -46,7 +46,7 @@ def main():
     board.CACHE = out.resolve() / 'board-cache'; board.CACHE.mkdir(exist_ok=True)
     board.Queue.admission = lambda self, args, argv: contextlib.nullcontext()
     results = {
-        'returned': {'outcome': 'returned', 'stage': 'restore-rails', 'first_failure': None,
+        'returned': {'outcome': 'returned', 'stage': 'capture', 'first_failure': None,
                      'decoded': {'passed': True, 'graphs': [{'name': 'g0', 'status': 'match'}]}},
         'failed': {'outcome': 'failure-return', 'stage': 'capture', 'first_failure': {'site': 7, 'context': 'running'}},
         'decoder': {'outcome': 'returned', 'stage': 'capture', 'first_failure': None, 'decoded': {'passed': False},
@@ -78,7 +78,7 @@ def main():
     passed = []
     code, lines, took = run('returned', '--wait')
     assert took >= 0.5 and code == 0, (code, took)
-    assert lines[:3] == ['outcome: returned', 'stage: restore-rails', 'first failure: none'], lines
+    assert lines[:3] == ['outcome: returned', 'stage: capture', 'first failure: none'], lines
     assert 'passed: True' in lines and any(l.startswith('decoded: ') and '"graphs"' in l for l in lines), lines
     assert lines[-1] == str(made[-1]), lines
     passed.append('--wait waits for the result, prints outcome, stage, first failure and the decoded summary, then the path (exit 0)')

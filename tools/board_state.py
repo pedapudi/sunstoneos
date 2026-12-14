@@ -104,13 +104,6 @@ def state_check(words):
     return findings, derived
 
 
-def boot_clocks(words):
-    """The CPU domains whose PLL or mux word differs from the boot point."""
-    w = {int(k, 16): v for k, v in words.items()}
-    return [name for d, name in enumerate(DOMAINS)
-            if w[0x8871000 + 0x1000 * d] != BOOT_PLL[d] or w[0x887101c + 0x1000 * d] != BOOT_MUX[d]]
-
-
 RAIL_NAMES = {2: 'DCDC3', 4: 'DCDC5'}
 
 

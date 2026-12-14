@@ -454,7 +454,7 @@ class Model:
         self.clock+=hashed/(0.2e6 if self.variant=='digest-slow' else self.digest_rate)
 
 
-def lifecycle(root,variant,restore=False,dirty=None,resident=False,recovery=False,entry=1,configure=None,
+def lifecycle(root,variant,dirty=None,resident=False,recovery=False,entry=1,configure=None,
               verify=None,uploads=None,setup=None,helper=False,bench=None):
     """BENCH, a geometry, makes the plan an OS bench run's (format generic); setup installs the modeled OS (bench_board).
     A bench run preserves no DRAM."""
@@ -464,7 +464,6 @@ def lifecycle(root,variant,restore=False,dirty=None,resident=False,recovery=Fals
     if helper:args.kind='rail-helper';args.approved_by='coordinator'
     if resident:args.lifetime='resident'
     if recovery:args.kind='probe';args.approved_by='coordinator'
-    args.restore_rails=restore
     if verify:args.verify=verify
     model=Model(variant)
     if setup:setup(model)
@@ -483,14 +482,11 @@ def lifecycle(root,variant,restore=False,dirty=None,resident=False,recovery=Fals
         def rails(self, phase='rails'):
             if self.rail_phases is None:self.rail_phases=[]
             self.rail_phases.append(phase)
-            if variant == 'restore-failure' and phase == 'restore-rails':
-                raise ValueError('Rail helper refused post-return supplies')
             if variant=='rail-refusal':raise ValueError('Rail helper refused CPU supplies')
             if helper:self.record['rails']={'outcome':'restored','dcdc3_uv':800000,'dcdc5_uv':800000}
         def live_state(self):
             words={hex(0x8871000+0x1000*d+o):v for d in range(3)
                    for o,v in ((0,board.state.BOOT_PLL[d]),(0x1c,board.state.BOOT_MUX[d]))}
-            if variant=='restore-clock':words['0x8871000']=0
             return {'words':words}
         def observe_return_power(self,phase):
             super().observe_return_power(phase)
@@ -531,9 +527,10 @@ def lifecycle(root,variant,restore=False,dirty=None,resident=False,recovery=Fals
                                 # An answer that JSON cannot hold: the decoded pixels as bytes.
                                 'def decode(payload):\n    return {"pixels": payload}\ndef failures(decoded):\n    return []\n' if variant=='decoder-bytes' else
                                 'def decode(payload):\n    raise ValueError("malformed payload")\n')
-    info={'entry_guard':not recovery,'descriptor':{},'watchdog':{'mode':0xb1}}
+    # A modelled OS image (generic), whose launch the pinned rail helper precedes; its inputs are not the subject here.
+    info={'generic':not recovery,'descriptor':{},'watchdog':{'mode':0xb1}}
     if recovery:info['card_fel_recovery']=True
-    with patch.object(images,'inspect',return_value=info),patch.object(images,'policy'), \
+    with patch.object(images,'inspect',return_value=info),patch.object(images,'policy'),patch.object(board,'application_inputs'), \
          patch.object(board.state,'RAIL_HELPER_SHA256',images.sha(args.image) if helper else board.state.RAIL_HELPER_SHA256), \
          patch.object(board.os,'access',return_value=True),contextlib.redirect_stdout(io.StringIO()), \
          (patch.object(board.crumbs,'parse_return',side_effect=ValueError('injected return decoder bug')) if variant=='return-decoder' else contextlib.nullcontext()):
@@ -575,7 +572,7 @@ def card_recovery_cases(out,image=None):
     recovery=images.load('check_card_recovery',ROOT/'tools/card_recovery.py')
     fixture=card_recovery_fixture(out/'card-recovery-fixture')
     info=images.inspect(fixture,'probe')
-    assert info.get('card_fel_recovery') and not info.get('native_probe') and not info['entry_guard']
+    assert info.get('card_fel_recovery') and not info.get('native_probe') and not info['generic']
     args=arguments(fixture.parent,'--kind','probe','--approved-by','coordinator',development=True);args.image=fixture
     images.policy(info,args)
     unreviewed=fixture.parent/'unreviewed-fel';unreviewed.write_bytes(b'unreviewed host tool')
@@ -585,7 +582,7 @@ def card_recovery_cases(out,image=None):
     else:raise AssertionError('An unreviewed FEL binary was admitted')
     args.fel=saved
     passed('card-recovery-refuses-unreviewed-FEL-binary')
-    for name,value in (('approved_by',None),('storage_write',True),('preserve_dram',True),('restore_rails',True),
+    for name,value in (('approved_by',None),('storage_write',True),('preserve_dram',True),
                        ('input',[fixture]),('decoder',fixture)):
         saved=getattr(args,name);setattr(args,name,value)
         try:images.policy(info,args)
@@ -833,27 +830,6 @@ def bench_launcher_cases(out):
         except AssertionError as error:assert 'unexpectedly parked' in str(error),(name,str(error))
         else:raise AssertionError(('the bench launcher started the image',name))
     passed('bench-launcher-parks-on-a-wrong-contract-watchdog-or-fel-word')
-
-
-def automatic_restore_cases(out):
-    """The runner restores the CPU rails after every validated normal return unless the run opts out with
-    --no-restore-rails; the option, frozen in a queue entry, reaches the runner as given."""
-    for restore,restored,choice in ((None,True,'default'),(False,False,'opted out'),(True,True,'requested')):
-        name='auto-%s'%restore
-        result,model,owner=lifecycle(out/name,'normal',restore=restore)
-        assert result['outcome']=='returned' and result['rail_restore_choice']==choice,(name,result.get('rail_restore_choice'))
-        assert owner.rail_phases==(['rails','restore-rails'] if restored else ['rails']),(name,owner.rail_phases)
-        assert bool(result.get('rails_restored'))==restored,name
-    job={'image':'/image.elf','directory':str(out),'options':{}}
-    for value,flags in ((True,['--restore-rails']),(False,['--no-restore-rails']),(None,[])):
-        job['options']={'restore_rails':value}
-        command=board.Queue.runner_command(job,'3-1')
-        assert [c for c in command if 'restore-rails' in c]==flags,(value,command)
-    for submit in (False,True):
-        options=argparse.ArgumentParser();board.run_options(options,submit)
-        given=lambda *extra:options.parse_args(['/image.elf','--port','3-1','--kind','cpu-return',*extra]).restore_rails
-        assert (given(),given('--restore-rails'),given('--no-restore-rails'))==(None,True,False),submit
-    passed('rails-restored-after-every-normal-return-unless-opted-out')
 
 
 def marker_clear_cases(out):
@@ -1461,15 +1437,12 @@ def transport_cases(out):
             ('watchdog-before-entry','watchdog-reset'),('missing-return','host-error'),
             ('wrong-return-epoch','host-error'),('fel-after-return','host-error'),
             ('decoder-failure','returned'),('decoder-invalid','host-error'),('decoder-bytes','returned'),
-            ('restore-failure','host-error'),('restore-clock','returned'),
             ('normal','returned'),('watchdog','watchdog-reset')):
-        result,model,owner=lifecycle(out/('restore-'+variant),variant,restore=True)
+        result,model,owner=lifecycle(out/('restore-'+variant),variant)
         assert result['outcome']==expected,(variant,result)
         assert bool(model.quarantined)==(variant in ('fel-after-return','missing-return','wrong-return-epoch')),(variant,model.quarantined)
-        assert bool(result.get('rails_restored'))==(variant in ('normal','decoder-failure','decoder-invalid','decoder-bytes','restore-clock'))
-        assert owner.rail_phases==(['rails','restore-rails'] if variant in ('normal','decoder-failure','decoder-invalid','decoder-bytes','restore-failure','restore-clock') else ['rails'])
-        # Clocks off the boot words are recorded; the rail helper guards its own writes (tools/board.py restore-state).
-        assert (result.get('clocks_off_boot')==['CPU-L']) if variant=='restore-clock' else not result.get('clocks_off_boot'),(variant,result)
+        # The pinned rail helper runs once, before the launch; nothing runs it after the return.
+        assert owner.rail_phases==['rails'],(variant,owner.rail_phases)
         if variant=='decoder-bytes':
             # result.json was saved (lifecycle reads it back) with the error in place of the answer, and the run does not pass.
             saved=json.loads(Path(result['result_path']).read_text())
@@ -2593,7 +2566,6 @@ def report_cases(out,hello):
                 def dram(self):pass
                 def rails(self,phase='rails'):self.rail_phases+=(phase,)
                 def live_state(self):
-                    # After hello-compute's run the board reads the boot PLL and mux words before its rail restoration.
                     return {'words':{hex(0x8871000+0x1000*d+o):v for d in range(3)
                                      for o,v in ((0,board.state.BOOT_PLL[d]),(0x1c,board.state.BOOT_MUX[d]))}}
                 def prepare(self,info):
@@ -2609,11 +2581,10 @@ def report_cases(out,hello):
             with patch.object(board.os,'access',return_value=True),bench_console(console),contextlib.redirect_stdout(io.StringIO()):
                 result=board.run_image(args,Recorded)
             assert result['outcome']==('failure-return' if foreign else 'returned'),result
-            assert result['rail_restore_choice']=='default',result
-            # The OS image links no CPU entry guard (apps/os/cpu.c calls it only when os_returning(), which is 0), so the
-            # runner runs the rail helper neither before the launch nor after the run (tools/board.py run_image).
-            assert not images.inspect(hello,'cpu-return')['entry_guard']
-            assert owners[0].rail_phases==() and 'rails_restored' not in result,owners[0].rail_phases
+            # An OS image: the runner runs the pinned rail helper once, before the launch, and not after the run, whose
+            # system reset loses DRAM (tools/board.py run_image).
+            assert images.inspect(hello,'cpu-return')['generic']
+            assert owners[0].rail_phases==('rails',),owners[0].rail_phases
             report=result['return_report']
             assert report['thermal_capture_status']=='absent'
             assert report['output_capture_status']==('malformed' if foreign else 'decoded')
@@ -2733,16 +2704,17 @@ def rail_cases(out):
 
 def removed_cases(out):
     """The hypothesis is the prediction: no expectation option, file or outcome, and no host-code refusal."""
-    for option in ('--expect','--expect-result'):
+    # --restore-rails went with the post-return restore, which no OS run can reach (its system reset loses DRAM).
+    for option in (['--expect','x'],['--expect-result','x'],['--restore-rails'],['--no-restore-rails']):
         parser=argparse.ArgumentParser(exit_on_error=False)
         board.run_options(parser,True)
         try:
-            with contextlib.redirect_stderr(io.StringIO()):parser.parse_args(['image.bin','--port','3-1',option,'x'])
+            with contextlib.redirect_stderr(io.StringIO()):parser.parse_args(['image.bin','--port','3-1',*option])
         except (SystemExit,argparse.ArgumentError):pass
-        else:raise AssertionError(option+' is still accepted')
+        else:raise AssertionError(option[0]+' is still accepted')
     assert 'result-mismatch' not in board.OUTCOMES
     assert not any(hasattr(board,name) for name in ('expectation','matches_expectation','validate_expectation','references','verify_references'))
-    result,model,owner=lifecycle(out/'recorded-decoder-failure','decoder-failure',restore=True)
+    result,model,owner=lifecycle(out/'recorded-decoder-failure','decoder-failure')
     assert result['outcome']=='returned' and result['decoded']=={'failed':True} and result['decoder_failures']==['native job failed'],result
     assert not (Path(result['evidence_path'])/'expect.json').exists()
     assert result['git_revision']
@@ -2937,7 +2909,7 @@ def main():
     # The board runner's FEL lock, run evidence and scratch go to this check's own directory (checks/gate-slots.py).
     board.CACHE=args.out.resolve()/'board-cache';board.CACHE.mkdir()
     groups=args.only.split(',')
-    if 'transport' in groups:transport_cases(args.out);removed_cases(args.out);automatic_restore_cases(args.out)
+    if 'transport' in groups:transport_cases(args.out);removed_cases(args.out)
     if 'resident' in groups:resident_cases(args.out);bench_launcher_cases(args.out)
     if 'card-recovery' in groups:card_recovery_cases(args.out,args.card_recovery_image)
     if 'queue' in groups:

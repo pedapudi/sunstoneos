@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Check the runner's rail helper DRAM save and restore and its refusals before device access, without USB or an ELF build.
 
-The pinned rail helper runs from FEL before the launch and again after the run (restore-rails); it saves and restores the
-DRAM it overwrites when the run preserves DRAM. An OS bench run preserves none (tools/board_images.py policy); the bench
-run itself is modeled in checks/board-runner.py."""
+The pinned rail helper runs from FEL before an OS launch; it saves and restores the DRAM it overwrites. Nothing runs it
+after the run, whose system reset loses DRAM. The bench run itself is modeled in checks/board-runner.py."""
 import argparse
 import contextlib
 import hashlib
@@ -113,56 +112,10 @@ def main():
         assert len(owner.events)==(4 if variant=='normal' else 2)
         if variant=='normal':assert owner.memory==owner.before
         print('PASS helper DRAM '+variant)
-    # The restore after a return runs the same pinned both-rail helper and parser as the rails stage; its continuation
-    # gate is independent of CLI input paths. DCDC3 left at 1050 mV by an expired raise is restored, not refused.
-    for variant in ('normal','dcdc3-raised','refused','unretired','unrestored','development'):
-        evidence=args.out/('post-helper-'+variant);evidence.mkdir()
-        helper=evidence/'post-model.bin';helper.write_bytes(b'MODEL PINNED HELPER')
-        lines=[f'{name} {phase} pll={pll:#x} mux={mux:#x} mhz={mhz} pat0=0 pat1=0 lfm=0'
-               for name,pll,mux,mhz in board.state.BOOT_ROWS for phase in ('before','after')]
-        lines += [f'SUPPLY dcdc5_uv=1000000 dcdc3_uv={1050000 if variant=="dcdc3-raised" else 800000} bin=4 dcxo_hz=26000000',
-                  *(['VOLT dcdc3_selector=30 dcdc3_uv=800000'] if variant=='dcdc3-raised' else []),
-                  'VOLT dcdc5_selector=30 dcdc5_uv=800000',
-                  'REFUSED board bundle 33: CPU supplies' if variant=='refused' else board.state.RAIL_COMPLETE]
-        payload=('\n'.join(lines)+'\n').encode()
-        class PostOwner(RailOwner):
-            def __init__(self):
-                super().__init__()
-                self.record={'normal_return':True,'native_retirement_validated':variant!='unretired',
-                             'dram_restored':variant not in ('unrestored','development')}
-                if variant=='development':
-                    # A development run saved nothing, so the helper saves and restores nothing either.
-                    self.record['dram_unsaved']=True
-                    self.args=types.SimpleNamespace(rail_helper=helper,preserve_dram=False)
-                self.args.rail_helper=helper
-                self.memory[0x41000000]=bytes([71])*board.RAIL_HELPER_DRAM[1]
-                self.before=self.memory.copy()
-            def tx(self,*values):
-                if (reply:=s_wdg_reply(values)) is not None:return reply
-                if values==('readl','0x07090160'):return '0x10008002'
-                assert values==('reset64','0x41000000')
-                self.memory[0x41000000]=bytes([109])*len(self.memory[0x41000000])
-                raw=bytearray(16384);struct.pack_into('<4Q',raw,0,0x534b4552,5,0,len(payload))
-                raw[256:256+len(payload)]=payload;self.memory[0x42000000]=bytes(raw)
-            def returned(self):return 0xb1,0,{}
-        owner=PostOwner()
-        with patch.object(board.state,'RAIL_HELPER_SHA256',images.sha(helper)):
-            try:board.Live.rails(owner,'restore-rails')
-            except ValueError:assert variant not in ('normal','dcdc3-raised','development')
-            else:assert variant in ('normal','dcdc3-raised','development')
-        # A refusal after the helper ran still restores the DRAM the helper overwrote, then raises the refusal.
-        assert len(owner.events)==(4 if variant in ('normal','dcdc3-raised','refused') else 2 if variant=='development' else 0)
-        if variant=='dcdc3-raised':assert owner.record['rails']['written']==['dcdc3','dcdc5']
-        if variant=='refused':assert owner.memory==owner.before and owner.record['dram_restored']
-        if variant in ('normal','dcdc3-raised'):assert owner.memory==owner.before
-        if variant=='development':
-            assert 'rail_dram_backups' not in owner.record and not owner.record['dram_restored']
-            assert owner.record['rail_runs']['restore-rails'].get('dram_restored') is None
-        print('PASS post helper '+variant)
-    evidence=args.out/'missing-post-helper'
+    evidence=args.out/'missing-helper'
     parser=argparse.ArgumentParser();board.run_options(parser)
-    options=parser.parse_args([str(source),'--port','3-1','--restore-rails']);options.evidence=evidence
-    with patch.object(images,'inspect',return_value={'entry_guard':True,'descriptor':{}}),\
+    options=parser.parse_args([str(source),'--port','3-1']);options.evidence=evidence
+    with patch.object(images,'inspect',return_value={'generic':True,'descriptor':{}}),\
          patch.object(images,'policy'),patch.object(options,'rail_helper',args.out/'absent-helper'),\
          contextlib.redirect_stdout(io.StringIO()):
         result=board.run_image(options,lambda *v: (_ for _ in ()).throw(AssertionError('opened board before helper admission')))
@@ -174,7 +127,7 @@ def main():
         evidence=args.out/('decoder-'+label)
         parser=argparse.ArgumentParser();board.run_options(parser)
         options=parser.parse_args([str(source),'--port','3-1','--decoder',str(decoder)]);options.evidence=evidence
-        with patch.object(images,'inspect',return_value={'entry_guard':False,'descriptor':{},'generic':True}),\
+        with patch.object(images,'inspect',return_value={'descriptor':{},'generic':True}),\
              patch.object(images,'policy'),patch.object(images,'load',side_effect=selected_load),\
              contextlib.redirect_stdout(io.StringIO()):
             result=board.run_image(options,lambda *v: (_ for _ in ()).throw(AssertionError('opened board for wrong decoder binding')))

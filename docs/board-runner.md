@@ -33,8 +33,7 @@ lock leaves queued work pending.
 Every run resets the board and initializes DRAM from the training record before
 the first upload (the `reset` and `dram` stages). Nothing that a run leaves in
 DRAM survives into the next run, and no later stage reads bytes that a saved
-copy would restore: the post-ROM rail helper uploads its own image and result
-buffer, and the host decodes only the reports it copied out of DRAM after the
+copy would restore: the pre-launch rail helper restores what it overwrites, and the host decodes only the reports it copied out of DRAM after the
 return. Saving the image's DRAM before launch and writing it back after
 retirement therefore serves only a claim that the run leaves DRAM as it found
 it. A development run makes no such claim.
@@ -42,13 +41,11 @@ it. A development run makes no such claim.
 A development run is the default. It skips the DRAM save before launch, the
 restoration after retirement and the restoration readback. It keeps every proof
 of retirement: the CPU return report, the native NPU stop report, the output
-capture, the breadcrumbs, the watchdog handling, the USB source checks and, with
-`--restore-rails`, the post-ROM rail helper. The pre-launch rail helper still
+capture, the breadcrumbs, the watchdog handling and the USB source checks. The pre-launch rail helper still
 saves and restores its own two regions (the helper load region and its result
 buffer, about 0.3 MB), because it writes into the region the image is about to
 load and the image should start on the DRAM that initialization produced, not on
-helper residue. The post-ROM helper saves and restores nothing in a development
-run. The result records `dram_mode` as `development`, `dram_unsaved` as true and
+helper residue. The result records `dram_mode` as `development`, `dram_unsaved` as true and
 `dram_restored` as false. A development run never quarantines for DRAM
 ownership: no DRAM was promised, so no run leaves it unresolved. A run still
 quarantines when native retirement is unproven, when a transfer fails, or when no
@@ -129,8 +126,7 @@ Every hypothesis states a worked time budget: the stage durations summed and com
 | `launch`: the image's own work | what the hypothesis predicts | |
 | `capture` | in `prepare`'s 0.8 s | 0.56 s, 2.78 s (run `1794709360767028442-88474900`) |
 | `identity` | in `prepare`'s 0.8 s | 0.10 s, 1.36 s (run `1794709523506388744-2c14e520`) |
-| `restore-rails` | 1.6 s | 2.76 s, 12.98 s (run `1794709282140895201-ecaca3d5`) |
-| `restore-state` | not measured | 0.08 s, 0.92 s (run `1794754244027087094-2256ed85`) |
+| `rails`: the pinned helper before an OS launch | 1.6 s | 2.76 s, 12.98 s (run `1794709282140895201-ecaca3d5`, then after the return) |
 
 A bound in a hypothesis takes the worst measured value of its term, not the last run's.
 
@@ -298,8 +294,8 @@ The run is bounded by the runner's limit (`--run-seconds`, below), after which a
 What the runner does not check, and why: the OS owns every device, so there is no host admission of devices, card
 writes or CPU operating points, and no run length in the image. The OS starts its optional services
 when the application opens them, bounds each wait by the operation's own timeout, and opens the SD card for writing only
-when asked (`--storage-write`, still classified and approved by `tools/storage_bounds.py`). The rails are restored after
-every normal return unless `--no-restore-rails`.
+when asked (`--storage-write`, still classified and approved by `tools/storage_bounds.py`). The pinned rail helper
+restores the CPU rails before every OS launch, so whatever an earlier run left, this one starts at 800 mV.
 
 ## The bench volume
 
@@ -470,7 +466,7 @@ record; missing or rejected restoration falls back to full training. The default
 record directory is `~/.cache/sunstoneos/ddr-records`;
 `--training-dir`, `--ddr-restore` and `--ddr-build` override those inputs.
 
-Images with the CPU entry guard run the SHA-256-pinned rail helper first. It
+OS images run the SHA-256-pinned rail helper first, after the run's DRAM setup. It
 normalizes both CPU rails to 800 mV after checking the speed bin and boot
 clocks. It accepts either rail already at 800 mV, writes raised DCDC3 before
 DCDC5, and verifies each changed rail. Helper refusals stop the run. A reset alone does not establish PMIC rail values.
@@ -504,12 +500,12 @@ reading it back or by an on-board digest (see
 helpers, rail normalization and the submitted image. The returned watchdog state
 and retained RTC breadcrumbs are classified before any DRAM result read.
 
-The post-ROM rail helper (`--restore-rails`, the default) is the pinned helper that also runs before every launch
-(`state.RAIL_HELPER`, board bundle 33). It lowers DCDC3 and then DCDC5 to 800 mV from any voltage between 800 mV and the
-bin's top point, and writes nothing to a rail already at 800 mV, so an image that never raised the rails and one whose
-raises expired with DCDC3 at 1,050 mV are both restored. The result records `rail_restore.outcome` as `restored`, with the
-entry voltages and the rails written. A refusal leaves the application's outcome as it was, records `rails_restored`
-false, `rails_unrestored` true and the helper's facts, and pauses the port until someone checks the rails.
+The pinned rail helper (`state.RAIL_HELPER`, board bundle 33) runs before every OS launch, never after the run: an OS
+run ends in a system reset that loses DRAM, where the helper runs. It reads both CPU rails at FEL, lowers DCDC3 and then
+DCDC5 to 800 mV from any voltage between 800 mV and the bin's top point, and writes nothing to a rail already at 800 mV.
+So a run whose stop lowered the rails, as the OS stop's clock close does, costs no write, and one whose raises expired
+with DCDC3 at 1,050 mV is restored before the next launch. The result records the entry voltages and the rails written
+(`rails`, with `already_normalized` true when nothing was written).
 
 ## Verify uploads by digest
 
@@ -778,9 +774,8 @@ Both ended in a rebind of the controller. The runner follows mimus's design
   shares, one file per host boot. These are: the reset to FEL, each rail helper's return, the image's launch and return,
   a card boot, and a reclaim's or the console's `reboot`. The next one waits until 15 s after the last start or end on
   any port. That is three times the controller's 5 s stop-endpoint timeout, mimus's reasoning; tonight's disconnects
-  were 4 to 6 s apart. It also waits while its port has had 20 in the last 10 minutes. A run of an image with the CPU
-  entry guard re-enumerates its board 4 times (reset, the pre-launch rail helper, the return, the post-return rail
-  helper), one more when its OS enumerates USB0. A probe run does it twice, and a card boot twice (its OS, then FEL).
+  were 4 to 6 s apart. It also waits while its port has had 20 in the last 10 minutes. An OS run re-enumerates its
+  board 3 times (reset, the pre-launch rail helper, the return), one more when its OS enumerates USB0. A probe run does it twice, and a card boot twice (its OS, then FEL).
   The DRAM helper returns within its instance. The count recorded for each event is the number of connects the kernel
   log shows. The queue starts a run only while the port's budget holds 4 more. The cap of 20 is a judgement, about five
   guarded runs in 10 minutes; the spacing is the measure the evidence supports.
@@ -827,16 +822,11 @@ SHA-256 hashes.
 
 After a matching normal return without a retained fault, the runner copies the
 CPU return report, application output, native NPU stop report and optional
-telemetry. Mandatory CPU and NPU retirement proofs authorize DRAM restoration
-and, in both modes, the post-ROM rail helper. A preserving run validates every backup and its complete range inventory before writing any
+telemetry. Mandatory CPU and NPU retirement proofs authorize DRAM restoration. A preserving run validates every backup and its complete range inventory before writing any
 saved bytes, then verifies each restoration by readback. The returning ROM owns
 SRAM. Missing retirement, uncertain return or incomplete restoration quarantines
-the instance and prevents the post-ROM rail helper. Malformed application output
-or optional telemetry fails the result after established cleanup. With
-`--restore-rails`, guarded CPU images run the pinned helper after restored DRAM
-and verified boot clocks, including when functional result validation fails.
-The post-ROM helper is the pre-launch helper: it lowers either CPU rail from any
-approved operating point to 800 mV. Each helper preserves its
+the instance. Malformed application output
+or optional telemetry fails the result after established cleanup. Each helper preserves its
 full linked DRAM image, including BSS, stacks and heap, and its result buffer.
 It restores those bytes after its validated normal return. The serialization
 establishes no physical qualification.

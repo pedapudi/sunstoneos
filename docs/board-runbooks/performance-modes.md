@@ -39,7 +39,7 @@ between them.
   in high (`os_perf_boot_mode`, `apps/os/perf.c`): 1794 MHz for CPU-L and
   2002 MHz for CPU-B, from the bin-4 row of `drivers/power/a733_perf_mode.c`.
   The board queue records the approver (`--approved-by coordinator`).
-- **Launch.** `tools/board.py submit --kind npu --restore-rails ...` for the
+- **Launch.** `tools/board.py submit --kind npu ...` for the
   boot row. The switch rows need the host sender first.
 
 ## Sequence and predictions

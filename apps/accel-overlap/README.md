@@ -18,11 +18,11 @@ Build the image with `SUNSTONE_A733_OS=ON`, `SUNSTONE_APPLICATION=accel-overlap`
 
 ```
 # $B/graphs: artifacts.json with the graph-relu entry of the compiled graph variants, and list.json {"npu_models": ["graph-relu"]}
-tools/board.py submit ... --kind npu --restore-rails \
+tools/board.py submit ... --kind npu \
     --input models=$B/data/models.region --input vectors=$B/data/vectors.region --decoder apps/accel-overlap/host.py
 ```
 
-The NPU raises its rail, hence `--restore-rails`. Each build declares its result size (`ss_result_bytes`). [host.py](host.py) decodes the 1,200-byte result: per phase, the wake and round-trip
+The runner's pre-launch rail helper restores the CPU rails whatever an earlier run left. Each build declares its result size (`ss_result_bytes`). [host.py](host.py) decodes the 1,200-byte result: per phase, the wake and round-trip
 distributions of both devices, their pipelined job rates, the NPU completions seen while a GPU job was in flight, the
 streaming sweeps, and the PLL_NPU watch. It also lists each predicted range and whether the value fell inside it.
 

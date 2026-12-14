@@ -223,6 +223,7 @@ class Dry(board.Live):
     def usb_source_off(self, *a, **k): pass
     def reset(self): pass
     def dram(self): pass
+    def rails(self, phase='rails'): pass
     def prepare(self, info):
         return {'format': 'generic', 'uploads': [], 'credential': {'address': WIFI_FILE,
                                                                    'bytes': wifi_module().CARD_FILE_BYTES}}
@@ -250,7 +251,7 @@ def dry_run(queue, job, wifi, entry):
     assert '--wifi' in command and '--wifi-fingerprint' in command
     assert not [c for c in command if any(n in c.encode() for n in forms(wifi, entry))], 'secret on the runner command line'
     run = run_arguments(command)
-    info = {'generic': True, 'entry_guard': False}
+    info = {'generic': True}
     stub = types.SimpleNamespace(verify_delivered=lambda a: None)
     real_load = images.load
     stubs = {'storage_bounds': stub}
