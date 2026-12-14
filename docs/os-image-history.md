@@ -527,7 +527,7 @@ the period size and the number of ring slots in a buffer that the client
 supplies ([audio-stream.h](../apps/os/audio-stream.h)). The recognizer's
 client captures 16 kHz mono 16-bit samples. [audio.c](../apps/os/audio.c)
 composes the stream as the
-[I2S image](i2s-application.md) does: the board's clock registry, pin manager,
+[I2S image](history/i2s-application-20261213.md) does: the board's clock registry, pin manager,
 register mutex and counter serve a separate audio lease owner, an audio
 parent, the I2S0 receive binding and one DMA0 channel through the
 [DMA service](dma-service.md). The DMA0 interrupt wakes the DMA worker at each

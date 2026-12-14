@@ -17,15 +17,14 @@ These results do not qualify every exposed bus or reset scenario.
 | Shared PMIC provider, DCDC1 read | qualified on the board | register observation only | `buses-rtc-pmic-dcdc1-read` |
 | Exposed I2C controllers (TWI0-3, S_TWI2) | qualified on the board (empty bus) | 128 of 128 address NACKs on each of ten scans; 107 us per probe at 100 kHz | [design](../designs/header-i2c.md), [class interface](../../include/sunstone_i2c.h) |
 | GPIO, mux, pull, drive, interrupt, debounce | host-tested | bank-qualified ownership | [pins](../pins.md) |
-| UART (nine controllers; UART2 IRQ and DMA applications) | host-tested | | [UART](../uart.md) |
+| UART (nine controllers) | host-tested | | [UART](../uart.md) |
 | Serial class, internal loopback (UART2, S_UART0) | qualified on the board | byte-exact to 1 MiB; 99.8 to 100% of the line rate to 750 kbaud; divisor 1 takes 7.375 us a frame, not 6.667 us; interrupt-to-reader wake 8.1 to 8.6 us idle, 9.3 us maximum with load on every core | [Serial class](../designs/serial-class.md#rate-throughput-and-wake-latency) |
 | Serial class, header pins (UART2 on PB0 and PB1) and the other ports | host-tested; no peer wired | | [Serial class](../designs/serial-class.md) |
-| SPI0-4 and S_SPI FIFO paths; SPI3 DMA command-response | host-tested | 4096-byte response; 65.792 ms of clocks at 500 kHz | [SPI](../spi.md), [native SPI DMA](../designs/spi-native-dma.md) |
+| SPI0-4 and S_SPI FIFO and DMA paths (driver; no image runs it) | host-tested | | [SPI](../spi.md) |
 | Header GPIO (PD0 to PD4, header 22, 32, 33, 36, 37): output, input, pull, edge interrupt | qualified on the board (nothing attached) | 1000 of 1000 pull-driven edges; handler stamp to application wake 7.92 µs p99 and 8.04 µs maximum under load | [design](../designs/header-gpio-pwm.md) |
 | Header PWM0 channels 0 to 4 on the same pads: output | qualified at register level; the pad's period and duty not independently measured | exact ticks for eight waveforms from 10 µs to 40 ms; the channel captured a 30.001875 ms low interval | [design](../designs/header-gpio-pwm.md) |
-| PWM (fan, LED) and GPADC0-3 | host-tested | LRADC electrically blocked | [PWM](../pwm.md), [ADC](../adc-application.md) |
+| Fan PWM (PD5), status LED (PL7) and GPADC0-3 | drivers only; no image runs them | LRADC electrically blocked | [PWM](../pwm.md), GPADC driver (`drivers/adc/`) |
 | RTC RC-mode progression | qualified on the board | 1 s in about 1.1 s | `buses-rtc-rtc-rc-progression` |
-| RTC calendar, crystal initialization, non-waking alarms | host-tested | | [RTC](../rtc-application.md) |
 | RTC crystal selection at open, calendar set, alarm and retention | qualified on the board (read after the alarm unrun) | the OS selects the 32.768 kHz crystal when healthy; RTC second 0.99993 s of counter time (-72 ppm; RC was 1.19 s); alarm at target + 1 RTC s | [design](../designs/rtc-rc-alarm.md) |
 | POSIX wall clock synchronized over Wi-Fi | qualified with a declared peer | one UTC step and bounded slew | [Wall clock design](../designs/wall-clock.md), [board evidence](../evidence/buses-rtc.jsonl) |
 | Watchdog expiry, retained breadcrumbs, FEL recovery | qualified on the board | | `buses-rtc-watchdog-fel-return`; [watchdog](../watchdog.md) |
@@ -63,21 +62,21 @@ Header TWI0-3 and S_TWI2 are bound by `apps/os/i2c.c` and `drivers/i2c/a733_i2c_
 
 **Board-qualified scope:** The public serial service on UART2 and S_UART0 in the controller's internal loop: open and close, the rates the 24 MHz reference reaches, byte-exact transfers to 1 MiB, interrupt-driven refill and receive, and the interrupt-to-application wake latency. The pad, header wiring, flow control and DMA are not covered.
 
-Native FIFO, IRQ and platform support covers nine controllers; UART2 has finite IRQ and DMA applications. Serial wiring, electrical timing and DMA visibility are unqualified. UART1 conflicts with Bluetooth. See [UART](../uart.md).
+Native FIFO, IRQ and platform support covers nine controllers; The OS serial service owns the header ports. Serial wiring, electrical timing and DMA visibility are unqualified. UART1 conflicts with Bluetooth. See [UART](../uart.md).
 
 ## PWM and ADC
 
 
-**Board-qualified scope:** The header GPIO and PWM classes on PD0 to PD4 with nothing attached ([design](../designs/header-gpio-pwm.md)): output, input, pull, edge interrupt, and PWM0 channel registers at 8 waveforms. The fan and LED application and the ADC remain unqualified.
+**Board-qualified scope:** The header GPIO and PWM classes on PD0 to PD4 with nothing attached ([design](../designs/header-gpio-pwm.md)): output, input, pull, edge interrupt, and PWM0 channel registers at 8 waveforms. The fan, the status LED and the GPADC have no owner and are unqualified.
 
-Fan and LED PWM, and GPADC0-3 divider observations with threshold windows, are implemented. Physical waveform, fan-off current, LED output, ADC value and accuracy, and recovery are unqualified. LRADC is electrically blocked: V1.2 R23 pulls toward the nominal 1.8 V AVCC while the converter range is 0-1.35 V. See [PWM](../pwm.md), [ADC](../adc-application.md) and [LRADC sources](../../apps/adc/lradc-sources.json).
+Fan and LED PWM and GPADC0-3 divider observations are implemented in the drivers; the standalone images that ran them were deleted on 2026-12-13 without having run on the board. Physical waveform, fan-off current, LED output, ADC value and accuracy, and recovery are unqualified. LRADC is electrically blocked: V1.2 R23 pulls toward the nominal 1.8 V AVCC while the converter range is 0-1.35 V. No image samples the GPADC now: the standalone GPADC and thermal/GPADC monitor images were deleted on 2026-12-13 with the board session, and no OS service owns the GPADC. See [PWM](../pwm.md), [board wiring](../board-wiring.md) and [LRADC sources](../../drivers/adc/lradc-sources.json).
 
 ## SPI
 
 
 **Board-qualified scope:** None.
 
-SPI0-4 and S_SPI master FIFO paths and selected DMA are implemented; the SPI3 command-response DMA application is host-tested ([design](../designs/spi-native-dma.md)). The controllers have no internal loopback (manual 18.8.8: no MOSI-to-MISO bit; the FIFO test bits do not exercise the shifter), so a transfer cannot be qualified without wiring MOSI to MISO or attaching a peer. Peer wiring, IRQ, DMA and cache behavior, and recovery are unqualified. SPI4 activation refuses its unproven package mapping, and the manual supplies no SPI4 DMA request. See [SPI](../spi.md) and [platform](../spi-platform.md).
+SPI0-4 and S_SPI master FIFO paths and selected DMA are implemented in the driver; no OS service owns SPI, and the standalone SPI3 command-response image was deleted on 2026-12-13. The controllers have no internal loopback (manual 18.8.8: no MOSI-to-MISO bit; the FIFO test bits do not exercise the shifter), so a transfer cannot be qualified without wiring MOSI to MISO or attaching a peer. Peer wiring, IRQ, DMA and cache behavior, and recovery are unqualified. SPI4 activation refuses its unproven package mapping, and the manual supplies no SPI4 DMA request. See [SPI](../spi.md) and [platform](../spi-platform.md).
 
 ## RTC and watchdog
 
@@ -87,7 +86,7 @@ of RTC progression in about 1.1 seconds (record `buses-rtc-rtc-rc-progression` i
 fault breadcrumbs and FEL recovery have evidence in the record
 `buses-rtc-watchdog-fel-return` of the same file.
 
-Calendar setting, cold crystal initialization, non-waking alarms and a serialized two-client service are implemented. Returning RTC images need the current watchdog, breadcrumb and runner integration. See [RTC](../rtc-application.md), [alarm qualification](../../apps/rtc/qualification.md) and [watchdog](../watchdog.md).
+The OS RTC service (`apps/os/rtc.c`) owns the calendar and one alarm ([design](../designs/rtc-rc-alarm.md)). See [alarm ownership](../rtc-alarm-ownership.md) and [watchdog](../watchdog.md).
 
 The POSIX wall clock uses system counter time and a UTC correction from the
 network task. A board run with a declared peer verified the initial UTC step,

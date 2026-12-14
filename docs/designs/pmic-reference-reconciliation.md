@@ -44,7 +44,7 @@ with 29 LDOs, AXP8191 a QFN 9 × 9 mm package with 19 LDOs. An AXP318W driver
 is therefore no proof of AXP8191 equivalence, and the table does not identify
 the fitted board component. The vendor page is a development reference and
 supplies no runtime code. The
-[component source record](../../apps/power-supply-observe/sources.json) pins
+[component source record](../../drivers/power/pmic-supply-sources.json) pins
 the two GPL-2.0-or-later driver references by URL, revision, section and hash.
 The host check executes an extracted U-Boot getter outside tracked source,
 preserving its notices. No vendor driver code is linked into the diagnostic.
@@ -63,11 +63,12 @@ unqualified. Figures, hashes and result locations are in
 
 ## Open work
 
-1. Observe the missing BLDO5 selector through the shared provider with the
-   [finite diagnostic](../../apps/power-supply-observe/README.md), which
-   preserves current DCDC1, DCDC8, DCDC9, CLDO1 and CLDO3 bytes independently
-   for each board and writes no selector. The run is described in
-   [pmic-supply-observation.md](pmic-supply-observation.md).
+1. Observe the missing BLDO5 selector through the shared provider, keeping the
+   current DCDC1, DCDC8, DCDC9, CLDO1 and CLDO3 bytes independently for each
+   board and writing no selector. The finite diagnostic built for this
+   (`apps/power-supply-observe`) never ran and was deleted on 2026-12-13; an
+   OS application reading through the PMIC provider can make the same
+   observation ([pmic-supply-observation.md](pmic-supply-observation.md)).
 2. Choosing a disputed transfer function needs authoritative documentation for
    the identified fitted PMIC. The radio does not depend on it: the vendor
    radio power path uses BLDO5 and CLDO1, whose tables do not disagree

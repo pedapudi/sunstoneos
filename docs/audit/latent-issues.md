@@ -154,8 +154,8 @@ in [continue.c:96](../../platform/a733-smp-cached/continue.c#L96) zeroes a
 Device memory. The newlib images remove it and `runtime/memmove.c`
 ([a733-mimus-native.cmake:18](https://github.com/pedapudi/mimus/blob/port/sunstoneos-split/sunstoneos/cmake/a733-mimus-native.cmake#L18),
 [a733-mimus-board.cmake:20](https://github.com/pedapudi/mimus/blob/port/sunstoneos-split/sunstoneos/cmake/a733-mimus-board.cmake#L20),
-[a733-i2s-application.cmake:60](../../cmake/a733-i2s-application.cmake#L60),
-[a733-bluetooth.cmake:128](../../cmake/a733-bluetooth.cmake#L128)), so the
+a733-i2s-application.cmake:60,
+a733-bluetooth.cmake:128), so the
 calls resolve to newlib's AArch64 assembly `memset`. That routine uses SIMD
 registers, overlapping unaligned 16-byte pair stores for the head and tail,
 and `DC ZVA` for fills of 160 bytes or more. It also breaks the rule in
@@ -402,14 +402,14 @@ cached tree.
 stall and then fault, before or during capture.
 
 **Root cause.** The H4 transport has four receive slots
-([bluetooth.h:68](../../apps/bluetooth/bluetooth.h#L68)). `dispatch()` in
+(bluetooth.h:68). `dispatch()` in
 [bt_acl.c:309](../../drivers/bluetooth/bt_acl.c#L309) returns 1 for every
 event it does not recognize and leaves the record owned, and `bt_acl_step`
 then advances past it, so no worker visits it again. L2CAP consumes only ACL
 records and SCO only its own. The only drain API, `bt_l2cap_other()` and
 `bt_l2cap_release_other()`, has no caller in `apps/`, and the application
 releases `bt_hci_next()` records only for the version-1 identity profile
-([bluetooth.c:196](../../apps/bluetooth/bluetooth.c#L196)). The event mask in
+(bluetooth.c:196). The event mask in
 [bt_hci.c:30](../../drivers/bluetooth/bt_hci.c#L30) enables every classic
 event, including Role Change (0x12), Mode Change (0x14), Max Slots Change
 (0x1b), Packet Type Changed (0x1d), Page Scan Repetition Mode Change (0x20),
@@ -623,7 +623,7 @@ builds an image whose parts disagree on the layout of
 directory (`pmic-provider-probe-20261018`), including
 `01-shared_locks.obj` and `03-a733_clock_leases.obj`, and link them with units
 compiled from the current tree
-([thermal-returning/build.py:37](../../apps/thermal-returning/build.py#L37)).
+(thermal-returning/build.py:37).
 The only check is each object's SHA-256. Commit 19582ec on 2026-10-20 grew
 the struct from two locks to three
 ([a733_platform_locks.h](../../include/a733_platform_locks.h)), which moves
@@ -635,7 +635,7 @@ object does not know.
 two-lock offsets. The new
 npu-returning/main.c:157 (since removed) reads
 `locks.mutex[0]` at the three-lock offset, and
-[thermal-returning/main.c:55](../../apps/thermal-returning/main.c#L55) passes
+thermal-returning/main.c:55 passes
 a NULL mutex to `xSemaphoreGetMutexHolder`, which stops at a `configASSERT`.
 The NPU image most likely fails at a `REQUIRE` during GPU adapter
 initialization. Each outcome wastes a board attempt.
@@ -860,9 +860,9 @@ of 133.3, so the eSCO link underruns repeatedly.
 
 **Root cause.** The next transmit time is computed from the poll time at which
 the previous frame was accepted
-([playback.c:156](../../apps/bluetooth/playback.c#L156),
-[headset.c:471](../../apps/bluetooth/headset.c#L471)). The owner task polls
-once per tick ([application.c:25](../../apps/bluetooth/application.c#L25)), so
+(playback.c:156,
+headset.c:471). The owner task polls
+once per tick (application.c:25), so
 every 7.5 ms period rounds up to 8 ms, and frames split by the SCO MTU add
 further polls. CVSD silence has the same error when its period, `(silence_bytes
 / 2) × 125 µs`, is not a whole number of milliseconds (MTU 60 gives 3.75 ms).
@@ -901,7 +901,7 @@ TX enabled, the serializer underruns one frame (about 62 µs at 16 kHz) after
 the FIFO empties, and the worker polls only once per millisecond. The
 `publish()` step already checked errors after the last DMA completion, so an
 underrun seen here can only mean the FIFO drained. The runtime provider model
-([checks/i2s-runtime-provider.c:53](../../checks/i2s-runtime-provider.c#L53))
+(checks/i2s-runtime-provider.c:53)
 never sets the underrun bit.
 
 **Failure scenario.** The worker sees FIFO empty and the underrun flag in the
@@ -1047,7 +1047,7 @@ preparation still succeeds.
 reading [launch.c](../../platform/a733-smp-supervised/launch.c) and chaining
 Python `str.replace` calls for the request magic, request and contract
 versions, session-size admission and the 20 s to 60 s deadline
-([apps/monitor/prepare.py:55-57](../../apps/monitor/prepare.py#L55),
+(apps/monitor/prepare.py:55-57,
 [apps/board/prepare.py:131-133](../../apps/board/prepare.py#L131)).
 `str.replace` does nothing when its anchor is missing. A few scripts assert the
 anchor (hevc, isp0, g2d, displayport, deinterlace, gpu-render, camera, mimus);
@@ -1527,7 +1527,7 @@ exposure is about 1e-4 per run; a long-running consumer would hit it.
 readback once. A second nonzero readback still faults, because two conversions
 cannot complete within microseconds. Simply accepting the reasserted bit would
 remove the only proof the acknowledge worked. Document the tolerance in
-[docs/adc-application.md](../adc-application.md).
+docs/adc-application.md.
 
 **Verification.** In a model of the LRADC core, reassert DATA0 between the
 acknowledge and readback and assert a sample, not retention.
@@ -1565,15 +1565,15 @@ reads back the alarm registers, re-reads the calendar and calls `fail()` if
 the target has already been reached
 ([a733_rtc.c:114](../../drivers/rtc/a733_rtc.c#L114)), before writing the
 enable. Nothing is uncertain at that point. Both callers treat any 0 as
-retention ([service.c:229](../../apps/rtc/service.c#L229),
-[native.c:65](../../apps/rtc/native.c#L65)).
+retention (service.c:229,
+native.c:65).
 
 **Failure scenario.** The RTC service is a finite diagnostic; with
 `alarm_seconds=1` a run occasionally ends with a spurious RETAINED outcome.
 
 **Fix.** Require `delay >= 2` in admission
-([apps/rtc/admission.c:16](../../apps/rtc/admission.c#L16)) and the driver,
-and update [docs/rtc-application.md](../rtc-application.md). A distinct
+(apps/rtc/admission.c:16) and the driver,
+and update docs/rtc-application.md. A distinct
 refusal code with a verified register restore also works but adds steps that
 can fail.
 
@@ -1649,7 +1649,7 @@ already do.
 default board target then stays supervised after the profile is turned off.
 
 **Root cause.** About 20 fragments write the option with `CACHE ... FORCE`
-after the board target exists ([a733-thermal.cmake:5](../../cmake/a733-thermal.cmake#L5)),
+after the board target exists (a733-thermal.cmake:5),
 and [CMakeLists.txt:3-10](../../CMakeLists.txt#L3) forces it for PWM and
 storage-read even over an explicit OFF.
 
@@ -1798,7 +1798,7 @@ behaved correctly.
 the disable ([gicv3_spi.h](../../include/gicv3_spi.h)), and the IRQ handler
 signals end of interrupt right after the ISR returns. INTID 185 is level
 triggered and stays asserted until the owner acknowledges the MSI. The ISR
-faults on any second delivery ([apps/pcie-test/irq.c:27-34](../../apps/pcie-test/irq.c#L27)),
+faults on any second delivery (apps/pcie-test/irq.c:27-34),
 and the client also retains on a count above one
 ([a733_pcie_epf_test.c:163](../../drivers/pci/a733_pcie_epf_test.c#L163)).
 
@@ -1806,7 +1806,7 @@ and the client also retains on a count above one
 mask, set no fault and leave the event count unchanged. Keep faulting before
 ARMED, after CLOSED or on a failed mask. Update the
 duplicate-MSI wording in
-[docs/pcie-test-application.md](../pcie-test-application.md). Do not add an
+docs/pcie-test-application.md. Do not add an
 RWP spin in the ISR; [docs/gpu-interrupts.md](../gpu-interrupts.md) rules it
 out.
 

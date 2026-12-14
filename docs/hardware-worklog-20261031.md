@@ -180,14 +180,14 @@ to the stated scope:
   clock, rail, pin and PMIC ownership, COMB1 PHY initialization, x1 Gen1 link
   observation and read-only configuration access to one direct endpoint.
   Source comparison, composed host checks and native compilation pass. The
-  [supervised application](pcie-application.md) connects the existing providers
+  supervised application connects the existing providers
   to retained session admission, final endpoint checks and copied USB output.
   The corrected profile reserves BLDO1 for PD-bank power and DCDC2 for the
   core, with separate fitted-board analog-supply admission. One affected image
   and focused provider, native-request and host electrical-policy checks pass
   under `pcie-pd-rail-native-20261018/`; all 174 compiled repository inputs match
   integration. Earlier controller/PHY/protocol evidence was reused without replay.
-  The separate [retained endpoint application](pcie-test-application.md) now
+  The separate retained endpoint application now
   implements selected BAR/iATU programming, control MMIO and one 4,096-byte
   endpoint-DMA COPY through the pinned `pci-epf-test` protocol. One privileged
   owner claims the port, uses one-shot MSI on CPU0 INTID185, checks completion,
@@ -217,7 +217,7 @@ to the stated scope:
   driver uses it, and the port can stop by disabling link training and
   asserting PERST. Twenty-four host-model cases pass, and both units compile
   for AArch64. The supervised board image
-  [`sunstone-a733-pcie-nvme`](pcie-nvme.md) links both. One task brings the
+  `sunstone-a733-pcie-nvme` links both. One task brings the
   port up at 2.5 GT/s, reads one admitted 4096-byte block with polled
   completion, shuts the controller down, stops the port with PERST held and
   reports the copied block through USB0. Any failure retains the port's leases
@@ -804,7 +804,7 @@ to the stated scope:
   match integration under `rtc-source-returning-20261018/` and
   `rtc-alarm-returning-20261018/`; physical source switching and alarms remain
   untested.
-  **Implemented** [native RTC operations](rtc-application.md)
+  **Implemented** native RTC operations
   include coherent reads, non-waking alarms, cold-start crystal/calendar
   initialization and reusable calendar setting. One owner serializes two registered
   native clients through a static FreeRTOS queue. Reads can proceed during an
@@ -834,11 +834,11 @@ to the stated scope:
   duplicate notifications after acknowledgment, completion or failure before
   invoking callbacks. A separate review, sanitizer checks across 171 callback
   failures, preserved alarm/calendar checks and linked alarm cases pass.
-  [The driver contract](../apps/rtc/qualification.md) records the scope; evidence
+  [The driver contract](rtc-alarm-ownership.md) records the scope; evidence
   is under `build/buses-rtc-1031/` in the local cache. The rebuilt returning RTC
   images need host-armed WDT0, retained breadcrumbs and current runner support
   before physical use. Alarm IRQ, crystal, wakeup and retention remain open.
-- Combined monitoring: **implemented** [repeated thermal/ADC sampling](monitor-application.md)
+- Combined monitoring: **implemented** repeated thermal/ADC sampling
   through separate native owners with a shared stable clock parent and copied
   coherent snapshots. Stop requires both owners to verify converter-disable
   readback; all resources remain retained. Thirteen controller stop cases,
@@ -872,7 +872,7 @@ to the stated scope:
   pass under `resume-thermal-1025/`. Physical response remains unqualified, and
   critical termination does not guarantee report delivery over USB.
   The [controller](thermal.md) and
-  [native application](thermal-application.md) are also implemented. The controller
+  native application are also implemented. The controller
   implements calibrated sampling for CPU, DDR, NPU and GPU sensors, alarm and
   critical thresholds, and interrupt-status acknowledgement. Host checks, source
   comparisons and native compilation pass. The native application connects shared
@@ -922,7 +922,7 @@ to the stated scope:
   rail settling and lock time remain unqualified. The user reviewed
   the CPU clock plan and agreed with the design on 2026-10-21. Each physical
   clock or voltage change still needs the user's approval.
-  A separate [finite returning application](../apps/thermal-returning/README.md)
+  A separate finite returning application
   gathers two sets with the actual driver and disables configured acquisition.
   Thirteen linked cases and Astra review pass; all 46 compiled inputs match
   integration under `thermal-returning-final-20261018/`. Clocks and configuration
@@ -954,7 +954,7 @@ to the stated scope:
   mux 3 for SDC2 and mux 4 for SDC3. Focused host checks cover both routes,
   conflicting ownership and controller refusal; native compilation passes.
   Earlier model evidence used the NAND pin function and cannot establish correct
-  eMMC routing. The [native read-only eMMC application](emmc-read-application.md)
+  eMMC routing. The native read-only eMMC application
   connects either explicitly selected controller to the existing copied-client
   service. Both controller instruction checks, admission and host capture pass.
   Evidence: `emmc-native-20261018/`. Neither current board has eMMC populated;
@@ -988,7 +988,7 @@ to the stated scope:
   checks pass under `resume-maintenance-usb-1026/snapshot/`; added cost is
   100 code bytes and 32 task-frame bytes with no additional buffers.
   No profile has written physical media or measured DMA backup throughput. The separate
-  [supervised read-only SD service](storage-read-application.md) identifies the
+  [supervised read-only SD service](history/storage-read-application-20261213.md) identifies the
   card and serves repeated ranges to two native clients: up to sixty-four sectors
   through DMA in high-speed profiles, or eight sectors through PIO in legacy
   profiles. Optional eMMC remains eight-sector PIO.
@@ -1125,8 +1125,8 @@ to the stated scope:
   The [native platform binding](uart-platform.md) now composes actual clock
   and pin leases, reset sequencing, GIC masking and one FreeRTOS owner task.
   Host checks and single-core/SMP native compilation pass. Twelve explicit
-  routes cover all nine controllers. The [native Bluetooth application](bluetooth-native.md)
-  integrates the polled UART1 binding. The [finite UART2 application](uart-application.md)
+  routes cover all nine controllers. The [native Bluetooth application](history/bluetooth-native-20261213.md)
+  integrates the polled UART1 binding. The finite UART2 application
   connects actual header pin/clock ownership, FIFO exchange, bounded drain and
   release to copied USB results. Interrupt service now masks the owned source,
   notifies the owner task and rearms after bounded receive/transmit service.
@@ -1137,7 +1137,7 @@ to the stated scope:
   readiness sentinel and a static audit of 21 production callers under
   `uart-supervisor-entry-20261019/`. These checks stop before queue/device access
   and establish no native startup or physical serial operation.
-  The [finite UART2 DMA profile](uart-application.md#finite-dma-transfers) now
+  The finite UART2 DMA profile now
   accepts 1–1,024 caller bytes through RX channel 0 and TX channel 1, request 16.
   Both channels must be active before UART DMA requests are enabled. Success
   requires DMA stop, request-disable readback, true transmitter-empty (TEMT),
@@ -1177,11 +1177,11 @@ to the stated scope:
   SPI4 has no DMA request in the manual. Dual and quad modes still lack an
   application consumer; the SPI3 DMA application is described below.
   Board admission, physical peers, three-wire and bit-aligned modes and SPIF
-  remain outstanding. [SPI media applicability](../apps/spi/qualification.md)
+  remain outstanding. [SPI media applicability](spi-storage-applicability.md)
   distinguishes the manual's attached W25Q64 example from fitted media.
   No SPI storage device is established on either current board; an identified
   connection and electrical authority precede a media-specific command.
-  The [supervised SPI3 application](spi-application.md#deferred-interrupt-software-evidence)
+  The supervised SPI3 application
   supports polling version 1 and deferred-IRQ version 2 for one authenticated
   FIFO-sized WRITE_READ exchange on the 1.8 V PE0–3 route. CPU0 INTID59 masks
   and notifies; the owner alone handles SPI/FIFO/CS checks and copied output.
@@ -1230,7 +1230,7 @@ to the stated scope:
   before an owner can reserve it. Other channels, capture, input counting and
   other operating modes remain required.
   [Board routing](board-wiring.md#pwm-outputs-and-analog-inputs-have-specific-board-uses)
-  identifies the analog inputs. [Native ADC monitoring](adc-application.md) is
+  identifies the analog inputs. Native ADC monitoring is
   **implemented** for two raw observation sets from the GPADC0–3 board-selection
   dividers, with actual shared providers, deferred interrupts and copied USB output.
   Eighteen core cases, admission checks, sixteen modeled native cases and four
@@ -1248,7 +1248,7 @@ to the stated scope:
   and FIFO/DMA remain required.
   GPADC4 reaches the display connector; the remaining GPADC channels have no
   documented usable connection. Accessory GPADC4 qualification remains outstanding.
-  [LRADC0 raw observation](adc-application.md#lradc0-raw-observations-require-separate-electrical-authority)
+  LRADC0 raw observation
   is implemented as ADC session version 2, preserving GPADC version 1. It takes
   two fresh channel-0 six-bit observations with timestamps/sequences, then verifies
   configured disable while retaining all resources. It provides no key map,
@@ -1346,7 +1346,7 @@ to the stated scope:
   4 GiB. NVMe refuses queue memory above 4 GiB. No transfer above 4 GiB has run
   on hardware.
 
-  DMA-copy [host admission](dma-pool-session.md#the-host-command-reuses-the-sealed-compact-launcher)
+  DMA-copy [host admission](history/dma-copy-application-20261213.md#the-host-command-reuses-the-sealed-compact-launcher)
   now requires external digest/session-bound authority for selected-channel
   Nonsecure access, controller EL1 access and descriptor/data access through
   recovery. Eight focused host cases pass under
@@ -1393,7 +1393,7 @@ to the stated scope:
   for AArch64. The [stream service](i2s-stream.md) adds bounded capture and playback
   periods, client-held buffer exclusion and explicit FIFO discontinuities.
   A two-core composition passes actual resource ownership, delayed DMA drain and
-  retained failures; affected central targets link. The [native I2S application](i2s-application.md)
+  retained failures; affected central targets link. The [native I2S application](history/i2s-application-20261213.md)
   connects the stream service to DMA0, a retained memory pool and USB0 result
   capture. Capture and recorded playback constructors pass instruction checks;
   USB failure revokes further device work. Optional native mimus transcription
@@ -1431,7 +1431,7 @@ to the stated scope:
   and the writer must lead the counter and cursor, by less than one period
   each. No such record exists; CPU-cache review alone does not establish it.
   Runtime PCM direction 6 accepts copied 16 kHz mono S16LE periods through
-  finite TX leases. The [file-input protocol](i2s-application.md#complete-file-input-retains-unknown-serial-completion)
+  finite TX leases. The [file-input protocol](history/i2s-application-20261213.md#complete-file-input-retains-unknown-serial-completion)
   adds BEGIN_FILE and END_INPUT, with an exact short final period and no guard
   padding. Normal EOF requires every declared frame's DMA consumption and an
   observed empty FIFO. Serial-wire completion remains unknown: TX/GEN, clocks,
@@ -2140,7 +2140,7 @@ to the stated scope:
   23,948 text bytes and 20,480 BSS bytes; initialized data is unchanged.
   Physical source interoperability, controller capabilities, headset audio,
   speaker output, wired PCM routing and wider codecs remain outstanding.
-  The [native Bluetooth application](bluetooth-native.md) connects firmware
+  The [native Bluetooth application](history/bluetooth-native-20261213.md) connects firmware
   bootstrap, UART1, H4/HCI identification and copied USB output. Its headset mode
   reuses Zephyr secure pairing and RAM key policy, requires observed authentication
   and encryption, and publishes copied 8 kHz PCM after synchronous disconnect.
@@ -2189,7 +2189,7 @@ to the stated scope:
   or BSS growth. Host checks use preserved recognizer output and modeled connection
   identities. They establish neither a new full recognition run nor physical
   controller/headset behavior.
-  The optional [mSBC profile](bluetooth-native.md#wideband-capture-through-the-existing-recognizer)
+  The optional [mSBC profile](history/bluetooth-native-20261213.md#wideband-capture-through-the-existing-recognizer)
   now negotiates transparent eSCO and decodes copied 16 kHz PCM into the unchanged
   repeated recognizer. Explicit CVSD fallback retains its separate codec identity.
   Two decoded speech segments match portable recognition references; the actual
@@ -2205,7 +2205,7 @@ to the stated scope:
   remain distinct from the internally consistent frozen image; future builds must
   compile affected consumers together. Physical transparent eSCO, headset capture,
   playback/duplex, receive-service bounds and session timing remain unqualified.
-  [Caller PCM playback and duplex](bluetooth-native.md#caller-pcm-playback-and-duplex)
+  [Caller PCM playback and duplex](history/bluetooth-native-20261213.md#caller-pcm-playback-and-duplex)
   are implemented for mono 16 kHz signed 16-bit little-endian PCM through mSBC.
   Playback-only starts
   no recognizer; duplex combines playback with repeated capture and the unchanged
@@ -2226,7 +2226,7 @@ to the stated scope:
   transport timing, scheduling and USB effects are modeled. Physical playback,
   capture/duplex, audible output, wider rates/codecs and wire-drained completion
   remain unqualified or required work.
-  The application can also [attach to an AIC8800 module](bluetooth-native.md#attachment-to-a-wi-fi-module-owner)
+  The application can also [attach to an AIC8800 module](history/bluetooth-native-20261213.md#attachment-to-a-wi-fi-module-owner)
   that a full Wi-Fi session owns. The Bluetooth client then holds UART1,
   H4/HCI, the wake pins and its own recovery latch. Its failure leaves the
   module and Wi-Fi running, and a module fault ends the client. Besides the
@@ -3086,7 +3086,7 @@ to the stated scope:
   The change adds 2,072 text bytes and 4,096 BSS bytes without another DMA
   allocation. Physical predecessor exclusion, secure-bank access and engine
   operation remain unqualified.
-  [Fixed cold CE provisioning](crypto-application.md#fixed-cold-clock-provisioning-for-caller-requests)
+  [Fixed cold CE provisioning](crypto-application.md)
   now supports version-3 caller sessions. After request authentication, it admits
   independently excluded, reset-held/gated CE state, preserves neighboring MBUS
   gates and uses retained parent/CE ownership to program the fixed CE400 profile.

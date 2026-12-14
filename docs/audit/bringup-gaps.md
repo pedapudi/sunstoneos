@@ -213,7 +213,7 @@ therefore join objects that disagree on that layout.
   `sunstone_returning_image` function.
 - Fix: move the shared closure, tool-hash and evidence-freeze logic into one
   helper.
-- Keep `apps/rtc-returning`. The [RTC application record](../rtc-application.md)
+- Keep `apps/rtc-returning`. The RTC application record
   documents it as the read-only finite client; add a path reference to it there.
 
 **No index or runner for checks (`checks-harness-10`).** Of 537 tracked Python

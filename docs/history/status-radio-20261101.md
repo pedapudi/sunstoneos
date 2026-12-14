@@ -52,4 +52,4 @@ Remaining work includes physical entropy and key-state observations, shutdown,
 RF drain, sustained receive deadlines, coexistence, broader modes/profiles and
 fault recovery. See [platform](../radio-platform.md),
 [session](../radio-session.md), [Wi-Fi](../radio-wifi.md),
-[Bluetooth](../bluetooth-native.md) and [headset audio](../bluetooth-hfp.md).
+[Bluetooth](bluetooth-native-20261213.md) and [headset audio](../bluetooth-hfp.md).

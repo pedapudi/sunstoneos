@@ -72,8 +72,8 @@ The [native DMA memory record](dma-memory.md) identifies the cache-maintenance
 and translation references used by the EL1 adapter.
 The [crypto-engine record](crypto-engine.md) identifies the pinned A733 CE v5
 kernel and U-Boot references. Native SHA-256 and AES execution uses repository
-source; the [crypto application](crypto-application.md) loads no opaque CE
-firmware or Linux crypto library. Its fixed AES reference comes from NIST
+source; the CE drivers load no opaque CE
+firmware or Linux crypto library. The fixed AES reference comes from NIST
 SP 800-38A, as recorded in [the cipher evidence](crypto-cipher.md).
 The [H.264 application](h264-native.md) adapts open-source Linux Cedrus control
 and uses pinned H6-CedarC source references. Its source manifest records licenses
@@ -84,18 +84,18 @@ Trusted Firmware-A GIC-600 redistributor power protocol. The
 `cpu-continue-gic600-power` entry in `sources.lock.json` pins the reference source.
 Repository source executes the bounded sequence; it adds no runtime firmware
 blob. Physical operation remains unqualified.
-The [native RTC application](rtc-application.md) adapts the pinned board kernel's
+The RTC driver (`drivers/rtc/a733_rtc.c`) adapts the pinned board kernel's
 GPL-2.0-or-later SoC RTC calendar and alarm operations, with crystal-control
 sequences from the pinned RTC clock driver. Its
-[source manifest](../apps/rtc/sources.json) records the exact driver, clock and
+[source manifest](../drivers/rtc/sources.json) records the exact driver, clock and
 board-description inputs. Repository source executes these operations under
 FreeRTOS; no RTC firmware blob or Linux runtime is loaded. The component document
 records conflicting manual descriptions and the unresolved external-RTC board variant.
 The [PCIe implementation](pcie.md) uses the pinned board kernel and U-Boot as
-register and sequence references. The [native application](pcie-application.md)
+register and sequence references. The driver
 executes repository controller and PHY source under FreeRTOS; it loads neither
 a PCIe firmware blob nor either reference operating environment.
-The [SPI application](spi-application.md) uses repository controller and platform
+The SPI driver (`drivers/spi/`) uses repository controller and platform
 source under FreeRTOS. Board-kernel and U-Boot sources provide register and routing
 references; the AXP8191 table in the pinned U-Boot supplies the BLDO1 voltage
 decoder fields. The native image loads no SPI firmware blob. Its component
@@ -104,7 +104,7 @@ The [PWM driver](pwm.md) adapts the pinned U-Boot PWM register and sequencing
 semantics with their GPL notices preserved. Repository source supplies the
 FreeRTOS ownership, deadlines and retained stop path. The native application
 loads no PWM firmware blob or bootloader runtime.
-The [GPADC application](adc-application.md) uses repository driver source based
+The GPADC driver (`drivers/adc/`) uses repository driver source based
 on the pinned U-Boot continuous-sampling sequence and A733 register documentation.
 The AXP8191 source table supplies the read-only CLDO3 voltage decoder. The board
 schematic and A733 datasheet separately establish routing and nominal supply
@@ -178,11 +178,11 @@ release.
 Linux drivers provide implementation references; Linux is not a board runtime.
 The native Bluetooth application reuses Zephyr's open-source BR/EDR secure
 pairing and RAM link-key policy through the existing FreeRTOS HCI owner.
-[The source manifest](../apps/bluetooth/security-source.json) pins commit
+[The source manifest](../drivers/bluetooth/security-source.json) pins commit
 `64e98eb5278d790f3b3e5279ca8b39b45097bbc0`, individual file hashes and the
 Apache-2.0 license. The build compiles the adapted policy into the native image;
 it does not run a Zephyr kernel. Controller firmware remains a separate opaque
-dependency. [Bluetooth integration](bluetooth-native.md) records the exercised
+dependency. [Bluetooth integration](history/bluetooth-native-20261213.md) records the exercised
 incoming-headset path and outstanding physical qualification.
 
 The JPEG diagnostic uses FFmpeg 8.0.1 (`7:8.0.1-3ubuntu2`) as an open-source

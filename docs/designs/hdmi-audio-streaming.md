@@ -23,7 +23,7 @@ finite refill with two to eight periods. GET grants a fresh ticket; PUT commits
 a filled period; END commits a partial final period. DMA completion,
 stop/drain and FIFO observations govern reuse. Hardware-cyclic TX repeats
 immutable storage and grants no refill lease, so streaming caller audio uses
-finite periods. [Native I2S playback](../i2s-application.md) provides the
+finite periods. [Native I2S playback](../history/i2s-application-20261213.md) provides the
 pattern for partial-upload exclusion, credits and final input (`apps/i2s/runtime.c`).
 
 Source references: the cached hashes are in

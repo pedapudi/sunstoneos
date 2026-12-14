@@ -15,13 +15,11 @@ that is off by default.
 
 ## Behavior
 
-**Call control.** [a733-bluetooth.cmake](../../cmake/a733-bluetooth.cmake)
-defines `SUNSTONE_BT_HFP_CALL_CONTROL` from a CMake option, default OFF, with
-one `target_compile_definitions` on `sunstone-a733-bluetooth`. That target
-compiles `bt_hfp_ag.c`, `bt_sco.c` and `apps/bluetooth/headset.c` together;
-the OS image target compiles its own copies without the definition. No link
-combines objects built with different settings, and
-[bt_hfp_ag.h](../../include/bt_hfp_ag.h) needs only an `#ifdef`.
+**Call control.** `SUNSTONE_BT_HFP_CALL_CONTROL` selects the call-control
+code in `bt_hfp_ag.c` ([bt_hfp_ag.h](../../include/bt_hfp_ag.h) needs only an
+`#ifdef`). Only the standalone Bluetooth image defined it, as a CMake option
+that was off by default; that image was deleted on 2026-12-13, and the OS image
+compiles the gateway without it.
 
 ON provides `bt_hfp_ag_init_calls`, `bt_hfp_ag_call`, RING, call indicators,
 AG features 352 and SDP Network 1. OFF compiles out answering, dialing,
@@ -87,7 +85,7 @@ chooses the next request.
 A segment ends at the profile's sample count (at most 24,000 samples: 3 s of
 CVSD or 1.5 s of mSBC) or at an accepted `AT+BVRA=0`; an early end publishes
 the largest even byte count. `first_sample` counts samples in earlier
-published segments, so [observe.py](../../apps/bluetooth/observe.py) bounds a
+published segments, so observe.py bounds a
 single frame's `first_sample` by (ticket − 1) × samples, and the supervised
 host tool, which sees every ticket, requires it to equal the sum of the input
 samples of earlier transcripts. The ticket check (ticket equals tail + 1)
@@ -169,7 +167,7 @@ frame boundary:
 - **CVSD.** [bt_sco.h](../../include/bt_sco.h) allows odd packet lengths, so a
   packet can split a 16-bit sample. An activation that starts after an odd
   count skips one byte.
-- **mSBC.** The decoder in [msbc.c](../../apps/bluetooth/msbc.c) carries its
+- **mSBC.** The decoder in msbc.c carries its
   H2 sequence lock and a partial frame across packets.
   `bluetooth_msbc_resync`, called at activation start, clears the partial
   frame, the lock, the expected sequence and the discard count. Each decoded

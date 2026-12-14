@@ -1,32 +1,14 @@
 # A733 security-engine implementation and qualification
 
-The crypto application erases private CPU buffers when its session expires or
-the board authority is revoked. This includes copied request data, plaintext,
-decrypted output, intermediate hashes and cipher state. Its mutex serializes
-erasure with service operations. Controller metadata and DMA backing remain
-retained after uncertainty; erasing CPU staging does not establish engine drain.
-Unpublished request storage remains USB-owned. The consumer erases that storage
-only after acquiring its input-publication flag.
-
-`checks/crypto-staging.py --output DIR` compiles the actual orchestration and
-request code with AddressSanitizer and UndefinedBehaviorSanitizer. It checks
-complete CPU erasure, unchanged session state, normal orchestration, operation
-failures and final publication refusal. The fixture does not instantiate DMA
-memory. The scrub performs no controller access, cache operation or callback.
-The corrected ownership check is under
-`~/.cache/sunstoneos/build/security-1031/staging-ownership-check/`.
-The linked AArch64 check in `staging-native/`, under the same build directory,
-executes both published-request erasure and preservation of producer-owned
-request bytes. Its RTOS and authority callbacks are modeled.
-The producer also erases copied request data after copy refusal or post-copy
-expiry. A one-time linked run executed those instructions and checked
-successful publication separately; board-liveness and counter observations are
-modeled, and no retained check repeats the run (see
-[the evidence file](evidence/security-engines.jsonl)).
+The OS CE owner (`apps/os/ce.c`) serves entropy to its consumers. Hash, HMAC
+and cipher requests reached the engine only through the standalone crypto image,
+which was deleted with the board session on 2026-12-13 without having run on the
+board; its CPU-staging erasure code and check went with it, and their host results
+stay in [the evidence file](evidence/security-engines.jsonl).
 
 The [engine](crypto-engine.md), [hash service](crypto-hash.md),
 [cipher service](crypto-cipher.md), [entropy service](entropy.md) and
-[application](crypto-application.md) records describe the existing interfaces
+[CE clock](crypto-application.md) records describe the existing interfaces
 and their physical evidence limits. No CE cryptographic operation is physically
 qualified by these host checks.
 
@@ -75,7 +57,7 @@ two methods. Existing SHA and AES requests retain their wire format.
 
 ## The silicon inventory includes unfinished hardware functions
 
-The [source manifest](../apps/crypto/security-sources.json) pins URLs, revisions,
+The [source manifest](../drivers/crypto/security-sources.json) pins URLs, revisions,
 SHA-256 hashes and licenses. Cache paths are relative to
 `~/.cache/sunstoneos/sources/`. The A733 datasheet section 3.11 establishes
 applicability; user-manual section 19 specifies CE descriptors and controls.
@@ -127,11 +109,11 @@ The reference CE node requests 400 MHz from PERI0-400 and routes nonsecure
 and secure interrupts to INTIDs 200 and 201. The existing fixed clock profile
 uses that rate. This change adds no operating point or voltage transition.
 
-The current native application masks both routes and polls completion once
-per RTOS tick. IRQ completion remains unfinished. The source handler reads
-channel status, acknowledges it and wakes its waiter; the caller then disables
-the channel interrupt and acquires DMA output. A native IRQ owner must carry
-that completion identity through notification and output acquisition.
+The deleted crypto image masked both routes and polled completion once per
+RTOS tick. The source handler reads channel status, acknowledges it and wakes
+its waiter; the caller then disables the channel interrupt and acquires DMA
+output. An IRQ owner must carry that completion identity through notification
+and output acquisition.
 
 The reference stop helper is unsupported. Neither task success nor zero status
 proves that predecessor DMA has drained. Before a launch, the coordinator must
@@ -139,14 +121,6 @@ establish prior CE writers, exclusion of future secure/nonsecure clients,
 secure-bank access, reachable private memory and stable clock ownership.
 The [remote-writer audit](remote-writers.md) retains this separate CE requirement.
 
-The built crypto application is a supervised, single-core diagnostic that
-parks after completion. Its admission contract retains resources until
-whole-board power removal. It has no normal ROM return, no CE-specific RTC
-progress sequence and no qualified watchdog recovery path. It is ineligible
-for the returning-image queue. No board launch is requested for this artifact.
-The coordinator needs a reviewed CE completion/drain and return contract,
-matched watchdog/breadcrumb implementation and a qualified runner before
-these images can enter a board schedule.
 
 ## Host evidence and integration inputs
 
@@ -156,11 +130,9 @@ padding, test model and shared host-parser patch.
 
 | Check | Result and scope |
 | --- | --- |
-| `checks/crypto-staging.py` | Passed sanitized orchestration, CPU erasure and unchanged session metadata; see `staging-ownership-check/`. |
 | Digest comparison with host OpenSSL (no retained check) | Passed 210 stream cases and 27 application cases, with reserved-selector and retained-error checks; see `digests-check/`. The host producer supports the extended digest selectors. |
 | Linked MD5/SM3 upload, erasure and publication (no retained check) | Passed linked MD5/SM3 upload and publication in `digests-native/`, complete CPU-erasure and producer-ownership in `staging-native/`, and producer refusal and post-copy expiry in the upload directories above. CE completion is modeled. |
 | OS-only, hello-compute and external mimus | All three baseline targets build with Clang 21 through the cached configuration wrapper. Independent OS builds use empty `MIMUS_DIR`; mimus uses its pinned external checkout. |
-| Native crypto | `crypto/sunstone-a733-crypto-single-core.elf` builds with empty `MIMUS_DIR`. The built-in diagnostic remains SHA-256/AES; runtime hash requests select MD5/SM3. This is compilation and emulation evidence only. |
 
 The host request producer and public headers support MD5/SM3 selectors and
 digest lengths. The hardware matrix, handoff and reference index link this

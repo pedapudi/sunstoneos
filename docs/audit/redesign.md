@@ -342,10 +342,10 @@ application's `masked` flag, while the application's ISR masks it through
 
 ### Evidence
 
-- [apps/monitor/boot.patch](../../apps/monitor/boot.patch) replaces the
+- apps/monitor/boot.patch replaces the
   board's `board_identity_prepare` call and writes distributor registers for
   INTIDs 70 and 71 directly.
-- [apps/monitor/platform.patch](../../apps/monitor/platform.patch) inserts
+- apps/monitor/platform.patch inserts
   its dispatch before `unsigned c=core();` and the deadline check;
   [apps/board/host_irq_platform.patch](../../apps/board/host_irq_platform.patch)
   inserts `if(interrupt==187 && !c)` after it.
@@ -469,7 +469,7 @@ reservation tables. The arena ends where the cold-boot monitor reservation
    move in the same step.
 4. Add the recognition layout header and replace the literal copies, including
    [apps/mimus/service.cc](https://github.com/pedapudi/mimus/blob/port/sunstoneos-split/sunstoneos/apps/mimus/service.cc),
-   [apps/bluetooth/application.c](../../apps/bluetooth/application.c) and
+   apps/bluetooth/application.c and
    the `prepare.py` scripts of mimus, i2s and bluetooth.
 
 ### Requirements to preserve
@@ -835,8 +835,8 @@ configuration descriptors, the string table, the TinyUSB OS hooks, the
 `a733_usb_prepare` and poll hooks, transfer accounting in
 `tud_vendor_tx_cb` and the owner task loop. Thirty-two source files define
 `tud_descriptor_device_cb`; about 25 are close copies, and
-[apps/adc/usb0.c](../../apps/adc/usb0.c) and
-[apps/spi/usb0.c](../../apps/spi/usb0.c) differ only in names, magic and the
+apps/adc/usb0.c and
+apps/spi/usb0.c differ only in names, magic and the
 product string (`usb-2`, `x-bounds-3`). About 21 `usb0.c` files also build the
 same result frame (magic, version, result, epoch, generation, session digest,
 payload digest), and `apps/pcie/snapshot.c` and `apps/pcie-test/snapshot.c`

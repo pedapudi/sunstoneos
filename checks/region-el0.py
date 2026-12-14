@@ -7,7 +7,7 @@ and of the ledger's own pages.
 
 The fixture boots at EL1 with the probe platform's kernel tables and the upper map, takes a 1 GiB
 region from the ledger, builds three address spaces and runs the EL0 routines of the board image
-(apps/sd-read-probe/region.c and el0.S). It checks which EL0 accesses fault and with what exception
+(apps/sd-backup-probe/region.c and el0.S). It checks which EL0 accesses fault and with what exception
 class, fault class and address, that the streaming routine folds the same bytes as EL1, and that the
 kernel table and vectors are restored. QEMU models the translation regime, ASIDs and exception
 levels; it does not model the PMU events, DRAM timing or the board's firmware.
@@ -46,12 +46,12 @@ def main():
     wrapper.chmod(0o755)
     flags = ['clang-21', '--target=aarch64-none-elf', '-O2', '-g', '-march=armv8-a', '-mstrict-align', '-ffreestanding',
              '-fno-builtin', '-fno-stack-protector', '-Wall', '-Wextra', '-Werror', f'-I{ROOT}/include',
-             f'-I{ROOT}/apps/sd-read-probe', f'-isystem{HOST.parent}/arm-gnu-toolchain-14.3.rel1-x86_64-aarch64-none-elf/aarch64-none-elf/include', '-c']
+             f'-I{ROOT}/apps/sd-backup-probe', f'-isystem{HOST.parent}/arm-gnu-toolchain-14.3.rel1-x86_64-aarch64-none-elf/aarch64-none-elf/include', '-c']
     objects = []
     for source, options in ((ROOT / 'checks/region-el0.c', ['-mgeneral-regs-only']),
                             (ROOT / 'checks/region-el0.S', []),
-                            (ROOT / 'apps/sd-read-probe/region.c', ['-mgeneral-regs-only', '-DREGION_PROGRESS()=((void)0)']),
-                            (ROOT / 'apps/sd-read-probe/el0.S', []),
+                            (ROOT / 'apps/sd-backup-probe/region.c', ['-mgeneral-regs-only', '-DREGION_PROGRESS()=((void)0)']),
+                            (ROOT / 'apps/sd-backup-probe/el0.S', []),
                             (ROOT / 'kernel/appmem/app_region.c', ['-mgeneral-regs-only']),
                             (ROOT / 'kernel/umem/umem.c', ['-mgeneral-regs-only']),
                             (ROOT / 'kernel/umem/umem_policy.c', ['-mgeneral-regs-only']),

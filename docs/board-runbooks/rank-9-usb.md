@@ -13,7 +13,7 @@ The image runs the production PMIC and USB providers as two FreeRTOS tasks.
 It takes over USB0 from the boot ROM, enumerates a vendor interface as
 `sunstoneos returning USB`, answers one 4-byte OUT request with a 40-byte IN
 response, parks the PMIC, detaches, and returns to the ROM through the
-monitor. [The application README](../../apps/usb-returning/README.md) gives
+monitor. [The application README](../history/usb-returning-20261213.md) gives
 its contract. A failure of the native stack or of the handback leaves the
 board unreachable until its power is removed.
 

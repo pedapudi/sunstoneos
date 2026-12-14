@@ -1,7 +1,9 @@
 # Boot-CPU-only board images
 
-The supervised board image and the applications derived from it (thermal, RTC,
-PWM and crypto) each have a second image that runs on the boot CPU alone. The
+The supervised board image has a second image that runs on the boot CPU alone.
+The thermal, RTC, PWM, crypto, SD read and eMMC read images that also used this
+recipe were deleted on 2026-12-13 with the board session; the sections below
+still name them where they describe the shared sources' branches. The
 EL3 monitor in that image confirms that the seven secondary CPUs are off, seals
 the uploaded sessions, and starts FreeRTOS on CPU 0 with the same providers and
 application tasks as the SMP image. The function
@@ -94,9 +96,7 @@ image only with that profile and its `<name>_single_core_geometry` record.
 
 The standalone projects `apps/<name>-single-core` build each image. Configure
 them like the central build, with an absolute `CMAKE_TOOLCHAIN_FILE`, and build
-target `sunstone-a733-<name>-single-core`. The central build also builds the
-PWM image with `SUNSTONE_A733_PWM=ON` and the crypto image with
-`SUNSTONE_A733_CRYPTO=ON`.
+target `sunstone-a733-<name>-single-core`.
 
 ## Checks
 

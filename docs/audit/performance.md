@@ -598,7 +598,7 @@ for the instruction path. The QEMU bench parity record must not change.
   before the first segment, and load with `verify_crc=false` after the SHA-256
   check succeeds. Keep the live and deadline cancellation checks.
 - Retained warm objects need a contract change. The current contract destroys
-  all temporaries before return ([docs/bluetooth-native.md](../bluetooth-native.md),
+  all temporaries before return ([docs/bluetooth-native.md](../history/bluetooth-native-20261213.md),
   [docs/mimus.md](../mimus.md)). Retained objects must also follow the retention
   policy after uncertain failures.
 - Do not rely on `board_application_pins` as proof that the model range is
@@ -991,9 +991,9 @@ exceeds. That must be fixed before any physical mimus timing run.
 
 **Finding:** `dma-iommu-1` (low).
 **Files:** [drivers/dma/dma_service.c](../../drivers/dma/dma_service.c),
-[apps/dma-copy/main.c](../../apps/dma-copy/main.c),
-[apps/uart/dma.c](../../apps/uart/dma.c),
-[apps/i2s/client.c](../../apps/i2s/client.c).
+apps/dma-copy/main.c,
+apps/uart/dma.c,
+apps/i2s/client.c.
 
 **Current behavior.** The DMA worker polls all channels, blocks up to one tick
 for a request, then executes it without polling again. STATUS, PERIOD_GET and
@@ -1068,7 +1068,7 @@ three mutex enter and leave pairs.
 **Proposed change.** Drop the post-copy invalidate and replace the byte loop with
 `memcpy` after the invalidate and barrier. Both the documented contract in
 [docs/i2s-stream.md](../i2s-stream.md) and the count asserted in
-[checks/i2s-cyclic.c](../../checks/i2s-cyclic.c) must change with it. Either
+checks/i2s-cyclic.c must change with it. Either
 drop the stream's re-read and state in the I/O contract that a successful write
 has been read back, or drop the platform read-back and keep its flush-bit
 masking. A multi-slot client ring is optional; at 16 kHz the four-period raw
@@ -1093,7 +1093,7 @@ boundary.
 **Files:** [drivers/storage/sunxi_mmc.c](../../drivers/storage/sunxi_mmc.c),
 [include/sunxi_mmc.h](../../include/sunxi_mmc.h),
 [platform/a733-storage-update/worker.c](../../platform/a733-storage-update/worker.c),
-[apps/storage-read/native.c](../../apps/storage-read/native.c).
+apps/storage-read/native.c.
 
 **Current behavior.** The SD/eMMC core moves at most 16 FIFO words (64 bytes)
 per poll and reads STATUS before every word. Every owner polls once per tick.
@@ -1442,8 +1442,8 @@ error-flag cases passing.
 ### Wake the UART task from its interrupt
 
 **Finding:** `buses-pcie-7` (low).
-**Files:** [apps/uart/irq.c](../../apps/uart/irq.c),
-[apps/uart/run.c](../../apps/uart/run.c).
+**Files:** apps/uart/irq.c,
+apps/uart/run.c.
 
 **Current behavior.** The UART interrupt handler masks the source and sets a
 flag but does not notify the task, which runs on `vTaskDelay(1)`. Interrupt mode
@@ -1452,7 +1452,7 @@ handler.
 
 **Proposed change.** Call `vTaskNotifyGiveFromISR` and `portYIELD_FROM_ISR` in
 the handler and wait with `ulTaskNotifyTake(pdTRUE, 1)`, as
-[apps/spi/irq.c](../../apps/spi/irq.c) does. BUSY and PENDING results still wait
+apps/spi/irq.c does. BUSY and PENDING results still wait
 on the timeout. Add a shared helper only when a second consumer adopts it.
 
 **Expected gain.** Up to 1 ms less per interrupt. The application is a 32-byte

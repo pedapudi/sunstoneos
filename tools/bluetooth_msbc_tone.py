@@ -49,7 +49,7 @@ def main():
     parser.add_argument('--sbc', type=Path, required=True, help='the pinned libsbc source directory')
     parser.add_argument('--output', type=Path, required=True, help='a new directory for the generator and the frames')
     options = parser.parse_args()
-    for source in json.loads((ROOT / 'apps/bluetooth/msbc-source.json').read_text())['sources']:
+    for source in json.loads((ROOT / 'drivers/bluetooth/msbc-source.json').read_text())['sources']:
         if hashlib.sha256((options.sbc / source['path']).read_bytes()).hexdigest() != source['sha256']:
             raise SystemExit('pinned libsbc input differs: ' + source['path'])
     options.output.mkdir(parents=True, exist_ok=False)

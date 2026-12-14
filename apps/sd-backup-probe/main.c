@@ -1,4 +1,4 @@
-/* Read-only microSD backup probe on the native probe ABI (apps/sd-backup-probe/README.md), forked from apps/sd-read-probe.
+/* Read-only microSD backup probe on the native probe ABI (apps/sd-backup-probe/README.md), forked from apps/sd-read-probe (deleted 2026-12-13).
  * It adds the SD Status read (ACMD13) and captures up to SDP_MAX_CAPTURE sectors of listed runs into an image-RAM payload; the plan reads one
  * block so the shared flow is unchanged. Everything below is the read probe's.
  *
