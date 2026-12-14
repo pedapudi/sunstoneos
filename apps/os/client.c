@@ -588,10 +588,15 @@ static void host_failure_report(uint32_t stop_value)
      * else 0xa5000000 with the power task's stop reason (a733_typec_native stop_reason) if it stopped the source, else
      * the revoking call's return address, instead of the state. */
     const struct a733_typec *tp=&board.typec.provider;
+    /* A provider that faulted in PREPARE records no step of its own there (a733_typec.c fault: state 1, the rest 0): its
+     * fault record then carries the native adapter's preparation stage (platform/a733/typec_native.c prepare, 0 to 9) in
+     * bits 29:26, which only MEASURE fills otherwise. */
+    const uint32_t provider_record=tp->fault_record&&(tp->fault_record&31u)==A733_TYPEC_PREPARE?
+        tp->fault_record|(board.typec.stage&15u)<<26:tp->fault_record;
     /* A register check that failed: aux is the register address's bits 14:0, the value what it read. */
     if(fp->check_address)
         usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|(fp->check_address&0x7fffu)<<16,fp->check_value,SUNSTONE_CRUMB_HERE());
-    else usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|aux<<16,!fp->fault_revoked?stop_value:tp->fault_record?tp->fault_record:
+    else usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|aux<<16,!fp->fault_revoked?stop_value:tp->fault_record?provider_record:
         board.typec.stop_reason?UINT32_C(0xa5000000)|board.typec.stop_reason:
         tp->revoked_by?(uint32_t)tp->revoked_by:stop_value,SUNSTONE_CRUMB_HERE());
 }
