@@ -58,9 +58,10 @@ static int storage_write(void *v,uintptr_t a,uint32_t value)
     if(a>=s->platform.base&&a<=s->platform.base+0x300) {
         accessible(s);return write32(&s->card,(uint32_t)(a-s->platform.base),value);
     }
-    if(a==0x03400198) {
+    if(a==0x03400198||a==0x03400298||a==0x03400398) {
+        /* Disable, clear pending, clear active (GICD_ICENABLER6, ICPENDR6, ICACTIVER6): this controller's bit only. */
         assert(value==(s->platform.config.kind==SUNXI_MMC_SD?2u:s->platform.config.emmc_host==A733_MMC_EMMC_SDC3?16u:8u));
-        *pmic_model_word(&s->power,0x03400118)&=~value;
+        *pmic_model_word(&s->power,a-0x80)&=~value;
     } else {
         assert(a==s->platform.module||a==s->platform.bus);
         if(a==s->platform.module&&(value&(1u<<31)))s->module_at=s->power.now;
@@ -184,10 +185,11 @@ int main(int argc,char **argv)
     assert(candidate.initialized&&!m.accesses&&atomic_load(&m.power.provider.busy));
     atomic_store(&m.power.provider.busy,0);
     candidate=(struct a733_mmc_platform){0};
+    /* SD0's pins are taken from whatever state is found: a route in another function is admitted, still with no access. */
     config.expected[0].function=2;
-    const unsigned pin_line=a733_mmc_platform_init_detail(&candidate,&config,&m.platform.ops,&m,
-        &m.power.clocks,&m.power.pins,&m.power.rails,&m.power.provider);
-    assert(pin_line&&!candidate.initialized&&!m.accesses);
+    assert(a733_mmc_platform_init_detail(&candidate,&config,&m.platform.ops,&m,
+        &m.power.clocks,&m.power.pins,&m.power.rails,&m.power.provider)==0);
+    assert(candidate.initialized&&!m.accesses);
     puts("MMC init uses immutable PMIC identity while the transaction lock is held");
     uint8_t buffer[512];struct sunxi_mmc_result result;struct sunxi_mmc_card card;
     for(unsigned k=SUNXI_MMC_SD;k<=SUNXI_MMC_EMMC;++k) {

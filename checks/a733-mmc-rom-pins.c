@@ -30,7 +30,8 @@ static void setup_rom(void)
 }
 /* boot0's SD transfer route after a card boot: PF0..PF5 in the SD function, PF6 an input, the bus open with the module
  * clock gated at boot0's identification setting. The open must reset the controller (the bus gate passing with the
- * reset asserted) before it touches it. */
+ * reset asserted) before it touches it. The same holds for any bus state found and for any route: the open takes the
+ * pins and the controller from whatever state they are in. */
 static unsigned bus_reset_seen;
 static int boot0_write(void *v,uintptr_t a,uint32_t value)
 {
@@ -45,7 +46,7 @@ static void setup_boot0(uint32_t bus)
  for(unsigned i=0;i<7;++i)c.expected[i].function=i<6?2:0;
  memset(&m.platform,0,sizeof(m.platform));
  assert(a733_mmc_platform_init_reason(&m.platform,&c,&ops,&m,&m.power.clocks,&m.power.pins,
-     &m.power.rails,&m.power.provider)==A733_MMC_INIT_OK&&m.platform.inherited==3);
+     &m.power.rails,&m.power.provider)==A733_MMC_INIT_OK);
  *pmic_model_word(&m.power,0x02000300)=0x00222222;
  *pmic_model_word(&m.power,m.platform.module)=0x0000011d;
  *pmic_model_word(&m.power,m.platform.bus)=bus;
@@ -69,22 +70,20 @@ int main(int argc,char **argv)
  assert((*pmic_model_word(&m.power,0x02000300)&0xfffffff)==0x2220);
  }
  if(argc==1||!strcmp(argv[1],"--remaining")){
- setup_rom();r=A733_MMC_PENDING;*pmic_model_word(&m.power,m.platform.module)=1u<<31;
- for(unsigned i=0;i<1000&&r!=A733_MMC_RETAINED;++i)r=step();
- assert(r==A733_MMC_RETAINED&&!pf_writes&&!m.card.command_count);retained();
+ /* A running module clock left by an earlier stage: ENABLE gates it before the controller's reset, and the open completes. */
+ setup_rom();*pmic_model_word(&m.power,m.platform.module)=1u<<31;
+ ready_storage();assert(pf_writes&&(*pmic_model_word(&m.power,m.platform.module)&0x87001f1f)==0x8000001d);
  setup_rom();fail_pf=1;r=A733_MMC_PENDING;
  for(unsigned i=0;i<1000&&r!=A733_MMC_RETAINED;++i)r=step();
  assert(r==A733_MMC_RETAINED&&m.power.pins.failed&&m.platform.pin.id&&!m.card.command_count);retained();
+ /* A route that is neither the ROM's nor boot0's (PF2 in JTAG too): admitted, and the pin manager replaces it. */
  setup_rom();struct a733_mmc_platform_config c=m.platform.config;
  struct a733_mmc_platform_ops ops=m.platform.ops;c.expected[2].function=3;
  memset(&m.platform,0,sizeof(m.platform));
- const uint64_t report=a733_mmc_platform_init_report(&m.platform,&c,&ops,&m,&m.power.clocks,&m.power.pins,
-     &m.power.rails,&m.power.provider);
- assert((unsigned)(report>>32)==(A733_MMC_INIT_MUX|(0x2fu<<8)));
- assert((unsigned)report&&a733_mmc_platform_init_detail(&m.platform,&c,&ops,&m,&m.power.clocks,&m.power.pins,
-     &m.power.rails,&m.power.provider)==(unsigned)report);
- assert(!a733_mmc_platform_init(&m.platform,&c,&ops,&m,&m.power.clocks,&m.power.pins,&m.power.rails,&m.power.provider));
- assert(!pf_writes);
+ assert(a733_mmc_platform_init_report(&m.platform,&c,&ops,&m,&m.power.clocks,&m.power.pins,
+     &m.power.rails,&m.power.provider)==0&&m.platform.initialized);
+ m.power.pins.operations.write=observed_pin_write;
+ ready_storage();assert(pf_writes&&(*pmic_model_word(&m.power,0x02000300)&0xfffffff)==0x2220);
  }
  if(argc==1){
  /* The card-boot route: admitted, the controller reset from boot0's open bus, then a read completes. */
@@ -95,18 +94,19 @@ int main(int argc,char **argv)
  r=A733_MMC_PENDING;
  for(unsigned i=0;i<200&&r!=A733_MMC_COMPLETE;++i)r=step();
  assert(r==A733_MMC_COMPLETE);
- /* A half-open bus is no known state: retained before any card command. */
- setup_boot0(0x10000);r=A733_MMC_PENDING;
- for(unsigned i=0;i<1000&&r!=A733_MMC_RETAINED;++i)r=step();
- assert(r==A733_MMC_RETAINED&&!m.card.command_count&&!bus_reset_seen);retained();
- /* An open bus belongs only to the card-boot route: the ROM route with it is retained. */
- setup_rom();*pmic_model_word(&m.power,m.platform.bus)=0x10001;r=A733_MMC_PENDING;
- for(unsigned i=0;i<1000&&r!=A733_MMC_RETAINED;++i)r=step();
- assert(r==A733_MMC_RETAINED&&!m.card.command_count);retained();
- /* PF6 in the SD function is not boot0's route. */
+ /* A half-open bus (gate closed, reset deasserted): the open resets the controller from it. */
+ setup_boot0(0x10000);ready_storage();
+ assert(bus_reset_seen&&(*pmic_model_word(&m.power,m.platform.bus)&0x10001)==0x10001);
+ /* An open bus on the ROM's route: reset the same way. */
+ setup_boot0(0x10001);{struct a733_mmc_platform_config c=m.platform.config;struct a733_mmc_platform_ops ops=m.platform.ops;
+ const unsigned rom[]={3,3,15,3,15,3,15};for(unsigned i=0;i<7;++i)c.expected[i].function=rom[i];
+ memset(&m.platform,0,sizeof(m.platform));
+ assert(a733_mmc_platform_init_reason(&m.platform,&c,&ops,&m,&m.power.clocks,&m.power.pins,&m.power.rails,&m.power.provider)==A733_MMC_INIT_OK);}
+ bus_reset_seen=0;ready_storage();assert(bus_reset_seen);
+ /* PF6 in the SD function too: admitted, and PF6 is replaced by its desired function. */
  storage_setup(SUNXI_MMC_SD);{struct a733_mmc_platform_config c=m.platform.config;struct a733_mmc_platform_ops ops=m.platform.ops;
  for(unsigned i=0;i<7;++i)c.expected[i].function=2;memset(&m.platform,0,sizeof(m.platform));
- assert(a733_mmc_platform_init_reason(&m.platform,&c,&ops,&m,&m.power.clocks,&m.power.pins,&m.power.rails,&m.power.provider)==(A733_MMC_INIT_MUX|(0x7fu<<8)));}
+ assert(a733_mmc_platform_init_reason(&m.platform,&c,&ops,&m,&m.power.clocks,&m.power.pins,&m.power.rails,&m.power.provider)==A733_MMC_INIT_OK);}
  puts("PASS card-boot (boot0) SD route cases");
  }
  puts("PASS selected ROM JTAG pin handoff cases");
