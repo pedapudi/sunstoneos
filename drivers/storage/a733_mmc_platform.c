@@ -235,7 +235,7 @@ static int masked_pending(struct a733_mmc_platform *p,int tolerate_pending)
     if(!rd(p,GIC+0x318,&v))return -1;
     if(v&mask)return 0;
     if(!rd(p,GIC+0x218,&v))return -1;
-    return (v&mask)&&!tolerate_pending?-1:1; /* Preserve an unexplained inherited pending interrupt. */
+    return (v&mask)&&!tolerate_pending?-1:1; /* After the controller's reset a pending interrupt is unexplained. */
 }
 static int masked(struct a733_mmc_platform *p){return masked_pending(p,0);}
 /* The controller's interrupt as the running checks want it: masked, or, once the owner completes by interrupt, enabled with the
@@ -478,15 +478,12 @@ uint64_t a733_mmc_platform_init_report(struct a733_mmc_platform *p,const struct 
             return INIT_REFUSAL(A733_MMC_INIT_DMA_ALIAS);
     }else if(c->dma_slots)return INIT_REFUSAL(A733_MMC_INIT_DMA_ADDRESS);
     unsigned sd=c->kind==SUNXI_MMC_SD,count=sd?7:12,bank=sd?A733_PIN_F:A733_PIN_C;
-    if(sd&&!a733_mmc_sd0_inherited_mux(c->expected)) {
-        unsigned active=0;
-        for(unsigned i=0;i<count;++i)if(c->expected[i].function!=0&&c->expected[i].function!=15)active|=1u<<i;
-        return INIT_REFUSAL(A733_MMC_INIT_MUX|(active<<8));
-    }
+    /* SD0's pins are taken from whatever the ROM, boot0 or the runner left in them: the pin manager replaces a state no
+     * lease holds (drivers/pinctrl/a733_pins.c), so the found route is not classified. */
     for(unsigned i=0;i<count;++i) {
         unsigned pin=sd?i:emmc_pins[i],fn=sd?((c->sd_profile?pin<6:pin>=1&&pin<=3)?2:0):((pin==5||pin==6||pin==10)?3+(unsigned)c->emmc_host:0);
-        if((!sd&&c->expected[i].function!=0&&c->expected[i].function!=15)||
-           !a733_pin_config_valid_banked(bank,pin,c->expected[i]))return INIT_REFUSAL(A733_MMC_INIT_EXPECTED_PIN|(pin<<8));
+        if(!sd&&((c->expected[i].function!=0&&c->expected[i].function!=15)||
+           !a733_pin_config_valid_banked(bank,pin,c->expected[i])))return INIT_REFUSAL(A733_MMC_INIT_EXPECTED_PIN|(pin<<8));
         if(c->desired[i].function!=fn||!a733_pin_config_valid_banked(bank,pin,c->desired[i]))
             return INIT_REFUSAL(A733_MMC_INIT_DESIRED_PIN|(pin<<8));
         if((sd&&pin!=2)||(!sd&&pin!=0&&pin!=5))if(c->desired[i].pull!=1)return INIT_REFUSAL(A733_MMC_INIT_PULL|(pin<<8));
@@ -497,8 +494,7 @@ uint64_t a733_mmc_platform_init_report(struct a733_mmc_platform *p,const struct 
     unsigned slot=a733_mmc_slot(c->kind,c->emmc_host);
     *p=(struct a733_mmc_platform){.config=*c,.ops=*o,.cookie=cookie,.clocks=clocks,.pins=pins,
         .rails=rails,.pmic=pmic,.power=identity,.shared=shared,.deadline=c->deadline_us,
-        .base=A733_MMC_BASE(slot),.module=A733_MMC_MODULE(slot),.bus=A733_MMC_BUS(slot),.running_module=0x8000001d,
-        .inherited=sd?a733_mmc_sd0_inherited_mux(c->expected):0};
+        .base=A733_MMC_BASE(slot),.module=A733_MMC_MODULE(slot),.bus=A733_MMC_BUS(slot),.running_module=0x8000001d};
     struct sunxi_mmc_config cfg={{
         SS_STACK_BIND(sunxi_mmc_ops.read32, core_read), SS_STACK_BIND(sunxi_mmc_ops.write32, core_write),
         SS_STACK_BIND(sunxi_mmc_ops.barrier, core_barrier), SS_STACK_BIND(sunxi_mmc_ops.now_us, core_now),
@@ -610,23 +606,23 @@ static enum a733_mmc_platform_result registers(struct a733_mmc_platform *p)
     if((p->pin.id&&p->pins->failed)||!profile(p)||!voltage(p,p->stage==BASELINE))return fail(p);
     int ok=1;
     if(p->stage==BASELINE) {
-        uint32_t enabled,pending,active;
-        /* The module clock is gated. The bus is closed, or open (gate passing, reset deasserted) after boot0's transfers
-         * on the card-boot route; ENABLE then resets the controller from either. */
-        ok=rd(p,p->module,&p->initial_module)&&!(p->initial_module&BIT(31))&&
-            rd(p,p->bus,&p->initial_bus)&&(!(p->initial_bus&0x10001u)||(p->inherited==3&&(p->initial_bus&0x10001u)==0x10001u))&&
-            rd(p,GIC+0x118,&enabled)&&rd(p,GIC+0x218,&pending)&&rd(p,GIC+0x318,&active)&&
-            !((enabled|pending|active)&irq_bit(p))&&wr(p,GIC+0x198,irq_bit(p));
+        /* Whatever an earlier stage left: ENABLE gates the module clock, then puts the controller through its reset
+         * from the bus state found here. The interrupt is disabled and its pending and active states cleared at the
+         * distributor (GICD_ICENABLER, ICPENDR, ICACTIVER), so nothing left from before reaches the owner. */
+        ok=rd(p,p->module,&p->initial_module)&&rd(p,p->bus,&p->initial_bus)&&
+            wr(p,GIC+0x198,irq_bit(p))&&wr(p,GIC+0x298,irq_bit(p))&&wr(p,GIC+0x398,irq_bit(p));
         if(ok)p->stage=GIC_WAIT;
     } else if(p->stage==GIC_WAIT) {
-        r=masked(p);ok=r>=0;if(r==1)p->stage=PINS;
+        /* Until ENABLE's reset a controller left asserting its level interrupt makes it pending again. */
+        r=masked_pending(p,1);ok=r>=0;if(r==1)p->stage=PINS;
     } else if(p->stage==ENABLE) {
-        ok=masked(p)==1&&update(p,p->module,0x87001f1f,p->initial_module&0x87001f1f,29)&&
+        ok=masked_pending(p,1)==1&&update(p,p->module,0x87001f1f,p->initial_module&0x87001f1f,29)&&
             update(p,p->bus,0x10001,p->initial_bus&0x10001,1)&&update(p,p->module,0x87001f1f,29,0x8000001d);
         if(ok){p->reset_since=p->last_now;p->stage=RESET_WAIT;}
     } else if(p->stage==RESET_WAIT) {
         uint32_t v;ok=rd(p,p->bus,&v)&&(v&0x10001u)==1;
-        if(ok&&p->last_now-p->reset_since>10)p->stage=RESET_RELEASE;
+        /* The controller is in reset and its interrupt line low: clear what it left pending. */
+        if(ok&&p->last_now-p->reset_since>10){ok=wr(p,GIC+0x298,irq_bit(p));p->stage=RESET_RELEASE;}
     } else if(p->stage==RESET_RELEASE) {
         ok=masked(p)==1&&update(p,p->bus,0x10001,1,0x10001);
         if(ok)p->stage=p->config.start_1v8?ENTER_1V8:OPEN;

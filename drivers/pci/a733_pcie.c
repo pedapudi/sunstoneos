@@ -387,9 +387,9 @@ enum a733_pcie_result a733_pcie_poll(struct a733_pcie *p)
         struct a733_pin_request_banked requests[4];
         for(unsigned i=0;i<4;++i)requests[i]=(struct a733_pin_request_banked){
             .bank=A733_PIN_D,.pin=20+i,.expected=p->config.inherited[i],.desired=p->config.inherited[i]};
-        const struct a733_pin_output_condition condition={.masks={[A733_PIN_D]=BIT(22)}};
-        enum a733_pins_result r=a733_pins_acquire_banked_checked(p->pins,p->config.owner,requests,4,
-            &condition,&p->pin,p->deadline);
+        /* PD22 is taken as a GPIO output driving 0 (output_value), whatever an earlier stage left: PERST# asserted
+         * holds the endpoint in reset, which ends any DMA it was doing, and starts the hold time (perst_since). */
+        enum a733_pins_result r=a733_pins_acquire_banked(p->pins,p->config.owner,requests,4,&p->pin,p->deadline);
         if(r==A733_PINS_BUSY)return finish(p,A733_PCIE_PENDING);
         if(r!=A733_PINS_OK||!timely(p))return finish(p,fault(p));
         p->perst_since=p->last_now;++p->phase;

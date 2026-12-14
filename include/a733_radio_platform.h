@@ -88,8 +88,9 @@ struct a733_radio_bluetooth_pins {
     struct a733_pin_config expected[2],desired[2]; /* PM3 output-high, PM4 input. */
 };
 /* Optional installed-board authority to hold Bluetooth in reset after its
- * protocol owner releases the module. The inherited PM2 output and fitted
- * reset/LPO route require independent evidence. Legacy profiles omit it. */
+ * protocol owner releases the module. The fitted reset/LPO route requires
+ * independent evidence. inherited_level (0 or 1) is no longer compared: the
+ * stop takes PM2 driving low. Legacy profiles omit it. */
 struct a733_radio_bluetooth_stop {
     uint64_t authority,topology;
     uint8_t wiring_evidence[32];

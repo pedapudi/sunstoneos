@@ -50,7 +50,8 @@ struct a733_mmc_platform_config {
     uint8_t pf_switchable;
     uint16_t write_dma_segment;  /* 0 or SUNXI_MMC_BLOCK_BYTES, same as the core configuration. */
 };
-/* The SD0 pin states the platform takes over, by the PF0..PF6 functions it finds.
+/* A classification of the SD0 pin states by the PF0..PF6 functions found, for apps/storage-read's admission; the
+ * platform itself takes the pins from any state.
  * 1: input/disabled. 2: the fixed ROM JTAG route that FEL leaves, PF0/1/3/5
  * JTAG with PF2/4/6 disabled; not permission to take over a debugger, so the
  * caller's physical authority must exclude debug clients before this handoff.
@@ -126,7 +127,6 @@ struct a733_mmc_platform {
     uintptr_t base, module, bus;
     uint64_t last_now, deadline, reset_since;
     uint32_t initial_module, initial_bus, voltage_mode, running_module;
-    unsigned inherited;              /* the SD0 pin route found at init (a733_mmc_sd0_inherited_mux); 0 for eMMC */
     unsigned initialized, stage, fault, held, clock_retained, rail_retained;
     unsigned rail_index, core_call;
     /* Where the first fault arose, for the owner's report: the source line of fail(), why timely() refused (1 the operation's deadline,
@@ -151,8 +151,8 @@ struct a733_mmc_platform {
 /* Zero once. All managers, adapter storage and physical authority have platform
  * lifetime. Shared PMIC worker advances independently; the consumer never owns
  * its bus. Init performs no hardware operations. */
-/* The low byte of the classified reason. The next byte holds the affected pin, the mask of
- * non-passive PF pins for MUX, or the provider status for IDENTITY. */
+/* The low byte of the classified reason. The next byte holds the affected pin, or the provider status for IDENTITY.
+ * MUX is no longer returned; it keeps its value so the later reasons keep theirs. */
 enum a733_mmc_init_reason {
     A733_MMC_INIT_OK, A733_MMC_INIT_ARGUMENT, A733_MMC_INIT_OPS, A733_MMC_INIT_PROVIDERS,
     A733_MMC_INIT_ALIAS, A733_MMC_INIT_DMA_ADDRESS, A733_MMC_INIT_DMA_ALIAS, A733_MMC_INIT_MUX,

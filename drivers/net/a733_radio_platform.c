@@ -530,9 +530,9 @@ int a733_radio_platform_bluetooth_stop(struct a733_radio_platform *p,const struc
        !a733_pin_config_valid_banked(A733_PIN_M,2,b->expected)||b->inherited_level>1||b->reserved)return 0;
     unsigned evidence=0;
     for(unsigned i=0;i<sizeof(b->wiring_evidence);++i)evidence|=b->wiring_evidence[i];
+    /* PM2's level as found is not compared: the stop takes it driving low. */
     if(!evidence||!(p->pins->handoff.authorized[A733_PIN_M]&4)||
-       !(p->pins->handoff.latch[1].known_mask&4)||
-       !!(p->pins->handoff.latch[1].value&4)!=b->inherited_level)return 0;
+       !(p->pins->handoff.latch[1].known_mask&4))return 0;
     p->bluetooth_stop=*b;return 1;
 }
 static enum a733_radio_platform_result metadata(struct a733_radio_platform *p)
@@ -949,11 +949,11 @@ static enum a733_radio_platform_result stop_poll(struct a733_radio_platform *p)
     if(!p->stop_released)return A733_RADIO_PENDING;
     if(p->stop_phase==1&&p->bluetooth_stop.authority){
         const struct a733_radio_bluetooth_stop *b=&p->bluetooth_stop;
-        struct a733_pin_request_banked request={A733_PIN_M,2,b->expected,b->expected,b->inherited_level,0,0};
-        struct a733_pin_output_condition condition={0};
-        condition.masks[A733_PIN_M]=4;condition.levels[A733_PIN_M]=(uint32_t)b->inherited_level<<2;
-        enum a733_pins_result r=a733_pins_acquire_banked_checked(p->pins,p->config.owner,&request,1,
-            &condition,&p->bluetooth_stop_lease,p->deadline);
+        /* PM2 is taken driving low (the Bluetooth controller off), whatever level an earlier stage left: the stop does
+         * not depend on it, and taking it at another level could switch the controller on for a moment. */
+        struct a733_pin_request_banked request={A733_PIN_M,2,b->expected,b->expected,0,0,0};
+        enum a733_pins_result r=a733_pins_acquire_banked(p->pins,p->config.owner,&request,1,
+            &p->bluetooth_stop_lease,p->deadline);
         if(!timely(p))return fail(p);
         if(r==A733_PINS_BUSY)return A733_RADIO_BUSY;
         if(r!=A733_PINS_OK)return fail(p);
