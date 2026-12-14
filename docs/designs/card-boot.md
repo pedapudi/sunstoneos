@@ -258,7 +258,15 @@ host-checked:
   names mode `0xb1`, configuration 1 and output 2, with `armed_at` at that
   restart and `expires_at` 16 s later. `checks/stage2-session.py` runs these
   paths on the linked code and requires the restart to be its only WDT0
-  write.
+  write. Before the restart it closes the console UART0 that boot0 opened
+  (reset asserted, then gate closed, bit 16 and bit 0 of `0x02002e00`),
+  after at most 10 ms for its transmitter to empty, so the OS starts with
+  UART0 as a FEL entry leaves it. The Bluetooth controller's UART1 needs the
+  shared APB_UART parent above 24 MHz for 3,125,000 baud, and the OS will not
+  move that parent under an open UART0: card boot
+  `1797207788747197845-abb568fa` failed the controller with detail 16
+  (`parent_setup` in `apps/os/bluetooth.c`, UART0 open). Stage 2 itself never
+  writes UART0.
 - **The resident OS** admits that contract: `apps/board/admission.c`
   accepts mode `0x41` with a 4 s expiry (the FEL launcher's arming) or mode
   `0xb1` with a 16 s expiry, and `apps/os/watchdog.c` renews either mode

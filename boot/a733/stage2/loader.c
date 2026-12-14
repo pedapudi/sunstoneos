@@ -616,6 +616,35 @@ static int prepare_card_wifi(const struct slot_header *h, const struct a733_boar
     memset(record, 0, bytes);
     return 1;
 }
+/* Close the console UART0 that boot0 opened, so the OS starts with UART0 as
+ * the FEL path leaves it: gate and reset off. Stage 2 never writes UART0, so
+ * boot0's output is its last. The Bluetooth controller's UART1 needs the shared
+ * APB_UART parent above 24 MHz, and apps/os/bluetooth.c refuses to move that
+ * parent under an open UART0 (parent_setup, detail 0x10; card boot
+ * 1797207788747197845-abb568fa failed the controller with detail 16). UART0's bus clock gate is bit 0 and its reset
+ * bit 16 of CCU+0xe00 (drivers/uart/a733_uart_bus.c). With both set, the
+ * transmitter is left to empty first (LSR bit 6, TEMT): boot0's last line
+ * finished long before, and a full 64-byte FIFO at 115200 baud takes 5.6 ms,
+ * so CONSOLE_DRAIN_MS bounds the wait; a line still sending then loses its
+ * tail. Then reset is asserted and, 10 us later, the gate closed, in the
+ * OS's own UART close order (apps/os/bluetooth.c). */
+#define CONSOLE_BGR 0x02002e00u
+#define CONSOLE_LSR 0x02500014u
+#define CONSOLE_DRAIN_MS 10u
+static void console_close(void)
+{
+    const uint32_t bgr = rd(CONSOLE_BGR);
+    if (!(bgr & 0x10001u)) return;
+    if ((bgr & 0x10001u) == 0x10001u) {
+        const uint64_t from = counter();
+        while (!(rd(CONSOLE_LSR) & 0x40u) &&
+               counter() - from < (uint64_t)CONSOLE_DRAIN_MS * A733_SMP_COUNTER_HZ / 1000u) {}
+    }
+    wr(CONSOLE_BGR, bgr & ~0x10000u);
+    const uint64_t held = counter();
+    while (counter() - held < A733_SMP_COUNTER_HZ / 100000u) {}
+    wr(CONSOLE_BGR, bgr & ~0x10001u);
+}
 #endif
 /* Resident contract for the integrated OS image (docs/os-image.md). The slot
  * supplies the session as an asset authenticated by the slot's extent digest.
@@ -692,6 +721,7 @@ static _Noreturn void enter(const struct slot_header *h)
         finish(WATCHDOG, 0xb1);
     if ((session->devices & SS_DEVICE_RADIO) && a733_board_radio_workload(s->workload) &&
         !prepare_card_wifi(h, s)) finish(ENTRY_REFUSED, 5);
+    console_close();
     if (!(armed = keep())) finish(WATCHDOG, 0);
     mark(0x0f00);
 #endif

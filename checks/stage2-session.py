@@ -35,6 +35,11 @@ def module(name, path):
 # The card first stage's cold state at stage-2 entry: WDT0 counting the gate's 0xb1 arming with configuration 1 and
 # output 2; the loader's entry has cleared GP2.
 GATE_STATE = {0x02050014: 0xb1, 0x02050010: 1, 0x02050018: 2}
+# boot0 leaves the console UART0 open (gate bit 0, reset bit 16 of CCU+0xe00) with its transmitter empty (LSR TEMT).
+CONSOLE_BGR, CONSOLE_LSR = 0x02002e00, 0x02500014
+OPEN_CONSOLE = {CONSOLE_BGR: 0x10001, CONSOLE_LSR: 0x60}
+# Stage 2 closes it before the watchdog restart: reset asserted, then the gate closed (boot/a733/stage2/loader.c).
+CONSOLE_CLOSE = [[CONSOLE_BGR, 0x1], [CONSOLE_BGR, 0x0]]
 
 
 def native_entry(image, raw, initial=None, consumed=False, record=0, tick=24, restarted=None, srst_resets=True, retained=False,
@@ -100,7 +105,9 @@ def native_entry(image, raw, initial=None, consumed=False, record=0, tick=24, re
             terminal.append('system-reset')
             uc.emu_stop()
 
-    for base in (0x02050000, 0x07050000, 0x07090000, 0x08001000):
+    # 0x02002000: the CCU page with UART0's gate and reset (CONSOLE_BGR); 0x02500000: UART0, whose LSR reads idle unless
+    # `initial` says otherwise.
+    for base in (0x02002000, 0x02050000, 0x02500000, 0x07050000, 0x07090000, 0x08001000):
         cpu.mmio_map(base, 0x1000, mmio_read, base, mmio_write, base)
 
     def special(uc, address, size, unused):
@@ -414,12 +421,13 @@ def main():
             results.append(dict(name=name, accepted=expected, linked=False))
             continue
         # A boot-once boot of the gate: WDT0 counts the gate's 0xb1 arming and the kept record carries ONCE.
-        result = native_entry(image, raw, GATE_STATE, consumed=True, record=0x0c029041)
+        result = native_entry(image, raw, {**GATE_STATE, **OPEN_CONSOLE}, consumed=True, record=0x0c029041)
         if expected:
             assert result['terminal'] == 'entered', name
-            # Stage 2 keeps the gate's arming (docs/designs/card-boot.md, rule 2): one restart, no mode, configuration
-            # or output write.
-            assert [address for address, _ in result['writes']] == [0x0205000c], result['writes']
+            # Stage 2 closes boot0's console and keeps the gate's arming (docs/designs/card-boot.md, rule 2): one
+            # restart, no mode, configuration or output write.
+            assert result['writes'][:2] == CONSOLE_CLOSE, result['writes']
+            assert [address for address, _ in result['writes'][2:]] == [0x0205000c], result['writes']
             assert result['registers'][0x02050014] == 0xb1
             epoch = struct.unpack_from('<Q', result['session'], 24)[0]
             assert 24000000 < epoch <= result['ticks']
@@ -442,6 +450,7 @@ def main():
         else:
             assert result['terminal'] == 'refused', name
             assert not any(0x02050000 <= address < 0x02051000 for address, _ in result['writes']), name
+            assert not any(address == CONSOLE_BGR for address, _ in result['writes']), name  # only the OS entry closes it
             assert result['session'] == raw and result['contract'] == bytes(len(result['contract'])), name
             assert result['result'] == struct.pack('<Q', 0x415337334f525231) + bytes([0xa5]) * 120
             detail = 1 if struct.unpack_from('<I', raw, 608)[0] != len(raw) else 2
@@ -460,6 +469,17 @@ def main():
     assert chain.armings(result['writes'], 0xb1) == [] and (stage['mode'], stage['source']) == (
         0xb1, 'boot/a733/card-fel-gate.S cold path'), result['writes']
     results.append(dict(name='gate-arming-kept', accepted=True, linked=True))
+    # The console at the hand-off: closed as the FEL path leaves it, nothing is written; reset already asserted, only the
+    # gate closes; a transmitter that never empties is waited for at most CONSOLE_DRAIN_MS (10 ms) and then closed.
+    for name, console, close, least in (('console-closed-untouched', {CONSOLE_BGR: 0}, [], 0),
+                                        ('console-in-reset-gate-closed', {CONSOLE_BGR: 0x1}, [[CONSOLE_BGR, 0x1], [CONSOLE_BGR, 0]], 0),
+                                        ('console-busy-closed-after-bound', {CONSOLE_BGR: 0x10001, CONSOLE_LSR: 0x20},
+                                         CONSOLE_CLOSE, 240000)):
+        result = native_entry(image, plain, {**GATE_STATE, **console}, consumed=True, record=0x0c029041, tick=2400)
+        writes = [w for w in result['writes'] if w[0] == CONSOLE_BGR]
+        assert result['terminal'] == 'entered' and writes == close, (name, result['writes'])
+        assert result['ticks'] - 24000000 >= least, (name, result['ticks'])
+        results.append(dict(name=name, accepted=True, linked=True))
     for name, initial, record, consumed in (('cold-power-up-rom-return', GATE_STATE, 0x0c028000, True),
                                             ('once-not-consumed-rom-return', GATE_STATE, 0x0c029041, False),
                                             ('fel-entry-rom-return', {}, 0, False)):
