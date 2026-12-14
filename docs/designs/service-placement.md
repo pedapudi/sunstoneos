@@ -46,10 +46,8 @@ Terms used throughout:
 6. Applications take every core outside the service and dedicated cores, and the real-time bar judges those cores. A
    task created without an affinity runs on their A55 part: cores 1 to 5 by default, 1 to 4 in a build that starts the
    network. The A76 cores 6 and 7 are application cores, reserved for no service, but only an explicit placement names
-   them. A task there needs CPU-B at boot0's 1014 MHz point, since a return through FEL resets only the CPU-L and DSU
-   clocks and an earlier image may have left CPU-B raised. The OS checks that point before the scheduler starts when
-   the application places a task on an A76 core (`os_cpu_boot_point_needed`, `apps/os/cpu.c`), and refuses a later A76
-   creation without the check (`ss_task_create_static_affinity_set`).
+   them. CPU-B needs no particular point for that: a return through FEL may leave it where an earlier image raised it,
+   and the CPU clock owner takes a cluster from any decodable source to a table point (`os_cpu_admit`, `apps/os/cpu.c`).
 
 ## Every service task and where it may run
 

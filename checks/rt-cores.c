@@ -27,7 +27,6 @@ const struct ss_rt_cores ss_rt_cores = {
 
 static uint64_t now = 1000;
 volatile uint8_t os_space_app_init_active;
-volatile uint64_t os_space_app_init_cores;
 const uint64_t os_space_application_tag = 1;
 void os_obs_directory_lock(void) {}
 void os_obs_directory_unlock(void) {}

@@ -908,7 +908,6 @@ int os_large_gpu_lease_drop(const void *context, uint64_t address)
 }
 
 volatile uint8_t os_space_app_init_active;
-volatile uint64_t os_space_app_init_cores;
 /* The application's tag: its address marks an application task (include/os_space.h). */
 const uint64_t os_space_application_tag = 1;
 

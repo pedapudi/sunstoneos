@@ -620,10 +620,6 @@ static struct { unsigned priority; uint32_t stack_bytes, affinity; } placement={
 static uint32_t main_affinity;
 static StaticTask_t main_task_state;
 SS_LINKED_TASKS(application_main, main_task_state);
-/* Set before the scheduler starts when the main task or a task of the init hook may run on a Cortex-A76 core: the thermal
- * start then checks the A76 boot point (os_cpu_boot_point_needed). */
-static unsigned a76_placed;
-int os_application_on_a76(void){return a76_placed;}
 /* The application's cores from the placement. One core: the main task runs there, and the worker cores are every other core the
  * application may use (os_worker_cores). Several cores: the main task runs on any of them, with no worker cores. With an NPU
  * queue the EL0 ring's producer runs on the NPU interrupt's core, a Cortex-A55 (os_npu_queue_core): a main task on A55 cores
@@ -639,7 +635,6 @@ static int place(void)
     main_core=one?(uint32_t)__builtin_ctz(affinity):SS_MAIN_CORE_ANY;
     worker_cores=one?os_worker_cores(main_core):0;
     main_affinity=affinity;
-    if(affinity&SS_CORES_A76)a76_placed=1;
     return 1;
 }
 /* Set when the init hook makes a placement call that is refused: the application then does not start, so a hook that
@@ -674,10 +669,7 @@ int os_application_prepare(void)
     if(atomic_load_explicit(&prepared,memory_order_acquire))return 0;
     struct a733_rt_plan rt_plan;
     if(a733_rt_plan_image(&rt_plan)!=A733_RT_PLAN_OK)return 0;
-    if(rt_plan.active){
-        placement.affinity=rt_plan.effective_app_mask;
-        if(rt_plan.rt_mask&SS_CORES_A76)a76_placed=1;
-    }
+    if(rt_plan.active)placement.affinity=rt_plan.effective_app_mask;
     if(!ss_application.main){
         if(!os_host_memory())return 0;
 #ifdef SUNSTONE_NEWLIB
@@ -704,7 +696,6 @@ int os_application_prepare(void)
         os_space_app_init_active=1;
         ss_application.init();
         os_space_app_init_active=0;
-        if(os_space_app_init_cores&SS_CORES_A76)a76_placed=1;
         if(hook_refused)return 0;
     }
     uint32_t stack_bytes[configNUMBER_OF_CORES] = {placement.stack_bytes};
@@ -758,19 +749,14 @@ int os_application_prepare(void)
 }
 /* The kit's task creation (include/sunstone_app.h): the new task is the application's, whichever task or hook calls. The
  * tag is the caller's when a task calls, and the application's own in the init hook, where nothing runs yet. A caller
- * that carries no tag is not an application's task, and the creation is refused (null). A task on a Cortex-A76 core
- * needs the A76 boot point: the hook's creation asks the thermal start to check it, and a later one is refused unless the
- * check ran. FreeRTOS's own creation calls work as well (include/os_space.h). */
+ * that carries no tag is not an application's task, and the creation is refused (null). FreeRTOS's own creation calls
+ * work as well (include/os_space.h). */
 void *ss_task_create_static_affinity_set(void (*entry)(void *),const char *name,uint32_t stack_words,void *arg,
     unsigned long priority,void *stack,void *tcb,unsigned long affinity)
 {
     const int hook=xTaskGetSchedulerState()==taskSCHEDULER_NOT_STARTED;
     const void *space=hook?(os_space_app_init_active?(const void *)os_large_tag():NULL):(const void *)xTaskGetApplicationTaskTag(NULL);
     if(!space)return NULL;
-    if(affinity&SS_CORES_A76){
-        if(hook)a76_placed=1;
-        else if(!os_cpu_boot_point_ok())return NULL;
-    }
     return os_task_create_static_affinity_set(space,entry,name,stack_words,arg,(UBaseType_t)priority,
         (StackType_t *)stack,(StaticTask_t *)tcb,(UBaseType_t)affinity);
 }

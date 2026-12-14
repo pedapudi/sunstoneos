@@ -66,7 +66,6 @@ int os_application_live(void);
  * after it, and the storage worker wakes the main task (os_application_wake_main) when it holds. */
 int os_storage_settled(void);
 /* 1 when a task was placed on a Cortex-A76 core before the scheduler started (ss_main_task and the init hook's creations). */
-int os_application_on_a76(void);
 unsigned os_application_activity_generation(void);
 int os_application_finished(void);
 /* Finished, or suspended by a stop's application step: no application task runs or waits again. */

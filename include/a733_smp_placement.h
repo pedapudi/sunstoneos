@@ -11,9 +11,8 @@
  *   The network owner, the radio owner that runs the network task, has core 5 in builds that start the network.
  * - the application cores: every other core, which the real-time bar judges. A task created without an affinity runs
  *   on their A55 part (A733_SMP_APPLICATION_MASK). The A76 cores are application cores too, reserved for nothing, but
- *   only a placement names them: a task there needs CPU-B at its boot point, which the OS checks before the scheduler
- *   starts when the application places a task there (os_cpu_boot_point_needed, apps/os/cpu.c). An A76 application's
- *   main task and first worker use the A76 pair (ss_main_task, apps/os/application.c). */
+ *   only a placement names them. An A76 application's main task and first worker use the A76 pair (ss_main_task,
+ *   apps/os/application.c). */
 #define A733_SMP_A55_MASK 0x3Fu
 #define A733_SMP_SERVICE_CORE 0u
 #define A733_SMP_APPLICATION_CORE 6u

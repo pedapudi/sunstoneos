@@ -5,7 +5,6 @@
 #include "os_space.h"
 struct tcb { const void *pxTaskTag; uint64_t uxCoreAffinityMask; };
 volatile uint8_t os_space_app_init_active;
-volatile uint64_t os_space_app_init_cores;
 const uint64_t os_space_application_tag = 1;
 
 int main(void)
@@ -15,11 +14,11 @@ int main(void)
     struct tcb application={space_a,0}, service={NULL,0}, a={0,0}, b={0,0}, c={0,0xc0};
     struct tcb *boot=NULL;
     os_space_inherit(boot,&a);
-    assert(!a.pxTaskTag && !os_space_app_init_cores);
-    /* A direct FreeRTOS creation in the application's init hook is the application's, and its cores are noted. */
+    assert(!a.pxTaskTag);
+    /* A direct FreeRTOS creation in the application's init hook is the application's. */
     os_space_app_init_active=1;
     os_space_inherit(boot,&c);
-    assert(c.pxTaskTag==&os_space_application_tag && os_space_app_init_cores==0xc0);
+    assert(c.pxTaskTag==&os_space_application_tag);
     os_space_assign(boot,&a,&space_a);
     os_space_assign(boot,&b,&kernel);
     assert(a.pxTaskTag==space_a && !b.pxTaskTag);

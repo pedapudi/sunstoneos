@@ -27,9 +27,6 @@ void *os_large_main_stack(void);
  * while the application's init hook runs. The scheduler assigns the tag before publishing the TCB. */
 extern volatile uint8_t os_space_app_init_active;
 extern const uint64_t os_space_application_tag;
-/* The cores of every task the init hook creates, so that the OS checks the A76 boot point when one of them may run there
- * (apps/os/application.c). */
-extern volatile uint64_t os_space_app_init_cores;
 /* A stop suspends every application task without its cooperation (kernel/scheduler/freertos.c): the number its owner
  * CPU has not yet stopped, 0 once none runs or waits. */
 unsigned os_space_stop_application(void);
@@ -39,9 +36,8 @@ unsigned os_space_stop_application(void);
              (created)->pxTaskTag = (__typeof__((created)->pxTaskTag))*selected_space; \
          else if ((creator)) { \
              if (!(created)->pxTaskTag) (created)->pxTaskTag = (creator)->pxTaskTag; \
-         } else if (os_space_app_init_active) { \
-             (created)->pxTaskTag = (__typeof__((created)->pxTaskTag))&os_space_application_tag; \
-             os_space_app_init_cores |= (uint64_t)(created)->uxCoreAffinityMask; } } while (0)
+         } else if (os_space_app_init_active) \
+             (created)->pxTaskTag = (__typeof__((created)->pxTaskTag))&os_space_application_tag; } while (0)
 #define os_space_inherit(creator, created) os_space_assign((creator), (created), 0)
 /* An application task may run on a service core only below every service task there: the stop chain (the USB0 owner and
  * the supervisor at 4, the PMIC owner at 3, apps/os/main.patch), the thermal owner (4) and the SD owner and the USB0
