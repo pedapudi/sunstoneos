@@ -21,11 +21,8 @@ static atomic_uint posting;
 static atomic_int closed;
 static _Atomic uint32_t caller_core_mask;
 static unsigned mode;
-/* The request-bound cases (modes 16 to 18): the kind the main task posts, the count it carries, and whether the image's
- * loader reads the card (os_large_reads_card). */
-static unsigned bound_kind,bound_units;
-static int loader_reads;
-int os_large_reads_card(void){return loader_reads;}
+/* The request-bound cases (modes 16 and 17): the kind the main task posts. */
+static unsigned bound_kind;
 /* The refused-open case (mode 14) requests the CPU return after the first storage call has passed its own check and
  * before the owner's open: the first check answers no, every later one yes. */
 static unsigned return_checks;
@@ -70,7 +67,7 @@ static unsigned opens;
 static const struct os_sd_hw *os_sd_open_owner(void)
 {
     ++opens;
-    if(mode==12||mode==13||mode==15||(mode>=16&&mode<=18))assert(sunstone_deadline_register());
+    if(mode==12||mode==13||mode==15||mode==16||mode==17)assert(sunstone_deadline_register());
     if(mode==12||mode==13||mode==15){
         uint64_t until=now_us()+(mode==15?3000000u:200000u);
         while(now_us()<until)assert(sunstone_deadline_wait_until(until)!=SUNSTONE_DEADLINE_ERROR);
@@ -85,23 +82,21 @@ static unsigned diag_word(void){return 0;}
 static int owner_quiesce_step(void){return 0;}
 static uint32_t unit_sectors;
 #include "event-sd-request.h"           /* enum kind and struct request, from apps/os/sd_owner.c */
-static _Atomic(struct request *) loader_slot,writer_slot;
-static struct request loader_async;
+static _Atomic(struct request *) writer_slot;
 static void finish(struct request *,int);
 static struct request *active_write;
 static void model_write(struct request *r);
-/* How long the owner holds each request it serves in the request-bound cases, in the order it serves them. */
-static uint64_t hold_us[2];
+/* How long the owner holds the request it serves in the request-bound cases. */
+static uint64_t hold_us[1];
+/* The kinds the owner served, in order (the concurrent case checks that each served request is its caller's). */
+static enum kind served_kind[8];
 static void serve(struct request *r)
 {
     const unsigned index=served++;
+    if(index<8)served_kind[index]=r->kind;
     if(r->kind==K_UNIT)r->value=8u;
-    if(mode==8){
-        assert(sunstone_deadline_register());
-        while(!completed)assert(sunstone_deadline_wait_until(now_us()+500000u)!=SUNSTONE_DEADLINE_ERROR);
-    }
-    if(mode>=16&&mode<=18){
-        assert(index<2);
+    if(mode==16||mode==17){
+        assert(index<1);
         uint64_t until=now_us()+hold_us[index];
         while(now_us()<until)assert(sunstone_deadline_wait_until(until)!=SUNSTONE_DEADLINE_ERROR);
     }
@@ -127,28 +122,19 @@ int sunxi_mmc_recoverable(const struct sunxi_mmc *p){(void)p;return 0;}
 #define SUNSTONE_OS_APPLICATION_H
 #include "../apps/os/os-services.h"
 #define OS_RENEW_US 1000000u
+#define OS_NO_DEADLINE_US (UINT64_MAX/24)     /* apps/os/os.h */
 struct os_task_row { const char *name; uint64_t window_us; };
 const struct os_task_row os_task_rows[OS_TASKS]={
     {"pmic",1000000},{"usb0",1000000},{"typec",1000000},{"power",1000000},
-    {"usb2",1000000},{"application",1000000},OS_SERVICE_TABLE};
-struct os_session { struct { unsigned workload; uint64_t deadline_us; } board; unsigned granted; };
-static const struct os_session test_session={{0,0},OS_GRANT_USB0};
-static struct { struct { uint64_t deadline_us; } session; } board={{100000000u}};
-uint64_t board_runtime_deadline_us(void){return board.session.deadline_us;}
-static const struct os_session *os_session_admitted(void){return &test_session;}
-static int a733_board_host_workload(unsigned workload){(void)workload;return 1;}
+    {"usb2",1000000},{"application",1000000},OS_TASK_TABLE};
 static int os_application_finished(void){return 0;}
-/* The modeled session has no run bound, so completion never ends it (services.c stops_on_finish). */
-static uint64_t os_application_finish_by_us(void){return 0;}
 static int os_application_succeeded(void){return 0;}
 static int os_watchdog_reload(void *owner){(void)owner;return 1;}
 int os_watchdog_policy(void *owner,int running){(void)owner;(void)running;return 1;}
-const struct ss_run_fact *os_session_run(void){return NULL;}
 static int os_npu_complete(void){return 0;}
-struct ss_grant;
-static void application_main(const struct ss_grant *grant){(void)grant;}
-static const struct { void (*main)(const struct ss_grant *); } ss_application={application_main};
-/* The GPU queue is in every image; this session does not grant it, so its state is idle (0). */
+static void application_main(void){}
+static const struct { void (*main)(void); } ss_application={application_main};
+/* The GPU queue is in every image; no queue is open here, so its state is idle (0). */
 #define OS_STOP_DETAIL_GPU_LOSS UINT64_C(0x4750554c)
 static unsigned os_gpu_queue_state(void){return 0;}
 extern uint64_t os_application_window_us;     /* apps/os/os.h; services.c defines it */
@@ -164,7 +150,8 @@ static void model_write(struct request *r)
     assert(sunstone_deadline_register());
     active_write=r;
     if(mode==21){
-        os_sd_write_progress(OS_SD_BOUND_WRITE_US);
+        /* Progress at once: the allowance shrinks from the post's bound (a step and one progress path) to one path. */
+        os_sd_write_progress(OS_SD_WRITE_PROGRESS_US);
         assert(sunstone_deadline_wait_until(now_us()+2000000u)==SUNSTONE_DEADLINE_EXPIRED);
     }
     for(unsigned block=0;mode==20&&block<10;++block){
@@ -216,20 +203,19 @@ static unsigned healthy_every(uint64_t first,uint64_t end)
 /* The bound each kind should have, written from the derivation's terms in apps/os/sd_hw.h: the expected value of the
  * production table (sd_owner.c request_bound_us), so that a table that gives a kind another bound fails a case. */
 #define PROGRESS_WINDOW_US 1000000u
-static uint64_t expected_bound(enum kind kind,uint32_t units,int loader_term)
+static uint64_t expected_bound(enum kind kind)
 {
-    uint64_t us=0;
     switch(kind){
-    case K_READ: case K_ASYNC_READ: us=OS_SD_STEP_US+OS_SD_READ_WORST_US;break;
-    case K_WRITE: case K_CLASSIFIED_WRITE: case K_WRITE_RANGE:
-        us=OS_SD_STEP_US+SUNXI_SD_WRITE_BUSY_US+SUNXI_SD_WRITE_BUSY_US/2u+2u*(OS_SD_WIRE_BLOCK_MAX_US+OS_SD_PAUSE_US);break;
-    /* One ladder walk for the first backup sector and one progress path for each further one: the verify stops at its first failed read. */
-    case K_ENABLE: us=OS_SD_STEP_US+(units?OS_SD_READ_WORST_US+(uint64_t)(units-1)*OS_SD_PROGRESS_READ_US:0);break;
-    case K_UNIT: us=OS_SD_STEP_US+SUNXI_SD_READ_ACCESS_US+OS_SD_WIRE_BLOCK_MAX_US+2u*OS_SD_PAUSE_US;break;
-    case K_REGION: case K_RELEASE_REGION: case K_TRANSACTION: us=OS_SD_STEP_US;break;
-    case K_CLOSE: us=OS_SD_STEP_US+OS_SD_GIC_TRIES*OS_SD_PAUSE_US+OS_SD_CLOSE_WORST_US;break;
+    case K_READ: return OS_SD_STEP_US+OS_SD_READ_WORST_US;
+    case K_CLASSIFIED_WRITE: case K_WRITE_RANGE: case K_SLOT_WRITE:
+        return OS_SD_STEP_US+SUNXI_SD_WRITE_BUSY_US+SUNXI_SD_WRITE_BUSY_US/2u+2u*(OS_SD_WIRE_BLOCK_MAX_US+OS_SD_PAUSE_US);
+    /* A step, then the read of the partition table (the fence) with its recovery ladder, before the fence is bound. */
+    case K_FENCE: case K_SLOT_OPEN: case K_SLOT_CLOSE: return 2u*OS_SD_STEP_US+OS_SD_READ_WORST_US;
+    case K_UNIT: return OS_SD_STEP_US+SUNXI_SD_READ_ACCESS_US+OS_SD_WIRE_BLOCK_MAX_US+2u*OS_SD_PAUSE_US;
+    case K_REGION: case K_RELEASE_REGION: case K_TRANSACTION: return OS_SD_STEP_US;
+    case K_CLOSE: return OS_SD_STEP_US+OS_SD_GIC_TRIES*OS_SD_PAUSE_US+OS_SD_CLOSE_WORST_US;
     }
-    return us+(loader_term?OS_SD_STEP_US+OS_SD_PROGRESS_READ_US:0);
+    assert(0);return 0;
 }
 /* The main task's setup for the progress and request-bound cases: it owns the application's service record, every
  * service has reported, the owner exists and the card is open. */
@@ -240,23 +226,12 @@ static void main_task_setup(void)
     for(unsigned i=0;i<OS_TASKS;++i)board_service_progress(i);
     owner=owner_task=host_task_create("sd-owner",owner_main,NULL,2);
 }
-/* A request of another task posted ahead of the main task's (mode 18): the loader's read. */
-static struct request loader_request;
-static int loader_result;
-static void loader_caller(void *unused)
-{
-    (void)unused;
-    loader_request=(struct request){.kind=K_READ,.count=1};
-    loader_result=post(&loader_slot,&loader_request,1)+1;
-    vTaskSuspend(NULL);
-}
 
 static void event(void *p)
 {
     ++events;
     BaseType_t woken=pdFALSE;
     if(mode==2)vTaskNotifyGiveIndexedFromISR(test_task,WAIT_INDEX,&woken);   /* a stray hint on the waiting index */
-    else if(mode==8){completed=1;vTaskNotifyGiveFromISR(owner_task,&woken);}
     (void)p;portYIELD_FROM_ISR(woken);
 }
 /* The owner's publication of the open's result, as a task at a scripted time (modes 1 and 2). */
@@ -268,15 +243,16 @@ static void publisher(void *unused)
     publish_ready(1);
     vTaskSuspend(NULL);
 }
-/* Application tasks that hold no deadline slot and start storage (modes 12 to 14): a worker first, then a second task
- * while the owner is still opening the card, then a third after the open's result. In mode 12 they make the kit's calls:
- * the worker and the third ss_storage_open_read, the second ss_storage_enable; in modes 13 and 14 they call start(). */
+/* Tasks that hold no deadline slot and start storage (modes 12 to 14): a worker first, then a second task while the
+ * owner is still opening the card, then a third after the open's result. In mode 12 they make the storage service's
+ * calls: the worker and the third open the card (os_sd_card_open: the fence, then the allocation unit), the second
+ * registers a flush region (os_sd_file_region); in modes 13 and 14 they call start(). */
 static int started[3];
+static uint8_t region[4096];
 static void storage_caller(void *which)
 {
     unsigned i=(unsigned)(uintptr_t)which;
-    static const uint8_t bounds[16];
-    started[i]=(mode!=12?start():i==1?ss_storage_enable(bounds,sizeof bounds):ss_storage_open_read())+1;
+    started[i]=(mode!=12?start():i==1?write_region(region,sizeof region):card_open())+1;
     xTaskNotifyGiveIndexed(test_task,SS_NOTIFY_DEADLINE);
     vTaskSuspend(NULL);
 }
@@ -299,7 +275,7 @@ static void test(void *unused)
         assert(start()==1&&opens==1&&ready==1);
         assert(sunstone_deadline_wait_until(now_us()+1000000u)==SUNSTONE_DEADLINE_EXPIRED);
         assert(wake_count==0&&served==0);
-        struct request r={0};atomic_store(&loader_slot,&r);xTaskNotifyGive(owner_task);
+        struct request r={0};atomic_store(&writer_slot,&r);xTaskNotifyGive(owner_task);
         assert(sunstone_deadline_wait_until(now_us()+1000u)==SUNSTONE_DEADLINE_NOTIFIED);
         assert(wake_count==1&&served==1&&r.done==1);
         printf("PASS idle SD owner: asleep before the first call, 0 unrequested wakes/s after the open; one request causes one wake\n");
@@ -322,15 +298,24 @@ static void test(void *unused)
         host_task_create("second",storage_caller,(void *)(uintptr_t)1,3);
         while(!started[0]||!started[1])
             assert(sunstone_deadline_wait_until(now_us()+1000000u)==SUNSTONE_DEADLINE_NOTIFIED);
-        /* Both hear the one open. The writer mailbox holds one request, so the worker's request is served and the second
-         * task's post is refused cleanly: its own request, and nothing of the worker's, is given back. */
-        assert(started[0]==2&&started[1]==1&&opens==1&&ready==1&&now_us()==200000u);
-        assert(served==1&&unit_sectors==8u);
+        /* Both hear the one open. The mailbox holds one request, so a post that finds another task's request there is
+         * refused cleanly: every served request is its caller's own, in its caller's order, and a call succeeds exactly
+         * when its requests were served. */
+        assert(opens==1&&ready==1&&now_us()==200000u);
+        unsigned fences=0,units=0,regions=0;
+        for(unsigned k=0;k<served;++k){fences+=served_kind[k]==K_FENCE;units+=served_kind[k]==K_UNIT;regions+=served_kind[k]==K_REGION;}
+        assert(fences+units+regions==served&&regions==(started[1]==2)&&fences==1&&units==(started[0]==2));
+        for(unsigned k=0;k<served;++k)if(served_kind[k]==K_UNIT)assert(k&&served_kind[k-1]!=K_UNIT);
+        assert(started[0]==2||started[1]==2);
+        assert(started[0]!=2||unit_sectors==8u);
         /* A call after the open returns from the ready wait at once. */
+        const unsigned before=served;
         host_task_create("late",storage_caller,(void *)(uintptr_t)2,3);
         assert(sunstone_deadline_wait_until(now_us()+1000000u)==SUNSTONE_DEADLINE_NOTIFIED);
-        assert(started[2]==2&&served==2&&opens==1&&now_us()==200000u);
-        puts("PASS two kit calls during the open: both hear it, one is served and one refused cleanly; a later call returns at once");
+        assert(started[2]==2&&served==before+2&&served_kind[before]==K_FENCE&&served_kind[before+1]==K_UNIT);
+        assert(opens==1&&now_us()==200000u);
+        printf("PASS two storage calls during the open: both hear it, %s; a later call returns at once\n",
+               started[0]==2&&started[1]==2?"both are served in turn":"one is served and one refused cleanly");
     } else if(mode==13){
         owner=owner_task=host_task_create("sd-owner",owner_main,NULL,2);
         host_task_create("worker",storage_caller,(void *)(uintptr_t)0,3);
@@ -371,79 +356,43 @@ static void test(void *unused)
         /* The main task posts one request of bound_kind, which the owner holds 1 us less than the kind's bound (16), or past
          * the bound and the progress window (17). Inside its bound the supervisor stays healthy until the request finishes,
          * and the main task then reports progress as an application does. Past it, the supervisor stays healthy until the
-         * bound plus the window and finds the application stale from then on. With loader_reads 2 the image's loader reads
-         * the card but has released it, so no loader term applies. */
+         * bound plus the window and finds the application stale from then on. */
         main_task_setup();
         assert(start()==1&&ready==1);
-        if(loader_reads==2){loader_reads=1;os_large_device_close();}
-        const uint64_t bound=expected_bound((enum kind)bound_kind,bound_units,0),from=now_us();
-        board.session.deadline_us = from + bound + 2u * PROGRESS_WINDOW_US;
+        const uint64_t bound=expected_bound((enum kind)bound_kind),from=now_us();
         hold_us[0]=mode==16?bound-1u:bound+PROGRESS_WINDOW_US+500000u;
         /* The last healthy sample: just before the finish inside the bound, 1 ms before the window ends past it. */
         const uint64_t last=mode==16?hold_us[0]-1u:bound+PROGRESS_WINDOW_US-1000u;
         unsigned samples=healthy_every(from+250000u,from+last);
         host_run_at(from+last,healthy_now,NULL);++samples;
         if(mode==17)host_run_at(from+bound+PROGRESS_WINDOW_US+1000u,stale_now,NULL);
-        struct request r={.kind=(enum kind)bound_kind,.count=bound_units};
+        struct request r={.kind=(enum kind)bound_kind};
         assert(post(&writer_slot,&r,1)==1&&served==1&&now_us()==from+hold_us[0]);
         assert(healthy_samples==samples&&stale_samples==(mode==17));
         if(mode==16){board_service_progress(OS_TASK_APPLICATION);assert(os_services_healthy(now_us())==1);}
-        printf("PASS kind %u, %u units: the main task's request held %s its bound of %llu us\n",bound_kind,bound_units,
+        printf("PASS kind %u: the main task's request held %s its bound of %llu us\n",bound_kind,
                mode==16?"1 us inside":"past",(unsigned long long)bound);
-    } else if(mode==18){
-        /* The image's loader reads the card and has not released it. Its read is posted first, and the owner holds it 1 ms
-         * less than the loader's term (a step and one progress path: the ladder is walked once, by the loader or by this request); the main task posts its request 1 ms later, and the owner then holds it 1 us less than
-         * its kind's own bound. The main task's bound covers both, so the supervisor stays healthy throughout. */
-        loader_reads=1;
-        main_task_setup();
-        assert(start()==1&&ready==1);
-        const uint64_t read=OS_SD_STEP_US+OS_SD_PROGRESS_READ_US,own=expected_bound((enum kind)bound_kind,bound_units,0);
-        const uint64_t bound=expected_bound((enum kind)bound_kind,bound_units,1);
-        assert(bound==own+read);
-        board.session.deadline_us = now_us() + bound + 2u * PROGRESS_WINDOW_US;
-        hold_us[0]=read-1000u;hold_us[1]=own-1u;
-        host_task_create("loader",loader_caller,NULL,3);
-        assert(sunstone_deadline_wait_until(now_us()+1000u)==SUNSTONE_DEADLINE_EXPIRED);
-        assert(served==1&&!loader_result);
-        const uint64_t from=now_us(),finished=hold_us[0]-1000u+hold_us[1];
-        unsigned samples=healthy_every(from+250000u,from+finished-1u);
-        host_run_at(from+finished-1u,healthy_now,NULL);++samples;
-        struct request r={.kind=(enum kind)bound_kind,.count=bound_units};
-        assert(post(&writer_slot,&r,1)==1&&served==2&&loader_result==2);
-        assert(now_us()==from+finished&&finished<bound);
-        assert(healthy_samples==samples);
-        board_service_progress(OS_TASK_APPLICATION);assert(os_services_healthy(now_us())==1);
-        printf("PASS kind %u behind a loader read: the main task's bound of %llu us covers both\n",bound_kind,(unsigned long long)bound);
     } else if(mode==20||mode==21){
-        loader_reads=mode==21;
         main_task_setup();
         assert(start()==1&&ready==1);
         const uint64_t from=now_us();
-        board.session.deadline_us=from+3000000u;
         const uint64_t hold=mode==20?2500000u:2000000u;
-        const unsigned samples=healthy_every(from+250000u,from+(mode==20?hold:OS_SD_BOUND_WRITE_US+PROGRESS_WINDOW_US));
-        if(mode==21)host_run_at(from+OS_SD_BOUND_WRITE_US+PROGRESS_WINDOW_US+1000u,stale_now,NULL);
+        /* Mode 21: the shortened allowance ends one progress path after the progress; the post's own bound, a step later,
+         * must not keep the application healthy. */
+        const uint64_t stale_at=from+OS_SD_WRITE_PROGRESS_US+PROGRESS_WINDOW_US+OS_SD_STEP_US/2u;
+        const unsigned samples=healthy_every(from+250000u,from+(mode==20?hold:OS_SD_WRITE_PROGRESS_US+PROGRESS_WINDOW_US));
+        if(mode==21)host_run_at(stale_at,stale_now,NULL);
         struct request r={.kind=K_WRITE_RANGE,.count=2040};
         assert(post(&writer_slot,&r,1)==1&&served==1&&now_us()==from+hold);
         assert(healthy_samples==samples&&stale_samples==(mode==21));
         puts(mode==20?"PASS observed write progress renews supervision across a long write":
-             "PASS a stalled writer shortens the queued-loader allowance to a single progress interval");
-    } else if(mode==8){
-        xTaskNotifyGive(test_task); /* The application's index zero remains owned by it. */
-        owner=owner_task=host_task_create("sd-async",owner_main,NULL,2);
-        assert(start()==1);
-        host_irq_at(now_us()+123456,event,NULL);
-        loader_async.kind=K_ASYNC_READ;
-        assert(post(&loader_slot,&loader_async,0));
-        assert(proxy_poll(NULL)==1&&now_us()==123456);
-        assert(ulTaskNotifyTake(pdTRUE,0)==1);
-        puts("PASS asynchronous loader waits for its completion index");
+             "PASS a stalled writer's allowance shrinks to one progress interval and the main task hears it");
     }
 }
 int main(int argc,char **argv)
 {
-    assert(argc==2||argc==5);mode=(unsigned)atoi(argv[1]);
-    if(argc==5){bound_kind=(unsigned)atoi(argv[2]);bound_units=(unsigned)atoi(argv[3]);loader_reads=atoi(argv[4]);}
-    assert((mode>=16&&mode<=18)==(argc==5));
+    assert(argc==2||argc==3);mode=(unsigned)atoi(argv[1]);
+    if(argc==3)bound_kind=(unsigned)atoi(argv[2]);
+    assert((mode==16||mode==17)==(argc==3));
     host_rtos_run(test,NULL,4,11000000u);return 0;
 }
