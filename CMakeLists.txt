@@ -47,7 +47,7 @@ option(SUNSTONE_A733_STORAGE_READ "Supervised read-only SD0 application" OFF)
 # leaves the watchdog disabled. That mode must be requested explicitly, and
 # before the board target is created; a profile that switched it on itself
 # would also leave it on in the cache after the profile was disabled.
-foreach(profile SUNSTONE_A733_STORAGE_READ SUNSTONE_A733_CRYPTO
+foreach(profile SUNSTONE_A733_STORAGE_READ
     SUNSTONE_A733_DEINTERLACE
     SUNSTONE_JPEG_FIXTURE SUNSTONE_BLUETOOTH_APPLICATION
     )
@@ -255,11 +255,6 @@ if(SUNSTONE_BLUETOOTH_APPLICATION)
   include(cmake/a733-bluetooth.cmake)
 endif()
 
-
-option(SUNSTONE_A733_CRYPTO "Build supervised native CE SHA/AES diagnostic" OFF)
-if(SUNSTONE_A733_CRYPTO)
- include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-crypto.cmake")
-endif()
 
 
 if(SUNSTONE_A733_STORAGE_READ)

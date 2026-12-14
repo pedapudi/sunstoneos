@@ -3086,7 +3086,7 @@ to the stated scope:
   The change adds 2,072 text bytes and 4,096 BSS bytes without another DMA
   allocation. Physical predecessor exclusion, secure-bank access and engine
   operation remain unqualified.
-  [Fixed cold CE provisioning](crypto-application.md#fixed-cold-clock-provisioning-for-caller-requests)
+  [Fixed cold CE provisioning](crypto-application.md)
   now supports version-3 caller sessions. After request authentication, it admits
   independently excluded, reset-held/gated CE state, preserves neighboring MBUS
   gates and uses retained parent/CE ownership to program the fixed CE400 profile.
