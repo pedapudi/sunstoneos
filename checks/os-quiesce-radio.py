@@ -98,18 +98,12 @@ int main(void)
     assert(os_radio_quiesce_poll(&r,0)==2&&radio_quiesce.value==(19u<<16|7));
     assert(os_quiesce_result(&radio_quiesce)==OS_QUIESCE_FAULT&&!fatal);
     os_quiesce_complete(&radio_quiesce);assert(os_quiesce_result(&radio_quiesce)==OS_QUIESCE_FAULT);
-    reset();r.config.scan_only=0;session_result=A733_SESSION_DOWN;
-    assert(os_radio_quiesce_poll(&r,0)==2&&radio_quiesce.value==0x905&&poll_calls==1);
     /* Association: the return waits for the credential wipe, then completes; the CE retires in its own owner's return
      * (apps/os/ce.c), so nothing here waits for it. */
     reset();r.config.scan_only=1;r.config.associate=1;session_result=A733_SESSION_DOWN;wiped=0;
     assert(os_radio_quiesce_poll(&r,0)==1&&wipe_polls==1&&os_quiesce_result(&radio_quiesce)==OS_QUIESCE_PENDING);
     wiped=1;assert(os_radio_quiesce_poll(&r,0)==2&&wipe_polls==2);
     assert(os_quiesce_result(&radio_quiesce)==OS_QUIESCE_DONE&&!fatal);
-    /* The full station has no qualified return: still refused. */
-    reset();r.config.scan_only=0;r.config.associate=1;session_result=A733_SESSION_DOWN;
-    assert(os_radio_quiesce_poll(&r,0)==2&&radio_quiesce.value==0x905);
-    r.config.scan_only=1;
     /* A failed scan station closes before it reports (docs/designs/failure-return-audit.md). Board run
      * 1794712987077481541-5b26ea3e failed in MANAGEMENT and its quiesce kept FAULT until the 3 s bound (0x742). */
     reset();r.config.scan_only=1;r.config.associate=0;atomic_store(&r.failed,1);

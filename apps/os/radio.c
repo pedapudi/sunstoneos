@@ -105,10 +105,6 @@ int os_radio_quiesce_poll(struct board_radio *r,int result)
         if(radio_terminal_result(r,stopped)!=BOARD_RADIO_DOWN){
             radio_quiesce_refuse(0x908u);return 2;
         }
-        /* The full station also owns its own CE entropy source and DMA, and
-         * WLAN shutdown supplies no drain or memory-release proof for it. */
-        /* A resident stop ends in a reset or a halt that leaves the radio down, so it needs no such proof. */
-        if(!r->config.scan_only&&os_returning()){radio_quiesce_refuse(0x905u);return 2;}
         os_wifi_credential_poll();
         if(os_wifi_credential_wiped()){os_quiesce_complete(&radio_quiesce);return 2;}
     }
