@@ -123,14 +123,21 @@ static uint64_t cpu_cycles_per_second(uint64_t *ticks_out)
     *ticks_out = 0;
     return 0;
 #else
-    const uint64_t loops = 20000000u;                       /* 64 dependent adds each */
-    uint64_t t0 = ss_counter_ticks(), x = 0, n = loops;
-    __asm__ volatile(
-        "1:\n" ".rept 64\n" "add %[x], %[x], #1\n" ".endr\n" "subs %[n], %[n], #1\n" "b.ne 1b\n"
-        : [x] "+r"(x), [n] "+r"(n) : : "cc");
-    uint64_t t1 = ss_counter_ticks();
-    *ticks_out = t1 - t0;
-    return x == loops * 64 && t1 > t0 ? loops * 64 * 24000000u / (t1 - t0) : 0;
+    /* 20 pieces of a million loops of 64 dependent adds, each timed on its own, with progress between them: the whole
+     * chain takes about a second on the A733 and longer under emulation, past the progress window. */
+    const uint64_t pieces = 20u, loops = 1000000u;
+    uint64_t ticks = 0, x = 0;
+    for (uint64_t p = 0; p < pieces; ++p) {
+        uint64_t n = loops;
+        const uint64_t t0 = ss_counter_ticks();
+        __asm__ volatile(
+            "1:\n" ".rept 64\n" "add %[x], %[x], #1\n" ".endr\n" "subs %[n], %[n], #1\n" "b.ne 1b\n"
+            : [x] "+r"(x), [n] "+r"(n) : : "cc");
+        ticks += ss_counter_ticks() - t0;
+        ss_progress();
+    }
+    *ticks_out = ticks;
+    return x == pieces * loops * 64 && ticks ? pieces * loops * 64 * 24000000u / ticks : 0;
 #endif
 }
 
@@ -150,6 +157,7 @@ struct result {
     uint64_t sdmode[5];                              /* the bus speed mode and its steps (ss_storage_mode; apps/os/large_sd.c, os_sd_mode) */
 };
 _Static_assert(sizeof(struct result) == 512, "result size is the --result-bytes of its session");
+const uint32_t ss_result_bytes = sizeof(struct result);
 static struct result r;
 
 static int activity;
