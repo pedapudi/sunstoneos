@@ -13,7 +13,7 @@
 #include "vectors.h"
 #endif
 
-void cpu_npu_load_main(const struct ss_grant *grant);
+void cpu_npu_load_main(void);
 void cpu_npu_load_init(void);
 static struct cpu_npu_matrix matrix[8];
 static struct cpu_npu_receipt receipt;
@@ -234,13 +234,13 @@ static _Noreturn void failure_finish(void)
     atomic_store_explicit(&ack[6],1,memory_order_release);
     for(unsigned c=0;c<8;++c)
         while(atomic_load_explicit(&ack[c],memory_order_acquire)!=1){
-            if(ss_live()<0||ss_counter_ticks()/24>=limit)ss_fail_value(detail,value);
+            if(ss_stop_requested()||ss_counter_ticks()/24>=limit)ss_fail_value(detail,value);
             ss_progress();vTaskDelay(1);
         }
     failure.ack_mask=255;
 #ifdef CPU_NPU_WITH_NPU
     for(;;){
-        if(ss_live()<0||ss_counter_ticks()/24>=limit)ss_fail_value(detail,value);
+        if(ss_stop_requested()||ss_counter_ticks()/24>=limit)ss_fail_value(detail,value);
         int closed=ss_npu_close();if(closed<0)ss_fail_value(detail,value);
         if(closed==1){failure.sdk_closed=1;break;}
         ss_progress();vTaskDelay(1);

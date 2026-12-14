@@ -7,7 +7,7 @@
 #include "timing.h"
 #include <string.h>
 
-void npu_timing_main(const struct ss_grant *grant);
+void npu_timing_main(void);
 void npu_timing_init(void);
 
 #define TIMEOUT_US 1000000u
@@ -49,7 +49,7 @@ static void submit(unsigned g, struct ss_npu_fence *fence, unsigned job)
 static void finish(struct ss_npu_fence fence, unsigned job)
 {
     int r;
-    while ((r = ss_npu_queue_status(queue, fence)) == 0) if (ss_live() < 0) fault(0x21, job);
+    while ((r = ss_npu_queue_status(queue, fence)) == 0) if (ss_stop_requested()) fault(0x21, job);
     if (r < 0) fault(0x22, job);
     if (ss_npu_queue_release(queue, fence) != 1) fault(0x23, job);
 }
@@ -91,7 +91,7 @@ static void time_graph(unsigned g, const uint8_t *region, const struct npu_timin
         const uint64_t t0 = ss_counter_ticks();
         submit(g, &f, job);
         int done;
-        while ((done = ss_npu_queue_status(queue, f)) == 0) if (ss_live() < 0) fault(0x21, job);
+        while ((done = ss_npu_queue_status(queue, f)) == 0) if (ss_stop_requested()) fault(0x21, job);
         ticks[job] = (uint32_t)(ss_counter_ticks() - t0);
         if (done < 0 || ss_npu_queue_release(queue, f) != 1) fault(0x22, job);
         ss_progress();      /* outside the timed span: a subsampling job takes 15 ms, and the progress window is 1 s */
@@ -145,7 +145,7 @@ static void time_prefixes(unsigned g, const struct npu_timing_graph_desc *d)
             const uint64_t t0 = ss_counter_ticks();
             submit(g, &f, job);
             int done;
-            while ((done = ss_npu_queue_status(queue, f)) == 0) if (ss_live() < 0) fault(0x41, job);
+            while ((done = ss_npu_queue_status(queue, f)) == 0) if (ss_stop_requested()) fault(0x41, job);
             ticks[job] = (uint32_t)(ss_counter_ticks() - t0);
             if (done < 0 || ss_npu_queue_release(queue, f) != 1) fault(0x42, job);
             ss_progress();
@@ -161,7 +161,7 @@ void npu_timing_main(const struct ss_grant *grant)
 {
     uint64_t begin = ss_counter_ticks();
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_live() < 0 || ss_counter_ticks() - begin > 240000000) fault(0x01, 0);
+        if (ss_stop_requested() || ss_counter_ticks() - begin > 240000000) fault(0x01, 0);
         vTaskDelay(1);
     }
     if (grant->region_count < 2) fault(0x02, grant->region_count);

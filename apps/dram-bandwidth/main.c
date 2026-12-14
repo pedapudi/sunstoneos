@@ -15,7 +15,7 @@
 #include "result.h"
 #include "portable.h"
 
-void dram_bandwidth_main(const struct ss_grant *grant);
+void dram_bandwidth_main(void);
 void dram_bandwidth_init(void);
 _Static_assert(configNUMBER_OF_CORES == BW_CORES, "eight physical cores required");
 _Static_assert(sizeof(struct bw_result) <= 16384, "output grant");
@@ -113,7 +113,7 @@ static uint64_t run(uint32_t mask, unsigned mode, unsigned pass)
         if (job.start[core] < first) first = job.start[core];
         if (job.finish[core] > last) last = job.finish[core];
     }
-    if (ss_live() < 0) ss_fail(0xb730);
+    if (ss_stop_requested()) ss_fail(0xb730);
     ss_progress();
     return last - first;
 }
@@ -124,15 +124,14 @@ static uint64_t pass_digest(uint32_t mask)
         if (mask >> core & 1u) x ^= job.digest[core];
     return x;
 }
-void dram_bandwidth_main(const struct ss_grant *g)
+void dram_bandwidth_main(void)
 {
-    (void)g;
     controller = xTaskGetCurrentTaskHandle();
     void *taken;
     if (ss_memory_acquire(BW_BUFFER_BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE, &taken) != SS_MEMORY_OK) ss_fail(0xb703);
     buffer = taken;
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_live() < 0) ss_fail(0xb704);
+        if (ss_stop_requested()) ss_fail(0xb704);
         ss_progress();
         vTaskDelay(1);
     }

@@ -11,7 +11,7 @@
 #include "vectors.h"
 #include <string.h>
 
-void npu_soak_main(const struct ss_grant *grant);
+void npu_soak_main(void);
 void npu_soak_init(void);
 
 #ifndef SOAK_SECONDS

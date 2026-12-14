@@ -7,7 +7,7 @@
 #include <string.h>
 
 extern void thermal_perf_init(void);
-extern void thermal_perf_main(const struct ss_grant *);
+extern void thermal_perf_main(void);
 static unsigned step;
 static const char *scenario;
 static const struct ss_grant grant = {.main_core=6, .worker_cores=0xbf, .finish_by_us=35000000};

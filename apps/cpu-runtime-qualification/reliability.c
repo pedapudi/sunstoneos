@@ -6,7 +6,7 @@
 #include "reliability.h"
 #include <stdatomic.h>
 
-void cpu_reliability_main(const struct ss_grant *grant);
+void cpu_reliability_main(void);
 void cpu_reliability_init(void);
 
 struct slot {
@@ -31,7 +31,7 @@ static void require(int valid,unsigned stage,unsigned core)
 {if(!valid)ss_fail((stage<<8)|core);}
 static void live(unsigned core)
 {
-    require(ss_live()>=0 && (TickType_t)(xTaskGetTickCount()-admitted_tick)<pdMS_TO_TICKS(12000),1,core);
+    require(!ss_stop_requested() && (TickType_t)(xTaskGetTickCount()-admitted_tick)<pdMS_TO_TICKS(12000),1,core);
     require(!atomic_load_explicit(&started,memory_order_acquire)||!ss_throttled(),9,core);
     ss_progress();
 }

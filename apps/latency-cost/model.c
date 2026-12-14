@@ -13,7 +13,7 @@ void *ss_task_create_static_affinity_set(void (*entry)(void *), const char *name
                                         (StaticTask_t *)tcb, (UBaseType_t)affinity);
 }
 extern void latency_cost_init(void);
-extern void latency_cost_main(const struct ss_grant *);
+extern void latency_cost_main(void);
 static struct ss_grant grant = {.main_core = 6, .worker_cores = 0xbf};
 static StaticTask_t state;
 static StackType_t stack[2048];

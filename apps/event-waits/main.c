@@ -5,7 +5,7 @@
 #include "sunstone_bg.h"
 #include "sunstone_tlbi.h"
 
-void event_waits_main(const struct ss_grant *grant);
+void event_waits_main(void);
 void event_waits_init(void);
 #if !defined(SUNSTONE_BG_LOAD) || !defined(SUNSTONE_TLBI_ISSUER) || SUNSTONE_TLBI_ISSUER != 0 || !defined(SUNSTONE_TLBI_CORE) || SUNSTONE_TLBI_CORE != 5
 #error "Select background measurement and the TLBI control form"
@@ -23,14 +23,14 @@ static void wait_ready(void)
 {
     while(!ss_clock_ready()||ss_throttled()){
         uint64_t time=now();
-        if(time>=finish_by||ss_live()<0)ss_fail(0x7c01);
+        if(time>=finish_by||ss_stop_requested())ss_fail(0x7c01);
         ss_progress();++result.waits;ss_wait_until(finish_by);
     }
 }
 static void wait_until(uint64_t until)
 {
     for(uint64_t time=now();time<until;time=now()){
-        if(time>=finish_by||ss_live()<0)ss_fail(0x7c01);
+        if(time>=finish_by||ss_stop_requested())ss_fail(0x7c01);
         ss_progress();++result.waits;ss_wait_until(until);
     }
 }

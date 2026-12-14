@@ -13,7 +13,7 @@
 #include <string.h>
 
 void thermal_perf_init(void);
-void thermal_perf_main(const struct ss_grant *);
+void thermal_perf_main(void);
 
 static struct thermal_trial trial = {.workers = HEAT_MASK};
 static StaticTask_t worker_tcb[HEAT_WORKERS];
@@ -123,7 +123,7 @@ void thermal_perf_main(const struct ss_grant *g)
         if (!observe(&trial.last)) { trial.status = CLOCK_LINE; break; }
         struct trial_sample *s = &trial.last;
         now = s->us;
-        if (ss_live() < 0 || now >= g->finish_by_us || g->finish_by_us - now <= 2000000) {
+        if (ss_stop_requested() || now >= g->finish_by_us || g->finish_by_us - now <= 2000000) {
             trial.status = NO_BUDGET; break;
         }
         if (now >= cutoff) {

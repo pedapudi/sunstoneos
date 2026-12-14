@@ -73,11 +73,11 @@ void latency_workload_progress(void)
 #ifdef SUNSTONE_LATENCY_DMA
     dma_progress();
 #endif
-    if (ss_live() < 0) ss_fail(0xb01);
+    if (ss_stop_requested()) ss_fail(0xb01);
     if (ss_throttled()) ss_fail(0xb05);
     ss_progress();
 }
-void latency_main(const struct ss_grant *grant);
+void latency_main(void);
 void latency_init(void);
 #ifdef SUNSTONE_LATENCY_RT_CORES
 const struct ss_rt_cores ss_rt_cores = { .mask = SUNSTONE_LATENCY_RT_CORES };
@@ -132,7 +132,7 @@ void latency_main(const struct ss_grant *grant)
     const uint64_t ready_by = grant->finish_by_us ? grant->finish_by_us :
         ss_counter_ticks() / 24u + SUNSTONE_LATENCY_RUN_US;
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_counter_ticks() / 24u >= ready_by || ss_live() < 0) ss_fail(0xb01);
+        if (ss_counter_ticks() / 24u >= ready_by || ss_stop_requested()) ss_fail(0xb01);
         ss_progress();
         ss_wait_until(ready_by);
     }

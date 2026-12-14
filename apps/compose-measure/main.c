@@ -27,7 +27,7 @@
 #include "sunstone_storage.h"
 
 void compose_measure_init(void);
-void compose_measure_main(const struct ss_grant *grant);
+void compose_measure_main(void);
 
 /* 64 events of 255 bytes, as mimus declares: 480 ms of wideband audio between the task's polls. Two channels: the
  * gateway's SDP server and its RFCOMM listener for the peer's own connection (apps/os/bluetooth-classic.c requires

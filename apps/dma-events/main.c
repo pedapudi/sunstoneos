@@ -4,21 +4,21 @@
 #include "report.h"
 #include <string.h>
 
-void dma_events_main(const struct ss_grant *grant);
+void dma_events_main(void);
 void dma_events_init(void);
 static uint64_t deadline;
 static uint64_t now(void){return ss_counter_ticks()/24;}
 static void wait(void)
 {
     uint64_t t=now();
-    if(ss_live()<0||t>=deadline)ss_fail(0xd01);
+    if(ss_stop_requested()||t>=deadline)ss_fail(0xd01);
     ss_progress();ss_wait_until(deadline);
 }
 static void sleep_until(uint64_t until)
 {
     for(;;){
         uint64_t t=now();if(t>=until)return;
-        if(ss_live()<0||t>=deadline)ss_fail(0xd02);
+        if(ss_stop_requested()||t>=deadline)ss_fail(0xd02);
         ss_progress();ss_wait_until(until);
     }
 }
