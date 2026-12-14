@@ -604,8 +604,8 @@ with no replug.
 Core 7's power-down crumb is the last of the seven secondary power-downs
 that core 0 requests in turn; core 0 then waits for core 7 to power off,
 restores the interrupt controller and writes `RETURN_ROM`. Any failed wait
-there parks core 0 (`retained()` in
-`apps/os/qualification/runtime.c`) with the reason only in the
+there parked core 0 (`retained()` in
+the returning runtime of that time, since deleted) with the reason only in the
 DRAM report, which the reset lost. In 844 earlier runs whose last crumb was
 `RETURN_ROM` no return stopped at this point, and the return-path sources are
 identical to those of images that returned on 2026-12-08. The stop reason
