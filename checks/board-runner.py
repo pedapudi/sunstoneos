@@ -2491,6 +2491,14 @@ def report_cases(out,hello):
     # The records went over USB0 only: no FEL request names them.
     assert not any(hex(at) in command for command in model.calls for at in (address,PUBLISHED_AT)),model.calls
     passed('bench-result-halt-usb0-read-then-reboot-usb-to-fel')
+    # A result that fits the fixed record (an application with no ss_result_bytes, such as hello-compute) is in the
+    # fixed record itself: status FINISHED there, and no second read.
+    fixed=struct.pack('<7Q',0x31544c5553455241,1,104,1,0,1,8)+b'complete'+bytes(40)
+    result,model,calls=bench('bench-result-inline','result')
+    assert result['outcome']=='returned' and board.result_passed(result),result
+    assert calls==['open','result','close','halt','open','halted',('read',address,len(fixed)),'close','reboot usb'],calls
+    assert (root/'bench-result-inline/run/output.bin').read_bytes()==b'complete'
+    passed('bench-result-in-the-fixed-record-is-decoded')
     # No result by the runner's limit: the runner stops the serving OS with `reboot usb`; the board came back as asked
     # (an expected reset), but the run did not pass.
     result,model,calls=bench('bench-late','late')

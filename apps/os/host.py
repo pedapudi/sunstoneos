@@ -108,12 +108,14 @@ def decode_result(raw, epoch):
 
 def published_location(raw, epoch, result_bytes=None):
     """(address, bytes) of the published record that the fixed record names (status PUBLISHED), or None when the fixed
-    record holds a failure. The record lies below 4 GiB, where the runner's FEL reads reach; with result_bytes (the
-    application's ss_result_bytes) its size must be that capacity plus the header."""
+    record holds the run's record itself: a failure, or the result of an application that declares no ss_result_bytes,
+    which fits the fixed record (apps/os/application.c os_result_memory). The record lies below 4 GiB, where the
+    runner's FEL reads reach; with result_bytes (the application's ss_result_bytes) its size must be that capacity plus
+    the header."""
     raw = bytes(raw)
     require(len(raw) == RESULT_FIXED_BYTES, 'The fixed result record is %d bytes.' % RESULT_FIXED_BYTES)
     magic, version, capacity, actual, _, status, used = RESULT.unpack_from(raw)
-    if (magic, status) == (RESULT_MAGIC, RESULT_FAILED):
+    if magic == RESULT_MAGIC and status in (RESULT_FAILED, RESULT_FINISHED):
         return None
     require((magic, version, capacity, actual, status, used) ==
             (RESULT_MAGIC, RESULT_VERSION, len(raw), epoch, RESULT_PUBLISHED, 16),
