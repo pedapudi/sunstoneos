@@ -10,6 +10,9 @@
 /* The admitted lifetime of the modeled session (enum a733_lifetime). */
 static unsigned model_lifetime=A733_LIFETIME_RESIDENT;
 unsigned board_session_lifetime(void){return model_lifetime;}
+/* A returning session's return cutoff (apps/os/cpu-return.c), in counter ticks. */
+static uint64_t return_cutoff_ticks;
+uint64_t os_cpu_return_cutoff(void){return return_cutoff_ticks;}
 /* This fixture covers admission and startup, without running a return. */
 int os_quiesce_register(struct os_quiesce *q){(void)q;return 1;}
 int os_quiesce_requested(const struct os_quiesce *q){(void)q;return 0;}
@@ -126,5 +129,21 @@ void os_check_run(void)
         out.startup_deadline_us==5000000+BOARD_RADIO_STARTUP_US&&
         out.client_deadline_us==b->deadline_us-BOARD_RADIO_CLIENT_MARGIN_US),41);
     b->deadline_us=UINT64_MAX/24;check(!board_radio_profile_runtime(&out,PROFILE,b,digest),42);
+    /* The station's traffic (apps/board/radio.c traffic_bound) follows the session where the OS stops the station:
+     * a returning session's ends at its return cutoff, a resident session's at the radio's lifetime bound. A supervised
+     * session keeps the startup deadline. Station run 1797209369332460136-9bd97cba ended a 600 s returning session's
+     * exchange at its startup deadline, 50 s in. */
+    model_lifetime=A733_LIFETIME_RETURN;
+    nominal();b->lifetime_seconds=600;
+    b->session_start_ticks=24*UINT64_C(5000000);b->deadline_us=5000000+BOARD_RADIO_SESSION_US(b);
+    check(board_radio_profile_runtime(&out,PROFILE,b,digest),43);
+    return_cutoff_ticks=(b->deadline_us-OS_CPU_RETURN_RESERVE_US)*24;
+    const uint64_t end=os_radio_traffic_end_us(out.startup_deadline_us,out.platform.lifetime_deadline_us);
+    check(end==b->deadline_us-OS_CPU_RETURN_RESERVE_US&&end>out.startup_deadline_us+500000000u,44);
+    return_cutoff_ticks=UINT64_MAX;
+    check(os_radio_traffic_end_us(out.startup_deadline_us,out.platform.lifetime_deadline_us)==out.platform.lifetime_deadline_us,45);
+    model_lifetime=A733_LIFETIME_SUPERVISED;return_cutoff_ticks=0;
+    check(os_radio_traffic_end_us(out.startup_deadline_us,out.platform.lifetime_deadline_us)==out.startup_deadline_us,46);
+    model_lifetime=A733_LIFETIME_RESIDENT;check(os_radio_traffic_end_us(1,UINT64_MAX/24-10000)==UINT64_MAX/24-10000,47);
     os_check_result=1;
 }

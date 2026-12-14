@@ -123,6 +123,13 @@ stop the service. The session deadline bounds runs without a logout.
   passphrase with the WPA supplicant's PBKDF2 implementation. A hexadecimal
   PSK supplies the PMK directly. Switching networks can end the SSH connection.
   `wifi list` shows each saved name and priority.
+  `wifi save NAME` saves the network the runner delivered for this session
+  (`board.py --wifi`) as `/sunstone/wifi/NAME`, in the same format, with
+  priority 0. It prints nothing about the network, refuses with "No delivered
+  Wi-Fi network to save." when the session holds none (or a card network has
+  replaced it), and leaves the current link as it is. The storage worker reads
+  and encodes the record at EL1, so the record never enters the shell's
+  memory, and nothing of it is written on the host.
   `wifi forget NAME` removes the saved profile from future association.
   An active link can continue using its negotiated session keys until it
   disconnects.
@@ -152,7 +159,7 @@ The FAT32 data partition holds one directory, `/sunstone/`:
 | File | Contents | Written by |
 |---|---|---|
 | `name` | The board's name, one line; absent means the default | host `card init`, shell `hostname` |
-| `wifi/NAME` | One network: SSID, PMK and password, priority | host `card init`, shell `wifi join` |
+| `wifi/NAME` | One network: SSID, PMK and password, priority | host `card init`, shell `wifi join` and `wifi save` |
 | `ssh/authorized_keys` | OpenSSH lines, Ed25519 only | host, shell, SFTP |
 | `ssh/host_key` | The board's Ed25519 host key | board, at first boot |
 | `bt/bonds` | Bluetooth bond records (existing `ss_classic_bond_save` format) | board |
@@ -286,7 +293,8 @@ manifest), because the runner sends no session.
 
 The network file reaches the card through the shell: `wifi join NAME SSID`
 reads the passphrase or a 64-hex-digit key from standard input and writes
-`/sunstone/wifi/NAME`, and `wifi forget NAME` removes it. SFTP cannot read or
+`/sunstone/wifi/NAME`, `wifi save NAME` writes the network that a run's
+`--wifi` delivered, and `wifi forget NAME` removes it. SFTP cannot read or
 write `/sunstone/wifi` or `/sunstone/bt` (`network/ssh/ssh_files.c`).
 
 When the card is opened after a card boot, the OS's SD platform takes the
