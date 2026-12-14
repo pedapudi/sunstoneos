@@ -35,7 +35,7 @@ int main(void)
         assert(out.version==BOARD_RADIO_PROFILE_SCAN_VERSION&&out.network_reserved[0]==stage);
         assert(out.platform.owner==OS_RADIO_PLATFORM_OWNER&&out.session_owner==OS_RADIO_SESSION_OWNER);
         assert(out.platform.owner!=A733_BOARD_THERMAL_OWNER&&out.platform.owner!=A733_BOARD_AUDIO_OWNER);
-        assert(out.platform.handoff==record.generation&&out.ce.handoff==record.generation);
+        assert(out.platform.handoff==record.generation);
         assert(out.platform.topology.identity==A733_BOARD_TOPOLOGY);
         assert(!memcmp(out.platform.fabric,fabric,sizeof(fabric))&&!memcmp(out.platform.fabric_hz,fabric_hz,sizeof(fabric_hz)));
         assert(!memcmp(out.ce.fabric,fabric,sizeof(fabric))&&!memcmp(out.ce.fabric_hz,fabric_hz,sizeof(fabric_hz)));
@@ -43,8 +43,7 @@ int main(void)
         assert(!memcmp(out.platform_evidence,raw.platform_evidence,sizeof(raw.platform_evidence)));
         /* The OS runs until stopped: the radio, the station's startup and traffic (apps/board/radio.c traffic_bound) and
          * the client have no end; the firmware bootstrap keeps its configured 120 s from the build. */
-        assert(out.bootstrap_deadline_us==now+120000000u&&out.platform.deadline_us==now+120000000u&&
-               out.ce.deadline_us==now+120000000u);
+        assert(out.bootstrap_deadline_us==now+120000000u&&out.platform.deadline_us==now+120000000u);
         assert(out.client_deadline_us==OS_NO_DEADLINE_US&&
                out.startup_deadline_us==OS_NO_DEADLINE_US);
     }

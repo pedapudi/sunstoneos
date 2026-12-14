@@ -120,7 +120,7 @@ static int op_bring_up(void *v)
            A733_CLOCK_PERI0|A733_CLOCK_REF|A733_CLOCK_OSC|A733_CLOCK_FABRIC|A733_CLOCK_RC16M,A733_CLOCK_CE,
            deadline_us(),&ce.token)!=A733_CLOCK_OK){ce.denied|=1u<<8;ce.detail=(ce.denied&0x1ffu)<<12;return -1;}
     static const uint32_t fabric[3]=A733_BOARD_FABRIC,fabric_hz[3]=A733_BOARD_FABRIC_HZ;
-    ce.config=(struct a733_ce_config){.owner=CE_OWNER,.handoff=os_boot()->generation,.deadline_us=deadline_us(),
+    ce.config=(struct a733_ce_config){.owner=CE_OWNER,
         .profile=A733_CE_TRNG_ONLY};
     memcpy(ce.config.fabric,fabric,sizeof(ce.config.fabric));
     memcpy(ce.config.fabric_hz,fabric_hz,sizeof(ce.config.fabric_hz));
@@ -231,7 +231,7 @@ void a733_ce_retained_note(const struct a733_ce *p,unsigned line,const void *her
     const unsigned fail_line=(p->fail_line?p->fail_line:line)&0xfffu;
     const uint32_t aux=((uint32_t)p->stage&7u)|(((uint32_t)p->operation&3u)<<3)|
         (pool.requested?1u<<5:0u)|
-        (p->config.deadline_us&&p->last_now>=p->config.deadline_us?1u<<6:0u)|
+        (p->last_now>=p->deadline?1u<<6:0u)|
         (((pool.count/A733_CE_PROBE_BYTES)&0xfu)<<7)|
         (ce.retired?1u<<11:0u)|
         (atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)?1u<<12:0u)|

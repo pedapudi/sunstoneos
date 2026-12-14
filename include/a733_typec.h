@@ -11,6 +11,9 @@
  * and repeats both I2C status reads at this interval. The last status read
  * is therefore younger than FRESH_US whenever a token is published. */
 #define A733_TYPEC_REFRESH_US (A733_TYPEC_FRESH_US/2)
+/* No deadline: beyond any reading of the microsecond clock (the 24 MHz counter / 24), and still convertible back to
+ * counter ticks without overflow. The bring-up's lease acquisitions take it; each FUSB302 transfer has its own bound. */
+#define A733_TYPEC_NO_DEADLINE (UINT64_MAX/24)
 struct a733_typec;
 /* Copied observation, valid only for this permanent provider and attachment.
  * No USB operation may advance from an expired or revoked observation. */
@@ -66,7 +69,7 @@ struct a733_typec {
     struct a733_typec_dp_token dp_published;
     struct a733_typec_pd pd;
     unsigned pd_turn;
-    uint64_t now,startup_deadline,transaction_deadline,until,
+    uint64_t now,transaction_deadline,until,
         candidate_since,shutdown_deadline,cycle_start,status_at,stop_deadline;
     enum a733_typec_state state,after_measure;
     unsigned step,substep,transaction,measuring,candidate,polarity,cc[2],
@@ -99,7 +102,7 @@ struct a733_typec {
 int a733_typec_init(struct a733_typec *,const struct a733_typec_config *);
 /* Returns 0 when the attempt starts, -1 on refusal. One attempt; no automatic
  * reattach, role swap, reset retry or release. */
-int a733_typec_begin(struct a733_typec *,uint64_t deadline);
+int a733_typec_begin(struct a733_typec *);
 /* Independent provider task continues this call after host failure; wait_until and wait_irq say when. 0 pending,
  * 1 active observation, -1 permanently revoked (shutdown may still be pending).
  * Keep polling until OFF_RETAINED or UNCERTAIN; neither permits resource reuse.

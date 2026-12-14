@@ -45,7 +45,7 @@ static int supported(uint32_t revision)
 }
 static int valid(const struct a733_usb2_platform_config *c)
 {
-    if(!c->owner||!c->identity||!c->deadline||
+    if(!c->owner||!c->identity||
         c->topology_mode>2||(c->topology_mode&&!c->superspeed)||c->superspeed>1||c->companion_root>1||(c->companion_root&&!c->superspeed)||c->supply_uv[0]!=c->supply_uv[1])return 0;
     for(unsigned i=0;i<A733_USB2_SUPPLIES;++i)if(!c->supply_uv[i])return 0;
     if(c->revision&&!supported(c->revision))return 0;
@@ -72,7 +72,7 @@ int a733_usb2_platform_init(struct a733_usb2_platform *p,const struct a733_usb2_
         a733_pmic_outside(pmic,p,sizeof(*p))!=1||
         SS_STACK_CALL(a733_typec_ops.outside, typec->config.ops.outside)(typec->config.context,p,sizeof(*p))!=1)return 0;
     *p=(struct a733_usb2_platform){.self=p,.config=*c,.ops=*o,.cookie=cookie,.clocks=clocks,
-        .rails=rails,.pmic=pmic,.pck=pck,.typec=typec,.deadline=c->deadline};
+        .rails=rails,.pmic=pmic,.pck=pck,.typec=typec,.deadline=A733_USB2_NO_DEADLINE};
     atomic_init(&p->busy,0);return 1;
 }
 int a733_usb2_platform_attaching(const struct a733_usb2_platform *p)
@@ -257,7 +257,7 @@ enum a733_usb2_result a733_usb2_platform_poll(struct a733_usb2_platform *p)
     if(!enter(p))return A733_USB2_BUSY;
     if(p->stop_phase)return finish(p,A733_USB2_INVALID);
     if(p->failed)return finish(p,fault(p));
-    p->deadline=p->phase==READY?A733_USB2_NO_DEADLINE:p->config.deadline;
+    p->deadline=A733_USB2_NO_DEADLINE;
     if(!timely(p))return finish(p,fault(p));int h=health(p);
     if(h<0)return finish(p,fault(p));if(!h)return finish(p,A733_USB2_PENDING);
     if(p->phase>ATTACH){h=attachment(p);if(h<0)return finish(p,fault(p));if(!h)return finish(p,A733_USB2_PENDING);}

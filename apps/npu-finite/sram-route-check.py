@@ -137,7 +137,6 @@ class Machine:
         self.put(domains + L['a733_power_domains']['pmic'], pmic)
         # The owner's service wake (ops.notify, the third callback) returns at once.
         self.put(domains + L['a733_power_domains']['ops'] + 16, im.address('a733_platform_lock_leave'))
-        self.put(pmic + L['a733_pmic']['config'] + L['a733_pmic_config']['startup_deadline'], 2000000)
         f = cfg + L['a733_npu_startup_config']['fabric']
         for i in range(3):
             self.put(f + L['a733_npu_platform_config']['fabric'] + 4 * i, FABRIC[i], 4)

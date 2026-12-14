@@ -24,6 +24,6 @@ int npu_session_valid(const struct npu_session *s)
        p->pin_evidence && p->npu_owner && p->pmic_owner && p->usb_owner && p->bridge_owner &&
        p->npu_owner!=p->pmic_owner && p->npu_owner!=p->usb_owner && p->npu_owner!=p->bridge_owner &&
        p->pmic_owner!=p->usb_owner && p->pmic_owner!=p->bridge_owner && p->usb_owner!=p->bridge_owner &&
-       b->pmic.owner==p->pmic_owner && b->pmic.identity==p->pmic_evidence && !b->pmic.startup_deadline &&
+       b->pmic.owner==p->pmic_owner && b->pmic.identity==p->pmic_evidence &&
        a733_npu_platform_scopes(&b->npu,&shared);
 }

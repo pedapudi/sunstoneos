@@ -15,7 +15,7 @@ static int live(struct a733_ce_clock *p)
        SS_STACK_LOAD(a733_ce_clock_ops.authorize, p->ops.authorize)(p->cookie)!=1||
        a733_clock_token_status(p->registry,&p->token)!=A733_CLOCK_OK||
        SS_STACK_LOAD(a733_ce_clock_ops.now_us, p->ops.now_us)(p->cookie,&t)!=1)return 0;
-    return a733_deadline_admit(t,&p->last_now,p->config.deadline_us);
+    return a733_monotonic_advance(t,&p->last_now);
 }
 static int read32(struct a733_ce_clock *p,uintptr_t a,uint32_t *v)
 {
@@ -73,7 +73,7 @@ int a733_ce_clock_provision(struct a733_ce_clock *p,const struct a733_ce_config 
     const struct a733_clock_token *t)
 {
     if(!p||p->state!=A733_CE_CLOCK_NEW||!c||!o||!r||!t||!cookie||
-       !c->owner||!c->handoff||!c->deadline_us||
+       !c->owner||
        (c->profile!=A733_CE_SHA256_AES128&&c->profile!=A733_CE_TRNG_ONLY)||
        c->health_profile||c->configure_health||!t->id||t->owner!=c->owner||
        t->exclusive!=A733_CLOCK_CE||
@@ -87,7 +87,7 @@ int a733_ce_clock_provision(struct a733_ce_clock *p,const struct a733_ce_config 
     for(unsigned i=0;i<4;i++)if(c->health[i])return 0;
     *p=(struct a733_ce_clock){.self=p,.config=*c,.ops=*o,.registry=r,.token=*t,
         .cookie=cookie,.state=A733_CE_CLOCK_ATTEMPTING};
-    if(!live(p)||SS_STACK_LOAD(a733_ce_clock_ops.enter, p->ops.enter)(cookie,c->deadline_us)!=1)return failed(p);
+    if(!live(p)||SS_STACK_LOAD(a733_ce_clock_ops.enter, p->ops.enter)(cookie,A733_CE_NO_DEADLINE)!=1)return failed(p);
     p->held=1;
     /* The neighbors of the CE's MBUS gate (bit 2 of CCU 0x5e4) belong to other modules and are preserved as they are. */
     uint32_t mbus;
@@ -139,7 +139,7 @@ int a733_ce_clock_retire(struct a733_ce_clock *p)
     if(!p||p->self!=p||p->state!=A733_CE_CLOCK_READY||p->held)return 0;
     /* live() admits only an attempt; a refusal before the first write returns to READY (below). */
     p->state=A733_CE_CLOCK_ATTEMPTING;p->writes=0;
-    if(!live(p)||SS_STACK_LOAD(a733_ce_clock_ops.enter, p->ops.enter)(p->cookie,p->config.deadline_us)!=1){p->state=A733_CE_CLOCK_READY;return 0;}
+    if(!live(p)||SS_STACK_LOAD(a733_ce_clock_ops.enter, p->ops.enter)(p->cookie,A733_CE_NO_DEADLINE)!=1){p->state=A733_CE_CLOCK_READY;return 0;}
     p->held=1;
     uint32_t mbus;
     if(!read32(p,CCU+0x5e4,&mbus)){SS_STACK_LOAD(a733_ce_clock_ops.leave, p->ops.leave)(p->cookie);p->held=0;p->state=A733_CE_CLOCK_READY;return 0;}

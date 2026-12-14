@@ -288,7 +288,7 @@ enum a733_usb2_result a733_usb2_native_poll(struct a733_usb2_native *n)
         if(r!=A733_USB2_READY)return r;
         n->core_started=1;
         if(!a733_xhci_init(&n->core,&n->core_ops,n,&n->private_pool,n->memory,
-            n->platform.attachment.generation,n->platform.config.deadline)){
+            n->platform.attachment.generation,A733_XHCI_NO_DEADLINE)){
             a733_usb2_native_lost(n);return A733_USB2_RETAINED;}}
     n->core.require_ss=n->platform.config.superspeed&&!n->platform.config.companion_root;
     n->core.companion_root=n->platform.config.companion_root;

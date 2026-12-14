@@ -16,7 +16,7 @@
 #include "a733_usb_platform_native.h"
 
 #define ABSENT(name) platform_panic("absent service: " name, 0)
-int a733_typec_begin(struct a733_typec *t, uint64_t deadline) { (void)t; (void)deadline; ABSENT("typec begin"); }
+int a733_typec_begin(struct a733_typec *t) { (void)t; ABSENT("typec begin"); }
 int a733_typec_poll(struct a733_typec *t) { (void)t; ABSENT("typec poll"); }
 void a733_typec_revoke(struct a733_typec *t) { (void)t; }
 int a733_typec_snapshot(struct a733_typec *t, struct a733_typec_token *k, uint64_t deadline)

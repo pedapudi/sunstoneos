@@ -193,7 +193,7 @@ static void setup_ce(void)
         A733_CLOCK_PERI0|A733_CLOCK_REF|A733_CLOCK_OSC|A733_CLOCK_FABRIC|A733_CLOCK_RC16M,
         A733_CLOCK_CE,UINT64_C(60000000),&token)==A733_CLOCK_OK);
     struct a733_ce_config cfg={
-        .owner=1u,.handoff=7u,.deadline_us=UINT64_C(10000000),
+        .owner=1u,
         .descriptor_physical=0x44000000u,.output_physical=0x44000100u,
         .fabric={0x03000001u,0x83000000u,0x84000000u},
         .fabric_hz={300000000u,600000000u,400000000u},

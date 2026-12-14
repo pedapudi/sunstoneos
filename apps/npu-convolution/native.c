@@ -600,7 +600,7 @@ int a733_npu_application_init(TaskHandle_t client)
        !p->npu_owner || !p->pmic_owner || !p->usb_owner || !p->bridge_owner ||
        p->npu_owner==p->pmic_owner || p->npu_owner==p->usb_owner || p->pmic_owner==p->usb_owner ||
        p->bridge_owner==p->npu_owner || p->bridge_owner==p->pmic_owner || p->bridge_owner==p->usb_owner ||
-       !p->command_admission || b->pmic.owner!=p->pmic_owner || b->pmic.identity!=p->pmic_evidence || b->pmic.startup_deadline)return 0;
+       !p->command_admission || b->pmic.owner!=p->pmic_owner || b->pmic.identity!=p->pmic_evidence)return 0;
     app.used=1;app.client=client;
     uint64_t deadline=a733_observe_identity.deadline/24;
     const struct a733_npu_startup_config startup={b->npu,p->npu_owner,deadline,0};
@@ -636,7 +636,7 @@ int a733_npu_application_init(TaskHandle_t client)
     app.bootstrap_task=xTaskCreateStaticAffinitySet(bootstrap,"npu-boot",4096,&app,4,app.stack[1],&app.task[1],1);
     app.creating=0;
     if(!app.pmic_task || !app.bootstrap_task)goto failed;
-    app.pmic_config=b->pmic;app.pmic_config.startup_deadline=deadline;
+    app.pmic_config=b->pmic;
     if(!a733_pmic_native_init(&app.pmic_native,&app.locks,app.pmic_task) ||
        !a733_pmic_native_bind(&app.pmic,&app.pmic_config,&app.pmic_native,
            &app.registry,&app.rails,&app.pins) ||

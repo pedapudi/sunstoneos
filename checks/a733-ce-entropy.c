@@ -30,7 +30,7 @@ static uint32_t *reg(struct model *m,uintptr_t a)
 static int now(void *v,uint64_t *n) {struct model *m=v;*n=m->now;return 1;}
 static int authorize(void *v,const struct a733_ce_config *c,const struct a733_clock_token *t,const struct a733_ce_memory *mem)
 {
-    struct model *m=v;assert(c->owner==5 && c->handoff==7 && !c->health_profile && !c->configure_health);
+    struct model *m=v;assert(c->owner==5 && !c->health_profile && !c->configure_health);
     assert(t->id==m->token.id && mem==(void *)m->pages);
     assert(c->descriptor_physical==0x41000000 && c->output_physical==0x41000100);
     ++m->authorizations;return 1;
@@ -89,7 +89,7 @@ static void setup(struct model *m,unsigned cold)
     assert(device_memory_pool_init(&m->pool,(uintptr_t)m->pages,0x41000000,sizeof(m->pages),&m->record,1));
     struct device_memory_extent e;
     assert(device_memory_acquire(&m->pool,5,4096,&m->lease,&e));
-    m->config=(struct a733_ce_config){.owner=5,.handoff=7,.deadline_us=10000,
+    m->config=(struct a733_ce_config){.owner=5,
         .fabric={0x03000001,0x83000000,0x84000000},.fabric_hz={300000000,600000000,400000000},
         };
     (void)cold; /* No health register is programmed: the vendor non-secure driver has none to set. */

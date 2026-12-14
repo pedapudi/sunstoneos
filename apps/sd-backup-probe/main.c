@@ -260,7 +260,7 @@ static int setup(void)
     static struct a733_rail_holder rail_holders[1];
     if (!a733_rail_leases_init(&s.rails, &rb,A733_RAIL_HOLDERS(rail_holders))) return 0;
     s.pmic_config = (struct a733_pmic_config){.owner = PMIC_OWNER, .identity = generation,
-        .startup_deadline = s.end, .pins = {{2, 1, 1}, {2, 1, 1}}};
+        .pins = {{2, 1, 1}, {2, 1, 1}}};
     s.config = (struct a733_mmc_platform_config){.owner = owner, .handoff = handoff, .topology = generation ^ owner,
         .deadline_us = s.start + IDENTIFY_US,
         .kind = SUNXI_MMC_SD, .voltage_mask = 0x00300000, .sd_profile = SUNXI_MMC_SD_HIGH_SPEED4, .dma_slots = SUNXI_MMC_DMA_SLOTS(DMA_BUFFER), .dma = DESCRIPTORS,

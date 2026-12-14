@@ -58,11 +58,11 @@ int a733_typec_init(struct a733_typec *s,const struct a733_typec_config *c)
     atomic_init(&s->entered,0);atomic_init(&s->publishing,0);atomic_init(&s->revoked,0);
     atomic_init(&s->progress_until,0);atomic_init(&s->power_until,0);return 1;
 }
-int a733_typec_begin(struct a733_typec *s,uint64_t deadline)
+int a733_typec_begin(struct a733_typec *s)
 {
     if(!intact(s)||s->state!=A733_TYPEC_NEW||SS_STACK_CALL(a733_typec_ops.servicing, s->config.ops.servicing)(s->config.context)!=1||
-       !deadline||!clock_read(s)||deadline<=s->now)return -1;
-    s->startup_deadline=deadline;s->state=A733_TYPEC_PREPARE;return 0;
+       !clock_read(s))return -1;
+    s->state=A733_TYPEC_PREPARE;return 0;
 }
 /* Repeated polls advance this one actual shared-engine transaction. */
 static int io(struct a733_typec *s,unsigned reg,unsigned reading,unsigned value)
@@ -71,7 +71,6 @@ static int io(struct a733_typec *s,unsigned reg,unsigned reading,unsigned value)
     if(s->bus_failed)return -1;
     if(!s->transaction){
         uint64_t d;if(!a733_deadline_after(s->now,TRANSACTION_US,&d))return -1;
-        if(!s->shutdown_attempted&&s->state<A733_TYPEC_MONITOR&&d>s->startup_deadline)d=s->startup_deadline;
         if(s->shutdown_attempted&&d>s->shutdown_deadline)d=s->shutdown_deadline;
         if(a733_twi_request(b,ADDRESS,(uint16_t)reg,reading,(uint8_t)value,d)!=0)return -1;
         s->transaction=1;s->transaction_deadline=d;return 0;
@@ -178,7 +177,7 @@ static int step(struct a733_typec *s)
     int r;
     switch(s->state){
     case A733_TYPEC_PREPARE:
-        r=SS_STACK_CALL(a733_typec_ops.prepare, s->config.ops.prepare)(s->config.context,s->startup_deadline);
+        r=SS_STACK_CALL(a733_typec_ops.prepare, s->config.ops.prepare)(s->config.context,A733_TYPEC_NO_DEADLINE);
         if(r==1){s->prepared=1;s->state=A733_TYPEC_OFF;}else if(!r)s->wait_until=s->now+PREPARE_RETRY_US;
         return r<0?-1:0;
     case A733_TYPEC_OFF:
@@ -343,11 +342,10 @@ int a733_typec_poll(struct a733_typec *s)
     s->wait_until=0;s->wait_irq=0;
     if(!clock_read(s)){fault(s);s->state=A733_TYPEC_UNCERTAIN;goto done;}
     /* No service-gap limit: a late poll only lengthens a hold that is a minimum (settle, debounce) or checks a limit
-     * at the poll (startup, rise, discharge). While VBUS is on, the power task drops it when progress_until or
+     * at the poll (rise, discharge). While VBUS is on, the power task drops it when progress_until or
      * power_until lapses, whatever this task does. */
     if(!s->shutdown_attempted&&
-       (atomic_load_explicit(&s->revoked,memory_order_acquire)||
-        (s->state<A733_TYPEC_MONITOR&&s->now>=s->startup_deadline)))fault(s);
+       atomic_load_explicit(&s->revoked,memory_order_acquire))fault(s);
     if(s->prepared&&!s->shutdown_attempted){
         r=SS_STACK_CALL(a733_typec_ops.live, s->config.ops.live)(s->config.context);
         if(r<0)fault(s);else if(!r){s->wait_until=s->now+RETRY_US;goto done;}

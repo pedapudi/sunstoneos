@@ -70,7 +70,7 @@ static void setup(void)
         .context=&m,.bus=&bus,.owner=70,.generation=71,
         .source_min_mv=5000,.source_max_mv=5100,.source_ma=500,.zero_threshold_max_mv=800,.device_id=0x80};
     assert(a733_typec_init(&role,&tc));observe_role();
-    struct a733_usb2_platform_config c={.owner=99,.identity=88,.deadline=4000000,
+    struct a733_usb2_platform_config c={.owner=99,.identity=88,
         .pck_client=2,.fabric={0,0x83000002,0x84000001},.fabric_hz={24000000,200000000,200000000},
         .supply_uv={3300000,3300000,800000,800000,1800000},.revision=0x3139302a};
     const struct a733_usb2_platform_ops o={pmic_model_now,current,lock,unlock,retain,read_reg,write_reg,pmic_model_outside,unused_half,unused_half_write};

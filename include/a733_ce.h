@@ -74,8 +74,12 @@ struct a733_ce_memory {
     _Alignas(64) uint8_t cipher_output[1024];
     _Alignas(64) uint8_t key[64];
 };
+/* No deadline: beyond any reading of the microsecond clock (the 24 MHz counter / 24), and still convertible back to
+ * counter ticks without overflow. The bring-up's lock entries take it; each request carries its own (a733_ce_request). */
+#define A733_CE_NO_DEADLINE (UINT64_MAX/24)
 struct a733_ce_config {
-    uint64_t owner, handoff, health_profile, deadline_us;
+    /* reserved0 and reserved1 are unused; they keep the radio profile's byte layout (apps/board/application.h). */
+    uint64_t owner, reserved0, health_profile, reserved1;
     uint64_t descriptor_physical, output_physical;
     uint32_t fabric[3], fabric_hz[3]; /* AHB0500, NSI0580, MBUS0588. */
     uint32_t health[4]; /* Reserved, zero: the vendor's non-secure driver programs no health register. */
@@ -140,6 +144,7 @@ struct a733_ce {
     void *cookie;
     atomic_uint busy;
     uint64_t last_now;
+    uint64_t deadline; /* The current request's (a733_ce_request); A733_CE_NO_DEADLINE before the first. */
     uint32_t error_ns,error_secure,status_ns,status_secure;
     uint64_t hash_total_bits;
     unsigned initialized,stage,fault,held,health_programmed;

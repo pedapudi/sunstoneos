@@ -352,7 +352,7 @@ static void setup(void)
     for(unsigned b=1;b<A733_PIN_BANKS;b++)handoff.authorized[b]=a733_pin_bank_mask(b);
     for(unsigned i=0;i<2;i++)handoff.latch[i]=(struct a733_pin_latch_handoff){100+i,900,a733_pin_bank_mask(A733_PIN_L+i),0};
     assert(a733_pins_init_banks(&pm.pins,&pins,&pm,&handoff));
-    struct a733_pmic_config pc={777,888,1000000,{{2,1,1},{2,1,1}}};
+    struct a733_pmic_config pc={777,888,{{2,1,1},{2,1,1}}};
     struct a733_pmic_ops po={pmic_model_now,pmic_model_current,pmic_model_enter,pmic_model_leave,
         pmic_model_retain,pmic_model_read,pmic_model_write,provider_outside};
     assert(a733_pmic_init(&pm.provider,&pc,&po,&pm,&pm.clocks,&pm.rails,&pm.pins));

@@ -254,7 +254,7 @@ static void pmic_model_setup(struct pmic_model *m)
     for(unsigned b=1;b<A733_PIN_BANKS;++b)handoff.authorized[b]=a733_pin_bank_mask(b);
     for(unsigned i=0;i<2;++i)handoff.latch[i]=(struct a733_pin_latch_handoff){100+i,900,a733_pin_bank_mask(A733_PIN_L+i),0};
     assert(a733_pins_init_banks(&m->pins,&pin_ops,m,&handoff));
-    const struct a733_pmic_config config={777,888,1000000,{{2,1,1},{2,1,1}}};
+    const struct a733_pmic_config config={777,888,{{2,1,1},{2,1,1}}};
     const struct a733_pmic_ops ops={pmic_model_now,pmic_model_current,pmic_model_enter,
         pmic_model_leave,pmic_model_retain,pmic_model_read,pmic_model_write,pmic_model_outside};
     assert(a733_pmic_init(&m->provider,&config,&ops,m,&m->clocks,&m->rails,&m->pins));

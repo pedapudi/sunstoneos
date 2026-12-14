@@ -187,7 +187,7 @@ int a733_pmic_init(struct a733_pmic *p,const struct a733_pmic_config *c,
 {
     if(!p || p->self || !c || !o || !clocks || !rails || !pins || !clocks->initialized ||
        rails->self!=rails || rails->binding.clocks!=clocks || !rails->binding.gpu || !pins->initialized ||
-       !c->owner || !c->identity || !c->startup_deadline || !o->now || !o->current || !o->enter ||
+       !c->owner || !c->identity || !o->now || !o->current || !o->enter ||
        !o->leave || !o->retain || !o->read || !o->write || !o->outside ||
        !a733_ranges_disjoint(p,sizeof(*p),c,sizeof(*c)) || !a733_ranges_disjoint(p,sizeof(*p),o,sizeof(*o)) ||
        !a733_clock_storage_disjoint(clocks,p,sizeof(*p)) || !a733_rail_storage_disjoint(rails,p,sizeof(*p)) ||
@@ -197,7 +197,7 @@ int a733_pmic_init(struct a733_pmic *p,const struct a733_pmic_config *c,
     for(unsigned i=0;i<2;++i)if(c->pins[i].function!=2 ||
         !a733_pin_config_valid_banked(A733_PIN_L,i,c->pins[i]))return 0;
     *p=(struct a733_pmic){.self=p,.config=*c,.pmic_bus_ops=*o,.cookie=cookie,.clocks=clocks,.rails=rails,
-        .pins=pins,.next_id=1,.deadline=c->startup_deadline,.active=A733_PMIC_REQUESTS};
+        .pins=pins,.next_id=1,.deadline=A733_PMIC_NO_DEADLINE,.active=A733_PMIC_REQUESTS};
     atomic_init(&p->busy,0);atomic_init(&p->queued,0);return 1;
 }
 int a733_pmic_bind_service(struct a733_pmic *p,void (*kick)(void *),void *context,

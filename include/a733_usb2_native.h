@@ -119,9 +119,6 @@ struct a733_usb2_native {
     struct device_memory_lease parent,memory;
     struct device_memory_extent backing;
     uint64_t last_now,read_deadline;
-    /* Bound for mounting while unmounted: the startup deadline, then the same
-     * budget from each attachment after a removal; zero while none waits. */
-    uint64_t mount_deadline,mount_budget;
     enum a733_usb2_device_kind kind;
     struct a733_usb2_hid hid;
     struct a733_usb2_audio audio;

@@ -30,8 +30,11 @@ struct a733_pmic_snapshot {
  * The selected route, raw DCXO rate when used, and inherited TWI divisor stay
  * fixed for the lifetime; the exact baud rate must remain within 10–400 kHz.
  */
+/* No deadline: beyond any reading of the microsecond clock (the 24 MHz counter / 24), and still convertible back to
+ * counter ticks without overflow. The bring-up's leases take it; each PMIC request carries its own deadline. */
+#define A733_PMIC_NO_DEADLINE (UINT64_MAX/24)
 struct a733_pmic_config {
-    uint64_t owner, identity, startup_deadline;
+    uint64_t owner, identity;
     struct a733_pin_config pins[2]; /* Exact inherited PL0/PL1 mux2 fields. */
 };
 struct a733_pmic_ops {

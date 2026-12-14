@@ -224,7 +224,7 @@ static void typec(void *unused)
         if(!board_live(NULL)||a733_smp_counter()/24>=service_deadline())
             a733_typec_revoke(&board.typec.provider);
         if(!started&&board_live(NULL)&&atomic_load_explicit(&providers.shared.pmic_ready,memory_order_acquire)){
-            if(a733_typec_begin(&board.typec.provider,OS_NO_DEADLINE_US)<0)a733_typec_revoke(&board.typec.provider);
+            if(a733_typec_begin(&board.typec.provider)<0)a733_typec_revoke(&board.typec.provider);
             started=1;
         }
         if(started)(void)a733_typec_poll(&board.typec.provider);
@@ -435,7 +435,7 @@ void a733_smp_diagnostic_start(void)
     static const uint8_t pmic_pins[2][3]=A733_BOARD_PMIC_PINS;
     static const uint32_t fabric[3]=A733_BOARD_FABRIC,fabric_hz[3]=A733_BOARD_FABRIC_HZ,supply_uv[5]=A733_BOARD_USB_SUPPLY_UV;
     struct a733_native_usb_config b={.identity=boot->generation};
-    b.pmic.owner=A733_BOARD_PMIC_OWNER;b.pmic.identity=boot->generation;b.pmic.startup_deadline=OS_NO_DEADLINE_US;
+    b.pmic.owner=A733_BOARD_PMIC_OWNER;b.pmic.identity=boot->generation;
     for(unsigned i=0;i<2;++i)b.pmic.pins[i]=(struct a733_pin_config){pmic_pins[i][0],pmic_pins[i][1],pmic_pins[i][2]};
     /* Bank L: PL0 and PL1 the PMIC's TWI; PL7 the status LED, which the halt flashes (apps/os/cpu-return.c halt_led);
      * PL8, PL9, PL12 and PL13 the Type-C port's. PL9, the FUSB302 INT_N, is an EINT (platform/a733/typec_native.c); no
@@ -504,7 +504,6 @@ void a733_smp_diagnostic_start(void)
     if(!a733_typec_native_init(&board.typec,&tc))platform_panic("board typec",7);
     struct a733_usb2_platform_config *hc=&board.host_config;
     *hc=(struct a733_usb2_platform_config){.owner=A733_BOARD_USB2_OWNER,.identity=boot->generation,
-        .deadline=OS_NO_DEADLINE_US,
         .pck_client=A733_BOARD_USB2_PCK_CLIENT,.revision=A733_BOARD_USB2_REVISION};
     memcpy(hc->fabric,fabric,sizeof(hc->fabric));memcpy(hc->fabric_hz,fabric_hz,sizeof(hc->fabric_hz));
     memcpy(hc->supply_uv,supply_uv,sizeof(hc->supply_uv));

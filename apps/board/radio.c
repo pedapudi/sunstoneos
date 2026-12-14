@@ -2465,7 +2465,7 @@ static int ce_authorize(void *cookie,const struct a733_ce_config *c,const struct
         !p->source||p->source->engine!=&p->source->owned_session||
         memory!=p->source->engine->controller.memory||t->id!=p->token.id||
         t->owner!=p->token.owner||t->shared!=p->token.shared||t->exclusive!=p->token.exclusive||
-        c->owner!=f->ce.owner||c->handoff!=f->ce.handoff||c->profile!=A733_CE_TRNG_ONLY||
+        c->owner!=f->ce.owner||c->profile!=A733_CE_TRNG_ONLY||
         c->health_profile!=f->ce.health_profile||c->configure_health)return 0;
     for(unsigned i=0;i<4;++i)if(c->health[i]!=f->ce.health[i])return 0;
     for(unsigned i=0;i<3;++i)if(c->fabric[i]!=f->ce.fabric[i]||c->fabric_hz[i]!=f->ce.fabric_hz[i])return 0;
@@ -2603,7 +2603,7 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
     p->pool_mutex=xSemaphoreCreateMutexStatic(&p->mutex_storage);
     if(!p->pool_mutex)return 0;
     a733_clock_mask_t stable=A733_CLOCK_PERI0|A733_CLOCK_REF|A733_CLOCK_OSC|A733_CLOCK_FABRIC|A733_CLOCK_RC16M;
-    if(a733_clock_acquire(&shared->clocks,f->ce.owner,stable,A733_CLOCK_CE,f->ce.deadline_us,&p->token)!=A733_CLOCK_OK)return 0;
+    if(a733_clock_acquire(&shared->clocks,f->ce.owner,stable,A733_CLOCK_CE,f->bootstrap_deadline_us,&p->token)!=A733_CLOCK_OK)return 0;
     struct a733_ce_ops ops={.now_us=SS_STACK_BIND(a733_ce_ops.now_us, ce_now),.authorize=SS_STACK_BIND(a733_ce_ops.authorize, ce_authorize),.enter=SS_STACK_BIND(a733_ce_ops.enter, ce_enter),.leave=SS_STACK_BIND(a733_ce_ops.leave, ce_leave),.retain=SS_STACK_BIND(a733_ce_ops.retain, ce_retain),
         .read=a733_ce_native_read,.write=a733_ce_native_write,.sync=a733_ce_native_sync};
     if(xSemaphoreTake(p->pool_mutex,0)!=pdTRUE)return 0;

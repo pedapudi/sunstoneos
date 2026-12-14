@@ -766,7 +766,6 @@ def row_wait_case(uc, image, layout, enums, state, put, get, ret, task_call, ccu
     # The owner's configured tick, as apps/board/main.c sets it (1000000 / configTICK_RATE_HZ): the row deadlines read it.
     put(domains + L['a733_power_domains']['config'] + L['a733_power_service_config']['tick_us'], TICK_US)
     put(pmic + L['a733_pmic']['pmic_bus_ops'], PMIC_NOW, 8)  # its first member, now
-    put(pmic + L['a733_pmic']['config'] + L['a733_pmic_config']['startup_deadline'], 0, 8)  # the provider started
     authority = shared + L['a733_native_usb']['rails'] + L['a733_rail_leases']['authority']
     put(vd + layout['job_deadline'], state['time'] + OPEN_ALLOWANCE_US, 8)
     put(vd + layout['op'], enums['OPEN_OP']); put(vd + layout['request'], enums['POSTED'])

@@ -209,7 +209,7 @@ static void typec(void *unused)
         if(!board_live(NULL)||a733_smp_counter()/24>=service_deadline())
             a733_typec_revoke(&board.typec.provider);
         if(!started&&board_live(NULL)&&atomic_load_explicit(&providers.shared.pmic_ready,memory_order_acquire)){
-            if(a733_typec_begin(&board.typec.provider,board.session.deadline_us)<0)a733_typec_revoke(&board.typec.provider);
+            if(a733_typec_begin(&board.typec.provider)<0)a733_typec_revoke(&board.typec.provider);
             started=1;
         }
         if(started)(void)a733_typec_poll(&board.typec.provider);
@@ -377,7 +377,7 @@ static const struct board_radio_profile *radio_profile(void)
     unsigned scan=board_radio_profile_scan_only(p);
     if(p->platform.handoff!=s->generation||
        p->platform.topology.identity!=s->topology||
-       (!scan&&(p->ce.handoff!=s->generation||
+       (!scan&&(p->ce.reserved0!=s->generation||
        memcmp(p->ce.fabric,s->fabric,sizeof(s->fabric))||memcmp(p->ce.fabric_hz,s->fabric_hz,sizeof(s->fabric_hz))))||
        memcmp(p->platform.fabric,s->fabric,sizeof(s->fabric))||
        memcmp(p->platform.fabric_hz,s->fabric_hz,sizeof(s->fabric_hz)))return NULL;
@@ -435,7 +435,7 @@ void a733_smp_diagnostic_start(void)
     atomic_init(&board.result,a733_board_host_workload(s->workload)?0:3);
 #endif
     struct a733_native_usb_config b={.identity=s->generation};
-    b.pmic.owner=s->pmic_owner;b.pmic.identity=s->generation;b.pmic.startup_deadline=s->deadline_us;
+    b.pmic.owner=s->pmic_owner;b.pmic.identity=s->generation;
     for(unsigned i=0;i<2;++i)b.pmic.pins[i]=(struct a733_pin_config){s->pmic_pins[i][0],s->pmic_pins[i][1],s->pmic_pins[i][2]};
     b.pins.authorized[A733_PIN_L]=UINT32_C(3);
 #ifdef SUNSTONE_A733_OS
@@ -520,7 +520,7 @@ void a733_smp_diagnostic_start(void)
     if(!a733_typec_native_init(&board.typec,&tc))platform_panic("board typec",7);
     struct a733_usb2_platform_config *hc=&board.host_config;
     *hc=(struct a733_usb2_platform_config){.owner=s->usb2_owner,.identity=s->generation,
-        .deadline=s->deadline_us-10000,.pck_client=s->pck_client,.revision=s->usb2_revision,.superspeed=s->workload==6||s->workload==8||s->workload==10||s->workload==12,
+        .pck_client=s->pck_client,.revision=s->usb2_revision,.superspeed=s->workload==6||s->workload==8||s->workload==10||s->workload==12,
         .companion_root=s->workload==10||s->workload==12,
         .topology_mode=(s->workload==6||s->workload==8||s->workload==10||s->workload==12)?s->usb_topology+1:0};
     memcpy(hc->fabric,s->fabric,sizeof(hc->fabric));memcpy(hc->fabric_hz,s->fabric_hz,sizeof(hc->fabric_hz));

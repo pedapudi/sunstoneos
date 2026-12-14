@@ -804,7 +804,6 @@ int main(int argc,char **argv)
     setup();
     b=boot(1200,0,0);
     assert(b.result==A733_NPU_PLATFORM_RETAINED && !r.writes && !r.enters && tokens_released());
-    assert(m.now>=m.provider.config.startup_deadline+A733_POWER_SUPPLY_SETTLE_US+A733_POWER_SUPPLY_BUDGET_US);
     printf("\"supply_wait_refused_after_us\":%llu,",(unsigned long long)b.elapsed_us);
     /* The power service's first step comes 3.5 ticks after the startup's
      * token step; the supply wait spans it and the startup reaches READY. */

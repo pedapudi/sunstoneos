@@ -408,7 +408,7 @@ static int power_init(TaskFunction_t client, const char *name, unsigned domain_r
     ops.write = pmic_write;
     ops.outside = pmic_outside;
     const struct a733_pmic_config config = {.owner = BB_POWER_PMIC_OWNER, .identity = 1,
-        .startup_deadline = p->deadline, .pins = {{2, 1, 1}, {2, 1, 1}}};
+        .pins = {{2, 1, 1}, {2, 1, 1}}};
     if (!a733_pmic_init(&p->pmic, &config, &ops, &p->pmic_native, &p->clocks, &p->rails, &p->pins) ||
         !a733_gpu_resources_native_use_pmic(&p->gpu_native, &p->gpu, &p->pmic))
         return 0;

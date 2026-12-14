@@ -155,7 +155,7 @@ static void setup(void)
         .context=&m,.bus=&bus,.owner=70,.generation=71,
         .source_min_mv=5000,.source_max_mv=5100,.source_ma=ss_mode&&ss_bad!=6?ss_source:500,.zero_threshold_max_mv=800,.device_id=0x80};
     assert(a733_typec_init(&role,&tc));observe_role();
-    struct a733_usb2_platform_config c={.owner=99,.identity=88,.deadline=2000000,
+    struct a733_usb2_platform_config c={.owner=99,.identity=88,
         .superspeed=ss_mode,.companion_root=companion_mode,.topology_mode=ss_mode?(topology_fault==6?1u:topology_fault==7?2u:hub_mode?2u:1u):0,.pck_client=USB_PCK_CLIENT,.fabric={0,0x83000002,0x84000001},.fabric_hz={24000000,200000000,200000000},
         .supply_uv={3300000,3300000,800000,800000,1800000},.revision=0x3139302a};
     const struct a733_usb2_platform_ops o={platform_now,current,lock,unlock,retain,read_reg,write_reg,pmic_model_outside,read_half,write_half};
@@ -784,7 +784,8 @@ static int stop_platform(const char *mode)
 /* The common SERDES clock and reset at host start (serdes() in a733_usb2_platform.c). serdes-cold: both read 0, as after
  * a FEL boot; the host configures them under an exclusive token, then holds SERDES_COMMON shared. serdes-24m: the clock
  * runs from sys24M as DisplayPort leaves it; the host sets 100 MHz. serdes-shared: unconfigured while another owner
- * holds SERDES_COMMON shared; the host cannot exclude it, writes nothing and fails at its startup deadline. */
+ * holds SERDES_COMMON shared; the host cannot exclude it and writes nothing while it waits (the bring-up has no
+ * deadline of its own), then configures the clock once that owner releases. */
 static int serdes_case(const char *mode)
 {
     const unsigned dp=!strcmp(mode,"serdes-24m"),shared=!strcmp(mode,"serdes-shared");
@@ -792,9 +793,13 @@ static int serdes_case(const char *mode)
     *pmic_model_word(&m,0x020033c0)=dp?0x80000000u:0;*pmic_model_word(&m,0x020033c4)=dp?1u<<16:0;
     struct a733_clock_token other={0};
     if(shared)assert(a733_clock_acquire(&m.clocks,101,A733_CLOCK_SERDES_COMMON,0,3000000,&other)==A733_CLOCK_OK);
-    unsigned exclusive_seen=0;
+    unsigned exclusive_seen=0;const uint64_t release_at=m.now+3000000;
     for(unsigned polls=0;n.platform.phase<=8&&!n.platform.failed;++polls){
-        assert(polls<200000);observe_role();
+        assert(polls<400000);observe_role();
+        if(shared&&other.id&&m.now>=release_at){
+            assert(!exclusive_seen&&!*pmic_model_word(&m,0x020033c0)&&!*pmic_model_word(&m,0x020033c4));
+            assert(a733_clock_release(&m.clocks,&other,m.now+1000000)==A733_CLOCK_OK);other.id=0;
+        }
         (void)a733_usb2_platform_poll(&n.platform);
         if(n.platform.clock.exclusive&A733_CLOCK_SERDES_COMMON){
             exclusive_seen=1;assert(n.platform.clock.exclusive&A733_CLOCK_COMB0);
@@ -802,11 +807,7 @@ static int serdes_case(const char *mode)
         }
         assert(pmic_model_step(&m)!=A733_PMIC_RETAINED);m.now+=20;
     }
-    if(shared){
-        assert(n.platform.failed&&!exclusive_seen&&!*pmic_model_word(&m,0x020033c0)&&!*pmic_model_word(&m,0x020033c4));
-        puts("PASS an unconfigured SERDES clock that another owner shares is not changed; the host fails at its deadline");
-        return 0;
-    }
+    assert(!shared||!other.id);
     assert(!n.platform.failed&&exclusive_seen&&n.platform.phase>8);
     assert(*pmic_model_word(&m,0x020033c0)==0x81000005u&&*pmic_model_word(&m,0x020033c4)==1u<<16);
     assert(n.platform.clock.shared&A733_CLOCK_SERDES_COMMON&&!(n.platform.clock.exclusive&(A733_CLOCK_SERDES_COMMON|A733_CLOCK_COMB0)));
@@ -819,7 +820,7 @@ int main(int argc,char **argv)
     const char *mode=argc>1?argv[1]:"read";
     if(!strncmp(mode,"return-",7))return stop_platform(mode);
     if(!strncmp(mode,"serdes-",7))return serdes_case(mode);
-    if(!strncmp(mode,"hub-hold",8))hub_hold_case=strstr(mode,"zero")?2:strstr(mode,"expiry")?3:1;
+    if(!strncmp(mode,"hub-hold",8))hub_hold_case=strstr(mode,"zero")?2:1;
     root_unplug=strstr(mode,"unplug")!=NULL;teardown_stuck=strstr(mode,"unplug-stuck")!=NULL;
     if(!strncmp(mode,"irq-",4)){irq_model=1;mode+=4;}
     if(!strncmp(mode,"companion-",10)){companion_mode=ss_mode=1;topology_fault=strstr(mode,"required-hub")?7:0;mode+=10;}
@@ -897,7 +898,7 @@ int main(int argc,char **argv)
         busy_stuck=5;for(unsigned i=0;i<100&&!n.platform.failed;++i){observe_role();(void)a733_usb2_platform_poll(&n.platform);m.now+=20;}
         assert(busy_stuck==4&&n.platform.failed&&!n.platform.held&&reg_fault);busy_stuck=0;atomic_store(&m.rails.busy,0);
         printf("PASS register access under REGISTER_LOCK fails after %llu us of registry BUSY, before the deadline\n",(unsigned long long)(m.now-stuck_at));
-        assert(m.now-stuck_at>=2000&&m.now-stuck_at<3000&&m.now<n.platform.config.deadline);return 0;}
+        assert(m.now-stuck_at>=2000&&m.now-stuck_at<3000);return 0;}
     if(!strcmp(mode,"busy-stuck-lock")){
         while(n.platform.phase<8){observe_role();assert(a733_usb2_platform_poll(&n.platform)!=A733_USB2_RETAINED);assert(pmic_model_step(&m)!=A733_PMIC_RETAINED);m.now+=20;}
         /* BUSY at the first observation under REGISTER_LOCK, before any
@@ -959,9 +960,6 @@ int main(int argc,char **argv)
         assert(!e->pending);
         m.now=h->power_good_deadline-1;m.frac_ns=0;observe_role();
         assert(m.now*1000-hub_power_complete_ns<(uint64_t)h->power_good_2ms*2000000);
-        if(hub_hold_case==3){n.mount_deadline=m.now;
-            assert(a733_usb2_host_poll(&n)<0&&n.failed&&!e->pending);
-            puts("PASS hub power-good expiry retains without a status TD");return 0;}
         assert(a733_usb2_host_poll(&n)>=0&&h->status_deferred&&!e->pending);
         ++m.now;observe_role();
         assert(a733_usb2_host_poll(&n)>=0&&!h->status_deferred&&e->pending);

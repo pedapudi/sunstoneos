@@ -30,7 +30,7 @@ int a733_ce_init(struct a733_ce *p,const struct a733_ce_config *c,const struct a
     void *cookie,struct a733_clock_leases *r,const struct a733_clock_token *t,struct a733_ce_memory *m)
 {
     if (!p || p->initialized || !c || !o || !r || !t || !m || ((uintptr_t)m&63) ||
-        !c->owner || !c->handoff || !c->deadline_us ||
+        !c->owner ||
         !a733_ce_capabilities(c->profile) ||
         !t->id || t->owner!=c->owner || !o->now_us || !o->authorize || !o->enter ||
         !o->leave || !o->retain || !o->read || !o->write || !o->sync) return 0;
@@ -53,13 +53,13 @@ int a733_ce_init(struct a733_ce *p,const struct a733_ce_config *c,const struct a
         if ((v&~fabric_mask[i]) || (i && !(v&BIT(31))) || !mhz ||
             (mhz*1000000u)%div || c->fabric_hz[i]!=mhz*1000000u/div) return 0;
     }
-    *p=(struct a733_ce){.self=(uintptr_t)p,.config=*c,.ops=*o,.token=*t,.registry=r,.memory=m,.cookie=cookie,.initialized=1,.result_bytes=32,.task_configured=!!(a733_ce_capabilities(c->profile)&A733_CE_CAP_TRNG)};
+    *p=(struct a733_ce){.self=(uintptr_t)p,.config=*c,.deadline=A733_CE_NO_DEADLINE,.ops=*o,.token=*t,.registry=r,.memory=m,.cookie=cookie,.initialized=1,.result_bytes=32,.task_configured=!!(a733_ce_capabilities(c->profile)&A733_CE_CAP_TRNG)};
     atomic_init(&p->busy,0);return 1;
 }
 static int timely(struct a733_ce *p)
 {
     uint64_t now;
-    return SS_STACK_LOAD(a733_ce_ops.now_us, p->ops.now_us)(p->cookie,&now)==1 && a733_deadline_admit(now,&p->last_now,p->config.deadline_us);
+    return SS_STACK_LOAD(a733_ce_ops.now_us, p->ops.now_us)(p->cookie,&now)==1 && a733_deadline_admit(now,&p->last_now,p->deadline);
 }
 static int rd(struct a733_ce *p,uintptr_t a,uint32_t *v)
 {return timely(p) && SS_STACK_LOAD(a733_ce_ops.read, p->ops.read)(p->cookie,a,v)==1 && timely(p);}
@@ -175,7 +175,7 @@ static enum a733_ce_result poll(struct a733_ce *p,uint8_t *output,size_t output_
         if (ok==0) return finish(p,A733_CE_PENDING);
         p->stage=PREPARE;return finish(p,A733_CE_PENDING);
     }
-    int lock=SS_STACK_LOAD(a733_ce_ops.enter, p->ops.enter)(p->cookie,p->config.deadline_us);
+    int lock=SS_STACK_LOAD(a733_ce_ops.enter, p->ops.enter)(p->cookie,p->deadline);
     if (!lock) {if (!timely(p)) return failed(p);return finish(p,A733_CE_BUSY);}
     p->held=1;
     if (lock!=1 || !timely(p)) return failed(p);
@@ -271,7 +271,7 @@ static enum a733_ce_result request(struct a733_ce *p,uint64_t deadline,unsigned 
     enum a733_clock_result token=a733_clock_token_status(p->registry,&p->token);
     if (token==A733_CLOCK_BUSY) return finish(p,A733_CE_BUSY);
     if (token!=A733_CLOCK_OK) return failed(p);
-    p->config.deadline_us=deadline;
+    p->deadline=deadline;
     if (p->stage==ADMIT) goto configure;
     int lock=SS_STACK_LOAD(a733_ce_ops.enter, p->ops.enter)(p->cookie,deadline);
     if (!lock) {if (!timely(p)) return failed(p);return finish(p,A733_CE_BUSY);}
@@ -342,7 +342,7 @@ int a733_ce_wait_status(struct a733_ce *p)
     enum a733_clock_result token=a733_clock_token_status(p->registry,&p->token);
     if (token==A733_CLOCK_BUSY) { (void)finish(p,A733_CE_BUSY); return -2; }
     if (token!=A733_CLOCK_OK) { (void)failed(p); return -1; }
-    int lock=SS_STACK_LOAD(a733_ce_ops.enter, p->ops.enter)(p->cookie,p->config.deadline_us);
+    int lock=SS_STACK_LOAD(a733_ce_ops.enter, p->ops.enter)(p->cookie,p->deadline);
     if (!lock) {
         if (!timely(p)) { (void)failed(p); return -1; }
         (void)finish(p,A733_CE_BUSY); return -2;
@@ -382,7 +382,7 @@ enum a733_ce_result a733_ce_cipher_clear_key(struct a733_ce *p)
     if (token==A733_CLOCK_BUSY) return finish(p,A733_CE_BUSY);
     if (token!=A733_CLOCK_OK) return failed(p);
     if (!p->key_clean_complete) {
-        int lock=SS_STACK_LOAD(a733_ce_ops.enter, p->ops.enter)(p->cookie,p->config.deadline_us);
+        int lock=SS_STACK_LOAD(a733_ce_ops.enter, p->ops.enter)(p->cookie,p->deadline);
         if (!lock) {if (!timely(p)) return failed(p);return finish(p,A733_CE_BUSY);}
         p->held=1;
         if (lock!=1 || !timely(p)) return failed(p);

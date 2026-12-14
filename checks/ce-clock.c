@@ -98,7 +98,7 @@ static void setup(struct model *m,uint32_t clk,uint32_t bgr,uint32_t mbus)
 }
 static int provision(struct model *m,struct a733_ce_clock *clock)
 {
-    struct a733_ce_config c={.owner=5,.handoff=7,.deadline_us=1000000,.profile=A733_CE_TRNG_ONLY,
+    struct a733_ce_config c={.owner=5,.profile=A733_CE_TRNG_ONLY,
         .fabric={0x03000001,0x83000000,0x84000000},.fabric_hz={300000000,600000000,400000000}};
     for(unsigned i=0;i<3;++i)*reg(m,CCU+(unsigned[]){0x500,0x580,0x588}[i])=c.fabric[i];
     const struct a733_ce_clock_ops ops={authorize,now,enter,leave,retain,read_reg,write_reg};
@@ -225,7 +225,7 @@ int main(void)
     peer.m=&m;atomic_store_explicit(&peer.stop,0,memory_order_release);atomic_store_explicit(&peer.ops,0,memory_order_release);
     pthread_t th;assert(pthread_create(&th,NULL,clock_peer,NULL)==0);
     for(unsigned i=0;i<200;++i){
-        struct a733_ce_config c={.owner=5,.handoff=7,.deadline_us=UINT64_C(100000000),.profile=A733_CE_TRNG_ONLY,
+        struct a733_ce_config c={.owner=5,.profile=A733_CE_TRNG_ONLY,
             .fabric={0x03000001,0x83000000,0x84000000},.fabric_hz={300000000,600000000,400000000}};
         for(unsigned j=0;j<3;++j)*reg(&m,CCU+(unsigned[]){0x500,0x580,0x588}[j])=c.fabric[j];
         const struct a733_ce_clock_ops ops={authorize,now,enter,leave,retain,read_reg,write_reg};

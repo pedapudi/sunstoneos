@@ -26,8 +26,8 @@ _Static_assert(offsetof(struct board_radio_profile,platform)==184 &&
     offsetof(struct a733_radio_platform_config,handoff)==8 &&
     offsetof(struct a733_radio_platform_config,deadline_us)==16 &&
     offsetof(struct a733_radio_platform_config,reserved)==24 &&
-    offsetof(struct board_radio_profile,ce)==336 && offsetof(struct a733_ce_config,handoff)==8 &&
-    offsetof(struct a733_ce_config,deadline_us)==24 &&
+    offsetof(struct board_radio_profile,ce)==336 && offsetof(struct a733_ce_config,reserved0)==8 &&
+    offsetof(struct a733_ce_config,reserved1)==24 &&
     offsetof(struct board_radio_profile,bootstrap_deadline_us)==1232 &&
     offsetof(struct board_radio_profile,startup_deadline_us)==1288 &&
     offsetof(struct board_radio_profile,client_deadline_us)==1320,"offline relative-profile fields");

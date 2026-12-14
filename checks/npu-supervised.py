@@ -235,8 +235,7 @@ def execute(image,out,selected_case=None):
     assert call('npu_session_copy')==0
     assert call('npu_session_valid',0x41f00000)==1
     refused=[]
-    negatives=[('pmic-startup-deadline',pmic+off('a733_pmic_config','startup_deadline'),'Q',1),
-        ('owner-collision',boot+7*8,'Q',1),('fabric-parent',local+off('a733_npu_platform_config','fabric'),'I',0x01000001),
+    negatives=[('owner-collision',boot+7*8,'Q',1),('fabric-parent',local+off('a733_npu_platform_config','fabric'),'I',0x01000001),
         ('version',8,'Q',3)]
     for label,offset,fmt,value in negatives:
         raw=bytes(session);put(offset,value,fmt);write(0x41f00000,session)

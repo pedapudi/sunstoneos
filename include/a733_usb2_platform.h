@@ -13,7 +13,7 @@
  * counter ticks without overflow. */
 #define A733_USB2_NO_DEADLINE (UINT64_MAX/24)
 struct a733_usb2_platform_config {
-    uint64_t owner,identity,deadline; /* deadline bounds the bring-up to READY. */
+    uint64_t owner,identity;
     unsigned pck_client,superspeed,companion_root;
     unsigned topology_mode; /* 0 legacy, 1 direct, 2 one self-powered root hub. */
     uint32_t fabric[3],fabric_hz[3]; /* AHB/NSI/MBUS exact held profiles. */

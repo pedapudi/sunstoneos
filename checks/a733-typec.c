@@ -98,7 +98,7 @@ static void finish_setup(void)
     for(unsigned b=0;b<2;b++)handoff.latch[b]=(struct a733_pin_latch_handoff){100+b,900,a733_pin_bank_mask(A733_PIN_L+b),0};
     assert(a733_pins_init_banks(&pins,&pin_native.operations,&pin_native,&handoff));
     assert(a733_pmic_native_init(&pmic_native,&locks,(void *)2));
-    const struct a733_pmic_config pmic_config={777,888,1000000,{{2,1,1},{2,1,1}}};
+    const struct a733_pmic_config pmic_config={777,888,{{2,1,1},{2,1,1}}};
     assert(a733_pmic_native_bind(&pmic,&pmic_config,&pmic_native,&clocks,&rails,&pins));
     config=(struct a733_typec_native_config){.clocks=&clocks,.pins=&pins,.rails=&rails,.pmic=&pmic,.locks=&locks,
         .provider_task=(void *)1,.power_task=(void *)3,
@@ -107,7 +107,7 @@ static void finish_setup(void)
     assert(a733_typec_native_init(&port,&config));
     assert(!a733_typec_native_init(&copied,&config));
     scheduler=1;typec_checkpoint(9);
-    if(!typec_stop_case)assert(a733_typec_begin(&port.provider,1000000)==0);
+    if(!typec_stop_case)assert(a733_typec_begin(&port.provider)==0);
 }
 static int service(unsigned run_provider)
 {
