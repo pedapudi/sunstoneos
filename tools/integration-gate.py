@@ -53,8 +53,8 @@ from concurrent.futures import ThreadPoolExecutor
 VARIANTS = {
     # The one OS image: it admits the supervised and the resident lifetime and selects one from the contract magic.
     'sup': ['-DSUNSTONE_IRQ_FP_UNSAVED=ON'],
-    # The NPU service and its EL0 ring, the CPU clock owner and the performance service are in every image, and a session
-    # grants them (docs/designs/one-os-image.md, docs/designs/one-os-image-cpu.md).
+    # The NPU service and its EL0 ring, the CPU clock owner and the performance service are in every image
+    # (docs/designs/one-os-image.md).
 }
 # OS-core checks and the central target each needs. The core central build is
 # configured without external applications.

@@ -83,7 +83,7 @@ int main(int argc,char **argv)
         uint8_t *data=malloc((size_t)f.firmware_bytes[i]);file=fopen(path,"rb");
         assert(data&&file&&fread(data,1,(size_t)f.firmware_bytes[i],file)==(size_t)f.firmware_bytes[i]&&fgetc(file)==EOF);fclose(file);
         fw.blobs[i]=(struct aic8800_firmware_blob){data,(size_t)f.firmware_bytes[i]};
-        assert(f.firmware_address[i]>=0x43010000&&f.firmware_address[i]+f.firmware_bytes[i]<=0x43100000);
+        assert(!f.firmware_address[i]);   /* a file of the volume, named by its size alone (apps/os/radio.c) */
     }
     assert(aic8800_firmware_init(&firmware,&fw));
     static struct aic8800_wifi wifi;static struct aic8800_runtime runtime;

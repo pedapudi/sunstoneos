@@ -15,18 +15,17 @@ import shutil
 import struct
 from types import SimpleNamespace
 from unittest.mock import patch
-from sd_status_fixture import backup_status
 import importlib.util
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ['apps/os/card.py', 'tools/card-boot.py', 'tools/boot-slots.py', 'tools/storage-update.py',
+CHECK_INPUTS = ['apps/os/card.py', 'tools/card-boot.py', 'tools/boot-slots.py',
                 'apps/sd-backup-probe/input.py', 'checks/sd_status_fixture.py', 'tools/card_ddr_layout.py',
                 'tools/prepare-microsd-boot.py', 'tools/sunstone-image-link.py', 'tools/radio_scan_prepare.py',
                 'tools/sunstone_card.py', 'tools/board_images.py']
 GATE_RUNS = [[
     '--image', '{elf:card-profile}',
     '--link-check', '{build:card-profile}/os-image/sunstone-a733-os-hello/link-check.json',
-    '--second-image', '{elf:os-all-services}',
+    '--second-image', '{elf:sup}',
     '--stage2', '{build:stage2}/a733-stage2.bin', '--stage2-elf', '{elf:stage2}',
     '--boot0', '{cache}/sources/board-boot/boot0_sdcard_orangepizero3w.fex', '--output', '{output}',
 ]]
@@ -83,11 +82,10 @@ def fixture(root, args):
     card_identity = {'kind': 1, 'host': 0, 'cid': [11, 22, 33, 44],
                      'sectors': (128 << 20)//512, 'target': {'port': '3-1', 'sysfs': '/MODEL/3-1'}}
     identified = record(root/'card.json', card_identity)
-    sd_status_report = write(root/'status.bin', backup_status(card_identity, 9, 8192))
     return SimpleNamespace(image=args.image, link_check=args.link_check,
                            stage2=args.stage2, stage2_elf=args.stage2_elf, boot0=args.boot0, packer=None,
                            allocation=allocation, backup=backup, card_image=current, card=identified,
-                           sd_status_report=sd_status_report, output=root/'bundle')
+                           output=root/'bundle')
 
 
 def refusal(base, root, name, changes=None, report_edit=None):
@@ -150,7 +148,6 @@ def end_to_end(base, root, second):
     header = (base.output/'slot/header.bin').read_bytes()
     assert result['build_id'] == build_id and header[slots.BUILD_ID].hex() == build_id
     assert bytes.fromhex(build_id) in (base.output/'runtime.bin').read_bytes()
-    assert not (base.output/'slot/os-session.bin').exists()
     for path in base.output.rglob('*'):
         if path.is_file():assert path.stat().st_mode & 0o222 == 0
     with base.card_image.open('rb') as source:

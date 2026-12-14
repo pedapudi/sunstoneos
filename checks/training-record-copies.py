@@ -3,8 +3,9 @@
 
 Records come from actual captures. The set's own p0 capture of port 3-3 is built here. The other two records were built
 from captures of 2026-10-25 whose directories the evidence cleanup of 2026-12-08 deleted; their original bytes are kept in
-the restore set's directory with the capture they came from, and are checked by hash. Card geometry and storage sessions
-come from the real producers; all sector interruptions are host models.
+the restore set's directory with the capture they came from, and are checked by hash. Card geometry comes from the real
+producer (tools/boot-slots.py) and every plan is admitted by tools/training-record.py validate_standby_plan, the check a
+writer runs before it writes; all sector interruptions are host models.
 """
 import argparse
 import contextlib
@@ -35,7 +36,7 @@ p.add_argument('--restore-set',type=Path,required=True)
 p.add_argument('--boot0',type=Path,required=True)
 p.add_argument('--output',type=Path,required=True)
 a=p.parse_args();a.output.mkdir(parents=True,exist_ok=False)
-t=module('training','training-record.py');s=t.boot_slots();u=module('storage','storage-update.py')
+t=module('training','training-record.py');s=t.boot_slots()
 analysis=t.restore_set(a.restore_set)
 def actual(session,port):
     path=next(Path(c['path']) for c in analysis['captures'] if f'board-session-20261025-{session}/' in c['path']
@@ -79,16 +80,22 @@ for name,args,message in [
     ('legacy-mixed',['--training-record','73728:8192','--training-record-a','57344:8192','--training-record-b','65536:8192'],'both training-record')]:
     refused(lambda:allocate(a.output/(name+'.json'),*args),message);cases.append(name)
 
-from sd_status_fixture import backup_status
-card={'kind':1,'host':0,'cid':[0x1111,0x2222,0x3333,0x4444],'sectors':131072,'target':{'port':'model','sysfs':'model'}}
-status=backup_status(card,6,1024)
 def select(reference=one):
     raw,owned,fd,n=t.paired_image(s,allocation,image)
     try:return t.select_copies(s,fd,owned,analysis,reference)
     finally:os.close(fd)
 def plan(label,reference=two):
     return t.plan_standby(s,allocation,image,reference,analysis,a.output/label)
-def converted(label,dest):return u.plan(a.output/label/'plan.json',allocation,image,card,a.output/dest,sd_status_report=status)
+def validated(label):
+    """Admit a plan against the card image as it is now; returns the writes whose range does not hold them yet."""
+    plan=json.loads((a.output/label/'plan.json').read_text())
+    raw,owned,fd,n=t.paired_image(s,allocation,image)
+    try:
+        assert plan['allocation_sha256']==s.sha(raw)
+        t.validate_standby_plan(s,plan,owned,fd,a.output/label)
+        return [w['name'] for w in plan['writes']
+                if s.read_at(fd,w['first_sector'],w['sectors'])!=(a.output/label/w['file']).read_bytes()]
+    finally:os.close(fd)
 def put(copy,record):
     with image.open('r+b') as stream:
         stream.seek(units[copy]['first']*512);stream.write(bytes(0x400000))
@@ -106,16 +113,14 @@ def apply_file(label,write,count=None):
 
 assert select()['action']=='full-training'
 initial=plan('install',one);assert (initial['record_copy'],initial['generation'])==('A',1)
-first_sessions=converted('install','install-sessions')
-assert [x['region'] for x in first_sessions['sessions']]==['training-record-A']*2
-assert [x['backup_sha256'] for x in first_sessions['sessions']]==[x['previous_sha256'] for x in initial['writes']]
+assert validated('install')==['record-A-payload','record-A-header']
 apply_file('install',initial['writes'][0]);assert select()['selected'] is None
-resume=converted('install','install-resume');assert [x['name'] for x in resume['skipped']]==['record-A-payload']
+assert validated('install')==['record-A-header']
 apply_file('install',initial['writes'][1]);assert select()['selected']=='A'
-cases+=['empty-full-training','install-A','completed-range-resume']
+cases+=['empty-full-training','install-A','completed-range-pending']
 
 update=plan('update');assert (update['record_copy'],update['generation'])==('B',2)
-second_sessions=converted('update','update-sessions');assert [x['region'] for x in second_sessions['sessions']]==['training-record-B']*2
+assert validated('update')==['record-B-payload','record-B-header']
 active=unit_bytes('A');sector_cases=0
 for write in update['writes']:
     data=(a.output/'update'/write['file']).read_bytes()
@@ -130,8 +135,7 @@ two_copy_read_bytes=sum(g['blocks']*512 for c in select()['copies'].values() for
 # Each copy is read once: its header sector plus the payload sectors (11,640 bytes: 1 + 23 sectors).
 assert two_copy_read_bytes==2*512*(1-(-(len(two)-128)//512))==24576,(two_copy_read_bytes,len(two))
 refused(lambda:plan('repeat',two),'already holds')
-assert not converted('update','update-complete')['sessions']
-cases+=['standby-B-generation-two','sector-interruptions-preserve-active','completed-plan-skips','repeat-refused']
+cases+=['standby-B-generation-two','sector-interruptions-preserve-active','repeat-refused']
 
 # Two valid generations may hold the same captured values. Seed that admitted
 # state so the next update changes both the standby payload and its header.
@@ -144,7 +148,6 @@ for cut in sorted({differences[0]+1,(differences[0]+differences[-1])//2,differen
     with image.open('r+b') as stream:stream.seek(units['A']['first']*512);stream.write(original_a)
     apply_file('third',third['writes'][0],cut)
     assert select()['selected']=='B' and unit_bytes('B')==active_b
-    refused(lambda:converted('third',f'torn-payload-{cut}'),'differs from the boot-slot plan')
 for cut in (1,24,64,124,128,256,511):
     with image.open('r+b') as stream:stream.seek(units['A']['first']*512);stream.write(original_a)
     apply_file('third',third['writes'][0]);apply_file('third',third['writes'][1],cut)
@@ -152,16 +155,12 @@ for cut in (1,24,64,124,128,256,511):
     assert chosen['selected']==('A' if cut>=128 else 'B')
     assert unit_bytes('B')==active_b
     if cut>=128:assert chosen['copies']['A']['generation']==3
-    elif unit_bytes('A')[:512]!=original_a[:512]:
-        refused(lambda:converted('third',f'torn-header-{cut}'),'differs from the boot-slot plan')
-    else:
-        assert len(converted('third',f'unchanged-header-{cut}')['sessions'])==1
-cases+=['torn-payload-refuses-resume','torn-header-selects-only-valid','source-copy-preserved']
+cases+=['torn-payload-keeps-active','torn-header-selects-only-valid','source-copy-preserved']
 
 # Tie selection is deterministic; a payload already present in standby is skipped.
 put('A',generation(one,5));put('B',generation(two,5));assert select()['selected']=='A'
 tie=plan('tie');assert tie['record_copy']=='B' and tie['generation']==6
-assert [x['name'] for x in converted('tie','tie-sessions')['sessions']]==['record-B-header']
+assert validated('tie')==['record-B-header']
 put('A',generation(one,0xffffffffffffffff));put('B',None)
 refused(lambda:plan('exhausted'),'exhausted')
 put('A',foreign);assert select()['action']=='full-training'
@@ -170,15 +169,15 @@ cases+=['tie-A','same-payload-header-only','generation-exhaustion','wrong-board-
 
 # A blank non-target can acquire a new record without touching target ranges.
 put('A',None);put('B',None);plan('blank-guard',one)
-put('B',generation(two,9));refused(lambda:converted('blank-guard','blank-stale'),'Non-target')
+put('B',generation(two,9));refused(lambda:validated('blank-guard'),'Non-target')
 # A CRC-invalid payload can become valid while its header stays unchanged.
 put('A',None);bad=bytearray(generation(two,9));bad[200]^=1;put('B',bytes(bad))
 invalid=plan('invalid-guard',one);assert len(invalid['guards'])==2
-put('B',generation(two,9));refused(lambda:converted('invalid-guard','invalid-stale'),'Non-target')
+put('B',generation(two,9));refused(lambda:validated('invalid-guard'),'Non-target')
 # An invalid length needs only a header guard; becoming valid changes that header.
 put('A',None);bad=bytearray(generation(two,9));struct.pack_into('<I',bad,16,0xffffffff);struct.pack_into('<I',bad,124,t.crc(bad[:124]));put('B',bytes(bad))
 short=plan('length-guard',one);assert len(short['guards'])==1
-put('B',generation(two,9));refused(lambda:converted('length-guard','length-stale'),'Non-target')
+put('B',generation(two,9));refused(lambda:validated('length-guard'),'Non-target')
 cases+=['blank-nontarget-guard','invalid-payload-nontarget-guard','invalid-length-header-guard']
 
 put('A',one);put('B',None);safe=plan('guard')
@@ -189,9 +188,9 @@ for name,edit,message in [
     ('generation',lambda x:x.update(generation=8),'generation')]:
     destination=a.output/name;shutil.copytree(a.output/'guard',destination)
     changed=json.loads((destination/'plan.json').read_text());edit(changed);(destination/'plan.json').write_text(json.dumps(changed))
-    refused(lambda:converted(name,name+'-sessions'),message);cases.append(name)
+    refused(lambda:validated(name),message);cases.append(name)
 # Source guard remains effective for a previously selected copy too.
-put('A',generation(one,10));refused(lambda:converted('guard','changed-active'),'Non-target');cases.append('changed-active')
+put('A',generation(one,10));refused(lambda:validated('guard'),'Non-target');cases.append('changed-active')
 
 for name,edit,message in [
     ('missing-copy',lambda x:x['training_records'].pop('B'),'exactly copies'),
@@ -206,6 +205,6 @@ result={'physical_access':False,'cases':cases,'sector_interruption_cases':sector
         'allocation_sha256':s.sha(allocation.read_bytes()),'record_sha256':s.sha(one),'next_record_sha256':s.sha(two),
         'two_copy_read_bytes':two_copy_read_bytes,
         'source_sha256':{str(file):s.sha((ROOT/file).read_bytes()) for file in
-                        ['tools/training-record.py','tools/boot-slots.py','tools/storage-update.py','checks/training-record-copies.py']}}
+                        ['tools/training-record.py','tools/boot-slots.py','checks/training-record-copies.py']}}
 (a.output/'results.json').write_text(json.dumps(result,indent=2)+'\n')
 print('PASS paired records:',len(cases),'cases and',sector_cases,'sector interruption points; no physical access.')

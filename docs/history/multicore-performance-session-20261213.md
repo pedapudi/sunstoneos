@@ -1,5 +1,7 @@
 # Board session for the multicore performance changes
 
+This runbook was moved from docs/board-runbooks/ to the history on 2026-12-13, when the standalone board images, the returning kernel diagnostics they drove and the supervised capture tools were deleted; the runner refuses those images. It is kept as the record of the procedure. Links to deleted files are plain text.
+
 Status: **second session built and frozen; not run.** The lock bookkeeping,
 IRQ exit, wake placement and late-tick changes of
 [the multicore performance design](../designs/multicore-performance-1025.md)
@@ -11,7 +13,7 @@ the second session, whose measurement times one core at a time.
 
 The session reuses the returning eight-core workload with a CPU0 return
 deadline, profile `all-core-task-workload-deadline-v1`, as
-[rank-8-workload-bisect.md](rank-8-workload-bisect.md) runs it, and the
+[rank-8-workload-bisect.md](rank-8-workload-bisect-20261213.md) runs it, and the
 returning-profile machinery of bringup `c4eadf9f`, which pins it to the
 second refrozen native image `6fd7af86` with the EL3 security writes
 (`beff729b`; bundles in `~/.cache/sunstoneos/evidence/refreeze-el3-20261025/`),
@@ -119,7 +121,7 @@ a binding dry run against the saved port 3-3 survey of
 
 ## Commands
 
-Set the variables of [the README](README.md#names-used-in-every-runbook) with
+Set the variables of [the README](board-runbooks-ranks-6-to-9-20261213.md#names-used-in-every-runbook) with
 `PORT=3-3`, then:
 
 ```sh
@@ -128,7 +130,7 @@ S=<the session directory of a fresh port 3-3 lifetime>
 ```
 
 1. After a power removal: cold DDR, then the 91-word capture, as in step 1 of
-   [the rank 8 bisection runbook](rank-8-workload-bisect.md#commands). Its
+   [the rank 8 bisection runbook](rank-8-workload-bisect-20261213.md#commands). Its
    secondary-power words must equal the clean capture.
 2. Review each bundle's draft and write its review record:
 
@@ -169,7 +171,7 @@ S=<the session directory of a fresh port 3-3 lifetime>
    records.
 4. Stop at the first deadline return, non-return or failed capture, and
    follow the outcomes in
-   [the rank 8 bisection runbook](rank-8-workload-bisect.md#outcomes-of-one-launch).
+   [the rank 8 bisection runbook](rank-8-workload-bisect-20261213.md#outcomes-of-one-launch).
    A control failure stops the session before any changed run.
 5. Run `$M/analyse-session.py` as above.
 

@@ -1,15 +1,17 @@
 # Runbooks for ranks 6 to 9 of the board test plan
 
+This runbook was moved from docs/board-runbooks/ to the history on 2026-12-13, when the standalone board images, the returning kernel diagnostics they drove and the supervised capture tools were deleted; the runner refuses those images. It is kept as the record of the procedure. Links to deleted files are plain text.
+
 These runbooks list every command the coordinator runs, on each board, for
 ranks 6 to 9 of the [ranked board test plan](../audit/board-test-plan.md):
 
-1. Rank 6: returning thermal application ([record](../history/rank-6-thermal-runbook-20261213.md); the image was deleted on 2026-12-13)
-2. [Rank 7: all-core first-task diagnostic](rank-7-first-task.md)
-3. [Rank 8: full returning eight-core workload](rank-8-workload.md)
-   and its [bisection with a CPU0 return deadline](rank-8-workload-bisect.md)
-4. [Rank 9: native USB device channel](rank-9-usb.md)
+1. Rank 6: returning thermal application ([record](rank-6-thermal-runbook-20261213.md); the image was deleted on 2026-12-13)
+2. [Rank 7: all-core first-task diagnostic](rank-7-first-task-20261213.md)
+3. [Rank 8: full returning eight-core workload](rank-8-workload-20261213.md)
+   and its [bisection with a CPU0 return deadline](rank-8-workload-bisect-20261213.md)
+4. [Rank 9: native USB device channel](rank-9-usb-20261213.md)
 
-[Qualifying the refrozen native image](refreeze-qualification.md) runs the
+[Qualifying the refrozen native image](refreeze-qualification-20261213.md) runs the
 pre-scheduler, first-task, task-switch and deadline-workload diagnostics on
 the image built from `bringup` at `d502f8ea`, in one fresh port 3-3 lifetime.
 

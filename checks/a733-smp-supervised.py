@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Focused supervised admission, exact boot entry, launcher and capture lifecycle.
+"""Focused supervised admission, exact boot entry, launcher and the admission record.
 
-No hardware access. Existing scheduler/coherence/USB instruction evidence remains
-separate; the new cases cover changed admission and completion behavior only.
+No hardware access. tools/check-a733-smp-supervised.py prepares the bundles; it launches nothing and captures
+nothing, so no host lifecycle is checked here.
 """
 import argparse
 import ctypes
@@ -15,9 +15,6 @@ import shutil
 import struct
 import subprocess
 import sys
-from contextlib import contextmanager
-from types import SimpleNamespace, ModuleType
-from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1]
 
 def module(name,path):
@@ -57,8 +54,7 @@ def main():
         dependencies={'launcher':['platform/a733-smp-supervised/launch.c','checks/a733-smp-supervised-launch.py'],
             'admission':['platform/a733-smp-supervised/admission.c'],
             'boot':['checks/a733-smp-cached.py','platform/a733-smp-supervised/boot.patch'],
-            'entry-records':['tools/check-a733-smp-supervised.py','tools/check-a733-smp-observe.py'],
-            'host':['tools/check-a733-smp-supervised.py','tools/check-a733-smp-observe.py','tools/check-a733-smp.py']}
+            'entry-records':['tools/check-a733-smp-supervised.py','tools/check-a733-smp-observe.py']}
         identity=hashlib.sha256(inspect.getsource(fn).encode()+''.join(inputs[str(ROOT/n)] for n in dependencies[name]).encode()).hexdigest()
         if name in state['steps']:
             assert state['steps'][name]['input_identity']==identity,'Completed step inputs changed: '+name
@@ -134,100 +130,6 @@ def main():
             outcomes.append({'case':name,'result':expected})
         return {'result':'pass','cases':outcomes,'limits':'Modeled architectural entry/readback; no physical coherence or all-core runtime claim.'}
     step('boot',boot)
-    def lifecycle():
-        prepared={'epoch':31,'generation':37,'lease':41,'build_id':build_id.hex()}
-        challenge=hashlib.sha256(b'supervised capture fixture').digest()
-        def frame(sequence,success=True):
-            payload=bytearray(512)
-            struct.pack_into('<QII8Q',payload,0,host.FRAME_MAGIC,1,512,0 if success else 1,31,37,41,
-                2000 if success else 0,900000 if success else 0,480001000,255 if success else 0)
-            payload[80:112]=challenge;payload[112:144]=build_id
-            if success:
-                for c in range(8):struct.pack_into('<5Q',payload,160+40*c,32,17+c,2+c,0,40 if not c else 0)
-            payload[480:]=hashlib.sha256(payload[:480]).digest()
-            return struct.pack('<4I',host.MESSAGE_MAGIC,sequence,0x80000031,512)+payload
-        capture=e/'capture';capture.mkdir(exist_ok=True);calls=[];record={'complete':False}
-        def exchange(packet,timeout):
-            calls.append(packet);return frame(len(calls),len(calls)==2)
-        host.capture(exchange,prepared,challenge,capture,record,lambda:None,100,now=lambda:1,pause=lambda _:None)
-        assert len(calls)==2 and record['scheduler_result']=='observed-success' and host.digest(capture/'observer-02.bin')==record['durable_result']['sha256']
-        # A USB failure or malformed result propagates immediately; no retry/recovery request.
-        for error in [OSError('CPU0 halt loses USB'),ValueError('malformed reply')]:
-            attempts=[]
-            def broken(packet,timeout):attempts.append(packet);raise error
-            try:host.capture(broken,prepared,challenge,e,{},lambda:None,100,now=lambda:1)
-            except type(error):pass
-            else:raise AssertionError('Transport failure suppressed')
-            assert len(attempts)==1
-        # Terminal session result is capture success, independent of ROM return.
-        events=[];record={'scheduler_result':'unobserved'}
-        saved_preload=host.base.preload
-        def preload(*args):prepared['_backup_hashes']={};events.append('preload')
-        host.base.preload=preload
-        def observe(started):events.append('capture');record['scheduler_result']='observed-success'
-        def transaction(*args,**kwargs):events.append(args);return '0'
-        try:host.launch_once(transaction,observe,e,prepared,e,record,lambda:None,lambda:events.append('review'))
-        finally:host.base.preload=saved_preload
-        assert record['complete'] and record['manual_reconnect_required'] and 'fresh_rom_response' not in record
-        assert sum(x==('exe','0x52000') for x in events)==1
-        retained=[]
-        host.retain_after_capture(record,lambda:retained.append('saved'),lambda:retained.append('quarantined'),lambda:retained.append('held'))
-        assert retained==['saved','quarantined','held']
-        try:host.launch_once(transaction,observe,e,prepared,e,record,lambda:None,lambda:None)
-        except ValueError:pass
-        else:raise AssertionError('Second attempt accepted')
-        # Exercise the shared operational transport without queue, review,
-        # recovery or admission records. The endpoint and discovery are modeled.
-        evidence=e/'shared-session';evidence.mkdir();(evidence/'prior.txt').write_text('preserve prior evidence')
-        port=e/'port';port.mkdir()
-        for name,text in [('bcdDevice','0101'),('product',host.PRODUCT),('serial',host.SERIAL)]:
-            (port/name).write_text(text)
-        initial=Path('/dev/bus/usb/003/051');native=Path('/dev/bus/usb/003/052');held=[];requests=[];memory={}
-        @contextmanager
-        def lock():
-            held.append(True)
-            try:yield initial
-            finally:held.pop()
-        @contextmanager
-        def enumeration(*args):yield
-        access=SimpleNamespace(board_lock=lock,require_session=lambda n:None,require_rom=lambda n:None,
-            identity=lambda n:[1,2,3,4,51 if n==initial else 52],target=lambda n:port,
-            session_node=lambda config:native,quarantine_instance=lambda *a:None)
-        def fel(command,**kwargs):
-            assert held
-            parts=command[3:];requests.append(parts)
-            if parts[0]=='version':return SimpleNamespace(returncode=0,stdout='soc=00001903(A733)',stderr='')
-            if parts[0]=='readl':return SimpleNamespace(returncode=0,stdout='0',stderr='')
-            if parts[0]!='exe':
-                while parts:
-                    op,address=parts[:2];parts=parts[2:]
-                    if op=='read':
-                        size=int(parts[0]);Path(parts[1]).write_bytes(memory.get(address,bytes(size)));parts=parts[2:]
-                    elif op=='write':memory[address]=Path(parts[0]).read_bytes();parts=parts[1:]
-                    else:raise AssertionError(op)
-            return SimpleNamespace(returncode=0,stdout='',stderr='')
-        device=SimpleNamespace(bcdDevice=0x0101,set_configuration=lambda value:None)
-        usb=ModuleType('usb');core=ModuleType('usb.core');usb.core=core;core.find=lambda **kwargs:device
-        guard=SimpleNamespace(check_health=lambda:None,reenumeration=enumeration,__file__=str(ROOT/'tools/usb_guard.py'))
-        def preload_session(*args):prepared['_backup_hashes']={}
-        def capture_device(device,same,deadline,record,save):same();record['scheduler_result']='observed-success';save()
-        def retain_session(record,save,quarantine):
-            assert held and record['complete'];save();quarantine()
-        session_args=SimpleNamespace(fel=e/'unreviewed-fel',evidence=evidence)
-        # The FEL bytes are not a release credential; this fake uses no file.
-        with patch.object(host,'module',lambda *a:access),patch.dict(sys.modules,{'usb_guard':guard,'usb':usb,'usb.core':core}), \
-             patch.object(host.base,'preload',preload_session),patch.object(host.base.subprocess,'run',fel), \
-             patch.object(host.os,'access',lambda *a:True),patch.object(host,'finish_after_observation',retain_session), \
-             patch.object(host.base,'stop_after_failure',lambda record,save,quarantine,error:(_ for _ in ()).throw(error)):
-            assert host.run_session(session_args,bundle,prepared,lambda:None,lambda identity,port:None,capture_device,
-                product=host.PRODUCT,serial=host.SERIAL,bcd_device=0x0101,capture_seconds=19,result_key='scheduler_result')==0
-        assert not held and (evidence/'prior.txt').read_text()=='preserve prior evidence'
-        assert session_args.evidence.parent==evidence and sum(x[0]=='exe' for x in requests)==1
-        saved=json.loads((session_args.evidence/'session.json').read_text())
-        assert saved['complete'] and 'claim' not in saved and 'owner' not in saved
-        return {'result':'pass','cases':6,'without_process_records':True,
-                'limits':'Host lifecycle uses modeled I/O; no physical USB qualification.'}
-    step('host',lifecycle)
     def entry_records():
         identity=[1,2,3,4,5];port='fixture-port'
         host.validate_admission({'reservation':43},image_hash,identity,port)
@@ -238,18 +140,17 @@ def main():
             changed=dict(value);changed[field]=replacement
             try:host.validate_admission(changed,image_hash,identity,port)
             except ValueError:failures.append(field)
-            else:raise AssertionError('Invalid native session accepted: '+field)
+            else:raise AssertionError('Invalid admission record accepted: '+field)
         return {'result':'pass','refusals':failures,'without_process_records':True,
-                'limits':'Native session validation only; no physical qualification.'}
+                'limits':'Admission record validation only; no physical qualification.'}
     step('entry-records',entry_records)
     def ref(path):return {'path':str(path.resolve()),'sha256':host.digest(path)}
     preserved={}
-    for name,path in [('host_tool',Path(host.__file__)),('base_host_tool',Path(host.base.__file__)),
-                      ('observer_host_tool',Path(host.observer.__file__))]:
+    for name,path in [('host_tool',Path(host.__file__)),('base_host_tool',Path(host.base.__file__))]:
         destination=e/(name+'.py');shutil.copy2(path,destination);preserved[name]=ref(destination)
-    state['result']='PASS: supervised admission, linked boot, launcher and host lifecycle';save()
+    state['result']='PASS: supervised admission, linked boot, launcher and admission record';save()
     host.save_json(e/'software.json',{'schema':'a733-smp-supervised-software-v1','physical_access':False,
-        'admission_cases':True,'launcher_cases':True,'host_lifecycle':True,
+        'admission_cases':True,'launcher_cases':True,
         'image':ref(image),'launcher':ref(bundle/'launch.bin'),**preserved,'evidence':[ref(state_path)]})
     print(state['result'])
 

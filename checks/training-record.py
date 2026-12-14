@@ -4,12 +4,11 @@
 A 64 MiB zero image gets slots A and B and a training-record unit from
 tools/boot-slots.py allocate. A record built by tools/training-record.py
 must parse back unchanged and refuse a changed header or payload. Its plan
-must reach tools/storage-update.py plan as two sessions inside the unit,
-payload before header; applying both to a copy of the image yields the
-record, applying only the payload leaves no valid header, and an
-invalidation plan clears it. The allocation refuses a unit that overlaps a
-slot, and the planner refuses a record write outside the unit or without
-one. No command opens a device.
+holds two writes inside the unit, payload before header; applying both to a
+copy of the image yields the record, applying
+only the payload leaves no valid header, and an invalidation plan clears it.
+The allocation refuses a unit that overlaps a slot. No command opens a
+device.
 """
 import argparse
 import importlib.util
@@ -18,7 +17,6 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-from sd_status_fixture import backup_status
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "tools/training-record.py"
@@ -47,11 +45,17 @@ def refused(action, text):
     raise AssertionError("not refused: " + text)
 
 
-def apply_sessions(image, plan_dir, plan, only=None):
+def apply_plan(image, plan_dir, stop_after=None):
+    """Write the plan's writes in order, as a card writer does, up to and including stop_after."""
+    written = []
     with image.open("r+b") as handle:
-        for session in plan["sessions"][:only]:
-            handle.seek(session["first"] * 512)
-            handle.write((plan_dir / session["candidate"]).read_bytes())
+        for write in json.loads((plan_dir / "plan.json").read_text())["writes"]:
+            handle.seek(write["first_sector"] * 512)
+            handle.write((plan_dir / write["file"]).read_bytes())
+            written.append(write["name"])
+            if write["name"] == stop_after:
+                break
+    return written
 
 
 def read_record(image):
@@ -67,7 +71,6 @@ def main():
     out = args.output
     out.mkdir(parents=True, exist_ok=False)
     record_tool = module("training_record", TOOL)
-    update = module("storage_update", ROOT / "tools/storage-update.py")
 
     spec = {"generation": 3, "chip_id": [0x11, 0x22, 0x33, 0x44], "boot0_checksum": 0x2fce7bb3,
             "set_index": 5, "strap_crc": 0x1234abcd, "temperature_mc": 31500, "temperature_limit_mc": 15000,
@@ -111,51 +114,29 @@ def main():
     assert [w["name"] for w in plan["writes"]] == ["record-payload", "record-header"]
     assert plan["writes"][0]["first_sector"] == UNIT + 1 and plan["writes"][1]["first_sector"] == UNIT
 
-    card = {"kind": 1, "host": 0, "cid": [1, 2, 3, 4], "sectors": SECTORS,
-            "target": {"port": "3-3", "sysfs": "/fixture"}}
-    status = backup_status(card, 6, 1024)
-    def convert(plan_path, allocation_path, source, dest):
-        return update.plan(plan_path, allocation_path, source, card, dest, sd_status_report=status)
-    sessions = convert(out / "record-plan/plan.json", out / "allocation.json", image, out / "update")
-    assert [s["name"] for s in sessions["sessions"]] == ["record-payload", "record-header"]
-    assert all(s["region"] == "training-record" for s in sessions["sessions"])
-    refused(lambda: convert(out / "record-plan/plan.json", out / "plain.json", image, out / "no-unit"),
-            "Boot-slot plan was made with another allocation")
-
-    forged_dir = out / "forged"
-    shutil.copytree(out / "record-plan", forged_dir)
-    forged = json.loads((forged_dir / "plan.json").read_text())
-    forged["writes"][1]["first_sector"] = UNIT - 1
-    (forged_dir / "plan.json").write_text(json.dumps(forged))
-    refused(lambda: convert(forged_dir / "plan.json", out / "allocation.json", image, out / "forged-update"),
-            "leaves the SunstoneOS training-record region")
-    unallocated_dir = out / "unallocated"
-    shutil.copytree(out / "record-plan", unallocated_dir)
-    unallocated = json.loads((unallocated_dir / "plan.json").read_text())
-    unallocated["allocation_sha256"] = update.tool_module("boot_slots", "boot-slots.py").sha(
-        (out / "plain.json").read_bytes())
-    (unallocated_dir / "plan.json").write_text(json.dumps(unallocated))
-    refused(lambda: convert(unallocated_dir / "plan.json", out / "plain.json", image, out / "unallocated-update"),
-            "without a training-record allocation")
+    assert all(UNIT <= w["first_sector"] and w["first_sector"] + w["sectors"] <= UNIT + 49 for w in plan["writes"])
 
     interrupted = out / "interrupted.img"
     shutil.copyfile(image, interrupted)
-    apply_sessions(interrupted, out / "update", sessions, only=1)
+    assert apply_plan(interrupted, out / "record-plan", stop_after="record-payload") == ["record-payload"]
     refused(lambda: record_tool.parse(read_record(interrupted)), "Header CRC mismatch")
     complete = out / "complete.img"
     shutil.copyfile(image, complete)
-    apply_sessions(complete, out / "update", sessions)
+    assert apply_plan(complete, out / "record-plan") == ["record-payload", "record-header"]
     assert {key: record_tool.parse(read_record(complete))[key] for key in spec} == spec
 
     invalidated = run(TOOL, "invalidate", "--allocation", out / "allocation.json", "--card-image", complete,
                       "--output", out / "invalidate-plan")
     assert invalidated.returncode == 0, invalidated.stderr
-    clear = convert(out / "invalidate-plan/plan.json", out / "allocation.json", complete, out / "clear")
-    assert [s["name"] for s in clear["sessions"]] == ["record-invalidate"]
-    apply_sessions(complete, out / "clear", clear)
+    clear = json.loads((out / "invalidate-plan/plan.json").read_text())
+    assert [w["name"] for w in clear["writes"]] == ["record-invalidate"]
+    apply_plan(complete, out / "invalidate-plan")
     refused(lambda: record_tool.parse(read_record(complete)), "Header CRC mismatch")
-    print("PASS: record round trip and CRC refusals; payload-then-header sessions inside the unit; "
-          "interrupted and invalidated records refuse; overlapping, missing and outside writes refused")
+    missing = run(TOOL, "plan", "--record", out / "record.bin", "--allocation", out / "plain.json",
+                  "--card-image", image, "--output", out / "no-unit")
+    assert missing.returncode != 0, "a record plan without a training-record unit was written"
+    print("PASS: record round trip and CRC refusals; payload-then-header writes inside the unit; "
+          "interrupted and invalidated records refuse; an overlapping or missing unit refused")
 
 
 if __name__ == "__main__":

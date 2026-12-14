@@ -29,7 +29,7 @@ import shlex
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-# EL3 entry point: the monitor boot, which admits the contract and enables the MMU.
+# EL3 entry point: the monitor boot, which admits the launch contract and enables the MMU.
 EL3_ROOTS = ('a733_smp_boot',)
 # Where EL3 hands over to code that runs at EL1 with the MMU on; the walk from the roots stops there.
 EL1_ENTRIES = {'a733_cached_el1', 'a733_cached_enter_el1', 'a733_smp_primary_el1', 'a733_smp_pre_scheduler',
@@ -202,7 +202,8 @@ def main():
     assert not reached, '\n'.join(reached[:20])
     # Mutation: the contract admission, which runs at EL3, listed as relaxed.
     changed = dict(classes, relaxed=classes['relaxed'] + [r'/apps/os/admission\.c$'])
-    assert any('a733_smp_contract_refusal' in line for line in el3_problems(graph, changed)), \
+    assert any(line.startswith('a733_smp_contract_valid ') or 'a733_smp_contract_refusal' in line
+               for line in el3_problems(graph, changed)), \
         'a relaxed unit reachable from EL3 passed the check'
     mutants.append({'mutation': 'listed apps/os/admission.c, which the EL3 boot calls, as relaxed', 'refused': True})
     (args.output / 'result.json').write_text(json.dumps({'counts': count, 'mutations': mutants}, indent=1))

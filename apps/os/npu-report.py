@@ -3,8 +3,7 @@
 
 USB0 operation 6 of an OS image answers with the 104-byte report of
 apps/os/npu.h and no frame header. This module opens no device;
-tools/check-a733-os-supervised.py requests the report once after its capture
-for an image whose link check records the NPU profile.
+apps/os/cpu-return-host.py decodes the report with it.
 
 classify() keeps the outcomes apart:
 

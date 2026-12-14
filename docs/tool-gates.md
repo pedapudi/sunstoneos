@@ -35,7 +35,6 @@ SD profile 3 requires `--allow-sd-1v8` when preparing inputs and when launching 
 | [tools/usb-access.py](../tools/usb-access.py) | Grants and revokes access to the single attached FEL device; refuses to choose among several. |
 | [tools/fat32_image.py](../tools/fat32_image.py) | Builds the FAT32 bench volume that carries a run's inputs, Wi-Fi network and radio firmware ([The bench volume](board-runner.md#the-bench-volume)). |
 | [tools/board_usb_power.py](../tools/board_usb_power.py) | Observes and recovers the VBUS enable on PL8 (TYPEC24). |
-| [tools/storage-update.py](../tools/storage-update.py) | Preserve card bytes and prepare bounded native updates. |
 | [tools/host_space.py](../tools/host_space.py), [tools/host_priority.py](../tools/host_priority.py) | Keep the gate, the landing and the board runner off `/tmp`, refuse to start where space is short, and set the scheduling priority of host processes that share the machine with the runner. |
 | [tools/integration-gate.py](../tools/integration-gate.py) | Runs explicitly selected builds and checks; never launches a board. See [validation](validation.md#select-the-integration-gate-explicitly). |
 | [tools/land.py](../tools/land.py) | Merges a worker branch into `main`, runs the gate and the validators, fast-forwards and pushes. |

@@ -11,7 +11,7 @@ quiesced and the monitor returned to a responsive ROM
 [usb-session-takeover.jsonl](../evidence/usb-session-takeover.jsonl)). The
 detach interval timed from the first clear SoftConn read and the admission mask
 without LSDEV and FSDEV are carried by `rank-9-usb-v4`, which has not run on a
-board ([rank 9 runbook](../board-runbooks/rank-9-usb.md)).
+board ([rank 9 runbook](../history/rank-9-usb-20261213.md)).
 
 When the native USB returning image starts, the boot ROM's recovery-mode (FEL)
 driver still owns USB0: the controller is enumerated by the host, in device

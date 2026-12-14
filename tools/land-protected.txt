@@ -19,7 +19,6 @@ tools/board_usb_power.py
 # Direct USB access and USB power switching.
 tools/usb-access.py
 tools/usb_guard.py
-tools/usb_power*
 # The host side of the normal-return application sets the CPU rails before a run.
 apps/os/cpu-return-host.py
 
@@ -50,7 +49,6 @@ include/a733_power_domain*.h
 # GPU clock, operating points, supply and performance control.
 drivers/gpu/a733_gpu_power.c
 drivers/gpu/a733_gpu_performance.c
-drivers/gpu/a733_gpu_clock_parent.c
 drivers/gpu/pvr_gpu_clock.c
 drivers/clock/a733_media_clock*.c
 include/a733_gpu_opp.h
@@ -64,7 +62,7 @@ include/a733_npu_startup.h
 include/a733_display_pll.h
 drivers/dram/a733_dram.c
 
-# Storage write paths: the card write driver, the update service and the tools that write cards.
+# Storage write paths: the card write driver, the update service and the tools that plan card writes.
 drivers/storage/sunxi_mmc.c
 drivers/storage/a733_mmc_platform*.c
 drivers/storage/a733_storage_update.c
@@ -72,18 +70,15 @@ drivers/storage/storage_update_usb.c
 include/sunxi_mmc.h
 include/a733_mmc_platform*.h
 include/a733_storage_update*.h
-tools/storage-update.py
 tools/prepare-microsd-boot.py
 tools/prepare-card-ddr.py
 tools/boot-slots.py
 
-# The grants that decide which services run and which CPU clock and rail writes a session may request: the session
-# decode, the admission checks, the granted set and its cache, the service declaration, the CPU clock owner, the host tool that reads the device bits and decides from the linked symbols whether an application uses the NPU
-# (tools/sunstone_abi.py), and the image's service, supervision and interrupt tables (apps/os/image-tables.c).
+# What the OS admits and which services it starts, and the CPU clock writes it may make: the contract admission, the
+# service table, the CPU clock owner, the host tool that decides from the linked symbols whether an application uses the
+# NPU (tools/sunstone_abi.py), and the image's service, supervision and interrupt tables (apps/os/image-tables.c).
 apps/os/cpu.c
 apps/os/admission.c
-apps/os/session.c
-apps/os/grants.c
 apps/os/os-services.h
 tools/sunstone_abi.py
 apps/os/image-tables.c

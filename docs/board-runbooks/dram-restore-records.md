@@ -3,8 +3,8 @@
 Status: **the restore-by-SID default passed twice on port 3-1 on 2026-10-31.**
 The quick checks took 34.116 and 34.117 ms, with 879 PHY writes, 12,288 MiB
 reported and `clock_point_result: 0`. Evidence is under
-`~/.cache/sunstoneos/evidence/dram-default-board-1031/` in
-`3-1-203259/session.json` and `3-1-204839/session.json`.
+`~/.cache/sunstoneos/evidence/dram-default-board-1031/`, in the run records
+of `3-1-203259/` and `3-1-204839/`.
 Explicit builds and records also passed on both boards
 ([first restore test](dram-restore-test-1.md)). Full memory and temperature
 qualification remain outstanding.
@@ -42,11 +42,12 @@ holds the same four words.
 
 Exit status 3 always leaves trained DRAM, so the next image can run. Every
 pass ends with `DDR evidence for the next image: DIR`. After a fallback
-through WDT0 that is `EVIDENCE/fallback`, whose `session.json` describes the
-new USB instance and its full training; the top-level `session.json`
+through WDT0 that is `EVIDENCE/fallback`, whose `run.json` describes the
+new USB instance and its full training; the top-level `run.json`
 describes the failed restore on the old instance. Pass the printed
-directory as `--ddr-evidence` to later runners.
-`session.json` in the evidence directory records `mode`
+directory as `--ddr-evidence` to later runners. (Runs before 2026-12-13
+named this record `session.json`.)
+`run.json` in the evidence directory records `mode`
 (`restore-by-sid`), `record_path`, `outcome` (`restored`,
 `fallback-full-training` or `full-training-without-restore`) and, when
 no restore ran, `restore_skipped`.
@@ -103,8 +104,8 @@ lifetime of the board.
 The restore set (`restore-set-v5.json`) lists which registers a record holds.
 `~/.cache/sunstoneos/evidence/dram-restore-v6-1208/restore-set-v6.json` keeps v5's register
 profile unchanged and lists only the ten captures whose directories still exist; the cleanup of
-2026-12-08 deleted the p0 captures of sessions 27, 31, 33, 34 and 35. The records built from
-sessions 27 (port 3-3) and 35 (port 3-1) survive as bytes in `records/` beside it, with their hashes
+2026-12-08 deleted the p0 captures of runs 27, 31, 33, 34 and 35 (directories
+`board-session-20261025-N`). The records built from runs 27 (port 3-3) and 35 (port 3-1) survive as bytes in `records/` beside it, with their hashes
 in `records.json`. The loader pins the profile (`PROFILE_SHA256`), so either set is accepted.
 It was derived from twenty captures of the two current boards
 ([design](../designs/dram-training-restore.md#the-restore-set-comes-from-three-kinds-of-capture)),
@@ -113,12 +114,14 @@ own P-state-0-only and initialization-only captures, a new restore set, and
 a new helper build and review before it can restore; until then it trains
 fully.
 
-To capture or recapture a current board, with the variables of
-[the runbook README](README.md#names-used-in-every-runbook):
+To capture or recapture a current board:
 
 ```sh
+PORT=3-1      # or 3-3
+PY=~/.cache/sunstoneos/venv/bin/python
+FEL=~/.cache/sunstoneos/build/sunxi-a733/sunxi-fel
 C=~/.cache/sunstoneos/evidence/dram-training-capture-v5-20261025/port-$PORT
-S=<a new session directory>
+S=<a new evidence directory>
 T="<temperature note: room temperature, minutes since power-on, load or heating>"
 $PY tools/prepare-ddr.py --variant pstate0 --output ~/.cache/sunstoneos/build/a733-ddr-pstate0
 ```
