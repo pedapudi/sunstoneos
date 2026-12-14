@@ -509,12 +509,14 @@ static int usb_return_poll(uint64_t deadline)
     result=a733_typec_native_stop_result(&board.typec);
     if(result<0)return usb_stop_fault(0x804,2);
     /* The Type-C provider's and power task's stop flags (bits 1:0 and 3:2), the provider's state (8:4), the native
-     * stop phase (12:9), the TWI bus state (16:13), whether the provider began its shutdown (17) and was revoked (18):
-     * which task has not finished its stop, and whether a bus transfer holds it. */
+     * stop phase (12:9), the TWI bus state (16:13), whether the provider began its shutdown (17) and was revoked (18),
+     * its MEASURE step (20:19), I2C transaction (21) and entered flag (22): which task has not finished its stop, and
+     * where the provider stands in it. */
     if(!result)return usb_return_waits(6,(atomic_load_explicit(&board.typec.provider_stopped,memory_order_acquire)&3u)|
         (atomic_load_explicit(&board.typec.power_stopped,memory_order_acquire)&3u)<<2|((unsigned)board.typec.provider.state&31u)<<4|
         (board.typec.stop_phase&15u)<<9|((unsigned)board.typec.bus.state&15u)<<13|!!board.typec.provider.shutdown_attempted<<17|
-        !!atomic_load_explicit(&board.typec.provider.revoked,memory_order_acquire)<<18);
+        !!atomic_load_explicit(&board.typec.provider.revoked,memory_order_acquire)<<18|(board.typec.provider.measuring&3u)<<19|
+        !!board.typec.provider.transaction<<21|!!atomic_load_explicit(&board.typec.provider.entered,memory_order_acquire)<<22);
     os_quiesce_complete(&usb_quiesce);return 1;
 }
 static void usb_return_wait(uint64_t deadline)

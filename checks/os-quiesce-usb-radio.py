@@ -33,7 +33,7 @@ static struct {
  struct {unsigned core_started,stop_phase; struct {unsigned marker;} core; struct {unsigned stop_phase; uint32_t fault_order;} platform;} host;
  /* The Type-C stop's progress words that the USB stop's step-6 wait reports (apps/os/client.c usb_return_poll). */
  struct {unsigned marker; uint32_t fault_order; atomic_uint provider_stopped,power_stopped; unsigned stop_phase;
-   struct {unsigned state,shutdown_attempted; atomic_uint revoked;} provider; struct {unsigned state;} bus;} typec;
+   struct {unsigned state,shutdown_attempted,measuring,transaction; atomic_uint revoked,entered;} provider; struct {unsigned state;} bus;} typec;
 } board;
 #ifndef SUNSTONE_CRUMB_FAIL_BOARD
 #define SUNSTONE_CRUMB_FAIL_BOARD 1u
