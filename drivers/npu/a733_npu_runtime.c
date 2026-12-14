@@ -964,8 +964,7 @@ static int load_work(struct npu_runtime *rt)
  * Output preparation must stay clean and invalidate: the OS NPU client
  * (apps/os/npu-client.c) writes a fill pattern to the outputs before SUBMIT
  * and detects a job that writes nothing by the bytes that keep it. An
- * invalidate alone would discard that pattern and expose stale memory.
- * checks/npu-session-runtime.c requires the whole output span flushed. */
+ * invalidate alone would discard that pattern and expose stale memory. */
 static void prepare_work(struct npu_runtime *rt, struct npu_runtime_slot *s);
 static void prepare_step(struct npu_runtime *rt, struct npu_runtime_slot *s)
 {
