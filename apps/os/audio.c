@@ -95,8 +95,11 @@ static struct os_audio_state {
  * and stream indices in audio, which the application's tables exclude. */
 enum { CAPTURE_EMPTY,CAPTURE_FILL,CAPTURE_OPEN,CAPTURE_READY,CAPTURE_REFUSED };
 enum { MILE_BOOT,MILE_POOL_READY,MILE_CONFIGURED,MILE_ACTIVE,MILE_PERIOD,MILE_STOPPED };
+/* The application's side of a capture: ss_capture_open and ss_capture run in the application's task and read only this
+ * record, never the stream state, which is in the owner's private ledger pages. */
 static struct {
     atomic_uint open,request,done;
+    atomic_uint failed;  /* The stream failed (fail_with): an open or read waits no longer. */
     atomic_uint rate_channels;
     _Atomic uint64_t frame_bounds;
     _Atomic(TaskHandle_t) waiter;
@@ -145,6 +148,7 @@ static void fail_with(unsigned stage,unsigned cause,uint32_t detail,const void *
     const unsigned milestone=atomic_load_explicit(&audio->capture_milestone,memory_order_acquire);
     const uint32_t site=SUNSTONE_CRUMB_FAIL_BOARD<<12|(0xa20u|stage)|cause<<16|milestone<<19;
     atomic_store_explicit(&audio->failed,1,memory_order_release);
+    atomic_store_explicit(&capture_app.failed,1,memory_order_release);
     if(!os_quiesce_fault(&audio_quiesce,site,detail,where)){
         /* The stream never came up (the audio PLL did not lock, a pin is another owner's): the open fails and the
          * board runs on. The owner parks with the leases it holds. */
@@ -649,10 +653,10 @@ static int capture_step(void)
 /* The open's wait ends when the owner answered it or the stream failed. */
 static int capture_open_done(void)
 {return atomic_load_explicit(&capture_app.open,memory_order_acquire)>=CAPTURE_READY||
-    atomic_load_explicit(&audio->failed,memory_order_acquire);}
+    atomic_load_explicit(&capture_app.failed,memory_order_acquire);}
 int os_audio_capture_open(const struct ss_audio_format *f,uint8_t *pcm,size_t capacity)
 {
-    if(!capture_task||!audio||atomic_load_explicit(&audio->failed,memory_order_acquire)||f->bits!=16||!pcm||!capacity)return -1;
+    if(!capture_task||atomic_load_explicit(&capture_app.failed,memory_order_acquire)||f->bits!=16||!pcm||!capacity)return -1;
     unsigned empty=CAPTURE_EMPTY;
     if(!atomic_compare_exchange_strong_explicit(&capture_app.open,&empty,CAPTURE_FILL,
         memory_order_acq_rel,memory_order_acquire))return -1;
@@ -670,7 +674,7 @@ int os_audio_capture_open(const struct ss_audio_format *f,uint8_t *pcm,size_t ca
         if(os_application_wait_unless(OS_NO_DEADLINE_US,capture_open_done)==SUNSTONE_DEADLINE_ERROR)break;
     unsigned state=atomic_load_explicit(&capture_app.open,memory_order_acquire);
     /* A refused format, or a stream that failed (its task is parked and reads the request no more), frees the slot. */
-    if(state==CAPTURE_REFUSED||(state!=CAPTURE_READY&&atomic_load_explicit(&audio->failed,memory_order_acquire)))
+    if(state==CAPTURE_REFUSED||(state!=CAPTURE_READY&&atomic_load_explicit(&capture_app.failed,memory_order_acquire)))
         atomic_store_explicit(&capture_app.open,CAPTURE_EMPTY,memory_order_release);
     return state==CAPTURE_READY?1:-1;
 }
