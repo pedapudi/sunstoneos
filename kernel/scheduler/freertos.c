@@ -1306,7 +1306,8 @@ static void ssKernelControlDrain(void);
 static inline void ssKernelPullServe(unsigned);
 static uint64_t ssKernelPullTargets(struct ssKernelCPU *, unsigned);
 static inline void ssKernelPullIdle(unsigned, bool);
-static void ssKernelCommandsFinish(bool);
+static void ssKernelCommandsFinish(void);
+static void ssKernelCommandsRelease(void);
 static void ssKernelWait(unsigned, uint64_t, uint64_t);
 static void ssKernelCommandsDetach(void);
 /* Object publications retain waiter references until the outer metadata lock
@@ -1341,7 +1342,7 @@ static void ssKernelFlush(void)
 {
     struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
     if (ssKernelHolds(cpu)) return;
-    ssKernelCommandsFinish(false);
+    ssKernelCommandsRelease();
     /* Only this CPU sets its publication bits, for slots it has already seen; read the count once. */
     const unsigned words = SS_OWNER_WORDS;
     for (unsigned w = 0; w < words; ++w) {
@@ -1400,7 +1401,7 @@ static BaseType_t ssKernelLockExitTail(unsigned c, struct ssKernelCPU *cpu, UBas
         !cpu->preempt && !ssKernelHolds(cpu))
         ssKernelTimerRequest(c, cpu);
     portCLEAR_INTERRUPT_MASK(irq);
-    ssKernelCommandsFinish(true);
+    ssKernelCommandsFinish();
     if (will_yield) portYIELD();
     return yield ? pdTRUE : pdFALSE;
 }
@@ -4293,17 +4294,13 @@ static void ssKernelCommandsDetach(void)
         }
     }
 }
-static void ssKernelCommandsFinish(bool can_wait)
+/* An IRQ flush releases ISR and self records only: it cannot consume task obligations or wait for a task's resources
+ * to be destroyed, so it is a function of its own, and an interrupt handler reaches no destructor through it. */
+static void ssKernelCommandsRelease(void)
 {
     UBaseType_t irq = portSET_INTERRUPT_MASK();
     struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
-    if (cpu->control_draining || cpu->preempt || ssKernelHolds(cpu)) {
-        portCLEAR_INTERRUPT_MASK(irq);
-        return;
-    }
-    if (!can_wait) {
-        /* IRQ flush may release ISR/self records, but cannot consume task
-         * obligations or wait for runtime resource destruction. */
+    if (!(cpu->control_draining || cpu->preempt || ssKernelHolds(cpu))) {
         /* Most flushes have no pending obligation; visit set bits only. */
         for (unsigned w = 0; w < SS_OWNER_WORDS; ++w) {
             uint64_t bits = cpu->command_pending[w];
@@ -4319,6 +4316,14 @@ static void ssKernelCommandsFinish(bool can_wait)
                 ss_kernel_handle_put(&pin);
             }
         }
+    }
+    portCLEAR_INTERRUPT_MASK(irq);
+}
+static void ssKernelCommandsFinish(void)
+{
+    UBaseType_t irq = portSET_INTERRUPT_MASK();
+    struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
+    if (cpu->control_draining || cpu->preempt || ssKernelHolds(cpu)) {
         portCLEAR_INTERRUPT_MASK(irq);
         return;
     }
