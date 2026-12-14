@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.24)
 project(sunstoneos LANGUAGES C ASM)
+# Every link command names its objects in CMakeFiles/TARGET.dir/link.txt, which the mutant and closure checks read and
+# relink. CMake otherwise moves the objects into a response file once a command passes its length limit (about 32 KB),
+# as the OS image's link does now that every image links every service; the host's argument limit is 2 MB.
+foreach(language C CXX ASM)
+  set(CMAKE_${language}_USE_RESPONSE_FILE_FOR_OBJECTS OFF)
+endforeach()
 set(SUNSTONE_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
 include(cmake/irq-fp.cmake)
 include(cmake/service-mask.cmake)
