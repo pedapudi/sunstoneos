@@ -96,11 +96,8 @@ def routing(out):
 
 
 def offline(out):
-    source = json.loads((dev.EVIDENCE/'sol-resume-20261031/port-3-3/cpu-thermal-state/session.json').read_text())
-    words = {}
-    for t in source['transactions']:
-        c=t['command'];addresses=[int(c[i+1],16) for i,x in enumerate(c) if x=='readl']
-        words.update({hex(a):int(v,16) for a,v in zip(addresses,t['stdout'].split())})
+    words = board.images.offline_words()
+    assert words, 'The state check needs recorded board words.'
     captured=out/'captured.json';captured.write_text(json.dumps({'words':words}))
     with patch.object(board, 'Live', side_effect=AssertionError('Offline preparation touched USB')), contextlib.redirect_stdout(io.StringIO()):
         assert board.development(['cpu-return','--image',str(IMAGE),'--state',str(captured),
@@ -119,7 +116,7 @@ def offline(out):
         assert 'CPU-L PLL/mux' in str(error)
     else:
         raise AssertionError('Unsafe captured state admitted')
-    passed('real-typed-session-preparation-and-unsafe-clock-refusal-stay-offline')
+    passed('real-preparation-and-unsafe-clock-refusal-stay-offline')
 
 
 def npu_cases(out):

@@ -95,14 +95,14 @@ def main(argv=None):
     spec=importlib.util.spec_from_file_location('kernel_return',ROOT/'tools/check-a733-kernel.py')
     kernel=importlib.util.module_from_spec(spec);spec.loader.exec_module(kernel)
     kernel.main(argv,observe=lambda *values:observe(*values,expected_generation=generation))
-    session=args.evidence/'session.json';record=json.loads(session.read_text())
+    run=args.evidence/'run.json';record=json.loads(run.read_text())
     # Kernel completion establishes a different, responsive ROM instance. The
     # old native handles now refer to detached instances; cleanup cannot send
     # SET_INTERFACE into the native session.
     for device in _retained_devices:usb.util.dispose_resources(device)
     _retained_devices.clear()
     success=functional_result(record,(args.evidence/'kernel.log').read_text(),generation)
-    session.write_text(json.dumps(record,indent=2)+'\n')
+    run.write_text(json.dumps(record,indent=2)+'\n')
     if not success:raise SystemExit('USB observation incomplete; inspect the returned operation outcome.')
     print('PASS native USB complete OUT/IN observation, quiescence and responsive ROM return.')
 if __name__=='__main__':main(sys.argv[1:])

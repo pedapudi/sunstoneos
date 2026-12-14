@@ -120,27 +120,16 @@ def offline_words(path=None):
     """Board words that stand in for a live read when a submission is checked without the board.
 
     The state check (tools/board_state.py state_check) and the NPU entry check read them; an offline check validates
-    their consistency, not their liveness. The base is the CPU thermal capture of the evidence
-    cache; the recorded words (record_board_words, refreshed by the runner from every completed run that read them) are
-    laid over it. Returns None when neither is on this machine."""
+    their consistency, not their liveness. They are the recorded words (record_board_words, refreshed by the runner from
+    every completed run that read them, and seeded from the finished runs of this machine's queue when none are
+    recorded). Returns None when none are on this machine."""
     path = path or board_words_path()
     if not path.is_file():
         seed_board_words(path=path)
-    capture = CACHE/'evidence/sol-resume-20261031/port-3-3/cpu-thermal-state/session.json'
-    words = None
-    if capture.is_file():
-        words = {}
-        for transaction in json.loads(capture.read_text())['transactions']:
-            command = transaction['command']
-            addresses = [int(command[i+1], 16) for i, item in enumerate(command) if item == 'readl']
-            words.update({hex(a): int(v, 16) for a, v in zip(addresses, transaction['stdout'].split())})
     try:
-        recorded = json.loads(path.read_text())['words']
+        return json.loads(path.read_text())['words'] or None
     except (OSError, ValueError, KeyError):
-        recorded = None
-    if recorded:
-        words = {**(words or {}), **recorded}
-    return words
+        return None
 
 
 def sha(path):
@@ -173,7 +162,7 @@ def radio_record_admission(image, names, decoder=None):
     version = struct.unpack('<I', symbol_bytes(image, 'os_radio_result_version'))[0] \
         if 'os_radio_result_version' in names else 2
     require(version in decoder.VERSIONS,
-            'The image writes radio result record version %d; its session decoder decodes versions %s.'
+            'The image writes radio result record version %d; the runner\'s decoder decodes versions %s.'
             % (version, ', '.join(str(v) for v in decoder.VERSIONS)))
     return version
 
@@ -241,7 +230,7 @@ def enters_image(args):
     """Whether the run enters the image. Every run does except a boot-once run that stops in the card's stage 2
     (--boot-once-measure): the runner then checks only what that run uses, the image's identity against the slot
     manifest, and skips the checks that serve entering it: the result record (inspect), the upload plan and the host
-    pre-flight of its session (board.py check_image and preflight_record)."""
+    pre-flight (board.py check_image)."""
     return not getattr(args, 'boot_once_measure', None)
 
 
@@ -363,7 +352,7 @@ def policy(info, args):
             '--radio-stage-limit applies only to an image with the radio result channel.')
     if 'os_radio_result_descriptor' in (info.get('symbols') or {}):
         decoder_tree = args.host_tree if getattr(args, 'session_revision', None) else ROOT
-        radio_record_admission(args.image, info['symbols'], load('radio_session_decoder', decoder_tree/'tools/radio_result.py'))
+        radio_record_admission(args.image, info['symbols'], load('radio_record_decoder', decoder_tree/'tools/radio_result.py'))
     if 'usb_vbus_probe_profile' in info.get('symbols', {}):
         require(approved and args.port == '3-1', 'PL8 VBUS probe requires coordinator approval on port 3-1.')
     if info.get('usb_class'):

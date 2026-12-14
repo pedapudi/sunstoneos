@@ -286,7 +286,7 @@ def queue_cases(wifi, config, work):
     assert done['result']['wifi'] == {'name': 'home', 'fingerprint': fingerprint}
     assert json.loads((Path(job['directory'])/'run/result.json').read_text())['wifi']['name'] == 'home'
     assert json.loads((Path(job['directory'])/'run/result.json').read_text())['wifi_delivered'] is True
-    transfers = [t['arguments'] for t in json.loads((Path(job['directory'])/'run/session.json').read_text())['transactions']]
+    transfers = [t['arguments'] for t in json.loads((Path(job['directory'])/'run/run.json').read_text())['transactions']]
     assert any(a[0] == 'write' and a[1] == hex(WIFI_FILE) and a[2].startswith('/proc/self/fd/') for a in transfers)
     passed('dry-run-launch-delivers-the-record-by-readback-from-memory')
     needles = forms(wifi, entry)
@@ -295,7 +295,7 @@ def queue_cases(wifi, config, work):
     count = scan(queue.root, needles)
     assert count >= 8, count
     kinds = {p.name for p in queue.root.rglob('*') if p.is_file()}
-    assert {'state.json', 'ledger.jsonl', 'entry.json', 'result.json', 'session.json'} <= kinds, kinds
+    assert {'state.json', 'ledger.jsonl', 'entry.json', 'result.json', 'run.json'} <= kinds, kinds
     passed('no-secret-byte-in-any-queue-entry-ledger-state-or-result-file (%d files scanned)' % count)
     # Mutation: writing the PMK, or the password, into the entry, ledger or state must fail the scan.
     for label, payload, place in (('pmk-raw', entry['pmk'], Path(job['directory'])/'note.bin'),

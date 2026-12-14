@@ -102,9 +102,9 @@ class TransportFailure(RuntimeError):
     pass
 
 
-# The write-ahead entry of the session journal (Live.tx) is synced to disk before a FEL transaction only when recovery after a host
+# The write-ahead entry of the run journal (Live.tx) is synced to disk before a FEL transaction only when recovery after a host
 # crash must know that the transaction may have taken effect. tools/board.py's recovery (Queue.recover) reads no journal; the person
-# or tool that inspects an interrupted run (tools/finish-fel-read.py, tools/read-returned-result.py) reads session.json to learn what
+# or tool that inspects an interrupted run (tools/finish-fel-read.py, tools/read-returned-result.py) reads run.json to learn what
 # the board may be doing and what it holds. What each class protects:
 #   reads (version, read, readl, hexdump, dump, sid)  nothing: no effect on the board; their entries are evidence, saved without sync
 #   SRAM staging writes (the whole range in FEL_SRAM)   nothing alone: SRAM holds only the helpers that an exe starts, and every exe syncs
@@ -320,7 +320,7 @@ class Live:
 
     def journal(self, durable=True):
         try:
-            save(self.evidence/'session.json', self.record, durable)
+            save(self.evidence/'run.json', self.record, durable)
         except OSError as error:
             self.journal_error = error
 
@@ -1255,7 +1255,7 @@ class Live:
                 except SystemExit as status:
                     if status.code not in (0, 3, None):
                         raise DramFailure(str(status)) from status
-            outcome = json.loads((self.evidence/label/'session.json').read_text())
+            outcome = json.loads((self.evidence/label/'run.json').read_text())
             require(outcome.get('complete'), 'DRAM bring-up did not complete.')
             # Restore fallback may have changed the instance inside run-ddr.
             self.adopt(self.access.discover(self.args.port))

@@ -15,10 +15,10 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('evidence', type=Path)
 parser.add_argument('bundle', type=Path)
 args = parser.parse_args()
-prior = json.loads((args.evidence / 'session.json').read_text())
+prior = json.loads((args.evidence / 'run.json').read_text())
 data = args.bundle.read_bytes()
 if prior.get('complete') or prior.get('ram_input_sha256') != hashlib.sha256(data).hexdigest():
-    sys.exit('The failed session and bundle do not match.')
+    sys.exit('The failed run and bundle do not match.')
 if any('reset64' in row.get('command', []) for row in prior['transactions']):
     sys.exit('The board was executed; this recovery only handles an interrupted ROM read.')
 if 'usb_bulk_recv() ERROR -7' not in prior.get('failure', ''):

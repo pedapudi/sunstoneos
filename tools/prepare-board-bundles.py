@@ -116,7 +116,7 @@ def read_row(name, position, component, purpose, words, expected):
             'sources': SINGLE_CORE_SOURCES, 'purpose': purpose, 'words': words,
             'expected_result': expected, 'stop_condition': READ_STOP,
             'procedure': ['Claim this test, then run the bundle\'s board-read.py on {bundle}/WORDS.json once.',
-                          'Save session.json, scratch-before.bin and scratch-restored.bin with the evidence.']}
+                          'Save run.json, scratch-before.bin and scratch-restored.bin with the evidence.']}
 
 
 def word(address, block=None, condition=None, note=''):
@@ -1399,7 +1399,7 @@ def outcome_paths(row, bundle):
               '| Host timeout | `bundle-run.py` reaches the queue timeout and kills the runner | No recovery file, '
               'and the port lock is released with the killed runner; the claim stays held. The board state is '
               'unknown: treat it as a quarantine and run nothing more on this board until power removal |', '',
-              'Quarantine: the runner records the failure in `session.json` and writes '
+              'Quarantine: the runner records the failure in `run.json` and writes '
               '`~/.cache/sunstoneos/recovery-required-<port>-<identity>.json` for the instance, which refuses '
               'further FEL requests to it. When the image returned to the ROM and its result was read, the '
               'runner then exits at once with that result; otherwise it keeps the port lock until recovery and '

@@ -74,7 +74,7 @@ def fail(message):
 
 
 def load(directory):
-    record = json.loads((directory / "session.json").read_text())
+    record = json.loads((directory / "run.json").read_text())
     if not record.get("complete"):
         fail(f"{directory} is not a completed capture")
     stages = record["manifest"]["stages"]
@@ -93,8 +93,8 @@ def load(directory):
     chip = tuple(values.get(0x03006200 + 4 * n) for n in range(4))
     ddr = Path(record["ddr_evidence"]).resolve()
     log = (ddr / "firmware.log").read_text(errors="replace") if (ddr / "firmware.log").exists() else ""
-    ddr_session = json.loads((ddr / "session.json").read_text()) if (ddr / "session.json").exists() else {}
-    kind = ddr_session.get("manifest", {}).get("variant") or record.get("ddr_variant") or "four-p-state"
+    ddr_run = json.loads((ddr / "run.json").read_text()) if (ddr / "run.json").exists() else {}
+    kind = ddr_run.get("manifest", {}).get("variant") or record.get("ddr_variant") or "four-p-state"
     return {"path": str(directory), "values": values, "port": record.get("port", ""),
             "temperature_note": record.get("temperature_note", ""), "lifetime": str(ddr),
             "board": "chip-" + "-".join("%08x" % (w or 0) for w in chip),

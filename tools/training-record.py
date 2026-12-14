@@ -66,37 +66,37 @@ def from_capture(directory, set_path, boot0_path, generation, recapture=False):
     """
     directory = Path(directory).resolve()
     analysis = restore_set(set_path)
-    session = json.loads((directory / "session.json").read_text())
-    stages = session["manifest"]["stages"]
+    run = json.loads((directory / "run.json").read_text())
+    stages = run["manifest"]["stages"]
     layout = [(s["name"], s["output_bytes"],
                [(e["address"], e["count"], e["width"], e["offset"]) for e in s["entries"]]) for s in stages]
     if hashlib.sha256(json.dumps(layout, separators=(",", ":")).encode()).hexdigest() != CAPTURE_LAYOUT_SHA256:
         raise ValueError("Capture stage tables differ from the reviewed capture")
-    if not session.get("complete") or len(session["stages"]) != len(stages):
+    if not run.get("complete") or len(run["stages"]) != len(stages):
         raise ValueError("Capture is incomplete")
-    if "ddr_result" in session:
-        variant, result, complete = session.get("ddr_variant"), session["ddr_result"], True
+    if "ddr_result" in run:
+        variant, result, complete = run.get("ddr_variant"), run["ddr_result"], True
     else:
-        ddr = json.loads((Path(session["ddr_evidence"]) / "session.json").read_text())
+        ddr = json.loads((Path(run["ddr_evidence"]) / "run.json").read_text())
         if ddr["manifest"]["boot0_sha256"] != BOOT0_SHA256:
             raise ValueError("Capture DDR boot0 layout differs")
         variant, result, complete = ddr["manifest"].get("variant"), ddr["result"], ddr.get("complete")
     if not complete or variant != "pstate0" or result["dram_mib"] != 12288 or result["board_result"] != 0:
         raise ValueError("Capture training kind or DDR identity differs")
     mailbox = (directory / "mailbox.bin").read_bytes()
-    if "ddr_result" in session:
+    if "ddr_result" in run:
         # Current captures record their live DDR result in the same run.
         if (len(mailbox) != 128 or struct.unpack_from("<4I", mailbox) !=
                 (0x53524444, 5, result["dram_mib"], result["board_result"]) or
                 struct.unpack_from("<I", mailbox, 60)[0]):
             raise ValueError("Capture live DDR mailbox differs from its training result")
-    elif (mailbox != (Path(session["ddr_evidence"]) / "mailbox.bin").read_bytes()
-            or session.get("device") != ddr.get("device")
-            or session.get("node_identity") != ddr.get("node_identity")
-            or session.get("ddr_variant") != "pstate0"):
+    elif (mailbox != (Path(run["ddr_evidence"]) / "mailbox.bin").read_bytes()
+            or run.get("device") != ddr.get("device")
+            or run.get("node_identity") != ddr.get("node_identity")
+            or run.get("ddr_variant") != "pstate0"):
         raise ValueError("Capture and DDR run are not one lifetime of one P-state-0-only training")
     values = {}
-    for stage, outcome in zip(stages, session["stages"]):
+    for stage, outcome in zip(stages, run["stages"]):
         if not outcome["done"] or outcome["name"] != stage["name"]:
             raise ValueError("Capture stage did not finish")
         data = (directory / outcome["output"]).read_bytes()
@@ -112,7 +112,7 @@ def from_capture(directory, set_path, boot0_path, generation, recapture=False):
     chip = [values[0x03006200 + 4 * n] for n in range(4)]
     if "chip-" + "-".join(f"{v:08x}" for v in chip) not in analysis["kind_diff"]["per_board"]:
         raise ValueError("Capture SID differs from the supported restore boards")
-    params = [int(word, 16) for word in session["parameter_block"]]
+    params = [int(word, 16) for word in run["parameter_block"]]
     if len(params) != 128 or params[30] & 4 or (params[27] >> 16) & 0x1fff != 0x125f:
         raise ValueError("Capture parameters are not P-state-0 trained values")
     for key in analysis["kind_diff"]["registers"]:

@@ -416,7 +416,7 @@ The gate's image-copying checks write sparse copies (`harness.copy_image`, `cp -
 Three more rules keep a run's FEL work off the load of the gates (measured 2026-11-13; the host stages of run `1794607200843702122-d2ed7876` took
 launch 10.7 s, DRAM 3.0 s and a total of 27.2 s with four gates running, against about 6.7, 2.2 and 21 s):
 
-- **The journal syncs only where recovery needs it.** The runner saved and synced `session.json` before and after every FEL transaction
+- **The journal syncs only where recovery needs it.** The runner saved and synced its journal (then `session.json`, now `run.json`) before and after every FEL transaction
   (182 saves of two syncs each in a 91-transaction run, 364 syncs, and 42 more for the readback files); one `fsync` takes 1.3 ms on an idle host
   and 66 ms at the median, 980 ms at the 99th percentile beside three writers, even in the idle I/O class, because the ext4 journal is shared.
   `tools/board.py` now classifies each transaction (`fel_effects`) and syncs the write-ahead entry only before one that recovery must know:
@@ -426,7 +426,7 @@ launch 10.7 s, DRAM 3.0 s and a total of 27.2 s with four gates running, against
   whole record, carries them to disk. The readback files and the journal are synced once at the end of the run. A host crash in the middle of a
   run can therefore lose the unsynced reads and staging writes of the last stretch; it cannot lose the record of anything that changed the board.
   The queue's own recovery (`Queue.recover`) reads no journal, only `result.json` and the runner's process record; a person or
-  `tools/finish-fel-read.py` reads `session.json` to learn what the board may hold.
+  `tools/finish-fel-read.py` reads `run.json` to learn what the board may hold.
 - **A gate holds its next step during the FEL work.** The runner holds a shared lock on `~/.cache/sunstoneos/board-fel.lock` from the start of the run,
   releases it while the board runs the application, and takes it again for the restore. A gate (`gate_slots.wait_for_board`) asks for the
   lock without waiting before it starts each step and waits while a runner holds it; the steps already running continue. The kernel frees the

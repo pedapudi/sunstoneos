@@ -2492,7 +2492,7 @@ def owned_ddr_cases(out):
             assert not owner.armed and not owner.failed
         assert not model.quarantined
         assert len(owner.record['dram_record_rejections'])==1 and owner.record['dram_training_record'] is None
-        assert json.loads((root/'dram/session.json').read_text())['complete']==(not failed)
+        assert json.loads((root/'dram/run.json').read_text())['complete']==(not failed)
         passed('actual-ddr-owner-injection-'+('failure' if failed else 'success'))
 
 
