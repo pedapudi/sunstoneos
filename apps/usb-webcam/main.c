@@ -1,7 +1,7 @@
 /* Copy frames of an attached UVC webcam and return them to the host in the application result.
  *
- * The session grants the camera and one output region, which holds the result while it is assembled; ss_finish then
- * copies it into the result record the runner reads back, so the session's result size must cover it. The first frame
+ * The session grants the camera. The result is assembled on the heap, sized from the first frame, and ss_finish copies
+ * it into the result record the runner reads back, so the session's result size must cover it. The first frame
  * the camera completes is copied at once; later frames are taken one second apart, so the camera's automatic exposure
  * has time to settle in a dim room. Between copies every completed frame is released at once, so each copied frame is
  * the newest one. Frames are packed back to back until the next one would not fit, or FRAMES are copied.
@@ -13,9 +13,10 @@
  * the Type-C source (the registered return path, docs/status/usb.md).
  *
  * Failures: 2 the camera refused or disconnected, 3 a frame's slices disagree with its size, 4 a release refused, 5 the
- * first frame does not fit the output, 6 no frame before the run's finish. */
+ * first frame is too large, 6 no frame before the run's finish, 7 no heap for the result. */
 #include "sunstone_app.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 void usb_webcam_main(const struct ss_grant *grant);
@@ -58,20 +59,26 @@ static void next_frame(struct ss_usb_camera_frame *frame, uint64_t not_before_us
 
 void usb_webcam_main(const struct ss_grant *grant)
 {
-    if (grant->devices != SS_DEVICE_USB_CAMERA || grant->region_count != 1 || grant->finish_by_us <= MARGIN_US) ss_fail(1);
+    if (grant->devices != SS_DEVICE_USB_CAMERA || grant->region_count || grant->finish_by_us <= MARGIN_US) ss_fail(1);
     give_up_us = grant->finish_by_us - MARGIN_US;
-    uint64_t *result = grant->regions[0].base;
     const size_t header = (2 + 4 * FRAMES) * sizeof(uint64_t);
-    if (grant->regions[0].bytes < header) ss_fail(1);
-    uint8_t *out = (uint8_t *)result + header;
-    const size_t capacity = grant->regions[0].bytes - header;
-    memset(result, 0, header);
-    size_t used = 0;
+    uint64_t *result = NULL;
+    uint8_t *out = NULL;
+    size_t capacity = 0, used = 0;
     uint64_t not_before = 0;
     while (copied < FRAMES) {
         struct ss_usb_camera_frame frame;
         next_frame(&frame, not_before);
         not_before = now_us() + SPACING_US;
+        if (!result) {
+            /* Room for FRAMES frames of the first one's size: YUYV frames all have it; a larger MJPEG frame ends the
+             * sequence below. */
+            if (frame.bytes > (SIZE_MAX - header) / FRAMES) fail(5);
+            capacity = FRAMES * frame.bytes;
+            result = calloc(1, header + capacity);
+            if (!result) fail(7);
+            out = (uint8_t *)result + header;
+        }
         if (frame.bytes > capacity - used) {
             ss_usb_camera_release(frame.token);
             break;
