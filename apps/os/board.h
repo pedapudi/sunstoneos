@@ -98,9 +98,6 @@ void board_usb0_task(void *);
 void board_host_task(void *);
 static inline int board_usb0_enabled(void){return 1;}
 #ifdef SUNSTONE_BOARD_APPLICATION
-#ifndef SUNSTONE_BOARD_SUPERVISED
-#error Board application hooks require supervised startup
-#endif
 /* Fixed image-owned callbacks, not dynamically registered extensions
  * (apps/os/start.c). Match exact task entry/context pairs. pins runs before
  * provider construction; start runs after shared task binding. Both run

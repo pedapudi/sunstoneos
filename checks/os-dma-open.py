@@ -22,7 +22,7 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
     includes = [ROOT / 'platform/a733-smp-cached', ROOT / 'apps/os', ROOT / 'apps/os/config']
-    base = ['SUNSTONE_BOARD_SUPERVISED=1', 'SUNSTONE_A733_OS=1']
+    base = ['SUNSTONE_A733_OS=1']
     rows = []
     binary = host_rtos.build(args.out, ['checks/os-dma-open.c', 'apps/os/dma-open.c'], 'ordinary',
                              defines=base, includes=includes, shim=False)

@@ -740,9 +740,9 @@ set_property(TARGET sunstone-a733-os-core PROPERTY COMPILE_OPTIONS -march=armv8-
 target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/apps/os/config"
   "${os_root}/platform/a733-smp-cached" "${os_root}/drivers/usb"
   "${TINYUSB_DIR}/src" "${os_root}/include" "${FREERTOS_DIR}/include" "${os_cached}")
-# The EL3 secure monitor, the supervised boot, the USB0 device stack and the USB2 owner's interrupt completion.
+# The EL3 secure monitor, the USB0 device stack and the USB2 owner's interrupt completion.
 target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_SECURE_MONITOR=1 SUNSTONE_A733_SMP_DIAGNOSTIC=1
-  SUNSTONE_BOARD_SUPERVISED=1 SUNSTONE_A733_USB=1 SUNSTONE_BOARD_USB2_IRQ=1)
+  SUNSTONE_A733_USB=1 SUNSTONE_BOARD_USB2_IRQ=1)
 # The radio's authenticated supplicant (cmake/radio-security.cmake) and the partitioned scheduler's kernel units.
 sunstone_enable_radio_security(sunstone-a733-os-core "${SUNSTONE_RSN_DIR}")
 target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/network/include")

@@ -72,7 +72,7 @@ def main():
     gst=out/'gst'
     run(['python3',ROOT/'drivers/video/hevc/gst-source.py','--source',a.source,'--reader',a.reader,'--output',gst],out/'gst-source.log')
     flags=[a.clang,'-std=c11','-O1','-g','-fsanitize=address,undefined','-fno-sanitize-recover=all',
-        '-ffunction-sections','-fdata-sections','-DSUNSTONE_BOARD_SUPERVISED=1','-I'+str(ROOT/'include'),
+        '-ffunction-sections','-fdata-sections','-I'+str(ROOT/'include'),
         '-I'+str(ROOT/'checks'),'-I'+str(ROOT/'checks/hevc-decode-model'),'-I'+str(ROOT/'drivers/video/hevc'),'-I'+str(gst),'-I'+str(ROOT/'platform/a733-smp-cached')]
     objects=[]
     for name in ('gst-hevc-parser.c','gst-nal.c'):
