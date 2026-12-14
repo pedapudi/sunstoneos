@@ -707,6 +707,17 @@ endif()
 if(SUNSTONE_G2D_CONVERT_VARIANTS)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_G2D_CONVERT_VARIANTS=1)
 endif()
+# A test image for the device-width table (docs/designs/unified-memory.md, "Each device has one measured width"): BASE:END
+# in hexadecimal puts every ledger request that may lie above 4 GiB, and is not pinned, in that physical window
+# (kernel/umem/umem.c). Empty in every other image.
+set(SUNSTONE_UMEM_TEST_WINDOW "" CACHE STRING "Test images only: the physical window BASE:END for device memory above 4 GiB")
+if(SUNSTONE_UMEM_TEST_WINDOW)
+  if(NOT SUNSTONE_UMEM_TEST_WINDOW MATCHES "^(0x[0-9a-fA-F]+):(0x[0-9a-fA-F]+)$")
+    message(FATAL_ERROR "SUNSTONE_UMEM_TEST_WINDOW is BASE:END in hexadecimal")
+  endif()
+  target_compile_definitions(sunstone-a733-os-core PRIVATE
+    "SUNSTONE_UMEM_TEST_WINDOW_BASE=UINT64_C(${CMAKE_MATCH_1})" "SUNSTONE_UMEM_TEST_WINDOW_END=UINT64_C(${CMAKE_MATCH_2})")
+endif()
 # Every OS image links the USB host's input, serial and camera class services (drivers/usb/host, cmake/a733-board.cmake)
 # with the interrupt-completed host, and grants them by the session's device bits. Their memory is the ledger's.
 target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_USB_HOST_GENERIC=1 SUNSTONE_USB_APP_ALIAS=1 SUNSTONE_USB_LEDGER_MEMORY=1)

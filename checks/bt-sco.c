@@ -220,10 +220,12 @@ static void refusals_and_partial(void)
     f.g.rf.d.lower.f.room=0;assert(bt_sco_step(&f.q,64,100000)==-1);
     assert(f.q.credits==2 && f.q.tx[0].state==BT_SCO_PARTIAL && f.q.acl->state==BT_ACL_FAULT);
     opened(&f);unsigned accesses=f.g.rf.d.lower.f.accesses;f.authority=0;
-    assert(audio_poll(&f)==-1 && f.g.rf.d.lower.f.accesses==accesses && f.q.error==BT_SCO_IDENTITY);
+    assert(audio_poll(&f)==-1 && f.g.rf.d.lower.f.accesses==accesses && f.q.error==BT_SCO_IDENTITY &&
+           f.q.fault_site==BT_SCO_SITE_BINDING);
     opened(&f);
     const uint8_t duplicate[]={0,0,0,1,2,3,4,5,6,2,6,2,30,0,30,0,2};
-    event(&f.g.rf.d.lower.f,0x2c,duplicate,sizeof(duplicate));assert(audio_poll(&f)==-1 && f.q.error==BT_SCO_IDENTITY);
+    event(&f.g.rf.d.lower.f,0x2c,duplicate,sizeof(duplicate));
+    assert(audio_poll(&f)==-1 && f.q.error==BT_SCO_IDENTITY && f.q.fault_site==BT_SCO_SITE_COMPLETE);
     audio_start(&f,0,0);command(&f,0x041b);status(&f,0x041b,0);f.g.rf.d.lower.f.now=f.q.links[0].deadline;
     assert(audio_poll(&f)==-1 && f.q.links[0].phase==BT_SCO_RETAINED);
 }

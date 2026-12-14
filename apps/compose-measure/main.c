@@ -1,14 +1,15 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* compose-measure: the NPU, raised CPU clocks and the Bluetooth HFP gateway together, for as long as the
- * configuration says, with what each part did recorded as distributions (docs/designs/one-os-image.md, the
- * measurement that lifts the NPU|RADIO and resident CPU_CLOCK|RADIO rows of apps/os/grants.c).
+ * configuration says, with what each part did recorded as distributions (docs/designs/one-os-image.md, "The two NPU
+ * rows": the measurement of the radio compositions that apps/os/grants.c once refused).
  *
  * One task does both, as mimus's main task does: it runs the session's shufflenet graph as one synchronous job after
  * another (apps/npu-soak's loop, every output compared with the linked reference) and serves the HFP gateway between
  * polls of the job. The headset (tools/bluetooth_hfp_peer.py --voice --activations 0) starts voice recognition again and
  * again; each activation is one segment of at most segment_ms, which the application ends itself (+BVRA: 0) as mimus
- * does, with a tone check of its first 32 periods. The mode picks the NPU, the HFP stream or both, so the same image
- * measures each part alone.
+ * does, with a tone check of its first 32 periods. The mode picks the NPU, the HFP stream, both or neither, so the same
+ * image measures each part alone; with neither the window holds only the thermal rows, for the Wi-Fi station's own
+ * exchange (the radio's data stage, tools/lan_peer.py) running beside it.
  *
  * The result holds counts and distributions only: a 10 s row of NPU jobs, HFP frames and losses, the thermal level and
  * the five temperatures; a histogram of job latency (256 bins an octave from 256 us to 1 s, 0.27 % wide); and the
@@ -25,6 +26,9 @@
 #include "vectors.h"
 #include <string.h>
 #include "sunstone_storage.h"
+
+/* The OS's measurement call (apps/os/application.c), not part of the application kit. */
+uint64_t sunstone_lan_run(void);
 
 void compose_measure_init(void);
 void compose_measure_main(const struct ss_grant *grant);
@@ -73,11 +77,12 @@ struct result {
     uint32_t level_seconds[3], rows, outage_status;  /* the status of the last outage's end */
     struct row row[ROWS];
     uint32_t histogram[OCTAVES * SUB];
+    uint64_t epoch;  /* the run the LAN ask names (sunstone_lan_run), to compare with the run a LAN peer paired with */
 };
 _Static_assert(sizeof(struct config) == 32, "configuration input");
 _Static_assert(sizeof(struct fixture_input) == 20, "peer input");
 _Static_assert(sizeof(struct row) == 32, "row");
-_Static_assert(sizeof(struct result) == 232 + ROWS * 32 + OCTAVES * SUB * 4, "result geometry (compose-measure host.py)");
+_Static_assert(sizeof(struct result) == 232 + ROWS * 32 + OCTAVES * SUB * 4 + 8, "result geometry (compose-measure host.py)");
 
 static struct result out;
 static uint8_t output[64];
@@ -376,12 +381,13 @@ void compose_measure_main(const struct ss_grant *grant)
      * baseline), since a returning session retires only an NPU that started. */
     const unsigned npu_inputs = npu_on || grant->region_count == first + 3 + hfp_on;
     const unsigned regions = first + 1 + (npu_inputs ? 2 : 0) + hfp_on;
-    if ((mode & ~(MODE_NPU | MODE_HFP | MODE_CARD_WRITE)) || !(mode & (MODE_NPU | MODE_HFP)) || !config->seconds ||
+    if ((mode & ~(MODE_NPU | MODE_HFP | MODE_CARD_WRITE)) || !config->seconds ||
         grant->region_count != regions || (hfp_on && !(grant->devices & SS_DEVICE_BLUETOOTH)) ||
         (hfp_on && !config->segment_ms)) ss_fail_value(0xf01, 2);
     if ((mode & MODE_CARD_WRITE) && !first) ss_fail_value(0xf01, 3);
     out.tag = TAG;
-    out.version = 1;
+    out.version = 2;
+    out.epoch = sunstone_lan_run();
     out.mode = mode;
     const uint64_t started = now();
     while (!ss_clock_ready()) { ss_progress(); vTaskDelay(1); }

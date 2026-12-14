@@ -54,10 +54,12 @@ OBJCOPY = '/usr/lib/llvm-21/bin/llvm-objcopy'
 
 
 def freertos_dir():
-    # Directories only: tools/fetch-sources.py keeps the tree's stamp, FreeRTOS-Kernel-<rev>.sha256, beside it.
-    found = sorted(p for p in (CACHE / 'sources').glob('FreeRTOS-Kernel-*') if p.is_dir())
-    assert len(found) == 1, 'the pinned FreeRTOS kernel source is missing from the source cache'
-    return found[0]
+    # The lock names the pinned tree; the cache also holds its .sha256 stamp
+    # and may hold an earlier tree that tools/fetch-sources.py kept aside.
+    name = json.loads((ROOT / 'sources.lock.json').read_text())['freertos']['directory']
+    found = CACHE / 'sources' / name
+    assert found.is_dir(), 'the pinned FreeRTOS kernel source is missing from the source cache'
+    return found
 
 
 def load(name, path):

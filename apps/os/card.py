@@ -156,15 +156,13 @@ def cold_profile(raw, image, linked, radio_asset=None, card_write=None):
                 'The first input of the card session is not the given write bounds.')
         storage_bounds.admit_card_input(bounds, extent, cid)
     radio_owner = host.abi.DEVICES['radio'] | host.abi.DEVICES['bluetooth']
-    station = bool(decoded['devices'] & host.abi.DEVICES['radio'])
     if decoded['devices'] & radio_owner:
         # The radio owner (radio_cold): stage 2 loads its profile and firmware from the slot (radio_asset). With the radio
         # device it runs the Wi-Fi station; with the bluetooth device alone it serves the Bluetooth controller with the
-        # station off. The resident lifetime refuses a CPU clock grant beside the radio owner (apps/os/grants.c).
+        # station off.
         scan = module('cold_radio', 'tools/radio_scan_prepare.py')
         address, size = struct.unpack_from('<2Q', raw, scan.SESSION['radio_profile_address'])
         digest = raw[scan.SESSION['radio_profile_digest']:scan.SESSION['radio_profile_digest'] + 32]
-        require(host.CPU_GRANT not in decoded['extents'], 'A radio card profile requires no CPU clock grant.')
         require(radio_asset is not None and address == scan.PROFILE_ADDRESS and 0 < size <= len(radio_asset) and
                 hashlib.sha256(radio_asset[:size]).digest() == digest,
                 'The radio card profile names a radio profile that its radio asset does not hold.')
@@ -196,10 +194,9 @@ def cold_profile(raw, image, linked, radio_asset=None, card_write=None):
     if npu is not None:
         # The NPU's cold entry is its FEL entry: its startup requires the SRAM route, resets and PLL_NPU as reset left them
         # (drivers/npu/a733_npu_startup.c) and stage 2 samples it among the remote writers before it reads the card
-        # (boot/a733/stage2/admission.c). The NPU and the Wi-Fi station are refused together (apps/os/grants.c). The pool
+        # (boot/a733/stage2/admission.c). The pool
         # comes from the OS's memory ledger, which holds the session's inputs (the slot's assets) as on a FEL entry; an
         # explicit pool request (apps/os/npu-session.h pool_request) must lie above every slot extent.
-        require(not station, 'The NPU card profile refuses the Wi-Fi station.')
         owner, = struct.unpack_from('<Q', npu, 24)
         pck_client, = struct.unpack_from('<I', npu, 48)
         pool = struct.unpack_from('<2Q', npu, 64)

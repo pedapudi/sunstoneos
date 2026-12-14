@@ -105,7 +105,7 @@ struct umem {
     uint8_t *chunk_policy;                        /* one byte per chunk */
     uint64_t chunk_base, chunk_count;
     uint64_t free_bytes, usable_bytes, meta_bytes;
-    uint64_t device_limit[UMEM_DEVICES];          /* working physical limit, exclusive */
+    uint64_t device_limit[UMEM_DEVICES];          /* physical address width, exclusive (umem.c device_width) */
     uint32_t generation, rng;
     uint64_t steps;                               /* comparisons and list visits, for the host checks */
     unsigned exact_first;                         /* scan the request's own size class first (UMEM_REUSE) */
@@ -121,7 +121,7 @@ int umem_init(struct umem *, const struct umem_hooks *, void *cells, size_t cell
               const struct umem_range *ranges, unsigned range_count);
 size_t umem_cell_bytes(void);
 
-/* The working limit of a device (exclusive physical address); a board run that confirms a device above 4 GiB raises it. */
+/* Narrow a device's physical limit (exclusive) below its width in umem.c's table, for a host check. */
 int umem_device_limit_set(struct umem *, unsigned device_bit, uint64_t limit);
 
 /* Reserve an extent. The buffer is ready when umem_ready returns 1; until then umem_prepare_step zeroes it (a new

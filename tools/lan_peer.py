@@ -348,8 +348,13 @@ def entry_epoch(entry):
         return None
 
 
-def discover(deadline, entry):
-    """Answer the asks that name entry's run until its board connects; return the connection and the board's address."""
+def discover(deadline, entry, window=None):
+    """Answer the asks that name entry's run until its board connects; return the connection and the board's address.
+    With window (first, last) in seconds from now, for a card boot, whose board epoch stage 2 stamps and no runner
+    prepares: answer the first ask of any run that arrives inside the window, then only that run's; the run answered is
+    kept (paired_run) to be compared with the one the board's own result records."""
+    opened = now()
+    paired = []
     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     udp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     udp.bind(('', PORT))
@@ -364,8 +369,12 @@ def discover(deadline, entry):
             ready, _, _ = select.select([udp, listener], [], [], max(0.0, deadline - now()))
             if udp in ready:
                 data, source = udp.recvfrom(2048)
+                run = int.from_bytes(data[len(ASK):], 'little') if len(data) == len(ASK) + RUN_BYTES else None
+                if window is not None and run is not None and data.startswith(ASK) and not paired and \
+                        window[0] <= now() - opened <= window[1]:
+                    paired.append(run)
                 if len(data) == len(ASK) + RUN_BYTES and data.startswith(ASK) and \
-                        int.from_bytes(data[len(ASK):], 'little') == entry_epoch(entry):
+                        run == (paired[0] if window is not None and paired else entry_epoch(entry) if window is None else -1):
                     asks += 1
                     board = source[0]
                     udp.sendto(ANSWER + data[len(ASK):], source)
@@ -374,7 +383,7 @@ def discover(deadline, entry):
                 if board is None or source[0] != board:
                     connection.close()
                     continue
-                return connection, board, asks
+                return connection, board, asks if window is None else {'asks': asks, 'paired_run': paired[0]}
         raise TimeoutError('no board connected before the deadline; asks answered: %d' % asks)
     finally:
         udp.close()
@@ -563,8 +572,8 @@ def serve_ceiling(connection, board, blast_s=CEILING_BLAST_S):
     return result
 
 
-def serve(entry, wait_s, ceiling=False, sample_tcp=True, blast_s=CEILING_BLAST_S):
-    connection, board, asks = discover(now() + wait_s, entry)
+def serve(entry, wait_s, ceiling=False, sample_tcp=True, blast_s=CEILING_BLAST_S, down_s=DOWN_S, window=None):
+    connection, board, asks = discover(now() + wait_s, entry, window)
     connection = Watched(connection)
     connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     connection.settimeout(60)
@@ -630,7 +639,7 @@ def serve(entry, wait_s, ceiling=False, sample_tcp=True, blast_s=CEILING_BLAST_S
         start = now()
         chunk = memoryview(bytes(DOWN_CHUNK_BYTES))
         count = 0
-        while now() - start < DOWN_S:
+        while now() - start < down_s:
             n = connection.send(chunk)
             sent.append([round(now() - connection.start, 6), n])
             count += n
@@ -684,17 +693,34 @@ def serve(entry, wait_s, ceiling=False, sample_tcp=True, blast_s=CEILING_BLAST_S
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--out', required=True, help='JSON file for the measurements')
-    p.add_argument('--entry', required=True,
-                   help="the run's board queue entry: its ID, or the result path board.py submit --no-wait prints")
+    p.add_argument('--entry', help="the run's board queue entry: its ID, or the result path board.py submit --no-wait prints")
+    p.add_argument('--card-boot', metavar='FIRST:LAST',
+                   help='a card boot (no prepared run): pair with the first ask of any run that arrives FIRST to LAST seconds '
+                        'after this peer starts, and record that run (paired_run) to compare with the one the board records')
     p.add_argument('--wait', type=float, default=600, help='seconds to wait for the board to ask and connect')
     p.add_argument('--ceiling', action='store_true', help='serve the driver-level measurement (aic8800_ceiling.h)')
     p.add_argument('--blast-s', type=float, default=CEILING_BLAST_S,
                    help='with --ceiling, seconds to send datagrams to the board (default %(default)s)')
     p.add_argument('--no-tcp-info', action='store_true', help='do not sample TCP_INFO (it takes the socket lock)')
+    p.add_argument('--down-seconds', type=float, default=DOWN_S,
+                   help='seconds of download (default %(default)s); a longer one loads the station for the length of a '
+                        'composition measurement (docs/designs/one-os-image.md)')
+    p.add_argument('--idle-seconds', type=float, default=IDLE_S,
+                   help="seconds of idle round trips before the uploads (default %(default)s); the board waits for 'G' up "
+                        'to its traffic bound, so a longer idle phase moves the uploads later in the session')
+    p.add_argument('--up-seconds', type=float, default=UP_S,
+                   help='seconds of each upload (default %(default)s, at most 65.535: the go message carries 16-bit ms)')
     a = p.parse_args()
-    entry_epoch(a.entry)  # refuses an entry that is not in the queue before waiting
+    if not 0 < a.up_seconds <= 65.535:
+        p.error('--up-seconds must be in (0, 65.535]')
+    globals().update(IDLE_S=a.idle_seconds, UP_S=a.up_seconds)
+    if (a.entry is None) == (a.card_boot is None):
+        p.error('give --entry or --card-boot')
+    window = tuple(float(x) for x in a.card_boot.split(':')) if a.card_boot else None
+    if window is None:
+        entry_epoch(a.entry)  # refuses an entry that is not in the queue before waiting
     try:
-        result = serve(a.entry, a.wait, a.ceiling, not a.no_tcp_info, a.blast_s)
+        result = serve(a.entry, a.wait, a.ceiling, not a.no_tcp_info, a.blast_s, a.down_seconds, window)
     except (OSError, TimeoutError) as error:
         result = {'error': type(error).__name__ + ': ' + str(error)}
     tmp = a.out + '.part'

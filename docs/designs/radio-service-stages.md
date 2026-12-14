@@ -627,12 +627,17 @@ no dropped frames) the access point sent HE MCS 11 at 20 MHz, 143 Mbit/s:
   MPDUs of its TID, and this image's strictly increasing replay check discarded each retransmission
   ([radio-data.md](../radio-data.md) describes the window that accepts them).
 
-### The exchange is bounded by the startup deadline
+### The exchange is bounded by the traffic's end
 
-The data stage's bound is the 50 s startup deadline rather than the address stage's 17 s. The runtime lease (20 s,
-renewed 7 s before its end) renews inside it. The client gives every request the time left until 2 s before the
-startup deadline, and the close 1 s. The owner's offline fence then has the last 1 s. A request still waiting when its
-time ends returns a timeout and the client closes the socket.
+The data stage's bound is the traffic's end (`traffic_bound` in `apps/board/radio.c`) rather than the address
+stage's 17 s. In the board application, which stops the module itself before its session ends, that is the 50 s
+startup deadline. In the OS image the OS stops the radio when the session stops, so the traffic runs while the session
+serves: a returning session's ends at its return cutoff, 5 s before its deadline, and other lifetimes' at the radio's
+lifetime bound. The startup deadline bounds bring-up only; as the traffic bound it ended the exchange of station run
+`1797209369332460136-9bd97cba` 48 s into a 600 s returning session. The runtime lease (20 s, renewed 7 s before its
+end) renews inside the bound. The client gives every request the time left until 2 s before it, and the close 1 s.
+The owner's offline fence then has the last 1 s. A request still waiting when its time ends returns a timeout and the
+client closes the socket.
 
 - **Nominal.** The address stage's answer comes 5 to 8.5 s after arming. A 40 ms round trip gives the handshake
   and the first bytes within 0.2 s, and the body in about 7 s, so the stage ends by about 16 s.

@@ -108,9 +108,25 @@ synchronous audio. Before connecting, it sets the event mask, reads the
 controller's connection-accept timeout, and enables and reads back
 synchronous flow control and erroneous-data reporting. The owner leaves
 page scan disabled because this profile uses an outgoing ACL connection.
-The half-full UART receive trigger bounds the service delay. The owner
-checks that bound from interrupt delivery through the FIFO drain before
-rearming the interrupt.
+The radio owner serves Bluetooth after its Wi-Fi pass, so a UART interrupt can
+wait for a whole pass. During an upload, a pass takes longer than the 410 µs
+that half the FIFO needs to fill at 3.125 Mbaud. A late service loses no bytes:
+UART1 runs with automatic RTS/CTS, which holds the controller while the FIFO is
+above its half trigger (A733 manual 18.10.9.9), and an overrun would still
+fault as a line error. The bound on interrupt-to-service is the radio service's
+1 s supervision window (`apps/os/os-services.h`). The owner checks each
+interrupt against it, from delivery to the rearm after the drain. Admission of
+an incoming request uses that window plus four half-FIFO trigger times as the
+receive latency, so the 2 s response timeout plus about 1 s must stay under the
+controller's accept timeout (5 s by default).
+
+A failure in the Hands-Free stack closes the port as any other failure does.
+The owner de-asserts RTS so that a controller still sending audio stops, waits
+for the line to go quiet, then flushes, drains and resets UART1. The radio's
+power-off ends the controller's links. The application sees the failure in
+its Bluetooth status. For a fault in the synchronous worker, the failure word
+names the SCO error, link phase, ACL state and, for an identity fault, which
+check failed.
 
 After the ACL is encrypted, the owner discovers the Hands-Free service and
 opens its RFCOMM channel. Callers can select a specific advertised channel

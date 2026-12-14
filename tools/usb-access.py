@@ -63,10 +63,16 @@ def selected_port(port=None):
 # bcdDevice tells the boot ROM's FEL device from an OS image's USB0 device, which keeps the ROM's IDs so that the
 # access rule below grants it too (apps/board/usb0_service.h USB0_BCD; tools/usb0_console.py).
 ROM_REVISION, OS_REVISION = "02b3", "0100"
+# The access actions (enable-session, status, check-session, grant, revoke) concern the node, not the protocol behind
+# it: the session rule grants both devices, so they take a board in either state and need no card pulled to reach FEL
+# after a host reboot. FEL requests still require the ROM's device (require_rom).
+EITHER = (ROM_REVISION, OS_REVISION)
 
 
 def discover(port=None, revision=ROM_REVISION):
-    """The one 1f3a:efe8 device with this bcdDevice: the FEL device unless REVISION names the OS device."""
+    """The one 1f3a:efe8 device with this bcdDevice: the FEL device unless REVISION names the OS device, or either of
+    them when REVISION is EITHER."""
+    revisions = revision if isinstance(revision, tuple) else (revision,)
     port = selected_port(port)
     if port is not None:
         board_lock_path(port)  # Validate before resolving any sysfs path.
@@ -75,7 +81,7 @@ def discover(port=None, revision=ROM_REVISION):
         try:
             ids = tuple((device / key).read_text().strip()
                         for key in ("idVendor", "idProduct", "bcdDevice"))
-            if ids == ("1f3a", "efe8", revision):
+            if ids[:2] == ("1f3a", "efe8") and ids[2] in revisions:
                 bus = int((device / "busnum").read_text())
                 number = int((device / "devnum").read_text())
                 matches.append(DEV_USB / f"{bus:03}/{number:03}")
@@ -87,7 +93,8 @@ def discover(port=None, revision=ROM_REVISION):
                 continue
             raise
     if len(matches) != 1:
-        raise ValueError(f"Expected one {'FEL' if revision == ROM_REVISION else 'OS USB0'} device{' on port ' + port if port else '; select --port when multiple boards are attached'}; found {len(matches)}.")
+        kind = {ROM_REVISION: "FEL", OS_REVISION: "OS USB0", EITHER: "FEL or OS USB0"}[revision]
+        raise ValueError(f"Expected one {kind} device{' on port ' + port if port else '; select --port when multiple boards are attached'}; found {len(matches)}.")
     return matches[0]
 
 
@@ -387,13 +394,14 @@ def main():
     args = parser.parse_args()
     uid = pwd.getpwnam(args.user).pw_uid
     if args.action == "check-session":
-        require_session(discover(args.port), uid)
+        require_session(discover(args.port, EITHER), uid)
         print("Reconnect rule and current USB node permissions are present.")
         return
     if args.action == "status":
-        node = discover(args.port)
+        node = discover(args.port, EITHER)
         identity(node)
-        print(f"FEL device: {node}\n{acl(node)}", end="")
+        kind = "FEL" if (target(node) / "bcdDevice").read_text().strip() == ROM_REVISION else "OS USB0"
+        print(f"{kind} device: {node}\n{acl(node)}", end="")
         print(f"Current process has read/write access: {os.access(node, os.R_OK | os.W_OK)}")
         print(f"Reconnect rule installed: {RULE.exists()}")
         return
@@ -412,7 +420,7 @@ def main():
         if args.action == "disable-session":
             disable_session(args.port)
             return
-        node = discover(args.port)
+        node = discover(args.port, EITHER)
         identity(node)
         if args.action == "enable-session":
             enable_session(node, uid)
