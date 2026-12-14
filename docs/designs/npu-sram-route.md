@@ -44,7 +44,7 @@ The raw adapter ([`npu_native.c`](../../platform/a733/npu_native.c)) has no star
 
 The finite image's EL3 receipt path (`apps/npu-finite/monitor.c`, since removed) reads `0x03000008` after the GIC and secondary-core cleanup and before it publishes the report. If bit 1 reads clear, it first requires CCU `+0xb04` to hold the NPU's AHB, AXI and core resets asserted with the bus gate closed and the `+0xb00` module gate closed, then sets bit 1. It parks with `a733_smp_stop(7, 0x03000008)` if that check fails or the readback still shows the NPU routing. Only then does it call `npu_finite_rom_return`, which holds the image's only `RMR_EL3` write. This step does not depend on the EL1 restore at local stop. The default, thermal, interrupt and entry-checkpoint profiles of the finite image share this monitor.
 
-The other images that link the startup do not return to the ROM. The supervised OS with the NPU profile, the NPU board image, the convolution images and the accelerator composition end in a terminal halt that needs a power removal. Their local stop restores the CPU routing at EL1.
+The other images that link the startup do not return to the ROM. The NPU board image, the convolution images and the accelerator composition end in a terminal halt that needs a power removal. The OS image runs until `reboot`, `reboot usb` or a watchdog reset (below). In each of them the local stop restores the CPU routing at EL1.
 
 ## Exit paths while the SRAM is routed to the NPU
 

@@ -1,16 +1,16 @@
-# Restart the NPU after CLOSE in one lifetime
+# Restart the NPU after CLOSE in one boot
 
 Status: implemented and qualified on the board: 20 cycles under eight-core load, 40 runs byte-equal to the reference, restart plus the kept conv8 job 3.39 ms, close and local stop 85 to 102 µs (`1796894955577284642-ee215492`). Host check: `checks/os-npu-service.c`, case 34.
 
 An application of the synchronous NPU service (one slot, one job in flight) may close the NPU and use it again in the same
-lifetime. `ss_npu_close` returns 1 once the NPU is closed and stopped locally: clocks gated and resets asserted, with the
+boot. `ss_npu_close` returns 1 once the NPU is closed and stopped locally: clocks gated and resets asserted, with the
 power domain, the rail and PLL_NPU left on. The next `ss_npu_run` starts the NPU again and runs. Registered graphs stay
 registered, and the slot keeps the graph it had loaded. A run whose restart is refused returns -2 and leaves the NPU closed.
 A registration or a model description after CLOSE needs no restart and leaves the NPU closed. The NPU is refused a restart
 under the same rule as its first start: fresh NORMAL thermal readings within one second. A thermal STOP stays terminal.
 
 The EL0 ring (more than one job in flight) does not restart: its CLOSE is final. The ring's idle power owner and its direct
-queue are claimed once per lifetime and park permanently at the stop (`drivers/npu/npu_runtime_queue.c`), and the
+queue are claimed once per boot and park permanently at the stop (`drivers/npu/npu_runtime_queue.c`), and the
 application's ring state and links are made once at its open (`apps/os/npu-queue.c`).
 
 ## The state each cycle restores
@@ -45,8 +45,9 @@ command metadata again before the resume (`prepared`), as at the first activatio
   parked retains the service.
 
 Every transition has a deadline: the stop and the restart with its OPEN must each complete within five seconds, or before
-the session ends (`transition_by` in `apps/os/npu.c`). A missed deadline fails the lifetime with its record. Any refusal
-inside the restart retains every resource and fails the lifetime with its record (the restart retain path). The OS record
+the stop's deadline once a stop has begun (`transition_by` and `end` in `apps/os/npu.c`, `os_stop_deadline_us`). A missed
+deadline fails the board with its record. Any refusal inside the restart retains every resource and fails the board with
+its record (the restart retain path). The OS record
 `os_npu_register_record` counts the starts and the completed stops, and the runner decodes them as `npu_register.starts`
 and `npu_register.stops`.
 
@@ -56,7 +57,7 @@ and `npu_register.stops`.
 runtime and service on the modeled register file. Each cycle starts the bootstrap command and the job (two triggers), and the
 counts of starts, stops, startup restarts and interrupt restarts must all agree. Odd cycles load the graph again; even
 cycles run the kept graph. The mutations withhold the thermal readings before one restart (that reopen is refused and the
-NPU stays stopped), refuse the interrupt's restart, and retain the startup's restart; both failures fail the lifetime with
+NPU stays stopped), refuse the interrupt's restart, and retain the startup's restart; both failures fail the board with
 a record and run nothing.
 
 `apps/npu-lifecycle` runs the same cycles on the board with two graphs, ShuffleNetV2 and an eight-channel convolution, while

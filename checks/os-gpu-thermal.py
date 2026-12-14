@@ -3,8 +3,8 @@
 
 The caller runs as a task under the host shim (checks/host/): ticks, time and its event waits
 are the kernel's and the shim's, and the wrong-client cases call from a second task. The GPU
-service replies and publications, the board lifetime and the thermal throttle input are
-modeled. Each case runs in its own process.
+service replies and publications, the optional-service open, the board's fatal flag and the
+thermal throttle input are modeled. Each case runs in its own process.
 """
 import argparse
 import hashlib
@@ -22,7 +22,7 @@ INCLUDES = [ROOT / 'apps/os', ROOT / 'apps/board', ROOT / 'platform/a733-smp-cac
             ROOT / 'network/include']
 SOURCES = ['checks/os-gpu-thermal.c', 'apps/os/quiesce.c']
 CASES = ['repeated-park-reopen', 'throttle-during-reopen', 'critical-during-reopen',
-         'close-observation-deadline', 'wrong-client', 'expired-lifetime', 'stale-open-epoch',
+         'close-observation-deadline', 'wrong-client', 'fatal-board', 'stale-open-epoch',
          'terminal-retire', 'retire-close-busy', 'retire-deadline', 'retire-critical',
          'retire-wrong-client', 'retire-pending-ticket', 'retire-stale-stopped-epoch',
          'close-shared-status-budget', 'owed-job-prevents-thermal-close', 'render-open-owner-and-deadline']
@@ -68,6 +68,6 @@ if 15 in args.cases:
     assert run(exe_mutant, 15).returncode != 0, 'control passed: close ignores owed jobs'
     controls['close-ignores-clients'] = 'fails'
 (out / 'results.json').write_text(json.dumps(dict(cases=results, negative_controls=controls, elf_sha256=identity,
-    scope='Actual native thermal caller and its event waits on the real kernel; service replies and publications, board lifetime and throttle input modeled.'),
+    scope='Actual native thermal caller and its event waits on the real kernel; service replies and publications, service open, board fatal flag and throttle input modeled.'),
     indent=2) + '\n')
 print(f'PASS: {len(results)} native GPU thermal lifecycle cases; no physical access.')

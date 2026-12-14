@@ -1,9 +1,8 @@
-/* Production USB return wait on the host kernel and deadline runtime. */
+/* The production USB owner's stop wait (apps/os/client.c usb_return_wait) on the host kernel and deadline runtime. */
 #include "host_rtos.h"
 #include "sunstone_deadline.h"
 #include <assert.h>
 #include <stdio.h>
-static struct {struct {uint64_t deadline_us;} session;} board;
 static TaskHandle_t task;
 static unsigned waits;
 static uint32_t usb_return_state;
@@ -18,7 +17,7 @@ static void publish(void *unused)
 {(void)unused;xTaskNotifyGive(task);}
 static void owner(void *unused)
 {
-    (void)unused;task=xTaskGetCurrentTaskHandle();board.session.deadline_us=5000000;
+    (void)unused;task=xTaskGetCurrentTaskHandle();
     assert(sunstone_deadline_register());
     host_run_at(500000,observe,NULL);host_run_at(1000000,publish,NULL);
     usb_return_wait(0);
@@ -29,5 +28,5 @@ static void owner(void *unused)
 int main(void)
 {
     host_timer_handler(sunstone_deadline_irq);host_rtos_run(owner,NULL,4,6000000);
-    puts("PASS USB unpublished deadline sleeps for publication and retirement retries in 50 us");
+    puts("PASS USB stop wait before the published bound sleeps for publication and retirement retries in 50 us");
 }

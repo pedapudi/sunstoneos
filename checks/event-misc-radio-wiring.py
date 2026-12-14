@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Validate native radio task waits, route generation and service publication."""
+"""Validate the OS's radio owner and network client (apps/os/main.c radio_owner, radio_client): the owner waits for the
+radio service's open, brings the radio up and publishes the service ready or absent; each task's wait is event-woken
+with no deadline of its own, and a failed wait fails the board with the radio trail and wakes the other task; a failed
+bring-up is not a board failure. Also the radio service's wait shims (apps/os/radio.c), the radio interrupt's route
+(apps/os/image-tables.c), the tasks' core placement and the PMIC readiness notification (apps/os/main.c)."""
 import argparse
 import hashlib
 import importlib.util
@@ -10,7 +14,7 @@ import sys
 import host_rtos
 from harness import environment
 ROOT=Path(__file__).resolve().parents[1]
-CHECK_INPUTS=['apps/os/main.patch','apps/os/radio.c','apps/board/main.c','cmake/sunstone-os-core.cmake',
+CHECK_INPUTS=['apps/os/main.c','apps/os/radio.c','apps/os/os.h','apps/os/os-services.h','cmake/sunstone-os-core.cmake',
     'apps/os/image-tables.c','checks/event-misc-radio-wiring.py',
     'checks/event-misc-radio-wiring.c','checks/event-misc-application.py','checks/host_rtos.py','checks/harness.py',
     'runtime/deadline.c','include/sunstone_deadline.h','checks/host/host_deadline.c','checks/host/host_rtos.c',
@@ -18,44 +22,51 @@ CHECK_INPUTS=['apps/os/main.patch','apps/os/radio.c','apps/board/main.c','cmake/
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--output',required=True,type=Path)
     a=parser.parse_args();a.output.mkdir(parents=True,exist_ok=False)
-    generated=a.output/'main.c'
-    r=subprocess.run(['patch','--fuzz=0','--output',str(generated),str(ROOT/'apps/board/main.c'),str(ROOT/'apps/os/main.patch')],capture_output=True,text=True)
-    (a.output/'patch.log').write_text(r.stdout+r.stderr);assert not r.returncode,r.stderr
     spec=importlib.util.spec_from_file_location('extract',ROOT/'checks/event-misc-application.py')
     extract=importlib.util.module_from_spec(spec);spec.loader.exec_module(extract)
-    source=generated.read_text();park=extract.function(source,'board_park_at')+next(l for l in source.splitlines() if l.startswith('#define PARK('))+'\n'
+    source=(ROOT/'apps/os/main.c').read_text();park=extract.function(source,'board_park_at')+next(l for l in source.splitlines() if l.startswith('#define PARK('))+'\n'
+    # The far deadline of a wait without one of its own (apps/os/os.h).
+    far=next(l for l in (ROOT/'apps/os/os.h').read_text().splitlines() if l.startswith('#define OS_NO_DEADLINE_US '))
+    (a.output/'radio-limits.h').write_text('#include <stdint.h>\n'+far+'\n')
     production=park+''.join(extract.function(source,n) for n in ('radio_owner','radio_client'))
     (a.output/'radio-loops.inc').write_text(production)
-    shims=(ROOT/'apps/os/radio.c').read_text();shims=shims[shims.index('static unsigned radio_wait_registered'):shims.index('static struct board_radio_profile profile;')]
-    (a.output/'radio-shims.inc').write_text(shims.replace('#endif\n',''))
+    # The wait shims: radio.c's SUNSTONE_A733_RADIO_IRQ block, without its closing #endif.
+    shims=(ROOT/'apps/os/radio.c').read_text();start=shims.index('static unsigned radio_wait_registered')
+    (a.output/'radio-shims.inc').write_text(shims[start:shims.index('#endif\n',start)])
     sources=['checks/event-misc-radio-wiring.c','runtime/deadline.c']
-    exe=host_rtos.build(a.output/'build',sources,'wiring',includes=[a.output])
-    # A failed owner or client wait fails the board with the radio trail.
+    includes=[a.output,ROOT/'apps/os']
+    exe=host_rtos.build(a.output/'build',sources,'wiring',includes=includes)
+    # Modes 0 and 1: the owner's and the client's waits end on their publication. 2 and 3: a failed owner or client wait
+    # fails the board with the radio trail. 4: a stop parks the client. 5: a failed bring-up publishes the service absent.
     for args in [[str(m)] for m in range(6)]:
         r=subprocess.run([str(exe),*args],capture_output=True,text=True,env=environment(),timeout=30)
         (a.output/('-'.join(args)+'.log')).write_text(r.stdout+r.stderr);assert not r.returncode,r.stderr
-    mutant=production.replace('int waited=until?board_radio_owner_wait(&radio,until):-1;','vTaskDelay(1);int waited=until?board_radio_owner_wait(&radio,until):-1;')
+    # A tick wake before the owner's wait must be refused.
+    mutant=production.replace('int waited=board_radio_owner_wait(&radio,until);','vTaskDelay(1);int waited=board_radio_owner_wait(&radio,until);')
     assert mutant!=production;(a.output/'radio-loops.inc').write_text(mutant)
-    exe=host_rtos.build(a.output/'mutant',sources,'wiring-mutant',includes=[a.output])
+    exe=host_rtos.build(a.output/'mutant',sources,'wiring-mutant',includes=includes)
     r=subprocess.run([str(exe),'0'],capture_output=True,text=True,env=environment(),timeout=30)
     (a.output/'mutant.log').write_text(r.stdout+r.stderr);assert r.returncode
     (a.output/'radio-loops.inc').write_text(production)
-    # The radio line is routed in every OS image that links the radio events (SUNSTONE_A733_RADIO_IRQ); a session that
-    # grants the radio or bluetooth device starts its owner (apps/os/image-tables.c).
+    # The radio line is routed in every OS image that links the radio events (SUNSTONE_A733_RADIO_IRQ). The radio is an
+    # optional service: its first open wakes the owner task (index 5) that waits for it.
+    assert 'os_service_owner(OS_SERVICE_RADIO,board.handles[5]);' in source
     app=(ROOT/'apps/os/image-tables.c').read_text()
     assert '#ifdef SUNSTONE_A733_RADIO_IRQ\nextern void os_radio_irq(void);\n#endif' in app
-    # The line goes to the network owner's core (A733_SMP_NETWORK_CORE), and the radio owner (index 5) runs there, as a733_radio_events_begin requires; every
-    # other board task but USB2 with its interrupt runs on core 0.
+    # The line goes to the network owner's core (A733_SMP_NETWORK_CORE), and the radio owner (index 5) runs there, as
+    # a733_radio_events_begin requires. USB2 (index 4) keeps the service mask, the network client (index 6) runs on the
+    # application cores, and every other board task runs on core 0.
     assert '#ifdef SUNSTONE_A733_RADIO_IRQ\n    {194,A733_SMP_NETWORK_CORE,0xd8,os_radio_irq},\n#endif' in app
-    assert ('#ifdef SUNSTONE_BOARD_USB2_IRQ\n        if(i!=4)\n#endif\n'
-            '        vTaskCoreAffinitySet(board.handles[i],i==5?1u<<A733_SMP_NETWORK_CORE:1u);') in source
+    assert ('        if(i!=4)\n'
+            '        vTaskCoreAffinitySet(board.handles[i],i==5?1u<<A733_SMP_NETWORK_CORE:1u);\n'
+            '        if(i==6)vTaskCoreAffinitySet(board.handles[i],a733_rt_effective_app_mask());') in source
     assert 'if(!radio_ready_notified&&board.handles[5])' in source
     assert source.index('pmic_ready,1,memory_order_release')<source.index('radio_ready_notified=1;xTaskNotifyGive(board.handles[5])')
     cmake=(ROOT/'cmake/sunstone-os-core.cmake').read_text()
     assert 'drivers/net/a733_radio_events.c' in cmake and 'SUNSTONE_A733_RADIO_IRQ=1' in cmake
     result=dict(passed=True,physical_access=False,generated_loop_cases=6,tick_mutation_rejected=True,
-        limits='Real generated OS task loops and deadline runtime; device and service providers modeled. Route and PMIC publisher checked from generated source.',
+        limits='Real OS task loops (apps/os/main.c) and deadline runtime; device and service providers modeled. Route and PMIC publisher checked from source.',
         inputs_sha256={n:hashlib.sha256((ROOT/n).read_bytes()).hexdigest() for n in CHECK_INPUTS})
     (a.output/'result.json').write_text(json.dumps(result,indent=2)+'\n')
-    print('PASS native radio task wiring, service certificates and generated IRQ route')
+    print('PASS radio owner and client waits, bring-up and service publication, wait certificates and IRQ route')
 if __name__=='__main__':main()

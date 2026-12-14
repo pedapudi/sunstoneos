@@ -42,7 +42,7 @@ rate that boot firmware left and does not program it.
 | Display engine | 600 | 600 | 696 for 4K output (manual note) | None |
 | G2D | 300 from `53f2f75c`; 100 before | 300 | Not stated | None |
 | DRAM | 2040, P-state 0 | 2040 for this board's strap | 2400 (LPDDR5) | None against the vendor; 15% below the SoC limit |
-| MBUS | 600 in every image from `53f2f75c`, restored at EL3; before it, 400 after any return to the ROM | 600 | 600 | None once session fabric records name 600 |
+| MBUS | 600 in every image from `53f2f75c`, restored at EL3; before it, 400 after any return to the ROM | 600 | 600 | None: the OS's fabric constants name 600 (`A733_BOARD_FABRIC`, `include/a733_board.h`) |
 | NSI | 600 | 600 | 700 | None against the vendor |
 | AHB | 200 | 200 | 200 | None |
 | microSD (SMHC0) card clock | 0.4 by default; 25 and 50 profiles; 150 SDR104 built and not yet run | 150 SDR104 | 200 SDR at 1.8 V | 375× below by default; 3× below at high speed |
@@ -87,7 +87,7 @@ domain; the rate on the PLL source is `26 MHz × N ÷ 2^P`
 
 | Clock | (a) Current | (b) Vendor top | (c) Hardware maximum | (d) Gap and cause |
 | --- | --- | --- | --- | --- |
-| CPU-L | 494: PLL `0xf8802600` (N=38), mux `0x03010000` (P=1), DCDC5 800 mV, read on port 3-3 (bb14-read). The driver that changes it is linked into every OS image and acts only when the session carries a CPU clock grant | 1794 at 1000 mV (vf.dtsi:599, 615) | DS:1059 "up to 2.0 GHz"; UM 4.1.3.2 lists the CPU PLL outputs below 2.0 GHz | 3.6×. The user approved CPU clock and voltage changes on 2026-10-24 |
+| CPU-L | 494: PLL `0xf8802600` (N=38), mux `0x03010000` (P=1), DCDC5 800 mV, read on port 3-3 (bb14-read). The driver that changes it is linked into every OS image, and the OS now raises each cluster to its speed bin's top point at start (`a733_cpu_clock_top`, `apps/os/cpu.c`) | 1794 at 1000 mV (vf.dtsi:599, 615) | DS:1059 "up to 2.0 GHz"; UM 4.1.3.2 lists the CPU PLL outputs below 2.0 GHz | 3.6×. The user approved CPU clock and voltage changes on 2026-10-24 |
 | CPU-B | 1014: PLL `0xf8802700` (N=39), mux `0x03000000` (P=0), DCDC3 800 mV (bb14-read) | 2002 at 1050 mV (vf.dtsi:1340, 1356) | DS:1059; UM 5.1.10 gives the CPU_B PLL range as 650 MHz to 2.26 GHz | 2.0×; same cause |
 | DSU | 494: PLL `0xf8802600`, mux `0x03010105` (bb14-read). An earlier port 3-3 capture read the mux as `0x03000105`, which decodes to 988 MHz | 1274 at 1000 mV (vf.dtsi:1989, 2005), set by the vendor's DSU frequency driver. The shipped board kernel leaves that driver out and keeps 494 | Not stated | 2.6×. CPU-L and the DSU share DCDC5, so the DSU point needs the same 1000 mV as CPU-L's top point |
 
@@ -260,9 +260,10 @@ Consequences before `53f2f75c`:
   600 MHz, so at least one image returned between that read and the start.
 
 From `53f2f75c` both EL3 monitors and both SMP boots restore boot0's 600 MHz
-before the security setup, with the ROM's own sequence. Session fabric
-records must then name MBUS `0x81000000` at 600,000,000 Hz, because every
-driver compares the live word with its session.
+before the security setup, with the ROM's own sequence. The OS's fabric
+constants name MBUS `0x81000000` at 600,000,000 Hz (`A733_BOARD_FABRIC` in
+`include/a733_board.h`), and the clock provider holds that word shared for
+every bus client.
 
 ## microSD defaults to 400 kHz, and SDR104 at 150 MHz has not run
 

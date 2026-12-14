@@ -80,6 +80,6 @@ With every competitor a CPU port, raising the CPU port priority changes the chas
 
 ## Open work
 
-1. Measure CPU memory latency with the NPU job stream and DMA masters loading memory and the CPU port priorities raised. The NPU condition needs the `apps/dram-qos` probes linked into a finite NPU image (the NPU stream owns those files) or a GPU streaming kernel; the DMA condition needs a captured DMA session record. Predictions 3, 4 and 6 are in `1793603527003752888-c6eca39d`, `1793603527212274330-dcf070c1` and `dram-bandwidth-qos-knobs` (outcome not-run).
+1. Measure CPU memory latency with the NPU job stream and DMA masters loading memory and the CPU port priorities raised. The NPU condition needs the `apps/dram-qos` probes linked into a finite NPU image (the NPU stream owns those files) or a GPU streaming kernel; the DMA condition can use the OS RAM-copy service, which runs on every boot (`apps/os/dma-open.c`). Predictions 3, 4 and 6 are in `1793603527003752888-c6eca39d`, `1793603527212274330-dcf070c1` and `dram-bandwidth-qos-knobs` (outcome not-run).
 2. Separate the A55 core 0 latency tail from the OS tick and interrupt handlers.
 3. Read the LPDDR5 mode registers or controller timing to confirm the pin rate.

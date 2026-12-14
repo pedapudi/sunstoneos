@@ -219,6 +219,7 @@ Each stage is one deliverable, gated once and run on the board once.
 Stages 1 through 3 serve the bench. The stage 4 resident image uses the same
 card configuration.
 
+<a id="the-stage-4-image-and-its-two-sessions"></a>
 ### The stage 4 image
 
 The resident image is the SSH shell application (`-DSUNSTONE_APPLICATION=ssh-shell`;

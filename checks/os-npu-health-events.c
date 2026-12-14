@@ -8,14 +8,13 @@
 struct board_application board;
 struct board_provider providers;
 static unsigned client_events,bootstrap_events,failures,quiesce_faults;
-/* These events precede a return request. Fault capture declines the event so
- * the existing board failure sink runs; no retirement observer is invoked. */
-uint64_t os_stop_deadline_us(void){return 0;}  /* no stop: the NPU's end is the session's */
+/* These events precede any stop. Fault capture declines the event so the
+ * board failure sink runs; no retirement observer is invoked. */
+uint64_t os_stop_deadline_us(void){return 0;}  /* no stop has published a deadline: the NPU's end is npu.end */
 int os_quiesce_fault(struct os_quiesce *q,uint32_t site,uint32_t value,const void *caller)
 {assert(q==&npu_quiesce&&site);(void)value;(void)caller;++quiesce_faults;return 0;}
 enum os_quiesce_result os_quiesce_result(const struct os_quiesce *q)
 {(void)q;assert(0);return OS_QUIESCE_PENDING;}
-int os_granted(unsigned mask){(void)mask;assert(0);return 0;}
 int os_npu_complete(void){assert(0);return 0;}
 BaseType_t xTaskGenericNotify(TaskHandle_t task,UBaseType_t index,uint32_t value,eNotifyAction action,uint32_t *previous)
 {
@@ -28,8 +27,7 @@ void os_application_wake_main(void){}   /* the application's end wait (apps/os/a
 void board_fail_note(uint32_t site,uint32_t value,const void *where)
 {assert(site);(void)value;(void)where;}
 void board_fail(void *unused){assert(!unused);++failures;}
-/* A supervised session: the lifetime the NPU service reads (apps/os/lifetime.c, apps/os/sealed.c); it reports no
- * resident progress. */
+/* The supervisor's progress record (apps/os/services.c) is outside this model. */
 void board_service_progress(unsigned service){(void)service;}
 void board_fail_at(uint32_t site,uint32_t value,const void *where)
 {board_fail_note(site,value,where);board_fail(NULL);}
@@ -37,11 +35,11 @@ static int run(unsigned model,const void *in,size_t ni,void *out,size_t no,uint6
 {(void)model;(void)in;(void)ni;(void)out;(void)no;(void)timeout;return 1;}
 static int close_backend(void){return 1;}
 static struct npu_runtime_slot slot_zero; /* the runtime's slot table is carved at prepare; no runtime is prepared here */
-static struct os_npu_device device; /* what a granted admission takes from the ledger */
+static struct os_npu_device device; /* what the open takes from the ledger (apps/os/npu.c device_take) */
 int main(void)
 {
     npu.device=&device;device.runtime.service.signals=&npu.signals;npu.device->runtime.slot=&slot_zero;
-    npu.started=1;npu.end=10000000;
+    npu.started=1;npu.end=OS_NO_DEADLINE_US-10000; /* as the open sets it (apps/os/npu.c) */
     npu.client=(TaskHandle_t)&npu.client;npu.bootstrap=(TaskHandle_t)&npu.bootstrap;
     atomic_store(&npu.gate,(UINT64_C(1000000)<<3)|ALLOW);
     os_npu_thermal(1,0,1025000,25000);

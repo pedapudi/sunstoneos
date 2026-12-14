@@ -25,10 +25,11 @@ platform starts with that source masked. The OS exception dispatcher calls
 `os_headset_uart_irq` and owns acknowledgment and deactivation.
 
 The handler masks interrupt 35, preserves the earliest pending timestamp and
-notifies the actual owner task. It performs no UART access. Without a separate
-radio grant, the Bluetooth task owns UART1 and the module. With a shared radio
-grant, interrupt 35 notifies the existing radio owner that calls
-`os_module_poll`; it does not create another owner task.
+notifies the actual owner task. It performs no UART access. In the standalone
+Bluetooth image the Bluetooth task owns UART1 and the module. In the OS image,
+interrupt 35 notifies the radio owner, which runs the Bluetooth controller
+service ([service placement](service-placement.md)); it does not create another
+owner task.
 
 The task masks the source for software requests too. Before device service it
 calls `a733_uart_platform_irq_sync` to prove disable propagation and handler
@@ -572,9 +573,6 @@ The wire cases cover deferred mode one, a valid field change with stale and
 updated identities, deferred mode zero with a new identity, and the 3,414 µs
 budget boundary. Deferred mode one reaches publication with either matching
 identity; each invalid input leaves the native copy unavailable.
-The host's typed session producer cannot yet grant a headset
-session; this external-input check does not implement that producer or supply
-physical scheduling authority.
 
 The [UART reference](../uart.md) pins A733 manual V1.00, section 18.10, and
 Linux BSP revision `2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`.

@@ -2,7 +2,7 @@
 
 **Status: implemented.**
 
-The SunstoneOS image starts on a virtual eight-core board in QEMU and runs through startup to the first application task, in the supervised and the resident lifetime. `checks/qemu-os-boot.py` builds and boots it in about eight seconds without a board. The OS CPU clock owner, the NPU and GPU services, the USB host and the radio are not modeled.
+The SunstoneOS image starts on a virtual eight-core board in QEMU and runs through startup to the first application task. The virtual board starts it from a bench contract and loads a FAT32 volume, which the storage service mounts. `checks/qemu-os-boot.py` builds and boots it in about eight seconds without a board. The OS CPU clock owner, the NPU and GPU services, the USB host and the radio are not modeled.
 
 Every case counts the tasks that register a precise-wait slot and fails when a registration is refused. These images start few registering tasks; `checks/deadline-owners.py` proves the slot count of each image from its linked code.
 
@@ -16,19 +16,18 @@ No board was used. The virtual board shares the OS, board application and driver
 
 | Capability | Status | Key figure | Evidence and design |
 | --- | --- | --- | --- |
-| Supervised and resident OS start to the first application task | host-tested | about 8 s per `checks/qemu-os-boot.py` run | `qemu-os-boot-cases` in [qemu-os-boot.jsonl](../evidence/qemu-os-boot.jsonl) |
-| Thermal, PMIC and resident-supervision faults | host-tested | sensor lost ends the run after 5 s | same record |
+| OS start to the first application task | host-tested | about 8 s per `checks/qemu-os-boot.py` run | `qemu-os-boot-cases` in [qemu-os-boot.jsonl](../evidence/qemu-os-boot.jsonl) |
+| Thermal, PMIC and supervision faults | host-tested | sensor lost ends the run after 5 s | same record |
 | Latency CPU control | host-tested | reaches main entry, ends with failure `0xb03` | same record |
 | Applications that need the CPU clock owner, DMA, GPU, NPU, USB host or C++ runtime | open | not modeled | `qemu-os-boot-unmodeled-applications` (not run) |
 
 ## Open work
 
 1. Model the CPU clock owner so the latency CPU control passes; it reaches its main entry and ends with failure `0xb03` because the clock owner's record lacks the top operating points.
-2. Model the DMA controller and the returning lifetime, which latency-with-DMA, `cpu-npu-load` and `cpu-reliability` need.
+2. Model the DMA controller and the CPU return (`apps/os/cpu-return.c`), which latency-with-DMA, `cpu-npu-load` and `cpu-reliability` need.
 3. Model the GPU and NPU services for `queue-add`, `queue-gemm`, `gpu-fast` and `gpu-lifecycle`.
 4. Model the USB host, Type-C and class services for `usb-input`, `usb-serial` and `usb-camera`.
 5. Model the C++ runtime, speech services and CPU clock owner so the external mimus application runs.
-6. Convert the virtual board to the OS's boot record: `platform/qemu-os/board.c` still seals a session with `apps/board/session.c` and reports `ss_live()`, which the OS image does not provide ([the virtual OS board](../qemu-os-board.md)).
 
 ## Evidence
 

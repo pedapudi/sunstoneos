@@ -87,11 +87,13 @@ bits preserved. The write accessor completes with `DSB SY`, so the bound is
 timed from the command reaching the PPU. The service reads status for up to
 50 µs after the command, then once per step with a one-tick block between
 steps, until status reads 8 or the transition deadline expires. That
-deadline is the earlier of 10 ms after the command and the service session
-deadline. Time is checked before the status read and again after a target
-status, so a read that crosses the deadline cannot complete the transition.
-A command admitted at or after the session deadline writes no delay or
-policy register and retains the already counted row and pin. A domain-5
+deadline is the earlier of 10 ms after the command and the service's
+configured deadline (`deadline` in `struct a733_power_service_config`): the
+session deadline in a standalone image, and `OS_NO_DEADLINE_US`, beyond every
+counter value, in the OS image (`apps/os/main.c`). Time is checked before the
+status read and again after a target status, so a read that crosses the
+deadline cannot complete the transition. A command issued at or after the
+configured deadline writes no delay or policy register and retains the already counted row and pin. A domain-5
 OFF request at count zero rereads the GPU clock gate and reset closed, writes the OFF command and
 waits the same way for status 0, then unpins the token.
 
@@ -101,7 +103,7 @@ already done so. The reference calls `sunxi_pd_init` at registration even when
 the domain is ON; relying on unknown inherited delays omitted that prerequisite.
 Every ON retains its existing delay writes. The `delays_ready` flag is set only
 after all five readbacks match and uses existing structure padding. After
-initialization, another monotonic time read must precede the session deadline
+initialization, another monotonic time read must precede the configured deadline
 before the policy write is permitted. A partial write, failed readback or expired
 clock check retains the counted row and rail pin and prevents the policy write.
 
@@ -242,7 +244,8 @@ bootstrap task.
 
 ## One service task per image
 
-`a733_power_service_step()` replaces the per-tick PMIC loop in five images. It
+`a733_power_service_step()` replaces the per-tick PMIC loop in the OS image
+(`apps/os/main.c`) and the images in the table below. It
 advances PMIC provider startup, every queued PMIC request, supply verification
 and every row and domain transition, then returns the ticks for
 `ulTaskNotifyTake(pdTRUE, ticks)`:
@@ -250,7 +253,7 @@ and every row and domain transition, then returns the ticks for
 - one tick while a PMIC request is queued or active, the I2C mutex is held, a
   lock returned BUSY, verification is in progress or a domain transition is
   pending;
-- otherwise the ticks to the next timed event: verification, the session
+- otherwise the ticks to the next timed event: verification, the configured
   deadline (when the image's liveness check parks the task), or a configured
   idle cap.
 
@@ -283,8 +286,6 @@ write.
 | --- | --- | --- | --- |
 | GPU (`apps/gpu-render/main.c`) | priority 1, core 0 | `gpu-usb` 2, core 0 | `app.domains` |
 | Accelerator (`apps/npu-convolution/native.c`) | 3, core 0; ties with `gpu-service` (3, core 0) and preempts `gpu-compute` (2, core 0) | `accelerator-usb` 4, core 0 | `app.domains` |
-| GPU display (`apps/gpu-display/main.c`) | 2, core 0 | USB 3 | `app.domains` |
-| HDMI (`apps/hdmi/main.c`) | 3, core 0 | output and audio USB 4 | `app.domains` |
 | DisplayPort and G2D (`apps/board/main.c`) | 3, core 0 | `board-usb0` 4 | `providers.domains` |
 
 In the accelerator image a service step can therefore delay the GPU compute
@@ -292,13 +293,12 @@ client by up to 1 ms of bus-phase spin per step while a PMIC request is
 active, and shares core 0 in turns with the GPU service worker at the same
 priority. The board evidence below includes the measured step duration.
 
-The board image is also the base of the integrated OS image, whose resident
-watchdog requires every service to report progress within 1 s. In the resident
-lifetime its service blocks at most 500 ms when idle (`BOARD_RESIDENT()` in
-`apps/board/main.c`). The other images, and the OS image in the supervised
-lifetime, block until the session deadline when idle.
+The integrated OS image's supervisor requires every started service to
+report progress within 1 s, so the OS configures the service with a 500 ms
+idle cap and no deadline (`apps/os/main.c`). The other images have no idle cap
+and block until their session deadline when idle.
 
-Park and stop requests notify the service: the GPU display park, the GPU
+Park and stop requests notify the service: the GPU
 finite-return stop and the accelerator's finite quiescence. They complete only
 when `a733_power_service_idle()` holds: the PMIC provider is idle, no
 verification request is outstanding, and every domain is ON, OFF or FAILED

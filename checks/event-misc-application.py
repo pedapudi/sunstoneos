@@ -29,6 +29,9 @@ def main():
            'application_wait_event','call_unless','application_wait_until_unless','application_wait_for',
            'time_generation_changed','os_time_changed','ss_time_wait')
     waiters = source[source.index('struct os_waiter {'):source.index('static atomic_uint main_wake_pending;')]
+    # The far deadline of a wait without one of its own (apps/os/os.h).
+    far=next(l for l in (ROOT/'apps/os/os.h').read_text().splitlines() if l.startswith('#define OS_NO_DEADLINE_US '))
+    (args.output/'application-limits.h').write_text('#include <stdint.h>\n'+far+'\n')
     production=waiters+'\n'.join(function(source,name) for name in names)
     (args.output/'application-events.inc').write_text(production)
     exe=host_rtos.build(args.output/'build',['checks/event-misc-application.c','runtime/deadline.c'],
@@ -38,7 +41,7 @@ def main():
         (args.output/((case[0] if case else 'idle')+'.log')).write_text(result.stdout+result.stderr)
         assert result.returncode==0,result.stderr
     # Reintroduce a tick-driven predicate check in the production wait.
-    mutation=production.replace('if(application_wait_until_unless(until,done)==SUNSTONE_DEADLINE_ERROR)ss_fail(failure);',
+    mutation=production.replace('if(application_wait_until_unless(OS_NO_DEADLINE_US,done)==SUNSTONE_DEADLINE_ERROR)ss_fail(failure);',
                                 'vTaskDelay(1);')
     assert mutation!=production
     (args.output/'application-events.inc').write_text(mutation)
@@ -51,7 +54,7 @@ def main():
     (args.output/'application-events.inc').write_text(production)
     (args.output/'result.json').write_text(json.dumps({'passed':True,'physical_access':False,'cases':3,
         'idle_poll_wakes_per_second_before':1000,'idle_poll_wakes_per_second_after':0,
-        'scope':'Real application wait functions and deadline runtime; modeled producer and session.',
+        'scope':'Real application wait functions and deadline runtime; modeled producer and board liveness.',
         'mutation_rejected':True},indent=2)+'\n')
     print('PASS application idle, publication race, UTC updates and tick-wake mutation')
 
