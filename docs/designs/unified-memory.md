@@ -267,18 +267,18 @@ The board runs use test images built with `SUNSTONE_UMEM_TEST_WINDOW=BASE:END` (
 
 | Device | Source width | Limit | Board runs above 4 GiB (port 3-1) |
 | --- | --- | --- | --- |
-| NPU (tensors, command buffers, MMU tables) | 2^40, leaf bits 39:32 (vendor `vip_drv_mmu.c`); tables in one 4 GiB window | 2^40 | Bit 32: 1797223490010416572-25c37b4b. Bit 33: 1797224290680136946-06deeaaa. Both: 1793753010853111400-91014eb3 (pool at `0x3_0000_0000`, 768 exact jobs); the run at 0e8686aaf with the whole window above `0x3_0000_0000` is queued. Guard clean in each single-bit run |
-| GPU data | 2^36 (firmware feature record) | 2^36 | GEMM and convolution bench: bit 32 1797223626441415430-a98f65ad, bit 33 1797223938614905325-c79b2ae1, both queued at 0e8686aaf. Vector-add in the all-services runs |
+| NPU (tensors, command buffers, MMU tables) | 2^40, leaf bits 39:32 (vendor `vip_drv_mmu.c`); tables in one 4 GiB window | 2^40 | Bit 32: 1797223490010416572-25c37b4b. Bit 33: 1797224290680136946-06deeaaa. Both: 1793753010853111400-91014eb3 (pool at `0x3_0000_0000`, 768 exact jobs), and 1797229136034569685-8c043b82 (pool at `0x3_2000_0000`, its alias below DRAM, so no guard). Guard clean in each single-bit run |
+| GPU data | 2^36 (firmware feature record) | 2^36 | GEMM and convolution bench: bit 32 1797223626441415430-a98f65ad, bit 33 1797223938614905325-c79b2ae1, both 1797229145691496559-97fa9cbc. Vector-add in the all-services runs |
 | GPU firmware objects | 2^36 | 4 GiB, stated in `pvr_fw_heap.c` | Not run: a failed firmware start returns only through the watchdog, so it needs its own run and recovery plan |
-| IOMMU masters (display, G2D, deinterlacer, codecs, camera, ISP) | 2^34, entry bits 9:8 (vendor `sunxi-iommu-*`) | 2^34; the camera route's IOVA stays below 4 GiB (D5) | G2D: bit 32 1797223855996009822-34141385, bit 33 1797223953634973270-bf2fda27, both queued at 0e8686aaf |
-| DMA0 data | 2^35, parameter bits 11-13 and 15-17 | 2^35 | All-services copies: bit 32 1797223490010416572-25c37b4b, bit 33 1797224290680136946-06deeaaa, both queued at 0e8686aaf |
+| IOMMU masters (display, G2D, deinterlacer, codecs, camera, ISP) | 2^34, entry bits 9:8 (vendor `sunxi-iommu-*`) | 2^34; the camera route's IOVA stays below 4 GiB (D5) | G2D: bit 32 1797223855996009822-34141385, bit 33 1797223953634973270-bf2fda27, both 1797229155705959582-6f3c1d1e |
+| DMA0 data | 2^35, parameter bits 11-13 and 15-17 | 2^35 | All-services copies: bit 32 1797223490010416572-25c37b4b, bit 33 1797224290680136946-06deeaaa, both 1797229136034569685-8c043b82 |
 | DMA0 descriptors | `0xffff_f800` (link word) | `0xffff_f800` | Not applicable |
 | Crypto engine | 2^40 (vendor `sunxi-ce`) | 2^40 | Not run: the OS starts the engine only for an entropy consumer (the radio station or SSH), and its output has no reference |
 | xHCI | 2^64 if `HCCPARAMS1.AC64` is 1, else 4 GiB | 4 GiB | Not run: the driver reads AC64 only when a device attaches, and port 3-1 has none |
 | PCIe endpoint DMA | Unpublished | 4 GiB | Not run: no endpoint is attached, and no root-port register reports the inbound width |
-| SD (SMHC IDMAC) | 2^34: descriptors hold the address shifted right by 2 in 32 bits | 2^34 | Read of card sectors 16..511 against their SHA-256: bit 32 1797224207457173475-5a7dd8cb, bit 33 1797224217474863555-438b7a64, both queued at 0e8686aaf |
+| SD (SMHC IDMAC) | 2^34: descriptors hold the address shifted right by 2 in 32 bits | 2^34 | Read of card sectors 16..511 against their SHA-256: bit 32 1797224207457173475-5a7dd8cb, bit 33 1797224217474863555-438b7a64, both 1797229165725479269-2055849f |
 
-The first both-bits runs (GEMM 1797224113870345138-f3337dbc, G2D 1797224123865117191-85cc933e, all-services 1797224463202117834-8d934c17) finished their applications and then stopped after the TERMINAL breadcrumb. The cause was the EL3 table, not a device: the builder rounded the end of its range (2 MiB short of `0x3_4000_0000`) down to a gigabyte, so `0x3_0000_0000`..`0x3_4000_0000` was mapped at EL1 but not at EL3, and the return parked on the DMA0 data range that every image publishes. 0e8686aaf maps that gigabyte at EL3.
+The first both-bits runs (GEMM 1797224113870345138-f3337dbc, G2D 1797224123865117191-85cc933e, all-services 1797224463202117834-8d934c17) finished their applications and then stopped after the TERMINAL breadcrumb. The cause was the EL3 table, not a device: the builder rounded the end of its range (2 MiB short of `0x3_4000_0000`) down to a gigabyte, so `0x3_0000_0000`..`0x3_4000_0000` was mapped at EL1 but not at EL3, and the return parked on the DMA0 data range that every image publishes. 0e8686aaf maps that gigabyte at EL3, and the both-bits runs listed in the table passed with it.
 
 ## Containment
 
