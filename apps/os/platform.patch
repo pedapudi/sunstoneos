@@ -1,23 +1,6 @@
 --- platform.c
 +++ platform-os.c
-@@ -3,6 +3,7 @@
- #include "platform.h"
- #include "a733_cpu_continue.h"
- #include "cached.h"
-+#include "cpu-return.h"
- #ifdef SUNSTONE_TASK_DEADLINES
- #include "sunstone_deadline.h"
- #endif
-@@ -117,6 +118,8 @@
- }
- _Noreturn void platform_panic(const char *file,unsigned line)
- {
-+    /* In the returning lifetime a fault the CPU survives returns to the ROM with its record. */
-+    if(os_returning()&&os_cpu_return_panic(file,line,__builtin_return_address(0)))for(;;)__asm__ volatile("wfi");
-     (void)file;
-     register uint64_t s __asm__("x0")=4;
-     register uint64_t d __asm__("x1")=line;
-@@ -153,6 +156,10 @@
+@@ -153,6 +153,10 @@
  void platform_tick_setup(void)
  {
      configASSERT(core()==0);
@@ -28,7 +11,7 @@
      tick_state.interval=A733_SMP_COUNTER_HZ/configTICK_RATE_HZ;
      const uint64_t epoch=a733_smp_counter();
      tick_state.next=epoch;platform_tick_ack();
-@@ -160,6 +167,7 @@
+@@ -160,6 +164,7 @@
      ss_kernel_timebase(epoch,tick_state.interval);
      uint64_t one=1;
      __asm__ volatile("msr cntp_ctl_el0,%0\n isb"::"r"(one):"memory");
@@ -36,7 +19,7 @@
  }
  /* ISTATUS is defined only with ENABLE set. An interrupt must also be unmasked. */
  static inline uint64_t tick_due(void)
-@@ -179,6 +187,12 @@
+@@ -179,6 +184,12 @@
      const uint64_t deadline=diagnostic_state.deadline;
      if(deadline!=A733_SMP_NO_DEADLINE && a733_smp_counter()>=deadline)a733_smp_exit_privileged(3,interrupt);
      if(interrupt==30 && !c) {
@@ -49,7 +32,7 @@
  #ifdef SUNSTONE_A733_PERF_SESSION
          a733_perf_tick_irq();
  #endif
-@@ -206,6 +220,7 @@
+@@ -206,6 +217,7 @@
                  }
              }
          }
@@ -57,26 +40,3 @@
  #if configSS_LOCAL_TIMERS
      } else if(interrupt==30 && c<8) {
          /* CPUs 1-7 arm their own timers (kernel/scheduler/freertos.c). */
-@@ -227,7 +242,21 @@
- #ifdef SUNSTONE_A733_IRQ_TABLE
-     } else if(interrupt<1020 && a733_irq_table_dispatch((unsigned)interrupt,c)) {
- #endif
--    } else if(interrupt<1020)a733_smp_exit_privileged(4,interrupt+0x100);
-+    } else if(interrupt<1020) {
-+        /* Nothing owns this source. In the returning lifetime, mask it so it
-+         * cannot storm, record it as the first failure and let the interrupted
-+         * task reach its terminal. Otherwise, and when the return cannot take
-+         * it, the core exits. */
-+        int returned=0;
-+        if(os_returning()){
-+            const uintptr_t rd=a733_cached_runtime[c].redistributor;
-+            if(interrupt<32)*(volatile uint32_t *)(rd+0x10000+0x180)=1u<<interrupt;
-+            else *(volatile uint32_t *)(UINT32_C(0x03400180)+4*(interrupt/32))=1u<<(interrupt%32);
-+            __asm__ volatile("dsb sy":::"memory");
-+            returned=os_cpu_return_unexpected_interrupt(interrupt,__builtin_return_address(0));
-+        }
-+        if(!returned)a733_smp_exit_privileged(4,interrupt+0x100);
-+    }
- }
- 
- uintptr_t a733_smp_priority_address(void)

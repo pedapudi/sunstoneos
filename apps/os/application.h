@@ -96,7 +96,7 @@ int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context)
  * waiting loop is. The cutoff failure of the return supervisor records it. */
 uint32_t os_application_progress_site(void);
 /* Publish the failure record as the session result (status SS_RESULT_FAILED)
- * and mark the application finished. The caller holds the failure return. */
+ * and mark the application finished (apps/os/cpu-return.c os_cpu_return_failure). */
 void os_application_failed(const struct ss_failure *,uint64_t epoch,uint64_t generation);
 void os_application_usb_ready(void);
 /* Logs the application main milestone once main has been entered (include/sunstone_log.h). */

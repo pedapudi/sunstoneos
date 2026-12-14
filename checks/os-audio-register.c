@@ -11,7 +11,6 @@ int board_live(void *v){(void)v;return 1;}
 void board_fail(void *v){(void)v;__builtin_trap();}
 int os_stop_requested(void){return limit!=0;}
 uint64_t os_stop_deadline_us(void){return limit;}
-int os_cpu_return_failing(void){return limit!=0;}
 int os_quiesce_requested(const struct os_quiesce *q){(void)q;return 0;}
 enum os_quiesce_result os_quiesce_result(const struct os_quiesce *q){(void)q;return OS_QUIESCE_PENDING;}
 int os_quiesce_fault(struct os_quiesce *q,uint32_t s,uint32_t v,const void *p)

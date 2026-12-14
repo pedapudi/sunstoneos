@@ -123,7 +123,7 @@ EXCLUDED = [
      'stub runtime/gpu_call.S stays: the patched port links it'),
     (r'^drivers/gpu/gicv3_spi\.c$', 'the GICv3 SPI helper: board.c supplies gicv3_spi_mask, _rearm and _masked'),
     (r'^drivers/dram/', 'the DRAM decode probe, which needs the A733 DRAM controller'),
-    (r'^apps/os/cpu-return(-entry|-spi)?\.c$', 'the CPU-return lifetime: absent.c answers that no CPU return is '
+    (r'^apps/os/cpu-return(-entry)?\.c$', 'the CPU-return lifetime: absent.c answers that no CPU return is '
      'requested'),
     (r'^apps/os/lifetime\.c$', 'replaced by platform/qemu-os/lifetime.c'),
     (r'^apps/os/(irq|supervisor-wait|npu-observe)\.c$|^apps/board/audio\.c$',
@@ -722,11 +722,6 @@ def main():
         application = image.application('hello-compute', ['apps/hello-compute/main.c'], devices=['usb-device'])
         return image.build(application)
 
-    def build_el0_abort():
-        image = Image(out / 'build-el0-abort')
-        application = image.application('el0-abort', ['checks/qemu-os/el0-abort-main.c'])
-        return image.build(application)
-
     def build_thread_local(name, keep_pointer=True, phase=32, zero_only=False):
         """The thread-local application. Without keep_pointer, the port's context restore
         leaves TPIDR_EL0 as it was (the negative control)."""
@@ -875,7 +870,6 @@ def main():
         control_elf = pool.submit(build_hello, 'build-reverted-services', reverted_services(out / 'build-reverted'))
         latency_elf = pool.submit(build_latency)
         latency_direct_elf = pool.submit(build_latency_direct)
-        el0_elf = pool.submit(build_el0_abort)
         tls_elf = pool.submit(build_thread_local, 'build-thread-local')
         tls_aligned = pool.submit(build_thread_local, 'build-thread-local-aligned', phase=0)
         tls_zero = pool.submit(build_thread_local, 'build-thread-local-zero', phase=8, zero_only=True)
@@ -914,9 +908,8 @@ def main():
         large_elf, large_big_elf, large_6g_elf, large_nodigest_elf = large_elf.result(), large_big_elf.result(), large_6g_elf.result(), large_nodigest_elf.result()
         storage_write_elf = storage_write_elf.result()
         latency_direct_elf = latency_direct_elf.result()
-        os_elf, control_elf, latency_elf, el0_elf, prestart_elf, facts_elf = (
-            os_elf.result(), control_elf.result(), latency_elf.result(), el0_elf.result(),
-            prestart_elf.result(), facts_elf.result())
+        os_elf, control_elf, latency_elf, prestart_elf, facts_elf = (
+            os_elf.result(), control_elf.result(), latency_elf.result(), prestart_elf.result(), facts_elf.result())
     built = time.monotonic() - started
     no_usb_elf = no_usb_elf.result()
     tls_elf, tls_unrestored_elf = tls_elf.result(), tls_unrestored_elf.result()
@@ -937,8 +930,9 @@ def main():
                  scenario(fault=4, usb_ready_ms=60000, limit_ms=2000))
     c.clean()
     c.require(c.finished is not None and bytes.fromhex(c.finished['result']) == expected,
-              'the application without USB0 did not complete')
-    c.require('USB0-START' not in c.output, 'an ungranted USB0 task started')
+              'the application without the USB device did not complete')
+    # USB0 serves on every boot (apps/os/session.c); an application without the USB device does not wait for it.
+    c.require('USB0-START' in c.output, 'the USB0 task did not start')
     c = run_case('many-session-records', many_records_elf.result(), scenario(usb_ready_ms=usb_delay_ms),
                  memory='4G', output_base=0x50000000)
     c.clean()
@@ -1082,27 +1076,6 @@ def main():
         c.require('STOP status=5 detail=2' in c.output, 'the supervisor did not name the silent transport')
         c.require(4_000_000 <= int(c.failure['t_us']) < 4_300_000, 'the stop came at %s us' % c.failure['t_us'])
     c.require(c.main is None, 'the application started with the transport silent')
-
-    # 8. A data abort at EL0 (the failure return's admission, apps/os/cpu-return-el0.S): the real
-    # translation fault reaches the EL1 vector, which abandons the task on a reserved stack. The
-    # board's function records the application failure with the exception class, the faulting
-    # address and the faulting instruction, and suspends the task. The other cores go on until the
-    # monitor ends the run, with no unhandled-exception report.
-    c = run_case('el0-data-abort', el0_elf, scenario(usb_ready_ms=usb_delay_ms))
-    c.failed_with('APPLICATION', 0xe24)
-    c.require('EXCEPTION' not in c.output, 'the vector did not admit the EL0 exception')
-    c.require(c.main is not None and c.main['name'] == 'el0-abort' and c.main['core'] == '2', 'the application did not start')
-    c.require(int(c.failure['value'], 16) == 0x7a000000, 'the record holds the address %s' % c.failure['value'])
-    # Bit 31 marks a return address, bits 30:16 hold ESR bits 14:0 (WnR and a level 2 translation fault: 0x46).
-    c.require(int(c.failure['site'], 16) == 0x80464e24, 'the record holds the site %s' % c.failure['site'])
-    symbol = [x for x in host.ELFFile(open(el0_elf, 'rb')).get_section_by_name('.symtab').iter_symbols()
-              if x.name == 'el0_abort_main'][0]
-    c.require(symbol['st_value'] <= int(c.failure['caller'], 16) < symbol['st_value'] + symbol['st_size'],
-              'the faulting instruction %s lies outside the application main' % c.failure['caller'])
-    c.require(c.failure['core'] == '2', 'the fault was taken on core %s' % c.failure['core'])
-    state = lines(c.output, 'APP-TASK-STATE')
-    c.require(state and state[0]['state'] == '3', 'the faulting task is not suspended: %s' % state)
-    c.require(c.finished is None, 'the application went on past the fault')
 
     # 8a. C11 thread_local at EL0 (checks/qemu-os/thread-local-main.c): two tasks on core 2 switch at every tick
     # interrupt and every delay of the peer; each keeps its own block and thread pointer. The image's thread-local
@@ -1629,7 +1602,7 @@ def main():
     summary = {'large_region_switch_cost': switch_cost, 'passed': True, 'physical_access': False, 'seconds': round(elapsed, 2), 'build_seconds': round(built, 2),
                'qemu_sha256': hashlib.sha256(QEMU.read_bytes()).hexdigest(),
                'images': {p.parent.name: hashlib.sha256(p.read_bytes()).hexdigest()
-                          for p in (os_elf, no_usb_elf, control_elf, latency_elf, el0_elf, tls_elf,
+                          for p in (os_elf, no_usb_elf, control_elf, latency_elf, tls_elf,
                                     prestart_elf, facts_elf)},
                'cases': [{'name': r.name, 'status': r.status, 'wall_seconds': round(r.seconds, 3),
                           'failure': r.failure and r.failure['line'], 'main': r.main and r.main['line'],

@@ -47,7 +47,7 @@ sys.path.insert(0, str(ROOT / 'checks'))
 import harness  # noqa: E402  Refuses to run with assertions disabled.
 
 GATE_RUNS = [['--image', '{elf:sup}', '--image', '{elf:ret-npu-load}', '--output', '{output}']]
-CHECK_INPUTS = ['apps/os/session.c', 'apps/os/return-terminal.patch']
+CHECK_INPUTS = ['apps/os/session.c']
 GPR = [UC_ARM64_REG_X0 + i for i in range(29)] + [UC_ARM64_REG_X29, UC_ARM64_REG_LR]
 SENTINEL = 0x47fff000
 STACK = 0x47f00000

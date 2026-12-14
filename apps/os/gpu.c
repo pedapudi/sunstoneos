@@ -675,7 +675,8 @@ static enum os_quiesce_result gpu_quiesce_step(struct os_quiesce *entry)
 {
     if(os_gpu_return_ready()){os_quiesce_complete(entry);return OS_QUIESCE_DONE;}
     if(os_quiesce_result(entry)==OS_QUIESCE_DONE)goto fault;
-    if(!os_cpu_return_failing())return OS_QUIESCE_PENDING;
+    /* An application that ended without retiring the GPU (a failure, or a main that returned) leaves it to this step. */
+    if(!os_application_finished())return OS_QUIESCE_PENDING;
 #ifdef SUNSTONE_ACCEL_NSI_COUNTERS
     os_nsi_counters_quiesce();   /* the counter diagnostic's banks, restored before the GPU parks */
 #endif

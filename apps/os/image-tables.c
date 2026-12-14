@@ -237,10 +237,8 @@ const struct a733_irq_route a733_irq_routes[] = {
 #ifdef SUNSTONE_A733_OS_VIDEO_ENCODE
     {80,0,0xd8,os_video_encode_irq},
 #endif
-    /* The USB0 device controller (udc, GIC_SPI 156) in every image: its owner (apps/os/usb0-wait.h) enables it when the
-     * session grants USB0. The returning lifetime refuses USB0 (apps/os/grants.c), so there the MUSB stays as the boot
-     * ROM's FEL service left it, enabled and possibly asserted; the CPU return keeps that line's enable and pending bits
-     * as the ROM device's state (apps/os/cpu-return-spi.c, rom_held). */
+    /* The USB0 device controller (udc, GIC_SPI 156) in every image: its owner (apps/os/usb0-wait.h) enables it on
+     * every boot. */
     {188,0,0xd8,os_usb0_irq},
 #ifdef SUNSTONE_A733_HW_FACTS
     {97,0,0xd8,os_hw_facts_irq},{143,0,0xd8,os_hw_facts_irq},{95,0,0xd8,os_hw_facts_irq},
@@ -251,9 +249,4 @@ const struct a733_irq_route a733_irq_routes[] = {
 struct ss_account_irq ss_account_spi[sizeof(a733_irq_routes)/sizeof(a733_irq_routes[0])];
 #endif
 const unsigned a733_irq_route_count=sizeof(a733_irq_routes)/sizeof(a733_irq_routes[0]);
-#include "cpu-return-spi.h"
-/* The CPU return saves each routed interrupt's distributor state: one record for each route. */
-struct os_return_irq os_return_irq_saved[sizeof(a733_irq_routes)/sizeof(a733_irq_routes[0])]
-    __attribute__((section(".bss.a733_smp_monitor"),aligned(128)));
-const unsigned os_return_irq_capacity=sizeof(os_return_irq_saved)/sizeof(os_return_irq_saved[0]);
 

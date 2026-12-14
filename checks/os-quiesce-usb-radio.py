@@ -36,7 +36,6 @@ static struct {
 #define SUNSTONE_CRUMB_HERE() ((const void *)1)
 #define SUNSTONE_CRUMB_FAIL_SITE(group) (1u<<12)
 static int os_returning(void) { return returning; }
-static int os_cpu_return_failing(void) { return failing; }
 static void xTaskNotifyGive(void *task) { assert(task); ++notifications; }
 static void os_application_wake_main(void) { ++application_wakes; }
 static void platform_exit(unsigned detail) { (void)detail; abort(); }

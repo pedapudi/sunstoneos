@@ -149,7 +149,7 @@ static _Noreturn void dma_fatal(void *unused)
     /* The DMA worker or bootstrap owns this path. Its pool publication is
      * safe to sample without reading the audio owner's current stream stage. */
     fail_with(31,FAIL_DMA,atomic_load_explicit(&audio->pool.state,memory_order_acquire),SUNSTONE_CRUMB_HERE());
-    if(os_cpu_return_failing()||os_quiesce_requested(&audio_quiesce))
+    if(os_quiesce_requested(&audio_quiesce))
         for(;;)vTaskSuspend(NULL);
     platform_panic("OS retained DMA",1);
 }

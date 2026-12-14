@@ -8,7 +8,6 @@
 #include "fail_record.h"
 #include "sunstone_wifi_credential.h"
 #include "sunstone_task_stack.h"
-#include "../os/cpu-return-el0.h"
 #ifdef SUNSTONE_A733_OS
 #include "../os/cpu-return.h"
 extern int os_task_at_el1(void);
@@ -176,8 +175,6 @@ void a733_storage_maintenance_stop(unsigned status)
 static _Noreturn void park(void){for(;;)vTaskSuspend(NULL);}
 void vApplicationStackOverflowHook(TaskHandle_t task,char *name)
 {
-    /* The EL0 fault vector abandons its task on a reserved stack, outside the task's own. */
-    if(os_cpu_return_el0_stack_current())return;
     (void)task;platform_panic(name,2);
 }
 /* The power service task: every PMIC transaction and domain transition. It

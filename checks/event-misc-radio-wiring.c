@@ -43,7 +43,6 @@ static uint32_t board_radio_trail(void *r){assert(r==&radio);return 0x5eedu;}
 static void board_fail_at(uint32_t site,uint32_t value,const void *caller)
 {assert((site==(1u<<12|0x909u)||site==(1u<<12|0x90au))&&value==0x5eedu);(void)caller;++board_fails;atomic_store(&board.fatal,1);}
 static int os_stop_requested(void){return requested;}
-static int os_cpu_return_failing(void){return 0;}
 /* The failure return claimed: the supervisor then requests every owner's quiesce. */
 static int os_cpu_return_owner_failure(uint32_t site,uint32_t value,const void *caller)
 {assert((site==(1u<<12|0x909u)||site==(1u<<12|0x90au))&&value==0x5eedu);(void)caller;++claims;if(claim)requested=1;return (int)claim;}

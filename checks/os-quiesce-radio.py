@@ -23,7 +23,6 @@ static int os_radio_workload(unsigned workload){return workload==1||workload==3;
 #undef SUNSTONE_CRUMB_HERE
 #define SUNSTONE_CRUMB_HERE() ((const void *)1)
 int os_stop_requested(void){return requested;}
-int os_cpu_return_failing(void){return failing;}
 static uint64_t os_stop_deadline_us(void){return deadline;}
 static int os_returning(void){return returning;}
 static void xTaskNotifyGive(void *task){assert(task);++notifications;}

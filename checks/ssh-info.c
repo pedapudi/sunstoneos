@@ -436,16 +436,20 @@ static void stops(void)
     cmd = COMMAND("reboot");
     while (def->step(&cmd) == SSH_CMD_MORE) assert(ssh_target == ~0u);
     assert(!strcmp(cmd.output, "rebooting\n") && ssh_target == OS_STOP_REBOOT && !requested);
-    /* The returning lifetime keeps only SSH's reboot, the application's finish. */
+    /* The returning lifetime keeps only SSH's reboot, the application's finish; the USB0 console's stops are the run's
+     * host's. */
     lifetime = A733_LIFETIME_RETURN;
     cmd = COMMAND("reboot");
     while (def->step(&cmd) == SSH_CMD_MORE) {}
-    assert(!strcmp(cmd.output, "return to boot ROM requested\n") && ssh_target == OS_STOP_RETURN);
+    assert(!strcmp(cmd.output, "finish requested\n") && ssh_target == OS_STOP_NONE);
     cmd = COMMAND("halt");
-    cmd.ctx = (void *)1;
-    cmd.server = console_server;
     while (command("halt")->step(&cmd) == SSH_CMD_MORE) {}
-    assert(!strcmp(cmd.output, "unavailable in this session\n") && !requested);
+    assert(!strcmp(cmd.output, "unavailable in this session\n") && ssh_target == OS_STOP_NONE);
+    cmd = COMMAND("reboot", "usb");
+    cmd.server = console_server;
+    current = requested = OS_STOP_NONE;
+    while (def->step(&cmd) == SSH_CMD_MORE) {}
+    assert(!strcmp(cmd.output, "rebooting to the USB loader\n") && requested == OS_STOP_REBOOT_USB);
 }
 int main(void)
 {

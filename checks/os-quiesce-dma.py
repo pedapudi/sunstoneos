@@ -54,7 +54,6 @@ static int closing, failing, service_reply, bootstrap_reply;
 static unsigned service_calls, bootstrap_calls, panic_calls, suspended, exits;
 static jmp_buf ending;
 int os_stop_requested(void) { return closing; }
-int os_cpu_return_failing(void) { return failing; }
 static int dma_service_quiesce(struct service *s)
 { assert(s==&dma.pool.service); ++service_calls; return service_reply; }
 static int a733_dma_pool_session_retire(struct pool *p)

@@ -10,7 +10,6 @@
 
 static int requested, failing;
 int os_stop_requested(void) { return requested; }
-int os_cpu_return_failing(void) { return failing; }
 
 struct actor {
     struct os_quiesce step;
