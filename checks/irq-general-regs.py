@@ -313,7 +313,9 @@ class Image:
                     value = operands[1].imm
                 elif instruction.mnemonic == 'add' and len(operands) == 3 and operands[2].type == arm64.ARM64_OP_IMM \
                         and operands[1].reg in pages:
-                    value = pages[operands[1].reg] + operands[2].imm
+                    # ADD (immediate) may shift its 12-bit immediate left by 12 (add x8, x8, #0x200, lsl #12).
+                    shift = operands[2].shift
+                    value = pages[operands[1].reg] + (operands[2].imm << (shift.value if shift.type == arm64.ARM64_SFT_LSL else 0))
                 if value in self.functions:
                     taken[value].add(self.unit(address))
         return taken
