@@ -276,8 +276,8 @@ static void hfp_event(struct hfp *h, const struct ss_classic_event *event, unsig
     struct hfp_totals *t = &out.hfp;
     struct row *r = row_at(at);
     switch (event->type) {
-    /* The gateway serves for the whole session (sunstone_classic.h): a connection that ends gives DISCONNECTED with
-     * restored SS_CLASSIC_RECONNECTING, then ENCRYPTED with the session's key (restored 1) and CONNECTED again. */
+    /* The gateway serves for as long as the OS runs (sunstone_classic.h): a connection that ends gives DISCONNECTED
+     * with restored SS_CLASSIC_RECONNECTING, then ENCRYPTED with the stored link key (restored 1) and CONNECTED again. */
     case SS_CLASSIC_ENCRYPTED:
         if (event->status || (event->restored && !t->outages)) fail(W_HFP, 4 | (uint32_t)event->status << 8);
         else if (!event->restored) ++t->encrypted;
@@ -508,7 +508,7 @@ static int dma_poll(struct dma *d, int start)
             t->copy_bytes = d->buffers.bytes;
             d->stage = start ? DMA_FILL : DMA_CLOSE;
         } else if (r < 0) {
-            /* No copy service: the OS does not own DMA0 in this session (apps/os/dma-open.c, os_dma_owned), so
+            /* No copy service: the OS does not own DMA0 in this boot (apps/os/dma-open.c, os_dma_owned), so
              * ss_dma_owner_stats finds no constructed service. */
             struct ss_dma_owner_stats stats;
             if (!ss_dma_owner_stats(&stats)) { out.worker[W_DMA].state = W_NOT_AVAILABLE; d->stage = DMA_DONE; return 0; }

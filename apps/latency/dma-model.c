@@ -8,7 +8,7 @@
 #include <string.h>
 
 #define DMA_BASE UINT32_C(0x04601000)
-/* Match the native RAM-copy session limit. CPU fill/copy/compare emulate
+/* Match the native RAM copy's limit. CPU fill/copy/compare emulate
  * the device here; their task shares priority with the synthetic CPU load. */
 #define COPY_BYTES 4096U
 #define CHANNEL(r) (A733_DMA_REG_CHANNELS + (r))

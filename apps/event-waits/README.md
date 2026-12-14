@@ -1,12 +1,11 @@
-# Returning application and scheduler wait fixture
+# Scheduler wait fixture
 
 This application selects the background measurement and the periodic
-invalidation control form. It verifies the granted top CPU clocks, runs two
+invalidation control form. It verifies the top CPU clocks, runs two
 600 ms background phases, stops all 24 load tasks and copies an 80-byte result.
 The final worker publishes a stop acknowledgment before statistics are read.
-Clock and thermal readiness publications wake the application under its original
-finish deadline. The application passes each original absolute deadline to
-`ss_wait_until`. This public wait does not require a USB device grant.
+Clock and thermal readiness publications wake the application; its waits have no
+deadline of their own (`ss_wait_until(UINT64_MAX)` or a phase's end).
 
 The result records elapsed and stopping time, bursts and busy time in each
 phase, application waits, stopped tasks and invalidation-task wakes, issued
@@ -24,6 +23,6 @@ and run it with `tools/board.py`; it takes no input. The OS deadline capacity mu
 include all 24 load tasks and the invalidation task, including control value
 zero. The background compile definition must propagate to the application.
 Pass `apps/event-waits/host.py` as the decoder (`--decoder`). It checks both phases,
-the 24 stop acknowledgments, the control form and the declared run bound. The
+the 24 stop acknowledgments and the control form. The
 reported mean interval divides elapsed time by observed control wakes; sampling
 overhead and skipped periods prevent an exact wake-count prediction.

@@ -29,7 +29,7 @@ enum { H_GPU, H_DMA, H_CAPTURE, H_STORAGE, H_WIFI, LOG2_HISTOGRAMS };
 /* The inputs the configuration says follow it, in this order. */
 enum { INPUT_NPU = 1, INPUT_HFP = 2, INPUT_LAN = 4 };
 
-/* seconds: the window; 0 runs until the OS stops the application (a resident session without a bound).
+/* seconds: the window; 0 runs until the OS stops the application (the OS runs until stopped).
  * segment_ms: how long each HFP voice activation may last before the application ends it, as mimus does.
  * capture_hz: the I2S capture rate (mimus records speech at 16 kHz). capture_frames: the frames of each capture; 0 runs
  * no capture worker.
