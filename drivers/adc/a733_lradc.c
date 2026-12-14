@@ -98,7 +98,9 @@ static int startup(struct a733_lradc *p)
  if(!clocks(p,0)||!masked(p,1))return 0;
  /* Manual18.13.6: require gate off, deassert reset, then open local gate.
   * Never gate an inherited running controller or assert reset. */
- if(!bits(p,CCU+0x1024,1,0)||!update(p,CCU+0x1024,BIT(16),BIT(16))||
+ if(!bits(p,CCU+0x1024,1,0))return 0;
+ p->opened=1; /* The gate was found off: from here a fault resets and gates the block (block_off). */
+ if(!update(p,CCU+0x1024,BIT(16),BIT(16))||
     !update(p,CCU+0x1024,1,1))return 0;
  if(!bits(p,ADC,1,0)||!bits(p,ADC+4,0x1f1f,0)||!rd(p,ADC+8,&status)||
     !clear_data(p,status,0))return 0;
@@ -108,8 +110,22 @@ static int startup(struct a733_lradc *p)
 }
 static enum a733_adc_result finish(struct a733_lradc *p,enum a733_adc_result r)
 {atomic_store_explicit(&p->busy,0,memory_order_release);return r;}
+/* A fault's containment once startup has opened the block: the bus reset asserted, then the bus gate off (CCU+0x1024
+ * bits 16 and 0, the bits startup sets; the LRADC has no module clock). APB1, PLL_REF, PERI0 and the RTC's 32 kHz
+ * source are never written. */
+static void block_off(struct a733_lradc *p)
+{
+    if (!p->opened) return;
+    uint64_t now;uint32_t b;unsigned held=p->held;
+    p->block=A733_FAULT_BLOCK_UNKNOWN;
+    if (!held && (p->ops.now_us(p->cookie,&now)!=1 || p->ops.enter(p->cookie,now+A733_FAULT_LOCK_US)!=1)) return;
+    if (p->ops.read(p->cookie,CCU+0x1024,&b)==1 && p->ops.write(p->cookie,CCU+0x1024,b&~BIT(16))==1 &&
+        p->ops.write(p->cookie,CCU+0x1024,b&~(BIT(16)|1u))==1) p->block=A733_FAULT_BLOCK_OFF;
+    if (!held) p->ops.leave(p->cookie);
+}
 static enum a733_adc_result fault(struct a733_lradc *p)
 {
+    if (!p->fault) {(void)a733_fault_order_take(&p->fault_order);block_off(p);}
     p->fault=1;
     if (p->held) {p->ops.retain(p->cookie);p->held=0;}
     if (a733_clock_retain(p->registry,&p->token)==A733_CLOCK_BUSY) return finish(p,A733_ADC_BUSY);

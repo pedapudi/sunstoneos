@@ -43,8 +43,24 @@ static int time_ok(struct a733_spi_platform *s)
     uint64_t now;
     return s->ops.now(s->context,&now)==1&&a733_deadline_admit(now,&s->last_now,s->deadline);
 }
+/* A fault's containment, in the order of the close (S_RESET, S_RESTORE): the bus reset asserted, then the bus gate and
+ * the module clock gate off (plan.reset bits 16 and 0, plan.clock bit 31; both words are this controller's own). Only
+ * between S_ENABLE, where this driver opens them, and S_RESTORE, where its close has put them back: outside that the
+ * block is as the driver found it. The source (SYS24M or DCXO) and its selector bits are never written. */
+static void block_off(struct a733_spi_platform *s)
+{
+    if(s->stage<S_ENABLE||s->stage>S_RESTORE)return;
+    uint64_t now;uint32_t b,c;unsigned held=s->held;
+    s->block=A733_FAULT_BLOCK_UNKNOWN;
+    if(!held&&(s->ops.now(s->context,&now)!=1||s->ops.enter(s->context,now+A733_FAULT_LOCK_US)!=1))return;
+    if(s->ops.read(s->context,s->spi.plan.reset,&b)==1&&s->ops.write(s->context,s->spi.plan.reset,b&~0x10000u)==1&&
+       s->ops.write(s->context,s->spi.plan.reset,b&~0x10001u)==1&&s->ops.read(s->context,s->spi.plan.clock,&c)==1&&
+       s->ops.write(s->context,s->spi.plan.clock,c&~BIT(31))==1)s->block=A733_FAULT_BLOCK_OFF;
+    if(!held)s->ops.leave(s->context);
+}
 static enum a733_spi_platform_result fault(struct a733_spi_platform *s)
 {
+    if(!s->fault){(void)a733_fault_order_take(&s->fault_order);block_off(s);}
     s->fault=1;
     if(s->held){s->ops.retain(s->context);s->held=0;}
     if(s->clock.id&&!s->retained) {

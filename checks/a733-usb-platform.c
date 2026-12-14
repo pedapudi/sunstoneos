@@ -152,8 +152,14 @@ int main(void)
     unsigned reads=f.reads;assert(a733_usb_platform_poll(&copied)==A733_USB_PLATFORM_INVALID);
     assert(f.reads==reads && f.writes==writes);
     f.now=100000;assert(a733_usb_platform_poll(&f.p)==A733_USB_PLATFORM_PREPARED);
+    /* Model case of a contained fault (a733_fault_block.h): USB0's own resets asserted and gates off, the USB01
+     * reference USB1 and USB2 share as it was, and the next fault number taken once. */
+    uint32_t ref=*reg(&f,C+0x1340),order=atomic_load(&a733_fault_order_counter);
+    assert((*reg(&f,C+0x1304)&0x01000100)==0x01000100);
     assert(a733_clock_retain(&f.registry,&f.p.token)==A733_CLOCK_OK);
     assert(a733_usb_platform_poll(&f.p)==A733_USB_PLATFORM_RETAINED);terminal(&f);
+    assert(!(*reg(&f,C+0x1304)&0x01110111) && !(*reg(&f,C+0x1300)&0xc0000000) && *reg(&f,C+0x1340)==ref);
+    assert(f.p.block==A733_FAULT_BLOCK_OFF && f.p.fault_order==order+1 && !f.locked);
     init(&f,0);assert(run(&f)==A733_USB_PLATFORM_PREPARED && f.p.token.id==f.before.id);
     init(&f,1);memset(&f.p,0,sizeof(f.p));
     f.config.fabric[0]=0x03000002;f.config.fabric[1]=0x82000001;f.config.fabric[2]=0x81000002;
@@ -192,10 +198,16 @@ int main(void)
         *reg(&f,a[i])=i?1:64;assert(run(&f)==A733_USB_PLATFORM_RETAINED);terminal(&f);
     }
     init(&f,1);f.fail_write=4;assert(run(&f)==A733_USB_PLATFORM_RETAINED && f.retains==1);terminal(&f);
+    /* One refused write is the fault; the containment's own writes after it are accepted. */
+    assert(f.p.block==A733_FAULT_BLOCK_OFF && !(*reg(&f,C+0x1304)&0x01110111) && !(*reg(&f,C+0x1300)&0xc0000000));
+    /* A refused containment write: the record says USB0 may still be clocked. */
+    init(&f,1);f.fail_write=1000;assert(run(&f)==A733_USB_PLATFORM_PREPARED);f.fail_write=f.writes+1;
+    assert(a733_clock_retain(&f.registry,&f.p.token)==A733_CLOCK_OK);
+    assert(a733_usb_platform_poll(&f.p)==A733_USB_PLATFORM_RETAINED && f.p.block==A733_FAULT_BLOCK_UNKNOWN && !f.locked);
     init(&f,1);f.stick_write=4;assert(run(&f)==A733_USB_PLATFORM_RETAINED && f.retains==1);
     init(&f,1);f.tight_wait=1;
     assert(run(&f)==A733_USB_PLATFORM_RETAINED);terminal(&f);
     init(&f,1);f.expire_final=1;assert(run(&f)==A733_USB_PLATFORM_RETAINED);terminal(&f);
-    puts("PASS: cold/adopted reference, native ownership, source delays, detached core, all DMA refusals and retained failures");
+    puts("PASS: cold/adopted reference, native ownership, source delays, detached core, all DMA refusals, retained failures and contained faults");
     return 0;
 }

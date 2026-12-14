@@ -46,8 +46,30 @@ int a733_mmc_platform_scopes(const struct a733_mmc_platform_config *c,a733_clock
     if(c->sd_profile)shared|=A733_CLOCK_PERI0;
     *out=shared;return 1;
 }
+/* A fault's containment, in the BSP disable order of the close (module, bus, reset): the module clock gate off
+ * (p->module bit 31), the bus gate off and the bus reset asserted (p->bus bits 0, 16), each write made only while its
+ * bit is still set (a close that faulted part way has done some). Both words are this controller's own. Only between ENABLE, where this driver opens them, and the close's last register step, which leaves them as
+ * found: outside that the controller is as the driver found it (BASELINE gates a module it finds running). The
+ * module's source and divider, PERI0, the fabric, the PF bank and the card's rails are never written. A transfer's
+ * borrowed buffer stays borrowed: the reset stops the IDMAC, it does not prove its last write landed. */
+static void block_off(struct a733_mmc_platform *p)
+{
+    if(p->stage<ENABLE||p->stage>=CLOSE_PINS)return;
+    uint64_t now;uint32_t m,b;unsigned held=p->held;
+    p->block=A733_FAULT_BLOCK_UNKNOWN;
+    if(!held&&(SS_STACK_CALL(a733_mmc_platform_ops.now_us, p->ops.now_us)(p->cookie,&now)!=1||
+       SS_STACK_CALL(a733_mmc_platform_ops.enter, p->ops.enter)(p->cookie,now+A733_FAULT_LOCK_US)!=1))return;
+    if(SS_STACK_CALL(a733_mmc_platform_ops.read, p->ops.read)(p->cookie,p->module,&m)==1&&
+       (!(m&BIT(31))||SS_STACK_CALL(a733_mmc_platform_ops.write, p->ops.write)(p->cookie,p->module,m&~BIT(31))==1)&&
+       SS_STACK_CALL(a733_mmc_platform_ops.read, p->ops.read)(p->cookie,p->bus,&b)==1&&
+       (!(b&1u)||SS_STACK_CALL(a733_mmc_platform_ops.write, p->ops.write)(p->cookie,p->bus,b&~1u)==1)&&
+       (!(b&0x10000u)||SS_STACK_CALL(a733_mmc_platform_ops.write, p->ops.write)(p->cookie,p->bus,b&~0x10001u)==1))
+        p->block=A733_FAULT_BLOCK_OFF;
+    if(!held)SS_STACK_CALL(a733_mmc_platform_ops.leave, p->ops.leave)(p->cookie);
+}
 static enum a733_mmc_platform_result fail_at(struct a733_mmc_platform *p,unsigned line)
 {
+    if(!p->fault){(void)a733_fault_order_take(&p->fault_order);block_off(p);}
     if(!p->fault_line)p->fault_line=(uint16_t)line;
     p->fault=1;
     if(p->held){SS_STACK_CALL(a733_mmc_platform_ops.retain, p->ops.retain)(p->cookie);p->held=0;}
@@ -789,6 +811,13 @@ enum a733_mmc_platform_result a733_mmc_platform_retain(struct a733_mmc_platform 
     if(!p||!p->initialized)return A733_MMC_INVALID;
     if(!enter_api(p))return A733_MMC_BUSY;
     if(SS_STACK_CALL(a733_mmc_platform_ops.current, p->ops.current)(p->cookie)!=1)return finish(p,A733_MMC_INVALID);
+    /* An open that has reached card identification finishes before the controller is reset (composition item 3): the
+     * card cannot be left mid-identification, which has no clean close. While the core is still identifying and the
+     * open's deadline has not passed, this answers BUSY and changes nothing; the owner polls the open to its end,
+     * READY or its own failure, and retains then. Past the deadline the open has failed and the retain goes ahead, so
+     * the wait is bounded by the open's deadline. A fault inside the platform during identification has already
+     * ended it. */
+    if(!p->fault&&p->stage==IDENTIFY&&p->core.state!=SUNXI_MMC_FAULT&&timely(p))return finish(p,A733_MMC_BUSY);
     (void)fail(p);
     enum a733_mmc_platform_result r=
         ((p->clock.id&&!p->clock_retained)||(p->rail.id&&!p->rail_retained))?

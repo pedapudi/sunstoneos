@@ -285,6 +285,32 @@ int main(void)
     assert(a733_uart_platform_live(&first.binding,now_us+100)==A733_UART_PLATFORM_RETAINED);
     retained(&first,1);assert(lock_retained);
 
+    /* Model case of a contained fault (a733_fault_block.h). A fault after READY asserts the UART's own reset and gates
+     * its bus clock, writes neither the APB_UART parent nor any other bit, and takes the next fault number once. */
+    setup();initialize_fixture(&first,A733_UART1_BLUETOOTH,1,1);ccu[0x538/4]=BIT(31);ready(&first);
+    assert((*reg(bus(1))&local_mask(1))==local_mask(1));
+    uint32_t order=atomic_load(&a733_fault_order_counter);
+    assert(a733_uart_platform_retain(&first.binding)==A733_UART_PLATFORM_RETAINED);
+    assert(!(*reg(bus(1))&local_mask(1)) && ccu[0x538/4]==BIT(31) && !held && !lock_retained);
+    assert(first.binding.block==A733_FAULT_BLOCK_OFF && first.binding.fault_order==order+1);
+    assert(a733_clock_token_status(&clocks,&first.binding.clock)!=A733_CLOCK_OK); /* the claim is released */
+    unsigned before_writes=writes;
+    assert(a733_uart_platform_retain(&first.binding)==A733_UART_PLATFORM_RETAINED);
+    assert(writes==before_writes && first.binding.fault_order==order+1); /* once, at the first fault */
+    initialize_fixture(&second,A733_UART2_PB,0,2);ready(&second);closed(&second); /* the port's clocks stay usable */
+    /* The S_UART word is shared: the other controller's gate and reset and the APBS1 parent stay as they were. */
+    setup();initialize_fixture(&first,A733_S_UART0_PL,0,1);*reg(bus(7))=0x80020002;rccu[0x10/4]=BIT(31);ready(&first);
+    assert(a733_uart_platform_retain(&first.binding)==A733_UART_PLATFORM_RETAINED);
+    assert(*reg(bus(7))==0x80020002 && rccu[0x10/4]==BIT(31) && first.binding.block==A733_FAULT_BLOCK_OFF);
+    /* A lock another holder keeps is not waited on past its bound: the record says the block may still be clocked. */
+    setup();initialize_fixture(&first,A733_UART2_PB,0,1);ready(&first);held=1;
+    assert(a733_uart_platform_retain(&first.binding)==A733_UART_PLATFORM_RETAINED);
+    assert(first.binding.block==A733_FAULT_BLOCK_UNKNOWN && *reg(bus(2))==0x10001);held=0;
+    /* A fault before the UART opens its gate leaves an inherited gate and reset as found. */
+    setup();initialize_fixture(&first,A733_UART2_PB,0,1);*reg(bus(2))=0x10001;
+    for (unsigned i=0;i<6 && !first.binding.fault;++i) (void)step(&first);
+    assert(first.binding.fault && first.binding.block==A733_FAULT_BLOCK_UNOPENED && *reg(bus(2))==0x10001);
+
     /* Line modes and the DMA lease pass the platform register filter on ports
      * other than UART2: RS-485 control on UART1, DMA on UART1 and S_UART0. */
     setup();parity=2;initialize_fixture(&first,A733_UART1_BLUETOOTH,1,1);ready(&first);
@@ -328,6 +354,6 @@ int main(void)
         assert(!a733_uart_platform_native_address(p.port,CCU+0x538,1));
         assert(!a733_uart_platform_native_address(p.port,RCCU+0x10,1));
     }
-    puts("UART platform: actual registry/pins/controller composition, route exclusion, parent stability, masked GIC, line modes and non-UART2 DMA, complete drain/release and retained failures passed");
+    puts("UART platform: actual registry/pins/controller composition, route exclusion, parent stability, masked GIC, line modes and non-UART2 DMA, complete drain/release and retained failures and contained faults passed");
     return 0;
 }

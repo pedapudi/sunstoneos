@@ -19,7 +19,8 @@ static int epf_read(void *v,uintptr_t a,unsigned width,uint32_t *out)
 static int epf_write(void *v,uintptr_t a,unsigned width,uint32_t value)
 {
  assert(a733_pcie_native_address(a,width,1)||a733_pcie_epf_native_address(&port,a,width,1));
- if(port.test)assert(a733_pcie_epf_native_write(&port,a,width,value));
+ if(port.test&&!a733_pcie_native_fault_write(a,width,*pmic_model_word(v,a),value))
+  assert(a733_pcie_epf_native_write(&port,a,width,value));
  if(a==0x20000010&&value==UINT32_MAX){*pmic_model_word(v,a)=(oversize_bar?0xffe00000u:0xfffffe00u)|(wide_bar?4u:0);return 1;}
  if(wide_bar&&a==0x20000014&&value==UINT32_MAX){*pmic_model_word(v,a)=UINT32_MAX;return 1;}
  if(a==0x06000830){assert(value==1);*pmic_model_word(v,a)&=~value;return 1;}
