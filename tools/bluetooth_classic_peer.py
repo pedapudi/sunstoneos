@@ -638,7 +638,7 @@ class ClassicPeer(Peer):
             self.serial(channel)
         self.wait(lambda: all(profile.channel is None for profile in profiles), 'disconnect')
 
-    def hid_writable(self, channel, operation, stage):
+    def hid_writable(self, channel, operation, stage, seconds=identity.METHOD_SECONDS):
         result = []
 
         def ready(unused, events):
@@ -656,7 +656,7 @@ class ClassicPeer(Peer):
 
         watch = GLib.io_add_watch(channel.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_OUT | SOCKET_END, ready)
         try:
-            deadline = min(self.deadline, time.monotonic() + identity.METHOD_SECONDS)
+            deadline = min(self.deadline, time.monotonic() + seconds)
             self.wait(lambda: bool(result), stage, deadline)
         finally:
             if GLib.MainContext.default().find_source_by_id(watch):

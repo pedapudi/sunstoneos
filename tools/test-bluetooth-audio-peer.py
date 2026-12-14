@@ -652,8 +652,10 @@ def exercise_hfp_reconnect(gateway_pages=True):
 
 
 def exercise_sdp_query():
-    """The peer reads the RFCOMM channel from the gateway's HFP AG record."""
-    peer = hfp.HandsFreePeer(SimpleNamespace(seconds=5), {})
+    """The peer reads the RFCOMM channel from the gateway's HFP AG record,
+    paging again after a page that fails."""
+    record = {}
+    peer = hfp.HandsFreePeer(SimpleNamespace(seconds=5), record)
     class Board(socket.socket):
         def bind(self, address):
             assert address == ('local', 0, 0, 0)
@@ -664,6 +666,14 @@ def exercise_sdp_query():
 
     near, gateway = socket.socketpair(type=socket.SOCK_SEQPACKET)
     board = Board(fileno=near.detach())
+    missed, unanswered = socket.socketpair(type=socket.SOCK_SEQPACKET)
+    first = Board(fileno=missed.detach())
+    pages = iter((hfp.FixtureError('hfp-sdp-connect-timeout'), None))
+
+    def page(*args):
+        outcome = next(pages)
+        if outcome:
+            raise outcome
     # The record of drivers/bluetooth/bt_sdp_server.c: one attribute list
     # with the protocol descriptor list, L2CAP then RFCOMM channel 1.
     lists = bytes((0x35, 0x13, 0x35, 0x11, 0x09, 0x00, 0x04, 0x35, 0x0c, 0x35, 0x03, 0x19, 0x01, 0x00,
@@ -672,14 +682,16 @@ def exercise_sdp_query():
                  lists + b'\0')
     sockets = SimpleNamespace(AF_BLUETOOTH=socket.AF_BLUETOOTH, SOCK_SEQPACKET=socket.SOCK_SEQPACKET,
                               BTPROTO_L2CAP=socket.BTPROTO_L2CAP, BDADDR_BREDR=0,
-                              socket=Mock(return_value=board))
-    with (patch.object(hfp, 'socket', sockets), patch.object(peer, 'hid_writable'),
+                              socket=Mock(side_effect=[first, board]))
+    with (patch.object(hfp, 'socket', sockets), patch.object(peer, 'hid_writable', side_effect=page),
           patch.object(peer, 'ready', side_effect=lambda sock, readiness, operation, *rest: operation())):
         peer.loop = None
         assert peer.query_gateway('local', 'remote') == 1
     request = gateway.recv(64)
     assert request[0] == hfp.SDP_SEARCH_ATTRIBUTE and request[5:] == hfp.SDP_AG_QUERY
+    assert record['page_failures'] == ['hfp-sdp-connect-timeout'] and first.fileno() == -1
     gateway.close()
+    unanswered.close()
 
 
 def exercise_unpublished_hfp():

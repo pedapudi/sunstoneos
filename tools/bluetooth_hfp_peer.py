@@ -79,6 +79,11 @@ RECONNECT_SECONDS = SUPERVISION_SECONDS + BACKOFF_SECONDS + PAGE_SECONDS + 6 * M
 # this long before it connects, to see that the gateway does not page.
 AUDIO_HOLD_SECONDS, OFF_SECONDS, UNREACHABLE_SECONDS, RELEASED_SECONDS = 1, 3, 45, 10
 RECONNECTS = ('link-loss', 'unreachable', 'incoming')
+# The unit's own connection starts with a page, which can miss; like a
+# headset, it pages again. Each attempt ends by the controller's page timeout.
+# Board run 1797207260420015337-ada2d2a5 gave one attempt a method timeout,
+# less than the page timeout, and it failed. The record keeps the failures.
+PAGE_ATTEMPTS = 3
 # Core 5.4 Vol 3 Part B sections 4.7 and 4.8: ServiceSearchAttributeRequest
 # and its response, the HFP AG class (Assigned Numbers), the protocol
 # descriptor list (0x0004) and the RFCOMM UUID followed by its uint8 channel.
@@ -556,6 +561,15 @@ class HandsFreePeer(ClassicPeer):
         return channel
 
     def query_gateway(self, local, remote):
+        for attempt in range(PAGE_ATTEMPTS):
+            try:
+                return self.query_gateway_once(local, remote)
+            except FixtureError as error:
+                if not str(error).startswith('hfp-sdp-connect') or attempt + 1 == PAGE_ATTEMPTS:
+                    raise
+                self.record.setdefault('page_failures', []).append(str(error))
+
+    def query_gateway_once(self, local, remote):
         # The gateway's HFP AG record names the RFCOMM channel to connect.
         with socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP) as query:
             query.setblocking(False)
@@ -563,7 +577,7 @@ class HandsFreePeer(ClassicPeer):
             error = query.connect_ex((remote, SDP_PSM, 0, socket.BDADDR_BREDR))
             if error and error not in (EINPROGRESS, EAGAIN):
                 raise FixtureError('hfp-sdp-connect')
-            self.hid_writable(query, lambda: None, 'hfp-sdp-connect')
+            self.hid_writable(query, lambda: None, 'hfp-sdp-connect', PAGE_SECONDS + METHOD_SECONDS)
             request = struct.pack('>BHH', SDP_SEARCH_ATTRIBUTE, 1, len(SDP_AG_QUERY)) + SDP_AG_QUERY
             deadline = min(self.deadline, time.monotonic() + METHOD_SECONDS)
             self.ready(query, GLib.IO_OUT, lambda: query.send(request), 'hfp-sdp-send', deadline)
