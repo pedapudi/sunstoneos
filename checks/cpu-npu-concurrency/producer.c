@@ -218,7 +218,6 @@ int main(int argc,char **argv)
 {
     if(argc!=3)return 4;scenario=argv[1];destination=argv[2];
     pthread_cond_init(&slot[6].turn,NULL);slot[6].state=LIVE;   /* this thread is the main task on core 6, at time 0 */
-    grant.finish_by_us=ss_counter_ticks()/24+8000000;
     grant.region_count=2;
     spans[0]=(struct ss_span){models_region,sizeof(models_region)};
     spans[1]=(struct ss_span){vectors_region,sizeof(vectors_region)};

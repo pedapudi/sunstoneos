@@ -1,8 +1,7 @@
 /* Production resident supervision with modeled service progress and WDT0.
- * The FreeRTOS shim supplies task context; no hardware is accessed. The
- * second argument is the application's finish time: nonzero for a bounded
- * session, whose completion requests the stop routine's DEADLINE ending (D2)
- * as the stop-on-finish diagnostic's does, and renewal goes on into the stop. */
+ * The FreeRTOS shim supplies task context; no hardware is accessed. A session
+ * has no finish time: only the stop-on-finish diagnostic's completion requests
+ * the stop routine's DEADLINE ending (D2); every other session renews on. */
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -16,24 +15,21 @@ static unsigned reloads,finished,succeeded,deadline_requests;
 /* Declared weak as apps/os/services.c declares it, before this definition. */
 int os_stop_deadline_request(void) __attribute__((weak));
 int os_stop_deadline_request(void){++deadline_requests;return 1;}
-static uint64_t finish_by;
 #ifdef SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH
 #define STOPS 1
 #else
-#define STOPS (finish_by!=0)
+#define STOPS 0
 #endif
 uint64_t a733_fault_pending;
 uint64_t board_runtime_deadline_us(void){return UINT64_MAX;}
 int os_watchdog_reload(void *owner){assert(owner==&ticks);++reloads;return 1;}
-/* The GP2 policy word (apps/os/watchdog.c): the running value is written once every service reported, only in a session
- * with no end (no run time and not the stop-on-finish diagnostic), so a bounded session's hang keeps the warm path. */
+/* The GP2 policy word (apps/os/watchdog.c): the running value is written once every service reported, in every session
+ * but the stop-on-finish diagnostic's, whose hang keeps the warm path. */
 static int policy_word;static unsigned policy_writes;
 int os_watchdog_policy(void *owner,int running)
 {assert(owner==&ticks);if(running!=policy_word){++policy_writes;policy_word=running;}return 1;}
-const struct ss_run_fact *os_session_run(void){static struct ss_run_fact run;run.run_us=finish_by?1000000:0;return &run;}
 int os_application_finished(void){return finished;}
 int os_application_succeeded(void){return succeeded;}
-uint64_t os_application_finish_by_us(void){return finish_by;}
 int os_npu_complete(void){return 0;}
 static void model_main(const struct ss_grant *grant){(void)grant;}
 const struct ss_application ss_application={.name="model",.main=model_main};
@@ -89,8 +85,7 @@ static void task(void *argument)
 }
 int main(int argc,char **argv)
 {
-    assert(argc==3);unsigned mode=(unsigned)atoi(argv[1]);
-    finish_by=strtoull(argv[2],NULL,0);
+    assert(argc==2);unsigned mode=(unsigned)atoi(argv[1]);
     host_rtos_run(task,&mode,2,10000000);
     puts("PASS resident completion");return 0;
 }

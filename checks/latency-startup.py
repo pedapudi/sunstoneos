@@ -22,13 +22,11 @@ SCRATCH, SCRATCH_BYTES = 0x81000000, 0x10000
 RETURN = SCRATCH + 0x100
 GRANT = SCRATCH + 4096
 TRAFFIC = SCRATCH + 0x8000
-FINISH_BY_OFFSET = 32  # struct ss_grant.finish_by_us in the AArch64 app ABI
 TICK_US = 1000
 COUNTER_TICKS_PER_US = 24
 CLOCK = b'CLOCK cpu_l_mhz=1794 cpu_b_mhz=2002 cpu_l_mv=1000 cpu_b_mv=1050 '
 CASES = ('delayed-thermal', 'delayed-clock', 'ready-at-entry', 'live-fails-during-warmup',
-         'readiness-timeout', 'measurement-thermal-failure', 'measurement-live-failure',
-         'measurement-progress')
+         'measurement-thermal-failure', 'measurement-live-failure', 'measurement-progress')
 
 
 class Image:
@@ -54,14 +52,12 @@ class Image:
 
 
 class Machine:
-    def __init__(self, image, clock_after=0, thermal_until=0, live_failure_at=None, finish_tick=12,
-                 baseline=False):
+    def __init__(self, image, clock_after=0, thermal_until=0, live_failure_at=None, baseline=False):
         self.image = image
         self.cpu = harness_machine()
         self.tick = self.progress = self.delays = self.waits = self.workloads = 0
         self.clock_after, self.thermal_until = clock_after, thermal_until
         self.live_failure_at = live_failure_at
-        self.finish_tick = finish_tick
         self.buffer_bound = False
         self.failure = self.failure_return_address = self.stop = None
         self.activity = []
@@ -81,7 +77,6 @@ class Machine:
         for low, high in merged:
             self.cpu.mem_map(low, high - low)
         self.cpu.mem_map(SCRATCH, SCRATCH_BYTES)
-        self.cpu.mem_write(GRANT + FINISH_BY_OFFSET, (finish_tick * TICK_US).to_bytes(8, 'little'))
         for address, _, data in image.parts:
             self.cpu.mem_write(address, data)
         names = ('ss_live', 'ss_clock_ready', 'ss_throttled', 'ss_progress', 'ss_fail',
@@ -118,13 +113,13 @@ class Machine:
         elif name == 'ss_counter_ticks':
             self.returned(self.tick * TICK_US * COUNTER_TICKS_PER_US)
         elif name == 'ss_wait_until':
-            assert arg0 == self.finish_tick * TICK_US, arg0
-            # A readiness transition or supervisor notification can wake the task
-            # early. With neither pending, the wait ends at the granted deadline.
+            assert arg0 == (1 << 64) - 1, arg0
+            # The readiness wait has no bound: a readiness transition or a supervisor notification ends it.
             self.waits += 1
-            self.tick = min(tick for tick in (self.clock_after, self.thermal_until,
-                                             self.live_failure_at, self.finish_tick)
-                            if tick is not None and self.tick < tick <= self.finish_tick)
+            wakes = [tick for tick in (self.clock_after, self.thermal_until, self.live_failure_at)
+                     if tick is not None and self.tick < tick]
+            assert wakes, 'The readiness wait has nothing to end it.'
+            self.tick = min(wakes)
             self.returned()
         elif name == 'vTaskDelay':
             assert arg0 == 1, arg0
@@ -198,13 +193,6 @@ def run_case(image, name, baseline=False):
         assert machine.progress == 1
         assert (machine.delays, machine.waits) == ((1, 0) if baseline else (0, 1))
         return machine.report()
-    if name == 'readiness-timeout':
-        assert not baseline
-        machine = Machine(image, clock_after=4, finish_tick=3)
-        machine.call('latency_main')
-        assert machine.failure == 0xb01 and machine.workloads == 0
-        assert machine.tick == 3 and machine.progress == machine.waits == 1 and machine.delays == 0
-        return machine.report()
     machine = Machine(image, thermal_until=1 if name == 'measurement-thermal-failure' else 0,
                       live_failure_at=0 if name == 'measurement-live-failure' else None, baseline=baseline)
     machine.call('latency_workload_progress')
@@ -233,7 +221,7 @@ def main():
     report = dict(passed=False, physical_access=False, modeled_os_api=True, native_workload=False,
                   image=str(args.image.resolve()), image_sha256=image.sha256, baseline=args.baseline, cases={})
     destination = args.output / 'result.json'
-    cases = args.case or tuple(case for case in CASES if not args.baseline or case != 'readiness-timeout')
+    cases = args.case or CASES
     for name in cases:
         report['cases'][name] = run_case(image, name, args.baseline)
         destination.write_text(json.dumps(report, indent=2) + '\n')

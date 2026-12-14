@@ -35,7 +35,7 @@ def main():
         for name,args in [('idle',[]),('race',['race'])]:
             r=subprocess.run([str(exe),*args],capture_output=True,text=True,env=environment(),timeout=30)
             (a.output/(name+'.log')).write_text(r.stdout+r.stderr);assert not r.returncode,r.stderr
-        mutation=production.replace('ss_wait_until(finish_by);','ss_wait_until(now()+1000);')
+        mutation=production.replace('ss_wait_until(UINT64_MAX);','ss_wait_until(now()+1000);')
         assert mutation!=production;(a.output/'workload-readiness.inc').write_text(mutation)
         exe=host_rtos.build(a.output/'mutant',sources,'readiness-mutant',includes=[a.output])
         r=subprocess.run([str(exe)],capture_output=True,text=True,env=environment(),timeout=30)

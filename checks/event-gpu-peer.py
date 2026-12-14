@@ -72,7 +72,6 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
     board = image.address('board')
     session = field(board, 'board_application', 'session')
     put(field(session, 'a733_board_session', 'deadline_us'), 60000000)
-    put(image.address('finish_by', APP), 60000000)
     fast = field(queue, 'pvr_compute_queue', 'fast')
     def peer_field(name, width=4):
         return field(peer_submitter, 'pvr_compute_queue_client', name) if registered else field(fast, 'pvr_compute_fast', name) + width
@@ -103,8 +102,6 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
         current = task
         app = image.address('ss_application')
         put(field(app, 'ss_application', 'main'), SCRATCH + 0x20000)
-        grant = image.address('grant', APP)
-        put(field(grant, 'ss_grant', 'finish_by_us'), 60000000)
 
     hooks = {}
     for name in ('xTaskGetCurrentTaskHandle', 'xTaskGetApplicationTaskTag', 'vTaskEnterCritical',

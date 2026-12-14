@@ -76,13 +76,12 @@ def main():
     uc.emu_start(symbols['os_check_run'], 0, count=50000000)
     result = int.from_bytes(uc.mem_read(symbols['os_check_result'], 4), 'little')
     assert result == 1, 'radio entry check stopped with code %d' % result
-    sources = ['apps/os/radio.c', 'checks/os-image-radio.c', 'apps/os/radio_profile.c', 'apps/os/radio_profile_supervised.c',
-               'apps/board/radio_profile.c']
+    sources = ['apps/os/radio.c', 'checks/os-image-radio.c', 'apps/os/radio_profile.c']
     (out / 'result.json').write_text(json.dumps({
-        'passed': True, 'physical_access': False, 'lifetimes': ['resident', 'supervised'], 'command': command,
+        'passed': True, 'physical_access': False, 'lifetimes': ['resident', 'returning', 'supervised'], 'command': command,
         'sources': {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in sources}},
         indent=2) + '\n')
-    print('PASS OS radio entry: owner admission and refusals, start, resident and supervised profile bounds')
+    print('PASS OS radio entry: owner admission and refusals, start, the profile bounds of every lifetime')
 
 
 if __name__ == '__main__':

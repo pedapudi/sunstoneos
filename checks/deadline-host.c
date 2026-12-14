@@ -223,9 +223,6 @@ uint64_t board_runtime_deadline_us(void){return board_runtime_deadline_us_value;
 static const struct os_session *os_session_admitted(void){return &test_session;}
 static int a733_board_host_workload(unsigned workload){(void)workload;return 1;}
 static int os_application_finished(void){return 0;}
-/* The modeled session has no run bound, so completion never ends it (services.c stops_on_finish). */
-static uint64_t os_application_finish_by_us(void){return 0;}
-static int os_application_succeeded(void){return 0;}
 static int os_watchdog_reload(void *owner){(void)owner;return 1;}
 int os_watchdog_policy(void *owner,int running){(void)owner;(void)running;return 1;}
 const struct ss_run_fact *os_session_run(void){return NULL;}

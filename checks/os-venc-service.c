@@ -61,7 +61,7 @@ const struct a733_gpu_resource_lease *a733_gpu_resources_client(
 }
 int board_live(void *p){(void)p;return live;}
 const struct ss_grant *ss_grant(void){
-    static struct ss_grant g={.devices=SS_DEVICE_VIDEO_ENCODE,.finish_by_us=900000000u};return &g;}
+    static struct ss_grant g={.devices=SS_DEVICE_VIDEO_ENCODE};return &g;}
 unsigned board_session_lifetime(void){return A733_LIFETIME_RETURN;}
 static uint64_t model_return_deadline,model_open_ready_at,model_open_limit,model_close_limit;
 static unsigned model_open_calls,model_open_cancelled;

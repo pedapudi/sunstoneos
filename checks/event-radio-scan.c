@@ -12,16 +12,18 @@
 #include <stdio.h>
 #include <string.h>
 
+/* A time the cases wait past: one second. */
 #define LIMIT UINT64_C(1000000)
 static unsigned scenario,finished,detail,wait_calls,wait_returns,live=1;
 static uint64_t finished_at;
 static jmp_buf app_return;
 static TaskHandle_t main_task;
 static atomic_uint main_wake_pending;
-static atomic_uint_fast64_t finish_by;
 enum {OS_SERVICE_APPLICATION};
 static uint64_t os_application_window_us=1000000;
-static struct {struct {uint64_t deadline_us;} session;} board={.session={3000000}};
+/* The OS's session deadline lies beyond every counter value; no case reaches this one, which stands for it. */
+#define SESSION_END UINT64_C(3000000)
+static struct {struct {uint64_t deadline_us;} session;} board={.session={SESSION_END}};
 static int board_service_blocked_until(unsigned service,uint64_t until)
 {assert(service==OS_SERVICE_APPLICATION&&until<=board.session.deadline_us);return 1;}
 /* As apps/os/services.c: the wait's end plus the window, within the session. */
@@ -92,7 +94,6 @@ static int64_t edge_offset(void)
 static void app_entry(void *unused)
 {
     (void)unused;main_task=xTaskGetCurrentTaskHandle();assert(sunstone_deadline_register());
-    atomic_store(&finish_by,scenario==11?0:LIMIT);
     if(!setjmp(app_return)){
         if(scenario==6)ss_usb_wait((uint32_t)LIMIT);
         else if(scenario==7)(void)application_wait_until(LIMIT+250000);
@@ -100,9 +101,9 @@ static void app_entry(void *unused)
         else if(scenario==10)ss_usb_wait(1000);
         else if(scenario==11)actual_ss_wait_until(LIMIT+250000);
         else if(scenario==12)actual_ss_wait_until(LIMIT+1000);
-        else if(scenario==14)actual_ss_wait_until(LIMIT+250000);
+        else if(scenario==14)actual_ss_wait_until(UINT64_MAX);
         else if(scenario>=16&&scenario<=19)actual_ss_wait_until(EDGE_NOW+edge_offset());
-        else radio_scan_main(&(struct ss_grant){.finish_by_us=LIMIT});
+        else radio_scan_main(&(struct ss_grant){0});
         finished_at=host_time_us();finished=1;
     }
     for(;;)vTaskSuspend(NULL);
@@ -171,14 +172,16 @@ static void test(void *unused)
         host_advance_us(1);assert(finished&&!detail&&finished_at==until);unarmed();return;
     }
     if(scenario==2){assert(finished&&!detail&&finished_at==0&&wait_calls==1);return;}
-    if(scenario==4){assert(finished&&detail==2&&!wait_calls);return;}
-    if(scenario==12){assert(finished&&detail==0x757&&finished_at==LIMIT&&!wait_calls);return;}
-    if(scenario==13){assert(finished&&detail==0x757&&finished_at==LIMIT+1&&wait_calls==1);return;}
-    assert(!finished&&wait_calls==(scenario==7||scenario==8||scenario==11||scenario==14?0u:1u));
+    /* A scan that is done before the application looks finishes at once, however late. */
+    if(scenario==4){assert(finished&&!detail&&!wait_calls&&output.done&&!output.failed);return;}
+    assert(!finished&&wait_calls==(scenario==7||scenario==8||scenario==11||scenario==12||scenario==14?0u:1u));
+    /* A wait for UINT64_MAX waits for the session's deadline, so only a wake ends it. */
+    if(scenario==14){armed_at(SESSION_END);os_application_wake_main();assert(finished&&!detail&&finished_at==0);return;}
+    /* Waits end at their own deadlines, however long after the start. */
     if(scenario==6||scenario==7||scenario==11){armed_at(LIMIT+250000);host_advance_us(LIMIT+250000-host_time_us());assert(finished&&!detail&&finished_at==LIMIT+250000);return;}
-    if(scenario==10){armed_at(LIMIT+1000);assert(wait_calls==1&&!finished);host_advance_us(1000);assert(finished&&!detail&&wait_returns==1&&finished_at==LIMIT+1000);return;}
+    if(scenario==10||scenario==12){armed_at(LIMIT+1000);assert(wait_calls==(scenario==10)&&!finished);host_advance_us(1000);assert(finished&&!detail&&wait_returns==(scenario==10)&&finished_at==LIMIT+1000);return;}
     if(scenario==8){armed_at(100000);host_advance_us(100000);assert(finished&&!detail&&finished_at==100000);return;}
-    armed_at(LIMIT);
+    armed_at(SESSION_END);
     if(scenario==0){
         for(unsigned i=0;i<10;++i){report.head.stage=i;os_radio_scan_step(&radio,BOARD_RADIO_PENDING);}
         host_advance_us(250000);assert(!finished&&wait_calls==1&&!wait_returns);
@@ -191,15 +194,17 @@ static void test(void *unused)
         os_radio_scan_step(&radio,BOARD_RADIO_SCANNED);assert(!atomic_load(&main_wake_pending));
     }else{
         if(scenario==3){
-            host_advance_us(250000);os_application_wake_main();armed_at(LIMIT);
-            host_advance_us(250000);os_application_wake_main();armed_at(LIMIT);
+            host_advance_us(250000);os_application_wake_main();armed_at(SESSION_END);
+            host_advance_us(250000);os_application_wake_main();armed_at(SESSION_END);
             assert(wait_calls==3&&wait_returns==2);
         }
-        host_advance_us(LIMIT-host_time_us());
-        if(!(finished&&detail==0x757&&finished_at==LIMIT))
-            fprintf(stderr,"expiry detail=%x finished=%u at=%llu now=%llu waits=%u returns=%u\n",
+        /* No finish time ends the wait, however late it started (5, 13): the scan's publication does. */
+        host_advance_us(LIMIT+250000-host_time_us());assert(!finished);
+        report.head.stage=7;os_radio_scan_step(&radio,BOARD_RADIO_SCANNED);
+        if(!(finished&&!detail&&output.done&&finished_at==LIMIT+250000))
+            fprintf(stderr,"late scan detail=%x finished=%u at=%llu now=%llu waits=%u returns=%u\n",
                 detail,finished,(unsigned long long)finished_at,(unsigned long long)host_time_us(),wait_calls,wait_returns);
-        assert(finished&&detail==0x757&&finished_at==LIMIT);
+        assert(finished&&!detail&&output.done&&finished_at==LIMIT+250000);
     }
 }
 int main(int argc,char **argv)

@@ -67,17 +67,15 @@ def main():
         rows.append(case)
     mutations = [
         ('missing-publication', app, producer_unit.replace('os_application_wake_main();', '(void)0;'), runtime_unit, 1),
-        ('tick-polling', app.replace('ss_wait_until(until);', 'ss_usb_wait(1000);'), producer_unit, runtime_unit, 0),
-        ('strict-cap-missing', app, producer_unit, runtime_unit.replace('if(limit&&until>limit)until=limit;', '(void)0;'), 14),
-        ('legacy-cap-added', app, producer_unit, runtime_unit.replace(
-            'if(application_wait_until(now+(wait_us?wait_us:1))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);',
-            'ss_wait_until(now+(wait_us?wait_us:1));'), 10),
-        ('private-cap-added', app, producer_unit, runtime_unit.replace(
-            'static int application_wait_event(uint64_t until,int (*ready)(void *),void *context,unsigned wake_on_time)\n{',
-            'static int application_wait_event(uint64_t until,int (*ready)(void *),void *context,unsigned wake_on_time)\n{\n'
-            '    if(atomic_load(&finish_by)&&until>atomic_load(&finish_by))until=atomic_load(&finish_by);'), 7),
+        ('tick-polling', app.replace('ss_wait_until(UINT64_MAX);', 'ss_usb_wait(1000);'), producer_unit, runtime_unit, 0),
+        ('session-end-missing', app, producer_unit, runtime_unit.replace(
+            'if(until==UINT64_MAX)until=board.session.deadline_us;', '(void)0;'), 14),
+        ('finish-cap-added', app, producer_unit, runtime_unit.replace(
+            'if(until==UINT64_MAX)until=board.session.deadline_us;',
+            'if(until==UINT64_MAX)until=board.session.deadline_us;\n    if(until>LIMIT)until=LIMIT;'), 7),
         ('past-deadline-fails', app, producer_unit, runtime_unit.replace(
-            'if(limit&&until>limit)until=limit;', 'if(until<=a733_smp_counter()/24)ss_fail(0x757);\n    if(limit&&until>limit)until=limit;'), 16),
+            'if(until==UINT64_MAX)until=board.session.deadline_us;',
+            'if(until<=a733_smp_counter()/24)ss_fail(0x757);\n    if(until==UINT64_MAX)until=board.session.deadline_us;'), 16),
         ('now-deadline-armed', app, producer_unit, runtime_unit.replace(
             'if(application_wait_until(until)==', 'if(application_wait_until(until+1)=='), 17),
         ('association-miss-unnamed', app, producer_unit.replace('if (r->config.associate &&', 'if (0 &&'), runtime_unit, 9),

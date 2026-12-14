@@ -31,15 +31,15 @@ uint64_t ss_counter_ticks(void) { return virtual_us * 24u; }                    
 int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity) { (void)priority; (void)stack_bytes; (void)affinity; return 0; }
 int ss_progress_window(uint64_t window_us) { (void)window_us; return 0; }
 int ss_clock_ready(void) { return 1; }
-static uint64_t finish_by_us;             /* the session's own deadline in the counter's microseconds; 0 none */
+static uint64_t cut_at_us;                /* when the session is ended from outside (the runner's `reboot usb`), counter microseconds; 0 never */
 static int cut_enabled;
 static uint64_t now_us(void) { return virtual_us; }
-static void maybe_cut(void) { if (cut_enabled && finish_by_us && now_us() >= finish_by_us) _exit(77); }       /* the OS ends the session at its deadline */
+static void maybe_cut(void) { if (cut_enabled && cut_at_us && now_us() >= cut_at_us) _exit(77); }            /* the session ends at the cut */
 void ss_progress(void) { maybe_cut(); }
 void ss_usb_wait(uint32_t us)
 {
     virtual_us += us; maybe_cut();
-    if (!cut_enabled && finish_by_us && virtual_us > finish_by_us + 10000000u) _exit(78);        /* a deadline with no cut: the session would wait forever */
+    if (!cut_enabled && cut_at_us && virtual_us > cut_at_us + 10000000u) _exit(78);              /* a cut time with no cut: the session would wait forever */
 }
 void ss_activity_begin(void) {}
 void ss_activity_end(int success) { (void)success; }
@@ -102,7 +102,7 @@ static int dev_write(void *c, uint64_t s, uint32_t n, const uint8_t *buf)
         FILE *log = fopen(getenv("WRITE_LOG"), "a");
         if (log) { fprintf(log, "%llu %u\n", (unsigned long long)s, n); fclose(log); }
     }
-    if (cut_enabled && finish_by_us && now_us() >= finish_by_us) {      /* cut in the middle of a write: the first half of its sectors reach the card */
+    if (cut_enabled && cut_at_us && now_us() >= cut_at_us) {            /* cut in the middle of a write: the first half of its sectors reach the card */
         uint32_t half = (n + 1) / 2;
         (void)pwrite(image_fd, buf, (size_t)half * 512, (off_t)s * 512);
         _exit(77);
@@ -193,7 +193,7 @@ int main(int argc, char **argv)
     if (mode_blob[0] == 9) region_boot = part_base;
     region_data = part_base + reserved + (uint64_t)fats * fsz; region_end = part_base + part_sectors;
     struct ss_grant g = {0};
-    if (getenv("FINISH_AFTER_US")) { finish_by_us = now_us() + strtoull(getenv("FINISH_AFTER_US"), 0, 0); cut_enabled = getenv("CUT") != NULL; g.finish_by_us = finish_by_us; }
+    if (getenv("CUT_AFTER_US")) { cut_at_us = now_us() + strtoull(getenv("CUT_AFTER_US"), 0, 0); cut_enabled = getenv("CUT") != NULL; }
     /* The grant points at a span table in manifest order (ABI version 2). */
     static struct ss_span spans[] = {
         [STORAGE_WRITE_REGION_BOUNDS] = {bounds_blob, 0},

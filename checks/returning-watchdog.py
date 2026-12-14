@@ -133,7 +133,8 @@ def launcher_case(out, clang, lld):
 def native_cases(image_path, baseline):
     host = load('checked_os_host_marker', 'apps/os/host.py')
     marker = host.watchdog_marker(image_path)
-    assert marker == {'mode': 0xb1, 'session_seconds': 60}, marker
+    # Version 4: the WDT0 mode only; an OS session has no length for the marker to name (apps/os/cpu-return.c).
+    assert marker == {'mode': 0xb1}, marker
     if baseline:
         assert host.watchdog_marker(baseline) is None
     passed('image-watchdog-marker')

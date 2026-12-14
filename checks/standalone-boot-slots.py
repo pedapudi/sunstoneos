@@ -196,16 +196,11 @@ def main():
     thermal = bytearray(host.SERVICE_BYTES[host.THERMAL])
     struct.pack_into('<3Q', thermal, 0, host.SERVICE_MAGIC[host.THERMAL], 1, host.PREFIX_BYTES + len(thermal))
     usb = host.abi.DEVICES['usb-device']
-    def session(run_us, devices):
-        return host.session_bytes(prefix, {host.THERMAL: bytes(thermal)}, host.run_description(run_us=run_us), devices,
-                                  host.BIND_SID)
-    for run_us, devices, admitted in ((0, 0, True), (0, usb, True), (2000000, 0, True), (2000000, usb, True)):
-        try:
-            bound = slots.os_session_generation(session(run_us, devices), 5)
-        except ValueError as error:
-            assert not admitted and 'usb-device' in str(error), (run_us, devices, error)
-        else:
-            assert admitted and struct.unpack_from('<Q', bound, 32)[0] == 5, (run_us, devices)
+    def session(devices):
+        return host.session_bytes(prefix, {host.THERMAL: bytes(thermal)}, host.run_description(), devices, host.BIND_SID)
+    for devices in (0, usb):
+        bound = slots.os_session_generation(session(devices), 5)
+        assert struct.unpack_from('<Q', bound, 32)[0] == 5, devices
     cases.append('unbounded-slot-session-admitted')
 
     # An install that stopped after its header must be resumed: planning the

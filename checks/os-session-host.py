@@ -74,7 +74,7 @@ def main():
                      host.PREFIX_BYTES + len(thermal))
     services = {host.THERMAL: bytes(thermal)}
     identity = bytes(prefix[48:80]).hex()
-    run_desc = host.run_description([data], run_us=2000000, result_bytes=64)
+    run_desc = host.run_description([data], result_bytes=64)
     wire = host.session_bytes(prefix, services, run_desc, 0, host.BIND_SID)
     bound = slots.os_session_generation(wire, 37)
     assert struct.unpack_from('<2Q', bound, 24) == (0, 37)
@@ -102,13 +102,14 @@ def main():
     assert decoded['extents'][host.INPUTS] == facts
     assert uploads == [{'index': 0, 'address': 0x44000000, 'bytes': len(data),
                         'sha256': hashlib.sha256(data).hexdigest()}]
-    # The run fact carries the run description's run time, return reserve and result size.
-    assert (decoded['run']['run_us'], decoded['run']['return_reserve_us'], decoded['run']['result_bytes']) == (2000000, 5000000, 64)
+    # The run fact carries the result size alone: a session has no run time (the runner bounds the run).
+    assert decoded['run']['result_bytes'] == 64 and not {'run_us', 'return_reserve_us'} & set(decoded['run'])
+    assert len(decoded['extents'][host.RUN_FACT]) == host.RUN.size == 8
     # The host places the inputs and outputs from the window's start, each on a 2 MiB boundary, and a description without
     # options carries the defaults.
     placed = host.run_description([data, bytes(3 << 20)], [4096])
     assert [a for a, _ in placed['inputs']] == [0x44000000, 0x44200000] and placed['outputs'] == [(0x44600000, 4096)]
-    assert (placed['run_us'], placed['return_reserve_us'], placed['result_bytes']) == (0, 5000000, 48)
+    assert placed['result_bytes'] == 48
     placed_wire = host.session_bytes(prefix, services, placed, 0, host.BIND_SID)
     assert host.session_decode(placed_wire, identity)['run']['outputs'] == [(0x44600000, 4096)]
     many = host.run_description(outputs=[1] * 224)

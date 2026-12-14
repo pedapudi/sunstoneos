@@ -106,9 +106,6 @@ int board_live(void *context) { assert(!context); return (int)live_value; }
 /* A supervised session: the lifetime the NPU service reads (apps/os/lifetime.c, apps/os/sealed.c); it reports no
  * resident progress. */
 unsigned board_session_lifetime(void){return A733_LIFETIME_SUPERVISED;}
-uint64_t os_cpu_return_cutoff(void){abort();}
-static uint64_t application_finish_us;
-uint64_t os_application_finish_by_us(void){return application_finish_us;}
 unsigned os_lifetime(void){return A733_LIFETIME_SUPERVISED;}
 void board_service_progress(unsigned service){(void)service;}
 int board_service_deadline_register(unsigned service)
@@ -452,7 +449,9 @@ static void client_all(void)
             fclose(f);
         }
         if (fault_case) {
-            expected_fault_window_ms[fault_jobs] = (unsigned)((application_finish_us - host_time_us()) / 1000);
+            /* The reply wait ends NPU_WAITER_MARGIN_US before the service's end (apps/os/npu.c waiter_limit), so a
+             * blocked worker's failure precedes the owner's refusal at the end. */
+            expected_fault_window_ms[fault_jobs] = (unsigned)((npu.end - NPU_WAITER_MARGIN_US - host_time_us()) / 1000);
             const int r = os_npu_submit(1000000);
             fault_result[fault_jobs] = r;
             if (r == 2) fault_seen[fault_jobs] = os_npu_last_fault;
@@ -1131,7 +1130,6 @@ int main(int argc, char **argv)
     if (getenv("JOB_US")) job_us = (unsigned)strtoul(getenv("JOB_US"), NULL, 0);
     if (mode == 25) {
         fault_case = 1;
-        application_finish_us = 8000000;
         if (getenv("NPU_HOOK_SLOT")) sunstone_npu_hook_slot = atoi(getenv("NPU_HOOK_SLOT"));
         if (getenv("NPU_HOOK_ADDRESS")) sunstone_npu_hook_address = (uint32_t)strtoul(getenv("NPU_HOOK_ADDRESS"), NULL, 0);
         if (getenv("NPU_GIC_DEFER")) gic_defer_left = (unsigned)atoi(getenv("NPU_GIC_DEFER"));
@@ -1333,7 +1331,8 @@ int main(int argc, char **argv)
     }
     check_low_range_unmapped(&npu.device->runtime);
     check_constant_region_read_only();
-    npu.end = long_run ? UINT64_C(1000000000000) : UINT64_C(60000000);
+    /* The fault scenarios end the service at 8 s, so a blocked worker's reply wait (to 7 s) ends inside the modeled run. */
+    npu.end = long_run ? UINT64_C(1000000000000) : fault_case ? UINT64_C(8000000) : UINT64_C(60000000);
     npu.bootstrap = os_guarded_task_create_affinity_words(bootstrap, "os-npu-boot", STACK, NULL, 4,
                                                           &npu.device->tasks[0], OS_NPU_AFFINITY);
     TaskFunction_t worker = mode == 33 ? queue_client : client;

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """The interruption test of apps/storage-write-test (modes 1 and 8) on the host card model, scaled down.
 
-Session 1 (mode 1) creates the NEW file /sunstone-test/interrupt-test.bin and writes the stream into it until the session's own deadline, which the model
-enforces by ending the process in the middle of a write (the first half of that write's sectors reach the card). Session 2 (mode 8) mounts: recovery runs,
+Session 1 (mode 1) creates the NEW file /sunstone-test/interrupt-test.bin and writes the stream into it until the session is ended from outside (on the
+board the runner's `reboot usb` at its limit), which the model does by ending the process in the middle of a write (the first half of that write's sectors
+reach the card). The application's run window (INT_RUN_US) is built equal to the model's cut time, so the write starts CUT_WINDOW_US before the cut. Session 2 (mode 8) mounts: recovery runs,
 the interrupted file is read back against the stream up to the size the volume holds, and the size of the region test file is reported. The check requires:
   - session 1 is cut (exit 77) with the volume dirty;
   - session 2 recovers, leaves a clean volume (`fsck.fat -n` exit 0), a file whose bytes are a prefix of the stream, at least the first sync;
@@ -30,13 +31,13 @@ MIB = 1 << 20
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--output', type=Path, required=True)
-    ap.add_argument('--finish-after-us', type=int, default=1200000, help='the session deadline after the start, in the model virtual time (waits and modeled card time, never the host clock); the write starts 400 ms before it')
+    ap.add_argument('--cut-after-us', type=int, default=1200000, help='the cut after the start, in the model virtual time (waits and modeled card time, never the host clock); the write starts 400 ms before it')
     ap.add_argument('--no-cut', action='store_true', help='mutation: run session 1 without the cut; the check must fail')
     a = ap.parse_args()
     out = a.output; out.mkdir(parents=True, exist_ok=True)
     binary = out / 'interrupt'
     cc = [str(harness.CLANG), '-std=gnu11', '-O1', '-g', '-w', *harness.SANITIZE, f'-DFILE_BYTES=({g.FILE}u*1u)', '-DGUARD_US=600000000000ull',
-          '-DINT_CAP=(16*MIB)', '-DCUT_WINDOW_US=400000ull', '-DSYNC_EVERY=(1*MIB)',
+          '-DINT_CAP=(16*MIB)', '-DCUT_WINDOW_US=400000ull', f'-DINT_RUN_US={a.cut_after_us}ull', '-DSYNC_EVERY=(1*MIB)',
           f'-I{ROOT}/include', str(ROOT / 'checks/storage-write-guard.c'),
           str(ROOT / 'drivers/storage/fat32_rw.c'), '-o', str(binary)]
     r = subprocess.run(cc, capture_output=True, text=True)
@@ -50,8 +51,8 @@ def main():
     region_first, region_chain = None, None
     _, first, size = v.lookup(REGION)
     region_chain = v.chain(first)
-    # session 1: cut at the session's deadline, mid-write
-    env = {**harness.environment(), 'FINISH_AFTER_US': str(a.finish_after_us), **({} if a.no_cut else {'CUT': '1'}), 'WRITE_LOG': str(out / 'write1.log')}
+    # session 1: cut from outside, mid-write
+    env = {**harness.environment(), 'CUT_AFTER_US': str(a.cut_after_us), **({} if a.no_cut else {'CUT': '1'}), 'WRITE_LOG': str(out / 'write1.log')}
     (out / 'write1.log').write_text('')
     r = subprocess.run([str(binary), str(img), str(g.BASE), str(g.PART), '1', str(out / 'cut.result'), '8000'], capture_output=True, text=True, env=env)
     assert r.returncode == 77, f'session 1 was not cut mid-write: exit {r.returncode}: {r.stdout}{r.stderr[-400:]}'
@@ -90,7 +91,7 @@ def main():
         assert calls, name
         for s, n in calls:
             assert not (set(range(s, s + n)) & region_sectors), f'{name}: a write at {s}+{n} touches the region file'
-    print(f"PASS storage-write interrupt: session 1 cut by its deadline mid-write (volume dirty); session 2 recovered "
+    print(f"PASS storage-write interrupt: session 1 cut from outside mid-write (volume dirty); session 2 recovered "
           f"(recoveries {d8['recoveries']}, recovered clusters {d8['recovered_clusters']}), kept {len(interrupted)} bytes of the new file (a stream prefix; 0 = no entry before the cut), "
           f"fsck clean, the region file ({g.FILE} bytes) identical and untouched by either session's writes")
 

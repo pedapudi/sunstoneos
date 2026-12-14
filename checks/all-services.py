@@ -46,7 +46,7 @@ int main(void)
 {
     F(out.version); out.version = 1; out.tag = RESULT_TAG;
     F(out.status); F(out.end_reason); F(out.devices); F(out.main_core); F(out.capture_frames);
-    out.rows = 130; F(out.loop_gap_max_us); F(out.finish_by_us);
+    out.rows = 130; F(out.loop_gap_max_us);
     out.begin_us = 1000000; out.end_us = 61000000; F(out.elapsed_us);
     F(out.thermal_samples); F(out.level_max); F(out.throttled_samples);
     for (int i = 0; i < 3; ++i) F(out.level_seconds[i]);
@@ -93,7 +93,7 @@ int main(void)
 }
 '''
 
-HEAD = ['status', 'end_reason', 'devices', 'main_core', 'capture_frames', 'loop_gap_max_ms', 'finish_by_us', 'elapsed_s']
+HEAD = ['status', 'end_reason', 'devices', 'main_core', 'capture_frames', 'loop_gap_max_ms', 'elapsed_s']
 TOTALS = [('npu', 'jobs mismatches min_ms max_ms sum under_256us over_1s output_bytes'),
           ('hfp', 'encrypted bonded connected disconnected rate voice_on voice_off audio_configs frames lost '
                   'markers dropped segments short_segments tone_failed lossy_segments audio_s frame_gap_max_us '

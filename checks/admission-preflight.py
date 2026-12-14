@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
 """Check that the host pre-flight runs an OS image's own EL3 admission and names the failing term.
 
-An image whose run did not fit its session lifetime once reached the board and stopped at EL3 admission with
-the unnamed a733_smp_stop(1, 1). tools/host_admission.py builds the image's admission code for the host (apps/os/
+A session the image refuses once reached the board and stopped at EL3 admission with the unnamed
+a733_smp_stop(1, 1). tools/host_admission.py builds the image's admission code for the host (apps/os/
 admission.c or its cpu-return copy, apps/os/session.c, apps/board/admission.c, the image's build ID and application
 name, the compile definitions of the image's own configured build) and runs it on the session and contract the
 runner prepares. This check prepares the session and contract of each built image with the runner's own code
 (tools/board_images.py, with captured board words in place of a live read) and requires:
   accepted    the image's own session and contract are admitted;
-  run_us      a session whose run fact (the RUN extent) has a run deadline one microsecond past the lifetime minus the
-              return reserve is refused as session_decode (run_deadline), and one exactly at that bound is admitted;
-  reserve     a run fact with a return reserve of the whole lifetime is refused as session_decode (return_reserve);
+  run fact    a session whose run fact (the RUN extent) has another size, such as the 24 bytes of a session that
+              carried a run time and return reserve, is refused as session_decode (run_fact);
   build ID    a contract naming another build is refused as build_id;
   magic       a contract with another magic is refused as magic_version (magic);
   lifetimes   a contract with the supervised or the resident OS magic is refused as magic_version (magic) by a
               returning-only image; any other image admits the supervised contract and refuses the resident one as
-              timing (diagnostic), because the contract carries a diagnostic deadline;
+              timing (expiry), because the returning contract has no expiry and a resident one expires with its WDT0
+              arming;
   identity    a contract whose epoch differs from the session's is refused as contract_field (identity);
   digest      a contract with another session digest is refused as session_bind (digest);
-  launcher    a launcher that arms another lifetime than the image's is refused as timing (diagnostic);
+  launcher    a launcher that sets a diagnostic deadline (an OS session has none) is refused as timing (diagnostic);
   startup     an admission check after the startup deadline is refused as timing (startup);
   radio       for an image whose session grants the radio device (the scanning radio image, board workload 3): the
               radio device with the full station's workload 1, or with the storage-free workload 2, is refused as
@@ -29,8 +29,8 @@ and that the stop the board records for the unnamed (1, 1) admission stop equals
 The cases above run on every build, because each depends on the image: its profile, its session and its admission
 definitions. Two parts test the runner's tools and not the image, and run on the first build only: a queued copy of the
 ELF uses its frozen admission harness (tools/host_admission.py), and the submission path (tools/board.py submit) admits
-the image, refuses a run deadline longer than the session lifetime, refuses an unavailable pre-flight and records an
-override. Each submission inspects and prepares the image again (several seconds a time), so running them per image
+the image, refuses a template the admission refuses (a thermal record without its owner), refuses an unavailable pre-flight and records
+an override. Each submission inspects and prepares the image again (several seconds a time), so running them per image
 doubled the check's time and tested nothing more.
 Usage: admission-preflight.py --build BUILD_DIR [--build BUILD_DIR ...] --output DIR, where each BUILD_DIR is a configured
 build of one OS image with an application, built with its sunstone-a733-os-*.elf target.
@@ -51,7 +51,7 @@ import harness
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
-CHECK_INPUTS = ['tools/host_admission.py', 'tools/host_admission.c', 'tools/host_admission_io.c', 'tools/session_lifetime.py',
+CHECK_INPUTS = ['tools/host_admission.py', 'tools/host_admission.c', 'tools/host_admission_io.c',
                 'include/a733_admission_refusal.h', 'apps/os/admission.c', 'apps/os/session.c', 'apps/board/admission.c',
                 'apps/os/lifetime.c', 'apps/os/host-admission-units.txt']
 # struct a733_smp_contract: reserved[] starts at 176; reserved[2..5] hold the session digest.
@@ -103,9 +103,9 @@ def prepare(board, image, out, inputs=0):
     return (out / 'bundle/session.bin').read_bytes(), (out / 'bundle/contract.bin').read_bytes()
 
 
-def too_long_template(board, out, run_us):
-    """A session template whose run description states run_us: the runner keeps the template's run description, so a run
-    longer than the longest session reaches the submission pre-flight."""
+def refused_template(board, out):
+    """A session template whose thermal record names no owner: the runner keeps the template's service records apart from
+    the live clock fields, so a record the image refuses reaches the submission pre-flight."""
     host = board.images.load('admission_preflight_template_records', ROOT / 'apps/os/host.py')
     raw = board.images.session_template(types.SimpleNamespace(template=None, kind='cpu-return', records=None))[1].read_bytes()
     if struct.unpack_from('<Q', raw, host.PREFIX_BYTES)[0] == host.SESSION_MAGIC:
@@ -114,21 +114,30 @@ def too_long_template(board, out, run_us):
         services, devices, flags = {k: v for k, v in old['extents'].items() if k not in run_kinds}, old['devices'], old['flags']
     else:   # the control template's session is the board prefix, the thermal record and the CPU clock grant (tools/board_images.py)
         services, devices, flags = {host.THERMAL: raw[592:808], host.CPU_GRANT: raw[808:904]}, 0, host.BIND_SID
-    session = host.session_bytes(raw[:host.PREFIX_BYTES], services, host.run_description(run_us=run_us), devices, flags)
+    thermal = bytearray(services[host.THERMAL])
+    struct.pack_into('<Q', thermal, 24, 0)      # the thermal owner (struct os_session's thermal record)
+    services[host.THERMAL] = bytes(thermal)
+    # One input, the bytes the runner gives hello-compute (tools/board_images.py prepare) and reads for any other image
+    # from the template directory.
+    data = b'SunstoneOS board control\n'
+    session = host.session_bytes(raw[:host.PREFIX_BYTES], services, host.run_description([data]), devices, flags)
     out.mkdir(parents=True, exist_ok=True)
     (out / 'session.bin').write_bytes(session)
+    (out / 'input-0.bin').write_bytes(data)
     return out
 
 
-def with_run(session, host, run_us=None, reserve_us=None):
-    """The session with its run fact (the RUN extent, struct ss_run_fact) changed."""
-    variant = bytearray(session)
-    offset = host.session_decode(session)['offsets'][host.RUN_FACT]
-    if run_us is not None:
-        struct.pack_into('<Q', variant, offset, run_us)
-    if reserve_us is not None:
-        struct.pack_into('<Q', variant, offset + 8, reserve_us)
-    return variant
+def with_run_fact(session, host, fact):
+    """The session with its run fact (the RUN extent, struct ss_run_fact) replaced by the bytes fact."""
+    decoded = host.session_decode(session)
+    records = {**decoded['extents'], host.RUN_FACT: fact}
+    body = bytearray()
+    for kind, data in records.items():     # the framing of apps/os/host.py session_bytes, without its decode
+        body += host.EXTENT.pack(kind, len(data)) + bytes(data) + bytes((-len(data)) % 8)
+    prefix = session[:host.PREFIX_BYTES]
+    return bytearray(prefix + host.HEADER.pack(host.SESSION_MAGIC, host.SESSION_VERSION,
+                                               host.PREFIX_BYTES + host.HEADER.size + len(body), len(records),
+                                               decoded['devices'], decoded['flags'], bytes(prefix[48:80])) + body)
 
 
 def one_build(build, out, tools=True):
@@ -147,12 +156,11 @@ def one_build(build, out, tools=True):
     located = admission.find_build(image)
     session, contract = prepare(board, image, work)
     facts = admission.image_facts(image)
-    # A version 3 watchdog marker carries no lifetime: the session's board prefix does (lifetime_seconds).
-    seconds = facts['seconds'] or struct.unpack_from('<I', session, host.LIFETIME_OFFSET)[0]
+    # An OS session has no length: the board prefix's lifetime field is zero.
+    assert not struct.unpack_from('<I', session, 156)[0], 'the runner wrote a session lifetime'
     described = host.decode_run(host.session_decode(session)['extents'])
-    run_us, reserve_us = described['run_us'], described['return_reserve_us']
     report = admission.preflight(image, session, contract, build=located, cache=cache)
-    assert report['admitted'] and report['lifetime_seconds'] == seconds, report
+    assert report['admitted'], report
     cases = ['accepted']
 
     symbols = host.image_info(image)['symbols']
@@ -162,7 +170,8 @@ def one_build(build, out, tools=True):
                     if kind not in (host.INPUTS, host.OUTPUTS, host.RUN_FACT)}
         # Use disjoint one-byte outputs to exceed the host model's former 64 KiB mapping.
         first_output = host.LAYOUT['window'][0]
-        extended_run = {**described, 'outputs': [(first_output + i, 1) for i in range(4096)]}
+        # The decoded inputs name their digests, not their bytes; the size case needs none of them.
+        extended_run = {**described, 'inputs': [], 'outputs': [(first_output + i, 1) for i in range(4096)]}
         large = host.session_bytes(session[:host.PREFIX_BYTES], services, extended_run, wire['devices'], wire['flags'],
                                    capacity=host.session_capacity(symbols))
         assert len(large) > 64 * 1024
@@ -178,13 +187,14 @@ def one_build(build, out, tools=True):
     # The image's harness, built (or found) once: each case below changes only the session and the contract it is given.
     binary = admission.build_harness(image, located, cache)
 
-    def run(label, expected, run_us=None, reserve_us=None, launcher_seconds=None, edit=None, delay=0, edit_session=None):
+    def run(label, expected, run_fact=None, edit=None, delay=0, edit_session=None):
         """Run the admission of a variant; expected is None (admitted) or (term, sub) of the board's stop."""
-        variant = with_run(session, host, run_us, reserve_us)
+        variant = bytearray(session) if run_fact is None else with_run_fact(session, host, run_fact)
         if edit_session:
             edit_session(variant)
-        completed, now = admission.completed_contract(contract, launcher_seconds or seconds, facts['contract_magic'])
+        completed, now = admission.completed_contract(contract, facts['contract_magic'])
         completed = bytearray(completed)
+        struct.pack_into('<Q', completed, CONTRACT_DIGEST - 8, len(variant))                        # the session's size
         completed[CONTRACT_DIGEST:CONTRACT_DIGEST + 32] = hashlib.sha256(bytes(variant)).digest()   # the runner digests the session it sends
         if edit:
             edit(completed)
@@ -196,18 +206,18 @@ def one_build(build, out, tools=True):
         cases.append(label)
         return result
 
-    bound = seconds * 1_000_000 - reserve_us
-    run('run_us at the bound', None, run_us=bound)
-    run('run_us one microsecond over', ('session_decode', 'run_deadline'), run_us=bound + 1)
-    run('reserve of the whole lifetime', ('session_decode', 'return_reserve'), reserve_us=seconds * 1_000_000)
+    fact = host.RUN.pack(described['result_bytes'])
+    run('run fact rebuilt', None, run_fact=fact)
+    run('run fact with a run time and return reserve', ('session_decode', 'run_fact'),
+        run_fact=struct.pack('<2Q', 2_000_000, 5_000_000) + fact)
     run('another build ID', ('build_id', None), edit=lambda c: c.__setitem__(CONTRACT_BUILD_ID, c[CONTRACT_BUILD_ID] ^ 1))
     run('another contract magic', ('magic_version', 'magic'), edit=lambda c: c.__setitem__(CONTRACT_MAGIC, c[CONTRACT_MAGIC] ^ 1))
     # The image admits the magics its os_contract_profile names. A returning-only image (SUNSTONE_A733_OS_RETURN_ONLY)
-    # refuses the supervised and resident ones. Any other image admits them; this contract carries the returning
-    # lifetime's diagnostic deadline, which the resident timing rule refuses (a resident session has none). The radio
+    # refuses the supervised and resident ones. Any other image admits the supervised one; this contract has the returning
+    # lifetime's absent expiry, which the resident timing rule refuses (a resident contract expires with its WDT0). The radio
     # with a CPU clock grant is no longer a refused resident composition (f3e6ece16), so the radio station's session
     # reaches that rule too.
-    resident = ('timing', 'diagnostic')
+    resident = ('timing', 'expiry')
     for name, magic, admitted in (('supervised', SUPERVISED_CONTRACT_MAGIC, None),
                                   ('resident', RESIDENT_CONTRACT_MAGIC, resident)):
         run('the %s contract magic' % name, admitted if magic in facts['profile'] else ('magic_version', 'magic'),
@@ -224,7 +234,10 @@ def one_build(build, out, tools=True):
     run('grant with an unassigned epoch', None, edit_session=grant_epoch(lambda e: 0))
     run('another epoch', ('contract_field', 'identity'), edit=lambda c: c.__setitem__(CONTRACT_EPOCH, c[CONTRACT_EPOCH] ^ 1))
     run('another session digest', ('session_bind', 'digest'), edit=lambda c: c.__setitem__(CONTRACT_DIGEST, c[CONTRACT_DIGEST] ^ 1))
-    run('launcher arms another lifetime', ('timing', 'diagnostic'), launcher_seconds=seconds + 30)
+    run('launcher sets a diagnostic deadline', ('timing', 'diagnostic'),
+        edit=lambda c: struct.pack_into('<Q', c, admission.CONTRACT_OFFSETS['diagnostic_deadline'],
+                                        struct.unpack_from('<Q', c, admission.CONTRACT_OFFSETS['armed_at'])[0] +
+                                        60 * admission.COUNTER_HZ))
     run('check after the startup deadline', ('timing', 'startup'), delay=admission.COUNTER_HZ * 2)
     radio = host.abi.DEVICES['radio']
     if struct.unpack_from('<I', session, SESSION_DEVICES)[0] & radio:
@@ -244,26 +257,25 @@ def one_build(build, out, tools=True):
         run('bluetooth device without the radio device', None, edit_session=devices(lambda d: d & ~radio | bluetooth))
         run('bluetooth device with the retired headset device', ('session_decode', 'devices'),
             edit_session=devices(lambda d: d & ~radio | bluetooth | headset))
-    # The message the runner prints names the numbers of the lifetime terms.
-    variant = with_run(session, host, run_us=bound + 1)
+    # The message the runner prints names the refused term and its stop.
+    variant = with_run_fact(session, host, struct.pack('<2Q', 2_000_000, 5_000_000) + fact)
     variant_contract = bytearray(contract)
+    struct.pack_into('<Q', variant_contract, CONTRACT_DIGEST - 8, len(variant))
     variant_contract[CONTRACT_DIGEST:CONTRACT_DIGEST + 32] = hashlib.sha256(bytes(variant)).digest()
     try:
         admission.preflight(image, bytes(variant), bytes(variant_contract), build=located, cache=cache)
-        raise AssertionError('a run deadline over the lifetime was admitted')
+        raise AssertionError('a run fact of another size was admitted')
     except admission.AdmissionRefused as error:
-        assert (error.term, error.sub) == ('session_decode', 'run_deadline'), (error.term, error.sub)
+        assert (error.term, error.sub) == ('session_decode', 'run_fact'), (error.term, error.sub)
         message = str(error)
-    assert f'a733_smp_stop(1, {0x168:#x})' in message and 'at least' in message and 'derives' in message and f'{seconds} s' in message, message
+    assert f'a733_smp_stop(1, {0x168:#x})' in message and 'run_fact' in message, message
     cases.append('refusal message')
-    # The submission path: `submit` runs the same admission on the frozen inputs, and a refusal queues nothing. The template's
-    # session keeps its lifetime, so the refused submission names a run deadline longer than the longest session
-    # (tools/session_lifetime.py MAX_SECONDS).
-    lifetime = load('admission_preflight_lifetime', ROOT / 'tools/session_lifetime.py')
+    # The submission path: `submit` runs the same admission on the frozen inputs, and a refusal queues nothing. The template
+    # names no thermal owner, which every image refuses (apps/os/session.c os_session_valid) and the runner passes through.
     if tools:
-        too_long = too_long_template(board, work / 'too-long', lifetime.MAX_SECONDS * 1_000_000)
-        submit(board, admission, image, too_long, located, cache, work, cases)
-    return cases, seconds, (run_us, reserve_us), message
+        refused = refused_template(board, work / 'refused')
+        submit(board, admission, image, refused, located, cache, work, cases)
+    return cases, message
 
 
 def queued(admission, image, session, contract, report, work, cases):
@@ -315,9 +327,9 @@ def submit(board, admission, image, refused_template, located, cache, work, case
         with queue.locked() as state:
             before = len(state['jobs']) + len(state['history'])
         try:
-            queue.submit(arguments('a run deadline longer than the session lifetime is refused', refused_template))
+            queue.submit(arguments('a session the image refuses is not queued', refused_template))
         except ValueError as error:
-            assert 'session_decode (run_deadline)' in str(error) and 'exceeds the' in str(error), str(error)
+            assert 'session_decode (service)' in str(error), str(error)
         else:
             raise AssertionError('submit queued an image the board would refuse')
         with queue.locked() as state:
@@ -325,7 +337,7 @@ def submit(board, admission, image, refused_template, located, cache, work, case
         assert before == after, 'a refused submission was queued'
         leftover = [d for d in (queue.root / 'entries').iterdir() if not (d / 'entry.json').exists()]
         assert not leftover, f'a refused submission left a half-built entry directory: {leftover}'
-        cases.append('submit refuses a run deadline longer than the session lifetime')
+        cases.append('submit refuses a session the image refuses')
         # With no recorded board words the pre-flight cannot run: the submission refuses, and only a recorded reason queues it.
         with queue.locked() as state:
             before = len(state['jobs']) + len(state['history'])
@@ -364,8 +376,8 @@ def main():
     a.output.mkdir(parents=True, exist_ok=True)
     os.environ['SUNSTONE_CACHE'] = str(a.output / 'cache-root')     # the harness cache of this run, read by tools/host_admission.py
     for index, build in enumerate(a.build):
-        cases, seconds, (run_us, reserve_us), message = one_build(build, a.output, tools=index == 0)
-        print(f'PASS admission pre-flight {build.name}: lifetime {seconds} s, run_us {run_us}, return_reserve_us {reserve_us}; ' + '; '.join(cases))
+        cases, message = one_build(build, a.output, tools=index == 0)
+        print(f'PASS admission pre-flight {build.name}: ' + '; '.join(cases))
         print('  example refusal: ' + message)
 
 

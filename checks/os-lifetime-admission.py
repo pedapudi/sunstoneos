@@ -18,21 +18,21 @@ requires:
                  configuration 1, output 2, no FEL flag or redirect) is admitted and sets the word to 2; the result
                  magic is the resident one; the policy word of cores 1 to 7 is writable; the decode and
                  os_lifetime follow 2 as above;
-    returning    the returning contract, with the supervised timing and watchdog terms, is admitted and sets the word
+    returning    the returning contract, with the supervised timing and watchdog terms (no diagnostic deadline, no
+                 expiry, no watchdog fields: WDT0 is the host's), is admitted and sets the word
                  to 3; the result magic is the returning one; the policy word is not writable; the decode and
                  os_lifetime follow 3;
-    crossed      the resident magic with the supervised timing is refused as timing (diagnostic), the supervised
+    crossed      the resident magic with the supervised timing is refused as timing (expiry), the supervised
                  magic with the resident timing likewise, and either refusal leaves the word 0;
     FEL flag     a resident contract with the FEL flag set is refused as timing (watchdog_fields);
     once         after one lifetime is admitted, a contract of either other lifetime is refused as magic_version
                  (magic) and the word keeps its value; a second contract of the same lifetime is admitted;
-    session      the supervised and returning lifetimes take their length from the session: with a session of
-                 another lifetime (60 s against the 97 s of the cases above) a contract of that lifetime is admitted,
-                 and a contract of the other lifetime is refused as timing (diagnostic);
+    no deadline  an OS session has no length: a supervised or returning contract with a diagnostic deadline is refused
+                 as timing (diagnostic), and one with an expiry as timing (expiry);
   returning-only image (SUNSTONE_A733_OS_RETURN_ONLY; os_contract_profile names only the returning magic): the
     returning cases above; the supervised and resident contracts are refused as magic_version (magic) with the word 0.
-The session carries the lifetime (lifetime_seconds of the board prefix); the startup seconds come from the build's compile
-commands for apps/os/admission.c.
+The session carries no lifetime (lifetime_seconds of the board prefix is zero); the startup seconds come from the build's
+compile commands for apps/os/admission.c.
 Usage: os-lifetime-admission.py --image ELF [--image ELF ...] --output DIR
 """
 import argparse
@@ -81,8 +81,8 @@ def refusal(term, sub):
     return 0x100 | value[term] << 4 | value[sub]
 
 
-# The session lifetime of the cases: not the 60 s floor of tools/session_lifetime.py, so a compiled 60 would show.
-SECONDS, OTHER_SECONDS = 97, 60
+# A finite deadline for the refused cases: what a launcher that still armed a session lifetime would write.
+FINITE_SECONDS = 60
 
 
 def build_seconds(image):
@@ -102,7 +102,7 @@ def build_seconds(image):
 class Admission:
     """One fresh machine on the image: EL3 state, the session at its board address, the contract in DRAM."""
 
-    def __init__(self, image, seconds=SECONDS):
+    def __init__(self, image):
         self.image = image
         self.m = sealed.Machine(image)
         L = image.layouts
@@ -112,7 +112,6 @@ class Admission:
         prefix = bytearray(self.prefix_bytes)
         struct.pack_into('<3Q', prefix, board['epoch'], 11, 22, 33)
         prefix[board['image']:board['image'] + 32] = self.identity
-        struct.pack_into('<I', prefix, board['lifetime_seconds'], seconds)
         self.session = bytes(prefix) + bytes((i * 5 + 1) & 0xff for i in range(432))
         self.m.uc.mem_write(SESSION, self.session)
         decoded_board = L['os_session']['board']
@@ -130,7 +129,7 @@ class Admission:
             uc.reg_write(sealed.UC_ARM64_REG_PC, uc.reg_read(sealed.UC_ARM64_REG_LR))
         harness.hook_addresses(self.m.uc, [address], decode)
 
-    def contract(self, magic, resident, seconds, startup, fel=0):
+    def contract(self, magic, resident, startup, fel=0, diagnostic=NO_DEADLINE, expires=NO_DEADLINE):
         c = self.image.layouts['a733_smp_contract']
         raw = bytearray(c['reserved'] + 48)
         armed = 24
@@ -141,7 +140,7 @@ class Admission:
             values.update(diagnostic_deadline=NO_DEADLINE, expires_at=armed + 4 * HZ, watchdog_mode=0x41,
                           watchdog_configuration=1, watchdog_output=2, fel_flag=fel)
         else:
-            values.update(diagnostic_deadline=armed + seconds * HZ, expires_at=armed + seconds * HZ)
+            values.update(diagnostic_deadline=diagnostic, expires_at=expires)
         for name, value in values.items():
             struct.pack_into('<Q', raw, c[name], value)
         raw[c['build_id']:c['build_id'] + 32] = self.identity
@@ -191,7 +190,6 @@ class Admission:
 def one_image(path):
     image = sealed.Image(path)
     image.layouts.update(harness.Image(path, layout_names={'os_session'}).layouts)
-    seconds = SECONDS
     startup, admitted = build_seconds(path)
     profile = struct.unpack('<3Q', bytes(sealed.Machine(image).uc.mem_read(image.address('os_contract_profile'), 24)))
     sup, res, ret = (MAGIC['A733_OS_CONTRACT_MAGIC'], MAGIC['A733_OS_RESIDENT_CONTRACT_MAGIC'],
@@ -199,6 +197,7 @@ def one_image(path):
     cases = {}
     magic_refused = refusal('A733_REFUSAL_MAGIC_VERSION', 'A733_MAGIC_MAGIC')
     diagnostic = refusal('A733_REFUSAL_TIMING', 'A733_TIMING_DIAGNOSTIC')
+    expiry = refusal('A733_REFUSAL_TIMING', 'A733_TIMING_EXPIRY')
     fields = refusal('A733_REFUSAL_TIMING', 'A733_TIMING_WATCHDOG_FIELDS')
     every = [('supervised', sup, False, 1, MAGIC['A733_OS_RESULT_MAGIC']),
              ('resident', res, True, 2, MAGIC['A733_OS_RESIDENT_RESULT_MAGIC']),
@@ -208,12 +207,12 @@ def one_image(path):
     for name, magic, resident, _, _ in every:
         if name not in admitted:
             a = Admission(image)
-            assert a.admit(a.contract(magic, resident, seconds, startup)) == magic_refused and a.lifetime() == 0, name
+            assert a.admit(a.contract(magic, resident, startup)) == magic_refused and a.lifetime() == 0, name
             cases[f'refuses-{name}-magic'] = True
     for i, (name, magic, resident, word, result) in enumerate(lifetimes):
         a = Admission(image)
         assert a.lifetime() == 0
-        assert a.admit(a.contract(magic, resident, seconds, startup)) == 0, name
+        assert a.admit(a.contract(magic, resident, startup)) == 0, name
         assert a.lifetime() == word, (name, a.lifetime())
         assert a.result_magic() == result, (name, hex(a.result_magic()))
         assert a.policy_writable() == [int(resident)] * 7, (name, a.policy_writable())
@@ -226,30 +225,31 @@ def one_image(path):
         cases[f'{name}-decode-and-os-lifetime-follow-{word}'] = True
         # Once written: every other lifetime is refused; the same lifetime again is admitted.
         for other, other_magic, other_resident, _, _ in lifetimes[:i] + lifetimes[i + 1:]:
-            assert a.admit(a.contract(other_magic, other_resident, seconds, startup)) == magic_refused, (name, other)
+            assert a.admit(a.contract(other_magic, other_resident, startup)) == magic_refused, (name, other)
             assert a.lifetime() == word
-        assert a.admit(a.contract(magic, resident, seconds, startup)) == 0 and a.lifetime() == word
+        assert a.admit(a.contract(magic, resident, startup)) == 0 and a.lifetime() == word
         cases[f'{name}-then-other-lifetimes-refused'] = True
         if not resident:
-            a = Admission(image, OTHER_SECONDS)
-            assert a.admit(a.contract(magic, False, OTHER_SECONDS, startup)) == 0, name
-            a = Admission(image, OTHER_SECONDS)
-            assert a.admit(a.contract(magic, False, seconds, startup)) == diagnostic and a.lifetime() == 0, name
-            cases[f'{name}-lifetime-from-session'] = True
+            finite = 24 + FINITE_SECONDS * HZ
+            a = Admission(image)
+            assert a.admit(a.contract(magic, False, startup, diagnostic=finite)) == diagnostic and a.lifetime() == 0, name
+            a = Admission(image)
+            assert a.admit(a.contract(magic, False, startup, expires=finite)) == expiry and a.lifetime() == 0, name
+            cases[f'{name}-finite-deadline-refused'] = True
     if 'resident' not in admitted:
-        return seconds, cases
+        return cases
     for name, magic, resident in (('resident-magic-supervised-timing', res, False),
                                   ('supervised-magic-resident-timing', sup, True)):
         if magic == sup and 'supervised' not in admitted:
             continue
         a = Admission(image)
-        assert a.admit(a.contract(magic, resident, seconds, startup)) == diagnostic, name
+        assert a.admit(a.contract(magic, resident, startup)) == expiry, name
         assert a.lifetime() == 0 and a.word('os_admitting_lifetime') == 0
         cases[f'{name}-refused-timing'] = True
     a = Admission(image)
-    assert a.admit(a.contract(res, True, seconds, startup, fel=0x5aa5a55a)) == fields and a.lifetime() == 0
+    assert a.admit(a.contract(res, True, startup, fel=0x5aa5a55a)) == fields and a.lifetime() == 0
     cases['resident-fel-flag-refused'] = True
-    return seconds, cases
+    return cases
 
 
 def main():
@@ -260,10 +260,10 @@ def main():
     a.output.mkdir(parents=True, exist_ok=True)
     report, total = {}, 0
     for path in a.image:
-        seconds, cases = one_image(path.resolve())
-        report[str(path)] = {'lifetime_seconds': seconds, 'cases': cases}
+        cases = one_image(path.resolve())
+        report[str(path)] = {'cases': cases}
         total += len(cases)
-        print(f'{path}: {len(cases)} cases, supervised lifetime {seconds} s')
+        print(f'{path}: {len(cases)} cases')
     (a.output / 'results.json').write_text(json.dumps(report, indent=2) + '\n')
     print(f'PASS os lifetime admission: {total} cases over {len(a.image)} images; the OS image admits the three lifetimes '
           'by magic with their own terms, writes the lifetime once and derives the result magic and the policy word '

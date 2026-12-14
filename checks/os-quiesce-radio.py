@@ -153,10 +153,9 @@ int ss_main_task(unsigned priority,uint32_t stack_bytes,uint32_t affinity){(void
 int ss_live(void){return 1;}
 void ss_progress(void){++progress;}
 void ss_radio_status(struct ss_radio_status *s){*s=status;if(!polls++)s->done=0;}
-/* The application waits for a status publication or its granted finish. */
-static const struct ss_grant grant={.finish_by_us=55000000};
-uint64_t ss_counter_ticks(void){return 24u*1000000u;}
-void ss_wait_until(uint64_t us){assert(us==grant.finish_by_us);++waits;}
+/* The application waits for a status publication with no bound of its own. */
+static const struct ss_grant grant={0};
+void ss_wait_until(uint64_t us){assert(us==UINT64_MAX);++waits;}
 _Noreturn void ss_fail(uint32_t value){failure=value;longjmp(terminal,1);}
 _Noreturn void ss_finish(const void *p,size_t n)
 {const uint32_t *r=p;assert(n==16&&r[0]==status.stage&&r[1]==status.failed&&r[2]==1&&!r[3]);++finished;longjmp(terminal,1);}

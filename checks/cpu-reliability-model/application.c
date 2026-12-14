@@ -4,7 +4,7 @@
 #include "task.h"
 #include "platform.h"
 #include <string.h>
-static const struct ss_grant grant={.main_core=6,.worker_cores=0xbf,.finish_by_us=10000000};
+static const struct ss_grant grant={.main_core=6,.worker_cores=0xbf};
 static StaticTask_t main_state;
 static StackType_t main_stack[2048];
 void cpu_reliability_init(void);

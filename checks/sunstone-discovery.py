@@ -22,7 +22,7 @@ import sunstone_ssh as ssh
 
 GATE_RUNS = [['--output', '{output}']]
 CHECK_INPUTS = ['tools/dnssd.py', 'tools/sunstone.py', 'tools/sunstone_ssh.py', 'tools/ssh_board.py',
-                'tools/mpremote_ssh.py', 'tools/session_lifetime.py']
+                'tools/mpremote_ssh.py']
 LOOPBACK = socket.inet_ntoa(bytes((127, 0, 0, 1)))
 BLOB = b'\0\0\0\x0bssh-ed25519\0\0\0\x20' + bytes(range(32))
 FINGERPRINT = ssh.fingerprint(BLOB)
@@ -144,7 +144,9 @@ class CLI(unittest.TestCase):
         self.assertEqual(build[3], 'build')
         self.assertEqual(Path(build[build.index('--input') + 1]).read_bytes(), self.authorized)
         self.assertEqual(Path(build[build.index('--input', build.index('--input') + 1) + 1]).read_bytes(), b'bench-v1')
-        self.assertEqual(build[build.index('--run-us') + 1], str((50 + 120 + 1 + 3) * 1_000_000))
+        # The session carries no run time; the runner's limit covers setup, radio startup, the login, fence and cleanup.
+        self.assertNotIn('--run-us', build)
+        self.assertEqual(submit[submit.index('--run-seconds') + 1], str(3 + 120 + 120 + 1 + 3))
         self.assertEqual(check[3], 'check')
         self.assertEqual(submit[3], 'submit')
         self.assertEqual(submit[submit.index('--port') + 1], '3-3')

@@ -214,7 +214,7 @@ def typed_inputs(out):
             return types.SimpleNamespace(state_check=lambda words: ([], {'apb1': 0, 'apb1_hz': 24000000,
                                                                           'configure_adc_clock': 1}))
         return real_load(name, path)
-    info = {'generic': True, 'descriptor': {}, 'watchdog': {'mode': 0xb1, 'session_seconds': 20},
+    info = {'generic': True, 'descriptor': {}, 'watchdog': {'mode': 0xb1},
             # Inert ELF fixture's linked report, result, monitor and heap spans.
             'report_geometry': {'report_address':0x42005000,'report_bytes':8880,
                 'output_address':0x41200000,'output_bytes':72,

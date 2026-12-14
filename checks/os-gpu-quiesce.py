@@ -196,8 +196,7 @@ def invoke(name):
     u.emu_start(image.address(name),SCRATCH,count=100000)
     assert u.reg_read(UC_ARM64_REG_PC)==SCRATCH
     return u.reg_read(UC_ARM64_REG_X0)
-end=60000000
-if 'os_cpu_return_cutoff' in image.symbols:end=min(end,invoke('os_cpu_return_cutoff')//24)
+end=60000000    # board.live_until above: the recovery limit is the board's live time, with no session finish to clip it
 assert invoke('recovery_limit')==end-10000
 rows.append({'case':'recovery-limit-microseconds','passed':True,'expected_limit':end-10000})
 save(a.output/'results.json',{'physical_access':False,'image_sha256':hashlib.sha256(a.image.read_bytes()).hexdigest(),'cases':rows})

@@ -24,7 +24,7 @@ import harness
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['apps/os/card.py', 'apps/npu-soak/npu.json', 'tools/card-boot.py', 'tools/boot-slots.py', 'tools/storage-update.py',
                 'apps/sd-backup-probe/input.py', 'checks/sd_status_fixture.py', 'tools/card_ddr_layout.py',
-                'tools/prepare-microsd-boot.py', 'tools/sunstone-image-link.py', 'tools/session_lifetime.py',
+                'tools/prepare-microsd-boot.py', 'tools/sunstone-image-link.py',
                 'drivers/clock/a733_cpu_clock.c', 'tools/radio_scan_prepare.py', 'apps/cpu-npu-concurrency/npu.json',
                 'tools/storage_bounds.py', 'include/a733_storage_bounds.h', 'drivers/storage/a733_storage_bounds.c',
                 'drivers/storage/storage_digest.c']
@@ -108,9 +108,7 @@ def fixture(root, args, image=None, link_check=None, card_write=None):
         with current.open('rb') as source:
             bounds = card_write(lambda sector: (source.seek(sector*512), source.read(512))[1])
         inputs, devices = [write(root/'input-0.bin', bounds)], ('card-write',)
-    # A bench card session bounds its run: tools/boot-slots.py refuses a slot session with neither a run time nor
-    # usb-device (docs/designs/card-boot.md, rule 3).
-    session_tool.build(image, root/'session-build', inputs=inputs, devices=devices, clock_grant=True, run_us=60000000)
+    session_tool.build(image, root/'session-build', inputs=inputs, devices=devices, clock_grant=True)
     facts = card.host.session_decode((root/'session-build/template/session.bin').read_bytes())['extents'][card.host.INPUTS]
     assets = [(address, (root/'input-0.bin').read_bytes()) for address, _, _ in card.host.INPUT.iter_unpack(facts)]
     asset_files = [write(root/('packed-%d.bin' % index), data) for index, (_, data) in enumerate(assets)]
@@ -480,7 +478,7 @@ def main():
     invalid = [(name, offset, fmt, value) for name, offset, fmt, value in (
         ('minimum-reload',112,'Q',1),('maximum-recovery',120,'Q',1),('guard',128,'Q',1),('reset-by',136,'Q',1),
         ('RTC-control',144,'I',1),('RTC-divider',148,'I',1),('RTC-source',152,'I',1),
-        ('thermal-table-size',156,'I',card.host.session_lifetime.MAX_SECONDS),
+        ('session-lifetime',156,'I',1),
         ('deadline',160,'Q',1),('session-start',168,'Q',1),('reload-after',176,'Q',1),
         ('topology',184,'Q',0),('cold-master',192,'Q',0),('memory-authority',200,'Q',0),('recovery-authority',208,'Q',0),
         ('host-authority',472,'Q',1),('latch-incomplete',424,'I',1),('radio-authority',352,'Q',1),('prefix-reserved',582,'B',1),
@@ -496,10 +494,6 @@ def main():
         except ValueError:pass
         else:raise AssertionError('Native session invariant accepted: '+name)
     passed('cold-native-prefix-and-thermal-invariants-%d-refusals' % len(invalid))
-    extended = bytearray(original)
-    struct.pack_into('<I', extended, 156, 3601)
-    card.cold_profile(bytes(extended), base.image, linked)
-    passed('extended-cold-session-lifetime')
     # A card session grants any device the image's decode accepts, as a FEL session does: here the wired host channel and the
     # GPU, alone and together. USB storage without the USB host workload (0) is refused by the decode, and so is a session
     # without SID binding. (A host workload also needs the usb-host profile's board facts, which this control template

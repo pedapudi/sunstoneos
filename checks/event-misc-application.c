@@ -15,7 +15,6 @@ static atomic_uint main_wake_pending;
 static struct {struct {uint64_t deadline_us;} session;} board;
 static uint64_t os_application_window_us=1000000;
 enum {OS_SERVICE_APPLICATION};
-static atomic_uint_fast64_t finish_by;
 static unsigned complete,progresses,waits,race;
 static void os_wake(TaskHandle_t);
 static int board_service_blocked_until(unsigned service,uint64_t until)
@@ -60,7 +59,6 @@ static void publish(void *unused)
 static void owner(void *unused)
 {
     (void)unused;main_task=xTaskGetCurrentTaskHandle();board.session.deadline_us=5000000;
-    atomic_store(&finish_by,4000000);
     assert(sunstone_deadline_register());
     if(!race){host_run_at(1000000,observe,NULL);host_run_at(2000000,publish,NULL);}
     application_wait_for(done,1);

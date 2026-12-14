@@ -41,7 +41,7 @@ int ss_clock_ready(void){return 1;}
 void ss_progress(void){}
 uint64_t ss_counter_ticks(void){return clock_us*24;}
 void ss_large_attach(void *task){assert(task==peer_handle);}
-int ss_live(void){return scenario==8&&waits?-1:1;}
+int ss_live(void){return (scenario==5||scenario==8)&&waits?-1:1;}
 int ss_large_wait(unsigned index,uint64_t timeout)
 {assert(index==LARGE_REGION_LARGE_WEIGHTS&&timeout==1000000);return scenario==4?-1:1;}
 int ss_large_status(unsigned index,struct ss_large_status *out)
@@ -86,10 +86,12 @@ int main(int argc,char **argv)
 {
     assert(argc==3);scenario=(unsigned)atoi(argv[1]);destination=argv[2];stats_ready=scenario!=1&&scenario!=5&&scenario!=7;
     if(scenario==6)clock_us=39500000;
-    struct ss_grant grant={.main_core=6,.finish_by_us=40000000};
+    struct ss_grant grant={.main_core=6};
     if(!setjmp(ending))large_region_main(&grant);
-    if(scenario==5)assert(terminal==0x1e02&&clock_us==grant.finish_by_us);
-    else if(scenario>=6)assert(terminal==0x1e03);
+    /* 5: the statistics never become ready, and only the session's end (ss_live) ends the wait for them. 8: the session
+     * ends inside the idle second. 6 and 7: a late start or late statistics change nothing, as the run has no time bound. */
+    if(scenario==5)assert(terminal==0x1e02&&waits==1);
+    else if(scenario==8)assert(terminal==0x1e03);
     else assert(terminal==1);
     if(scenario!=4)assert(rounds==3&&reads==13);
     if(scenario<4)assert(clock_us>=1000000&&stats_calls>=2&&waits>=1);

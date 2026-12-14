@@ -320,12 +320,12 @@ static int cmd_functional(const char *out)
     printf("\nrepl "); for (unsigned i = 0; i < 32; ++i) printf("%02x", r->func_repl_hash[i]); puts("");
     static const struct { uint64_t request, total; } plan[SFQ_RATES] = {{4096, 1u << 20}, {65536, 2u << 20}, {1u << 20, 4u << 20}};
     for (unsigned i = 0; i < SFQ_RATES; ++i) {
-        sfq_rate(&e, r, i, plan[i].request, plan[i].total, 0);
+        sfq_rate(&e, r, i, plan[i].request, plan[i].total);
         printf("rate %u status=%llu mismatches=%llu requests=%llu p50us=%.1f p99us=%.1f maxus=%.1f\n", i, (unsigned long long)r->rate[i].status,
                (unsigned long long)r->rate[i].mismatches, (unsigned long long)r->rate[i].requests, r->rate[i].p50 / 24.0, r->rate[i].p99 / 24.0, r->rate[i].max / 24.0);
     }
     for (unsigned i = 0; i < SFQ_RATES; ++i) {
-        sfq_paced(&e, r, i, plan[i].request, plan[i].total, 4000, 0);
+        sfq_paced(&e, r, i, plan[i].request, plan[i].total, 4000);
         printf("paced %u status=%llu mismatches=%llu requests=%llu p50us=%.1f p99us=%.1f maxus=%.1f\n", i, (unsigned long long)r->paced[i].status,
                (unsigned long long)r->paced[i].mismatches, (unsigned long long)r->paced[i].requests, r->paced[i].p50 / 24.0, r->paced[i].p99 / 24.0, r->paced[i].max / 24.0);
     }

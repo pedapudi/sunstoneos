@@ -33,7 +33,7 @@ def main():
         subprocess.run([model, case], check=True)
 
     session = load('session_tool', 'tools/session.py')
-    producer = dict(clock_grant=True, devices=('audio-i2s',), device_profile='audio-i2s', run_us=2500000)
+    producer = dict(clock_grant=True, devices=('audio-i2s',), device_profile='audio-i2s')
     if args.control:
         symbols, _ = session.read_symbols(args.control)
         assert 'os_audio_return_pin_profile' not in symbols

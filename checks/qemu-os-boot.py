@@ -311,10 +311,9 @@ class Image:
     def object(self, source, extra=()):
         return (Path(source), tuple(extra))
 
-    def application(self, name, sources, devices=(), run_us=2_000_000, return_reserve_us=5_000_000, result_bytes=64,
-                    outputs=(), large=None):
+    def application(self, name, sources, devices=(), result_bytes=64, outputs=(), large=None):
         """The wrapper that reports one application's first instruction, its units, and the options of the session that
-        runs it: the devices it is granted, its run and return-reserve times, the result size, its outputs' sizes and the
+        runs it: the devices it is granted, the result size, its outputs' sizes and the
         large regions the session lists (tools/sunstone_abi.py large_records). The image's tables
         (apps/os/image-tables.c) are compiled with the application's name and entry, as cmake/sunstone-image.cmake does."""
         cname = name.replace('-', '_')
@@ -326,9 +325,8 @@ class Image:
             'void __wrap_%s_main(const struct ss_grant *grant)\n'
             '{ qemu_os_app_entry("%s", grant); __real_%s_main(grant); }\n' % (cname, cname, name, cname))
         units = [(generated / 'wrap.c', ())] + [(ROOT / s, ()) for s in sources]
-        session = {'devices': sum(host.abi.DEVICES[d] for d in devices), 'run_us': run_us,
-                   'return_reserve_us': return_reserve_us, 'result_bytes': result_bytes, 'outputs': list(outputs),
-                   'large': large}
+        session = {'devices': sum(host.abi.DEVICES[d] for d in devices), 'result_bytes': result_bytes,
+                   'outputs': list(outputs), 'large': large}
         tables = ('-DSUNSTONE_APPLICATION_NAME="%s"' % name, '-DSUNSTONE_APPLICATION_ENTRY=%s' % cname)
         return generated, units, '--wrap=%s_main' % cname, session, tables
 
@@ -411,15 +409,15 @@ def elf_bytes(elf, symbol, size):
     return section.data()[offset:offset + size]
 
 
-def board_prefix(identity, lifetime, epoch=0x1101, generation=0x2202, lease=0x3303):
-    """A supervised board session for workload 2 that lasts lifetime seconds: no USB host, no radio.
+def board_prefix(identity, epoch=0x1101, generation=0x2202, lease=0x3303):
+    """A supervised board session for workload 2: no USB host, no radio, and no lifetime (an OS session has none).
 
     The values are the loader's claims; the OS validates their form
     (apps/board/admission.c) and the board's registers are seeded to agree
     with the ones that name inherited state (the PMIC bus pins)."""
     digest = lambda n: hashlib.sha256(n.encode()).digest()
     values = [BOARD_SESSION_MAGIC, 2, 592, epoch, generation, lease, identity, digest('qualification'),
-              0, 0, 0, 0, 0, 0, 0, lifetime,       # reload and recovery times, RTC fields, session lifetime
+              0, 0, 0, 0, 0, 0, 0, 0,              # reload and recovery times, RTC fields, session lifetime
               0, 0, 0,                             # deadline_us, session_start_ticks, reload_after_ticks
               1, 2, 3, 4, digest('wiring'), digest('memory'), digest('qualification'),
               0, bytes(32), 0, 0, bytes(32),       # SID authority and evidence, radio profile
@@ -448,27 +446,23 @@ def thermal_service(total, cpu_critical=0, apb1=(0, 24000000)):
     return record
 
 
-def session_for(elf, input_bytes, cpu_critical=0, lifetime=None, apb1=(0, 24000000), output_base=None, run_us=None):
+def session_for(elf, input_bytes, cpu_critical=0, apb1=(0, 24000000), output_base=None):
     """The complete sealed session of the image's application, its launch contract and the run description. The
-    application's session options (Image.application) give its devices, run and return-reserve times, result size, outputs
-    and large regions; the inputs come from the case, and the host places them (tools/sunstone_abi.py place). The session
-    lasts lifetime seconds, by default the lifetime tools/session.py derives from the run description. run_us, when given,
-    replaces the application's run bound."""
+    application's session options (Image.application) give its devices, result size, outputs and large regions; the inputs
+    come from the case, and the host places them (tools/sunstone_abi.py place). The session has no length: the scenario's
+    limit ends the run."""
     options = SESSIONS[Path(elf)]
     given = input_bytes if isinstance(input_bytes, list) else [input_bytes] if input_bytes is not None else []
-    run = host.run_description(given, options['outputs'], options['run_us'] if run_us is None else run_us,
-                               options['return_reserve_us'],
-                               options['result_bytes'], taken=host.memory_layout.app_extents(elf))
+    run = host.run_description(given, options['outputs'], options['result_bytes'], taken=host.memory_layout.app_extents(elf))
     if output_base is not None:
         # The virtual board keeps the first 128 MiB of slot 1 for its RAM disk
         # and other fixtures. Place these pinned blocks after that interval.
         run['outputs'] = [(output_base+i*host.abi.BLOCK, count) for i, (_, count) in enumerate(run['outputs'])]
-    lifetime = lifetime or host.session_lifetime.derive(options['run_us'], run['return_reserve_us'])
     identity = elf_bytes(elf, 'a733_smp_build_id', 32)
     services = {host.THERMAL: thermal_service(host.PREFIX_BYTES + host.SERVICE_BYTES[host.THERMAL], cpu_critical, apb1)}
     if options['large']:
         services[host.LARGE] = host.abi.large_records(options['large'])
-    raw = host.session_bytes(board_prefix(identity, lifetime), services, run, options['devices'], host.BIND_SID)
+    raw = host.session_bytes(board_prefix(identity), services, run, options['devices'], host.BIND_SID)
     epoch, generation, lease = struct.unpack_from('<3Q', raw, 24)
     # The supervised launch contract (apps/board/prepare.py request_bytes): the loader
     # stamps the times and the magic when it launches.
@@ -703,8 +697,7 @@ def main():
         image = Image(out / 'build-latency', extra_defines=['-DSUNSTONE_LATENCY=1'],
                       extra_sources=['runtime/latency.c',
                                      'runtime/latency_irq.c'], latency=True)
-        application = image.application('latency', ['apps/latency/native.c', 'apps/latency/workload.c'],
-                                        run_us=12_000_000, result_bytes=65536)
+        application = image.application('latency', ['apps/latency/native.c', 'apps/latency/workload.c'], result_bytes=65536)
         return image.build(application)
 
     def build_latency_direct():
@@ -717,7 +710,7 @@ def main():
         mutated.write_text(text.replace('ss_task_create_static_affinity_set(', 'xTaskCreateStaticAffinitySet('))
         image = Image(out / 'build-latency-direct', extra_defines=['-DSUNSTONE_LATENCY=1', '-I' + str(ROOT / 'apps/latency')],
                       extra_sources=['runtime/latency.c', 'runtime/latency_irq.c'], latency=True)
-        application = image.application('latency', ['apps/latency/native.c', mutated], run_us=12_000_000, result_bytes=65536)
+        application = image.application('latency', ['apps/latency/native.c', mutated], result_bytes=65536)
         return image.build(application)
 
     def build_prestart_yield(scheduler, board):
@@ -765,7 +758,7 @@ def main():
     def build_6g(name, large):
         """The 6 GiB test application (apps/large-6g) with a region of the emulator's size."""
         image = Image(out / name, extra_defines=['-DQEMU_OS_UPPER=1'])
-        application = image.application('large-6g', ['apps/large-6g/main.c'], run_us=50_000_000, result_bytes=512, large=large)
+        application = image.application('large-6g', ['apps/large-6g/main.c'], result_bytes=512, large=large)
         return image.build(application)
 
     def build_storage_write(name='build-storage-write', extra_defines=()):
@@ -773,7 +766,7 @@ def main():
         # Its session grants card writes, with the runner's bounds blob as the first input (apps/os/sd_owner.c write_granted).
         image = Image(out / name, extra_defines=list(extra_defines))
         application = image.application('storage-write', ['apps/storage-write-test/main.c', 'apps/storage-write-test/sha256_ce.S'],
-                                        devices=['card-write'], run_us=55_000_000, result_bytes=512)
+                                        devices=['card-write'], result_bytes=512)
         # Catch unexpected FAT reservations without overriding the registry's newlib allocator.
         application[1].append((ROOT / 'drivers/storage/fat32_rw.c',
                                ('-Drealloc=qemu_fat_realloc', '-Dfree=qemu_fat_free')))
@@ -789,7 +782,7 @@ def main():
         """An application with no init hook and a session of the default options: its placement, grant, run time and result
         size are the defaults."""
         image = Image(out / 'build-default-placement')
-        return image.build(image.application('no-manifest', ['apps/no-manifest/main.c'], run_us=0, result_bytes=48))
+        return image.build(image.application('no-manifest', ['apps/no-manifest/main.c'], result_bytes=48))
 
     def build_notify():
         """An application that is given the OS's notifications while it waits (docs/notifications.md)."""
@@ -851,7 +844,7 @@ def main():
     def build_memory():
         """An application that takes and gives back memory while it runs (ss_memory_acquire)."""
         image = Image(out / 'build-memory', extra_defines=['-DQEMU_OS_UPPER=1'])
-        application = image.application('memory-test', ['checks/qemu-os/memory-main.c'], run_us=60_000_000)
+        application = image.application('memory-test', ['checks/qemu-os/memory-main.c'])
         return image.build(application)
 
     def build_upper():
@@ -934,9 +927,9 @@ def main():
     no_usb_elf = no_usb_elf.result()
     tls_elf, tls_unrestored_elf = tls_elf.result(), tls_unrestored_elf.result()
 
-    def run_case(name, elf, scenario_bytes, input_bytes=data, memory=MEMORY, extra_inputs=(), cpu_critical=0, lifetime=None,
-                 apb1=(0, 24000000), output_base=None, run_us=None):
-        raw, contract, run = session_for(elf, input_bytes, cpu_critical, lifetime, apb1, output_base, run_us)
+    def run_case(name, elf, scenario_bytes, input_bytes=data, memory=MEMORY, extra_inputs=(), cpu_critical=0,
+                 apb1=(0, 24000000), output_base=None):
+        raw, contract, run = session_for(elf, input_bytes, cpu_critical, apb1, output_base)
         inputs = list(run['inputs'])
         inputs += list(extra_inputs)
         output, status, seconds = boot(elf, raw, contract, scenario_bytes, inputs, out / (name + '.log'), memory=memory)
@@ -1048,12 +1041,12 @@ def main():
     # 7. The resident lifetime: a supervisor renews the four-second watchdog while every
     # service reports. A healthy session outlives the first expiry; a transport that stalls
     # after it was ready is named by the supervisor; a transport that never reports is
-    # reset by the watchdog at the first expiry. These sessions have no run bound (a production card boot), so the
-    # supervisor keeps renewing after the application completes.
+    # reset by the watchdog at the first expiry. No session has a run bound, so the supervisor keeps renewing after the
+    # application completes.
     # USB0 serves on every boot (apps/os/session.c), so its owner is supervised here too and reports from the start;
     # the application, without the USB device, does not wait for the host.
     c = run_case('resident-normal-start', no_usb_elf,
-                 scenario(usb_ready_ms=usb_delay_ms, hold_ms=5000, lifetime=2), run_us=0)
+                 scenario(usb_ready_ms=usb_delay_ms, hold_ms=5000, lifetime=2))
     c.clean()
     c.require('USB0-START' in c.output, 'the resident USB0 task did not start')
     c.require(c.finished is not None and bytes.fromhex(c.finished['result']) == expected
@@ -1065,26 +1058,15 @@ def main():
     # reads APB1 itself, so its startup adopts boot0's value and the application finishes; an owner that takes the
     # session's value refuses at its APB1 check (stage 3 rerun, 1796773759089937026-957dc553).
     c = run_case('resident-boot0-apb1', no_usb_elf, scenario(usb_ready_ms=usb_delay_ms, hold_ms=5000, lifetime=2),
-                 apb1=(0x03000005, 100000000), run_us=0)
+                 apb1=(0x03000005, 100000000))
     c.clean()
     c.require(c.finished is not None and bytes.fromhex(c.finished['result']) == expected,
               'the resident session did not finish from boot0\'s APB1 with the FEL value in the session')
-    # A session whose run is bounded (a bench card boot, 2 s here) ends at the application's completion through the stop
-    # routine's DEADLINE ending (power-plan D2, apps/os/services.c). The virtual board links no stop routine
-    # (platform/qemu-os/absent.c), so the request goes nowhere and the supervisor keeps renewing: the application's
-    # result is recorded and renewal does not stop at the completion, as it did before D2.
-    c = run_case('resident-bench-completion-requests-stop', no_usb_elf,
-                 scenario(usb_ready_ms=usb_delay_ms, hold_ms=5000, lifetime=2))
-    crumb = lines(c.output, 'RESULT-CRUMB')
-    c.require(len(crumb) == 1 and int(crumb[0]['word'], 16) == adler32(data),
-              'the bench session did not finish its application: %s' % crumb)
-    stop = [x for x in lines(c.output, 'STOP status=5 detail=0') if int(x['t_us']) < 4_000_000]
-    c.require(not stop, 'the bench session stopped renewal at completion, the completion-by-watchdog D2 removed: %s' % stop)
-    c = run_case('resident-service-stall', os_elf, scenario(fault=5, usb_ready_ms=usb_delay_ms, hold_ms=4000, lifetime=2), run_us=0)
+    c = run_case('resident-service-stall', os_elf, scenario(fault=5, usb_ready_ms=usb_delay_ms, hold_ms=4000, lifetime=2))
     c.failed_with('BOARD')
     c.require('STOP status=5 detail=2' in c.output, 'the supervisor did not name the stalled transport')
     c.require(1_000_000 <= int(c.failure['t_us']) < 2_500_000, 'the stall was reported at %s us' % c.failure['t_us'])
-    c = run_case('resident-service-silent', os_elf, scenario(fault=4, usb_ready_ms=usb_delay_ms, limit_ms=9000, lifetime=2), run_us=0)
+    c = run_case('resident-service-silent', os_elf, scenario(fault=4, usb_ready_ms=usb_delay_ms, limit_ms=9000, lifetime=2))
     # At the loader's first expiry (4 s) the supervisor, which runs every 20 ms, refuses renewal because the
     # transport never reported, and the armed watchdog expires at the same instant. Which happens first
     # depends on the phase between the two, which the deterministic clock fixes for a given image. Both
@@ -1159,24 +1141,16 @@ def main():
     c.require(c.main is None, 'the application started after the violation')
 
     # An application with no init hook, in a session of the default options: its main task runs on a Cortex-A55 core with the
-    # default grant (no device, input or worker core) and returns its 48-byte result after ten deadlines 100 ms apart
+    # default grant (no device, input or worker core) and returns its 40-byte result after ten deadlines 100 ms apart
     # (apps/no-manifest/main.c).
     c = run_case('default-placement', default_elf, scenario(usb_ready_ms=usb_delay_ms), None)
     c.clean()
     c.require(c.main is not None and int(c.main['core']) < 6 and c.main['regions'] == '0',
               'the default main task ran off the A55 cores or was granted a region')
-    c.require(c.finished is not None and c.finished['payload_bytes'] == '48', 'the default application did not finish')
-    magic, version, main_core, workers, deadlines, late, elapsed, margin = struct.unpack('<QIIIIQQQ', bytes.fromhex(c.finished['result']))
+    c.require(c.finished is not None and c.finished['payload_bytes'] == '40', 'the default application did not finish')
+    magic, version, main_core, workers, deadlines, late, elapsed = struct.unpack('<QIIIIQQ', bytes.fromhex(c.finished['result']))
     c.require((magic, version, main_core, workers, deadlines) == (0x3146494e414d4f4e, 1, 0xffffffff, 0, 10) and
-              elapsed >= 1_000_000 and margin > 0, 'the default application result differs')
-    # The same image in a session 37 s longer than the 60 s that tools/session.py derives for it: the session carries the
-    # lifetime, so the finish time, and with it the margin, moves by the difference (less the variation of the run's own time).
-    c = run_case('default-placement-session-lifetime', default_elf, scenario(usb_ready_ms=usb_delay_ms), None, lifetime=97)
-    c.clean()
-    c.require(c.finished is not None and c.finished['payload_bytes'] == '48', 'the default application did not finish')
-    longer = struct.unpack('<QIIIIQQQ', bytes.fromhex(c.finished['result']))[7]
-    c.require(abs(longer - margin - 37_000_000) < 5_000_000,
-              'the margin moved by %d us, not by the 37 s of the longer session' % (longer - margin))
+              elapsed >= 1_000_000, 'the default application result differs')
 
     # 10. The hardware facts probe (docs/hardware/a733-facts-probe.md): every core records its registers at EL1 before
     # the scheduler, the application returns the table, and the host decoder reads it. QEMU's GICv3 is not the

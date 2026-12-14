@@ -185,11 +185,6 @@ int main(void)
     complete();
     assert(ss_gpio_watch(10,edges,2,30000,&taken)==1&&taken==2&&edges[1].level==1);
     assert(edges[1].ticks>=gpio_rise);
-    ticks=0;grant.finish_by_us=20000;
-    assert(ss_gpio_watch(10,edges,2,30000,&taken)==0);
-    complete();
-    assert(ss_gpio_watch(10,edges,2,30000,&taken)==1&&taken==1);
-    grant.finish_by_us=0;
     assert(ss_gpio_close(10)==0);
     complete();
     assert(ss_gpio_close(10)==1);
@@ -211,11 +206,7 @@ int main(void)
     assert(ss_pwm_capture(1,&result,700000)==0);
     complete();
     assert(ss_pwm_capture(1,&result,700000)==1&&result.status==2&&!result.cier&&ticks<rise_at);
-    ticks=0;grant.finish_by_us=20000;
-    assert(ss_pwm_capture(1,&result,700000)==0);
-    complete();
-    assert(ss_pwm_capture(1,&result,700000)==1&&result.status==1&&!result.cier&&ticks<fall_at);
     assert(munmap(slots,header_bytes)==0);
-    puts("Header I/O: ten declared pins, 65,537 GPIO events, read-only application view, long watch and PWM capture, grant and timer limits passed");
+    puts("Header I/O: ten declared pins, 65,537 GPIO events, read-only application view, long watch and PWM capture, timer limits passed");
     return 0;
 }

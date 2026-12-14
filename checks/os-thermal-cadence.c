@@ -37,7 +37,6 @@ uint32_t board_live_refusal(void){return 0;}
 int os_stop_requested(void){return 0;}
 /* No stop begins at CRITICAL here: the fault takes its board-fail path (apps/os/cpu-return.c os_stop_critical). */
 int os_stop_critical(uint32_t site,uint32_t value,const void *caller){(void)site;(void)value;(void)caller;return 0;}
-int os_application_deadline(void){return 1;}
 unsigned os_application_activity_generation(void){return 7;}
 void os_application_wake_main(void){}
 static unsigned clock_busy;

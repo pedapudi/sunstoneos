@@ -1,18 +1,13 @@
 /* The integrated OS image's radio entry (apps/os/radio.c) and its radio
- * profile bounds in each lifetime (apps/os/radio_profile.c, with the
- * supervised bounds of apps/board/radio_profile.c), against a modeled sealed
- * session, radio profile span and translation. The sources run unchanged;
+ * profile bounds, the same in every lifetime (apps/os/radio_profile.c), against
+ * a modeled sealed session, radio profile span and translation. The sources run unchanged;
  * the runner (checks/os-image-radio.py) executes them under unicorn. Each
  * failed expectation stops with its own code. */
 #include "../apps/os/radio.c"
 #include "../apps/os/radio_profile.c"
-#include "../apps/os/radio_profile_supervised.c"
 /* The admitted lifetime of the modeled session (enum a733_lifetime). */
 static unsigned model_lifetime=A733_LIFETIME_RESIDENT;
 unsigned board_session_lifetime(void){return model_lifetime;}
-/* A returning session's return cutoff (apps/os/cpu-return.c), in counter ticks. */
-static uint64_t return_cutoff_ticks;
-uint64_t os_cpu_return_cutoff(void){return return_cutoff_ticks;}
 /* This fixture covers admission and startup, without running a return. */
 int os_quiesce_register(struct os_quiesce *q){(void)q;return 1;}
 int os_quiesce_requested(const struct os_quiesce *q){(void)q;return 0;}
@@ -95,8 +90,8 @@ void os_check_run(void)
         nominal();session.board.workload=w;session.granted=0;attributes=0x44;PROFILE->ce.owner=33;
         check(os_radio_pins(&pins)==1&&!pins.authorized[A733_PIN_B]&&os_radio_start()==1,25);
     }
-    /* Resident bounds: a fixed bootstrap offset from the session start, and the session's unbounded lifetime for the
-     * radio, its station (the startup deadline) and the client. */
+    /* The bounds of every lifetime: a fixed bootstrap offset from the session start, and the session's unbounded
+     * lifetime for the radio, its station (the startup deadline) and the client. */
     static struct board_radio_profile out;uint8_t digest[32],expected[32];
     struct a733_board_session *b=&session.board;
     nominal();b->session_start_ticks=24*UINT64_C(5000000);b->deadline_us=UINT64_MAX/24;
@@ -118,31 +113,24 @@ void os_check_run(void)
         if(v==BOARD_RADIO_PROFILE_LISTENER_VERSION||v==BOARD_RADIO_PROFILE_LISTENER_SUPERVISED_VERSION){PROFILE->tcp_mode=1;PROFILE->peer_address[0]=10;}
         reseal();check(!board_radio_profile_runtime(&out,PROFILE,b,digest),38);
     }
-    /* A supervised session takes the board's bounds: a session that ends its lifetime (60 s in the board prefix) after it
-     * starts gets the board's offsets, where they fit before the session's end, and an unbounded session is refused. */
-    model_lifetime=A733_LIFETIME_SUPERVISED;
-    nominal();b->lifetime_seconds=60;
-    const int fits=BOARD_RADIO_STARTUP_US<BOARD_RADIO_SESSION_US(b)-BOARD_RADIO_CLIENT_MARGIN_US;
-    b->session_start_ticks=24*UINT64_C(5000000);b->deadline_us=5000000+BOARD_RADIO_SESSION_US(b);
-    check(board_radio_profile_runtime(&out,PROFILE,b,digest)==fits,40);
-    check(!fits||(out.version==BOARD_RADIO_PROFILE_SCAN_VERSION&&out.bootstrap_deadline_us==5000000+BOARD_RADIO_BOOTSTRAP_US&&
-        out.startup_deadline_us==5000000+BOARD_RADIO_STARTUP_US&&
-        out.client_deadline_us==b->deadline_us-BOARD_RADIO_CLIENT_MARGIN_US),41);
-    b->deadline_us=UINT64_MAX/24;check(!board_radio_profile_runtime(&out,PROFILE,b,digest),42);
-    /* The station's traffic (apps/board/radio.c traffic_bound) follows the session where the OS stops the station:
-     * a returning session's ends at its return cutoff, a resident session's at the radio's lifetime bound. A supervised
-     * session keeps the startup deadline. Station run 1797209369332460136-9bd97cba ended a 600 s returning session's
-     * exchange at its startup deadline, 50 s in. */
+    /* No OS lifetime has a session end, so the returning and supervised sessions take the same bounds as the resident
+     * one, and a session with an end is refused in each. */
+    for(unsigned l=0;l<2;++l){
+        model_lifetime=l?A733_LIFETIME_SUPERVISED:A733_LIFETIME_RETURN;
+        nominal();b->session_start_ticks=24*UINT64_C(5000000);b->deadline_us=UINT64_MAX/24;
+        check(board_radio_profile_runtime(&out,PROFILE,b,digest)==1&&out.version==BOARD_RADIO_PROFILE_SCAN_VERSION&&
+            out.bootstrap_deadline_us==5000000+OS_RADIO_BOOTSTRAP_US&&
+            out.platform.lifetime_deadline_us==UINT64_MAX/24-10000&&out.startup_deadline_us==out.platform.lifetime_deadline_us,48);
+        b->deadline_us=5000000+60000000;check(!board_radio_profile_runtime(&out,PROFILE,b,digest),49);
+    }
+    /* The station's traffic (apps/board/radio.c traffic_bound) follows the session where the OS stops the station: a
+     * returning or resident session's ends at the radio's lifetime bound, which the `reboot usb` stop reaches first. A
+     * supervised session gets no stop request, so it keeps the startup deadline. */
     model_lifetime=A733_LIFETIME_RETURN;
-    nominal();b->lifetime_seconds=600;
-    b->session_start_ticks=24*UINT64_C(5000000);b->deadline_us=5000000+BOARD_RADIO_SESSION_US(b);
+    nominal();b->session_start_ticks=24*UINT64_C(5000000);b->deadline_us=UINT64_MAX/24;
     check(board_radio_profile_runtime(&out,PROFILE,b,digest),43);
-    return_cutoff_ticks=(b->deadline_us-OS_CPU_RETURN_RESERVE_US)*24;
-    const uint64_t end=os_radio_traffic_end_us(out.startup_deadline_us,out.platform.lifetime_deadline_us);
-    check(end==b->deadline_us-OS_CPU_RETURN_RESERVE_US&&end>out.startup_deadline_us+500000000u,44);
-    return_cutoff_ticks=UINT64_MAX;
     check(os_radio_traffic_end_us(out.startup_deadline_us,out.platform.lifetime_deadline_us)==out.platform.lifetime_deadline_us,45);
-    model_lifetime=A733_LIFETIME_SUPERVISED;return_cutoff_ticks=0;
+    model_lifetime=A733_LIFETIME_SUPERVISED;
     check(os_radio_traffic_end_us(out.startup_deadline_us,out.platform.lifetime_deadline_us)==out.startup_deadline_us,46);
     model_lifetime=A733_LIFETIME_RESIDENT;check(os_radio_traffic_end_us(1,UINT64_MAX/24-10000)==UINT64_MAX/24-10000,47);
     os_check_result=1;

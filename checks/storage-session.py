@@ -9,9 +9,10 @@ walk of the ladder, not one per piece (apps/os/sd_hw.h). Cases:
              completed read resets the count, and no sequence of errors costs a session more than one ladder plus a progress path
              for each error that a completed read follows (the model is run over all error patterns of up to 12 pieces);
   bounds     read and enable allowances cover their modeled work, and write supervision covers one interval without block progress;
-  session    the storage-write run deadline is own work + one ladder walk + the progress window, the lifetime derived from it admits
-             it, tools/session.py preserves an explicit caller deadline;
-  sources    the application defines the progress window it declares to supervision, and the guard of the long modes stops one ladder walk and the window before the session's end, and the owner waits up to the request's bound.
+  session    the storage-write run is own work + one ladder walk + the progress window, and the runner's default run limit
+             (tools/board.py RUN_SECONDS) admits it;
+  sources    the application defines the progress window it declares to supervision, its interruption window is derived as
+             the storage-write run is, and the owner waits up to the request's bound.
 Usage: storage-session.py --output DIR
 """
 import argparse
@@ -27,10 +28,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ['tools/storage_session.py', 'tools/session.py', 'tools/session_lifetime.py', 'apps/os/sd_hw.h', 'apps/os/sd_owner.c',
+CHECK_INPUTS = ['tools/storage_session.py', 'tools/board.py', 'apps/os/sd_hw.h', 'apps/os/sd_owner.c',
                 'apps/storage-write-test/main.c', 'include/a733_mmc_platform.h', 'drivers/storage/a733_mmc_platform.c', 'include/sunxi_mmc.h', 'include/sunxi_smhc.h', 'include/device_memory_pool.h']
 US = 1_000_000
-RESERVE = 5 * US
 MODES = 4                    # SDR104, SDR50, SDR25, SDR12 at 1.8 V
 
 
@@ -158,28 +158,23 @@ def bounds(c):
     return 6
 
 
-def session(c, ss, lt):
+def session(c, ss):
     need, detail = ss.required_run_us('storage-write')
     assert detail['ladder_us'] == 8 * 500_000 + 7 * (1_000_000 + 893_000)
     assert detail['progress_window_us'] == 2_000_000
     assert detail['own_work_us'] == 128 * 803_000 + 893_000 + 1_000_000
     assert need == sum(detail.values())
-    seconds = lt.derive(need, RESERVE)
-    lt.check(need, RESERVE, seconds)
-    assert seconds * US >= (lt.STARTUP_SECONDS + lt.SETUP_SECONDS) * US + need + RESERVE
-    tool = load('session_check_tool', ROOT / 'tools/session.py')
-    plan = {'application': 'storage-write'}
-    assert tool.storage_run_us(plan, None) == need
-    assert tool.storage_run_us(plan, need - 1) == need - 1
-    assert tool.storage_run_us(plan, need * 2) == need * 2
-    assert tool.storage_run_us({'application': 'hello-compute'}, None) is None
-    return 8
+    # The runner ends a run with `reboot usb` when its limit passes; the default must leave the worst-case run whole.
+    limit = re.search(r'^RUN_SECONDS = (\d+)', (ROOT / 'tools/board.py').read_text(), re.M)
+    assert limit and int(limit.group(1)) * US > need, 'the runner default run limit cuts the storage-write worst case'
+    return 5
 
 
 def sources():
     app = (ROOT / 'apps/storage-write-test/main.c').read_text()
     assert 'ss_progress_window(PROGRESS_WINDOW_US);' in app
-    assert '#define CLOSE_RESERVE_US (OS_SD_SESSION_LADDER_US + PROGRESS_WINDOW_US)' in app, 'the guard is not derived from the ladder walk and the window'
+    assert 'OS_SD_MEASURED_IDENTIFY_US + SUNXI_SD_INIT_US + OS_SD_SESSION_LADDER_US + PROGRESS_WINDOW_US)' in app, \
+        'the interruption run window (INT_RUN_US) is not derived as required_run_us derives the storage-write run'
     owner = (ROOT / 'apps/os/sd_owner.c').read_text()
     assert 'main_wait(0, main_request_done, &r->write_until_us);' in owner
     assert 'main_wait(bound_from_now(request_bound_us(r)), main_request_done, NULL);' in owner
@@ -195,9 +190,8 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     ss = load('storage_session_check', ROOT / 'tools/storage_session.py')
-    lt = load('storage_session_lifetime', ROOT / 'tools/session_lifetime.py')
     c = ss.constants()
-    cases = terms(c) + machine(c) + bounds(c) + session(c, ss, lt) + sources()
+    cases = terms(c) + machine(c) + bounds(c) + session(c, ss) + sources()
     (args.output / 'result.json').write_text(json.dumps({'status': 'PASS', 'cases': cases}, indent=2) + '\n')
     print(f'PASS storage session: {cases} cases; the bounds follow the recovery state machine and the session holds its own work, one ladder walk and the progress window')
 
