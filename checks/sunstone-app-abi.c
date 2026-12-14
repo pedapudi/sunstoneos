@@ -1,34 +1,54 @@
 /* Host model of the SunstoneOS application calls for hello-compute
- * (checks/sunstone-app-abi.py). It grants the one input from a file, runs
- * hello_compute_main, and writes the OS result record that ss_finish
- * produces, with the payload capacity of a session's default result size.
- * Device calls refuse; liveness is always 1. */
+ * (checks/sunstone-app-abi.py). The file /input/data is a host file, read
+ * through the storage calls of include/sunstone_storage.h; the model runs
+ * hello_compute_main and writes the OS result record that ss_finish produces,
+ * with the payload capacity of the OS's fixed result record. No stop is
+ * requested. */
 #include "sunstone_app.h"
 #include "sunstone_session.h"
+#include "sunstone_storage.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-void hello_compute_main(const struct ss_grant *grant);
+void hello_compute_main(void);
 
-/* The default --result-bytes of tools/session.py. */
+/* The fixed result record's payload (include/sunstone_app.h, ss_result_bytes): an application that declares no larger
+ * result has 48 bytes. */
 #define RESULT_BYTES 48u
 
-static struct ss_grant grant;
 static unsigned long progress;
-static const char *result_path;
+static const char *input_path, *result_path;
+static FILE *input;
+static unsigned descriptors;
 
-const struct ss_grant *ss_grant(void) { return &grant; }
-int ss_live(void) { return 1; }
+int ss_stop_requested(void) { return 0; }
 void ss_progress(void) { ++progress; }
-int ss_throttled(void) { return 0; }
-int ss_clock_ready(void) { return 1; }
-int ss_capture(uint32_t sequence, void **pcm, size_t *bytes)
-{ (void)sequence; (void)pcm; (void)bytes; return -1; }
-int ss_host_recv(struct ss_host_request *request, uint32_t wait_us) { (void)request; (void)wait_us; return 0; }
-int ss_host_send(const struct ss_host_reply *reply) { (void)reply; return -1; }
-int ss_storage_read(uint64_t sector, uint8_t data[512]) { (void)sector; (void)data; return -1; }
-int ss_key_report(struct ss_key_report *report) { (void)report; return -1; }
+int ss_storage_files(unsigned files, size_t each)
+{
+    if (!files || !each) return -1;
+    descriptors = files;
+    return 0;
+}
+int ss_file_open(const char *path, unsigned flags)
+{
+    if (!descriptors || input || flags != SS_FILE_READ || strcmp(path, "/input/data")) return -1;
+    input = fopen(input_path, "rb");
+    return input ? 3 : -1;
+}
+long ss_file_read(int fd, uint64_t offset, void *data, size_t bytes)
+{
+    if (fd != 3 || !input || fseek(input, (long)offset, SEEK_SET)) return -1;
+    size_t n = fread(data, 1, bytes, input);
+    return ferror(input) ? -1 : (long)n;
+}
+int ss_file_close(int fd)
+{
+    if (fd != 3 || !input) return -1;
+    fclose(input);
+    input = NULL;
+    return 0;
+}
 
 _Noreturn void ss_fail(uint32_t detail)
 {
@@ -38,6 +58,7 @@ _Noreturn void ss_fail(uint32_t detail)
 _Noreturn void ss_finish(const void *result, size_t bytes)
 {
     if (bytes > RESULT_BYTES) ss_fail(0x100);
+    if (input) ss_fail(0x101);                      /* the application closes its file before it finishes */
     static uint8_t record[sizeof(struct ss_result) + RESULT_BYTES];
     struct ss_result header = {SS_RESULT_MAGIC, SS_RESULT_VERSION, sizeof(struct ss_result) + RESULT_BYTES,
                                0, 0, SS_RESULT_FINISHED, bytes};
@@ -52,21 +73,8 @@ _Noreturn void ss_finish(const void *result, size_t bytes)
 int main(int argc, char **argv)
 {
     if (argc != 3) return 2;
+    input_path = argv[1];
     result_path = argv[2];
-    FILE *f = fopen(argv[1], "rb");
-    if (!f) return 2;
-    /* The session's input is as long as the file. */
-    fseek(f, 0, SEEK_END);
-    long size = ftell(f);
-    rewind(f);
-    uint8_t *data = malloc(size > 0 ? (size_t)size : 1);
-    size_t n = data && size > 0 ? fread(data, 1, (size_t)size, f) : 0;
-    fclose(f);
-    if (!data || (size > 0 && n != (size_t)size)) return 2;
-    static struct ss_span spans[1];
-    spans[0] = (struct ss_span){data, n};
-    grant.region_count = 1;
-    grant.regions = spans;
-    hello_compute_main(&grant);
+    hello_compute_main();
     return 6;
 }
