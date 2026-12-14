@@ -328,8 +328,23 @@ An open does the following:
    I2C pair.
 6. It releases the resets and runs the CSI and ISP clocks from PLL_VIDEO0 4X, undivided (324 MHz, the board device
    tree's rate).
-7. It sets up and calibrates the shared analog PHY ([camera-platform.md](camera-platform.md)).
-8. It brings up the I2C controller with its interrupt, then starts the 24 MHz sensor clock.
+7. It opens the path's clocks in the camera's own clock controller, CSIC CCU.
+8. It sets up and calibrates the shared analog PHY ([camera-platform.md](camera-platform.md)).
+9. It brings up the I2C controller with its interrupt, then starts the 24 MHz sensor clock.
+
+The CSIC CCU at `0x05800000` sits behind the module clocks and gates each camera block separately: the combo PHY with
+its packet ports, each parser, the ISP, POST0 with VIPP0, and capture DMA0. Its enables reset to 0, and a block whose
+enable is closed ignores writes. A board run showed this before the service opened them (run
+1797258089982367490-ac76fdea): the domain, PLL and module clocks came up, but the first write to the analog PHY's TOP
+word read back 0. The vendor VIN driver opens these enables at pipeline power-on, 100 µs after the module clocks and
+before it touches any block (`vin.c`, `vin_md_set_power`, `vin_ccu_clk_gating_en` and `vin_subdev_ccu_en`). The service
+follows that order for its route: the gating registers in effect, POST0, the combo clock, the port's parser, the ISP
+clock and bridge bits the vendor sets for this board's kernel configuration and for ISP device 4, then VIPP0 and BK0
+(DMA0). It reads back each enable, and a close clears them in reverse order before it asserts the resets. The vendor
+also enables the other two parsers and POST1; the route uses none of them, so the service leaves them closed. Two of the
+ISP bits the vendor sets are reserved in the manual; the service sets them too but does not read them back. The comment
+above `ccu_open` in `apps/os/camera.c` gives the derivation. The host check models the gating, so a service without
+these enables fails there as it did on the board.
 
 A start does the following:
 

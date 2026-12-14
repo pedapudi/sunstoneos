@@ -13,10 +13,11 @@
  *
  * Open takes the VI block from whatever state it is in: module clocks gated, the CSI and VIDEO_IN resets asserted,
  * PLL_VIDEO0 brought to the board's 324 MHz on its 4X output (or found there), the resets released, the module clocks
- * configured and opened, the shared analog PHY set up and calibrated, the sensor's I2C controller brought up and the
- * 24 MHz sensor clock started. Close turns PLL_VIDEO0 off again. Before all of it the VI power domain (PCK600 domain
- * 0) is turned on through the power-domain owner's row, as the deinterlacer does for domain 1; the owner never turns
- * domain 0 off, so the row stays on across closes. The service writes no rail or PPU itself.
+ * configured and opened, the path's clocks opened in the camera's own clock controller (CSIC CCU), the shared analog
+ * PHY set up and calibrated, the sensor's I2C controller brought up and the 24 MHz sensor clock started. Close turns
+ * PLL_VIDEO0 off again. Before all of it the VI power domain (PCK600 domain 0) is turned on through the power-domain
+ * owner's row, as the deinterlacer does for domain 1; the owner never turns domain 0 off, so the row stays on across
+ * closes. The service writes no rail or PPU itself.
  *
  * Start powers the sensor up (PWDN released; this board has no sensor reset line), identifies and configures it for the
  * mode, maps the frame slots for the camera's IOMMU master, programs VIPP0, DMA0 and the receiver, enables the DMA
@@ -61,6 +62,7 @@
 #define VIDEOPLL_GATE (CCU+0x1910)
 #define VIDEOPLL_STATUS (CCU+0x1990)
 #define OSC UINT32_C(0x07090160)
+#define CSIC_CCU UINT32_C(0x05800000)
 #define TOP UINT32_C(0x05810000)
 #define PHY(p) (UINT32_C(0x05810100)+0x100u*(p))
 #define PORT(p) (UINT32_C(0x05811000)+0x400u*(p))
@@ -94,7 +96,7 @@
 enum fault {
     F_NONE, F_ARGUMENT, F_POWER, F_REFERENCE, F_PLL, F_BUS_GATE, F_PARENT, F_CLOCK, F_CCU, F_PINS, F_TOP_RESET,
     F_ANALOG, F_CALIBRATION, F_I2C_RESET, F_I2C_IDLE, F_GIC, F_MEMORY, F_IOMMU, F_SENSOR, F_SENSOR_BUS, F_ROUTE,
-    F_DMA, F_RECEIVER, F_STREAM, F_STOP, F_DRAIN, F_CLOSE
+    F_DMA, F_RECEIVER, F_STREAM, F_STOP, F_DRAIN, F_CLOSE, F_CSIC_CCU
 };
 enum phase { CLOSED, OPEN, STREAMING, RETAINED };
 enum slot_state { FREE, DMA_OWNED, READY, HELD };
@@ -360,6 +362,65 @@ static int release_reset(void)
     if(ok)cam.clocks_open=1;
     return ok;
 }
+/* The camera's own clock controller, CSIC CCU at 0x05800000 (manual 16.1.8; the vind node's second reg in
+ * sun60iw2p1.dtsi), gates each block behind the module clocks: the combo PHY with its packet ports (0x04 bit 8), each
+ * parser (0x04 bit n), the ISP and its bridge (0x08), POST0 (0x0c bit 16) with VIPP0 (bit 8) and capture DMA0's BK0
+ * (bit 0). Its enables reset to 0, and a gated block ignores writes: on the board the first write to the analog TOP
+ * word after the module clocks opened read back 0 (run 1797258089982367490-ac76fdea, F_ANALOG detail 0x10).
+ *
+ * The vendor VIN driver opens them at pipeline power-on, before any block is touched. vin_md_set_power (vin.c
+ * 1088-1123) runs the module clocks, a 100 us hold, then vin_ccu_clk_gating_en(1) (vin.c 964, the sun60iw2 branch): the
+ * gating registers in effect (0x00 bit 31 clear), ISP bridge channel gating in effect (0x08 bit 20 clear), parser and
+ * post on the CSI clock (0x00 bits 1:0 set, their reset value), POST0 on; then the combo clock, and with the board
+ * kernel's CONFIG_SUPPORT_ISP_TDM=y and ISP_600 (platform_cfg.h) parsers 0-2 and misp_isp_clk_en(0), ISP0 clock and
+ * bridge (0x08 bits 0 and 4). vin_pipeline_s_power (vin.c 1418) then opens each element of the pipeline before its own
+ * power call (__vin_subdev_set_power, vin.c 1366; vin_subdev_ccu_en, vin.c 1035-1055, the sun60iw2 branch): ISP device
+ * 4 (this route's pass-through, hardware ISP1) as misp_isp_clk_en(4/ISP_VIRT_NUM = 1), bits 1 and 5; parser n; the
+ * combo as combo_clk_en(mipi id/2 = 0); VIPP0 as vipp_clk_en(0/VIPP_VIRT_NUM); BK0 as bk_clk_en(0/VIPP_VIRT_NUM)
+ * (ISP_VIRT_NUM and VIPP_VIRT_NUM are 4: isp600_reg_cfg.h, vipp200_reg.h; register functions top_reg.c 569-713). The
+ * f2s/s2f bridge channel clocks (0x08 bits 12-19) are not set for this route: vin_bridge_ch_en returns before them when
+ * the ISP is not hardware ISP0 (vin.c 766, isp_virtual_find_sel[4] = 1).
+ *
+ * The service opens what the route uses, in that order. Three departures from the vendor: only parser n, not all three
+ * (the TDM build's blanket enable); no POST1 enable (vin_ccu_clk_gating_en writes 0x10 bit 16, but the manual's
+ * register list has no 0x10 and the route is all in POST0); no write to 0x08 bit 21, ISP1 bridge gating, which the
+ * manual marks reserved and whose reset value is the vendor's 0. ISP bits 1 and 5 are reserved in the manual too, yet
+ * the vendor sets them for ISP device 4 on this SoC, and whether the ISP1 selector runs on them or on ISP0's bits 0 and
+ * 4 cannot be pinned from the source, so all four are written as the vendor does and the documented two read back. The
+ * MBUS reset bits (0x08 bits 9:8, 0x0c bits 21:20) stay as found: the vendor never writes them. */
+struct ccu_step { uint8_t offset; uint32_t mask, value, check; };
+/* 0 done, else the failing step; *word is the CSIC CCU word last read. */
+static unsigned ccu_run(const struct ccu_step *s,unsigned count,uint32_t *word)
+{
+    for(unsigned i=0;i<count;++i){
+        const uintptr_t a=CSIC_CCU+s[i].offset;
+        wr(a,(rd(a)&~s[i].mask)|s[i].value);
+        if(((*word=rd(a))&s[i].check)!=(s[i].value&s[i].check))return i+1;
+    }
+    return 0;
+}
+static unsigned ccu_open(uint32_t *word)
+{
+    const uint32_t parser=BIT(cam.bus->parser);
+    const struct ccu_step s[]={
+        {0,BIT(31)|3u,3u,BIT(31)|3u},{8,BIT(20),0,BIT(20)},{0xc,BIT(16),BIT(16),BIT(16)},{4,BIT(8),BIT(8),BIT(8)},
+        {4,parser,parser,parser},{8,0x33u,0x33u,0x11u},{0xc,BIT(8),BIT(8),BIT(8)},{0xc,BIT(0),BIT(0),BIT(0)}};
+    return ccu_run(s,sizeof s/sizeof *s,word);
+}
+/* The enables closed in the reverse order, while the module clocks still run (the vendor closes them before
+ * vin_md_clk_disable, vin.c 1143-1151). The clock-mode word and bit 20 are left as opened, their reset value. */
+static unsigned ccu_close(uint32_t *word)
+{
+    const uint32_t parser=BIT(cam.bus->parser);
+    const struct ccu_step s[]={
+        {0xc,BIT(0),0,BIT(0)},{0xc,BIT(8),0,BIT(8)},{8,0x33u,0,0x11u},{4,parser,0,parser},{4,BIT(8),0,BIT(8)},
+        {0xc,BIT(16),0,BIT(16)}};
+    return ccu_run(s,sizeof s/sizeof *s,word);
+}
+/* A CSIC CCU fault's detail: the step in bits 27:24, bit 28 set at close, under the word read (its fields lie in bits
+ * 31 and 21:0). */
+static uint32_t ccu_detail(unsigned step,int closing,uint32_t word)
+{return (word&UINT32_C(0x803fffff))|(uint32_t)step<<24|(closing?BIT(28):0u);}
 /* The shared analog PHY (docs/camera-platform.md, A733 manual 16.1.10): trim 0xb00 with link mode 0, internal
  * reference and no PRBS while power and reset stay clear; software calibration with SET 0x10 (the automatic-calibration
  * RESETN bit kept as found); then PWDNZ, RSTN, VREF and LVLDO in that order. */
@@ -413,14 +474,20 @@ static int twi_open(uint32_t input_hz)
 }
 
 /* --- close ---------------------------------------------------------------------------------------------------------- */
-/* Back to the leases: I2C interrupt masked and controller disabled, every module clock gated and reset asserted, pins
- * and clock returned. 1 closed; 0 leaves the service RETAINED with what it holds. */
+/* Back to the leases: I2C interrupt masked and controller disabled, the CSIC CCU enables closed while the module clocks
+ * still run, every module clock gated and reset asserted, pins and clock returned. 1 closed; 0 leaves the service
+ * RETAINED with what it holds. */
 static int teardown(void)
 {
     if(cam.twi&&atomic_load_explicit(&cam.i2c_live,memory_order_relaxed)){
         atomic_store_explicit(&cam.i2c_live,0,memory_order_release);
         if(!os_owner_gic_disable(&cam.i2c_line)){note(F_CLOSE,1);return 0;}
         a733_i2c_engine_disable(&cam.engine);
+    }
+    if(cam.clocks_open){
+        uint32_t word=0;
+        const unsigned c=ccu_close(&word);
+        if(c){note(F_CSIC_CCU,ccu_detail(c,1,word));return 0;}
     }
     if(cam.clock.id&&!hold_reset()){note(F_CLOSE,2);return 0;}
     if(cam.pll_on){if(!video0_down()){note(F_CLOSE,5);return 0;}cam.pll_on=0;}
@@ -480,6 +547,12 @@ static int open_op(void *p)
         return give_up();
     }
     if(!release_reset()){note(F_CCU,2);return give_up();}
+    /* The vendor's hold after the module clocks open (vin.c 1090, usleep_range(100, 120)), then the CSIC CCU enables,
+     * before the first TOP, PHY, port or parser access. */
+    os_owner_sleep_us(100);
+    uint32_t word=0;
+    const unsigned c=ccu_open(&word);
+    if(c){note(F_CSIC_CCU,ccu_detail(c,0,word));return give_up();}
     /* Reset values after the release: no common power control, local PHY lanes or packet port enabled. */
     if((rd(TOP)&UINT32_C(0x6700100f))||(rd(PHY(b->port))&UINT32_C(0x040001f1))||(rd(PORT(b->port))&1u)){
         note(F_TOP_RESET,rd(TOP));return give_up();}
