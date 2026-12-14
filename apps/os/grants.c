@@ -73,8 +73,6 @@ static const struct {unsigned services;const char *reason;unsigned lifetimes;} r
 #ifndef SUNSTONE_A733_OS_RADIO_SCAN
     {OS_GRANT_RADIO,"the returning lifetime shuts down only the scanning radio station",LIFETIME(A733_LIFETIME_RETURN)},
 #endif
-    {OS_GRANT_NPU|OS_GRANT_DMA,"the returning lifetime has no qualified retirement of the NPU beside the RAM-copy service",
-        LIFETIME(A733_LIFETIME_RETURN)},
 #ifdef SUNSTONE_A733_OS_GPU
     {OS_GRANT_AUDIO,"the supervised GPU queue requires the recorded recognition composition, not live I2S capture",
         LIFETIME(A733_LIFETIME_SUPERVISED)|LIFETIME(A733_LIFETIME_RETURN)},

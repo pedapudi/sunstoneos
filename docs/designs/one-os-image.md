@@ -201,7 +201,7 @@ Today's rules, and what each becomes at admission:
 | Resident with CPU grant and audio or radio | policy: "recorded-card session profile" | admission refuses it until a measurement lifts it |
 | NPU with audio or Wi-Fi station | policy: "recorded recognition" | admission refuses it until a measurement lifts it; the Bluetooth controller alone was measured and is admitted |
 | CPU return with resident, audio, radio, USB classes | return path not qualified | admission refuses it |
-| NPU with GPU or DMA in a returning session | retirement not qualified | admission refuses it |
+| NPU with GPU or DMA in a returning session | retirement not qualified | admitted: the threaded host cases of checks/accelerator-shared-owner.py (8 and 9 for the GPU, 10 for the DMA0 owner) run the retirements together |
 
 "Radio" in these rows is the radio owner, so it covers the Bluetooth controller as well as the Wi-Fi station. "Wi-Fi station" is `OS_GRANT_STATION`, which the radio device grants and the Bluetooth device alone does not. The headset rows (AUDIO and HEADSET, one recognizer source; Bluetooth and headset, both on UART1; the headset in the NPU, resident CPU, USB JPEG, returning and supervised GPU rows) went with the headset library on 2026-12-13: the headset device is refused in every session.
 
