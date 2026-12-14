@@ -79,13 +79,11 @@ tools/prepare-microsd-boot.py
 tools/prepare-card-ddr.py
 tools/boot-slots.py
 
-# The grants that decide which services run and which CPU clock and rail writes a session may request: the session
-# decode, the admission checks, the granted set and its cache, the service declaration, the CPU clock owner, the host tool that reads the device bits and decides from the linked symbols whether an application uses the NPU
-# (tools/sunstone_abi.py), and the image's service, supervision and interrupt tables (apps/os/image-tables.c).
+# What the OS admits and which services it starts, and the CPU clock writes it may make: the contract admission, the
+# service table, the CPU clock owner, the host tool that decides from the linked symbols whether an application uses the
+# NPU (tools/sunstone_abi.py), and the image's service, supervision and interrupt tables (apps/os/image-tables.c).
 apps/os/cpu.c
 apps/os/admission.c
-apps/os/session.c
-apps/os/grants.c
 apps/os/os-services.h
 tools/sunstone_abi.py
 apps/os/image-tables.c

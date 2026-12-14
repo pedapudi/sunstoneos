@@ -85,10 +85,6 @@ IMAGES = {
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_APPLICATION=g2d-check',
     ], 'target': 'sunstone-a733-os-g2d-check', 'elf': 'sunstone-a733-os-g2d-check.elf'},
-    'ret-audio': {'configure': [
-        '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_APPLICATION=audio-returning',
-        '-DSUNSTONE_APPLICATION_audio-returning_ROOT={source}/apps/audio-returning',
-    ], 'target': 'sunstone-a733-os', 'elf': 'sunstone-a733-os.elf'},
     # the returning RTC alarm image (apps/rtc-alarm), whose fault return checks/os-rtc-fault-return.py runs
     'ret-rtc': {'configure': [
         '-DSUNSTONE_APPLICATION=rtc-alarm',
@@ -141,7 +137,7 @@ IMAGES = {
         '-DSUNSTONE_LATENCY_PRECISE=ON',
     ], 'target': 'sunstone-a733-os-latency', 'elf': 'sunstone-a733-os-latency.elf'},
     # the bar image with the stage 3b NPU load (apps/latency/npu.h): stage 1b's relu at eight jobs in flight, alone before the
-    # streams and in the middle two of four busy sub-phases, with the NPU's owner, interrupt and producer on CPU0; the session's
+    # streams and in the middle two of four busy sub-phases, with the NPU's owner, interrupt and producer on CPU0; its
     # inputs are the ones checks/latency-npu.py rebuilds from the npu-graphs fixture
     'ret-latency-npu': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
@@ -271,7 +267,7 @@ IMAGES = {
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_APPLICATION=radio-scan',
     ], 'target': 'sunstone-a733-os-radio-scan', 'elf': 'sunstone-a733-os-radio-scan.elf'},
-    # The returning Bluetooth diagnostic selects its controller workload from the session.
+    # The Bluetooth diagnostic selects its case from its input file /input/case (apps/bluetooth-check/main.c).
     'ret-bluetooth-check': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_APPLICATION=bluetooth-check',
@@ -284,7 +280,7 @@ IMAGES = {
     ], 'target': 'sunstone-a733-os-ssh-shell', 'elf': 'sunstone-a733-os-ssh-shell.elf'},
 }
 for profile in ('ret-gpu', 'ret-ssh-shell', 'ret-latency', 'ret-vdec', 'ret-h264-decode', 'ret-hevc-decode',
-                'ret-venc', 'ret-audio', 'os-usb-ledger', 'os-deadline-owners',
+                'ret-venc', 'os-usb-ledger', 'os-deadline-owners',
                 'ret-bluetooth-check'):
     shipping = IMAGES[profile]
     IMAGES[profile + '-kcfi'] = dict(shipping, configure=[*shipping['configure'],
