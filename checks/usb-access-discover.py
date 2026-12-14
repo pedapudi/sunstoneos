@@ -6,7 +6,8 @@ idVendor and devnum, an attribute read can fail with ENODEV (device torn down)
 or ENOENT (directory gone). discover() must report the board as absent so the
 runner's wait loop keeps polling. Any other error must still propagate.
 An OS image's USB0 device has the ROM's IDs with bcdDevice 0100; discover()
-must not take it for FEL, and finds it only when asked for that revision.
+must not take it for FEL, and finds it only when asked for that revision or
+for either device (the access actions, which the session rule serves for both).
 The USB0 console client (tools/usb0_console.py) resets the channel on open,
 drains stale IN data, follows the output frames to the exit status, and
 reports a refusal.
@@ -76,6 +77,16 @@ if True:
     access.selected_port = lambda port: port
     assert access.discover() == access.DEV_USB/'003/007'
     assert access.discover(revision=access.OS_REVISION) == access.DEV_USB/'003/119'
+    # The access actions (enable-session, status, check-session, grant) take either device: the OS device on 3-1,
+    # the FEL device on 3-3, and with both boards attached a port is required.
+    assert access.discover('3-1', access.EITHER) == access.DEV_USB/'003/119'
+    assert access.discover('3-3', access.EITHER) == access.DEV_USB/'003/007'
+    try:
+        access.discover(None, access.EITHER)
+    except ValueError as error:
+        assert 'FEL or OS USB0' in str(error) and 'found 2' in str(error), error
+    else:
+        raise AssertionError('two boards gave one access target')
 
     # The console client against a model of the OS channel (include/sunstone_session.h SS_HOST_CONSOLE_OP).
     import struct
