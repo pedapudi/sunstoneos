@@ -1,0 +1,57 @@
+#ifndef SUNSTONE_DISPLAY_SERVICE_H
+#define SUNSTONE_DISPLAY_SERVICE_H
+/* The display outputs (docs/os-device-services.md#display): the board's display connectors, driven by the display
+ * engine (DE) through a timing controller. An application lists the outputs, reads the modes a connected output can
+ * show, sets one with a pixel format, and then shows frames it fills in memory it took with ss_memory_acquire: each
+ * show is a page flip that takes effect at a vertical blank, and returns once the display reads the new frame, so the
+ * frame shown before it may be written again. Turning the output off stops it and returns its clocks and power.
+ *
+ * Every call blocks its task until the OS has done the register work and returns 1 done (or a count) or -1 refused.
+ * The mode and EDID types are in sunstone_display.h. */
+#include <stdint.h>
+#include "sunstone_display.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define SS_DISPLAY_OUTPUTS 3u
+enum ss_display_state {
+    SS_DISPLAY_DISCONNECTED, /* nothing attached (no hot-plug signal) */
+    SS_DISPLAY_CONNECTED,    /* a sink is attached; its modes can be read */
+    SS_DISPLAY_UNAVAILABLE   /* the OS cannot drive this output (ss_display_info says why) */
+};
+enum ss_display_format { SS_DISPLAY_XRGB8888 = 1, SS_DISPLAY_RGB565 = 2 };
+struct ss_display_output {
+    char name[16];                             /* the board's connector name */
+    enum sunstone_display_connector connector;
+    uint32_t state;                            /* enum ss_display_state */
+    uint32_t on;                               /* 1 while a mode is set */
+};
+/* The board's outputs, index order; returns their number. */
+int ss_display_outputs(struct ss_display_output out[SS_DISPLAY_OUTPUTS]);
+/* The modes the output can show on its connected sink (from the sink's EDID, those the OS can drive), up to capacity;
+ * the sink's preferred mode carries SUNSTONE_MODE_PREFERRED. Returns how many there are, -1 when none can be read. */
+int ss_display_modes(unsigned output, struct sunstone_display_mode *modes, unsigned capacity);
+/* Set one of those modes with a pixel format and start the output, showing black until the first frame. */
+int ss_display_set_mode(unsigned output, const struct sunstone_display_mode *mode, uint32_t format);
+/* Show the frame at pixels (in memory from ss_memory_acquire, readable; rows of stride bytes, a multiple of 4) from
+ * the next vertical blank. Returns once the display has latched it. Keep the memory until another frame is shown or
+ * the output is off. */
+int ss_display_show(unsigned output, const void *pixels, uint32_t stride);
+/* Stop the output, return its clocks and leases, and hold its blocks in reset. */
+int ss_display_off(unsigned output);
+/* What the output runs and its first failure (fault 0 none; steps in apps/os/display.c). pixel_hz is the rate the
+ * PLL produces from the board's oscillator, which can differ from the mode's nominal rate; flip_us is the last show's
+ * time from its submission to the display latching it, and vblanks counts vertical blanks while on. */
+struct ss_display_info {
+    uint32_t fault, fault_detail;
+    uint32_t pixel_hz, format;
+    uint32_t edid_bytes, edid_modes, edid_hdmi;
+    uint32_t flips, flip_us, vblanks, underflows;
+};
+int ss_display_info(unsigned output, struct ss_display_info *);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

@@ -43,6 +43,7 @@ static struct a733_gpu_resource_client pck_clients[
     3 /* USB2, NPU, G2D */
     +1
     +1 /* the deinterlacer (apps/os/deinterlace.c) */
+    +1 /* display */
 #ifdef SUNSTONE_A733_OS_VIDEO_DECODE
     +1
 #endif
@@ -75,6 +76,7 @@ int os_board_providers_init(const struct a733_native_usb_config *config,void (*f
     pck_clients[count++].id=OS_GPU_CLIENT;
     register_media_pck(OS_PCK_G2D,&count);
     register_media_pck(OS_PCK_DEINTERLACE,&count);
+    register_media_pck(OS_PCK_DISPLAY,&count);
 #ifdef SUNSTONE_A733_OS_VIDEO_DECODE
     register_media_pck(OS_PCK_VIDEO_DECODE,&count);
 #endif
@@ -164,6 +166,7 @@ extern void os_deinterlace_irq(void);
 extern void os_pcie_irq(void);
 extern void os_camera_irq(void);
 extern void os_camera_i2c_irq(void);
+extern void os_display_irq(void);
 const struct a733_irq_route a733_irq_routes[] = {
     {71,0,0xd8,os_thermal_irq},
     /* GPIOL (r_pio GIC_SPI 198), whose one EINT is PL9, the FUSB302 INT_N; the Type-C provider (apps/os/typec-wait.h)
@@ -242,6 +245,8 @@ const struct a733_irq_route a733_irq_routes[] = {
     /* The CSI camera (apps/os/camera.c): capture DMA0 (vinc00, GIC_SPI 117) and the connectors' sensor buses TWI11
      * (GIC_SPI 22) and TWI9 (GIC_SPI 20). Its owner enables the lines of the open connector. */
     {149,0,0xd8,os_camera_irq},{54,0,0xd8,os_camera_i2c_irq},{52,0,0xd8,os_camera_i2c_irq},
+    /* TCON TV0 (GIC_SPI 57), the display's vertical blank: its owner enables the line while a mode is set (apps/os/display.c). */
+    {89,0,0xd8,os_display_irq},
 #ifdef SUNSTONE_A733_HW_FACTS
     {97,0,0xd8,os_hw_facts_irq},{143,0,0xd8,os_hw_facts_irq},{95,0,0xd8,os_hw_facts_irq},
 #endif

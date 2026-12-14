@@ -62,6 +62,8 @@ uint32_t os_owner_rd(uintptr_t a){return a733_mmio_read32_dsb_sy_both(a);}
 void os_owner_wr(uintptr_t a,uint32_t v){a733_mmio_write32_dsb_sy_both(a,v);}
 uint16_t os_owner_rd16(uintptr_t a){return a733_mmio_read16_dsb_sy_both(a);}
 void os_owner_wr16(uintptr_t a,uint16_t v){a733_mmio_write16_dsb_sy_both(a,v);}
+uint8_t os_owner_rd8(uintptr_t a){return a733_mmio_read8_dsb_sy_both(a);}
+void os_owner_wr8(uintptr_t a,uint8_t v){a733_mmio_write8_dsb_sy_both(a,v);}
 static uint64_t lease_now(void)
 {
     uint64_t t=0;

@@ -40,6 +40,7 @@ then returns its clock and pin leases.
 | PCIe root port and the device behind it | [sunstone_pcie.h](../include/sunstone_pcie.h) | [apps/os/pcie.c](../apps/os/pcie.c) | `checks/pcie-service.py` | `apps/pcie-check` |
 | NVMe drive behind the PCIe port | [sunstone_nvme.h](../include/sunstone_nvme.h) | [apps/os/nvme.c](../apps/os/nvme.c), on the owner of [apps/os/pcie.c](../apps/os/pcie.c) | `checks/pcie-service.py` | `apps/pcie-check` |
 | CSI camera (OV5640 on a camera connector) | [sunstone_csi_camera.h](../include/sunstone_csi_camera.h), with [sunstone_camera.h](../include/sunstone_camera.h) | [apps/os/camera.c](../apps/os/camera.c), with [drivers/camera/ov5640.c](../drivers/camera/ov5640.c) | `checks/camera-service.py` | `apps/camera-capture` |
+| Display outputs (mini-HDMI) | [sunstone_display_service.h](../include/sunstone_display_service.h) | [apps/os/display.c](../apps/os/display.c), [apps/os/display-power.c](../apps/os/display-power.c) | `checks/display-service.py` | `apps/display-test` |
 
 ### GPADC0
 
@@ -288,3 +289,33 @@ board run to confirm them.
 The service writes no rail, power domain or PLL. If PLL_VIDEO0 is not running at 324 MHz, or the VI domain is off, the
 open fails and `ss_csi_camera_info` names the check. The connector's 3.3 V supply (`VCC_3V3_CSI`) has no regulator in
 the board device tree, and the service neither checks nor switches it.
+
+### Display outputs
+
+The service lists the board's display connectors (`display_ports` in
+[drivers/board/orangepi_zero3w.c](../drivers/board/orangepi_zero3w.c)) and drives the mini-HDMI one. HDMI goes from
+the display engine's display 1 through TCON TV0 to the HDMI controller and its PHY. The register sequences are the ones
+the HDMI and display-engine drivers in `drivers/display` implement, written as straight-line owner code.
+
+- Listing the outputs or reading the modes brings the VO1 blocks up from reset. It then reads the hot-plug line, and for
+  the modes the sink's EDID over DDC, and puts the blocks back in reset. A DDC byte read sleeps for its transfer time
+  (about 38 bits at 51.5 kHz) before it checks the done bit.
+- The modes are the EDID's timings that the service can drive, on an HDMI sink. That is 720p60 only, the one mode the
+  standalone HDMI images ran. Its PHY PLL settings are the vendor's table rows for the board's 26 MHz oscillator, which
+  give 73.9375 MHz rather than the nominal 74.25 MHz (`ss_display_info().pixel_hz`). Every other mode needs a new PLL
+  clock point.
+- Setting a mode brings up the display engine first: the DE_SYS clock lease, PCK domain 1 through the power-domain
+  owner, the DE resets and its 600 MHz clock. Then it programs the controller, the PHY and TCON TV0, starts TV0, waits
+  the vendor's 50 ms and checks the PHY lock, the link and TV0's underflow flags before it clears the AV mute. The
+  layer stays disabled, so the output shows black until the first frame.
+- A show is a page flip through the display engine's register command queue. The service writes the layer's
+  attributes, pitch and address to a command page, cleans the frame from the CPU caches unless the memory is uncached,
+  maps the frame's extent for the DE (IOMMU master 8), and submits the queue while the DE scans a frame. The DE loads
+  the queue at the end of that frame. TCON TV0's field interrupt (GIC SPI 57) wakes the owner at each vertical blank,
+  where it checks the queue's finish bit; the show returns once it is set.
+- Off mutes the controller, stops TV0 and the PHY, stops the DE, waits one frame for its fetches to end, detaches the
+  IOMMU master and holds every block in reset with its leases returned. Domain 1 stays on, as it does for G2D.
+
+The VO1 power domain (PCK domain 10) has no OS owner yet: the service reads its status and reports the output
+UNAVAILABLE while it is off. The DE_SYS clock lease is exclusive, as G2D's is, so the display and G2D cannot be open
+at the same time. DSI (no panel is fitted) and DisplayPort (Type-C alternate mode) report UNAVAILABLE.

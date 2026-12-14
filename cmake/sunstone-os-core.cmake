@@ -231,6 +231,7 @@ list(APPEND os_added apps/os/camera.c drivers/camera/ov5640.c)
 list(APPEND os_added apps/os/ce-app.c)
 list(APPEND os_added apps/os/deinterlace.c)
 list(APPEND os_added apps/os/pcie.c apps/os/nvme.c drivers/pci/a733_pcie_phy_table.c)
+list(APPEND os_added apps/os/display.c apps/os/display-power.c drivers/display/sunstone_edid.c)
 # The OS image's layout: text, read-only data with the boot record, RAM and the application image area.
 apply_build_patch("${os_build}/link-os.ld" "${os_root}/apps/os/link.ld" "${os_root}/apps/os/link.patch")
 list(APPEND os_patches "${os_root}/apps/os/link.patch")

@@ -72,6 +72,9 @@ CORE0 = {
                       'excludes the handler only on the same core'),
     'os_camera_i2c_irq': ('os_camera_start', 'the sensor bus engine is the owner\'s between transfers, and the handler '
                           'reaches it only while a transfer the owner started is live'),
+    'os_display_irq': ('os_display_start', 'the owner and the handler both write TCON TV0\'s interrupt register; on one '
+                       'core the handler runs only between the owner\'s single writes, and both clear the enable once live '
+                       'is clear'),
     'os_hio_irq': ('os_hio_start', 'the owner\'s pin-manager calls and the handler share only atomics and the status register, which the handler alone acknowledges'),
     'os_usb0_irq': (None, 'the owner rearms only after its handler returned on the same core; apps/os/main.patch pins it there'),
     'os_typec_irq': (None, 'the Type-C provider rearms only after its handler returned on the same core; apps/os/main.patch pins it '

@@ -34,6 +34,9 @@ void os_owner_wr(uintptr_t, uint32_t);
 /* 16-bit access, for registers whose neighbouring half has write-one-to-clear bits or that are 16 bits wide. */
 uint16_t os_owner_rd16(uintptr_t);
 void os_owner_wr16(uintptr_t, uint16_t);
+/* Byte registers (blocks such as the DesignWare HDMI controller that the vendor accesses a byte at a time). */
+uint8_t os_owner_rd8(uintptr_t);
+void os_owner_wr8(uintptr_t, uint8_t);
 /* Read-modify-write under the common register lock, for registers that other owners also write (the CCU); 1 when the
  * readback shows the field written. */
 int os_owner_update(uintptr_t, uint32_t mask, uint32_t value);
