@@ -3,7 +3,7 @@
 /* platform/qemu-smp/platform.c maps the virt GICv3 redistributors at this
  * base with a 128 KiB stride. Supply the same runtime lookup used on A733;
  * the model does not represent the A733 redistributor discovery protocol. */
-struct { uint64_t epoch, startup_deadline, diagnostic_deadline, redistributor, reserved[12]; }
+struct { uint64_t epoch, startup_deadline, redistributor, reserved[13]; }
 a733_cached_runtime[8] = {
     [0] = {.redistributor = 0x080a0000},
     [1] = {.redistributor = 0x080c0000},

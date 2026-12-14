@@ -192,7 +192,7 @@ def publications(image):
         uc.reg_write(UC_ARM64_REG_X0, 0 if target == 'a733_smp_counter' else 1)
         uc.reg_write(UC_ARM64_REG_PC, address + 4)
     m.uc.hook_add(UC_HOOK_CODE, call, begin=begin, end=begin + 4096)
-    m.call('a733_cached_prepare', 1, 10**9, 2 * 10**9, 1)
+    m.call('a733_cached_prepare', 1, 10**9, 1)
     return seen
 
 

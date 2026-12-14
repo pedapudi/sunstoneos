@@ -371,7 +371,7 @@ void kernel_main(void)
     if (!a733_smp_contract_valid(&c, a733_smp_counter())) platform_panic("launch contract refused", 1);
     if (!os_boot_prepare(&c)) platform_panic("boot record refused", 2);
     a733_cached_runtime[0] = (struct a733_cached_runtime){.epoch = c.epoch, .startup_deadline = c.startup_deadline,
-        .diagnostic_deadline = c.diagnostic_deadline, .redistributor = 0x080a0000};
+        .redistributor = 0x080a0000};
     struct line l = {.used = 0};
     put(&l, "BOOT board=qemu-os cores="); put_dec(&l, configNUMBER_OF_CORES);
     put(&l, " epoch="); put_dec(&l, c.epoch); put(&l, " volume="); put_hex(&l, os_boot()->volume_base);

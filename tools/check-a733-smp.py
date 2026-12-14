@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Prepare an eight-core image, or run one protected launch attempt.
+"""The FEL transport helpers the runner and the board tools share: image parts, sealed upload sources, request bounds,
+DRAM verification around a probe, preload of an uploaded bundle and the hold after a failure.
 
-Preparation is host-only. Launch cannot establish scheduler success: no result
-channel survives the independent watchdog reset under the current contract.
+The module has no command line. Its own launch bundle (the uncached a733-smp-diagnostic image and its SRAM launcher) is
+deleted: no runner kind launched that image.
 """
-import argparse
 from contextlib import contextmanager
 import errno
 import fcntl
@@ -13,8 +13,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import secrets
-import shutil
 import struct
 import subprocess
 import sys
@@ -261,83 +259,6 @@ def image_parts(path):
     raise ValueError('Build identity is not file-backed.')
 
 
-def request_bytes(build_address, build_id, epoch, generation, lease):
-    require(len(build_id) == 32 and all(type(x) is int and 0 < x < 2**64 for x in (epoch, generation, lease)), 'Invalid launch identity.')
-    request = struct.pack('<8Q', REQUEST_MAGIC, 2, 128, epoch, generation, generation ^ (2**64-1), lease, build_address) + build_id + bytes(32)
-    contract = struct.pack('<6Q', 0, 1, 224, epoch, generation, generation ^ (2**64-1)) + build_id
-    contract += struct.pack('<18Q', 0, 0, 0, 0, lease, 0x41, 1, 2, 0x5aa5a55a, 0xfa50392f, 0x20, 0, *([0]*6))
-    require(len(request) == 128 and len(contract) == 224, 'Internal ABI mismatch.')
-    return request, contract + bytes(4096 - len(contract))
-
-
-def prepare(image, manifest_path, output, clang, lld):
-    segments, build_address, build_id = image_parts(image)
-    output = artifact_directory(output)
-    for name in ('launch.S', 'launch.c', 'launch.ld', 'boot.h'):
-        shutil.copy2(ROOT / 'platform/a733-smp' / name, output / name)
-    commands = []
-    flags = ['--target=arm-none-eabi', '-march=armv8-a', '-marm', '-mfloat-abi=soft', '-ffreestanding', '-fno-builtin', '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-Os', '-g', '-Wall', '-Wextra', '-Werror', '-I' + str(output)]
-    def run(command):
-        commands.append([str(x) for x in command]); result = subprocess.run(command, capture_output=True, text=True)
-        with (output / 'build.log').open('a') as stream: stream.write(result.stdout + result.stderr)
-        save_json(output / 'commands.json', commands); require(result.returncode == 0, 'Launcher build failed; inspect build.log.')
-    for source, target in [('launch.S', 'entry.o'), ('launch.c', 'launch.o')]: run([clang, *flags, '-c', output / source, '-o', output / target])
-    run([lld, '-T', output / 'launch.ld', output / 'entry.o', output / 'launch.o', '-o', output / 'launch.elf'])
-    run(['/usr/lib/llvm-21/bin/llvm-objcopy', '-O', 'binary', output / 'launch.elf', output / 'launch.bin'])
-    require(0 < (output / 'launch.bin').stat().st_size <= 0xc00, 'Launcher exceeds SRAM reservation.')
-    shutil.copy2(image, output / 'image.elf')
-    payloads = []
-    for index, segment in enumerate(segments):
-        if segment['data']:
-            name = f'segment-{index}.bin'; (output / name).write_bytes(segment['data'])
-            payloads.append({'name': name, 'address': segment['address']})
-    epoch, generation, lease = (secrets.randbits(64) or 1 for _ in range(3))
-    request, contract = request_bytes(build_address, build_id, epoch, generation, lease)
-    for name, data in [('request.bin', request), ('contract.bin', contract), ('result-zero.bin', bytes(16384)), ('report-zero.bin', bytes(128))]: (output / name).write_bytes(data)
-    record = {'schema': 2, 'image_sha256': digest(image), 'launcher_sha256': digest(output / 'launch.bin'), 'build_id': build_id.hex(),
-              'epoch': epoch, 'generation': generation, 'lease': lease, 'segments': payloads,
-              'reservations': [{k:v for k,v in s.items() if k != 'data'} for s in segments],
-              'files': {f.name: digest(f) for f in output.iterdir() if f.is_file()}, 'physical_access': False, 'output': str(output)}
-    save_json(output / 'prepared.json', record)
-    return record
-
-
-def validate_bundle(bundle):
-    prepared = json.loads((bundle / 'prepared.json').read_text())
-    require(prepared.get('schema') == 2 and prepared.get('physical_access') is False, 'Unsupported prepared bundle.')
-    sizes = {}
-    required_files = {'image.elf', 'launch.bin', 'request.bin', 'contract.bin', 'result-zero.bin', 'report-zero.bin'} | {item['name'] for item in prepared['segments']}
-    require(required_files <= prepared['files'].keys(), 'Native transfer inputs are incomplete.')
-    for name in required_files:
-        expected = prepared['files'][name]
-        require(Path(name).name == name, 'Invalid prepared filename.')
-        data = (bundle / name).read_bytes()
-        require(hashlib.sha256(data).hexdigest() == expected, 'Prepared input changed.')
-        sizes[name] = len(data)
-    segments, address, identity = image_parts(bundle / 'image.elf')
-    expected_segments = []
-    for index, segment in enumerate(segments):
-        if segment['data']:
-            name = f'segment-{index}.bin'
-            require((bundle / name).read_bytes() == segment['data'], 'Segment bytes differ from ELF.')
-            expected_segments.append({'name': name, 'address': segment['address']})
-    require(prepared['segments'] == expected_segments and prepared['image_sha256'] == digest(bundle / 'image.elf') and
-            prepared['build_id'] == identity.hex(), 'Prepared ELF metadata differs.')
-    request, contract = request_bytes(address, identity, prepared['epoch'], prepared['generation'], prepared['lease'])
-    for name, expected in [('request.bin', request), ('contract.bin', contract), ('result-zero.bin', bytes(16384)), ('report-zero.bin', bytes(128))]:
-        require((bundle / name).read_bytes() == expected, 'Prepared launch input differs: ' + name)
-    require(0 < (bundle / 'launch.bin').stat().st_size <= 0xc00 and prepared['launcher_sha256'] == digest(bundle / 'launch.bin'), 'Invalid launcher identity or size.')
-    prepared['_sizes'] = sizes
-    require_upload_bounds(prepared)
-    return prepared
-
-
-
-
-
-
-
-
 def sync_file(path):
     with path.open('rb') as stream: os.fsync(stream.fileno())
 
@@ -469,23 +390,3 @@ def stop_after_failure(record, save, quarantine, error, hold=hold_ownership):
         quarantine()
     finally:
         if record.get('launch_attempted') or record.get('dram_probe_dirty'): hold()
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__); sub = parser.add_subparsers(dest='operation',required=True)
-    prep = sub.add_parser('prepare'); prep.add_argument('--image',type=Path,required=True); prep.add_argument('--image-manifest',type=Path,help=argparse.SUPPRESS); prep.add_argument('--output',type=Path,required=True)
-    prep.add_argument('--clang',default='clang-21'); prep.add_argument('--lld',type=Path,default=Path.home()/'.cache/sunstoneos/host/usr/lib/llvm-21/bin/ld.lld')
-    live = sub.add_parser('launch')
-    for name in ('bundle','fel','evidence'): live.add_argument('--'+name,type=Path,required=True)
-    live.add_argument('--confirm-bridge-stable',action='store_true')
-    args = parser.parse_args(argv)
-    if args.operation == 'prepare':
-        result=prepare(args.image,args.image_manifest,args.output.resolve(),args.clang,args.lld); print(json.dumps(result,indent=2)); return 0
-    sys.path.insert(0, str(ROOT/'tools'))
-    import board
-    raise SystemExit(board.legacy_run(args, image=None))
-
-
-if __name__=='__main__':
-    try: sys.exit(main())
-    except (OSError,ValueError,RuntimeError,struct.error) as error: sys.exit(f'Stopped: {error}')
