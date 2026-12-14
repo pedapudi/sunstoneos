@@ -53,6 +53,8 @@ static struct { uint8_t bytes[256]; unsigned count, requested, failed; } pool;
 /* The consumers to notify, at most one per consumer: the radio owner and the SSH service. */
 #define CE_WAITERS 2u
 static struct { TaskHandle_t owner, waiters[CE_WAITERS]; atomic_uint wanted; StaticTask_t tcb; } service;
+/* The CE's quiesce descriptor, a device owner: a CE fault is recorded there in fault order (apps/os/quiesce.h). */
+static struct os_quiesce ce_quiesce;
 SS_LINKED_TASKS(ce_owner, service.tcb);
 
 /* The engine's configuration and its clock leases carry a lifetime bound; the OS runs until it is stopped. Each CE
@@ -237,7 +239,7 @@ void a733_ce_retained_note(const struct a733_ce *p,unsigned line,const void *her
         (atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)?1u<<12:0u)|
         (ce.finished?1u<<13:0u);
     const uint32_t value=(p->status_ns&0xffffu)|((p->error_ns&0xffffu)<<16);
-    board_fail_note(SUNSTONE_CRUMB_FAIL_CE<<12|fail_line|aux<<16|SUNSTONE_CRUMB_CE_ENGINE,value,here);
+    os_quiesce_record(&ce_quiesce,0,SUNSTONE_CRUMB_FAIL_CE<<12|fail_line|aux<<16|SUNSTONE_CRUMB_CE_ENGINE,value,here);
 }
 /* A failure inside the controller retains its own resources. Before the engine exists the bring-up is complete and consistent (or retained by the clock code itself), no task has started, and nothing is retained, so the session returns with its record. */
 static void op_retain(void *v)
@@ -278,9 +280,9 @@ static void probe_step(void)
         /* A bring-up failure after admission names the clock step and the CE words (group CE, include/sunstone_crumb.h);
          * the record survives the watchdog that follows a retained write. Any other failure names the failing stage. */
         if((ce.probe.record.failure_stage&0xffu)==A733_CE_PROBE_CLOCKED&&ce.clock.fail_line&&!ce.denied)
-            board_fail_note(SUNSTONE_CRUMB_FAIL_CE<<12|(ce.clock.fail_line&0xfffu)|a733_ce_clock_fail_aux(&ce.clock)<<16,
+            (void)os_quiesce_fault(&ce_quiesce,SUNSTONE_CRUMB_FAIL_CE<<12|(ce.clock.fail_line&0xfffu)|a733_ce_clock_fail_aux(&ce.clock)<<16,
                 ce.clock.seen_mbus,(const void *)(uintptr_t)ce.clock.entry_mbus);
-        else board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|SUNSTONE_CRUMB_FAIL_RETURN,
+        else (void)os_quiesce_fault(&ce_quiesce,SUNSTONE_CRUMB_FAIL_SITE(BOARD)|SUNSTONE_CRUMB_FAIL_RETURN,
             ce.probe.record.failure_stage,__builtin_return_address(0));
     }
     if(r)ce.finished=1;
@@ -459,7 +461,8 @@ static enum os_quiesce_result ce_quiesce_step(struct os_quiesce *q)
     if(os_quiesce_result(q)==OS_QUIESCE_PENDING&&service.owner)xTaskNotifyGive(service.owner);
     return os_quiesce_result(q);
 }
-static struct os_quiesce ce_quiesce={.owner=OS_QUIESCE_CE,.order=OS_QUIESCE_DEVICES,.step=ce_quiesce_step};
+static struct os_quiesce ce_quiesce={.owner=OS_QUIESCE_CE,.order=OS_QUIESCE_DEVICES,.step=ce_quiesce_step,
+    .device=OS_QUIESCE_DEVICE(OS_SERVICE_CE)};
 /* As entropy_prepare's RWP retry: the register lock or the GIC's RWP is busy, and neither has an interrupt. */
 #define RETIRE_RETRY_US 50u
 static void ce_owner(void *unused)

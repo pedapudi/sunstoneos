@@ -195,7 +195,8 @@ done:
     memcpy(&published,r,12);
     atomic_store_explicit(&published.finished,1,memory_order_release);os_application_wake_main();vTaskSuspend(NULL);return;
 retained:
-    /* Every NPU resource stays held; board_fail ends the boot. */
+    /* The NPU's fault: a stop holds it, and outside one the NPU service is unavailable and the board runs on
+     * (apps/os/quiesce.c); board_fail ends the boot only where neither holds it. */
     if(queued)os_npu_queue_sdk_fail();
     ss_npu_service_fail();r->retained=1;
     if(!os_npu_quiesce_fault(SUNSTONE_CRUMB_FAIL_SITE(NPU),0x60d,SUNSTONE_CRUMB_HERE()))board_fail(NULL);goto done;

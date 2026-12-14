@@ -113,8 +113,10 @@ static enum os_quiesce_result clock_quiesce_step(struct os_quiesce *q)
     if(os_cpu_return_clock_done())return OS_QUIESCE_DONE;
     return os_quiesce_result(q);
 }
+/* A device owner with no service of its own: a CPU clock fault leaves the CPU clocks at their last setting, is recorded,
+ * and the OS runs on (apps/os/quiesce.h). */
 static struct os_quiesce clock_quiesce={.owner=OS_QUIESCE_CPU_CLOCK,
-    .order=OS_QUIESCE_CLOCK,.step=clock_quiesce_step};
+    .order=OS_QUIESCE_CLOCK,.step=clock_quiesce_step,.device=OS_QUIESCE_DEVICE_ONLY};
 int os_cpu_quiesce_register(void)
 {
     SS_STACK_TARGET(os_quiesce.step, clock_quiesce_step);
@@ -157,7 +159,7 @@ void a733_cpu_clock_retained_note(const struct a733_cpu_clock *c,
         (uint32_t)!!c->clock.id<<25|(uint32_t)!!c->rail.id<<26|(uint32_t)!!c->request.id<<27|
         (uint32_t)(c->last_now>=c->deadline)<<28|(uint32_t)(c->last_now>=c->timer)<<29|
         (uint32_t)!!a733_cpu_clock_parked(c)<<30|(uint32_t)!!c->critical<<31;
-    sunstone_crumb_fail(SUNSTONE_CRUMB_FAIL_CPU_RETAINED<<12|(line&0xfffu)|aux<<16,value,here);
+    os_quiesce_record(&clock_quiesce,0,SUNSTONE_CRUMB_FAIL_CPU_RETAINED<<12|(line&0xfffu)|aux<<16,value,here);
 }
 void a733_cpu_clock_pll_mismatch_note(const struct a733_cpu_clock *c,
     unsigned line,const void *here,uint32_t pll)
@@ -165,7 +167,7 @@ void a733_cpu_clock_pll_mismatch_note(const struct a733_cpu_clock *c,
     if(c!=&owner.driver)return;
     uint32_t aux=(c->n&255u)|(c->cluster&3u)<<8|(c->state&15u)<<10|
         (uint32_t)!!os_stop_requested()<<14;
-    sunstone_crumb_fail(SUNSTONE_CRUMB_FAIL_CPU_PLL<<12|(line&0xfffu)|aux<<16,pll,here);
+    os_quiesce_record(&clock_quiesce,0,SUNSTONE_CRUMB_FAIL_CPU_PLL<<12|(line&0xfffu)|aux<<16,pll,here);
 }
 static int clock_now(void *v,uint64_t *out)
 {return v==&owner&&a733_counter_clock_now(&providers.shared.counter,out);}
@@ -225,8 +227,8 @@ static void publish_ready(void)
 }
 static uint64_t later(uint64_t us)
 {uint64_t now;return a733_counter_clock_now(&providers.shared.counter,&now)?now+us:0;}
-/* Each refusal records its line, phase, cluster and full status word before
- * the thermal owner's fault() ends the boot (include/sunstone_crumb.h). */
+/* Each refusal records its line, phase, cluster and full status word (include/sunstone_crumb.h); from then on the owner
+ * changes no clock (os_cpu_clock_step). */
 static int refused(uint32_t site,const void *here,uint32_t status)
 {
     site|=SUNSTONE_CRUMB_CPU_AUX|((uint32_t)owner.phase<<8|(owner.cluster&0xffu))<<16;
@@ -261,7 +263,7 @@ int os_cpu_clock_step(const struct a733_thermal_policy *policy)
 {
     struct a733_cpu_clock *c=&owner.driver;
     if(atomic_load_explicit(&return_done,memory_order_acquire))return 1;
-    if(os_quiesce_result(&clock_quiesce)==OS_QUIESCE_FAULT)return -1;
+    if(os_quiesce_result(&clock_quiesce)==OS_QUIESCE_FAULT||os_quiesce_recorded(&clock_quiesce))return -1;
     /* A stop may come in any phase, including before the raises finish: an application need not wait for
      * ss_clock_ready(). From then on the driver is closing, so the owner starts no inspection or request, the driver
      * no thermal transition, and a transition in flight finishes without raising. The close then lowers every

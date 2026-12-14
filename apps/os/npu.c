@@ -175,7 +175,7 @@ static enum os_quiesce_result npu_quiesce_step(struct os_quiesce *q)
     return os_quiesce_result(q);
 }
 static struct os_quiesce npu_quiesce={.owner=OS_QUIESCE_NPU,
-    .order=OS_QUIESCE_QUEUES,.step=npu_quiesce_step};
+    .order=OS_QUIESCE_QUEUES,.step=npu_quiesce_step,.device=OS_QUIESCE_DEVICE(OS_SERVICE_NPU)};
 int os_npu_quiesce_fault(uint32_t site,uint32_t value,const void *caller)
 {return os_quiesce_fault(&npu_quiesce,site,value,caller);}
 struct os_npu_failure os_npu_first_failure;
@@ -232,7 +232,8 @@ static int fail_at(uint32_t line,enum npu_service_operation op,unsigned model,ui
     const uint32_t site=SUNSTONE_CRUMB_FAIL_NPU<<12|(line&0xfffu)|SUNSTONE_CRUMB_NPU_REQUEST|
         ((uint32_t)op&7u)<<24|((uint32_t)ticket&255u)<<16;
     /* First-note ownership belongs to the existing board latch. In particular,
-     * a native register or startup failure must survive this caller's refusal. */
+     * a native register or startup failure must survive this caller's refusal. A stop holds the fault (1); outside one
+     * it is the NPU's "no device" (2), recorded in fault order, and the board runs on. */
     const int returning_fault=os_npu_quiesce_fault(site,(uint32_t)observed,where);
     if(!returning_fault)board_fail_note(site,(uint32_t)observed,where);
     atomic_store_explicit(&npu.failed,1,memory_order_release);
@@ -781,7 +782,8 @@ static void bootstrap(void *unused)
             /* The NPU did not come up: its supply, its power domain or its clocks did not answer within the startup's
              * own bounds (drivers/npu/a733_npu_startup.c), and the startup keeps what it holds. That fails the open,
              * with the stage in the first-failure note; no job was accepted, so the board stays live. */
-            board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(NPU),0x820u|((unsigned)npu.device->startup.stage&15u),SUNSTONE_CRUMB_HERE());
+            (void)os_quiesce_fault(&npu_quiesce,SUNSTONE_CRUMB_FAIL_SITE(NPU),0x820u|((unsigned)npu.device->startup.stage&15u),
+                SUNSTONE_CRUMB_HERE());
             atomic_store_explicit(&npu.stopped,1,memory_order_release);
             absent();vTaskSuspend(NULL);return;
         }

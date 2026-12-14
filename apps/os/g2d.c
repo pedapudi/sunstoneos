@@ -80,6 +80,7 @@ enum {
     G2D_STEP_CLOSE_IDLE
 };
 static TaskHandle_t owner;
+static struct os_quiesce g2d_quiesce;
 static struct {
     struct a733_power_domain_row row;
     struct a733_rail_token rail;
@@ -114,7 +115,7 @@ static struct {
     unsigned stray_recovered;
     uint32_t irq_status,irq_reset,stray_word;
     uint64_t irq_ticks;
-} g2d={.dev={.site=0x931,.owner=&owner}};
+} g2d={.dev={.site=0x931,.owner=&owner,.quiesce=&g2d_quiesce}};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(g2d, owner_tcb);
 
@@ -850,6 +851,8 @@ static void serve(void)
     /* A run on a service that is not OPEN is refused with nothing recorded: a FAULT service's fault may already be
      * reported, and its fields must not change under the quiesce step's reads (apps/os/device-fault.h). */
     else if(g2d.op==RUN_OP)r=phase==OS_DEVICE_OPEN?do_run():-1;
+    /* A fault outside a stop: the service is unavailable, and its close puts the engine in reset with its clocks gated. */
+    if(os_device_contain(&g2d.dev,1))(void)do_close();
     g2d.result=r;
     atomic_store_explicit(&g2d.request,DONE,memory_order_release);
     os_application_wake_task(g2d.waiter);
@@ -935,7 +938,8 @@ static enum os_quiesce_result quiesce_step(struct os_quiesce *q)
     if(result==OS_QUIESCE_PENDING)wake_owner(NULL);
     return result;
 }
-static struct os_quiesce g2d_quiesce={.owner=OS_QUIESCE_G2D,.order=OS_QUIESCE_DEVICES,.step=quiesce_step};
+static struct os_quiesce g2d_quiesce={.owner=OS_QUIESCE_G2D,.order=OS_QUIESCE_DEVICES,.step=quiesce_step,
+    .device=OS_QUIESCE_DEVICE(OS_SERVICE_G2D)};
 int os_g2d_start(void)
 {
     /* The owner task exists from boot and sleeps until a request: the engine's domain, clocks and interrupt come up in
@@ -971,7 +975,8 @@ static int call(unsigned op,uint64_t deadline_us)
         return r;
     }
     if(state==POSTED)return g2d.op==op?0:-1;
-    if(op==OPEN_OP){g2d.job_deadline=os_media_job_deadline(deadline_us);(void)os_service_open(OS_SERVICE_G2D);}
+    /* A service a fault made unavailable refuses the open: no device. */
+    if(op==OPEN_OP){g2d.job_deadline=os_media_job_deadline(deadline_us);if(os_service_open(OS_SERVICE_G2D)<0)return -1;}
     g2d.op=op;g2d.waiter=xTaskGetCurrentTaskHandle();
     atomic_store_explicit(&g2d.request,POSTED,memory_order_release);
     xTaskNotifyGive(owner);

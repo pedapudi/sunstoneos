@@ -13,7 +13,8 @@
 #endif
 uint64_t a733_smp_counter(void);
 /* Optional services (apps/os/os.h). The state of each: 0 closed, 1 opened and coming up, 2 running, 3 failed. A core
- * service is running from boot: its start entry already ran, and its failure failed the boot. */
+ * service is running from boot: its start entry already ran, and its failure to start failed the boot. A device fault
+ * later makes either kind failed (3, apps/os/quiesce.c): its callers then see "no device" and the OS runs on. */
 static atomic_uint service_state[OS_SERVICE_COUNT];
 /* The tasks an open wakes: the USB host has three (Type-C, port power, USB2). Written before the scheduler starts. */
 #define SERVICE_OWNERS 3u
@@ -23,9 +24,9 @@ static const uint8_t service_class[OS_SERVICE_COUNT]=OS_SERVICE_CLASSES;
  * that failed its open has no hardware to serve, and its tasks owe no reports. */
 static int service_watched(unsigned service)
 {
-    if(service>=OS_SERVICE_COUNT||service_class[service]==OS_CORE)return 1;
+    if(service>=OS_SERVICE_COUNT)return 1;
     const unsigned state=atomic_load_explicit(&service_state[service],memory_order_acquire);
-    return state==1||state==2;
+    return service_class[service]==OS_CORE?state!=3:state==1||state==2;
 }
 /* Windows bound active work and the interval from a wake to its checked
  * result. They are configuration, not board measurements of worst latency. */
@@ -283,8 +284,9 @@ int os_service_started(enum os_service service)
 }
 int os_service_running(enum os_service service)
 {
-    return service<OS_SERVICE_COUNT&&(service_class[service]==OS_CORE||
-        atomic_load_explicit(&service_state[service],memory_order_acquire)==2);
+    if(service>=OS_SERVICE_COUNT)return 0;
+    const unsigned state=atomic_load_explicit(&service_state[service],memory_order_acquire);
+    return service_class[service]==OS_CORE?state!=3:state==2;
 }
 void os_service_owner(enum os_service service,TaskHandle_t task)
 {
@@ -294,7 +296,7 @@ void os_service_owner(enum os_service service,TaskHandle_t task)
 int os_service_open(enum os_service service)
 {
     if(service>=OS_SERVICE_COUNT)return -1;
-    if(service_class[service]==OS_CORE)return 1;
+    if(service_class[service]==OS_CORE)return atomic_load_explicit(&service_state[service],memory_order_acquire)==3?-1:1;
     unsigned state=0;
     if(atomic_compare_exchange_strong_explicit(&service_state[service],&state,1,memory_order_acq_rel,memory_order_acquire)){
         service_opened(service);
@@ -309,7 +311,8 @@ void os_service_await(enum os_service service)
 }
 static void service_publish(enum os_service service,unsigned state)
 {
-    if(service>=OS_SERVICE_COUNT||service_class[service]==OS_CORE)return;
+    /* A core service is running from boot; it can only fail. */
+    if(service>=OS_SERVICE_COUNT||(service_class[service]==OS_CORE&&state!=3))return;
     atomic_store_explicit(&service_state[service],state,memory_order_release);
     if(state==2)service_opened(service);
 }

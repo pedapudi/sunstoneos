@@ -11,7 +11,8 @@
 #include <string.h>
 static enum os_quiesce_result usb_quiesce_step(struct os_quiesce *);
 static struct os_quiesce usb_quiesce={
-    .owner=OS_QUIESCE_USB,.order=OS_QUIESCE_DEVICES,.step=usb_quiesce_step
+    .owner=OS_QUIESCE_USB,.order=OS_QUIESCE_DEVICES,.step=usb_quiesce_step,
+    .device=OS_QUIESCE_DEVICE(OS_SERVICE_USB_HOST)
 };
 /* Called before the board creates its host, Type-C and power tasks. */
 int os_usb_quiesce_start(void)
@@ -561,8 +562,8 @@ stopped:
     const uint32_t lines=UINT32_C(0x80000000)|(board.host.core.fault_line&0x7ffu)|(board.host.lost_line&0x7ffu)<<11|
         (board.host.platform.fault_line&0x1ffu)<<22;
     const int located=board.host.failed||board.host.platform.failed;
-    /* The host has failed for good: later opens fail. The failure is also the board's, recorded below, because a
-     * failed platform keeps its clock and rail leases, which fails the shared providers every other owner uses. */
+    /* The host has failed for good: later opens fail. The failure is recorded below as the USB host's, a device fault:
+     * a failed platform releases only its own claims, so the shared providers serve every other owner and the OS runs on. */
     os_service_absent(OS_SERVICE_USB_HOST);
     board_host_irq_stop();
     os_usb_service_retire();

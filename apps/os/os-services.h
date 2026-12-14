@@ -89,10 +89,12 @@ enum os_service { OS_SERVICE_ROWS(OS_SERVICE_ID_) OS_SERVICE_USB_HOST, OS_SERVIC
 
 /* X(NAME, name, window_us, service, with): a task the supervisor watches, after the board's five and the application
  * (OS_TASK_NAME, in this order). It must report within window_us once its service has started
- * (os_service_started(service)); OS_SERVICE_COUNT names no service: the task reports from boot. Every id is in every image.
+ * (os_service_started(service)); OS_SERVICE_COUNT names no service: the task reports from boot. A core service's task
+ * reports from boot and stops being watched once a device fault fails its service (thermal: apps/os/thermal.c). Every id
+ * is in every image.
  * The Bluetooth controller service runs on the radio owner and reports as RADIO. */
 #define OS_SUPERVISED_ROWS(X) \
-    X(THERMAL, "thermal", 1000000, OS_SERVICE_COUNT, OS_ALWAYS) \
+    X(THERMAL, "thermal", 1000000, OS_SERVICE_THERMAL, OS_ALWAYS) \
     X(NPU, "npu", 5000000, OS_SERVICE_NPU, OS_ALWAYS) \
     X(AUDIO, "audio", 1000000, OS_SERVICE_AUDIO, OS_ALWAYS) \
     X(RADIO, "radio", 1000000, OS_SERVICE_RADIO, OS_ALWAYS) \

@@ -60,14 +60,42 @@ struct os_quiesce {
     uint32_t site, value;
     const void *caller;
     unsigned registered, visited;
+    /* A device owner: OS_QUIESCE_DEVICE(service), the OS service (apps/os/os-services.h) its device serves, or
+     * OS_QUIESCE_DEVICE_ONLY for a device with no service of its own (the CPU clock). Outside a stop its fault is a "no
+     * device", not the board's: the record is kept, the service reports unavailable and the OS runs on. 0 is an owner
+     * whose fault outside a stop stops the board (the PMIC, USB0, the application, the stop's terminals). */
+    unsigned device;
+    /* The fault's number (include/a733_fault_order.h): the driver's, or one taken when the OS recorded the fault. Faults
+     * are noted lowest number first, so a knock-on fault cannot take the first record from the fault that caused it.
+     * own_site: the note is the site as recorded (a device's own note, or a fault outside a stop), not the stop's owner. */
+    uint32_t fault_order;
+    unsigned own_site;
 };
+#define OS_QUIESCE_DEVICE(service) ((unsigned)(service) + 1u)
+#define OS_QUIESCE_DEVICE_ONLY 0xffffu
 int os_quiesce_register(struct os_quiesce *);
 int os_quiesce_requested(const struct os_quiesce *);
 enum os_quiesce_result os_quiesce_result(const struct os_quiesce *);
 void os_quiesce_complete(struct os_quiesce *);
 /* Returns 1 during a failure window or a requested normal-return step,
- * capturing the fault instead of closing board admission. Callers preserve their normal failure path otherwise. */
+ * capturing the fault instead of closing board admission. Outside a stop, a device owner's fault returns 2: the record
+ * is kept, its service reports unavailable (os_service_absent) and the fault is noted in number order; the board runs
+ * on. Any other owner's returns 0, and the caller keeps its board failure. os_quiesce_fault takes the fault's number
+ * when the OS records it; os_quiesce_fault_at carries the driver's (0 for none). */
 int os_quiesce_fault(struct os_quiesce *,uint32_t site,uint32_t value,const void *caller);
+int os_quiesce_fault_at(struct os_quiesce *,uint32_t order,uint32_t site,uint32_t value,const void *caller);
+/* A device's own fault note (a driver's retained note): kept as the owner's record if it is the first, and noted in
+ * number order, never ahead of a lower-numbered fault (outside a stop at once, in a stop by the supervisor's pass). The
+ * owner's result is unchanged: the owner's own failure path decides it. */
+void os_quiesce_record(struct os_quiesce *,uint32_t order,uint32_t site,uint32_t value,const void *caller);
+/* Whether a stop holds this owner's faults (os_quiesce_fault's 1). */
+int os_quiesce_stopping(const struct os_quiesce *);
+/* Whether the owner has a fault record (from a stop or before one). */
+int os_quiesce_recorded(const struct os_quiesce *);
+/* Note the recorded faults not noted yet, lowest number first. Unless ALL, a fault stands aside while a lower number
+ * has been taken and not recorded yet: its cause may still be on its way. The supervisor calls this on every pass,
+ * with ALL before a stop record that ends the boot. */
+void os_quiesce_note_recorded(void (*note)(uint32_t,uint32_t,const void *),int all);
 int os_quiesce_drained_before(enum os_quiesce_order);
 void os_quiesce_note_faults(void (*note)(uint32_t,uint32_t,const void *));
 /* Supervisor only, at the return's bound, before the faults are noted: each owner still PENDING records its progress. */
@@ -86,6 +114,6 @@ uint64_t os_quiesce_class_bound(enum os_quiesce_order,uint64_t shared_us);
 /* Supervisor only, when a class has run past its bound in a stop that goes on (a resident stop): each owner still
  * PENDING records where it stood (its expired callback) and is then FAULT with SITE, so the later classes run. */
 void os_quiesce_overrun(enum os_quiesce_order,uint32_t site);
-/* The owners whose result is FAULT, 1 << owner. */
+/* The owners whose result is FAULT or that recorded a fault before the stop, 1 << owner. */
 uint32_t os_quiesce_faulted(void);
 #endif

@@ -9,6 +9,7 @@
 #include "supervisor-wait.h"
 #include "cpu-return.h"
 #include "radio-quiesce.h"
+#include "quiesce.h"
 #include "a733_smp_placement.h"
 #include "sunstone_stack_callbacks.h"
 #include "a733_rt_partition.h"
@@ -306,7 +307,9 @@ radio_return_wait:
         /* The same owner task serves the module's Bluetooth client, the controller service. */
         if(os_bluetooth_poll)os_bluetooth_poll();
         if(parked&&(!os_bluetooth_closed||os_bluetooth_closed()))PARK(board_radio_trail(&radio));
-        /* A failed radio stops reporting, so the resident watchdog resets the board; a failure that left nothing powered (a guard refusal or a completed failure shutdown) keeps reporting, as the network client does. */
+        /* A failed radio stops reporting; its fault made the radio service unavailable (apps/os/quiesce.c), so the
+         * supervisor no longer watches it and the OS runs on. A failure that left nothing powered (a guard refusal or a
+         * completed failure shutdown) keeps reporting, as the network client does. */
         if(atomic_load_explicit(&board.radio_result,memory_order_acquire)!=3||a733_radio_platform_clean(&radio.platform))BOARD_PROGRESS(OS_TASK_RADIO);
         uint64_t until=OS_NO_DEADLINE_US;
         if(os_bluetooth_next_deadline){
@@ -318,7 +321,9 @@ radio_return_wait:
             atomic_store_explicit(&board.radio_result,3,memory_order_release);
             const uint32_t trail=board_radio_trail(&radio);
             int claimed=0;
-            if(!os_radio_quiesce_fault(0x909u,SUNSTONE_CRUMB_HERE())){
+            /* Recorded: a stop holds it, or outside a stop the radio is a device that failed and the OS runs on. */
+            const int recorded=os_radio_quiesce_fault(0x909u,SUNSTONE_CRUMB_HERE());
+            if(!recorded){
                 /* No return yet. The radio is still this task's to stop, so claim the failure return and keep running:
                  * the radio's quiesce step shuts it down and the record comes back. Where no return can be claimed,
                  * fail the board with the trail. */
@@ -331,6 +336,7 @@ radio_return_wait:
             }
             if(board.handles[6])xTaskNotifyGive(board.handles[6]);
             if(claimed)continue;
+            if(recorded)park();
             PARK(trail);
         }
         if(!waited)vTaskDelay(1); /* Unbound reference composition only. */
@@ -373,7 +379,9 @@ radio_client_wait:
             atomic_store_explicit(&board.radio_result,3,memory_order_release);
             const uint32_t trail=board_radio_trail(&radio);
             int claimed=0;
-            if(!os_radio_quiesce_fault(0x90au,SUNSTONE_CRUMB_HERE())){
+            /* Recorded: a stop holds it, or outside a stop the radio is a device that failed and the OS runs on. */
+            const int recorded=os_radio_quiesce_fault(0x90au,SUNSTONE_CRUMB_HERE());
+            if(!recorded){
                 /* No return yet. The radio is still this task's to stop, so claim the failure return and keep running:
                  * the radio's quiesce step shuts it down and the record comes back. Where no return can be claimed,
                  * fail the board with the trail. */
@@ -386,6 +394,7 @@ radio_client_wait:
             }
             if(board.handles[5])xTaskNotifyGive(board.handles[5]);
             if(claimed)continue;
+            if(recorded)park();
             PARK(trail);
         }
         if(!waited)vTaskDelay(1); /* Unbound reference composition only. */
@@ -404,8 +413,13 @@ static void supervise(void *unused)
          * still silent at the first expiry after the handoff (os_boot_first_expiry) or a refused renewal closes the
          * board and stops renewal; the watchdog then resets it. A stop (apps/os/cpu-return.c) renews while it is inside
          * its bound and ends the OS itself. */
+        /* Device faults recorded since the last pass, lowest number first (apps/os/quiesce.c); a fault whose cause has
+         * not been recorded yet waits for it. */
+        os_quiesce_note_recorded(board_fail_note,0);
         if(os_stop_requested()?!os_stop_supervise(board.handles[7]):(!board_live(NULL)||
            board_resident_renew(board.handles[7],os_boot_first_expiry())!=1)){
+            /* The boot ends here: every recorded fault is noted, in number order, before the stop's own record. */
+            os_quiesce_note_recorded(board_fail_note,1);
             {const uint64_t w=board_resident_stop_record();board_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),(uint32_t)w,(const void *)(uintptr_t)(w>>32));}
             a733_typec_revoke(&board.typec.provider);
             /* Status 5: renewal stopped. The reason reaches this core's retained slot, and on core 0 the result. */

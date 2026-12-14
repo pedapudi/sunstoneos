@@ -33,6 +33,7 @@ _Static_assert(sizeof(struct ss_rtc_time)==sizeof(struct a733_rtc_time),"time la
 enum op {NONE,OPEN_OP,SET_OP,READ_OP,ARM_OP,CLOSE_OP,SELECT_OP,MEASURE_OP};
 enum {POSTED=1,DONE=2};
 static TaskHandle_t owner;
+static struct os_quiesce rtc_quiesce;
 static struct {
     struct a733_rtc rtc;
     struct a733_clock_token clock;
@@ -49,7 +50,7 @@ static struct {
     struct ss_rtc_switch sw;struct ss_rtc_rate rate;atomic_uint switching;
     uint64_t irq_ticks,alarm_deadline_us;
     TaskHandle_t waiter;
-} rtc={.dev={.site=0x921,.owner=&owner}};
+} rtc={.dev={.site=0x921,.owner=&owner,.quiesce=&rtc_quiesce}};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(rtc, owner_tcb);
 
@@ -228,6 +229,19 @@ static int do_open(void)
     memcpy(&rtc.info.crystal,&rtc.sw,sizeof(rtc.sw));
     return 1;
 }
+/* The close of a closable service (closable()): 1 once CLOSED, -1 when a step failed. */
+static int close_service(void)
+{
+    (void)os_device_close_begin(&rtc.dev);
+    if(rtc.rtc.state==A733_RTC_ARMED){end_alarm(1);if(atomic_load(&rtc.dev.phase)==OS_DEVICE_FAULT)return -1;}
+    atomic_store(&rtc.live,0);
+    if(!gic_masked()){fail(8);return -1;}
+    if(a733_clock_release(&providers.shared.clocks,&rtc.clock,lease_now()+50000)!=A733_CLOCK_OK){fail(9);return -1;}
+    rtc.clock=(struct a733_clock_token){0};
+    memset(&rtc.rtc,0,sizeof(rtc.rtc));
+    atomic_store(&rtc.alarm_state,0);
+    atomic_store(&rtc.dev.phase,OS_DEVICE_CLOSED);return 1;
+}
 static void serve(void)
 {
     if(atomic_load_explicit(&rtc.request,memory_order_acquire)!=POSTED)return;
@@ -278,20 +292,14 @@ static void serve(void)
         }
         break;
     case CLOSE_OP:
-        if(closable()){
-            (void)os_device_close_begin(&rtc.dev);
-            if(rtc.rtc.state==A733_RTC_ARMED){end_alarm(1);if(atomic_load(&rtc.dev.phase)==OS_DEVICE_FAULT){r=-1;break;}}
-            atomic_store(&rtc.live,0);
-            if(!gic_masked()){fail(8);r=-1;break;}
-            if(a733_clock_release(&providers.shared.clocks,&rtc.clock,lease_now()+50000)!=A733_CLOCK_OK){fail(9);r=-1;break;}
-            rtc.clock=(struct a733_clock_token){0};
-            memset(&rtc.rtc,0,sizeof(rtc.rtc));
-            atomic_store(&rtc.alarm_state,0);
-            atomic_store(&rtc.dev.phase,OS_DEVICE_CLOSED);r=1;
-        }else if(phase==OS_DEVICE_CLOSED)r=1;
+        if(closable())r=close_service();
+        else if(phase==OS_DEVICE_CLOSED)r=1;
         break;
     default:break;
     }
+    /* A fault outside a stop that the close can settle: the service is unavailable, and the close cancels its alarm,
+     * masks the line and releases the clock. */
+    if(os_device_contain(&rtc.dev,settles(rtc.dev.fault_step)))(void)close_service();
     rtc.result=r;
     atomic_store_explicit(&rtc.request,DONE,memory_order_release);
     os_application_wake_task(rtc.waiter);
@@ -343,7 +351,8 @@ int os_rtc_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
  * 0x921) when one failed or when the close cannot settle the driver (apps/os/device-fault.h). The report value is the
  * fault step << 24. */
 static enum os_quiesce_result quiesce_step(struct os_quiesce *q){return os_device_quiesce_step(&rtc.dev,q);}
-static struct os_quiesce rtc_quiesce={.owner=OS_QUIESCE_RTC,.order=OS_QUIESCE_DEVICES,.step=quiesce_step};
+static struct os_quiesce rtc_quiesce={.owner=OS_QUIESCE_RTC,.order=OS_QUIESCE_DEVICES,.step=quiesce_step,
+    .device=OS_QUIESCE_DEVICE(OS_SERVICE_RTC)};
 int os_rtc_start(void)
 {
     SS_STACK_TARGET(os_quiesce.step, quiesce_step);
@@ -358,8 +367,9 @@ int os_rtc_start(void)
 static int call(unsigned op,uint32_t a,uint32_t b)
 {
     if(atomic_load(&rtc.dev.quiesce_wanted))return -1;
-    /* The first call starts the service: the owner touches the RTC when it serves that request. */
-    (void)os_service_open(OS_SERVICE_RTC);
+    /* The first call starts the service: the owner touches the RTC when it serves that request. A service a fault made
+     * unavailable refuses the open: no device. */
+    if(os_service_open(OS_SERVICE_RTC)<0&&op==OPEN_OP)return -1;
     const unsigned state=atomic_load_explicit(&rtc.request,memory_order_acquire);
     if(state==DONE){
         if(rtc.op!=op)return -1;

@@ -20,7 +20,8 @@
 static enum os_quiesce_result radio_quiesce_step(struct os_quiesce *);
 static void radio_quiesce_expired(struct os_quiesce *);
 static struct os_quiesce radio_quiesce={
-    .owner=OS_QUIESCE_RADIO,.order=OS_QUIESCE_DEVICES,.step=radio_quiesce_step,.expired=radio_quiesce_expired
+    .owner=OS_QUIESCE_RADIO,.order=OS_QUIESCE_DEVICES,.step=radio_quiesce_step,.expired=radio_quiesce_expired,
+    .device=OS_QUIESCE_DEVICE(OS_SERVICE_RADIO)
 };
 static unsigned shutdown_started;
 /* The Bluetooth controller service (apps/os/bluetooth.c): 1 closed, 0 open, -1 retained. Absent outside the radio station. */
@@ -158,7 +159,8 @@ void a733_radio_platform_retained_note(const struct a733_radio_platform *p,unsig
         (((uint32_t)r->session.wifi.link&0x7u)<<23)|
         ((uint32_t)(p->abort_flags&0x1fu)<<26)|
         (atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)?1u<<31:0u);
-    board_fail_note(SUNSTONE_CRUMB_FAIL_RADIO<<12|fail_line|aux<<16,value,here);
+    /* In fault order: on 3-3 this note, a knock-on of the SD fault, took the first record from it. */
+    os_quiesce_record(&radio_quiesce,0,SUNSTONE_CRUMB_FAIL_RADIO<<12|fail_line|aux<<16,value,here);
 }
 /* The board's own radio tasks are privileged by main.c; the network runs in the radio owner, so the service adds none. */
 int os_radio_task_privileged(void (*entry)(void *),void *context){(void)entry;(void)context;return 0;}

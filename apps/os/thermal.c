@@ -1,9 +1,10 @@
 /* Continuous thermal service for the integrated OS image. Its driver
  * adapters follow the bounded thermal application (apps/thermal/native.c).
  * It reads the five channels every 25 ms or on the THS interrupt for as long as the OS runs
- * and feeds each result to the fixed board policy. A CRITICAL level stops the OS (apps/os/cpu-return.c); a driver
- * fault or a lost owner fails the board through board_fail, and the supervisor stops renewing the watchdog. Faults
- * retain the clock token, the register mutex and the masked interrupt. */
+ * and feeds each result to the fixed board policy. A CRITICAL level stops the OS (apps/os/cpu-return.c). A driver
+ * fault or a lost owner is a device fault: the record is kept, the thermal service reports unavailable and the
+ * supervisor stops watching it, and the OS runs on. The load stays CRITICAL, so no clock may rise without a temperature
+ * reading (the clock path enforces it). Faults release the owner's own clock token and mask its interrupt. */
 #ifdef SUNSTONE_SYSINFO
 #include "os_obs_devices.h"
 #endif
@@ -60,7 +61,7 @@ static enum os_quiesce_result thermal_quiesce_step(struct os_quiesce *q)
     return os_quiesce_result(q);
 }
 static struct os_quiesce thermal_quiesce={.owner=OS_QUIESCE_THERMAL_OWNER,
-    .order=OS_QUIESCE_THERMAL,.step=thermal_quiesce_step};
+    .order=OS_QUIESCE_THERMAL,.step=thermal_quiesce_step,.device=OS_QUIESCE_DEVICE(OS_SERVICE_THERMAL)};
 /* Recognition may run before the thermal task or the first complete sensor
  * set. Keep load reduced until all channels have valid, nonstale readings. */
 /* One publication binds level to the inclusive freshness deadline. The
@@ -414,7 +415,8 @@ static int fault_from(uint32_t site,const void *here)
 static int critical_from(uint32_t site,const void *here)
 {
     thermal.critical_word=critical_reading();
-    if(!os_stop_critical(site,thermal.critical_word,here))return fault_from(site,here);
+    /* A CRITICAL reading that no stop can follow is the board's: it must not run on at that temperature. */
+    if(!os_stop_critical(site,thermal.critical_word,here)){board_fail_at(site,thermal.critical_word,here);return fault_from(site,here);}
     os_npu_thermal(0,1,0,a733_smp_counter()/24);
     atomic_store_explicit(&load_state,A733_THERMAL_CRITICAL,memory_order_release);
     publish_status(A733_THERMAL_CRITICAL);
@@ -497,8 +499,9 @@ static int step(void)
     /* Snapshot the cached policy at its own deadline, including passes with
      * no THS read. Quantizing this through 25 ms reads can exceed 125 ms. */
     record_reading(a733_smp_counter()/24,a733_thermal_policy_level(&thermal.policy));
-    /* After the thermal step, so a CRITICAL reading stops the OS first. */
-    if(os_cpu_clock_step(&thermal.policy)<0&&!os_cpu_return_failing())return fault();
+    /* After the thermal step, so a CRITICAL reading stops the OS first. A CPU clock fault is the clock owner's own,
+     * recorded by it (apps/os/cpu.c refused): it leaves the CPU clocks where they are, and temperature monitoring goes on. */
+    (void)os_cpu_clock_step(&thermal.policy);
     return 1;
 }
 /* THS interrupts wake the owner before these deadlines. Admission, GIC RWP

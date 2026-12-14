@@ -4,6 +4,9 @@
  * and the RTC). docs/designs/failure-return-audit.md, "A faulted device service closes before it reports", gives the
  * rule: a service whose operation failed after its first write enters FAULT and gets one close before the quiesce
  * reports; the quiesce reports DONE once the close returns the service to CLOSED, and a board fault otherwise.
+ * Outside a stop the same FAULT is a "no device": os_device_fail records the fault with the OS (its quiesce descriptor,
+ * a device owner), which makes the service unavailable, and the owner task gives the service its one close at once, which
+ * leaves the block in reset with its clocks gated. The service stays unavailable, so no later open restarts it.
  *
  * Two tasks share the words below:
  * - The owner task writes the fault fields, then stores phase FAULT, then, when no close can settle the fault or once
@@ -20,6 +23,7 @@
 #include "task.h"
 #include "quiesce.h"
 #include "sunstone_crumb.h"
+#include "a733_fault_order.h"
 #include <stdatomic.h>
 #include <stdint.h>
 
@@ -38,6 +42,10 @@ struct os_device_fault {
     /* The board fault site the quiesce reports (0x9n1), and the owner task the quiesce wakes. */
     uint32_t site;
     TaskHandle_t *owner;
+    /* The service's quiesce descriptor, a device owner (apps/os/quiesce.h): a fault outside a stop is recorded there,
+     * with the number the service took at its first failure (include/a733_fault_order.h). */
+    struct os_quiesce *quiesce;
+    uint32_t fault_order;
 };
 
 /* No fault recorded: the start of an open, and of a G2D run on an OPEN service. */
@@ -64,9 +72,14 @@ static inline int os_device_refuse(struct os_device_fault *f, unsigned step, uin
 static inline int os_device_fail(struct os_device_fault *f, unsigned step, uint32_t value, unsigned unsettled)
 {
     if(!f->fault_step){f->fault_step=step;f->fault_value=value;}
+    (void)a733_fault_order_take(&f->fault_order);
     atomic_store_explicit(&f->phase, OS_DEVICE_FAULT, memory_order_seq_cst);
     if(atomic_load_explicit(&f->close_started, memory_order_seq_cst) || unsettled)
         atomic_store_explicit(&f->reported, 1, memory_order_release);
+    /* Outside a stop: the record the quiesce step would report, kept now with the fault's number. */
+    if(f->quiesce && !os_quiesce_stopping(f->quiesce))
+        (void)os_quiesce_fault_at(f->quiesce, f->fault_order, SUNSTONE_CRUMB_FAIL_RETURN | SUNSTONE_CRUMB_FAIL_BOARD << 12 | f->site,
+            f->fault_step << 24 | (f->fault_value & 0xffffff), SUNSTONE_CRUMB_HERE());
     return -1;
 }
 
@@ -79,6 +92,13 @@ static inline unsigned os_device_close_begin(struct os_device_fault *f)
     return faulted;
 }
 
+/* A FAULT service outside a stop that its close can settle: the owner task closes it at once (above). */
+static inline int os_device_contain(struct os_device_fault *f, unsigned settleable)
+{
+    return f->quiesce && !os_quiesce_stopping(f->quiesce) && settleable &&
+        atomic_load_explicit(&f->phase, memory_order_seq_cst) == OS_DEVICE_FAULT &&
+        !atomic_load_explicit(&f->close_started, memory_order_seq_cst);
+}
 /* An open service, or a FAULT one whose close has not started and that the service's close can settle. */
 static inline int os_device_closable(struct os_device_fault *f, unsigned settleable)
 {
