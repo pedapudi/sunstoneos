@@ -24,7 +24,7 @@ abi = module('ss_host_abi', ROOT / 'tools/sunstone_abi.py')
 memory_layout = module('ss_host_memory_layout', ROOT / 'tools/memory_layout.py')
 RESULT_MAGIC, RESULT_VERSION, RESULT_FINISHED = 0x31544c5553455241, 1, 1
 RESULT_FAILED, RESULT_PUBLISHED = 2, 3
-# struct ss_failure (include/sunstone_session.h)
+# struct ss_failure (include/sunstone_host.h)
 FAILURE = struct.Struct('<Q2I2Q2IQ')
 FAILURE_V1 = struct.Struct('<Q4IQ2IQ')
 FAILURE_MAGIC, FAILURE_VERSION = 0x3130454c49414653, 2

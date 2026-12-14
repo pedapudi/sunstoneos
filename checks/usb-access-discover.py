@@ -88,7 +88,7 @@ if True:
     else:
         raise AssertionError('two boards gave one access target')
 
-    # The console client against a model of the OS channel (include/sunstone_session.h SS_HOST_CONSOLE_OP).
+    # The console client against a model of the OS channel (include/sunstone_host.h SS_HOST_CONSOLE_OP).
     import struct
     import types
     spec = importlib.util.spec_from_file_location('discover_console', ROOT/'tools/usb0_console.py')

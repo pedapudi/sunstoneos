@@ -413,7 +413,7 @@ static uint64_t drain_since;
 /* USB0 (apps/os/usb0.c) and its console (apps/os/console.c). */
 extern int os_usb0_sending(void);
 #include "console.h"
-#include "sunstone_session.h"
+#include "sunstone_host.h"
 /* The host's last reply has left: the console holds no command or status and USB0 no frame. The wait for it is bounded
  * by one bulk wait and one transfer of the host (SS_HOST_CONSOLE_WAIT_MS each), as a console command's own host bound
  * (apps/os/console.c CONSOLE_HOST_GONE_US). A session without USB0 has nothing to drain. */

@@ -1,7 +1,7 @@
 #ifndef SUNSTONE_OS_APPLICATION_H
 #define SUNSTONE_OS_APPLICATION_H
 #include "sunstone_app.h"
-#include "sunstone_session.h"
+#include "sunstone_host.h"
 #include "FreeRTOS.h"
 #include "task.h"
 /* Immutable image binding (apps/os/image-tables.c): the registered name and the entry points; all null in an image without

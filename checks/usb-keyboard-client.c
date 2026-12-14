@@ -7,7 +7,7 @@
 #define SUNSTONE_BOARD_BOOT_SESSION_H
 #include "host_rtos.h"
 #include "sunstone_app.h"
-#include "sunstone_session.h"
+#include "sunstone_host.h"
 #include "sunstone_usb_service.h"
 #include "sunstone_usb_hid.h"
 #include "a733_usb2_native.h"

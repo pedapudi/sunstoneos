@@ -97,7 +97,7 @@ so a failure and a success cannot both proceed.
 
 **After the scheduler started.** The claim publishes the failure record in the
 OS result record (status `SS_RESULT_FAILED`, payload `struct ss_failure` in
-`include/sunstone_session.h`), marks the application finished so that
+`include/sunstone_host.h`), marks the application finished so that
 `ss_finish` refuses, and leaves `board.fatal` clear.
 The CPU0 supervisor then runs the same stop sequence as for a successful finish,
 through each service's own stop path:

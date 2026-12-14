@@ -164,7 +164,7 @@ def main():
     inputs = [ROOT/p for p in units]+[ROOT/'platform/a733/memory_uncached.c', ROOT/'include/a733_usb_memory.h',
         ROOT/'include/a733_cpu_coherence.h', ROOT/'checks/usb-memory.py', ROOT/'checks/usb-memory.ld',
         ROOT/'checks/usb-memory-pool.c',
-        ROOT/'apps/os/session.c', ROOT/'include/sunstone_session.h', ROOT/'checks/usb-memory-session.c',
+        ROOT/'apps/os/session.c', ROOT/'include/sunstone_host.h', ROOT/'checks/usb-memory-session.c',
         ROOT/'platform/a733-smp-cached/link.ld', ROOT/'platform/a733-storage-maintenance/link.patch']
     result['inputs'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
     (out/'result.json').write_text(json.dumps(result, indent=2)+'\n')

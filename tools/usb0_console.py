@@ -1,4 +1,4 @@
-"""One OS shell command over USB0 (SS_HOST_CONSOLE_OP, include/sunstone_session.h).
+"""One OS shell command over USB0 (SS_HOST_CONSOLE_OP, include/sunstone_host.h).
 
 An OS image whose session grants usb-device enumerates USB0 with the ROM's IDs 1f3a:efe8, because the host's access rule
 grants only those IDs on a board's port (tools/usb-access.py session_rule). bcdDevice 0x0100 tells it from the ROM's FEL
@@ -18,13 +18,13 @@ VENDOR, PRODUCT = 0x1f3a, 0xefe8
 OS_REVISION = '0100'    # apps/board/usb0_service.h USB0_BCD
 OUT_ENDPOINT, IN_ENDPOINT = 0x02, 0x81
 REQUEST = struct.Struct('<BBHIQ')       # struct ss_host_request (include/sunstone_app.h)
-FRAME = struct.Struct('<8I2Q16s')        # struct ss_host_frame (include/sunstone_session.h)
+FRAME = struct.Struct('<8I2Q16s')        # struct ss_host_frame (include/sunstone_host.h)
 REPLY_BYTES = 4096                       # the payload a reply may carry; the OS sends less when its page is smaller
 DRAIN_MS = 50                            # one IN read that finds nothing ends the drain
 
 
 def header_constant(name):
-    text = (ROOT / 'include/sunstone_session.h').read_text()
+    text = (ROOT / 'include/sunstone_host.h').read_text()
     return int(re.search(r'^#define %s (?:UINT32_C\()?(0x[0-9a-fA-F]+|[0-9]+)u?\)?' % name, text, re.M).group(1), 0)
 
 

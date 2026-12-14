@@ -1,5 +1,5 @@
-#ifndef SUNSTONE_SESSION_H
-#define SUNSTONE_SESSION_H
+#ifndef SUNSTONE_HOST_H
+#define SUNSTONE_HOST_H
 /* SunstoneOS host frame and result layouts for the OS and host tools
  * (docs/designs/app-abi.md). Applications do not read these records; they
  * use include/sunstone_app.h. */

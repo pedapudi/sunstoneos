@@ -90,7 +90,7 @@ apps/os/grants.c
 apps/os/cpu.c
 apps/os/os-services.h
 apps/os/image-tables.c
-include/sunstone_session.h
+include/sunstone_host.h
 include/a733_board_application.h
 apps/os/cpu-return-entry.c
 apps/os/sealed-lifetime.h

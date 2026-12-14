@@ -7,7 +7,7 @@
 #include "a733_board.h"
 #include "os-boot.h"
 #include "sunstone_app.h"
-#include "sunstone_session.h"
+#include "sunstone_host.h"
 struct a733_native_usb_config;
 struct a733_rail_holder;
 struct a733_clock_holder;
