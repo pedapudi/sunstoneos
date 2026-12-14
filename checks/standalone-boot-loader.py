@@ -40,6 +40,7 @@ def module(name, path):
 
 
 slots = module('boot_slots', 'tools/boot-slots.py')
+BUILD_ID = bytes(range(0x60, 0x80))  # the build ID of every slot image here
 cold = module('cold_entry_check', 'checks/cold-entry.py')
 marks_rule = module('stage2_marks', 'checks/stage2_marks.py')
 
@@ -381,7 +382,7 @@ def main():
         return target
 
     # The default cases give slot B an application image area extent (kind 3) at the area's base and three more assets,
-    # so its header uses all six extents (a radio station slot: image, session, radio profile and firmware, input, area).
+    # so its header uses all six extents.
     number_area = None if args.sd_only else 2
     more = ['--asset', '%s@0x44100000' % (work / 'asset2b'), '--asset', '%s@0x44200000' % (work / 'asset2c'),
             '--asset', '%s@0x44300000' % (work / 'asset2d')]
@@ -390,7 +391,7 @@ def main():
                     '--image', '%s@0x41000000' % (work / ('image%d' % number)),
                     '--entry', '0x41000000', '--asset', '%s@0x%x' % (work / ('asset%d' % number), 0x44000001 if args.sd_only else 0x44000000),
                     *(['--area', '%s@0x%x' % (work / 'area2', slots.AREA_BASE)] + more if number == number_area else []),
-                    '--output', str(work / name)])
+                    '--build-id', BUILD_ID.hex(), '--output', str(work / name)])
         return work / name / 'plan.json'
 
     first = copy(empty, 'card-a.img')
@@ -712,7 +713,7 @@ def main():
         plan_data = headers['B']
         bad = [dict(e) for e in plan_data['extents']]
         bad[1]['load'] = 0x47000000 - 1024  # Asset would run into the monitor reservation.
-        forged[header_b * 512:header_b * 512 + 512] = slots.pack_header('B', 2, 0x41000000, bad)
+        forged[header_b * 512:header_b * 512 + 512] = slots.pack_header('B', 2, 0x41000000, bad, BUILD_ID)
         run('slot-b-load-window', forged, (1, 'A', True))
         # The application image area: slot B's area extent loads at the area's base (slot-b-newer above). An area extent
         # that leaves the area, or a second one, makes the header 'fields' and the loader falls back to slot A.
@@ -726,14 +727,20 @@ def main():
                                                      [dict(area[0], load=slots.AREA_BASE + (2 << 20),
                                                                                   first_sector=area[0]['first_sector'] + 1024)])):
             forged = image(both)
-            forged[header_b * 512:header_b * 512 + 512] = slots.pack_header('B', 2, 0x41000000, changed)
+            forged[header_b * 512:header_b * 512 + 512] = slots.pack_header('B', 2, 0x41000000, changed, BUILD_ID)
             run(name, forged, (1, 'A', True))
         # Stage 4: the autonomous-boot flag (bit 0) leaves slot B valid; any other flag bit makes its header 'fields'.
         for name, flags, expected in (('slot-b-autonomous-flag', 1, 'B'), ('slot-b-unknown-flag', 2, 'A')):
             flagged = image(both)
             flagged[header_b * 512:header_b * 512 + 512] = slots.pack_header('B', plan_data['generation'], plan_data['entry'],
-                                                                             plan_data['extents'], flags)
+                                                                             plan_data['extents'], BUILD_ID, flags)
             run(name, flagged, (1, expected, True))
+        # The header's build ID goes into the OS contract, and the image refuses a contract without its own. A header
+        # whose build ID is zero (a slot written before the header carried one) is 'fields', and slot A loads.
+        unnamed = image(both)
+        unnamed[header_b * 512:header_b * 512 + 512] = slots.pack_header('B', plan_data['generation'], plan_data['entry'],
+                                                                         plan_data['extents'], bytes(32), slots.AUTONOMOUS)
+        assert run('slot-b-no-build-id', unnamed, (1, 'A', True))['slots']['B']['header'] == 'fields'
         faulted = run('read-fault', image(both), (11, None, False),
                       fail_sector=extent('B', 0)['first_sector'])
         assert faulted['mmc_error'] == 6 and faulted['slots']['B']['load'] == 'read'

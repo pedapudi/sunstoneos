@@ -50,7 +50,7 @@ def planned_card_update(host,fixture,base,Session,passed):
                        {'name':'monitor-package','offset':16793600,'bytes':len(package),'sha256':hashlib.sha256(package).hexdigest()}]}))
     (work/'image').write_bytes(pattern(6000,6));(work/'asset').write_bytes(pattern(3000,7))
     tool('plan','--allocation',allocation,'--card-image',image,'--image',f'{work/"image"}@0x41000000','--entry','0x41000000',
-         '--asset',f'{work/"asset"}@0x44000000','--container',work/'synthetic.manifest.json','--output',work/'slot-plan')
+         '--asset',f'{work/"asset"}@0x44000000','--build-id','5a'*32,'--container',work/'synthetic.manifest.json','--output',work/'slot-plan')
     slot_plan=work/'slot-plan'/'plan.json'
     record=dict(kind=1,host=0,cid=base['cid'],sectors=sectors,target=dict(port='model',sysfs='model'))
     unmeasured = work/'unmeasured.json'

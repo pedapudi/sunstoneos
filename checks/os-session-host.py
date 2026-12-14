@@ -20,9 +20,6 @@ spec.loader.exec_module(prepare)
 spec = importlib.util.spec_from_file_location('session_card', ROOT / 'apps/os/card.py')
 card = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(card)
-spec = importlib.util.spec_from_file_location('session_slots', ROOT / 'tools/boot-slots.py')
-slots = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(slots)
 
 
 def main():
@@ -76,26 +73,6 @@ def main():
     identity = bytes(prefix[48:80]).hex()
     run_desc = host.run_description([data], run_us=2000000, result_bytes=64)
     wire = host.session_bytes(prefix, services, run_desc, 0, host.BIND_SID)
-    bound = slots.os_session_generation(wire, 37)
-    assert struct.unpack_from('<2Q', bound, 24) == (0, 37)
-    assert bound[host.PREFIX_BYTES:] == wire[host.PREFIX_BYTES:]
-    assert host.session_decode(bound, identity)['identity'] == identity
-    refused(lambda: slots.os_session_generation(bound, 38), 'unassigned zero-epoch')
-    cpu_thermal = bytearray(services[host.THERMAL])
-    struct.pack_into('<Q', cpu_thermal, 16, host.PREFIX_BYTES + len(cpu_thermal) + host.SERVICE_BYTES[host.CPU_GRANT])
-    cpu_grant = struct.pack('<6Q4I32s', host.SERVICE_MAGIC[host.CPU_GRANT], 1, 96, 0x99, 0, 0,
-                            3, 2016, 2002, 32, bytes([1]) * 32)
-    cpu_wire = host.session_bytes(prefix, {host.THERMAL: cpu_thermal, host.CPU_GRANT: cpu_grant},
-                                  run_desc, 0, host.BIND_SID)
-    cpu_bound = slots.os_session_generation(cpu_wire, 38)
-    expected_grant = bytearray(cpu_grant)
-    struct.pack_into('<Q', expected_grant, 40, 38)
-    assert host.session_decode(cpu_bound)['extents'][host.CPU_GRANT] == expected_grant
-    no_cluster = struct.pack('<6Q4I32s', host.SERVICE_MAGIC[host.CPU_GRANT], 1, 96, 0x99, 0, 0,
-                             0, 0, 0, 0, bytes(32))
-    no_cluster_wire = host.session_bytes(prefix, {host.THERMAL: cpu_thermal, host.CPU_GRANT: no_cluster},
-                                         run_desc, 0, host.BIND_SID)
-    assert host.session_decode(slots.os_session_generation(no_cluster_wire, 39))['extents'][host.CPU_GRANT] == no_cluster
     decoded = host.session_decode(wire, identity)
     assert decoded['extents'][host.THERMAL] == services[host.THERMAL]
     facts, uploads = host.input_facts(run_desc)

@@ -4,7 +4,7 @@
 Covers allocation against a backup, standby-slot planning, header-last
 application with interruption, compare-before-write refusal, container
 extents, resume instead of re-planning, foreign headers, address limits,
-rollback and header admission rules. No block device is opened.
+rollback, the image's build ID and header admission rules. No block device is opened.
 """
 import argparse
 import contextlib
@@ -13,9 +13,10 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-from harness import artifact_refused
+from harness import CLANG, artifact_refused, environment
 import shutil
 import struct
+import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('boot_slots', ROOT / 'tools/boot-slots.py')
@@ -23,6 +24,8 @@ slots = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(slots)
 CARD_SECTORS = 131072
 SLOT_A, SLOT_B = '40960:8192', '49152:8192'
+# The build ID of every image these plans name; the planner takes it from --build-id or from the image's ELF.
+BUILD_ID = bytes(range(0x60, 0x80))
 
 
 def refused(action):
@@ -45,7 +48,9 @@ def main():
     out.mkdir(parents=True, exist_ok=False)
     log = (out / 'boot-slots.log').open('w')
 
-    def tool(*argv):
+    def tool(*argv, build_id=BUILD_ID.hex()):
+        if argv[0] == 'plan' and build_id is not None:
+            argv += ('--build-id', build_id)
         with contextlib.redirect_stdout(log):
             slots.main([str(v) for v in argv])
 
@@ -186,27 +191,32 @@ def main():
     assert verify(flagged)['selected'] == 'B'
     cases.append('every-slot-autonomous')
 
-    # Every slot boots on a power-up and nobody can replug the bench, so a slot session with no run time must grant
-    # usb-device, which lets the host stop it with `reboot usb` (docs/designs/card-boot.md, rule 3, F6).
-    hspec = importlib.util.spec_from_file_location('boot_slots_host', ROOT / 'apps/os/host.py')
-    host = importlib.util.module_from_spec(hspec); hspec.loader.exec_module(host)
-    prefix = bytearray(host.PREFIX_BYTES)
-    struct.pack_into('<3Q', prefix, 0, 0x4153373342535332, 2, host.PREFIX_BYTES)
-    struct.pack_into('<I', prefix, 400, 2)
-    thermal = bytearray(host.SERVICE_BYTES[host.THERMAL])
-    struct.pack_into('<3Q', thermal, 0, host.SERVICE_MAGIC[host.THERMAL], 1, host.PREFIX_BYTES + len(thermal))
-    usb = host.abi.DEVICES['usb-device']
-    def session(run_us, devices):
-        return host.session_bytes(prefix, {host.THERMAL: bytes(thermal)}, host.run_description(run_us=run_us), devices,
-                                  host.BIND_SID)
-    for run_us, devices, admitted in ((0, 0, False), (0, usb, True), (2000000, 0, True), (2000000, usb, True)):
-        try:
-            bound = slots.os_session_generation(session(run_us, devices), 5)
-        except ValueError as error:
-            assert not admitted and 'usb-device' in str(error), (run_us, devices, error)
-        else:
-            assert admitted and struct.unpack_from('<Q', bound, 32)[0] == 5, (run_us, devices)
-    cases.append('unbounded-slot-session-needs-usb-device')
+    # The header carries the image's build ID (bytes 448..479), which stage 2 copies into the OS contract. A plan names
+    # it with exactly one of --build-id and --elf, and refuses a zero or short one.
+    assert plan_flag['build_id'] == BUILD_ID.hex() and header[slots.BUILD_ID] == BUILD_ID
+    assert verify(flagged)['selected'] == 'B' and slots.check_header(header, 'B', CARD_SECTORS)[1]['build_id'] == BUILD_ID.hex()
+    for name, extra, build_id in (('none', [], None), ('zero', [], '00' * 32), ('short', [], 'ab' * 31),
+                                  ('both', ['--elf', out / 'image1'], BUILD_ID.hex())):
+        refused(lambda: tool('plan', '--allocation', allocation, '--card-image', working,
+                             '--image', '%s@0x41000000' % (out / 'image1'), '--entry', '0x41000100', *extra,
+                             '--output', out / ('plan-build-id-' + name), build_id=build_id))
+        assert not (out / ('plan-build-id-' + name)).exists(), name
+    # From an ELF the ID is the 32 bytes that the flat image holds at the symbol a733_smp_build_id. The object file
+    # here places the symbol at an offset of its section, so the image is read as loaded at address 0.
+    source = out / 'build-id.c'
+    source.write_text('const unsigned char pad[64] = {1};\nconst unsigned char a733_smp_build_id[32] = {%s};\n'
+                      'const unsigned char a733_short_id[16] = {2};\n' % ', '.join(str(b) for b in BUILD_ID))
+    subprocess.run([str(CLANG), '-c', '-fno-common', str(source), '-o', str(out / 'build-id.o')], check=True, env=environment())
+    flat = bytes(64) + BUILD_ID + bytes(64)
+    assert slots.elf_build_id(out / 'build-id.o', flat, 0) == BUILD_ID
+    refused(lambda: slots.elf_build_id(out / 'build-id.o', flat[:80], 0))      # the symbol lies beyond the image
+    refused(lambda: slots.elf_build_id(out / 'build-id.o', flat, 0x1000))      # and below its load address
+    slots.BUILD_ID_SYMBOL = 'a733_short_id'
+    refused(lambda: slots.elf_build_id(out / 'build-id.o', flat, 0))           # not 32 bytes
+    slots.BUILD_ID_SYMBOL = 'a733_absent_id'
+    refused(lambda: slots.elf_build_id(out / 'build-id.o', flat, 0))
+    slots.BUILD_ID_SYMBOL = 'a733_smp_build_id'
+    cases.append('build-id-from-argument-or-elf')
 
     # An install that stopped after its header must be resumed: planning the
     # same contents again would overwrite the slot that holds the old image.
@@ -234,7 +244,7 @@ def main():
                 stream.seek((40960 + shift) * 512)
                 stream.write(region)
             stream.seek(slots.HEADER_SECTORS['A'] * 512)
-            stream.write(slots.pack_header('A', generation, plan_1['entry'], extents))
+            stream.write(slots.pack_header('A', generation, plan_1['entry'], extents, BUILD_ID))
         assert verify(path)['selected'] == 'A'
         return path
 
@@ -320,11 +330,11 @@ def main():
 
     # Header admission mirrors the loader; each case changes one rule.
     extents = [{'first_sector': 40960, 'bytes': 4096, 'load': 0x41000000, 'kind': 1, 'sha256': '00' * 32}]
-    good = slots.pack_header('A', 5, 0x41000000, extents)
+    good = slots.pack_header('A', 5, 0x41000000, extents, BUILD_ID)
     assert slots.check_header(good, 'A', CARD_SECTORS)[0] == 'valid'
     assert slots.check_header(good, 'B', CARD_SECTORS)[0] == 'fields'
     # The autonomous-boot flag (bit 0) is the only admitted flag (docs/designs/card-boot.md, stage 4).
-    state, parsed = slots.check_header(slots.pack_header('A', 5, 0x41000000, extents, slots.AUTONOMOUS), 'A', CARD_SECTORS)
+    state, parsed = slots.check_header(slots.pack_header('A', 5, 0x41000000, extents, BUILD_ID, slots.AUTONOMOUS), 'A', CARD_SECTORS)
     assert state == 'valid' and parsed['autonomous'] and not slots.check_header(good, 'A', CARD_SECTORS)[1]['autonomous']
     assert slots.check_header(bytes(512), 'A', CARD_SECTORS)[0] == 'absent'
 
@@ -336,7 +346,7 @@ def main():
 
     for name, raw in (('version', resealed(8, struct.pack('<I', 2))),
                       ('inverse', resealed(24, struct.pack('<Q', 5))),
-                      ('reserved', resealed(400, b'\x01')),
+                      ('no-build-id', resealed(448, bytes(32))),
                       ('unused-extent', resealed(128 + 8, b'\x01')),
                       ('asset-kind-first', resealed(64 + 24, struct.pack('<I', 2))),
                       ('boot-area', resealed(64, struct.pack('<Q', 40959))),
@@ -347,17 +357,17 @@ def main():
         assert slots.check_header(raw, 'A', CARD_SECTORS)[0] == 'fields', name
     assert slots.check_header(good[:16] + b'\x04' + good[17:], 'A', CARD_SECTORS)[0] == 'digest'
     overlap = extents + [{'first_sector': 40968, 'bytes': 100, 'load': 0x41000800, 'kind': 2, 'sha256': '00' * 32}]
-    assert slots.check_header(slots.pack_header('A', 5, 0x41000000, overlap), 'A', CARD_SECTORS)[0] == 'fields'
+    assert slots.check_header(slots.pack_header('A', 5, 0x41000000, overlap, BUILD_ID), 'A', CARD_SECTORS)[0] == 'fields'
     cases.append('header-rules-match-loader')
 
     # The application image area: one extent of kind 3 after extent 0, loaded inside app_area; never a second one,
     # never extent 0, never outside the area, never overlapping another extent in memory or on the card.
     area_base, area_limit = slots.AREA_BASE, slots.AREA_LIMIT
     area = extents + [{'first_sector': 40968, 'bytes': 3 << 21, 'load': area_base, 'kind': slots.AREA, 'sha256': '00' * 32}]
-    state, parsed = slots.check_header(slots.pack_header('A', 5, 0x41000000, area), 'A', CARD_SECTORS)
+    state, parsed = slots.check_header(slots.pack_header('A', 5, 0x41000000, area, BUILD_ID), 'A', CARD_SECTORS)
     assert state == 'valid' and parsed['extents'][1]['kind'] == slots.AREA, state
     tail = [{'first_sector': 40968, 'bytes': 4096, 'load': area_limit - 4096, 'kind': slots.AREA, 'sha256': '00' * 32}]
-    assert slots.check_header(slots.pack_header('A', 5, 0x41000000, extents + tail), 'A', CARD_SECTORS)[0] == 'valid'
+    assert slots.check_header(slots.pack_header('A', 5, 0x41000000, extents + tail, BUILD_ID), 'A', CARD_SECTORS)[0] == 'valid'
     second = area + [{'first_sector': 60000, 'bytes': 4096, 'load': area_base + (8 << 20), 'kind': slots.AREA, 'sha256': '00' * 32}]
     for name, wrong in (('second-area', second),
                         ('area-first', [dict(area[1], first_sector=40960), dict(extents[0], first_sector=60000)]),
@@ -368,7 +378,7 @@ def main():
                         ('area-card-overlap', extents + [dict(area[1], first_sector=40960)]),
                         ('unknown-kind', extents + [dict(area[1], kind=4)])):
         entry = 0x41000000 if name != 'area-first' else area_base
-        assert slots.check_header(slots.pack_header('A', 5, entry, wrong), 'A', CARD_SECTORS)[0] == 'fields', name
+        assert slots.check_header(slots.pack_header('A', 5, entry, wrong, BUILD_ID), 'A', CARD_SECTORS)[0] == 'fields', name
     (out / 'area1').write_bytes(bytes(range(256)) * 64)
     tool('plan', '--allocation', allocation, '--card-image', working,
          '--image', '%s@0x41000000' % (out / 'image1'), '--entry', '0x41000100',
