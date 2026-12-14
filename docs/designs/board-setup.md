@@ -111,9 +111,11 @@ withdraws the claimed records before fencing the radio transmit path.
 image with the public key and the mode as files on the bench volume
 (`/input/authorized_keys`, `/input/mode`). Set
 `SUNSTONE_WIFI_PROFILE` to the runner-managed profile for the bench. The run
-ends when the user runs `reboot usb` in the shell, or at the runner's wait
-(`--run-seconds`, from `--minutes`), when the runner sends `reboot usb` over
-USB0. Logging out does not end it.
+ends when the user runs `reboot usb` in the shell, or at the end of the
+runner's wait, when the runner sends `reboot usb` over USB0. Logging out does
+not end it. `tools/sunstone.py` sets the wait (`board.py --run-seconds`) to the
+login minutes plus 3 s for OS setup, 120 s for radio startup, 1 s for the
+network fence and 3 s for radio cleanup.
 
 ## Shell settings
 
@@ -233,8 +235,8 @@ and the plan's payload and header go to the card with mode 10 writes.
 On a bench board the slot is tested with one boot-once run
 (`tools/board.py submit IMG --kind cpu-return --lifetime resident
 --boot-once-slot PLAN/plan.json --approved-by coordinator`). The runner
-reclaims the serving OS with `reboot usb` at the run's deadline, and the next
-reset returns the board to FEL ([boot the card once](../board-runner.md#boot-the-card-once)).
+reclaims the serving OS with `reboot usb` when its wait (`--run-seconds`,
+default 180 s) passes, and the next reset returns the board to FEL ([boot the card once](../board-runner.md#boot-the-card-once)).
 
 The network file reaches the card through the shell: `wifi join NAME SSID`
 reads the passphrase or a 64-hex-digit key from standard input and writes

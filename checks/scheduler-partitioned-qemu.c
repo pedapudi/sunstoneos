@@ -473,7 +473,7 @@ static void withhold_home(void *unused)
     }
 }
 /* Controls applied before the scheduler starts, as the board application does
- * after xTaskCreateStatic (apps/board/main.c, vTaskCoreAffinitySet). No task
+ * after xTaskCreateStatic (apps/os/main.c, vTaskCoreAffinitySet). No task
  * stack is installed yet and the owners of other cores have not run. Upstream
  * stores the new settings and takes no scheduling action while
  * xSchedulerRunning is false (tasks.c, vTaskCoreAffinitySet, vTaskPrioritySet,

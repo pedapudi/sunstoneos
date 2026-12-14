@@ -1,6 +1,6 @@
 # Route the shared SRAM to the NPU in every NPU startup
 
-Status: **implemented** in the NPU startup sequencer, the NPU backends and the finite image's EL3 return path; **qualified on the board** for the routing effect and the finite startup; **host-tested** for the second start in one power lifetime and the failure classes. The [three-start runbook](../board-runbooks/npu-starts.md) tests the production sequence, the power-first order and adoption of a running PLL_NPU on a board. Records: [npu-sram-route.jsonl](../evidence/npu-sram-route.jsonl).
+Status: **implemented** in the NPU startup sequencer, the NPU backends and the finite image's EL3 return path; **qualified on the board** for the routing effect and the finite startup; **host-tested** for the second start in one power lifetime and the failure classes. The three-start runbook (since removed with the finite image) tests the production sequence, the power-first order and adoption of a running PLL_NPU on a board. Records: [npu-sram-route.jsonl](../evidence/npu-sram-route.jsonl).
 
 ## Problem and reference
 
@@ -42,7 +42,7 @@ The raw adapter ([`npu_native.c`](../../platform/a733/npu_native.c)) has no star
 
 ## Return to the ROM
 
-The finite image's EL3 receipt path ([`monitor.c`](../../apps/npu-finite/monitor.c)) reads `0x03000008` after the GIC and secondary-core cleanup and before it publishes the report. If bit 1 reads clear, it first requires CCU `+0xb04` to hold the NPU's AHB, AXI and core resets asserted with the bus gate closed and the `+0xb00` module gate closed, then sets bit 1. It parks with `a733_smp_stop(7, 0x03000008)` if that check fails or the readback still shows the NPU routing. Only then does it call `npu_finite_rom_return`, which holds the image's only `RMR_EL3` write. This step does not depend on the EL1 restore at local stop. The default, thermal, interrupt and entry-checkpoint profiles of the finite image share this monitor.
+The finite image's EL3 receipt path (`apps/npu-finite/monitor.c`, since removed) reads `0x03000008` after the GIC and secondary-core cleanup and before it publishes the report. If bit 1 reads clear, it first requires CCU `+0xb04` to hold the NPU's AHB, AXI and core resets asserted with the bus gate closed and the `+0xb00` module gate closed, then sets bit 1. It parks with `a733_smp_stop(7, 0x03000008)` if that check fails or the readback still shows the NPU routing. Only then does it call `npu_finite_rom_return`, which holds the image's only `RMR_EL3` write. This step does not depend on the EL1 restore at local stop. The default, thermal, interrupt and entry-checkpoint profiles of the finite image share this monitor.
 
 The other images that link the startup do not return to the ROM. The NPU board image, the convolution images and the accelerator composition end in a terminal halt that needs a power removal. The OS image runs until `reboot`, `reboot usb` or a watchdog reset (below). In each of them the local stop restores the CPU routing at EL1.
 

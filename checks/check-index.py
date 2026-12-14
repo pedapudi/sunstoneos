@@ -70,7 +70,7 @@ HOST_ONLY = {
     'usb-disconnect.py': '--output',      # sysfs metadata fixtures; no device is opened
     'usb-access-discover.py': '--output', # fixture sysfs tree; no device is opened
     'board-npu-on-admission.py': '--out',        # offline admission with a model of the runner
-    'board-return-preservation.py': '--out',     # models of the runner's helper and return ordering
+    'board-helper-preservation.py': '--out',     # models of the runner's rail helper DRAM save and restore
     'board-usb-power.py': '--out',               # models of the VBUS probe and the port policy
     'cpu-npu-concurrency.py': '--out',           # host producer, arithmetic, observer and receipt cases
     'memtest-plan.py': '--out',                  # plan arithmetic
@@ -98,7 +98,7 @@ PROSE_CHECKS = {
 }
 # Pure-host checks that run QEMU or time a result. The gate runs them one at a time,
 # after the parallel group, so that other checks do not distort their deadlines.
-SERIAL_CHECKS = frozenset({'cpu-pmu-smp.py', 'pcie-qemu.py', 'npu-runtime-bounds.py'})
+SERIAL_CHECKS = frozenset({'cpu-pmu-smp.py', 'pcie-qemu.py'})
 # Top-level ~/.cache/sunstoneos area named by a path literal or by a CACHE/cache variable.
 CACHE_AREA = re.compile(r"""(?:\.cache/sunstoneos['"]?\s*/\s*['"]?|\b(?i:cache)\s*/\s*['"])([a-z][a-z0-9-]*)""")
 SIBLING = re.compile(r"""with_name\(\s*['"]([\w.-]+\.py)['"]|['"]checks/([\w.-]+\.py)['"]""")

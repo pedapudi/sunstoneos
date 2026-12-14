@@ -4,12 +4,8 @@
  * HEAP_TEST_MODE selects what the image does (the CMake cache variable SUNSTONE_HEAP_TEST_MODE):
  *   0  take 512 MiB with malloc, check that it lies inside the heap and reads as zero, write a pattern into every
  *      word, read it back, run the allocator out of memory, free and allocate again, and report the result.
- *   1  start a task, take it out of the application's space, and let it read the last byte of a 512 MiB block: the OS
- *      ends the application with a permission fault at that address.
- *      (Every task the application creates starts in its space; the task leaves it only for this test.)
- *   2  read the first byte after the heap's extent from the application's own space: a permission fault there.
- *   3  let a worker task write a heap block, and the main task read it back. No call attaches the worker: a task
- *      starts in the space of the task that creates it.
+ *   3  let a worker task write a heap block, and the main task read it back. No call tags the worker: a task takes
+ *      the tag of the task that creates it.
  * The result is deterministic: it holds no time or address that varies between boots. */
 #include "sunstone_app.h"
 #include "sunstone_task_capacity.h"
@@ -26,6 +22,9 @@ void heap_test_init(void);
 #endif
 #ifndef HEAP_TEST_MODE
 #define HEAP_TEST_MODE 0
+#endif
+#if HEAP_TEST_MODE != 0 && HEAP_TEST_MODE != 3
+#error "heap-test modes are 0 and 3"
 #endif
 #define MIB (UINT64_C(1) << 20)
 #define TAKE (512 * MIB)
@@ -52,21 +51,12 @@ struct heap_test_result {
 _Static_assert(sizeof(struct heap_test_result) == 128, "result layout");
 const uint32_t ss_result_bytes = sizeof(struct heap_test_result);
 
-static StaticTask_t intruder_state, worker_state;
-SS_LINKED_TASKS(intruder, intruder_state);
+static StaticTask_t worker_state;
 SS_LINKED_TASKS(worker, worker_state);
-static StackType_t intruder_stack[512], worker_stack[512];
+static StackType_t worker_stack[512];
 static volatile uint8_t *region_base;       /* the start of the heap block of the mode */
 #define BLOCK_BYTES (2 * MIB)
 static TaskHandle_t main_handle;
-
-static void intruder(void *unused)
-{
-    (void)unused;
-    (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);   /* until the creator has taken it out of the space */
-    (void)*(volatile uint8_t *)(region_base + TAKE - 1);   /* no application space: a permission fault at EL0 */
-    ss_fail(0x1e02);
-}
 
 static volatile uint64_t worker_flag, worker_core_id, worker_tag, worker_fold;
 
@@ -103,16 +93,7 @@ void heap_test_main(void)
     region_base = base;
     uint8_t *const heap_break = sbrk(0);
     r.in_range = base + r.take <= heap_break;
-#if HEAP_TEST_MODE == 1
-    TaskHandle_t intruder_handle = xTaskCreateStatic(intruder, "intruder", 512, NULL, 3, intruder_stack, &intruder_state);
-    vTaskSetApplicationTaskTag(intruder_handle, 0);
-    xTaskNotifyGive(intruder_handle);
-    for (;;) vTaskDelay(10);
-#elif HEAP_TEST_MODE == 2
-    /* The extent ends at the first 2 MiB boundary at or above the break: sbrk asked for no more than it needed. */
-    (void)*(volatile uint8_t *)(((uintptr_t)heap_break + BLOCK_BYTES - 1) & ~(uintptr_t)(BLOCK_BYTES - 1));
-    ss_fail(0x1e03);
-#elif HEAP_TEST_MODE == 3
+#if HEAP_TEST_MODE == 3
     main_handle = xTaskGetCurrentTaskHandle();
     (void)xTaskCreateStaticAffinitySet(worker, "worker", 512, NULL, 3, worker_stack, &worker_state,
                                        (UBaseType_t)(ss_worker_cores() & -ss_worker_cores()));

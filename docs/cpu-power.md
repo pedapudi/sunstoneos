@@ -3,9 +3,10 @@
 Status: **merged in the cached runtime; modeled on all eight cores.** The
 configuration, EL0 nTWI enable, pinned idle affinity and kernel time-slice
 patch are present in the merged images. Single-core WFI has physical evidence;
-the bounded all-core idle/wake qualification is implemented in
-[the private CPU application](../apps/cpu-runtime-qualification/DESIGN.md)
-and still awaits physical execution. Its preceding timer/workload pass used
+the bounded all-core idle/wake qualification was implemented as a standalone
+image (apps/cpu-runtime-qualification, deleted on 2026-12-13 with the board
+session it ran under; its runtime and terminal are the OS's returning lifetime,
+apps/os/qualification) and never ran on the board. Its preceding timer/workload pass used
 busy background tasks and did not qualify all-core idle. The design and
 original budgets are in
 [designs/cpu-power-states.md](designs/cpu-power-states.md).

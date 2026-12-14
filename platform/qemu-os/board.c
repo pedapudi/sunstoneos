@@ -31,16 +31,13 @@
 #include "cached.h"
 #include "sunstone_crumb.h"
 #include "../../apps/os/os-boot.h"
-int os_boot_prepare(const struct a733_smp_contract *c);   /* apps/os/admission.c, declared by apps/os/boot.patch */
+int os_boot_prepare(const struct a733_smp_contract *c);   /* apps/os/admission.c, declared by apps/os/boot.c */
 #include "../../apps/board/application.h"
 #include "../../apps/os/os.h"
 #include "../../apps/os/application.h"
 #include "../../apps/os/os-task.h"
-#include "../../apps/os/cpu-return-el0.h"
 TaskHandle_t os_application_main_task(void);
 int os_storage_mounted(void);
-uint64_t os_sd_owner_entry_ttbr(void) __attribute__((weak));
-extern uint64_t os_space_kernel_ttbr;
 TaskHandle_t os_sd_owner_task(void) __attribute__((weak));
 uint32_t os_sd_owner_cores_served(void) __attribute__((weak));   /* only an image with the SD owner has one */
 const uint64_t *os_large_tag(void);
@@ -125,7 +122,7 @@ void qemu_os_crumb(uint64_t stage, uint64_t value) { (void)stage; (void)value; }
 void qemu_os_crumb_fail(uint64_t site, uint64_t value, uint64_t caller)
 {
     /* A later failure is printed too, as LATER-FAILURE: on the A733 the EL1 vector lets a device failure that follows an
-     * application failure replace the RTC words (apps/os/vectors.patch, .Lfail_second), so the host needs the sequence. */
+     * application failure replace the RTC words (apps/os/continue.S, .Lfail_second), so the host needs the sequence. */
     const int later = (int)atomic_exchange(&failed, 1);
     struct line l = {.used = 0};
     const unsigned group = (unsigned)(site >> 12) & 0xf;
@@ -153,14 +150,6 @@ void qemu_os_crumb_result(uint64_t word, uint64_t bytes)
     put(&l, " bytes="); put_dec(&l, bytes & 0xffffffffu);
     put(&l, " core="); put_dec(&l, core_id());
     flush(&l);
-}
-/* The CPU return is not linked here, so no claim follows. The vector under test is
- * apps/os/cpu-return-el0.S: this function records what the OS image's function records
- * (apps/os/cpu-return.c) and suspends the task, which runs on the stack the vector gave it. */
-_Noreturn void os_cpu_return_el0_fault(uint64_t esr, uint64_t far, uint64_t elr)
-{
-    sunstone_crumb_fail(os_cpu_return_el0_site(esr), os_cpu_return_el0_value(esr, far), (const void *)(uintptr_t)elr);
-    for (;;) vTaskSuspend(NULL);
 }
 
 /* ---- Deadline owners ----------------------------------------------------- */
@@ -310,7 +299,6 @@ static void monitor(void *unused)
                     put(&s, " sdowner="); put_dec(&s, xTaskGetApplicationTaskTag(owner) != 0);
                     put(&s, " sdowner_cores="); put_dec(&s, vTaskCoreAffinityGet(owner));
                     put(&s, " sdowner_served="); put_dec(&s, os_sd_owner_cores_served());
-                    put(&s, " sdentry="); put_dec(&s, os_sd_owner_entry_ttbr() != os_space_kernel_ttbr);   /* 1: it began in a space */
                 }
                 flush(&s);
             }
@@ -377,7 +365,7 @@ void kernel_main(void)
     c.expires_at = start + 4 * A733_SMP_COUNTER_HZ;
     c.watchdog_mode = 0x41; c.watchdog_configuration = 1; c.watchdog_output = 2;
     c.magic = A733_OS_CONTRACT_MAGIC;
-    /* EL3: the admission, then the boot record the OS reads (apps/os/boot.patch). */
+    /* EL3: the admission, then the boot record the OS reads (apps/os/boot.c). */
     if (!a733_smp_contract_valid(&c, a733_smp_counter())) platform_panic("launch contract refused", 1);
     if (!os_boot_prepare(&c)) platform_panic("boot record refused", 2);
     a733_cached_runtime[0] = (struct a733_cached_runtime){.epoch = c.epoch, .startup_deadline = c.startup_deadline,

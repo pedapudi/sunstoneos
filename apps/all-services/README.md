@@ -10,8 +10,7 @@ Status: the image builds and links, and the host check passes (`checks/all-servi
 ## Workers
 
 The application uses a service by calling it, so every worker runs that has what it needs. A worker whose service does
-not open (no such hardware on this board, or its bring-up failed) is recorded as not available; the decoder prints
-this state as `not granted`. A worker whose configuration gives it no input (the NPU graph, the HFP peer, the LAN peer
+not open (no such hardware on this board, or its bring-up failed) is recorded as `not available`. A worker whose configuration gives it no input (the NPU graph, the HFP peer, the LAN peer
 or the capture frame count) is recorded as `no input`. A failing worker stops alone and records a detail code, and the
 other workers continue. Every worker except storage and Wi-Fi is a state machine that the main task polls; the main
 task runs on core 6, an A76.

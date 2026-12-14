@@ -10,8 +10,12 @@
 #define SS_OWNER_PRIORITIES SS_TASK_PRIORITY_COUNT
 #ifdef SUNSTONE_IMAGE_TASK_COUNTS
 #define SS_OWNER_RUNTIME_STORAGE 1
-extern unsigned ss_owner_slots, ss_owner_slot_shift;
-#define SS_OWNER_SLOTS ss_owner_slots
+/* The slot count grows at run time (kernel/scheduler/freertos.c, ssKernelGrow); it only increases, and a slot's
+ * storage is mapped before the count that covers it is stored. The shift is fixed at boot from the most slots the
+ * image can reach, so an outbox entry written before a growth still decodes after it. */
+extern _Atomic unsigned ss_owner_slots;
+extern unsigned ss_owner_slot_shift;
+#define SS_OWNER_SLOTS atomic_load_explicit(&ss_owner_slots, memory_order_relaxed)
 #define SS_OWNER_SHIFT ss_owner_slot_shift
 /* Five high bits encode the complete uint32_t ready bitmap's priority. */
 #define SS_OWNER_SLOT_BITS 27u
@@ -24,6 +28,8 @@ _Static_assert(SS_OWNER_SLOTS && !(SS_OWNER_SLOTS & (SS_OWNER_SLOTS-1)),
                "the owner registry is power-of-two indexed");
 #endif
 #define SS_OWNER_WORDS ((SS_OWNER_SLOTS + 63u) / 64u)
+/* An outbox entry's slot bits; the slot count may be smaller than the encoding (SS_OWNER_RUNTIME_STORAGE). */
+#define SS_OWNER_SLOT_MASK ((1u << SS_OWNER_SHIFT) - 1u)
 #define SS_OWNER_BATCH 16u
 #define SS_OWNER_SHORT_SLOTS (65536u / SS_OWNER_PRIORITIES)
 

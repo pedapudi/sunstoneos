@@ -150,8 +150,6 @@ static int wire_format(const struct port *p,const struct ss_serial_format *f,str
     *out=(struct a733_uart_format){p->data->port,f->data_bits,f->stop_half_bits,f->parity,0,CLOCK_HZ,f->baud,BAUD_PPM};
     return a733_uart_plan(out,&plan)==1;
 }
-int os_serial_task_privileged(void (*entry)(void *),void *context)
-{return !context&&entry==os_serial_task;}
 /* The ports of the board description, and the header pins of each one routed there, before the pin manager exists. The
  * service touches a port's pins only between a normal-mode open and its close; loopback takes none. Declaring a pin only
  * lets an owner lease it: where another class routes the same header pin, whichever opens first holds its lease and the

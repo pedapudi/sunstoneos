@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Check that build patches apply exactly and supervised profiles require an explicit board mode.
 
-The patch cases run cmake/patch.cmake in CMake script mode on small files and on
-the pinned fuzzy patches. The board-mode cases configure the central project
+The patch cases run cmake/patch.cmake in CMake script mode on small files. The
+board-mode cases configure the central project
 only far enough to reach its profile guard. Clang 21 and ld.lld must be on PATH,
 or pass toolchain cache options such as -DSUNSTONE_LLD=... after "--".
 """
@@ -64,14 +64,6 @@ def main():
     results['fuzz'] = 'refused'
     assert not (out / 'fuzz.out').exists() and not (out / 'fuzz.out.tmp').exists()
 
-    # A pinned fuzzy patch applies only while its output keeps the pinned digest.
-    pinned = ROOT / 'apps/pwm-single-core/main.patch'
-    apply('pinned', ROOT / 'apps/board/main.c', pinned)
-    results['pinned'] = 'applied'
-    (out / 'main.c').write_text((ROOT / 'apps/board/main.c').read_text() + '/* changed base */\n')
-    harness.refused(lambda: apply('pinned-changed', out / 'main.c', pinned), 'Could not apply', RuntimeError)
-    results['pinned-changed-base'] = 'refused'
-
     # Board mode: a supervised-only profile never switches the mode on itself.
     def configure(name, *options):
         build = out / name
@@ -82,18 +74,18 @@ def main():
         cache = (out / name / 'CMakeCache.txt').read_text()
         return [line for line in cache.splitlines() if line.startswith('SUNSTONE_BOARD_SUPERVISED:')]
 
-    harness.refused(lambda: configure('thermal', '-DSUNSTONE_A733_THERMAL=ON'),
-                    'SUNSTONE_A733_THERMAL builds on the supervised board', RuntimeError)
-    assert mode('thermal') == [], mode('thermal')
-    harness.refused(lambda: configure('pwm-armed', '-DSUNSTONE_A733_PWM=ON', '-DSUNSTONE_BOARD_SUPERVISED=OFF'),
-                    'SUNSTONE_A733_PWM builds on the supervised board', RuntimeError)
-    assert mode('pwm-armed') == ['SUNSTONE_BOARD_SUPERVISED:UNINITIALIZED=OFF'], mode('pwm-armed')
+    harness.refused(lambda: configure('deinterlace', '-DSUNSTONE_A733_DEINTERLACE=ON'),
+                    'SUNSTONE_A733_DEINTERLACE builds on the supervised board', RuntimeError)
+    assert mode('deinterlace') == [], mode('deinterlace')
+    harness.refused(lambda: configure('deinterlace-armed', '-DSUNSTONE_A733_DEINTERLACE=ON', '-DSUNSTONE_BOARD_SUPERVISED=OFF'),
+                    'SUNSTONE_A733_DEINTERLACE builds on the supervised board', RuntimeError)
+    assert mode('deinterlace-armed') == ['SUNSTONE_BOARD_SUPERVISED:UNINITIALIZED=OFF'], mode('deinterlace-armed')
     # With the mode requested, configuration passes the guard and stops at the
     # first missing dependency instead.
-    harness.refused(lambda: configure('pwm-supervised', '-DSUNSTONE_A733_PWM=ON', '-DSUNSTONE_BOARD_SUPERVISED=ON'),
+    harness.refused(lambda: configure('deinterlace-supervised', '-DSUNSTONE_A733_DEINTERLACE=ON', '-DSUNSTONE_BOARD_SUPERVISED=ON'),
                     'Set FREERTOS_DIR', RuntimeError)
     results['board-mode'] = 'explicit'
-    for name in ('thermal', 'pwm-armed', 'pwm-supervised'):
+    for name in ('deinterlace', 'deinterlace-armed', 'deinterlace-supervised'):
         shutil.rmtree(out / name)
     harness.save(out / 'results.json', results)
     print(json.dumps(results, indent=2))

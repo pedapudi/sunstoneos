@@ -64,9 +64,9 @@ def put(address, fmt, *values):
     m.mem_write(address, struct.pack(fmt, *values))
 
 
-# The table's rows, which os_thermal_start takes from the ledger below 4 GiB: a 60 s session's 602.
-ROWS, CAPACITY = 0x60100000, 602
-m.mem_map(ROWS, 0x9000)
+# The table's rows, which os_thermal_start takes from the ledger below 4 GiB: the reading ring's OS_THERMAL_ROWS.
+ROWS, CAPACITY = 0x60100000, thermal.report.RING_ROWS
+m.mem_map(ROWS, 0x10000)
 readings = layout['readings']
 put(readings['address'] + readings['members']['rows'], '<Q', ROWS)
 put(readings['address'] + readings['members']['capacity'], '<I', CAPACITY)
@@ -121,9 +121,9 @@ for field, value, message in [('ready', 0, 'not published'), ('first', 603, 'bou
     bad['thermal-window'] = bytes(raw)
     refused(lambda: thermal.decode(layout, bad, 11, 12), message)
     cases.append('reject-' + field)
-refused(lambda: thermal.decode(layout, copied, 99, 12), 'session differs')
+refused(lambda: thermal.decode(layout, copied, 99, 12), 'another boot')
 refused(lambda: thermal.decode(layout, {**copied, 'thermal-readings': b''}, 11, 12), 'Short thermal')
-cases += ['reject-session-mismatch', 'reject-short-capture']
+cases += ['reject-boot-mismatch', 'reject-short-capture']
 for value, field in ((0x41300000, 'rows'), (ROWS + 8, 'rows'), (11, 'capacity')):
     bad = bytearray(copied['thermal-readings'])
     struct.pack_into('<Q' if field == 'rows' else '<I', bad, readings['members'][field], value)

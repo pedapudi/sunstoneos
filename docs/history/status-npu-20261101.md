@@ -214,8 +214,8 @@ Current finite-operation evidence is under
   notification for completion.
 
 The images include post-bootstrap settling and native startup-register
-breadcrumbs. [The inference comparison](../../apps/npu-finite/INFERENCE-SEQUENCE.md)
-states the vendor sequence and [startup failure decoding](../../apps/npu-finite/STARTUP-FAILURE.md)
+breadcrumbs. The inference comparison (since removed)
+states the vendor sequence and startup failure decoding (since removed)
 retains the original setting check and inputs. Three independent review roles
 cover correctness, hardware safety and recovery; review/build evidence is in
 `land-review-*/`, `land-checks/` and `land-baselines/` under the same build root.
@@ -347,7 +347,7 @@ Remaining work includes repeated startup, broader graph/operator and numerical
 coverage, model switching under load, OS EL0 SDK access, mimus integration, concurrent
 CPU/GPU operation and safe fault recovery. See [startup](../npu-startup.md),
 [service](../npu-service.md), [SRAM routing](../designs/npu-sram-route.md),
-[runtime breadth](../designs/npu-breadth.md), [board image](../designs/npu-board.md)
+[runtime breadth](../designs/npu-breadth.md), [board image](npu-board-20261213.md)
 and [conformance](../npu-conformance.md).
 
 

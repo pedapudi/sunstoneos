@@ -3,14 +3,14 @@
  * Copyright (c) 2018 Bootlin */
 /* Bounded operation adapted from Linux Cedrus70dd4ee72eb2d5793c62e71c14e3aba78e5a4e56
  * cedrus_h264.c (Jens Kuske/Bootlin), and checked against pinned A733 instructions.
- * Source/license identities are recorded in apps/h264/sources.json. */
+ * Source/license identities are recorded in drivers/video/h264-sources.json. */
 #include "sunstone_stack_callbacks.h"
 #include "a733_video_h264.h"
 #include "a733_range.h"
 #include "a733_h264_high.h"
 #include <string.h>
 /* Syntax adaptation from H6-CedarC h264_nalu.c, revision recorded in
- * apps/h264/sources.json (GNU Lesser General Public License version2).
+ * drivers/video/h264-sources.json (GNU Lesser General Public License version2).
  * Copyright (c) 2007-2020 Allwinnertech Co., Ltd.
  * This software is licensed under the terms of the GNU Lesser General Public
  * License version2, as published by the Free Software Foundation, and may be

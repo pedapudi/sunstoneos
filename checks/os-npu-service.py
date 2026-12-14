@@ -78,7 +78,7 @@ env = {**os.environ} if args.artifacts else {**os.environ, 'SUNSTONE_NPU_MODEL_D
 subprocess.run([sys.executable, str(ROOT / 'tools/npu-test-models.py'), '--artifacts', str(out / 'artifacts.json'),
                 '--models', str(out / 'list.json'), '--model', '0', '--all', '--output', str(generated / 'npu-models.c')],
                check=True, env=env)
-includes = [ROOT / 'apps/os', ROOT / 'checks', generated, ROOT / 'apps/board', ROOT / 'platform/a733-storage-update', ROOT / 'platform/a733-smp-cached',
+includes = [ROOT / 'apps/os', ROOT / 'checks', generated, ROOT / 'apps/board', ROOT / 'platform/a733-smp-cached',
             ROOT / 'drivers/usb', ROOT / 'network/include', ROOT / 'platform/qemu-smp']
 UNITS = ('checks/os-npu-service.c', 'kernel/umem/umem.c', 'drivers/npu/npu_declaration.c', 'drivers/npu/a733_npu_runtime.c', 'drivers/npu/a733_npu_runtime_interim.c',
          'drivers/npu/npu_pool.c', 'drivers/npu/npu_service.c', 'drivers/npu/a733_npu_controller.c', 'drivers/npu/a733_npu_memory.c',
@@ -179,12 +179,12 @@ if not args.artifacts:
     assert line.startswith('shared: 10 copies') and not line.startswith('shared: 10 copies, 0 '), line
     print('PASS', line)
 
-# Mutation: the application's tables do not map the pool. The queue's open must be refused, and the refusal must carry its own
+# Mutation: the kernel's table does not map the pool. The queue's open must be refused, and the refusal must carry its own
 # failure detail (0x70c, the read region of slot 0), so a record never says only "retained".
 bad = subprocess.run([str(qexe), '33', str(out)], capture_output=True, text=True,
                      env={**environment(), 'MUTATE_POOL_UNMAPPED': '1', **({'EXPECT_WIDE': '1'} if EXPECT_WIDE else {})}, timeout=3000)
 assert bad.returncode == 0 and 'PASS the open is refused' in bad.stdout, ('mutation not refused', bad.stdout[-400:], bad.stderr[-800:])
-print('PASS mutation: a pool outside the application\'s mappings fails the queue open with its own reason')
+print('PASS mutation: an unmapped pool fails the queue open with its own reason')
 # Mutation: the queue's open asks for more joined sequences than the NPU's open declared (one, as in the sequence run above). The open must be
 # refused with its own failure detail (0x70f).
 if not args.artifacts:

@@ -40,7 +40,7 @@ The vendor's minimum controller delays, three PLL LOCK samples, sample gaps
 and PLL settle time use the same precise deadline facility. The two-millisecond
 startup settle returns PENDING until its absolute endpoint. Register values,
 power requests, barriers and ownership checks retain their existing order.
-The registered [failure-return step](failure-return.md#device-owner-audit)
+The registered [halt step](failure-return.md#the-ending)
 still requires client closure, worker park, IRQ retirement and local stop.
 A timeout supplies no proof that DMA or the NPU stopped.
 

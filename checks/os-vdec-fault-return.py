@@ -58,7 +58,7 @@ words and the published nonsecure boot ROM mapped:
 - record-layout: every member offset of the board record (struct vdec_check_record, with the binding's cold record,
   the owner's transition record and the decode record embedded) and of the decode's answer in apps/vdec-check/host.py
   equals the image's DWARF, so the host decodes the bytes the image returns; and apps/vdec-check/fixture.h holds the
-  bytes of apps/jpeg/fixture.py.
+  bytes of apps/vdec-check/fixture.py.
 Three cases run the owner task without a break at its deadline waits, with each task notification index's pending
 count modeled: a give adds one to the owner's count at its index, a deadline wait returns at once (notified) when its
 index has a count and otherwise at its deadline (expired), and takes its index's count on its way out, and the
@@ -92,7 +92,7 @@ from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn.arm64_const import (UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP, UC_ARM64_REG_X0,
                                  UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X5)
-from harness import machine as harness_machine, flat_members, Image, hook_addresses, map_segments, save, skip_crumbs, TwoCores
+from harness import machine as harness_machine, flat_members, Image, hook_addresses, map_segments, save, skip_crumbs, TwoCores, halt_ceiling
 
 GATE_RUNS = [['--image', '{elf:ret-vdec}', '--output', '{output}']]
 UNIT = '/apps/os/video_decode.c'
@@ -346,7 +346,6 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
         'a733_clock_token_status': lambda m: ret(m, 0),       # A733_CLOCK_OK: the decoder's clock lease is held
         'board_live': lambda m: ret(m, 1),
         'os_stop_requested': lambda m: ret(m, state['requested']),
-        'os_cpu_return_failing': lambda m: ret(m, 0),
         'os_application_wake_task': lambda m: ret(m),
         'a733_rail_poll': lambda m: ret(m, 0),                  # A733_RAIL_READY: the decoder's DCDC2 token
         # The IOMMU owner's detach of masters 6 and 7: when it comes among the CCU writes, and its answer.
@@ -545,7 +544,7 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
     host = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(host)
     fspec = importlib.util.spec_from_file_location('jpeg_fixture', Path(__file__).resolve().parents[1] /
-                                                   'apps/jpeg/fixture.py')
+                                                   'apps/vdec-check/fixture.py')
     fixture = importlib.util.module_from_spec(fspec)
     fspec.loader.exec_module(fixture)
     jpeg, reference = fixture.nonconstant(), fixture.nonconstant_reference()
@@ -763,7 +762,7 @@ def row_wait_case(uc, image, layout, enums, state, put, get, ret, task_call, ccu
     pmic = shared + L['a733_native_usb']['pmic']
     domains = providers + L['board_provider']['domains']
     put(domains + L['a733_power_domains']['pmic'], pmic, 8)
-    # The owner's configured tick, as apps/board/main.c sets it (1000000 / configTICK_RATE_HZ): the row deadlines read it.
+    # The owner's configured tick, as apps/os/main.c sets it (1000000 / configTICK_RATE_HZ): the row deadlines read it.
     put(domains + L['a733_power_domains']['config'] + L['a733_power_service_config']['tick_us'], TICK_US)
     put(pmic + L['a733_pmic']['pmic_bus_ops'], PMIC_NOW, 8)  # its first member, now
     put(pmic + L['a733_pmic']['config'] + L['a733_pmic_config']['startup_deadline'], 0, 8)  # the provider started
@@ -848,7 +847,7 @@ def record_layout(image):
     except (TypeError, ValueError) as error:
         problems.append(f'host.py decode() output does not serialize as JSON: {error}')
     if not host.fixture_header_matches(Path(__file__).resolve().parents[1]):
-        problems.append('apps/vdec-check/fixture.h differs from apps/jpeg/fixture.py')
+        problems.append('apps/vdec-check/fixture.h differs from apps/vdec-check/fixture.py')
     return problems
 
 

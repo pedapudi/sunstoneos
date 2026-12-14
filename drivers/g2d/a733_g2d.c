@@ -14,7 +14,7 @@
  * GNU General Public License for more details.
  *
  */
-/* Bounded FreeRTOS RCQ adaptation; source pins: apps/g2d/sources.json. */
+/* Bounded FreeRTOS RCQ adaptation; source pins: drivers/g2d/sources.json. */
 #include "a733_g2d.h"
 #include "a733_range.h"
 #include "g2d_mixer_type.h"

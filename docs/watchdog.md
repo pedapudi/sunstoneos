@@ -37,7 +37,7 @@ in this order:
 
 The upper key is `0x16aa0000`. The transport reads back the lower words and
 requires mode/configuration/output to be `0xb1`, `1`, `2` before execution.
-The image's [EL3 admission](../apps/os/boot.patch) checks the same
+The image's [EL3 admission](../apps/os/boot.c) checks the same
 values and requires both ROM redirect flags inactive. It does not install a
 CPU redirect for watchdog recovery.
 
@@ -48,21 +48,23 @@ run's length (`--run-seconds`, or the time in the image's watchdog marker)
 plus one watchdog interval plus ten seconds.
 A transport failure ends requests to that instance.
 
-## The supervisor restarts WDT0; EL3 shortens it on a stop
+## The supervisor restarts WDT0; the EL3 stop records and parks
 
-The CPU0 supervisor calls `os_cpu_return_supervise()` on its existing
-20 ms pass. That function checks that the board is live (`bounded`: no fatal
-failure, the service window not passed) before calling
-`sunstone_watchdog_restart()`, which writes `0x14af` to WDT0 restart.
-A failure, a passed service window or a stalled supervisor ends these restarts.
-WDT0 then resets the board within the remaining interval.
+The CPU0 supervisor ([apps/os/main.c](../apps/os/main.c)) renews WDT0 on its
+20 ms pass, by writing `0x14af` to WDT0 restart, while the board is live (no
+fatal failure) and every listed service has made progress within its window
+(`board_resident_renew`). A failure, a silent service or a stalled supervisor
+ends these renewals, and WDT0 then resets the board within the remaining
+interval. A stop that the OS asks for renews while it is inside its bound and
+ends the OS itself (`os_stop_supervise`).
 
-Under the returning lifetime (EL3 lifetime word 3), the
-[EL3 stop patch](../apps/os/boot.patch) records `EL3_STOP`
-and the stop status/detail. If the mode still equals `0xb1`, it writes
-`0x16aa0001` to mode and `0x14af` to restart. Mode `0x01` selects 0.5 seconds.
-EL3 then parks with interrupts masked. Other watchdog modes are left unchanged;
-a stop without an armed watchdog can still retain the board indefinitely.
+When an OS contract was staged, the [EL3 stop](../apps/os/boot.c)
+(`a733_smp_stop`) records `EL3_STOP` and the stop status/detail in LAST. It
+never feeds or disarms WDT0: the watchdog armed before the OS owns the reset.
+The OS's own stop (status 6) of an admitted boot ends in its system reset with
+WDT0 disarmed; any other stop parks with interrupts masked until WDT0 resets
+the board, so a stop without an armed watchdog can retain the board
+indefinitely.
 
 ## RTC words retain progress and the first failure
 
@@ -82,11 +84,12 @@ The words occupy the RTC general-purpose region at `0x07090000`:
 
 Offset `0x108` is the FEL request flag and is never used for breadcrumbs.
 The boot core clears the record and tags the session on EL3 entry.
-EL1 progress calls use SVC `0x5c0d`; EL3 progress writes directly.
+EL1 progress calls use SVC `0x5c0d`; EL3 progress writes directly. The OS image
+compiles its EL1 progress calls out, so LAST holds its stop record.
 The last-stage word is shared across cores, so later progress can replace it.
 It is not a complete event trace.
 
-[apps/board/main.c](../apps/board/main.c) implements `board_fail_at()` and
+[apps/os/main.c](../apps/os/main.c) implements `board_fail_at()` and
 `board_fail_note()`. An atomic claim selects the first software failure before
 closing admission. SVC `0x5c0e` stores its group, source line or detail, caller
 and value in the RTC failure words. Later failures preserve that record.
@@ -94,7 +97,7 @@ and value in the RTC failure words. Later failures preserve that record.
 [ss_fail()](../apps/os/application.c) records its detail and return address
 through that group before ending the run.
 
-Under the same lifetime, the [vector patch](../apps/os/vectors.patch) also records an EL1/EL3
+Under the same lifetime, the [EL1 vectors](../apps/os/continue.S) also records an EL1/EL3
 fault or deliberate nonzero exit when no failure is present. A successful SMC
 records no fault. For software failures, bit 31 of the site word identifies a
 return address; the decoder symbolizes the preceding call instruction.
@@ -120,23 +123,22 @@ reset may destroy this RAM snapshot; RTC alone cannot reconstruct a full
 failure SVC `0x5c0e` in function-level models without exception vectors.
 That model support establishes no physical reset result.
 
-## A normal return requires RETURN_ROM and mode 0
+## A bench run returns through the stop, with WDT0 disarmed
 
-The [success terminal](../apps/os/return-terminal.patch) completes native
-retirement, disarms WDT0, reads its mode and records `RETURN_ROM` (`0x0503`)
-with that value. It parks if the enable bit remains set. A successful path
-returns through the reviewed CPU-local forced-FEL entry.
+A bench run no longer returns to the ROM with DRAM kept. The runner halts the OS
+once its application has finished, reads the result over USB0 and then sends
+`reboot usb`;
+the EL3 stop disarms WDT0, writes the FEL request to GP2 and resets the system
+([the bench ending](designs/failure-return.md#the-ending)). At FEL the host
+reads WDT0 mode, disarms it, reads mode again and captures the RTC words on the
+new ROM instance. The run is `returned` only when:
 
-Before reading DRAM, the host reads WDT0 mode, disarms it, reads mode again
-and captures the RTC words on the new ROM instance. Normal return requires:
-
-- The watchdog was disabled before the host's disarm.
+- The runner read the result over USB0 and its `reboot usb` stopped the board.
 - The breadcrumb tag matches this session.
-- The last stage is `RETURN_ROM`, with recorded mode 0.
+- The last stage is `EL3_STOP` on core 0 with the REBOOT_USB stop value, and
+  GP2 holds the FEL request (or the card gate's request record).
 
-Only then does the application-specific decoder inspect native results and
-restore saved RAM. A disabled watchdog without the matching success breadcrumb
-is an unresolved transition.
+DRAM is lost in every case; the result was read before the stop.
 
 If the enable bit was set on return, the transport records a watchdog reset
 and writes `watchdog-report.json`. Mode `0x01` identifies the EL3 shortening.
@@ -194,9 +196,7 @@ establishes no RAM-restoration proof. The fix remains on the unmerged
 The host-armed `0xb1` returning profile is distinct from the existing
 four-second `0x41` launcher contracts. The latter are written by
 [the SMP launcher](../platform/a733-smp/launch.c),
-[observer launcher](../platform/a733-smp-observe/launch.c),
-[storage launcher](../platform/a733-storage-launch/launch.c),
-[device launcher](../platform/a733-device-launch/launch.c) and
+[observer launcher](../platform/a733-smp-observe/launch.c) and
 [stage-2 loader](../boot/a733/stage2/loader.c).
 Their validators and [maintenance reload verifier](../platform/a733/maintenance_watchdog.c)
 require their own mode, configuration and output values. The returning image's

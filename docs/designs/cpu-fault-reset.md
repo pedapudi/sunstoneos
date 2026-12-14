@@ -40,7 +40,7 @@ previous boot's records over USB0.
 4. **Supervisor.** `board_resident_renew` in
    [apps/os/services.c](../../apps/os/services.c) refuses renewal when
    `a733_fault_pending` is nonzero. On a refusal or an expired service window,
-   the resident `supervise` task in [apps/board/main.c](../../apps/board/main.c)
+   the resident `supervise` task in [apps/os/main.c](../../apps/os/main.c)
    keeps its `board_fail` and Type-C revocation, then calls
    `a733_smp_exit_privileged(5, detail)`. Status 5 means that renewal
    stopped; the detail is one plus the index of the first expired or

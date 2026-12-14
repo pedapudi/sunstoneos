@@ -15,7 +15,7 @@ import json
 from pathlib import Path
 import struct
 from elftools.elf.elffile import ELFFile
-from harness import machine as harness_machine, Image, hook_addresses, refused, save, skip_crumbs, seal_lifetime, map_segments
+from harness import machine as harness_machine, Image, hook_addresses, refused, save, skip_crumbs, map_segments
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP
 
@@ -56,7 +56,7 @@ def run_image(path,output):
     for case in cases:
         u=harness_machine()
         map_segments(u, image.segments, extra=((SCRATCH, 0x20000),))
-        skip_crumbs(u,image);seal_lifetime(u,image)
+        skip_crumbs(u,image)
         def put(address,value,size=4):u.mem_write(address,int(value).to_bytes(size,'little'))
         def get(address,size=4):return int.from_bytes(u.mem_read(address,size),'little')
         def field(base,typ,name):return base+image.layouts[typ][name]
@@ -71,7 +71,6 @@ def run_image(path,output):
         board=image.address('board');session=field(board,'board_application','session')
         put(field(session,'a733_board_session','deadline_us'),60000000,8)
         put(field(session,'a733_board_session','epoch'),123,8);put(field(session,'a733_board_session','generation'),456,8)
-        put(field(board,'board_application','live_until'),60000000,8)
         put(prepared,1);put(field(grant,'ss_grant','devices'),16 if case=='granted-never-constructed' else 0)
         # The record that admission publishes (os_result_memory, apps/os/application.c), modeled in scratch memory.
         published,capacity=SCRATCH + 0x2000,64

@@ -87,7 +87,7 @@ The GPU/display application can therefore use USB0 programmed I/O while retainin
 the display mask `0x0100`. It does not enable USB DMA, install USB translations,
 or inspect USB micro-register faults. Initial exclusion and drain still cover
 every DMA master, and unexpected global bank faults retain the session.
-The [G2D fill/copy application](g2d.md) uses the same exclusion rule with its
+The [G2D fill/copy application](history/g2d-20261213.md) uses the same exclusion rule with its
 master-10 profile. Its fixed source, output and command mappings remain owned
 until whole-board power removal.
 
@@ -316,11 +316,9 @@ drain.
   failure's step, address and readback value. Faulted partial detach can leave
   reservations linked while peers hold the directory.
 
-The owner is the only IOMMU programmer in an OS image. The OS build refuses
-`SUNSTONE_A733_OS_USB_JPEG`, whose decoder still programs the banks through
-drivers/iommu/a733_iommu.c, until that decoder attaches through the owner. The
-two files also define one symbol, `a733_iommu_programmer`, so a link of both
-fails.
+The owner is the only IOMMU programmer in an OS image. drivers/iommu/a733_iommu.c,
+which the standalone images use, defines the same symbol, `a733_iommu_programmer`,
+so a link of both fails.
 
 Table memory comes from the caller through an allocation callback; the OS image
 supplies non-cacheable pages from the unified allocator. The owner never writes

@@ -150,10 +150,6 @@ static void interpreter(void *unused)
         wake_ssh();
     }
 }
-int os_python_task_privileged(void (*entry)(void *),void *ctx)
-{
-    return !ctx && entry==interpreter;
-}
 int os_python_configure(size_t heap,size_t stack,size_t ring,const struct ssh_fs *fs,void (*wake)(void))
 {
     if (!heap || !stack || !ring || !wake || service.enabled) return 0;

@@ -31,7 +31,7 @@ requesting proof that incoming packets have ceased. It cannot inherit the
 parser-first behavior merely by returning success from that proof callback:
 sensor shutdown may remove the frame ending that a later parser stop needs.
 The native callback refuses before the parser-stop write, leaving resources
-reserved. The [application](camera-application.md) already has a complete,
+reserved. The [application](history/camera-application-20261213.md) already has a complete,
 immutable copied frame at this point. Adding a parser-first completion state
 without a usable release operation would not improve that output.
 

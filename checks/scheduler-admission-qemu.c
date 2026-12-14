@@ -5,7 +5,10 @@
 #include <stdatomic.h>
 #include <string.h>
 
-enum { WORKERS = 145 };
+/* A model without the OS's growing storage admits as many tasks as its slots hold: the count it declares rounded up
+ * to a power of two. The workers, the control task and one idle task per core fill 256 slots exactly, above the old
+ * 128-entry ceiling, so one more task is refused. */
+enum { WORKERS = 256 - 1 - configNUMBER_OF_CORES };
 static StaticTask_t workers[WORKERS], control_state, extra_state;
 static StackType_t stacks[WORKERS][configMINIMAL_STACK_SIZE];
 static StackType_t control_stack[2048], extra_stack[configMINIMAL_STACK_SIZE];
@@ -69,7 +72,7 @@ static void control(void *unused)
     await_count(&started, WORKERS+1);
     configASSERT(xTaskNotifyGive(replacement) == pdPASS);
     await_count(&finished, WORKERS+1);
-    platform_puts("PASS task admission: 145 workers, overflow refusal, routed wake, migration and descriptor reuse\n");
+    platform_puts("PASS task admission: 247 workers, overflow refusal, routed wake, migration and descriptor reuse\n");
     platform_exit(0);
 }
 

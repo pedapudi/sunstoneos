@@ -230,11 +230,11 @@ static void case_basic(void)
     model_take(&p, &ra1);
     struct umem_buf p2;
     CHECK(umem_alloc(&ledger, &ra1, &p2) == UMEM_NO_SPACE, "pinned twice", 0, 0);
-    /* A device above its working limit is refused until the limit is raised. */
-    struct umem_request rhi = req(MIB, 7); rhi.device_mask = UMEM_DEV_NPU; rhi.flags = UMEM_AT; rhi.base = 0x100000000ull;
-    CHECK(umem_alloc(&ledger, &rhi, &p2) == UMEM_INVALID, "npu above its working limit", 0, 0);
-    CHECK(umem_device_limit_set(&ledger, 0, UINT64_C(1) << 40) == 0, "limit set", 0, 0);
-    CHECK(alloc_ready(rhi, &p2) == 0, "npu above 4 GiB after the limit rises", 0, 0);
+    /* A device is refused above its width: PCIe's is 4 GiB until a measurement raises it; the NPU's 40 bits cover all DRAM. */
+    struct umem_request rhi = req(MIB, 7); rhi.device_mask = UMEM_DEV_PCIE | UMEM_DEV_NPU; rhi.flags = UMEM_AT; rhi.base = 0x100000000ull;
+    CHECK(umem_alloc(&ledger, &rhi, &p2) == UMEM_INVALID, "pcie above its width", 0, 0);
+    CHECK(umem_device_limit_set(&ledger, 7, UINT64_C(1) << 36) == 0, "limit set", 0, 0);
+    CHECK(alloc_ready(rhi, &p2) == 0, "pcie and npu above 4 GiB once the limit rises", 0, 0);
     rhi.align = MIB; model_take(&p2, &rhi);
     /* Refusals change nothing. */
     uint64_t before = umem_free_bytes(&ledger);

@@ -2,7 +2,7 @@
 
 Status: **implemented**, **host-tested** in QEMU with a register model in place
 of the NPU. The runtime drives the OS NPU service and the
-[supervised NPU board image](npu-board.md); the specific board confirmations
+[supervised NPU board image](../history/npu-board-20261213.md); the specific board confirmations
 listed at the end are open. Section numbers refer to
 [docs/performance-architecture.md](../performance-architecture.md).
 

@@ -166,14 +166,14 @@ static void npu_open(struct npu *n, const struct ss_span *models, const struct s
         .tensor_bytes = vectors->bytes > sizeof npu_output ? (uint32_t)vectors->bytes : (uint32_t)sizeof npu_output};
     int opened;
     while ((opened = ss_npu_open(&declaration)) == 0) { ss_progress(); vTaskDelay(1); }
-    if (opened != 1) { out.worker[W_NPU].state = W_NOT_GRANTED; return; }
+    if (opened != 1) { out.worker[W_NPU].state = W_NOT_AVAILABLE; return; }
     const uint64_t begin = now();
     int registered;
     while ((registered = ss_npu_register_graph(pack + offset, (size_t)graph_bytes, &n->model)) == 0) {
         if (now() - begin > 10000000u) { fail(W_NPU, 4); return; }
         ss_progress(); vTaskDelay(1);
     }
-    if (registered == -1) { out.worker[W_NPU].state = W_NOT_GRANTED; return; }
+    if (registered == -1) { out.worker[W_NPU].state = W_NOT_AVAILABLE; return; }
     if (registered != 1) { fail(W_NPU, 5 | (uint32_t)ss_npu_register_refusal() << 8); return; }
     struct ss_npu_model model;
     int described;
@@ -276,8 +276,8 @@ static void hfp_event(struct hfp *h, const struct ss_classic_event *event, unsig
     struct hfp_totals *t = &out.hfp;
     struct row *r = row_at(at);
     switch (event->type) {
-    /* The gateway serves for the whole session (sunstone_classic.h): a connection that ends gives DISCONNECTED with
-     * restored SS_CLASSIC_RECONNECTING, then ENCRYPTED with the session's key (restored 1) and CONNECTED again. */
+    /* The gateway serves for as long as the OS runs (sunstone_classic.h): a connection that ends gives DISCONNECTED
+     * with restored SS_CLASSIC_RECONNECTING, then ENCRYPTED with the stored link key (restored 1) and CONNECTED again. */
     case SS_CLASSIC_ENCRYPTED:
         if (event->status || (event->restored && !t->outages)) fail(W_HFP, 4 | (uint32_t)event->status << 8);
         else if (!event->restored) ++t->encrypted;
@@ -508,10 +508,10 @@ static int dma_poll(struct dma *d, int start)
             t->copy_bytes = d->buffers.bytes;
             d->stage = start ? DMA_FILL : DMA_CLOSE;
         } else if (r < 0) {
-            /* No copy service: the OS does not own DMA0 in this session (apps/os/dma-open.c, os_dma_owned), so
+            /* No copy service: the OS does not own DMA0 in this boot (apps/os/dma-open.c, os_dma_owned), so
              * ss_dma_owner_stats finds no constructed service. */
             struct ss_dma_owner_stats stats;
-            if (!ss_dma_owner_stats(&stats)) { out.worker[W_DMA].state = W_NOT_GRANTED; d->stage = DMA_DONE; return 0; }
+            if (!ss_dma_owner_stats(&stats)) { out.worker[W_DMA].state = W_NOT_AVAILABLE; d->stage = DMA_DONE; return 0; }
         }
         break;
     case DMA_FILL: {
@@ -577,7 +577,7 @@ static void capture_open(uint32_t frames, uint32_t rate)
     if (!rate) { fail(W_CAPTURE, 4); return; }  /* the configuration names no capture rate */
     const struct ss_audio_format format = {rate, 1, 16, frames, frames};
     /* The open allocates the buffer and starts the I2S service; a board without the microphone path fails it. */
-    if (ss_capture_open(&format) != 1) out.worker[W_CAPTURE].state = W_NOT_GRANTED;
+    if (ss_capture_open(&format) != 1) out.worker[W_CAPTURE].state = W_NOT_AVAILABLE;
 }
 /* 1 while a capture is in flight. */
 static int capture_poll(struct capture *c, int start)
@@ -801,7 +801,7 @@ static void storage_main(void *unused)
     t->bytes_each = (uint32_t)STORAGE_BYTES;
     t->mounted = ss_storage_mounted();
     /* 2 writable; 1 read-only: the card has no partition the write fence can open (apps/os/sd_owner.c). */
-    if (t->mounted != 2) out.worker[W_STORAGE].state = W_NOT_GRANTED;
+    if (t->mounted != 2) out.worker[W_STORAGE].state = W_NOT_AVAILABLE;
     else {
         const int rc = ss_storage_files(1, STORAGE_BYTES);
         if (rc) out.worker[W_STORAGE] = (struct worker){W_FAILED, (uint32_t)-rc, now()};

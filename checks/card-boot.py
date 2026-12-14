@@ -26,7 +26,7 @@ CHECK_INPUTS = ['apps/os/card.py', 'tools/card-boot.py', 'tools/boot-slots.py', 
 GATE_RUNS = [[
     '--image', '{elf:card-profile}',
     '--link-check', '{build:card-profile}/os-image/sunstone-a733-os-hello/link-check.json',
-    '--second-image', '{elf:resident-stop}',
+    '--second-image', '{elf:os-all-services}',
     '--stage2', '{build:stage2}/a733-stage2.bin', '--stage2-elf', '{elf:stage2}',
     '--boot0', '{cache}/sources/board-boot/boot0_sdcard_orangepizero3w.fex', '--output', '{output}',
 ]]

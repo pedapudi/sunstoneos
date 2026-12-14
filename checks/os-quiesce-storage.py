@@ -42,7 +42,6 @@ static int requested, failing;
 int os_stop_requested(void){return requested;}
 /* The returning lifetime: the card closes at the stop (apps/os/sd_owner.c os_sd_closing). */
 static int os_sd_closing(void){return os_stop_requested();}
-int os_cpu_return_failing(void){return failing;}
 static unsigned notified;
 static void xTaskNotifyGive(void *p){assert(p);++notified;}
 static void platform_exit(unsigned status){(void)status;abort();}

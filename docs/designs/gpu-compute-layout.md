@@ -180,7 +180,7 @@ IEEE-754 across all 65,536 half-precision bit patterns.
 ## Static compiler measurements
 
 All ten compute shaders and both diagnostic bandwidth probes compile with zero
-spills and zero private scratch under `apps/gpu-program/compile.py` against
+spills and zero private scratch under `tools/gpu-program-compile.py` against
 both pristine Mesa `86c7176d` and the repository's SDK PCO overlay
 (`sdk/mesa/pco-*.patch`). Every overlay compute shader fits inside the 8 KiB
 L0 USC instruction cache (`hotB <= 3,786 B`).

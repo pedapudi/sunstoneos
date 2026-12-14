@@ -139,7 +139,7 @@ enum { SS_G2D_CSC_BT601_LIMITED = 1, SS_G2D_CSC_BT601_FULL = 2, SS_G2D_CSC_BT709
  * - Fill writes color (ARGB, 32 bits) to the w by h rectangle at dx, dy of an ARGB8888 output; source, sx and sy are
  *   zero.
  * - Blit copies the w by h rectangle at sx, sy of the source to dx, dy of the output, converting from the source's
- *   format to the output's (the native builder's copy, docs/g2d.md). The source and the output have the same width,
+ *   format to the output's (the native builder's copy, docs/history/g2d-20261213.md). The source and the output have the same width,
  *   height and stride; they may name the same memory. color is zero. The engine reads the source through a read-only
  *   mapping. A source pixel whose alpha byte is 0 is written as 0x00000000: use a blit where alpha is coverage. What a
  *   conversion writes to an X byte (formats 4 to 7) is not yet established on the board.
@@ -205,8 +205,8 @@ _Static_assert(sizeof(struct ss_g2d_done) == 248 && offsetof(struct ss_g2d_done,
                "apps/g2d-check/host.py decodes this layout");
 /* Run one operation on the open engine and wait for its completion interrupt; done receives the record. */
 int ss_g2d_run(const struct ss_g2d_job *job, struct ss_g2d_done *done);
-/* Absolute system-counter microseconds. Zero uses the application's run
- * deadline. Without a run deadline, supply a finite deadline. */
+/* Absolute system-counter microseconds. Zero asks for no deadline of the job's own: the job runs until it completes or a stop ends the OS run (the run has
+ * no time bound). */
 int ss_g2d_run_until(const struct ss_g2d_job *,struct ss_g2d_done *,uint64_t deadline_us);
 /* Power, clock and reset the engine (the vendor's g2d_open order) and read its identity. */
 int ss_g2d_open(struct ss_g2d_info *info);

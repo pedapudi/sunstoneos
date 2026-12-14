@@ -132,10 +132,9 @@ need external recovery. This covers a poll after the transfer deadline, a failed
 register access, and a detected controller error such as an RX overflow from a
 slow channel or an invalid SS. After a detected error the register access
 itself succeeded, but the platform binding has already retained the register
-lock, so no further register write follows. The [SPI3 DMA application](spi-application.md)
-uses an authenticated command and a 4096-byte response; both DMA channels must
-drain before copied output is published. Multi-lane transfers have no current
-application consumer. [Storage applicability](../apps/spi/qualification.md)
+lock, so no further register write follows. No image runs the SPI driver now:
+the SPI3 command-response application was deleted on 2026-12-13, and no OS
+service owns SPI. [Storage applicability](spi-storage-applicability.md)
 requires an identified board connection before a media protocol is selected.
 
 ## Sources and focused evidence
@@ -177,9 +176,8 @@ transactions. Qualification needs a connected peer, all supported wire formats,
 error recovery, shared-pin conflicts and concurrent workloads. Boot storage must
 remain protected.
 
-The [supervised SPI3 application](spi-application.md) also implements deferred
-interrupt completion for one FIFO-sized WRITE_READ request; polling remains
-available. An application that uses DMA or dual transfers, a route with IO2/IO3
+Deferred interrupt completion for one FIFO-sized WRITE_READ request was
+implemented in the deleted SPI3 application; polling remains available. An application that uses DMA or dual transfers, a route with IO2/IO3
 pins for quad transfers, interrupt completion for DMA transfers, wider DMA
 bursts, broader interrupt-driven scheduling, calibrated high rates, slave
 operation, three-wire and bit-aligned transfers, SPI1 DBI operation, power

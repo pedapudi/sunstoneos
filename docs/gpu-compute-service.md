@@ -114,8 +114,8 @@ for this bounded operation; no retry is implied.
 
 Cleanup acknowledges firmware context disposal. Compute backing, VM mappings
 and pool allocations remain retained after ordinary CLOSE. Explicit disposal
-and reconstruction require the [standalone lifecycle profile](gpu-render.md#standalone-sessions-can-dispose-and-reconstruct-child-resources).
-Native graphics owners use the [ordered render cleanup](gpu-render.md#healthy-close-cleans-firmware-objects-before-stopping)
+and reconstruction require the [standalone lifecycle profile](history/gpu-render-20261213.md#standalone-sessions-can-dispose-and-reconstruct-child-resources).
+Native graphics owners use the [ordered render cleanup](history/gpu-render-20261213.md#healthy-close-cleans-firmware-objects-before-stopping)
 for render contexts, render-target datasets and free lists. An unexpected multicore observation also requires per-core
 context state and command support; the documented A733 GPU is MC1. Power OFF
 alone does not prove that outstanding memory transactions have drained.
@@ -175,7 +175,7 @@ initialized client-ring wrap mask. All seven pass under
 Firmware returns and GPU output are modeled; this does not qualify physical
 cleanup, cache visibility, memory draining or allocation reclamation.
 
-The [native application](gpu-application.md) builds a compute mode with the
+The [native application](history/gpu-application-20261213.md) builds a compute mode with the
 actual reserved-memory and power providers. Physical qualification requires qualified
 independent recovery, native power/register/interrupt service binding, reserved
 CPU/GPU mappings, physical confirmation of the observed MC1 mode, and matching

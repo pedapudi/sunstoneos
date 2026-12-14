@@ -14,7 +14,6 @@ import sys
 
 from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
 from elftools.elf.elffile import ELFFile
-from elftools.dwarf.dwarf_expr import DWARFExprParser
 from unicorn import UC_HOOK_MEM_INVALID, UC_HOOK_MEM_WRITE, UC_MEM_READ_UNMAPPED, UC_MEM_WRITE_UNMAPPED
 from unicorn.arm64_const import UC_ARM64_REG_LR, UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_X0
 
@@ -32,9 +31,9 @@ CHECK_INPUTS = ['apps/os/large.c', 'apps/os/owner-memory.h', 'kernel/umem/umem.c
                 'arch/aarch64/device_memory.c', 'include/umem.h', 'include/umem_policy.h',
                 'include/os_memory_tables.h', 'docs/designs/unified-memory.md']
 
-CASES = ('owner-nc-allocation', 'private-l2-policy', 'chunk-in-use', 'maintenance-refusal',
+CASES = ('owner-nc-allocation', 'chunk-in-use', 'maintenance-refusal',
          'nc-to-wb', 'omit-cache', 'omit-tlbi', 'out-of-map', 'pinned-reservations',
-         'coalesced-root-refusal', 'omit-table-clean')
+         'omit-table-clean')
 
 BLOCK = 0x200000
 GIB = 0x40000000
@@ -48,14 +47,6 @@ SCRATCH, STACK, RETURN = 0x47d00000, 0x47e00000, 0x47fff000
 
 def reg(name):
     return UC_ARM64_REG_X0 + int(name[1:])
-
-
-def free_upper_slot(image):
-    """First whole gigabyte after any linked application image."""
-    if image.symbols.get('__app_image_end', set()) - {0}:
-        end = image.address('__app_image_end')
-        return max(2 * GIB, (end + GIB - 1) & ~(GIB - 1))
-    return 2 * GIB
 
 
 class Model:
@@ -390,21 +381,6 @@ class Model:
             self.u.mem_write(request + self.field('umem_request', name), value.to_bytes(width, 'little'))
         return signed(self.call('umem_alloc', self.ledger, request, result)), result
 
-    def add_private(self):
-        # This fixture starts with an already-published application root and
-        # L2 copy; the application-builder publication has its own cases.
-        root, l2, table = 0x47000000, 0x47001000, 0x47002000
-        self.u.mem_write(root, bytes(self.u.mem_read(self.root, 4096)))
-        self.u.mem_write(l2, bytes(self.u.mem_read(self.slot1, 4096)))
-        self.write_words(root + 8, [l2 | 3])
-        self.u.mem_write(table, bytes(24))
-        self.write_words(table + self.field('umem_policy_table', 'l2'), [l2])
-        self.write_words(table + self.field('umem_policy_table', 'base'), [GIB])
-        self.call('umem_policy_add_table', self.policy, table)
-        self.roots.append(root)
-        self.table_region(root, root + 4096)
-        self.table_region(l2, l2 + 4096)
-
     def policy_byte(self, chunk):
         pointer = self.read(self.ledger + self.field('umem', 'chunk_policy'))
         base = self.read(self.ledger + self.field('umem', 'chunk_base'))
@@ -459,13 +435,6 @@ def run_case(name, image):
         result = check_conversion(model, 1)
         result['first_aligned_free_chunk_preserved'] = True
         return result
-    if name == 'private-l2-policy':
-        model.bootstrap()
-        model.add_private()
-        model.call('os_owner_memory_below', 4096, BLOCK, 1, 1 << 32)
-        result = check_conversion(model, 1)
-        assert result['table_entries'] == 2
-        return result
     if name == 'chunk-in-use':
         live = model.bootstrap()
         before = bytes(model.u.mem_read(model.slot1, 4096))
@@ -514,27 +483,6 @@ def run_case(name, image):
         assert all(not state['events'] and not state['cleaned'] for state in model.conversions)
         assert model.operations == operations
         return dict(refused_chunks=2, cache_and_table_operations=0)
-    if name == 'coalesced-root-refusal':
-        model.bootstrap()
-        chunk = free_upper_slot(image)
-        root = 0x47000000
-        model.u.mem_write(root, bytes(model.u.mem_read(model.root, 4096)))
-        descriptor = root + (chunk // GIB) * 8
-        coalesced = chunk | KERNEL_FLAGS | (1 << 6)
-        model.write_words(descriptor, [coalesced])
-        model.roots.append(root)
-        space = image.address('space', unit='apps/os/large.c')
-        model.write_words(space + model.field('app_space', 'root'), [root])
-        admitted, width = image.admitted_storage
-        model.u.mem_write(admitted, (1).to_bytes(width, 'little'))
-        operations = model.operations.copy()
-        free_before = model.read(model.ledger + model.field('umem', 'free_bytes'))
-        result, _ = model.request(chunk, 1)
-        assert result == -6 and not model.conversions and model.operations == operations
-        assert model.policy_byte(chunk) == 0
-        assert model.read(model.ledger + model.field('umem', 'free_bytes')) == free_before
-        assert model.read(descriptor) == coalesced
-        return dict(status=result, cache_and_table_operations=0, unchanged_policy=0)
     assert name == 'pinned-reservations'
     # Data already in memory that a pinned reservation covers: 8 MiB at 0x4a000000. The reservation must keep it.
     samples = []
@@ -571,32 +519,6 @@ def structure_sizes(path, names):
     return sizes
 
 
-def variable_storage(path, unit_suffix, name):
-    """Resolve an optimized scalar's storage, including a one-byte Boolean."""
-    found = set()
-    with path.open('rb') as stream:
-        elf = ELFFile(stream)
-        dwarf = elf.get_dwarf_info()
-        parser = DWARFExprParser(dwarf.structs)
-        for unit in dwarf.iter_CUs():
-            if not unit.get_top_DIE().attributes['DW_AT_name'].value.decode().endswith(unit_suffix):
-                continue
-            for die in unit.iter_DIEs():
-                label, location = die.attributes.get('DW_AT_name'), die.attributes.get('DW_AT_location')
-                if die.tag != 'DW_TAG_variable' or label is None or label.value.decode() != name or location is None:
-                    continue
-                assert location.form == 'DW_FORM_exprloc'
-                ops = parser.parse_expr(location.value)
-                assert ops and ops[0].op_name in ('DW_OP_addr', 'DW_OP_addrx')
-                address = ops[0].args[0] if ops[0].op_name == 'DW_OP_addr' else dwarf.get_addr(unit, ops[0].args[0])
-                objects = [symbol for symbol in elf.get_section_by_name('.symtab').iter_symbols()
-                           if symbol.name == name and symbol['st_value'] == address and symbol['st_info']['type'] == 'STT_OBJECT']
-                assert len(objects) == 1 and 1 <= objects[0]['st_size'] <= 8
-                found.add((address, int(objects[0]['st_size'])))
-    assert len(found) == 1, (unit_suffix, name, found)
-    return found.pop()
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--image', type=Path, required=True)
@@ -609,7 +531,6 @@ def main():
         'umem_el1_map', 'umem_policy_table', 'app_space'))
     image.tcr = a733_tcr.for_image(args.image)
     image.sizes = structure_sizes(args.image, ('umem_policy_table', 'umem_cell'))
-    image.admitted_storage = variable_storage(args.image, 'apps/os/large.c', 'admitted')
     selected = args.case or tuple(name for name in CASES if name != 'omit-table-clean' or not image.tcr & 0xf00)
     cases = {name: run_case(name, image) for name in selected}
     assert hashlib.sha256(args.image.read_bytes()).hexdigest() == image_sha256, 'image changed during the check'

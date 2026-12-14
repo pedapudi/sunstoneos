@@ -242,7 +242,7 @@ those IDs; `tools/usb-access.py discover()` tells the two apart by device
 revision: `02b3` is the ROM's FEL service and `0100` the OS.
 
 Requests are the 16-byte `ss_host_request` and replies the 64-byte
-`ss_host_frame` header with its payload (`include/sunstone_session.h`).
+`ss_host_frame` header with its payload (`include/sunstone_host.h`).
 Operations below `0x80`, other than the OS reports 5 to 8, belong to the
 application (`ss_host_recv`, `ss_host_send`); the OS owns `0x80` and up. The OS
 replies from its own frame, so an application reply in flight never shares a

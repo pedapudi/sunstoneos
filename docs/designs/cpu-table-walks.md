@@ -133,7 +133,7 @@ The remaining writer audit covers these paths:
 | `platform/a733/platform.c`, `include/a733_memory_boot.h` | Cold EL1 stores, pre/post `DC CIVAC` and `DSB SY` before TTBR0 and TLBI |
 | `platform/a733/cpu_continue.c` | Separate Normal-NC profile; cold table stores followed by `DSB SY` |
 | `boot/a733/native-ns-publication.S`, `platform/a733-smp-supervised/publication.S` | Inactive temporary EL3 tables, clean and `DSB SY` before TTBR0, TLBI and completion barriers; EL3 walks remain uncached |
-| `apps/sd-read-probe/region.c`, `apps/sd-backup-probe/region.c` | Cacheable inactive application tables; code publication and space switch both complete `DSB ISH`; local TLBI completes before execution |
+| `apps/sd-backup-probe/region.c` | Cacheable inactive application tables; code publication and space switch both complete `DSB ISH`; local TLBI completes before execution |
 | `apps/os/large_load.c`, `boot/a733/stage2/loader.c` | Payload stores only; neither writes CPU translation tables |
 
 Cold builders retain their MMU-off store contract. Their descriptors already

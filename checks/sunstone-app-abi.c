@@ -5,7 +5,7 @@
  * with the payload capacity of the OS's fixed result record. No stop is
  * requested. */
 #include "sunstone_app.h"
-#include "sunstone_session.h"
+#include "sunstone_host.h"
 #include "sunstone_storage.h"
 #include <stdio.h>
 #include <stdlib.h>

@@ -11,14 +11,46 @@ image area is qualified on the board for card boot and for applications
 that acquire memory from the ledger
 ([application memory design](designs/application-memory-layout.md#application-image-area)).
 
+## In the OS image the application and the OS are one trust domain
+
+Every task of the OS image, the application's and the OS's, runs at EL1 in the
+kernel's one translation table (`apps/os/start.c`,
+`board_application_task_privileged`). There is no per-application table, no
+TTBR0 switch at a task switch and no ASID. An application task reads and writes
+OS data as OS code does, and calls FreeRTOS and the OS directly, with no
+supervisor call. A fault in an application task is a fault of the OS. A task
+tag (`include/os_space.h`) still marks the application's tasks, for placement
+only: the kernel runs a tagged task below the service tasks on a service core,
+and gives a task created without an affinity the application's cores.
+
+The map keeps the protections that catch bugs, and one that protects data
+from the hardware:
+
+- Text is read-only and executable; read-only data is read-only and
+  execute-never; data, BSS, heap and every ledger extent are execute-never.
+  No entry is both writable and executable (`checks/kernel-xn.py`).
+- Every task stack the OS allocates has an unmapped guard page below it
+  (`os_guarded_task_stack`, `os_large_application_stacks` in
+  `apps/os/large.c`), so an overflow faults at the guard instead of writing the
+  memory below.
+- Write-back memory that the GPU writes is read-only to the CPU
+  (`apps/os/large.c`, `space_map`). A CPU store would leave a dirty line whose
+  later eviction writes over the GPU's output; the cache, not the trust model,
+  makes this a rule. The ledger zeroes the extent and then clears the write
+  permission of each 2 MiB block in every kernel table that maps it
+  (`umem_policy_protect`). A permission-only change needs no break-before-make
+  (Arm ARM D8.16.1); one `TLBI VAAE1IS` per block removes the old permission.
+  The GPU's completion uses `DC CIVAC`, which needs read permission only.
+  Non-cacheable memory has no lines, so the CPU and the GPU may both write it.
+
 ## EL1 maps 12,174 MiB of DRAM when the decode check passes
 
-FreeRTOS tasks start at EL0 unless the image selects EL1, and EL0 tasks call
-kernel functions directly. Kernel data, stacks and heap therefore stay
-readable and writable at EL0. MMIO and the extended device pools are
-privileged. The local layout's pools lie inside EL0 read-write data blocks.
-The application image area and memory granted through the ledger have the
-EL0 access described in their mappings.
+The EL0 column gives each descriptor's EL0 permission. It matters to the
+cached diagnostic images, whose FreeRTOS tasks start at EL0 unless the image
+selects EL1 and call kernel functions directly; no OS image task runs at EL0.
+Kernel data, stacks and heap therefore stay readable and writable at EL0. MMIO
+and the extended device pools are privileged. The local layout's pools lie
+inside EL0 read-write data blocks.
 
 | Physical range | Use | EL1 descriptor | EL0 access |
 | --- | --- | --- | --- |
@@ -33,7 +65,7 @@ EL0 access described in their mappings.
 | `0x7800_0000`–`0x7900_0000` | extended: pool `uncached`; local: no owner | extended: 8 blocks, Normal non-cacheable, XN; local: 8 blocks, WB, XN | none |
 | `0x7900_0000`–`0x8000_0000` | no owner | invalid | none |
 | Application span from `0x8000_0000` | application text, read-only data, data and BSS | 2 MiB blocks, WB, permissions below | permissions below |
-| Remaining upper DRAM through `0x3_4000_0000` | ledger-managed memory | 1 GiB blocks, or 2 MiB blocks in a slot partially occupied by the application, WB, XN | granted by the ledger |
+| Remaining upper DRAM through `0x3_4000_0000` | ledger-managed memory | 2 MiB blocks (the ledger splits each slot's 1 GiB block for its policy and permission changes), WB, XN | none |
 
 WB means Normal write-back write-allocate, inner shareable. XN means
 execute-never at both EL0 and EL1 (UXN and PXN set). Every writable entry is
@@ -81,8 +113,7 @@ nothing there (`apps/os/link.patch`). Text, read-only data and
 data therefore each remain level-2 block entries: the first 128 MiB of DRAM is
 still 63 valid blocks and no level-3 table, so the TLB reach does not change.
 EL3 keeps its read-write entry for the block, because it writes the boot
-record (`os_boot`, `apps/os/admission.c`) with translation off. Application spaces copy these entries below
-`0x4800_0000` unchanged, so an application sees the same permissions.
+record (`os_boot`, `apps/os/admission.c`) with translation off.
 
 The build identity is read-only data, so in the OS image it lies in this
 block. The EL3 launcher (`platform/a733-smp-supervised/launch.c`), the
@@ -119,7 +150,7 @@ end rounded to a 2 MiB boundary. The ELF program headers give the loaders
 the file-backed bytes and the full memory spans. FEL and the card's stage-2
 loader address these bytes below 4 GiB.
 
-| Linked span | EL1 and EL0 access |
+| Linked span | Access |
 | --- | --- |
 | Text | read-only and executable |
 | Read-only data | read-only and execute-never |
@@ -128,11 +159,8 @@ loader address these bytes below 4 GiB.
 The boot table builder splits the 1 GiB entries that contain the image
 into 2 MiB blocks. The loader's address range admits two such slots, so
 the build reserves two 4 KiB level-2 tables. The ledger adopts the tables
-and reserves the image span as one kernel extent. Every task space keeps
-these descriptors. Service tasks can update FreeRTOS task records in the
-application's BSS, and the boot-time hooks can execute its text at EL1.
-Running the constructors and init hook at EL0 before setting PXN on
-application text remains open.
+and reserves the image span as one kernel extent. The application's tasks,
+constructors and init hook run its text at EL1, as the OS runs its own.
 
 ## The DRAM decode check gates every entry above the boot image
 
@@ -152,8 +180,8 @@ access through the resulting map.
 When the check returns 0, the builder leaves those upper entries invalid.
 An image with an application span requires those entries and returns a
 preparation failure if they are unavailable. Cached diagnostic images
-that link the weak check retain their lower map. The application tables
-enter the checksum that every core verifies before using the shared map.
+that link the weak check retain their lower map. The application image
+tables enter the checksum that every core verifies before using the shared map.
 
 ## The GPU output region is read-only at EL0 and EL1 in the GPU linear OS image
 
@@ -221,57 +249,13 @@ are deleted, the golden entry changes with it.
 
 ## What the map does not protect
 
-- Kernel data, kernel stacks and FreeRTOS lock words are writable at EL0. An
-  EL0 task can corrupt a pool ledger or hang every core through them.
-  Separating them needs an EL1-only data region (the last section).
+- Nothing separates the application from the OS in the OS image (the first
+  section): an application bug can corrupt any OS state.
+- In the cached diagnostic images, kernel data, kernel stacks and FreeRTOS
+  lock words are writable at EL0.
 - Read-only data of images other than the OS shares the executable text
-  block. Guard pages and isolated kernel structures need level-3 tables or a
-  privileged data block (next section).
+  block.
 - Admitted NPU models stay writable. A read-only model mapping would change
   the tables after preparation, which needs a mapping generation counter.
 - `SCTLR_EL1.WXN` is not set. The golden comparison already refuses any
   writable executable entry.
-
-## Backlog: kernel and driver data are reachable from EL0
-
-Kernel data, driver state, the device pools of the local layout and the application regions all lie in read-write data
-blocks that EL0 can use (see the table above), and the SD0 controller registers are protected only by the native adapter's
-software filter, which an EL0 task can bypass by writing the registers itself where a mapping exists. Today an EL0
-application can therefore reach the runner-admitted bounds object of the storage-write service, the private copy of its
-blob, the DMA descriptors and the flush buffer, and any driver structure. The bounded-write design does not depend on this
-protection: it copies the blob once and re-hashes it on every use, which detects a change but cannot prevent one made in the
-microseconds between the check and the use (docs/sd-card.md). Closing the gap is wider than the storage work:
-kernel and driver data, stacks of privileged tasks and controller state must be mapped EL1-only, with the shared exceptions
-(the `ss_*` call tables, application regions) mapped explicitly, so that no EL0 application can reach another owner's state.
-
-## Next isolation step: EL1-only owner data (deferred until it measures as free)
-
-EL0 tasks call kernel functions directly ([app ABI](designs/app-abi.md)): the
-FreeRTOS API runs at EL0, with only the interrupt mask taken by a supervisor
-call, and updates task control blocks and lists in kernel BSS; the `ss_*` calls
-in `apps/os` store into kernel records; the C library runs at EL0. Kernel
-data cannot therefore be EL1-only as a whole, and kernel text cannot be
-execute-never at EL0, without a trap on every call. A trap per call is a call
-gate, which the performance rule excludes.
-
-The step that fits the direct-call model splits the image by ownership instead
-of by section kind:
-
-| Class | Mapping | Contents, from the recognition image (bytes of text and of BSS) |
-| --- | --- | --- |
-| Shared surface | text read-only and executable at EL0 and EL1; data read-write at EL0 | the application (mimus and its recognizer: 139,000 of text, 814,000 of BSS), FreeRTOS (46,000 and 35,000), the `ss_*` calls and records of `apps/os` (part of 114,000 and 279,000, including `ss_result_record`), newlib, libgcc and libstdc++ (66,000), the run-time support (20,000 and 7,000), the stacks of EL0 tasks, the task control blocks of every task an EL0 task can wake, the NPU and host rings |
-| EL1 owners | text executable at EL1 only (UXN); data, BSS and stacks with no EL0 access | drivers (531,000 of text, 37,000 of BSS), the platform code (43,000), the radio stacks (214,000 of text; the 262,000-byte network buffers), the USB stack (60,000 and 9,000), the memory ledger and table code in `kernel` (35,000), the owner tasks' stacks and state (`a733_cpu_el1_stacks`, the owner, thermal and terminal stacks), pool ledgers, the Wi-Fi credential and the storage-write bounds |
-
-Objects would be placed by compilation unit, with section attributes for the
-exceptions (an owner's task control block that an EL0 task wakes stays shared).
-A misplaced object faults at EL0 with its address; the QEMU OS boot catches
-most of those before a board run.
-
-The cost is the measurement that decides the step. The split needs level-3
-pages, or 64 KiB contiguous-hint runs, over `0x4100_0000`–`0x4200_0000`
-instead of eight level-2 blocks, so the measurement is the TLB entries the
-recognition workload uses and its recognition time with 4 KiB pages and with
-contiguous runs, against the blocks. The step goes ahead only if both show no
-measurable change. Trapping the interrupt-mask supervisor call into an EL1
-critical section is rejected: it is a call gate and still leaves EL0 touching
-kernel data outside the critical section.

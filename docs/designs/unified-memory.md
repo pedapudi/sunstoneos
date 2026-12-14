@@ -38,7 +38,7 @@ Each row gives the value, where the code sets it, the reason the code or its doc
 | C20 | Heap | the heap grows from the ledger beyond its linked 1 MiB | `heap_base` in `tools/memory_layout.py` | "not a limit" per the layout design | Software |
 | C21 | Table arena | 16 pages (64 KiB) | [large-app-regions.md](large-app-regions.md), "Page tables and TLB reach" | Sized for 13 pages per space | Software |
 | C22 | Runner reach and boot-slot load | FEL addresses below 4 GiB; slots load below `0x4700_0000` | `runner_dram`, `boot_slot_load` in `tools/memory_layout.py` | The FEL request record has 32-bit address and length (sunxi-tools `b92f4ed3`) | Hardware for the host runner only. It does not bound run-time memory |
-| C23 | SD loader buffers | three 128 KiB buffers below 4 GiB | `apps/os/large_sd.c` | "no board result shows a transfer into memory above 4 GiB" | Software; the controller descriptor holds the address shifted right by 2, which would reach 2^34 |
+| C23 | SD loader buffers | three 128 KiB buffers and the descriptor pool below 2^34 | `apps/os/large_sd.c` | The controller descriptor holds the address shifted right by 2 in 32 bits | Hardware; reads into buffers above 4 GiB pass on the board ("Each device has one measured width") |
 | C24 | CPU translation | 4 KiB granule, 39-bit input range, 64-byte cache line | `A733_CPU_COHERENCE_TCR` in `include/a733_cpu_coherence.h`; `aarch64_cache_stride_from_ctr()` | 512 GiB covers 12 GiB | Hardware (Arm ARM D8; `CTR_EL0`) |
 
 ### NPU
@@ -75,7 +75,7 @@ Each row gives the value, where the code sets it, the reason the code or its doc
 
 | # | Bound | Value | Set in | Stated reason | Kind and source |
 | --- | --- | --- | --- | --- | --- |
-| D1 | DMA0 address width | data below 2^35; descriptors below `0xffff_f800` | `A733_DMA0_DATA_LIMIT`, `A733_DMA0_DESCRIPTOR_LIMIT` in `include/dma_address_width.h` | Descriptor parameter bits 11-13 and 15-17 carry address bits 34:32; the link word ends a chain at `0xffff_f800` | Hardware (A733 manual and vendor `sunxi-dma.c`); the high-address encoding is unverified on the board |
+| D1 | DMA0 address width | data below 2^35; descriptors below `0xffff_f800` | `A733_DMA0_DATA_LIMIT`, `A733_DMA0_DESCRIPTOR_LIMIT` in `include/dma_address_width.h` | Descriptor parameter bits 11-13 and 15-17 carry address bits 34:32; the link word ends a chain at `0xffff_f800` | Hardware (A733 manual and vendor `sunxi-dma.c`); data above 4 GiB passes on the board ("Each device has one measured width") |
 | D2 | DMA0 job shape | 25-bit byte count per segment and six-bit request ID per direction. Callers declare RAM windows and FIFO routes. | `A733_DMA_MAX_SEGMENTS`, `A733_DMA_MAX_SEGMENT_BYTES`, `A733_DMA_MAX_REQUEST` in `include/a733_dma.h`; `include/dma_memory.h` | Descriptor fields and admitted caller tables | Hardware and declaration |
 | D3 | IOMMU geometry | two banks, one directory each (4,096 entries, 16 KiB), 1,024-entry leaf tables, 4 KiB pages only, IOVA 34 bits, physical bits 33:32 in entry bits 9:8 | `drivers/iommu/a733_iommu.c`; `A733_IOMMU_PHYSICAL_LIMIT` in `include/dma_address_width.h` | Vendor `sunxi-iommu-pgtable.c`, `sunxi-iommu-v2.c`; A733 manual p. 406 (two banks, 16 GiB address spaces) | Hardware |
 | D4 | Offline IOMMU tables | One 16 KiB directory and a 4 KiB leaf per distinct 4 MiB window. | `a733_iommu_table_bytes` in `include/a733_iommu.h` | Allwinner v2 page tables for the admitted spans | Hardware and declaration |
@@ -90,10 +90,10 @@ Each row gives the value, where the code sets it, the reason the code or its doc
 
 The inventory lists 24 CPU and boot rows, 11 NPU rows, 9 GPU rows and 10 DMA and IOMMU rows, 54 in all.
 
-- **Hardware facts or hardware-derived, 14:** C9, C12, C19, C22, C24, N4, N8, G7, G8, G9, D1, D3, D7 and D9.
+- **Hardware facts or hardware-derived, 15:** C9, C12, C19, C22, C23, C24, N4, N8, G7, G8, G9, D1, D3, D7 and D9.
 - **Hardware facts not yet known, 2:** C11 and D8. The open questions below turn them into measurements.
 - **A hardware bound mixed with a software choice, 6:** C17, N2, N5, N6, G1 and D5.
-- **Software choices, 32:** the remaining rows.
+- **Software choices, 31:** the remaining rows.
 
 ## The allocator
 
@@ -258,24 +258,28 @@ Display, G2D, the deinterlacer, the video decoders and encoder, the camera and t
 
 DMA0 addresses memory directly. Its descriptor builder takes the physical extents of the buffers and the descriptor memory, which the ledger places below `0xffff_f800`. Segment count and segment length derive from the descriptor memory and the controller's measured limits instead of the constants 64 and 1 MiB.
 
-The USB host, PCIe and SD paths keep the width rules of D7, D8 and C23 until their measurements pass; their buffers carry `phys_max` 4 GiB in the request.
+The USB host and PCIe paths keep the width rules of D7 and D8 until their measurements run; their buffers carry `phys_max` 4 GiB in the request. The SD buffers carry 2^34 (C23).
 
 ### Each device has one measured width
 
-One table replaces the scattered width constants. Each row has a device, the physical width with its source, a flag that says whether the board has run a transfer above 4 GiB, and the page sizes. The allocator computes a request's `phys_max` as the minimum over the devices in the request's device mask. A row that no board run has confirmed above 4 GiB carries 4 GiB as its working limit, and its source width as the hardware limit; a confirming run raises the working limit to the source width. DRAM ends at `0x3_4000_0000`, below 2^34, so every device whose width is at least 34 bits (GPU, NPU, IOMMU masters, DMA0, crypto) is unrestricted by width once confirmed.
+One table replaces the scattered width constants: `device_width` in `kernel/umem/umem.c`. Each device starts at the physical width of its hardware source, and the allocator computes a request's `phys_max` as the minimum over the devices in the request's device mask. DRAM ends at `0x3_4000_0000`, below 2^34, so a device whose width is at least 34 bits is unrestricted by width. A board run that places a device's memory above 4 GiB and gets a different result from the reference lowers that device's row to the measured value, with the run ID, and changes nothing else. A host check may narrow a row for its own ledger with `umem_device_limit_set`.
 
-| Device | Source width | Working limit today |
-| --- | --- | --- |
-| NPU | 2^40 | 4 GiB |
-| GPU data | 2^36 | 4 GiB |
-| GPU firmware objects | 2^36 | 4 GiB |
-| IOMMU masters | 2^34 | 4 GiB |
-| DMA0 data | 2^35 | 4 GiB |
-| DMA0 descriptors | `0xffff_f800` | `0xffff_f800` |
-| Crypto engine | 2^40 | 4 GiB |
-| xHCI | 2^34 if AC64, else 4 GiB | 4 GiB |
-| PCIe endpoint DMA | unpublished | 4 GiB |
-| SD DMA | unpublished | 4 GiB |
+The board runs use test images built with `SUNSTONE_UMEM_TEST_WINDOW=BASE:END` (`cmake/sunstone-os-core.cmake`). In such an image every ledger request that is not pinned and may lie above 4 GiB is placed in that window, so all device memory of the image has the address bits under test; a request bounded to 4 GiB keeps its place, and a CPU request with no device and no limit that does not fit the window is placed as usual. The NPU pool is pinned with `--npu-pool` next to the window, and the OS fills the pool's low-32-bit alias with a guard pattern that it checks at the NPU stop. The windows were `0x1_d000_0000`..`0x2_0000_0000` (bit 32 only), `0x2_d000_0000`..`0x3_0000_0000` or `0x2_c000_0000`..`0x2_f000_0000` (bit 33 only) and `0x3_0000_0000`..`0x3_2000_0000` (both bits). The pinned pool must not sit directly below the window: the OS takes kernel pages from the top of the largest free extent, which then ends at the window (run 1797223923711308084-4c561b88 refused the pool that way). Every output was compared with its reference: NPU outputs per job, GPU vector-add elements and every GEMM and convolution element (the bench fails itself on a wrong element), DMA0 copies byte by byte, the G2D output and source CRC-32 values, and the SD read's SHA-256.
+
+| Device | Source width | Limit | Board runs above 4 GiB (port 3-1) |
+| --- | --- | --- | --- |
+| NPU (tensors, command buffers, MMU tables) | 2^40, leaf bits 39:32 (vendor `vip_drv_mmu.c`); tables in one 4 GiB window | 2^40 | Bit 32: 1797223490010416572-25c37b4b. Bit 33: 1797224290680136946-06deeaaa. Both: 1793753010853111400-91014eb3 (pool at `0x3_0000_0000`, 768 exact jobs), and 1797229136034569685-8c043b82 (pool at `0x3_2000_0000`, its alias below DRAM, so no guard). Guard clean in each single-bit run |
+| GPU data | 2^36 (firmware feature record) | 2^36 | GEMM and convolution bench: bit 32 1797223626441415430-a98f65ad, bit 33 1797223938614905325-c79b2ae1, both 1797229145691496559-97fa9cbc. Vector-add in the all-services runs |
+| GPU firmware objects | 2^36 | 4 GiB, stated in `pvr_fw_heap.c` | Not run: a failed firmware start returns only through the watchdog, so it needs its own run and recovery plan |
+| IOMMU masters (display, G2D, deinterlacer, codecs, camera, ISP) | 2^34, entry bits 9:8 (vendor `sunxi-iommu-*`) | 2^34; the camera route's IOVA stays below 4 GiB (D5) | G2D: bit 32 1797223855996009822-34141385, bit 33 1797223953634973270-bf2fda27, both 1797229155705959582-6f3c1d1e |
+| DMA0 data | 2^35, parameter bits 11-13 and 15-17 | 2^35 | All-services copies: bit 32 1797223490010416572-25c37b4b, bit 33 1797224290680136946-06deeaaa, both 1797229136034569685-8c043b82 |
+| DMA0 descriptors | `0xffff_f800` (link word) | `0xffff_f800` | Not applicable |
+| Crypto engine | 2^40 (vendor `sunxi-ce`) | 2^40 | Not run: the OS starts the engine only for an entropy consumer (the radio station or SSH), and its output has no reference |
+| xHCI | 2^64 if `HCCPARAMS1.AC64` is 1, else 4 GiB | 4 GiB | Not run: the driver reads AC64 only when a device attaches, and port 3-1 has none |
+| PCIe endpoint DMA | Unpublished | 4 GiB | Not run: no endpoint is attached, and no root-port register reports the inbound width |
+| SD (SMHC IDMAC) | 2^34: descriptors hold the address shifted right by 2 in 32 bits | 2^34 | Read of card sectors 16..511 against their SHA-256: bit 32 1797224207457173475-5a7dd8cb, bit 33 1797224217474863555-438b7a64, both 1797229165725479269-2055849f |
+
+The first both-bits runs (GEMM 1797224113870345138-f3337dbc, G2D 1797224123865117191-85cc933e, all-services 1797224463202117834-8d934c17) finished their applications and then stopped after the TERMINAL breadcrumb. The cause was the EL3 table, not a device: the builder rounded the end of its range (2 MiB short of `0x3_4000_0000`) down to a gigabyte, so `0x3_0000_0000`..`0x3_4000_0000` was mapped at EL1 but not at EL3, and the return parked on the DMA0 data range that every image publishes. 0e8686aaf maps that gigabyte at EL3, and the both-bits runs listed in the table passed with it.
 
 ## Containment
 
@@ -498,11 +502,11 @@ These bounds remain after the migration. Each has a hardware source; none is a b
 
 Each needs a board measurement unless it says otherwise.
 
-1. **NPU above 4 GiB.** Whether the NPU honors leaf bits 11:4 (physical bits 39:32) for tensors and command buffers, and whether the page-directory register and the table window work with tables above 4 GiB. Step 1 measures bit 32, bit 33 and both.
-2. **GPU above 4 GiB.** Whether data above 4 GiB works through the GPU MMU, and separately whether the MIPS firmware's remap registers and page tables accept firmware objects above 4 GiB. Step 2 covers data; the firmware objects need a second run with its own recovery plan, because a failed firmware start returns only through the watchdog.
-3. **IOMMU above 4 GiB.** Leaf bits 9:8 and a directory above 4 GiB for G2D, display and the codecs. Step 3 covers G2D; the camera needs a connected module (the matrix in [dma-address-width.md](../dma-address-width.md)).
-4. **DMA0 high addresses.** The encoding of address bits 34:32 in descriptor parameters and of bits 33:32 in the link word, which is unverified on hardware.
-5. **xHCI, PCIe and SD.** `HCCPARAMS1.AC64`, the PCIe root port's inbound width (needs an NVMe read), and the SD controller's behavior above 4 GiB with a descriptor address shifted right by 2.
+1. **NPU above 4 GiB.** Answered: tensors, command buffers and tables above 4 GiB give exact outputs with bit 32, bit 33 and both ("Each device has one measured width").
+2. **GPU above 4 GiB.** Data above 4 GiB is answered ("Each device has one measured width"). Open: whether the MIPS firmware's remap registers and page tables accept firmware objects above 4 GiB, which needs its own run and recovery plan, because a failed firmware start returns only through the watchdog.
+3. **IOMMU above 4 GiB.** Answered for G2D (tables and data above 4 GiB, "Each device has one measured width"); the masters share the tables, so display and the codecs use the same entry bits. The camera needs a connected module (the matrix in [dma-address-width.md](../dma-address-width.md)).
+4. **DMA0 high addresses.** Data addresses above 4 GiB (parameter bits 11-13 and 15-17) are answered ("Each device has one measured width"). The descriptors stay below `0xffff_f800`, so the link word's high bits are unused.
+5. **xHCI, PCIe and crypto.** `HCCPARAMS1.AC64` (the driver reads it once a device attaches), the PCIe root port's inbound width (needs an NVMe read) and a crypto engine transfer above 4 GiB. SD above 4 GiB is answered ("Each device has one measured width").
 6. **Run-time change of live device tables.** The NPU page-directory switch and MMU flush between jobs of different applications (cost and correctness with the NPU idle), the GPU translation-cache invalidation protocol on a live context (host evidence only), and IOMMU range invalidation while other masters run. Each measurement reports the per-switch time against the job time and runs under the NPU and GPU clocks of the approved top operating points.
 7. **Coherence of any master.** Whether the GPU (with `PVR_GPU_VM_COHERENT`), the NPU or an IOMMU master snoops the CPU caches. Step 3's `WB` probe answers it for DMA0; the same probe for the NPU and GPU follows. A snooping master removes maintenance for that master.
 8. **Maintenance and zeroing cost.** The clean cost per line for 64 KiB and 1 GiB on A55 and A76 cores, the `DC ZVA` block size and rate at EL1, and the policy conversion time of one 2 MiB chunk (invalidate, break-before-make, barriers). The first two are queued in [memory-architecture.md](memory-architecture.md); the conversion needs its own run.

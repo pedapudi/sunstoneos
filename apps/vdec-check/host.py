@@ -336,10 +336,10 @@ def failures(d, write_log=None):
 
 
 def fixture_header_matches(root):
-    """1 when apps/vdec-check/fixture.h holds the bytes of apps/jpeg/fixture.py's nonconstant()."""
+    """1 when apps/vdec-check/fixture.h holds the bytes of apps/vdec-check/fixture.py's nonconstant()."""
     import importlib.util
     import re
-    spec = importlib.util.spec_from_file_location('jpeg_fixture', root / 'apps/jpeg/fixture.py')
+    spec = importlib.util.spec_from_file_location('jpeg_fixture', root / 'apps/vdec-check/fixture.py')
     fixture = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fixture)
     text = (root / 'apps/vdec-check/fixture.h').read_text()

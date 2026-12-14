@@ -1,6 +1,6 @@
 # Read-only microSD backup probe
 
-A fork of `apps/sd-read-probe`. It identifies the card in profile 2 (four-bit high speed, 50 MHz, 3.3 V), reads the SD Status
+A fork of the deleted `apps/sd-read-probe` (in git history before 2026-12-13). It identifies the card in profile 2 (four-bit high speed, 50 MHz, 3.3 V), reads the SD Status
 register (ACMD13) and decodes the allocation unit both ways (`AU_SIZE` and `UHS_AU_SIZE`), reads one block as the shared plan,
 and captures up to 16,384 listed sectors (8 MiB), in up to 256 runs of consecutive sectors read up to 256 sectors a request, into
 an image-RAM payload. The probe returns the report up to its last captured sector, and the runner reads back only that: a slot
@@ -21,5 +21,5 @@ Input, run and decode (the ranges are the sectors the bounded write will back up
 
 `decode` writes the backup file (records of a little-endian u64 sector and its 512 bytes, in increasing order) and prints its
 SHA-256 with the card registers and the allocation unit. The probe runs at the boot clocks (CPU 494 MHz): the result is
-functional, not a performance figure. On failure the report's `reason` names the stop as in `apps/sd-read-probe/README.md`;
+functional, not a performance figure. On failure the report's `reason` names the stop as the deleted `apps/sd-read-probe/README.md` did;
 16 is the ACMD13 read.

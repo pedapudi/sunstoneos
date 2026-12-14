@@ -25,18 +25,9 @@ IMAGES = {
         '-DSUNSTONE_HEVC_SOURCE={cache}/sources/hevc-decode',
         '-DSUNSTONE_HEVC_READER_SOURCE={cache}/sources/h264-high',
     ], 'target': 'sunstone-a733-os-hevc-decode', 'elf': 'sunstone-a733-os-hevc-decode.elf'},
-    'standalone-jpeg': {'configure': ['-DSUNSTONE_JPEG_FIXTURE=ON'],
-                       'target': 'sunstone-a733-jpeg', 'elf': 'sunstone-a733-jpeg.elf'},
-    'standalone-h264': {'project': 'apps/h264', 'board_project': True, 'configure': [],
-                       'target': 'sunstone-a733-h264', 'elf': 'sunstone-a733-h264.elf'},
-    'standalone-hevc': {'project': 'apps/hevc', 'board_project': True, 'configure': [
-        '-DSUNSTONE_HEVC_SOURCE={cache}/sources/hevc-decode',
-        '-DSUNSTONE_HEVC_READER_SOURCE={cache}/sources/h264-high',
-    ], 'target': 'sunstone-a733-hevc', 'elf': 'sunstone-a733-hevc.elf'},
     'di301': {'configure': ['-DSUNSTONE_A733_OS=OFF', '-DSUNSTONE_A733_DEINTERLACE=ON',
                            '-DSUNSTONE_IRQ_FP_UNSAVED=ON'],
-              'target': ['sunstone-a733-deinterlace', 'sunstone-a733-deinterlace-probe'],
-              'elf': 'sunstone-a733-deinterlace-probe.elf'},
+              'target': 'sunstone-a733-deinterlace-probe', 'elf': 'sunstone-a733-deinterlace-probe.elf'},
     # the returning video encoder check image (apps/venc-check, docs/designs/video-encode.md)
     'ret-venc': {'configure': [
         '-DSUNSTONE_APPLICATION=venc-check',
@@ -56,15 +47,9 @@ IMAGES = {
     'card-fel-recovery': {'configure': [
         '-DSUNSTONE_A733_CARD_FEL_RECOVERY=ON',
     ], 'target': 'a733-card-fel-recovery', 'elf': 'a733-card-fel-recovery.elf'},
-    'resident-stop': {'configure': [
-        '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
-        '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_APPLICATION=hello-compute',
-        '-DSUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH=ON',
-    ], 'target': 'sunstone-a733-os-hello', 'elf': 'sunstone-a733-os-hello.elf'},
     'card-profile': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_APPLICATION=hello-compute',
-        '-DSUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH=OFF',
     ], 'target': 'sunstone-a733-os-hello', 'elf': 'sunstone-a733-os-hello.elf'},
     # the returning NPU image of apps/cpu-npu-concurrency (apps/cpu-npu-concurrency/README.md)
     'ret-npu-load': {'configure': [
@@ -156,11 +141,6 @@ IMAGES = {
         '-DSUNSTONE_SCHED_LATENCY_TRACE=ON',
         '-DSUNSTONE_LATENCY_NPU=ON',
     ], 'target': 'sunstone-a733-os-latency', 'elf': 'sunstone-a733-os-latency.elf'},
-    # The SD bus profile is specified by the session fixture, independently of the supervised read image.
-    'storage-read': {'configure': [
-        '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
-        '-DSUNSTONE_A733_STORAGE_READ=ON',
-    ], 'target': 'sunstone-a733-storage-read', 'elf': 'sunstone-a733-storage-read.elf'},
     # the cold-entry monitor with the stage-2 slot loader (boot/a733/stage2); the stage-2 and standalone-boot checks load its ELF and binary from the build directory
     'stage2': {'configure': [
         '-DSUNSTONE_A733_STAGE2=ON',
@@ -249,16 +229,8 @@ IMAGES = {
     'a733-applications': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_A733_OS=OFF',
-        '-DSUNSTONE_A733_ADC=ON', '-DSUNSTONE_A733_MONITOR=ON',
-        '-DSUNSTONE_A733_PCIE=ON', '-DSUNSTONE_A733_PCIE_NVME=ON', '-DSUNSTONE_A733_PCIE_TEST=ON',
-        '-DSUNSTONE_A733_PWM=ON', '-DSUNSTONE_A733_RTC=ON', '-DSUNSTONE_A733_SPI=ON', '-DSUNSTONE_A733_THERMAL=ON',
-        '-DSUNSTONE_BLUETOOTH_APPLICATION=ON',
     ], 'target': [
         'a733-smp-cached-diagnostic', 'a733-smp-observe', 'a733-smp-supervised', 'sunstone-a733-smp-cached-devices',
-        'sunstone-a733-storage-maintenance', 'sunstone-a733-board', 'sunstone-a733-camera', 'sunstone-a733-gpu-render',
-        'sunstone-a733-hdmi', 'sunstone-a733-adc', 'sunstone-a733-bluetooth',
-        'sunstone-a733-monitor', 'sunstone-a733-pcie', 'sunstone-a733-pcie-nvme',
-        'sunstone-a733-pcie-test', 'sunstone-a733-pwm', 'sunstone-a733-rtc', 'sunstone-a733-spi', 'sunstone-a733-thermal',
     ], 'elf': 'a733-smp-cached-diagnostic.elf'},
     # the image that links the services a core option selects: the invalidation task, whose deadline owners
     # checks/deadline-owners.py derives with the other OS images'. It is built and read, never run.

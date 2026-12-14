@@ -21,6 +21,7 @@
 #include "a733_video_encode_platform.h"
 #include "a733_video_h264_encode.h"
 #include "cpu-return.h"
+#include "media-deadline.h"
 #include "device-fault.h"
 #include "dma_address_width.h"
 #include "aarch64_device_memory.h"
@@ -1185,7 +1186,6 @@ void os_video_encode_irq(void)
     portYIELD_FROM_ISR(woken);
 }
 
-int os_video_encode_task_privileged(void (*entry)(void *),void *context){return !context&&entry==os_video_encode_task;}
 int os_video_encode_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
 static enum os_quiesce_result quiesce_step(struct os_quiesce *q)
 {
