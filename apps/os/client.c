@@ -64,11 +64,21 @@ static enum os_quiesce_result usb_quiesce_step(struct os_quiesce *q)
     if(board.handles[4])xTaskNotifyGive(board.handles[4]);
     return os_quiesce_result(q);
 }
+/* Both of the USB host's blocks are off: the host stopped (native stop phase 3) or failed with its own gates and reset
+ * written or never opened (a733_usb2_platform.c block_off), and Type-C stopped, failed with S_TWI1 gated, or never
+ * opened it (platform/a733/typec_native.c). A fault then leaves nothing of the USB host running. */
+static int usb_contained(void)
+{
+    const int host=board.host.stop_phase==3||(board.host.platform.failed&&board.host.platform.block!=A733_FAULT_BLOCK_UNKNOWN);
+    const int typec=!board.typec.opened||board.typec.block==A733_FAULT_BLOCK_OFF||a733_typec_native_stop_result(&board.typec)==1;
+    return host&&typec;
+}
 static void usb_fail_at(uint32_t site,uint32_t value,const void *caller)
 {
     /* The host platform's number, if it took one, is the record's; Type-C's is noted inside it. */
     const uint32_t host=board.host.platform.fault_order,typec=board.typec.fault_order;
     os_quiesce_order_noted(typec);
+    if(usb_contained())os_quiesce_contained(&usb_quiesce);
     if(os_quiesce_fault_at(&usb_quiesce,host?host:typec,site,value,caller))return;
     board_fail_at(site,value,caller);
 }

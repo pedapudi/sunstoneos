@@ -14,6 +14,7 @@ PRELUDE = r'''
 #define SUNSTONE_A733_USB_FAILURE_TEST 1
 #include "quiesce.h"
 #include "os-services.h"
+#include "a733_fault_block.h"
 #include "sunstone_stack_callbacks.h"
 #include <assert.h>
 #include <stdatomic.h>
@@ -42,9 +43,10 @@ static void a733_typec_revoke(void *provider) {(void)provider;++revokes;}
 static int a733_typec_native_stop_result(void *typec);
 static struct {
  void *handles[8]; atomic_uint result; struct { uint64_t deadline_us; } session;
- struct {unsigned core_started,stop_phase; struct {unsigned marker;} core; struct {unsigned stop_phase; uint32_t fault_order;} platform;} host;
+ struct {unsigned core_started,stop_phase; struct {unsigned marker;} core;
+   struct {unsigned stop_phase,failed; uint32_t fault_order; enum a733_fault_block block;} platform;} host;
  /* The Type-C stop's progress words that the USB stop's step-6 wait reports (apps/os/client.c usb_return_poll). */
- struct {unsigned marker; uint32_t fault_order; atomic_uint provider_stopped,power_stopped; unsigned stop_phase;
+ struct {unsigned marker,opened; uint32_t fault_order; enum a733_fault_block block; atomic_uint provider_stopped,power_stopped; unsigned stop_phase;
    struct {unsigned state,shutdown_attempted,measuring,transaction; atomic_uint revoked,entered;} provider; struct {unsigned state;} bus;} typec;
 } board;
 #ifndef SUNSTONE_CRUMB_FAIL_BOARD
@@ -102,7 +104,9 @@ static void reset_usb(void)
  halt_result=irq_result=platform_result=typec_result=0;broker_idle=request_result=1;
  halt_calls=irq_calls=platform_calls=broker_stops=typec_requests=0;
  usb_now=0;usb_held_detail=usb_held_value=0;
- board.host.core_started=1;
+ board.host.core_started=1;atomic_store(&usb_quiesce.contained,0);
+ board.host.stop_phase=0;board.host.platform.failed=0;board.host.platform.block=A733_FAULT_BLOCK_UNOPENED;
+ board.typec.opened=1;board.typec.block=A733_FAULT_BLOCK_UNOPENED;
 }
 int main(void)
 {
@@ -208,9 +212,28 @@ int main(void)
       const unsigned halts=halt_calls,irqs=irq_calls,platforms=platform_calls;
       assert(!usb_return_poll(3000000)&&os_quiesce_result(&usb_quiesce)==OS_QUIESCE_PENDING&&typec_requests==1);
       assert(halt_calls==halts&&irq_calls==irqs&&platform_calls==platforms);
+      /* A failed halt or platform stop loses the host (a733_usb2_native_lost), whose fault gates its own block. */
+      if(fault!=1){board.host.platform.failed=1;board.host.platform.block=A733_FAULT_BLOCK_OFF;}
       if(fault==3)usb_now=3000000;else typec_result=fault==2?-1:1;
       assert(usb_return_poll(3000000)==-1&&os_quiesce_result(&usb_quiesce)==OS_QUIESCE_FAULT&&!fatal);
       assert((usb_quiesce.site&0xfffu)==detail);
+      /* Contained only with both blocks off: the host lost with its block gated, and Type-C stopped. A failed interrupt
+       * retirement leaves the host unlost, the bound leaves Type-C unstopped, and a failed Type-C stop leaves S_TWI1 as
+       * its fault left it (here not gated). */
+      assert(atomic_load(&usb_quiesce.contained)==(fault==0));
+    }
+    /* The marks that decide containment, one at a time, from a host lost with its block gated and Type-C stopped. */
+    for(unsigned c=0;c<6;++c){
+      reset_usb();halt_result=-1;board.host.platform.failed=1;board.host.platform.block=A733_FAULT_BLOCK_OFF;typec_result=1;
+      if(c==1)board.host.platform.block=A733_FAULT_BLOCK_UNKNOWN; /* a gate or reset write failed: may still run */
+      if(c==2){board.host.platform.failed=0;board.host.stop_phase=3;} /* the host stopped; the fault is not its own */
+      if(c==3){typec_result=-1;board.typec.block=A733_FAULT_BLOCK_OFF;} /* Type-C failed its stop with S_TWI1 gated */
+      if(c==4){typec_result=-1;board.typec.opened=0;} /* Type-C never opened S_TWI1 */
+      if(c==5){typec_result=-1;board.typec.block=A733_FAULT_BLOCK_UNKNOWN;} /* S_TWI1 may still be clocked */
+      if(c==2){halt_result=irq_result=platform_result=1;typec_result=-1;board.typec.block=A733_FAULT_BLOCK_OFF;}
+      (void)usb_return_poll(3000000);(void)usb_return_poll(3000000);
+      assert(os_quiesce_result(&usb_quiesce)==OS_QUIESCE_FAULT&&!fatal);
+      assert(atomic_load(&usb_quiesce.contained)==(c!=1&&c!=5));
     }
     for(unsigned fault=0;fault<5;++fault){
       reset_usb();halt_result=irq_result=platform_result=typec_result=1;
@@ -255,7 +278,7 @@ def build(out, name, body, cases):
     transitions = hooks + ''.join(function(registry, f) for f in (
         'static void order_recorded(', 'void os_quiesce_complete(', 'int os_quiesce_stopping(', 'int os_quiesce_recorded(', 'static void record(',
         'static void note_due(',
-        'int os_quiesce_fault_at(', 'int os_quiesce_fault(', 'void os_quiesce_order_noted('))
+        'int os_quiesce_fault_at(', 'int os_quiesce_fault(', 'void os_quiesce_order_noted(', 'void os_quiesce_contained('))
     source.write_text(PRELUDE + transitions + body + cases)
     subprocess.run(['clang-21', '-std=c11', '-Wall', '-Wextra', '-Wno-unused-function',
                     '-fsanitize=address,undefined', '-I' + str(ROOT / 'apps/os'), '-I' + str(ROOT / 'include'),
@@ -285,6 +308,11 @@ def usb(out):
     hold = 'if(a733_smp_counter()/24<deadline&&!a733_typec_native_stop_result(&board.typec))'
     assert body.count(hold) == 1
     assert build(out, 'usb-host-fault-not-held', body.replace(hold, 'if(0)'), USB_CASES).returncode != 0
+    # A fault marked contained whatever its blocks: a later class would start with the host or S_TWI1 still running.
+    marked = 'if(usb_contained())os_quiesce_contained(&usb_quiesce);'
+    assert body.count(marked) == 1
+    assert build(out, 'usb-contained-always', body.replace(marked, 'os_quiesce_contained(&usb_quiesce);'), USB_CASES).returncode != 0
+    assert build(out, 'usb-contained-never', body.replace(marked, ''), USB_CASES).returncode != 0
     typec = 'result=a733_typec_native_stop_result(&board.typec);'
     assert build(out, 'usb-skip-typec-proof', body.replace(typec, 'result=1;'), USB_CASES).returncode != 0
     assert 'if(usb_return_unpublished())' in source
@@ -300,7 +328,7 @@ def usb(out):
     # energized output on a 10 ms freshness lease, shorter than the supervisor's 20 ms cadence (apps/os/typec-wait.h).
     assert patch.count('os_returning()&&os_stop_requested()&&!os_stop_deadline_us()') == 0
     assert '(!os_usb_quiesce_start||!os_usb_quiesce_start())' in patch
-    print('PASS USB stop: a parked application\'s class handles are retired; original owner orders halt, IRQ, broker, platform and Type-C proofs; faults stay latched; a host step\'s fault waits for the Type-C stop; a host failed before the stop finishes only the Type-C stop; six mutants fail')
+    print('PASS USB stop: a parked application\'s class handles are retired; original owner orders halt, IRQ, broker, platform and Type-C proofs; faults stay latched; a host step\'s fault waits for the Type-C stop; a host failed before the stop finishes only the Type-C stop; a fault is marked contained only with the host and Type-C blocks off; eight mutants fail')
 
 
 RETURN_WAIT_PRELUDE = r'''

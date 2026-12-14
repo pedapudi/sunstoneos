@@ -216,6 +216,7 @@ def main():
     for i, owner in enumerate(required):
         run(binary, 2, i);cases += 1
         run(binary, 3, i);cases += 1
+        run(binary, 11, i);cases += 1
     run(binary, 4);cases += 1
     orders = ('WORK', 'QUEUES', 'DEVICES', 'CLOCK', 'THERMAL', 'PMIC')
     earliest = min(range(len(required)), key=lambda i: orders.index(expected_order(required[i])))
@@ -241,6 +242,14 @@ def main():
         changes.append(('peer-not-requested',
                         'if(p->order==order&&!skipped(p))atomic_store_explicit(&p->requested,1,memory_order_release);',
                         '(void)p;'))
+    # The drained test: a fault the owner contained finishes its owner; any other fault does not.
+    drained = 'return r==OS_QUIESCE_DONE||(r==OS_QUIESCE_FAULT&&atomic_load_explicit(&p->contained,memory_order_acquire));'
+    assert registry.count(drained) == 1
+    for name, new, mode in (('contained-fault-holds-back', 'return r==OS_QUIESCE_DONE;', 11),
+                            ('every-fault-drains', 'return r!=OS_QUIESCE_PENDING;', 3)):
+        bad = build(root, args.output, required, 'mutant-' + name, registry=registry.replace(drained, new))
+        assert not run(bad, mode, 0, success=False), 'undetected registry mutant ' + name
+        mutants += 1
     for name, old, new in changes:
         assert registry.count(old) == 1, name
         bad = build(root, args.output, required, 'mutant-' + name, registry=registry.replace(old, new))

@@ -104,11 +104,19 @@ void os_quiesce_record(struct os_quiesce *q,uint32_t order,uint32_t site,uint32_
 void os_quiesce_order_noted(uint32_t order){order_recorded(order);}
 int os_quiesce_fault(struct os_quiesce *q,uint32_t site,uint32_t value,const void *caller)
 {return os_quiesce_fault_at(q,0,site,value,caller);}
+void os_quiesce_contained(struct os_quiesce *q){atomic_store_explicit(&q->contained,1,memory_order_release);}
+/* A device fault is contained to that device (include/a733_fault_block.h), so a contained owner has finished as surely
+ * as a DONE one: it stays reported, and it does not hold the later classes back. */
+static int finished(const struct os_quiesce *p)
+{
+    const enum os_quiesce_result r=os_quiesce_result(p);
+    return r==OS_QUIESCE_DONE||(r==OS_QUIESCE_FAULT&&atomic_load_explicit(&p->contained,memory_order_acquire));
+}
 int os_quiesce_drained_before(enum os_quiesce_order order)
 {
     /* Supervisor only, after registration is sealed. */
     for(struct os_quiesce *p=owners;p;p=p->next)
-        if(p->order<order&&!skipped(p)&&os_quiesce_result(p)!=OS_QUIESCE_DONE)return 0;
+        if(p->order<order&&!skipped(p)&&!finished(p))return 0;
     return 1;
 }
 void os_quiesce_expire(void)

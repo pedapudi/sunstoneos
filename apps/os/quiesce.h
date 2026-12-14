@@ -55,6 +55,10 @@ struct os_quiesce {
      * 0 takes the stop's shared bound. The class's bound is the largest of its owners'. */
     uint64_t bound_us;
     atomic_uint requested, result, fault_state;
+    /* Set by the owner, before it records a fault, when that fault left its device contained (include/a733_fault_block.h:
+     * its own block in reset with its own gates off, or never opened): nothing of it runs any more. The supervisor's
+     * overrun never sets it, since an owner still pending at the bound may still be working. */
+    atomic_uint contained;
     uint32_t site, value;
     const void *caller;
     unsigned registered, visited;
@@ -98,6 +102,9 @@ int os_quiesce_recorded(const struct os_quiesce *);
  * has been taken and not recorded yet: its cause may still be on its way. The supervisor calls this on every pass,
  * with ALL before a stop record that ends the boot. */
 void os_quiesce_note_recorded(void (*note)(uint32_t,uint32_t,const void *),int all);
+/* An owner's fault left its device contained (the field above). Call before the fault is recorded. */
+void os_quiesce_contained(struct os_quiesce *);
+/* 1 when every owner of an earlier class has finished: DONE, or FAULT with its device contained. Supervisor only. */
 int os_quiesce_drained_before(enum os_quiesce_order);
 void os_quiesce_note_faults(void (*note)(uint32_t,uint32_t,const void *));
 /* Supervisor only, at the return's bound, before the faults are noted: each owner still PENDING records its progress. */

@@ -43,7 +43,8 @@ void os_quiesce_publication_probe(struct os_quiesce *q)
  * faults, 5 owner completes concurrently with a PENDING callback result,
  * 6 a later class faults while an earlier owner is pending, 7 an owner
  * observes request publication, 8 a fault arrives at the timeout boundary,
- * 9 a completed owner publishes a late fault, 10 its observer returns FAULT. */
+ * 9 a completed owner publishes a late fault, 10 its observer returns FAULT, 11 one fault whose device the owner
+ * contained (os_quiesce_contained). */
 static enum os_quiesce_result poll_owner(struct os_quiesce *q)
 {
     struct actor *a=(void *)((char *)q - offsetof(struct actor,step));
@@ -66,7 +67,8 @@ static enum os_quiesce_result poll_owner(struct os_quiesce *q)
     for(unsigned i=0;i<COUNT;++i)
         if(actors[i].step.order<q->order)
             assert(os_quiesce_result(&actors[i].step)!=OS_QUIESCE_PENDING);
-    if((mode==3 && index==target) || mode==4) {
+    if(((mode==3||mode==11) && index==target) || mode==4) {
+        if(mode==11)os_quiesce_contained(q);
         assert(os_quiesce_fault(q,0x80007000u|index,0xabc000u|index,(void *)(uintptr_t)(0x1000+index)));
         os_quiesce_complete(q);
         assert(os_quiesce_result(q)==OS_QUIESCE_FAULT);
@@ -141,11 +143,13 @@ int main(int argc,char **argv)
         assert(os_quiesce_result(&actors[target].step)==OS_QUIESCE_FAULT);
         assert(notes==(mode==9?1u:0u));
         assert(actors[late_fault].finished);
-    }else if(mode==3||mode==4){
+    }else if(mode==3||mode==4||mode==11){
         assert(now_us==RETURN_LIMIT_US && result!=OS_QUIESCE_DONE);
-        assert(notes==(mode==3?1u:COUNT));
+        assert(notes==(mode==4?COUNT:1u));
         for(unsigned i=0;i<COUNT;++i)assert(actors[i].calls);
-        assert(!os_quiesce_drained_before(OS_QUIESCE_PMIC+1));
+        /* A fault holds the later classes back unless the owner contained its device; it stays a fault either way. */
+        assert(os_quiesce_drained_before(OS_QUIESCE_PMIC+1)==(mode==11));
+        assert(os_quiesce_result(&actors[target].step)==OS_QUIESCE_FAULT);
     }else{
         assert(result==OS_QUIESCE_DONE && now_us<delay_us+200000u && !notes);
         for(unsigned i=0;i<COUNT;++i)assert(actors[i].finished);
