@@ -648,7 +648,7 @@ bus time at that rate ([board radio record](../board-radio.md)). That exceeds th
 **Link loss is terminal (`radio-net-9`).** A deauthentication or beacon loss
 moves the link to DOWN, which the network layer converts into a fault that
 retains the whole radio, Bluetooth included. Reconnect requires a healthy link.
-The [radio session record](../radio-session.md) gives the blocker: port closure
+The [radio session record](../radio-station.md) gives the blocker: port closure
 needs the station index that the disconnect handler has already invalidated.
 
 - *Offline:* first establish from firmware or upstream source whether the

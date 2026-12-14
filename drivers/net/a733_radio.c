@@ -43,7 +43,7 @@ static enum a733_radio_state fail_at(struct a733_radio *s,unsigned line)
         if(!s->dispatcher.initialized)aic8800_transport_poll(&s->transport);
         else if(s->transport.state==AIC8800_TRANSPORT_RUNTIME)aic8800_transport_fault(&s->transport);
     }
-    /* The session's fault is the radio's: its number is the platform's, taken here in case the platform is busy. */
+    /* The station's fault is the radio's: its number is the platform's, taken here in case the platform is busy. */
     (void)a733_fault_order_take(&s->platform->fault_order);
     (void)a733_radio_platform_retain(s->platform);
     s->netdev.failed=1;

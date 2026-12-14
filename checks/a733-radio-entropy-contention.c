@@ -107,7 +107,7 @@ int main(void)
     for(unsigned i=0;i<A733_RADIO_ENTROPY_SEQUENCE_RESERVE/4;++i)assert(a733_radio_entropy_sequence(&a,1,2,3,4,&word)==1);
     assert(!a.count && a733_radio_entropy_sequence(&a,1,2,3,4,&word)==0 && !atomic_load(&a.fault));
 
-    /* Invalid callers and actual session faults are permanent refusals. */
+    /* Invalid callers and actual client faults are permanent refusals. */
     current=OWNER;assert(publish(1));
     current=OTHER;assert(a733_radio_entropy_random32(&a,&word)==-1 && !atomic_load(&a.fault));
     current=IP;atomic_store(&b.model.service.engine->fault,1);

@@ -317,7 +317,7 @@ def main():
     assert h['flow'] == f['flow'] and h['phases'] is None
     assert h['host_timeout'] == {
         'submitted_us': 1000000, 'deadline_us': 1100000, 'at_us': 1250000, 'seen_us': 1010000, 'allowed_us': 100000,
-        'late_us': 150000, 'unseen_us': 240000, 'stop_deadline_us': None, 'lease_us': 20000000, 'host_state': 'active',
+        'late_us': 150000, 'unseen_us': 240000, 'stop_deadline_us': None, 'transport_deadline_us': 20000000, 'host_state': 'active',
         'stop_requested': False, 'stop_phase': 0, 'response_seen': True, 'dma_received': False, 'registers_read': True,
         'platform_stage': 27, 'rint': 0x4000002c, 'command_done': True, 'data_over': True, 'rint_errors': [],
         'status': 0x106, 'fifo_level': 0, 'idst': 2, 'imask': 0xbfce, 'card_bytes': 512, 'fifo_bytes': 512,

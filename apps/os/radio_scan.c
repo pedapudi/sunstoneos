@@ -73,9 +73,9 @@ void os_radio_scan_step(struct board_radio *r, int result)
     unsigned current = atomic_load_explicit(&state, memory_order_acquire);
     const struct a733_radio_report *seen = board_radio_report(r);
 #ifdef SUNSTONE_SYSINFO_NET
-    os_observe_wifi(r->stage, result == BOARD_RADIO_DOWN ? AIC8800_WIFI_LINK_DOWN : r->session.wifi.link,
+    os_observe_wifi(r->stage, result == BOARD_RADIO_DOWN ? AIC8800_WIFI_LINK_DOWN : r->station.wifi.link,
         result == BOARD_RADIO_RETAINED || result == BOARD_RADIO_INVALID,
-        r->session.netdev.initialized ? r->session.netdev.net : NULL, a733_smp_counter() / 24);
+        r->station.netdev.initialized ? r->station.netdev.net : NULL, a733_smp_counter() / 24);
 #endif
     if (seen) atomic_store_explicit(&stage_seen, seen->head.stage, memory_order_release);
     if (result == BOARD_RADIO_SCANNED && current == RUNNING) {
@@ -89,17 +89,17 @@ void os_radio_scan_step(struct board_radio *r, int result)
         /* The first failure record names where the platform failed (source line and stage), so a run that
          * cannot return still says it; the descriptor's record carries the same site. */
         uint32_t value = r->platform.fail_line ? r->platform.fail_line << 16 | (r->platform.fail_stage & 0xffffu) :
-            r->session.fail_line << 16 | 0x100u | (r->session.fail_stage & 0xfeffu);
-        /* An association miss (a refusal, a timeout or a handshake that never completes) fails no platform or session
+            r->station.fail_line << 16 | 0x100u | (r->station.fail_stage & 0xfeffu);
+        /* An association miss (a refusal, a timeout or a handshake that never completes) fails no platform or station
          * site. When its failure shutdown leaves the platform unclean, the return ends at the watchdog and the record
          * is lost, so the crumb carries the association tail's codes instead: bits 31:16 the association status code,
          * bit 15 set, 14:12 the link, 11:8 EAPOL frames sent and 7:4 received (each at most 15), 3:0 the association
          * stage. No SSID, BSSID or key byte. */
         /* Once the address stage has started, the association succeeded and the progress trail replaces the tail
          * (board_radio_trail: bit 15 clear). */
-        if (r->config.associate && !r->platform.fail_line && !r->session.fail_line && r->address_started)
+        if (r->config.associate && !r->platform.fail_line && !r->station.fail_line && r->address_started)
             value = board_radio_trail(r);
-        else if (r->config.associate && !r->platform.fail_line && !r->session.fail_line) {
+        else if (r->config.associate && !r->platform.fail_line && !r->station.fail_line) {
             const struct a733_radio_assoc *a = &r->assoc;
             value = (a->status & 0xffffu) << 16 | 0x8000u | (a->link & 7u) << 12 |
                 (a->eapol_tx < 15 ? a->eapol_tx : 15u) << 8 | (a->eapol_rx < 15 ? a->eapol_rx : 15u) << 4 | (a->stage & 15u);

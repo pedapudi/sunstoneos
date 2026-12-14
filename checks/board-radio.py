@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the radio coordinator and changed session admission without protocol replay.
+"""Check the radio coordinator and its station's admission without protocol replay.
 
 apps/os/board-radio.c ships in two builds: the board image's, without the radio's interrupt and with no network, and the
 OS image's (SUNSTONE_A733_RADIO_IRQ), whose client exchanges run on the network task. checks/board-radio.c is built and
@@ -131,7 +131,7 @@ def main():
         for name in builds:
             assert 'PASS board radio' in run(name, [str(out / name)])
         (out / 'result.json').write_text(json.dumps({'passed': True,
-            'scope': 'Actual coordinator/profile admission and session busy admission/retention with modeled lower protocol '
+            'scope': 'Actual coordinator/profile admission and station busy admission/retention with modeled lower protocol '
                      'observations, in the board and event builds; the event build runs the address, HTTP and local '
                      'exchanges against a network task faked at net.h over the real socket rings; six actual native '
                      'source compilations.',

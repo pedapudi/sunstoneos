@@ -34,9 +34,9 @@ static void owner(void *unused)
     radio.config.startup_deadline_us=2000000;
     assert(!event_work(&radio)&&radio.event_until==2000000&&certificates==1);
     atomic_store(&shared.pmic_ready,1);radio.stage=ONLINE;radio.platform.stage=RSTAGE_READY;
-    radio.platform.host.state=SUNXI_SDIO_READY;radio.session.transport.initialized=1;
-    radio.session.transport.state=AIC8800_TRANSPORT_RUNTIME;
-    radio.session.deadline=4000000;radio.session.transport.deadline=3700000;
+    radio.platform.host.state=SUNXI_SDIO_READY;radio.station.transport.initialized=1;
+    radio.station.transport.state=AIC8800_TRANSPORT_RUNTIME;
+    radio.station.deadline=4000000;radio.station.transport.deadline=3700000;
     assert(!event_work(&radio)&&radio.event_until==3700000); /* The transport's deadline wins; startup bound is retired. */
     radio.event_caller_limit=3000000;assert(!event_work(&radio)&&radio.event_until==3000000);
     ready=1;unsigned claims=certificates;assert(event_work(&radio)==1&&certificates==claims);ready=0;
@@ -44,18 +44,18 @@ static void owner(void *unused)
     assert(event_work(&radio)==1&&event_work(&radio)==-1); /* One pass for matured companion deadline. */
     radio.event_caller_limit=200;assert(!event_work(&radio)&&radio.event_until==200);
     host_advance_us(77);assert(event_work(&radio)==1);
-    radio.event_caller_limit=0;radio.session.deadline=5000000;
-    radio.session.transport.deadline=199;assert(event_work(&radio)==1); /* Provider deadline matured after the service pass. */
-    radio.session.transport.deadline=4000000;radio.session.transport.supplicant=&radio.session.supplicant;
-    radio.session.supplicant.state=AIC8800_SUPPLICANT_NEW;radio.session.supplicant.sae=(void *)1;
-    radio.session.supplicant.sae_accepted=1;radio.session.supplicant.sae_deadline=199;
+    radio.event_caller_limit=0;radio.station.deadline=5000000;
+    radio.station.transport.deadline=199;assert(event_work(&radio)==1); /* Provider deadline matured after the service pass. */
+    radio.station.transport.deadline=4000000;radio.station.transport.supplicant=&radio.station.supplicant;
+    radio.station.supplicant.state=AIC8800_SUPPLICANT_NEW;radio.station.supplicant.sae=(void *)1;
+    radio.station.supplicant.sae_accepted=1;radio.station.supplicant.sae_deadline=199;
     assert(!event_work(&radio)&&radio.event_until==4000000); /* Completed SAE has no active timer. */
-    radio.session.supplicant.sae_accepted=0;radio.session.supplicant.sae_deadline=300;
+    radio.station.supplicant.sae_accepted=0;radio.station.supplicant.sae_deadline=300;
     assert(!event_work(&radio)&&radio.event_until==300);
-    radio.session.supplicant.sae=NULL;assert(!event_work(&radio)&&radio.event_until==4000000);
+    radio.station.supplicant.sae=NULL;assert(!event_work(&radio)&&radio.event_until==4000000);
     /* A matured timer is work, not a refusal: -1 here parked the owner silently (runs 3d0af815 to 49022362). */
-    radio.session.transport.deadline=host_time_us()+123;late=1;assert(event_work(&radio)==1);late=0;
-    radio.session.transport.deadline=4000000;
+    radio.station.transport.deadline=host_time_us()+123;late=1;assert(event_work(&radio)==1);late=0;
+    radio.station.transport.deadline=4000000;
     /* The CE owner (apps/os/ce.c) drives its own refills and notifies this task: an associating station plans no CE
      * deadline and waits for its own sources only. */
     radio.config.associate=1;assert(!event_work(&radio)&&radio.event_until==4000000);radio.config.associate=0;
@@ -69,9 +69,9 @@ static void owner(void *unused)
     atomic_store(&radio.network_started,0);radio.recover_step_deadline=0;
     assert(!event_work(&radio)&&radio.event_until==radio.config.startup_deadline_us);
     radio.stage=ONLINE;radio.recover=0;radio.config.address=0;radio.operation_deadline=0;radio.recover_step_deadline=0;
-    radio.session.transport.state=AIC8800_TRANSPORT_START_CONFIRMED;
-    assert(!aic8800_transport_event_deadline(&radio.session.transport,host_time_us()));
-    radio.session.transport.initialized=0;radio.platform.host.state=SUNXI_SDIO_UNPREPARED;
+    radio.station.transport.state=AIC8800_TRANSPORT_START_CONFIRMED;
+    assert(!aic8800_transport_event_deadline(&radio.station.transport,host_time_us()));
+    radio.station.transport.initialized=0;radio.platform.host.state=SUNXI_SDIO_UNPREPARED;
     radio.platform.stage=RSTAGE_SUPPLY_WAIT;radio.platform.wait_since=0;
     assert(!event_work(&radio)&&radio.event_until==10001);
     radio.platform.stage=RSTAGE_MODULE_SETTLE;assert(!event_work(&radio)&&radio.event_until==50001);

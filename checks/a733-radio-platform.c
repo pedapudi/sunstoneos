@@ -526,7 +526,7 @@ int main(void)
         assert(!r.first_host_at||failure!=3);
         emit_result("failure-shutdown",&r.radio,0);
     }
-    /* The session fails after READY, or during transport setup (the platform is READY in both): an outside retain
+    /* The station fails after READY, or during transport setup (the platform is READY in both): an outside retain
      * starts the failure shutdown, later retains never cut it short, and the polls complete it with PM1 low,
      * SDC1 reset and gated and BLDO5 off. The platform records no failure line of its own for it. A step that hangs past the deadline ends
      * in the ordinary retention with the shutdown unfinished. */

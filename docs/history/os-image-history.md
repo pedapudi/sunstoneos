@@ -671,7 +671,7 @@ image, and the module has no second independent load.
   bootstrap-only radio session and runs HCI.
 - With the radio, the board's radio owner owns the module and loads the
   firmware once with its full Wi-Fi session
-  ([radio session](../radio-session.md)). The Bluetooth application attaches to
+  ([radio session](../radio-station.md)). The Bluetooth application attaches to
   that module as a second client (`bluetooth_application_attach`). The radio
   owner task polls the application after each radio poll through
   `os_module_poll`, which the radio build's main.patch
