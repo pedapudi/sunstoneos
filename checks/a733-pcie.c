@@ -100,6 +100,8 @@ static int pcie_pin_enter(void *v,uint64_t deadline)
 }
 static int pcie_pins_init(struct a733_pins *p,const struct a733_pins_operations *source,void *v,const struct a733_pin_handoff *h)
 {struct a733_pins_operations o=*source;o.write=pcie_pin_write;o.enter=pcie_pin_enter;return a733_pins_init_banks(p,&o,v,h);}
+/* The deadline the checks' callers give each operation after bring-up. */
+#define CALLER_DEADLINE UINT64_C(10000000)
 static int pcie_current(void *v){return !((struct pmic_model *)v)->worker;}
 static int pcie_enter(void *v,uint64_t deadline)
 {
@@ -199,7 +201,7 @@ static void setup(void)
     *pmic_model_word(&model,0x20000070)=0x00029010;
     *pmic_model_word(&model,0x20000090)=5;
     struct a733_pcie_config c={.owner=99,.identity=88,.topology=12,.deadline=900000,
-        .lifetime_deadline=10000000,.pck_client=2,.inherited={{0,0,0},{0,0,0},{1,0,0},{0,0,0}},
+        .pck_client=2,.inherited={{0,0,0},{0,0,0},{1,0,0},{0,0,0}},
         .fabric={0,0x83000002,0x84000001},.fabric_hz={24000000,200000000,200000000},.link_speed=link_speed};
     const struct a733_pcie_ops ops={pmic_model_now,pcie_current,pcie_enter,pcie_leave,
         pcie_retain,pcie_read,pcie_write,pmic_model_outside};
@@ -307,7 +309,7 @@ static void speeds(void)
     negotiated=2;setup();speed_stuck=1;retained();assert(port.speed_change&&!written(0,0x06300004,4,UINT32_MAX,0));
     /* A later retrain to another speed fails the exact identity check. */
     setup();assert(complete()==A733_PCIE_READY);*pmic_model_word(&model,0x06000080)=0x00110000;
-    assert(a733_pcie_test_claim(&port,(struct a733_pcie_epf_test *)&model)==A733_PCIE_RETAINED&&port.failed&&!port.test);
+    assert(a733_pcie_test_claim(&port,(struct a733_pcie_epf_test *)&model,CALLER_DEADLINE)==A733_PCIE_RETAINED&&port.failed&&!port.test);
     /* Vendor Gen3 target, including slower endpoints, binds the negotiated
      * status only after the directed change completes. */
     link_speed=3;
@@ -320,7 +322,7 @@ static void speeds(void)
     negotiated=3;setup();speed_stuck=1;retained();
     assert(port.speed_change&&!written(0,0x06300004,4,UINT32_MAX,0));
     setup();assert(complete()==A733_PCIE_READY);*pmic_model_word(&model,0x06000080)=0x00120000;
-    assert(a733_pcie_test_claim(&port,(struct a733_pcie_epf_test *)&model)==A733_PCIE_RETAINED&&port.failed&&!port.test);
+    assert(a733_pcie_test_claim(&port,(struct a733_pcie_epf_test *)&model,CALLER_DEADLINE)==A733_PCIE_RETAINED&&port.failed&&!port.test);
     /* Only speeds 1..3 are admitted; the Gen1 profile issues no directed change. */
     static struct a733_pcie other;struct a733_pcie_config c=port.config;
     for(unsigned i=0;i<2;++i){c.link_speed=i?4:0;assert(!a733_pcie_init(&other,&c,&port.ops,&model,&model.clocks,&model.pins,
