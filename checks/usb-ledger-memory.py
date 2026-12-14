@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check build-sized USB NC leases and pointer aliases using the native constructor."""
+"""Check build-sized USB NC leases using the native constructor."""
 import argparse
 import importlib.util
 import json
@@ -57,7 +57,6 @@ class Machine:
                 u.reg_write(UC_ARM64_REG_X0,0);u.reg_write(UC_ARM64_REG_PC,u.reg_read(UC_ARM64_REG_LR));return
         if address==self.image.address('os_owner_memory_below'):
             self.trace.append('owner' if u.reg_read(UC_ARM64_REG_X2) else 'records')
-        if address==self.image.address('os_usb_memory_alias'):self.trace.append('alias')
         op=next(self.decoder.disasm(bytes(u.mem_read(address,4)),address))
         if op.mnemonic=='mrs':
             dst,reg=op.op_str.lower().split(', ');assert reg=='currentel',reg
@@ -77,48 +76,37 @@ class Machine:
 def native_cases(image,count):
     parent=0x440000+max(0,count-4)*0xa000
     total=(parent+0x300000+0x1fffff)&~0x1fffff
-    base=0x50000000;alias=0x7a040000;payload=base+0x40000
+    base=0x50000000
     cases=[]
     m=Machine(image)
     assert m.call('a733_memory_uncached_prepare')==1 and m.words()==(0,)*10
-    assert m.call('fixture_to_app',payload,1)==0 and m.call('fixture_from_app',alias,1)==0
     p=m.call('a733_memory_uncached_init');assert p
-    assert m.trace==['owner','records','alias','pool'],m.trace
-    assert m.words()[:9]==(total,0x200000,1,1<<32,1,1,base,parent,0),m.words()
+    assert m.trace==['owner','records','pool'],m.trace
+    assert m.words()[:5]==(total,0x200000,1,1<<32,1),m.words()
     assert struct.unpack('<3Q',m.uc.mem_read(p,24))==(base,base,total)
     assert m.call('a733_memory_uncached_init')==p and m.call('a733_usb_memory_parent_base')==base
-    assert m.trace==['owner','records','alias','pool'] and m.words()[9]
+    assert m.trace==['owner','records','pool'] and m.words()[9]
     assert m.call('fixture_pool_valid',0)==1
     for variant in range(1,8):assert m.call('fixture_pool_valid',variant)==0,variant
     assert m.call('fixture_pool_valid',0)==1
     assert m.call('fixture_take_parent')==base and m.call('fixture_take_jpeg')==base+parent
     assert int.from_bytes(m.uc.mem_read(image.address('fixture_clean'),4),'little')==0
     cases+=['allocate-bind-publish-once','native-pool-identity-and-backing','parent-and-retained-leases']
-    assert m.call('fixture_to_app',payload,0x400000)==alias
-    assert m.call('fixture_from_app',alias,0x400000)==payload
-    assert m.call('fixture_to_app',payload+0x3fffff,1)==alias+0x3fffff
-    for a,z in ((base,1),(payload-1,1),(payload,0),(payload+0x3fffff,2),(payload,1<<63)):
-        assert m.call('fixture_to_app',a,z)==0,(hex(a),z)
-    for a,z in ((alias-1,1),(alias,0),(alias+0x400000,1),(alias+0x3fffff,2),(alias,(1<<64)-1)):
-        assert m.call('fixture_from_app',a,z)==0,(hex(a),z)
-    cases.append('payload-only-alias-and-bounds')
     for mode,expected,case in ((1,['owner'],'allocation-refused'),
-                               (2,['owner','records','alias'],'alias-refused-retains-memory'),
                                (3,['owner','records'],'records-refused-retains-memory')):
         m=Machine(image);m.put('fixture_mode',mode)
         assert not m.call('a733_memory_uncached_init') and m.trace==expected
         assert not m.call('a733_usb_memory_parent_base')
         assert not m.call('a733_memory_uncached_init') and m.trace==expected
-        assert not m.call('fixture_to_app',payload,1)
         cases.append(case)
     for invalid in (base+4096,(1<<32)-0x200000,(1<<64)-0x200000):
         m=Machine(image);m.put('fixture_base',invalid,8)
         assert not m.call('a733_memory_uncached_init') and m.trace==['owner']
     cases.append('unaligned-and-unreachable-refused')
     m=Machine(image);m.fail_pool=True
-    assert not m.call('a733_memory_uncached_init') and m.trace==['owner','records','alias','pool']
+    assert not m.call('a733_memory_uncached_init') and m.trace==['owner','records','pool']
     assert not m.call('a733_usb_memory_parent_base')
-    assert not m.call('a733_memory_uncached_init') and m.trace==['owner','records','alias','pool']
+    assert not m.call('a733_memory_uncached_init') and m.trace==['owner','records','pool']
     cases.append('typed-pool-refused-retains-memory')
     m=Machine(image);m.put('fixture_scheduler',1)
     assert not m.call('a733_memory_uncached_init') and not m.trace
@@ -174,8 +162,8 @@ def main():
     cmake=cmake_cases(out)
     native=[native_cases(build(out/str(n),n),n) for n in (24,127)]
     harness.save(out/'result.json',dict(passed=True,physical_access=False,cmake=cmake,native=native,
-        scope='Actual AArch64 OS NC-pool constructor, native binding predicate and lease allocator; owner allocation and alias publication are modeled. No controller DMA executes.'))
-    print('PASS USB ledger backing: 127 by default and smaller arenas, NC request, publication order, leases, aliases and refusal paths')
+        scope='Actual AArch64 OS NC-pool constructor, native binding predicate and lease allocator; owner allocation is modeled. No controller DMA executes.'))
+    print('PASS USB ledger backing: 127 by default and smaller arenas, NC request, publication order, leases and refusal paths')
 
 
 if __name__=='__main__':main()

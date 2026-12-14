@@ -592,12 +592,27 @@ the request, the launcher and the zeroed result and report pages have field or
 sentinel checks at most. The runner's verification therefore covers every
 upload itself, before launch.
 
+## An OS bench run ends over USB0
+
+A bench run of an OS image (the returning lifetime, `tools/board.py`
+`Live.bench`): FEL launch; wait for the OS device (bcdDevice `0x0100`); poll
+the result (`SS_HOST_RESULT_OP`) until the OS reports it ready; wait for the
+halt; read the result, outputs and records over USB0 (`SS_HOST_MEMORY_OP`,
+`tools/usb0_console.py`); send `reboot usb` and wait for FEL; read the
+breadcrumbs and restore the rails over FEL. A run whose result is not ready by
+the session's end is reclaimed with `reboot usb` as well; a board that never
+serves USB0 ends at the OS's own DEADLINE stop or at the host-armed WDT0
+expiry. The stop leaves the FEL request in GP2, which the runner clears; every
+OS launch requires GP2 and the ROM redirect words clear. A bench run ends with
+a system reset, so `--preserve-dram` is refused for it. Standalone probe images
+keep their FEL read-back.
+
 ## Interpret the result and recovery state
 
 | Outcome | Meaning |
 | --- | --- |
-| `returned` | Matching return breadcrumbs, a valid retirement report and a success result record. The output is recorded, and `decoded` holds the application decoder's result. This does not qualify the device's complete functionality. |
-| `failure-return` | The image returned normally with a result record that is not a success record: either it linked the [failure return](designs/failure-return.md) and returned after its first failure, or its result record carries a nonzero status, a foreign session or a malformed report. Retirement is valid (an NPU image may publish the never-started stop report, `finished` 2, which is accepted only here) and DRAM is restored; the breadcrumbs and the returned `ss_failure` record describe the failure. The result is failed (exit status 1) and `first_failure` holds the record. The port is not quarantined and not paused. |
+| `returned` | For an OS bench run: the result was read over USB0 after the halt and the board stopped with `reboot usb` (EL3 stop crumb on core 0, reset words of the stop); for a probe image: matching return breadcrumbs and a valid retirement report. In both, a success result record. The output is recorded, and `decoded` holds the application decoder's result. This does not qualify the device's complete functionality. |
+| `failure-return` | The run ended as `returned` but with a result record that is not a success record: an OS run that halted after its first failure ([the ending](designs/failure-return.md)), or a result with a nonzero status, a foreign session or a malformed report. The breadcrumbs and the `ss_failure` record read over USB0 describe the failure. The result is failed (exit status 1) and `first_failure` holds the record. The port is not quarantined and not paused. |
 | `watchdog-reset` | A new permitted FEL instance returned with WDT0 still enabled. Breadcrumbs identify the last stage and any first fault. DRAM is lost. The runner disarms WDT0 on the fresh instance and releases it: the result records `dram_released_by_reset`, the instance is not quarantined, and the port is not paused. |
 | `no-return` | No accessible new FEL instance appeared within the watchdog window and margin. Recovery is unresolved. |
 | `refused-before-launch` | Image, session, helper or prerequisite validation stopped the submitted image before launch. Earlier setup helpers may have run. |
@@ -1035,9 +1050,9 @@ $board run "$checks/qualification/watchdog-probe.bin" --port 3-1 --kind probe
 ```
 
 Run these in order, inspecting each result before proceeding. The first expected
-outcome is `returned`, with the exact hello-compute payload and seven retired
-secondaries. The GPU control also predicts `returned`, with a decoded GPU
-retirement report. A native GPU failure instead produces its retained first
+outcome is `returned`, with the exact hello-compute payload read over USB0
+after the halt. The GPU control also predicts `returned`, with a decoded GPU
+receipt. A native GPU failure instead produces its retained first
 failure; it is physical evidence requiring investigation.
 
 The final probe records `EL3_ENTRY` and parks without touching storage or

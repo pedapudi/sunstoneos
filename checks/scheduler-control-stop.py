@@ -114,7 +114,7 @@ def main():
         variants.append(('early-control-ack', early_ack, 'nested-control-stop',
                          '!__atomic_load_n(&state[1].isr_stopped, __ATOMIC_ACQUIRE)', None))
         start = source.index('void __wrap_vApplicationIRQHandler(')
-        end = source.index('#ifdef SUNSTONE_CONTROL_TASK_EL1', start)
+        end = source.index('static StaticTask_t consumer_task', start)
         old_wrapper = '''void __wrap_vApplicationIRQHandler(uint64_t interrupt)
 {
     const unsigned core = this_core();

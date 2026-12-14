@@ -47,12 +47,14 @@ addresses are in the board's captured ROM (SHA-256 `a8e31821…`,
    arms WDT0 in mode `0x41` (4 s nominal, 4.5 s at the RC rate) and waits up
    to 14 s for a new FEL instance. `sanity()` then checks the ROM's
    forced-FEL words at `0x20`, and `mark_power_epoch()` records the reset
-   words. An image that ends normally makes an AArch32 warm reset through
-   RMR (`a733_cpu_reset_aarch32`) after writing `0x20` to `0x08001004`.
-   That reset also starts at the ROM reset vector `0x44` and reaches the
-   card: on port 3-3 every normal return leaves the gate's warm record in
-   GP2 (for example `0x0c024000` after the stage 0 capture,
-   `1796751333886765364-7fb32cab`). A watchdog reset of a hung image, the
+   words. Until 2026-12-13 an image that ended normally made an AArch32
+   warm reset through RMR (`a733_cpu_reset_aarch32`) after writing `0x20` to
+   `0x08001004`. That reset also started at the ROM reset vector `0x44` and
+   reached the card: on port 3-3 every normal return left the gate's warm
+   record in GP2 (for example `0x0c024000` after the stage 0 capture,
+   `1796751333886765364-7fb32cab`). An OS image now ends with its stop's
+   system reset (`reboot usb`: GP2 = `0x5aa5a55a`, which the gate turns into
+   FEL; [the ending](failure-return.md)). A watchdog reset of a hung image, the
    runner's session reset and a power-up start at the same vector.
 2. **Two software redirects are checked first.** At `0x164`–`0x178` the ROM
    loads the program counter from `0x070501c4` when `0x070501c0` holds
@@ -178,8 +180,9 @@ runs after it:
    literal of `0x0205xxxx`;
    [boot0 analysis](../vendor-firmware/boot-rom-and-boot0.md#boot0-takes-the-same-path-after-a-watchdog-reset-as-after-a-power-up)).
    Stage 2 and the OS write only the restart key; neither writes the mode,
-   configuration or output register, and neither disarms. Every stage ends
-   either with the RMR return to ROM `0x20` or by ceasing restarts, after
+   configuration or output register, and neither disarms outside the OS
+   stop's own reset. Every stage ends either with that stop's system reset
+   (`apps/os/boot.patch` `resident_reset`) or by ceasing restarts, after
    which the arming expires within 18.2 s and the reset enters the gate's
    warm path.
 3. **Every slot boots on a power-up; a serving OS that hangs boots again;
@@ -193,10 +196,9 @@ runs after it:
    `tools/boot-slots.py` sets the slot header's autonomous-boot flag on
    every slot, and stage 2 enters the slot's image on any cold record
    (`loader.c` still also requires ONCE or the flag; the check goes at its
-   next rewrite). An image whose session does not grant `usb-device` cannot
-   be reclaimed, so the planner refuses a slot session that has neither a
-   run time nor `usb-device`: such an image would hold the board until power
-   is removed, and nobody can reach the bench by hand (F6).
+   next rewrite). Every OS boot serves USB0 (since 2026-12-13), so the host
+   can reclaim any slot's image; the planner no longer requires a slot
+   session without a run time to grant `usb-device` (F6).
 
    Hang recovery uses one fact the OS can state and the gate can read: the
    OS was serving when the reset came. A resident OS whose session has no
@@ -600,7 +602,8 @@ save.
 The route table carries INTID 188 only in an image that routes the USB
 device (a resident image), as it does for the services the image links
 (`apps/os/image-tables.c`). The case `usb0-held` in
-`checks/cpu-return-spi-table.py` holds the line asserted after the save. The
+`checks/cpu-return-spi-table.py` (deleted with the ROM return on 2026-12-13)
+held the line asserted after the save. The
 generated tables return, and the mutation that restores the route in every
 image refuses with reason 32's condition. The SD driver is unchanged, and the
 CARD_RD_THLD read threshold (manual 11.3.8.30) stays open work for the SD

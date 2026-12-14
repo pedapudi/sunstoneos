@@ -393,12 +393,11 @@ static uint32_t lost_liveness(void)
 static int fault_from(uint32_t site,const void *here)
 {cancel_from(site,here);thermal.retaining=1;(void)mask();return -1;}
 #define fault() fault_from(SUNSTONE_CRUMB_FAIL_SITE(THERMAL),SUNSTONE_CRUMB_HERE())
-/* A CRITICAL reading stops the session (power-plan D1): the resident lifetime's stop recorded as thermal (a reset to the
- * USB loader), the returning lifetime's failure return. This task is the CPU clock owner's only caller, and the clocks
- * that CRITICAL found raised are the ones to lower, so it keeps stepping the owner, which closes when the stop's CLOCK
- * class asks, and retains its own token only after that (cpu-close handoff). Until then the load stays CRITICAL: the
- * NPU is cancelled and no new GPU or CPU raise is admitted. Without a CPU clock grant, or once no stop can begin, the
- * fault ends the session as before. */
+/* A CRITICAL reading stops the session (power-plan D1): the stop recorded as thermal, a reset to the USB loader. This
+ * task is the CPU clock owner's only caller, and the clocks that CRITICAL found raised are the ones to lower, so it keeps
+ * stepping the owner, which closes when the stop's CLOCK class asks, and retains its own token only after that
+ * (cpu-close handoff). Until then the load stays CRITICAL: the NPU is cancelled and no new GPU or CPU raise is admitted.
+ * Without a CPU clock grant, or once no stop can begin, the fault ends the session as before. */
 static int critical_from(uint32_t site,const void *here)
 {
     thermal.critical_word=critical_reading();
@@ -486,7 +485,7 @@ static int step(void)
      * no THS read. Quantizing this through 25 ms reads can exceed 125 ms. */
     record_reading(a733_smp_counter()/24,a733_thermal_policy_level(&thermal.policy));
     /* After the thermal step, so a CRITICAL reading ends the session first. */
-    if(os_cpu_clock_step(&thermal.policy)<0&&!os_cpu_return_failing())return fault();
+    if(os_cpu_clock_step(&thermal.policy)<0)return fault();
     return 1;
 }
 /* THS interrupts wake the owner before these deadlines. Admission, GIC RWP
@@ -520,7 +519,7 @@ static void thermal_stop_step(void)
     enum a733_thermal_result result=a733_thermal_stop(&thermal.driver,deadline());
     if(result==A733_THERMAL_BUSY)return;
     if(result!=A733_THERMAL_STOPPED||!live()){cancel();return;}
-    os_cpu_return_thermal_done();os_quiesce_complete(&thermal_quiesce);
+    sunstone_crumb(SUNSTONE_CRUMB_THERMAL_DONE,0);os_quiesce_complete(&thermal_quiesce);
 }
 void os_thermal_task(void *unused)
 {
@@ -574,8 +573,6 @@ static int construct(const struct os_session *s)
     };
     return a733_thermal_init(&thermal.driver,&thermal.config,&ops,&thermal,&providers.shared.clocks,&thermal.token);
 }
-int os_thermal_task_privileged(void (*entry)(void *),void *context)
-{return !context&&entry==os_thermal_task;}
 int os_thermal_pins(struct a733_pin_handoff *pins){return pins&&os_session_admitted();}
 /* Admission (os_large_prepare): the reading table, before the application's tables are built, because the
  * application's tasks read it (ss_activity_end reads the window's first row) and so their tables map it read-only. It
@@ -589,7 +586,7 @@ int os_thermal_memory(void)
     const uint64_t capacity=(uint64_t)a733_board_session_seconds(&s->board)*10u+2u;
     /* Operation 7 stores the complete report's byte count in a uint32_t. */
     if(capacity>(UINT32_MAX-sizeof(struct os_thermal_report))/sizeof(*readings.rows))return 0;
-    readings.rows=os_owner_memory_below(capacity*sizeof(*readings.rows),0,OS_MEMORY_EL0_READ,UINT64_C(1)<<32);
+    readings.rows=os_owner_memory_below(capacity*sizeof(*readings.rows),0,OS_MEMORY_CACHED,UINT64_C(1)<<32);
     if(!readings.rows)return 0;
     readings.capacity=(unsigned)capacity;
     return 1;

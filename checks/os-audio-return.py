@@ -28,7 +28,7 @@ def main():
     subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-Iinclude', '-Iapps/os',
                     'checks/os-audio-return.c', 'apps/os/audio-return.c', '-o', model], cwd=ROOT, check=True)
     cases = ('nominal', 'no-grant', 'running', 'i2s-live', 'remote', 'pending', 'deadline', 'security',
-             'audio-pll-live', 'busy-at-entry', 'busy-at-return', 'remote-at-return', 'route-drift', 'i2s-drift')
+             'audio-pll-live', 'busy-at-entry')
     for case in cases:
         subprocess.run([model, case], check=True)
 

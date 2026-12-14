@@ -67,11 +67,41 @@ No Linux GPL implementation is copied into the mechanism. The fork retains
 upstream MIT notices. [The source inventory](scheduler-research-sources.json)
 records provenance and licenses of the research references.
 
-The native OS admits a task count before it creates its first task. Linked
-service contributions, application declarations and one idle task per CPU
-determine this count. A ledger lease holds the task records, control records,
-and slot-indexed masks. The registry rounds its hash table length up to a
-power of two for probing. Registration still stops at the admitted count.
+The native OS sizes its task storage from the tasks it links and grows it at
+run time, so memory alone bounds the number of tasks an application creates
+with `xTaskCreate`. Linked service contributions, application declarations and
+one idle task per CPU give the boot count; the slot count starts at the power
+of two that holds twice it. When registration finds no free slot, the creating task
+doubles the slot count (`ssKernelGrow`): it maps the new slots' entries of every
+slot-indexed array, makes their descriptors closed, and stores the new count
+under administration. The arrays never move, so no CPU holds a stale pointer:
+at boot the OS reserves one virtual interval below the system stacks, laid out
+for the most slots memory can hold, and maps zeroed pages under it as the count
+grows (`apps/os/large.c`, `os_scheduler_owner_commit`). Every array in that
+interval is indexed by slot, so the storage grows linearly with the count:
+about 1.7 KiB per slot in the all-services image, 842 bytes of task, control
+and registry state and 115 bytes on each of the eight CPUs. The limit is the
+first power of two whose storage reaches the ledger's free memory; on a 4 GiB
+board that is about two million slots, and the tasks' own TCBs and stacks run
+out of memory long before it. The outbox entry's slot bits are sized for the
+limit at boot, so an entry written before a growth decodes after it; above
+2,048 slots the entries are 32 bits wide. The registry's table is a sequence of blocks: the boot block,
+then one block for each doubling, each with its own home slot for a handle, so
+a growth moves no key and a task registered at boot is still found in one
+line. A lookup visits the blocks in order, so each block takes keys up to half
+its slots: a lookup that misses a block ends at a zero key after a few lines.
+The boot block is therefore twice the boot count. A retired tombstone that
+ends its run returns to zero with the retired tombstones before it, since no
+mapped key's chain crosses a zero; without that, tasks created and deleted in
+turn would fill the blocks with tombstones and grow the table without more
+tasks. The scans over slot bitmaps read the current count, so their cost follows
+the tasks that exist, not the limit: the publication scan of a critical-section
+exit is 7 instructions and one store per 64 slots, and an object wake's waiter
+scan 6 instructions and one atomic swap per 64 slots (instruction counts of the
+all-services image). A fixed count of 16,384 slots would cost 1,792 and
+1,536 instructions with 256 atomic swaps on every flush and wake; at the boot
+count of the all-services image (128 slots) each is two words. The standalone
+models, which have no growing storage, admit as many tasks as their slots hold.
 A deleted task keeps its slot charged until all owners acknowledge its
 outstanding references and cleanup finishes. The standalone diagnostic
 profiles supply their own static reservation. Compile-time checks compare
@@ -443,10 +473,22 @@ because publication overwrites state instead of allocating command entries.
 Operations that need synchronous adoption wait for the owner-applied sequence
 with interrupts enabled and no object or control lock held. ISR APIs never wait
 for owner progress: they commit logical state under bounded protection, publish a
-hint and return the local-yield indication. A waiting caller's command bank
-can name every registry slot. The bank keeps target incarnation and command
-sequence cookies in permanent storage, so migration preserves completion
-records. The slot count determines the bank count and each bank's size.
+hint and return the local-yield indication. A command issued inside a critical
+section is waited for after the section ends, when the caller may already run on
+another CPU. Its record stays with the CPU that issued it, one record per
+target (`struct ssKernelObligations`): the target's slot and incarnation, the
+latest command sequence, and the earliest section exit on that CPU that waits
+for it. A caller waits for every record of its CPU up to its own exit, so
+section exits on one CPU complete in order: its own commands, and earlier
+exits' commands on that CPU that are not yet adopted. Exactly per caller would
+need a set of targets per caller, `n` bits for each of `n` tasks at worst; in
+order per CPU, the records grow with the task count. The added waits are for
+commands already published, which owners adopt without the waiter's help,
+except an adoption deferred while its target runs another task's destructor
+(freeing a TCB, a stack and the C library's per-task state). A waiter holding a
+lock that such a destructor takes would wait for it; the per-caller wait had
+that exposure for its own targets only. Only an exit that issued a waited
+command waits at all.
 
 Per-transition rules follow from these. Creation initializes stack and TCB outside
 shared exclusion, then registers the descriptor and release-publishes the initial

@@ -170,7 +170,6 @@ void a733_radio_platform_retained_note(const struct a733_radio_platform *p,unsig
     board_fail_note(SUNSTONE_CRUMB_FAIL_RADIO<<12|fail_line|aux<<16,value,here);
 }
 /* The board's own radio tasks are privileged by main.c; the network runs in the radio owner, so the service adds none. */
-int os_radio_task_privileged(void (*entry)(void *),void *context){(void)entry;(void)context;return 0;}
 int os_radio_pins(struct a733_pin_handoff *pins)
 {
     const struct os_session *s=os_session_admitted();

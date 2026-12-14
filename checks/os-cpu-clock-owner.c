@@ -62,7 +62,6 @@ int model_report(int (*read)(void *,uintptr_t,uint32_t *),void *cookie,struct a7
     for(unsigned i=0;i<3;++i)r->domain[i]=(struct a733_cpu_clock_domain){.source=3,.hz=boot[i]*UINT64_C(1000000),.decoded=1};
     return 1;
 }
-int os_cpu_return_failing(void){return 0;}
 /* The readiness publication wakes the application's main task once (apps/os/cpu.c publish_ready). */
 static unsigned ready_wakes;
 void os_application_wake_main(void){++ready_wakes;}

@@ -131,7 +131,7 @@ void os_gpu_client_memory(void)
     client_table_bytes = PVR_GPU_SERVICE_TABLE_BYTES(submitters + 1);
     const size_t align = _Alignof(struct pvr_compute_queue_client);
     const size_t offset = (client_table_bytes + align - 1) & ~(align - 1);
-    client_table = os_owner_memory(offset + submitters * sizeof(*submitter_table), 0, OS_MEMORY_EL0_WRITE);
+    client_table = os_owner_memory(offset + submitters * sizeof(*submitter_table), 0, OS_MEMORY_CACHED);
     if (client_table) submitter_table = (void *)((unsigned char *)client_table + offset);
 }
 static int service_init(unsigned core)
@@ -675,7 +675,8 @@ static enum os_quiesce_result gpu_quiesce_step(struct os_quiesce *entry)
 {
     if(os_gpu_return_ready()){os_quiesce_complete(entry);return OS_QUIESCE_DONE;}
     if(os_quiesce_result(entry)==OS_QUIESCE_DONE)goto fault;
-    if(!os_cpu_return_failing())return OS_QUIESCE_PENDING;
+    /* An application that ended without retiring the GPU (a failure, or a main that returned) leaves it to this step. */
+    if(!os_application_finished())return OS_QUIESCE_PENDING;
 #ifdef SUNSTONE_ACCEL_NSI_COUNTERS
     os_nsi_counters_quiesce();   /* the counter diagnostic's banks, restored before the GPU parks */
 #endif
@@ -834,8 +835,6 @@ void os_gpu_queue_irq(void)
     portYIELD_FROM_ISR(woken);
 }
 
-int os_gpu_queue_task_privileged(void (*entry)(void *),void *context)
-{ return pvr_gpu_service_task_privileged(entry, context) == pdTRUE; }
 int os_gpu_queue_pins(struct a733_pin_handoff *pins) { return pins != NULL; }
 int os_gpu_queue_start_entry(void)
 {

@@ -19,7 +19,7 @@ set(SUNSTONE_STRICT_ALIGN
   # Before the MMU, at EL3, and the code that enables the translation: data accesses with the MMU off are Device accesses.
   "/platform/"
   "/arch/"
-  "/os-image/(boot|continue|continue-sealed|platform|return-runtime|return-terminal)\\.[cS]$"
+  "/os-image/(boot|continue|continue-sealed|platform)\\.[cS]$"
   "/freertos-a733-smp-cached/continue-core\\.c$"
   "/apps/os/(admission|lifetime|boot|cpu-return[^/]*|sealed|identity)\\.[cS]$"
   # The session decoder and the digest of it run at EL3 from the boot (a733_smp_boot -> a733_smp_contract_valid and
@@ -32,7 +32,7 @@ set(SUNSTONE_STRICT_ALIGN
   "/drivers/(board|clock|crypto|dram|gpu|i2c|pinctrl|power|thermal|usb)/"
   "/drivers/storage/(sunxi_mmc|sunxi_sdio|a733_mmc_platform_native)\\.c$"
   "/drivers/npu/(a733_npu_controller|a733_npu_memory|a733_npu_mmu|a733_npu_platform|a733_npu_sequence|a733_npu_startup|npu_runtime_queue)\\.c$"
-  "/apps/os/(large_sd|watchdog|perf|cpu|thermal|cpu-return-spi|wifi_credential)\\.c$"
+  "/apps/os/(large_sd|watchdog|perf|cpu|thermal|wifi_credential)\\.c$"
   # The memory routines that pre-MMU and Device callers link; the relaxed units link runtime/memory_unaligned.c.
   "/runtime/(memory|memmove)\\.c$"
   "/tinyusb-[^/]+/"

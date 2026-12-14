@@ -1,5 +1,4 @@
 #include "device-memory.h"
-#include "device-ranges.h"
 #include "owner-memory.h"
 #include "a733_memory_reservations.h"
 #include "a733_memory_uncached.h"
@@ -15,7 +14,7 @@ int os_device_pool_init(struct device_memory_pool *pool, size_t bytes, size_t le
     uintptr_t base = (uintptr_t)os_owner_memory_below(bytes, DEVICE_MEMORY_PAGE, attributes, physical_limit);
     if (!base) return 0;
     struct device_memory_allocation *records = os_owner_memory(leases * sizeof(*records), 0, OS_MEMORY_CACHED);
-    if (!records || (type == DEVICE_MEMORY_WRITE_BACK && !os_device_range_publish(base, bytes)) ||
+    if (!records ||
         !device_memory_pool_init_typed(pool, base, base, bytes, DEVICE_MEMORY_CLASS_NONE, type,
                                                     records, leases)) return 0;
     /* os_owner_memory zeroes the new backing through the CPU's mapping.

@@ -132,7 +132,7 @@ if(SUNSTONE_A733_OS)
     "${board_root}/drivers/usb/host/uvc.c" "${board_root}/drivers/usb/host/uvc-camera.c"
     "${board_root}/drivers/usb/host/serial-native.c")
   add_library(a733-os-usb2-host OBJECT ${board_host_sources} "${board_cdc_source}" ${board_class_sources})
-  target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_USB_HOST_GENERIC=1 SUNSTONE_USB_APP_ALIAS=1)
+  target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_USB_HOST_GENERIC=1 SUNSTONE_USB_OS_HOST=1)
   set_source_files_properties("${board_cdc_source}" TARGET_DIRECTORY a733-os-usb2-host
     PROPERTIES COMPILE_OPTIONS "-Wno-unused-function;-iquote${TINYUSB_DIR}/src/class/cdc")
   list(APPEND board_host_targets a733-os-usb2-host)

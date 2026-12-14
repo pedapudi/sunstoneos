@@ -12,7 +12,6 @@
 #define MBUS (CCU+0x5e4u)
 #define AUDIO_PLL (CCU+0x280u)
 #define AUDIO_GATE (CCU+0x191cu)
-#define AUDIO_GATE_STATUS (CCU+0x199cu)
 #define AUDIO_GATE_MODE UINT32_C(6)
 #define AUDIO_GATE_ENABLE (AUDIO_GATE_MODE<<16)
 #define AUDIO_GATE_MASK (AUDIO_GATE_MODE|AUDIO_GATE_ENABLE)
@@ -36,8 +35,6 @@ uint32_t os_session_devices(void);
 uint64_t a733_smp_counter(void);
 
 static struct {
-    uint32_t cpu, mcu, autogate, security;
-    uint32_t pll, gates, i2s_bus, i2s_module;
     unsigned requested, active;
 } saved __attribute__((section(".bss.a733_smp_monitor")));
 
@@ -133,11 +130,7 @@ unsigned os_audio_return_prepare(uint64_t deadline)
     const unsigned baseline=cold_baseline();
     if(baseline)return baseline;
     /* Hold the already asserted reset for the DMA platform's 20 us minimum. */
-    saved.pll=rd(AUDIO_PLL);
-    if((saved.pll&(BIT(31)|BIT(29)|BIT(27)))||!audio_consumers_closed())return 7;
-    saved.gates=rd(AUDIO_GATE)&AUDIO_GATE_MASK;
-    saved.i2s_bus=rd(I2S_BUS);
-    saved.i2s_module=rd(I2S_MODULE);
+    if((rd(AUDIO_PLL)&(BIT(31)|BIT(29)|BIT(27)))||!audio_consumers_closed())return 7;
     const uint64_t start=a733_smp_counter(),hold=20u*24u;
     if(start>=deadline||deadline-start<=hold)return 3;
     while(a733_smp_counter()-start<hold){}
@@ -145,10 +138,6 @@ unsigned os_audio_return_prepare(uint64_t deadline)
        !update(DMA_BUS,RESET_RELEASE,RESET_RELEASE)||!update(DMA_BUS,BUS_GATE,BUS_GATE)||
        !update(MBUS,MBUS_GATE,MBUS_GATE)||!dma_gates(1))return 4;
     if(!dma_quiet())return 5;
-    saved.security=rd(SEC)&CHANNELS;
-    saved.cpu=rd(DMA+A733_DMA_REG_CPU_ROUTE)&CHANNELS;
-    saved.mcu=rd(DMA+A733_DMA_REG_MCU_ROUTE)&CHANNELS;
-    saved.autogate=rd(DMA+A733_DMA_REG_AUTO_GATE);
     /* The standalone I2S returning image establishes the same Secure channel
      * bit before EL1. All other security bits keep their observed values. */
     if(!update(SEC,RX_CHANNEL,RX_CHANNEL)||
@@ -160,37 +149,5 @@ unsigned os_audio_return_prepare(uint64_t deadline)
        !update(AUDIO_GATE,AUDIO_GATE_ENABLE,AUDIO_GATE_ENABLE)||
        !update(AUDIO_GATE,AUDIO_GATE_MODE,AUDIO_GATE_MODE)||!dma_quiet()||!e902_held()||!spi_quiet()||a733_smp_counter()>=deadline)return 6;
     saved.active=1;
-    return 0;
-}
-
-unsigned os_audio_return_restore(uint64_t deadline)
-{
-    if(!saved.requested)return 0;
-    if(!saved.active||a733_smp_counter()>=deadline||!spi_quiet()||!i2s_closed()||!e902_held()||
-       !dma_gates(1)||!dma_quiet())return 1;
-    if((rd(SEC)&CHANNELS)!=(saved.security|RX_CHANNEL)||
-       (rd(DMA+A733_DMA_REG_CPU_ROUTE)&CHANNELS)!=RX_CHANNEL||
-       (rd(DMA+A733_DMA_REG_MCU_ROUTE)&CHANNELS)||rd(DMA+A733_DMA_REG_AUTO_GATE)!=AUTO_GATE)return 2;
-    if(rd(I2S_BUS)!=saved.i2s_bus||rd(I2S_MODULE)!=saved.i2s_module||
-       ((rd(AUDIO_PLL)^saved.pll)&~BIT(28))||!audio_consumers_closed()||
-       (rd(AUDIO_GATE)&AUDIO_GATE_MASK)!=AUDIO_GATE_MASK)return 4;
-    if(!update(AUDIO_GATE,AUDIO_GATE_MASK,saved.gates))return 5;
-    /* The previously forced branches have defined status. Auto branches
-     * depend on demand. Use the bound from the returning I2S probe. */
-    const uint32_t forced=(saved.gates&AUDIO_GATE_MODE)<<16;
-    if(forced){
-        const uint64_t now=a733_smp_counter(),bound=100000u*24u;
-        if(now>=deadline)return 5;
-        const uint64_t gate_deadline=deadline-now>bound?now+bound:deadline;
-        while((rd(AUDIO_GATE_STATUS)&forced)!=(saved.gates&forced))
-            if(a733_smp_counter()>=gate_deadline)return 5;
-    }
-    if(!update(DMA+A733_DMA_REG_CPU_ROUTE,CHANNELS,saved.cpu)||
-       !update(DMA+A733_DMA_REG_MCU_ROUTE,CHANNELS,saved.mcu)||
-       !update(DMA+A733_DMA_REG_AUTO_GATE,UINT32_MAX,saved.autogate)||
-       !update(SEC,RX_CHANNEL,saved.security&RX_CHANNEL)||
-       !update(DMA_BUS,BUS_MASK,0)||!update(MBUS,MBUS_GATE,0)||!dma_gates(0)||
-       !e902_held()||a733_smp_counter()>=deadline)return 3;
-    saved.active=0;
     return 0;
 }

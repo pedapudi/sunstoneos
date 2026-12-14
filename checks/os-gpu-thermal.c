@@ -50,7 +50,9 @@ uint64_t os_cpu_return_cutoff(void){return UINT64_MAX;}
  * thermal model. Its retained descriptor also references terminal callbacks;
  * reaching those callbacks is outside the model and fails the case. */
 int os_stop_requested(void){return 0;}
-int os_cpu_return_failing(void){return 0;}
+/* The quiesce step's application test and the untouched proof run only in a stop, which this model never requests. */
+int os_application_finished(void){check(0,44);return 0;}
+TaskHandle_t os_application_main_task(void){check(0,45);return NULL;}
 const struct ss_application ss_application={0};
 const struct ss_grant *ss_grant(void){check(0,41);return NULL;}
 unsigned pvr_gpu_service_quiesce(struct pvr_gpu_service *s,uint64_t deadline)

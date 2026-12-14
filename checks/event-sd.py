@@ -53,7 +53,6 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     owner = (ROOT/'apps/os/sd_owner.c').read_text()
     entry = function(owner, 'owner_main')
-    entry = entry.replace('__asm__ volatile("mrs %0, ttbr0_el1" : "=r"(ttbr));', 'ttbr=0;')
     tag = 'entry_tagged = xTaskGetApplicationTaskTag(NULL) != NULL;'
     assert entry.count(tag) == 1, 'owner_main no longer records its task tag'
     entry = entry.replace(tag, 'entry_tagged = 0;')    # the host kernel has no application task tags

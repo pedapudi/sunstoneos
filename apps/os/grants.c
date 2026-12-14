@@ -59,13 +59,6 @@ int os_npu_core_granted(unsigned main_core,uint32_t worker_cores,unsigned npu_co
  * every lifetime unless it names the lifetimes (LIFETIME bits of enum a733_lifetime) it applies in. */
 #define LIFETIME(l) (1u<<(l))
 static const struct {unsigned services;const char *reason;unsigned lifetimes;} refused_compositions[]={
-    {OS_GRANT_USB0,"the returning lifetime has no qualified shutdown of the USB0 device owner",
-        LIFETIME(A733_LIFETIME_RETURN)},
-#ifndef SUNSTONE_A733_OS_AUDIO_RETURN
-    /* The OS's EL3 opens and closes DMA0 in this lifetime too (apps/os/dma-open.c), but only the fixture's EL3 puts the
-     * I2S stream's audio parent and clocks back as the ROM handed them over (apps/os/audio-return.c). */
-    {OS_GRANT_AUDIO,"the returning image links no Secure restore of the I2S audio clocks",LIFETIME(A733_LIFETIME_RETURN)},
-#endif
     {OS_GRANT_CPU_CLOCK|OS_GRANT_AUDIO,"resident CPU grants require the recorded-card session profile",
         LIFETIME(A733_LIFETIME_RESIDENT)},
 };

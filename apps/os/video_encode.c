@@ -1209,7 +1209,6 @@ void os_video_encode_irq(void)
     portYIELD_FROM_ISR(woken);
 }
 
-int os_video_encode_task_privileged(void (*entry)(void *),void *context){return !context&&entry==os_video_encode_task;}
 int os_video_encode_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
 static enum os_quiesce_result quiesce_step(struct os_quiesce *q)
 {

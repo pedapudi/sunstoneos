@@ -120,8 +120,7 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
        h->flags&~SS_SESSION_BIND_SID||h->devices&~SS_DEVICE_ALL)REFUSE(A733_DECODE_FRAMING);
     /* The session is made for this build of the image. The run description decides the grant; the image routes the
      * interrupt of every service it links (apps/os/image-tables.c), so a grant is bounded by what the image links:
-     * the checks below refuse a device whose service is absent. The USB0 device controller is routed only in resident
-     * images, and the returning lifetime refuses its grant (apps/os/grants.c). */
+     * the checks below refuse a device whose service is absent. */
     if(memcmp(h->image_sha256,a733_smp_build_id,32))REFUSE(A733_DECODE_IMAGE);
     /* The USB host's memory comes from the ledger after admission (apps/os/usb-memory.c); a session cannot describe it. */
     if(session_extent(raw,bytes,SS_EXTENT_USB_MEMORY,NULL))REFUSE(A733_DECODE_EXTENT);
@@ -157,7 +156,9 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
     /* Each service extent that the session carries is copied and grants its service. A service is granted only when
      * the image has it, and the I2S receive record only with the I2S device. An absent record grants nothing. */
     if(radio)out->granted|=OS_GRANT_RADIO; /* the radio owner, whichever of its clients the session grants */
-    if(h->devices&SS_DEVICE_USB_DEVICE)out->granted|=OS_GRANT_USB0;
+    /* USB0 serves on every boot: the host reads the result, failure records and reports over it and stops the board
+     * with `reboot usb`. The application's own requests need its USB device (apps/os/usb0.c). */
+    out->granted|=OS_GRANT_USB0;
     if(os_dma_owned())out->granted|=OS_GRANT_DMA; /* the RAM-copy service, on the DMA0 the OS owns */
     {
         /* The declared records (apps/os/os-services.h). need is 0 for an optional record, OS_RECORD_LINKED for one the

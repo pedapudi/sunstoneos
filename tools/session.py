@@ -152,8 +152,7 @@ DEVICE_PROFILES = {
     'usb-camera': ('usb-camera', ('os_usb_service_init', 'os_usb_quiesce_start', 'ss_usb_camera_acquire')),
     'usb-serial': ('usb-serial', ('os_usb_service_init', 'os_usb_quiesce_start', 'ss_usb_serial_identity')),
     'radio-scan': ('radio', ('os_radio_start', 'os_radio_result_descriptor')),
-    'audio-i2s': ('audio-i2s', ('os_audio_return_profile', 'os_audio_return_prepare', 'os_audio_return_restore',
-                              'os_audio_return_pin_profile')),
+    'audio-i2s': ('audio-i2s', ('os_audio_return_profile', 'os_audio_return_prepare', 'os_audio_return_pin_profile')),
 }
 # The radio owner owns the AIC8800 module for each of its clients: the radio-scan profile serves the Wi-Fi station (the radio
 # device) or, without it, the Bluetooth controller alone (the bluetooth device), with the station off. A profile whose
@@ -220,7 +219,8 @@ def quiesce_actors(plan):
     by_record = {extent.removeprefix('SS_EXTENT_').lower(): grant
                  for grant, extent, *_ in tool.os_service_rows('OS_RECORD_ROWS')}
     by_record.update({name.lower(): name for name in grants})
-    actors = {'THERMAL_OWNER', 'PMIC_OWNER', 'TERMINAL_OWNER'}
+    # No terminal or USB0 owner: the stop parks the cores itself, and USB0 serves until the stop's reset (apps/os/cpu-return.c).
+    actors = {'THERMAL_OWNER', 'PMIC_OWNER'}
     # The RAM-copy service on the DMA0 the OS owns runs in every session but the returning I2S fixture's (os_dma_owned).
     if plan.get('device_profile') != 'audio-i2s':
         actors.add('DMA')
@@ -229,10 +229,11 @@ def quiesce_actors(plan):
             continue
         if record not in by_record:
             raise SessionError('quiesce: no service grant for record %s' % record)
-        actors.add(by_record[record])
+        if by_record[record] != 'USB0':
+            actors.add(by_record[record])
     # The retired headset device (bit 3) has no owner; the session decode refuses it (apps/os/host.py).
     # card-write grants the SD owner's write path (apps/os/sd_owner.c), whose quiesce is STORAGE's.
-    device_owners = {'audio-i2s': 'AUDIO', 'audio-headset': None, 'usb-device': 'USB0', 'card-write': 'STORAGE'}
+    device_owners = {'audio-i2s': 'AUDIO', 'audio-headset': None, 'usb-device': None, 'card-write': 'STORAGE'}
     devices = plan.get('devices', 0)
     known_devices = 0
     for bit in tool.DEVICES.values():

@@ -96,8 +96,6 @@ static void issuer(void *unused)
     }
 }
 
-int os_tlbi_task_privileged(void (*entry)(void *), void *context)
-{ return entry == issuer && !context; }
 int os_tlbi_pins(struct a733_pin_handoff *pins)
 { (void)pins; return 1; }
 int os_tlbi_start(void)

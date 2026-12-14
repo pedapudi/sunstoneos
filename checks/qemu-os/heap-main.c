@@ -7,17 +7,13 @@
  *   mode 0: fill the linked heap, then take 1 MiB from sbrk: the ledger's memory, check that it is zero, write
  *           it, shrink and grow within it, grow it by one more block, run out of memory, and finish with the result
  *           {tag, base, peak, errno at the refusal, linked heap start}.
- *   mode 1: a task that runs in no application space creates a task, which must run in none either; the child
- *           reads an object published from the application heap, then faults reading the private heap itself.
- *   mode 4: the main task creates a task that creates a task that writes the heap; no call puts either in the
- *           application's space, and the main task reads what the grandchild wrote.
- *   mode 2: write the byte after the 2 MiB block: it must fault.
+ *   mode 4: the main task creates a task that creates a task that writes the heap; both carry the application's tag
+ *           with no call, and the main task reads what the grandchild wrote.
  *   mode 3: a worker task of the application writes the heap that the main task reads; no call attaches it. The
  *           main task waits on a flag the worker sets.
  *   mode 5: release a hole below the heap, block growth at its end, and grow into a free extent above it. */
 #include "sunstone_app.h"
 #include "sunstone_task_capacity.h"
-#include "sunstone_obs.h"
 #include <string.h>
 
 void heap_test_main(const struct ss_grant *grant);
@@ -37,43 +33,15 @@ extern size_t runtime_heap_peak(void);
 #define TAG_BAD UINT64_C(0x48454150204241)      /* "HEAP BA" */
 #define MIB (1u << 20)
 
-static StaticTask_t intruder_state, worker_state, helper_state, grandchild_state;
-SS_LINKED_TASKS(intruder, intruder_state);
+static StaticTask_t worker_state, grandchild_state;
 SS_LINKED_TASKS(worker, worker_state);
-SS_LINKED_TASKS(helper, helper_state);
 SS_LINKED_TASKS(grandchild, grandchild_state);
-static StackType_t intruder_stack[512], worker_stack[512], helper_stack[512], grandchild_stack[512];
+static StackType_t worker_stack[512], grandchild_stack[512];
 extern char __heap_start[], __heap_end[];
 static volatile uint8_t *heap_base;
 static TaskHandle_t main_handle;
-static struct ss_obs_writer counter;
 static volatile uintptr_t writer_tag;
-static volatile uint64_t writer_done;      /* the address-space tag of the task that wrote the heap */
-
-static void intruder(void *unused)
-{
-    (void)unused;
-    struct ss_obs_reader reader = {0};
-    struct {
-        struct ss_obs_row row;
-        struct ss_obs_cell cell;
-    } record;
-    struct ss_obs_buf buf = { &record, sizeof(record), 0 };
-    if (ss_obs_open(counter.id, &reader) || ss_obs_read(&reader, &buf) ||
-        record.row.count != 1 || !record.cell.present || record.cell.value != 42)
-        ss_fail(0xe0e);
-    ss_obs_close(&reader);
-    (void)*heap_base;                             /* no application space: a permission fault at EL0 */
-    ss_fail(0xe02);
-}
-
-static void helper(void *unused)
-{
-    (void)unused;
-    (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);             /* until the main task has taken it out of the space */
-    xTaskCreateStatic(intruder, "child", 512, NULL, 3, intruder_stack, &intruder_state);   /* inherits no space */
-    for (;;) vTaskDelay(1000);
-}
+static volatile uint64_t writer_done;      /* set once the writer has written the heap; writer_tag is its task tag */
 
 static void worker(void *unused);
 static void grandchild(void *unused)
@@ -145,34 +113,6 @@ void heap_test_main(const struct ss_grant *grant)
     uint8_t *const base = _sbrk(MIB);
     if (base == (uint8_t *)-1 || (char *)base < __heap_end) ss_fail(0xe01);
     heap_base = base;
-    if (mode == 1) {
-        /* All caller-owned data, including the field name and instance, live in
-         * the private extension. The child can only read the registry's copy. */
-        struct {
-            struct ss_obs_field field;
-            struct ss_obs_value value;
-            char name[sizeof("count")], instance[sizeof("isolation")];
-        } *object = (void *)(base + 4096);
-        strcpy(object->name, "count");
-        strcpy(object->instance, "isolation");
-        object->field = (struct ss_obs_field){.name=object->name, .type=SS_OBS_U64};
-        object->value = (struct ss_obs_value){.present=true, .as.u64=42};
-        struct ss_obs_schema schema = {&object->field, 1};
-        uint64_t frequency;
-        __asm__("mrs %0, cntfrq_el0" : "=r"(frequency));
-        struct ss_obs_sample sample = {ss_counter_ticks(), frequency, &object->value, 1};
-        if (ss_app_obs_register(object->instance, &schema, &counter) ||
-            ss_obs_publish(&counter, &sample))
-            ss_fail(0xe0d);
-        TaskHandle_t h = xTaskCreateStatic(helper, "helper", 512, NULL, 3, helper_stack, &helper_state);
-        vTaskSetApplicationTaskTag(h, 0);                      /* a task of no application */
-        xTaskNotifyGive(h);
-        for (;;) vTaskDelay(10);
-    }
-    if (mode == 2) {
-        *(volatile uint8_t *)(base + 2 * MIB) = 1;                                 /* the byte after the block */
-        ss_fail(0xe03);
-    }
     if (mode == 3) {
         main_handle = xTaskGetCurrentTaskHandle();
         TaskHandle_t w = xTaskCreateStaticAffinitySet(worker, "worker", 512, NULL, 3, worker_stack, &worker_state,

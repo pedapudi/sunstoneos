@@ -257,7 +257,7 @@ static void decode_poll(void)
         int r=0;
         if(raw&&bytes==sizeof(session)&&frame.format==SS_USB_FRAME_MJPEG&&frame.slice_count<=1024){
             memcpy(&session,raw,sizeof(session));session.board=board.session;
-            for(size_t i=0;i<frame.slice_count;++i)slices[i]=(struct ss_usb_jpeg_slice){a733_usb_memory_from_app(frame.slices[i].data,frame.slices[i].bytes),frame.slices[i].bytes};
+            for(size_t i=0;i<frame.slice_count;++i)slices[i]=(struct ss_usb_jpeg_slice){frame.slices[i].data,frame.slices[i].bytes};
             const struct ss_usb_jpeg_frame input={frame.token,slices,frame.slice_count,frame.bytes,frame.width,frame.height};
             r=ss_usb_jpeg_native_begin(&session,&input);
         }
@@ -365,9 +365,6 @@ static void usb_release(void *unused,unsigned device,uint64_t token)
 static int usb_write(void *unused,uint64_t sequence,const void *data,size_t bytes)
 {
     (void)unused;
-#ifdef SUNSTONE_USB_APP_ALIAS
-    void *native=a733_usb_memory_from_app(data,bytes);if(native)data=native;
-#endif
     return os_usb_serial_native_write(sequence,data,bytes);
 }
 static void usb_input(void *unused,const struct sunstone_hid_event *e);

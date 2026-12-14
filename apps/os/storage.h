@@ -11,7 +11,6 @@
 struct ssh_files;
 struct a733_pin_handoff;
 /* The start entry (apps/os/os-services.h): the worker task, whose first work is the startup mount. */
-int os_storage_task_privileged(void (*entry)(void *), void *context);
 int os_storage_pins(struct a733_pin_handoff *pins);
 int os_storage_start(void);
 /* 2 mounted writable, 1 mounted read-only, or the negated step and status that left the card without a volume. */
