@@ -7,8 +7,16 @@ cycle has not been run. It
 builds on the first-stage gate that the port 3-3 card has held since
 2026-11-12 ([card-fel-recovery.md](card-fel-recovery.md)), the WDT0 chain
 analysis in [card-boot-chain.md](card-boot-chain.md), the slot layout in
-[boot-slots.md](../boot-slots.md) and the resident OS bundle in
-[autonomous-card-os.md](autonomous-card-os.md).
+[boot-slots.md](../boot-slots.md).
+
+The qualified runs used slots that carried a session beside the image. Since
+2026-12-13 a slot holds only the image, the slot header names the image's
+build ID, and stage 2 writes version 3 of the OS contract with
+`boot_source` 1 ([boot-slots.md](../boot-slots.md#the-entry-path-writes-the-os-contract)).
+The image reads its configuration and firmware as files from the card's FAT32
+partition. Stage 2's watchdog behaviour, described by rule 2 below, is
+unchanged. This stage 2 passes its host checks and has not run on a board
+([open work](#open-work)).
 
 The goal is a board that powers on and runs a SunstoneOS image from its
 microSD card with no host. The test runner (`tools/board.py`) needs the
@@ -185,25 +193,21 @@ runs after it:
 3. **Every slot boots on a power-up; a serving OS that hangs boots again;
    the host reclaims a serving OS over USB0.** A host power loss cold-boots
    the card without warning, as on 2026-12-08, and nobody can replug the
-   bench. The bench stays reachable because the runner can end any image
-   that serves USB0: it sends `reboot usb` (the OS stops, EL3 writes the
-   vendor request and the gate enters FEL), at the start of a run that finds
-   the OS device instead of FEL and at a boot-once run's deadline
+   bench. The bench stays reachable because the OS serves USB0 on every boot
+   and the runner can end it: it sends `reboot usb` (the OS stops, EL3 writes
+   the vendor request and the gate enters FEL), at the start of a run that
+   finds the OS device instead of FEL and at a boot-once run's deadline
    ([board runner](../board-runner.md), reclaiming a serving OS). So
    `tools/boot-slots.py` sets the slot header's autonomous-boot flag on
    every slot, and stage 2 enters the slot's image on any cold record
    (`loader.c` still also requires ONCE or the flag; the check goes at its
-   next rewrite). An image whose session does not grant `usb-device` cannot
-   be reclaimed, so the planner refuses a slot session that has neither a
-   run time nor `usb-device`: such an image would hold the board until power
-   is removed, and nobody can reach the bench by hand (F6).
+   next rewrite).
 
    Hang recovery uses one fact the OS can state and the gate can read: the
-   OS was serving when the reset came. A resident OS whose session has no
-   end (no run time, not the stop-on-finish diagnostic) writes the running
-   value `A733_CARD_FEL_RUNNING` (`0x5e7e0c02`) to GP2 at the first renewal
-   after every service it granted has reported, and the watchdog renews
-   only while GP2 holds the word it last wrote (`apps/os/watchdog.c`,
+   OS was serving when the reset came. The OS writes the running value
+   `A733_CARD_FEL_RUNNING` (`0x5e7e0c02`) to GP2 at the first renewal after
+   every service it started has reported, and the watchdog renews only while
+   GP2 holds the word it last wrote (`apps/os/watchdog.c`,
    `os_watchdog_policy`). A WDT0 expiry that finds the running value takes
    the gate's cold path: the card boots again with a cold record in GP2,
    which replaces the running value. The next boot must serve again to earn
@@ -213,10 +217,7 @@ runs after it:
    the reset that uses it. The stop clears the running value for every
    target except `reboot` (the `reboot usb`, deadline, thermal and halt
    stops end serving, so a hang in them goes to FEL); EL3's software-reset
-   fallback keeps the running value only for a serving session's `reboot`.
-   A bounded session (a bench card image, whose run time ends it) never
-   writes the value, so its hangs keep the warm path to FEL with the
-   breadcrumbs intact for the runner.
+   fallback keeps the running value only for a `reboot`.
 4. **Card writes put the header sector last and re-zero it on a failed
    read-back.** See
    [Writing and removing the first stage](#writing-and-removing-the-first-stage).
@@ -250,19 +251,39 @@ code would have made in both failures. It costs hang recovery time: a hung
 card image resets after at most 18.2 s instead of 4.5 s. A shorter interval
 would need an arming after boot0, the inferred cause of both failures.
 
-### Code changes the rules require
+### What each stage does under the rules
 
-Implemented on 2026-12-08 and host-checked:
-
+- **Stage 2 for the OS** (`a733-stage2`) has no arming of its own. Under
+  rule 3 it enters the OS only when the gate record carries ONCE or the
+  slot header carries the autonomous-boot flag, and otherwise makes the RMR
+  return (detail `0xb1`). It reads the gate's state again (mode `0xb1`,
+  configuration 1, output 2, no redirect word, GP2 clear), writes the restart
+  key once, marks step `0x0e` and writes a contract that names mode `0xb1`,
+  configuration 1 and output 2, with `armed_at` at that restart and
+  `expires_at` 16 s later. `checks/stage2-entry.py` runs these paths on the
+  linked code and requires the restart to be its only WDT0 write. Before the
+  restart it closes the console UART0 that boot0 opened (reset asserted, then
+  gate closed, bit 16 and bit 0 of `0x02002e00`), after at most 10 ms for its
+  transmitter to empty, so the OS starts with UART0 as a FEL entry leaves
+  it. The Bluetooth controller's UART1 needs the shared APB_UART parent above
+  24 MHz for 3,125,000 baud, and the OS will not move that parent under an
+  open UART0: card boot `1797207788747197845-abb568fa` failed the controller
+  with detail 16 (`parent_setup` in `apps/os/bluetooth.c`, UART0 open).
+  Stage 2 itself never writes UART0.
 - **The stopping stage 2** (`a733-stage2-armed-stop`, built with
-  `A733_STAGE2_STOP_ARMED`) writes no WDT0 register but the restart key. In
-  a boot-once boot it writes step `0x0e`, stops restarting and waits
-  26 seconds after its last restart, the nominal 16 s interval plus the
-  runner's 10 s margin. The gate's arming should reset the board inside that
-  wait. If it does not, the build writes step `0x0f` and makes the RMR
-  return (status 8, detail `0x1b1`) instead of parking. Any other cold boot
-  makes the RMR return at once (detail `0xb1`). `checks/stage2-session.py`
-  runs these paths on the linked code.
+  `A733_STAGE2_STOP_ARMED`) never enters the OS. In a boot-once boot it
+  writes step `0x0e` and resets the system through the watchdog's software
+  reset register. If that reset does not happen, it writes the gate's `0xb1`
+  arming again and waits 26 seconds after its last restart, the nominal 16 s
+  interval plus the runner's 10 s margin. If no reset has come by then, it
+  writes step `0x0f` and makes the RMR return (status 8, detail `0x1b1`). Any
+  other cold boot makes the RMR return at once (detail `0xb1`). The expiry
+  build (`a733-stage2-expiry-stop`) stops restarting instead and waits for
+  the gate's expiry first.
+- **The OS** admits the contract with mode `0x41` and a 4 s expiry (the
+  bench runner's arming) or mode `0xb1` and a 16 s expiry, and renews either
+  mode with the restart key alone. Its stop ends renewal and writes no WDT0
+  register.
 - **The raw-extent writer** (mode 10 of `apps/storage-write-test`) follows
   the write order in
   [Writing and removing the first stage](#writing-and-removing-the-first-stage)
@@ -270,50 +291,14 @@ Implemented on 2026-12-08 and host-checked:
   `checks/storage-write-guard.py` covers the order, a body that reads back
   wrong and a header that reads back wrong.
 - **The runner** (`tools/board.py`) reads the ROM's cached word
-  `0x000f3504` and SID word `0x03006210` at every first contact, and
-  `--rearm-expiry srst` measures WDT0's software reset register
-  (stage 0). These need the coordinator's landing before they run.
+  `0x000f3504` and SID word `0x03006210` at every first contact. It starts
+  every full boot-once run with the software reset and expects the gate's
+  warm record of the `0xb1` expiry (GP2 `0x0c0240b1`).
+  `tools/boot_chain.py` gives the OS row the gate's arming, which the
+  2026-11-13 power-up record covers.
 
-Implemented for stage 3 on 2026-12-08 (`work/card-boot-4-1208`) and
-host-checked:
-
-- **Stage 2 for the OS** (`a733-stage2`) has no `arm()`. Under rule 3 it
-  enters the OS only when the gate record carries ONCE, and otherwise makes
-  the RMR return (detail `0xb1`). It reads the gate's state again (mode
-  `0xb1`, configuration 1, output 2, no redirect word, GP2 clear), writes the
-  restart key once, marks step `0x0e` and publishes a resident contract that
-  names mode `0xb1`, configuration 1 and output 2, with `armed_at` at that
-  restart and `expires_at` 16 s later. `checks/stage2-session.py` runs these
-  paths on the linked code and requires the restart to be its only WDT0
-  write. Before the restart it closes the console UART0 that boot0 opened
-  (reset asserted, then gate closed, bit 16 and bit 0 of `0x02002e00`),
-  after at most 10 ms for its transmitter to empty, so the OS starts with
-  UART0 as a FEL entry leaves it. The Bluetooth controller's UART1 needs the
-  shared APB_UART parent above 24 MHz for 3,125,000 baud, and the OS will not
-  move that parent under an open UART0: card boot
-  `1797207788747197845-abb568fa` failed the controller with detail 16
-  (`parent_setup` in `apps/os/bluetooth.c`, UART0 open). Stage 2 itself never
-  writes UART0.
-- **The resident OS** admits that contract: `apps/board/admission.c`
-  accepts mode `0x41` with a 4 s expiry (the FEL launcher's arming) or mode
-  `0xb1` with a 16 s expiry, and `apps/os/watchdog.c` renews either mode
-  with the restart key alone. The EL3 boot already compares WDT0 with the
-  contract's fields. The supervisor still requires the first service
-  reports within 4 s of `armed_at`; under `0xb1` a miss stops renewal and the
-  reset follows at the gate's expiry. The stop ends renewal and writes no
-  WDT0 register. `checks/board-lifetime-admission.py` covers both modes and
-  the crossed expiries.
-- **`tools/boot_chain.py`** gives the OS row the gate's arming, which the
-  2026-11-13 power-up record covers, so no row is open and the runner
-  admits a full boot-once run.
-- **The runner** starts every full boot-once run with the software reset,
-  expects the gate's warm record of the `0xb1` expiry (GP2 `0x0c0240b1`)
-  and the resident EL3 stop (LAST `0x01115000`), and uses the deadline in
-  stage 3 below.
-
-The slot header's autonomous-boot flag is implemented for stage 4 (see
-[Stage 4](#stage-4-autonomous-power-on)). Still open: the runner's refusal of
-redirect-writing images on a gated port (rule 5).
+Still open: the runner's refusal of redirect-writing images on a gated port
+(rule 5).
 
 ### Failure modes
 
@@ -322,18 +307,17 @@ redirect-writing images on a gated port (rule 5).
 | F1 | No valid header at sectors 16, 256 or 2064 | ROM enters FEL | ROM steps 4 and 5 |
 | F2 | A ROM redirect word is nonzero at a warm gate entry | The gate records `0x82` and parks with WDT0 as found; the board stays off USB until a power loss | Gate source, `refuse`; every recorded contact read zero; rule 5 removes the known writers; the stopping stage 2 clears the words before its own resets |
 | F3 | The gate's cold-path arming does not take | boot0, stage 2 and the OS run unguarded; a hang needs a replug, and the RMR return still reaches FEL | The cold path writes the arming with no read-back; the code `0x86` read-back exists only on the warm and request paths |
-| F4 | A hang in boot0, stage 2 or the OS | The arming expires within 18.2 s; the warm path enters FEL, except after an OS with no end served: then the gate's cold path boots the card again (rule 3) | Rule 2; elements in the table above; `checks/card-fel-recovery.py` running-value cases |
+| F4 | A hang in boot0, stage 2 or the OS | The arming expires within 18.2 s; the warm path enters FEL, except after the OS served: then the gate's cold path boots the card again (rule 3) | Rule 2; elements in the table above; `checks/card-fel-recovery.py` running-value cases |
 | F5 | The gate's arming does not expire after boot0 | The stopping stage 2 resets the system itself and falls back to the RMR return after 26 s; a hang in boot0 or stage 2 in this case needs a replug | Measured not to happen on port 3-3 in an epoch started by a software reset (`1796771435750716143-dc72d2c9`) and in one started by a power-up; the two card boots that started from a WDT0 expiry and did not return remain unexplained |
-| F6 | A healthy image restarts WDT0 indefinitely | The runner reclaims it with `reboot usb` over USB0; an image whose session grants no `usb-device` and has no end would hold the board until power is removed, and every power-up would repeat the boot | Rule 3; `tools/boot-slots.py` refuses such a slot session |
+| F6 | A healthy image restarts WDT0 indefinitely | The runner reclaims it with `reboot usb` over USB0. An image that does not serve USB0 would hold the board until power is removed, and every power-up would repeat the boot | Rule 3; the OS serves USB0 on every boot |
 | F7 | A first-stage write is interrupted | The header is absent (FEL) or the complete new image is present | Header-last order |
 | F8 | A header reads back wrong after its write | The writer writes the header sector as zeros again in the same session; if that also fails, the ROM's checksum refuses a damaged body and enters FEL | Step 6; bit 18 of `0x000f3504` and `0x03006210` read set on port 3-3 (stage 0) |
 | F9 | Power is lost during a card boot | The next power-up repeats the cold path; the boot path writes nothing to the card | Stage 2 and the OS card path issue no card write |
 | F10 | The ROM hangs, or a power-up hangs before the gate arms WDT0 | A replug | Nothing is armed yet |
 | F11 | boot0's DRAM initialization fails | boot0 branches to ROM `0x20` (FEL); no replug | boot0's failure path |
 
-A hang of an OS that was serving a session with no end boots the card again
-(rule 3); any other hang ends in FEL, where the board waits for a power cycle
-or a host.
+A hang of an OS that was serving boots the card again (rule 3); any other
+hang ends in FEL, where the board waits for a power cycle or a host.
 
 ## What is written where
 
@@ -354,7 +338,7 @@ of 2026-12-08 (`1796751333886765364-7fb32cab`) confirmed every row it read.
 | 24576 | boot0's second TOC1 location | Must hold no TOC1 |
 | 32800.. | TOC1 package with the stage-2 monitor, at most 8,160 sectors | The earlier stopping build (96 sectors, arms `0x41`) until stage 1 |
 | 40960.. | Slot payloads | Allocation record |
-| 139264.. | FAT32 scratch partition, 60,928,000 sectors | `scratch-cards.json` |
+| 139264.. | FAT32 partition, 60,928,000 sectors: the image's files ([boot-slots.md](../boot-slots.md#the-cards-files)) and the scratch area of the storage tests | `scratch-cards.json` |
 
 The first stage's eGON.BT0 header, at the start of sector 16:
 
@@ -403,12 +387,10 @@ that the new MBR names before it closes the card. The slot allocation is
 this card.
 
 The first card boot (`1796805360184835948-bb827a31`) returned through the
-gate but stage 2 refused the entry at step `0x0c` with detail 4
-(`boot/a733/stage2/loader.c`, SID evidence): slot A's cold session carried
-port 3-3's SID evidence. **A slot's cold session binds the board it was made
-for**, so each card needs its own session, made with that board's SID words
-(`0x03006200..0x0300620c`, recorded in every run's `session.json`). Slot B's
-session binds port 3-1's SID, and its card boot
+gate but stage 2 refused the entry at step `0x0c` with detail 4. The slot
+format of that time carried a session bound to one board's SID words, and
+slot A's session named port 3-3's. Slot B's session named port 3-1's, and its
+card boot
 (`1796805531120892377-61460dfe`) passed as port 3-3's did: GP2 `0x0c0240b1`,
 LAST `0x01115000`, FAULT 0, FAR `0x7d1c0955`, ESR 16, ELR `0x52534c54`,
 25.297 s after the reset request. Port 3-1's `0xb1` arming lasts 18.16 s
@@ -462,7 +444,12 @@ stage.
 ## Qualification stages
 
 Each stage is one board run per stated cause, stops at the first miss, and
-reuses the records above.
+reuses the records above. The stages are the record of the runs of 2026-12-08
+and 2026-12-09. Their slots carried a session as an extent at `0x41f00000`
+and their inputs as further extents, and the stage 2 of that time checked the
+session before entry. Session, input and SID details in the stages below
+describe those slots. The gate, the watchdog behaviour and the timings they
+measured are those of the current chain.
 
 ### Stage 0: no card boot and no card write
 
@@ -669,7 +656,7 @@ slot A, restarting WDT0 after each read, marks step `0x0e`, publishes
 11 when the card controller does not stop, 12 when a CPU stays retained), so
 a park no longer waits for WDT0. Any cold boot without the boot-once flag,
 such as a power-up, returns to FEL at once through `finish()` (detail
-`0xb1`). `checks/stage2-session.py --variant armed-stop` runs the built stop
+`0xb1`). `checks/stage2-entry.py --variant armed-stop` runs the built stop
 in a CPU model for each of these paths.
 
 **Sequence.** After first contact the runner writes the boot-once value to
@@ -1107,7 +1094,7 @@ host-checked.**
    and in both cases only when the entry consumed the gate's cold state.
    Otherwise it makes the RMR return (detail `0xb1`), as before. A header
    with any other flag bit set fails the header check, so the other slot is
-   tried. `checks/stage2-session.py` runs the linked entry: a flagged slot
+   tried. `checks/stage2-entry.py` runs the linked entry: a flagged slot
    enters on a cold power-up record (`0x0c028000`) with one WDT0 restart, and
    returns with detail `0xb1` when the gate's state was not consumed or the
    entry came from FEL. `checks/standalone-boot-loader.py` runs the linked
@@ -1190,16 +1177,15 @@ the gate's cold path and returned (`1794643114289036712-ab8b9952`,
 `1796717516668170210-162af04e`), but neither reached the OS.
 
 **What could go wrong.** An image that never finishes restarts WDT0 until
-the runner reclaims it over USB0, or, without a `usb-device` grant, until
-power is removed (failure mode F6, rule 3). To remove the flag from a slot
+the runner reclaims it over USB0 (failure mode F6, rule 3). To remove the flag from a slot
 written before 2026-12-13, write a header without it, or select the other
 slot.
 
 ## Open work
 
-1. A production image whose session grants no `usb-device` runs unbounded
-   and only a power cycle stops it; a USB0 device session on the control
-   supply profile is blocked today ([USB platform](../usb-platform.md#open-work-a-usb0-device-session-on-the-control-profile)).
+1. The stage 2 that takes the build ID from the slot header has not run on a
+   board. It needs a boot-once run, with a known-good slot kept on the card,
+   before any slot depends on it.
 2. Stage 2's ONCE-or-flag check (rule 3) goes at its next rewrite; slots
    written before 2026-12-13 without the flag still return a power-up to FEL.
 3. Measure redirect-word retention across a WDT0 reset on port 3-1 before
