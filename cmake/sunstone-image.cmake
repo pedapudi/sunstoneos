@@ -84,7 +84,9 @@ endfunction()
 # Archives supplied by path must exist at configure time; targets contribute
 # their source closure, including private headers, before their archive exists.
 function(sunstone_application_closure target output_inputs output_settings visited)
-  if(target IN_LIST visited)
+  # sunstone-path-maps holds the checkout paths that identities must not hash (CMakeLists.txt), and its maps are ordered by
+  # root length, so even their portable text depends on where the checkout lives.
+  if(target IN_LIST visited OR target STREQUAL "sunstone-path-maps")
     set(${output_inputs} "" PARENT_SCOPE)
     set(${output_settings} "" PARENT_SCOPE)
     return()
