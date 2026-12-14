@@ -138,9 +138,8 @@ int os_session_valid(const struct os_session *s)
     }
     /* DMA0's owner token (OS_DMA0_OWNER) is the OS's in every session: no other provider may name it. The RAM-copy
      * service's grant is the decode's (os_dma_owned) and carries no record. */
-    if(s->thermal_owner==OS_DMA0_OWNER||s->thermal_authority==OS_DMA0_OWNER||cpu_owner==OS_DMA0_OWNER||
-       ((s->granted&OS_GRANT_NPU)&&(s->npu.owner==OS_DMA0_OWNER||s->npu.command_admission==OS_DMA0_OWNER||
-                                    s->npu.supervisor==OS_DMA0_OWNER)))return 0;
+    if(s->thermal_owner==OS_DMA0_OWNER||cpu_owner==OS_DMA0_OWNER||
+       ((s->granted&OS_GRANT_NPU)&&s->npu.owner==OS_DMA0_OWNER))return 0;
     for(unsigned i=0;i<4;++i)if(owners[i]==OS_DMA0_OWNER)return 0;
     if(!(s->granted&OS_GRANT_DMA)!=!os_dma_owned())return 0;
     if(os_composition_refused(s->granted,os_lifetime()))return 0;

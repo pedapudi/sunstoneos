@@ -496,7 +496,8 @@ static int dma_poll(struct dma *d, int start)
             t->copy_bytes = d->buffers.bytes;
             d->stage = start ? DMA_FILL : DMA_CLOSE;
         } else if (r < 0) {
-            /* No copy service: the session has no DMA record (ss_dma_owner_stats finds no constructed service). */
+            /* No copy service: the OS does not own DMA0 in this session (apps/os/dma-open.c, os_dma_owned), so
+             * ss_dma_owner_stats finds no constructed service. */
             struct ss_dma_owner_stats stats;
             if (!ss_dma_owner_stats(&stats)) { out.worker[W_DMA].state = W_NOT_GRANTED; d->stage = DMA_DONE; return 0; }
         }

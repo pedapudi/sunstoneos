@@ -129,8 +129,6 @@ configuration has `--read-back` and no other input returns that file and runs no
 
 - The image's admission refuses the NPU beside the Wi-Fi station in every lifetime (`apps/os/grants.c:69`).
   `tools/session.py:493` refuses the same combination earlier.
-- `tools/session.py` writes no RAM-copy (DMA) record (`tools/session.py:38`). Without that record the image constructs
-  no copy service, and the DMA worker records `not granted`.
 - The OS has no socket call for applications (network-stack.md, stage 4). For that reason the Wi-Fi worker runs at EL1
   inside the radio's client task.
 - A card-booted session with the Wi-Fi station needs the station's credentials. The way they reach a card-booted session
