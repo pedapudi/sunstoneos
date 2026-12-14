@@ -252,9 +252,10 @@ Bayer capture through ISP0 is a separate step that the service does not offer ye
 
 An open does the following:
 
-1. It checks, without writing, that the VI power domain (PCK600 domain 0) is on and that the VI bus gates are open.
+1. It asks the power-domain owner to turn the VI power domain (PCK600 domain 0) on through the camera's row, as
+   the deinterlacer does for domain 1. The owner keeps domain 0 on once it is on.
 2. It takes the clock lease: VI, PLL_VIDEO0 and the connector's I2C controller, all exclusive. No other service
-   leases PLL_VIDEO0, so the camera may retune it.
+   leases PLL_VIDEO0, so the camera may retune it. It then opens the VI bus master gates if boot left them shut.
 3. It gates the module clocks and asserts the CSI and VIDEO_IN resets, whatever state boot left.
 4. It brings PLL_VIDEO0 to 324 MHz on its 4X output, unless it already runs there.
 5. It leases the pins: the ten CSI lane pins, the sensor clock pin, PWDN as an output driven to power-down, and the
@@ -297,8 +298,8 @@ and 20 µs before the output opens. The manual gives no lock time. The wait allo
 few hundred microseconds; if the lock never comes, the open fails and the PLL is turned off again. A close turns the
 PLL off.
 
-The service writes no rail or power domain. If the VI domain is off, the open fails and `ss_csi_camera_info` names the
-check. The connector's 3.3 V supply (`VCC_3V3_CSI`) has no regulator in
+The service itself writes no rail or power-domain register. If the owner refuses the domain, the open fails and
+`ss_csi_camera_info` gives the stage. The connector's 3.3 V supply (`VCC_3V3_CSI`) has no regulator in
 the board device tree, and the service neither checks nor switches it.
 
 ### Display outputs

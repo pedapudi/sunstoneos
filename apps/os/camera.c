@@ -14,8 +14,9 @@
  * Open takes the VI block from whatever state it is in: module clocks gated, the CSI and VIDEO_IN resets asserted,
  * PLL_VIDEO0 brought to the board's 324 MHz on its 4X output (or found there), the resets released, the module clocks
  * configured and opened, the shared analog PHY set up and calibrated, the sensor's I2C controller brought up and the
- * 24 MHz sensor clock started. Close turns PLL_VIDEO0 off again. The service changes no rail or power domain: it checks
- * that the VI power domain is on and refuses otherwise.
+ * 24 MHz sensor clock started. Close turns PLL_VIDEO0 off again. Before all of it the VI power domain (PCK600 domain
+ * 0) is turned on through the power-domain owner's row, as the deinterlacer does for domain 1; the owner never turns
+ * domain 0 off, so the row stays on across closes. The service writes no rail or PPU itself.
  *
  * Start powers the sensor up (PWDN released; this board has no sensor reset line), identifies and configures it for the
  * mode, maps the frame slots for the camera's IOMMU master, programs VIPP0, DMA0 and the receiver, enables the DMA
@@ -60,7 +61,6 @@
 #define VIDEOPLL_GATE (CCU+0x1910)
 #define VIDEOPLL_STATUS (CCU+0x1990)
 #define OSC UINT32_C(0x07090160)
-#define PCK_VI UINT32_C(0x07060000)  /* PCK600 power domain 0 (docs/power-domains.md) */
 #define TOP UINT32_C(0x05810000)
 #define PHY(p) (UINT32_C(0x05810100)+0x100u*(p))
 #define PORT(p) (UINT32_C(0x05811000)+0x400u*(p))
@@ -117,6 +117,7 @@ static struct {
     struct ov5640 sensor;
     struct ov5640_mode mode;
     enum phase phase;
+    struct os_owner_domain domain;
     unsigned connector, clocks_open, sensor_on, pll_on;
     uint32_t i2c_rate, settle, deskew, plane, uv_offset, slot_bytes, frame_us;
     /* Frame slots: the application-readable extent (frames), its device address and the parameter page. */
@@ -274,8 +275,6 @@ static int sensor_run(void)
 }
 
 /* --- clocks, resets and the analog PHY ---------------------------------------------------------------------------- */
-/* PCK600 domain 0 (VI) on: policy and status both read ON (8). The OS's power-domain owner does not manage domain 0. */
-static int vi_powered(void){return (rd(PCK_VI)&15u)==8u&&(rd(PCK_VI+8)&15u)==8u;}
 /* PLL_VIDEO0 (CCU+0x120, manual 4.1.6.21): enable 31, LDO 30, lock enable 29, LOCK 28 (read only), output-0 gate 27,
  * output-1 gate 26, P0 22:20, P1 18:16, N 15:8, lock levels 7:5, input divider M1 bit 1; VIDEO0PLL4X = 24 MHz * N / M1
  * / P0. The rate: the board device tree gives the CSI top and ISP clocks 324 MHz (sun60i-a733-orangepi-zero3w.dts,
@@ -453,16 +452,23 @@ static int open_op(void *p)
     cam.dma_line=(struct gicv3_spi){UINT32_C(0x03400000),DMA_INTID};
     cam.i2c_line=(struct gicv3_spi){UINT32_C(0x03400000),t->intid};
     const uint64_t t0=os_owner_now_us();
-    /* State that the service checks and does not change: the VI power domain, the 24 MHz reference and the VI bus
-     * gates (reset value 1). */
-    if(!vi_powered()){note(F_POWER,rd(PCK_VI)<<16|(rd(PCK_VI+8)&0xffffu));return -1;}
+    /* The VI power domain on through the owner's row (which reads no VI gate), then the 24 MHz reference, which the
+     * service checks and does not change. */
+    uint32_t detail;
+    if(!os_owner_domain_on(&cam.domain,os_pck_media_client(OS_PCK_CAMERA),&detail)){note(F_POWER,detail);return -1;}
     if(!a733_clock_ref24_valid(rd(OSC),rd(CCU))){note(F_REFERENCE,rd(OSC));return -1;}
-    if(!(rd(AHB_GATES)&BIT(2))||!(rd(MBUS_GATES)&BIT(24))){note(F_BUS_GATE,rd(AHB_GATES)<<16|rd(MBUS_GATES)>>16);return -1;}
     a733_clock_mask_t shared;
     const uint32_t apb1=os_owner_apb1_hz(&shared);
     if(!apb1){note(F_PARENT,rd(CCU+0x518));return -1;}
     if(!os_owner_clock(OWNER_ID,shared,A733_CLOCK_VI|A733_CLOCK_PLL_VIDEO0|t->scope,&cam.clock)){note(F_CLOCK,0);return -1;}
     cam.phase=OPEN;
+    /* The VI master gates (AHB 0x5c0 bit 2, MBUS 0x5e0 bit 24; reset value 1) opened if boot left them shut. The
+     * manual (4.1.6.82-83) gives each gate its own R/W bit, so only that bit is written, not the vendor helper's key
+     * constants, which overlap other masters' gates (as drivers/gpu/a733_gpu_resources.c does). The board kernel marks
+     * both critical (ccu-sun60iw2.c vid_in_ahb_gate_clk, vid_in_mbus_gate_clk) and never closes them; close leaves them
+     * open too. */
+    if(!os_owner_update(AHB_GATES,BIT(2),BIT(2))||!os_owner_update(MBUS_GATES,BIT(24),BIT(24))){
+        note(F_BUS_GATE,rd(AHB_GATES)<<16|rd(MBUS_GATES)>>16);return give_up();}
     if(!hold_reset()){note(F_CCU,1);return give_up();}
     cam.pll_on=1;
     if(!video0_up()){note(F_PLL,rd(PLL_VIDEO0));return give_up();}
@@ -847,6 +853,8 @@ int os_camera_pins(struct a733_pin_handoff *pins)
 }
 int os_camera_start(void)
 {
+    /* The row is registered before the power service first runs; the first open requests it. */
+    if(!os_owner_domain_register(&cam.domain,&owner,0,OWNER_ID))return 0;
     owner.task=os_guarded_task_create_affinity(camera_task,"os-camera",1024,NULL,4,&owner_tcb,1);
     return owner.task!=NULL;
 }

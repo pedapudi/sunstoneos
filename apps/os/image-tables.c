@@ -44,6 +44,7 @@ static struct a733_gpu_resource_client pck_clients[
     +1
     +1 /* the deinterlacer (apps/os/deinterlace.c) */
     +1 /* display */
+    +1 /* the CSI camera (apps/os/camera.c) */
 #ifdef SUNSTONE_A733_OS_VIDEO_DECODE
     +1
 #endif
@@ -77,6 +78,7 @@ int os_board_providers_init(const struct a733_native_usb_config *config,void (*f
     register_media_pck(OS_PCK_G2D,&count);
     register_media_pck(OS_PCK_DEINTERLACE,&count);
     register_media_pck(OS_PCK_DISPLAY,&count);
+    register_media_pck(OS_PCK_CAMERA,&count);
 #ifdef SUNSTONE_A733_OS_VIDEO_DECODE
     register_media_pck(OS_PCK_VIDEO_DECODE,&count);
 #endif
