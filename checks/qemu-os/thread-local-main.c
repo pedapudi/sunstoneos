@@ -18,7 +18,7 @@
 #include <stdint.h>
 #include <string.h>
 
-void thread_local_main(const struct ss_grant *grant);
+void thread_local_main(void);
 void thread_local_init(void);
 
 #ifdef QEMU_TLS_ZERO_ONLY
@@ -92,9 +92,8 @@ void thread_local_init(void)
     ss_main_task(2, 4096, SS_CORE(2));
 }
 
-void thread_local_main(const struct ss_grant *grant)
+void thread_local_main(void)
 {
-    (void)grant;
     check_fresh();
     fill(0xa1);
     if (!xTaskCreateStaticAffinitySet(peer, "tls-peer", sizeof(peer_stack) / sizeof(peer_stack[0]), NULL, 3,

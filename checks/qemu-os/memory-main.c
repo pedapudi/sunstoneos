@@ -1,9 +1,9 @@
 /* Test application of checks/qemu-os-boot.py for memory taken while the application runs (ss_memory_acquire,
- * docs/designs/application-memory-layout.md). The input region holds a mode:
+ * docs/designs/application-memory-layout.md). The file /input/mode holds a mode (mode.h):
  *   mode 0: acquire 256 MiB read-write and write a pattern to every 4 KiB, release it, and acquire 256 MiB again, which
  *           must read zero wherever it lies; a task on a worker core acquires, writes and releases 64 MiB; then 1 GiB is
- *           acquired, written at both ends and released; and the refusals: a second release, a release of the input
- *           region, of an address inside an acquired extent, an acquire of no bytes and a write-only acquire. The result
+ *           acquired, written at both ends and released; and the refusals: a second release, a release of a static
+ *           object the ledger never gave, of an address inside an acquired extent, an acquire of no bytes and a write-only acquire. The result
  *           is {tag, first base, second base, nonzero words seen, worker status, 1 GiB base, the five refusals packed in
  *           bytes 0 to 4 as negated statuses, the GPU memory word}. The GPU memory word holds negated statuses in bytes
  *           0 to 4: the acquire and release of 2 MiB that the GPU may read, which no queue leases; the acquire of 2 MiB
@@ -12,12 +12,15 @@
  *   mode 1: acquire 64 MiB, release it and read its first byte: an EL0 fault at that address.
  *   mode 2: acquire 64 MiB read-only, read it, then write its first byte: an EL0 fault at that address. */
 #include "sunstone_app.h"
+#include "mode.h"
 #include "sunstone_task_capacity.h"
 
-void memory_test_main(const struct ss_grant *grant);
+/* Application data that no acquire returned: its release is refused as not owned. */
+static uint64_t input_unowned;
+/* The result is eight words, more than the 48 bytes of the fixed record. */
+const uint32_t ss_result_bytes = 64;
+void memory_test_main(void);
 void memory_test_init(void);
-/* The session's only input (checks/qemu-os-boot.py) is the first of the grant's regions. */
-#define MEMORY_TEST_REGION_INPUT 0u
 
 #include "FreeRTOS.h"
 #include "task.h"
@@ -49,9 +52,9 @@ void memory_test_init(void)
     ss_main_task(2, 8192, SS_CORE(2));
 }
 
-void memory_test_main(const struct ss_grant *grant)
+void memory_test_main(void)
 {
-    const uint64_t mode = ((const uint64_t *)grant->regions[MEMORY_TEST_REGION_INPUT].base)[0];
+    const uint64_t mode = qemu_test_mode();
     void *p;
     if (mode == 1 || mode == 2) {
         if (ss_memory_acquire(64 * MIB, mode == 1 ? SS_MEMORY_READ | SS_MEMORY_WRITE : SS_MEMORY_READ, &p)) ss_fail(0xe01);
@@ -76,7 +79,7 @@ void memory_test_main(const struct ss_grant *grant)
     w = p;
     for (uint64_t i = 0; i < 256 * MIB / 8; i += 512) result[3] += w[i] != 0;
     if (!ss_task_create_static_affinity_set(worker, "memory-worker", 1024, NULL, 2, worker_stack, &worker_state,
-                                            grant->worker_cores & -grant->worker_cores)) ss_fail(0xe08);
+                                            ss_worker_cores() & -ss_worker_cores())) ss_fail(0xe08);
     while (worker_status == 1) { ss_progress(); vTaskDelay(1); }
     result[4] = (uint64_t)(int64_t)worker_status;
     void *g;
@@ -89,7 +92,7 @@ void memory_test_main(const struct ss_grant *grant)
     void *unused;
     const int refusals[5] = {
         ss_memory_release(g),
-        ss_memory_release(grant->regions[MEMORY_TEST_REGION_INPUT].base),
+        ss_memory_release((void *)&input_unowned),
         ss_memory_release((uint8_t *)p + 2 * MIB),
         ss_memory_acquire(0, SS_MEMORY_READ, &unused),
         ss_memory_acquire(2 * MIB, SS_MEMORY_WRITE, &unused),

@@ -1,5 +1,5 @@
 /* Test application of checks/qemu-os-boot.py for the OS's wake-ups of an application task (docs/notifications.md).
- * The input region holds a mode (u64).
+ * The file /input/mode holds a mode (u64, mode.h).
  *   mode 0: a poker task gives the main task the notifications that the OS gives it when the USB transport becomes
  *           ready and when the live state changes (os_application_usb_ready, os_application_usb_changed) while the main
  *           task sleeps in the deadline wait and in ss_host_recv. Each must end at its own condition: the deadline,
@@ -11,12 +11,11 @@
  *   mode 3: a device hint ends the deadline wait early. The next wait of the application on index 0 must then time
  *           out: {tag, status, elapsed us, take, elapsed us of the take}. */
 #include "sunstone_app.h"
+#include "mode.h"
 #include "sunstone_task_capacity.h"
 
-void notify_test_main(const struct ss_grant *grant);
+void notify_test_main(void);
 void notify_test_init(void);
-/* The session's only input (checks/qemu-os-boot.py) is the first of the grant's regions. */
-#define NOTIFY_TEST_REGION_INPUT 0u
 
 #include "FreeRTOS.h"
 #include "task.h"
@@ -58,9 +57,9 @@ void notify_test_init(void)
     ss_main_task(2, 8192, SS_CORE(2));
 }
 
-void notify_test_main(const struct ss_grant *grant)
+void notify_test_main(void)
 {
-    const uint64_t mode = ((const uint64_t *)grant->regions[NOTIFY_TEST_REGION_INPUT].base)[0];
+    const uint64_t mode = qemu_test_mode();
     const uint64_t tag = UINT64_C(0x4e4f54494659);
     main_handle = xTaskGetCurrentTaskHandle();
     if (mode <= 1) xTaskCreateStatic(poker, "poker", 512, NULL, 3, poker_stack, &poker_state);
