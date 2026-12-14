@@ -42,6 +42,14 @@ void os_owner_notify_from_isr(const struct os_owner *);
 /* Take a clock lease for owner_id, retrying while the registry is busy with another owner's change; 1 held. */
 int os_owner_clock(uint64_t owner_id, a733_clock_mask_t shared, a733_clock_mask_t exclusive, struct a733_clock_token *);
 int os_owner_clock_release(struct a733_clock_token *);
+/* Lease pins for owner_id in the function each request names, retrying while the pin manager is busy; 1 held. A
+ * lease the manager could not complete is retained by it (and so by the caller): 0, with *retained set. */
+struct a733_pin_request_banked;
+struct a733_pin_lease_banked;
+int os_owner_pins(uint64_t owner_id, const struct a733_pin_request_banked *, unsigned count,
+    struct a733_pin_lease_banked *, int *retained);
+/* Return the pins to the state they held before the lease; 1 released. */
+int os_owner_pins_release(struct a733_pin_lease_banked *);
 /* The shared rate of the APB1 bus (CCU+0x518) and the leases it needs: the 24 MHz oscillator or PERI0, as boot left it.
  * 0 when the parent is neither. */
 uint32_t os_owner_apb1_hz(a733_clock_mask_t *shared);

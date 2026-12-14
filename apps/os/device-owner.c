@@ -6,6 +6,7 @@
 #include "a733_clock_reference.h"
 #include "a733_mmio.h"
 #include "a733_platform_locks.h"
+#include "a733_pins.h"
 #include "sunstone_deadline.h"
 #include "sunstone_stack_callbacks.h"
 
@@ -105,6 +106,27 @@ int os_owner_clock_release(struct a733_clock_token *token)
     if(!token->id)return 1;
     if(a733_clock_release(&providers.shared.clocks,token,lease_now()+50000)!=A733_CLOCK_OK)return 0;
     *token=(struct a733_clock_token){0};
+    return 1;
+}
+int os_owner_pins(uint64_t owner_id,const struct a733_pin_request_banked *requests,unsigned count,
+    struct a733_pin_lease_banked *lease,int *retained)
+{
+    const uint64_t limit=lease_now()+50000;
+    *retained=0;
+    for(;;){
+        const enum a733_pins_result r=a733_pins_acquire_banked(&providers.shared.pins,owner_id,requests,count,lease,limit);
+        if(r==A733_PINS_OK)return 1;
+        /* RECOVERY means a pad write may have happened: the manager keeps the lease. */
+        if(r==A733_PINS_RECOVERY){*retained=1;return 0;}
+        if(r!=A733_PINS_BUSY||lease_now()>=limit)return 0;
+        os_owner_sleep_us(50);
+    }
+}
+int os_owner_pins_release(struct a733_pin_lease_banked *lease)
+{
+    if(!lease->id)return 1;
+    if(a733_pins_release_banked(&providers.shared.pins,lease,1,lease_now()+50000)!=A733_PINS_OK)return 0;
+    *lease=(struct a733_pin_lease_banked){0};
     return 1;
 }
 uint32_t os_owner_apb1_hz(a733_clock_mask_t *shared)
