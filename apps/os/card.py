@@ -35,8 +35,6 @@ POLICY = 'sunstone-card-boot-policy-v1'
 BUNDLE = 'sunstone-card-boot-bundle-v1'
 SCOPE = 'resident-cold-boot'
 EVIDENCE = {'qualification': 80, 'wiring': 216, 'memory': 248, 'recovery': 280}
-# The five reviewed digests of the NPU record (tools/session.py NPU: admission, clock, power, supervision, ddr).
-NPU_EVIDENCE = dict(zip(('npu_admission', 'npu_clock', 'npu_power', 'npu_supervision', 'npu_ddr'), (80, 112, 144, 176, 208)))
 PCK_CLIENT = 540     # the board prefix's PCK600 client (tools/session.py PREFIX pck_client)
 OS_DMA0_OWNER = host.abi.c_constant('OS_DMA0_OWNER')  # DMA0's owner token, the OS's in every session (apps/os/os.h)
 THERMAL_EVIDENCE = dict(zip(('thermal_initial', 'thermal_electrical', 'thermal_clocks', 'thermal_supervision'),
@@ -186,14 +184,13 @@ def cold_profile(raw, image, linked, radio_asset=None):
         # comes from the OS's memory ledger, which holds the session's inputs (the slot's assets) as on a FEL entry; an
         # explicit pool request (apps/os/npu-session.h pool_request) must lie above every slot extent.
         require(not station, 'The NPU card profile refuses the Wi-Fi station.')
-        owner, admission, supervisor = struct.unpack_from('<3Q', npu, 24)
+        owner, = struct.unpack_from('<Q', npu, 24)
         pck_client, = struct.unpack_from('<I', npu, 48)
         pool = struct.unpack_from('<2Q', npu, 64)
         cpu_owner = struct.unpack_from('<Q', grant, 24)[0] if grant is not None else None
-        require(owner and admission and supervisor and owner not in (thermal_owner, cpu_owner) and owner not in owners and
+        require(owner and owner not in (thermal_owner, cpu_owner) and owner not in owners and
                 pck_client != struct.unpack_from('<I', raw, PCK_CLIENT)[0],
-                'Cold NPU owner, command admission, supervisor or clock client aliases another provider.')
-        require(all(any(npu[offset:offset + 32]) for offset in NPU_EVIDENCE.values()), 'Cold NPU evidence is missing.')
+                'Cold NPU owner or clock client aliases another provider.')
         require(pool == (0, 0) or (pool[1] and pool[0] >= SLOT_LOAD_LIMIT),
                 'Cold NPU pool request reaches the slot extents.')
     # The OS owns DMA0 from startup on a cold entry as on a FEL one: the image's EL3 opens it and sets every channel
@@ -268,8 +265,6 @@ def policy_check(policy_raw, raw, image_sha, stage2_sha, linked, decoded, card, 
             'Cold policy SID binding differs.')
     offsets = dict(EVIDENCE)
     offsets.update({name: decoded['offsets'][host.THERMAL] + offset for name, offset in THERMAL_EVIDENCE.items()})
-    if host.NPU in decoded['extents']:
-        offsets.update({name: decoded['offsets'][host.NPU] + offset for name, offset in NPU_EVIDENCE.items()})
     require(isinstance(p['evidence'], dict) and set(p['evidence']) == set(offsets) | ({'cpu_b1'} if grant else set()),
             'Cold policy evidence set differs.')
     frozen = {}

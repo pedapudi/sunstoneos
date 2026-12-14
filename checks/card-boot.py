@@ -19,7 +19,7 @@ from unittest.mock import patch
 from sd_status_fixture import backup_status
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ['apps/os/card.py', 'tools/card-boot.py', 'tools/boot-slots.py', 'tools/storage-update.py',
+CHECK_INPUTS = ['apps/os/card.py', 'apps/npu-soak/npu.json', 'tools/card-boot.py', 'tools/boot-slots.py', 'tools/storage-update.py',
                 'apps/sd-backup-probe/input.py', 'checks/sd_status_fixture.py', 'tools/card_ddr_layout.py',
                 'tools/prepare-microsd-boot.py', 'tools/sunstone-image-link.py', 'tools/session_lifetime.py',
                 'drivers/clock/a733_cpu_clock.c', 'tools/radio_scan_prepare.py', 'apps/cpu-npu-concurrency/npu.json']
@@ -70,7 +70,9 @@ def fixture(root, args, image=None, link_check=None):
         link_check = args.link_check if image == args.image else record(root/'link.json', dict(linked, passed=True))
     # One ordinary input, which the session tool places; its asset is loaded at the address of the session's input fact.
     inputs = [write(root/'input-0.bin', b'ordinary card input 0\n')]
-    session_tool.build(image, root/'session-build', inputs=inputs, clock_grant=True)
+    # A bench card session bounds its run: tools/boot-slots.py refuses a slot session with neither a run time nor
+    # usb-device (docs/designs/card-boot.md, rule 3).
+    session_tool.build(image, root/'session-build', inputs=inputs, clock_grant=True, run_us=60000000)
     facts = card.host.session_decode((root/'session-build/template/session.bin').read_bytes())['extents'][card.host.INPUTS]
     assets = [(address, (root/'input-0.bin').read_bytes()) for address, _, _ in card.host.INPUT.iter_unpack(facts)]
     asset_files = [write(root/('packed-%d.bin' % index), data) for index, (_, data) in enumerate(assets)]
@@ -249,6 +251,29 @@ def cold_from(root, image, radio_stage_limit=None, **build):
     return card.cold_session(raw, [1, 2, 3, 4]), asset
 
 
+def npu_beside_capture(args):
+    """The NPU beside live I2S capture in the resident lifetime (apps/os/grants.c has no NPU|AUDIO row: the two share no
+    clock, interrupt, owner or DMA channel). The image's own EL3 admission admits the session; the capture owner taking
+    the NPU's owner identity is refused, and another unused identity is admitted (the control). The NPU declaration is
+    one without observation, which only the returning lifetime admits."""
+    root = args.output/'npu-capture'
+    root.mkdir()
+    inputs = [write(root/('input-%d.bin' % i), b'model capture input %d\n' % i) for i in range(2)]
+    session_tool.build(args.npu_image, root, npu=ROOT/'apps/npu-soak/npu.json', inputs=inputs, devices=('audio-i2s',),
+                       capture_samples=16000)
+    raw = (root/'template/session.bin').read_bytes()
+    decoded = card.host.session_decode(raw)
+    npu_owner, = struct.unpack_from('<Q', raw, decoded['offsets'][card.host.NPU] + session_tool.offset('npu', 'owner'))
+    at = decoded['offsets'][card.host.AUDIO] + session_tool.offset('audio', 'owner')
+    owner, = struct.unpack_from('<Q', raw, at)
+    assert session_tool.admit(args.npu_image, raw, lifetime='resident')['admitted']
+    for value, admitted in ((npu_owner, False), (owner ^ 0x40, True)):
+        changed = bytearray(raw)
+        struct.pack_into('<Q', changed, at, value)
+        assert session_tool.admit(args.npu_image, bytes(changed), lifetime='resident')['admitted'] == admitted, hex(value)
+    passed('npu-beside-capture-resident-owner-alias-refused')
+
+
 def cold_npu_and_bluetooth(args):
     """The NPU record and the bluetooth device in the cold card profile (apps/os/card.py cold_profile): an NPU session with
     a CPU grant and a Bluetooth controller session without one pass; each term the two branches add is refused, and so is
@@ -263,10 +288,9 @@ def cold_npu_and_bluetooth(args):
     npu, thermal = decoded['offsets'][card.host.NPU], decoded['offsets'][card.host.THERMAL]
     thermal_owner, = struct.unpack_from('<Q', raw, thermal + 24)
     board_pck, = struct.unpack_from('<I', raw, card.PCK_CLIENT)
-    edits = [('owner', 24, '<Q', 0), ('owner-is-thermal', 24, '<Q', thermal_owner), ('command-admission', 32, '<Q', 0),
-             ('supervisor', 40, '<Q', 0), ('clock-client-is-board', 48, '<I', board_pck),
+    edits = [('owner', 24, '<Q', 0), ('owner-is-thermal', 24, '<Q', thermal_owner),
+             ('clock-client-is-board', 48, '<I', board_pck),
              ('pool-in-slot-extents', 64, '<2Q', (0x44000000, 0x100000))]
-    edits += [(name, offset, '32s', bytes(32)) for name, offset in card.NPU_EVIDENCE.items()]
     for name, offset, fmt, value in edits:
         changed = bytearray(raw)
         struct.pack_into(fmt, changed, npu + offset, *(value if isinstance(value, tuple) else (value,)))
@@ -445,6 +469,7 @@ def main():
     if not (args.npu_image and args.npu and args.bluetooth_image):
         raise AssertionError('Provide --npu-image, --npu and --bluetooth-image to cover the cold NPU and Bluetooth profiles.')
     cold_npu_and_bluetooth(args)
+    npu_beside_capture(args)
     # The stream guard detects truncation and same-size writes before helper reuse.
     package = card.module('guard_package', 'tools/prepare-microsd-boot.py')
     with patch.object(card.os,'pread',return_value=b''):

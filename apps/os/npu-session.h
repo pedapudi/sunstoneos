@@ -13,7 +13,11 @@
 /* Fixed optional profile; the supervisor grants this exact private interval.
  * Evidence hashes bind external facts, never manufacture those facts. */
 struct os_npu_session {
-    uint64_t magic,version,bytes,owner,command_admission,supervisor;
+    /* reserved_identities: once the command-admission and supervisor identities of the standalone NPU composition
+     * (apps/npu-board), where EL3 admitted commands for a separate supervisor. In the OS the EL1 NPU service admits the
+     * commands and the OS supervisor supervises, both fixed by the image, so no session word names them. The words are
+     * kept, and ignored, so recorded sessions keep version 4 and their bytes. */
+    uint64_t magic,version,bytes,owner,reserved_identities[2];
     /* sequences: the most joined command sequences the application may ask for at ss_npu_queue_open and register on its ring
      * (ss_npu_queue_register_sequence); each reserves one command allocation. Only a queued session declares any. The word was
      * reserved (zero, read by nothing), so the version stays 4: a session without sequences is the same bytes. The session
@@ -29,7 +33,11 @@ struct os_npu_session {
      * that stays inside one 4 GiB window. Only an explicit request sets these words: tools/session.py --npu-pool and the runner's
      * --npu-pool option write them, and the session preparation zeroes them otherwise (apps/os/host.py set_npu_pool_request). */
     uint64_t pool_request[2];
-    uint8_t admission[32],clock[32],power[32],supervision[32],ddr[32];
+    /* reserved_digests: once five digests (admission, clock, power, supervision, DDR) copied from a reviewed session. Admission
+     * tested only that each was nonzero, and nothing compared them with anything, so they carried no fact the NPU uses: the
+     * service's clock, power and DDR state come from its startup (drivers/npu/a733_npu_startup.c) and the owners it takes.
+     * The 160 bytes are kept, and ignored, for the same reason as reserved_identities. */
+    uint8_t reserved_digests[160];
     /* What the application declares: concurrent graphs (slots), jobs kept in flight, graphs kept resident and tensor
      * links. All must be declared; none has a width limit below the memory they need. */
     uint32_t slots,in_flight,graphs,links;

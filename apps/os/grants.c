@@ -61,7 +61,6 @@ int os_npu_core_granted(unsigned main_core,uint32_t worker_cores,unsigned npu_co
 static const struct {unsigned services;const char *reason;unsigned lifetimes;} refused_compositions[]={
     {OS_GRANT_USB0,"the returning lifetime has no qualified shutdown of the USB0 device owner",
         LIFETIME(A733_LIFETIME_RETURN)},
-    {OS_GRANT_NPU|OS_GRANT_AUDIO,"the NPU profile requires the recorded recognition composition, not live I2S capture"},
     /* Narrowed from RADIO (the radio owner) to its Wi-Fi station by the composition measurement (docs/designs/
      * one-os-image.md, "The two NPU rows"): run 1797206565152816682-e84cf507 served the Bluetooth controller alone,
      * station off, beside back-to-back NPU jobs, raised CPU clocks and an HFP stream with no change to NPU latency or HFP

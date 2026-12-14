@@ -294,6 +294,12 @@ elseif(SUNSTONE_APPLICATION STREQUAL "npu-soak")
 elseif(SUNSTONE_APPLICATION STREQUAL "compose-measure")
   include("${SUNSTONE_SOURCE_ROOT}/apps/compose-measure/cmake/application.cmake")
   add_sunstone_image(sunstone-a733-os-compose-measure LIFETIME ${os_lifetime} APPLICATION compose-measure)
+elseif(SUNSTONE_APPLICATION STREQUAL "all-services")
+  # Every service at once in one session (apps/all-services/README.md). The Wi-Fi worker runs its exchange on the radio's
+  # client task, as wifi-udp-check does.
+  include("${SUNSTONE_SOURCE_ROOT}/apps/all-services/cmake/application.cmake")
+  add_sunstone_image(sunstone-a733-os-all-services LIFETIME ${os_lifetime} APPLICATION all-services)
+  target_link_options(sunstone-a733-os-all-services PRIVATE -Wl,--wrap=board_radio_client_poll)
 elseif(SUNSTONE_APPLICATION STREQUAL "slot1-test")
   if(NOT SUNSTONE_A733_DRAM_DECODE_PROBE)
     message(FATAL_ERROR "slot1-test needs -DSUNSTONE_A733_DRAM_DECODE_PROBE=ON")
