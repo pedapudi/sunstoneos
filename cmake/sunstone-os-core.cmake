@@ -558,9 +558,9 @@ list(APPEND os_external_inputs "${SUNSTONE_GPU_FIRMWARE}" ${os_gpu_headers} "${o
   "${os_root}/drivers/gpu/pvr_compute_usc.inc")
 list(APPEND os_include_dirs "${os_build}")
 # The returning lifetime (apps/os/cpu-return.c, docs/designs/failure-return.md) in every image: the qualification
-# runtime and terminal of apps/cpu-runtime-qualification, adapted to the OS (apps/os/return-*.patch), the per-core
+# runtime and terminal of the finite CPU qualification (apps/os/qualification), adapted to the OS (apps/os/return-*.patch), the per-core
 # interrupt save, and the panic and unexpected-interrupt hooks. Each hook runs only under that lifetime.
-set(os_qualification "${os_root}/apps/cpu-runtime-qualification")
+set(os_qualification "${os_root}/apps/os/qualification")
 configure_file("${os_qualification}/runtime.h" "${os_build}/cpu-return-runtime.h" COPYONLY)
 foreach(pair "return-runtime.c|return-runtime|${os_qualification}/runtime.c"
              "return-terminal.S|return-terminal|${os_qualification}/terminal.S"
@@ -795,7 +795,7 @@ endif()
 if(SUNSTONE_G2D_CONVERT_VARIANTS)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_G2D_CONVERT_VARIANTS=1)
 endif()
-# Every OS image links the USB host's input, serial and camera class services (drivers/usb/host, cmake/a733-board.cmake)
+# Every OS image links the USB host's input, serial and camera class services (drivers/usb/host, a733-os-usb2-host above)
 # with the interrupt-completed host; an application opens them. Their memory is the ledger's.
 target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_USB_HOST_GENERIC=1 SUNSTONE_USB_APP_ALIAS=1 SUNSTONE_USB_LEDGER_MEMORY=1)
 target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_USB_LEDGER_MEMORY=1)

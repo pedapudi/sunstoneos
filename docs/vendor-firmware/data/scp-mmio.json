@@ -48,7 +48,7 @@
     "apps/accelerators/admission.c",
     "apps/board/admission.c",
     "apps/camera/admission.c",
-    "apps/cpu-runtime-qualification/runtime.c"
+    "apps/os/qualification/runtime.c"
    ]
   },
   {
@@ -86,8 +86,8 @@
    "sunstoneos_touches_block": true,
    "example_files": [
     "apps/accelerators/usb.c",
-    "apps/cpu-runtime-qualification/runtime.c",
-    "apps/cpu-runtime-qualification/terminal.S",
+    "apps/os/qualification/runtime.c",
+    "apps/os/qualification/terminal.S",
     "apps/deinterlace/native.c"
    ]
   },
@@ -663,7 +663,7 @@
      "0x400095a0"
     ],
     "sunstoneos_files": [
-     "apps/cpu-runtime-qualification/terminal.S",
+     "apps/os/qualification/terminal.S",
      "checks/a733-cpu-continue.py",
      "checks/a733-cpu-start.py"
     ],
@@ -956,7 +956,7 @@
      "apps/accelerators/admission.c",
      "apps/board/admission.c",
      "apps/camera/admission.c",
-     "apps/cpu-runtime-qualification/runtime.c",
+     "apps/os/qualification/runtime.c",
      "apps/gpu-display/admission.c",
      "apps/gpu-render/admission.c"
     ],
@@ -975,7 +975,7 @@
      "0x400056ec"
     ],
     "sunstoneos_files": [
-     "apps/cpu-runtime-qualification/runtime.c",
+     "apps/os/qualification/runtime.c",
      "apps/gpu-finite/return-check.py",
      "apps/gpu-finite/return.S",
      "apps/npu-finite/check.py",
@@ -997,7 +997,7 @@
      "0x400056ec"
     ],
     "sunstoneos_files": [
-     "apps/cpu-runtime-qualification/runtime.c",
+     "apps/os/qualification/runtime.c",
      "apps/gpu-finite/return-check.py",
      "apps/npu-finite/check.py",
      "boot/a733/stage2/loader.c",

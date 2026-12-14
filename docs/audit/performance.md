@@ -1311,7 +1311,7 @@ verifier and `storage_digest.c`.
 **Proposed change.** Hash a bounded budget per step; a few KiB already reduces
 verification below 100 ms. Replace both private copies with
 `storage_digest.c`, which means adding it to the radio source lists in
-[cmake/a733-board.cmake](../../cmake/a733-board.cmake) and
+cmake/a733-board.cmake and
 `cmake/radio-network.cmake` (since removed).
 
 **Expected gain.** About 6 s off radio startup and about 60 lines of duplicated
@@ -1798,7 +1798,7 @@ unchanged write traces; an identical 65,536-byte modeled OV5640 register image.
 ### Compute image identity at build time
 
 **Finding:** `build-system-7` (medium).
-**Files:** [cmake/a733-board.cmake](../../cmake/a733-board.cmake),
+**Files:** cmake/a733-board.cmake,
 [cmake/a733-mimus-native.cmake](https://github.com/pedapudi/mimus/blob/port/sunstoneos-split/sunstoneos/cmake/a733-mimus-native.cmake),
 [cmake/a733-smp-cached.cmake](../../cmake/a733-smp-cached.cmake).
 

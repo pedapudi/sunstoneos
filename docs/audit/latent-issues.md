@@ -1192,7 +1192,7 @@ bind, the radio startup and the scheduler start. Base-file hash guards exist
 only in the storage-maintenance, smp-supervised and smp-observe fragments.
 
 **Failure scenario.** An edit to an unguarded intermediate patch such as
-[apps/board/boot.patch](../../apps/board/boot.patch), or to a base near
+apps/board/boot.patch, or to a base near
 repeated context, lets a downstream hunk land elsewhere. The image builds with
 startup code no one reviewed, for example leaving interrupts unmasked during
 single-core startup.
@@ -1624,7 +1624,7 @@ admitted. In `apps/monitor/prepare.py`, substitute the macro as
 compares.
 
 **Root cause.** The ID hashes a hand-kept input list
-([a733-board.cmake:133](../../cmake/a733-board.cmake#L133)). It misses
+(a733-board.cmake:133). It misses
 `network/include/FreeRTOSIPConfig.h`, `drivers/usb/*.h` and
 `drivers/usb/host/tusb_config.h`, and represents flags only as literals in the
 storage and smp-cached identities. Options such as `SUNSTONE_BOARD_USB2_IRQ`

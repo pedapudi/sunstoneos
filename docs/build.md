@@ -96,32 +96,6 @@ maps are kept out of target `COMPILE_OPTIONS` because several image identities
 hash those options. Standalone projects under `apps/` and `platform/` do not
 use the central `CMakeLists.txt` and therefore do not receive the maps.
 
-The board and storage build identities hash their input files and their
-effective flags: `CMAKE_C_FLAGS`, `CMAKE_ASM_FLAGS`, the flags of the selected
-build type, and the compile options and definitions of the image targets. The
-board inputs include the private headers in `network/include`, `drivers/usb`
-and `drivers/usb/host`. Text recorded from flags uses the fixed names above, so
-moving the checkout or the build directory leaves an identity unchanged.
-
-Applications derived from the supervised board image, such as
-`sunstone-a733-thermal`, `sunstone-a733-crypto` and `sunstone-a733-h264`, are
-defined through `sunstone_board_application` in
-[cmake/a733-board-application.cmake](../cmake/a733-board-application.cmake).
-The function keeps the board's sources, compile options, include directories
-and definitions, and replaces the board's USB0 owner, admission, boot and
-contract magics with the application's. Each recipe lists only what differs:
-its sources, its boot and platform patches, extra definitions, the linker
-script and its identity inputs. The function's `sunstone_build_identity`, also
-used by `sunstone-a733-pcie-test`, hashes the input files, the compiler and
-`ld.lld` binaries, the configuration flags, and the compile definitions,
-options, include directories and link options of the image and its USB2 host
-objects. A change to `CMAKE_C_FLAGS` therefore changes the build ID. Beside
-the image, the application's build directory holds `build-id.txt`,
-`identity-inputs.txt`, `identity-options.txt` with the hashed option text, and,
-after each link, `manifest.json` with the build ID and the SHA-256 of the final
-ELF. `build-id.c` is rewritten only when the ID changes, so reconfiguring does
-not relink an unchanged image.
-
 An OS image's build directory also holds `build-id-inputs.txt`, which lists the
 identity behind its `build-id.txt`: first the text components, one per line,
 then one line `<sha256>  <path>` for each input file and library, in the order
@@ -269,11 +243,9 @@ The root option `A733_NPU_SUPERVISED=ON` instead selects
 retained resources until full board power removal. It still requires the pinned
 model, input and reference files and real platform admission.
 
-The OS image builds on the board composition of `cmake/a733-board.cmake` (the
-shared providers, USB, Type-C and the radio), which needs `SUNSTONE_RSN_DIR` and
-`SUNSTONE_NETWORK_C_HEADERS` to identify the authenticated supplicant source and
-freestanding C headers, and `SUNSTONE_BOARD_SUPERVISED=ON` for its supervised boot.
-That composition has no image of its own.
+The OS image composes its sources, options and USB host objects in
+`cmake/sunstone-os-core.cmake` on the cached eight-core platform. Its radio needs
+`SUNSTONE_RSN_DIR` to identify the authenticated supplicant source.
 
 The application profiles built from the supervised board, such as
 `SUNSTONE_A733_PWM`, `SUNSTONE_A733_STORAGE_READ` and `SUNSTONE_A733_THERMAL`,

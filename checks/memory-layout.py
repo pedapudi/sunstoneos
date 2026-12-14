@@ -111,7 +111,6 @@ def check_device_ranges():
 def check_sources(record):
     cached = linker_script(ROOT / 'platform/a733-smp-cached/link.ld', record)
     require('ASSERT(__bss_end <= 0x%x' % record['image']['bss_limit'] in cached, 'linker script bss limit differs')
-    linker_script(ROOT / 'apps/board-single-core/link.ld', record)
     # The OS link script: read-only data in its own block, RAM after it.
     patch = (ROOT / 'apps/os/sealed-link.patch').read_text()
     rodata, ram = record['image']['os_rodata_bytes'], record['image']['ram']

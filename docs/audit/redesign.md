@@ -860,7 +860,7 @@ iteration. Three device `tusb_config.h` variants differ in FIFO sizes and
 `CFG_TUD_TASK_EVENTS_PER_RUN`.
 
 A dead generator expression on the USB2 host object library in
-[cmake/a733-board.cmake](../../cmake/a733-board.cmake) line 96 evaluates the
+cmake/a733-board.cmake line 96 evaluates the
 library's own name and is always false, which suggests per-image host objects
 that do not exist (`usb-10`).
 

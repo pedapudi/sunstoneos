@@ -1211,7 +1211,7 @@ to the stated scope:
   `pwm-single-core-20261018/`; one build, sixteen startup/IRQ/profile cases and
   focused host checks pass. Physical waveform and delivery remain unqualified.
   This image and the board, thermal, RTC and crypto boot-CPU-only images now
-  build from [one shared recipe](single-core-images.md). A comparison with the
+  build from [one shared recipe](history/single-core-images-20261213.md). A comparison with the
   previous build finds identical object code in all five; the PWM and crypto
   images link in a different order, so their frozen evidence keeps its earlier
   image. The central build configures `SUNSTONE_A733_PWM` again.
@@ -3057,7 +3057,7 @@ to the stated scope:
   `crypto-single-core-20261018/`, with twelve startup groups and six host groups
   passing. This permits independent device validation; physical CE operation and
   entropy quality remain unqualified. The image now builds from the
-  [shared single-core recipe](single-core-images.md) with unchanged object
+  [shared single-core recipe](history/single-core-images-20261213.md) with unchanged object
   code, and the central build configures `SUNSTONE_A733_CRYPTO` again.
   The [native SHA/AES application](crypto-application.md) now connects actual
   shared providers, the singleton retained page and copied USB results. Its
