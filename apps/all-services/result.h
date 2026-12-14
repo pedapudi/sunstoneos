@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 /* The workers, in the order of the result's worker table and status bits. */
-enum { W_NPU, W_HFP, W_GPU, W_DMA, W_CAPTURE, W_STORAGE, W_WIFI, WORKERS };
+enum { W_NPU, W_HFP, W_GPU, W_DMA, W_CAPTURE, W_STORAGE, W_WIFI, W_USB, WORKERS };
 /* A worker's state: the session does not grant its service; it grants the service but the configuration gives no
  * input for it (the NPU graph, the HFP peer or the LAN peer); running; finished with its checks passed; failed. */
 enum { W_NOT_GRANTED, W_NO_INPUT, W_RUNNING, W_DONE, W_FAILED };
@@ -62,7 +62,7 @@ struct row {
     uint32_t loop_gap_max_us;                           /* the main task's longest time between passes */
     uint8_t level_max, throttled;
     int16_t temp_max[5];                                /* 0.1 C: CPUB, DDR, NPU, CPUL, GPU */
-    uint32_t reserved;
+    uint16_t usb_reads, usb_frames;                     /* USB storage sectors read; USB camera frames */
 };
 
 struct npu_totals { uint32_t jobs, mismatches, min_us, max_us; uint64_t sum_us; uint32_t under, over, output_bytes, reserved; };
@@ -86,6 +86,15 @@ struct wifi_totals {
     uint32_t errors, bad, rtt_max_us, period_us, payload_bytes, ring_bytes;
 };
 
+/* The USB host classes (main.c usb_poll). classes: the granted class bits. A storage sector read twice must read the
+ * same (the application never writes the device): storage_mismatches. Serial: attachments seen, and the halts the host
+ * recovered on the latest. Camera: frames acquired and released; camera_failures counts refused releases. */
+struct usb_totals {
+    uint64_t storage_bytes, camera_bytes;
+    uint32_t classes, storage_reads, storage_failures, storage_mismatches, storage_max_us;
+    uint32_t input_events, input_dropped, serial_attachments, serial_halts, camera_frames, camera_failures, reserved;
+};
+
 struct result {
     uint64_t tag;
     uint32_t version, status, end_reason, devices;  /* status: bit w set when worker w failed; devices: the grant's */
@@ -103,6 +112,7 @@ struct result {
     struct capture_totals capture;
     struct storage_totals storage;
     struct wifi_totals wifi;
+    struct usb_totals usb;
     struct row row[ROWS];
     uint32_t npu_histogram[OCTAVES * SUB];
     uint32_t histogram[LOG2_HISTOGRAMS][LOG2_BINS];
@@ -117,8 +127,9 @@ ALL_SERVICES_ASSERT(sizeof(struct config) == 32, "configuration input");
 ALL_SERVICES_ASSERT(sizeof(struct lan_peer) == 16, "LAN peer input");
 ALL_SERVICES_ASSERT(sizeof(struct fixture_input) == 20, "HFP peer input");
 ALL_SERVICES_ASSERT(sizeof(struct row) == 112, "row (host.py ROW)");
-ALL_SERVICES_ASSERT(sizeof(struct hfp_totals) == 96 && sizeof(struct wifi_totals) == 56, "totals (host.py)");
-ALL_SERVICES_ASSERT(offsetof(struct result, worker) == 184 && offsetof(struct result, row) == 640, "header (host.py)");
-ALL_SERVICES_ASSERT(sizeof(struct result) == 640 + ROWS * 112 + OCTAVES * SUB * 4 + LOG2_HISTOGRAMS * LOG2_BINS * 4,
+ALL_SERVICES_ASSERT(sizeof(struct hfp_totals) == 96 && sizeof(struct wifi_totals) == 56 && sizeof(struct usb_totals) == 64,
+                    "totals (host.py)");
+ALL_SERVICES_ASSERT(offsetof(struct result, worker) == 184 && offsetof(struct result, row) == 720, "header (host.py)");
+ALL_SERVICES_ASSERT(sizeof(struct result) == 720 + ROWS * 112 + OCTAVES * SUB * 4 + LOG2_HISTOGRAMS * LOG2_BINS * 4,
                     "result geometry (host.py SIZE)");
 #endif

@@ -10,12 +10,14 @@
  *   capture   I2S capture of the session's frame count, one sequence after another (apps/audio-returning);
  *   storage   a rolling file written, read back and compared every row, and the result file (a card build);
  *   Wi-Fi     a steady UDP echo exchange with a LAN peer (station.c, on the radio's client task);
- * with the raised CPU clocks of the session's grant (ss_clock_ready) and the thermal policy sampled every second. The
- * USB0 host channel needs nothing from the application; the result records the session's device word, which names it.
+ *   USB host  each granted class used through its own call: storage sectors read and read again, input events, the
+ *             serial device's identity, camera frames (usb_poll);
+ * with the CPU clocks of the session's grant (ss_clock_ready) and the thermal policy sampled every second. The USB0
+ * host channel needs nothing from the application; the result records the session's device word, which names it.
  *
  * A worker whose service the session does not grant is skipped and recorded as such, so one image runs with any subset;
  * a worker that fails stops alone and the others go on. The NPU, HFP, GPU, DMA and capture workers are state machines of
- * the main task, polled between its waits: the GPU queue binds its context to the main task, the DMA copy service binds
+ * the main task, polled between its waits, and so is the USB host worker: the GPU queue binds its context to the main task, the DMA copy service binds
  * its client to the main task, and the NPU, HFP and capture calls return at once. The storage worker is a task of its
  * own, because each file call waits for the card. The Wi-Fi worker runs on the radio's client task (station.c).
  *
@@ -611,6 +613,105 @@ static int capture_poll(struct capture *c, int start)
     return 1;
 }
 
+/* --- USB host: each granted class through its own call ---------------------------------------------------------- */
+/* Storage reads sectors 0..USB_SECTORS-1 in turn, one at a time. Every mass-storage device has those 32 KiB, and the
+ * application never writes the device, so a sector's second and later reads must hash as its first did. The input
+ * queue holds USB_EVENTS events: a boot-protocol device reports at most every 1 ms (a 1 ms interrupt interval), and the
+ * main task is away at most one 100 ms wait, so 128 cover it with room. The serial identity is read once a second; the
+ * camera's frames are released as soon as they are acquired (one published frame, the default the first acquire
+ * opens). A class whose device is absent is recorded by its zero counts, not as a failure; storage is the exception,
+ * because a session grants it for a stick it was built for. */
+#define USB_SECTORS 64u
+#define USB_EVENTS 128u
+#define USB_CLASSES (SS_DEVICE_USB_STORAGE | SS_DEVICE_USB_KEYBOARD | SS_DEVICE_USB_MOUSE | SS_DEVICE_USB_SERIAL | \
+                     SS_DEVICE_USB_CAMERA)
+struct usb {
+    uint32_t classes, sector, failed_row;
+    int reading;
+    uint64_t started, next_identity, attachment;
+    uint32_t hash[USB_SECTORS];
+    uint8_t seen[USB_SECTORS];
+    uint8_t data[512];
+};
+static uint32_t fnv(const uint8_t *data, size_t bytes)
+{
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < bytes; ++i) h = (h ^ data[i]) * 16777619u;
+    return h;
+}
+static void usb_open(struct usb *u, uint32_t classes)
+{
+    u->classes = classes;
+    out.usb.classes = classes;
+    u->failed_row = UINT32_MAX;
+    if ((classes & (SS_DEVICE_USB_KEYBOARD | SS_DEVICE_USB_MOUSE)) && ss_input_open(USB_EVENTS) != 1) fail(W_USB, 1);
+}
+/* 1 while a storage read is in flight. */
+static int usb_poll(struct usb *u, int start, uint64_t at)
+{
+    struct usb_totals *t = &out.usb;
+    struct row *r = row_at(at);
+    if (u->reading) {
+        const int got = ss_storage_read(u->sector, u->data);
+        if (!got) {
+            if (at - u->started > JOB_TIMEOUT_US) { u->reading = 0; ++t->storage_failures; fail(W_USB, 3 | u->sector << 8); }
+            return u->reading;
+        }
+        u->reading = 0;
+        if (got < 0) {
+            /* Counted, then tried again in the next row: a stick that is not there fails once a row, not every pass. */
+            ++t->storage_failures;
+            u->failed_row = out.rows;
+        } else {
+            const uint32_t took = clip32(now() - u->started), h = fnv(u->data, sizeof u->data);
+            if (u->seen[u->sector] && u->hash[u->sector] != h) { ++t->storage_mismatches; fail(W_USB, 4 | u->sector << 8); }
+            u->seen[u->sector] = 1;
+            u->hash[u->sector] = h;
+            ++t->storage_reads;
+            t->storage_bytes += sizeof u->data;
+            raise_to(&t->storage_max_us, took);
+            if (r) r->usb_reads = saturate16(r->usb_reads + 1u);
+            u->sector = (u->sector + 1) % USB_SECTORS;
+        }
+    }
+    if (!active(W_USB)) return 0;
+    if (start && (u->classes & SS_DEVICE_USB_STORAGE) && u->failed_row != out.rows) {
+        u->started = now();
+        const int got = ss_storage_read(u->sector, u->data);
+        if (got < 0) { ++t->storage_failures; u->failed_row = out.rows; }
+        else u->reading = 1;  /* a 1 here is collected by the next pass's repeated call */
+    }
+    if (u->classes & (SS_DEVICE_USB_KEYBOARD | SS_DEVICE_USB_MOUSE)) {
+        struct ss_input_event event;
+        while (ss_input_event(&event) == 1) ++t->input_events;
+    }
+    if ((u->classes & SS_DEVICE_USB_SERIAL) && at >= u->next_identity) {
+        u->next_identity = at + 1000000u;
+        struct ss_usb_serial_identity identity;
+        if (ss_usb_serial_identity(&identity) == 1) {
+            if (identity.attachment != u->attachment) { u->attachment = identity.attachment; ++t->serial_attachments; }
+            t->serial_halts = identity.halts;
+        }
+    }
+    if (u->classes & SS_DEVICE_USB_CAMERA) {
+        struct ss_usb_camera_frame frame;
+        if (ss_usb_camera_acquire(&frame) == 1) {
+            ++t->camera_frames;
+            t->camera_bytes += frame.bytes;
+            if (r) r->usb_frames = saturate16(r->usb_frames + 1u);
+            if (ss_usb_camera_release(frame.token) != 1) { ++t->camera_failures; fail(W_USB, 5); }
+        }
+    }
+    return u->reading;
+}
+static void usb_close(const struct usb *u)
+{
+    if (u->classes & (SS_DEVICE_USB_KEYBOARD | SS_DEVICE_USB_MOUSE)) {
+        uint64_t dropped = 0;
+        if (ss_input_dropped(&dropped) == 1) out.usb.input_dropped = clip32(dropped);
+    }
+}
+
 /* --- storage: a rolling file and the result file, once a row --------------------------------------------------- */
 #define ROLL_PATH "/all-services-roll.bin"
 #define RESULT_PATH "/all-services.bin"
@@ -760,6 +861,10 @@ static int wifi_closed(void)
 void all_services_init(void)
 {
     /* As compose-measure and apps/npu-soak: an A76 core of its own, below the OS's service tasks, with mimus's stack.
+     * The stack in bytes: the main function's frame is 1,104 bytes and its deepest proven call (ss_clock_info, through
+     * snprintf) 8,000, plus the 848 bytes every task stack reserves: 9,952 bytes. The GPU queue's calls have no proof
+     * yet (tools/task-stack-depth.py stops at an indirect call in os_usb_memory_alias), so 16 KiB is compose-measure's
+     * figure kept, 6,432 bytes above the proven part, not a bound for the GPU calls.
      * The progress window is the end's need (END_US), so the OS's stop leaves the HFP close and the final write room. */
     ss_main_task(2, 16384, SS_CORE(6));
     ss_progress_window(END_US);
@@ -812,13 +917,14 @@ void all_services_main(const struct ss_grant *grant)
     out.worker[W_CAPTURE].state = (devices & SS_DEVICE_AUDIO_I2S) && grant->capture_frames ? W_RUNNING : W_NOT_GRANTED;
     out.worker[W_WIFI].state = !(devices & SS_DEVICE_RADIO) ? W_NOT_GRANTED : lan ? W_RUNNING : W_NO_INPUT;
     out.worker[W_STORAGE].state = devices & SS_DEVICE_CARD_WRITE ? W_RUNNING : W_NOT_GRANTED;
+    out.worker[W_USB].state = devices & USB_CLASSES ? W_RUNNING : W_NOT_GRANTED;
     if (active(W_STORAGE)) {
-    /* An A55 core other than the service core: the task mostly waits for the card's owner. */
-    const uint32_t cores = grant->worker_cores & SS_CORES_A55 & ~SS_CORE(0);
-    if (!cores) ss_fail_value(0xf02, grant->worker_cores);
-    storage_task = ss_task_create_static_affinity_set(storage_main, "all-storage", STORAGE_STACK_WORDS, NULL, 2,
-                                                      storage_stack, &storage_tcb, cores & (~cores + 1u));
-    if (!storage_task) ss_fail_value(0xf02, 0);
+        /* An A55 core other than the service core: the task mostly waits for the card's owner. */
+        const uint32_t cores = grant->worker_cores & SS_CORES_A55 & ~SS_CORE(0);
+        if (!cores) ss_fail_value(0xf02, grant->worker_cores);
+        storage_task = ss_task_create_static_affinity_set(storage_main, "all-storage", STORAGE_STACK_WORDS, NULL, 2,
+                                                          storage_stack, &storage_tcb, cores & (~cores + 1u));
+        if (!storage_task) ss_fail_value(0xf02, 0);
     }
 
     while (!ss_clock_ready()) { ss_progress(); vTaskDelay(1); }
@@ -830,6 +936,8 @@ void all_services_main(const struct ss_grant *grant)
     struct capture capture = {0};
     if (active(W_CAPTURE)) capture_open(grant, config->capture_hz);
     struct dma dma = {0};
+    static struct usb usb;  /* static: its sector buffer and hashes stay off the main task's stack */
+    if (active(W_USB)) usb_open(&usb, devices & USB_CLASSES);
     struct wifi_seen wifi_seen = {0};
     if (active(W_WIFI)) {
         station.peer = (uint32_t)lan->address[0] << 24 | (uint32_t)lan->address[1] << 16 |
@@ -857,7 +965,7 @@ void all_services_main(const struct ss_grant *grant)
     h.setup_by = out.begin_us + SETUP_US;
     rows_advance(out.begin_us);
     uint64_t next_thermal = out.begin_us, last_loop = out.begin_us, wifi_stop_by = 0, end_by = 0;
-    int running = 1, hfp_done = !active(W_HFP), dma_busy = 0, capture_busy = 0;
+    int running = 1, hfp_done = !active(W_HFP), dma_busy = 0, capture_busy = 0, usb_busy = 0;
     for (;;) {
         const uint64_t at = now();
         if (running) {
@@ -889,9 +997,10 @@ void all_services_main(const struct ss_grant *grant)
         gpu_poll(&gpu, running);
         dma_busy = dma_poll(&dma, running);
         capture_busy = capture_poll(&capture, running);
+        usb_busy = usb_poll(&usb, running, at);
         wifi_take(&wifi_seen, at);
         if (!hfp_done) hfp_done = hfp_poll(&h, peer, &policy, running, segment);
-        if (!running && !npu.running && !gpu.running && (!dma_busy || !active(W_DMA)) && !capture_busy && hfp_done &&
+        if (!running && !npu.running && !gpu.running && (!dma_busy || !active(W_DMA)) && !capture_busy && !usb_busy && hfp_done &&
             (!active(W_WIFI) || wifi_closed() || at >= wifi_stop_by))
             break;
         if (!running && at >= end_by) {
@@ -899,11 +1008,12 @@ void all_services_main(const struct ss_grant *grant)
             if (gpu.running) { gpu.running = 0; fail(W_GPU, 0x30); }
             if (dma_busy) fail(W_DMA, 0x30 | dma.stage << 8);
             if (capture_busy) fail(W_CAPTURE, 0x30);
+            if (usb_busy) fail(W_USB, 0x30);
             break;
         }
         ss_progress();
         /* A job in flight is polled every POLL_US; Classic events, GPU and DMA completions wake the task early. */
-        uint64_t wake = (npu.running || gpu.running || dma_busy || capture_busy || !running) ? now() + POLL_US : now() + 100000u;
+        uint64_t wake = (npu.running || gpu.running || dma_busy || capture_busy || usb_busy || !running) ? now() + POLL_US : now() + 100000u;
         if (next_thermal < wake) wake = next_thermal;
         const uint64_t row_end = out.begin_us + out.rows * ROW_US;
         if (row_end < wake) wake = row_end;
@@ -921,6 +1031,7 @@ void all_services_main(const struct ss_grant *grant)
         const int rc = gpu_queue_close(gpu.context, GPU_WAIT_TICKS);
         if (rc != GPU_QUEUE_OK) fail(W_GPU, 7 | (uint32_t)rc << 8);
     }
+    usb_close(&usb);
     /* Wi-Fi totals. */
     out.wifi.tx_bytes = atomic_load_explicit(&station.tx_bytes, memory_order_relaxed);
     out.wifi.rx_bytes = atomic_load_explicit(&station.rx_bytes, memory_order_relaxed);
@@ -942,21 +1053,23 @@ void all_services_main(const struct ss_grant *grant)
     if (active(W_GPU) && (!out.gpu.jobs || out.gpu.failures || out.gpu.mismatches)) fail(W_GPU, 12);
     if (active(W_DMA) && (!out.dma.copies || out.dma.mismatches)) fail(W_DMA, 12);
     if (active(W_CAPTURE) && !out.capture.captures) fail(W_CAPTURE, 12);
+    if (active(W_USB) && (usb.classes & SS_DEVICE_USB_STORAGE) && (!out.usb.storage_reads || out.usb.storage_failures))
+        fail(W_USB, 12);
     if (active(W_WIFI) && (!out.wifi.echoed || out.wifi.errors || out.wifi.bad)) fail(W_WIFI, 12);
     for (unsigned w = 0; w < WORKERS; ++w)
         if (w != W_STORAGE && out.worker[w].state == W_RUNNING) out.worker[w].state = W_DONE;
     out.elapsed_us = now() - started;
     if (storage_task) {
-    /* The storage task's final check and the result file, within the end's budget. */
-    atomic_store_explicit(&storage_final, 1, memory_order_release);
-    xTaskNotifyGive(storage_task);
-    const uint64_t final_by = now() + STORAGE_FINAL_US;
-    while (!atomic_load_explicit(&storage_final_done, memory_order_acquire) && now() < final_by) {
-        ss_progress();
-        ss_wait_until(now() + 10000u);
-    }
-    if (!atomic_load_explicit(&storage_final_done, memory_order_acquire) && out.worker[W_STORAGE].state == W_RUNNING)
-        out.worker[W_STORAGE] = (struct worker){W_FAILED, 13, now()};
+        /* The storage task's final check and the result file, within the end's budget. */
+        atomic_store_explicit(&storage_final, 1, memory_order_release);
+        xTaskNotifyGive(storage_task);
+        const uint64_t final_by = now() + STORAGE_FINAL_US;
+        while (!atomic_load_explicit(&storage_final_done, memory_order_acquire) && now() < final_by) {
+            ss_progress();
+            ss_wait_until(now() + 10000u);
+        }
+        if (!atomic_load_explicit(&storage_final_done, memory_order_acquire) && out.worker[W_STORAGE].state == W_RUNNING)
+            out.worker[W_STORAGE] = (struct worker){W_FAILED, 13, now()};
     }
     for (unsigned w = 0; w < WORKERS; ++w)
         if (out.worker[w].state == W_FAILED) out.status |= 1u << w;

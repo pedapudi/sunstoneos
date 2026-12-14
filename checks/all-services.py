@@ -69,6 +69,9 @@ int main(void)
     F(s->write_max_us); F(s->read_max_us); F(s->mounted); F(s->last_error); F(s->result_writes);
     struct wifi_totals *f = &out.wifi; F(f->tx_bytes); F(f->rx_bytes); F(f->sent); F(f->echoed); F(f->errors); F(f->bad);
     F(f->rtt_max_us); F(f->period_us); F(f->payload_bytes); F(f->ring_bytes);
+    struct usb_totals *u = &out.usb; F(u->storage_bytes); F(u->camera_bytes); F(u->classes); F(u->storage_reads);
+    F(u->storage_failures); F(u->storage_mismatches); F(u->storage_max_us); F(u->input_events); F(u->input_dropped);
+    F(u->serial_attachments); F(u->serial_halts); F(u->camera_frames); F(u->camera_failures);
     for (unsigned index = 2; index < 130; ++index) {
         struct row *r = &out.row[index % ROWS];
         r->index = index;
@@ -81,6 +84,7 @@ int main(void)
         F(r->storage_writes); F(r->storage_failures); F(r->wifi_tx_bytes); F(r->wifi_rx_bytes); F(r->wifi_rtt_max_us);
         F(r->wifi_errors); F(r->wifi_bad); F(r->loop_gap_max_us); F(r->level_max); F(r->throttled);
         for (int i = 0; i < 5; ++i) F(r->temp_max[i]);
+        F(r->usb_reads); F(r->usb_frames);
     }
     out.npu_histogram[3 * SUB + 10] = out.npu.jobs;  /* every job in one bin of octave 3 */
     out.histogram[H_WIFI][9] = 4;
@@ -98,7 +102,9 @@ TOTALS = [('npu', 'jobs mismatches min_ms max_ms sum under_256us over_1s output_
           ('dma', 'copies bytes mismatches copy_bytes max_us'),
           ('capture', 'frames nonzero captures failures rate_hz frames_each max_us expected_us'),
           ('storage', 'writes mismatches failures bytes_each write_max_us read_max_us mounted last_error result_writes'),
-          ('wifi', 'tx_bytes rx_bytes sent echoed errors bad rtt_max_us period_us payload_bytes ring_bytes')]
+          ('wifi', 'tx_bytes rx_bytes sent echoed errors bad rtt_max_us period_us payload_bytes ring_bytes'),
+          ('usb', 'storage_bytes camera_bytes classes storage_reads storage_failures storage_mismatches storage_max_us '
+                  'input_events input_dropped serial_attachments serial_halts camera_frames camera_failures')]
 ROW = ('npu_jobs npu_max_ms hfp_gap_max_ms hfp_frames hfp_lost hfp_markers hfp_activations hfp_segments gpu_jobs '
        'gpu_failures gpu_max_us dma_copies dma_mismatches dma_max_us capture_frames capture_nonzero capture_max_ms '
        'captures capture_failures storage_write_ms storage_read_ms storage_writes storage_failures wifi_tx_bytes '
@@ -137,6 +143,7 @@ def layout(work):
     assert result['cpu_clock'] == 'cpu points'
     for name in HOST.WORKERS:
         entry = result['workers'][name]
+        assert entry['detail_name']
         check(entry['detail'], name + ' detail')
         assert entry['state'] == 'failed' and abs(entry['failed_at_s'] - 1 - HOST.WORKERS.index(name) / 1e6) < 1e-9
     for part, names in TOTALS:
@@ -157,6 +164,8 @@ def layout(work):
             check(row[name], 'row ' + name)
         for value in row['max_celsius']:
             assert round(value * 10) == next(expected), 'row temp_max'
+        check(row['usb_reads'], 'row usb_reads')
+        check(row['usb_frames'], 'row usb_frames')
     assert result['failed'] == [n for i, n in enumerate(HOST.WORKERS) if 2 >> i & 1] and not result['passed']
     return len(payload)
 

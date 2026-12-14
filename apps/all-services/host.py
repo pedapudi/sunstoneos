@@ -36,7 +36,7 @@ PEER_PORT = 41732
 PAYLOAD_BYTES = 1472  # station.h STATION_PAYLOAD_BYTES
 TOKEN_BYTES = 8
 
-WORKERS = ('npu', 'hfp', 'gpu', 'dma', 'capture', 'storage', 'wifi')
+WORKERS = ('npu', 'hfp', 'gpu', 'dma', 'capture', 'storage', 'wifi', 'usb')
 STATES = ('not granted', 'no input', 'running', 'done', 'failed')
 ENDS = ('none', 'window', 'stop', 'finish', 'not live')
 ROWS, ROW_SECONDS, OCTAVES, SUB, LOW_US, LOG2_BINS = 128, 10, 12, 256, 256, 32
@@ -50,8 +50,9 @@ DMA = struct.Struct('<2Q4I')
 CAPTURE = struct.Struct('<2Q6I')
 STORAGE = struct.Struct('<6I2i2I')
 WIFI = struct.Struct('<4Q6I')
-ROW = struct.Struct('<4I3H2B3I3I3I2H2I2H3I2HI2B5hI')
-PARTS = (HEAD, *(WORKER,) * len(WORKERS), NPU, HFP, GPU, DMA, CAPTURE, STORAGE, WIFI)
+USB = struct.Struct('<2Q12I')
+ROW = struct.Struct('<4I3H2B3I3I3I2H2I2H3I2HI2B5h2H')
+PARTS = (HEAD, *(WORKER,) * len(WORKERS), NPU, HFP, GPU, DMA, CAPTURE, STORAGE, WIFI, USB)
 ROW_OFFSET = sum(p.size for p in PARTS)
 SIZE = ROW_OFFSET + ROWS * ROW.size + OCTAVES * SUB * 4 + len(LOG2) * LOG2_BINS * 4
 # The low byte of a worker's failure detail (main.c fail calls); higher bits carry the call's own status.
@@ -61,6 +62,9 @@ DETAILS = {1: 'setup', 2: 'controller or registration', 3: 'connect or lease', 4
            12: 'final check', 13: 'voice event or final write', 14: 'audio config', 15: 'voice send',
            17: 'no activation within setup', 20: 'NPU job', 21: 'NPU close', 22: 'NPU closed as not granted',
            0x30: 'end bound'}
+# The USB worker's own (main.c usb_open, usb_poll).
+WORKER_DETAILS = {'usb': {1: 'input queue refused', 3: 'storage read timed out', 4: 'storage sector read differently',
+                          5: 'camera release refused'}}
 
 
 def fields(names, values):
@@ -112,10 +116,10 @@ def decode(payload):
     for name, (state, detail, failed_at) in zip(WORKERS, parts[1:1 + len(WORKERS)]):
         entry = {'state': STATES[state] if state < len(STATES) else state}
         if state == 4:
-            entry.update(detail=detail, detail_name=DETAILS.get(detail & 0xff, 'unknown'),
+            entry.update(detail=detail, detail_name=WORKER_DETAILS.get(name, {}).get(detail & 0xff) or DETAILS.get(detail & 0xff, 'unknown'),
                          failed_at_s=(failed_at - begin) / 1e6 if failed_at >= begin else None)
         workers[name] = entry
-    npu, hfp, gpu, dma, capture, storage, wifi = parts[1 + len(WORKERS):]
+    npu, hfp, gpu, dma, capture, storage, wifi, usb = parts[1 + len(WORKERS):]
     window_s = (end - begin) / 1e6 if end > begin else None
     bins_at = ROW_OFFSET + ROWS * ROW.size
     npu_bins = struct.unpack_from('<%dI' % (OCTAVES * SUB), payload, bins_at)
@@ -131,6 +135,8 @@ def decode(payload):
     s = fields('writes mismatches failures bytes_each write_max_us read_max_us mounted last_error result_writes '
                'reserved', storage)
     w = fields('tx_bytes rx_bytes sent echoed errors bad rtt_max_us period_us payload_bytes ring_bytes', wifi)
+    u = fields('storage_bytes camera_bytes classes storage_reads storage_failures storage_mismatches storage_max_us '
+               'input_events input_dropped serial_attachments serial_halts camera_frames camera_failures reserved', usb)
     from_abi = {}
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
@@ -162,6 +168,8 @@ def decode(payload):
         'capture': {**c, 'latency': log2_summary(log2['capture'])},
         'storage': {**s, 'write_latency': log2_summary(log2['storage_write'])},
         'wifi': {**w, 'missing_echoes': w['sent'] - w['echoed'], 'rtt': log2_summary(log2['wifi_rtt'])},
+        'usb': {**{k: v for k, v in u.items() if k != 'reserved'},
+                'class_names': sorted(name for name, bit in from_abi.items() if u['classes'] & bit)},
         'thermal': {'samples': thermal_samples, 'level_max': level_max, 'level_seconds': list(level_seconds),
                     'throttled_samples': throttled_samples,
                     'max_celsius': {k: t / 1000 for k, t in zip(('cpub', 'ddr', 'npu', 'cpul', 'gpu'), temp_max)}},
@@ -187,7 +195,8 @@ def decode(payload):
             'storage_write_ms': storage_write / 1e3, 'storage_read_ms': storage_read / 1e3,
             'wifi_tx_bytes': wifi_tx, 'wifi_rx_bytes': wifi_rx, 'wifi_errors': wifi_errors, 'wifi_bad': wifi_bad,
             'wifi_rtt_max_ms': wifi_rtt / 1e3, 'loop_gap_max_ms': row_gap / 1e3, 'level_max': row_level,
-            'throttled': throttled, 'max_celsius': [t / 10 for t in r[32:37]]})
+            'throttled': throttled, 'max_celsius': [t / 10 for t in r[32:37]], 'usb_reads': r[37],
+            'usb_frames': r[38]})
     result['rows'] = table
     result['passed'] = status == 0
     return result
