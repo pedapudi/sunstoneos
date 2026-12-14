@@ -577,9 +577,6 @@ static void main_entry(void *unused)
     ss_application.main();
     {
         uint32_t observation_us;
-        /* No file opens until the image declares its descriptors (ss_storage_files): one, read only, as
-         * hello-compute declares (entry 1797254713859374185-340e93d9 failed 0x818, EMFILE, without it). */
-        if(ss_storage_files(1,512)<0)ss_fail(0x797);
         const int fd=ss_file_open("/input/observation",SS_FILE_READ);
         if(fd>=0){
             if(ss_file_read(fd,0,&observation_us,sizeof(observation_us))!=(long)sizeof(observation_us))ss_fail(0x795);
