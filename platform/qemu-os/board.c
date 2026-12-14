@@ -399,7 +399,10 @@ void kernel_main(void)
 
 #ifdef QEMU_OS_UPPER
 #include "app_large.h"
-#ifndef QEMU_OS_SD_OWNER             /* an image with the SD owner has the owner's device, not this RAM disk */
+/* Every image links the SD owner, whose os_large_device serves the loader through the owner. An image without
+ * QEMU_OS_SD_OWNER gives the loader this RAM disk instead, with its fault scenarios: the link wraps os_large_device
+ * (checks/qemu-os-boot.py Image.build). */
+#ifndef QEMU_OS_SD_OWNER
 /* The virtual board's block device: a 40 MiB RAM disk that the check loads at 0x48000000 (a bare FAT32 volume). */
 #define LARGE_DISK ((const uint8_t *)(uintptr_t)0x48000000)
 #define LARGE_DISK_SECTORS 81920u
@@ -428,7 +431,7 @@ static int large_poll(void *unused)
     if (qemu_os_scenario()->fault == QEMU_OS_FAULT_DISK_MIDWAY && large_requests == 5) return -1;
     return ++large_polls >= 2;
 }
-const struct os_large_device *os_large_device(void)
+const struct os_large_device *__wrap_os_large_device(void)
 {
     if (qemu_os_scenario()->fault == QEMU_OS_FAULT_DISK_ABSENT) return 0;
     static const struct os_large_device device = {{0, large_read, LARGE_DISK_SECTORS}, {0, large_submit, large_poll},

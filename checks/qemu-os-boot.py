@@ -363,6 +363,9 @@ class Image:
         done = run([LLD, '--error-limit=0', '-nostdlib', '-static', '--gc-sections', wrap, '--wrap=sunstone_deadline_register',
                     '--wrap=vApplicationGetPassiveIdleTaskMemory',
                     *['--wrap=' + w for w in wraps],
+                    # The upper-memory images' loader reads board.c's RAM disk, not the SD owner's card.
+                    *(['--wrap=os_large_device'] if '-DQEMU_OS_UPPER=1' in self.defines and
+                      '-DQEMU_OS_SD_OWNER=1' not in self.defines else []),
                     *(['--wrap=vApplicationIRQHandler'] if self.latency else []),
                     '-T', linker or ROOT / 'platform/qemu-os/link.ld', '-Map', self.work / 'os.map',
                     '--wrap=_impure_ptr', '--defsym=__runtime_heap_size=' + heap,
