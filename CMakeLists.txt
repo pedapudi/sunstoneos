@@ -42,13 +42,12 @@ endforeach()
 if(NOT CMAKE_C_COMPILER_ID STREQUAL "Clang" OR CMAKE_C_COMPILER_VERSION VERSION_LESS 21)
   message(FATAL_ERROR "Clang 21 or later is required; found ${CMAKE_C_COMPILER_ID} ${CMAKE_C_COMPILER_VERSION}")
 endif()
-option(SUNSTONE_A733_PWM "Supervised native PWM0 fan application" OFF)
 option(SUNSTONE_A733_STORAGE_READ "Supervised read-only SD0 application" OFF)
 # These profiles derive their images from the supervised board target, which
 # leaves the watchdog disabled. That mode must be requested explicitly, and
 # before the board target is created; a profile that switched it on itself
 # would also leave it on in the cache after the profile was disabled.
-foreach(profile SUNSTONE_A733_PWM SUNSTONE_A733_STORAGE_READ SUNSTONE_A733_CRYPTO
+foreach(profile SUNSTONE_A733_STORAGE_READ SUNSTONE_A733_CRYPTO
     SUNSTONE_A733_DEINTERLACE
     SUNSTONE_JPEG_FIXTURE SUNSTONE_BLUETOOTH_APPLICATION
     )
@@ -270,11 +269,6 @@ endif()
 option(SUNSTONE_A733_NPU_BOARD "Build the supervised board image with the NPU runtime" OFF)
 if(SUNSTONE_A733_NPU_BOARD)
  include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-npu-board.cmake")
-endif()
-
-if(SUNSTONE_A733_PWM)
- include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-pwm.cmake")
- include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-pwm-single-core.cmake")
 endif()
 
 option(SUNSTONE_A733_DEINTERLACE "Build supervised native DI301 offline weave" OFF)

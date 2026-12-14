@@ -23,7 +23,7 @@ These results do not qualify every exposed bus or reset scenario.
 | SPI0-4 and S_SPI FIFO and DMA paths (driver; no image runs it) | host-tested | | [SPI](../spi.md) |
 | Header GPIO (PD0 to PD4, header 22, 32, 33, 36, 37): output, input, pull, edge interrupt | qualified on the board (nothing attached) | 1000 of 1000 pull-driven edges; handler stamp to application wake 7.92 µs p99 and 8.04 µs maximum under load | [design](../designs/header-gpio-pwm.md) |
 | Header PWM0 channels 0 to 4 on the same pads: output | qualified at register level; the pad's period and duty not independently measured | exact ticks for eight waveforms from 10 µs to 40 ms; the channel captured a 30.001875 ms low interval | [design](../designs/header-gpio-pwm.md) |
-| PWM (fan, LED) and GPADC0-3 | host-tested | LRADC electrically blocked | [PWM](../pwm.md), GPADC driver (`drivers/adc/`; no image runs it) |
+| Fan PWM (PD5), status LED (PL7) and GPADC0-3 | drivers only; no image runs them | LRADC electrically blocked | [PWM](../pwm.md), GPADC driver (`drivers/adc/`) |
 | RTC RC-mode progression | qualified on the board | 1 s in about 1.1 s | `buses-rtc-rtc-rc-progression` |
 | RTC crystal selection at open, calendar set, alarm and retention | qualified on the board (read after the alarm unrun) | the OS selects the 32.768 kHz crystal when healthy; RTC second 0.99993 s of counter time (-72 ppm; RC was 1.19 s); alarm at target + 1 RTC s | [design](../designs/rtc-rc-alarm.md) |
 | POSIX wall clock synchronized over Wi-Fi | qualified with a declared peer | one UTC step and bounded slew | [Wall clock design](../designs/wall-clock.md), [board evidence](../evidence/buses-rtc.jsonl) |
@@ -67,9 +67,9 @@ Native FIFO, IRQ and platform support covers nine controllers; The OS serial ser
 ## PWM and ADC
 
 
-**Board-qualified scope:** The header GPIO and PWM classes on PD0 to PD4 with nothing attached ([design](../designs/header-gpio-pwm.md)): output, input, pull, edge interrupt, and PWM0 channel registers at 8 waveforms. The fan and LED application and the ADC remain unqualified.
+**Board-qualified scope:** The header GPIO and PWM classes on PD0 to PD4 with nothing attached ([design](../designs/header-gpio-pwm.md)): output, input, pull, edge interrupt, and PWM0 channel registers at 8 waveforms. The fan, the status LED and the GPADC have no owner and are unqualified.
 
-Fan and LED PWM, and GPADC0-3 divider observations with threshold windows, are implemented. Physical waveform, fan-off current, LED output, ADC value and accuracy, and recovery are unqualified. LRADC is electrically blocked: V1.2 R23 pulls toward the nominal 1.8 V AVCC while the converter range is 0-1.35 V. No image samples the GPADC now: the standalone GPADC and thermal/GPADC monitor images were deleted on 2026-12-13 with the board session, and no OS service owns the GPADC. See [PWM](../pwm.md), [board wiring](../board-wiring.md) and [LRADC sources](../../apps/adc/lradc-sources.json).
+Fan and LED PWM and GPADC0-3 divider observations are implemented in the drivers; the standalone images that ran them were deleted on 2026-12-13 without having run on the board. Physical waveform, fan-off current, LED output, ADC value and accuracy, and recovery are unqualified. LRADC is electrically blocked: V1.2 R23 pulls toward the nominal 1.8 V AVCC while the converter range is 0-1.35 V. No image samples the GPADC now: the standalone GPADC and thermal/GPADC monitor images were deleted on 2026-12-13 with the board session, and no OS service owns the GPADC. See [PWM](../pwm.md), [board wiring](../board-wiring.md) and [LRADC sources](../../apps/adc/lradc-sources.json).
 
 ## SPI
 
