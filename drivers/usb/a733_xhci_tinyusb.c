@@ -212,7 +212,7 @@ static int owner(void)
 static int clock_now(uint64_t *v)
 {
     return owner()&&SS_STACK_CALL(a733_xhci.now, host->core.ops.now)(host->core.context,v)==1&&
-        a733_deadline_admit(*v,&host->last_now,host->platform.config.lifetime_deadline);
+        a733_monotonic_advance(*v,&host->last_now);
 }
 static uint64_t deadline(void)
 {
@@ -220,7 +220,6 @@ static uint64_t deadline(void)
     uint64_t d=host->hid.pending?host->hid.deadline:later;
     if(!host->mounted&&host->mount_deadline&&d>host->mount_deadline)d=host->mount_deadline;
     if(host->read_pending&&d>host->read_deadline)d=host->read_deadline;
-    if(d>host->platform.config.lifetime_deadline)d=host->platform.config.lifetime_deadline;
     return d;
 }
 static int begin_loss(unsigned line)
@@ -262,14 +261,14 @@ static void notice_lost_at(unsigned line)
  * That attachment must mount within the startup budget measured from it. */
 static unsigned attach_deadline_error(void)
 {
-    uint64_t now,end=host->platform.config.lifetime_deadline;
+    uint64_t now;
     if(host->mount_deadline)return 0;
     if(!clock_now(&now))return __LINE__;
-    host->mount_deadline=end-now>host->mount_budget?now+host->mount_budget:end;
+    host->mount_deadline=host->mount_budget<A733_USB2_NO_DEADLINE-now?now+host->mount_budget:A733_USB2_NO_DEADLINE;
     return 0;
 }
 static uint64_t mount_bound(void)
-{return host->mount_deadline?host->mount_deadline:host->platform.config.lifetime_deadline;}
+{return host->mount_deadline?host->mount_deadline:A733_USB2_NO_DEADLINE;}
 extern uint32_t a733_tinyusb_next_timeout_ms(uint32_t now_ms);
 int a733_usb2_host_work_pending(struct a733_usb2_native *n)
 {
@@ -421,7 +420,7 @@ int a733_usb2_host_poll(struct a733_usb2_native *n)
         struct a733_usb2_hub *h=&host->hubs[i];
         if(h->present&&h->status_deferred&&now>=h->power_good_deadline&&host->core.devices[h->record-1].hub_configured){
             if(!a733_xhci_transfer(&host->core,h->address,h->endpoint,h->status_buffer,h->status_bytes,
-               host->platform.config.lifetime_deadline)){
+               A733_USB2_NO_DEADLINE)){
                 lost();return -1;
             }
             h->status_deferred=0;
@@ -1244,7 +1243,7 @@ uint32_t a733_usb2_lun_sectors(struct a733_usb2_native *n,unsigned lun)
 int a733_usb2_read_lun_sector(struct a733_usb2_native *n,unsigned lun,uint32_t lba,uint64_t d)
 {
     uint64_t now;if(n!=host||!clock_now(&now)||!n->msc_mounted||n->read_pending||n->read_complete||
-        n->read_failed||lba>=a733_usb2_lun_sectors(n,lun)||d<=now||d>n->platform.config.lifetime_deadline)return 0;
+        n->read_failed||lba>=a733_usb2_lun_sectors(n,lun)||d<=now)return 0;
     if(SS_STACK_CALL(a733_xhci.live, n->core.ops.live)(n->core.context,n->core.generation,d)!=1)return 0;
     if(!a733_xhci_read_recovery(&n->core,n->address))return 0;
     n->read_deadline=d;n->read_pending=1;n->bot_retried=0;n->read_lun=lun;
@@ -1318,7 +1317,7 @@ int a733_usb2_hid_receive(struct a733_usb2_native *n,uint64_t d)
 {
     uint64_t now;
     if(n!=host||!clock_now(&now)||!n->hid_mounted||
-       n->hid.pending||n->hid.complete||d<=now||d>n->platform.config.lifetime_deadline)return 0;
+       n->hid.pending||n->hid.complete||d<=now)return 0;
     if(SS_STACK_CALL(a733_xhci.live, n->core.ops.live)(n->core.context,n->core.generation,d)!=1)return 0;
     n->hid.deadline=d;n->hid.pending=1;n->hid.event_seen=0;n->hid.event_bytes=0;
     if(!tuh_hid_receive_report((uint8_t)n->hid_address,0)){lost();return 0;}return 1;
@@ -1379,7 +1378,7 @@ int a733_usb2_audio_start(struct a733_usb2_native *n,uint32_t rate,unsigned chan
 {
     uint64_t now;struct a733_usb2_audio *a=&n->audio;
     if(n!=host||!clock_now(&now)||!n->audio_mounted||a->starting||a->started||!rate||!channels||
-       d<=now||d>n->platform.config.lifetime_deadline||SS_STACK_CALL(a733_xhci.live, n->core.ops.live)(n->core.context,n->core.generation,d)!=1)return 0;
+       d<=now||SS_STACK_CALL(a733_xhci.live, n->core.ops.live)(n->core.context,n->core.generation,d)!=1)return 0;
     unsigned config=0xff;
     for(unsigned i=0;i<tuh_audio_config_count(0,(uint8_t)a->stream);++i){
         tuh_audio_stream_config_t c;
@@ -1405,7 +1404,7 @@ int a733_usb2_audio_read(struct a733_usb2_native *n,struct a733_usb2_audio_block
     if(!out||!a733_usb2_platform_outside(&n->platform,out,sizeof(*out)))return -1;
     uint32_t available=tuh_audio_read_available(0,(uint8_t)a->stream),limit=A733_USB2_AUDIO_BLOCK_BYTES/(2u*a->channels);
     if(!available)return 0;
-    int live=SS_STACK_CALL(a733_xhci.live, n->core.ops.live)(n->core.context,n->core.generation,n->platform.config.lifetime_deadline);
+    int live=SS_STACK_CALL(a733_xhci.live, n->core.ops.live)(n->core.context,n->core.generation,A733_USB2_NO_DEADLINE);
     if(live<0){lost();return -1;}if(!live)return 0;
     memset(out,0,sizeof(*out));
     uint32_t frames=tuh_audio_read(0,(uint8_t)a->stream,out->data,available<limit?available:limit);

@@ -30,7 +30,7 @@ static int attached(struct a733_usb2_native *n)
 {
     uint64_t start,now;int r;
     if(n->core.ops.now(n->core.context,&start)!=1)return 0;
-    while(!(r=n->core.ops.live(n->core.context,n->core.generation,n->platform.config.lifetime_deadline)))
+    while(!(r=n->core.ops.live(n->core.context,n->core.generation,A733_USB2_NO_DEADLINE)))
         if(n->core.ops.now(n->core.context,&now)!=1||now<start||now-start>=2000)return 0;
     return r==1;
 }
@@ -51,8 +51,8 @@ static int dual_step(unsigned *issued,unsigned *reports,unsigned *sector_done)
     if(!*issued){
         if(a733_usb2_device_kind(n)!=A733_USB2_DEVICE_DUAL)return 1;
         memset(p,0,sizeof(board.dual_result));
-        if(!a733_usb2_read_sector(n,0,n->platform.config.lifetime_deadline)||
-           !a733_usb2_hid_receive(n,n->platform.config.lifetime_deadline))return 0;
+        if(!a733_usb2_read_sector(n,0,A733_USB2_NO_DEADLINE)||
+           !a733_usb2_hid_receive(n,A733_USB2_NO_DEADLINE))return 0;
         *issued=1;
     }
     if(*issued==2)return 1;
@@ -65,11 +65,11 @@ static int dual_step(unsigned *issued,unsigned *reports,unsigned *sector_done)
         if(done<0)return 0;
         if(done==1){
             hid_append(p+576,&report,*reports);++*reports;
-            if(*reports<4&&!a733_usb2_hid_receive(n,n->platform.config.lifetime_deadline))return 0;
+            if(*reports<4&&!a733_usb2_hid_receive(n,A733_USB2_NO_DEADLINE))return 0;
         }
     }
     if(*sector_done&&*reports==4){
-        int live=n->core.ops.live(n->core.context,n->core.generation,n->platform.config.lifetime_deadline);
+        int live=n->core.ops.live(n->core.context,n->core.generation,A733_USB2_NO_DEADLINE);
         if(live<0)return 0;if(!live)return 1;
         put32(p,UINT32_C(0x4c415544));put32(p+4,1);put32(p+8,1088);put32(p+12,2);
         put64(p+16,n->core.generation);p[24]=(uint8_t)n->address;
@@ -119,7 +119,7 @@ void board_host_task(void *unused)
                 if(!issued){
                     const struct a733_xhci_device *root=&board.host.core.devices[0];
                     if(root->address!=board.host.audio.address||root->parent||root->route||root->tier||root->hub)break;
-                    if(!a733_usb2_audio_start(&board.host,16000,1,board.host.platform.config.lifetime_deadline))break;
+                    if(!a733_usb2_audio_start(&board.host,16000,1,A733_USB2_NO_DEADLINE))break;
                     issued=1;
                 }
                 if(issued==1&&board.host.audio.started){
@@ -145,10 +145,10 @@ void board_host_task(void *unused)
             if(!dual_step(&issued,&reports,&sector_done))break;
         }else if(r==A733_USB2_READY&&!issued){
             if(kind==A733_USB2_DEVICE_MSC){
-                if(!a733_usb2_read_sector(&board.host,0,board.host.platform.config.lifetime_deadline))break;
+                if(!a733_usb2_read_sector(&board.host,0,A733_USB2_NO_DEADLINE))break;
             }else if(kind==A733_USB2_DEVICE_HID){
                 memset(board.sector,0,sizeof(board.sector));
-                if(!a733_usb2_hid_receive(&board.host,board.host.platform.config.lifetime_deadline))break;
+                if(!a733_usb2_hid_receive(&board.host,A733_USB2_NO_DEADLINE))break;
             }else break;
             issued=1;
         }
@@ -178,7 +178,7 @@ void board_host_task(void *unused)
                     if((board.session.workload==8||board.session.workload==10)&&!attached(n))break;
                     atomic_store_explicit(&board.result,1,memory_order_release);issued=2;
                 }
-                else if(!a733_usb2_hid_receive(&board.host,board.host.platform.config.lifetime_deadline))break;
+                else if(!a733_usb2_hid_receive(&board.host,A733_USB2_NO_DEADLINE))break;
             }
         }
 

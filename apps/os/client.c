@@ -336,7 +336,7 @@ static int serve(void)
             /* What is attached is no mass-storage device: the read is answered, and the host keeps serving. */
             atomic_store_explicit(&storage.state,5,memory_order_release);os_application_usb_changed();return 1;
         }
-        if(!a733_usb2_read_sector(n,storage.sector,n->platform.config.lifetime_deadline))return 0;
+        if(!a733_usb2_read_sector(n,storage.sector,A733_USB2_NO_DEADLINE))return 0;
         atomic_store_explicit(&storage.state,2,memory_order_release);state=2;
     }
     if(state==2){

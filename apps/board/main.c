@@ -396,18 +396,6 @@ int a733_storage_native_task_privileged(void (*entry)(void *),void *context)
     if(board_application_task_privileged(entry,context)==1)return 1;
 #endif
 return !context&&(entry==pmic||entry==typec||entry==power||entry==board_host_task||entry==board_usb0_task||entry==radio_owner||entry==radio_client||entry==supervise);}
-static int host_admit(void *context,const struct a733_usb2_platform_config *c)
-{
-    struct board_application *b=context;
-    return b==&board&&board_live(NULL)&&!memcmp(c,&b->host_config,sizeof(*c))&&
-        a733_board_session_valid(
-#ifdef SUNSTONE_BOARD_SUPERVISED
-            &b->admitted_session,
-#else
-            &b->session,
-#endif
-            a733_smp_counter())?1:-1;
-}
 void a733_smp_diagnostic_start(void)
 {
     if(!a733_smp_device_preparation_admitted())platform_panic("board bootstrap",1);
@@ -532,7 +520,7 @@ void a733_smp_diagnostic_start(void)
     if(!a733_typec_native_init(&board.typec,&tc))platform_panic("board typec",7);
     struct a733_usb2_platform_config *hc=&board.host_config;
     *hc=(struct a733_usb2_platform_config){.owner=s->usb2_owner,.identity=s->generation,.topology=s->topology,
-        .deadline=s->deadline_us-10000,.lifetime_deadline=s->deadline_us-10000,.pck_client=s->pck_client,.revision=s->usb2_revision,.superspeed=s->workload==6||s->workload==8||s->workload==10||s->workload==12,
+        .deadline=s->deadline_us-10000,.pck_client=s->pck_client,.revision=s->usb2_revision,.superspeed=s->workload==6||s->workload==8||s->workload==10||s->workload==12,
         .companion_root=s->workload==10||s->workload==12,
         .topology_mode=(s->workload==6||s->workload==8||s->workload==10||s->workload==12)?s->usb_topology+1:0};
     memcpy(hc->fabric,s->fabric,sizeof(hc->fabric));memcpy(hc->fabric_hz,s->fabric_hz,sizeof(hc->fabric_hz));
@@ -540,7 +528,7 @@ void a733_smp_diagnostic_start(void)
     struct device_memory_pool *pool=a733_memory_uncached_init();
     if(!pool||!a733_usb2_native_init(&board.host,hc,&providers.shared.locks,board.handles[4],pool,
        &providers.shared.clocks,&providers.shared.rails,&providers.shared.pmic,&providers.shared.gpu,
-       &board.typec.provider,host_admit,&board))platform_panic("board usb2",8);
+       &board.typec.provider))platform_panic("board usb2",8);
 #ifdef SUNSTONE_BOARD_USB2_IRQ
     if(!board_host_irq_bind())platform_panic("board usb2 irq",8);
 #endif

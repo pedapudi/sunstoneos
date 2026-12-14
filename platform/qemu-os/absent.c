@@ -29,9 +29,8 @@ int a733_typec_native_power_poll(struct a733_typec_native *n) { (void)n; ABSENT(
 int a733_usb2_native_init(struct a733_usb2_native *n, const struct a733_usb2_platform_config *c,
     struct a733_platform_locks *l, void *t, struct device_memory_pool *p,
     struct a733_clock_leases *k, struct a733_rail_leases *r, struct a733_pmic *m,
-    struct a733_gpu_resource_manager *g, struct a733_typec *y,
-    int (*admit)(void *, const struct a733_usb2_platform_config *), void *context)
-{ (void)n; (void)c; (void)l; (void)t; (void)p; (void)k; (void)r; (void)m; (void)g; (void)y; (void)admit; (void)context;
+    struct a733_gpu_resource_manager *g, struct a733_typec *y)
+{ (void)n; (void)c; (void)l; (void)t; (void)p; (void)k; (void)r; (void)m; (void)g; (void)y;
   return 1; }
 uint64_t a733_typec_native_power_next(struct a733_typec_native *n, uint64_t t) { (void)n; (void)t; ABSENT("typec power next"); }
 int a733_typec_native_irq_arm(struct a733_typec_native *n, uint64_t deadline) { (void)n; (void)deadline; ABSENT("typec irq arm"); }

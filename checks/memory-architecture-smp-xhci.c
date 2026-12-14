@@ -24,6 +24,6 @@ void fixture_xhci_setup(struct device_memory_pool *pool, struct device_memory_le
     controller.pool = pool;
     controller.memory = lease;
     controller.extent = extent;
-    controller.deadline = controller.lifetime_deadline = UINT64_MAX;
+    controller.deadline = UINT64_MAX;
 }
 int fixture_xhci_rd(uint32_t offset, uint32_t *value) { return rd(&controller, offset, value); }

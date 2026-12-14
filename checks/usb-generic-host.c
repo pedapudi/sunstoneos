@@ -485,7 +485,7 @@ int main(int argc,char **argv)
     for(unsigned k=0;k<18000&&!tuh_mounted(1)&&!n.failed;++k){
         poll();
         if(!n.failed){
-            uint64_t next=a733_usb2_host_deadline(&n);assert(next&&next<=n.platform.config.lifetime_deadline);
+            uint64_t next=a733_usb2_host_deadline(&n);assert(next&&next<=A733_USB2_NO_DEADLINE);
             ready_batches+=a733_usb2_host_work_pending(&n)!=0;
             uint32_t ms=a733_tinyusb_next_timeout_ms((uint32_t)(m.now/1000));
             if(ms!=UINT32_MAX){uint64_t at=m.now-m.now%1000+(uint64_t)ms*1000;

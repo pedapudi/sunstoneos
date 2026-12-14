@@ -115,7 +115,6 @@ static void *reader(void *unused)
 static void test(void *unused)
 {
     (void)unused;
-    board.host.platform.config.lifetime_deadline=20000;
     uint8_t sector[512];
     assert(ss_storage_read(7,sector)==0);
     assert(atomic_exchange(&owner_notifications,0)==1);

@@ -104,13 +104,12 @@ struct a733_usb2_native {
     uint32_t control_refused;
     unsigned attach_notices; /* Root ATTACH notices since start, for an application failure's host snapshot. */
     struct a733_platform_locks *locks;
-    void *owner_task,*admission_context;
+    void *owner_task;
     /* Optional serialized caller submission. The owner enables this before
      * sharing the transport and holds it across each complete owner pass. */
     unsigned shared_execution;
     void *client_task;
     _Atomic(void *) execution_task;
-    int (*admit)(void *,const struct a733_usb2_platform_config *);
     struct a733_usb2_platform platform;
     struct a733_usb2_platform_ops platform_ops;
     struct a733_xhci core;
@@ -161,14 +160,12 @@ struct a733_usb2_native {
  * remote master or other software owner may access the reservation. Parent
  * allocation/transition occurs before concurrency. Failure retains it.
  * Native admits only Normal NC DMA and Device MMIO, including complete xHCI,
- * DWC3, PHY and exact shared-register pages. The actual authority callback
- * validates board/rail/recovery/remote-exclusion evidence, not a ready flag.
+ * DWC3, PHY and exact shared-register pages.
  */
 int a733_usb2_native_init(struct a733_usb2_native *,const struct a733_usb2_platform_config *,
     struct a733_platform_locks *,void *owner_task,struct device_memory_pool *,
     struct a733_clock_leases *,struct a733_rail_leases *,struct a733_pmic *,
-    struct a733_gpu_resource_manager *,struct a733_typec *,
-    int (*admit)(void *,const struct a733_usb2_platform_config *),void *);
+    struct a733_gpu_resource_manager *,struct a733_typec *);
 /* Designated task, finite lifetime. One core event/state and a bounded TinyUSB
  * queue drain per poll. Type-C power shutdown runs on independent tasks.
  * READY means MSC enumeration/capacity or HID configuration completed; no data result is implied.

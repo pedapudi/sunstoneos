@@ -74,7 +74,6 @@ static int usb_gpu_init(struct a733_gpu_resource_manager *g,const struct a733_gp
     return a733_gpu_resources_init_clients(g,&o,v,&model->pck_client,1);
 }
 static int current(void *v){(void)v;return !m.worker;}
-static int admit(void *v,const struct a733_usb2_platform_config *c){assert(v==&m&&c->identity==88&&c->topology==12);return 1;}
 static int lock(void *v,uint64_t d)
 {struct pmic_model *p=v;if(p->register_held||reg_fault||p->now>=d)return 0;p->register_held=1;if(lose_on_lock){lose_on_lock=0;a733_typec_revoke(&role);}return 1;}
 static void unlock(void *v){struct pmic_model *p=v;assert(p->register_held&&!reg_fault);p->register_held=0;}
@@ -156,10 +155,10 @@ static void setup(void)
         .context=&m,.bus=&bus,.owner=70,.generation=71,.qualification=72,.recovery=73,
         .source_min_mv=5000,.source_max_mv=5100,.source_ma=ss_mode&&ss_bad!=6?ss_source:500,.zero_threshold_max_mv=800,.device_id=0x80};
     assert(a733_typec_init(&role,&tc));observe_role();
-    struct a733_usb2_platform_config c={.owner=99,.identity=88,.topology=12,.deadline=2000000,.lifetime_deadline=10000000,
+    struct a733_usb2_platform_config c={.owner=99,.identity=88,.topology=12,.deadline=2000000,
         .superspeed=ss_mode,.companion_root=companion_mode,.topology_mode=ss_mode?(topology_fault==6?1u:topology_fault==7?2u:hub_mode?2u:1u):0,.pck_client=USB_PCK_CLIENT,.fabric={0,0x83000002,0x84000001},.fabric_hz={24000000,200000000,200000000},
         .supply_uv={3300000,3300000,800000,800000,1800000},.revision=0x3139302a};
-    const struct a733_usb2_platform_ops o={platform_now,current,admit,lock,unlock,retain,read_reg,write_reg,pmic_model_outside,read_half,write_half};
+    const struct a733_usb2_platform_ops o={platform_now,current,lock,unlock,retain,read_reg,write_reg,pmic_model_outside,read_half,write_half};
     n.self=&n;n.initialized=1;
     int initialized=a733_usb2_platform_init(&n.platform,&c,&o,&m,&m.clocks,&m.rails,&m.provider,&m.gpu,&role);
     assert(initialized==!(ss_mode&&ss_bad==6));
@@ -632,7 +631,7 @@ static void start_core(void)
     if(ss_mode){registers[3]=(11u<<16)|3;registers[0x80/4]=0x02000402;registers[0x90/4]=0x03000002;
         registers[0x94/4]=0x20425355;registers[0x98/4]=0x102;registers[0x9c/4]=0;
         registers[0x450/4]=1|2|512|(4u<<10);}
-    n.core_started=1;assert(a733_xhci_init(&n.core,&ops,&n,&n.private_pool,n.memory,71,2000000,10000000));
+    n.core_started=1;assert(a733_xhci_init(&n.core,&ops,&n,&n.private_pool,n.memory,71,2000000));
     n.core.require_ss=ss_mode&&!companion_mode;n.core.companion_root=companion_mode;assert(a733_usb2_host_bind(&n));n.stack_started=1;
 }
 static int poll(void)

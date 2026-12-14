@@ -76,7 +76,7 @@ int main(int argc,char **argv)
     native.self=&native;native.core_started=1;native.core.self=&native.core;
     native.core.context=&native;native.core.ops.current=current;native.core.ops.now=now;
     native.core.generation=7;native.generic_host=mode!=3;
-    native.platform.config.deadline=2000000;native.platform.config.lifetime_deadline=3000000;
+    native.platform.config.deadline=2000000;
     slots=CFG_TUH_DEVICE_MAX==127?127:1;
     native.core.device_count=slots;
     native.core.devices=devices;

@@ -9,8 +9,11 @@
  * of every remote/secure/IRQ/DMA owner. PCK7/8 and SERDES 100 MHz are inherited
  * ON. Local USB2 reset/gates start off. No reset proves DMA drain.
  */
+/* No deadline: beyond any reading of the microsecond clock (the 24 MHz counter / 24), and still convertible back to
+ * counter ticks without overflow. */
+#define A733_USB2_NO_DEADLINE (UINT64_MAX/24)
 struct a733_usb2_platform_config {
-    uint64_t owner,identity,topology,deadline,lifetime_deadline;
+    uint64_t owner,identity,topology,deadline; /* deadline bounds the bring-up to READY. */
     unsigned pck_client,superspeed,companion_root;
     unsigned topology_mode; /* 0 legacy, 1 direct, 2 one self-powered root hub. */
     uint32_t fabric[3],fabric_hz[3]; /* AHB/NSI/MBUS exact held profiles. */
@@ -20,7 +23,6 @@ struct a733_usb2_platform_config {
 struct a733_usb2_platform_ops {
     int (*now)(void *,uint64_t *);
     int (*current)(void *);
-    int (*admit)(void *,const struct a733_usb2_platform_config *);
     int (*enter)(void *,uint64_t);
     void (*leave)(void *);
     void (*retain)(void *);

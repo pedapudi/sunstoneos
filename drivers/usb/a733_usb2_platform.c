@@ -14,7 +14,7 @@
 #define DWC UINT32_C(0x06a00000)
 #define PHY UINT32_C(0x06b00000)
 #define BUSY_US 2000u /* Longest provider BUSY repeated inside one access. */
-enum { CLOCK,RAIL,RAIL_WAIT,ADMIT,PCK,SUPPLY,ATTACH,SERDES,BASELINE,CLOCKS,PHY_SETUP,SS_SETUP,GLOBAL,READY };
+enum { CLOCK,RAIL,RAIL_WAIT,IDENTITY,PCK,SUPPLY,ATTACH,SERDES,BASELINE,CLOCKS,PHY_SETUP,SS_SETUP,GLOBAL,READY };
 /* The common SERDES clock, serdes-phy-cfg at CCU+0x13c0, as the vendor combo PHY sets it for USB: 100 MHz
  * (sunxi-cadence-combophy.c combo0_usb_phy_init, clk_set_rate 100000000), from pll-peri0-600m (mux 1 of
  * ccu-sun60iw2.c serdes_phy_cfg_parents) divided by M=6. DisplayPort's 0x80000000 (sys24M, apps/displayport/native.c)
@@ -45,7 +45,7 @@ static int supported(uint32_t revision)
 }
 static int valid(const struct a733_usb2_platform_config *c)
 {
-    if(!c->owner||!c->identity||!c->topology||!c->deadline||c->lifetime_deadline<c->deadline||
+    if(!c->owner||!c->identity||!c->topology||!c->deadline||
         c->topology_mode>2||(c->topology_mode&&!c->superspeed)||c->superspeed>1||c->companion_root>1||(c->companion_root&&!c->superspeed)||c->supply_uv[0]!=c->supply_uv[1])return 0;
     for(unsigned i=0;i<A733_USB2_SUPPLIES;++i)if(!c->supply_uv[i])return 0;
     if(c->revision&&!supported(c->revision))return 0;
@@ -64,7 +64,7 @@ int a733_usb2_platform_init(struct a733_usb2_platform *p,const struct a733_usb2_
         typec->self!=typec||rails->binding.gpu!=pck||rails->binding.clocks!=clocks||
         pmic->clocks!=clocks||pmic->rails!=rails||!valid(c)||!o->now||!o->current||
         (c->superspeed&&(!o->read16||!o->write16||typec->config.source_ma<900))||
-        !o->admit||!o->enter||!o->leave||!o->retain||!o->read||!o->write||!o->outside||
+        !o->enter||!o->leave||!o->retain||!o->read||!o->write||!o->outside||
         !a733_ranges_disjoint(p,sizeof(*p),c,sizeof(*c))||!a733_ranges_disjoint(p,sizeof(*p),o,sizeof(*o))||
         !a733_clock_storage_disjoint(clocks,p,sizeof(*p))||!a733_rail_storage_disjoint(rails,p,sizeof(*p))||
         !a733_ranges_disjoint(p,sizeof(*p),pmic,sizeof(*pmic))||!a733_ranges_disjoint(p,sizeof(*p),pck,sizeof(*pck))||
@@ -78,7 +78,7 @@ int a733_usb2_platform_init(struct a733_usb2_platform *p,const struct a733_usb2_
 int a733_usb2_platform_attaching(const struct a733_usb2_platform *p)
 {return p&&p->self==p&&!p->failed&&!p->stop_phase&&p->phase==ATTACH;}
 static int timely(struct a733_usb2_platform *p)
-{uint64_t n;if(SS_STACK_CALL(a733_usb2_platform.now, p->ops.now)(p->cookie,&n)!=1||!a733_monotonic_advance(n,&p->last_now))return 0;return n<p->deadline&&n<p->config.lifetime_deadline;}
+{uint64_t n;if(SS_STACK_CALL(a733_usb2_platform.now, p->ops.now)(p->cookie,&n)!=1||!a733_monotonic_advance(n,&p->last_now))return 0;return n<p->deadline;}
 static int health(struct a733_usb2_platform *);
 static int attachment(struct a733_usb2_platform *);
 /* Each access needs a fresh observation. Provider or publication BUSY is
@@ -257,7 +257,7 @@ enum a733_usb2_result a733_usb2_platform_poll(struct a733_usb2_platform *p)
     if(!enter(p))return A733_USB2_BUSY;
     if(p->stop_phase)return finish(p,A733_USB2_INVALID);
     if(p->failed)return finish(p,fault(p));
-    p->deadline=p->phase==READY?p->config.lifetime_deadline:p->config.deadline;
+    p->deadline=p->phase==READY?A733_USB2_NO_DEADLINE:p->config.deadline;
     if(!timely(p))return finish(p,fault(p));int h=health(p);
     if(h<0)return finish(p,fault(p));if(!h)return finish(p,A733_USB2_PENDING);
     if(p->phase>ATTACH){h=attachment(p);if(h<0)return finish(p,fault(p));if(!h)return finish(p,A733_USB2_PENDING);}
@@ -270,7 +270,7 @@ enum a733_usb2_result a733_usb2_platform_poll(struct a733_usb2_platform *p)
         if(r==A733_RAIL_BUSY)break;if(r!=A733_RAIL_PENDING)return finish(p,fault(p));++p->phase;break;}
     case RAIL_WAIT:{enum a733_rail_result r=a733_rail_poll(p->rails,&p->rail);
         if(r==A733_RAIL_BUSY||r==A733_RAIL_PENDING)break;if(r!=A733_RAIL_READY)return finish(p,fault(p));++p->phase;break;}
-    case ADMIT:{if(SS_STACK_CALL(a733_usb2_platform.admit, p->ops.admit)(p->cookie,&p->config)!=1||!timely(p))return finish(p,fault(p));
+    case IDENTITY:{if(!timely(p))return finish(p,fault(p));
         enum a733_pmic_status r=a733_pmic_identity(p->pmic,&p->pmic_lifetime);
         if(r==A733_PMIC_BUSY)break;if(r!=A733_PMIC_READY)return finish(p,fault(p));++p->phase;break;}
     case PCK:{struct a733_gpu_power_resources ready;
@@ -328,7 +328,7 @@ int a733_usb2_platform_live(struct a733_usb2_platform *p,uint64_t generation,uin
 {
     if(!enter(p))return 0;
     if(p->failed||p->phase!=READY||!generation||generation!=p->attachment.generation||
-        !deadline||deadline>p->config.lifetime_deadline){finish(p,fault(p));return -1;}
+        !deadline){finish(p,fault(p));return -1;}
     p->deadline=deadline;int r=timely(p)?health(p):-1;if(r==1)r=attachment(p);
     if(r<0)fault(p);finish(p,r<0?A733_USB2_RETAINED:A733_USB2_PENDING);return r;
 }
@@ -339,7 +339,7 @@ int a733_usb2_platform_stop(struct a733_usb2_platform *p,uint64_t deadline)
     enum { REAP=1,PHY3,RESTORE_DWC,PHY2,ROUTE,CLOCK_OFF,RESET_OFF,VERIFY,STOPPED };
     if(!enter(p))return 0;
     if(p->stop_phase==STOPPED){finish(p,A733_USB2_READY);return 1;}
-    if(p->failed||!deadline||deadline>p->config.lifetime_deadline)goto failed;
+    if(p->failed||!deadline)goto failed;
     if(!p->stop_phase){p->stop_phase=REAP;p->stop_deadline=deadline;}
     if(deadline<p->stop_deadline)p->stop_deadline=deadline;
     p->deadline=p->stop_deadline;

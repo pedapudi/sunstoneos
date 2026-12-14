@@ -24,7 +24,7 @@ static int board_live(void *context){(void)context;return 1;}
 int board_service_deadline_register(unsigned service)
 {assert(service==BOARD_SERVICE_USB2);return sunstone_deadline_register();}
 int board_service_blocked_until(unsigned service,uint64_t budget)
-{assert(service==BOARD_SERVICE_USB2&&budget==10000000&&budget>host_time_us());return 1;}
+{assert(service==BOARD_SERVICE_USB2&&budget==A733_USB2_NO_DEADLINE&&budget>host_time_us());return 1;}
 /* The GIC masks and rearms under the kernel critical section or in the handler. */
 int gicv3_spi_mask(const struct gicv3_spi *source){assert((host_critical_depth()||host_in_isr())&&source->intid==187);return 1;}
 int gicv3_spi_rearm(const struct gicv3_spi *source){assert((host_critical_depth()||host_in_isr())&&source->intid==187);return 1;}
@@ -84,7 +84,7 @@ int main(void)
     host_timer_handler(sunstone_deadline_irq);
     host_set_time_us(1000);
     owner=host_rtos_prepare(test,NULL,2,1000000);
-    board.handles[4]=owner;board.host.platform.config.lifetime_deadline=10000000;
+    board.handles[4]=owner;
     host_rtos_start();
     return 0;
 }

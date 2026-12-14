@@ -34,7 +34,7 @@ void vTaskDelay(TickType_t ticks)
 enum a733_usb2_result a733_usb2_native_poll(struct a733_usb2_native *n)
 {if(n!=&board.host)finish(20);++polls;return mode==1||(mode==2&&polls==3)?A733_USB2_RETAINED:polls==1?A733_USB2_PENDING:A733_USB2_READY;}
 int a733_usb2_read_sector(struct a733_usb2_native *n,uint32_t lba,uint64_t deadline)
-{if(n!=&board.host||lba||deadline!=board.host.platform.config.lifetime_deadline||++reads!=1)finish(21);return 1;}
+{if(n!=&board.host||lba||deadline!=A733_USB2_NO_DEADLINE||++reads!=1)finish(21);return 1;}
 int a733_usb2_read_result(struct a733_usb2_native *n,uint8_t out[512])
 {if(n!=&board.host||out!=board.sector||!reads)finish(22);++copies;for(unsigned i=0;i<512;++i)out[i]=(uint8_t)(i^0xa5);return 1;}
 void a733_usb2_native_lost(struct a733_usb2_native *n)
@@ -42,4 +42,4 @@ void a733_usb2_native_lost(struct a733_usb2_native *n)
 void a733_typec_revoke(struct a733_typec *p)
 {if(p!=&board.typec.provider)finish(24);revoked=1;}
 void board_check_run(unsigned which)
-{mode=which;memset(board.sector,0xcc,512);board.host.platform.config.lifetime_deadline=1000000;board_host_task(0);}
+{mode=which;memset(board.sector,0xcc,512);board_host_task(0);}

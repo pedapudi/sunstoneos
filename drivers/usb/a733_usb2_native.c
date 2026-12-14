@@ -57,8 +57,6 @@ void a733_usb2_native_leave(struct a733_usb2_native *n)
 }
 static int now(void *cookie,uint64_t *value)
 {struct a733_usb2_native *n=cookie;return a733_platform_lock_live(n->locks)&&SS_STACK_CALL(a733_platform_locks.now, n->locks->now)(n->locks->context,value);}
-static int admit(void *cookie,const struct a733_usb2_platform_config *c)
-{struct a733_usb2_native *n=cookie;return current(n)&&c==&n->platform.config?SS_STACK_CALL(a733_usb2_native.admit, n->admit)(n->admission_context,c):-1;}
 static int enter(void *cookie,uint64_t d)
 {
     struct a733_usb2_native *n=cookie;if(!current(n))return -1;
@@ -171,12 +169,11 @@ static int mappings(uintptr_t a,size_t bytes,unsigned attr)
 int a733_usb2_native_init(struct a733_usb2_native *n,const struct a733_usb2_platform_config *c,
     struct a733_platform_locks *locks,void *task,struct device_memory_pool *pool,
     struct a733_clock_leases *clocks,struct a733_rail_leases *rails,struct a733_pmic *pmic,
-    struct a733_gpu_resource_manager *pck,struct a733_typec *typec,
-    int (*admission)(void *,const struct a733_usb2_platform_config *),void *context)
+    struct a733_gpu_resource_manager *pck,struct a733_typec *typec)
 {
     uint64_t el,ctl;__asm__ volatile("mrs %0, CurrentEL":"=r"(el));if(el!=4)return 0;
     __asm__ volatile("mrs %0, sctlr_el1":"=r"(ctl)); /* EL2/stage2 exclusion is immutable boot authority. */
-    if(!n||n->self||!c||!locks||!locks->initialized||!task||!pool||!pool->initialized||!admission||
+    if(!n||n->self||!c||!locks||!locks->initialized||!task||!pool||!pool->initialized||
         (ctl&5)!=5||xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED||
         !a733_ranges_disjoint(n,sizeof(*n),c,sizeof(*c))||!a733_ranges_disjoint(n,sizeof(*n),locks,sizeof(*locks))||
         !a733_ranges_disjoint(n,sizeof(*n),pool,sizeof(*pool))||!clocks||!rails||!pmic||!pck||!typec||
@@ -200,8 +197,7 @@ int a733_usb2_native_init(struct a733_usb2_native *n,const struct a733_usb2_plat
        pool->backing.bytes!=A733_USB_MEMORY_END-A733_USB_MEMORY_BASE)return 0;
 #endif
 #endif
-    *n=(struct a733_usb2_native){.self=n,.locks=locks,.owner_task=task,.parent_pool=pool,
-        .admit=admission,.admission_context=context};
+    *n=(struct a733_usb2_native){.self=n,.locks=locks,.owner_task=task,.parent_pool=pool};
     if(!device_memory_acquire(pool,c->owner,A733_XHCI_MEMORY_BYTES,&n->parent,&n->backing))return 0;
 #if SUNSTONE_USB_APP_ALIAS
     if(n->backing.cpu!=a733_usb_memory_parent_base()||n->backing.physical!=n->backing.cpu){
@@ -220,7 +216,6 @@ int a733_usb2_native_init(struct a733_usb2_native *n,const struct a733_usb2_plat
     n->platform_ops=(struct a733_usb2_platform_ops){
         .now=SS_STACK_BIND(a733_usb2_platform.now, now),
         .current=SS_STACK_BIND(a733_usb2_platform.current, current),
-        .admit=SS_STACK_BIND(a733_usb2_platform.admit, admit),
         .enter=SS_STACK_BIND(a733_usb2_platform.enter, enter),
         .leave=SS_STACK_BIND(a733_usb2_platform.leave, leave),
         .retain=SS_STACK_BIND(a733_usb2_platform.retain, retain),
@@ -270,8 +265,6 @@ int a733_usb2_native_halt(struct a733_usb2_native *n,uint64_t deadline)
         n->read_failed=1;n->mounted=0;
     }
     if(deadline<n->stop_deadline)n->stop_deadline=deadline;
-    if(n->stop_deadline>n->platform.config.lifetime_deadline)
-        n->stop_deadline=n->platform.config.lifetime_deadline;
     int r=n->core_started?a733_xhci_stop(&n->core,n->stop_deadline):1;
     if(r<0){a733_usb2_native_lost(n);return -1;}
     if(r==1)n->stop_phase=2;
@@ -295,7 +288,7 @@ enum a733_usb2_result a733_usb2_native_poll(struct a733_usb2_native *n)
         if(r!=A733_USB2_READY)return r;
         n->core_started=1;
         if(!a733_xhci_init(&n->core,&n->core_ops,n,&n->private_pool,n->memory,
-            n->platform.attachment.generation,n->platform.config.deadline,n->platform.config.lifetime_deadline)){
+            n->platform.attachment.generation,n->platform.config.deadline)){
             a733_usb2_native_lost(n);return A733_USB2_RETAINED;}}
     n->core.require_ss=n->platform.config.superspeed&&!n->platform.config.companion_root;
     n->core.companion_root=n->platform.config.companion_root;
