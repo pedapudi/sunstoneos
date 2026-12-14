@@ -19,6 +19,8 @@ static int os_service_started(enum os_service s){(void)s;return started;}
 static int os_service_open(enum os_service s){(void)s;started=1;return 0;}
 static void os_service_ready(enum os_service s){(void)s;}
 #define OS_NO_DEADLINE_US (UINT64_MAX/24)
+enum os_pck_media_client { OS_PCK_DISPLAY=4 };
+static unsigned os_pck_media_client(enum os_pck_media_client r){return 40u+r;}
 struct a733_pin_handoff;
 #include "../apps/os/display.c"
 #include "../drivers/display/sunstone_edid.c"
@@ -45,16 +47,16 @@ const struct sunstone_board_description *sunstone_board_orangepi_zero3w(void)
 /* --- the model ------------------------------------------------------------------------------------------------------ */
 static uint64_t now_us;
 static uint32_t ccu_w[0x2000/4],tv_w[0x400/4],top_w[0x40/4],phy_w[0x80/4],de_top[0x200/4],ovl_w[0x100/4],bld_w[0x100/4];
-static uint32_t sys160,sys164,pck10_policy=8,pck10_status=8;
+static uint32_t sys160,sys164;
 static uint8_t hdmi_b[0x8000];
 static uint16_t phy_internal[32];
-static int hpd_level=1,domain1_on,gic_enabled,supply_held,supply_count,cleans,maps,attached,g2d_holds_de_sys;
+static int hpd_level=1,domain1_on,domain10_on,domain10_requests,domain10_refuse,cldo2_fail,cldo2_reads,gic_enabled,supply_held,supply_count,cleans,maps,attached,g2d_holds_de_sys;
 static int busy_misses;   /* submissions that found the DE between frames */
 static const uint8_t *sink;static unsigned sink_bytes;
 static unsigned ddc_reads;
 static struct a733_clock_token *tokens[4];
 /* Order of events (sequence numbers; 0 never happened). */
-static unsigned de_opened,vo1_asserts,seq,vo1_assert,vo1_release_seq,de_assert,domain_seq,de_release,de_start,tv_start,unmute,de_stop,detach_seq;
+static unsigned domain10_seq,de_opened,vo1_asserts,seq,vo1_assert,vo1_release_seq,de_assert,domain_seq,de_release,de_start,tv_start,unmute,de_stop,detach_seq;
 static uint64_t de_stop_us,detach_us;
 static uint32_t frame_period=16737;   /* 1650 x 750 / 73.9375 MHz */
 static uint64_t next_frame;
@@ -69,7 +71,7 @@ static uint32_t *ccu_at(uintptr_t a){assert(a>=CCU&&a<CCU+0x2000&&!(a&3));return
 static int vo1_clocked(void)
 {
     return (ccu_w[0x168c/4]&0x30001)==0x30001&&(ccu_w[0x1690/4]>>31)&&(ccu_w[0x5c0/4]&16)&&(ccu_w[0x16ec/4]>>16&1)&&
-        (ccu_w[0x16cc/4]&0x10001)==0x10001&&(pck10_status&15)==8;
+        (ccu_w[0x16cc/4]&0x10001)==0x10001&&domain10_on;
 }
 static int tv_clocked(void){return vo1_clocked()&&(ccu_w[0x1604/4]&0x10001)==0x10001;}
 static int de_clocked(void)
@@ -96,9 +98,6 @@ uint32_t os_owner_rd(uintptr_t a)
 {
     switch(a){
     case DCXO:return UINT32_C(0x10008002);                 /* 26 MHz DCXO, enabled */
-    case R_CCU_PCK:return 1;
-    case PCK10:return pck10_policy;
-    case PCK10+8:return pck10_status;
     }
     if(a==PHY+0x40){(void)reg(a);return (phy_w[0x20/4]&0xe0000000)==0xe0000000;}
     if(a==DE+0x8144){
@@ -223,6 +222,28 @@ _Noreturn void os_owner_serve(struct os_owner *o){(void)o;abort();}
 int os_display_power_start(void *const *task){assert(task==(void *const *)&owner.task);return 1;}
 int os_display_supply(uint32_t *detail){*detail=0;assert(!supply_held);supply_held=1;++supply_count;return 1;}
 void os_display_supply_release(void){assert(supply_held);supply_held=0;}
+/* CLDO2 as the PMIC reads it: enabled at selector 13, 1.8 V (a733_pmic.c: 500 + 100 x code mV). */
+static struct a733_pmic_snapshot cldo2={.rail=A733_RAIL_CLDO2,.chip=3,.enable=0x10,.selector=13,.enabled=1,.decoded=1,
+    .programmed_uv=1800000};
+int os_display_cldo2(struct a733_pmic_snapshot *s,uint32_t *detail)
+{
+    assert(supply_held);++cldo2_reads;*detail=0;
+    if(cldo2_fail){*detail=0x800u|A733_PMIC_EXPIRED;return 0;}
+    *s=cldo2;return 1;
+}
+/* The domain-10 row (apps/os/device-owner.h): registered at start; ON once, under the supply, and then kept ON. */
+static struct os_owner_domain *domain10;
+int os_owner_domain_register(struct os_owner_domain *d,const struct os_owner *o,unsigned domain,uint64_t id)
+{assert(d&&o==&owner&&domain==10&&id&&!domain10&&!owner.task);domain10=d;return 1;}
+int os_owner_domain_on(struct os_owner_domain *d,unsigned client,uint32_t *detail)
+{
+    assert(d==domain10&&client==os_pck_media_client(OS_PCK_DISPLAY)&&supply_held&&cldo2_reads);
+    *detail=0;
+    if(domain10_on)return 1;
+    ++domain10_requests;
+    if(domain10_refuse){*detail=5u<<24|A733_POWER_ROW_REFUSED;return 0;}
+    domain10_on=1;domain10_seq=++seq;return 1;
+}
 int os_display_domain(uint32_t *detail)
 {
     *detail=0;assert(supply_held&&!(ccu_w[0xa04/4]&0x10000)&&de_assert);
@@ -301,6 +322,8 @@ int main(void)
     assert(out[1].connector==SUNSTONE_DISPLAY_DP&&out[1].state==SS_DISPLAY_UNAVAILABLE);
     assert(out[2].connector==SUNSTONE_DISPLAY_DSI&&out[2].state==SS_DISPLAY_UNAVAILABLE);
     assert(vo1_assert&&vo1_assert<vo1_release_seq&&sys160==0x1000);
+    /* Domain 10 came ON through the row at this first bring-up, after the CLDO2 reading and before any VO1 write. */
+    assert(domain10_on&&domain10_requests==1&&domain10_seq&&domain10_seq<vo1_assert&&cldo2_reads==1);
     check_down();
 
     /* Modes: every EDID byte over DDC; of 1080p (preferred) and 720p, the one the service drives. */
@@ -411,12 +434,37 @@ int main(void)
     check_down();
     hpd_level=1;
 
-    /* VO1's power domain OFF: unavailable, refused before any VO1 register write. */
-    pck10_status=pck10_policy=0;
+    /* Domain 10 stayed ON from the first bring-up: one request in all. */
+    assert(domain10_on&&domain10_requests==1);
+
+    /* CLDO2 outside its 1.8 V code, disabled, or unread: unavailable, refused before the domain request and any VO1
+     * register write, with the supply returned. Domain 10 OFF here stands for a fresh boot. */
+    domain10_on=0;
     const uint32_t gates=ccu_w[0x168c/4];
+    const struct a733_pmic_snapshot good=cldo2;
+    for(unsigned k=0;k<4;++k){
+        cldo2=good;
+        if(k==0){cldo2.selector=12;cldo2.programmed_uv=1700000;}
+        if(k==1){cldo2.selector=14;cldo2.programmed_uv=1900000;}
+        if(k==2){cldo2.enable=0;cldo2.enabled=0;}
+        cldo2_fail=k==3;
+        assert(ss_display_outputs(out)==3&&out[0].state==SS_DISPLAY_UNAVAILABLE);
+        assert(ss_display_info(0,&info)==1&&info.fault==F_HDMI_SUPPLY&&ccu_w[0x168c/4]==gates);
+        assert(ss_display_set_mode(0,&p720,SS_DISPLAY_XRGB8888)==-1&&!domain10_on&&domain10_requests==1);
+        check_down();
+    }
+    cldo2=good;cldo2_fail=0;
+
+    /* The domain-10 row refused: unavailable, refused before any VO1 register write. */
+    domain10_refuse=1;
     assert(ss_display_outputs(out)==3&&out[0].state==SS_DISPLAY_UNAVAILABLE);
-    assert(ss_display_info(0,&info)==1&&info.fault==F_DOMAIN10&&ccu_w[0x168c/4]==gates);
+    assert(ss_display_info(0,&info)==1&&info.fault==F_DOMAIN10&&info.fault_detail==(5u<<24|A733_POWER_ROW_REFUSED)&&
+           ccu_w[0x168c/4]==gates);
     assert(ss_display_set_mode(0,&p720,SS_DISPLAY_XRGB8888)==-1);
+    check_down();
+    /* Admitted again: the output comes back. */
+    domain10_refuse=0;
+    assert(ss_display_outputs(out)==3&&out[0].state==SS_DISPLAY_CONNECTED&&domain10_on);
     check_down();
     assert(supply_count>0);
     printf("PASS display-service (%u DDC byte reads)\n",ddc_reads);

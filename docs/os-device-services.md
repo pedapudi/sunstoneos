@@ -308,6 +308,10 @@ The service lists the board's display connectors (`display_ports` in
 the display engine's display 1 through TCON TV0 to the HDMI controller and its PHY. The register sequences are the ones
 the HDMI and display-engine drivers in `drivers/display` implement, written as straight-line owner code.
 
+- Each bring-up first leases DCDC2 and CLDO2 and reads CLDO2 (VCC18-HDMI, the PHY's 1.8 V IO supply) from the PMIC:
+  it must be enabled at 1.8 V. The datasheet leaves its minimum and maximum TBD, and CLDO2 steps by 100 mV, so 1.8 V is
+  the only code within any tighter tolerance. The first bring-up then turns PCK domain 10 (VO1) on through the
+  service's row on the power-domain owner, before any VO1 register; the domain stays on, as domain 1 does for G2D.
 - Listing the outputs or reading the modes brings the VO1 blocks up from reset. It then reads the hot-plug line, and for
   the modes the sink's EDID over DDC, and puts the blocks back in reset. A DDC byte read sleeps for its transfer time
   (about 38 bits at 51.5 kHz) before it checks the done bit.
@@ -327,6 +331,5 @@ the HDMI and display-engine drivers in `drivers/display` implement, written as s
 - Off mutes the controller, stops TV0 and the PHY, stops the DE, waits one frame for its fetches to end, detaches the
   IOMMU master and holds every block in reset with its leases returned. Domain 1 stays on, as it does for G2D.
 
-The VO1 power domain (PCK domain 10) has no OS owner yet: the service reads its status and reports the output
-UNAVAILABLE while it is off. The DE_SYS clock lease is exclusive, as G2D's is, so the display and G2D cannot be open
+If CLDO2 is out of range or the domain-10 row is refused, the output reports UNAVAILABLE. The DE_SYS clock lease is exclusive, as G2D's is, so the display and G2D cannot be open
 at the same time. DSI (no panel is fitted) and DisplayPort (Type-C alternate mode) report UNAVAILABLE.

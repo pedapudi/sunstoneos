@@ -16,8 +16,8 @@
  * is a page flip through the DE's register command queue (RCQ): the overlay's address, pitch and enable are written to
  * a command page, the queue is submitted while the DE scans a frame, and the DE loads them at that frame's end. TCON
  * TV0's field interrupt (GIC SPI 57) wakes the owner at each vertical blank, where it checks that the DE finished the
- * queue. The output's power (VO1, PCK domain 10) belongs to the power-domain owner, which does not turn it on yet: the
- * service reads its status and refuses while it is OFF. DSI and DisplayPort report UNAVAILABLE. */
+ * queue. The output's power domain (VO1, PCK domain 10) comes ON through the service's row on the power-domain owner at
+ * the first bring-up and stays ON, as domain 1 does for G2D. DSI and DisplayPort report UNAVAILABLE. */
 #include "os.h"
 #include "device-owner.h"
 #include "display-power.h"
@@ -33,8 +33,6 @@
 
 #define CCU UINT32_C(0x02002000)
 #define DCXO UINT32_C(0x07090160)
-#define R_CCU_PCK UINT32_C(0x070101ac)
-#define PCK10 UINT32_C(0x0706a000)      /* PPU of power domain 10, VO1 */
 #define SYSCTRL UINT32_C(0x03000000)
 #define DE UINT32_C(0x05000000)
 #define HDMI UINT32_C(0x05520000)       /* DesignWare HDMI, byte registers */
@@ -49,12 +47,13 @@
 #define DE_BUSY 16u
 #define INTID 89u                       /* GIC SPI 57: sun60iw2p1.dtsi tcon3@5730000 (tv0) */
 #define OWNER_ID UINT64_C(0x5344495300000002)
+#define DOMAIN_OWNER UINT64_C(0x5344495300000003) /* rail-ledger owner of the domain-10 row */
 #define EDID_MAX 512u                   /* four blocks: a base block and three extensions; a choice, see read_edid */
 #define MODES 8u
 
 /* Steps of the first failure (ss_display_info.fault). */
 enum fault {
-    F_NONE, F_OUTPUT, F_SUPPLY, F_CLOCK, F_OSC, F_PPU, F_DOMAIN10, F_VO1_RESET, F_PREFLIGHT, F_DISCONNECTED, F_DDC,
+    F_NONE, F_OUTPUT, F_SUPPLY, F_HDMI_SUPPLY, F_CLOCK, F_OSC, F_DOMAIN10, F_VO1_RESET, F_PREFLIGHT, F_DISCONNECTED, F_DDC,
     F_EDID, F_MODE, F_FORMAT, F_DE_CLOCK, F_PLL_DE, F_DOMAIN1, F_DE_RESET, F_DE_SETUP, F_HDMI_VIDEO, F_PHY_PLL,
     F_PHY_I2C, F_PHY_LOCK, F_TV, F_GIC, F_START, F_MEMORY, F_MAP, F_SUBMIT, F_FLIP, F_STOP, F_DETACH
 };
@@ -67,6 +66,7 @@ static const struct gicv3_spi line={UINT32_C(0x03400000),INTID};
 static const struct sunstone_display_mode p720={74250000,1280,720,110,40,220,5,5,20,
     SUNSTONE_MODE_HSYNC_POSITIVE|SUNSTONE_MODE_VSYNC_POSITIVE};
 #define VIC 4u
+static struct os_owner_domain vo1_domain;
 static struct {
     struct a733_clock_token vo1, de;
     unsigned up, supply, de_up, on, hdmi_port;
@@ -172,11 +172,27 @@ static void hdmi_down(void)
     hd.up=0;
     vo1_release();
 }
+/* VCC18-HDMI, the HDMI PHY's 1.8 V IO supply, is CLDO2 (schematic v1.2 power tree). Its range: the datasheet gives
+ * 1.8 V typical with the minimum and maximum TBD (Table 5-2) and a 2.1 V absolute maximum (Table 5-1), and CLDO2 steps
+ * by 100 mV (a733_pmic.c), so the 1.8 V code is the only one within any tolerance under 100 mV. The reading must show
+ * it enabled at that code, on the PMIC identity with which the power owner verifies DCDC2 (a733_power_domains.c
+ * correct()). The shared lease keeps any other owner from changing the rail while it is held. */
+static int hdmi_io_supply(const struct a733_pmic_snapshot *s)
+{
+    return s->rail==A733_RAIL_CLDO2&&s->chip==3&&!s->revision&&!s->page_before&&!s->page_after&&s->enabled==1&&
+        s->decoded==1&&s->programmed_uv==1800000u;
+}
 static int hdmi_up(void)
 {
     if(hd.up)return 1;
     uint32_t detail;
-    if(!hd.supply){if(!os_display_supply(&detail))return note(F_SUPPLY,detail);hd.supply=1;}
+    if(!hd.supply){
+        if(!os_display_supply(&detail))return note(F_SUPPLY,detail);
+        hd.supply=1;
+        struct a733_pmic_snapshot s={0};
+        if(!os_display_cldo2(&s,&detail)){vo1_release();return note(F_HDMI_SUPPLY,detail);}
+        if(!hdmi_io_supply(&s)){vo1_release();return note(F_HDMI_SUPPLY,s.programmed_uv/1000u<<8|s.enabled<<4|s.chip);}
+    }
     if(!os_owner_clock(OWNER_ID,A733_CLOCK_OSC|A733_CLOCK_REF|A733_CLOCK_FABRIC,A733_CLOCK_VO1,&hd.vo1)){
         vo1_release();return note(F_CLOCK,1);}
     /* The PHY PLL runs from the DCXO itself (24 or 26 MHz, vendor phy_top.c tables); the SFR from SYS24M. */
@@ -184,11 +200,10 @@ static int hdmi_up(void)
     hd.dcxo_hz=a733_clock_dcxo_hz(osc);
     if((hd.dcxo_hz!=24000000&&hd.dcxo_hz!=26000000)||!a733_clock_ref24_valid(osc,rd(CCU))){
         vo1_release();return note(F_OSC,osc);}
-    /* The PPU registers need the PCK clock, which the supply's PCK lease holds on. */
-    if(!(rd(R_CCU_PCK)&1)){vo1_release();return note(F_PPU,rd(R_CCU_PCK));}
-    /* Domain 10 must be ON (policy and status 8). Nothing in the OS turns it on yet; see the service's docs. */
-    const uint32_t policy=rd(PCK10),status=rd(PCK10+8);
-    if((policy&15)!=8||(status&15)!=8){vo1_release();return note(F_DOMAIN10,status<<16|(policy&0xffff));}
+    /* Domain 10 ON before any VO1 register, as the HDMI images powered it before their CCU writes. The row's PCK lease
+     * also keeps the PPU clock on for the DE's domain-1 row; the row and its leases stay held (device-owner.h). */
+    if(!os_owner_domain_on(&vo1_domain,os_pck_media_client(OS_PCK_DISPLAY),&detail)){
+        vo1_release();return note(F_DOMAIN10,detail);}
     if(!ccu(vo1_down,sizeof vo1_down/sizeof *vo1_down)){vo1_release();return note(F_VO1_RESET,0);}
     /* A reset needs a few cycles of its 24 MHz clock; the HDMI images held it 10 us, kept here (sure it is enough). */
     os_owner_sleep_us(10);
@@ -619,7 +634,8 @@ int os_display_start(void)
     hd.hdmi_port=SS_DISPLAY_OUTPUTS;
     for(unsigned i=0;port(i);++i)
         if(port(i)->connector==SUNSTONE_DISPLAY_HDMI&&port(i)->controller==0){hd.hdmi_port=i;break;}
-    if(!os_display_power_start((void *const *)&owner.task))return 0;
+    if(!os_display_power_start((void *const *)&owner.task)||
+       !os_owner_domain_register(&vo1_domain,&owner,10,DOMAIN_OWNER))return 0;
     owner.task=os_guarded_task_create_affinity(display_task,"os-display",2048,NULL,4,&owner_tcb,1);
     return owner.task!=NULL;
 }
