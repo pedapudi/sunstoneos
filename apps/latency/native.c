@@ -67,17 +67,18 @@ static struct {
     struct latency_top_report top;
 #endif
 } result;
-_Static_assert(sizeof(result) <= LATENCY_RESULT_LIMIT, "session result capacity");
+_Static_assert(sizeof(result) <= LATENCY_RESULT_LIMIT, "result capacity");
+const uint32_t ss_result_bytes = sizeof(result);
 void latency_workload_progress(void)
 {
 #ifdef SUNSTONE_LATENCY_DMA
     dma_progress();
 #endif
-    if (ss_live() < 0) ss_fail(0xb01);
+    if (ss_stop_requested()) ss_fail(0xb01);
     if (ss_throttled()) ss_fail(0xb05);
     ss_progress();
 }
-void latency_main(const struct ss_grant *grant);
+void latency_main(void);
 void latency_init(void);
 #ifdef SUNSTONE_LATENCY_RT_CORES
 const struct ss_rt_cores ss_rt_cores = { .mask = SUNSTONE_LATENCY_RT_CORES };
@@ -86,33 +87,21 @@ const struct ss_rt_cores ss_rt_cores = { .mask = SUNSTONE_LATENCY_RT_CORES };
 void latency_init(void)
 {
     ss_main_task(2, 8192, SS_CORE(6));
-    const struct ss_grant *grant = ss_grant();
-    if (!grant || grant->main_core != 6 || grant->worker_cores != 0xbf) ss_fail(0xb02);
 #ifdef SUNSTONE_LATENCY_NPU
-    /* The NPU ring's producer, the NPU's owner tasks and its interrupt on CPU0 (cmake/a733-os.cmake), and the session's models and
-     * vectors inputs. */
-    if (grant->npu_core != LATENCY_NPU_CORE || grant->region_count != 2) ss_fail_value(LATENCY_NPU_FAIL_GRANT, grant->npu_core);
+    /* The NPU ring's producer, the NPU's owner tasks and its interrupt on CPU0 (cmake/a733-os.cmake). */
+    if (ss_npu_core() != LATENCY_NPU_CORE) ss_fail_value(LATENCY_NPU_FAIL_CORE, ss_npu_core());
 #endif
     uint64_t frequency;
     __asm__ volatile("mrs %0,cntfrq_el0" : "=r"(frequency));
 #ifdef SUNSTONE_LATENCY_SYSINFO_TOP
-    struct latency_top_options {
-        uint64_t period_us;
+    /* The reader's settings are the image's (cmake/application.cmake): the workload's tasks, created below before the
+     * scheduler runs and so before any file can be read, take their priorities from them. */
+    ss_latency_top_init(SUNSTONE_LATENCY_TOP_PERIOD_US);
 #ifdef SUNSTONE_ACCOUNT_IRQ_COMPARE
-        uint64_t original_irq_writer;
+    ss_latency_top_select_irq_writer(SUNSTONE_LATENCY_TOP_IRQ_WRITER);
 #endif
-        uint64_t a76_bytes_per_second[2];
-    } options = {0};
-    if (grant->region_count != 1 ||
-        (grant->regions[0].bytes != offsetof(struct latency_top_options, a76_bytes_per_second) &&
-         grant->regions[0].bytes != sizeof(options)))
-        ss_fail(0xb10);
-    memcpy(&options, grant->regions[0].base, grant->regions[0].bytes);
-    ss_latency_top_init(options.period_us);
-#ifdef SUNSTONE_ACCOUNT_IRQ_COMPARE
-    ss_latency_top_select_irq_writer(options.original_irq_writer);
-#endif
-    latency_workload_pace_a76(options.a76_bytes_per_second, frequency);
+    latency_workload_pace_a76((const uint64_t[2]){SUNSTONE_LATENCY_A76_6_BYTES_PER_SECOND, SUNSTONE_LATENCY_A76_7_BYTES_PER_SECOND},
+                              frequency);
 #endif
     ss_latency_init(frequency);
     latency_workload_init();
@@ -125,14 +114,13 @@ static int at_top(void)
     for (unsigned i = 0; i < sizeof(prefix) - 1; ++i) if (clock[i] != prefix[i]) return 0;
     return 1;
 }
-void latency_main(const struct ss_grant *grant)
+void latency_main(void)
 {
     /* The thermal service publishes reduced load until its first fresh sensor
      * set. Both it and the clock owner notify the application on readiness. */
-    const uint64_t ready_by = grant->finish_by_us ? grant->finish_by_us :
-        ss_counter_ticks() / 24u + SUNSTONE_LATENCY_RUN_US;
+    const uint64_t ready_by = ss_counter_ticks() / 24u + SUNSTONE_LATENCY_RUN_US;
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_counter_ticks() / 24u >= ready_by || ss_live() < 0) ss_fail(0xb01);
+        if (ss_counter_ticks() / 24u >= ready_by || ss_stop_requested()) ss_fail(0xb01);
         ss_progress();
         ss_wait_until(ready_by);
     }

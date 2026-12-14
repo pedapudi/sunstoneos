@@ -13,18 +13,16 @@ void *ss_task_create_static_affinity_set(void (*entry)(void *), const char *name
                                         (StaticTask_t *)tcb, (UBaseType_t)affinity);
 }
 extern void latency_cost_init(void);
-extern void latency_cost_main(const struct ss_grant *);
-static struct ss_grant grant = {.main_core = 6, .worker_cores = 0xbf};
+extern void latency_cost_main(void);
 static StaticTask_t state;
 static StackType_t stack[2048];
-const struct ss_grant *ss_grant(void) { return &grant; }
 /* The model creates the main task itself, on core 6 at priority 2 (kernel_main), as the init hook asks of the OS. */
 int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity)
 {
     configASSERT(priority == 2 && stack_bytes <= 8192 && affinity == SS_CORE(6));
     return 0;
 }
-int ss_live(void) { return 1; }
+int ss_stop_requested(void) { return 0; }
 int ss_throttled(void) { return 0; }
 int ss_clock_ready(void) { return 1; }
 void ss_progress(void) {}
@@ -62,7 +60,7 @@ _Noreturn void ss_finish(const void *data, size_t bytes)
     platform_exit(0);
 }
 static void controller(void *unused)
-{ (void)unused; latency_cost_main(&grant); }
+{ (void)unused; latency_cost_main(); }
 void vApplicationStackOverflowHook(TaskHandle_t task, char *name)
 { (void)task; platform_panic(name, 1); }
 void kernel_main(void)

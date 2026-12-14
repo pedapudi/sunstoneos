@@ -5,7 +5,7 @@ The image (apps/heap-test/main.c) reports a 128-byte result that holds no time
 and no address that varies between boots, so the host computes it exactly.
 Mode 0 uses the heap through malloc; mode 3 shares a block with a worker task. The heap's addresses come from the
 memory ledger, so the result holds sizes and flags, never an address.
-Modes 1 and 2 end the session with a permission fault and have no result.
+Modes 1 and 2 end the application with a permission fault and have no result.
 
     host.py expected MODE OUTPUT   write the expected result bytes
     host.py decode FILE            print a result as JSON

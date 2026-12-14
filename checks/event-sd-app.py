@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the short read application, native result layout and SD result decoder."""
+"""Check the large-region-test application (its file read, result layout and idle SD observation) and its decoder."""
 import argparse
 import importlib.util
 import json
@@ -10,7 +10,7 @@ from harness import environment
 
 ROOT=Path(__file__).resolve().parents[1]
 CHECK_INPUTS=['apps/large-region-test/main.c','apps/large-region-test/host.py',
-              'include/sunstone_storage.h','checks/event-sd-app.c','checks/event-sd-app.py']
+              'include/sunstone_storage.h','tools/region_test_file.py','checks/event-sd-app.c','checks/event-sd-app.py']
 
 
 def load(name,path):
@@ -25,7 +25,8 @@ def main():
     source=(app/'main.c').read_text()
     extraction=load('sd_app_extract',ROOT/'checks/os-quiesce-storage.py')
     start=source.index('struct large_region_test_result {');end=source.index('};',start)+2
-    model=source[start:end]+'\n'+extraction.function(source,'large_region_main')
+    model=(source[start:end]+'\n'+extraction.function(source,'read_input')+'\n'+
+           extraction.function(source,'large_region_main'))
     (args.output/'event-sd-app-production.h').write_text(model)
     executable=args.output/'app'
     subprocess.run(['/usr/bin/clang-21','-std=c11','-O1','-Wall','-Wextra','-Werror','-Wno-unused-function',
@@ -37,20 +38,22 @@ def main():
         payload=args.output/f'case-{case}.bin'
         run=subprocess.run([str(executable),str(case),str(payload)],capture_output=True,text=True,env=environment())
         (args.output/f'case-{case}.log').write_text(run.stdout+run.stderr);assert not run.returncode,run.stdout+run.stderr
-        if case>=5:continue
+        if case in (5,6):continue
         decoded=decoder.decode(payload.read_bytes())
         failures=decoder.failures(decoded)
-        assert bool(failures)==(case in (2,3,4)),(case,failures)
-        if case == 4:
+        assert bool(failures)==(case in (2,3,4,7,8)),(case,failures)
+        if case in (4,7,8):
             assert decoded['tag'] != decoder.TAG_DONE and 'card' not in decoded, decoded
+            assert decoded['step'] == {4: 'read', 7: 'stat', 8: 'size'}[case], decoded
+            continue
         if case in (0,1):assert decoded['retired_idle_wakes_per_second']==0
         if case < 4:
             card = decoded['card']
             assert card['hz'] == 200000000 and card['timing'] == 3 and card['signal_1v8'], card
             assert card['sdr104_200_window'] == {'start': 30, 'width': 34}, card
     (args.output/'result.json').write_text(json.dumps(dict(passed=True,physical_access=False,cases=9,
-        scope='Application control flow, native result layout and decoder; device and memory effects are modeled.'),indent=2)+'\n')
-    print('PASS nine short-read application/decoder cases; storage and memory effects are modeled')
+        scope='Application control flow, native result layout and decoder; file, device and memory effects are modeled.'),indent=2)+'\n')
+    print('PASS nine large-region-test application/decoder cases; storage and memory effects are modeled')
 
 
 if __name__=='__main__':main()

@@ -5,7 +5,7 @@
  * - registration (runtime/npu_app.c, drivers/npu/a733_npu_runtime.c npu_runtime_register): answered by the OS's NPU task, so
  *   each request is pending once; refused beyond the declared graph count, above graph_bytes, or when the graph's read or
  *   write region (tools/npu_graph_layout.py: inputs; memory pool and outputs) exceeds tensor_bytes in pages plus 64 bytes;
- * - the ring (apps/os/npu-queue.c open_queue): only in a session whose declaration selects it (in_flight above 1), at most
+ * - the ring (apps/os/npu-queue.c open_queue): only after an open whose declaration selects it (in_flight above 1), at most
  *   the declared depth and links; the OS's NPU task answers it, so the first request is pending; it loads catalogue graph i
  *   into slot i for every declared slot and is refused (0x703) when a slot has no registered graph; links join an output and
  *   an input of the same size;
@@ -28,14 +28,14 @@ struct model_graph { int kind; unsigned inputs, outputs; size_t in_bytes[4], out
 extern const struct model_graph model_graphs[];
 enum { OTHER, ADD, RELU };
 
-void npu_graphs_main(const struct ss_grant *grant);
+void npu_graphs_main(void);
 int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity) { (void)priority; (void)stack_bytes; (void)affinity; return 0; }
 static const char *destination;
 /* Time is the model's own: a microsecond for every counter read and a millisecond for every task delay, so the application's
  * timeouts end the same way on every run. */
 static uint64_t now = 24000000u;
 uint64_t ss_counter_ticks(void) { return now += 24; }
-int ss_live(void) { return 1; }
+int ss_stop_requested(void) { return 0; }
 void ss_progress(void) {}
 int ss_clock_ready(void) { return 1; }
 int ss_throttled(void) { return 0; }
@@ -59,22 +59,34 @@ _Noreturn void ss_fail_value(uint32_t detail, uint32_t value)
 { printf("FIRST_FAULT detail=%08x value=%08x\n", detail, value); fflush(stdout); _Exit(2); }
 _Noreturn void ss_fail(uint32_t detail) { ss_fail_value(detail, detail); }
 
-static unsigned registered, register_pending, sync_pending, sync_closed, queue_closed;
+static unsigned registered, register_pending, sync_pending, sync_closed, queue_closed, npu_opened, npu_open_pending;
 static size_t pages(size_t b) { return (b + 4095) & ~(size_t)4095; }
 
 _Noreturn void ss_finish(const void *data, size_t bytes)
 {
     if (!sync_closed && !queue_closed) ss_fail_value(0x75f, 0);
-    if (bytes > 1728) ss_fail(0x756);
+    if (bytes > ss_result_bytes) ss_fail(0x756);
     printf("IDLE_STARTS %lu\n", idle_starts); fflush(stdout);
     FILE *f = fopen(destination, "wb");
     if (!f || fwrite(data, 1, bytes, f) != bytes || fclose(f)) abort();
     _Exit(0);
 }
 
+/* The open: the declaration must be the one the image was built with (its npu.json), and it is pending once, as the NPU
+ * comes up. Every other call is unavailable before it completes. */
+int ss_npu_open(const struct ss_npu_config *c)
+{
+    if (npu_opened) return 1;
+    if (c->slots != NPU_GRAPHS_DECL_SLOTS || c->in_flight != NPU_GRAPHS_DECL_IN_FLIGHT || c->graphs != NPU_GRAPHS_DECL_GRAPHS ||
+        c->links != NPU_GRAPHS_DECL_LINKS || c->sequences != NPU_GRAPHS_DECL_SEQUENCES ||
+        c->graph_bytes != NPU_GRAPHS_DECL_GRAPH_BYTES || c->tensor_bytes != NPU_GRAPHS_DECL_TENSOR_BYTES || c->pack) return -1;
+    if (!npu_open_pending) { npu_open_pending = 1; return 0; }
+    npu_opened = 1;
+    return 1;
+}
 int ss_npu_register_graph(const void *graph, size_t bytes, unsigned *index)
 {
-    if (sync_closed || queue_closed || !graph || !bytes || !index) return -1;
+    if (!npu_opened || sync_closed || queue_closed || !graph || !bytes || !index) return -1;
     if (!register_pending) { register_pending = 1; return 0; }
     register_pending = 0;
     const unsigned i = registered;
@@ -181,7 +193,7 @@ static unsigned group_of(unsigned slot)
         if (ring.edge[e].consumer == slot || ring.edge[e].producer == slot) return ring.edge[e].producer < ring.edge[e].consumer ? ring.edge[e].producer : ring.edge[e].consumer;
     return slot;
 }
-static unsigned opened_sequences;   /* the joined sequences the open asked for, within the session's */
+static unsigned opened_sequences;   /* the joined sequences the open asked for, within the declaration's */
 int ss_npu_queue_open_linked(unsigned depth, unsigned sequences, const struct ss_npu_queue_edge *links, size_t count,
                              struct ss_npu_queue **out)
 {
@@ -300,8 +312,7 @@ int main(int argc, char **argv)
 {
     if (argc != 2) return 4;
     destination = argv[1];
-    static struct ss_grant grant;
-    npu_graphs_main(&grant);
+    npu_graphs_main();
     puts("npu_graphs_main returned");
     return 3;
 }

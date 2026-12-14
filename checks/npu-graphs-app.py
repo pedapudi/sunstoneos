@@ -2,12 +2,12 @@
 """The NPU graph application (apps/npu-graphs/main.c) runs on the host against a model of the OS side of its SDK calls.
 
 The model (checks/npu-graphs-app/sdk.c) applies the OS's rules: run-time registration answered by the NPU task and bounded
-by the declaration (graphs, graph_bytes, and tensor_bytes for the read and write regions the OS layout gives each graph,
+by the declaration of ss_npu_open (graphs, graph_bytes, and tensor_bytes for the read and write regions the OS layout gives each graph,
 tools/npu_graph_layout.py); the EL0 ring, which opens only when every declared slot holds a graph, refuses submits while the
 declared depth is in flight and joins linked tensors; and ss_finish, which stops at detail 0x75f unless the client was
 closed. graph-add and graph-relu are computed, so a linked pair gives the output the device would.
 
-The application is built with the vectors, the session's NPU bounds and the model list of the board images:
+The application is built with the vectors, its NPU declaration and the model list of the board images:
 - the queue image: graph-relu under 31 names (apps/npu-graphs/queue-aliases.py) with the bounds of apps/npu-graphs/npu-queue.json.
   Its receipt must equal the board expectation (apps/npu-graphs/host.py queue_expectation for k = 1 to 128, 1,000 jobs, and
   the link), with no refusal for k up to 64 and refusals for k = 128;
@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CACHE = Path.home() / '.cache/sunstoneos'
 CHECK_INPUTS = ('apps/npu-graphs/main.c', 'apps/npu-graphs/vectors.py', 'apps/npu-graphs/host.py', 'apps/npu-graphs/receipt.h',
                 'apps/npu-graphs/vectors.h', 'apps/npu-graphs/queue-aliases.py', 'apps/npu-graphs/npu-queue.json', 'apps/npu-graphs/npu-joined.json',
-                'apps/npu-graphs/npu.json', 'include/sunstone_app.h', 'include/sunstone_npu_queue.h',
+                'apps/npu-graphs/npu.json', 'apps/cpu-npu-concurrency/input.h', 'include/sunstone_app.h', 'include/sunstone_npu_queue.h',
                 'tools/npu_graph_layout.py', 'checks/npu-graphs-app/sdk.c', 'checks/npu-graphs-app/rescale.c',
                 'apps/os/admission.c')
 GATE_RUNS = [['--output', '{output}', '--graphs', '{fixture:npu-graphs}']]
@@ -88,11 +88,13 @@ def image(case, names, database, bounds, queue, main=None, defines=()):
         '#include <stddef.h>\nstruct model_graph { int kind; unsigned inputs, outputs; size_t in_bytes[4], out_bytes[4]; size_t read, write; };\n'
         'const struct model_graph model_graphs[] = {%s};\n' % ','.join(rows))
     npu = json.loads(bounds.read_text())
-    decl = ['-DNPU_GRAPHS_DECL_%s=%du' % (k.upper(), npu.get(k, 0)) for k in ('slots', 'in_flight', 'graphs', 'links', 'graph_bytes', 'tensor_bytes',
-                                                                          'sequences')]
+    fields = ('slots', 'in_flight', 'graphs', 'links', 'graph_bytes', 'tensor_bytes', 'sequences')
+    decl = ['-DNPU_GRAPHS_DECL_%s=%du' % (k.upper(), npu.get(k, 0)) for k in fields]
+    # The application's declaration header, as cmake/npu-declaration.cmake writes it from the same file.
+    (out / 'npu-declaration.h').write_text('#define NPU_DECLARATION {%s}\n' % ', '.join('.%s = %du' % (k, npu.get(k, 0)) for k in fields))
     binary = out / 'application'
     run([CLANG, '-std=gnu11', '-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined', '-w',
-         '-I' + str(MODEL), '-I' + str(APP), '-I' + str(ROOT / 'include'), *decl,
+         '-I' + str(MODEL), '-I' + str(APP), '-I' + str(out), '-I' + str(ROOT / 'apps/cpu-npu-concurrency'), '-I' + str(ROOT / 'include'), *decl,
          *(['-DNPU_GRAPHS_QUEUE=1'] if queue else []), *('-D' + d for d in defines), str(main or a.main), str(MODEL / 'sdk.c'), str(out / 'vectors.c'),
          str(out / 'model_graphs.c'), '-lm', '-o', str(binary)])
     receipt = out / 'receipt.bin'
@@ -112,9 +114,12 @@ def matches(raw, spec):
 
 # The chain arithmetic runs independently of the modeled accelerator and its fixtures.
 rescale = a.output / 'rescale'
+(a.output / 'rescale-include').mkdir(exist_ok=True)
+(a.output / 'rescale-include/npu-declaration.h').write_text('#define NPU_DECLARATION {0}\n')
 run([CLANG, '-std=gnu11', '-O1', '-g', '-fsanitize=undefined', '-fno-sanitize-recover=undefined',
      '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-DNPU_GRAPHS_QUEUE=1', '-DNPU_GRAPHS_CHAIN=1',
-     '-DAPP_MAIN="' + str(a.main.resolve()) + '"', '-I' + str(MODEL), '-I' + str(ROOT / 'include'),
+     '-DAPP_MAIN="' + str(a.main.resolve()) + '"', '-I' + str(MODEL), '-I' + str(a.output / 'rescale-include'),
+     '-I' + str(ROOT / 'apps/cpu-npu-concurrency'), '-I' + str(ROOT / 'include'),
      str(MODEL / 'rescale.c'), '-o', str(rescale)])
 run([str(rescale)])
 print('PASS chain rescale saturation and rounding across signed 32-bit fractional positions')
@@ -134,7 +139,7 @@ assert result['passed'] and rows[-1]['link'] and rows[-1]['status'] == 'match', 
 assert all(r['refusals'] == 0 for r in rows[:-1] if r['k'] <= 64) and rows[-2]['k'] == 128 and rows[-2]['refusals'] > 0, rows
 print('queue image: 31 slots, receipt equals the board expectation; refusals at k=128:', rows[-2]['refusals'])
 
-# The joined image: the same, with one sequence in its session's bounds (apps/npu-graphs/npu-joined.json), which it asks for at
+# The joined image: the same, with one sequence in its declaration (apps/npu-graphs/npu-joined.json), which it asks for at
 # open; the linked pair is registered
 # as one joined sequence before the sweep, and the joined row follows the link row. Its first joined job runs with handle 2's
 # input and output zeroed, so both outputs equal the reference only if it ran both parts in order.
@@ -149,11 +154,11 @@ assert rows[-2]['link'] and rows[-1]['joined'] and rows[-1]['status'] == 'match'
 assert 'IDLE_STARTS 3\n' in text, text
 print('joined image: the linked pair as one joined sequence matches the reference; receipt equals the board expectation;'
       ' three 20 ms idle gaps')
-# Mutation: a session that states no sequence refuses an open that asks for one (fault 0xb001, the answer -1).
+# Mutation: a declaration that states no sequence refuses a queue open that asks for one (fault 0xb001, the answer -1).
 status, text, raw = image('joined-undeclared', names, aliases / 'models.json', APP / 'npu-queue.json', True,
                           defines=['NPU_GRAPHS_JOINED=1'])
 assert status == 2 and 'FIRST_FAULT detail=0000b001 value=ffffffff' in text, text
-print('PASS mutation: the joined image opened with a sequence its session does not state is refused, fault 0xb001')
+print('PASS mutation: the joined image opened with a sequence its declaration does not state is refused, fault 0xb001')
 
 # A list shorter than the declared slots: the open is refused.
 status, text, raw = image('queue-short', names[:3], aliases / 'models.json', APP / 'npu-queue.json', True)

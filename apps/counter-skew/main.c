@@ -18,7 +18,7 @@
 #define SKEW_HANDOFFS 100000u /* per pair; each direction sees half */
 #define SKEW_MAGIC 0x31574b5353ull /* "SSKW1" */
 
-void counter_skew_main(const struct ss_grant *grant);
+void counter_skew_main(void);
 void counter_skew_init(void);
 _Static_assert(configNUMBER_OF_CORES == SKEW_CORES, "eight physical cores required");
 
@@ -28,7 +28,8 @@ struct skew_result {
     uint32_t pairs, handoffs_per_pair;
     struct skew_direction direction[SKEW_CORES * (SKEW_CORES - 1u)];
 };
-_Static_assert(sizeof(struct skew_result) <= 4096, "the result fits the session's result bytes");
+/* The result is larger than the 48-byte fixed record. */
+const uint32_t ss_result_bytes = sizeof(struct skew_result);
 
 static struct skew_result result;
 static StaticTask_t state[SKEW_CORES];
@@ -101,9 +102,8 @@ void counter_skew_init(void)
         if (!workers[core]) ss_fail(0x5c01);
     }
 }
-void counter_skew_main(const struct ss_grant *grant)
+void counter_skew_main(void)
 {
-    (void)grant;
     controller = xTaskGetCurrentTaskHandle();
     uint64_t hz;
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
@@ -129,7 +129,7 @@ void counter_skew_main(const struct ss_grant *grant)
             while (atomic_load_explicit(&job.finished, memory_order_acquire) != 2u) {
                 if (ss_counter_ticks() > deadline) ss_fail(0x5c20 | a << 4 | b);
                 (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(10));
-                if (ss_live() < 0) ss_fail(0x5c30);
+                if (ss_stop_requested()) ss_fail(0x5c30);
                 ss_progress();
             }
             ss_progress();
