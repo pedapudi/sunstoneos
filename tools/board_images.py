@@ -448,11 +448,11 @@ def contract_bytes(identity, epoch, generation, lease, volume_base, volume_bytes
 # only: they are not uploaded (a preserving run backs up the whole volume). A run that writes more passes --volume-mib.
 VOLUME_MARGIN = 32 << 20
 BLOCK = 2 << 20
-# Where a bench volume may lie, in order of preference: the run-data window below stage 2's reservation, then level-1
-# slot 1, then the upper memory below 4 GiB, the reach of FEL's 32-bit addresses (tools/memory_layout.py). The volume
-# avoids the image's load segments (the application image area among them) and the reservations below.
-VOLUME_AREAS = (memory_layout.record()['window'], memory_layout.record()['slot1_area'],
-                (memory_layout.record()['upper_area'][0], RUNNER_DRAM[1]))
+# Where a bench volume may lie, in order of preference: level-1 slot 1, then the upper memory below 4 GiB, the reach of
+# FEL's 32-bit addresses (tools/memory_layout.py). Not the run-data window below 0x48000000: the OS holds the volume in
+# its memory ledger, which starts there (apps/os/admission.c OS_VOLUME_FLOOR), and refuses a volume below it. The
+# volume avoids the image's load segments (the application image area among them) and the reservations below.
+VOLUME_AREAS = (memory_layout.record()['slot1_area'], (memory_layout.record()['upper_area'][0], RUNNER_DRAM[1]))
 RESERVED = (memory_layout.record()['image']['image_ram'],     # the OS image's RAM and the EL3 monitor block
             (0x47000000, 0x47400000))                          # stage 2's monitor (boot/a733/stage2/link.ld)
 
