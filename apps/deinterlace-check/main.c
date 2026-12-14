@@ -8,9 +8,9 @@
  *  2. MOTION of frame A with frame B next, from a zero motion history (RESTART).
  *  3. MOTION of frame B with frame A next, reading run 2's history.
  * The frames share a still background; a bright bar moves 20 pixels between the fields of a frame and 40 between
- * frames, so a weave combs it. For the MOTION runs the report gives the output's digest and how many bytes outside the
- * bar's rows differ from the woven frame; the prediction is none, since a still area is woven. Inputs and output are
- * in separate memory, so the engine reads the inputs through a read-only mapping. */
+ * frames, so a weave combs it. For the MOTION runs the report gives the output's digest, how many bytes outside the
+ * bar's rows differ from the woven frame and each row's count; docs/os-device-services.md (DI301) records what the
+ * board showed. Inputs and output are in separate memory, so the engine reads the inputs through a read-only mapping. */
 #include "sunstone_app.h"
 #include "sunstone_deinterlace.h"
 #include <string.h>
@@ -37,6 +37,7 @@ struct report {
     uint32_t differing[RUNS];             /* runs 0, 1: bytes != the frame; runs 2, 3: still-area bytes != the frame */
     uint64_t digest[RUNS];                /* FNV-1a 64 of the output frame */
     uint64_t open_ticks, run_ticks[RUNS], close_ticks;
+    uint16_t rows[2][H + H / 2u];         /* runs 2, 3: bytes != the frame in each luma row, then each chroma row */
 };
 static struct report report;
 const uint32_t ss_result_bytes = sizeof(struct report);
@@ -62,15 +63,15 @@ static uint64_t fnv(const uint8_t *p, size_t n)
     for (size_t i = 0; i < n; ++i) h = (h ^ p[i]) * UINT64_C(0x100000001b3);
     return h;
 }
-static uint32_t differing(const uint8_t *out, const uint8_t *frame, int still_only)
+static uint32_t differing(const uint8_t *out, const uint8_t *frame, int still_only, uint16_t *rows)
 {
     uint32_t n = 0;
-    for (unsigned y = 0; y < H; ++y)
-        if (!still_only || STILL(y))
-            for (unsigned x = 0; x < W; ++x) n += out[y * W + x] != frame[y * W + x];
-    for (unsigned y = 0; y < H / 2u; ++y)
-        if (!still_only || STILL(2u * y))
-            for (unsigned x = 0; x < W; ++x) n += out[LUMA + y * W + x] != frame[LUMA + y * W + x];
+    for (unsigned y = 0; y < H + H / 2u; ++y) {
+        unsigned d = 0;
+        for (unsigned x = 0; x < W; ++x) d += out[y * W + x] != frame[y * W + x];
+        if (rows) rows[y] = (uint16_t)d;
+        if (!still_only || STILL(y < H ? y : 2u * (y - H))) n += d;
+    }
     return n;
 }
 
@@ -121,7 +122,7 @@ void deinterlace_check_main(void)
         report.run_status[r] = ss_deinterlace_run(&job[r], &report.done[r]);
         report.run_ticks[r] = ss_counter_ticks() - t;
         report.digest[r] = fnv(o, FRAME);
-        report.differing[r] = differing(o, r == 3 ? b : a, r >= 2);
+        report.differing[r] = differing(o, r == 3 ? b : a, r >= 2, r >= 2 ? report.rows[r - 2u] : 0);
         ss_progress();
     }
     (void)ss_deinterlace_info(&report.info);

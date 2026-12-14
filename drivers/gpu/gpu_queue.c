@@ -140,7 +140,7 @@ static inline void qwait_notify_clients(struct pvr_compute_queue *q) { (void)q; 
 static inline uint64_t qwait_seq(struct pvr_compute_queue *q) { (void)q; return 0; }
 #endif
 
-/* ---- Context creation, EL0 fast-call dispatch, and direct waits ---- */
+/* ---- Context creation, fast-call dispatch, and direct waits ---- */
 static int creation(struct pvr_compute_queue *q, uint32_t ticks)
 {
     struct qwait w = qwait_ticks(ticks);

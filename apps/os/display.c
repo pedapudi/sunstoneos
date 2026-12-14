@@ -143,10 +143,14 @@ static const struct step vo1_down[]={
     {0x16cc,1,0},{0x1604,1,0},{0x168c,1,0},{0x1690,1u<<31,0},
     {0x16ec,1u<<16,0},{0x16cc,1u<<16,0},{0x1604,1u<<16,0},{0x168c,3u<<16,0}
 };
+/* The VO1 top and TCON TV0 first, then the HDMI controller's resets and clocks once the top routes TCON TV0's clock to
+ * it (hdmi_up). */
 static const struct step vo1_up[]={
-    {0x5c0,1u<<4,1u<<4},{0x16ec,1u<<16,1u<<16},{0x16cc,1u<<16,1u<<16},{0x1604,1u<<16,1u<<16},
+    {0x5c0,1u<<4,1u<<4},{0x16ec,1u<<16,1u<<16},{0x16cc,1u<<16,1u<<16},{0x1604,1u<<16,1u<<16},{0x16cc,1,1},{0x1604,1,1}
+};
+static const struct step hdmi_clocks[]={
     {0x168c,3u<<16,3u<<16},{0x1690,7u<<24,0},  /* SFR from SYS24M */
-    {0x16cc,1,1},{0x1604,1,1},{0x168c,1,1},{0x1690,1u<<31,1u<<31}
+    {0x168c,1,1},{0x1690,1u<<31,1u<<31}
 };
 /* The PHY and controller state before DDC (a733_hdmi_phy.c preflight_steps): interrupts muted, AV mute set, the
  * clocks of the main controller gated, the PHY powered with its output gate off. */
@@ -210,6 +214,14 @@ static int hdmi_up(void)
     os_owner_sleep_us(10);
     hd.up=1;
     if(!ccu(vo1_up,sizeof vo1_up/sizeof *vo1_up)){hdmi_down();return note(F_VO1_RESET,2);}
+    /* The VO1 top routes TCON TV0's clock to the HDMI controller (+0x20 bits 20 and 28, TV0 gate and HDMI source) with
+     * the PHY clock from the CCU (+0x00 bits 1 and 3 clear) before the controller's resets and clocks open, the vendor's
+     * order (u-boot sunxi_drm_hdmi.c __sunxi_hdmi_init_resource: sunxi_tcon_hdmi_open -> tcon1_hdmi_clk_enable and
+     * tcon_hdmi_clk_src_sel, then _sunxi_drv_hdmi_clock_on). Without it the controller's first byte access stalls the
+     * bus (run 1797258793203367683-e443d16a, watchdog); with it the controller answers (run
+     * 1797259092521154405-97b538b4). The routing stays until hdmi_stop, and VO1's resets clear it. */
+    if(!field(TOP,0xa,0)||!field(TOP+0x20,0x10100000,0x10100000)){hdmi_down();return note(F_VO1_RESET,3);}
+    if(!ccu(hdmi_clocks,sizeof hdmi_clocks/sizeof *hdmi_clocks)){hdmi_down();return note(F_VO1_RESET,4);}
     /* The HDMI resistor calibration words in the system control block, shared with other blocks: locked updates. */
     if(!hfields(preflight_hdmi,6)||!fields(PHY,preflight_phy,4)||
        !os_owner_update(SYSCTRL+0x160,0x1000,0x1000)||!os_owner_update(SYSCTRL+0x164,0xff000000,0)){
@@ -468,7 +480,7 @@ static int tv_setup(void)
         {0x8c,0x0f000000,0x0f000000},{0x300,1u<<31,0},{0x330,~0u,0},{0x334,0xffff,0},{0x338,~0u,0},{0x33c,0xffff,0},
         {0x340,7,1}
     };
-    return fields(TV,tv,sizeof tv/sizeof *tv)&&field(TOP,0xa,0)&&field(TOP+0x20,0x10100000,0x10100000);
+    return fields(TV,tv,sizeof tv/sizeof *tv);
 }
 static void hdmi_stop(void)
 {

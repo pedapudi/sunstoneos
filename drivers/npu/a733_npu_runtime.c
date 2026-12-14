@@ -258,11 +258,15 @@ static enum npu_declaration_result lay_out(struct npu_runtime *rt, struct bump *
             if (!entries || entries > UINT_MAX) return NPU_DECLARATION_MODEL;
             if (entries > max_entries) max_entries = (unsigned)entries;
         }
-        if (!bounds || !bounds->scratch || bounds->scratch_bytes < scratch_need(count, max_entries) ||
-            ((uintptr_t)bounds->scratch & 7)) return NPU_DECLARATION_MEMORY;
-        one_table = bounds->scratch;
-        records = (struct record *)((uint8_t *)bounds->scratch + (((size_t)max_entries * sizeof(*one_table) + 63) & ~(size_t)63));
-        memset(records, 0, (size_t)count * sizeof(*records));
+        /* Work memory holds the graphs' layouts and records: a declaration whose graphs are all registered later (count 0)
+         * lays out none and needs none, so the open that gives no graph pack sizes without it. */
+        if (count) {
+            if (!bounds || !bounds->scratch || bounds->scratch_bytes < scratch_need(count, max_entries) ||
+                ((uintptr_t)bounds->scratch & 7)) return NPU_DECLARATION_MEMORY;
+            one_table = bounds->scratch;
+            records = (struct record *)((uint8_t *)bounds->scratch + (((size_t)max_entries * sizeof(*one_table) + 63) & ~(size_t)63));
+            memset(records, 0, (size_t)count * sizeof(*records));
+        }
     }
     /* The head: the catalogue, the plans and the slot records, whose sizes depend on counts alone. */
     struct nbg_assembly_layout *plans = NULL;

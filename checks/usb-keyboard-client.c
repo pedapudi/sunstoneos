@@ -64,6 +64,7 @@ int os_application_stopped(void){return 0;}
 static atomic_uint host_opens;
 int os_service_open(enum os_service s){assert(s==OS_SERVICE_USB_HOST);atomic_fetch_add(&host_opens,1);return 1;}
 int os_service_started(enum os_service s){assert(s==OS_SERVICE_USB_HOST);return atomic_load(&host_opens)>0;}
+int os_service_failed(enum os_service s){assert(s==OS_SERVICE_USB_HOST);return 0;}
 void board_fail(void *p){(void)p;assert(0);}
 void board_fail_at(uint32_t site,uint32_t value,const void *caller)
 {(void)site;(void)value;(void)caller;assert(0);}

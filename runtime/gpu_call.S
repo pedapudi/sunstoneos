@@ -1,35 +1,15 @@
-/* The exception handler selects only these fixed continuations. C executes
- * on SP_EL0 after ERET to EL1t, with ordinary task IRQ/preemption support. */
+/* Bounded GPU work in the calling task (include/pvr_gpu_call.h). Every task of
+ * an OS image runs at EL1t: the application and the OS are one trust domain
+ * (docs/designs/app-abi.md), so the call is a plain call of the dispatcher. */
 .text
 .balign 4
 .global pvr_gpu_call
 .type pvr_gpu_call, %function
 pvr_gpu_call:
-    stp x29, x30, [sp, #-16]!
-    mov x29, sp
-    svc #124
-.global pvr_gpu_call_enter_site
-.hidden pvr_gpu_call_enter_site
-pvr_gpu_call_enter_site:
-    b pvr_gpu_call_user_resume
-.global pvr_gpu_call_kernel
-.hidden pvr_gpu_call_kernel
-pvr_gpu_call_kernel:
-    bl pvr_gpu_call_dispatch
-    svc #125
-.global pvr_gpu_call_exit_site
-.hidden pvr_gpu_call_exit_site
-pvr_gpu_call_exit_site:
-    /* A refused exit must never return through caller-controlled LR at EL1. */
-    brk #125
-.global pvr_gpu_call_user_resume
-.hidden pvr_gpu_call_user_resume
-pvr_gpu_call_user_resume:
-    ldp x29, x30, [sp], #16
-    ret
+    b pvr_gpu_call_dispatch
 .size pvr_gpu_call, .-pvr_gpu_call
 
-/* Port users without a GPU dispatcher retain a bounded refusal. */
+/* An image without a GPU dispatcher refuses every call. */
 .weak pvr_gpu_call_dispatch
 .type pvr_gpu_call_dispatch, %function
 pvr_gpu_call_dispatch:

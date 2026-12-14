@@ -137,8 +137,8 @@ EXCLUDED = [
     (r'^apps/os/gpu(-share)?\.c$|^drivers/gpu/(gpu_queue|pvr_\w+|a733_gpu_(performance|platform|platform_native|power))\.c$|'
      r'^platform/a733/gpu_\w+\.c$',
      'the PowerVR GPU, its firmware, memory and queue owner, which the virtual board does not model: absent.c answers '
-     'that the GPU queue is idle and owns no performance block. The GPU call '
-     'stub runtime/gpu_call.S stays: the patched port links it'),
+     'that the GPU queue is idle and owns no performance block. runtime/gpu_call.S '
+     'stays: with no dispatcher linked, its weak default refuses every GPU call'),
     (r'^drivers/gpu/gicv3_spi\.c$', 'the GICv3 SPI helper: board.c supplies gicv3_spi_mask, _rearm and _masked'),
     (r'^drivers/dram/', 'the DRAM decode probe, which needs the A733 DRAM controller'),
     (r'^apps/os/cpu-return(-entry)?\.c$', 'the CPU return: absent.c answers that no CPU return is '
@@ -253,15 +253,14 @@ class Image:
         self.patch(k / 'port-base.c', port / 'port.c', 'freertos-smp-c.patch')
         self.patch(k / 'port-priv.c', k / 'port-base.c', 'freertos-smp-privileged.patch')
         self.patch(k / 'portASM-base.S', port / 'portASM.S', 'freertos-smp-asm.patch')
-        self.patch(k / 'portASM-gpu.S', k / 'portASM-base.S', 'freertos-gpu-call.patch')
         self.patch(k / 'portmacro-base.h', port / 'portmacro.h', 'freertos-smp-macro.patch')
         if self.latency:
             # The latency diagnostic's instrumented port (cmake/latency-instrumentation.cmake).
             self.patch(k / 'port.c', k / 'port-priv.c', 'freertos-latency-c.patch')
-            self.patch(k / 'portASM.S', k / 'portASM-gpu.S', 'freertos-latency-asm.patch')
+            self.patch(k / 'portASM.S', k / 'portASM-base.S', 'freertos-latency-asm.patch')
             self.patch(k / 'portmacro.h', k / 'portmacro-base.h', 'freertos-latency-macro.patch')
         else:
-            for name, source in (('port.c', 'port-priv.c'), ('portASM.S', 'portASM-gpu.S'), ('portmacro.h', 'portmacro-base.h')):
+            for name, source in (('port.c', 'port-priv.c'), ('portASM.S', 'portASM-base.S'), ('portmacro.h', 'portmacro-base.h')):
                 shutil.copy(k / source, k / name)
         # The private owner scheduler (cmake/scheduler-partitioned.cmake, sunstone_scheduler_partitioned_prepare).
         self.patch(k / 'tasks-smp.c', self.kernel / 'tasks.c', 'freertos-smp-tasks.patch')

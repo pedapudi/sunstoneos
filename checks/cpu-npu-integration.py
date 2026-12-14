@@ -149,7 +149,7 @@ if not a.late_isr_only:
  # retains a late runtime fault before testing that acknowledgment.
  for parked,failed,pending,expected,calls in [(0,0,0,2,0),(1,0,0,0,1),(0,1,0,3,0),(1,0,3,3,0)]:
   m=Model(image,layout);m.hooks.pop(layout.address('npu_runtime_stop_poll'))
-  startup=m.device+m.df['startup'];rf=layout.layouts['npu_runtime']
+  startup=layout.address('npu_startup','apps/os/npu.c');rf=layout.layouts['npu_runtime']
   m.put64(m.rt+rf['startup'],startup);m.put32(m.rt+rf['bound'],1);m.put32(m.rt+rf['prepared'],1)
   slots=0x41f01000 # the slot table is carved from the reservation: the runtime points to it
   m.put64(m.rt+rf['slot'],slots);m.put32(m.rt+rf['slots'],1);m.put32(slots+layout.layouts['npu_runtime_slot']['state'],8)

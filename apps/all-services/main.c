@@ -152,29 +152,22 @@ static void sample_thermal(uint64_t at)
 
 /* --- NPU: one synchronous job after another (compose-measure) -------------------------------------------------- */
 struct npu { int running; unsigned model; const uint8_t *input; size_t input_bytes; uint64_t started; };
-/* The NPU from the graph pack and its vectors: one slot, one job in flight, one graph of the pack's length, and tensors
- * no larger than the vectors file or the output buffer. An open that fails means this board has no NPU to use. */
+/* The NPU from the graph pack and its vectors: one slot and one job in flight. The open gives the pack, and the OS sizes
+ * the NPU's memory from the graphs in it (each graph's header states its regions and tensors); nothing here declares a
+ * size. The job runs the pack's first graph. An open that fails means this board has no NPU to use. */
 static void npu_open(struct npu *n, const struct ss_span *models, const struct ss_span *vectors)
 {
     const uint8_t *const pack = models->base;
     const uint64_t bytes = models->bytes;
-    if (bytes < 32 || word(pack, 4) != 0x4c444d4eu || word(pack + 4, 4) != 1 || word(pack + 8, 8) != 1) { fail(W_NPU, 2); return; }
-    const uint64_t offset = word(pack + 16, 8), graph_bytes = word(pack + 24, 8);
-    if (!graph_bytes || offset < 32 || offset > bytes || graph_bytes > bytes - offset || graph_bytes > UINT32_MAX ||
-        vectors->bytes > UINT32_MAX) { fail(W_NPU, 3); return; }
-    const struct ss_npu_config declaration = {.slots = 1, .in_flight = 1, .graphs = 1, .graph_bytes = (uint32_t)graph_bytes,
-        .tensor_bytes = vectors->bytes > sizeof npu_output ? (uint32_t)vectors->bytes : (uint32_t)sizeof npu_output};
+    /* The index's head (apps/os/npu-graph-index.h): the OS checks the rest. */
+    if (bytes < 16 || word(pack, 4) != 0x4c444d4eu || !word(pack + 8, 8) || word(pack + 8, 8) > UINT32_MAX) { fail(W_NPU, 2); return; }
+    const struct ss_npu_config declaration = {.slots = 1, .in_flight = 1, .graphs = (uint32_t)word(pack + 8, 8),
+                                              .pack = pack, .pack_bytes = (size_t)bytes};
     int opened;
     while ((opened = ss_npu_open(&declaration)) == 0) { ss_progress(); vTaskDelay(1); }
     if (opened != 1) { out.worker[W_NPU].state = W_NOT_AVAILABLE; return; }
     const uint64_t begin = now();
-    int registered;
-    while ((registered = ss_npu_register_graph(pack + offset, (size_t)graph_bytes, &n->model)) == 0) {
-        if (now() - begin > 10000000u) { fail(W_NPU, 4); return; }
-        ss_progress(); vTaskDelay(1);
-    }
-    if (registered == -1) { out.worker[W_NPU].state = W_NOT_AVAILABLE; return; }
-    if (registered != 1) { fail(W_NPU, 5 | (uint32_t)ss_npu_register_refusal() << 8); return; }
+    n->model = 0;
     struct ss_npu_model model;
     int described;
     while ((described = ss_npu_model_info(n->model, &model)) == 0) {
@@ -587,6 +580,9 @@ static int capture_poll(struct capture *c, int start)
         void *pcm;
         size_t bytes;
         const int got = ss_capture(c->sequence, &pcm, &bytes);
+        /* The OS's stop ends the stream with the audio device (its quiesce), so a capture in flight at a stop ends with
+         * the stop: it is complete by the stop, neither counted nor failed, and the run does not wait for it. */
+        if (out.end_reason == END_STOP && got <= 0) { c->running = 0; return 0; }
         if (!got) return 1;
         const uint64_t at = now();
         c->running = 0;
@@ -650,10 +646,11 @@ static uint32_t fnv(const uint8_t *data, size_t bytes)
     for (size_t i = 0; i < bytes; ++i) h = (h ^ data[i]) * 16777619u;
     return h;
 }
+/* The input queue's open starts the USB host; a host that does not open (on this board, or failed) is not available. */
 static void usb_open(struct usb *u)
 {
     u->failed_row = UINT32_MAX;
-    if (ss_input_open(USB_EVENTS) != 1) fail(W_USB, 1);
+    if (ss_input_open(USB_EVENTS) != 1) out.worker[W_USB].state = W_NOT_AVAILABLE;
 }
 /* 1 while a storage read is in flight. */
 static int usb_poll(struct usb *u, int start, uint64_t at)
@@ -668,6 +665,7 @@ static int usb_poll(struct usb *u, int start, uint64_t at)
         }
         u->reading = 0;
         if (got == SS_USB_NO_DEVICE) u->failed_row = out.rows;  /* no stick: asked again in the next row */
+        else if (got < 0 && out.end_reason == END_STOP) return 0;  /* the stop ended the read with the host */
         else if (got < 0) {
             /* Counted, then tried again in the next row, not every pass. */
             ++t->storage_failures;
@@ -1079,6 +1077,9 @@ void all_services_main(void)
     if (active(W_DMA) && (!out.dma.copies || out.dma.mismatches)) fail(W_DMA, 12);
     if (active(W_CAPTURE) && !out.capture.captures) fail(W_CAPTURE, 12);
     if (active(W_USB) && out.usb.storage_failures) fail(W_USB, 12);
+    /* No USB device attached in the whole run: the worker measured nothing, so it is not available on this board. */
+    if (active(W_USB) && !out.usb.storage_reads && !out.usb.input_events && !out.usb.serial_attachments &&
+        !out.usb.camera_frames) out.worker[W_USB].state = W_NOT_AVAILABLE;
     if (active(W_WIFI) && (!out.wifi.echoed || out.wifi.errors || out.wifi.bad)) fail(W_WIFI, 12);
     for (unsigned w = 0; w < WORKERS; ++w)
         if (w != W_STORAGE && out.worker[w].state == W_RUNNING) out.worker[w].state = W_DONE;

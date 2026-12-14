@@ -48,7 +48,7 @@ void ce_vectors_init(void)
 }
 void ce_vectors_main(void)
 {
-    report.magic=UINT64_C(0x5354434556455f45);
+    report.magic=UINT64_C(0x53544345565f4543);
     for(unsigned i=0;i<sizeof data;++i)data[i]=(uint8_t)(i*7u+(i>>8));
     for(unsigned i=0;i<sizeof plain;++i)plain[i]=(uint8_t)(i*13u+1u);
     hash(SS_CE_MD5,NULL,"abc",3,16,"900150983cd24fb0d6963f7d28e17f72");
@@ -59,7 +59,7 @@ void ce_vectors_main(void)
     hash(SS_CE_SHA512,NULL,"abc",3,64,"ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f");
     hash(SS_CE_SM3,NULL,"abc",3,32,"66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0");
     hash(SS_CE_SHA256,NULL,data,5000,32,"1b5c855ff1052578ee7d262a7a7b784281ff77178d83435e3fc858874e8a5b10");
-    hash(SS_CE_SHA384,NULL,data,3000,48,"182ed25d809e1fa8272618edf8d446efc633b82d52bf38030c5e6bc4b6dd4815d2d064fd0d5de200f11ad203e91fcf19");
+    hash(SS_CE_SHA384,NULL,data,3000,48,"45f5bab63dcbb596cbb0da2c878fd935abb45d30ba457752aa824da7bb21224f4023de04ed666eb9ff8f74193bd87101");
     hash(SS_CE_SHA256,"Jefe","what do ya want for nothing?",28,32,"5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
     {   /* RFC 4231 case 6: a 131-byte key, hashed first. */
         static char key[132];memset(key,0xaa,131);

@@ -17,6 +17,7 @@
 #define PMIC_MODEL_NO_MAIN
 #include "a733-pmic.c"
 #include "a733_power_domains.h"
+#include "a733_power_domains_native.h"
 #include "a733_gpu_power.h"
 #include <stdlib.h>
 
@@ -79,6 +80,8 @@ MODEL_UNSANITIZED static int ppu_block(uintptr_t a,unsigned *id,unsigned *offset
 MODEL_UNSANITIZED static int owner_read(void *v,uintptr_t a,uint32_t *out)
 {
     assert(v==&d);unsigned id,offset;MODEL_GUARD();
+    /* Only what the image's native access admits (a733_power_domains_native.h). */
+    assert(a733_power_domains_native_address(a,0));
     if(d.fail_read && !--d.fail_read)return 0;
     if(m.concurrent)m.concurrent(&m);
     if(m.access_ns)pmic_model_cost(&m,m.access_ns);
@@ -106,7 +109,7 @@ MODEL_UNSANITIZED static int owner_read(void *v,uintptr_t a,uint32_t *out)
 MODEL_UNSANITIZED static int owner_write(void *v,uintptr_t a,uint32_t value)
 {
     assert(v==&d && DOMAINS_IN_STEP);unsigned id,offset;MODEL_GUARD();
-    assert(ppu_block(a,&id,&offset) && offset!=8);++d.ppu_writes;trace(1,a,value);
+    assert(ppu_block(a,&id,&offset) && offset!=8 && a733_power_domains_native_address(a,1));++d.ppu_writes;trace(1,a,value);
     if(m.access_ns)pmic_model_cost(&m,m.access_ns);
     d.ppu[id][offset/4]=value;
     if(id==5 && d.top5_gates && offset==0xc10 && d.top5_c10_marked)d.ppu[5][0xc10/4]|=0x00ff0000;

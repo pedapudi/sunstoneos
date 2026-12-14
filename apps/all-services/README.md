@@ -10,7 +10,8 @@ Status: the image builds and links, and the host check passes (`checks/all-servi
 ## Workers
 
 The application uses a service by calling it, so every worker runs that has what it needs. A worker whose service does
-not open (no such hardware on this board, or its bring-up failed) is recorded as `not available`. A worker whose configuration gives it no input (the NPU graph, the HFP peer, the LAN peer
+not open (no such hardware on this board, or its bring-up failed) is recorded as `not available`, and so is the USB
+host worker when no device attached in the whole run. A worker whose configuration gives it no input (the NPU graph, the HFP peer, the LAN peer
 or the capture frame count) is recorded as `no input`. A failing worker stops alone and records a detail code, and the
 other workers continue. Every worker except storage and Wi-Fi is a state machine that the main task polls; the main
 task runs on core 6, an A76.
@@ -24,7 +25,7 @@ task runs on core 6, an A76.
 | Capture | Takes I2S captures of the configured frame count at `capture_hz` one after another; `ss_capture_open` sizes the buffer for that count. | Captures, frames, non-zero samples, failures, and each capture's time against the duration of its frames. Each capture starts and stops the stream (`apps/os/audio.c` `capture_step`), so the buffer cannot overrun and no overrun count exists. |
 | Storage | Writes a 28,160-byte rolling file every row, reads it back and compares it. It also writes the result file `/all-services.bin` every row and at the end. It runs as a task on an A55 core, because each file call waits for the card. | Writes, mismatches, failures, write and read times, and the mount state. |
 | Wi-Fi | Sends one 1,472-byte UDP datagram to the LAN peer every `wifi_period_us` and checks each echo's token and pattern. It runs on the radio's client task at EL1 (`station.c`), because the OS has no socket call for applications yet. | Bytes sent and received, errors, bad echoes, and round-trip time. |
-| USB host | Uses each USB host class through its own call. Storage reads sectors 0 to 63 in turn, and a later read of a sector must match its first read. Input counts keyboard and mouse events. Serial reads the device identity once a second. Camera acquires and releases frames. A class with no device attached answers "no device" and is asked again. | Sectors read, failures, re-read mismatches, input events and drops, serial attachments, and camera frames and bytes. |
+| USB host | Uses each USB host class through its own call. Storage reads sectors 0 to 63 in turn, and a later read of a sector must match its first read. Input counts keyboard and mouse events. Serial reads the device identity once a second. Camera acquires and releases frames. A class with no device attached answers "no device" and is asked again; a host that failed answers the same. | Sectors read, failures, re-read mismatches, input events and drops, serial attachments, and camera frames and bytes. |
 
 The result also records the CPU clocks (`ss_clock_info`), the thermal policy sampled every second, and the longest gap
 between two passes of the main task. The application needs nothing from the USB0 host channel.

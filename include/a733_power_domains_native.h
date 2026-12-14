@@ -20,9 +20,10 @@ int a733_power_domains_native_init(struct a733_power_domains_native *,void *task
 static inline int a733_power_domains_native_address(uintptr_t a,unsigned writing)
 {
     if(a&3)return 0;
-    if(a>=UINT32_C(0x07061000) && a<UINT32_C(0x07066000)) {
+    /* The PPU blocks of the domains the service admits (a733_power_domains.c profiles): 0 (VI) to 5, and 10 (VO1). */
+    if(a>=UINT32_C(0x07060000) && a<UINT32_C(0x0706b000)) {
         const uintptr_t block=(a-UINT32_C(0x07060000))>>12,offset=a&UINT32_C(0xfff);
-        if(block!=1 && block!=2 && block!=3 && block!=4 && block!=5)return 0;
+        if(block!=0 && block!=1 && block!=2 && block!=3 && block!=4 && block!=5 && block!=10)return 0;
         return offset==0 || offset==0x170 || offset==0x174 || offset==0xc00 || offset==0xc04 ||
             offset==0xc10 || (!writing && offset==8);
     }

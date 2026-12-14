@@ -82,13 +82,20 @@ static int vo1_clocked(void)
     return (ccu_w[0x168c/4]&0x30001)==0x30001&&(ccu_w[0x1690/4]>>31)&&(ccu_w[0x5c0/4]&16)&&(ccu_w[0x16ec/4]>>16&1)&&
         (ccu_w[0x16cc/4]&0x10001)==0x10001&&domain10_on;
 }
+/* The VO1 top answers on its own bus gate and resets; the HDMI controller answers only when the top routed TCON TV0's
+ * clock to it before its resets were released, and still does (board runs 1797258793203367683-e443d16a, a stall, and
+ * 1797259092521154405-97b538b4). */
+static int top_clocked(void)
+{return (ccu_w[0x5c0/4]&16)&&(ccu_w[0x16ec/4]>>16&1)&&(ccu_w[0x16cc/4]&0x10001)==0x10001&&domain10_on;}
+static int hdmi_routed;
+static int hdmi_answers(void){return vo1_clocked()&&hdmi_routed&&(top_w[0x20/4]&0x10100000)==0x10100000;}
 static int tv_clocked(void){return vo1_clocked()&&(ccu_w[0x1604/4]&0x10001)==0x10001;}
 static int de_clocked(void)
 {return domain1_on&&(ccu_w[0xa04/4]&0x10001)==0x10001&&(ccu_w[0xa00/4]>>31)&&(ccu_w[0xa74/4]>>16&1);}
 static uint32_t *reg(uintptr_t a)
 {
     if(a>=TV&&a<TV+0x400){assert(tv_clocked());return &tv_w[(a-TV)/4];}
-    if(a>=TOP&&a<TOP+0x40){assert(vo1_clocked());return &top_w[(a-TOP)/4];}
+    if(a>=TOP&&a<TOP+0x40){assert(top_clocked());return &top_w[(a-TOP)/4];}
     if(a>=PHY&&a<PHY+0x80){assert(vo1_clocked());return &phy_w[(a-PHY)/4];}
     if(a>=DE+0x8000&&a<DE+0x8200){assert(de_clocked());return &de_top[(a-DE-0x8000)/4];}
     if(a>=DE+OVL&&a<DE+OVL+0x100){assert(de_clocked());return &ovl_w[(a-DE-OVL)/4];}
@@ -132,14 +139,14 @@ void os_owner_wr(uintptr_t a,uint32_t v)
 }
 uint8_t os_owner_rd8(uintptr_t a)
 {
-    assert(a>=HDMI&&a<HDMI+0x8000&&vo1_clocked());
+    assert(a>=HDMI&&a<HDMI+0x8000&&hdmi_answers());
     const unsigned o=(unsigned)(a-HDMI);
     if(o==0x3004)return (uint8_t)((hpd_level?2:0)|(phy_locked()?1:0));
     return hdmi_b[o];
 }
 void os_owner_wr8(uintptr_t a,uint8_t v)
 {
-    assert(a>=HDMI&&a<HDMI+0x8000&&vo1_clocked());
+    assert(a>=HDMI&&a<HDMI+0x8000&&hdmi_answers());
     const unsigned o=(unsigned)(a-HDMI);
     switch(o){
     case 0x105:case 0x108:hdmi_b[o]&=(uint8_t)~v;return;
@@ -169,7 +176,8 @@ int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value)
     if(o==0x168c&&(old&0x10000)&&!(next&0x10000)){
         assert(!(next&1)&&!(ccu_w[0x1690/4]>>31));memset(hdmi_b,0,sizeof hdmi_b);memset(phy_internal,0,sizeof phy_internal);
         ++vo1_asserts;if(!vo1_assert)vo1_assert=++seq;}
-    if(o==0x168c&&!(old&0x10000)&&(next&0x10000)){assert(now_us>=10);vo1_release_seq=++seq;}
+    if(o==0x168c&&!(old&0x10000)&&(next&0x10000)){
+        assert(now_us>=10);vo1_release_seq=++seq;hdmi_routed=top_clocked()&&(top_w[0x20/4]&0x10100000)==0x10100000;}
     if(o==0x1604&&(old&0x10000)&&!(next&0x10000)){assert(!(next&1));memset(tv_w,0,sizeof tv_w);}
     if(o==0x16cc&&(old&0x10000)&&!(next&0x10000)){assert(!(next&1));memset(top_w,0,sizeof top_w);memset(phy_w,0,sizeof phy_w);}
     if(o==0xa04&&(old&0x10000)&&!(next&0x10000)){

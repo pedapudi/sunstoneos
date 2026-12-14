@@ -364,10 +364,14 @@ int os_npu_irq_restart(void *cookie)
 static const struct npu_service_irq_ops irq_ops = {irq_mask, irq_rearm, irq_stop};
 
 /* The startup sequencer: the register window opens when the step reports ready. */
-int a733_npu_startup_prepared(struct a733_npu_startup *s) { return s == &npu.device->startup; }
+int a733_npu_startup_prepared(struct a733_npu_startup *s) { return s == &npu_startup; }
+/* The boot's row registration (os_npu_start): the only startup call an NPU the application never opens makes. */
+static unsigned rows_registered;
+int a733_npu_startup_register(struct a733_npu_startup *s, struct a733_power_domains *d, uint64_t owner)
+{ assert(s == &npu_startup && d == &providers.domains && owner); ++rows_registered; return 1; }
 enum a733_npu_platform_result a733_npu_startup_step(struct a733_npu_startup *s)
 {
-    assert(s == &npu.device->startup && s->stage != A733_NPU_STARTUP_STOPPED);
+    assert(s == &npu_startup && s->stage != A733_NPU_STARTUP_STOPPED);
     s->stage = A733_NPU_STARTUP_READY;
     atomic_store_explicit(&s->window_open, 1, memory_order_release);
     return A733_NPU_PLATFORM_READY;
@@ -376,7 +380,7 @@ enum a733_npu_platform_result a733_npu_startup_step(struct a733_npu_startup *s)
 static unsigned startup_stops, startup_restarts, startup_retained;
 enum a733_npu_platform_result a733_npu_startup_stop(struct a733_npu_startup *s)
 {
-    assert(s == &npu.device->startup && s->stage == A733_NPU_STARTUP_READY && !model.running);
+    assert(s == &npu_startup && s->stage == A733_NPU_STARTUP_READY && !model.running);
     assert(atomic_load(&npu.signals.irq_stopped) && atomic_load(&npu.signals.runtime_parked));
     s->stage = A733_NPU_STARTUP_STOPPED; ++startup_stops;
     atomic_store_explicit(&s->window_open, 0, memory_order_release);
@@ -385,12 +389,12 @@ enum a733_npu_platform_result a733_npu_startup_stop(struct a733_npu_startup *s)
 /* The restart (case 34): from STOPPED only, by the bootstrap. It takes one PENDING step, as the settle wait does. */
 enum a733_npu_platform_result a733_npu_startup_restart(struct a733_npu_startup *s)
 {
-    assert(s == &npu.device->startup && s->stage == A733_NPU_STARTUP_STOPPED && xTaskGetCurrentTaskHandle() == npu.bootstrap);
+    assert(s == &npu_startup && s->stage == A733_NPU_STARTUP_STOPPED && xTaskGetCurrentTaskHandle() == npu.bootstrap);
     if (getenv("RESTART_STARTUP_RETAIN")) return A733_NPU_PLATFORM_RETAINED;
     ++startup_restarts; s->stage = A733_NPU_STARTUP_SETTLE; s->wait_until = host_time_us() + 100;
     return A733_NPU_PLATFORM_PENDING;
 }
-void a733_npu_startup_retain(struct a733_npu_startup *s) { assert(s == &npu.device->startup); ++startup_retained; }
+void a733_npu_startup_retain(struct a733_npu_startup *s) { assert(s == &npu_startup); ++startup_retained; }
 int a733_npu_startup_bind_task(struct a733_npu_startup *s, TaskHandle_t task) { s->task = task; return 1; }
 
 uint32_t a733_npu_startup_wait_ticks(struct a733_npu_startup *s) { (void)s; abort(); }
@@ -1056,7 +1060,8 @@ int main(int argc, char **argv)
         /* Case 32: an NPU the application has not opened. The start entry creates the bootstrap and client tasks and
          * names the bootstrap the service's owner, without binding the SDK, taking the device's memory or reaching the
          * platform; the thermal and retirement hooks have nothing to act on. */
-        assert(os_npu_start() == 1 && npu.bootstrap && npu.client && npu_owner == npu.bootstrap && guarded_task_stacks == 2);
+        assert(os_npu_start() == 1 && npu.bootstrap && npu.client && npu_owner == npu.bootstrap && guarded_task_stacks == 2 &&
+               rows_registered == 1);
         assert(!npu.started && !npu.attempted && !npu.device && !start_reached);
         os_npu_thermal(1, 0, 1000000, 1);
         assert(!npu.started && os_npu_retirement_check() == 1);
@@ -1092,40 +1097,26 @@ int main(int argc, char **argv)
         size_t with_forty = 0;
         assert(npu_runtime_reservation(forty, 40, 1, 64u << 20, &with_forty) == NPU_DECLARATION_OK && with_forty >= one);
         assert(npu_runtime_tables_bytes(40, 1) >= 40 * 100);
-        /* The declaration against the image and its tables. The image links one graph and no queue. */
+        /* The declaration against what the image links: one slot without a queue. No table has a limit of its own. */
         struct ss_npu_config n = {0};
         assert(os_npu_declaration_admitted(&n) == NPU_DECLARATION_MISSING); /* no default: nothing declared is refused */
         n.slots = 1; n.in_flight = 1; n.graphs = 1;
         assert(os_npu_declaration_admitted(&n) == NPU_DECLARATION_OK);
-        n.in_flight = 100000; /* full width: far beyond one byte, admitted when the tables hold it (the queue's does not) */
-        assert(os_npu_declaration_admitted(&n) == NPU_DECLARATION_TABLES);
-        n.in_flight = 1;
         struct ss_npu_config bad = n;
         bad.slots = 2; assert(os_npu_declaration_admitted(&bad) == NPU_DECLARATION_SLOTS); /* one client task */
         bad = n; bad.in_flight = 0; assert(os_npu_declaration_admitted(&bad) == NPU_DECLARATION_DEPTH);
         bad = n; bad.graphs = 0; assert(os_npu_declaration_admitted(&bad) == NPU_DECLARATION_GRAPHS);
-        bad = n; bad.graphs = 17; assert(os_npu_declaration_admitted(&bad) == NPU_DECLARATION_OK); /* graphs have no table limit */
         bad = n; bad.graphs = 100000; assert(os_npu_declaration_admitted(&bad) == NPU_DECLARATION_OK);
         const struct npu_declaration good = {1, 1, 1, 0};
-        const struct npu_tables small = {8, 16, 64, 256}, large = {UINT32_MAX, 100000, 1000000, 100000};
         const struct npu_image_needs none = {1, 1, 0}, two_graphs = {1, 2, 0}, queued = {3, 1, 2};
-        assert(npu_declaration_check(&good, &none, &small) == NPU_DECLARATION_OK);
-        assert(npu_declaration_check(&good, &two_graphs, &small) == NPU_DECLARATION_IMAGE_GRAPHS);
-        assert(npu_declaration_check(&good, &queued, &small) == NPU_DECLARATION_IMAGE_SLOTS);
+        assert(npu_declaration_check(&good, &none) == NPU_DECLARATION_OK);
+        assert(npu_declaration_check(&good, &two_graphs) == NPU_DECLARATION_IMAGE_GRAPHS);
+        assert(npu_declaration_check(&good, &queued) == NPU_DECLARATION_IMAGE_SLOTS);
         const struct npu_declaration slots3 = {3, 4, 1, 0};
-        assert(npu_declaration_check(&slots3, &queued, &small) == NPU_DECLARATION_IMAGE_LINKS);
-        const struct npu_declaration full = {3, 64, 1, 2};
-        assert(npu_declaration_check(&full, &queued, &small) == NPU_DECLARATION_OK);
-        /* Slots have no limit of their own: 31, 32 and 400 are admitted by tables that hold them. */
-        const struct npu_declaration slots31 = {31, 1, 1, 0}, slots32 = {32, 1, 1, 0}, slots400 = {400, 1, 1, 0};
-        assert(npu_declaration_check(&slots31, &none, &large) == NPU_DECLARATION_OK);
-        assert(npu_declaration_check(&slots32, &none, &large) == NPU_DECLARATION_OK);
-        assert(npu_declaration_check(&slots400, &none, &large) == NPU_DECLARATION_OK);
-        /* Fields are full width: 300 graphs, a depth of 100000 and 5000 links are admitted by tables that hold them, and
-         * refused by the image's tables with their own name. */
-        const struct npu_declaration wide = {8, 100000, 300, 5000};
-        assert(npu_declaration_check(&wide, &none, &large) == NPU_DECLARATION_OK);
-        assert(npu_declaration_check(&wide, &none, &small) == NPU_DECLARATION_TABLES);
+        assert(npu_declaration_check(&slots3, &queued) == NPU_DECLARATION_IMAGE_LINKS);
+        /* Fields are full width: 400 slots, a depth of 100000, 300 graphs and 5000 links. */
+        const struct npu_declaration wide = {400, 100000, 300, 5000};
+        assert(npu_declaration_check(&wide, &none) == NPU_DECLARATION_OK);
         printf("declarations: one slot %zu bytes, four slots %zu bytes; every refusal names its resource\n", one, many);
         return 0;
     }
@@ -1210,9 +1201,11 @@ int main(int argc, char **argv)
     if (mode == 30 && getenv("NPU_QUEUE")) { bounds.queue = 1; bounds.queue_depth = 64; sscanf(getenv("NPU_QUEUE"), "%u,%u", &bounds.queue_links, &bounds.queue_image_links); }
     if (mode == 33) { bounds.queue = 1; bounds.queue_links = 8; bounds.queue_image_links = 0; bounds.queue_depth = 64; bounds.capacity = register_later;
                       bounds.sequences = getenv("NPU_SEQUENCES") ? (unsigned)atoi(getenv("NPU_SEQUENCES")) : 0; }
-    const size_t scratch_bytes = npu_runtime_scratch_bytes(run_models, run_count);
-    assert(scratch_bytes);
-    bounds.scratch = aligned_alloc(64, (scratch_bytes + 63) & ~(size_t)63); bounds.scratch_bytes = scratch_bytes;
+    /* Work memory for the sizing, as the open gives it (construct in apps/os/npu.c): the graphs given at the open need it
+     * for their layouts; an open whose graphs are all registered later gives none and lays out none. */
+    const size_t scratch_bytes = linked ? npu_runtime_scratch_bytes(run_models, linked) : 0;
+    assert(scratch_bytes || !linked);
+    bounds.scratch = scratch_bytes ? aligned_alloc(64, (scratch_bytes + 63) & ~(size_t)63) : NULL; bounds.scratch_bytes = scratch_bytes;
     if (bounds.command_bytes) {
         struct npu_runtime_bounds oversized = bounds;
         oversized.command_bytes = UINT32_MAX;
@@ -1353,18 +1346,18 @@ int main(int argc, char **argv)
     npu.client = os_guarded_task_create_affinity_words(worker, "os-npu-app", STACK, NULL, 3,
                                                       &npu_tasks[1], OS_NPU_AFFINITY);
     assert(npu.bootstrap && npu.client && guarded_task_stacks == 2);
-    npu.device->startup.initialized = 1;
-    npu.device->startup.providers.counter = &providers.shared.counter;
-    assert(a733_npu_startup_bind_task(&npu.device->startup, npu.bootstrap));
+    npu_startup.initialized = 1;
+    npu_startup.providers.counter = &providers.shared.counter;
+    assert(a733_npu_startup_bind_task(&npu_startup, npu.bootstrap));
     TaskHandle_t clients[] = {npu.client};
-    if (mode == 33) assert(npu_runtime_bind_resident(&npu.device->runtime, &npu.device->startup, npu.client, 4, 1));
-    else assert(npu_runtime_bind(&npu.device->runtime, &npu.device->startup, clients, 4, 1));
+    if (mode == 33) assert(npu_runtime_bind_resident(&npu.device->runtime, &npu_startup, npu.client, 4, 1));
+    else assert(npu_runtime_bind(&npu.device->runtime, &npu_startup, clients, 4, 1));
     assert(npu_runtime_bind_irq(&npu.device->runtime, &irq_ops, &npu.device->runtime, 1, 0));
     if (mode == 34) {
         /* The startup's providers that the restart's lifetime reads (npu_runtime_restart_poll), as the image binds them. */
         static struct a733_clock_leases clocks; static struct a733_platform_locks locks;
-        npu.device->startup.providers.clocks = &clocks; npu.device->startup.providers.locks = &locks;
-        npu.device->startup.config.deadline_us = npu.end;
+        npu_startup.providers.clocks = &clocks; npu_startup.providers.locks = &locks;
+        npu_startup.config.deadline_us = npu.end;
         assert(npu_runtime_restart_enable(&npu.device->runtime, os_npu_irq_restart));
     }
     npu.initial_deadline = 1000000;
