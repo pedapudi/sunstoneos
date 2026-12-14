@@ -859,7 +859,7 @@ service does the same for an MMU exception during a SUBMIT in runtime mode (`run
    the interrupt enable, the initial command), which is the second vendor branch without the power cycle;
 3. the reply to the application carries result `NPU_SERVICE_JOB_FAULT`, fault `A733_NPU_MMU`, the MMU status and the
    address; the wrapper returns 2 from `os_npu_submit`, the SDK returns -3 from `ss_npu_run` and describes the fault
-   with `ss_npu_last_fault`, and the session stays usable.
+   with `ss_npu_last_fault`, and the NPU stays open and usable.
 
 The faulted job's output is not valid and is not used. A controller fault of any other kind, or a recovery that
 fails, still retains the controller and the image ends at the watchdog.
