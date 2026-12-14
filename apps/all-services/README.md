@@ -29,9 +29,10 @@ task runs on core 6, an A76.
 The result also records the CPU clocks (`ss_clock_info`), the thermal policy sampled every second, and the longest gap
 between two passes of the main task. The application needs nothing from the USB0 host channel.
 
-The run ends at the configured window (`seconds`) or at the OS's stop (`reboot`, `reboot usb` or `halt`). The
-application declares 8 s as its progress window, so the stop leaves it the HFP close (6 s) and the final result write
-(2 s).
+The run ends at the configured window (`seconds`): the application closes HFP (6 s) and writes its result (2 s), and
+declares those 8 s as its progress window. The OS's stop (`reboot`, `reboot usb` or `halt`) parks the application where
+it is and closes its services for it ([application guide](../../docs/application-guide.md)), so a run that the OS
+stops, as with `seconds` 0, writes no final result.
 
 ## Building
 

@@ -52,8 +52,8 @@ SS_BLUETOOTH_CLASSIC_SYNC_PROFILES_TX(1, 2, 1, 1, SS_CLASSIC_HFP_AG, 64, 6, UINT
  * CLOSE_US: the HFP close, one response interval each for SCO, RFCOMM/L2CAP and ACL (compose-measure).
  * SETUP_US: the HFP connection's inquiry and page (ss_classic_connect_discovered's 60 s bound) and the peer's first
  * activation, compose-measure's setup bound.
- * END_US: what the end needs after the last job: the HFP close, then the final result write; the progress window
- * declares it, so a stop of the OS gives the application that long to finish.
+ * END_US: what the end at the window needs after the last job: the HFP close, then the final result write; the
+ * progress window declares it, since the end reports no progress meanwhile. The OS's stop parks the application.
  * GPU_WAIT_TICKS and GPU_JOB_US: apps/queue-add's waits and job bound for the same program.
  * WIFI_CLOSE_US: the socket close, apps/wifi-udp-check's bound. */
 #define POLL_US 250u
@@ -867,7 +867,7 @@ void all_services_init(void)
      * snprintf) 8,000, plus the 848 bytes every task stack reserves: 9,952 bytes. The GPU queue's calls have no proof
      * yet (tools/task-stack-depth.py stops at an indirect call in os_usb_memory_alias), so 16 KiB is compose-measure's
      * figure kept, 6,432 bytes above the proven part, not a bound for the GPU calls.
-     * The progress window is the end's need (END_US), so the OS's stop leaves the HFP close and the final write room. */
+     * The progress window is the end's need (END_US): the HFP close and the final write report no progress. */
     ss_main_task(2, 16384, SS_CORE(6));
     ss_progress_window(END_US);
 }
