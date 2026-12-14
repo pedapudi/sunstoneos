@@ -809,7 +809,11 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
     /* SDK CLOSE transfers no bootstrap/local-stop authority. Wait for its
      * immutable client report and revalidate the live IRQ/runtime state. */
     while(!os_npu_retirement_check()){
-        if(os_application_live()<0||a733_smp_counter()/24>=window_end)ss_fail_value(0x75f,os_npu_retirement_state());
+        /* A failed NPU (a late interrupt or runtime fault at the retirement check, or a fault during the run) is the
+         * NPU's "no device": it never completes its retirement, so the finish fails now rather than at the window. */
+        const unsigned npu_state=os_npu_retirement_state();
+        if(os_application_live()<0||(npu_state&OS_NPU_STATE_FAILED)||a733_smp_counter()/24>=window_end)
+            ss_fail_value(0x75f,npu_state);
         ss_progress();
         /* The client's report and the bootstrap's local stop wake the main task (os_application_wake_main). */
         if(application_wait_until_unless(window_end,SS_STACK_BIND(app_wait_unless,npu_retired))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);
