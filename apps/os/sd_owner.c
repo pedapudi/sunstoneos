@@ -397,8 +397,8 @@ static int open_card(void)
          * then reports as its own failure. Note the open's stage before any caller hears the failure, so that the record names
          * the SD0 binding (the diagnostic word: stage in bits 7:0, its detail above). */
         board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(APPLICATION), diag_word(), SUNSTONE_CRUMB_HERE());
-        platform_fault_noted();
         publish_ready(-1);
+        platform_fault_noted();
         return 0;
     }
     publish_ready(1);

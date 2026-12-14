@@ -29,8 +29,8 @@ static int skipped(const struct os_quiesce *q) {(void)q; return 0;}
 static uint64_t os_stop_deadline_us(void) {return published_deadline;}
 static struct {
  void *handles[8]; struct { uint64_t deadline_us; } session;
- struct {unsigned core_started,stop_phase; struct {unsigned marker;} core; struct {unsigned stop_phase;} platform;} host;
- struct {unsigned marker;} typec;
+ struct {unsigned core_started,stop_phase; struct {unsigned marker;} core; struct {unsigned stop_phase; uint32_t fault_order;} platform;} host;
+ struct {unsigned marker; uint32_t fault_order;} typec;
 } board;
 #ifndef SUNSTONE_CRUMB_FAIL_BOARD
 #define SUNSTONE_CRUMB_FAIL_BOARD 1u
@@ -184,7 +184,7 @@ def build(out, name, body, cases):
     transitions = hooks + ''.join(function(registry, f) for f in (
         'static void order_recorded(', 'void os_quiesce_complete(', 'int os_quiesce_stopping(', 'int os_quiesce_recorded(', 'static void record(',
         'static void note_due(',
-        'int os_quiesce_fault_at(', 'int os_quiesce_fault('))
+        'int os_quiesce_fault_at(', 'int os_quiesce_fault(', 'void os_quiesce_order_noted('))
     source.write_text(PRELUDE + transitions + body + cases)
     subprocess.run(['clang-21', '-std=c11', '-Wall', '-Wextra', '-Wno-unused-function',
                     '-fsanitize=address,undefined', '-I' + str(ROOT / 'apps/os'), '-I' + str(ROOT / 'include'),
@@ -201,7 +201,7 @@ def usb(out):
     registration = 'os_quiesce_register(&usb_quiesce)'
     assert body.count(registration) == 1
     assert build(out, 'usb-no-registration', body.replace(registration, '1'), USB_CASES).returncode != 0
-    step = '    if(os_quiesce_fault(&usb_quiesce,site,value,caller))return;'
+    step = '    if(os_quiesce_fault_at(&usb_quiesce,host?host:typec,site,value,caller))return;'
     assert body.count(step) == 1
     assert build(out, 'usb-exit-in-return', body.replace(step, step.replace('return;', '{platform_exit(6);return;}')), USB_CASES).returncode != 0
     halt = 'int result=a733_usb2_native_halt(&board.host,deadline);'
