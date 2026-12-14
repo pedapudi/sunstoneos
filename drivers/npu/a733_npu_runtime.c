@@ -29,7 +29,7 @@ enum {
 
 static size_t pages(size_t bytes) { return (bytes + PAGE - 1) & ~(size_t)(PAGE - 1); }
 /* The clock of prepare's timing parts: zero when the runtime was given none, and for the sizing calls (rt NULL). */
-#define parts_now(rt) ((rt) && (rt)->now_us ? (rt)->now_us((rt)->now_cookie) : (uint64_t)0)
+#define parts_now(rt) ((rt) && (rt)->now_us ? SS_STACK_CALL(npu_runtime.now_us, (rt)->now_us)((rt)->now_cookie) : (uint64_t)0)
 static size_t whole_groups(size_t bytes)
 { return (bytes + NPU_RUNTIME_GROUP_BYTES - 1) & ~(size_t)(NPU_RUNTIME_GROUP_BYTES - 1); }
 static size_t lines(size_t bytes) { return (bytes + 63) & ~(size_t)63; }
