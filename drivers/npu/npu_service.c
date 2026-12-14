@@ -147,7 +147,7 @@ static int irq_mask(struct npu_service *s)
     if(s->irq_retained)return -1;
     int r=irq_call(s, IRQ_MASK_WAIT, &s->irq_ops.mask);
     if(r==1){s->irq_masked=1;s->irq_rearming=0;s->irq_waiting&=~(1u<<IRQ_REARM_WAIT);}
-    else if(r<0){s->irq_retained=1;irq_fault(s);}
+    else if(r<0){s->irq_retained=1;irq_fault(s);npu_service_irq_mask_lost(s->signals);}
     return r;
 }
 #ifdef SUNSTONE_NPU_ACTIVE_CANCEL
@@ -377,7 +377,7 @@ SERVICE_INLINE int irq_progress(struct npu_service *s)
         if(!atomic_load_explicit(&s->signals->irq_pending,memory_order_acquire)) {
             int r=irq_call(s, IRQ_REARM_WAIT, &s->irq_ops.rearm);
             if(r>=0){s->irq_masked=0;s->irq_rearming=r==0;}
-            else {s->irq_retained=1;irq_fault(s);}
+            else {s->irq_retained=1;irq_fault(s);npu_service_irq_mask_lost(s->signals);}
         }
         taskEXIT_CRITICAL();
     }

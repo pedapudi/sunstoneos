@@ -125,6 +125,7 @@ struct ve_h264 {
 /* The application's memory that holds a buffer: an extent it took with ss_memory_acquire, named by its base address. */
 struct large_slot {uint64_t base,bytes;unsigned access;};
 static TaskHandle_t owner;
+static struct os_quiesce video_encode_quiesce;
 static struct {
     struct a733_power_domain_row row;
     struct a733_rail_token rail;
@@ -159,7 +160,7 @@ static struct {
     unsigned op;int result;
     uint64_t limit,requested_until;
     TaskHandle_t waiter;
-} ve={.dev={.site=0x961,.owner=&owner},.gic={GICD,VE_INTID}};
+} ve={.dev={.site=0x961,.owner=&owner,.quiesce=&video_encode_quiesce},.gic={GICD,VE_INTID}};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(video_encode, owner_tcb);
 
@@ -1161,6 +1162,9 @@ static void os_video_encode_task(void *unused)
     for(;;){
         serve();
         stream_run();
+        /* A fault outside a stop: the service is unavailable, and its close puts the encoder in reset with its clocks
+         * gated. */
+        if(os_device_contain(&ve.dev,1)&&atomic_load(&ve.request)!=POSTED)(void)do_close();
         if(atomic_load(&ve.dev.quiesce_wanted)&&atomic_load(&ve.request)!=POSTED){
             if(closable())(void)do_close();
             if(atomic_load(&ve.dev.phase)==OS_DEVICE_CLOSED)atomic_store(&ve.dev.quiesced,1);
@@ -1194,7 +1198,8 @@ static enum os_quiesce_result quiesce_step(struct os_quiesce *q)
     if(!wanted&&result==OS_QUIESCE_PENDING)wake_owner(NULL);
     return result;
 }
-static struct os_quiesce video_encode_quiesce={.owner=OS_QUIESCE_VIDEO_ENCODE,.order=OS_QUIESCE_DEVICES,.step=quiesce_step};
+static struct os_quiesce video_encode_quiesce={.owner=OS_QUIESCE_VIDEO_ENCODE,.order=OS_QUIESCE_DEVICES,.step=quiesce_step,
+    .device=OS_QUIESCE_DEVICE(OS_SERVICE_VIDEO_ENCODE)};
 int os_video_encode_start(void)
 {
     /* The owner task exists from boot and sleeps until a request: the encoder's domain, clocks and interrupt come up in
@@ -1230,7 +1235,8 @@ static int call(unsigned op,struct ss_video_encode_stream_config config,uint64_t
         return r;
     }
     if(state==POSTED)return 0;
-    if(op==OPEN_OP)(void)os_service_open(OS_SERVICE_VIDEO_ENCODE);
+    /* A service a fault made unavailable refuses the open: no device. */
+    if(op==OPEN_OP&&os_service_open(OS_SERVICE_VIDEO_ENCODE)<0)return -1;
     ve.requested=config;
     ve.requested_until=deadline_us;
     ve.op=op;ve.waiter=xTaskGetCurrentTaskHandle();

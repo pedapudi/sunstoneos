@@ -31,20 +31,20 @@ uint64_t aic8800_netdev_deadline(const struct aic8800_netdev *n){(void)n;return 
 static void owner(void *unused)
 {
     (void)unused;radio.constructed=1;radio.config.shared=&shared;
-    radio.platform.config.lifetime_deadline_us=5000000;radio.config.startup_deadline_us=2000000;
+    radio.config.startup_deadline_us=2000000;
     assert(!event_work(&radio)&&radio.event_until==2000000&&certificates==1);
     atomic_store(&shared.pmic_ready,1);radio.stage=ONLINE;radio.platform.stage=RSTAGE_READY;
     radio.platform.host.state=SUNXI_SDIO_READY;radio.session.transport.initialized=1;
     radio.session.transport.state=AIC8800_TRANSPORT_RUNTIME;
-    radio.session.deadline=4000000;radio.session.config.renew_margin_us=500000;radio.session.transport.deadline=3700000;
-    assert(!event_work(&radio)&&radio.event_until==3500000); /* Renewal wins; startup bound is retired. */
+    radio.session.deadline=4000000;radio.session.transport.deadline=3700000;
+    assert(!event_work(&radio)&&radio.event_until==3700000); /* The transport's deadline wins; startup bound is retired. */
     radio.event_caller_limit=3000000;assert(!event_work(&radio)&&radio.event_until==3000000);
     ready=1;unsigned claims=certificates;assert(event_work(&radio)==1&&certificates==claims);ready=0;
     host_advance_us(123);radio.event_caller_limit=120;
     assert(event_work(&radio)==1&&event_work(&radio)==-1); /* One pass for matured companion deadline. */
     radio.event_caller_limit=200;assert(!event_work(&radio)&&radio.event_until==200);
     host_advance_us(77);assert(event_work(&radio)==1);
-    radio.event_caller_limit=0;radio.session.deadline=5000000;radio.session.config.renew_margin_us=0;
+    radio.event_caller_limit=0;radio.session.deadline=5000000;
     radio.session.transport.deadline=199;assert(event_work(&radio)==1); /* Provider deadline matured after the service pass. */
     radio.session.transport.deadline=4000000;radio.session.transport.supplicant=&radio.session.supplicant;
     radio.session.supplicant.state=AIC8800_SUPPLICANT_NEW;radio.session.supplicant.sae=(void *)1;

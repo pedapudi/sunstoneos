@@ -4,7 +4,7 @@
 #include "a733_radio_entropy.h"
 #include "a733_radio_platform_native.h"
 #include "a733_radio_result.h"
-#include "a733_radio_session.h"
+#include "a733_radio.h"
 #ifdef SUNSTONE_A733_RADIO_IRQ
 #include "a733_radio_events.h"
 #endif
@@ -12,14 +12,12 @@
 struct board_radio_config {
     struct a733_native_usb *shared;
     struct a733_radio_platform_config platform;
-    struct a733_radio_session_config session;
+    struct a733_radio_config session;
     struct a733_radio_entropy_config entropy;
     struct aic8800_wifi_target target;
     struct aic8800_supplicant_config security;
     struct sunstone_net_config network;
     const struct board_radio_chip_id *chip_id;
-    int (*admit)(void *,const struct a733_radio_platform_config *,const struct a733_clock_token *);
-    void *admission_context;
     atomic_uint *recovery_state; /* Same latch as actual hardware reload CAS. */
     uint64_t startup_deadline_us,association_timeout_us,security_timeout_us;
     /* The staged service. A nonnull report_memory.allocate makes the owner scan
@@ -81,7 +79,7 @@ struct board_radio {
     struct board_radio_config config;
     struct a733_radio_platform_native native;
     struct a733_radio_platform platform;
-    struct a733_radio_session session;
+    struct a733_radio session;
 #ifdef SUNSTONE_A733_RADIO_IRQ
     struct a733_radio_events events;
     uint64_t event_until,event_caller_limit,event_caller_due;
@@ -296,7 +294,7 @@ struct board_radio_profile {
     struct aic8800_wifi_target target;
     uint8_t pmk[32],ap_rsn[256];uint16_t ap_rsn_bytes;
     uint8_t address[4],netmask[4],gateway[4];
-    uint64_t session_owner,bootstrap_deadline_us,runtime_lease_us,renew_margin_us;
+    uint64_t session_owner,bootstrap_deadline_us,runtime_lease_us,renew_margin_us; /* runtime_lease_us and renew_margin_us: unused (the radio has no lease); kept for the layout. */
     uint64_t binding_timeout_us,command_timeout_us,refill_timeout_us,tx_timeout_us;
     uint64_t startup_deadline_us,association_timeout_us,security_timeout_us;
     uint32_t queue_timeout_ticks,client_timeout_ticks;
@@ -447,7 +445,7 @@ int board_radio_shutdown(struct board_radio *,uint64_t deadline_us);
 const struct a733_radio_report *board_radio_report(const struct board_radio *);
 /* Owner-only terminal copies and credential erasure after session stop. No
  * device poll, retain, command or deadline extension occurs here. */
-enum board_radio_result board_radio_stop_result(struct board_radio *,enum a733_radio_session_result);
+enum board_radio_result board_radio_stop_result(struct board_radio *,enum a733_radio_state);
 /* Existing copied bounded socket queues; call from configured client tasks. */
 /* Existing radio owner task only. Quiescent sockets, healthy IPv4
  * WPA2 profile (fixed or DHCP); same admitted target/credentials, new association/RSN state.

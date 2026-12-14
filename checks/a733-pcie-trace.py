@@ -77,7 +77,8 @@ def build(root, check, name, units=UNITS, sanitize="address,undefined"):
     generated = out / (name + "-generated")
     generated.mkdir()
     address = generated / "address.c"
-    address.write_text('#include "a733_pcie_native.h"\n' + block(native, r"int a733_pcie_native_address\(") + "\n")
+    address.write_text('#include "a733_pcie_native.h"\n' + block(native, r"int a733_pcie_native_address\(") + "\n" +
+    block(native, r"int a733_pcie_native_fault_write\(") + "\n")
     # The trace driver reuses the endpoint check's static model under another entry point.
     epf = (root / "checks/a733-pcie-epf.c").read_text()
     assert epf.count("int main(int argc,char **argv)") == 1

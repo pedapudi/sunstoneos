@@ -20,11 +20,6 @@ static int current(void *cookie)
 }
 static int now(void *cookie,uint64_t *v)
 {struct a733_pcie_native *n=cookie;return n->locks->now(n->locks->context,v);}
-static int admit(void *cookie,const struct a733_pcie_config *c)
-{
-    struct a733_pcie_native *n=cookie;
-    return current(n)&&c==&n->port->config?n->admit(n->admission_cookie,c):-1;
-}
 static int enter(void *cookie,uint64_t deadline)
 {
     struct a733_pcie_native *n=cookie;
@@ -78,6 +73,11 @@ int a733_pcie_native_address(uintptr_t a,unsigned width,unsigned writing)
     default:return 0;
     }
 }
+int a733_pcie_native_fault_write(uintptr_t a,unsigned width,uint32_t old,uint32_t v)
+{
+    uint32_t own=a==0x02002574?0x10002u:a==0x0200338c?0x30000u:a==0x02003380||a==0x02003384?0x80000000u:0;
+    return width==4&&own&&!(v&~old)&&!((old^v)&~own);
+}
 static int allowed(struct a733_pcie_native *n,uintptr_t a,unsigned width,unsigned writing)
 {
     if(!n)return 0;
@@ -103,6 +103,10 @@ static int write(void *cookie,uintptr_t a,unsigned width,uint32_t v)
 {
     struct a733_pcie_native *n=cookie;if(!allowed(n,a,width,1))return 0;
     if((width==1&&v>255)||(width==2&&v>65535))return 0;
+    if(width==4&&a>=0x02002574&&a<=0x0200338c) {
+        a733_mmio_dsb_sy();
+        if(a733_pcie_native_fault_write(a,width,a733_mmio_read32(a),v)){a733_mmio_write32(a,v);a733_mmio_dsb_sy();return 1;}
+    }
     if(a==0x03400194&&v!=0x0300ff00)return 0;
     if(a==0x06000004&&v!=0x102){
 #if defined(SUNSTONE_PCIE_EPF_TEST) || defined(SUNSTONE_PCIE_FUNCTION)
@@ -161,13 +165,12 @@ static int outside(void *cookie,const void *v,size_t bytes)
     return n&&a733_ranges_disjoint(n,sizeof(*n),v,bytes)&&a733_ranges_disjoint(n->locks,sizeof(*n->locks),v,bytes);
 }
 int a733_pcie_native_init(struct a733_pcie_native *n,struct a733_pcie *port,
-    struct a733_platform_locks *locks,void *task,
-    int (*admission)(void *,const struct a733_pcie_config *),void *cookie)
+    struct a733_platform_locks *locks,void *task)
 {
-    if(!n||n->initialized||!port||port->self||!locks||!locks->initialized||!task||!admission||
+    if(!n||n->initialized||!port||port->self||!locks||!locks->initialized||!task||
         !a733_ranges_disjoint(n,sizeof(*n),port,sizeof(*port))||!a733_ranges_disjoint(n,sizeof(*n),locks,sizeof(*locks))||
         !a733_ranges_disjoint(port,sizeof(*port),locks,sizeof(*locks)))return 0;
-    n->port=port;n->locks=locks;n->owner_task=task;n->admit=admission;n->admission_cookie=cookie;
-    n->operations=(struct a733_pcie_ops){now,current,admit,enter,leave,retain,read,write,outside};
+    n->port=port;n->locks=locks;n->owner_task=task;
+    n->operations=(struct a733_pcie_ops){now,current,enter,leave,retain,read,write,outside};
     n->initialized=1;return 1;
 }

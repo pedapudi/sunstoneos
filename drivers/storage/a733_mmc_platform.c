@@ -2,14 +2,6 @@
 #include "a733_mmc_platform.h"
 #include "a733_clock_reference.h"
 #include "a733_range.h"
-#include "a733_storage_update.h"
-/* A read-only core (SUNXI_MMC_READ_ONLY) links no storage-update service: no update
- * binding exists, and the write operation of command() is refused. */
-#ifdef SUNXI_MMC_READ_ONLY
-#define UPDATE_ALIVE(u) 0
-#else
-#define UPDATE_ALIVE(u) a733_storage_update_alive(u)
-#endif
 #include "sunxi_smhc.h"
 #include "a733_mmc_read.h"
 #define CCU UINT32_C(0x02002000)
@@ -39,7 +31,6 @@ static int outside(const struct a733_mmc_platform *p,const void *v,size_t n)
 int a733_mmc_platform_scopes(const struct a733_mmc_platform_config *c,a733_clock_mask_t *out)
 {
     if(!c||!out||!c->owner||!c->handoff||!c->topology||!c->deadline_us||
-       c->lifetime_deadline_us<c->deadline_us||
        (c->kind!=SUNXI_MMC_SD&&c->kind!=SUNXI_MMC_EMMC)||
        (unsigned)c->emmc_host>A733_MMC_EMMC_SDC3||
        (c->kind==SUNXI_MMC_SD&&c->emmc_host!=A733_MMC_EMMC_SDC2)||
@@ -55,8 +46,30 @@ int a733_mmc_platform_scopes(const struct a733_mmc_platform_config *c,a733_clock
     if(c->sd_profile)shared|=A733_CLOCK_PERI0;
     *out=shared;return 1;
 }
+/* A fault's containment, in the BSP disable order of the close (module, bus, reset): the module clock gate off
+ * (p->module bit 31), the bus gate off and the bus reset asserted (p->bus bits 0, 16), each write made only while its
+ * bit is still set (a close that faulted part way has done some). Both words are this controller's own. Only between ENABLE, where this driver opens them, and the close's last register step, which leaves them as
+ * found: outside that the controller is as the driver found it (BASELINE gates a module it finds running). The
+ * module's source and divider, PERI0, the fabric, the PF bank and the card's rails are never written. A transfer's
+ * borrowed buffer stays borrowed: the reset stops the IDMAC, it does not prove its last write landed. */
+static void block_off(struct a733_mmc_platform *p)
+{
+    if(p->stage<ENABLE||p->stage>=CLOSE_PINS)return;
+    uint64_t now;uint32_t m,b;unsigned held=p->held;
+    p->block=A733_FAULT_BLOCK_UNKNOWN;
+    if(!held&&(SS_STACK_CALL(a733_mmc_platform_ops.now_us, p->ops.now_us)(p->cookie,&now)!=1||
+       SS_STACK_CALL(a733_mmc_platform_ops.enter, p->ops.enter)(p->cookie,now+A733_FAULT_LOCK_US)!=1))return;
+    if(SS_STACK_CALL(a733_mmc_platform_ops.read, p->ops.read)(p->cookie,p->module,&m)==1&&
+       (!(m&BIT(31))||SS_STACK_CALL(a733_mmc_platform_ops.write, p->ops.write)(p->cookie,p->module,m&~BIT(31))==1)&&
+       SS_STACK_CALL(a733_mmc_platform_ops.read, p->ops.read)(p->cookie,p->bus,&b)==1&&
+       (!(b&1u)||SS_STACK_CALL(a733_mmc_platform_ops.write, p->ops.write)(p->cookie,p->bus,b&~1u)==1)&&
+       (!(b&0x10000u)||SS_STACK_CALL(a733_mmc_platform_ops.write, p->ops.write)(p->cookie,p->bus,b&~0x10001u)==1))
+        p->block=A733_FAULT_BLOCK_OFF;
+    if(!held)SS_STACK_CALL(a733_mmc_platform_ops.leave, p->ops.leave)(p->cookie);
+}
 static enum a733_mmc_platform_result fail_at(struct a733_mmc_platform *p,unsigned line)
 {
+    if(!p->fault){(void)a733_fault_order_take(&p->fault_order);block_off(p);}
     if(!p->fault_line)p->fault_line=(uint16_t)line;
     p->fault=1;
     if(p->held){SS_STACK_CALL(a733_mmc_platform_ops.retain, p->ops.retain)(p->cookie);p->held=0;}
@@ -80,9 +93,8 @@ static enum a733_mmc_platform_result fail_at(struct a733_mmc_platform *p,unsigne
 static int timely_until(struct a733_mmc_platform *p,uint64_t deadline)
 {
     uint64_t now;
-    if((p->update&&!UPDATE_ALIVE(p->update))||SS_STACK_CALL(a733_mmc_platform_ops.now_us, p->ops.now_us)(p->cookie,&now)!=1||
+    if(SS_STACK_CALL(a733_mmc_platform_ops.now_us, p->ops.now_us)(p->cookie,&now)!=1||
        !a733_monotonic_advance(now,&p->last_now)){if(!p->fault_why)p->fault_why=3;return 0;}
-    if(now>=p->config.lifetime_deadline_us){if(!p->fault_why)p->fault_why=2;return 0;}
     if(now>=deadline){if(!p->fault_why)p->fault_why=1;return 0;}
     return 1;
 }
@@ -94,9 +106,7 @@ static int timely(struct a733_mmc_platform *p)
  * can reset an in-flight transfer, and it needs fresh caller time. */
 static int attempt_timed_out(const struct a733_mmc_platform *p)
 {
-    return !p->fault && p->fault_why==1 && p->deadline<p->config.lifetime_deadline_us &&
-        p->last_now<p->config.lifetime_deadline_us && p->stage==READY && !p->update &&
-        p->config.sd_profile==SUNXI_MMC_SD_UHS_SDR104;
+    return !p->fault && p->fault_why==1 && p->stage==READY && p->config.sd_profile==SUNXI_MMC_SD_UHS_SDR104;
 }
 static int expire_attempt(struct a733_mmc_platform *p)
 {
@@ -276,10 +286,11 @@ static enum a733_mmc_platform_result attempt_failure(struct a733_mmc_platform *p
 {
     if(!attempt_timed_out(p))return fail(p);
     /* Pin admission takes the same register lock as the core. Check all
-     * providers under the caller lifetime before offering a restart.
+     * providers before offering a restart: a status read, which the expired
+     * attempt's deadline does not bound; the restart brings fresh caller time.
      * The expired attempt remains closed to hardware access. */
     if(p->held){SS_STACK_CALL(a733_mmc_platform_ops.leave, p->ops.leave)(p->cookie);p->held=0;}
-    int r=live_until(p,p->config.lifetime_deadline_us);
+    int r=live_until(p,UINT64_MAX);
     if(!r)return A733_MMC_BUSY;
     return r>0&&expire_attempt(p)?A733_MMC_ERROR:fail(p);
 }
@@ -316,7 +327,7 @@ static int supply_poll(struct a733_mmc_platform *p)
 /* Core callbacks execute only within one admitted, mutex-held poll. Pin and
  * shared-manager methods are never called recursively through these callbacks. */
 static int core_guard(struct a733_mmc_platform *p)
-{return p->core_call&&p->held&&!p->fault&&!atomic_load_explicit(&p->clocks->failed,memory_order_acquire)&&(!p->update||UPDATE_ALIVE(p->update))&&SS_STACK_CALL(a733_mmc_platform_ops.current, p->ops.current)(p->cookie)==1&&timely(p);}
+{return p->core_call&&p->held&&!p->fault&&!atomic_load_explicit(&p->clocks->failed,memory_order_acquire)&&SS_STACK_CALL(a733_mmc_platform_ops.current, p->ops.current)(p->cookie)==1&&timely(p);}
 static int core_read(void *v,uint32_t off,uint32_t *out)
 {struct a733_mmc_platform *p=v;int ok=core_guard(p)&&rd(p,p->base+off,out);if(!ok)core_failure(p);return ok;}
 /* The IDMAC registers take only the values of a DMA read, and only with a
@@ -504,11 +515,7 @@ uint64_t a733_mmc_platform_init_report(struct a733_mmc_platform *p,const struct 
         c->sd_profile==SUNXI_MMC_SD_UHS_SDR104?SS_STACK_BIND(sunxi_mmc_ops.sd_signal, core_sd_signal):NULL,
         c->dma?SS_STACK_BIND(sunxi_mmc_ops.dma_sync, core_dma_sync):NULL},
         p,(uintptr_t)p,c->kind,800000,c->voltage_mask,c->sd_profile,c->dma,c->dma_slots,
-#ifndef SUNXI_MMC_READ_ONLY
-        p->update_snapshot,sizeof p->update_snapshot,
-#else
-        NULL,0,
-#endif
+        NULL,0, /* no PIO write: data writes go only by descriptor DMA (a733_mmc_platform_write_dma) */
         c->write_dma_segment
     };
     if(!sunxi_mmc_init(&p->core,&cfg))return INIT_REFUSAL(A733_MMC_INIT_CORE);
@@ -672,7 +679,7 @@ static enum a733_mmc_platform_result controller(struct a733_mmc_platform *p)
            !(p->core.state==SUNXI_MMC_IDENTIFY&&p->core.tuning))||p->core.last_us<p->core.retry_us)break;
     }
     p->core_call=0;
-    if(!p->fault && p->stage==READY && !p->update && sunxi_mmc_recoverable(&p->core)) {
+    if(!p->fault && p->stage==READY && sunxi_mmc_recoverable(&p->core)) {
         if(timely(p))return A733_MMC_ERROR;
         return attempt_failure(p);
     }
@@ -686,9 +693,9 @@ static int enter_api(struct a733_mmc_platform *p)
     unsigned zero=0;
     return p&&p->initialized&&atomic_compare_exchange_strong_explicit(&p->busy,&zero,1,memory_order_acquire,memory_order_relaxed);
 }
-static enum a733_mmc_platform_result poll_owned(struct a733_mmc_platform *p,struct a733_storage_update *owner)
+enum a733_mmc_platform_result a733_mmc_platform_poll(struct a733_mmc_platform *p)
 {
-    if(!p||!p->initialized||p->update!=owner)return A733_MMC_INVALID;
+    if(!p||!p->initialized)return A733_MMC_INVALID;
     if(!enter_api(p))return A733_MMC_BUSY;
     if(p->fault)return finish(p,fail(p));
     if(SS_STACK_CALL(a733_mmc_platform_ops.current, p->ops.current)(p->cookie)!=1)return finish(p,A733_MMC_INVALID);
@@ -714,19 +721,19 @@ static enum a733_mmc_platform_result poll_owned(struct a733_mmc_platform *p,stru
     return finish(p,result);
 }
 static enum a733_mmc_platform_result command(struct a733_mmc_platform *p,unsigned operation,
-    uint64_t first,uint32_t blocks,void *out,size_t bytes,uint64_t deadline,struct a733_storage_update *owner,
+    uint64_t first,uint32_t blocks,void *out,size_t bytes,uint64_t deadline,
     const struct sunxi_mmc_write_authority *write_authority,uintptr_t write_token)
 {
 #ifdef SUNXI_MMC_READ_ONLY
     (void)write_authority;(void)write_token;
 #endif
-    if(!p||!p->initialized||p->update!=owner||!out||!outside(p,out,bytes)||!deadline||deadline>p->config.lifetime_deadline_us)return A733_MMC_INVALID;
+    if(!p||!p->initialized||!out||!outside(p,out,bytes)||!deadline)return A733_MMC_INVALID;
     if(!enter_api(p))return A733_MMC_BUSY;
     if(p->fault)return finish(p,fail(p));
     if(SS_STACK_CALL(a733_mmc_platform_ops.current, p->ops.current)(p->cookie)!=1||p->stage!=READY||
        (operation==1?p->core.state!=SUNXI_MMC_DONE:p->core.state!=SUNXI_MMC_READY)||
        (p->core.borrowed&&!a733_ranges_disjoint(out,bytes,p->core.borrowed,p->core.borrowed_bytes)))return finish(p,A733_MMC_INVALID);
-    if(operation==0||operation==3||operation==5) {
+    if(operation==0||operation==5) {
         const struct sunxi_mmc_card *c=&p->core.card;
         uint32_t limit=SUNXI_MMC_COMMAND_BLOCKS;
         if(operation==5)limit=sunxi_mmc_dma_write_blocks(p->config.dma_slots,p->config.write_dma_segment);
@@ -746,18 +753,8 @@ static enum a733_mmc_platform_result command(struct a733_mmc_platform *p,unsigne
     r=lock(p);if(r<0)return finish(p,fail(p));if(!r)return finish(p,A733_MMC_BUSY);
     if(!running(p)||!timely(p))return finish(p,fail(p));
     p->core_call=1;
-    if(operation==0||operation==3) {
-        int ok;
-#ifdef SUNXI_MMC_READ_ONLY
-        if(operation==3){p->core_call=0;return finish(p,A733_MMC_INVALID);}
-        ok=sunxi_mmc_read(&p->core,first,blocks,out,bytes,deadline);
-#else
-        if(operation==3) {
-            const struct sunxi_mmc_write_authority authority={owner,a733_storage_update_authorize};
-            ok=owner&&a733_storage_update_owned(owner,p)&&
-                sunxi_mmc_write(&p->core,&owner->request,&authority);
-        }else ok=sunxi_mmc_read(&p->core,first,blocks,out,bytes,deadline);
-#endif
+    if(operation==0) {
+        int ok=sunxi_mmc_read(&p->core,first,blocks,out,bytes,deadline);
         p->core_call=0;
         if(p->fault||p->core.state==SUNXI_MMC_FAULT)return finish(p,fail(p));
         return finish(p,ok?A733_MMC_PENDING:A733_MMC_INVALID);
@@ -787,60 +784,25 @@ static enum a733_mmc_platform_result command(struct a733_mmc_platform *p,unsigne
 }
 enum a733_mmc_platform_result a733_mmc_platform_read(struct a733_mmc_platform *p,
     uint64_t first,uint32_t blocks,uint8_t *buffer,size_t bytes,uint64_t deadline)
-{return command(p,0,first,blocks,buffer,bytes,deadline,NULL,NULL,0);}
+{return command(p,0,first,blocks,buffer,bytes,deadline,NULL,0);}
 enum a733_mmc_platform_result a733_mmc_platform_take(struct a733_mmc_platform *p,
     struct sunxi_mmc_result *out,uint64_t deadline)
-{return command(p,1,0,0,out,sizeof(*out),deadline,NULL,NULL,0);}
+{return command(p,1,0,0,out,sizeof(*out),deadline,NULL,0);}
 enum a733_mmc_platform_result a733_mmc_platform_card(struct a733_mmc_platform *p,
     struct sunxi_mmc_card *out,uint64_t deadline)
-{return command(p,2,0,0,out,sizeof(*out),deadline,NULL,NULL,0);}
+{return command(p,2,0,0,out,sizeof(*out),deadline,NULL,0);}
 
 #ifndef SUNXI_MMC_READ_ONLY
 enum a733_mmc_platform_result a733_mmc_platform_write_dma(struct a733_mmc_platform *p,
     const struct sunxi_mmc_write_authority *authority,uintptr_t token,uint64_t first,uint32_t blocks,
     const uint8_t *source,uint64_t deadline)
-{return command(p,5,first,blocks,(void *)source,(size_t)blocks*512u,deadline,NULL,authority,token);}
+{return command(p,5,first,blocks,(void *)source,(size_t)blocks*512u,deadline,authority,token);}
 #endif
 /* ACMD13: the 64-byte SD Status of the identified card; complete with poll and take as for a read. */
 enum a733_mmc_platform_result a733_mmc_platform_sd_status(struct a733_mmc_platform *p,
     uint8_t *buffer,uint64_t deadline)
-{return command(p,4,0,0,buffer,SUNXI_MMC_SD_STATUS_BYTES,deadline,NULL,NULL,0);}
+{return command(p,4,0,0,buffer,SUNXI_MMC_SD_STATUS_BYTES,deadline,NULL,0);}
 
-enum a733_mmc_platform_result a733_mmc_platform_poll(struct a733_mmc_platform *p)
-{return poll_owned(p,NULL);}
-#ifndef SUNXI_MMC_READ_ONLY
-int a733_mmc_platform_update_bind(struct a733_mmc_platform *p,struct a733_storage_update *u)
-{
-    if(!p||!p->initialized||!u||!outside(p,u,sizeof(*u))||!a733_storage_update_owned(u,p)||!enter_api(p))return 0;
-    int dma_ok=!p->config.dma||(p->config.kind==SUNXI_MMC_SD&&
-        p->config.sd_profile==SUNXI_MMC_SD_HIGH_SPEED4&&!((uintptr_t)u->readback&63u)&&
-        (uint64_t)(uintptr_t)u->readback<=(UINT64_C(1)<<34)-sizeof(u->readback));
-    int ok=!p->update&&dma_ok&&!p->fault&&p->stage==READY&&p->core.state==SUNXI_MMC_READY&&SS_STACK_CALL(a733_mmc_platform_ops.current, p->ops.current)(p->cookie)==1;
-    if(ok)p->update=u;
-    atomic_store_explicit(&p->busy,0,memory_order_release);return ok;
-}
-enum a733_mmc_platform_result a733_mmc_platform_update_poll(struct a733_mmc_platform *p,struct a733_storage_update *u)
-{return u&&a733_storage_update_owned(u,p)?poll_owned(p,u):A733_MMC_INVALID;}
-enum a733_mmc_platform_result a733_mmc_platform_update_io(struct a733_mmc_platform *p,struct a733_storage_update *u,
-    unsigned op,uint64_t first,uint32_t blocks,void *buffer,size_t bytes,uint64_t deadline)
-{
-    if(!u||!a733_storage_update_owned(u,p)||(op!=0&&op!=1&&op!=3))return A733_MMC_INVALID;
-    if(op==0) {
-        uint64_t offset=u->state==A733_STORAGE_READ_START?u->read_blocks:u->written_blocks;
-        if((u->state!=A733_STORAGE_READ_START&&u->state!=A733_STORAGE_VERIFY_START)||
-           buffer!=u->readback||bytes!=u->chunk_bytes||blocks!=bytes/512||
-           first!=u->grant.first+offset||deadline!=u->operation_deadline)return A733_MMC_INVALID;
-    }
-    if(op==1&&(buffer!=&u->result||bytes!=sizeof(u->result)||deadline!=u->operation_deadline||
-       (u->state!=A733_STORAGE_READ_WAIT&&u->state!=A733_STORAGE_WRITE_WAIT&&u->state!=A733_STORAGE_VERIFY_WAIT)))return A733_MMC_INVALID;
-    if(op==3&&(buffer!=u->request.source||bytes!=u->request.bytes||first!=u->request.first_sector||
-       blocks!=u->request.blocks||deadline!=u->request.deadline_us))return A733_MMC_INVALID;
-    return command(p,op,first,blocks,buffer,bytes,deadline,u,NULL,0);
-}
-void a733_mmc_platform_update_retain(struct a733_mmc_platform *p,struct a733_storage_update *u)
-{if(p&&p->update==u&&enter_api(p))finish(p,fail(p));}
-
-#endif
 int a733_mmc_platform_storage(struct a733_mmc_platform *p,const void *v,size_t n)
 {return p&&p->initialized&&outside(p,v,n);}
 
@@ -848,7 +810,14 @@ enum a733_mmc_platform_result a733_mmc_platform_retain(struct a733_mmc_platform 
 {
     if(!p||!p->initialized)return A733_MMC_INVALID;
     if(!enter_api(p))return A733_MMC_BUSY;
-    if(p->update||SS_STACK_CALL(a733_mmc_platform_ops.current, p->ops.current)(p->cookie)!=1)return finish(p,A733_MMC_INVALID);
+    if(SS_STACK_CALL(a733_mmc_platform_ops.current, p->ops.current)(p->cookie)!=1)return finish(p,A733_MMC_INVALID);
+    /* An open that has reached card identification finishes before the controller is reset (composition item 3): the
+     * card cannot be left mid-identification, which has no clean close. While the core is still identifying and the
+     * open's deadline has not passed, this answers BUSY and changes nothing; the owner polls the open to its end,
+     * READY or its own failure, and retains then. Past the deadline the open has failed and the retain goes ahead, so
+     * the wait is bounded by the open's deadline. A fault inside the platform during identification has already
+     * ended it. */
+    if(!p->fault&&p->stage==IDENTIFY&&p->core.state!=SUNXI_MMC_FAULT&&timely(p))return finish(p,A733_MMC_BUSY);
     (void)fail(p);
     enum a733_mmc_platform_result r=
         ((p->clock.id&&!p->clock_retained)||(p->rail.id&&!p->rail_retained))?
@@ -873,14 +842,14 @@ int a733_mmc_platform_irq(struct a733_mmc_platform *p,int enable)
     /* Leaving interrupt mode is always allowed: a failed transfer (a core in FAULT, a borrowed buffer) must be able to give the mode up before its restart, which
      * refuses while the mode is on (the third write session on 3-3 stopped there: its owner could not clear the mode with the core faulted). */
     if(p&&p->initialized&&!enable){p->irq_mode=0;return 1;}
-    if(!p||!p->initialized||p->update||p->config.kind!=SUNXI_MMC_SD||p->stage!=READY||p->fault||
+    if(!p||!p->initialized||p->config.kind!=SUNXI_MMC_SD||p->stage!=READY||p->fault||
        p->core.state!=SUNXI_MMC_READY||p->core.borrowed||SS_STACK_CALL(a733_mmc_platform_ops.current, p->ops.current)(p->cookie)!=1)return 0;
     p->irq_mode=enable?1u:0u;return 1;
 }
 enum a733_mmc_platform_result a733_mmc_platform_restart(struct a733_mmc_platform *p,uint64_t deadline,unsigned ceiling,enum sunxi_mmc_mode_reason why)
 {
-    if(!p||!p->initialized||p->update||p->config.kind!=SUNXI_MMC_SD||p->config.sd_profile!=SUNXI_MMC_SD_UHS_SDR104||!deadline||
-       deadline>p->config.lifetime_deadline_us)return A733_MMC_INVALID;
+    if(!p||!p->initialized||p->config.kind!=SUNXI_MMC_SD||p->config.sd_profile!=SUNXI_MMC_SD_UHS_SDR104||!deadline)
+        return A733_MMC_INVALID;
     if(!enter_api(p))return A733_MMC_BUSY;
     if(p->fault)return finish(p,fail(p));
     if(p->irq_mode||SS_STACK_CALL(a733_mmc_platform_ops.current, p->ops.current)(p->cookie)!=1||p->stage!=READY||p->signal==1||p->signal==3||(p->core.borrowed&&p->core.state!=SUNXI_MMC_FAULT)||
@@ -920,9 +889,9 @@ static int close_ready(const struct a733_mmc_platform *p)
 }
 enum a733_mmc_platform_result a733_mmc_platform_close(struct a733_mmc_platform *p,uint64_t deadline)
 {
-    if(!p||!p->initialized||p->update||p->config.kind!=SUNXI_MMC_SD||
-       (p->config.sd_profile!=SUNXI_MMC_SD_HIGH_SPEED4&&p->config.sd_profile!=SUNXI_MMC_SD_UHS_SDR104)||!deadline||
-       deadline>p->config.lifetime_deadline_us)return A733_MMC_INVALID;
+    if(!p||!p->initialized||p->config.kind!=SUNXI_MMC_SD||
+       (p->config.sd_profile!=SUNXI_MMC_SD_HIGH_SPEED4&&p->config.sd_profile!=SUNXI_MMC_SD_UHS_SDR104)||!deadline)
+        return A733_MMC_INVALID;
     if(!enter_api(p))return A733_MMC_BUSY;
     if(p->fault)return finish(p,fail(p));
     if(p->irq_mode)return finish(p,A733_MMC_INVALID);          /* the owner masks the interrupt and clears irq mode first */

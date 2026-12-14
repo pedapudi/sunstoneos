@@ -48,14 +48,14 @@ static int update(struct a733_usb2_platform *p,uintptr_t a,uint32_t clear,uint32
 static int wait_after(struct a733_usb2_platform *p,uint64_t delay)
 {
     uint64_t now;
-    if(SS_STACK_CALL(a733_usb2_platform.now, p->ops.now)(p->cookie,&now)!=1||now<p->last_now||now>=p->config.deadline||delay>=p->config.deadline-now-1)return 0;
+    if(SS_STACK_CALL(a733_usb2_platform.now, p->ops.now)(p->cookie,&now)!=1||now<p->last_now||delay>=A733_USB2_NO_DEADLINE-now-1)return 0;
     /* Preserve the hold after the floor-us sample, including its fraction. */
     p->last_now=now;p->ss_wait=now+delay+1;return 1;
 }
 int a733_usb3_phy_poll(struct a733_usb2_platform *p)
 {
     uint64_t now;uint32_t v;
-    if(!p||p->ss_failed||SS_STACK_CALL(a733_usb2_platform.now, p->ops.now)(p->cookie,&now)!=1||!a733_deadline_admit(now,&p->last_now,p->config.deadline))return -1;
+    if(!p||p->ss_failed||SS_STACK_CALL(a733_usb2_platform.now, p->ops.now)(p->cookie,&now)!=1||!a733_monotonic_advance(now,&p->last_now))return -1;
     if(now<p->ss_wait)return 0;
     switch(p->ss_phase){
     case 0:

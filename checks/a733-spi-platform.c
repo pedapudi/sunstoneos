@@ -136,10 +136,10 @@ static void working(void)
         if(route==A733_SPI3_PE) {
             uint8_t rx[4]={0};struct a733_spi_transfer t={A733_SPI_READ,0,rx,0,4,0,0,0};
             assert(a733_spi_platform_submit(&f.platform,&t,100000)==A733_SPI_PLATFORM_PENDING);
-            /* Each transfer poll revalidates the parent once, inside admission. */
+            /* A running transfer is polled without revalidating the parent. */
             enum a733_spi_platform_result r=A733_SPI_PLATFORM_PENDING;
             for(unsigned i=0;i<100&&r==A733_SPI_PLATFORM_PENDING;i++) {
-                f.osc_reads=0;r=a733_spi_platform_poll(&f.platform,8);assert(f.osc_reads==1);
+                f.osc_reads=0;r=a733_spi_platform_poll(&f.platform,8);assert(!f.osc_reads);
             }
             assert(r==A733_SPI_PLATFORM_COMPLETE);
             assert(f.transactions==1&&rx[0]==1&&rx[3]==4);
@@ -207,7 +207,7 @@ static void uncertain(void)
 {
     struct fixture f;init(&f,A733_SPI3_PE);f.fail_write=f.platform.spi.plan.clock;
     assert(advance(&f,A733_SPI_PLATFORM_RETAINED)==A733_SPI_PLATFORM_RETAINED);
-    assert(f.platform.clock.id&&!f.platform.pin_lease.id&&f.poisoned&&f.locked&&f.clocks.failed);
+    assert(f.platform.clock.id&&!f.platform.pin_lease.id&&f.poisoned&&f.locked&&!f.clocks.failed);
     uint64_t before=f.time;assert(a733_spi_platform_poll(&f.platform,8)==A733_SPI_PLATFORM_RETAINED);
     assert(f.time==before);
     struct a733_spi_route_plan route;
@@ -265,4 +265,29 @@ static void modes(void)
     init(&f,A733_SPI3_PE);assert(advance(&f,A733_SPI_PLATFORM_READY)==A733_SPI_PLATFORM_READY);
     assert(a733_spi_platform_submit(&f.platform,&w,100000)==A733_SPI_PLATFORM_INVALID&&!f.platform.fault);
 }
-int main(void){working();ownership();pin_conflict();bad_cs_readback();uncertain();modes();puts("SPI real clock/pin/core composition, lane/DMA admission, retained faults and restoration passed");return 0;}
+/* Model case of a contained fault (a733_fault_block.h): a fault after READY asserts the controller's own reset and gates
+ * its bus and module clocks, keeps every other bit of both words and the parent registers, and takes the next fault
+ * number once. A lock it cannot have in time leaves the record UNKNOWN. */
+static void contained(void)
+{
+    struct fixture f;init(&f,A733_SPI3_PE);assert(advance(&f,A733_SPI_PLATFORM_READY)==A733_SPI_PLATFORM_READY);
+    uintptr_t bus=f.platform.spi.plan.reset,module=f.platform.spi.plan.clock;
+    uint32_t word=*cell(&f,module),osc=*cell(&f,0x07090160),ref=*cell(&f,0x02002000);
+    assert((*cell(&f,bus)&0x10001)==0x10001&&(word&0x80000000u));
+    uint32_t order=atomic_load(&a733_fault_order_counter);
+    uint8_t rx[4];struct a733_spi_transfer t={A733_SPI_READ,0,rx,0,4,0,0,0};
+    unsigned intid=f.platform.spi.plan.intid;
+    *cell(&f,0x03400100+4*(intid/32))|=1u<<(intid%32); /* the interrupt found enabled: a fault under the lock */
+    assert(a733_spi_platform_submit(&f.platform,&t,100000)==A733_SPI_PLATFORM_RETAINED);
+    assert(*cell(&f,bus)==0x20000000&&*cell(&f,module)==(word&~0x80000000u));
+    assert(*cell(&f,0x07090160)==osc&&*cell(&f,0x02002000)==ref);
+    assert(f.platform.block==A733_FAULT_BLOCK_OFF&&f.platform.fault_order==order+1);
+    assert(a733_clock_token_status(&f.clocks,&f.platform.clock)!=A733_CLOCK_OK);
+    assert(a733_spi_platform_poll(&f.platform,8)==A733_SPI_PLATFORM_RETAINED&&f.platform.fault_order==order+1);
+    init(&f,A733_SPI3_PE);assert(advance(&f,A733_SPI_PLATFORM_READY)==A733_SPI_PLATFORM_READY);
+    /* Another holder keeps the register lock; the fault is a clock claim found gone, outside the lock. */
+    f.poisoned=1;assert(a733_clock_retain(&f.clocks,&f.platform.clock)==A733_CLOCK_OK);
+    assert(a733_spi_platform_submit(&f.platform,&t,100000)==A733_SPI_PLATFORM_RETAINED);
+    assert(f.platform.block==A733_FAULT_BLOCK_UNKNOWN&&(*cell(&f,bus)&0x10001)==0x10001);
+}
+int main(void){working();ownership();pin_conflict();bad_cs_readback();uncertain();modes();contained();puts("SPI real clock/pin/core composition, lane/DMA admission, retained faults, contained faults and restoration passed");return 0;}

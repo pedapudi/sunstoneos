@@ -147,7 +147,6 @@ def run_case(image, fields, enums, name, verified=None, answer=None, deadline=T0
     put(domains + L['a733_power_domains']['pmic'], pmic, 8)
     put(domains + L['a733_power_domains']['config'] + L['a733_power_service_config']['tick_us'], TICK_US)
     put(pmic + L['a733_pmic']['pmic_bus_ops'], PMIC_NOW, 8)     # its first member, now
-    put(pmic + L['a733_pmic']['config'] + L['a733_pmic_config']['startup_deadline'], NO_DEADLINE_US, 8)
     if verified == 0:
         put(authority, DCDC2_VERIFIED)
     # The leases the start entry and an earlier open left held, the domain-1 row that the start entry registered, and

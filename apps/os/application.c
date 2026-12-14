@@ -485,7 +485,7 @@ void os_application_host_observed(int ready)
 
     if(!ready)return;
     int live=board.host.core.ops.live?SS_STACK_CALL(a733_xhci.live, board.host.core.ops.live)(board.host.core.context,
-        board.host.core.generation,board.host.platform.config.lifetime_deadline):-1;
+        board.host.core.generation,A733_USB2_NO_DEADLINE):-1;
     if(live<0){atomic_store_explicit(&observed_until,0,memory_order_release);os_wake(main_task);return;}
     if(!live)return;
     attachment=board.host.platform.attachment;

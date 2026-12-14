@@ -120,7 +120,6 @@ static void *reader(void *unused)
 static void test(void *unused)
 {
     (void)unused;
-    board.host.platform.config.lifetime_deadline=20000;
     uint8_t sector[512];
     /* With no mass-storage device attached the read answers at once and posts nothing; the call opened the host. */
     assert(ss_storage_read(7,sector)==SS_USB_NO_DEVICE&&!atomic_load(&owner_notifications)&&atomic_load(&host_opens)==1);

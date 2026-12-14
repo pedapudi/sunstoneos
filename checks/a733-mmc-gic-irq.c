@@ -95,7 +95,7 @@ int main(int argc, char **argv)
     r = A733_MMC_PENDING;
     for (unsigned i = 0; i < 2000 && r != A733_MMC_READY && r != A733_MMC_RETAINED; ++i) r = step();
     assert(r == A733_MMC_RETAINED && pending_clears == 2 && !m.card.command_count);
-    assert(m.platform.stage != 0 && a733_clock_token_status(&m.power.clocks, &m.platform.clock) == A733_CLOCK_FAULT);
+    assert(m.platform.stage != 0 && a733_clock_token_status(&m.power.clocks, &m.platform.clock) == A733_CLOCK_INVALID);
     /* The platform's fault retains its own clock token only: the registry is not failed and another owner (the thermal service's scope) keeps working. */
     assert(!atomic_load(&m.power.clocks.failed));
     struct a733_clock_token ths;

@@ -16,7 +16,7 @@ def main():
     spec = importlib.util.spec_from_file_location('extract', ROOT / 'checks/os-quiesce-dma.py')
     extract = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(extract)
-    source = (ROOT / 'platform/a733/dma_pool_session.c').read_text()
+    source = (ROOT / 'platform/a733/a733_dma_pool.c').read_text()
     body = extract.function(source, 'bootstrap')
     prelude = r'''
 #include <assert.h>
@@ -30,19 +30,18 @@ def main():
 enum a733_dma_platform_result { A733_DMA_PLATFORM_PENDING,A733_DMA_PLATFORM_READY,A733_DMA_PLATFORM_RETAINED };
 enum dma_service_result { DMA_SERVICE_OK,DMA_SERVICE_BUSY };
 enum { A733_DMA_POOL_WAITING,A733_DMA_POOL_READY,A733_DMA_POOL_FAILED };
-struct a733_dma_pool_session {
-    struct { atomic_uint_fast64_t return_deadline;void *clock;struct { unsigned stage; } platform;
+struct a733_dma_pool {
+    struct { void *clock;struct { unsigned stage; } platform;
         struct { struct { uint64_t deadline_us; } allowed; } handoff; } startup;
     unsigned service;
     atomic_uint state,retire_requested,retired;
 };
-static struct a733_dma_pool_session pool,*instance=&pool;
+static struct a733_dma_pool pool,*instance=&pool;
 static uint64_t time_us;
 static unsigned clock_token;
 static unsigned selected,registered,waits,polls,stops,notifications,suspended;
 static jmp_buf ending;
-static int parent(struct a733_dma_pool_session *s){return s==instance;}
-static _Noreturn void fail(struct a733_dma_pool_session *s){assert(s==instance);longjmp(ending,2);}
+static _Noreturn void fail(struct a733_dma_pool *s){assert(s==instance);longjmp(ending,2);}
 static int a733_counter_clock_now(void *clock,uint64_t *out){assert(clock==&clock_token);*out=time_us;return 1;}
 static enum a733_dma_platform_result a733_dma_startup_poll(void *p){
     assert(p==&pool.startup);++polls;
@@ -74,7 +73,7 @@ static void vTaskDelay(unsigned ticks){(void)ticks;assert(0);}
     cases = r'''
 int main(void){
     for(selected=0;selected<2;++selected){
-        pool=(struct a733_dma_pool_session){0};time_us=0;
+        pool=(struct a733_dma_pool){0};time_us=0;
         pool.startup.clock=&clock_token;
         registered=waits=polls=stops=notifications=suspended=0;
         pool.startup.handoff.allowed.deadline_us=selected?10:100000;

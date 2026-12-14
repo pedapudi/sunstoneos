@@ -3,6 +3,7 @@
 #define SUNSTONE_A733_TYPEC_NATIVE_H
 #include "a733_typec.h"
 #include "a733_pmic.h"
+#include "a733_fault_block.h"
 struct a733_platform_locks;
 struct sunstone_usb_port;
 struct a733_typec_native_config {
@@ -41,6 +42,9 @@ struct a733_typec_native {
      * stop input, 5 a pin access, 6 the command deadline. */
     unsigned stop_reason;
     unsigned power_retry; /* The last power poll found a lease registry or the pin lock BUSY: poll again at once. */
+    unsigned opened; /* stage 8 has opened S_TWI1's gate and reset */
+    uint32_t fault_order; /* a733_fault_order.h: taken at the provider task's first fault */
+    enum a733_fault_block block; /* what that fault did to S_TWI1's own gate and reset */
 };
 /* One fixed TYPEC24 boot owner; zero private storage once before scheduling.
  * Physical qualification includes exact SY6280 population, source capacity,

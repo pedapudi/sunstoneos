@@ -29,8 +29,8 @@ int os_cpu_return_entry_guard(const struct a733_cpu_clock *c,
      * there) says busy, which is a pass to try again, not a refusal. */
     const int thermal=os_cpu_return_thermal_ready();
     if(thermal==2&&p->initialized){
-        /* Bounded: a registry that stays busy for 100 ms is a fault, and the session deadline ends the guard in any case
-         * (the thermal task stops being the owner once the board is no longer live). */
+        /* Bounded: a registry that stays busy for 100 ms is a fault, and the guard ends in any case once the board is
+         * no longer live (the thermal task then stops being the owner). */
         if(!os_cpu_return_entry_busy_since)os_cpu_return_entry_busy_since=now?now:1;
         if(now-os_cpu_return_entry_busy_since<=OS_BUSY_LIMIT_US)return 0;
         return REFUSE(0x7ff);
@@ -41,9 +41,9 @@ int os_cpu_return_entry_guard(const struct a733_cpu_clock *c,
     /* The PMIC inspection's DCDC5/DCDC3 readings, in 10 mV units to 1540 mV. */
     if(c->rail_uv[0]!=800000||c->rail_uv[1]!=800000)
         return REFUSE((c->rail_uv[0]/10000u&0x3ff)<<10|(c->rail_uv[1]/10000u&0x3ff));
-    if(c->config.grant.clusters!=3||c->config.grant.max_mhz[0]!=1794||
-       c->config.grant.max_mhz[1]!=2002)
-        return REFUSE(c->config.grant.clusters);
+    if(!c->report.binned||a733_cpu_clock_top(A733_CPU_LITTLE,c->report.bin)!=1794||
+       a733_cpu_clock_top(A733_CPU_BIG,c->report.bin)!=2002)
+        return REFUSE(c->report.binned);
     /* Missing first samples are pending. A bad/stale/non-NORMAL set refuses
      * admission; the ordinary terminal failure policy retains the board. */
     if(a733_thermal_policy_seen(p)!=31)return 0;

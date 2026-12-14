@@ -342,7 +342,7 @@ def main():
     # Compile real startup callers and direct/transitive reservation consumers once.
     closure = ['platform/a733/gpu_reserved.c',
                'platform/a733/gpu_compute_reserved.c', 'platform/a733/npu_reserved.c',
-               'drivers/crypto/a733_ce_native.c', 'drivers/crypto/a733_ce_session.c',
+               'drivers/crypto/a733_ce_native.c', 'drivers/crypto/a733_ce_engine.c',
                'drivers/crypto/a733_ce_entropy.c', 'drivers/crypto/a733_ce_hash.c',
                'drivers/crypto/a733_ce_cipher.c']
     for i, source in enumerate(closure):

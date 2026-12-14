@@ -88,18 +88,21 @@ makes one acquire load of the power-authority state word described in
 faults. A set fault bit retains the provider before any further access. The
 provider holds its S_TWI0 lease and the request's borrow until reap, so only a
 fault can invalidate them between phases. After each completed phase's
-register accesses the provider reads the time once and checks the request
-deadline; a register access makes no time read. A wait that finds its flag or
-status not yet set ends the poll without a time read, because the time read
-before it is at most two reads old and the next poll reads the time before
-any access. A deadline that passes during the transfer is therefore followed
-by at most three accesses before the provider retains the request. Admission
-checks the deadline once after its eight reads at most, so a deadline that
-passes during admission retains the request in the admitting poll, before
-any transfer write; startup checks once after its 24 reads at most. A `CNTR` write, including the one that sends
-the selector byte of a selector write, can start after the deadline has passed
-within its phase; the request is then retained, as after any fault that follows
-the data byte.
+register accesses the provider reads the time once; a register access makes no
+time read. A wait that finds its flag or status not yet set ends the poll
+without a time read, because the time read before it is at most two reads old
+and the next poll reads the time before any access. That wait is a fault only
+when it is still unfinished `A733_PMIC_PHASE_STALL_US` (35 ms, SMBus's
+tTIMEOUT,MAX) after the write that started the phase: only a poll that reads
+the bus and finds it stuck is evidence of a stuck bus, and a poll that comes
+late because the provider task was not scheduled is not.
+
+The request deadline is the client's own limit. Admission checks it once after
+its eight reads at most: a request whose deadline has passed by then expires
+with nothing written and the bus free. An admitted request runs to its end;
+a deadline that passes during the transfer makes the client late, which the
+client handles, and does not fail the provider for its other clients. Startup
+checks its own deadline once after its 24 reads at most.
 
 Each request is admitted once. Admission queries the clock registry for the
 provider's S_TWI0 lease and the ledger for the request's borrow, rereads the
@@ -109,7 +112,7 @@ autonomous engines, DMA and interrupt state: only the provider could change
 them while it holds S_TWI0, and the native adapter cannot write any of them.
 After each STOP the provider waits for the control register's `M_STP` bit to
 clear and then for the status register to read `0xf8`; each "not yet" is
-pending until the request deadline. The bootloader's `twi_stop()`
+pending until `A733_PMIC_PHASE_STALL_US` after the STOP write. The bootloader's `twi_stop()`
 (`drivers/i2c/sunxi_i2c.c` lines 469–483) waits for `0xf8` alone; the provider
 adds the `M_STP` wait. Once `M_STP` clears, the control register
 must read `0x40`: the STOP write `0x58` cleared `INT_FLAG`, `M_STA` cleared
@@ -119,7 +122,7 @@ other value is an error state and retains the request. The line-control check
 (`+0x20`) runs at admission and after a request's final STOP, where a mismatch
 retains the request. The bootloader reads line control only before a clock
 change and in its bus-recovery pulses. A line that another master holds after
-an intermediate STOP stops the next START, whose wait the request deadline
+an intermediate STOP stops the next START, whose wait `A733_PMIC_PHASE_STALL_US`
 bounds.
 
 A software model of bus timing has no retained check. Its clock advances 1 microsecond for each time read, and each
@@ -168,7 +171,7 @@ immutable provider lifetime and makes one acquire load of the state word, so
 it never returns BUSY. A fault it sees is latched by the provider task's next
 poll.
 
-The provider checks its deadline once per bus phase. The native adapter
+The provider reads the time once per completed bus phase. The native adapter
 answers those time reads from the architectural counter
 (`ISB; MRS CNTPCT_EL0`) divided by the ticks per microsecond, which gives the
 same microseconds as `a733_counter_clock_now` without its global ticket lock

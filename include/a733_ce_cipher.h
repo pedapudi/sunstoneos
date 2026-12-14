@@ -1,6 +1,6 @@
 #ifndef SUNSTONE_A733_CE_CIPHER_H
 #define SUNSTONE_A733_CE_CIPHER_H
-#include "a733_ce_session.h"
+#include "a733_ce_engine.h"
 #define A733_CE_CIPHER_MAX_BYTES 2048u
 #define A733_CE_GCM_AAD_MAX 512u
 #define A733_CE_GCM_IV_MAX 64u
@@ -20,7 +20,7 @@ struct a733_ce_cipher_params {
 };
 struct a733_ce_cipher {
     uintptr_t self;
-    struct a733_ce_session *engine,*bound_engine;
+    struct a733_ce_engine *engine,*bound_engine;
     atomic_uint busy;
     uint64_t generation,next_generation,session_generation,deadline,last_now;
     size_t bytes,completed,inflight,length,aad_bytes,tag_bytes,key_bytes,iv_bytes;
@@ -32,14 +32,14 @@ struct a733_ce_cipher {
     uint8_t input[A733_CE_CIPHER_MAX_BYTES+16],output[A733_CE_CIPHER_MAX_BYTES+16];
 };
 /* Zero once and bind the actual retained session with AES capability. Native
- * construction uses a733_ce_session_native_init and an appropriate profile.
+ * construction uses a733_ce_engine_native_init and an appropriate profile.
  * SHA, entropy and cipher clients share this exact engine, page and token.
  * All calls hold the existing pool service lock. The request owns the client
  * slot until complete output publication; other clients return BUSY.
  * Native admission covers the complete page, actual clocks/security/IRQ access,
  * remote exclusion, independent prior drain and recovery. AES-only requires no
  * TRNG health assertion. Physical AES output remains unqualified until tested. */
-int a733_ce_cipher_bind(struct a733_ce_cipher *,struct a733_ce_session *);
+int a733_ce_cipher_bind(struct a733_ce_cipher *,struct a733_ce_engine *);
 /* AES-128 ECB: a733_ce_cipher_start with a 16-byte key and no IV.
  * Encrypt with decrypt=0 or decrypt with decrypt=1.
  * Accept 16..2048 bytes in complete 16-byte blocks; copy key/input before return.

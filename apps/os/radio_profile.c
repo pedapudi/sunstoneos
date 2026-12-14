@@ -29,7 +29,7 @@ int os_radio_profile_runtime(struct board_radio_profile *out,const struct board_
     const struct os_boot *boot=os_boot();
     *out=*raw;out->version=BOARD_RADIO_PROFILE_SCAN_VERSION;
     out->platform.owner=OS_RADIO_PLATFORM_OWNER;out->session_owner=OS_RADIO_SESSION_OWNER;
-    out->platform.handoff=out->ce.handoff=boot->generation;
+    out->platform.handoff=boot->generation;
     out->platform.topology.identity=A733_BOARD_TOPOLOGY;
     memcpy(out->platform.fabric,fabric,sizeof(fabric));memcpy(out->platform.fabric_hz,fabric_hz,sizeof(fabric_hz));
     memcpy(out->ce.fabric,fabric,sizeof(fabric));memcpy(out->ce.fabric_hz,fabric_hz,sizeof(fabric_hz));
@@ -39,7 +39,7 @@ int os_radio_profile_runtime(struct board_radio_profile *out,const struct board_
     unsigned evidence=0;
     for(unsigned i=0;i<sizeof(out->platform_evidence);++i)evidence|=out->platform_evidence[i];
     if(!evidence)memcpy(out->platform_evidence,&boot->generation,sizeof(boot->generation));
-    out->platform.deadline_us=out->ce.deadline_us=out->bootstrap_deadline_us=now_us+OS_RADIO_BOOTSTRAP_US;
-    out->platform.lifetime_deadline_us=out->client_deadline_us=out->startup_deadline_us=OS_NO_DEADLINE_US;
+    out->platform.deadline_us=out->bootstrap_deadline_us=now_us+OS_RADIO_BOOTSTRAP_US;
+    out->client_deadline_us=out->startup_deadline_us=OS_NO_DEADLINE_US;
     return 1;
 }

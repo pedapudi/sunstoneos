@@ -253,17 +253,17 @@ static int intact(struct a733_pcie_function *f)
         if(f->bars[i].bytes&&!equal(f,CFG+0x10+4*i,4,UINT32_MAX,f->bars[i].base|f->bars[i].flags))return 0;
     return equal(f,CFG+4,2,0xffff,command(f,f->master));
 }
-enum a733_pcie_result a733_pcie_function_poll(struct a733_pcie_function *f)
+enum a733_pcie_result a733_pcie_function_poll(struct a733_pcie_function *f,uint64_t deadline)
 {
     if(!f||f->self!=f||f->locked)return A733_PCIE_INVALID;
     if(f->failed)return A733_PCIE_RETAINED;
     if(f->stage==STOPPED)return A733_PCIE_STOPPED;
     struct a733_pcie *p=f->port;uint64_t now;
-    if(p->ops.current(p->cookie)!=1||p->ops.now(p->cookie,&now)!=1||now>=p->config.lifetime_deadline){
+    if(p->ops.current(p->cookie)!=1||p->ops.now(p->cookie,&now)!=1){
         fault(f);return A733_PCIE_RETAINED;
     }
     if(f->stage==CLAIM){
-        enum a733_pcie_result r=a733_pcie_function_claim(p,f);
+        enum a733_pcie_result r=a733_pcie_function_claim(p,f,deadline);
         if(r==A733_PCIE_READY)f->stage=SCAN;
         else if(r!=A733_PCIE_BUSY&&r!=A733_PCIE_PENDING)fault(f);
         return f->failed?A733_PCIE_RETAINED:A733_PCIE_PENDING;
@@ -276,7 +276,7 @@ enum a733_pcie_result a733_pcie_function_poll(struct a733_pcie_function *f)
     }
     if(f->stage==SUSPENDED)return A733_PCIE_PENDING;
     if((f->stage==SUSPEND_WAIT||f->stage==RESUME_WAIT)&&now<f->wait_until)return A733_PCIE_PENDING;
-    enum a733_pcie_result r=a733_pcie_function_lock(p,f,p->config.lifetime_deadline);
+    enum a733_pcie_result r=a733_pcie_function_lock(p,f,deadline);
     if(r!=A733_PCIE_READY){
         if(r!=A733_PCIE_BUSY&&r!=A733_PCIE_PENDING)fault(f);
         return f->failed?A733_PCIE_RETAINED:r;

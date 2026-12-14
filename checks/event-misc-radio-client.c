@@ -40,7 +40,7 @@ static void test(void *unused)
 {
     (void)unused;client=xTaskGetCurrentTaskHandle();
     radio.constructed=1;radio.config.scan_only=1;radio.config.network.clients[0]=client;
-    radio.platform.config.lifetime_deadline_us=6000000;
+    
     /* A full station has no client exchange. */
     radio.config.scan_only=0;assert(board_radio_client_wait(&radio)==-1&&!waits);radio.config.scan_only=1;
     /* Idle: no address stage. The client sleeps through 1 s until the notification at 2 s. */

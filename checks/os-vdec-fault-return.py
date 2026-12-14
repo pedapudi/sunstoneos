@@ -48,8 +48,8 @@ One case runs a decode, from an OPEN service whose decoder is started as after t
 One more case starts from a CLOSED service whose open the application has requested, with the CCU at the port 3-3 FEL
 words and the published nonsecure boot ROM mapped:
 - row-wait: the open runs its read-only entry hold and requests domain 2, which the owner never answers. Before
-  supply verification ends, the service waits on the supply budget (A733_POWER_SUPPLY_SETTLE_US +
-  A733_POWER_SUPPLY_BUDGET_US + one tick, anchored at the PMIC startup deadline or now); once DCDC2 is verified,
+  supply verification ends, the service waits until the open's own deadline (the PMIC startup has no deadline of
+  its own, so a733_power_supply_deadline gives no earlier bound); once DCDC2 is verified,
   on the PCK600 bound plus two ticks. Past that bound the open is refused with step VD_STEP_ROW_TIMEOUT: the service
   ends CLOSED with no register written and no close, and the binding drops the open's deadline so that a reopen runs.
 - row-wait-deadline: the same open, but the caller's open deadline passes during the supply wait, so the binding
@@ -104,7 +104,7 @@ ROM_SHA256 = '95be69c916846a8259578565f3193a6b9ab0625294d5374f3dc6c2f667fc6169'
 # The port 3-3 FEL words (checks/a733-video-cold.c): decoder in reset and gated, PLL_VE0 disabled.
 FEL = {0x220: 0x41305a00, 0x22c: 0x30000000, 0x580: 0x80000000, 0x588: 0x80000000, 0x5c0: 0x110103ff,
        0x5e0: 0xf1055803, 0x5e4: 0x4, 0x1b10: 0x00020000, 0x1918: 0x00030003, 0x1998: 0x00030000}
-SETTLE_US, BUDGET_US, PCK_BOUND_US, TICK_US = 5160, 100000, 10000, 1000
+PCK_BOUND_US, TICK_US = 10000, 1000
 OPEN_ALLOWANCE_US = 850_000  # Deadline submitted by the modeled caller.
 DCDC2_VERIFIED = 1 << 2
 BOUND_US, PASS_US = 3_000_000, 10_000
@@ -765,7 +765,6 @@ def row_wait_case(uc, image, layout, enums, state, put, get, ret, task_call, ccu
     # The owner's configured tick, as apps/os/main.c sets it (1000000 / configTICK_RATE_HZ): the row deadlines read it.
     put(domains + L['a733_power_domains']['config'] + L['a733_power_service_config']['tick_us'], TICK_US)
     put(pmic + L['a733_pmic']['pmic_bus_ops'], PMIC_NOW, 8)  # its first member, now
-    put(pmic + L['a733_pmic']['config'] + L['a733_pmic_config']['startup_deadline'], 0, 8)  # the provider started
     authority = shared + L['a733_native_usb']['rails'] + L['a733_rail_leases']['authority']
     put(vd + layout['job_deadline'], state['time'] + OPEN_ALLOWANCE_US, 8)
     put(vd + layout['op'], enums['OPEN_OP']); put(vd + layout['request'], enums['POSTED'])
@@ -783,7 +782,7 @@ def row_wait_case(uc, image, layout, enums, state, put, get, ret, task_call, ccu
     state['slice_done'] = False
     task_call()
     target, at = state['waits'][-1]
-    rows.append(target - at)                                   # before verification: the supply budget
+    rows.append(target - at)                                   # before verification: the open's deadline
     if at_deadline:
         state['time'] += OPEN_ALLOWANCE_US + TICK_US
         resume()                                               # past the open's deadline: refused, then the idle block
@@ -792,10 +791,10 @@ def row_wait_case(uc, image, layout, enums, state, put, get, ret, task_call, ccu
         resume()                                               # verified: the PCK600 bound
         state['time'] += PCK_BOUND_US + 2 * TICK_US
         resume()                                               # past it: refused, then the idle block
-    supply, verified = SETTLE_US + BUDGET_US + TICK_US, PCK_BOUND_US + 2 * TICK_US
+    supply, verified = OPEN_ALLOWANCE_US, PCK_BOUND_US + 2 * TICK_US
     problems = []
     if not supply - 100 <= rows[0] <= supply:
-        problems.append(f'before verification the wait must be the supply budget, {supply} us: {rows[0]} us')
+        problems.append(f'before verification the wait must end at the open deadline, {supply} us: {rows[0]} us')
     if not at_deadline and not verified - 100 <= rows[1] <= verified:
         problems.append(f'after verification the wait must be the PCK600 bound plus two ticks, {verified} us: {rows[1]} us')
     if get(vd + layout['request']) != enums['DONE'] or get(vd + layout['result']) != 0xffffffff:

@@ -9,6 +9,7 @@
 #include "a733_mapping_check.h"
 #include "a733_mmio.h"
 #include "a733_range.h"
+#include "a733_fault_order.h"
 #include "a733_task_context.h"
 #include "task.h"
 #include <stdatomic.h>
@@ -37,10 +38,43 @@ static int now(void *v,uint64_t *out)
 static int timely(struct a733_hdmi_native *n)
 {uint64_t t;return now(n,&t)&&t<n->deadline&&
     !atomic_load_explicit(&n->config.clocks->failed,memory_order_acquire);}
+static int mapped(uintptr_t a);
+/* The register mutex for the fault path: long enough to outlast another holder's bounded CCU section (the longest
+ * known, a display PLL programme with its lock reads, is well under a millisecond; not measured here), short enough
+ * that a lost mutex leaves the fault recorded instead of stalling the task. */
+#define FAULT_LOCK_US 10000u
+/* A fault ends with VO1 (HDMI, its PHY and TOP PLL, both TV paths) in reset and gated: the reverse of CCU_PREPARE,
+ * newest first, ending with the VO1 AHB leaf (CCU+0x5c0 bit 4, VO1's own bit in the fabric word, read-modify-write).
+ * PCK domain 10 stays on and the DCDC2/CLDO2 borrows go back unchanged: power and rails belong to their owners.
+ * Before RESET_ASSERT nothing was written. Its own lock bound, because a fault may come from the operation's deadline.
+ * Without the mutex, or after a write that does not read back, it stops and contained stays 0. */
+static void contain(struct a733_hdmi_native *n)
+{
+    static const struct {uint16_t offset;uint32_t bits;} off[]={
+        {0x1690,BIT(31)},{0x168c,1},{0x1604,1},{0x16cc,1},
+        {0x168c,BIT(16)|BIT(17)},{0x1604,BIT(16)},{0x16cc,BIT(16)},{0x16ec,BIT(16)},{0x5c0,BIT(4)}};
+    uint64_t t;
+    if(n->stage<RESET_ASSERT){n->contained=1;return;}
+    if(!n->held){
+        if(n->sealed.locks->now(n->sealed.locks->context,&t)!=1||
+           a733_platform_lock_enter(n->sealed.locks,A733_PLATFORM_REGISTER_LOCK,t+FAULT_LOCK_US)!=1)return;
+        n->held=1;
+    }
+    for(unsigned i=0;i<sizeof(off)/sizeof(*off);++i){
+        const uintptr_t a=CCU+off[i].offset;
+        if(!mapped(a))return;
+        const uint32_t v=a733_mmio_read32_dsb_sy_both(a);
+        if(!(v&off[i].bits))continue;
+        a733_mmio_write32_dsb_sy_both(a,v&~off[i].bits);
+        if(a733_mmio_read32_dsb_sy_both(a)!=(v&~off[i].bits))return;
+    }
+    n->contained=1;
+}
 static int retain(void *v,const struct a733_hdmi_reservation *grant)
 {
     struct a733_hdmi_native *n=v;(void)grant;
     if(!n||n->self!=n||boot_owner!=n)return -1;
+    if(!n->failed){(void)a733_fault_order_take(&n->fault_order);contain(n);}
     n->failed=1;
     if(n->held){
         if(a733_platform_lock_retain(n->sealed.locks,A733_PLATFORM_REGISTER_LOCK)!=1)return 0;

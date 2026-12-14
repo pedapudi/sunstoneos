@@ -40,7 +40,7 @@ struct a733_dp_config {
 };
 struct a733_dp {
     struct a733_dp *self;
-    struct a733_dp_config config,sealed;
+    struct a733_dp_config config;
     struct a733_dp_result result;
     uint64_t last_now;
     unsigned entered,failed,phy_ready,stream_started;

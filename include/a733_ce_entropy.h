@@ -1,19 +1,19 @@
 #ifndef SUNSTONE_A733_CE_ENTROPY_H
 #define SUNSTONE_A733_CE_ENTROPY_H
-#include "a733_ce_session.h"
+#include "a733_ce_engine.h"
 #include "device_memory_pool.h"
 #define A733_CE_ENTROPY_MAX 256u
 enum a733_ce_entropy_result { A733_CE_ENTROPY_PENDING,A733_CE_ENTROPY_BUSY,
     A733_CE_ENTROPY_BYTES,A733_CE_ENTROPY_CONSUMED,A733_CE_ENTROPY_RETAINED,A733_CE_ENTROPY_INVALID };
 struct a733_ce_entropy {
     uintptr_t self;
-    struct a733_ce_session *engine,*bound_engine;
+    struct a733_ce_engine *engine,*bound_engine;
     atomic_uint busy;
     uint64_t next_generation,generation,session_generation,deadline,last_now;
     unsigned initialized,active,consumed,need_request,fault,terminal;
     size_t wanted,filled;
     uint8_t staging[A733_CE_ENTROPY_MAX];
-    struct a733_ce_session owned_session; /* Optional embedded owner; client metadata precedes it. */
+    struct a733_ce_engine owned_session; /* Optional embedded owner; client metadata precedes it. */
 };
 /* Zero service storage once. Bind one actual CPU-owned page of this owner's device pool. The config's
  * address fields are replaced by that page's real physical extent. The complete
@@ -33,9 +33,9 @@ int a733_ce_entropy_bind(struct a733_ce_entropy *,struct device_memory_pool *,
     void *,struct a733_clock_leases *,const struct a733_clock_token *);
 /* Attach an entropy client to an already bound session with TRNG capability.
  * The session and client lifetimes remain coupled; no alternate token is created. */
-int a733_ce_entropy_attach(struct a733_ce_entropy *,struct a733_ce_session *);
+int a733_ce_entropy_attach(struct a733_ce_entropy *,struct a733_ce_engine *);
 /* Serialized boot only: construct the embedded owned_session with
- * a733_ce_session_native_init, which claims the one native CE instance,
+ * a733_ce_engine_native_init, which claims the one native CE instance,
  * acquires one page of the actual singleton linker pool and binds native CE
  * MMIO/cache operations, then attach this client to it. A refusal before that
  * constructor binds nothing; an attach failure after it retains the bound

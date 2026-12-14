@@ -79,7 +79,7 @@ static enum os_quiesce_result gpu_quiesce_step(struct os_quiesce *);
 void os_nsi_counters_quiesce(void);   /* drivers/dram/a733_nsi_counters_guard.c */
 #endif
 static struct os_quiesce gpu_quiesce={.owner=OS_QUIESCE_GPU,
-    .order=OS_QUIESCE_QUEUES,.step=gpu_quiesce_step};
+    .order=OS_QUIESCE_QUEUES,.step=gpu_quiesce_step,.device=OS_QUIESCE_DEVICE(OS_SERVICE_GPU)};
 
 /* A GPU loss recorded by the previous boot's supervisor exit
  * (board_resident_stop_detail): OPEN stays refused for this boot, which
@@ -795,9 +795,10 @@ void os_gpu_queue_irq(void)
     gpu_queue_timing_irq();
 #endif
     BaseType_t woken = pdFALSE;
-    /* A mask that cannot hold leaves delivery enabled: end the boot. */
+    /* A mask that cannot hold leaves delivery enabled: end the boot. Unlike the GPU's other faults this one is the
+     * board's even outside a stop, because an interrupt that cannot be masked takes the core it is delivered to. */
     if (!gpu.started || !pvr_gpu_service_interrupt(&gpu.service, &woken)) {
-        if(!os_quiesce_fault(&gpu_quiesce,SUNSTONE_CRUMB_FAIL_SITE(GPU),PVR_GPU_SERVICE_INTERRUPT,SUNSTONE_CRUMB_HERE()))
+        if(os_quiesce_fault(&gpu_quiesce,SUNSTONE_CRUMB_FAIL_SITE(GPU),PVR_GPU_SERVICE_INTERRUPT,SUNSTONE_CRUMB_HERE())!=1)
             board_fail(NULL);
     }
     portYIELD_FROM_ISR(woken);

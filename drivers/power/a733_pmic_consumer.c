@@ -5,13 +5,7 @@
 #include "a733_range.h"
 enum { NEW, RESERVED, STABLE, REQUESTED, SAMPLED };
 static int identity(const struct a733_pmic_consumer *c)
-{
-    return c && c->self==c && !c->failed && c->config.provider==c->sealed.provider &&
-        c->config.owner==c->sealed.owner && c->config.rail==c->sealed.rail &&
-        c->config.lifetime.provider==c->sealed.lifetime.provider &&
-        c->config.lifetime.owner==c->sealed.lifetime.owner &&
-        c->config.lifetime.identity==c->sealed.lifetime.identity;
-}
+{return c && c->self==c && !c->failed;}
 static int fault(struct a733_pmic_consumer *c)
 {c->failed=1;c->armed=0;return -1;}
 static int timely(struct a733_pmic_consumer *c,uint64_t deadline)
@@ -70,7 +64,7 @@ int a733_pmic_consumer_init(struct a733_pmic_consumer *c,const struct a733_pmic_
     struct a733_pmic_lifetime actual;
     if(a733_pmic_identity(p,&actual)!=A733_PMIC_READY || actual.provider!=copy.lifetime.provider ||
         actual.owner!=copy.lifetime.owner || actual.identity!=copy.lifetime.identity)return 0;
-    *c=(struct a733_pmic_consumer){.self=c,.config=copy,.sealed=copy};return 1;
+    *c=(struct a733_pmic_consumer){.self=c,.config=copy};return 1;
 }
 int a733_pmic_consumer_reserve(struct a733_pmic_consumer *c,uint64_t deadline)
 {

@@ -16,7 +16,7 @@
 #include "a733_usb_platform_native.h"
 
 #define ABSENT(name) platform_panic("absent service: " name, 0)
-int a733_typec_begin(struct a733_typec *t, uint64_t deadline) { (void)t; (void)deadline; ABSENT("typec begin"); }
+int a733_typec_begin(struct a733_typec *t) { (void)t; ABSENT("typec begin"); }
 int a733_typec_poll(struct a733_typec *t) { (void)t; ABSENT("typec poll"); }
 void a733_typec_revoke(struct a733_typec *t) { (void)t; }
 int a733_typec_snapshot(struct a733_typec *t, struct a733_typec_token *k, uint64_t deadline)
@@ -29,9 +29,8 @@ int a733_typec_native_power_poll(struct a733_typec_native *n) { (void)n; ABSENT(
 int a733_usb2_native_init(struct a733_usb2_native *n, const struct a733_usb2_platform_config *c,
     struct a733_platform_locks *l, void *t, struct device_memory_pool *p,
     struct a733_clock_leases *k, struct a733_rail_leases *r, struct a733_pmic *m,
-    struct a733_gpu_resource_manager *g, struct a733_typec *y,
-    int (*admit)(void *, const struct a733_usb2_platform_config *), void *context)
-{ (void)n; (void)c; (void)l; (void)t; (void)p; (void)k; (void)r; (void)m; (void)g; (void)y; (void)admit; (void)context;
+    struct a733_gpu_resource_manager *g, struct a733_typec *y)
+{ (void)n; (void)c; (void)l; (void)t; (void)p; (void)k; (void)r; (void)m; (void)g; (void)y;
   return 1; }
 uint64_t a733_typec_native_power_next(struct a733_typec_native *n, uint64_t t) { (void)n; (void)t; ABSENT("typec power next"); }
 int a733_typec_native_irq_arm(struct a733_typec_native *n, uint64_t deadline) { (void)n; (void)deadline; ABSENT("typec irq arm"); }
@@ -63,10 +62,10 @@ int board_radio_client_poll(struct board_radio *r) { (void)r; ABSENT("radio clie
 int board_radio_client_result(const struct board_radio *r, unsigned *bytes) { (void)r; (void)bytes; ABSENT("radio result"); }
 int board_radio_owner_wait(struct board_radio *r, uint64_t caller_limit) { (void)r; (void)caller_limit; ABSENT("radio owner wait"); }
 int board_radio_client_wait(struct board_radio *r) { (void)r; ABSENT("radio client wait"); }
-enum board_radio_result board_radio_stop_result(struct board_radio *r, enum a733_radio_session_result s)
+enum board_radio_result board_radio_stop_result(struct board_radio *r, enum a733_radio_state s)
 { (void)r; (void)s; ABSENT("radio stop result"); }
-enum a733_radio_session_result a733_radio_session_poll(struct a733_radio_session *s) { (void)s; ABSENT("radio session poll"); }
-int a733_radio_session_stop(struct a733_radio_session *s, uint64_t deadline) { (void)s; (void)deadline; ABSENT("radio session stop"); }
+enum a733_radio_state a733_radio_poll(struct a733_radio *s) { (void)s; ABSENT("radio session poll"); }
+int a733_radio_stop(struct a733_radio *s, uint64_t deadline) { (void)s; (void)deadline; ABSENT("radio session stop"); }
 int board_radio_watchdog(struct board_radio *r, uint64_t *progress, uint64_t *deadline)
 { (void)r; (void)progress; (void)deadline; ABSENT("radio watchdog"); }
 /* The radio quiesce's expiry records the radio's trail (apps/os/radio.c); there is no radio here and no trail. */

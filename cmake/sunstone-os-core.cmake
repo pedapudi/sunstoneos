@@ -157,14 +157,14 @@ set(os_sources
   drivers/usb/a733_typec.c drivers/usb/a733_typec_pd.c platform/a733/typec_native.c drivers/i2c/a733_twi.c drivers/i2c/a733_twi_native.c
   drivers/usb/a733_usb2_platform.c drivers/usb/a733_usb2_native.c drivers/usb/a733_xhci.c drivers/usb/a733_usb3_phy.c
   runtime/device_memory_pool.c
-  apps/os/board-radio.c drivers/net/a733_radio_session.c drivers/net/a733_radio_platform.c drivers/net/a733_radio_result.c
+  apps/os/board-radio.c drivers/net/a733_radio.c drivers/net/a733_radio_platform.c drivers/net/a733_radio_result.c
   drivers/net/a733_radio_platform_native.c drivers/net/a733_radio_entropy.c
   drivers/net/aic8800_sdio_transport.c drivers/net/aic8800_sdio_codec.c
   drivers/net/aic8800_runtime.c drivers/net/aic8800_data.c drivers/net/aic8800_dispatch.c
   drivers/net/aic8800_firmware.c drivers/net/aic8800_wifi.c
   drivers/storage/sdio_card.c drivers/storage/sunxi_sdio.c
   drivers/crypto/a733_ce.c drivers/crypto/a733_ce_native.c drivers/crypto/a733_ce_entropy.c
-  drivers/crypto/a733_ce_session.c drivers/crypto/a733_ce_hash.c drivers/crypto/a733_ce_cipher.c
+  drivers/crypto/a733_ce_engine.c drivers/crypto/a733_ce_hash.c drivers/crypto/a733_ce_cipher.c
   drivers/crypto/a733_ce_clock.c drivers/crypto/a733_ce_probe.c
   # The USB2 owner's interrupt binding (CPU0 completes the host's interrupt) and its SPI helper.
   apps/os/host_irq.c drivers/gpu/gicv3_spi.c)
@@ -220,7 +220,7 @@ set(os_added apps/os/main.c apps/os/admission.c apps/os/identity.c apps/os/irq.c
   apps/os/ssh-info.c apps/os/obs-view.c apps/os/console.c)
 # One SD0 owner task serves the storage service (apps/os/sd_owner.c); the SD core is built with its write path, which
 # writes only inside the card's fence, built from the card's partition table (drivers/storage/a733_storage_fence.c).
-list(APPEND os_added apps/os/sd_owner.c drivers/storage/a733_storage_bounds.c drivers/storage/a733_storage_fence.c drivers/storage/a733_storage_update.c drivers/storage/storage_wait.c)
+list(APPEND os_added apps/os/sd_owner.c drivers/storage/a733_storage_bounds.c drivers/storage/a733_storage_fence.c drivers/storage/storage_wait.c)
 # The USB host and its class services take their non-cacheable memory from the ledger (apps/os/usb-memory.c).
 list(APPEND os_added apps/os/usb-memory.c)
 # The OS image's layout: text, read-only data with the boot record, RAM and the application image area.
@@ -408,7 +408,7 @@ list(APPEND os_added apps/os/radio_profile.c)
 # The I2S capture service and the RAM-copy service are in every image, and each starts on its first open (apps/os/
 # os-services.h). They share DMA0's one owner (apps/os/dma.c). The sources are the I2S image's receive composition
 # (the deleted cmake/a733-i2s-application.cmake).
-list(APPEND os_added apps/os/audio.c apps/os/dma.c platform/a733/dma_pool_session.c platform/a733/dma_startup.c
+list(APPEND os_added apps/os/audio.c apps/os/dma.c platform/a733/a733_dma_pool.c platform/a733/dma_startup.c
     platform/a733/dma_native.c drivers/dma/dma_memory.c drivers/dma/a733_dma.c drivers/dma/a733_dma_controller.c
     drivers/dma/a733_dma_platform.c drivers/dma/a733_dma_platform_native.c drivers/dma/dma_service.c
     drivers/dma/dma_service_i2s.c drivers/dma/dma_service_i2s_stream.c drivers/audio/a733_i2s.c

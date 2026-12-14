@@ -16,7 +16,7 @@ struct fixture {
     struct word word[64];unsigned count,reads,writes,leaves,retains,authorized,locked;
     unsigned rom,reset_seen,auth_result,fail_write,stick_write,expire_final,final_seen,tight_wait;
     unsigned pctl_stuck,pctl_pending;uint32_t pctl_value;
-    uint64_t now,ref_enabled,device_enabled,pctl_delay,pctl_at;
+    uint64_t now,ref_enabled,device_enabled,pctl_delay,pctl_at,block_reset;
     struct a733_clock_token before;
 };
 static uint32_t *reg(struct fixture *f,uintptr_t a)
@@ -63,12 +63,22 @@ static int writereg(void *c,uintptr_t a,uint32_t v)
             if(f->tight_wait)f->now=f->config.deadline_us-5;
             f->ref_enabled=f->now;
         }break;
-    case 0x1304:mask=0x01000100;assert(f->now-f->ref_enabled>=10);
+    case 0x1304:mask=0x01110111;
+        /* The block reset clears USB0's resets and gates; only the device's may be set again, after the reference
+         * and the 1 ms reset hold. A device reset clears the controller's registers. */
+        assert(!(~old&v&0x00110011));
+        if(!f->rom && !(~old&v)){
+            if((old&~v)&0x01000000){*reg(f,U+0x40)=0;f->block_reset=f->now;}
+            break;
+        }
+        assert(f->now-f->ref_enabled>=10);
+        if(!f->rom)assert(f->now-f->block_reset>=1000);
         if(f->rom){
             if(!(v&0x01000000)){assert(f->now-f->ref_enabled>=150000);f->reset_seen=1;f->device_enabled=f->now;}
             else if(!(old&0x01000000)){assert(f->reset_seen && f->now-f->device_enabled>=1000);f->device_enabled=f->now;}
         }else if(v&0x100)f->device_enabled=f->now;break;
-    case 0x1300:mask=0x40000000;assert((*reg(f,U+0x410)&0xa8)==0x20);break;
+    case 0x1300:mask=0xc0000000;assert(!(~old&v&0x80000000));
+        if(~old&v)assert((*reg(f,U+0x410)&0xa8)==0x20);break;
     default:
         if(a==U+0x40){
             mask=64;assert(f->rom && !(v&64));f->ref_enabled=f->now;
@@ -142,8 +152,14 @@ int main(void)
     unsigned reads=f.reads;assert(a733_usb_platform_poll(&copied)==A733_USB_PLATFORM_INVALID);
     assert(f.reads==reads && f.writes==writes);
     f.now=100000;assert(a733_usb_platform_poll(&f.p)==A733_USB_PLATFORM_PREPARED);
-    assert(a733_clock_retain(&f.registry,&f.p.token)==A733_CLOCK_FAULT);
+    /* Model case of a contained fault (a733_fault_block.h): USB0's own resets asserted and gates off, the USB01
+     * reference USB1 and USB2 share as it was, and the next fault number taken once. */
+    uint32_t ref=*reg(&f,C+0x1340),order=atomic_load(&a733_fault_order_counter);
+    assert((*reg(&f,C+0x1304)&0x01000100)==0x01000100);
+    assert(a733_clock_retain(&f.registry,&f.p.token)==A733_CLOCK_OK);
     assert(a733_usb_platform_poll(&f.p)==A733_USB_PLATFORM_RETAINED);terminal(&f);
+    assert(!(*reg(&f,C+0x1304)&0x01110111) && !(*reg(&f,C+0x1300)&0xc0000000) && *reg(&f,C+0x1340)==ref);
+    assert(f.p.block==A733_FAULT_BLOCK_OFF && f.p.fault_order==order+1 && !f.locked);
     init(&f,0);assert(run(&f)==A733_USB_PLATFORM_PREPARED && f.p.token.id==f.before.id);
     init(&f,1);memset(&f.p,0,sizeof(f.p));
     f.config.fabric[0]=0x03000002;f.config.fabric[1]=0x82000001;f.config.fabric[2]=0x81000002;
@@ -156,11 +172,19 @@ int main(void)
     init(&f,1);f.auth_result=0;assert(a733_usb_platform_poll(&f.p)==A733_USB_PLATFORM_PENDING);
     assert(a733_usb_platform_poll(&f.p)==A733_USB_PLATFORM_PENDING && !f.reads && !f.writes);
     f.now=100000;assert(run(&f)==A733_USB_PLATFORM_RETAINED);terminal(&f);
-    for(unsigned i=0;i<5;++i){
+    for(unsigned i=0;i<4;++i){
         init(&f,1);
-        const uintptr_t address[]={C+0x1308,C+0x1304,C+0x5a4,C+0x5c0,C+0x5e0};
-        const uint32_t value[]={0x40000000,0x01000100,1,0,0};*reg(&f,address[i])=value[i];
+        const uintptr_t address[]={C+0x1308,C+0x5a4,C+0x5c0,C+0x5e0};
+        const uint32_t value[]={0x40000000,1,0,0};*reg(&f,address[i])=value[i];
         assert(run(&f)==A733_USB_PLATFORM_RETAINED && !f.writes);terminal(&f);
+    }
+    /* The words a FEL launch hands over on the second board (a733-usb-rom-handoff.c): the ROM's device running.
+     * The block reset records them, resets USB0 and runs the cold start. */
+    for(unsigned cold=0;cold<2;++cold){
+        init(&f,cold);*reg(&f,C+0x1300)=0x40000000;*reg(&f,C+0x1304)=0x01000100;*reg(&f,U+0x40)=0x00029940;
+        assert(run(&f)==A733_USB_PLATFORM_PREPARED);
+        assert(f.p.found[0]==0x40000000 && f.p.found[1]==0x01000100 && f.p.found[4]==(cold?0xa0000005u:0xa1000005u));
+        assert(*reg(&f,C+0x1300)==0x40000000 && *reg(&f,C+0x1304)==0x01000100 && !(*reg(&f,U+0x40)&0x40));
     }
     init(&f,0);*reg(&f,C+0x1340)=0x82000000;
     assert(run(&f)==A733_USB_PLATFORM_RETAINED && !f.writes);
@@ -174,10 +198,16 @@ int main(void)
         *reg(&f,a[i])=i?1:64;assert(run(&f)==A733_USB_PLATFORM_RETAINED);terminal(&f);
     }
     init(&f,1);f.fail_write=4;assert(run(&f)==A733_USB_PLATFORM_RETAINED && f.retains==1);terminal(&f);
+    /* One refused write is the fault; the containment's own writes after it are accepted. */
+    assert(f.p.block==A733_FAULT_BLOCK_OFF && !(*reg(&f,C+0x1304)&0x01110111) && !(*reg(&f,C+0x1300)&0xc0000000));
+    /* A refused containment write: the record says USB0 may still be clocked. */
+    init(&f,1);f.fail_write=1000;assert(run(&f)==A733_USB_PLATFORM_PREPARED);f.fail_write=f.writes+1;
+    assert(a733_clock_retain(&f.registry,&f.p.token)==A733_CLOCK_OK);
+    assert(a733_usb_platform_poll(&f.p)==A733_USB_PLATFORM_RETAINED && f.p.block==A733_FAULT_BLOCK_UNKNOWN && !f.locked);
     init(&f,1);f.stick_write=4;assert(run(&f)==A733_USB_PLATFORM_RETAINED && f.retains==1);
     init(&f,1);f.tight_wait=1;
     assert(run(&f)==A733_USB_PLATFORM_RETAINED);terminal(&f);
     init(&f,1);f.expire_final=1;assert(run(&f)==A733_USB_PLATFORM_RETAINED);terminal(&f);
-    puts("PASS: cold/adopted reference, native ownership, source delays, detached core, all DMA refusals and retained failures");
+    puts("PASS: cold/adopted reference, native ownership, source delays, detached core, all DMA refusals, retained failures and contained faults");
     return 0;
 }

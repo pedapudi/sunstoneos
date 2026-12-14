@@ -2,7 +2,6 @@
 #include "a733_maintenance_watchdog_internal.h"
 #include "a733_counter_clock.h"
 #include "a733_platform_locks.h"
-#include "a733_storage_update.h"
 #include "aarch64_device_memory.h"
 #include "a733_mapping_check.h"
 #include "a733_mmio.h"
@@ -73,23 +72,4 @@ int a733_watchdog_hw_reload(const struct a733_watchdog_window *t,
     a733_platform_lock_leave(locks,A733_PLATFORM_REGISTER_LOCK);
     if(!success)return 0;
     *before=start;*after=end;return 1;
-}
-
-static struct a733_watchdog_window window(const struct a733_maintenance_transfer *t)
-{
-    return (struct a733_watchdog_window){t->storage->deadline_us,t->guard_us,
-        t->rtc_control,t->rtc_divider,t->rtc_source};
-}
-int a733_maintenance_hw_admit(const struct a733_maintenance_transfer *t)
-{
-    if(!t||!t->storage)return 0;
-    struct a733_watchdog_window w=window(t);return a733_watchdog_hw_admit(&w);
-}
-int a733_maintenance_hw_reload(const struct a733_maintenance_transfer *t,
-    struct a733_counter_clock *clock,struct a733_platform_locks *locks,void *task,
-    atomic_uint *state,uint64_t deadline,uint64_t *before,uint64_t *after)
-{
-    if(!t||!t->storage)return 0;
-    struct a733_watchdog_window w=window(t);
-    return a733_watchdog_hw_reload(&w,clock,locks,task,state,deadline,before,after);
 }

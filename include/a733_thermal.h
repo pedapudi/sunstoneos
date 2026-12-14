@@ -66,6 +66,8 @@ struct a733_thermal {
     /* first fault: stage << 16 | driver source line: the failing check's line when a startup or clock check refused
      * (step), otherwise the line that recorded the fault */
     unsigned fault_site,step;
+    uint32_t fault_order; /* a733_fault_order number of the first fault; 0 while healthy. */
+    unsigned contained;   /* 1 once a fault left the THS gated and in reset (or untouched); 0: may still be clocked. */
 };
 /* Pure A733-specific packed eFuse decoding. Missing/erased sensor words or an
  * unrepresentable correction fail without changing output; no guessed trim.

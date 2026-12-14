@@ -1,8 +1,8 @@
-/* Only changed session admission and external retention; no protocol replay. */
-#include "../drivers/net/a733_radio_session.c"
+/* The radio's security start and its owner-only external failure; no protocol replay. */
+#include "../drivers/net/a733_radio.c"
 #include <assert.h>
 #include <stdio.h>
-static struct a733_radio_session subject;
+static struct a733_radio subject;
 static struct a733_radio_platform platform;
 static struct a733_clock_leases clocks;
 static struct a733_pins pins;
@@ -16,8 +16,6 @@ static unsigned boundary,initializations,attachments,stops;
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return task;}
 static int current(void *p){(void)p;return 1;}
 static int provider_outside(void *p,const void *o,size_t n){(void)p;(void)o;(void)n;return 1;}
-enum a733_radio_platform_result a733_radio_platform_live(struct a733_radio_platform *p,const struct a733_radio_borrow *b,uint64_t d)
-{assert(p==&platform&&b==&subject.borrow&&d==900);return A733_RADIO_READY;}
 enum a733_radio_platform_result a733_radio_platform_poll(struct a733_radio_platform *p)
 {assert(p==&platform);return A733_RADIO_RETAINED;}
 enum a733_radio_platform_result a733_radio_platform_retain(struct a733_radio_platform *p)
@@ -40,14 +38,14 @@ int main(void)
     subject.self=&subject;subject.platform=&platform;subject.stage=MANAGEMENT;subject.deadline=900;
     subject.config.owner_task=task;atomic_init(&subject.busy,0);
     for(unsigned i=0;i<4;++i){subject.config.firmware.blobs[i].data=blobs[i];subject.config.firmware.blobs[i].bytes=1;}
-    assert(!a733_radio_session_start_security(&subject,&profile,900));
+    assert(!a733_radio_start_security(&subject,&profile,900));
     assert(!initializations&&!attachments&&!subject.supplicant.initialized&&!subject.fault);
-    boundary=1;assert(a733_radio_session_start_security(&subject,&profile,900));
+    boundary=1;assert(a733_radio_start_security(&subject,&profile,900));
     assert(initializations==1&&attachments==1&&!subject.fault);
     task=(TaskHandle_t)(uintptr_t)2;
-    assert(a733_radio_session_retain(&subject)==A733_SESSION_INVALID&&!stops);
+    assert(a733_radio_fail(&subject)==A733_STATION_INVALID&&!stops);
     task=subject.config.owner_task;
-    assert(a733_radio_session_retain(&subject)==A733_SESSION_RETAINED&&subject.fault&&stops==1);
-    puts("PASS board radio session: busy leaves keys fresh; ready attaches; owner-only failure retains before network");
+    assert(a733_radio_fail(&subject)==A733_STATION_FAILED&&subject.fault&&stops==1);
+    puts("PASS board radio: busy leaves keys fresh; ready attaches; an outside failure is owner-only");
     return 0;
 }

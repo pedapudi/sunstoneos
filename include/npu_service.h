@@ -179,7 +179,12 @@ struct npu_service_cancel_diagnostic {
  * the rest of the service so that an owner can place them in memory its readers reach: the OS keeps them in its image, where
  * the application's task reads them at EL0, and the service and runtime in EL1-only memory (apps/os/npu.c). An owner sets
  * npu_service.signals before npu_runtime_prepare or npu_service_init; a service given none uses its own_signals. */
-struct npu_service_signals { atomic_uint irq_pending, irq_stopped, runtime_parked, runtime_failed; };
+/* irq_mask_lost: an interrupt callback failed with the NPU's source not proven disabled at the interrupt controller
+ * (a mask, or the mask a failed rearm issues, that the controller did not confirm). It stays set for the boot. */
+struct npu_service_signals { atomic_uint irq_pending, irq_stopped, runtime_parked, runtime_failed, irq_mask_lost; };
+/* Sets irq_mask_lost. The service and the direct queue call it when a mask or rearm callback fails. */
+static inline void npu_service_irq_mask_lost(struct npu_service_signals *signals)
+{atomic_store_explicit(&signals->irq_mask_lost,1,memory_order_release);}
 /* Optional diagnostic observer. The worker calls it once after attribution
  * of a trigger (event 1), on subsequent passes before IRQ progress (0), and
  * before reaping a completed command (2). It must never block or modify the

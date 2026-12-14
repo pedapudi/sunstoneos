@@ -50,10 +50,8 @@ struct a733_spi_transfer {
 /* Every callback is bounded and returns exactly 1 on success. Access failure
  * or expiration after a side effect retains FAULT, buffers and all leases.
  * read8/write8 are byte FIFO accesses, never widened to 32-bit accesses.
- * admit revalidates the owned controller, stable clock and masked interrupt.
- * It does not acquire ownership. now_us is monotonic and nonwrapping. */
+ * now_us is monotonic and nonwrapping. */
 struct a733_spi_ops {
-    int (*admit)(void *, const struct a733_spi_format *, const struct a733_spi_plan *);
     int (*read32)(void *, uintptr_t, uint32_t *);
     int (*write32)(void *, uintptr_t, uint32_t);
     int (*read8)(void *, uintptr_t, uint8_t *);

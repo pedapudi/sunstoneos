@@ -268,7 +268,7 @@ int main(int argc,char **argv)
     reg[0]=0x01100040;reg[1]=(1u<<24)|(1u<<8)|3;reg[4]=(0x20u<<16)|1|4|8;reg[5]=0x2000;reg[6]=0x1000;
     reg[0x80/4]=0x02000002;reg[0x84/4]=0x20425355;reg[0x88/4]=0x101;reg[0x44/4]=1;reg[0x48/4]=1;
     const struct a733_xhci_ops ops={cn,current,live,rd,wr,wr64,barrier,outside,notice};
-    assert(a733_xhci_init(&x,&ops,&pool,&pool,lease,7,now+10000000,now+100000000));
+    assert(a733_xhci_init(&x,&ops,&pool,&pool,lease,7,now+10000000));
     UNTIL(portsc_reads&&(portsc&BIT(9))); /* The core reads the port, and powers it when it is off, as its last startup phase. */
     step();
     while(now<power_stable_at)step(); /* Power is stable within 20 ms of the write. */
@@ -279,7 +279,7 @@ int main(int argc,char **argv)
         /* The hub status TD stays outstanding while its child is replaced. Like
          * the TinyUSB adapter's, it may carry the session lifetime. */
         uint8_t status=0x5a;hold=BIT(1);
-        assert(a733_xhci_transfer(&x,3,0x81,&status,1,is("hub-error")?x.lifetime_deadline:now+50000000));
+        assert(a733_xhci_transfer(&x,3,0x81,&status,1,is("hub-error")?A733_XHCI_NO_DEADLINE:now+50000000));
         if(is("hub-error")){
             /* The hub stays attached after the error; no port change follows. The core resets the endpoint at once,
              * moves its dequeue pointer past the TD and reports the error to the endpoint's caller, which clears the
@@ -380,7 +380,7 @@ int main(int argc,char **argv)
             for(unsigned k=0;k<512;++k)assert(held[k]==0x5a);
             /* A transfer that NAKs, then a cancel: Stop Endpoint and Set TR Dequeue, result 3. */
             uint8_t again[512];memset(again,0x5a,sizeof(again));base=notice_count;from=command_count;
-            assert(a733_xhci_transfer(&x,1,0x81,again,512,x.lifetime_deadline));
+            assert(a733_xhci_transfer(&x,1,0x81,again,512,A733_XHCI_NO_DEADLINE));
             UNTIL(e->pending==2);const uint64_t submitted=now;
             while(now<submitted+2*HOLD)assert(step()!=A733_XHCI_RETAINED);
             assert(!x.failed&&e->pending==2&&notice_count==base);

@@ -31,6 +31,11 @@ Cases (docs/designs/failure-return-audit.md, "A faulted device service closes be
   every point among the close's stores to the words the step reads (phase, close_started, reported and quiesced), with
   a pause after each of its first three loads of them so that its loads can straddle one or more stores
   (harness.TwoCores). No placement may report 0x921; every one must reach DONE with the service CLOSED.
+These cases make their requests after a resident stop began (os_stop_resident hooked), so the fault is held for the
+stop's step. The outside-stop-* cases make the same faulting requests before any stop, where a fault is the service's
+"no device" (apps/os/quiesce.c os_quiesce_fault_at): it is noted once when it happens (board_fail_note, site 0x921,
+step << 24) and the board is not failed; a fault the close can settle is closed by the owner in the same request, and
+the later stop finds the service CLOSED (DONE) with no second note; arm-write-fails stays FAULT.
 An image built before the RTC close of a faulted service fails the first three cases and set-refused. An image whose
 quiesce step decides from phase and close_started fails quiesce-among-close-stores.
 
@@ -75,7 +80,7 @@ class Registers:
 
 
 def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_after_open=False, pending=False,
-             close_mask_fails=False, close_mask_busy=0, schedule=None, sequence=()):
+             close_mask_fails=False, close_mask_busy=0, schedule=None, sequence=(), inside_stop=True):
     uc = harness_machine()
     map_segments(uc, image.segments)
     uc.mem_map(STACKS, 0x100000)
@@ -87,8 +92,12 @@ def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_afte
     gicd = Registers(GICD, {0x200 + word: (1 << INTID % 32) if pending else 0})
     for regs in (rtc_regs, gicd):
         uc.mmio_map(regs.base, 0x1000, regs.read, None, regs.write, None)
+    # inside_stop: the requests run after a resident stop began (os_stop_resident), so a fault is held for the stop's
+    # step. Otherwise they run before any stop: a fault is the service's "no device", noted at once through
+    # board_fail_note (fault_notes) and, when the close can settle it, closed by the owner at once
+    # (apps/os/device-fault.h os_device_fail, os_device_contain).
     state = {'time': 1000, 'requested': 0, 'notes': [], 'slice_done': False, 'closing': False, 'released': 0,
-             'close_mask_reads': 0}
+             'close_mask_reads': 0, 'stop': int(inside_stop), 'fault_notes': []}
     rtc = image.address('rtc', UNIT)
 
     def put(address, value, n=4): uc.mem_write(address, int(value).to_bytes(n, 'little'))
@@ -117,6 +126,8 @@ def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_afte
             ret(m, 1)
             return
         state['slice_done'] = True                            # the owner's idle wait ends the slice
+        ret(m, 1)                                             # the next slice resumes here, the wait returned
+        state['resume'] = m.context_save()
         m.emu_stop()
 
     def note(m):
@@ -142,12 +153,16 @@ def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_afte
         'ss_counter_ticks': lambda m: ret(m, state['time'] * 24),
         'a733_platform_lock_enter': lambda m: ret(m, 1),
         'a733_platform_lock_leave': lambda m: ret(m),
-        'a733_clock_acquire': lambda m: ret(m, enums['A733_CLOCK_OK']),
+        'a733_clock_acquire': lambda m: (state.__setitem__('acquired', state.get('acquired', 0) + 1),
+                                         ret(m, enums['A733_CLOCK_OK'])),
         'a733_clock_release': release,
         'gicv3_spi_mask': lambda m: ret(m, 1),
         'gicv3_spi_masked': masked,
         'gicv3_spi_rearm': lambda m: ret(m, -1),
         'os_stop_requested': lambda m: ret(m, state['requested']),
+        'os_stop_resident': lambda m: ret(m, state['stop']),
+        'board_fail_note': lambda m: (state['fault_notes'].append((m.reg_read(UC_ARM64_REG_X0), m.reg_read(UC_ARM64_REG_X1))),
+                                      ret(m)),
         'os_application_wake_task': lambda m: ret(m),
         'xTaskGenericNotify': lambda m: ret(m, 1),
     }
@@ -170,9 +185,18 @@ def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_afte
 
     task = image.address('os_rtc_task', UNIT)
 
+    # The owner task runs its start once (the OS-start crystal selection, apps/os/rtc.c os_rtc_task) and then loops; a
+    # slice ends at its idle wait, and the next slice resumes from that wait rather than entering the task again.
+    def owner_enter():
+        if state.get('resume') is None:
+            enter(task, 0, stack=STACKS + 0x40000)
+        else:
+            uc.context_restore(state['resume'])
+
     def owner_slice(what):
         state['slice_done'] = False
-        call(task, 0, stack=STACKS + 0x40000)
+        owner_enter()
+        uc.emu_start(uc.reg_read(UC_ARM64_REG_PC), SENTINEL, count=5_000_000)
         assert state['slice_done'], (name, what, 'the owner task did not reach its wait')
 
     def serve(op, a=0, b=0):
@@ -198,6 +222,7 @@ def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_afte
     phase_after_request = get(field('dev.phase'))
     driver_after_request = get(driver + layout['a733_rtc']['state'])
     state['requested'] = 1
+    state['stop'] = 1
     # The owner task's start-time open and close (the crystal selection at OS start) released the lease once already;
     # the close of the faulted service is judged on its own release.
     released_before_close = state['released']
@@ -213,7 +238,7 @@ def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_afte
             shared = [(field('dev.' + n), 4) for n in ('phase', 'close_started', 'reported', 'quiesced')]
             cores = TwoCores(uc, shared, SENTINEL)
             state['slice_done'] = False
-            enter(task, 0, stack=STACKS + 0x40000)
+            owner_enter()
             writer = uc.context_save()
             enter(image.address('os_quiesce_step_to'), NOTE, halt_ceiling(), 0)
             reader = uc.context_save()
@@ -236,6 +261,8 @@ def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_afte
         'phase': get(field('dev.phase')), 'fault': get(field('dev.fault_step')),
         'driver_state': get(driver + layout['a733_rtc']['state']),
         'notes': [(hex(s), hex(v)) for s, v in state['notes']], 'clock_releases': state['released'] - released_before_close,
+        'releases_total': state['released'], 'acquires_total': state.get('acquired', 0),
+        'fault_notes': [(hex(s), hex(v)) for s, v in state['fault_notes']], 'inside_stop': inside_stop,
         'close_mask_reads': state['close_mask_reads'],
         'rtc': {hex(k): hex(v) for k, v in sorted(rtc_regs.words.items())},
     }
@@ -318,6 +345,40 @@ def main():
         row['problems'] = problems
         if problems:
             failures.append(name)
+        rows.append(row)
+    # The same faults before any stop: each is the RTC service's "no device". A fault the close can settle is closed by
+    # the owner in the same request; one it cannot leaves the service FAULT. Either is noted once, when it happens, with
+    # the service's site and the fault step << 24, and the board is not failed; a later stop then returns DONE for the
+    # closed service and FAULT for the other, with no second note.
+    for name, request, options in cases:
+        if name not in ('open-line-pending', 'read-incoherent', 'armed-line-refused', 'arm-write-fails'):
+            continue
+        row = run_case(image, layout, enums, name, request, dict(RTC_WORDS), inside_stop=False, **options)
+        row['case'] = 'outside-stop-' + name
+        problems = []
+        settled = name != 'arm-write-fails'
+        notes = row['fault_notes']
+        if len(notes) != 1 or int(notes[0][0], 16) & 0xfff != SITE_RTC or int(notes[0][1], 16) != row['fault'] << 24:
+            problems.append(f"one fault note at the fault with site 0x921 and step {row['fault']} << 24 expected: {notes}")
+        if row['notes']:
+            problems.append(f"the stop must not note the fault again: {row['notes']}")
+        if settled:
+            if row['phase_after_request'] != enums['OS_DEVICE_CLOSED'] or row['fault'] != row['fault_after_request']:
+                problems.append('the request must close the service at once, with its first fault kept')
+            # Every lease taken is given back once: the OS-start open's (when that open succeeded) and the faulted
+            # service's, which its close released at the fault. The stop releases nothing more.
+            if not row['done_within_bound'] or row['releases_total'] != row['acquires_total'] or row['clock_releases']:
+                problems.append('the stop must find the service closed (DONE), with each clock lease released once')
+            rtc = {int(k, 16): int(v, 16) for k, v in row['rtc'].items()}
+            if (rtc[0x28] | rtc[0x2c]) & 1 or rtc[0x20] != RTC_WORDS[0x20] or rtc[0x24] != RTC_WORDS[0x24]:
+                problems.append('the alarm must be disabled and its words restored')
+        elif row['phase_after_request'] != enums['OS_DEVICE_FAULT'] or row['done_within_bound'] or \
+                row['last_result'] != QUIESCE['FAULT']:
+            problems.append('a fault the close cannot settle must leave the service FAULT, and the stop FAULT')
+        row['passed'] = not problems
+        row['problems'] = problems
+        if problems:
+            failures.append(row['case'])
         rows.append(row)
     # The quiesce step on the supervisor's core placed at every point among the close's stores to the words it reads,
     # with its loads straddling one or more of them: no placement may report the fault of a close that succeeds.

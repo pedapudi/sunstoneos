@@ -113,7 +113,7 @@ void board_host_irq_wait(void)
     /* Holds and deferred enumeration expire normally. The certificate covers
      * this wait within the immutable session budget, then bounds observation
      * after wake; poll still enforces each earlier command/transfer timeout. */
-    if(!board_service_blocked_until(BOARD_SERVICE_USB2,board.host.platform.config.lifetime_deadline)){
+    if(!board_service_blocked_until(BOARD_SERVICE_USB2,A733_USB2_NO_DEADLINE)){
         taskENTER_CRITICAL();irq.fault=1;taskEXIT_CRITICAL();return;
     }
 #endif

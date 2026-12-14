@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reject overlapping G2D sessions and wrapping display command spans before access.
+"""Reject overlapping G2D operations and wrapping display command spans before access.
 
 Runs CPU admission and command construction under ASan/UBSan. Device effects,
 physical pixels, interrupts and retirement are outside this check's scope.
@@ -48,7 +48,8 @@ def main():
               *harness.SANITIZE, '-ffunction-sections', '-fdata-sections',
               '-I'+str(ROOT/'include'), '-I'+str(ROOT/'drivers/g2d')]
     previous = args.output/'previous.o'
-    run([*common, '-Da733_g2d_commands=previous_commands', '-c',
+    # The baseline driver named the operation record a733_g2d_session; it uses only the operation words.
+    run([*common, '-Da733_g2d_commands=previous_commands', '-Da733_g2d_session=a733_g2d_operation', '-c',
          str(baseline[G2D]['path']), '-o', str(previous)])
     fixture = ROOT/'checks/display-command-admission.c'
     old = args.output/'baseline-check'
@@ -57,7 +58,8 @@ def main():
     header = 'include/a733_display_engine.h'
     (baseline_headers/Path(header).name).write_bytes(
         subprocess.check_output(['git', 'show', f'{BASELINE}:{header}'], cwd=ROOT))
-    run([common[0], '-I'+str(baseline_headers), *common[1:], str(fixture), str(baseline[G2D]['path']), str(baseline[DE]['path']),
+    run([common[0], '-I'+str(baseline_headers), '-Da733_g2d_session=a733_g2d_operation', *common[1:], str(fixture),
+         str(baseline[G2D]['path']), str(baseline[DE]['path']),
          str(previous), '-Wl,--gc-sections', '-o', str(old)])
     run([str(old), 'overlap'], expected_failure=True)
     assert 'a733_g2d_commands(commands, 4096, s)' in commands[-1]['stderr']
@@ -77,7 +79,6 @@ def main():
         freestanding.append(dict(source=name, sha256=hashlib.sha256(obj.read_bytes()).hexdigest()))
     inputs = [G2D, DE, 'checks/display-command-admission.c', 'checks/display-command-admission.py',
               'checks/harness.py', 'include/a733_range.h', 'include/a733_g2d.h',
-              'include/a733_g2d_application.h', 'include/a733_board_application.h',
               'include/a733_display_engine.h', 'include/a733_tcon_lcd.h',
               'include/a733_dsi_video.h', 'drivers/g2d/g2d_mixer_type.h']
     report = dict(passed=True, physical_access=False, scope=__doc__, baseline_revision=BASELINE,

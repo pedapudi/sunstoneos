@@ -65,7 +65,7 @@ list(FILTER sources EXCLUDE REGEX "^checks/|^platform/qemu-smp/start.S$|/dma-sta
 list(APPEND sources arch/aarch64/device_memory.c runtime/device_memory_pool.c
   platform/a733/memory_reservations.c platform/a733/dma_native.c drivers/dma/dma_memory.c
   drivers/audio/a733_i2s_stream.c drivers/dma/dma_service_i2s_stream.c
-  platform/a733/dma_pool_session.c checks/dma-pool-session.c
+  platform/a733/a733_dma_pool.c checks/dma-pool.c
   "{build}/pool-port.c" "{build}/start.S")
 list(REMOVE_DUPLICATES sources)
 set(absolute_sources)
@@ -120,7 +120,7 @@ sunstone_scheduler_partitioned_bind(dma-pool-check "${{smp_kernel}}")
             '-DTINYUSB_DIR=' + str(args.tinyusb.resolve()), '-DSUNSTONE_LLD=' + str(args.lld.absolute()),
             '-DCMAKE_EXE_LINKER_FLAGS=--ld-path=' + str(args.lld.absolute())])
         run('build', ['cmake', '--build', str(build), '--target', 'dma-pool-check', '-j4'])
-        binary = out / 'dma-pool-session.elf'
+        binary = out / 'dma-pool.elf'
         shutil.copy2(build / 'dma-pool-check.elf', binary)
         with binary.open('rb') as stream:
             elf = ELFFile(stream)
@@ -135,7 +135,7 @@ sunstone_scheduler_partitioned_bind(dma-pool-check "${{smp_kernel}}")
         for path in build.rglob('*.obj.d'):
             data = path.read_text().replace('\\\n', ' ')
             dependencies.update(Path(p) for p in shlex.split(data.split(':', 1)[1]))
-        dependencies.update([ROOT / 'checks/dma-pool-session.py', ROOT / 'platform/qemu-smp/link.ld',
+        dependencies.update([ROOT / 'checks/dma-pool.py', ROOT / 'platform/qemu-smp/link.ld',
             ROOT / 'cmake/dma-startup.cmake', ROOT / 'cmake/smp.cmake', ROOT / 'cmake/a733-smp-cached.cmake',
             ROOT / 'patches/freertos-smp-privileged.patch', ROOT / 'checks/npu-service-start.patch',
             ROOT / 'CMakeLists.txt', project / 'CMakeLists.txt', linker, build / 'compile_commands.json'])
@@ -155,7 +155,7 @@ sunstone_scheduler_partitioned_bind(dma-pool-check "${{smp_kernel}}")
             output = run('execute', [str(args.qemu.resolve()), '-machine', 'virt,gic-version=3',
                 '-icount', 'shift=0,sleep=off', '-cpu', 'cortex-a55', '-smp', '2', '-m', '132M' if args.separate_memory else '128M', '-nographic', '-monitor', 'none',
                 '-semihosting-config', 'enable=on,target=native', '-kernel', str(binary)], timeout=30)
-            if 'PASS DMA pool session:' not in output:
+            if 'PASS DMA pool:' not in output:
                 raise RuntimeError('missing selected composition result')
             (out / 'result.json').write_text(json.dumps({'passed': True, 'cores': 2,
                 'parent_pages': 2 if args.separate_memory else 6, 'neighbor_pages': 1,

@@ -9,7 +9,7 @@ struct model {
     uint32_t r[0x404/4];
     uint8_t tx[64],rx[192],wire[1024];
     unsigned tn,rn,ti,ri,wire_n,burst,tx_target,total,received;
-    unsigned enabled,admit,stalled,buffer_held,early_done,corrupt_rx;
+    unsigned enabled,stalled,buffer_held,early_done,corrupt_rx;
     unsigned uncertain_tx,uncertain_rx,uncertain_start,late_tx;
     unsigned cs_asserted,cs_completed,expected_high;
     uint64_t now,cs_at,done_at;
@@ -48,8 +48,6 @@ static void tick(struct model *m)
     if(m->burst==m->total) {m->r[2]&=~0x80000000u;m->r[5]|=0x1000;m->done_at=m->now;m->done_ticks=m->now*24+m->fraction;}
 }
 static int now(void *p,uint64_t *v) {struct model *m=p;tick(m);if(!m->manual_time)++m->now;*v=m->now;return 1;}
-static int admit(void *p,const struct a733_spi_format *f,const struct a733_spi_plan *plan)
-{ assert(f&&plan);return ((struct model*)p)->admit; }
 static int rd(void *p,uintptr_t a,uint32_t *v)
 {
     struct model *m=p;assert(a>=m->base&&a-m->base<=0x400);
@@ -105,10 +103,10 @@ static int wb(void *p,uintptr_t a,uint8_t v)
     if(m->late_tx)m->now=100000;
     return !m->uncertain_tx;
 }
-static const struct a733_spi_ops ops={admit,rd,wr,rb,wb,now};
+static const struct a733_spi_ops ops={rd,wr,rb,wb,now};
 static void start_format(struct a733_spi *s,struct model *m,const struct a733_spi_format *format)
 {
-    memset(s,0,sizeof(*s));memset(m,0,sizeof(*m));m->admit=1;m->expected_high=format->active_high;m->setup_us=3;m->hold_us=5;
+    memset(s,0,sizeof(*s));memset(m,0,sizeof(*m));m->expected_high=format->active_high;m->setup_us=3;m->hold_us=5;
     struct a733_spi_format f=*format;unsigned port=f.port,mode=f.mode,lsb=f.lsb_first;
     struct a733_spi_plan plan;assert(!a733_spi_plan(port,f.max_hz,&plan));m->base=plan.base;
     assert(a733_spi_begin(s,&ops,m,&f,100000)==A733_SPI_RESETTING);
@@ -160,7 +158,7 @@ static void receive_capacity(void)
 static void faults(void)
 {
     uint8_t tx[140]={0},rx[140]={0};
-    for(unsigned k=0;k<8;k++) {
+    for(unsigned k=0;k<7;k++) {
         struct a733_spi s;struct model m;start(&s,&m,3,0,0,0);
         struct a733_spi_transfer t={A733_SPI_FULL_DUPLEX,tx,rx,140,140,0,0,0};
         assert(a733_spi_submit(&s,&t,100000)==A733_SPI_SETUP);
@@ -168,12 +166,11 @@ static void faults(void)
         if(k==1)m.uncertain_rx=1;
         if(k==2)m.uncertain_start=1;
         if(k==3)m.late_tx=1;
-        if(k==4)m.admit=0;
-        if(k==5)m.corrupt_rx=1;
-        if(k==6)m.r[5]=0x1100; /* completion and error together */
-        if(k==7)m.buffer_held=1;
+        if(k==4)m.corrupt_rx=1;
+        if(k==5)m.r[5]=0x1100; /* completion and error together */
+        if(k==6)m.buffer_held=1;
         for(unsigned i=0;i<4000&&s.state!=A733_SPI_FAULT;i++) {
-            if(k==7&&s.received==140)m.now=99999;
+            if(k==6&&s.received==140)m.now=99999;
             a733_spi_poll(&s,7);
         }
         assert(s.state==A733_SPI_FAULT&&s.transfer.tx==tx&&s.transfer.rx==rx);
@@ -312,7 +309,7 @@ static void dma(void)
 static void reset_latency(void)
 {
     for(unsigned fifo=0;fifo<2;++fifo)for(unsigned stuck=0;stuck<2;++stuck) {
-        struct a733_spi s={0};struct model m={.admit=1};
+        struct a733_spi s={0};struct model m={0};
         struct a733_spi_format f={.port=3,.max_hz=500000};
         struct a733_spi_plan plan;assert(!a733_spi_plan(3,f.max_hz,&plan));m.base=plan.base;
         assert(a733_spi_begin(&s,&ops,&m,&f,1000)==A733_SPI_RESETTING);

@@ -15,7 +15,9 @@ struct a733_lradc {
  struct a733_adc_config config;struct a733_adc_ops ops;struct a733_clock_token token;
  struct a733_clock_leases *registry;void *cookie;atomic_uint busy;
  uint64_t deadline,last_now;uint32_t sequence,rtc_control,rtc_prescaler,rtc_calibration,rtc_oscillator;
- unsigned initialized,stage,fault,held,source;
+ unsigned initialized,stage,fault,held,source,opened;
+ uint32_t fault_order; /* a733_fault_order.h: taken at the first fault */
+ enum a733_fault_block block; /* what the first fault did to the LRADC's own reset and gate */
 };
 int a733_lradc_init(struct a733_lradc *,const struct a733_adc_config *,const struct a733_adc_ops *,void *,struct a733_clock_leases *,const struct a733_clock_token *);
 enum a733_adc_result a733_lradc_poll(struct a733_lradc *);
@@ -26,6 +28,7 @@ enum a733_adc_result a733_lradc_poll(struct a733_lradc *);
  * observations, not lossless conversion counts or simultaneous GPADC samples. */
 enum a733_adc_result a733_lradc_read(struct a733_lradc *,uint64_t,struct a733_adc_sample *);
 /* Configured EN/local IRQ disable only; no analog drain, reset, release/restart.
- * All leases/rail/configuration remain retained. Terminal calls perform no I/O. */
+ * Configuration remains. A fault after startup asserts the reset and gates the block (a733_fault_block.h); later
+ * terminal calls perform no I/O. */
 enum a733_adc_result a733_lradc_stop(struct a733_lradc *,uint64_t);
 #endif

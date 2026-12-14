@@ -59,7 +59,9 @@ const struct os_task_row os_task_rows[OS_TASKS]={
  * task; an open counts as its tasks' first report (services.c service_opened). */
 static const uint8_t task_service[OS_TASKS]=OS_TASK_SERVICES;
 static void open_all(void){for(unsigned i=0;i<OS_TASKS;++i)if(task_service[i]<OS_SERVICE_COUNT)(void)os_service_open(task_service[i]);}
-static int opened_task(int s){return s>=0&&task_service[s]<OS_SERVICE_COUNT;}
+/* A core service's task (thermal follows its core service, which can fail) reports from boot like the board's. */
+static int opened_task(int s)
+{return s>=0&&task_service[s]<OS_SERVICE_COUNT&&service_class[task_service[s]]!=OS_CORE;}
 #endif
 
 struct outcome { uint64_t expired,refused,detail,reloads; };

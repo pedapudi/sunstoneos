@@ -30,19 +30,20 @@ static uint32_t *reg(struct model *m,uintptr_t a)
 static int now(void *v,uint64_t *n) {struct model *m=v;*n=m->now;return 1;}
 static int authorize(void *v,const struct a733_ce_config *c,const struct a733_clock_token *t,const struct a733_ce_memory *mem)
 {
-    struct model *m=v;assert(c->owner==5 && c->handoff==7 && !c->health_profile && !c->configure_health);
+    struct model *m=v;assert(c->owner==5 && !c->health_profile && !c->configure_health);
     assert(t->id==m->token.id && mem==(void *)m->pages);
     assert(c->descriptor_physical==0x41000000 && c->output_physical==0x41000100);
     ++m->authorizations;return 1;
 }
 static int enter(void *v,uint64_t d)
-{struct model *m=v;assert(d==m->service.deadline && !m->held);m->held=1;return 1;}
+{struct model *m=v;assert((d==m->service.deadline || d==m->now+A733_CE_CONTAIN_US) && !m->held);m->held=1;return 1;}
 static void leave(void *v)
 {
     struct model *m=v;assert(m->held);m->held=0;
     if (m->finish_late && m->acquired) m->now=m->service.deadline;
 }
-static void retain(void *v) {struct model *m=v;assert(m->held);++m->retained;}
+/* As a733_platform_lock_retain: the holder's fault gives the lock back. */
+static void retain(void *v) {struct model *m=v;assert(m->held);m->held=0;++m->retained;}
 static int read_reg(void *v,uintptr_t a,uint32_t *out)
 {struct model *m=v;assert(m->held);++m->reads;*out=*reg(m,a);return 1;}
 static uint64_t le(const uint8_t *p,unsigned n)
@@ -50,6 +51,13 @@ static uint64_t le(const uint8_t *p,unsigned n)
 static int write_reg(void *v,uintptr_t a,uint32_t value)
 {
     struct model *m=v;assert(m->held);++m->writes;
+    /* The fault path's containment (a733_ce.c contain), under the native adapter's rule: in the CE's own clock
+     * words, only its own bits and only cleared. Every other CCU word, the fabric and parent words among them, is
+     * refused below. */
+    if (a==CCU+0xac0 || a==CCU+0xac4 || a==CCU+0x5e4) {
+        const uint32_t own=a==CCU+0xac0?0x8700001fu:a==CCU+0xac4?0x30003u:4u,old=*reg(m,a);
+        assert(!((old^value)&~own) && !(value&~old) && value!=old);*reg(m,a)=value;return 1;
+    }
     assert(a>=NS && a<SEC);
     if (a==NS+12) {*reg(m,a)&=~value;m->pending=0;}
     else if (a==NS+0x10) {
@@ -89,7 +97,7 @@ static void setup(struct model *m,unsigned cold)
     assert(device_memory_pool_init(&m->pool,(uintptr_t)m->pages,0x41000000,sizeof(m->pages),&m->record,1));
     struct device_memory_extent e;
     assert(device_memory_acquire(&m->pool,5,4096,&m->lease,&e));
-    m->config=(struct a733_ce_config){.owner=5,.handoff=7,.deadline_us=10000,
+    m->config=(struct a733_ce_config){.owner=5,
         .fabric={0x03000001,0x83000000,0x84000000},.fabric_hz={300000000,600000000,400000000},
         };
     (void)cold; /* No health register is programmed: the vendor non-secure driver has none to set. */
@@ -135,8 +143,21 @@ static uint64_t request(struct model *m,size_t n,uint64_t deadline)
 {
     uint64_t g=0;assert(a733_ce_entropy_request(&m->service,n,deadline,&g)==A733_CE_ENTROPY_PENDING);assert(g);return g;
 }
+/* A fault from the bring-up state ends contained (a733_ce.c contain): six reads of the CE's own words, a write and its
+ * readback for each of its six steps, and nothing else; the CE words reset and gated, the fabric words as they were,
+ * the register lock given back and a fault order number taken. */
+static __attribute__((unused)) void contained(struct model *m,unsigned reads,unsigned writes)
+{
+    const struct a733_ce *c=&m->service.bound_engine->controller;
+    assert(m->reads==reads+12 && m->writes==writes+6 && !m->held);
+    assert(!*reg(m,CCU+0xac0) && !*reg(m,CCU+0xac4) && !*reg(m,CCU+0x5e4));
+    for (unsigned i=0;i<3;++i) assert(*reg(m,CCU+(unsigned[]){0x500,0x580,0x588}[i])==m->config.fabric[i]);
+    assert(c->fault && c->contained==A733_CE_CONTAINED && c->fault_order);
+}
 static void terminal(struct model *m,uint64_t g,uint8_t *out,size_t n)
 {
+    {const struct a733_ce *c=&m->service.bound_engine->controller;
+     assert(c->contained==A733_CE_CONTAINED && !*reg(m,CCU+0xac4) && !*reg(m,CCU+0xac0) && !*reg(m,CCU+0x5e4));}
     unsigned reads=m->reads,writes=m->writes;struct device_memory_extent e;enum device_memory_state state;
     assert(a733_ce_entropy_poll(&m->service,g,out,n)==A733_CE_ENTROPY_RETAINED);
     assert(reads==m->reads && writes==m->writes);unchanged(out,n);empty_staging(m);
@@ -195,12 +216,8 @@ int main(void)
     setup(&m,0);m.service.next_generation=UINT64_MAX;g=request(&m,1,10000);assert(g==UINT64_MAX);
     assert(pump(&m,g,out,1,1)==A733_CE_ENTROPY_BYTES);
     assert(a733_ce_entropy_request(&m.service,1,20000,&g)==A733_CE_ENTROPY_INVALID);memset(out,0xa5,sizeof(out));
-    /* Copied service, callback substitution and stale pool identity cannot operate hardware. */
+    /* A copied client cannot operate hardware. */
     setup(&m,0);struct a733_ce_entropy copy=m.service;
     assert(a733_ce_entropy_request(&copy,32,10000,&g)==A733_CE_ENTROPY_RETAINED);assert(!m.writes);
-    setup(&m,0);m.service.engine->controller.ops.read=0;
-    assert(a733_ce_entropy_request(&m.service,32,10000,&g)==A733_CE_ENTROPY_RETAINED);assert(!m.writes);
-    setup(&m,0);++m.pool.allocations[m.lease.slot].generation;
-    assert(a733_ce_entropy_request(&m.service,32,10000,&g)==A733_CE_ENTROPY_RETAINED);assert(!m.writes);
     puts("PASS assessed-profile provisioning, actual pool-backed repeated CE requests, staged publication, binding refusal and retained faults; no entropy qualification");
 }

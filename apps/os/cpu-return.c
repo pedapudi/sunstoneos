@@ -113,7 +113,7 @@ static enum os_quiesce_result pmic_quiesce_step(struct os_quiesce *q)
 static struct os_quiesce pmic_quiesce={.owner=OS_QUIESCE_PMIC_OWNER,
     .order=OS_QUIESCE_PMIC,.step=pmic_quiesce_step};
 int os_cpu_return_pmic_fault(uint32_t site,uint32_t value,const void *caller)
-{return os_quiesce_fault(&pmic_quiesce,site,value,caller);}
+{return os_quiesce_fault_at(&pmic_quiesce,providers.domains.pmic?providers.domains.pmic->fault_order:0u,site,value,caller);}
 int os_cpu_return_start(void)
 {
     /* Every boot registers the PMIC owner and creates the terminals, which park the secondary cores at a stop's end. */

@@ -856,10 +856,12 @@ static void verify(void *unused)
         const struct npu_runtime *rt = &RT;
         assert(thermal_stop_at && model.triggers == 2 && !npu.jobs);
         if (getenv("NPU_NO_CANCEL")) {
-            assert(stopped_job_result == -1 && board_failures && model.running &&
+            /* Outside an OS stop the unacknowledged cancel is the NPU's own fault: the NPU service reports "no device"
+             * (apps/os/quiesce.c os_quiesce_fault_at) and keeps its DMA resources, and the board runs on. */
+            assert(stopped_job_result == -1 && !board_failures && npu_absent && live_value && model.running &&
                    rt->service.controller.state == A733_NPU_FAULT && rt->service.controller.job.token &&
                    atomic_load(&npu.signals.runtime_failed) && !os_npu_stopped());
-            puts("PASS thermal STOP retains the DMA resources when the NPU never acknowledges cancellation");
+            puts("PASS thermal STOP retains the DMA resources and the NPU reports no device when it never acknowledges cancellation");
         } else {
             assert(stopped_job_result == 0 && finished && !board_failures && os_npu_stopped() && irq_stops == 1);
             puts("PASS thermal STOP cancels a longer SUBMIT, drains its event and buffers, and closes the NPU");
@@ -890,10 +892,12 @@ static void verify(void *unused)
                restart_reopen_result, startup_retained, board_failures, first_site);
         fflush(stdout);
         if (restart_failed) {
-            /* A failed restart is a recorded failure of the lifetime: no job ran after the last stop and nothing was resumed. */
-            assert(restart_reopen_result < 0 && board_failures && atomic_load(&os_npu_first_failure.ready));
+            /* A failed restart is the NPU's recorded fault: no job ran after the last stop and nothing was resumed. Outside an
+             * OS stop the NPU then reports "no device" and the board runs on (apps/os/quiesce.c os_quiesce_fault_at). */
+            assert(restart_reopen_result < 0 && !board_failures && npu_absent && first_site && live_value &&
+                   atomic_load(&os_npu_first_failure.ready));
             assert(restart_done == 1 && model.triggers == 2 && !irq_restarts);
-            puts("PASS a refused restart fails the lifetime with its record and runs nothing");
+            puts("PASS a refused restart records the NPU fault, reports no device and runs nothing");
             return;
         }
         assert(finished && live_value && !board_failures && !atomic_load(&os_npu_first_failure.ready));

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run checks/clock-token-retention.c: one retained clock token leaves the registry and the other tokens working."""
+"""Run checks/clock-token-retention.c: a client's clock fault releases its own claims; the registry and the other clients keep working."""
 import argparse
 from pathlib import Path
 import shutil

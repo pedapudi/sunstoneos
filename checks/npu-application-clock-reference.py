@@ -51,7 +51,6 @@ def main():
         put(domains+L['a733_power_domains']['self'],domains);put(domains+L['a733_power_domains']['pmic'],pmic)
         # The owner's service wake (ops.notify, the third callback): a hooked function that returns.
         put(domains+L['a733_power_domains']['ops']+16,e.address('a733_platform_lock_leave'))
-        put(pmic+L['a733_pmic']['config']+L['a733_pmic_config']['startup_deadline'],2000000)
         f=cfg+L['a733_npu_startup_config']['fabric']
         for i in range(3):
             put(f+L['a733_npu_platform_config']['fabric']+4*i,FABRIC[i],4);put(f+L['a733_npu_platform_config']['rate_hz']+4*i,RATES[i],4)

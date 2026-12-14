@@ -82,7 +82,6 @@ static int write_register(void *cookie,uintptr_t a,uint32_t value)
   }
   a733_mmio_dsb_sy();uint32_t old=a733_mmio_read32(a);
   if((old^value)&~mask)return 0;
-  if(a==0x02003024&&(old&~value&mask))return 0;
   a733_mmio_write32(a,value);a733_mmio_dsb_sy();return 1;
  }
 
@@ -108,8 +107,9 @@ static int write_register(void *cookie,uintptr_t a,uint32_t value)
  }
  a733_mmio_dsb_sy();uint32_t old=a733_mmio_read32(a);
  if((old^value)&~mask)return 0;
- if(a==0x02002fc0&&(old&0x80000000u)&&((old^value)&mask))return 0;
- if(a==0x02002fc4&&(old&~value&mask))return 0;
+ /* The source and divider change only with the module gate off; a fault's containment (a733_adc.c block_off) may gate
+  * it off and assert the bus reset, which is why neither clearing is refused. */
+ if(a==0x02002fc0&&(old&0x80000000u)&&((old^value)&mask&~0x80000000u))return 0;
  a733_mmio_write32(a,value);a733_mmio_dsb_sy();return 1;
 }
 int a733_adc_native_init(struct a733_adc_native *n,struct a733_platform_locks *locks,void *task,

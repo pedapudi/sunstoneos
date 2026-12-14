@@ -20,7 +20,7 @@ static TaskHandle_t mutex_owner;
 static BaseType_t scheduler;
 static struct model *live_model;
 struct backing {struct model model;StaticSemaphore_t mutex;struct a733_counter_clock clock;};
-struct qualification {struct a733_ce_session *engine;};
+struct qualification {struct a733_ce_engine *engine;};
 TaskHandle_t xTaskGetCurrentTaskHandle(void) {return current;}
 BaseType_t xTaskGetSchedulerState(void) {return scheduler;}
 int a733_counter_clock_now(void *cookie,uint64_t *value)
@@ -31,7 +31,7 @@ BaseType_t xQueueSemaphoreTake(QueueHandle_t queue,TickType_t wait)
 {assert(queue && wait==0 && current==OWNER);if(mutex_owner)return pdFALSE;mutex_owner=current;return pdTRUE;}
 BaseType_t xQueueGenericSend(QueueHandle_t queue,const void *item,TickType_t wait,BaseType_t position)
 {(void)position;assert(queue && !item && !wait && mutex_owner==current);mutex_owner=NULL;return pdTRUE;}
-static int qualified(void *cookie,const struct a733_ce_session *e,uint64_t record)
+static int qualified(void *cookie,const struct a733_ce_engine *e,uint64_t record)
 {struct qualification *q=cookie;return e==q->engine && record==19;}
 static struct backing b;
 static struct qualification q;
