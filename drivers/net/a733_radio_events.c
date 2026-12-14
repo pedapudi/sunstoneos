@@ -25,7 +25,9 @@ int a733_radio_events_init(struct a733_radio_events *e,struct a733_radio_platfor
 {
     if(!e||e->initialized||!p||!p->initialized||!owner||p->interrupt_retire||
        !a733_ranges_disjoint(e,sizeof(*e),p,sizeof(*p))||
-       xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED||!sunxi_sdio_bind_events(&p->host))return 0;
+       /* Single-threaded construction: before the scheduler starts, or afterwards on the owner task itself. */
+       (xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED&&xTaskGetCurrentTaskHandle()!=owner)||
+       !sunxi_sdio_bind_events(&p->host))return 0;
     e->platform=p;e->owner=owner;e->irq=(struct gicv3_spi){GIC,194};e->masked=1;
     atomic_init(&e->pending,0);atomic_init(&e->failed,0);atomic_init(&e->interrupts,0);
     p->interrupt_retire=SS_STACK_BIND(a733_radio_platform.interrupt_retire, a733_radio_events_retire);p->interrupt_context=e;

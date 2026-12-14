@@ -135,13 +135,17 @@ static int radio_dma_sync(void *cookie,uint8_t *buffer,size_t bytes,unsigned pha
     }
     return 0;
 }
+/* Construction is single-threaded: before the scheduler starts, or afterwards on the owner task itself, which has not
+ * started the device yet (the OS image builds the radio on its owner task at the radio service's first open). */
+static int constructing(const void *owner)
+{return xTaskGetSchedulerState()==taskSCHEDULER_NOT_STARTED||(owner&&xTaskGetCurrentTaskHandle()==(TaskHandle_t)owner);}
 int a733_radio_platform_native_dma(struct a733_radio_platform_native *n,
     const struct a733_radio_dma_region *regions,unsigned count)
 {
     static const struct a733_mapping_rule wb={A733_MAPPING_WRITE,1,{{A733_MAIR_NORMAL_WB,A733_SH_INNER}},0,1};
     const size_t list=SUNXI_SDIO_DMA_DESCRIPTORS*sizeof(struct sunxi_mmc_dma_descriptor);
     if(!n||!n->initialized||n->operations.dma||!regions||!count||count>A733_RADIO_DMA_REGIONS||
-        xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED)return 0;
+        !constructing(n->owner_task))return 0;
     for(unsigned i=0;i<count;++i) {
         uintptr_t a=(uintptr_t)regions[i].base;
         size_t b=regions[i].bytes;
@@ -191,6 +195,6 @@ int a733_radio_platform_native_init(struct a733_radio_platform_native *n,
 int a733_radio_platform_native_extend(struct a733_radio_platform_native *n,
     int (*admission)(void *,const struct a733_radio_platform_config *,const struct a733_clock_token *),void *cookie)
 {
-    if(!n||!n->initialized||n->extension||!admission||xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED)return 0;
+    if(!n||!n->initialized||n->extension||!admission||!constructing(n->owner_task))return 0;
     n->extension=admission;n->extension_cookie=cookie;return 1;
 }

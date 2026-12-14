@@ -338,11 +338,14 @@ static inline int board_radio_stage_associates(unsigned stage)
 static inline int board_radio_stage_addresses(unsigned stage)
 {return stage==BOARD_RADIO_STAGE_ADDRESS||stage==BOARD_RADIO_STAGE_DATA||stage==BOARD_RADIO_STAGE_SERVE;}
 static inline unsigned board_radio_profile_stage_limit(const struct board_radio_profile *f){return f->network_reserved[0];}
-/* Whether the session runs the Wi-Fi station. The radio owner owns the module for every client of it; when the session
- * grants the owner without the station (the OS's bluetooth device without its radio device) the radio runs only to the
- * firmware stage and holds the module there for the Bluetooth controller. A board image without that choice always runs
- * the station (the weak default in radio.c); the OS answers from the session (apps/os/radio.c). */
+/* Whether the radio runs the Wi-Fi station, asked once when the radio is built. The radio owner owns the module for
+ * every client of it; without the station the radio runs only to the firmware stage and holds the module there for the
+ * Bluetooth controller. A board image always runs the station (the weak default in radio.c); the OS image runs it when
+ * a network call, not the Bluetooth controller alone, opened its radio (apps/os/radio.c). */
 int board_radio_station(void);
+/* Whether [address, address+bytes) may hold a firmware image (the weak default in radio.c is the board image's
+ * published span; the OS image answers for the memory it read the files into). */
+int board_radio_firmware_placed(uint64_t address,uint64_t bytes);
 /* The stage the radio runs to: the profile's limit with the station, the firmware stage without it. */
 static inline unsigned board_radio_stage(const struct board_radio_profile *f)
 {return board_radio_station()?board_radio_profile_stage_limit(f):BOARD_RADIO_STAGE_FIRMWARE;}

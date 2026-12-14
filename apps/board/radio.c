@@ -4,7 +4,6 @@
 #include "a733_ce_native.h"
 #include "a733_range.h"
 #include "a733_storage_digest.h"
-#include "sunstone_wifi_credential.h"
 #include "sunstone_wifi.h"
 #ifdef SUNSTONE_A733_OS
 #include "../os/wifi-card.h"
@@ -21,8 +20,14 @@ extern int os_ce_entropy_failed(void) __attribute__((weak));
 extern int os_ce_entropy_bytes(void *,uint8_t *,size_t) __attribute__((weak));
 extern int os_radio_quiesce_fault(uint32_t,const void *) __attribute__((weak));
 extern int ss_wifi_credential(const uint8_t **,size_t *,const uint8_t **,const uint8_t **,size_t *) __attribute__((weak));
-/* The session's declared time server (apps/os/session.c), in the OS image only. */
+/* The declared time server, the volume's /sunstone/time (apps/os/radio.c), in the OS image only. */
 extern int os_time_server(uint8_t address[4],uint16_t *port) __attribute__((weak));
+/* The OS image's start of the Wi-Fi station at the first network call (apps/os/radio.c). */
+extern int os_radio_station_open(void) __attribute__((weak));
+/* Construction is single-threaded: before the scheduler starts, or afterwards on the owner task itself, which has not
+ * started the radio yet (the OS image builds the radio on its owner task at the radio service's first open). */
+static int constructing(TaskHandle_t owner)
+{return xTaskGetSchedulerState()==taskSCHEDULER_NOT_STARTED||(owner&&xTaskGetCurrentTaskHandle()==owner);}
 extern uint32_t os_bluetooth_boot_baud(void) __attribute__((weak));
 static uint32_t bluetooth_boot_baud(void)
 {return os_bluetooth_boot_baud?os_bluetooth_boot_baud():0;}
@@ -137,7 +142,7 @@ static void address_refill(struct board_radio *r)
 static void report_release(void *context,void *memory){(void)context;sunstone_net_memory_release(memory);}
 int board_radio_init(struct board_radio *r,const struct board_radio_config *input)
 {
-    if(!r||r->self||!input||xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED||
+    if(!r||r->self||!input||!constructing(input->session.owner_task)||
         !a733_ranges_disjoint(r,sizeof(*r),input,sizeof(*input)))return 0;
     const struct board_radio_config *c=input;
     unsigned staged=c->report_memory.allocate!=NULL;
@@ -1352,19 +1357,11 @@ static void station_poll(struct board_radio *r)
 #undef SAMPLING
 #undef SAMPLE_US
 }
-/* The serve stage's bound when the application names none (SUNSTONE_NET_CALL_DISCOVER_SSH's serve_until). A session
- * that ends keeps the startup deadline, so a returning run's application still finishes inside its own time. A
- * resident session never ends (its deadline lies beyond every counter value): its station serves for the radio's
- * lifetime, which is the same, until power-off or the application's END_SERVE. */
-#ifdef SUNSTONE_A733_OS
-#include "a733_board_application.h"
-unsigned board_session_lifetime(void);  /* apps/os/sealed.c */
-#endif
+/* The serve stage's bound when the application names none (SUNSTONE_NET_CALL_DISCOVER_SSH's serve_until): the startup
+ * deadline. The OS image runs until it is stopped, so its profile puts that deadline at the radio's lifetime
+ * (apps/os/radio_profile.c) and its station serves until power-off, a stop or the application's END_SERVE. */
 static uint64_t serve_bound(const struct board_radio *r)
 {
-#ifdef SUNSTONE_A733_OS
-    if(board_session_lifetime()==A733_LIFETIME_RESIDENT)return r->platform.config.lifetime_deadline_us;
-#endif
     return r->config.startup_deadline_us;
 }
 /* The address stage once the network has started. The client's resolve waits in the network task for the lease and
@@ -1648,6 +1645,9 @@ static void owner_calls(struct board_radio *r,int live)
 int sunstone_net_call_post(struct sunstone_net_call *c)
 {
     struct board_radio *r=call_radio;
+    /* The first network call starts the Wi-Fi station in the OS image; until its radio is built there is no owner to
+     * take a call, and the caller sees the network as down. */
+    if(!r&&os_radio_station_open)(void)os_radio_station_open();
     if(!r||!c||!c->task)return 0;
     atomic_store_explicit(&c->state,SUNSTONE_NET_CALL_POSTED,memory_order_relaxed);
     struct sunstone_net_call *head=atomic_load_explicit(&r->call_head,memory_order_relaxed);
@@ -1824,11 +1824,12 @@ static void recover_schedule_backoff(struct board_radio *r,uint64_t now)
     r->recover=RECOVER_BACKOFF;
     r->stage=CONNECTING;
 }
-/* Whether a network is configured: the session's credential, or a profile on the card (apps/os/wifi_card.c). */
+/* Whether a network is configured: one installed for the supplicant, or a profile from the volume's /sunstone/wifi
+ * (apps/os/wifi_card.c). */
 static int station_configured(void)
 {
 #ifdef SUNSTONE_A733_OS
-    return !os_wifi_credential_empty()||os_wifi_card_profiles()>0;
+    return !os_wifi_card_idle()||os_wifi_card_profiles()>0;
 #else
     return 1;
 #endif
@@ -1839,7 +1840,7 @@ static void recover_begin(struct board_radio *r,uint64_t now)
     r->recover_attempts=0;r->recover_rescan=0;r->recover_backoff_until=0;r->recover_step_deadline=0;
     r->retry_kind=RETRY_LINK;
 #ifdef SUNSTONE_A733_OS
-    if(os_wifi_card_active()&&os_wifi_credential_empty())r->recover_rescan=1;
+    if(os_wifi_card_active()&&os_wifi_card_idle())r->recover_rescan=1;
 #endif
     r->station_asking=0;r->sample_due=0;
     r->recover=RECOVER_PARK;r->stage=CONNECTING;
@@ -2499,8 +2500,13 @@ static const char address_name[]="example.com";
 static const char data_name[]="speed.cloudflare.com";
 static const char data_request[]="GET /__down?bytes=90000000 HTTP/1.1\r\nHost: speed.cloudflare.com\r\nConnection: close\r\n\r\n";
 #define DATA_BODY_BYTES 90000000u
-/* A board image without a session's device choice always runs the station (apps/board/radio.h). */
+/* A board image always runs the station; the OS image answers from what opened its radio (apps/board/radio.h). */
 __attribute__((weak)) int board_radio_station(void){return 1;}
+/* Where a firmware image may lie. A board image's launcher uploads the four images into the span that EL3 publishes
+ * with the profile, 0x43010000 to 0x43100000, so nothing outside it is firmware. The OS image reads them from files into
+ * its own memory and answers for that (apps/os/radio.c). */
+__attribute__((weak)) int board_radio_firmware_placed(uint64_t address,uint64_t bytes)
+{return address>=UINT64_C(0x43010000)&&address<UINT64_C(0x43100000)&&bytes<=UINT64_C(0x43100000)-address;}
 /* A scan-only profile (version 7) needs no entropy qualification, crypto engine,
  * credential or TCP exchange, and association_timeout_us bounds its scan. Every
  * other field keeps its meaning. */
@@ -2537,8 +2543,7 @@ static int startup_profile_valid(const struct board_radio_profile *f,const uint8
     uint8_t actual[32];storage_digest_bytes(f,sizeof(*f),actual);
     if(memcmp(actual,expected,sizeof(actual)))return 0;
     for(unsigned i=0;i<4;++i){
-        if(f->firmware_address[i]<UINT64_C(0x43010000)||f->firmware_address[i]>=UINT64_C(0x43100000)||
-            !f->firmware_bytes[i]||f->firmware_bytes[i]>UINT64_C(0x43100000)-f->firmware_address[i])return 0;
+        if(!f->firmware_bytes[i]||!board_radio_firmware_placed(f->firmware_address[i],f->firmware_bytes[i]))return 0;
         for(unsigned j=0;j<i;++j)
             if(f->firmware_address[i]<f->firmware_address[j]+f->firmware_bytes[j]&&
                 f->firmware_address[j]<f->firmware_address[i]+f->firmware_bytes[i])return 0;
@@ -2551,7 +2556,7 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
     TaskHandle_t owner,TaskHandle_t client,atomic_uint *recovery_state)
 {
     if(!r||r->self||!shared||!p||p->used||!providers||!provider_bytes||!owner||!client||
-        owner==client||!recovery_state||xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED||
+        owner==client||!recovery_state||!constructing(owner)||
         !startup_profile_valid(f,expected,id)||!a733_ranges_disjoint(r,sizeof(*r),providers,provider_bytes)||
         !a733_ranges_disjoint(r,sizeof(*r),f,sizeof(*f)))return 0;
     if(board_radio_profile_scan_only(f)){
