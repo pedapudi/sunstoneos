@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write the data region of the NPU timing application (timing.h): a header that names, for each graph of the list, its single
+"""Write the data file (/input/vectors) of the NPU timing application (timing.h): a header that names, for each graph of the list, its single
 jobs, the jobs in flight of its pipelined pass and where its inputs and reference outputs lie, then those files.
 
   pack.py --graphs DIR --jobs NAME=SINGLE[:DEPTH[:PREFIXES:PREFIX_JOBS]] ... --output vectors.region

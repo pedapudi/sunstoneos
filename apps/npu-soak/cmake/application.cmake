@@ -1,6 +1,6 @@
-# The NPU soak (apps/npu-soak/main.c): one synchronous graph run after another for SOAK_SECONDS, in a resident session. The
-# graph and its input arrive as the session's two inputs and the reference output is linked, as for apps/cpu-npu-concurrency, whose
-# vectors tool and header this application shares.
+# The NPU soak (apps/npu-soak/main.c): one synchronous graph run after another for SOAK_SECONDS. The graph and its input
+# are the files /input/models and /input/vectors and the reference output is linked, as for apps/cpu-npu-concurrency, whose
+# vectors tool, input reader, header and NPU declaration (npu.json) this application shares.
 set(SUNSTONE_NPU_SOAK_ARTIFACTS "" CACHE FILEPATH "Artifacts map of the reviewed shufflenet-v2-published graph and vectors")
 if(NOT EXISTS "${SUNSTONE_NPU_SOAK_ARTIFACTS}")
   message(FATAL_ERROR "npu-soak needs SUNSTONE_NPU_SOAK_ARTIFACTS")
@@ -16,3 +16,5 @@ add_sunstone_application(npu-soak
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../main.c" "${npu_soak_vectors}"
   INCLUDE_DIRECTORIES "${cpu_npu_dir}")
 target_compile_definitions(npu-soak PRIVATE SOAK_SECONDS=${SUNSTONE_NPU_SOAK_SECONDS}u)
+include("${SUNSTONE_SOURCE_ROOT}/cmake/npu-declaration.cmake")
+sunstone_npu_declaration(npu-soak "${cpu_npu_dir}/npu.json")

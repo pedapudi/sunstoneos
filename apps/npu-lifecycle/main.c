@@ -7,6 +7,7 @@
 #include "receipt.h"
 #include "vectors.h"
 #include "gemm.h"
+#include "npu-declaration.h"
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +25,7 @@ const uint32_t ss_npu_graph_command_bytes = 520u * 1024u;
 enum { STAGE_INIT = 0x610, STAGE_CLOCK, STAGE_REGISTER, STAGE_INFO, STAGE_RUN, STAGE_CLOSE, STAGE_ACK };
 
 static struct npu_lifecycle_receipt receipt;
+const uint32_t ss_result_bytes = sizeof(struct npu_lifecycle_receipt);
 static struct cpu_npu_matrix matrix[8];
 static StaticTask_t tasks[8];
 SS_LINKED_TASKS(workers, tasks);
@@ -61,8 +63,6 @@ static void worker(void *argument)
 void npu_lifecycle_init(void)
 {
     ss_main_task(2, 16384, SS_CORE(MAIN_CORE));
-    const struct ss_grant *g = ss_grant();
-    if (!g || g->main_core != MAIN_CORE || g->worker_cores != (0xffu & ~(1u << MAIN_CORE))) ss_fail_value(STAGE_INIT, 0);
     for (unsigned c = 0; c < 8; ++c) cpu_npu_matrix_init(&matrix[c], c);
     for (unsigned c = 0; c < 8; ++c)
         if (c != MAIN_CORE && !ss_task_create_static_affinity_set(worker, "lifecycle-gemm", 2048, (void *)(uintptr_t)c, 2,
@@ -112,6 +112,11 @@ void npu_lifecycle_main(void)
     }
     clock_words(receipt.clock_before);
     if (npu_graph_runtime_count != 2) ss_fail_value(STAGE_REGISTER, npu_graph_runtime_count);
+    const struct ss_npu_config declaration = NPU_DECLARATION;
+    int opened;
+    t = ss_counter_ticks();
+    while ((opened = ss_npu_open(&declaration)) == 0) { live(t, STAGE_REGISTER, 0xff); vTaskDelay(1); }
+    if (opened != 1) ss_fail_value(STAGE_REGISTER, (uint32_t)opened << 8 | 0xff);
     /* The OS image links no graph: hand it both, and check the tensor sizes it reads from each graph's own plan. */
     for (unsigned g = 0; g < 2; ++g) {
         const struct npu_graph_runtime *r = &npu_graph_runtime[g];

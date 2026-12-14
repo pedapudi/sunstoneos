@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """The stage 3b NPU load of the latency diagnostic (apps/latency/npu.h): its image, its model, its decoder and its judge.
 
-- The bounds. apps/latency/npu.json states the session's NPU bounds for stage 1b's relu: the graph-relu entry of the npu-graphs
-  fixture, packed by apps/accel-overlap/pack.py and tools/npu-app-image.py --no-build. The check repacks it and requires the
-  same bounds.
+- The inputs. The board run reads stage 1b's relu as two files: /input/models, the graph pack of the graph-relu entry of
+  the npu-graphs fixture (tools/npu-app-image.py --no-build), which the NPU's open registers as its one graph, and
+  /input/vectors, its input and reference (apps/accel-overlap/pack.py). The check writes both, under OUTPUT/pin/pack, and
+  requires the pack to hold exactly graph-relu.
 - The placement. The board image (ret-latency-npu) routes INTID 97 to CPU0 and the bar image without the load
   (ret-latency-bar) keeps it on CPU1: OS_NPU_CORE reaches the route table (apps/os/image-tables.c) only under the option.
 - The owner's core. The OS builds apps/os/npu*.c in their own object library (sunstone-a733-os-npu), so the route table
@@ -48,7 +49,7 @@ import harness
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--model', '{build:latency-npu-model}', '--image', '{elf:ret-latency-npu}', '--image-build', '{build:ret-latency-npu}',
               '--default-image', '{elf:ret-latency-bar}', '--graphs', '{fixture:npu-graphs}', '--output', '{output}']]
-CHECK_INPUTS = ('apps/latency/host.py', 'apps/latency/npu-judge.py', 'apps/latency/npu.json', 'apps/latency/npu.h',
+CHECK_INPUTS = ('apps/latency/host.py', 'apps/latency/npu-judge.py', 'apps/latency/npu.c', 'apps/latency/npu.h',
                 'apps/accel-overlap/pack.py', 'tools/npu-app-image.py', 'tools/npu-external-pack.py', 'tools/npu_graph_layout.py',
                 'apps/os/npu.c', 'apps/os/os-task.h', 'checks/service-placement.py')
 TARGET = 'latency-partitioned-pmu-model'
@@ -67,7 +68,7 @@ def load_host():
     return host
 
 
-def check_bounds(graphs, out):
+def check_inputs(graphs, out):
     fixture = json.loads((graphs / 'artifacts.json').read_text())
     work = out / 'graphs'
     work.mkdir()
@@ -79,9 +80,12 @@ def check_bounds(graphs, out):
     subprocess.run([sys.executable, '-B', str(ROOT / 'tools/npu-app-image.py'), '--app', str(ROOT / 'apps/latency'),
                     '--graphs', str(work), '--data', str(vectors), '--out', str(out / 'pin'), '--queue-depth', '8', '--no-build'],
                    check=True, capture_output=True)
-    assert json.loads((out / 'pin/npu.json').read_text()) == json.loads((ROOT / 'apps/latency/npu.json').read_text()), (
-        'apps/latency/npu.json differs from what the npu-graphs fixture packs to', out / 'pin')
-    print('PASS bounds: the NPU bounds of apps/latency/npu.json are those of the repacked graph-relu regions')
+    models = (out / 'pin/pack/models.region').read_bytes()
+    magic, version, count, offset, length = struct.unpack_from('<4sIQQQ', models)
+    relu = Path(fixture['graph-relu']['model']).read_bytes()
+    assert (magic, version, count) == (b'NMDL', 1, 1) and models[offset:offset + length] == relu, (magic, version, count)
+    assert (out / 'pin/pack/vectors.region').read_bytes() == vectors.read_bytes()
+    print('PASS inputs: models=%s holds graph-relu alone; vectors=%s' % (out / 'pin/pack/models.region', out / 'pin/pack/vectors.region'))
 
 
 def routes(elf_path):
@@ -355,7 +359,7 @@ def main():
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    check_bounds(args.graphs.resolve(), out)
+    check_inputs(args.graphs.resolve(), out)
     check_routes(args.image, args.default_image)
     check_owner(args.image.resolve(), args.image_build.resolve(), args.default_image.resolve(), out)
     host = load_host()

@@ -1,41 +1,39 @@
 #!/usr/bin/env python3
-"""Build the OS image, the data regions and the session of an application that runs compiled NPU graphs.
+"""Build the OS image and the input files of an application that runs compiled NPU graphs.
 
-The OS image links no graph: the application registers each compiled graph at run time (ss_npu_register_graph) from an input
-region. This tool makes everything a board run of such an application needs from three inputs, so that a run is reproducible
-from the repository and these inputs:
+The OS image links no graph: the application reads its compiled graphs from the file /input/models of the bench volume
+and gives them to the NPU at run time (ss_npu_open with a pack, or ss_npu_register_graph). This tool makes everything a
+board run of such an application needs from three inputs, so that a run is reproducible from the repository and these
+inputs:
 
-  --app DIR      the application's source directory: the NPU bounds template (npu.json, or --npu), host.py (the result decoder)
-                 and its CMake application file. Its repository stays with its owner; the tool only reads it.
+  --app DIR      the application's source directory: host.py (the result decoder), its CMake application file and, when it
+                 registers graphs itself, its NPU declaration (npu.json, or --npu). Its repository stays with its owner;
+                 the tool only reads it.
   --graphs DIR   artifacts.json (name -> {model, inputs, references} files) and list.json ({"npu_models": [names]}): the compiled
                  graphs in the order the application registers them. They come from the application's own graph pipeline.
-  --data PATH    the application's second input, as a file or a directory that holds vectors.region.
+  --data PATH    the application's second input file, as a file or a directory that holds vectors.region.
 
 It writes, under --out:
 
   pack/models.region   the compiled graphs, led by an index page (tools/npu-external-pack.py): "NMDL", version, count, then the
-                       offset and length of each graph
-  pack/vectors.region  a copy of --data
-  npu.json             the session's NPU bounds (tools/session.py --npu): the template's, with those derived from the graphs:
+                       offset and length of each graph; the bench run's /input/models
+  pack/vectors.region  a copy of --data; the bench run's /input/vectors
+  npu.json             the NPU declaration (struct ss_npu_config): the application's, with those derived from the graphs:
                        slots and graphs are the count, graph_bytes the largest graph rounded up to whole pages, and
                        tensor_bytes the largest region the OS layout gives a graph's reads (its inputs) or writes (its memory
-                       pool and outputs), from the OS's own decoder and layout (tools/npu_graph_layout.py). The same bound
-                       serves a graph sealed at admission and one registered later. in_flight defaults to --queue-depth
+                       pool and outputs), from the OS's own decoder and layout (tools/npu_graph_layout.py). in_flight
+                       defaults to --queue-depth. The image is built with it (cmake/npu-declaration.cmake,
+                       SUNSTONE_NPU_DECLARATION). An application that gives the open the pack sizes its slots from the
+                       graphs and does not read it.
   image/               the OS image (cfg.sh and CMake, as the integration gate builds), unless --no-build
-  session/             tools/session.py build for that image, unless --no-build: the two files are the session's first two inputs, which
-                       the application names by their index (models 0, vectors 1); the host places them from the start of the
-                       application window and takes their digests
-  decoder-frozen.py    with --freeze-decoder: the decoder bound to this image (see below); the session and the submit line use it
+  decoder-frozen.py    with --freeze-decoder: the decoder bound to this image (see below); the submit line uses it
   recipe.txt           the commands, to repeat the build and to submit
-
-The session's run time, result size and devices are options of tools/session.py (--run-us, --result-bytes, --device); pass
-them with --session-args 'ARGS'. The application's own README names the values it needs.
 
 An application whose decoder must be bound to the image (its host.py offers --freeze-image ELF --decoder-output FILE, such as
 apps/cpu-npu-concurrency: the decode needs the mode and the linked reference) is built with --freeze-decoder 'ARGS', the
-arguments that bind it (for example '--mode 1'). The tool then runs host.py --freeze-image after the build, builds the session
-from the frozen decoder and puts it on the submit line. It refuses such an application without the option, because the unfrozen
-decoder fails at the runner's decode (host-error at restore-rails) after the board has run.
+arguments that bind it (for example '--mode 1'). The tool then runs host.py --freeze-image after the build and puts the frozen
+decoder on the submit line. It refuses such an application without the option, because the unfrozen decoder fails at the
+runner's decode after the board has run.
 
 Example:
 
@@ -43,7 +41,6 @@ Example:
       --graphs work/tE16 --data work/data/enc512/vectors.region --out build/encoder
 """
 import argparse
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -64,8 +61,8 @@ def align(n):
 
 def graph_bounds(artifacts, names):
     """(graph_bytes, tensor_bytes): the largest graph in whole pages, and the largest read or write region of any graph by the
-    OS layout. The write region holds the graph's memory pool as well as its outputs: a graph registered after admission must
-    fit regions of tensor_bytes (drivers/npu/a733_npu_runtime.c), and a sealed graph's inputs and outputs fit inside them."""
+    OS layout. The write region holds the graph's memory pool as well as its outputs: a graph registered after the open must
+    fit regions of tensor_bytes (drivers/npu/a733_npu_runtime.c)."""
     sys.path.insert(0, str(ROOT / 'tools'))
     import npu_graph_layout
     paths = [Path(artifacts[name]['model']) for name in names]
@@ -76,27 +73,11 @@ def graph_bounds(artifacts, names):
 
 
 def pack(args, out):
-    """The packed graphs and a copy of the data. The addresses in the packer's maps are those the host gives the session's
-    first two inputs (tools/sunstone_abi.py place), so the packer runs once for the sizes and again with the addresses."""
-    abi = ABI()
+    """The packed graphs and, in place of the packer's vectors, a copy of the data."""
     pack_dir = out / 'pack'
-    scratch = out / 'pack-scratch'
-
-    def run(models_address, vectors_address):
-        shutil.rmtree(scratch, ignore_errors=True)
-        subprocess.run([sys.executable, str(ROOT / 'tools/npu-external-pack.py'), '--artifacts', str(args.graphs / 'artifacts.json'),
-                        '--models', str(args.graphs / 'list.json'), '--models-address', hex(models_address),
-                        '--vectors-address', hex(vectors_address), '--output', str(scratch)], check=True, capture_output=True)
-        return (scratch / 'models.region').stat().st_size
-
-    models_address = abi.WINDOW[0]
-    models_bytes = run(models_address, models_address)
-    vectors_address = abi.place([models_bytes, args.data.stat().st_size])[1]
-    run(models_address, vectors_address)
-    pack_dir.mkdir()
-    shutil.move(str(scratch / 'models.region'), pack_dir / 'models.region')
-    shutil.copy2(args.data, pack_dir / 'vectors.region')
-    shutil.rmtree(scratch)
+    subprocess.run([sys.executable, str(ROOT / 'tools/npu-external-pack.py'), '--artifacts', str(args.graphs / 'artifacts.json'),
+                    '--models', str(args.graphs / 'list.json'), '--output', str(pack_dir)], check=True, capture_output=True)
+    shutil.copyfile(args.data, pack_dir / 'vectors.region')
     return pack_dir / 'models.region', pack_dir / 'vectors.region'
 
 
@@ -107,16 +88,10 @@ def application_name(app):
     return found.group(1) if found else app.name
 
 
-def ABI():
-    spec = importlib.util.spec_from_file_location('npu_app_image_abi', ROOT / 'tools/sunstone_abi.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def write_bounds(args, out, count, bounds):
-    """The session's NPU bounds: the application's template, with those the graphs imply."""
-    npu = json.loads((args.app / args.npu).read_text())
+def write_declaration(args, out, count, bounds):
+    """The NPU declaration: the application's own, with those the graphs imply."""
+    template = args.app / args.npu
+    npu = json.loads(template.read_text()) if template.is_file() else {}
     npu.update(slots=count, graphs=count, graph_bytes=bounds[0], tensor_bytes=bounds[1])
     npu.setdefault('in_flight', args.queue_depth)
     npu.setdefault('links', 0)
@@ -129,36 +104,35 @@ def main():
     p.add_argument('--graphs', type=Path, required=True)
     p.add_argument('--data', type=Path, required=True)
     p.add_argument('--out', type=Path, required=True)
-    p.add_argument('--npu', default='npu.json', help='the NPU bounds template in --app (tools/session.py --npu)')
+    p.add_argument('--npu', default='npu.json', help='the NPU declaration in --app')
     p.add_argument('--define', action='append', default=[], metavar='NAME=VALUE', help='an extra CMake cache entry for the image')
     p.add_argument('--freeze-decoder', metavar='ARGS', help="the arguments that bind the application's decoder to the image (host.py --freeze-image)")
     p.add_argument('--queue-depth', type=int, default=64)
-    p.add_argument('--session-args', default='', metavar='ARGS',
-                   help="more options for tools/session.py build, such as '--run-us 20000000 --result-bytes 4096 --device gpu'")
     p.add_argument('--cfg', type=Path, default=CACHE / 'bin/cfg.sh', help='the host configuration script (cfg.sh SRC BUILD args...)')
-    p.add_argument('--no-build', action='store_true', help='write the data and the NPU bounds only')
+    p.add_argument('--no-build', action='store_true', help='write the input files and the NPU declaration only')
     args = p.parse_args()
     args.app, args.graphs, args.out = args.app.resolve(), args.graphs.resolve(), args.out.resolve()
     if args.data.is_dir():
         args.data = args.data / 'vectors.region'
     if not args.data.is_file():
-        raise SystemExit('no vectors region at ' + str(args.data))
+        raise SystemExit('no vectors file at ' + str(args.data))
     artifacts = json.loads((args.graphs / 'artifacts.json').read_text())
     names = json.loads((args.graphs / 'list.json').read_text())['npu_models']
     args.out.mkdir(parents=True, exist_ok=False)
     models, vectors = pack(args, args.out)
     bounds = graph_bounds(artifacts, names)
-    write_bounds(args, args.out, len(names), bounds)
+    write_declaration(args, args.out, len(names), bounds)
     name = application_name(args.app)
     freezable = '--freeze-image' in (args.app / 'host.py').read_text()
     if freezable and not args.freeze_decoder:
         raise SystemExit('the application decoder binds to the image (host.py --freeze-image): pass --freeze-decoder with its arguments, for example "--mode 1"')
     if args.freeze_decoder and not freezable:
         raise SystemExit('--freeze-decoder: the application decoder has no --freeze-image')
-    image, session = args.out / 'image', args.out / 'session'
+    image = args.out / 'image'
     configure = [str(args.cfg), str(ROOT), str(image),
                  '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_MIMUS_BOARD_APPLICATION=ON', '-DSUNSTONE_APPLICATION=' + name,
                  '-DSUNSTONE_APPLICATION_%s_ROOT=%s' % (name, args.app),
+                 '-DSUNSTONE_NPU_DECLARATION=%s' % (args.out / 'npu.json'),
                  '-DSUNSTONE_MIMUS_WORKERS=2',
                  *('-D' + d for d in args.define)]
     build = ['cmake', '--build', str(image), '--target', 'sunstone-a733-os', '-j4']
@@ -166,24 +140,17 @@ def main():
     decoder = args.out / 'decoder-frozen.py' if args.freeze_decoder else args.app / 'host.py'
     freeze = [sys.executable, '-B', str(args.app / 'host.py'), '--freeze-image', str(elf), '--decoder-output', str(decoder),
               *shlex.split(args.freeze_decoder or '')]
-    make_session = [sys.executable, '-B', str(ROOT / 'tools/session.py'), 'build', str(elf), '--out', str(session),
-                    '--npu', str(args.out / 'npu.json'), '--input', str(models), '--input', str(vectors),
-                    '--decoder', str(decoder), *shlex.split(args.session_args)]
-    # The returning admission refuses a session without the CPU clock grant (apps/os/admission.c); the grant needs no
-    # performance service (--perf is for other images).
-    make_session.append('--clock-grant')
     submit = [sys.executable, '-B', str(ROOT / 'tools/board.py'), 'submit', str(elf), '--kind', 'npu', '--port', 'PORT',
-              '--template', str(session / 'template'), '--decoder', str(decoder if args.freeze_decoder else session / 'decoder.py'), '--restore-rails',
-              '--input', str(models), '--input', str(vectors), '--hypothesis', 'TEXT', '--wait']
-    (args.out / 'recipe.txt').write_text('\n'.join(' '.join(c) for c in (configure, build, *([freeze] if args.freeze_decoder else []), make_session, submit)) + '\n')
-    print('%d graphs; models region %d bytes, graph_bytes %d, tensor_bytes %d' % (len(names), models.stat().st_size, *bounds))
+              '--decoder', str(decoder), '--restore-rails', '--input', 'models=%s' % models, '--input', 'vectors=%s' % vectors,
+              '--hypothesis', 'TEXT', '--wait']
+    (args.out / 'recipe.txt').write_text('\n'.join(' '.join(c) for c in (configure, build, *([freeze] if args.freeze_decoder else []), submit)) + '\n')
+    print('%d graphs; models file %d bytes, graph_bytes %d, tensor_bytes %d' % (len(names), models.stat().st_size, *bounds))
     if args.no_build:
         return
     subprocess.run(configure, check=True)
     subprocess.run(build, check=True)
     if args.freeze_decoder:
         subprocess.run(freeze, check=True, stdout=subprocess.DEVNULL)
-    subprocess.run(make_session, check=True)
     print('image', elf)
     print('submit: see', args.out / 'recipe.txt')
 

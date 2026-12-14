@@ -294,9 +294,11 @@ The pieces below are implemented in the OS image and checked on the host and in 
   region base with a level 1 permission fault, a device that is present and fails (metadata, request start, mid-stream,
   absent), switch cost, and regions beyond the board's memory (no start).
 - **Test application** `apps/large-region-test` (`SUNSTONE_APPLICATION=large-region-test`, needs
-  `-DSUNSTONE_A733_DRAM_DECODE_PROBE=ON`): a 1 GiB region loaded from `/sunstone-test/sunstone-region-test.bin`, the
-  switch benchmark, and read passes with the vector loads of `apps/dram-bandwidth/kernel.c` (a 40 MiB window ten times and
-  the full gigabyte three times), timed with the 24 MHz counter. Without the file it reports why and returns.
+  `-DSUNSTONE_A733_DRAM_DECODE_PROBE=ON`): it now reads `/input/read-test` (`tools/region_test_file.py write`) with
+  `ss_file_read` into 1 GiB taken with `ss_memory_acquire`, then runs the switch benchmark and read passes with the
+  vector loads of `apps/dram-bandwidth/kernel.c` (a 40 MiB window ten times and the full gigabyte three times), timed with
+  the 24 MHz counter; its decoder compares the fold of the memory with the file's. Without the file it reports why and
+  returns.
 
 
 ## Host checks

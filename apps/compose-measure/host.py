@@ -2,6 +2,10 @@
 """Host side of compose-measure: decode the result of apps/compose-measure/main.c into distributions.
 
     host.py decode FILE            print the result as JSON
+    host.py config MODE SECONDS SEGMENT_MS FILE
+                                   write the 32-byte configuration, the run's /input/config (struct config in main.c):
+                                   MODE 1 NPU, 2 HFP, 3 both, plus 4 to write the result to the volume; 8 alone returns
+                                   that file
 
 Job latency percentiles come from the histogram: 256 bins an octave from 256 us, so a percentile is known to the bin's
 width, 0.27 % of its value; the reported value is the bin's middle, with min and max exact."""
@@ -17,7 +21,7 @@ SIZE = HEADER.size + ROWS * ROW.size + OCTAVES * SUB * 4
 STATUS = {0: 'ok', 2: 'controller failed', 3: 'connect refused', 4: 'encryption', 5: 'bond', 6: 'connected',
           7: 'audio event', 8: 'disconnected with status', 9: 'unexpected event', 10: 'event release',
           11: 'disconnect refused', 12: 'final check', 13: 'voice event', 14: 'audio config', 15: 'voice send',
-          16: 'session finish bound', 17: 'no activation within setup', 20: 'NPU job', 21: 'NPU close',
+          16: 'stop requested', 17: 'no activation within setup', 20: 'NPU job', 21: 'NPU close',
           30: 'card not writable', 31: 'card files', 32: 'card open', 33: 'card write'}
 MODES = {1: 'npu', 2: 'hfp', 4: 'card-write'}
 
@@ -98,7 +102,18 @@ def failures(result):
         result.get('status'), result.get('status_name'), result.get('detail'))]
 
 
+CONFIG_MAGIC = 0x31504d43
+
+
+def config(mode, seconds, segment_ms):
+    return struct.pack('<4I4I', CONFIG_MAGIC, mode, seconds, segment_ms, 0, 0, 0, 0)
+
+
 def main():
+    if len(sys.argv) == 6 and sys.argv[1] == 'config':
+        with open(sys.argv[5], 'wb') as handle:
+            handle.write(config(*(int(v, 0) for v in sys.argv[2:5])))
+        return
     if len(sys.argv) != 3 or sys.argv[1] != 'decode':
         raise SystemExit(__doc__)
     with open(sys.argv[2], 'rb') as handle:

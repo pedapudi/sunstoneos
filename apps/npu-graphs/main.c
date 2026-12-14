@@ -4,12 +4,14 @@
 #include "task.h"
 #include "receipt.h"
 #include "vectors.h"
+#include "npu-declaration.h"
 #ifdef NPU_GRAPHS_CHAIN
 #include "chain.h"
+#include "input.h"
 #endif
 #ifdef NPU_GRAPHS_QUEUE
 #include "sunstone_npu_queue.h"
-/* The ring's depth: the jobs kept in flight, within the session's in_flight (npu-queue.json, npu-joined.json). */
+/* The ring's depth: the jobs kept in flight, within the declaration's in_flight (npu-queue.json, npu-joined.json). */
 #define QUEUE_DEPTH 64u
 #endif
 #include <string.h>
@@ -19,6 +21,14 @@ void npu_graphs_main(void);
 void npu_graphs_init(void);
 
 static struct npu_graph_receipt receipt;
+/* The result: the graph receipt, or the chain study's result or the queue dump. */
+#if defined(NPU_GRAPHS_QUEUE) && defined(NPU_GRAPHS_CHAIN)
+const uint32_t ss_result_bytes = sizeof(struct npu_chain_result);
+#elif defined(NPU_GRAPHS_QUEUE) && defined(NPU_GRAPHS_QUEUE_DUMP)
+const uint32_t ss_result_bytes = NPU_GRAPHS_QUEUE_DUMP;
+#else
+const uint32_t ss_result_bytes = sizeof(struct npu_graph_receipt);
+#endif
 static uint8_t output[1024 * 1024 / 16];
 #define STAGE_CLOCK 0xa0u
 #define STAGE_CATALOGUE 0xa1u
@@ -29,7 +39,7 @@ static _Noreturn void fault(unsigned stage, unsigned graph, uint32_t value)
 { ss_fail_value((stage << 8) | graph, value); }
 
 /* The one-run-each loop runs on a Cortex-A76 core. The queue study runs on a Cortex-A55 core, where the EL0 ring's producer
- * is (apps/os/npu-session.h), so the main task submits itself. */
+ * is (apps/os/npu.c), so the main task submits itself. */
 void npu_graphs_init(void)
 {
 #ifdef NPU_GRAPHS_QUEUE
@@ -483,7 +493,7 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
     receipt.max_error[0] = largest; receipt.max_error[1] = sum_abs; receipt.max_error[2] = far;
 #ifdef NPU_GRAPHS_QUEUE_DUMP
     /* Diagnostic image: the result is the output tensors as the NPU wrote them (not the receipt), so that a difference
-     * from the simulator can be located; the session's result size (at most 65,536) holds them. */
+     * from the simulator can be located; ss_result_bytes declares their size. */
     static uint8_t dump[NPU_GRAPHS_QUEUE_DUMP];
     size_t dump_at = 0;
     for (unsigned i = 0;; ++i) {
@@ -615,13 +625,10 @@ static _Noreturn void npu_graphs_sequence_main(void)
 
 #ifdef NPU_GRAPHS_CHAIN
 /* The graphs of the model list as one chain, record after record. For a record the first graph's input is written from the
- * region, each graph runs, its first output is read, rescaled from the fixed-point position of that output to that of the
+ * file /input/chain, each graph runs, its first output is read, rescaled from the fixed-point position of that output to that of the
  * next graph's first input, and written there; the last graph's output gives one greedy token for each frame. For the
  * first reference_records records the output of every graph is compared with a float reference (cosine terms and the
- * largest absolute error), outside the timed part. Format of the region: chain.h. */
-#ifndef NPU_GRAPHS_CHAIN_REGION
-#define NPU_GRAPHS_CHAIN_REGION 1u
-#endif
+ * largest absolute error), outside the timed part. Format of the file: chain.h. */
 static struct npu_chain_result chain_result;
 static int16_t clamp16(int32_t v) { return v > INT16_MAX ? INT16_MAX : v < INT16_MIN ? INT16_MIN : (int16_t)v; }
 /* Convert between fractional positions, rounding right shifts to nearest with ties away from zero. */
@@ -653,11 +660,14 @@ static void chain_stat(struct npu_chain_stat *s, const int16_t *out, const int32
     }
     s->dot = dot; s->aa = aa; s->bb = bb; s->max_abs = worst; s->fl = fl_ref;
 }
-static _Noreturn void npu_graphs_chain_main(const struct ss_grant *grant)
+static _Noreturn void npu_graphs_chain_main(void)
 {
-    const uint8_t *base = grant->regions[NPU_GRAPHS_CHAIN_REGION].base;
+    struct ss_span file;
+    int rc;
+    if ((rc = ss_storage_files(1, 512)) != 0 || (rc = input_load("/input/chain", &file)) != 0) queue_fault(0, (uint32_t)-rc);
+    const uint8_t *base = file.base;
     const struct npu_chain_header *h = (const void *)base;
-    if (grant->region_count <= NPU_GRAPHS_CHAIN_REGION || h->magic != NPU_CHAIN_MAGIC || h->version != NPU_CHAIN_VERSION ||
+    if (file.bytes < sizeof(*h) || h->magic != NPU_CHAIN_MAGIC || h->version != NPU_CHAIN_VERSION ||
         h->graphs != graphs_listed() || h->graphs > NPU_CHAIN_MAX_GRAPHS || h->records > NPU_CHAIN_MAX_RECORDS ||
         h->reference_records > h->records || h->reference_records > NPU_CHAIN_MAX_STAT_RECORDS || h->rows > NPU_CHAIN_MAX_ROWS)
         queue_fault(0, h->graphs);
@@ -755,7 +765,7 @@ static _Noreturn void npu_graphs_chain_main(const struct ss_grant *grant)
 }
 #endif
 
-void npu_graphs_main(const struct ss_grant *grant)
+void npu_graphs_main(void)
 {
     uint64_t begin = ss_counter_ticks();
     while (!ss_clock_ready() || ss_throttled()) {
@@ -763,11 +773,19 @@ void npu_graphs_main(const struct ss_grant *grant)
         if (ss_counter_ticks() - begin > 240000000) fault(STAGE_CLOCK, 0, 1);
         vTaskDelay(1);
     }
+    /* Open the NPU with the declaration (npu.json, npu-queue.json or npu-joined.json): every graph is registered after. */
+    const struct ss_npu_config declaration = NPU_DECLARATION;
+    int opened;
+    while ((opened = ss_npu_open(&declaration)) == 0) {
+        if (ss_stop_requested() || ss_counter_ticks() - begin > 240000000) fault(STAGE_CATALOGUE, 0, 2);
+        ss_progress(); vTaskDelay(1);
+    }
+    if (opened != 1) fault(STAGE_CATALOGUE, 0, 3);
 #ifdef NPU_GRAPHS_QUEUE
     /* One graph is aliased under many names, one resident slot each, so the list is longer than the receipt. */
     if (graphs_listed() == 0) fault(STAGE_CATALOGUE, 0, 0);
 #ifdef NPU_GRAPHS_CHAIN
-    npu_graphs_chain_main(grant);
+    npu_graphs_chain_main();
 #elif defined(NPU_GRAPHS_SEQUENCE)
     npu_graphs_sequence_main();
 #else
@@ -828,7 +846,7 @@ void npu_graphs_main(const struct ss_grant *grant)
                 break;
             }
             if (ran == -3) {
-                /* An NPU MMU exception failed this job; the NPU was reset and the session goes on. */
+                /* An NPU MMU exception failed this job; the NPU was reset and the application goes on. */
                 struct ss_npu_fault_info f;
                 r->status = NPU_GRAPH_FAULT; r->ticks = ss_counter_ticks() - t0;
                 if (ss_npu_last_fault(&f) == 1) {
@@ -854,7 +872,6 @@ void npu_graphs_main(const struct ss_grant *grant)
     }
     receipt.stop = ss_counter_ticks();
     receipt.magic = NPU_GRAPHS_MAGIC; receipt.version = 1; receipt.bytes = sizeof(receipt);
-    (void)grant;
     ss_finish(&receipt, sizeof(receipt));
 }
 void platform_puts(const char *text) { (void)text; ss_fail(0x8d0); }
