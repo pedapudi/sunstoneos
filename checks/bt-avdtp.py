@@ -23,7 +23,7 @@ files=['include/a733_uart.h','drivers/uart/a733_uart.c','include/bt_h4.h','inclu
        'drivers/bluetooth/bt_h4.c','drivers/bluetooth/bt_hci.c','checks/bt-l2cap.c','checks/bt-avdtp.c','checks/bt-avdtp.py',
        'include/bt_avdtp.h','drivers/bluetooth/bt_avdtp.c','include/bt_avrcp.h','drivers/bluetooth/bt_avrcp.c',
        'checks/bt-avrcp.c','include/bt_sdp_server.h','drivers/bluetooth/bt_sdp_server.c',
-       'include/bt_l2cap.h','drivers/bluetooth/bt_l2cap.c','include/bt_acl.h','drivers/bluetooth/bt_acl.c','apps/bluetooth/msbc-source.json']
+       'include/bt_l2cap.h','drivers/bluetooth/bt_l2cap.c','include/bt_acl.h','drivers/bluetooth/bt_acl.c','drivers/bluetooth/msbc-source.json']
 manifest={}
 for f in files:
     data=(root/f).read_bytes();dest=a.output/'inputs'/f;dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(data)
@@ -61,7 +61,7 @@ for name in ['sources.json']:
     shutil.copy2(a.source/name,a.output/'hci-sources.json');shutil.copy2(a.l2cap_source/name,a.output/'l2cap-sources.json')
     shutil.copy2(a.sdp_source/name,a.output/'sdp-sources.json')
 # The pinned libsbc copy is verified against the existing source record.
-sbc_record=json.loads((root/'apps/bluetooth/msbc-source.json').read_text())
+sbc_record=json.loads((root/'drivers/bluetooth/msbc-source.json').read_text())
 sbc=a.output/'sbc'
 for item in sbc_record['sources']:
     data=(a.sbc_source/item['path']).read_bytes();assert hashlib.sha256(data).hexdigest()==item['sha256'],item['path']

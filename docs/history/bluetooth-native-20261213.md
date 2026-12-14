@@ -789,7 +789,7 @@ The image compiles the generic C encoder and decoder from
 [BlueZ libsbc 2.0](https://kernel.googlesource.com/pub/scm/bluetooth/sbc/+/8dc5d5ba381512ad5b1afa45c63ec6b0a3833244/),
 using its `SBC_HIGH_PRECISION` configuration. The CPU executes this code;
 controller firmware does not perform the host decode. The source manifest
-[msbc-source.json](../../apps/bluetooth/msbc-source.json) pins each file and its
+[msbc-source.json](../../drivers/bluetooth/msbc-source.json) pins each file and its
 LGPL-2.1-or-later license. The evidence freeze retains the original notices,
 license, source, object files and link inputs needed to relink the application.
 No codec source is copied into the repository.

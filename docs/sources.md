@@ -178,7 +178,7 @@ release.
 Linux drivers provide implementation references; Linux is not a board runtime.
 The native Bluetooth application reuses Zephyr's open-source BR/EDR secure
 pairing and RAM link-key policy through the existing FreeRTOS HCI owner.
-[The source manifest](../apps/bluetooth/security-source.json) pins commit
+[The source manifest](../drivers/bluetooth/security-source.json) pins commit
 `64e98eb5278d790f3b3e5279ca8b39b45097bbc0`, individual file hashes and the
 Apache-2.0 license. The build compiles the adapted policy into the native image;
 it does not run a Zephyr kernel. Controller firmware remains a separate opaque

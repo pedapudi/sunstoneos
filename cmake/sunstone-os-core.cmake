@@ -335,12 +335,12 @@ list(APPEND os_external_inputs
   "${os_root}/include/sunstone_classic.h"
   "${os_root}/include/sunstone_bonds.h")
 set(os_bluetooth "${os_build}/bluetooth")
-execute_process(COMMAND "${Python3_EXECUTABLE}" "${os_root}/apps/bluetooth/security-source.py"
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${os_root}/drivers/bluetooth/security-source.py"
   --source "${SUNSTONE_BT_SECURITY_DIR}" --output "${os_bluetooth}" RESULT_VARIABLE os_security_status)
 if(NOT os_security_status EQUAL 0)
   message(FATAL_ERROR "Pinned Bluetooth security source verification failed")
 endif()
-file(READ "${os_root}/apps/bluetooth/security-source.json" os_security_record)
+file(READ "${os_root}/drivers/bluetooth/security-source.json" os_security_record)
 string(JSON os_security_count LENGTH "${os_security_record}" sources)
 math(EXPR os_security_last "${os_security_count}-1")
 foreach(index RANGE 0 ${os_security_last})
@@ -349,11 +349,11 @@ foreach(index RANGE 0 ${os_security_last})
 endforeach()
 list(APPEND os_sources "${os_bluetooth}/zephyr-ssp.c" "${os_bluetooth}/zephyr-keys_br.c"
   "${os_bluetooth}/zephyr-security-level.c")
-list(APPEND os_external_inputs "${os_root}/apps/bluetooth/security-source.json"
-  "${os_root}/apps/bluetooth/security-source.py"
+list(APPEND os_external_inputs "${os_root}/drivers/bluetooth/security-source.json"
+  "${os_root}/drivers/bluetooth/security-source.py"
   "${os_bluetooth}/zephyr-security-wire.h")
-# The pinned libsbc sources, checked against apps/bluetooth/msbc-source.json.
-file(READ "${os_root}/apps/bluetooth/msbc-source.json" os_sbc_manifest)
+# The pinned libsbc sources, checked against drivers/bluetooth/msbc-source.json.
+file(READ "${os_root}/drivers/bluetooth/msbc-source.json" os_sbc_manifest)
 string(JSON os_sbc_count LENGTH "${os_sbc_manifest}" sources)
 math(EXPR os_sbc_last "${os_sbc_count}-1")
 foreach(index RANGE 0 ${os_sbc_last})
@@ -365,9 +365,9 @@ foreach(index RANGE 0 ${os_sbc_last})
   endif()
   list(APPEND os_external_inputs "${SUNSTONE_BT_SBC_DIR}/${name}")
 endforeach()
-list(APPEND os_external_inputs "${os_root}/apps/bluetooth/msbc-source.json")
+list(APPEND os_external_inputs "${os_root}/drivers/bluetooth/msbc-source.json")
 # The libsbc license (LGPL-2.1-or-later) and its pinned source record stay beside the build that links the codec.
-file(COPY "${SUNSTONE_BT_SBC_DIR}/COPYING.LIB" "${os_root}/apps/bluetooth/msbc-source.json"
+file(COPY "${SUNSTONE_BT_SBC_DIR}/COPYING.LIB" "${os_root}/drivers/bluetooth/msbc-source.json"
   DESTINATION "${os_bluetooth}/msbc-license")
 # libsbc calls its encoder primitives and frame packers through pointers. The native stack proof
 # (tools/task-stack-depth.py) resolves an indirect call only through a named slot, so a reviewed overlay of the pinned

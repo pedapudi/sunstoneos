@@ -7,7 +7,7 @@
  * 16 kHz mono SBC in 57-byte frames of 120 samples, each carried in a 60-byte
  * transparent eSCO unit that starts with the H2 synchronization header (0x01
  * and one of four sequence bytes) and ends with one pad byte. The codec is the
- * pinned libsbc (apps/bluetooth/msbc-source.json).
+ * pinned libsbc (drivers/bluetooth/msbc-source.json).
  * The decoder follows the byte stream, not the HCI packet boundaries: it
  * locks onto the first valid header, and while locked every 60 bytes are one
  * frame. A frame that carries a byte from a packet the controller marked lost,

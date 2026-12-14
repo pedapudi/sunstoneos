@@ -171,7 +171,7 @@ sanitizers. The source side of each exchange is encoded independently in
 - After a fragmented-signaling fault, PSM 25 is refused while SDP admission
   still reaches the policy.
 
-The runner verifies the libsbc sources against `apps/bluetooth/msbc-source.json`
+The runner verifies the libsbc sources against `drivers/bluetooth/msbc-source.json`
 and compares the SBC configuration bit layout with libsbc's A2DP definitions.
 It also compiles the sink for freestanding AArch64. The AVDTP and A2DP signal
 identifiers and error codes come from the AVDTP 1.3 and A2DP 1.3
@@ -207,7 +207,7 @@ packet sockets. The physical exchange remains unqualified.
 
 The standalone Bluetooth image recorded a finite SBC capture (profile version
 2, mode 6) through the pinned BlueZ libsbc decoder
-(`apps/bluetooth/msbc-source.json`) and returned the PCM over USB. That image
+(`drivers/bluetooth/msbc-source.json`) and returned the PCM over USB. That image
 was deleted on 2026-12-13 with the board session; its design and host evidence
 are in [its record](history/bluetooth-native-20261213.md). The OS Bluetooth
 controller service runs the A2DP sink in every image

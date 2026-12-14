@@ -19,7 +19,7 @@ a=p.parse_args()
 a.output=a.output.resolve();a.source=a.source.resolve();a.spec=a.spec.resolve()
 root=pathlib.Path(__file__).resolve().parents[1]
 a.output.mkdir(parents=True,exist_ok=False)
-files=['include/bt_security.h','include/bt_security_port.h','include/sunstone_classic.h','include/sunstone_bonds.h','drivers/bluetooth/bt_bond_record.h','drivers/bluetooth/bt_security.c','checks/npu-startup-host/FreeRTOS.h','checks/npu-startup-host/task.h','apps/bluetooth/security-source.py','apps/bluetooth/security-source.json','checks/bt-acl-incoming.c','checks/bt-config-fixture.h','include/a733_uart.h','drivers/uart/a733_uart.c','include/bt_h4.h','include/bt_hci.h','include/bt_memory.h','include/bt_classic_memory.h','checks/bt-classic-fixture.h','include/a733_range.h',
+files=['include/bt_security.h','include/bt_security_port.h','include/sunstone_classic.h','include/sunstone_bonds.h','drivers/bluetooth/bt_bond_record.h','drivers/bluetooth/bt_security.c','checks/npu-startup-host/FreeRTOS.h','checks/npu-startup-host/task.h','drivers/bluetooth/security-source.py','drivers/bluetooth/security-source.json','checks/bt-acl-incoming.c','checks/bt-config-fixture.h','include/a733_uart.h','drivers/uart/a733_uart.c','include/bt_h4.h','include/bt_hci.h','include/bt_memory.h','include/bt_classic_memory.h','checks/bt-classic-fixture.h','include/a733_range.h',
        'include/sunstone_stack_callbacks.h',
        'drivers/bluetooth/bt_h4.c','drivers/bluetooth/bt_hci.c','checks/bt-security-return.c','checks/bt-security-return.py','include/bt_acl.h','drivers/bluetooth/bt_acl.c']
 manifest={}
@@ -57,7 +57,7 @@ def run(args):
     return result.stdout
 cc=shutil.which('clang-21');assert cc
 import sys
-run([sys.executable,'apps/bluetooth/security-source.py','--source',str(a.security.resolve()),'--output',str(a.output/'security')])
+run([sys.executable,'drivers/bluetooth/security-source.py','--source',str(a.security.resolve()),'--output',str(a.output/'security')])
 security_sources=[str(a.output/'security'/('zephyr-'+name+'.c')) for name in ['ssp','keys_br','security-level']]
 exe=a.output/'bt-security-return-model'
 log=run([cc,'-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-g','-Wno-unused-parameter','-Wno-for-loop-analysis','-Wno-sign-compare','-Ichecks/npu-startup-host','-I'+str(a.output/'security'),'-Iinclude','-I'+str(a.output),
