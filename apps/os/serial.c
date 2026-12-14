@@ -105,7 +105,7 @@ static TaskHandle_t owner;
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(serial, owner_tcb);
 static atomic_uint quiesce_wanted,quiesced,event_seq;
-/* The ports the board description lists, and those of them whose header pins the OS took at boot (os_serial_pins). */
+/* The ports the board description lists, and those of them it routes to header pins (os_serial_pins). */
 static unsigned offered_mask,pinned_mask;
 
 static uint64_t now_us(void){return sunstone_deadline_now_us();}
@@ -153,8 +153,9 @@ static int wire_format(const struct port *p,const struct ss_serial_format *f,str
 int os_serial_task_privileged(void (*entry)(void *),void *context)
 {return !context&&entry==os_serial_task;}
 /* The ports of the board description, and the header pins of each one routed there, before the pin manager exists. The
- * service touches a port's pins only between a normal-mode open and its close; loopback takes none. A route whose pins an
- * earlier owner took for a device the session grants is left out: that port opens in loopback only. */
+ * service touches a port's pins only between a normal-mode open and its close; loopback takes none. Declaring a pin only
+ * lets an owner lease it: where another class routes the same header pin, whichever opens first holds its lease and the
+ * other's open is refused by the pin manager until that lease is released. */
 int os_serial_pins(struct a733_pin_handoff *pins)
 {
     if(!pins)return 0;
@@ -167,7 +168,6 @@ int os_serial_pins(struct a733_pin_handoff *pins)
         offered_mask|=1u<<r->port;
         if(!r->function)continue;
         const uint32_t mask=(UINT32_C(1)<<r->tx_pin)|(UINT32_C(1)<<r->rx_pin);
-        if(pins->authorized[r->bank]&mask)continue;
         pins->authorized[r->bank]|=mask;
         pinned_mask|=1u<<r->port;
     }
@@ -620,7 +620,7 @@ int os_serial_start(void)
 {
     SS_STACK_TARGET(os_quiesce.step, quiesce_step);
     SS_STACK_TARGET(os_quiesce.expired, 0);
-    if(!os_session_admitted()||!os_quiesce_register(&serial_quiesce))return 0;
+    if(!os_quiesce_register(&serial_quiesce))return 0;
     for(unsigned n=0;n<A733_UART_PORT_COUNT;++n){
         if(!(offered_mask&(1u<<n)))continue;
         struct port *p=&ports[n];
@@ -633,15 +633,17 @@ int os_serial_start(void)
 }
 
 /* --- application calls ---------------------------------------------------------------------------------------------- */
-static struct port *granted(unsigned n)
+static struct port *serving(unsigned n)
 {
-    if(n>=A733_UART_PORT_COUNT||!(offered_mask&(1u<<n))||!ss_grant()||atomic_load_explicit(&quiesce_wanted,memory_order_acquire))return NULL;
+    if(n>=A733_UART_PORT_COUNT||!(offered_mask&(1u<<n))||atomic_load_explicit(&quiesce_wanted,memory_order_acquire))return NULL;
+    /* The class's hardware is per port: the first call marks the service started. */
+    if(!os_service_started(OS_SERVICE_SERIAL)){(void)os_service_open(OS_SERVICE_SERIAL);os_service_ready(OS_SERVICE_SERIAL);}
     return &ports[n];
 }
 static void kick(void){if(owner)xTaskNotifyGive(owner);}
 int ss_serial_open(unsigned n,const struct ss_serial_format *f)
 {
-    struct port *p=granted(n);
+    struct port *p=serving(n);
     if(!p||!f)return -1;
     switch(atomic_load_explicit(&p->phase,memory_order_acquire)){
     case OPEN:return 1;
@@ -661,7 +663,7 @@ int ss_serial_open(unsigned n,const struct ss_serial_format *f)
 }
 int ss_serial_write(unsigned n,const void *data,uint32_t length,uint32_t timeout_us)
 {
-    struct port *p=granted(n);
+    struct port *p=serving(n);
     if(!p||!data||!length||!timeout_us)return -1;
     const unsigned phase=atomic_load_explicit(&p->phase,memory_order_acquire);
     if(phase==FAULT)return -1;
@@ -673,7 +675,7 @@ int ss_serial_write(unsigned n,const void *data,uint32_t length,uint32_t timeout
 }
 int ss_serial_write_result(unsigned n,struct ss_serial_tx_result *out)
 {
-    struct port *p=granted(n);
+    struct port *p=serving(n);
     if(!p||!out)return -1;
     const unsigned t=atomic_load_explicit(&p->stream.tx_state,memory_order_acquire);
     if(t==TX_DONE){
@@ -685,13 +687,13 @@ int ss_serial_write_result(unsigned n,struct ss_serial_tx_result *out)
 }
 int ss_serial_read(unsigned n,void *buffer,uint32_t capacity)
 {
-    struct port *p=granted(n);
+    struct port *p=serving(n);
     if(!p||(!buffer&&capacity)||atomic_load_explicit(&p->phase,memory_order_acquire)!=OPEN)return -1;
     return (int)a733_uart_stream_read(&p->stream,buffer,capacity);
 }
 int ss_serial_event(unsigned n,uint32_t index,struct ss_serial_event *event)
 {
-    struct port *p=granted(n);
+    struct port *p=serving(n);
     if(!p||!event||atomic_load_explicit(&p->phase,memory_order_acquire)!=OPEN)return -1;
     if(index>=atomic_load_explicit(&p->stream.events,memory_order_acquire))return 0;
     *event=p->stream.trace[index];
@@ -709,7 +711,7 @@ void ss_serial_wait(uint32_t seen,uint32_t wait_us)
 int ss_serial_info(unsigned n,struct ss_serial_info *info)
 {
     struct port *p=n<A733_UART_PORT_COUNT&&(offered_mask&(1u<<n))?&ports[n]:NULL;
-    if(!p||!info||!ss_grant())return -1;
+    if(!p||!info)return -1;
     *info=(struct ss_serial_info){.port=n,.mode=p->format.mode,.baud_request=p->format.baud,.baud_actual=p->uart.plan.actual_baud,
         .divisor=p->uart.plan.divisor,.fifo_bytes=p->data->fifo_bytes,.gic_intid=p->data->intid,.plan_fcr=p->uart.plan.fcr,
         .plan_lcr=p->uart.plan.lcr,.plan_mcr=p->uart.plan.mcr,.interrupts=p->stream.interrupts,.spurious=p->stream.spurious,
@@ -721,7 +723,7 @@ int ss_serial_info(unsigned n,struct ss_serial_info *info)
 }
 int ss_serial_control(unsigned n,unsigned op,uint32_t arg,struct ss_serial_state *state)
 {
-    struct port *p=granted(n);
+    struct port *p=serving(n);
     if(!p||op<SS_SERIAL_RX_IRQ||op>SS_SERIAL_TRACE_CLEAR||(op==SS_SERIAL_SAMPLE&&!state))return -1;
     const unsigned phase=atomic_load_explicit(&p->phase,memory_order_acquire);
     if(phase==OPENING)return 0;
@@ -742,7 +744,7 @@ int ss_serial_control(unsigned n,unsigned op,uint32_t arg,struct ss_serial_state
 int ss_serial_close(unsigned n)
 {
     struct port *p=n<A733_UART_PORT_COUNT&&(offered_mask&(1u<<n))?&ports[n]:NULL;
-    if(!p||!ss_grant())return -1;
+    if(!p)return -1;
     switch(atomic_load_explicit(&p->phase,memory_order_acquire)){
     case CLOSED:return 1;
     case FAULT:return -1;

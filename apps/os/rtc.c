@@ -300,18 +300,24 @@ void os_rtc_task(void *unused)
 {
     (void)unused;
     if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
-    /* Every image routes the alarm line, and the RTC keeps an alarm armed before a reset: one that fires later holds the
-     * level line, which the CPU return could not clear (apps/os/cpu-return-spi.c). The owner disarms it before anything
-     * else; the session's own alarms start from a quiet RTC, as the open requires. */
-    struct a733_rtc scratch;unsigned found=0;
+    /* The RTC keeps an alarm armed across a reset, and one that fires later holds the level line. The owner touches the
+     * RTC only once the application has asked for it: before its first request it disarms such an alarm, so that the
+     * application's own alarms start from a quiet RTC, as the open requires. An RTC that does not answer faults the
+     * service, which refuses its calls; the board runs on. */
+    unsigned quieted=0;
     const struct a733_rtc_ops ops={
         SS_STACK_BIND(a733_rtc_ops.now_us, ops_now),
         SS_STACK_BIND(a733_rtc_ops.read, ops_read),
         SS_STACK_BIND(a733_rtc_ops.write, ops_write)
     };
-    if(!a733_rtc_quiet_alarm(&scratch,&ops,NULL,lease_now()+20000,&found))fail(8);
     for(;;){
         uint64_t next=now_us()+10000000;
+        if(!quieted&&atomic_load_explicit(&rtc.request,memory_order_acquire)==POSTED){
+            struct a733_rtc scratch;unsigned found=0;
+            quieted=1;
+            if(a733_rtc_quiet_alarm(&scratch,&ops,NULL,lease_now()+20000,&found))os_service_ready(OS_SERVICE_RTC);
+            else{fail(8);os_service_absent(OS_SERVICE_RTC);}
+        }
         serve();
         if(atomic_load_explicit(&rtc.irq_flag,memory_order_acquire)&&atomic_load(&rtc.alarm_state)==POSTED){
             atomic_store(&rtc.irq_flag,0);end_alarm(0);
@@ -342,7 +348,7 @@ int os_rtc_start(void)
 {
     SS_STACK_TARGET(os_quiesce.step, quiesce_step);
     SS_STACK_TARGET(os_quiesce.expired, 0);
-    if(!os_session_admitted()||!os_quiesce_register(&rtc_quiesce))return 0;
+    if(!os_quiesce_register(&rtc_quiesce))return 0;
     rtc.gic=(struct gicv3_spi){GICD,228};
     owner=os_guarded_task_create_affinity(os_rtc_task,"os-rtc",2048,NULL,4, &owner_tcb,1);
     return owner!=NULL;
@@ -351,7 +357,9 @@ int os_rtc_start(void)
 /* --- application calls ---------------------------------------------------------------------------------------------- */
 static int call(unsigned op,uint32_t a,uint32_t b)
 {
-    if(!ss_grant()||atomic_load(&rtc.dev.quiesce_wanted))return -1;
+    if(atomic_load(&rtc.dev.quiesce_wanted))return -1;
+    /* The first call starts the service: the owner touches the RTC when it serves that request. */
+    (void)os_service_open(OS_SERVICE_RTC);
     const unsigned state=atomic_load_explicit(&rtc.request,memory_order_acquire);
     if(state==DONE){
         if(rtc.op!=op)return -1;
@@ -379,7 +387,7 @@ int ss_rtc_read(struct ss_rtc_time *t,uint64_t *ticks)
 int ss_rtc_arm(unsigned seconds){return seconds<1||seconds>10?-1:call(ARM_OP,seconds,0);}
 int ss_rtc_alarm(struct ss_rtc_alarm *a)
 {
-    if(!ss_grant()||!a)return -1;
+    if(!a)return -1;
     const unsigned s=atomic_load_explicit(&rtc.alarm_state,memory_order_acquire);
     if(s==DONE){*a=rtc.alarm;return 1;}
     return atomic_load(&rtc.dev.phase)==OS_DEVICE_FAULT?-1:0;
@@ -394,7 +402,6 @@ void ss_rtc_wait(uint32_t wait_us)
 int ss_rtc_close(void){return call(CLOSE_OP,0,0);}
 int ss_rtc_fault(uint32_t *step)
 {
-    if(!ss_grant())return -1;
     if(step)*step=rtc.dev.fault_step;
     return rtc.dev.fault_step?1:0;
 }

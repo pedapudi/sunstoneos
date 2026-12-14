@@ -79,7 +79,7 @@ static TaskHandle_t owner;
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(i2c, owner_tcb);
 static atomic_uint quiesce_wanted,quiesced;
-/* The buses whose header pins the OS took at boot (os_i2c_pins): a route whose pins a granted device holds is absent. */
+/* The buses the board description routes to the header (os_i2c_pins). */
 static unsigned routed_mask;
 
 static uint64_t now_us(void){return sunstone_deadline_now_us();}
@@ -114,8 +114,9 @@ static a733_clock_mask_t scope_of(unsigned bus)
 int os_i2c_task_privileged(void (*entry)(void *),void *context)
 {return !context&&entry==os_i2c_task;}
 /* The pins of every header route, before the pin manager exists. The service touches a bus's pins only between its open
- * and its close. A route whose pins an earlier owner took for a device the session grants (the I2S stream takes PB8, which
- * TWI1 also routes) is left out: that bus is refused at open for the session. */
+ * and its close. Declaring a pin only lets an owner lease it: where another device routes the same pin (the I2S stream
+ * takes PB8, which TWI1 also routes), whichever opens first holds the pin's lease and the other's open is refused by
+ * the pin manager until that lease is released. */
 int os_i2c_pins(struct a733_pin_handoff *pins)
 {
     if(!pins)return 0;
@@ -124,7 +125,6 @@ int os_i2c_pins(struct a733_pin_handoff *pins)
         const struct sunstone_i2c_route *r=&board->i2c_routes[i];
         const uint32_t mask=(UINT32_C(1)<<r->scl_pin)|(UINT32_C(1)<<r->sda_pin);
         if(r->bus>=A733_I2C_BUS_COUNT||(routed_mask&(1u<<r->bus))||!a733_i2c_bus_data(r->bus)||!scope_of(r->bus))return 0;
-        if(pins->authorized[r->bank]&mask)continue;
         pins->authorized[r->bank]|=mask;
         routed_mask|=1u<<r->bus;
     }
@@ -485,7 +485,7 @@ int os_i2c_start(void)
 {
     SS_STACK_TARGET(os_quiesce.step, quiesce_step);
     SS_STACK_TARGET(os_quiesce.expired, 0);
-    if(!os_session_admitted()||!os_quiesce_register(&i2c_quiesce))return 0;
+    if(!os_quiesce_register(&i2c_quiesce))return 0;
     for(unsigned n=0;n<A733_I2C_BUS_COUNT;++n){
         if(!(routed_mask&(1u<<n)))continue;
         struct bus *b=&buses[n];
@@ -498,15 +498,17 @@ int os_i2c_start(void)
 }
 
 /* --- application calls ---------------------------------------------------------------------------------------------- */
-static struct bus *granted(unsigned n)
+static struct bus *serving(unsigned n)
 {
-    if(n>=A733_I2C_BUS_COUNT||!(routed_mask&(1u<<n))||!ss_grant()||atomic_load_explicit(&quiesce_wanted,memory_order_acquire))return NULL;
+    if(n>=A733_I2C_BUS_COUNT||!(routed_mask&(1u<<n))||atomic_load_explicit(&quiesce_wanted,memory_order_acquire))return NULL;
+    /* The class's hardware is per bus: the first call marks the service started. */
+    if(!os_service_started(OS_SERVICE_I2C)){(void)os_service_open(OS_SERVICE_I2C);os_service_ready(OS_SERVICE_I2C);}
     return &buses[n];
 }
 static void kick(void){if(owner)xTaskNotifyGive(owner);}
 int ss_i2c_open(unsigned n,uint32_t rate_hz)
 {
-    struct bus *b=granted(n);
+    struct bus *b=serving(n);
     if(!b||!rate_hz||rate_hz>b->data->max_rate_hz)return -1;
     switch(atomic_load_explicit(&b->phase,memory_order_acquire)){
     case OPEN:return 1;
@@ -522,7 +524,7 @@ int ss_i2c_open(unsigned n,uint32_t rate_hz)
 }
 int ss_i2c_submit(unsigned n,const struct ss_i2c_message *m,uint32_t count,uint32_t timeout_us)
 {
-    struct bus *b=granted(n);
+    struct bus *b=serving(n);
     if(!b||!m||!count||!timeout_us)return -1;
     const unsigned phase=atomic_load_explicit(&b->phase,memory_order_acquire);
     if(phase==FAULT)return -1;
@@ -536,7 +538,7 @@ int ss_i2c_submit(unsigned n,const struct ss_i2c_message *m,uint32_t count,uint3
 }
 int ss_i2c_result(unsigned n,struct ss_i2c_result *out)
 {
-    struct bus *b=granted(n);
+    struct bus *b=serving(n);
     if(!b||!out)return -1;
     const unsigned t=atomic_load_explicit(&b->transfer,memory_order_acquire);
     if(t==DONE){
@@ -560,7 +562,7 @@ void ss_i2c_wait(uint32_t wait_us)
 int ss_i2c_info(unsigned n,struct ss_i2c_info *info)
 {
     struct bus *b=n<A733_I2C_BUS_COUNT&&(routed_mask&(1u<<n))?&buses[n]:NULL;
-    if(!b||!info||!ss_grant())return -1;
+    if(!b||!info)return -1;
     *info=(struct ss_i2c_info){n,b->rate,b->input_hz,b->word,b->engine.interrupts,b->engine.spurious,
         atomic_load_explicit(&b->strays,memory_order_relaxed),b->data->intid,b->idle_starts,b->busy_starts,
         b->lines_open,b->lines_close,b->fault,b->fault_detail};
@@ -569,7 +571,7 @@ int ss_i2c_info(unsigned n,struct ss_i2c_info *info)
 int ss_i2c_close(unsigned n)
 {
     struct bus *b=n<A733_I2C_BUS_COUNT&&(routed_mask&(1u<<n))?&buses[n]:NULL;
-    if(!b||!ss_grant())return -1;
+    if(!b)return -1;
     switch(atomic_load_explicit(&b->phase,memory_order_acquire)){
     case CLOSED:return 1;
     case FAULT:return -1;

@@ -14,7 +14,7 @@
  * - The quiesce step runs on the supervisor's core while the owner task closes. It loads reported with acquire order
  *   and decides from that word and quiesced alone. Two loads of phase and close_started can fall on either side of
  *   the close's stores, so a step that read them could report while a close that will succeed is running, and the
- *   sticky report would end the session at the watchdog (site 0x742).
+ *   sticky report would end the boot at the watchdog (site 0x742).
  * Every memory order is written out: the host models execute without reordering, so they cannot catch a missing one. */
 #include "FreeRTOS.h"
 #include "task.h"

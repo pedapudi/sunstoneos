@@ -95,26 +95,14 @@ static int previous_gpu_loss(void)
     }
     return 0;
 }
-static int session_owners_distinct(void)
-{
-    const struct os_session *os = os_session_admitted();
-    if (!os) return 0;
-    const struct a733_board_session *s = &board.session;
-    const uint64_t owners[] = {s->pmic_owner, s->usb0_owner, s->typec_owner, s->usb2_owner, s->latch_owner,
-                               s->latch_m_owner, os->thermal_owner,
-                               os->npu.owner,
-                               os->cpu_clock.owner,
-    };
-    for (unsigned i = 0; i < sizeof(owners) / sizeof(*owners); ++i)
-        if (owners[i] == OS_GPU_FIRMWARE_OWNER || owners[i] == OS_GPU_SESSION_OWNER) return 0;
-    if (os->npu.pck_client == OS_GPU_CLIENT) return 0;
-    return s->pck_client != OS_GPU_CLIENT;
-}
+/* The GPU's owner tokens and its power-controller client are distinct from every other owner's by construction. */
+_Static_assert(OS_GPU_CLIENT!=A733_BOARD_USB2_PCK_CLIENT&&OS_GPU_CLIENT!=A733_BOARD_NPU_PCK_CLIENT,"the GPU's PCK client");
+_Static_assert(OS_GPU_FIRMWARE_OWNER!=A733_BOARD_NPU_OWNER&&OS_GPU_SESSION_OWNER!=A733_BOARD_NPU_OWNER,"the GPU's owner tokens");
 
 static int return_park(void *context,uint64_t deadline);
 static void power_changed(void *unused)
 {(void)unused;if(gpu.service.worker)xTaskNotifyGive(gpu.service.worker);}
-/* Admission can allocate these before the GPU constructor runs. The device
+/* The application's memory setup allocates these before the GPU constructor runs. The device
  * state above stays zero until construction for the untouched-return proof. */
 static void *client_table;
 static size_t client_table_bytes;
@@ -124,7 +112,6 @@ static struct pvr_compute_queue_client *submitter_table;
  * kernel's ownership and grant the application's space read/write access. */
 void os_gpu_client_memory(void)
 {
-    if (!(os_session_devices() & SS_DEVICE_GPU)) return;
     os_application_gpu_peer_memory();
     const unsigned submitters = 1 + os_application_gpu_peer_count();
     /* The thermal owner holds service tickets but submits no compute jobs. */
@@ -140,7 +127,7 @@ static int service_init(unsigned core)
      * graphics owners are the only installers of a reserved job's admission. */
     if (gpu.firmware.config.compute || gpu.firmware.config.graphics) return 0;
     SS_STACK_TARGET(pvr_compute_job_config.admit, 0);
-    /* Every lifetime: the application's finish retires the GPU before any stop's QUEUES class completes. */
+    /* The application's finish retires the GPU before any stop's QUEUES class completes. */
     gpu.firmware.config.park=SS_STACK_BIND(pvr_gpu_service_config.park, return_park);
     if (!pvr_gpu_service_init(&gpu.service, &gpu.firmware.config, OS_GPU_PRIORITY, (UBaseType_t)1 << core,
                               client_table, client_table_bytes)) return 0;
@@ -166,7 +153,6 @@ static uint64_t recovery_limit(void *unused)
     (void)unused;
     if (!board_live(NULL)) return 0;
     uint64_t end=atomic_load_explicit(&board.live_until,memory_order_acquire);
-    if (board.session.deadline_us<end) end=board.session.deadline_us;
     if (os_returning()) {
         const uint64_t cutoff=os_cpu_return_cutoff()/24;
         if (cutoff<end) end=cutoff;
@@ -199,13 +185,12 @@ static int gpu_start_body(unsigned core)
     SS_STACK_TABLE(a733_gpu_backend_external.isolate, external, isolate);
     SS_STACK_TABLE(a733_gpu_backend_external.event, external, event);
     if(previous_gpu_loss())return start_refused(1);
-    if(!session_owners_distinct())return start_refused(2);
     if(!a733_gpu_platform_native_init(&gpu.native,&providers.shared.locks.callbacks))return start_refused(4);
     if(!a733_gpu_platform_init(&gpu.power,&providers.shared.gpu,OS_GPU_CLIENT,&gpu.native.operations,&gpu.native))return start_refused(5);
     if(a733_pmic_identity(&providers.shared.pmic,&lifetime)!=A733_PMIC_READY)return start_refused(6);
     if(!a733_gpu_platform_bind_pmic(&gpu.power,&providers.shared.gpu_native,&providers.shared.pmic,&lifetime,
                                   OS_GPU_FIRMWARE_OWNER))return start_refused(7);
-    /* The performance-mode service is the grant's: its boot mode picks the start rate; without it the GPU keeps its
+    /* The performance-mode service's boot mode picks the start rate; without it the GPU keeps its
      * performance hooks unbound (config.performance_begin stays null). */
     if(os_perf_enabled()&&!a733_gpu_platform_performance_enable(&gpu.power,
         os_perf_boot_mode()==A733_PERF_LOW ? A733_GPU_LOW_HZ : A733_GPU_CORE_HZ))return start_refused(8);
@@ -270,7 +255,6 @@ static int runtime_window(struct gpu_wait *wait, uint64_t budget)
 {
     if (!board_live(NULL)) return runtime_fault(OS_GPU_CALL_LOST);
     uint64_t limit = atomic_load_explicit(&board.live_until, memory_order_acquire);
-    if (board.session.deadline_us < limit) limit = board.session.deadline_us;
     const uint64_t now = a733_smp_counter() / 24;
     if (limit <= 10000 || now >= limit - 10000) return runtime_fault(OS_GPU_CALL_TIMEOUT);
     limit -= 10000;
@@ -341,13 +325,14 @@ static int runtime_request(enum pvr_gpu_service_operation operation, struct gpu_
 }
 /* Context creation owns the first OPEN; the runtime owns healthy reopens. */
 void pvr_compute_queue_runtime_opened(uint64_t epoch)
-{ gpu.epoch=epoch;gpu.opened=1;gpu.parked=0;gpu.manual_closed=0; }
+{ gpu.epoch=epoch;gpu.opened=1;gpu.parked=0;gpu.manual_closed=0;os_service_ready(OS_SERVICE_GPU); }
 void pvr_compute_queue_runtime_closed(void)
 { gpu.opened=0;gpu.parked=1;gpu.manual_closed=1; }
 static int runtime_open(enum pvr_gpu_service_operation operation, uint64_t limit)
 {
     struct gpu_wait wait;struct pvr_gpu_service_reply reply;
     if(gpu.failed||gpu.retired||runtime_window(&wait,OS_GPU_OPEN_US)!=1)return 0;
+    (void)os_service_open(OS_SERVICE_GPU);
     if (limit < wait.end) wait.end = limit;
     if(runtime_request(operation,&wait,&reply)!=1)return 0;
     uint64_t epoch=reply.epoch;
@@ -595,7 +580,7 @@ static int gpu_return_untouched_body(int supervisor)
     const int cold=!unconstructed&&!gpu.constructor_refusal;
     const TaskHandle_t client=unconstructed?os_application_main_task():os_gpu_client_task;
     if(!client || (!supervisor&&xTaskGetCurrentTaskHandle()!=client) ||
-       (unconstructed&&(os_gpu_client_task||!ss_grant())) || gpu.constructor_refusal>15 ||
+       (unconstructed&&os_gpu_client_task) || gpu.constructor_refusal>15 ||
        (cold ? (!gpu.started || gpu.component!=m || !p->initialized || !b->initialized ||
                 !s->initialized || !s->worker) : (gpu.started || gpu.component)) ||
        gpu.opened || gpu.parked || gpu.failed || gpu.retired || gpu.manual_closed || gpu.epoch || gpu.accepted_ticket ||
@@ -666,7 +651,7 @@ static int gpu_return_untouched_body(int supervisor)
     if(cold){version=OS_GPU_RETURN_VERSION;value=OS_GPU_RETURN_VALUE;}
 #endif
     const uint64_t report[8]={UINT64_C(0x3152475033333741),version,sizeof(report),
-        board.session.epoch,board.session.generation,0,0,value};
+        os_boot()->epoch,os_boot()->generation,0,0,value};
     return_report(report);gpu.retired=1;
     atomic_store_explicit(&return_state,3,memory_order_release);
     return 1;
@@ -684,10 +669,8 @@ static enum os_quiesce_result gpu_quiesce_step(struct os_quiesce *entry)
         if(!gpu_return_untouched_body(1))goto fault;
         os_quiesce_complete(entry);return OS_QUIESCE_DONE;
     }
-    uint64_t now=a733_smp_counter()/24,end=board.session.deadline_us;
-    if(end<=10000||now>=end-10000)goto fault;
-    end-=10000;
-    if(end-now>OS_FAILURE_RETURN_US)end=now+OS_FAILURE_RETURN_US;
+    /* The failure path's park is given the interval a failure's recovery has (OS_FAILURE_RETURN_US). */
+    const uint64_t now=a733_smp_counter()/24,end=now+OS_FAILURE_RETURN_US;
     unsigned state=pvr_gpu_service_quiesce(&gpu.service,end);
     if(state==3)goto fault;
     if(state!=2)return OS_QUIESCE_PENDING;
@@ -704,7 +687,7 @@ static enum os_quiesce_result gpu_quiesce_step(struct os_quiesce *entry)
         /* Completed output acknowledgments belong to the failed application.
          * The record reports their abandonment separately from GPU work. */
         const uint64_t report[8]={UINT64_C(0x3152475033333741),4,sizeof(report),
-            board.session.epoch,board.session.generation,completed_jobs(gpu.component->completed_jobs),63,
+            os_boot()->epoch,os_boot()->generation,completed_jobs(gpu.component->completed_jobs),63,
             UINT64_C(960000)<<32|gpu.service.quiesce.abandoned};
         return_report(report);
         gpu.opened=0;gpu.parked=1;gpu.retired=1;
@@ -763,7 +746,7 @@ static int gpu_return_body(uint64_t completed)
     gpu.retired=1;gpu.accepted_ticket=0;
     completed=completed_jobs(completed);
     const uint64_t report[8]={UINT64_C(0x3152475033333741),OS_GPU_RETURN_VERSION,sizeof(report),
-        board.session.epoch,board.session.generation,completed,63,OS_GPU_RETURN_VALUE};
+        os_boot()->epoch,os_boot()->generation,completed,63,OS_GPU_RETURN_VALUE};
     return_report(report);
     atomic_store_explicit(&return_state,2,memory_order_release);
     return 1;
@@ -784,7 +767,6 @@ enum a733_perf_status os_gpu_perf_action(enum a733_perf_action action,uint32_t v
     if(start) {
         if(gpu.performance.ticket)return A733_PERF_FAILED;
         uint64_t end=atomic_load_explicit(&board.live_until,memory_order_acquire);
-        if(board.session.deadline_us<end)end=board.session.deadline_us;
         if(end<=10000 || now>=end-10000)return A733_PERF_EXPIRED;
         end-=10000;
         gpu.performance.end=deadline<end ? deadline : end;gpu.performance.action=action;
@@ -839,10 +821,13 @@ int os_gpu_queue_task_privileged(void (*entry)(void *),void *context)
 int os_gpu_queue_pins(struct a733_pin_handoff *pins) { return pins != NULL; }
 int os_gpu_queue_start_entry(void)
 {
-    const struct ss_grant *grant=ss_grant();
-    if(!grant||!(grant->devices&SS_DEVICE_GPU))return 1;
+    /* The queue's client is the application's main task: an image without an application has no queue. The constructor
+     * runs before the scheduler in every image with an application: it takes the firmware's memory from the ledger and
+     * creates the worker, and leaves the GPU unpowered (the service's COLD phase). The GPU's domain, clocks, firmware
+     * and interrupt come up in the worker when the application opens the queue (runtime_open). */
+    if(!ss_application.main)return 1;
     os_accel_event(OS_ACCEL_COMPUTE, OS_ACCEL_ADMIT, 0);
-    if(!ss_application.main||!os_application_main_task())return 0;
+    if(!os_application_main_task())return 0;
     os_gpu_client_task=os_application_main_task();
     /* The service core takes the GPU's interrupt and its worker, so their work stays off the application's cores
      * (docs/designs/service-placement.md). A client on another core pays one cross-core wake per completion. */

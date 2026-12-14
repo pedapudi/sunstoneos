@@ -1,11 +1,10 @@
 #ifndef SUNSTONE_VIDEO_ENCODE_H
 #define SUNSTONE_VIDEO_ENCODE_H
 /* Video encoder class: compress raw pictures into JPEG pictures or an H.264 stream. Any application that holds raw
- * pictures can use it: a camera pipeline, a recorder, a thumbnailer or a network sender. An application declares the
- * video-encode device in its manifest.json ("devices": {"required": ["video-encode"]}); the session grants it with
- * SS_DEVICE_VIDEO_ENCODE. One OS owner task does every register access (apps/os/video_encode.c,
- * docs/designs/video-encode.md). The application owns every buffer: pictures and compressed output are large regions
- * of its own ledger (sunstone_large.h), named by region index and byte offset. Every call returns at once: 1 done, 0 not
+ * pictures can use it: a camera pipeline, a recorder, a thumbnailer or a network sender. The first
+ * ss_video_encode_open powers the encoder. One OS owner task does every register access (apps/os/video_encode.c,
+ * docs/designs/video-encode.md). The application owns every buffer: pictures and compressed output are memory it took
+ * with ss_memory_acquire (sunstone_app.h), named by that memory's base address and a byte offset. Every call returns at once: 1 done, 0 not
  * yet (repeat the identical call after ss_video_encode_wait), -1 refused or failed. One request is in flight.
  *
  * The interface names no part. What the encoder part supports (formats, sizes, qualities) is reported by
@@ -38,7 +37,7 @@ int ss_video_encode_caps(struct ss_video_encode_caps *out);
 /* Open: reserve the declared number of submitted and unreaped pictures, power the encoder and check its identity. */
 struct ss_video_encode_stream_config {
     uint32_t outstanding;
-    /* Maximum H.264 access unit in bytes. Zero uses the output region's
+    /* Maximum H.264 access unit in bytes. Zero uses the output memory's
      * capacity, limited by the encoder's bitstream size register. */
     uint32_t h264_picture_bytes;
 };
@@ -52,8 +51,8 @@ int ss_video_encode_open(void);
 /* Reap every submitted picture before close to collect all answers. An early close may abandon work that has yet to
  * start. Published answers remain available through reap. */
 int ss_video_encode_close(void);
-/* Input and output use distinct large regions and page-aligned offsets. input_bytes describes the active layout and
- * must be at least stride * height * 3 / 2 rounded up. The backing input within its region also covers the complete
+/* Input and output use distinct memories and page-aligned offsets. input_bytes describes the active layout and
+ * must be at least stride * height * 3 / 2 rounded up. The backing input within its memory also covers the complete
  * macroblocks, including bottom padding up to the next 16-row boundary. Keep that backing immutable through reap.
  * The encoder reads the application input directly. For JPEG it writes entropy data into the application's output
  * between the header and end marker the owner writes. output_bytes is a whole number of pages within max_output_bytes. */
@@ -66,7 +65,7 @@ int ss_video_encode_close(void);
  * each predicted from the one before. */
 enum { SS_VIDEO_CODEC_JPEG = 0, SS_VIDEO_CODEC_H264 = 1 };
 struct ss_video_encode_job {
-    uint32_t input_region, output_region;
+    uint64_t input_base, output_base; /* the addresses ss_memory_acquire returned for the two memories */
     uint64_t input_offset, output_offset;
     uint32_t input_bytes, output_bytes;
     uint32_t format, width, height, quality;
@@ -101,7 +100,7 @@ int ss_video_encode_picture_until(const struct ss_video_encode_job *job, uint64_
  * 1 queued, 0 queue full (reap, or wait, and repeat), -1 refused. The owner encodes them in order and overlaps its work on one
  * with the device's encode of the next. reap copies the oldest finished picture's answer into out: 1 encoded, 0 none yet,
  * -1 that picture was refused or failed (ss_video_encode_fault names why). One task submits and reaps.
- * All pictures use the same two large regions, one for input and one for output. Keep each submitted input immutable and
+ * All pictures use the same two memories, one for input and one for output. Keep each submitted input immutable and
  * give each outstanding picture a disjoint output span until it is reaped. */
 int ss_video_encode_submit(const struct ss_video_encode_job *job);
 /* Absolute counter microseconds for the queued picture, hardware completion and result.
@@ -110,9 +109,9 @@ int ss_video_encode_submit(const struct ss_video_encode_job *job);
  * A resident application without a finish time supplies a deadline for each picture. */
 int ss_video_encode_submit_until(const struct ss_video_encode_job *job, uint64_t deadline_us);
 int ss_video_encode_reap(struct ss_video_encode_done *out);
-/* Copy the answer of the latest encode into out: 1 copied, 0 none yet, -1 not granted. */
+/* Copy the answer of the latest encode into out: 1 copied, 0 none yet, -1 without the service. */
 int ss_video_encode_done(struct ss_video_encode_done *out);
-/* 1 with the step and value of the check that refused or failed, 0 when none, -1 when the device is not granted.
+/* 1 with the step and value of the check that refused or failed, 0 when none, -1 without the service.
  * While open, the submitting task sees its immediate refusal until its next submit, completed reap or lifecycle call.
  * A service fault takes precedence. */
 int ss_video_encode_fault(uint32_t *step, uint32_t *value);

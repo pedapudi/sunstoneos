@@ -129,8 +129,9 @@ static uintptr_t bank_base(unsigned bank){return PIO+0x80u+0x80u*bank;}
 /* --- the board's pins ----------------------------------------------------------------------------------------------- */
 int os_hio_task_privileged(void (*entry)(void *),void *context)
 {return !context&&entry==os_hio_task;}
-/* The pins of the board description, before the pin manager exists: pins another owner took are left out (the slot stays
- * closed, as the serial class does for a route whose pins a granted device holds). */
+/* The pins of the board description, before the pin manager exists. Declaring a pin only lets an owner lease it: a
+ * header pin that another class also routes (an I2C bus, a UART) goes to whichever opens it first, and the other's open
+ * is refused by the pin manager while that lease is held. */
 int os_hio_pins(struct a733_pin_handoff *pins)
 {
     if(!pins)return 0;
@@ -145,7 +146,7 @@ int os_hio_pins(struct a733_pin_handoff *pins)
         /* The service routes GPIOD's interrupt. Reject pad numbers outside that bank. */
         if(h->bank!=A733_PIN_D||h->pin>=32)continue;
         const uint32_t mask=UINT32_C(1)<<h->pin;
-        if(!(a733_pin_bank_mask(A733_PIN_D)&mask)||pins->authorized[A733_PIN_D]&mask)continue;
+        if(!(a733_pin_bank_mask(A733_PIN_D)&mask))continue;
         pins->authorized[h->bank]|=mask;
         pins->irq_banks|=UINT32_C(1)<<h->bank;   /* the edge interrupt (EINT) of the bank, through the pin manager */
         slots[i].pin=h;
@@ -416,10 +417,8 @@ static void close_pwm(struct slot *s)
 static int pad_level(const struct slot *s){return (int)((rd(bank_base(s->pin->bank)+0x10)>>s->pin->pin)&1u);}
 static uint64_t sample_deadline(uint64_t start,uint64_t duration)
 {
-    const uint64_t finish=ss_grant()->finish_by_us;
-    const uint64_t limit=finish?sunstone_deadline_counter(finish):UINT64_MAX;
-    if(start>=limit)return limit;
-    return start+(duration<limit-start?duration:limit-start);
+    /* The caller's own duration bounds the sampling; a stop ends it early (sample_expired). */
+    return duration<UINT64_MAX-start?start+duration:UINT64_MAX;
 }
 static int sample_expired(uint64_t now,uint64_t limit)
 {return now>=limit||atomic_load_explicit(&quiesce_wanted,memory_order_relaxed);}
@@ -628,17 +627,23 @@ int os_hio_start(void)
 {
     SS_STACK_TARGET(os_quiesce.step, quiesce_step);
     SS_STACK_TARGET(os_quiesce.expired, 0);
-    if(!os_session_admitted()||!os_quiesce_register(&hio_quiesce))return 0;
+    if(!os_quiesce_register(&hio_quiesce))return 0;
     owner=os_guarded_task_create_affinity(os_hio_task,"os-hio",2048,NULL,4, &owner_tcb,1);
     return owner!=NULL;
 }
 
 /* --- application calls ---------------------------------------------------------------------------------------------- */
-static int granted(void){return ss_grant()&&!atomic_load_explicit(&quiesce_wanted,memory_order_acquire);}
+/* The class serves until a stop asks it to close. Its hardware is per pin: the first call marks the service started. */
+static int serving(void)
+{
+    if(atomic_load_explicit(&quiesce_wanted,memory_order_acquire))return 0;
+    if(!os_service_started(OS_SERVICE_HIO)){(void)os_service_open(OS_SERVICE_HIO);os_service_ready(OS_SERVICE_HIO);}
+    return 1;
+}
 /* Post the command, or collect its result when the identical command is done: 1 or -1 from the owner, 0 not yet. */
 static int call(unsigned op,size_t slot,uint32_t a,uint32_t b,const void *in,void *out,uint32_t *d)
 {
-    if(!granted()||slot>=slot_count)return -1;
+    if(!serving()||slot>=slot_count)return -1;
     const unsigned st=atomic_load_explicit(&command_state,memory_order_acquire);
     if(st==CMD_DONE&&command.op==op&&command.slot==slot){
         const int r=command.result;

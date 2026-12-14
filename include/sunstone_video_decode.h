@@ -1,6 +1,6 @@
 #ifndef SUNSTONE_VIDEO_DECODE_H
 #define SUNSTONE_VIDEO_DECODE_H
-/* Video decoder class for baseline JPEG on VE0. The session grants the video-decode device with SS_DEVICE_VIDEO_DECODE (--device). One OS
+/* Video decoder class for baseline JPEG on VE0. The first ss_video_decode_open powers the decoder. One OS
  * owner task does every register access (apps/os/video_decode.c, docs/video-decode-os.md). Every call returns at once:
  * 1 done, 0 not yet (repeat the identical call after ss_video_decode_wait), -1 refused or failed. One request is in
  * flight.
@@ -16,17 +16,17 @@ int ss_video_decode_open(void);
 int ss_video_decode_open_until(uint64_t deadline_us);
 /* Close: the quiesce (module gate, bus gate, reset, then PLL_VE0 disabled; domain 2 stays ON). The decoder then stays
  * closed for the rest of the board's power lifetime: a later open is refused. After an open that failed past its first
- * write, close runs the same steps once and returns -1 with the fault kept (ss_video_decode_fault); the session can
+ * write, close runs the same steps once and returns -1 with the fault kept (ss_video_decode_fault); the application can
  * then end normally. */
 int ss_video_decode_close(void);
 /* One baseline JPEG picture (8-bit YCbCr 4:2:0, one interleaved scan, at most 1920 by 1080), read from input_bytes
- * bytes at input_offset of the application's large region input_region, decoded into packed active YU12 (the width by
+ * bytes at input_offset of the application's memory at input_base, decoded into packed active YU12 (the width by
  * height Y plane, then the Cb plane and the Cr plane, each (width+1)/2 by (height+1)/2) written at output_offset of
- * the writable large region output_region, which must hold output_bytes >= the active bytes. The two extents must not
- * overlap. The owner copies the input before the decoder reads it and writes the output after completion and drain.
+ * the writable memory at output_base, which must hold output_bytes >= the active bytes. Each base is the address
+ * ss_memory_acquire returned for that memory (sunstone_app.h). The two extents must not overlap. The owner copies the input before the decoder reads it and writes the output after completion and drain.
  * Validation refusals leave the service open for subsequent requests. */
 struct ss_video_decode_jpeg {
-    uint32_t input_region, output_region;
+    uint64_t input_base, output_base;
     uint64_t input_offset, output_offset;
     uint32_t input_bytes, output_bytes;
 };
@@ -42,9 +42,9 @@ int ss_video_decode_jpeg(const struct ss_video_decode_jpeg *job);
 /* Absolute system-counter microseconds. Zero uses the application's run
  * deadline. Without a run deadline, supply a finite deadline. */
 int ss_video_decode_jpeg_until(const struct ss_video_decode_jpeg *,uint64_t deadline_us);
-/* Copy the answer of the latest decode into out: 1 copied, 0 none yet, -1 not granted. */
+/* Copy the answer of the latest decode into out: 1 copied, 0 none yet, -1 without the service. */
 int ss_video_decode_done(struct ss_video_decode_done *out);
-/* 1 with the step and value of the check that refused or failed, 0 when none, -1 when the device is not granted. */
+/* 1 with the step and value of the check that refused or failed, 0 when none, -1 without the service. */
 int ss_video_decode_fault(uint32_t *step, uint32_t *value);
 /* Block until the request in flight is answered or wait_us elapses. */
 void ss_video_decode_wait(uint32_t wait_us);

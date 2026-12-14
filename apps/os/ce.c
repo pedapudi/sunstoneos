@@ -1,10 +1,10 @@
 /* The Crypto Engine's owner, in every image (docs/status/security.md, "CE board probe"). One owner task on core 0
- * performs every CE step: the vendor's non-secure bring-up with a reset-and-gate cycle at admission, a buffer from the
+ * performs every CE step: the vendor's non-secure bring-up with a reset-and-gate cycle at its start, a buffer from the
  * unified allocator, an initial 32-byte TRNG task, and interrupt-driven refills of an unqualified entropy reservoir
  * (INTID 200, routed to core 0, wakes it). Consumers never touch the engine. A consumer asks for the reservoir once
  * (os_ce_entropy_want), which starts the bring-up on first use and names the task to notify after each refill or a
  * failure; it then takes bytes from any task (os_ce_entropy_bytes, all or nothing), which asks the owner to refill.
- * A session that never asks leaves the CE untouched. The CE's own quiesce step, on the owner, wipes the reservoir and
+ * Until a consumer asks, the CE is untouched: the first request opens the service (OS_SERVICE_CE). The CE's own quiesce step, on the owner, wipes the reservoir and
  * retires the engine (os_ce_retire_step), independent of its consumers: the radio station and the SSH service. */
 #include "os.h"
 #include "os-task.h"
@@ -55,7 +55,9 @@ static struct { uint8_t bytes[256]; unsigned count, requested, failed; } pool;
 static struct { TaskHandle_t owner, waiters[CE_WAITERS]; atomic_uint wanted; StaticTask_t tcb; } service;
 SS_LINKED_TASKS(ce_owner, service.tcb);
 
-static uint64_t deadline_us(void){return board.session.deadline_us-10000;}
+/* The engine's configuration and its clock leases carry a lifetime bound; the OS runs until it is stopped. Each CE
+ * request has its own deadline (a733_ce_request), and a stop retires the engine within the stop's bound. */
+static uint64_t deadline_us(void){return OS_NO_DEADLINE_US;}
 static int now(void *v,uint64_t *n){return v==&ce?a733_counter_clock_now(&providers.shared.counter,n):0;}
 static int enter(void *v,uint64_t d)
 {return v==&ce&&board_live(NULL)?a733_platform_lock_enter(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK,d):-1;}
@@ -82,16 +84,14 @@ static int masked(void)
     if(!device(0x03400118))return 0;
     return !(a733_mmio_read32_dsb_sy_both(0x03400118)&0x300); /* INTIDs 200 and 201 */
 }
-/* a733_ce_request moves the controller's deadline to the request's, which is earlier than the session's: any deadline
- * up to the session's is the same authority. */
+/* The engine asks before each step whether its state is still the one the owner built: the mappings, the masked
+ * interrupts, the descriptor memory and the clock token. */
 static int authorize(void *v,const struct a733_ce_config *c,const struct a733_clock_token *t,const struct a733_ce_memory *m)
 {
     if(v!=&ce||!board_live(NULL)||!mappings()||!masked()||!ce.engine.initialized||m!=ce.memory||
-       c->owner!=CE_OWNER||c->handoff!=board.session.generation||c->profile!=A733_CE_TRNG_ONLY||
-       c->deadline_us>deadline_us()||c->health_profile||c->configure_health||
+       c->owner!=CE_OWNER||c->profile!=A733_CE_TRNG_ONLY||c->health_profile||c->configure_health||
        t->id!=ce.token.id||t->owner!=ce.token.owner||t->shared!=ce.token.shared||t->exclusive!=ce.token.exclusive)return 0;
     for(unsigned i=0;i<4;++i)if(c->health[i])return 0;
-    for(unsigned i=0;i<3;++i)if(c->fabric[i]!=board.session.fabric[i]||c->fabric_hz[i]!=board.session.fabric_hz[i])return 0;
     struct umem_extent e;int state;
     if(umem_describe(os_large_umem(),&ce.buffer,&e,&state)||state!=UMEM_DEVICE||e.base!=ce.physical||
        c->descriptor_physical!=e.base||c->output_physical!=e.base+256)return 0;
@@ -119,10 +119,11 @@ static int op_bring_up(void *v)
     if(a733_clock_acquire(&providers.shared.clocks,CE_OWNER,
            A733_CLOCK_PERI0|A733_CLOCK_REF|A733_CLOCK_OSC|A733_CLOCK_FABRIC|A733_CLOCK_RC16M,A733_CLOCK_CE,
            deadline_us(),&ce.token)!=A733_CLOCK_OK){ce.denied|=1u<<8;ce.detail=(ce.denied&0x1ffu)<<12;return -1;}
-    ce.config=(struct a733_ce_config){.owner=CE_OWNER,.handoff=board.session.generation,.deadline_us=deadline_us(),
+    static const uint32_t fabric[3]=A733_BOARD_FABRIC,fabric_hz[3]=A733_BOARD_FABRIC_HZ;
+    ce.config=(struct a733_ce_config){.owner=CE_OWNER,.handoff=os_boot()->generation,.deadline_us=deadline_us(),
         .profile=A733_CE_TRNG_ONLY};
-    memcpy(ce.config.fabric,board.session.fabric,sizeof(ce.config.fabric));
-    memcpy(ce.config.fabric_hz,board.session.fabric_hz,sizeof(ce.config.fabric_hz));
+    memcpy(ce.config.fabric,fabric,sizeof(ce.config.fabric));
+    memcpy(ce.config.fabric_hz,fabric_hz,sizeof(ce.config.fabric_hz));
     const struct a733_ce_clock_ops clocks={
         .authorize=SS_STACK_BIND(a733_ce_clock_ops.authorize, clock_authorize),
         .now_us=SS_STACK_BIND(a733_ce_clock_ops.now_us, now),
@@ -358,7 +359,10 @@ int os_ce_entropy_want(TaskHandle_t waiter)
         if(__atomic_compare_exchange_n(&service.waiters[i],&empty,waiter,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)||empty==waiter)break;
     }
     if(i==CE_WAITERS)return 0;
-    if(!atomic_exchange_explicit(&service.wanted,1,memory_order_acq_rel))xTaskNotifyGive(service.owner);
+    if(!atomic_exchange_explicit(&service.wanted,1,memory_order_acq_rel)){
+        (void)os_service_open(OS_SERVICE_CE);
+        xTaskNotifyGive(service.owner);
+    }
     return 1;
 }
 int os_ce_entropy_ready(void){return ce.finished&&!ce.probe.record.failed&&!pool.failed&&pool.count>=128;}
@@ -464,8 +468,7 @@ static void ce_owner(void *unused)
     if(sunstone_deadline_register()!=1){pool.failed=1;notify_waiters();for(;;)vTaskSuspend(NULL);}
     unsigned wiped=0;
     for(;;){
-        const uint64_t limit=board.session.deadline_us;
-        uint64_t until=limit;
+        uint64_t until=OS_NO_DEADLINE_US;
         if(os_quiesce_requested(&ce_quiesce)){
             if(os_quiesce_result(&ce_quiesce)!=OS_QUIESCE_PENDING){(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);continue;}
             if(!wiped){entropy_wipe();wiped=1;notify_waiters();}
@@ -479,6 +482,9 @@ static void ce_owner(void *unused)
             const unsigned before=pool.count,failed=(unsigned)os_ce_entropy_failed();
             entropy_step();
             if(pool.count!=before||(unsigned)os_ce_entropy_failed()!=failed)notify_waiters();
+            /* The open's result: the reservoir filled, or the engine did not come up (the consumers go without). */
+            if(os_ce_entropy_failed())os_service_absent(OS_SERVICE_CE);
+            else if(!os_service_running(OS_SERVICE_CE)&&os_ce_entropy_ready())os_service_ready(OS_SERVICE_CE);
             const int ready=entropy_prepare(&until);
             if(ready<0){(void)a733_ce_events_disarm(&ce.events);pool.failed=1;notify_waiters();}
             else if(ready)continue;
@@ -495,7 +501,7 @@ int os_ce_start(void)
 {
     SS_STACK_TARGET(os_quiesce.step, ce_quiesce_step);
     SS_STACK_TARGET(os_quiesce.expired, 0);
-    if(!os_session_admitted()||!os_quiesce_register(&ce_quiesce))return 0;
+    if(!os_quiesce_register(&ce_quiesce))return 0;
     /* Core 0, where INTID 200 is routed: a733_ce_events_begin requires the owner on the route's core. */
     service.owner=os_guarded_task_create_affinity(ce_owner,"os-ce",2048,NULL,4,&service.tcb,1);
     return service.owner!=NULL;

@@ -1,5 +1,5 @@
-/* Bluetooth controller service, linked into every radio station image and started when the session grants the bluetooth
- * device; the radio device, the Wi-Fi station, is optional (docs/designs/bluetooth-bringup.md). The AIC8800D80's
+/* Bluetooth controller service, in every image, started when the application declares or first calls Bluetooth; the
+ * Wi-Fi station is not needed (docs/designs/bluetooth-bringup.md). The AIC8800D80's
  * Bluetooth controller is reached over UART1 with H4 framing and RTS/CTS. The UART rate comes from the radio's SDIO
  * firmware configuration (drivers/net/aic8800_firmware.c, mode record). The module has one owner, the radio owner
  * task: this service runs on that task as the module's second client, through os_bluetooth_poll and
@@ -28,6 +28,7 @@
  * PM3 low, the pins and the clock returned. A failure closes the port the same way and reports the first failed step. */
 #include "sunstone_stack_callbacks.h"
 #include "os.h"
+#include "cpu-return.h"
 #ifdef SUNSTONE_SYSINFO_NET
 #include "net-observe.h"
 #endif
@@ -249,16 +250,29 @@ static int uart_read(void *c,uintptr_t a,uint32_t *v){(void)c;*v=a733_mmio_read3
 static int uart_write(void *c,uintptr_t a,uint32_t v){(void)c;a733_mmio_write32(a,v);return 1;}
 static int uart_now(void *c,uint64_t *t){(void)c;*t=now_us();return 1;}
 static const struct a733_uart_ops uart_ops={uart_read,uart_write,uart_now};
-/* The image selects the service; the session's bluetooth device starts it, on the radio owner that device grants. */
-static int granted(void){const struct os_session *s=os_session_admitted();
-    return s&&(s->granted&OS_GRANT_RADIO)&&(os_session_devices()&SS_DEVICE_BLUETOOTH);}
-/* Read during radio construction, before the firmware mode record is written. */
+/* The controller is an optional service on the radio owner's task. It is wanted once the application has declared
+ * Bluetooth (a linked ss_ble or ss_bluetooth_classic, or a runtime declaration: os_bluetooth_start) or has made its
+ * first Bluetooth call (bluetooth_open). Wanting it opens the radio service, whose bring-up loads the module's firmware;
+ * the controller starts on UART1 once that firmware runs. Until then nothing of UART1 or its pins is touched. */
+static atomic_uint wanted_flag;
+static int wanted(void){return (int)atomic_load_explicit(&wanted_flag,memory_order_acquire);}
+static void bluetooth_open(void)
+{
+    if(atomic_exchange_explicit(&wanted_flag,1,memory_order_acq_rel))return;
+    (void)os_service_open(OS_SERVICE_BLUETOOTH);
+    (void)os_service_open(OS_SERVICE_RADIO);
+    atomic_store_explicit(&bt.pending,1,memory_order_release);
+    if(board.handles[5])xTaskNotifyGive(board.handles[5]);
+}
+/* Read during radio construction, before the firmware mode record is written. The record is written whether or not the
+ * controller is wanted yet: the module's firmware takes its UART rate once, when it starts, and an application may
+ * open Bluetooth after the radio is up. */
 #ifndef SUNSTONE_A733_BLUETOOTH_UART_BAUD
 #define SUNSTONE_A733_BLUETOOTH_UART_BAUD AIC8800_BT_UART_DEFAULT_BAUD
 #endif
 uint32_t os_bluetooth_boot_baud(void)
 {
-    return granted()?SUNSTONE_A733_BLUETOOTH_UART_BAUD:0;
+    return SUNSTONE_A733_BLUETOOTH_UART_BAUD;
 }
 static int lock(uint64_t deadline)
 {return a733_platform_lock_enter(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK,deadline)==1;}
@@ -324,6 +338,8 @@ static int gic_masked(void)
 static void publish(uint32_t state)
 {
     atomic_store_explicit(&bt.state,state,memory_order_release);
+    if(state==SS_BLUETOOTH_READY)os_service_ready(OS_SERVICE_BLUETOOTH);
+    else if(state==SS_BLUETOOTH_FAILED)os_service_absent(OS_SERVICE_BLUETOOTH);
     os_application_wake_main();
 }
 static void note(enum fault f,uint32_t detail)
@@ -927,7 +943,7 @@ static void configure(void)
                         return;
                     }
                 }
-                if(os_classic_init(&bt.hci,board.session.deadline_us)!=1)ABANDON(F_DECLARATION,2);
+                if(os_classic_init(&bt.hci,OS_NO_DEADLINE_US)!=1)ABANDON(F_DECLARATION,2);
                 bt.classic=1;
             }
             if(bt.hci.synchronous_ready){bt.mask_step=2;return;}
@@ -1228,7 +1244,7 @@ static void link_end(unsigned i)
     push();k->ended=1;
     if(k->connected_queued)--ble.open_links;
 }
-/* Add a freed link's counts to the session's. */
+/* Add a freed link's counts to the totals. */
 static void link_totals(const struct bt_le_link *l,struct ss_bluetooth_status *s)
 {
     s->frames_in+=l->frames_in;s->frames_out+=l->frames_out;s->frames_dropped+=l->dropped;
@@ -1447,7 +1463,7 @@ static void serve(void)
     atomic_store_explicit(&ble.blocked,0,memory_order_relaxed);
     a733_mmio_dsb_sy();
     /* Identification and configuration together are bounded like Linux's whole initialization (IDENTIFY_US). */
-    const uint64_t bound=bt.phase==IDENTIFYING||bt.phase==CONFIGURING?bt.identify_by:board.session.deadline_us;
+    const uint64_t bound=bt.phase==IDENTIFYING||bt.phase==CONFIGURING?bt.identify_by:OS_NO_DEADLINE_US;
     unsigned looked=0;
     for(;;){
         if(now_us()>=bound)ABANDON(F_DEADLINE,bt.hci.stage);
@@ -1561,7 +1577,7 @@ static int bluetooth_due(void)
 }
 void os_bluetooth_poll(void)
 {
-    if(!granted())return;
+    if(!wanted())return;
     const int closing=atomic_load_explicit(&bt.close_wanted,memory_order_acquire);
     switch(bt.phase){
     case WAITING:
@@ -1590,7 +1606,9 @@ void os_bluetooth_poll(void)
     case OPEN:
         if(closing){
             if(bt.classic){
-                bt.close_by=board.session.deadline_us;
+                /* A close is a stop's: its bound is the stop's. */
+                const uint64_t stop=os_stop_deadline_us();
+                bt.close_by=stop?stop:OS_NO_DEADLINE_US;
                 bt.phase=CLOSING;
                 (void)os_classic_stop(bt.close_by);
                 serve();
@@ -1631,7 +1649,7 @@ void os_bluetooth_poll(void)
 }
 uint64_t os_bluetooth_next_deadline(uint64_t until)
 {
-    if(!granted())return until;
+    if(!wanted())return until;
     uint64_t next=until;
     if(bt.phase==WAKE_LOW&&bt.wake_at<next)next=bt.wake_at;
     if(bt.phase==CLOSING&&bt.close_by<next)next=bt.close_by;
@@ -1662,7 +1680,7 @@ uint64_t os_bluetooth_next_deadline(uint64_t until)
 /* 1 closed, 0 still open, -1 retained: the radio's shutdown waits for 1 (apps/os/radio.c). */
 int os_bluetooth_closed(void)
 {
-    if(!granted())return 1;
+    if(!wanted())return 1;
     const unsigned c=atomic_load_explicit(&bt.closed,memory_order_acquire);
     return c==1?1:c==2?-1:0;
 }
@@ -1689,25 +1707,27 @@ static enum os_quiesce_result quiesce_step(struct os_quiesce *q)
 static struct os_quiesce bluetooth_quiesce={.owner=OS_QUIESCE_BLUETOOTH,.order=OS_QUIESCE_DEVICES,.step=quiesce_step};
 int os_bluetooth_task_privileged(void (*entry)(void *),void *context){(void)entry;(void)context;return 0;}
 /* UART1 (PG6..PG9) and the wake pins PM3 and PM4 join the pin manager's authority beside the radio's PG0..PG5, PM0 and
- * PM1, under the same PM latch record. */
+ * PM1, under the same PM latch record. The controller leases them when it opens its port. */
 int os_bluetooth_pins(struct a733_pin_handoff *pins)
 {
     if(!pins)return 0;
-    if(!granted())return 1;
-    if((pins->authorized[A733_PIN_G]&0x3c0u)||(pins->authorized[A733_PIN_M]&0x18u))return 0;
     pins->authorized[A733_PIN_G]|=0x3c0u;pins->authorized[A733_PIN_M]|=(1u<<PM3)|(1u<<PM4);
     return 1;
 }
+extern const struct ss_bluetooth_classic ss_bluetooth_classic __attribute__((weak));
 int os_bluetooth_start(void)
 {
-    if(!granted())return 1;
     SS_STACK_TARGET(os_quiesce.step, quiesce_step);
     SS_STACK_TARGET(os_quiesce.expired, 0);
-    return os_quiesce_register(&bluetooth_quiesce);
+    if(!os_quiesce_register(&bluetooth_quiesce))return 0;
+    /* An application that declares Bluetooth in its image wants the controller from the start. */
+    if(&ss_ble||&ss_bluetooth_classic||(&ss_bluetooth_runtime_declaration&&ss_bluetooth_runtime_declaration))bluetooth_open();
+    return 1;
 }
 int ss_bluetooth_status(struct ss_bluetooth_status *status)
 {
-    if(!status||!granted())return 0;
+    if(!status)return 0;
+    bluetooth_open();
     const uint32_t state=atomic_load_explicit(&bt.state,memory_order_acquire);
     if(state==SS_BLUETOOTH_STARTING){*status=(struct ss_bluetooth_status){0};return 1;}
     *status=bt.status;status->state=state;
@@ -1716,7 +1736,7 @@ int ss_bluetooth_status(struct ss_bluetooth_status *status)
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
 int ss_bluetooth_measurement(struct ss_bluetooth_measurement *result)
 {
-    return result&&granted()&&bt_measure_snapshot(result);
+    return result&&wanted()&&bt_measure_snapshot(result);
 }
 #endif
 
@@ -1729,7 +1749,8 @@ static void wake_owner(void)
 int ss_bluetooth_declare(const struct ss_ble *le, const struct ss_bluetooth_classic *classic)
 {
     if(xTaskGetCurrentTaskHandle()!=os_application_main_task()||
-       !granted()||!declaration_pending()||((le==NULL)==(classic==NULL)))return -1;
+       !declaration_pending()||((le==NULL)==(classic==NULL)))return -1;
+    bluetooth_open();
     os_classic_declaration=classic;
     ble_config=le;
     atomic_store_explicit(&declaration_ready,true,memory_order_release);
@@ -1740,7 +1761,7 @@ void os_classic_notify(void){wake_owner();}
 /* The LE service runs: a valid declaration and a ready controller. 1 ready, 0 still starting, -1 never. */
 static int ble_ready(void)
 {
-    if(!granted()||declaration_pending()||!ble_config)return -1;
+    if(!wanted()||declaration_pending()||!ble_config)return -1;
     const uint32_t state=atomic_load_explicit(&bt.state,memory_order_acquire);
     if(state==SS_BLUETOOTH_FAILED)return -1;
     return state==SS_BLUETOOTH_READY;
@@ -1992,7 +2013,7 @@ int ss_ble_bond_import(const struct ss_ble_bond_record *record)
 }
 int ss_ble_event(struct ss_ble_event *e)
 {
-    if(!e||!granted()||!atomic_load_explicit(&bt.state,memory_order_acquire))return 0;
+    if(!e||!wanted()||!atomic_load_explicit(&bt.state,memory_order_acquire))return 0;
     if(!ble.ring)return 0;
     if(!atomic_load_explicit(&ble.reader,memory_order_relaxed))
         atomic_store_explicit(&ble.reader,xTaskGetCurrentTaskHandle(),memory_order_release);

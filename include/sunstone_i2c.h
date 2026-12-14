@@ -5,10 +5,10 @@
  * nothing beforehand.
  *
  * The OS offers a controller when the board description routes it to the
- * header and no device the session grants holds its pins (TWI0 to TWI3 and
+ * header (TWI0 to TWI3 and
  * S_TWI2; the camera buses TWI9 and TWI11, the Type-C bus S_TWI1 and the PMIC
- * bus S_TWI0 are not header buses; a session that grants I2S capture holds
- * PB8, so TWI1 is refused there). A controller is touched only between its
+ * bus S_TWI0 are not header buses). A header pin that another device also uses goes to
+ * whichever opens first: I2S capture holds PB8 while it is open, so TWI1's open is refused then, and the reverse). A controller is touched only between its
  * open and its close. Bus numbers are enum a733_i2c_bus_id in include/a733_i2c_bus.h:
  * 0 TWI0, 1 TWI1, 2 TWI2, 3 TWI3, 4 S_TWI2.
  *
@@ -80,7 +80,7 @@ struct ss_i2c_info {
  * and does nothing. */
 int ss_i2c_open(unsigned bus, uint32_t rate_hz);
 /* Start a transfer: 1 started, 0 the bus is not open yet or still has a transfer
- * or an uncollected result, -1 refused (not granted, invalid list). */
+ * or an uncollected result, -1 refused (invalid list, or the service is stopping). */
 int ss_i2c_submit(unsigned bus, const struct ss_i2c_message *messages, uint32_t count, uint32_t timeout_us);
 /* 1 finished (result is filled and the bus is free for the next submit), 0 still
  * running, -1 no transfer in flight. */
@@ -88,8 +88,8 @@ int ss_i2c_result(unsigned bus, struct ss_i2c_result *result);
 /* Sleep until a transfer on any bus finishes or wait_us passes. Call the class
  * operation again after waking; wake-ups may coalesce. */
 void ss_i2c_wait(uint32_t wait_us);
-/* Counters and observations of the bus: valid at any time for a granted bus, and the way to read why an open failed
- * (fault, fault_detail) and the line samples taken at open and at close. 1 filled, -1 not granted. */
+/* Counters and observations of the bus: valid at any time for a header bus, and the way to read why an open failed
+ * (fault, fault_detail) and the line samples taken at open and at close. 1 filled, -1 not a header bus. */
 int ss_i2c_info(unsigned bus, struct ss_i2c_info *info);
 /* Release the controller: interrupt masked, bus idle, gate and reset closed, pins
  * and clock lease returned. 1 closed, 0 in progress, -1 failed (the bus is retained).
