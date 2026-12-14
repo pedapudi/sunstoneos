@@ -46,10 +46,11 @@ struct a733_pmic_ops {
     int (*read)(void *,uintptr_t,uint32_t *);
     int (*write)(void *,uintptr_t,uint32_t);
     int (*outside)(void *,const void *,size_t); /* Exclude adapter/lock/clock backing. */
-    /* Optional, both or neither: the platform register lock, for the fault path's read-modify-write of S_TWI0's gate
-     * and reset bits in R_CCU's TWI bus gate/reset word (a733_pmic.c contain), which S_TWI1 and S_TWI2 share. Entered
-     * only after the I2C mutex is given back, since platform locks do not nest. NULL: the fault leaves S_TWI0 as it is
-     * and records A733_PMIC_CONTAIN_NO_PATH. */
+    /* Optional, both or neither: the platform register lock, for the read-modify-writes of S_TWI0's gate and reset
+     * bits in R_CCU's TWI bus gate/reset word, which S_TWI1 and S_TWI2 share: startup opening S_TWI0 from reset
+     * (a733_pmic.c open_twi0) and the fault path closing it (contain). Entered only while the I2C mutex is not held,
+     * since platform locks do not nest. NULL: startup requires S_TWI0 already open, and a fault leaves it as it is and
+     * records A733_PMIC_CONTAIN_NO_PATH. */
     int (*registers_enter)(void *,uint64_t);
     void (*registers_leave)(void *);
 };
@@ -105,7 +106,7 @@ enum { A733_PMIC_CONTAINED=1,        /* gate and reset cleared, each read back *
        A733_PMIC_CONTAIN_NO_LOCK=2,  /* the register lock was not had within A733_PMIC_CONTAIN_US: may still be clocked */
        A733_PMIC_CONTAIN_WRITE=3,    /* a write or its readback failed: may still be clocked */
        A733_PMIC_CONTAIN_NO_PATH=4 };/* the adapter has no register-lock operations: left clocked */
-/* The fault path's wait for the register lock. Every holder keeps the lock for a bounded register sequence; a holder
+/* The wait for the register lock, on the fault path and in startup's opening of S_TWI0. Every holder keeps the lock for a bounded register sequence; a holder
  * that keeps it longer is itself stuck, and the fault path does not wait on it. Chosen as two 1 ms scheduler ticks,
  * not measured. */
 #define A733_PMIC_CONTAIN_US 2000u
@@ -159,12 +160,13 @@ unsigned a733_pmic_work(const struct a733_pmic *,uint64_t now,uint64_t *spin_unt
 enum a733_pmic_status a733_pmic_identity(struct a733_pmic *,struct a733_pmic_lifetime *);
 enum a733_pmic_status a733_pmic_live(struct a733_pmic *,const struct a733_pmic_lifetime *);
 /* One designated task advances one bounded state per call. No busy waits,
- * retries or bus-recovery pulses, and no clock or reset write but the fault
- * path's own S_TWI0 gate and reset (contained, above). The only PMIC data
+ * retries or bus-recovery pulses, and no clock or reset write but S_TWI0's
+ * own gate and reset: opened by startup when found closed, closed by a fault
+ * (contained, above). The only PMIC data
  * writes are an admitted selector write (a733_pmic_submit_write) and the
  * BLDO5 power-on (a733_pmic_submit_power_on). An
  * accepted transaction retains the common I2C mutex across worker calls.
- * Startup verifies the S_TWI0 gate and reset and the idle engines once, and
+ * Startup opens S_TWI0 if its reset or gate is found closed, verifies its gate and reset and the idle engines once, and
  * sets A733_POWER_PROVIDER_READY. A request is admitted once against the
  * clock registry, its rail borrow, the unchanged clock route and divisor and
  * an idle bus; each later bus phase checks only the state word, and the

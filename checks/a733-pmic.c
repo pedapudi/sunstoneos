@@ -97,9 +97,10 @@ struct pmic_model {
      * read after the latest STOP write. */
     unsigned in_time_read,stop_pending;uint64_t stop_read;
     unsigned worker,register_held,i2c_held,retained,wire,selected,reads,writes;
-    /* The fault path's S_TWI0 reset (a733_pmic.c contain): accesses of R_CCU's TWI gate/reset word under the register
-     * lock, counted apart from the bus's; registers_busy keeps the lock from the provider. */
-    unsigned bgr_reads,bgr_writes,registers_busy;
+    /* S_TWI0's opening at startup and its reset on a fault (a733_pmic.c open_twi0, contain): accesses of R_CCU's TWI
+     * gate/reset word under the register lock, counted apart from the bus's, the written values kept in order;
+     * registers_busy keeps the lock from the provider. */
+    unsigned bgr_reads,bgr_writes,registers_busy;uint32_t bgr_written[8];
     unsigned fail_phase,fail_status,stall_phase,stop_stall;
     /* Optional observer of each PMIC register data write. */
     void (*pmic_written)(void *,uint8_t reg,uint8_t value);void *observer;
@@ -168,14 +169,14 @@ MODEL_UNSANITIZED static int pmic_model_registers_enter(void *v,uint64_t deadlin
 }
 MODEL_UNSANITIZED static void pmic_model_registers_leave(void *v)
 {struct pmic_model *m=v;MODEL_GUARD();assert(PMIC_WORKER(m) && m->register_held);m->register_held=0;}
-/* R_CCU 0x0701019c under the register lock: the native adapter's rule, S_TWI0's gate and reset bits only cleared. */
+/* R_CCU 0x0701019c under the register lock: the native adapter's rule, only S_TWI0's gate and reset bits change. */
 MODEL_UNSANITIZED static int pmic_model_bgr(struct pmic_model *m,uintptr_t address,uint32_t *value,unsigned write)
 {
     if(address!=0x0701019c || !m->register_held || !PMIC_WORKER(m))return 0;
     uint32_t *word=pmic_model_word(m,address);
     if(!write){++m->bgr_reads;*value=*word;return 1;}
-    assert(!((*word^*value)&~UINT32_C(0x10001)) && !(*value&~*word) && *value!=*word);
-    ++m->bgr_writes;*word=*value;return 1;
+    assert(!((*word^*value)&~UINT32_C(0x10001)) && *value!=*word && m->bgr_writes<8);
+    m->bgr_written[m->bgr_writes++]=*value;*word=*value;return 1;
 }
 MODEL_UNSANITIZED static int pmic_model_read(void *v,uintptr_t address,uint32_t *out)
 {
@@ -527,7 +528,23 @@ static void fault_containment_cases(void)
     assert(a733_pmic_submit(&m.provider,10,&a,A733_RAIL_DCDC1,1000000,&qa)==A733_PMIC_PENDING);
     for(unsigned i=0;i<40 && !m.provider.failed;++i)pmic_model_step(&m);
     assert(m.provider.contained==A733_PMIC_CONTAIN_NO_LOCK && *pmic_model_word(&m,0x0701019c)==0x10001 && !m.bgr_writes);
-    puts("PASS PMIC provider fault: S_TWI0 gated and held in reset, its neighbors and every PMIC output unchanged, the fault order taken; without the register lock, left as it was");
+    /* Init from reset: a fault's containment leaves S_TWI0 closed (neighbors set here); a new provider lifetime, with
+     * that word and the PMIC outputs as the fault left them, opens S_TWI0 at startup in the Type-C provider's order,
+     * reset released then gate opened, reaches READY and completes a request. A word found open is only read. */
+    pmic_model_setup(&m);*pmic_model_word(&m,0x0701019c)=0x70007;ready(&m);
+    assert(m.bgr_reads==1 && !m.bgr_writes);
+    a=rail(&m,10,A733_RAIL_BIT(A733_RAIL_DCDC1));m.fail_phase=2;m.fail_status=0x20;
+    assert(a733_pmic_submit(&m.provider,10,&a,A733_RAIL_DCDC1,1000000,&qa)==A733_PMIC_PENDING);
+    for(unsigned i=0;i<40 && !m.provider.failed;++i)pmic_model_step(&m);
+    assert(m.provider.contained==A733_PMIC_CONTAINED && *pmic_model_word(&m,0x0701019c)==0x60006);
+    memcpy(outputs,m.pmic,sizeof(outputs));
+    pmic_model_setup(&m);*pmic_model_word(&m,0x0701019c)=0x60006;memcpy(m.pmic,outputs,sizeof(outputs));ready(&m);
+    assert(*pmic_model_word(&m,0x0701019c)==0x70007 && m.bgr_writes==2 &&
+           m.bgr_written[0]==0x70006 && m.bgr_written[1]==0x70007 && !m.register_held && !m.provider.failed);
+    a=rail(&m,10,A733_RAIL_BIT(A733_RAIL_DCDC1));
+    assert(a733_pmic_submit(&m.provider,10,&a,A733_RAIL_DCDC1,1000000,&qa)==A733_PMIC_PENDING);
+    finish(&m,&qa,&s);assert(s.programmed_uv==3300000 && a733_pmic_reap(&m.provider,&qa)==A733_PMIC_COMPLETE);
+    puts("PASS PMIC provider fault: S_TWI0 gated and held in reset, its neighbors and every PMIC output unchanged, the fault order taken; without the register lock, left as it was; a new lifetime opens S_TWI0 from reset and serves a request");
 }
 static void count_data_write(void *count,uint8_t reg,uint8_t value){(void)reg;(void)value;++*(unsigned *)count;}
 int main(int argc,char **argv)

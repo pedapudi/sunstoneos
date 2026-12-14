@@ -28,7 +28,7 @@ struct a733_pmic_native {
     struct a733_platform_locks *locks;
     void *task;
     unsigned initialized, holding; /* holding: the provider task entered the I2C mutex. */
-    unsigned registers; /* The provider task entered the register lock, on its fault path only. */
+    unsigned registers; /* The provider task entered the register lock: startup's S_TWI0 opening or its fault path. */
     /* Ticks per microsecond of the counter clock, set by the first time
      * read, which the provider task makes during startup. submit() also
      * reads the time, on client tasks under the provider object lock, and
@@ -37,8 +37,9 @@ struct a733_pmic_native {
 };
 /* Pure allowlist: only legacy TWI DATA/CNTR can be written. All engine, clock,
  * reset, pin, IRQ and autonomous PMU controls are observations only, except
- * the fault path's clearing of S_TWI0's own gate and reset bits in R_CCU
- * 0x0701019c, which the adapter admits separately, under the register lock. */
+ * changes to S_TWI0's own gate and reset bits in R_CCU 0x0701019c (startup
+ * opening it, a fault closing it), which the adapter admits separately, under
+ * the register lock. */
 static inline int a733_pmic_native_address(uintptr_t a,unsigned writing)
 {
     if(a&3)return 0;

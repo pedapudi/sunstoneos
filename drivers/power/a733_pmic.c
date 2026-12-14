@@ -113,6 +113,28 @@ static unsigned contain(struct a733_pmic *p)
     SS_STACK_CALL(a733_pmic_ops.registers_leave, p->pmic_bus_ops.registers_leave)(c);
     return result;
 }
+/* Startup from reset, before the baseline: when S_TWI0's reset or gate bit is clear (a fault's containment, or a boot
+ * that left it off), the provider opens S_TWI0 itself, in the order the Type-C provider opens S_TWI1 in the same word
+ * (platform/a733/typec_native.c prepare, stage 8): the reset released (bit 16), then the gate opened (bit 0), each a
+ * read-modify-write of that bit alone, read back; the reverse of contain. A word with both set is only read. Under the
+ * register lock, with the S_TWI0 clock token held and the I2C mutex not. 1 open, 0 the register lock not had (the
+ * poll returns BUSY and the next one tries again), -1 a write or readback failed. Without the register-lock
+ * operations the baseline alone decides, as before. */
+static int open_twi0(struct a733_pmic *p)
+{
+    void *c=p->cookie;
+    if(!p->pmic_bus_ops.registers_enter || !p->pmic_bus_ops.registers_leave)return 1;
+    if(p->last_now>UINT64_MAX-A733_PMIC_CONTAIN_US ||
+       SS_STACK_CALL(a733_pmic_ops.registers_enter, p->pmic_bus_ops.registers_enter)(c,p->last_now+A733_PMIC_CONTAIN_US)!=1)
+        return 0;
+    uint32_t v;int result=1;
+    if(!rd(p,TWI_BGR,&v) ||
+       (!(v&TWI0_RESET) && (!wr(p,TWI_BGR,v|TWI0_RESET) || !rd(p,TWI_BGR,&v) || !(v&TWI0_RESET))) ||
+       (!(v&TWI0_GATE) && (!wr(p,TWI_BGR,v|TWI0_GATE) || !rd(p,TWI_BGR,&v) || !(v&TWI0_GATE))))
+        result=-1;
+    SS_STACK_CALL(a733_pmic_ops.registers_leave, p->pmic_bus_ops.registers_leave)(c);
+    return result;
+}
 /* A provider fault: every client sees it through the state word. Its number is taken at the first fault, on whichever
  * task found it; two clients that find it at once may both draw a number, and the first stored is kept. The
  * containment runs on the provider task, now or at its next poll (a733_pmic_work's RETAIN). */
@@ -524,6 +546,11 @@ enum a733_pmic_status a733_pmic_poll(struct a733_pmic *p)
         if(r!=A733_PINS_OK)return leave(p,fault(p));p->stage=S_VERIFY;return leave(p,A733_PMIC_PENDING);
     }
     if(p->stage==S_BASELINE || p->stage==S_VERIFY) {
+        if(p->stage==S_BASELINE){
+            const int open=open_twi0(p);
+            if(open<0)return leave(p,fault(p));
+            if(!open)return leave(p,A733_PMIC_BUSY);
+        }
         if(SS_STACK_CALL(a733_pmic_ops.enter, p->pmic_bus_ops.enter)(p->cookie,p->deadline)!=1)return leave(p,A733_PMIC_BUSY);p->held=1;
         if(!baseline(p))return leave(p,fault(p));
         SS_STACK_CALL(a733_pmic_ops.leave, p->pmic_bus_ops.leave)(p->cookie);p->held=0;

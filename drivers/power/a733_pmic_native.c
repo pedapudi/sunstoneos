@@ -71,10 +71,10 @@ static int owned(struct a733_pmic_native *n)
  * registers that admission and startup read keep DSB SY on both sides
  * (docs/designs/pmic-access.md, item 6 of section "Change"). */
 static int twi(uintptr_t a){return (a&~(uintptr_t)0xfffu)==0x07083000u;}
-/* The fault path (a733_pmic.c contain), on the provider task holding the register lock and not the I2C mutex: R_CCU's
- * TWI bus gate/reset word may be read, and written only to clear S_TWI0's gate (bit 0) or reset (bit 16), every other
- * bit, S_TWI1's and S_TWI2's among them, as read. registers_enter checked the task, as enter does for owned(). The
- * barriers are those of every other non-TWI register: DSB SY on both sides of a read, after a write. Kept out of line so
+/* Startup's opening of S_TWI0 and the fault path's closing of it (a733_pmic.c open_twi0 and contain), on the provider
+ * task holding the register lock and not the I2C mutex: R_CCU's TWI bus gate/reset word may be read, and written only
+ * to change S_TWI0's gate (bit 0) or reset (bit 16), every other bit, S_TWI1's and S_TWI2's among them, as read.
+ * registers_enter checked the task, as enter does for owned(). The barriers are those of every other non-TWI register: DSB SY on both sides of a read, after a write. Kept out of line so
  * that the data path keeps its own single barrier (checks/power-write-order.py). */
 #define TWI_BGR 0x0701019cu
 __attribute__((noinline)) static int bgr_read(struct a733_pmic_native *n,uint32_t *out)
@@ -86,7 +86,7 @@ __attribute__((noinline)) static int bgr_write(struct a733_pmic_native *n,uint32
 {
     if(!n->registers || n->holding)return 0;
     const uint32_t old=a733_mmio_read32_dsb_sy_both(TWI_BGR);
-    if(((old^value)&~0x10001u) || (value&~old) || value==old)return 0;
+    if(((old^value)&~0x10001u) || value==old)return 0;
     a733_mmio_write32_dsb_sy_after(TWI_BGR,value);return 1;
 }
 static int read32(void *v,uintptr_t a,uint32_t *out)
