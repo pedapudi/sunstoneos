@@ -164,8 +164,10 @@ The hypothesis is the prediction: it states the result that the diff of our code
 us to expect, and the runner does not compare the output with any expected value. The coordinator compares the
 decoded result with the hypothesis in review. The queue freezes the image and input bytes at submission, each input
 as `input-I/NAME` in command-line order; the runner refuses a claim whose frozen bytes changed. The result records the
-submitted and daemon revisions. Without an input argument, hello-compute receives `SunstoneOS board control` followed by a
-newline as `/input/input-0`. Its result is the little-endian Adler-32 checksum, a zero reserved
+submitted and daemon revisions. The runner supplies no input of its own: each input's name under `/input` comes from
+`--input NAME=FILE` (or the file's own name), or, with `--decode-application` and no `--input`, from the application's
+`host.py` `inputs()`, which returns `{name: bytes}` named as the image opens them. hello-compute opens `/input/data`, so
+run it with `--input data=FILE` or `--decode-application`. Its result is the little-endian Adler-32 checksum, a zero reserved
 word and the input length, packed as `<IIQ`.
 
 The OS's generic path has no mimus dependency.

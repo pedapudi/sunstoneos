@@ -125,7 +125,7 @@ def queued_decoder(out):
     (source/'input.bin').write_bytes(b'original input')
     decoder = source/'host.py'
     decoder.write_text('from pathlib import Path\ndef inputs():\n'
-                       '    return [(Path(__file__).parent/"input.bin").read_bytes()]\n'
+                       '    return {"data": (Path(__file__).parent/"input.bin").read_bytes()}\n'
                        'def decode(payload):\n    return payload\n')
     import argparse
     parser=argparse.ArgumentParser()
@@ -136,7 +136,8 @@ def queued_decoder(out):
     args.worker='compatibility';args.hypothesis='Frozen decoder inputs retain submission bytes'
     job=board.Queue(out/'queue').submit(args)
     options=job['options']
-    assert Path(options['input'][0]).read_bytes() == b'original input'
+    # The declared name is the input's name under /input.
+    assert Path(options['input'][0]).read_bytes() == b'original input' and Path(options['input'][0]).name == 'data'
     assert Path(options['decoder']).read_bytes() == decoder.read_bytes()
     assert options['decoder_origin'] == str(decoder)
     # Input construction uses source-relative files at submission; queued bytes are independent.

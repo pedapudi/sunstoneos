@@ -6,7 +6,7 @@ SAMPLES, ROUNDTRIPS = 48, 32
 
 
 def inputs():
-    return []
+    return {}
 
 
 def decode(payload):
