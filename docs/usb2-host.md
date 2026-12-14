@@ -5,7 +5,7 @@ The generic host profile adds [keyboard and mouse events](usb-hid.md),
 It reuses TinyUSB HID and CDC classes; a separate video host class supplies
 UVC probe/commit and bulk or isochronous reception. In the OS application kit
 the application's first class call starts the USB host, and a class whose
-device is not attached answers `SS_USB_NO_DEVICE`. Completed serial data and camera payload
+device is not attached answers `SS_USB_NO_DEVICE` (`SS_USB_HOST_FAILED` once the host has failed). Completed serial data and camera payload
 spans remain in retained DMA memory until application release.
 The [class design](designs/usb-host-classes.md) describes ownership and traffic
 budgets. The attached ESP32-S3 has passing CDC-ACM runs at full speed.

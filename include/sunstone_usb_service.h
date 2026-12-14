@@ -28,6 +28,9 @@ enum { OS_USB_STORAGE = 1u << 0, OS_USB_KEYBOARD = 1u << 1, OS_USB_MOUSE = 1u <<
 void os_usb_service_connected(unsigned devices);
 /* The classes with a device attached now (OS_USB_* bits); any task. */
 unsigned os_usb_service_attached(void);
+/* A class call's answer when its device is not attached: SS_USB_HOST_FAILED once the host has failed, otherwise
+ * SS_USB_NO_DEVICE. */
+int os_usb_service_no_device(void);
 void os_usb_service_disconnected(unsigned devices);
 void os_usb_service_dispatch(void);
 /* Application exit refuses new acquisitions and releases held leases after

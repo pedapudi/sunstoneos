@@ -373,7 +373,7 @@ options `NEWLIB_ROOT`, `NEWLIB_SMP_ROOT`, `SUNSTONE_BT_SECURITY_DIR` and
 The USB host is an optional service: the first class call starts the Type-C
 port, its power and the USB2 controller, and devices attach some time after
 that. A class call whose device is not attached returns `SS_USB_NO_DEVICE` at
-once. A class call does not give the application controller register access.
+once, or `SS_USB_HOST_FAILED` once the host has failed. A class call does not give the application controller register access.
 The USB owner task receives interrupt completions and application request
 notifications, and dispatches class work in task context.
 

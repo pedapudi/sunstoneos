@@ -283,9 +283,11 @@ int ss_host_send(const struct ss_host_reply *reply);
 /* The USB host's classes (storage, keyboard and mouse input, serial, camera). The host is an optional service: the first
  * class call starts it (the Type-C port, its power and the controller), and devices attach some time after that. A class
  * call whose device is not attached returns SS_USB_NO_DEVICE at once; it neither waits nor fails the board, and the
- * application decides how long to keep asking (ss_usb_wait between calls). A host that has failed has no device, and its
- * classes answer the same. -1 is a refused call, or a device that was in use and has gone. */
+ * application decides how long to keep asking (ss_usb_wait between calls). A host that has failed answers
+ * SS_USB_HOST_FAILED instead: no device will attach, and the host's own failure record names the cause. -1 is a refused
+ * call, or a device that was in use and has gone. */
 #define SS_USB_NO_DEVICE (-2)
+#define SS_USB_HOST_FAILED (-3)
 /* USB storage: read one 512-byte sector. Repeat the same call until it returns 1 (done), -1 (failed) or
  * SS_USB_NO_DEVICE; 0 means in progress. */
 int ss_storage_read(uint64_t sector, uint8_t data[512]);

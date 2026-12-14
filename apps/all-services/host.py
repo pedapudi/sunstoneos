@@ -63,7 +63,7 @@ DETAILS = {1: 'setup', 2: 'controller or registration', 3: 'connect or lease', 4
            0x30: 'end bound'}
 # The USB worker's own (main.c usb_open, usb_poll).
 WORKER_DETAILS = {'usb': {1: 'input queue refused', 3: 'storage read timed out', 4: 'storage sector read differently',
-                          5: 'camera release refused'}}
+                          5: 'camera release refused', 6: 'USB host failed'}}
 
 
 def fields(names, values):

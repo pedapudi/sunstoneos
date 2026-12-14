@@ -62,7 +62,7 @@ static int identity(uint64_t after, struct ss_usb_serial_identity *id, int optio
 {
     for (;;) {
         const int r = ss_usb_serial_identity(id);
-        if (r == -1) ss_fail(step_code);
+        if (r == -1 || r == SS_USB_HOST_FAILED) ss_fail(step_code);
         if (r == SS_USB_NO_DEVICE) result.flags |= 1;
         if (r == 1 && id->attachment > after) return 1;
         if (optional && now_us() >= step_until) return 0;

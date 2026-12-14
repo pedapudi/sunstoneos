@@ -23,7 +23,7 @@
  * unchanged attachment; one that resets by a watchdog, or moves its console off the USB-Serial-JTAG, leaves the bus and
  * enumerates again (a new attachment, perhaps another VID:PID or serial number). */
 struct link {
-    int32_t identity;             /* ss_usb_serial_identity at the end: 1 attached, 0 identity pending, SS_USB_NO_DEVICE none */
+    int32_t identity;             /* ss_usb_serial_identity at the end: 1 attached, 0 identity pending, SS_USB_NO_DEVICE none, SS_USB_HOST_FAILED host failed */
     uint16_t vid, pid;            /* of the device attached at the end */
     uint32_t serial_same;         /* 1: its USB serial number is the one flashed (the number itself stays out) */
     uint32_t attaches;            /* attachments during the console phase: end number minus the number at its start */

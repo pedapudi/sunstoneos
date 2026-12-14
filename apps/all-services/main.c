@@ -682,6 +682,7 @@ static int usb_poll(struct usb *u, int start, uint64_t at)
     if (start && u->failed_row != out.rows) {
         u->started = now();
         const int got = ss_storage_read(u->sector, u->data);
+        if (got == SS_USB_HOST_FAILED) { fail(W_USB, 6); return 0; }  /* the host failed: no device will attach */
         if (got == SS_USB_NO_DEVICE) u->failed_row = out.rows;
         else if (got < 0) { ++t->storage_failures; u->failed_row = out.rows; }
         else u->reading = 1;  /* a 1 here is collected by the next pass's repeated call */

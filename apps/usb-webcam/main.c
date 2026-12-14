@@ -86,13 +86,13 @@ static void record_modes(const struct ss_usb_camera_mode *want)
 }
 
 /* The next completed frame; frames before not_before_us are released unread. 0 when none comes by give_up, -1 when
- * the camera answers -1 (the mode refused, or the camera gone). */
+ * the camera answers -1 (the mode refused, or the camera gone) or the host has failed. */
 static uint64_t give_up;
 static int next_frame(struct ss_usb_camera_frame *frame, uint64_t not_before_us)
 {
     for (;;) {
         const int r = ss_usb_camera_acquire(frame);
-        if (r == -1) return -1;
+        if (r == -1 || r == SS_USB_HOST_FAILED) return -1;
         if (r == 1) {
             ++seen;
             if (now_us() >= not_before_us) return 1;

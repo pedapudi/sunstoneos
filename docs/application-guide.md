@@ -359,7 +359,8 @@ define each call.
 | Radio and Bluetooth | `ss_radio_status`, `ss_bluetooth_status`; the LE and Classic calls | [sunstone_app.h](../include/sunstone_app.h), [sunstone_ble.h](../include/sunstone_ble.h), [sunstone_classic.h](../include/sunstone_classic.h) |
 
 The USB class calls return 1 for a result, 0 while pending, -1 on refusal or
-disconnect and `SS_USB_NO_DEVICE` while no device of the class is attached; the
+disconnect, `SS_USB_NO_DEVICE` while no device of the class is attached, and
+`SS_USB_HOST_FAILED` once the USB host has failed, when no device will attach; the
 other headers state their own return values. A class's wait call
 (`ss_usb_wait`, `ss_g2d_wait` and so on) runs only in the main task.
 

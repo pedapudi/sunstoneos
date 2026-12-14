@@ -427,9 +427,9 @@ int ss_storage_read(uint64_t sector,uint8_t data[512])
     /* The read in flight failed with the host: this call reports it, and later calls ask again. */
     if(state==4){atomic_store_explicit(&storage.state,0,memory_order_release);return -1;}
     /* A host that has failed has no device: nothing can attach, and the failure is the host's own record. A read posted
-     * as it failed was never taken, so it reports as failed once. */
+     * as it failed was never taken, so it reports as failed once; later reads answer the host's failure. */
     if(host<0&&(state==1||state==2)){atomic_store_explicit(&storage.state,0,memory_order_release);return -1;}
-    if(host<0&&!state)return SS_USB_NO_DEVICE;
+    if(host<0&&!state)return SS_USB_HOST_FAILED;
     /* No mass-storage device is attached: the answer is immediate, and nothing is posted to the host. */
     if(!state&&!(os_usb_service_attached()&OS_USB_STORAGE))return SS_USB_NO_DEVICE;
     if(!state){storage.sector=sector;atomic_store_explicit(&storage.state,1,memory_order_release);
@@ -444,7 +444,7 @@ int ss_key_report(struct ss_key_report *report)
     (void)os_service_open(OS_SERVICE_USB_HOST);
     unsigned ready=1;
     if(!atomic_compare_exchange_strong_explicit(&keyboard.ready,&ready,2,
-        memory_order_acq_rel,memory_order_acquire))return os_usb_service_attached()&OS_USB_KEYBOARD?0:SS_USB_NO_DEVICE;
+        memory_order_acq_rel,memory_order_acquire))return os_usb_service_attached()&OS_USB_KEYBOARD?0:os_usb_service_no_device();
     *report=keyboard.report;atomic_store_explicit(&keyboard.ready,0,memory_order_release);
     if(board.handles[4])xTaskNotifyGive(board.handles[4]);return 1;
 }

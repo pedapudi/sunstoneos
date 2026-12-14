@@ -69,9 +69,10 @@ int a733_usb2_camera_release(struct a733_usb2_native *n,const struct sunstone_uv
 int os_application_live(void){return 1;}
 int os_application_stopped(void){return 0;}
 static atomic_uint host_opens;
-int os_service_open(enum os_service s){assert(s==OS_SERVICE_USB_HOST);atomic_fetch_add(&host_opens,1);return 1;}
+static int host_failed;
+int os_service_open(enum os_service s){assert(s==OS_SERVICE_USB_HOST);atomic_fetch_add(&host_opens,1);return host_failed?-1:1;}
 int os_service_started(enum os_service s){assert(s==OS_SERVICE_USB_HOST);return atomic_load(&host_opens)>0;}
-int os_service_failed(enum os_service s){assert(s==OS_SERVICE_USB_HOST);return 0;}
+int os_service_failed(enum os_service s){assert(s==OS_SERVICE_USB_HOST);return host_failed;}
 void board_fail(void *p){(void)p;assert(0);}
 void board_fail_at(uint32_t site,uint32_t value,const void *caller)
 {(void)site;(void)value;(void)caller;assert(0);}
@@ -99,6 +100,8 @@ static atomic_uint attached;
 void os_usb_service_connected(unsigned devices){atomic_fetch_or(&attached,devices);}
 void os_usb_service_disconnected(unsigned devices){atomic_fetch_and(&attached,~devices);}
 unsigned os_usb_service_attached(void){return atomic_load(&attached);}
+/* As apps/os/usb-service.c answers: the host's failure once it has failed, otherwise no device. */
+int os_usb_service_no_device(void){return host_failed?SS_USB_HOST_FAILED:SS_USB_NO_DEVICE;}
 #ifndef KEYBOARD_CLIENT_SOURCE
 #define KEYBOARD_CLIENT_SOURCE "../apps/os/client.c"
 #endif
@@ -136,6 +139,10 @@ static void test(void *unused)
     uint8_t sector[512];
     /* With no mass-storage device attached the read answers at once and posts nothing; the call opened the host. */
     assert(ss_storage_read(7,sector)==SS_USB_NO_DEVICE&&!atomic_load(&owner_notifications)&&atomic_load(&host_opens)==1);
+    /* A failed host answers its failure from the read and from the keyboard. */
+    host_failed=1;struct ss_key_report failed_report;
+    assert(ss_storage_read(7,sector)==SS_USB_HOST_FAILED&&ss_key_report(&failed_report)==SS_USB_HOST_FAILED);
+    host_failed=0;atomic_store(&host_opens,1);
     board.host.msc_mounted=1;os_usb_service_connected(OS_USB_STORAGE);
     assert(ss_storage_read(7,sector)==0);
     assert(atomic_exchange(&owner_notifications,0)==1);

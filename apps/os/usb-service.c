@@ -84,9 +84,12 @@ int ss_input_open(uint32_t events)
     atomic_store_explicit(&input.value,(struct ss_input_event *)m,memory_order_release);return 1;
 }
 /* A class call whose device is not attached answers at once: -1 after the device it used has gone, SS_USB_NO_DEVICE
- * when none has attached (the host may still be starting or enumerating: the application decides how long to wait). */
+ * when none has attached (the host may still be starting or enumerating: the application decides how long to wait),
+ * SS_USB_HOST_FAILED once the host has failed, since then none will. */
+int os_usb_service_no_device(void)
+{return os_service_failed(OS_SERVICE_USB_HOST)?SS_USB_HOST_FAILED:SS_USB_NO_DEVICE;}
 static int absent(unsigned device)
-{return atomic_load_explicit(&disconnected,memory_order_acquire)&device?-1:SS_USB_NO_DEVICE;}
+{return atomic_load_explicit(&disconnected,memory_order_acquire)&device?-1:os_usb_service_no_device();}
 unsigned os_usb_service_attached(void){return atomic_load_explicit(&connected,memory_order_acquire);}
 static void wake(void){if(ops.wake)SS_STACK_LOAD(os_usb_service_ops.wake, ops.wake)(context);}
 int ss_usb_serial_open(unsigned retained)
@@ -409,7 +412,7 @@ int ss_usb_serial_identity(struct ss_usb_serial_identity *out)
 {
     if(!out)return -1;
     (void)allowed();
-    if(!(atomic_load_explicit(&connected,memory_order_acquire)&OS_USB_SERIAL))return SS_USB_NO_DEVICE;
+    if(!(atomic_load_explicit(&connected,memory_order_acquire)&OS_USB_SERIAL))return os_usb_service_no_device();
     /* No spin: a read that overlaps the host owner's write returns 0, and the caller asks again after ss_usb_wait. */
     const unsigned before=atomic_load_explicit(&identity.count,memory_order_acquire);
     if(before&1u)return 0;

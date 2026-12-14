@@ -117,6 +117,9 @@ int main(void)
     char bytes[]="abc";struct ss_usb_serial_buffer value={7,1,(void *)bytes,3},out;
     stop=1;assert(ss_usb_serial_acquire(&out)==-1&&ss_usb_serial_open(7)==-1);stop=0;
     assert(ss_usb_serial_acquire(&out)==SS_USB_NO_DEVICE);
+    /* A failed host answers its failure, not "no device": no device will attach. */
+    host_failed=1;assert(ss_usb_serial_acquire(&out)==SS_USB_HOST_FAILED&&ss_input_event(&read)==SS_USB_HOST_FAILED);
+    host_failed=0;
     assert(ss_usb_serial_open(0)==-1&&ss_usb_serial_open(UINT32_MAX)==-1);
     assert(ss_usb_serial_open(7)==0&&ss_usb_serial_open(6)==-1&&!declares);
     os_usb_service_dispatch();assert(ss_usb_serial_open(7)==1&&declares==1);
