@@ -146,7 +146,7 @@ drops the output's lines, writes every register of the job, and starts the engin
 owner, which checks the engine idle and the IOMMU clean, drops the output's lines again and unmaps the planes. The
 register values are derived from the fields of the vendor's register description and the values its configuration
 code writes. The host check compares them with the words that `drivers/deinterlace/a733_deinterlace.c` generated at
-640 x 480; the WEAVE program from that generator ran on the board ([deinterlace-native.md](deinterlace-native.md)).
+640 x 480; the WEAVE program from that generator ran on the board ([evidence record](evidence/deinterlace-native.jsonl)).
 MOTION keeps two motion-flag buffers, read and written in turn from run to run; they are taken at the first MOTION run
 and returned at the close.
 
