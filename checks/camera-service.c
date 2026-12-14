@@ -185,7 +185,7 @@ int os_owner_gic_enable(const struct gicv3_spi *g)
 }
 int os_owner_gic_disable(const struct gicv3_spi *g){if(g->intid==DMA_INTID)gic_dma=0;else gic_i2c=0;return 1;}
 int gicv3_spi_mask(const struct gicv3_spi *g){(void)g;abort();}
-int os_owner_call(struct os_owner *o,int (*op)(void *),void *arg){assert(o==&owner&&o->task);return op(arg);}
+int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&owner&&o->task);return dispatch(op,arg);}
 /* PCK600 domain 0 through the power-domain owner's row: registered at start for domain 0; ON turns the domain on,
  * unless the owner refuses (domain_refused, answered as a row refusal, stage 5). */
 static int registered, domain_refused;
@@ -197,7 +197,11 @@ int os_owner_domain_on(struct os_owner_domain *d,unsigned pck_client,uint32_t *d
     if(domain_refused){*detail=5u<<24;return 0;}
     *detail=0;vi_on=1;return 1;
 }
-_Noreturn void os_owner_serve(struct os_owner *o){(void)o;abort();}
+/* The owner task itself never runs in the model: the calls run in line. */
+struct os_owner_call *os_owner_next(struct os_owner *o){(void)o;abort();}
+unsigned os_owner_call_op(const struct os_owner_call *c){(void)c;abort();}
+void *os_owner_call_arg(const struct os_owner_call *c){(void)c;abort();}
+void os_owner_finish(struct os_owner_call *c,int result){(void)c;(void)result;abort();}
 
 /* --- cache, memory and IOMMU ------------------------------------------------------------------------------------ */
 static unsigned invalidates;

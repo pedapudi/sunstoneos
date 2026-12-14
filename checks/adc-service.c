@@ -111,8 +111,12 @@ int os_owner_clock_release(struct a733_clock_token *t)
 uint32_t os_owner_apb1_hz(a733_clock_mask_t *shared){*shared=A733_CLOCK_FABRIC;return apb1==0?24000000u:0;}
 int os_owner_gic_enable(const struct gicv3_spi *g){assert(g->intid==70);gic_enabled=1;return 1;}
 int os_owner_gic_disable(const struct gicv3_spi *g){assert(g->intid==70);gic_enabled=0;return 1;}
-int os_owner_call(struct os_owner *o,int (*op)(void *),void *arg){assert(o==&owner&&o->task);return op(arg);}
-_Noreturn void os_owner_serve(struct os_owner *o){(void)o;abort();}
+int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&owner&&o->task);return dispatch(op,arg);}
+/* The owner task itself never runs in the model: the calls run in line. */
+struct os_owner_call *os_owner_next(struct os_owner *o){(void)o;abort();}
+unsigned os_owner_call_op(const struct os_owner_call *c){(void)c;abort();}
+void *os_owner_call_arg(const struct os_owner_call *c){(void)c;abort();}
+void os_owner_finish(struct os_owner_call *c,int result){(void)c;(void)result;abort();}
 
 int main(void)
 {

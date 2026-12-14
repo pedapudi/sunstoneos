@@ -20,7 +20,21 @@ int os_ce_app_open(void){opened=1;return 1;}
 int os_ce_engine_usable(void){return usable;}
 uint64_t os_owner_now_us(void){return now_us;}
 void os_owner_sleep_us(uint64_t us){now_us+=us;}
-int os_owner_call(struct os_owner *o,int (*op)(void *),void *arg){assert(o==&os_ce_app_calls);return op(arg);}
+/* The owner's queue holds the one call, which the service's own dispatch runs in line. */
+struct os_owner_call { unsigned op; void *arg; int result; };
+static struct os_owner_call *queued;
+struct os_owner_call *os_owner_take(struct os_owner *o){assert(o==&os_ce_app_calls);struct os_owner_call *c=queued;queued=NULL;return c;}
+unsigned os_owner_call_op(const struct os_owner_call *c){return c->op;}
+void *os_owner_call_arg(const struct os_owner_call *c){return c->arg;}
+void os_owner_finish(struct os_owner_call *c,int result){c->result=result;}
+int os_owner_call(struct os_owner *o,unsigned op,void *arg)
+{
+    assert(o==&os_ce_app_calls&&!queued);
+    struct os_owner_call c={op,arg,-2};
+    queued=&c;
+    assert(os_ce_app_serve_one()==1&&!queued&&os_ce_app_serve_one()==0);
+    return c.result;
+}
 uint64_t sunstone_deadline_now_us(void){return now_us;}
 
 /* --- the engine ----------------------------------------------------------------------------------------------------- */

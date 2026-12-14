@@ -21,12 +21,23 @@ struct os_owner {
     TaskHandle_t task;
     struct os_owner_call *head, *tail;
 };
-/* Application task: run op(arg) on the owner and return its result; -1 when the owner has not started. */
-int os_owner_call(struct os_owner *, int (*op)(void *), void *arg);
-/* The owner task's body after its deadline registration: serve calls forever. */
-_Noreturn void os_owner_serve(struct os_owner *);
-/* For an owner with other work of its own (the Crypto Engine's refills): serve the oldest queued call, if any. 1 served. */
-int os_owner_serve_one(struct os_owner *);
+/* Application task: have the owner run call `op` of its service on arg, and return its result; -1 when the owner has
+ * not started. The owner dispatches each call by a direct call on op, never through a function pointer: its task is
+ * linked into every image (OS_SERVICE_ROWS), and an indirect call there would have no linked target in an image whose
+ * application makes no call (tools/task-stack-depth.py). */
+int os_owner_call(struct os_owner *, unsigned op, void *arg);
+/* Owner task: the oldest queued call, waiting for one (os_owner_next) or NULL when there is none (os_owner_take, for
+ * an owner with other work of its own, the Crypto Engine's refills); its op and argument; and its end, with the result
+ * that the caller's os_owner_call returns. */
+struct os_owner_call *os_owner_next(struct os_owner *);
+struct os_owner_call *os_owner_take(struct os_owner *);
+unsigned os_owner_call_op(const struct os_owner_call *);
+void *os_owner_call_arg(const struct os_owner_call *);
+void os_owner_finish(struct os_owner_call *, int result);
+/* The owner task's body after its deadline registration: serve calls forever through the service's dispatch. */
+#define OS_OWNER_SERVE(o, dispatch) \
+    for(;;){struct os_owner_call *const call_=os_owner_next(o); \
+        os_owner_finish(call_,(dispatch)(os_owner_call_op(call_),os_owner_call_arg(call_)));}
 
 /* Owner task only. */
 uint32_t os_owner_rd(uintptr_t);

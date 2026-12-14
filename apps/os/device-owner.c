@@ -16,7 +16,7 @@
 #define CCU UINT32_C(0x02002000)
 
 struct os_owner_call {
-    int (*op)(void *);
+    unsigned op;
     void *arg;
     int result;
     atomic_uint done;
@@ -25,9 +25,9 @@ struct os_owner_call {
 };
 static int call_done(void *c)
 {return (int)atomic_load_explicit(&((struct os_owner_call *)c)->done,memory_order_acquire);}
-int os_owner_call(struct os_owner *o,int (*op)(void *),void *arg)
+int os_owner_call(struct os_owner *o,unsigned op,void *arg)
 {
-    if(!o||!o->task||!op)return -1;
+    if(!o||!o->task)return -1;
     struct os_owner_call c={.op=op,.arg=arg,.result=-1,.waiter=xTaskGetCurrentTaskHandle()};
     atomic_init(&c.done,0);
     taskENTER_CRITICAL();
@@ -40,23 +40,31 @@ int os_owner_call(struct os_owner *o,int (*op)(void *),void *arg)
     while(!call_done(&c))(void)os_application_wait_ready(UINT64_MAX,call_done,&c);
     return c.result;
 }
-int os_owner_serve_one(struct os_owner *o)
+struct os_owner_call *os_owner_take(struct os_owner *o)
 {
     taskENTER_CRITICAL();
     struct os_owner_call *c=o->head;
     if(c){o->head=c->next;if(!o->head)o->tail=NULL;}
     taskEXIT_CRITICAL();
-    if(!c)return 0;
-    c->result=SS_STACK_CALL(os_owner.op,c->op)(c->arg);
+    return c;
+}
+unsigned os_owner_call_op(const struct os_owner_call *c){return c->op;}
+void *os_owner_call_arg(const struct os_owner_call *c){return c->arg;}
+void os_owner_finish(struct os_owner_call *c,int result)
+{
+    c->result=result;
     /* The call lives on the waiter's stack: nothing of it is touched after done. */
     TaskHandle_t waiter=c->waiter;
     atomic_store_explicit(&c->done,1,memory_order_release);
     os_application_wake_task(waiter);
-    return 1;
 }
-_Noreturn void os_owner_serve(struct os_owner *o)
+struct os_owner_call *os_owner_next(struct os_owner *o)
 {
-    for(;;)if(!os_owner_serve_one(o))(void)sunstone_deadline_wait_until(OS_NO_DEADLINE_US);
+    for(;;){
+        struct os_owner_call *c=os_owner_take(o);
+        if(c)return c;
+        (void)sunstone_deadline_wait_until(OS_NO_DEADLINE_US);
+    }
 }
 
 uint32_t os_owner_rd(uintptr_t a){return a733_mmio_read32_dsb_sy_both(a);}

@@ -105,9 +105,8 @@ static int finish(uint8_t *digest)
     return 1;
 }
 struct hash_args { unsigned method; const uint8_t *key; size_t key_bytes; const uint8_t *data; size_t bytes; uint8_t *digest; };
-static int hash_op(void *a)
+static int hash_op(const struct hash_args *x)
 {
-    const struct hash_args *x=a;
     if(!os_ce_engine_usable())return -1;
     const unsigned size=a733_ce_digest_size(x->method);
     uint8_t key[128]={0},inner[64];
@@ -144,9 +143,8 @@ static int clear_key(void)
         os_owner_sleep_us(RETRY_US);
     }
 }
-static int cipher_op(void *a)
+static int cipher_op(const struct cipher_args *x)
 {
-    const struct cipher_args *x=a;
     if(!os_ce_engine_usable())return -1;
     uint8_t chain[16]={0},next[16];
     if(x->mode!=SS_CE_ECB)memcpy(chain,x->iv,16);
@@ -178,22 +176,31 @@ static int cipher_op(void *a)
 }
 
 /* --- application calls ---------------------------------------------------------------------------------------------- */
+/* Dispatched by a direct call on their kind (apps/os/device-owner.h, os_owner_call). */
+enum { CALL_HASH, CALL_CIPHER };
+int os_ce_app_serve_one(void)
+{
+    struct os_owner_call *c=os_owner_take(&os_ce_app_calls);
+    if(!c)return 0;
+    void *const x=os_owner_call_arg(c);
+    const unsigned op=os_owner_call_op(c);
+    os_owner_finish(c,op==CALL_HASH?hash_op(x):op==CALL_CIPHER?cipher_op(x):-1);
+    return 1;
+}
 int ss_ce_hash(unsigned method,const void *key,size_t key_bytes,const void *data,size_t bytes,uint8_t *digest,
     size_t digest_bytes)
 {
     if(!a733_ce_digest_block(method)||!digest||digest_bytes!=a733_ce_digest_size(method)||(bytes&&!data)||
        (key_bytes&&!key)||key_bytes>SS_CE_HMAC_KEY_MAX||bytes>(UINT64_MAX>>3)-CHUNK-SS_CE_HMAC_KEY_MAX||!os_ce_app_open())
         return -1;
-    SS_STACK_TARGET(os_owner.op,hash_op);
     struct hash_args x={method,key,key_bytes,data,bytes,digest};
-    return os_owner_call(&os_ce_app_calls,SS_STACK_BIND(os_owner.op,hash_op),&x);
+    return os_owner_call(&os_ce_app_calls,CALL_HASH,&x);
 }
 int ss_ce_cipher(unsigned mode,unsigned decrypt,const uint8_t *key,size_t key_bytes,uint8_t iv[16],const void *input,
     void *output,size_t bytes)
 {
     if(mode>SS_CE_CTR||decrypt>1||!key||(key_bytes!=16&&key_bytes!=24&&key_bytes!=32)||(mode!=SS_CE_ECB&&!iv)||
        !input||!output||!bytes||bytes%16u||!os_ce_app_open())return -1;
-    SS_STACK_TARGET(os_owner.op,cipher_op);
     struct cipher_args x={mode,decrypt,key,key_bytes,iv,input,output,bytes};
-    return os_owner_call(&os_ce_app_calls,SS_STACK_BIND(os_owner.op,cipher_op),&x);
+    return os_owner_call(&os_ce_app_calls,CALL_CIPHER,&x);
 }

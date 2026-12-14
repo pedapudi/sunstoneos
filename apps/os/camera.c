@@ -828,11 +828,26 @@ static int close_op(void *unused)
     return teardown()?1:-1;
 }
 
+/* The application's calls, by a direct call on their kind: the owner task is in every image, so an indirect call
+ * there would have no linked target in an image whose application makes none (apps/os/device-owner.h). */
+enum { CALL_START, CALL_TAKE, CALL_RELEASE, CALL_STOP, CALL_OPEN, CALL_CLOSE };
+static int dispatch(unsigned call,void *arg)
+{
+    switch(call){
+    case CALL_START:return start_op(arg);
+    case CALL_TAKE:return take_op(arg);
+    case CALL_RELEASE:return release_op(arg);
+    case CALL_STOP:return stop_op(arg);
+    case CALL_OPEN:return open_op(arg);
+    case CALL_CLOSE:return close_op(arg);
+    }
+    return -1;
+}
 static void camera_task(void *unused)
 {
     (void)unused;
     if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
-    os_owner_serve(&owner);
+    OS_OWNER_SERVE(&owner,dispatch);
 }
 int os_camera_task_privileged(void (*entry)(void *),void *context){return !context&&entry==camera_task;}
 /* Both connectors' pins, which only this service drives: PE5-PE10 and PE14-PE15 (sensor clocks, PWDN, TWI11) and
@@ -893,8 +908,7 @@ static int csi_start(void *c,const struct sunstone_camera_mode *want,uint64_t de
     void *frames;
     if(os_memory_device_acquire(bytes,SS_MEMORY_READ,UMEM_DEV_CAMERA,&frames)!=SS_MEMORY_OK){note(F_MEMORY,5);return -1;}
     struct start_args a={size,frames,bytes,deadline,0};
-    SS_STACK_TARGET(os_owner.op,start_op);
-    const int r=os_owner_call(&owner,SS_STACK_BIND(os_owner.op,start_op),&a);
+    const int r=os_owner_call(&owner,CALL_START,&a);
     if(r!=1&&!a.keep_memory)(void)os_memory_held_release(frames);
     return r==1?1:-1;
 }
@@ -910,8 +924,7 @@ static int csi_next(void *c,struct sunstone_camera_frame *frame,uint64_t deadlin
     cam.waiter=xTaskGetCurrentTaskHandle();
     for(;;){
         struct take_args a={frame};
-        SS_STACK_TARGET(os_owner.op,take_op);
-        const int r=os_owner_call(&owner,SS_STACK_BIND(os_owner.op,take_op),&a);
+        const int r=os_owner_call(&owner,CALL_TAKE,&a);
         if(r)return r;
         if(sunstone_deadline_now_us()>=deadline)return 0;
         (void)os_application_wait_ready(deadline,frame_waiting,NULL);
@@ -920,15 +933,13 @@ static int csi_next(void *c,struct sunstone_camera_frame *frame,uint64_t deadlin
 static int csi_release(void *c,uint64_t token,uint64_t deadline)
 {
     (void)c;(void)deadline;
-    SS_STACK_TARGET(os_owner.op,release_op);
-    return os_owner_call(&owner,SS_STACK_BIND(os_owner.op,release_op),&token)==1?1:-1;
+    return os_owner_call(&owner,CALL_RELEASE,&token)==1?1:-1;
 }
 static int csi_stop(void *c,uint64_t deadline)
 {
     (void)c;(void)deadline;
     struct stop_args a={NULL};
-    SS_STACK_TARGET(os_owner.op,stop_op);
-    const int r=os_owner_call(&owner,SS_STACK_BIND(os_owner.op,stop_op),&a);
+    const int r=os_owner_call(&owner,CALL_STOP,&a);
     if(a.release)(void)os_memory_held_release(a.release);
     return r==1?1:-1;
 }
@@ -943,8 +954,7 @@ int ss_csi_camera_open(unsigned connector,struct sunstone_camera *camera)
     SS_STACK_TARGET(sunstone_camera.stop,csi_stop);
     if(!camera)return -1;
     if(!os_service_started(OS_SERVICE_CAMERA)){(void)os_service_open(OS_SERVICE_CAMERA);os_service_ready(OS_SERVICE_CAMERA);}
-    SS_STACK_TARGET(os_owner.op,open_op);
-    const int r=os_owner_call(&owner,SS_STACK_BIND(os_owner.op,open_op),&connector);
+    const int r=os_owner_call(&owner,CALL_OPEN,&connector);
     if(r==1)*camera=(struct sunstone_camera){&csi_ops,NULL};
     return r;
 }
@@ -957,6 +967,5 @@ int ss_csi_camera_info(struct ss_csi_camera_info *info)
 int ss_csi_camera_close(void)
 {
     if(cam.phase==STREAMING&&csi_stop(NULL,0)!=1)return -1;
-    SS_STACK_TARGET(os_owner.op,close_op);
-    return os_owner_call(&owner,SS_STACK_BIND(os_owner.op,close_op),NULL);
+    return os_owner_call(&owner,CALL_CLOSE,NULL);
 }

@@ -501,7 +501,7 @@ static void ce_owner(void *unused)
             else if(!os_service_running(OS_SERVICE_CE)&&os_ce_entropy_ready())os_service_ready(OS_SERVICE_CE);
             /* Applications' calls run between refills, and fail once the engine has (apps/os/ce-app.c). */
             if(os_ce_app_calls.head&&(os_ce_entropy_failed()||(ce.finished&&!pool.requested))){
-                (void)os_owner_serve_one(&os_ce_app_calls);continue;}
+                (void)os_ce_app_serve_one();continue;}
             const int ready=entropy_prepare(&until);
             if(ready<0){(void)a733_ce_events_disarm(&ce.events);pool.failed=1;notify_waiters();}
             else if(ready)continue;

@@ -9,6 +9,8 @@
 extern struct os_owner os_ce_app_calls;
 /* Start the CE on an application's first call, as the entropy consumers do; 1 when the owner exists. */
 int os_ce_app_open(void);
+/* Owner task only: serve the oldest queued application call, if any. 1 served. */
+int os_ce_app_serve_one(void);
 /* Owner task only: the engine and its completion interrupt, and whether the bring-up left the engine usable. */
 struct a733_ce *os_ce_engine(void);
 struct a733_ce_events *os_ce_events(void);

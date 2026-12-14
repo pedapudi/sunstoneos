@@ -245,11 +245,19 @@ static int io_op(void *p)
 }
 static int nvme_close_op(void *unused){(void)unused;return os_nvme_stop()&&os_pcie_port_close()==1?1:-1;}
 
+int os_nvme_dispatch(unsigned call,void *arg)
+{
+    switch(call){
+    case OS_NVME_OPEN:return nvme_open_op(arg);
+    case OS_NVME_IO:return io_op(arg);
+    case OS_NVME_CLOSE:return nvme_close_op(arg);
+    }
+    return -1;
+}
 int ss_nvme_open(uint32_t namespace_id)
 {
     os_pcie_service();
-    SS_STACK_TARGET(os_owner.op,nvme_open_op);
-    return os_owner_call(&os_pcie_owner,SS_STACK_BIND(os_owner.op,nvme_open_op),&namespace_id);
+    return os_owner_call(&os_pcie_owner,OS_NVME_OPEN,&namespace_id);
 }
 int ss_nvme_info(struct ss_nvme_info *info)
 {
@@ -261,18 +269,15 @@ int ss_nvme_read(uint64_t lba,uint32_t blocks,void *data)
 {
     if(!data)return -1;
     struct io a={lba,blocks,0,data};
-    SS_STACK_TARGET(os_owner.op,io_op);
-    return os_owner_call(&os_pcie_owner,SS_STACK_BIND(os_owner.op,io_op),&a);
+    return os_owner_call(&os_pcie_owner,OS_NVME_IO,&a);
 }
 int ss_nvme_write(uint64_t lba,uint32_t blocks,const void *data)
 {
     if(!data)return -1;
     struct io a={lba,blocks,1,(uint8_t *)(uintptr_t)data};
-    SS_STACK_TARGET(os_owner.op,io_op);
-    return os_owner_call(&os_pcie_owner,SS_STACK_BIND(os_owner.op,io_op),&a);
+    return os_owner_call(&os_pcie_owner,OS_NVME_IO,&a);
 }
 int ss_nvme_close(void)
 {
-    SS_STACK_TARGET(os_owner.op,nvme_close_op);
-    return os_owner_call(&os_pcie_owner,SS_STACK_BIND(os_owner.op,nvme_close_op),NULL);
+    return os_owner_call(&os_pcie_owner,OS_NVME_CLOSE,NULL);
 }

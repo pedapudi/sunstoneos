@@ -120,6 +120,12 @@ static int stop(struct port *p)
 static int bring_up(struct port *p,const struct a733_spi_format *format)
 {
     const uint64_t until=os_owner_now_us()+64u*p->plan.divisor/24u+10u;
+    SS_STACK_TABLE(a733_spi_ops.admit,engine_ops,admit);
+    SS_STACK_TABLE(a733_spi_ops.read32,engine_ops,read32);
+    SS_STACK_TABLE(a733_spi_ops.write32,engine_ops,write32);
+    SS_STACK_TABLE(a733_spi_ops.read8,engine_ops,read8);
+    SS_STACK_TABLE(a733_spi_ops.write8,engine_ops,write8);
+    SS_STACK_TABLE(a733_spi_ops.now_us,engine_ops,now_us);
     if(a733_spi_begin(&p->spi,&engine_ops,p,format,until)!=A733_SPI_RESETTING)return 0;
     for(;;){
         const int state=a733_spi_poll(&p->spi,64);
@@ -215,11 +221,23 @@ static int close_op(void *a)
     return stop(p)?1:-1;
 }
 
+/* The application's calls, by a direct call on their kind: the owner task is in every image, so an indirect call
+ * there would have no linked target in an image whose application makes none (apps/os/device-owner.h). */
+enum { CALL_OPEN, CALL_TRANSFER, CALL_CLOSE };
+static int dispatch(unsigned call,void *arg)
+{
+    switch(call){
+    case CALL_OPEN:return open_op(arg);
+    case CALL_TRANSFER:return transfer_op(arg);
+    case CALL_CLOSE:return close_op(arg);
+    }
+    return -1;
+}
 static void spi_task(void *unused)
 {
     (void)unused;
     if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
-    os_owner_serve(&owner);
+    OS_OWNER_SERVE(&owner,dispatch);
 }
 int os_spi_task_privileged(void (*entry)(void *),void *context){return !context&&entry==spi_task;}
 /* Every routed pin, before the pin manager exists; the service touches them only between an open and a close. */
@@ -250,8 +268,7 @@ int ss_spi_open(unsigned port,const struct ss_spi_config *config)
     if(!routed(port)||!config)return -1;
     if(!os_service_started(OS_SERVICE_SPI)){(void)os_service_open(OS_SERVICE_SPI);os_service_ready(OS_SERVICE_SPI);}
     struct open_args a={port,config};
-    SS_STACK_TARGET(os_owner.op,open_op);
-    return os_owner_call(&owner,SS_STACK_BIND(os_owner.op,open_op),&a);
+    return os_owner_call(&owner,CALL_OPEN,&a);
 }
 int ss_spi_transfer(unsigned port,const uint8_t *tx,uint32_t tx_bytes,uint8_t *rx,uint32_t rx_bytes,uint32_t flags,
     uint32_t timeout_us)
@@ -261,8 +278,7 @@ int ss_spi_transfer(unsigned port,const uint8_t *tx,uint32_t tx_bytes,uint8_t *r
     if(flags&SS_SPI_DUPLEX){if(tx_bytes!=rx_bytes)return -1;kind=A733_SPI_FULL_DUPLEX;}
     else kind=!rx_bytes?A733_SPI_WRITE:!tx_bytes?A733_SPI_READ:A733_SPI_WRITE_READ;
     struct transfer_args a={port,{.kind=kind,.tx=tx,.rx=rx,.tx_bytes=tx_bytes,.rx_bytes=rx_bytes},timeout_us};
-    SS_STACK_TARGET(os_owner.op,transfer_op);
-    return os_owner_call(&owner,SS_STACK_BIND(os_owner.op,transfer_op),&a);
+    return os_owner_call(&owner,CALL_TRANSFER,&a);
 }
 int ss_spi_info(unsigned port,struct ss_spi_info *info)
 {
@@ -275,6 +291,5 @@ int ss_spi_info(unsigned port,struct ss_spi_info *info)
 int ss_spi_close(unsigned port)
 {
     if(!routed(port))return -1;
-    SS_STACK_TARGET(os_owner.op,close_op);
-    return os_owner_call(&owner,SS_STACK_BIND(os_owner.op,close_op),&port);
+    return os_owner_call(&owner,CALL_CLOSE,&port);
 }

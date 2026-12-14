@@ -451,11 +451,23 @@ static int config_op(void *p)
 }
 static int close_op(void *unused){(void)unused;const int nvme=os_nvme_stop();return stop()&&nvme?1:-1;}
 
+/* The application's calls, by a direct call on their kind: the owner task is in every image, so an indirect call
+ * there would have no linked target in an image whose application makes none (apps/os/device-owner.h). */
+enum { CALL_OPEN, CALL_CONFIG, CALL_CLOSE };
+static int dispatch(unsigned call,void *arg)
+{
+    switch(call){
+    case CALL_OPEN:return open_op(arg);
+    case CALL_CONFIG:return config_op(arg);
+    case CALL_CLOSE:return close_op(arg);
+    }
+    return call>=OS_NVME_CALLS?os_nvme_dispatch(call,arg):-1;
+}
 static void pcie_task(void *unused)
 {
     (void)unused;
     if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
-    os_owner_serve(&os_pcie_owner);
+    OS_OWNER_SERVE(&os_pcie_owner,dispatch);
 }
 int os_pcie_task_privileged(void (*entry)(void *),void *context){return !context&&entry==pcie_task;}
 /* PD22 PERST# and PD23 PCIE_PWREN_H of the FPC connector (schematic v1.2 sheets 9 and 16): the pins the port drives. */
@@ -476,8 +488,7 @@ void os_pcie_service(void)
 int ss_pcie_open(void)
 {
     os_pcie_service();
-    SS_STACK_TARGET(os_owner.op,open_op);
-    return os_owner_call(&os_pcie_owner,SS_STACK_BIND(os_owner.op,open_op),NULL);
+    return os_owner_call(&os_pcie_owner,CALL_OPEN,NULL);
 }
 int ss_pcie_info(struct ss_pcie_info *info)
 {
@@ -489,11 +500,9 @@ int ss_pcie_config_read(unsigned function,unsigned offset,uint32_t *value)
 {
     if(!value)return -1;
     struct config_args a={function,offset,value};
-    SS_STACK_TARGET(os_owner.op,config_op);
-    return os_owner_call(&os_pcie_owner,SS_STACK_BIND(os_owner.op,config_op),&a);
+    return os_owner_call(&os_pcie_owner,CALL_CONFIG,&a);
 }
 int ss_pcie_close(void)
 {
-    SS_STACK_TARGET(os_owner.op,close_op);
-    return os_owner_call(&os_pcie_owner,SS_STACK_BIND(os_owner.op,close_op),NULL);
+    return os_owner_call(&os_pcie_owner,CALL_CLOSE,NULL);
 }

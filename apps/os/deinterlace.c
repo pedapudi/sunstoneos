@@ -447,11 +447,23 @@ static int run_op(void *p)
     return ok?1:-1;
 }
 
+/* The application's calls, by a direct call on their kind: the owner task is in every image, so an indirect call
+ * there would have no linked target in an image whose application makes none (apps/os/device-owner.h). */
+enum { CALL_OPEN, CALL_RUN, CALL_CLOSE };
+static int dispatch(unsigned call,void *arg)
+{
+    switch(call){
+    case CALL_OPEN:return open_op(arg);
+    case CALL_RUN:return run_op(arg);
+    case CALL_CLOSE:return close_op(arg);
+    }
+    return -1;
+}
 static void deinterlace_task(void *unused)
 {
     (void)unused;
     if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
-    os_owner_serve(&owner);
+    OS_OWNER_SERVE(&owner,dispatch);
 }
 int os_deinterlace_task_privileged(void (*entry)(void *),void *context){return !context&&entry==deinterlace_task;}
 /* A memory-to-memory engine: no pins. */
@@ -468,15 +480,13 @@ int ss_deinterlace_open(void)
 {
     if(!os_service_started(OS_SERVICE_DEINTERLACE)){
         (void)os_service_open(OS_SERVICE_DEINTERLACE);os_service_ready(OS_SERVICE_DEINTERLACE);}
-    SS_STACK_TARGET(os_owner.op,open_op);
-    return os_owner_call(&owner,SS_STACK_BIND(os_owner.op,open_op),NULL);
+    return os_owner_call(&owner,CALL_OPEN,NULL);
 }
 int ss_deinterlace_run(const struct ss_deinterlace_job *job,struct ss_deinterlace_done *done)
 {
     if(!job)return -1;
     struct run_args a={job,done};
-    SS_STACK_TARGET(os_owner.op,run_op);
-    return os_owner_call(&owner,SS_STACK_BIND(os_owner.op,run_op),&a);
+    return os_owner_call(&owner,CALL_RUN,&a);
 }
 int ss_deinterlace_info(struct ss_deinterlace_info *info)
 {
@@ -486,6 +496,5 @@ int ss_deinterlace_info(struct ss_deinterlace_info *info)
 }
 int ss_deinterlace_close(void)
 {
-    SS_STACK_TARGET(os_owner.op,close_op);
-    return os_owner_call(&owner,SS_STACK_BIND(os_owner.op,close_op),NULL);
+    return os_owner_call(&owner,CALL_CLOSE,NULL);
 }

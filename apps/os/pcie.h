@@ -6,6 +6,10 @@
 #include <stdint.h>
 
 extern struct os_owner os_pcie_owner;
+/* The NVMe service's calls on the port's owner, numbered after the port's own; pcie.c's dispatch hands them to
+ * os_nvme_dispatch (apps/os/nvme.c) by a direct call. */
+enum { OS_NVME_CALLS=16, OS_NVME_OPEN=OS_NVME_CALLS, OS_NVME_IO, OS_NVME_CLOSE };
+int os_nvme_dispatch(unsigned call, void *arg);
 /* Start the service when it has not started (from the application's task). */
 void os_pcie_service(void);
 /* Bring the port up (ss_pcie_open): 1 a device answered, 0 nothing attached, -1 fault. */

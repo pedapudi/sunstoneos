@@ -269,7 +269,9 @@ static int read_edid(void)
     }
     struct sunstone_edid_info info={0};
     for(unsigned b=0;b<blocks;++b){
-        const int r=sunstone_display_edid_block(hd.edid+b*SUNSTONE_EDID_BLOCK_BYTES,b,&info,visit,NULL);
+        SS_STACK_TARGET(sunstone_display_mode.visit,visit);
+        const int r=sunstone_display_edid_block(hd.edid+b*SUNSTONE_EDID_BLOCK_BYTES,b,&info,
+            SS_STACK_BIND(sunstone_display_mode.visit,visit),NULL);
         if(r!=SUNSTONE_EDID_OK){hd.mode_count=0;return note(F_EDID,0x100u*b+(uint32_t)-r);}
     }
     hd.info.edid_bytes=blocks*SUNSTONE_EDID_BLOCK_BYTES;
@@ -624,11 +626,26 @@ static int info_op(void *p)
     return 1;
 }
 
+/* The application's calls, by a direct call on their kind: the owner task is in every image, so an indirect call
+ * there would have no linked target in an image whose application makes none (apps/os/device-owner.h). */
+enum { CALL_OUTPUTS, CALL_MODES, CALL_SET_MODE, CALL_SHOW, CALL_OFF, CALL_INFO };
+static int dispatch(unsigned call,void *arg)
+{
+    switch(call){
+    case CALL_OUTPUTS:return outputs_op(arg);
+    case CALL_MODES:return modes_op(arg);
+    case CALL_SET_MODE:return set_mode_op(arg);
+    case CALL_SHOW:return show_op(arg);
+    case CALL_OFF:return off_op(arg);
+    case CALL_INFO:return info_op(arg);
+    }
+    return -1;
+}
 static void display_task(void *unused)
 {
     (void)unused;
     if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
-    os_owner_serve(&owner);
+    OS_OWNER_SERVE(&owner,dispatch);
 }
 int os_display_task_privileged(void (*entry)(void *),void *context){return !context&&entry==display_task;}
 /* HDMI's hot-plug, DDC and TMDS lines are dedicated pads: there is no pin to declare. */
@@ -644,7 +661,7 @@ int os_display_start(void)
     return owner.task!=NULL;
 }
 
-static int call(int (*op)(void *),void *arg)
+static int call(unsigned op,void *arg)
 {
     if(!os_service_started(OS_SERVICE_DISPLAY)){(void)os_service_open(OS_SERVICE_DISPLAY);os_service_ready(OS_SERVICE_DISPLAY);}
     return os_owner_call(&owner,op,arg);
@@ -652,39 +669,33 @@ static int call(int (*op)(void *),void *arg)
 int ss_display_outputs(struct ss_display_output out[SS_DISPLAY_OUTPUTS])
 {
     if(!out)return -1;
-    SS_STACK_TARGET(os_owner.op,outputs_op);
-    return call(SS_STACK_BIND(os_owner.op,outputs_op),out);
+    return call(CALL_OUTPUTS,out);
 }
 int ss_display_modes(unsigned output,struct sunstone_display_mode *modes,unsigned capacity)
 {
     if(!modes&&capacity)return -1;
     struct port_args a={.output=output,.modes=modes,.capacity=capacity};
-    SS_STACK_TARGET(os_owner.op,modes_op);
-    return call(SS_STACK_BIND(os_owner.op,modes_op),&a);
+    return call(CALL_MODES,&a);
 }
 int ss_display_set_mode(unsigned output,const struct sunstone_display_mode *mode,uint32_t format)
 {
     if(!mode)return -1;
     struct port_args a={.output=output,.mode=mode,.format=format};
-    SS_STACK_TARGET(os_owner.op,set_mode_op);
-    return call(SS_STACK_BIND(os_owner.op,set_mode_op),&a);
+    return call(CALL_SET_MODE,&a);
 }
 int ss_display_show(unsigned output,const void *pixels,uint32_t stride)
 {
     struct port_args a={.output=output,.pixels=(uintptr_t)pixels,.stride=stride};
-    SS_STACK_TARGET(os_owner.op,show_op);
-    return call(SS_STACK_BIND(os_owner.op,show_op),&a);
+    return call(CALL_SHOW,&a);
 }
 int ss_display_off(unsigned output)
 {
     struct port_args a={.output=output};
-    SS_STACK_TARGET(os_owner.op,off_op);
-    return call(SS_STACK_BIND(os_owner.op,off_op),&a);
+    return call(CALL_OFF,&a);
 }
 int ss_display_info(unsigned output,struct ss_display_info *info)
 {
     if(!info)return -1;
     struct port_args a={.output=output,.info=info};
-    SS_STACK_TARGET(os_owner.op,info_op);
-    return call(SS_STACK_BIND(os_owner.op,info_op),&a);
+    return call(CALL_INFO,&a);
 }
