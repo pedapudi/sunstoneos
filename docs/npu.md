@@ -31,7 +31,7 @@ power-state changes require coordinator approval. The finite SDK diagnostic uses
 full OS EL0 mappings remain unqualified. These bounded successes do not qualify
 repeated transition reliability. Active-job reset recovery, thermal transitions,
 long-duration operation and representative concurrent workloads remain unqualified.
-The [native application record](npu-application.md) preserves narrower historical
+The native application record (since removed) preserved narrower historical
 attempts and their recovery evidence.
 
 ## The supported NPU power boundary preserves shared SRAM
@@ -208,7 +208,7 @@ has native decoding support. The [directory investigation](nbg-directory.md)
 records its changed layouts and checksum coverage. Native checksum verification
 passes host checks. The [convolution capture](nbg-conv-loader.md) supplies allocation
 and command evidence now matched by native assembly with no working-pool allocation.
-The [native convolution application](npu-application.md) implements platform
+The native convolution application (since removed) implemented platform
 resource ownership, private memory, trusted compiled-model registration and
 repeated-job inference through the FreeRTOS service. Three pinned convolution
 artifacts are selectable before scheduling; their native modeled-output checks

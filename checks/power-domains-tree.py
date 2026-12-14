@@ -93,9 +93,6 @@ IMAGES = {
     'GPU': ('apps/gpu-render/main.c',
             'xTaskCreateStaticAffinitySet(functions[i],names[i],4096,NULL,i?2:1,',
             'xTaskCreateStatic(functions[i],names[i],4096,NULL,i?2:1,', None),
-    'accelerator': ('apps/npu-convolution/native.c',
-                    'xTaskCreateStaticAffinitySet(pmic_task,"npu-pmic",4096,&app,3,app.stack[0],&app.task[0],1)',
-                    None, None),
     'GPU display': ('apps/gpu-display/main.c',
                     'xTaskCreateStatic(functions[i],names[i],4096,NULL,!i||i==2?2:i==3?3:4,',
                     None, 'if(!i)vTaskCoreAffinitySet(app.handles[i],1);'),
@@ -234,7 +231,7 @@ def main():
     print(f'PASS power-domain tree facts in {scanned} sources: domains 1, 2 and 5 written only by the owner; '
           f'{len(writers)} delay-row writers and {len(allowlists)} native allowlists, the GPU adapter reaching only '
           f'the CORE6 page and no delay-row word (two seeded mutants refused), a decoder write through its PCK macro refused; {len(domain4_rows)} '
-          'domain-4 row sources and no NPU write to domain 4; five images run their PMIC work from one service '
+          f'domain-4 row sources and no NPU write to domain 4; {len(IMAGES)} images run their PMIC work from one service '
           'task below USB0 on core 0; '
           'no critical section, scheduler suspension or wait in the owner')
 
