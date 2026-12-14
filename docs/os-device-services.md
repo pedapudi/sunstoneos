@@ -167,12 +167,13 @@ output shows is not yet measured.
 The root port PCIE0 drives one lane on the COMB1 PHY to the board's sixteen-pin FPC connector (schematic v1.2
 sheet 16). An open does the following:
 
-1. It drives PERST# (PD22) low, puts the PHY and the controller in reset with their clocks gated, and brings them up
-   in the vendor kernel's order. The PHY sequence uses the internal 100 MHz reference
+1. It reads back the PD bank's supply (BLDO2) and refuses unless it is enabled at 1.8 V. It drives PERST# (PD22) and
+   the slot power enable (PD23) low, then turns slot power on. It puts the PHY and the controller in reset with their
+   clocks gated, and brings them up in the vendor kernel's order. The PHY sequence uses the internal 100 MHz reference
    (`drivers/pci/a733_pcie_phy_table.c`).
 2. It sets up the root complex: one lane, bus 1 below the port, the 96 MiB memory window at `0x22000000`, and a
    target speed of 8 GT/s (`max-link-speed` in the vendor device tree).
-3. It releases PERST# 100 ms after the PHY's PLL locks, enables link training, and directs one speed change once the
+3. It releases PERST# 100 ms after both slot power-on and the PHY's PLL lock (PCIe CEM T_PVPERL), enables link training, and directs one speed change once the
    link is up.
 4. It waits 100 ms after training, then reads the device's identity. A device that answers "not ready" is asked again
    until 1 s after PERST# release. Both times are from the PCIe Base Specification, section 6.6.1.
@@ -181,8 +182,13 @@ If the link is not up 1 s after PERST# release, nothing is attached: the open pu
 0. A board with nothing on the connector therefore fails the open cleanly, and the boot never depends on the port.
 
 None of these waits has an interrupt to end it, so each checks its condition at doubling intervals from 100 µs.
-Each wait therefore ends within twice the time its condition took. The PLL lock and the iATU enable have no specified
-time; the 20 ms bound on each is a guess, and `ss_pcie_info().pll_lock_us` records the lock time on every open.
+Each wait therefore ends within twice the time its condition took. Two waits have no published bound:
+
+- **PLL lock.** The PHY's start-up timers in the table add up to 582 counts. A count is about 40 ns: the timers
+  scale with the reference clock in the Linux Cadence Torrent tables, which suggests a 25 MHz count clock here. That
+  makes the lock about 23 µs. The count clock is an inference, not documented, so the bound is 1 ms.
+  `ss_pcie_info().pll_lock_us` records the lock time on every open.
+- **iATU enable.** The bound is the vendor's own, 20 × 1 ms.
 
 The port checks, and never writes, what it runs on but does not own: the 24 MHz reference, PLL_PERI0 with its 400
 and 600 MHz outputs, the SERDES AHB and MBUS gates, power domain 7 with its PCK bus clock, and `CM_PCIE0` (power on,
@@ -190,10 +196,24 @@ autonomous control off). Boot leaves all of these on, as the USB2 host also requ
 common to every SERDES user. The port adopts them at 100 MHz. After a FEL boot, where nothing has set them, it sets
 them under an exclusive lease, as the USB2 host does.
 
-The service writes no rail. The PHY's supplies are DCDC2 (0.8 V) and CLDO5 (1.8 V), which the vendor device tree
-marks boot-on and always-on, and BLDO1 (1.8 V), which also powers the PL pins of the PMIC's own bus. The connector's
-5 V pins are unswitched. Its power-enable pin, PCIE_PWREN_H on PD23, is not driven, so a carrier that waits for that
-pin stays unpowered.
+The service writes no rail. It reads back the one supply it depends on, and drives the carrier's power enable:
+
+- **VCC-PD.** PERST# and PCIE_PWREN_H are driven from the PD bank. The sources disagree on which PMIC output
+  supplies VCC-PD:
+  - Schematic v1.2 sheet 6 (as `docs/pcie.md` records it) connects BLDO1 to VCC-PD.
+  - The vendor device tree names BLDO1 `pcie1v8` (`sun60i-a733-orangepi-zero3w.dts` line 1798).
+  - The power-sequence summary on sheet 2 lists VCC-PD under BLDO2, at 3.3 V in its text. The drawing's voltage
+    labels sit between rows, so even that level is unclear.
+
+  The documents cannot settle the wiring; only a measurement on the board can. The open follows the two sources that
+  give BLDO1 to the port. It requires BLDO1 enabled at 1.8 V, its level on sheet 2, and holds it under a shared lease
+  while the port is open. The A733 datasheet (Table 5-2) lists VCC-PD at 3.3 V and at 1.8 V, each with minimum and
+  maximum TBD, so the check is the exact setpoint. BLDO2 is not checked: its voltage is not established, and the
+  datasheet allows both levels.
+- **PHY supplies.** The COMB1 PHY's pins are on VDD-SYS (DCDC2), which the whole system runs on.
+- **Slot power.** The connector's 5 V pins are unswitched. Its pin 13, PCIE_PWREN_H, comes from PD23 (sheets 9 and
+  16), and the port drives it high as the slot power enable. It goes low after PERST# at close. The carrier's ramp
+  after the enable is unknown, and is assumed to fit inside the 100 ms before PERST# rises.
 
 ### NVMe
 
@@ -209,28 +229,39 @@ While the drive is open, `ss_pcie_open` refuses. `ss_pcie_close` also closes the
 
 Each command's completion wakes the owner through the drive's INTx. The root port latches the Assert_INTA message
 in its SII status, and the SII interrupt (INTID 184) notifies the owner. Only the controller's ready and shutdown
-status have no interrupt. Those waits check at doubling intervals, bounded by CAP.TO and RTD3E.
+status have no interrupt. Those waits check at doubling intervals:
+
+- **Ready.** The disable is bounded by CAP.TO. The enable is bounded by CAP.TO, or for a revision 2.0 controller by
+  CRTO.CRWMT, which may exceed CAP.TO's 127.5 s ceiling (NVMe Base 2.0e Figures 38 and 64).
+- **Shutdown.** The wait is RTD3E, or 1 s when the drive reports 0 (section 3.6).
 
 The sizes come from the controller and from how the owner works:
 
 - **Queues.** The owner serves one call at a time and runs one command at a time. A queue of two entries is the
   smallest the specification allows, and it holds that one command. CAP.MQES must allow two entries.
-- **Transfer size.** A command moves at most MDTS pages. A longer read or write runs as several commands. Where
-  MDTS sets no limit, the service chooses 2 MiB, the most that PRP1 and one PRP list page address.
+- **Transfer size.** A command moves at most MDTS pages. A longer read or write runs as several commands. The
+  service does not chain PRP lists, so a command also moves at most what PRP1 and one list page address: 513 pages.
+  That second limit applies only to a controller whose MDTS is 0 (no limit) or above 9.
 - **Memory.** The queues, the identify page, the PRP list and a bounce buffer of one command's size are
   non-cacheable memory below 4 GiB, from the OS allocator. The port has no IOMMU and no inbound translation, so the
   drive uses the CPU's physical addresses.
 
-There is no specified bound on a command. The service uses 30 s, the Linux driver's default I/O timeout. A drive
-that misses it is treated as hung: the service shuts it down and puts the port in reset.
+The NVMe Base Specification gives the host no command timeout. The OCP Datacenter NVMe SSD Specification v2.5,
+section 4.7, bounds a command at queue depth 1, which is how this service runs every command:
+
+- an admin command, 10 s (CTO-1);
+- an I/O command, 8 s (CTO-3).
+
+A drive that misses its bound is treated as hung: the service shuts it down and puts the port in reset. A client
+drive that was not built to the OCP specification may legitimately take longer than these bounds.
 
 The close follows NVMe Base 3.5.3:
 
 1. It deletes the I/O submission queue, then its completion queue.
-2. It shuts the controller down normally, which commits the drive's volatile write cache. The shutdown wait is
-   RTD3E, or at least 5 s (the Linux default).
+2. It shuts the controller down normally, which commits the drive's volatile write cache. The wait is RTD3E, or 1 s
+   when the drive reports 0 (NVMe Base 2.0e section 3.6).
 3. It turns bus mastering off and stops the interrupt.
-4. It asserts PERST#.
+4. It asserts PERST# and turns slot power off.
 5. It returns the memory. Only now can the drive no longer write to it.
 
 A namespace whose format carries metadata is refused.

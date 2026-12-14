@@ -2,7 +2,9 @@
  * PERST# pin it drives, and a device behind it: the bring-up order from whatever state (PERST# low while the PHY starts
  * and for 100 ms after its PLL locks, training only after PERST# rises), the SERDES clock set under an exclusive lease
  * after a FEL boot, no configuration request before 100 ms after training, readiness retries until 1 s after PERST#
- * release, the identity and link reported, a board with nothing attached, and close.
+ * release, the identity and link reported, a board with nothing attached, and close. The slot's power enable (PD23)
+ * rises before the PHY starts and at least 100 ms before PERST#, and falls after PERST# at close; the PD bank's supply
+ * (BLDO1) is read back first and a wrong or disabled setpoint refuses the open.
  *
  * Behind the port, an NVMe controller model exercises the NVMe service (apps/os/nvme.c): BAR placement, the
  * controller's disable and enable, Identify, the I/O queue pair, reads and writes split at MDTS with PRP1, PRP2 and
@@ -61,7 +63,9 @@ static void parents_on(void)
 /* The clock registry: SERDES writes need SERDES_COMMON exclusive. */
 static a733_clock_mask_t held_shared,held_exclusive;static int clock_held,serdes_exclusive_seen;
 /* PD22. */
-static int perst_leased,perst_high;static uint64_t perst_low_at,perst_high_at;
+static int perst_leased,perst_high,pwren_high;static uint64_t perst_low_at,perst_high_at,powered_at;
+/* BLDO1 as the PMIC reports it, and its lease. */
+static unsigned rail_enabled=1;static uint32_t rail_uv=1800000;static int rail_held;
 /* The port. */
 enum { ATTACHED, ABSENT };
 static int device=ATTACHED;
@@ -86,7 +90,7 @@ static void controller_reset(void)
 static void phy_reset(void){phy_written=0;top0=top100=0;lock_at=0;}
 static int link_up(void)
 {
-    if(device!=ATTACHED||!perst_high||!(app_ltssm&1)||!training_at)return 0;
+    if(device!=ATTACHED||!pwren_high||!perst_high||!(app_ltssm&1)||!training_at)return 0;
     if(!link_at&&now_us>=training_at+40000){link_at=training_at+40000;link_speed=1;}
     return link_at!=0;
 }
@@ -100,7 +104,8 @@ static uint32_t class_revision=0x01080200u,bar_lo,bar_hi;
 static uint16_t ep_command;
 #define BAR_BYTES 0x4000u
 struct mq { uint64_t base; uint32_t size, head, tail, phase, cqid, ien; int live; };
-static struct { uint32_t mdts, dstrd, flbas, rtd3e, mqes, stall; uint64_t fail_lba; } nv={.mqes=63,.fail_lba=UINT64_MAX};
+static struct { uint32_t mdts, dstrd, flbas, rtd3e, mqes, stall, to, version, crwmt, ready_delay, no_shutdown;
+    uint64_t fail_lba; } nv={.mqes=63,.fail_lba=UINT64_MAX,.to=20,.version=0x00010400u,.ready_delay=20000};
 static struct {
     uint32_t cc, aqa; uint64_t asq, acq, ready_at, shutdown_at;
     struct mq sq[2], cq[2];
@@ -200,11 +205,12 @@ static void execute(unsigned y,const uint32_t *c)
 }
 static uint32_t controller_rd(unsigned r)
 {
-    const uint64_t cap=nv.mqes|1u<<16|20u<<24|(uint64_t)nv.dstrd<<32|(uint64_t)1<<37;
+    const uint64_t cap=nv.mqes|1u<<16|nv.to<<24|(uint64_t)nv.dstrd<<32|(uint64_t)1<<37;
     switch(r){
     case 0x00:return (uint32_t)cap;
     case 0x04:return (uint32_t)(cap>>32);
-    case 0x08:return 0x00010400u;
+    case 0x08:return nv.version;
+    case 0x68:assert(nv.version>=0x00020000u);return nv.crwmt;
     case 0x14:return ctl.cc;
     case 0x1c:return ((ctl.cc&1u)&&now_us>=ctl.ready_at)|(ctl.shutdown_at?(now_us>=ctl.shutdown_at?2u:1u)<<2:0u);
     default:abort();
@@ -234,13 +240,13 @@ static void controller_wr(unsigned r,uint32_t v)
             ctl.sq[0]=(struct mq){ctl.asq,(ctl.aqa&0xfffu)+1u,0,0,0,0,0,1};
             ctl.cq[0]=(struct mq){ctl.acq,(ctl.aqa>>16&0xfffu)+1u,0,0,1,0,1,1};
             (void)dma(ctl.asq,64u*ctl.sq[0].size);(void)dma(ctl.acq,16u*ctl.cq[0].size);
-            ctl.ready_at=now_us+20000;
+            ctl.ready_at=now_us+nv.ready_delay;
         }
         if(!(v&1u)){const uint32_t aqa=ctl.aqa;const uint64_t asq=ctl.asq,acq=ctl.acq;memset(&ctl,0,sizeof ctl);
             ctl.aqa=aqa;ctl.asq=asq;ctl.acq=acq;}
         if((v>>14&3u)==1u&&!ctl.shutdown_at){
             assert(ctl.cc&1u);assert(!ctl.sq[1].live||nv.stall);
-            ctl.shutdown_at=now_us+3000;++shutdowns;
+            ctl.shutdown_at=nv.no_shutdown?UINT64_MAX:now_us+3000;++shutdowns;
         }
         ctl.cc=v;return;
     case 0x24:assert(!(ctl.cc&1u));ctl.aqa=v;return;
@@ -369,8 +375,8 @@ void os_owner_wr16(uintptr_t a,uint16_t v)
 {
     if(a==CFG+4){
         assert(device==ATTACHED&&perst_high&&atu_regs[0][5]==BUS1);
-        /* Bus mastering ends only after the controller has shut down, or with nothing running on it. */
-        if((ep_command&B(2))&&!(v&B(2))){assert(!(ctl.cc&1u)||(ctl.shutdown_at&&now_us>=ctl.shutdown_at));
+        /* Bus mastering ends only after the controller has shut down (or its shutdown wait passed), or when it is not ready. */
+        if((ep_command&B(2))&&!(v&B(2))){assert(!(controller_rd(0x1c)&1u)||(ctl.shutdown_at&&(now_us>=ctl.shutdown_at||nv.no_shutdown)));
             bme_off_after_shutdown+=ctl.shutdown_at!=0;}
         ep_command=v;intx_update();return;
     }
@@ -442,16 +448,24 @@ int os_owner_clock_release(struct a733_clock_token *t)
 {if(t->id){assert(clock_held);clock_held=0;held_shared=held_exclusive=0;t->id=0;}return 1;}
 int os_owner_pins(uint64_t id,const struct a733_pin_request_banked *r,unsigned n,struct a733_pin_lease_banked *l,int *retained)
 {
-    assert(id==OWNER_ID&&n==1&&r->bank==A733_PIN_D&&r->pin==22&&r->desired.function==1&&r->output_value==0);
-    assert(!perst_leased&&clock_held);
-    *retained=0;perst_leased=1;perst_high=0;perst_low_at=now_us;l->id=7;return 1;
+    assert(id==OWNER_ID&&n==2&&!perst_leased&&clock_held&&rail_held);
+    for(unsigned i=0;i<2;++i)
+        assert(r[i].bank==A733_PIN_D&&r[i].pin==22u+i&&r[i].desired.function==1&&r[i].output_value==0);
+    *retained=0;perst_leased=1;perst_high=pwren_high=0;perst_low_at=now_us;l->id=7;return 1;
 }
 int os_owner_pins_release(struct a733_pin_lease_banked *l)
-{if(l->id){assert(perst_leased&&!perst_high);perst_leased=0;l->id=0;}return 1;}
+{if(l->id){assert(perst_leased&&!perst_high&&!pwren_high);perst_leased=0;l->id=0;}return 1;}
 int os_owner_pins_write(const struct a733_pin_lease_banked *l,unsigned bank,uint32_t mask,uint32_t levels)
 {
-    assert(l->id==7&&perst_leased&&bank==A733_PIN_D&&mask==B(22));
+    assert(l->id==7&&perst_leased&&bank==A733_PIN_D&&(mask==B(22)||mask==B(23))&&!(levels&~mask));
+    if(mask==B(23)){
+        if(levels){assert(!perst_high&&!pwren_high);pwren_high=1;powered_at=now_us;}
+        else{assert(!perst_high);pwren_high=0;}                     /* PERST# first, then the power */
+        return 1;
+    }
     if(levels){
+        /* PCIe CEM T_PVPERL: 100 ms of slot power before PERST# rises. */
+        assert(pwren_high&&now_us>=powered_at+100000);
         /* PERST# rises 100 ms after the PLL locked, with the PHY and the root port set up and training still off. */
         assert(!perst_high&&lock_at&&now_us>=lock_at+100000&&table_index==a733_pcie_phy_sequence_count+a733_pcie_phy_finish_count);
         assert(!(app_ltssm&1)&&(dbi[0x18/4]&0xffffff)==0x010100);
@@ -462,6 +476,13 @@ int os_owner_pins_write(const struct a733_pin_lease_banked *l,unsigned bank,uint
     }
     return 1;
 }
+int os_owner_rail(uint64_t id,unsigned rail,struct a733_rail_token *lease,unsigned *enabled,uint32_t *uv)
+{
+    assert(id==OWNER_ID&&rail==A733_RAIL_BLDO1&&!lease->id&&!rail_held&&!clock_held&&!perst_leased);
+    rail_held=1;lease->id=3;*enabled=rail_enabled;*uv=rail_uv;return 1;
+}
+int os_owner_rail_release(struct a733_rail_token *lease)
+{if(lease->id){assert(rail_held&&!perst_leased&&!clock_held);rail_held=0;lease->id=0;}return 1;}
 int os_owner_gic_enable(const struct gicv3_spi *g){assert(g->intid==184&&g->distributor==0x03400000);gic_on=1;return 1;}
 int os_owner_gic_disable(const struct gicv3_spi *g){assert(g->intid==184);gic_on=0;return 1;}
 int os_owner_call(struct os_owner *o,int (*op)(void *),void *arg){assert(o==&os_pcie_owner&&o->task);return op(arg);}
@@ -470,7 +491,7 @@ _Noreturn void os_owner_serve(struct os_owner *o){(void)o;abort();}
 /* Everything back in reset with the leases returned. */
 static void assert_closed(void)
 {
-    assert(!clock_held&&!perst_leased&&!perst_high);
+    assert(!clock_held&&!perst_leased&&!perst_high&&!pwren_high&&!rail_held);
     assert(!(*word(PCIE_BGR)&PCIE_RESETS)&&!(*word(PCIE_AUX)&B(31))&&!(*word(PCIE_AXI)&B(31)));
     assert(!(*word(ITS_BGR)&(B(1)|B(16)))&&!(*word(SUBSYS_PCIE)&(7u<<16))&&!(*word(DCXO_SERDES)&B(5)));
 }
@@ -486,6 +507,8 @@ static void assert_up(const struct ss_pcie_info *i)
     assert(dbi[0x20/4]==0x27f02200u&&!(dbi[0x8bc/4]&1));
     assert(atu_regs[1][0]==ATU_MEM&&atu_regs[1][2]==MEM&&atu_regs[1][4]==MEM+MEM_BYTES-1&&atu_regs[1][5]==MEM&&
         (atu_regs[1][1]&ATU_ENABLE));
+    /* The slot powered before the PHY started, and held 100 ms after both before PERST# rose. */
+    assert(pwren_high&&rail_held&&powered_at<lock_at&&perst_high_at>=lock_at+100000);
     assert(clock_held&&perst_high&&(*word(SERDES_CFG)&SERDES_MASK)==SERDES_100M&&(*word(SUBSYS_DBG)&B(29))&&pipe==1);
 }
 
@@ -499,7 +522,7 @@ static void nvme_checks(void)
     /* No MDTS limit, 512-byte blocks: a 2 MiB bounce buffer, PRP lists of up to 511 entries. */
     const unsigned before=interrupts;
     assert(ss_nvme_open(1)==1);
-    assert(ss_nvme_info(&ni)==1&&!ni.fault&&ni.blocks==8192&&ni.block_bytes==512&&ni.max_blocks==4096&&ni.namespace_id==1);
+    assert(ss_nvme_info(&ni)==1&&!ni.fault&&ni.blocks==8192&&ni.block_bytes==512&&ni.max_blocks==4104&&ni.namespace_id==1);
     assert(ni.queue_entries==2&&ni.vendor==0x144d&&ni.version==0x00010400u&&!memcmp(ni.serial,"S123456789",10));
     assert(!memcmp(ni.model,"Model 1",7)&&!memcmp(ni.firmware,"FW1.0",5));
     assert((bar_lo&~15u)==MEM&&ep_command==0x0006&&gic_on&&(sii_mask&B(5))&&live_allocations==2);
@@ -549,8 +572,31 @@ static void nvme_checks(void)
     /* A drive that stops answering: the command's bound passes, the drive is shut down and the port reset. */
     assert(ss_nvme_open(1)==1);
     nv.stall=1;const uint64_t t=now_us;
-    assert(ss_nvme_read(0,1,out)==-1&&now_us-t>=COMMAND_US&&ss_nvme_info(&ni)==1&&ni.fault==N_TIMEOUT);nvme_closed();
+    assert(ss_nvme_read(0,1,out)==-1&&now_us-t>=IO_US&&ss_nvme_info(&ni)==1&&ni.fault==N_TIMEOUT);nvme_closed();
     nv.stall=0;
+    /* An admin command that never completes: 10 s, then the open is refused. */
+    nv.stall=1;const uint64_t a=now_us;
+    assert(ss_nvme_open(1)==-1&&now_us-a>=ADMIN_US&&ss_nvme_info(&ni)==1&&ni.fault==N_TIMEOUT);nvme_closed();
+    nv.stall=0;
+
+    /* A revision 2.0 controller ready after 1.5 s: CAP.TO says 0.5 s, CRTO.CRWMT 2 s, and the enable waits for CRWMT. A
+     * revision 1.4 controller with the same CAP.TO is refused at 0.5 s. */
+    nv.to=1;nv.ready_delay=1500000;nv.version=0x00020000u;nv.crwmt=4u|1u<<16;
+    assert(ss_nvme_open(1)==1&&ss_nvme_close()==1);nvme_closed();
+    nv.version=0x00010400u;
+    assert(ss_nvme_open(1)==-1&&ss_nvme_info(&ni)==1&&ni.fault==N_ENABLE);nvme_closed();
+    nv.to=20;nv.ready_delay=20000;nv.crwmt=0;
+
+    /* A shutdown that never completes: RTD3E, or 1 s when the drive reports none (NVMe Base 2.0e 3.6); the port is put
+     * in reset and the memory returned all the same. */
+    for(unsigned r=0;r<2;++r){
+        nv.rtd3e=r?2000000u:0u;
+        assert(ss_nvme_open(1)==1);
+        nv.no_shutdown=1;const uint64_t s0=now_us;
+        assert(ss_nvme_close()==-1&&now_us-s0>=(r?2000000u:1000000u)&&ss_nvme_info(&ni)==1&&ni.fault==N_SHUTDOWN);
+        nvme_closed();nv.no_shutdown=0;
+    }
+    nv.rtd3e=0;
     assert(ss_nvme_open(1)==1&&ss_nvme_read(100,1,out)==1&&!memcmp(out,in,512)&&ss_nvme_close()==1);nvme_closed();
 }
 
@@ -558,7 +604,7 @@ int main(void)
 {
     assert(os_pcie_start()==1);
     struct a733_pin_handoff handoff={0};
-    assert(os_pcie_pins(&handoff)==1&&handoff.authorized[A733_PIN_D]==B(22));
+    assert(os_pcie_pins(&handoff)==1&&handoff.authorized[A733_PIN_D]==(B(22)|B(23)));
     parents_on();controller_reset();
     struct ss_pcie_info info;
 
@@ -612,6 +658,13 @@ int main(void)
     assert(ss_pcie_info(&info)==1&&info.fault==F_PARENT&&info.fault_detail==PCK7);
     *word(PCK7+8)=8;
     assert(ss_pcie_open()==1&&ss_pcie_close()==1);
+
+    /* BLDO1 off, or at another setpoint than sheet 2's 1.8 V: refused before the slot is driven. */
+    rail_enabled=0;
+    assert(ss_pcie_open()==-1&&ss_pcie_info(&info)==1&&info.fault==F_RAIL&&info.fault_detail==1);assert_closed();
+    rail_enabled=1;rail_uv=3300000;
+    assert(ss_pcie_open()==-1&&ss_pcie_info(&info)==1&&info.fault==F_RAIL&&info.fault_detail==3300000);assert_closed();
+    rail_uv=1800000;
 
     nvme_checks();
     puts("PASS pcie-service");

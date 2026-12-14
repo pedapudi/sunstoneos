@@ -32,7 +32,7 @@ void pcie_check_init(void)
     ss_main_task(2, 4096, SS_CORE(2));
     /* The longest call is the NVMe open: the port (1.1 s with nothing attached), the controller's disable and enable
      * (CAP.TO each, typically under a few seconds) and five admin commands. 60 s is chosen to cover a typical drive; a
-     * drive at the service's own bounds (CAP.TO up to 127.5 s, 30 s a command) would outlast it. */
+     * drive at the service's own bounds (CAP.TO or CRTO up to 127.5 s or more, 10 s an admin command) would outlast it. */
     ss_progress_window(60000000);
 }
 /* The device's PCI Express capability, found by walking its list from 0x34 (at most 48 entries). */
