@@ -1015,9 +1015,10 @@ class Live:
         terms = boot_once_deadline(0 if measure else session_seconds, measure)
         record = self.record['boot_once'] = {'gp2_written': crumbs.BOOT_ONCE, 'deadline': terms, 'passed': False,
                                              'measure': measure}
-        values = [int(x, 16) for x in self.tx('writel', hex(flag), hex(crumbs.BOOT_ONCE), 'readl', hex(flag), 'readl', hex(marker)).split()]
-        require(len(values) == 2, 'Boot-once readback differs.')
-        record.update(gp2_readback=values[0], marker_before=values[1])
+        values = [int(x, 16) for x in self.tx('writel', hex(flag), hex(crumbs.BOOT_ONCE), 'readl', hex(flag), 'readl', hex(marker),
+                                              'readl', hex(crumbs.RTC + 0x100)).split()]
+        require(len(values) == 3, 'Boot-once readback differs.')
+        record.update(gp2_readback=values[0], marker_before=values[1], tag_before=values[2])
         if values[0] != crumbs.BOOT_ONCE:
             self.tx('writel', hex(flag), '0x0')
             self.journal()
@@ -1067,8 +1068,13 @@ class Live:
         if measure:
             observed['tag'] = words['tag']
         record['expected'], record['observed'] = expected, observed
+        # The card gate records the time of every reset that finds the OS running (a hang or an expiry) in TAG
+        # (include/a733_card_fel_gate.h). A TAG whose times differ from those before the boot means the board reset and
+        # booted the card again during this run; the words at the end are then the last boot's, and the run does not pass.
+        loop_before, loop_after = crumbs.card_loop(record['tag_before']), crumbs.card_loop(words['tag'])
+        record['card_loop_resets'] = bool(loop_after and loop_after != loop_before)
         record['passed'] = bool(observed == expected and (measure or decoded['session']) and not decoded.get('board_failure')
-                               and not (reclaimed and bounded))
+                               and not (reclaimed and bounded) and not record['card_loop_resets'])
         self.journal()
 
     def usb0_commands(self, record, deadline, commands):

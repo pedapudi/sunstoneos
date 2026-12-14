@@ -549,6 +549,11 @@ def decode(words, epoch, elf=None):
     result['session'] = (tag >> 16 == defines['TAG_MAGIC'] and (tag & 0xffff) == (epoch & 0xffff))
     if card_loop(tag) is not None:
         result['card_loop'] = card_loop(tag)
+        # A resident boot keeps the card gate's boot-loop times in TAG in place of its session tag, so TAG cannot name
+        # the epoch. A caller that does not know the epoch passes the TAG it read (a boot-once). The words are then this
+        # boot's when LAST holds one of the OS's own stages: stage 2 and the gate write theirs (0x0c02, 0x0c03) outside
+        # the table, and the OS writes LAST only after stage 2 has entered it.
+        result['session'] = epoch == tag and (words['last'] >> 16) in stages
     if tag == STAGE2_TAG:
         result['stage2'] = decode_stage2(words)
         result['summary'] = result['stage2']['summary']
