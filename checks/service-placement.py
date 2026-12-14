@@ -9,8 +9,8 @@ entry, and each entry's handler is classed by its owner:
   holds, so that a handler never runs on a core the mask leaves to the application.
 - An owner bound to core 0 excludes its handler only on its own core (I2C, serial), or has no measured reason to move
   (RTC). Its interrupt must be routed to core 0, and the affinity its start function passes to the task creator
-  must be core 0 alone. The images built with the service mask spread over cores 0 to 4
-  make an owner that takes the service mask visible as 0x1f.
+  must be core 0 alone. The images built with the service mask spread over cores 0 to 3 (core 5 is the network
+  owner's, core 4 the applications') make an owner that takes the service mask visible as 0xf.
 - The radio owner, the network owner, runs on the core its interrupts are routed to (the radio module's, which
   a733_radio_events_begin requires, and UART1's for the Bluetooth service it runs): A733_SMP_NETWORK_CORE, the service
   core or the core 5 that a build starting the network dedicates to it.
@@ -201,7 +201,7 @@ def main():
     moved = {i: ((3, h) if classify(h)[0] == 'movable' else (c, h)) for i, (c, h) in movable['routes'].items()}
     assert refusals(dict(movable, routes=moved)), 'a movable owner routed to core 3 was not refused'
     core0 = next(f for f in every if f['owners'])
-    widened = {h: [0x1f for _ in a] for h, a in core0['owners'].items()}
+    widened = {h: [0xf for _ in a] for h, a in core0['owners'].items()}
     assert refusals(dict(core0, owners=widened)), 'a core-0 owner created on the service mask was not refused'
     radio = next(f for f in every if any(classify(h)[0] == 'radio' for _, h in f['routes'].values()))
     stray = {i: ((3, h) if classify(h)[0] == 'radio' else (c, h)) for i, (c, h) in radio['routes'].items()}
