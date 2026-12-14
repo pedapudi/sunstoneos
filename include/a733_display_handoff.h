@@ -48,6 +48,7 @@ struct a733_display_handoff {
     struct display_scanout scanout;
     uint64_t last_now;
     unsigned initialized,entered,transferred,failed,retained;
+    uint32_t fault_order; /* a733_fault_order number of the first fault; 0 while healthy. */
 };
 /* Zero private storage once. Sources must have completed before binding.
  * Pure validation; no callbacks or
@@ -66,9 +67,13 @@ int a733_display_handoff_prepare(struct a733_display_handoff *,uint64_t deadline
 int a733_display_handoff_request(struct a733_display_handoff *,enum display_scanout_action,uint64_t deadline);
 /* One scanout step, with native source/token/PCK checks first. BUSY leaves the
  * operation pending. Atomic DISPLL1 publication retains VO0 and all other scopes;
- * the fresh token is persistent before any later callback. Failure retains the
- * currently live token; registry BUSY requires metadata-only polls until terminal
- * FAULT_RETAINED. No device callback runs after a fault. Frame/panel/drain owners
- * remain held. No release, rollback, retry or automatic shutdown is provided. */
+ * the fresh token is persistent before any later callback. A fault ends contained:
+ * the DE and VO0 blocks the media clock opened are gated and put in reset through
+ * it (a733_media_clock_contain; its contained field says whether that finished),
+ * DISPLL1 and every shared parent stay as they are, the live token is released
+ * and the poll reports FAULT_RETAINED with fault_order. No display callback runs
+ * after a fault. Frame/panel/drain owners remain held, so no memory the DE may
+ * have fetched is reused. Restart is a fresh media clock, display PLL and
+ * handoff init on zeroed storage. */
 enum display_scanout_state a733_display_handoff_poll(struct a733_display_handoff *);
 #endif

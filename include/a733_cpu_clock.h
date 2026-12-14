@@ -108,6 +108,8 @@ struct a733_cpu_clock {
     uint32_t rail_uv[2];      /* Last read or confirmed voltage of DCDC5 and DCDC3; 0 unread. */
     uint32_t words[A733_CPU_DOMAINS][3]; /* Last pattern 0, pattern 1 and LFM words read per domain. */
     uint64_t park_at, parked_max_us; /* Park write time; longest park write to select readback, us. */
+    uint32_t fault_order;     /* a733_fault_order number of the first fault; 0 while healthy. */
+    unsigned refusal;         /* Why the last raise was refused, when the clock registry named it (a733_clock_rise). */
 };
 /* Optional first-fault observer. The default weak definition does nothing.
  * Called once before failed is set and before either manager is retained.

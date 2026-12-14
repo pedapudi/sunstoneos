@@ -51,7 +51,8 @@ static int now(void *v,uint64_t *n)
 static int authorize(void *v){(void)v;return 1;}
 static int enter(void *v,uint64_t d){struct model *m=v;(void)d;assert(!m->held);m->held=1;return 1;}
 static void leave(void *v){struct model *m=v;assert(m->held);m->held=0;++m->left;}
-static void retain(void *v){struct model *m=v;assert(m->held);++m->retained;}
+/* A holder's fault gives the register mutex back (a733_platform_lock_retain). */
+static void retain(void *v){struct model *m=v;assert(m->held);m->held=0;++m->retained;}
 static int read_reg(void *v,uintptr_t a,uint32_t *out)
 {
     struct model *m=v;assert(m->held);*out=*reg(m,a);
@@ -185,8 +186,10 @@ int main(void)
     setup(&m,0,0,0);
     assert(provision(&m,&clock)==1);
     m.stuck=CCU+0xac0;before=m.writes;
-    assert(!a733_ce_clock_retire(&clock)&&clock.state==A733_CE_CLOCK_RETAINED&&m.held&&m.retained==1);
+    assert(!a733_ce_clock_retire(&clock)&&clock.state==A733_CE_CLOCK_RETAINED&&!m.held&&m.retained==1);
     assert(a733_clock_token_status(&m.registry,&m.token)!=A733_CLOCK_OK);
+    /* The fault path meets the same stuck gate and stops there: the record says the CE may still be clocked. */
+    assert(!clock.contained&&clock.fault_order&&(*reg(&m,CCU+0xac0)&0x80000000u));
     /* The first failure record's words. Another writer sets 0x5e4 bit 8 after the bring-up's last write: the bring-up
      * fails at its own 0x5e4 check line with both 0x5e4 words recorded, and the record's aux holds CE_CLK and CE_BGR. */
     setup(&m,0x81000000,0x30003,4);m.flip_after=12;m.flip_bits=0x100;
@@ -196,6 +199,13 @@ int main(void)
     /* The words apps/os/ce.c gives board_fail_note, for the decoder case in checks/ce-clock.py. */
     printf("RECORD %#x %#x %#x\n",SUNSTONE_CRUMB_FAIL_CE<<12|(clock.fail_line&0xfffu)|a733_ce_clock_fail_aux(&clock)<<16,
         clock.seen_mbus,clock.entry_mbus);
+    /* Model case, a fault after the bring-up's writes: the CE ends reset-held and gated, its MBUS gate closed and its
+     * source cleared, each read back, so provision can start it again from reset; the other writer's 0x5e4 bit and the
+     * fabric words 0x500/0x580/0x588 are as they were; the lock is given back, the token released, the fault numbered. */
+    assert(clock.contained&&clock.fault_order&&!m.held);
+    assert(!(*reg(&m,CCU+0xac0)&0x8700001fu)&&!(*reg(&m,CCU+0xac4)&0x30003u)&&*reg(&m,CCU+0x5e4)==0x100);
+    assert(*reg(&m,CCU+0x500)==0x03000001&&*reg(&m,CCU+0x580)==0x83000000&&*reg(&m,CCU+0x588)==0x84000000);
+    assert(a733_clock_token_status(&m.registry,&m.token)==A733_CLOCK_INVALID);
     /* A bring-up write that does not read back fails at that step's own line, and is not a refused write. */
     setup(&m,0x81000000,0x30003,4);m.stuck=CCU+0x5e4;
     assert(!provision(&m,&clock)&&!clock.write_refused);

@@ -111,7 +111,7 @@ int a733_clock_leases_init(struct a733_clock_leases *m,int (*now)(void *,uint64_
         .index_mask=(unsigned)((UINT64_C(1)<<bits)-1)};
     for(unsigned i=0;i<count;++i)
         holders[i]=(struct a733_clock_holder){.token.owner=(uint64_t)i+1};
-    atomic_init(&m->lock,0);atomic_init(&m->failed,0);return 1;
+    atomic_init(&m->lock,0);atomic_init(&m->failed,0);atomic_init(&m->no_temperature,0);return 1;
 }
 enum a733_clock_result a733_clock_acquire(struct a733_clock_leases *m,uint64_t owner,
     a733_clock_mask_t shared,a733_clock_mask_t exclusive,uint64_t deadline,struct a733_clock_token *out)
@@ -229,6 +229,8 @@ __attribute__((noinline)) enum a733_clock_result a733_clock_retain_token(struct 
     enum a733_clock_result r=enter(m);if(r!=A733_CLOCK_OK)return r;
     struct a733_clock_holder *h=find(m,token);
     if(!h)return leave(m,A733_CLOCK_INVALID);
+    /* The thermal owner's fault: no temperature reading, so no clock may rise (a733_clock_rise). */
+    if(h->token.exclusive&A733_CLOCK_THS)atomic_store_explicit(&m->no_temperature,1,memory_order_release);
     h->token=(struct a733_clock_token){.owner=m->free_slot};
     m->free_slot=(unsigned)(h-m->holders);
     return leave(m,A733_CLOCK_OK);

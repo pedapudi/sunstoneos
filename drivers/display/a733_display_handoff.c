@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "a733_display_handoff.h"
 #include "a733_range.h"
+#include "a733_fault_order.h"
 #include <stddef.h>
 #include <string.h>
 static int same_token(const struct a733_clock_token *a,const struct a733_clock_token *b)
@@ -178,6 +179,14 @@ int a733_display_handoff_request(struct a733_display_handoff *b,enum display_sca
 static enum display_scanout_state retained(struct a733_display_handoff *b)
 {
     b->failed=1;
+    /* Once, before the token goes: the DE and VO0 blocks off, through the media clock that opened them, provided its
+     * callbacks are still the ones bound at init. */
+    if (!b->fault_order) {
+        struct a733_media_clock *m=b->config.media;
+        (void)a733_fault_order_take(&b->fault_order);
+        if (m && m->cookie==b->media_cookie && !memcmp(&m->ops,&b->media_ops,sizeof(m->ops)))
+            (void)a733_media_clock_contain(m);
+    }
     if (!b->retained) {
         enum a733_clock_result r=a733_clock_retain(b->registry,&b->clock);
         if (r==A733_CLOCK_BUSY) return DISPLAY_SCANOUT_PENDING;

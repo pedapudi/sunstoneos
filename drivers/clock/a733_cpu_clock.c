@@ -4,6 +4,7 @@
 #include "a733_clock_reference.h"
 #include "a733_range.h"
 #include "sunstone_crumb.h"
+#include "a733_fault_order.h"
 #include <stddef.h>
 #define BIT(n) (UINT32_C(1)<<(n))
 #define CPUPLL UINT32_C(0x08870000)
@@ -274,6 +275,8 @@ static int permitted(struct a733_cpu_clock *c,unsigned cluster,uint32_t mhz,unsi
     static const unsigned sensor[3]={3,0,3}; /* Physical channels CPUL, CPUB and CPUL. */
     unsigned seen=a733_thermal_policy_seen(c->policy),now=level(c);
     if(c->closing)return !c->raise;
+    /* No temperature reading, so no clock may rise (a733_clock_rise); a lowering goes on as below. */
+    if(c->raise && (c->refusal=a733_clock_rise(c->clocks))!=A733_CLOCK_RISE_ALLOWED)return 0;
     if(now==A733_THERMAL_CRITICAL)return 0;
     if(thermal==LOWER)return 1;
     if(thermal==RESTORE && now==A733_THERMAL_THROTTLE)c->heat_cancelled=1;
@@ -326,12 +329,19 @@ __attribute__((weak)) void a733_cpu_clock_retained_note(const struct a733_cpu_cl
 __attribute__((weak)) void a733_cpu_clock_pll_mismatch_note(const struct a733_cpu_clock *c,
     unsigned line,const void *here,uint32_t pll)
 {(void)c;(void)line;(void)here;(void)pll;}
+/* A fault ends contained: the driver stops changing the CPU PLLs and muxes, gives back its clock and rail tokens and
+ * reports the fault (the note, then RETAINED from every entry point, which the owner reports). The parents stay at
+ * their last good setting: a cluster runs at the point it last reached, or on the 26 MHz DCXO when the fault came
+ * while the mux was parked for a PLL change (S_UPDATE, S_LOCK); only a failed final check in S_UNPARK leaves the mux
+ * on a PLL whose rate that check did not confirm. The supply stays where the last confirmed PMIC write left it,
+ * which covers the rate, because voltage rises before the clock and falls after it. Nothing here writes a PLL, mux
+ * or rail. Restart is a733_cpu_clock_init again, then inspection. */
 static enum a733_cpu_clock_status fault_at(struct a733_cpu_clock *c,
     unsigned line,const void *here,uint32_t status)
 {
     /* Record the transition once, before retention faults the shared managers.
      * Later polls only retry retention; they must preserve the original site. */
-    if(!c->failed)a733_cpu_clock_retained_note(c,line,here,status);
+    if(!c->failed){(void)a733_fault_order_take(&c->fault_order);a733_cpu_clock_retained_note(c,line,here,status);}
     c->failed=1;
     if(c->rail.id && !(c->retained&1) && a733_rail_retain(c->rails,&c->rail)!=A733_RAIL_BUSY)c->retained|=1;
     if(c->clock.id && !(c->retained&2) && a733_clock_retain(c->clocks,&c->clock)!=A733_CLOCK_BUSY)c->retained|=2;
@@ -384,6 +394,7 @@ enum a733_cpu_clock_status a733_cpu_clock_request(struct a733_cpu_clock *c,
     if(!c || c->self!=c || (unsigned)cluster>=A733_CPU_DOMAINS)return A733_CPU_CLOCK_INVALID;
     if(c->failed)return A733_CPU_CLOCK_RETAINED;
     if(c->state!=S_IDLE)return A733_CPU_CLOCK_BUSY;
+    c->raise=0; /* Not known before inspection reads the present rate; inspection checks again. */
     if(c->closing || !row(cluster,mhz) || !permitted(c,cluster,mhz,USER))
         return A733_CPU_CLOCK_REFUSED;
     if(!time_now(c))return fault(c);

@@ -7,6 +7,7 @@
 #include "a733_mapping_check.h"
 #include "a733_mmio.h"
 #include "a733_range.h"
+#include "a733_fault_order.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <string.h>
@@ -88,9 +89,41 @@ static int raw_write(void *v,uintptr_t a,uint32_t value)
     if(!f||!f->held||!address(a)||!mapped(a)||!timely(f))return 0;
     a733_mmio_write32_dsb_sy_both(a,value);return timely(f);
 }
+/* The register mutex for the fault path: long enough to outlast another holder's bounded CCU section (the longest
+ * known, a display PLL programme with its lock reads, is well under a millisecond; not measured here), short enough
+ * that a lost mutex leaves the fault recorded instead of stalling the task. */
+#define FAULT_LOCK_US 10000u
+/* The DE's own CCU bits, newest enable first: module gate, bus gate, then both resets; the reverse of the order in
+ * which the media clock's DE rows release and open them (a733_media_clock.c changes[]). */
+static const struct {uint16_t offset;uint32_t bits;} de_off[]={
+    {0xa00,UINT32_C(0x80000000)},{0xa04,1},{0xa04,0x10000},{0xa74,0x10000}};
+/* A fault ends with the DE in reset and gated, so it fetches nothing more; its PCK domain, the DE PLL and the fabric
+ * belong to others and stay as they are, and its memory stays retained (no drain is inferred). Before cold_step
+ * (stage 3) nothing was written. The bound of this pass is its own: a fault may come from the operation's deadline.
+ * Without the mutex, or after a write that does not read back, it stops and contained stays 0. */
+static void contain(fb_t *f)
+{
+    uint64_t t;
+    if(f->stage<3){f->contained=1;return;}
+    if(!f->held){
+        if(a733_counter_clock_now(f->config.counter,&t)!=1||
+           a733_platform_lock_enter(f->config.locks,A733_PLATFORM_REGISTER_LOCK,t+FAULT_LOCK_US)!=1)return;
+        f->held=1;
+    }
+    for(unsigned i=0;i<sizeof(de_off)/sizeof(*de_off);++i){
+        const uintptr_t a=CCU+de_off[i].offset;
+        if(!mapped(a))return;
+        const uint32_t v=a733_mmio_read32_dsb_sy_both(a);
+        if(!(v&de_off[i].bits))continue;
+        a733_mmio_write32_dsb_sy_both(a,v&~de_off[i].bits);
+        if(a733_mmio_read32_dsb_sy_both(a)!=(v&~de_off[i].bits))return;
+    }
+    f->contained=1;
+}
 void a733_display_framebuffer_retain(fb_t *f)
 {
     if(!f||f->self!=f)return;
+    if(!f->failed){(void)a733_fault_order_take(&f->fault_order);contain(f);}
     f->failed=1;
     if(f->held&&a733_platform_lock_retain(f->config.locks,A733_PLATFORM_REGISTER_LOCK)==1)f->held=0;
     if(f->exclusion.id)(void)a733_clock_retain(f->config.clocks,&f->exclusion);
