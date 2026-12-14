@@ -35,6 +35,10 @@ void board_fail_at(uint32_t site,uint32_t value,const void *where)
 static int run(unsigned model,const void *in,size_t ni,void *out,size_t no,uint64_t timeout)
 {(void)model;(void)in;(void)ni;(void)out;(void)no;(void)timeout;return 1;}
 static int close_backend(void){return 1;}
+/* The refusal at a terminal STOP's cutoff runs watch(), on this clock. */
+static uint64_t host_now;
+int a733_counter_clock_now(void *clock,uint64_t *now){(void)clock;*now=host_now;return 1;}
+int board_live(void *unused){(void)unused;return 1;}
 static struct npu_runtime_slot slot_zero; /* the runtime's slot table is carved at prepare; no runtime is prepared here */
 static struct os_npu_device device; /* what the open takes from the ledger (apps/os/npu.c device_take) */
 int main(void)
@@ -43,15 +47,15 @@ int main(void)
     npu.started=1;npu.end=OS_NO_DEADLINE_US-10000; /* as the open sets it (apps/os/npu.c) */
     npu.client=(TaskHandle_t)&npu.client;npu.bootstrap=(TaskHandle_t)&npu.bootstrap;
     atomic_store(&npu.gate,(UINT64_C(1000000)<<3)|ALLOW);
-    os_npu_thermal(1,0,1025000,25000);
+    os_npu_thermal(1,0,1025000,25000,OS_NPU_STOP_UNKNOWN);
     assert(!client_events&&!bootstrap_events);
     assert(atomic_load(&npu.gate)==(UINT64_C(1025000)<<3|ALLOW));
-    os_npu_thermal(0,0,1050000,50000);
+    os_npu_thermal(0,0,1050000,50000,OS_NPU_STOP_THERMAL_LEVEL);
     assert(client_events==1&&bootstrap_events==1);
-    os_npu_thermal(0,1,0,75000);
+    os_npu_thermal(0,1,0,75000,OS_NPU_STOP_THERMAL_LEVEL);
     assert(client_events==2&&bootstrap_events==2&&(atomic_load(&npu.gate)&STOP));
     const uint64_t stop=atomic_load(&npu.gate);
-    os_npu_thermal(1,0,1100000,100000);
+    os_npu_thermal(1,0,1100000,100000,OS_NPU_STOP_UNKNOWN);
     assert(client_events==2&&bootstrap_events==2&&atomic_load(&npu.gate)==stop);
     assert(ss_npu_service_bind_event(sdk_notify,NULL));
     const struct ss_npu_model model={"copy",1,1,1,1};
@@ -61,5 +65,20 @@ int main(void)
     assert(ss_npu_run(0,&input,1,&output,1,1)==0&&client_events==3);
     assert(ss_npu_service_step()==1&&ss_npu_run(0,&input,1,&output,1,1)==1);
     assert(fail()==-1&&failures==1&&quiesce_faults==1&&client_events==4&&atomic_load(&npu.failed));
+    /* Each issuer of the terminal STOP: the refusal at its cutoff (5 s after the STOP, capped()) carries the fixed site
+     * code and names the issuer, the cutoff and the refusal in ms after the STOP (SUNSTONE_CRUMB_NPU_STOP_CUTOFF).
+     * checks/npu-sdk-events.py decodes the printed records with tools/a733-crumbs.py. */
+    for(unsigned issuer=OS_NPU_STOP_QUEUES;issuer<=OS_NPU_STOP_THERMAL_EXPIRED;++issuer){
+        atomic_store(&npu.failed,0);atomic_store(&npu.gate,(UINT64_C(1000000)<<3)|ALLOW);
+        const uint64_t at=UINT64_C(1000000)*(issuer+1);
+        os_npu_thermal(0,1,0,at,(enum os_npu_stop_issuer)issuer);
+        assert(atomic_load(&npu.gate)==((at+5000000)<<3|STOP));
+        uint64_t now;struct watch_failure why;
+        host_now=at+4999999;assert(watch(&now,&why));
+        host_now=at+5000000+issuer*1000+999;
+        assert(!watch(&now,&why)&&why.line==SUNSTONE_CRUMB_NPU_STOP_CUTOFF&&why.expected==at+5000000);
+        assert(why.observed==((uint64_t)issuer<<28|UINT64_C(5000)<<14|(5000+issuer)));
+        printf("STOP-CUTOFF issuer %u site %#x value %#llx\n",issuer,(unsigned)why.line,(unsigned long long)why.observed);
+    }
     puts("PASS actual OS freshness, policy, terminal STOP, mailbox publication and failure wakeups");
 }

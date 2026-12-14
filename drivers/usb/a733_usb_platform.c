@@ -91,15 +91,19 @@ static int store(struct a733_usb_platform *p,uintptr_t a,uint32_t mask,uint32_t 
     int result=SS_STACK_CALL(a733_usb_platform_ops.write, p->ops.write)(p->cookie,a,next);p->last_callback_result=result;
     if(result==A733_USB_PLATFORM_IO_BUSY){p->io_busy=1;return 0;}
     if(result!=1){record(p,A733_USB_FAILURE_WRITE,a,mask,next,old,1,result);return 0;}
-    ++p->poll_writes;++p->writes_completed;
+    ++p->poll_writes;++p->writes_completed;++p->step;
     return timely(p);
 }
+/* Every write of the start: read the register, write the target only if the register differs from it (a W1C flag
+ * reads set and is written as zero, which leaves it), and read the write back. A pass makes at most one write: a
+ * second one waits for the next poll (a733_usb_platform_poll). */
 static int update(struct a733_usb_platform *p,uintptr_t a,uint32_t mask,uint32_t value,uint32_t w1c)
 {
     uint32_t old;
     if (!rd(p,a,&old)) return 0;
     uint32_t next=((old&~mask)|value)&~w1c;
-    if (next==old) return 1;
+    if (next==(old&~w1c)) return 1;
+    if (p->poll_writes) return 0;
     return store(p,a,mask,old,next)&&bits(p,a,mask,value);
 }
 static int wait_start(struct a733_usb_platform *p,uint64_t delay)
@@ -272,7 +276,7 @@ enum a733_usb_platform_result a733_usb_platform_poll(struct a733_usb_platform *p
     case BLOCK_RESET:{
         static const uint32_t found[5]={0x1300,0x1304,0x1308,0x130c,0x1340};
         p->opened=1; /* From here a fault resets and gates USB0 (block_off). */
-        ok=1;for(unsigned i=0;ok&&i<5;++i)ok=rd(p,CCU+found[i],&p->found[i]);
+        ok=1;for(unsigned i=0;ok&&!p->step&&i<5;++i)ok=rd(p,CCU+found[i],&p->found[i]); /* before the stage's first write */
         ok=ok&&update(p,CCU+0x1304,0x01110000,0,0)&&update(p,CCU+0x1304,0x111,0,0)&&
             update(p,CCU+0x1300,0xc0000000u,0,0)&&wait_start(p,1000);
         break;}
@@ -293,23 +297,21 @@ enum a733_usb_platform_result a733_usb_platform_poll(struct a733_usb_platform *p
         bits(p,CCU+0x1300,0xc0000000u,BIT(30))&&bits(p,CCU+0x1304,0x01110111,0x01000100)&&
         bits(p,USB+0x410,0xa8,0x20)&&bits(p,USB+0x420,1,1)&&bits(p,USB+0x418,0xf3f,0x806)&&
         bits(p,USB+0x400,0xf000,0xf000);break;
-    default:break;
+    default:record(p,A733_USB_FAILURE_STAGE,0,0,0,0,0,0);break;
     }
-    if(p->io_busy&&!p->failure.kind){
-        if(!p->poll_writes){
-            /* All whitelist reads are non-acknowledging. No successful write
-             * occurred in this poll, so retrying this unchanged stage cannot
-             * replay a device-reset assertion or a partial write sequence. */
-            SS_STACK_CALL(a733_usb_platform_ops.leave, p->ops.leave)(p->cookie);p->held=0;
-            if(!timely(p))return failed(p);
-            return finish(p,A733_USB_PLATFORM_BUSY);
-        }
-        record(p,A733_USB_FAILURE_BUSY_AFTER_WRITE,p->last_address,0,0,
-            p->last_observed,p->last_observed_valid,p->last_callback_result);
+    /* A stage that stopped without a failure runs again from its start on the next poll: a register callback was busy
+     * (contention for the providers' metadata, which issues no MMIO), or the pass had made its one write. The reads
+     * have no side effects, and each write is update()'s, which writes only a register that differs from its target,
+     * so the run again reads back the write this pass made and repeats none of the stage's writes (p->step counts
+     * them); no stage both sets and clears a bit, so their order holds. */
+    if(!ok&&!p->failure.kind){
+        SS_STACK_CALL(a733_usb_platform_ops.leave, p->ops.leave)(p->cookie);p->held=0;
+        if(!timely(p))return failed(p);
+        return finish(p,p->io_busy?A733_USB_PLATFORM_BUSY:A733_USB_PLATFORM_PENDING);
     }
     if (!ok || !timely(p)) return failed(p);
     SS_STACK_CALL(a733_usb_platform_ops.leave, p->ops.leave)(p->cookie);p->held=0;
     if (!timely(p)) return failed(p);
-    p->stage=next;
+    p->stage=next;p->step=0;
     return finish(p,A733_USB_PLATFORM_PENDING);
 }

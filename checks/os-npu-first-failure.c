@@ -173,7 +173,10 @@ int main(int argc,char **argv)
     if(mode==10)stop_deadline=now_value+1;
     if(mode==14)live_value=0;
     if(mode==16)now_value=stop_deadline=1000000;
-    if(mode==17)atomic_store(&npu.gate,(now_value<<3)|STOP);
+    if(mode==17){  /* a stale reading's STOP 3 s before its cutoff, now (SUNSTONE_CRUMB_NPU_STOP_CUTOFF) */
+        now_value=3500000;atomic_store(&npu.gate,(now_value<<3)|STOP);
+        atomic_store(&npu.stop_at,500000);atomic_store(&npu.stop_issuer,OS_NPU_STOP_STALE);
+    }
     if(mode==18)npu.started=0;
     if(mode==19)atomic_store(&npu.failed,1);
     if(mode>=11&&mode<=13) {
@@ -228,7 +231,9 @@ int main(int argc,char **argv)
     if(mode==7)assert(f->watch_valid&&f->expected==1&&f->observed==0);
     if(mode==14||mode==15||mode==18)assert(f->watch_valid&&f->expected==1&&f->observed==0);
     if(mode==16)assert(f->watch_valid&&f->now==stop_deadline&&f->expected==stop_deadline&&f->observed==stop_deadline);
-    if(mode==17)assert(f->watch_valid&&f->now==now_value&&f->expected==now_value&&f->observed==now_value&&(f->gate&STOP));
+    if(mode==17)assert(f->watch_valid&&f->now==now_value&&f->expected==now_value&&(f->gate&STOP)&&
+        (first_site&0xfffu)==SUNSTONE_CRUMB_NPU_STOP_CUTOFF&&
+        f->observed==((uint64_t)OS_NPU_STOP_STALE<<28|UINT64_C(3000)<<14|3000));
     if(mode==19)assert(f->watch_valid&&f->expected==0&&f->observed==1);
     /* A window shorter than one scheduler tick is not refused: the caller
      * waits once to its exact deadline, rechecks the reply, then reports it

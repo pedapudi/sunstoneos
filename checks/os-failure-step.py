@@ -26,7 +26,7 @@ BASE = ('CPU_CLOCK', 'PMIC_OWNER', 'STORAGE', 'STORAGE_SERVICE', 'THERMAL_OWNER'
 # An application failure: the first-failure record and the board's failure (board_fail_at), never an owner's stop.
 FAILURES = ('ss_fail', 'ss_fail_value')
 OWNER_STOP = r'\b(?:os_npu_thermal|os_npu_close|os_quiesce_\w+|os_stop_request|xTaskResume\w*|vTaskResume\w*)\s*\('
-STOP_MUTATION = '\n os_npu_thermal(0,1,0,0);\n'
+STOP_MUTATION = '\n os_npu_thermal(0,1,0,0,OS_NPU_STOP_UNKNOWN);\n'
 FORBIDDEN = r'\b(?:platform_exit|board_fail(?:_at)?|fail_close|a733_smp_exit_privileged)\s*\('
 
 
@@ -148,7 +148,7 @@ def source_mutants(sources, required):
         count += 1
     npu = sources['apps/os/npu.c']
     for mutation, error in ((('os_application_stopped&&os_application_stopped()&&', ''), 'NPU: terminal stop for an application that is not parked'),
-                            (('clock_now(&now))os_npu_thermal(0,1,0,now);', 'clock_now(&now))os_npu_close();'), 'NPU: supervisor callback closes the application queue')):
+                            (('clock_now(&now))os_npu_thermal(0,1,0,now,OS_NPU_STOP_QUEUES);', 'clock_now(&now))os_npu_close();'), 'NPU: supervisor callback closes the application queue')):
         assert npu.count(mutation[0]) == 1, mutation
         assert error in source_problems({**sources, 'apps/os/npu.c': npu.replace(*mutation)}, required), error
         count += 1

@@ -77,8 +77,8 @@ static int usb_io_ready(struct a733_native_usb *n)
     if(xSemaphoreGetMutexHolder(n->locks.mutex[0])!=n->usb_task)
         return usb_denied(n,A733_NATIVE_USB_DENIAL_MUTEX,0);
     int result=usb_providers(n);
-    /* Metadata contention issues no MMIO. The provider may retry a poll only
-     * before a successful write; partial reset/write stages stay retained. */
+    /* Metadata contention issues no MMIO; the provider runs the stage again
+     * on its next poll (a733_usb_platform_poll). */
     if(result==0)return A733_USB_PLATFORM_IO_BUSY;
     return result==1 ? 1 : usb_denied(n,A733_NATIVE_USB_DENIAL_PROVIDER,result);
 }

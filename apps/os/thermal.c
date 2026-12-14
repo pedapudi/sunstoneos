@@ -301,7 +301,7 @@ static int authorize(void *v,const struct a733_thermal_config *c,const struct a7
 }
 static void cancel_from(uint32_t site,const void *here)
 {
- os_npu_thermal(0,1,0,a733_smp_counter()/24);
+ os_npu_thermal(0,1,0,a733_smp_counter()/24,OS_NPU_STOP_THERMAL_CANCEL);
  atomic_store_explicit(&load_state,A733_THERMAL_CRITICAL,memory_order_release);
  publish_status(A733_THERMAL_CRITICAL);
  atomic_store_explicit(&thermal.failed,1,memory_order_release);
@@ -417,7 +417,7 @@ static int critical_from(uint32_t site,const void *here)
     thermal.critical_word=critical_reading();
     /* A CRITICAL reading that no stop can follow is the board's: it must not run on at that temperature. */
     if(!os_stop_critical(site,thermal.critical_word,here)){board_fail_at(site,thermal.critical_word,here);return fault_from(site,here);}
-    os_npu_thermal(0,1,0,a733_smp_counter()/24);
+    os_npu_thermal(0,1,0,a733_smp_counter()/24,OS_NPU_STOP_THERMAL_CRITICAL);
     atomic_store_explicit(&load_state,A733_THERMAL_CRITICAL,memory_order_release);
     publish_status(A733_THERMAL_CRITICAL);
     os_application_wake_main();
@@ -478,7 +478,7 @@ static int step(void)
         /* NPU admission uses an exclusive deadline; the policy's age==1 s
          * remains fresh, so its equivalent boundary is one microsecond later. */
         os_npu_thermal(level==A733_THERMAL_NORMAL&&a733_thermal_policy_seen(&thermal.policy)==31,
-            level!=A733_THERMAL_NORMAL,fresh_until()+1,t);
+            level!=A733_THERMAL_NORMAL,fresh_until()+1,t,OS_NPU_STOP_THERMAL_LEVEL);
         /* Keep the 25 ms phase. Completion time skips slots crossed during
          * a read; an early IRQ read leaves the next periodic deadline intact. */
         if(t>=thermal.next_read)
@@ -492,7 +492,7 @@ static int step(void)
             record_reading(n,level);
             if(level==A733_THERMAL_CRITICAL)return critical();
             publish_load(level);
-            os_npu_thermal(0,1,0,n);
+            os_npu_thermal(0,1,0,n,OS_NPU_STOP_THERMAL_EXPIRED);
         }
     }
     if(!rearm())return fault();

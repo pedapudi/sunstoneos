@@ -14,7 +14,7 @@ struct fixture {
 
     struct a733_usb_platform_config config;
     struct word word[64];unsigned count,reads,writes,leaves,retains,authorized,locked;
-    unsigned auth_result,fail_write,stick_write,expire_final,final_seen,tight_wait;
+    unsigned auth_result,fail_write,stick_write,expire_final,final_seen,tight_wait,busy_after,busy_pending,busied;
     uint64_t now,ref_enabled,device_enabled,block_reset;
     struct a733_clock_token before;
 };
@@ -40,7 +40,10 @@ static void leave(void *c)
 static void retain(void *c){struct fixture *f=c;assert(f->locked);++f->retains;}
 static int readreg(void *c,uintptr_t a,uint32_t *v)
 {
-    struct fixture *f=c;assert(f->locked && f->authorized);++f->reads;
+    struct fixture *f=c;assert(f->locked && f->authorized);
+    /* A busy provider check issues no MMIO (A733_USB_PLATFORM_IO_BUSY). */
+    if(f->busy_pending){f->busy_pending=0;++f->busied;return A733_USB_PLATFORM_IO_BUSY;}
+    ++f->reads;
     if(a>=U && a<U+0x1000){
         assert((*reg(f,C+0x1304)&0x01000100)==0x01000100);
         assert(f->now-f->device_enabled>=40);
@@ -52,6 +55,7 @@ static int writereg(void *c,uintptr_t a,uint32_t v)
 {
     struct fixture *f=c;assert(f->locked && f->authorized);++f->writes;
     if(f->writes==f->fail_write)return -1;
+    f->busy_pending=f->writes==f->busy_after;
     uint32_t old=*reg(f,a),mask=0;
     switch(a-C){
     case 0x1340:mask=0x87000000;
@@ -109,7 +113,7 @@ static enum a733_usb_platform_result run(struct fixture *f)
 {
     for(unsigned i=0;i<20000;++i){
         enum a733_usb_platform_result r=a733_usb_platform_poll(&f->p);
-        if(r!=A733_USB_PLATFORM_PENDING)return r;
+        if(r!=A733_USB_PLATFORM_PENDING && (r!=A733_USB_PLATFORM_BUSY || !f->busy_after))return r;
         f->now+=100;
     }
     assert(!"Unbounded initialization");return A733_USB_PLATFORM_INVALID;
@@ -132,6 +136,7 @@ int main(void)
     assert(*reg(&f,C+0x5c0)==0x110103ff && *reg(&f,C+0x1308)==0x10000000);
     assert(f.now-f.device_enabled>=40 && !f.retains && !f.locked);
     unsigned writes=f.writes;assert(writes>5);
+    struct word done[64];const unsigned words=f.count;memcpy(done,f.word,sizeof(done));
     struct a733_usb_platform copied;memcpy(&copied,&f.p,sizeof(copied));
     unsigned reads=f.reads;assert(a733_usb_platform_poll(&copied)==A733_USB_PLATFORM_INVALID);
     assert(f.reads==reads && f.writes==writes);
@@ -155,6 +160,15 @@ int main(void)
     init(&f);f.auth_result=0;assert(a733_usb_platform_poll(&f.p)==A733_USB_PLATFORM_PENDING);
     assert(a733_usb_platform_poll(&f.p)==A733_USB_PLATFORM_PENDING && !f.reads && !f.writes);
     f.now=100000;assert(run(&f)==A733_USB_PLATFORM_RETAINED);terminal(&f);
+    /* The provider check busy on the read right after each write in turn (contention for the clock or rail
+     * registry's metadata; on the board failures 0x3300140f and 0x3304140f, the block reset's writes): the stage runs
+     * again on the next poll, which reads the write back, repeats no write and ends as the undisturbed start ends. */
+    for(unsigned n=1;n<=writes;++n){
+        init(&f);f.busy_after=n;
+        assert(run(&f)==A733_USB_PLATFORM_PREPARED && f.busied==1 && f.writes==writes && !f.p.failure.kind);
+        assert(f.count==words && !f.retains && !f.locked);
+        for(unsigned i=0;i<words;++i)assert(*reg(&f,done[i].a)==done[i].v);
+    }
     for(unsigned i=0;i<4;++i){
         init(&f);
         const uintptr_t address[]={C+0x1308,C+0x5a4,C+0x5c0,C+0x5e0};

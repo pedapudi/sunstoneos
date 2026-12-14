@@ -23,7 +23,7 @@ enum a733_usb_failure_kind {
     A733_USB_FAILURE_REFERENCE, A733_USB_FAILURE_PERI_PROFILE,
     A733_USB_FAILURE_PERI_RATE, A733_USB_FAILURE_REFERENCE_SELECT,
     A733_USB_FAILURE_DIRECT_OSC, A733_USB_FAILURE_WAIT,
-    A733_USB_FAILURE_BUSY_AFTER_WRITE, A733_USB_FAILURE_STAGE
+    A733_USB_FAILURE_STAGE=16 /* 15 was a busy callback after a write, which now retries the stage */
 };
 /* First failing condition, copied from existing operations without extra I/O.
  * wrote is the legacy attempted-write flag. Successful callbacks are counted
@@ -55,10 +55,10 @@ struct a733_usb_platform_ops {
     int (*enter)(void *,uint64_t); /* Common register mutex: 1 held, 0 busy. */
     void (*leave)(void *);
     void (*retain)(void *); /* Keep an uncertain held mutex; no subsequent MMIO. */
-    /* 1 succeeds; IO_BUSY waits only if this poll has issued no successful
-     * write. IO_BUSY after a write retains ownership rather than replaying a
-     * partial reset/write sequence. Other values fault. These registers have
-     * no read-to-clear semantics. A BUSY callback must issue no MMIO.
+    /* 1 succeeds; IO_BUSY waits, and the poll runs the stage again: its reads
+     * have no side effects and it writes only what differs from its target.
+     * Other values fault. These registers have no read-to-clear semantics.
+     * A BUSY callback must issue no MMIO.
      * USB0+0x40 packs the byte registers PCTL, DEVCTL, EPIND and VEND0. The
      * provider writes that word only to clear PCTL bit 6 (SoftConn); the
      * write callback must store the PCTL byte alone, as the pinned sources do. */

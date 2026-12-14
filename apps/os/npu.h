@@ -107,9 +107,12 @@ int ss_npu_queue_svc(void);
 void os_npu_irq(void);
 int os_npu_irq_bind(struct npu_runtime *);
 int os_npu_irq_restart(void *); /* the interrupt's restart callback (platform/a733/npu_irq.c), for npu_runtime_restart_enable */
+/* Who sets the NPU's terminal STOP, for the fault record at its cutoff (SUNSTONE_CRUMB_NPU_STOP_CUTOFF). */
+enum os_npu_stop_issuer { OS_NPU_STOP_UNKNOWN, OS_NPU_STOP_QUEUES, OS_NPU_STOP_STALE, OS_NPU_STOP_STARTUP,
+    OS_NPU_STOP_THERMAL_CANCEL, OS_NPU_STOP_THERMAL_CRITICAL, OS_NPU_STOP_THERMAL_LEVEL, OS_NPU_STOP_THERMAL_EXPIRED };
 /* Existing OS thermal owner only. Freshness is the minimum of all five
- * channel timestamps+1s. STOP is terminal; its first deadline is immutable. */
-void os_npu_thermal(int allow,int stop,uint64_t until,uint64_t now);
+ * channel timestamps+1s. STOP is terminal; its first deadline is immutable. ISSUER names a STOP's source. */
+void os_npu_thermal(int allow,int stop,uint64_t until,uint64_t now,enum os_npu_stop_issuer issuer);
 /* SUBMIT output fill: the word of NPU_CONVOLUTION_OUTPUT_POISON
  * (include/npu_convolution.h), little-endian and repeated from each output
  * tensor's first byte. The client writes it before SUBMIT; the runtime cleans
