@@ -56,8 +56,12 @@ def verify(rows):
     for r in rows:
         if r['case'] in ('stall', 'silent'):
             assert r['expired'], r
-        if r['case'] == 'silent':
+        if r['case'] == 'silent' and not r['opened']:
+            # A core task that never reports: nothing is renewed, and the first expiry resets the board.
             assert r['expired'] == 4 * HZ and not r['reloads'], r
+        if r['case'] == 'silent' and r['opened']:
+            # An opened task that never reports goes stale from its open; the reset follows the refusal.
+            assert r['refused'] and r['expired'] - r['refused'] <= 4 * HZ + HZ // 50, r
         if r['case'] == 'healthy':
             assert not r['expired'] and not r['refused'] and r['reloads'] >= 28, r
     # The detail names the stalled or silent service: one plus its index.
@@ -81,7 +85,7 @@ def main():
     verify(rows)
     # Negative control: services.c without the pending-park word must fail the same checks.
     mutant = host_rtos.mutated(args.output, 'apps/os/services.c',
-                               'if(__atomic_load_n(&a733_fault_pending,__ATOMIC_RELAXED))return 0;', '(void)0;', 'services-no-pending.c')
+                               'if(__atomic_load_n(&a733_fault_pending,__ATOMIC_RELAXED))return refused(5);', '(void)0;', 'services-no-pending.c')
     try:
         verify(build_and_run(mutant, args.output, 'reset-latency-control', True, 100, args.compiler))
     except AssertionError:
