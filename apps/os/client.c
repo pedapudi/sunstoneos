@@ -88,9 +88,9 @@ size_t os_usb_port_report(void *out,size_t max)
 /* Found-state record (the USB diagnostic build only). The run that connects and the run that does not are compared word
  * by word. A, at the host task's start before the platform touches anything: the clock audit's register lists
  * (tools/prepare-board-bundles.py CCU_OFFSETS, R_CCU_OFFSETS below the crypt key, RTC_CLOCK_OFFSETS) and the power
- * controller's domain words. B, once the USB2 block is clocked and out of reset (platform phase PHY_SETUP, before its
- * writes), again at platform READY, and at the inventory: the USB2 PHY, the DWC_usb31 globals, the USB route and combo
- * PHY top words; the inventory adds the xHCI capability, operational and port registers. Each entry is an address and
+ * controller's domain words. B, the subsystem words (found_subsys) before BASELINE. C, after CLOCKS, after PHY_SETUP,
+ * at platform READY and at the inventory: the USB2 PHY, the DWC_usb31 globals, the subsystem and combo PHY top words;
+ * the inventory adds the xHCI capability, operational and port registers, read live. Each entry is an address and
  * its value; a stage starts with the marker 0xffffff00|stage and the counter in microseconds. */
 #include "a733_mmio.h"
 static const uint16_t found_ccu[]={
@@ -121,8 +121,8 @@ static const uint16_t found_rccu[]={
     0x18c, 0x19c, 0x1ac, 0x1b0, 0x1bc, 0x1c0, 0x1cc, 0x20c, 0x210, 0x21c, 0x22c, 0x250, 0x260, 0x290,
     0x294, 0x320, 0x324, 0x328, 0x338, 0x33c};
 static const uint16_t found_rtc[]={0x0, 0x4, 0x60, 0x160, 0x16c};
-static const uint16_t found_pck[]={0x0,0x4,0x8,0xc,0x10,0x170,0x174,0xc00,0xc04,0xc10};
-enum { FOUND_MAX=968 };
+static const uint16_t found_pck[]={0x0,0x4,0x8,0xc,0x10,0x20,0x170,0x174,0xc00,0xc04,0xc10};
+enum { FOUND_MAX=1400 };
 static struct { uint32_t address,value; } found[FOUND_MAX];
 static unsigned found_count,found_stages;
 static void found_word(uint32_t address)
@@ -143,6 +143,21 @@ static void found_clocks(void)
 }
 static void found_pair(uint32_t address,uint32_t value)
 {if(found_count<FOUND_MAX){found[found_count].address=address;found[found_count].value=value;++found_count;}}
+/* The USB subsystem's top words, readable once SERDES has opened its bus (platform phase BASELINE onward): the route
+ * and its debug control, the U2-only PIPE clock and RXD maps, the USB2 clock and reset words, the R_CCU power gates
+ * (0x07010250: bit 3 vdd-sys2usb, bit 8 vdd-usb2cpus) and the power controller's DE, GPU and USB domains (policy,
+ * status, PWCR). */
+static void found_subsys(void)
+{
+    for(uint32_t a=0;a<0x20;a+=4)found_word(UINT32_C(0x06c00000)+a);
+    found_word(UINT32_C(0x06c000f0));found_word(UINT32_C(0x06c06100));found_word(UINT32_C(0x06c06104));
+    static const uint16_t ccu[]={0x1348,0x1350,0x1354,0x135c,0x1360,0x1364};
+    for(unsigned i=0;i<sizeof(ccu)/sizeof(ccu[0]);++i)found_word(UINT32_C(0x02002000)+ccu[i]);
+    found_word(UINT32_C(0x07010250));
+    static const uint8_t domains[]={1,5,6,7,8};
+    for(unsigned i=0;i<sizeof(domains);++i){const uint32_t b=UINT32_C(0x07060000)+UINT32_C(0x1000)*domains[i];
+        found_word(b);found_word(b+8);found_word(b+0x20);}
+}
 static void found_usb(unsigned stage,int xhci)
 {
     if(stage==1){
@@ -157,7 +172,7 @@ static void found_usb(unsigned stage,int xhci)
     found_word(UINT32_C(0x06b000f8));
     for(uint32_t a=0xc100;a<0xc200;a+=4)found_word(UINT32_C(0x06a00000)+a);
     found_word(UINT32_C(0x06a0c200));found_word(UINT32_C(0x06a0c2c0));found_word(UINT32_C(0x06a0c630));found_word(UINT32_C(0x06a0d024));
-    for(uint32_t a=0;a<0x20;a+=4)found_word(UINT32_C(0x06c00000)+a);
+    found_subsys();
     for(uint32_t a=0;a<0x20;a+=4)found_word(UINT32_C(0x06c01000)+a);
     if(xhci){for(uint32_t a=0;a<0x80;a+=4)found_word(UINT32_C(0x06a00000)+a);
         for(uint32_t a=0x420;a<0x460;a+=4)found_word(UINT32_C(0x06a00000)+a);}
@@ -647,8 +662,12 @@ void board_host_task(void *unused)
         if(!board_live(NULL)){why=1;break;}
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
         usb_inventory_snapshot();
-        /* Platform phases PHY_SETUP (10) and READY (13) of a733_usb2_platform.c: the block is clocked and out of reset. */
+        /* Platform phases of a733_usb2_platform.c: 8, BASELINE not yet run (stage 5, the subsystem words only: the
+         * controller and PHY are not yet clocked); 10, after CLOCKS (stage 1); 11, after PHY_SETUP (stage 6); 13, READY
+         * after GLOBAL (stage 2). */
+        if(board.host.platform.phase==8u&&!(found_stages&32u)){found_mark(5);found_subsys();}
         if(board.host.platform.phase==10u&&!(found_stages&2u))found_usb(1,0);
+        if(board.host.platform.phase==11u&&!(found_stages&64u))found_usb(6,0);
         if(board.host.platform.phase==13u&&!(found_stages&4u))found_usb(2,0);
 #endif
         int ready=board_host_irq_before();if(ready<0){why=2;break;}
