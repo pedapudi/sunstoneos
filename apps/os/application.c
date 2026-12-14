@@ -565,6 +565,11 @@ static void main_entry(void *unused)
     if(!board_service_deadline_register(OS_TASK_APPLICATION))ss_fail(0x756);
     int live;
     while(!(live=application_entry_ready())){
+        /* A stop before entry ends the application with no result: it never ran, and the stop's WORK step
+         * (application_quiesce_step) waits for its end, which only a finish gives. The finish retires the services
+         * the session opened, as at any other end. Without this the step expires at the window and the stop becomes a
+         * fault (0x769 at this loop; run 1797222105737298800-c260bb20, usb-storage granted with no device attached). */
+        if(os_stop_requested())ss_finish(NULL,0);
         ss_progress();
         if(application_wait_until_unless(OS_NO_DEADLINE_US,SS_STACK_BIND(app_wait_unless,live_changed))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);
     }

@@ -34,8 +34,11 @@ void usb0_hold_main(void)
         if (ss_host_recv(&request, STEP_US) == 1) {
             const struct ss_host_reply reply = {.version = 1, .state = 1};
             if (ss_host_send(&reply) != 1) ss_fail(3);
+            /* A hang, not a sleep: a wait would register a certified blocked wait, which the supervisor accepts as
+             * healthy until the session's end, and a session with no end has none (apps/os/services.c). Spinning
+             * without a wait or a report lets the application's window lapse, so renewal stops. */
             if (request.op == USB0_HOLD_STALL)
-                for (;;) ss_wait_until(a733_counter_time_us(ss_counter_ticks()) + STEP_US);
+                for (;;) __asm__ volatile("yield" ::: "memory");
         }
     }
     const struct usb0_hold_result result = {0x44483055u,
