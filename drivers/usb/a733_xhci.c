@@ -446,8 +446,9 @@ static int childless(const struct a733_xhci *x,unsigned j)
 }
 /* Publish payload before the cycle bit. The last entry is an owned Link TRB.
  * A ring holds one outstanding TD, or the admitted depth of one-TRB
- * isochronous TDs, so a slot is reused only after its completion. */
-static int ring(struct a733_xhci *x,struct a733_xhci_trb *trbs,uint64_t pa,unsigned entries,unsigned *index,unsigned *cycle,
+ * isochronous TDs, so a slot is reused only after its completion. The caller
+ * orders the cycle bit before its doorbell (ring() does it for one TRB). */
+static int ring_queue(struct a733_xhci *x,struct a733_xhci_trb *trbs,uint64_t pa,unsigned entries,unsigned *index,unsigned *cycle,
     uint64_t parameter,uint32_t status,uint32_t control,uint64_t *published)
 {
     unsigned at=*index,c=*cycle;struct a733_xhci_trb *t=&trbs[at];
@@ -460,8 +461,11 @@ static int ring(struct a733_xhci *x,struct a733_xhci_trb *trbs,uint64_t pa,unsig
     if(!barrier(x))return 0;t->control=control|c;
     *published=pa+at*16;
     if(at==entries-2){*index=0;*cycle=c^1u;}else *index=at+1;
-    return barrier(x);
+    return 1;
 }
+static int ring(struct a733_xhci *x,struct a733_xhci_trb *trbs,uint64_t pa,unsigned entries,unsigned *index,unsigned *cycle,
+    uint64_t parameter,uint32_t status,uint32_t control,uint64_t *published)
+{return ring_queue(x,trbs,pa,entries,index,cycle,parameter,status,control,published)&&barrier(x);}
 static int command(struct a733_xhci *x,struct a733_xhci_device *d,unsigned kind,uint32_t flags)
 {
     if(x->command_kind)return 0;
@@ -662,12 +666,13 @@ static int isoch_refill(struct a733_xhci *x,struct a733_xhci_device *d,struct a7
             if(s->count+1==s->depth||next<A733_XHCI_ISOCH_BUFFERS)bei=BEI;
         }
         s->owner[buffer]=(unsigned)(d-x->devices)*A733_XHCI_ENDPOINTS+(unsigned)(e-d->endpoints)+1;
-        if(!ring(x,e->ring,e->ring_pa,e->ring_trbs,&e->index,&e->cycle,(SUNSTONE_USB_HOST_GENERIC?x->extent.physical+ISOCH_BASE:e->bounce_pa)+buffer*A733_XHCI_ISOCH_PACKET,e->packet*(e->burst+1),
+        if(!ring_queue(x,e->ring,e->ring_pa,e->ring_trbs,&e->index,&e->cycle,(SUNSTONE_USB_HOST_GENERIC?x->extent.physical+ISOCH_BASE:e->bounce_pa)+buffer*A733_XHCI_ISOCH_PACKET,e->packet*(e->burst+1),
            TYPE(5)|IOC|BIT(2)|BIT(31)|(e->burst<<16)|bei,&s->td[i].trb))return 0;
         s->td[i].state=1;s->td[i].bytes=0;++s->count;
     }
+    /* One barrier for the batch orders every queued cycle bit before the doorbell. */
     e->pending=s->count>s->done?6:0;
-    return !e->pending||wr(x,x->doorbell+d->slot*4,e->number);
+    return !e->pending||(barrier(x)&&wr(x,x->doorbell+d->slot*4,e->number));
 }
 /* Refill the open isochronous ring when the class has taken TDs from it: -1 on failure, 1 when TDs were queued. */
 static int isoch_top_up(struct a733_xhci *x)
@@ -680,10 +685,11 @@ static int isoch_top_up(struct a733_xhci *x)
     return !isoch_refill(x,d,e)?-1:x->isoch.count>before;
 }
 /* Whether the next event is a completion on the open isochronous endpoint (Transfer Event TRB, xHCI 1.2 section
- * 6.4.2.1: slot ID in bits 31:24 of the control word, endpoint ID in bits 20:16). */
+ * 6.4.2.1: slot ID in bits 31:24 of the control word, endpoint ID in bits 20:16). Only a hint for the drain loops:
+ * event_step reads the event again after its own barrier and decides from that, so no barrier here. */
 static int isoch_next(struct a733_xhci *x)
 {
-    if(!x->isoch.requested||!barrier(x))return 0;
+    if(!x->isoch.requested)return 0;
     const uint32_t control=x->events[x->event_index].control;
     const struct a733_xhci_device *d=&x->devices[x->isoch.device-1];
     return (control&1)==x->event_cycle&&((control>>10)&63)==32&&(control>>24)==d->slot&&
