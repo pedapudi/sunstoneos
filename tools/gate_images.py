@@ -251,14 +251,14 @@ IMAGES = {
         '-DSUNSTONE_A733_OS=OFF',
         '-DSUNSTONE_A733_ADC=ON', '-DSUNSTONE_A733_MONITOR=ON',
         '-DSUNSTONE_A733_PCIE=ON', '-DSUNSTONE_A733_PCIE_NVME=ON', '-DSUNSTONE_A733_PCIE_TEST=ON',
-        '-DSUNSTONE_A733_PWM=ON', '-DSUNSTONE_A733_RTC=ON', '-DSUNSTONE_A733_SPI=ON', '-DSUNSTONE_A733_THERMAL=ON',
+        '-DSUNSTONE_A733_PWM=ON', '-DSUNSTONE_A733_SPI=ON', '-DSUNSTONE_A733_THERMAL=ON',
         '-DSUNSTONE_BLUETOOTH_APPLICATION=ON',
     ], 'target': [
         'a733-smp-cached-diagnostic', 'a733-smp-observe', 'a733-smp-supervised', 'sunstone-a733-smp-cached-devices',
         'sunstone-a733-storage-maintenance', 'sunstone-a733-board', 'sunstone-a733-camera', 'sunstone-a733-gpu-render',
         'sunstone-a733-hdmi', 'sunstone-a733-adc', 'sunstone-a733-bluetooth',
         'sunstone-a733-monitor', 'sunstone-a733-pcie', 'sunstone-a733-pcie-nvme',
-        'sunstone-a733-pcie-test', 'sunstone-a733-pwm', 'sunstone-a733-rtc', 'sunstone-a733-spi', 'sunstone-a733-thermal',
+        'sunstone-a733-pcie-test', 'sunstone-a733-pwm', 'sunstone-a733-spi', 'sunstone-a733-thermal',
     ], 'elf': 'a733-smp-cached-diagnostic.elf'},
     # the image that links the services a core option selects: the invalidation task, whose deadline owners
     # checks/deadline-owners.py derives with the other OS images'. It is built and read, never run.

@@ -1565,15 +1565,15 @@ reads back the alarm registers, re-reads the calendar and calls `fail()` if
 the target has already been reached
 ([a733_rtc.c:114](../../drivers/rtc/a733_rtc.c#L114)), before writing the
 enable. Nothing is uncertain at that point. Both callers treat any 0 as
-retention ([service.c:229](../../apps/rtc/service.c#L229),
-[native.c:65](../../apps/rtc/native.c#L65)).
+retention (service.c:229,
+native.c:65).
 
 **Failure scenario.** The RTC service is a finite diagnostic; with
 `alarm_seconds=1` a run occasionally ends with a spurious RETAINED outcome.
 
 **Fix.** Require `delay >= 2` in admission
-([apps/rtc/admission.c:16](../../apps/rtc/admission.c#L16)) and the driver,
-and update [docs/rtc-application.md](../rtc-application.md). A distinct
+(apps/rtc/admission.c:16) and the driver,
+and update docs/rtc-application.md. A distinct
 refusal code with a verified register restore also works but adds steps that
 can fail.
 

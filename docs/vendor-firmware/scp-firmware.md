@@ -419,7 +419,7 @@ sends a message to the firmware.
 | AXP8191 access over S_TWI0 | [pmic-runtime.md](../pmic-runtime.md), [a733_pmic.c](../../drivers/power/a733_pmic.c) |
 | CPU PLL changes (the firmware changes them only for suspend) | [cpu-clock.md](../cpu-clock.md), [a733_cpu_clock.c](../../drivers/clock/a733_cpu_clock.c) |
 | Idle | [cpu-power.md](../cpu-power.md): cores wait in WFI; SunstoneOS has no system suspend |
-| RTC alarm | [rtc-application.md](../rtc-application.md): read and a non-waking alarm |
+| RTC alarm | [RTC design](../designs/rtc-rc-alarm.md): read and a non-waking alarm |
 | Watchdog | [watchdog.md](../watchdog.md): SunstoneOS uses `WDT0` at `0x02050000`; the firmware's S_WDG setup has no effect |
 
 ### SunstoneOS must avoid these conflicts if the firmware ever runs

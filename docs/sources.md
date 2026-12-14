@@ -84,7 +84,7 @@ Trusted Firmware-A GIC-600 redistributor power protocol. The
 `cpu-continue-gic600-power` entry in `sources.lock.json` pins the reference source.
 Repository source executes the bounded sequence; it adds no runtime firmware
 blob. Physical operation remains unqualified.
-The [native RTC application](rtc-application.md) adapts the pinned board kernel's
+The RTC driver (`drivers/rtc/a733_rtc.c`) adapts the pinned board kernel's
 GPL-2.0-or-later SoC RTC calendar and alarm operations, with crystal-control
 sequences from the pinned RTC clock driver. Its
 [source manifest](../apps/rtc/sources.json) records the exact driver, clock and

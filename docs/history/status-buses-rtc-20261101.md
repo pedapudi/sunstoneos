@@ -99,8 +99,8 @@ absolute time, calibration and wake remain unqualified. Calendar retention
 across applicable power modes remains unqualified. Returning RTC
 images need current watchdog/breadcrumb/runner integration. SNTP is not composed
 with RTC. Autonomous cold-boot expiry and broader reset recovery remain separate
-unqualified requirements. See [RTC](../rtc-application.md),
-[alarm qualification](../../apps/rtc/qualification.md) and [watchdog](../watchdog.md).
+unqualified requirements. See RTC,
+[alarm qualification](../rtc-alarm-ownership.md) and [watchdog](../watchdog.md).
 
 ## Remaining functions
 

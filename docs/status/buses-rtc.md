@@ -25,7 +25,6 @@ These results do not qualify every exposed bus or reset scenario.
 | Header PWM0 channels 0 to 4 on the same pads: output | qualified at register level; the pad's period and duty not independently measured | exact ticks for eight waveforms from 10 µs to 40 ms; the channel captured a 30.001875 ms low interval | [design](../designs/header-gpio-pwm.md) |
 | PWM (fan, LED) and GPADC0-3 | host-tested | LRADC electrically blocked | [PWM](../pwm.md), [ADC](../adc-application.md) |
 | RTC RC-mode progression | qualified on the board | 1 s in about 1.1 s | `buses-rtc-rtc-rc-progression` |
-| RTC calendar, crystal initialization, non-waking alarms | host-tested | | [RTC](../rtc-application.md) |
 | RTC crystal selection at open, calendar set, alarm and retention | qualified on the board (read after the alarm unrun) | the OS selects the 32.768 kHz crystal when healthy; RTC second 0.99993 s of counter time (-72 ppm; RC was 1.19 s); alarm at target + 1 RTC s | [design](../designs/rtc-rc-alarm.md) |
 | POSIX wall clock synchronized over Wi-Fi | qualified with a declared peer | one UTC step and bounded slew | [Wall clock design](../designs/wall-clock.md), [board evidence](../evidence/buses-rtc.jsonl) |
 | Watchdog expiry, retained breadcrumbs, FEL recovery | qualified on the board | | `buses-rtc-watchdog-fel-return`; [watchdog](../watchdog.md) |
@@ -87,7 +86,7 @@ of RTC progression in about 1.1 seconds (record `buses-rtc-rtc-rc-progression` i
 fault breadcrumbs and FEL recovery have evidence in the record
 `buses-rtc-watchdog-fel-return` of the same file.
 
-Calendar setting, cold crystal initialization, non-waking alarms and a serialized two-client service are implemented. Returning RTC images need the current watchdog, breadcrumb and runner integration. See [RTC](../rtc-application.md), [alarm qualification](../../apps/rtc/qualification.md) and [watchdog](../watchdog.md).
+The OS RTC service (`apps/os/rtc.c`) owns the calendar and one alarm ([design](../designs/rtc-rc-alarm.md)). See [alarm ownership](../rtc-alarm-ownership.md) and [watchdog](../watchdog.md).
 
 The POSIX wall clock uses system counter time and a UTC correction from the
 network task. A board run with a declared peer verified the initial UTC step,

@@ -49,7 +49,7 @@ option(SUNSTONE_A733_STORAGE_READ "Supervised read-only SD0 application" OFF)
 # before the board target is created; a profile that switched it on itself
 # would also leave it on in the cache after the profile was disabled.
 foreach(profile SUNSTONE_A733_PWM SUNSTONE_A733_STORAGE_READ SUNSTONE_A733_CRYPTO
-    SUNSTONE_A733_THERMAL SUNSTONE_A733_RTC SUNSTONE_A733_PCIE SUNSTONE_A733_PCIE_TEST
+    SUNSTONE_A733_THERMAL SUNSTONE_A733_PCIE SUNSTONE_A733_PCIE_TEST
     SUNSTONE_A733_SPI SUNSTONE_A733_ADC SUNSTONE_A733_MONITOR SUNSTONE_A733_DEINTERLACE
     SUNSTONE_JPEG_FIXTURE SUNSTONE_BLUETOOTH_APPLICATION
     )
@@ -266,11 +266,6 @@ endif()
 option(SUNSTONE_A733_THERMAL "Build supervised native thermal monitoring" OFF)
 if(SUNSTONE_A733_THERMAL)
  include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-thermal.cmake")
-endif()
-
-option(SUNSTONE_A733_RTC "Build supervised native RTC read/alarm diagnostic" OFF)
-if(SUNSTONE_A733_RTC)
- include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-rtc.cmake")
 endif()
 
 option(SUNSTONE_A733_PCIE "Build supervised native PCIe direct-endpoint observation" OFF)

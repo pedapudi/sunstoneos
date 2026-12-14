@@ -804,7 +804,7 @@ to the stated scope:
   match integration under `rtc-source-returning-20261018/` and
   `rtc-alarm-returning-20261018/`; physical source switching and alarms remain
   untested.
-  **Implemented** [native RTC operations](rtc-application.md)
+  **Implemented** native RTC operations
   include coherent reads, non-waking alarms, cold-start crystal/calendar
   initialization and reusable calendar setting. One owner serializes two registered
   native clients through a static FreeRTOS queue. Reads can proceed during an
@@ -834,7 +834,7 @@ to the stated scope:
   duplicate notifications after acknowledgment, completion or failure before
   invoking callbacks. A separate review, sanitizer checks across 171 callback
   failures, preserved alarm/calendar checks and linked alarm cases pass.
-  [The driver contract](../apps/rtc/qualification.md) records the scope; evidence
+  [The driver contract](rtc-alarm-ownership.md) records the scope; evidence
   is under `build/buses-rtc-1031/` in the local cache. The rebuilt returning RTC
   images need host-armed WDT0, retained breadcrumbs and current runner support
   before physical use. Alarm IRQ, crystal, wakeup and retention remain open.

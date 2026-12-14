@@ -14,7 +14,7 @@ The pinned vendor handler in `rtc-sunxi.c:sunxi_rtc_alarm0_isr` reads alarm
 status, acknowledges a pending alarm and reports it to Linux. Its lifetime
 depends on Linux interrupt registration. The FreeRTOS adapter additionally
 checks its finite operation's lifetime before accessing those registers.
-[The source record](sources.json) pins the GPL reference and its hash.
+[The source record](../apps/rtc/sources.json) pins the GPL reference and its hash.
 The source remains a development reference; the adapted driver runs on the CPU.
 
 Run the focused host check with the project virtual environment:
@@ -28,10 +28,7 @@ The check executes the production driver with address and undefined-behavior
 sanitizers. It tests stale notifications after firing and cancellation, duplicate
 notifications before finish, and failures at every callback in arm, IRQ and
 finish. A refused notification must leave the callback count, alarm enable,
-IRQ enable and pending event unchanged. The existing alarm and calendar checks
-cover preserved behavior. The driver also compiles for freestanding AArch64.
+IRQ enable and pending event unchanged. The driver also compiles for freestanding AArch64.
 
-These checks model register effects and monotonic time. Physical IRQ delivery,
-oscillator accuracy, wakeup and retention remain unqualified. The returning RTC
-images require the coordinator's current watchdog and launch admission before
-they can supply physical evidence.
+These checks model register effects and monotonic time. The OS RTC service
+(`apps/os/rtc.c`) runs this driver on the board ([RTC design](designs/rtc-rc-alarm.md)).
