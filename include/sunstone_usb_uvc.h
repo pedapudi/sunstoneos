@@ -91,6 +91,11 @@ struct sunstone_uvc_negotiation {
   size_t length;
   uint32_t maximum, payload;
 };
+/* The catalog mode an application's request names: format 0 any (else SUNSTONE_UVC_MJPEG or SUNSTONE_UVC_YUYV), width
+ * and height both 0 for the largest picture, else that exact size. Among the matches the shortest default frame
+ * interval wins (the rate the negotiation asks for), then the earlier mode. The index, or -1 when none matches. */
+int sunstone_uvc_choose(const struct sunstone_uvc_catalog *, unsigned format,
+                        unsigned width, unsigned height);
 int sunstone_uvc_negotiate_begin(struct sunstone_uvc_negotiation *,
                                  const struct sunstone_uvc_catalog *,
                                  const struct sunstone_uvc_mode *);

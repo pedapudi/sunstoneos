@@ -126,6 +126,46 @@ int ss_usb_camera_open(unsigned frames)
     atomic_store_explicit(&camera_slots,frames,memory_order_release);
     wake();return 1;
 }
+/* The application's mode request: bit 63 set, the format in bits 47:32, width 31:16, height 15:0. Taken before the
+ * camera opens (the host owner reads it when it starts the stream); the same request again is accepted later. */
+static atomic_ullong camera_request;
+/* The camera catalog under a sequence count: odd while the host owner writes it. */
+static struct {atomic_uint count;struct ss_usb_camera_catalog value;} catalog;
+int ss_usb_camera_request(uint32_t format,uint32_t width,uint32_t height)
+{
+    if((format&&format!=SS_USB_FRAME_MJPEG&&format!=SS_USB_FRAME_YUYV)||!width!=!height||width>65535||height>65535||
+       !allowed())return -1;
+    const unsigned long long value=1ull<<63|(unsigned long long)format<<32|width<<16|height;
+    if(!atomic_load_explicit(&camera_opening,memory_order_acquire)&&!os_usb_service_camera_depth()){
+        atomic_store_explicit(&camera_request,value,memory_order_release);return 1;
+    }
+    return atomic_load_explicit(&camera_request,memory_order_acquire)==value?1:-1;
+}
+int os_usb_service_camera_request(uint32_t *format,uint32_t *width,uint32_t *height)
+{
+    const unsigned long long v=atomic_load_explicit(&camera_request,memory_order_acquire);
+    if(!(v>>63))return 0;
+    *format=(uint32_t)(v>>32&0xffff);*width=(uint32_t)(v>>16&0xffff);*height=(uint32_t)(v&0xffff);return 1;
+}
+void os_usb_service_camera_catalog(const struct ss_usb_camera_catalog *v)
+{
+    atomic_fetch_add_explicit(&catalog.count,1,memory_order_acq_rel);
+    atomic_thread_fence(memory_order_release);
+    if(v)catalog.value=*v;else memset(&catalog.value,0,sizeof(catalog.value));
+    atomic_fetch_add_explicit(&catalog.count,1,memory_order_release);
+}
+int ss_usb_camera_catalog(struct ss_usb_camera_catalog *out)
+{
+    if(!out)return -1;
+    (void)allowed();
+    /* No spin, as ss_usb_serial_identity: an overlapping read returns 0 and the caller asks again. */
+    const unsigned before=atomic_load_explicit(&catalog.count,memory_order_acquire);
+    if(before&1u)return 0;
+    if(!catalog.value.modes)return atomic_load_explicit(&connected,memory_order_acquire)&OS_USB_CAMERA?0:absent(OS_USB_CAMERA);
+    memcpy(out,&catalog.value,sizeof(*out));
+    atomic_thread_fence(memory_order_acquire);
+    return atomic_load_explicit(&catalog.count,memory_order_relaxed)==before?1:0;
+}
 static int camera_consumer_ready(void)
 {return os_usb_service_camera_depth()||ss_usb_camera_open(1)==1;}
 static int serial_consumer_ready(void){return 1;}

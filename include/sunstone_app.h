@@ -518,6 +518,33 @@ struct ss_usb_camera_frame {
  * driver. Returns 1 on admission or -1 on refusal. The first acquire opens
  * one frame for callers that do not declare a depth. */
 int ss_usb_camera_open(unsigned frames);
+/* Ask for a camera mode before the first ss_usb_camera_open or acquire: format 0 any, else SS_USB_FRAME_*; width and
+ * height both 0 for the camera's largest picture, else that exact size. The OS picks from the camera's own catalog
+ * (the shortest default frame interval among equal matches) and negotiates it. Without a request it prefers 640x480
+ * YUYV. 1 accepted, -1 refused (bad arguments, or a different request after the stream started). */
+int ss_usb_camera_request(uint32_t format, uint32_t width, uint32_t height);
+enum { SS_USB_CAMERA_MODES = 64, SS_USB_CAMERA_INTERVALS = 57 };
+/* One mode of the camera's catalog, from its MJPEG and uncompressed YUY2 frame descriptors (other formats are not
+ * listed). max_frame is the descriptor's dwMaxVideoFrameBufferSize, default_interval its dwDefaultFrameInterval; frame
+ * intervals are in 100 ns units: interval_count discrete values, or none and a continuous range minimum to maximum by
+ * step. */
+struct ss_usb_camera_mode {
+    uint32_t format, width, height, max_frame, default_interval;
+    uint32_t interval_count, minimum, maximum, step;
+    uint32_t interval[SS_USB_CAMERA_INTERVALS];
+};
+/* The attached camera's catalog and the stream's negotiation. selected is the negotiated mode's index plus one (0
+ * before a negotiation); interval, max_video_frame and max_payload are the committed dwFrameInterval,
+ * dwMaxVideoFrameSize and dwMaxPayloadTransferSize; refused is 1 when the request named no catalog mode or its
+ * negotiated frames do not fit the host's retained isochronous pages, in which case nothing streams and acquire
+ * answers -1. */
+struct ss_usb_camera_catalog {
+    uint32_t modes, selected, refused, interval, max_video_frame, max_payload;
+    struct ss_usb_camera_mode mode[SS_USB_CAMERA_MODES];
+};
+/* Copy the catalog: 1 copied, 0 not yet known (or the copy overlapped an update: ask again), SS_USB_NO_DEVICE before a
+ * camera attaches, -1 refused. */
+int ss_usb_camera_catalog(struct ss_usb_camera_catalog *catalog);
 int ss_usb_camera_acquire(struct ss_usb_camera_frame *frame);
 int ss_usb_camera_release(uint64_t token);
 /* Create a task of the application: it runs in the application's address space, from its first instruction, whichever

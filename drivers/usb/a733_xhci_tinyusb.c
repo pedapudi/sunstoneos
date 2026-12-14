@@ -40,6 +40,8 @@ static struct {
     struct sunstone_uvc stream;
     struct sunstone_uvc_negotiation negotiation;
     unsigned address,interface,ready,starting,active,failed,bulk_bytes,bulk_requested,dropped,control_pending,preferred_format;
+    /* An application's mode request (a733_usb2_camera_request), and a negotiated mode the retained pages cannot hold. */
+    unsigned requested,request_format,request_width,request_height,refused;
     uint64_t generation,bulk_token;
     uint8_t *bulk_buffer;
     struct sunstone_uvc_frame *frames;
@@ -836,7 +838,7 @@ static int control_response(const struct a733_xhci_notice *e)
                         if(camera.active||camera.starting||camera.bulk_token||camera.control_pending)return 0;
                         for(unsigned i=0;i<camera.stream.frames;++i)if(camera.stream.frame[i].state==2)return 0;
                     }
-                    camera.failed=camera.bulk_bytes=0;
+                    camera.failed=camera.refused=camera.bulk_bytes=0;
                     if(sunstone_uvc_descriptors(&camera.catalog,p,bytes)!=0)return 0;
                     camera.address=e->address;
                 }
@@ -1776,7 +1778,8 @@ static int camera_depth_fits(const struct sunstone_uvc_negotiation *n,unsigned f
         (uint64_t)n->mode.width*n->mode.height*2:n->maximum;
     if(!payload||!bytes||bytes>n->maximum)return 0;
     const uint64_t pages=(bytes+payload-1)/payload;
-    if(pages>(A733_XHCI_ISOCH_BUFFERS-1u)/frames)return 0;
+    /* Each payload is one slice of the assembled frame (sunstone_uvc), so a frame also takes at most SUNSTONE_UVC_SLICES. */
+    if(pages>(A733_XHCI_ISOCH_BUFFERS-1u)/frames||pages>SUNSTONE_UVC_SLICES)return 0;
     unsigned depth=(unsigned)pages;
     const unsigned available=A733_XHCI_ISOCH_BUFFERS-(unsigned)pages*frames;
     if(depth>available)depth=available;
@@ -1794,7 +1797,7 @@ static void camera_control_done(void *context,unsigned result,size_t actual)
     if(next){
         if(camera.negotiation.phase==3){ /* GET_CUR PROBE is complete. */
             if(!camera_depth_fits(&camera.negotiation,camera.frame_count,&camera.isoch_depth)){
-                camera.failed=1;camera.starting=0;return;
+                camera.refused=1;camera.failed=1;camera.starting=0;return;
             }
             if(!camera.frames)camera.frames=usb_host_zalloc((size_t)camera.frame_count*sizeof(*camera.frames));
             if(!camera.frames){camera.failed=1;camera.starting=0;return;}
@@ -1830,6 +1833,18 @@ int a733_usb2_camera_select_format(struct a733_usb2_native *n,unsigned format)
     if(camera.active||camera.starting)return camera.preferred_format==format;
     camera.preferred_format=format;return 1;
 }
+int a733_usb2_camera_request(struct a733_usb2_native *n,unsigned format,unsigned width,unsigned height)
+{
+    if(n!=host||!owner()||!n->generic_host||(format&&format!=SUNSTONE_UVC_MJPEG&&format!=SUNSTONE_UVC_YUYV)||
+       !width!=!height||width>65535||height>65535)return 0;
+    if(camera.active||camera.starting)return camera.requested&&camera.request_format==format&&
+        camera.request_width==width&&camera.request_height==height;
+    camera.requested=1;camera.request_format=format;camera.request_width=width;camera.request_height=height;return 1;
+}
+const struct sunstone_uvc_catalog *a733_usb2_camera_catalog(struct a733_usb2_native *n)
+{return n==host&&owner()&&camera.ready?&camera.catalog:NULL;}
+const struct sunstone_uvc_negotiation *a733_usb2_camera_negotiation(struct a733_usb2_native *n)
+{return n==host&&owner()&&(camera.active||(camera.refused&&camera.negotiation.maximum))?&camera.negotiation:NULL;}
 int a733_usb2_camera_start_depth(struct a733_usb2_native *n,unsigned retained)
 {
     if(n!=host||!owner()||!n->generic_host||camera.failed||!retained||
@@ -1842,10 +1857,16 @@ int a733_usb2_camera_start_depth(struct a733_usb2_native *n,unsigned retained)
     if(camera.generation==UINT64_MAX)return -1;
     ++camera.generation;
     unsigned preferred=camera.preferred_format?camera.preferred_format:SUNSTONE_UVC_YUYV,selected=UINT32_MAX;
+    if(camera.requested){
+        const int chosen=sunstone_uvc_choose(&camera.catalog,camera.request_format,camera.request_width,camera.request_height);
+        if(chosen<0){camera.refused=1;camera.failed=1;return -1;}
+        selected=(unsigned)chosen;
+    }else{
     for(unsigned i=0;i<camera.catalog.modes;++i)if(camera.catalog.mode[i].format==preferred){selected=i;break;}
     for(unsigned i=0;i<camera.catalog.modes;++i)if(camera.catalog.mode[i].format==preferred&&
        camera.catalog.mode[i].width==640&&camera.catalog.mode[i].height==480){selected=i;break;}
     if(selected==UINT32_MAX){if(camera.preferred_format)return -1;selected=0;}
+    }
     if(sunstone_uvc_negotiate_begin(&camera.negotiation,&camera.catalog,&camera.catalog.mode[selected])!=1)return -1;
     camera.frame_count=count;
     camera.starting=1;camera.control_pending=1;
@@ -1861,6 +1882,7 @@ const struct sunstone_uvc_mode *a733_usb2_camera_mode(struct a733_usb2_native *n
 unsigned a733_usb2_camera_stage(struct a733_usb2_native *n)
 {
     if(n!=host)return 0;
+    if(camera.refused)return 8;
     if(camera.failed)return camera.active?7:6;
     return camera.active?(camera.stream.sequence?5:4):camera.starting?3:camera.ready?2:camera.address?1:0;
 }
@@ -1943,6 +1965,9 @@ int a733_usb2_camera_start(struct a733_usb2_native *n){(void)n;return -1;}
 int a733_usb2_camera_start_depth(struct a733_usb2_native *n,unsigned retained)
 {(void)n;(void)retained;return -1;}
 int a733_usb2_camera_select_format(struct a733_usb2_native *n,unsigned format){(void)n;(void)format;return 0;}
+int a733_usb2_camera_request(struct a733_usb2_native *n,unsigned f,unsigned w,unsigned h){(void)n;(void)f;(void)w;(void)h;return 0;}
+const struct sunstone_uvc_catalog *a733_usb2_camera_catalog(struct a733_usb2_native *n){(void)n;return NULL;}
+const struct sunstone_uvc_negotiation *a733_usb2_camera_negotiation(struct a733_usb2_native *n){(void)n;return NULL;}
 const struct sunstone_uvc_mode *a733_usb2_camera_mode(struct a733_usb2_native *n){(void)n;return NULL;}
 unsigned a733_usb2_camera_stage(struct a733_usb2_native *n){(void)n;return 0;}
 const struct sunstone_uvc_frame *a733_usb2_camera_acquire(struct a733_usb2_native *n){(void)n;return NULL;}

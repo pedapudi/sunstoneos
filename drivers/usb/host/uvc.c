@@ -359,6 +359,27 @@ static void async_setup(struct sunstone_uvc_negotiation *n, uint8_t request,
                       (uint8_t)(n->length >> 8)};
   memcpy(n->setup, setup, 8);
 }
+int sunstone_uvc_choose(const struct sunstone_uvc_catalog *c, unsigned format,
+                        unsigned width, unsigned height) {
+  if (!c || (!width != !height) || c->modes > SUNSTONE_UVC_MODES)
+    return -1;
+  int best = -1;
+  for (unsigned i = 0; i < c->modes; i++) {
+    const struct sunstone_uvc_mode *m = &c->mode[i];
+    if ((format && m->format != format) ||
+        (width && (m->width != width || m->height != height)))
+      continue;
+    if (best >= 0) {
+      const struct sunstone_uvc_mode *b = &c->mode[best];
+      const uint64_t area = (uint64_t)m->width * m->height,
+                     best_area = (uint64_t)b->width * b->height;
+      if (area < best_area || (area == best_area && m->interval >= b->interval))
+        continue;
+    }
+    best = (int)i;
+  }
+  return best;
+}
 int sunstone_uvc_negotiate_begin(struct sunstone_uvc_negotiation *n,
                                  const struct sunstone_uvc_catalog *c,
                                  const struct sunstone_uvc_mode *m) {
