@@ -36,6 +36,8 @@ def modes(raw):
     """The header's mode lines: each listed mode, the chosen mode and the negotiated frame bound."""
     count, total, listed, max_bytes, format_fps, size = struct.unpack_from('<6Q', raw)
     lines = []
+    if listed >= 1 << 63:
+        return ['no modes listed: ss_usb_camera_modes answered %d' % (listed - (1 << 64))]
     for i in range(min(listed, MODES)):
         fmt, w, h, fps = struct.unpack_from('<4I', raw, HEADER + 16 * i)
         lines.append('mode %d: %s %dx%d up to %d fps' % (i + 1, NAMES.get(fmt, '?%d' % fmt), w, h, fps))
