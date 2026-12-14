@@ -59,7 +59,7 @@ static int storage_write(void *v,uintptr_t a,uint32_t value)
         accessible(s);return write32(&s->card,(uint32_t)(a-s->platform.base),value);
     }
     if(a==0x03400198||a==0x03400298||a==0x03400398) {
-        /* Disable, clear pending, clear active (GICD_ICENABLER6, ICPENDR6, ICACTIVER6): this controller's bit only. */
+        /* GICD_ICENABLER, ICPENDR, ICACTIVER: each clears the bit in its set register's model word. */
         assert(value==(s->platform.config.kind==SUNXI_MMC_SD?2u:s->platform.config.emmc_host==A733_MMC_EMMC_SDC3?16u:8u));
         *pmic_model_word(&s->power,a-0x80)&=~value;
     } else {

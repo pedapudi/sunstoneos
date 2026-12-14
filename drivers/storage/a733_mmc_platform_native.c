@@ -162,7 +162,7 @@ static int write32(void *cookie,uintptr_t a,uint32_t v)
         if(!uhs)return 0; /* The SDR104 read threshold; no other profile writes it. */
 #endif
     } else if(a==0x03400198||a==0x03400298||a==0x03400398) {
-        if(v!=A733_MMC_GIC_BIT(slot))return 0;   /* only this controller's interrupt */
+        if(v!=A733_MMC_GIC_BIT(slot))return 0;
     } else if(a==module||a==A733_MMC_BUS(slot)) {
         uint32_t mask=a==module?UINT32_C(0x87001f1f):UINT32_C(0x10001);
         BARRIER();

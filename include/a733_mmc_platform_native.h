@@ -57,7 +57,7 @@ static inline int a733_mmc_platform_native_address_selected(enum sunxi_mmc_kind 
         }
     }
     if(a==0x02000040||a==0x02000048||a==0x02000070||a==0x07090160)return !writing;
-    /* GICD_ICENABLER6, ICPENDR6, ICACTIVER6: the open disables its interrupt and clears what an earlier stage left. */
+    /* GICD_ICENABLER, ICPENDR and ICACTIVER of the controller's interrupt (the native adapter admits its bit only). */
     if(a==0x03400198||a==0x03400298||a==0x03400398)return 1;
     return !writing&&(a==0x03400000||a==0x03400118||a==0x03400218||a==0x03400318);
 }

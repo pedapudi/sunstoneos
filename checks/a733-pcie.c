@@ -16,7 +16,7 @@ static struct pmic_model model;
 static struct a733_pcie port;
 static struct { uintptr_t address; unsigned width; uint32_t value; } trace[2048];
 static unsigned trace_count,reg_retained,stall_phy,stall_atu,bad_caps,late_fault,raise_before_adopt,not_ready,phy_polls;
-static uint64_t phy_done,reset_rise;
+static uint64_t phy_done,reset_rise,perst_fall;
 /* Configured target speed and the speed a modeled directed change reaches. */
 static unsigned link_speed=1,negotiated=1,speed_pending,speed_stuck;
 static uint64_t speed_since;
@@ -75,6 +75,8 @@ static int pcie_gpu_init(struct a733_gpu_resource_manager *g,const struct a733_g
 static int pcie_pin_write(void *v,uintptr_t a,uint32_t value)
 {
     struct pmic_model *m=v;
+    /* When PD22 is driven low over a found high level (the acquire asserting PERST#). */
+    if(a==0x02000218&&(value&(1u<<22))&&(*pmic_model_word(m,0x02000210)&(1u<<22)))perst_fall=m->now;
     if(a==0x02000214||a==0x02000218) {
         uint32_t *data=pmic_model_word(m,0x02000210);
         if(a==0x02000214)*data|=value;else *data&=~value;
@@ -444,9 +446,12 @@ int main(int argc,char **argv)
     setup();*pmic_model_word(&model,0x20000000)=0x56780001;retained();
     references();
     setup();model.pmic[0x20]=0;retained();assert(!phy_done&&!port.pin.id);
-    setup();*pmic_model_word(&model,0x02000210)=1u<<22;retained();assert(!phy_done&&!port.pin.id);
-    setup();raise_before_adopt=1;retained();
-    assert(!raise_before_adopt&&!phy_done&&!port.pin.id&&(*pmic_model_word(&model,0x02000210)&(1u<<22)));
+    /* PD22 found high (PERST# released by an earlier stage): the acquire drives it low, the endpoint is held in reset
+     * from there, and the PHY and release follow as from a low pin; the release is at least 100 ms after the PHY. */
+    setup();perst_fall=0;*pmic_model_word(&model,0x02000210)=1u<<22;
+    assert(complete()==A733_PCIE_READY&&perst_fall&&phy_done>perst_fall&&reset_rise-phy_done>=100000);
+    setup();perst_fall=0;raise_before_adopt=1;
+    assert(complete()==A733_PCIE_READY&&!raise_before_adopt&&perst_fall&&phy_done>perst_fall);
     setup();*pmic_model_word(&model,0x02003908)&=~2u;retained();assert(!phy_done);
     setup();*pmic_model_word(&model,0x02003988)&=~(1u<<25);retained();assert(!phy_done);
     setup();stall_phy=1;retained();assert(!reset_rise);
