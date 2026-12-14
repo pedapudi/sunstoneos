@@ -41,17 +41,10 @@
 /* PMIC TWI pins PL0 and PL1 in a733_pin_config order (function, pull, drive): function 2 (S_TWI0), pull-up, drive 1.
  * Source: the reviewed control record above (pmic_pins 02 01 01 02 01 01); boot0 programs them to talk to the PMIC. */
 #define A733_BOARD_PMIC_PINS {{2, 1, 1}, {2, 1, 1}}
-/* USB supplies as the PMIC is programmed at handoff, in microvolts: DCDC1 and DC1SW2 3.3 V, which the SD path reads
- * on every passing storage run; DCDC9 1.24 V (register 0x1a = 0xc8) and ELDO6 0.8 V (0x3f = 0x0c), the PMIC rail
- * probe's reads on the 3-3 board (docs/power.md), which the vendor device tree leaves as the boot firmware set them
- * (sun60i-a733-orangepi-zero3w.dts: 0.5 to 3.4 V, boot-on); CLDO5 1.8 V, the vendor tree's serdes1v8 supply, which
- * the SD path reads enabled at 1.8 V (drivers/storage/a733_mmc_platform.c). No stage before the OS writes them, so a
- * FEL and a card boot hand over the same values, and the OS writes none: the rails are shared by SD0, USB0 and the
- * USB2 host for the whole boot, so no one of them may change a rail the others run on (drivers/usb/a733_usb2_platform.c
- * SUPPLY). The USB2 host reads the rails and stops when a PHY's supply is not this value, because enabling a PHY on
- * another voltage is outside what the board was built with. USB0 checks the datasheet ranges instead
- * (platform/a733/native_usb.c usb_supply_in_range). */
-#define A733_BOARD_USB_SUPPLY_UV {3300000u, 3300000u, 1240000u, 800000u, 1800000u}
+/* The USB supplies (DCDC1, DC1SW2, DCDC9, ELDO6, CLDO5, DCDC2) are programmed at handoff and the OS writes none: the
+ * PMIC rail probe reads DCDC9 1.24 V (register 0x1a = 0xc8) and ELDO6 0.8 V (0x3f = 0x0c) on the 3-3 board
+ * (docs/power.md). Each USB driver reads them against what their consumers are specified for
+ * (include/a733_usb_supply.h). */
 
 /* VBUS of the Type-C port as a source. 4750 to 5500 mV: the USB Type-C vSafe5V range of the board's TYPEC16 input,
  * which the SY6280 switches to VBUS_TYPEC (schematic v1.2 sheet 11, docs/typec.md). 500 mA: the USB 2.0 default

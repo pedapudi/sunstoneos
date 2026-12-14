@@ -1,6 +1,7 @@
 #include "a733_native_usb.h"
 #include "a733_usb_platform_native.h"
 #include "sunstone_stack_callbacks.h"
+#include "a733_usb_supply.h"
 #include <stddef.h>
 #include <string.h>
 static int now(void *p,uint64_t *v)
@@ -95,21 +96,6 @@ static int usb_write(void *p,uintptr_t a,uint32_t v)
     return a733_usb_platform_native_write(NULL,a,v)==1 ? 1 :
         usb_denied(n,A733_NATIVE_USB_DENIAL_ADAPTER,0);
 }
-/* The USB0/USB1 PHY supplies, read from the PMIC and checked against the A733 datasheet V0.93, never written.
- * DCDC1 and DC1SW2 feed VCC33-USB and VCC33-18-USB: 3.3 V typical (recommended operating conditions), 3.63 V
- * maximum (table 5.1); the datasheet leaves the minimum TBD, so 2.97 V is the same 10 % below typical, an assumption.
- * ELDO6 feeds VDD08-USB: 0.744-0.88 V (table 5.1). DCDC9 feeds no USB pin: it is ELDOIN, ELDO6's input
- * (schematic sheet 6, docs/pmic-runtime.md), so it must be above ELDO6's output; the AXP8191 dropout is not in the
- * pinned sources, so no margin is claimed. Index 3 (ELDO6) is read after index 2 (DCDC9). */
-static int usb_supply_in_range(unsigned index,uint32_t uv,uint32_t dcdc9_uv)
-{
-    switch(index) {
-    case 0:case 1:return uv>=2970000&&uv<=3630000;
-    case 2:return 1;
-    case 3:return uv>=744000&&uv<=880000&&dcdc9_uv>uv;
-    default:return 0;
-    }
-}
 static int usb_step_bad(struct a733_native_usb *n,int result)
 {n->usb_step_result=result;return -1;}
 int a733_native_usb_step(struct a733_native_usb *n)
@@ -152,7 +138,7 @@ int a733_native_usb_step(struct a733_native_usb *n)
          * so the stop record says which value differs. */
         if(s->rail!=rail[n->usb_rail_index]||s->page_before||s->page_after||
            s->chip!=3||s->revision||s->decoded!=1||s->enabled!=1||
-           !usb_supply_in_range(n->usb_rail_index,s->programmed_uv,n->usb_snapshot[2].programmed_uv))
+           !a733_usb_supply_ok(rail[n->usb_rail_index],s->programmed_uv,n->usb_snapshot[2].programmed_uv))
             return usb_step_bad(n,(int)((unsigned)r|(unsigned)s->enable<<8|(unsigned)s->selector<<16|
                 (unsigned)(s->chip&15)<<24|(unsigned)!!(s->page_before|s->page_after|s->revision)<<28));
         n->usb_step=4;return 0;

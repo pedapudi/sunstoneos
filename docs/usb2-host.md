@@ -81,8 +81,8 @@ fields. SERDES+8 ownership is limited to bits 21, 20, 17, 16 and 4. No COMB1 or
 PCIe analog controls are changed.
 
 The shared PMIC provider reads DCDC1, DC1SW2, DCDC9, ELDO6 and CLDO5 under the
-same retained rail lease. Programmed values must match immutable board-qualified
-inputs. The snapshots establish register settings; they do not measure voltage,
+same retained rail lease. Programmed values must be ones the PHYs are specified
+for (`include/a733_usb_supply.h`, docs/usb-platform.md "USB supplies"). The snapshots establish register settings; they do not measure voltage,
 settling or physical wiring. Cold rail programming remains separate work.
 
 The first profile adopts verified PCK7/PCK8 static-ON state and the configured

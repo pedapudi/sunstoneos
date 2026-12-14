@@ -45,7 +45,7 @@ static const struct sunstone_usb_port usb[] = {
      .typec_address=0x22,.vbus_bank=A733_PIN_L,.vbus_pin=8,.vbus_active_high=1,
      .irq_bank=A733_PIN_L,.irq_pin=9,.scl_bank=A733_PIN_L,.scl_pin=12,
      .sda_bank=A733_PIN_L,.sda_pin=13,.i2c_function=3,
-     .supplies={A733_RAIL_DCDC1,A733_RAIL_DC1SW2},.supply_uv=3300000}
+     .supplies={A733_RAIL_DCDC1,A733_RAIL_DC1SW2}}
 };
 /* Header I2C. The function numbers are the manual's multiplexing tables 18-29,
  * 18-31 and 18-38: TWI0 and TWI1 are function 8 on PB, TWI2 and TWI3 are

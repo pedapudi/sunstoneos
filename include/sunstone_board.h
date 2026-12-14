@@ -14,7 +14,6 @@ struct sunstone_usb_port {
     uint8_t vbus_bank, vbus_pin, vbus_active_high;
     uint8_t irq_bank, irq_pin, scl_bank, scl_pin, sda_bank, sda_pin, i2c_function;
     uint8_t supplies[2];
-    uint32_t supply_uv;
 };
 /* A two-wire controller routed to the 40-pin header. bus is an enum a733_i2c_bus_id
  * value (include/a733_i2c_bus.h). The header numbers are the physical positions in

@@ -424,7 +424,7 @@ void a733_smp_diagnostic_start(void)
     /* The providers' handoff identity is this boot's generation; their owners and pins are the board's
      * (include/a733_board.h). */
     static const uint8_t pmic_pins[2][3]=A733_BOARD_PMIC_PINS;
-    static const uint32_t fabric[3]=A733_BOARD_FABRIC,fabric_hz[3]=A733_BOARD_FABRIC_HZ,supply_uv[5]=A733_BOARD_USB_SUPPLY_UV;
+    static const uint32_t fabric[3]=A733_BOARD_FABRIC,fabric_hz[3]=A733_BOARD_FABRIC_HZ;
     struct a733_native_usb_config b={.identity=boot->generation};
     b.pmic.owner=A733_BOARD_PMIC_OWNER;b.pmic.identity=boot->generation;
     for(unsigned i=0;i<2;++i)b.pmic.pins[i]=(struct a733_pin_config){pmic_pins[i][0],pmic_pins[i][1],pmic_pins[i][2]};
@@ -497,7 +497,6 @@ void a733_smp_diagnostic_start(void)
     *hc=(struct a733_usb2_platform_config){.owner=A733_BOARD_USB2_OWNER,.identity=boot->generation,
         .pck_client=A733_BOARD_USB2_PCK_CLIENT,.revision=A733_BOARD_USB2_REVISION};
     memcpy(hc->fabric,fabric,sizeof(hc->fabric));memcpy(hc->fabric_hz,fabric_hz,sizeof(hc->fabric_hz));
-    memcpy(hc->supply_uv,supply_uv,sizeof(hc->supply_uv));
     struct device_memory_pool *pool=a733_memory_uncached_init();
     if(!pool||!a733_usb2_native_init(&board.host,hc,&providers.shared.locks,board.handles[4],pool,
        &providers.shared.clocks,&providers.shared.rails,&providers.shared.pmic,&providers.shared.gpu,

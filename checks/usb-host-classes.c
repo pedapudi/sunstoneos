@@ -53,7 +53,7 @@ static void observe_role(void)
 static void setup(void)
 {
     pmic_model_setup(&m);
-    m.pmic[0x11]=0x11;m.pmic[0x1a]=30;m.pmic[0x23]=8;m.pmic[0x3f]=12;m.pmic[0x33]=13;
+    m.pmic[0x11]=0x11;m.pmic[0x1a]=0xc8;m.pmic[0x23]=8;m.pmic[0x3f]=12;m.pmic[0x33]=13;
     *pmic_model_word(&m,0x02002000)=0xf8636300;*pmic_model_word(&m,0x020020a0)=0xfe106310;
     *pmic_model_word(&m,0x02003908)=0x0b860b86;*pmic_model_word(&m,0x02003988)=0x0b860000;
     *pmic_model_word(&m,0x02002580)=0x83000002;*pmic_model_word(&m,0x02002588)=0x84000001;
@@ -70,8 +70,7 @@ static void setup(void)
         .source_min_mv=5000,.source_max_mv=5100,.source_ma=500,.zero_threshold_max_mv=800,.device_id=0x80};
     assert(a733_typec_init(&role,&tc));observe_role();
     struct a733_usb2_platform_config c={.owner=99,.identity=88,
-        .pck_client=2,.fabric={0,0x83000002,0x84000001},.fabric_hz={24000000,200000000,200000000},
-        .supply_uv={3300000,3300000,800000,800000,1800000},.revision=0x3139302a};
+        .pck_client=2,.fabric={0,0x83000002,0x84000001},.fabric_hz={24000000,200000000,200000000},.revision=0x3139302a};
     const struct a733_usb2_platform_ops o={pmic_model_now,current,lock,unlock,retain,read_reg,write_reg,pmic_model_outside,unused_half,unused_half_write};
     n.self=&n;n.initialized=1;
     assert(a733_usb2_platform_init(&n.platform,&c,&o,&m,&m.clocks,&m.rails,&m.provider,&m.gpu,&role));

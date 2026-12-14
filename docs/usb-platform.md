@@ -241,14 +241,21 @@ fresh admission after the failed lifetime's cold recovery.
 
 ## USB supplies
 
-USB0 checks each supply it reads against the A733 datasheet (V0.93, table 5.1)
-and writes none (`usb_supply_in_range`, `platform/a733/native_usb.c`):
-DCDC1 and DC1SW2 feed VCC33-USB and VCC33-18-USB, 3.3 V typical, 3.63 V
-maximum; the datasheet's minimum is TBD, and 2.97 V (3.3 V less 10%) is an
-assumption. ELDO6 feeds VDD08-USB, 0.744 to 0.88 V, and DCDC9, its input, must
-be above it. The USB2 host path still compares each rail exactly with the board
-constants (`A733_BOARD_USB_SUPPLY_UV`, `include/a733_board.h`): the values the
-boards are programmed to at handoff, DCDC9 1.24 V and ELDO6 0.8 V (register
-`0x1a` = `0xc8` and `0x3f` = `0x0c`, docs/power.md). On port 3-1 a USB host run that expected
-1.2 V and 0.9 V stopped in the SUPPLY phase (entry
-`1796754875879109206-38965e28`).
+USB0, the USB2 host and the Type-C controller read the PMIC outputs they run on
+and write none. Each checks every output with one function,
+`a733_usb_supply_ok` (`include/a733_usb_supply.h`), against what the output's
+consumers are specified for. Where a source publishes a range, the check uses
+it; where none is published, the check uses the typical value rather than a
+margin of our own:
+
+- DCDC1 and DC1SW2 feed VCC33-USB, VCC33-18-USB and VCC-PL (also the FUSB302's
+  VDD). Check: 3.3 V. The A733 datasheet V0.93 gives these 3.3 V typical in
+  table 5-2, with minimum and maximum TBD. The FUSB302 data sheet Rev. 2 gives
+  3.0 to 5.5 V.
+- ELDO6 feeds VDD08-USB. Check: 0.744 to 0.88 V (table 5-1). DCDC9 is ELDO6's
+  input, so it must be above ELDO6.
+- CLDO5 feeds AVDD-H-COMB0. Check: 1.8 V typical.
+- DCDC2 feeds VDD-COMB0. Check: 0.8 V typical.
+
+The boards hand over DCDC9 at 1.24 V and ELDO6 at 0.8 V (register `0x1a` =
+`0xc8` and `0x3f` = `0x0c`, docs/power.md).

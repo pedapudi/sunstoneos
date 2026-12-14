@@ -136,7 +136,7 @@ static int platform_now(void *v,uint64_t *out)
 static void setup(void)
 {
     pmic_model_setup(&m);
-    m.pmic[0x11]=0x11;if(ss_mode){m.pmic[0x10]|=2;m.pmic[0x13]=30;}m.pmic[0x1a]=30;m.pmic[0x23]=8;m.pmic[0x3f]=12;m.pmic[0x33]=13;
+    m.pmic[0x11]=0x11;if(ss_mode){m.pmic[0x10]|=2;m.pmic[0x13]=30;}m.pmic[0x1a]=0xc8;m.pmic[0x23]=8;m.pmic[0x3f]=12;m.pmic[0x33]=13;
     *pmic_model_word(&m,0x02002000)=0xf8636300;
     *pmic_model_word(&m,0x020020a0)=0xff106310;
     *pmic_model_word(&m,0x02003908)=0x0b860b86;*pmic_model_word(&m,0x02003988)=0x0b860000;
@@ -156,8 +156,7 @@ static void setup(void)
         .source_min_mv=5000,.source_max_mv=5100,.source_ma=ss_mode&&ss_bad!=6?ss_source:500,.zero_threshold_max_mv=800,.device_id=0x80};
     assert(a733_typec_init(&role,&tc));observe_role();
     struct a733_usb2_platform_config c={.owner=99,.identity=88,
-        .superspeed=ss_mode,.companion_root=companion_mode,.topology_mode=ss_mode?(topology_fault==6?1u:topology_fault==7?2u:hub_mode?2u:1u):0,.pck_client=USB_PCK_CLIENT,.fabric={0,0x83000002,0x84000001},.fabric_hz={24000000,200000000,200000000},
-        .supply_uv={3300000,3300000,800000,800000,1800000},.revision=0x3139302a};
+        .superspeed=ss_mode,.companion_root=companion_mode,.topology_mode=ss_mode?(topology_fault==6?1u:topology_fault==7?2u:hub_mode?2u:1u):0,.pck_client=USB_PCK_CLIENT,.fabric={0,0x83000002,0x84000001},.fabric_hz={24000000,200000000,200000000},.revision=0x3139302a};
     const struct a733_usb2_platform_ops o={platform_now,current,lock,unlock,retain,read_reg,write_reg,pmic_model_outside,read_half,write_half};
     n.self=&n;n.initialized=1;
     int initialized=a733_usb2_platform_init(&n.platform,&c,&o,&m,&m.clocks,&m.rails,&m.provider,&m.gpu,&role);

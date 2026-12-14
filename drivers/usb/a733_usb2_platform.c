@@ -8,6 +8,7 @@
 #include "sunstone_stack_callbacks.h"
 #include "a733_range.h"
 #include "a733_usb2_platform.h"
+#include "a733_usb_supply.h"
 #include "a733_usb3_phy.h"
 #define B(n) (UINT32_C(1)<<(n))
 #define CCU UINT32_C(0x02002000)
@@ -47,8 +48,7 @@ static int supported(uint32_t revision)
 static int valid(const struct a733_usb2_platform_config *c)
 {
     if(!c->owner||!c->identity||
-        c->topology_mode>2||(c->topology_mode&&!c->superspeed)||c->superspeed>1||c->companion_root>1||(c->companion_root&&!c->superspeed)||c->supply_uv[0]!=c->supply_uv[1])return 0;
-    for(unsigned i=0;i<A733_USB2_SUPPLIES;++i)if(!c->supply_uv[i])return 0;
+        c->topology_mode>2||(c->topology_mode&&!c->superspeed)||c->superspeed>1||c->companion_root>1||(c->companion_root&&!c->superspeed))return 0;
     if(c->revision&&!supported(c->revision))return 0;
     for(unsigned i=0;i<3;++i){unsigned m=parent_mhz[i][(c->fabric[i]>>24)&7],d=(c->fabric[i]&31)+1;
         if((c->fabric[i]&~fabric_mask[i])||(i&&!(c->fabric[i]&B(31)))||!m||
@@ -303,17 +303,16 @@ enum a733_usb2_result a733_usb2_platform_poll(struct a733_usb2_platform *p)
         if(r==A733_PMIC_BUSY||r==A733_PMIC_PENDING)break;if(r!=A733_PMIC_READY)return finish(p,fault(p));
         if(!p->request.id){r=a733_pmic_submit(p->pmic,p->config.owner,&p->rail,supplies[p->supply_index],p->deadline,&p->request);
             if(r!=A733_PMIC_BUSY&&r!=A733_PMIC_PENDING)return finish(p,fault(p));}
-        /* Kept check, with its hardware reason: every one of these outputs is shared with a core service that holds
-         * it for the whole boot (DCDC1, DC1SW2 and CLDO5 with SD0, DCDC9 and ELDO6 with USB0), so this driver holds
-         * them shared and cannot set them: changing a rail under a consumer that runs on it is a conflict, and the
-         * ledger refuses an exclusive lease while another holder exists. A PHY supply at another voltage than the
-         * board's design value (include/a733_board.h) is outside what the PHY was built for, so the host does not
-         * start on it. DCDC2's 0.8 V for the superspeed PHY is the power service's verified value
-         * (drivers/power/a733_power_domains.c correct). */
+        /* Every one of these outputs is shared with a core service that holds it for the whole boot (DCDC1, DC1SW2
+         * and CLDO5 with SD0, DCDC9 and ELDO6 with USB0, DCDC2 with the power service), so this driver holds them
+         * shared and reads them: changing a rail under a consumer that runs on it is a conflict, and the ledger
+         * refuses an exclusive lease while another holder exists. The host does not start on a supply outside what
+         * its PHYs are specified for (include/a733_usb_supply.h). ELDO6 (index 3) is read after DCDC9 (index 2). */
         else{struct a733_pmic_snapshot *s=&p->supplies[p->supply_index];r=a733_pmic_result(p->pmic,&p->request,s);
             if(r==A733_PMIC_BUSY||r==A733_PMIC_PENDING)break;
             if(r!=A733_PMIC_COMPLETE||s->rail!=supplies[p->supply_index]||s->page_before||s->page_after||s->chip!=3||s->revision||
-                !s->enabled||!s->decoded||s->programmed_uv!=(p->supply_index==A733_USB2_SUPPLIES?800000u:p->config.supply_uv[p->supply_index]))return finish(p,fault(p));
+                !s->enabled||!s->decoded||!a733_usb_supply_ok(supplies[p->supply_index],s->programmed_uv,p->supplies[2].programmed_uv))
+                return finish(p,fault(p));
             r=a733_pmic_reap(p->pmic,&p->request);if(r==A733_PMIC_BUSY)break;
             if(r!=A733_PMIC_COMPLETE)return finish(p,fault(p));p->request=(struct a733_pmic_request){0};
             if(++p->supply_index==A733_USB2_SUPPLIES+(p->config.superspeed?1u:0u))++p->phase;}break;}

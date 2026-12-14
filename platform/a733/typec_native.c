@@ -9,6 +9,7 @@
 #include "a733_range.h"
 #include "a733_task_context.h"
 #include "sunstone_board.h"
+#include "a733_usb_supply.h"
 #include "task.h"
 #include <stddef.h>
 #define BASE UINT32_C(0x07084000)
@@ -241,7 +242,7 @@ static int snapshot(struct a733_typec_native *n,unsigned i)
     if(r==A733_PMIC_BUSY||r==A733_PMIC_PENDING)return 0;
     struct a733_pmic_snapshot *s=&n->supplies[i];
     return r==A733_PMIC_COMPLETE&&s->rail==rail&&!s->page_before&&!s->page_after&&
-        s->chip==3&&!s->revision&&s->decoded==1&&s->enabled==1&&s->programmed_uv==n->wiring->supply_uv?1:-1;
+        s->chip==3&&!s->revision&&s->decoded==1&&s->enabled==1&&a733_usb_supply_ok(rail,s->programmed_uv,0)?1:-1;
 }
 static int prepare(void *p,uint64_t d)
 {
@@ -387,7 +388,7 @@ int a733_typec_native_init(struct a733_typec_native *n,const struct a733_typec_n
     if(w->controller!=2 || w->typec_i2c_controller!=A733_TWI_R1 || w->typec_address!=0x22 ||
        w->vbus_active_high!=1 || w->vbus_pin>31 || w->irq_pin>31 ||
        w->scl_pin>31 || w->sda_pin>31 || w->supplies[0]>=A733_RAIL_COUNT ||
-       w->supplies[1]>=A733_RAIL_COUNT || !w->supply_uv)return 0;
+       w->supplies[1]>=A733_RAIL_COUNT)return 0;
     n->self=n;n->config=*c;n->sealed=*c;n->wiring=w;
     const unsigned pins[]={w->vbus_pin,w->irq_pin,w->scl_pin,w->sda_pin};
     const unsigned banks[]={w->vbus_bank,w->irq_bank,w->scl_bank,w->sda_bank};
