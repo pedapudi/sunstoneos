@@ -40,7 +40,6 @@ static void test(void *unused)
 {
     (void)unused;client=xTaskGetCurrentTaskHandle();
     radio.constructed=1;radio.config.scan_only=1;radio.config.network.clients[0]=client;
-    
     /* A full station has no client exchange. */
     radio.config.scan_only=0;assert(board_radio_client_wait(&radio)==-1&&!waits);radio.config.scan_only=1;
     /* Idle: no address stage. The client sleeps through 1 s until the notification at 2 s. */
@@ -71,10 +70,9 @@ static void test(void *unused)
     radio.lan_until=5000000;radio.client_ticket=6;
     assert(board_radio_client_wait(&radio)==1&&host_time_us()==5000000&&waits==5);
     assert(board_radio_client_wait(&radio)==1&&host_time_us()==5000000&&waits==5);
-    /* A failed radio: the client sleeps to its own bound, which then ends it. */
+    /* A failed radio ends the client at once: it has no bound of its own to sleep to. */
     atomic_store(&radio.failed,1);
-    assert(board_radio_client_wait(&radio)==1&&host_time_us()==6000000&&waits==6);
-    assert(board_radio_client_wait(&radio)==-1&&waits==6);
+    assert(board_radio_client_wait(&radio)==-1&&host_time_us()==5000000&&waits==5);
 }
 int main(void)
 {
