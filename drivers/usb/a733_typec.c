@@ -47,7 +47,7 @@ static void fault(struct a733_typec *s)
 int a733_typec_init(struct a733_typec *s,const struct a733_typec_config *c)
 {
     if(!s||s->self||!c||!c->context||!c->bus||!c->owner||!c->generation||
-       !c->qualification||!c->recovery||c->source_min_mv<4750||c->source_max_mv>5500||
+       c->source_min_mv<4750||c->source_max_mv>5500||
        c->source_min_mv>c->source_max_mv||c->displayport>1||
        (c->displayport&&c->source_max_mv>5250)||c->source_ma<500||!c->zero_threshold_max_mv||
        c->zero_threshold_max_mv>800||(c->device_id&&(c->device_id<0x80||c->device_id>0x82))||

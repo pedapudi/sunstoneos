@@ -152,10 +152,10 @@ static void setup(void)
     *pmic_model_word(&m,0x06a0c14c)=ss_mode?5:4;
     if(ss_mode)*pmic_model_word(&m,0x06c01900)=0;
     const struct a733_typec_config tc={.ops={pmic_model_outside,pmic_model_now,current,unused_prepare,current,unused_vbus,unused_irq},
-        .context=&m,.bus=&bus,.owner=70,.generation=71,.qualification=72,.recovery=73,
+        .context=&m,.bus=&bus,.owner=70,.generation=71,
         .source_min_mv=5000,.source_max_mv=5100,.source_ma=ss_mode&&ss_bad!=6?ss_source:500,.zero_threshold_max_mv=800,.device_id=0x80};
     assert(a733_typec_init(&role,&tc));observe_role();
-    struct a733_usb2_platform_config c={.owner=99,.identity=88,.topology=12,.deadline=2000000,
+    struct a733_usb2_platform_config c={.owner=99,.identity=88,.deadline=2000000,
         .superspeed=ss_mode,.companion_root=companion_mode,.topology_mode=ss_mode?(topology_fault==6?1u:topology_fault==7?2u:hub_mode?2u:1u):0,.pck_client=USB_PCK_CLIENT,.fabric={0,0x83000002,0x84000001},.fabric_hz={24000000,200000000,200000000},
         .supply_uv={3300000,3300000,800000,800000,1800000},.revision=0x3139302a};
     const struct a733_usb2_platform_ops o={platform_now,current,lock,unlock,retain,read_reg,write_reg,pmic_model_outside,read_half,write_half};

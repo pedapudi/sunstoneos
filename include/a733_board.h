@@ -17,8 +17,9 @@
 /* Owner tokens of the clock, rail and pin providers: one fixed value per driver, distinct from every other, so that a
  * lease names who holds it. 101 to 114 are the identities the reviewed sessions used; the others are the constants
  * their drivers already carried. */
-#define A733_BOARD_TOPOLOGY UINT64_C(101)          /* the USB wiring's identity in the Type-C and USB2 handoffs */
-#define A733_BOARD_RECOVERY UINT64_C(104)
+/* The radio's wiring identity: the radio platform matches it against the Bluetooth stop record's (a733_radio_platform.c
+ * bluetooth_stop). Type-C and USB2 no longer take a topology or recovery identity. */
+#define A733_BOARD_TOPOLOGY UINT64_C(101)
 #define A733_BOARD_PMIC_OWNER UINT64_C(105)
 #define A733_BOARD_USB0_OWNER UINT64_C(106)
 #define A733_BOARD_THERMAL_OWNER UINT64_C(107)

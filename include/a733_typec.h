@@ -32,7 +32,7 @@ struct a733_typec_config {
     struct a733_typec_ops ops;
     void *context;
     struct a733_twi *bus;
-    uint64_t owner,generation,qualification,recovery;
+    uint64_t owner,generation;
     /* Image-qualified electrical facts, not values learned by the token.
      * SY6280 (not A) populated; disabled reverse blocking and discharge qualified.
      * Code0 VBUS comparator upper threshold must be <=800mV across conditions.

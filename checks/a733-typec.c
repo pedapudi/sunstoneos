@@ -102,7 +102,7 @@ static void finish_setup(void)
     assert(a733_pmic_native_bind(&pmic,&pmic_config,&pmic_native,&clocks,&rails,&pins));
     config=(struct a733_typec_native_config){.clocks=&clocks,.pins=&pins,.rails=&rails,.pmic=&pmic,.locks=&locks,
         .provider_task=(void *)1,.power_task=(void *)3,
-        .electrical={.owner=42,.generation=51,.qualification=52,.recovery=53,.source_min_mv=4750,
+        .electrical={.owner=42,.generation=51,.source_min_mv=4750,
         .source_max_mv=5250,.source_ma=500,.zero_threshold_max_mv=600,.device_id=0x80}};
     assert(a733_typec_native_init(&port,&config));
     assert(!a733_typec_native_init(&copied,&config));

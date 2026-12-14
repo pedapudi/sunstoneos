@@ -513,13 +513,13 @@ void a733_smp_diagnostic_start(void)
         .rails=&providers.shared.rails,.pmic=&providers.shared.pmic,.locks=&providers.shared.locks,
         .provider_task=board.handles[2],.power_task=board.handles[3]};
     tc.electrical=(struct a733_typec_config){.owner=s->typec_owner,.generation=s->generation,
-        .qualification=s->topology,.recovery=s->recovery_authority,.source_min_mv=s->source_min_mv,
+        .source_min_mv=s->source_min_mv,
         .source_max_mv=s->source_max_mv,.source_ma=s->source_ma,
         .zero_threshold_max_mv=s->zero_threshold_max_mv,.device_id=(uint8_t)s->fusb_device_id};
     for(unsigned i=0;i<4;++i)tc.expected[i]=(struct a733_pin_config){s->typec_pins[i][0],s->typec_pins[i][1],s->typec_pins[i][2]};
     if(!a733_typec_native_init(&board.typec,&tc))platform_panic("board typec",7);
     struct a733_usb2_platform_config *hc=&board.host_config;
-    *hc=(struct a733_usb2_platform_config){.owner=s->usb2_owner,.identity=s->generation,.topology=s->topology,
+    *hc=(struct a733_usb2_platform_config){.owner=s->usb2_owner,.identity=s->generation,
         .deadline=s->deadline_us-10000,.pck_client=s->pck_client,.revision=s->usb2_revision,.superspeed=s->workload==6||s->workload==8||s->workload==10||s->workload==12,
         .companion_root=s->workload==10||s->workload==12,
         .topology_mode=(s->workload==6||s->workload==8||s->workload==10||s->workload==12)?s->usb_topology+1:0};

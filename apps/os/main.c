@@ -498,13 +498,13 @@ void a733_smp_diagnostic_start(void)
         .rails=&providers.shared.rails,.pmic=&providers.shared.pmic,.locks=&providers.shared.locks,
         .provider_task=board.handles[2],.power_task=board.handles[3]};
     tc.electrical=(struct a733_typec_config){.owner=A733_BOARD_TYPEC_OWNER,.generation=boot->generation,
-        .qualification=A733_BOARD_TOPOLOGY,.recovery=A733_BOARD_RECOVERY,.source_min_mv=A733_BOARD_SOURCE_MIN_MV,
+        .source_min_mv=A733_BOARD_SOURCE_MIN_MV,
         .source_max_mv=A733_BOARD_SOURCE_MAX_MV,.source_ma=A733_BOARD_SOURCE_MA,
         .zero_threshold_max_mv=A733_BOARD_ZERO_THRESHOLD_MAX_MV,.device_id=A733_BOARD_FUSB_DEVICE_ID};
     if(!a733_typec_native_init(&board.typec,&tc))platform_panic("board typec",7);
     struct a733_usb2_platform_config *hc=&board.host_config;
     *hc=(struct a733_usb2_platform_config){.owner=A733_BOARD_USB2_OWNER,.identity=boot->generation,
-        .topology=A733_BOARD_TOPOLOGY,.deadline=OS_NO_DEADLINE_US,
+        .deadline=OS_NO_DEADLINE_US,
         .pck_client=A733_BOARD_USB2_PCK_CLIENT,.revision=A733_BOARD_USB2_REVISION};
     memcpy(hc->fabric,fabric,sizeof(hc->fabric));memcpy(hc->fabric_hz,fabric_hz,sizeof(hc->fabric_hz));
     memcpy(hc->supply_uv,supply_uv,sizeof(hc->supply_uv));

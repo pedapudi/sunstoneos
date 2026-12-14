@@ -45,7 +45,7 @@ static int supported(uint32_t revision)
 }
 static int valid(const struct a733_usb2_platform_config *c)
 {
-    if(!c->owner||!c->identity||!c->topology||!c->deadline||
+    if(!c->owner||!c->identity||!c->deadline||
         c->topology_mode>2||(c->topology_mode&&!c->superspeed)||c->superspeed>1||c->companion_root>1||(c->companion_root&&!c->superspeed)||c->supply_uv[0]!=c->supply_uv[1])return 0;
     for(unsigned i=0;i<A733_USB2_SUPPLIES;++i)if(!c->supply_uv[i])return 0;
     if(c->revision&&!supported(c->revision))return 0;
