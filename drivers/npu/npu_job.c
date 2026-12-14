@@ -1,4 +1,5 @@
 /* One NPU job from an application task on the NPU runtime (npu_job.h). */
+#include "npu_construct.h"
 #include "npu_job.h"
 #include "npu_crumb.h"
 #include <string.h>
@@ -11,7 +12,7 @@ static struct {
 int npu_job_attach(struct npu_runtime *rt, TickType_t wait)
 {
     if (job.rt || !rt || !rt->bound || !wait || wait == portMAX_DELAY ||
-        xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) return 0;
+        !npu_constructing()) return 0;
     job.rt = rt;
     job.wait = wait;
     return 1;

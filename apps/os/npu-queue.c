@@ -174,7 +174,7 @@ static int mapped(struct npu_runtime_region r)
 }
 /* Tensor links the application chose at open, after the scheduler started (ss_npu_queue_open_linked). The table is copied
  * once from the queue, which the application can write; every edge is checked against the loaded graphs and against the
- * edges already made (the image's constant table), at most as many as the session declared, and linked while the runtime
+ * edges already made (the image's constant table), at most as many as the open declared, and linked while the runtime
  * is idle, before the handles are built and the direct queue is claimed. */
 static int link_requested(struct npu_runtime *rt)
 {
@@ -203,8 +203,8 @@ static int link_requested(struct npu_runtime *rt)
 static int open_queue(void *unused,unsigned depth)
 {
     (void)unused;
-    /* The ring was admitted at the session's depth and sequences; a deeper ring or more sequences are refused, never
-     * silently shortened. */
+    /* The ring's tables were sized at the open's depth and sequences (ss_npu_open); a deeper ring or more sequences do
+     * not fit them and are refused, never silently shortened. */
     if(depth>os_npu_in_flight())return QFAIL(0x701);
     if(ring.sequences>os_npu_sequences())return QFAIL(0x70f);
     if(opened||os_npu_stopping()||!os_npu_queue_begin())return QFAIL(0x702);
@@ -294,8 +294,7 @@ static int register_sequence(void *unused,const ss_npu_handle *parts,size_t coun
 static int start(void *unused,unsigned handle,uint64_t sequence,uint64_t after,uint64_t timeout)
 {
     (void)unused;(void)sequence;
-    const struct os_session *s=os_session();
-    if(!opened||closed||os_npu_stopping()||!s||handle>ring.handles||!handle||handle>direct.runtime->slots+sequences_built)return -1;
+    if(!opened||closed||os_npu_stopping()||handle>ring.handles||!handle||handle>direct.runtime->slots+sequences_built)return -1;
     struct npu_queue_fence dependency={0};
     if(after)dependency=(struct npu_queue_fence){&direct.queue,after};
     /* The handle lease keeps every DMA buffer pinned across record release. */

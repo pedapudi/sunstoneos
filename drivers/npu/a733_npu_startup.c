@@ -1,3 +1,4 @@
+#include "npu_construct.h"
 #include "a733_npu_startup.h"
 #include "sunstone_stack_callbacks.h"
 #include "a733_clock_reference.h"
@@ -874,14 +875,14 @@ uint32_t a733_npu_startup_wait_ticks(struct a733_npu_startup *s)
 int a733_npu_startup_rate(struct a733_npu_startup *s,unsigned mhz)
 {
     if(!s || !s->initialized || s->task || (mhz!=492 && mhz!=852) || !privileged() ||
-       xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED)return 0;
+       !npu_constructing())return 0;
     s->pll_factors=mhz==852 ? FACTORS_852 : FACTORS_492;return 1;
 }
 int a733_npu_startup_init(struct a733_npu_startup *s,const struct a733_npu_startup_config *c,
     const struct a733_npu_startup_providers *p,const struct a733_npu_startup_ops *o,void *cookie)
 {
     a733_clock_mask_t shared;
-    if(!privileged() || xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED || !s || s->initialized ||
+    if(!privileged() || !npu_constructing() || !s || s->initialized ||
        !c || !p || !c->owner || !c->deadline_us || !a733_gpu_resources_client(p->pck,c->pck_client) ||
        !a733_npu_platform_scopes(&c->fabric,&shared) ||
        !p->counter || !p->counter->initialized || !p->clocks || !p->clocks->initialized ||
@@ -907,7 +908,7 @@ int a733_npu_startup_init(struct a733_npu_startup *s,const struct a733_npu_start
 int a733_npu_startup_bind_task(struct a733_npu_startup *s,TaskHandle_t task)
 {
     if(!s || !s->initialized || s->failed || s->task || !task || !privileged() ||
-       xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED)return 0;
+       !npu_constructing())return 0;
     s->task=task;
     /* Before the service first runs, so its first answer already wakes. */
     s->row.wake=SS_STACK_BIND(a733_power_domain_row.wake, row_wake);s->row.wake_context=s;

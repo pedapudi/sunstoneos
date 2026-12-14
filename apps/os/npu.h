@@ -6,22 +6,16 @@
 #ifndef OS_NPU_CORE /* the host build of the queue's open path (checks/os-npu-service.py) has one core */
 #define OS_NPU_CORE 1u
 #endif
-#include "npu-session.h"
-/* The core that the NPU's interrupt is routed to and on which the EL0 queue accepts a submission. It is the one source of the
- * grant's npu_core (apps/os/application.c) and of the queue's own test (apps/os/npu-queue.c). */
+/* The core that the NPU's interrupt is routed to and on which the EL0 queue accepts a submission. It is the one source of
+ * ss_npu_core (apps/os/application.c) and of the queue's own test (apps/os/npu-queue.c). */
 static inline unsigned os_npu_queue_core(void){return OS_NPU_CORE;}
 /* The affinity of the NPU's boot, client and runtime tasks (apps/os/npu.c): the interrupt's core, since the callbacks of
  * platform/a733/npu_irq.c refuse any other. */
 #define OS_NPU_AFFINITY (1u<<OS_NPU_CORE)
-/* The NPU's reservation is taken from the unified memory ledger when the application is admitted (os_npu_pool_prepare, called
- * by os_large_prepare): the largest extent the NPU can address inside one 4 GiB window is reserved, the runtime places its
- * tables and regions from the start of it, and the part beyond what it placed goes back to the ledger. The extent belongs to
- * the application (its tensor and ring windows are in it) and is published for the EL3 terminal (apps/os/device-ranges.h). The
- * EL1-private metadata comes from kernel-owned ledger chunks. 1 when prepared, or when this image has no session for an NPU
- * (os_npu_start then refuses); 0 when the declaration or the memory does not fit, with the reason in the failure record. */
-struct umem;
-int os_npu_pool_prepare(struct umem *, uint16_t owner);
-/* Check the guard extent of a placement request (apps/os/npu.c); called when the NPU client ends. */
+/* The NPU's memory is taken from the unified memory ledger at the service's first open (ss_npu_open; construct in
+ * apps/os/npu.c): the reservation the runtime's layout of the declaration needs, as memory the application holds (its
+ * tensor and ring windows are in it), published for the EL3 terminal (apps/os/device-ranges.h); the EL1-private state and
+ * metadata come from kernel-owned ledger memory. */
 /* The image links no graph: the application registers each one (os_npu_register). The report still names a client model,
  * always zero. */
 extern const unsigned os_npu_client_model;
@@ -46,7 +40,7 @@ int os_npu_register(const void *model,size_t bytes,unsigned *entry);
 int os_npu_load(unsigned entry);
 int os_npu_tensor(enum nbg_section_id,unsigned index,struct npu_runtime_tensor *);
 int os_npu_submit(uint64_t timeout_us);
-/* os_npu_submit returns 2 when the job failed with an NPU MMU exception and the NPU was recovered: the session is
+/* os_npu_submit returns 2 when the job failed with an NPU MMU exception and the NPU was recovered: the NPU is
  * usable, the outputs are not valid, and this record describes the fault (zero fields where a build lacks them). */
 struct os_npu_fault_info { uint32_t mmu_status, mmu_address, canary_crc, marks, window_ms, reserved; };
 extern struct os_npu_fault_info os_npu_last_fault;
@@ -56,7 +50,7 @@ int os_npu_stopping(void);
 unsigned os_npu_stopped(void);
 /* Caller progress must remain within the finite NPU work deadline. */
 int os_npu_progress(void);
-int os_npu_wait(void); /* Client task: notification or absolute session/stop deadline. */
+int os_npu_wait(void); /* Client task: notification or the stop deadline. */
 void os_npu_publish_wakes(void); /* Client task, after the stopped proof. */
 void os_npu_idle_record(uint64_t gates,uint64_t resumes,uint64_t max_us); /* The EL0 queue's close. */
 /* Published finite result with local stop complete and no retained failure. */
@@ -86,22 +80,21 @@ int os_npu_task_privileged(void (*)(void *),void *);
 struct a733_pin_handoff;
 int os_npu_pins(struct a733_pin_handoff *);
 int os_npu_start(void);
-struct os_npu_session;
-/* The session's NPU declaration checked against what this image links and holds. NPU_DECLARATION_OK admits it; the
- * memory it reserves is checked at start. A session without a declaration is refused. */
-enum npu_declaration_result os_npu_declaration_admitted(const struct os_npu_session *);
-struct npu_declaration os_npu_declaration_of(const struct os_npu_session *);
-/* The in-flight depth the session declares: the deepest queue the application may open. */
+/* The open's declaration (struct ss_npu_config) checked against what this image links. NPU_DECLARATION_OK admits it; the
+ * memory it needs is taken at the open. A declaration with nothing in it is refused. */
+enum npu_declaration_result os_npu_declaration_admitted(const struct ss_npu_config *);
+struct npu_declaration os_npu_declaration_of(const struct ss_npu_config *);
+/* The in-flight depth the open declared: the deepest queue the application may open. */
 unsigned os_npu_in_flight(void);
 unsigned os_npu_links(void);
-/* The joined sequences the session states: the most the application may open its ring with. */
+/* The joined sequences the open declared: the most the application may open its ring with. */
 unsigned os_npu_sequences(void);
+/* Client task, at its start: waits for the open. 1 once the runtime is constructed, 0 when the open failed. */
+int os_npu_client_await(void);
 int os_npu_never_ran(void);
 void os_npu_report_unstarted(uint64_t epoch,uint64_t generation);
-/* The session grants the NPU and its declaration selects the EL0 ring (os_npu_session_queued). */
+/* The open's declaration selects the EL0 ring (ss_npu_config_queued); 0 before the open. */
 int os_npu_queued(void);
-/* 1 when the session grants the NPU and the application declares that it observes its jobs (OS_NPU_OBSERVE). */
-int os_npu_observed(void);
 struct npu_runtime *os_npu_queue_runtime(void);
 int os_npu_queue_begin(void);
 int os_npu_queue_load_wait(void);
@@ -109,7 +102,7 @@ void os_npu_queue_end(void);
 int os_npu_queue_sdk_bind(void);
 int os_npu_queue_prepare_edges(struct npu_runtime *);
 int os_npu_queue_tables(struct npu_runtime *);
-/* Bind the queue and carve its tables: what the admission-time preparation of the NPU does for the queue (apps/os/npu.c). */
+/* Bind the queue and carve its tables: what the open's construction does for the queue (apps/os/npu.c). */
 int os_npu_queue_prepare(struct npu_runtime *);
 int os_npu_queue_sdk_step(void);
 int os_npu_queue_sdk_closed(void);
@@ -130,22 +123,21 @@ void os_npu_thermal(int allow,int stop,uint64_t until,uint64_t now);
 /* USB0 operation 6 returns this report alone, without the 64-byte frame
  * header. The client fills it once when it finishes and then publishes
  * finished=1 with release ordering; nothing writes it afterwards. Before
- * that, operation 6 returns the header and session identities with
+ * that, operation 6 returns the header and the boot's identities with
  * finished=0 and every other field zero. A completed job counts in jobs;
  * a job whose outputs differ from the linked reference also counts in
  * mismatches. For an SDK application, jobs counts successful output copies
  * and output_bytes is the last copy's extent. The application checks numerical
  * results; mismatches, pattern_bytes, pattern and last_digest remain zero.
- * Model always identifies the session's diagnostic selection, rather than
- * generic SDK request history. retained=1 is a runtime, transport or hardware failure, or the
- * end of the lifetime, that kept every NPU resource; the board has failed and
+ * Model is always zero. retained=1 is a runtime, transport or hardware failure
+ * that kept every NPU resource; the board has failed and
  * USB0 sends no further frame, so that report is readable only from RAM.
  * refused=1 means a thermal stop, including one for stale thermal data,
  * ended the work before the selected number of jobs. */
 /* finished is 1 for a report that the client filled and 2 for the report of a
  * failure return before the service ran (os_npu_never_ran): nothing was
  * powered or submitted, so stopped=1, retained=0 and every other field except
- * the header and session identities is zero. The failure return publishes it
+ * the header and the boot's identities is zero. The failure return publishes it
  * with the failure record's epoch and generation. A host accepts finished=2
  * only together with a failure return (apps/os/cpu-return-host.py). */
 #define OS_NPU_REPORT_NOT_STARTED 2u
@@ -178,7 +170,7 @@ extern struct os_npu_failure os_npu_first_failure;
 /* USB0 owner: copies the published report, or the pending header. */
 void os_npu_report_copy(uint8_t out[OS_NPU_REPORT_BYTES]);
 /* Performance modes (docs/designs/performance-modes.md). The NPU's rate
- * changes only after its session has stopped, on the bootstrap task.
+ * changes only after the NPU has stopped, on the bootstrap task.
  * ready: 1 once the startup reached READY and the NPU has not failed.
  * stopped: ready and the local stop complete. retune: posts request number
  * sequence (1 to 65535) for 492 or 852 MHz and wakes the bootstrap; 1 posted.

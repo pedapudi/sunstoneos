@@ -14,7 +14,7 @@ struct os_npu_report os_npu_published_report;
 static void header(struct os_npu_report *r)
 {
     r->magic=OS_NPU_REPORT_MAGIC;r->version=1;r->bytes=OS_NPU_REPORT_BYTES;
-    r->epoch=board.session.epoch;r->generation=board.session.generation;
+    r->epoch=os_boot()->epoch;r->generation=os_boot()->generation;
 }
 void os_npu_report_copy(uint8_t out[OS_NPU_REPORT_BYTES])
 {
@@ -122,7 +122,7 @@ static int sdk_close(void)
 int os_npu_sdk_bind(const struct npu_runtime *runtime)
 {
     if(!runtime)return 0;
-    /* The graphs admission took from the declared region are models 0 to count - 1; those registered later follow them. */
+    /* The graphs the open took from its graph pack are models 0 to count - 1; those registered later follow them. */
     const struct ss_npu_backend backend={SS_STACK_BIND(npu_mailbox.run, sdk_run),
         SS_STACK_BIND(npu_mailbox.close, sdk_close),NULL,atomic_load_explicit(&runtime->count,memory_order_acquire),
         SS_STACK_BIND(npu_mailbox.info, sdk_info)};
@@ -139,10 +139,13 @@ int os_npu_sdk_bind(const struct npu_runtime *runtime)
 void os_npu_client_task(void *unused)
 {
     (void)unused;struct os_npu_report report={0},*r=&report;
-    const struct os_session *s=os_session();
-    const int queued=os_npu_session_queued(&s->npu);
+    const int registered=board_service_deadline_register(OS_TASK_NPU);
+    /* The NPU is an optional service: this task serves nothing until the application opens it (ss_npu_open), and an open
+     * that fails leaves it nothing to serve. */
+    if(!os_npu_client_await())for(;;)vTaskSuspend(NULL);
+    const int queued=os_npu_queued();
     header(r);r->model=os_npu_client_model;r->pattern=OS_NPU_OUTPUT_PATTERN;
-    if(!board_service_deadline_register(OS_SERVICE_NPU))RETAIN(0x600);
+    if(!registered)RETAIN(0x600);
     for(;;) {
         if(os_npu_progress()!=1)RETAIN(0x601);
         int opened=os_npu_open();
@@ -180,7 +183,7 @@ wait_stop:
     }
 done:
     if(ss_application.main) {
-        /* The session selects no job count: an application runs the jobs it submits, and the report gives that count in
+        /* Nothing selects a job count: an application runs the jobs it submits, and the report gives that count in
          * both words. An image without an application runs none, and both words are zero. */
         r->jobs=sdk_jobs;r->jobs_selected=sdk_jobs;r->output_bytes=sdk_output_bytes;r->pattern=0;
         if(!sdk_closed)ss_npu_service_fail();
@@ -192,7 +195,7 @@ done:
     memcpy(&published,r,12);
     atomic_store_explicit(&published.finished,1,memory_order_release);os_application_wake_main();vTaskSuspend(NULL);return;
 retained:
-    /* Every NPU resource stays held; board_fail ends the lifetime. */
+    /* Every NPU resource stays held; board_fail ends the boot. */
     if(queued)os_npu_queue_sdk_fail();
     ss_npu_service_fail();r->retained=1;
     if(!os_npu_quiesce_fault(SUNSTONE_CRUMB_FAIL_SITE(NPU),0x60d,SUNSTONE_CRUMB_HERE()))board_fail(NULL);goto done;

@@ -4,6 +4,7 @@
  * image includes it (apps/os/npu-irq.c, apps/npu-board/irq.c) after defining
  * NPU_IRQ_CORE, NPU_IRQ_PRIORITY, NPU_IRQ_HANDLER and NPU_IRQ_EXTERNAL_BIND,
  * the bind function that attaches the callbacks to an NPU runtime. */
+#include "npu_construct.h"
 #include "a733_npu_irq.h"
 #include "sunstone_stack_callbacks.h"
 #include "npu_service.h"
@@ -138,7 +139,7 @@ static unsigned bind_refusal(void)
     uint64_t el;
     __asm__ volatile("mrs %0,CurrentEL" : "=r"(el));
     if(el!=4 || binding.service || binding.fault)return 1;
-    if(xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED)return 2;
+    if(!npu_constructing())return 2;
     if(read32(0)&(1u<<31))return 3;
     if(read32(0x10c)&BIT)return 4;
     if(read32(0x20c)&BIT)return 5;

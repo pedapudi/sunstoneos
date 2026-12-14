@@ -1,6 +1,7 @@
 /* Compiled models loaded into fixed slots at runtime and run concurrently on
  * the one NPU. Design, budgets and failure classes:
  * docs/designs/npu-breadth.md. */
+#include "npu_construct.h"
 #include "npu_arch.h"
 #include "sunstone_stack_callbacks.h"
 #include "npu_runtime.h"
@@ -477,7 +478,7 @@ int npu_runtime_prepare(struct npu_runtime *rt, const struct npu_runtime_config 
 {
     if (rt && !rt->service.signals) rt->service.signals = &rt->service.own_signals;   /* the owner gave no signal words */
     if (!rt || !config || rt->prepared || atomic_load(&rt->service.signals->runtime_failed) ||
-        xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) return 0;
+        !npu_constructing()) return 0;
     const struct npu_runtime_config v = *config;
     if ((v.count && !v.models) || (!v.count && !v.bounds.capacity) || !v.slots || !v.meta ||
         v.register_physical != 0x03600000 || !v.fatal ||
@@ -1196,7 +1197,7 @@ static int bind(struct npu_runtime *rt, struct a733_npu_startup *startup, const 
     if (!good(rt) || rt->bound || (rt->tensor_links && !resident) ||
         !startup || !startup->initialized || !startup->task || (resident ? !owner : !clients) ||
         private_overlap(rt, (uintptr_t)startup, sizeof(*startup)) ||
-        xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED)
+        !npu_constructing())
         return 0;
     for (unsigned i = 0; i < rt->slots; ++i) {
         const TaskHandle_t task = resident ? owner : clients[i];

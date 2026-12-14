@@ -1,5 +1,8 @@
 #ifndef SUNSTONE_NPU_SERVICE_H
 #define SUNSTONE_NPU_SERVICE_H
+/* Where this header says "before scheduling" or "pre-scheduler" for a construction call, it means while no NPU task can
+ * run: before the scheduler starts, or in the one owner task that constructs at the service's first open
+ * (include/npu_construct.h). */
 #include "FreeRTOS.h"
 #include "task.h"
 #include "queue.h"

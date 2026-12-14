@@ -2,9 +2,9 @@
 #define SUNSTONE_NPU_DECLARATION_H
 #include <stddef.h>
 #include <stdint.h>
-/* What an application declares of the NPU (docs/designs/npu-resources.md), as the session record carries it
- * (apps/os/npu-session.h, version 2): four full-width fields. The operating system admits the declaration against the
- * capacity of the image and of the board, and reserves the memory it implies, before the application runs. */
+/* What an application declares of the NPU (docs/designs/npu-resources.md) when it opens it (struct ss_npu_config,
+ * include/sunstone_app.h). The operating system checks the declaration against what the image links and takes the memory it
+ * implies at the open. */
 /* sequences: the joined command sequences it may register on its ring (one command allocation each). */
 struct npu_declaration { uint32_t slots, in_flight, graphs, links, graph_bytes, tensor_bytes, sequences; };
 /* What the image itself links: slots in use, graphs and tensor links. A declaration must cover them. */
@@ -14,7 +14,7 @@ struct npu_image_needs { uint32_t slots, graphs, links; };
 struct npu_tables { uint32_t slots, graphs, in_flight, links; };
 enum npu_declaration_result {
     NPU_DECLARATION_OK,
-    NPU_DECLARATION_MISSING,      /* the session record declares nothing (every field zero) */
+    NPU_DECLARATION_MISSING,      /* the declaration has nothing in it (every field zero) */
     NPU_DECLARATION_SLOTS,        /* zero */
     NPU_DECLARATION_DEPTH,        /* zero */
     NPU_DECLARATION_GRAPHS,       /* zero */
