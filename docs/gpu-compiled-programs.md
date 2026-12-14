@@ -4,7 +4,7 @@
 (`SUNSTONE_GPU_PROGRAM_APPLICATION`), its sealed session, the session envelope and template, and the session
 deadline were deleted with the OS session; the sections on them are a record. The package format
 ([pvr_compute_package.h](../include/pvr_compute_package.h)), the compiler tool and its session programs
-(`--session`: programs that take their coefficients at open) remain.
+(`--session`: programs linked into the image and copied to their program pages when the GPU client opens) remain.
 
 The optional native compute application accepts a trusted compiled program and
 copied input in a sealed session. The same executable accepts different programs
