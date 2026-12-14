@@ -24,7 +24,7 @@ model and the llvmpipe reference of `tools/gpu-vulkan.py` and reports the
 minimum, median, 90th and 99th percentile and maximum of each frame time over
 frames 2 to 100.
 
-Select `SUNSTONE_APPLICATION=vulkan-replay`, `SUNSTONE_A733_OS_GPU=ON` and
+Select `SUNSTONE_APPLICATION=vulkan-replay` and
 `SUNSTONE_GPU_RENDER=ON`; the target is `sunstone-a733-os-vulkan-replay`. The
 session's one input is `replay.bin`; the result is 18,872 bytes.
 

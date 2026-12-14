@@ -24,7 +24,7 @@ ABI and full-range boundary verification. The `*-baseline` variants use the
 pinned build and the `*-grouped` variants use the overlay. Keep the emitted
 binaries, manifests and headers in the local build cache.
 
-Configure `SUNSTONE_APPLICATION=gpu-throughput`, `SUNSTONE_A733_OS_GPU=ON` and
+Configure `SUNSTONE_APPLICATION=gpu-throughput` and
 `SUNSTONE_GPU_THROUGHPUT_PROGRAMS` set to the directory containing the four
 variant directories. Build `sunstone-a733-os-gpu-throughput`. The application
 runs on core 6, waits for `ss_clock_ready() && !ss_throttled()` before creating

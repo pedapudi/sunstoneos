@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Session fields, radio profile and firmware uploads for the scanning radio image.
 
-The image (SUNSTONE_A733_OS_RADIO_SCAN) is a returning OS image whose radio station scans and shuts the module down.
-It needs a board session with workload 3 (radio, no USB host) that grants the radio device, a fixed 1,872-byte
+A session whose radio station scans and shuts the module down (any OS image links the station). It needs a board session
+with workload 3 (radio, no USB host) that grants the radio device, a fixed 1,872-byte
 scan-only radio profile (version 8, the supervised upload form of version 7) at 0x43000000, and the four firmware images
 the profile names, in the retained range from 0x43010000. The profile carries no WPA2 target, entropy or TCP exchange.
 
@@ -217,12 +217,16 @@ def address_profile(raw):
 
 
 def apply(prefix, evidence, firmware_dir=None, stage_limit=0, image=None):
-    """Patch a 592-byte board session prefix for the scanning radio image. Returns (profile, uploads) where uploads are
-    [(address, name, data)] for the profile and the four firmware images of the set that the OS image's bytes select."""
+    """Patch a 592-byte board session prefix for a session that grants the radio owner. Returns (profile, uploads) where
+    uploads are [(address, name, data)] for the profile and the four firmware images of the set that the OS image's bytes
+    select. The radio adds bit 0 to the prefix's workload and keeps the USB host's part: 2 (no USB host) becomes 3, and 0
+    (USB host with storage) becomes 1, as the session decode computes it from the device bits (apps/os/session.c)."""
     require(len(prefix) == 592, 'Board prefix size differs.')
     firmware = firmware_files(firmware_dir, image)
     profile = profile_bytes(prefix, evidence, firmware, stage_limit)
-    struct.pack_into('<I', prefix, SESSION['workload'], 3)
+    workload = struct.unpack_from('<I', prefix, SESSION['workload'])[0]
+    require(workload in (0, 1, 2, 3), 'The radio joins the USB host workload 0 or the host-free workload 2, not %d.' % workload)
+    struct.pack_into('<I', prefix, SESSION['workload'], workload | 1)
     struct.pack_into('<Q', prefix, SESSION['sid_authority'], int.from_bytes(evidence[:8], 'little') | 1)
     prefix[SESSION['sid_evidence']:SESSION['sid_evidence'] + 32] = evidence
     struct.pack_into('<QQ', prefix, SESSION['radio_profile_address'], PROFILE_ADDRESS, PROFILE_BYTES)

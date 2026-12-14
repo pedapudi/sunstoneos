@@ -156,7 +156,6 @@ static enum a733_perf_status release_rail(uint64_t deadline)
 static enum a733_perf_status read_block(enum a733_perf_block b,uint64_t deadline,int start,struct a733_perf_point *out)
 {
     if(perf.failed)return A733_PERF_FAILED;
-#ifdef SUNSTONE_A733_OS_GPU
     if(b==A733_PERF_GPU && os_gpu_perf_owner()) {
         if(start && (perf.cancelled || perf.cpu_busy || a733_thermal_policy_level(perf.policy)!=A733_THERMAL_NORMAL))
             return A733_PERF_REFUSED;
@@ -164,7 +163,6 @@ static enum a733_perf_status read_block(enum a733_perf_block b,uint64_t deadline
         if(r==A733_PERF_FAILED)(void)failed_at(FAIL_GPU);
         return r;
     }
-#endif
     /* A thermal transition invalidates the entire pass. Finish only an
      * outstanding provider request; its token cannot be abandoned. */
     if((perf.cancelled || perf.cpu_busy || a733_thermal_policy_level(perf.policy)!=A733_THERMAL_NORMAL) && !perf.requested) {
@@ -211,13 +209,11 @@ static enum a733_perf_status act(void *v,enum a733_perf_action a,enum a733_perf_
     if((perf.cancelled || a733_thermal_policy_level(perf.policy)!=A733_THERMAL_NORMAL) &&
        ((a==A733_PERF_HOLD && start) || ((a==A733_PERF_RATE || a==A733_PERF_VOLTAGE) && start) ||
         (a==A733_PERF_CHANGE_CPU && (start || !perf.cpu_started))))return A733_PERF_REFUSED;
-#ifdef SUNSTONE_A733_OS_GPU
     if(b==A733_PERF_GPU && a!=A733_PERF_READ) {
         enum a733_perf_status r=os_gpu_perf_action(a,value,deadline,start,out);
         if(r==A733_PERF_FAILED)(void)failed_at(FAIL_GPU);
         return r;
     }
-#endif
     switch(a) {
     case A733_PERF_READ:return read_block(b,deadline,start,out);
     case A733_PERF_CHANGE_CPU: {
@@ -270,9 +266,7 @@ static enum a733_perf_reason admit(void *v,unsigned blocks,unsigned cpu)
      * saved CPU-L rate cannot admit the fast CPU-B minimum DSU rate. */
     if(cpu && perf.cpu->changes<cpu+A733_CPU_DOMAINS+1u)return A733_PERF_BUDGET;
     if((blocks&A733_PERF_BIT(A733_PERF_NPU)) && !os_npu_perf_ready())return A733_PERF_NOT_READY;
-#ifdef SUNSTONE_A733_OS_GPU
     if((blocks&A733_PERF_BIT(A733_PERF_GPU)) && !os_gpu_perf_ready())return A733_PERF_NOT_READY;
-#endif
     return A733_PERF_OK;
 }
 static const struct a733_perf_ops ops={now,admit,act};
@@ -313,9 +307,7 @@ int os_perf_step(struct a733_cpu_clock *cpu,const struct a733_thermal_policy *po
         perf.thermal_level=a733_thermal_policy_level(policy);
         unsigned owned=cpu_owned();
         if(os_granted(OS_GRANT_NPU))owned|=A733_PERF_BIT(A733_PERF_NPU);
-#ifdef SUNSTONE_A733_OS_GPU
         owned|=A733_PERF_BIT(A733_PERF_GPU);
-#endif
         /* A bin without an entry still reads back; every switch is refused. */
         SS_STACK_TABLE(a733_perf_ops.now, ops, now);
         SS_STACK_TABLE(a733_perf_ops.admit, ops, admit);

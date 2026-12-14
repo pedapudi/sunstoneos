@@ -16,7 +16,7 @@ Run these commands with the SDK Clang and newlib pair supplied to
     --newlib "$SUNSTONE_GNU_ARM" --smp-newlib "$SUNSTONE_SMP_NEWLIB"
 
 "$P" -B tools/configure.py . "$B/os" \
-    -DSUNSTONE_A733_OS=ON -DSUNSTONE_A733_OS_GPU=ON -DSUNSTONE_GPU_RENDER=ON \
+    -DSUNSTONE_A733_OS=ON -DSUNSTONE_GPU_RENDER=ON \
     -DSUNSTONE_APPLICATION=vulkan-cube -DSUNSTONE_MESA_ARTIFACTS="$B/driver/artifacts.json"
 cmake --build "$B/os" --target sunstone-a733-os-vulkan-cube
 ```

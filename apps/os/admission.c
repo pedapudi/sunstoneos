@@ -11,17 +11,15 @@
 #include "../board/admission.c"
 #undef a733_smp_contract_valid
 /* An image built with a service whose retirement is qualified only for the returning lifetime (the RAM-copy DMA
- * service, the scanning radio station, the GPU qualification builds) admits that lifetime alone
- * (SUNSTONE_A733_OS_RETURN_ONLY, cmake/sunstone-os-core.cmake). USB class images refuse the returning lifetime except
- * the USB host diagnostics (SUNSTONE_A733_USB_RETURN), which select the registered host and Type-C retirement. */
+ * service, the GPU qualification builds) admits that lifetime alone (SUNSTONE_A733_OS_RETURN_ONLY,
+ * cmake/sunstone-os-core.cmake). USB class images refuse the returning lifetime except the USB host diagnostics
+ * (SUNSTONE_A733_USB_RETURN), which select the registered host and Type-C retirement. */
 #ifdef SUNSTONE_A733_OS_RETURN_ONLY
 #define OS_RETURN_ONLY 1
 #else
 #define OS_RETURN_ONLY 0
 #endif
-/* The scanning radio station's image also admits the resident lifetime, which never retires the station, and refuses
- * the supervised one (SUNSTONE_A733_OS_NO_SUPERVISED). */
-#if OS_RETURN_ONLY || defined(SUNSTONE_A733_OS_NO_SUPERVISED)
+#if OS_RETURN_ONLY
 #define OS_SUPERVISES 0
 #else
 #define OS_SUPERVISES 1
@@ -111,13 +109,7 @@ int os_session_valid(const struct os_session *s)
         struct a733_cpu_clock_config cpu;
         if(!a733_cpu_clock_grant_load(&s->cpu_clock,s->board.epoch,s->board.generation,&cpu)||
            cpu.owner==s->thermal_owner)return 0;
-#ifdef SUNSTONE_A733_OS_RADIO_SCAN
-        if(returning&&(s->board.workload!=3||cpu.grant.clusters!=3||cpu.grant.changes<4||s->cpu_clock.perf))return 0;
-#elif defined(SUNSTONE_A733_USB_RETURN)
-        if(returning&&(s->board.workload!=0||cpu.grant.clusters!=3||cpu.grant.changes<4||s->cpu_clock.perf))return 0;
-#else
-        if(returning&&(s->board.workload!=2||cpu.grant.clusters!=3||cpu.grant.changes<4||s->cpu_clock.perf))return 0;
-#endif
+        if(returning&&(cpu.grant.clusters!=3||cpu.grant.changes<4||s->cpu_clock.perf))return 0;
         for(unsigned i=0;i<4;++i)if(owners[i]==cpu.owner)return 0;
         cpu_owner=cpu.owner;
         if((s->granted&OS_GRANT_NPU)&&cpu.owner==s->npu.owner)return 0;
@@ -134,9 +126,7 @@ int os_session_valid(const struct os_session *s)
            n->owner==s->thermal_owner||n->owner==s->board.latch_owner||n->owner==s->board.latch_m_owner)
             return 0;
         for(unsigned i=0;i<4;++i)if(n->owner==owners[i])return 0;
-#ifdef SUNSTONE_A733_OS_GPU
         if(n->pck_client==OS_GPU_CLIENT||n->owner==OS_GPU_FIRMWARE_OWNER||n->owner==OS_GPU_SESSION_OWNER)return 0;
-#endif
     }
 #ifdef SUNSTONE_A733_OS_DMA
     if(s->granted&OS_GRANT_DMA){

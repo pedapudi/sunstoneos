@@ -17,9 +17,10 @@ unsigned os_pck_media_client(enum os_pck_media_client);
 /* EL0-safe load hint. True before thermal policy initialization and while
  * throttled or failed. It grants no clock or voltage change. */
 int os_thermal_throttled(void);
-/* Workloads 0 and 4 require storage, 2 is the storage-free recorded mode, and the radio has two: 1 the full
- * station with USB storage and 3 the scanning station without the USB host. The session decode ties the workload
- * to the device grant (apps/os/session.c). */
+/* The board prefix's workload word selects the board's task set (apps/board/main.c): bit 0 the radio owner's tasks, and
+ * 0, 1 and 4 the USB host's (a733_board_host_workload). 0 is the USB host with storage, 4 with storage and the keyboard,
+ * 2 neither, and the radio adds bit 0 to either set: 1 with the USB host, 3 without. The session decode computes the
+ * workload from the device grant (apps/os/session.c). */
 static inline int os_workload_valid(unsigned workload)
 {
     return workload==0||workload==1||workload==2||workload==3||workload==4;
@@ -29,12 +30,6 @@ static inline int os_radio_workload(unsigned workload)
 {
     return workload==1||workload==3;
 }
-/* The radio workload this image's station serves: the scanning image 3, the full station 1. */
-#ifdef SUNSTONE_A733_OS_RADIO_SCAN
-#define OS_RADIO_WORKLOAD 3u
-#else
-#define OS_RADIO_WORKLOAD 1u
-#endif
 /* Service records of the typed session (docs/designs/app-abi.md). The wire form carries a record only for a
  * service the session grants; the decoded session holds every record and a mask of the granted ones. */
 #include "npu-session.h"
@@ -235,12 +230,10 @@ int os_radio_start(void);
 /* The radio profile that os_radio_pins authenticated; NULL before. */
 struct board_radio_profile;
 const struct board_radio_profile *os_radio_profile(void);
-#ifdef SUNSTONE_A733_OS_RADIO_SCAN
 /* The radio owner publishes scan progress and the registered return step's
  * terminal result through this observer. It starts no shutdown of its own. */
 struct board_radio;
 void os_radio_scan_step(struct board_radio *,int result);
-#endif
 /* The CE owner's unqualified entropy reservoir (apps/os/ce.c), in every image. want: once per consumer task, which the
  * owner notifies after each refill and on a failure; the first call starts the bring-up. 1 registered, 0 not (no owner
  * yet, or no free slot). ready: the reservoir holds at least 128 bytes. bytes: all or nothing, from any task. */
@@ -253,7 +246,6 @@ void os_ce_entropy_stats(unsigned *blocks,unsigned *irqs,unsigned *wait_wakes,un
 /* The board's radio, for the OS services that serve its module's clients (apps/os/main.patch). */
 struct board_radio;
 struct board_radio *os_board_radio(void);
-#ifdef SUNSTONE_A733_OS_GPU
 void os_gpu_client_memory(void);
 #define OS_GPU_CLIENT 7u
 #define OS_GPU_FIRMWARE_OWNER UINT64_C(0x4f53475055464d31)
@@ -270,7 +262,6 @@ int os_gpu_queue_retire(void);
 int os_gpu_retire(void);
 int os_gpu_return_ready(void);
 int os_gpu_return_started(void);
-#endif
 /* The recognizer's capture source: the I2S microphone. */
 int os_capture(unsigned g,const uint8_t **wav,size_t *bytes);
 

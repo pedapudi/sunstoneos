@@ -19,7 +19,7 @@ static unsigned requested,returning=1,failing=1,notifications,fatal;
 static uint64_t deadline=2500000;
 static struct { void *handles[8]; } board;
 #define OS_GRANT_RADIO 16u
-#define OS_RADIO_WORKLOAD 3u
+static int os_radio_workload(unsigned workload){return workload==1||workload==3;}
 #undef SUNSTONE_CRUMB_HERE
 #define SUNSTONE_CRUMB_HERE() ((const void *)1)
 int os_stop_requested(void){return requested;}
@@ -80,7 +80,7 @@ int main(void)
 {
     board.handles[5]=(void *)1;board.handles[6]=(void *)2;
     assert(os_radio_start()&&!radio_quiesce.registered);
-    session.granted=OS_GRANT_RADIO;session.board.workload=OS_RADIO_WORKLOAD;
+    session.granted=OS_GRANT_RADIO;session.board.workload=3u;
     assert(os_radio_start()&&radio_quiesce.registered);
     struct board_radio r={.config.scan_only=1};
     assert(!os_radio_quiesce_poll(&r,0));requested=1;
@@ -270,7 +270,6 @@ def owner_loop(out, compiler, main_patch):
 #include <stdint.h>
 #include <stddef.h>
 #define SUNSTONE_A733_OS 1
-#define SUNSTONE_A733_OS_RADIO_SCAN 1
 #define OS_SERVICE_RADIO 5u
 #define SUNSTONE_CRUMB_HERE() ((const void *)1)
 enum board_radio_result {BOARD_RADIO_PENDING,BOARD_RADIO_SCANNED,BOARD_RADIO_RETAINED,BOARD_RADIO_INVALID};
@@ -375,7 +374,7 @@ def main():
         path.write_text(PRELUDE + variant + CASES)
         binary = out / name
         command = [compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
-                   '-DSUNSTONE_A733_OS_RADIO_SCAN=1', '-I'+str(ROOT / 'apps/os'), '-I'+str(ROOT / 'include'), str(path), '-o', str(binary)]
+                   '-I'+str(ROOT / 'apps/os'), '-I'+str(ROOT / 'include'), str(path), '-o', str(binary)]
         subprocess.run(command, check=True)
         run = subprocess.run([str(binary)], capture_output=True, text=True)
         results.append({'case': name, 'returncode': run.returncode, 'stderr': run.stderr})

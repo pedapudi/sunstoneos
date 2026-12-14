@@ -217,10 +217,9 @@ card configuration.
 
 ### The stage 4 image and its two sessions
 
-The resident image is the SSH shell application built with the radio station
-and card writes (`-DSUNSTONE_APPLICATION=ssh-shell -DSUNSTONE_A733_OS_RADIO_SCAN=ON
--DSUNSTONE_A733_OS_SD_WRITE=ON`; MicroPython is on by default). It admits the
-resident and returning lifetimes. In the resident lifetime the station serves
+The resident image is the SSH shell application built with card writes
+(`-DSUNSTONE_APPLICATION=ssh-shell -DSUNSTONE_A733_OS_SD_WRITE=ON`; MicroPython
+is on by default). It admits every lifetime. In the resident lifetime the station serves
 the network up to its lifetime deadline, and the SSH service and the shell
 take a zero finish time as no deadline.
 

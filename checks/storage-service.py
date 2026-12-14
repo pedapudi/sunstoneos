@@ -33,7 +33,6 @@ def main():
                                  crypto / 'monocypher.c', crypto / 'optional/monocypher-ed25519.c',
                                  'drivers/storage/fat32_rw.c', 'drivers/storage/sunstone_fs.c',
                                  'drivers/storage/storage_digest.c'], 'storage-service',
-                           defines=['SUNSTONE_A733_OS_RADIO_SCAN=1'],
                            includes=[ROOT / 'network/ssh', ROOT / 'apps/os', crypto, crypto / 'optional'],
                            flags=['-include', str(ROOT / 'include/a733_smp_placement.h'), '-ffunction-sections',
                                   '-fdata-sections', '-fsanitize-address-globals-dead-stripping'],

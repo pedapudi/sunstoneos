@@ -39,8 +39,7 @@ Terms used throughout:
    the owner's core.
 5. A build may dedicate a core to an owner whose measured load needs one (`A733_SMP_DEDICATED_MASK`). Today that
    owner is the network owner: the radio owner, which runs the network task. Its core, `A733_SMP_NETWORK_CORE`, is the
-   service core unless the build dedicates another. A build whose OS image starts the network (CMake option
-   `SUNSTONE_A733_OS_RADIO_SCAN`) dedicates core 5 (`cmake/service-mask.cmake`). Three places read the constant: the
+   service core unless the build dedicates another. Every OS image links the network owner and dedicates core 5 (`cmake/service-mask.cmake`). Three places read the constant: the
    owner's affinity (`apps/os/main.patch`), INTID 194's route (`apps/os/image-tables.c`) and the owner's start check
    (`a733_radio_events_begin`), so the owner and its interrupt move together. The preprocessor refuses a dedicated core
    inside the service cores or outside the A55 cluster.

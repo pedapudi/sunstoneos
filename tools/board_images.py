@@ -535,7 +535,7 @@ def policy(info, args, session=None):
             '--usb0-run applies only to a --boot-once-slot run that enters the image.')
     # The radio stage limit shapes the radio profile; an image without the radio's result channel has none.
     require(not getattr(args, 'radio_stage_limit', 0) or 'os_radio_result_descriptor' in (info.get('symbols') or {}),
-            '--radio-stage-limit applies only to the radio scan image.')
+            '--radio-stage-limit applies only to an image with the radio result channel.')
     if 'os_radio_result_descriptor' in (info.get('symbols') or {}):
         decoder_tree = args.host_tree if getattr(args, 'session_revision', None) else ROOT
         radio_record_admission(args.image, info['symbols'], load('radio_session_decoder', decoder_tree/'tools/radio_result.py'))
@@ -758,13 +758,11 @@ def prepare(args, info, live, out, *, dma_binding=None):
         SESSION.check_thermal(session_lifetime)
         struct.pack_into('<I', prefix, LIFETIME_OFFSET, session_lifetime)
     radio_profile = None
-    if 'os_radio_result_descriptor' in (info.get('symbols') or {}):
-        # The scanning radio image: a workload 3 session whose radio owner owns the module, a scan-only radio profile
-        # and the firmware it names. The owner serves the Wi-Fi station (the radio device) or, when the session grants
-        # the Bluetooth controller without the radio device, the controller alone: the station then stays off whatever
-        # stage the profile names (board_radio_station, apps/os/radio.c).
-        if not devices & records.abi.DEVICES['bluetooth']:
-            devices |= records.abi.DEVICES['radio']
+    if devices & (records.abi.DEVICES['radio'] | records.abi.DEVICES['bluetooth']):
+        # Every OS image links the radio owner; a session that grants the radio or bluetooth device starts it, with a
+        # scan-only radio profile and the firmware it names, and the radio's bit joins the template's USB host workload.
+        # The owner serves the Wi-Fi station (the radio device) or, with the bluetooth device alone, the Bluetooth
+        # controller: the station then stays off whatever stage the profile names (board_radio_station, apps/os/radio.c).
         scan = load('radio_scan_prepare', ROOT/'tools/radio_scan_prepare.py')
         reference = (ROOT/'docs/designs/radio-vendor-power-sequence.md').read_bytes()
         radio_profile = scan.apply(prefix, hashlib.sha256(reference).digest(),

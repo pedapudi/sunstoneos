@@ -43,9 +43,7 @@
 #include "a733_pins.h"
 #include "gicv3_spi.h"
 #include "bt_hci.h"
-#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
 #include "bluetooth-classic.h"
-#endif
 #include "bt_le.h"
 #include "bt_le_security.h"
 #include "bt_unique.h"
@@ -113,11 +111,9 @@ static struct {
     uint64_t wake_at, identify_by, close_by;
     /* Set Event Mask during CONFIGURING: 0 to send, 1 sent, 2 done. */
     unsigned mask_step;
-#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
     unsigned classic;
     _Atomic uint64_t hfp_irq_at;   /* Interrupt time plus one. */
     _Atomic uint64_t hfp_irq_budget;
-#endif
     uint64_t mask_tag;
     uint32_t inherited_parent, selected_parent;
     atomic_uint pending, masked, live, closed, close_wanted;
@@ -351,7 +347,6 @@ static int binding_current(void *context,uint64_t firmware,uint64_t uart)
     return firmware==1&&uart==bt.clock.id&&atomic_load_explicit(&bt.live,memory_order_acquire)&&module_ready();
 }
 
-#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
 static int synchronous_current(void *context, const struct bt_h4_binding *binding,
                                uint64_t generation, uint64_t latency)
 {
@@ -384,7 +379,6 @@ static int configure_synchronous(void)
     };
     return bt_hci_configure_outgoing_audio(&bt.hci, &configuration, bt.identify_by);
 }
-#endif
 
 /* --- close -------------------------------------------------------------------------------------------------------- */
 /* Back to the leases from stage: the line masked, the FIFOs empty and the line idle, the controller reset and gated, PM3
@@ -920,7 +914,6 @@ static void configure(void)
 {
     if(bt.mask_step==0){
         uint8_t mask[8]={0xff,0xff,0xff,0xff,0xff,0x1f,0x00,0x20};
-#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
         if(os_classic_selected()){
             if(ble_config)ABANDON(F_DECLARATION,1);
             if(bt.hci.state==BT_HCI_CONFIGURING)return;
@@ -940,7 +933,6 @@ static void configure(void)
             if(bt.hci.synchronous_ready){bt.mask_step=2;return;}
             os_classic_event_mask(mask);
         }
-#endif
         if(ble_config&&ble_config->security)mask[5]|=0x80u; /* Encryption Key Refresh Complete */
         const int r=bt_hci_request(&bt.hci,0x0c01,mask,8,now_us()+COMMAND_US);
         if(r<0)ABANDON(F_SETUP,1);
@@ -986,9 +978,7 @@ static int install_receive_records(void)
          * largest supported incoming L2CAP PDU even if the controller could
          * accept only smaller fragments in the other direction. */
         unsigned incoming=ble.declared?ble.le.pdu_max+4u:0;
-#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
         if(os_classic_selected())incoming=os_classic_receive_bytes();
-#endif
         const size_t capacity=bt_hci_receive_capacity(&bt.hci,ble.le.acl_length,incoming);
         if(!capacity)return -1;
         bt.receive_records=os_owner_memory(count*(sizeof(*bt.receive_records)+capacity),0,OS_MEMORY_CACHED);
@@ -1404,10 +1394,8 @@ void os_bluetooth_irq(void)
     bt_measure_interrupt();
 #endif
     (void)gicv3_spi_mask(&bt.gic);
-#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
     if(atomic_load_explicit(&bt.hfp_irq_budget,memory_order_relaxed))
         atomic_store_explicit(&bt.hfp_irq_at,now_us()+1,memory_order_release);
-#endif
     atomic_store_explicit(&bt.masked,1,memory_order_release);
     atomic_store_explicit(&bt.pending,1,memory_order_release);
     BaseType_t woken=pdFALSE;
@@ -1465,7 +1453,6 @@ static void serve(void)
         if(now_us()>=bound)ABANDON(F_DEADLINE,bt.hci.stage);
         const uint64_t before=progress();
         ble.deferred=0;
-#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
         if(bt.classic&&(bt.phase==OPEN||bt.phase==CLOSING)){
             const uint64_t old_classic=os_classic_progress();
             if(os_classic_step(BT_H4_BUDGET,bound)!=1){
@@ -1477,7 +1464,6 @@ static void serve(void)
             if(old_classic!=os_classic_progress()||before!=progress())continue;
             break;
         }
-#endif
         if(bt_hci_step(&bt.hci,BT_H4_BUDGET,bound)!=1)
             ABANDON(F_HCI,(uint32_t)bt.hci.transport.fault_reason<<16|(uint32_t)bt.hci.state<<8|bt.hci.stage);
         for(const struct bt_h4_record *r;(r=bt_hci_next(&bt.hci));){
@@ -1514,9 +1500,7 @@ static void serve(void)
         if(!active())return;
         if(bt.phase==CONFIGURING&&configured_done()){
             int installed=1;
-#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
             if(!bt.classic)
-#endif
                 installed=install_receive_records();
             if(installed<0)ABANDON(F_SETUP,3);
             if(installed==1){bt.status.ready_us=now_us();bt.phase=OPEN;publish(SS_BLUETOOTH_READY);}
@@ -1536,7 +1520,6 @@ static void serve(void)
     /* The interrupt masks itself; the line is rearmed once the transport can take bytes again. A level still asserted
      * after the rearm interrupts again at once. */
     if(bt_h4_irq_ready(&bt.hci.transport)&&atomic_exchange_explicit(&bt.masked,0,memory_order_acq_rel)){
-#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
         const uint64_t budget=atomic_load_explicit(&bt.hfp_irq_budget,memory_order_relaxed);
         uint64_t rearm_by=0;
         if(budget){
@@ -1545,18 +1528,13 @@ static void serve(void)
             const uint64_t irq=atomic_exchange_explicit(&bt.hfp_irq_at,0,memory_order_acq_rel);
             rearm_by=(irq ? irq - 1 : now_us())+budget;
         }
-#endif
         /* Cleared first: an interrupt during the rearm masks the line again and records it. */
         int r=0;
         for(unsigned tries=0;tries<100&&!r;++tries){
-#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
             if(rearm_by&&now_us()>=rearm_by)ABANDON(F_SETUP,5);
-#endif
             r=gicv3_spi_rearm(&bt.gic);if(!r)delay_us(10);
         }
-#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
         if(rearm_by&&now_us()>rearm_by)ABANDON(F_SETUP,5);
-#endif
         if(r<=0)ABANDON(F_GIC,(uint32_t)r|0x100u);
     }
 }
@@ -1611,7 +1589,6 @@ void os_bluetooth_poll(void)
         break;
     case OPEN:
         if(closing){
-#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
             if(bt.classic){
                 bt.close_by=board.session.deadline_us;
                 bt.phase=CLOSING;
@@ -1619,7 +1596,6 @@ void os_bluetooth_poll(void)
                 serve();
                 break;
             }
-#endif
             /* The links are disconnected first, for at most DISCONNECT_US. */
             if(!bluetooth_idle()){
                 for(unsigned i=0;i<ble.le.count;++i)(void)bt_le_disconnect(&ble.le,i);
@@ -1629,7 +1605,6 @@ void os_bluetooth_poll(void)
         break;
     case CLOSING:
         serve();
-#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
         if(bt.classic){
             if(bt.phase==CLOSING&&os_classic_stopped())teardown();
             else if(bt.phase==CLOSING&&now_us()>=bt.close_by){
@@ -1639,7 +1614,6 @@ void os_bluetooth_poll(void)
             }
             break;
         }
-#endif
         if(bt.phase==CLOSING&&(bluetooth_idle()||now_us()>=bt.close_by))teardown();
         break;
     default:break;
@@ -1667,9 +1641,7 @@ uint64_t os_bluetooth_next_deadline(uint64_t until)
         if(h4&&h4<next)next=h4;
         if(bt.hci.command!=BT_HCI_IDLE&&bt.hci.command_deadline<next)next=bt.hci.command_deadline;
         if(scan.step==SC_SCANNING&&scan.end<next)next=scan.end;
-#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
         if(bt.classic)next=os_classic_deadline(next);
-#endif
         if(ble.declared){
             next=bt_le_next_deadline(&ble.le,next);
             if(ble_config->security&&ble.security.ecc.kind&&ble.security.ecc.deadline<next)next=ble.security.ecc.deadline;
@@ -1702,13 +1674,11 @@ static enum os_quiesce_result quiesce_step(struct os_quiesce *q)
     const int c=os_bluetooth_closed();
     if(c<0){
         uint32_t site=SUNSTONE_CRUMB_FAIL_SITE(BOARD), detail=0x140u|bt.status.fault;
-#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
         if(bt.classic&&bt.status.fault==F_LINK&&bt.status.fault_detail){
             detail=bt.status.fault_detail;
             const uint32_t wire=os_classic_fault_site();
             if(wire)site=(SUNSTONE_CRUMB_FAIL_BOARD<<12)|wire;
         }
-#endif
         (void)os_quiesce_fault(q,site,detail,SUNSTONE_CRUMB_HERE());
         return OS_QUIESCE_FAULT;
     }
@@ -1760,19 +1730,13 @@ int ss_bluetooth_declare(const struct ss_ble *le, const struct ss_bluetooth_clas
 {
     if(xTaskGetCurrentTaskHandle()!=os_application_main_task()||
        !granted()||!declaration_pending()||((le==NULL)==(classic==NULL)))return -1;
-#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
     os_classic_declaration=classic;
-#else
-    if(classic)return -1;
-#endif
     ble_config=le;
     atomic_store_explicit(&declaration_ready,true,memory_order_release);
     wake_owner();
     return 1;
 }
-#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
 void os_classic_notify(void){wake_owner();}
-#endif
 /* The LE service runs: a valid declaration and a ready controller. 1 ready, 0 still starting, -1 never. */
 static int ble_ready(void)
 {

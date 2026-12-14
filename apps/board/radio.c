@@ -6,7 +6,7 @@
 #include "a733_storage_digest.h"
 #include "sunstone_wifi_credential.h"
 #include "sunstone_wifi.h"
-#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
+#ifdef SUNSTONE_A733_OS_SD_WRITE
 #include "../os/wifi-card.h"
 #endif
 #include "sunstone_net_memory.h"
@@ -45,7 +45,7 @@ enum {
  * radio's interrupt there is no network: a full station refuses its client (board_radio_client_poll). */
 static int task_ready(struct board_radio *r);
 #ifdef SUNSTONE_A733_RADIO_IRQ
-#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN) && defined(SUNSTONE_A733_RADIO_IRQ)
+#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_RADIO_IRQ)
 static struct os_wifi_scan *live_survey;
 static int wifi_update(struct board_radio *, const struct os_wifi_update *);
 #endif
@@ -898,7 +898,7 @@ uint32_t board_radio_state(const struct board_radio *r)
     if(!r||!r->constructed)return 0;
 #define SAT(v,bits) ((uint32_t)((unsigned)(v)<(1u<<(bits))?(unsigned)(v):(1u<<(bits))-1u))
     uint32_t card=0;
-#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
+#ifdef SUNSTONE_A733_OS_SD_WRITE
     card=(os_wifi_card_loading()?1u:0u)|(os_wifi_card_active()?2u:0u);
 #endif
     return SAT(r->stage,4)|SAT(r->platform.stage,6)<<4|SAT(r->platform.host.state,4)<<10|SAT(r->platform.card.state,3)<<14|
@@ -1022,7 +1022,7 @@ static void assoc_candidate(struct board_radio *r,const struct aic8800_dispatch_
     const struct aic8800_wifi_scan_result *sc=&e->metadata.scan;
     if(!sc->has_ssid)return;
     int preference=0;
-#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
+#ifdef SUNSTONE_A733_OS_SD_WRITE
     int card_index=-1;
     if(os_wifi_card_active()){
         card_index=os_wifi_card_match(sc->ssid,sc->ssid_bytes,&preference);
@@ -1057,7 +1057,7 @@ static void assoc_candidate(struct board_radio *r,const struct aic8800_dispatch_
             const uint32_t kbit=aic8800_wifi_expected_kbit(sc->band,r->config.session.wifi.he,
                 sc->rssi_dbm,e->payload+36,e->bytes-36u,&width);
             if(!r->cand_found||preference>0||(!preference&&(kbit>r->cand_kbit||(kbit==r->cand_kbit&&sc->rssi_dbm>r->cand_rssi)))){
-#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
+#ifdef SUNSTONE_A733_OS_SD_WRITE
                 if(card_index>=0&&!os_wifi_card_select(card_index)){memset(t->ap_rsn,0,sizeof(t->ap_rsn));t->ap_rsn_bytes=0;return;}
 #endif
                 r->cand_kbit=kbit;r->cand_width=(uint8_t)(width==80?2u:width==40?1u:0u);
@@ -1536,7 +1536,7 @@ static int serve_query(struct sunstone_net_call *c,struct aic8800_netdev *d,int 
     if(d->net)net_query_cancel(d->net,q);
     return 1;
 }
-#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
+#ifdef SUNSTONE_A733_OS_SD_WRITE
 /* A survey (wifi scan) takes the scanner only while no join needs it: online, or waiting between attempts. */
 static int scan_idle(const struct board_radio *r)
 {
@@ -1548,7 +1548,7 @@ static void owner_calls(struct board_radio *r,int live)
 {
     /* Terminal state closes producer admission in the same exchange that takes
      * the last list. A producer racing teardown either joins it or is refused. */
-#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
+#ifdef SUNSTONE_A733_OS_SD_WRITE
     if(live<0)live_survey=NULL;
 #endif
     if(atomic_load_explicit(&r->call_head,memory_order_relaxed)==&closed_calls)return;
@@ -1565,7 +1565,7 @@ static void owner_calls(struct board_radio *r,int live)
             done=serve_query(c,d,network);
             result=done&&c->query->status==SUNSTONE_NET_OK;
         }else if(live<0)done=1;
-#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
+#ifdef SUNSTONE_A733_OS_SD_WRITE
         else if(c->op==SUNSTONE_NET_CALL_WIFI_SCAN){
             struct aic8800_wifi_scan_summary summary;
             if(live_survey==c->wifi_scan){
@@ -1827,7 +1827,7 @@ static void recover_schedule_backoff(struct board_radio *r,uint64_t now)
 /* Whether a network is configured: the session's credential, or a profile on the card (apps/os/wifi_card.c). */
 static int station_configured(void)
 {
-#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
+#ifdef SUNSTONE_A733_OS_SD_WRITE
     return !os_wifi_credential_empty()||os_wifi_card_profiles()>0;
 #else
     return 1;
@@ -1838,7 +1838,7 @@ static void recover_begin(struct board_radio *r,uint64_t now)
     r->recover_started_us=now;r->recover_restored_us=0;
     r->recover_attempts=0;r->recover_rescan=0;r->recover_backoff_until=0;r->recover_step_deadline=0;
     r->retry_kind=RETRY_LINK;
-#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
+#ifdef SUNSTONE_A733_OS_SD_WRITE
     if(os_wifi_card_active()&&os_wifi_credential_empty())r->recover_rescan=1;
 #endif
     r->station_asking=0;r->sample_due=0;
@@ -1850,7 +1850,7 @@ static enum board_radio_result recover_end(struct board_radio *r)
     r->recover=RECOVER_NONE;r->recover_backoff_until=0;r->recover_step_deadline=0;
     r->stage=SCANNED;report_progress(r);return publish(r,BOARD_RADIO_SCANNED);
 }
-#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN) && defined(SUNSTONE_A733_RADIO_IRQ)
+#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_RADIO_IRQ)
 static int wifi_update(struct board_radio *r, const struct os_wifi_update *update)
 {
     int reconnect=os_wifi_card_update(update);
@@ -2216,13 +2216,13 @@ static enum board_radio_result poll_once(struct board_radio *r)
          * backpressure, so none is lost. */
         unsigned taken=0;
         int collect=r->stage!=ONLINE;
-#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN) && defined(SUNSTONE_A733_RADIO_IRQ)
+#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_RADIO_IRQ)
         collect|=live_survey!=NULL;
 #endif
         while(collect&&
             a733_radio_session_take_event(&r->session,&r->startup_event)){
             taken=1;
-#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN) && defined(SUNSTONE_A733_RADIO_IRQ)
+#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_RADIO_IRQ)
             if(live_survey){
                 if(r->startup_event.kind==AIC8800_DISPATCH_SCAN)survey_result(live_survey,&r->startup_event);
                 continue;
@@ -2261,7 +2261,7 @@ static enum board_radio_result poll_once(struct board_radio *r)
         }
 #endif
         if(r->session.netdev.initialized&&r->session.netdev.link_lost){
-#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN) && defined(SUNSTONE_A733_RADIO_IRQ)
+#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_RADIO_IRQ)
             /* The survey must consume its completion before recovery uses the scanner. */
             if(live_survey)return publish(r,BOARD_RADIO_PENDING);
 #endif
@@ -2291,7 +2291,7 @@ static enum board_radio_result poll_once(struct board_radio *r)
     if(now>=r->session.deadline)return retain(r);
     if(r->stage==SCANNED)return publish(r,BOARD_RADIO_SCANNED);
     if(r->stage==STARTING&&r->config.report_memory.allocate&&!r->scan_started){
-#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
+#ifdef SUNSTONE_A733_OS_SD_WRITE
         if(r->config.associate&&os_wifi_card_loading())return publish(r,BOARD_RADIO_PENDING);
 #endif
         /* No configured network: no scan; recovery idles until one is joined. */

@@ -5,8 +5,8 @@ zero. Firmware executes the ordinary compute and fence commands; every shader
 lane exits before input or output access. The zero-job input opens and closes
 the same context as a control.
 
-Select `SUNSTONE_A733_OS=ON`, `SUNSTONE_APPLICATION=gpu-fast`,
-`SUNSTONE_A733_OS_GPU=ON` and `SUNSTONE_GPU_FAST_TIMING=ON` through
+Select `SUNSTONE_A733_OS=ON`, `SUNSTONE_APPLICATION=gpu-fast` and
+`SUNSTONE_GPU_FAST_TIMING=ON` through
 `tools/configure.py`. The target is `sunstone-a733-os-gpu-fast`.
 
 `prepare.py --jobs 0|10000 --cache writeback|uncached --priority normal|high --output DIRECTORY`

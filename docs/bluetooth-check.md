@@ -1,7 +1,6 @@
 # Bluetooth board checks
 
-Build `sunstone-a733-os-bluetooth-check` with `SUNSTONE_APPLICATION=bluetooth-check`,
-`SUNSTONE_A733_OS_RADIO_SCAN=ON`, `SUNSTONE_A733_OS_CLASSIC_PROFILES=ON`
+Build `sunstone-a733-os-bluetooth-check` with `SUNSTONE_APPLICATION=bluetooth-check`
 and `SUNSTONE_A733_BLUETOOTH_MEASURE=ON`. The radio owner runs on core 0
 so the throughput cases can collect their interrupt timings.
 

@@ -12,7 +12,7 @@
 extern struct umem *os_large_umem(void);
 extern const struct app_space *os_large_space(void);
 #endif
-#if defined(SUNSTONE_A733_OS_GPU) || defined(SUNSTONE_A733_OS)
+#ifdef SUNSTONE_A733_OS
 #include "../../apps/os/application.h"
 #endif
 #if defined(SUNSTONE_USB_HOST_GENERIC) && SUNSTONE_USB_HOST_GENERIC

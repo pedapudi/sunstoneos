@@ -32,7 +32,7 @@ Use these capture directory names.
 | `tiled-predicated` | PCO compute and prefetch patches | Default |
 | `tiled-indexed` | Complete workload overlay | Default |
 
-Configure `SUNSTONE_A733_OS=ON`, `SUNSTONE_A733_OS_GPU=ON`,
+Configure `SUNSTONE_A733_OS=ON`,
 `SUNSTONE_APPLICATION=gpu-linear-replay` and
 `SUNSTONE_GPU_LINEAR_REPLAY_PROGRAMS` set to the common directory of the five
 captures. Build `sunstone-a733-os-gpu-linear-replay`. Build its returning

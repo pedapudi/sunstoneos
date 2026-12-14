@@ -40,11 +40,9 @@
 #include <stdatomic.h>
 #include <errno.h>
 #include <string.h>
-#ifdef SUNSTONE_A733_OS_RADIO_SCAN
 #include "wifi-card.h"
 #include "../board/application.h"
 const struct board_radio_profile *os_radio_profile(void);          /* apps/os/os.h */
-#endif
 
 void *sunstone_net_memory(size_t bytes);
 void sunstone_net_memory_release(void *memory);
@@ -499,7 +497,6 @@ static int mount_card(void)
     return 1;
 }
 
-#ifdef SUNSTONE_A733_OS_RADIO_SCAN
 /* The Wi-Fi networks under /sunstone/wifi, for the radio owner, which waits for this pass while it is loading
  * (apps/board/radio.c). A record holds a secret: it is read into this stack, and the volume's cluster buffer, through
  * which the read passed, is wiped. */
@@ -534,7 +531,6 @@ static void wifi_networks(void)
     os_wifi_card_loaded();
     if (board.handles[5]) xTaskNotifyGive(board.handles[5]);   /* the radio owner, waiting for the networks */
 }
-#endif
 
 static void publish(unsigned outcome)
 {
@@ -554,9 +550,7 @@ static void storage_worker(void *unused)
         admitting = clean = true;
         taskEXIT_CRITICAL();
     }
-#ifdef SUNSTONE_A733_OS_RADIO_SCAN
     wifi_networks();
-#endif
     publish(mount_status == 1 ? MOUNTED : ABSENT);
     for (;;) {
         taskENTER_CRITICAL();
@@ -599,12 +593,10 @@ int os_storage_start(void)
     SS_STACK_TARGET(os_quiesce.step, storage_quiesce_step);
     SS_STACK_TARGET(os_quiesce.expired, 0);
     if (!os_quiesce_register(&storage_quiesce)) return 0;
-#ifdef SUNSTONE_A733_OS_RADIO_SCAN
     /* A station that associates and holds no uploaded credential takes its networks from this pass. The stage is the
      * station's (board_radio_stage): without the radio device the station stays off and reads nothing. */
     const struct board_radio_profile *profile = os_radio_profile();
     if (profile && board_radio_stage_associates(board_radio_stage(profile))) (void)os_wifi_card_begin();
-#endif
     worker = os_guarded_task_create_affinity(storage_worker, "storage", 48u * 1024u / sizeof(StackType_t), NULL,
         tskIDLE_PRIORITY + 2, &tcb, a733_rt_effective_service_mask());
     return worker != NULL;

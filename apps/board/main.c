@@ -53,10 +53,8 @@ enum board_rail_holder {
     BOARD_RAIL_G2D,
     BOARD_RAIL_VIDEO_DECODE,
     BOARD_RAIL_VIDEO_ENCODE,
-#ifdef SUNSTONE_A733_OS_GPU
     BOARD_RAIL_GPU_PMIC,
     BOARD_RAIL_GPU_VOLTAGE,
-#endif
 #elif defined(SUNSTONE_BOARD_APPLICATION)
     /* The standalone kit can combine GPU and NPU with an application. */
     BOARD_RAIL_APP_DEVICE,
@@ -90,12 +88,8 @@ enum board_clock_holder {
     BOARD_CLOCK_G2D,
     BOARD_CLOCK_VIDEO_DECODE,
     BOARD_CLOCK_VIDEO_ENCODE,
-#ifdef SUNSTONE_A733_OS_GPU
     BOARD_CLOCK_GPU_PARENT,
-#endif
-#ifdef SUNSTONE_A733_OS_RADIO_SCAN
     BOARD_CLOCK_BLUETOOTH,
-#endif
 #elif defined(SUNSTONE_BOARD_APPLICATION)
     BOARD_CLOCK_APP_DEVICE,
     BOARD_CLOCK_APP_IOMMU,
@@ -251,7 +245,7 @@ static void radio_owner(void *unused)
             atomic_store_explicit(&board.radio_result,3,memory_order_release);
         }else if(atomic_load_explicit(&providers.shared.pmic_ready,memory_order_acquire)){
             enum board_radio_result r=board_radio_poll(&radio);
-#ifdef SUNSTONE_A733_OS_RADIO_SCAN
+#ifdef SUNSTONE_A733_OS
             os_radio_scan_step(&radio,(int)r);
 #endif
             if(r==BOARD_RADIO_RETAINED||r==BOARD_RADIO_INVALID){

@@ -184,7 +184,6 @@ static uint64_t resident_stop_detail(void)
     if(!stops_on_finish())return stop_detail;
     return stop_detail?stop_detail:0xfff;
 }
-#ifdef SUNSTONE_A733_OS_GPU
 /* A GPU loss: a GPU fault ended the boot, or the recognizer went silent while
  * it waited for OPEN or for a job's record. The supervisor calls this after
  * board_live's acquire of the board failure, and the recognizer records the
@@ -197,9 +196,6 @@ uint64_t board_resident_stop_detail(void)
         return OS_STOP_DETAIL_GPU_LOSS;
     return resident_stop_detail();
 }
-#else
-uint64_t board_resident_stop_detail(void){return resident_stop_detail();}
-#endif
 struct board_radio;
 struct board_radio *os_board_radio(void) __attribute__((weak));
 uint32_t board_radio_state(const struct board_radio *) __attribute__((weak));

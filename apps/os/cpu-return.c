@@ -196,14 +196,13 @@ static struct os_quiesce terminal_quiesce={.owner=OS_QUIESCE_TERMINAL_OWNER,
 int os_cpu_return_start(void)
 {
     /* Every lifetime registers the PMIC and terminal owners and creates the terminals: a resident stop parks the
-     * secondary cores with them. Only the returning lifetime checks its workload and deadline. */
+     * secondary cores with them. Only the returning lifetime checks its deadline, and that it can retire the USB host:
+     * the radio owner's quiesce is registered in every image, the USB host's and Type-C's only where
+     * SUNSTONE_A733_USB_RETURN links them. The session decode already tied the workload to the device grant. */
     if(!os_returning())goto owners;
-#ifdef SUNSTONE_A733_OS_RADIO_SCAN
-    if(board.session.workload!=3||board.session.deadline_us<=OS_CPU_RETURN_RESERVE_US+10000)return 0;
-#elif defined(SUNSTONE_A733_USB_RETURN)
-    if(board.session.workload!=0||board.session.deadline_us<=OS_CPU_RETURN_RESERVE_US+10000)return 0;
-#else
-    if(board.session.workload!=2||board.session.deadline_us<=OS_CPU_RETURN_RESERVE_US+10000)return 0;
+    if(board.session.deadline_us<=OS_CPU_RETURN_RESERVE_US+10000)return 0;
+#ifndef SUNSTONE_A733_USB_RETURN
+    if(a733_board_host_workload(board.session.workload))return 0;
 #endif
 owners:
     providers.shared.locks.deadline=SS_STACK_BIND(a733_platform_locks.deadline,return_lock_deadline);

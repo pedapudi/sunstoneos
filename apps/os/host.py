@@ -275,9 +275,9 @@ def session_decode(raw, identity=None, admit=False, *, capacity=STAGING_BYTES):
         expected = 0 if devices & 0xe2 else 0 if devices & 1 else 2
         if devices & (abi.DEVICES['radio'] | abi.DEVICES['bluetooth']):
             # The radio owner, the module's one owner, for the Wi-Fi station (radio) or the Bluetooth controller
-            # (bluetooth): the full station's workload (1) with USB storage, the scanning station's (3) without the USB
-            # host. Without the radio device the station stays off (board_radio_station, apps/os/radio.c).
-            require(workload == (1 if devices & 1 else 3), 'Board workload differs from the radio owner grant.')
+            # (bluetooth), adds the radio bit to the USB host's task set: 1 with the USB host, 3 without. Without the
+            # radio device the station stays off (board_radio_station, apps/os/radio.c).
+            require(workload == expected | 1, 'Board workload differs from the radio owner grant.')
         else:
             require(workload == expected or workload == 4 and devices & 3 == 3, 'Board workload differs from device grant.')
         run = decode_run(extents)

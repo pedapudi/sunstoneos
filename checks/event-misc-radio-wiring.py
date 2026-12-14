@@ -41,13 +41,13 @@ def main():
     r=subprocess.run([str(exe),'0'],capture_output=True,text=True,env=environment(),timeout=30)
     (a.output/'mutant.log').write_text(r.stdout+r.stderr);assert r.returncode
     (a.output/'radio-loops.inc').write_text(production)
-    # The radio line is routed only in the radio station's build (SUNSTONE_A733_OS_RADIO_SCAN), whose session can grant its
-    # owner (apps/os/image-tables.c).
+    # The radio line is routed in every OS image that links the radio events (SUNSTONE_A733_RADIO_IRQ); a session that
+    # grants the radio or bluetooth device starts its owner (apps/os/image-tables.c).
     app=(ROOT/'apps/os/image-tables.c').read_text()
     assert '#ifdef SUNSTONE_A733_RADIO_IRQ\nextern void os_radio_irq(void);\n#endif' in app
     # The line goes to the network owner's core (A733_SMP_NETWORK_CORE), and the radio owner (index 5) runs there, as a733_radio_events_begin requires; every
     # other board task but USB2 with its interrupt runs on core 0.
-    assert '#if defined(SUNSTONE_A733_RADIO_IRQ) && defined(SUNSTONE_A733_OS_RADIO_SCAN)\n    {194,A733_SMP_NETWORK_CORE,0xd8,os_radio_irq},\n#endif' in app
+    assert '#ifdef SUNSTONE_A733_RADIO_IRQ\n    {194,A733_SMP_NETWORK_CORE,0xd8,os_radio_irq},\n#endif' in app
     assert ('#ifdef SUNSTONE_BOARD_USB2_IRQ\n        if(i!=4)\n#endif\n'
             '        vTaskCoreAffinitySet(board.handles[i],i==5?1u<<A733_SMP_NETWORK_CORE:1u);') in source
     assert 'if(!radio_ready_notified&&board.handles[5])' in source

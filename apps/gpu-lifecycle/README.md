@@ -49,8 +49,7 @@ the first worker core of that main core, core 3. The session grants a 20-second 
 The image's existing supervised session and watchdog bound its whole lifetime.
 Only the coordinator runs a prepared returning image on a board.
 
-Build with `SUNSTONE_APPLICATION=gpu-lifecycle` and
-`SUNSTONE_A733_OS_GPU=ON`.
+Build with `SUNSTONE_APPLICATION=gpu-lifecycle`.
 `SUNSTONE_GPU_LIFECYCLE_PEER=ON` links the fixed peer. The recovery image also
 selects `SUNSTONE_A733_OS_GPU_RECOVERY_TEST=ON`. Dependency paths, frozen
 session inputs, image hashes and exact coordinator commands belong in the

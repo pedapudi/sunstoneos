@@ -263,7 +263,7 @@
    "board_profile": "control",
    "comment": "The passive scan uses the existing runner producer at stage zero and its pinned firmware catalogue. The reference identifies the reviewed supply sequence; it grants no Bluetooth reset or association authority. The builder records the generated profile and each firmware upload by address, length and SHA-256. The board prefix, thermal record and CPU grant come from the control profile.",
    "sources": {
-    "tools/radio_scan_prepare.py": "51aae95062f6b0aa5f4f1ae85079f0220aec6e6a6e875ddf8184033cf00e56cf",
+    "tools/radio_scan_prepare.py": "f763309e2cca5d68ff11c00426f8040ed4de9d25e90d10aacf2b0844ae3f7aba",
     "docs/designs/radio-vendor-power-sequence.md": "fa2efdfe40fd4040c94562324b6cb4582c7d57e2f3ad649df6ba0679f98269da"
    }
   },

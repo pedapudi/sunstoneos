@@ -164,16 +164,9 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
 #endif
         if((capture&&!audio_return)||!(h->flags&SS_SESSION_BIND_SID))REFUSE(A733_DECODE_DEVICES);
     }
-    /* The video decoder and encoder are linked only into an image whose application lists them in LIBRARIES, the GPU
-     * service only into a GPU image and the radio station only into its own build. */
+    /* The video decoder and encoder are linked only into an image whose application lists them in LIBRARIES. */
     if((h->devices&SS_DEVICE_VIDEO_DECODE)&&!os_video_decode_start)REFUSE(A733_DECODE_DEVICES);
     if((h->devices&SS_DEVICE_VIDEO_ENCODE)&&!os_video_encode_start)REFUSE(A733_DECODE_DEVICES);
-#ifndef SUNSTONE_A733_OS_RADIO_SCAN
-    if(h->devices&(SS_DEVICE_RADIO|SS_DEVICE_BLUETOOTH))REFUSE(A733_DECODE_DEVICES);
-#endif
-#ifndef SUNSTONE_A733_OS_GPU
-    if(h->devices&SS_DEVICE_GPU)REFUSE(A733_DECODE_DEVICES);
-#endif
     memset(out,0,sizeof(*out));memcpy(&out->board,raw,sizeof(out->board));
     /* The prefix retains the board startup's existing task-selection value.
      * It must agree with the device grant until that board hook is replaced. */
@@ -182,17 +175,12 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
     if(h->devices&(SS_DEVICE_USB_KEYBOARD|SS_DEVICE_USB_MOUSE|SS_DEVICE_USB_SERIAL|SS_DEVICE_USB_CAMERA))workload=0;
 #endif
     /* The radio owner owns the AIC8800 module for every client of it: the Wi-Fi station (the radio device) and the
-     * Bluetooth controller (the bluetooth device). Either device needs this image's radio workload in the board prefix,
-     * which makes main.c create the owner and EL3 read the radio profile: the full station (1) runs with USB storage,
-     * the scanning station (3) without the USB host. Without the radio device the station stays off: the radio runs
-     * only to the firmware stage then (board_radio_station, apps/os/radio.c). Without either device a radio workload
-     * differs from the computed one and is refused below. */
+     * Bluetooth controller (the bluetooth device). Either device adds the radio bit to the workload, which makes main.c
+     * create the owner beside whatever USB host tasks the other devices select, and EL3 read the radio profile. Without
+     * the radio device the station stays off: the radio runs only to the firmware stage then (board_radio_station,
+     * apps/os/radio.c). */
     const int radio=!!(h->devices&(SS_DEVICE_RADIO|SS_DEVICE_BLUETOOTH));
-    if(radio){
-        if(out->board.workload!=OS_RADIO_WORKLOAD||
-           !(h->devices&SS_DEVICE_USB_STORAGE)!=(out->board.workload==3))REFUSE(A733_DECODE_DEVICES);
-        workload=out->board.workload;
-    }
+    if(radio)workload|=1u;
     if(out->board.workload!=workload)REFUSE(A733_DECODE_WORKLOAD);
     if(!extent_copy(raw,bytes,SS_EXTENT_THERMAL,&out->magic,A733_OS_SESSION_BYTES-SS_SESSION_PREFIX_BYTES))REFUSE(A733_DECODE_EXTENT);
     /* Each service extent that the session carries is copied and grants its service. A service is granted only when
@@ -241,9 +229,7 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
        jpeg->supply_uv!=800000||jpeg->supply_rail!=A733_RAIL_DCDC2||
        jpeg->iommu_gates[0]!=0x10007||jpeg->iommu_gates[1]!=0x10007)REFUSE(A733_DECODE_EXTENT);
     if((out->granted&OS_GRANT_NPU)&&jpeg->pck_client==out->npu.pck_client)REFUSE(A733_DECODE_EXTENT);
-#ifdef SUNSTONE_A733_OS_GPU
     if(jpeg->pck_client==OS_GPU_CLIENT)REFUSE(A733_DECODE_EXTENT);
-#endif
     const uint64_t owners[]={out->board.pmic_owner,out->board.usb0_owner,out->board.typec_owner,
         out->board.usb2_owner,out->thermal_owner,out->board.latch_owner,out->board.latch_m_owner};
     for(unsigned i=0;i<sizeof(owners)/sizeof(owners[0]);++i)if(jpeg->owner==owners[i])REFUSE(A733_DECODE_EXTENT);

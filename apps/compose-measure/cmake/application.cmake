@@ -5,9 +5,6 @@ set(SUNSTONE_COMPOSE_ARTIFACTS "" CACHE FILEPATH "Artifacts map of the reviewed 
 if(NOT EXISTS "${SUNSTONE_COMPOSE_ARTIFACTS}")
   message(FATAL_ERROR "compose-measure needs SUNSTONE_COMPOSE_ARTIFACTS")
 endif()
-if(NOT (SUNSTONE_A733_OS_RADIO_SCAN AND SUNSTONE_A733_OS_CLASSIC_PROFILES))
-  message(FATAL_ERROR "compose-measure needs the radio owner and the Classic profiles")
-endif()
 set(compose_vectors "${CMAKE_CURRENT_BINARY_DIR}/compose-measure-vectors.c")
 set(cpu_npu_dir "${CMAKE_CURRENT_LIST_DIR}/../../cpu-npu-concurrency")
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${cpu_npu_dir}/vectors.py"

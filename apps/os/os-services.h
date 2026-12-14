@@ -38,17 +38,6 @@
 #else
 #define OS_WITH_VIDEO_ENCODE(...)
 #endif
-/* The Bluetooth controller service (apps/os/bluetooth.c), which runs on the radio station's owner. */
-#ifdef SUNSTONE_A733_OS_RADIO_SCAN
-#define OS_WITH_BLUETOOTH(...) __VA_ARGS__
-#else
-#define OS_WITH_BLUETOOTH(...)
-#endif
-#ifdef SUNSTONE_A733_OS_GPU
-#define OS_WITH_GPU(...) __VA_ARGS__
-#else
-#define OS_WITH_GPU(...)
-#endif
 #ifdef SUNSTONE_TLBI_ISSUER
 #define OS_WITH_TLBI(...) __VA_ARGS__
 #else
@@ -126,7 +115,7 @@
     X("audio", os_audio, os_capture_start, OS_ALWAYS, 3) \
     X("dma", os_dma, os_dma_start, OS_WITH_DMA, 2) \
     X("radio", os_radio, os_radio_start, OS_ALWAYS, 0) \
-    X("bluetooth", os_bluetooth, os_bluetooth_start, OS_WITH_BLUETOOTH, 0) \
+    X("bluetooth", os_bluetooth, os_bluetooth_start, OS_ALWAYS, 0) \
     X("i2c", os_i2c, os_i2c_start, OS_ALWAYS, 1) \
     X("serial", os_serial, os_serial_start, OS_ALWAYS, 1) \
     X("hio", os_hio, os_hio_start, OS_ALWAYS, 1) \
@@ -134,7 +123,7 @@
     X("g2d", os_g2d, os_g2d_start, OS_ALWAYS, 1) \
     X("video-decode", os_video_decode, os_video_decode_start, OS_WITH_VIDEO_DECODE, 1) \
     X("video-encode", os_video_encode, os_video_encode_start, OS_WITH_VIDEO_ENCODE, 1) \
-    X("gpu-queue", os_gpu_queue, os_gpu_queue_start_entry, OS_WITH_GPU, 1) \
+    X("gpu-queue", os_gpu_queue, os_gpu_queue_start_entry, OS_ALWAYS, 1) \
     X("sd", os_sd, os_sd_start, OS_WITH_SD_WRITE, 1) \
     X("storage", os_storage, os_storage_start, OS_WITH_STORAGE, 0) \
     X("ssh", os_ssh, os_ssh_start, OS_WITH_SSH, OS_SSH_DEADLINE_OWNERS) \

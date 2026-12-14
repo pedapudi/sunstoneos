@@ -176,9 +176,8 @@ The wire form is unchanged: a record is present only for a granted service, and
 the thermal record's size field names the board prefix plus the records present.
 A service whose code the image does not link cannot be granted. I2S capture, the
 radio station, the A76, CPU clock and performance code are in every image. The
-Bluetooth controller service is in every radio station image, with its Classic
-profiles (the HFP gateway and its mSBC decoder among them) when the build sets
-`SUNSTONE_A733_OS_CLASSIC_PROFILES`. The headset service library that the
+Bluetooth controller service, with its Classic profiles (the HFP gateway and its
+mSBC decoder among them), and the GPU queue are in every image too. The headset service library that the
 `audio-headset` device once linked was retired on 2026-12-13; a headset is a
 Hands-Free peer of the bluetooth device ([HFP](bluetooth-hfp.md)), and every
 session that names the old device is refused. The NPU service, its

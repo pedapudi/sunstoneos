@@ -26,7 +26,6 @@
 #include "sunstone_wifi_credential.h"
 #include "wifi-card.h"
 #include "wallclock.h"
-#ifdef SUNSTONE_A733_OS_GPU
 #include "gpu-share.h"
 #include "owner-memory.h"
 #include "pvr_compute_queue.h"
@@ -93,7 +92,6 @@ int os_application_gpu_share_bind(struct pvr_compute_queue *q)
     peer_queue = q;
     return 1;
 }
-#endif
 #include "boot.h"
 #ifdef SUNSTONE_A733_OS_USB_CLASSES
 #include "sunstone_usb_service.h"
@@ -130,13 +128,11 @@ static _Atomic uint64_t main_ticks;  /* the counter as main_entry calls the appl
 const struct ss_grant *ss_grant(void)
 {
     if (!atomic_load_explicit(&prepared,memory_order_acquire)) return NULL;
-#ifdef SUNSTONE_A733_OS_GPU
     if (gpu_peer_count) {
         const TaskHandle_t task = xTaskGetCurrentTaskHandle();
         for (unsigned i = 0; i < gpu_peer_count; ++i)
             if (gpu_peers[i].task == task) return &gpu_peers[i].grant;
     }
-#endif
     return &grant;
 }
 int os_application_finished(void)
@@ -367,8 +363,6 @@ int ss_time_wait(uint64_t generation,uint64_t until_us)
 }
 /* The producer publishes its predicate before os_wake. Registration and the
  * second predicate check in application_wait_until_unless close the race. */
-#if defined(SUNSTONE_A733_OS_GPU) || defined(SUNSTONE_A733_OS_USB_CLASSES) || defined(SUNSTONE_A733_USB_FAILURE_TEST) || \
-    defined(SUNSTONE_A733_OS_SD_WRITE)
 static void application_wait_for(int (*done)(void),uint32_t failure)
 {
     uint64_t until=board.session.deadline_us-10000;
@@ -384,7 +378,6 @@ static void application_wait_for(int (*done)(void),uint32_t failure)
     SS_STACK_TARGET(app_wait_unless, callback); \
     application_wait_for(SS_STACK_BIND(app_wait_done, callback), failure); \
 } while (0)
-#endif
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
 #include "owner-wakes.h"
 static int usb_empty_never(void){return 0;}
@@ -496,38 +489,12 @@ void os_wifi_credential_poll(void)
 {
     if(os_application_finished()||!board_live(NULL)||os_stop_requested()){
         if(!os_wifi_credential_wiped())os_wifi_credential_wipe();
-#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
+#ifdef SUNSTONE_A733_OS_SD_WRITE
         /* This poll runs on the radio owner. A fault handler can wipe the record without entering the scheduler. */
         os_wifi_card_release();
 #endif
     }
 }
-#ifndef SUNSTONE_A733_OS_RADIO_SCAN
-void ss_radio_status(struct ss_radio_status *status){*status=(struct ss_radio_status){0};}
-int ss_bluetooth_status(struct ss_bluetooth_status *status){(void)status;return 0;}
-int ss_ble_scan(const struct ss_ble_scan *scan){(void)scan;return -1;}
-int ss_ble_scan_stop(void){return -1;}
-int ss_ble_advertise(const struct ss_ble_advertising *advertising){(void)advertising;return -1;}
-int ss_ble_advertise_stop(void){return -1;}
-int ss_ble_connect(uint8_t address_type,const uint8_t address[6],const struct ss_ble_params *params,uint32_t timeout_ms,
-                   unsigned *link)
-{(void)address_type;(void)address;(void)params;(void)timeout_ms;(void)link;return -1;}
-int ss_ble_disconnect(unsigned link){(void)link;return -1;}
-int ss_ble_param_reply(unsigned link,int accept,const struct ss_ble_params *params)
-{(void)link;(void)accept;(void)params;return -1;}
-int ss_ble_update_params(unsigned link,const struct ss_ble_params *params,uint32_t timeout_ms)
-{(void)link;(void)params;(void)timeout_ms;return -1;}
-int ss_ble_gatt(unsigned link,const struct ss_ble_gatt_op *op){(void)link;(void)op;return -1;}
-int ss_ble_gatt_set(uint16_t handle,const void *data,uint16_t length)
-{(void)handle;(void)data;(void)length;return -1;}
-int ss_ble_gatt_reply(unsigned link,uint32_t token,uint8_t status,const void *data,uint16_t length)
-{(void)link;(void)token;(void)status;(void)data;(void)length;return -1;}
-int ss_ble_notify(unsigned link,uint16_t handle,const void *data,uint16_t length)
-{(void)link;(void)handle;(void)data;(void)length;return -1;}
-int ss_ble_indicate(unsigned link,uint16_t handle,const void *data,uint16_t length)
-{(void)link;(void)handle;(void)data;(void)length;return -1;}
-int ss_ble_event(struct ss_ble_event *event){(void)event;return 0;}
-#endif
 int ss_clock_ready(void)
 {
     return os_cpu_clock_ready();
@@ -615,7 +582,6 @@ int os_application_pins(struct a733_pin_handoff *pins)
     /* Memory the application takes while it runs is checked when it is mapped (app_space_set_access). */
     return 1;
 }
-#ifdef SUNSTONE_A733_OS_GPU
 static int peer_within_session(void)
 {
     uint64_t limit=atomic_load_explicit(&finish_by,memory_order_acquire);
@@ -652,7 +618,6 @@ static int peer_finished(void)
         if (!atomic_load_explicit(&gpu_peers[i].done, memory_order_acquire)) return 0;
     return 1;
 }
-#endif
 static void main_entry(void *unused)
 {
     (void)unused;
@@ -690,12 +655,10 @@ static void main_entry(void *unused)
     /* Opted-in constructors run with the same task, TLS and grant as main. */
     for (void (*const *entry)(void) = __app_task_init_start; entry != __app_task_init_end; ++entry)
         SS_STACK_CALL(app_task_init.call,*entry)();
-#ifdef SUNSTONE_A733_OS_GPU
     for (unsigned i = 0; i < gpu_peer_count; ++i) gpu_peers[i].grant.finish_by_us = grant.finish_by_us;
     atomic_store_explicit(&peer_ready, 1, memory_order_release);
     for (unsigned i = 0; i < gpu_peer_count; ++i)
         xTaskNotifyGiveIndexed(gpu_peers[i].task, SS_NOTIFY_DEADLINE);
-#endif
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
     /* Only this diagnostic waits for empty-port service startup. Keep the
      * private owner predicate out of the application's public ABI. */
@@ -859,7 +822,6 @@ int os_application_prepare(void)
     if(!stack_bytes[0])stack_bytes[0]=configMINIMAL_STACK_SIZE*sizeof(StackType_t);
     void *stacks[sizeof stack_bytes/sizeof stack_bytes[0]];
     unsigned stack_count=1;
-#ifdef SUNSTONE_A733_OS_GPU
     const struct ss_gpu_share *declarations;
     unsigned count;
     if (!peer_declarations(&declarations, &count) || count != gpu_peer_count) return 0;
@@ -880,9 +842,7 @@ int os_application_prepare(void)
 #endif
         stack_bytes[stack_count++] = bytes;
     }
-#endif
     if (!os_large_application_stacks(stack_bytes, stacks, stack_count)) return 0;
-#ifdef SUNSTONE_A733_OS_GPU
     for (unsigned i = 0; i < count; ++i) {
         struct gpu_peer *peer = &gpu_peers[i];
         const struct ss_gpu_share *declaration = peer->declaration;
@@ -892,7 +852,6 @@ int os_application_prepare(void)
             stacks[i + 1], &peer->task_state, (UBaseType_t)1 << peer->grant.main_core);
         if (!peer->task) return 0;
     }
-#endif
     SS_STACK_TARGET(os_quiesce.step, application_quiesce_step);
     SS_STACK_TARGET(os_quiesce.expired, application_quiesce_expired);
     if(!os_quiesce_register(&application_quiesce))return 0;
@@ -957,19 +916,15 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
 {
     if(xTaskGetCurrentTaskHandle()!=main_task || (!data&&bytes)||!published||bytes>published_capacity||os_application_finished()||
        (grant.finish_by_us&&a733_smp_counter()/24>=grant.finish_by_us))ss_fail(0x756);
-#ifdef SUNSTONE_A733_OS_GPU
     application_wait_for(peer_finished,0x75d);
     if(!os_gpu_queue_quiesce())ss_fail(0x75e);
-#endif
     /* Every lifetime retires the GPU and the NPU here: they stop only through the application's own close, which the
      * returning lifetime's ROM return and a resident stop's device classes (apps/os/cpu-return.c) both need, also when
      * the stop comes long after the finish. A resident session bounds the NPU's wait by the application's declared
      * window (ss_progress_window), as its own finish has no supervisor cutoff. */
     const int returning=os_returning();
     const uint64_t window_end=a733_smp_counter()/24+os_application_window_us;
-#ifdef SUNSTONE_A733_OS_GPU
     if(!os_gpu_retire())ss_fail(0x757);
-#endif
 #ifdef SUNSTONE_A733_OS_USB_CLASSES
     os_usb_service_retire();
     application_wait_for(os_usb_service_idle,0x758);

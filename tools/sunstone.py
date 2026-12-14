@@ -83,7 +83,7 @@ def bench_image(image, writable):
         fcntl.flock(lock, fcntl.LOCK_EX)
         build = BUILD / ('bench-settings' if writable else 'bench-image')
         run(tool('configure.py', ROOT, build, '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
-                 '-DSUNSTONE_APPLICATION=ssh-shell', '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
+                 '-DSUNSTONE_APPLICATION=ssh-shell',
                  f'-DSUNSTONE_A733_OS_SD_WRITE={"ON" if writable else "OFF"}'),
             'Configuring the shell image', output=sys.stderr)
         llvm = CACHE / 'host/usr/lib/llvm-21/bin'

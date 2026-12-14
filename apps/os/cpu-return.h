@@ -15,11 +15,9 @@ static inline int os_returning(void){return board_session_lifetime()==A733_LIFET
 /* Longest a failure return may take before the failure ends at the watchdog. */
 #define OS_FAILURE_RETURN_US UINT64_C(3000000)
 uint64_t a733_smp_counter(void);
-#ifdef SUNSTONE_A733_OS_RADIO_SCAN
-/* The scanning radio station: the radio owner reports each poll result (apps/os/radio_scan.c). */
+/* The radio owner reports each poll result (apps/os/radio_scan.c). */
 struct board_radio;
 void os_radio_scan_step(struct board_radio *,int result);
-#endif
 uint64_t os_cpu_return_cutoff(void);
 /* The one stop routine (apps/os/cpu-return.c, power-plan D1). A trigger sets the stop and its target; the supervisor
  * steps the registered owners (apps/os/quiesce.c) class by class and ends the session by the target:
