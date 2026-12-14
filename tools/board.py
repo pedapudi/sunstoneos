@@ -774,7 +774,7 @@ class Live:
 
     def deliver_credential(self, plan):
         """Write the Wi-Fi card file (tools/wifi-credential.py card_file) from memory into the cluster the bench volume
-        reserves for /sunstone/wifi/NAME (plan['credential']), after the volume's upload and before launch."""
+        reserves for /sunstone/wifi/network (plan['credential']), after the volume's upload and before launch."""
         region = plan.get('credential')
         if self.credential is None:
             require(region is None, 'The plan reserves a Wi-Fi file but the runner holds no credential.')
@@ -3349,8 +3349,8 @@ def run_options(parser, submit=False):
     parser.add_argument('--host-tree', type=Path, help='Host source tree for image geometry and return validation.')
     parser.add_argument('--input', action='append', type=input_argument, default=[], metavar='[NAME=]PATH',
                         help='A file the application reads as /input/NAME on the bench volume (NAME defaults to the file\'s name). Repeatable.')
-    parser.add_argument('--wifi', metavar='NAME', help='Give the run the Wi-Fi network NAME (created by tools/wifi-credential.py) as /sunstone/wifi/NAME '
-                        'on the bench volume. The job records the name and the credential fingerprint; the daemon reads the file at '
+    parser.add_argument('--wifi', metavar='NAME', help='Give the run the Wi-Fi network NAME (created by tools/wifi-credential.py) as /sunstone/wifi/network '
+                        'on the bench volume (a fixed path: the name never enters the volume). The job records the name and the credential fingerprint; the daemon reads the file at '
                         'launch and writes it into the volume from memory.')
     parser.add_argument('--wifi-fingerprint', help=argparse.SUPPRESS)
     parser.add_argument('--fel', type=Path, default=state.FEL)

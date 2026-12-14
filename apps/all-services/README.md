@@ -69,7 +69,7 @@ The inputs are files under `/input/` on the volume:
 
 On the bench, each input is an `--input NAME=FILE` of the runner, which places it at `/input/NAME`
 ([board runner](../../docs/board-runner.md#the-bench-volume)). The Wi-Fi worker needs a network, which `--wifi NAME`
-delivers as `/sunstone/wifi/NAME`. The application links the USB host class calls, so the run needs
+delivers as `/sunstone/wifi/network`. The application links the USB host class calls, so the run needs
 `--approved-by coordinator`:
 
 ```

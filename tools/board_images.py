@@ -411,13 +411,19 @@ def input_name(path):
     return getattr(path, 'volume_name', None) or Path(path).name
 
 
+# The bench volume's Wi-Fi network file. A run carries at most one network, so the path is fixed: the credential's name
+# stays in the job's --wifi option and the runner's memory, and never reaches the volume, its FAT directory or a saved
+# bundle. The OS loads every network file under /sunstone/wifi (apps/os/storage.c wifi_networks).
+BENCH_WIFI_PATH = '/sunstone/wifi/network'
+
+
 def volume_files(args, info):
-    """[(path, content)] of the bench volume: /input/NAME for each input, /sunstone/wifi/NAME reserved for the Wi-Fi
+    """[(path, content)] of the bench volume: /input/NAME for each input, BENCH_WIFI_PATH reserved for the Wi-Fi
     credential (the runner writes its bytes from memory at launch, never into the bundle), and the radio profile and
     firmware under /sunstone/firmware for an image whose catalogue pins one of the known firmware sets."""
     files = [('/input/' + input_name(path), Path(path).read_bytes()) for path in args.input]
     if getattr(args, 'wifi', None):
-        files.append(('/sunstone/wifi/' + args.wifi, load('bench_wifi', ROOT/'tools/wifi-credential.py').CARD_FILE_BYTES))
+        files.append((BENCH_WIFI_PATH, load('bench_wifi', ROOT/'tools/wifi-credential.py').CARD_FILE_BYTES))
     scan = load('bench_radio', ROOT/'tools/radio_scan_prepare.py')
     image = Path(args.image).read_bytes()
     if any(catalogue[3][2].encode() in image for _, catalogue in scan.FIRMWARE_SETS):
@@ -483,7 +489,7 @@ def bench_plan(args, info, out, tree=ROOT):
                 # The OS may write anywhere in its volume, so a preserving run backs up all of it.
                 input_regions=[{'address': volume_base, 'bytes': size}])
     if getattr(args, 'wifi', None):
-        offset, count = volume.files['/sunstone/wifi/' + args.wifi]
+        offset, count = volume.files[BENCH_WIFI_PATH]
         plan['credential'] = {'address': volume_base + offset, 'bytes': count}
     plan['preserve_regions'] = preservation_regions(plan)
     validate_uploads(plan)

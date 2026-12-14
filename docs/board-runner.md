@@ -233,7 +233,7 @@ as returning entry. Cold card boot retains stage 2's static-OFF contract.
   `refused-before-launch` with the reason. The result carries `wifi: {name, fingerprint}`.
 - The image must link `os_wifi_card_load`, the loader of the card's network files; any other image is refused before
   device access.
-- The bench volume reserves `/sunstone/wifi/NAME` as 260 zero bytes (`CARD_FILE_BYTES`: the 256-byte record and the
+- The bench volume reserves `/sunstone/wifi/network` as 260 zero bytes (`CARD_FILE_BYTES`: the 256-byte record and the
   network's priority), so the bundle holds no credential byte. At launch, after the volume's upload, the runner writes
   the file's bytes (`card_file` of `tools/wifi-credential.py`) into the file's cluster as a separate transfer. The
   source and the readback are anonymous memory files, so the bytes are written to no file, and they are compared in
@@ -304,7 +304,8 @@ sector 1, as the OS's `fwr_probe` expects, and one FAT. It holds:
 
 - `/input/NAME` for each `--input [NAME=]PATH`, in command-line order;
 - `/input` and `/output`, the directory the application writes its outputs to;
-- `/sunstone/wifi/NAME` for `--wifi NAME`, reserved as zero bytes ([Deliver a Wi-Fi credential](#deliver-a-wi-fi-credential));
+- `/sunstone/wifi/network` for `--wifi NAME`, reserved as zero bytes. The path is fixed because a run carries at most
+  one network: the credential's name stays in the job's `--wifi` option and never enters the volume or a saved bundle ([Deliver a Wi-Fi credential](#deliver-a-wi-fi-credential));
 - `/sunstone/firmware/radio-profile.bin` and the four radio firmware blobs it names, for an image whose catalogue pins
   one of the known firmware sets (every OS image links the radio owner, an optional service). The profile is the one a
   card run uses, with the firmware addresses zero: the OS reads the blobs from the files.
