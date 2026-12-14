@@ -1126,7 +1126,7 @@ to the stated scope:
   and pin leases, reset sequencing, GIC masking and one FreeRTOS owner task.
   Host checks and single-core/SMP native compilation pass. Twelve explicit
   routes cover all nine controllers. The [native Bluetooth application](bluetooth-native.md)
-  integrates the polled UART1 binding. The [finite UART2 application](uart-application.md)
+  integrates the polled UART1 binding. The finite UART2 application
   connects actual header pin/clock ownership, FIFO exchange, bounded drain and
   release to copied USB results. Interrupt service now masks the owned source,
   notifies the owner task and rearms after bounded receive/transmit service.
@@ -1137,7 +1137,7 @@ to the stated scope:
   readiness sentinel and a static audit of 21 production callers under
   `uart-supervisor-entry-20261019/`. These checks stop before queue/device access
   and establish no native startup or physical serial operation.
-  The [finite UART2 DMA profile](uart-application.md#finite-dma-transfers) now
+  The finite UART2 DMA profile now
   accepts 1–1,024 caller bytes through RX channel 0 and TX channel 1, request 16.
   Both channels must be active before UART DMA requests are enabled. Success
   requires DMA stop, request-disable readback, true transmitter-empty (TEMT),
@@ -1177,11 +1177,11 @@ to the stated scope:
   SPI4 has no DMA request in the manual. Dual and quad modes still lack an
   application consumer; the SPI3 DMA application is described below.
   Board admission, physical peers, three-wire and bit-aligned modes and SPIF
-  remain outstanding. [SPI media applicability](../apps/spi/qualification.md)
+  remain outstanding. [SPI media applicability](spi-storage-applicability.md)
   distinguishes the manual's attached W25Q64 example from fitted media.
   No SPI storage device is established on either current board; an identified
   connection and electrical authority precede a media-specific command.
-  The [supervised SPI3 application](spi-application.md#deferred-interrupt-software-evidence)
+  The supervised SPI3 application
   supports polling version 1 and deferred-IRQ version 2 for one authenticated
   FIFO-sized WRITE_READ exchange on the 1.8 V PE0–3 route. CPU0 INTID59 masks
   and notifies; the owner alone handles SPI/FIFO/CS checks and copied output.

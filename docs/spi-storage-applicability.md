@@ -10,7 +10,7 @@ Controller and child status describe a software configuration; they do not
 establish component population. No present board observation identifies SPI
 storage, its supply, capacity or electrical compatibility.
 
-The existing native SPI3 application uses PE0–3: CS0, clock, MOSI and MISO.
+The SPI3 header route uses PE0–3: CS0, clock, MOSI and MISO.
 PE4 provides the alternate CS1 route. The platform's existing BLDO1 admission
 requires 1.8 V. UART6 shares PE0/PE1, and TWI2/TWI3 share PE1–4. Electrical
 testing needs the actual peer or passive loopback, a verified voltage domain,
@@ -42,7 +42,7 @@ session authority.
 
 The references are `board-manual`, `board-schematic`, and
 `board-gpu-power-sun60i-a733-orangepi-zero3w-dts` in
-[the source lock](../../sources.lock.json). The manual sections and device-tree
+[the source lock](../sources.lock.json). The manual sections and device-tree
 nodes were checked against the cached files with the recorded SHA-256 values.
 The effective clock sequence comes from the same lock's `a733-spi-ng-c` entry.
 The documents and dual-licensed GPL/MIT device tree are host-side development references.

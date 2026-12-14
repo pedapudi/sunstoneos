@@ -836,7 +836,7 @@ configuration descriptors, the string table, the TinyUSB OS hooks, the
 `tud_vendor_tx_cb` and the owner task loop. Thirty-two source files define
 `tud_descriptor_device_cb`; about 25 are close copies, and
 apps/adc/usb0.c and
-[apps/spi/usb0.c](../../apps/spi/usb0.c) differ only in names, magic and the
+apps/spi/usb0.c differ only in names, magic and the
 product string (`usb-2`, `x-bounds-3`). About 21 `usb0.c` files also build the
 same result frame (magic, version, result, epoch, generation, session digest,
 payload digest), and `apps/pcie/snapshot.c` and `apps/pcie-test/snapshot.c`

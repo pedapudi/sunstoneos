@@ -50,7 +50,7 @@ option(SUNSTONE_A733_STORAGE_READ "Supervised read-only SD0 application" OFF)
 # would also leave it on in the cache after the profile was disabled.
 foreach(profile SUNSTONE_A733_PWM SUNSTONE_A733_STORAGE_READ SUNSTONE_A733_CRYPTO
     SUNSTONE_A733_PCIE SUNSTONE_A733_PCIE_TEST
-    SUNSTONE_A733_SPI SUNSTONE_A733_DEINTERLACE
+    SUNSTONE_A733_DEINTERLACE
     SUNSTONE_JPEG_FIXTURE SUNSTONE_BLUETOOTH_APPLICATION
     )
   if(${profile} AND NOT SUNSTONE_BOARD_SUPERVISED)
@@ -281,11 +281,6 @@ endif()
 option(SUNSTONE_A733_NPU_BOARD "Build the supervised board image with the NPU runtime" OFF)
 if(SUNSTONE_A733_NPU_BOARD)
  include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-npu-board.cmake")
-endif()
-
-option(SUNSTONE_A733_SPI "Build the supervised native SPI application" OFF)
-if(SUNSTONE_A733_SPI)
- include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-spi.cmake")
 endif()
 
 if(SUNSTONE_A733_PWM)

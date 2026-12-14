@@ -7,9 +7,8 @@ internal loopback line modes. Host checks and an AArch64 compile pass. Physical 
 Bluetooth HCI transport and platform resource binding remain unqualified on hardware.
 The [platform binding](uart-platform.md) implements real clock/pin ownership,
 local gate/reset control and a native adapter for polling or deferred IRQ service.
-The [finite DMA application](uart-application.md#finite-dma-transfers) uses DMA0
-request 16 with bounded caller inputs up to 1024 bytes. Software checks execute
-the actual driver, native MMIO policy, DMA service/controller and copied result.
+The OS serial service (`apps/os/serial.c`, [serial class](designs/serial-class.md))
+owns UART2 to UART6 and S_UART0 to S_UART1 with interrupt-driven transfers.
 Physical UART DMA remains unqualified. DMA release is terminal for the
 controller object: after release only drain and close are accepted, because
 interrupt enables stay cleared and the FIFO stays in DMA mode.
@@ -130,8 +129,8 @@ disabled and read back, interrupts disabled, handshake mode `0xe5`, FIFO
 control 0x09 (DMA mode with the one-character receive trigger) and HALT `0xc2`.
 With automatic flow control, the one-character trigger deasserts RTS while a
 received byte waits for DMA, so the peer pauses between bytes until the channel
-reads. Only the [UART2 application](uart-application.md#finite-dma-transfers)
-integrates DMA channels; another port needs its own channel, memory and request
+reads. No image integrates the UART DMA channels now (the UART2 DMA application
+was deleted on 2026-12-13); a port needs its own channel, memory and request
 admission.
 
 ## Line modes change only on a quiet line

@@ -180,9 +180,8 @@ retained check; the runs are in [the evidence file](evidence/uart-platform.jsonl
 Existing UART format, FIFO and interrupt, pin-manager and I2S evidence applies to
 unchanged behavior.
 
-The [finite header application](uart-application.md) integrates UART2 with
-deferred IRQ service, a passive PB0/PB1 loopback, copied USB output and complete
-UART teardown.
+The OS serial service (`apps/os/serial.c`, [serial class](designs/serial-class.md))
+integrates the header ports with interrupt-driven transfers and complete teardown.
 The [native Bluetooth application](bluetooth-native.md) integrates this polled
 UART binding with module bootstrap and H4 transport. Physical admission and
 serial peer tests remain required. Alternate

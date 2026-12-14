@@ -17,10 +17,10 @@ These results do not qualify every exposed bus or reset scenario.
 | Shared PMIC provider, DCDC1 read | qualified on the board | register observation only | `buses-rtc-pmic-dcdc1-read` |
 | Exposed I2C controllers (TWI0-3, S_TWI2) | qualified on the board (empty bus) | 128 of 128 address NACKs on each of ten scans; 107 us per probe at 100 kHz | [design](../designs/header-i2c.md), [class interface](../../include/sunstone_i2c.h) |
 | GPIO, mux, pull, drive, interrupt, debounce | host-tested | bank-qualified ownership | [pins](../pins.md) |
-| UART (nine controllers; UART2 IRQ and DMA applications) | host-tested | | [UART](../uart.md) |
+| UART (nine controllers) | host-tested | | [UART](../uart.md) |
 | Serial class, internal loopback (UART2, S_UART0) | qualified on the board | byte-exact to 1 MiB; 99.8 to 100% of the line rate to 750 kbaud; divisor 1 takes 7.375 us a frame, not 6.667 us; interrupt-to-reader wake 8.1 to 8.6 us idle, 9.3 us maximum with load on every core | [Serial class](../designs/serial-class.md#rate-throughput-and-wake-latency) |
 | Serial class, header pins (UART2 on PB0 and PB1) and the other ports | host-tested; no peer wired | | [Serial class](../designs/serial-class.md) |
-| SPI0-4 and S_SPI FIFO paths; SPI3 DMA command-response | host-tested | 4096-byte response; 65.792 ms of clocks at 500 kHz | [SPI](../spi.md), [native SPI DMA](../designs/spi-native-dma.md) |
+| SPI0-4 and S_SPI FIFO and DMA paths (driver; no image runs it) | host-tested | | [SPI](../spi.md) |
 | Header GPIO (PD0 to PD4, header 22, 32, 33, 36, 37): output, input, pull, edge interrupt | qualified on the board (nothing attached) | 1000 of 1000 pull-driven edges; handler stamp to application wake 7.92 µs p99 and 8.04 µs maximum under load | [design](../designs/header-gpio-pwm.md) |
 | Header PWM0 channels 0 to 4 on the same pads: output | qualified at register level; the pad's period and duty not independently measured | exact ticks for eight waveforms from 10 µs to 40 ms; the channel captured a 30.001875 ms low interval | [design](../designs/header-gpio-pwm.md) |
 | PWM (fan, LED) and GPADC0-3 | host-tested | LRADC electrically blocked | [PWM](../pwm.md), GPADC driver (`drivers/adc/`; no image runs it) |
@@ -62,7 +62,7 @@ Header TWI0-3 and S_TWI2 are bound by `apps/os/i2c.c` and `drivers/i2c/a733_i2c_
 
 **Board-qualified scope:** The public serial service on UART2 and S_UART0 in the controller's internal loop: open and close, the rates the 24 MHz reference reaches, byte-exact transfers to 1 MiB, interrupt-driven refill and receive, and the interrupt-to-application wake latency. The pad, header wiring, flow control and DMA are not covered.
 
-Native FIFO, IRQ and platform support covers nine controllers; UART2 has finite IRQ and DMA applications. Serial wiring, electrical timing and DMA visibility are unqualified. UART1 conflicts with Bluetooth. See [UART](../uart.md).
+Native FIFO, IRQ and platform support covers nine controllers; The OS serial service owns the header ports. Serial wiring, electrical timing and DMA visibility are unqualified. UART1 conflicts with Bluetooth. See [UART](../uart.md).
 
 ## PWM and ADC
 
@@ -76,7 +76,7 @@ Fan and LED PWM, and GPADC0-3 divider observations with threshold windows, are i
 
 **Board-qualified scope:** None.
 
-SPI0-4 and S_SPI master FIFO paths and selected DMA are implemented; the SPI3 command-response DMA application is host-tested ([design](../designs/spi-native-dma.md)). The controllers have no internal loopback (manual 18.8.8: no MOSI-to-MISO bit; the FIFO test bits do not exercise the shifter), so a transfer cannot be qualified without wiring MOSI to MISO or attaching a peer. Peer wiring, IRQ, DMA and cache behavior, and recovery are unqualified. SPI4 activation refuses its unproven package mapping, and the manual supplies no SPI4 DMA request. See [SPI](../spi.md) and [platform](../spi-platform.md).
+SPI0-4 and S_SPI master FIFO paths and selected DMA are implemented in the driver; no OS service owns SPI, and the standalone SPI3 command-response image was deleted on 2026-12-13. The controllers have no internal loopback (manual 18.8.8: no MOSI-to-MISO bit; the FIFO test bits do not exercise the shifter), so a transfer cannot be qualified without wiring MOSI to MISO or attaching a peer. Peer wiring, IRQ, DMA and cache behavior, and recovery are unqualified. SPI4 activation refuses its unproven package mapping, and the manual supplies no SPI4 DMA request. See [SPI](../spi.md) and [platform](../spi-platform.md).
 
 ## RTC and watchdog
 

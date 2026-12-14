@@ -95,7 +95,7 @@ The [PCIe implementation](pcie.md) uses the pinned board kernel and U-Boot as
 register and sequence references. The [native application](pcie-application.md)
 executes repository controller and PHY source under FreeRTOS; it loads neither
 a PCIe firmware blob nor either reference operating environment.
-The [SPI application](spi-application.md) uses repository controller and platform
+The SPI driver (`drivers/spi/`) uses repository controller and platform
 source under FreeRTOS. Board-kernel and U-Boot sources provide register and routing
 references; the AXP8191 table in the pinned U-Boot supplies the BLDO1 voltage
 decoder fields. The native image loads no SPI firmware blob. Its component
