@@ -139,7 +139,7 @@ enum { SS_G2D_CSC_BT601_LIMITED = 1, SS_G2D_CSC_BT601_FULL = 2, SS_G2D_CSC_BT709
  * - Fill writes color (ARGB, 32 bits) to the w by h rectangle at dx, dy of an ARGB8888 output; source, sx and sy are
  *   zero.
  * - Blit copies the w by h rectangle at sx, sy of the source to dx, dy of the output, converting from the source's
- *   format to the output's (the native builder's copy, docs/g2d.md). The source and the output have the same width,
+ *   format to the output's (the native builder's copy, docs/history/g2d-20261213.md). The source and the output have the same width,
  *   height and stride; they may name the same memory. color is zero. The engine reads the source through a read-only
  *   mapping. A source pixel whose alpha byte is 0 is written as 0x00000000: use a blit where alpha is coverage. What a
  *   conversion writes to an X byte (formats 4 to 7) is not yet established on the board.

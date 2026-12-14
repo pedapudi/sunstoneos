@@ -14,7 +14,7 @@
  * GNU General Public License for more details.
  *
  */
-/* Bounded FreeRTOS RCQ adaptation; source pins: apps/g2d/sources.json. */
+/* Bounded FreeRTOS RCQ adaptation; source pins: drivers/g2d/sources.json. */
 /* The RCQ command page of one YUV-to-RGB conversion with scaling (include/a733_g2d_convert.h states the job and its
  * refusals; docs/g2d-os.md#camera-frame-conversion). checks/g2d-convert-words.py compares every register word with a
  * transcription of the vendor functions and the generated tables. Integer only. */
