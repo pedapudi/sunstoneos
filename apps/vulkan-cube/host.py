@@ -1,4 +1,4 @@
-"""Prepare five session inputs or decode the cube's pixel comparisons."""
+"""Write the cube's five input files or decode its pixel comparisons."""
 import argparse
 import hashlib
 import itertools
