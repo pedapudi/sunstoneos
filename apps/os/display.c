@@ -1,0 +1,670 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Display output service (include/sunstone_display_service.h): the board's mini-HDMI output through TCON TV0 and the
+ * display engine (DE).
+ *
+ * The register sequences are the ones the repository's display drivers implement, from the A733 vendor display and HDMI
+ * drivers and the DesignWare HDMI driver (drivers/display/a733_hdmi.c, a733_hdmi_phy.c, a733_tcon_tv.c,
+ * a733_display_engine.c, platform/a733/hdmi_native.c at 6da3eb2aa), rewritten here as straight-line owner code:
+ * Copyright (C) 2016 Allwinner. Copyright(c) 2020 - 2023 Allwinner Technology Co.,Ltd. All rights reserved.
+ * Copyright (C) 2013-2015 Mentor Graphics Inc. Copyright (C) 2011-2013 Freescale Semiconductor, Inc.
+ * Copyright (C) 2010, Guennadi Liakhovetski <g.liakhovetski@gmx.de>
+ *
+ * One owner task (apps/os/device-owner.h) does every register access. Listing the outputs or reading the modes brings
+ * the HDMI blocks up from reset (VO1 resets asserted with the gates closed, then released), reads the hot-plug signal
+ * and the sink's EDID over DDC, and takes them down again; setting a mode brings them up the same way and then the DE
+ * (its domain, resets and clocks), the HDMI controller, its PHY and TCON TV0, in the order of the HDMI images. A show
+ * is a page flip through the DE's register command queue (RCQ): the overlay's address, pitch and enable are written to
+ * a command page, the queue is submitted while the DE scans a frame, and the DE loads them at that frame's end. TCON
+ * TV0's field interrupt (GIC SPI 57) wakes the owner at each vertical blank, where it checks that the DE finished the
+ * queue. The output's power (VO1, PCK domain 10) belongs to the power-domain owner, which does not turn it on yet: the
+ * service reads its status and refuses while it is OFF. DSI and DisplayPort report UNAVAILABLE. */
+#include "os.h"
+#include "device-owner.h"
+#include "display-power.h"
+#include "os-task.h"
+#include "sunstone_task_capacity.h"
+#include "sunstone_stack_callbacks.h"
+#include "sunstone_deadline.h"
+#include "sunstone_board.h"
+#include "sunstone_display_service.h"
+#include "a733_clock_reference.h"
+#include <stdatomic.h>
+#include <string.h>
+
+#define CCU UINT32_C(0x02002000)
+#define DCXO UINT32_C(0x07090160)
+#define R_CCU_PCK UINT32_C(0x070101ac)
+#define PCK10 UINT32_C(0x0706a000)      /* PPU of power domain 10, VO1 */
+#define SYSCTRL UINT32_C(0x03000000)
+#define DE UINT32_C(0x05000000)
+#define HDMI UINT32_C(0x05520000)       /* DesignWare HDMI, byte registers */
+#define TOP UINT32_C(0x05510000)        /* VO1 top: TV and HDMI clock routing */
+#define PHY UINT32_C(0x05600000)        /* HDMI PHY top: PLL and power */
+#define TV UINT32_C(0x05730000)         /* TCON TV0 */
+#define OVL UINT32_C(0x221000)          /* DE display 1's overlay channel (offsets from DE) */
+#define BLD UINT32_C(0x2a1000)          /* and its blender */
+#define TV_VB_EN (UINT32_C(1)<<30)      /* TV_GINT0: field interrupt enable; flag bit 14, write 0 to clear (15.2.10.2) */
+#define TV_VB_FLAG (UINT32_C(1)<<14)
+#define DE_FINISH 4u                    /* DE display 1 status (0x8144): RCQ finished (write 1 to clear); bit 4 busy */
+#define DE_BUSY 16u
+#define INTID 89u                       /* GIC SPI 57: sun60iw2p1.dtsi tcon3@5730000 (tv0) */
+#define OWNER_ID UINT64_C(0x5344495300000002)
+#define EDID_MAX 512u                   /* four blocks: a base block and three extensions; a choice, see read_edid */
+#define MODES 8u
+
+/* Steps of the first failure (ss_display_info.fault). */
+enum fault {
+    F_NONE, F_OUTPUT, F_SUPPLY, F_CLOCK, F_OSC, F_PPU, F_DOMAIN10, F_VO1_RESET, F_PREFLIGHT, F_DISCONNECTED, F_DDC,
+    F_EDID, F_MODE, F_FORMAT, F_DE_CLOCK, F_PLL_DE, F_DOMAIN1, F_DE_RESET, F_DE_SETUP, F_HDMI_VIDEO, F_PHY_PLL,
+    F_PHY_I2C, F_PHY_LOCK, F_TV, F_GIC, F_START, F_MEMORY, F_MAP, F_SUBMIT, F_FLIP, F_STOP, F_DETACH
+};
+static struct os_owner owner;
+static StaticTask_t owner_tcb;
+SS_LINKED_TASKS(display, owner_tcb);
+static const struct gicv3_spi line={UINT32_C(0x03400000),INTID};
+/* 720p60, the one mode the HDMI images ran (CTA-861 VIC 4); its PHY settings come from the vendor table rows for a
+ * 24 or 26 MHz oscillator. Another mode is another PLL clock point. */
+static const struct sunstone_display_mode p720={74250000,1280,720,110,40,220,5,5,20,
+    SUNSTONE_MODE_HSYNC_POSITIVE|SUNSTONE_MODE_VSYNC_POSITIVE};
+#define VIC 4u
+static struct {
+    struct a733_clock_token vo1, de;
+    unsigned up, supply, de_up, on, hdmi_port;
+    uint32_t dcxo_hz, state;
+    uint8_t edid[EDID_MAX];
+    struct ss_display_info info;
+    struct sunstone_display_mode modes[MODES];
+    unsigned mode_count;
+    uint32_t bytes_per_pixel, frame_us, blank_us;
+    uint32_t *command, command_iova;
+    atomic_uint vblanks, live;
+} hd;
+
+/* The field interrupt: clear the flag (writing back the other W0C flags as read leaves them), count, wake the owner. */
+void os_display_irq(void)
+{
+    const uint32_t v=os_owner_rd(TV+0x04);
+    os_owner_wr(TV+0x04,(v&~TV_VB_FLAG)&(atomic_load_explicit(&hd.live,memory_order_acquire)?~0u:~TV_VB_EN));
+    if(v&TV_VB_FLAG)atomic_fetch_add_explicit(&hd.vblanks,1,memory_order_release);
+    os_owner_notify_from_isr(&owner);
+}
+
+static int note(unsigned step,uint32_t detail)
+{
+    if(!hd.info.fault){hd.info.fault=step;hd.info.fault_detail=detail;}
+    return 0;
+}
+static uint32_t rd(uintptr_t a){return os_owner_rd(a);}
+static void wr(uintptr_t a,uint32_t v){os_owner_wr(a,v);}
+/* A field of a block this service owns, with the readback the drivers made. */
+static int field(uintptr_t a,uint32_t mask,uint32_t value)
+{
+    wr(a,(rd(a)&~mask)|value);
+    return (rd(a)&mask)==value;
+}
+static int hfield(unsigned o,uint8_t mask,uint8_t value)
+{
+    os_owner_wr8(HDMI+o,(uint8_t)((os_owner_rd8(HDMI+o)&~mask)|value));
+    return (os_owner_rd8(HDMI+o)&mask)==value;
+}
+struct step { uint32_t offset; uint32_t mask, value; };
+static int hfields(const struct step *s,unsigned n)
+{
+    for(unsigned i=0;i<n;++i)if(!hfield(s[i].offset,(uint8_t)s[i].mask,(uint8_t)s[i].value))return 0;
+    return 1;
+}
+static int fields(uintptr_t base,const struct step *s,unsigned n)
+{
+    for(unsigned i=0;i<n;++i)if(!field(base+s[i].offset,s[i].mask,s[i].value))return 0;
+    return 1;
+}
+static int ccu(const struct step *s,unsigned n)
+{
+    for(unsigned i=0;i<n;++i)if(!os_owner_update(CCU+s[i].offset,s[i].mask,s[i].value))return 0;
+    return 1;
+}
+/* Wait for a status bit by sampling it every `every` us until `bound` us have passed. */
+static int sample(uintptr_t a,unsigned width,uint32_t mask,uint32_t every,uint32_t bound)
+{
+    const uint64_t until=os_owner_now_us()+bound;
+    for(;;){
+        const uint32_t v=width==1?os_owner_rd8(a):rd(a);
+        if(v&mask)return 1;
+        if(os_owner_now_us()>=until)return 0;
+        os_owner_sleep_us(every);
+    }
+}
+
+/* --- VO1: the HDMI controller, its PHY and TCON TV0 ------------------------------------------------------------------ */
+/* VO1 resets and gates (hdmi_native.c CCU_PREPARE): HDMI_24M/SFR 0x1690, TCON TV0 0x1604, HDMI 0x168c (two resets),
+ * the VO1 top 0x16cc and the VO1 bus reset 0x16ec. */
+static const struct step vo1_down[]={
+    {0x16cc,1,0},{0x1604,1,0},{0x168c,1,0},{0x1690,1u<<31,0},
+    {0x16ec,1u<<16,0},{0x16cc,1u<<16,0},{0x1604,1u<<16,0},{0x168c,3u<<16,0}
+};
+static const struct step vo1_up[]={
+    {0x5c0,1u<<4,1u<<4},{0x16ec,1u<<16,1u<<16},{0x16cc,1u<<16,1u<<16},{0x1604,1u<<16,1u<<16},
+    {0x168c,3u<<16,3u<<16},{0x1690,7u<<24,0},  /* SFR from SYS24M */
+    {0x16cc,1,1},{0x1604,1,1},{0x168c,1,1},{0x1690,1u<<31,1u<<31}
+};
+/* The PHY and controller state before DDC (a733_hdmi_phy.c preflight_steps): interrupts muted, AV mute set, the
+ * clocks of the main controller gated, the PHY powered with its output gate off. */
+static const struct step preflight_hdmi[]={
+    {0x1ff,3,3},{0x1018,3,2},{0x4001,0x7f,0x7f},{0x4005,1,1},{0x3000,0xdf,0x16},{0x3006,0xff,0xf3}
+};
+static const struct step preflight_phy[]={{0,0x17,0x17},{0x20,1u<<27,0},{4,1,0},{0x24,0x100,0}};
+/* The DDC master at about 51.5 kHz from the 24 MHz SFR: high 221 and low 245 counts, (221 + 245) / 24 MHz = 19.4 us. */
+static const struct step ddc_setup[]={
+    {0x7e07,8,0},{0x7e0d,0xff,0},{0x7e0e,0xff,245},{0x7e0b,0xff,0},{0x7e0c,0xff,221},
+    {0x7e05,4,0},{0x7e06,0x44,0},{0x7e00,0x7f,0x50},{0x7e08,0x7f,0x30},{0x7e0a,0xff,0}
+};
+#define DDC_BIT_US 20u
+
+static void vo1_release(void)
+{
+    (void)os_owner_clock_release(&hd.vo1);
+    if(!hd.de_up&&hd.supply){os_display_supply_release();hd.supply=0;}
+}
+/* Hold VO1 in reset with its gates closed and return its lease. */
+static void hdmi_down(void)
+{
+    if(hd.up&&!ccu(vo1_down,sizeof vo1_down/sizeof *vo1_down))(void)note(F_VO1_RESET,1);
+    hd.up=0;
+    vo1_release();
+}
+static int hdmi_up(void)
+{
+    if(hd.up)return 1;
+    uint32_t detail;
+    if(!hd.supply){if(!os_display_supply(&detail))return note(F_SUPPLY,detail);hd.supply=1;}
+    if(!os_owner_clock(OWNER_ID,A733_CLOCK_OSC|A733_CLOCK_REF|A733_CLOCK_FABRIC,A733_CLOCK_VO1,&hd.vo1)){
+        vo1_release();return note(F_CLOCK,1);}
+    /* The PHY PLL runs from the DCXO itself (24 or 26 MHz, vendor phy_top.c tables); the SFR from SYS24M. */
+    const uint32_t osc=rd(DCXO);
+    hd.dcxo_hz=a733_clock_dcxo_hz(osc);
+    if((hd.dcxo_hz!=24000000&&hd.dcxo_hz!=26000000)||!a733_clock_ref24_valid(osc,rd(CCU))){
+        vo1_release();return note(F_OSC,osc);}
+    /* The PPU registers need the PCK clock, which the supply's PCK lease holds on. */
+    if(!(rd(R_CCU_PCK)&1)){vo1_release();return note(F_PPU,rd(R_CCU_PCK));}
+    /* Domain 10 must be ON (policy and status 8). Nothing in the OS turns it on yet; see the service's docs. */
+    const uint32_t policy=rd(PCK10),status=rd(PCK10+8);
+    if((policy&15)!=8||(status&15)!=8){vo1_release();return note(F_DOMAIN10,status<<16|(policy&0xffff));}
+    if(!ccu(vo1_down,sizeof vo1_down/sizeof *vo1_down)){vo1_release();return note(F_VO1_RESET,0);}
+    /* A reset needs a few cycles of its 24 MHz clock; the HDMI images held it 10 us, kept here (sure it is enough). */
+    os_owner_sleep_us(10);
+    hd.up=1;
+    if(!ccu(vo1_up,sizeof vo1_up/sizeof *vo1_up)){hdmi_down();return note(F_VO1_RESET,2);}
+    /* The HDMI resistor calibration words in the system control block, shared with other blocks: locked updates. */
+    if(!hfields(preflight_hdmi,6)||!fields(PHY,preflight_phy,4)||
+       !os_owner_update(SYSCTRL+0x160,0x1000,0x1000)||!os_owner_update(SYSCTRL+0x164,0xff000000,0)){
+        hdmi_down();return note(F_PREFLIGHT,0);}
+    return 1;
+}
+static int hpd(void){return (os_owner_rd8(HDMI+0x3004)&2)!=0;}
+
+/* One EDID byte over DDC (the DesignWare I2C master: segment, offset, read command, done or error in IH_I2CM_STAT0).
+ * A byte read is about 38 bit times (start, address, offset, restart, address, data, stop): the wait sleeps that long,
+ * then samples once per 9-bit byte time. The 10 ms bound is the HDMI images' per-byte bound, a choice far above the
+ * transfer (sure it does not cut a working read short; a sink may stretch the clock, which the standard allows). */
+static int edid_byte(unsigned position,uint8_t *out)
+{
+    os_owner_wr8(HDMI+0x105,3);
+    os_owner_wr8(HDMI+0x7e0a,(uint8_t)(position/256u));
+    os_owner_wr8(HDMI+0x7e01,(uint8_t)(position&255u));
+    os_owner_wr8(HDMI+0x7e04,position>=256u?2:1);
+    const uint64_t until=os_owner_now_us()+10000u;
+    os_owner_sleep_us(38u*DDC_BIT_US);
+    for(;;){
+        const uint8_t s=os_owner_rd8(HDMI+0x105);
+        if(s&1)return 0;
+        if(s&2)break;
+        if(os_owner_now_us()>=until)return 0;
+        os_owner_sleep_us(9u*DDC_BIT_US);
+    }
+    *out=os_owner_rd8(HDMI+0x7e03);
+    os_owner_wr8(HDMI+0x105,2);
+    return 1;
+}
+static void visit(void *context,const struct sunstone_display_mode *m)
+{
+    (void)context;
+    if(!sunstone_display_mode_equal(m,&p720))return;
+    for(unsigned i=0;i<hd.mode_count;++i)
+        if(sunstone_display_mode_equal(&hd.modes[i],m)){hd.modes[i].flags|=m->flags&SUNSTONE_MODE_PREFERRED;return;}
+    if(hd.mode_count<MODES)hd.modes[hd.mode_count++]=*m;
+}
+/* Read the sink's EDID and keep the modes this service can drive. Sinks with more than four blocks are rare (HDMI 2.1
+ * sinks may add a fourth); the blocks beyond EDID_MAX are not read, and the modes come from the blocks read. An HDMI
+ * sink (the HDMI vendor block) is required: the controller sends HDMI framing and InfoFrames, which a DVI sink need
+ * not accept. */
+static int read_edid(void)
+{
+    hd.mode_count=0;hd.info.edid_bytes=hd.info.edid_modes=hd.info.edid_hdmi=0;
+    os_owner_wr8(HDMI+0x7e09,0);   /* DDC master software reset (self-clearing) */
+    if(!hfields(ddc_setup,sizeof ddc_setup/sizeof *ddc_setup))return note(F_DDC,0);
+    unsigned blocks=1;
+    for(unsigned i=0;i<blocks*SUNSTONE_EDID_BLOCK_BYTES;++i){
+        if(!edid_byte(i,&hd.edid[i]))return note(F_DDC,i);
+        if(i==SUNSTONE_EDID_BLOCK_BYTES-1){
+            const int r=sunstone_display_edid_blocks(hd.edid,&blocks);
+            if(r!=SUNSTONE_EDID_OK)return note(F_EDID,(uint32_t)-r);
+            if(blocks>EDID_MAX/SUNSTONE_EDID_BLOCK_BYTES)blocks=EDID_MAX/SUNSTONE_EDID_BLOCK_BYTES;
+        }
+    }
+    struct sunstone_edid_info info={0};
+    for(unsigned b=0;b<blocks;++b){
+        const int r=sunstone_display_edid_block(hd.edid+b*SUNSTONE_EDID_BLOCK_BYTES,b,&info,visit,NULL);
+        if(r!=SUNSTONE_EDID_OK){hd.mode_count=0;return note(F_EDID,0x100u*b+(uint32_t)-r);}
+    }
+    hd.info.edid_bytes=blocks*SUNSTONE_EDID_BLOCK_BYTES;
+    hd.info.edid_modes=(uint32_t)info.mode_count;hd.info.edid_hdmi=info.hdmi;
+    if(!info.hdmi||(info.max_tmds_hz&&info.max_tmds_hz<p720.pixel_hz))hd.mode_count=0;
+    return 1;
+}
+/* Bring VO1 up and read the connection (and the EDID when edid is set); the blocks stay up only while a mode is set. */
+static int probe(int edid)
+{
+    if(hd.on){hd.state=hpd()?SS_DISPLAY_CONNECTED:SS_DISPLAY_DISCONNECTED;return 1;}
+    hd.info.fault=hd.info.fault_detail=0;
+    if(!hdmi_up()){hd.state=SS_DISPLAY_UNAVAILABLE;return 0;}
+    hd.state=hpd()?SS_DISPLAY_CONNECTED:SS_DISPLAY_DISCONNECTED;
+    const int r=hd.state==SS_DISPLAY_CONNECTED&&(!edid||read_edid());
+    hdmi_down();
+    return r;
+}
+
+/* --- the display engine ---------------------------------------------------------------------------------------------- */
+/* PLL_DE (CCU 0x2e0) enabled, locked and at 2400 MHz from the 24 MHz reference, its 3X output (600 MHz, the DE clock's
+ * parent 0, sun60iw2p1.dtsi assigned-clocks) gated on; the DE AHB and MBUS gates on (a733_media_clock.c stable()). */
+static int pll_de(void)
+{
+    const uint32_t v=rd(CCU+0x2e0),n=((v>>8)&255)+1,p=((v>>16)&7)+1;
+    return (v&0xf4000000)==0xf4000000&&!(v&2)&&!(rd(CCU+0x2e8)&(1u<<31))&&!(rd(CCU+0x2ec)&0x8e000000)&&
+        n>=53&&n<=105&&24u*n==600u*p&&(rd(CCU+0x1928)&0x20002)==0x20002&&(rd(CCU+0x19a8)&0x20000)&&
+        (rd(CCU+0x5c0)&(1u<<5))&&(rd(CCU+0x5e0)&(1u<<11))&&(rd(CCU+0x5e4)&0x40302)==0x40302;
+}
+/* The DE clock 0xa00 (gate 31, mux and M 0: PLL_DE 3X undivided, 600 MHz), its bus gate and reset 0xa04, and the
+ * DE_SYS reset 0xa74 shared with G2D, which the exclusive DE_SYS lease keeps closed while this service holds it. */
+static const struct step de_down[]={{0xa00,1u<<31,0},{0xa04,1,0},{0xa04,1u<<16,0},{0xa74,1u<<16,0}};
+static const struct step de_up_steps[]={
+    {0xa74,1u<<16,1u<<16},{0xa04,1u<<16,1u<<16},{0xa00,0x0700001f,0},{0xa04,1,1},{0xa00,1u<<31,1u<<31}
+};
+static void de_down_all(void)
+{
+    if(hd.de_up&&!ccu(de_down,4))(void)note(F_DE_RESET,1);
+    hd.de_up=0;
+    (void)os_owner_clock_release(&hd.de);
+}
+static int de_up(void)
+{
+    uint32_t detail;
+    if(!os_owner_clock(OWNER_ID,A733_CLOCK_PLL_DE,A733_CLOCK_DE_SYS,&hd.de))return note(F_DE_CLOCK,0);
+    if(!pll_de()){(void)os_owner_clock_release(&hd.de);return note(F_PLL_DE,rd(CCU+0x2e0));}
+    hd.de_up=1;
+    if(!ccu(de_down,4)){de_down_all();return note(F_DE_RESET,0);}
+    os_owner_sleep_us(10);   /* as for VO1 */
+    /* Power before the resets are released, as the DE images did (a733_display_framebuffer.c cold_step). */
+    if(!os_display_domain(&detail)){de_down_all();return note(F_DOMAIN1,detail);}
+    if(!ccu(de_up_steps,5)){de_down_all();return note(F_DE_RESET,2);}
+    return 1;
+}
+/* DE top and display 1 (vendor de_top.c; a733_display_engine.c setup): display 1's clock, reset and MBUS enables,
+ * display 1 routed to TCON TV0 (route 4), its output size, the RCQ header cleared; the overlay's layer 0 configured
+ * but disabled, layers 1 to 3 cleared, the blender on pipe 0 over an opaque black background. */
+static int de_setup(uint32_t format)
+{
+    const uint32_t size=(uint32_t)(p720.width-1u)|(uint32_t)(p720.height-1u)<<16;
+    static const struct step top[]={
+        {0x8000,0x10010,0x10010},{0x8004,0x10010,0x10010},{0x8008,0x11,0x11},{0x8010,0xf0,0x40},
+        {0x802c,0xf000,0x1000},{0x8034,0xf,0xb},{0x8054,~0u,0x1000},{0x8080,0xffff0000,0x08000000}
+    };
+    if(!fields(DE,top,sizeof top/sizeof *top))return 0;
+    wr(DE+0x8148,size);wr(DE+0x8154,0);wr(DE+0x8158,0);wr(DE+0x815c,0);
+    /* The register blocks the vendor publishes, cleared (a733_display_engine.c spans): four layers of seven words,
+     * the high addresses and window size, the downsampling words; the blender's two blocks. */
+    static const struct {uint32_t offset,words;} spans[]={{OVL,7},{OVL+0x20,7},{OVL+0x40,7},{OVL+0x60,7},
+        {OVL+0x80,3},{OVL+0xe0,7},{BLD,24},{BLD+0x80,32}};
+    for(unsigned i=0;i<sizeof spans/sizeof *spans;++i)
+        for(unsigned w=0;w<spans[i].words;++w)wr(DE+spans[i].offset+4u*w,0);
+    wr(DE+OVL,0xff000002u|format<<8);wr(DE+OVL+4,size);wr(DE+OVL+0x88,size);
+    wr(DE+BLD,0x101);wr(DE+BLD+4,0xff000000);wr(DE+BLD+8,size);wr(DE+BLD+0x8c,size);wr(DE+BLD+0x90,0x03010301);
+    if(rd(DE+0x8148)!=size||rd(DE+BLD+0x90)!=0x03010301)return 0;
+    wr(DE+0x814c,rd(DE+0x814c)|1);
+    return field(DE+0x8140,1,1);
+}
+
+/* --- the HDMI video path ----------------------------------------------------------------------------------------------- */
+/* Controller video and packet configuration (a733_hdmi.c video_fixed) for 8-bit RGB with CTA limited range. */
+static const struct step video_fixed[]={
+    {0x1000,0xfb,0x78},{0x1011,0xff,12},{0x1012,0xff,32},{0x1013,0xff,1},{0x1014,0xff,11},{0x1015,0x3f,22},
+    {0x1016,0x3f,33},{0x10e0,0xff,0x10},{0x0801,0xff,0x40},{0x0802,0x27,0x27},{0x0803,3,0},{0x0804,0x7f,0x47},
+    {0x4004,1,1},{0x0200,0x9f,1},{0x0202,0xff,0},{0x0203,0xff,0},{0x0204,0xff,0},{0x0205,0xff,0},{0x0206,0xff,0},
+    {0x0207,0xff,0},{0x0201,7,7},{0x1018,7,6},{0x1019,0xff,0},{0x101a,0xff,0x20},{0x101b,0xff,0},{0x1017,0x0f,0},
+    {0x10b3,0x1f,0},{0x10b4,0x0f,1},{0x10b5,0xff,0x11},{0x10e3,0xff,6},{0x10e1,1,0},{0x1200,0x11,0},{0x4003,1,0}
+};
+static int hdmi_video(void)
+{
+    if(!hfields(video_fixed,sizeof video_fixed/sizeof *video_fixed)||!hfield(0x4100,0xb3,0))return 0;
+    /* Full-range to limited-range RGB (dw-hdmi.c): diagonal 0x1b7c (219/255 with scale 1) and offset 0x20 (16),
+     * column by column (A1 B1 C1, then A2 B2 C2, ...), each low byte (odd address) before its high byte. */
+    for(unsigned col=0;col<4;++col)for(unsigned row=0;row<3;++row){
+        const uint16_t c=col==3?0x20:col==row?0x1b7c:0;
+        const unsigned a=0x4102+row*8+col*2;
+        if(!hfield(a+1,0xff,c&255)||!hfield(a,0xff,c>>8))return 0;
+    }
+    if(!hfield(0x4101,0xf3,0x41))return 0;
+    const struct sunstone_display_mode *m=&p720;
+    const unsigned hblank=m->hfront+m->hsync+m->hback,vblank=m->vfront+m->vsync+m->vback;
+    const struct step timing[]={
+        {0x1001,0xff,m->width&255},{0x1002,0x1f,m->width>>8},{0x1003,0xff,hblank&255},{0x1004,0x1f,hblank>>8},
+        {0x1005,0xff,m->height&255},{0x1006,0x1f,m->height>>8},{0x1007,0xff,vblank},{0x1008,0xff,m->hfront&255},
+        {0x1009,0x1f,m->hfront>>8},{0x100a,0xff,m->hsync&255},{0x100b,1,m->hsync>>8},{0x100c,0xff,m->vfront},
+        {0x100d,0x3f,m->vsync},{0x101c,0xff,VIC}
+    };
+    /* The source writes the input configuration again after the timing to latch it. */
+    return hfields(timing,14)&&hfield(0x4001,0x7f,0x68)&&hfield(0x1000,0xfb,0x78);
+}
+/* The PHY's internal registers through the controller's PHY I2C master, each written and read back. The HDMI images
+ * sampled the done bit every 11 us for at most 5 ms; the PHY's I2C rate is not documented, so both are kept as they
+ * were (unsure how close to the transfer time they are). */
+static int phy_i2c_done(void)
+{
+    const uint64_t until=os_owner_now_us()+5000u;
+    for(;;){
+        os_owner_sleep_us(11);
+        const uint8_t s=os_owner_rd8(HDMI+0x108);
+        if(s&1)return 0;
+        if(s&2){os_owner_wr8(HDMI+0x108,2);return 1;}
+        if(os_owner_now_us()>=until)return 0;
+    }
+}
+static int phy_write(uint8_t address,uint16_t value)
+{
+    os_owner_wr8(HDMI+0x108,3);
+    os_owner_wr8(HDMI+0x3021,address);os_owner_wr8(HDMI+0x3022,(uint8_t)(value>>8));os_owner_wr8(HDMI+0x3023,(uint8_t)value);
+    os_owner_wr8(HDMI+0x3026,0x10);
+    if(!phy_i2c_done())return 0;
+    os_owner_wr8(HDMI+0x108,3);
+    os_owner_wr8(HDMI+0x3026,1);
+    if(!phy_i2c_done())return 0;
+    return (uint16_t)(os_owner_rd8(HDMI+0x3024)<<8|os_owner_rd8(HDMI+0x3025))==value;
+}
+/* PHY PLL from the DCXO: N 0x5a (26 MHz) or 0x62 (24 MHz), P0 31: 26 MHz x 91 / 32 = 73.9375 MHz or 24 MHz x 99 / 32 =
+ * 74.25 MHz (vendor phy_top.c table rows, pinned in a733_hdmi_phy.c). The rest as the vendor's top_phy_config. */
+static uint32_t pll_n(void){return hd.dcxo_hz==26000000?0x5a:0x62;}
+/* The pixel rate the PLL makes and the frame and vertical-blank times at it, rounded up. */
+static void rates(void)
+{
+    const struct sunstone_display_mode *m=&p720;
+    const uint64_t htotal=m->width+m->hfront+m->hsync+m->hback,vtotal=m->height+m->vfront+m->vsync+m->vback;
+    hd.info.pixel_hz=(uint32_t)((uint64_t)hd.dcxo_hz*(pll_n()+1u)/32u);
+    hd.frame_us=(uint32_t)(htotal*vtotal*1000000u/hd.info.pixel_hz)+1u;
+    hd.blank_us=(uint32_t)(htotal*(vtotal-m->height)*1000000u/hd.info.pixel_hz)+1u;
+}
+static int hdmi_phy(void)
+{
+    const uint32_t n=pll_n();
+    const struct step pll[]={
+        {0x20,2,0},{0x20,0x20,0},{0x20,0xc0,0},{0x20,0xff00,n<<8},{0x20,0x7f0000,0x1f0000},
+        {0x28,~0u,0x00035000},{0x2c,~0u,0x80000000},{0x30,~0u,0x30000000},
+        {0x20,1u<<31,1u<<31},{0x20,1u<<30,1u<<30},{0x24,0x80,0x80},{0x20,1u<<29,1u<<29}
+    };
+    if(!fields(PHY,pll,sizeof pll/sizeof *pll))return note(F_PHY_PLL,0);
+    /* The vendor waits up to 20 ms for lock and then 20 us before the output gate; the lock time is not documented,
+     * so the sample interval is a choice (50 us, a small part of the bound). */
+    if(!sample(PHY+0x40,4,1,50,20000)||!sample(PHY+0x40,4,1,50,20000))return note(F_PHY_PLL,rd(PHY+0x40));
+    os_owner_sleep_us(21);
+    if(!field(PHY+0x20,1u<<27,1u<<27))return note(F_PHY_PLL,1);
+    /* Controller PHY interface reset pulse, then its configuration (a733_hdmi_phy.c stages 6 to 11). */
+    if(!hfield(0x3000,0x20,0))return note(F_PHY_PLL,2);
+    os_owner_sleep_us(6);
+    if(!hfield(0x3000,0x20,0x20)||!hfield(0x4005,1,0)||!hfield(0x3027,4,0)||!hfield(0x3028,0x44,0))
+        return note(F_PHY_PLL,3);
+    os_owner_wr8(HDMI+0x3034,0x10);
+    if(!hfield(0x3020,0x7f,0x69))return note(F_PHY_PLL,4);
+    /* The 720p MPLL settings and the TX drive (vendor 720p rows). */
+    static const uint8_t address[6]={6,0x10,0x11,0x19,0x0e,9};
+    static const uint16_t value[6]={0x0002,0x1142,0x0214,7,0x8160,0x8188};
+    for(unsigned i=0;i<6;++i)if(!phy_write(address[i],value[i]))return note(F_PHY_I2C,i);
+    if(!hfield(0x3000,0x10,0)||!hfield(0x3000,8,8))return note(F_PHY_LOCK,0);
+    /* The source samples the PHY lock every 5 us for 2.5 ms; two consecutive samples. */
+    if(!sample(HDMI+0x3004,1,1,5,2500)){return note(F_PHY_LOCK,1);}
+    os_owner_sleep_us(5);
+    if(!(os_owner_rd8(HDMI+0x3004)&1))return note(F_PHY_LOCK,2);
+    return 1;
+}
+/* TCON TV0 timing for the mode, the DE as its source, HDMI fed from TV0 with the PHY clock (a733_tcon_tv.c). */
+static int tv_setup(void)
+{
+    const struct sunstone_display_mode *m=&p720;
+    const uint32_t htotal=m->width+m->hfront+m->hsync+m->hback,vtotal=m->height+m->vfront+m->vsync+m->vback;
+    const uint32_t delay=vtotal-m->height-5u>31u?31u:vtotal-m->height-5u;
+    const struct step tv[]={
+        {0x90,0x800ffff0,delay<<4},{0,0x31,0},{0x40,7,0},{0x98,0x8001ffff,2u*vtotal},
+        {0x9c,0x7fff7fff,(uint32_t)(m->width-1u)<<16|(m->height-1u)},
+        {0xa0,0xffff7fff,(htotal-1u)<<16|(m->hsync+m->hback-1u)},{0xa4,0x7fff,m->vsync+m->vback-1u},
+        {0xa8,0x0fff0fff,(uint32_t)(m->hsync-1u)<<16|(m->vsync-1u)},{0x88,0x0f000000,0x07000000},
+        {0x8c,0x0f000000,0x0f000000},{0x300,1u<<31,0},{0x330,~0u,0},{0x334,0xffff,0},{0x338,~0u,0},{0x33c,0xffff,0},
+        {0x340,7,1}
+    };
+    return fields(TV,tv,sizeof tv/sizeof *tv)&&field(TOP,0xa,0)&&field(TOP+0x20,0x10100000,0x10100000);
+}
+static void hdmi_stop(void)
+{
+    static const struct step mute[]={{0x1018,3,2},{0x3000,0x10,0x10},{0x3000,8,0},{0x4001,0x7f,0x7f}};
+    if(!hfields(mute,4))(void)note(F_STOP,0);
+    atomic_store_explicit(&hd.live,0,memory_order_release);
+    wr(TV+0x04,0x1f00);   /* interrupt disabled, field flag cleared (the W0C flags 12:8 written 1 stay) */
+    if(!os_owner_gic_disable(&line))(void)note(F_STOP,1);
+    if(!field(TV+0x90,1u<<31,0)||!field(TOP+0x20,0x10100000,0)||!field(PHY+0x20,1u<<27,0))(void)note(F_STOP,2);
+    /* The vendor's top_phy_power(OFF): PHY reset, PDDQ, TX power, SVSRET and HPD sense cleared. */
+    if(!field(PHY,0x1f,0))(void)note(F_STOP,3);
+}
+
+/* --- operations ------------------------------------------------------------------------------------------------------ */
+static void off_all(void)
+{
+    if(hd.on){
+        hdmi_stop();
+        if(!field(DE+0x8140,1,0))(void)note(F_STOP,4);
+        /* The DE ends its frame and its fetches within one frame of the stop. */
+        os_owner_sleep_us(hd.frame_us);
+    }
+    hd.on=0;
+    if(!os_display_detach())(void)note(F_DETACH,0);
+    de_down_all();
+    hdmi_down();
+}
+struct port_args { unsigned output; struct sunstone_display_mode *modes; unsigned capacity; uint32_t format;
+    const struct sunstone_display_mode *mode; uintptr_t pixels; uint32_t stride; struct ss_display_info *info; };
+static const struct sunstone_display_port *port(unsigned i)
+{
+    const struct sunstone_board_description *b=sunstone_board_orangepi_zero3w();
+    return i<b->display_port_count&&i<SS_DISPLAY_OUTPUTS?&b->display_ports[i]:NULL;
+}
+static int is_hdmi(unsigned i){const struct sunstone_display_port *p=port(i);return p&&i==hd.hdmi_port;}
+static int outputs_op(void *a)
+{
+    struct ss_display_output *out=a;
+    int count=0;
+    for(unsigned i=0;port(i);++i,++count){
+        const struct sunstone_display_port *p=port(i);
+        out[i]=(struct ss_display_output){.connector=p->connector,.state=SS_DISPLAY_UNAVAILABLE};
+        strncpy(out[i].name,p->name,sizeof out[i].name-1u);
+        if(i!=hd.hdmi_port)continue;
+        (void)probe(0);
+        out[i].state=hd.state;out[i].on=hd.on;
+    }
+    return count;
+}
+static int modes_op(void *p)
+{
+    const struct port_args *a=p;
+    if(!is_hdmi(a->output))return -1;
+    if(!hd.on&&!probe(1))return -1;
+    if(hd.state!=SS_DISPLAY_CONNECTED)return -1;
+    for(unsigned i=0;i<hd.mode_count&&i<a->capacity;++i)a->modes[i]=hd.modes[i];
+    return (int)hd.mode_count;
+}
+static int set_mode_op(void *p)
+{
+    const struct port_args *a=p;
+    if(!is_hdmi(a->output))return -1;
+    if(a->format!=SS_DISPLAY_XRGB8888&&a->format!=SS_DISPLAY_RGB565)return -1;
+    if(hd.on)off_all();
+    hd.info.fault=hd.info.fault_detail=0;
+    if(!hdmi_up())return -1;
+    if(!hpd()){hdmi_down();return note(F_DISCONNECTED,0)-1;}
+    if(!read_edid()){hdmi_down();return -1;}
+    unsigned found=0;
+    for(unsigned i=0;i<hd.mode_count;++i)found|=sunstone_display_mode_equal(&hd.modes[i],a->mode);
+    if(!found){hdmi_down();return note(F_MODE,hd.mode_count)-1;}
+    hd.bytes_per_pixel=a->format==SS_DISPLAY_XRGB8888?4u:2u;
+    rates();
+    hd.info.format=a->format;hd.info.flips=hd.info.flip_us=hd.info.vblanks=hd.info.underflows=0;
+    /* DE layer formats (vendor de_base.h): 4 XRGB8888, 0x0a RGB565. */
+    if(!de_up()){off_all();return -1;}
+    if(!de_setup(a->format==SS_DISPLAY_XRGB8888?4u:0x0au)){off_all();return note(F_DE_SETUP,0)-1;}
+    hd.on=1;   /* from here a failure stops the DE too */
+    if(!hdmi_video()){off_all();return note(F_HDMI_VIDEO,0)-1;}
+    if(!hdmi_phy()){off_all();return -1;}
+    if(!tv_setup()){off_all();return note(F_TV,0)-1;}
+    atomic_store_explicit(&hd.vblanks,0,memory_order_relaxed);
+    atomic_store_explicit(&hd.live,1,memory_order_release);
+    wr(TV+0x04,TV_VB_EN|0x1f00);
+    if(!os_owner_gic_enable(&line)){off_all();return note(F_GIC,0)-1;}
+    if(!field(TV+0x90,1u<<31,1u<<31)){off_all();return note(F_START,0)-1;}
+    /* The vendor's source-start delay before it checks the link: 50 ms. */
+    os_owner_sleep_us(50000);
+    const uint32_t lock=rd(PHY+0x40),phy=os_owner_rd8(HDMI+0x3004),tv=rd(TV+0xfc);
+    if(!(lock&1)||(phy&3)!=3||(tv&0x60000000)){off_all();return note(F_START,(lock&1)|(phy&3)<<1|(tv>>29&3)<<3)-1;}
+    if(!hfield(0x1018,3,1)){off_all();return note(F_START,0x20)-1;}   /* clear AV mute */
+    return 1;
+}
+static int finished(void *unused){(void)unused;return (rd(DE+0x8144)&DE_FINISH)!=0;}
+static int show_op(void *p)
+{
+    const struct port_args *a=p;
+    if(!is_hdmi(a->output)||!hd.on)return -1;
+    const struct sunstone_display_mode *m=&p720;
+    const uint64_t row=(uint64_t)m->width*hd.bytes_per_pixel,bytes=(uint64_t)a->stride*(m->height-1u)+row;
+    uint64_t base,extent;unsigned access;
+    if((a->pixels&3)||(a->stride&3)||a->stride<row||!os_display_extent(a->pixels,&base,&extent,&access)||
+       !(access&SS_ACCESS_READ)||a->pixels-base>extent||bytes>extent-(a->pixels-base))return note(F_MEMORY,0)-1;
+    uint32_t iova;
+    if(!os_display_map(base,extent,&iova,&hd.command_iova)||!(hd.command=os_display_command()))return note(F_MAP,0)-1;
+    if(!(access&SS_ACCESS_UNCACHED)&&!os_display_clean(a->pixels,(size_t)row,a->stride,m->height))
+        return note(F_MEMORY,1)-1;
+    /* The command page: one block header (data address, length in bytes with the address's high byte, dirty,
+     * register offset), a zero header that ends the list, and layer 0's attributes (enabled, global alpha), size,
+     * position, pitch and address (vendor de_base.h struct de_rcq_head; de_ovl_type.h struct ovl_u_lay_reg). */
+    uint32_t *c=hd.command;
+    const uint32_t format=hd.bytes_per_pixel==4u?4u:0x0au;
+    c[8]=0xff000003u|format<<8;c[9]=(uint32_t)(m->width-1u)|(uint32_t)(m->height-1u)<<16;c[10]=0;c[11]=a->stride;
+    c[12]=iova+(uint32_t)(a->pixels-base);
+    c[0]=hd.command_iova+32u;c[1]=20;c[2]=1;c[3]=OVL;c[4]=c[5]=c[6]=c[7]=0;
+    wr(DE+0x8144,(rd(DE+0x8144)&~0xdu)|DE_FINISH);
+    wr(DE+0x8154,hd.command_iova);wr(DE+0x8158,0);wr(DE+0x815c,32);
+    /* Submit while the DE scans a frame (vendor de_top_set_rcq_update): read busy and set the update bit with nothing
+     * between. Outside a frame the DE is idle for the vertical blank, so the owner sleeps that long and tries again;
+     * busy must come within one frame. */
+    const uint64_t started=os_owner_now_us(),submit_until=started+hd.frame_us;
+    for(;;){
+        taskENTER_CRITICAL();
+        const int busy=(rd(DE+0x8144)&DE_BUSY)!=0;
+        if(busy)wr(DE+0x8150,rd(DE+0x8150)|1u);
+        taskEXIT_CRITICAL();
+        if(busy)break;
+        if(os_owner_now_us()>=submit_until)return note(F_SUBMIT,rd(DE+0x8144))-1;
+        os_owner_sleep_us(hd.blank_us);
+    }
+    /* The DE loads the queue at the end of the frame it scans, which is at most two field interrupts away; one frame
+     * more is margin for the order of the DE's frame end and the TCON's field interrupt (a choice, sure it is enough). */
+    if(!os_owner_wait(SS_STACK_BIND(os_owner.ready,finished),NULL,started+3u*hd.frame_us))
+        return note(F_FLIP,rd(DE+0x8144))-1;
+    wr(DE+0x8144,(rd(DE+0x8144)&~0xdu)|DE_FINISH);
+    hd.info.flip_us=(uint32_t)(os_owner_now_us()-started);++hd.info.flips;
+    if(rd(TV+0xfc)&0x60000000)++hd.info.underflows;
+    return 1;
+}
+static int off_op(void *p)
+{
+    const struct port_args *a=p;
+    if(!port(a->output))return -1;
+    if(is_hdmi(a->output))off_all();
+    return 1;
+}
+static int info_op(void *p)
+{
+    const struct port_args *a=p;
+    if(!port(a->output))return -1;
+    struct ss_display_info *info=a->info;
+    *info=is_hdmi(a->output)?hd.info:(struct ss_display_info){.fault=F_OUTPUT};
+    if(is_hdmi(a->output))info->vblanks=atomic_load_explicit(&hd.vblanks,memory_order_acquire);
+    return 1;
+}
+
+static void display_task(void *unused)
+{
+    (void)unused;
+    if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
+    os_owner_serve(&owner);
+}
+int os_display_task_privileged(void (*entry)(void *),void *context){return !context&&entry==display_task;}
+/* HDMI's hot-plug, DDC and TMDS lines are dedicated pads: there is no pin to declare. */
+int os_display_pins(struct a733_pin_handoff *pins){(void)pins;return 1;}
+int os_display_start(void)
+{
+    SS_STACK_TARGET(os_owner.op,outputs_op);
+    SS_STACK_TARGET(os_owner.op,modes_op);
+    SS_STACK_TARGET(os_owner.op,set_mode_op);
+    SS_STACK_TARGET(os_owner.op,show_op);
+    SS_STACK_TARGET(os_owner.op,off_op);
+    SS_STACK_TARGET(os_owner.op,info_op);
+    SS_STACK_TARGET(os_owner.ready,finished);
+    hd.hdmi_port=SS_DISPLAY_OUTPUTS;
+    for(unsigned i=0;port(i);++i)
+        if(port(i)->connector==SUNSTONE_DISPLAY_HDMI&&port(i)->controller==0){hd.hdmi_port=i;break;}
+    if(!os_display_power_start((void *const *)&owner.task))return 0;
+    owner.task=os_guarded_task_create_affinity(display_task,"os-display",2048,NULL,4,&owner_tcb,1);
+    return owner.task!=NULL;
+}
+
+static int call(int (*op)(void *),void *arg)
+{
+    if(!os_service_started(OS_SERVICE_DISPLAY)){(void)os_service_open(OS_SERVICE_DISPLAY);os_service_ready(OS_SERVICE_DISPLAY);}
+    return os_owner_call(&owner,op,arg);
+}
+int ss_display_outputs(struct ss_display_output out[SS_DISPLAY_OUTPUTS])
+{
+    if(!out)return -1;
+    return call(SS_STACK_BIND(os_owner.op,outputs_op),out);
+}
+int ss_display_modes(unsigned output,struct sunstone_display_mode *modes,unsigned capacity)
+{
+    if(!modes&&capacity)return -1;
+    struct port_args a={.output=output,.modes=modes,.capacity=capacity};
+    return call(SS_STACK_BIND(os_owner.op,modes_op),&a);
+}
+int ss_display_set_mode(unsigned output,const struct sunstone_display_mode *mode,uint32_t format)
+{
+    if(!mode)return -1;
+    struct port_args a={.output=output,.mode=mode,.format=format};
+    return call(SS_STACK_BIND(os_owner.op,set_mode_op),&a);
+}
+int ss_display_show(unsigned output,const void *pixels,uint32_t stride)
+{
+    struct port_args a={.output=output,.pixels=(uintptr_t)pixels,.stride=stride};
+    return call(SS_STACK_BIND(os_owner.op,show_op),&a);
+}
+int ss_display_off(unsigned output)
+{
+    struct port_args a={.output=output};
+    return call(SS_STACK_BIND(os_owner.op,off_op),&a);
+}
+int ss_display_info(unsigned output,struct ss_display_info *info)
+{
+    if(!info)return -1;
+    struct port_args a={.output=output,.info=info};
+    return call(SS_STACK_BIND(os_owner.op,info_op),&a);
+}

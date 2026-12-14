@@ -58,6 +58,8 @@ _Noreturn void os_owner_serve(struct os_owner *o)
 
 uint32_t os_owner_rd(uintptr_t a){return a733_mmio_read32_dsb_sy_both(a);}
 void os_owner_wr(uintptr_t a,uint32_t v){a733_mmio_write32_dsb_sy_both(a,v);}
+uint8_t os_owner_rd8(uintptr_t a){return a733_mmio_read8_dsb_sy_both(a);}
+void os_owner_wr8(uintptr_t a,uint8_t v){a733_mmio_write8_dsb_sy_both(a,v);}
 static uint64_t lease_now(void)
 {
     uint64_t t=0;

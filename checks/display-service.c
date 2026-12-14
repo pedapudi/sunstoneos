@@ -1,0 +1,424 @@
+/* Exercise the real display service (apps/os/display.c) and the real EDID parser against a model of the HDMI
+ * controller, its DDC and PHY I2C masters, the PHY PLL, TCON TV0, the display engine with its register command queue,
+ * the CCU words they use and the shared providers (apps/os/display-power.h). The model enforces that no block is
+ * touched while it is in reset or ungated, and records the order of the bring-up and teardown. The owner's calls run in
+ * line; a TCON field interrupt is delivered at every modelled frame end while the output runs. */
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "FreeRTOS.h"
+#include "task.h"
+
+#define SUNSTONE_OS_H
+#define vTaskSuspend(t) abort()
+#include "sunstone_app.h"
+enum os_service { OS_SERVICE_DISPLAY };
+static int started;
+static int os_service_started(enum os_service s){(void)s;return started;}
+static int os_service_open(enum os_service s){(void)s;started=1;return 0;}
+static void os_service_ready(enum os_service s){(void)s;}
+#define OS_NO_DEADLINE_US (UINT64_MAX/24)
+struct a733_pin_handoff;
+#include "../apps/os/display.c"
+#include "../drivers/display/sunstone_edid.c"
+
+void platform_panic(const char *file,unsigned line){fprintf(stderr,"panic %s:%u\n",file,line);abort();}
+TaskHandle_t xTaskGetCurrentTaskHandle(void){return (void *)1;}
+int sunstone_deadline_register(void){return 1;}
+void *os_guarded_task_stack(uint32_t words){(void)words;static StackType_t stack[4096];return stack;}
+TaskHandle_t os_task_create_static_affinity_set(const void *space,TaskFunction_t entry,const char *name,uint32_t words,
+    void *arg,UBaseType_t priority,StackType_t *stack,StaticTask_t *task,UBaseType_t affinity)
+{
+    (void)words;(void)stack;
+    assert(!space&&entry==display_task&&!strcmp(name,"os-display")&&!arg&&priority==4&&affinity==1&&task==&owner_tcb);
+    return task;
+}
+static const struct sunstone_display_port ports[]={
+    {.name="mini-HDMI",.connector=SUNSTONE_DISPLAY_HDMI,.controller=0},
+    {.name="TYPEC24",.connector=SUNSTONE_DISPLAY_DP,.controller=0,.lanes=4},
+    {.name="LCD",.connector=SUNSTONE_DISPLAY_DSI,.controller=1,.lanes=4}
+};
+const struct sunstone_board_description *sunstone_board_orangepi_zero3w(void)
+{static const struct sunstone_board_description b={.display_ports=ports,.display_port_count=3};return &b;}
+
+/* --- the model ------------------------------------------------------------------------------------------------------ */
+static uint64_t now_us;
+static uint32_t ccu_w[0x2000/4],tv_w[0x400/4],top_w[0x40/4],phy_w[0x80/4],de_top[0x200/4],ovl_w[0x100/4],bld_w[0x100/4];
+static uint32_t sys160,sys164,pck10_policy=8,pck10_status=8;
+static uint8_t hdmi_b[0x8000];
+static uint16_t phy_internal[32];
+static int hpd_level=1,domain1_on,gic_enabled,supply_held,supply_count,cleans,maps,attached,g2d_holds_de_sys;
+static int busy_misses;   /* submissions that found the DE between frames */
+static const uint8_t *sink;static unsigned sink_bytes;
+static unsigned ddc_reads;
+static struct a733_clock_token *tokens[4];
+/* Order of events (sequence numbers; 0 never happened). */
+static unsigned de_opened,vo1_asserts,seq,vo1_assert,vo1_release_seq,de_assert,domain_seq,de_release,de_start,tv_start,unmute,de_stop,detach_seq;
+static uint64_t de_stop_us,detach_us;
+static uint32_t frame_period=16737;   /* 1650 x 750 / 73.9375 MHz */
+static uint64_t next_frame;
+static int rcq_pending;
+static uint32_t command_page[1024] __attribute__((aligned(4096)));
+static uint8_t app_memory[8u<<20] __attribute__((aligned(1u<<21)));
+static unsigned app_access=SS_ACCESS_READ|SS_ACCESS_WRITE;
+#define CMD_IOVA 0x10000000u
+#define APP_IOVA 0x10200000u
+
+static uint32_t *ccu_at(uintptr_t a){assert(a>=CCU&&a<CCU+0x2000&&!(a&3));return &ccu_w[(a-CCU)/4];}
+static int vo1_clocked(void)
+{
+    return (ccu_w[0x168c/4]&0x30001)==0x30001&&(ccu_w[0x1690/4]>>31)&&(ccu_w[0x5c0/4]&16)&&(ccu_w[0x16ec/4]>>16&1)&&
+        (ccu_w[0x16cc/4]&0x10001)==0x10001&&(pck10_status&15)==8;
+}
+static int tv_clocked(void){return vo1_clocked()&&(ccu_w[0x1604/4]&0x10001)==0x10001;}
+static int de_clocked(void)
+{return domain1_on&&(ccu_w[0xa04/4]&0x10001)==0x10001&&(ccu_w[0xa00/4]>>31)&&(ccu_w[0xa74/4]>>16&1);}
+static uint32_t *reg(uintptr_t a)
+{
+    if(a>=TV&&a<TV+0x400){assert(tv_clocked());return &tv_w[(a-TV)/4];}
+    if(a>=TOP&&a<TOP+0x40){assert(vo1_clocked());return &top_w[(a-TOP)/4];}
+    if(a>=PHY&&a<PHY+0x80){assert(vo1_clocked());return &phy_w[(a-PHY)/4];}
+    if(a>=DE+0x8000&&a<DE+0x8200){assert(de_clocked());return &de_top[(a-DE-0x8000)/4];}
+    if(a>=DE+OVL&&a<DE+OVL+0x100){assert(de_clocked());return &ovl_w[(a-DE-OVL)/4];}
+    if(a>=DE+BLD&&a<DE+BLD+0x100){assert(de_clocked());return &bld_w[(a-DE-BLD)/4];}
+    if(a>=CCU&&a<CCU+0x2000)return ccu_at(a);
+    fprintf(stderr,"register %#lx\n",(unsigned long)a);abort();
+}
+static int phy_locked(void)
+{
+    static const uint8_t address[6]={6,0x10,0x11,0x19,0x0e,9};
+    static const uint16_t value[6]={0x0002,0x1142,0x0214,7,0x8160,0x8188};
+    for(unsigned i=0;i<6;++i)if(phy_internal[address[i]]!=value[i])return 0;
+    return (hdmi_b[0x3000]&8)&&(phy_w[0x20/4]&0xe8000000)==0xe8000000;
+}
+uint32_t os_owner_rd(uintptr_t a)
+{
+    switch(a){
+    case DCXO:return UINT32_C(0x10008002);                 /* 26 MHz DCXO, enabled */
+    case R_CCU_PCK:return 1;
+    case PCK10:return pck10_policy;
+    case PCK10+8:return pck10_status;
+    }
+    if(a==PHY+0x40){(void)reg(a);return (phy_w[0x20/4]&0xe0000000)==0xe0000000;}
+    if(a==DE+0x8144){
+        uint32_t *s=reg(a);
+        /* Busy while display 1 runs and TCON scans the active lines of a frame. */
+        const uint64_t into=now_us+frame_period-next_frame;   /* time into the current frame; the blank is its end */
+        const int busy=(de_top[0x140/4]&1)&&(tv_w[0x90/4]>>31)&&into<frame_period-669u;
+        if(!busy&&(de_top[0x140/4]&1)&&(tv_w[0x90/4]>>31))++busy_misses;
+        return (*s&~DE_BUSY)|(busy?DE_BUSY:0);
+    }
+    return *reg(a);
+}
+void os_owner_wr(uintptr_t a,uint32_t v)
+{
+    uint32_t *r=reg(a);
+    if(a==TV+0x04){*r=(v&~UINT32_C(0x5f00))|(*r&v&UINT32_C(0x5f00));return;}   /* flags 14 and 12:8 W0C */
+    if(a==DE+0x8144){*r&=~(v&0xdu);return;}                                       /* 0, 2, 3 W1C */
+    if(a==DE+0x8150&&(v&1)){assert(os_owner_rd(DE+0x8144)&DE_BUSY);rcq_pending=1;}
+    if(a==TV+0x90&&(v>>31)&&!(*r>>31)){tv_start=++seq;next_frame=now_us+frame_period;}
+    if(a==DE+0x8140&&(v&1)&&!(*r&1))de_start=++seq;
+    if(a==DE+0x8140&&!(v&1)&&(*r&1)){de_stop=++seq;de_stop_us=now_us;}
+    *r=v;
+}
+uint8_t os_owner_rd8(uintptr_t a)
+{
+    assert(a>=HDMI&&a<HDMI+0x8000&&vo1_clocked());
+    const unsigned o=(unsigned)(a-HDMI);
+    if(o==0x3004)return (uint8_t)((hpd_level?2:0)|(phy_locked()?1:0));
+    return hdmi_b[o];
+}
+void os_owner_wr8(uintptr_t a,uint8_t v)
+{
+    assert(a>=HDMI&&a<HDMI+0x8000&&vo1_clocked());
+    const unsigned o=(unsigned)(a-HDMI);
+    switch(o){
+    case 0x105:case 0x108:hdmi_b[o]&=(uint8_t)~v;return;
+    case 0x7e04:{
+        const unsigned at=(v==2?hdmi_b[0x7e0a]*256u:0u)+hdmi_b[0x7e01];
+        assert(hdmi_b[0x7e00]==0x50&&hdmi_b[0x7e08]==0x30&&hdmi_b[0x7e0c]==221&&hdmi_b[0x7e0e]==245);
+        if(hpd_level&&sink&&at<sink_bytes){hdmi_b[0x7e03]=sink[at];hdmi_b[0x105]|=2;++ddc_reads;}
+        else hdmi_b[0x105]|=1;
+        return;}
+    case 0x3026:{
+        uint16_t *p=&phy_internal[hdmi_b[0x3021]&31];
+        if(v==0x10)*p=(uint16_t)(hdmi_b[0x3022]<<8|hdmi_b[0x3023]);
+        else{assert(v==1);hdmi_b[0x3024]=(uint8_t)(*p>>8);hdmi_b[0x3025]=(uint8_t)*p;}
+        hdmi_b[0x108]|=2;return;}
+    case 0x1018:if((v&3)==1&&(hdmi_b[o]&3)!=1)unmute=++seq;break;
+    }
+    hdmi_b[o]=v;
+}
+int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value)
+{
+    if(a==SYSCTRL+0x160){sys160=(sys160&~mask)|(value&mask);return 1;}
+    if(a==SYSCTRL+0x164){sys164=(sys164&~mask)|(value&mask);return 1;}
+    uint32_t *r=ccu_at(a);
+    const uint32_t old=*r,next=(old&~mask)|(value&mask);
+    const uint32_t o=(uint32_t)(a-CCU);
+    /* A reset is asserted only with the block's gates closed; asserting it returns the block's registers to 0. */
+    if(o==0x168c&&(old&0x10000)&&!(next&0x10000)){
+        assert(!(next&1)&&!(ccu_w[0x1690/4]>>31));memset(hdmi_b,0,sizeof hdmi_b);memset(phy_internal,0,sizeof phy_internal);
+        ++vo1_asserts;if(!vo1_assert)vo1_assert=++seq;}
+    if(o==0x168c&&!(old&0x10000)&&(next&0x10000)){assert(now_us>=10);vo1_release_seq=++seq;}
+    if(o==0x1604&&(old&0x10000)&&!(next&0x10000)){assert(!(next&1));memset(tv_w,0,sizeof tv_w);}
+    if(o==0x16cc&&(old&0x10000)&&!(next&0x10000)){assert(!(next&1));memset(top_w,0,sizeof top_w);memset(phy_w,0,sizeof phy_w);}
+    if(o==0xa04&&(old&0x10000)&&!(next&0x10000)){
+        assert(!(next&1)&&!(ccu_w[0xa00/4]>>31));
+        memset(de_top,0,sizeof de_top);memset(ovl_w,0,sizeof ovl_w);memset(bld_w,0,sizeof bld_w);de_assert=++seq;de_opened=1;}
+    if(o==0xa04&&!(old&0x10000)&&(next&0x10000)){assert(domain1_on);de_release=++seq;}
+    if(o==0xa00&&(mask&0x0700001f))assert(!(old>>31));   /* the divider changes only with the gate off */
+    *r=next;return 1;
+}
+/* Time: frame ends while the output runs apply a submitted queue and raise TCON's field interrupt. */
+static void frame_end(void)
+{
+    if(rcq_pending){
+        const uint32_t *h=command_page;
+        const uint32_t header=de_top[0x154/4];
+        assert(header==CMD_IOVA&&de_top[0x158/4]==0&&de_top[0x15c/4]==32);
+        assert(h[0]==CMD_IOVA+32&&h[1]==20&&h[2]==1&&h[3]==OVL&&!h[4]&&!h[5]&&!h[6]&&!h[7]);
+        for(unsigned i=0;i<5;++i)ovl_w[i]=h[8+i];
+        de_top[0x144/4]|=DE_FINISH;de_top[0x150/4]&=~1u;rcq_pending=0;
+    }
+    if((tv_w[0x04/4]&TV_VB_EN)&&gic_enabled){tv_w[0x04/4]|=TV_VB_FLAG;os_display_irq();}
+}
+static void advance(uint64_t to)
+{
+    while((tv_w[0x90/4]>>31)&&tv_clocked()&&next_frame<=to){now_us=next_frame;next_frame+=frame_period;frame_end();}
+    if(to>now_us)now_us=to;
+}
+uint64_t os_owner_now_us(void){return now_us;}
+void os_owner_sleep_us(uint64_t us){advance(now_us+us);}
+int os_owner_wait(int (*ready)(void *),void *context,uint64_t until)
+{
+    for(;;){
+        if(ready(context))return 1;
+        if(now_us>=until)return 0;
+        const uint64_t to=(tv_w[0x90/4]>>31)&&next_frame<until?next_frame:until;
+        advance(to);
+    }
+}
+void os_owner_notify_from_isr(const struct os_owner *o){assert(o==&owner);}
+int os_owner_clock(uint64_t id,a733_clock_mask_t shared,a733_clock_mask_t exclusive,struct a733_clock_token *t)
+{
+    assert(id==OWNER_ID&&!t->id);
+    if(exclusive==A733_CLOCK_VO1)assert(shared==(A733_CLOCK_OSC|A733_CLOCK_REF|A733_CLOCK_FABRIC));
+    else{assert(exclusive==A733_CLOCK_DE_SYS&&shared==A733_CLOCK_PLL_DE);if(g2d_holds_de_sys)return 0;}
+    for(unsigned i=0;i<4;++i)if(!tokens[i]){tokens[i]=t;t->id=i+1;t->exclusive=exclusive;return 1;}
+    abort();
+}
+int os_owner_clock_release(struct a733_clock_token *t)
+{
+    if(!t->id)return 1;
+    assert(tokens[t->id-1]==t);tokens[t->id-1]=NULL;*t=(struct a733_clock_token){0};return 1;
+}
+int os_owner_gic_enable(const struct gicv3_spi *g){assert(g->intid==89);gic_enabled=1;return 1;}
+int os_owner_gic_disable(const struct gicv3_spi *g){assert(g->intid==89);gic_enabled=0;return 1;}
+int os_owner_call(struct os_owner *o,int (*op)(void *),void *arg){assert(o==&owner&&o->task);return op(arg);}
+_Noreturn void os_owner_serve(struct os_owner *o){(void)o;abort();}
+
+/* The providers. */
+int os_display_power_start(void *const *task){assert(task==(void *const *)&owner.task);return 1;}
+int os_display_supply(uint32_t *detail){*detail=0;assert(!supply_held);supply_held=1;++supply_count;return 1;}
+void os_display_supply_release(void){assert(supply_held);supply_held=0;}
+int os_display_domain(uint32_t *detail)
+{
+    *detail=0;assert(supply_held&&!(ccu_w[0xa04/4]&0x10000)&&de_assert);
+    if(!domain1_on){domain1_on=1;domain_seq=++seq;}
+    return 1;
+}
+uint32_t *os_display_command(void){return command_page;}
+int os_display_map(uint64_t base,uint64_t bytes,uint32_t *iova,uint32_t *command_iova)
+{
+    assert(base==(uintptr_t)app_memory&&bytes==sizeof app_memory&&de_clocked());
+    if(!attached){attached=1;++maps;}
+    *iova=APP_IOVA;*command_iova=CMD_IOVA;return 1;
+}
+int os_display_detach(void)
+{
+    if(attached){assert(!(de_top[0x140/4]&1)&&now_us-de_stop_us>=frame_period);detach_seq=++seq;detach_us=now_us;}
+    attached=0;return 1;
+}
+int os_display_extent(uint64_t address,uint64_t *base,uint64_t *bytes,unsigned *access)
+{
+    if(address<(uintptr_t)app_memory||address>=(uintptr_t)app_memory+sizeof app_memory)return 0;
+    *base=(uintptr_t)app_memory;*bytes=sizeof app_memory;*access=app_access;return 1;
+}
+int os_display_clean(uintptr_t first,size_t row_bytes,size_t stride,size_t rows)
+{assert(row_bytes==1280u*4u&&stride==1280u*4u&&rows==720u&&first>=(uintptr_t)app_memory);++cleans;return 1;}
+
+/* --- the sink ------------------------------------------------------------------------------------------------------- */
+static uint8_t edid[256];
+static void sum_block(uint8_t *b){unsigned s=0;for(unsigned i=0;i<127;++i)s+=b[i];b[127]=(uint8_t)(256u-(s&255u));}
+/* A base block with a preferred 1080p60 detailed timing and one extension; a CTA block listing VIC 16 (1080p60,
+ * native) and VIC 4 (720p60), with the HDMI vendor block when hdmi is set. */
+static void make_edid(int hdmi)
+{
+    memset(edid,0,sizeof edid);
+    static const uint8_t header[8]={0,255,255,255,255,255,255,0};
+    memcpy(edid,header,8);edid[18]=1;edid[19]=3;edid[20]=0x80;edid[24]=2;
+    for(unsigned i=38;i<54;++i)edid[i]=1;
+    static const uint8_t dtd1080[18]={0x02,0x3a,0x80,0x18,0x71,0x38,0x2d,0x40,0x58,0x2c,0x45,0,0,0,0,0,0,0x1e};
+    memcpy(edid+54,dtd1080,18);
+    edid[126]=1;sum_block(edid);
+    uint8_t *c=edid+128;
+    c[0]=2;c[1]=3;c[3]=0x01;
+    unsigned i=4;
+    c[i++]=0x40|2;c[i++]=0x80|16;c[i++]=4;
+    if(hdmi){c[i++]=0x60|5;c[i++]=3;c[i++]=0x0c;c[i++]=0;c[i++]=0x10;c[i++]=0;}
+    c[2]=(uint8_t)i;sum_block(c);
+    sink=edid;sink_bytes=256;
+}
+
+/* Every block this service opened is back in reset with its gates closed and its leases returned. */
+static void check_down(void)
+{
+    assert(!(ccu_w[0x168c/4]&0x30001)&&!(ccu_w[0x1604/4]&0x10001)&&!(ccu_w[0x16cc/4]&0x10001)&&!(ccu_w[0x1690/4]>>31));
+    assert(!de_opened||(!(ccu_w[0xa04/4]&0x10001)&&!(ccu_w[0xa00/4]>>31)));
+    for(unsigned i=0;i<4;++i)assert(!tokens[i]);
+    assert(!supply_held&&!gic_enabled&&!attached&&!hd.up&&!hd.de_up&&!hd.on);
+}
+int main(void)
+{
+    /* Boot state: PLL_DE at 2400 MHz with its 3X output on, the DE AHB/MBUS gates on, the reference PLL; VO1 left
+     * running with its gates open and resets released, and the controller's registers holding stale values. */
+    ccu_w[0]=0xf8000000u|0x67u<<16|0x5fu<<8;
+    ccu_w[0x2e0/4]=0xf4000000u|3u<<16|99u<<8;ccu_w[0x1928/4]=0x20002;ccu_w[0x19a8/4]=0x20000;
+    ccu_w[0x5c0/4]=1u<<5;ccu_w[0x5e0/4]=1u<<11;ccu_w[0x5e4/4]=0x40302;
+    ccu_w[0x16ec/4]=0x10000;ccu_w[0x16cc/4]=0x10001;ccu_w[0x1604/4]=0x10001;ccu_w[0x168c/4]=0x30001;
+    ccu_w[0x1690/4]=0x80000000;ccu_w[0x5c0/4]|=16;
+    ccu_w[0xa00/4]=0x80000000;ccu_w[0xa04/4]=0x10001;ccu_w[0xa74/4]=0x10000;
+    hdmi_b[0x7e0c]=7;hdmi_b[0x1001]=0x55;
+    make_edid(1);
+    assert(os_display_start()==1&&hd.hdmi_port==0);
+
+    /* Outputs: HDMI connected from the hot-plug line, read from reset; the others unavailable; all down after. */
+    struct ss_display_output out[SS_DISPLAY_OUTPUTS];
+    assert(ss_display_outputs(out)==3&&started);
+    assert(!strcmp(out[0].name,"mini-HDMI")&&out[0].state==SS_DISPLAY_CONNECTED&&!out[0].on);
+    assert(out[1].connector==SUNSTONE_DISPLAY_DP&&out[1].state==SS_DISPLAY_UNAVAILABLE);
+    assert(out[2].connector==SUNSTONE_DISPLAY_DSI&&out[2].state==SS_DISPLAY_UNAVAILABLE);
+    assert(vo1_assert&&vo1_assert<vo1_release_seq&&sys160==0x1000);
+    check_down();
+
+    /* Modes: every EDID byte over DDC; of 1080p (preferred) and 720p, the one the service drives. */
+    struct sunstone_display_mode modes[4];
+    assert(ss_display_modes(0,modes,4)==1&&ddc_reads==256);
+    assert(sunstone_display_mode_equal(&modes[0],&p720)&&!(modes[0].flags&SUNSTONE_MODE_PREFERRED));
+    struct ss_display_info info;
+    assert(ss_display_info(0,&info)==1&&!info.fault&&info.edid_bytes==256&&info.edid_modes==3&&info.edid_hdmi);
+    check_down();
+    assert(ss_display_modes(1,modes,4)==-1&&ss_display_modes(7,modes,4)==-1);
+
+    /* Refusals before any write to the DE: an unsupported mode, an unknown format. */
+    struct sunstone_display_mode p1080={148500000,1920,1080,88,44,148,4,5,36,3};
+    assert(ss_display_set_mode(0,&p1080,SS_DISPLAY_XRGB8888)==-1);
+    assert(ss_display_info(0,&info)==1&&info.fault==F_MODE&&!de_assert);
+    check_down();
+    assert(ss_display_set_mode(0,&p720,3)==-1);
+
+    /* Set 720p60. */
+    seq=0;vo1_assert=vo1_release_seq=0;
+    {const int r=ss_display_set_mode(0,&modes[0],SS_DISPLAY_XRGB8888);if(r!=1)fprintf(stderr,"fault %u %#x\n",hd.info.fault,hd.info.fault_detail);assert(r==1);}
+    assert(vo1_assert<vo1_release_seq&&de_assert<domain_seq&&domain_seq<de_release&&de_release<de_start&&
+           de_start<tv_start&&tv_start<unmute);
+    assert(ss_display_info(0,&info)==1&&!info.fault&&info.pixel_hz==73937500u&&info.format==SS_DISPLAY_XRGB8888);
+    assert(gic_enabled&&hd.on&&(ccu_w[0xa00/4]&0x8700001f)==0x80000000u);
+    /* The PLL from the 26 MHz DCXO (N 0x5a, P0 31), output gate on; the controller timing, VIC and limited-range CSC. */
+    assert((phy_w[0x20/4]&0xff00)==0x5a00&&(phy_w[0x20/4]&0x7f0000)==0x1f0000&&(phy_w[0x20/4]>>27&1));
+    assert(hdmi_b[0x1001]==0&&hdmi_b[0x1002]==5&&hdmi_b[0x1003]==(370&255)&&hdmi_b[0x1004]==1&&hdmi_b[0x1007]==30&&
+           hdmi_b[0x101c]==4&&hdmi_b[0x1000]==0x78&&(hdmi_b[0x1018]&3)==1);
+    assert(hdmi_b[0x4102]==0x1b&&hdmi_b[0x4103]==0x7c&&hdmi_b[0x4108]==0&&hdmi_b[0x4109]==0x20&&
+           hdmi_b[0x410c]==0x1b&&hdmi_b[0x410d]==0x7c&&hdmi_b[0x4116]==0x1b&&hdmi_b[0x4117]==0x7c&&
+           hdmi_b[0x4104]==0&&hdmi_b[0x4111]==0x20&&hdmi_b[0x4119]==0x20);
+    assert(tv_w[0x9c/4]==(1279u<<16|719u)&&tv_w[0xa0/4]==(1649u<<16|259u)&&tv_w[0xa4/4]==24&&
+           tv_w[0xa8/4]==(39u<<16|4u)&&tv_w[0x98/4]==1500&&(tv_w[0x90/4]&0xfff0)==(25u<<4)&&(tv_w[0x04/4]&TV_VB_EN));
+    assert((top_w[0x20/4]&0x10100000)==0x10100000&&!(top_w[0]&0xa));
+    assert((de_top[0x10/4]&0xf0)==0x40&&de_top[0x148/4]==(1279u|719u<<16)&&(de_top[0x140/4]&1));
+    assert(ovl_w[0]==0xff000402u&&ovl_w[1]==(1279u|719u<<16)&&ovl_w[0x88/4]==ovl_w[1]&&bld_w[0]==0x101&&
+           bld_w[1]==0xff000000u&&bld_w[0x90/4]==0x03010301u);
+
+    /* Flips: the queue loads the layer's address, pitch and enable at a frame end; the show returns after it. */
+    uint8_t *frames[2]={app_memory,app_memory+1280u*720u*4u};
+    unsigned before=atomic_load(&hd.vblanks);
+    for(unsigned i=0;i<6;++i){
+        const uint64_t t=now_us;
+        assert(ss_display_show(0,frames[i&1],1280u*4u)==1);
+        assert(ovl_w[0]==0xff000403u&&ovl_w[3]==5120u&&ovl_w[4]==APP_IOVA+(uint32_t)(frames[i&1]-app_memory));
+        assert(now_us-t<=3u*frame_period&&!(de_top[0x144/4]&DE_FINISH));
+    }
+    assert(maps==1&&cleans==6&&atomic_load(&hd.vblanks)>before);
+    assert(ss_display_info(0,&info)==1&&info.flips==6&&info.flip_us&&info.flip_us<=3u*frame_period&&!info.underflows);
+    /* Between frames the DE is idle: the submission waits for the blank to pass (two reads find it idle: the status
+     * clear's and the first submission's). */
+    while(os_owner_rd(DE+0x8144)&DE_BUSY)advance(now_us+50);
+    busy_misses=0;
+    assert(ss_display_show(0,frames[0],1280u*4u)==1&&ovl_w[4]==APP_IOVA&&busy_misses==2);
+    /* Uncached memory needs no cleaning. */
+    app_access|=SS_ACCESS_UNCACHED;
+    assert(ss_display_show(0,frames[1],1280u*4u)==1&&cleans==7);
+    app_access&=~(unsigned)SS_ACCESS_UNCACHED;
+    /* Refused shows change nothing: a pitch that is not a multiple of 4, one shorter than a row, memory not taken
+     * from the OS, a frame that runs past its extent, memory the application cannot read. */
+    const uint32_t shown=ovl_w[4];
+    assert(ss_display_show(0,frames[0],5122)==-1&&ss_display_show(0,frames[0],5116)==-1);
+    static uint8_t elsewhere[16];
+    assert(ss_display_show(0,elsewhere,5120)==-1);
+    assert(ss_display_show(0,app_memory+sizeof app_memory-5120u*719u,5120)==-1);
+    app_access=SS_ACCESS_WRITE;
+    assert(ss_display_show(0,frames[0],5120)==-1);
+    app_access=SS_ACCESS_READ|SS_ACCESS_WRITE;
+    assert(ovl_w[4]==shown&&ss_display_show(1,frames[0],5120)==-1);
+    /* While on, listing and modes read the live state without a reset. */
+    const unsigned asserted=vo1_asserts;
+    assert(ss_display_outputs(out)==3&&out[0].on&&out[0].state==SS_DISPLAY_CONNECTED&&vo1_asserts==asserted);
+    assert(ss_display_modes(0,modes,4)==1);
+
+    /* Off: muted, TV stopped, DE stopped and drained a frame before the IOMMU detach, every block in reset. */
+    assert(ss_display_off(0)==1);
+    assert(de_stop&&de_stop<detach_seq&&detach_us-de_stop_us>=frame_period&&(hdmi_b[0x1018]&3)==0);
+    assert(!(tv_w[0x90/4]>>31)&&!(ccu_w[0xa74/4]&0x10000));
+    check_down();
+    assert(ss_display_show(0,frames[0],5120)==-1&&ss_display_off(0)==1&&ss_display_off(2)==1&&ss_display_off(3)==-1);
+
+    /* RGB565 sets the layer format 0x0a and a two-byte pitch check. */
+    assert(ss_display_set_mode(0,&p720,SS_DISPLAY_RGB565)==1&&ovl_w[0]==0xff000a02u);
+    assert(ss_display_off(0)==1);
+    check_down();
+
+    /* G2D holds DE_SYS: the set is refused after VO1 came up, and everything is returned. */
+    g2d_holds_de_sys=1;
+    assert(ss_display_set_mode(0,&p720,SS_DISPLAY_XRGB8888)==-1);
+    assert(ss_display_info(0,&info)==1&&info.fault==F_DE_CLOCK);
+    check_down();
+    g2d_holds_de_sys=0;
+
+    /* A DVI sink (no HDMI vendor block) offers no mode; a sink that does not answer DDC is a DDC fault. */
+    make_edid(0);
+    assert(ss_display_modes(0,modes,4)==0&&ss_display_set_mode(0,&p720,SS_DISPLAY_XRGB8888)==-1);
+    check_down();
+    sink=NULL;
+    assert(ss_display_modes(0,modes,4)==-1&&ss_display_info(0,&info)==1&&info.fault==F_DDC);
+    make_edid(1);
+
+    /* Nothing attached. */
+    hpd_level=0;
+    assert(ss_display_outputs(out)==3&&out[0].state==SS_DISPLAY_DISCONNECTED);
+    assert(ss_display_modes(0,modes,4)==-1&&ss_display_set_mode(0,&p720,SS_DISPLAY_XRGB8888)==-1);
+    assert(ss_display_info(0,&info)==1&&info.fault==F_DISCONNECTED);
+    check_down();
+    hpd_level=1;
+
+    /* VO1's power domain OFF: unavailable, refused before any VO1 register write. */
+    pck10_status=pck10_policy=0;
+    const uint32_t gates=ccu_w[0x168c/4];
+    assert(ss_display_outputs(out)==3&&out[0].state==SS_DISPLAY_UNAVAILABLE);
+    assert(ss_display_info(0,&info)==1&&info.fault==F_DOMAIN10&&ccu_w[0x168c/4]==gates);
+    assert(ss_display_set_mode(0,&p720,SS_DISPLAY_XRGB8888)==-1);
+    check_down();
+    assert(supply_count>0);
+    printf("PASS display-service (%u DDC byte reads)\n",ddc_reads);
+    return 0;
+}

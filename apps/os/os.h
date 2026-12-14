@@ -13,7 +13,7 @@ struct a733_rail_holder;
 struct a733_clock_holder;
 int os_board_providers_init(const struct a733_native_usb_config *,void (*)(void *),
     struct a733_rail_holder *,unsigned,struct a733_clock_holder *,unsigned);
-enum os_pck_media_client { OS_PCK_G2D, OS_PCK_VIDEO_DECODE, OS_PCK_VIDEO_ENCODE, OS_PCK_MEDIA_COUNT };
+enum os_pck_media_client { OS_PCK_G2D, OS_PCK_VIDEO_DECODE, OS_PCK_VIDEO_ENCODE, OS_PCK_DISPLAY, OS_PCK_MEDIA_COUNT };
 unsigned os_pck_media_client(enum os_pck_media_client);
 /* EL0-safe load hint. True before thermal policy initialization and while
  * throttled or failed. It grants no clock or voltage change. */
