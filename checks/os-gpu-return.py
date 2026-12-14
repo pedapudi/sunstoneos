@@ -94,6 +94,9 @@ for case in cases:
     put(image.address('os_gpu_client_task','/apps/os/gpu.c'),0x1234,8)
     sf(board,'board_application','live_until',60000000,8)
     sf(session,'a733_board_session','deadline_us',60000000,8)
+    # The sealed session is the returning lifetime's (os_sealed, apps/os/sealed.c: ready, then the lifetime word 3): its
+    # finish requests the halt, which only a lifetime that stops accepts (os_stop_request, apps/os/cpu-return.c).
+    sealed=image.address('os_sealed');put(sealed+8,1);put(sealed+12,3)
     sf(session,'a733_board_session','epoch',epoch,8);sf(session,'a733_board_session','generation',generation,8)
     peer=submitter+client_bytes
     if case.startswith('peer-'):
@@ -158,10 +161,14 @@ for case in cases:
         state['time']=56000000 if case=='finalizing-window' else 57000000 if case=='finalizing-expired' else 55000000
         if case!='recognition-cutoff':put(image.address('return_state','/apps/os/gpu.c'),1)
         invoke('os_cpu_return_supervise')
-        assert state['exit']==(None if case=='finalizing-window' else 0x73c)
+        # Past its cutoff the supervisor notes the progress site and requests the DEADLINE stop (target 4); inside
+        # the GPU's finalizing window it requests none.
+        assert state['exit'] is None,(case,state)
+        stopping=invoke('os_stop_requested')&0xffffffff,get(image.address('target','/apps/os/cpu-return.c'))
+        assert stopping==((0,0) if case=='finalizing-window' else (1,4)),(case,stopping)
         if 'os_cpu_return_watchdog' in image.symbols:assert get(0x0205000c)==0x14af
         assert not invoke('os_gpu_return_ready') and not state['requests'] and not state['suspended']
-        rows.append({'name':case,'passed':True,'terminal_detail':state['exit']})
+        rows.append({'name':case,'passed':True,'stop':stopping})
         continue
     if case=='late-finalizer':state['time']=55000000
     result=invoke('os_gpu_retire') if zero_jobs else invoke('os_gpu_queue_return',6 if case=='sequence-mismatch' else 7)

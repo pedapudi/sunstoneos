@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Execute linked CLOSE, local-stop coordination, finish gate and worker park.
+"""Execute linked CLOSE, local-stop coordination, finish gate, worker park and the stop's NPU retirement.
 
 RTOS queue replies, the counter provider and platform-stop completion are
 modeled effects. The linked OS wrappers, bootstrap, immutable publication,
-finish/terminal readiness checks and service parked loop execute from the ELF.
-The companion terminal check executes all eight cores' real cleanup assembly.
+finish readiness checks, the stop's class steps and the service parked loop
+execute from the ELF.
 """
 import argparse
 import importlib.util
@@ -201,7 +201,9 @@ results.append(dict(case='actual-parked-late-isr-retains-original-flags',passed=
 if not a.late_isr_only:
  # ss_finish requests the halt, which steps the owners up to the CPU clock class; `reboot usb` then steps on to the PMIC
  # (apps/os/cpu-return.c os_stop_supervise). A late NPU interrupt or runtime fault, before the NPU's class or after the
- # halt, is the NPU owner's fault, with the original flags as its operand.
+ # halt, is the NPU owner's fault, with the original flags as its operand. With the devices not drained, the thermal
+ # owner refuses to stop (thermal_quiesce_step in apps/os/thermal.c), so it keeps watching, and the stop goes on to the
+ # PMIC. The fault is the stop's record, not a board failure.
  for failure in [None,'before-halt','after-halt','runtime-before-halt','runtime-after-halt']:
   m=Model(image,layout);m.stopped();m.register()
   m.call(6,'ss_finish',(0x41f00000,16));assert m.stop=='suspended' and m.u32(m.flags['closing'])==1
@@ -218,7 +220,15 @@ if not a.late_isr_only:
   if failure and failure.endswith('after-halt'):inject()
   assert m.call(0,'os_stop_request',(3,))==1     # reboot usb
   first=step(quiesce_class('OS_QUIESCE_PMIC'))
-  print('PROBE',failure,halt,first,m.q('npu','result'),hex(m.q('npu','value')),m.q('thermal','requested'),m.events,m.failures)
+  done,fault,pending=1,2,0
+  assert halt==(fault if failure and failure.endswith('before-halt') else done),(failure,halt)
+  assert first==pending and not m.failures and not m.u32(m.board+layout.layouts['board_application']['fatal']),(failure,first)
+  if failure is None:
+   assert m.q('npu','result')==done and m.events[-1]==('notify',0x3000)     # the thermal owner is woken to stop
+  else:
+   expected=1<<8 if failure.startswith('runtime-') else 3
+   assert m.q('npu','result')==fault and m.q('npu','value')&expected==expected,(failure,hex(m.q('npu','value')))
+   assert m.q('thermal','result')==fault and ('notify',0x3000) not in m.events and m.events[-1]==('notify',0x1000),(failure,m.events)
   results.append(dict(case='actual-retirement-owners-'+str(failure),passed=True,failures=m.failures))
 
 if not a.late_isr_only:
@@ -262,12 +272,17 @@ if not a.late_isr_only:
  m=Model(image,layout);m.stopped();m.put32(m.report+12,0)
  m.put32(layout.address('progress_site','apps/os/application.c'),0x41234568)
  m.time=55000000*24
+ # At the cutoff the supervisor notes the progress site and the unmet NPU conditions, then requests the DEADLINE stop
+ # (apps/os/cpu-return.c os_cpu_return_supervise); the stop's reset ends the session with the note in the breadcrumbs.
+ notes=[]
+ m.hooks[layout.address('board_fail_note')]=lambda:notes.append((m.uc.reg_read(prior.fault.REGS[0]),m.uc.reg_read(prior.fault.REGS[1]))) or 0
  m.call(0,'os_cpu_return_supervise')
- assert m.stop=='failure' and m.failures
- site,value=m.failures[0]
+ assert m.stop=='return' and not m.failures and notes,(m.stop,m.failures)
+ assert m.u32(m.flags['closing'])==1 and m.u32(layout.address('target','cpu-return.c'))==4    # OS_STOP_DEADLINE
+ site,value=notes[0]
  assert site&0x80000fff==0x8000073c and (site>>12)&15==3,hex(site)
  assert (site>>16)&0x4001==0x4001 and value==0x41234568,(hex(site),hex(value))
- results.append(dict(case='supervisor-cutoff-names-progress-site-and-npu-state',passed=True,failures=m.failures))
+ results.append(dict(case='supervisor-cutoff-notes-progress-site-and-npu-state-then-deadline-stop',passed=True,notes=notes))
 # The retirement wait of ss_finish is an event wait, not a poll: with the retirement incomplete and time to spare, the main
 # task sleeps once in the deadline wait, which ends one second before the cutoff, and calls vTaskDelay never.
 if not a.late_isr_only:
