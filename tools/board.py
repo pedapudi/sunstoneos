@@ -1401,6 +1401,83 @@ class Live:
         save_record()
         return result
 
+    # One PMIC byte through S_TWI0 from the host takes about seven FEL requests; a phase, nine SCL periods, is under 1 ms
+    # at the slowest 10 kHz divisor the read admits, so the bound covers the host's own scheduling, not the bus.
+    PMIC_READ_SECONDS = 2.0
+
+    def twi_phase(self, writes, done, until):
+        """Write each (offset, value) of S_TWI0 in WRITES, then read CNTR and STAT until DONE(cntr, stat) or UNTIL (the
+        host's monotonic clock). Returns (cntr, stat, done)."""
+        twi = state.TWI0
+        reads = ['readl', hex(twi + 0x0c), 'readl', hex(twi + 0x10)]
+        words = [x for offset, value in writes for x in ('writel', hex(twi + offset), hex(value))]
+        while True:
+            cntr, stat = (int(v, 16) for v in self.tx(*words, *reads).split())
+            if done(cntr, stat) or time.monotonic() >= until:
+                return cntr, stat, done(cntr, stat)
+            words = []
+
+    def pmic_byte(self, register, trace):
+        """One PMIC register byte read through S_TWI0 from the host, in the PMIC driver's byte-mode sequence (apps/os/boot.c
+        pmic_byte): START, address 0x36 to write, the register, a repeated START, 0x36 to read, the byte without ACK. Each
+        phase writes DATA (when it sends a byte) and CNTR, then reads CNTR until INT_FLAG and requires the phase's status.
+        STOP ends the transaction whatever happened, and SRST follows only when the bus does not return to idle. None for
+        any other status (a NACK among them) or a phase not done in PMIC_READ_SECONDS; TRACE records it."""
+        until, value, failed = time.monotonic() + self.PMIC_READ_SECONDS, None, None
+        phases = ((None, 0x68, 0x08), (0x6c, 0x48, 0x18), (register, 0x48, 0x28), (None, 0x68, 0x10),
+                  (0x6d, 0x48, 0x40), (None, 0x48, 0x58))
+        for index, (data, control, status) in enumerate(phases):
+            writes = ([(0x08, data)] if data is not None else []) + [(0x0c, control)]
+            cntr, stat, flagged = self.twi_phase(writes, lambda c, t: c & 8, until)
+            if not (flagged and cntr & 0xf4 == 0x40 and stat & 0xff == status):
+                failed = {'register': register, 'phase': index, 'cntr': cntr, 'stat': stat}
+                break
+        else:
+            value = int(self.tx('readl', hex(state.TWI0 + 0x08)).split()[0], 16) & 0xff
+        cntr, stat, idle = self.twi_phase([(0x0c, 0x58)], lambda c, t: not c & 0x10 and t & 0xff == 0xf8,
+                                          time.monotonic() + self.PMIC_READ_SECONDS)
+        if not idle:
+            cntr, stat, idle = self.twi_phase([(0x18, 1)], lambda c, t: c & 0xff == 0x40 and t & 0xff == 0xf8,
+                                              time.monotonic() + self.PMIC_READ_SECONDS)
+            trace.append({'register': register, 'srst': True, 'idle': idle, 'cntr': cntr, 'stat': stat})
+        if failed:
+            trace.append(failed)
+        return value if idle else None
+
+    def rails_at_target(self):
+        """The rails before an OS launch, read inside this FEL instance (docs/board-runner.md, "The rails before a launch").
+        True only when DCDC3 and DCDC5 read 800 mV through S_TWI0, with the CPU domains at their boot words, the speed bin
+        and the DCXO as the pinned helper admits them: the one entry on which the helper writes nothing, so it and its
+        return's re-enumeration need not run. Every other finding, a NACK or a timeout returns False and the helper runs as
+        before; the read never refuses a run. The record keeps the words, the bytes read and the path taken."""
+        record = self.record['rails_read'] = {'path': 'helper'}
+        addresses = state.RAILS_READ_WORDS
+        values = [int(v, 16) for v in self.tx(*[x for a in addresses for x in ('readl', hex(a))]).split()]
+        require(len(values) == len(addresses), 'Rails read word count differs.')
+        words = dict(zip(addresses, values))
+        record['words'] = {hex(a): v for a, v in words.items()}
+        findings, pmic, trace = state.rails_bus_findings(words), None, []
+        if not findings:
+            pmic = {}
+            for name, register in state.PMIC_RAIL_REGISTERS:
+                pmic[name] = self.pmic_byte(register, trace)
+                if pmic[name] is None:
+                    pmic = None
+                    break
+            findings = state.rails_value_findings(pmic)
+        record.update(pmic=pmic, findings=findings, path='helper' if findings else 'read-only')
+        if trace:
+            record['twi'] = trace
+        if pmic:
+            record.update(dcdc3_uv=state.pmic_dcdc_mv(pmic['dcdc3']) * 1000 if state.pmic_dcdc_mv(pmic['dcdc3']) else None,
+                          dcdc5_uv=state.pmic_dcdc_mv(pmic['dcdc5']) * 1000 if state.pmic_dcdc_mv(pmic['dcdc5']) else None)
+        if not findings:
+            self.record['rails'] = {'complete': True, 'path': 'read-only', 'already_normalized': True, 'written': [],
+                                    'entry_dcdc3_uv': 800000, 'entry_dcdc5_uv': 800000, 'dcdc3_uv': 800000,
+                                    'dcdc5_uv': 800000, 'boot_clock_domains': 3}
+        self.journal()
+        return not findings
+
     def rails(self, phase='rails'):
         # The pinned helper before an OS launch: it reads both CPU rails at FEL and lowers each one that is off 800 mV,
         # from any voltage between 800 mV and the bin's top point (board bundle 33), and writes nothing to a rail already
@@ -1468,7 +1545,7 @@ class Live:
         log = data[256:256+values[3]].decode(errors='replace')
         (evidence/'rail.log').write_text(log)
         # The helper performs all boot-clock, speed-bin and PMIC readbacks.
-        self.record['rails'] = images.rail_result(values, log)
+        self.record['rails'] = dict(images.rail_result(values, log), path='helper')
         run['image_sha256'] = expected
         run['rails'] = self.record['rails']
         images.restore_dram(self, backups, regions)
@@ -2164,7 +2241,7 @@ def run_image(args, backend=Live, guard=None):
                     timed('dram', owner.dram)
                     timed('credential-residue', lambda: owner.clear_stale_residue(credential is not None))
                 if helper_only or info['generic'] or args.kind == 'npu':
-                    timed('rails', lambda: churned(owner, 'rail helper', 1, owner.rails))
+                    timed('rails', lambda: rails_step(owner, helper_only))
                 if helper_only:
                     result['outcome'] = 'returned'
                     result['return_report'] = result['rails']
@@ -2269,6 +2346,14 @@ def run_image(args, backend=Live, guard=None):
     if owner is not None and 'boot_once' in owner.record:
         result.setdefault('boot_once', owner.record['boot_once'])  # the words written and read before a refusal or a no-return
     return finish_result(result, evidence, started, stage)
+
+
+def rails_step(owner, helper_only):
+    """The rails before an OS launch: the read inside the FEL instance (Live.rails_at_target) and, unless it found both
+    rails at 800 mV with the CPU domains at their boot words, the pinned helper, whose return re-enumerates the board.
+    The rail-helper command always runs the helper."""
+    if helper_only or not owner.rails_at_target():
+        churned(owner, 'rail helper', 1, owner.rails)
 
 
 def churned(owner, what, count, action):

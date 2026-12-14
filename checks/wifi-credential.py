@@ -223,6 +223,7 @@ class Dry(board.Live):
     def usb_source_off(self, *a, **k): pass
     def reset(self): pass
     def dram(self): pass
+    def rails_at_target(self): return False   # the runner's FEL rails read finds nothing: the helper path
     def rails(self, phase='rails'): pass
     def prepare(self, info):
         return {'format': 'generic', 'uploads': [], 'credential': {'address': WIFI_FILE,

@@ -170,3 +170,74 @@ def helper_report(record, log):
     report.update(complete=True, entry_dcdc5_uv=entry['dcdc5_uv'], entry_dcdc3_uv=entry['dcdc3_uv'],
                   written=expected, dcdc3_uv=800000, dcdc5_uv=800000)
     return report
+
+
+# The runner's read of DCDC3 and DCDC5 at FEL before an OS launch (Live.rails_at_target): S_TWI0 (0x07083000) to the
+# PMIC, an AXP8191 at address 0x36, as the boot chain's DRAM setup leaves it (boot0 sets DRAM_VCC through it in the
+# `dram` stage). The runner writes only the controller's DATA and CNTR words for the transaction, and SRST to return a
+# bus it cannot stop to idle; never S_TWI0's gate and reset (R_CCU 0x0701019c), pins (0x07025000) or divisor (TWI+0x14).
+TWI0 = 0x07083000
+RAILS_READ_WORDS = (0x0701019c, 0x07025000, 0x0701000c, 0x07010010, 0x07090160, 0x02002000, 0x0300624c,
+                    *(TWI0 + o for o in (0x0c, 0x10, 0x14, 0x18, 0x20)),
+                    *(0x8871000 + 0x1000 * d + o for d in range(3) for o in (0, 4, 8, 0x18, 0x1c)))
+# The PMIC bytes read: the DCDC enable register (DCDC3 bit 2, DCDC5 bit 4) and the two selectors
+# (drivers/power/a733_pmic.c profile()); selector 30 is 800 mV (500 mV + 10 mV a step).
+PMIC_RAIL_REGISTERS = (('enable', 0x10), ('dcdc3', 0x14), ('dcdc5', 0x16))
+
+
+def pmic_dcdc_mv(selector):
+    """DCDC2-5's voltage for a selector byte (a733_pmic_decode), or None for a code it does not map."""
+    code = selector & 127
+    return 500 + 10 * code if code <= 70 else 1200 + 20 * (code - 70) if code <= 87 else None
+
+
+def rails_bus_findings(words):
+    """Why the runner does not read the PMIC at FEL; an empty list reads it. With rails_value_findings, why the read
+    cannot skip the pinned rail helper. Every finding runs the helper as before: the read only ever skips the helper,
+    never refuses a run.
+
+    WORDS maps each RAILS_READ_WORDS address (an int) to its FEL read. The findings say whether S_TWI0 is as the PMIC
+    driver requires it (drivers/power/a733_pmic.c route and baseline: gate and reset open, pins PL0/PL1 on S_TWI0, a
+    10-400 kHz divisor from its parent, an idle bus) and whether the CPU domains, speed bin and DCXO are as the helper
+    admits them (helper_report)."""
+    findings = []
+    w = words
+    if w[0x0701019c] & 0x10001 != 0x10001:
+        findings.append(f'S_TWI0 gate or reset closed ({w[0x0701019c]:#x})')
+    if w[0x07025000] & 0xff != 0x22:
+        findings.append(f'PL0/PL1 not on S_TWI0 ({w[0x07025000]:#x})')
+    osc = w[0x07090160]
+    dcxo = (24000000, 19200000, 26000000, 24000000)[(osc >> 14) & 3]
+    apbs0, apbs1, divider = w[0x0701000c] & 0x0700001f, w[0x07010010] & 0x0700001f, w[TWI0 + 0x14]
+    m, n = (divider >> 3) & 15, divider & 7
+    denominator = (1 << n) * (m + 1) * (11 if m == 0 and divider & 0x180 == 0x80 else 10)
+    parent = 24000000 if apbs1 else dcxo
+    if (osc & 0x10000002 != 0x10000002 or apbs0 >> 24 not in (0, 4) or apbs1 not in (0, 0x04000000) or
+            divider & ~0x1ff or not 10000 * denominator <= parent <= 400000 * denominator):
+        findings.append(f'S_TWI0 route or rate outside the PMIC driver\'s (osc {osc:#x}, APBS0 {apbs0:#x}, '
+                        f'APBS1 {apbs1:#x}, divider {divider:#x})')
+    if (w[TWI0 + 0x0c] & 0xff != 0x40 or w[TWI0 + 0x10] & 0xff != 0xf8 or w[TWI0 + 0x18] & 1 or
+            w[TWI0 + 0x20] & 0x35 != 0x30):
+        findings.append(f'S_TWI0 bus not idle (CNTR {w[TWI0 + 0x0c]:#x}, STAT {w[TWI0 + 0x10]:#x})')
+    for d, (name, pll, mux, unused) in enumerate(BOOT_ROWS):
+        base = 0x8871000 + 0x1000 * d
+        if (w[base] != pll or w[base + 0x1c] != mux or w[base + 4] & (3 << 29) or w[base + 8] >> 31 or
+                w[base + 0x18] >> 31):
+            findings.append(f'{name} not at its boot clock words')
+    if speed_bin(w[0x0300624c]) != 4 or dcxo != 26000000:
+        findings.append('speed bin or DCXO differs from the helper\'s')
+    return findings
+
+
+def rails_value_findings(pmic):
+    """Why the PMIC bytes read at FEL (PMIC_RAIL_REGISTERS name to byte; None for a read that failed) cannot skip the
+    helper: both rails enabled at 800 mV, the only entry the helper leaves unwritten."""
+    if pmic is None:
+        return ['PMIC read failed']
+    findings = []
+    if pmic['enable'] & 0x14 != 0x14:
+        findings.append(f'DCDC3 or DCDC5 disabled (enable byte {pmic["enable"]:#x})')
+    for rail in ('dcdc3', 'dcdc5'):
+        if pmic_dcdc_mv(pmic[rail]) != 800:
+            findings.append(f'{rail.upper()} at {pmic_dcdc_mv(pmic[rail])} mV (selector {pmic[rail]:#x})')
+    return findings

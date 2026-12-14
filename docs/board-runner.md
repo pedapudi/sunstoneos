@@ -127,6 +127,7 @@ Every hypothesis states a worked time budget: the stage durations summed and com
 | `capture` | in `prepare`'s 0.8 s | 0.56 s, 2.78 s (run `1794709360767028442-88474900`) |
 | `identity` | in `prepare`'s 0.8 s | 0.10 s, 1.36 s (run `1794709523506388744-2c14e520`) |
 | `rails`: the pinned helper before an OS launch | 1.6 s | 2.76 s, 12.98 s (run `1794709282140895201-ecaca3d5`, then after the return) |
+| `rails` when the FEL read finds both rails at 800 mV | not yet measured: three PMIC bytes of about seven FEL requests each | |
 
 A bound in a hypothesis takes the worst measured value of its term, not the last run's.
 
@@ -506,6 +507,31 @@ DCDC5 to 800 mV from any voltage between 800 mV and the bin's top point, and wri
 So a run whose stop lowered the rails, as the OS stop's clock close does, costs no write, and one whose raises expired
 with DCDC3 at 1,050 mV is restored before the next launch. The result records the entry voltages and the rails written
 (`rails`, with `already_normalized` true when nothing was written).
+
+### The rails before a launch
+
+Before an OS launch the runner first reads the rails itself, inside the FEL instance (`Live.rails_at_target`), and runs
+the pinned helper only when that read does not find them at 800 mV. The helper returns through RMR, which re-enumerates
+the board. That return, and the 15 s USB spacing it costs the launch that follows (`tools/usb_guard.py`), were most of
+the stage's cost. On 35 runs of 2026-12-14 the stage added 18.3 s to every run: 12.9 s of spacing before it, 3.3 s of
+its own work and 15 s of spacing before the launch. 34 of those runs found both rails at 800 mV and wrote nothing.
+
+The read uses S_TWI0 as boot0's DRAM setup leaves it (the `dram` stage sets DRAM_VCC through it). The runner reads its
+words, and the PMIC's bytes, through FEL `readl` and `writel`. It writes only the controller's DATA and CNTR words, in
+the PMIC driver's byte-mode sequence (`apps/os/boot.c` `pmic_byte`), and SRST only when a STOP does not return the bus to
+idle. It never writes S_TWI0's gate and reset (R_CCU `0x0701019c`), its pins (`0x07025000`) or its divisor. The helper
+is skipped only when all of these hold (`board_state.rails_bus_findings` and `rails_value_findings`):
+
+- S_TWI0's gate and reset are open, PL0 and PL1 are on S_TWI0, the divisor gives 10 to 400 kHz, and the bus is idle.
+  These are the PMIC driver's own startup requirements (`drivers/power/a733_pmic.c` `route` and `baseline`).
+- The three CPU domains read their boot PLL, mux, pattern and LFM words. The speed bin is 4 and the DCXO is 26 MHz, as
+  the helper requires.
+- Three PMIC bytes read without error: the DCDC enable register `0x10`, with DCDC3 (bit 2) and DCDC5 (bit 4) set, and
+  selectors `0x14` and `0x16`, each 30 (800 mV).
+
+Any other finding, a NACK or a phase not done within 2 s runs the helper exactly as before. The read only ever skips
+the helper; it never refuses a run. The run record keeps the words, the bytes, any TWI failure and the path taken
+(`rails_read`). `rails` carries `path`: `read-only`, or `helper` with the helper's own readbacks.
 
 ## Verify uploads by digest
 
