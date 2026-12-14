@@ -126,6 +126,8 @@ def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_afte
             ret(m, 1)
             return
         state['slice_done'] = True                            # the owner's idle wait ends the slice
+        ret(m, 1)                                             # the next slice resumes here, the wait returned
+        state['resume'] = m.context_save()
         m.emu_stop()
 
     def note(m):
@@ -151,7 +153,8 @@ def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_afte
         'ss_counter_ticks': lambda m: ret(m, state['time'] * 24),
         'a733_platform_lock_enter': lambda m: ret(m, 1),
         'a733_platform_lock_leave': lambda m: ret(m),
-        'a733_clock_acquire': lambda m: ret(m, enums['A733_CLOCK_OK']),
+        'a733_clock_acquire': lambda m: (state.__setitem__('acquired', state.get('acquired', 0) + 1),
+                                         ret(m, enums['A733_CLOCK_OK'])),
         'a733_clock_release': release,
         'gicv3_spi_mask': lambda m: ret(m, 1),
         'gicv3_spi_masked': masked,
@@ -182,9 +185,18 @@ def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_afte
 
     task = image.address('os_rtc_task', UNIT)
 
+    # The owner task runs its start once (the OS-start crystal selection, apps/os/rtc.c os_rtc_task) and then loops; a
+    # slice ends at its idle wait, and the next slice resumes from that wait rather than entering the task again.
+    def owner_enter():
+        if state.get('resume') is None:
+            enter(task, 0, stack=STACKS + 0x40000)
+        else:
+            uc.context_restore(state['resume'])
+
     def owner_slice(what):
         state['slice_done'] = False
-        call(task, 0, stack=STACKS + 0x40000)
+        owner_enter()
+        uc.emu_start(uc.reg_read(UC_ARM64_REG_PC), SENTINEL, count=5_000_000)
         assert state['slice_done'], (name, what, 'the owner task did not reach its wait')
 
     def serve(op, a=0, b=0):
@@ -226,7 +238,7 @@ def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_afte
             shared = [(field('dev.' + n), 4) for n in ('phase', 'close_started', 'reported', 'quiesced')]
             cores = TwoCores(uc, shared, SENTINEL)
             state['slice_done'] = False
-            enter(task, 0, stack=STACKS + 0x40000)
+            owner_enter()
             writer = uc.context_save()
             enter(image.address('os_quiesce_step_to'), NOTE, halt_ceiling(), 0)
             reader = uc.context_save()
@@ -249,6 +261,7 @@ def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_afte
         'phase': get(field('dev.phase')), 'fault': get(field('dev.fault_step')),
         'driver_state': get(driver + layout['a733_rtc']['state']),
         'notes': [(hex(s), hex(v)) for s, v in state['notes']], 'clock_releases': state['released'] - released_before_close,
+        'releases_total': state['released'], 'acquires_total': state.get('acquired', 0),
         'fault_notes': [(hex(s), hex(v)) for s, v in state['fault_notes']], 'inside_stop': inside_stop,
         'close_mask_reads': state['close_mask_reads'],
         'rtc': {hex(k): hex(v) for k, v in sorted(rtc_regs.words.items())},
@@ -352,8 +365,10 @@ def main():
         if settled:
             if row['phase_after_request'] != enums['OS_DEVICE_CLOSED'] or row['fault'] != row['fault_after_request']:
                 problems.append('the request must close the service at once, with its first fault kept')
-            if not row['done_within_bound'] or row['clock_releases'] != 1:
-                problems.append('the stop must find the service closed (DONE) with the clock released once')
+            # Every lease taken is given back once: the OS-start open's (when that open succeeded) and the faulted
+            # service's, which its close released at the fault. The stop releases nothing more.
+            if not row['done_within_bound'] or row['releases_total'] != row['acquires_total'] or row['clock_releases']:
+                problems.append('the stop must find the service closed (DONE), with each clock lease released once')
             rtc = {int(k, 16): int(v, 16) for k, v in row['rtc'].items()}
             if (rtc[0x28] | rtc[0x2c]) & 1 or rtc[0x20] != RTC_WORDS[0x20] or rtc[0x24] != RTC_WORDS[0x24]:
                 problems.append('the alarm must be disabled and its words restored')
