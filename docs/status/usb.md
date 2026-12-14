@@ -61,7 +61,8 @@ and MaxPorts because the controller was inactive.
    frames 1 and 3, then none; MJPEG 640 by 480, YUYV 640 by 480 at 15 and YUYV 1920 by 1080 the same). At the stall
    (`1797268195448166869-07c4e151`, instrumented) the ring held 112 queued TDs with none completed for 5 s, after 79
    Ring Overrun events and over 4,095 Short Packet completions, and no SUCCESS-with-residual completion; the host did not
-   fail its 100 ms isochronous bound, so the owner saw no further ring event. Next: the Ring Overrun recovery and the
+   fail its 100 ms isochronous bound, so either its bound was not armed or no interrupt brought the owner to check it
+   (not yet measured). Next: the Ring Overrun recovery and the
    USB2 interrupt re-arm under overruns, against xHCI 1.2 section 4.10.3.1 and Linux's handling.
 6. Add wider classes, isochronous OUT, higher SuperSpeed modes, PD, VCONN, role swaps and applicable alternate modes.
 7. Webcam faults seen on 3-1. A failure return failed in `usb_return_wait` at the Type-C step (value 6), and the
