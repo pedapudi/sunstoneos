@@ -69,6 +69,8 @@ int os_storage_settled(void);
 int os_application_on_a76(void);
 unsigned os_application_activity_generation(void);
 int os_application_finished(void);
+/* Finished, or suspended by a stop's application step: no application task runs or waits again. */
+int os_application_stopped(void);
 /* The application's main task; NULL before the application starts. */
 TaskHandle_t os_application_main_task(void);
 /* Wake the main task from its OS wait, or keep the wake for its next wait (apps/os/application.c). */

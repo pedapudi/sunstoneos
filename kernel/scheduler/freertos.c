@@ -4435,6 +4435,44 @@ static eTaskState ssKernelState(TaskHandle_t handle)
     return states[state];
 }
 
+#ifdef SUNSTONE_OS_SPACE_H
+/* A stop's application step (apps/os/application.c application_quiesce_step): every application task, a tagged one
+ * (include/os_space.h), is suspended wherever it stands, by the request vTaskSuspend makes, whether it runs, waits in an
+ * OS call or is ready. A task that holds a kernel mutex is inside OS code that other OS tasks wait for (a shared
+ * register lock, the IOMMU, the C library's heap): it is left to run, or resumed if the suspension caught it there, and
+ * suspended on a later call once it has released them, so the stop never parks an OS lock. Returns how many tasks are
+ * not yet stopped (off their cores and out of their waits), so the caller asks again until none is left; a task created
+ * meanwhile is found on the next call. The caller is an OS task. */
+unsigned os_space_stop_application(void)
+{
+    unsigned pending = 0;
+    for (unsigned b = 0; b < SS_OWNER_SLOTS; ++b) {
+        uintptr_t handle = atomic_load_explicit(&ssKernelRegistry.descriptor[b].key, memory_order_acquire);
+        if (!handle || handle == UINTPTR_MAX) continue;
+        bool application = false, stopped = false, dead = false;
+        unsigned mutexes = 0;
+        UBaseType_t irq = portSET_INTERRUPT_MASK();
+        struct ss_kernel_pin pin;
+        if (ssKernelHandlePin((TaskHandle_t)handle, &pin)) {
+            application = ((TCB_t *)handle)->pxTaskTag != NULL;
+            unsigned flags = ss_control_suspension(&ssKernelControl, pin.slot);
+            unsigned state = atomic_load_explicit(&ssKernelTasks[pin.slot].execution, memory_order_acquire);
+            dead = state == SS_K_DEAD;
+            stopped = (flags & (SS_CONTROL_SUSPENDED | SS_CONTROL_OFFCPU)) == SS_CONTROL_SUSPENDED &&
+                state == SS_K_SUSPENDED;
+            mutexes = atomic_load_explicit(&ssKernelTasks[pin.slot].mutexes, memory_order_acquire);
+            ss_kernel_handle_put(&pin);
+        }
+        portCLEAR_INTERRUPT_MASK(irq);
+        if (!application || dead || (stopped && !mutexes)) continue;
+        if (stopped) vTaskResume((TaskHandle_t)handle);
+        else if (!mutexes) vTaskSuspend((TaskHandle_t)handle);
+        ++pending;
+    }
+    return pending;
+}
+#endif
+
 static void ssKernelGateIdentity(unsigned c, uintptr_t *holder, uint64_t *incarnation)
 {
     *holder = (uintptr_t)portCURRENT_TCB(c);

@@ -7,11 +7,23 @@
  *           boot slot count), checks that each ran, deletes them all, creates TASKS more and checks those, and finishes
  *           with {tag, created, ran, created again, ran again, lowest stack of each round, init task ran}.
  *   mode 1: the main task creates a task whose recursion runs off the bottom of its stack into the guard page below
- *           it; the main task finishes with TAG_BAD if it is still running a second later. */
+ *           it; the main task finishes with TAG_BAD if it is still running a second later.
+ *   mode 2: a stop's application step without the application's cooperation (kernel/scheduler/freertos.c
+ *           os_space_stop_application, which apps/os/application.c application_quiesce_step calls; the virtual board
+ *           has no stop of its own, so an OS task makes the calls the stop supervisor makes). The main task waits in
+ *           ss_wait_until in 1 ms turns, one application task waits in ss_wait_until with no deadline, and one takes a
+ *           kernel mutex and spins until told to release it, then spins forever. The OS task's calls must suspend the
+ *           waiting tasks, leave the mutex holder running while it holds the mutex, suspend it once it released the
+ *           mutex and stopped spinning, and leave the mutex free. The OS task then resumes the main task alone, which
+ *           finishes with {tag, calls until none was left, the first call's count, holder ran while holding, main,
+ *           waiter and holder suspended (one bit each), mutex free, holder's spin stopped}. */
 #include "sunstone_app.h"
 #include "mode.h"
 #include "FreeRTOS.h"
 #include "task.h"
+#include "semphr.h"
+#include "os_space.h"
+#include "sunstone_task_capacity.h"
 #include <stdatomic.h>
 #include <stdint.h>
 
@@ -93,9 +105,77 @@ static void overflowing(void *unused)
     for (;;) vTaskDelay(1000);
 }
 
+TaskHandle_t os_task_create_static(const void *space, TaskFunction_t entry, const char *name, uint32_t stack_words,
+    void *arg, UBaseType_t priority, StackType_t *stack, StaticTask_t *tcb);
+static StaticSemaphore_t lock_storage;
+static SemaphoreHandle_t lock;
+static atomic_uint holding, release_lock, verdict_ready;
+static atomic_uint_fast64_t spun;
+static TaskHandle_t main_handle, waiter_handle, holder_handle;
+static StaticTask_t checker_state;
+SS_LINKED_TASKS(stop_checker, checker_state);
+static StackType_t checker_stack[1024];
+static uint64_t verdict[8];
+
+static void waiter(void *unused)
+{
+    (void)unused;
+    for (;;) ss_wait_until(UINT64_MAX);
+}
+
+static void holder(void *unused)
+{
+    (void)unused;
+    if (xSemaphoreTake(lock, portMAX_DELAY) != pdTRUE) ss_fail(0xe34);
+    atomic_store(&holding, 1);
+    while (!atomic_load(&release_lock)) atomic_fetch_add(&spun, 1);
+    (void)xSemaphoreGive(lock);
+    for (;;) atomic_fetch_add(&spun, 1);
+}
+
+static void checker(void *unused)
+{
+    (void)unused;
+    while (!atomic_load(&holding)) vTaskDelay(1);
+    const unsigned first = os_space_stop_application();
+    vTaskDelay(2);
+    const uint64_t before = atomic_load(&spun);
+    vTaskDelay(2);
+    const unsigned held_ran = eTaskGetState(holder_handle) != eSuspended && atomic_load(&spun) != before &&
+        os_space_stop_application() != 0;
+    atomic_store(&release_lock, 1);
+    unsigned calls = 2;
+    while (os_space_stop_application() && calls < 1000) { ++calls; vTaskDelay(1); }
+    const uint64_t stopped_at = atomic_load(&spun);
+    vTaskDelay(5);
+    const unsigned states = (eTaskGetState(main_handle) == eSuspended) | (eTaskGetState(waiter_handle) == eSuspended) << 1 |
+        (eTaskGetState(holder_handle) == eSuspended) << 2;
+    const unsigned free = xSemaphoreTake(lock, 0) == pdTRUE;
+    const unsigned still = atomic_load(&spun) == stopped_at;
+    const int ok = calls < 1000 && first && held_ran && states == 7 && free && still;
+    const uint64_t result[8] = {ok ? TAG_OK : TAG_BAD, calls, first, held_ran, states, free, still, 0};
+    for (unsigned i = 0; i < 8; ++i) verdict[i] = result[i];
+    atomic_store(&verdict_ready, 1);
+    vTaskResume(main_handle);
+    for (;;) vTaskSuspend(NULL);
+}
+
+static void stop_without_cooperation(void)
+{
+    main_handle = xTaskGetCurrentTaskHandle();
+    lock = xSemaphoreCreateMutexStatic(&lock_storage);
+    if (!lock || xTaskCreateAffinitySet(waiter, "waiter", STACK_WORDS, NULL, 1, 1u << 3, &waiter_handle) != pdPASS ||
+        xTaskCreateAffinitySet(holder, "holder", STACK_WORDS, NULL, 1, 1u << 4, &holder_handle) != pdPASS ||
+        !os_task_create_static(NULL, checker, "stop-checker", 1024, NULL, 3, checker_stack, &checker_state))
+        ss_fail(0xe33);
+    while (!atomic_load(&verdict_ready)) ss_wait_until(ss_counter_ticks() / 24 + 1000);
+    finish(verdict, 8);
+}
+
 void tasks_test_main(void)
 {
     const uint64_t mode = qemu_test_mode();
+    if (mode == 2) stop_without_cooperation();
     if (mode == 1) {
         if (xTaskCreate(overflowing, "overflow", 2048, NULL, 1, NULL) != pdPASS) ss_fail(0xe32);
         vTaskDelay(1000);

@@ -166,7 +166,9 @@ decoded result with the hypothesis in review. The queue freezes the image and in
 as `input-I/NAME` in command-line order; the runner refuses a claim whose frozen bytes changed. The result records the
 submitted and daemon revisions. Without an input argument, hello-compute receives `SunstoneOS board control` followed by a
 newline as `/input/input-0`. Its result is the little-endian Adler-32 checksum, a zero reserved
-word and the input length, packed as `<IIQ`.
+word and the input length, packed as `<IIQ`. With a second input named `block`, hello-compute waits inside an OS call
+instead of finishing, so the run ends with the runner's `reboot usb` at its limit: the bench check that a stop suspends
+an application blocked in an OS call and still ends in the EL3 stop's reset.
 
 The OS's generic path has no mimus dependency.
 

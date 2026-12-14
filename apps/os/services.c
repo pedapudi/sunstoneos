@@ -103,7 +103,7 @@ static int services_watched(uint64_t now,unsigned *first,unsigned watched)
         if(service_watched(follows[i]))required|=1u<<i;
     for(unsigned i=0;i<OS_TASKS;++i){
         if(!(required&watched&(1u<<i)))continue;
-        if(i==OS_TASK_APPLICATION&&(!ss_application.main||os_application_finished()))continue;
+        if(i==OS_TASK_APPLICATION&&(!ss_application.main||os_application_stopped()))continue;
         const uint64_t window=i==OS_TASK_APPLICATION?os_application_window_us:os_task_rows[i].window_us;
         /* The finite caller publishes only after actual local stop. Its
          * suspended terminal state needs no artificial heartbeat. */

@@ -317,9 +317,10 @@ throughput ([board measurement](designs/scheduler-realtime.md#board-measurement)
   failure, with the caller's address, in the result record and in the RTC
   breadcrumbs ([watchdog record](watchdog.md)).
 - **A stop of the OS** (`reboot`, `reboot usb` or `halt` from the shell or the
-  host) makes `ss_stop_requested()` return 1 and ends the main task's waits.
-  The application then has its supervision window to call `ss_finish`; the stop
-  goes ahead without an application still running at its end.
+  host) makes `ss_stop_requested()` return 1, and its first step suspends
+  every application task wherever it stands, also inside an OS call. The
+  application need not finish: the result is whatever `ss_finish` published
+  before, and an `ss_fail` after the stop began only suspends its task.
 - **No run time.** Nothing in the image bounds how long the application runs:
   it has no finish time, and a wait with no deadline of its own waits until it
   completes or a stop ends it. The host decides how long a run may take: the
@@ -328,8 +329,8 @@ throughput ([board measurement](designs/scheduler-realtime.md#board-measurement)
   [the runner](board-runner.md)).
 
 An application that runs until the board stops calls `ss_progress` within its
-window, checks `ss_stop_requested()` in its loop, and calls `ss_finish` when it
-returns 1.
+window and needs no stop handling: the stop suspends it. One that has a
+result to keep publishes it with `ss_finish` before then.
 
 ## The kit is FreeRTOS plus the ss_* calls
 
