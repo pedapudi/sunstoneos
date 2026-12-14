@@ -31,7 +31,7 @@ FIXTURE = r'''
 #define LARGE_REPLY ((uint32_t)UINT16_MAX+4177)
 #define OS_RESULT_FIXED_BYTES (sizeof(struct ss_result)+sizeof(struct ss_failure))
 #define OS_NPU_REPORT_BYTES 104u
-enum { OS_GRANT_USB0=1, OS_GRANT_CPU_CLOCK=2, OS_GRANT_NPU=4, OS_MEMORY_CACHED=0,
+enum { OS_SERVICE_NPU=1, OS_MEMORY_CACHED=0,
        OS_MEMORY_EL0_WRITE=4, SUNSTONE_DEADLINE_ERROR=-1 };
 enum { SMALL_OP=1, LARGE_OP=9, FIFO_BYTES=4096, PANEL_BYTES=512 };
 
@@ -43,18 +43,21 @@ static struct {struct ss_result header; uint8_t payload[2*UINT16_MAX];} result;
 static size_t published_capacity=sizeof(result.payload), alloc_bytes, allocated, rx_cursor, tx_bytes, tx_done;
 static struct ss_host_request rx;
 static struct {
-    struct {uint64_t epoch,generation;} session;
     atomic_uint result;
-} board={.session={17,21},.result=3};
+} board={.result=3};
+/* The boot record (apps/os/os-boot.h): the frames carry its epoch and generation. */
+static const struct {uint64_t epoch,generation;} boot={17,21};
+#define os_boot() (&boot)
+/* The NPU report answers once the NPU service has been opened; this model never opens it. */
+static int os_service_started(unsigned service){(void)service;return 0;}
 static unsigned usb0_service_again, notifications, reason;
 static int export_live=1, board_alive=1, deny_alloc, ready=1;
 static jmp_buf stopped;
 #define BOARD_PROGRESS(id) ((void)0)
 
 typedef void *TaskHandle_t;
-static void app(const struct ss_grant *grant){(void)grant;}
-static const struct {void (*main)(const struct ss_grant *);} ss_application={app};
-static int os_granted(unsigned mask){return mask==OS_GRANT_USB0;}
+static void app(void){}
+static const struct {void (*main)(void);} ss_application={app};
 /* The OS's own frame is kernel memory; the application's mailbox frame is the one EL0 writes. */
 static void *os_owner_memory(size_t bytes,size_t align,unsigned attrs)
 {
@@ -184,7 +187,7 @@ static void channel_cases(void)
 {
     struct ss_host_request req;
     /* Unknown and malformed requests are refused, with the rest of the OUT stream; the OS keeps serving. */
-    refused_with((struct ss_host_request){.op=0x90},"no such operation in this session");
+    refused_with((struct ss_host_request){.op=0x90},"no such operation");
     refused_with((struct ss_host_request){.op=SS_HOST_RESULT_OP},"malformed result request");
     refused_with((struct ss_host_request){.op=SS_HOST_CONSOLE_OP,.count=64},"no command is running");
     refused_with((struct ss_host_request){.op=SS_HOST_CONSOLE_OP,.flags=SS_HOST_CONSOLE_RUN,.count=64,
