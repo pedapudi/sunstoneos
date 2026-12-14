@@ -1,6 +1,6 @@
 # Design: large application regions in upper memory
 
-Status: **implemented** in the OS image and checked on the host and in QEMU: the region ledger, the application page-table builder, non-global kernel entries, the TTBR0 task-switch hook, the loader and the `ss_large_*` calls. **Qualified on the board** with a probe image (isolation, 1 GiB and 2 MiB block walks, address-test decode result, SD read rate), with an OS image at the CPU-return top points (512 MiB file load, task switch, read bandwidth) and with a 6 GiB region and its isolation faults. The device grant is an **interface only** and run-time requests are open ([application-memory-layout.md](application-memory-layout.md)). Readers are assumed to know AArch64 stage-1 translation (Arm ARM DDI 0487, D8), the FreeRTOS SMP port and [memory-architecture.md](memory-architecture.md).
+Status: **implemented** in the OS image and checked on the host and in QEMU: the region ledger, the application page-table builder, non-global kernel entries, the TTBR0 task-switch hook, the task-switch hook and `ss_large_attach`; the declared-region loader is in the standalone probe images only. **Qualified on the board** with a probe image (isolation, 1 GiB and 2 MiB block walks, address-test decode result, SD read rate), with an OS image at the CPU-return top points (512 MiB file load, task switch, read bandwidth) and with a 6 GiB region and its isolation faults. The device grant is an **interface only** and run-time requests are open ([application-memory-layout.md](application-memory-layout.md)). Readers are assumed to know AArch64 stage-1 translation (Arm ARM DDI 0487, D8), the FreeRTOS SMP port and [memory-architecture.md](memory-architecture.md).
 
 An application needs memory for data sets that are far larger than the 48 MiB application window: a 730 MB speech model, hundreds of megabytes of weights streamed per chunk. The board has 12,288 MiB, and the DRAM above `0x8000_0000` (11 GiB) is reachable at EL0 only through a region. An application declares a region of up to several GiB in that memory. The OS reserves it, maps it at EL0 for that application only, and fills it from the microSD card. [The status page](../status/large-regions.md) lists open work; the board runs are evidence records in [the memory-dma](../evidence/memory-dma.jsonl) and [storage](../evidence/storage.jsonl) files, indexed under "Qualified figures".
 
@@ -181,50 +181,25 @@ than 4 GiB (exFAT) loads in 128 KiB steps. Its argument checks mirror
 `fatfs_port_load`.
 
 
-## SDK interface
+## The application's memory in the OS image
 
-The session lists the large regions (`tools/session.py build --large`), in the
-session extent `SS_EXTENT_LARGE`, one `struct ss_large_region`
-(`include/sunstone_large.h`) for each region in index order. The application
-names a region by its index in that list.
+An OS application declares no regions. The OS builds the application's address
+space once, before the scheduler starts (`os_large_prepare` in
+`apps/os/large.c`), and the application then takes memory while it runs: its
+heap grows from the ledger, and `ss_memory_acquire` takes 2 MiB blocks with
+the CPU and GPU access it asks for ([application memory
+layout](application-memory-layout.md)). A data set too large to copy, such as
+a speech model, is a file under `/input/` that the application reads into
+acquired memory with `ss_file_read`
+([the application guide](../application-guide.md)). The standalone probe
+images keep the declared regions and the loader below.
 
-| Field | Bytes | Meaning |
-| --- | --- | --- |
-| `index` | 4 | Large region number |
-| `flags` | 4 | `SS_LARGE_WRITE`: the application may write the region. `SS_LARGE_EXTENT`: the source is a raw extent, otherwise a file |
-| `bytes` | 8 | Capacity; at least `source_bytes` |
-| `source_bytes` | 8 | Exact length of the source |
-| `first_sector` | 8 | Raw extent only |
-| `sha256` | 32 | Digest of the source bytes |
-| `path` | 256 | File path of at most 255 characters (the FAT32 long-name limit, `FAT32_NAME_MAX`), NUL-padded |
-
-Calls, all plain function calls that are safe at EL0 like the other `ss_*`
-calls (the EL1 loader task does the privileged work):
+Every task that the application creates starts in the application's address
+space. A task that other code created, such as an OS task, joins it with:
 
 ```c
-/* Base of large region index, or NULL until it is ready. *bytes receives its capacity. */
-void *ss_large_base(unsigned index, size_t *bytes);
-
-/* state: SS_LARGE_PENDING, SS_LARGE_LOADING, SS_LARGE_READY or SS_LARGE_FAILED. */
-struct ss_large_status {
-    uint32_t state, error;
-    uint64_t loaded, total, elapsed_us;
-};
-int ss_large_status(unsigned index, struct ss_large_status *out);
-
-/* Block until the region is ready or failed, or timeout_us passes.
- * Returns 1 ready, -1 failed, 0 timeout. Woken by task notification. */
-int ss_large_wait(unsigned index, uint64_t timeout_us);
-
-/* Put a task of the application, such as a worker it created, in the application's address space. */
 void ss_large_attach(void *task);
 ```
-
-At admission the OS acquires every declared region before the main task
-exists, builds the application's space, starts the loader and runs the main
-task with that space. The main task waits for `ss_large_wait` as it waits for
-`ss_live`. `ss_progress()` calls during a long load keep the
-supervision window satisfied through the loader's own progress reports.
 
 
 ## OS integration
@@ -234,9 +209,8 @@ The pieces below are implemented in the OS image and checked on the host and in 
 - **Counts.** No tuning constant bounds a count. The usable upper memory is 11 level-1 slots, which bounds the
   usable ranges and the pages of a space (`APP_SPACE_PAGES` = the root and one level-2 table per slot = 12). The
   number of regions is bounded by the memory (each takes a 2 MiB block) and their total by 11 GiB. The ledger
-  takes caller storage for as many regions as the session lists; the session sizes it and the loaded
-  slots. Waiters are a list with one entry for each waiting task.
-- **Admission** (`apps/os/large.c`) runs in `os_application_prepare()`. The usable memory is read from the
+  takes caller storage for its regions. Waiters are a list with one entry for each waiting task.
+- **Space** (`os_large_prepare`, `apps/os/large.c`) is built in `os_application_prepare()`. The usable memory is read from the
   installed kernel table, so an image whose decode check failed has none and the application does not start.
 - **Task switch.** `traceTASK_SWITCHED_IN()`, defined in the OS `FreeRTOSConfig.h` files only, calls
   `os_space_switch_in()` (`include/os_space.h`). A task carries its space's TTBR0 value in its application tag
@@ -252,7 +226,7 @@ The pieces below are implemented in the OS image and checked on the host and in 
   round trip in one space and 289.34 with a TTBR0 write at each switch. The difference is 0.18 ticks (7.5 ns) per round trip, 3.8 ns per
   switch, four instructions' time. This is not hardware time. The OS test application runs the same benchmark, so
   the figure on the board is one run away.
-- **SDK.** `ss_large_wait`, `ss_large_base`, `ss_large_status` and `ss_large_attach`. Large regions are taken at start from the session's list; working memory taken while the application runs is `ss_memory_acquire`
+- **SDK.** `ss_large_attach`; memory taken while the application runs is `ss_memory_acquire`
   ([application-memory-layout.md](application-memory-layout.md)).
 - **ASIDs.** An ASID comes from `app_asid_alloc()` (`kernel/appmem/app_region.c`), which gives each number out once and
   never takes one back. The bound comes from the hardware: `app_asid_pool_init()` reads `ID_AA64MMFR0_EL1.ASIDBits`
@@ -341,7 +315,7 @@ The loader's load time is bounded by the card: 23.25 s of the 24.386 s is readin
 3. Run the partitioned scheduler's `freertos.c` with the hook on a board; it builds and boots in QEMU.
 4. Implement the device grant (`app_region_device_grant`, `app_region_device_revoke`) and a driver that uses it.
 5. Regions requested at run time, and tearing down a space with ASID reuse: [application-memory-layout.md](application-memory-layout.md).
-6. Set `TCR_EL1.AS` (bit 36 of both `A733_CPU_COHERENCE_TCR_*` constants) with the checks and `platform/a733/cpu_continue.c` that pin them, and run the CPU-return images on both clusters, when application teardown or more than 255 applications per session is needed.
+6. Set `TCR_EL1.AS` (bit 36 of both `A733_CPU_COHERENCE_TCR_*` constants) with the checks and `platform/a733/cpu_continue.c` that pin them, and run the CPU-return images on both clusters, when application teardown or more than 255 applications per boot is needed.
 
 ## Sources
 

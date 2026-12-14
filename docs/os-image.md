@@ -1,17 +1,19 @@
 # Native OS images and applications
 
 SunstoneOS builds a FreeRTOS OS image independently of any recognizer. The
-OS owns board startup, session admission, device services, supervision,
-interrupt routing, thermal policy and return to the host. An image contains
-zero or one statically linked application. A session grants the services that
-the image links ([services are granted at admission](#services-are-granted-at-admission)).
+OS owns board startup, device services, supervision, interrupt routing,
+thermal policy and the stop. An image contains zero or one statically linked
+application, which uses a service by calling it
+([services start at boot or at first use](#services-start-at-boot-or-at-first-use)).
 
 The application kit consists of `include/sunstone_app.h`,
-`include/sunstone_session.h`, `tools/sunstone_abi.py`, and the CMake
-functions `add_sunstone_application()` and `add_sunstone_image()`.
-[The application interface](designs/app-abi.md) defines their records and
-calls. [hello-compute](../apps/hello-compute/) is the in-tree example: it
-returns the Adler-32 checksum of an input region.
+`include/sunstone_session.h` (the host frame and result layouts),
+`tools/sunstone_abi.py`, and the CMake functions
+`add_sunstone_application()` and `add_sunstone_image()`.
+[The application guide](application-guide.md) shows how to write, build and
+run an application, and [the application interface](designs/app-abi.md)
+defines the records and calls. [hello-compute](../apps/hello-compute/) is the
+in-tree example: it returns the Adler-32 checksum of the file `/input/data`.
 
 Mimus owns its recognizer, WAV adapter, result protocol, tensor
 placement, GPU kernel, preparation tools and application checks under
@@ -46,13 +48,9 @@ cmake --build "$build/mimus" --target sunstone-a733-os -j12
 cmake --build "$build/control-hello" --target sunstone-a733-os-hello -j12
 ```
 
-The last image selects hello-compute with the CPU-return lifetime.
-`tools/dev-run.py cpu-return --image "$build/control-hello/sunstone-a733-os-hello.elf"`
-prepares it through the generic application interface and normalizes CPU rails
-by default. Its fixed default image path still names the cached control build.
-The 2026-10-31 board attempt finished the application while the CPU clock owner
-was in REQUEST; the merged return path requires FOLLOW and stopped.
-[The handoff](handoff.md#board-state-and-recovery) records the failure and open fix.
+`tools/board.py submit IMAGE --kind cpu-return --input data=FILE` runs an
+image on a bench board ([launch an OS image on the
+bench](board-runner.md#launch-an-os-image-on-the-bench)).
 
 `sunstone-a733-os-core` is an object library built from the board composition
 and OS sources. It does not copy the mimus board target. Application sources
@@ -62,92 +60,47 @@ effective settings and OS inputs into the build identity.
 The link check verifies the start and supervision tables, interrupt
 routes, image identity and the application's external symbol references.
 
-## Lifetimes
+## Running and stopping
 
-`add_sunstone_image()` selects `supervised` or `return`. A supervised image
-admits two lifetimes and selects one at run time from the contract magic
-([the design](designs/one-os-image.md#lifetime-word-and-sealed-session)): the
-supervised lifetime uses the bounded board session, which the run's deadlines size,
-and in the resident lifetime the watchdog owner renews the watchdog from
-service progress. The returning lifetime has its own contract magic and ends
-with the success-only return and its retirement requirements
-([the design](designs/one-os-image.md)); the runner launches every image in it.
-Faults retain resources unless their owning path proves retirement.
+An OS image runs until it is stopped: by `reboot`, `reboot usb` or `halt`
+over the USB0 console or the SSH shell, by the runner at the end of its wait
+(`--run-seconds`, then `reboot usb`), or by a failure. The application sees a
+stop through `ss_stop_requested()` and then has the progress window it
+declared to finish. Faults retain resources unless their owning path proves
+retirement.
 
-`tools/dev-run.py cpu-return` runs one CPU-return image on one board under
-the host-armed watchdog. It builds the typed session for the image, uploads the
-inputs given with `--input`, and decodes the
-result with the application's decoder module: `apps/<name>/host.py` for an
-application in this tree, or the module given with `--decoder`. For
-hello-compute, a run passes when the returned checksum equals the Adler-32 of
-the input. `--check-only` prepares the bundle and compares the board's
-read-only clock, GPADC and SID state with the image's entry checks without a
-launch.
+The runner launches an image on the bench with `tools/board.py submit`. It
+builds the bench volume from the `--input` files, uploads the image and the
+volume, and decodes the result with the application's decoder module:
+`apps/<name>/host.py` for an application in this tree, or the module given
+with `--decoder`. For hello-compute, a run passes when the returned checksum
+equals the Adler-32 of the input.
 
-## The session carries its lifetime
-
-The session lifetime is the time from the launcher arming the board to the
-diagnostic deadline. The session carries it in seconds, in the board prefix
-field `lifetime_seconds`, so one image runs sessions of different lifetimes. EL3
-admission requires the contract's diagnostic deadline to fall that many seconds
-after arming, the session decoder bounds the run's deadlines by it, and the
-thermal reading table takes ten rows per second of it from the memory ledger,
-below 4 GiB, at admission. After the return the runner copies the table's head from image RAM
-and then the rows at the address the head holds.
-The image itself compiles no lifetime: its watchdog marker (version 3) leaves the
-lifetime word zero, and the runner takes the lifetime from the session.
-
-Until 2026-12-13 `tools/session.py build` wrote the lifetime given with `--lifetime-seconds`, or
-by default the one `tools/session_lifetime.py` derived from the run's deadlines (both removed with the session; the bench
-launch publishes no diagnostic deadline, and the runner waits `--run-seconds`, see
-[Launch an OS image on the bench](board-runner.md#launch-an-os-image-on-the-bench)):
-
-    lifetime = max(60 s, ceil(1 s startup + 2 s setup + run_us + return_reserve_us))
-
-The 1 s is `A733_BOARD_STARTUP_SECONDS`. The 2 s is an allowance (with the 1 s startup bound, 2.5 times the worst time outside the application measured in the 2026-11-02 runs, 1.20 s; see `tools/session_setup_time.py`) for service
-start, application admission and input digests before `main`; an application
-that needs longer sets a longer `--run-us`. The 60 s floor is the lifetime
-of an application that needs less, so its services and the runner's failure
-recovery keep their earlier timing. A given lifetime has no floor, but it must
-hold the startup and setup allowance, `run_us` and `return_reserve_us`. The OS
-session decoder refuses a run whose `run_us` ends later than the lifetime
-minus `return_reserve_us`. The derivation includes both terms.
-
-The board prefix encodes the lifetime as an unsigned 32-bit count of seconds,
-and the contract encodes deadlines as 64-bit counter ticks. The supervisor
-renews the 16 s watchdog while the session runs. The host rejects a lifetime
-whose thermal report would exceed its unsigned 32-bit byte count. The memory
-ledger admits the required table below 4 GiB, with ten 56-byte rows per
-declared second and two additional rows.
+The thermal reading table is a ring in the image (`OS_THERMAL_ROWS` in
+`apps/os/thermal.c`) that the thermal owner fills at 8 rows a second. After a
+run the runner copies the table's head from image RAM and then the rows.
 
 The RTC breadcrumb TIME word stores the low 29 bits of the 24 MHz counter
 shifted right by 10. Its power-on timestamp wraps after about 22,906 s.
 `tools/a733-crumbs.py` reports `seconds_since_power_on` modulo that period,
-including during longer sessions. [Breadcrumb layout](../include/sunstone_crumb.h)
+including during longer runs. [Breadcrumb layout](../include/sunstone_crumb.h)
 The 600 s limit in the [probe contract](board-probe-contract.md) applies to
 raw probe images.
 
-A test that needs five minutes sets `--run-us` to 300 s and gets a 308 s
-session. The storage-write test derives its write guard from the session's own
-deadline (six seconds before it, for the sync and close), not from a fixed time.
+## Startup and memory
 
-## Admission, startup and memory
+The application's code states what a run needs: the init hook places the main
+task and sets the supervision window, and the application opens the services
+and files it uses. Tables compiled from the application's name and the
+services the image links (`apps/os/image-tables.c`) supply startup,
+supervision and interrupt routing. The OS starts the core services, mounts the
+volume and then calls the application's main function. An image with no
+application creates no main task.
 
-The application's code and the session state what a run needs: the init hook
-places the main task and sets the supervision window, and the session gives the
-inputs, outputs, devices and deadlines. Tables compiled from the application's
-name and the services the image links (`apps/os/image-tables.c`) supply
-startup, supervision and interrupt routing. The OS authenticates input contents
-before calling the application main function. An image with no application
-creates no main task.
-
-A session contains the 592-byte board prefix, a 64-byte header binding the
-image's build ID, and aligned typed extents, among them the run description
-(inputs, outputs and the run fact). Device grants replace application
-workload policy; the board prefix retains its transitional startup value.
-The stage-2 loader checks the opaque session header and board identity,
-stamps the prefix epoch and binds the complete session into the contract.
-OS admission validates the service records and application grant.
+The boot record that the OS reads at start (`os_boot()`, `apps/os/os-boot.h`)
+comes from the contract (`struct a733_smp_contract` in
+`platform/a733-smp-cached/boot.h`): the boot source (1 card, 2 bench) and, on
+the bench, the address and size of the uploaded volume.
 
 The CPU access bits declare what trusted applications may do. General INPUT
 mappings remain writable in hardware; they do not isolate a faulty or hostile
@@ -155,69 +108,45 @@ application. The legacy GPU profile separately enforces its CPU read-only
 output mapping. [Memory protection](memory-protection.md) records the
 system's trust model.
 
-## Services are granted at admission
+## Services start at boot or at first use
 
-A session grants services; the image does not fix them. The decoded session
-(`struct os_session`) holds the NPU, I2S and CPU clock records of every
-image and a mask, `granted`, of the services that this session carries:
+Every linked service is available to the application; nothing is declared or
+granted. `apps/os/os-services.h` marks each service as core or optional:
 
-- **I2S capture:** the I2S device bit and the receive record, together. A record
-  without the device bit, or the device bit without the record, is refused.
-- **Radio station:** the board prefix's workload 1 (and, in a build that has the
-  radio, only with USB storage).
-- **CPU clock grant and the performance service:** the grant record
-  ([cpu-clock.md](cpu-clock.md)), for a session built with `--clock-grant`
-  (and `--perf` for the performance service). Every image
-  has this code; a session without the record reads nothing of the CPU clock tree.
-  A cluster on the A76 cores and a grant both need CPU-B on its boot PLL point,
-  which the thermal start checks once.
-- **NPU:** the service's record.
-- **DMA0 RAM copy:** every session but the returning I2S fixture's. The OS owns
-  DMA0 from startup: its EL3 opens the controller before EL1, sets every channel
-  Non-secure and routes every channel to the CPU (`apps/os/dma-open.c`), and EL1
-  derives the handoff (`os_dma0_handoff`). A session carries no DMA record; the
-  decode refuses a DMA extent. With the I2S stream, the stream takes channel 0
-  and the copy service channel 1 of the one owner.
+- **Core services** start at boot, and one that fails to start fails the boot:
+  thermal, large memory, the SD owner and storage, the console and, where
+  linked, the TLB-invalidate issuer.
+- **Optional services** create their tasks at boot and touch their hardware
+  only at the application's first open or call (`os_service_open`, which is
+  idempotent): the crypto engine, the NPU, I2S capture, DMA0 RAM copy, the
+  radio (Wi-Fi station), Bluetooth, I2C, serial, HIO, RTC, G2D, the GPU queue,
+  the video decoder and encoder, and SSH. A service whose hardware is absent
+  fails its open, and the call answers "no device"; it never fails the boot.
 
-The wire form is unchanged: a record is present only for a granted service, and
-the thermal record's size field names the board prefix plus the records present.
-A service whose code the image does not link cannot be granted. I2S capture, the
-radio station, the A76, CPU clock and performance code are in every image. The
-Bluetooth controller service, with its Classic profiles (the HFP gateway and its
-mSBC decoder among them), and the GPU queue are in every image too. The headset service library that the
-`audio-headset` device once linked was retired on 2026-12-13; a headset is a
-Hands-Free peer of the bluetooth device ([HFP](bluetooth-hfp.md)), and every
-session that names the old device is refused. The NPU service, its
-EL0 ring and its diagnostic observer are in every image too: the session's NPU
-bounds grant the service, `in_flight` above one selects the ring, and `observe`
-admits the observer in a returning session. The contract magic selects the
-lifetime ([the design](designs/one-os-image.md)).
+The supervisor watches only services that have started. The OS owns DMA0 from
+startup: its EL3 opens the controller before EL1, sets every channel
+Non-secure and routes every channel to the CPU (`apps/os/dma-open.c`), and EL1
+derives the handoff (`os_dma0_handoff`). With the I2S stream, the stream takes
+channel 0 and the copy service channel 1 of the one owner. The CPU clock and
+the performance-mode service follow the chip's speed bin
+([CPU clocks](cpu-clock.md#the-configuration-permits-operating-points)).
 
-A service that is not granted touches no hardware. Its start entry returns before
-it authorizes a pin, binds a callback, creates a task or reads a register, the
-supervisor requires no progress from it, and the EL3 identity hook reads the radio
-profile and the chip ID only for the radio workloads 1 and 3. Every service has its id in every
-image (`OS_SERVICE_*`).
-
-The compositions that admission refuses are one table, `refused_compositions` in
-`apps/os/grants.c`, each row with its reason: the NPU with I2S capture or the radio
-owner (Wi-Fi or Bluetooth), resident CPU grants with I2S or the
-radio, and the NPU with CPU grants outside a recorded or performance-mode image.
-Image-level rows refuse I2S capture and the radio in a returning
-image (the scanning image keeps the radio), in an image with the USB camera
-decoder and in a supervised GPU image.
-`checks/os-session-grants.py` lists them and checks the wire sizes.
+The video decoder, the video encoder and SSH are object libraries that an
+image links when its application lists them in `LIBRARIES`. The Bluetooth
+controller service, with its Classic profiles (the HFP gateway and its mSBC
+decoder among them), and the GPU queue are in every image. A headset is a
+Hands-Free peer of the Bluetooth service ([HFP](bluetooth-hfp.md)).
+[Shared hardware](designs/one-os-image.md#shared-hardware) lists the
+combinations that share a block.
 
 ### Adding a service
 
-The services are declared once, in `apps/os/os-services.h`. Its lists name, for
-each service, its grant bit and the build option that links it
-(`OS_GRANT_ROWS`), its session record (`OS_RECORD_ROWS`), its entry in the fixed
-start list (`OS_START_ROWS`) and the tasks the supervisor watches
-(`OS_SUPERVISED_ROWS`). The grant bits, service ids, start list, supervision
-table, record decode, wire size and the host session builder's record table
-(`apps/os/host.py`) are derived from these rows, and the host models include the
-header instead of copying it.
+The services are declared once, in `apps/os/os-services.h`. `OS_SERVICE_ROWS`
+names, for each service, its start entry, the build option that links it, its
+deadline-owner count and whether it is core or optional, and
+`OS_SUPERVISED_ROWS` names the tasks the supervisor watches. The service ids,
+start list and supervision table are derived from these rows, and the host
+models include the header instead of copying it.
 
 Each start entry also carries its number of deadline owners: the tasks that its
 start function creates, directly or through the tasks it creates, and that
@@ -238,26 +167,19 @@ by a scan outside the lock, because a slot never changes owner once bound
 (`apps/os/services.c`); `checks/deadline.py` fails any scan made inside a
 critical section.
 
-The application ABI numbers stay where applications read them: the device bits
-in `include/sunstone_app.h` and the extent types in `include/sunstone_session.h`.
-`tools/sunstone_abi.py` and `apps/os/host.py` parse them from there, and the rows name
-them.
-
 A new service is therefore:
 
-1. its device bit or extent type, if it needs one, in the SDK header;
-2. a row in each list of `apps/os/os-services.h` that applies, with the start
-   entry's deadline-owner count;
-3. its code: the start entries, the record's field in `struct os_session` and
-   its validation in `os_session_valid` (`apps/os/admission.c`), and any rows of
-   `refused_compositions` that a shared resource requires;
-4. its host check: a session that does not grant it reaches none of its
-   registers.
+1. a row in each list of `apps/os/os-services.h` that applies, with the start
+   entry's deadline-owner count and its class;
+2. its code: the start entry, and for an optional service the open that the
+   application's first call makes (`os_service_open`);
+3. its calls in `include/sunstone_app.h`, or a header of its own;
+4. its host check: an optional service that is never opened reaches none of
+   its registers.
 
 ## Host messages and results
 
-When the session grants `usb-device`, the OS owns USB0 and the 64-byte frame
-header. Operations 5–8 preserve fault,
+The OS owns USB0 and the 64-byte frame header. Operations 5–8 preserve fault,
 NPU, thermal and performance reports. Operation `0x80` reads the generic
 `ss_result_record`; its 56-byte header binds epoch, generation, status and
 payload length. Application payloads are opaque to the OS.
@@ -265,14 +187,15 @@ payload length. Application payloads are opaque to the OS.
 Application requests use a declared operation range. The USB owner wakes the
 responder through a task notification. It admits the next request only after
 the previous reply completes on USB. Mimus owns operations 0–4 and transcript
-decoding. `ss_finish()` publishes the generic result, then ends the task or
-starts the image's returning path.
+decoding. `ss_finish()` publishes the generic result, retires the application's
+GPU, USB, storage and NPU work, and suspends the main task; the OS keeps
+running.
 
 ## Capture services
 
 The OS I2S service exposes PCM through `ss_capture()`, with 64
 writable bytes before the samples for an application container header.
-I2S capture uses the admitted exact frame count. Mimus writes
+I2S capture uses the frame count that `ss_capture_open` sizes its buffer for. Mimus writes
 its WAV header in that headroom and processes the same sample buffer.
 Headset audio no longer goes through `ss_capture()`: the Bluetooth controller
 service delivers the HFP gateway's PCM as Classic events
@@ -281,7 +204,7 @@ segments.
 
 ## Thermal service
 
-The thermal owner, CPU clock grants and performance modes remain OS services.
+The thermal owner, the CPU clocks and performance modes remain OS services.
 `ss_throttled()` exposes the load hint. The activity and clock-information
 calls preserve application thermal-window and clock records without putting
 device access in the application. Detailed thermal mechanisms and historical
@@ -290,8 +213,8 @@ measurements are in the [service record](os-image-history.md#thermal-service).
 ## One owner serves the AIC8800 module
 
 The radio owner is the module's one owner: it loads the firmware and serves the
-Wi-Fi station and the Bluetooth controller service, which a session grants with
-the radio or the bluetooth device. The OS owns UART, SDIO, Wi-Fi and Bluetooth
+Wi-Fi station and the Bluetooth controller service, which start at the
+application's first radio or Bluetooth call. The OS owns UART, SDIO, Wi-Fi and Bluetooth
 device service state.
 [The shared-owner record](os-image-history.md#one-owner-serves-the-aic8800-module)
 retains the supported wiring, firmware and scheduling constraints.
@@ -303,15 +226,6 @@ retain their existing resource coordination and failure bounds.
 [The service record](os-image-history.md#performance-mode-service-usb0-operation-8)
 contains the operating-point and protocol details.
 
-## Supervised preparation and launch
-
-`apps/os/prepare.py` produces an offline input package and typed
-session. It marks that package as requiring launch admission. It grants no
-physical authority and launches no device. Application-specific preparation
-and capture, including mimus's full reviewed board admission, live with the
-application. The board coordinator must validate those inputs and own the
-board lock before execution.
-
 ## First bounded launch with recorded audio
 
 Mimus's recorded, storage and repeated keyboard modes use its external
@@ -321,7 +235,7 @@ Compilation and emulation do not establish physical operation of the split.
 
 ## Checks
 
-The generic ABI, native runtime, typed-session and image-link checks live in
+The generic ABI, native runtime and image-link checks live in
 SunstoneOS. Recognition, application protocol, placement and model checks
 live under mimus's `sunstoneos/checks/` and `sunstoneos/apps/`.
 [Validation policy](validation.md) selects checks by changed behavior.
@@ -338,7 +252,7 @@ headers. Mimus's GPU path requires both `SUNSTONE_A733_OS_GPU_LINEAR=ON` and
 includes `apps/os/gpu.c`, `drivers/gpu/pvr_mimus_service.c`,
 `drivers/gpu/pvr_compute_mimus.c`, `drivers/gpu/pvr_compute_mimus_usc.c`,
 `platform/a733/gpu_mimus.c` and their `include/*mimus*.h` interfaces.
-The generic GPU and NPU drivers stay in SunstoneOS. Replacing this session
+The generic GPU and NPU drivers stay in SunstoneOS. Replacing this path
 with [the compute queue](designs/gpu-compute-queue.md) remains separate work.
 
 No new board qualification is claimed. Board recovery, accessories and
