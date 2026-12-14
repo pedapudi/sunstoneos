@@ -16,11 +16,11 @@ host = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(host)
 
 
-def returned_result(record, image, raw, epoch, generation):
+def returned_result(record, image, raw, epoch):
     host.require(record.get('complete') is True and record.get('dram_restored') is True and
                  record.get('transport_failed') is False, 'Successful restored return receipt required.')
     host.require(record.get('result_record_sha256') == hashlib.sha256(raw).hexdigest(), 'Copied result differs from receipt.')
-    return host.decode_result(raw, epoch, generation)
+    return host.decode_result(raw, epoch)
 
 
 COMPLETE = ('COMPLETE board bundle 33: DCDC5 restored to 800 mV with DCDC3 '

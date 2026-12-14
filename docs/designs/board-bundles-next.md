@@ -64,7 +64,7 @@ on that R_CCU word.
 **Order.** Known results come first, and each first access to a register block
 follows every bundle that can run without it, so a stall loses only the bundles
 after it. Every Returning run repeats the cache-off helper and survey that [the
-runbook README](../board-runbooks/README.md) requires. No bundle writes DRAM
+runbook README](../history/board-runbooks-ranks-6-to-9-20261213.md) requires. No bundle writes DRAM
 outside the 128 MiB that every Returning image uses. The user can remove power
 every several hours, so a stall costs one reconnect and the bundles after it;
 the memory rows still wait for an independent watchdog record or the user's

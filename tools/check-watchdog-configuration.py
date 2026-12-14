@@ -51,7 +51,7 @@ def main():
     executing = False
 
     def save():
-        (args.evidence / "session.json").write_text(json.dumps(record, indent=2) + "\n")
+        (args.evidence / "run.json").write_text(json.dumps(record, indent=2) + "\n")
 
     def transaction(*arguments):
         if access.identity(node) != identity:

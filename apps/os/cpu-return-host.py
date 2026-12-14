@@ -252,10 +252,9 @@ def main():
     parser.add_argument('--image', type=Path)
     parser.add_argument('--record', type=Path, required=True)
     parser.add_argument('--epoch', type=lambda x: int(x, 0), required=True)
-    parser.add_argument('--generation', type=lambda x: int(x, 0), required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
-    payload = host.decode_result(args.record.read_bytes(), args.epoch, args.generation)
+    payload = host.decode_result(args.record.read_bytes(), args.epoch)
     with args.output.open('xb') as stream:
         stream.write(payload)
     print(json.dumps({'bytes': len(payload), 'sha256': hashlib.sha256(payload).hexdigest()}))

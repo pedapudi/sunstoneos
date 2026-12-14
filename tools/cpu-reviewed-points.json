@@ -1,5 +1,5 @@
 {
- "comment": "The CPU and block operating points the board runner admits without --approved-by coordinator, as (MHz, mV): the points of the reviewed board runs. A CPU clock grant whose maxima differ from the CPU-L and CPU-B rows needs the coordinator's approval; tools/board_images.py and tools/session.py read this file. It is protected (tools/land-protected.txt).",
+ "comment": "The CPU and block operating points the board runner admits without --approved-by coordinator, as (MHz, mV): the points of the reviewed board runs. An image descriptor's operating point that differs from its block's row needs the coordinator's approval; tools/board_images.py policy reads this file. It is protected (tools/land-protected.txt).",
  "points": {
   "cpu-l": [
    1794,

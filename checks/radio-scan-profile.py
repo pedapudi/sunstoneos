@@ -44,26 +44,25 @@ for name in ('platform', 'radio_identity', 'transport', 'bootstrap', 'wifi', 'fi
     assert prep.PROFILE[name] == native[name], name
 for name in ('owner', 'topology', 'fabric', 'fabric_hz', 'expected', 'desired', 'card'):
     assert prep.PLATFORM[name] == native['platform.' + name], name
-# A profile for a prefix with the fields the producer reads.
-prefix = bytearray(592)
-prefix[prep.SESSION['topology']:prep.SESSION['topology'] + 8] = (101).to_bytes(8, 'little')
-for k, v in enumerate((0x3000002, 0x83000000, 0x81000000)):
-    prefix[prep.SESSION['fabric'] + 4*k:prep.SESSION['fabric'] + 4*k + 4] = v.to_bytes(4, 'little')
-for k, v in enumerate((200000000, 600000000, 600000000)):
-    prefix[prep.SESSION['fabric_hz'] + 4*k:prep.SESSION['fabric_hz'] + 4*k + 4] = v.to_bytes(4, 'little')
-profile, uploads = prep.apply(prefix, bytes(range(1, 33)), args.firmware)
+# The board facts the profile carries are include/a733_board.h's.
+import hashlib
+import re
+header = (root/'include/a733_board.h').read_text()
+def define(name):
+    value = re.sub(r'UINT\d+_C', '', re.search(r'#define %s (.*)' % name, header).group(1))
+    return [int(v, 0) for v in re.findall(r'\b(0x[0-9a-fA-F]+|\d+)u?\b', value)]
+assert define('A733_BOARD_TOPOLOGY') == [prep.BOARD['topology']]
+assert tuple(define('A733_BOARD_FABRIC')) == prep.BOARD['fabric'], define('A733_BOARD_FABRIC')
+assert tuple(define('A733_BOARD_FABRIC_HZ')) == prep.BOARD['fabric_hz'], define('A733_BOARD_FABRIC_HZ')
+# The volume form: the profile, with each firmware image named by its size alone (address 0), and the four images as
+# files of the catalogue's names. The native reader accepts the profile.
+files = dict(prep.volume_files(firmware_dir=args.firmware))
+profile = files.pop(prep.VOLUME_DIRECTORY + '/radio-profile.bin')
+firmware = prep.firmware_files(args.firmware)
+assert profile == prep.profile_bytes(prep.BOARD, hashlib.sha256(prep.REFERENCE.read_bytes()).digest(), firmware)
+assert sorted(files.items()) == sorted((prep.VOLUME_DIRECTORY + '/' + name, data) for _, name, data in firmware)
+assert len(firmware) == 4 and all(address == 0 for address, _, _ in firmware)
 (args.output/'profile.bin').write_bytes(profile)
 run = subprocess.run([str(binary), str(args.output/'profile.bin'), str(args.firmware)], capture_output=True, text=True)
 sys.stdout.write(run.stdout + run.stderr)
 assert run.returncode == 0 and 'PASS' in run.stdout
-assert len(uploads) == 5 and uploads[0][0] == prep.PROFILE_ADDRESS
-# The volume form carries the same profile for the board facts the session prefix above held, with each firmware image
-# named by its size alone (address 0), and the four images as files of the catalogue's names.
-import hashlib
-files = dict(prep.volume_files(firmware_dir=args.firmware))
-volume = files.pop(prep.VOLUME_DIRECTORY + '/radio-profile.bin')
-named = bytearray(prep.apply(bytearray(prefix), hashlib.sha256(prep.REFERENCE.read_bytes()).digest(), args.firmware)[0])
-named[prep.PROFILE['firmware_address']:prep.PROFILE['firmware_address'] + 32] = bytes(32)
-assert volume == bytes(named)
-assert sorted(files.items()) == sorted((prep.VOLUME_DIRECTORY + '/' + name[len('radio-'):], data)
-                                       for _, name, data in uploads[1:])

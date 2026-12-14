@@ -29,7 +29,7 @@ Executable models come only from the reviewed catalogue
 [npu-fixtures.json](../tools/npu-fixtures.json). Each image links
 one admitted table, the `npu_admitted_models` array of
 [npu_admitted_models.h](../include/npu_admitted_models.h), which
-[npu-session-catalogue.py](../tools/npu-session-catalogue.py) `generate`
+[npu-catalogue.py](../tools/npu-catalogue.py) `generate`
 writes into the image build directory from the model lists of the image's
 applications: `apps/npu-board/npu-models.json` for the board image,
 `apps/os/npu-models.json` for the OS image and
@@ -41,7 +41,7 @@ assembler derives. The JSON record adds the decoded tensor descriptors,
 reference input and output identities and the producing compiler step. A
 caller cannot add an entry with a hash, and there is no runtime upload; adding
 a model means reviewing its compiler output, adding it to the catalogue with
-`npu-session-catalogue.py add` and naming it in an application's list. The
+`npu-catalogue.py add` and naming it in an application's list. The
 catalogue holds:
 
 | Model | Inputs | Outputs | Operations | Model bytes |

@@ -122,7 +122,7 @@ def inspect(image):
     require(hashlib.sha256(gate_bytes).digest() == digest, 'Card recovery gate identity differs.')
     return {'profile': {'version': PROFILE_VERSION, 'gate_address': GATE, 'gate_bytes': length, 'gate_watchdog': watchdog,
                         'rtc_stage': stage, 'request_record': final, 'entry': entry, 'gate_sha256': digest.hex()},
-            'uploads': uploads, 'watchdog': {'mode': 0x41, 'gate_mode': watchdog, 'session_seconds': 60}}
+            'uploads': uploads, 'watchdog': {'mode': 0x41, 'gate_mode': watchdog, 'seconds': 60}}
 
 
 def prepare(info, inputs, out):
@@ -140,8 +140,8 @@ def prepare(info, inputs, out):
 
 
 def arm(owner, plan):
-    """Set the session tag and the entry state after the locked runner arms WDT0:
-    the retained request, or no request with the cold-boot marker set."""
+    """Set the run's RTC tag (0x5c0d and the low half of its epoch) and the entry state after the locked runner arms
+    WDT0: the retained request, or no request with the cold-boot marker set."""
     require(owner.armed, 'Card recovery RTC request requires the armed watchdog.')
     tag = 0x5c0d0000 | (plan['epoch'] & 0xffff)
     flag = FEL_FLAG if plan['profile']['entry'] == ENTRY_REQUEST else 0

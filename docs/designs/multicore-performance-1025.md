@@ -1,6 +1,6 @@
 # Design: lighter SMP lock, interrupt, time and tick paths
 
-Status: **implemented**; measured in emulation and **host-tested**. A first board session on port 3-3 ran cleanly but did not qualify the cycle saving, because its measurement timed lock contention. The revised session of [the multicore performance runbook](../board-runbooks/multicore-performance-session.md) is **open**.
+Status: **implemented**; measured in emulation and **host-tested**. A first board session on port 3-3 ran cleanly but did not qualify the cycle saving, because its measurement timed lock contention. The revised session of [the multicore performance runbook](../history/multicore-performance-session-20261213.md) is **open**.
 
 Six changes remove barriers, supervisor calls, locks, SGIs and interrupts that protect no shared state, in the FreeRTOS SMP port, the SMP newlib runtime, the platform counter clock and the cached eight-core platform. Each follows the reference implementation named in its section. Fair spinlocks beyond the ticket lock, cache-line relayout, a different `-march` and an IRQ entry without the floating-point save need a supervised board session and are not part of this design.
 

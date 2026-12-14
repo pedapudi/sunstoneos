@@ -15,11 +15,11 @@ with tempfile.TemporaryDirectory(prefix='sunstone-evidence-check-') as temporary
     requested = Path(temporary) / 'runs'
     first = evidence.unique_directory(requested)
     assert first == requested
-    (first / 'session.json').write_text('earlier result\n')
+    (first / 'run.json').write_text('earlier result\n')
     second = evidence.unique_directory(requested)
     third = evidence.unique_directory(requested)
     assert second.parent == requested and third.parent == requested and second != third
-    assert (first / 'session.json').read_text() == 'earlier result\n'
+    assert (first / 'run.json').read_text() == 'earlier result\n'
     assert not list(second.iterdir()) and not list(third.iterdir())
     artifact = evidence.new_directory(Path(temporary) / 'bundle')
     (artifact / 'grant.bin').write_bytes(b'version one')

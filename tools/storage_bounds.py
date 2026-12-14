@@ -448,7 +448,7 @@ def card_write_input(read, card_cid):
 
 def cid_hex(words):
     """The CID as the bounds name it (four response words, most significant first, each big-endian) from the MMC core's
-    four words (tools/storage-update.py card_record)."""
+    four words (apps/os/card.py card_record)."""
     require(isinstance(words, (list, tuple)) and len(words) == 4 and all(type(w) is int and 0 <= w < 2**32 for w in words),
             'The CID is four 32-bit words.')
     return struct.pack('>4I', *words).hex()

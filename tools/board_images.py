@@ -46,7 +46,7 @@ def uses_npu(symbols):
 
 
 def npu_on_required(info):
-    return bool(info.get('finite_npu') or uses_npu(info.get('symbols')))
+    return uses_npu(info.get('symbols'))
 
 
 def validate_npu_on(words):
@@ -120,27 +120,16 @@ def offline_words(path=None):
     """Board words that stand in for a live read when a submission is checked without the board.
 
     The state check (tools/board_state.py state_check) and the NPU entry check read them; an offline check validates
-    their consistency, not their liveness. The base is the CPU thermal capture of the evidence
-    cache; the recorded words (record_board_words, refreshed by the runner from every completed run that read them) are
-    laid over it. Returns None when neither is on this machine."""
+    their consistency, not their liveness. They are the recorded words (record_board_words, refreshed by the runner from
+    every completed run that read them, and seeded from the finished runs of this machine's queue when none are
+    recorded). Returns None when none are on this machine."""
     path = path or board_words_path()
     if not path.is_file():
         seed_board_words(path=path)
-    capture = CACHE/'evidence/sol-resume-20261031/port-3-3/cpu-thermal-state/session.json'
-    words = None
-    if capture.is_file():
-        words = {}
-        for transaction in json.loads(capture.read_text())['transactions']:
-            command = transaction['command']
-            addresses = [int(command[i+1], 16) for i, item in enumerate(command) if item == 'readl']
-            words.update({hex(a): int(v, 16) for a, v in zip(addresses, transaction['stdout'].split())})
     try:
-        recorded = json.loads(path.read_text())['words']
+        return json.loads(path.read_text())['words'] or None
     except (OSError, ValueError, KeyError):
-        recorded = None
-    if recorded:
-        words = {**(words or {}), **recorded}
-    return words
+        return None
 
 
 def sha(path):
@@ -173,42 +162,9 @@ def radio_record_admission(image, names, decoder=None):
     version = struct.unpack('<I', symbol_bytes(image, 'os_radio_result_version'))[0] \
         if 'os_radio_result_version' in names else 2
     require(version in decoder.VERSIONS,
-            'The image writes radio result record version %d; its session decoder decodes versions %s.'
+            'The image writes radio result record version %d; the runner\'s decoder decodes versions %s.'
             % (version, ', '.join(str(v) for v in decoder.VERSIONS)))
     return version
-
-
-def finite_npu_files(args):
-    """Resolve the native session and exact build manifest consumed by admission."""
-    template = Path(args.template) if args.template else None
-    session = getattr(args, 'records', None) or (template/'session.bin' if template else None)
-    require(session is not None, 'NPU requires --records or a template directory with session.bin.')
-    manifest = getattr(args, 'manifest', None)
-    if manifest is None:
-        manifest = template/'manifest.json' if template else Path(args.image).parent/'manifest.json'
-        if not manifest.is_file():
-            manifest = Path(args.image).parent/'manifest.json'
-    return Path(manifest), Path(session)
-
-
-def finite_npu_info(image, host, finite, manifest):
-    """Admit native NPU geometry against its exact watchdog and session contract."""
-    watchdog = host.watchdog_marker(image)
-    require(watchdog == {'mode': 0xb1, 'session_seconds': 20},
-            'NPU requires the exact host-armed watchdog marker (mode 0xb1, 20 seconds).')
-    parts, address, build, layout, geometry = finite.image_profile(Path(image).read_bytes(), manifest)
-    profile = finite.geometry_profile(geometry)
-    profiles = [finite.STARTUP, finite.INFERENCE, finite.RUNTIME, finite.RESTART,
-                finite.SWITCH, finite.SDK, finite.POWER,
-                getattr(finite, 'LATENCY', 'npu-latency-return-v1')]
-    # Older frozen decoders have no cancellation extension. The new decoder
-    # validates its immutable command marker and controller-only recovery path.
-    if getattr(finite, 'ACTIVE_CANCEL', None) == 'npu-active-cancel-return-v1':
-        profiles.append(finite.ACTIVE_CANCEL)
-    require(profile in profiles, 'Unsupported finite NPU profile.')
-    require(layout[:3] == (456, 224, 232), 'NPU development session layout differs.')
-    return {'watchdog': watchdog, 'geometry': geometry, 'session_layout': list(layout),
-            'execution_profile': profile, 'image_sha256': sha(image), 'build_id': build.hex()}
 
 
 SOURCE_REVISION_SYMBOL = 'a733_source_revision'
@@ -241,7 +197,7 @@ def enters_image(args):
     """Whether the run enters the image. Every run does except a boot-once run that stops in the card's stage 2
     (--boot-once-measure): the runner then checks only what that run uses, the image's identity against the slot
     manifest, and skips the checks that serve entering it: the result record (inspect), the upload plan and the host
-    pre-flight of its session (board.py check_image and preflight_record)."""
+    pre-flight (board.py check_image)."""
     return not getattr(args, 'boot_once_measure', None)
 
 
@@ -250,7 +206,7 @@ def enters_image(args):
 USB_HOST_ENTRY_POINTS = ('ss_storage_read', 'ss_key_report', 'ss_input_open', 'ss_usb_serial_open', 'ss_usb_camera_open')
 
 
-def inspect(image, kind, descriptor=None, host_tree=None, manifest=None, enters=True, *, pinned=False):
+def inspect(image, kind, descriptor=None, host_tree=None, enters=True, *, pinned=False):
     tree = host_tree or ROOT
     physical_tree = ROOT if pinned else tree
     host = load('board_records', physical_tree / 'apps/os/host.py')
@@ -280,23 +236,12 @@ def inspect(image, kind, descriptor=None, host_tree=None, manifest=None, enters=
             image, usb_pool=host.usb_pool_geometry if usb_class else None)
         return {'symbols':names,'watchdog':native['watchdog'],'generic':False,'entry_guard':False,
                 'descriptor':descriptor,'native_probe':native,'usb_class':usb_class}
-    if kind == 'npu' and 'ss_result_record' not in names:
-        finite = load('inspect_npu_irq', physical_tree/'apps/npu-interrupt/host.py').finite
-        if manifest is None:
-            manifest = json.loads((Path(image).parent/'manifest.json').read_bytes())
-        facts = finite_npu_info(image, host, finite, manifest)
-        # Current admission excludes physical OFF even with a frozen geometry parser.
-        require(facts.get('execution_profile') != finite.POWER,
-                'Unsupported physical NPU OFF profile; use local stop/restart.')
-        return dict(facts, symbols=names, generic=False, entry_guard=False,
-                    descriptor=descriptor, finite_npu=True,
-                    failure_return='npu_failure_return_profile' in names)
     marker = host.watchdog_marker(image) if names else descriptor.get('watchdog')
     require(marker is not None, 'Image does not admit the host-armed watchdog; rebuild with RTC breadcrumbs.')
-    # An OS image's marker names only the WDT0 mode (version 4); a raw probe's also its compiled session length.
-    require(set(marker) in ({'mode'}, {'mode', 'session_seconds'}) and all(type(v) is int for v in marker.values()) and
+    # An OS image's marker names only the WDT0 mode (version 4); a raw probe's also its compiled run length in seconds.
+    require(set(marker) in ({'mode'}, {'mode', 'seconds'}) and all(type(v) is int for v in marker.values()) and
             marker['mode'] & 0xff0f == 1 and 1 <= marker['mode'] >> 4 <= 11 and
-            1 <= marker.get('session_seconds', 1) < 1 << 32, 'Invalid watchdog marker.')
+            1 <= marker.get('seconds', 1) < 1 << 32, 'Invalid watchdog marker.')
     generic = 'ss_result_record' in names
     geometry = None
     if kind != 'probe':
@@ -367,7 +312,7 @@ def policy(info, args):
             '--radio-stage-limit applies only to an image with the radio result channel.')
     if 'os_radio_result_descriptor' in (info.get('symbols') or {}):
         decoder_tree = args.host_tree if getattr(args, 'session_revision', None) else ROOT
-        radio_record_admission(args.image, info['symbols'], load('radio_session_decoder', decoder_tree/'tools/radio_result.py'))
+        radio_record_admission(args.image, info['symbols'], load('radio_record_decoder', decoder_tree/'tools/radio_result.py'))
     if 'usb_vbus_probe_profile' in info.get('symbols', {}):
         require(approved and args.port == '3-1', 'PL8 VBUS probe requires coordinator approval on port 3-1.')
     if info.get('usb_class'):
@@ -551,19 +496,6 @@ def prepare(args, info, live, out):
     physical_tree = ROOT if pinned else tree
     if npu_on_required(info):
         validate_npu_on(live.get('words', {}))
-    if info.get('finite_npu'):
-        finite = load('prepare_npu_irq', physical_tree/'apps/npu-interrupt/host.py').finite
-        helper = load('prepare_npu_development', physical_tree/'apps/npu-finite/development.py')
-        require(not args.input and not getattr(args, 'decoder', None),
-                'Finite NPU images use linked inputs and their native result decoder.')
-        manifest, session = finite_npu_files(args)
-        meta = helper.prepare(finite, Path(args.image), manifest, session, live, out,
-                              str(CLANG), str(LLD), str(args.objcopy))
-        helper.validator(finite, finite.watchdog_marker)(out)
-        uploads = [(part['address'], out/part['name']) for part in meta['segments']]
-        uploads += [(0x42000000,out/'result-zero.bin'),(0x42004000,out/'contract.bin'),
-                    (0x52c00,out/'request.bin'),(0x52d00,out/'report-zero.bin'),(0x52000,out/'launch.bin')]
-        return dict(meta, uploads=uploads, launch=['exe','0x52000'], format='npu', finite=finite)
     if info.get('native_probe'):
         return load('prepare_native_probe', ROOT/'tools/board_probe.py').prepare(args.image,info['native_probe'],args.input,out)
     if info.get('card_fel_recovery'):
@@ -860,22 +792,6 @@ def capture(owner, plan, args):
     if plan.get('format') == 'card-fel-recovery':
         return load('capture_card_fel_recovery', ROOT/'tools/card_recovery.py').capture(owner, plan)
     out = owner.evidence
-    if plan['format'] == 'npu':
-        finite = plan['finite']
-        reports = [owner.read(address, size, out/(name+'.bin')) for name,address,size in
-                   [('monitor',0x42000000,128),('platform',plan['geometry']['log'],16384),
-                    ('receipt',plan['geometry']['receipt'],88)]]
-        decoded = finite.validate_reports(*reports,plan)
-        if plan['geometry'].get('stopped_capture'):
-            finite.stopped.capture(owner.tx, finite.base, plan, out, owner.record, owner.journal, decoded)
-        # Validated retirement permits restoration even after numerical mismatch.
-        if preserving(args):
-            backup = plan['dram_backup']
-            require(sha(backup) == plan['dram_backup_sha256'], 'Saved NPU DRAM changed.')
-            owner.upload(finite.DRAM[0], backup)
-            owner.record['dram_restored'] = True
-            owner.journal()
-        return {'valid': decoded['status'] == 0, 'payload': decoded['log'].encode(), 'report': decoded}
     if plan['format']=='native-probe':
         probe=load('capture_native_probe',ROOT/'tools/board_probe.py')
         decoded=probe.receipt(owner.read(probe.RECEIPT,128,out/'probe-receipt.bin'),plan)
@@ -928,7 +844,7 @@ def capture(owner, plan, args):
     # The published result record is in ledger DRAM that the OS took at admission; the fixed record names it.
     published_error = None
     try:
-        location = records.host.published_location(copied['output-record'], plan['epoch'], plan['generation'])
+        location = records.host.published_location(copied['output-record'], plan['epoch'])
         if location is not None:
             copied['result-record'] = owner.read(location[0], location[1], out/'result-record.bin')
     except (ValueError, struct.error) as error:
@@ -998,14 +914,13 @@ def capture(owner, plan, args):
                 # as its result and halted. It is never an application result.
                 valid = False
                 try:
-                    decoded['failure'], payload = application.decode_failure(
-                        copied['output-record'], plan['epoch'], plan['generation'])
+                    decoded['failure'], payload = application.decode_failure(copied['output-record'], plan['epoch'])
                     decoded['output_capture_status'] = 'failure'
                 except (ValueError, KeyError, struct.error) as error:
                     decoded.update(output_capture_status='failure-record-absent', output_error=str(error))
             else:
                 require('result-record' in copied, published_error or 'The fixed result record publishes no record.')
-                payload = application.decode_result(copied['result-record'], plan['epoch'], plan['generation'])
+                payload = application.decode_result(copied['result-record'], plan['epoch'])
                 decoded['output_capture_status'] = 'decoded'
         except (ValueError, KeyError, struct.error) as error:
             valid = False

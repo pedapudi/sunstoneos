@@ -1,5 +1,7 @@
 # CPU0 preparation before another all-core launch
 
+This runbook was moved from docs/board-runbooks/ to the history on 2026-12-13, when the standalone board images, the returning kernel diagnostics they drove and the supervised capture tools were deleted; the runner refuses those images. It is kept as the record of the procedure. Links to deleted files are plain text.
+
 Status: **offline checks pass**. The coordinator owns recovery, admission and
 one bounded attempt on port 3-1. This proposal does not bind a live USB instance.
 The package is
@@ -54,7 +56,7 @@ Primary references and immutable pins are in the
 selection is in `platform/a733/cpu_coherence.c`; the pinned TF-A source is
 revision `0892ad4db8f8f4c95775cc7d0505b6c12dda1f9e`. The returning overlay is
 `boot/a733/primary-publication-probe.S`. The
-[previous diagnosis](rank-7-diagnosis.md) retains the physical comparisons.
+[previous diagnosis](rank-7-diagnosis-20261213.md) retains the physical comparisons.
 
 ## Focused checks and budgets
 
@@ -79,7 +81,7 @@ the existing `primary-publication-return-v1` profile.
 
 After a returned report, review its nonce, restored controls, ROM identity and
 RAM restoration before deciding whether to run the separately preserved
-[all-core pre-scheduler proposal](rank-7-pre-scheduler.md). A successful CPU0
+[all-core pre-scheduler proposal](rank-7-pre-scheduler-20261213.md). A successful CPU0
 return changes the powered lifetime; later all-core success would not prove
 that an earlier reset state caused the failure. A missing return retains all
 ownership and requires physical recovery. Neither outcome establishes sustained

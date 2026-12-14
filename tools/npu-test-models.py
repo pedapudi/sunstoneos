@@ -17,7 +17,7 @@ MODELS = ROOT / 'checks/data/npu-test-model-list.json'
 
 def catalogue_tool():
     """Load the shared catalogue and historical artifact-map compatibility."""
-    spec = importlib.util.spec_from_file_location('npu_session_catalogue', ROOT / 'tools/npu-session-catalogue.py')
+    spec = importlib.util.spec_from_file_location('npu_catalogue', ROOT / 'tools/npu-catalogue.py')
     tool = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tool)
     return tool

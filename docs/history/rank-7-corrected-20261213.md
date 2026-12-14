@@ -1,5 +1,7 @@
 # Rank 7: corrected all-core first-task diagnostic
 
+This runbook was moved from docs/board-runbooks/ to the history on 2026-12-13, when the standalone board images, the returning kernel diagnostics they drove and the supervised capture tools were deleted; the runner refuses those images. It is kept as the record of the procedure. Links to deleted files are plain text.
+
 Status: **ready** once the branch that adds the pre-release admission is merged
 into `main` and the coordinator has reviewed `root-review-draft.json`.
 Bundle: `~/.cache/sunstoneos/evidence/board-bundles-20261023/rank-7-corrected/`.
@@ -20,7 +22,7 @@ reads the startup contract and the zeroed report with 64-bit loads and
 eight redistributor frames and the seven secondaries' power words with 32-bit
 loads, except `GICR_TYPER`, which it reads with 64-bit loads. On the first word that a later check would refuse,
 it writes a failure code, the word's address and the value read into the
-report, and returns to the ROM. [The diagnosis](rank-7-diagnosis.md#the-corrected-diagnostic-checks-the-inherited-state-before-releasing-any-secondary)
+report, and returns to the ROM. [The diagnosis](rank-7-diagnosis-20261213.md#the-corrected-diagnostic-checks-the-inherited-state-before-releasing-any-secondary)
 lists the codes and the checks that still end without a return.
 
 ## Bundle contents

@@ -24,7 +24,7 @@ between them.
    at the top points. This run makes the same changes in one lifetime and in
    both directions, so it adds nothing that those steps have not each shown.
 2. **OS NPU profile.** One supervised run of the OS NPU profile has returned
-   a matched NPU report (operation 6), so the NPU session itself is known to
+   a matched NPU report (operation 6), so the NPU service itself is known to
    work in the OS image.
 3. **Merged sources.** The CPU top-point branch and this branch are merged,
    and the integration gate and `checks/perf-mode.py` pass on the merged
@@ -79,7 +79,7 @@ earlier lifetime.
 
 ## NPU work at low
 
-The OS NPU service runs one session per lifetime, before the first switch, so
+The OS NPU service opens once per lifetime, before the first switch, so
 image A runs NPU jobs only at 852 MHz. Every OS boot is in high, and the NPU
 starts at the boot mode's rate when its service opens (`apps/os/perf.c`), so
 this runbook has no run of NPU work at 492 MHz.

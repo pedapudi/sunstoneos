@@ -75,7 +75,7 @@ def header_cases():
     assert decoded['last']['name'] == 'RECOGNITION_START' and decoded['last']['core'] == 5
     assert decoded['fault']['esr'] == '0x96000045' and 'EL1 fault on core 3' in decoded['summary']
     words['tag'] ^= 1
-    assert not crumbs.decode(words, EPOCH)['session']
+    assert not crumbs.decode(words, EPOCH)['this_run']
     passed('decode-stage-fault-and-foreign-session')
     assert defines['FAIL_SVC'] == 0x5c0e and defines['FAIL_LEVEL'] == crumbs.FAIL_LEVEL
     assert defines['FAIL_RETURN'] == 1 << 31

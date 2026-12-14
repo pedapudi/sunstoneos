@@ -29,7 +29,7 @@ import shlex
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-# EL3 entry point: the monitor boot, which admits the session and enables the MMU.
+# EL3 entry point: the monitor boot, which admits the launch contract and enables the MMU.
 EL3_ROOTS = ('a733_smp_boot',)
 # Where EL3 hands over to code that runs at EL1 with the MMU on; the walk from the roots stops there.
 EL1_ENTRIES = {'a733_cached_el1', 'a733_cached_enter_el1', 'a733_smp_primary_el1', 'a733_smp_pre_scheduler',
@@ -141,8 +141,8 @@ def el3_problems(graph, classes):
             continue
         seen[at] = parent
         stack.extend((callee, at) for callee in calls.get(at, ()))
-    assert {'a733_smp_contract_valid', 'board_session_prepare', 'a733_cached_prepare'} <= {names[a] for a in seen}, \
-        'the walk from the EL3 roots no longer reaches the session admission'
+    assert {'a733_smp_contract_valid', 'a733_cached_prepare'} <= {names[a] for a in seen}, \
+        'the walk from the EL3 roots no longer reaches the contract admission'
     found = []
     for at in sorted(seen, key=lambda a: (names[a], a)):
         obj = objects.get(at)
@@ -200,11 +200,11 @@ def main():
     graph = call_graph(args.elf, args.build / 'os-image/image.map')
     reached = el3_problems(graph, classes)
     assert not reached, '\n'.join(reached[:20])
-    # Mutation: the session decoder, which runs at EL3, listed as relaxed.
-    changed = dict(classes, relaxed=classes['relaxed'] + [r'/apps/os/session\.c$'])
-    assert any('os_session_decode_why' in line for line in el3_problems(graph, changed)), \
+    # Mutation: the contract admission, which runs at EL3, listed as relaxed.
+    changed = dict(classes, relaxed=classes['relaxed'] + [r'/apps/os/admission\.c$'])
+    assert any(line.startswith('a733_smp_contract_valid ') for line in el3_problems(graph, changed)), \
         'a relaxed unit reachable from EL3 passed the check'
-    mutants.append({'mutation': 'listed apps/os/session.c, which the EL3 boot calls, as relaxed', 'refused': True})
+    mutants.append({'mutation': 'listed apps/os/admission.c, which the EL3 boot calls, as relaxed', 'refused': True})
     (args.output / 'result.json').write_text(json.dumps({'counts': count, 'mutations': mutants}, indent=1))
     print('PASS alignment classes: %d strict, %d strict by default, %d relaxed and %d application units follow their lists, '
           'no relaxed function is reachable from EL3; %d mutations refused' % (count['strict'], count['default'], count['relaxed'], count['application'], len(mutants)))
