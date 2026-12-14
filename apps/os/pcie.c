@@ -19,7 +19,11 @@
  * 600 MHz outputs, the SERDES AHB and MBUS gates, and power domain 7 (USB/PCIe) on with its PCK bus clock, as boot
  * leaves them for the USB2 host as well. The SERDES clock and reset are common to every SERDES user: the port adopts
  * them at 100 MHz, or, after a FEL boot where nothing has set them, sets them under an exclusive lease as the USB2 host
- * does. No rail is written: the supplies are the boot-on PMIC outputs (docs/os-device-services.md). */
+ * does. No rail is written: the supplies are the boot-on PMIC outputs (docs/os-device-services.md).
+ *
+ * For a driver of the device (apps/os/nvme.c, through apps/os/pcie.h) the port places memory BARs in its memory window
+ * and delivers the device's INTx: the root port receives the Assert_INTx message, the SII block sets the pin's status
+ * bit, and its interrupt (INTID 184, "sii" in the vendor device tree) wakes the owner. */
 #include "os.h"
 #include "device-owner.h"
 #include "os-task.h"
@@ -27,9 +31,11 @@
 #include "sunstone_stack_callbacks.h"
 #include "sunstone_deadline.h"
 #include "sunstone_pcie.h"
+#include "pcie.h"
 #include "a733_clock_reference.h"
 #include "a733_pcie_phy.h"
 #include "a733_pins.h"
+#include <stdatomic.h>
 
 #define B(n) (UINT32_C(1)<<(n))
 #define CCU UINT32_C(0x02002000)
@@ -62,6 +68,10 @@
 #define APP UINT32_C(0x06400000)
 #define LTSSM (APP+0xc00)            /* bit 0 link training, bits 7:4 device type (4 root complex) */
 #define LINK (APP+0xe0c)             /* bit 1 RDLH (data link) up, bit 0 SMLH (physical) up */
+#define SII_MASK (APP+0xe00)         /* vendor pcie-sunxi.h SII_INT_MASK0 and SII_INT_STAS0 (write one to clear): */
+#define SII_STATUS (APP+0xe08)       /* bits 8:5 an Assert_INTA..INTD message received */
+#define INTX_ASSERT(pin) B(4u+(pin))
+#define INTID 184u                   /* GIC SPI 152, the port's "sii" interrupt */
 #define CFG UINT32_C(0x20000000)     /* the device tree's 16 MiB configuration window; region 0 maps 4 KiB of it */
 #define MEM UINT32_C(0x22000000)     /* the device tree's 96 MiB 32-bit memory window, identity mapped */
 #define MEM_BYTES UINT32_C(0x06000000)
@@ -87,17 +97,31 @@
 /* The first check interval of settled: the vendor's PHY lock poll step (udelay(100)), a choice of theirs. */
 #define FIRST_STEP_US 100u
 
-enum fault { F_NONE, F_PARENT, F_CLOCK, F_SERDES, F_PINS, F_RESET, F_PHY, F_ROOT, F_ATU, F_READY, F_CLOSE };
+enum fault { F_NONE, F_PARENT, F_CLOCK, F_SERDES, F_PINS, F_RESET, F_PHY, F_ROOT, F_ATU, F_READY, F_CLOSE, F_BAR, F_GIC,
+    F_BUSY };
 struct os_owner os_pcie_owner;
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(pcie, owner_tcb);
+static const struct gicv3_spi line={UINT32_C(0x03400000),INTID};
 static struct {
     struct a733_clock_token clock;
     struct a733_pin_lease_banked perst;
     struct ss_pcie_info info;
     unsigned open, cfg_function;
+    uint32_t next_bar, intx;
     uint8_t root_cap;
+    atomic_uint live;
 } port;
+
+/* The device's INTx assertion: acknowledged at the SII block, then the owner wakes and looks at its device. */
+void os_pcie_irq(void)
+{
+    if(!atomic_load_explicit(&port.live,memory_order_acquire))return;
+    const uint32_t status=os_owner_rd(SII_STATUS)&port.intx;
+    if(!status)return;
+    os_owner_wr(SII_STATUS,status);
+    os_owner_notify_from_isr(&os_pcie_owner);
+}
 
 static void note(unsigned step,uint32_t detail){if(!port.info.fault){port.info.fault=step;port.info.fault_detail=detail;}}
 int os_pcie_settled(uintptr_t address,uint32_t mask,uint32_t value,uint64_t until)
@@ -158,9 +182,13 @@ static int take_clock(void)
 static int hold_reset(void)
 {
     port.open=0;port.cfg_function=8;
+    if(!os_owner_gic_disable(&line)){note(F_GIC,0);return 0;}
+    atomic_store_explicit(&port.live,0,memory_order_release);port.intx=0;
     const uint32_t controller=os_owner_rd(PCIE_BGR);
-    if((controller&PCIE_RESETS)==PCIE_RESETS&&(os_owner_rd(PCIE_AXI)&B(31))&&(os_owner_rd(PCIE_AUX)&B(31)))
+    if((controller&PCIE_RESETS)==PCIE_RESETS&&(os_owner_rd(PCIE_AXI)&B(31))&&(os_owner_rd(PCIE_AUX)&B(31))){
+        os_owner_wr(SII_MASK,0);
         os_owner_wr(LTSSM,os_owner_rd(LTSSM)&~1u);
+    }
     if(port.perst.id&&!os_owner_pins_write(&port.perst,A733_PIN_D,B(PERST),0)){note(F_PINS,1);return 0;}
     if((os_owner_rd(SUBSYS_PCIE)&(7u<<16))==(7u<<16)){
         os_owner_wr(COMB1_TOP,os_owner_rd(COMB1_TOP)&~1u);
@@ -264,9 +292,8 @@ static int config_target(unsigned function)
     port.cfg_function=function;return 1;
 }
 
-static int open_op(void *unused)
+int os_pcie_port_open(void)
 {
-    (void)unused;
     if(!stop())return -1;
     port.info=(struct ss_pcie_info){0};
     if(!parents()||!take_clock()){(void)stop();return -1;}
@@ -306,8 +333,63 @@ static int open_op(void *unused)
     port.info.header_type=(uint8_t)(os_owner_rd(CFG+0x0c)>>16);
     port.info.speed=(uint8_t)(status&15u);port.info.width=(uint8_t)((status>>4)&0x3fu);
     if(!atu(1,ATU_MEM,MEM,MEM_BYTES,MEM)){(void)stop();return -1;}
-    port.info.attached=1;port.open=1;
+    port.info.attached=1;port.open=1;port.next_bar=MEM;
     return 1;
+}
+int os_pcie_port_up(void){return port.open;}
+int os_pcie_port_close(void){return stop()?1:-1;}
+uint32_t os_pcie_config_read(unsigned offset)
+{return port.open&&config_target(0)?os_owner_rd(CFG+offset):UINT32_MAX;}
+void os_pcie_config_write(unsigned offset,uint32_t value){if(port.open&&config_target(0))os_owner_wr(CFG+offset,value);}
+void os_pcie_command(uint16_t value){if(port.open&&config_target(0))os_owner_wr16(CFG+4,value);}
+/* PCI Local Bus 3.0 6.2.5.1: with decode off, all ones written to a BAR read back with the size's low bits clear. Each
+ * BAR is placed at its natural alignment after the previous one, inside the window. */
+int os_pcie_bar(unsigned index,uintptr_t *base,uint32_t *bytes)
+{
+    const unsigned at=0x10u+4u*index;
+    if(!port.open||index>5)return 0;
+    const uint32_t old=os_pcie_config_read(at);
+    const int wide=((old>>1)&3u)==2u;
+    if((old&1u)||(wide&&index==5)){note(F_BAR,old);return 0;}
+    os_pcie_config_write(at,UINT32_MAX);
+    const uint32_t low=os_pcie_config_read(at)&~UINT32_C(15);
+    uint32_t high=UINT32_MAX;
+    if(wide){os_pcie_config_write(at+4,UINT32_MAX);high=os_pcie_config_read(at+4);}
+    const uint32_t size=~low+1u;
+    /* A 64-bit BAR of 4 GiB or more has size bits in its upper half; the window is 96 MiB. */
+    const uint32_t placed=(port.next_bar+size-1u)&~(size-1u);
+    if(!low||high!=UINT32_MAX||size>MEM_BYTES||placed<port.next_bar||placed-MEM>MEM_BYTES-size){
+        note(F_BAR,low);os_pcie_config_write(at,old);return 0;}
+    os_pcie_config_write(at,placed);
+    if(wide)os_pcie_config_write(at+4,0);
+    port.next_bar=placed+size;
+    *base=placed;*bytes=size;
+    return 1;
+}
+/* INTx: the pin from configuration byte 0x3d (1 to 4, INTA to INTD; a device directly below the port is not swizzled),
+ * its stale status cleared, then unmasked at the SII block and the GIC line enabled. */
+int os_pcie_intx(int on)
+{
+    if(!on){
+        if(!os_owner_gic_disable(&line)){note(F_GIC,1);return 0;}
+        atomic_store_explicit(&port.live,0,memory_order_release);
+        if(port.open)os_owner_wr(SII_MASK,os_owner_rd(SII_MASK)&~port.intx);
+        port.intx=0;return 1;
+    }
+    const unsigned pin=(os_pcie_config_read(0x3c)>>8)&0xffu;
+    if(!port.open||pin<1||pin>4)return 0;
+    port.intx=INTX_ASSERT(pin);
+    os_owner_wr(SII_STATUS,port.intx);
+    os_owner_wr(SII_MASK,os_owner_rd(SII_MASK)|port.intx);
+    atomic_store_explicit(&port.live,1,memory_order_release);
+    if(os_owner_gic_enable(&line))return 1;
+    note(F_GIC,2);(void)os_pcie_intx(0);return 0;
+}
+static int open_op(void *unused)
+{
+    (void)unused;
+    if(os_nvme_running()){note(F_BUSY,0);return -1;}
+    return os_pcie_port_open();
 }
 struct config_args { unsigned function, offset; uint32_t *value; };
 static int config_op(void *p)
@@ -318,7 +400,7 @@ static int config_op(void *p)
     *a->value=os_owner_rd(CFG+a->offset);
     return 1;
 }
-static int close_op(void *unused){(void)unused;return stop()?1:-1;}
+static int close_op(void *unused){(void)unused;const int nvme=os_nvme_stop();return stop()&&nvme?1:-1;}
 
 static void pcie_task(void *unused)
 {
@@ -339,15 +421,16 @@ int os_pcie_start(void)
     SS_STACK_TARGET(os_owner.op,open_op);
     SS_STACK_TARGET(os_owner.op,config_op);
     SS_STACK_TARGET(os_owner.op,close_op);
+    os_nvme_targets();
     os_pcie_owner.task=os_guarded_task_create_affinity(pcie_task,"os-pcie",1024,NULL,4,&owner_tcb,1);
     return os_pcie_owner.task!=NULL;
 }
 
-static void service(void)
+void os_pcie_service(void)
 {if(!os_service_started(OS_SERVICE_PCIE)){(void)os_service_open(OS_SERVICE_PCIE);os_service_ready(OS_SERVICE_PCIE);}}
 int ss_pcie_open(void)
 {
-    service();
+    os_pcie_service();
     return os_owner_call(&os_pcie_owner,SS_STACK_BIND(os_owner.op,open_op),NULL);
 }
 int ss_pcie_info(struct ss_pcie_info *info)

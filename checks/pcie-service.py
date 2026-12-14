@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the PCIe service (apps/os/pcie.c) against a model of the root port, its PHY and an attached device."""
+"""Check the PCIe and NVMe services (apps/os/pcie.c, nvme.c) against a model of the root port, its PHY and a drive."""
 import argparse
 from pathlib import Path
 import shutil
@@ -7,8 +7,8 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
-CHECK_INPUTS = ['apps/os/pcie.c', 'apps/os/device-owner.h', 'include/sunstone_pcie.h', 'include/a733_pcie_phy.h',
-                'drivers/pci/a733_pcie_phy_table.c']
+CHECK_INPUTS = ['apps/os/pcie.c', 'apps/os/pcie.h', 'apps/os/nvme.c', 'apps/os/device-owner.h', 'include/sunstone_pcie.h',
+                'include/sunstone_nvme.h', 'include/a733_pcie_phy.h', 'drivers/pci/a733_pcie_phy_table.c']
 
 
 def main():

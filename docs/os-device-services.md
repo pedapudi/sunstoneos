@@ -37,6 +37,7 @@ then returns its clock and pin leases.
 | Crypto Engine (hash, HMAC, AES) | [sunstone_ce.h](../include/sunstone_ce.h) | [apps/os/ce-app.c](../apps/os/ce-app.c), in the owner of [apps/os/ce.c](../apps/os/ce.c) | `checks/ce-app-service.py` | `apps/ce-vectors` |
 | Fan (PD5, PWM0 channel 5) | [sunstone_pwm.h](../include/sunstone_pwm.h), `SS_PWM_FAN` | [apps/os/hio.c](../apps/os/hio.c), the header PWM class | `checks/hio-service.py` | `apps/fan-pwm` |
 | PCIe root port and the device behind it | [sunstone_pcie.h](../include/sunstone_pcie.h) | [apps/os/pcie.c](../apps/os/pcie.c) | `checks/pcie-service.py` | `apps/pcie-check` |
+| NVMe drive behind the PCIe port | [sunstone_nvme.h](../include/sunstone_nvme.h) | [apps/os/nvme.c](../apps/os/nvme.c), on the owner of [apps/os/pcie.c](../apps/os/pcie.c) | `checks/pcie-service.py` | `apps/pcie-check` |
 
 ### GPADC0
 
@@ -155,3 +156,46 @@ The service writes no rail. The PHY's supplies are DCDC2 (0.8 V) and CLDO5 (1.8 
 marks boot-on and always-on, and BLDO1 (1.8 V), which also powers the PL pins of the PMIC's own bus. The connector's
 5 V pins are unswitched. Its power-enable pin, PCIE_PWREN_H on PD23, is not driven, so a carrier that waits for that
 pin stays unpowered.
+
+### NVMe
+
+The NVMe service runs on the PCIe port's owner task, because the drive is the port's device. `ss_nvme_open` brings
+the port up and checks that the device is an NVMe controller (class 01 08 02). It places BAR0 in the port's memory
+window and starts the controller as NVMe Base 2.0 section 3.5.1 describes:
+
+1. It disables the controller and enables it with the admin queues.
+2. It identifies the controller and the namespace.
+3. It creates one I/O queue pair.
+
+While the drive is open, `ss_pcie_open` refuses. `ss_pcie_close` also closes the drive.
+
+Each command's completion wakes the owner through the drive's INTx. The root port latches the Assert_INTA message
+in its SII status, and the SII interrupt (INTID 184) notifies the owner. Only the controller's ready and shutdown
+status have no interrupt. Those waits check at doubling intervals, bounded by CAP.TO and RTD3E.
+
+The sizes come from the controller and from how the owner works:
+
+- **Queues.** The owner serves one call at a time and runs one command at a time. A queue of two entries is the
+  smallest the specification allows, and it holds that one command. CAP.MQES must allow two entries.
+- **Transfer size.** A command moves at most MDTS pages. A longer read or write runs as several commands. Where
+  MDTS sets no limit, the service chooses 2 MiB, the most that PRP1 and one PRP list page address.
+- **Memory.** The queues, the identify page, the PRP list and a bounce buffer of one command's size are
+  non-cacheable memory below 4 GiB, from the OS allocator. The port has no IOMMU and no inbound translation, so the
+  drive uses the CPU's physical addresses.
+
+There is no specified bound on a command. The service uses 30 s, the Linux driver's default I/O timeout. A drive
+that misses it is treated as hung: the service shuts it down and puts the port in reset.
+
+The close follows NVMe Base 3.5.3:
+
+1. It deletes the I/O submission queue, then its completion queue.
+2. It shuts the controller down normally, which commits the drive's volatile write cache. The shutdown wait is
+   RTD3E, or at least 5 s (the Linux default).
+3. It turns bus mastering off and stops the interrupt.
+4. It asserts PERST#.
+5. It returns the memory. Only now can the drive no longer write to it.
+
+A namespace whose format carries metadata is refused.
+
+`apps/pcie-check` reads the first eight blocks of namespace 1 and reports their FNV-1a digest. It never writes to
+the drive.

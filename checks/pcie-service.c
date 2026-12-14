@@ -2,9 +2,15 @@
  * PERST# pin it drives, and a device behind it: the bring-up order from whatever state (PERST# low while the PHY starts
  * and for 100 ms after its PLL locks, training only after PERST# rises), the SERDES clock set under an exclusive lease
  * after a FEL boot, no configuration request before 100 ms after training, readiness retries until 1 s after PERST#
- * release, the identity and link reported, a board with nothing attached, and close. The owner's calls run in line here;
- * the queue itself is apps/os/device-owner.c. */
+ * release, the identity and link reported, a board with nothing attached, and close.
+ *
+ * Behind the port, an NVMe controller model exercises the NVMe service (apps/os/nvme.c): BAR placement, the
+ * controller's disable and enable, Identify, the I/O queue pair, reads and writes split at MDTS with PRP1, PRP2 and
+ * PRP lists, every completion's wake coming from the drive's INTx through the port's SII interrupt, command errors, a
+ * drive that stops answering, and the close order (queues deleted, shutdown, bus mastering off, PERST#, then the memory
+ * returned). The owner's calls run in line here; the queue itself is apps/os/device-owner.c. */
 #include <assert.h>
+#include <sys/mman.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +26,7 @@ static int os_service_open(enum os_service s){(void)s;started=1;return 0;}
 static void os_service_ready(enum os_service s){(void)s;readied=1;}
 #define OS_NO_DEADLINE_US (UINT64_MAX/24)
 #include "../apps/os/pcie.c"
+#include "../apps/os/nvme.c"
 
 void platform_panic(const char *file,unsigned line){fprintf(stderr,"panic %s:%u\n",file,line);abort();}
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return (void *)1;}
@@ -65,12 +72,13 @@ static uint64_t lock_at,training_at,link_at,speed_at;
 static int link_speed,speed_target;
 static unsigned config_reads,reset_pulses,crs_answers;
 static uint64_t first_config_at;
+static uint32_t sii_mask,sii_status;
 static int controller_live(void)
 {return (*word(PCIE_BGR)&PCIE_RESETS)==PCIE_RESETS&&(*word(PCIE_AXI)&B(31))&&(*word(PCIE_AUX)&B(31));}
 static int comb1_live(void){return (*word(SUBSYS_PCIE)&(7u<<16))==(7u<<16)&&(*word(DCXO_SERDES)&B(5));}
 static void controller_reset(void)
 {
-    memset(dbi,0,sizeof dbi);memset(atu_regs,0,sizeof atu_regs);app_ltssm=0;
+    memset(dbi,0,sizeof dbi);memset(atu_regs,0,sizeof atu_regs);app_ltssm=0;sii_mask=sii_status=0;
     dbi[0x34/4]=0x40;dbi[0x40/4]=0x7001;dbi[0x70/4]=0x00420010;dbi[0x7c/4]=0x00000013;dbi[0xa0/4]=0;
     dbi[0x710/4]=0x00070000;dbi[0x80c/4]=0x00000400;dbi[0x8/4]=0x01020300;
     link_at=speed_at=training_at=0;link_speed=0;
@@ -87,6 +95,175 @@ static uint32_t link_status(void)
     if(link_up()&&speed_at&&now_us>=speed_at){link_speed=speed_target;speed_at=0;dbi[0x80c/4]&=~B(17);}
     return link_up()?(uint32_t)(link_speed|1u<<4):0;
 }
+/* --- the NVMe controller ------------------------------------------------------------------------------------------- */
+static uint32_t class_revision=0x01080200u,bar_lo,bar_hi;
+static uint16_t ep_command;
+#define BAR_BYTES 0x4000u
+struct mq { uint64_t base; uint32_t size, head, tail, phase, cqid, ien; int live; };
+static struct { uint32_t mdts, dstrd, flbas, rtd3e, mqes, stall; uint64_t fail_lba; } nv={.mqes=63,.fail_lba=UINT64_MAX};
+static struct {
+    uint32_t cc, aqa; uint64_t asq, acq, ready_at, shutdown_at;
+    struct mq sq[2], cq[2];
+    int intx;
+} ctl;
+static unsigned commands, io_reads, io_writes, interrupts, shutdowns, bme_off_after_shutdown;
+static uint8_t disk[4u<<20];
+static int gic_on, notified;
+static struct { uint8_t *base; size_t bytes; } allocations[4];
+static unsigned live_allocations;
+static void nvme_reset(void){memset(&ctl,0,sizeof ctl);ep_command=0;bar_lo=bar_hi=0;}
+/* Every address the controller reaches lies in memory the service took, with bus mastering on. */
+static void *dma(uint64_t address,size_t bytes)
+{
+    assert(ep_command&B(2));
+    for(unsigned i=0;i<4;++i){
+        const uintptr_t b=(uintptr_t)allocations[i].base;
+        if(b&&address>=b&&address+bytes<=b+allocations[i].bytes)return (void *)(uintptr_t)address;
+    }
+    fprintf(stderr,"DMA outside the service's memory %#llx\n",(unsigned long long)address);abort();
+}
+static unsigned lba_shift(void){return nv.flbas==2?12u:9u;}
+/* Level INTx: asserted while an interrupting completion queue holds entries the host has not consumed. The root port
+ * latches the Assert_INTA message in the SII status, which interrupts when unmasked and the GIC line is on. */
+static void intx_update(void)
+{
+    int level=0;
+    for(unsigned y=0;y<2;++y)if(ctl.cq[y].live&&ctl.cq[y].ien&&ctl.cq[y].head!=ctl.cq[y].tail)level=1;
+    if(ep_command&B(10))level=0;
+    if(level&&!ctl.intx){sii_status|=B(5);++interrupts;if(gic_on&&(sii_mask&sii_status))os_pcie_irq();}
+    ctl.intx=level;
+}
+static void post(unsigned y,unsigned sqid,uint32_t cid,uint32_t status)
+{
+    struct mq *q=&ctl.cq[y];
+    assert(q->live&&(q->tail+1u)%q->size!=q->head);
+    uint32_t *e=dma(q->base+16u*q->tail,16);
+    e[0]=e[1]=0;e[2]=ctl.sq[sqid].head|sqid<<16;e[3]=cid|q->phase<<16|status<<17;
+    if(++q->tail==q->size){q->tail=0;q->phase^=1u;}
+}
+static void identify(uint32_t cns,uint32_t nsid,uint8_t *page)
+{
+    memset(page,0,4096);
+    if(cns==1){
+        const uint16_t vid=0x144d;memcpy(page,&vid,2);
+        memcpy(page+4,"S123456789          ",20);memcpy(page+24,"Model 1                                 ",40);
+        memcpy(page+64,"FW1.0   ",8);page[77]=(uint8_t)nv.mdts;memcpy(page+88,&nv.rtd3e,4);
+        const uint32_t nn=1;memcpy(page+516,&nn,4);
+        return;
+    }
+    assert(cns==0&&nsid==1);
+    const uint64_t nsze=sizeof disk>>lba_shift();memcpy(page,&nsze,8);
+    page[25]=2;page[26]=(uint8_t)nv.flbas;
+    const uint32_t lbaf[3]={9u<<16,9u<<16|8u,12u<<16};memcpy(page+128,lbaf,sizeof lbaf);
+}
+/* Move bytes between the disk and the pages PRP1 and PRP2 describe (NVMe Base 4.3.1), PRP1 page aligned as the service
+ * gives it. */
+static void transfer(uint64_t prp1,uint64_t prp2,uint8_t *at,size_t bytes,int write)
+{
+    const size_t pages=(bytes+4095)/4096;
+    assert(!(prp1&4095));
+    const uint64_t *list=pages>2?dma(prp2,8*(pages-1)):NULL;
+    assert(pages<=513&&(pages<=2||!(prp2&4095)));
+    for(size_t i=0;i<pages;++i){
+        const uint64_t page=i==0?prp1:pages==2?prp2:list[i-1];
+        const size_t n=bytes-4096*i<4096?bytes-4096*i:4096;
+        uint8_t *m=dma(page,n);
+        if(write)memcpy(at+4096*i,m,n);else memcpy(m,at+4096*i,n);
+    }
+}
+static void execute(unsigned y,const uint32_t *c)
+{
+    const uint32_t op=c[0]&0xffu,cid=c[0]>>16;
+    const uint64_t prp1=c[6]|(uint64_t)c[7]<<32,prp2=c[8]|(uint64_t)c[9]<<32;
+    uint32_t status=0;
+    ++commands;
+    if(y==0)switch(op){
+    case 0x06:identify(c[10]&0xffu,c[1],dma(prp1,4096));break;
+    case 0x09:assert((c[10]&0xffu)==7&&c[11]==0);break;
+    case 0x05:assert((c[10]&0xffffu)==1&&(c[10]>>16)<=nv.mqes&&(c[11]&1u)&&!(prp1&4095));
+        ctl.cq[1]=(struct mq){prp1,(c[10]>>16)+1u,0,0,1,0,c[11]>>1&1u,1};(void)dma(prp1,16u*ctl.cq[1].size);break;
+    case 0x01:assert((c[10]&0xffffu)==1&&(c[10]>>16)<=nv.mqes&&(c[11]&1u)&&c[11]>>16==1&&ctl.cq[1].live&&!(prp1&4095));
+        ctl.sq[1]=(struct mq){prp1,(c[10]>>16)+1u,0,0,0,1,0,1};(void)dma(prp1,64u*ctl.sq[1].size);break;
+    case 0x00:assert(c[10]==1&&ctl.sq[1].live);ctl.sq[1].live=0;break;
+    case 0x04:assert(c[10]==1&&ctl.cq[1].live&&!ctl.sq[1].live);ctl.cq[1].live=0;break;   /* its SQ deleted first */
+    default:abort();
+    }else{
+        assert((op==0x01||op==0x02)&&c[1]==1);
+        const uint64_t slba=c[10]|(uint64_t)c[11]<<32;const uint32_t nlb=(c[12]&0xffffu)+1u;
+        const size_t bytes=(size_t)nlb<<lba_shift();
+        assert(slba+nlb<=sizeof disk>>lba_shift()&&(!nv.mdts||bytes<=(size_t)4096<<nv.mdts));
+        if(nv.fail_lba>=slba&&nv.fail_lba<slba+nlb)status=0x281;          /* unrecovered read error */
+        else transfer(prp1,prp2,disk+(slba<<lba_shift()),bytes,op==0x01);
+        if(op==0x01)++io_writes;else ++io_reads;
+    }
+    post(y==0?0:ctl.sq[y].cqid,y,cid,status);
+}
+static uint32_t controller_rd(unsigned r)
+{
+    const uint64_t cap=nv.mqes|1u<<16|20u<<24|(uint64_t)nv.dstrd<<32|(uint64_t)1<<37;
+    switch(r){
+    case 0x00:return (uint32_t)cap;
+    case 0x04:return (uint32_t)(cap>>32);
+    case 0x08:return 0x00010400u;
+    case 0x14:return ctl.cc;
+    case 0x1c:return ((ctl.cc&1u)&&now_us>=ctl.ready_at)|(ctl.shutdown_at?(now_us>=ctl.shutdown_at?2u:1u)<<2:0u);
+    default:abort();
+    }
+}
+static void controller_wr(unsigned r,uint32_t v)
+{
+    if(r>=0x1000){
+        const unsigned stride=4u<<nv.dstrd,i=(r-0x1000u)/stride,y=i/2;
+        assert(!((r-0x1000u)%stride)&&y<2);
+        if(i&1){struct mq *q=&ctl.cq[y];assert(q->live&&v<q->size);q->head=v;}
+        else{
+            struct mq *q=&ctl.sq[y];assert(q->live&&v<q->size);q->tail=v;
+            while(!nv.stall&&q->head!=q->tail){
+                const uint32_t *c=dma(q->base+64u*q->head,64);
+                q->head=(q->head+1u)%q->size;
+                execute(y,c);
+            }
+        }
+        intx_update();return;
+    }
+    switch(r){
+    case 0x14:
+        if((v&1u)&&!(ctl.cc&1u)){
+            /* Enable: from RDY clear, with the admin queues set and the entry sizes and page size the service uses. */
+            assert(!(controller_rd(0x1c)&1u)&&(v&0x00ff0000u)==0x00460000u&&!(v&0x3f80u)&&ctl.asq&&ctl.acq);
+            ctl.sq[0]=(struct mq){ctl.asq,(ctl.aqa&0xfffu)+1u,0,0,0,0,0,1};
+            ctl.cq[0]=(struct mq){ctl.acq,(ctl.aqa>>16&0xfffu)+1u,0,0,1,0,1,1};
+            (void)dma(ctl.asq,64u*ctl.sq[0].size);(void)dma(ctl.acq,16u*ctl.cq[0].size);
+            ctl.ready_at=now_us+20000;
+        }
+        if(!(v&1u)){const uint32_t aqa=ctl.aqa;const uint64_t asq=ctl.asq,acq=ctl.acq;memset(&ctl,0,sizeof ctl);
+            ctl.aqa=aqa;ctl.asq=asq;ctl.acq=acq;}
+        if((v>>14&3u)==1u&&!ctl.shutdown_at){
+            assert(ctl.cc&1u);assert(!ctl.sq[1].live||nv.stall);
+            ctl.shutdown_at=now_us+3000;++shutdowns;
+        }
+        ctl.cc=v;return;
+    case 0x24:assert(!(ctl.cc&1u));ctl.aqa=v;return;
+    case 0x28:assert(!(ctl.cc&1u)&&!(v&4095));ctl.asq=v;return;
+    case 0x2c:assert(!v);return;
+    case 0x30:assert(!(ctl.cc&1u)&&!(v&4095));ctl.acq=v;return;
+    case 0x34:assert(!v);return;
+    default:abort();
+    }
+}
+static int in_bar(uintptr_t a)
+{
+    if(a<MEM||a>=MEM+MEM_BYTES)return 0;
+    assert(atu_regs[1][1]&ATU_ENABLE);
+    assert(device==ATTACHED&&perst_high&&(ep_command&B(1))&&!bar_hi&&a>=(bar_lo&~15u)&&a<(bar_lo&~15u)+BAR_BYTES);
+    return 1;
+}
+static void config_wr(unsigned offset,uint32_t v)
+{
+    assert(device==ATTACHED&&perst_high&&(atu_regs[0][5]==BUS1));
+    if(offset==0x10||offset==0x14)assert(!(ep_command&B(1)));         /* BARs change with decode off */
+    if(offset==0x10)bar_lo=v;else if(offset==0x14)bar_hi=v;else abort();
+}
 static uint32_t endpoint(unsigned function,unsigned offset)
 {
     assert(device==ATTACHED&&link_up()&&perst_high);
@@ -98,7 +275,11 @@ static uint32_t endpoint(unsigned function,unsigned offset)
     if(now_us<perst_high_at+ready_after_us){++crs_answers;return offset?0:0xffff0001u;}
     switch(offset){
     case 0x00:return 0xa808144du;
-    case 0x08:return 0x01080200u;
+    case 0x04:return ep_command;
+    case 0x08:return class_revision;
+    case 0x10:return (bar_lo&~(BAR_BYTES-1u))|4u;     /* 64-bit memory BAR, not prefetchable */
+    case 0x14:return bar_hi;
+    case 0x3c:return 0x100u;                           /* INTA */
     case 0x0c:return 0x00000010u;
     case 0x34:return 0x40u;
     case 0x40:return 0x00020010u;
@@ -117,6 +298,9 @@ uint32_t os_owner_rd(uintptr_t a)
     if(a>=ATU&&a<ATU+0x400){assert(controller_live());return atu_regs[(a-ATU)/0x200][((a-ATU)%0x200)/4];}
     if(a==LTSSM){assert(controller_live());return app_ltssm;}
     if(a==LINK){assert(controller_live());return link_up()?3u:0u;}
+    if(a==SII_STATUS){assert(controller_live());return sii_status;}
+    if(a==SII_MASK){assert(controller_live());return sii_mask;}
+    if(in_bar(a))return controller_rd((unsigned)(a-(bar_lo&~15u)));
     if(a==A733_PCIE_PHY_LOCK){
         assert(comb1_live());
         return lock_at&&now_us>=lock_at;
@@ -151,6 +335,10 @@ void os_owner_wr(uintptr_t a,uint32_t v)
         app_ltssm=v;return;
     }
     if(a==COMB1_PIPE){assert(comb1_live());pipe=v;return;}
+    if(a==SII_STATUS){assert(controller_live());sii_status&=~v;return;}
+    if(a==SII_MASK){assert(controller_live());sii_mask=v;return;}
+    if(in_bar(a)){controller_wr((unsigned)(a-(bar_lo&~15u)),v);return;}
+    if(a>=CFG&&a<CFG+4096){config_wr((unsigned)(a-CFG),v);return;}
     if(a>=0x06c02000&&a<0x06cc0000){
         assert(comb1_live()&&!perst_high&&controller_live());
         if(a==COMB1_TOP)top0=v;
@@ -179,6 +367,13 @@ uint16_t os_owner_rd16(uintptr_t a)
 }
 void os_owner_wr16(uintptr_t a,uint16_t v)
 {
+    if(a==CFG+4){
+        assert(device==ATTACHED&&perst_high&&atu_regs[0][5]==BUS1);
+        /* Bus mastering ends only after the controller has shut down, or with nothing running on it. */
+        if((ep_command&B(2))&&!(v&B(2))){assert(!(ctl.cc&1u)||(ctl.shutdown_at&&now_us>=ctl.shutdown_at));
+            bme_off_after_shutdown+=ctl.shutdown_at!=0;}
+        ep_command=v;intx_update();return;
+    }
     if(a>=DBI&&a<DBI+sizeof dbi){
         assert(controller_live());
         if(a==DBI+0x0a)assert(dbi[0x8bc/4]&1);
@@ -215,9 +410,28 @@ int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value)
 }
 uint64_t os_owner_now_us(void){return now_us;}
 void os_owner_sleep_us(uint64_t us){now_us+=us;}
+/* Only the NVMe completions wait here: each must have been woken by the port's interrupt. */
 int os_owner_wait(int (*ready)(void *),void *context,uint64_t until)
-{if(ready(context))return 1;now_us=until;return ready(context);}
-void os_owner_notify_from_isr(const struct os_owner *o){assert(o==&os_pcie_owner);}
+{
+    if(ready(context)){assert(notified);notified=0;return 1;}
+    now_us=until;return ready(context);
+}
+void os_owner_notify_from_isr(const struct os_owner *o){assert(o==&os_pcie_owner);notified=1;}
+void *os_owner_memory_below(uint64_t bytes,uint64_t align,unsigned attributes,uint64_t limit)
+{
+    assert(align==4096&&attributes==OS_MEMORY_DEVICE&&limit==UINT64_C(1)<<32&&!(bytes&4095));
+    void *m=mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_32BIT,-1,0);
+    assert(m!=MAP_FAILED&&(uintptr_t)m+bytes<=limit);
+    for(unsigned i=0;i<4;++i)if(!allocations[i].base){allocations[i].base=m;allocations[i].bytes=bytes;++live_allocations;return m;}
+    abort();
+}
+int os_owner_private_memory_release(void *m)
+{
+    assert(!perst_high);                               /* the drive is in reset: no DMA can reach it */
+    for(unsigned i=0;i<4;++i)if(allocations[i].base==m){
+        munmap(m,allocations[i].bytes);allocations[i].base=NULL;--live_allocations;return 1;}
+    abort();
+}
 int os_owner_clock(uint64_t id,a733_clock_mask_t shared,a733_clock_mask_t exclusive,struct a733_clock_token *t)
 {
     assert(id==OWNER_ID&&!clock_held&&(exclusive&A733_CLOCK_PCIE0)&&(exclusive&A733_CLOCK_COMB1));
@@ -244,12 +458,12 @@ int os_owner_pins_write(const struct a733_pin_lease_banked *l,unsigned bank,uint
         perst_high=1;perst_high_at=now_us;
     }else{
         if(perst_high)perst_low_at=now_us;
-        perst_high=0;training_at=link_at=0;
+        perst_high=0;training_at=link_at=0;nvme_reset();
     }
     return 1;
 }
-int os_owner_gic_enable(const struct gicv3_spi *g){(void)g;abort();}
-int os_owner_gic_disable(const struct gicv3_spi *g){(void)g;return 1;}
+int os_owner_gic_enable(const struct gicv3_spi *g){assert(g->intid==184&&g->distributor==0x03400000);gic_on=1;return 1;}
+int os_owner_gic_disable(const struct gicv3_spi *g){assert(g->intid==184);gic_on=0;return 1;}
 int os_owner_call(struct os_owner *o,int (*op)(void *),void *arg){assert(o==&os_pcie_owner&&o->task);return op(arg);}
 _Noreturn void os_owner_serve(struct os_owner *o){(void)o;abort();}
 
@@ -273,6 +487,71 @@ static void assert_up(const struct ss_pcie_info *i)
     assert(atu_regs[1][0]==ATU_MEM&&atu_regs[1][2]==MEM&&atu_regs[1][4]==MEM+MEM_BYTES-1&&atu_regs[1][5]==MEM&&
         (atu_regs[1][1]&ATU_ENABLE));
     assert(clock_held&&perst_high&&(*word(SERDES_CFG)&SERDES_MASK)==SERDES_100M&&(*word(SUBSYS_DBG)&B(29))&&pipe==1);
+}
+
+static void nvme_closed(void){assert_closed();assert(!live_allocations&&!gic_on&&!drive.open);}
+static void pattern(uint8_t *b,size_t n,unsigned seed){for(size_t i=0;i<n;++i)b[i]=(uint8_t)(i*7u+seed+(i>>9));}
+static void nvme_checks(void)
+{
+    static uint8_t in[5000*512],out[5000*512];
+    struct ss_nvme_info ni;
+
+    /* No MDTS limit, 512-byte blocks: a 2 MiB bounce buffer, PRP lists of up to 511 entries. */
+    const unsigned before=interrupts;
+    assert(ss_nvme_open(1)==1);
+    assert(ss_nvme_info(&ni)==1&&!ni.fault&&ni.blocks==8192&&ni.block_bytes==512&&ni.max_blocks==4096&&ni.namespace_id==1);
+    assert(ni.queue_entries==2&&ni.vendor==0x144d&&ni.version==0x00010400u&&!memcmp(ni.serial,"S123456789",10));
+    assert(!memcmp(ni.model,"Model 1",7)&&!memcmp(ni.firmware,"FW1.0",5));
+    assert((bar_lo&~15u)==MEM&&ep_command==0x0006&&gic_on&&(sii_mask&B(5))&&live_allocations==2);
+    assert(commands==5&&interrupts-before==5);                 /* identify x2, queues, I/O CQ, I/O SQ: each woke */
+    pattern(in,sizeof in,1);
+    assert(ss_nvme_write(100,5000,in)==1&&io_writes==2&&!memcmp(disk+100*512,in,sizeof in));
+    assert(ss_nvme_read(100,5000,out)==1&&io_reads==2&&!memcmp(out,in,sizeof out));
+    assert(ss_nvme_read(101,16,out)==1&&!memcmp(out,in+512,16*512));       /* PRP2 a page */
+    assert(ss_nvme_read(102,3,out)==1&&!memcmp(out,in+1024,3*512));         /* PRP1 alone */
+    assert(ss_nvme_read(8191,2,out)==-1&&ss_nvme_read(8192,1,out)==-1&&ss_nvme_read(0,0,out)==-1);
+    nv.fail_lba=7;
+    assert(ss_nvme_read(0,8,out)==-1&&ss_nvme_info(&ni)==1&&ni.status==0x281&&ni.fault==N_COMMAND);
+    nv.fail_lba=UINT64_MAX;
+    assert(ss_nvme_read(100,1,out)==1&&!memcmp(out,in,512));
+    assert(ss_pcie_open()==-1);                                   /* the port is the drive's while it is open */
+    assert(commands==io_reads+io_writes+5&&interrupts-before==commands);
+    unsigned s=shutdowns,b=bme_off_after_shutdown;
+    assert(ss_nvme_close()==1&&shutdowns==s+1&&bme_off_after_shutdown==b+1);nvme_closed();
+    assert(ss_nvme_read(0,1,out)==-1&&ss_nvme_close()==1);
+
+    /* MDTS 1 (8 KiB), 4 KiB blocks, doorbell stride 8, no RTD3E: five blocks in three commands. Opening an open drive
+     * shuts it down first; ss_pcie_close closes the drive with the port. */
+    nv.mdts=1;nv.dstrd=1;nv.flbas=2;
+    assert(ss_nvme_open(1)==1&&ss_nvme_info(&ni)==1&&ni.block_bytes==4096&&ni.max_blocks==2&&ni.blocks==1024);
+    io_reads=0;
+    assert(ss_nvme_read(3,5,out)==1&&io_reads==3&&!memcmp(out,disk+3*4096,5*4096));
+    s=shutdowns;
+    assert(ss_nvme_open(1)==1&&shutdowns==s+1&&live_allocations==2);
+    assert(ss_pcie_close()==1&&shutdowns==s+2);nvme_closed();
+    nv.mdts=0;nv.dstrd=0;nv.flbas=0;
+
+    /* Refusals, each leaving the port in reset and the memory returned. */
+    class_revision=0x02000000u;
+    assert(ss_nvme_open(1)==-1&&ss_nvme_info(&ni)==1&&ni.fault==N_CLASS);nvme_closed();
+    class_revision=0x01080200u;
+    nv.flbas=1;
+    assert(ss_nvme_open(1)==-1&&ss_nvme_info(&ni)==1&&ni.fault==N_FORMAT);nvme_closed();
+    nv.flbas=0;
+    assert(ss_nvme_open(2)==-1&&ss_nvme_info(&ni)==1&&ni.fault==N_NAMESPACE);nvme_closed();
+    nv.mqes=0;
+    assert(ss_nvme_open(1)==-1&&ss_nvme_info(&ni)==1&&ni.fault==N_CAP);nvme_closed();
+    nv.mqes=63;
+    device=ABSENT;
+    assert(ss_nvme_open(1)==0);nvme_closed();
+    device=ATTACHED;
+
+    /* A drive that stops answering: the command's bound passes, the drive is shut down and the port reset. */
+    assert(ss_nvme_open(1)==1);
+    nv.stall=1;const uint64_t t=now_us;
+    assert(ss_nvme_read(0,1,out)==-1&&now_us-t>=COMMAND_US&&ss_nvme_info(&ni)==1&&ni.fault==N_TIMEOUT);nvme_closed();
+    nv.stall=0;
+    assert(ss_nvme_open(1)==1&&ss_nvme_read(100,1,out)==1&&!memcmp(out,in,512)&&ss_nvme_close()==1);nvme_closed();
 }
 
 int main(void)
@@ -333,6 +612,8 @@ int main(void)
     assert(ss_pcie_info(&info)==1&&info.fault==F_PARENT&&info.fault_detail==PCK7);
     *word(PCK7+8)=8;
     assert(ss_pcie_open()==1&&ss_pcie_close()==1);
+
+    nvme_checks();
     puts("PASS pcie-service");
     return 0;
 }

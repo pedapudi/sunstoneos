@@ -158,6 +158,7 @@ extern void os_usb0_irq(void);
 extern void os_typec_irq(void);
 extern void os_adc_irq(void);
 extern void os_spi_irq3(void);
+extern void os_pcie_irq(void);
 const struct a733_irq_route a733_irq_routes[] = {
     {71,0,0xd8,os_thermal_irq},
     /* GPIOL (r_pio GIC_SPI 198), whose one EINT is PL9, the FUSB302 INT_N; the Type-C provider (apps/os/typec-wait.h)
@@ -228,6 +229,9 @@ const struct a733_irq_route a733_irq_routes[] = {
     {70,0,0xd8,os_adc_irq},
     /* SPI3 (GIC_SPI 27), the header's SPI: its owner enables the line at open (apps/os/spi.c). */
     {59,0,0xd8,os_spi_irq3},
+    /* PCIE0 SII (GIC_SPI 152): the attached device's INTx; its owner enables the line while a driver of the device
+     * waits for it (apps/os/pcie.c os_pcie_intx). */
+    {184,0,0xd8,os_pcie_irq},
 #ifdef SUNSTONE_A733_HW_FACTS
     {97,0,0xd8,os_hw_facts_irq},{143,0,0xd8,os_hw_facts_irq},{95,0,0xd8,os_hw_facts_irq},
 #endif

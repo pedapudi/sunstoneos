@@ -1,7 +1,10 @@
 /* PCIe check: open the PCIe port through the OS service (include/sunstone_pcie.h) and report whether a device is
- * attached, with its identity and the negotiated link, then close. A board with nothing on the FPC connector passes with
- * attached 0. The report is the record below, which the host decodes by its layout. */
+ * attached, with its identity and the negotiated link. When the device is an NVMe controller, open namespace 1
+ * (include/sunstone_nvme.h), read its first blocks and report their digest; nothing is written to the drive. Then close.
+ * A board with nothing on the FPC connector passes with attached 0. The report is the record below, which the host
+ * decodes by its layout. */
 #include "sunstone_app.h"
+#include "sunstone_nvme.h"
 #include "sunstone_pcie.h"
 
 void pcie_check_main(void);
@@ -13,15 +16,24 @@ struct report {
     struct ss_pcie_info info;
     uint32_t pcie_capability[2];    /* the device's first two dwords of its PCI Express capability, 0 when none */
     uint64_t open_ticks, close_ticks;
+    int32_t nvme_open_status, nvme_read_status;
+    struct ss_nvme_info nvme;
+    uint32_t blocks_read, reserved;
+    uint64_t digest;                /* FNV-1a 64 of the bytes read, to compare with a host's read of the same blocks */
+    uint64_t nvme_open_ticks, read_ticks;
 };
 static struct report report;
+#define READ_BLOCKS 8u               /* "a few": eight blocks from LBA 0, the partition table on most drives */
+static uint8_t blocks[READ_BLOCKS*4096u];
 const uint32_t ss_result_bytes = sizeof(struct report);
 
 void pcie_check_init(void)
 {
     ss_main_task(2, 4096, SS_CORE(2));
-    /* An open with nothing attached waits 1 s for the link (ss_pcie_open), after 100 ms of PERST# hold. */
-    ss_progress_window(3000000);
+    /* The longest call is the NVMe open: the port (1.1 s with nothing attached), the controller's disable and enable
+     * (CAP.TO each, typically under a few seconds) and five admin commands. 60 s is chosen to cover a typical drive; a
+     * drive at the service's own bounds (CAP.TO up to 127.5 s, 30 s a command) would outlast it. */
+    ss_progress_window(60000000);
 }
 /* The device's PCI Express capability, found by walking its list from 0x34 (at most 48 entries). */
 static void express(void)
@@ -39,6 +51,27 @@ static void express(void)
         at=(v>>8)&0xfcu;
     }
 }
+static void nvme(void)
+{
+    uint64_t t=ss_counter_ticks();
+    report.nvme_open_status=ss_nvme_open(1);
+    report.nvme_open_ticks=ss_counter_ticks()-t;
+    (void)ss_nvme_info(&report.nvme);
+    ss_progress();
+    if(report.nvme_open_status!=1)return;
+    uint32_t n=(uint32_t)(sizeof blocks/report.nvme.block_bytes);
+    if(n>READ_BLOCKS)n=READ_BLOCKS;
+    if(n>report.nvme.blocks)n=(uint32_t)report.nvme.blocks;
+    t=ss_counter_ticks();
+    report.nvme_read_status=ss_nvme_read(0,n,blocks);
+    report.read_ticks=ss_counter_ticks()-t;
+    (void)ss_nvme_info(&report.nvme);
+    if(report.nvme_read_status!=1)return;
+    report.blocks_read=n;
+    uint64_t h=UINT64_C(0xcbf29ce484222325);
+    for(size_t i=0;i<(size_t)n*report.nvme.block_bytes;++i){h^=blocks[i];h*=UINT64_C(0x100000001b3);}
+    report.digest=h;
+}
 void pcie_check_main(void)
 {
     report.magic=UINT64_C(0x4b48435f45494350);
@@ -48,10 +81,13 @@ void pcie_check_main(void)
     (void)ss_pcie_info(&report.info);
     if(report.open_status==1)express();
     ss_progress();
+    if(report.open_status==1&&report.info.class_revision>>8==UINT32_C(0x010802))nvme();
     t=ss_counter_ticks();
     report.close_status=ss_pcie_close();
     report.close_ticks=ss_counter_ticks()-t;
     if(report.open_status<0||report.close_status!=1)
         ss_fail_value(0x9c1e,report.info.fault|report.info.fault_detail<<8);
+    if(report.nvme_open_status<0||(report.nvme_open_status==1&&report.nvme_read_status!=1))
+        ss_fail_value(0x9c1f,report.nvme.fault|report.nvme.fault_detail<<8);
     ss_finish(&report,sizeof(report));
 }
