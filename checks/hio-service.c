@@ -34,7 +34,11 @@ static void a733_platform_lock_leave(unsigned *p,int k){(void)p;(void)k;}
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return (void *)1;}
 static void xTaskNotifyGive(TaskHandle_t t){(void)t;}
 static void vTaskSuspend(TaskHandle_t t){(void)t;abort();}
-static int os_session_admitted(void){return 1;}
+enum os_service { OS_SERVICE_HIO };
+static int hio_started;
+static int os_service_started(enum os_service s){(void)s;return hio_started;}
+static int os_service_open(enum os_service s){(void)s;hio_started=1;return 0;}
+static void os_service_ready(enum os_service s){(void)s;}
 static void os_application_wake_task(TaskHandle_t t){(void)t;}
 static int application_space, wake_space;
 static void os_application_wake_task_from_isr(TaskHandle_t t,long *w)
@@ -63,7 +67,6 @@ TaskHandle_t os_task_create_static_affinity_set(const void *space,TaskFunction_t
 }
 int os_quiesce_register(struct os_quiesce *q){assert(q==&hio_quiesce);return 1;}
 
-static struct ss_grant grant;
 static uint64_t ticks, tick_step=1000, gpio_rise=UINT64_MAX, fall_at=UINT64_MAX, rise_at=UINT64_MAX;
 static uint32_t pending, cer, cier;
 static uint64_t header_bytes, edge_bytes, available_bytes;
@@ -116,7 +119,6 @@ int sunstone_deadline_wait_until(uint64_t until){ticks=sunstone_deadline_counter
 int sunstone_deadline_register(void){abort();}
 int a733_counter_clock_now(void *c,uint64_t *t)
 {assert(c==&providers.shared.counter);*t=sunstone_deadline_now_us();return 1;}
-const struct ss_grant *ss_grant(void){return &grant;}
 int os_quiesce_fault(struct os_quiesce *q,uint32_t site,uint32_t value,const void *caller)
 {(void)q;(void)site;(void)value;(void)caller;abort();}
 int gicv3_spi_mask(const struct gicv3_spi *g){assert(g->intid==PIO_INTID);return 1;}
@@ -176,7 +178,8 @@ int main(void)
         header_pins[i]=(struct sunstone_header_pin){.header=i+1,.bank=A733_PIN_D,.pin=i,.pwm_channel=UINT8_MAX};
     header_pins[0].pwm_channel=0;
     assert(os_hio_pins(&pins)&&slot_count==10&&header_bytes==10*sizeof(*slots));
-    assert(!slots[3].pin&&slots[9].pin==&header_pins[9]);
+    /* A pin that another class also routes (D3 here) is still a header pin: the first open leases it. */
+    assert(slots[3].pin==&header_pins[3]&&slots[9].pin==&header_pins[9]&&(pins.authorized[A733_PIN_D]&0x3ffu)==0x3ffu);
     assert(os_hio_start()&&owner==&owner_tcb);
 
     struct ss_gpio_config cfg={.mode=SS_GPIO_EDGE,.edge=SS_GPIO_BOTH,.events=65537};
@@ -210,11 +213,11 @@ int main(void)
     complete();
     assert(ss_gpio_watch(10,edges,2,30000,&taken)==1&&taken==2&&edges[1].level==1);
     assert(edges[1].ticks>=gpio_rise);
-    ticks=0;grant.finish_by_us=20000;
-    assert(ss_gpio_watch(10,edges,2,30000,&taken)==0);
+    /* The caller's own duration bounds the watch: 20 ms ends before the rise at 21 ms. */
+    ticks=0;
+    assert(ss_gpio_watch(10,edges,2,20000,&taken)==0);
     complete();
-    assert(ss_gpio_watch(10,edges,2,30000,&taken)==1&&taken==1);
-    grant.finish_by_us=0;
+    assert(ss_gpio_watch(10,edges,2,20000,&taken)==1&&taken==1);
     assert(ss_gpio_close(10)==0);
     complete();
     assert(ss_gpio_close(10)==1);
@@ -236,11 +239,12 @@ int main(void)
     assert(ss_pwm_capture(1,&result,700000)==0);
     complete();
     assert(ss_pwm_capture(1,&result,700000)==1&&result.status==2&&!result.cier&&ticks<rise_at);
-    ticks=0;grant.finish_by_us=20000;
-    assert(ss_pwm_capture(1,&result,700000)==0);
+    /* A capture whose own bound ends before the fall. */
+    ticks=0;
+    assert(ss_pwm_capture(1,&result,20000)==0);
     complete();
-    assert(ss_pwm_capture(1,&result,700000)==1&&result.status==1&&!result.cier&&ticks<fall_at);
+    assert(ss_pwm_capture(1,&result,20000)==1&&result.status==1&&!result.cier&&ticks<fall_at);
     assert(munmap(slots,header_bytes)==0);
-    puts("Header I/O: ten declared pins, 65,537 GPIO events, read-only application view, long watch and PWM capture, grant and timer limits passed");
+    puts("Header I/O: ten declared pins, 65,537 GPIO events, read-only application view, long watch and PWM capture, duration and timer limits passed");
     return 0;
 }

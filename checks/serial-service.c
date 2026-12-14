@@ -47,7 +47,12 @@ static void a733_platform_lock_leave(struct a733_platform_locks *l,enum a733_pla
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return (void *)1;}
 static void xTaskNotifyGive(TaskHandle_t t){(void)t;}
 static void vTaskSuspend(TaskHandle_t t){(void)t;abort();}
-static int os_session_admitted(void){return 1;}
+enum os_service { OS_SERVICE_SERIAL };
+static unsigned pins_held;
+static int serial_started;
+static int os_service_started(enum os_service s){(void)s;return serial_started;}
+static int os_service_open(enum os_service s){(void)s;serial_started=1;return 0;}
+static void os_service_ready(enum os_service s){(void)s;}
 static void os_application_wake_task(TaskHandle_t t){(void)t;}
 static void os_application_wake_task_from_isr(TaskHandle_t t,long *w){(void)t;*w=0;}
 static int os_application_wait_unless(uint64_t t,int (*p)(void)){(void)t;(void)p;return 1;}
@@ -96,7 +101,6 @@ uint64_t sunstone_deadline_now_us(void){return clock_us;}
 int sunstone_deadline_wait_until(uint64_t t){clock_us=t;return 1;}
 int sunstone_deadline_register(void){return 1;}
 int a733_counter_clock_now(void *c,uint64_t *t){assert(c==&providers.shared.counter);*t=clock_us;return 1;}
-const struct ss_grant *ss_grant(void){return (const struct ss_grant *)1;}
 void ss_fail(uint32_t s){(void)s;abort();}
 int gicv3_spi_mask(const struct gicv3_spi *g){assert(g->intid==36);return 1;}
 int gicv3_spi_masked(const struct gicv3_spi *g){(void)g;return mask_failure?-1:1;}
@@ -113,7 +117,7 @@ int a733_pin_fields_banked(unsigned bank,unsigned pin,struct a733_pin_fields *f)
 enum a733_pins_result a733_pins_acquire_banked(struct a733_pins *p,uint64_t o,const struct a733_pin_request_banked *r,
     size_t n,struct a733_pin_lease_banked *lease,uint64_t t)
 {(void)p;(void)t;assert(n==2&&r[0].pin==0&&r[1].pin==1&&r[0].desired.function==2);
- assert(!retained_pins&&retained_clock);retained_pins=1;++pin_acquires;lease->id=1;lease->owner=o;return A733_PINS_OK;}
+ assert(!retained_pins&&retained_clock);if(pins_held)return A733_PINS_CONFLICT;retained_pins=1;++pin_acquires;lease->id=1;lease->owner=o;return A733_PINS_OK;}
 enum a733_pins_result a733_pins_release_banked(struct a733_pins *p,struct a733_pin_lease_banked *l,unsigned q,uint64_t t)
 {(void)p;(void)t;assert(l->id==1&&q&&retained_pins);assert(!(*reg(0x02002e08)&0x10001));
  retained_pins=0;++pin_releases;return A733_PINS_OK;}
@@ -126,12 +130,13 @@ static void reset_case(unsigned taken)
  retained_clock=retained_pins=mask_failure=mode_failure=0;
  clock_acquires=clock_releases=pin_acquires=pin_releases=memory_acquires=memory_releases=0;
  offered_mask=pinned_mask=0;atomic_store(&quiesce_wanted,0);atomic_store(&quiesced,0);
- /* The board's routes: UART2 on PB0 and PB1, the other six ports with no header pins. taken: PB0 already held by an earlier
-  * owner, as a granted device's owner would hold it. */
+ /* The board's routes: UART2 on PB0 and PB1, the other six ports with no header pins. A header pin that another class
+  * also routes is still declared: the first open leases it. taken: PB0 held by another lease when UART2 opens. */
  struct a733_pin_handoff pins={0};
  if(taken)pins.authorized[A733_PIN_B]=1u;
- assert(os_serial_pins(&pins)&&offered_mask==0x1fcu&&pinned_mask==(taken?0u:0x4u));
- assert(pins.authorized[A733_PIN_B]==(taken?1u:3u));
+ pins_held=taken;
+ assert(os_serial_pins(&pins)&&offered_mask==0x1fcu&&pinned_mask==0x4u);
+ assert(pins.authorized[A733_PIN_B]==3u);
  assert(os_serial_start());
 }
 int main(void)
@@ -154,10 +159,13 @@ int main(void)
   assert(clock_acquires==1&&clock_releases==1&&memory_acquires==1&&memory_releases==1);
   assert(pin_acquires==(mode==SS_SERIAL_NORMAL)&&pin_releases==pin_acquires);
  }
- /* A port whose header pins a granted device holds opens in loopback only. */
+ /* A port whose header pins another lease holds fails its open at the pin manager's conflict, and gives back the clock
+  * and the memory it took. */
  reset_case(1);
- const struct ss_serial_format normal={1500000,SS_SERIAL_NORMAL,8,0,2,SERIAL_SERVICE_RX_BYTES,0};
- assert(ss_serial_open(2,&normal)==-1&&!memory_acquires&&!register_count);
+ {struct port *q=&ports[2];q->format=(struct ss_serial_format){1500000,SS_SERIAL_NORMAL,8,0,2,SERIAL_SERVICE_RX_BYTES,0};
+  assert(wire_format(q,&q->format,&q->wire));open_port(q,2);
+  assert(atomic_load(&q->phase)==CLOSED&&q->open_failed&&!retained_clock&&!retained_pins&&!memory_held);
+  assert(pin_acquires==0&&clock_releases==clock_acquires&&memory_releases==memory_acquires);}
  reset_case(0);struct port *p=&ports[2];p->format=(struct ss_serial_format){1500000,SS_SERIAL_LOOPBACK,8,0,2,SERIAL_SERVICE_RX_BYTES,0};
  assert(wire_format(p,&p->format,&p->wire));mode_failure=1;open_port(p,2);
  assert(atomic_load(&p->phase)==CLOSED&&p->open_failed&&!retained_clock&&!memory_held&&memory_releases==1);
