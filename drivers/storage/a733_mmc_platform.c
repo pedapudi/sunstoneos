@@ -609,7 +609,12 @@ static enum a733_mmc_platform_result registers(struct a733_mmc_platform *p)
         /* Whatever an earlier stage left: ENABLE gates the module clock, then puts the controller through its reset
          * from the bus state found here. The interrupt is disabled and its pending and active states cleared at the
          * distributor (GICD_ICENABLER, ICPENDR, ICACTIVER), so nothing left from before reaches the owner. */
-        ok=rd(p,p->module,&p->initial_module)&&rd(p,p->bus,&p->initial_bus)&&
+        /* A module clock left running is gated first, before the pins change under a clocked controller (which could
+         * put a partial command on the card's lines); the close then restores the gated identification setting. */
+        ok=rd(p,p->module,&p->initial_module)&&
+            (!(p->initial_module&BIT(31))||
+             (update(p,p->module,0x87001f1f,p->initial_module&0x87001f1f,29)&&rd(p,p->module,&p->initial_module)))&&
+            rd(p,p->bus,&p->initial_bus)&&
             wr(p,GIC+0x198,irq_bit(p))&&wr(p,GIC+0x298,irq_bit(p))&&wr(p,GIC+0x398,irq_bit(p));
         if(ok)p->stage=GIC_WAIT;
     } else if(p->stage==GIC_WAIT) {

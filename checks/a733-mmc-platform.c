@@ -185,10 +185,11 @@ int main(int argc,char **argv)
     assert(candidate.initialized&&!m.accesses&&atomic_load(&m.power.provider.busy));
     atomic_store(&m.power.provider.busy,0);
     candidate=(struct a733_mmc_platform){0};
+    /* SD0's pins are taken from whatever state is found: a route in another function is admitted, still with no access. */
     config.expected[0].function=2;
-    const unsigned pin_line=a733_mmc_platform_init_detail(&candidate,&config,&m.platform.ops,&m,
-        &m.power.clocks,&m.power.pins,&m.power.rails,&m.power.provider);
-    assert(pin_line&&!candidate.initialized&&!m.accesses);
+    assert(a733_mmc_platform_init_detail(&candidate,&config,&m.platform.ops,&m,
+        &m.power.clocks,&m.power.pins,&m.power.rails,&m.power.provider)==0);
+    assert(candidate.initialized&&!m.accesses);
     puts("MMC init uses immutable PMIC identity while the transaction lock is held");
     uint8_t buffer[512];struct sunxi_mmc_result result;struct sunxi_mmc_card card;
     for(unsigned k=SUNXI_MMC_SD;k<=SUNXI_MMC_EMMC;++k) {
