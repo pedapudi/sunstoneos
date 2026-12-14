@@ -348,11 +348,19 @@ static unsigned program(struct word *w,const struct ss_deinterlace_job *j)
     return n;
 }
 static int finished(void *unused){(void)unused;return (int)atomic_load_explicit(&di.seen,memory_order_acquire);}
-/* The bound on a run detects an engine that never finishes; it is not a performance limit. Manual 14.4 rates the
- * engine at 500 MHz for 1080p at 60 Hz with every function on, 4.02 module cycles a pixel; at 300 MHz a w x h picture
- * takes w*h*4.02/300 us. The factor 10 (memory contention, which the rate excludes) and the 1 ms (interrupt delivery
- * and scheduling) are chosen, not derived. The board's one WEAVE frame at 640x480 took 1.71 ms against 4.1 ms from the
- * rate; done.engine_us reports every run, so board runs can replace the bound with a measured one. */
+/* The bound on a run exists to detect an engine that never finishes (a lost interrupt, a hung engine): a run that
+ * outlives it resets the engine. Too short a bound fails runs that would have finished; too long a one only delays
+ * the report of a hang. It is not a performance limit.
+ * Derived: manual 14.4 rates the engine at 500 MHz for 1080p at 60 Hz with every function on, 500e6 / (1920 * 1080 *
+ * 60) = 4.02 module cycles a pixel, so at the programmed 300 MHz a w x h run is rated at w*h*4.02/300 us (4.1 ms at
+ * 640 x 480; 35 ms at 2048 x 1280). Measured: the board's one WEAVE run at 640 x 480 took 1.71 ms, 0.42 of the rated
+ * time, with the rest of the system idle.
+ * Not derived: how much slower the engine runs when other masters load the memory, which no source states and no run
+ * has measured. The factor 10 on the rated time is chosen to cover that. Confidence that no load this OS produces
+ * slows the engine tenfold: about 80%; what a GPU or NPU at full bandwidth does is unknown. The 1 ms added is
+ * chosen to cover the interrupt's delivery and the owner's wake, which matter only for small pictures (the rated time
+ * of 32 x 32 is 14 us). done.engine_us reports every run, so runs under load can replace the factor with a measured
+ * one. */
 static uint64_t run_bound_us(const struct ss_deinterlace_job *j)
 {return (uint64_t)j->width*j->height*402u/30000u*10u+1000u;}
 

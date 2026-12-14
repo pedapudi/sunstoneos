@@ -150,8 +150,11 @@ code writes. The host check compares them with the words that `drivers/deinterla
 MOTION keeps two motion-flag buffers, read and written in turn from run to run; they are taken at the first MOTION run
 and returned at the close.
 
-A run that outlives its bound (the manual's 4.02 cycles a pixel at 300 MHz, times a chosen 10, plus a chosen 1 ms)
-pulses the engine's own reset. If the engine then reads idle, its planes are unmapped and the next run may go ahead;
+A run that outlives its bound pulses the engine's own reset. The bound is the manual's rate (4.02 cycles a pixel,
+derived from its 500 MHz for 1080p60) at the programmed 300 MHz, times 10, plus 1 ms. The board's one WEAVE run took
+0.42 of the rated time. The factor 10 covers memory contention, which no source states and no run has measured, so it
+is a choice: about 80% confidence that no load this OS produces reaches it. The 1 ms covers the interrupt's delivery
+and the owner's wake. If the engine then reads idle, its planes are unmapped and the next run may go ahead;
 if it stays busy, its planes stay mapped and every run is refused until the close, which resets the block before it
 detaches the master.
 
