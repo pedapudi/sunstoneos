@@ -497,9 +497,9 @@ int main(void)
         if(mismatch==3)assert(!r.radio.guard_done); /* The earlier DCDC1 check refuses first. */
         if(mismatch==2)assert(!r.radio.guard_done);
     }
-    /* Failure after the power-on writes: PM1 low, then the SDC1 clocks, each read back, and only then the retention.
-     * BLDO5 stays on as programmed: a fault changes no rail. No response to CMD5, an error on CMD3 or CMD7, and a
-     * failing PM1 write after power-on. */
+    /* Failure after the power-on writes: PM1 low, then the SDC1 clocks, then BLDO5 off (the bring-up's off steps),
+     * each read back, and only then the retention. No response to CMD5, an error on CMD3 or CMD7, and a failing PM1
+     * write after power-on, which leaves BLDO5 on: it goes off only once PM1 reads low. */
     for(unsigned failure=0;failure<4;++failure) {
         radio_setup();r.power.pmic[0x21]&=(uint8_t)~4u;r.power.pmic[0x2e]=0x3a;
         *pmic_model_word(&r.power,0x02000048)=1u<<12;*pmic_model_word(&r.power,0x07025348)=3u<<2;
@@ -514,19 +514,21 @@ int main(void)
         }
         assert(status==A733_RADIO_RETAINED&&aborted_first&&r.radio.abort_done&&r.radio.fault);
         assert(!(*pmic_model_word(&r.power,0x07025040)&2));                       /* PM1 low. */
-        assert((r.power.pmic[0x21]&4)&&r.power.pmic[0x2e]==0x2d);                  /* BLDO5 on, as programmed. */
-        assert(pmic_log_count==2);                                                 /* No PMIC write after power-on. */
+        if(failure!=3) {                                                           /* BLDO5 off after PM1 low, */
+            assert(!(r.power.pmic[0x21]&4)&&r.power.pmic[0x2e]==0x2d&&pmic_log_count==3);
+            assert(pmic_log[2].reg==0x21&&pmic_log[2].value==0xfb&&!pmic_log[2].pm1);
+        } else assert((r.power.pmic[0x21]&4)&&pmic_log_count==2);                 /* on while PM1 did not go low. */
         assert(!(*pmic_model_word(&r.power,0x02002d10)&(1u<<31)));                /* SDC1 module gate off, */
         assert(!(*pmic_model_word(&r.power,0x02002d1c)&0x10001));                 /* bus gate off, reset asserted. */
         assert(r.radio.contained==A733_RADIO_CONTAINED&&r.radio.fault_order==1&&!r.power.register_held);
-        if(failure!=3)assert((r.radio.abort_flags&16u)&&(r.radio.abort_flags&6u)==6u); /* Every readback matched. */
-        else assert(!(r.radio.abort_flags&16u)&&(r.radio.abort_flags&4u));       /* PM1 failed; SDC1 still reset. */
+        if(failure!=3)assert((r.radio.abort_flags&16u)&&(r.radio.abort_flags&14u)==14u); /* Every readback matched. */
+        else assert(!(r.radio.abort_flags&16u)&&(r.radio.abort_flags&4u)&&!(r.radio.abort_flags&8u)); /* PM1 failed; SDC1 still reset. */
         assert(!r.first_host_at||failure!=3);
         emit_result("failure-shutdown",&r.radio,0);
     }
     /* The session fails after READY, or during transport setup (the platform is READY in both): an outside retain
-     * starts the failure shutdown, later retains never cut it short, and the polls complete it with PM1 low and
-     * SDC1 reset and gated, BLDO5 left on. The platform records no failure line of its own for it. A step that hangs past the deadline ends
+     * starts the failure shutdown, later retains never cut it short, and the polls complete it with PM1 low,
+     * SDC1 reset and gated and BLDO5 off. The platform records no failure line of its own for it. A step that hangs past the deadline ends
      * in the ordinary retention with the shutdown unfinished. */
     for(unsigned hang=0;hang<2;++hang) {
         radio_setup();r.power.pmic[0x21]&=(uint8_t)~4u;r.power.pmic[0x2e]=0x3a;
@@ -559,7 +561,7 @@ int main(void)
         }
         assert(status==A733_RADIO_RETAINED&&r.radio.abort_done&&r.radio.fault&&(r.radio.abort_flags&16u));
         assert(!(*pmic_model_word(&r.power,0x07025040)&2));            /* PM1 low. */
-        assert((r.power.pmic[0x21]&4)&&r.power.pmic[0x2e]==0x2d);       /* BLDO5 on, as programmed. */
+        assert(!(r.power.pmic[0x21]&4)&&r.power.pmic[0x2e]==0x2d);      /* BLDO5 off, its selector as programmed. */
         assert(!(*pmic_model_word(&r.power,0x02002d1c)&0x10001)&&r.radio.contained==A733_RADIO_CONTAINED);
         assert(!r.radio.fail_line&&!r.radio.refused);
         /* A completed failure shutdown leaves the module off: the failure is clean, nothing is retained, and the
@@ -570,7 +572,8 @@ int main(void)
     }
     /* The radio as a knock-on (composition item 2): another owner took an earlier fault number, so the radio's own
      * number is the later one, which its note carries for the image to order; the radio still ends contained, with SDC1
-     * reset and gated, PM1 low and every rail as programmed. */
+     * reset and gated and PM1 low. Its shutdown is cut off by the deadline here, before the BLDO5 step, so every rail
+     * stays as programmed. */
     {
         radio_setup();r.power.pmic[0x21]&=(uint8_t)~4u;r.power.pmic[0x2e]=0x3a;
         *pmic_model_word(&r.power,0x02000048)=3u<<12;*pmic_model_word(&r.power,0x07025348)=3u<<2;

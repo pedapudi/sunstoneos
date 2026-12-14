@@ -46,9 +46,9 @@ enum a733_radio_platform_stage {
     /* Shutdown, in order: PM1 low, controller quiesce, module and bus clocks off, BLDO5 off, DOWN. */
     RSTAGE_SHUTDOWN_PM1, RSTAGE_SHUTDOWN_CONTROLLER, RSTAGE_SHUTDOWN_CONTROLLER_WAIT, RSTAGE_SHUTDOWN_CLOCKS,
     RSTAGE_SHUTDOWN_POWER, RSTAGE_SHUTDOWN_POWER_WAIT, RSTAGE_DOWN,
-    /* Failure shutdown: after the power-on writes, a failure first drives PM1 low and stops the SDC1 clocks, each
-     * read back where the hardware still answers, and only then retains. BLDO5 stays as programmed: a fault changes no
-     * rail. ABORT_POWER and ABORT_POWER_WAIT are no longer entered; kept so the stage numbers in recorded runs decode. */
+    /* Failure shutdown: after the power-on writes, a failure drives PM1 low, stops the SDC1 clocks and, once PM1 reads
+     * low, turns BLDO5 off (the radio's rail alone), each read back where the hardware still answers, and only then
+     * retains. */
     RSTAGE_ABORT_PM1, RSTAGE_ABORT_CLOCKS, RSTAGE_ABORT_POWER, RSTAGE_ABORT_POWER_WAIT
 };
 enum a733_radio_platform_result { A733_RADIO_PENDING, A733_RADIO_BUSY,
@@ -168,7 +168,7 @@ struct a733_radio_platform {
     uint8_t reference[512],probe_data[512],cccr_reference[4],cccr_probe[4];
     /* already_on: the first-run guard found BLDO5 on at 1.8V with PG at 1.8V (a reset left it on), so the two
      * power-on writes are skipped. aborting/abort_done/abort_flags: the failure shutdown (bit0 ran, bit1 PM1 low,
-     * bit2 clocks off, bit3 no longer set (was BLDO5 off); all of bits 1 and 2 that applied read back matched sets
+     * bit2 clocks off, bit3 BLDO5 off and its request reaped; all of bits 1 to 3 that applied read back matched sets
      * bit4). The fault's containment (contained, below) sets bits 1 and 2 too when it takes those steps. */
     unsigned already_on,aborting,abort_done,abort_flags,abort_from;
     /* Where the first failure was decided: the source line of the fail call and the stage then. Zero while healthy. */
@@ -209,8 +209,8 @@ int a733_radio_platform_event_prepare(struct a733_radio_platform *,uint64_t *unt
  * no failure, and returns 0 when it cannot read now. */
 int a733_radio_platform_sdio_irq_view(struct a733_radio_platform *,uint32_t *raw,uint32_t *mask);
 /* The failure left the module off, so no reset is needed to release anything: the first-run guard refused before
- * any write, or the failure shutdown finished with every readback matched (PM1 low, clocks off; BLDO5 is left as
- * programmed, and the next bring-up's first-run guard finds it on and skips the power-on writes). Such a
+ * any write, or the failure shutdown finished with every readback matched (PM1 low, clocks off, BLDO5 off; the next
+ * bring-up powers the module on again from off). Such a
  * failure keeps the board alive: it leaves the register lock and the leases as they are, sets no failure bit, and the
  * session ends with a normal return and its record. A watchdog reset loses DRAM, and with it the record. */
 static inline int a733_radio_platform_clean(const struct a733_radio_platform *p)

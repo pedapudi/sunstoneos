@@ -112,8 +112,9 @@ static enum a733_radio_platform_result fail_at(struct a733_radio_platform *p,uns
     if(p->held){SS_STACK_LOAD(a733_radio_platform_ops.retain, p->ops.retain)(p->cookie);p->held=0;}
     if(!p->contained)p->contained=contain(p);
     /* The module is held off and SDC1 reset: the radio gives back its own clock claims (a733_clock_retain_token
-     * releases only this token's), and keeps its rail lease marked retained so that BLDO5 stays as programmed. Other
-     * holders of the shared clock registry and rail ledger are unaffected. */
+     * releases only this token's), and keeps its rail lease marked retained so that no other client programs BLDO5
+     * (off when the failure shutdown turned it off). Other holders of the shared clock registry and rail ledger are
+     * unaffected. */
     if(p->clock.id&&!p->retained) {
         enum a733_clock_result r=a733_clock_retain_token(p->clocks,&p->clock);
         if(r!=A733_CLOCK_BUSY)p->retained=1;
@@ -969,12 +970,15 @@ static enum a733_radio_platform_result stop_poll(struct a733_radio_platform *p)
     }
     p->stop_from=p->stage;p->stop_phase=3;p->stage=RSTAGE_SHUTDOWN_PM1;return A733_RADIO_PENDING;
 }
-/* The failure shutdown. Every step is best effort and read back where the hardware answers; a step that
- * cannot be done sets no success bit and the next still runs: PM1 low first (the module off), then the
- * SDC1 clocks. BLDO5 stays as programmed: a fault changes no rail. Afterwards the platform retains as it
- * always did. The caller's finish() releases the register lock. */
+/* The failure shutdown, in the order of the bring-up's off steps (shutdown_poll): PM1 low first (the module held in
+ * reset), then the SDC1 clocks, then BLDO5 off, so the module ends unpowered and in reset. BLDO5 is the radio's
+ * alone (its lease is exclusive), so turning it off touches no other client. It goes off only once PM1 reads low: the
+ * bring-up raises PM1 only after BLDO5 is on, and a PM1 still high would drive the unpowered module's input. Every step
+ * is best effort and read back where the hardware answers; a step that cannot be done sets no success bit and the next
+ * still runs. Afterwards the platform retains as it always did. The caller's finish() releases the register lock. */
 #define ABORT_PM1_LOW 2u
 #define ABORT_CLOCKS_OFF 4u
+#define ABORT_BLDO5_OFF 8u
 #define ABORT_MATCHED 16u
 static enum a733_radio_platform_result abort_end(struct a733_radio_platform *p,unsigned wanted)
 {
@@ -984,7 +988,7 @@ static enum a733_radio_platform_result abort_end(struct a733_radio_platform *p,u
 }
 static enum a733_radio_platform_result abort_poll(struct a733_radio_platform *p)
 {
-    unsigned wanted=ABORT_PM1_LOW|(p->abort_from>=RSTAGE_BUS_GATE?ABORT_CLOCKS_OFF:0u);
+    unsigned wanted=ABORT_PM1_LOW|ABORT_BLDO5_OFF|(p->abort_from>=RSTAGE_BUS_GATE?ABORT_CLOCKS_OFF:0u);
     if(p->stage==RSTAGE_ABORT_PM1) {
         enum a733_pins_result r=a733_pins_write_outputs(p->pins,&p->pin_lease,A733_PIN_M,2,0,p->deadline);
         if(r==A733_PINS_BUSY&&timely(p))return A733_RADIO_BUSY;
@@ -1010,6 +1014,24 @@ static enum a733_radio_platform_result abort_poll(struct a733_radio_platform *p)
                 }
             }
         }
+        if(!(p->abort_flags&ABORT_PM1_LOW))return abort_end(p,wanted);
+        p->stage=RSTAGE_ABORT_POWER;return A733_RADIO_PENDING;
+    }
+    if(p->stage==RSTAGE_ABORT_POWER) {
+        enum a733_pmic_status r=a733_pmic_submit_power_off(p->pmic,p->config.owner,&p->rail,A733_RAIL_BLDO5,
+            RADIO_IO_CODE,p->deadline,&p->pmic_request);
+        if(r==A733_PMIC_BUSY&&timely(p))return A733_RADIO_BUSY;
+        if(r!=A733_PMIC_PENDING||!p->pmic_request.id)return abort_end(p,wanted);
+        p->stage=RSTAGE_ABORT_POWER_WAIT;return A733_RADIO_PENDING;
+    }
+    struct a733_pmic_snapshot off;
+    enum a733_pmic_status r=a733_pmic_result(p->pmic,&p->pmic_request,&off);
+    if((r==A733_PMIC_PENDING||r==A733_PMIC_BUSY)&&timely(p))return A733_RADIO_PENDING;
+    if(r==A733_PMIC_COMPLETE&&off.rail==A733_RAIL_BLDO5&&!off.page_before&&!off.page_after&&off.chip==3&&
+       !off.revision&&!off.enabled&&(off.selector&31u)==RADIO_IO_CODE) {
+        r=a733_pmic_reap(p->pmic,&p->pmic_request);
+        if(r==A733_PMIC_BUSY&&timely(p))return A733_RADIO_PENDING;
+        if(r==A733_PMIC_COMPLETE){p->pmic_request=(struct a733_pmic_request){0};p->abort_flags|=ABORT_BLDO5_OFF;}
     }
     return abort_end(p,wanted);
 }
