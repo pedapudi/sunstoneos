@@ -56,8 +56,8 @@ def build(args,out):
         inputs.update(Path(p) for p in shlex.split(dep.read_text().replace('\\\n',' ').split(':',1)[1]))
     inputs.update([Path(__file__),ROOT/'checks/a733-smp-cached.py',ROOT/'CMakeLists.txt',
         ROOT/'cmake/aarch64-clang.cmake',b/'compile_commands.json',b/'npu-supervised/a733-npu-convolution-supervised/identity-inputs.txt'])
-    inputs.update(ROOT/p for p in ('checks/npu-supervised-host.py','apps/npu-convolution/prepare-supervised.py',
-        'apps/npu-convolution/observe.py','apps/npu-convolution/artifacts.py','tools/check-a733-npu-supervised.py',
+    inputs.update(ROOT/p for p in ('apps/npu-convolution/prepare-supervised.py',
+        'apps/npu-convolution/observe.py','apps/npu-convolution/artifacts.py',
         'tools/check-a733-smp-supervised.py','tools/check-a733-smp.py','tools/check-a733-smp-observe.py',
         'tools/usb-access.py'))
     import capstone, unicorn, elftools

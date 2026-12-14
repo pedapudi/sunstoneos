@@ -39,7 +39,7 @@ MONITOR_TIMEOUT = 1200
 TERMINAL_MARGIN = 60
 QUEUE_TIMEOUT_LIMIT = 3600
 # The churn guard admits one re-enumeration within its 600 s window plus 15 s
-# spacing (usb_guard.reenumeration in run_session).
+# spacing (tools/usb_guard.py reenumeration).
 GUARD_WAIT = 615
 # The supervised runners move every byte through this module's FEL requests.
 SUPERVISED_TRANSPORT = 'tools/check-a733-smp.py'
@@ -88,12 +88,12 @@ TERMINAL_PROCEDURE = [
     'Save the per-job interrupt_completions, fallback_completions and client_wakeups from the runner\'s '
     'result record with the evidence; they are measurements, not pass conditions.',
     'Keep the port lock and confirm whole-board power removal before any other test; this test ends the '
-    'board session.']
+    'power cycle.']
 TERMINAL_STOP = ('Stop after the first failure. The runner keeps the A733 port lock after every outcome until '
-                 'whole-board power removal is confirmed, so no other test runs in this board session.')
+                 'whole-board power removal is confirmed, so no other test runs in this power cycle.')
 TERMINAL_COUNTS = (' The record also reports, per job, interrupt_completions, fallback_completions and '
                    'client_wakeups. These counts are measurements, not pass conditions; zero fallback '
-                   'completions over the session is the evidence that removes the tick wait.')
+                   'completions over the run is the evidence that removes the tick wait.')
 TRANSPORT_SOURCES = ['tools/check-a733-smp-supervised.py', SUPERVISED_TRANSPORT]
 
 SINGLE_CORE_SOURCES = ['tools/prepare-board-bundles.py', READER, *HOST_TOOLS]
@@ -516,15 +516,6 @@ ROWS = [
              [word(SRAM_ROUTING, condition=NPU_SRAM_RESET, note='SYSCTRL shared SRAM routing, bit 1')],
              'Every word is read, the domain-4 words only after R_CCU 0x1ac bit 0 reads 1, the SYSCTRL word only '
              'after CCU +0xb04 bit 19 reads 1, and the 128 scratch bytes are restored and equal.'),
-    {'name': 'npu-single-core', 'class': 'terminal', 'position': 10, 'admission': None,
-     'transport': SUPERVISED_TRANSPORT,
-     'component': 'NPU single-core image with native USB takeover',
-     'module': 'apps/npu-convolution/prepare-supervised.py', 'runner': 'tools/check-a733-npu-supervised.py',
-     'sources': ['apps/npu-convolution/prepare-supervised.py', 'tools/check-a733-npu-supervised.py',
-                 'drivers/npu/npu_service.c', 'tools/prepare-board-bundles.py', *TRANSPORT_SOURCES],
-     'expected_result': 'Startup reaches READY and the outputs match the SDK simulator.' + TERMINAL_COUNTS,
-     'needs': 'tools/check-a733-npu-supervised.py must declare and report COMPLETION_COUNTS, and the NPU owner must '
-              'name admission values and record domain 1 and NSI state with the outputs.'},
     # The returning GPU images of port 3-1, in their run order.
     gpu_row('gpu-provider-ready', 11, 'GPU provider readiness before any GPU power request', 'provider-ready',
             'COMPLETE GPU provider readiness: supplies verified, parked, no GPU power request',
@@ -722,7 +713,7 @@ ROWS = [
             'start of drivers/gpu/pvr_gpu_start.c without SOFT_RESET2, every 64-bit register as two 32-bit '
             'accesses (low word written first, high word read first), and a wait of at most 1 s for the 32-bit '
             'started word; then reads of SOFT_RESET and the MIPS wrapper registers. The start begins only while '
-            'its 1 s bound and a 100 ms report fit before the 1.5 s session deadline, which keeps 500 ms before '
+            'its 1 s bound and a 100 ms report fit before the image\'s 1.5 s deadline, which keeps 500 ms before '
             'the monitor\'s 2 s recovery. Before each access the image writes the access number into the progress '
             'record and prints a GPU FWS reading or writing line. It runs after the cold DDR start and the '
             'provider-readiness row, in a lifetime of its own, and is the last step of that lifetime.',
@@ -1112,15 +1103,6 @@ ROWS = [
                        'abort and no expired DMA0 deadline. Such a record retains the board: no further upload of '
                        'any kind, including rank 8 and the Terminal rows, until the user reviews the record, and '
                        'after a DMA0 expiry not until a FEL read also shows DMA0 quiet.'},
-    {'name': 'accelerator-arbiter', 'class': 'terminal', 'admission': None,
-     'transport': SUPERVISED_TRANSPORT,
-     'component': 'GPU and NPU jobs under the memory and power arbiter',
-     'module': 'apps/accelerators/prepare.py', 'runner': 'tools/check-a733-accelerators-supervised.py',
-     'sources': ['apps/accelerators/prepare.py', 'tools/check-a733-accelerators-supervised.py',
-                 'apps/npu-convolution/prepare-supervised.py', 'drivers/npu/npu_service.c',
-                 'drivers/gpu/pvr_gpu_service.c', 'tools/prepare-board-bundles.py', *TRANSPORT_SOURCES],
-     'expected_result': 'The GPU and NPU jobs complete under the arbiter and each output matches its host '
-                        'reference.' + TERMINAL_COUNTS},
     {'name': 'gpu-npu-hang-reset', 'class': 'excluded',
      'reason': 'An intentional GPU or NPU hang needs physical recovery.'},
     {'name': 'voltage-clock-changes', 'class': 'excluded',
@@ -1376,7 +1358,7 @@ def outcome_paths(row, bundle):
     lines = ['## Outcome of each path', '', '| Path | Record | Ends in |', '| --- | --- | --- |']
     if row.get('passes', True):
         lines.append(f'| Pass | Status 0 and `{row["expect"]}` | Warm return: `PASS: kernel check, FEL recovery, '
-                     'automatic USB access.`; the session is a `--warm-return` link |')
+                     'automatic USB access.`; the run is a `--warm-return` link |')
     if row['controlled']:
         for o in json.loads((bundle / 'controlled.json').read_text())['outcomes']:
             lines.append(f'| Controlled `{o["name"]}` | Status {o["status"]}, matched as the section "Controlled outcomes" '
@@ -1604,7 +1586,7 @@ def step(run_dir):
 
 def check_externals(run_dir):
     """Each external entry's runbook, read from the run directory, writes record directories under its own stem,
-    names its run directory, and refers to no other record of the session directory than the DDR record, the
+    names its run directory, and refers to no other record of the evidence directory than the DDR record, the
     chain and the runs of earlier entries."""
     lifetime = json.loads((run_dir / 'request.json').read_text()).get('lifetime')
     require(lifetime, f'{run_dir} was prepared without a lifetime.')
