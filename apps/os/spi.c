@@ -114,11 +114,16 @@ static int stop(struct port *p)
     return ok;
 }
 /* The engine's soft reset and FIFO reset raise no interrupt and clear themselves within a few module clocks, so begin
- * steps the engine with microsecond sleeps until it is ready. The bound, 64 module clocks plus 10 us, is not derived
- * from a documented reset time (the manual gives none); a controller that never leaves reset shows as F_BEGIN. */
+ * steps the engine with microsecond sleeps until it is ready. The engine faults any register access after the bound, so
+ * the bound covers the owner's wakes as well as the resets. Each reset is taken to clear within 64 module clocks (an
+ * assumption: the manual gives no time). The owner sees each one clear at its next wake. On core 0 that wake can wait up
+ * to one scheduler tick behind an equal-priority owner (time slicing), so the bound is two resets and two ticks. A
+ * higher-priority owner running longer than a tick at that moment would also end it; that is not bounded here, and it
+ * shows as F_BEGIN, the same as a controller that never leaves reset. The board showed the earlier bound, 64 module
+ * clocks plus 10 us, to be too short at 24 MHz (12 us), where the owner's first wake came after it. */
 static int bring_up(struct port *p,const struct a733_spi_format *format)
 {
-    const uint64_t until=os_owner_now_us()+64u*p->plan.divisor/24u+10u;
+    const uint64_t until=os_owner_now_us()+2u*64u*p->plan.divisor/24u+2u*(1000000u/configTICK_RATE_HZ);
     SS_STACK_TABLE(a733_spi_ops.read32,engine_ops,read32);
     SS_STACK_TABLE(a733_spi_ops.write32,engine_ops,write32);
     SS_STACK_TABLE(a733_spi_ops.read8,engine_ops,read8);

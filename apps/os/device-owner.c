@@ -311,6 +311,12 @@ int os_owner_domain_on(struct os_owner_domain *d,unsigned pck_client,uint32_t *d
     (void)os_owner_wait(SS_STACK_BIND(os_owner.ready,row_answered),&d->row,
         a733_power_row_deadline(&providers.domains,os_owner_now_us(),OS_NO_DEADLINE_US));
     const enum a733_power_row_state s=a733_power_domain_state(&d->row);
-    if(s!=A733_POWER_ROW_ON){*detail=5u<<24|s;return 0;}
+    /* The words the power service's admission reads: the domain's PCK policy and status (bits 3:0 must agree at 0 or
+     * 8), the PPU clock gate (R_CCU 0x1ac bit 0) and the authority word's domain-fault and transfer bits. */
+    if(s!=A733_POWER_ROW_ON){
+        const uintptr_t pck=A733_POWER_PCK_DOMAIN(d->row.domain);
+        *detail=5u<<24|(os_owner_rd(pck+8)&255u)<<16|(os_owner_rd(pck)&255u)<<8|(os_owner_rd(UINT32_C(0x070101ac))&1u)<<3|s;
+        return 0;
+    }
     return 1;
 }

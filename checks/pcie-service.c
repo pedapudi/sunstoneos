@@ -355,7 +355,8 @@ void os_owner_wr(uintptr_t a,uint32_t v)
         if(table_index<a733_pcie_phy_sequence_count){
             assert(a==a733_pcie_phy_sequence[table_index].address&&a733_pcie_phy_sequence[table_index].width==4);
             assert(pipe==1);
-            if(++table_index==a733_pcie_phy_sequence_count&&!lock_fails)lock_at=now_us+30;
+            /* The lock as the board measured it (0.3 to 0.75 ms; apps/os/pcie.c). */
+            if(++table_index==a733_pcie_phy_sequence_count&&!lock_fails)lock_at=now_us+600;
         }else{
             assert(lock_at&&now_us>=lock_at);
             assert(a==a733_pcie_phy_finish[table_index-a733_pcie_phy_sequence_count].address);
@@ -504,7 +505,7 @@ static void assert_up(const struct ss_pcie_info *i)
     assert(i->attached==1&&i->vendor==0x144d&&i->device==0xa808&&i->class_revision==0x01080200u&&i->header_type==0);
     assert(i->speed==3&&i->width==1&&i->target_speed==3&&!i->fault);
     /* The waits check at doubling intervals: each ends within twice the time its condition took (plus the first step). */
-    assert(i->link_up_us>=40000&&i->link_up_us<=80100&&i->pll_lock_us>=30&&i->pll_lock_us<=160);
+    assert(i->link_up_us>=40000&&i->link_up_us<=80100&&i->pll_lock_us>=600&&i->pll_lock_us<=1300);
     /* The root port: bus 1 below it, memory and bus mastering, a PCI bridge, one lane, the memory window. */
     assert((dbi[0x18/4]&0xffffff)==0x010100&&(dbi[1]&0xffff)==0x0106&&(dbi[2]>>16)==0x0604);
     assert((dbi[0x710/4]&0x3f0000)==0x10000&&(dbi[0x80c/4]&0x1ff00)==0x100&&(dbi[0x7c/4]&15)==3&&(dbi[0xa0/4]&15)==3);

@@ -111,6 +111,7 @@ struct os_owner_domain {
  * owner_id; the owner answers it by notifying the device owner's task. 1 registered. */
 int os_owner_domain_register(struct os_owner_domain *, const struct os_owner *, unsigned domain, uint64_t owner_id);
 /* Owner task: the domain ON. 1 ON; 0 refused or failed, with *detail the stage (1 rail, 2 PCK lease, 3 supply, 4 row
- * request, 5 row answer) << 24 | that stage's result. */
+ * request, 5 row answer) << 24 | that stage's result; for a row answer, bits 2:0 the row state, bit 3 the PPU clock gate,
+ * bits 15:8 and 23:16 the low bytes of the domain's PCK policy and status words. */
 int os_owner_domain_on(struct os_owner_domain *, unsigned pck_client, uint32_t *detail);
 #endif

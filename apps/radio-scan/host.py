@@ -10,7 +10,7 @@ INPUT_BYTES = 0
 
 
 def inputs():
-    return []
+    return {}
 
 
 def decode(payload):

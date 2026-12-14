@@ -32,10 +32,10 @@ void fan_pwm_main(void)
     report.magic=UINT64_C(0x354d57505f4e4146);
     report.open=CALL(ss_pwm_open(SS_PWM_FAN,&half));
     if(report.open==1){
-        (void)ss_pwm_info(SS_PWM_FAN,&report.half);
+        (void)CALL(ss_pwm_info(SS_PWM_FAN,&report.half));
         hold();ss_progress();
         report.set=CALL(ss_pwm_set(SS_PWM_FAN,25000,25000));
-        (void)ss_pwm_info(SS_PWM_FAN,&report.full);
+        (void)CALL(ss_pwm_info(SS_PWM_FAN,&report.full));
         hold();ss_progress();
         report.close=CALL(ss_pwm_close(SS_PWM_FAN));
     }

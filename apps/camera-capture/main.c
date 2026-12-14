@@ -81,8 +81,7 @@ void camera_capture_main(void)
     }
     (void)ss_csi_camera_info(&report.info);
     report.close_status=ss_csi_camera_close();
-    int ok=report.open_status==1&&report.start_status==1&&report.stop_status==1&&report.close_status==1;
-    for(unsigned i=0;i<FRAMES;++i)ok=ok&&report.frame[i].status==1&&report.frame[i].release_status==1;
-    if(!ok)ss_fail_value(0xca01,report.info.fault|report.info.fault_detail<<8);
+    /* The report, also when a call failed: its statuses and the service's record say which step failed and why, where a
+     * failure value holds 32 bits and the board loses it when the failure ends the boot. */
     ss_finish(&report,sizeof(report));
 }

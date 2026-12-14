@@ -15,7 +15,7 @@ SOURCES = ('none', 'dhcp', 'declared')
 
 
 def inputs():
-    return []
+    return {}
 
 
 def decode(payload):
