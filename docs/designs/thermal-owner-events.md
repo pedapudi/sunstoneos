@@ -15,7 +15,8 @@ The steady path has these deadlines:
   a report phase between sensor deadlines, so a report can require its own wake.
 - Published temperature freshness expires one microsecond after its inclusive
   one-second limit.
-- The session ends 10 ms before its declared deadline.
+- Once the OS stops, the stop's bound ends a read sooner (`deadline()` in
+  `apps/os/thermal.c`).
 
 THS interrupt 71 masks its source and gives the owner's notification. The owner
 collects sensor and alarm status, acknowledges observed bits and rearms the

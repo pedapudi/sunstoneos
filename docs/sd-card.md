@@ -356,24 +356,20 @@ window of at least 12 taps and retunes at 150 MHz after a narrow 200 MHz window.
 
 **Building an image.** Configure with the cross toolchain and the dependency directories (see `checks/image_dependencies.py`, which prints them), then `-DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=storage-write-test` and the scheduler options of `docs/os-image-history.md`, and build the target `sunstone-a733-os-storage-write-test`. The image is `sunstone-a733-os-storage-write-test.elf`.
 
-**The file API on the board.** `apps/storage-fs-test` exercises the SDK file API. `checks/storage-fs-qualify.py` runs the same qualification code on a host card model and checks durability across power cuts. Build with `-DSUNSTONE_APPLICATION=storage-fs-test`, and use the inputs and descriptor of the worked example below. Mode 1 runs the functional and throughput tests. Mode 2 writes until a power cut, and mode 3 checks recovery. Mode 4 checks concurrent open files and long paths. Mode 5 measures writes paced at 8 MB/s, including 1,003-byte records that vary the destination alignment, and verifies those records with 1,000,003-byte reads. `apps/storage-fs-test/host.py` decodes the 2,048-byte result. The application registers its write buffer from `ss_memory_acquire` after the SD owner checks the mapping in `hw_set_write_region`.
+**The file API on the board.** `apps/storage-fs-test` exercises the SDK file API. `checks/storage-fs-qualify.py` runs the same qualification code on a host card model and checks durability across power cuts. Build with `-DSUNSTONE_APPLICATION=storage-fs-test`. The input's name selects the mode: `/input/functional` (1), `/input/cut-write` (2), `/input/cut-check` (3), `/input/limits` (4) or `/input/paced` (5) (`apps/storage-fs-test/main.c`). Mode 1 runs the functional and throughput tests. Mode 2 writes until a power cut, and mode 3 checks recovery. Mode 4 checks concurrent open files and long paths. Mode 5 measures writes paced at 8 MB/s, including 1,003-byte records that vary the destination alignment, and verifies those records with 1,000,003-byte reads. `apps/storage-fs-test/host.py` decodes the 2,048-byte result. The application registers its write buffer from `ss_memory_acquire` after the SD owner checks the mapping in `hw_set_write_region`.
 
 **A board test on the scratch card (port 3-3), worked.** The example reformats the card and writes the 512 MiB test file.
 
 1. *Prediction first.* Write what the run should show, with the record's `reference` and hypothesis: for the format, `status 0`, `written_bytes 15,286,272`, SDR104 at 150 MHz, no restart and no fault.
-2. *Inputs.* The bounds blob for the scratch card, the mode input and the descriptor:
+2. *Inputs.* The mode input, which the application reads as `/input/mode` on the bench volume. The run carries no bounds input: the SD0 owner builds the write fence from the card's own partition table, and the runner names the card from the port's scratch-card listing (`tools/storage_bounds.py:admit_os`).
 
    ```python
-   import hashlib, json, sys
-   sys.path[:0] = ['tools', 'apps/storage-write-test']
-   import storage_bounds, host
-   CID, PARTITION = '2750485344333247120000029d014c47', [2048, 61065216]
-   open('blob.bin', 'wb').write(storage_bounds.encode_scratch(tuple(PARTITION), CID))
+   import sys
+   sys.path[:0] = ['apps/storage-write-test']
+   import host
    open('mode9.bin', 'wb').write(host.mode_input(9))            # 9 format, 0 create the file, 3 verify it
-   image_sha = hashlib.sha256(open('image.elf', 'rb').read()).hexdigest()
-   json.dump({'image_sha256': image_sha, 'storage_scratch': {'card_cid': CID, 'partition': PARTITION}}, open('image.board.json', 'w'))
    ```
-3. *Pre-flight.* `tools/board.py check --kind cpu-return --port 3-3 --storage-write --input blob.bin --input mode9.bin --descriptor image.board.json --state STATE --evidence DIR image.elf` runs the runner's own admission on the host.
+3. *Pre-flight.* `tools/board.py check --kind cpu-return --port 3-3 --storage-write --input mode=mode9.bin --state STATE --evidence DIR image.elf` runs the runner's own admission on the host.
 4. *Submit.* The same arguments with `submit --worker NAME --no-wait --reference DOC#ANCHOR --hypothesis "…"`. The hypothesis states the predicted result, such as the mode record's fields and the file's size; the runner compares nothing with it, and the decode in step 5 gives the result that the coordinator reviews against it. The submission needs the coordinator's approval for the card (`scratch-cards.json` and `storage-card-<cid>.json` in the coordinator's directory) and for the image's new hypothesis text.
 5. *Decode.* `python3 -c` with `host.decode(open('run/output.bin', 'rb').read()[:512])` from `apps/storage-write-test/host.py`, then `host.failures(...)`; a watchdog reset has no report, so read the failure note from `run/result.json` (`first_failure.value` and `aux`) with the tables of section 8.
 6. *Record.* `tools/evidence.py add ENTRY --subsystem storage --verdict … --prediction … --conclusion … --measure …`, then `tools/evidence.py validate` and `sync --check`.

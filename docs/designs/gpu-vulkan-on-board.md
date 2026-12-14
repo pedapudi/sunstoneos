@@ -65,7 +65,7 @@ The SDK manifest records these section totals. The ELF program headers give
 the loader separate executable, read-only and writable application segments.
 [Application memory layout](application-memory-layout.md)
 
-The winsys exposes one session-granted BXM-4-64 GPU. It creates a GPU
+The winsys exposes one BXM-4-64 GPU. It creates a GPU
 address space per logical device, populates the heaps and submits the
 geometry, partial and final fragment stages with retained binary fences.
 Parameter-manager list entries live in private kernel-backed buffers. The
@@ -80,7 +80,7 @@ The pinned driver treats this BVNC as experimental. The fixtures set Mesa's
 `PVR_I_WANT_A_BROKEN_VULKAN_DRIVER` option before opening the instance
 (`imagination/vulkan/pvr_physical_device.c:1252-1261`).
 
-The cube waits for the A76 clock grant and times `vkCreateGraphicsPipelines`
+The cube waits until the CPU clock is ready (`ss_clock_ready()`) and not throttled, then times `vkCreateGraphicsPipelines`
 with an empty pipeline cache. It alternates HWRT data and waits on each
 frame's fence before comparing all BGRA pixels to llvmpipe. The decoder
 distinguishes discrepancies near edges from discrepancies in the interior.
@@ -173,7 +173,7 @@ into a cycle breakdown. [Source locality and residency evidence](../evidence/gpu
 The driver compiles its own internal shaders while it runs: clears, attachment loads and stores, transfers and partial-render stores are built with NIR and compiled through PCO in `imagination/vulkan/pvr_usc.c`, `pvr_arch_cmd_buffer.c`, `pvr_arch_spm.c`, `pvr_arch_mrt.c` and `pvr_transfer_frag_store.c`. These shaders do not pass through the pipeline cache. The compiler is therefore linked into the application in either option; the options differ only in where application pipelines compile.
 
 - **Compile on the board.** The release build's text is 12.0 MB in the x86-64 shared library (`libvulkan_powervr_mesa.so`). Its objects hold 9.0 MB for NIR, 3.9 MB for Mesa's utilities, 0.45 MB for the SPIR-V front end and 0.42 MB for PCO, before the linker removes unused code. On the host, a run that creates the device, compiles the triangle's two-stage pipeline, records and submits takes 13 ms on a 5.5 GHz Core Ultra 7 270K Plus core, with 13 MB peak resident memory, most of it the mapped library. Stage 1 measures the compile time on the Cortex-A76.
-- **Compile on the host and load.** `tools/gpu-vulkan.py` already runs the driver on the host for this BVNC under Mesa's DRM shim. It can write the application's `VkPipelineCache` data as a session input, so application pipelines load in the time of a hash lookup. The code size stays, because internal shaders still compile on the board.
+- **Compile on the host and load.** `tools/gpu-vulkan.py` already runs the driver on the host for this BVNC under Mesa's DRM shim. It can write the application's `VkPipelineCache` data as an input file, so application pipelines load in the time of a hash lookup. The code size stays, because internal shaders still compile on the board.
 
 The design compiles on the board first, because both options need the compiler, and adds the host pipeline cache when an application's pipeline count makes start-up time matter.
 
