@@ -2,22 +2,16 @@
 """Check host transport bounds with fixtures only; no USB, FEL or board access.
 
 Covers size-aware FEL timeouts through the real preload and their refusal
-before any transfer, the guarded identity lstat during observation, queue port
-binding before the first FEL request, named lock contention and the console
-summary printed before a retained hold, including a closed console.
+before any transfer, a USB instance that vanishes during the identity read,
+and named lock contention. The supervised capture path
+these checks also drove is deleted: the runner refuses a standalone image.
 """
-from contextlib import contextmanager, redirect_stdout
 import errno
-import fcntl
 import hashlib
 import importlib.util
-import io
-import json
 import os
 from pathlib import Path
-import sqlite3
 import subprocess
-import sys
 import tempfile
 import types
 from unittest.mock import patch
@@ -32,8 +26,7 @@ def module(name, path):
     return value
 
 
-host = module('audit_transport_supervised', ROOT / 'tools/check-a733-smp-supervised.py')
-base = host.base
+base = module('audit_transport_base', ROOT / 'tools/check-a733-smp.py')
 MEASURED_BYTES_PER_SECOND = 570000  # 14.3 MB read in about 25 s at full speed.
 
 
@@ -163,100 +156,6 @@ def instances():
     assert base.present_instance(empty, {}) == (None, None)
 
 
-def queue(path, port):
-    with sqlite3.connect(path) as db:
-        db.execute('CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)')
-        db.execute("INSERT INTO settings VALUES('halted','')")
-        if port:
-            db.execute("INSERT INTO settings VALUES('port',?)", (port,))
-
-
-def observe(directory, scenario):
-    """Drive run_session's observe() through a disconnect race, or refuse an unbound queue."""
-    old, native = Path('/fixture-usb/003/056'), Path('/fixture-usb/003/057')
-    port = directory / scenario / '3-1'
-    port.mkdir(parents=True)
-    for name, value in [('bcdDevice', '0100'), ('product', 'fixture product'), ('serial', 'fixture serial')]:
-        (port / name).write_text(value)
-    polls, events = [0], []
-
-    def session_node(config):
-        polls[0] += 1
-        return old if polls[0] < 6 else native
-
-    def identity(node):
-        # The old node disappears between session_node and the second lstat.
-        if node == old and 1 < polls[0] < 6:
-            raise FileNotFoundError(errno.ENOENT, 'removed during disconnect', str(node))
-        return [1, 56] if node == old else [1, 57]
-
-    @contextmanager
-    def board_lock():
-        yield old
-    access = types.SimpleNamespace(board_lock=board_lock, require_session=lambda node: None,
-                                   require_rom=lambda node: None, identity=identity, target=lambda node: port,
-                                   session_node=session_node, quarantine_instance=lambda *a: events.append('quarantine'))
-    device = types.SimpleNamespace(bcdDevice=0x0100, set_configuration=lambda value: None)
-    usb = types.ModuleType('usb'); core = types.ModuleType('usb.core'); usb.core = core
-    core.find = lambda **kw: device
-    guard = types.ModuleType('usb_guard'); guard.__file__ = str(directory / 'guard.py')
-    (directory / 'guard.py').write_text('# Fixture only.\n')
-    guard.check_health = lambda: None
-
-    @contextmanager
-    def reenumeration(*arguments):
-        yield
-    guard.reenumeration = reenumeration
-    database = directory / scenario / 'queue.sqlite3'
-    queue(database, {'wrong-port': '3-3', 'unbound': None}.get(scenario, '3-1'))
-    requests = []
-
-    def fel(*arguments, **kwargs):
-        requests.append(arguments)
-        return types.SimpleNamespace(returncode=0, stdout='soc=00001903(A733)', stderr='')
-
-    def launch(transaction, observe, bundle, prepared, evidence, record, save, ready, *, result_key):
-        ready()
-        observe(0.0)
-        record['complete'] = record[result_key] == 'observed-success'
-
-    def capture(device, same, deadline, record, save):
-        same(); events.append('capture'); record['board_result'] = 'observed-success'
-    args = types.SimpleNamespace(fel=directory / 'fel', evidence=directory / scenario / 'evidence',
-                                 claim='fixture', owner='fixture', database=database)
-    args.fel.write_bytes(b'fixture')
-    bundle = directory / scenario / 'bundle'
-    bundle.mkdir()
-    for name in ('admission.json', 'prepared.json'):
-        (bundle / name).write_text('{}')
-    clock = [0.0]
-
-    def now():
-        clock[0] += 0.01
-        return clock[0]
-    with patch.object(host, 'module', lambda *a: access), patch.object(base, 'FEL_HASH', base.digest(args.fel)), \
-            patch.object(subprocess, 'run', fel), \
-            patch.object(host, 'launch_once', launch), patch.object(host, 'finish_after_observation', lambda *a: None), \
-            patch.object(base, 'stop_after_failure', lambda *a: events.append('stopped')), \
-            patch.object(host.os, 'access', lambda *a: True), patch.object(host.time, 'monotonic', now), \
-            patch.object(host.time, 'sleep', lambda value: None), \
-            patch.dict(sys.modules, {'usb': usb, 'usb.core': core, 'usb_guard': guard}):
-        try:
-            code = host.run_session(args, bundle, {}, lambda: None, lambda identity, selected: events.append('entry'),
-                                    capture, product='fixture product', serial='fixture serial', bcd_device=0x0100,
-                                    capture_seconds=5, result_key='board_result')
-        except ValueError as error:
-            # Refused before any FEL request and without the quarantining handler.
-            assert scenario != 'disconnect-race' and 'not bound to locked USB port 3-1' in str(error), error
-            assert events == ['entry'] and not requests and polls[0] == 0, (events, requests)
-            assert not (args.evidence / 'session.json').exists()
-            return
-    assert scenario == 'disconnect-race' and code == 0 and events == ['entry', 'capture'], events
-    assert len(requests) == 1
-    record = json.loads((args.evidence / 'session.json').read_text())
-    assert record['observer_identity'] == [1, 57] and record['result_key'] == 'board_result'
-
-
 def lock(directory):
     access = module('audit_transport_access', ROOT / 'tools/usb-access.py')
     port = directory / '3-1'
@@ -275,42 +174,16 @@ def lock(directory):
             pass
 
 
-def summary():
-    events = []
-    record = {'result_key': 'board_result', 'board_result': 'observed-success'}
-    output = io.StringIO()
-    with redirect_stdout(output):
-        host.retain_after_capture(record, lambda: events.append('save'),
-                                  lambda: events.append('quarantine:' + output.getvalue()),
-                                  lambda: events.append('hold'))
-    assert events[0] == 'save' and events[2] == 'hold'
-    assert 'Diagnostic: observed-success. Manual reconnection required.' in events[1]
-
-    # A closed console must not skip the persistent quarantine.
-    class Closed(io.StringIO):
-        def write(self, text):
-            raise BrokenPipeError(errno.EPIPE, 'closed')
-    events.clear()
-    with redirect_stdout(Closed()):
-        host.retain_after_capture(record, lambda: events.append('save'), lambda: events.append('quarantine'),
-                                  lambda: events.append('hold'))
-    assert events == ['save', 'quarantine', 'hold'], events
-
-
 def main():
     with tempfile.TemporaryDirectory(prefix='audit-host-tools-transport-') as directory:
         directory = Path(directory)
         timeouts(directory)
         preload(directory)
         instances()
-        observe(directory, 'disconnect-race')
-        observe(directory, 'wrong-port')
-        observe(directory, 'unbound')
         lock(directory)
-        summary()
-    print('PASS: size-aware FEL timeouts through preload and before any transfer, disconnect-race absence, '
-          'queue port binding before any FEL request, named lock contention, summary before hold with a closed '
-          'console; no device access.')
+    print('PASS: size-aware FEL timeouts through preload and before any transfer, a vanished USB instance, named '
+          'lock contention; '
+          'no device access.')
 
 
 if __name__ == '__main__':
