@@ -96,7 +96,6 @@ apps/os/sealed-lifetime.h
 # Storage authority, card identification, backup-first writes and boot selection.
 tools/storage_bounds.py
 tools/sd_read_only_scan.py
-tools/storage-update.py
 tools/prepare-microsd-boot.py
 tools/prepare-card-ddr.py
 tools/boot-slots.py

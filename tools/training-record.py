@@ -12,8 +12,9 @@ The record is a 128-byte header and a payload. On the card it fills the
 allocation's training-record unit: the header in its first sector, the
 payload from the second. A plan lists the payload write before the header
 write, so an interrupted update leaves the old header, or no valid header,
-and boot0 trains fully. Plans go to tools/storage-update.py plan, which
-turns each write into a backup-first session. No command opens a device.
+and boot0 trains fully. validate_standby_plan and validate_helper_plan are
+the checks a writer runs on a plan before it writes. No command opens a
+device.
 """
 import argparse
 import binascii
@@ -58,6 +59,13 @@ def profile(analysis):
     return [(int(k, 16), v["mask"]) for k, v in sorted(entries.items()) if k.startswith("0x")]
 
 
+def run_record(directory):
+    """A runner directory's record, run.json; a run made before 2026-12-13 named the same record session.json, and the
+    DRAM restore set's captures are such runs."""
+    path = Path(directory) / "run.json"
+    return path if path.exists() else Path(directory) / "session.json"
+
+
 def from_capture(directory, set_path, boot0_path, generation, recapture=False):
     """Build from a complete P-state-0 capture of a supported board.
 
@@ -66,7 +74,7 @@ def from_capture(directory, set_path, boot0_path, generation, recapture=False):
     """
     directory = Path(directory).resolve()
     analysis = restore_set(set_path)
-    run = json.loads((directory / "run.json").read_text())
+    run = json.loads(run_record(directory).read_text())
     stages = run["manifest"]["stages"]
     layout = [(s["name"], s["output_bytes"],
                [(e["address"], e["count"], e["width"], e["offset"]) for e in s["entries"]]) for s in stages]
@@ -77,7 +85,7 @@ def from_capture(directory, set_path, boot0_path, generation, recapture=False):
     if "ddr_result" in run:
         variant, result, complete = run.get("ddr_variant"), run["ddr_result"], True
     else:
-        ddr = json.loads((Path(run["ddr_evidence"]) / "run.json").read_text())
+        ddr = json.loads(run_record(run["ddr_evidence"]).read_text())
         if ddr["manifest"]["boot0_sha256"] != BOOT0_SHA256:
             raise ValueError("Capture DDR boot0 layout differs")
         variant, result, complete = ddr["manifest"].get("variant"), ddr["result"], ddr.get("complete")

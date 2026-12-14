@@ -73,8 +73,15 @@ def fail(message):
     sys.exit("Refused: " + message)
 
 
+def run_record(directory):
+    """A runner directory's record, run.json; a run made before 2026-12-13 named the same record session.json, and the
+    DRAM restore set's captures are such runs."""
+    path = Path(directory) / "run.json"
+    return path if path.exists() else Path(directory) / "session.json"
+
+
 def load(directory):
-    record = json.loads((directory / "run.json").read_text())
+    record = json.loads(run_record(directory).read_text())
     if not record.get("complete"):
         fail(f"{directory} is not a completed capture")
     stages = record["manifest"]["stages"]
@@ -93,7 +100,7 @@ def load(directory):
     chip = tuple(values.get(0x03006200 + 4 * n) for n in range(4))
     ddr = Path(record["ddr_evidence"]).resolve()
     log = (ddr / "firmware.log").read_text(errors="replace") if (ddr / "firmware.log").exists() else ""
-    ddr_run = json.loads((ddr / "run.json").read_text()) if (ddr / "run.json").exists() else {}
+    ddr_run = json.loads(run_record(ddr).read_text()) if run_record(ddr).exists() else {}
     kind = ddr_run.get("manifest", {}).get("variant") or record.get("ddr_variant") or "four-p-state"
     return {"path": str(directory), "values": values, "port": record.get("port", ""),
             "temperature_note": record.get("temperature_note", ""), "lifetime": str(ddr),

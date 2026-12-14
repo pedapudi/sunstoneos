@@ -292,19 +292,31 @@ def publish(staging, output):
         os.close(fd)
 
 
+def card_record(card, sectors):
+    """An identified SD card on SDC0 and the board target that holds it."""
+    words = card.get('cid')
+    target = card.get('target')
+    require(set(card) == {'kind', 'host', 'cid', 'sectors', 'target'} and card['kind'] == 1 and card['host'] == 0 and
+            isinstance(words, list) and len(words) == 4 and
+            all(isinstance(w, int) and 0 <= w <= 0xffffffff for w in words) and card['sectors'] == sectors and
+            isinstance(target, dict) and set(target) == {'port', 'sysfs'} and
+            all(isinstance(v, str) and v for v in target.values()),
+            'Card record must name one SD card on SDC0 with this image capacity and a board target.')
+    return card
+
+
 def prepare(args):
-    """Freeze a verified offline bundle and backup-first plans; never open a device."""
+    """Freeze a verified offline bundle: the stage-2 package and the standby slot's plan; never open a device. The card
+    takes the plan through apps/card-install (`card.py install`)."""
     import contextlib
     import tempfile
     package = module('card_package', 'tools/prepare-microsd-boot.py')
     slots = module('card_slots', 'tools/boot-slots.py')
-    updates = module('card_updates', 'tools/storage-update.py')
     checker = module('card_link', 'tools/sunstone-image-link.py')
     # These inputs are snapshotted once. Helpers consume only the frozen copies.
     read = lambda path: package.read_regular(path, slots.LOAD_LIMIT - slots.LOAD_BASE)
     inputs = {name: read(getattr(args, name)) for name in
               ('image', 'link_check', 'stage2', 'stage2_elf', 'allocation', 'card', 'boot0')}
-    sd_status = read(args.sd_status_report) if getattr(args, 'sd_status_report', None) else None
     boot0 = inputs['boot0']
     require(len(boot0) == package.BOOT0_BYTES and sha(boot0) == package.BOOT0_HASH, 'Pinned boot0 identity differs.')
     packer = read(args.packer) if getattr(args, 'packer', None) else None
@@ -331,7 +343,7 @@ def prepare(args):
         stack.callback(current.close)
         slots.check_allocation(allocation, original.sectors, original.read(0, 1))
         slots.check_allocation(allocation, current.sectors, current.read(0, 1))
-        updates.card_record(card, current.sectors)
+        card_record(card, current.sectors)
         require(allocation.get('backup') == {'bytes': original.bytes, 'sha256': original.sha256},
                 'Original full backup differs from the allocation.')
         require(original.bytes == current.bytes, 'Original backup and current card capacity differ.')
@@ -342,8 +354,6 @@ def prepare(args):
             frozen['area.bin'] = area[1]
         if packer is not None:
             frozen['packer.bin'] = packer
-        if sd_status is not None:
-            frozen['sd-status-report.bin'] = sd_status
         for name, data in frozen.items():
             slots.write_new(out / name, data)
         monitor = {'schema': 1, 'kind': package.INPUT_KIND,
@@ -363,16 +373,12 @@ def prepare(args):
                          container=out / 'boot.manifest.json', output=out / 'slot'))
         require(slot['build_id'] == linked['build_id'], 'The flat runtime does not hold the linked build ID.')
         original.check(); current.check()
-        storage = updates.plan(out / 'slot/plan.json', out / 'allocation.json', current.path, card, out / 'storage',
-                               sd_status_report=sd_status)
-        original.check(); current.check()
         result = {'schema': BUNDLE, 'target': card['target'], 'card_cid': card['cid'],
                   'original_backup': {'bytes': original.bytes, 'sha256': original.sha256},
                   'current_card_image': {'bytes': current.bytes, 'sha256': current.sha256},
                   'allocation_sha256': sha(inputs['allocation']), 'image_sha256': sha(inputs['image']),
                   'stage2_sha256': sha(inputs['stage2']), 'build_id': slot['build_id'],
                   'slot': slot['slot'], 'generation': slot['generation'], 'extents': slot['extents'],
-                  'storage_sessions': len(storage['sessions']),
                   'files': {str(path.relative_to(out)): {'bytes': path.stat().st_size, 'sha256': sha(read(path))}
                             for path in sorted(out.rglob('*')) if path.is_file()}}
         slots.write_new(out / 'bundle.json', (json.dumps(result, indent=2) + '\n').encode())
