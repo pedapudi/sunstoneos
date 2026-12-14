@@ -1879,6 +1879,12 @@ int a733_usb2_camera_start(struct a733_usb2_native *n)
 {return a733_usb2_camera_start_depth(n,1);}
 const struct sunstone_uvc_mode *a733_usb2_camera_mode(struct a733_usb2_native *n)
 {return n==host&&owner()&&camera.active?&camera.negotiation.mode:NULL;}
+unsigned a733_usb2_camera_stage(struct a733_usb2_native *n)
+{
+    if(n!=host)return 0;
+    if(camera.failed)return camera.active?7:6;
+    return camera.active?(camera.stream.sequence?5:4):camera.starting?3:camera.ready?2:camera.address?1:0;
+}
 const struct sunstone_uvc_frame *a733_usb2_camera_acquire(struct a733_usb2_native *n)
 {return n==host&&owner()&&camera.active?sunstone_uvc_acquire(&camera.stream):NULL;}
 int a733_usb2_camera_release(struct a733_usb2_native *n,const struct sunstone_uvc_frame *frame,uint64_t generation,uint64_t sequence)
@@ -1959,6 +1965,7 @@ int a733_usb2_camera_start_depth(struct a733_usb2_native *n,unsigned retained)
 {(void)n;(void)retained;return -1;}
 int a733_usb2_camera_select_format(struct a733_usb2_native *n,unsigned format){(void)n;(void)format;return 0;}
 const struct sunstone_uvc_mode *a733_usb2_camera_mode(struct a733_usb2_native *n){(void)n;return NULL;}
+unsigned a733_usb2_camera_stage(struct a733_usb2_native *n){(void)n;return 0;}
 const struct sunstone_uvc_frame *a733_usb2_camera_acquire(struct a733_usb2_native *n){(void)n;return NULL;}
 int a733_usb2_camera_release(struct a733_usb2_native *n,const struct sunstone_uvc_frame *f,uint64_t g,uint64_t s){(void)n;(void)f;(void)g;(void)s;return 0;}
 #endif

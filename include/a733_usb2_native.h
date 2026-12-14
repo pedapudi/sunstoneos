@@ -215,6 +215,10 @@ int a733_usb2_audio_start(struct a733_usb2_native *,uint32_t rate,unsigned chann
  * live attachment observation. Returns1 with frames, 0 with none, -1 failed. */
 int a733_usb2_audio_read(struct a733_usb2_native *,struct a733_usb2_audio_block *);
 const struct sunstone_uvc_mode *a733_usb2_camera_mode(struct a733_usb2_native *);
+/* How far the camera got, for failure reports: 0 no video configuration accepted, 1 its UVC descriptors parsed, 2 the
+ * device configured, 3 probe and commit under way, 4 streaming with no frame completed, 5 a frame completed, 6 failed
+ * before streaming (negotiation, endpoint or stream start), 7 failed while streaming. */
+unsigned a733_usb2_camera_stage(struct a733_usb2_native *);
 int a733_usb2_camera_start(struct a733_usb2_native *);
 int a733_usb2_camera_start_depth(struct a733_usb2_native *,unsigned retained);
 /* Select a UVC format before starting. A requested format has no fallback
