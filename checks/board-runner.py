@@ -323,7 +323,7 @@ class Model:
                     self.registers[board.crumbs.WDT_MODE] = 0xb1
                 elif self.variant == 'missing-return':
                     self.registers[board.crumbs.RTC+0x104] = 0
-                elif self.variant == 'wrong-return-session':
+                elif self.variant == 'wrong-return-epoch':
                     self.registers[board.crumbs.RTC+0x100] ^= 1
                 if self.variant.startswith('resident-'):
                     # The DEADLINE stop's ending: EL3 disarmed WDT0 and reset with the FEL request; the card gate kept LAST
@@ -1416,13 +1416,13 @@ def transport_cases(out):
     rearm_expiry_cases(out)
     for variant,expected in (
             ('watchdog-before-entry','watchdog-reset'),('missing-return','host-error'),
-            ('wrong-return-session','host-error'),('fel-after-return','host-error'),
+            ('wrong-return-epoch','host-error'),('fel-after-return','host-error'),
             ('decoder-failure','returned'),('decoder-invalid','host-error'),('decoder-bytes','returned'),
             ('restore-failure','host-error'),('restore-clock','host-error'),
             ('normal','returned'),('watchdog','watchdog-reset')):
         result,model,owner=lifecycle(out/('restore-'+variant),variant,restore=True)
         assert result['outcome']==expected,(variant,result)
-        assert bool(model.quarantined)==(variant in ('fel-after-return','missing-return','wrong-return-session')),(variant,model.quarantined)
+        assert bool(model.quarantined)==(variant in ('fel-after-return','missing-return','wrong-return-epoch')),(variant,model.quarantined)
         assert bool(result.get('rails_restored'))==(variant in ('normal','decoder-failure','decoder-invalid','decoder-bytes'))
         assert owner.rail_phases==(['rails','restore-rails'] if variant in ('normal','decoder-failure','decoder-invalid','decoder-bytes','restore-failure') else ['rails'])
         if variant=='decoder-bytes':
@@ -1432,7 +1432,7 @@ def transport_cases(out):
             assert not board.result_passed(saved) and any(l.startswith('decode error: ') for l in board.result_summary(saved))
         if variant=='watchdog-before-entry':
             assert result['dram_lost'] and not result['breadcrumbs']['session']
-        if variant in ('missing-return','wrong-return-session','watchdog-before-entry'):
+        if variant in ('missing-return','wrong-return-epoch','watchdog-before-entry'):
             assert not any(c[0]=='read' and int(c[1],0)>=0x41000000 for c in model.calls[model.calls.index(['exe','0x52000'])+1:])
         passed('restore-and-classification-'+variant)
     root=out/'journal-armed';root.mkdir()

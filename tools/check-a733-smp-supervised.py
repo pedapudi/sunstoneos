@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Prepare the launch bundle of a supervised RAM-only image: the SRAM launcher (platform/a733-smp-supervised/launch.c),
-the launch request, the contract and the image's segments. The runner's finite NPU kind (apps/npu-finite) and
-apps/cpu-runtime-qualification build their bundles with these helpers; this tool launches nothing, and the runner
-refuses a standalone image."""
+the launch request, the contract and the image's segments. apps/cpu-runtime-qualification,
+tools/run-native-startup-probe.py and tools/prepare-board-bundles.py build their bundles with these helpers; this tool
+launches nothing, and the runner refuses a standalone image."""
 import argparse
 import hashlib
 import importlib.util
