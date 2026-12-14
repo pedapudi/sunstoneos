@@ -49,7 +49,7 @@ option(SUNSTONE_A733_STORAGE_READ "Supervised read-only SD0 application" OFF)
 # would also leave it on in the cache after the profile was disabled.
 foreach(profile SUNSTONE_A733_STORAGE_READ
     SUNSTONE_A733_DEINTERLACE
-    SUNSTONE_JPEG_FIXTURE SUNSTONE_BLUETOOTH_APPLICATION
+    SUNSTONE_JPEG_FIXTURE
     )
   if(${profile} AND NOT SUNSTONE_BOARD_SUPERVISED)
     message(FATAL_ERROR "${profile} builds on the supervised board; configure with -DSUNSTONE_BOARD_SUPERVISED=ON")
@@ -249,10 +249,6 @@ if(SUNSTONE_I2S_RECORDED_WAV)
 endif()
 if(SUNSTONE_JPEG_FIXTURE)
   include(cmake/a733-jpeg.cmake)
-endif()
-option(SUNSTONE_BLUETOOTH_APPLICATION "Build the supervised Bluetooth application" OFF)
-if(SUNSTONE_BLUETOOTH_APPLICATION)
-  include(cmake/a733-bluetooth.cmake)
 endif()
 
 

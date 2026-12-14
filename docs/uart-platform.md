@@ -182,7 +182,8 @@ unchanged behavior.
 
 The OS serial service (`apps/os/serial.c`, [serial class](designs/serial-class.md))
 integrates the header ports with interrupt-driven transfers and complete teardown.
-The [native Bluetooth application](bluetooth-native.md) integrates this polled
+The OS Bluetooth controller service (`apps/os/bluetooth.c`; earlier the
+[standalone Bluetooth image](history/bluetooth-native-20261213.md)) integrates this
 UART binding with module bootstrap and H4 transport. Physical admission and
 serial peer tests remain required. Alternate
 parent profiles, DMA applications beyond UART2, physical RS-485 and IrDA

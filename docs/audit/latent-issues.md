@@ -155,7 +155,7 @@ Device memory. The newlib images remove it and `runtime/memmove.c`
 ([a733-mimus-native.cmake:18](https://github.com/pedapudi/mimus/blob/port/sunstoneos-split/sunstoneos/cmake/a733-mimus-native.cmake#L18),
 [a733-mimus-board.cmake:20](https://github.com/pedapudi/mimus/blob/port/sunstoneos-split/sunstoneos/cmake/a733-mimus-board.cmake#L20),
 [a733-i2s-application.cmake:60](../../cmake/a733-i2s-application.cmake#L60),
-[a733-bluetooth.cmake:128](../../cmake/a733-bluetooth.cmake#L128)), so the
+a733-bluetooth.cmake:128), so the
 calls resolve to newlib's AArch64 assembly `memset`. That routine uses SIMD
 registers, overlapping unaligned 16-byte pair stores for the head and tail,
 and `DC ZVA` for fills of 160 bytes or more. It also breaks the rule in
@@ -402,14 +402,14 @@ cached tree.
 stall and then fault, before or during capture.
 
 **Root cause.** The H4 transport has four receive slots
-([bluetooth.h:68](../../apps/bluetooth/bluetooth.h#L68)). `dispatch()` in
+(bluetooth.h:68). `dispatch()` in
 [bt_acl.c:309](../../drivers/bluetooth/bt_acl.c#L309) returns 1 for every
 event it does not recognize and leaves the record owned, and `bt_acl_step`
 then advances past it, so no worker visits it again. L2CAP consumes only ACL
 records and SCO only its own. The only drain API, `bt_l2cap_other()` and
 `bt_l2cap_release_other()`, has no caller in `apps/`, and the application
 releases `bt_hci_next()` records only for the version-1 identity profile
-([bluetooth.c:196](../../apps/bluetooth/bluetooth.c#L196)). The event mask in
+(bluetooth.c:196). The event mask in
 [bt_hci.c:30](../../drivers/bluetooth/bt_hci.c#L30) enables every classic
 event, including Role Change (0x12), Mode Change (0x14), Max Slots Change
 (0x1b), Packet Type Changed (0x1d), Page Scan Repetition Mode Change (0x20),
@@ -860,9 +860,9 @@ of 133.3, so the eSCO link underruns repeatedly.
 
 **Root cause.** The next transmit time is computed from the poll time at which
 the previous frame was accepted
-([playback.c:156](../../apps/bluetooth/playback.c#L156),
-[headset.c:471](../../apps/bluetooth/headset.c#L471)). The owner task polls
-once per tick ([application.c:25](../../apps/bluetooth/application.c#L25)), so
+(playback.c:156,
+headset.c:471). The owner task polls
+once per tick (application.c:25), so
 every 7.5 ms period rounds up to 8 ms, and frames split by the SCO MTU add
 further polls. CVSD silence has the same error when its period, `(silence_bytes
 / 2) × 125 µs`, is not a whole number of milliseconds (MTU 60 gives 3.75 ms).

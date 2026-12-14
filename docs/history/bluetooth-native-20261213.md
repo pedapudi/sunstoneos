@@ -1,5 +1,7 @@
 # Native Bluetooth identification and headset capture
 
+This is the record of the standalone Bluetooth image (`sunstone-a733-bluetooth`) as it stood when the image was deleted on 2026-12-13 with the board session. The OS Bluetooth controller service (`apps/os/bluetooth.c`, the Classic profiles in `apps/os/bluetooth-classic*.c`) and `apps/bluetooth-check` replace it; links to the deleted image files are plain text.
+
 The supervised Bluetooth image connects the onboard radio firmware bootstrap,
 native UART1 and existing H4/HCI worker. It identifies the controller through
 six actual command completions and returns copied results through USB0.
@@ -164,7 +166,7 @@ the module is powered and its firmware loaded once for both. The integrated
 OS image used it for its headset library until that library was retired on
 2026-12-13; the OS image now serves Bluetooth with its own controller service
 on the radio owner
-([OS image](os-image.md#one-owner-serves-the-aic8800-module)).
+([OS image](../os-image.md#one-owner-serves-the-aic8800-module)).
 
 The attachment runs before the scheduler and before any task has polled the
 session. It requires:
@@ -223,7 +225,7 @@ occurs before 30 or 40 seconds of absolute counter time. Resident additions
 saturate and are capped by the application lifetime. The module owner requests four-bit 25 MHz operation
 before polling and rejects a slow fallback before firmware transport setup.
 During its own bootstrap, it repeats advancing session polls within the
-[board radio polling budget](board-radio.md). It keeps one session poll per
+[board radio polling budget](../board-radio.md). It keeps one session poll per
 iteration after bootstrap; an attached client leaves module polling to its owner.
 The resident 120 s bound remains unchanged. Neither the bus-time lower bound
 nor these configured deadlines establish measured startup time. The Bluetooth
@@ -235,7 +237,7 @@ expiry, the resident anchor, pending firmware beyond the provisional HCI
 offset, or the resident headset stage arithmetic, lifetime cap and supervised
 offsets. Physical startup time is not established, and the six-command HCI
 identity required for success is unchanged. Recorded software results are in
-[bluetooth-native.jsonl](evidence/bluetooth-native.jsonl).
+[bluetooth-native.jsonl](../evidence/bluetooth-native.jsonl).
 
 no host check runs
 bluetooth-module-owner.c (since removed) with the real
@@ -334,7 +336,7 @@ Every service admission checks actual security again.
 The gateway answers the headset's call-status, operator, subscriber and
 error-reporting queries without call control, and its SDP record sets Network
 to 0. The service and call indicators stay zero because no telephony exists.
-[Call control](bluetooth-hfp.md#the-call-control-build-option-adds-the-mandatory-call-procedures)
+[Call control](../bluetooth-hfp.md#the-call-control-build-option-adds-the-mandatory-call-procedures)
 exists only for HFP conformance: `SUNSTONE_BT_HFP_CALL_CONTROL=ON` builds it
 into this image, with Network 1, and still reports no call and refuses
 dialing. In the finite capture modes the application opens CVSD synchronous
@@ -547,7 +549,7 @@ adds no host codec and does not negotiate wideband mSBC.
 ### One voice-recognition activation records one segment
 
 Modes 2 and 3 record a segment only on request. The AG advertises
-[voice recognition](bluetooth-hfp.md#the-headset-button-starts-voice-recognition),
+[voice recognition](../bluetooth-hfp.md#the-headset-button-starts-voice-recognition),
 and the headset's voice button sends `AT+BVRA=1`. After hands-free setup and
 codec selection the Bluetooth task waits idle, with no audio link. One request
 word, shared with the bound consumer task, holds one of four values:
@@ -593,7 +595,7 @@ close. A stop during close converts it to terminal completion within the same
 close deadline. A timeout retains the lifetime.
 
 Idle sends no synchronous packets. The next activation reuses the existing
-HFP/ACL connection through [the bounded reopen API](bluetooth-audio.md#the-owner-task-retains-the-complete-lifetime).
+HFP/ACL connection through [the bounded reopen API](../bluetooth-audio.md#the-owner-task-retains-the-complete-lifetime).
 It assigns a fresh audio generation and resets sample parity, mSBC framing,
 silence offsets and cadence. The selected codec remains valid on the same
 service connection until an AT+BAC change invalidates it. Modes 4 and 5 retain
@@ -787,7 +789,7 @@ The image compiles the generic C encoder and decoder from
 [BlueZ libsbc 2.0](https://kernel.googlesource.com/pub/scm/bluetooth/sbc/+/8dc5d5ba381512ad5b1afa45c63ec6b0a3833244/),
 using its `SBC_HIGH_PRECISION` configuration. The CPU executes this code;
 controller firmware does not perform the host decode. The source manifest
-[msbc-source.json](../apps/bluetooth/msbc-source.json) pins each file and its
+[msbc-source.json](../../apps/bluetooth/msbc-source.json) pins each file and its
 LGPL-2.1-or-later license. The evidence freeze retains the original notices,
 license, source, object files and link inputs needed to relink the application.
 No codec source is copied into the repository.

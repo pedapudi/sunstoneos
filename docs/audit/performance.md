@@ -598,7 +598,7 @@ for the instruction path. The QEMU bench parity record must not change.
   before the first segment, and load with `verify_crc=false` after the SHA-256
   check succeeds. Keep the live and deadline cancellation checks.
 - Retained warm objects need a contract change. The current contract destroys
-  all temporaries before return ([docs/bluetooth-native.md](../bluetooth-native.md),
+  all temporaries before return ([docs/bluetooth-native.md](../history/bluetooth-native-20261213.md),
   [docs/mimus.md](../mimus.md)). Retained objects must also follow the retention
   policy after uncertain failures.
 - Do not rely on `board_application_pins` as proof that the model range is

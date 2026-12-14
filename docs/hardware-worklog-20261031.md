@@ -1125,7 +1125,7 @@ to the stated scope:
   The [native platform binding](uart-platform.md) now composes actual clock
   and pin leases, reset sequencing, GIC masking and one FreeRTOS owner task.
   Host checks and single-core/SMP native compilation pass. Twelve explicit
-  routes cover all nine controllers. The [native Bluetooth application](bluetooth-native.md)
+  routes cover all nine controllers. The [native Bluetooth application](history/bluetooth-native-20261213.md)
   integrates the polled UART1 binding. The finite UART2 application
   connects actual header pin/clock ownership, FIFO exchange, bounded drain and
   release to copied USB results. Interrupt service now masks the owned source,
@@ -2140,7 +2140,7 @@ to the stated scope:
   23,948 text bytes and 20,480 BSS bytes; initialized data is unchanged.
   Physical source interoperability, controller capabilities, headset audio,
   speaker output, wired PCM routing and wider codecs remain outstanding.
-  The [native Bluetooth application](bluetooth-native.md) connects firmware
+  The [native Bluetooth application](history/bluetooth-native-20261213.md) connects firmware
   bootstrap, UART1, H4/HCI identification and copied USB output. Its headset mode
   reuses Zephyr secure pairing and RAM key policy, requires observed authentication
   and encryption, and publishes copied 8 kHz PCM after synchronous disconnect.
@@ -2189,7 +2189,7 @@ to the stated scope:
   or BSS growth. Host checks use preserved recognizer output and modeled connection
   identities. They establish neither a new full recognition run nor physical
   controller/headset behavior.
-  The optional [mSBC profile](bluetooth-native.md#wideband-capture-through-the-existing-recognizer)
+  The optional [mSBC profile](history/bluetooth-native-20261213.md#wideband-capture-through-the-existing-recognizer)
   now negotiates transparent eSCO and decodes copied 16 kHz PCM into the unchanged
   repeated recognizer. Explicit CVSD fallback retains its separate codec identity.
   Two decoded speech segments match portable recognition references; the actual
@@ -2205,7 +2205,7 @@ to the stated scope:
   remain distinct from the internally consistent frozen image; future builds must
   compile affected consumers together. Physical transparent eSCO, headset capture,
   playback/duplex, receive-service bounds and session timing remain unqualified.
-  [Caller PCM playback and duplex](bluetooth-native.md#caller-pcm-playback-and-duplex)
+  [Caller PCM playback and duplex](history/bluetooth-native-20261213.md#caller-pcm-playback-and-duplex)
   are implemented for mono 16 kHz signed 16-bit little-endian PCM through mSBC.
   Playback-only starts
   no recognizer; duplex combines playback with repeated capture and the unchanged
@@ -2226,7 +2226,7 @@ to the stated scope:
   transport timing, scheduling and USB effects are modeled. Physical playback,
   capture/duplex, audible output, wider rates/codecs and wire-drained completion
   remain unqualified or required work.
-  The application can also [attach to an AIC8800 module](bluetooth-native.md#attachment-to-a-wi-fi-module-owner)
+  The application can also [attach to an AIC8800 module](history/bluetooth-native-20261213.md#attachment-to-a-wi-fi-module-owner)
   that a full Wi-Fi session owns. The Bluetooth client then holds UART1,
   H4/HCI, the wake pins and its own recovery latch. Its failure leaves the
   module and Wi-Fi running, and a module fault ends the client. Besides the

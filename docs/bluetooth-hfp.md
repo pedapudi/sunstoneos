@@ -312,7 +312,7 @@ the application's sample format. The no-call capture path still requires
 qualified audio setup, scheduling, buffering and shutdown.
 
 The native application implements controller-bound CVSD capture and optional
-[mSBC capture](bluetooth-native.md#wideband-capture-through-the-existing-recognizer)
+[mSBC capture](history/bluetooth-native-20261213.md#wideband-capture-through-the-existing-recognizer)
 through the existing repeated recognizer. Model checks establish the described
 software behavior. Headset interoperability and real microphone samples require
 physical qualification.
@@ -376,7 +376,7 @@ Published BlueZ code is a reading reference and is not copied into this runtime.
 
 
 The native recognition application records [one segment per voice-recognition
-activation](bluetooth-native.md#repeated-headset-capture-and-recognition)
+activation](history/bluetooth-native-20261213.md#repeated-headset-capture-and-recognition)
 within one session. Two input slots and exact transcript delivery
 acknowledgments provide backpressure; capture stops on backlog or loss. The
 audio connection opens at the first activation and stays open. Physical
@@ -387,6 +387,6 @@ the existing transparent eSCO connection. They encode actual 16 kHz PCM with the
 pinned libsbc implementation; silence and caller audio share encoder history and
 H2 sequencing. They do not reinterpret 16 kHz input after a CVSD selection.
 Playback-only and capture/recognition duplex use the same authenticated HFP/HCI
-owner. [Their copied-input contract](bluetooth-native.md#caller-pcm-playback-and-duplex)
+owner. [Their copied-input contract](history/bluetooth-native-20261213.md#caller-pcm-playback-and-duplex)
 retains the distinction between controller credits, disconnect flushing and
 unqualified acoustic delivery.
