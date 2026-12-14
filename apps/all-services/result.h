@@ -12,9 +12,9 @@ enum { W_NPU, W_HFP, W_GPU, W_DMA, W_CAPTURE, W_STORAGE, W_WIFI, W_USB, WORKERS 
 /* A worker's state: the session does not grant its service; it grants the service but the configuration gives no
  * input for it (the NPU graph, the HFP peer or the LAN peer); running; finished with its checks passed; failed. */
 enum { W_NOT_GRANTED, W_NO_INPUT, W_RUNNING, W_DONE, W_FAILED };
-/* Why the run ended: the configured window, the OS's stop (a `reboot` or `halt` command, or a bounded session's finish
- * less the declared progress window), the session's finish bound, or the session no longer live. */
-enum { END_NONE, END_WINDOW, END_STOP, END_FINISH, END_LIVE };
+/* Why the run ended: the configured window, the OS's stop (a `reboot`, `reboot usb` or `halt` command), or the session
+ * no longer live. */
+enum { END_NONE, END_WINDOW, END_STOP, END_LIVE };
 /* Ten-second rows, as compose-measure's. ROWS is a ring of the latest 128 rows (21 min 20 s), twice the 10 minutes the
  * resident proof asks for; a longer run keeps its totals and its latest rows. */
 enum { ROW_SECONDS = 10, ROWS = 128 };
@@ -99,7 +99,7 @@ struct result {
     uint64_t tag;
     uint32_t version, status, end_reason, devices;  /* status: bit w set when worker w failed; devices: the grant's */
     uint32_t main_core, capture_frames, rows, loop_gap_max_us;
-    uint64_t finish_by_us, begin_us, end_us, elapsed_us;
+    uint64_t begin_us, end_us, elapsed_us;
     uint32_t thermal_samples, level_max, throttled_samples, level_seconds[3];
     int32_t temp_max[5];
     uint32_t reserved;
@@ -129,7 +129,7 @@ ALL_SERVICES_ASSERT(sizeof(struct fixture_input) == 20, "HFP peer input");
 ALL_SERVICES_ASSERT(sizeof(struct row) == 112, "row (host.py ROW)");
 ALL_SERVICES_ASSERT(sizeof(struct hfp_totals) == 96 && sizeof(struct wifi_totals) == 56 && sizeof(struct usb_totals) == 64,
                     "totals (host.py)");
-ALL_SERVICES_ASSERT(offsetof(struct result, worker) == 184 && offsetof(struct result, row) == 720, "header (host.py)");
-ALL_SERVICES_ASSERT(sizeof(struct result) == 720 + ROWS * 112 + OCTAVES * SUB * 4 + LOG2_HISTOGRAMS * LOG2_BINS * 4,
+ALL_SERVICES_ASSERT(offsetof(struct result, worker) == 176 && offsetof(struct result, row) == 712, "header (host.py)");
+ALL_SERVICES_ASSERT(sizeof(struct result) == 712 + ROWS * 112 + OCTAVES * SUB * 4 + LOG2_HISTOGRAMS * LOG2_BINS * 4,
                     "result geometry (host.py SIZE)");
 #endif

@@ -32,7 +32,7 @@ cfg.sh <source> <build> -DSUNSTONE_A733_OS=ON -DSUNSTONE_IRQ_FP_UNSAVED=ON -DSUN
     -DSUNSTONE_NPU_LIFECYCLE_ARTIFACTS=<artifact-map.json>
 cmake --build <build> --target sunstone-a733-os
 tools/session.py build <build>/sunstone-a733-os.elf --out <session> --npu apps/npu-lifecycle/npu.json
-    --run-us 8000000 --result-bytes 1024 --clock-grant --decoder apps/npu-lifecycle/host.py
+    --result-bytes 1024 --clock-grant --decoder apps/npu-lifecycle/host.py
 tools/board.py submit <build>/sunstone-a733-os.elf --kind cpu-return --template <session>/template
     --decoder <session>/decoder.py --hypothesis TEXT --wait
 ```

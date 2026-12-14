@@ -4,16 +4,16 @@
  * It runs only in a session that grants card writes (SS_DEVICE_CARD_WRITE), on the runner's bounded-write admission: the first input is the
  * admitted bounds blob (tools/storage_bounds.py), which the OS verifies against the card before any write. The second input
  * selects a mode (a little-endian u32, then a u64):
- *   0  create the file, sync, close, unmount and report (no read-back); a time guard (guard_expired: one ladder walk and the progress window before the session's deadline) stops the write, syncs and
+ *   0  create the file, sync, close, unmount and report (no read-back); in the host guard check a time guard (guard_expired, GUARD_US) stops the write, syncs and
  *      closes, and reports E_TIMEOUT with the bytes written;
  *   5  continue the file to FILE_BYTES: the existing file must be a whole number of CHUNKs and at most FILE_BYTES, and its first CHUNK must be the
  *      stream's; the stream then appends from that offset under the same guard, with the per-phase timings (volume_size is the size found);
  *   6  open the card for reading and report (the QEMU boot check of the read-only open);
  *   4  open the card, enable the writes and report (the QEMU boot check; no mount, no write);
  *   3  read the whole file back against the stream and report (a separate run; the file must be FILE_BYTES long);
- *   1  interruption, lifetime 1: wait until CUT_WINDOW_US before the session's own deadline (grant->finish_by_us), then create the NEW file
- *      INT_PATH and write the stream into it (a sync every 8 MiB, at most INT_CAP bytes) until the OS ends the session at that deadline, in the
- *      middle of a flush. It never touches PATH. No result is returned: the session is cut;
+ *   1  interruption, lifetime 1: wait until CUT_WINDOW_US before the end of its run window (INT_RUN_US from the start of main), then create the NEW
+ *      file INT_PATH and write the stream into it (a sync every 8 MiB, at most INT_CAP bytes) until the session is ended from outside (the runner's
+ *      `reboot usb` at its limit), in the middle of a flush. It never touches PATH. No result is returned: the session is cut;
  *   8  interruption, lifetime 2: mount with recovery (the writer is enabled), report what recovery did, read the interrupted file back against the
  *      stream up to the size the volume holds, and report the size of PATH (written_bytes), which must be unchanged;
  *   2  read back the file at PATH against the stream and report (read-only open);
@@ -40,7 +40,7 @@
 #include "sunstone_app.h"
 #include "fat32_rw.h"
 #include <sunstone_stack_callbacks.h>
-#include "../os/sd_hw.h"                          /* the owner's ladder walk (OS_SD_SESSION_LADDER_US), for the time guard */
+#include "../os/sd_hw.h"                          /* the owner's measured flush and ladder walk, for INT_RUN_US */
 #include <string.h>
 
 void storage_write_main(const struct ss_grant *grant);
@@ -70,19 +70,19 @@ void storage_write_init(void);
 #define PROGRESS_WINDOW_US UINT64_C(2000000)
 #define TAG UINT64_C(0x5357544553544f4b)          /* "SWTESTOK" */
 #define COUNTER_HZ UINT64_C(24000000)
-/* Stop starting writes with enough time for the default recovery allowance
- * and a final sync. The application grant supplies the total deadline.
- * The host fixture can override the close reserve or phase duration. */
-#ifndef CLOSE_RESERVE_US
-#define CLOSE_RESERVE_US (OS_SD_SESSION_LADDER_US + PROGRESS_WINDOW_US)
+/* The interruption lifetime's run window from the start of main (mode 1): the storage-write run that tools/storage_session.py
+ * derives (the measured 4 MiB flushes of FILE_BYTES, card identification and init, one ladder walk and the progress window).
+ * It preserves the window the mode had under the session's former finish time. The host model shortens it. */
+#ifndef INT_RUN_US
+#define INT_RUN_US (((uint64_t)FILE_BYTES + OS_SD_MEASURED_FLUSH_BYTES - 1u) / OS_SD_MEASURED_FLUSH_BYTES * OS_SD_MEASURED_FLUSH_US + \
+                    OS_SD_MEASURED_IDENTIFY_US + SUNXI_SD_INIT_US + OS_SD_SESSION_LADDER_US + PROGRESS_WINDOW_US)
 #endif
+/* A run ends when its work ends. The host guard check gives a phase duration (GUARD_US) so that the stop and clean close of a
+ * write or read-back on a slow card can be checked. */
 #ifdef GUARD_US
 static int guard_expired(uint64_t since_ticks) { return (ss_counter_ticks() - since_ticks) * 1000000u / COUNTER_HZ >= GUARD_US; }
-static void guard_set(const struct ss_grant *grant) { (void)grant; }
 #else
-static uint64_t guard_at_us;                      /* absolute counter time to stop by; 0: the session has no deadline */
-static int guard_expired(uint64_t since_ticks) { (void)since_ticks; return guard_at_us && ss_counter_ticks() * 1000000u / COUNTER_HZ >= guard_at_us; }
-static void guard_set(const struct ss_grant *grant) { guard_at_us = grant->finish_by_us > CLOSE_RESERVE_US ? grant->finish_by_us - CLOSE_RESERVE_US : 0; }
+static int guard_expired(uint64_t since_ticks) { (void)since_ticks; return 0; }
 #endif
 
 /* One SHA-256 compression of a 64-byte block from the standard initial state (sha256_ce.S; ARMv8 Cryptographic Extension). */
@@ -509,6 +509,7 @@ void storage_write_init(void)
 }
 void storage_write_main(const struct ss_grant *grant)
 {
+    const uint64_t main_us = ss_counter_ticks() * 1000000u / COUNTER_HZ;
     const struct ss_span *bounds = &grant->regions[STORAGE_WRITE_REGION_BOUNDS], *mode = &grant->regions[STORAGE_WRITE_REGION_MODE];
     /* The flush buffer: 16 MiB that the storage owner writes from, taken while the application runs. */
     struct ss_span flushed = {.bytes = 16u << 20};
@@ -557,7 +558,6 @@ void storage_write_main(const struct ss_grant *grant)
     if (mode_id == 4 || mode_id == 6) { collect(); finish_report(); }   /* open (4: and enable the writes) only: the QEMU boot checks */
     uint64_t base, sectors;
     if (!mbr_partition(&base, &sectors)) { r.status = E_MBR; finish_report(); }
-    guard_set(grant);
     uint64_t t_start = ss_counter_ticks();
     if (mode_id == 9) {
         uint64_t first = mode->bytes >= 32 ? le64(m + 16) : 0, count = mode->bytes >= 32 ? le64(m + 24) : 0;
@@ -615,10 +615,9 @@ void storage_write_main(const struct ss_grant *grant)
         if (rc && !r.status) { r.status = E_CLOSE; r.detail = (uint64_t)-rc; }
         finish_report();
     }
-    if (mode_id == 1) {                                               /* the cut lifetime: the session's own deadline ends it mid-flush */
-        uint64_t finish_by = grant->finish_by_us;
-        uint64_t cut_at = finish_by - CUT_WINDOW_US;
-        if (!finish_by || finish_by < CUT_WINDOW_US || ss_counter_ticks() * 1000000u / COUNTER_HZ >= cut_at) { r.status = E_SIZE; finish_report(); }
+    if (mode_id == 1) {                                               /* the cut lifetime: the session is ended from outside mid-flush */
+        const uint64_t cut_at = main_us + INT_RUN_US - CUT_WINDOW_US;
+        if (ss_counter_ticks() * 1000000u / COUNTER_HZ >= cut_at) { r.status = E_SIZE; finish_report(); }
         while (ss_counter_ticks() * 1000000u / COUNTER_HZ < cut_at) { ss_progress(); ss_usb_wait(2000); }
         rc = fwr_open(&volume, &file, INT_PATH, FWR_O_CREATE, INT_CAP, flush->base, flush->bytes);   /* CREATE only: it never replaces a file */
         if (rc) { r.status = E_OPEN; r.detail = (uint64_t)-rc; finish_report(); }
@@ -635,7 +634,7 @@ void storage_write_main(const struct ss_grant *grant)
             if (put_total - last_sync >= SYNC_EVERY) { if (fwr_sync(&file)) { r.status = E_WRITE; finish_report(); } last_sync = put_total; }
             ss_progress();
         }
-        for (;;) { ss_progress(); ss_usb_wait(2000); }                  /* the cap came first: wait for the deadline */
+        for (;;) { ss_progress(); ss_usb_wait(2000); }                  /* the cap came first: wait for the session's end */
     }
     uint64_t start_off = 0;
     unsigned open_mode = FWR_O_CREATE;

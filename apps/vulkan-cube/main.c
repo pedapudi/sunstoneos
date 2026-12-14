@@ -51,7 +51,7 @@ void vulkan_cube_main(const struct ss_grant *grant)
         if (s[i].bytes < 20 || (s[i].bytes & 3) || ((uintptr_t)s[i].base & 3)) ss_fail(2);
     if (setenv("PVR_I_WANT_A_BROKEN_VULKAN_DRIVER", "1", 1)) ss_fail(4);
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_live() < 0 || cube_now_us() >= grant->finish_by_us) ss_fail(3);
+        if (ss_live() < 0) ss_fail(3);
         ss_progress();
         ss_wait_until(cube_now_us() + 1000);
     }

@@ -1,6 +1,6 @@
 # NPU job timing (main.c): the OS takes the graphs from the models input at admission (graph_input of npu.json, the session's
 # NPU bounds); the application times single and pipelined jobs of each through the EL0 ring. tools/npu-app-image.py writes the
-# bounds and the session (a 20 s run deadline, --run-us, and a 27072-byte result, --result-bytes).
+# bounds and the session (a 27072-byte result, --result-bytes).
 add_sunstone_application(npu-timing
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../main.c"
   INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/.."

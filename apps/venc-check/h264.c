@@ -9,7 +9,7 @@
  * The size is fixed per open (the part's reconstruction buffers), so a 1280 by 720 run is another image: configure with
  * -DSUNSTONE_VENC_H264_WIDTH=1280 -DSUNSTONE_VENC_H264_HEIGHT=720. The session grants the video encoder (--device video-encode),
  * lists the large regions "frame" (one slot of VENC_H264_SLOT_IN bytes per picture) and "out" (four slots of VENC_H264_SLOT_OUT
- * bytes), read-write and unfilled (--large), a run deadline (--run-us) and the result's size (--result-bytes). */
+ * bytes), read-write and unfilled (--large), and the result's size (--result-bytes). */
 #include "sunstone_app.h"
 #include "FreeRTOS.h"
 #include "task.h"

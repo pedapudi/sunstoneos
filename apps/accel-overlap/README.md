@@ -15,7 +15,7 @@ mkdir -p $B/graphs $B/data
 python3 -B apps/accel-overlap/pack.py --graphs $B/graphs --output $B/data/vectors.region
 ~/.cache/sunstoneos/venv/bin/python3 -B tools/npu-app-image.py --app $PWD/apps/accel-overlap --graphs $B/graphs \
     --data $B/data/vectors.region --out $B/image --queue-depth 8 \
-    --session-args '--run-us 25000000 --result-bytes 2048 --device gpu' \
+    --session-args '--result-bytes 2048 --device gpu' \
     --define SUNSTONE_GPU_FAST_TIMING=ON \
     --define SUNSTONE_NPU_WAKE_TIMING=ON --define SUNSTONE_ACCEL_PLL_WATCH=ON
 ```

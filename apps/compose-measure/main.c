@@ -413,7 +413,6 @@ void compose_measure_main(const struct ss_grant *grant)
         const uint64_t at = now();
         if (window_open && at - last_loop > out.loop_gap_max_us) out.loop_gap_max_us = (uint32_t)(at - last_loop);
         last_loop = at;
-        if (grant->finish_by_us && at + CLOSE_US >= grant->finish_by_us) stop(16, 0);
         if (!measuring && at > setup_by) stop(17, 0);
         if (measuring && at >= next_thermal) {
             sample_thermal(at);

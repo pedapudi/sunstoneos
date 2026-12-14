@@ -9,7 +9,7 @@
 static const uint8_t serial_payload[] = {0x53, 0x75, 0x6e, 0x73, 0x74, 0x6f, 0x6e, 0x65};
 static const uint8_t keyboard[] = {1, 0, 0, 4, 0, 0, 0, 0, 0};
 static const uint8_t gamepad[] = {2, 1, 2, 0xfd};
-enum { CLOSE_US = 5000000, LINK_CLOSE_US = 1000000, DEVICE_INITIATES_HID = 0x80, SPP_WINDOW = 32 };
+enum { CLOSE_US = 5000000, DEVICE_INITIATES_HID = 0x80, SPP_WINDOW = 32 };
 /* One peer, two HID channels plus concurrent SDP, one saved identity, and a 32-frame
  * window (~32 KiB, ~120 ms at 3-DH5) for coalesced RX grants and controller-bounded TX. */
 SS_BLUETOOTH_CLASSIC_SYNC_PROFILES_TX_NAMED(bt_check_classic_declaration,
@@ -73,14 +73,11 @@ void bt_check_classic_run(const struct ss_grant *grant)
     struct fixture_result result = {0};
     const uint64_t started = now();
     if (!grant || !(grant->devices & SS_DEVICE_BLUETOOTH) || !grant->region_count ||
-        grant->regions[0].bytes != sizeof(struct fixture_input) ||
-        grant->finish_by_us <= started + CLOSE_US + LINK_CLOSE_US)
+        grant->regions[0].bytes != sizeof(struct fixture_input))
         ss_fail(1);
     const struct fixture_input *input = grant->regions[0].base;
-    const uint64_t deadline = grant->finish_by_us - CLOSE_US;
-    /* Leave the owner's one-second ACL retirement window before we stop
-     * accepting its terminal event. */
-    const uint64_t connect_by = deadline - LINK_CLOSE_US;
+    /* The run has no bound of its own: it ends with the exchange and the disconnection, or on a failure. Its
+     * connection, sends and waits are unbounded (UINT64_MAX). */
     uint32_t expected_serial = sizeof(serial_payload);
     uint32_t expected_tx = sizeof(serial_payload);
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
@@ -121,8 +118,7 @@ void bt_check_classic_run(const struct ss_grant *grant)
     const struct ss_classic_peer peer = {.allow_just_works = 1, .minimum_security = 2,
         .accept_hid_channels = (input->profile & DEVICE_INITIATES_HID) != 0};
     int requested = 0, closing = 0;
-    while (!result.status && !result.disconnected &&
-           now() < (closing ? grant->finish_by_us : deadline)) {
+    while (!result.status && !result.disconnected) {
         struct ss_bluetooth_status controller = {0};
         if (ss_bluetooth_status(&controller) != 1 || controller.state == SS_BLUETOOTH_FAILED) {
             result.status = 3;
@@ -130,10 +126,8 @@ void bt_check_classic_run(const struct ss_grant *grant)
             break;
         }
         if (!requested) {
-            const uint64_t at = now();
-            if (at >= connect_by) { result.status = 4; break; }
             requested = ss_classic_connect_discovered(input->uuid, input->inquiry_periods,
-                &peer, (enum ss_classic_profile)result.profile, NULL, 0, 0, connect_by - at);
+                &peer, (enum ss_classic_profile)result.profile, NULL, 0, 0, UINT64_MAX);
             if (requested < 0) { result.status = 4; break; }
         }
         while (requested == 1) {
@@ -178,7 +172,7 @@ void bt_check_classic_run(const struct ss_grant *grant)
                         else tx_mtu = (uint32_t)mtu;
                     } else
 #endif
-                        if (ss_classic_send(serial_payload, sizeof(serial_payload), deadline - now()) != 1)
+                        if (ss_classic_send(serial_payload, sizeof(serial_payload), UINT64_MAX) != 1)
                             result.status = 9;
                 }
                 break;
@@ -258,12 +252,10 @@ void bt_check_classic_run(const struct ss_grant *grant)
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
         while (!result.status && tx_stream && tx_mtu && result.connected && !closing &&
                tx_queued < tx_stream && tx_head - tx_tail < SPP_WINDOW) {
-            const uint64_t at = now();
-            if (at >= deadline) { result.status = 9; break; }
             const uint32_t remaining = tx_stream - tx_queued;
             const uint32_t chunk = remaining < tx_mtu ? remaining : tx_mtu;
             stream_fill(tx_frame, tx_queued, chunk);
-            const int sent = ss_classic_send(tx_frame, chunk, deadline - at);
+            const int sent = ss_classic_send(tx_frame, chunk, UINT64_MAX);
             if (sent < 0) { result.status = 9; break; }
             if (!sent) break;
             tx_inflight[tx_head++ % SPP_WINDOW] = chunk;
@@ -282,7 +274,7 @@ void bt_check_classic_run(const struct ss_grant *grant)
         closing |= complete;
         if (!result.status && !result.disconnected) {
             ss_progress();
-            ss_wait_until(closing ? grant->finish_by_us : deadline);
+            ss_wait_until(UINT64_MAX);
         }
     }
     if (!result.status && (!result.disconnected || !result.encrypted || !result.bonded ||

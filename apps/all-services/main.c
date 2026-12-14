@@ -50,7 +50,7 @@ SS_BLUETOOTH_CLASSIC_SYNC_PROFILES_TX(1, 2, 1, 1, SS_CLASSIC_HFP_AG, 64, 6, UINT
  * SETUP_US: the HFP connection's inquiry and page (ss_classic_connect_discovered's 60 s bound) and the peer's first
  * activation, compose-measure's setup bound.
  * END_US: what the end needs after the last job: the HFP close, then the final result write; the progress window
- * declares it, so the OS's stop of a bounded session comes that long before its finish.
+ * declares it, so the OS's stop leaves the application that long to finish.
  * GPU_WAIT_TICKS and GPU_JOB_US: apps/queue-add's waits and job bound for the same program.
  * WIFI_CLOSE_US: the socket close, apps/wifi-udp-check's bound. */
 #define POLL_US 250u
@@ -907,7 +907,6 @@ void all_services_main(const struct ss_grant *grant)
     out.devices = grant->devices;
     out.main_core = grant->main_core;
     out.capture_frames = grant->capture_frames;
-    out.finish_by_us = grant->finish_by_us;
     /* Which workers the session grants. The NPU has no device bit: its registration answers (npu_open). The DMA copy
      * service has none either: its open answers (dma_poll). The storage service: its mount (storage_main). */
     const uint32_t devices = grant->devices;
@@ -978,7 +977,6 @@ void all_services_main(const struct ss_grant *grant)
         rows_advance(at);
         if (running) {
             if (window && at >= out.begin_us + window) out.end_reason = END_WINDOW;
-            else if (grant->finish_by_us && at + END_US >= grant->finish_by_us) out.end_reason = END_FINISH;
             else if (ss_stop_requested()) out.end_reason = END_STOP;
             else if (ss_live() < 0) out.end_reason = END_LIVE;
             if (out.end_reason) {

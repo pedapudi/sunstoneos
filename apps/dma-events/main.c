@@ -6,19 +6,18 @@
 
 void dma_events_main(const struct ss_grant *grant);
 void dma_events_init(void);
-static uint64_t deadline;
 static uint64_t now(void){return ss_counter_ticks()/24;}
+/* A wait for the owner's answer: its publication wakes the task, so the wait has no bound of its own. */
 static void wait(void)
 {
-    uint64_t t=now();
-    if(ss_live()<0||t>=deadline)ss_fail(0xd01);
-    ss_progress();ss_wait_until(deadline);
+    if(ss_live()<0)ss_fail(0xd01);
+    ss_progress();ss_wait_until(UINT64_MAX);
 }
 static void sleep_until(uint64_t until)
 {
     for(;;){
         uint64_t t=now();if(t>=until)return;
-        if(ss_live()<0||t>=deadline)ss_fail(0xd02);
+        if(ss_live()<0)ss_fail(0xd02);
         ss_progress();ss_wait_until(until);
     }
 }
@@ -41,8 +40,8 @@ void dma_events_init(void)
 }
 void dma_events_main(const struct ss_grant *grant)
 {
-    if(!grant||!grant->finish_by_us)ss_fail(0xd04);
-    deadline=grant->finish_by_us;top();
+    if(!grant)ss_fail(0xd04);
+    top();
     struct dma_event_result result={.magic=UINT64_C(0x31545645414d444f),.version=1};
     struct ss_dma_buffers buffers;
     int r;while(!(r=ss_dma_open(&buffers)))wait();if(r<0||buffers.bytes!=4096)ss_fail(0xd05);

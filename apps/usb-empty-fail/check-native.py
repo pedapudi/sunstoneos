@@ -2,7 +2,7 @@
 """Execute the linked application launcher and empty-port diagnostic.
 
 The scheduler, clock and board liveness are modeled. The image's main_entry,
-ss_live, grant/readiness checks, run fact, finish deadline, checkpoint predicate,
+ss_live, grant/readiness checks, run fact, checkpoint predicate,
 application grant check, the launcher's one-second owner wake measurement and
 its attached-port report execute. The model's owners wake a fixed number of
 times during the window; the failure value must carry exactly those counts,
@@ -28,6 +28,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--image', type=Path, required=True)
 parser.add_argument('--output', type=Path, required=True)
 args = parser.parse_args()
+SESSION_END_US = 60000000 - 10000   # the launcher's limit: the model's session deadline less 10 ms (apps/os/application.c)
 args.output.mkdir(parents=True, exist_ok=False)
 image = Image(args.image, {'board_application', 'a733_board_session', 'ss_grant', 'ss_span', 'a733_typec_native', 'a733_typec',
                            'a733_usb2_device_report'})
@@ -75,10 +76,11 @@ for case in cases:
     grant = local('grant')
     board = image.address('board')
     session = board + image.layouts['board_application']['session']
+    # The OS's session deadline lies beyond every counter value; the model's 60 s stands for it, so that the launcher's
+    # waits bounded by it (less 10 ms, SESSION_END_US) can be driven past it.
     put(session + image.layouts['a733_board_session']['deadline_us'], 60000000, 8)
     usb_device = case in ('usb-device-not-ready', 'usb-device-ready', 'ready-after-wake', 'expired-wait')
     put(grant + image.layouts['ss_grant']['devices'], (1 << 1) | ((1 << 9) if usb_device else 0))
-    put(grant + image.layouts['ss_grant']['finish_by_us'], 55000000, 8)
     put(local('prepared'), case != 'unprepared')
     # Keyboard-only sessions omit USB0, so readiness stays zero throughout.
     # Synthetic USB-device grants test the helper, then fail the app's exact grant check.
@@ -97,14 +99,12 @@ for case in cases:
     put(report + 4, 0x31a, 4)
     u.mem_write(report + 8, record)
     run_fact = 0x80010000
-    put(run_fact, 10000000, 8)
-    put(run_fact + 8, 5000000, 8)
-    put(run_fact + 16, 256, 8)
+    put(run_fact, 256, 8)                       # struct ss_run_fact: the result's size
     put(checkpoint_address, checkpoints)
     input_fact = 0
     if case.startswith('inventory-'):
         spans, data, input_fact = 0x80010100, 0x80010140, 0x80010180
-        payload = struct.pack('<I', 10000000 if case == 'inventory-over-budget' else 2000000)
+        payload = struct.pack('<I', SESSION_END_US if case == 'inventory-over-budget' else 2000000)
         u.mem_write(data, payload)
         u.mem_write(input_fact, struct.pack('<QQ', data, len(payload)) + hashlib.sha256(payload).digest())
         put(spans + image.layouts['ss_span']['base'], data, 8)
@@ -125,7 +125,8 @@ for case in cases:
     names = ['board_service_deadline_register', 'board_live', 'ss_progress', 'a733_smp_counter',
              'os_session_inputs', 'os_session_run', 'application_wait_event', 'vTaskDelay', 'ss_fail',
              'ss_fail_value', 'ss_finish', 'os_usb_host_state', 'sunstone_crumb']
-    hooks = {image.address(name): name for name in names}
+    # sunstone_crumb is inline in some builds (include/sunstone_crumb.h), with no symbol to hook.
+    hooks = {image.address(name): name for name in names if name in image.symbols}
 
     def ret(value=0):
         u.reg_write(UC_ARM64_REG_X0, value)
@@ -149,8 +150,10 @@ for case in cases:
             ret()
         elif name == 'a733_smp_counter':
             state['counter_reads'] += 1
-            if case == 'expired-checkpoint-ready' and state['counter_reads'] >= 2:
-                state['clock_us'] = 11000000
+            # A ready checkpoint does not read the clock (application_wait_for); the window that would end past the
+            # session's deadline fails before it starts (usb_empty_measure).
+            if case == 'expired-checkpoint-ready':
+                state['clock_us'] = SESSION_END_US
             ret(state['clock_us'] * 24)
         elif name == 'os_session_inputs':
             put(arg, bool(input_fact))
@@ -202,14 +205,14 @@ for case in cases:
             elif case in ('no-checkpoints', 'host-only', 'typec-only', 'extra-checkpoint'):
                 stop('checkpoint-wait')
             elif case == 'expired-checkpoint-pending':
-                # The checkpoint wait (application_wait_for) returns after the run deadline has passed.
-                state['clock_us'] = 11000000
+                # The checkpoint wait (application_wait_for) returns after the session's deadline has passed.
+                state['clock_us'] = SESSION_END_US
                 ret(1)
             elif case == 'ready-after-wake':
                 put(local('usb_ready'), 1)
                 ret()
             elif case == 'expired-wait':
-                state['clock_us'] = 59990000
+                state['clock_us'] = SESSION_END_US
                 ret()
             else:
                 stop('readiness-wait')
@@ -241,9 +244,6 @@ for case in cases:
                 'finished' if case in ('attached-mounted', 'attached-mounts-later', 'attached-in-window') or
                 case in INVENTORY_RESULTS else 'injected')
     assert state['registered'] == 1 and state['terminal'] == expected, (case, state)
-    if expected in ('injected', 'checkpoint-wait', 'failure-791', 'finished'):
-        assert get(local('finish_by'), 8) == 11000000, (case, 'run deadline missing')
-        assert get(grant + image.layouts['ss_grant']['finish_by_us'], 8) == 11000000
     if case in INVENTORY_RESULTS:
         assert state['waits'] == 2 and state['finished'] == INVENTORY_RESULTS[case].hex(), (case, state)
         inventory = decode(bytes.fromhex(state['finished']))

@@ -4,8 +4,8 @@
  *
  * The application reads CLOCK_REALTIME and CLOCK_MONOTONIC before the first synchronization, waits in ss_time_wait for
  * the clock's changes, reads both clocks again, with time() and gettimeofday(), at the first step it sees, and records
- * the status of every sample the client takes until SAMPLES have come (the burst's eight) or the session's finish draws
- * near. It finishes with those records and the radio status. No address leaves the application. */
+ * the status of every sample the client takes until SAMPLES have come (the burst's eight) or its sampling window
+ * (SAMPLE_WINDOW_US) ends. It finishes with those records and the radio status. No address leaves the application. */
 #define _POSIX_C_SOURCE 200809L /* clock_gettime and gettimeofday, as portable POSIX code asks for them */
 #include "sunstone_app.h"
 #include "sunstone_time.h"
@@ -16,8 +16,10 @@ void time_check_main(const struct ss_grant *grant);
 void time_check_init(void);
 
 #define SAMPLES 8u
-/* The finish keeps this much of the session before its end: the radio's shutdown and the return follow. */
-#define FINISH_MARGIN_US 15000000u
+/* How long from the start of main the application waits for samples. 37 s preserves the window it had under the session's
+ * former finish time: the default 60 s session left 52 s from main (less 3 s startup and setup and the 5 s return reserve),
+ * of which the application kept 15 s for the radio's shutdown and the return. */
+#define SAMPLE_WINDOW_US 37000000u
 
 struct sample {
     int64_t last_offset_ns, offset_ns, frequency_ppb;
@@ -43,13 +45,13 @@ void time_check_init(void)
 
 void time_check_main(const struct ss_grant *grant)
 {
-    if (!grant || !grant->finish_by_us || grant->finish_by_us < FINISH_MARGIN_US)
+    if (!grant)
         ss_fail(2);
-    const uint64_t until = grant->finish_by_us - FINISH_MARGIN_US;
     static struct time_check_result result;
     struct timespec real, mono;
     if (clock_gettime(CLOCK_REALTIME, &real) || clock_gettime(CLOCK_MONOTONIC, &mono))
         ss_fail(3);
+    const uint64_t until = (uint64_t)ns(&mono) / 1000u + SAMPLE_WINDOW_US;
     result.before_realtime_ns = ns(&real);
     result.before_monotonic_ns = ns(&mono);
     struct ss_time_status status;

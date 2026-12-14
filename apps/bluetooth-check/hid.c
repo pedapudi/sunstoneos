@@ -16,7 +16,7 @@ enum { GAP = 1, NAME_DECL, NAME_VALUE, APPEARANCE_DECL, APPEARANCE_VALUE,
        FIXTURE, PROTECTED_DECL, PROTECTED_VALUE };
 enum { UUID_BYTES = 16 };
 enum { FIRST_LINK, RECONNECTED_LINK, CENTRAL_LINKS };
-enum { SCAN_MS = 10240, CONNECT_MS = 6000, CLOSE_RESERVE_US = 5000000 };
+enum { SCAN_MS = 10240, CONNECT_MS = 6000 };
 static char bond_path[2 + 2 * UUID_BYTES + sizeof(".BIN")] = "/BONDS.BIN";
 static int card_bonds;
 
@@ -81,7 +81,6 @@ static struct ss_hogp hid;
 static struct ss_hogp_service hid_services[1];
 static struct ss_hogp_report hid_reports[2];
 static unsigned link;
-static uint64_t deadline;
 static struct central_result *central;
 
 static uint64_t now(void)
@@ -98,10 +97,10 @@ static int failed(enum error error, int detail)
 
 static int wait(void)
 {
+    /* No bound of its own: each step ends with its work, its protocol bound (SCAN_MS, CONNECT_MS) or a failure. */
     if (ss_live() < 0) return failed(CONTROLLER, -1);
-    if (now() >= deadline) return failed(TIMEOUT, 0);
     ss_progress();
-    ss_wait_until(deadline);
+    ss_wait_until(UINT64_MAX);
     return 1;
 }
 
@@ -469,8 +468,7 @@ static int card_run(const struct ss_span *bounds, int restore)
 void bt_check_hid_run(const struct ss_grant *grant)
 {
     const uint64_t started = now();
-    if (!grant || grant->finish_by_us <= started + CLOSE_RESERVE_US ||
-        !(grant->devices & SS_DEVICE_BLUETOOTH)) ss_fail(1);
+    if (!grant || !(grant->devices & SS_DEVICE_BLUETOOTH)) ss_fail(1);
     card_bonds = (grant->devices & SS_DEVICE_CARD_WRITE) != 0;
     const struct card_input *card = NULL;
     if (card_bonds) {
@@ -483,7 +481,6 @@ void bt_check_hid_run(const struct ss_grant *grant)
         if (!grant->region_count || grant->regions[0].bytes != sizeof(*input)) ss_fail(1);
         input = grant->regions[0].base;
     }
-    deadline = grant->finish_by_us - CLOSE_RESERVE_US;
 
     int state, r;
     struct fwr_wear wear = {0};

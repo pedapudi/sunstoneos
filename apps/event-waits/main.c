@@ -18,19 +18,18 @@ struct result {
 static struct result result;
 _Static_assert(sizeof(struct result)<=128,"Result fits the declared output");
 static uint64_t now(void){return ss_counter_ticks()/24;}
-static uint64_t finish_by;
+/* The clock and thermal publications wake the task, so the readiness wait has no bound of its own. */
 static void wait_ready(void)
 {
     while(!ss_clock_ready()||ss_throttled()){
-        uint64_t time=now();
-        if(time>=finish_by||ss_live()<0)ss_fail(0x7c01);
-        ss_progress();++result.waits;ss_wait_until(finish_by);
+        if(ss_live()<0)ss_fail(0x7c01);
+        ss_progress();++result.waits;ss_wait_until(UINT64_MAX);
     }
 }
 static void wait_until(uint64_t until)
 {
     for(uint64_t time=now();time<until;time=now()){
-        if(time>=finish_by||ss_live()<0)ss_fail(0x7c01);
+        if(ss_live()<0)ss_fail(0x7c01);
         ss_progress();++result.waits;ss_wait_until(until);
     }
 }
@@ -47,8 +46,7 @@ void event_waits_init(void)
 }
 void event_waits_main(const struct ss_grant *grant)
 {
-    if(!grant||grant->main_core!=6||grant->worker_cores!=0xbf||grant->devices||!grant->finish_by_us)ss_fail(0x7c02);
-    finish_by=grant->finish_by_us;
+    if(!grant||grant->main_core!=6||grant->worker_cores!=0xbf||grant->devices)ss_fail(0x7c02);
     wait_ready();
     if(!at_top())ss_fail(0x7c03);
     struct sunstone_tlbi_sample first,last;
@@ -56,10 +54,11 @@ void event_waits_main(const struct ss_grant *grant)
     uint64_t start=now();vSunstoneBgStart();
     wait_until(start+600000);vSunstoneBgPhase(2);wait_until(start+1200000);
     uint64_t stopping=now();vSunstoneBgStop();
+    /* The last worker's stop acknowledgment wakes the task. */
     while(ulSunstoneBgStopped()!=SUNSTONE_BG_TASKS){
-        uint64_t time=now();if(time>=finish_by)ss_fail(0x7c04);
+        if(ss_live()<0)ss_fail(0x7c04);
         ss_progress();++result.waits;
-        ss_wait_until(finish_by);
+        ss_wait_until(UINT64_MAX);
     }
     result.stopping_us=now()-stopping;result.elapsed_us=now()-start;
     for(unsigned p=0;p<2;++p){result.bursts[p]=ulSunstoneBgValue(p+1,0,0);result.busy_us[p]=ulSunstoneBgValue(p+1,1,0);}

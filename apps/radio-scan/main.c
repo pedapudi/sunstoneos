@@ -18,17 +18,16 @@ void radio_scan_init(void)
 }
 void radio_scan_main(const struct ss_grant *grant)
 {
-    if(!grant||!grant->finish_by_us)ss_fail(2);
-    const uint64_t until=grant->finish_by_us;
+    if(!grant)ss_fail(2);
+    /* The station's own startup deadline ends a scan that stalls (apps/board/radio.c), and its publication wakes this
+     * task, so the wait has no bound of its own. */
     struct ss_radio_status status;
     for (;;) {
         if (ss_live() < 0) ss_fail(1);
         ss_progress();
         ss_radio_status(&status);
-        const uint64_t now=ss_counter_ticks()/24;
-        if(now>=until)ss_fail(2);
         if (status.done) break;
-        ss_wait_until(until);
+        ss_wait_until(UINT64_MAX);
     }
 #ifdef SUNSTONE_RADIO_SCAN_FAILURE_TEST
     /* The public radio-status ABI stores the completed scan as stage 7.

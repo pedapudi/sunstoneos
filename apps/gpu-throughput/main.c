@@ -221,7 +221,7 @@ void gpu_throughput_main(const struct ss_grant *grant)
     if (grant->main_core != 6 || !(grant->devices & SS_DEVICE_GPU) || grant->region_count)
         ss_fail(1);
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_live() < 0 || now_us() >= grant->finish_by_us)
+        if (ss_live() < 0)
             ss_fail_value(15, (uint32_t)ss_clock_ready() | ((uint32_t)ss_throttled() << 1));
         ss_progress();
         ss_wait_until(now_us() + 1000);

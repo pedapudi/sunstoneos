@@ -469,8 +469,6 @@ static void advertise(uint64_t until)
 
 _Noreturn void bluetooth_check_peripheral(const struct ss_grant *grant)
 {
-    /* Keep 5 s for any in-flight HCI command (2 s), disconnection (2 s) and result publication. */
-    const uint64_t ready_until = grant->finish_by_us - 5000000u;
     input = grant->regions[0].base;
     exact_mode = grant->regions[0].bytes == sizeof(struct bluetooth_peripheral_exact_input);
     if (exact_mode) {
@@ -481,22 +479,17 @@ _Noreturn void bluetooth_check_peripheral(const struct ss_grant *grant)
     for (;;) {
         if (ss_bluetooth_status(&result.bluetooth) != 1) ss_fail(3);
         if (result.bluetooth.state != SS_BLUETOOTH_STARTING) break;
-        if (now() >= ready_until) {
-            result.summary.error = FIXTURE_TIMEOUT;
-            break;
-        }
-        wait(ready_until);
+        wait(UINT64_MAX);
     }
     if (result.bluetooth.state == SS_BLUETOOTH_READY) {
         /* One 10.24 s discovery window plus the host's 24 s connect and exchange bound. */
-        const uint64_t exercise_until = now() + 34240000u;
-        advertise(exercise_until < ready_until ? exercise_until : ready_until);
+        advertise(now() + 34240000u);
     }
     memset(&event, 0, sizeof(event));
     for (;;) {
         ss_radio_status(&result.radio);
         if (result.radio.done) break;
-        wait(grant->finish_by_us);
+        wait(UINT64_MAX);
     }
     if (ss_bluetooth_status(&result.bluetooth) != 1) ss_fail(3);
     if (exact_mode) {

@@ -14,7 +14,7 @@ enum { NOT_REACHED = 0x200, BAD_EVENT = 0x201 };
 enum { RADIO = 1, SCAN, CONNECT, SET_PARAMS, DISCOVER, READ, WRITE, DISCONNECT };
 /* Linux LE general discovery, plus the link attempt bound used by the
  * existing peripheral fixture. The 5 s close reserve covers HCI and retirement. */
-enum { SCAN_MS = 10240, CONNECT_MS = 8000, CLOSE_US = 5000000 };
+enum { SCAN_MS = 10240, CONNECT_MS = 8000 };
 enum { FIRST_INTERVAL = 6 }; /* Core Vol 4 Part E 7.8.12, in 1.25 ms units. */
 
 struct peer_input {
@@ -258,10 +258,12 @@ static int exchange(unsigned step, uint64_t until)
 
 void bt_check_le_links_run(const struct ss_grant *grant)
 {
-    if (!grant || !(grant->devices & SS_DEVICE_BLUETOOTH) || grant->finish_by_us < CLOSE_US ||
+    if (!grant || !(grant->devices & SS_DEVICE_BLUETOOTH) ||
         grant->region_count != 1 || grant->regions[0].bytes != sizeof(*input))
         ss_fail(1);
-    const uint64_t until = grant->finish_by_us - CLOSE_US;
+    /* The run has no bound of its own: each step ends with its work, its protocol bound (SCAN_MS, CONNECT_MS) or a
+     * failure. */
+    const uint64_t until = UINT64_MAX;
     input = grant->regions[0].base;
     for (unsigned i = 0; i < PEERS; ++i) {
         struct peer_result *r = &result.links[i];
@@ -279,7 +281,7 @@ void bt_check_le_links_run(const struct ss_grant *grant)
     for (unsigned i = 0; i < PEERS; ++i)
         if (peers[i].open && ss_ble_disconnect(peers[i].link) != 1)
             problem(DISCONNECT, i, BAD_EVENT);
-    while (open_count && next(grant->finish_by_us)) {}
+    while (open_count && next(until)) {}
     if (open_count)
         problem(DISCONNECT, PEERS, NOT_REACHED);
     memset(&event, 0, sizeof(event));

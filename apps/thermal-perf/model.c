@@ -10,7 +10,7 @@ extern void thermal_perf_init(void);
 extern void thermal_perf_main(const struct ss_grant *);
 static unsigned step;
 static const char *scenario;
-static const struct ss_grant grant = {.main_core=6, .worker_cores=0xbf, .finish_by_us=35000000};
+static const struct ss_grant grant = {.main_core=6, .worker_cores=0xbf};
 
 const struct ss_grant *__wrap_ss_grant(void) { return &grant; }
 uint64_t ss_counter_ticks(void) { return (1000000u + step*25000u) * UINT64_C(24); }
@@ -31,7 +31,7 @@ void __wrap_ss_thermal_status(struct ss_thermal_status *t)
         .millicelsius={passive ? 44500 : 40800, 39200, 38000, 40000, 39500}};
     if (step==1) { t->seen=0; t->sequence=0; t->cause=4; }
     if (!strcmp(scenario,"stale") && step==6) { t->stale=2; t->cause |= 2; }
-    /* Simulate the application deadline after an owner that kept the old voltage. */
+    /* Simulate the end of the run window after an owner that kept the old voltage. */
     if (!strcmp(scenario,"rail") && step>=17) t->now_us+=8000000;
 }
 

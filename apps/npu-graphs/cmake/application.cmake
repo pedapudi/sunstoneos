@@ -20,8 +20,7 @@ execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/../ve
   COMMAND_ERROR_IS_FATAL ANY)
 # The backpressure study: the application opens the EL0 ring on the routed core (a Cortex-A55) and declares the 31 slots
 # and the 64 in-flight jobs that select the ring (apps/os/npu-session.h). The study's main task runs on a Cortex-A55 core, the
-# one-run-each loop's on a Cortex-A76 core (npu_graphs_init). Both sessions grant a 1728-byte result (--result-bytes) and a 20 s
-# run deadline for the study, 8 s for the loop (--run-us).
+# one-run-each loop's on a Cortex-A76 core (npu_graphs_init). Both sessions grant a 1728-byte result (--result-bytes).
 set(SUNSTONE_NPU_GRAPHS_QUEUE OFF CACHE BOOL "Run the EL0 queue backpressure study instead of the one-run-each loop")
 add_sunstone_application(npu-graphs
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../main.c" "${npu_graph_vectors}"

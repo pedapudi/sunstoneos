@@ -10,7 +10,7 @@
  *
  * The result (64 bytes): the VID and PID, the attachment numbers before and after the watchdog reset, flags, the SYNC
  * replies before the watchdog reset, the bytes received, the first reply's first 16 decoded bytes and the serial
- * number's first 27 bytes. Its session grants the USB serial device (--device usb-serial) and a 10 s run deadline (--run-us).
+ * number's first 27 bytes. Its session grants the USB serial device (--device usb-serial).
  * With one timing-sized output region, the result instead records a sequence
  * of timed SYNC exchanges without resetting the chip through the watchdog.
  */

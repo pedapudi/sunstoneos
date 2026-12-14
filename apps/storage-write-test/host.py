@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Host side of storage-write-test: the second input (the mode) and the decoder of its 512-byte result.
 
-Modes: 0 creates the 512 MiB region test file (no read-back; a guard six seconds before the session deadline stops the write, closes cleanly and reports status 11);
+Modes: 0 creates the 512 MiB region test file (no read-back; in the host guard check a time guard stops the write, closes cleanly and reports status 11);
 3 reads the whole file back against the stream; 1 is the interruption test, first lifetime (the application
-stops reporting progress after `cut_bytes` so the watchdog resets the board mid-flush); 2 is its second lifetime (mount,
+writes from shortly before the end of its run window until the session is ended from outside mid-flush); 2 is its second lifetime (mount,
 recover, read back what the volume holds); 9 reformats the MBR partition in place, or, given a (first sector, sector count) in bytes 16..31 of the
 input (format_input), creates a fresh FAT32 volume at that range inside the partition; 10 writes one raw extent below the partition from the
 candidate sectors that follow its 512-byte header (extent_input), reads it back and reports both SHA-256 values. An extent that starts at sector 0
@@ -126,7 +126,7 @@ E_TIMEOUT = 11
 
 def guard_stop(decoded):
     """A write that ended at the time guard: status 11 with the bytes written in `detail`, the file synced and closed at that length (no close error, no mismatch).
-    The session's lifetime bounds a write run, not the feature, so this is a pass; the bytes written and the throughput are the result."""
+    The guard bounds a write run, not the feature, so this is a pass; the bytes written and the throughput are the result."""
     return (decoded['mode'] in (0, 5) and decoded['status'] == E_TIMEOUT and decoded['detail'] == decoded['written_bytes'] and decoded['mismatches'] == 0 and
             0 < decoded['written_bytes'] < decoded['file_bytes'])
 

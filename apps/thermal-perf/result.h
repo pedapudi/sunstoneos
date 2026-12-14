@@ -8,12 +8,18 @@
 #define HEAT_MASK 0xbeu /* CPUs 1 through 5 and 7; 0 owns services and 6 runs the observer. */
 /* After the heat: 20 s for natural cooling through the 2 C hysteresis and the restore to top (the slowest recorded
  * cooling, -0.34 C/s, crosses 2 C in about 6 s), then 2 s to join the workers and report. The heat runs until the
- * session's finish time less these. */
+ * end of the run window less these. */
 #define COOL_US 20000000u
 #define JOIN_US 2000000u
+/* The run window from the start of main. 52 s preserves the window the default 60 s session left before its former finish
+ * time (60 s less 3 s startup and setup and the 5 s return reserve). A soak builds with a longer one; the 2026-12-13
+ * vendor-trip soak (docs/thermal.md) ran 630 s. */
+#ifndef THERMAL_PERF_RUN_US
+#define THERMAL_PERF_RUN_US 52000000u
+#endif
 
 enum thermal_step { TOP_BEFORE, PASSIVE, MIDDLE, CLEARED, TOP_AFTER, STEP_COUNT };
-/* SOAKED: the heat ran for the whole session without a passive crossing; the clocks stayed at top. */
+/* SOAKED: the heat ran for the whole run window without a passive crossing; the clocks stayed at top. */
 enum trial_status { COMPLETE, CLOCK_LINE, UNAVAILABLE, START_TIMEOUT, HEAT_TIMEOUT,
                     COOL_TIMEOUT, JOIN_TIMEOUT, WORK_ERROR, NO_BUDGET, SOAKED };
 

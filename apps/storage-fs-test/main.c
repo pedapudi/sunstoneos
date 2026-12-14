@@ -4,16 +4,15 @@
  * only below SFQ_DIR inside the scratch card's FAT32 partition. The second input selects a mode (a little-endian u32):
  *   1  the functional pass (create, append, fsync, close, reopen, SHA-256 read-back, rename, replace, unlink, across unmount and
  *      mount), then sequential writes at three request sizes with their latencies; every file is read back and deleted;
- *   2  the power-loss writer, lifetime 1 (the u32 at byte 8 of the mode input, when nonzero, is the bytes between fsyncs): wait until CUT_WINDOW_US before the session's own deadline, then stream into SFQ_CUT_LOG
- *      with an fsync every SYNC_EVERY bytes and a marker after each. The OS ends the session at its deadline, in the middle of a
- *      flush. No result is returned;
+ *   2  the power-loss writer, lifetime 1 (the u32 at byte 8 of the mode input, when nonzero, is the bytes between fsyncs): wait until CUT_WINDOW_US before the end of its run
+ *      window (CUT_RUN_US from the start of main), then stream into SFQ_CUT_LOG with an fsync every SYNC_EVERY bytes and a marker after each,
+ *      until the session is ended from outside (the runner's `reboot usb` at its limit) in the middle of a flush. No result is returned;
  *   3  the power-loss check, lifetime 2: mount (the volume is dirty, so recovery runs), read the markers and the data file back,
  *      write again, delete the test files and report.
  *   4  time card identification and file operations with nine open files and a 278-byte path, then verify the files after remount.
  *   5  measure paced writes, including 1,003-byte records, and read them back with 1,000,003-byte requests.
  * The result is struct sfq_result (qualify.h), decoded by host.py. Rates are figures only for an image at the approved top points.
- * Its session places the two inputs in that order (bounds, at most 64 KiB, then mode, 4 KiB), a 55 s run deadline (--run-us) and
- * a 2,048-byte result (--result-bytes). */
+ * Its session places the two inputs in that order (bounds, at most 64 KiB, then mode, 4 KiB) and a 2,048-byte result (--result-bytes). */
 #include "sunstone_app.h"
 #include "qualify.h"
 #include "fat32_rw.h"
@@ -26,8 +25,10 @@
 #define BUFFER_BYTES (16 * MIB)                           /* one file's flush buffer: a 4 MiB unit in flight and 12 MiB behind it, 1.5 s of an 8 MB/s producer */
 #define WRITE_BUFFERS 2u                                  /* the cut workload writes its log and marker concurrently */
 #define SCRATCH_BYTES (4 * MIB)                           /* the source and read-back halves of qualify.c */
-#ifndef CLOSE_RESERVE_US
-#define CLOSE_RESERVE_US UINT64_C(6000000)                /* the steps stop starting this long before the session's deadline */
+/* The power-loss writer's run window from the start of main: the 55 s run its session declared, which preserves the window the
+ * mode had under the session's former finish time. */
+#ifndef CUT_RUN_US
+#define CUT_RUN_US UINT64_C(55000000)
 #endif
 #ifndef CUT_WINDOW_US
 #define CUT_WINDOW_US UINT64_C(4000000)
@@ -124,7 +125,7 @@ static void collect(void)
  * path of the write-behind flush, and then in 128 KiB pieces, one device call each. Both end at the volume's end rounded down to the card's
  * allocation unit. The volume is unmounted; mounting it again, as the caller does, certifies the raw writes. */
 #define RAW_BYTES (32 * MIB)
-static void raw_rates(uint64_t deadline)
+static void raw_rates(void)
 {
     const uint64_t au = device.au_sectors ? device.au_sectors : 8192, sectors = RAW_BYTES / 512;
     uint64_t end = volume.data_start + (uint64_t)volume.clusters * volume.spc;
@@ -133,7 +134,7 @@ static void raw_rates(uint64_t deadline)
     if (volume.free_clusters == UINT32_MAX || (uint64_t)volume.free_clusters * volume.csize < 8 * RAW_BYTES || first < volume.data_start) { r.raw_run_status = r.raw_piece_status = 1; return; }
     r.raw_start_sector = first;
     for (size_t i = 0; i < 4 * MIB; i += 8) *(uint64_t *)(pool + i) = i * 0x9e3779b97f4a7c15ull;     /* the data is irrelevant; the region is the application's */
-    if (!device.write_start || (deadline && ss_counter_ticks() >= deadline)) { r.raw_run_status = 2; return; }
+    if (!device.write_start) { r.raw_run_status = 2; return; }
     const uint32_t run = (uint32_t)(4 * MIB / 512);
     uint64_t t_all = 0;
     for (uint64_t at = first; at < first + sectors; at += run) {
@@ -145,7 +146,7 @@ static void raw_rates(uint64_t deadline)
         ss_progress();
     }
     r.raw_run_ticks = t_all;
-    if (r.raw_run_status || (deadline && ss_counter_ticks() >= deadline)) { r.raw_piece_status = 2; return; }
+    if (r.raw_run_status) { r.raw_piece_status = 2; return; }
     t_all = 0;
     for (uint64_t at = first + sectors; at < first + 2 * sectors; at += 256) {
         uint64_t t0 = ss_counter_ticks();
@@ -173,6 +174,7 @@ void storage_fs_init(void)
 
 void storage_fs_main(const struct ss_grant *grant)
 {
+    const uint64_t main_us = ss_counter_ticks() * 1000000u / COUNTER_HZ;
     const struct ss_span *bounds = &grant->regions[STORAGE_FS_REGION_BOUNDS], *mode = &grant->regions[STORAGE_FS_REGION_MODE];
     const uint8_t *m = mode->base;
     if (mode->bytes < 4) ss_fail(0x5f3);
@@ -218,7 +220,6 @@ void storage_fs_main(const struct ss_grant *grant)
         .buffer = scratch,
         .buffer_bytes = SCRATCH_BYTES,
     };
-    const uint64_t finish_by = grant->finish_by_us;
     if (mode_id == 4) {
         r.limits.card_sectors = device.sectors;
         r.limits.partition_sectors = part_sectors;
@@ -235,7 +236,6 @@ void storage_fs_main(const struct ss_grant *grant)
         finish_report();
     }
     if (mode_id == 1 || mode_id == 5) {
-        const uint64_t deadline = finish_by > CLOSE_RESERVE_US ? (finish_by - CLOSE_RESERVE_US) * (COUNTER_HZ / 1000000u) : 0;
         static const struct { uint64_t request, total; } plan[SFQ_RATES] = {{4096, 16 * MIB}, {65536, 32 * MIB}, {MIB, 64 * MIB}};
         if (mode_id == 1) {
             sfq_functional(&env, &r);
@@ -245,25 +245,25 @@ void storage_fs_main(const struct ss_grant *grant)
             /* Unpaced steps show the card as the slower side. Paced steps use a producer slower than the card's measured 12 MB/s. */
             if (mode_id == 1) {
                 for (unsigned i = 0; i < SFQ_RATES; ++i) {
-                    sfq_rate(&env, &r, i, plan[i].request, plan[i].total, deadline);
+                    sfq_rate(&env, &r, i, plan[i].request, plan[i].total);
                     if ((r.rate[i].status || r.rate[i].mismatches) && !r.status) { r.status = E_RATE; r.detail = i; }
                     ss_progress();
                 }
             }
             for (unsigned i = 0; i < SFQ_RATES; ++i) {
-                sfq_paced(&env, &r, i, plan[i].request, 24 * MIB, plan[i].request * COUNTER_HZ / PACED_BYTES_PER_SECOND, deadline);
+                sfq_paced(&env, &r, i, plan[i].request, 24 * MIB, plan[i].request * COUNTER_HZ / PACED_BYTES_PER_SECOND);
                 if ((r.paced[i].status || r.paced[i].mismatches) && !r.status) { r.status = E_RATE; r.detail = 3 + i; }
                 ss_progress();
             }
             if (mode_id == 5) {
-                sfq_odd(&env, &r, SFQ_ODD_WRITE_REQUEST * COUNTER_HZ / PACED_BYTES_PER_SECOND, deadline);
+                sfq_odd(&env, &r, SFQ_ODD_WRITE_REQUEST * COUNTER_HZ / PACED_BYTES_PER_SECOND);
                 if ((r.rate[0].status || r.rate[0].mismatches) && !r.status) { r.status = E_RATE; r.detail = 6; }
             }
         }
         collect();
         rc = fwr_unmount(&volume);
         if (rc && !r.status) { r.status = E_UNMOUNT; r.detail = (uint64_t)-rc; }
-        if (mode_id == 1 && !r.status && !rc) raw_rates(deadline);
+        if (mode_id == 1 && !r.status && !rc) raw_rates();
         finish_report();
     }
     if (mode_id == 3) {
@@ -274,11 +274,11 @@ void storage_fs_main(const struct ss_grant *grant)
         finish_report();
     }
     /* mode 2: the cut lifetime */
-    const uint64_t cut_at = finish_by - CUT_WINDOW_US;
-    if (!finish_by || finish_by < CUT_WINDOW_US || ss_counter_ticks() * 1000000u / COUNTER_HZ >= cut_at) { r.status = E_CUT; finish_report(); }
+    const uint64_t cut_at = main_us + CUT_RUN_US - CUT_WINDOW_US;
+    if (ss_counter_ticks() * 1000000u / COUNTER_HZ >= cut_at) { r.status = E_CUT; finish_report(); }
     while (ss_counter_ticks() * 1000000u / COUNTER_HZ < cut_at) { ss_progress(); ss_usb_wait(2000); }
     const uint64_t sync_every = m[8] | m[9] << 8 | m[10] << 16 | (uint64_t)m[11] << 24;      /* the mode input's second word: bytes between fsyncs (0: SYNC_EVERY) */
     rc = sfq_cut_writer(&env, 512 * MIB, sync_every ? sync_every : SYNC_EVERY);
     if (rc) { r.status = E_FS; r.detail = (uint64_t)-rc; finish_report(); }       /* an error before the cut: report it */
-    for (;;) { ss_progress(); ss_usb_wait(2000); }                                 /* the cap came first: wait for the deadline */
+    for (;;) { ss_progress(); ss_usb_wait(2000); }                                 /* the cap came first: wait for the session's end */
 }

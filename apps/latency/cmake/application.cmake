@@ -3,8 +3,8 @@ if(SUNSTONE_APPLICATION STREQUAL "latency-dma")
 else()
   set(latency_name latency)
 endif()
-# The run budget that the measurement paces itself by (SUNSTONE_LATENCY_RUN_US, apps/latency/workload.c). The session's run
-# deadline (--run-us of tools/session.py) must be the same length: the NPU load needs 8 s, the control report 15 s, the rest 12 s.
+# The run budget that the measurement paces itself by (SUNSTONE_LATENCY_RUN_US, apps/latency/workload.c): the NPU load needs
+# 8 s, the control report 15 s, the rest 12 s.
 set(latency_run_us 12000000)
 if(SUNSTONE_LATENCY_NPU)
   set(latency_run_us 8000000)

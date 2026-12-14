@@ -38,10 +38,10 @@ TOKEN_BYTES = 8
 
 WORKERS = ('npu', 'hfp', 'gpu', 'dma', 'capture', 'storage', 'wifi', 'usb')
 STATES = ('not granted', 'no input', 'running', 'done', 'failed')
-ENDS = ('none', 'window', 'stop', 'finish', 'not live')
+ENDS = ('none', 'window', 'stop', 'not live')
 ROWS, ROW_SECONDS, OCTAVES, SUB, LOW_US, LOG2_BINS = 128, 10, 12, 256, 256, 32
 LOG2 = ('gpu_kick_to_done', 'dma_copy', 'capture', 'storage_write', 'wifi_rtt')
-HEAD = struct.Struct('<Q4I4I4Q6I5iI64s')
+HEAD = struct.Struct('<Q4I4I3Q6I5iI64s')
 WORKER = struct.Struct('<IIQ')
 NPU = struct.Struct('<4IQ4I')
 HFP = struct.Struct('<16IQ6I')
@@ -107,9 +107,9 @@ def decode(payload):
         parts.append(part.unpack_from(payload, at))
         at += part.size
     head = parts[0]
-    (tag, version, status, end_reason, devices, main_core, capture_frames, rows, loop_gap, finish_by, begin, end,
-     elapsed, thermal_samples, level_max, throttled_samples) = head[:16]
-    level_seconds, temp_max, clock = head[16:19], head[19:24], head[25]
+    (tag, version, status, end_reason, devices, main_core, capture_frames, rows, loop_gap, begin, end,
+     elapsed, thermal_samples, level_max, throttled_samples) = head[:15]
+    level_seconds, temp_max, clock = head[15:18], head[18:23], head[24]
     if tag != TAG or version != 1:
         raise ValueError('all-services tag %#x version %d' % (tag, version))
     workers = {}
@@ -149,7 +149,7 @@ def decode(payload):
         'end_reason': ENDS[end_reason] if end_reason < len(ENDS) else end_reason,
         'devices': devices, 'device_names': sorted(name for name, bit in from_abi.items() if devices & bit),
         'usb0_host_channel_granted': bool(devices & from_abi.get('usb-device', 1 << 9)),
-        'main_core': main_core, 'capture_frames': capture_frames, 'finish_by_us': finish_by, 'window_s': window_s, 'elapsed_s': elapsed / 1e6,
+        'main_core': main_core, 'capture_frames': capture_frames, 'window_s': window_s, 'elapsed_s': elapsed / 1e6,
         'loop_gap_max_ms': loop_gap / 1e3, 'cpu_clock': clock.split(b'\0', 1)[0].decode('ascii', 'replace'),
         'workers': workers,
         'npu': {'jobs': n['jobs'], 'mismatches': n['mismatches'], 'output_bytes': n['output_bytes'],

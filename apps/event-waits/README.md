@@ -4,9 +4,10 @@ This application selects the background measurement and the periodic
 invalidation control form. It verifies the granted top CPU clocks, runs two
 600 ms background phases, stops all 24 load tasks and copies an 80-byte result.
 The final worker publishes a stop acknowledgment before statistics are read.
-Clock and thermal readiness publications wake the application under its original
-finish deadline. The application passes each original absolute deadline to
-`ss_wait_until`. This public wait does not require a USB device grant.
+Clock and thermal readiness publications and the last stop acknowledgment wake
+the application; those waits have no bound of their own. The application passes
+each phase's absolute deadline to `ss_wait_until`. This public wait does not
+require a USB device grant.
 
 The result records elapsed and stopping time, bursts and busy time in each
 phase, application waits, stopped tasks and invalidation-task wakes, issued

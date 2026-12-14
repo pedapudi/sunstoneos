@@ -27,6 +27,9 @@ static atomic_uint throttle_armed;
 struct cpu_npu_counter { _Alignas(64) atomic_uint_fast64_t value; };
 static struct cpu_npu_counter chunks[8];
 static uint64_t work_cutoff;
+/* The work window from its start, in counter ticks: 5 s. It is the window the run had under the session's former finish
+ * time, where the 8 s run left 6 s after a start within the first second and the window was capped at 5 s. */
+#define WORK_TICKS UINT64_C(120000000)
 #ifdef CPU_NPU_WITH_NPU
 static atomic_uint pending_overlap;
 static void overlap_kick(void)
@@ -222,25 +225,23 @@ static void vectors(const struct ss_grant *grant)
  * failure record through the normal finish path, so the board returns with
  * its RAM and rails restored. The client is closed even when no job ran: the
  * session grants the NPU, and ss_finish waits for the client's report, which
- * only the close publishes. A check that cannot quiesce within the session
- * falls back to the recorded failure and the watchdog. */
+ * only the close publishes. A check that cannot quiesce falls back to the
+ * recorded failure when the session ends. */
 static _Noreturn void failure_finish(void)
 {
     while(!atomic_load_explicit(&failed,memory_order_acquire))vTaskDelay(1);
-    const struct ss_grant *g=ss_grant();
     uint32_t detail=(uint32_t)((failure.stage<<4)|failure.core|(failure.job<<16)),value=(uint32_t)failure.observed;
-    uint64_t limit=g&&g->finish_by_us>500000?g->finish_by_us-500000:0;
     atomic_store_explicit(&stop_epoch,1,memory_order_release);
     atomic_store_explicit(&ack[6],1,memory_order_release);
     for(unsigned c=0;c<8;++c)
         while(atomic_load_explicit(&ack[c],memory_order_acquire)!=1){
-            if(ss_live()<0||ss_counter_ticks()/24>=limit)ss_fail_value(detail,value);
+            if(ss_live()<0)ss_fail_value(detail,value);
             ss_progress();vTaskDelay(1);
         }
     failure.ack_mask=255;
 #ifdef CPU_NPU_WITH_NPU
     for(;;){
-        if(ss_live()<0||ss_counter_ticks()/24>=limit)ss_fail_value(detail,value);
+        if(ss_live()<0)ss_fail_value(detail,value);
         int closed=ss_npu_close();if(closed<0)ss_fail_value(detail,value);
         if(closed==1){failure.sdk_closed=1;break;}
         ss_progress();vTaskDelay(1);
@@ -278,9 +279,7 @@ void cpu_npu_load_main(const struct ss_grant *grant)
     vectors(grant);receipt.mode=1;receipt.target=CPU_NPU_JOBS;
 #endif
     uint64_t now=ss_counter_ticks();
-    require(grant->finish_by_us>now/24+2000000,0x88,6);
-    work_cutoff=(grant->finish_by_us-2000000)*24;
-    if(work_cutoff-now>120000000)work_cutoff=now+120000000;
+    work_cutoff=now+WORK_TICKS;
     receipt.start=now;ss_activity_begin();
     atomic_store_explicit(&start_epoch,1,memory_order_release);
 #ifdef CPU_NPU_WITH_NPU
@@ -312,7 +311,7 @@ void cpu_npu_load_main(const struct ss_grant *grant)
     atomic_store_explicit(&stop_epoch,1,memory_order_release);stopped(6,1);
     for(unsigned c=0;c<8;++c){
         while(atomic_load_explicit(&ack[c],memory_order_acquire)!=1){
-            live(6);if(ss_counter_ticks()/24>=grant->finish_by_us)fault(0x95,6,c,atomic_load(&ack[c]),1);vTaskDelay(1);
+            live(6);vTaskDelay(1);
         }
         if(!receipt.cpu[c].chunks)fault(0x96,c,0,0,1);receipt.ack_mask|=UINT64_C(1)<<c;
     }
@@ -320,7 +319,7 @@ void cpu_npu_load_main(const struct ss_grant *grant)
     require(at_top(),0x87,6);receipt.final_top=1;ss_activity_end(1);
 #ifdef CPU_NPU_WITH_NPU
     for(;;){
-        require(ss_counter_ticks()/24<grant->finish_by_us,0x8c,6);live(6);
+        live(6);
         int closed=ss_npu_close();if(closed<0)fault(0x97,6,0,(uint32_t)closed,0);
         if(closed==1)break;vTaskDelay(1);
     }

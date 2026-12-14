@@ -17,7 +17,7 @@ SIZE = HEADER.size + ROWS * ROW.size + OCTAVES * SUB * 4 + 8
 STATUS = {0: 'ok', 2: 'controller failed', 3: 'connect refused', 4: 'encryption', 5: 'bond', 6: 'connected',
           7: 'audio event', 8: 'disconnected with status', 9: 'unexpected event', 10: 'event release',
           11: 'disconnect refused', 12: 'final check', 13: 'voice event', 14: 'audio config', 15: 'voice send',
-          16: 'session finish bound', 17: 'no activation within setup', 20: 'NPU job', 21: 'NPU close',
+          17: 'no activation within setup', 20: 'NPU job', 21: 'NPU close',
           30: 'card not writable', 31: 'card files', 32: 'card open', 33: 'card write'}
 MODES = {1: 'npu', 2: 'hfp', 4: 'card-write'}
 

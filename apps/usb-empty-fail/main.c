@@ -2,8 +2,8 @@
  * on its toggle interrupt (an empty port), or once the host has started its controller on an attachment. When main
  * returns, an empty port gets the owners' wake count for one second, which the launcher fails with (usb_empty_measure in
  * apps/os/application.c); an attached port gets the descriptors of the devices the host mounted, which the launcher
- * finishes with (usb_port_report). Its session grants the USB keyboard (--device usb-keyboard), a 10 s run deadline
- * (--run-us) and a 256-byte result (--result-bytes) for the port report. A four-byte little-endian input declares
+ * finishes with (usb_port_report). Its session grants the USB keyboard (--device usb-keyboard) and a
+ * 256-byte result (--result-bytes) for the port report. A four-byte little-endian input declares
  * an inventory observation period in microseconds. The host then finishes with an inventory even if the port is empty. */
 #include "sunstone_app.h"
 

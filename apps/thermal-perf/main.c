@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* Exercise the real sensor → policy → CPU/PMIC owner path during a bounded load. The trips are the policy's own
  * (the session's, normally the vendor's 90 C passive and 110 C critical): the heat runs until the policy reports a
- * CPU passive crossing or until the session's finish time leaves only the cooling and join budget (a soak). */
+ * CPU passive crossing or until the run window (THERMAL_PERF_RUN_US) leaves only the cooling and join budget (a soak). */
 #include "FreeRTOS.h"
 #include "task.h"
 #include "sunstone_app.h"
@@ -114,8 +114,10 @@ static void set_heat(enum heat_state state)
 
 void thermal_perf_main(const struct ss_grant *g)
 {
-    /* 5 s cool baseline, heat until the finish time leaves COOL_US + JOIN_US, then cooling, join and report. */
+    (void)g; /* thermal_perf_init checked the grant. */
+    /* 5 s cool baseline, heat until the run window leaves COOL_US + JOIN_US, then cooling, join and report. */
     uint64_t now = ss_counter_ticks()/24, cutoff = now + 5000000;
+    const uint64_t until = now + THERMAL_PERF_RUN_US;
     enum thermal_step stage = TOP_BEFORE;
     unsigned crossed = 0;
     memcpy(trial.magic, THERMAL_PERF_MAGIC, sizeof(trial.magic));
@@ -123,7 +125,7 @@ void thermal_perf_main(const struct ss_grant *g)
         if (!observe(&trial.last)) { trial.status = CLOCK_LINE; break; }
         struct trial_sample *s = &trial.last;
         now = s->us;
-        if (ss_live() < 0 || now >= g->finish_by_us || g->finish_by_us - now <= 2000000) {
+        if (ss_live() < 0 || now >= until || until - now <= 2000000) {
             trial.status = NO_BUDGET; break;
         }
         if (now >= cutoff) {
@@ -138,8 +140,8 @@ void thermal_perf_main(const struct ss_grant *g)
             cleared(s,9) && at_point(&s->point,0)) {
             /* The report needs a fresh row before the declared window. */
             ss_activity_begin();
-            if (g->finish_by_us - now <= COOL_US + JOIN_US) { trial.status = NO_BUDGET; break; }
-            remember(stage++); cutoff = g->finish_by_us - COOL_US - JOIN_US; set_heat(HEAT);
+            if (until - now <= COOL_US + JOIN_US) { trial.status = NO_BUDGET; break; }
+            remember(stage++); cutoff = until - COOL_US - JOIN_US; set_heat(HEAT);
         } else if (stage == PASSIVE && s->level == 1 && hot(s)) {
             crossed = s->passive & 9u;
             remember(stage++);
@@ -160,7 +162,7 @@ void thermal_perf_main(const struct ss_grant *g)
     cutoff = ss_counter_ticks()/24 + 2000000;
     while ((trial.joined = atomic_load_explicit(&joined,memory_order_acquire)) != HEAT_MASK) {
         now = ss_counter_ticks()/24;
-        if (now >= cutoff || now >= g->finish_by_us) { trial.status = JOIN_TIMEOUT; break; }
+        if (now >= cutoff) { trial.status = JOIN_TIMEOUT; break; }
         ss_progress();
         vTaskDelay(1);
     }

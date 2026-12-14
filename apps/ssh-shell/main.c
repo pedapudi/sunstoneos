@@ -176,16 +176,15 @@ void ssh_shell_init(void)
 }
 /* Serving: until a client asks the session to finish, whatever the radio is doing. Finishing: until the radio has
  * fenced the network after the service drained. */
-static void wait_station(uint64_t until, struct ss_radio_status *status, bool finishing)
+static void wait_station(struct ss_radio_status *status, bool finishing)
 {
     for (;;) {
         if (ss_live() < 0) ss_fail(1);
         ss_progress();
         ss_radio_status(status);
-        if (a733_counter_time_us(ss_counter_ticks()) >= until) ss_fail(2);
         if (finishing ? status->done : ss_ssh_finish_requested()) return;
         /* The main task keeps a service wake received before it registers this wait. */
-        ss_wait_until(until);
+        ss_wait_until(UINT64_MAX);
     }
 }
 
@@ -225,20 +224,19 @@ void ssh_shell_main(const struct ss_grant *grant)
     result.storage = ss_storage_mounted();
     ssh.files = FILES;
     ssh.file_buffer_bytes = FILE_BUFFER_BYTES;
-    /* A resident session without a finish time serves until power-off: no deadline (sunstone_app.h). */
-    const uint64_t until = grant->finish_by_us ? grant->finish_by_us : UINT64_MAX;
-    relay_until = until;
+    /* The service serves until a client asks the session to finish or the host ends it: no deadline (sunstone_app.h). */
+    relay_until = UINT64_MAX;
     result.answer = ss_ssh_serve(&ssh);
     result.serving = result.answer == 1;
     if (result.serving && !ss_task_create_static_affinity_set(relay_task, "relay", RELAY_STACK_WORDS, NULL, 2,
                                                               relay_stack, &relay_tcb, SS_CORE(RELAY_CORE)))
         ss_fail(4);
     struct ss_radio_status status;
-    wait_station(until, &status, false);
+    wait_station(&status, false);
     result.stopped = (uint32_t)ss_ssh_stop();
     if (!result.stopped) ss_fail(7);
     /* The drained service asked the network owner to fence this serve stage. */
-    wait_station(until, &status, true);
+    wait_station(&status, true);
 #ifdef SUNSTONE_SYSINFO
     ss_obs_retire(&fixture);
 #endif

@@ -15,7 +15,7 @@ void vdec_check_init(void);
 #define VDEC_CHECK_LARGE_PIXELS 1u
 
 /* The bound on the clock owner's requests: its three transitions take well under a second (docs/os-image-history.md,
- * the recognizer's one-second bound), inside its 5 s run deadline (--run-us). */
+ * the recognizer's one-second bound). */
 #define VD_CHECK_CLOCK_TICKS UINT64_C(48000000) /* 2 s at 24 MHz */
 
 #define VD_CHECK_MAGIC UINT32_C(0x4b434456) /* "VDCK" */

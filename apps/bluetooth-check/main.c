@@ -23,7 +23,7 @@ void bluetooth_check_main(const struct ss_grant *grant)
      * remain the runner's first input. */
     const int card_bonds = grant && (grant->devices & SS_DEVICE_CARD_WRITE);
     const unsigned selector_index = card_bonds ? 1 : 0;
-    if (!grant || !grant->finish_by_us || !(grant->devices & SS_DEVICE_BLUETOOTH) ||
+    if (!grant || !(grant->devices & SS_DEVICE_BLUETOOTH) ||
         grant->region_count <= selector_index || grant->regions[selector_index].bytes != 4)
         ss_fail(0x100);
     const uint8_t *selector = grant->regions[selector_index].base;

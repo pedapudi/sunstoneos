@@ -13,7 +13,7 @@
  * Every smooth picture must come out as the first did (the later ones are started with only the addresses reprogrammed), and
  * every textured one as the first textured one. apps/venc-check/host.py decodes the result.
  * Its session grants the video encoder (--device video-encode), lists the two large regions, "frame" (8 MiB) then "jpeg" (2 MiB), read-write
- * and unfilled (--large), a 5 s run deadline (--run-us) and a 2 MiB result (--result-bytes). */
+ * and unfilled (--large), and a 2 MiB result (--result-bytes). */
 #include "sunstone_app.h"
 #include "FreeRTOS.h"
 #include "task.h"

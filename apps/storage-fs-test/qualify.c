@@ -379,7 +379,7 @@ static void sort_ticks(uint32_t *v, unsigned n)
 }
 
 static void rate_step(struct sfq_env *e, struct sfq_rate *s, unsigned index, uint64_t request, uint64_t total, uint64_t period,
-                      uint64_t deadline, uint64_t *odd_read_ticks)
+                      uint64_t *odd_read_ticks)
 {
     char path[] = SFQ_DIR "/rate-0.bin";
     path[sizeof path - 6] = (char)('0' + index + (period ? 3 : 0));
@@ -388,7 +388,6 @@ static void rate_step(struct sfq_env *e, struct sfq_rate *s, unsigned index, uin
     if (!request || request > half(e) || read_request > half(e) || total % request || total / request > SFQ_MAX_REQUESTS) {
         s->status = (uint64_t)EINVAL; return;
     }
-    if (deadline && ticks(e) >= deadline) { s->status = (uint64_t)ETIMEDOUT; return; }
     int rc = ss_mkdir(e->fs, SFQ_DIR);
     if (rc && rc != -EEXIST) { s->status = (uint64_t)-rc; return; }
     rc = ss_unlink(e->fs, path);
@@ -430,12 +429,12 @@ static void rate_step(struct sfq_env *e, struct sfq_rate *s, unsigned index, uin
     rc = ss_unlink(e->fs, path);
     if (rc) s->status = (uint64_t)-rc;
 }
-void sfq_rate(struct sfq_env *e, struct sfq_result *r, unsigned index, uint64_t request, uint64_t total, uint64_t deadline)
-{ rate_step(e, &r->rate[index], index, request, total, 0, deadline, NULL); }
-void sfq_paced(struct sfq_env *e, struct sfq_result *r, unsigned index, uint64_t request, uint64_t total, uint64_t period, uint64_t deadline)
-{ rate_step(e, &r->paced[index], index, request, total, period, deadline, NULL); }
-void sfq_odd(struct sfq_env *e, struct sfq_result *r, uint64_t period, uint64_t deadline)
-{ rate_step(e, &r->rate[0], SFQ_RATES, SFQ_ODD_WRITE_REQUEST, SFQ_ODD_WRITE_REQUEST * SFQ_MAX_REQUESTS, period, deadline, &r->odd_read_ticks); }
+void sfq_rate(struct sfq_env *e, struct sfq_result *r, unsigned index, uint64_t request, uint64_t total)
+{ rate_step(e, &r->rate[index], index, request, total, 0, NULL); }
+void sfq_paced(struct sfq_env *e, struct sfq_result *r, unsigned index, uint64_t request, uint64_t total, uint64_t period)
+{ rate_step(e, &r->paced[index], index, request, total, period, NULL); }
+void sfq_odd(struct sfq_env *e, struct sfq_result *r, uint64_t period)
+{ rate_step(e, &r->rate[0], SFQ_RATES, SFQ_ODD_WRITE_REQUEST, SFQ_ODD_WRITE_REQUEST * SFQ_MAX_REQUESTS, period, &r->odd_read_ticks); }
 
 /* --- power loss -------------------------------------------------------------------------------------------------------------- */
 struct mark { uint64_t size, check; };

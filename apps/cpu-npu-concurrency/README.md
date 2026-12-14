@@ -57,7 +57,7 @@ and this application runs the synchronous service.
 
 `vectors.py --artifacts <artifact-map.json> --models checks/data/npu-test-model-list.json --name shufflenet-v2-published
 --output <reference.c> --region <vectors.region>` authenticates the graph, the input and the reference against the catalogue
-and writes the reference source and the vectors region. `tools/npu-app-image.py --app apps/cpu-npu-concurrency --session-args '--run-us 8000000 --result-bytes 1728'
+and writes the reference source and the vectors region. `tools/npu-app-image.py --app apps/cpu-npu-concurrency --session-args '--result-bytes 1728'
 --freeze-decoder '--mode 1' --define SUNSTONE_CPU_NPU_ARTIFACTS=<artifact-map.json>` packs
 the models region, states both inputs' addresses, sizes and digests and the declaration in the session, and builds the
 image and a session built from the decoder frozen to that image (`--freeze-decoder` is required: the unfrozen decoder fails at the runner's decode), for a board run. The gate image (`ret-npu-load`) uses a session with unpinned inputs.

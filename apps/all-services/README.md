@@ -29,8 +29,9 @@ The result also records the CPU clock the session granted (`ss_clock_info`), the
 the longest gap between two passes of the main task. The device word in the result shows whether the session granted the
 USB0 host channel (the `usb-device` bit); the application needs nothing from that channel.
 
-The run ends at the configured window (`seconds`), at the OS's stop, or at the session's finish less the 8 s that the
-application declares as its progress window. Those 8 s are the HFP close (6 s) plus the final result write (2 s).
+The run ends at the configured window (`seconds`) or at the OS's stop (a `reboot`, `reboot usb` or `halt` command). The
+application declares 8 s as its progress window, the time it has to finish after the stop: the HFP close (6 s) plus the
+final result write (2 s).
 
 ## Building
 
@@ -76,10 +77,9 @@ tools/session.py build BUILD/sunstone-a733-os-all-services.elf --out SESSION --n
   --input bounds.bin --input config.bin --input models.region --input vectors.region --input hfp.bin --input lan-peer.bin \
   --device gpu --device bluetooth --device radio --device usb-device --device card-write \
   --device audio-i2s --capture-samples 16000 --device usb-storage \
-  --device-profile radio-scan --run-us 0 --result-bytes 27984 --decoder apps/all-services/host.py
+  --device-profile radio-scan --result-bytes 27976 --decoder apps/all-services/host.py
 ```
 
-- `--run-us 0` makes the session unbounded, which needs `usb-device`.
 - `--capture-samples 16000` is one second at 16 kHz, so each capture lasts about one second.
 - The command has no `--clock-grant`, because admission refuses a CPU clock grant beside audio or the radio in the
   resident lifetime (`apps/os/grants.c:73` and `apps/os/grants.c:75`).

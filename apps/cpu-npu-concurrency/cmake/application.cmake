@@ -4,7 +4,7 @@ set(cpu_npu_sources "${CMAKE_CURRENT_LIST_DIR}/../main.c" "${CMAKE_CURRENT_LIST_
 # models then vectors (tools/npu-app-image.py packs them), and the application registers the graph from the first at run time.
 # The artifacts give the application its reference output. With them the application uses the NPU, and its session states the
 # NPU bounds of npu.json and grants the NPU service; without them it is the CPU control, which has no input. Both sessions
-# grant an 8 s run deadline (--run-us) and a 1728-byte result (--result-bytes).
+# grant a 1728-byte result (--result-bytes).
 set(SUNSTONE_CPU_NPU_ARTIFACTS "" CACHE FILEPATH "Artifacts map of the reviewed shufflenet-v2-published graph and vectors (empty: the CPU control)")
 if(NOT SUNSTONE_CPU_NPU_ARTIFACTS STREQUAL "")
   if(NOT EXISTS "${SUNSTONE_CPU_NPU_ARTIFACTS}")

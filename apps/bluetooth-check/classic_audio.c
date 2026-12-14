@@ -117,8 +117,7 @@ void bt_check_classic_audio_run(const struct ss_grant *grant)
     struct fixture_result out = {0};
     const uint64_t started = now();
     if (!grant || !(grant->devices & SS_DEVICE_BLUETOOTH) || !grant->region_count ||
-        grant->regions[0].bytes != sizeof(struct fixture_input) ||
-        grant->finish_by_us <= started + CLOSE_US)
+        grant->regions[0].bytes != sizeof(struct fixture_input))
         ss_fail(1);
     const struct fixture_input *input = grant->regions[0].base;
     out.profile = input->profile;
@@ -137,13 +136,11 @@ void bt_check_classic_audio_run(const struct ss_grant *grant)
     struct ss_classic_peer peer = {.allow_just_works = 1, .minimum_security = 2};
     if (out.profile == SS_CLASSIC_A2DP_SOURCE)
         memcpy(peer.source_sbc_endpoint, fixture, sizeof(peer.source_sbc_endpoint));
-    const uint64_t run_by = grant->finish_by_us - CLOSE_US;
+    /* The run has no bound of its own: it ends with the exchange and the disconnection, or on a failure. Its
+     * connection, sends and waits are unbounded (UINT64_MAX). */
     int requested = 0, closing = 0;
     unsigned submitted = 0;
     while (!out.status && !out.disconnected) {
-        uint64_t at = now();
-        const uint64_t deadline = closing ? grant->finish_by_us : run_by;
-        if (at >= deadline) break;
         struct ss_bluetooth_status controller;
         if (ss_bluetooth_status(&controller) != 1 || controller.state == SS_BLUETOOTH_FAILED) {
             out.status = 13;
@@ -151,7 +148,7 @@ void bt_check_classic_audio_run(const struct ss_grant *grant)
         }
         if (!requested) {
             requested = ss_classic_connect_discovered(input->uuid, input->inquiry_periods, &peer,
-                (enum ss_classic_profile)out.profile, NULL, 0, 0, deadline - at);
+                (enum ss_classic_profile)out.profile, NULL, 0, 0, UINT64_MAX);
             if (requested < 0) {
                 out.status = 14;
                 break;
@@ -165,18 +162,16 @@ void bt_check_classic_audio_run(const struct ss_grant *grant)
         }
         if (out.status || out.disconnected) break;
 
-        at = now();
-        if (at >= deadline) break;
         if (!closing && out.profile == SS_CLASSIC_A2DP_SOURCE && out.configuration && !submitted) {
             const int r = ss_classic_send(fixture + CONFIGURATION_BYTES, fixture_bytes - CONFIGURATION_BYTES,
-                                          deadline - at);
+                                          UINT64_MAX);
             if (r < 0) out.status = 16;
             if (r == 1) ++submitted;
         }
         if (!closing && out.profile == SS_CLASSIC_AVRCP && out.connected && submitted < 2 &&
             out.transmitted == submitted) {
             const uint8_t command[] = {AVRCP_PLAY, (uint8_t)submitted};
-            const int r = ss_classic_send(command, sizeof(command), deadline - at);
+            const int r = ss_classic_send(command, sizeof(command), UINT64_MAX);
             if (r < 0) out.status = 16;
             if (r == 1) ++submitted;
         }
@@ -186,7 +181,7 @@ void bt_check_classic_audio_run(const struct ss_grant *grant)
         }
         if (!out.status) {
             ss_progress();
-            ss_wait_until(closing ? grant->finish_by_us : run_by);
+            ss_wait_until(UINT64_MAX);
         }
     }
     if (!out.status && (out.encrypted != 1 || out.connected != 1 || out.disconnected != 1 ||

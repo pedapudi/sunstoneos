@@ -2,7 +2,7 @@
 
 Two outcomes pass. A step: the policy's CPU passive trip was crossed under the heat, the owners lowered the clusters
 to the intermediate point, and natural cooling restored the top point. A soak (status SOAKED): the heat ran until the
-session's finish time left only the cooling budget, no trip acted, and the clocks stayed at the top point; the
+app's run window (THERMAL_PERF_RUN_US) left only the cooling budget, no trip acted, and the clocks stayed at the top point; the
 temperature series is in the run's thermal report."""
 import argparse
 import json

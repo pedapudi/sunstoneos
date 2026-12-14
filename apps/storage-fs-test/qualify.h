@@ -84,14 +84,13 @@ void sfq_functional(struct sfq_env *, struct sfq_result *);
 /* Keep nine writers open on a path longer than 256 bytes, sync, remount,
  * reopen all nine and verify their data. Requires SFQ_LIMIT_BYTES per scratch half. */
 int sfq_limits(struct sfq_env *, struct sfq_limit_result *);
-/* One throughput step of `request` byte requests for `total` bytes, into slot `index` of the result. deadline is the counter tick at
- * which the step must not start any more (0: none). */
-void sfq_rate(struct sfq_env *, struct sfq_result *, unsigned index, uint64_t request, uint64_t total, uint64_t deadline);
+/* One throughput step of `request` byte requests for `total` bytes, into slot `index` of the result. */
+void sfq_rate(struct sfq_env *, struct sfq_result *, unsigned index, uint64_t request, uint64_t total);
 /* The same with a producer that issues one request every period_ticks of the counter (slot `index` of result->paced): the producer's
  * calls then show what the card's speed costs a caller that is slower than the card. */
-void sfq_paced(struct sfq_env *, struct sfq_result *, unsigned index, uint64_t request, uint64_t total, uint64_t period_ticks, uint64_t deadline);
+void sfq_paced(struct sfq_env *, struct sfq_result *, unsigned index, uint64_t request, uint64_t total, uint64_t period_ticks);
 /* A paced step in rate[0] whose read-back uses odd requests. */
-void sfq_odd(struct sfq_env *, struct sfq_result *, uint64_t period_ticks, uint64_t deadline);
+void sfq_odd(struct sfq_env *, struct sfq_result *, uint64_t period_ticks);
 /* The writer of the power-loss test: stream into SFQ_CUT_LOG, an fsync every `sync_every` bytes and after it a marker record of the
  * size just made durable, appended to SFQ_CUT_MARK and fsynced. Returns when `cap` bytes are written, or at the first error. */
 int sfq_cut_writer(struct sfq_env *, uint64_t cap, uint64_t sync_every);

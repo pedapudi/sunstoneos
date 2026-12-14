@@ -133,20 +133,18 @@ void large_region_main(const struct ss_grant *grant)
     }
     r.full_bytes = bytes;
 #ifdef SUNSTONE_LARGE_REGION_SD_COUNTERS
-    /* The read-only statistics become available only after owner retirement. */
+    /* The read-only statistics become available only after owner retirement; the wait has no bound of its own. */
     while(!ss_storage_owner_stats(&r.sd_before)){
-        uint64_t now=ss_counter_ticks()/24;
-        if(ss_live()<0||now>=grant->finish_by_us)ss_fail(0x1e02);
+        if(ss_live()<0)ss_fail(0x1e02);
         ss_progress();
-        ss_usb_wait((uint32_t)(grant->finish_by_us-now));
+        ss_usb_wait(UINT32_MAX);
     }
+    /* One second with the owner retired: its idle wakes. */
     const uint64_t idle_begin=ss_counter_ticks()/24;
-    if(ss_live()<0||idle_begin>=grant->finish_by_us||grant->finish_by_us-idle_begin<=1000000u)
-        ss_fail(0x1e03);
     const uint64_t until=idle_begin+1000000u;
     for(;;){
         uint64_t now=ss_counter_ticks()/24;
-        if(ss_live()<0||now>=grant->finish_by_us)ss_fail(0x1e03);
+        if(ss_live()<0)ss_fail(0x1e03);
         if(now>=until)break;
         ss_progress();ss_usb_wait((uint32_t)(until-now));
     }
