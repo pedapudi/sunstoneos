@@ -15,8 +15,9 @@
 #define JOIN_US 2000000u
 
 enum thermal_step { TOP_BEFORE, PASSIVE, MIDDLE, CLEARED, TOP_AFTER, STEP_COUNT };
-/* SOAKED: the heat ran for its whole length without a passive crossing; the clocks stayed at top. NO_BUDGET: the OS
- * stopped the application. */
+/* SOAKED: the heat ran for its whole length without a passive crossing; the clocks stayed at top. NO_BUDGET (the OS
+ * stopped the application) is no longer produced, since the OS's stop parks the application where it stands; its number
+ * stays so that SOAKED and the decoder (host.py REASONS) keep theirs. */
 enum trial_status { COMPLETE, CLOCK_LINE, UNAVAILABLE, START_TIMEOUT, HEAT_TIMEOUT,
                     COOL_TIMEOUT, JOIN_TIMEOUT, WORK_ERROR, NO_BUDGET, SOAKED };
 

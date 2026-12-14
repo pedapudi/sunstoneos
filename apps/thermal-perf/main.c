@@ -134,7 +134,6 @@ void thermal_perf_main(void)
         if (!observe(&trial.last)) { trial.status = CLOCK_LINE; break; }
         struct trial_sample *s = &trial.last;
         now = s->us;
-        if (ss_stop_requested()) { trial.status = NO_BUDGET; break; }
         if (now >= cutoff) {
             trial.status = stage == TOP_BEFORE ? START_TIMEOUT : stage == PASSIVE ? SOAKED :
                            stage == MIDDLE ? HEAT_TIMEOUT : COOL_TIMEOUT;
