@@ -31,6 +31,8 @@ boot/a733/upload-digest.S
 apps/board/prepare.py
 apps/board/launch.c
 platform/a733-smp-supervised/launch.c
+apps/os/bench-launch.c
+tools/fat32_image.py
 platform/a733-smp-observe/launch.S
 platform/a733-smp-observe/launch.ld
 platform/a733-smp-cached/boot.h
@@ -38,8 +40,6 @@ platform/a733-smp-cached/boot.h
 # Readable physical addresses, DRAM ownership, watchdog and mandatory retirement.
 tools/memory_layout.py
 tools/dma-nonsecure-access.py
-tools/session_lifetime.py
-tools/session-facts.json
 tools/radio_result_channel.py
 apps/os/cpu-return-host.py
 apps/npu-finite/*.py

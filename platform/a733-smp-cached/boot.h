@@ -34,7 +34,9 @@ struct a733_smp_contract {
     uint8_t build_id[32];
     uint64_t armed_at, startup_deadline, diagnostic_deadline, expires_at;
     uint64_t lease, watchdog_mode, watchdog_configuration, watchdog_output;
-    uint64_t fel_flag, redirect_flag, redirect_entry, alternate_flag, reserved[6];
+    uint64_t fel_flag, redirect_flag, redirect_entry, alternate_flag;
+    union { uint64_t reserved[6];
+            struct { uint64_t boot_source, volume_base, volume_bytes, reserved_os[3]; }; };
 };
 struct a733_smp_result {
     uint64_t magic, epoch, generation, stage, status, detail, start_counter;
