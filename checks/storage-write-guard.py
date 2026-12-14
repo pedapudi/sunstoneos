@@ -181,7 +181,7 @@ def main():
     fsck_clean(slow_img)
     data5, clean5 = volume_state(slow_img)
     assert clean5 and data5 == stream(FILE), 'the appended file differs from the stream'
-    # the first part of the file was not rewritten: its sectors are the ones the first session left (the stream equality above covers the bytes);
+    # the first part of the file was not rewritten: its sectors are the ones the first write left (the stream equality above covers the bytes);
     # an append of a whole file, and of a size that is not a whole number of chunks, writes nothing and reports
     d6 = run(fast, slow_img, 5, out / 'append-whole.result', 0)
     assert d6['status'] == 0 and d6['volume_size'] == FILE, d6
