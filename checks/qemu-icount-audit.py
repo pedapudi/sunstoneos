@@ -2,7 +2,7 @@
 """Every check that starts a QEMU guest runs it on guest time that follows the instructions, or says why not.
 
 A guest that runs without -icount counts a tick, a timeout and a clock reading in the host's time, so a verdict that reads them can change
-with the speed and the load of the host: beside 24 busy processes, six of the seven cases of checks/a733-radio-session.py and one of five of
+with the speed and the load of the host: beside 24 busy processes, six of the seven cases of checks/a733-radio.py (then a733-radio-session.py) and one of five of
 radio-network-dhcp-dns failed, and the console output of three DHCP/SNTP cases differed in every run. The radio checks now pass
 harness.QEMU_DETERMINISTIC (-accel tcg,thread=single -icount shift=0,sleep=off) and give identical output in every run.
 

@@ -40,7 +40,7 @@ def main():
         dependencies = {Path(__file__).resolve(), ROOT / 'docs/board-radio.md'}
         dependencies.update(ROOT / path for path in [
             'apps/os/board-radio.c', 'apps/os/radio.h', 'drivers/net/a733_radio_result.c', 'include/a733_radio_result.h', 'apps/os/identity.h',
-            'checks/board-radio.c', 'checks/board-radio-session.c', 'network/sockring.c', 'network/sockring.h',
+            'checks/board-radio.c', 'checks/board-radio-security.c', 'network/sockring.c', 'network/sockring.h',
             'drivers/net/a733_radio.c', 'include/a733_radio.h',
             'drivers/net/aic8800_sdio_transport.c', 'include/aic8800_sdio_transport.h',
             'drivers/net/a733_radio_entropy.c', 'include/a733_radio_entropy.h',
@@ -107,7 +107,7 @@ def main():
             producers.append(str(obj))
         builds = {'board-radio': ('checks/board-radio.c', []),
                   'board-radio-event': ('checks/board-radio.c', ['-DSUNSTONE_A733_RADIO_IRQ=1']),
-                  'board-radio-session': ('checks/board-radio-session.c', [])}
+                  'board-radio-security': ('checks/board-radio-security.c', [])}
         for name, (source, defines) in builds.items():
             artifact = out / name
             obj = out / (name + '.o')
@@ -116,7 +116,7 @@ def main():
                 '-c', source, '-o', str(obj)])
             artifacts.append(obj)
             run(name + '-link', [a.cc, '-fsanitize=address,undefined', '-Wl,--gc-sections',
-                str(obj), str(digest_object), *(producers if name != 'board-radio-session' else []), '-o', str(artifact)])
+                str(obj), str(digest_object), *(producers if name != 'board-radio-security' else []), '-o', str(artifact)])
             artifacts.append(artifact)
         for index, source in enumerate(['apps/os/board-radio.c', 'drivers/net/a733_radio.c',
                                         'drivers/net/aic8800_sdio_transport.c',
