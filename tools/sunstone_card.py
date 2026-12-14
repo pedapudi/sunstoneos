@@ -7,7 +7,6 @@ from pathlib import Path
 import re
 import secrets
 import stat
-import struct
 import subprocess
 
 from storage_bounds import partition_extent
@@ -42,7 +41,7 @@ def configuration(profile, public_key_path, name=None):
     if profile.endswith('.'):
         raise ValueError('A FAT filename cannot end with a dot.')
     files = public_configuration(public_key_path, name)
-    files['wifi/' + profile] = wifi.board_record(wifi.load(profile)) + struct.pack('<i', 0)
+    files['wifi/' + profile] = wifi.card_file(wifi.load(profile))
     return files
 
 
