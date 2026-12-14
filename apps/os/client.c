@@ -176,6 +176,12 @@ static void camera_poll(void)
 {
     const unsigned depth=os_usb_service_camera_depth();
     if(!depth)return;
+    /* The controller starts at a device's attachment: before one there is no camera, which is not a failure (the
+     * application's acquire answers that no frame is ready). The driver's start refuses then, as it is not yet owned. */
+    if(!board.host.core_started){
+        if(camera_connected)os_usb_service_disconnected(OS_USB_CAMERA);
+        camera_connected=0;camera_started=0;return;
+    }
     if(!camera_lease){
         camera_lease=os_owner_memory((uint64_t)depth*sizeof(*camera_lease),0,OS_MEMORY_CACHED);
         if(!camera_lease){usb_fail();return;}
