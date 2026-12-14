@@ -201,7 +201,7 @@ every reading ([radio service stages](designs/radio-service-stages.md)).
 
 An application states the choice by defining `ss_wifi` in its image
 ([sunstone_wifi.h](../include/sunstone_wifi.h),
-[application guide](application-guide.md#each-need-is-stated-in-the-init-hook-the-session-or-the-linked-code)):
+[application guide](application-guide.md#the-application-uses-a-service-by-calling-it)):
 `SS_WIFI_LOW_LATENCY` selects off and `SS_WIFI_LOW_POWER` selects
 `AIC8800_WIFI_POWER_ON`, the mode the board runs measured. The radio owner
 reads the statement when it opens the station. An image without the statement

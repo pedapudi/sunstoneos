@@ -9,7 +9,7 @@ the evidence and its scope.
 
 Any application that holds raw pictures and needs compressed ones uses the encoder: a camera pipeline that sends
 frames over a network, a recorder, a thumbnail generator. The encoder is a device class like the decoder
-([video-decode-os.md](../video-decode-os.md)): a session grants `video-encode` (`tools/session.py build --device video-encode`), one OS owner task
+([video-decode-os.md](../video-decode-os.md)): an image links the encoder service when its application lists `sunstone-a733-os-video-encode` in `LIBRARIES` (`apps/os/os-services.h`), the service starts on the application's first open, one OS owner task
 makes every register access, and the application calls a class interface. The interface names no application and no
 platform. It takes a picture format, dimensions, a codec and its parameters, and buffers that the application owns; the
 per-part facts (register values, supported sizes and formats) stay behind it in the encoder binding, and the board
@@ -114,8 +114,7 @@ library executes in the OS.
 
 ## Board stages
 
-Stage 1 is one run of the `venc-check` image (`-DSUNSTONE_APPLICATION=venc-check`) on a board with the session grant of the
-CPU clock points and `--device video-encode`. The application generates the picture of `apps/venc-check/frame.h`, opens, encodes,
+Stage 1 is one run of the `venc-check` image (`-DSUNSTONE_APPLICATION=venc-check`) on a board. The application generates the picture of `apps/venc-check/frame.h`, opens, encodes,
 closes and returns the record and the file. `apps/venc-check/host.py` decodes the result, decodes the file with ffmpeg and
 reports PSNR per plane against the source and against the quiesced prediction of the file's own quantiser tables.
 
@@ -130,7 +129,7 @@ within 0.75 dB of the prediction passes. The same simulation against ffmpeg's ow
 rails 15.9 s, DRAM 17.4 s, prepare 1.6 s, launch with a 1.2 MB OS image about 5 s and no input upload, restore of rails 13 s. The
 image's own work: the CPU clock wait at most 2 s, supply verification at most 105 ms, domain 3 at most 10 ms, PLL lock at most
 420 us, the picture generation and the encode (device bound 100 ms, expected a few milliseconds) and the close, all inside the
-5 s run deadline. The run finishes well inside the 60 s session lifetime; the decoder's stage-2 run took 25 s end to end.
+5 s. The run finishes well inside the runner's default 60 s bound (`--run-seconds`); the decoder's stage-2 run took 25 s end to end.
 
 **Prediction.** The record's PLL_VE1 word reads `0x41205600` at entry, `0xf9204d00` when started and `0x01204d00` after the close; the
 module word `0x81000000` then `0x01000000`; reset and bus gate `0x10001` then 0; `0x5e4` reads back `0x40306`; the identity is
@@ -200,14 +199,15 @@ only when their output spans are disjoint. Applications keep output spans separa
 `ss_video_encode_picture` submits and reaps one picture.
 
 `ss_video_encode_open_stream_until`, `ss_video_encode_submit_until` and `ss_video_encode_picture_until` take an absolute
-deadline in counter microseconds. The plain calls use the session's application finish time. An application without a finish
-time supplies the deadline explicitly. Returning sessions limit the deadline to the CPU return cutoff. The open also observes
+deadline in counter microseconds. The plain calls pass none: the picture waits for the engine's completion interrupt, and a
+stop ends that wait (`os_media_job_deadline` in `apps/os/media-deadline.h`). The open also observes
 the power provider's supply and transition deadlines. Each picture's deadline covers queued work, register accesses, the
 interrupt wait and result publication. An expired queued picture is refused before starting the encoder.
 
 The interrupt timestamp determines whether hardware completed within the
-picture's deadline. The owner uses the session-clipped cleanup deadline to
-drain a completed picture. A result published past its deadline reports
+picture's deadline. The owner drains a completed picture within the close
+deadline (`os_media_close_deadline`: the stop's bound once a stop runs,
+otherwise the failure-recovery interval). A result published past its deadline reports
 `ENCODE_RESULT_LATE`
 and the stream can continue. A picture whose interrupt missed the
 deadline takes the fault close, which resets the encoder before detaching

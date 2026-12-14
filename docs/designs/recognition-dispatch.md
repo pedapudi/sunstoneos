@@ -71,7 +71,7 @@ The interrupt table has INTID 95 (SPI 63) at priority `0xd8`. The recognition co
 
 RESET takes the LOST path because the models and arena are trustworthy after a GPU fault only if the GPU MMU enforces read-only mappings, which the board has not shown. After the watchdog reset the loader places the models again and the recognizer hashes them before the next OPEN. The recognizer counts placed calls and refusals in the dispatch record, records a RESET or LOST before `board_fail`, and is the record's only writer.
 
-**Supervision.** The recognizer's waits for OPEN, close and job replies are blocking receives that record no service progress. The second worker reports progress only while it computes CPU channels, which end at the hook's join. A reply that never comes therefore expires the mimus service's 3 s window in `apps/os/services.c`, and the watchdog resets the board within 4 s of the last renewal. That window exists only in the resident lifetime, which is why the build gate requires it; supervised runs bound the waits as [gpu-recognition-wait.md](gpu-recognition-wait.md) describes. A legitimate wait is far shorter: the worker's own deadlines end every job in OK, RESET or LOST, and OPEN's 20 MiB clean takes about 13 ms at 494 MHz. The recognizer has no timer of its own.
+**Supervision.** The recognizer's waits for OPEN, close and job replies are blocking receives that record no service progress. The second worker reports progress only while it computes CPU channels, which end at the hook's join. A reply that never comes therefore expires the mimus service's 3 s window in `apps/os/services.c`, and the watchdog resets the board within 4 s of the last renewal. The supervisor holds that window in every run. A legitimate wait is far shorter: the worker's own deadlines end every job in OK, RESET or LOST, and OPEN's 20 MiB clean takes about 13 ms at 494 MHz. The recognizer has no timer of its own.
 
 ## Budgets
 
@@ -93,7 +93,7 @@ The regression bound is the modeled result rounded up to 10 ms. The A55 breakdow
 - Until INTID 95 delivery is qualified, the timed wake can add up to 204 × 4 ms = 0.82 s per recording.
 - The pinned NPU compiler refuses the INT32 output that exact sums need, and its input quantization uses one scale where mimus uses one per row ([npu-mimus-linear.md](../npu-mimus-linear.md)), so linear layers cannot be placed on the NPU.
 - There is no recovery from RESET or LOST without a reboot, since GPU rows would need the board to show that a GPU write through a read-only mapping faults and leaves memory unchanged.
-- Every placed tensor has K × N of at least 30,976, so a 32,768-MAC break-even needs at most two rows and a per-tensor minimum row count is not needed. Each subsampling window has its own quantization scale, so windows cannot share codes. THROTTLE is ignored by this placement and CRITICAL ends the session. Other left-out options (overlapping subsampling with GPU work, one job for the query, key and value projections) are in `recognition-dispatch-left-out`.
+- Every placed tensor has K × N of at least 30,976, so a 32,768-MAC break-even needs at most two rows and a per-tensor minimum row count is not needed. Each subsampling window has its own quantization scale, so windows cannot share codes. THROTTLE is ignored by this placement and CRITICAL stops the OS. Other left-out options (overlapping subsampling with GPU work, one job for the query, key and value projections) are in `recognition-dispatch-left-out`.
 
 ## Open work
 
