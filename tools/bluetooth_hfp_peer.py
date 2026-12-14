@@ -6,7 +6,9 @@ Without options it sends CVSD. --msbc FILE (tools/bluetooth_msbc_tone.py)
 offers codec negotiation with mSBC and sends those frames over transparent
 eSCO when the gateway selects it. --voice offers voice recognition and
 starts two activations with AT+BVRA=1; the board ends the first (+BVRA: 0)
-and the second by disconnecting.
+and the second by disconnecting. --activations 0 starts one activation after
+another, as a person pressing the headset's button again, until the board
+disconnects; --segment-seconds is how long the board may hold each.
 
 --reconnect ends the connection three times, each after the board's capture,
 and checks that the gateway gets the hands-free unit back: (a) the radio goes
@@ -60,6 +62,8 @@ MSBC_FRAME, MSBC_UNIT, MSBC_PERIOD_NS = 57, 60, 7500000
 # The board captures 32 tone periods per activation: 64 ms at either rate.
 CAPTURE_SECONDS = 32 / TONE_HZ
 RX_END = GLib.IO_HUP | GLib.IO_ERR | GLib.IO_NVAL
+# Between one activation's end and the next press, with --activations 0.
+ACTIVATION_PAUSE_SECONDS = 0.5
 # Linux include/uapi/linux/rfkill.h: struct rfkill_event and its codes.
 RFKILL_EVENT = struct.Struct('=IBBBB')
 RFKILL_TYPE_BLUETOOTH, RFKILL_OP_CHANGE = 2, 2
@@ -142,6 +146,8 @@ class HandsFreePeer(ClassicPeer):
         self.codec = 1     # CVSD until the gateway selects another codec
         self.msbc = args.msbc.read_bytes() if getattr(args, 'msbc', None) else None
         self.voice = bool(getattr(args, 'voice', False))
+        self.activations = getattr(args, 'activations', 2)
+        self.segment_seconds = getattr(args, 'segment_seconds', CAPTURE_SECONDS)
         self.reconnect = bool(getattr(args, 'reconnect', False))
         if self.msbc is not None and (not self.msbc or len(self.msbc) % (4 * MSBC_FRAME)):
             raise FixtureError('hfp-msbc-file')
@@ -437,7 +443,7 @@ class HandsFreePeer(ClassicPeer):
                 if not terminal:
                     terminal.append(None)
             else:
-                audio_end = time.monotonic() + CAPTURE_SECONDS + 2 * METHOD_SECONDS
+                audio_end = time.monotonic() + self.segment_seconds + 2 * METHOD_SECONDS
                 self.wait(lambda: bool(terminal), 'hfp-sco-close', min(self.deadline, audio_end))
         finally:
             if timer is not None:
@@ -447,8 +453,94 @@ class HandsFreePeer(ClassicPeer):
                     GLib.source_remove(source)
         if terminal[0]:
             raise terminal[0]
-        if stream['samples'] < CAPTURE_SECONDS * (16000 if wide else SAMPLE_RATE):
+        if stream['samples'] < CAPTURE_SECONDS * (16000 if wide else SAMPLE_RATE) and not self.ending():
             raise FixtureError('hfp-sco-incomplete')
+
+    def ending(self):
+        # With repeated activations the board's disconnect may cut the last audio short.
+        return self.voice and not self.activations
+
+    def repeat(self, activation, profile):
+        """Whether to start activation ACTIVATION: two with --voice, one without, or with --activations 0 until the
+        board disconnects."""
+        if not self.voice:
+            return activation == 0
+        if self.activations:
+            return activation < self.activations
+        return profile.channel is not None
+
+    def closed_by_board(self, activation, profile):
+        """With --activations 0, a failed step after the first activation is the board's disconnect when the profile
+        channel closes within one method interval."""
+        if self.activations or not self.voice or not activation:
+            return False
+        try:
+            self.wait(lambda: profile.channel is None, 'hfp-board-close', time.monotonic() + METHOD_SECONDS)
+        except FixtureError:
+            return False
+        return True
+
+    def pause_unless_closed(self, seconds, profile):
+        end = time.monotonic() + seconds
+        self.wait(lambda: profile.channel is None or time.monotonic() >= end, 'hfp-pause', end + 1)
+
+    def summarize(self):
+        """Fold all but the last stream into totals, so that a long run's record stays small."""
+        streams = self.record['streams']
+        if len(streams) < 2:
+            return
+        total = self.record.setdefault('stream_totals', {'count': 0, 'units': 0, 'samples': 0, 'sent_bytes': 0,
+                                                          'rx_packets': 0, 'rx_bytes': 0, 'rx_status': {}})
+        for stream in streams[:-1]:
+            total['count'] += 1
+            for key in ('units', 'samples', 'sent_bytes', 'rx_packets', 'rx_bytes'):
+                total[key] += stream[key]
+            for key, count in stream['rx_status'].items():
+                total['rx_status'][key] = total['rx_status'].get(key, 0) + count
+        del streams[:-1]
+
+    def activations_until_end(self, channel, listen):
+        # Activations on one connection: two with --voice, one without, or with --activations 0 one after
+        # another until the board disconnects.
+        profile = self.profile
+        activation = 0
+        while self.repeat(activation, profile):
+            if self.voice:
+                if not self.record['ag_features'] & 4:
+                    raise FixtureError('hfp-ag-voice')
+                if activation and not self.activations:
+                    # A person's press after the last answer: not at once.
+                    self.pause_unless_closed(ACTIVATION_PAUSE_SECONDS, profile)
+                    if profile.channel is None:
+                        break
+                try:
+                    self.at(channel, b'AT+BVRA=1', None)
+                except (FixtureError, OSError):
+                    if not self.closed_by_board(activation, profile):
+                        raise
+                    break
+                self.record['activations'] += 1
+            try:
+                audio, mtu = self.await_audio(channel, listen)
+            except (FixtureError, OSError):
+                if not self.closed_by_board(activation, profile):
+                    raise
+                break
+            with audio:
+                self.record['stage'] = 'synchronous'
+                self.transmit(audio, mtu, channel)
+            if not self.activations:
+                self.summarize()  # a long run of repeated activations keeps its record small
+            activation += 1
+            # The board ends each activation but the last with +BVRA: 0 and
+            # the last by disconnecting.
+            if self.voice and self.record['bvra_off'] < activation and self.repeat(activation, profile):
+                try:
+                    self.line_until_bvra_off(channel)
+                except (FixtureError, OSError):
+                    if not self.closed_by_board(activation, profile):
+                        raise
+                    break
 
     def service_level(self, channel):
         # HFP 1.9 section 4.2.1: the HF starts the service level connection
@@ -475,6 +567,9 @@ class HandsFreePeer(ClassicPeer):
         with self.listen_sco() as listen:
             self.at(channel, b'AT+CMER=3,0,0,1', None)
             self.record['stage'] = 'service-level'
+            if outage is None:
+                self.activations_until_end(channel, listen)
+                return None
             for activation in range(2 if self.voice else 1):
                 if self.voice:
                     if not self.record['ag_features'] & 4:
@@ -654,6 +749,7 @@ class HandsFreePeer(ClassicPeer):
         server = self.available_rfcomm_channel()
         profile = self.register('hands_free', service, Channel=dbus.UInt16(server),
                                 ServiceRecord=service_record(service, server))
+        self.profile = profile
         # RegisterProfile can succeed even when the server bind failed.
         if str(service) not in self.call(self.adapter_properties.Get, ADAPTER, 'UUIDs'):
             raise FixtureError('hfp-service-not-registered')
@@ -694,6 +790,10 @@ def main():
     parser.add_argument('--replace-identified-fixture-bond', action='store_true')
     parser.add_argument('--msbc', type=Path, help='mSBC tone frames from tools/bluetooth_msbc_tone.py: offer wideband speech')
     parser.add_argument('--voice', action='store_true', help='offer voice recognition and start two activations')
+    parser.add_argument('--activations', type=int, default=2,
+                        help='with --voice: activations to start; 0 starts them until the board disconnects')
+    parser.add_argument('--segment-seconds', type=float, default=CAPTURE_SECONDS,
+                        help='the longest the board holds one activation\'s audio')
     parser.add_argument('--reconnect', action='store_true',
                         help='end the connection three ways after each capture and check that the gateway reconnects')
     args = parser.parse_args()
