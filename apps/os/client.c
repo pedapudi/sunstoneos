@@ -85,6 +85,74 @@ size_t os_usb_port_report(void *out,size_t max)
     memcpy(out,&port_report,bytes);return bytes;
 }
 
+/* Found-state record (the USB diagnostic build only). The run that connects and the run that does not are compared word
+ * by word. A, at the host task's start before the platform touches anything: the clock audit's register lists
+ * (tools/prepare-board-bundles.py CCU_OFFSETS, R_CCU_OFFSETS below the crypt key, RTC_CLOCK_OFFSETS) and the power
+ * controller's domain words. B, once the USB2 block is clocked and out of reset (platform phase PHY_SETUP, before its
+ * writes), again at platform READY, and at the inventory: the USB2 PHY, the DWC_usb31 globals, the USB route and combo
+ * PHY top words; the inventory adds the xHCI capability, operational and port registers. Each entry is an address and
+ * its value; a stage starts with the marker 0xffffff00|stage and the counter in microseconds. */
+#include "a733_mmio.h"
+static const uint16_t found_ccu[]={
+    0x0, 0x20, 0x24, 0x28, 0x2c, 0x30, 0xa0, 0xa4, 0xa8, 0xac, 0xb0, 0xc0, 0xc4, 0xc8,
+    0xcc, 0xd0, 0xe0, 0xe4, 0xe8, 0xec, 0xf0, 0x120, 0x124, 0x128, 0x12c, 0x130, 0x140, 0x144,
+    0x148, 0x14c, 0x150, 0x160, 0x164, 0x168, 0x16c, 0x170, 0x220, 0x224, 0x228, 0x22c, 0x230, 0x240,
+    0x244, 0x248, 0x24c, 0x250, 0x260, 0x264, 0x268, 0x26c, 0x270, 0x280, 0x284, 0x288, 0x28c, 0x290,
+    0x2a0, 0x2a4, 0x2a8, 0x2ac, 0x2b0, 0x2e0, 0x2e4, 0x2e8, 0x2ec, 0x2f0, 0x500, 0x510, 0x518, 0x538,
+    0x540, 0x560, 0x568, 0x574, 0x580, 0x584, 0x588, 0x58c, 0x594, 0x59c, 0x5a4, 0x5b4, 0x5c0, 0x5e0,
+    0x5e4, 0x704, 0x70c, 0x724, 0x744, 0x784, 0x78c, 0x7a4, 0x7ac, 0x800, 0x804, 0x808, 0x80c, 0x810,
+    0x814, 0x818, 0x81c, 0x820, 0x824, 0x850, 0x880, 0xa00, 0xa04, 0xa20, 0xa24, 0xa40, 0xa44, 0xa60,
+    0xa64, 0xa6c, 0xa74, 0xa80, 0xa88, 0xa8c, 0xac0, 0xac4, 0xb00, 0xb04, 0xb20, 0xb24, 0xc00, 0xc0c,
+    0xc80, 0xc84, 0xc8c, 0xd00, 0xd0c, 0xd10, 0xd1c, 0xd20, 0xd2c, 0xd30, 0xd3c, 0xd80, 0xd84, 0xd8c,
+    0xd90, 0xe00, 0xe04, 0xe08, 0xe0c, 0xe10, 0xe14, 0xe18, 0xe80, 0xe84, 0xe88, 0xe8c, 0xe90, 0xe94,
+    0xe98, 0xe9c, 0xea0, 0xea4, 0xea8, 0xeac, 0xeb0, 0xf00, 0xf04, 0xf08, 0xf0c, 0xf10, 0xf14, 0xf18,
+    0xf1c, 0xf20, 0xf24, 0xf28, 0xf2c, 0xfc0, 0xfc4, 0xfe4, 0x1000, 0x1004, 0x1008, 0x100c, 0x1024, 0x1060,
+    0x1064, 0x1080, 0x1084, 0x1200, 0x120c, 0x1210, 0x121c, 0x1220, 0x1224, 0x122c, 0x1230, 0x123c, 0x1240, 0x124c,
+    0x1280, 0x1284, 0x128c, 0x12c0, 0x12cc, 0x1300, 0x1304, 0x1308, 0x130c, 0x1340, 0x1348, 0x1350, 0x1354, 0x135c,
+    0x1360, 0x1364, 0x1380, 0x1384, 0x138c, 0x13c0, 0x13c4, 0x1400, 0x1410, 0x141c, 0x1420, 0x142c, 0x1500, 0x1504,
+    0x1508, 0x150c, 0x1510, 0x1514, 0x1544, 0x154c, 0x1580, 0x1584, 0x1588, 0x158c, 0x15c0, 0x15c4, 0x1604, 0x160c,
+    0x1640, 0x164c, 0x1680, 0x1684, 0x168c, 0x1690, 0x1694, 0x16c4, 0x16cc, 0x16e4, 0x16ec, 0x1700, 0x1704, 0x1744,
+    0x1800, 0x1804, 0x1808, 0x1840, 0x1844, 0x1860, 0x1884, 0x1904, 0x1908, 0x190c, 0x1910, 0x1914, 0x1918, 0x191c,
+    0x1920, 0x1928, 0x1984, 0x1988, 0x198c, 0x1990, 0x1994, 0x1998, 0x199c, 0x19a0, 0x19a8, 0x1a00, 0x1b00, 0x1b04,
+    0x1b10, 0x1b14, 0x1b1c, 0x1b28, 0x1b30, 0x1b34, 0x1b38, 0x1c00, 0x1c04, 0x1f00, 0x1f10, 0x1f20, 0x1f24, 0x1f28,
+    0x1f30, 0x1f34, 0x1f38, 0x1f3c, 0x1f50};
+static const uint16_t found_rccu[]={
+    0x0, 0xc, 0x10, 0x100, 0x104, 0x108, 0x10c, 0x11c, 0x12c, 0x130, 0x13c, 0x150, 0x15c, 0x17c,
+    0x18c, 0x19c, 0x1ac, 0x1b0, 0x1bc, 0x1c0, 0x1cc, 0x20c, 0x210, 0x21c, 0x22c, 0x250, 0x260, 0x290,
+    0x294, 0x320, 0x324, 0x328, 0x338, 0x33c};
+static const uint16_t found_rtc[]={0x0, 0x4, 0x60, 0x160, 0x16c};
+static const uint16_t found_pck[]={0x0,0x4,0x8,0xc,0x10,0x170,0x174,0xc00,0xc04,0xc10};
+enum { FOUND_MAX=960 };
+static struct { uint32_t address,value; } found[FOUND_MAX];
+static unsigned found_count,found_stages;
+static void found_word(uint32_t address)
+{if(found_count<FOUND_MAX){found[found_count].address=address;found[found_count].value=a733_mmio_read32(address);++found_count;}}
+static void found_mark(unsigned stage)
+{if(found_count<FOUND_MAX){found[found_count].address=UINT32_C(0xffffff00)|stage;
+    found[found_count].value=(uint32_t)(a733_smp_counter()/24);++found_count;}found_stages|=1u<<stage;}
+static void found_clocks(void)
+{
+    found_mark(0);
+    for(unsigned i=0;i<sizeof(found_ccu)/sizeof(found_ccu[0]);++i)found_word(UINT32_C(0x02002000)+found_ccu[i]);
+    for(unsigned i=0;i<sizeof(found_rccu)/sizeof(found_rccu[0]);++i)found_word(UINT32_C(0x07010000)+found_rccu[i]);
+    /* The RTC words follow its bus gate and reset in R_CCU 0x20c (bits 0 and 16), as the clock audit reads them. */
+    if((a733_mmio_read32(UINT32_C(0x0701020c))&0x10001u)==0x10001u)
+        for(unsigned i=0;i<sizeof(found_rtc)/sizeof(found_rtc[0]);++i)found_word(UINT32_C(0x07090000)+found_rtc[i]);
+    for(unsigned d=0;d<9;++d)for(unsigned i=0;i<sizeof(found_pck)/sizeof(found_pck[0]);++i)
+        found_word(UINT32_C(0x07060000)+UINT32_C(0x1000)*d+found_pck[i]);
+}
+static void found_usb(unsigned stage,int xhci)
+{
+    found_mark(stage);
+    for(uint32_t a=0;a<0x80;a+=4)found_word(UINT32_C(0x06b00000)+a);
+    found_word(UINT32_C(0x06b000f8));
+    for(uint32_t a=0xc100;a<0xc200;a+=4)found_word(UINT32_C(0x06a00000)+a);
+    found_word(UINT32_C(0x06a0c200));found_word(UINT32_C(0x06a0c2c0));found_word(UINT32_C(0x06a0c630));found_word(UINT32_C(0x06a0d024));
+    for(uint32_t a=0;a<0x20;a+=4)found_word(UINT32_C(0x06c00000)+a);
+    for(uint32_t a=0;a<0x20;a+=4)found_word(UINT32_C(0x06c01000)+a);
+    if(xhci){for(uint32_t a=0;a<0x80;a+=4)found_word(UINT32_C(0x06a00000)+a);
+        for(uint32_t a=0x420;a<0x460;a+=4)found_word(UINT32_C(0x06a00000)+a);}
+}
 static atomic_uint inventory_state;
 static struct {
     uint32_t version,flags,revision,max_slots,max_ports,slots,root_port,portsc,event_trbs;
@@ -99,16 +167,22 @@ void os_usb_inventory_request(void)
 }
 int os_usb_inventory_ready(void)
 {return atomic_load_explicit(&inventory_state,memory_order_acquire)==2;}
+/* Version 2 adds the found-state record after the full device array: its entry count, then the entries. */
+static uint8_t inventory_out[sizeof(inventory)+sizeof(uint32_t)+sizeof(found)];
 const void *os_usb_inventory_result(size_t *bytes)
 {
-    *bytes=offsetof(__typeof__(inventory),devices)+inventory.count*sizeof(inventory.devices[0]);
-    return &inventory;
+    const uint32_t n=found_count;
+    memcpy(inventory_out,&inventory,sizeof(inventory));memcpy(inventory_out+sizeof(inventory),&n,sizeof(n));
+    memcpy(inventory_out+sizeof(inventory)+sizeof(n),found,n*sizeof(found[0]));
+    *bytes=sizeof(inventory)+sizeof(n)+n*sizeof(found[0]);
+    return inventory_out;
 }
 static void usb_inventory_snapshot(void)
 {
     if(atomic_load_explicit(&inventory_state,memory_order_acquire)!=1)return;
     const struct a733_xhci *x=&board.host.core;
-    inventory.version=1;
+    if(board.host.platform.phase>=10u)found_usb(3,1);
+    inventory.version=2;
     inventory.flags=(board.host.platform.attachment.generation?1u:0u)|(x->cap_slots&&x->cap_ports?2u:0u);
     inventory.revision=board.host.platform.revision;
     inventory.max_slots=x->cap_slots;inventory.max_ports=x->cap_ports;
@@ -556,6 +630,9 @@ void board_host_task(void *unused)
         if(!board_live(NULL)){why=1;break;}
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
         usb_inventory_snapshot();
+        /* Platform phases PHY_SETUP (10) and READY (13) of a733_usb2_platform.c: the block is clocked and out of reset. */
+        if(board.host.platform.phase==10u&&!(found_stages&2u))found_usb(1,0);
+        if(board.host.platform.phase==13u&&!(found_stages&4u))found_usb(2,0);
 #endif
         int ready=board_host_irq_before();if(ready<0){why=2;break;}
         if(!ready){host_wait();continue;}
