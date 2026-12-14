@@ -209,11 +209,24 @@ int a733_cached_memory_prepare(void)
         a733_cpu_coherence_tables(a733_cached_el1_l1, a733_cached_el1_l2,
             (uintptr_t)a733_cached_el1_l2, 1) != 1) return 0;
 #if defined(SUNSTONE_A733_OS)
+    /* The OS text takes as many level-2 blocks from 0x41000000 as its linked code needs, and read-only data starts at the
+     * next block (apps/os/sealed-link.patch). The builder above maps the first block as text in both regimes; every
+     * further text block gets the same entry at its own address, so EL3 and EL1 execute the whole text and neither
+     * writes it. */
+    const uintptr_t text_end = (uintptr_t)__os_rodata_block;
+    /* The read-only block after the text ends below the storage session at 0x41f00000, which lies in RAM. */
+    if (text_end < UINT64_C(0x41200000) || (text_end & UINT64_C(0x1fffff)) || text_end + 0x200000 > UINT64_C(0x41f00000))
+        return 0;
+    for (uintptr_t a = UINT64_C(0x41200000); a < text_end; a += 0x200000) {
+        const unsigned i = (unsigned)((a - UINT64_C(0x40000000)) >> 21);
+        a733_cached_el3_l2[i] = a733_cached_el3_l2[8] - UINT64_C(0x41000000) + a;
+        a733_cached_el1_l2[i] = a733_cached_el1_l2[8] - UINT64_C(0x41000000) + a;
+    }
     /* Read-only data, the application tables and the sealed session have their own level-2 block, the OS link script's RODATA
      * (apps/os/sealed-link.patch). AP = 0b11 makes it read-only at EL1 and EL0, and UXN and PXN make it execute-never
      * at both; it stays write-back inner shareable and one block entry. EL3 keeps its entry: it writes the sealed
      * session with translation off. */
-    a733_cached_el1_l2[((uintptr_t)__os_rodata_block - UINT64_C(0x40000000)) >> 21] |=
+    a733_cached_el1_l2[(text_end - UINT64_C(0x40000000)) >> 21] |=
         (UINT64_C(3) << 6) | BIT(53) | BIT(54);
 #endif
 #if defined(SUNSTONE_A733_EXTENDED_DEVICE_MEMORY)

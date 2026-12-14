@@ -192,7 +192,8 @@ def image_parts(path):
             require(name < len(names), 'Invalid symbol name.')
             end = names.find(b'\0', name); require(end >= 0, 'Unterminated symbol name.')
             label = names[name:end].decode('ascii', errors='replace')
-            if label in {'a733_smp_build_id', '__a733_smp_result', '__a733_smp_contract', '__a733_smp_contract_end'} | usb_symbols:
+            if label in {'a733_smp_build_id', '__a733_smp_result', '__a733_smp_contract', '__a733_smp_contract_end',
+                         '__os_rodata_block'} | usb_symbols:
                 require(label not in symbols, 'Duplicate image contract symbol.'); symbols[label] = (value, length)
                 symbol_info[label] = (info, index)
     headers = [struct.unpack_from('<IIQQQQQQ', data, phoff + i * phsize) for i in range(phnum)]
@@ -221,6 +222,11 @@ def image_parts(path):
                     'USB arena requires its linked service and memory validator.')
         require(all(i == index or not s[2] & 2 or not s[5] or s[3] + s[5] <= usb_start or usb_end <= s[3]
                     for i, s in enumerate(sections)), 'USB arena overlaps an allocated section.')
+    # Text is executable from 0x41000000 to the end of its block: one block, or in an OS image every block before its
+    # read-only data block (apps/os/sealed-link.patch, which platform/a733-smp-cached/memory.c maps). That block, and
+    # RAM after it, must leave the storage session at 0x41f00000 in RAM.
+    code_end = symbols.get('__os_rodata_block', (0x41200000,))[0]
+    require(0x41200000 <= code_end <= 0x41f00000 - 0x400000 and not code_end % 0x200000, 'Invalid text blocks.')
     segments, read_only = [], []
     usb_segments = 0
     for ptype, flags, offset, address, physical, filesz, memsz, alignment in headers:
@@ -232,7 +238,7 @@ def image_parts(path):
         application = APP_AREA[0] <= address and address % 0x200000 == 0 and address + memsz <= APP_AREA[1]
         require(address == physical and (0x41000000 <= address < address + memsz <= 0x42200000 or arena or application) and
                 filesz <= memsz and offset + filesz <= len(data) and flags & 3 != 3, 'Invalid load segment.')
-        require(not (flags & 1) or address + memsz <= 0x41200000 or application, 'Code exceeds reserved block.')
+        require(not (flags & 1) or address + memsz <= code_end or application, 'Code exceeds reserved block.')
         require(not filesz or address + filesz <= 0x42000000 or application, 'Image file bytes overlap result or contract.')
         require(all(address + memsz <= other['address'] or other['address'] + other['memory_bytes'] <= address for other in segments), 'ELF load allocations overlap.')
         segments.append({'address': address, 'memory_bytes': memsz, 'data': data[offset:offset + filesz]})
@@ -244,9 +250,9 @@ def image_parts(path):
             symbols.get('__a733_smp_contract', (0,))[0] == CONTRACT and
             symbols.get('__a733_smp_contract_end', (0,))[0] == CONTRACT + 4096, 'Missing linker reservations.')
     address, size = symbols.get('a733_smp_build_id', (0, 0))
-    # The identity lies in the read-only image prefix: the text block, or the OS image's read-only data block that follows
-    # it (apps/os/sealed-link.patch), and in a load segment that is not writable.
-    require(size == 32 and 0x41000000 <= address <= 0x413fffe0, 'Invalid image build identity.')
+    # The identity lies in the read-only image prefix: the text blocks, or the OS image's read-only data block that follows
+    # them (apps/os/sealed-link.patch), and in a load segment that is not writable.
+    require(size == 32 and 0x41000000 <= address <= code_end + 0x200000 - 32, 'Invalid image build identity.')
     for segment, flags in zip(segments, read_only):
         offset = address - segment['address']
         if 0 <= offset <= len(segment['data']) - 32:

@@ -118,7 +118,8 @@ SECTIONS {
     board = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(board)
     board.request_bytes(address, bytes(32), 1, 1, 1, b'')
-    harness.refused(lambda: board.request_bytes(0x413fffe1, bytes(32), 1, 1, 1, b''),
+    board.request_bytes(0x41bfffe0, bytes(32), 1, 1, 1, b'')
+    harness.refused(lambda: board.request_bytes(0x41bfffe1, bytes(32), 1, 1, 1, b''),
                     'Invalid supervised launch identity')
     writable = out / 'writable-identity.S'
     writable.write_text(source.read_text().replace('.section .rodata,"a"', '.section .rodata.identity,"aw"'))
