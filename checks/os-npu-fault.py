@@ -10,7 +10,8 @@ board's NPU raises (event bit 30, status and address registers) when it finds th
 Scenarios: the exception with recovery (five failed jobs, one good job, no failure of the image), the same with the
 interrupt controller answering "not yet" first, with a cancel handshake that never completes, and the candidate sites at
 which the board might block: each register read of the capture, the cancel handshake's read, and the interrupt mask. A
-blocking site must show in the failure record. Two controls let the access through: the job completes and the wrapper
+blocked register read ends the job at the NPU's end with the watch's record (in an image, at the supervisor's NPU row
+window instead, with its stall record); a blocked mask fails the job with a service fault. Two controls let the access through: the job completes and the wrapper
 must record it, with the canary unchanged for a read and changed for a write.
 """
 import argparse
@@ -116,14 +117,24 @@ def recovered(name, **env):
     return jobs, s
 
 
-def blocked(name, stage, **env):
-    """The worker blocks: the first job's wait ends in the failure record, which names the stage and the marks."""
+# The source line of the NPU's end in apps/os/npu.c watch(): the low bits of the record that the bootstrap's watch leaves
+# when the NPU reaches its end (fail_watch records the refusing line).
+END_LINE = next(i for i, line in enumerate((ROOT / 'apps/os/npu.c').read_text().splitlines(), 1)
+                if 'if(*now>=end())WATCH_REFUSE(end(),*now);' in line)
+NPU_END_US = 8000000   # the fault case's NPU end (checks/os-npu-service.c, npu.end)
+
+
+def blocked(name, **env):
+    """The worker blocks in a register read that never returns. Nothing bounds the job's wait short of the NPU's end, so
+    the job ends there, with the record of the bootstrap's watch: the end's source line, and the end as the value. In an
+    image the end is effectively never (apps/os/npu.c construct, OS_NO_DEADLINE_US), so what catches a hung register
+    read there is the supervisor's NPU row window (5 s without progress), with its stall record rather than the
+    worker's stage and marks."""
     jobs, s = run(name, **env)
-    assert s['failures'] == 1 and jobs[0]['result'] == -1, (name, jobs, s)
-    assert ticket(s) & 15 == stage and s['value'] >> 16 == MARK['collect'] and \
-        s['value'] & 0xffff == jobs[0]['expected_window'], (name, s)
-    assert s['caller'] == s['pattern'], (name, s)  # the canary is unchanged
-    print('  ', name, ': the record names stage', stage, 'marks', hex(s['value'] >> 16), 'window', s['value'] & 0xffff)
+    assert s['failures'] >= 1 and jobs[0]['result'] == -1, (name, jobs, s)
+    assert s['site'] & 0xfff == END_LINE and s['value'] == NPU_END_US, (name, s, END_LINE)
+    assert s['canary_now'] == s['pattern'], (name, s)  # the canary is unchanged
+    print('  ', name, ': the job ends at the NPU\'s end with the watch record (line', END_LINE, ')')
 
 
 def selected(name):
@@ -133,19 +144,15 @@ for name, env in (('recovery', {}), ('recovery-gic-defers', {'NPU_GIC_DEFER': '3
                   ('recovery-cancel-never-completes', {'NPU_NO_CANCEL': '1'})):
     if selected(name):
         recovered(name, **env)
-for name, stage, offset in (('blocks-on-event-read', 0, '0x10'),
-                            ('blocks-on-status-read', 2, '0x384'),
-                            ('blocks-on-address-read', 4, '0x380')):
+# The worker blocks reading the event, the status or the fault address register after the MMU exception.
+for name, offset in (('blocks-on-event-read', '0x10'), ('blocks-on-status-read', '0x384'),
+                     ('blocks-on-address-read', '0x380')):
     if selected(name):
-        blocked(name, stage, NPU_STALL_READ=offset)
-# The cancel handshake's read never returns. The failed job's reply is held until the slot is checked and the recovery
-# has run (the recovery comes first), so the job's wait ends in the failure record, whose marks show that the capture,
-# the progress pass, the settle step and the finished hook ran and the recovery did not finish.
+        blocked(name, NPU_STALL_READ=offset)
+# The cancel handshake's read never returns: the failed job's reply is held until the recovery has run, so this job too
+# ends at the NPU's end with the watch record.
 if selected('blocks-in-cancel'):
-    jobs, s = run('blocks-in-cancel', NPU_STALL_READ='0x3a8')
-    assert jobs[0]['result'] == -1 and s['failures'] == 1, (jobs, s)
-    assert s['value'] >> 16 == MARK['captured'] | MARK['progress'] | MARK['settle'] | MARK['finished'] | MARK['collect'], s
-    print('   blocks-in-cancel : the record shows captured, progress, settle and finished marks and no reinit mark')
+    blocked('blocks-in-cancel', NPU_STALL_READ='0x3a8')
 # The interrupt controller never answers the mask: the capture cannot run, the service retains the controller and the
 # job fails with a controller fault, not with an MMU record. The failure is the image's.
 if selected('blocks-in-mask'):
