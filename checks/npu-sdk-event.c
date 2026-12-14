@@ -4,7 +4,7 @@
 #include <semaphore.h>
 #include <stdatomic.h>
 #include <string.h>
-#include "../../runtime/npu_app.c"
+#include "../runtime/npu_app.c"
 static sem_t requests,completed,waiting;
 static atomic_uint notifications;
 static unsigned calls,closes;

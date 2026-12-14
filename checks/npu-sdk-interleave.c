@@ -5,7 +5,7 @@ static int inject,backend_failure;
 static unsigned notified,run_notified;
 static void before_transition(void);
 #define SS_NPU_BEFORE_TRANSITION() before_transition()
-#include "../../runtime/npu_app.c"
+#include "../runtime/npu_app.c"
 static void before_transition(void){if(inject){inject=0;ss_npu_service_fail();}}
 static int run(unsigned m,const void *i,size_t ni,void *o,size_t no,uint64_t t)
 {(void)m;(void)i;(void)ni;(void)o;(void)no;(void)t;if(backend_failure)ss_npu_service_fail();return 1;}
