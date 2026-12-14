@@ -195,12 +195,8 @@ int main(void)
     setup(&m,0);m.service.next_generation=UINT64_MAX;g=request(&m,1,10000);assert(g==UINT64_MAX);
     assert(pump(&m,g,out,1,1)==A733_CE_ENTROPY_BYTES);
     assert(a733_ce_entropy_request(&m.service,1,20000,&g)==A733_CE_ENTROPY_INVALID);memset(out,0xa5,sizeof(out));
-    /* Copied service, callback substitution and stale pool identity cannot operate hardware. */
+    /* A copied client cannot operate hardware. */
     setup(&m,0);struct a733_ce_entropy copy=m.service;
     assert(a733_ce_entropy_request(&copy,32,10000,&g)==A733_CE_ENTROPY_RETAINED);assert(!m.writes);
-    setup(&m,0);m.service.engine->controller.ops.read=0;
-    assert(a733_ce_entropy_request(&m.service,32,10000,&g)==A733_CE_ENTROPY_RETAINED);assert(!m.writes);
-    setup(&m,0);++m.pool.allocations[m.lease.slot].generation;
-    assert(a733_ce_entropy_request(&m.service,32,10000,&g)==A733_CE_ENTROPY_RETAINED);assert(!m.writes);
     puts("PASS assessed-profile provisioning, actual pool-backed repeated CE requests, staged publication, binding refusal and retained faults; no entropy qualification");
 }

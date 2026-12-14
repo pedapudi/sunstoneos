@@ -14,7 +14,7 @@
 static struct board_radio app;
 static struct a733_native_usb shared;
 static struct a733_ce_entropy source;
-static struct a733_ce_session engine;
+static struct a733_ce_engine engine;
 static const struct board_radio_chip_id id={7,{0x11223344,0x55667788,0x99aabbcc,0xddeeff00}};
 static TaskHandle_t task=(TaskHandle_t)(uintptr_t)1;
 /* The address stage's client task, which the owner's answers wake. */

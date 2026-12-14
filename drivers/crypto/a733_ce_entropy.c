@@ -4,28 +4,28 @@
 static void zero(void *p,size_t n)
 {volatile uint8_t *b=p;while (n--) *b++=0;}
 static int bound(struct a733_ce_entropy *s)
-{return s->self==(uintptr_t)s && s->engine==s->bound_engine && a733_ce_session_bound(s->engine);}
+{return s->self==(uintptr_t)s && s->engine==s->bound_engine && s->engine->initialized && !s->engine->fault;}
 static enum a733_ce_entropy_result finish(struct a733_ce_entropy *s,enum a733_ce_entropy_result r)
 {atomic_store_explicit(&s->busy,0,memory_order_release);return r;}
 static enum a733_ce_entropy_result retain(struct a733_ce_entropy *s)
 {
     s->fault=1;zero(s->staging,sizeof(s->staging));
-    if (a733_ce_session_retain(s->bound_engine)==A733_CE_BUSY)
+    if (a733_ce_engine_retain(s->bound_engine)==A733_CE_BUSY)
         return finish(s,A733_CE_ENTROPY_BUSY);
     s->terminal=1;return finish(s,A733_CE_ENTROPY_RETAINED);
 }
 static int time_ok(struct a733_ce_entropy *s,uint64_t deadline)
 {
     uint64_t now;
-    return SS_STACK_LOAD(a733_ce_ops.now_us, s->engine->binding.ops.now_us)(s->engine->binding.cookie,&now)==1 && a733_deadline_admit(now,&s->last_now,deadline);
+    return SS_STACK_LOAD(a733_ce_ops.now_us, s->engine->controller.ops.now_us)(s->engine->controller.cookie,&now)==1 && a733_deadline_admit(now,&s->last_now,deadline);
 }
 static int output_ok(const struct a733_ce_entropy *s,const void *out,size_t n)
-{return a733_ranges_disjoint(s,sizeof(*s),out,n) && a733_ce_session_outside(s->engine,out,n);}
-int a733_ce_entropy_attach(struct a733_ce_entropy *s,struct a733_ce_session *engine)
+{return a733_ranges_disjoint(s,sizeof(*s),out,n) && a733_ce_engine_outside(s->engine,out,n);}
+int a733_ce_entropy_attach(struct a733_ce_entropy *s,struct a733_ce_engine *engine)
 {
-    if (!s || s->initialized || !a733_ce_session_bound(engine) || engine->client ||
-        !(a733_ce_capabilities(engine->binding.config.profile)&A733_CE_CAP_TRNG) ||
-        !a733_ce_session_outside(engine,s,offsetof(struct a733_ce_entropy,owned_session)) ||
+    if (!s || s->initialized || !engine || !engine->initialized || engine->fault || engine->client ||
+        !(a733_ce_capabilities(engine->controller.config.profile)&A733_CE_CAP_TRNG) ||
+        !a733_ce_engine_outside(engine,s,offsetof(struct a733_ce_entropy,owned_session)) ||
         !a733_ranges_disjoint(s,sizeof(*s),engine->binding.pool,sizeof(*engine->binding.pool)) ||
         !a733_ranges_disjoint(s,sizeof(*s),(void *)engine->binding.pool->backing.cpu,engine->binding.pool->backing.bytes) ||
         !a733_clock_storage_disjoint(engine->binding.registry,s,sizeof(*s)) ||
@@ -43,7 +43,7 @@ int a733_ce_entropy_bind(struct a733_ce_entropy *s,struct device_memory_pool *po
         !a733_clock_storage_disjoint(registry,s,sizeof(*s)) ||
         !a733_ranges_disjoint(s,sizeof(*s),c,sizeof(*c)) || !a733_ranges_disjoint(s,sizeof(*s),o,sizeof(*o)) ||
         !a733_ranges_disjoint(s,sizeof(*s),token,sizeof(*token))) return 0;
-    if (!a733_ce_session_bind(&s->owned_session,pool,lease,c,o,cookie,registry,token)) return 0;
+    if (!a733_ce_engine_bind(&s->owned_session,pool,lease,c,o,cookie,registry,token)) return 0;
     return a733_ce_entropy_attach(s,&s->owned_session);
 }
 enum a733_ce_entropy_result a733_ce_entropy_request(struct a733_ce_entropy *s,size_t bytes,
@@ -57,10 +57,10 @@ enum a733_ce_entropy_result a733_ce_entropy_request(struct a733_ce_entropy *s,si
         !output_ok(s,generation,sizeof(*generation)) || !s->next_generation) return finish(s,A733_CE_ENTROPY_INVALID);
     if (s->active) return finish(s,A733_CE_ENTROPY_BUSY);
     uint64_t now;
-    if (SS_STACK_LOAD(a733_ce_ops.now_us, s->engine->binding.ops.now_us)(s->engine->binding.cookie,&now)!=1 || now<s->last_now) return retain(s);
+    if (SS_STACK_LOAD(a733_ce_ops.now_us, s->engine->controller.ops.now_us)(s->engine->controller.cookie,&now)!=1 || now<s->last_now) return retain(s);
     s->last_now=now;
     if (now>=deadline) return finish(s,A733_CE_ENTROPY_INVALID);
-    enum a733_ce_result claimed=a733_ce_session_claim(s->engine,s,offsetof(struct a733_ce_entropy,owned_session),
+    enum a733_ce_result claimed=a733_ce_engine_claim(s->engine,s,offsetof(struct a733_ce_entropy,owned_session),
         A733_CE_CLIENT_ENTROPY,&s->session_generation);
     if (claimed==A733_CE_BUSY) return finish(s,A733_CE_ENTROPY_BUSY);
     if (claimed==A733_CE_INVALID) return finish(s,A733_CE_ENTROPY_INVALID);
@@ -79,7 +79,7 @@ enum a733_ce_entropy_result a733_ce_entropy_poll(struct a733_ce_entropy *s,uint6
         return finish(s,A733_CE_ENTROPY_INVALID);
     if (s->consumed) return finish(s,A733_CE_ENTROPY_CONSUMED);
     if (!s->active) return finish(s,A733_CE_ENTROPY_INVALID);
-    if (!a733_ce_session_client(s->engine,s,A733_CE_CLIENT_ENTROPY,s->session_generation)) return retain(s);
+    if (!a733_ce_engine_client(s->engine,s,A733_CE_CLIENT_ENTROPY,s->session_generation)) return retain(s);
     if (!time_ok(s,s->deadline)) return retain(s);
     if (s->need_request) {
         enum a733_ce_result r=a733_ce_request(&s->engine->controller,s->deadline);
@@ -100,7 +100,7 @@ enum a733_ce_entropy_result a733_ce_entropy_poll(struct a733_ce_entropy *s,uint6
     zero(block,sizeof(block));
     if (s->filled==s->wanted) {
         if (!time_ok(s,s->deadline)) return retain(s);
-        if (!a733_ce_session_done(s->engine,s,A733_CE_CLIENT_ENTROPY,s->session_generation)) return retain(s);
+        if (!a733_ce_engine_done(s->engine,s,A733_CE_CLIENT_ENTROPY,s->session_generation)) return retain(s);
         for (size_t i=0;i<s->wanted;++i) out[i]=s->staging[i];
         zero(s->staging,sizeof(s->staging));s->active=0;s->consumed=1;
         return finish(s,A733_CE_ENTROPY_BYTES);

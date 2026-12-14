@@ -1,6 +1,6 @@
 #ifndef SUNSTONE_A733_CE_HASH_H
 #define SUNSTONE_A733_CE_HASH_H
-#include "a733_ce_session.h"
+#include "a733_ce_engine.h"
 #define A733_CE_HASH_MAX_BYTES (UINT64_MAX/8-128)
 /* HMAC keys longer than one block are first hashed by the same stream. */
 #define A733_CE_HMAC_KEY_MAX 1024u
@@ -8,7 +8,7 @@ enum a733_ce_hash_result { A733_CE_HASH_READY,A733_CE_HASH_PENDING,A733_CE_HASH_
     A733_CE_HASH_DIGEST,A733_CE_HASH_CONSUMED,A733_CE_HASH_RETAINED,A733_CE_HASH_INVALID };
 struct a733_ce_hash {
     uintptr_t self;
-    struct a733_ce_session *engine,*bound_engine;
+    struct a733_ce_engine *engine,*bound_engine;
     atomic_uint busy;
     uint64_t generation,next_generation,session_generation,deadline,last_now;
     uint64_t message_bytes,processed_bytes;
@@ -20,14 +20,14 @@ struct a733_ce_hash {
     uint8_t buffer[A733_CE_HASH_INPUT_BYTES+128];
 };
 /* Zero once; bind the actual shared session with SHA capability. A hash-only
- * service constructs it with a733_ce_session_native_init and SHA256_ONLY.
+ * service constructs it with a733_ce_engine_native_init and SHA256_ONLY.
  * Coexistence binds the exact entropy client's engine pointer. All calls hold
  * the existing pool service lock. A whole stream owns the client slot; entropy
  * requests return BUSY until its digest is consumed. No copied engine authority.
  * Native admission covers actual complete page mappings, clocks, IRQ/security
  * access, remote exclusion, prior drain and recovery. No TRNG profile is required
  * for SHA-only capability. Physical SHA output remains unqualified until tested. */
-int a733_ce_hash_bind(struct a733_ce_hash *,struct a733_ce_session *);
+int a733_ce_hash_bind(struct a733_ce_hash *,struct a733_ce_engine *);
 /* A SHA-256 stream; equivalent to a733_ce_hash_start(h,A733_CE_SHA256,0,0,...). */
 enum a733_ce_hash_result a733_ce_hash_begin(struct a733_ce_hash *,uint64_t deadline_us,uint64_t *generation);
 /* Begin a hash stream. Include a733_ce_digest_methods.h for MD5/SM3 and

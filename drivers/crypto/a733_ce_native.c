@@ -121,25 +121,25 @@ int a733_ce_native_sync(void *cookie,struct a733_ce_memory *m,enum a733_ce_sync 
 
 #include "a733_ce_entropy.h"
 #include "a733_memory_reservations.h"
-int a733_ce_session_native_init(struct a733_ce_session *s,const struct a733_ce_config *c,
+int a733_ce_engine_native_init(struct a733_ce_engine *s,const struct a733_ce_config *c,
     const struct a733_ce_ops *platform,void *cookie,struct a733_clock_leases *registry,
     const struct a733_clock_token *token)
 {
     if (!s || s->initialized || !c || !platform || !registry || !token || !c->owner) return 0;
-    if (!a733_ce_session_native_claim(s)) return 0;
+    if (!a733_ce_engine_native_claim(s)) return 0;
     /* This constructor is serialized during boot. The initializer returns the
      * actual singleton and verifies its linker reservation/translations once. */
     struct device_memory_pool *pool=a733_memory_reservations_init();
-    if (!pool) {a733_ce_session_native_abort(s);return 0;}
+    if (!pool) {a733_ce_engine_native_abort(s);return 0;}
     struct device_memory_lease lease;struct device_memory_extent extent;
-    if (!device_memory_acquire(pool,c->owner,DEVICE_MEMORY_PAGE,&lease,&extent)) {a733_ce_session_native_abort(s);return 0;}
+    if (!device_memory_acquire(pool,c->owner,DEVICE_MEMORY_PAGE,&lease,&extent)) {a733_ce_engine_native_abort(s);return 0;}
     struct a733_ce_ops ops=*platform;
     ops.read=SS_STACK_BIND(a733_ce_ops.read, a733_ce_native_read);
     ops.write=SS_STACK_BIND(a733_ce_ops.write, a733_ce_native_write);
     ops.sync=SS_STACK_BIND(a733_ce_ops.sync, a733_ce_native_sync);
-    if (a733_ce_session_bind(s,pool,lease,c,&ops,cookie,registry,token)) return 1;
+    if (a733_ce_engine_bind(s,pool,lease,c,&ops,cookie,registry,token)) return 1;
     /* No controller/MMIO operation has occurred on a failed binding. */
-    (void)device_memory_release(pool,lease);a733_ce_session_native_abort(s);return 0;
+    (void)device_memory_release(pool,lease);a733_ce_engine_native_abort(s);return 0;
 }
 
 int a733_ce_entropy_native_init(struct a733_ce_entropy *s,const struct a733_ce_config *c,
@@ -154,8 +154,8 @@ int a733_ce_entropy_native_init(struct a733_ce_entropy *s,const struct a733_ce_c
     struct device_memory_pool *pool=a733_memory_reservations_init();
     if (!pool || !a733_ranges_disjoint(s,sizeof(*s),pool,sizeof(*pool)) ||
         !a733_ranges_disjoint(s,sizeof(*s),(void *)pool->backing.cpu,pool->backing.bytes)) return 0;
-    if (!a733_ce_session_native_init(&s->owned_session,c,platform,cookie,registry,token)) return 0;
+    if (!a733_ce_engine_native_init(&s->owned_session,c,platform,cookie,registry,token)) return 0;
     if (a733_ce_entropy_attach(s,&s->owned_session)) return 1;
     /* The page is DEVICE and the controller bound; keep both retained. */
-    (void)a733_ce_session_retain(&s->owned_session);return 0;
+    (void)a733_ce_engine_retain(&s->owned_session);return 0;
 }

@@ -26,7 +26,7 @@ struct a733_radio_entropy_config {
      * Require assessed raw entropy and successful source-backed startup tests.
      * CE health programming or conditioned-output counts cannot establish this.
      * Success grants immutable qualification for the retained lifetime. */
-    int (*qualified)(void *, const struct a733_ce_session *, uint64_t);
+    int (*qualified)(void *, const struct a733_ce_engine *, uint64_t);
     void *qualification_context;
     size_t qualification_bytes;
 };
@@ -40,7 +40,7 @@ enum a733_radio_entropy_result { A733_RADIO_ENTROPY_PENDING,
 struct a733_radio_entropy {
     struct a733_radio_entropy *self;
     struct a733_radio_entropy_config config;
-    struct a733_ce_session *engine;
+    struct a733_ce_engine *engine;
     atomic_uint busy, reservoir_busy, fault;
     uint64_t generation, deadline, last_now;
     unsigned active, staged, retained;

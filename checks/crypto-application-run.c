@@ -28,7 +28,7 @@ int main(void)
  /* Application expiry can revoke a request before a service poll observes
   * the failure. Its CPU-only scrub must erase all staging without touching
   * the retained controller, DMA page, binding or generation metadata. */
- struct a733_ce_session retained={0},before=retained;
+ struct a733_ce_engine retained={0},before=retained;
  struct crypto_run revoked;memset(&revoked,0xa5,sizeof(revoked));
  revoked.hash.engine=revoked.hash.bound_engine=&retained;
  revoked.cipher.engine=revoked.cipher.bound_engine=&retained;
