@@ -37,6 +37,6 @@ unproven. Do not infer write authority from implemented software.
 
 See [engine inventory](../security-engines.md), [entropy](../entropy.md),
 [identity](../board-application.md) and
-[source provenance](../../apps/crypto/security-sources.json). The older component
+[source provenance](../../drivers/crypto/security-sources.json). The older component
 statement that MD5/SM3 preparation is refused is superseded by its integrated
 producer section and the current digest checks.

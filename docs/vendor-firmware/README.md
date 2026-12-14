@@ -518,6 +518,6 @@ The TIM-VX model `npu-timvx-model` is covered by the
 files and manuals, and `tools/fetch-sources.py` fetches them. This covers the
 board kernel, U-Boot, Trusted Firmware-A, the FEL tools, the A733 user manual
 and datasheet, the board schematic and manual, and the Arm reference manuals.
-Component manifests such as `apps/rtc/sources.json` and
+Component manifests such as `drivers/rtc/sources.json` and
 `docs/typec-pd-sources.json` pin the source files that one component adapts.
 [docs/sources.md](../sources.md) describes how each source is used.

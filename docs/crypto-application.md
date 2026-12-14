@@ -7,7 +7,7 @@ uses it; the engine inventory and qualification are in
 that this document described until 2026-12-13 was deleted with the board
 session; it never ran on the board (docs/status/security.md).
 
-The [clock source manifest](../apps/crypto/clock-sources.json) pins the A733
+The [clock source manifest](../drivers/crypto/clock-sources.json) pins the A733
 manual and effective kernel clock, reset and CE sources. The fixed provider
 runs on the FreeRTOS CPU. It uses the existing CE exclusive token and stable
 oscillator, normalized reference, PERI0 and fabric leases. It neither changes

@@ -14,7 +14,7 @@ The pinned vendor handler in `rtc-sunxi.c:sunxi_rtc_alarm0_isr` reads alarm
 status, acknowledges a pending alarm and reports it to Linux. Its lifetime
 depends on Linux interrupt registration. The FreeRTOS adapter additionally
 checks its finite operation's lifetime before accessing those registers.
-[The source record](../apps/rtc/sources.json) pins the GPL reference and its hash.
+[The source record](../drivers/rtc/sources.json) pins the GPL reference and its hash.
 The source remains a development reference; the adapted driver runs on the CPU.
 
 Run the focused host check with the project virtual environment:

@@ -69,7 +69,7 @@ Native FIFO, IRQ and platform support covers nine controllers; The OS serial ser
 
 **Board-qualified scope:** The header GPIO and PWM classes on PD0 to PD4 with nothing attached ([design](../designs/header-gpio-pwm.md)): output, input, pull, edge interrupt, and PWM0 channel registers at 8 waveforms. The fan, the status LED and the GPADC have no owner and are unqualified.
 
-Fan and LED PWM and GPADC0-3 divider observations are implemented in the drivers; the standalone images that ran them were deleted on 2026-12-13 without having run on the board. Physical waveform, fan-off current, LED output, ADC value and accuracy, and recovery are unqualified. LRADC is electrically blocked: V1.2 R23 pulls toward the nominal 1.8 V AVCC while the converter range is 0-1.35 V. No image samples the GPADC now: the standalone GPADC and thermal/GPADC monitor images were deleted on 2026-12-13 with the board session, and no OS service owns the GPADC. See [PWM](../pwm.md), [board wiring](../board-wiring.md) and [LRADC sources](../../apps/adc/lradc-sources.json).
+Fan and LED PWM and GPADC0-3 divider observations are implemented in the drivers; the standalone images that ran them were deleted on 2026-12-13 without having run on the board. Physical waveform, fan-off current, LED output, ADC value and accuracy, and recovery are unqualified. LRADC is electrically blocked: V1.2 R23 pulls toward the nominal 1.8 V AVCC while the converter range is 0-1.35 V. No image samples the GPADC now: the standalone GPADC and thermal/GPADC monitor images were deleted on 2026-12-13 with the board session, and no OS service owns the GPADC. See [PWM](../pwm.md), [board wiring](../board-wiring.md) and [LRADC sources](../../drivers/adc/lradc-sources.json).
 
 ## SPI
 

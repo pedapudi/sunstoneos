@@ -57,7 +57,7 @@ two methods. Existing SHA and AES requests retain their wire format.
 
 ## The silicon inventory includes unfinished hardware functions
 
-The [source manifest](../apps/crypto/security-sources.json) pins URLs, revisions,
+The [source manifest](../drivers/crypto/security-sources.json) pins URLs, revisions,
 SHA-256 hashes and licenses. Cache paths are relative to
 `~/.cache/sunstoneos/sources/`. The A733 datasheet section 3.11 establishes
 applicability; user-manual section 19 specifies CE descriptors and controls.
