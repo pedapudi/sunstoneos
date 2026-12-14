@@ -311,7 +311,11 @@ int a733_cached_memory_prepare(void)
         for (unsigned r = 0; r < DRAM_MAP_RANGES; ++r) {
             uint64_t base = dram_map[r].base, end = base + dram_map[r].size;
             if (base >= UINT64_C(0x80000000)) {
-                for (uint64_t g = base >> 30; g < end >> 30; ++g)
+                /* Every gigabyte the range touches, as the EL1 loop above maps it: the range ends 2 MiB short of the last
+                 * gigabyte (A733_DRAM_TOP_BLOCK), so rounding its end down left 0x3_0000_0000..0x3_4000_0000 unmapped at
+                 * EL3 and a device range published there parked the return (board runs 1797224113870345138-f3337dbc,
+                 * 1797224123865117191-85cc933e, 1797224463202117834-8d934c17: TERMINAL, then the watchdog). */
+                for (uint64_t g = base >> 30; g << 30 < end; ++g)
                     a733_cached_el3_l1[g] = (g << 30) | BIT(54) | BIT(10) | (UINT64_C(3) << 8) | 4 | 1 | BIT(5) | BIT(6);
                 continue;
             }
