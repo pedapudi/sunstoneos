@@ -286,16 +286,18 @@ Bayer capture through ISP0 is a separate step that the service does not offer ye
 
 An open does the following:
 
-1. It checks, without writing, that the VI power domain (PCK600 domain 0) is on, that PLL_VIDEO0 runs at the board's
-   324 MHz on its 4X output, and that the VI bus gates are open.
-2. It takes the clock lease: VI and the connector's I2C controller exclusive, PLL_VIDEO0 shared.
+1. It asks the power-domain owner to turn the VI power domain (PCK600 domain 0) on through the camera's row, as
+   the deinterlacer does for domain 1. The owner keeps domain 0 on once it is on.
+2. It takes the clock lease: VI, PLL_VIDEO0 and the connector's I2C controller, all exclusive. No other service
+   leases PLL_VIDEO0, so the camera may retune it. It then opens the VI bus master gates if boot left them shut.
 3. It gates the module clocks and asserts the CSI and VIDEO_IN resets, whatever state boot left.
-4. It leases the pins: the ten CSI lane pins, the sensor clock pin, PWDN as an output driven to power-down, and the
+4. It brings PLL_VIDEO0 to 324 MHz on its 4X output, unless it already runs there.
+5. It leases the pins: the ten CSI lane pins, the sensor clock pin, PWDN as an output driven to power-down, and the
    I2C pair.
-5. It releases the resets and runs the CSI and ISP clocks from PLL_VIDEO0 4X, undivided (324 MHz, the board device
+6. It releases the resets and runs the CSI and ISP clocks from PLL_VIDEO0 4X, undivided (324 MHz, the board device
    tree's rate).
-6. It sets up and calibrates the shared analog PHY ([camera-platform.md](camera-platform.md)).
-7. It brings up the I2C controller with its interrupt, then starts the 24 MHz sensor clock.
+7. It sets up and calibrates the shared analog PHY ([camera-platform.md](camera-platform.md)).
+8. It brings up the I2C controller with its interrupt, then starts the 24 MHz sensor clock.
 
 A start does the following:
 
@@ -320,8 +322,18 @@ window in CSI top-clock cycles. The service takes the middle of the window, 115 
 43 cycles for 640 × 480. The deskew codes are the vendor source's defaults, 2 on port 0 and 7 on port 1. Both need a
 board run to confirm them.
 
-The service writes no rail, power domain or PLL. If PLL_VIDEO0 is not running at 324 MHz, or the VI domain is off, the
-open fails and `ss_csi_camera_info` names the check. The connector's 3.3 V supply (`VCC_3V3_CSI`) has no regulator in
+The 324 MHz comes from the board device tree, which gives the CSI top and ISP clocks 324000000 Hz and parents both on
+PLL_VIDEO0's 4X output. With the 24 MHz reference, the 4X output is 24 MHz × N ÷ P0, and the vendor clock driver keeps
+the PLL's VCO (24 MHz × N) between 1272 and 2520 MHz. N = 54 with P0 = 4 (VCO 1296 MHz) and N = 81 with P0 = 6
+(VCO 1944 MHz) meet both. The service uses the first, on which the retired standalone camera image ran the board
+([history](history/camera-isp0-20261213.md)). The PLL
+comes up in the manual's order: outputs gated, factors, enable, lock enable, then three LOCK reads in a row 3 µs apart
+and 20 µs before the output opens. The manual gives no lock time. The wait allows the vendor kernel's 100 reads, a
+few hundred microseconds; if the lock never comes, the open fails and the PLL is turned off again. A close turns the
+PLL off.
+
+The service itself writes no rail or power-domain register. If the owner refuses the domain, the open fails and
+`ss_csi_camera_info` gives the stage. The connector's 3.3 V supply (`VCC_3V3_CSI`) has no regulator in
 the board device tree, and the service neither checks nor switches it.
 
 ### Display outputs

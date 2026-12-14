@@ -11,10 +11,12 @@
  * capture DMA0 -> NV16 in memory, where N is the connector's port. ISP0 processing is not on this path: the sensor
  * delivers YUV 4:2:2 and the VIPP passes it through.
  *
- * Open takes the VI block from whatever state it is in: module clocks gated, the CSI and VIDEO_IN resets asserted, then
- * released, the module clocks configured and opened, the shared analog PHY set up and calibrated, the sensor's I2C
- * controller brought up and the 24 MHz sensor clock started. It changes no rail, power domain or PLL: it checks that the
- * VI power domain is on and that PLL_VIDEO0 runs at the board's 324 MHz (4X output), and refuses otherwise.
+ * Open takes the VI block from whatever state it is in: module clocks gated, the CSI and VIDEO_IN resets asserted,
+ * PLL_VIDEO0 brought to the board's 324 MHz on its 4X output (or found there), the resets released, the module clocks
+ * configured and opened, the shared analog PHY set up and calibrated, the sensor's I2C controller brought up and the
+ * 24 MHz sensor clock started. Close turns PLL_VIDEO0 off again. Before all of it the VI power domain (PCK600 domain
+ * 0) is turned on through the power-domain owner's row, as the deinterlacer does for domain 1; the owner never turns
+ * domain 0 off, so the row stays on across closes. The service writes no rail or PPU itself.
  *
  * Start powers the sensor up (PWDN released; this board has no sensor reset line), identifies and configures it for the
  * mode, maps the frame slots for the camera's IOMMU master, programs VIPP0, DMA0 and the receiver, enables the DMA
@@ -36,6 +38,7 @@
 #include "a733_pins.h"
 #include "a733_i2c_bus.h"
 #include "a733_clock_reference.h"
+#include "a733_pll_lock.h"
 #include "a733_camera_common.h"
 #include "a733_twi.h"
 #include "camera_sensor.h"
@@ -58,7 +61,6 @@
 #define VIDEOPLL_GATE (CCU+0x1910)
 #define VIDEOPLL_STATUS (CCU+0x1990)
 #define OSC UINT32_C(0x07090160)
-#define PCK_VI UINT32_C(0x07060000)  /* PCK600 power domain 0 (docs/power-domains.md) */
 #define TOP UINT32_C(0x05810000)
 #define PHY(p) (UINT32_C(0x05810100)+0x100u*(p))
 #define PORT(p) (UINT32_C(0x05811000)+0x400u*(p))
@@ -86,7 +88,7 @@
 #define SLOTS 4u
 #define NONE 0xffu
 /* PLL_VIDEO0 4X at the board's CSI and ISP rate (board device tree: csi_top = csi_isp = 324 MHz), which both module
- * clocks take undivided. */
+ * clocks take undivided; video0_up below gives the factors. */
 #define CSI_HZ 324000000u
 
 enum fault {
@@ -115,8 +117,9 @@ static struct {
     struct ov5640 sensor;
     struct ov5640_mode mode;
     enum phase phase;
-    unsigned connector, clocks_open, sensor_on;
-    uint32_t settle, deskew, plane, uv_offset, slot_bytes, frame_us;
+    struct os_owner_domain domain;
+    unsigned connector, clocks_open, sensor_on, pll_on;
+    uint32_t i2c_rate, settle, deskew, plane, uv_offset, slot_bytes, frame_us;
     /* Frame slots: the application-readable extent (frames), its device address and the parameter page. */
     uint8_t *frames, *parameters;  /* parameters: the page after the slots */
     uint64_t frame_iova, parameter_iova;
@@ -141,14 +144,15 @@ static int set(uintptr_t a,uint32_t mask,uint32_t value)
 }
 
 /* --- pins ------------------------------------------------------------------------------------------------------- */
+/* The pin manager's bound for one locked update, as device-owner.c uses; the sensor's close (PWDN) is bounded by it. */
+#define PIN_UPDATE_US 50000u
 #ifndef OS_CAMERA_PIN_WRITE
 #include "../board/application.h"
 static int pin_write(const struct a733_pin_lease_banked *lease,unsigned bank,uint32_t mask,uint32_t levels)
 {
     uint64_t t=0;
     if(a733_counter_clock_now(&providers.shared.counter,&t)!=1)return 0;
-    /* The pin manager's bound for one locked update, as device-owner.c uses. */
-    return a733_pins_write_outputs(&providers.shared.pins,lease,bank,mask,levels,t+50000)==A733_PINS_OK;
+    return a733_pins_write_outputs(&providers.shared.pins,lease,bank,mask,levels,t+PIN_UPDATE_US)==A733_PINS_OK;
 }
 #endif
 /* PWDN asserted (sensor powered down) or released; the board gives its polarity. */
@@ -245,6 +249,18 @@ static int s_block(void *c,uint64_t token,uint8_t address,uint16_t reg,const uin
 static int s_receiver(void *c,uint64_t token,uint64_t receiver,const struct ov5640_mode *mode,uint64_t deadline)
 {(void)c;(void)token;(void)receiver;(void)mode;(void)deadline;return 1;}
 static int s_release(void *c,uint64_t token,uint64_t deadline){(void)c;(void)token;(void)deadline;return pwdn(1)?1:-1;}
+/* The bound on the sensor's stop: the driver writes 0x300e and 0x4202 and reads both back (ov5640.c, STOPPING), four
+ * transfers. On the wire a write is START, address, two register bytes and a value, each with its acknowledge, and
+ * STOP (38 bit times); a read is START, address, two register bytes, repeated START, address, one value and STOP (48);
+ * 172 bit times in all, 430 us at 400 kHz and 1720 us at 100 kHz. Each transfer ends in an interrupt that wakes this
+ * task, which a ready task of equal priority can delay by one time slice (configTICK_RATE_HZ), so four slices are
+ * added. A higher-priority task can delay it further, and nothing bounds that here: a stop that overruns shows as
+ * F_SENSOR, with PWDN asserted all the same. */
+static uint64_t sensor_stop_us(void)
+{
+    if(!cam.i2c_rate)return 0;
+    return (172u*1000000ull+cam.i2c_rate-1u)/cam.i2c_rate+4u*(1000000u/configTICK_RATE_HZ);
+}
 /* Run the driver to its next resting state, sleeping through the waits it asks for (power, reset and table delays). */
 static int sensor_run(void)
 {
@@ -259,18 +275,66 @@ static int sensor_run(void)
 }
 
 /* --- clocks, resets and the analog PHY ---------------------------------------------------------------------------- */
-/* PCK600 domain 0 (VI) on: policy and status both read ON (8). The OS's power-domain owner does not manage domain 0. */
-static int vi_powered(void){return (rd(PCK_VI)&15u)==8u&&(rd(PCK_VI+8)&15u)==8u;}
-/* PLL_VIDEO0 enabled, locked and gated out as an integer PLL without spread spectrum (the checks of
- * drivers/clock/a733_media_clock.c), its VCO within the manual's 1.26-2.52 GHz (N 53 to 105 at 24 MHz), and its 4X
- * output, 24 MHz * N / P0, at CSI_HZ; the 4X gate open with its status. */
-static int video0_ready(void)
+/* PLL_VIDEO0 (CCU+0x120, manual 4.1.6.21): enable 31, LDO 30, lock enable 29, LOCK 28 (read only), output-0 gate 27,
+ * output-1 gate 26, P0 22:20, P1 18:16, N 15:8, lock levels 7:5, input divider M1 bit 1; VIDEO0PLL4X = 24 MHz * N / M1
+ * / P0. The rate: the board device tree gives the CSI top and ISP clocks 324 MHz (sun60i-a733-orangepi-zero3w.dts,
+ * vind0 csi_top = csi_isp = <324000000>) and the SoC tree parents both on CLK_PLL_VIDEO0_4X (sun60iw2p1.dtsi vind0
+ * clocks). 324 MHz * P0 must be 24 MHz * N with the VCO 24 MHz * N in the vendor clock driver's 1272-2520 MHz
+ * (ccu-sun60iw2.c pll_video0_clk, N 53 to 105). Two integer points meet both: P0 4, N 54 (VCO 1296 MHz), and P0 6, N
+ * 81 (VCO 1944 MHz). The first is chosen: the retired standalone camera image ran the board on it
+ * (docs/history/camera-isp0-20261213.md, "24 MHz x 54 / 4"). The 3X output (P1) is not used and stays gated; the lock
+ * levels stay at their reset value 0. Bits outside the documented fields are kept as found, as the board kernel's
+ * read-modify-writes keep them. */
+#define PLL_FIELDS UINT32_C(0xfc70ffe2) /* the documented fields but P1 (18:16), which the 4X output does not use */
+#define PLL_FACTORS (UINT32_C(3)<<20|UINT32_C(53)<<8)
+#define PLL_FACTOR_FIELDS UINT32_C(0x0070ffe2) /* P0, N, lock levels, M1; P1 is kept */
+#define PLL_RUNNING (BIT(31)|BIT(30)|BIT(29)|BIT(28)|BIT(27)|PLL_FACTORS)
+_Static_assert(24000000ull*54u==4ull*CSI_HZ,"PLL_VIDEO0 factors give CSI_HZ on VIDEO0PLL4X");
+/* An integer PLL: the sigma-delta pattern (PAT0 bit 31) and the fraction PI, SDM and smooth enables (PAT1 bits 31, 27,
+ * 25) at their reset value 0 (manual 4.1.6.23-24). PAT1 bit 26 is SDM busy, read only. */
+#define PAT1_FRACTION (BIT(31)|BIT(27)|BIT(25))
+static int video0_integer(void){return !(rd(PLL_VIDEO0+8)&BIT(31))&&!(rd(PLL_VIDEO0+12)&PAT1_FRACTION);}
+/* VIDEOPLL_GATE (manual 4.1.6.251): the VIDEO0PLL4X gate (bit 16) and its No-Auto bit (bit 0) at their reset value 1,
+ * and the gate status (VIDEOPLL_STATUS bit 16) showing the gate open. */
+static int video0_gated_out(void)
+{return (rd(VIDEOPLL_GATE)&(BIT(0)|BIT(16)))==(BIT(0)|BIT(16))&&(rd(VIDEOPLL_STATUS)&BIT(16));}
+/* One step of the PLL sequence, under the register lock like every CCU write; LOCK (28) is never in the mask. */
+static int pll_set(uint32_t mask,uint32_t value){return os_owner_update(PLL_VIDEO0,mask,value);}
+/* Bring PLL_VIDEO0 to 324 MHz on its 4X output, from whatever state it is in. The exclusive PLL_VIDEO0 lease makes the
+ * camera its one user (no other OS service leases it: the display runs from PLL_DE and the display PLL, the video
+ * engines from PLL_VE0/1), so a PLL found running at another rate is retuned, not shared. Found running at 324 MHz as
+ * an integer PLL with its 4X gate open, it is used as it is. Otherwise the manual's enable method 2 (4.1.4.1), which
+ * is also its frequency-change sequence: output gates closed, the fraction modes off, LDO, factors, enable, lock enable
+ * written 0 then 1, the lock qualified (4.1.4.2, three LOCK reads in a row 3 us apart), 20 us, output gate opened, and
+ * the 4X gate opened. The CSI and ISP module gates are closed throughout. */
+static int video0_up(void)
 {
-    const uint32_t v=rd(PLL_VIDEO0),n=((v>>8)&255u)+1u,p0=((v>>20)&7u)+1u;
-    return (v&UINT32_C(0xf8000000))==UINT32_C(0xf8000000)&&!(v&BIT(1))&&!(rd(PLL_VIDEO0+8)&BIT(31))&&
-        !(rd(PLL_VIDEO0+12)&(BIT(31)|BIT(27)|BIT(26)|BIT(25)))&&n>=53u&&n<=105u&&24000000u*n==CSI_HZ*p0&&
-        (rd(VIDEOPLL_GATE)&(BIT(0)|BIT(16)))==(BIT(0)|BIT(16))&&(rd(VIDEOPLL_STATUS)&BIT(16));
+    if((rd(PLL_VIDEO0)&PLL_FIELDS)==PLL_RUNNING&&video0_integer()&&video0_gated_out()){cam.info.pll=1;return 1;}
+    if(!pll_set(BIT(27)|BIT(26),0)||!os_owner_update(PLL_VIDEO0+8,BIT(31),0)||
+       !os_owner_update(PLL_VIDEO0+12,PAT1_FRACTION,0)||!pll_set(BIT(30),BIT(30))||!pll_set(PLL_FACTOR_FIELDS,PLL_FACTORS)||
+       !pll_set(BIT(31),BIT(31))||!pll_set(BIT(29),0)||!pll_set(BIT(29),BIT(29)))return 0;
+    /* The manual gives no lock time. The wait makes at most A733_PLL_LOCK_MAX_READS reads, at least 3 us apart (about
+     * 400 us with this loop's 4 us sleeps), the board kernel's own bound (ccu_common.c ccu_helper_wait_for_lock with
+     * udelay(3), about 300 us; a733_pll_lock.h): the vendor's figure, not a measured one. Every read must show the programmed word, so another writer ends the wait;
+     * pll_lock_us records each bring-up's time. */
+    struct a733_pll_lock l={0,0};
+    const uint64_t t0=os_owner_now_us();
+    for(unsigned reads=0;;++reads){
+        if(reads==A733_PLL_LOCK_MAX_READS)return 0;
+        const uint32_t v=rd(PLL_VIDEO0);
+        if((v&PLL_FIELDS&~BIT(28))!=(PLL_RUNNING&~(BIT(28)|BIT(27))))return 0;
+        if(a733_pll_lock_count(&l,os_owner_now_us(),(v&BIT(28))!=0))break;
+        os_owner_sleep_us(A733_PLL_LOCK_GAP_US+1u);
+    }
+    const uint64_t settled=a733_pll_lock_settled(&l),now=os_owner_now_us();
+    if(settled>now)os_owner_sleep_us(settled-now);
+    cam.info.pll=2;cam.info.pll_lock_us=(uint32_t)(os_owner_now_us()-t0);
+    return pll_set(BIT(27),BIT(27))&&os_owner_update(VIDEOPLL_GATE,BIT(16)|BIT(0),BIT(16)|BIT(0))&&video0_gated_out();
 }
+/* PLL_VIDEO0 off at close, the bring-up reversed: output gates, lock enable, then enable cleared; the LDO stays at its
+ * reset value 1 and the factors as programmed. */
+static int video0_down(void)
+{return pll_set(BIT(27)|BIT(26),0)&&pll_set(BIT(29),0)&&pll_set(BIT(31),0);}
 /* Module clocks gated and resets asserted: before every open and at close. */
 static int hold_reset(void)
 {
@@ -308,18 +372,11 @@ static unsigned analog_setup(void)
     for(unsigned b=0;b<4;++b)if(!set(TOP,BIT(b),BIT(b)))return 3+b;
     return (rd(TOP)&UINT32_C(0x67001f0f))==UINT32_C(0xb0f)?0:7;
 }
-/* Software mode reflects SET into RESULT (bits 20:16) with FLAG (bit 3) fixed at one. The manual gives no time for the
- * reflection; it is a register echo, so the 1 ms bound is chosen only to catch a block that never answers (guess, not
- * measured: first board run records it in open_us). */
-static int calibrated(void)
-{
-    const uint64_t until=os_owner_now_us()+1000u;
-    while((rd(TOP+4)&UINT32_C(0x1f0008))!=UINT32_C(0x100008)){
-        if(os_owner_now_us()>=until)return 0;
-        os_owner_sleep_us(10);
-    }
-    return 1;
-}
+/* In software mode RESULT (bits 20:16) reflects SET and FLAG (bit 3) reads one (manual 16.1.10.2): the manual
+ * describes a reflection, not a calibration that runs, and gives it no time, so it is read once, after the four
+ * enable writes and their readbacks. A board on which it lags would show here as F_CALIBRATION with the word read;
+ * that the reflection is immediate is an inference from the manual's wording, moderately sure. */
+static int calibrated(void){return (rd(TOP+4)&UINT32_C(0x1f0008))==UINT32_C(0x100008);}
 
 /* --- the sensor's I2C controller ---------------------------------------------------------------------------------- */
 /* Controller bits that settle within microseconds and raise no interrupt (apps/os/i2c.c, settle): polled at 20 us to
@@ -336,7 +393,8 @@ static int twi_settle(int idle)
 static int twi_open(uint32_t input_hz)
 {
     uint32_t word,rate;
-    if(!a733_i2c_clock_word(input_hz,cam.twi->rate,&word,&rate)){note(F_PARENT,input_hz);return 0;}
+    if(!a733_i2c_clock_word(input_hz,cam.twi->rate,&word,&rate)||!rate){note(F_PARENT,input_hz);return 0;}
+    cam.i2c_rate=rate;
     /* Manual 18.11.6.1: reset low then high, then the gate, with the pins already in function. */
     if(!os_owner_update(cam.twi->bgr,BIT(16),BIT(16))){note(F_CCU,cam.twi->bgr);return 0;}
     os_owner_sleep_us(2);
@@ -365,6 +423,7 @@ static int teardown(void)
         a733_i2c_engine_disable(&cam.engine);
     }
     if(cam.clock.id&&!hold_reset()){note(F_CLOSE,2);return 0;}
+    if(cam.pll_on){if(!video0_down()){note(F_CLOSE,5);return 0;}cam.pll_on=0;}
     if(!os_owner_pins_release(&cam.pins)){note(F_CLOSE,3);return 0;}
     if(!os_owner_clock_release(&cam.clock)){note(F_CLOSE,4);return 0;}
     cam.phase=CLOSED;
@@ -393,18 +452,26 @@ static int open_op(void *p)
     cam.dma_line=(struct gicv3_spi){UINT32_C(0x03400000),DMA_INTID};
     cam.i2c_line=(struct gicv3_spi){UINT32_C(0x03400000),t->intid};
     const uint64_t t0=os_owner_now_us();
-    /* State that the service checks and does not change: the VI power domain, the 24 MHz reference, PLL_VIDEO0 and the
-     * VI bus gates (reset value 1). */
-    if(!vi_powered()){note(F_POWER,rd(PCK_VI)<<16|(rd(PCK_VI+8)&0xffffu));return -1;}
+    /* The VI power domain on through the owner's row (which reads no VI gate), then the 24 MHz reference, which the
+     * service checks and does not change. */
+    uint32_t detail;
+    if(!os_owner_domain_on(&cam.domain,os_pck_media_client(OS_PCK_CAMERA),&detail)){note(F_POWER,detail);return -1;}
     if(!a733_clock_ref24_valid(rd(OSC),rd(CCU))){note(F_REFERENCE,rd(OSC));return -1;}
-    if(!video0_ready()){note(F_PLL,rd(PLL_VIDEO0));return -1;}
-    if(!(rd(AHB_GATES)&BIT(2))||!(rd(MBUS_GATES)&BIT(24))){note(F_BUS_GATE,rd(AHB_GATES)<<16|rd(MBUS_GATES)>>16);return -1;}
     a733_clock_mask_t shared;
     const uint32_t apb1=os_owner_apb1_hz(&shared);
     if(!apb1){note(F_PARENT,rd(CCU+0x518));return -1;}
-    if(!os_owner_clock(OWNER_ID,shared|A733_CLOCK_PLL_VIDEO0,A733_CLOCK_VI|t->scope,&cam.clock)){note(F_CLOCK,0);return -1;}
+    if(!os_owner_clock(OWNER_ID,shared,A733_CLOCK_VI|A733_CLOCK_PLL_VIDEO0|t->scope,&cam.clock)){note(F_CLOCK,0);return -1;}
     cam.phase=OPEN;
+    /* The VI master gates (AHB 0x5c0 bit 2, MBUS 0x5e0 bit 24; reset value 1) opened if boot left them shut. The
+     * manual (4.1.6.82-83) gives each gate its own R/W bit, so only that bit is written, not the vendor helper's key
+     * constants, which overlap other masters' gates (as drivers/gpu/a733_gpu_resources.c does). The board kernel marks
+     * both critical (ccu-sun60iw2.c vid_in_ahb_gate_clk, vid_in_mbus_gate_clk) and never closes them; close leaves them
+     * open too. */
+    if(!os_owner_update(AHB_GATES,BIT(2),BIT(2))||!os_owner_update(MBUS_GATES,BIT(24),BIT(24))){
+        note(F_BUS_GATE,rd(AHB_GATES)<<16|rd(MBUS_GATES)>>16);return give_up();}
     if(!hold_reset()){note(F_CCU,1);return give_up();}
+    cam.pll_on=1;
+    if(!video0_up()){note(F_PLL,rd(PLL_VIDEO0));return give_up();}
     struct a733_pin_request_banked r[14];
     int retained;
     if(!os_owner_pins(OWNER_ID,r,pin_requests(b,t,r),&cam.pins,&retained)){
@@ -606,7 +673,7 @@ static int start_fail(struct start_args *a,unsigned step,uint32_t detail)
     (void)os_owner_gic_disable(&cam.dma_line);
     (void)path_disable();
     if(cam.sensor_on){
-        if(cam.sensor.state==OV5640_STREAMING&&ov5640_stop(&cam.sensor,os_owner_now_us()+100000u)==1)(void)sensor_run();
+        if(cam.sensor.state==OV5640_STREAMING&&ov5640_stop(&cam.sensor,os_owner_now_us()+sensor_stop_us())==1)(void)sensor_run();
         if(!pwdn(1))note(F_SENSOR,0xfe);
         cam.sensor_on=0;
     }
@@ -737,9 +804,8 @@ static int stop_op(void *p)
     int ok=os_owner_gic_disable(&cam.dma_line);
     const unsigned bad=path_disable();
     if(bad){note(F_STOP,bad);ok=0;}
-    /* The sensor's own stop and close writes; 100 ms bounds a handful of SCCB transfers at 100 kHz with margin (chosen). */
-    if(ov5640_stop(&cam.sensor,os_owner_now_us()+100000u)!=1||sensor_run()!=1||
-       ov5640_close(&cam.sensor,os_owner_now_us()+100000u)!=1||sensor_run()!=1){
+    if(ov5640_stop(&cam.sensor,os_owner_now_us()+sensor_stop_us())!=1||sensor_run()!=1||
+       ov5640_close(&cam.sensor,os_owner_now_us()+PIN_UPDATE_US)!=1||sensor_run()!=1){
         note(F_SENSOR,0x300u|cam.sensor.state);ok=0;
         if(!pwdn(1))note(F_SENSOR,0xfe);  /* the driver faulted before its release: power the sensor down here */
     }
@@ -787,6 +853,8 @@ int os_camera_pins(struct a733_pin_handoff *pins)
 }
 int os_camera_start(void)
 {
+    /* The row is registered before the power service first runs; the first open requests it. */
+    if(!os_owner_domain_register(&cam.domain,&owner,0,OWNER_ID))return 0;
     owner.task=os_guarded_task_create_affinity(camera_task,"os-camera",1024,NULL,4,&owner_tcb,1);
     return owner.task!=NULL;
 }

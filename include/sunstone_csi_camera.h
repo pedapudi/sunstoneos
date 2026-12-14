@@ -27,7 +27,8 @@ extern "C" {
  * returns 1 with the same operations. */
 int ss_csi_camera_open(unsigned connector, struct sunstone_camera *camera);
 /* What the service did: the first failure (0 none; the enum in apps/os/camera.c) and its detail, the running mode, the
- * receiver's settle count and the clocks it was derived from, frame counts, the DMA status bits seen, and times. */
+ * receiver's settle count and the clocks it was derived from, frame counts, the DMA status bits seen, times, and how
+ * the open found PLL_VIDEO0. */
 struct ss_csi_camera_info {
     uint32_t fault, fault_detail;
     uint32_t connector, width, height, slots;
@@ -35,6 +36,8 @@ struct ss_csi_camera_info {
     uint32_t dma_status, iommu_fault;
     uint64_t starts, delivered, dropped;
     uint32_t open_us, sensor_us, first_frame_us, stop_us;
+    /* PLL_VIDEO0 at the last open: 1 found running at 324 MHz, 2 brought up, with the time its lock took. */
+    uint32_t pll, pll_lock_us;
 };
 int ss_csi_camera_info(struct ss_csi_camera_info *);
 /* Stop a running stream, power the sensor down, hold the receiver, scaler and DMA in reset with their clocks gated and

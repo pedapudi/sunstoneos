@@ -2,10 +2,12 @@
  * model of the CCU, the camera blocks (analog PHY, receiver, VIPP, DMA0), the sensor's I2C engine and an OV5640 register
  * file, with the DMA producing frames into whatever slot address it latched at each frame start. It checks the bring-up
  * order (gates closed and resets asserted from whatever state boot left, pins, resets released, analog setup, the I2C
- * controller, the sensor clock), the start order (memory mapped, sensor powered and configured, VIPP, DMA and its
+ * controller, the sensor clock), PLL_VIDEO0 brought to 324 MHz in the manual's order from off or another rate, the start
+ * order (memory mapped, sensor powered and configured, VIPP, DMA and its
  * interrupt, receiver with the packet port last, stream on), the frame ring (sequences, NV16 planes, contents, drops
- * while the application holds every slot, never a write into a held frame), stop and close, and the refusals: VI domain
- * off, PLL_VIDEO0 not at 324 MHz, no sensor, a DMA error. The owner's calls run in line; the queue is
+ * while the application holds every slot, never a write into a held frame), stop and close, the VI domain turned on
+ * through its row before anything else, and the refusals: a domain row refused, a PLL_VIDEO0 that never locks, no
+ * sensor, a DMA error. The owner's calls run in line; the queue is
  * apps/os/device-owner.c. */
 #define _DEFAULT_SOURCE
 #include <assert.h>
@@ -25,7 +27,10 @@ static int started, readied;
 static int os_service_started(enum os_service s){(void)s;return started;}
 static int os_service_open(enum os_service s){(void)s;started=1;return 0;}
 static void os_service_ready(enum os_service s){(void)s;readied=1;}
+enum os_pck_media_client { OS_PCK_CAMERA = 5 };
+static unsigned os_pck_media_client(enum os_pck_media_client r){assert(r==OS_PCK_CAMERA);return 10;}
 #define OS_NO_DEADLINE_US (UINT64_MAX/24)
+#define configTICK_RATE_HZ 1000 /* include/FreeRTOSConfig.h; this check's FreeRTOS.h stub has no configuration */
 #include "a733_pins.h"
 #define OS_CAMERA_PIN_WRITE
 static int pwdn_level=-1, pins_held, pin_writes;
@@ -69,7 +74,11 @@ static unsigned ccu_writes, events;
 static char trace[64];
 static void event(char c){if(!strchr(trace,c)){assert(events<sizeof trace-1);trace[events++]=c;}}
 static int gic_dma, gic_i2c, clock_held, attached, held_memory, vipp_off_pending;
-static int sensor_present=1, sensor_streaming;
+static int sensor_present=1, sensor_streaming, vi_on;
+/* PLL_VIDEO0: LOCK (bit 28) reads set from pll_lock_at while enable and lock enable are set; 0 never locks. */
+static int pll_locks=1;
+static uint64_t pll_lock_at;
+#define PLL_WORD_324 (UINT32_C(0xf8000000)|3u<<20|53u<<8)
 static uint8_t sensor[65536];
 static unsigned i2c_transfers;
 static int clocks_running(void){return (get(CSI_BGR)&(BIT(0)|BIT(16)))==(BIT(0)|BIT(16))&&(get(CSI_CLK)&BIT(31))&&
@@ -77,8 +86,10 @@ static int clocks_running(void){return (get(CSI_BGR)&(BIT(0)|BIT(16)))==(BIT(0)|
 
 uint32_t os_owner_rd(uintptr_t a)
 {
+    assert(vi_on||!camera_block(a));
     if(camera_block(a)&&!clocks_running())return 0;
     const uint32_t v=get(a);
+    if(a==PLL_VIDEO0)return (v&BIT(31))&&(v&BIT(29))&&pll_lock_at&&now_us>=pll_lock_at?v|BIT(28):v&~BIT(28);
     if(a==TOP+4)return (v&2u)?((v&0x1f7u)|((v>>4)&0x1fu)<<16|8u):v&0x1f7u;
     if(a==VIPP+0x40)return vipp_off_pending?(v|1u)&~4u:v&~4u;
     return v;
@@ -105,9 +116,33 @@ void os_owner_wr(uintptr_t a,uint32_t v)
 }
 int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value)
 {
-    assert(a>=CCU&&a<CCU+0x2000);
+    assert(a>=CCU&&a<CCU+0x2000&&vi_on);
     ++ccu_writes;
-    const uint32_t old=get(a),next=(old&~mask)|(value&mask);
+    assert(!(a==PLL_VIDEO0&&(mask&BIT(28))));
+    const uint32_t old=get(a),next=((old&~mask)|(value&mask))&~(a==PLL_VIDEO0?BIT(28):0u);
+    if(a==PLL_VIDEO0||a==PLL_VIDEO0+8||a==PLL_VIDEO0+12||a==VIDEOPLL_GATE){
+        /* Every PLL change with the CSI and ISP module clocks gated and under the exclusive PLL_VIDEO0 lease. */
+        assert(clock_held&&!(get(CSI_CLK)&BIT(31))&&!(get(ISP_CLK)&BIT(31)));
+    }
+    if(a==PLL_VIDEO0+8||a==PLL_VIDEO0+12)assert(!(get(PLL_VIDEO0)&(BIT(27)|BIT(26))));
+    if(a==PLL_VIDEO0){
+        /* Factors only with the outputs gated; enable after LDO; lock enable after enable, restarting the lock. */
+        if((old^next)&UINT32_C(0x0070ffe2))assert(!(old&(BIT(27)|BIT(26))));
+        if((next&BIT(31))&&!(old&BIT(31)))assert(next&BIT(30));
+        if((next&BIT(29))&&!(old&BIT(29))){assert(next&BIT(31));pll_lock_at=pll_locks?now_us+30u:0;}
+        if(!(next&BIT(29))||!(next&BIT(31)))pll_lock_at=0;
+        if((next&BIT(27))&&!(old&BIT(27))){
+            /* Output opened at 324 MHz, an integer PLL, at least three 3 us-spaced locked reads and 20 us after LOCK. */
+            assert((next&UINT32_C(0xfc70ffe2))==(PLL_WORD_324&~BIT(28))&&pll_lock_at&&now_us>=pll_lock_at+6u+20u);
+            assert(!(get(PLL_VIDEO0+8)&BIT(31))&&!(get(PLL_VIDEO0+12)&(BIT(31)|BIT(27)|BIT(25))));
+            event('v');
+        }
+    }
+    if(a==VIDEOPLL_GATE){put(VIDEOPLL_STATUS,next&0xffff0000u);}
+    if(a==CSI_CLK&&(next&BIT(31))){
+        /* The module clocks open only on a running PLL_VIDEO0 at 324 MHz with its 4X gate open. */
+        assert((os_owner_rd(PLL_VIDEO0)&UINT32_C(0xfc70ffe2))==PLL_WORD_324&&(get(VIDEOPLL_STATUS)&BIT(16)));
+    }
     if((a==CSI_BGR||a==VIDEO_IN_BGR)&&(old&BIT(16))&&!(next&BIT(16))){clear_camera_blocks();event('h');}
     if(a==CSI_BGR&&!(old&BIT(16))&&(next&BIT(16))){assert(pins_held);event('r');}
     if(a==CSI_MASTER(1)&&(next&BIT(31))&&!(old&BIT(31))){assert(gic_i2c&&pwdn_level==1);event('m');}
@@ -127,7 +162,8 @@ int os_owner_wait(int (*ready)(void *),void *context,uint64_t until)
 void os_owner_notify_from_isr(const struct os_owner *o){assert(o==&owner);}
 int os_owner_clock(uint64_t id,a733_clock_mask_t shared,a733_clock_mask_t exclusive,struct a733_clock_token *t)
 {
-    assert(id==OWNER_ID&&!clock_held&&(shared&A733_CLOCK_PLL_VIDEO0)&&exclusive==(A733_CLOCK_VI|A733_CLOCK_TWI11));
+    assert(id==OWNER_ID&&!clock_held&&!(shared&A733_CLOCK_PLL_VIDEO0)&&
+        exclusive==(A733_CLOCK_VI|A733_CLOCK_PLL_VIDEO0|A733_CLOCK_TWI11));
     clock_held=1;t->id=1;return 1;
 }
 int os_owner_clock_release(struct a733_clock_token *t){if(t->id){assert(clock_held);clock_held=0;t->id=0;}return 1;}
@@ -150,6 +186,17 @@ int os_owner_gic_enable(const struct gicv3_spi *g)
 int os_owner_gic_disable(const struct gicv3_spi *g){if(g->intid==DMA_INTID)gic_dma=0;else gic_i2c=0;return 1;}
 int gicv3_spi_mask(const struct gicv3_spi *g){(void)g;abort();}
 int os_owner_call(struct os_owner *o,int (*op)(void *),void *arg){assert(o==&owner&&o->task);return op(arg);}
+/* PCK600 domain 0 through the power-domain owner's row: registered at start for domain 0; ON turns the domain on,
+ * unless the owner refuses (domain_refused, answered as a row refusal, stage 5). */
+static int registered, domain_refused;
+int os_owner_domain_register(struct os_owner_domain *d,const struct os_owner *o,unsigned domain,uint64_t id)
+{assert(d==&cam.domain&&o==&owner&&domain==0&&id==OWNER_ID&&!owner.task);registered=1;return 1;}
+int os_owner_domain_on(struct os_owner_domain *d,unsigned pck_client,uint32_t *detail)
+{
+    assert(d==&cam.domain&&registered&&pck_client==10);
+    if(domain_refused){*detail=5u<<24;return 0;}
+    *detail=0;vi_on=1;return 1;
+}
 _Noreturn void os_owner_serve(struct os_owner *o){(void)o;abort();}
 
 /* --- cache, memory and IOMMU ------------------------------------------------------------------------------------ */
@@ -279,14 +326,20 @@ static uint32_t expected(unsigned frame,size_t plane)
     return h;
 }
 
+/* PLL_VIDEO0 as boot leaves it: PLL_ON at the vendor point (N 54, P0 4: VCO 1296 MHz, 4X 324 MHz) with its output
+ * open; PLL_OFF at its reset value; PLL_OTHER running at 1188 MHz (N 99, P0 2) with the 3X output, a fraction mode and
+ * its 4X gate closed. */
+enum { PLL_OFF, PLL_ON, PLL_OTHER };
 static void boot_state(int pll,int domain)
 {
     memset(map,0,sizeof map);
     put(OSC,UINT32_C(0x10000002));put(CCU,UINT32_C(0xf8000000)|79u<<16|79u<<8);
-    put(PCK_VI,domain?8:0);put(PCK_VI+8,domain?8:0);
-    /* PLL_VIDEO0 at the vendor point: N 54, P0 4 (VCO 1296 MHz, 4X 324 MHz), output gate default-on. */
-    put(PLL_VIDEO0,pll?(UINT32_C(0xf8000000)|53u<<8|3u<<20):UINT32_C(0x40126200));
-    put(VIDEOPLL_GATE,UINT32_C(0x00770077));put(VIDEOPLL_STATUS,UINT32_C(0x00770000));
+    vi_on=domain;domain_refused=0;
+    put(PLL_VIDEO0,pll==PLL_ON?PLL_WORD_324:pll==PLL_OTHER?UINT32_C(0xfc000000)|1u<<20|1u<<16|98u<<8:UINT32_C(0x40126200));
+    pll_lock_at=pll==PLL_OFF?0:1;pll_locks=1;
+    put(PLL_VIDEO0+12,pll==PLL_OTHER?UINT32_C(0x38000000):UINT32_C(0x30000000));
+    put(VIDEOPLL_GATE,pll==PLL_OTHER?UINT32_C(0x00760077):UINT32_C(0x00770077));
+    put(VIDEOPLL_STATUS,get(VIDEOPLL_GATE)&0xffff0000u);
     put(AHB_GATES,4);put(MBUS_GATES,BIT(24));
     /* Boot left the block running: gates open, resets released, the PHY powered and a port and DMA enabled. */
     put(VIDEO_IN_BGR,BIT(16));put(CSI_BGR,BIT(0)|BIT(16));put(CSI_CLK,BIT(31)|3u);
@@ -306,12 +359,17 @@ static int cnext(struct sunstone_camera_frame *f){return camera.ops->next(camera
 int main(void)
 {
     assert(os_camera_start()==1);
-    boot_state(1,1);
+    boot_state(PLL_ON,1);
     /* Open: from the running state, gates closed and resets asserted, pins, resets released, analog setup, the I2C
      * interrupt, the sensor clock. */
     assert(ss_csi_camera_open(0,&camera)==1&&started&&readied&&clock_held&&pins_held);
     printf("open order %s\n",trace);
     assert(!strcmp(trace,"hPraim"));
+    /* PLL_VIDEO0 found at 324 MHz is used as it is: no PLL write. */
+    {
+        struct ss_csi_camera_info found;
+        assert(ss_csi_camera_info(&found)==1&&found.pll==1&&(os_owner_rd(PLL_VIDEO0)&UINT32_C(0xfc70ffe2))==PLL_WORD_324);
+    }
     assert(get(CSI_CLK)==(BIT(31)|UINT32_C(5)<<24)&&get(ISP_CLK)==(BIT(31)|UINT32_C(4)<<24));
     assert(get(CSI_MASTER(1))==BIT(31)&&(get(MBUS_ENABLES)&0x300u)==0x300u&&get(CSI_BGR)==(BIT(0)|BIT(16)));
     assert((get(TOP)&UINT32_C(0x67001f0f))==0xb0f&&!get(PORT(0))&&!get(DMA)&&!gic_dma&&gic_i2c&&pwdn_level==1);
@@ -388,7 +446,7 @@ int main(void)
         !(get(CSI_MASTER(1))&BIT(31))&&!(get(MBUS_ENABLES)&0x300u)&&!(get(twi11.bgr)&(BIT(0)|BIT(16))));
     assert(ss_csi_camera_close()==1);
     /* A DMA error ends the stream: next fails with the status, stop still returns everything. */
-    boot_state(1,1);
+    boot_state(PLL_ON,1);
     assert(ss_csi_camera_open(0,&camera)==1&&cstart(640,480)==1);
     inject_error=frames_made+2;
     assert(cnext(&f)==1&&camera.ops->release(camera.context,f.token,0)==1);
@@ -396,16 +454,36 @@ int main(void)
     inject_error=0;
     assert(camera.ops->stop(camera.context,0)==1&&!held_memory&&ss_csi_camera_close()==1);
     /* No sensor answers: start fails, the sensor stays powered down and the memory and mappings are returned. */
-    boot_state(1,1);sensor_present=0;
+    boot_state(PLL_ON,1);sensor_present=0;
     assert(ss_csi_camera_open(0,&camera)==1&&cstart(640,480)==-1);
     assert(ss_csi_camera_info(&info)==1&&info.fault==F_SENSOR_BUS&&!held_memory&&!attached&&pwdn_level==1&&!gic_dma);
     assert(cam.phase==OPEN&&ss_csi_camera_close()==1&&!clock_held);
     sensor_present=1;
-    /* PLL_VIDEO0 off, or the VI domain off: refused before any CCU write or lease. */
-    boot_state(0,1);
-    assert(ss_csi_camera_open(0,&camera)==-1&&ss_csi_camera_info(&info)==1&&info.fault==F_PLL&&!ccu_writes&&!clock_held);
-    boot_state(1,0);
-    assert(ss_csi_camera_open(0,&camera)==-1&&ss_csi_camera_info(&info)==1&&info.fault==F_POWER&&!ccu_writes&&!clock_held);
+    /* PLL_VIDEO0 off, or running at another rate as a fractional PLL with its 4X gate closed: open brings it to 324 MHz
+     * (the module-clock assertion in os_owner_update) before the resets are released, and close turns it off again. */
+    static const int cold[2]={PLL_OFF,PLL_OTHER};
+    for(unsigned i=0;i<2;++i){
+        boot_state(cold[i],1);
+        assert(ss_csi_camera_open(0,&camera)==1&&!strcmp(trace,"hvPraim"));
+        assert(ss_csi_camera_info(&info)==1&&info.pll==2&&info.pll_lock_us>=30u+6u+20u&&info.pll_lock_us<200u);
+        assert((os_owner_rd(PLL_VIDEO0)&UINT32_C(0xfc70ffe2))==PLL_WORD_324&&!(get(PLL_VIDEO0+12)&UINT32_C(0x0a000000)));
+        assert(cstart(640,480)==1&&cnext(&f)==1&&camera.ops->release(camera.context,f.token,0)==1);
+        assert(camera.ops->stop(camera.context,0)==1&&ss_csi_camera_close()==1);
+        assert(!(get(PLL_VIDEO0)&UINT32_C(0xbc000000))&&(get(PLL_VIDEO0)&BIT(30))&&!clock_held);
+    }
+    /* A lock that never comes: open fails after the vendor's 100 reads, the PLL is turned off again, nothing is held. */
+    boot_state(PLL_OFF,1);pll_locks=0;
+    assert(ss_csi_camera_open(0,&camera)==-1&&ss_csi_camera_info(&info)==1&&info.fault==F_PLL);
+    assert(!(get(PLL_VIDEO0)&UINT32_C(0xbc000000))&&!clock_held&&!pins_held&&cam.phase==CLOSED);
+    /* The VI domain off and its master gates shut at boot: the row turns the domain on before any CCU write, and the
+     * open opens the gates. */
+    boot_state(PLL_ON,0);put(AHB_GATES,0);put(MBUS_GATES,0);
+    assert(ss_csi_camera_open(0,&camera)==1&&vi_on&&(get(AHB_GATES)&BIT(2))&&(get(MBUS_GATES)&BIT(24)));
+    assert(ss_csi_camera_close()==1);
+    /* The owner refuses the row: refused before any CCU write or lease. */
+    boot_state(PLL_ON,0);domain_refused=1;
+    assert(ss_csi_camera_open(0,&camera)==-1&&ss_csi_camera_info(&info)==1&&info.fault==F_POWER&&
+        info.fault_detail==5u<<24&&!ccu_writes&&!clock_held&&!vi_on);
     puts("PASS camera-service");
     return 0;
 }
