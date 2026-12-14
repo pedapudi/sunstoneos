@@ -91,7 +91,7 @@ step. A final operation that completes after the OPEN deadline still faults.
 Failure aborts graphics and compute publication and retains every parent, child
 lease and diagnostic. Later graphics calls perform no cache, translation or
 shared-memory access. CLOSE drains free-list responses, then performs the
-[ordered firmware cleanup](gpu-render.md#healthy-close-cleans-firmware-objects-before-stopping)
+[ordered firmware cleanup](history/gpu-render-20261213.md#healthy-close-cleans-firmware-objects-before-stopping)
 before healthy shutdown. Mappings and allocations remain retained; reopening
 requires separately implemented translation removal and resource reclamation.
 
@@ -116,7 +116,7 @@ graphics and reservation adapters. Their private linker script reuses the
 production pool sections. Fixtures that do not admit graphics have empty pools;
 linking those adapters grants no usable memory.
 
-The [fixed offscreen render service](gpu-render.md) adds a real render context,
+The [fixed offscreen render service](history/gpu-render-20261213.md) adds a real render context,
 separate geometry/fragment command rings, programs, color output ownership and
 acquired pixel/guard validation through `a733_gpu_graphics_memory_prepare_clear()`.
 The resource-only constructor remains available. The fixed render path admits one

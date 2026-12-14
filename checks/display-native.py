@@ -22,7 +22,7 @@ compiled = ['drivers/display/a733_display_modes.c', 'drivers/display/sunstone_co
             'drivers/display/a733_dsi.c', 'drivers/display/a733_dsi_phy.c',
             'drivers/display/a733_dsi_video.c', 'drivers/display/a733_tcon_lcd.c',
             'drivers/display/a733_display_engine.c']
-inputs = set(compiled + ['checks/display-native.c', 'checks/display-native.py', 'cmake/a733-dsi-native.cmake',
+inputs = set(compiled + ['checks/display-native.c', 'checks/display-native.py',
                          'runtime/include/string.h', 'checks/harness.py'])
 pending = list(inputs)
 while pending:

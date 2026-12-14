@@ -148,7 +148,7 @@ memory access. The design names that action.
 
 **Where.**
 
-- [apps/accelerators/gpu.c](../apps/accelerators/gpu.c): the GPU client polls
+- apps/accelerators/gpu.c: the GPU client polls
   `PVR_GPU_SERVICE_STATUS` with `vTaskDelay(1)` between polls while waiting for
   READY, compute completion and STOPPED.
 - [drivers/gpu/pvr_gpu_service.c](../drivers/gpu/pvr_gpu_service.c) `worker`:
@@ -159,7 +159,7 @@ memory access. The design names that action.
   wait when an interrupt-bound poll made no progress.
 - [apps/npu-runtime/main.c](../apps/npu-runtime/main.c): the client waits for
   queued work with `vTaskDelay(1)`.
-- [apps/accelerators/usb.c](../apps/accelerators/usb.c): eight USB polls,
+- apps/accelerators/usb.c: eight USB polls,
   then one tick, independent of progress.
 - [platform/a733-smp-observe/usb_service.c](../platform/a733-smp-observe/usb_service.c):
   one USB pass per tick.
@@ -262,7 +262,7 @@ checked once per granule.
   `dma_service_copy_period` ([drivers/dma/dma_service.c](../drivers/dma/dma_service.c))
   checks the destination against every job's descriptors and mappings on each
   call.
-- GPU compute: [apps/accelerators/usb.c](../apps/accelerators/usb.c) reads the
+- GPU compute: apps/accelerators/usb.c reads the
   input into `accelerator_gpu.input`, `pvr_gpu_service_compute_input_epoch`
   copies it to `input_copy`, and the compute service copies it into the device
   buffer. The output leaves the device buffer through a volatile byte loop
@@ -332,7 +332,7 @@ keep the manager lock.
 
 **Where.**
 
-- [apps/accelerators/gpu.c](../apps/accelerators/gpu.c) `request` suspends the
+- apps/accelerators/gpu.c `request` suspends the
   client forever and keeps every lease on any result other than OK. This
   includes BUSY and DENIED, which `execute` in
   [drivers/gpu/pvr_gpu_service.c](../drivers/gpu/pvr_gpu_service.c) returns

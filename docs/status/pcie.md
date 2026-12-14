@@ -15,7 +15,7 @@ No endpoint or NVMe device is available.
 | Capability | Status | Key figure | Evidence or design |
 | --- | --- | --- | --- |
 | Root-port preparation, COMB1 PHY, BAR and iATU setup | host-tested | none | [pcie.md](../pcie.md) |
-| Endpoint DMA COPY and bounded NVMe reads | host-tested | none | [pcie-nvme.md](../pcie-nvme.md) |
+| Endpoint DMA COPY and bounded NVMe reads | host-tested | none | [pcie.md](../pcie.md) |
 | Physical link, endpoint power, interrupts, recovery | open | none; no endpoint is available | open work 1 |
 
 ## Open work
@@ -26,7 +26,7 @@ No endpoint or NVMe device is available.
 
 ## Evidence
 
-Component documents: [PCIe](../pcie.md), [NVMe](../pcie-nvme.md) and [the PCIe application](../pcie-application.md).
+Component document: [PCIe](../pcie.md). The three standalone PCIe images were deleted on 2026-12-13; an OS PCIe owner with NVMe as a client is the path once an endpoint exists.
 
 Board results are records in `docs/evidence/pcie.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-pcie-20261101.md).
 

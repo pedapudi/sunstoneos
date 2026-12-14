@@ -195,7 +195,7 @@ PDS generators and private dependencies. Compilation runs on the host; FreeRTOS
 executes the native producer/service and USC executes the selected GPU code.
 No runtime compiler or filesystem is required. Existing MIT notices remain intact.
 
-The host [compiler tool](../apps/gpu-program/compile.py) adds metadata export to a
+The host [compiler tool](../tools/gpu-program-compile.py) adds metadata export to a
 private copy of the pinned `pco_clc` source. Compilation passes are unchanged.
 It exports the final `pco_data` and lowered NIR input-register use, rejects
 unsupported requirements and records the
@@ -204,10 +204,10 @@ outputs and instrumented source stay outside the repository. Use explicit cache
 paths for Mesa source/build, Ninja and the output directory:
 
 ```sh
-python3 apps/gpu-program/compile.py compile \
+python3 tools/gpu-program-compile.py compile \
   --profile 2 --source shaders/pvr_vector_add_dispatch.cl --mesa "$MESA_SOURCE" \
   --build "$MESA_BUILD" --ninja "$NINJA" --output "$PROGRAM_BUILD"
-python3 apps/gpu-program/compile.py package \
+python3 tools/gpu-program-compile.py package \
   --program "$PROGRAM_BUILD/program.bin" \
   --manifest "$PROGRAM_BUILD/manifest.json" --input "$INPUT" \
   --output-bytes 132 --input-header-bytes 4 --input-element-bytes 8 \
@@ -222,7 +222,7 @@ the runtime contains no program-name or executable-hash allowlist.
 A trusted review record uses schema `sunstone-gpu-trusted-program-v1`,
 `source_reviewed: true`, and `package_sha256`, `source_sha256` and
 `compiler_sha256`. Review must cover program behavior and the declared data layout.
-The [session helper](../apps/gpu-program/prepare.py) combines that record, the
+The session helper combines that record, the
 592-byte GPU base session and the package into an 8,944-byte GPU envelope.
 The envelope contains its own lengths and package digest. The canonical GPU
 admission record must reference the review through `gpu_program: {path, sha256}`.
@@ -252,7 +252,7 @@ stream and the 96-byte firmware command are encoded by functions in
 `drivers/gpu/pvr_compute_job.c` that both the package path and the mimus
 session call; the package bytes are unchanged and still equal Mesa's.
 
-The [observer](../apps/gpu-program/observe.py) reads an already-running selected
+The observer reads an already-running selected
 USB instance and epoch. It returns copied output to a new file. It never launches
 or resets a board. Physical launch requires the existing independent GPU memory,
 entry, recovery and ownership evidence; the host helpers do not establish it.
@@ -355,7 +355,7 @@ retained failure, three means completed shutdown and four means refusal.
 Only status one includes words. CLOSE waits for the reviewed provider shutdown
 before status three; it retains the USB session and copied host results.
 
-The host [runtime consumer](../apps/gpu-program/runtime.py) accepts an exchange
+The host runtime consumer accepts an exchange
 callback or an already validated, locked device handle from the existing board
 coordinator. It reads sequence one, uploads caller-supplied data, reads sequence
 two and requests CLOSE. Its deadline includes writes and reads. It does not
@@ -486,7 +486,7 @@ The stopped instance refuses further transport operations. A completed output
 or lifecycle receipt arriving late is retained before the deadline error.
 
 The shared lifecycle and durability paths have producer-backed depth-mode
-coverage described in [the render evidence](gpu-render.md#copy-frames-across-explicit-disposal-and-reopening).
+coverage described in [the render evidence](history/gpu-render-20261213.md#copy-frames-across-explicit-disposal-and-reopening).
 The compute client passed one healthy seventeen-exchange lifecycle and four
 tail-page refusal cases using native image SHA-256
 `06315568dcea521e3cbae72388cf4d0300d408401814b2d2eabde62d7974fa41`.

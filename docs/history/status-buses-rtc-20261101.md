@@ -67,8 +67,8 @@ remain open. Evidence is in `adc-application-20261018/`,
 LRADC is electrically blocked: V1.2 R23 pulls toward nominal 1.8 V AVCC while
 the converter range is 0–1.35 V. Fitted population, idle-overrange authority and
 key ladder remain unresolved. `lradc-20261020/root-integration.json` is modeled.
-See [PWM](../pwm.md), [ADC](../adc-application.md) and
-[LRADC sources](../../apps/adc/lradc-sources.json).
+See [PWM](../pwm.md), ADC and
+[LRADC sources](../../drivers/adc/lradc-sources.json).
 
 ## SPI
 
@@ -99,8 +99,8 @@ absolute time, calibration and wake remain unqualified. Calendar retention
 across applicable power modes remains unqualified. Returning RTC
 images need current watchdog/breadcrumb/runner integration. SNTP is not composed
 with RTC. Autonomous cold-boot expiry and broader reset recovery remain separate
-unqualified requirements. See [RTC](../rtc-application.md),
-[alarm qualification](../../apps/rtc/qualification.md) and [watchdog](../watchdog.md).
+unqualified requirements. See RTC,
+[alarm qualification](../rtc-alarm-ownership.md) and [watchdog](../watchdog.md).
 
 ## Remaining functions
 

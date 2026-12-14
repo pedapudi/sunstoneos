@@ -29,7 +29,7 @@ multiply-accumulate (MAC) against 1.75, and 7,624 code bytes against 4,000.
 | Job adapter | `sunstoneos/apps/mimus/gpu_linear.c`, `gpu_linear_job.h` in mimus | Tensor admission, job bounds, arguments, cache extents and tag checks |
 | Read-out entry | [pvr_compute_mimus_readout.h](https://github.com/pedapudi/mimus/blob/port/sunstoneos-split/sunstoneos/include/pvr_compute_mimus_readout.h) | Portable C read-out of int32 and int64 sums, plain and residual |
 | Shared encoders | [pvr_compute_job.c](../drivers/gpu/pvr_compute_job.c) | Profile-three PDS data and program, fence program, CDM stream and firmware command, shared with compiled packages |
-| Compiler form | [compile.py](../apps/gpu-program/compile.py) `--session` | Profile three without a package |
+| Compiler form | [compile.py](../tools/gpu-program-compile.py) `--session` | Profile three without a package |
 
 ## Exact sums from 32-bit arithmetic
 
@@ -216,7 +216,7 @@ same lifetime's prerequisites. The caller validates these two shapes;
 complete GPU recognition, its read-only output mapping, other model shapes
 and physical fault recovery remain unqualified.
 
-The CPU-only [cache-permission probe](../apps/gpu-cache-permission/README.md)
+The CPU-only cache-permission probe
 also passed on 2026-10-28. It ran the unchanged EL1 cache helper over a read-only
 4 MiB diagnostic mapping and preserved initialized bytes before normal ROM
 return. The mapping has production permissions at a relocated address. This

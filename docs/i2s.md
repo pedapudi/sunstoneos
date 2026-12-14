@@ -13,7 +13,7 @@ support has three layers:
   final period. The [DMA service](dma-service.md) runs it in one serialized
   worker.
 - The [platform binding](i2s-platform.md) leases the I2S0 clocks, reset and pins,
-  and the [native application](i2s-application.md) connects the service to DMA0
+  and the [native application](history/i2s-application-20261213.md) connects the service to DMA0
   startup, linker-owned memory and USB observation.
 
 Status: implemented and software-tested in host models and two-core emulator
@@ -159,7 +159,7 @@ cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 
 The two-core service compositions and the native application evidence are
 described in [i2s-stream.md](i2s-stream.md) and
-[i2s-application.md](i2s-application.md).
+[i2s-application.md](history/i2s-application-20261213.md).
 
 ## Pinned source provenance
 
