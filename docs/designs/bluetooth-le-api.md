@@ -208,10 +208,10 @@ Data Length command records command status. The later Data Length Change
 event reports the effective packet lengths and times. The result can
 therefore show an accepted request with the previous effective values.
 
-The measured `bluetooth-check` session supports a 64 KiB stream in each
+The measured `bluetooth-check` run supports a 64 KiB stream in each
 direction. BlueZ sends notifications and the board sends Write Commands.
 The bursts use 244-byte ATT values and a final 144-byte value. Each side
-verifies the other side's data using the session seed and sequence numbers.
+verifies the other side's data using the run's seed and sequence numbers.
 
 The host fixture's `--stream --hold-interval-ms` mode requires the specified
 interval with zero peripheral latency, 2M PHY and 251 link-layer octets in
@@ -233,7 +233,7 @@ without changing adapter-wide settings. [BlueZ GATT API](https://bluez.readthedo
 
 ### Concurrent link fixture
 
-See the [Bluetooth board checks](../bluetooth-check.md) for session inputs.
+See the [Bluetooth board checks](../bluetooth-check.md) for the run's inputs.
 
 The concurrent LE case of `bluetooth-check` connects to a native GATT peripheral
 and an emulated BlueZ peripheral. The native `bluetooth-check` peer publishes
@@ -329,7 +329,12 @@ changes for the same bond. The application writes each record with
 `ss_ble_bond_save(fs, path, record)` in its own task. Save appends a
 versioned record and synchronizes the file. The radio owner has no file
 descriptor and issues no storage requests. The bond file contains key
-material and belongs in application-controlled storage.
+material and belongs in application-controlled storage. On the OS's volume,
+which the storage service owns, the application encodes the record with
+`ss_ble_bond_encode` and writes it through the file calls
+(`include/sunstone_storage.h`); it restores with `ss_ble_bond_decode`,
+`ss_ble_bonds_clear` and `ss_ble_bond_import`, as
+`apps/bluetooth-check/bond_store.c` does.
 
 `ss_ble_bond_load(fs, path)` replaces the runtime table while the application
 has no active links, initiations or advertisements. The loader applies the

@@ -212,18 +212,13 @@ elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-check")
     SOURCES "${bluetooth_check_dir}/main.c" "${bluetooth_check_dir}/le.c" "${bluetooth_check_dir}/peripheral.c"
             "${bluetooth_check_dir}/hid.c" "${bluetooth_check_dir}/le_links.c"
             "${bluetooth_check_dir}/classic.c" "${bluetooth_check_dir}/classic_audio.c"
-            "${bluetooth_check_dir}/classic_hfp.c" "${bluetooth_check_dir}/bond_disk.c"
-            "${bluetooth_check_dir}/bond_card.c"
-            "${SUNSTONE_SOURCE_ROOT}/drivers/storage/fat32_rw.c"
-            "${SUNSTONE_SOURCE_ROOT}/drivers/storage/sunstone_fs.c")
+            "${bluetooth_check_dir}/classic_hfp.c" "${bluetooth_check_dir}/bond_store.c")
   target_compile_definitions(bluetooth-check PRIVATE SUNSTONE_A733_BLUETOOTH_MEASURE=1)
   add_sunstone_image(sunstone-a733-os-bluetooth-check LIFETIME ${os_lifetime} APPLICATION bluetooth-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "ssh-shell")
-  # The SSH server's board stages (docs/designs/ssh.md 11): the radio station's serve stage keeps the Wi-Fi network up
-  # while the SSH service serves; built like radio-scan, with the SSH service and the storage service linked, so it serves
-  # the card's files too (stage 5). A session that grants card writes gives the card's write bounds as its first input,
-  # which the runner admits with the coordinator's approval record (tools/storage_bounds.py); without the grant the
-  # card's files are read-only.
+  # The SSH server's board stages (docs/designs/ssh.md 11): the Wi-Fi station keeps the network up while the SSH
+  # service serves; built like radio-scan, with the SSH service and the storage service linked, so it serves the
+  # volume's files too (stage 5), writable where the storage service mounts them writable.
   if(NOT TARGET sunstone-a733-os-ssh)
     message(FATAL_ERROR "ssh-shell needs Monocypher (tools/fetch-sources.py monocypher)")
   endif()

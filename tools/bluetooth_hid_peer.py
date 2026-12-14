@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BlueZ keyboard, mouse and pairing peer for a SunstoneOS board session.
+"""BlueZ keyboard, mouse and pairing peer for a SunstoneOS board run (apps/bluetooth-check, case le-hid).
 
 Run with system Python. The 48-byte input contains three random UUIDs in ATT
 byte order: the advertised HID fixture service, its writable rendezvous
@@ -547,8 +547,8 @@ class Peer:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
-    parser.add_argument('--input', type=Path, required=True, help='path for the session input')
-    parser.add_argument('--restore-input', type=Path, help='second boot input for the SD bond check')
+    parser.add_argument('--input', type=Path, required=True, help='path for the run input, which the board reads as /input/peer')
+    parser.add_argument('--restore-input', type=Path, help='second boot\'s /input/peer for the check that keeps the bond on the volume')
     parser.add_argument('--record', type=Path, required=True, help='path for the result')
     parser.add_argument('--seconds', type=int, default=1800, help='maximum duration including queue wait')
     args = parser.parse_args(argv)
