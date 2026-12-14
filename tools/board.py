@@ -3342,8 +3342,7 @@ def run_options(parser, submit=False):
                         '(docs/designs/card-boot.md, stage 2).')
     parser.add_argument('--usb0-run', action='append', metavar='COMMAND',
                         help='With --boot-once-slot, once the OS USB0 device appears, run COMMAND (repeatable) over USB0, then a '
-                        'request the OS must refuse and the first command again, and record their output (tools/usb0_console.py). '
-                        'The slot\'s session must grant usb-device.')
+                        'request the OS must refuse and the first command again, and record their output (tools/usb0_console.py).')
     parser.add_argument('--no-preflight', metavar='REASON',
                         help='Queue or check an image whose host pre-flight cannot run; REASON is recorded in the entry and the result.')
     parser.add_argument('--descriptor', type=Path, help='Hash-bound image metadata; defaults to IMAGE.board.json.')
