@@ -33,7 +33,7 @@ int main(void)
          * holds; a file's nonzero record words are kept. */
         assert(os_radio_profile_runtime(&out,&raw,now));
         assert(out.version==BOARD_RADIO_PROFILE_SCAN_VERSION&&out.network_reserved[0]==stage);
-        assert(out.platform.owner==OS_RADIO_PLATFORM_OWNER&&out.session_owner==OS_RADIO_SESSION_OWNER);
+        assert(out.platform.owner==OS_RADIO_PLATFORM_OWNER&&out.station_owner==OS_RADIO_STATION_OWNER);
         assert(out.platform.owner!=A733_BOARD_THERMAL_OWNER&&out.platform.owner!=A733_BOARD_AUDIO_OWNER);
         assert(out.platform.handoff==record.generation);
         assert(out.platform.topology.identity==A733_BOARD_TOPOLOGY);

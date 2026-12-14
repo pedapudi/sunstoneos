@@ -150,7 +150,7 @@ int a733_radio_platform_native_dma(struct a733_radio_platform_native *n,
             !a733_mapping_check_pages(aarch64_device_translate,a,a,b,&wb))return 0;
     }
 #ifdef SUNSTONE_A733_OS
-    /* IDMAC stores a 32-bit word address. The session owns this descriptor
+    /* IDMAC stores a 32-bit word address. The platform owns this descriptor
      * table for the life of the radio and never releases it at runtime. */
     uintptr_t descriptors=(uintptr_t)os_owner_memory_below(list,64,OS_MEMORY_DEVICE,UINT64_C(1)<<34);
     if(!descriptors)return 0;

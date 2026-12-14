@@ -33,7 +33,7 @@ enum board_radio_result {BOARD_RADIO_DOWN,BOARD_RADIO_RETAINED,BOARD_RADIO_INVAL
 struct board_radio {
     struct {unsigned scan_only,associate;} config;
     struct {unsigned fail_line,fail_stage,aborting,abort_done;} platform;
-    struct {unsigned fail_line,fail_stage,stop_requested;} session;
+    struct {unsigned fail_line,fail_stage,stop_requested;} station;
     atomic_uint failed;
 };
 /* The progress trail that the return's bound records for an owner that has stopped. */
@@ -48,12 +48,12 @@ static enum board_radio_result board_radio_external_failure(struct board_radio *
 {++abort_passes;if(abort_left&&!--abort_left){r->platform.aborting=0;r->platform.abort_done=1;}return BOARD_RADIO_RETAINED;}
 static unsigned stop_calls,poll_calls,retain_calls,released,stop_accept=1;
 static uint64_t accepted_deadline;
-static enum a733_radio_state session_result=A733_STATION_PENDING;
+static enum a733_radio_state station_result=A733_STATION_PENDING;
 static enum board_radio_result board_radio_stop_result(struct board_radio *r,enum a733_radio_state status)
 {(void)r;return status==A733_STATION_DOWN?BOARD_RADIO_DOWN:BOARD_RADIO_RETAINED;}
 static int a733_radio_stop(void *s,uint64_t d)
 {(void)s;++stop_calls;accepted_deadline=d;return stop_accept;}
-static enum a733_radio_state a733_radio_poll(void *s){(void)s;++poll_calls;return session_result;}
+static enum a733_radio_state a733_radio_poll(void *s){(void)s;++poll_calls;return station_result;}
 static enum a733_radio_state a733_radio_fail(void *s){(void)s;++retain_calls;return A733_STATION_FAILED;}
 /* The networks read from the volume leave memory with the module (apps/os/wifi_card.c). */
 static void os_wifi_card_release(void){++released;}
@@ -69,7 +69,7 @@ static void reset(void)
     shutdown_started=stop_calls=poll_calls=retain_calls=0;
     released=0;
     stop_accept=1;failing=1;deadline=2500000;
-    session_result=A733_STATION_PENDING;clean=abort_passes=abort_left=0;
+    station_result=A733_STATION_PENDING;clean=abort_passes=abort_left=0;
 }
 int main(void)
 {
@@ -87,23 +87,23 @@ int main(void)
     assert(os_radio_quiesce_poll(&r,0)==1&&stop_calls==1&&poll_calls==1);
     assert(accepted_deadline==deadline); /* The remaining supervisor window, not now+3s. */
     assert(os_radio_quiesce_poll(&r,0)==1&&stop_calls==1&&poll_calls==2);
-    session_result=A733_STATION_DOWN;
+    station_result=A733_STATION_DOWN;
     assert(os_radio_quiesce_poll(&r,0)==2&&released==1&&os_radio_quiesce_parked());
     assert(os_quiesce_result(&radio_quiesce)==OS_QUIESCE_DONE&&!fatal&&!retain_calls);
     reset();deadline=0;assert(os_radio_quiesce_poll(&r,0)==1&&!stop_calls&&!poll_calls);
-    reset();session_result=A733_STATION_FAILED;r.platform.fail_line=19;r.platform.fail_stage=7;
+    reset();station_result=A733_STATION_FAILED;r.platform.fail_line=19;r.platform.fail_stage=7;
     assert(os_radio_quiesce_poll(&r,0)==2&&radio_quiesce.value==(19u<<16|7));
     assert(os_quiesce_result(&radio_quiesce)==OS_QUIESCE_FAULT&&!fatal);
     os_quiesce_complete(&radio_quiesce);assert(os_quiesce_result(&radio_quiesce)==OS_QUIESCE_FAULT);
     /* Association: the networks leave memory with the module and the return completes; the CE retires in its own
      * owner's return (apps/os/ce.c), so nothing here waits for it. */
-    reset();r.config.scan_only=1;r.config.associate=1;session_result=A733_STATION_DOWN;
+    reset();r.config.scan_only=1;r.config.associate=1;station_result=A733_STATION_DOWN;
     assert(os_radio_quiesce_poll(&r,0)==2&&released==1);
     assert(os_quiesce_result(&radio_quiesce)==OS_QUIESCE_DONE&&!fatal);
     /* A failed scan station closes before it reports (docs/designs/failure-return-audit.md). Board run
      * 1794712987077481541-5b26ea3e failed in MANAGEMENT and its quiesce kept FAULT until the 3 s bound (0x742). */
     reset();r.config.scan_only=1;r.config.associate=0;atomic_store(&r.failed,1);
-    r.platform.fail_line=0;r.session.fail_line=328;r.session.fail_stage=9;
+    r.platform.fail_line=0;r.station.fail_line=328;r.station.fail_stage=9;
     r.platform.aborting=1;r.platform.abort_done=0;abort_left=2;clean=1;
     assert(os_radio_quiesce_poll(&r,0)==1&&abort_passes==1&&!stop_calls); /* the shutdown continues on this task */
     assert(os_radio_quiesce_poll(&r,0)==1&&abort_passes==2&&r.platform.abort_done&&!released);
@@ -112,12 +112,12 @@ int main(void)
     /* Association: the closed station completes and releases the networks. */
     reset();r.config.associate=1;r.platform.aborting=0;r.platform.abort_done=1;clean=1;
     assert(os_radio_quiesce_poll(&r,0)==2&&released==1&&os_quiesce_result(&radio_quiesce)==OS_QUIESCE_DONE);
-    /* A shutdown step that failed to read back keeps FAULT with the session's site. */
+    /* A shutdown step that failed to read back keeps FAULT with the station's site. */
     reset();r.config.associate=0;r.platform.abort_done=1;clean=0;
     assert(os_radio_quiesce_poll(&r,0)==2&&radio_quiesce.value==(328u<<16|0x100u|9u));
     assert(os_quiesce_result(&radio_quiesce)==OS_QUIESCE_FAULT&&!stop_calls&&!fatal);
-    atomic_store(&r.failed,0);r.session.fail_line=0;r.session.fail_stage=0;
-    reset();failing=0;session_result=A733_STATION_FAILED;
+    atomic_store(&r.failed,0);r.station.fail_line=0;r.station.fail_stage=0;
+    reset();failing=0;station_result=A733_STATION_FAILED;
     assert(os_radio_quiesce_poll(&r,0)==2&&os_quiesce_result(&radio_quiesce)==OS_QUIESCE_FAULT&&!fatal);
     /* The return's bound with the owner stopped: the radio's quiesce is still PENDING, so the bound records the trail
      * (code 0x90b). A quiesce that already reported a fault or completed keeps its own result. */
@@ -191,7 +191,7 @@ enum {BOARD_RADIO_SCANNED,BOARD_RADIO_DOWN,BOARD_RADIO_RETAINED,BOARD_RADIO_INVA
 static _Atomic unsigned state,stage_seen;
 static unsigned requested,published,noted;
 struct a733_radio_assoc {unsigned stage,link,status,eapol_rx,eapol_tx;};
-struct board_radio {struct {unsigned associate;} config;struct {unsigned fail_line,fail_stage;} platform,session;
+struct board_radio {struct {unsigned associate;} config;struct {unsigned fail_line,fail_stage;} platform,station;
     struct a733_radio_assoc assoc;unsigned address_started;};
 static uint32_t board_radio_trail(const struct board_radio *r){(void)r;return 0;}
 struct a733_radio_report {struct {unsigned stage;} head;};
@@ -220,7 +220,7 @@ int main(void)
     requested=0;atomic_store(&state,RUNNING);os_radio_scan_step(&a,BOARD_RADIO_RETAINED);
     assert(atomic_load(&state)==FAILED&&fault_value==(17u<<16|0x8000u|1u<<8|1u<<4|5u));
     /* A failure whose shutdown closed the station publishes FAILED and the record, and no fault. */
-    struct board_radio c={.session={.fail_line=328,.fail_stage=9}};
+    struct board_radio c={.station={.fail_line=328,.fail_stage=9}};
     closed=1;fault_value=0;noted=0;unsigned before=published;atomic_store(&state,RUNNING);
     os_radio_scan_step(&c,BOARD_RADIO_RETAINED);
     assert(atomic_load(&state)==FAILED&&!fault_value&&!noted&&published==before+1);
@@ -262,7 +262,7 @@ def owner_loop(out, compiler):
 #define AIC8800_FW_START_CONFIRMED 9u
 #define SUNSTONE_CRUMB_HERE() ((const void *)1)
 enum board_radio_result {BOARD_RADIO_PENDING,BOARD_RADIO_SCANNED,BOARD_RADIO_RETAINED,BOARD_RADIO_INVALID};
-static struct {unsigned platform;struct {struct {unsigned state;} firmware;} session;} radio;
+static struct {unsigned platform;struct {struct {unsigned state;} firmware;} station;} radio;
 static struct {_Atomic unsigned radio_result,watchdog_state;struct {unsigned provider;} typec;void *handles[8];} board;
 static struct {struct {_Atomic unsigned pmic_ready;} shared;} providers;
 static jmp_buf pass_end;
@@ -335,7 +335,7 @@ int main(void)
     bring_up=1;absents=0;
     /* The service runs once the module's firmware has started, and not before. */
     pass(0,0,1,1);assert(!readies&&!absents&&atomic_load(&board.radio_result)==1);
-    radio.session.firmware.state=AIC8800_FW_START_CONFIRMED;
+    radio.station.firmware.state=AIC8800_FW_START_CONFIRMED;
     pass(0,0,1,1);assert(readies==1&&!absents);
     pass(1,0,1,1); /* Pending return submits no ordinary radio work. */
     pass(1,0,2,1); /* Immediate terminal result still polls the Bluetooth controller service, then parks. */

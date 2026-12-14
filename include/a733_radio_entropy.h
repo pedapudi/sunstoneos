@@ -22,7 +22,7 @@ struct a733_radio_entropy_config {
      * The cookie must lie within this immutable platform reservation. */
     const void *provider_state;
     size_t provider_bytes;
-    /* Independent authority for this exact session, source and enable epoch.
+    /* Independent authority for this exact client, source and enable epoch.
      * Require assessed raw entropy and successful source-backed startup tests.
      * CE health programming or conditioned-output counts cannot establish this.
      * Success grants immutable qualification for the retained lifetime. */

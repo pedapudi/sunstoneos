@@ -4,8 +4,9 @@
 Run it on a host on the board's network for one queued stage 7 run; it serves one exchange and writes its measurements
 as JSON. Submit the run with `board.py submit ... --no-wait`, start the peer with --entry set to the entry ID (or the
 result path submit prints), then wait with `board.py watch ID`. The board finds the peer by a UDP broadcast to PORT
-that names its run: ASK followed by the run's session epoch (8 bytes, little-endian), which the runner draws at launch
-and writes to the entry's run/bundle/prepared.json before the board starts. The peer answers only an ask naming its
+that names its run: ASK followed by the boot's epoch (8 bytes, little-endian), which the runner draws at launch and
+stages in the boot contract the OS reads it from (tools/board_images.py prepare; os_boot()->epoch, apps/os/radio.c);
+the peer reads it from the entry's run/bundle/prepared.json (entry_epoch). The peer answers only an ask naming its
 entry's epoch, with ANSWER and the same 8 bytes, so a board never pairs with a peer started for another run (two boards
 run at once, and a peer waits through other workers' runs before its own). The board then connects over TCP. The peer
 then:
@@ -333,7 +334,7 @@ def receive_exact(connection, count):
 
 
 def entry_epoch(entry):
-    """The run's session epoch from the runner's prepared plan, or None before the runner has prepared the launch. entry
+    """The run's boot epoch from the runner's prepared plan, or None before the runner has prepared the launch. entry
     is an entry ID, an entry directory, or a path inside one (such as the result path board.py submit prints)."""
     path = entry if os.sep in entry else os.path.join(QUEUE, 'entries', entry)
     while path and not os.path.isfile(os.path.join(path, 'entry.json')):
@@ -707,7 +708,7 @@ def main():
                         'composition measurement (docs/designs/one-os-image.md)')
     p.add_argument('--idle-seconds', type=float, default=IDLE_S,
                    help="seconds of idle round trips before the uploads (default %(default)s); the board waits for 'G' up "
-                        'to its traffic bound, so a longer idle phase moves the uploads later in the session')
+                        'to its traffic bound, so a longer idle phase moves the uploads later in the run')
     p.add_argument('--up-seconds', type=float, default=UP_S,
                    help='seconds of each upload (default %(default)s, at most 65.535: the go message carries 16-bit ms)')
     a = p.parse_args()

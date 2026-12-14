@@ -303,7 +303,7 @@ void aic8800_transport_card_interrupt(struct aic8800_sdio_transport *);
 int aic8800_transport_event_work(const struct aic8800_sdio_transport *,uint64_t now);
 uint64_t aic8800_transport_event_deadline(const struct aic8800_sdio_transport *,uint64_t now);
 /* Serialized owner query for a drained runtime/data boundary. No authority or
- * deadline extension; permits session attachment to retry transient activity
+ * deadline extension; permits the network's attachment to retry transient activity
  * before consuming supplicant or socket-service private storage. */
 int aic8800_transport_attachment_ready(const struct aic8800_sdio_transport *);
 #endif

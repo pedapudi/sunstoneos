@@ -6,9 +6,9 @@
  * handoff identity, the wiring's identity, the bus fabric and the owner tokens. The file's own copies are not
  * compared with them.
  *
- * Times. The OS runs until it is stopped, so the radio's lifetime, the station's startup deadline and the client's
- * deadline have no end (OS_NO_DEADLINE_US): a station without a network retries (apps/os/board-radio.c recover_poll).
- * The firmware bootstrap keeps its bound from the moment the radio is built: 120 s, the bound the resident radio
+ * Times. The OS runs until it is stopped, so the station's startup deadline and the client's deadline have no end
+ * (OS_NO_DEADLINE_US): a station without a network retries (apps/os/board-radio.c recover_poll).
+ * The firmware bootstrap keeps its bound from the moment the radio is built: 120 s, the bound the radio
  * has run with for the upload at four bits and 25 MHz. It is a configured bound, not a board measurement; a module
  * that misses it fails the radio, not the board. */
 #include "os.h"
@@ -16,9 +16,9 @@
 #include <string.h>
 #define OS_RADIO_BOOTSTRAP_US 120000000u
 /* The radio's owner tokens in the clock, rail and pin providers, distinct from the board's (include/a733_board.h) and
- * from each other: the platform's and the firmware session's (the values tools/radio_scan_prepare.py always wrote). */
+ * from each other: the platform's and the station's (the values tools/radio_scan_prepare.py always wrote). */
 #define OS_RADIO_PLATFORM_OWNER UINT64_C(0x5241444f5053)
-#define OS_RADIO_SESSION_OWNER UINT64_C(0x5241444f5353)
+#define OS_RADIO_STATION_OWNER UINT64_C(0x5241444f5353)
 int os_radio_profile_runtime(struct board_radio_profile *out,const struct board_radio_profile *raw,uint64_t now_us)
 {
     /* What the radio code cannot run without: the layout it reads, and a stage and network fields that agree. */
@@ -28,7 +28,7 @@ int os_radio_profile_runtime(struct board_radio_profile *out,const struct board_
     static const uint32_t fabric[3]=A733_BOARD_FABRIC,fabric_hz[3]=A733_BOARD_FABRIC_HZ;
     const struct os_boot *boot=os_boot();
     *out=*raw;out->version=BOARD_RADIO_PROFILE_SCAN_VERSION;
-    out->platform.owner=OS_RADIO_PLATFORM_OWNER;out->session_owner=OS_RADIO_SESSION_OWNER;
+    out->platform.owner=OS_RADIO_PLATFORM_OWNER;out->station_owner=OS_RADIO_STATION_OWNER;
     out->platform.handoff=boot->generation;
     out->platform.topology.identity=A733_BOARD_TOPOLOGY;
     memcpy(out->platform.fabric,fabric,sizeof(fabric));memcpy(out->platform.fabric_hz,fabric_hz,sizeof(fabric_hz));

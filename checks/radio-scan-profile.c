@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #define OFFSETS(X) X(platform) X(radio_identity) X(transport) X(bootstrap) X(wifi) X(firmware_address) X(firmware_bytes) \
-    X(session_owner) X(runtime_lease_us) X(renew_margin_us) X(binding_timeout_us) X(command_timeout_us) X(refill_timeout_us) \
+    X(station_owner) X(unused) X(binding_timeout_us) X(command_timeout_us) X(refill_timeout_us) \
     X(association_timeout_us) X(security_timeout_us) X(platform_authority) X(platform_evidence) X(network_reserved) \
     X(tx_timeout_us) X(queue_timeout_ticks) X(client_timeout_ticks) X(network_dhcp) X(address_timeout_ticks) X(lease_cap_ticks)
 int main(int argc,char **argv)
@@ -91,10 +91,10 @@ int main(int argc,char **argv)
     /* Power save off, the board profile's choice for real-time use: ps_on 0, dpsm 0 (docs/radio-wifi.md). */
     assert(f.wifi.power_save==AIC8800_WIFI_POWER_OFF&&!f.wifi.he&&!f.wifi.reserved[0]&&!f.wifi.reserved[1]); /* VHT: docs/radio-wifi.md */
     struct aic8800_runtime_config runtime_config={.binding_timeout=f.binding_timeout_us};
-    assert(!aic8800_runtime_init(&runtime,&runtime_config)); /* The platform-id reader is the session's to supply. */
+    assert(!aic8800_runtime_init(&runtime,&runtime_config)); /* The platform-id reader is the radio's to supply. */
     runtime_config.read_platform_id=(int (*)(void *,uint8_t *))(uintptr_t)1;
     assert(aic8800_runtime_init(&runtime,&runtime_config));
-    assert(f.runtime_lease_us>f.renew_margin_us&&f.session_owner&&f.association_timeout_us);
+    assert(!f.unused[0]&&!f.unused[1]&&f.station_owner&&f.association_timeout_us);
     printf("PASS radio scan profile: native layout, startup form, firmware, Wi-Fi and runtime initializations, pins and rails\n");
     return 0;
 }

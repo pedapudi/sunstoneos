@@ -85,12 +85,12 @@ int os_radio_quiesce_poll(struct board_radio *r,int result)
         uint64_t deadline=os_stop_deadline_us();
         if(!deadline)return 1;
         if(r->config.scan_only&&atomic_load_explicit(&r->failed,memory_order_acquire)){
-            /* A failed station has no session to stop. Its failure shutdown continues on this task; once it has
+            /* A failed station has nothing left to stop. Its failure shutdown continues on this task; once it has
              * read back every step the fault is in the record and the return completes, otherwise it stays FAULT. */
             if(r->platform.aborting&&!r->platform.abort_done){(void)board_radio_external_failure(r);return 1;}
             if(!os_radio_failure_closed(r)){
                 radio_quiesce_refuse(r->platform.fail_line?r->platform.fail_line<<16|(r->platform.fail_stage&0xffffu):
-                    r->session.fail_line<<16|0x100u|(r->session.fail_stage&0xfeffu));
+                    r->station.fail_line<<16|0x100u|(r->station.fail_stage&0xfeffu));
                 (void)radio_terminal_result(r,A733_STATION_FAILED);return 2;
             }
             /* The module is off: the networks read from the volume leave memory with it. */
@@ -98,15 +98,15 @@ int os_radio_quiesce_poll(struct board_radio *r,int result)
         }
         /* Bluetooth's UART1 closes before the module loses power; a retained port leaves its own fault record. */
         if(os_bluetooth_closed&&!os_bluetooth_closed())return 1;
-        if(!a733_radio_stop(&r->session,deadline)){
+        if(!a733_radio_stop(&r->station,deadline)){
             radio_quiesce_refuse(0x904u);(void)radio_terminal_result(r,A733_STATION_FAILED);return 2;
         }
         shutdown_started=1;
     }
-    enum a733_radio_state stopped=a733_radio_poll(&r->session);
+    enum a733_radio_state stopped=a733_radio_poll(&r->station);
     if(stopped==A733_STATION_FAILED||stopped==A733_STATION_INVALID){
         radio_quiesce_refuse(r->platform.fail_line?r->platform.fail_line<<16|(r->platform.fail_stage&0xffffu):
-            r->session.fail_line<<16|0x100u|(r->session.fail_stage&0xfeffu));
+            r->station.fail_line<<16|0x100u|(r->station.fail_stage&0xfeffu));
         (void)radio_terminal_result(r,stopped);return 2;
     }
     if(stopped==A733_STATION_DOWN){
@@ -137,7 +137,7 @@ int os_radio_client_blocked_until(uint64_t until)
 #endif
 /* The CPU0 supervisor samples the upload (board_radio_watch); outside the owner and quiesce code the checks extract. */
 void os_radio_watch(void){board_radio_watch(os_board_radio(),a733_smp_counter()/24u);}
-/* Capture the radio platform, session and recovery state in the RTC first-failure
+/* Capture the radio platform, station and recovery state in the RTC first-failure
  * record before a733_clock_retain() marks the shared clock registry failed. */
 void a733_radio_platform_retained_note(const struct a733_radio_platform *p,unsigned line,const void *here)
 {
@@ -147,16 +147,16 @@ void a733_radio_platform_retained_note(const struct a733_radio_platform *p,unsig
     const uint32_t aux=(p->stage&0x3fu)|((uint32_t)(r->recover&0xfu)<<6)|
         ((uint32_t)(r->stage&0x7u)<<10)|(p->stop_requested?1u<<13:0u)|
         (p->deadline&&p->last_now>=p->deadline?1u<<14:0u);
-    const uint32_t low=r->session.fail_line?
-        ((r->session.fail_line&0xfffu)|((uint32_t)(r->session.fail_stage&0xfu)<<12)):
+    const uint32_t low=r->station.fail_line?
+        ((r->station.fail_line&0xfffu)|((uint32_t)(r->station.fail_stage&0xfu)<<12)):
         (((uint32_t)p->host.state&0xfu)|
          (((uint32_t)p->host.prepare_fail&0xfu)<<4)|
          (((uint32_t)p->host.result.error&0xfu)<<8)|
          (0xfu<<12));
     const uint32_t value=low|
-        (((uint32_t)r->session.transport.error&0xfu)<<16)|
-        (((uint32_t)r->session.wifi.error&0x7u)<<20)|
-        (((uint32_t)r->session.wifi.link&0x7u)<<23)|
+        (((uint32_t)r->station.transport.error&0xfu)<<16)|
+        (((uint32_t)r->station.wifi.error&0x7u)<<20)|
+        (((uint32_t)r->station.wifi.link&0x7u)<<23)|
         ((uint32_t)(p->abort_flags&0x1fu)<<26)|
         (atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)?1u<<31:0u);
     /* In fault order: on 3-3 this note, a knock-on of the SD fault, took the first record from it. */

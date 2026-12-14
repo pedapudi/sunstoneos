@@ -266,7 +266,7 @@ static void radio_owner(void *unused)
     unsigned opened=0;
     for(;;){
         if(!opened){
-            if(radio.session.firmware.state==AIC8800_FW_START_CONFIRMED){os_service_ready(OS_SERVICE_RADIO);opened=1;}
+            if(radio.station.firmware.state==AIC8800_FW_START_CONFIRMED){os_service_ready(OS_SERVICE_RADIO);opened=1;}
             else if(atomic_load_explicit(&board.radio_result,memory_order_acquire)==3){os_service_absent(OS_SERVICE_RADIO);opened=1;}
         }
         int parked=os_radio_quiesce_parked();
