@@ -27,7 +27,7 @@ struct os_perf_report {
     uint32_t answer, number, accepted, completed;
     uint32_t state, command, result, reason;
     uint32_t failed_block, boot_mode, mode, bin;
-    uint32_t changes_left, owned, read_ok, stopped;
+    uint32_t reserved0, owned, read_ok, stopped;
     struct os_perf_block block[5];
     uint32_t blocks, mode_requested, elapsed_us, reserved;
 };

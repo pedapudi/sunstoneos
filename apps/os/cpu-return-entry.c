@@ -42,9 +42,8 @@ int os_cpu_return_entry_guard(const struct a733_cpu_clock *c,
     if(c->rail_uv[0]!=800000||c->rail_uv[1]!=800000)
         return REFUSE((c->rail_uv[0]/10000u&0x3ff)<<10|(c->rail_uv[1]/10000u&0x3ff));
     if(c->config.grant.clusters!=3||c->config.grant.max_mhz[0]!=1794||
-       c->config.grant.max_mhz[1]!=2002||c->config.grant.changes<4||c->changes!=c->config.grant.changes)
-        return REFUSE(c->changes);
-    if(p->cpu_critical_millicelsius!=70000)return REFUSE(0);
+       c->config.grant.max_mhz[1]!=2002)
+        return REFUSE(c->config.grant.clusters);
     /* Missing first samples are pending. A bad/stale/non-NORMAL set refuses
      * admission; the ordinary terminal failure policy retains the board. */
     if(a733_thermal_policy_seen(p)!=31)return 0;

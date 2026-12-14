@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* Exercise the real sensor → policy → CPU/PMIC owner path during a bounded load. */
+/* Exercise the real sensor → policy → CPU/PMIC owner path during a bounded load. The trips are the policy's own
+ * (the session's, normally the vendor's 90 C passive and 110 C critical): the heat runs until the policy reports a
+ * CPU passive crossing or until the session's finish time leaves only the cooling and join budget (a soak). */
 #include "FreeRTOS.h"
 #include "task.h"
 #include "sunstone_app.h"
@@ -96,16 +98,9 @@ static int at_point(const struct observed_point *p, int middle)
                     p->little_mhz==1794 && p->big_mhz==2002 && p->dsu_mhz==1274 &&
                         p->little_mv==1000 && p->big_mv==1050;
 }
-static int cleared(const struct trial_sample *s, unsigned cpus)
-{
-    return (!(cpus & 1u) || s->temperature[0] < CPU_CLEAR_MC) &&
-           (!(cpus & 8u) || s->temperature[3] < CPU_CLEAR_MC);
-}
-static unsigned hot(const struct trial_sample *s)
-{
-    return s->passive & ((s->temperature[0] >= CPU_PASSIVE_MC ? 1u : 0u) |
-                         (s->temperature[3] >= CPU_PASSIVE_MC ? 8u : 0u));
-}
+/* The CPU channels (CPUB 0, CPUL 3) at or past the policy's passive trip, and those clear of its hysteresis. */
+static unsigned hot(const struct trial_sample *s) { return s->passive & 9u; }
+static int cleared(const struct trial_sample *s, unsigned cpus) { return !(s->passive & cpus); }
 static void remember(enum thermal_step step)
 {
     trial.steps[step] = trial.last;
@@ -119,7 +114,7 @@ static void set_heat(enum heat_state state)
 
 void thermal_perf_main(const struct ss_grant *g)
 {
-    /* 5 s cool baseline, 8 s heating, 20 s cooling, then 2 s to join and report. */
+    /* 5 s cool baseline, heat until the finish time leaves COOL_US + JOIN_US, then cooling, join and report. */
     uint64_t now = ss_counter_ticks()/24, cutoff = now + 5000000;
     enum thermal_step stage = TOP_BEFORE;
     unsigned crossed = 0;
@@ -132,7 +127,8 @@ void thermal_perf_main(const struct ss_grant *g)
             trial.status = NO_BUDGET; break;
         }
         if (now >= cutoff) {
-            trial.status = stage == TOP_BEFORE ? START_TIMEOUT : stage <= MIDDLE ? HEAT_TIMEOUT : COOL_TIMEOUT;
+            trial.status = stage == TOP_BEFORE ? START_TIMEOUT : stage == PASSIVE ? SOAKED :
+                           stage == MIDDLE ? HEAT_TIMEOUT : COOL_TIMEOUT;
             break;
         }
         if (atomic_load_explicit(&errors, memory_order_acquire)) { trial.status = WORK_ERROR; break; }
@@ -142,7 +138,8 @@ void thermal_perf_main(const struct ss_grant *g)
             cleared(s,9) && at_point(&s->point,0)) {
             /* The report needs a fresh row before the declared window. */
             ss_activity_begin();
-            remember(stage++); cutoff = now + 8000000; set_heat(HEAT);
+            if (g->finish_by_us - now <= COOL_US + JOIN_US) { trial.status = NO_BUDGET; break; }
+            remember(stage++); cutoff = g->finish_by_us - COOL_US - JOIN_US; set_heat(HEAT);
         } else if (stage == PASSIVE && s->level == 1 && hot(s)) {
             crossed = s->passive & 9u;
             remember(stage++);
@@ -150,7 +147,7 @@ void thermal_perf_main(const struct ss_grant *g)
         if (stage == MIDDLE) {
             crossed |= s->passive & 9u;
             if (s->level == 1 && (s->passive & 9u) && at_point(&s->point,1)) {
-                remember(stage++); set_heat(STOP); cutoff = now + 20000000;
+                remember(stage++); set_heat(STOP); cutoff = now + COOL_US;
             }
         }
         if (stage == CLEARED && !s->level && !s->passive && cleared(s,crossed) &&
@@ -170,9 +167,10 @@ void thermal_perf_main(const struct ss_grant *g)
     /* The join publishes only completed workers' counts, including on a timed-out return. */
     for (unsigned i = 0; i < HEAT_WORKERS; ++i) {
         if (trial.joined & SS_CORE(cores[i])) trial.iterations[i] = completed_iterations[i];
-        if (!trial.status && !trial.iterations[i]) trial.status = WORK_ERROR;
+        if ((!trial.status || trial.status == SOAKED) && !trial.iterations[i]) trial.status = WORK_ERROR;
     }
-    if (!trial.status && atomic_load_explicit(&errors, memory_order_acquire)) trial.status = WORK_ERROR;
-    ss_activity_end(!trial.status);
+    if ((!trial.status || trial.status == SOAKED) && atomic_load_explicit(&errors, memory_order_acquire))
+        trial.status = WORK_ERROR;
+    ss_activity_end(!trial.status || trial.status == SOAKED);
     ss_finish(&trial,sizeof(trial));
 }

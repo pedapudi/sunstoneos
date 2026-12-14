@@ -25,7 +25,7 @@ void __wrap_ss_activity_begin(void)
 void __wrap_ss_thermal_status(struct ss_thermal_status *t)
 {
     ++step;
-    int passive = step >= 5 && step < 18;
+    int passive = strcmp(scenario,"soak") && step >= 5 && step < 18;
     *t=(struct ss_thermal_status){.seen=31, .sequence=step, .level=(unsigned)passive,
         .cause=(unsigned)passive, .passive=(unsigned)passive, .now_us=ss_counter_ticks()/24,
         .millicelsius={passive ? 44500 : 40800, 39200, 38000, 40000, 39500}};
@@ -37,7 +37,7 @@ void __wrap_ss_thermal_status(struct ss_thermal_status *t)
 
 int __wrap_ss_clock_info(char *line, size_t bytes)
 {
-    int middle = step >= 12 && step < 23;
+    int middle = strcmp(scenario,"soak") && step >= 12 && step < 23;
     return snprintf(line,bytes,
         "CLOCK cpu_l_mhz=%u cpu_b_mhz=%u cpu_l_mv=%u cpu_b_mv=%u transitions=%u dsu_mhz=%u sid=0\n",
         middle ? 1196 : 1794, middle ? 1404 : 2002, middle ? 800 : 1000,

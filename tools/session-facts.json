@@ -106,11 +106,10 @@
      1000
     ],
     "reserved": "0000",
-    "cpu_critical_millicelsius": 70000
+    "cpu_critical_millicelsius": 0
    },
    "cpu_grant": {
-    "owner": 109,
-    "changes": 4
+    "owner": 109
    }
   },
   "npu": {
@@ -212,11 +211,10 @@
      1000
     ],
     "reserved": "0000",
-    "cpu_critical_millicelsius": 70000
+    "cpu_critical_millicelsius": 0
    },
    "cpu_grant": {
-    "owner": 109,
-    "changes": 4
+    "owner": 109
    },
    "npu": {
     "owner": 8504805823118237562,

@@ -71,13 +71,11 @@ The service therefore changes the NPU only after its session has ended and the l
 | PMIC completion still pending at its deadline, or uncertain reap/release | 3 | The outstanding request and rail token; the CPU owner publishes failure and terminates the board session |
 
 **Thermal.** A switch needs NORMAL. The CPU clock driver controls the [thermal operating points](../cpu-clock.md#the-thermal-policy-selects-operating-points).
-Each restore spends one change. Admission allows for restores of the two
-clusters and DSU, plus the intermediate CPU-B step a low saved CPU-L rate
-can require. A thermal transition or an independently started CPU transition invalidates the cached readback. During a switch it also cancels the remaining plan. An already-started owner action finishes under its original bound; no later planned write starts, even if NORMAL returns first. A fresh stable readback is required before another switch. Readback snapshots drain any outstanding request before releasing its rail; unproven completion terminates the session.
+A thermal transition or an independently started CPU transition invalidates the cached readback. During a switch it also cancels the remaining plan. An already-started owner action finishes under its original bound; no later planned write starts, even if NORMAL returns first. A fresh stable readback is required before another switch. Readback snapshots drain any outstanding request before releasing its rail; unproven completion terminates the session.
 
 **Boot.** The image's boot mode is the image manifest's boot field (`perf_boot_mode`, default `high`). The NPU starts at that mode's rate. Once the CPU sensors have a reading, the CPU owner reads every block back and then switches the CPU domains to the boot mode through the user path. This replaces the one-request-per-cluster start of an image without the service. The recognizer waits for it as it waits for those requests (`os_cpu_clock_ready`).
 
-**Grant.** Each CPU domain change spends one change of the session's CPU grant (at most 64); a domain already at its target is not requested. A mode-service image needs a grant that names both clusters at the bin's high points. From the boot state the boot switch spends three changes, and each later full switch spends three, so a session allows 19 full switches with two changes kept for restores. The report carries the changes left.
+**Grant.** A mode-service image needs a grant that names both clusters at the bin's high points; a domain already at its target is not requested. The grant admits operating points, not a number of changes: a change costs a PLL relock and a rail ramp, so a session switches as often as it asks. The report word that carried the changes left is zero.
 
 ## OS integration
 

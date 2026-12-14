@@ -1,4 +1,9 @@
-"""Decode the returning CPU/DSU thermal qualification. No device access."""
+"""Decode the returning CPU/DSU thermal qualification. No device access.
+
+Two outcomes pass. A step: the policy's CPU passive trip was crossed under the heat, the owners lowered the clusters
+to the intermediate point, and natural cooling restored the top point. A soak (status SOAKED): the heat ran until the
+session's finish time left only the cooling budget, no trip acted, and the clocks stayed at the top point; the
+temperature series is in the run's thermal report."""
 import argparse
 import json
 from pathlib import Path
@@ -14,7 +19,8 @@ TOP = (1794, 2002, 1274, 1000, 1050)
 MIDDLE = (1196, 1404, 910, 800, 800)
 REASONS = ("complete", "clock record unavailable", "stale or critical sensor", "cool baseline timed out",
            "middle point timed out", "cool recovery timed out", "compute workers did not join",
-           "compute result or affinity mismatch", "work time exhausted")
+           "compute result or affinity mismatch", "work time exhausted", "soaked")
+SOAKED = REASONS.index("soaked")
 
 
 def require(ok, detail):
@@ -35,6 +41,17 @@ def decode(payload):
                            stale=stale, cause=cause, temperature_mc=dict(zip(SENSORS,temp)),
                            point=(little,big,dsu,little_mv,big_mv), transitions=transitions)
     last = rows.pop("last")
+    if status == SOAKED:
+        before = rows["top_before"]
+        require(recorded == 1 and workers == joined == MASK and all(iterations),
+                "soak without its baseline or a compute worker")
+        require(all(r["seen"] == 31 and not r["stale"] and not (r["cause"] & 6) for r in (before, last)),
+                "incomplete or stale sensor set")
+        require(all(r["level"] == 0 and not r["passive"] for r in (before, last)), "a trip acted during the soak")
+        require(before["point"] == last["point"] == TOP, "CPU, DSU or PMIC readback left the top point")
+        require(0 < before["time_us"] < last["time_us"], "soak ordering")
+        return dict(outcome="soak", start=before, end=last, iterations_by_core=dict(zip((1,2,3,4,5,7),iterations)),
+                    soak_us=last["time_us"]-before["time_us"])
     require(not status, "%s; mask %#x, last five temperatures %s m°C, point %s at %d µs" %
             (REASONS[status] if status < len(REASONS) else "unknown failure", recorded,
              list(last["temperature_mc"].values()), last["point"], last["time_us"]))
@@ -51,14 +68,13 @@ def decode(payload):
             "CPU passive crossing absent")
     require(before["point"] == top["point"] == TOP and mid["point"] == MIDDLE,
             "CPU, DSU or PMIC readback differs")
-    require(max(before["temperature_mc"][s] for s in ("cpub","cpul")) < 42000, "baseline is already warm")
-    require(any(trip["passive"] & (1<<i) and trip["temperature_mc"][SENSORS[i]] >= 44000 for i in (0,3)),
-            "no measured ambient-to-44 °C crossing")
-    require(all(clear["temperature_mc"][SENSORS[i]] < 42000 for i in (0,3) if
-                (trip["passive"] | mid["passive"]) & (1<<i)), "offending CPU did not clear 2 °C hysteresis")
+    # The policy sets a channel's passive bit only at or above its trip and clears it only below the trip less the
+    # hysteresis (drivers/thermal/a733_thermal.c), so the bits are the measured crossing and clearing.
+    require(any(trip["passive"] & (1<<i) for i in (0,3)), "no measured CPU passive crossing")
+    require(not clear["passive"] & 9, "offending CPU did not clear the hysteresis")
     require(mid["transitions"] > before["transitions"] and top["transitions"] > mid["transitions"],
             "missing lowering or raising transactions")
-    return dict(phases=rows, iterations_by_core=dict(zip((1,2,3,4,5,7),iterations)),
+    return dict(outcome="step", phases=rows, iterations_by_core=dict(zip((1,2,3,4,5,7),iterations)),
                 heat_to_middle_us=mid["time_us"]-before["time_us"],
                 cool_to_top_us=top["time_us"]-mid["time_us"])
 

@@ -75,7 +75,7 @@ int os_session_valid(const struct os_session *s)
     /* Each service's record is validated only when the session grants it; an absent record grants nothing. */
     uint64_t cpu_owner=0;(void)cpu_owner;
     /* A returning session carries the CPU clock grant for its image's workload,
-     * both clusters, at least four changes and no performance mode. */
+     * both clusters and no performance mode. */
     const int returning=os_lifetime()==A733_LIFETIME_RETURN;
     if(returning&&!(s->granted&OS_GRANT_CPU_CLOCK))return 0;
     if(s->granted&OS_GRANT_AUDIO){
@@ -109,7 +109,7 @@ int os_session_valid(const struct os_session *s)
         struct a733_cpu_clock_config cpu;
         if(!a733_cpu_clock_grant_load(&s->cpu_clock,s->board.epoch,s->board.generation,&cpu)||
            cpu.owner==s->thermal_owner)return 0;
-        if(returning&&(cpu.grant.clusters!=3||cpu.grant.changes<4||s->cpu_clock.perf))return 0;
+        if(returning&&(cpu.grant.clusters!=3||s->cpu_clock.perf))return 0;
         for(unsigned i=0;i<4;++i)if(owners[i]==cpu.owner)return 0;
         cpu_owner=cpu.owner;
         if((s->granted&OS_GRANT_NPU)&&cpu.owner==s->npu.owner)return 0;

@@ -257,14 +257,11 @@ static enum a733_perf_status act(void *v,enum a733_perf_action a,enum a733_perf_
     default:return A733_PERF_REFUSED;
     }
 }
-static enum a733_perf_reason admit(void *v,unsigned blocks,unsigned cpu)
+static enum a733_perf_reason admit(void *v,unsigned blocks)
 {
     if(v!=&perf || perf.failed || perf.cpu_busy)return A733_PERF_NOT_READY;
     if(a733_thermal_policy_level(perf.policy)!=A733_THERMAL_NORMAL || a733_thermal_policy_seen(perf.policy)!=31)
         return A733_PERF_THERMAL;
-    /* Reserve restores for the three domains and a CPU-B bridge when the
-     * saved CPU-L rate cannot admit the fast CPU-B minimum DSU rate. */
-    if(cpu && perf.cpu->changes<cpu+A733_CPU_DOMAINS+1u)return A733_PERF_BUDGET;
     if((blocks&A733_PERF_BIT(A733_PERF_NPU)) && !os_npu_perf_ready())return A733_PERF_NOT_READY;
     if((blocks&A733_PERF_BIT(A733_PERF_GPU)) && !os_gpu_perf_ready())return A733_PERF_NOT_READY;
     return A733_PERF_OK;
@@ -281,7 +278,7 @@ static void publish(void)
     const struct os_perf_report head={OS_PERF_REPORT_MAGIC,1,OS_PERF_REPORT_BYTES,0,0,0,0,0,
         perf.accepted,perf.completed,perf.engine.phase!=0 || perf.phase!=SERVE,r->command,r->result,r->reason,
         r->failed_block,os_perf_boot_mode(),r->mode,perf.engine.entry ? perf.engine.entry->name : 0u,
-        perf.cpu->changes,r->owned,r->read_ok,perf.stopped,{{0}},r->blocks,r->mode_requested,
+        0,r->owned,r->read_ok,perf.stopped,{{0}},r->blocks,r->mode_requested,
         (uint32_t)(r->finished_us>r->started_us ? r->finished_us-r->started_us : 0),0};
     uint32_t words[OS_PERF_REPORT_BYTES/4];
     memcpy(words,&head,sizeof(words));
@@ -340,7 +337,7 @@ int os_perf_step(struct a733_cpu_clock *cpu,const struct a733_thermal_policy *po
     if(perf.engine.phase==0) {
         if(perf.phase==BOOT_WAIT) {
             if(!now(&perf,&t))return 1;
-            if(admit(&perf,A733_PERF_CPU,0)==A733_PERF_OK){perf.phase=BOOT_READ;(void)a733_perf_request(&perf.engine,A733_PERF_COMMAND_READ,0,0);}
+            if(admit(&perf,A733_PERF_CPU)==A733_PERF_OK){perf.phase=BOOT_READ;(void)a733_perf_request(&perf.engine,A733_PERF_COMMAND_READ,0,0);}
             else if(t>=perf.boot_until){perf.phase=SERVE;publish();return 1;}
             else return 0;
         } else if(perf.phase==BOOT_READ) {

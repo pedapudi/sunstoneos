@@ -285,7 +285,7 @@ for name,fail_step,mutation in cases:
    rl=thermal_layout['readings'];u.mem_map(rows_address,0x9000)
    put(rl['address']+rl['members']['rows'],rows_address,8);put(rl['address']+rl['members']['capacity'],602)
    policy=field(im.address('thermal','apps/os/thermal.c'),'os_thermal_service','policy')
-   sf(policy,'a733_thermal_policy','seen',31,1);sf(policy,'a733_thermal_policy','cpu_critical_millicelsius',70000)
+   sf(policy,'a733_thermal_policy','seen',31,1);sf(policy,'a733_thermal_policy','cpu_critical_millicelsius',110000)
    for i in range(5):
     put(field(policy,'a733_thermal_policy','millicelsius')+4*i,40000+1000*i)
     put(field(policy,'a733_thermal_policy','seen_us')+8*i,state['time_us'],8)

@@ -18,7 +18,7 @@ This table records the inventory the series started from. All four options are r
 
 1. The compile flag: an image without `CPU_CLOCK` has no code that writes.
 2. The grant record, checked at EL3 admission by `a733_cpu_clock_grant_load`: magic, version, size, nonzero owner; for a grant that names clusters, the board session's epoch and generation, 1 to 64 changes, each admitted cluster's maximum equal to a row of the driver's table, zero for the others, and a **nonzero** approval hash. A record with no clusters must be all zero.
-3. The driver: a transition needs a grant bit and an unused change; every write goes through a clock lease and a rail lease; the thermal policy lowers clusters at THROTTLE.
+3. The driver: a transition needs a grant bit and a point within the grant's maximum; every write goes through a clock lease and a rail lease; the thermal policy lowers clusters at THROTTLE.
 4. The host preparation (`tools/board_images.py`): a grant whose maxima are not the reviewed points (CPU-L 1794 MHz, CPU-B 2002 MHz) is refused unless the preparer passes `--approved-by coordinator`.
 
 **The approval hash proves nothing today.** `cpu-clock.md` and `os-image-history.md` say the hash identifies a record that binds board, image, session and step. I found no code that builds such a record or checks the hash: the image tests only that it is nonzero, and the session builders copy a template's bytes. The tool that the older design promises (`apps/os/prepare.py` writing the approval and B1 records) does not exist, and the grep for the symbols finds only documents. So the gate for the rail writes is layers 1, 3 and 4, and layer 2 is a format check. In one image, layer 1 disappears, so the gate has to carry more weight.
@@ -51,7 +51,7 @@ The grant check (`apps/os/admission.c`) runs these steps:
 
 1. Magic, version, size, owner, epoch and generation (`a733_cpu_clock_grant_load`).
 2. A grant with `perf` names both clusters (the performance service switches both, or none), and the SID speed bin has an entry in the performance table.
-3. A returning session carries a grant of both clusters with at least four changes and no performance service.
+3. A returning session carries a grant of both clusters and no performance service.
 4. A main task or init-hook task on an A76 core makes `os_cpu_admit` run at the thermal start; it refuses the application's start when the CPU-B PLL is not locked at the boot value.
 
 A refusal names its reason in the decode sub-term space (`A733_DECODE_SERVICE`).

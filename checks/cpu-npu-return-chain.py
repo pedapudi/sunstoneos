@@ -267,7 +267,7 @@ class Native(terminal.KernelPages, owners.Model):
         policy = self.thermal+self.layout.layouts['os_thermal_service']['policy']
         pf = self.layout.layouts['a733_thermal_policy']
         now = self.time//24
-        self.put32(policy+pf['cpu_critical_millicelsius'], 70000)
+        self.put32(policy+pf['cpu_critical_millicelsius'], 110000)
         self.put32(policy+pf['seen'], 31)
         self.put32(policy+pf['sequence'], self.u32(policy+pf['sequence'])+1)
         for index in range(5):

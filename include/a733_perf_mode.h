@@ -83,7 +83,6 @@ enum a733_perf_reason {
     A733_PERF_NOT_OWNED,   /* A named block is not owned by this image. */
     A733_PERF_THERMAL,     /* The thermal level is not NORMAL with every sensor read. */
     A733_PERF_NOT_READY,   /* An owner has not started or has stopped. */
-    A733_PERF_BUDGET,      /* The CPU grant lacks the changes the switch needs. */
     A733_PERF_RULE,        /* The plan would break the DSU rule. */
     A733_PERF_BUSY,        /* An accelerator job did not finish within the hold bound. */
     A733_PERF_STEP_REFUSED, A733_PERF_STEP_EXPIRED, A733_PERF_STEP_FAILED,
@@ -93,8 +92,8 @@ enum a733_perf_command { A733_PERF_COMMAND_NONE, A733_PERF_COMMAND_READ, A733_PE
 struct a733_perf_ops {
     int (*now)(void *, uint64_t *);
     /* Owner facts before any access: A733_PERF_OK, or the reason the owner
-     * refuses a switch of these blocks that needs cpu_changes CPU changes. */
-    enum a733_perf_reason (*admit)(void *, unsigned blocks, unsigned cpu_changes);
+     * refuses a switch of these blocks. */
+    enum a733_perf_reason (*admit)(void *, unsigned blocks);
     enum a733_perf_status (*act)(void *, enum a733_perf_action, enum a733_perf_block, uint32_t value,
         uint64_t deadline, int start, struct a733_perf_point *read);
 };

@@ -229,15 +229,14 @@ int a733_cpu_clock_grant_load(const struct a733_cpu_clock_grant_record *r,uint64
     for(unsigned i=0;i<sizeof(r->reserved);++i)reserved|=r->reserved[i];
     if(reserved)return 0;
     if(!r->clusters) {
-        if(r->epoch || r->generation || r->max_mhz[0] || r->max_mhz[1] || r->changes || r->perf)return 0;
+        if(r->epoch || r->generation || r->max_mhz[0] || r->max_mhz[1] || r->perf)return 0;
         *out=(struct a733_cpu_clock_config){.owner=r->owner};return 1;
     }
-    if(r->epoch!=epoch || r->generation!=generation || !r->changes ||
-       r->changes>A733_CPU_CLOCK_GRANT_CHANGES || (r->perf && r->clusters!=3))return 0;
+    if(r->epoch!=epoch || r->generation!=generation || (r->perf && r->clusters!=3))return 0;
     for(unsigned d=0;d<2;++d)
         if((r->clusters&BIT(d)) ? !row(d,r->max_mhz[d]) : r->max_mhz[d]!=0)return 0;
     *out=(struct a733_cpu_clock_config){.owner=r->owner,.grant={.session=epoch,.clusters=r->clusters,
-        .max_mhz={r->max_mhz[0],r->max_mhz[1]},.changes=r->changes,.perf=r->perf}};
+        .max_mhz={r->max_mhz[0],r->max_mhz[1]},.perf=r->perf}};
     return 1;
 }
 int a733_cpu_clock_init(struct a733_cpu_clock *c,const struct a733_cpu_clock_config *config,
@@ -253,7 +252,7 @@ int a733_cpu_clock_init(struct a733_cpu_clock *c,const struct a733_cpu_clock_con
        !a733_ranges_disjoint(c,sizeof(*c),pmic,sizeof(*pmic)) ||
        !a733_ranges_disjoint(c,sizeof(*c),policy,sizeof(*policy)))return 0;
     *c=(struct a733_cpu_clock){.self=c,.config=*config,.ops=*ops,.cookie=cookie,.clocks=clocks,
-        .rails=rails,.pmic=pmic,.policy=policy,.changes=config->grant.changes};
+        .rails=rails,.pmic=pmic,.policy=policy};
     return 1;
 }
 /* The policy's level, with CRITICAL kept once seen. */
@@ -331,8 +330,8 @@ static uint32_t inherited_mv(const struct a733_cpu_clock *c)
 static int granted(const struct a733_cpu_clock *c,unsigned cluster,uint32_t mhz)
 {
     const struct a733_cpu_clock_grant *g=&c->config.grant;
-    if(cluster==A733_CPU_DSU)return g->session && (g->clusters&BIT(A733_CPU_LITTLE)) && c->changes;
-    return g->session && (g->clusters&BIT(cluster)) && c->changes && mhz<=g->max_mhz[cluster];
+    if(cluster==A733_CPU_DSU)return g->session && (g->clusters&BIT(A733_CPU_LITTLE));
+    return g->session && (g->clusters&BIT(cluster)) && mhz<=g->max_mhz[cluster];
 }
 static int time_now(struct a733_cpu_clock *c)
 {
@@ -394,7 +393,7 @@ static enum a733_cpu_clock_status start(struct a733_cpu_clock *c,unsigned cluste
 {
     c->cluster=cluster;c->target_mhz=mhz;c->deadline=deadline;c->thermal=thermal;
     c->clock=(struct a733_clock_token){0};c->rail=(struct a733_rail_token){0};
-    c->request=(struct a733_pmic_request){0};c->after=S_IDLE;c->state=S_CLOCK;c->inspect_only=0;c->spend=0;c->settling=0;
+    c->request=(struct a733_pmic_request){0};c->after=S_IDLE;c->state=S_CLOCK;c->inspect_only=0;c->settling=0;
     c->cooling_work=thermal!=USER;
     c->coupled_step=coordinated(c) && (thermal!=USER || c->closing);
     c->heat_cancelled=0;
@@ -411,7 +410,7 @@ enum a733_cpu_clock_status a733_cpu_clock_request(struct a733_cpu_clock *c,
     if(!time_now(c))return fault(c);
     if(c->last_now>=deadline)return A733_CPU_CLOCK_EXPIRED;
     /* The owner's choice replaces any pending restore of this cluster. */
-    --c->changes;c->throttled&=~BIT(cluster);c->throttle_failed&=~BIT(cluster);
+    c->throttled&=~BIT(cluster);c->throttle_failed&=~BIT(cluster);
     return start(c,cluster,mhz,deadline,USER);
 }
 
@@ -751,7 +750,6 @@ static enum a733_cpu_clock_status coordinated_cooling(struct a733_cpu_clock *c,u
         }
     }
     if(target<=rate[d] || !granted(c,d,target))return A733_CPU_CLOCK_READY;
-    --c->changes;
     return start(c,d,target,c->last_now+THERMAL_US,RESTORE);
 }
 
@@ -769,22 +767,18 @@ enum a733_cpu_clock_status a733_cpu_clock_poll(struct a733_cpu_clock *c)
         for(unsigned i=0;i<2;++i) {
             if(now==A733_THERMAL_THROTTLE && c->applied_mhz[i]>A733_CPU_CLOCK_THROTTLE_MHZ &&
                !(c->throttle_failed&BIT(i))) {
-                /* An inherited point's lowering consumes its change at the
-                 * first clock write (S_PARK), not when it starts. */
                 if((c->inherited&BIT(i)) && !granted(c,i,A733_CPU_CLOCK_THROTTLE_MHZ))continue;
                 c->restore_mhz[i]=c->applied_mhz[i];
-                enum a733_cpu_clock_status r=start(c,i,A733_CPU_CLOCK_THROTTLE_MHZ,c->last_now+THERMAL_US,LOWER);
-                c->spend=!!(c->inherited&BIT(i));
-                return r;
+                return start(c,i,A733_CPU_CLOCK_THROTTLE_MHZ,c->last_now+THERMAL_US,LOWER);
             }
             if(now!=A733_THERMAL_NORMAL)continue;
             /* A new THROTTLE episode may try a failed lowering again. A restore
-             * is attempted once and consumes a change, as a request does. */
+             * is attempted once per episode. */
             c->throttle_failed&=~BIT(i);
             if(!(c->throttled&BIT(i)))continue;
             c->throttled&=~BIT(i);
             if(granted(c,i,c->restore_mhz[i]) && c->restore_mhz[i]>c->applied_mhz[i]) {
-                --c->changes;return start(c,i,c->restore_mhz[i],c->last_now+THERMAL_US,RESTORE);
+                return start(c,i,c->restore_mhz[i],c->last_now+THERMAL_US,RESTORE);
             }
         }
         return A733_CPU_CLOCK_READY;
@@ -895,8 +889,6 @@ enum a733_cpu_clock_status a733_cpu_clock_poll(struct a733_cpu_clock *c)
          * is touched yet, and any confirmed voltage covers the present rate. */
         uint32_t pll,select;
         if(c->deadline-c->last_now<UPDATE_US+LOCK_US+UNPARK_US)return finish(c,A733_CPU_CLOCK_EXPIRED);
-        /* No other transition ran since start, so the grant still covers it. */
-        c->changes-=c->spend;c->spend=0;
         if(!rd(c,pll_word(c->cluster),&pll) || (pll&(PLL_ON|UPDATE))!=PLL_ON ||
            !rd(c,select_word(c->cluster),&select) || select!=c->select ||
            !wr(c,select_word(c->cluster),c->select&~MUX))return fault(c);

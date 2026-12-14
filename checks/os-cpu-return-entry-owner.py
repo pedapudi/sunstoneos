@@ -136,7 +136,7 @@ class ReturnModel(Model):
 def returns(image,layout,members):
  """A return in every phase closes every granted domain to its boot point, lowers only, and leaves both rails at 800 mV."""
  rows=[]
- def run(name,m,steps,closed,changes,readbacks=(800000,800000)):
+ def run(name,m,steps,closed,readbacks=(800000,800000)):
   """steps: (scripted burst results for this step, expected step result); closed: the close's completed steps."""
   for script,expected in steps:
    m.script=list(script);assert m.step()==expected,(name,script,expected)
@@ -144,8 +144,6 @@ def returns(image,layout,members):
   ok=all(e!=0xffffffff for _,e in steps)
   assert m.done()==ok and m.failed()==(not ok),(name,m.done(),m.failed())
   assert m.closed==closed,(name,m.closed)
-  # The close consumes no change: what a session spent stays spent, and nothing is restored.
-  assert m.field('changes')==changes,(name,m.field('changes'))
   if ok:
    assert m.words()[1]==BOOT[1],(name,[hex(w) for w in m.words()[1]])
    # The ROM return resets CPU-L and the DSU; CPU-B keeps what the image left.
@@ -187,45 +185,43 @@ def returns(image,layout,members):
  m.put64(m.c+m.cf['self'],m.c);m.put64(m.c+m.cf['cookie'],m.owner)
  m.put64(m.c+m.cf['ops'],layout.address('clock_now','apps/os/cpu.c'));m.put64(m.c+m.cf['ops']+8,layout.address('clock_read','apps/os/cpu.c'))
  grant=m.c+m.cf['config']+layout.layouts['a733_cpu_clock_config']['grant']
- for name,value in (('session',77),('clusters',3),('changes',4)):m.put32(grant+layout.layouts['a733_cpu_clock_grant'][name],value)
- m.put32(m.c+m.cf['changes'],4)
+ for name,value in (('session',77),('clusters',3)):m.put32(grant+layout.layouts['a733_cpu_clock_grant'][name],value)
  m.hooks[layout.address('os_session_admitted')]=lambda:0x41ed0000
  m.hooks[layout.address('a733_cpu_clock_grant_load')]=lambda:setup.append('grant') or 1
  m.hooks[layout.address('a733_cpu_clock_init')]=lambda:setup.append('init') or 1
- run('return-in-START',m,[((READY,),1)],[('settle',0),('settle',1)],4)
+ run('return-in-START',m,[((READY,),1)],[('settle',0),('settle',1)])
  assert setup==['grant','init'],setup
  # CPU-L's inspection in flight: it finishes (no change); CPU-B is never inspected; nothing is above its boot point.
  m=ReturnModel(image,layout,members,1,0);m.put32(m.c+m.cf['inspect_only'],1)
- run('return-in-INSPECT',m,[((PENDING,),1),((COMPLETE,),1)],[],4)
+ run('return-in-INSPECT',m,[((PENDING,),1),((COMPLETE,),1)],[])
  # Inspected, before the entry guard and any request: no guard, no request.
- run('return-in-REQUEST-before-any-request',ReturnModel(image,layout,members,2,0),[((READY,),1)],[],4)
+ run('return-in-REQUEST-before-any-request',ReturnModel(image,layout,members,2,0),[((READY,),1)],[])
  # CPU-B's raise to 2002 MHz in flight: it completes, then the close lowers CPU-B.
  run('return-in-REQUEST-with-request-in-flight',
      ReturnModel(image,layout,members,2,1,flight=(1,TOP[1])),
-     [((PENDING,),1),((COMPLETE,),1)],[(1,1014)],4)
+     [((PENDING,),1),((COMPLETE,),1)],[(1,1014)])
  # CPU-L's raise in flight after CPU-B's: both are lowered, CPU-B first.
  run('return-in-REQUEST-with-CPU-L-in-flight',
      ReturnModel(image,layout,members,2,2,raised=(1,),flight=(0,TOP[0])),
-     [((COMPLETE,),1)],[(1,1014),(0,1014)],4)
+     [((COMPLETE,),1)],[(1,1014),(0,1014)])
  # Every domain at its top point: CPU-B (the DSU fits the cap CPU-L leaves), the DSU to 598 MHz, then CPU-L.
  run('return-in-FOLLOW',ReturnModel(image,layout,members,3,3,raised=(0,1,2)),
-     [((READY,),1)],[(1,1014),(2,598),(0,1014)],4)
- # Thermal lowering left CPU-B at 1014 MHz with no change left: CPU-L and the DSU are still lowered.
- m=ReturnModel(image,layout,members,3,3,raised=(0,2));m.put32(m.c+m.cf['changes'],0)
- run('return-in-FOLLOW-after-CPU-B-lowered',m,[((READY,),1)],[(2,598),(0,1014)],0)
+     [((READY,),1)],[(1,1014),(2,598),(0,1014)])
+ # Thermal lowering left CPU-B at 1014 MHz: CPU-L and the DSU are still lowered.
+ m=ReturnModel(image,layout,members,3,3,raised=(0,2))
+ run('return-in-FOLLOW-after-CPU-B-lowered',m,[((READY,),1)],[(2,598),(0,1014)])
  # A close step that cannot finish before its deadline ends the session.
  run('return-lowering-expired',ReturnModel(image,layout,members,3,3,raised=(0,1,2)),
-     [((READY,),1),((EXPIRED,),F)],[],4)
+     [((READY,),1),((EXPIRED,),F)],[])
  # A raise can confirm 1050 mV, then expire before changing CPU-B's PLL. The applied point stays at 1014 MHz; the
  # close's settle lowers DCDC3 to that point's 800 mV.
  m=ReturnModel(image,layout,members,2,1)
- m.rail(1,1050000);m.put32(m.c+m.cf['changes'],3)
- run('return-reports-expired-raise-voltage',m,[((EXPIRED,),1)],[('settle',1)],3)
+ m.rail(1,1050000)
+ run('return-reports-expired-raise-voltage',m,[((EXPIRED,),1)],[('settle',1)])
  # A thermal lowering of CPU-B in flight completes without its voltage write; the close lowers the DSU and CPU-L, then
  # settles DCDC3 from 1050 to 800 mV.
  m=ReturnModel(image,layout,members,3,3,raised=(0,1,2),flight=(1,(1014,*BOOT[1])))
- m.put32(m.c+m.cf['changes'],0)
- run('return-reports-thermal-lowering-voltage',m,[((PENDING,),1),((COMPLETE,),1)],[(2,598),(0,1014),('settle',1)],0)
+ run('return-reports-thermal-lowering-voltage',m,[((PENDING,),1),((COMPLETE,),1)],[(2,598),(0,1014),('settle',1)])
  return rows
 
 def retained_diagnostics(image,layout,members):

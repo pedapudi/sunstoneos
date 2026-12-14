@@ -864,7 +864,7 @@ def automatic_restore_cases(out):
     probe=out/'grant-offsets.c'
     probe.write_text('#include <stddef.h>\n#include "a733_cpu_clock.h"\n'+''.join(
         '_Static_assert(offsetof(struct a733_cpu_clock_grant_record,%s)==%d,"%s");\n'%(name,layout.offset('cpu_grant',name),name)
-        for name in ('clusters','changes'))+
+        for name in ('clusters','unused','perf'))+
         '_Static_assert(sizeof(struct a733_cpu_clock_grant_record)==%d,"size");\n'%layout.LAYOUTS['cpu_grant'][1])
     compiled=subprocess.run(['clang','-fsyntax-only','-Wall','-Werror','-I',str(ROOT/'include'),str(probe)],capture_output=True,text=True)
     assert compiled.returncode==0,'the CPU grant layout in tools/session.py differs from include/a733_cpu_clock.h:\n'+compiled.stderr
@@ -872,10 +872,9 @@ def automatic_restore_cases(out):
     struct.pack_into('<3Q',record,0,0x4153373343505531,1,96)
     assert images.cpu_grant_raises(None) is False and images.cpu_grant_raises(bytes(record)) is False
     assert images.cpu_grant_raises(bytes(95)) is None,'a record of another size is not read as granting nothing'
-    for clusters,changes,raises in ((1,0,False),(0,4,False),(1,4,True),(2,1,True),(3,64,True)):
+    for clusters,raises in ((0,False),(1,True),(2,True),(3,True)):
         struct.pack_into('<I',record,layout.offset('cpu_grant','clusters'),clusters)
-        struct.pack_into('<I',record,layout.offset('cpu_grant','changes'),changes)
-        assert images.cpu_grant_raises(bytes(record))==raises,(clusters,changes)
+        assert images.cpu_grant_raises(bytes(record))==raises,clusters
     for restore,grant,restored,choice in (
             (None,True,True,'grant admits a transition'),(None,False,False,'grant admits no transition'),
             (None,'absent',True,'grant not read'),(False,True,False,'opted out'),(True,False,True,'requested')):
@@ -2464,7 +2463,7 @@ def report_cases(out,hello):
                     return {'words':{hex(0x8871000+0x1000*d+o):v for d in range(3)
                                      for o,v in ((0,board.state.BOOT_PLL[d]),(0x1c,board.state.BOOT_MUX[d]))}}
                 def prepare(self,info):
-                    # The control template's CPU grant (both clusters, four changes) admits a transition.
+                    # The control template's CPU grant (both clusters) admits a transition.
                     plan={'epoch':1,'generation':2,'watchdog':{'mode':0xb1,'session_seconds':1},
                             'uploads':[],'launch':['exe','0x52000'],'format':'generic','geometry':geo,'return_host':return_host,
                             'image_ram':return_host.IMAGE_RAM,'input_regions':[],'cpu_grant_raises':True}

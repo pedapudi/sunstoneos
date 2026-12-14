@@ -173,9 +173,9 @@ def cold_profile(raw, image, linked, radio_asset=None):
     grant = decoded['extents'].get(host.CPU_GRANT)
     if grant is not None:
         owner, = struct.unpack_from('<Q', grant, 24)
-        clusters, little, big, changes = struct.unpack_from('<4I', grant, 48)
-        require(owner and clusters == 3 and little and big and 1 <= changes <= 64 and not any(grant[64:96]),
-                'Cold CPU grant requires both clusters, a finite transition budget and zero perf/reserved bytes.')
+        clusters, little, big = struct.unpack_from('<3I', grant, 48)
+        require(owner and clusters == 3 and little and big and not any(grant[64:96]),
+                'Cold CPU grant requires both clusters and zero perf/reserved bytes.')
         require(owner != thermal_owner and owner not in owners, 'Cold CPU owner aliases another provider.')
     npu = decoded['extents'].get(host.NPU)
     if npu is not None:
@@ -287,10 +287,9 @@ def policy_check(policy_raw, raw, image_sha, stage2_sha, linked, decoded, card, 
                 all(type(b1.get(k)) is int and 800 <= b1[k] <= 1050 for k in ('dcdc3_mv', 'dcdc5_mv')),
                 'CPU grant requires matching read-only B1 evidence.')
         vendor = vendor_cpu_points(b1['sid_word'])
-        clusters, little, big, changes = struct.unpack_from('<4I', grant, 48)
+        clusters, little, big = struct.unpack_from('<3I', grant, 48)
         expected = {'clusters': clusters, 'max_mhz': [row['mhz'] for row in vendor['points']],
-                    'vendor_mv': [row['mv'] for row in vendor['points']], 'bin_column': vendor['bin_column'],
-                    'changes_per_boot': changes}
+                    'vendor_mv': [row['mv'] for row in vendor['points']], 'bin_column': vendor['bin_column']}
         require(p['cpu'] == expected and [little, big] == expected['max_mhz'],
                 'CPU policy or grant differs from the SID bin vendor maxima.')
     return p, frozen
