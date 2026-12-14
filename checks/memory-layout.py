@@ -113,13 +113,13 @@ def check_sources(record):
     require('ASSERT(__bss_end <= 0x%x' % record['image']['bss_limit'] in cached, 'linker script bss limit differs')
     linker_script(ROOT / 'apps/board-single-core/link.ld', record)
     # The OS link script: read-only data in its own block, RAM after it.
-    patch = (ROOT / 'apps/os/sealed-link.patch').read_text()
+    patch = (ROOT / 'apps/os/link.patch').read_text()
     rodata, ram = record['image']['os_rodata_bytes'], record['image']['ram']
     require('+    .rodata : ALIGN(0x%x) {' % rodata in patch and
             '+    __os_ram_block = __os_rodata_block + 0x%x;' % rodata in patch and
             '+    .init_array __os_ram_block : {' in patch and
             '+    RAM (rw) : ORIGIN = 0x%x, LENGTH = %dM' % (record['image']['entry'], (ram[1] - record['image']['entry']) // MIB) in patch,
-            'apps/os/sealed-link.patch: the read-only data block or RAM differs from the record')
+            'apps/os/link.patch: the read-only data block or RAM differs from the record')
     for symbol, key in (('.result', 'result'), ('.contract', 'contract')):
         match = re.search(r'\%s (0x[0-9a-f]+) \(NOLOAD\)' % symbol, cached)
         require(match and number(match[1]) == record['monitor'][key][0], 'linker script %s address differs' % symbol)
@@ -314,7 +314,7 @@ def check_image(path, record):
     image, monitor = record['image'], record['monitor']
     require(elf['e_entry'] == image['entry'], '%s: entry differs' % path)
     app = record['app_area']
-    # An OS image's text takes every 2 MiB block before its read-only data block (apps/os/sealed-link.patch), one
+    # An OS image's text takes every 2 MiB block before its read-only data block (apps/os/link.patch), one
     # read-only data block of os_rodata_bytes; other images keep the one CODE block.
     code_end = symbols.get('__os_rodata_block', image['code'][1])
     require(image['code'][1] <= code_end and not code_end % (2 * MIB) and
@@ -376,7 +376,7 @@ def check_app_area_image(record, directory):
     subprocess.run(['llvm-ar-21', 'rcs', archive, directory / 'app.o'], check=True)
     script = ROOT / 'platform/a733-smp-cached/link.ld'
     for patch, name in (('platform/a733-storage-maintenance/link.patch', 'storage.ld'),
-                        ('apps/os/sealed-link.patch', 'app-area.ld')):
+                        ('apps/os/link.patch', 'app-area.ld')):
         output = directory / name
         subprocess.run(['patch', '--silent', '--fuzz=0', '--reject-file=-', '--output', output, script, ROOT / patch],
                        check=True)

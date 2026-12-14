@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}', '--ledger-usb-elf', '{elf:os-usb-ledger}']]
 CHECK_INPUTS = ['tools/check-a733-smp.py', 'apps/board/prepare.py', 'apps/os/usb-memory.c',
                 'platform/a733-smp-cached/link.ld', 'platform/a733-storage-maintenance/link.patch',
-                'include/a733_usb_memory.h', 'apps/os/session.c', 'apps/os/usb-service.c']
+                'include/a733_usb_memory.h', 'apps/os/usb-service.c']
 
 
 def main():
@@ -91,7 +91,7 @@ SECTIONS {
     for name, script in (('control', 'storage.ld'), ('usb', 'usb.ld')):
         run([harness.LLD, '-T', out / script, out / 'image.o', '-o', out / (name + '.elf')])
     tool.image_parts(out / 'control.elf')
-    # The build identity may lie in the OS image's read-only data block after the text block (apps/os/sealed-link.patch),
+    # The build identity may lie in the OS image's read-only data block after the text block (apps/os/link.patch),
     # and only in a load segment that is not writable.
     storage = (out / 'storage.ld').read_text()
     rodata = storage.replace('    RAM (rw) : ORIGIN = 0x41200000, LENGTH = 14M',

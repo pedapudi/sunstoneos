@@ -9,7 +9,7 @@ applying the hierarchical table bits. It then requires:
 1. no page that EL1 or EL0 can write is executable at either level, and no physical
    page that one virtual address makes writable is executable through another;
 2. every page of .rodata, the application manifest, the other allocated read-only
-   sections and the sealed session (apps/os/sealed-link.patch) is read-only and
+   sections and the boot record (.os_boot, apps/os/link.patch) is read-only and
    execute-never at EL1 and EL0, every other allocated section that is not
    code is execute-never at both levels, and every code section is executable
    at EL1; the application image area's sections from 0x80000000
@@ -21,7 +21,7 @@ applying the hierarchical table bits. It then requires:
 
 Six mutations of the walked tables, each of which one rule must refuse, show that
 the rules can fail: text made writable, text made execute-never, read-only data
-made executable at EL1 and at EL0, the sealed session placed in the text block,
+made executable at EL1 and at EL0, the boot record placed in the text block,
 and the read-only data block split into 4 KiB pages with unchanged permissions.
 No hardware is accessed.
 """
@@ -138,8 +138,9 @@ def violations(image, tables):
         if x and not w and any(lo < pa + size and pa < hi for lo, hi in writable):
             found.append(('writable-alias-of-code', '%#x+%#x' % (va, size)))
     for name, low, size, flags in image.sections:
-        read_only = name == '.sealed' or not flags & SHF_WRITE
-        code = flags & SHF_EXECINSTR and name != '.sealed'
+        # EL3 writes the boot record before EL1 runs; EL1 reads it only, so its section is held to the read-only rules.
+        read_only = name == '.os_boot' or not flags & SHF_WRITE
+        code = flags & SHF_EXECINSTR and name != '.os_boot'
         for va, page, pa, w, x, el0_read, el1_exec, el0_exec in pages:
             if not (va < low + size and low < va + page):
                 continue
@@ -179,7 +180,7 @@ def summary(image, tables):
 
 def mutations(image, tables, rodata_block):
     """Each mutation and the rule it must trip; the overlay is cleared after each. The text mutations take the last text
-    block, the one the OS image adds when its code needs more than one (apps/os/sealed-link.patch)."""
+    block, the one the OS image adds when its code needs more than one (apps/os/link.patch)."""
     l2 = tables.word(tables.root, 1) & 0xfffffffff000
     last = rodata_block - 0x200000
     text, rodata = l2 + 8 * ((last - 0x40000000) >> 21), l2 + 8 * ((rodata_block - 0x40000000) >> 21)
@@ -202,11 +203,11 @@ def mutations(image, tables, rodata_block):
     trial('text-execute-never', 'code-not-executable', {text: text_word | BIT(53)})
     trial('rodata-el1-executable', 'executable-rodata', {rodata: rodata_word & ~BIT(53)})
     trial('rodata-el0-executable', 'executable-rodata', {rodata: rodata_word & ~BIT(54)})
-    sealed = [s for s in image.sections if s[0] == '.sealed']
-    assert len(sealed) == 1, 'the image has no sealed session'
-    moved = [s if s[0] != '.sealed' else ('.sealed', CODE[1] - s[2] - (CODE[1] - s[2]) % 4096, s[2], s[3])
+    boot = [s for s in image.sections if s[0] == '.os_boot']
+    assert len(boot) == 1, 'the image has no boot record'
+    moved = [s if s[0] != '.os_boot' else ('.os_boot', CODE[1] - s[2] - (CODE[1] - s[2]) % 4096, s[2], s[3])
              for s in image.sections]
-    trial('sealed-in-text', 'executable-rodata', {}, moved)
+    trial('boot-record-in-text', 'executable-rodata', {}, moved)
     # Split the read-only data block into 512 pages with its own permissions: nothing but the block count changes.
     page = 0x47ffe000
     split = {page + 8 * i: (rodata_word & ~0x1fffff & 0xfffffffff000) + (i << 12) | (rodata_word & ~0xfffffffff000) | 3
@@ -229,7 +230,7 @@ def check(path):
     tables = Tables(machine, image.address('a733_cached_el1_l1'))
     found = violations(image, tables)
     assert not found, found
-    # The read-only data block follows the text blocks (apps/os/sealed-link.patch); the walk above has held every section
+    # The read-only data block follows the text blocks (apps/os/link.patch); the walk above has held every section
     # in it, and every text section before it, to its rule.
     rodata_block = image.address('__os_rodata_block')
     assert CODE[1] <= rodata_block and not rodata_block % RODATA_BYTES and \
