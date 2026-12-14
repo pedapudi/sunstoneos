@@ -678,7 +678,7 @@ watchdog qualification.
 
 **Failure scenario.** If the Secure PMR resets below 0x80, the tick and SGI0
 are never delivered. The deadline is checked only inside the IRQ handler
-([platform/a733-smp/platform.c:108](../../platform/a733-smp/platform.c#L108)),
+(platform/a733-smp/platform.c:108),
 so the image hangs until the external watchdog resets the board and records no
 result. Separately, a contended EL0 `WFE` may trap with exception class 0x01
 into the abort loop.
