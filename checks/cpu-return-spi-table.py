@@ -52,6 +52,11 @@ uint64_t fixture_time MONITOR_DATA;
 uint64_t a733_smp_counter(void){return ++fixture_time;}
 #define TABLE __attribute__((section(".bss.a733_cached_tables"),aligned(4096)))
 uint64_t a733_cached_el3_l2[512] TABLE,a733_cached_el3_l3[512] TABLE;
+/* Every OS image links the USB host's memory aliases, whose L3 tables the monitor mapping marks like the others. */
+#if defined(SUNSTONE_USB_HOST_GENERIC) && SUNSTONE_USB_HOST_GENERIC
+#include "a733_usb_memory.h"
+uint64_t a733_cached_usb_el1_l3[A733_USB_MEMORY_ALIAS_TABLES][512] TABLE;
+#endif
 uint64_t a733_cached_el1_l1[512] TABLE,a733_cached_el1_l2[512] TABLE;
 unsigned char a733_cpu_el1_stacks[8*A733_CONTINUE_STACK_BYTES]
     __attribute__((section(".bss.a733_os_el1_stacks"), aligned(4096)));
@@ -154,9 +159,9 @@ def run(path, profile, case):
     assert get(count) == get(capacity) == expected
     ids = [get(image.address('a733_irq_routes')+16*i, 2) for i in range(expected)]
     assert {35,71,97} <= set(ids)
-    # The fixture application declares no I2S capture, so its owner never runs and its line is not routed. Every OS image
-    # routes the radio module's line (194) and UART1 (35) to the radio owner.
-    assert 143 not in ids and 194 in ids, (case, 'I2S route without its owner, or radio station without its line')
+    # Every OS image routes DMA0's line (143) to its one owner's handler (os_dma0_irq), and the radio module's line (194)
+    # and UART1 (35) to the radio owner.
+    assert 143 in ids and 194 in ids, (case, 'DMA0 or radio station line not routed')
     # Every image routes the USB0 line; the fixture's returning session grants no USB device, so no owner enables it.
     assert 188 in ids, (case, 'USB0 line not routed')
     # Every OS image links the GPU queue and routes its line.

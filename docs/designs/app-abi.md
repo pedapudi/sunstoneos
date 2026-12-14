@@ -491,8 +491,8 @@ no application field name.
 ## USB input, serial and camera services
 
 Applications request `usb-keyboard`, `usb-mouse`, `usb-serial` and
-`usb-camera` independently in their session. Images select these services
-with `SUNSTONE_A733_OS_USB_CLASSES=ON`. A class grant does not grant USB
+`usb-camera` independently in their session. Every OS image links these
+services; the session's device bits grant them, with the USB host. A class grant does not grant USB
 controller register access. The USB owner task receives interrupt completions
 and application request notifications, and dispatches class work in task
 context.

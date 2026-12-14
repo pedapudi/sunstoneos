@@ -90,8 +90,8 @@ add_sunstone_application(my-robot
 target_compile_definitions(my-robot PRIVATE ${ESPFLASH_DEFINITIONS})
 ```
 
-The application's session must grant the `usb-serial` device (`tools/session.py build --device usb-serial`), and the
-image must be built with `SUNSTONE_A733_OS_USB_CLASSES=ON`. The definitions compile out the library's logging and rename its MD5 functions, which
+The application's session must grant the `usb-serial` device (`tools/session.py build --device usb-serial`); every OS
+image links the USB serial service. The definitions compile out the library's logging and rename its MD5 functions, which
 would otherwise collide with the MD5 that the OS core links for Wi-Fi.
 
 A minimal use:
@@ -187,8 +187,7 @@ application releases any receive lease it holds before it finishes.
 `host.py` decodes it: `python3 apps/esp-flash/host.py result.bin`. Its `failures()` lists a stage short of the end, a
 region that failed and each unmet expectation.
 
-Build the image with `SUNSTONE_A733_OS=ON`, `SUNSTONE_A733_OS_USB_CLASSES=ON`, `SUNSTONE_BOARD_USB2_IRQ=ON` and
-`SUNSTONE_APPLICATION=esp-flash`; the target is `sunstone-a733-os-esp-flash`.
+Build the image with `SUNSTONE_A733_OS=ON` and `SUNSTONE_APPLICATION=esp-flash`; the target is `sunstone-a733-os-esp-flash`.
 
 ## Board results
 

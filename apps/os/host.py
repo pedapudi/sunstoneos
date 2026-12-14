@@ -277,7 +277,7 @@ def session_decode(raw, identity=None, admit=False, *, capacity=STAGING_BYTES):
             # radio device the station stays off (board_radio_station, apps/os/radio.c).
             require(workload == expected | 1, 'Board workload differs from the radio owner grant.')
         else:
-            require(workload == expected or workload == 4 and devices & 3 == 3, 'Board workload differs from device grant.')
+            require(workload == expected, 'Board workload differs from device grant.')
         run = decode_run(extents)
         run_placed(run)
         if capture == abi.DEVICES['audio-i2s']:

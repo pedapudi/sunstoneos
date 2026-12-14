@@ -156,9 +156,7 @@ __attribute__((used,retain)) const struct os_service os_services[OS_SERVICES] = 
     {APPLICATION_ROW,0},      /* the window is os_application_window_us (ss_progress_window) */
     OS_SERVICE_TABLE
 };
-#ifdef SUNSTONE_BOARD_USB2_IRQ
 extern void board_host_irq(void);
-#endif
 #ifdef SUNSTONE_A733_HW_FACTS
 extern void os_hw_facts_irq(void);
 #endif
@@ -180,9 +178,7 @@ const struct a733_irq_route a733_irq_routes[] = {
     /* GPIOL (r_pio GIC_SPI 198), whose one EINT is PL9, the FUSB302 INT_N; the Type-C provider (apps/os/typec-wait.h)
      * enables the line. */
     {230,0,0xd8,os_typec_irq},
-#ifdef SUNSTONE_BOARD_USB2_IRQ
     {187,0,0xd8,board_host_irq},
-#endif
     /* The NPU's line, in every image; the hardware-facts probe takes it itself. */
 #ifndef SUNSTONE_A733_HW_FACTS
     {97,OS_NPU_CORE,0xd8,os_npu_irq},

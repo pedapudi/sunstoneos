@@ -241,7 +241,8 @@ class Machine:
             assert len(self.el3_enabled)==8,('ordinary RAM before every EL3 adoption',c,hex(a),write)
             assert m['currentel']!=4 or c in self.el1_enabled,('EL1 cold access',c,hex(a))
         if write:
-            assert a>=0x41200000,('code/rodata mutation',c,hex(a))
+            # Text ends at the OS image's read-only data block (apps/os/sealed-link.patch), else after one block.
+            assert a>=self.symbols.get('__os_rodata_block',0x41200000),('code/rodata mutation',c,hex(a))
             self.changed(a,size)
     def instruction(self,u,a,size,c):
         self.steps+=1;self.core_steps[c]+=1;m=self.regs[c]
