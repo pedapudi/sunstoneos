@@ -1798,7 +1798,7 @@ behaved correctly.
 the disable ([gicv3_spi.h](../../include/gicv3_spi.h)), and the IRQ handler
 signals end of interrupt right after the ISR returns. INTID 185 is level
 triggered and stays asserted until the owner acknowledges the MSI. The ISR
-faults on any second delivery ([apps/pcie-test/irq.c:27-34](../../apps/pcie-test/irq.c#L27)),
+faults on any second delivery (apps/pcie-test/irq.c:27-34),
 and the client also retains on a count above one
 ([a733_pcie_epf_test.c:163](../../drivers/pci/a733_pcie_epf_test.c#L163)).
 
@@ -1806,7 +1806,7 @@ and the client also retains on a count above one
 mask, set no fault and leave the event count unchanged. Keep faulting before
 ARMED, after CLOSED or on a failed mask. Update the
 duplicate-MSI wording in
-[docs/pcie-test-application.md](../pcie-test-application.md). Do not add an
+docs/pcie-test-application.md. Do not add an
 RWP spin in the ISR; [docs/gpu-interrupts.md](../gpu-interrupts.md) rules it
 out.
 

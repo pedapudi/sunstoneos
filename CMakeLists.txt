@@ -49,7 +49,6 @@ option(SUNSTONE_A733_STORAGE_READ "Supervised read-only SD0 application" OFF)
 # before the board target is created; a profile that switched it on itself
 # would also leave it on in the cache after the profile was disabled.
 foreach(profile SUNSTONE_A733_PWM SUNSTONE_A733_STORAGE_READ SUNSTONE_A733_CRYPTO
-    SUNSTONE_A733_PCIE SUNSTONE_A733_PCIE_TEST
     SUNSTONE_A733_DEINTERLACE
     SUNSTONE_JPEG_FIXTURE SUNSTONE_BLUETOOTH_APPLICATION
     )
@@ -263,16 +262,6 @@ if(SUNSTONE_A733_CRYPTO)
  include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-crypto.cmake")
 endif()
 
-option(SUNSTONE_A733_PCIE "Build supervised native PCIe direct-endpoint observation" OFF)
-if(SUNSTONE_A733_PCIE)
- include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-pcie.cmake")
-endif()
-
-option(SUNSTONE_A733_PCIE_TEST "Build supervised PCIe endpoint DMA copy with MSI completion" OFF)
-if(SUNSTONE_A733_PCIE_TEST)
- include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-pcie-test.cmake")
-endif()
-include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-pcie-nvme.cmake")
 
 if(SUNSTONE_A733_STORAGE_READ)
  include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-storage-read.cmake")

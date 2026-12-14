@@ -180,14 +180,14 @@ to the stated scope:
   clock, rail, pin and PMIC ownership, COMB1 PHY initialization, x1 Gen1 link
   observation and read-only configuration access to one direct endpoint.
   Source comparison, composed host checks and native compilation pass. The
-  [supervised application](pcie-application.md) connects the existing providers
+  supervised application connects the existing providers
   to retained session admission, final endpoint checks and copied USB output.
   The corrected profile reserves BLDO1 for PD-bank power and DCDC2 for the
   core, with separate fitted-board analog-supply admission. One affected image
   and focused provider, native-request and host electrical-policy checks pass
   under `pcie-pd-rail-native-20261018/`; all 174 compiled repository inputs match
   integration. Earlier controller/PHY/protocol evidence was reused without replay.
-  The separate [retained endpoint application](pcie-test-application.md) now
+  The separate retained endpoint application now
   implements selected BAR/iATU programming, control MMIO and one 4,096-byte
   endpoint-DMA COPY through the pinned `pci-epf-test` protocol. One privileged
   owner claims the port, uses one-shot MSI on CPU0 INTID185, checks completion,
@@ -217,7 +217,7 @@ to the stated scope:
   driver uses it, and the port can stop by disabling link training and
   asserting PERST. Twenty-four host-model cases pass, and both units compile
   for AArch64. The supervised board image
-  [`sunstone-a733-pcie-nvme`](pcie-nvme.md) links both. One task brings the
+  `sunstone-a733-pcie-nvme` links both. One task brings the
   port up at 2.5 GT/s, reads one admitted 4096-byte block with polled
   completion, shuts the controller down, stops the port with PERST held and
   reports the copied block through USB0. Any failure retains the port's leases
