@@ -1,0 +1,411 @@
+/* Exercise the real CSI camera service (apps/os/camera.c) and the real OV5640 driver (drivers/camera/ov5640.c) against a
+ * model of the CCU, the camera blocks (analog PHY, receiver, VIPP, DMA0), the sensor's I2C engine and an OV5640 register
+ * file, with the DMA producing frames into whatever slot address it latched at each frame start. It checks the bring-up
+ * order (gates closed and resets asserted from whatever state boot left, pins, resets released, analog setup, the I2C
+ * controller, the sensor clock), the start order (memory mapped, sensor powered and configured, VIPP, DMA and its
+ * interrupt, receiver with the packet port last, stream on), the frame ring (sequences, NV16 planes, contents, drops
+ * while the application holds every slot, never a write into a held frame), stop and close, and the refusals: VI domain
+ * off, PLL_VIDEO0 not at 324 MHz, no sensor, a DMA error. The owner's calls run in line; the queue is
+ * apps/os/device-owner.c. */
+#define _DEFAULT_SOURCE
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include "FreeRTOS.h"
+#include "task.h"
+
+#define SUNSTONE_OS_H
+#define vTaskSuspend(t) abort()
+#define portYIELD_FROM_ISR(w) ((void)(w))
+#define pdFALSE 0
+enum os_service { OS_SERVICE_CAMERA };
+static int started, readied;
+static int os_service_started(enum os_service s){(void)s;return started;}
+static int os_service_open(enum os_service s){(void)s;started=1;return 0;}
+static void os_service_ready(enum os_service s){(void)s;readied=1;}
+#define OS_NO_DEADLINE_US (UINT64_MAX/24)
+#include "a733_pins.h"
+#define OS_CAMERA_PIN_WRITE
+static int pwdn_level=-1, pins_held, pin_writes;
+static int pin_write(const struct a733_pin_lease_banked *lease,unsigned bank,uint32_t mask,uint32_t levels)
+{
+    assert(pins_held&&lease->id==1&&bank==A733_PIN_E&&mask==(1u<<6));
+    pwdn_level=levels?1:0;++pin_writes;
+    return 1;
+}
+#include "../apps/os/camera.c"
+
+/* --- environment stubs ------------------------------------------------------------------------------------------ */
+_Noreturn void platform_panic(const char *file,unsigned line){fprintf(stderr,"panic %s:%u\n",file,line);abort();}
+TaskHandle_t xTaskGetCurrentTaskHandle(void){return (void *)1;}
+int sunstone_deadline_register(void){return 1;}
+void *os_guarded_task_stack(uint32_t words){(void)words;static StackType_t stack[2048];return stack;}
+TaskHandle_t os_task_create_static_affinity_set(const void *space,TaskFunction_t entry,const char *name,uint32_t words,
+    void *arg,UBaseType_t priority,StackType_t *stack,StaticTask_t *task,UBaseType_t affinity)
+{
+    (void)words;(void)stack;
+    assert(!space&&entry==camera_task&&!strcmp(name,"os-camera")&&!arg&&priority==4&&affinity==1&&task==&owner_tcb);
+    return task;
+}
+
+/* --- register model --------------------------------------------------------------------------------------------- */
+#define MAP 8192u
+static struct { uintptr_t a; uint32_t v; int used; } map[MAP];
+static uint32_t *slot_of(uintptr_t a)
+{
+    unsigned h=(unsigned)((a>>2)*2654435761u)%MAP;
+    while(map[h].used&&map[h].a!=a)h=(h+1)%MAP;
+    if(!map[h].used){map[h].used=1;map[h].a=a;map[h].v=0;}
+    return &map[h].v;
+}
+static uint32_t get(uintptr_t a){return *slot_of(a);}
+static void put(uintptr_t a,uint32_t v){*slot_of(a)=v;}
+static int camera_block(uintptr_t a){return a>=UINT32_C(0x05800000)&&a<UINT32_C(0x05940000);}
+static void clear_camera_blocks(void){for(unsigned i=0;i<MAP;++i)if(map[i].used&&camera_block(map[i].a))map[i].v=0;}
+static uint64_t now_us=1000;
+static unsigned ccu_writes, events;
+static char trace[64];
+static void event(char c){if(!strchr(trace,c)){assert(events<sizeof trace-1);trace[events++]=c;}}
+static int gic_dma, gic_i2c, clock_held, attached, held_memory, vipp_off_pending;
+static int sensor_present=1, sensor_streaming;
+static uint8_t sensor[65536];
+static unsigned i2c_transfers;
+static int clocks_running(void){return (get(CSI_BGR)&(BIT(0)|BIT(16)))==(BIT(0)|BIT(16))&&(get(CSI_CLK)&BIT(31))&&
+    (get(VIDEO_IN_BGR)&BIT(16));}
+
+uint32_t os_owner_rd(uintptr_t a)
+{
+    if(camera_block(a)&&!clocks_running())return 0;
+    const uint32_t v=get(a);
+    if(a==TOP+4)return (v&2u)?((v&0x1f7u)|((v>>4)&0x1fu)<<16|8u):v&0x1f7u;
+    if(a==VIPP+0x40)return vipp_off_pending?(v|1u)&~4u:v&~4u;
+    return v;
+}
+void os_owner_wr(uintptr_t a,uint32_t v)
+{
+    assert(camera_block(a));
+    assert(clocks_running());
+    if(a==DMA_STATUS||a==VIPP+0x30||a==PORT(0)+0x118||a==PARSER(0)+0x44){put(a,get(a)&~v);return;}
+    if(a==VIPP+0x40&&(get(a)&1u)&&!(v&1u)&&sensor_streaming)vipp_off_pending=1;
+    if(a==TOP&&(v&15u)>(get(TOP)&15u)){
+        /* Analog enables in order PWDNZ, RSTN, VREF, LVLDO, each after trim and calibration are written. */
+        assert((get(TOP)&UINT32_C(0x67001f00))==0xb00&&(get(TOP+4)&2u));
+        assert(((v&15u)&((v&15u)+1u))==0);
+        event('a');
+    }
+    if(a==PORT(0)&&(v&1u)&&!(get(a)&1u)){
+        /* The packet port last: VIPP capturing, DMA enabled with its interrupt routed. */
+        assert((get(VIPP+0x40)&1u)&&(get(DMA+0x200)&1u)&&gic_dma&&get(DMA_INT_EN)==DMA_EVENTS);
+        event('p');
+    }
+    if(a==DMA+0x200&&(v&1u))event('d');
+    put(a,v);
+}
+int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value)
+{
+    assert(a>=CCU&&a<CCU+0x2000);
+    ++ccu_writes;
+    const uint32_t old=get(a),next=(old&~mask)|(value&mask);
+    if((a==CSI_BGR||a==VIDEO_IN_BGR)&&(old&BIT(16))&&!(next&BIT(16))){clear_camera_blocks();event('h');}
+    if(a==CSI_BGR&&!(old&BIT(16))&&(next&BIT(16))){assert(pins_held);event('r');}
+    if(a==CSI_MASTER(1)&&(next&BIT(31))&&!(old&BIT(31))){assert(gic_i2c&&pwdn_level==1);event('m');}
+    if(a==CSI_CLK&&(next&BIT(31)))assert((next&0x0700001fu)==UINT32_C(5)<<24&&(get(CSI_BGR)&BIT(0)));
+    put(a,next);
+    return 1;
+}
+uint64_t os_owner_now_us(void){return now_us;}
+uint64_t sunstone_deadline_now_us(void){return now_us;}
+void os_owner_sleep_us(uint64_t us){now_us+=us;if(us>=cam.frame_us&&cam.frame_us)vipp_off_pending=0;}
+int os_owner_wait(int (*ready)(void *),void *context,uint64_t until)
+{
+    if(!ready(context)&&gic_i2c)os_camera_i2c_irq();
+    if(ready(context))return 1;
+    now_us=until;return 0;
+}
+void os_owner_notify_from_isr(const struct os_owner *o){assert(o==&owner);}
+int os_owner_clock(uint64_t id,a733_clock_mask_t shared,a733_clock_mask_t exclusive,struct a733_clock_token *t)
+{
+    assert(id==OWNER_ID&&!clock_held&&(shared&A733_CLOCK_PLL_VIDEO0)&&exclusive==(A733_CLOCK_VI|A733_CLOCK_TWI11));
+    clock_held=1;t->id=1;return 1;
+}
+int os_owner_clock_release(struct a733_clock_token *t){if(t->id){assert(clock_held);clock_held=0;t->id=0;}return 1;}
+int os_owner_pins(uint64_t id,const struct a733_pin_request_banked *r,unsigned count,struct a733_pin_lease_banked *l,int *retained)
+{
+    assert(id==OWNER_ID&&count==14&&!pins_held&&strchr(trace,'h')&&!(get(CSI_BGR)&BIT(16)));
+    for(unsigned i=0;i<10;++i)assert(r[i].bank==A733_PIN_K&&r[i].pin==i&&r[i].desired.function==2);
+    assert(r[10].bank==A733_PIN_E&&r[10].pin==5&&r[10].desired.function==2);
+    assert(r[11].bank==A733_PIN_E&&r[11].pin==6&&r[11].desired.function==1&&r[11].output_value==1);
+    assert(r[12].pin==7&&r[13].pin==8&&r[12].desired.function==8&&r[12].desired.pull==1);
+    pins_held=1;pwdn_level=1;l->id=1;*retained=0;event('P');return 1;
+}
+int os_owner_pins_release(struct a733_pin_lease_banked *l){if(l->id){assert(pins_held&&pwdn_level==1);pins_held=0;l->id=0;}return 1;}
+uint32_t os_owner_apb1_hz(a733_clock_mask_t *shared){*shared=A733_CLOCK_FABRIC|A733_CLOCK_OSC|A733_CLOCK_REF;return 24000000u;}
+int os_owner_gic_enable(const struct gicv3_spi *g)
+{
+    if(g->intid==DMA_INTID)gic_dma=1;else{assert(g->intid==54);gic_i2c=1;event('i');}
+    return 1;
+}
+int os_owner_gic_disable(const struct gicv3_spi *g){if(g->intid==DMA_INTID)gic_dma=0;else gic_i2c=0;return 1;}
+int gicv3_spi_mask(const struct gicv3_spi *g){(void)g;abort();}
+int os_owner_call(struct os_owner *o,int (*op)(void *),void *arg){assert(o==&owner&&o->task);return op(arg);}
+_Noreturn void os_owner_serve(struct os_owner *o){(void)o;abort();}
+
+/* --- cache, memory and IOMMU ------------------------------------------------------------------------------------ */
+static unsigned invalidates;
+int aarch64_device_cache(enum aarch64_cache_op op,uintptr_t a,size_t bytes)
+{(void)a;(void)bytes;if(op==AARCH64_CACHE_INVALIDATE)++invalidates;return 1;}
+/* Low addresses, below the IOMMU's 16 GiB physical reach and outside the sanitizer's shadow. */
+#define POOL ((void *)UINT64_C(0x40000000))
+static uint8_t *pool;
+int os_memory_device_acquire(uint64_t bytes,unsigned access,uint32_t devices,void **base)
+{
+    assert(access==SS_MEMORY_READ&&devices==UMEM_DEV_CAMERA&&!held_memory&&bytes<=(UINT64_C(16)<<20));
+    if(!pool){
+        pool=mmap(POOL,UINT64_C(16)<<20,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);
+        assert(pool==POOL);
+    }
+    memset(pool,0,(size_t)bytes);
+    held_memory=1;*base=pool;return SS_MEMORY_OK;
+}
+int os_memory_held_release(void *base){assert(held_memory&&base==pool&&!attached);held_memory=0;return SS_MEMORY_OK;}
+static uint64_t next_iova=OS_IOMMU_IOVA_BASE;
+static struct a733_iommu_span maps[2];
+int os_iommu_iova(uint64_t bytes,uint64_t align,uint64_t *iova,struct os_iommu_iova *r,uint16_t masters,uint64_t guard)
+{
+    assert(masters==CAMERA_MASTERS&&!r->masters&&align==4096);
+    next_iova+=guard;
+    *r=(struct os_iommu_iova){.iova=next_iova,.bytes=bytes,.masters=masters};
+    *iova=next_iova;next_iova+=bytes+guard;
+    return 1;
+}
+int os_iommu_attach(uint16_t masters,const struct a733_iommu_span *s,unsigned count)
+{
+    assert(masters==CAMERA_MASTERS&&count==2&&!attached&&clocks_running());
+    assert(s[0].access==A733_IOMMU_WRITE&&s[1].access==A733_IOMMU_READ&&s[1].bytes==4096);
+    maps[0]=s[0];maps[1]=s[1];attached=1;event('I');return 1;
+}
+int os_iommu_detach(uint16_t masters)
+{
+    assert(masters==CAMERA_MASTERS&&attached&&!(get(DMA+0x200)&1u)&&!(get(VIPP+0x40)&1u));
+    attached=0;cam.frame_range=(struct os_iommu_iova){0};cam.parameter_range=(struct os_iommu_iova){0};return 1;
+}
+int os_iommu_release(struct os_iommu_iova *r){*r=(struct os_iommu_iova){0};return 1;}
+int os_iommu_scan(unsigned master,struct a733_iommu_owner_fault *f){assert(master==1);*f=(struct a733_iommu_owner_fault){0};return 1;}
+static uint8_t *physical(uint64_t iova,uint64_t bytes)
+{
+    for(unsigned i=0;i<2;++i)
+        if(iova>=maps[i].iova&&iova+bytes<=maps[i].iova+maps[i].bytes)return (uint8_t *)(uintptr_t)(maps[i].physical+(iova-maps[i].iova));
+    fprintf(stderr,"unmapped iova %#llx\n",(unsigned long long)iova);abort();
+}
+
+/* --- the sensor's I2C engine and the OV5640 ----------------------------------------------------------------------- */
+static int engine_on, engine_pending;
+int a733_i2c_clock_word(uint32_t input_hz,uint32_t target_hz,uint32_t *word,uint32_t *rate)
+{assert(input_hz==24000000u&&target_hz==400000u);*word=0x11;*rate=target_hz;return 1;}
+void a733_i2c_engine_init(struct a733_i2c_engine *e,const struct a733_i2c_io *io){*e=(struct a733_i2c_engine){.io=*io};}
+void a733_i2c_engine_reset(struct a733_i2c_engine *e){(void)e;assert(get(twi11.bgr)==(BIT(0)|BIT(16)));}
+int a733_i2c_engine_reset_done(struct a733_i2c_engine *e){(void)e;return 1;}
+void a733_i2c_engine_enable(struct a733_i2c_engine *e,uint32_t word){(void)e;assert(word==0x11);engine_on=1;}
+int a733_i2c_engine_idle(struct a733_i2c_engine *e){(void)e;return engine_on;}
+void a733_i2c_engine_disable(struct a733_i2c_engine *e){(void)e;engine_on=0;}
+static void sensor_written(uint16_t reg)
+{
+    const int on=sensor[0x300e]==0x45&&sensor[0x4202]==0;
+    if(on&&!sensor_streaming){
+        assert(strchr(trace,'p'));
+        event('s');
+    }
+    sensor_streaming=on;
+    (void)reg;
+}
+int a733_i2c_engine_begin(struct a733_i2c_engine *e,const struct a733_i2c_message *m,uint32_t count)
+{
+    assert(engine_on&&gic_i2c&&!engine_pending&&(count==1||count==2));
+    ++i2c_transfers;
+    engine_pending=1;
+    e->result=A733_I2C_OK;
+    /* The sensor answers only with its clock running and PWDN released. */
+    if(!sensor_present||m[0].address!=0x3c||pwdn_level!=0||!(get(CSI_MASTER(1))&BIT(31))){e->result=A733_I2C_NACK_ADDRESS;return 1;}
+    event('S');
+    assert(m[0].flags==0&&m[0].length>=2);
+    const uint16_t reg=(uint16_t)(m[0].data[0]<<8|m[0].data[1]);
+    if(count==2){assert(m[0].length==2&&m[1].flags==A733_I2C_READ&&m[1].length==1);m[1].data[0]=sensor[reg];return 1;}
+    for(uint32_t i=2;i<m[0].length;++i){sensor[(uint16_t)(reg+i-2)]=m[0].data[i];sensor_written((uint16_t)(reg+i-2));}
+    return 1;
+}
+int a733_i2c_engine_irq(struct a733_i2c_engine *e){(void)e;if(!engine_pending)return 0;engine_pending=0;return 1;}
+int a733_i2c_engine_abort(struct a733_i2c_engine *e){engine_pending=0;e->result=A733_I2C_TIMEOUT;return 1;}
+static void sensor_reset(void){memset(sensor,0,sizeof sensor);sensor[0x300a]=0x56;sensor[0x300b]=0x40;sensor_streaming=0;}
+
+/* --- the application's side and the DMA producer ------------------------------------------------------------------ */
+static unsigned wakes, frames_made, inject_error;
+static uint64_t held_y[SLOTS+1];static unsigned holding;
+void os_application_wake_task_from_isr(TaskHandle_t t,long *woken){assert(t==(void *)1);++wakes;*woken=1;}
+static uint8_t pattern(unsigned frame,unsigned plane,size_t i){return (uint8_t)(frame*29u+plane*101u+i*7u+(i>>9));}
+/* One frame: VSYNC latches the programmed addresses, the frame is written there, then frame done. */
+static void produce(void)
+{
+    if(!sensor_streaming||!(get(DMA+0x200)&1u)||!(get(VIPP+0x40)&1u)||!(get(PORT(0))&1u)||!gic_dma)return;
+    const uint64_t y=(uint64_t)get(DMA_Y)<<2,uv=(uint64_t)get(DMA_UV)<<2;
+    put(DMA_STATUS,get(DMA_STATUS)|DMA_VSYNC);
+    os_camera_irq();
+    const size_t plane=(size_t)cam.mode.width*cam.mode.height;
+    uint8_t *py=physical(y,plane),*puv=physical(uv,plane);
+    for(unsigned h=0;h<holding;++h)assert((uint64_t)(uintptr_t)py!=held_y[h]);
+    ++frames_made;
+    for(size_t i=0;i<plane;++i){py[i]=pattern(frames_made,0,i);puv[i]=pattern(frames_made,1,i);}
+    now_us+=cam.frame_us;
+    put(DMA_STATUS,get(DMA_STATUS)|DMA_FRAME_DONE|(inject_error&&frames_made>=inject_error?BIT(6):0));
+    os_camera_irq();
+}
+int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context)
+{
+    if(!ready(context))produce();
+    if(ready(context))return 1;
+    now_us=until;return 0;
+}
+static uint32_t fnv(const struct sunstone_camera_frame *f)
+{
+    uint32_t h=2166136261u;
+    for(unsigned p=0;p<2;++p)for(size_t i=0;i<f->bytes[p];++i)h=(h^f->plane[p][i])*16777619u;
+    return h;
+}
+static uint32_t expected(unsigned frame,size_t plane)
+{
+    uint32_t h=2166136261u;
+    for(unsigned p=0;p<2;++p)for(size_t i=0;i<plane;++i)h=(h^pattern(frame,p,i))*16777619u;
+    return h;
+}
+
+static void boot_state(int pll,int domain)
+{
+    memset(map,0,sizeof map);
+    put(OSC,UINT32_C(0x10000002));put(CCU,UINT32_C(0xf8000000)|79u<<16|79u<<8);
+    put(PCK_VI,domain?8:0);put(PCK_VI+8,domain?8:0);
+    /* PLL_VIDEO0 at the vendor point: N 54, P0 4 (VCO 1296 MHz, 4X 324 MHz), output gate default-on. */
+    put(PLL_VIDEO0,pll?(UINT32_C(0xf8000000)|53u<<8|3u<<20):UINT32_C(0x40126200));
+    put(VIDEOPLL_GATE,UINT32_C(0x00770077));put(VIDEOPLL_STATUS,UINT32_C(0x00770000));
+    put(AHB_GATES,4);put(MBUS_GATES,BIT(24));
+    /* Boot left the block running: gates open, resets released, the PHY powered and a port and DMA enabled. */
+    put(VIDEO_IN_BGR,BIT(16));put(CSI_BGR,BIT(0)|BIT(16));put(CSI_CLK,BIT(31)|3u);
+    put(TOP,0xb0f);put(PORT(0),1);put(DMA,1);put(DMA+0x200,1);put(VIPP,1);
+    put(twi11.bgr,BIT(0)|BIT(16));put(twi11.base+A733_I2C_STAT,A733_I2C_STAT_IDLE);
+    sensor_reset();
+    memset(trace,0,sizeof trace);events=0;ccu_writes=0;
+}
+static struct sunstone_camera camera;
+static int cstart(unsigned w,unsigned h)
+{
+    struct sunstone_camera_mode m={w,h,SUNSTONE_CAMERA_NV16,0,0};
+    return camera.ops->start(camera.context,&m,now_us+2000000u);
+}
+static int cnext(struct sunstone_camera_frame *f){return camera.ops->next(camera.context,f,now_us+1000000u);}
+
+int main(void)
+{
+    assert(os_camera_start()==1);
+    boot_state(1,1);
+    /* Open: from the running state, gates closed and resets asserted, pins, resets released, analog setup, the I2C
+     * interrupt, the sensor clock. */
+    assert(ss_csi_camera_open(0,&camera)==1&&started&&readied&&clock_held&&pins_held);
+    printf("open order %s\n",trace);
+    assert(!strcmp(trace,"hPraim"));
+    assert(get(CSI_CLK)==(BIT(31)|UINT32_C(5)<<24)&&get(ISP_CLK)==(BIT(31)|UINT32_C(4)<<24));
+    assert(get(CSI_MASTER(1))==BIT(31)&&(get(MBUS_ENABLES)&0x300u)==0x300u&&get(CSI_BGR)==(BIT(0)|BIT(16)));
+    assert((get(TOP)&UINT32_C(0x67001f0f))==0xb0f&&!get(PORT(0))&&!get(DMA)&&!gic_dma&&gic_i2c&&pwdn_level==1);
+    assert(ss_csi_camera_open(0,&camera)==1&&ss_csi_camera_open(1,&camera)==-1);
+    /* The inventory: the sensor's sizes the receiver takes, as NV16. */
+    struct sunstone_camera_mode m;
+    unsigned modes=0,vga=0;
+    while(camera.ops->enumerate(camera.context,modes,&m)==1){
+        printf("mode %u: %ux%u NV16 interval %u/%u\n",modes,m.width,m.height,m.interval_num,m.interval_den);
+        assert(m.format==SUNSTONE_CAMERA_NV16&&m.interval_num&&m.interval_den);
+        if(m.width==640&&m.height==480){vga=1;assert(m.interval_den/m.interval_num>=29u);}
+        ++modes;
+    }
+    assert(modes>=8&&vga);
+    assert(cstart(641,480)==-1&&!held_memory);
+    /* Start VGA. */
+    memset(trace,0,sizeof trace);events=0;
+    assert(cstart(640,480)==1&&held_memory&&attached&&sensor_streaming);
+    printf("start order %s\n",trace);
+    assert(!strcmp(trace,"ISdps"));
+    struct ss_csi_camera_info info;
+    assert(ss_csi_camera_info(&info)==1&&!info.fault&&info.width==640&&info.height==480&&info.slots==SLOTS);
+    printf("settle %u cycles at %u Hz, link %u Hz, pixel %u Hz, deskew %u, frame %u us, %u I2C transfers\n",
+        info.settle,info.csi_hz,info.link_hz,info.pixel_hz,info.deskew,cam.frame_us,i2c_transfers);
+    /* Settle inside the D-PHY window 85 ns + 6 UI to 145 ns + 10 UI at the top clock. */
+    {
+        const double ui=1.0/(2.0*info.link_hz),cycles=info.settle/(double)CSI_HZ;
+        assert(cycles>85e-9+6*ui&&cycles<145e-9+10*ui);
+    }
+    assert((get(PHY(0)+0x28)&UINT32_C(0x00ff030f))==(0x300u|info.settle<<16)&&get(PORT(0)+4)==0x10&&
+        (get(PHY(0)+0x18)>>20&31u)==2u&&get(PORT(0)+0x108)==0x1e&&(get(PARSER(0)+0xc)&3u)==2u);
+    assert(get(PARSER(0)+0x28)==640u<<16&&get(PARSER(0)+0x2c)==480u<<16);
+    assert(get(DMA+0x210)==640u<<16&&get(DMA+0x23c)==(480u<<16|1280u)&&get(DMA_INT_EN)==DMA_EVENTS);
+    assert(get(VIPP+0x50)==(uint32_t)(maps[1].iova>>2)&&get(ROUTE+0x40)==0&&get(ROUTE+0xa0)==4);
+    {
+        uint8_t ref[1024];
+        a733_vipp_unity_parameters(ref,640,480);
+        assert(!memcmp(physical(maps[1].iova,1024),ref,1024));
+    }
+    assert(sensor[0x3808]==640>>8&&sensor[0x3809]==(640&255)&&sensor[0x380a]==480>>8&&sensor[0x380b]==(480&255));
+    /* Frames, each released before the next. */
+    struct sunstone_camera_frame f;
+    for(unsigned i=1;i<=3;++i){
+        assert(cnext(&f)==1);
+        assert(f.sequence==i&&f.bytes[0]==640u*480u&&f.bytes[1]==640u*480u&&f.stride[0]==640&&f.stride[1]==640);
+        assert(f.plane[0]>=pool&&f.plane[1]==f.plane[0]+640u*480u&&fnv(&f)==expected(i,640u*480u));
+        assert(camera.ops->release(camera.context,f.token,0)==1&&camera.ops->release(camera.context,f.token,0)==-1);
+    }
+    assert(invalidates==3);
+    /* Hold every frame the ring gives: the DMA then repeats its slot, drops those frames and never writes a held one. */
+    struct sunstone_camera_frame kept[SLOTS];
+    holding=0;
+    while(holding<SLOTS){
+        const int r=cnext(&kept[holding]);
+        if(r!=1){assert(r==0);break;}
+        held_y[holding]=(uint64_t)(uintptr_t)kept[holding].plane[0];
+        ++holding;
+    }
+    assert(holding==SLOTS-1);  /* one slot stays with the DMA, which rewrites it */
+    for(unsigned i=0;i<3;++i)produce();
+    assert(ss_csi_camera_info(&info)==1&&info.dropped>=3);
+    for(unsigned h=0;h<holding;++h)assert(camera.ops->release(camera.context,kept[h].token,0)==1);
+    holding=0;
+    assert(cnext(&f)==1&&fnv(&f)==expected(frames_made,640u*480u));
+    assert(camera.ops->release(camera.context,f.token,0)==1);
+    /* Stop: path disabled, sensor down, IOMMU detached, memory returned; then a second start works. */
+    assert(camera.ops->stop(camera.context,0)==1&&!sensor_streaming&&pwdn_level==1&&!attached&&!held_memory&&!gic_dma);
+    assert(!(get(PORT(0))&1u)&&!(get(DMA+0x200)&1u)&&!(get(VIPP)&3u)&&!(get(PHY(0))&1u)&&sensor[0x300e]==0x40);
+    assert(cnext(&f)==-1);
+    assert(cstart(1280,720)==1&&cnext(&f)==1&&f.bytes[0]==1280u*720u&&camera.ops->stop(camera.context,0)==1);
+    /* Close: everything back to reset with its clock gated, leases returned. */
+    assert(ss_csi_camera_close()==1&&!clock_held&&!pins_held&&!gic_i2c&&!engine_on);
+    assert(!(get(CSI_BGR)&(BIT(0)|BIT(16)))&&!(get(VIDEO_IN_BGR)&BIT(16))&&!(get(CSI_CLK)&BIT(31))&&
+        !(get(CSI_MASTER(1))&BIT(31))&&!(get(MBUS_ENABLES)&0x300u)&&!(get(twi11.bgr)&(BIT(0)|BIT(16))));
+    assert(ss_csi_camera_close()==1);
+    /* A DMA error ends the stream: next fails with the status, stop still returns everything. */
+    boot_state(1,1);
+    assert(ss_csi_camera_open(0,&camera)==1&&cstart(640,480)==1);
+    inject_error=frames_made+2;
+    assert(cnext(&f)==1&&camera.ops->release(camera.context,f.token,0)==1);
+    assert(cnext(&f)==-1&&ss_csi_camera_info(&info)==1&&info.fault==F_STREAM&&(info.fault_detail&BIT(6)));
+    inject_error=0;
+    assert(camera.ops->stop(camera.context,0)==1&&!held_memory&&ss_csi_camera_close()==1);
+    /* No sensor answers: start fails, the sensor stays powered down and the memory and mappings are returned. */
+    boot_state(1,1);sensor_present=0;
+    assert(ss_csi_camera_open(0,&camera)==1&&cstart(640,480)==-1);
+    assert(ss_csi_camera_info(&info)==1&&info.fault==F_SENSOR_BUS&&!held_memory&&!attached&&pwdn_level==1&&!gic_dma);
+    assert(cam.phase==OPEN&&ss_csi_camera_close()==1&&!clock_held);
+    sensor_present=1;
+    /* PLL_VIDEO0 off, or the VI domain off: refused before any CCU write or lease. */
+    boot_state(0,1);
+    assert(ss_csi_camera_open(0,&camera)==-1&&ss_csi_camera_info(&info)==1&&info.fault==F_PLL&&!ccu_writes&&!clock_held);
+    boot_state(1,0);
+    assert(ss_csi_camera_open(0,&camera)==-1&&ss_csi_camera_info(&info)==1&&info.fault==F_POWER&&!ccu_writes&&!clock_held);
+    puts("PASS camera-service");
+    return 0;
+}
