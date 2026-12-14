@@ -148,6 +148,9 @@ static int os_npu_complete(void){return 0;}
 struct ss_grant;
 static void application_main(const struct ss_grant *grant){(void)grant;}
 static const struct { void (*main)(const struct ss_grant *); } ss_application={application_main};
+/* The GPU queue is in every image; this session does not grant it, so its state is idle (0). */
+#define OS_STOP_DETAIL_GPU_LOSS UINT64_C(0x4750554c)
+static unsigned os_gpu_queue_state(void){return 0;}
 extern uint64_t os_application_window_us;     /* apps/os/os.h; services.c defines it */
 #include "../apps/os/services.c"
 /* The state of the main task's OS wait (apps/os/application.c), whose functions event-sd.py extracts. The main task is
