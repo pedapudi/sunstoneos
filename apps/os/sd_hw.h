@@ -66,16 +66,6 @@ struct os_sd_device {
 #define OS_SD_PROGRESS_WRITE_US (2u * (OS_SD_WRITE_US + OS_SD_PAUSE_US) + OS_SD_RECOVERY_US)
 #define OS_SD_CLOSE_WORST_US (OS_SD_CLOCK_US + OS_SD_BANK_US + 7u * OS_SD_PAUSE_US)
 
-/* Test planning uses measured work on the current cards. The 4 MiB p99
- * flush was 803 ms and the full SDR104 identification took 893 ms
- * (docs/sd-card.md, section 11). Add the ACMD41 allowance to each measured
- * restart in the ladder so a healthy slow start does not consume the
- * workload's time. Hardware can keep working up to the caller's deadline. */
-#define OS_SD_MEASURED_FLUSH_BYTES (4u * 1024u * 1024u)
-#define OS_SD_MEASURED_FLUSH_US UINT64_C(803000)
-#define OS_SD_MEASURED_IDENTIFY_US UINT64_C(893000)
-#define OS_SD_SESSION_LADDER_US (OS_SD_RECOVERIES * SUNXI_SD_WRITE_BUSY_US + (OS_SD_RECOVERIES - 1u) * (SUNXI_SD_INIT_US + (1u + OS_SD_SDR104_200) * OS_SD_MEASURED_IDENTIFY_US))
-
 #define OS_SD_BOUND_READ_US (OS_SD_STEP_US + OS_SD_READ_WORST_US)
 #define OS_SD_WRITE_RECHECK_US (SUNXI_SD_WRITE_BUSY_US / 2u)
 /* A sample can fall inside a block. Allow the rest of that block, one

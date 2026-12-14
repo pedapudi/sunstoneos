@@ -195,7 +195,7 @@ static void stop_record(void)
 /* The status LED in a halt, which "slowly flashes" (the owner, power-plan D1): PL7, active high (docs/board-wiring.md), on
  * and off for 1 s each (0.5 Hz, chosen), stepped by the supervisor's pass. The lease expects PL7 as it is at reset, IO
  * disabled (function 15, pull 0, drive 1: A733 User Manual V1.00 18.14.7.2, 18.14.7.5, 18.14.7.6), and the manager
- * checks the bank's present outputs against the session's bank-L latch before it writes PL_DAT (drivers/pinctrl/
+ * checks the bank's present outputs against its bank-L latch before it writes PL_DAT (drivers/pinctrl/
  * a733_pins.c latch_consistent). Whether boot0 leaves PL7 or PL_DAT at reset on a card boot is unknown; a pin found
  * otherwise is refused, not guessed at. A refusal is logged and the halt goes on dark. A busy pin lock is tried again on
  * the next pass; the 1 ms lock bound is chosen to keep the pass short. DCDC1 also feeds the LED through R85
@@ -288,5 +288,5 @@ int os_stop_supervise(void *supervisor)
     if(portGET_CORE_ID()!=0)fail(0x73f);
     stop_record();
     a733_smp_exit_privileged(OS_STOP_STATUS,detail);
-    return 0;   /* the EL3 stop did not take the call: renewal stops and WDT0 ends the session */
+    return 0;   /* the EL3 stop did not take the call: renewal stops and WDT0 resets the board */
 }

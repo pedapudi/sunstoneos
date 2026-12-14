@@ -16,7 +16,7 @@ uint64_t a733_smp_counter(void);
 struct board_radio;
 void os_radio_scan_step(struct board_radio *,int result);
 /* The one stop routine (apps/os/cpu-return.c, power-plan D1). A trigger sets the stop and its target; the supervisor
- * steps the registered owners (apps/os/quiesce.c) class by class and ends the session by the target:
+ * steps the registered owners (apps/os/quiesce.c) class by class and ends the boot by the target:
  * REBOOT, REBOOT_USB  the `reboot` and `reboot usb` commands: a system reset with GP2 asking the card gate for one card
  *         boot or for FEL (power-plan D3);
  * THERMAL  a CRITICAL temperature: the CPU close, then reset to FEL as REBOOT_USB;
