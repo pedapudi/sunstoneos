@@ -9,7 +9,6 @@ static unsigned clock_ready,thermal_ready,progresses,race;
 /* The periodic-poll mutation calls it. */
 static __attribute__((unused)) uint64_t now(void){return host_time_us();}
 static void ss_progress(void){++progresses;}
-static _Noreturn void ss_fail(unsigned code){fprintf(stderr,"failure %x\n",code);abort();}
 static int ss_clock_ready(void)
 {
     unsigned ready=clock_ready;
