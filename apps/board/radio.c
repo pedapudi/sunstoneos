@@ -252,7 +252,7 @@ static int event_work(void *cookie)
     else if(!stopping&&!atomic_load_explicit(&r->network_started,memory_order_relaxed)&&
             r->stage!=ONLINE&&r->stage!=SCANNED&&r->stage!=DOWN)until=event_min(until,r->config.startup_deadline_us);
     /* The address stage's bound wakes the owner itself; no DHCP retransmission has to come first. So does the serve
-     * stage's end, which leaves the fence its bound before the startup deadline. */
+     * stage's end, which leaves the fence its bound before the traffic's end (traffic_bound). */
     if(!stopping&&(r->stage==ONLINE||r->recover)&&r->config.address)
         until=event_min(until,r->operation_deadline);
     if(!stopping&&r->stage==ONLINE&&r->config.serve&&!r->address_offline&&
@@ -1241,6 +1241,7 @@ static void address_record(struct board_radio *r,uint32_t flags)
     if(r->config.data&&atomic_load_explicit(&r->data_done,memory_order_acquire)){
 #ifdef SUNSTONE_A733_RADIO_IRQ
         const uint64_t dropped=r->session.netdev.rx_dropped;
+        if(r->recover_count&&r->recover_restored_us)r->data.flags|=A733_RADIO_DATA_REJOINED;
 #else
         const uint64_t dropped=0;
 #endif
@@ -1352,20 +1353,19 @@ static void station_poll(struct board_radio *r)
 #undef SAMPLING
 #undef SAMPLE_US
 }
-/* The serve stage's bound when the application names none (SUNSTONE_NET_CALL_DISCOVER_SSH's serve_until). A session
- * that ends keeps the startup deadline, so a returning run's application still finishes inside its own time. A
- * resident session never ends (its deadline lies beyond every counter value): its station serves for the radio's
- * lifetime, which is the same, until power-off or the application's END_SERVE. */
-#ifdef SUNSTONE_A733_OS
-#include "a733_board_application.h"
-unsigned board_session_lifetime(void);  /* apps/os/sealed.c */
-#endif
-static uint64_t serve_bound(const struct board_radio *r)
+/* The end of the station's traffic once it is online: the data stage's exchange and the serve stage when the
+ * application names no end (SUNSTONE_NET_CALL_DISCOVER_SSH's serve_until). The startup deadline bounds bring-up; it
+ * stays the traffic's end only where the session's end gives the station no stop of its own: the board application
+ * and the OS's supervised lifetime, whose stage ends early enough to shut the module down in order. The OS image
+ * (os_radio_traffic_end_us) lets a resident or returning session's traffic run while the session serves. Station run
+ * 1797209369332460136-9bd97cba: a returning OS session's exchange ended 48 s after the session start, at this bound
+ * when it was the startup deadline, with ten minutes of session left. */
+extern uint64_t os_radio_traffic_end_us(uint64_t startup_deadline_us,uint64_t lifetime_deadline_us)
+    __attribute__((weak));  /* apps/os/radio.c */
+static uint64_t traffic_bound(const struct board_radio *r)
 {
-#ifdef SUNSTONE_A733_OS
-    if(board_session_lifetime()==A733_LIFETIME_RESIDENT)return r->platform.config.lifetime_deadline_us;
-#endif
-    return r->config.startup_deadline_us;
+    return os_radio_traffic_end_us?os_radio_traffic_end_us(r->config.startup_deadline_us,
+        r->platform.config.lifetime_deadline_us):r->config.startup_deadline_us;
 }
 /* The address stage once the network has started. The client's resolve waits in the network task for the lease and
  * then queries the leased DNS server. When it has replied and the data stage has ended, the network parks (no
@@ -2369,10 +2369,10 @@ static enum board_radio_result poll_once(struct board_radio *r)
                 }
                 if(!r->config.address){r->stage=SCANNED;report_progress(r);return publish(r,BOARD_RADIO_SCANNED);}
                 /* The address stage's bound runs from here: the network's start, the lease, the resolve and the fence. The
-                 * data stage's bound is the startup deadline; the runtime lease renews inside it. */
+                 * data and serve stages' bound is the traffic's end; the runtime lease renews inside it. */
                 if(!r->address_started){
-                    r->address_started=1;r->operation_deadline=r->config.data?r->config.startup_deadline_us:
-                        r->config.serve?serve_bound(r):bounded_deadline(r,now,r->config.address_timeout_us);
+                    r->address_started=1;r->operation_deadline=r->config.data||r->config.serve?traffic_bound(r):
+                        bounded_deadline(r,now,r->config.address_timeout_us);
                 }
                 /* The network attaches once the transport is idle and the owner holds the words for the network's
                  * secret; until then each pass tries again. */
@@ -2750,11 +2750,11 @@ static void data_reply(struct board_radio *r,const struct sunstone_net_reply *re
         break;
     }
 }
-/* The next request of the exchange, each bounded by the client's end: the startup deadline less the close's and the
- * fence's bounds. A bound passed before a request closes the socket or ends the exchange. */
+/* The next request of the exchange, each bounded by the client's end: the traffic's end (traffic_bound) less the
+ * close's and the fence's bounds. A bound passed before a request closes the socket or ends the exchange. */
 static void data_submit(struct board_radio *r)
 {
-    uint64_t end=r->config.startup_deadline_us-DATA_CLOSE_BOUND_US-ADDRESS_FENCE_BOUND_US,now;
+    uint64_t end=traffic_bound(r)-DATA_CLOSE_BOUND_US-ADDRESS_FENCE_BOUND_US,now;
     if(!a733_counter_clock_now(&r->config.shared->counter,&now))now=end;
     if(r->data_step<5&&now>=end){r->data.flags|=A733_RADIO_DATA_DEADLINE;r->data_step=r->data_handle?5u:6u;}
 #ifdef SUNSTONE_RADIO_TEST_REASSOCIATE
@@ -2973,7 +2973,7 @@ static int lan_frame(struct board_radio *r,uint64_t now)
 /* The next request of the local exchange, bounded as the HTTP exchange's are. */
 static void lan_submit(struct board_radio *r)
 {
-    uint64_t end=r->config.startup_deadline_us-DATA_CLOSE_BOUND_US-ADDRESS_FENCE_BOUND_US,now;
+    uint64_t end=traffic_bound(r)-DATA_CLOSE_BOUND_US-ADDRESS_FENCE_BOUND_US,now;
     if(!a733_counter_clock_now(&r->config.shared->counter,&now))now=end;
     if(now>=end&&r->lan_step!=LAN_CLOSE_UDP&&(r->lan_step<LAN_CLOSE||r->lan_step>LAN_DONE)){
         if(r->lan_step<LAN_CLOSE_UDP){if(r->lan_handle)r->lan_step=LAN_CLOSE_UDP;else{lan_fallback(r);data_submit(r);return;}}

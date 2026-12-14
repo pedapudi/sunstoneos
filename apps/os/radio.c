@@ -142,6 +142,19 @@ int os_radio_client_blocked_until(uint64_t until)
 {return radio_blocked_until(OS_SERVICE_NETWORK,6,until);}
 #endif
 static struct board_radio_profile profile;
+/* The end of the station's traffic (apps/board/radio.c traffic_bound). A resident session serves for the radio's
+ * lifetime; its stop request stops the radio (radio_quiesce). A returning session starts its return
+ * OS_CPU_RETURN_RESERVE_US before its deadline (os_cpu_return_cutoff) and stops the radio in it, so its traffic ends at
+ * that cutoff, the exchange's own close and fence before it. A supervised session gets no stop request (os_stop_request)
+ * that would stop a live station, so its traffic keeps the startup deadline and the stage's end shuts the module down
+ * in order before the session ends. */
+uint64_t os_radio_traffic_end_us(uint64_t startup_deadline_us,uint64_t lifetime_deadline_us)
+{
+    if(board_session_lifetime()==A733_LIFETIME_RESIDENT)return lifetime_deadline_us;
+    if(!os_returning())return startup_deadline_us;
+    const uint64_t cutoff=os_cpu_return_cutoff()/24;
+    return cutoff<lifetime_deadline_us?cutoff:lifetime_deadline_us;
+}
 static unsigned admitted;
 /* The CPU0 supervisor samples the upload (board_radio_watch); outside the owner and quiesce code the checks extract. */
 void os_radio_watch(void){board_radio_watch(os_board_radio(),a733_smp_counter()/24u);}

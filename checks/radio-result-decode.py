@@ -228,7 +228,7 @@ def main():
     assert done['address'] == radio_result.decode(bytes(addressed) + entry + counts + tail + rsn + slow + section)['address']
     assert done['data'] == {'step': 'done', 'complete': True, 'malformed': False, 'status_not_200': False, 'excess': False,
                             'deadline_passed': False, 'local_peer': False, 'asked_local': False, 'heard_local': False,
-                            'failure': None, 'stack_result': None, 'http_status': 200,
+                            'rejoined': False, 'failure': None, 'stack_result': None, 'http_status': 200,
                             'header_bytes': 1320, 'body_bytes': 1048576, 'receives': 720, 'connect_ms': 41.0,
                             'first_byte_ms': 95.0, 'body_ms': 8000.0, 'throughput_kbit_s': 1048.6,
                             'rx_rate_mbit_s': 54.0, 'rx_dropped': 3}, done['data']
@@ -241,6 +241,10 @@ def main():
                                                     1 | 32 | 64 | 128, 6, 0, 108, 0))['data']
     assert local['local_peer'] and local['asked_local'] and local['heard_local'] and local['complete'] and \
         local['http_status'] is None and local['throughput_kbit_s'] == 12905.6 and local['rx_rate_mbit_s'] == 54.0, local
+    # Flags bit 9: the link was lost while the stage ran and the station rejoined; a loss without it had not.
+    rejoined = radio_result.decode(prior + struct.pack('<6IiHHBBBB', 4194304, 0, 2850, 49000, 13000, 2600000, 0, 0,
+                                                       1 | 32 | 64 | 128 | 512, 6, 0, 108, 0))['data']
+    assert rejoined['rejoined'] and rejoined['complete'] and not local['rejoined'], rejoined
     # Flags bit 8: the rate byte is in Mbit/s, so an HE or HT rate past 127.5 Mbit/s reads as its value.
     rated = radio_result.decode(prior + struct.pack('<6IiHHBBBB', 4194304, 0, 2850, 49000, 13000, 2600000, 0, 0,
                                                     1 | 32 | 256, 6, 0, 143, 0))['data']
