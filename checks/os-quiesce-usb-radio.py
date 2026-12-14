@@ -23,6 +23,11 @@ static uint64_t published_deadline;
 static int usb_opened=1;
 static int os_service_started(enum os_service s) {assert(s==OS_SERVICE_USB_HOST); return usb_opened;}
 static int os_stop_requested(void) {return closing;}
+/* PARKED: the stop's application step has parked the application (os_application_stopped, apps/os/application.c). */
+static int parked;
+static int os_application_stopped(void) {return parked;}
+static unsigned retires;
+static void os_usb_service_retire(void) {++retires;}
 /* FAILING: a stop runs (its target set), which holds every owner's failure; no owner is excluded (apps/os/quiesce.c). */
 static int resident_stop(void) {return failing;}
 static int skipped(const struct os_quiesce *q) {(void)q; return 0;}
@@ -56,7 +61,6 @@ static int halt_result,irq_result,broker_idle,platform_result,typec_result,reque
 static unsigned halt_calls,irq_calls,platform_calls,broker_stops,typec_requests;
 static uint64_t usb_now;
 static uint64_t a733_smp_counter(void) {return usb_now*24;}
-static void os_usb_service_retire(void) {}
 static void os_usb_service_dispatch(void) {assert(halt_result==1&&irq_result==1);}
 static int os_usb_service_idle(void) {return broker_idle;}
 static unsigned os_usb_service_busy(void) {return 0;}
@@ -101,7 +105,12 @@ int main(void)
     usb_opened=0;
     assert(usb_quiesce.step(&usb_quiesce)==OS_QUIESCE_DONE&&notifications==0);
     atomic_store(&usb_quiesce.result,OS_QUIESCE_PENDING);usb_opened=1;
-    assert(usb_quiesce.step(&usb_quiesce)==OS_QUIESCE_PENDING&&notifications==1);
+    assert(usb_quiesce.step(&usb_quiesce)==OS_QUIESCE_PENDING&&notifications==1&&!retires);
+    /* A parked application holds class handles it will never release: the step retires the class service for it, which
+     * ends its requests and returns its borrowed pages, before waking the owner. */
+    parked=1;
+    assert(usb_quiesce.step(&usb_quiesce)==OS_QUIESCE_PENDING&&notifications==2&&retires==1);
+    parked=0;notifications=1;
     usb_stop_fault(0x801,2);
     assert(usb_quiesce.step(&usb_quiesce)==OS_QUIESCE_FAULT);
     assert(usb_quiesce.site==0x1801&&usb_quiesce.value==2&&!fatal);
@@ -221,7 +230,7 @@ def usb(out):
     # energized output on a 10 ms freshness lease, shorter than the supervisor's 20 ms cadence (apps/os/typec-wait.h).
     assert patch.count('os_returning()&&os_stop_requested()&&!os_stop_deadline_us()') == 0
     assert '(!os_usb_quiesce_start||!os_usb_quiesce_start())' in patch
-    print('PASS USB stop: original owner orders halt, IRQ, broker, platform and Type-C proofs; faults stay latched; four mutants fail')
+    print('PASS USB stop: a parked application\'s class handles are retired; original owner orders halt, IRQ, broker, platform and Type-C proofs; faults stay latched; four mutants fail')
 
 
 def radio(out):

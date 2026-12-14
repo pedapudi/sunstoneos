@@ -218,7 +218,7 @@ if not a.late_isr_only:
  # application step has parked it (application.c `stopped`). The NPU's step then asks the NPU's own terminal stop, with
  # the stop's QUEUES deadline as the cutoff, and wakes the client and the bootstrap; it stays pending until the client
  # has closed the queue and the local stop is published (modeled by stopped), then is done with no fault and no board
- # failure. The storage service's queue in the same stop: checks/storage-service.c closes descriptors left open.
+ # failure. The USB class handles in the same stop: checks/os-quiesce-usb-radio.py (the step retires the service).
  m=Model(image,layout);m.register()
  m.put32(layout.address('stopped','apps/os/application.c'),1)
  assert m.call(0,'os_stop_request',(3,))==1     # reboot usb
