@@ -365,6 +365,7 @@ static int step(void)
         unsigned state=atomic_load_explicit(&audio->pool.state,memory_order_acquire);
         if(state==A733_DMA_POOL_WAITING)return 0;
         if(state!=A733_DMA_POOL_READY)return -1;
+        os_dma_abandon_parked();
         r=dma_service_quiesce(&audio->pool.service);if(r<=0)return r;
         r=a733_dma_pool_retire(&audio->pool);if(r<=0)return r;
         audio->stage=RETURN_PARENT;return 0;}

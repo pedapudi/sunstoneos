@@ -18,7 +18,8 @@ GATE_RUNS = [
 LABELS = {0: 'normal-and-delayed-drain', 1: 'failed-mask-retained',
           2: 'uncollected-peer-reply', 3: 'queued-peer-request', 4: 'stuck-busy-retained',
           5: 'idle-owner-retirement', 6: 'abandoned-channel-retained',
-          7: 'abandoned-reply-retained', 8: 'owner-mask-failure-retained', 9: 'reserved-sender-retained'}
+          7: 'abandoned-reply-retained', 8: 'owner-mask-failure-retained', 9: 'reserved-sender-retained',
+          10: 'parked-client-released'}
 
 if not __debug__:
     raise SystemExit('checks require assertions')
@@ -27,7 +28,7 @@ if not __debug__:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--cases', default='0,1,2,3,4,5,6,7,8,9')
+    parser.add_argument('--cases', default='0,1,2,3,4,5,6,7,8,9,10')
     for name in ('freertos', 'tinyusb', 'qemu', 'lld'):
         parser.add_argument('--' + name, type=Path, required=True)
     args = parser.parse_args()

@@ -23,6 +23,10 @@ BaseType_t __wrap_dma_service_task_privileged(TaskFunction_t entry,void *argumen
 static void retirement_admin(void *unused)
 {
     (void)unused;wait_flag(&admin_ready,1);
+    /* Case 10: the OS has parked client 0 (the stop's application step), which holds its channel open with a transfer
+     * running and an uncollected reply. The return owner abandons it before the quiesce, and the worker cancels, drains,
+     * reaps and closes for it, then retires the service. */
+    if(retirement_case==10)configASSERT(dma_service_abandon(&service,0)==0&&dma_service_abandon(&service,DMA_SERVICE_CLIENTS)==-1);
     int result=dma_service_quiesce(&service);
     if(retirement_case==9){
         configASSERT(!result);vTaskDelay(3);
@@ -32,8 +36,12 @@ static void retirement_admin(void *unused)
     TickType_t began=xTaskGetTickCount();
     while(!result){configASSERT(xTaskGetTickCount()-began<100);vTaskDelay(1);result=dma_service_quiesce(&service);}
     unsigned reads=get(&accesses[0]),rearms=get(&rearm_calls);
-    if(retirement_case==5){
+    if(retirement_case==5||retirement_case==10){
         configASSERT(result==1&&dma_service_retired(&service)&&get(&mask_calls)==1);
+        if(retirement_case==10)
+            configASSERT(service.channels[0].phase==DMA_SERVICE_CLOSED&&!service.channels[0].holds_buffers&&
+                         !service.controller.channels[0].claimed&&!service.controller.channels[0].transfer&&
+                         !service.clients[0].pending&&!uxQueueMessagesWaiting(service.clients[0].replies));
     }else{
         configASSERT(result==-1&&!dma_service_retired(&service));
         if(retirement_case==6)configASSERT(service.channels[0].owner==0&&service.controller.channels[0].claimed);
@@ -83,7 +91,15 @@ static void retirement_client(void *unused)
     (void)unused;
     configASSERT(!dma_service_bind_retirement(&service,retirement_mask,&mask_calls));
     if(retirement_case>=5){
-        if(retirement_case==6)configASSERT(request(DMA_SERVICE_OPEN,0,0).result==DMA_SERVICE_OK);
+        if(retirement_case==6||retirement_case==10)configASSERT(request(DMA_SERVICE_OPEN,0,0).result==DMA_SERVICE_OK);
+        if(retirement_case==10){
+            set(&complete[0],0);   /* the transfer runs until it is cancelled */
+            configASSERT(request(DMA_SERVICE_SUBMIT,0,frequency).result==DMA_SERVICE_OK);
+            struct dma_service_request r={.operation=DMA_SERVICE_STATUS};uint64_t ticket;
+            configASSERT(dma_service_send(&service,&r,0,&ticket));
+            while(!uxQueueMessagesWaiting(service.clients[0].replies))vTaskDelay(1);
+            configASSERT(service.channels[0].phase==DMA_SERVICE_RUNNING&&service.channels[0].holds_buffers);
+        }
         if(retirement_case==7||retirement_case==9){
             struct dma_service_request r={.operation=DMA_SERVICE_STATUS};uint64_t ticket;
             configASSERT(dma_service_send(&service,&r,0,&ticket));

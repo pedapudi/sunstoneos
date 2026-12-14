@@ -381,6 +381,36 @@ static void quiesce_idle(struct dma_service *s)
         atomic_store_explicit(&s->retirement_collected,1,memory_order_release);
     dma_service_notify_clients(s);
 }
+static enum dma_service_result execute(struct dma_service *,const struct dma_service_message *,struct a733_i2s_period *);
+/* One worker pass for the clients the OS has parked (dma_service_abandon): each of their channels takes the next of the
+ * client's own operations, CANCEL, REAP or CLOSE, through execute; a drain is left to the next poll. Their replies are
+ * dropped once no request of theirs is queued. 1 when nothing of theirs remains. */
+static int release_abandoned(struct dma_service *s)
+{
+    const unsigned abandoned=atomic_load_explicit(&s->abandoned,memory_order_acquire);
+    int done=1;
+    for(unsigned i=0;i<A733_DMA_CHANNELS;++i){
+        struct dma_service_channel *c=&s->channels[i];
+        if(c->owner>=DMA_SERVICE_CLIENTS||!(abandoned&1u<<c->owner))continue;
+        (void)poll_channel(s,i);
+        struct dma_service_message m={.request={.job=c->profile},.client=c->owner};
+        if(c->phase==DMA_SERVICE_RUNNING)m.request.operation=DMA_SERVICE_CANCEL;
+        else if(c->phase==DMA_SERVICE_RESULT)m.request.operation=DMA_SERVICE_REAP;
+        else if(c->phase==DMA_SERVICE_READY)m.request.operation=DMA_SERVICE_CLOSE;
+        else{done=0;continue;}   /* DRAINING ends at a poll; RECOVERY is retained */
+        struct a733_i2s_period period;
+        const enum dma_service_result r=execute(s,&m,&period);
+        if(m.request.operation==DMA_SERVICE_REAP&&r==DMA_SERVICE_OK){
+            if(s->jobs[m.request.job].kind!=DMA_SERVICE_I2S_STREAM)c->job=DMA_SERVICE_NO_JOB;
+            c->job_ticket=0;c->outcome=DMA_SERVICE_NO_RESULT;
+        }
+        if(c->phase!=DMA_SERVICE_CLOSED)done=0;
+    }
+    if(uxQueueMessagesWaiting(s->requests))return 0;   /* answered first, below in the worker */
+    for(unsigned i=0;i<DMA_SERVICE_CLIENTS;++i)
+        if(abandoned&1u<<i){(void)xQueueReset(s->clients[i].replies);s->clients[i].pending=0;}
+    return done;
+}
 static enum dma_service_result retire(struct dma_service *s,const struct dma_service_message *m)
 {
     if(!s->retirement_mask || m->request.job || m->request.timeout || m->request.period_ticket)
@@ -497,7 +527,8 @@ static void worker(void *argument)
             (void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
             continue;
         }
-        if(atomic_load_explicit(&s->quiesce_requested,memory_order_acquire)){
+        const int released=!atomic_load_explicit(&s->abandoned,memory_order_acquire)||release_abandoned(s);
+        if(released&&atomic_load_explicit(&s->quiesce_requested,memory_order_acquire)){
             quiesce_idle(s);
             if(atomic_load_explicit(&s->activation_state,memory_order_acquire)==SERVICE_ACTIVE)
 #ifdef SUNSTONE_A733_OS
@@ -524,6 +555,9 @@ static void worker(void *argument)
         }
         /* All channels have observed the completion and maintained buffers. */
         SS_LATENCY_EVENT_FINISH(latency_irq, SS_LAT_DMA);
+        /* A parked client's channel takes its next operation at the next pass, which the wait must not postpone
+         * indefinitely: a drained result notifies only its (parked) client. */
+        if(!released){active=1;event_driven_only=0;}
         struct dma_service_message message;
         if (!s->irq_bound) {
 #ifdef SUNSTONE_A733_OS
@@ -677,6 +711,7 @@ static int initialize(struct dma_service *s,const struct a733_dma_operations *op
     atomic_init(&s->retirement_collected,0);
     atomic_init(&s->quiesce_requested,0);
     atomic_init(&s->quiesce_fault,DMA_QUIESCE_NO_FAULT);
+    atomic_init(&s->abandoned,0);
 #ifdef SUNSTONE_A733_OS
     const uint32_t worker_words = OS_TASK_STACK_WORDS(worker, DMA_SERVICE_STACK_WORDS);
     StackType_t *worker_stack = os_guarded_task_stack(worker_words);
@@ -752,6 +787,15 @@ int dma_service_retired(const struct dma_service *s)
 {
     return s && s==instance && s->initialized && s->retirement_mask &&
         atomic_load_explicit(&s->activation_state,memory_order_acquire)==SERVICE_RETIRED;
+}
+int dma_service_abandon(struct dma_service *s,unsigned client)
+{
+    uint64_t level;__asm__ volatile("mrs %0,CurrentEL":"=r"(level));
+    if(level!=4||!s||s!=instance||!s->initialized||client>=DMA_SERVICE_CLIENTS||!s->clients[client].task||
+       xTaskGetSchedulerState()!=taskSCHEDULER_RUNNING)return -1;
+    atomic_fetch_or_explicit(&s->abandoned,1u<<client,memory_order_acq_rel);
+    xTaskNotifyGive(s->worker);
+    return 0;
 }
 int dma_service_quiesce(struct dma_service *s)
 {
