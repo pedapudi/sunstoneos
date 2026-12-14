@@ -9,7 +9,7 @@
 
 /* The workers, in the order of the result's worker table and status bits. */
 enum { W_NPU, W_HFP, W_GPU, W_DMA, W_CAPTURE, W_STORAGE, W_WIFI, W_USB, WORKERS };
-/* A worker's state: its service did not open on this board (W_NOT_AVAILABLE); the configuration gives no input for it (the NPU graph, the HFP peer, the LAN peer or the capture frame
+/* A worker's state: its service did not open on this board, or (USB) no device attached in the whole run (W_NOT_AVAILABLE); the configuration gives no input for it (the NPU graph, the HFP peer, the LAN peer or the capture frame
  * count); running; finished with its checks passed; failed. */
 enum { W_NOT_AVAILABLE, W_NO_INPUT, W_RUNNING, W_DONE, W_FAILED };
 /* Why the run ended: the configured window or the OS's stop (a `reboot` or `halt` command). END_FINISH and END_LIVE
