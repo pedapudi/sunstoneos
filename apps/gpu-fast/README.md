@@ -10,8 +10,8 @@ Select `SUNSTONE_A733_OS=ON`, `SUNSTONE_APPLICATION=gpu-fast` and
 `tools/configure.py`. The target is `sunstone-a733-os-gpu-fast`.
 
 `prepare.py --jobs 0|10000 --cache writeback|uncached --priority normal|high --output DIRECTORY`
-writes the 16-byte input as `DIRECTORY/config`, which the application reads
-from the volume as `/input/config`. The application declares the larger of its
+writes the 16-byte input as `DIRECTORY/config`. Pass it to the runner as
+`--input config=DIRECTORY/config`; the application reads it as `/input/config`. The application declares the larger of its
 two results, 32,800 bytes (`ss_result_bytes`); `apps/gpu-fast/host.py` decodes
 either.
 
