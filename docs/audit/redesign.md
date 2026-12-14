@@ -1015,7 +1015,7 @@ a few correct a design choice inside the subsystem.
 - **Three hand-built consumers** (`dma-iommu-4`). The pool session, the UART
   application and HDMI audio each build startup, memory, adapter and service
   setup with their own protected-range literals. Proposal: generalize
-  [platform/a733/dma_pool_session.c](../../platform/a733/dma_pool_session.c)
+  [platform/a733/a733_dma_pool.c](../../platform/a733/a733_dma_pool.c)
   into a per-instance constructor that takes a `const` profile (jobs, FIFO
   ports, memory type, parent pool, supervision mode) with optional bootstrap
   task creation, and derive protected ranges from linker symbols. Keep each

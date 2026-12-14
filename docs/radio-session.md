@@ -12,7 +12,7 @@ workers implement their respective hardware and wire formats.
 
 ## Startup retains one resource and protocol graph
 
-The [session API](../include/a733_radio_session.h) requires an initialized
+The [session API](../include/a733_radio.h) requires an initialized
 [radio platform](radio-platform.md) that has not started acquiring resources.
 It copies the immutable profile and retains its owner task, expected silicon
 identity, firmware spans and runtime callback context. Firmware bytes remain
@@ -169,7 +169,7 @@ MMIO. Physical module shutdown and PM2 reset behavior remain unqualified.
 
 ## The focused composition reuses existing protocol evidence
 
-The [native fixture](../checks/a733-radio-session.c) runs actual platform,
+The [native fixture](../checks/a733-radio.c) runs actual platform,
 PMIC, rail, pin, clock, SDIO and card workers against modeled registers. It uses
 real FreeRTOS tasks. It has no event-driven owner, so it attaches no network; the
 network task has its own host checks ([network-task.md](network-task.md)).

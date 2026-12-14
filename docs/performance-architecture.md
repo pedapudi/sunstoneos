@@ -451,7 +451,7 @@ most 768 MiB.
 
 | Metric | Baseline | Budget |
 | --- | --- | --- |
-| Bytes per descriptor, memory-to-memory and bulk device transfers | 4 KiB in the DMA pool session (`exact_mapping` in [platform/a733/dma_pool_session.c](../platform/a733/dma_pool_session.c)); policy limit 1 MiB | At least 64 KiB when the transfer is that large |
+| Bytes per descriptor, memory-to-memory and bulk device transfers | 4 KiB in the DMA pool session (`exact_mapping` in [platform/a733/a733_dma_pool.c](../platform/a733/a733_dma_pool.c)); policy limit 1 MiB | At least 64 KiB when the transfer is that large |
 | Bytes per descriptor, cyclic audio | 4 KiB per period | Period of at least 5 ms of audio |
 | Interrupts per transfer | One when the interrupt is bound; tick polling otherwise | One per transfer or period |
 | Address translations per submit | One per 4 KiB of every mapping (counted) | Zero for an admitted job table |

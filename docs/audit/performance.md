@@ -1023,7 +1023,7 @@ fires once per terminal transition.
 
 **Finding:** `dma-iommu-8` (low).
 **Files:** [platform/a733/dma_native.c](../../platform/a733/dma_native.c),
-[platform/a733/dma_pool_session.c](../../platform/a733/dma_pool_session.c),
+[platform/a733/a733_dma_pool.c](../../platform/a733/a733_dma_pool.c),
 [arch/aarch64/device_memory.c](../../arch/aarch64/device_memory.c),
 [drivers/dma/dma_memory.c](../../drivers/dma/dma_memory.c).
 
@@ -1265,7 +1265,7 @@ mass-storage enumeration plus a 64-sector read before and after.
 
 **Finding:** `radio-net-2` (medium).
 **Files:** [apps/board/main.c](../../apps/board/main.c),
-[drivers/net/a733_radio_session.c](../../drivers/net/a733_radio_session.c),
+[drivers/net/a733_radio.c](../../drivers/net/a733_radio.c),
 [drivers/net/aic8800_sdio_transport.c](../../drivers/net/aic8800_sdio_transport.c),
 [drivers/storage/sunxi_sdio.c](../../drivers/storage/sunxi_sdio.c).
 
