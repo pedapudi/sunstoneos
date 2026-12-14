@@ -170,7 +170,7 @@ maximum interval between DMA status samples need board measurement.
 
 The [layout check](../../checks/a733-camera-native.py) verifies the mode and
 IOMMU layout for all ten sizes. The [composition model](../../checks/a733-camera-stream.py)
-checks frame ownership and loss accounting. The [application check](../../checks/camera-application.py)
+checks frame ownership and loss accounting. The application check
 covers the stream's interrupt handoff, stop retention and USB response bytes.
 Historical layout and host packaging records are in
 [camera-native-modes.jsonl](../evidence/camera-native-modes.jsonl).

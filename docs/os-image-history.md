@@ -374,7 +374,7 @@ Power and thermal integration remains incomplete:
   the OS start list. The default operating point is 852 MHz at 800 mV; the
   optional low performance mode uses 492 MHz at the same voltage. The
   OS service gates jobs on thermal freshness and stops on thermal refusal.
-  The [finite board profile](designs/npu-board.md#thermal-admission-and-orderly-stop)
+  The [finite board profile](history/npu-board-20261213.md#thermal-admission-and-orderly-stop)
   also integrates thermal admission and orderly stop. Startup routes the shared SRAM to the NPU
   ([routing design](designs/npu-sram-route.md)). Their healthy CLOSE disables
   local clocks, asserts engine resets and routes the SRAM back to the CPU

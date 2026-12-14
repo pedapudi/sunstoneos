@@ -64,7 +64,7 @@ Successful startup proceeds to compatibility and health checking. The service
 reports ready only after that controller completes its protocol. It continues
 polling with bounded event batches and retains the platform's event handler.
 The optional [compute service](gpu-compute-service.md) and
-[render service](gpu-render.md) provide their own job admission and completion
+[render service](history/gpu-render-20261213.md) provide their own job admission and completion
 protocols.
 
 CLOSE starts bounded shutdown. A compute-only service first acknowledges

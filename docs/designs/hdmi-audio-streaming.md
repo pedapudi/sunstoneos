@@ -1,7 +1,7 @@
 # Bounded HDMI audio streaming through the existing I2S service
 
 Status: implemented and host-tested; physical streaming is unqualified. The
-component record is [hdmi-audio.md](../hdmi-audio.md#bounded-streaming-uses-four-reusable-dma-periods).
+component record is [hdmi-audio.md](../history/hdmi-audio-20261213.md#bounded-streaming-uses-four-reusable-dma-periods).
 This design is for maintainers of the FreeRTOS audio, DMA and HDMI bindings.
 
 The opt-in streaming image (`SUNSTONE_HDMI_AUDIO_STREAM`, which requires the
@@ -13,7 +13,7 @@ the 20-second supervised lifetime. Every launch retains its resources afterward.
 
 ## Reused mechanisms
 
-[Finite HDMI audio](../hdmi-audio.md) provides EDID admission, I2S3 clock
+[Finite HDMI audio](../history/hdmi-audio-20261213.md) provides EDID admission, I2S3 clock
 ownership, HDMI automatic CTS, DMA0 startup, exact non-cacheable memory checks
 and retained completion. Its USB option copies results through actual TinyUSB
 transfers, including terminal zero-length packets.

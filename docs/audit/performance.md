@@ -839,10 +839,10 @@ session spends moving evidence, and they gate devices that later feed mimus.
 [drivers/usb/tusb_config.h](../../drivers/usb/tusb_config.h),
 [patches/tinyusb-a733-dcd.patch](../../patches/tinyusb-a733-dcd.patch),
 [apps/board/usb0.c](../../apps/board/usb0.c),
-[apps/camera/usb0.c](../../apps/camera/usb0.c),
-[apps/h264/stream-usb.c](../../apps/h264/stream-usb.c),
-[apps/gpu-display/usb.c](../../apps/gpu-display/usb.c),
-[apps/hdmi-audio/usb.c](../../apps/hdmi-audio/usb.c).
+apps/camera/usb0.c,
+apps/h264/stream-usb.c,
+apps/gpu-display/usb.c,
+apps/hdmi-audio/usb.c.
 
 **Current behavior.** USB0 is the board's only link to the host and carries all
 evidence. The A733 patch to the TinyUSB MUSB device driver replaces the
@@ -883,7 +883,7 @@ The gpu-display and hdmi-audio applications already run eight passes per tick.
    request whose length is a multiple of 512 with a zero-length packet, a
    protocol change for `tools/usb-mimus.py` and the other host tools. Larger
    transmit transfers also need the 512-byte cap removed from
-   [apps/h264-encode/usb0.c](../../apps/h264-encode/usb0.c).
+   apps/h264-encode/usb0.c.
 4. **Double buffering.** Setting DPB allows at most two packets per poll and
    needs driver changes that are untested. It helps only after step 1.
 5. **Larger mimus messages.** Raising `BODY_MAX` also requires the vendor buffer
@@ -898,7 +898,7 @@ The gpu-display and hdmi-audio applications already run eight passes per tick.
 The H.264 image takes its TinyUSB configuration from
 `platform/a733-storage-update/tusb_config.h`, where the vendor buffers are
 2048 bytes. Its per-fragment storage revalidation is a documented contract
-([docs/h264-native.md](../h264-native.md)); moving it to command boundaries
+([docs/h264-native.md](../history/h264-native-20261213.md)); moving it to command boundaries
 requires updating that document.
 
 **Expected gain.** At most N times for N passes per tick, minus the cost of PIO
@@ -923,7 +923,7 @@ throughput is timed by the host in a later bounded board session.
 **Finding:** `npu-2` (medium).
 **Files:** [apps/npu-runtime-large/usb.c](../../apps/npu-runtime-large/usb.c),
 [apps/npu-runtime-large/runtime.c](../../apps/npu-runtime-large/runtime.c),
-[apps/accelerators/usb.c](../../apps/accelerators/usb.c),
+apps/accelerators/usb.c,
 [apps/npu-runtime/usb.c](../../apps/npu-runtime/usb.c).
 
 **Current behavior.** To make request expiry latch while a host stalls,
@@ -952,8 +952,8 @@ that sent frames are byte-identical, and that idle polls make no digest calls.
 
 **Finding:** `host-tools-2` (medium).
 **Files:** [tools/check-a733-smp.py](../../tools/check-a733-smp.py),
-[apps/hevc/host.py](../../apps/hevc/host.py),
-[apps/g2d/host.py](../../apps/g2d/host.py).
+apps/hevc/host.py,
+apps/g2d/host.py.
 
 **Current behavior.** `save()` serializes the whole session record with
 indentation to a temporary file, fsyncs it, renames it and fsyncs the
@@ -1490,7 +1490,7 @@ GPU or NPU workload enters a pipeline.
 **Findings:** `gpu-1` (medium), `gpu-10` (low), `x-coherence-8` (low).
 **Files:** [drivers/gpu/pvr_gpu_service.c](../../drivers/gpu/pvr_gpu_service.c),
 [drivers/gpu/pvr_render_service.c](../../drivers/gpu/pvr_render_service.c),
-[apps/accelerators/gpu.c](../../apps/accelerators/gpu.c),
+apps/accelerators/gpu.c,
 [platform/a733/gpu_memory.c](../../platform/a733/gpu_memory.c),
 [arch/aarch64/device_memory.c](../../arch/aarch64/device_memory.c).
 
@@ -1570,12 +1570,12 @@ refused before publication.
 ### Scan guards once per frame and copy wide
 
 **Findings:** `video-3` (high), `camera-5` (medium), `display-7` (low).
-**Files:** [apps/h264/native.c](../../apps/h264/native.c),
-[apps/h264-encode/storage.c](../../apps/h264-encode/storage.c),
-[apps/isp0/native.c](../../apps/isp0/native.c),
-[apps/isp0/memory.c](../../apps/isp0/memory.c),
-[apps/dsi-scanout/input.c](../../apps/dsi-scanout/input.c),
-[apps/dsi-scanout/native.c](../../apps/dsi-scanout/native.c).
+**Files:** apps/h264/native.c,
+apps/h264-encode/storage.c,
+apps/isp0/native.c,
+apps/isp0/memory.c,
+apps/dsi-scanout/input.c,
+apps/dsi-scanout/native.c.
 
 **Current behavior.**
 
@@ -1593,7 +1593,7 @@ refused before publication.
 - H.264: keep the cheap per-call guard-page checks and scan the large tails only
   at the start and end of a copy and in the refill bracket, with aligned 64-bit
   compares. Update the per-invocation guard contract in
-  [docs/h264-native.md](../h264-native.md). Copy pixels with `memcpy` or wide
+  [docs/h264-native.md](../history/h264-native-20261213.md). Copy pixels with `memcpy` or wide
   loads from the NC alias, handling unaligned rows caused by the crop offset.
   Keep the 32-row bound. Zeroing only the stale slice tail on refill needs an
   explicit high-water mark reset on failure.
@@ -1619,7 +1619,7 @@ called on DSI frame memory.
 **Findings:** `video-4` (medium), `display-6` (medium), `display-9` (low).
 **Files:** [drivers/video/a733_video_h264.c](../../drivers/video/a733_video_h264.c),
 [drivers/video/a733_video_jpeg_run.c](../../drivers/video/a733_video_jpeg_run.c),
-[apps/jpeg/native.c](../../apps/jpeg/native.c),
+apps/jpeg/native.c,
 [drivers/display/a733_display_native.c](../../drivers/display/a733_display_native.c),
 [drivers/display/a733_display_pll.c](../../drivers/display/a733_display_pll.c).
 

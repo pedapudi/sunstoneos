@@ -50,7 +50,7 @@ the decoder's admission, cold or inherited start, identity, memory and reset
 steps. The JPEG, H.264 and HEVC bindings pass their own typed jobs through its
 `admit` and `memory` hooks, so no binding presents its job as another codec's
 structure. The HEVC binding selects decoder mode 4 and admits the H.265 engine
-registers described in [the HEVC document](hevc-native.md). The encoder layer,
+registers described in [the HEVC document](history/hevc-native-20261213.md). The encoder layer,
 `struct a733_video_encoder`, passes typed jobs in the same way for the JPEG and
 H.264 encoder bindings. The cold NS-ROM start, the JPEG drain and the
 retained-copy gate remain decoder-specific.

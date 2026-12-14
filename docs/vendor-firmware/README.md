@@ -470,8 +470,8 @@ loader uses none of them.
 | `sys-config` | `sources/board-boot/sys_config-sys_config.fex` | [admission.c](../../boot/a733/stage2/admission.c), [boot-slots.md](../../docs/boot-slots.md) |
 | `u-boot-dts` | `sources/gpu-backsolve-20261025/orangepi-build-a95129bf/dts/u-boot-current.dts` | No repository consumer; reference analysis only |
 | `dragonsecboot` | `sources/board-boot/dragonsecboot` | [prepare-microsd-boot.py](../../tools/prepare-microsd-boot.py), [microsd-boot-package.md](../../docs/microsd-boot-package.md), [sources.md](../../docs/sources.md) |
-| `gpu-firmware` | `sources/gpu/rogue_36.56.104.183_v1.fw` | [gpu.cmake](../../cmake/gpu.cmake), [a733-os.cmake](../../cmake/a733-os.cmake), [gpu.md](../../docs/gpu.md), [gpu-service.md](../../docs/gpu-service.md), [gpu-application.md](../../docs/gpu-application.md) |
-| `gpu-firmware-license` | `sources/gpu/LICENSE.powervr` | [gpu.md](../../docs/gpu.md), [gpu-display-preparation.md](../../docs/gpu-display-preparation.md) |
+| `gpu-firmware` | `sources/gpu/rogue_36.56.104.183_v1.fw` | [gpu.cmake](../../cmake/gpu.cmake), [a733-os.cmake](../../cmake/a733-os.cmake), [gpu.md](../../docs/gpu.md), [gpu-service.md](../../docs/gpu-service.md), [gpu-application.md](../history/gpu-application-20261213.md) |
+| `gpu-firmware-license` | `sources/gpu/LICENSE.powervr` | [gpu.md](../../docs/gpu.md), [gpu-display-preparation.md](../history/gpu-display-preparation-20261213.md) |
 | `gpu-firmware-whence` | `sources/gpu/imagination-firmware/WHENCE` | [gpu-service.md](../../docs/gpu-service.md) |
 | `npu-libviphal` | `sources/npu/ai-sdk-fc90006d0f6569da2f6726c2d8395877686f5aca/viplite-tina/lib/aarch64-none-linux-gnu/v2.0/libVIPhal.so` | [nbg-rings.md](../../docs/nbg-rings.md) |
 | `npu-libnbglinker` | `sources/npu/ai-sdk-fc90006d0f6569da2f6726c2d8395877686f5aca/viplite-tina/lib/aarch64-none-linux-gnu/v2.0/libNBGlinker.so` | no host check (evidence: docs/nbg-loader-trace.md), [nbg-relocation.md](../../docs/nbg-relocation.md), [nbg-conv-loader.md](../../docs/nbg-conv-loader.md) |

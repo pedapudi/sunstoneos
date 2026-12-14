@@ -109,7 +109,7 @@ Implemented frame-path items, measured on the host in
 6. The worker's CPU work on a frame fits in one burst of steps.
 
 Graphics profile 5 extends the retained renderer of
-[gpu-render.md](../gpu-render.md). It adds trusted shader programs compiled on
+[gpu-render.md](../history/gpu-render-20261213.md). It adds trusted shader programs compiled on
 the host by the pinned Mesa compiler, general blend factors and equations,
 hardware clipping, mipmaps, the B5G6R5 texture format and 4x multisampling
 resolved on chip. The display engine (DE) scans the rendered frame in place,
@@ -117,7 +117,7 @@ with one ownership hand-off and no copy. Draw modes 0 to 4 become profile 5
 program sets, and the change that lands profile 5 deletes their per-frame code
 from `pvr_render_service.c`. The images used for the physical GPU
 qualification stay pinned by the commit and SHA-256 recorded in gpu-render.md
-and [gpu-display.md](../gpu-display.md).
+and [gpu-display.md](../history/gpu-display-20261213.md).
 
 ## Consumer scenes set every limit
 

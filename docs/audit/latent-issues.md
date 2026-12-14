@@ -468,7 +468,7 @@ FRAME_END (bit 0 of status register 0x8144) is set again every 16.7 ms at
 clears bit 0 and step 17 faults if it is set again
 ([a733_display_engine.c:176-190](../../drivers/display/a733_display_engine.c#L176)).
 Each step is a separate poll, and every app polls once per tick
-([gpu-display/display.c:501](../../apps/gpu-display/display.c#L501)). A
+(gpu-display/display.c:501). A
 frame-end in the roughly 1 ms between a clear and its check is therefore a
 fault.
 
@@ -482,7 +482,7 @@ at step 4 or step 17, return to the clear (step 3, or step 15/16) and try
 again, bounded by the existing deadline. Accepting bit 0 at step 17 as the
 awaited frame-end is unsafe: it would accept a stale bit if the W1C clear
 failed.
-[apps/displayport/memory.c](../../apps/displayport/memory.c) (around lines
+apps/displayport/memory.c (around lines
 344-347) has the same race and should get the same retry.
 
 **Verification.** No host model of the DSI replay exists. A model whose
@@ -581,7 +581,7 @@ required overstates the physical effect.
 submission on the board and under QEMU.
 
 **Root cause.** `nc_mapping()` in
-[apps/hdmi-audio/native.c:161](../../apps/hdmi-audio/native.c#L161) admits
+apps/hdmi-audio/native.c:161 admits
 the descriptor page and PCM span only if each page translates with attribute
 0x44 (Normal non-cacheable) and `PAR_EL1.SH == 3`. The architecture reports
 SH as 0b10 for Device memory and for Normal non-cacheable memory, whatever the
@@ -598,10 +598,10 @@ reached first.
 
 **Fix.** For attribute 0x44, accept shareability 2 or 3, as
 `memory_uncached.c` does; keep SH=3 for write-back pages such as the PCM
-source check at [line 202](../../apps/hdmi-audio/native.c#L202). Better, use
+source check at line 202. Better, use
 one shared non-cacheable mapping predicate across all sites. Change the stub
 to return 2 for 0x44 and Device pages, and add a case that returns 3. Change
-[docs/hdmi-audio.md](../hdmi-audio.md) to describe the accepted shareability
+[docs/hdmi-audio.md](../history/hdmi-audio-20261213.md) to describe the accepted shareability
 the same way [docs/usb2-host.md](../usb2-host.md) does.
 
 **Verification.** No host check covers the audio allocation. A model that
@@ -934,7 +934,7 @@ driver's 500 × 5 µs busy loop
 ([a733_hdmi_phy.c:233](../../drivers/display/a733_hdmi_phy.c#L233)). Stage 15
 must see the lock bit on two consecutive polls and faults once the deadline
 passes ([lines 236-242](../../drivers/display/a733_hdmi_phy.c#L236)). The apps
-poll once per tick ([apps/hdmi/output.c:82](../../apps/hdmi/output.c#L82)), so
+poll once per tick (apps/hdmi/output.c:82), so
 only two or three samples fit. The vendor driver accepts one lock reading.
 
 **Failure scenario.** The PHY locks 1.1 ms after stage 14. The first sample
@@ -985,7 +985,7 @@ power removal.
 both registry BUSY and mutex BUSY, keeping `fail()` for FAULT, INVALID and
 timeout. Apply it once in a shared VE platform core. Update
 [docs/video-platform.md](../video-platform.md). The same pattern in
-`h264_iommu_admit` ([apps/h264/native.c:46](../../apps/h264/native.c#L46))
+`h264_iommu_admit` (apps/h264/native.c:46)
 should change too.
 
 **Verification.** In
@@ -1406,7 +1406,7 @@ be published as part of the frame, with leftover DRAM contents.
 device pool and never fills them
 ([a733_camera_native.c:374-377](../../drivers/camera/a733_camera_native.c#L374)).
 The ISP0 application fills its extents with 0xa5 and re-checks them
-([apps/isp0/memory.c:27](../../apps/isp0/memory.c#L27)).
+(apps/isp0/memory.c:27).
 
 **Failure scenario.** The DMA status check against `NORMAL=0xa3` already
 faults on line-miss, pixel-miss and buffer-overflow bits, so a short frame is

@@ -25,18 +25,9 @@ IMAGES = {
         '-DSUNSTONE_HEVC_SOURCE={cache}/sources/hevc-decode',
         '-DSUNSTONE_HEVC_READER_SOURCE={cache}/sources/h264-high',
     ], 'target': 'sunstone-a733-os-hevc-decode', 'elf': 'sunstone-a733-os-hevc-decode.elf'},
-    'standalone-jpeg': {'configure': ['-DSUNSTONE_JPEG_FIXTURE=ON'],
-                       'target': 'sunstone-a733-jpeg', 'elf': 'sunstone-a733-jpeg.elf'},
-    'standalone-h264': {'project': 'apps/h264', 'board_project': True, 'configure': [],
-                       'target': 'sunstone-a733-h264', 'elf': 'sunstone-a733-h264.elf'},
-    'standalone-hevc': {'project': 'apps/hevc', 'board_project': True, 'configure': [
-        '-DSUNSTONE_HEVC_SOURCE={cache}/sources/hevc-decode',
-        '-DSUNSTONE_HEVC_READER_SOURCE={cache}/sources/h264-high',
-    ], 'target': 'sunstone-a733-hevc', 'elf': 'sunstone-a733-hevc.elf'},
     'di301': {'configure': ['-DSUNSTONE_A733_OS=OFF', '-DSUNSTONE_A733_DEINTERLACE=ON',
                            '-DSUNSTONE_IRQ_FP_UNSAVED=ON'],
-              'target': ['sunstone-a733-deinterlace', 'sunstone-a733-deinterlace-probe'],
-              'elf': 'sunstone-a733-deinterlace-probe.elf'},
+              'target': 'sunstone-a733-deinterlace-probe', 'elf': 'sunstone-a733-deinterlace-probe.elf'},
     # the returning video encoder check image (apps/venc-check, docs/designs/video-encode.md)
     'ret-venc': {'configure': [
         '-DSUNSTONE_APPLICATION=venc-check',
@@ -246,8 +237,7 @@ IMAGES = {
         '-DSUNSTONE_A733_OS=OFF',
     ], 'target': [
         'a733-smp-cached-diagnostic', 'a733-smp-observe', 'a733-smp-supervised', 'sunstone-a733-smp-cached-devices',
-        'sunstone-a733-storage-maintenance', 'sunstone-a733-board', 'sunstone-a733-camera', 'sunstone-a733-gpu-render',
-        'sunstone-a733-hdmi',
+        'sunstone-a733-storage-maintenance', 'sunstone-a733-board',
     ], 'elf': 'a733-smp-cached-diagnostic.elf'},
     # the image that links the services a core option selects: the invalidation task, whose deadline owners
     # checks/deadline-owners.py derives with the other OS images'. It is built and read, never run.

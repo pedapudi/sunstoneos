@@ -47,7 +47,6 @@ endif()
 # before the board target is created; a profile that switched it on itself
 # would also leave it on in the cache after the profile was disabled.
 foreach(profile SUNSTONE_A733_DEINTERLACE
-    SUNSTONE_JPEG_FIXTURE
     )
   if(${profile} AND NOT SUNSTONE_BOARD_SUPERVISED)
     message(FATAL_ERROR "${profile} builds on the supervised board; configure with -DSUNSTONE_BOARD_SUPERVISED=ON")
@@ -214,7 +213,6 @@ endif()
 include(cmake/patch.cmake)
 include(cmake/a733-smp-cached-devices.cmake)
 include(cmake/a733-storage-maintenance.cmake)
-include(cmake/a733-camera-application.cmake)
 include(cmake/a733-smp-observe.cmake)
 include(cmake/dma.cmake)
 include(cmake/npu.cmake)
@@ -238,21 +236,11 @@ include(cmake/gpu-freelist-service.cmake)
 include(cmake/gpu-irq.cmake)
 include(cmake/gpu-vm-memory.cmake)
 
-include(cmake/a733-gpu-application.cmake)
 include(cmake/a733-smp-supervised.cmake)
-include(cmake/a733-hdmi-application.cmake)
-if(SUNSTONE_JPEG_FIXTURE)
-  include(cmake/a733-jpeg.cmake)
-endif()
 
 
 
-option(SUNSTONE_A733_NPU_BOARD "Build the supervised board image with the NPU runtime" OFF)
-if(SUNSTONE_A733_NPU_BOARD)
- include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-npu-board.cmake")
-endif()
-
-option(SUNSTONE_A733_DEINTERLACE "Build supervised native DI301 offline weave" OFF)
+option(SUNSTONE_A733_DEINTERLACE "Build the native DI301 WEAVE probe" OFF)
 if(SUNSTONE_A733_DEINTERLACE)
  include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-deinterlace.cmake")
 endif()

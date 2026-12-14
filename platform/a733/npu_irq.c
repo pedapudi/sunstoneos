@@ -1,7 +1,7 @@
 /* INTID 97 (SPI 65, level high) bound to the NPU service: mask, rearm, stop
  * and the ISR. The route is configuration. A single-core image compiles this
  * file as it is: core 0, priority 0xb0, the API in a733_npu_irq.h. A runtime
- * image includes it (apps/os/npu-irq.c, apps/npu-board/irq.c) after defining
+ * image includes it (apps/os/npu-irq.c) after defining
  * NPU_IRQ_CORE, NPU_IRQ_PRIORITY, NPU_IRQ_HANDLER and NPU_IRQ_EXTERNAL_BIND,
  * the bind function that attaches the callbacks to an NPU runtime. */
 #include "npu_construct.h"

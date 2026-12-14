@@ -189,7 +189,7 @@ three symbols, so any two of them collide at link time. Their validators also
 conflict: the monitor requires session workload 2, while the mimus-board image
 refuses anything other than workload 0 or 4. Some multi-device images already
 exist, built by hand: the accelerator image (GPU and NPU,
-[docs/accelerator-composition.md](../accelerator-composition.md)), the
+[docs/accelerator-composition.md](../history/accelerator-composition-20261213.md)), the
 monitor (ADC and thermal), mimus-board workload 4 (keyboard, recognition and
 storage) and gpu-display. Each new combination needs a new bespoke
 application that redoes the session envelope, owner identifiers, pin and
@@ -215,11 +215,11 @@ application (`gpu-5`).
 - [apps/npu-convolution/native.c](../../apps/npu-convolution/native.c)
   lines 195-196 return pointers into the NPU application's own clock,
   registry, locks, GPU manager and PMIC.
-- [cmake/a733-camera-application.cmake](../../cmake/a733-camera-application.cmake)
+- cmake/a733-camera-application.cmake
   lines 9-31 copy and filter the storage-maintenance sources.
 - [drivers/gpu/pvr_gpu_service.c](../../drivers/gpu/pvr_gpu_service.c)
   line 544 calls `gpu_application_disposal_get()`, defined in
-  [apps/gpu-render/main.c](../../apps/gpu-render/main.c).
+  apps/gpu-render/main.c.
 
 ### Proposed design
 
@@ -263,7 +263,7 @@ share.
 
 - **Memory reservation order.** The accelerator image requires the NPU to
   take the first 790 WB pages at `0x41600000` before any GPU allocation
-  ([apps/accelerators/main.c](../../apps/accelerators/main.c) lines 12-15). A
+  (apps/accelerators/main.c lines 12-15). A
   merged image must keep that order and fit the board memory layout.
 - **GPU disposal.** Exact cleanup receipts, a stopped backend and a sole
   client stay required before disposal. Mixed-device images also need shared
@@ -731,7 +731,7 @@ The checks around it are copied:
 - **NC DMA policy.** `dma_memory_accept` admits only WB memory, so the only NC
   DMA consumer (HDMI audio) carries a private admission and cache callback
   (`x-coherence-2`). This is a documented decision in
-  [docs/hdmi-audio.md](../hdmi-audio.md).
+  [docs/hdmi-audio.md](../history/hdmi-audio-20261213.md).
 
 ### Proposed design
 
@@ -1047,7 +1047,7 @@ a few correct a design choice inside the subsystem.
   geometry. Restate admission as a measured margin of less than one period
   and measure it on the board.
 - **HDMI audio reimplements I2S** (`audio-5`, medium).
-  [apps/hdmi-audio/native.c](../../apps/hdmi-audio/native.c) programs I2S3
+  apps/hdmi-audio/native.c programs I2S3
   itself, clears the interrupt status once and never reads it again, and
   sets TXEN before DRQ. Interim fix: read ISTA at the final stage and fail on
   underrun or overrun, and prime the FIFO or enable DRQ before TXEN.
@@ -1076,9 +1076,9 @@ a few correct a design choice inside the subsystem.
   platform powers domain 4 until it moves onto its row. Proposal: give
   the owner entries for those domains and move their writers onto rows.
 - **Framebuffer pipelines** (`display-5`, medium).
-  [apps/hdmi/framebuffer.c](../../apps/hdmi/framebuffer.c),
-  [apps/displayport/memory.c](../../apps/displayport/memory.c) and
-  [apps/gpu-display/display.c](../../apps/gpu-display/display.c) share lock
+  apps/hdmi/framebuffer.c,
+  apps/displayport/memory.c and
+  apps/gpu-display/display.c share lock
   wrappers, media-clock setup, IOMMU callbacks, DE configuration and the
   prepare/stop state machine; HDMI and DisplayPort differ in about 140 lines.
   Proposal: one retained-framebuffer provider (DE1, IOMMU master 8, media
