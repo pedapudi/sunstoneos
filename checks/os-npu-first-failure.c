@@ -181,7 +181,7 @@ int main(int argc,char **argv)
             atomic_store(&npu.closed,1);
             atomic_store(&npu.signals.irq_stopped,1);
         }
-        if(mode==11)npu.device->startup.stage=A733_NPU_STARTUP_SUPPLY;
+        if(mode==11)npu_startup.stage=A733_NPU_STARTUP_SUPPLY;
         if(!setjmp(suspended))bootstrap(NULL);
         assert(atomic_load(&bootstrap_ran)&&!send_calls&&!collect_calls);
         if(mode==11) {
