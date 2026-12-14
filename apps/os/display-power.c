@@ -1,5 +1,5 @@
 /* The display service's shared providers (apps/os/display-power.h), the same calls G2D makes (apps/os/g2d.c): the rail
- * ledger, the PCK provider, the power-domain owner's row for domain 1, the OS IOMMU and the owner memory. */
+ * ledger, the PMIC, the power-domain owner's row for domain 1, the OS IOMMU and the owner memory. */
 #include "display-power.h"
 #include "os.h"
 #include "application.h"
@@ -7,7 +7,6 @@
 #include "app_large.h"
 #include "iommu.h"
 #include "owner-memory.h"
-#include "a733_gpu_resources.h"
 #include "a733_power_domains.h"
 #include "aarch64_device_memory.h"
 #include "sunstone_deadline.h"
@@ -26,7 +25,6 @@
 static void *const *owner_task;
 static struct a733_power_domain_row row;
 static struct a733_rail_token rail;
-static uint64_t pck_token;
 static uint32_t *command;
 static struct os_iommu_iova command_range;
 static uint32_t command_iova;
@@ -44,6 +42,26 @@ int os_display_power_start(void *const *task)
 static uint64_t now_us(void){return sunstone_deadline_now_us();}
 /* A provider that is busy with another owner answers within its own operation; 50 us is the retry spacing G2D uses. */
 static void pause(void){const uint64_t t=now_us()+50;while(now_us()<t)(void)sunstone_deadline_wait_until(t);}
+/* One PMIC snapshot of CLDO2 under the supply's shared lease. Its bound is the power owner's budget for its two boot
+ * snapshots (A733_POWER_SUPPLY_BUDGET_US), which this one fits in. */
+int os_display_cldo2(struct a733_pmic_snapshot *s,uint32_t *detail)
+{
+    *detail=0;
+    struct a733_pmic *pmic=&providers.shared.pmic;
+    const uint64_t until=now_us()+A733_POWER_SUPPLY_BUDGET_US;
+    struct a733_pmic_request request={0};
+    enum a733_pmic_status r;
+    while((r=a733_pmic_submit(pmic,OWNER,&rail,A733_RAIL_CLDO2,until,&request))==A733_PMIC_BUSY&&now_us()<until)pause();
+    if(r!=A733_PMIC_PENDING||!request.id){*detail=0x700u|r;return 0;}
+    while(((r=a733_pmic_result(pmic,&request,s))==A733_PMIC_PENDING||r==A733_PMIC_BUSY)&&now_us()<until)pause();
+    /* A complete or expired request ends its borrow of the rail token at the reap. The provider ends an unfinished one
+     * at its deadline, at the power service's next step, which runs every tick while PMIC work is queued. */
+    const uint64_t ended=until+providers.domains.config.tick_us;
+    enum a733_pmic_status q;
+    while((q=a733_pmic_reap(pmic,&request))==A733_PMIC_BUSY||(q==A733_PMIC_PENDING&&now_us()<ended))pause();
+    if(r!=A733_PMIC_COMPLETE){*detail=0x800u|r;return 0;}
+    return 1;
+}
 int os_display_supply(uint32_t *detail)
 {
     *detail=0;
@@ -60,15 +78,6 @@ int os_display_supply(uint32_t *detail)
         if(r!=A733_RAIL_BUSY&&r!=A733_RAIL_PENDING){*detail=0x200u|r;return 0;}
         pause();
     }
-    /* The PCK provider's clock (R_CCU 0x1ac), which the PPU registers of domains 1 and 10 need. */
-    while(!pck_token){
-        struct a733_gpu_power_resources ready={0};
-        const enum a733_gpu_resource_result r=a733_gpu_resources_acquire(&providers.shared.gpu,
-            os_pck_media_client(OS_PCK_DISPLAY),A733_GPU_RESOURCE_OSC|A733_GPU_RESOURCE_PCK,OS_NO_DEADLINE_US,
-            &pck_token,&ready);
-        if(r==A733_GPU_RESOURCE_BUSY){pck_token=0;pause();continue;}
-        if(r!=A733_GPU_RESOURCE_OK){pck_token=0;*detail=0x300u|r;return 0;}
-    }
     /* The power owner verifies DCDC2 at 800 mV once per boot and wakes every row when it publishes the result. */
     const uint64_t until=a733_power_supply_deadline(&providers.domains,OS_NO_DEADLINE_US);
     for(;;){
@@ -80,8 +89,6 @@ int os_display_supply(uint32_t *detail)
 }
 void os_display_supply_release(void)
 {
-    if(pck_token&&a733_gpu_resources_release(&providers.shared.gpu,os_pck_media_client(OS_PCK_DISPLAY),pck_token,
-        OS_NO_DEADLINE_US)==A733_GPU_RESOURCE_OK)pck_token=0;
     /* Domain 1 stays ON once its row is admitted (only domain 5 accepts OFF), and the row pins the rail token, so the
      * rails are returned only if the domain was never requested. */
     if(rail.id&&!requested&&a733_rail_release(&providers.shared.rails,&rail,OS_NO_DEADLINE_US)==A733_RAIL_READY)
