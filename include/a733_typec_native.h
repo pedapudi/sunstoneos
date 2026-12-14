@@ -35,6 +35,7 @@ struct a733_typec_native {
     atomic_uint stop_power_ready,provider_stopped,power_stopped;
     uint64_t deadline,last_now,power_now,power_shutdown_deadline,power_stop_deadline;
     uint32_t divider,rate_hz,input_hz;
+    uint32_t bgr_found; /* S_TWI1's bus gate and reset word (R_CCU+0x19c) as preparation found it, a diagnostic. */
     unsigned stage,index,held,bus_fault,setup_fault,power_fault,enable_issued,stop_phase,irq_enabled;
     /* Why the power task first stopped the source, a diagnostic: 1 ownership not confirmed (BUSY or lost), 2 INT_N
      * low while VBUS was on, 3 the provider's progress or power deadline lapsed, 4 the provider revoked or another

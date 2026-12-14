@@ -298,9 +298,15 @@ enum a733_usb2_result a733_usb2_platform_poll(struct a733_usb2_platform *p)
         int o=observe(p);if(o<0)return finish(p,fault(p));if(!o)return finish(p,A733_USB2_PENDING);
         int ok=parents(p)&&masked(p);
         if(ok)switch(p->phase){
-        case BASELINE:ok=ck(p,CCU+0x1348,B(31),0)&&ck(p,CCU+0x1350,B(31),0)&&
-            ck(p,CCU+0x1354,B(31),0)&&ck(p,CCU+0x135c,B(16),0)&&
-            ck(p,CCU+0x1364,B(31),0)&&ck(p,0x06c00008,0x330010,0);break;
+        /* A run that ended inside its stop (a warm watchdog reset keeps CCU state) can leave the block clocked, out of
+         * reset or routed. The OS owns the block, so this is no reason to refuse: BASELINE records what it found, asserts
+         * the block reset, gates the clocks and clears the route, and CLOCKS then runs the documented sequence from
+         * reset. On a block already at reset these are reads only (update writes nothing when the value holds). */
+        case BASELINE:ok=rd(p,CCU+0x1348,&p->baseline_found[0])&&rd(p,CCU+0x1350,&p->baseline_found[1])&&
+            rd(p,CCU+0x1354,&p->baseline_found[2])&&rd(p,CCU+0x135c,&p->baseline_found[3])&&
+            rd(p,CCU+0x1364,&p->baseline_found[4])&&rd(p,0x06c00008,&p->baseline_found[5])&&
+            update(p,CCU+0x135c,B(16),0)&&update(p,CCU+0x1348,B(31),0)&&update(p,CCU+0x1350,B(31),0)&&
+            update(p,CCU+0x1354,B(31),0)&&update(p,CCU+0x1364,B(31),0)&&update(p,0x06c00008,0x330010,0);break;
         case CLOCKS:ok=update(p,CCU+0x1348,0x87000000,0x80000000)&&
             update(p,CCU+0x1350,0x8100001f,0x81000000)&&update(p,CCU+0x1354,0x8700001f,0x80000000)&&
             update(p,CCU+0x1364,0x8700001f,p->config.superspeed?0:0x81000003)&&update(p,0x06c00008,0x330010,p->config.superspeed?0x30010:0x130010)&&

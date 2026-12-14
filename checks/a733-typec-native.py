@@ -11,6 +11,7 @@ parser=argparse.ArgumentParser()
 parser.add_argument('--repository',type=Path,default=Path(__file__).resolve().parents[1])
 parser.add_argument('--output',type=Path,required=True)
 parser.add_argument('--dcxo26',action='store_true')
+parser.add_argument('--found-twi',action='store_true',help='Start with S_TWI1 clocked and out of reset, as a warm watchdog reset inside a stop leaves it; select stop cases after preparation (a stop before it leaves the found word)')
 parser.add_argument('--block-only',action='store_true')
 parser.add_argument('--stop-only',action='store_true',help='Run shutdown continuations after the nominal attachment checkpoint')
 parser.add_argument('--stop-cases',nargs='+',help='Selected shutdown continuation names; omitted means all')
@@ -105,7 +106,7 @@ def put(a,v,n=4):u.mem_write(a,int(v).to_bytes(n,'little'))
 def get(a,n=4):return int.from_bytes(u.mem_read(a,n),'little')
 def variable(name,n=4):return get(symbols[name],n)
 def test_time():return variable('typec_test_time',8)
-put(0x07090160,0x10008002 if args.dcxo26 else 0x10000002);put(0x0701019c,0x10001)
+put(0x07090160,0x10008002 if args.dcxo26 else 0x10000002);put(0x0701019c,0x30003 if args.found_twi else 0x10001)
 # The handoff that every FEL run reads on both boards: APBS1 (R_CCU+0x10) = 0x04000000, SYS_CLK24M with M=1, from PLL_REF
 # (CCU+0) normalized to 24 MHz, N=96 and M=104 from the 26 MHz DCXO (0xf8675f00), N=M=96 from a 24 MHz one.
 put(0x07010010,0x04000000);put(0x02002000,0xf8675f00 if args.dcxo26 else 0xf85f5f00)
@@ -324,7 +325,8 @@ if not args.resume:(out/'nominal-trace.json').write_text(json.dumps(state,indent
 events=state['events']
 enabled=next(t for kind,a,v,t in events if kind=='mmio' and a==0x07025010 and v&256)
 assert enabled-state['debounce_reads'][0][0]>=120000
-assert [v for kind,a,v,t in events if kind=='mmio' and a==0x0701019c]==[0x30001,0x30003]
+# Found clocked and out of reset, preparation gates S_TWI1 off and asserts its reset before the start sequence.
+assert [v for kind,a,v,t in events if kind=='mmio' and a==0x0701019c]==([0x30001,0x10001] if args.found_twi else [])+[0x30001,0x30003]
 divider=[v for kind,a,v,t in events if kind=='mmio' and a==0x07084014]
 assert len(divider)==1 and 24000000==100000*(1<<(divider[0]&7))*(((divider[0]>>3)&15)+1)*10
 assert all(not(v&0x30) for kind,a,v,t in events if kind=='fusb' and a==2)

@@ -170,6 +170,15 @@ static int prepare(void *p,uint64_t d)
         n->held=1;
         /* S_TWI1 shares TWI0's register set. The PMU registers of S_TWI0 are
          * absent from its manual register map and are never probed here. */
+        /* A warm watchdog reset keeps the R_CCU domain, so a run that ended inside its stop leaves S_TWI1 clocked and
+         * configured (entries 1797234664823273424-7acd3bf8 and 1797234928953078881-ada0f697 refused here). The OS owns
+         * S_TWI1 and nothing else in the image uses it: whatever is found, preparation gates it off and asserts its
+         * reset (the stop's order below), then releases the reset and opens the gate, so the controller starts from
+         * reset and the reset-value checks that follow prove the reset worked. The found word is kept. */
+        if(!before(n))goto fault;
+        n->bgr_found=a733_mmio_read32_dsb_sy_both(BGR);
+        if((n->bgr_found&2)&&!update(n,BGR,2,0))goto fault;
+        if((n->bgr_found&0x20000)&&!update(n,BGR,0x20000,0))goto fault;
         if(!observed(n,BGR,0x20002,0)||!before(n))goto fault;
         /* APBS1 (R_CCU+0x10, manual 4.2.5.3) with M=1: source 0 is the raw DCXO, source 4 SYS_CLK24M, the normalized
          * PLL_REF output. The boot firmware hands off source 4 (0x04000000 at every FEL handoff on both boards, with a

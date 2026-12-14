@@ -122,7 +122,7 @@ static const uint16_t found_rccu[]={
     0x294, 0x320, 0x324, 0x328, 0x338, 0x33c};
 static const uint16_t found_rtc[]={0x0, 0x4, 0x60, 0x160, 0x16c};
 static const uint16_t found_pck[]={0x0,0x4,0x8,0xc,0x10,0x170,0x174,0xc00,0xc04,0xc10};
-enum { FOUND_MAX=960 };
+enum { FOUND_MAX=968 };
 static struct { uint32_t address,value; } found[FOUND_MAX];
 static unsigned found_count,found_stages;
 static void found_word(uint32_t address)
@@ -141,8 +141,17 @@ static void found_clocks(void)
     for(unsigned d=0;d<9;++d)for(unsigned i=0;i<sizeof(found_pck)/sizeof(found_pck[0]);++i)
         found_word(UINT32_C(0x07060000)+UINT32_C(0x1000)*d+found_pck[i]);
 }
+static void found_pair(uint32_t address,uint32_t value)
+{if(found_count<FOUND_MAX){found[found_count].address=address;found[found_count].value=value;++found_count;}}
 static void found_usb(unsigned stage,int xhci)
 {
+    if(stage==1){
+        /* Stage 4: what preparation found before it reset the blocks: S_TWI1's R_CCU word (Type-C adapter) and the USB2
+         * block's clock, reset and route words (platform BASELINE). */
+        static const uint32_t baseline[6]={0x02003348,0x02003350,0x02003354,0x0200335c,0x02003364,0x06c00008};
+        found_mark(4);found_pair(UINT32_C(0x0701019c),board.typec.bgr_found);
+        for(unsigned i=0;i<6;++i)found_pair(baseline[i],board.host.platform.baseline_found[i]);
+    }
     found_mark(stage);
     for(uint32_t a=0;a<0x80;a+=4)found_word(UINT32_C(0x06b00000)+a);
     found_word(UINT32_C(0x06b000f8));

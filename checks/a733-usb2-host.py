@@ -166,6 +166,7 @@ void usb2_source_reference(u32 *out){out[0]=out[1]=0;struct dwc3 d={.ref_clk=out
     cases+=['irq-read','irq-race','irq-moderation','irq-interval','irq-unplug','irq-hub-unplug','irq-hid-hs-unplug']
     cases += [f'return-phase-{phase}' for phase in range(14)]
     cases += ['serdes-cold', 'serdes-24m', 'serdes-shared']
+    cases += ['found-configured']
     cases += [f'return-ss-{phase}' for phase in range(8)]
     cases += ['return-ss-ready', 'return-pmic', 'return-lock', 'return-readback']
     cases=[] if a.compile_only else a.cases or cases
