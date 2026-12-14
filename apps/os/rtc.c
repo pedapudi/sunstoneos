@@ -197,7 +197,8 @@ static int measure(unsigned n)
     rtc.rate.edge_a_ticks=a;rtc.rate.edge_b_ticks=b;rtc.rate.status=1;
     return 1;
 }
-static int do_open(void)
+/* start: the OS-start attempt (os_rtc_task), which only tries; an application's open otherwise. */
+static int do_open(int start)
 {
     os_device_open_begin(&rtc.dev);
     const uint64_t limit=lease_now()+40000000;
@@ -214,7 +215,17 @@ static int do_open(void)
         SS_STACK_BIND(a733_rtc_ops.read, ops_read),
         SS_STACK_BIND(a733_rtc_ops.write, ops_write)
     };
-    if(!a733_rtc_open_rc(&rtc.rtc,&ops,&rtc,limit)){fail(2);return -1;}
+    if(!a733_rtc_open_rc(&rtc.rtc,&ops,&rtc,limit)){
+        /* An RTC that does not answer the OS-start attempt is not a fault yet: the open only read, so nothing needs
+         * undoing but the clock claim, and the application's first open tries again and reports the RTC absent then
+         * (the start's comment in os_rtc_task). Recording it here would make the service absent before any client
+         * asked, and leave a failure record on a board without this RTC. */
+        if(start&&a733_clock_release(&providers.shared.clocks,&rtc.clock,lease_now()+50000)==A733_CLOCK_OK){
+            rtc.clock=(struct a733_clock_token){0};memset(&rtc.rtc,0,sizeof(rtc.rtc));
+            atomic_store(&rtc.dev.phase,OS_DEVICE_CLOSED);return -1;
+        }
+        fail(2);return -1;
+    }
     rtc.info.initial=*(struct ss_rtc_time *)&rtc.rtc.snapshot.initial;
     rtc.info.clock_control=rtc.rtc.snapshot.clock_control;rtc.info.clock_status=rtc.rtc.snapshot.clock_status;
     rtc.info.prescaler=rtc.rtc.prescaler;rtc.info.calibration=rtc.rtc.calibration;rtc.info.oscillator=rtc.rtc.oscillator;
@@ -248,7 +259,7 @@ static void serve(void)
     const unsigned phase=atomic_load(&rtc.dev.phase);
     int r=-1;
     switch(rtc.op){
-    case OPEN_OP:if(phase==OS_DEVICE_CLOSED)r=do_open();else if(phase==OS_DEVICE_OPEN)r=1;break;
+    case OPEN_OP:if(phase==OS_DEVICE_CLOSED)r=do_open(0);else if(phase==OS_DEVICE_OPEN)r=1;break;
     case SELECT_OP:
         if(phase==OS_DEVICE_OPEN&&rtc.rtc.state==A733_RTC_READY&&rtc.rtc.read_source==A733_RTC_READ_RC_NORMAL)r=do_select();
         break;
@@ -329,7 +340,7 @@ void os_rtc_task(void *unused)
         struct a733_rtc scratch;unsigned found=0;
         if(a733_rtc_quiet_alarm(&scratch,&ops,NULL,lease_now()+20000,&found)){
             quieted=1;os_service_ready(OS_SERVICE_RTC);
-            if(atomic_load(&rtc.dev.phase)==OS_DEVICE_CLOSED&&do_open()==1){
+            if(atomic_load(&rtc.dev.phase)==OS_DEVICE_CLOSED&&do_open(1)==1){
                 if(a733_clock_release(&providers.shared.clocks,&rtc.clock,lease_now()+50000)!=A733_CLOCK_OK)fail(9);
                 else{
                     (void)os_device_close_begin(&rtc.dev);
