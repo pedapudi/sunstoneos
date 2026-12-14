@@ -1,5 +1,9 @@
 # Bounded native USB observation with ROM return
 
+This is the README of `apps/usb-returning` as it stood when the image was deleted on 2026-12-13 with the board
+session; the OS USB0 service (`apps/os/usb0.c`) now carries results on every boot. Paths to `apps/usb-returning` name
+files that are in git history only.
+
 This diagnostic runs the production PMIC and USB providers as two FreeRTOS tasks on the accepted returning single-core platform. It takes over an admitted ROM USB0 PIO lifetime, enumerates a vendor interface, copies a 40-byte response, and returns through the existing secure monitor. It initializes no GPU or NPU hardware. Software checks pass; physical enumeration, transfers and return for this composition remain unqualified.
 
 The native observation ends 1.4 seconds after application setup begins. Provider ownership remains live for 1.8 seconds, allowing PMIC parking and the 150 ms detach interval before the unchanged monitor's two-second deadline. The short observation window may produce a controlled negative before the host can connect. That result does not admit a retry.
@@ -16,7 +20,7 @@ The reused monitor writes the reset-vector base address, RVBAR, as `0x20` and re
 
 For the matched nonsecure ROM with USB selector zero at `0xf355c`, offsets `0x5a8` through `0x5bc` select USB0. Offset `0x2498` calls initialization at `0xa20`. That sequence asserts device reset and disables its gate at `0x948`, asserts PHY reset at `0x9a8`, then releases device reset and enables its gate at `0x968`. Setup at `0x1cf0` initializes PHY, endpoint FIFOs and connection. Return therefore uses ROM initialization of USB0; it does not restore saved endpoint registers.
 
-The secure ROM binary has SHA-256 `a8e31821e8a1611d75867825914c58373c732742cb8f2235e8168c1d7e93b5aa`. Its disassembly is `~/.cache/sunstoneos/evidence/rom-copy-20261016-084055/physical-rom.dis`. The separate `sources/brom/fixs-brom.dis` does not match that captured implementation. The nonsecure ROM has SHA-256 `95be69c916846a8259578565f3193a6b9ab0625294d5374f3dc6c2f667fc6169`. See [ROM takeover provenance](../../docs/usb-platform.md#rom-transfer-provenance-required-for-takeover) for transfer and DMA anchors.
+The secure ROM binary has SHA-256 `a8e31821e8a1611d75867825914c58373c732742cb8f2235e8168c1d7e93b5aa`. Its disassembly is `~/.cache/sunstoneos/evidence/rom-copy-20261016-084055/physical-rom.dis`. The separate `sources/brom/fixs-brom.dis` does not match that captured implementation. The nonsecure ROM has SHA-256 `95be69c916846a8259578565f3193a6b9ab0625294d5374f3dc6c2f667fc6169`. See [ROM takeover provenance](../usb-platform.md#rom-transfer-provenance-required-for-takeover) for transfer and DMA anchors.
 
 The reviewed ROM and TinyUSB paths transfer USB data through CPU FIFO copies without enabling DMA. Interrupt masking and disconnect do not establish DMA drain. Clear channel start bits support return only when the entire inherited and native USB lifetime is known to have used PIO. External DMA exclusion and completed earlier DMA remain separate physical prerequisites. A secure-monitor timeout can interrupt a PIO copy without leaving a USB engine accessing application RAM, but it does not establish clean shutdown or completed transport.
 
@@ -53,7 +57,7 @@ adapter now writes PCTL with one byte store; the provider starts the 150 ms
 disconnect interval at the first read with SoftConn clear and checks the bit
 again before the device reset. The admission rule also refuses VEND0 DMA
 request selection.
-[USB0 takeover from the boot ROM's device session](../../docs/designs/usb-session-takeover.md)
+[USB0 takeover from the boot ROM's device session](../designs/usb-session-takeover.md)
 gives the decoding, the rule and its sources. Evidence is
 `~/.cache/sunstoneos/evidence/board-session-20261023/port-3-3/r9-v2-usb/`.
 
