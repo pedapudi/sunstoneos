@@ -77,14 +77,7 @@ __attribute__((noinline)) static void bounded(void)
 }
 uint64_t os_cpu_return_cutoff(void)
 {return (OS_NO_DEADLINE_US-OS_CPU_RETURN_RESERVE_US)*24;}
-uint64_t os_stop_deadline_us(void)
-{
-    if(!os_returning())return atomic_load_explicit(&stop_deadline,memory_order_acquire);
-    uint64_t since=atomic_load_explicit(&return_since_us,memory_order_acquire);
-    if(!since||OS_NO_DEADLINE_US<=10000)return 0;
-    uint64_t limit=since+OS_FAILURE_RETURN_US,session=OS_NO_DEADLINE_US-10000;
-    return limit<session?limit:session;
-}
+uint64_t os_stop_deadline_us(void){return atomic_load_explicit(&stop_deadline,memory_order_acquire);}
 static uint64_t return_lock_deadline(void *unused)
 {(void)unused;return os_stop_deadline_us();}
 static int return_pin_now(void *context,uint64_t *now)
@@ -110,8 +103,6 @@ int os_stop_critical(uint32_t site,uint32_t value,const void *caller)
     const int stopping=os_returning()?os_cpu_return_owner_failure(site,value,caller):os_stop_request(OS_STOP_THERMAL);
     return !os_cpu_return_clock_done()&&(stopping||os_stop_requested());
 }
-/* The stop-on-finish diagnostic's stop (apps/os/services.c): the application's success ends the boot as `reboot usb`. */
-int os_stop_finish_request(void){return os_stop_request(OS_STOP_REBOOT_USB);}
 int os_stop_resident(void){return !os_returning()&&atomic_load_explicit(&target,memory_order_acquire)!=OS_STOP_NONE;}
 int os_stop_halted(void){return atomic_load_explicit(&halted,memory_order_acquire);}
 /* Whether os_stop_request would take T now: no stop yet, or a halt that a reboot or a CRITICAL reading follows. */

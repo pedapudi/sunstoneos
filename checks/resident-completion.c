@@ -1,8 +1,6 @@
 /* Production resident supervision with modeled service progress and WDT0.
  * The FreeRTOS shim supplies task context; no hardware is accessed. The
- * application has no finish time: its completion stops the OS only in the
- * stop-on-finish diagnostic, through the stop routine's `reboot usb` ending;
- * otherwise renewal goes on after it. */
+ * application's completion does not stop the OS: renewal goes on after it. */
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -11,15 +9,7 @@
 #include "os.h"
 #include "application.h"
 static uint64_t ticks=12000000;
-static unsigned reloads,finished,succeeded,finish_requests;
-/* Declared weak as apps/os/services.c declares it, before this definition. */
-int os_stop_finish_request(void) __attribute__((weak));
-int os_stop_finish_request(void){++finish_requests;return 1;}
-#ifdef SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH
-#define STOPS 1
-#else
-#define STOPS 0
-#endif
+static unsigned reloads,finished,succeeded;
 uint64_t a733_fault_pending;
 int os_watchdog_reload(void *owner){assert(owner==&ticks);++reloads;return 1;}
 /* The GP2 policy word (apps/os/watchdog.c): the running value is asked for once every service has reported (the
@@ -43,13 +33,13 @@ static void task(void *argument)
     unsigned mode=*(unsigned *)argument;
     host_advance_us(1000000);ticks=host_counter();
     if(mode==0){ /* board_live refusal bypasses renewal entirely. */
-        assert(board_resident_stop_detail()==(STOPS?0xfff:0));
+        assert(board_resident_stop_detail()==0);
         return;
     }
     if(mode==1){ /* Completion cannot hide selected services that never report. */
         finished=succeeded=1;
         assert(board_resident_renew(&ticks,4*24000000)==1);
-        assert(!reloads&&!finish_requests&&!policy_writes);return;
+        assert(!reloads&&!policy_writes);return;
     }
     for(unsigned i=0;i<OS_TASKS;++i)board_service_progress(i);
     assert(board_resident_renew(&ticks,4*24000000)==1&&reloads==1);
@@ -60,20 +50,14 @@ static void task(void *argument)
     unsigned before=reloads;
     int result=board_resident_renew(&ticks,4*24000000);
     if(mode==3||mode==4){
-        assert(result==0&&reloads==before&&!finish_requests);
+        assert(result==0&&reloads==before);
         if(mode==4)assert(board_resident_stop_detail()!=0);
         return;
     }
-    if(STOPS&&succeeded){
-        /* The completion is a stop request, not a renewal that stops: this pass renewed nothing new (OS_RENEW_US). */
-        assert(result==1&&reloads==before&&finish_requests==1);
-    }else if(STOPS)assert(result==1&&!finish_requests);
-    else{
-        assert(result==1&&!finish_requests);
-        host_advance_us(1000000);ticks=host_counter();
-        for(unsigned i=0;i<OS_TASKS;++i)board_service_progress(i);
-        assert(board_resident_renew(&ticks,4*24000000)==1&&reloads==before+1);
-    }
+    assert(result==1);
+    host_advance_us(1000000);ticks=host_counter();
+    for(unsigned i=0;i<OS_TASKS;++i)board_service_progress(i);
+    assert(board_resident_renew(&ticks,4*24000000)==1&&reloads==before+1);
 }
 int main(int argc,char **argv)
 {
