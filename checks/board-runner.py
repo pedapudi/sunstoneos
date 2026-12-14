@@ -2791,8 +2791,8 @@ def decode(payload):
     git(main, 'worktree', 'add', '-q', '-b', 'worker', str(worker), 'HEAD')
     sdk = worker/'include/sunstone_app.h'
     original = sdk.read_text()
-    initial = 'stage, failed, done, reserved'
-    changed = 'stage, failed, reserved, done'
+    initial = 'stage, failed, done, no_device'
+    changed = 'stage, failed, no_device, done'
     assert initial in original
     sdk.write_text(original.replace(initial, changed))
     git(worker, 'commit', '-qam', 'Change the application result layout')
@@ -2861,7 +2861,7 @@ def decode(payload):
         for result_path in (first, second):
             result = json.loads(result_path.read_text())
             assert result['outcome'] == 'returned', result
-            assert result['decoded'] == {'stage':10,'failed':20,'reserved':30,'done':40}, result
+            assert result['decoded'] == {'stage':10,'failed':20,'no_device':30,'done':40}, result
             assert result['host_tree_git_revision'] == submitted and result['daemon_git_revision'] == started
         passed('submitted-ABI-admitted-and-decoded-after-the-worker-branch-advances')
         passed('policy-path-named-by-check-and-submit')
