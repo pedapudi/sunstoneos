@@ -3,9 +3,10 @@
  * The application chooses the stream's mode first (ss_usb_camera_select): the one /input/mode names, if the run gives
  * that file (a line "FORMAT WIDTH HEIGHT FPS": FORMAT MJPEG, YUYV or 0, and 0 for any field means any), else the
  * camera's largest mode. The first camera call starts the USB host; until a camera attaches every call answers
- * SS_USB_NO_DEVICE, and the application keeps asking. If no frame has come GIVE_UP_US after it starts it finishes with
- * what it knows (the mode count, or the negative answer of ss_usb_camera_modes, and the chosen mode) and no frames:
- * without that the run's limit discards the mode list, the evidence of how far the camera got. The result is assembled on the heap, sized from the stream's negotiated dwMaxVideoFrameSize (each
+ * SS_USB_NO_DEVICE, and the application keeps asking. If no frame comes within FIRST_US of its start, or within NEXT_US
+ * of the last frame it copied, it finishes with what it has: the frames copied so far, or none with the mode count (or
+ * the negative answer of ss_usb_camera_modes) and the chosen mode. Without that bound a stream that stops early leaves
+ * the run's limit to discard everything, the evidence of how far the camera got included. The result is assembled on the heap, sized from the stream's negotiated dwMaxVideoFrameSize (each
  * frame's max_bytes), and ss_finish copies it into the result record the runner reads back. The first frame the camera
  * completes is copied at once; later frames are taken one second apart, so the camera's automatic exposure has time to
  * settle in a dim room. Between copies every completed frame is released at once, so each copied frame is the newest
@@ -28,11 +29,13 @@
 void usb_webcam_main(void);
 void usb_webcam_init(void);
 
-/* GIVE_UP_US: the run that captured the first frames (entry 1797263931740738906-f156f33a) had its result within 127 s
+/* FIRST_US: the run that captured the first frames (entry 1797263931740738906-f156f33a) had its result within 127 s
  * of launch, image load and USB bring-up included; 100 s from the application's start leaves the runner's 180 s limit
- * room to read the result back. */
+ * room to read the result back. NEXT_US: frames come at 5 to 30 per second, so 10 s without one means the stream has
+ * stopped. */
 enum { FRAMES = 4, MODES = 64, SPACING_US = 1000000, WAIT_US = 20000 };
-#define GIVE_UP_US UINT64_C(100000000)
+#define FIRST_US UINT64_C(100000000)
+#define NEXT_US UINT64_C(10000000)
 enum { HEADER = (6 + 4 * FRAMES) * sizeof(uint64_t), LIST = MODES * sizeof(struct ss_usb_camera_mode) };
 /* Frame room: four 1920x1080 frames at two bytes a pixel (4,147,200 bytes each), the uncompressed size USB 2.0 webcams
  * commonly report as their 1080p modes' dwMaxVideoFrameSize. A larger negotiated frame gets fewer copies; one larger
@@ -96,7 +99,7 @@ static int next_frame(struct ss_usb_camera_frame *frame, uint64_t not_before_us)
             if (ss_usb_camera_release(frame->token) != 1) fail(4);
             continue;
         }
-        if (ss_stop_requested() || (!copied && now_us() >= give_up)) return 0;
+        if (ss_stop_requested() || now_us() >= give_up) return 0;
         ss_progress();
         ss_usb_wait(WAIT_US);
     }
@@ -109,7 +112,7 @@ void usb_webcam_main(void)
     if (ss_usb_camera_select(&want, &chosen) != 1) fail(6);
     result = calloc(1, HEADER + LIST);
     if (!result) fail(7);
-    give_up = now_us() + GIVE_UP_US;
+    give_up = now_us() + FIRST_US;
     uint8_t *out = NULL;
     size_t capacity = 0, used = 0;
     uint64_t not_before = 0;
@@ -148,6 +151,7 @@ void usb_webcam_main(void)
         }
         if (bytes != frame.bytes) fail(3);
         if (ss_usb_camera_release(frame.token) != 1) fail(4);
+        give_up = now_us() + NEXT_US;
         uint64_t *record = &result[6 + 4 * copied];
         record[0] = frame.sequence;
         record[1] = bytes;

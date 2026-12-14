@@ -73,6 +73,41 @@ Endpoint and memory admission cover the negotiated mode, including UVC
 headers. The retained packet pool holds complete queued frames while new
 transfers run; a larger span count alone supplies no memory.
 
+A 1920 by 1080 YUYV frame contains 4,147,200 bytes; at 30 frames per second
+it needs 124.4 MB/s, five times that endpoint's 24.576 MB/s, so a USB 2.0
+camera offers uncompressed 1080p only at a few frames per second and carries
+its large modes at full rate as MJPEG. Cameras commonly report the
+uncompressed size as the MJPEG mode's dwMaxVideoFrameSize. The retained data
+pool is 12 MiB (3,072 pages of 4 KiB, one per isochronous payload): two such
+frames of 1,351 payloads of 3,070 bytes, plus the transfer ring, fit
+(include/a733_usb_memory.h).
+
+## Choosing the camera mode
+
+An application lists the attached camera's modes and chooses one
+(include/sunstone_app.h):
+
+```c
+struct ss_usb_camera_mode { uint32_t format, width, height, fps_max; };
+int ss_usb_camera_modes(struct ss_usb_camera_mode *modes, unsigned max);
+int ss_usb_camera_select(const struct ss_usb_camera_mode *want,
+                         struct ss_usb_camera_mode *chosen);
+```
+
+The list comes from the camera's MJPEG and uncompressed frame descriptors,
+largest first and then by rate; `fps_max` is the shortest frame interval
+rounded to whole frames per second. In a request, zero means any: format,
+size or rate. Among the modes that match, the largest picture wins, then the
+higher rate, then the camera's own order. A rate selects the frame interval
+the camera lists that rounds to it; in a continuous range, the step nearest
+the rate, if that step rounds to it. Select
+returns -1 when nothing matches. A selection made before a camera attaches is
+kept and applies when the stream next starts; without one the stream takes the
+largest mode. The negotiated dwMaxVideoFrameSize reaches the application as
+each frame's `max_bytes`, which sizes its buffers. A mode whose negotiated
+frames the retained pages cannot hold is refused at start: the application's
+acquire answers -1.
+
 Transfer completion wakes the owner through the existing USB2 CPU interrupt
 route. The owner drains the event ring and rearms the source with the existing
 empty-ring race check. Host checks exercise the interrupt-selected build. Physical qualification
