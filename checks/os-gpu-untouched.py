@@ -12,7 +12,7 @@ from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP
-from harness import machine as harness_machine, Image, save, refused, skip_crumbs, seal_lifetime, map_segments
+from harness import machine as harness_machine, Image, save, refused, skip_crumbs, map_segments
 ROOT=Path(__file__).resolve().parents[1]
 SCRATCH = 0x50000000
 
@@ -73,7 +73,7 @@ rows=[]
 for name,fail_step,mutation in cases:
  u=harness_machine()
  map_segments(u, im.segments, extra=((SCRATCH, 0x20000),))
- skip_crumbs(u,im);seal_lifetime(u,im)
+ skip_crumbs(u,im)
  def put(address,value,n=4):u.mem_write(address,int(value).to_bytes(n,'little'))
  def get(address,n=4):return int.from_bytes(u.mem_read(address,n),'little')
  def sf(base,typ,n,value,size=4):put(field(base,typ,n),value,size)

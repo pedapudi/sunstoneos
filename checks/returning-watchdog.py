@@ -125,7 +125,8 @@ def native_cases(image_path, baseline):
     model = lambda: prior.Model(prior.fault.Image(Path(image_path)))
     rtc = lambda m, offset: m.u32(crumbs.RTC + offset)
     # sunstone_crumb (include/sunstone_crumb.h) is inline, so a four-instruction stub makes its SVC: stage
-    # SUNSTONE_CRUMB_THERMAL_DONE (0x0221), value 0. The image's EL1 vector records it and returns by ERET.
+    # SUNSTONE_CRUMB_THERMAL_DONE (0x0221), value 0. The OS stores no progress breadcrumb (LAST holds its stop record):
+    # the image's EL1 vector returns by ERET and writes no RTC word.
     m = model()
     stub = 0x41ef0000
     for n, word in enumerate((0xd2804420, 0xd2800001, 0xd40b81a1, 0xd65f03c0)):   # mov x0/x1, svc #0x5c0d, ret
@@ -133,9 +134,9 @@ def native_cases(image_path, baseline):
     m.s['crumb_stub'] = stub
     for core in (2, 7):
         m.call(core, 'crumb_stub')
-        assert m.stop == 'return' and rtc(m, 0x104) == 0x0221 << 16 and rtc(m, 0x10c) >> 29 == core
+        assert m.stop == 'return' and rtc(m, 0x104) == 0 and rtc(m, 0x10c) == 0, (hex(rtc(m, 0x104)), hex(rtc(m, 0x10c)))
     assert rtc(m, 0x110) == 0, 'a breadcrumb SVC is not a fault'
-    passed('el1-svc-breadcrumb-and-eret')
+    passed('el1-svc-breadcrumb-stores-nothing-and-erets')
     def el3_ready(m):
         # The fault record stores only after the EL3 identity-map checks pass:
         # the cached SCTLR/TCR/MAIR/TTBR state and every core's adopted record.

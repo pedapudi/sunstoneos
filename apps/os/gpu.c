@@ -151,13 +151,8 @@ static TaskHandle_t os_gpu_client_task;
 static uint64_t recovery_limit(void *unused)
 {
     (void)unused;
-    if (!board_live(NULL)) return 0;
-    uint64_t end=OS_NO_DEADLINE_US;
-    if (os_returning()) {
-        const uint64_t cutoff=os_cpu_return_cutoff()/24;
-        if (cutoff<end) end=cutoff;
-    }
-    return end>10000 ? end-10000 : 0;
+    /* The OS has no end time: recovery is bounded by its own steps, and only a fatal board ends it. */
+    return board_live(NULL) ? OS_NO_DEADLINE_US : 0;
 }
 static int gpu_start_body(unsigned core);
 int os_gpu_queue_start(unsigned core)
@@ -342,13 +337,14 @@ static int runtime_reopen(void)
     return gpu.parked && runtime_open(PVR_GPU_SERVICE_OPEN, UINT64_MAX);
 }
 #ifdef SUNSTONE_GPU_RENDER
-/* The bound recovery uses (recovery_limit) applies to live requests. */
+/* Whether the Vulkan path may serve this caller: 0 when it may not (the GPU not started, failed, retired or closing, another
+ * task, or a fatal board), else OS_NO_DEADLINE_US, as no Vulkan operation has a time bound of its own (a wait's is the
+ * caller's timeout, ss_gpu_vk_wait). */
 uint64_t os_gpu_vulkan_deadline(void)
 {
     if (!gpu.started || gpu.failed || gpu.retired || os_quiesce_requested(&gpu_quiesce) ||
         xTaskGetCurrentTaskHandle() != os_gpu_client_task) return 0;
-    const uint64_t end = recovery_limit(NULL);
-    return a733_smp_counter() / 24 < end ? end : 0;
+    return recovery_limit(NULL);
 }
 int os_gpu_vulkan_open(void)
 {

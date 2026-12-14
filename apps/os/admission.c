@@ -18,14 +18,6 @@ int a733_cpu_coherence_flush(uint64_t,uint64_t,uint64_t);
 #define OS_CONTRACT_VERSION 3u
 /* The OS contract's magic and version, for the tools that write it (the card's stage 2 and the runner's launcher). */
 __attribute__((used,retain)) const uint64_t os_contract_profile[2]={A733_OS_CONTRACT_MAGIC,OS_CONTRACT_VERSION};
-/* The vectors and the stop path test these two words for the lifetime (apps/os/sealed-lifetime.h). The OS has one
- * lifetime, run until stopped: both hold its word, the EL3 one from the moment a contract is admitted. The words and the
- * tests go with the returning stop path's code. */
-#include "sealed-lifetime.h"
-_Static_assert(A733_LIFETIME_RESIDENT==OS_LIFETIME_RESIDENT_WORD&&A733_LIFETIME_RETURN==OS_LIFETIME_RETURN_WORD,
-    "the vectors' lifetime words");
-unsigned a733_smp_lifetime __attribute__((section(".bss.a733_smp_monitor")));
-const volatile uint32_t os_crumb_lifetime=OS_LIFETIME_RESIDENT_WORD;
 uint64_t a733_smp_result_magic(void){return A733_OS_RESULT_MAGIC;}
 /* Where a bench volume may lie: in the memory the ledger manages, which starts above the image, its EL3 monitor block
  * and the stage-2 loader's window (0x48000000, apps/os/large.c APP_REGION_FLOOR), because the ledger is what keeps
@@ -86,7 +78,6 @@ int a733_smp_contract_valid(const struct a733_smp_contract *c,uint64_t now)
     const unsigned why=a733_smp_contract_refusal(c,now);
     refusal.state=why?2:1;refusal.why=why;
     if(c){refusal.magic=c->magic;refusal.generation=c->generation;}
-    if(!why)a733_smp_lifetime=A733_LIFETIME_RESIDENT;
     return !why;
 }
 /* The stop of a refused admission is a733_smp_stop(1,1). Name it: the refused term of the contract check, a

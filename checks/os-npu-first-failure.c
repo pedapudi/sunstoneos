@@ -35,8 +35,6 @@ int npu_service_runtime_parked(const struct npu_service *service)
 int board_live(void *context){assert(!context);return (int)live_value;}
 /* A supervised session: the lifetime the NPU service reads (apps/os/lifetime.c, apps/os/sealed.c); it reports no
  * resident progress. */
-unsigned board_session_lifetime(void){return A733_LIFETIME_SUPERVISED;}
-unsigned os_lifetime(void){return A733_LIFETIME_SUPERVISED;}
 void board_service_progress(unsigned service){(void)service;}
 uint32_t board_live_refusal(void){return live_value?0:UINT32_C(1)<<28;}
 void os_application_wake_main(void){}   /* the application's end wait (apps/os/application.c); no application runs here */

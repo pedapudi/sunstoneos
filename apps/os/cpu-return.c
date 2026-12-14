@@ -35,8 +35,6 @@ static TaskHandle_t terminal_handle[8];
 /* The site is the detail; the caller symbolizes the failing check. */
 __attribute__((noinline)) static _Noreturn void fail(unsigned detail)
 {board_fail_at(SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_CPU_RETURN<<12|(detail&0xfff),0,__builtin_return_address(0));platform_exit(detail);}
-uint64_t os_cpu_return_cutoff(void)
-{return (OS_NO_DEADLINE_US-OS_CPU_RETURN_RESERVE_US)*24;}
 uint64_t os_stop_deadline_us(void){return atomic_load_explicit(&stop_deadline,memory_order_acquire);}
 static uint64_t return_lock_deadline(void *unused)
 {(void)unused;return os_stop_deadline_us();}

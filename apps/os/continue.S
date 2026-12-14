@@ -1,5 +1,4 @@
 #include "a733_cpu_continue.h"
-#include "sealed-lifetime.h"
 #include "a733_cpu_coherence.h"
 .section .text.a733_cpu_continue,"ax"
 .balign 4
@@ -412,10 +411,6 @@ a733_cached_el3_fault:
 1:  dsb sy
     str x2, [x1, #16]
     dsb sy
-    // The EL3 lifetime word (apps/os/admission.c), loaded once and kept in x9. Returning and resident faults use the
-    // retained words below.
-    adrp x9, a733_smp_lifetime
-    ldr w9, [x9, :lo12:a733_smp_lifetime]
     // All fatal paths converge here without using an EL1 stack or RAM.
     // Ordinary NS WB memory is safe only after every EL3 context adopted it.
     mrs x3, sctlr_el3
@@ -462,22 +457,20 @@ a733_cached_el3_fault:
     b.ne .Lstorage_adopted
     // Breadcrumb fault words (include/sunstone_crumb.h): the first fault or
     // exit after entry, in RTC words that survive a watchdog reset. Only after
-    // the checks above proved this core's EL3 identity map. x20 is 4 for an
-    // exception, as in the report. Uses x2-x7. Returning and resident faults
-    // survive reset. The supervisor's deliberate status-5 SMC and the stop's
-    // status-6 reset ending (apps/os/cpu-return.c os_stop_supervise) are stop
-    // records, not exception records.
-    cmp w9, #OS_LIFETIME_RETURN_WORD
-    ccmp w9, #OS_LIFETIME_RESIDENT_WORD, #4, ne
-    b.ne .Lcrumb_fault_done
+    // the checks above proved this core's EL3 identity map, which a733_cached_prepare
+    // installs only after the contract is admitted, so a fault before admission
+    // parks without a record. x20 is 4 for an exception, as in the report. Uses
+    // x2-x7. The supervisor's deliberate status-5 SMC and the stop's status-6
+    // reset ending (apps/os/cpu-return.c os_stop_supervise) are stop records,
+    // not exception records.
     mrs x3, esr_el3
     lsr x4, x3, #26
     cmp x4, #0x17
-    b.ne .Lcrumb_fault_lifetime
+    b.ne .Lcrumb_fault_record
     cmp x20, #5
     ccmp x20, #6, #4, ne
     b.eq .Lcrumb_fault_done
-.Lcrumb_fault_lifetime:
+.Lcrumb_fault_record:
     mrs x3, esr_el3
     lsr x4, x3, #26
     cmp x4, #0x17
@@ -624,42 +617,19 @@ a733_cached_el1_vectors:
     ldp x0, x1, [sp], #16
     b FreeRTOS_SWI_Handler
 .Lcrumb:
-    // sunstone_crumb(stage, value) (include/sunstone_crumb.h): LAST and TIME
-    // in RTC words, interrupts masked by the exception, all registers kept.
-    // Stored only under the returning lifetime (the sealed copy).
-    stp x2, x3, [sp, #-16]!
-    adrp x2, os_crumb_lifetime
-    ldr w2, [x2, :lo12:os_crumb_lifetime]
-    cmp w2, #OS_LIFETIME_RETURN_WORD
-    b.ne 1f
-    ldp x0, x1, [sp, #16]
-    bfi w1, w0, #16, #16
-    mov x2, #0x07090000
-    str w1, [x2, #0x104]
-    mrs x3, cntpct_el0
-    ubfx x3, x3, #10, #29
-    mrs x0, mpidr_el1
-    ubfx x0, x0, #8, #3
-    orr w3, w3, w0, lsl #29
-    str w3, [x2, #0x10c]
-    dsb sy
-1:  ldp x2, x3, [sp], #16
+    // sunstone_crumb(stage, value) (include/sunstone_crumb.h): a progress
+    // breadcrumb, which the OS does not store: LAST holds the stop record
+    // (apps/os/boot.c a733_smp_stop). The OS build compiles the call out; an
+    // object built without SUNSTONE_A733_OS that issues it returns here with
+    // all registers kept.
     ldp x0, x1, [sp], #16
     eret
 .Lfail_record:
     // sunstone_crumb_fail(site, value, caller) (include/sunstone_crumb.h):
     // the first board failure in the FAULT/ESR/ELR/FAR words, unless a fault
-    // or exit already holds them. x2 is the caller, x1 the value. Stored
-    // under the returning and resident lifetimes (the sealed copy).
+    // or exit already holds them. x2 is the caller, x1 the value.
     stp x2, x3, [sp, #-16]!
     stp x4, x5, [sp, #-16]!
-    adrp x3, os_crumb_lifetime
-    ldr w3, [x3, :lo12:os_crumb_lifetime]
-    cmp w3, #OS_LIFETIME_RETURN_WORD
-    b.eq .Lfail_lifetime
-    cmp w3, #OS_LIFETIME_RESIDENT_WORD
-    b.ne 1f
-.Lfail_lifetime:
     ldp x0, x1, [sp, #32]
     mov x3, #0x07090000
     ldr w4, [x3, #0x110]
@@ -710,15 +680,9 @@ a733_cached_el1_vectors:
 .Lresult_record:
     // sunstone_crumb_result(word, bytes) (include/sunstone_crumb.h): a finished application's result beside the stop
     // reason, only while FAULT is clear (a fault keeps its record): ESR the payload bytes, FAR its first word, then ELR
-    // the marker. Stored under the returning and resident lifetimes (the sealed copy).
+    // the marker.
     stp x2, x3, [sp, #-16]!
-    adrp x3, os_crumb_lifetime
-    ldr w3, [x3, :lo12:os_crumb_lifetime]
-    cmp w3, #OS_LIFETIME_RETURN_WORD
-    b.eq 3f
-    cmp w3, #OS_LIFETIME_RESIDENT_WORD
-    b.ne 4f
-3:  ldp x0, x1, [sp, #16]
+    ldp x0, x1, [sp, #16]
     mov x3, #0x07090000
     ldr w2, [x3, #0x110]
     cbnz w2, 4f

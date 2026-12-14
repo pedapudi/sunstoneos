@@ -7,7 +7,7 @@ fails (the NPU, the GPU) would be invisible. The handler now lets one device fai
 becoming 0xc (SUNSTONE_CRUMB_FAIL_LEVEL_SECOND), and the decoder (tools/a733-crumbs.py) says so. FAULT's bits 15:0 then keep the application's
 site (group 4 << 12 | detail) and bits 22:20 its core, because after a card boot the reset loses the DRAM result that holds the rest.
 
-The block is cut out of the patch, assembled for AArch64 and run in Unicorn with the RTC page and the sealed lifetime word mapped, on five
+The block is cut out of apps/os/continue.S, assembled for AArch64 and run in Unicorn with the RTC page mapped, on five
 seeded records: an application's record replaced by a device's (site, value and caller are the device's, FAULT's level is 0xc and its low
 half is the application's site), the same from an application at EL1 on core 1, an application's record kept against another application failure, a second record kept against a third failure, a device's record kept against
 another device, and a fault record kept. Three mutants must fail: the replacement removed, the replacement without the test that the first
@@ -24,7 +24,7 @@ from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_SP, UC_ARM64_REG_CPACR_EL1
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ['apps/os/continue.S', 'apps/os/sealed-lifetime.h']
+CHECK_INPUTS = ['apps/os/continue.S']
 RTC, CODE, STACK = 0x07090000, 0x100000, 0x300000
 if not __debug__:
     raise RuntimeError('checks require assertions')
@@ -41,9 +41,9 @@ def assemble(text, directory, clang='clang-21', lld=None, entry='.Lfail_record')
     lld = lld or Path.home() / '.cache/sunstoneos/host/usr/lib/llvm-21/bin/ld.lld'
     directory.mkdir(parents=True, exist_ok=True)
     source = directory / 'handler.S'
-    source.write_text('#include "sealed-lifetime.h"\n.text\n.global entry\nentry:\n'
+    source.write_text('.text\n.global entry\nentry:\n'
                       '    stp x0, x1, [sp, #-16]!\n    b ' + entry + '\n' + text.replace('eret', 'b done') +
-                      '\ndone:\n    nop\n.global finish\nfinish:\n    nop\n.balign 4096\n.global os_crumb_lifetime\nos_crumb_lifetime:\n    .word 0\n')
+                      '\ndone:\n    nop\n.global finish\nfinish:\n    nop\n')
     obj, image = directory / 'handler.o', directory / 'handler.bin'
     subprocess.run([clang, '--target=aarch64-none-elf', '-I', str(ROOT / 'apps/os'),
                     '-c', str(source), '-o', str(obj)], check=True)
@@ -72,7 +72,6 @@ def main():
     def check(text, label, expect_all=True):
         code = assemble(text, args.output / label)
         symbols = subprocess.run(['llvm-nm-21', str(args.output / label / 'handler.o')], capture_output=True, text=True).stdout
-        sealed = int(re.search(r'^([0-9a-f]+) T os_crumb_lifetime', symbols, re.M).group(1), 16)
         finish = int(re.search(r'^([0-9a-f]+) T finish', symbols, re.M).group(1), 16)
         done = CODE + finish
         wrong = []
@@ -84,7 +83,6 @@ def main():
             uc.reg_write(UC_ARM64_REG_CPACR_EL1, 3 << 20)
             for offset, v in {0x110: fault, 0x114: esr, 0x118: 0x11111111, 0x11c: 0x22222222}.items():
                 uc.mem_write(RTC + offset, struct.pack('<I', v))
-            uc.mem_write(CODE + sealed, struct.pack('<I', 3))
             uc.reg_write(UC_ARM64_REG_SP, STACK + 0x8000)
             uc.reg_write(UC_ARM64_REG_X0, site)
             uc.reg_write(UC_ARM64_REG_X1, 0x5555)
@@ -105,20 +103,17 @@ def main():
         assert text.count(old) == 1, name
         assert check(text.replace(old, new), 'mutant-' + str(abs(hash(name)) % 1000)), 'the check did not notice ' + name
     # The result word (SVC #0x5c0f, .Lresult_record): a finished application's payload bytes, first word and marker,
-    # stored only while FAULT is clear and only under the returning (3) and resident (2) lifetimes.
+    # stored only while FAULT is clear.
     def result(text, label):
         code = assemble(text, args.output / label, entry='.Lresult_record')
         symbols = subprocess.run(['llvm-nm-21', str(args.output / label / 'handler.o')], capture_output=True, text=True).stdout
-        sealed = int(re.search(r'^([0-9a-f]+) T os_crumb_lifetime', symbols, re.M).group(1), 16)
         done = CODE + int(re.search(r'^([0-9a-f]+) T finish', symbols, re.M).group(1), 16)
         wrong = []
-        for name, lifetime, fault, stored in (('returning, FAULT clear', 3, 0, True), ('resident, FAULT clear', 2, 0, True),
-                                              ('resident after a failure', 2, 0xfa1c4753, False), ('supervised', 1, 0, False)):
+        for name, fault, stored in (('FAULT clear', 0, True), ('after a failure', 0xfa1c4753, False)):
             uc = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
             uc.mem_map(CODE, 0x100000); uc.mem_write(CODE, code); uc.mem_map(STACK, 0x10000); uc.mem_map(RTC, 0x1000)
             uc.reg_write(UC_ARM64_REG_CPACR_EL1, 3 << 20)
             uc.mem_write(RTC + 0x110, struct.pack('<4I', fault, 0x11111111, 0x22222222, 0x33333333))
-            uc.mem_write(CODE + sealed, struct.pack('<I', lifetime))
             uc.reg_write(UC_ARM64_REG_SP, STACK + 0x8000)
             uc.reg_write(UC_ARM64_REG_X0, 0x7d1c0955); uc.reg_write(UC_ARM64_REG_X1, 16)
             uc.emu_start(CODE, done, count=1000)
@@ -129,8 +124,7 @@ def main():
         return wrong
     problem = result(text, 'result')
     assert not problem, problem
-    for name, old, new in (('the result word without the FAULT test', 'cbnz w2, 4f', 'nop'),
-                           ('the result word without the lifetime test', 'b.ne 4f\n3:', 'nop\n3:')):
+    for name, old, new in (('the result word without the FAULT test', 'cbnz w2, 4f', 'nop'),):
         assert text.count(old) == 1, name
         assert result(text.replace(old, new), 'result-mutant-' + str(abs(hash(name)) % 1000)), 'the check did not notice ' + name
     spec = importlib.util.spec_from_file_location('crumbs', ROOT / 'tools/a733-crumbs.py')
@@ -214,7 +208,7 @@ def main():
     assert rec['pool_blocks'] == 7 and rec['ce_finished'] and not rec['clocks_failed'] and rec['status_ns'] == '0x10' and rec['error_ns'] == '0x2', rec
     assert 'CE engine retained: stage WAIT, op TRNG' in decoded['summary'], decoded['summary']
     print('PASS second record: a device failure replaces an application failure in the retained words (level 0xc) and nothing else replaces a record; '
-          '7 seeded records, 20 owner decodes, the stage 3 words, radio/CE retention decodes, 3 mutants fail; result word: 4 cases, 2 mutants fail, decoded')
+          '7 seeded records, 20 owner decodes, the stage 3 words, radio/CE retention decodes, 3 mutants fail; result word: 2 cases, 1 mutant fails, decoded')
 
 
 if __name__ == '__main__':

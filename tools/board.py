@@ -1551,12 +1551,13 @@ class Live:
         stopped = resident and resident_stop_reset(self.record['watchdog_return']['reset_words'])
         if (self.watchdog_reset_seen(before) or stopped) and not gate_armed:
             self.record['dram_lost'] = True
-            # The stop-on-finish diagnostic ends with the OS's DEADLINE stop and EL3's reset, WDT0 disarmed (D2).
-            # RTC SRAM is authoritative after reset; no DRAM result survives.
+            # A resident run ends with the OS's REBOOT_USB stop, the wait's reclaim at the runner's limit (wait(),
+            # reclaim_os), and EL3's reset, WDT0 disarmed (D2). RTC SRAM is authoritative after reset; no DRAM result
+            # survives.
             self.record['expected_reset'] = bool(
                 stopped and decoded.get('session') and
                 decoded.get('last', {}).get('stage') == crumbs.EL3_STOP and
-                decoded['last']['value'] == resident_stop_value(OS_STOP_DEADLINE) and decoded['last'].get('core') == 0 and
+                decoded['last']['value'] == resident_stop_value(OS_STOP_REBOOT_USB) and decoded['last'].get('core') == 0 and
                 not decoded.get('fault') and not words['fault'] and not decoded.get('board_failure') and
                 not self.record.get('cleanup_failure'))
             return 'watchdog-reset'
@@ -1699,7 +1700,7 @@ class Live:
 # (apps/os/boot.patch, resident_reset). The detail is the target (apps/os/cpu-return.h: 3 REBOOT_USB, 4 DEADLINE) with no
 # overrun (0x8), faulted-owner (0x10) or unparked-core (0x20) flag on a clean stop. The card gate (D3) keeps LAST and stores
 # its request record with the WDT0 mode it read, 0 after EL3's disarm.
-OS_STOP_STATUS, OS_STOP_REBOOT_USB, OS_STOP_DEADLINE = 6, 3, 4
+OS_STOP_STATUS, OS_STOP_REBOOT_USB = 6, 3
 
 
 def resident_stop_value(target):
@@ -1719,7 +1720,6 @@ def resident_stop_reset(reset_words):
 # REBOOT_USB stop after a `reboot usb` over USB0 (--usb0-run, or the wait's reclaim at the runner's limit).
 BOOT_ONCE_GATE_COLD_MODE = 0xb1  # the gate arms WDT0 with this mode on its cold path; it covers boot0, DRAM training (about 5.1 s) and the package load
 BOOT_ONCE_RETURN_RECORD = crumbs.GATE_STAGE << 16 | crumbs.GATE_FLAGS['warm'] | crumbs.GATE_FLAGS['requested']
-BOOT_ONCE_STOP = crumbs.EL3_STOP << 16 | resident_stop_value(OS_STOP_DEADLINE)
 # The stop's own bound, for the wait: six quiesce classes (WORK to PMIC) at the shared bound
 # OS_FAILURE_RETURN_US, 3 s, a chosen value (apps/os/cpu-return.h); the console reply's drain, 2 x SS_HOST_CONSOLE_WAIT_MS
 # (include/sunstone_host.h); and the park of cores 1-7 at the shared bound. An image whose owners declare longer bounds
@@ -3210,7 +3210,7 @@ def radio_stage_limit(text):
 def run_options(parser, submit=False):
     parser.add_argument('image', type=Path)
     parser.add_argument('--lifetime', choices=('returning', 'resident'), default='returning',
-                        help='Resident selects the bounded stop-on-finish qualification image and expected watchdog reset; requires coordinator approval.')
+                        help='Resident expects the OS stop\'s system reset (`reboot usb` at the runner\'s limit) in place of a returned result; requires coordinator approval.')
     parser.add_argument('--run-seconds', type=run_seconds, default=RUN_SECONDS, metavar='N',
                         help='How long an OS run may take from launch (default %d s). When it passes the runner sends '
                         '`reboot usb`; an OS run has no length of its own. Pass a longer one for a run known to need it, '

@@ -49,7 +49,6 @@ int os_perf_step(struct a733_cpu_clock *c,const struct a733_thermal_policy *p,in
 uint32_t os_perf_fault_word(int burst){check(session.cpu_clock.perf!=0,92);return PERF_WORD|(uint32_t)(burst&7);}
 /* The supervised lifetime: the returning units (apps/os/cpu-return*.c) are outside this owner model, and the entry guard
  * that the returning lifetime adds is never reached. */
-unsigned board_session_lifetime(void){return A733_LIFETIME_SUPERVISED;}
 /* Modes 4-6 request the return after the inspections, mode 7 before the first step, and the clock owner's quiesce class
  * with it. */
 int os_stop_requested(void){return (int)returning;}

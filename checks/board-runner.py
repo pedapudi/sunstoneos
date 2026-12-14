@@ -326,12 +326,13 @@ class Model:
                 elif self.variant == 'wrong-return-session':
                     self.registers[board.crumbs.RTC+0x100] ^= 1
                 if self.variant.startswith('resident-'):
-                    # The DEADLINE stop's ending: EL3 disarmed WDT0 and reset with the FEL request; the card gate kept LAST
-                    # and stored its request record (D2, D3). resident-watchdog is the old ending, a WDT0 expiry.
+                    # The REBOOT_USB stop's ending (the runner's reclaim): EL3 disarmed WDT0 and reset with the FEL request;
+                    # the card gate kept LAST and stored its request record (D2, D3). resident-watchdog is the old ending, a
+                    # WDT0 expiry.
                     old = self.variant == 'resident-watchdog'
                     self.registers[board.crumbs.WDT_MODE] = 1 if old else 0
                     self.registers[board.crumbs.RESET_WORDS['flag']] = 0 if old else 0x0c024800
-                    self.registers[board.crumbs.RTC+0x104] = board.crumbs.EL3_STOP << 16 | (0x5000 if old else 0x6004)
+                    self.registers[board.crumbs.RTC+0x104] = board.crumbs.EL3_STOP << 16 | (0x5000 if old else 0x6003)
                     if self.variant == 'resident-overrun':self.registers[board.crumbs.RTC+0x104] |= 0x8
                     if self.variant == 'resident-stale':self.registers[board.crumbs.RTC+0x100] ^= 1
                     if self.variant == 'resident-wrong-status':self.registers[board.crumbs.RTC+0x104] ^= 0x1000
@@ -759,7 +760,7 @@ def resident_cases(out):
             assert result['first_failure'] is None and not owner.armed and not model.quarantined
         if variant=='resident-cleanup':
             assert result['breadcrumbs']['last']['stage']==board.crumbs.EL3_STOP
-            assert result['breadcrumbs']['last']['value']==0x6004 and result['cleanup_failure']
+            assert result['breadcrumbs']['last']['value']==0x6003 and result['cleanup_failure']
         passed(variant)
     # The same retained stop under another lifetime remains a failed watchdog run.
     result, _, _ = lifecycle(out/'returning-resident-stop', 'resident-stop')
@@ -767,11 +768,10 @@ def resident_cases(out):
     passed('returning-stop-is-not-a-resident-success')
     root=out/'resident-policy';root.mkdir()
     args=arguments(root, '--lifetime', 'resident', development=True)
-    info={'generic':True,'symbols':{'os_resident_test_profile':(0,24)},'descriptor':{}}
+    info={'generic':True,'symbols':{},'descriptor':{}}
     args.kind='cpu-return'
-    marker=struct.pack('<3Q',0x3154534554525353,2,0x6004)
     bounds=types.SimpleNamespace(OS_CARD_OPEN='ss_card_open',OS_CARD_BOOT='ss_card_boot_begin',classify=lambda _: 'read-only')
-    with patch.object(images, 'symbol_bytes', return_value=marker), patch.object(images, 'load', return_value=bounds):
+    with patch.object(images, 'load', return_value=bounds):
         images.policy(info,args)
         assert args.approved_by is None
         for name, value in (('preserve_dram',True),('kind','probe')):
@@ -1183,10 +1183,9 @@ def boot_once_cases(out):
     assert_no_launch(model)
     passed('boot-once-different-record-fails-and-reports-it')
     # Admission: coordinator approval, the resident lifetime, and the frozen queue option.
-    info={'generic':True,'dma':False,'symbols':{'os_resident_test_profile':0},'descriptor':{}}
+    info={'generic':True,'dma':False,'symbols':{},'descriptor':{}}
     args=arguments(out,'--kind','cpu-return',development=True);args.boot_once_slot=out/'slot.json'
-    profile=struct.pack('<3Q',0x3154534554525353,2,0x6004)
-    with patch.object(images,'symbol_bytes',return_value=profile),patch.object(images,'boot_once_slot',return_value=slot):
+    with patch.object(images,'boot_once_slot',return_value=slot):
         for lifetime,approved,word in (('resident',None,'coordinator'),('returning','coordinator','resident')):
             args.lifetime,args.approved_by=lifetime,approved
             try:images.policy(info,args)
@@ -1198,7 +1197,7 @@ def boot_once_cases(out):
             images.policy(info,args)
     for slot_path,measured in ((None,None),(out/'slot.json','os')):
         args.boot_once_slot,args.boot_once_measure,args.usb0_run=slot_path,measured,['info']
-        with patch.object(images,'boot_once_slot',return_value=slot),patch.object(images,'symbol_bytes',return_value=profile),\
+        with patch.object(images,'boot_once_slot',return_value=slot),\
              patch.object(images,'load',lambda name,path:types.SimpleNamespace(OS_CARD_OPEN='ss_card_open',OS_CARD_BOOT='ss_card_boot_begin',classify=lambda _:'no-core') if name=='storage_bounds' else real_load(name,path)):
             try:images.policy(info,args)
             except ValueError as error:assert '--usb0-run' in str(error),error

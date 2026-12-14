@@ -268,20 +268,6 @@ if not a.late_isr_only:
   assert site&0x80000fff==0x8000075f and (site>>12)&15==4,(variant,hex(site))
   assert value&0x4000 and value&{'unpublished':1,'not-stopped':8}[variant],(variant,hex(value))
   results.append(dict(case='finish-names-the-unmet-npu-conditions-'+variant,passed=True,failures=m.failures))
- m=Model(image,layout);m.stopped();m.put32(m.report+12,0)
- m.put32(layout.address('progress_site','apps/os/application.c'),0x41234568)
- m.time=55000000*24
- # At the cutoff the supervisor notes the progress site and the unmet NPU conditions, then requests the DEADLINE stop
- # (apps/os/cpu-return.c os_cpu_return_supervise); the stop's reset ends the session with the note in the breadcrumbs.
- notes=[]
- m.hooks[layout.address('board_fail_note')]=lambda:notes.append((m.uc.reg_read(prior.fault.REGS[0]),m.uc.reg_read(prior.fault.REGS[1]))) or 0
- m.call(0,'os_cpu_return_supervise')
- assert m.stop=='return' and not m.failures and notes,(m.stop,m.failures)
- assert m.u32(m.flags['closing'])==1 and m.u32(layout.address('target','cpu-return.c'))==4    # OS_STOP_DEADLINE
- site,value=notes[0]
- assert site&0x80000fff==0x8000073c and (site>>12)&15==3,hex(site)
- assert (site>>16)&0x4001==0x4001 and value==0x41234568,(hex(site),hex(value))
- results.append(dict(case='supervisor-cutoff-notes-progress-site-and-npu-state-then-deadline-stop',passed=True,notes=notes))
 # The retirement wait of ss_finish is an event wait, not a poll: with the retirement incomplete and time to spare, the main
 # task sleeps once in the deadline wait, which ends one second before the cutoff, and calls vTaskDelay never.
 if not a.late_isr_only:

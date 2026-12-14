@@ -180,19 +180,6 @@ def memory_routines(objects, nm, image):
             'both': sorted(set(strict) & set(unaligned))}
 
 
-def breadcrumb_lifetime(elf):
-    """The public diagnostic header reads only the four-byte lifetime word, a constant in the read-only block
-    (apps/os/admission.c)."""
-    found = [s for s in elf.symbols if s['name'] == 'os_crumb_lifetime' and s['shndx'] != 0]
-    assert len(found) == 1, 'breadcrumb lifetime: ambiguous or absent os_crumb_lifetime'
-    word = found[0]
-    RODATA = rodata_block(elf)
-    assert word['bind'] == 1 and word['type'] == 1 and word['size'] == 4 and word['value'] % 4 == 0 and \
-        RODATA[0] <= word['value'] < word['value'] + 4 <= RODATA[1], \
-        'breadcrumb lifetime: the word must be four read-only bytes'
-    return 'os_crumb_lifetime'
-
-
 def application_symbols(elf, objects, libraries, runtime_libraries, nm):
     """Applications may use their closure, public calls, FreeRTOS and C/C++."""
     linked = {symbol['name'] for symbol in elf.symbols if symbol['shndx'] != 0}
@@ -258,8 +245,6 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm):
     # The unaligned memory routines are what an application's memcpy, memmove and memset call (runtime/memory_unaligned.c,
     # include/sunstone_relaxed_memory.h): the same contract as the C library's routines, and stateless.
     allowed |= {'ss_memcpy_unaligned', 'ss_memmove_unaligned', 'ss_memset_unaligned'}
-    if 'os_crumb_lifetime' in external:
-        allowed.add(breadcrumb_lifetime(elf))
     allowed |= {name for name in linked if re.match(r'^(?:[xv]|ux|ul|uc|pv|pc)[A-Z]', name)
                 or name == 'eTaskGetState'}
     # FreeRTOS configASSERT is a board-supplied kernel callback.

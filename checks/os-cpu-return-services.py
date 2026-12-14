@@ -86,7 +86,6 @@ class Model(prior.Model):
         self.put64(session + session_fields['epoch'], 4660)
         self.put64(session + session_fields['generation'], 9)
         self.put32(session + session_fields['workload'], 2)
-        self.put64(self.board + board_fields['live_until'], 60000000)
         self.put64(self.board + board_fields['handles'], 0x1000)
         self.put32(self.pmic + layout.layouts['a733_pmic']['active'], 8)
         tf = layout.layouts['os_thermal_service']

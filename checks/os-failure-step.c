@@ -162,9 +162,8 @@ int main(int argc,char **argv)
     }
     assert(os_cpu_return_expired(RETURN_LIMIT_US,0,RETURN_LIMIT_US));
     assert(!os_cpu_return_expired(RETURN_LIMIT_US-1,0,RETURN_LIMIT_US));
-    assert(os_cpu_return_bounded_detail(0,100,60000000,60000000,0,0)==0);
-    assert(os_cpu_return_bounded_detail(1,100,60000000,60000000,0,0)==OS_BOUNDED_FATAL);
-    assert(os_cpu_return_bounded_detail(1,100,60000000,60000000,0,0x28b)==(OS_BOUNDED_FATAL_NPU|0x28b));
-    assert(os_cpu_return_bounded_detail(0,60000000,60000000,60000000,0,0)==OS_BOUNDED_DEADLINE);
+    assert(os_cpu_return_bounded_detail(0,0)==0);
+    assert(os_cpu_return_bounded_detail(1,0)==OS_BOUNDED_FATAL);
+    assert(os_cpu_return_bounded_detail(1,0x28b)==(OS_BOUNDED_FATAL_NPU|0x28b));
     return 0;
 }

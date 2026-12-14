@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The unicorn model of an OS image that the linked-code checks build on (checks/os-cpu-return-entry.py,
-os-cpu-return-services.py, cpu-npu-integration.py, el3-stop-trace.py, returning-watchdog.py).
+os-cpu-return-services.py, cpu-npu-integration.py, returning-watchdog.py).
 
 It maps the MMIO the OS touches, models system-register reads and writes, routes SVC and SMC to the image's own
 vectors and stops at the EL3 stop call (a733_smp_stop). No hardware access occurs. The success terminal and its
@@ -55,12 +55,6 @@ class Model:
             self.reg[c]['sctlr_el1:ns']=0x30d00800
             self.reg[c]['sp_el1:ns']=0x41f90000+c*4096
             self.reg[c]['sp_el0']=0x41f00000+c*4096
-        # The returning lifetime: the EL3 word (apps/os/admission.c) and the sealed EL1 copy with its ready flag
-        # (apps/os/sealed-lifetime.h). Images that branch on neither ignore them.
-        if 'a733_smp_lifetime' in self.s:self.put32(self.s['a733_smp_lifetime'],3)
-        if 'os_crumb_lifetime' in self.s:
-            word=self.s['os_crumb_lifetime']
-            self.put32(word-4,1);self.put32(word,3)
 
     def put32(self,a,v): self.uc.mem_write(a,struct.pack('<I',v))
     def put64(self,a,v): self.uc.mem_write(a,Q(v))

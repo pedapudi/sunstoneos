@@ -92,7 +92,6 @@ for case in cases:
     sf(component,'pvr_compute_queue','completed_jobs',0 if zero_jobs else 7)
     sf(submitter,'pvr_compute_queue_client','slot_state',enums['PVR_COMPUTE_QUEUE_CLOSED'])
     put(image.address('os_gpu_client_task','/apps/os/gpu.c'),0x1234,8)
-    sf(board,'board_application','live_until',60000000,8)
     sf(session,'a733_board_session','deadline_us',60000000,8)
     # The sealed session is the returning lifetime's (os_sealed, apps/os/sealed.c: ready, then the lifetime word 3): its
     # finish requests the halt, which only a lifetime that stops accepts (os_stop_request, apps/os/cpu-return.c).

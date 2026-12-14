@@ -48,21 +48,23 @@ run's length (`--run-seconds`, or the time in the image's watchdog marker)
 plus one watchdog interval plus ten seconds.
 A transport failure ends requests to that instance.
 
-## The supervisor restarts WDT0; EL3 shortens it on a stop
+## The supervisor restarts WDT0; the EL3 stop records and parks
 
-The CPU0 supervisor calls `os_cpu_return_supervise()` on its existing
-20 ms pass. That function checks that the board is live (`bounded`: no fatal
-failure, the service window not passed) before calling
-`sunstone_watchdog_restart()`, which writes `0x14af` to WDT0 restart.
-A failure, a passed service window or a stalled supervisor ends these restarts.
-WDT0 then resets the board within the remaining interval.
+The CPU0 supervisor ([apps/os/main.c](../apps/os/main.c)) renews WDT0 on its
+20 ms pass, by writing `0x14af` to WDT0 restart, while the board is live (no
+fatal failure) and every listed service has made progress within its window
+(`board_resident_renew`). A failure, a silent service or a stalled supervisor
+ends these renewals, and WDT0 then resets the board within the remaining
+interval. A stop that the OS asks for renews while it is inside its bound and
+ends the OS itself (`os_stop_supervise`).
 
-Under the returning lifetime (EL3 lifetime word 3), the
-[EL3 stop](../apps/os/boot.c) records `EL3_STOP`
-and the stop status/detail. If the mode still equals `0xb1`, it writes
-`0x16aa0001` to mode and `0x14af` to restart. Mode `0x01` selects 0.5 seconds.
-EL3 then parks with interrupts masked. Other watchdog modes are left unchanged;
-a stop without an armed watchdog can still retain the board indefinitely.
+When an OS contract was staged, the [EL3 stop](../apps/os/boot.c)
+(`a733_smp_stop`) records `EL3_STOP` and the stop status/detail in LAST. It
+never feeds or disarms WDT0: the watchdog armed before the OS owns the reset.
+The OS's own stop (status 6) of an admitted boot ends in its system reset with
+WDT0 disarmed; any other stop parks with interrupts masked until WDT0 resets
+the board, so a stop without an armed watchdog can retain the board
+indefinitely.
 
 ## RTC words retain progress and the first failure
 
@@ -82,7 +84,8 @@ The words occupy the RTC general-purpose region at `0x07090000`:
 
 Offset `0x108` is the FEL request flag and is never used for breadcrumbs.
 The boot core clears the record and tags the session on EL3 entry.
-EL1 progress calls use SVC `0x5c0d`; EL3 progress writes directly.
+EL1 progress calls use SVC `0x5c0d`; EL3 progress writes directly. The OS image
+compiles its EL1 progress calls out, so LAST holds its stop record.
 The last-stage word is shared across cores, so later progress can replace it.
 It is not a complete event trace.
 

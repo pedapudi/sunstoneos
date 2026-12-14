@@ -74,7 +74,6 @@ for case in (('retire', 'close-busy', 'critical-during-close') if a.profile == '
         setf(component, 'pvr_compute_queue', 'clients', submitter, 8)
         setf(component, 'pvr_compute_queue', 'client_count', 1)
         setf(submitter, 'pvr_compute_queue_client', 'completions', 0x8900, 8)
-        setf(board, 'board_application', 'live_until', 3000000, 8)
         setf(field(board, 'board_application', 'session'), 'a733_board_session', 'deadline_us', 60000000, 8)
         service = field(gpu, 'os_gpu_state', 'service')
         hooks = {image.address(n): n for n in ('board_live', 'a733_smp_counter', 'xTaskGetCurrentTaskHandle',

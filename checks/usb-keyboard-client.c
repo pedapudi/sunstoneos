@@ -66,7 +66,6 @@ void board_fail(void *p){(void)p;assert(0);}
 void board_fail_at(uint32_t site,uint32_t value,const void *caller)
 {(void)site;(void)value;(void)caller;assert(0);}
 /* This mailbox check runs while the session is live, before return. */
-unsigned board_session_lifetime(void){return A733_LIFETIME_SUPERVISED;}
 int os_stop_requested(void){return 0;}
 uint64_t os_stop_deadline_us(void){return 0;}
 /* The owner task body (board_host_task) is compiled but not run here. */
