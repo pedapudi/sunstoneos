@@ -16,6 +16,7 @@ PRELUDE = r'''
 #include "os-services.h"
 #include "sunstone_stack_callbacks.h"
 #include <assert.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 static unsigned returning=1, failing=1, registered, notifications, fatal, closing, application_wakes;
 static uint64_t published_deadline;
@@ -28,6 +29,7 @@ static int parked;
 static int os_application_stopped(void) {return parked;}
 static unsigned retires;
 static void os_usb_service_retire(void) {++retires;}
+uint32_t a733_typec_diagnostic(void) {return 0;}
 /* FAILING: a stop runs (its target set), which holds every owner's failure; no owner is excluded (apps/os/quiesce.c). */
 static int resident_stop(void) {return failing;}
 static int skipped(const struct os_quiesce *q) {(void)q; return 0;}
@@ -35,7 +37,9 @@ static uint64_t os_stop_deadline_us(void) {return published_deadline;}
 static struct {
  void *handles[8]; struct { uint64_t deadline_us; } session;
  struct {unsigned core_started,stop_phase; struct {unsigned marker;} core; struct {unsigned stop_phase; uint32_t fault_order;} platform;} host;
- struct {unsigned marker; uint32_t fault_order;} typec;
+ /* The Type-C stop's progress words that the USB stop's step-6 wait reports (apps/os/client.c usb_return_poll). */
+ struct {unsigned marker; uint32_t fault_order; atomic_uint provider_stopped,power_stopped; unsigned stop_phase;
+   struct {unsigned state,shutdown_attempted,measuring,transaction; atomic_uint revoked,entered;} provider; struct {unsigned state;} bus;} typec;
 } board;
 #ifndef SUNSTONE_CRUMB_FAIL_BOARD
 #define SUNSTONE_CRUMB_FAIL_BOARD 1u
@@ -233,6 +237,58 @@ def usb(out):
     print('PASS USB stop: a parked application\'s class handles are retired; original owner orders halt, IRQ, broker, platform and Type-C proofs; faults stay latched; four mutants fail')
 
 
+RETURN_WAIT_PRELUDE = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdlib.h>
+enum {SUNSTONE_DEADLINE_ERROR=-1,SUNSTONE_DEADLINE_NOTIFIED=0,SUNSTONE_DEADLINE_EXPIRED=1};
+#define OS_NO_DEADLINE_US UINT64_C(0x0fffffffffffffff)
+static uint64_t clock_us,step_us;
+static unsigned waits;
+static uint32_t usb_return_state;
+/* Each read of the clock finds the task preempted for step_us since the last one. */
+static uint64_t sunstone_deadline_now_us(void) {clock_us+=step_us;return clock_us;}
+/* As runtime/deadline.c: a wait whose end is already past expires at once; only a refused wait is an error. */
+static int sunstone_deadline_wait_until(uint64_t until)
+{++waits;if(clock_us<until)clock_us=until;return SUNSTONE_DEADLINE_EXPIRED;}
+static void usb_fail_value(uint32_t value) {(void)value;exit(10+(int)waits);}
+static void vTaskSuspend(void *task) {(void)task;abort();}
+'''
+
+RETURN_WAIT_CASES = r'''
+int main(void)
+{
+    /* Preempted for 60 us between its reads, longer than the 50 us retry: the return polls again. */
+    step_us=60;clock_us=1000;usb_return_wait(3000000);assert(waits==1);
+    /* Within the bound but nearer than one retry: the wait ends at the bound. */
+    step_us=0;clock_us=2999990;usb_return_wait(3000000);assert(waits==2&&clock_us==3000000);
+    /* At the stop's bound the return fails. */
+    step_us=0;clock_us=3000000;usb_return_wait(3000000);
+    return 0;
+}
+'''
+
+
+def return_wait(out):
+    source = (ROOT / 'apps/os/client.c').read_text()
+    body = function(source, 'static void usb_return_wait(')
+    def run(name, text):
+        folder = out / name
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / 'check.c').write_text(RETURN_WAIT_PRELUDE + text + RETURN_WAIT_CASES)
+        subprocess.run(['clang-21', '-std=c11', '-Wall', '-Wextra', '-fsanitize=address,undefined',
+                        str(folder / 'check.c'), '-o', str(folder / 'check')], check=True, capture_output=True)
+        return subprocess.run([str(folder / 'check')], capture_output=True, text=True).returncode
+    # The return fails (exit 10 plus the waits taken) only in the last case, after both earlier cases waited.
+    assert run('usb-return-wait', body) == 12
+    # The form before: an over retry interval failed the return.
+    old = '    if(sunstone_deadline_now_us()>=until||sunstone_deadline_wait_until(until)==SUNSTONE_DEADLINE_ERROR){'
+    new = '    if((deadline?now>=deadline:now>=until)||sunstone_deadline_wait_until(until)==SUNSTONE_DEADLINE_ERROR){'
+    assert body.count(new) == 1
+    assert run('usb-return-wait-mutant', body.replace(new, old)) == 10
+    print('PASS USB return wait: a retry interval over by preemption polls again; the stop bound fails it')
+
+
 def radio(out):
     subprocess.run([sys.executable, str(ROOT / 'checks/os-quiesce-radio.py'),
                     '--output', str(out / 'radio')], check=True)
@@ -243,6 +299,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     usb(args.output)
+    return_wait(args.output)
     radio(args.output)
 
 

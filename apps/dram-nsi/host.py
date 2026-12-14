@@ -38,7 +38,7 @@ MODE_NAMES = {0: 'sequential 64 KiB chunks', 3: 'page strides', 5: 'one shared s
 
 
 def inputs():
-    return []
+    return {}
 
 
 def chunk_bytes(mode):

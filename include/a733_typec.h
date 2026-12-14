@@ -30,6 +30,7 @@ struct a733_typec_ops {
     int (*live)(void *); /* Actual provider authority: 1/0/-1. No MMIO. */
     int (*vbus)(void *,unsigned,uint64_t); /* Actual PL8 write/readback: 1/0/-1. */
     int (*irq)(void *,unsigned *,uint64_t); /* Actual PL9 level: 1/0/-1. */
+    void (*revoked)(void *); /* Optional: wake the owners after the first revoke, from wherever it came. */
 };
 struct a733_typec_config {
     struct a733_typec_ops ops;

@@ -4,7 +4,8 @@
 tools/dev-run.py uses this module as the result decoder of the hello-compute
 CPU-return control image. decode() reads the 16-byte result that ss_finish
 returns (apps/hello-compute/main.c), expected() computes the same result on
-the host, and inputs() supplies the input when the command line names none.
+the host, and inputs() supplies the input, /input/data, when the command line
+names none (--decode-application).
 """
 import hashlib
 import struct
@@ -15,11 +16,11 @@ INPUT_BYTES = 1048576   # the size of the input the board control runs on
 
 
 def inputs():
-    """One full input region of SHA-256 counter blocks.
+    """{'data': one full input region of SHA-256 counter blocks}: main.c opens /input/data.
 
     Every byte value occurs, and the sums pass the modular reduction in every
     5552-byte block of the native loop."""
-    return [b''.join(hashlib.sha256(i.to_bytes(4, 'little')).digest() for i in range(INPUT_BYTES // 32))]
+    return {'data': b''.join(hashlib.sha256(i.to_bytes(4, 'little')).digest() for i in range(INPUT_BYTES // 32))}
 
 
 def decode(payload):

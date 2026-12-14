@@ -39,7 +39,7 @@ MODE_NAMES = ('sequential 64 KiB chunks', 'sequential 4 KiB chunks', 'two stream
 
 
 def inputs():
-    return []
+    return {}
 
 
 def chunk_bytes(mode):
