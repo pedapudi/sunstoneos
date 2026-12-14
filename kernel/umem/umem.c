@@ -451,7 +451,11 @@ int umem_alloc(struct umem *u, const struct umem_request *rq, struct umem_buf *o
 #ifdef SUNSTONE_UMEM_TEST_WINDOW_END
     /* Test images only (cmake SUNSTONE_UMEM_TEST_WINDOW): every request that is not pinned and may lie above 4 GiB is placed
      * in [BASE, END), so that the memory of every device master in the image has the physical address bits under test. A
-     * request bounded to 4 GiB (records the runner reads over FEL, GPU firmware objects, DMA0 descriptors) keeps its place. */
+     * request bounded to 4 GiB (records the runner reads over FEL, GPU firmware objects, DMA0 descriptors) keeps its place.
+     * A request with no device and no limit (CPU memory, or a large region a device reaches only through the IOMMU) that
+     * does not fit the window is placed as usual: the 1 GiB region of the SD test does not fit the 1 GiB above 12 GiB. */
+    const struct bounds unwindowed = b;
+    const int plain = !b.max;
     if (!at && (!b.max || b.max > (UINT64_C(1) << 32))) {
         if (b.min < SUNSTONE_UMEM_TEST_WINDOW_BASE) b.min = SUNSTONE_UMEM_TEST_WINDOW_BASE;
         if (!b.max || b.max > SUNSTONE_UMEM_TEST_WINDOW_END) b.max = SUNSTONE_UMEM_TEST_WINDOW_END;
@@ -467,6 +471,10 @@ int umem_alloc(struct umem *u, const struct umem_request *rq, struct umem_buf *o
     u->exact_first = (rq->flags & UMEM_REUSE) != 0;
     if (!r) r = alloc_locked(u, bytes, align, &b, rq->policy, rq->owner, at, rq->base,
                              !(rq->flags & UMEM_NO_CONVERT), &a);
+#ifdef SUNSTONE_UMEM_TEST_WINDOW_END
+    if (r == UMEM_NO_SPACE && plain && !at)
+        r = alloc_locked(u, bytes, align, &unwindowed, rq->policy, rq->owner, at, rq->base, !(rq->flags & UMEM_NO_CONVERT), &a);
+#endif
     u->exact_first = 0;
     if (!r) {
         uint8_t was_dirty = a->e.flags & E_DIRTY;
