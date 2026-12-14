@@ -75,7 +75,7 @@ backoff, the wait-only cases, the events and incoming acceptance against stubbed
 lower layers. The bluetooth-check HFP case with `tools/bluetooth_hfp_peer.py
 --reconnect` covers link loss, a peer that stays unreachable, and a release
 followed by the headset's own connection. The peer loses the link by switching
-its radio off. Its controller may still end the link as it shuts down (0x15, in
+its radio off, for 3 s or, to stay unreachable, 45 s. Its controller may still end the link as it shuts down (0x15, in
 board run `1797204663948351767-aea944bd`) or go silent (0x08). The peer waits as
 long as a paging gateway could take and then connects itself, as a headset that
 comes back does. From the board's result alone, the decoder requires a page

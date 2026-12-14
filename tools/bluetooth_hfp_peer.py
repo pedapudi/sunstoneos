@@ -9,12 +9,13 @@ starts two activations with AT+BVRA=1; the board ends the first (+BVRA: 0)
 and the second by disconnecting.
 
 --reconnect ends the connection three times, each after the board's capture,
-and checks that the gateway gets the hands-free unit back: (a) the adapter
-loses the link without a disconnection and the gateway pages it back; (b) the
-adapter also stays unreachable (not connectable) for a while and the gateway
-keeps paging; (c) the unit releases the connection, which the gateway does
-not page after, and connects to the gateway itself. The board disconnects
-after the fourth capture."""
+and checks that the gateway gets the hands-free unit back: (a) the radio goes
+off for a few seconds; (b) it stays off past the gateway's first failed pages;
+(c) the unit releases the connection, which the gateway does not page after,
+and connects to the gateway itself. After (a) and (b) the gateway pages a
+silent loss (0x08) back; when the controller ended the link as it shut down
+(0x15), the unit connects itself, as a headset that comes back does. The
+board disconnects after the fourth capture."""
 
 import argparse
 import fcntl
@@ -71,11 +72,11 @@ RFKILL_TYPE_BLUETOOTH, RFKILL_OP_CHANGE = 2, 2
 SUPERVISION_SECONDS, PAGE_SECONDS, FIRST_BACKOFF_SECONDS, BACKOFF_SECONDS = 20, 5.12, 1, 64
 RECONNECT_SECONDS = SUPERVISION_SECONDS + BACKOFF_SECONDS + PAGE_SECONDS + 6 * METHOD_SECONDS
 # Each outage starts once the board has had more than its capture: the peer
-# sends this much audio. The adapter then stays off long enough for its
-# controller to stop answering. In (b) the adapter stays unreachable after
-# power-on; the gateway's first pages (1, 2 and 4 s after its failures, each
-# up to a page timeout) fall inside the window. In (c) the peer waits this
-# long before it connects, to see that the gateway does not page.
+# sends this much audio. In (a) the radio then stays off long enough for its
+# controller to stop answering. In (b) it stays off (unreachable) until the
+# gateway has noticed the loss and its first pages (1, 2 and 4 s after its
+# failures, each up to a page timeout) have failed. In (c) the peer waits
+# this long before it connects, to see that the gateway does not page.
 AUDIO_HOLD_SECONDS, OFF_SECONDS, UNREACHABLE_SECONDS, RELEASED_SECONDS = 1, 3, 45, 10
 RECONNECTS = ('link-loss', 'unreachable', 'incoming')
 # Core 5.4 Vol 3 Part B sections 4.7 and 4.8: ServiceSearchAttributeRequest
@@ -491,26 +492,11 @@ class HandsFreePeer(ClassicPeer):
         end = time.monotonic() + seconds
         self.wait(lambda: time.monotonic() >= end, 'hfp-pause', min(self.deadline, end + 1))
 
-    def set_adapter(self, name, value):
-        if name not in self.saved_properties:
-            self.saved_properties[name] = bool(self.call(self.adapter_properties.Get, ADAPTER, name))
-        # Just after power-on BlueZ may still be applying its own settings and
-        # answers Busy; retry within one method timeout.
-        deadline = min(self.deadline, time.monotonic() + METHOD_SECONDS)
-        while True:
-            try:
-                self.call(self.adapter_properties.Set, ADAPTER, name, dbus.Boolean(value, variant_level=1))
-                return
-            except dbus.DBusException as error:
-                if (error.get_dbus_name() not in ('org.bluez.Error.Busy', 'org.bluez.Error.InProgress') or
-                        time.monotonic() >= deadline):
-                    raise
-                self.pause(0.25)
-
     def rfkill(self, blocked):
         # Soft-block only this adapter's switch; the kernel closes the device
         # without disconnecting its links (net/bluetooth/hci_core.c
-        # hci_rfkill_set_block), and its controller is reset at power-on.
+        # hci_rfkill_set_block), though the controller may end them as it
+        # shuts down (lose_link), and its controller is reset at power-on.
         name = str(self.adapter).rsplit('/', 1)[-1]
         switches = list(Path('/sys/class/bluetooth', name).glob('rfkill*'))
         if len(switches) != 1:
@@ -532,7 +518,7 @@ class HandsFreePeer(ClassicPeer):
                     raise
                 self.pause(0.25)
 
-    def lose_link(self, profile, unreachable):
+    def lose_link(self, profile, scenario, off_seconds):
         # (a) and (b): the radio goes off, as when the headset's battery runs
         # out or it leaves range. The controller may still end the link as it
         # shuts down (HCI 0x15 in board run 1797204663948351767-aea944bd); the
@@ -540,30 +526,23 @@ class HandsFreePeer(ClassicPeer):
         # itself like a headset that comes back. After a silent loss (0x08)
         # the gateway pages, and the unit waits as long as that can take.
         # The board reports which side opened each connection.
-        scenario = RECONNECTS[1 if unreachable else 0]
-        if unreachable:
-            self.set_adapter('Connectable', False)
         off = time.monotonic()
         try:
             self.rfkill(True)
-            self.pause(OFF_SECONDS)
+            self.pause(off_seconds)
         finally:
             self.rfkill(False)
         linked = lambda: profile.channel is not None or self.devices.get(self.device, {}).get('Connected')
         self.wait(lambda: not linked(), 'hfp-' + scenario + '-close')
         self.power_on()
-        if unreachable:
-            # BlueZ may restore the connectable mode at power-on.
-            self.set_adapter('Connectable', False)
-            self.pause(UNREACHABLE_SECONDS)
-            self.set_adapter('Connectable', True)
         reachable = time.monotonic()
-        # A paging gateway starts its page by: in (a), the supervision timeout
-        # after the radio went off plus its first backoff step; in (b), its
-        # longest step after the unit became reachable, since its pages failed
-        # meanwhile. Each plus one page and one method timeout for teardown.
-        paged_by = (reachable + BACKOFF_SECONDS if unreachable else
-                    off + SUPERVISION_SECONDS + FIRST_BACKOFF_SECONDS) + PAGE_SECONDS + METHOD_SECONDS
+        # A paging gateway pages the unit by: when the unit is back before the
+        # gateway notices the loss (a), the supervision timeout after the
+        # radio went off plus the first backoff step; when its pages failed
+        # meanwhile (b), the longest step after the unit is back. Each plus
+        # one page and one method timeout.
+        paged_by = (off + SUPERVISION_SECONDS + FIRST_BACKOFF_SECONDS if off_seconds < SUPERVISION_SECONDS
+                    else reachable + BACKOFF_SECONDS) + PAGE_SECONDS + METHOD_SECONDS
         self.wait(lambda: linked() or time.monotonic() >= paged_by, 'hfp-' + scenario + '-page',
                   min(self.deadline, paged_by + 1))
         if linked():
@@ -680,8 +659,8 @@ class HandsFreePeer(ClassicPeer):
             self.wait(lambda: profile.channel is None, 'hfp-rfcomm-close')
         else:
             self.record['reconnections'] = []
-            channel = self.connection(profile.channel, lambda: self.lose_link(profile, False))
-            channel = self.connection(channel, lambda: self.lose_link(profile, True))
+            channel = self.connection(profile.channel, lambda: self.lose_link(profile, RECONNECTS[0], OFF_SECONDS))
+            channel = self.connection(channel, lambda: self.lose_link(profile, RECONNECTS[1], UNREACHABLE_SECONDS))
             channel = self.connection(channel, lambda: self.release_and_connect(profile))
             with channel:
                 self.connection(channel)

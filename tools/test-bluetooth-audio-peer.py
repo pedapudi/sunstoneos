@@ -57,7 +57,6 @@ class BlueZ(dbus.service.Object):
         # HFP reconnection: connections opened, the last one the board ends,
         # and the peer's tone position when the current connection opened.
         self.hfp_connections, self.hfp_last, self.pcm_base = 0, 1, 0
-        self.unreachable = False
         self.source_selection = source_selection
         self.explicit_configurations = 0
         self.foreign_configured = False
@@ -386,8 +385,7 @@ class BlueZ(dbus.service.Object):
 
     def reopen_hfp(self):
         # The gateway pages the peer back once it is reachable.
-        if not self.unreachable:
-            audio.GLib.timeout_add(50, lambda: self.defer(self.open_hfp) and False)
+        audio.GLib.timeout_add(50, lambda: self.defer(self.open_hfp) and False)
 
     @dbus.service.method(audio.DEVICE)
     def Disconnect(self):
@@ -592,7 +590,8 @@ def exercise_hfp_reconnect(gateway_pages=True):
     gateway_pages: after (a) and (b) the gateway pages the peer back, as after
     a silent loss (0x08); otherwise it waits, as after the controller's
     power-off (0x15), and the peer connects itself once a paging gateway
-    would have paged (the board's timings are zero here)."""
+    would have paged (the board's timings are shortened here; (a) is still
+    back before the gateway notices the loss, (b) is not)."""
     bus = dbus.SessionBus(private=True)
     fake = BlueZ(bus, 'hfp', b'')
     fake.hfp_last = 4
@@ -600,7 +599,7 @@ def exercise_hfp_reconnect(gateway_pages=True):
     record = dict(channels=0, at_responses=0, pcm_samples=0, pcm_packets=0, pcm_bytes=0, cleanup_errors=[],
                   codec_selections=[], activations=0, bvra_off=0, unexpected_lines=0, streams=[])
     peer = fake.peer = hfp.HandsFreePeer(args, record)
-    switches, adapter = [], []
+    switches = []
 
     def publish(path, data):
         assert data[-4:] == bytes([8, FIXTURE_RFCOMM_CHANNEL, 0, len(hfp.RECONNECTS)])
@@ -612,13 +611,6 @@ def exercise_hfp_reconnect(gateway_pages=True):
             fake.drop_hfp()
             fake.connected = False
             fake.changed({'Connected': dbus.Boolean(False)})
-
-    def set_adapter(name, value):
-        assert name == 'Connectable'
-        adapter.append(value)
-        fake.unreachable = not value
-        if gateway_pages:
-            fake.reopen_hfp()
 
     def connect_gateway():
         assert not fake.connected
@@ -633,10 +625,9 @@ def exercise_hfp_reconnect(gateway_pages=True):
               patch.object(peer, 'open_audio', side_effect=lambda _: (fake.hf_audio, 96)),
               patch.object(peer, 'rfkill', side_effect=rfkill),
               patch.object(peer, 'power_on', side_effect=fake.reopen_hfp if gateway_pages else None),
-              patch.multiple(hfp, SUPERVISION_SECONDS=0, FIRST_BACKOFF_SECONDS=0, BACKOFF_SECONDS=0,
+              patch.multiple(hfp, SUPERVISION_SECONDS=4, FIRST_BACKOFF_SECONDS=0, BACKOFF_SECONDS=0,
                              PAGE_SECONDS=0),
-              patch.object(peer, 'set_adapter', side_effect=set_adapter),
-              patch.object(peer, 'pause'),
+              patch.object(peer, 'pause') as pause,
               patch.object(peer, 'connect_gateway', side_effect=connect_gateway)):
             peer.run()
     except hfp.FixtureError:
@@ -649,7 +640,9 @@ def exercise_hfp_reconnect(gateway_pages=True):
         finally:
             fake.close()
     assert record['stage'] == 'complete' and record['channels'] == 4 and fake.hfp_connections == 4
-    assert switches == [True, False, True, False] and adapter == [False, False, True]
+    assert switches == [True, False, True, False]
+    assert [c.args[0] for c in pause.call_args_list if c.args[0] in (hfp.OFF_SECONDS, hfp.UNREACHABLE_SECONDS)] == \
+        [hfp.OFF_SECONDS, hfp.UNREACHABLE_SECONDS]
     assert [r['scenario'] for r in record['reconnections']] == list(hfp.RECONNECTS)
     openers = ['gateway', 'gateway'] if gateway_pages else ['unit', 'unit']
     assert [r['opener'] for r in record['reconnections']] == openers + ['unit']
