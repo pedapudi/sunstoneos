@@ -698,6 +698,11 @@ def runner_cleanup(args, machine, geometry_host, epoch, generation, frozen):
             assert all(bytes(data)==self.saved[address] for address,data in self.memory)
             self.events.append('actual-post-helper-restoration')
         def tx(self,*values):
+            # The runner arms S_WDG beside WDT0 around the rail helper and disarms it after the return
+            # (tools/board.py arm_s_wdg, disarm_s_wdg): the modeled board reads it back armed, then disarmed.
+            if values[1:2]==(hex(board.S_WDG_MODE),):
+                if values[0]=='readl':return '0xb1 0x1 0x2'
+                return '0x0' if values[-2:]==('readl',hex(board.S_WDG_MODE)) else ''
             if values and all(values[i]=='readl' for i in range(0,len(values),2)):
                 modeled={0x07090160:0x10008002,board.usb_power.CFG:1,
                          board.usb_power.DAT:0,board.usb_power.PULL:0,**images.NPU_ENTRY_GATES,
