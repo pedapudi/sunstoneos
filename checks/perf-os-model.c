@@ -213,8 +213,7 @@ static struct os_perf_report wait(uint32_t number,unsigned limit)
 #define OWNED 0x03u
 #endif
 /* Every image's owner owns CPU-L, CPU-B, the DSU, the GPU and the NPU. The GPU is not open here, so it reads stopped
- * at 0 MHz and the whole-board mode reads MIXED whichever point the CPU blocks are at (a733_perf_mode_of counts every
- * owned block); the cases check the CPU blocks' points directly. */
+ * at 0 MHz; a stopped block runs at no point and does not make the board's mode mixed (a733_perf_mode_of). */
 #define ALL_OWNED 0x1fu
 int main(void)
 {
@@ -239,7 +238,7 @@ int main(void)
     assert(!os_perf_busy() && !thermal_wakes);
     struct os_perf_report r=usb(OS_PERF_REPORT,0,0);
     assert(m.mhz[L]==1794 && m.mhz[B]==2002 && m.mhz[D]==1274 && m.mv[L]==1000 && m.mv[B]==1050);
-    assert(r.mode==A733_PERF_MIXED && !r.state && r.boot_mode==1 && r.bin==0x400 && r.owned==ALL_OWNED &&
+    assert(r.mode==A733_PERF_HIGH && !r.state && r.boot_mode==1 && r.bin==0x400 && r.owned==ALL_OWNED &&
         r.read_ok==0x1f && !r.reserved0 && r.block[L].mhz==1794 && r.block[B].mv==1050 &&
         r.block[G].mhz==0 && (r.stopped&8u) && r.accepted==0 && r.completed==0 && !m.leases);
     ++cases;
@@ -269,8 +268,14 @@ int main(void)
     assert(r.answer==OS_PERF_ANSWER_ACCEPTED && r.number==1 && os_perf_busy());
     assert(usb(OS_PERF_READ,0,0).answer==OS_PERF_ANSWER_BUSY);
     r=wait(1,100);
+    /* The NPU is not open: the switch leaves it at the boot rate, its high point, with its clock running, so the
+     * board is MIXED. */
+#define SWITCHED_MODE A733_PERF_MIXED
 #endif
-    assert(r.result==A733_PERF_RESULT_DONE && !r.reason && r.mode==A733_PERF_MIXED && r.command==A733_PERF_COMMAND_SWITCH);
+#ifndef SWITCHED_MODE
+#define SWITCHED_MODE A733_PERF_LOW
+#endif
+    assert(r.result==A733_PERF_RESULT_DONE && !r.reason && r.mode==SWITCHED_MODE && r.command==A733_PERF_COMMAND_SWITCH);
     assert(m.mhz[L]==1196 && m.mhz[B]==1404 && m.mhz[D]==910 && m.mv[L]==800 && m.mv[B]==800 && !m.leases);
     assert(!r.reserved0 && r.block[D].target_mhz==910);
     ++cases;

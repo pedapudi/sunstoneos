@@ -106,7 +106,9 @@ enum a733_perf_mode a733_perf_mode_of(const struct a733_perf_entry *e,unsigned o
     if(!e || !owned || (owned&read_ok)!=owned)return A733_PERF_UNKNOWN;
     unsigned high=1,low=1;
     for(unsigned b=0;b<A733_PERF_BLOCKS;++b) {
-        if(!(owned&A733_PERF_BIT(b)))continue;
+        /* A block whose clock is stopped (read at 0 MHz: a closed GPU or NPU) runs at no point, so it does not make
+         * the board's mode mixed. */
+        if(!(owned&A733_PERF_BIT(b)) || !read[b].mhz)continue;
         const struct a733_perf_point *h=&e->point[0][b],*l=&e->point[1][b];
         high&=read[b].mhz==h->mhz && read[b].mv==h->mv;
         low&=read[b].mhz==l->mhz && read[b].mv==l->mv;
