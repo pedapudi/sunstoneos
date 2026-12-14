@@ -126,8 +126,8 @@ admits it only when the named stage is the last of the chain, is the one
 stage without a recovery, and arms from mode 0 with a mode that has expired
 in a FEL session. The pass is the gate's warm record `0x0c024041`, the marker
 `0x16aa16aa`, the stage-2 tag `0x53320001`, LAST `0x0c030f00` and FAULT 0.
-The wait drops the session term: 4 + 16 + 30 + 4 + 10 = 64 seconds from the
-runner's arming. The runner cannot read which stage 2 the card holds, so the
+The wait has no term for an image's run, because the stopping stage 2 never
+enters the image: 4 + 16 + 30 + 4 + 10 = 64 seconds from the runner's arming. The runner cannot read which stage 2 the card holds, so the
 run is valid only after the storage write that installs the diagnostic
 build. A passing run is the board record that `MEASURED` needs for the OS
 row; a later run can then enter the OS.
