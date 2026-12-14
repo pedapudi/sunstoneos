@@ -183,7 +183,11 @@ in place of the older one and takes the cold path.
   units modulo 4096, never 0, so the window wraps after 4.55 h. An hourly hang
   is therefore never miscounted. A calendar read that straddles midnight comes
   out a day late, and that reset counts as outside the window.
-  `tools/a733-crumbs.py` decodes it as `card_loop`.
+  `tools/a733-crumbs.py` decodes it as `card_loop`. Because a resident boot's TAG
+  then holds no session tag, the runner's boot-once (which does not know the
+  epoch) takes the words as the boot's when LAST holds one of the OS's own
+  stages. It reads TAG before its reset, and a boot during which the gate
+  recorded a new time does not pass: the board reset and booted the card again.
 - If the calendar did not run, every interval would read as zero, and the third
   hang reset of a power epoch would enter FEL. That still protects the host.
 - The window is ten minutes of RTC time. On the internal RC an RTC second is
