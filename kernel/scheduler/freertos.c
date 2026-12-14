@@ -227,6 +227,7 @@ struct ssKernelTask {
     uint32_t notify_value;
     bool notify_finished;
     bool indefinite, unordered, cleanup_queued, resources_destroyed, cleanup_control_deferred;
+    bool cleaning; /* this task is inside ssKernelCleanup; written only by the task */
 #ifdef SUNSTONE_SYSINFO_ACCOUNT
     struct ss_account_task *account;
 #endif
@@ -800,109 +801,190 @@ static void ssKernelRetirement(void *context, unsigned slot, unsigned coordinato
 }
 
 #ifdef SS_OWNER_RUNTIME_STORAGE
-/* The native allocator puts the extent in both the kernel and application
- * translations because their tasks execute the scheduler API at EL0. */
-extern void *os_scheduler_owner_memory(uint64_t bytes, uint64_t align);
+/* Task storage is laid out once for the most slots the image can reach and mapped as the slot count grows
+ * (apps/os/large.c), so a growth moves nothing another CPU reads. An image without that interface (the
+ * standalone admission check) takes one extent for its boot count and does not grow. */
+extern uint64_t os_scheduler_owner_bound(void) __attribute__((weak));
+extern void *os_scheduler_owner_reserve(uint64_t bytes) __attribute__((weak));
+extern int os_scheduler_owner_commit(void *memory, uint64_t bytes) __attribute__((weak));
+extern void *os_scheduler_owner_memory(uint64_t bytes, uint64_t align) __attribute__((weak));
 
-unsigned ss_owner_slots, ss_owner_slot_shift;
-static unsigned ssKernelAdmittedTasks;
+_Atomic unsigned ss_owner_slots;
+unsigned ss_owner_slot_shift;
+static unsigned ssKernelSlotLimit;
+static bool ssKernelGrows;
 static void *ssKernelOwnerBacking;
 
-static void *ssKernelStorageTake(unsigned char *base, size_t *used, size_t count,
-                                size_t size, size_t alignment)
+/* One pass over the layout: `reserve` slots place every array, the arrays' entries for `committed` slots are
+ * mapped already and those for `commit` slots are mapped now. Boot binds the pointers once (assign). */
+struct ssKernelLayout {
+    unsigned char *base;
+    size_t used;
+    unsigned reserve, commit, committed;
+    bool assign;
+    int status;
+};
+static void *ssKernelStorageTake(struct ssKernelLayout *l, size_t reserve, size_t commit, size_t committed,
+                                 size_t size, size_t alignment)
 {
-    const size_t pad = (0u - *used) & (alignment - 1);
-    if (pad > SIZE_MAX - *used || count > (SIZE_MAX - *used - pad) / size) {
-        *used = SIZE_MAX;
+    const size_t pad = (0u - l->used) & (alignment - 1);
+    if (l->used == SIZE_MAX || pad > SIZE_MAX - l->used || reserve > (SIZE_MAX - l->used - pad) / size) {
+        l->used = SIZE_MAX;
         return NULL;
     }
-    const size_t offset = *used + pad;
-    *used = offset + count * size;
-    return base ? base + offset : NULL;
+    const size_t offset = l->used + pad;
+    l->used = offset + reserve * size;
+    if (!l->base) return NULL;
+    unsigned char *at = l->base + offset;
+    if (commit > committed && os_scheduler_owner_commit && !l->status)
+        l->status = os_scheduler_owner_commit(at + committed * size, (commit - committed) * size);
+    return at;
 }
 
-/* Use the same placements when measuring and binding the one boot lease. */
-static size_t ssKernelBindStorage(void *base)
+#define SS_SLOTS_OF(n) ((size_t)(n))
+#define SS_WORDS_OF(n) (((size_t)(n) + 63u) / 64u)
+static size_t ssKernelBindStorage(struct ssKernelLayout *l)
 {
-    const unsigned slots = SS_OWNER_SLOTS, words = SS_OWNER_WORDS;
-    size_t used = 0;
-#define ASSIGN(member, count, alignment) \
-    ((member) = ssKernelStorageTake(base, &used, (count), sizeof *(member), (alignment)))
-#define BIND(member, count) ASSIGN((member), (count), __alignof__(*(member)))
-#define LINE(member, count) ASSIGN((member), (count), SS_CACHE_LINE)
-    BIND(ssKernelRegistry.descriptor, slots);
-    BIND(ssKernelRegistry.registered, slots);
-    BIND(ssKernelRegistry.mapped, slots);
-    BIND(ssKernelTasks, slots);
-    BIND(ssKernelTaskCommands, slots);
-    BIND(ssKernelControl.slot, slots);
-    LINE(ssKernelCleanupPending, words);
-    BIND(ssKernelCleanupCompleted, slots);
+#define TAKE(count, size, alignment) \
+    ssKernelStorageTake(l, count(l->reserve), count(l->commit), count(l->committed), (size), (alignment))
+#define ASSIGN(member, count, alignment) do { \
+        void *at_ = TAKE(count, sizeof *(member), (alignment)); \
+        if (l->assign) (member) = at_; \
+    } while (0)
+#define BIND(member, count) ASSIGN((member), count, __alignof__(*(member)))
+#define LINE(member, count) ASSIGN((member), count, SS_CACHE_LINE)
+#define SS_SOURCES_OF(n) ((n) ? (size_t)SS_OWNER_SOURCES : 0u)
+    BIND(ssKernelRegistry.descriptor, SS_SLOTS_OF);
+    BIND(ssKernelRegistry.registered, SS_SLOTS_OF);
+    BIND(ssKernelRegistry.mapped, SS_SLOTS_OF);
+    BIND(ssKernelTasks, SS_SLOTS_OF);
+    BIND(ssKernelTaskCommands, SS_SLOTS_OF);
+    BIND(ssKernelControl.slot, SS_SLOTS_OF);
+    LINE(ssKernelCleanupPending, SS_WORDS_OF);
+    BIND(ssKernelCleanupCompleted, SS_SLOTS_OF);
     for (unsigned c = 0; c < configNUMBER_OF_CORES; ++c) {
         struct ssKernelCPU *cpu = &ssKernelCPUs[c];
-        LINE(ssKernelControl.pending[c].word, words);
-        LINE(ssKernelControl.parked[c].word, words);
-        LINE(ssKernelControl.parked_on[c], slots);
-        LINE(cpu->deadline_entries, ssKernelAdmittedTasks);
-        LINE(cpu->command_no_wait, slots);
-        BIND(cpu->command_delete, slots);
-        LINE(cpu->publication, words);
-        BIND(cpu->command_pending, words);
-        BIND(cpu->repair, words);
-        BIND(cpu->object_repair, words);
-        BIND(cpu->control_seen, words);
-        BIND(cpu->command_sequence, slots);
-        BIND(cpu->command_reference, slots);
-        BIND(cpu->reference, slots);
-        if (slots > SS_OWNER_SHORT_SLOTS) LINE(cpu->run.wide_outbox, SS_OWNER_SOURCES);
-        _Atomic uint64_t *spill = ssKernelStorageTake(base, &used, (size_t)words * SS_OWNER_PRIORITIES,
-                                                      sizeof *spill, SS_CACHE_LINE);
-        uint64_t *detached = ssKernelStorageTake(base, &used, (size_t)words * SS_OWNER_PRIORITIES,
-                                                 sizeof *detached, SS_CACHE_LINE);
-        if (spill && detached)
-            for (unsigned p = 0; p < SS_OWNER_PRIORITIES; ++p) {
-                cpu->run.spill[p] = spill + (size_t)p * words;
-                cpu->run.detached[p] = detached + (size_t)p * words;
-            }
-        LINE(ssKernelAdminWait.slots[c], words);
-        for (unsigned o = 0; o < SS_OBJECT_SLOTS; ++o)
-            LINE(ssObjectRepairWait[o].slots[c], words);
-    }
-    const size_t command_words = 2u * ((size_t)words + slots);
-    uint64_t *commands = ssKernelStorageTake(base, &used, slots, command_words * sizeof *commands,
-                                             SS_CACHE_LINE);
-    if (commands)
-        for (unsigned s = 0; s < slots; ++s) {
-            struct ssKernelTaskCommands *batch = &ssKernelTaskCommands[s];
-            uint64_t *row = commands + (size_t)s * command_words;
-            batch->pending = row;
-            batch->deletion = row + words;
-            batch->sequence = row + 2u * words;
-            batch->incarnation = batch->sequence + slots;
+        LINE(ssKernelControl.pending[c].word, SS_WORDS_OF);
+        LINE(ssKernelControl.parked[c].word, SS_WORDS_OF);
+        LINE(ssKernelControl.parked_on[c], SS_SLOTS_OF);
+        /* A deadline heap holds at most one entry for each task. */
+        LINE(cpu->deadline_entries, SS_SLOTS_OF);
+        LINE(cpu->command_no_wait, SS_SLOTS_OF);
+        BIND(cpu->command_delete, SS_SLOTS_OF);
+        LINE(cpu->publication, SS_WORDS_OF);
+        BIND(cpu->command_pending, SS_WORDS_OF);
+        BIND(cpu->repair, SS_WORDS_OF);
+        BIND(cpu->object_repair, SS_WORDS_OF);
+        BIND(cpu->control_seen, SS_WORDS_OF);
+        BIND(cpu->command_sequence, SS_SLOTS_OF);
+        BIND(cpu->command_reference, SS_SLOTS_OF);
+        BIND(cpu->reference, SS_SLOTS_OF);
+        /* The entry encoding is fixed by the reserved count (ss_kernel_admit_owner_tasks). */
+        if (l->reserve > SS_OWNER_SHORT_SLOTS) LINE(cpu->run.wide_outbox, SS_SOURCES_OF);
+        for (unsigned p = 0; p < SS_OWNER_PRIORITIES; ++p) {
+            LINE(cpu->run.spill[p], SS_WORDS_OF);
+            LINE(cpu->run.detached[p], SS_WORDS_OF);
         }
+        LINE(ssKernelAdminWait.slots[c], SS_WORDS_OF);
+        for (unsigned o = 0; o < SS_OBJECT_SLOTS; ++o)
+            LINE(ssObjectRepairWait[o].slots[c], SS_WORDS_OF);
+    }
+    /* A waiting caller's command bank names every slot (struct ssKernelTaskCommands): the bitmaps, then a sequence
+     * and an incarnation for each slot. Each row is laid out for the reserved count and mapped for the current one. */
+    const size_t words = SS_WORDS_OF(l->reserve), row = 2u * (words + l->reserve);
+    unsigned char *rows = ssKernelStorageTake(l, (size_t)l->reserve, 0, 0, row * sizeof(uint64_t), SS_CACHE_LINE);
+    if (rows)
+        for (unsigned s = 0; s < l->commit; ++s) {
+            uint64_t *base = (uint64_t *)(rows + (size_t)s * row * sizeof(uint64_t));
+            const unsigned from = s < l->committed ? l->committed : 0;
+            if (os_scheduler_owner_commit && !l->status) {
+                const size_t w0 = SS_WORDS_OF(from), w1 = SS_WORDS_OF(l->commit);
+                const uint64_t *parts[4] = { base, base + words, base + 2u * words, base + 2u * words + l->reserve };
+                const size_t first[4] = { w0, w0, from, from }, last[4] = { w1, w1, l->commit, l->commit };
+                for (unsigned i = 0; i < 4 && !l->status; ++i)
+                    if (last[i] > first[i])
+                        l->status = os_scheduler_owner_commit((void *)(parts[i] + first[i]),
+                                                              (last[i] - first[i]) * sizeof(uint64_t));
+            }
+            if (l->assign || (l->committed && s >= l->committed)) {
+                struct ssKernelTaskCommands *batch = &ssKernelTaskCommands[s];
+                batch->pending = base;
+                batch->deletion = base + words;
+                batch->sequence = base + 2u * words;
+                batch->incarnation = batch->sequence + l->reserve;
+            }
+        }
+#undef SS_SOURCES_OF
 #undef LINE
 #undef BIND
 #undef ASSIGN
-    return used;
+#undef TAKE
+    return l->used;
 }
 
+/* The boot count of tasks: the linked declarations and one idle task per CPU (apps/os/image-tables.c). Slots start at
+ * the power of two that holds them; the count grows by doubling (ssKernelGrow) up to a limit set by memory: each task's
+ * command bank holds 16 bytes for every slot, so n slots need n * n * 16 bytes, and the first power of two at which
+ * that reaches the memory the ledger has free is a count that memory cannot hold. The slot encoding of outbox entries
+ * is sized for that limit at boot and does not change. A growing registry fills each block to half its slots
+ * (ss_kernel_registry_sparse), so the boot block holds twice the boot count. */
 int ss_kernel_admit_owner_tasks(unsigned count)
 {
+    const bool grows = os_scheduler_owner_bound && os_scheduler_owner_reserve && os_scheduler_owner_commit;
     if (ssKernelOwnerBacking || ssKernelInitialized || count < configNUMBER_OF_CORES ||
-        count > SS_OWNER_HINT_SLOT_COUNT) return 0;
-    ssKernelAdmittedTasks = count;
-    ss_owner_slot_shift = count > 1 ? 32u - (unsigned)__builtin_clz(count - 1u) : 0;
-    ss_owner_slots = 1u << ss_owner_slot_shift;
-    size_t bytes = ssKernelBindStorage(NULL);
-    if (bytes != SIZE_MAX)
-        ssKernelOwnerBacking = os_scheduler_owner_memory(bytes, SS_CACHE_LINE);
-    if (!ssKernelOwnerBacking) {
-        ss_owner_slots = 0;
-        ss_owner_slot_shift = 0;
-        ssKernelAdmittedTasks = 0;
-        return 0;
+        count > SS_OWNER_HINT_SLOT_COUNT / 2u) return 0;
+    if (grows) count *= 2u;
+    const unsigned shift = count > 1 ? 32u - (unsigned)__builtin_clz(count - 1u) : 0;
+    unsigned limit = 1u << shift;
+    if (grows) {
+        const uint64_t memory = os_scheduler_owner_bound();
+        while (limit < SS_OWNER_HINT_SLOT_COUNT && (uint64_t)limit * limit * 16u < memory) limit *= 2u;
     }
+    struct ssKernelLayout layout = { .reserve = limit, .commit = 1u << shift };
+    size_t bytes = ssKernelBindStorage(&layout);
+    if (bytes == SIZE_MAX) return 0;
+    layout.base = grows ? os_scheduler_owner_reserve(bytes) :
+                  os_scheduler_owner_memory ? os_scheduler_owner_memory(bytes, SS_CACHE_LINE) : NULL;
+    if (!layout.base) return 0;
+    layout.used = 0;
+    (void)ssKernelBindStorage(&layout);
+    if (layout.status) return 0;
+    ssKernelOwnerBacking = layout.base;
+    ssKernelSlotLimit = limit;
+    ssKernelGrows = grows;
+    ss_owner_slot_shift = (unsigned)__builtin_ctz(limit);
+    atomic_store_explicit(&ss_owner_slots, 1u << shift, memory_order_relaxed);
     return 1;
+}
+
+/* Double the slot count when registration finds no free slot: map the new slots' storage, make their descriptors
+ * closed, then store the count, under administration, so a reader that sees the count finds the slots ready. The
+ * pages are zeroed before their translation is published with DSB ISH (apps/os/large.c), so a CPU that reaches them
+ * through a count it read without ordering still reads zero. A task
+ * caller with no API mask or lock held; one growth at a time, and a caller that finds one running waits for it. */
+static _Atomic bool ssKernelGrowing;
+static bool ssKernelGrow(unsigned seen)
+{
+    while (atomic_exchange_explicit(&ssKernelGrowing, true, memory_order_acquire)) ss_owner_wait(NULL);
+    const unsigned slots = SS_OWNER_SLOTS;
+    bool grown = slots != seen;
+    if (!grown && slots < ssKernelSlotLimit && os_scheduler_owner_commit) {
+        struct ssKernelLayout layout = { .base = ssKernelOwnerBacking, .reserve = ssKernelSlotLimit,
+                                         .commit = 2u * slots, .committed = slots };
+        (void)ssKernelBindStorage(&layout);
+        if (!layout.status) {
+            UBaseType_t irq = portSET_INTERRUPT_MASK();
+            ssKernelAdminEnter();
+            ss_kernel_registry_extend(&ssKernelRegistry, slots, 2u * slots);
+            atomic_store_explicit(&ss_owner_slots, 2u * slots, memory_order_release);
+            ssKernelAdminExit();
+            portCLEAR_INTERRUPT_MASK(irq);
+            grown = true;
+        }
+    }
+    atomic_store_explicit(&ssKernelGrowing, false, memory_order_release);
+    ss_owner_event(NULL);
+    return grown;
 }
 #endif
 
@@ -932,15 +1014,23 @@ static void ssKernelInitialize(void)
         ss_owner_init(&ssKernelCPUs[c].run, c, &ssKernelBackend);
 #ifdef SS_OWNER_RUNTIME_STORAGE
     configASSERT(ssKernelOwnerBacking);
-    (void)ssKernelBindStorage(ssKernelOwnerBacking);
+    {
+        const unsigned slots = SS_OWNER_SLOTS;
+        struct ssKernelLayout layout = { .base = ssKernelOwnerBacking, .reserve = ssKernelSlotLimit,
+                                         .commit = slots, .committed = slots, .assign = true };
+        (void)ssKernelBindStorage(&layout);
+    }
 #endif
     ss_kernel_registry_init_retirement(&ssKernelRegistry, NULL,
                                        SS_STACK_BIND(owner.retirement.notify, ssKernelRetirement), NULL, 0);
+#ifdef SS_OWNER_RUNTIME_STORAGE
+    if (ssKernelGrows) ss_kernel_registry_sparse(&ssKernelRegistry);
+#endif
     for (unsigned c = 0; c < configNUMBER_OF_CORES; ++c) {
         ss_control_attach_inbox(&ssKernelControl, c, &ssKernelCPUs[c].run.inbox);
         unsigned deadlines = SS_OWNER_SLOTS;
 #ifdef SS_OWNER_RUNTIME_STORAGE
-        deadlines = ssKernelAdmittedTasks;
+        deadlines = ssKernelSlotLimit;
 #endif
         ss_deadline_init(&ssKernelCPUs[c].deadlines, ssKernelCPUs[c].deadline_entries, deadlines);
         atomic_init(&ssKernelCPUs[c].slice_deadline, UINT64_MAX);
@@ -1048,14 +1138,20 @@ static bool ssKernelAddTask(TCB_t *t, const void *const *requested_space)
     struct ss_account_task *account = ss_account_task_create(t->pcTaskName);
     if (!account) return false;
 #endif
-    UBaseType_t irq = portSET_INTERRUPT_MASK();
-    ssKernelAdminEnter();
     const bool idle = (t->uxTaskAttributes & taskATTRIBUTE_IS_IDLE) != 0;
 #ifdef SS_OWNER_RUNTIME_STORAGE
-    const unsigned remaining_idle = configNUMBER_OF_CORES - ssKernelIdleNext;
-    if (uxCurrentNumberOfTasks >= ssKernelAdmittedTasks - (idle ? 0 : remaining_idle)) {
+retry:;
+#endif
+    UBaseType_t irq = portSET_INTERRUPT_MASK();
+    ssKernelAdminEnter();
+#ifdef SS_OWNER_RUNTIME_STORAGE
+    /* Before the scheduler starts, keep a slot for each idle task still to come. A full table, half the slots of a
+     * growing one, grows (ssKernelGrow) until memory refuses. */
+    const unsigned remaining_idle = configNUMBER_OF_CORES - ssKernelIdleNext, slots = SS_OWNER_SLOTS;
+    if (uxCurrentNumberOfTasks >= (ssKernelGrows ? slots / 2u : slots) - (idle ? 0 : remaining_idle)) {
         ssKernelAdminExit();
         portCLEAR_INTERRUPT_MASK(irq);
+        if (ssKernelGrow(slots)) goto retry;
 #ifdef SUNSTONE_SYSINFO_ACCOUNT
         ss_account_task_retire(account);
 #endif
@@ -1100,6 +1196,13 @@ static bool ssKernelAddTask(TCB_t *t, const void *const *requested_space)
         tracePOST_MOVED_TASK_TO_READY_STATE(t);
     }
     ssKernelAdminExit();
+#ifdef SS_OWNER_RUNTIME_STORAGE
+    if (slot == SS_KERNEL_NO_SLOT && !idle) {
+        portCLEAR_INTERRUPT_MASK(irq);
+        if (ssKernelGrow(slots)) goto retry;
+        irq = portSET_INTERRUPT_MASK();
+    }
+#endif
     if (slot < SS_OWNER_SLOTS) {
         if (!xSchedulerRunning || owner == ssKernelCPUId()) {
             configASSERT(ss_owner_enqueue(&ssKernelCPUs[owner].run, &ssKernelTasks[slot].ready, false));
@@ -1239,7 +1342,9 @@ static void ssKernelFlush(void)
     struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
     if (ssKernelHolds(cpu)) return;
     ssKernelCommandsFinish(false);
-    for (unsigned w = 0; w < SS_OWNER_WORDS; ++w) {
+    /* Only this CPU sets its publication bits, for slots it has already seen; read the count once. */
+    const unsigned words = SS_OWNER_WORDS;
+    for (unsigned w = 0; w < words; ++w) {
         uint64_t bits = cpu->publication[w];
         cpu->publication[w] = 0;
         while (bits) {
@@ -3420,6 +3525,12 @@ static void ssKernelCleanup(void)
     struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
     configASSERT(!cpu->control_draining && !cpu->selecting && !cpu->preempt &&
                  !ssKernelHolds(cpu));
+    /* A destructor that leaves a critical section comes back here; the outer call claims what is left, so a task's
+     * stack holds one destructor however many tasks wait for cleanup (tools/task-stack-depth.py bounds it so). */
+    TCB_t *self = ssKernelSelf();
+    struct ssKernelTask *own = self ? &ssKernelTasks[self->uxOwnerSlot] : NULL;
+    if (own && own->cleaning) return;
+    if (own) own->cleaning = true;
     for (unsigned w = 0; w < SS_OWNER_WORDS; ++w) for (;;) {
         UBaseType_t irq = portSET_INTERRUPT_MASK();
         uint64_t bits = atomic_load_explicit(&ssKernelCleanupPending[w], memory_order_acquire);
@@ -3461,6 +3572,7 @@ static void ssKernelCleanup(void)
         portCLEAR_INTERRUPT_MASK(irq);
         ssKernelCleanupRelease(caller);
     }
+    if (own) own->cleaning = false;
 }
 static void ssKernelWaitCleanup(unsigned slot, uint64_t incarnation)
 {
