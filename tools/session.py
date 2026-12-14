@@ -35,7 +35,8 @@ read from the command line, the image or tools/session-facts.json:
   which service records             the thermal record always; the CPU clock grant only with --clock-grant (and --perf); the NPU service
                                     with --npu, which an application that uses the NPU needs (its image links an NPU entry point,
                                     NPU_ENTRY_POINTS in tools/sunstone_abi.py; the NPU is a service, not a device bit); the I2S
-                                    owner's with audio-i2s; no RAM-copy (DMA) record
+                                    owner's with audio-i2s. No DMA record: the OS owns DMA0 and runs the RAM-copy
+                                    service in every session (apps/os/dma-open.c)
   NPU bounds                        --npu BOUNDS, a JSON object (npu_bounds): slots, in_flight, graphs, links, graph_bytes,
                                     tensor_bytes, sequences, observe and graph_input. Admission reserves the NPU's memory for them;
                                     ss_npu_queue_open asks for a depth and sequences within them
@@ -219,6 +220,9 @@ def quiesce_actors(plan):
                  for grant, extent, *_ in tool.os_service_rows('OS_RECORD_ROWS')}
     by_record.update({name.lower(): name for name in grants})
     actors = {'THERMAL_OWNER', 'PMIC_OWNER', 'TERMINAL_OWNER'}
+    # The RAM-copy service on the DMA0 the OS owns runs in every session but the returning I2S fixture's (os_dma_owned).
+    if plan.get('device_profile') != 'audio-i2s':
+        actors.add('DMA')
     for record in plan.get('services', ()):
         if record == 'thermal':
             continue
@@ -584,24 +588,18 @@ def build_session(plan, fact_file=FACTS, host=None, entropy=secrets.randbits):
             'pool_base': plan['npu_pool_request'][0], 'pool_bytes': plan['npu_pool_request'][1], **plan['npu']})
         services[host.NPU] = pack('npu', npu)
     if 'audio' in plan['services'] and plan.get('device_profile') != 'audio-i2s':
-        # The I2S owner in a resident or FEL session (apps/os/admission.c, OS_GRANT_AUDIO): the board fabric, and the
-        # board lease as the DMA0 handoff and evidence identity, so the record names this session; the established
-        # facts the admitted lifetime gives (OS_AUDIO_DMA_ESTABLISHED, apps/os/os.h: 0x3f outside the supervised
-        # lifetime); channel 0 as the receive stream's, routed to the CPU. The controller is adopted (dma_cold 0): EL1
-        # finds DMA0 open with its routes set and writes no gate or security register (drivers/dma/a733_dma_platform.c
-        # baseline), so something before EL1 must open it, as the returning fixture's EL3 does; a cold EL1 start would
-        # take the channels' security from their reset value, which the manual does not settle (docs/dma.md). The audio
-        # parent clock starts cold (audio_cold 1), as the fixture's. The owner and the inherited PB5, PB6 and PB8
-        # configurations are facts (tools/session-facts.json, audio): the pin owner compares the inherited ones with
-        # the live pins before it writes and refuses a difference (drivers/pinctrl/a733_pins.c).
-        values = unpack('prefix', prefix)
+        # The I2S owner in a resident or FEL session (apps/os/admission.c, OS_GRANT_AUDIO): its owner token, the capture
+        # length, the audio parent's cold start (audio_cold 1, as the fixture's) and the PB5, PB6 and PB8 configurations
+        # the pin owner expects (tools/session-facts.json, audio; drivers/pinctrl/a733_pins.c refuses a difference). The
+        # record names no DMA0 configuration: the OS owns DMA0 from startup (apps/os/dma-open.c) and the stream takes
+        # channel 0 of the handoff the OS derives, so every DMA0 field but the owner is zero.
         audio = profile_values(profile, 'audio', {
             'magic': host.SERVICE_MAGIC[host.AUDIO], 'version': host.SERVICE_VERSION[host.AUDIO],
             'bytes': host.SERVICE_BYTES[host.AUDIO], 'evidence': identity,
-            'fabric': values['fabric'], 'rate_hz': values['fabric_hz'], 'expected_cpu': 1, 'expected_mcu': 0,
-            'desired_cpu': 1, 'desired_mcu': 0, 'route_change_mask': 0, 'handoff': lease, 'deadline_us': 0,
-            'dma_cold': 0, 'controller': 0x04601000, 'dma_evidence': lease, 'established': 0x3f,
-            'owned_channels': 0xffff, 'service_channels': 1, 'audio_cold': 1, 'reserved': bytes(7), **plan['audio']})
+            'fabric': [0, 0, 0], 'rate_hz': [0, 0, 0], 'expected_cpu': 0, 'expected_mcu': 0,
+            'desired_cpu': 0, 'desired_mcu': 0, 'route_change_mask': 0, 'handoff': 0, 'deadline_us': 0,
+            'dma_cold': 0, 'controller': 0, 'dma_evidence': 0, 'established': 0,
+            'owned_channels': 0, 'service_channels': 0, 'audio_cold': 1, 'reserved': bytes(7), **plan['audio']})
         services[host.AUDIO] = pack('audio', audio)
     elif 'audio' in plan['services']:
         # EL3 enables just the DMA0 leaf gates, grants its RX channel and
@@ -687,10 +685,13 @@ def build(image, out, npu=None, inputs=(), decoder=None, fact_file=FACTS, npu_po
     if 'npu' in plan['services']:
         record['npu'] = plan['npu']
         record['npu_from'] = plan['npu_from']
+    # The RAM-copy service runs in every session the OS owns DMA0 in, on channel 1 (apps/os/dma.c); it has no record.
+    record['dma'] = {'service_channels': 0x2, 'dma_authority': 'image EL3 (apps/os/dma-open.c)'} \
+        if plan.get('device_profile') != 'audio-i2s' else None
     if 'audio' in plan['services']:
         fixture = plan.get('device_profile') == 'audio-i2s'
         record['audio'] = {**plan['audio'], 'dma_service_channels': 1,
-                           'dma_authority': 'live-secure-el3' if fixture else 'adopted, opened before EL1'}
+                           'dma_authority': 'live-secure-el3' if fixture else 'image EL3 (apps/os/dma-open.c)'}
     if plan.get('device_profile'):
         record['device_profile'] = plan['device_profile']
         record['device_profile_sources'] = plan.get('device_profile_sources', {})

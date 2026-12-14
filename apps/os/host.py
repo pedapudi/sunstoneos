@@ -242,6 +242,8 @@ def session_decode(raw, identity=None, admit=False, *, capacity=STAGING_BYTES):
         require(len(extents[LARGE]) % abi.LARGE.size == 0 and
                 all(abi.LARGE.unpack_from(extents[LARGE], i)[0] == i // abi.LARGE.size
                     for i in range(0, len(extents[LARGE]), abi.LARGE.size)), 'Malformed large-region records.')
+    # apps/os/session.c: DMA0 is the OS's from startup (apps/os/dma-open.c); a session cannot describe it.
+    require(DMA not in extents, 'A session cannot carry a DMA0 extent: the OS owns DMA0.')
     if USB_MEMORY in extents:
         value=extents[USB_MEMORY]
         require(len(value)==64 and struct.unpack_from('<4Q',value)==(1,0x42200000,0x800000,0x7a000000),

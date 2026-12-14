@@ -2943,7 +2943,7 @@ def model_branch_runs(runner):
     def backend(args, evidence, result):
         owner = Mock(spec=runner.Live)
         owner.args, owner.evidence, owner.record = args, evidence, result
-        owner.dma_binding, owner.journal_error, owner.armed = None, None, False
+        owner.journal_error, owner.armed = None, None
         owner.locked.return_value = contextlib.nullcontext()
         owner.prepare.side_effect = lambda info: runner.Live.prepare(owner, info)
         def launch(plan):

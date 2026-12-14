@@ -251,7 +251,7 @@ def dry_run(queue, job, wifi, entry):
     real_load = images.load
     stubs = {'storage_bounds': stub}
     with patch.object(images, 'inspect', return_value=info), patch.object(images, 'policy'), \
-         patch.object(images, 'dma_admission', return_value=None), patch.object(board, 'application_inputs'), \
+         patch.object(board, 'application_inputs'), \
          patch.object(images, 'symbols', return_value={'ss_wifi_credential': (0x41000000, 4)}), \
          patch.object(images, 'load', side_effect=lambda n, p: stubs[n] if n in stubs else real_load(n, p)), \
          contextlib.redirect_stdout(io.StringIO()):
