@@ -115,7 +115,13 @@ static int service(unsigned run_provider)
     current_task=2;
     if(!port.provider.prepared)assert(a733_pmic_poll(&pmic)!=A733_PMIC_RETAINED);
     current_task=3;int power=a733_typec_native_power_poll(&port);
+    /* Every fourth provider pass inside a transfer finds another owner in the rail lease registry (its try-lock held):
+     * the transfer goes on (platform/a733/typec_native.c bus_owned), as on the board under all-services load. */
+    static unsigned registry_turn;
+    const unsigned registry_held=run_provider&&port.bus.state==A733_TWI_WAIT&&!(++registry_turn&3u);
+    if(registry_held)atomic_store(&rails.busy,1);
     current_task=1;int result=run_provider?a733_typec_poll(&port.provider):0;
+    if(registry_held)atomic_store(&rails.busy,0);
     /* The OS provider clears PL9's pending bit before each wait on INT_N (apps/os/typec-wait.h). */
     if(run_provider&&port.provider.wait_irq)assert(a733_typec_native_irq_arm(&port,typec_test_time+1000)==1);
     if(!atomic_load(&port.provider.revoked))assert(power>=0);

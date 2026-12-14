@@ -94,8 +94,13 @@ static int bus_enter(void *p,uint64_t d)
     if(r!=1)return r;
     n->held=(unsigned)A733_PLATFORM_I2C1_LOCK+1;return 1;
 }
+/* Each register access confirms the bus is still the provider's. live() is 0 while another owner is inside the rail
+ * lease registry (a733_rail_leases.c enter, a try-lock): that is no revocation, and the last answer stands; the engine's
+ * authenticate before each step waits on it instead (bus_auth). Refusing the access on it turned contention into a bus
+ * fault mid-transfer: all-services runs on 3-3 failed SETUP's writes at random bytes, with no transfer deadline passed
+ * and every ownership check passing when looked at again. */
 static int bus_owned(struct a733_typec_native *n)
-{return current(n)&&n->held==(unsigned)A733_PLATFORM_I2C1_LOCK+1&&!n->bus_fault&&live(n)==1&&
+{return current(n)&&n->held==(unsigned)A733_PLATFORM_I2C1_LOCK+1&&!n->bus_fault&&live(n)>=0&&
     !atomic_load_explicit(&n->config.clocks->failed,memory_order_acquire)&&
     !(atomic_load_explicit(&n->config.locks->retained,memory_order_acquire)&(1u<<A733_PLATFORM_I2C1_LOCK))&&
     xSemaphoreGetMutexHolder(n->config.locks->mutex[A733_PLATFORM_I2C1_LOCK])==(TaskHandle_t)n->config.provider_task;}
