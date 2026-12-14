@@ -276,16 +276,6 @@ static int parent_valid(struct port *p)
     if(source==4)return a733_clock_ref24_valid(osc,rd(CCU));
     return source==0&&(osc&(UINT32_C(1)<<28|UINT32_C(2)))==(UINT32_C(1)<<28|UINT32_C(2))&&a733_clock_dcxo_hz(osc)==CLOCK_HZ;
 }
-static struct a733_pin_config inherited_pin(unsigned bank,unsigned pin,int *ok)
-{
-    struct a733_pin_fields f;
-    struct a733_pin_config c={0};
-    if(!a733_pin_fields_banked(bank,pin,&f)){*ok=0;return c;}
-    c.function=(rd(f.mux_address)>>f.mux_shift)&15;
-    c.drive=(rd(f.drive_address)>>f.drive_shift)&15;
-    c.pull=(rd(f.pull_address)>>f.pull_shift)&3;
-    return c;
-}
 /* Poll a condition at short intervals on the precise timer, to a deadline. The conditions are controller bits that settle
  * within microseconds and raise no interrupt. */
 static int settle(int (*condition)(struct port *),struct port *p,uint64_t deadline)
@@ -409,11 +399,12 @@ static void open_port(struct port *p,unsigned n)
     if(c!=A733_CLOCK_OK)ABANDON(F_CLOCK,(uint32_t)c);
     stage=S_CLOCK;
     if(rd(p->data->parent_register)!=p->inherited_parent)ABANDON(F_PARENT,rd(p->data->parent_register));
-    /* The controller must be unused: gate and reset closed, nothing running. An enabled controller is refused, not reset. */
+    /* The exclusive clock lease makes the controller this owner's. Whatever a boot stage left running in it is stopped:
+     * gate closed and reset asserted, so the bring-up below starts it from its reset state. */
     if(!lock(limit))ABANDON(F_GATE,1);
     p->inherited_bgr=rd(p->data->bgr);
     const uint32_t both=p->data->gate|p->data->reset;
-    int ok=!(p->inherited_bgr&both);
+    int ok=update(p->data->bgr,both,0);
     unlock();
     if(!ok)ABANDON(F_GATE,p->inherited_bgr);
     /* The interrupt line stays masked and unpended until the controller is configured. */
@@ -425,16 +416,12 @@ static void open_port(struct port *p,unsigned n)
     }
     if(r!=1)ABANDON(F_GIC,(uint32_t)r);
     if(normal){
-        /* The header pins, with the inherited configuration as the expectation, then the UART function. Loopback takes none. */
+        /* The header pins, from whatever they hold, to the UART function. Loopback takes none. */
         const struct sunstone_serial_route *rp=p->route;
-        int valid=1;
         const unsigned pin[2]={rp->tx_pin,rp->rx_pin};
-        for(unsigned i=0;i<2;++i){
-            struct a733_pin_config was=inherited_pin(rp->bank,pin[i],&valid);
-            p->requests[i]=(struct a733_pin_request_banked){.bank=rp->bank,.pin=pin[i],.expected=was,
+        for(unsigned i=0;i<2;++i)
+            p->requests[i]=(struct a733_pin_request_banked){.bank=rp->bank,.pin=pin[i],
                 .desired={.function=rp->function,.pull=1,.drive=0}};
-        }
-        if(!valid)ABANDON(F_PINS,0xffff);
         enum a733_pins_result pr=A733_PINS_BUSY;
         while(pr==A733_PINS_BUSY&&lease_now()<limit){
             pr=a733_pins_acquire_banked(&providers.shared.pins,owner_id,p->requests,2,&p->pins,limit);

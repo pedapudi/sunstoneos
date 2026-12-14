@@ -122,29 +122,33 @@ int NPU_IRQ_RESTART(void *cookie)
        ((read32(0x10c)|read32(0x20c)|read32(0x30c))&BIT))return -1;
     binding.stopped=0;return 1;
 }
-/* Before the scheduler, at EL1: the source disabled, inactive and not
- * pending, level-sensitive, at NPU_IRQ_PRIORITY and routed to NPU_IRQ_CORE.
- * The route is checked once here; the callbacks check only the calling core.
- * IGROUPR is RAZ/WI in Nonsecure state with DS=0. The EL3 installer owns that
- * validation; the priority and route readbacks here require access to the
- * already-configured Nonsecure interrupt. */
-/* Zero when the state is ready; otherwise the number of the first failed
- * clause, recorded as the failure value so a refused bind names its cause:
- * 1 not EL1 or already bound or faulted, 2 scheduler started, 3 distributor
- * write pending, 4 source enabled, 5 source pending (a level event from a
- * device left running), 6 source active, 7 not level-sensitive, 8 wrong
- * priority, 9 wrong route. */
+/* The bind puts the source in the state the callbacks start from, whatever an earlier boot or a previous open left:
+ * disabled, then (once the distributor has applied the disable) not pending, not active, level-sensitive, at
+ * NPU_IRQ_PRIORITY and routed to NPU_IRQ_CORE. The device behind it is held in reset until its startup, so its line
+ * is low and a cleared pending state stays clear. The priority and route are written in the Nonsecure view and read
+ * back: a mismatch means the source is not Nonsecure Group 1 (EL3 owns IGROUPR, which is RAZ/WI here), so this
+ * image cannot take it, which is the one hardware reason to refuse besides a distributor that never applies the
+ * disable. Zero when ready; otherwise the clause, recorded as the failure value: 1 not EL1 or already bound or
+ * faulted, 2 not constructing (npu_construct.h), 3 the disable did not propagate within RWP_POLLS reads, 8 the
+ * priority, 9 the route did not read back. */
+#define RWP_POLLS 100000u /* GICD_CTLR.RWP clears within the distributor's write latency, microseconds at most */
+static void write32(uint32_t offset,uint32_t value){a733_mmio_write32_dsb_sy_after(GICD+offset,value);}
 static unsigned bind_refusal(void)
 {
     uint64_t el;
     __asm__ volatile("mrs %0,CurrentEL" : "=r"(el));
     if(el!=4 || binding.service || binding.fault)return 1;
     if(!npu_constructing())return 2;
-    if(read32(0)&(1u<<31))return 3;
-    if(read32(0x10c)&BIT)return 4;
-    if(read32(0x20c)&BIT)return 5;
-    if(read32(0x30c)&BIT)return 6;
-    if(read32(0xc18)&(3u<<2))return 7;
+    write32(0x18c,BIT);                                   /* GICD_ICENABLER3: disable INTID 97 */
+    unsigned n=0;
+    while(read32(0)&(1u<<31))if(++n==RWP_POLLS)return 3;   /* GICD_CTLR.RWP */
+    write32(0x28c,BIT);                                   /* GICD_ICPENDR3 */
+    write32(0x38c,BIT);                                   /* GICD_ICACTIVER3 */
+    write32(0xc18,read32(0xc18)&~(3u<<2));                /* GICD_ICFGR6, INTID 97: level-sensitive */
+    volatile uint8_t *priority=(volatile uint8_t *)(uintptr_t)(GICD+0x400+97);
+    *priority=(uint8_t)NPU_IRQ_NS_PRIORITY;
+    *(volatile uint64_t *)(uintptr_t)(GICD+0x6308)=(uint64_t)NPU_IRQ_CORE<<8;
+    __asm__ volatile("dsb sy" ::: "memory");
     if((read32(0x460)&0xff00u)!=NPU_IRQ_NS_PRIORITY<<8)return 8;
     if(*(volatile uint64_t *)(uintptr_t)(GICD+0x6308)!=(uint64_t)NPU_IRQ_CORE<<8)return 9;
     return 0;

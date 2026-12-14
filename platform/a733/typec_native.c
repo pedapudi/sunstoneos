@@ -249,9 +249,6 @@ int a733_typec_native_init(struct a733_typec_native *n,const struct a733_typec_n
         if(objects[i]!=c->rails && !a733_rail_storage_disjoint(c->rails,objects[i],sizes[i]))return 0;
     for(unsigned i=0;i<sizeof(objects)/sizeof(*objects);++i)
         if(objects[i]!=c->clocks && !a733_clock_storage_disjoint(c->clocks,objects[i],sizes[i]))return 0;
-    /* Cold GPIO input/disabled admission only; an inherited output could already
-     * be sourcing a partner and must be handled by a separate recovery path. */
-    for(unsigned i=0;i<4;i++)if(c->expected[i].function!=0&&c->expected[i].function!=15)return 0;
     const struct sunstone_board_description *board=sunstone_board_orangepi_zero3w();
     if(!board || board->usb_port_count!=1)return 0;
     const struct sunstone_usb_port *w=&board->usb_ports[0];
@@ -264,10 +261,11 @@ int a733_typec_native_init(struct a733_typec_native *n,const struct a733_typec_n
     n->self=n;n->config=*c;n->sealed=*c;n->wiring=w;
     const unsigned pins[]={w->vbus_pin,w->irq_pin,w->scl_pin,w->sda_pin};
     const unsigned banks[]={w->vbus_bank,w->irq_bank,w->scl_bank,w->sda_bank};
-    /* PL9 is the FUSB302 INT_N, an EINT at level low (vendor sun60i-a733-orangepi-zero3w.dts, fusb302 node). The
+    /* The pins start from whatever they hold: PL8, the SY6280 enable, becomes an output driven low, so VBUS is off
+     * whatever a boot stage left, and the port's state machine starts from there. PL9 is the FUSB302 INT_N, an EINT at level low (vendor sun60i-a733-orangepi-zero3w.dts, fusb302 node). The
      * bank keeps the reset debounce, LOSC with no divider: the vendor tree names no input-debounce for r_pio. */
     for(unsigned i=0;i<4;i++)n->pin_requests[i]=(struct a733_pin_request_banked){
-        .bank=banks[i],.pin=pins[i],.expected=c->expected[i],
+        .bank=banks[i],.pin=pins[i],
         .desired={i==0?1u:i==1?14u:w->i2c_function,0,0},.output_value=0,.irq_mode=i==1?3u:0u};
     n->bus_ops=(struct a733_twi_ops){
         .now=SS_STACK_BIND(a733_twi_ops.now, now),

@@ -282,6 +282,13 @@ enum a733_usb2_result a733_usb2_platform_poll(struct a733_usb2_platform *p)
         if(r==A733_PMIC_BUSY||r==A733_PMIC_PENDING)break;if(r!=A733_PMIC_READY)return finish(p,fault(p));
         if(!p->request.id){r=a733_pmic_submit(p->pmic,p->config.owner,&p->rail,supplies[p->supply_index],p->deadline,&p->request);
             if(r!=A733_PMIC_BUSY&&r!=A733_PMIC_PENDING)return finish(p,fault(p));}
+        /* Kept check, with its hardware reason: every one of these outputs is shared with a core service that holds
+         * it for the whole boot (DCDC1, DC1SW2 and CLDO5 with SD0, DCDC9 and ELDO6 with USB0), so this driver holds
+         * them shared and cannot set them: changing a rail under a consumer that runs on it is a conflict, and the
+         * ledger refuses an exclusive lease while another holder exists. A PHY supply at another voltage than the
+         * board's design value (include/a733_board.h) is outside what the PHY was built for, so the host does not
+         * start on it. DCDC2's 0.8 V for the superspeed PHY is the power service's verified value
+         * (drivers/power/a733_power_domains.c correct). */
         else{struct a733_pmic_snapshot *s=&p->supplies[p->supply_index];r=a733_pmic_result(p->pmic,&p->request,s);
             if(r==A733_PMIC_BUSY||r==A733_PMIC_PENDING)break;
             if(r!=A733_PMIC_COMPLETE||s->rail!=supplies[p->supply_index]||s->page_before||s->page_after||s->chip!=3||s->revision||

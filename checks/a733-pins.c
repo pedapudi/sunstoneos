@@ -130,8 +130,11 @@ int main(void)
     assert(a733_pins_acquire(&manager,1,r,3,&audio,100)==A733_PINS_BUSY && !reads && !writes && !audio.id);
     refuse_lock=0; now=100;
     assert(a733_pins_acquire(&manager,1,r,3,&audio,100)==A733_PINS_BUSY && !reads && !writes);
-    now=0; configure_field(6,0,1,2);
-    assert(a733_pins_acquire(&manager,1,r,3,&audio,100)==A733_PINS_CONFLICT && !writes && !audio.id);
+    /* A pin a boot stage left in another configuration is replaced, and its release restores what was found. */
+    now=0; configure_field(6,0,1,2); memcpy(baseline,words,sizeof(words));
+    assert(a733_pins_acquire(&manager,1,r,3,&audio,100)==A733_PINS_OK && audio.id);
+    assert(a733_pins_release(&manager,&audio,1,100)==A733_PINS_OK);
+    for (unsigned i=0;i<5;++i) assert(words[offsets[i]/4]==baseline[offsets[i]/4]);
     setup(); words[0x150/4]|=1u<<6;
     assert(a733_pins_acquire(&manager,1,r,3,&audio,100)==A733_PINS_CONFLICT && !writes);
     setup(); struct a733_pin_request invalid=request(5,2);

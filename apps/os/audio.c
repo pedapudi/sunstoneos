@@ -714,21 +714,9 @@ int os_audio_stream_open(const struct os_audio_stream_config *c)
         .read=SS_STACK_BIND(a733_audio_leases.backend.read, read_reg),
         .write=SS_STACK_BIND(a733_audio_leases.backend.write, write_reg),
     };
-    /* PB5 BCLK, PB6 LRCK and PB8 DIN go to their I2S0 function (3) with no pull and drive 0. The pin manager takes
-     * each pin's present configuration as the request's expected fields and restores it at release, so the request
-     * names what the pin holds now rather than a value it must have (include/a733_board.h records the reset state):
-     * whatever the boot left is replaced, and the lease fails only when another owner holds the pin. */
-    struct a733_pin_request pins[3];
-    static const uint8_t pb[3]={5,6,8};
-    for(unsigned i=0;i<3;++i){
-        struct a733_pin_fields f;
-        if(!a733_pin_fields(pb[i],&f)||!mapped(f.mux_address,0)||!mapped(f.pull_address,0)||
-           !mapped(f.drive_address,0))return 0;
-        pins[i]=(struct a733_pin_request){pb[i],
-            {(a733_mmio_read32_dsb_sy_both(f.mux_address)>>f.mux_shift)&15,
-             (a733_mmio_read32_dsb_sy_both(f.pull_address)>>f.pull_shift)&3,
-             (a733_mmio_read32_dsb_sy_both(f.drive_address)>>f.drive_shift)&15},{3,0,0}};
-    }
+    /* PB5 BCLK, PB6 LRCK and PB8 DIN go to their I2S0 function (3) with no pull and drive 0. The pin manager starts
+     * each pin from what it holds now and restores that at release; the lease fails only when another owner holds a pin. */
+    static const struct a733_pin_request pins[3]={{5,{0},{3,0,0}},{6,{0},{3,0,0}},{8,{0},{3,0,0}}};
     if(!a733_audio_leases_init(&audio->leases,&providers.shared.clocks,owner,&backend,audio)||
        /* cold 1: the owner starts PLL_AUDIO1 itself, under the exclusive audio lease, instead of adopting a running one. */
        !a733_audio_parent_init(&audio->parent,&audio->leases.operations,&audio->leases,1,deadline)||

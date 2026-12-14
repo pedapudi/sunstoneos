@@ -11,13 +11,13 @@
  * every cold boot (include/a733_el3_security.h).
  *
  * Why the controller may be opened here: the facts EL1 adopts (OS_AUDIO_DMA_ESTABLISHED, apps/os/os.h: 0x3f) are made
- * true by this step before any other writer exists. DMA0 is either gated and in reset, or open with every channel
- * quiet (boot0 may leave it so on a card boot); an open controller is put back through its reset, so every register
- * starts from its reset value (drained). The E902, the only remote DMA0 writer, is held (MCU quiet). The DMA interrupt
- * (SPI 143) is neither enabled, pending nor active, and every channel's interrupt enable is clear (interrupts masked).
- * No core runs EL1 yet (CPU quiet). The I2S bus and module are closed (producers quiet). Recovery is the watchdog's.
- * A controller with a transfer in flight, a running E902, a live interrupt or an open I2S producer is refused, because
- * another writer is then using the controller that this step would reset.
+ * true by this step before any other writer exists. Whatever a boot stage left in DMA0 (gated, open, half open, or
+ * with a transfer in flight) goes through the controller's reset, which stops every channel, so every register starts
+ * from its reset value (drained) and every channel's interrupt enable is clear (interrupts masked). The DMA interrupt
+ * (SPI 143) is disabled and its pending and active state cleared at the distributor. No core runs EL1 yet (CPU quiet);
+ * an I2S producer a boot stage left open loses its DMA here and is reset by the audio service at its open. Recovery
+ * is the watchdog's. The one refusal is a running E902: it is a second processor that may be issuing DMA0 requests
+ * now (another owner holding the controller), and resetting the controller under it would corrupt its transfers.
  *
  * The routes and auto gate are what EL1's adoption reads back (drivers/dma/a733_dma_platform.c controller): CPU route
  * 0xffff, MCU route 0, auto gate 4 (OS_DMA0_CPU_ROUTE). The audio gate is enabled and forced on for the I2S stream,
@@ -120,18 +120,11 @@ static int update(uintptr_t address,uint32_t mask,uint32_t value)
 }
 static unsigned baseline(void)
 {
-    const int state=dma_state();
-    if(state<0||(state==1&&!dma_quiet()))return 1;
-    if(!i2s_closed())return 8;
-    if(!e902_held())return 9;
-    if(!spi_quiet())return 10;
-    return 0;
+    return e902_held()?0:9;
 }
 
 unsigned os_dma_open_check(void)
 {
-    /* The generic security setup that follows writes DMA_SEC_REG of an open controller; stop before it touches one that
-     * is not quiet. */
     const unsigned refused=baseline();
     if(refused)return refused;
     open_state.requested=1;
@@ -148,10 +141,13 @@ unsigned os_dma_open_prepare(uint64_t deadline)
      * boot stages leave them. If one of them is already running, the gate stays as it was found and the boot goes on:
      * the stream's own startup then meets that state under its leases, and its open fails if it cannot start from it. */
     open_state.audio=!(rd(AUDIO_PLL)&(BIT(31)|BIT(29)|BIT(27)))&&audio_consumers_closed();
-    /* An open, quiet controller (boot0's, on a card boot) goes back through its reset, so the routes, auto gate and
-     * security word below start from their reset values and no earlier configuration survives. */
-    if(dma_state()==1&&(!update(MBUS,MBUS_GATE,0)||!update(DMA_BUS,BUS_GATE,0)||!update(DMA_BUS,RESET_RELEASE,0)||
-       dma_state()!=0))return 12;
+    /* The interrupt first, so the reset's channel stop raises nothing; then the controller, open or not (boot0's on a
+     * card boot), goes through its reset, so the routes, auto gate and security word below start from their reset
+     * values and no earlier configuration or transfer survives. */
+    wr(GICD+0x180u+SPI_WORD,SPI_BIT);
+    wr(GICD+0x280u+SPI_WORD,SPI_BIT);
+    wr(GICD+0x380u+SPI_WORD,SPI_BIT);
+    if(!update(MBUS,MBUS_GATE,0)||!update(DMA_BUS,BUS_GATE,0)||!update(DMA_BUS,RESET_RELEASE,0)||dma_state()!=0)return 12;
     const uint64_t start=a733_smp_counter();
     if(start>=deadline||deadline-start<=RESET_HOLD_TICKS)return 3;
     while(a733_smp_counter()-start<RESET_HOLD_TICKS){}

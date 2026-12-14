@@ -470,9 +470,8 @@ int a733_radio_platform_init(struct a733_radio_platform *p,const struct a733_rad
         !a733_ranges_disjoint(p,sizeof(*p),rails->binding.gpu,sizeof(*rails->binding.gpu)))return 0;
     for(unsigned i=0;i<8;++i) {
         unsigned bank=i<6?A733_PIN_G:A733_PIN_M,pin=i<6?i:i-6;
-        if((c->expected[i].function!=0&&c->expected[i].function!=15)||
-            c->desired[i].function!=(i<6?2:i==6?0:1)||
-            !a733_pin_config_valid_banked(bank,pin,c->expected[i])||
+        /* expected is not read: the pin manager takes each pin's present fields and replaces them. */
+        if(c->desired[i].function!=(i<6?2:i==6?0:1)||
             !a733_pin_config_valid_banked(bank,pin,c->desired[i]))return 0;
     }
     struct a733_pmic_lifetime identity;
@@ -519,9 +518,7 @@ int a733_radio_platform_bluetooth(struct a733_radio_platform *p,const struct a73
     if(!p||!p->initialized||p->stage!=RSTAGE_ACQUIRE||p->clock.id||p->fault||p->stop_requested||p->bluetooth.authority||
         !b||!b->authority||!a733_ranges_disjoint(p,sizeof(*p),b,sizeof(*b)))return 0;
     for(unsigned i=0;i<2;++i)
-        if((b->expected[i].function!=0&&b->expected[i].function!=15)||
-            b->desired[i].function!=(i?0u:1u)||
-            !a733_pin_config_valid_banked(A733_PIN_M,3+i,b->expected[i])||
+        if(b->desired[i].function!=(i?0u:1u)||
             !a733_pin_config_valid_banked(A733_PIN_M,3+i,b->desired[i]))return 0;
     p->bluetooth=*b;return 1;
 }
@@ -581,11 +578,11 @@ static enum a733_radio_platform_result metadata(struct a733_radio_platform *p)
     if(p->stage==RSTAGE_PINS) {
         struct a733_pin_request_banked request[10];
         for(unsigned i=0;i<8;++i)request[i]=(struct a733_pin_request_banked){
-            i<6?A733_PIN_G:A733_PIN_M,i<6?i:i-6,p->config.expected[i],p->config.desired[i],0,0,0};
+            i<6?A733_PIN_G:A733_PIN_M,i<6?i:i-6,{0},p->config.desired[i],0,0,0};
         unsigned count=8;
         if(p->bluetooth.authority){
             for(unsigned i=0;i<2;++i)request[8+i]=(struct a733_pin_request_banked){
-                A733_PIN_M,3+i,p->bluetooth.expected[i],p->bluetooth.desired[i],i?0:1,0,0};
+                A733_PIN_M,3+i,{0},p->bluetooth.desired[i],i?0:1,0,0};
             count=10;
         }
         enum a733_pins_result r=a733_pins_acquire_banked(p->pins,p->config.owner,request,count,&p->pin_lease,p->deadline);

@@ -220,16 +220,6 @@ static int parent(struct bus *b,uint32_t *hz,a733_clock_mask_t *extra)
     if(parent_hz%divider)return 0;
     *hz=parent_hz/divider;return 1;
 }
-static struct a733_pin_config inherited_pin(unsigned bank,unsigned pin,int *ok)
-{
-    struct a733_pin_fields f;
-    struct a733_pin_config c={0};
-    if(!a733_pin_fields_banked(bank,pin,&f)){*ok=0;return c;}
-    c.function=(rd(f.mux_address)>>f.mux_shift)&15;
-    c.drive=(rd(f.drive_address)>>f.drive_shift)&15;
-    c.pull=(rd(f.pull_address)>>f.pull_shift)&3;
-    return c;
-}
 /* Poll a condition at short intervals on the precise timer, to a deadline. The conditions are controller bits that
  * settle within microseconds and raise no interrupt. */
 static int settle(int (*condition)(struct bus *),struct bus *b,uint64_t deadline)
@@ -313,22 +303,19 @@ static void open_bus(struct bus *b,unsigned n)
     if(c!=A733_CLOCK_OK)ABANDON(F_CLOCK,(uint32_t)c);
     stage=S_CLOCK;
     if(rd(b->data->parent_register)!=b->inherited_parent)ABANDON(F_PARENT,rd(b->data->parent_register));
-    /* The controller must be unused: gate and reset closed, nothing running. An enabled controller is refused, not reset. */
+    /* The exclusive clock lease makes the controller this owner's. Whatever a boot stage left running in it is stopped:
+     * gate closed and reset asserted, so the bring-up below starts it from its reset state. */
     if(!lock(limit))ABANDON(F_GATE,1);
     b->inherited_bgr=rd(b->data->bgr);
     const uint32_t both=b->data->gate|b->data->reset;
-    int ok=!(b->inherited_bgr&both);
+    int ok=update(b->data->bgr,both,0);
     unlock();
     if(!ok)ABANDON(F_GATE,b->inherited_bgr);
-    /* The pins, with the inherited configuration as the expectation, then pull-up and the controller function. */
-    int valid=1;
+    /* The pins, from whatever they hold, to pull-up and the controller function. */
     const unsigned pin[2]={b->route->scl_pin,b->route->sda_pin};
-    for(unsigned i=0;i<2;++i){
-        struct a733_pin_config was=inherited_pin(b->route->bank,pin[i],&valid);
-        b->requests[i]=(struct a733_pin_request_banked){.bank=b->route->bank,.pin=pin[i],.expected=was,
+    for(unsigned i=0;i<2;++i)
+        b->requests[i]=(struct a733_pin_request_banked){.bank=b->route->bank,.pin=pin[i],
             .desired={.function=b->route->function,.pull=1,.drive=0}};
-    }
-    if(!valid)ABANDON(F_PINS,0xffff);
     enum a733_pins_result p=A733_PINS_BUSY;
     while(p==A733_PINS_BUSY&&lease_now()<limit){
         p=a733_pins_acquire_banked(&providers.shared.pins,owner_id,b->requests,2,&b->pins,limit);

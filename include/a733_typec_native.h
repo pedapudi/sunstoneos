@@ -13,7 +13,7 @@ struct a733_typec_native_config {
     struct a733_platform_locks *locks;
     void *provider_task,*power_task; /* Different permanent FreeRTOS tasks. */
     struct a733_typec_config electrical; /* ops/context/bus supplied natively. */
-    struct a733_pin_config expected[4]; /* PL8,PL9,PL12,PL13, in this order. */
+    struct a733_pin_config expected[4]; /* Not read: the pin manager takes the pins' present fields. */
 };
 struct a733_typec_native {
     struct a733_typec_native *self;

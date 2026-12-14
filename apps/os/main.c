@@ -442,10 +442,10 @@ void a733_smp_diagnostic_start(void)
      * only lets its owner lease it; nothing is written until that service is opened. */
     b.pins.authorized[A733_PIN_L]=UINT32_C(3)|UINT32_C(1)<<7|UINT32_C(1)<<8|UINT32_C(1)<<9|UINT32_C(1)<<12|UINT32_C(1)<<13;
     b.pins.irq_banks=UINT32_C(1)<<A733_PIN_L;
-    b.pins.latch[0]=(struct a733_pin_latch_handoff){A733_BOARD_LATCH_L_IDENTITY,A733_BOARD_LATCH_L_OWNER,
-        A733_BOARD_LATCH_L_MASK,A733_BOARD_LATCH_L_VALUE};
+    /* Banks L and M start with no known latch bits: the pin manager keeps the outputs it finds and writes each other
+     * pin's latch before it makes that pin an output. */
+    b.pins.latch[0]=(struct a733_pin_latch_handoff){A733_BOARD_LATCH_L_IDENTITY,A733_BOARD_LATCH_L_OWNER,0,0};
     b.pins.authorized[A733_PIN_G]=0x3f;b.pins.authorized[A733_PIN_M]=3;
-    /* The bank-M latch starts with no known bits: the radio owner writes each output before it drives it. */
     b.pins.latch[1]=(struct a733_pin_latch_handoff){A733_BOARD_LATCH_M_IDENTITY,A733_BOARD_LATCH_M_OWNER,0,0};
     b.usb.owner=A733_BOARD_USB0_OWNER;b.usb.handoff=boot->generation;b.usb.deadline_us=OS_NO_DEADLINE_US;
     b.usb.cold_reference=A733_BOARD_USB0_COLD_REFERENCE;
@@ -493,7 +493,6 @@ void a733_smp_diagnostic_start(void)
     os_service_owner(OS_SERVICE_RADIO,board.handles[5]);
     if(!a733_native_usb_bind(&providers.shared,board.handles[0],board.handles[1]))platform_panic("board bind",6);
     /* The USB host's owners are constructed here and touch the port only once their tasks run, after the first open. */
-    static const uint8_t typec_pins[4][3]=A733_BOARD_TYPEC_PINS;
     struct a733_typec_native_config tc={.clocks=&providers.shared.clocks,.pins=&providers.shared.pins,
         .rails=&providers.shared.rails,.pmic=&providers.shared.pmic,.locks=&providers.shared.locks,
         .provider_task=board.handles[2],.power_task=board.handles[3]};
@@ -501,7 +500,6 @@ void a733_smp_diagnostic_start(void)
         .qualification=A733_BOARD_TOPOLOGY,.recovery=A733_BOARD_RECOVERY,.source_min_mv=A733_BOARD_SOURCE_MIN_MV,
         .source_max_mv=A733_BOARD_SOURCE_MAX_MV,.source_ma=A733_BOARD_SOURCE_MA,
         .zero_threshold_max_mv=A733_BOARD_ZERO_THRESHOLD_MAX_MV,.device_id=A733_BOARD_FUSB_DEVICE_ID};
-    for(unsigned i=0;i<4;++i)tc.expected[i]=(struct a733_pin_config){typec_pins[i][0],typec_pins[i][1],typec_pins[i][2]};
     if(!a733_typec_native_init(&board.typec,&tc))platform_panic("board typec",7);
     struct a733_usb2_platform_config *hc=&board.host_config;
     *hc=(struct a733_usb2_platform_config){.owner=A733_BOARD_USB2_OWNER,.identity=boot->generation,

@@ -213,23 +213,10 @@ void os_hio_irq(void)
 }
 
 /* --- owner: pins ---------------------------------------------------------------------------------------------------- */
-static struct a733_pin_config inherited_pin(unsigned bank,unsigned pin,int *ok)
-{
-    struct a733_pin_fields f;
-    struct a733_pin_config c={0};
-    if(!a733_pin_fields_banked(bank,pin,&f)){*ok=0;return c;}
-    c.function=(rd(f.mux_address)>>f.mux_shift)&15;
-    c.drive=(rd(f.drive_address)>>f.drive_shift)&15;
-    c.pull=(rd(f.pull_address)>>f.pull_shift)&3;
-    return c;
-}
 static int acquire_pin(struct slot *s,size_t index,unsigned function,unsigned pull,unsigned drive,unsigned level,unsigned irq_mode)
 {
-    int valid=1;
     const struct sunstone_header_pin *h=s->pin;
-    const struct a733_pin_config was=inherited_pin(h->bank,h->pin,&valid);
-    if(!valid){note(s,F_PINS,0xffff);return 0;}
-    s->request=(struct a733_pin_request_banked){.bank=h->bank,.pin=h->pin,.expected=was,
+    s->request=(struct a733_pin_request_banked){.bank=h->bank,.pin=h->pin,
         .desired={.function=(uint8_t)function,.pull=(uint8_t)pull,.drive=(uint8_t)drive},.output_value=(uint8_t)level,.irq_mode=(uint8_t)irq_mode};
     const uint64_t limit=lease_now()+50000;
     enum a733_pins_result r=A733_PINS_BUSY;

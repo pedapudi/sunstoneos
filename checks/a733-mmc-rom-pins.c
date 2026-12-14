@@ -63,10 +63,10 @@ int main(int argc,char **argv)
  assert(r==A733_MMC_COMPLETE&&!m.platform.core.result.write_started);
  }
  if(argc==1||!strcmp(argv[1],"--mismatch")){
- /* Exact inherited mismatch is refused before any PF write or card command. */
+ /* A pin field other than the one the configuration names is replaced by the pin manager: the platform starts. */
  setup_rom();*pmic_model_word(&m.power,0x02000300)^=1;
- for(unsigned i=0;i<1000;++i){r=step();assert(r!=A733_MMC_RETAINED);}
- assert(!pf_writes&&!m.card.command_count&&!m.platform.pin.id&&m.platform.stage==7&&r==A733_MMC_BUSY);
+ ready_storage();assert(pf_writes&&m.platform.pin.id);
+ assert((*pmic_model_word(&m.power,0x02000300)&0xfffffff)==0x2220);
  }
  if(argc==1||!strcmp(argv[1],"--remaining")){
  setup_rom();r=A733_MMC_PENDING;*pmic_model_word(&m.power,m.platform.module)=1u<<31;

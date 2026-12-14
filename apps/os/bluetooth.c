@@ -528,24 +528,22 @@ static void open_port(void)
     }
     if(c!=A733_CLOCK_OK)ABANDON(F_CLOCK,(uint32_t)c);
     bt.stage=S_CLOCK;
-    /* UART1 must be unused: gate and reset closed. An enabled controller is refused, not reset. */
+    /* The exclusive UART1 clock lease makes the port this owner's: whatever a boot stage left running in it is stopped,
+     * gate closed and reset asserted, so the bring-up below starts it from its reset state. */
     if(!lock(limit))ABANDON(F_GATE,1);
     const uint32_t bgr=rd(d->bgr),both=d->gate|d->reset;
+    const int closed=update(d->bgr,both,0);
     unlock();
-    if(bgr&both)ABANDON(F_GATE,bgr);
+    if(!closed)ABANDON(F_GATE,bgr);
     if(!gic_masked())ABANDON(F_GIC,0);
     atomic_store_explicit(&bt.masked,1,memory_order_release);
     /* PG6 TX, PG7 RX, PG8 RTS, PG9 CTS on function 2 (pinctrl-sun60iw2.c:1573-1604) with the board's drive level 0
      * (10 mA) and no pull (sun60i-a733-orangepi-zero3w.dts:549-553), PM3 output low, PM4 input. */
-    int valid=1;
     for(unsigned i=0;i<4;++i)
-        bt.requests[i]=(struct a733_pin_request_banked){.bank=A733_PIN_G,.pin=6+i,.expected=inherited(A733_PIN_G,6+i,&valid),
-            .desired={.function=2,.pull=0,.drive=0}};
-    bt.requests[4]=(struct a733_pin_request_banked){.bank=A733_PIN_M,.pin=PM3,.expected=inherited(A733_PIN_M,PM3,&valid),
+        bt.requests[i]=(struct a733_pin_request_banked){.bank=A733_PIN_G,.pin=6+i,.desired={.function=2,.pull=0,.drive=0}};
+    bt.requests[4]=(struct a733_pin_request_banked){.bank=A733_PIN_M,.pin=PM3,
         .desired={.function=1,.pull=0,.drive=0},.output_value=0};
-    bt.requests[5]=(struct a733_pin_request_banked){.bank=A733_PIN_M,.pin=PM4,.expected=inherited(A733_PIN_M,PM4,&valid),
-        .desired={.function=0,.pull=0,.drive=0}};
-    if(!valid)ABANDON(F_PINS,0xffff);
+    bt.requests[5]=(struct a733_pin_request_banked){.bank=A733_PIN_M,.pin=PM4,.desired={.function=0,.pull=0,.drive=0}};
     enum a733_pins_result pr=A733_PINS_BUSY;
     while(pr==A733_PINS_BUSY&&lease_now()<limit){
         pr=a733_pins_acquire_banked(&providers.shared.pins,OWNER,bt.requests,6,&bt.pins,limit);

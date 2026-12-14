@@ -22,6 +22,8 @@ enum a733_pins_result {
  * Legacy PB functions accept pin-specific input/alternate/disabled modes.
  * The bank-qualified API also implements GPIO output (1) and interrupt (14). */
 struct a733_pin_config { uint8_t function, pull, drive; };
+/* expected is not read: the manager takes each pin's present fields under its lock (a733_pins_acquire_banked). It
+ * stays only so that the standalone images that still set it compile; remove it with them. */
 struct a733_pin_request {
     unsigned pb_pin;
     struct a733_pin_config expected, desired;
@@ -58,7 +60,7 @@ struct a733_pin_state {
  * fields. All managers sharing these pins must be the SAME instance. */
 /* The platform authenticates this bank-latch record before init and excludes
  * all other DATA/mux writers for the manager lifetime. A full known_mask
- * preserves every inherited latch. PM alone also accepts known_mask=value=0:
+ * preserves every inherited latch. known_mask=value=0 takes the bank as it is:
  * preserve live GPIO outputs, initialize inactive latches on the first write,
  * and require every future GPIO-output transition to use manager priming.
  * Input/alternate DATA samples never establish historical latch values. */
@@ -94,8 +96,11 @@ struct a733_pins {
  * stricter recovery requirements of an existing image. */
 int a733_pins_init(struct a733_pins *, const struct a733_pins_operations *, void *, uint32_t);
 /* Input array and output token must be disjoint from manager state and remain
- * stable through the call. Token output starts zero. Checks all conflicts and
- * expected inherited fields before writes. BUSY/CONFLICT/INVALID leaves output
+ * stable through the call. Token output starts zero. Checks all conflicts
+ * before writes. Each pin starts from its present mux, drive and pull, read
+ * under the shared lock and restored at release; what a boot stage left in a
+ * pin that no lease holds is replaced. Another lease on the pin, or on a UART
+ * route the pin's present or requested function uses, is a conflict. BUSY/CONFLICT/INVALID leaves output
  * zero. RECOVERY after any possible write retains a populated token and all
  * requested pins, even if their final settings are uncertain. No auto-rollback.
  * Switch through disabled mux, set drive/pull, then select requested functions.
@@ -121,7 +126,7 @@ enum a733_pins_result a733_pins_held(struct a733_pins *,
  * rebuild every embedding consumer and link a733_pin_tables.c. */
 struct a733_pin_request_banked {
     unsigned bank, pin;
-    struct a733_pin_config expected, desired;
+    struct a733_pin_config expected, desired; /* expected is not read (struct a733_pin_request). */
     uint8_t output_value; /* 0/1, only for desired GPIO output (function 1). */
     uint8_t irq_mode; /* 0 rising, 1 falling, 2 high, 3 low, 4 both edges. */
     uint8_t debounce; /* bit 0: 0 RTC32K, 1 SYS24M; bits 6:4: divide by 2^n. */
@@ -155,7 +160,8 @@ enum a733_pins_result a733_pins_acquire_banked(struct a733_pins *, uint64_t owne
 enum a733_pins_result a733_pins_pwm0_fan_low(struct a733_pins *,
     const struct a733_pin_lease_banked *,unsigned users_quiescent,uint64_t deadline);
 /* Additional inherited GPIO-output conditions for checked acquisition. Each
- * mask bit selects a requested pin with expected AND desired function 1.
+ * mask bit selects a requested pin whose present AND desired function is 1;
+ * a present function other than 1 is a CONFLICT.
  * At least one bit must be selected; levels outside masks are invalid. */
 struct a733_pin_output_condition {
     uint32_t masks[A733_PIN_BANKS], levels[A733_PIN_BANKS];
