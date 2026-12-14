@@ -51,6 +51,9 @@ void *os_owner_memory(uint64_t bytes, uint64_t align, unsigned attributes);
 void *os_owner_memory_below(uint64_t bytes, uint64_t align, unsigned attributes, uint64_t physical_limit);
 /* Return a private owner extent after retiring every DMA reference and unmapping it. */
 int os_owner_private_memory_release(void *memory);
-/* Reserve scheduler storage before application admission. */
-void *os_scheduler_owner_memory(uint64_t bytes, uint64_t align);
+/* The scheduler's task storage, before application admission: the memory tasks can use, a virtual interval for the
+ * largest layout, and zeroed pages mapped under part of it as the task count grows. */
+uint64_t os_scheduler_owner_bound(void);
+void *os_scheduler_owner_reserve(uint64_t bytes);
+int os_scheduler_owner_commit(void *memory, uint64_t bytes);
 #endif

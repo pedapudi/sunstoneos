@@ -736,30 +736,63 @@ int os_owner_private_memory_release(void *memory)
     return umem_free(&ledger, &b) == UMEM_OK;
 }
 #ifdef SUNSTONE_IMAGE_TASK_COUNTS
-void *os_scheduler_owner_memory(uint64_t bytes, uint64_t align)
+/* The scheduler's task storage (kernel/scheduler/freertos.c, ss_kernel_admit_owner_tasks) is one virtual interval below
+ * the system stacks, laid out for the most tasks memory can hold and mapped as the task count grows, so a growth moves
+ * no record that another CPU reads. */
+uint64_t os_scheduler_owner_bound(void)
 {
-    if (scheduler_memory_base || admitted || !bytes || bytes > APP_REGION_LIMIT ||
-        (align & (align - 1)) || !ledger_prepare()) return NULL;
-    if (align < APP_REGION_BLOCK) align = APP_REGION_BLOCK;
-    struct umem_request request = {
-        .bytes = (bytes + APP_REGION_BLOCK - 1) & ~(APP_REGION_BLOCK - 1),
-        .align = align, .owner = UMEM_OWNER_KERNEL, .flags = UMEM_RAW,
-        .access = UMEM_PROT_READ | UMEM_PROT_WRITE
-    };
-    uint64_t free_base, free_bytes;
-    if (umem_largest(&ledger, &request, &free_base, &free_bytes) || free_bytes < request.bytes) return NULL;
-    /* Keep the low end of the free extent available to application regions. */
-    request.base = (free_base + free_bytes - request.bytes) & ~(align - 1);
-    request.flags |= UMEM_AT;
-    struct umem_buf backing;
-    if (request.base < free_base || umem_alloc(&ledger, &request, &backing)) return NULL;
-    void *memory = (void *)(uintptr_t)backing.base;
-    memset(memory, 0, (size_t)backing.bytes);
-    scheduler_memory_base = backing.base;
-    scheduler_memory_bytes = backing.bytes;
-    return memory;
+    return ledger_prepare() ? umem_free_bytes(&ledger) : 0;
 }
 
+void *os_scheduler_owner_reserve(uint64_t bytes)
+{
+    const uint64_t lower = (application_stack_end + APP_REGION_GIB - 1) & ~(APP_REGION_GIB - 1);
+    bytes = (bytes + APP_REGION_BLOCK - 1) & ~(APP_REGION_BLOCK - 1);
+    if (scheduler_memory_bytes || admitted || !bytes || !ledger_prepare()) return NULL;
+    taskENTER_CRITICAL();
+    const uint64_t top = system_stack_top & ~(APP_REGION_BLOCK - 1);
+    uint64_t base = 0;
+    if (bytes + UMEM_PAGE <= top - lower) {
+        base = top - bytes;
+        system_stack_top = base - UMEM_PAGE;
+        scheduler_memory_base = base;
+        scheduler_memory_bytes = bytes;
+    }
+    taskEXIT_CRITICAL();
+    return (void *)(uintptr_t)base;
+}
+
+static int alias_mapped(uint64_t va)
+{
+    uint64_t *directory = stack_table(os_kernel_l1_mutable()[va / APP_REGION_GIB]);
+    uint64_t *leaves = directory ? stack_table(directory[va / APP_REGION_BLOCK % 512]) : NULL;
+    return leaves && leaves[va / UMEM_PAGE % 512];
+}
+
+/* Map zeroed pages under [memory, memory + bytes) of the reserved interval; pages already mapped stay. */
+int os_scheduler_owner_commit(void *memory, uint64_t bytes)
+{
+    uint64_t va = (uintptr_t)memory & ~(UMEM_PAGE - 1);
+    const uint64_t end = ((uintptr_t)memory + bytes + UMEM_PAGE - 1) & ~(UMEM_PAGE - 1);
+    if (va < scheduler_memory_base || end > scheduler_memory_base + scheduler_memory_bytes) return UMEM_INVALID;
+    int status = UMEM_OK;
+    taskENTER_CRITICAL();
+    while (!status && va < end) {
+        if (alias_mapped(va)) { va += UMEM_PAGE; continue; }
+        uint64_t run = va + UMEM_PAGE;
+        while (run < end && !alias_mapped(run)) run += UMEM_PAGE;
+        struct umem_buf pages;
+        status = stack_pages(run - va, &pages);
+        if (!status) {
+            memset((void *)(uintptr_t)pages.base, 0, (size_t)pages.bytes);
+            status = alias_map(va, &pages, 1);
+            if (status) (void)umem_free(&ledger, &pages);
+        }
+        va = run;
+    }
+    taskEXIT_CRITICAL();
+    return status;
+}
 #endif
 /* The network task's large storage (drivers/net/aic8800_netdev.c): its buffers and socket rings, taken when the radio owner
  * starts the network or a socket first needs them, so an image that never starts the network takes none. */

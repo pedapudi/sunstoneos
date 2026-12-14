@@ -3,7 +3,8 @@
 #include <assert.h>
 
 enum { SLOTS = 4096, SHIFT = 12, WORDS = SLOTS / 64 };
-unsigned ss_owner_slots = SLOTS, ss_owner_slot_shift = SHIFT;
+_Atomic unsigned ss_owner_slots = SLOTS;
+unsigned ss_owner_slot_shift = SHIFT;
 static struct ss_owner owner;
 static struct ss_owner_wide_outbox outbox[SS_OWNER_SOURCES];
 static _Atomic uint64_t spill[SS_OWNER_PRIORITIES][WORDS];
