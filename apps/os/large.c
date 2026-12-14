@@ -459,12 +459,21 @@ int os_large_shared_release(uint64_t base)
     return status;
 }
 
-static void *system_stack_allocate(uint32_t words, struct umem_buf *storage)
+/* A freed stack's virtual interval (its guard page and its pages), kept for the next stack that fits. A stack takes
+ * the top of the first interval large enough, so the rest stays one interval with its own base. */
+struct stack_interval { struct stack_interval *next; uint64_t base, bytes; };
+static struct stack_interval *stack_intervals;
+
+/* Under the kernel's critical section. An interval this stack used up comes back in *spent for the caller to free
+ * after the section, since the heap may take pages. */
+static void *system_stack_allocate(uint32_t words, struct umem_buf *storage, struct stack_interval **spent)
 {
     const uint64_t bytes = ((uint64_t)words * sizeof(StackType_t) + UMEM_PAGE - 1) & ~(UMEM_PAGE - 1);
-    const uint64_t top = system_stack_top;
     const uint64_t lower = (application_stack_end + APP_REGION_GIB - 1) & ~(APP_REGION_GIB - 1);
-    if (!bytes || bytes + UMEM_PAGE > top - lower || stack_pages(bytes, storage))
+    struct stack_interval **link = &stack_intervals;
+    while (*link && (*link)->bytes < bytes + UMEM_PAGE) link = &(*link)->next;
+    const uint64_t top = *link ? (*link)->base + (*link)->bytes : system_stack_top;
+    if (!bytes || (!*link && bytes + UMEM_PAGE > top - lower) || stack_pages(bytes, storage))
         return NULL;
 
     const uint64_t base = top - bytes;
@@ -480,43 +489,91 @@ static void *system_stack_allocate(uint32_t words, struct umem_buf *storage)
         return NULL;
     }
 #endif
-    system_stack_top = base - UMEM_PAGE;
+    if (!*link) {
+        system_stack_top = base - UMEM_PAGE;
+    } else if (!((*link)->bytes -= bytes + UMEM_PAGE)) {
+        *spent = *link;
+        *link = (*link)->next;
+    }
     return (void *)(uintptr_t)base;
+}
+
+/* Under the kernel's critical section: unmap a stack, return its pages and keep its interval. The most recent stack
+ * gives its interval back to the bump pointer; any other goes on the list in `spare`, which is then used up. */
+static void system_stack_release(uint64_t base, const struct umem_buf *storage, struct stack_interval **spare)
+{
+    const uint64_t end = base + storage->bytes;
+    alias_unmap(base, end);
+    (void)umem_free(&ledger, storage);
+    if (system_stack_top == base - UMEM_PAGE) {
+        system_stack_top = end;
+    } else if (*spare) {
+        **spare = (struct stack_interval){stack_intervals, base - UMEM_PAGE, storage->bytes + UMEM_PAGE};
+        stack_intervals = *spare;
+        *spare = NULL;
+    }
 }
 
 void *os_guarded_task_stack(uint32_t words)
 {
     struct umem_buf storage;
+    struct stack_interval *spent = NULL;
     taskENTER_CRITICAL();
-    void *stack = ledger_prepare() ? system_stack_allocate(words, &storage) : NULL;
+    void *stack = ledger_prepare() ? system_stack_allocate(words, &storage, &spent) : NULL;
     taskEXIT_CRITICAL();
+    vPortFree(spent);
     return stack;
+}
+
+/* xTaskCreate's stack (configSTACK_ALLOCATION_FROM_SEPARATE_HEAP): guarded like every OS stack, so an overflow
+ * faults on the unmapped page below it. The stack's size is the caller's; nothing here bounds it. */
+void *pvPortMallocStack(size_t bytes)
+{
+    if (!bytes || bytes > UINT32_MAX * sizeof(StackType_t)) return NULL;
+    return os_guarded_task_stack((uint32_t)((bytes + sizeof(StackType_t) - 1) / sizeof(StackType_t)));
+}
+
+void vPortFreeStack(void *stack)
+{
+    if (!stack) return;
+    struct stack_interval *spare = pvPortMalloc(sizeof(*spare));
+    const uint64_t base = (uintptr_t)stack;
+    uint64_t *root = os_kernel_l1_mutable();
+    taskENTER_CRITICAL();
+    uint64_t *directory = stack_table(root[base / APP_REGION_GIB]);
+    uint64_t *leaves = directory ? stack_table(directory[base / APP_REGION_BLOCK % 512]) : NULL;
+    struct umem_buf storage;
+    const uint64_t leaf = leaves ? leaves[base / UMEM_PAGE % 512] : 0;
+    configASSERT(leaf && !umem_lookup(&ledger, leaf & APP_PTE_ADDR_MASK, &storage));
+    system_stack_release(base, &storage, &spare);
+    taskEXIT_CRITICAL();
+    vPortFree(spare);
 }
 
 TaskHandle_t os_guarded_task_create_runtime(TaskFunction_t entry, const char *name, uint32_t words,
     void *arg, UBaseType_t priority, StaticTask_t *tcb, UBaseType_t affinity, StackType_t **stack)
 {
     struct umem_buf storage;
+    struct stack_interval *spent = NULL;
     taskENTER_CRITICAL();
-    StackType_t *base = ledger_ready > 0 ? system_stack_allocate(words, &storage) : NULL;
+    StackType_t *base = ledger_ready > 0 ? system_stack_allocate(words, &storage, &spent) : NULL;
     taskEXIT_CRITICAL();
-    if (!base) return NULL;
+    if (!base) {
+        vPortFree(spent);
+        return NULL;
+    }
     *stack = base;
     TaskHandle_t task = os_task_create_static_affinity_set(NULL, entry, name, words, arg, priority, base, tcb, affinity);
     if (!task) {
-        /* The scheduler has retired an unadmitted TCB before returning. A
-         * later stack may already share the page tables, so release only
-         * empty tables and reuse the virtual interval when it is last. */
-        const uint64_t address = (uintptr_t)base;
-        const uint64_t end = address + storage.bytes;
+        /* The scheduler has retired an unadmitted TCB before returning. A later stack may already share the page
+         * tables, so the release frees only empty tables; an interval used up above is the spare for this one. */
+        if (!spent) spent = pvPortMalloc(sizeof(*spent));
         taskENTER_CRITICAL();
-        alias_unmap(address, end);
-        if (system_stack_top == address - UMEM_PAGE)
-            system_stack_top = end;
-        (void)umem_free(&ledger, &storage);
+        system_stack_release((uintptr_t)base, &storage, &spent);
         taskEXIT_CRITICAL();
         *stack = NULL;
     }
+    vPortFree(spent);
     return task;
 }
 
