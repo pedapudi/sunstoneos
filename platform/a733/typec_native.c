@@ -107,6 +107,7 @@ static void bus_leave(void *p)
  * bus (bits 0 and 16), whose bits are kept; APBS1, the parent, is never written. The PMIC rails stay as the PMIC's
  * other clients need them, and VBUS is the power task's to switch off (the revoke below). Only between stage 8 and
  * the stop's phase 7, which leaves the bits cleared itself. */
+static int bus_clear(struct a733_typec_native *n);
 static void block_off(struct a733_typec_native *n,unsigned held)
 {
     if(!n->opened||n->stop_phase>=8)return;
@@ -115,6 +116,16 @@ static void block_off(struct a733_typec_native *n,unsigned held)
     if(!held&&(SS_STACK_CALL(a733_platform_locks.now, n->config.locks->now)(n->config.locks->context,&t)!=1||
        a733_platform_lock_step(n->config.locks,A733_PLATFORM_REGISTER_LOCK,t+A733_FAULT_LOCK_US)!=1))return;
     uint32_t v=a733_mmio_read32_dsb_sy_both(BGR);
+    /* A fault can land inside a transfer to the FUSB302. Reset in the middle of a byte, the controller leaves the device
+     * driving SDA, and a later reset of the board keeps it so: entry 1797262662786320820-62e0b2ac found SDA held low
+     * through the next boot's bus clear. So, while the block is open and the provider task still has time (now() ends at
+     * the stop's and the shared deadline), the controller is disabled and the bus cleared and ended with a STOP before the
+     * gate and reset. Past those deadlines no device access is admitted: the next preparation's bus clear covers it. */
+    if((v&0x20002)==0x20002&&current(n)&&now(n,&t)&&
+       ((a733_mmio_read32_dsb_sy_both(BASE+0x10)&255u)!=0xf8||(a733_mmio_read32_dsb_sy_both(BASE+0x20)&0x30)!=0x30)){
+        ++n->fault_clears;a733_mmio_write32_dsb_sy_both(BASE+0xc,0);(void)bus_clear(n);
+        v=a733_mmio_read32_dsb_sy_both(BGR);
+    }
     a733_mmio_write32_dsb_sy_both(BGR,v&~UINT32_C(2));a733_mmio_write32_dsb_sy_both(BGR,v&~UINT32_C(0x20002));
     n->block=A733_FAULT_BLOCK_OFF;
     if(!held)a733_platform_lock_leave(n->config.locks,A733_PLATFORM_REGISTER_LOCK);
@@ -178,14 +189,24 @@ static int bus_clear(struct a733_typec_native *n)
 {
     /* LCR: bit 0 SDA output enable, 1 SDA level, 2 SCL output enable, 3 SCL level, 4 and 5 the SDA and SCL states. */
     ++n->bus_clears;
+    unsigned pulses=0,scl_low=0,sda_high=0;
     if(!line(n,0xf))return 0;
-    for(unsigned i=0;i<9&&!(a733_mmio_read32_dsb_sy_both(BASE+0x20)&0x10);++i)if(!line(n,0x7)||!line(n,0xf))return 0;
+    for(;pulses<9&&!(a733_mmio_read32_dsb_sy_both(BASE+0x20)&0x10);++pulses){
+        if(!line(n,0x7))return 0;
+        /* Whether the forced low reached the SCL line (it did not if SCL is held high elsewhere or the pin is not on
+         * S_TWI1), and whether SDA was ever seen high while SCL was low. */
+        const uint32_t low=a733_mmio_read32_dsb_sy_both(BASE+0x20);
+        scl_low|=!(low&0x20);sda_high|=!!(low&0x10);
+        if(!line(n,0xf))return 0;
+    }
     /* STOP: SDA low while SCL is low, SCL high, then SDA high; then release both lines to the controller. */
-    if(!line(n,0x7)||!line(n,0x5)||!line(n,0xd)||!line(n,0xf)||!line(n,0)||!before(n))return 0;
-    /* Still busy: the report gives the line control word with the found one in bits 15:8. */
+    if(!line(n,0x7)||!line(n,0x5)||!line(n,0xd)||!line(n,0xf)||!line(n,0)||!current(n)||!now(n,&(uint64_t){0}))return 0;
+    /* Still busy: the report gives the line control word in bits 7:0, the found one in bits 15:8, the pulses given in
+     * bits 19:16, SCL seen low under a forced low in bit 20 and SDA seen high between pulses in bit 21. */
     const uint32_t after=a733_mmio_read32_dsb_sy_both(BASE+0x20);
     if((after&0x3f)==0x30)return 1;
-    if(!n->check_address){n->check_address=(uint32_t)(BASE+0x20);n->check_value=(after&255u)|(n->lcr_found&255u)<<8;}
+    if(!n->check_address){n->check_address=(uint32_t)(BASE+0x20);
+        n->check_value=(after&255u)|(n->lcr_found&255u)<<8|pulses<<16|scl_low<<20|sda_high<<21;}
     return 0;
 }
 static int snapshot(struct a733_typec_native *n,unsigned i)
