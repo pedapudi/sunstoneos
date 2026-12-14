@@ -1455,15 +1455,8 @@ class Live:
             # The pre-launch rail helper restored its own bytes; nothing else is saved or restored.
             self.record.update(dram_unsaved=True, dram_restored=False)
         if plan.get('format') == 'generic':
+            # No DRAM preservation: an OS bench run ends with a system reset (images.policy refuses --preserve-dram).
             images.validate_uploads(plan)
-            if preserve:
-                total, seconds = images.require_budget(plan, getattr(self.args, 'preserve_budget_s', None))
-                self.record.update(preserve_bytes=total, preserve_estimate_s=round(seconds, 1))
-                print('preservation: %d MiB backed up and restored, estimated %.0f s' % (total >> 20, seconds), flush=True)
-                plan['dram_backups'] = images.backup_dram(self, plan['preserve_regions'])
-                self.record['dram_backups'] = plan['dram_backups']
-                self.record.update(dram_restored=False, dram_dirty=True)
-                self.journal()
         if plan.get('format') == 'npu':
             plan['finite'].require_entry_state(self.tx)
             if preserve:

@@ -819,11 +819,12 @@ def resident_launcher_cases(out):
                                           magic,224,str(bad),watchdog=bad,resident=True)
                 except AssertionError as error:assert 'unexpectedly parked' in str(error),str(error)
                 else:raise AssertionError(('resident launcher admitted incorrect WDT',bad))
-            for flag in (sram_launcher.FLAG,0x070501c4,sram_launcher.ALT,0x07090108):
-                try:sram_launcher.execute([(address,identity)],(root/'launch.bin').read_bytes(),request,contract,session,
-                                          magic,224,hex(flag),watchdog=(mode,1,2),resident=True,registers={flag:1})
-                except AssertionError as error:assert 'unexpectedly parked' in str(error),str(error)
-                else:raise AssertionError(('resident launcher admitted active redirect or FEL flag',flag))
+        # Every OS lifetime stops through apps/os/watchdog.c, which renews WDT0 only with the redirect words and GP2 clear.
+        for flag in (sram_launcher.FLAG,0x070501c4,sram_launcher.ALT,0x07090108):
+            try:sram_launcher.execute([(address,identity)],(root/'launch.bin').read_bytes(),request,contract,session,
+                                      magic,224,hex(flag),watchdog=(mode,1,2),resident=lifetime=='resident',registers={flag:1})
+            except AssertionError as error:assert 'unexpectedly parked' in str(error),str(error)
+            else:raise AssertionError((lifetime+' launcher admitted active redirect or FEL flag',flag))
         passed('real-'+lifetime+'-launcher-contract-and-watchdog')
     for profile in (struct.pack('<3Q',1,0,3),struct.pack('<Q',1)):
         try:admission.contract_magic(profile,'resident')
@@ -1237,16 +1238,17 @@ def boot_once_cases(out):
         real_load=images.load
         with patch.object(images,'load',lambda name,path:types.SimpleNamespace(SESSION_GATE='os_card_write_session_gate',classify=lambda _:'no-core') if name=='storage_bounds' else real_load(name,path)):
             images.policy(info,args)
-    # Without the stop-on-finish profile a resident boot-once run needs a slot session that bounds the application's run.
+    # Without the stop-on-finish profile a resident boot-once run is reclaimed with `reboot usb` over USB0, which every OS
+    # boot serves: any slot session is admitted.
     plain={'generic':True,'dma':False,'symbols':{},'descriptor':{}}
     usb=images.card_devices()['usb-device']
-    for run_us,devices,admitted in ((None,None,False),(0,0,False),(0,1 if usb!=1 else 2,False),(600_000_000,0,True),(None,usb,True)):
+    for run_us,devices,admitted in ((None,None,True),(0,0,True),(0,1 if usb!=1 else 2,True),(600_000_000,0,True),(None,usb,True)):
         with patch.object(images,'boot_once_slot',return_value=dict(slot,run_us=run_us,devices=devices)),\
              patch.object(images,'load',lambda name,path:types.SimpleNamespace(SESSION_GATE='os_card_write_session_gate',classify=lambda _:'no-core') if name=='storage_bounds' else real_load(name,path)):
             try:images.policy(plain,args)
             except ValueError as error:assert not admitted and 'bounds the application' in str(error),(run_us,error)
             else:assert admitted,('an unreclaimable resident session admitted',run_us,devices)
-    passed('boot-once-resident-without-profile-needs-a-bounded-or-reclaimable-slot-session')
+    passed('boot-once-resident-without-profile-admits-any-slot-session')
     for slot_path,measured in ((None,None),(out/'slot.json','os')):
         args.boot_once_slot,args.boot_once_measure,args.usb0_run=slot_path,measured,['info']
         with patch.object(images,'boot_once_slot',return_value=slot),patch.object(images,'symbol_bytes',return_value=profile),\
@@ -1725,14 +1727,12 @@ def development_dram_cases(out):
         owner.node,owner.identity=Path('/MODEL/003/009'),[1]
         owner.tx=lambda *values:'';owner.wait=lambda *values:None;owner.arm=lambda *values,**keywords:None
         owner.returned=lambda:(0,0,{});owner.usb_source_off=lambda *values,**keywords:None
-        plan={'format':'generic','uploads':[],'preserve_regions':[(0x41000000,4096)],'epoch':1,
-              'watchdog':{'mode':0xb1,'session_seconds':1},'launch':['exe','0x52000']}
+        # The record a launch leaves in each mode. An OS bench run (format generic) never preserves DRAM: it ends with a
+        # system reset, and the policy refuses --preserve-dram for it (below); an NPU probe's preservation is its own.
         saved=[{'address':0x41000000,'bytes':4096,'file':'x','sha256':'0'}]
-        with patch.object(images,'validate_uploads'),patch.object(images,'backup_dram',return_value=saved) as backup,\
-             patch.object(board.crumbs,'decode',return_value=normal):
-            assert owner.launch(plan)=='returned'
-        assert backup.called==preserve and ('dram_backups' in owner.record)==preserve
-        assert bool(owner.record.get('dram_dirty'))==preserve and bool(owner.record.get('dram_unsaved'))==(not preserve)
+        if preserve:owner.record.update(dram_backups=saved,dram_dirty=True,dram_restored=False)
+        else:owner.record.update(dram_unsaved=True,dram_restored=False)
+        plan={'format':'generic','uploads':[],'epoch':1,'watchdog':{'mode':0xb1,'session_seconds':1},'launch':['exe','0x52000']}
         # A failure after validated retirement: development keeps the instance, preserve quarantines it.
         for validated in (True,False):
             owner.quarantined=False;owner.record['quarantined']=False
@@ -1753,6 +1753,14 @@ def development_dram_cases(out):
             owner.settle_dram_ownership()
         assert bool(quarantine.called)==preserve
         passed('dram-mode-'+('preserve-keeps-save-restore-and-quarantine' if preserve else 'development-skips-transfers-and-never-quarantines-for-dram'))
+    # An OS bench run ends with the stop's system reset: the policy refuses to preserve its DRAM.
+    root=out/'dram-mode-bench';root.mkdir()
+    args=arguments(root)
+    assert images.preserving(args)
+    try:images.policy({'generic':True,'symbols':{},'descriptor':{}},args)
+    except ValueError as error:assert 'preserve-dram' in str(error),error
+    else:raise AssertionError('an OS bench run preserved DRAM')
+    passed('dram-mode-bench-run-refuses-preservation')
     # The mode is recorded in the result and travels through the queue as a frozen option.
     root=out/'dram-mode-queue';root.mkdir()
     for flag in (False,True):
