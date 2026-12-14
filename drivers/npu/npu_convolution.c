@@ -137,7 +137,7 @@ static int stream_intact(const struct npu_convolution *c,unsigned k)
  * preparation: the private model copy, descriptors, coefficients or shader,
  * and both command streams. The bootstrap publication (OPEN) and CLOSE check
  * them; a job publication checks only the selection. A change between them is
- * found at CLOSE, which then refuses and retains the session. Startup,
+ * found at CLOSE, which then refuses and retains every resource. Startup,
  * activation and stop hash nothing. */
 static int unchanged(struct npu_convolution *c,int job)
 {

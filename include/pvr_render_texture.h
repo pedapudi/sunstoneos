@@ -62,7 +62,7 @@ struct pvr_render_texture_request {
     uint32_t state;
 };
 int pvr_render_texture_layout(uint32_t,uint32_t,struct pvr_render_texture_layout *);
-int pvr_render_texture_layout_session(uint32_t width,uint32_t height,uint32_t profile,uint32_t sample_stride,
+int pvr_render_texture_layout_sampled(uint32_t width,uint32_t height,uint32_t profile,uint32_t sample_stride,
     uint32_t sample_height,struct pvr_render_texture_layout *);
 int pvr_render_texture_layout_profile(uint32_t,uint32_t,uint32_t,struct pvr_render_texture_layout *);
 int pvr_render_texture_state_valid(uint32_t profile,uint32_t state);
