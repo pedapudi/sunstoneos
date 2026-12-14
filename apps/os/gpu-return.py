@@ -44,7 +44,7 @@ def decode_proof(raw, epoch, generation, require, allow_untouched=False, allow_f
         voltage, abandoned = uv >> 32, uv & 0xffffffff
         require(allow_failure and (magic, size, actual, gen, flags, voltage) ==
                 (MAGIC, BYTES, epoch, generation, 63, 960000) and abandoned <= jobs < 0xffffffff,
-                'GPU failure retirement is incomplete or not admitted by this session.')
+                'GPU failure retirement is incomplete or not admitted by this run.')
         return {'jobs': jobs, 'gpu_off': True, 'worker_parked': True,
                 'pmic_sample_retired': True, 'dcdc4_uv': voltage,
                 'failure_return': True, 'abandoned_outputs': abandoned}
@@ -65,13 +65,13 @@ def decode_proof(raw, epoch, generation, require, allow_untouched=False, allow_f
         require(allow_untouched and (magic, size, actual, gen) == (MAGIC, BYTES, epoch, generation) and
                 1 <= stage <= 4 and flags == (0 if stage == 1 else 63) and
                 (stage != 1 or jobs == 0) and jobs < 0xffffffff,
-                'GPU bisect retirement is incomplete or belongs to another session.')
+                'GPU bisect retirement is incomplete or belongs to another run.')
         return {'jobs': jobs, 'gpu_bisect': {'stage': BISECT_STAGES[stage], 'limit': limit},
                 'gpu_off': flags == 63, 'gpu_never_powered': stage == 1,
                 'worker_parked': flags == 63}
     require((magic, version, size, actual, gen, flags, uv) ==
             (MAGIC, 1, BYTES, epoch, generation, 63, 960000) and 0 <= jobs < 0xffffffff,
-            'GPU retirement is incomplete or belongs to another session.')
+            'GPU retirement is incomplete or belongs to another run.')
     return {'jobs': jobs, 'gpu_off': True, 'worker_parked': True,
             'pmic_sample_retired': True, 'dcdc4_uv': uv}
 

@@ -49,7 +49,7 @@ def fixture(out, flags=1, host=True, weak=False, generic=False, pool=None, class
         text += f'.type {name},%function\n{name}: ret\n.size {name},.-{name}\n'
     text += '.section .rodata,"a"\n.global sunstone_probe_marker\n.type sunstone_probe_marker,%object\n'
     text += 'sunstone_probe_marker:\n.quad ' + ','.join(str(v) for v in
-        (probe.MAGIC, 1, 112, 0xb1, 20, probe.SESSION, 128, probe.RECEIPT, 128,
+        (probe.MAGIC, 1, 112, 0xb1, 20, probe.LAUNCH, 128, probe.RECEIPT, 128,
          'sunstone_probe_payload' if bss_payload else 0x42000100, 4096 if bss_payload else 256,
          pool[0] if pool_input else 0, 16 if pool_input else 0, flags)) + '\n.size sunstone_probe_marker,112\n'
     if bss_payload:
@@ -153,7 +153,7 @@ def admission(out):
                 try:
                     probe.receipt(altered, plan)
                 except ValueError as error:
-                    reason = ('Probe receipt is incomplete or belongs to another session.' if index == 3 else
+                    reason = ('Probe receipt is incomplete or belongs to another launch.' if index == 3 else
                               'Probe receipt lacks complete cleanup/retirement.')
                     assert reason in str(error), str(error)
                 else:

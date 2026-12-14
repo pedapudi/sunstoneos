@@ -100,7 +100,7 @@ def decode_result(raw, epoch, generation):
     magic, version, capacity, actual, actual_generation, status, used = RESULT.unpack_from(raw)
     require((magic, version, capacity, actual, actual_generation, status) ==
             (RESULT_MAGIC, RESULT_VERSION, len(raw), epoch, generation, RESULT_FINISHED),
-            'Application result is incomplete or belongs to another session.')
+            'Application result is incomplete or belongs to another run.')
     require(used <= len(raw) - RESULT.size, 'Application result payload exceeds capacity.')
     return raw[RESULT.size:RESULT.size + used]
 
@@ -108,7 +108,7 @@ def decode_result(raw, epoch, generation):
 def published_location(raw, epoch, generation, result_bytes=None):
     """(address, bytes) of the published record that the fixed record names (status PUBLISHED), or None when the fixed
     record holds a failure. The record lies below 4 GiB, where the runner's FEL reads reach; with result_bytes (the
-    session's) its size must be that capacity plus the header."""
+    run's) its size must be that capacity plus the header."""
     raw = bytes(raw)
     require(len(raw) == RESULT_FIXED_BYTES, 'The fixed result record is %d bytes.' % RESULT_FIXED_BYTES)
     magic, version, capacity, actual, actual_generation, status, used = RESULT.unpack_from(raw)
@@ -116,7 +116,7 @@ def published_location(raw, epoch, generation, result_bytes=None):
         return None
     require((magic, version, capacity, actual, actual_generation, status, used) ==
             (RESULT_MAGIC, RESULT_VERSION, len(raw), epoch, generation, RESULT_PUBLISHED, 16),
-            'The fixed result record publishes no record of this session.')
+            'The fixed result record publishes no record of this run.')
     address, size = struct.unpack_from('<2Q', raw, RESULT.size)
     require(RESULT.size <= size and 0x40000000 <= address and address + size <= 1 << 32 and
             (result_bytes is None or size == RESULT.size + result_bytes),
@@ -127,13 +127,13 @@ def published_location(raw, epoch, generation, result_bytes=None):
 def decode_failure(raw, epoch, generation):
     """The record of a failure return: the fixed record with status FAILED and an ss_failure payload.
 
-    The generation is zero when the failure preceded the sealed session.
+    The generation is zero for a failure recorded before the image read its generation from the contract.
     Returns the decoded fields and the payload bytes."""
     raw = bytes(raw)
     require(len(raw) >= RESULT.size, 'Truncated failure result.')
     magic, version, capacity, actual, actual_generation, status, used = RESULT.unpack_from(raw)
     require((magic, version, capacity, actual, status) == (RESULT_MAGIC, RESULT_VERSION, len(raw), epoch, RESULT_FAILED) and
-            actual_generation in (generation, 0), 'Failure result is absent or belongs to another session.')
+            actual_generation in (generation, 0), 'Failure result is absent or belongs to another run.')
     require(used == FAILURE.size and used <= len(raw) - RESULT.size, 'Failure record has the wrong length.')
     payload = raw[RESULT.size:RESULT.size + used]
     magic, version = struct.unpack_from('<QI', payload)

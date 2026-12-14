@@ -43,7 +43,7 @@ def header(raw, epoch, generation):
     require(len(raw) >= head_bytes, 'Short thermal header.')
     if h['version'] == 2:
         h['scheduled_first_us'] = struct.unpack_from('<Q', raw, LEGACY_HEADER_BYTES)[0]
-    require((h['epoch'], h['generation']) == (epoch, generation), 'Thermal session differs.')
+    require((h['epoch'], h['generation']) == (epoch, generation), 'Thermal report belongs to another run.')
     require(h['rows'] <= MAX_ROWS and h['bytes'] == head_bytes + h['rows'] * ROW_BYTES,
             'Thermal extent differs.')
     require(h['overflow'] in (0, 1) and h['recognition_ok'] in (0, 1) and h['recognition_generation'] and

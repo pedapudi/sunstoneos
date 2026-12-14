@@ -7,12 +7,14 @@ import struct
 from elftools.elf.elffile import ELFFile
 
 MAGIC=0x3145424f52505353
-SESSION_MAGIC=0x3153455342505353
+# The launch record the runner writes at LAUNCH, which the probe admits before it runs (platform/a733/probe.c). The
+# magic's value is the ABI's (SUNSTONE_PROBE_SESSION_MAGIC in include/sunstone_probe.h), which probe images encode.
+LAUNCH_MAGIC=0x3153455342505353
 RESULT_MAGIC=0x3153455242505353
 COMPLETE=0x454e4f4442505353
-SESSION=0x42004000
+LAUNCH=0x42004000
 RECEIPT=0x42000080
-FIELDS=('magic','version','bytes','watchdog_mode','seconds','session_address','session_bytes',
+FIELDS=('magic','version','bytes','watchdog_mode','seconds','launch_address','launch_bytes',
         'result_address','result_bytes','payload_address','payload_bytes','input_address','input_bytes','flags')
 RETURNABLE=1
 STORAGE_READ_ONLY=4
@@ -64,8 +66,8 @@ def inspect(image, usb_pool=None):
         problems=load_scan().scan(data)
         require(not problems,'Read-only storage probe fails the card write-path scan: '+'; '.join(problems))
     require(m['watchdog_mode']==0xb1 and 1<=m['seconds']<=600 and
-            (m['session_address'],m['session_bytes'],m['result_address'],m['result_bytes'])==
-            (SESSION,128,RECEIPT,128),'Probe watchdog or session/receipt geometry differs.')
+            (m['launch_address'],m['launch_bytes'],m['result_address'],m['result_bytes'])==
+            (LAUNCH,128,RECEIPT,128),'Probe watchdog or launch/receipt geometry differs.')
     arena = usb_pool(elf) if usb_pool else None
     uploads=[]
     for p in elf.iter_segments():
@@ -124,8 +126,8 @@ def prepare(image,info,inputs,out):
     out.mkdir(parents=True,exist_ok=False)
     epoch,generation,lease=[secrets.randbits(62)|1 for _ in range(3)]
     digest=hashlib.sha256(Path(image).read_bytes()).digest()
-    raw=struct.pack('<9Q',SESSION_MAGIC,1,128,epoch,generation,lease,m['seconds'],len(value),fnv(value))+digest+bytes(24)
-    (out/'session.bin').write_bytes(raw)
+    raw=struct.pack('<9Q',LAUNCH_MAGIC,1,128,epoch,generation,lease,m['seconds'],len(value),fnv(value))+digest+bytes(24)
+    (out/'launch.bin').write_bytes(raw)
     uploads=[]
     for i,p in enumerate(info['uploads']):
         if p['data']:
@@ -133,8 +135,8 @@ def prepare(image,info,inputs,out):
     if value:
         path=out/'input.bin';path.write_bytes(value);uploads.append((m['input_address'],path))
     zero=[] if info.get('payload_zeroed_by_image') else [('payload-zero',m['payload_address'],bytes(m['payload_bytes']))]
-    for name,address,data in zero+[('receipt-zero',RECEIPT,bytes(128)),('mailbox-zero',SESSION+128,bytes(24)),
-                                   ('session',SESSION,raw)]:
+    for name,address,data in zero+[('receipt-zero',RECEIPT,bytes(128)),('mailbox-zero',LAUNCH+128,bytes(24)),
+                                   ('launch',LAUNCH,raw)]:
         path=out/(name+'.bin');path.write_bytes(data);uploads.append((address,path))
     return {'epoch':epoch,'generation':generation,'lease':lease,'format':'native-probe','marker':m,
             'watchdog':info['watchdog'],'launch':['reset64','0x41000000'],'uploads':uploads}
@@ -144,7 +146,7 @@ def receipt(raw,plan):
     require(len(raw)==128,'Truncated probe receipt.')
     r=dict(zip(RESULT_FIELDS,struct.unpack('<16Q',raw)))
     require((r['magic'],r['version'],r['bytes'],r['epoch'],r['generation'],r['lease'],r['complete'])==
-            (RESULT_MAGIC,1,128,plan['epoch'],plan['generation'],plan['lease'],COMPLETE),'Probe receipt is incomplete or belongs to another session.')
+            (RESULT_MAGIC,1,128,plan['epoch'],plan['generation'],plan['lease'],COMPLETE),'Probe receipt is incomplete or belongs to another launch.')
     require(r['cleanup']==7 and r['retired']==0xfe and not r['failure_site'] and r['watchdog_mode']==0,
             'Probe receipt lacks complete cleanup/retirement.')
     require(r['payload_bytes']<=plan['marker']['payload_bytes'] and r['start_ticks']<=r['end_ticks'] and

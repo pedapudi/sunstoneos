@@ -527,7 +527,7 @@ def decode_stage2(words):
 
 
 def decode(words, epoch, elf=None):
-    """Summarize the seven words; a tag of another session yields no stages.
+    """Summarize the seven words; a tag of another run (another epoch) yields no stages.
     elf, the image ELF, symbolizes a board failure's caller."""
     defines, stages = header()
     def stage(word):
@@ -541,7 +541,7 @@ def decode(words, epoch, elf=None):
         result['summary'] = result['stage2']['summary']
         return result
     if not result['session']:
-        result['summary'] = ('no breadcrumb of this session: the image stopped before its EL3 entry '
+        result['summary'] = ('no breadcrumb of this run: the image stopped before its EL3 entry '
                              'or did not write RTC words')
         return result
     last, time, fault = words['last'], words['time'], words['fault']
@@ -639,7 +639,7 @@ def decode(words, epoch, elf=None):
     if 'result' in result:
         parts.append('result %s (%d bytes)' % (result['result']['first_word'], result['result']['payload_bytes']))
     if result.get('last', {}).get('admission_refusal'):
-        parts.append('EL3 admission refused the session: ' + result['last']['admission_refusal']['meaning'])
+        parts.append('EL3 admission refused the image: ' + result['last']['admission_refusal']['meaning'])
     if result.get('last', {}).get('clock_return'):
         r = result['last']['clock_return']
         parts.append('CPU clock return ' + r['step'] + ', owner %s, cluster %d, driver state %d' %
