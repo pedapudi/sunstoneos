@@ -425,6 +425,12 @@ static void stopped_wait(void)
 }
 static int caller(void)
 {return live()&&npu.client&&xTaskGetSchedulerState()==taskSCHEDULER_RUNNING&&xTaskGetCurrentTaskHandle()==npu.client;}
+/* A waiter for NPU work gives up this long before the service's end (npu.end, a stop's deadline or a transition), so
+ * its failure, which names the blocked worker's stage and marks, is recorded before the owner's own refusal at the end.
+ * A service without an end (a session has none) leaves the wait unbounded. One second, the margin the application's
+ * retirement wait kept before the supervisor's refusal. */
+#define NPU_WAITER_MARGIN_US 1000000u
+static uint64_t waiter_limit(uint64_t end){return end>NPU_WAITER_MARGIN_US?end-NPU_WAITER_MARGIN_US:0;}
 /* A stalled or mismatched reply retains the outstanding runtime ticket;
  * wrappers never retry a submission or free its windows. */
 static int call(enum npu_service_operation op,unsigned model,uint64_t timeout)
@@ -436,9 +442,10 @@ static int call(enum npu_service_operation op,unsigned model,uint64_t timeout)
     BOARD_PROGRESS(OS_SERVICE_NPU);
     uint64_t end=wait_limit(),submit_until=0;
     if(op==NPU_SERVICE_SUBMIT){
-                /* An MMU exception may need the vendor cancel handshake followed by
+        end=waiter_limit(end);
+        /* An MMU exception may need the vendor cancel handshake followed by
          * the same bootstrap timeout used for OPEN. Leave that time before
-         * the session or thermal work deadline. */
+         * the service's end. */
         const uint64_t recovery=RT.service.runtime->open_timeout_us+A733_NPU_RECOVERY_CANCEL_US;
         if(end<=now||end-now<=recovery)return 0;
         submit_until=end-recovery;
@@ -614,7 +621,7 @@ int os_npu_queue_load_wait(void)
 {
     uint64_t now;
     if(progress(&now)!=1)return 0;
-    const uint64_t cutoff=wait_limit();
+    const uint64_t cutoff=waiter_limit(wait_limit());
     return now<cutoff&&wait_until(cutoff,1,0)==1&&clock_now(&now)&&now<cutoff;
 }
 void os_npu_queue_end(void){complete();}
