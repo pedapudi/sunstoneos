@@ -359,15 +359,25 @@ def main():
     struct.pack_into('<I', extended, 156, 3601)
     card.cold_profile(bytes(extended), base.image, linked)
     passed('extended-cold-session-lifetime')
-    # The wired host channel (usb-device) joins a card profile; another device class does not.
-    devices_at = card.host.PREFIX_BYTES + 24
-    for devices, admitted in ((card.host.abi.DEVICES['usb-device'], True),
-                              (card.host.abi.DEVICES['usb-device'] | card.host.abi.DEVICES['usb-storage'], False)):
+    # A card session grants any device the image's decode accepts, as a FEL session does: here the wired host channel and the
+    # GPU, alone and together. USB storage without the USB host workload (0) is refused by the decode, and so is a session
+    # without SID binding. (A host workload also needs the usb-host profile's board facts, which this control template
+    # does not carry.)
+    devices_at, flags_at = card.host.PREFIX_BYTES + 24, card.host.PREFIX_BYTES + 28
+    D = card.host.abi.DEVICES
+    for name, devices, workload, admitted in (('usb-device', D['usb-device'], 2, True), ('gpu', D['gpu'], 2, True),
+                                              ('gpu-and-usb-device', D['gpu'] | D['usb-device'], 2, True),
+                                              ('usb-storage-without-host', D['usb-storage'], 2, False)):
         changed = bytearray(original);struct.pack_into('<I', changed, devices_at, devices)
+        struct.pack_into('<I', changed, 400, workload)
         try:card.cold_profile(bytes(changed), base.image, linked)
-        except ValueError as error:assert not admitted, ('usb-device refused', error)
-        else:assert admitted, ('a device class beside usb-device admitted', devices)
-    passed('cold-profile-admits-usb-device-only')
+        except ValueError as error:assert not admitted, (name, 'refused', error)
+        else:assert admitted, (name, 'admitted')
+    changed = bytearray(original);struct.pack_into('<I', changed, flags_at, struct.unpack_from('<I', original, flags_at)[0] & ~card.host.BIND_SID)
+    try:card.cold_profile(bytes(changed), base.image, linked)
+    except ValueError:pass
+    else:raise AssertionError('card session without SID binding admitted')
+    passed('cold-profile-admits-decoded-devices')
     # Refusals run before the model applies any plan.
     refusal(base,args.output,'model-without-explicit-flag',{'model_fixture':False})
     refusal(base,args.output,'bad-link-report',report_edit=lambda d:d.update(build_id='0'*64))

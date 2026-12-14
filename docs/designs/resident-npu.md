@@ -66,8 +66,8 @@ the OS takes it from the unified memory ledger when it admits the application
 inputs on a card entry as on a FEL entry. The session's pool request stays
 `0:0`; `card.py` refuses an explicit request below the load limit.
 
-`card.py cold_profile` admits the NPU record beside the thermal, CPU grant,
-input and run records. It refuses the NPU with the Wi-Fi station (the
+`card.py cold_profile` admits the NPU record beside every other record the
+session decode accepts. It refuses the NPU with the Wi-Fi station (the
 `NPU|STATION` row of [grants.c](../../apps/os/grants.c)), an NPU owner,
 command admission or supervisor that is zero or aliases another provider, an
 NPU clock client equal to the board's, and a missing digest among the five

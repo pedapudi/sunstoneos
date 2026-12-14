@@ -158,8 +158,11 @@ write. The monitor package and boot0 are separately protected storage ranges, an
 the bundle does not make their installation atomic with a slot header. A physical
 installation retains recovery for interruption of those writes and establishes
 monitor and session compatibility before treating the new slot as a fallback.
-The initial producer profile grants no devices and accepts only thermal, input
-and optional CPU-grant extents. Optional DRAM restore keeps its own temperature and memory qualification
+The producer profile (`apps/os/card.py cold_profile`) grants any device and
+carries any record that the image's session decode accepts, as a FEL session
+does, with SID binding. It adds what a cold entry gets from the runner on a FEL
+entry: the radio owner's profile in the slot's radio asset, and owner tokens
+(thermal, CPU, NPU, audio) distinct from every other provider's. Optional DRAM restore keeps its own temperature and memory qualification
 requirements; the default bundle uses the pinned full-training boot0.
 
 ## Validation

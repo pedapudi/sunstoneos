@@ -134,29 +134,25 @@ def cold_profile(raw, image, linked, radio_asset=None):
     require(struct.unpack_from('<3Q', raw) == (0x4153373342535332, 2, host.PREFIX_BYTES) and
             struct.unpack_from('<Q', raw, 40)[0] and raw[48:80].hex() == linked['build_id'],
             'Cold board prefix differs from the linked image.')
-    # usb-device is the wired host channel (include/sunstone_session.h SS_HOST_CONSOLE_OP); it may join either profile.
-    usb = host.abi.DEVICES['usb-device']
-    station = False
-    if decoded['devices'] & ~usb in (host.abi.DEVICES['radio'], host.abi.DEVICES['bluetooth']):
+    # A card session grants any device and carries any record that the image's session decode accepts, as a FEL session
+    # does: the decode (template_check) already ties the workload to the device bits and refuses a storage-free session
+    # without SID binding. The card binds the session to its board by the SID in every case (policy_check). The checks
+    # below add what a cold entry needs that a FEL entry gets from the runner: the radio's profile in the slot, and the
+    # owner tokens of each record distinct from every other provider's.
+    require(decoded['flags'] & host.BIND_SID, 'A card session requires SID binding.')
+    radio_owner = host.abi.DEVICES['radio'] | host.abi.DEVICES['bluetooth']
+    station = bool(decoded['devices'] & host.abi.DEVICES['radio'])
+    if decoded['devices'] & radio_owner:
         # The radio owner (radio_cold): stage 2 loads its profile and firmware from the slot (radio_asset). With the radio
         # device it runs the Wi-Fi station; with the bluetooth device alone it serves the Bluetooth controller with the
-        # station off. The resident lifetime refuses a CPU clock grant beside the radio owner either way (apps/os/grants.c).
-        station = decoded['devices'] & ~usb == host.abi.DEVICES['radio']
+        # station off. The resident lifetime refuses a CPU clock grant beside the radio owner (apps/os/grants.c).
         scan = module('cold_radio', 'tools/radio_scan_prepare.py')
         address, size = struct.unpack_from('<2Q', raw, scan.SESSION['radio_profile_address'])
         digest = raw[scan.SESSION['radio_profile_digest']:scan.SESSION['radio_profile_digest'] + 32]
-        require(decoded['flags'] == host.BIND_SID and struct.unpack_from('<I', raw, 400)[0] == 3 and
-                host.CPU_GRANT not in decoded['extents'],
-                'A radio card profile requires workload 3, SID binding and no CPU clock grant.')
+        require(host.CPU_GRANT not in decoded['extents'], 'A radio card profile requires no CPU clock grant.')
         require(radio_asset is not None and address == scan.PROFILE_ADDRESS and 0 < size <= len(radio_asset) and
                 hashlib.sha256(radio_asset[:size]).digest() == digest,
                 'The radio card profile names a radio profile that its radio asset does not hold.')
-    else:
-        require(not decoded['devices'] & ~usb and decoded['flags'] == host.BIND_SID and
-                struct.unpack_from('<I', raw, 400)[0] == 2,
-                'Card profile requires workload 2, SID binding and no device grant other than usb-device.')
-    require(set(decoded['extents']) <= {host.THERMAL, host.CPU_GRANT, host.NPU, host.INPUTS, host.RUN_FACT},
-            'Card profile supports only thermal, CPU, NPU, input and run records.')
     require(raw[80:112] == raw[280:312], 'Qualification and recovery identities differ.')
     # Pure service terms of apps/os/admission.c; physical authority remains external.
     thermal = decoded['extents'][host.THERMAL]
@@ -199,6 +195,17 @@ def cold_profile(raw, image, linked, radio_asset=None):
         require(all(any(npu[offset:offset + 32]) for offset in NPU_EVIDENCE.values()), 'Cold NPU evidence is missing.')
         require(pool == (0, 0) or (pool[1] and pool[0] >= SLOT_LOAD_LIMIT),
                 'Cold NPU pool request reaches the slot extents.')
+    audio = decoded['extents'].get(host.AUDIO)
+    if audio is not None:
+        # The I2S owner adopts the board lease as on a FEL entry (audio_cold, tools/session.py); its owner token must not
+        # alias another provider's.
+        layout = module('cold_session_layout', 'tools/session.py')
+        owner, = struct.unpack_from('<Q', audio, layout.offset('audio', 'owner'))
+        others = {thermal_owner, *owners}
+        for kind in (host.CPU_GRANT, host.NPU):
+            if kind in decoded['extents']:
+                others.add(struct.unpack_from('<Q', decoded['extents'][kind], 24)[0])
+        require(owner and owner not in others, 'Cold audio owner aliases another provider.')
     return decoded
 
 
