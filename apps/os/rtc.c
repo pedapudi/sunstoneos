@@ -310,6 +310,20 @@ void os_rtc_task(void *unused)
         SS_STACK_BIND(a733_rtc_ops.write, ops_write)
     };
     if(!a733_rtc_quiet_alarm(&scratch,&ops,NULL,lease_now()+20000,&found))fail(8);
+    /* The calendar runs on the 32.768 kHz crystal from OS start, when the crystal is healthy (do_open selects it; an
+     * unhealthy one leaves the RC): the card gate's boot-loop window (include/a733_card_fel_gate.h) counts in RTC
+     * seconds, and the RC's are about 1.19 s (docs/status/buses-rtc.md), so on the RC 10 minutes would be about 12 to
+     * 14. The RTC domain keeps the selection across watchdog resets, so after the first boot of a power epoch the open
+     * finds the crystal already selected. The device closes again at once and an application opens it as before. */
+    if(atomic_load(&rtc.dev.phase)==OS_DEVICE_CLOSED&&do_open()==1){
+        if(a733_clock_release(&providers.shared.clocks,&rtc.clock,lease_now()+50000)!=A733_CLOCK_OK)fail(9);
+        else{
+            (void)os_device_close_begin(&rtc.dev);
+            rtc.clock=(struct a733_clock_token){0};
+            memset(&rtc.rtc,0,sizeof(rtc.rtc));
+            atomic_store(&rtc.dev.phase,OS_DEVICE_CLOSED);
+        }
+    }
     for(;;){
         uint64_t next=now_us()+10000000;
         serve();
