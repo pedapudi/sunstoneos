@@ -126,8 +126,6 @@ The MBUS source helper ORs `0x40302` into the shared word. Those bits represent
 critical VE decoder, ISP, CSI and VE gates. Cold startup at EL1 requires them
 already set so its write preserves those unrelated clocks. The read-only
 adoption and retirement of a Secure handoff check the DMA0 leaf gate (bit 0).
-The [returning I2S profile](designs/os-i2s-return.md) establishes that gate at
-Secure EL3 and restores it after retirement.
 
 CPU and MCU route registers are `0x04601034` and `0x04601038`. Startup compares
 their low 16 bits with expected values, preserves upper bits, and permits only

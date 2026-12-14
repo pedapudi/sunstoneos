@@ -107,7 +107,7 @@ The returning lifetime refuses the grant until USB0 shutdown is qualified.
 - **Status: implemented.** Every OS image links `audio.c`, the DMA service and the I2S and audio-lease drivers.
 - **Grant:** the session grants the service when `devices` has `SS_DEVICE_AUDIO_I2S` and the audio record validates. When it is not granted, `os_audio_pins`, the DMA0 open and the interrupt enable do nothing.
 - **Memory.** For an I2S0 session, the ledger reserves the application's PCM extent before building its page tables and maps it for EL0. The audio owner keeps the original extent, geometry and DMA state in EL1 memory. Applications post format and capture sequence requests and read the completed PCM. Recorded input takes its own ledger extent when the application opens it.
-- **Refusals.** Admission refuses the grant with the NPU, in an image with the USB camera decoder, in a supervised GPU image and with resident CPU grants. Returning capture requires the dedicated image that establishes and restores Secure DMA0 authority. [Returning OS capture](os-i2s-return.md)
+- **Refusals.** Admission refuses the grant with the NPU, in an image with the USB camera decoder, in a supervised GPU image and with resident CPU grants.
 
 ### Wi-Fi station (formerly `SUNSTONE_A733_OS_RADIO`)
 

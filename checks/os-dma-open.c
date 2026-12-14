@@ -1,6 +1,5 @@
 /* A register model for the EL3 step that opens the OS's DMA0 (apps/os/dma-open.c). The DMA registers take their reset
- * values while the controller is in reset and may be read only while it is open, as the fixture model
- * (checks/os-audio-return.c) requires. The security word's value after reset is a parameter: the manual's two readings
+ * values while the controller is in reset and may be read only while it is open. The security word's value after reset is a parameter: the manual's two readings
  * (13.1.7.1: 0xffff; 13.1.4.4: 0). No hardware is accessed. */
 #include <assert.h>
 #include <stdint.h>
@@ -145,17 +144,6 @@ int main(int argc,char **argv)
         lifetime=A733_LIFETIME_RETURN;
         assert(open_dma()==0);dma[(0x100+0x40)/4]=1;
         assert(os_dma_open_restore(limit)==1&&(bus&0x10001)==0x10001);
-    }else if(!strcmp(test,"fixture-return")){
-        /* The returning I2S fixture's lifetime: its own EL3 owns DMA0 (apps/os/audio-return.c); no MMIO here. */
-        lifetime=A733_LIFETIME_RETURN;devices=SS_DEVICE_AUDIO_I2S;
-#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
-        assert(open_dma()==0&&os_dma_open_restore(limit)==0&&writes==0&&bus==0);
-#else
-        abort();
-#endif
-    }else if(!strcmp(test,"fixture-resident")){
-        /* The fixture image in a resident session: the OS owns DMA0 there too. */
-        assert(open_dma()==0);opened();
     }else abort();
     return 0;
 }
