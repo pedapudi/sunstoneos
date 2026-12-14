@@ -129,11 +129,11 @@ static int call(uint32_t op, uint32_t bank, struct a733_nsi_counter_call *c)
 }
 static void gpu_on(void)
 {
-    CHECK(a733_gpu_platform_begin(&gpu, session_deadline) && step(a733_gpu_platform_poll, &gpu) == 1 && top5_on());
+    CHECK(a733_gpu_platform_begin(&gpu, gpu_deadline) && step(a733_gpu_platform_poll, &gpu) == 1 && top5_on());
 }
 static void gpu_off(void)
 {
-    CHECK(a733_gpu_platform_off_begin(&gpu, session_deadline) && step(off_poll, &gpu) == 1 && !(d.ppu[5][2] & 15));
+    CHECK(a733_gpu_platform_off_begin(&gpu, gpu_deadline) && step(off_poll, &gpu) == 1 && !(d.ppu[5][2] & 15));
     CHECK(n.off_command);
 }
 
