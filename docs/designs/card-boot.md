@@ -105,7 +105,8 @@ The gate reads GP2 and the marker and decides before boot0 runs:
 | --- | --- |
 | GP2 holds the vendor request `0x5aa5a55a` | Clear it, disarm WDT0, branch to ROM `0x20` (FEL) |
 | GP2 holds the boot-once value | Cold path once: record, disarm WDT0, arm `0xb1`, enter boot0 |
-| GP2 holds the running value `0x5e7e0c02` | Cold path: record (a plain cold record whose mode bits show the expiry), disarm WDT0, arm `0xb1`, enter boot0 |
+| GP2 holds the running value `0x5e7e0c02`, and the two earlier such resets were not both within 10 minutes | Cold path: record this reset's time in TAG, record (a plain cold record whose mode bits show the expiry), disarm WDT0, arm `0xb1`, enter boot0 |
+| GP2 holds the running value, and the older of the two earlier such resets was less than 10 minutes ago | Warm path ([boot-loop bound](#the-boot-loop-bound)): mark TAG held, store a warm record, branch to ROM `0x20` |
 | Marker low half zero (VDD_RTC was lost) | Cold path: set the marker, disarm WDT0, arm `0xb1`, enter boot0 |
 | Marker set, no request or boot-once value | Warm path: store a warm record in GP2, disarm WDT0, branch to ROM `0x20` |
 
@@ -140,6 +141,55 @@ of the failed rows is inferred from the code that was installed, not
 observed. If stage 2 ran as written, it made the arming that was live when
 the reset was due; a hang in the ROM or boot0 before stage 2 would leave the
 gate's arming live instead.
+
+## The boot-loop bound
+
+A serving OS that hangs keeps the running value in GP2, so every WDT0 reset
+boots the card again, and the OS joins the host's USB again each time. On
+2026-12-13 an image on port 3-1 did that every 103 s, and loops like it
+wedged the host's port twice (`device descriptor read/64, error -110` until
+the controller was rebound). A timeout cannot bound this, because an image
+with no finish time is meant to run until it is told to stop. The gate bounds
+the rate instead.
+
+When a reset finds the running value, the gate reads the RTC calendar
+(`DAY` 0x10, `HMS` 0x14, which run from power-up and survive resets).
+It compares the time with the times of the previous two such resets, which it
+keeps in the crumb TAG word `0x07090100`. If the older of the two is less than
+10 minutes old, this is the third boot in the window: the gate marks TAG held
+and takes the warm path to FEL. The production policy word disarms WDT0, so the
+board stays in FEL until the host acts. Otherwise it records this reset's time
+in place of the older one and takes the cold path.
+
+- Three boots in ten minutes follows the owner's mimus guard
+  ([`tools/usb_guard.py`](../../tools/usb_guard.py)): 12 re-enumerations per
+  board per 10 minutes, and a card boot costs 2 to 3 (the OS's USB0, then FEL
+  or the next boot). A board that hangs once an hour recovers by itself; a
+  loop stops after its third boot.
+- Only hangs of a serving OS count. `reboot` writes the boot-once value,
+  `reboot usb` the FEL request, and a power-up finds the marker zero; none of
+  them reaches the count.
+- TAG is the one RTC general-purpose word that nothing writes during an OS's
+  life after its EL3 start. Stage 2 replaces it with its own tag while it runs
+  and puts the times back, read back, just before it enters the OS; it returns
+  to FEL (status 7, detail 6) if they do not read back. The OS's EL3 start keeps
+  a TAG with the times in a resident boot. A returning image's EL3 start tags
+  its session as before, which clears the times.
+- Layout ([`include/a733_card_fel_gate.h`](../../include/a733_card_fel_gate.h),
+  `A733_CARD_LOOP_*`): magic `0xb0` in bits 31:24 (bit 24 set once held), the
+  older time in 23:12, the newer in 11:0. Each time is the calendar in 4 s
+  units modulo 4096, never 0, so the window wraps after 4.55 h. An hourly hang
+  is therefore never miscounted. A calendar read that straddles midnight comes
+  out a day late, and that reset counts as outside the window.
+  `tools/a733-crumbs.py` decodes it as `card_loop`.
+- If the calendar did not run, every interval would read as zero, and the third
+  hang reset of a power epoch would enter FEL. That still protects the host.
+
+[`checks/card-fel-recovery.py`](../../checks/card-fel-recovery.py) runs the gate
+under Unicorn through loops 103, 250 and 310 s apart, midnight and the wrap,
+foreign TAG values, and the entries that must not count. A test build with
+`-DSUNSTONE_TEST_HANG_AFTER_RUNNING_S=N` hangs its supervisor N seconds after it
+writes the running value; it is the board proof's deliberately hanging image.
 
 ## Rejected escapes
 

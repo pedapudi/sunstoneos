@@ -117,6 +117,17 @@ GATE_FLAGS = {'cold': 0x8000, 'warm': 0x4000, 'unmarked': 0x2000, 'once': 0x1000
 BOOT_ONCE = 0xb0070c02
 # GP2 value a serving resident OS with no end holds; a WDT0 reset that finds it takes the cold path (the same header).
 RUNNING = 0x5e7e0c02
+# The card gate's boot-loop times in TAG (the same header, A733_CARD_LOOP_*): magic 0xb0 in 31:24, bit 24 once the gate
+# held the board in FEL, then the older and newer hang-reset times (RTC calendar, 4 s units modulo 4096, 0 for none).
+LOOP_MAGIC, LOOP_HELD, LOOP_UNIT_S = 0xb0, 0x01000000, 4
+
+
+def card_loop(tag):
+    """The boot-loop times a TAG word holds, or None when it holds none."""
+    if tag >> 25 != LOOP_MAGIC >> 1:
+        return None
+    return {'held': bool(tag & LOOP_HELD), 'older_units': tag >> 12 & 0xfff, 'newer_units': tag & 0xfff,
+            'unit_seconds': LOOP_UNIT_S}
 
 
 # Read at every first contact, in the same transaction as RESET_WORDS and before any write: all eight RTC
@@ -536,6 +547,8 @@ def decode(words, epoch, elf=None):
     result = {'words': {k: hex(v) for k, v in words.items()}}
     tag = words['tag']
     result['session'] = (tag >> 16 == defines['TAG_MAGIC'] and (tag & 0xffff) == (epoch & 0xffff))
+    if card_loop(tag) is not None:
+        result['card_loop'] = card_loop(tag)
     if tag == STAGE2_TAG:
         result['stage2'] = decode_stage2(words)
         result['summary'] = result['stage2']['summary']

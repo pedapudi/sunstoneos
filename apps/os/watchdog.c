@@ -101,6 +101,20 @@ int os_watchdog_reload(void *supervisor)
 int os_watchdog_policy(void *supervisor,int running)
 {
     const uint32_t word=running?A733_CARD_FEL_RUNNING:0;
+#ifdef SUNSTONE_TEST_HANG_AFTER_RUNNING_S
+    /* Test builds only (the compile definition; no normal build has it): the supervisor hangs this many seconds after it
+     * wrote the running value, so WDT0 resets a serving OS. Proves the card gate's boot-loop bound
+     * (include/a733_card_fel_gate.h, A733_CARD_LOOP_*) on a board. */
+    static uint64_t running_since;
+    if(word==policy&&word){
+        uint64_t at;
+        if(a733_counter_clock_now(&providers.shared.counter,&at)==1){
+            if(!running_since)running_since=at;
+            else if(at-running_since>=UINT64_C(1000000)*(SUNSTONE_TEST_HANG_AFTER_RUNNING_S))
+                for(;;)__asm__ volatile("wfe");
+        }
+    }
+#endif
     if(word==policy)return 1;
     uint64_t now;
     if(!a733_maintenance_hw_task(supervisor)||!mappings()||
