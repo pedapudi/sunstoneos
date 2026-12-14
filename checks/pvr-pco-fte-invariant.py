@@ -84,7 +84,7 @@ CHECK_INPUTS = [
     'sdk/mesa/pco-general-groups.patch',
     'sdk/mesa/pco-fp16.patch',
     'sdk/mesa/pco-loop-coalesce.patch',
-    'apps/gpu-program/compile.py',
+    'tools/gpu-program-compile.py',
     'docs/designs/gpu-pco-coissue.md',
     'shaders/gpu_layout_gemm_f32.cl',
     'shaders/gpu_layout_gemm_i32_exact.cl',
@@ -455,7 +455,7 @@ def main():
         name = src_path.stem
         prog_out = out / 'programs' / name
         cmd = [
-            str(venv / 'bin/python3'), '-B', str(ROOT / 'apps/gpu-program/compile.py'),
+            str(venv / 'bin/python3'), '-B', str(ROOT / 'tools/gpu-program-compile.py'),
             'compile', '--profile', str(profile),
             '--mesa', str(mesa_src), '--build', str(mesa_bld),
             '--ninja', str(venv / 'bin/ninja'),

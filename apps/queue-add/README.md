@@ -33,7 +33,7 @@ program hashes, resource metadata and source license. Mesa runs on the host;
 the generated instructions run on the GPU. The source and descriptor are
 available under the MIT license.
 
-Reproduce the descriptor with `apps/gpu-program/compile.py compile --profile 3
+Reproduce the descriptor with `tools/gpu-program-compile.py compile --profile 3
 --queue-program --inline-arguments`, supplying `--source apps/queue-add/vector_add.cl`, the pinned
 Mesa source and build directories, the Ninja executable and an output directory.
 The output's `program.h` must match this application's descriptor.
