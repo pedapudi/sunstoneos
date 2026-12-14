@@ -39,6 +39,7 @@ then returns its clock and pin leases.
 | DI301 deinterlacer | [sunstone_deinterlace.h](../include/sunstone_deinterlace.h) | [apps/os/deinterlace.c](../apps/os/deinterlace.c) | `checks/deinterlace-service.py` | `apps/deinterlace-check` |
 | PCIe root port and the device behind it | [sunstone_pcie.h](../include/sunstone_pcie.h) | [apps/os/pcie.c](../apps/os/pcie.c) | `checks/pcie-service.py` | `apps/pcie-check` |
 | NVMe drive behind the PCIe port | [sunstone_nvme.h](../include/sunstone_nvme.h) | [apps/os/nvme.c](../apps/os/nvme.c), on the owner of [apps/os/pcie.c](../apps/os/pcie.c) | `checks/pcie-service.py` | `apps/pcie-check` |
+| CSI camera (OV5640 on a camera connector) | [sunstone_csi_camera.h](../include/sunstone_csi_camera.h), with [sunstone_camera.h](../include/sunstone_camera.h) | [apps/os/camera.c](../apps/os/camera.c), with [drivers/camera/ov5640.c](../drivers/camera/ov5640.c) | `checks/camera-service.py` | `apps/camera-capture` |
 
 ### GPADC0
 
@@ -232,3 +233,58 @@ A namespace whose format carries metadata is refused.
 
 `apps/pcie-check` reads the first eight blocks of namespace 1 and reports their FNV-1a digest. It never writes to
 the drive.
+
+### CSI camera
+
+The board has two MIPI CSI-2 camera connectors. Connector 0 uses CSI port 0 and its sensor bus is TWI11. Connector 1
+uses port 1 and TWI9. Both are wired for an OV5640 module with two data lanes, a 24 MHz sensor clock and a power-down
+(PWDN) line; neither connector has a sensor reset line (`drivers/board/orangepi_zero3w.c`).
+
+`ss_csi_camera_open` returns the shared camera contract of `include/sunstone_camera.h`, so an application drives a
+CSI camera with the same operations as a USB camera: enumerate, start, next, release and stop. One connector is open
+at a time.
+
+The frame path runs from the sensor through the port's PHY, packet port and parser, the ISP in bypass and the VIPP0
+scaler at unity to capture DMA0. Frames reach memory as NV16: a luminance plane and an interleaved Cb/Cr plane, each
+width × height bytes with a stride of width. The sensor sends YUV 4:2:2, so ISP0 processing is not on this path. Raw
+Bayer capture through ISP0 is a separate step that the service does not offer yet.
+
+An open does the following:
+
+1. It checks, without writing, that the VI power domain (PCK600 domain 0) is on, that PLL_VIDEO0 runs at the board's
+   324 MHz on its 4X output, and that the VI bus gates are open.
+2. It takes the clock lease: VI and the connector's I2C controller exclusive, PLL_VIDEO0 shared.
+3. It gates the module clocks and asserts the CSI and VIDEO_IN resets, whatever state boot left.
+4. It leases the pins: the ten CSI lane pins, the sensor clock pin, PWDN as an output driven to power-down, and the
+   I2C pair.
+5. It releases the resets and runs the CSI and ISP clocks from PLL_VIDEO0 4X, undivided (324 MHz, the board device
+   tree's rate).
+6. It sets up and calibrates the shared analog PHY ([camera-platform.md](camera-platform.md)).
+7. It brings up the I2C controller with its interrupt, then starts the 24 MHz sensor clock.
+
+A start does the following:
+
+1. It takes four frame slots and a parameter page from the allocator, as memory the application can read, and maps
+   them for the camera's IOMMU master.
+2. It powers the sensor up, checks its identity and configures it for the mode through the OV5640 driver.
+3. It programs VIPP0 and DMA0, enables the DMA interrupt, then programs the receiver and enables its packet port last.
+4. It turns the sensor's stream on.
+
+From then on the DMA interrupt runs the frame ring, and nothing polls. Each frame start latches the slot address
+programmed before it, and the handler programs a free slot for the following frame. At frame done the slot is ready
+for the application. When the application holds every other slot, the DMA rewrites the slot it has and that frame is
+counted as dropped; a held frame is never overwritten.
+
+A stop disables the DMA, VIPP0 and the receiver while the sensor still streams, so that VIPP0's capture-off reaches a
+frame boundary. It then stops the sensor, asserts PWDN, confirms the DMA is idle, and detaches the IOMMU master before
+the memory returns to the allocator.
+
+The receiver's settle count is derived from the D-PHY specification rather than measured. The PHY ignores the data
+lanes for a settle window that the specification bounds at 85 ns + 6 UI to 145 ns + 10 UI; the vendor driver counts that
+window in CSI top-clock cycles. The service takes the middle of the window, 115 ns + 8 UI, at the mode's link rate:
+43 cycles for 640 × 480. The deskew codes are the vendor source's defaults, 2 on port 0 and 7 on port 1. Both need a
+board run to confirm them.
+
+The service writes no rail, power domain or PLL. If PLL_VIDEO0 is not running at 324 MHz, or the VI domain is off, the
+open fails and `ss_csi_camera_info` names the check. The connector's 3.3 V supply (`VCC_3V3_CSI`) has no regulator in
+the board device tree, and the service neither checks nor switches it.

@@ -227,6 +227,7 @@ list(APPEND os_added apps/os/usb-memory.c)
 # whose owner runs the application's calls (apps/os/device-owner.c).
 list(APPEND os_added apps/os/device-owner.c apps/os/adc.c)
 list(APPEND os_added apps/os/spi.c drivers/spi/a733_spi.c)
+list(APPEND os_added apps/os/camera.c drivers/camera/ov5640.c)
 list(APPEND os_added apps/os/ce-app.c)
 list(APPEND os_added apps/os/deinterlace.c)
 list(APPEND os_added apps/os/pcie.c apps/os/nvme.c drivers/pci/a733_pcie_phy_table.c)

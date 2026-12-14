@@ -1,0 +1,33 @@
+#!/usr/bin/env python3
+"""Check the CSI camera service (apps/os/camera.c) with the OV5640 driver against a model of the camera path."""
+import argparse
+from pathlib import Path
+import shutil
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+GATE_RUNS = [['--output', '{output}']]
+CHECK_INPUTS = ['apps/os/camera.c', 'apps/os/device-owner.h', 'include/sunstone_csi_camera.h', 'include/sunstone_camera.h',
+                'drivers/camera/ov5640.c', 'drivers/camera/ov5640_tables.h', 'include/ov5640.h',
+                'include/a733_camera_common.h', 'drivers/board/orangepi_zero3w.c']
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output', type=Path, required=True)
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=False)
+    compiler = shutil.which('clang-21') or shutil.which('clang')
+    exe = args.output.resolve() / 'camera-service'
+    subprocess.run([compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-g',
+                    '-Iinclude', '-Ichecks/usb-diagnostic-protocol/include', 'checks/camera-service.c',
+                    'drivers/camera/ov5640.c', 'drivers/board/orangepi_zero3w.c', '-o', str(exe)],
+                   cwd=ROOT, check=True)
+    done = subprocess.run([str(exe)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    (args.output / 'check.log').write_text(done.stdout)
+    print(done.stdout, end='')
+    done.check_returncode()
+
+
+if __name__ == '__main__':
+    main()

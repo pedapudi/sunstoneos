@@ -68,6 +68,10 @@ CORE0 = {
                            'its route, as every device owner of apps/os/device-owner.h is'),
     'os_pcie_irq': ('os_pcie_start', 'the handler reads the live flag and the INTx mask the owner sets before it, and alone '
                     'acknowledges the SII status; the owner was placed with its route'),
+    'os_camera_irq': ('os_camera_start', 'the owner takes and releases frame slots inside its critical section, which '
+                      'excludes the handler only on the same core'),
+    'os_camera_i2c_irq': ('os_camera_start', 'the sensor bus engine is the owner\'s between transfers, and the handler '
+                          'reaches it only while a transfer the owner started is live'),
     'os_hio_irq': ('os_hio_start', 'the owner\'s pin-manager calls and the handler share only atomics and the status register, which the handler alone acknowledges'),
     'os_usb0_irq': (None, 'the owner rearms only after its handler returned on the same core; apps/os/main.patch pins it there'),
     'os_typec_irq': (None, 'the Type-C provider rearms only after its handler returned on the same core; apps/os/main.patch pins it '
