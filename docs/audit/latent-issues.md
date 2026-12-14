@@ -761,13 +761,13 @@ set.
 verify read its own deadline that starts after the write completes. That
 needs matching changes to the deadline-equality checks in
 `a733_mmc_platform_update_io` and to the write chunk size in
-[tools/storage-update.py](../../tools/storage-update.py). If the per-request
+`tools/storage-update.py` (retired 2026-12-13). If the per-request
 bound must grow instead, change `A733_MAINTENANCE_OPERATION_US`, the watchdog
 reserve and window checks, and the 1,500 ms host USB timeout together. Record
 the per-sector busy budget in [docs/storage-update.md](../storage-update.md).
 
 **Verification.** In
-[checks/a733-storage-update.py](../../checks/a733-storage-update.py), model a
+`checks/a733-storage-update.py` (deleted with it), model a
 card that holds the programming state for 500 ms per sector; assert that a
 WRITE plus verify completes and that exceeding the documented bound still
 faults.

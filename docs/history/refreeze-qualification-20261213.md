@@ -1,5 +1,7 @@
 # Qualifying the refrozen native image on port 3-3
 
+This runbook was moved from docs/board-runbooks/ to the history on 2026-12-13, when the standalone board images, the returning kernel diagnostics they drove and the supervised capture tools were deleted; the runner refuses those images. It is kept as the record of the procedure. Links to deleted files are plain text.
+
 Status: prepared offline; nothing here has run. The returning diagnostics
 until now ran the native image frozen on 2026-10-18 (`762237cd…`). The
 bundles below run the image built from `bringup` at `d502f8ea`
@@ -31,7 +33,7 @@ cold DDR start.
   refusal names the inherited word that differs.
 - **Deadline return** (rows 4–6). The runner saves the record and the owned
   memory, restores nothing, quarantines the instance and keeps the claim.
-  Decode the record as in [rank 8 bisection](rank-8-workload-bisect.md) and
+  Decode the record as in [rank 8 bisection](rank-8-workload-bisect-20261213.md) and
   remove every power source; do not continue in this lifetime. For reason 1
   the runner's message says whether the deadline interrupt found CPU0 in
   `identity_park` (a completion barrier that timed out) or elsewhere, from
@@ -41,7 +43,7 @@ cold DDR start.
 
 ## Names
 
-Set the variables of [the README](README.md#names-used-in-every-runbook)
+Set the variables of [the README](board-runbooks-ranks-6-to-9-20261213.md#names-used-in-every-runbook)
 with `PORT=3-3`, then:
 
 ```sh

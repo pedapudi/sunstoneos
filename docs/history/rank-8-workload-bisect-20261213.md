@@ -1,5 +1,7 @@
 # Rank 8 bisection: the returning workload with a CPU0 return deadline
 
+This runbook was moved from docs/board-runbooks/ to the history on 2026-12-13, when the standalone board images, the returning kernel diagnostics they drove and the supervised capture tools were deleted; the runner refuses those images. It is kept as the record of the procedure. Links to deleted files are plain text.
+
 Status: in one port 3-3 lifetime on 2026-10-25
 (`board-session-20261025-1/port-3-3/`), profile 1 completed four times and
 then returned through the deadline unit with reason 3. The record locates
@@ -86,7 +88,7 @@ and WFE candidates as well as with the load.
 
 ## Names
 
-Set the variables of [the README](README.md#names-used-in-every-runbook)
+Set the variables of [the README](board-runbooks-ranks-6-to-9-20261213.md#names-used-in-every-runbook)
 with `PORT=3-3`, then:
 
 ```sh

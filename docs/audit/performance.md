@@ -1170,7 +1170,7 @@ step.
 **Files:** [platform/a733-storage-maintenance/session.c](../../platform/a733-storage-maintenance/session.c),
 [include/a733_storage_update.h](../../include/a733_storage_update.h),
 [drivers/storage/a733_storage_update.c](../../drivers/storage/a733_storage_update.c),
-[tools/storage-update.py](../../tools/storage-update.py).
+`tools/storage-update.py` (retired 2026-12-13).
 
 **Current behavior.** The maintenance image is the only one allowed to write.
 Its session decoder never sets an SD bus profile, so it runs 1-bit 400 kHz. The

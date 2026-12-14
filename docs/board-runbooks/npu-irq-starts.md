@@ -45,7 +45,7 @@ interrupt images and the interrupt host in place of the polled ones.
 
 | Step | Records | Action | Pass |
 | ---: | --- | --- | --- |
-| 0 | — | The user removes and restores the board's power; open a new session directory | The A733 ROM answers on a new FEL instance |
+| 0 | — | The user removes and restores the board's power; open a new evidence directory | The A733 ROM answers on a new FEL instance |
 | 1 | `is-ddr` | Cold DDR start | 12,288 MiB, stage 5 |
 | 2 | `is-read-0`, `is-irq97-1`, `is-cache-off-1`, `is-survey-1`, `is-dcdc2-1`, `is-cache-off-2`, `is-survey-2` | Cold state read, IRQ97 capture, cache-off and survey, DCDC2 snapshot, cache-off and survey | Cold predictions match; IRQ97 disabled, inactive and not pending; DCDC2 at 800 mV |
 | 3 | `is-npu-1` | Root finalization of package 1, then start 1 with the interrupt host | Exit 0; outputs match; timing as predicted |

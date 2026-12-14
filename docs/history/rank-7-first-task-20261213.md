@@ -1,5 +1,7 @@
 # Rank 7: all-core first-task diagnostic
 
+This runbook was moved from docs/board-runbooks/ to the history on 2026-12-13, when the standalone board images, the returning kernel diagnostics they drove and the supervised capture tools were deleted; the runner refuses those images. It is kept as the record of the procedure. Links to deleted files are plain text.
+
 Status: **ready** after the coordinator reviews `root-review-draft.json`, including the earlier-checker point below.
 Bundle: `~/.cache/sunstoneos/evidence/board-bundles-20261023/rank-7-first-task/`.
 
@@ -67,7 +69,7 @@ in `common/cpu-refreeze.sh`, with its log in `common/cpu-refreeze.log`.
 
 ## Commands
 
-Set the variables in [the README](README.md#names-used-in-every-runbook).
+Set the variables in [the README](board-runbooks-ranks-6-to-9-20261213.md#names-used-in-every-runbook).
 The board is on the instance that rank 6 returned.
 
 1. Turn the instruction cache off and survey:

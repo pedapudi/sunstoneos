@@ -1,5 +1,7 @@
 # Why the all-core first-task diagnostic does not return
 
+This runbook was moved from docs/board-runbooks/ to the history on 2026-12-13, when the standalone board images, the returning kernel diagnostics they drove and the supervised capture tools were deleted; the runner refuses those images. It is kept as the record of the procedure. Links to deleted files are plain text.
+
 Status: the cause is not established, but the order that returns is. The
 first-task diagnostic has returned twice, each time after the all-eight-core
 pre-scheduler had returned earlier in the same powered lifetime: on 2026-10-18

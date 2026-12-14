@@ -375,7 +375,7 @@ watchdog renewal continues while services progress and stops when one stalls.
   sector range. It denies writes by default, backs up the range first and
   re-authorizes every write command. It reads each write back and binds the
   backup hash to the grant.
-- [storage-update.py](../../tools/storage-update.py) provides backup, prepare and
+- `tools/storage-update.py` (retired 2026-12-13) provides backup, prepare and
   restore flows.
 - Physical FEL recovery through the BOOT and GND pads is documented in the
   [board wiring record](../board-wiring.md).
