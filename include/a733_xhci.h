@@ -182,7 +182,6 @@ struct a733_xhci {
     unsigned root_u1,root_u2,usb2_companion_port,companion_root;
     unsigned slot_type,publication,notifying,port_power_control;
     unsigned irq_mode,irq_service,irq_events,irq_asserted;
-    unsigned irq_streaming; /* The moderation interval written is the isochronous stream's (IMOD_STREAM). */
     uint64_t reset_deadline,stop_deadline,halt_deadline;
     unsigned stop_phase; /* Private return state; the startup phase remains provenance. */
 #if SUNSTONE_USB_HOST_GENERIC
@@ -304,6 +303,8 @@ int a733_xhci_dma_release(struct a733_xhci *,unsigned address,unsigned endpoint,
 int a733_xhci_isoch_acquire(struct a733_xhci *,unsigned address,unsigned endpoint,
     const uint8_t **data,unsigned *bytes,uint64_t *token);
 int a733_xhci_isoch_release(struct a733_xhci *,unsigned address,unsigned endpoint,uint64_t token);
+/* Requeue the TDs the class has taken, in the pass that took them: -1 on failure, 1 when TDs were queued. */
+int a733_xhci_isoch_top_up(struct a733_xhci *);
 int a733_xhci_setup(struct a733_xhci *,unsigned address,const uint8_t[8],uint64_t deadline);
 int a733_xhci_transfer(struct a733_xhci *,unsigned address,unsigned endpoint,
     uint8_t *,unsigned bytes,uint64_t deadline);

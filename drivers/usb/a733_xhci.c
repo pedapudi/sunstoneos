@@ -73,13 +73,19 @@ enum { P_CAP,P_EXT,P_HALTED,P_RESET,P_RESET_WAIT,P_MEMORY,P_DCBAA,P_COMMAND,
 enum { S_NONE,S_DRAIN,S_RESET_WAIT,S_CHECK_HALTED,S_DISABLE_IRQ,S_HALT,S_HALT_WAIT,S_DONE };
 /* 40 us at 250 ns per unit, the Linux xhci-plat interval. */
 #define IMOD_INTERVAL 160u
-/* 1 ms while an isochronous ring is open. Its completions come one per service interval (125 us at bInterval 1), so at
- * 40 us every completion is its own interrupt and owner pass, and a pass costs about 80 us of core 0 on this board
- * whatever it consumes: a 1920x1080 MJPEG stream held the service core for most of each second and starved the PMIC
- * owner past its 1 s supervision window (entries 1797271342483293493-2be26cc0, 1797271401636214428-f4ceccce). At 1 ms
- * a pass takes about 8 completions. The ring covers depth x interval (31.75 ms at 254 x 125 us), far longer; other
- * transfers during a stream wait at most 1 ms for their interrupt. */
-#define IMOD_STREAM 4000u
+/* An isochronous TD completes every service interval whether or not the camera sent data (at 1920x1080 MJPEG, 8000 a
+ * second, 83% of them empty). Each still writes its event, which carries its length and status, but only one TD in
+ * ISOCH_BATCH_FRACTION of the ring interrupts: the others set BEI (Block Event Interrupt, Isoch TRB bit 9, xHCI 1.2
+ * section 6.4.1.3), as pinned Linux xhci_queue_isoc_tx does for every TD of an URB but its last. The batch follows the
+ * ring, not a frame rate: the ring's depth is sized from the negotiated frame and payload (camera_depth_fits in
+ * a733_xhci_tinyusb.c) and covers depth service intervals, so an eighth of it is an eighth of that cover at any
+ * interval. When a batch's interrupt comes, seven eighths of the cover are still queued, which is the margin the owner
+ * has to take the batch and refill before the controller runs dry: 27.8 ms at 254 x 125 us, against owner passes of
+ * a few hundred microseconds. A frame's last payload waits at most one batch for its interrupt (3.9 ms there, as
+ * Linux's 32-packet UVC URBs at 125 us). Every completion as its own interrupt, or IMOD alone at 1 ms, held core 0 for
+ * most of each second (entries 1797271342483293493-2be26cc0, 1797288933461058735-5c205c85). */
+#define ISOCH_BATCH_FRACTION 8u
+#define BEI BIT(9)
 #define HALT_US 16000u /* xHCI 1.2 section 5.4.1 Run/Stop maximum halt latency. */
 #define STATUS_FAULT (BIT(2)|BIT(11)|BIT(12)) /* HSE, CNR, HCE. */
 enum { C_ENABLE=9,C_DISABLE=10,C_ADDRESS=11,C_CONFIGURE=12,C_EVALUATE=13,C_RESET_ENDPOINT=14,C_STOP=15,C_SET_DEQUEUE=16 };
@@ -640,15 +646,24 @@ static int isoch_refill(struct a733_xhci *x,struct a733_xhci_device *d,struct a7
 {
     struct a733_xhci_isoch *s=&x->isoch;
     if(e->pending!=6)e->deadline=x->last_now+ISOCH_US;
+    const unsigned batch=s->depth/ISOCH_BATCH_FRACTION?s->depth/ISOCH_BATCH_FRACTION:1;
     while(s->count<s->depth){
         unsigned i=(s->head+s->count)%s->depth;
         unsigned buffer=SUNSTONE_USB_HOST_GENERIC?0:i;
         while(buffer<A733_XHCI_ISOCH_BUFFERS&&s->held[buffer])++buffer;
         if(buffer==A733_XHCI_ISOCH_BUFFERS)break;
         s->td[i].buffer=buffer;s->held[buffer]=DMA_ISO_QUEUED;
+        /* BEI except on the last TD of each batch of ring slots. A refill that leaves the ring short (no free buffer)
+         * lets its last TD interrupt as well, as the slot that ends its batch may stay empty; one that fills the ring
+         * queues every batch end. Buffers are taken lowest first, so the next free one is above this. */
+        unsigned bei=0;
+        if(SUNSTONE_USB_HOST_GENERIC&&(i+1)%batch){
+            unsigned next=buffer+1;while(next<A733_XHCI_ISOCH_BUFFERS&&s->held[next])++next;
+            if(s->count+1==s->depth||next<A733_XHCI_ISOCH_BUFFERS)bei=BEI;
+        }
         s->owner[buffer]=(unsigned)(d-x->devices)*A733_XHCI_ENDPOINTS+(unsigned)(e-d->endpoints)+1;
         if(!ring(x,e->ring,e->ring_pa,e->ring_trbs,&e->index,&e->cycle,(SUNSTONE_USB_HOST_GENERIC?x->extent.physical+ISOCH_BASE:e->bounce_pa)+buffer*A733_XHCI_ISOCH_PACKET,e->packet*(e->burst+1),
-           TYPE(5)|IOC|BIT(2)|BIT(31)|(e->burst<<16),&s->td[i].trb))return 0;
+           TYPE(5)|IOC|BIT(2)|BIT(31)|(e->burst<<16)|bei,&s->td[i].trb))return 0;
         s->td[i].state=1;s->td[i].bytes=0;++s->count;
     }
     e->pending=s->count>s->done?6:0;
@@ -1142,7 +1157,12 @@ int a733_xhci_work_pending(const struct a733_xhci *x)
             if(d->detach&&childless(x,j)&&
                (d->detach!=3||!borrowed(x,j)))return 1;
         }
-        if(x->isoch.requested&&x->isoch.count<x->isoch.depth){
+        /* A ring with room is not work by itself: the pass that takes a batch refills it (a733_xhci_isoch_top_up after
+         * the class's take), and the next batch's interrupt comes while seven eighths of the cover are still queued. A
+         * refill needs its own pass only once the ring has lost half its cover, as when the class returned buffers
+         * between interrupts. Pending on any room made the owner pass once per completion (entry
+         * 1797288933461058735-5c205c85: 4682 passes/s, 72% of core 0). */
+        if(x->isoch.requested&&2*(x->isoch.count-x->isoch.done)<x->isoch.depth){
             const struct a733_xhci_device *d=&x->devices[x->isoch.device-1];
             const struct a733_xhci_endpoint *e=&d->endpoints[x->isoch.endpoint];
             if(!d->detach&&d->port_ready==3&&e->configured&&!e->aborted)
@@ -1273,10 +1293,6 @@ enum a733_xhci_result a733_xhci_poll(struct a733_xhci *x)
     case P_ACTIVE:
         if(!rd(x,x->operational+4,&v)||(v&(1|BIT(2)|BIT(11)|BIT(12)))||!port(x,0)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         if(x->failed){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
-        if(x->irq_mode&&x->irq_streaming!=!!x->isoch.requested){
-            if(!wr(x,x->runtime+0x24,x->isoch.requested?IMOD_STREAM:IMOD_INTERVAL)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
-            x->irq_streaming=!!x->isoch.requested;
-        }
         if(!x->irq_mode||x->irq_service){
             int e=event_step(x);if(e<0){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
             if(e>0){
@@ -1697,6 +1713,11 @@ int a733_xhci_isoch_release(struct a733_xhci *x,unsigned address,unsigned ep,uin
     }
     return 0;
 }
+int a733_xhci_isoch_top_up(struct a733_xhci *x)
+{
+    if(!SUNSTONE_USB_HOST_GENERIC||!owner(x)||x->failed||x->stop_phase||x->phase!=P_ACTIVE||x->command_kind)return 0;
+    return isoch_top_up(x);
+}
 int a733_xhci_isoch_take(struct a733_xhci *x,unsigned address,unsigned ep,uint8_t *out,unsigned capacity,unsigned *bytes)
 {
     struct a733_xhci_endpoint *e=isoch_endpoint(x,address,ep);
@@ -1947,7 +1968,7 @@ int a733_xhci_interrupt_start(struct a733_xhci *x)
        !wr(x,x->operational,command|BIT(2))||
        !rd(x,x->operational,&command)||command!=5){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
     /* Own the startup backlog even when no CPU interrupt was delivered. */
-    x->irq_mode=1;x->irq_service=1;x->irq_streaming=0;x->irq_events=0;x->irq_asserted=!!(iman&1);return 1;
+    x->irq_mode=1;x->irq_service=1;x->irq_events=0;x->irq_asserted=!!(iman&1);return 1;
 failed:fault(x);return -1;
 }
 int a733_xhci_interrupt_finish(struct a733_xhci *x)
@@ -1955,7 +1976,17 @@ int a733_xhci_interrupt_finish(struct a733_xhci *x)
     uint32_t iman,status;
     if(!a733_xhci_stop_draining(x)||!x->irq_service)return -1;
     if(!rd(x,x->operational+4,&status)||(status&(1|BIT(2)|BIT(11)|BIT(12)))||!barrier(x)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
-    int ready=(x->events[x->event_index].control&1)==x->event_cycle;
+    /* The service ends with the event ring empty by the ERDP it publishes. The controller asserts IP again when EHB is
+     * released with events behind that ERDP, BEI or not (sections 4.17.2, 5.5.2.3.3): a service that left the stream
+     * completions written during its pass was interrupted again 40 us later, about 960 times a second (entries
+     * 1797291050331314216-d3850435; 1797291407403551407-08809a15 without ISP, the same). So the stream completions
+     * already written are consumed here, as Linux's xhci_irq consumes every event before it writes ERDP; the class
+     * takes them in the next batch's pass. Draining once until the ring was empty, at a full pass per completion, never
+     * ended during a stream (entry 1797288933461058735-5c205c85). Other events still drain at once: a pass handles one
+     * of them, and they come from requests the owner made, so they end. */
+    for(unsigned k=0;k<x->isoch.depth&&isoch_next(x);++k)
+        if(event_step(x)<0){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
+    int ready=(x->events[x->event_index].control&1)==x->event_cycle&&!isoch_next(x);
     if(ready){
         /* Publish progress before the event ring can fill. The final
          * advancement is combined with EHB release, never duplicated. */
@@ -1978,7 +2009,7 @@ int a733_xhci_interrupt_finish(struct a733_xhci *x)
         x->irq_events=0;
     }
     if(!barrier(x)||!rd(x,x->runtime+0x20,&iman)||!(iman&2)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
-    ready=(x->events[x->event_index].control&1)==x->event_cycle;
+    ready=(x->events[x->event_index].control&1)==x->event_cycle&&!isoch_next(x);
     x->irq_service=0;x->irq_asserted=0;
     if(ready||(iman&1))return a733_xhci_interrupt_begin(x)==1?0:-1;
     return 1;
