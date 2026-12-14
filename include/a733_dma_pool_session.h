@@ -17,6 +17,10 @@ struct a733_dma_pool_config {
     UBaseType_t priority, affinity;
     void (*fatal)(void *);
     void *fatal_cookie;
+    /* A stream session's RAM-copy channels: the channels of handoff->service_channels that carry RAM-copy jobs beside
+     * the I2S stream, so that one DMA0 owner serves both clients. Zero in a RAM-only session (every service channel is
+     * a RAM-copy channel there) and in a stream session without copies. */
+    uint16_t ram_channels;
 };
 /* Private platform-lifetime storage. Zero once, never copy or reinitialize.
  * Its parent allocation remains DEVICE forever, including completed/reaped
@@ -33,6 +37,7 @@ struct a733_dma_pool_session {
     struct device_memory_extent extent;
     struct dma_service_job jobs[DMA_SERVICE_JOBS];
     struct a733_dma_segment segments[DMA_SERVICE_JOBS];
+    struct a733_dma_segment ram_segments[DMA_SERVICE_JOBS];
     struct dma_service_i2s_stream_profile stream_profiles[2];
     struct a733_dma_mapping mappings[DMA_SERVICE_JOBS][2];
     struct a733_dma_mapping stream_mappings[A733_I2S_STREAM_PERIODS];
@@ -40,7 +45,9 @@ struct a733_dma_pool_session {
     unsigned periods,period_bytes;
     size_t period_stride,rx_staging_bytes;
     enum a733_i2s_direction direction;
-    unsigned count, copy_bytes, admitted;
+    /* count: the stream's channels in a stream session, the RAM-copy channels otherwise. ram_count: the RAM-copy
+     * channels in either session; their jobs follow the stream's (job count + i), or start at 0 without a stream. */
+    unsigned count, ram_count, copy_bytes, admitted;
     atomic_uint state;
     atomic_uint retire_requested, retired;
     TaskHandle_t bootstrap;
@@ -78,8 +85,16 @@ int a733_dma_pool_session_storage(const void *,size_t bytes);
 int a733_dma_pool_session_backing(struct device_memory_pool *,void *data,size_t data_bytes);
 int a733_dma_pool_session_init(struct a733_dma_pool_session *,
                               const struct a733_dma_pool_config *);
+/* The RAM-copy session of a supervised lifetime: the handoff carries A733_DMA_HANDOFF_SUPERVISED, and state is
+ * retained for manual power removal, as in the supervised stream entry. */
+int a733_dma_pool_session_supervised_init(struct a733_dma_pool_session *,
+                              const struct a733_dma_pool_config *);
 /* I2S0 consumer of the same native singleton and DMA worker. One descriptor
- * page and one disjoint page-rounded allocation per declared period. Payloads
+ * page and one disjoint page-rounded allocation per declared period. The
+ * config's ram_channels add RAM-copy jobs beside the stream on the same worker
+ * and interrupt: one descriptor page each, after the stream's allocation, and
+ * a source and a destination page each, in the backing's data span when the
+ * backing gave one (two pages per RAM-copy channel) or after the descriptors. Payloads
  * hold whole frames and 8-access bursts within the DMA0 byte count. The
  * profile and cookie live in protected storage. Direction selects the FIFO.
  * The provider supplies the cyclic RX staging span outside the DMA windows.

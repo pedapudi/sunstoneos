@@ -232,7 +232,7 @@ void kernel_main(void)
             .desired_cpu=3,.route_change_mask=3,.owner=7,.handoff=123,.deadline_us=now+2000000,.cold=1},
         .controller=DMA,.evidence=123,.owned_channels=0xffff,.service_channels=3};
     const struct a733_dma_pool_config config={&handoff,&clock_source,&registry,&locks,
-        frequency/100,1024,4,1,fatal,NULL};
+        frequency/100,1024,4,1,fatal,NULL,0};
     configASSERT(!a733_dma_pool_session_init(&session,&config));
     configASSERT(!session.admitted && !platform_accesses && !device_accesses);
     handoff.established=A733_DMA_HANDOFF_REQUIRED;

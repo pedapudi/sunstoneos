@@ -78,7 +78,7 @@ void a733_smp_diagnostic_start(void)
     configASSERT(a733_clock_leases_init(&registry,a733_counter_clock_now,&clock_source,A733_CLOCK_HOLDERS(clock_holders)));
     configASSERT(a733_platform_locks_init(&locks,a733_counter_clock_now,&clock_source));
     const struct a733_dma_pool_config config={&a733_dma_copy_handoff,&clock_source,&registry,&locks,
-        240000,A733_DMA_COPY_BYTES,4,3,fatal,NULL};
+        240000,A733_DMA_COPY_BYTES,4,3,fatal,NULL,0};
     configASSERT(a733_dma_pool_session_init(&session,&config));
     client_view.service=&session.service;client_view.state=&session.state;
     client_view.count=session.count;client_view.bytes=session.copy_bytes;
