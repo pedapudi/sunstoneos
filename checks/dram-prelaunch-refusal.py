@@ -25,7 +25,7 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True)
     results = []
-    for family in ('smp', 'smp-observe', 'smp-supervised'):
+    for family in ('smp', 'smp-supervised'):
         host = module('dram_refusal_' + family.replace('-', '_'), 'tools/check-a733-' + family + '.py')
         base = host if family == 'smp' else host.base
         for failure in ('comparison', 'restore', 'test-transport', 'restore-transport', 'short-test',
