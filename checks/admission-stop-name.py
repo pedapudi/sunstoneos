@@ -7,7 +7,8 @@ refused term of include/a733_admission_refusal.h. This check compiles admission.
 by the board's rules and then changed one field at a time, requires that a733_smp_contract_valid refuses it and that
 a733_smp_refusal_detail(1, 1) returns the term tools/a733-crumbs.py decodes:
   magic, version, size, epoch, inverse generation, lease, build ID, device-memory words, armed time in the future, startup
-  deadline passed, diagnostic deadline, expiry, and a watchdog field.
+  deadline passed, expiry, and a watchdog field. The diagnostic_deadline word (the old finish time) is not a term: a
+  contract with it zero is admitted.
 It also requires that an admitted contract and any other stop keep their detail, that boot.c routes every a733_smp_stop call
 through the macro, and (negative control) that admission.c with its recording removed leaves the stop unnamed and fails the
 same cases.
@@ -42,7 +43,6 @@ int main(void)
     c.magic = A733_SMP_CONTRACT_MAGIC; c.version = 1; c.bytes = sizeof c; c.epoch = 5; c.generation = 7;
     c.inverse_generation = ~7ull; c.lease = 9; memcpy(c.build_id, a733_smp_build_id, 32);
     c.armed_at = now - 100; c.startup_deadline = now + 1000; c.expires_at = c.armed_at + 4 * hz;
-    c.diagnostic_deadline = c.expires_at - hz;
     c.watchdog_mode = 0x41; c.watchdog_configuration = 1; c.watchdog_output = 2; c.fel_flag = 0x5aa5a55a;
     c.redirect_flag = 0xfa50392f; c.redirect_entry = 0x20;
     struct a733_smp_contract m[16]; uint64_t at[16]; int n = 0;
@@ -57,7 +57,6 @@ int main(void)
     CASE(m[n].reserved[2] = 1, now);
     CASE(m[n].armed_at = now + 5, now);
     CASE((void)0, now + 2 * hz);
-    CASE(m[n].diagnostic_deadline = m[n].expires_at, now);
     CASE(m[n].expires_at += 1, now);
     CASE(m[n].watchdog_mode = 0, now);
     CASE((void)0, now);
@@ -72,7 +71,7 @@ int main(void)
 '''
 EXPECTED = [('magic_version', 'magic'), ('magic_version', 'version'), ('magic_version', 'size'), ('contract_field', 'identity'),
             ('contract_field', 'identity'), ('contract_field', 'identity'), ('build_id', None), ('device_memory', None),
-            ('timing', 'armed'), ('timing', 'startup'), ('timing', 'diagnostic'), ('timing', 'expiry'),
+            ('timing', 'armed'), ('timing', 'startup'), ('timing', 'expiry'),
             ('timing', 'watchdog_fields'), None]
 
 

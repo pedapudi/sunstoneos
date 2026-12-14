@@ -1683,7 +1683,7 @@ renewal window.
 **Findings:** `security-misc-11` (low), `supervisor-apps-11` (low).
 **Files:** [drivers/storage/storage_digest.c](../../drivers/storage/storage_digest.c),
 [apps/mimus/native.c](https://github.com/pedapudi/mimus/blob/port/sunstoneos-split/sunstoneos/apps/mimus/native.c),
-[platform/a733-smp/launch.c](../../platform/a733-smp/launch.c).
+platform/a733-smp/launch.c.
 
 **Current behavior.** `a733_smp_diagnostic_start` hashes the whole input bundle
 (14,346,688 bytes for the bench bundle, up to 32 MiB) before inference can earn

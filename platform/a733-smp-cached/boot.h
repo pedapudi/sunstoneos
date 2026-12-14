@@ -1,22 +1,14 @@
 #ifndef SUNSTONE_A733_SMP_BOOT_H
 #define SUNSTONE_A733_SMP_BOOT_H
 #include <stdint.h>
-/* A resident image runs without a terminal deadline. The stage-2 loader, not
- * the FEL host, produces its contract after arming the watchdog. It has its
- * own magic numbers, so a FEL contract can never admit a resident image or
- * the reverse. No other contract or result in the tree uses them. */
-#ifdef SUNSTONE_A733_RESIDENT
-#define A733_SMP_CONTRACT_MAGIC UINT64_C(0x4153373352434e31)
-#define A733_SMP_RESULT_MAGIC UINT64_C(0x4153373352525331)
-#endif
 #ifndef A733_SMP_CONTRACT_MAGIC
 #define A733_SMP_CONTRACT_MAGIC UINT64_C(0x4153373343414331)
 #endif
 #ifndef A733_SMP_RESULT_MAGIC
 #define A733_SMP_RESULT_MAGIC UINT64_C(0x4153373343525331)
 #endif
-/* Resident contracts set the diagnostic deadline to this value: the interrupt
- * path's deadline stop then never fires, and only the watchdog bounds a hang. */
+/* The value stage 2 and the bench launcher write in the contract's diagnostic_deadline word. No image reads that word:
+ * the images have no finish time, and the watchdog bounds a hang. */
 #define A733_SMP_NO_DEADLINE UINT64_MAX
 #define A733_SMP_COUNTER_HZ UINT64_C(24000000)
 #define A733_SMP_CONTRACT_ADDRESS UINT64_C(0x42004000)
@@ -37,8 +29,8 @@ struct a733_smp_contract {
     uint64_t fel_flag, redirect_flag, redirect_entry, alternate_flag;
     /* The OS image names the first three words (apps/os/admission.c): boot_source is 1 from the card (stage 2 wrote the
      * contract) and 2 from the bench (the runner wrote it over FEL); volume_base and volume_bytes give the bench boot's
-     * FAT32 image in DRAM, both zero from the card, whose FAT32 partition is the volume. The standalone images use
-     * reserved[] for their own session binding. */
+     * FAT32 image in DRAM, both zero from the card, whose FAT32 partition is the volume. The cached diagnostic images use
+     * reserved[] as the version note above says. */
     union { uint64_t reserved[6];
             struct { uint64_t boot_source, volume_base, volume_bytes, reserved_os[3]; }; };
 };

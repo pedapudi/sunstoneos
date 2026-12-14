@@ -131,29 +131,15 @@ Publication cleans owned ranges and issues `DSB SY`. It cannot repair an
 unknown firmware cache alias, drain another bus master or recover a stalled bus.
 A software deadline cannot bound an instruction blocked by the interconnect.
 
-## Resident contract
+## No finish time
 
-Defining `SUNSTONE_A733_RESIDENT` selects a contract for an image that runs
-after a cold boot from the microSD card instead of under the FEL host. Its
-contract magic is `0x4153373352434e31` and its result magic is
-`0x4153373352525331`, so neither kind of contract admits the other kind of
-image. No other contract or result record in the tree uses either value. The stage-2 loader is its intended producer. It must arm the watchdog
-before it publishes the contract.
-
-| Field | FEL-launched contract | Resident contract |
-| --- | --- | --- |
-| Diagnostic deadline | One second or more before watchdog expiry | `UINT64_MAX`: the interrupt path never stops on time |
-| Watchdog window | Four seconds from `armed_at`, never renewed | Four seconds from `armed_at`; a supervising task renews it |
-| FEL flag, redirect flag and entry | `0x5aa5a55a`, `0xfa50392f`, `0x20` | All zero |
-| Startup deadline | At most one second after admission | Same, and before the first watchdog expiry |
-
-The armed watchdog is the only bound on a hang in a resident image. A
-resident image must therefore link a supervising task that renews the watchdog
-only while every service reports progress. A stalled service then lets the
-watchdog reset the board into a cold boot. The resident contract is
-implemented, with no host check and no board run. Its physical use needs the
-watchdog-expiry recovery trial, remote-writer exclusion and a stage-2 loader
-that produces it.
+The admission does not read the contract's `diagnostic_deadline` word, and the
+interrupt handler has no deadline stop. The workload ends by itself
+(`platform_exit`). A hang is bounded by the armed watchdog, which the image
+never feeds; the contract's FEL flag (`0x5aa5a55a`), redirect flag
+(`0xfa50392f`) and entry (`0x20`) send its reset back to FEL. The startup
+deadline, at most one second after admission, bounds the bring-up so that a
+hang there stops with a named detail before the watchdog resets the board.
 
 ## A fixed interrupt table serves images with several device owners
 
