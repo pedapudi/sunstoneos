@@ -75,8 +75,7 @@ struct a733_spi {
  * pins. Boot storage and alternate functions must be excluded by the platform.
  * Serialize all calls; callbacks cannot reenter. Keep callback context and
  * controller storage immutable to other tasks. All objects and buffers must
- * be disjoint. Operation-specific recovery must be qualified before physical use. Supervised
- * RAM-only operation may retain all resources until manual power removal.
+ * be disjoint. Operation-specific recovery must be qualified before physical use.
  * Software deadlines cannot recover stalled MMIO; qualify the physical recovery
  * path and all independently powered peers.
  * Invalid arguments return -1 without I/O. Otherwise return current state. */

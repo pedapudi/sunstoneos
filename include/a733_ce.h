@@ -96,10 +96,8 @@ struct a733_ce_ops {
      * clients, remote firmware, IRQ handlers and clock/reset writers;
      * For TRNG capability: RC16M, supplies and the double-entropy-source mode enabled here (non-secure bank only, as
      * the vendor sunxi-ce driver does); stable AHB/NSI/MBUS paths; both
-     * GIC routes owned/masked; qualified recovery. A supervised RAM-only image
-     * may bind confirmed whole-board power removal as terminal recovery while
-     * retaining the DEVICE page, descriptors, keys and all authority forever
-     * on uncertainty. Manual removal supplies no live drain or reuse proof;
+     * GIC routes owned/masked; recovery from a hang (the armed WDT0's board reset), the DEVICE
+     * page, descriptors and keys retained on uncertainty. The reset supplies no live drain or reuse proof;
      * initial DMA drain, mappings, exclusion and entropy qualification remain
      * mandatory. A CPU/interconnect stall can prevent software deadlines.
      * This provides authority, not
@@ -110,10 +108,10 @@ struct a733_ce_ops {
      * IV +320, input +384), including all cache lines. AES uses
      * cipher output +2432 (1024 bytes) and key +3456 (64 bytes). TRNG uses 256/64-byte DMA extents;
      * cache-line ownership, no aliases or remote accesses. Keep all leases.
-     * Success grants immutable authority through the retained lifetime and all
+     * Success holds for the boot: all
      * rearmed requests and every capability in profile. SHA-only admission
      * or AES-only admission requires no health profile or entropy/startup assertion. deadline_us bounds execution only; it cannot limit or
-     * silently extend this lifetime authority. */
+     * silently extend the authorization. */
     int (*authorize)(void *,const struct a733_ce_config *,const struct a733_clock_token *,
         const struct a733_ce_memory *);
     int (*enter)(void *,uint64_t); /* 1 held; 0 busy; other uncertain. */

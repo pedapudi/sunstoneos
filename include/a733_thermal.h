@@ -35,8 +35,7 @@ struct a733_thermal_ops {
     /* Authenticate exact live token/owner/handoff; APB1 stability, AVCC/ADC and
      * digital supplies; exclusive THS and remote-writer handoff; readable SID
      * shadows; Device mappings and register security permissions;
-     * operation-specific recovery (qualified independent reset, or reviewed
-     * supervised permanent retention until confirmed whole-board power removal);
+     * operation-specific recovery (qualified independent reset, or the armed WDT0's board reset);
      * GIC INTID71 owned/masked. A software deadline cannot recover a stalled
      * MMIO access; the selected physical recovery path must be qualified.
      * Cold GPADC configuration additionally excludes ALL GPADC/THS consumers.

@@ -30,9 +30,9 @@ struct a733_hdmi_reservation {
     struct a733_clock_token clock;
     uint64_t generation,rail_owner,rail_generation,system_owner,system_generation;
     uint64_t inactive_epoch,recovery_epoch;
-    /* Exactly one recovery authority: independent recovery, or supervised
-     * TV0 pattern or explicitly bound framebuffer with permanent retention
-     * until manual power removal. framebuffer_epoch distinguishes DMA ownership. */
+    /* Exactly one recovery mode: independent recovery, or the TV0 pattern or an
+     * explicitly bound framebuffer with permanent retention. framebuffer_epoch
+     * distinguishes DMA ownership. */
     uint64_t supervision_epoch;
     uint64_t framebuffer_epoch; /* Distinct retained DMA authority; zero for pattern. */
     /* Acquired parent rates, not nominal mode clocks. TOP PLL uses raw DCXO;

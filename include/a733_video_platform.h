@@ -38,9 +38,8 @@ struct a733_video_platform_ops {
     int (*now_us)(void *,uint64_t *);
     /* Authenticate startup authority, reserve both masters and IRQ81, freeze
      * job input and aliases, and establish quiet/drained inherited state plus
-     * independent recovery for legacy drain, or explicit supervised permanent
-     * retention until whole-board power removal for retained-copy use. Neither
-     * policy substitutes for initial transaction/walk drain. Require PCK domain2 ON and an identity-readable
+     * independent recovery (the armed WDT0's board reset); retained-copy use keeps its resources on a fault.
+     * Neither substitutes for initial transaction/walk drain. Require PCK domain2 ON and an identity-readable
      * reset-deasserted decoder in INHERITED mode. COLD_NS_ROM instead requires
      * genuine, fixed, readable NS-ROM mapping, decoder OFF/reset held, and
      * exclusive cold-start authority. ROM bytes are observed by this binding;
