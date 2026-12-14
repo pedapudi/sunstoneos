@@ -91,9 +91,7 @@ struct a733_pins {
 /* No MMIO. The authorized PB mask is an explicit platform handoff of unowned pins,
  * not a discovery of unused pins. PIO clock, bank voltage, stable mappings,
  * operation-specific recovery and quiescent peripheral functions are
- * prerequisites. Image admission may authorize supervised RAM-only retention
- * until manual full power removal; it does not recover stalled MMIO or replace
- * stricter recovery requirements of an existing image. */
+ * prerequisites; the armed WDT0's board reset is the recovery from stalled MMIO. */
 int a733_pins_init(struct a733_pins *, const struct a733_pins_operations *, void *, uint32_t);
 /* Input array and output token must be disjoint from manager state and remain
  * stable through the call. Token output starts zero. Checks all conflicts

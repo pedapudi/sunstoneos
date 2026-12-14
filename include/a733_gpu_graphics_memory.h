@@ -76,7 +76,7 @@ int a733_gpu_graphics_memory_prepare_depth_blend(struct a733_gpu_graphics_memory
     struct a733_gpu_reserved *,struct a733_gpu_compute_reserved *,
     struct pvr_gpu_service *,uint64_t owner,const struct a733_gpu_graphics_profile *);
 /* Profile 4: per-frame state batches with a packed depth/stencil attachment
- * sized from the session's power-of-two twiddled extents. */
+ * sized from the profile's power-of-two twiddled extents. */
 int a733_gpu_graphics_memory_prepare_batches(struct a733_gpu_graphics_memory *,
     struct a733_gpu_reserved *,struct a733_gpu_compute_reserved *,
     struct pvr_gpu_service *,uint64_t owner,const struct a733_gpu_graphics_profile *);

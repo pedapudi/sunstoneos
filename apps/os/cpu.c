@@ -104,7 +104,6 @@ static struct {
     atomic_uint ready;
 } owner;
 enum { START, INSPECT, REQUEST, FOLLOW };
-static unsigned entry_checked;
 /* A step of a733_cpu_clock_close is in flight; close_steps counts those started. */
 static unsigned close_started,close_steps;
 static unsigned return_clock_last;
@@ -315,16 +314,6 @@ int os_cpu_clock_step(const struct a733_thermal_policy *policy)
         owner.phase=REQUEST;owner.cluster=0;
     }
     if(owner.phase==REQUEST){
-        /* The returning lifetime checks the initial state once before its first request (apps/os/cpu-return-entry.c). */
-        if(!entry_checked&&os_returning()){
-            uint64_t now;
-            if(!clock_now(&owner,&now))return REFUSED(0);
-            int admitted=os_cpu_return_entry_guard(c,policy,now,SS_STACK_BIND(os_cpu_return_entry_guard.read, read_word),NULL);
-            if(admitted<0)return refused(SUNSTONE_CRUMB_FAIL_SITE(CPU_CLOCK)|SUNSTONE_CRUMB_CPU_GUARD,SUNSTONE_CRUMB_HERE(),os_cpu_return_entry_refusal);
-            if(!admitted)return 1;
-            entry_checked=1;
-            sunstone_crumb(SUNSTONE_CRUMB_CLOCK_GUARD,0);
-        }
         /* One request per domain once its sensor has a reading (CPUL is physical channel 3, CPUB channel 0), in the
          * default path's order (docs/designs/cpu-top-opp.md): CPU-B, CPU-L, then the DSU at the vendor dsufreq point
          * for the clusters' top points. A chip without a bin column has no points and gets no request. */

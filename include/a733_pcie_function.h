@@ -67,7 +67,7 @@ int a733_pcie_function_init(struct a733_pcie_function *,struct a733_pcie *,
  * STOPPED: orderly stop complete. RETAINED: every resource stays held.
  * deadline bounds this call's port access. */
 enum a733_pcie_result a733_pcie_function_poll(struct a733_pcie_function *,uint64_t deadline);
-/* Driver session in READY/D0. begin takes the port lock, checks the command
+/* Device access in READY/D0. begin takes the port lock, checks the command
  * register and collects interrupt events (MSI-X vector bits, or bit 0 for
  * INTx). Every BAR access and master change belongs inside begin/end. end(0)
  * retains the port; end(1) releases the lock. */

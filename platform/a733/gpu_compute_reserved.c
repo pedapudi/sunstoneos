@@ -92,8 +92,8 @@ static int logical(const struct pvr_compute_program_span *l, const struct pvr_mi
  * It does not grant live core mode or establish exclusion of external masters. */
 static int admitted(struct a733_gpu_compute_binding *b)
 {
-    if (!b || b->self != (uintptr_t)b || !b->session || &b->session->binding != b) return 0;
-    struct a733_gpu_compute_reserved *s = b->session;
+    if (!b || b->self != (uintptr_t)b || !b->reserved || &b->reserved->binding != b) return 0;
+    struct a733_gpu_compute_reserved *s = b->reserved;
     if (compute_owner != s || s->stage < VM_BUILT || s->stage >= FAILED || !firmware_owned(b->firmware) ||
         b->wb != b->firmware->wb_pool || b->nc != b->firmware->nc_pool ||
         !lease(b->wb, s->payload_lease, s->payload_extent, b->owner, 0xff) ||
@@ -166,7 +166,7 @@ static int admitted(struct a733_gpu_compute_binding *b)
 static int admit_program(void *ctx, const struct pvr_compute_program_config *p)
 {
     struct a733_gpu_compute_binding *b = ctx;
-    return admitted(b) && p == &b->session->programs && p->admit == admit_program;
+    return admitted(b) && p == &b->reserved->programs && p->admit == admit_program;
 }
 static int submission_owned(const struct a733_gpu_compute_reserved *s)
 {
@@ -187,7 +187,7 @@ static int admit_job(void *ctx, const struct pvr_compute_job_config *j)
 {
     struct a733_gpu_compute_binding *b = ctx;
     if (!admitted(b)) return 0;
-    struct a733_gpu_compute_reserved *s = b->session;
+    struct a733_gpu_compute_reserved *s = b->reserved;
     return s->stage >= CONTEXT_BUILT && j == &s->job && j->admit == admit_job &&
         j->admission_context == b && j->programs == &s->programs && j->program_result == &s->program_result &&
         j->firmware_context == s->config.firmware_address[0] && j->firmware_ufo == s->config.firmware_address[5] &&

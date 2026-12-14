@@ -165,8 +165,8 @@ int a733_ce_entropy_native_init(struct a733_ce_entropy *s,const struct a733_ce_c
     struct device_memory_pool *pool=a733_memory_reservations_init();
     if (!pool || !a733_ranges_disjoint(s,sizeof(*s),pool,sizeof(*pool)) ||
         !a733_ranges_disjoint(s,sizeof(*s),(void *)pool->backing.cpu,pool->backing.bytes)) return 0;
-    if (!a733_ce_engine_native_init(&s->owned_session,c,platform,cookie,registry,token)) return 0;
-    if (a733_ce_entropy_attach(s,&s->owned_session)) return 1;
+    if (!a733_ce_engine_native_init(&s->owned_engine,c,platform,cookie,registry,token)) return 0;
+    if (a733_ce_entropy_attach(s,&s->owned_engine)) return 1;
     /* The page is DEVICE and the controller bound; keep both retained. */
-    (void)a733_ce_engine_retain(&s->owned_session);return 0;
+    (void)a733_ce_engine_retain(&s->owned_engine);return 0;
 }

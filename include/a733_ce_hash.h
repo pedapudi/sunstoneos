@@ -10,7 +10,7 @@ struct a733_ce_hash {
     uintptr_t self;
     struct a733_ce_engine *engine,*bound_engine;
     atomic_uint busy;
-    uint64_t generation,next_generation,session_generation,deadline,last_now;
+    uint64_t generation,next_generation,engine_generation,deadline,last_now;
     uint64_t message_bytes,processed_bytes;
     size_t queued,inflight;
     unsigned initialized,active,phase,finalizing,fault,terminal;
@@ -19,7 +19,7 @@ struct a733_ce_hash {
     uint8_t key[128]; /* HMAC block-sized key; zeroed with the stream. */
     uint8_t buffer[A733_CE_HASH_INPUT_BYTES+128];
 };
-/* Zero once; bind the actual shared session with SHA capability. A hash-only
+/* Zero once; bind the shared engine with SHA capability. A hash-only
  * service constructs it with a733_ce_engine_native_init and SHA256_ONLY.
  * Coexistence binds the exact entropy client's engine pointer. All calls hold
  * the existing pool service lock. A whole stream owns the client slot; entropy

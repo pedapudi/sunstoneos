@@ -59,4 +59,4 @@ The attempt with swapped PDS constants (`gpu-first-job-set27`) records the failu
 - The KICK-to-timeline time of the job is not logged and is bounded only by the 25.75 ms of the image that is not start, health check or stop.
 - The image does not read the core-count registers (`0xf308`, `0xf300`) that the service's `pvr_compute_mode` admission reads; it runs on the single-core profile (MC1) the A733 user manual documents.
 - The meaning of the MMU-status field in a fault record's decode (catalogue base 1) is open.
-- The job session ([job session](gpu-job-session.md)) is the next step: larger Mesa-compiled dispatches, the clock and DVFS state, the CORE6 power-on time as a startup cost (7 to 11 ms) and the license rule for the firmware binary.
+- The job session ([record](../history/gpu-job-session-20261214.md)) was the next step: larger Mesa-compiled dispatches, the clock and DVFS state, the CORE6 power-on time as a startup cost (7 to 11 ms) and the license rule for the firmware binary.

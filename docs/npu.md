@@ -215,9 +215,9 @@ and host numerical references do not establish physical inference. An independen
 boot-CPU profile is implemented alongside the cached all-core profile. All-core
 hardware support remains required.
 
-The standalone session runtime (`drivers/npu/npu_session.c`, deleted on 2026-12-13 with the board
-session) ran up to eight catalogue models on the NPU at once, one client task per model, with
-round-robin job starts through the service's shared mode. The general assembler now accepts graphs
+The deleted [session runtime](history/npu-session-runtime-20261214.md) ran up to eight catalogue models on
+the NPU at once, one client task per model, with round-robin job starts
+through the service's shared mode. The general assembler now accepts graphs
 with several inputs and outputs, UINT8, INT8 and INT16 tensors, and the
 transpose steps that the compiler emits around fully connected layers; its
 output matches the pinned SDK loader for every catalogue graph. That runtime took
@@ -234,10 +234,8 @@ review pass under `npu-usb-terminal-20261018/`. The corrected image has not
 established physical USB reporting or NPU execution; the reporting defect does
 not identify the earlier physical failure's cause.
 
-Recovery depends on the selected profile. The watchdog profile requires qualified
-watchdog recovery and ROM return. The supervised RAM-only profile instead uses
-reviewed manual whole-board power removal, storage preservation and one bounded
-attempt. Independent watchdog qualification is not a blanket prerequisite.
+Recovery from a hang is the armed WDT0's board reset, which the OS keeps armed
+while it runs (`apps/os/watchdog.c`).
 Every resource remains reserved until the selected recovery condition is met.
 
 This document assumes familiarity with drivers, virtual memory, and neural
@@ -493,16 +491,16 @@ owned internal SRAM; its physical confinement remains unqualified.
    reset, stale interrupts, repeated loads, concurrent CPU access and power
    transitions remain required hardware coverage.
 4. **Extend admission beyond the trusted catalogue.** Concurrent models from
-   the model catalogue (`tools/npu-models.json`) are implemented, including
-   multi-tensor graphs and compiled fully connected layers, and are checked
-   only in emulation. Uncatalogued model uploads, runtime model switching and
+   the [session catalogue](history/npu-session-runtime-20261214.md) were implemented, including
+   multi-tensor graphs and compiled fully connected layers, and checked
+   only in emulation; that runtime is deleted. Uncatalogued model uploads, runtime model switching and
    tensor-processor, shader or software operations in general graphs are
    unsupported. Establish complete descriptor access extents, command
    permissions, operator semantics and output padding for each added profile.
    Reuse published source and representative compiler output; inspect binary
    loader references where source is insufficient.
 5. **Broaden application inference after the fixed path works.** The current
-   service already provides model and client lifetime, copied tensor input and
+   service already provides open-to-close model ownership, copied tensor input and
    output, asynchronous jobs, deadlines and explicit result reaping. Wider
    capability queries, limits and concurrent-client behavior need an explicit
    supported contract and hardware evidence. Required NPU behavior must work

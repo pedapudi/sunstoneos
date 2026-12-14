@@ -36,14 +36,8 @@ struct a733_gpu_resource_native {
  * initialization accesses only CNTFRQ_EL0. Subsequent callbacks use Device-mapped
  * identity addresses and the existing inherited-bus I2C driver. Independent
  * watchdog recovery, valid mappings, and inherited I2C initialization are caller
- * prerequisites for isolated legacy I2C users. PCK-only acquisition with the
- * shared read-only PMIC provider may use the supervised RAM recovery policy in
- * docs/history/a733-smp-supervised-20261214.md; it retains ownership until manual power removal.
- * This PCK-only exception does not admit GPU/DMA work or prove prior drain.
- * The integrated OS's supervised recorded GPU caller has a separate concrete
- * entry/recovery contract in docs/designs/gpu-recognition-wait.md; it binds
- * GPU ownership and mappings and retains resources until whole-board power
- * removal. It does not extend the PCK-only exception to other callers.
+ * prerequisites for isolated legacy I2C users; in the OS the recovery is
+ * the armed WDT0's board reset.
  * I2C failures retain bus ownership and perform no later reads.
  * Pass &native.operations and &native to the resource manager constructor.
  */

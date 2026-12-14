@@ -42,7 +42,7 @@ static void keyed(struct a733_ce_hash *h,uint8_t pad_byte)
     h->queued+=block;h->message_bytes+=block;
 }
 static int active(struct a733_ce_hash *h)
-{return h->active && a733_ce_engine_client(h->bound_engine,h,A733_CE_CLIENT_SHA256,h->session_generation);}
+{return h->active && a733_ce_engine_client(h->bound_engine,h,A733_CE_CLIENT_SHA256,h->engine_generation);}
 int a733_ce_hash_bind(struct a733_ce_hash *h,struct a733_ce_engine *engine)
 {
     if (!h || h->initialized || !engine || !engine->initialized || engine->fault ||
@@ -68,7 +68,7 @@ enum a733_ce_hash_result a733_ce_hash_start(struct a733_ce_hash *h,enum a733_ce_
     uint64_t now;
     if (h->engine->controller.ops.now_us(h->engine->controller.cookie,&now)!=1 || now<h->last_now) return retain(h);
     h->last_now=now;if (now>=deadline) return finish(h,A733_CE_HASH_INVALID);
-    enum a733_ce_result r=a733_ce_engine_claim(h->engine,h,sizeof(*h),A733_CE_CLIENT_SHA256,&h->session_generation);
+    enum a733_ce_result r=a733_ce_engine_claim(h->engine,h,sizeof(*h),A733_CE_CLIENT_SHA256,&h->engine_generation);
     if (r==A733_CE_BUSY) return finish(h,A733_CE_HASH_BUSY);
     if (r==A733_CE_INVALID) return finish(h,A733_CE_HASH_INVALID);
     if (r!=A733_CE_PENDING) return retain(h);
@@ -173,7 +173,7 @@ enum a733_ce_hash_result a733_ce_hash_poll_digest(struct a733_ce_hash *h,uint64_
         if (pass==KEY) {h->pass=INNER;h->phase=OPEN;return finish(h,A733_CE_HASH_READY);}
         h->pass=OUTER;pad(h);return finish(h,A733_CE_HASH_PENDING);
     }
-    if (!time_ok(h) || !a733_ce_engine_done(h->engine,h,A733_CE_CLIENT_SHA256,h->session_generation)) return retain(h);
+    if (!time_ok(h) || !a733_ce_engine_done(h->engine,h,A733_CE_CLIENT_SHA256,h->engine_generation)) return retain(h);
     for (unsigned i=0;i<out;++i) digest[i]=h->digest[i];zero(h->digest,sizeof(h->digest));zero(h->key,sizeof(h->key));
     h->active=0;h->phase=DONE;return finish(h,A733_CE_HASH_DIGEST);
 }

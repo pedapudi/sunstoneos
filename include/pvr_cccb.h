@@ -58,7 +58,7 @@ struct pvr_cccb {
  * address. Poll formats the control record before its deadline. The owning
  * firmware context must remain unattached throughout formatting. Platform must
  * prove control/ring backing disjoint from each other and every private object.
- * Init refusal preserves state. A failed session must not be reinitialized.
+ * Init refusal preserves state. A failed ring must not be reinitialized.
  */
 int pvr_cccb_init(struct pvr_cccb *, const struct pvr_cccb_ops *, void *context,
                   struct pvr_ccb *, uint32_t size, uint32_t firmware_context,

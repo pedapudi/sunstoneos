@@ -4,8 +4,7 @@
 #include <stddef.h>
 uint64_t a733_smp_result_magic(void);
 /* The integrated OS image (apps/os) has one contract magic and one result magic (platform/a733-smp-cached/boot.h gives
- * the contract's layout; apps/os/admission.c the terms). The contract carries everything the OS is told at its start:
- * there is no session behind it. */
+ * the contract's layout; apps/os/admission.c the terms). The contract carries everything the OS is told at its start. */
 #define A733_OS_CONTRACT_MAGIC UINT64_C(0x415337334f534331)
 #define A733_OS_RESULT_MAGIC UINT64_C(0x415337334f535231)
 /* The stage-2 loader's names until it writes the OS contract above (boot/a733/stage2/loader.c). */

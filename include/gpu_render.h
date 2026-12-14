@@ -44,7 +44,7 @@ struct gpu_render_replay {
  * frames from one; the timelines hold the values the firmware wrote for it:
  * the geometry timeline frame, the fragment timeline twice frame (one less at
  * the partial-render command). partial_renders is the firmware's
- * partial-render statistic of the session. */
+ * partial-render statistic since the render queue opened. */
 struct gpu_render_result {
     uint16_t result, detail;
     uint32_t frame, geometry_timeline, fragment_timeline;

@@ -69,7 +69,7 @@ power-domain owner. The configuration holds:
 - the fabric record: the AHB, NSI and MBUS selector, divisor and enable words
   with their exact rates ([platform tables](npu-platform.md));
 - the owner identity used for the clock, rail and row requests;
-- the session deadline in counter microseconds;
+- the deadline in counter microseconds (the OS passes `OS_NO_DEADLINE_US`);
 - the image's PCK client number for the NPU.
 
 Initialization refuses a fabric record outside the supported SYS24 and PERI0
@@ -209,7 +209,7 @@ lets the existing power-domain owner adopt the domain and pin its rail
 without a PCK600 write.
 An OFF domain follows the owner's normal power-on sequence. A mismatched or
 transitioning policy/status pair refuses before any NPU write. Neither
-state establishes exclusive ownership: the supervised image still needs
+state establishes exclusive ownership: the image still needs
 the startup confinement, drain and ownership admissions.
 
 The physical read session at
@@ -248,8 +248,8 @@ gate closed. A
 LOCK that never appears leaves PLL_NPU enabled with its output gate closed.
 A routing word that already reads NPU refuses in the pass; one that does not
 read back at the open stage retains before any reset is released. Further calls return RETAINED without
-device access, and every failure closes the register window. Recovery is
-supervised whole-board power removal.
+device access, and every failure closes the register window. Recovery is the
+armed WDT0's board reset.
 
 ## Local stop after CLOSE
 
@@ -275,7 +275,7 @@ adoption. The board image supplies
 [thermal admission and orderly stop](history/npu-board-20261213.md#thermal-admission-and-orderly-stop),
 and the optional finite thermal image (since removed) supplies
 polling admission and bounded cleanup through the same sensor policy.
-The supervised OS profile also supplies an NPU client with thermal admission
+The OS image also supplies an NPU client with thermal admission
 and an orderly-stop gate in `apps/os/npu.c`. The ordinary numerical image has
 no thermal integration. Stopped-PLL retuning has software coverage only;
 voltage transitions, in-place recovery and thermal qualification remain open. Repeated startup across finite images,
@@ -470,11 +470,10 @@ remains applicable. Against its preserved restart image, executable text and
 mutable storage are unchanged; immutable storage grows by 32 bytes. No hot-path
 operation, allocation, task, queue, MMIO access or wake-up is added.
 
-A physical proposal still needs current board/lifetime grants, DDR and survey
+A physical proposal still needs DDR and survey
 continuity, IRQ97 state, stable 800 mV supply, exact-image root review and the
 restart ownership review. Fresh DDR alone supplies none of the other authority.
-Run one supervised RAM-only attempt with manual power recovery available and
-stop after the first transport failure. Normal restart, fault recovery, thermal
+Run one attempt and stop after the first transport failure. Normal restart, fault recovery, thermal
 response and full domain OFF remain separate physical qualification gaps.
 
 ## Service activation

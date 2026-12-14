@@ -154,7 +154,7 @@ static int off_poll(void *p) { return a733_gpu_platform_off_poll(p); }
 
 /* Returns the result of the cycle 2 ON poll. */
 /* One absolute deadline for every begin and OFF, as the client uses. */
-static uint64_t session_deadline;
+static uint64_t gpu_deadline;
 static int run(unsigned stuck)
 {
     domains_model_setup(0x28, 23);
@@ -173,20 +173,20 @@ static int run(unsigned stuck)
     assert(a733_gpu_platform_init(&gpu, &m.gpu, 3, &ops, 0));
     assert(a733_gpu_platform_bind_pmic(&gpu, &native, &m.provider, &m.lifetime, 9));
     domains_boot();
-    session_deadline = m.now + 8000000;
+    gpu_deadline = m.now + 8000000;
     /* Cycle 1. */
-    assert(a733_gpu_platform_begin(&gpu, session_deadline));
+    assert(a733_gpu_platform_begin(&gpu, gpu_deadline));
     assert(step(a733_gpu_platform_poll, &gpu) == 1);
     assert(core[2] == 8 && gpu.power.core_note[A733_GPU_NOTE_AFTER_POLICY] == 8 &&
            gpu.power.pll_word == 0xf9105300 && (d.ppu[5][2] & 15) == 8);
-    assert(a733_gpu_platform_off_begin(&gpu, session_deadline));
+    assert(a733_gpu_platform_off_begin(&gpu, gpu_deadline));
     assert(step(off_poll, &gpu) == 1);
     assert(gpu.resource_result == A733_GPU_RESOURCE_OK && !gpu.token && !(d.ppu[5][2] & 15) && !core[2]);
     assert(gpu.power.phase == A733_GPU_POWER_OFF && !gpu.power.error);
     /* The modeled TOP5 OFF closed both gates. */
     assert(d.ccu_5c0 == 0x1101037f && d.ccu_5e0 == 0xf1045803);
     /* Cycle 2. */
-    assert(a733_gpu_platform_begin(&gpu, session_deadline));
+    assert(a733_gpu_platform_begin(&gpu, gpu_deadline));
     return step(a733_gpu_platform_poll, &gpu);
 }
 
@@ -243,7 +243,7 @@ int main(void)
            !p->core_note[A733_GPU_NOTE_AFTER_POLICY] && p->core_note[A733_GPU_NOTE_MISR_LATE] == 0x100 &&
            p->core_note[A733_GPU_NOTE_AHB_TOP5_ON] == 0x110103ff && p->core_note[A733_GPU_NOTE_MBUS_TOP5_ON] == 0xf1055803 &&
            core[2] == 8 && p->pll_lock_reads[0] == 4 && p->pll_lock_reads[1] == 4);
-    assert(a733_gpu_platform_off_begin(&gpu, session_deadline) && step(off_poll, &gpu) == 1);
+    assert(a733_gpu_platform_off_begin(&gpu, gpu_deadline) && step(off_poll, &gpu) == 1);
     unsigned retained = 0, consumer = 0;
     for (unsigned i = 0; i < A733_PMIC_REQUESTS; ++i)
         if (m.provider.slots[i].state || m.provider.slots[i].borrow.id) {
@@ -265,7 +265,7 @@ int main(void)
            p->core_note[A733_GPU_NOTE_AHB_TOP5_ON] == 0x110103ff && p->core_note[A733_GPU_NOTE_MBUS_TOP5_ON] == 0xf1055803 &&
            p->core_note[A733_GPU_NOTE_AHB_TOP5_OFF] == 0x1101037f && p->core_note[A733_GPU_NOTE_AHB_OFF_END] == 0x1101037f);
     assert(!p->core_note[A733_GPU_NOTE_AFTER_POLICY] && p->core_note[A733_GPU_NOTE_MISR_LATE] == 0x100);
-    assert(a733_gpu_platform_off_begin(&gpu, session_deadline) && step(off_poll, &gpu) == 1);
+    assert(a733_gpu_platform_off_begin(&gpu, gpu_deadline) && step(off_poll, &gpu) == 1);
     assert(d.top5_reopens == 1 && !(d.ppu[5][2] & 15));
     /* The supply end frees the consumer's provider request slot and keeps
      * its shared DCDC4 token; every slot is then free for the park. */
@@ -276,9 +276,9 @@ int main(void)
     for (unsigned i = 0; i < A733_PMIC_REQUESTS; ++i)
         assert(!m.provider.slots[i].state && !m.provider.slots[i].borrow.id);
     /* A later begin samples DCDC4 again and powers on. */
-    assert(a733_gpu_platform_begin(&gpu, session_deadline) && step(a733_gpu_platform_poll, &gpu) == 1 &&
+    assert(a733_gpu_platform_begin(&gpu, gpu_deadline) && step(a733_gpu_platform_poll, &gpu) == 1 &&
            gpu.pmic_observed && core[2] == 8);
-    assert(a733_gpu_platform_off_begin(&gpu, session_deadline) && step(off_poll, &gpu) == 1);
+    assert(a733_gpu_platform_off_begin(&gpu, gpu_deadline) && step(off_poll, &gpu) == 1);
     /* Gates that stay closed after TOP5 ON: the controller fails at its
      * AHB check after TOP5 ON, with the word, TOP5 ON, the GPU clocked and
      * CORE6 policy 0; the resources and the row stay held. */

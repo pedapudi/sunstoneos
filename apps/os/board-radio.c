@@ -2424,7 +2424,7 @@ static int ce_authorize(void *cookie,const struct a733_ce_config *c,const struct
     struct board_radio_ce_provider *p=cookie;
     const struct board_radio_profile *f=p->profile;
     if(!p->used||!f->ce_authority||!f->secure_ce_authority||!evidence(f->ce_evidence)||
-        !p->source||p->source->engine!=&p->source->owned_session||
+        !p->source||p->source->engine!=&p->source->owned_engine||
         memory!=p->source->engine->controller.memory||t->id!=p->token.id||
         t->owner!=p->token.owner||t->shared!=p->token.shared||t->exclusive!=p->token.exclusive||
         c->owner!=f->ce.owner||c->profile!=A733_CE_TRNG_ONLY||
@@ -2436,7 +2436,7 @@ static int ce_authorize(void *cookie,const struct a733_ce_config *c,const struct
 static int entropy_qualified(void *cookie,const struct a733_ce_engine *engine,uint64_t record)
 {
     struct board_radio_ce_provider *p=cookie;const struct board_radio_profile *f=p->profile;
-    return p->used&&p->source&&engine==p->source->engine&&engine==&p->source->owned_session&&
+    return p->used&&p->source&&engine==p->source->engine&&engine==&p->source->owned_engine&&
         record==f->entropy_record&&record&&f->characterization_record&&f->startup_test_record&&
         f->health_enable_epoch&&evidence(f->entropy_evidence)&&engine->binding.token.id==p->token.id&&
         engine->controller.config.health_profile==f->ce.health_profile&&!f->ce.configure_health;

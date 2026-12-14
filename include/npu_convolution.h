@@ -67,7 +67,7 @@ struct npu_convolution_config {
 };
 /* Private static storage, exposed only for reservation without a heap. All
  * allocations, context, service, source copy and startup records are trusted,
- * disjoint, pinned and inaccessible to other writers for this session. Shared
+ * disjoint, pinned and inaccessible to other writers until the service closes. Shared
  * SMP mappings do not enforce that condition against hostile tasks. */
 struct npu_convolution {
     unsigned char model[NPU_CONVOLUTION_MODEL_CAPACITY];
@@ -188,7 +188,7 @@ int npu_convolution_collect(struct npu_convolution *,uint64_t ticket,
     struct npu_service_reply *,TickType_t wait);
 /* Copy exactly output_bytes only after matching successful DONE with cache finish, before
  * explicit REAP. Refusal preserves output. Reap clears access to that result;
- * all allocations nevertheless remain reserved for the complete session. */
+ * all allocations nevertheless remain reserved until the service closes. */
 int npu_convolution_output(struct npu_convolution *,void *,size_t bytes);
 #if defined(SUNSTONE_NPU_ACTIVE_CANCEL)
 /* Sole bound client, READY only. Copies the unchanged input and poisons output

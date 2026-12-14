@@ -342,7 +342,7 @@ static int program(struct a733_h264_run *r)
     if(n<count){off=offsets[n];value=values[n];}
     else if((n-=count)<18*8){
         /* Cedrus framebuffer SRAM layout. Each picture keeps independent DMA
-         * extents for the entire session, including both MV fields. */
+         * extents for the entire stream, including both MV fields. */
         unsigned frame=n/8,field=n%8;off=0x2e4;value=0;
         if(vga?(frame==slot||(r->picture.frame_num&&frame==(slot^1))):(frame<=slot)){
             if(field<2)value=r->sequence.pictures[frame].poc;

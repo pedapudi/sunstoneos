@@ -9,7 +9,7 @@
 struct ss_npu_backend {
     int (*run)(unsigned,const void *,size_t,void *,size_t,uint64_t);
     int (*close)(void);
-    /* Immutable for the session: the models the backend links, which a test backend may name. A backend that links none
+    /* Immutable for the boot: the models the backend links, which a test backend may name. A backend that links none
      * (the OS image) gives NULL and zero; every model is then registered at run time and reported through info. The
      * backend checks the linked table against its decoded models before bind; bind validates names and public capacities. */
     const struct ss_npu_model *models;

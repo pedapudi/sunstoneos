@@ -89,7 +89,7 @@ enum pvr_ccb_result pvr_ccb_start(struct pvr_ccb *, uint64_t now);
  * Payload semantics, firmware pointers, resource lifetimes, and permissions
  * belong to the command producer. This is not an application admission API.
  * The command header must carry the firmware magic and a non-task command ID.
- * Deadline and now use one monotonic 64-bit clock that does not wrap in-session.
+ * Deadline and now use one monotonic 64-bit clock that does not wrap within a boot.
  * AGAIN means no slot was published; EXPIRED means the supplied deadline passed.
  * Token is written only after publication and the kick complete successfully.
  */

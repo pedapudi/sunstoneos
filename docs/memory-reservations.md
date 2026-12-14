@@ -143,7 +143,7 @@ linker geometry, with separate admission for extended device-memory reservations
 ## DMA users bind through the pool session
 
 DMA images do not lease individual pool allocations around each transfer. The
-[DMA pool session](dma-pool-session.md) takes one parent allocation from this pool
+[DMA pool](dma-pool.md) takes one parent allocation from this pool
 for its lifetime, keeps it device-owned, and registers a fixed catalogue of
 descriptor and payload regions with the [DMA service](dma-service.md). The native
 DMA memory policy admits only those regions, each for its own role. The service

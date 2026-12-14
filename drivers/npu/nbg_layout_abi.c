@@ -1,5 +1,5 @@
 /* The size and field offsets of struct nbg_assembly_layout as the C compiler lays it out, for host tools that mirror the
- * structure (tools/npu-session-catalogue.py). Built only into host libraries, never into an image. */
+ * structure (tools/npu-catalogue.py). Built only into host libraries, never into an image. */
 #include "nbg_assembly.h"
 #include <stddef.h>
 

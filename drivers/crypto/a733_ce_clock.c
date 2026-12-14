@@ -93,7 +93,7 @@ static int fail_at(struct a733_ce_clock *p,unsigned line)
     if(!p->fail_line)p->fail_line=line;
     if(!p->fault_order){(void)a733_fault_order_take(&p->fault_order);if(p->writes)contain(p);else p->contained=1;}
     p->state=A733_CE_CLOCK_RETAINED;
-    /* A failure before any write changed nothing: leave the lock and keep the token, so the owner can end the session
+    /* A failure before any write changed nothing: leave the lock and keep the token, so the owner can close the CE
      * normally with its record. After a write the pass above has run: the mutex goes back through retain, which marks
      * the holder faulted, and the token is released. */
     if(p->held){if(p->writes)SS_STACK_LOAD(a733_ce_clock_ops.retain, p->ops.retain)(p->cookie);else SS_STACK_LOAD(a733_ce_clock_ops.leave, p->ops.leave)(p->cookie);p->held=0;}

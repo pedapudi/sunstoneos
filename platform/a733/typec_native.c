@@ -477,7 +477,7 @@ int a733_typec_native_provider_stop_poll(struct a733_typec_native *n)
     case 0:
         if(n->stage>9||n->setup_fault||n->bus_fault)return provider_stop_fault(n);
         if(n->stage<9){
-            /* No controller programming pass has completed and no session
+            /* No controller programming pass has completed and no
              * operation has enabled VBUS. Pin acquisition admitted only the
              * original input/disabled functions and primed PL8 low. */
             if(n->enable_issued||n->provider.enabled||n->held||n->bus.self||

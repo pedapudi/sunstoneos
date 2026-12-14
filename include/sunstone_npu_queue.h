@@ -5,9 +5,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* The ring holds as many jobs as the open asks for (depth), at most the session's in_flight (its NPU bounds, tools/session.py
- * --npu; docs/designs/npu-resources.md): its entries are carved with its other tables when the application is admitted,
- * and an open deeper than the session's bound is refused. */
+/* The ring holds as many jobs as the open asks for (depth), at most the in_flight the application declared at ss_npu_open
+ * (struct ss_npu_config; docs/designs/npu-resources.md): its entries are carved with its other tables when the NPU opens,
+ * and a queue open deeper than that is refused. */
 /* The queue has a handle for every resident graph the application declares and as many tensors in a handle as its graph has:
  * their tables, the group bitmaps and the tables of edges are allocated when the queue opens, from the NPU pool and sized by
  * the declaration (docs/designs/npu-resources.md). Only the ring's depth is fixed (above): a full ring is backpressure. */
@@ -26,14 +26,13 @@ enum ss_npu_tensor_kind { SS_NPU_INPUT, SS_NPU_OUTPUT };
  * its entire lifetime. Open is a slow asynchronous request: repeat until 1
  * (ready), 0 (pending), or -1 (refused/retained). depth and sequences (the
  * joined sequences the application will register) are fixed at open; each
- * must lie within the bounds the session states (its NPU record's in_flight
- * and sequences), for which admission reserved the NPU's memory before the
- * NPU's page tables were fixed. The session states them because the NPU's
- * memory cannot yet be mapped while it runs; once it can, the open alone will
- * size them. */
+ * must lie within the in_flight and sequences the application declared at
+ * ss_npu_open, for which the NPU's memory was reserved before its page tables
+ * were fixed. They are declared ahead because the NPU's memory cannot yet be
+ * mapped while it runs; once it can, the queue open alone will size them. */
 int ss_npu_queue_open(unsigned depth, unsigned sequences, struct ss_npu_queue **);
 /* The same open, with tensor links chosen at run time instead of the image's constant table: after the scheduler has
- * started, the application passes up to the npu.links edges its session grants (docs/designs/npu-resources.md). The OS
+ * started, the application passes up to the links edges it declared at ss_npu_open (docs/designs/npu-resources.md). The OS
  * copies the table once, checks every edge against the loaded graphs (same representation and size, one producer for each
  * consumer input) and links them before the ring becomes ready. A refused table refuses the open (-1). The table is read
  * only on the first call; later calls poll. */
@@ -87,7 +86,7 @@ int ss_npu_queue_acquire_handle(struct ss_npu_queue *, ss_npu_handle);
  * even when every receipt has been released. 1 released, 0 pending/invalid. */
 int ss_npu_queue_release(struct ss_npu_queue *, struct ss_npu_fence);
 /* Optional final-fence wait: a persistent direct IRQ notification, no service
- * hop or tick polling. Independent session watchdog bounds lost interrupts. */
+ * hop or tick polling. Each job's own submit timeout (at most 1 s) bounds a lost interrupt. */
 int ss_npu_queue_wait(struct ss_npu_queue *, struct ss_npu_fence);
 /* Release every receipt and acquire every used handle or connected group. Repeat until
  * 1 closed, 0 pending, -1 retained. A fault never authorizes resource release. */

@@ -433,17 +433,17 @@ static int write_admitted(struct sunxi_mmc *h)
 {
     const struct sunxi_mmc_write_identity *i=&h->write_identity;
     if(!h->writing||!h->write_authority.admit||i->core!=(uintptr_t)h||
-       i->session!=h->config.token||i->kind!=h->config.kind||!same_card(&i->card,&h->card)||
+       i->token!=h->config.token||i->kind!=h->config.kind||!same_card(&i->card,&h->card)||
        !writable(h)||h->deadline_us!=h->write_request.deadline_us||
        h->borrowed!=h->write_request.source||h->borrowed_bytes!=h->write_request.bytes)goto fail;
     struct sunxi_mmc_write_identity identity=*i;
     struct sunxi_mmc_write_request request=h->write_request;
     struct sunxi_mmc_write_authority authority=h->write_authority;
     int result=SS_STACK_CALL(sunxi_mmc_write_authority.admit, authority.admit)(authority.context,&identity,&request);
-    if(result!=1||identity.core!=(uintptr_t)h||identity.session!=h->config.token||
+    if(result!=1||identity.core!=(uintptr_t)h||identity.token!=h->config.token||
        identity.kind!=h->config.kind||!same_card(&identity.card,&h->card)||
        !same_card(&identity.card,&h->write_identity.card)||
-       identity.core!=h->write_identity.core||identity.session!=h->write_identity.session||
+       identity.core!=h->write_identity.core||identity.token!=h->write_identity.token||
        identity.kind!=h->write_identity.kind||!same_request(&request,&h->write_request)||
        authority.admit!=h->write_authority.admit||authority.context!=h->write_authority.context||
        !writable(h)||h->deadline_us!=request.deadline_us||h->borrowed!=request.source||

@@ -29,8 +29,7 @@ struct a733_media_clock_ops {
      * Authenticate owner/handoff, the exact live common token and borrowed PCK
      * lease, inherited supplies/operating points, all selected-domain writers,
      * local quiescence, reset safety, Device mappings and independent recovery
-     * or an image-owned supervised retained session under
-     * docs/history/a733-smp-supervised-20261214.md. Initial transaction drain remains required;
+     * (the armed WDT0). Initial transaction drain remains required;
      * manual power removal permits no table, buffer or resource reuse.
      * IOMMU mode also reserves VI, DE_SYS and VE_DEC against known native masters.
      * IOMMU additionally requires both banks disabled, inherited tables resolved,

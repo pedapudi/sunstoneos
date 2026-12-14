@@ -12,7 +12,7 @@ int main(void)
         assert(a733_gpu_platform_begin(&gpu,m.now+2000000) && step(a733_gpu_platform_poll,&gpu)==1);
         assert(gpu.pmic.request.id==request && gpu.pmic.rail.id==rail);
         assert(a733_gpu_platform_off_begin(&gpu,m.now+1000000) && step(off_poll,&gpu)==1);
-        m.now=session_deadline+100;
+        m.now=gpu_deadline+100;
         const uint64_t end=m.now+1000000;
         const unsigned reads=m.reads,writes=m.writes;
         if(which==1)gpu.pmic.request.id++;

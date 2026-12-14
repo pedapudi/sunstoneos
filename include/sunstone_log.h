@@ -54,7 +54,7 @@ extern const struct ss_log_storage ss_log_image_storage;
     const struct ss_log_storage ss_log_image_storage = { ss_log_image_rows, \
         (bytes) / sizeof(uint64_t), SS_LOG_STRIDE_WORDS(bytes) }
 
-/* The two OS tasks that consume follow notifications live through the session. Arm a zeroed
+/* The two OS tasks that consume follow notifications live for the boot. Arm a zeroed
  * waiter in the SSH task, or set consumer to SS_LOG_FOLLOW_PYTHON in the interpreter task.
  * Arm after draining a batch. A return of 0 means core 0 published since that batch.
  * A successful arm arranges an index-zero notification. Disarm on close or cancellation.

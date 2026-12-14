@@ -491,8 +491,6 @@ static int initialize(struct a733_camera_native *n,const struct a733_camera_nati
 }
 int a733_camera_native_init(struct a733_camera_native *n,const struct a733_camera_native_config *c)
 {return initialize(n,c,0,NULL,0);}
-int a733_camera_native_supervised_init(struct a733_camera_native *n,const struct a733_camera_native_config *c)
-{return initialize(n,c,1,NULL,0);}
 int a733_camera_native_supervised_stream_init(struct a733_camera_native *n,const struct a733_camera_native_config *c,
     struct a733_camera_dma_slot *metadata,unsigned slots)
 {return slots?initialize(n,c,1,metadata,slots):0;}

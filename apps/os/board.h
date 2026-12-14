@@ -68,7 +68,7 @@ void board_fail_note(uint32_t site,uint32_t value,const void *caller);
 /* Why board_live() is false: bit 28 board.fatal (the OS has no end time);
  * bits 27:0 the counter in ms. */
 uint32_t board_live_refusal(void);
-/* Resident lifetime. Each listed service calls board_service_progress after
+/* Watchdog renewal. Each listed service calls board_service_progress after
  * every bounded iteration of its loop; recording is one atomic store, safe at
  * EL0. The supervising task calls board_resident_renew every 20 ms with the
  * loader's first watchdog expiry in counter ticks; it renews the armed
