@@ -260,7 +260,9 @@ static void radio_owner(void *unused)
     (void)unused;
     /* The radio is an optional service: nothing of the module is touched before its first open (a socket, the Wi-Fi
      * station or the Bluetooth controller). The bring-up reads the module's profile and firmware from the volume
-     * (apps/os/radio.c); without those files, or without a module that answers, the open fails and the OS runs on. */
+     * (apps/os/radio.c); without those files the open fails at once. The service runs once the module's firmware has
+     * started; a module that fails before that (absent, or not answering on SDIO) fails the open the same way, so a
+     * caller sees "no device" rather than a radio that never comes up. Either way the OS runs on. */
     os_service_await(OS_SERVICE_RADIO);
     if(os_radio_bring_up(&radio,board.handles[5],board.handles[6],&board.watchdog_state)!=1){
         atomic_store_explicit(&board.radio_result,3,memory_order_release);
@@ -269,9 +271,13 @@ static void radio_owner(void *unused)
         park();
     }
     atomic_store_explicit(&board.radio_result,1,memory_order_release);
-    os_service_ready(OS_SERVICE_RADIO);
     if(board.handles[6])xTaskNotifyGive(board.handles[6]);
+    unsigned opened=0;
     for(;;){
+        if(!opened){
+            if(radio.session.firmware.state==AIC8800_FW_START_CONFIRMED){os_service_ready(OS_SERVICE_RADIO);opened=1;}
+            else if(atomic_load_explicit(&board.radio_result,memory_order_acquire)==3){os_service_absent(OS_SERVICE_RADIO);opened=1;}
+        }
         int parked=os_radio_quiesce_parked();
         if(parked)goto radio_return_wait;
         if(os_radio_quiesce_requested()){
@@ -335,7 +341,7 @@ static void radio_client(void *unused)
     (void)unused;
     /* The network client runs once the owner has brought the module up, and parks when the bring-up failed: the owner
      * notifies this task with either result. */
-    while(!os_service_running(OS_SERVICE_RADIO)){
+    while(!atomic_load_explicit(&board.radio_result,memory_order_acquire)){
         (void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
         if(atomic_load_explicit(&board.radio_result,memory_order_acquire)==3)park();
     }

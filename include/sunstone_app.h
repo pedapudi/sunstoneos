@@ -153,12 +153,14 @@ struct ss_thermal_status {
     int32_t millicelsius[5], reserved;
 };
 void ss_thermal_status(struct ss_thermal_status *status);
-/* The radio station: the stage it has reached and whether it is finished. Copies a snapshot and starts nothing: the
- * first network call starts the station, and before it the snapshot is zero. stage is the enum a733_radio_stage of include/a733_radio_result.h; done is 1 once the
- * scan has completed, or the station has failed, so that the application can finish and the OS
- * can shut the module down and publish the full result. */
+/* The radio station: the stage it has reached and whether it is finished. The first call opens the radio service and
+ * so starts the station, as the first network call does; later calls copy a snapshot. stage is the enum
+ * a733_radio_stage of include/a733_radio_result.h; done is 1 once the scan has completed, or the station has failed,
+ * so that the application can finish and the OS can shut the module down and publish the full result. no_device is 1
+ * (with failed and done) when the service's open failed: the radio module, or its profile or firmware files under
+ * /sunstone/firmware/, are absent, or the module did not start its firmware. */
 struct ss_radio_status {
-    uint32_t stage, failed, done, reserved;
+    uint32_t stage, failed, done, no_device;
 };
 void ss_radio_status(struct ss_radio_status *status);
 /* The Bluetooth controller of the radio module (docs/designs/bluetooth-bringup.md), in every image. It starts for an

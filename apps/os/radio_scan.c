@@ -115,7 +115,8 @@ void os_radio_scan_step(struct board_radio *r, int result)
 }
 void ss_radio_status(struct ss_radio_status *status)
 {
+    const int open = os_radio_station_open();
     unsigned s = atomic_load_explicit(&state, memory_order_acquire);
-    *status = (struct ss_radio_status){0, s == FAILED, s != RUNNING, 0};
+    *status = (struct ss_radio_status){0, s == FAILED || open < 0, s != RUNNING || open < 0, open < 0};
     status->stage = atomic_load_explicit(&stage_seen, memory_order_acquire);
 }

@@ -1,7 +1,8 @@
 /* The radio service of the OS image (docs/os-image.md): the AIC8800 module's one owner, for the Wi-Fi station and the
  * Bluetooth controller. It is an optional service. main.c creates the owner and network client tasks at boot, and
- * nothing of the module is touched until the service's first open: a network call (os_radio_station_open) or the
- * Bluetooth controller. The owner task then builds the radio here (os_radio_bring_up) from the files under
+ * nothing of the module is touched until the service's first open: a network call or ss_radio_status
+ * (os_radio_station_open), or the Bluetooth controller. The service is running once the module's firmware has started,
+ * and absent (its open answers -1, "no device") when the files or the module are missing. The owner task then builds the radio here (os_radio_bring_up) from the files under
  * /sunstone/firmware/ on the volume, and stops it again when the OS stops (the quiesce step below). */
 #include "os.h"
 #include "sunstone_stack_callbacks.h"
@@ -171,20 +172,11 @@ int os_radio_start(void)
     SS_STACK_TARGET(os_quiesce.expired, radio_quiesce_expired);
     return os_quiesce_register(&radio_quiesce);
 }
-/* The Wi-Fi station. The module's owner serves two clients, the station and the Bluetooth controller, and how far the
- * radio runs is fixed when it is built (apps/board/radio.h board_radio_stage): with the station to the stage the
- * profile names, without it to the firmware's start confirmation, where the module is held for Bluetooth with no Wi-Fi
- * start, scan or association. A network call asks for the station (apps/board/radio.c sunstone_net_call_post calls
- * os_radio_station_open at the first one); the Bluetooth controller opens the radio service alone. The answer is taken
- * when the owner builds the radio, so the station runs when a network call came before that moment. */
-static atomic_uint station_wanted;
-static unsigned station;
-int os_radio_station_open(void)
-{
-    atomic_store_explicit(&station_wanted,1,memory_order_release);
-    return os_service_open(OS_SERVICE_RADIO);
-}
-int board_radio_station(void){return (int)station;}
+/* The Wi-Fi station and the Bluetooth controller share the module, and the radio always runs the station to the stage
+ * the profile names, whichever client opened the service first: a Bluetooth-first boot keeps Wi-Fi for a later network
+ * call, as the board image always did (apps/board/radio.c board_radio_station's default). A station with no network
+ * configured on the volume scans once and parks (station_configured). A network call or ss_radio_status opens it. */
+int os_radio_station_open(void){return os_service_open(OS_SERVICE_RADIO);}
 /* The files of the radio, on the volume (the card's FAT32 partition, or the bench volume):
  *   /sunstone/firmware/radio-profile.bin   the 1,872-byte profile (apps/os/radio_profile.c)
  * and the module's four firmware images under their upstream names, in the order of the firmware engine's roles
@@ -267,7 +259,6 @@ int os_radio_bring_up(struct board_radio *r,TaskHandle_t owner,TaskHandle_t clie
     /* A stop that found the radio unopened closed it; one that runs now leaves nothing to build. */
     if(!atomic_compare_exchange_strong_explicit(&built,&none,RADIO_BUILDING,memory_order_acq_rel,memory_order_acquire))return 0;
     int ok=r&&owner==xTaskGetCurrentTaskHandle()&&client&&watchdog_state&&board_radio_chip_id()&&!os_stop_requested();
-    station=atomic_load_explicit(&station_wanted,memory_order_acquire);
     ok=ok&&file_size(RADIO_PROFILE_FILE)==sizeof(raw_profile)&&file_read(RADIO_PROFILE_FILE,&raw_profile,sizeof(raw_profile))&&
         os_radio_profile_runtime(&profile,&raw_profile,a733_smp_counter()/24);
     for(unsigned i=0;ok&&i<4;++i){
