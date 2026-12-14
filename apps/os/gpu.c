@@ -131,7 +131,7 @@ void os_gpu_client_memory(void)
     client_table_bytes = PVR_GPU_SERVICE_TABLE_BYTES(submitters + 1);
     const size_t align = _Alignof(struct pvr_compute_queue_client);
     const size_t offset = (client_table_bytes + align - 1) & ~(align - 1);
-    client_table = os_owner_memory(offset + submitters * sizeof(*submitter_table), 0, OS_MEMORY_EL0_WRITE);
+    client_table = os_owner_memory(offset + submitters * sizeof(*submitter_table), 0, OS_MEMORY_CACHED);
     if (client_table) submitter_table = (void *)((unsigned char *)client_table + offset);
 }
 static int service_init(unsigned core)
@@ -835,8 +835,6 @@ void os_gpu_queue_irq(void)
     portYIELD_FROM_ISR(woken);
 }
 
-int os_gpu_queue_task_privileged(void (*entry)(void *),void *context)
-{ return pvr_gpu_service_task_privileged(entry, context) == pdTRUE; }
 int os_gpu_queue_pins(struct a733_pin_handoff *pins) { return pins != NULL; }
 int os_gpu_queue_start_entry(void)
 {

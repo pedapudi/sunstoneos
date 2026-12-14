@@ -511,8 +511,6 @@ static int mask(void *cookie)
         if(time>=end||sunstone_deadline_wait_until(end-time<1000?end:time+1000)<0)return -1;
     }
 }
-int os_audio_task_privileged(void (*entry)(void *),void *context)
-{return (!context&&entry==os_audio_task)||a733_dma_pool_task_privileged(entry,context)==pdTRUE;}
 /* PB5, PB6 and PB8 join the board pin manager's authority. */
 int os_audio_pins(struct a733_pin_handoff *pins)
 {
@@ -607,7 +605,7 @@ int os_audio_capture_memory(void)
     /* Admit up to two s16 channels, including padding to the final period. */
     const size_t bytes=(size_t)audio->capture_samples*4;
     audio->capture_capacity=(bytes+period-1)&~(period-1);
-    uint8_t *base=os_owner_memory(SS_CAPTURE_HEADROOM+audio->capture_capacity,0,OS_MEMORY_EL0_WRITE);
+    uint8_t *base=os_owner_memory(SS_CAPTURE_HEADROOM+audio->capture_capacity,0,OS_MEMORY_CACHED);
     if(!base)return 0;
     audio->capture_pcm=base+SS_CAPTURE_HEADROOM;
     return 1;

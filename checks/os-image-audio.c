@@ -21,7 +21,7 @@ int umem_alloc(struct umem *m,const struct umem_request *r,struct umem_buf *b)
 int a733_dma_pool_session_storage(const void *p,size_t n){(void)p;(void)n;check(0,238);return 0;}
 void *os_owner_memory(uint64_t bytes,uint64_t align,unsigned attributes)
 {
-    check(bytes&&align==0&&attributes==OS_MEMORY_EL0_WRITE,233);
+    check(bytes&&align==0&&attributes==OS_MEMORY_CACHED,233);
     if(bytes>sizeof(capture_storage))return NULL;
     ++pcm_reservations;
     return capture_storage;

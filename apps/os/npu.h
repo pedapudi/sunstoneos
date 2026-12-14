@@ -81,7 +81,6 @@ int os_npu_retirement_check(void);
 #define OS_NPU_STATE_LINKED (1u<<14)
 unsigned os_npu_retirement_state(void);
 void os_npu_client_task(void *);
-int os_npu_task_privileged(void (*)(void *),void *);
 struct a733_pin_handoff;
 int os_npu_pins(struct a733_pin_handoff *);
 int os_npu_start(void);

@@ -41,16 +41,5 @@ int main(int argc,char **argv)
  assert(device_memory_retain(pool,second));
  struct device_memory_lease spare;struct device_memory_extent unused;
  assert(!device_memory_acquire(pool,3,A733_USB_MEMORY_BYTES-A733_USB_MEMORY_PARENT_BYTES,&spare,&unused));
- assert(!a733_usb_memory_to_app((void *)A733_USB_MEMORY_BASE,4096));
- assert(!a733_usb_memory_to_app((void *)(A733_USB_MEMORY_DATA_START-1),1));
- assert(!a733_usb_memory_to_app((void *)A733_USB_MEMORY_DATA_START,0));
- assert(a733_usb_memory_to_app((void *)A733_USB_MEMORY_DATA_START,A733_USB_MEMORY_DATA_BYTES)==(void *)A733_USB_MEMORY_APP_START);
- assert(a733_usb_memory_from_app((void *)A733_USB_MEMORY_APP_START,A733_USB_MEMORY_DATA_BYTES)==(void *)A733_USB_MEMORY_DATA_START);
- assert(a733_usb_memory_to_app((void *)(A733_USB_MEMORY_DATA_END-1),1)==(void *)(A733_USB_MEMORY_APP_END-1));
- assert(!a733_usb_memory_to_app((void *)(A733_USB_MEMORY_DATA_END-1),2));
- assert(!a733_usb_memory_from_app((void *)A733_USB_MEMORY_APP_END,1));
- assert(!a733_usb_memory_from_app((void *)(A733_USB_MEMORY_APP_START-1),1));
- assert(!a733_usb_memory_from_app((void *)(A733_USB_MEMORY_APP_END-1),SIZE_MAX));
- assert(!a733_usb_memory_to_app((void *)jpeg.cpu,jpeg.bytes));
- puts("USB NC pool capacity, first parent placement and payload alias bounds passed");return 0;
+ puts("USB NC pool capacity and first parent placement passed");return 0;
 }

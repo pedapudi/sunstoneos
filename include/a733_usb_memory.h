@@ -10,7 +10,6 @@
 #endif
 #define A733_USB_MEMORY_BYTES (A733_USB_MEMORY_END-A733_USB_MEMORY_BASE)
 #endif
-#define A733_USB_MEMORY_ALIAS_BASE 0x7a000000
 #define A733_USB_MEMORY_DATA_OFFSET 0x40000
 #define A733_USB_MEMORY_DATA_BYTES 0x400000
 /* The parent lease is sized from the device count. Each device record owns two
@@ -63,7 +62,6 @@
 /* Backing for n records: parent and retained leases in whole 2 MiB chunks.
  * For 127 records of four endpoints this is 0xe00000 (14 MiB). */
 #define A733_USB_MEMORY_ARENA_FOR(n) ((A733_USB_MEMORY_PARENT_FOR(n)+A733_USB_MEMORY_RETAINED_BYTES+0x1fffffu)&~0x1fffffu)
-#define A733_USB_MEMORY_ALIAS_TABLES 3
 #ifndef __ASSEMBLER__
 #include <stddef.h>
 #include <stdint.h>
@@ -78,8 +76,6 @@ static inline uintptr_t a733_usb_memory_parent_base(void) { return A733_USB_MEMO
 #endif
 #define A733_USB_MEMORY_DATA_START (a733_usb_memory_parent_base()+A733_USB_MEMORY_DATA_OFFSET)
 #define A733_USB_MEMORY_DATA_END (A733_USB_MEMORY_DATA_START+A733_USB_MEMORY_DATA_BYTES)
-#define A733_USB_MEMORY_APP_START ((uintptr_t)A733_USB_MEMORY_ALIAS_BASE+A733_USB_MEMORY_DATA_OFFSET)
-#define A733_USB_MEMORY_APP_END (A733_USB_MEMORY_APP_START+A733_USB_MEMORY_DATA_BYTES)
 _Static_assert(A733_USB_MEMORY_DATA_OFFSET+A733_USB_MEMORY_DATA_BYTES<=A733_USB_MEMORY_PARENT_BYTES,
     "USB payload must fit its parent lease");
 _Static_assert(SUNSTONE_USB_HOST_DEVICES>=1u&&SUNSTONE_USB_HOST_DEVICES<=127u,"USB addresses are 1 to 127");
@@ -94,21 +90,5 @@ _Static_assert(A733_USB_MEMORY_DATA_OFFSET+A733_USB_MEMORY_DATA_BYTES<=A733_USB_
 _Static_assert(A733_USB_MEMORY_PARENT_BYTES+A733_USB_MEMORY_RETAINED_BYTES<=A733_USB_MEMORY_BYTES,
     "the linked USB arena is too small for this device count: the layout record must reserve A733_USB_MEMORY_ARENA_FOR(devices)");
 #endif
-/* Zero-length and crossing ranges have no application view. This conversion
- * does not grant a lease or authorize access to a device-owned buffer. */
-static inline const void *a733_usb_memory_to_app(const void *pointer,size_t bytes)
-{
-    uintptr_t p=(uintptr_t)pointer,base=a733_usb_memory_parent_base();
-    uintptr_t start=base+A733_USB_MEMORY_DATA_OFFSET,end=start+A733_USB_MEMORY_DATA_BYTES;
-    return base&&bytes&&p>=start&&p<end&&bytes<=end-p?
-        (const void *)(p-base+A733_USB_MEMORY_ALIAS_BASE):NULL;
-}
-static inline void *a733_usb_memory_from_app(const void *pointer,size_t bytes)
-{
-    uintptr_t p=(uintptr_t)pointer,base=a733_usb_memory_parent_base();
-    return base&&bytes&&p>=A733_USB_MEMORY_APP_START&&p<A733_USB_MEMORY_APP_END&&
-        bytes<=A733_USB_MEMORY_APP_END-p?
-        (void *)(p-A733_USB_MEMORY_ALIAS_BASE+base):NULL;
-}
 #endif
 #endif

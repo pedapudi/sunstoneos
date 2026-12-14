@@ -32,7 +32,7 @@ FIXTURE = r'''
 #define OS_RESULT_FIXED_BYTES (sizeof(struct ss_result)+sizeof(struct ss_failure))
 #define OS_NPU_REPORT_BYTES 104u
 enum { OS_GRANT_USB0=1, OS_GRANT_CPU_CLOCK=2, OS_GRANT_NPU=4, OS_MEMORY_CACHED=0,
-       OS_MEMORY_EL0_WRITE=4, SUNSTONE_DEADLINE_ERROR=-1 };
+       SUNSTONE_DEADLINE_ERROR=-1 };
 enum { SMALL_OP=1, LARGE_OP=9, FIFO_BYTES=4096, PANEL_BYTES=512 };
 
 static uint8_t source[LARGE_REPLY], wire[sizeof(struct ss_host_frame)+LARGE_REPLY];
@@ -55,12 +55,12 @@ typedef void *TaskHandle_t;
 static void app(const struct ss_grant *grant){(void)grant;}
 static const struct {void (*main)(const struct ss_grant *);} ss_application={app};
 static int os_granted(unsigned mask){return mask==OS_GRANT_USB0;}
-/* The OS's own frame is kernel memory; the application's mailbox frame is the one EL0 writes. */
+/* os_host_memory takes the OS's own frame first and the application's mailbox frame second. */
 static void *os_owner_memory(size_t bytes,size_t align,unsigned attrs)
 {
-    assert(!align&&(attrs==OS_MEMORY_EL0_WRITE||attrs==OS_MEMORY_CACHED));
+    assert(!align&&attrs==OS_MEMORY_CACHED);
     ++allocated;alloc_bytes=bytes;
-    if(attrs==OS_MEMORY_CACHED)os_bytes=bytes;else app_bytes=bytes;
+    if(allocated%2==0)os_bytes=bytes;else app_bytes=bytes;
     return deny_alloc?NULL:calloc(1,bytes);
 }
 size_t os_thermal_report_capacity(void){return 0;}

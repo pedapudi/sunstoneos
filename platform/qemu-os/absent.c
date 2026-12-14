@@ -40,7 +40,6 @@ int a733_usb_platform_native_write(void *c, uintptr_t a, uint32_t v) { (void)c; 
 /* No Crypto Engine: its owner (apps/os/ce.c) is not linked, its start creates no task and INTID 200 never fires. */
 struct a733_pin_handoff;
 int os_ce_start(void) { return 1; }
-int os_ce_task_privileged(void (*entry)(void *), void *context) { (void)entry; (void)context; return 0; }
 int os_ce_pins(struct a733_pin_handoff *pins) { return pins != 0; }
 void os_ce_irq(void) { ABSENT("CE interrupt"); }
 /* No radio: workload 2 starts neither the radio owner nor the network client. */
@@ -65,7 +64,6 @@ int board_radio_profile_runtime(struct board_radio_profile *o, const struct boar
 
 /* No Bluetooth controller: the radio owner, which would start it, is absent; the route table names its UART line. */
 int os_bluetooth_start(void) { return 1; }
-int os_bluetooth_task_privileged(void (*entry)(void *), void *context) { (void)entry; (void)context; return 0; }
 int os_bluetooth_pins(struct a733_pin_handoff *pins) { return pins != 0; }
 void os_bluetooth_irq(void) { ABSENT("bluetooth interrupt"); }
 
@@ -75,7 +73,6 @@ void os_bluetooth_irq(void) { ABSENT("bluetooth interrupt"); }
 struct ss_gpu_share;
 struct ss_grant;
 int os_gpu_queue_start_entry(void) { return 1; }
-int os_gpu_queue_task_privileged(void (*entry)(void *), void *context) { (void)entry; (void)context; return 0; }
 int os_gpu_queue_pins(struct a733_pin_handoff *pins) { return pins != 0; }
 void os_gpu_queue_irq(void) { ABSENT("GPU interrupt"); }
 void os_gpu_client_memory(void) {}

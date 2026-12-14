@@ -10,7 +10,6 @@
 #include "sunstone_task_stack.h"
 #ifdef SUNSTONE_A733_OS
 #include "../os/cpu-return.h"
-extern int os_task_at_el1(void);
 #endif
 #include "cached.h"
 #include "a733_memory_uncached.h"
@@ -133,19 +132,12 @@ __attribute__((noinline)) void board_fail_note(uint32_t site,uint32_t value,cons
     (void)site;(void)value;(void)caller;
 #endif
 }
-#ifdef SUNSTONE_A733_OS
-/* Set by an application failure (ss_fail), which runs at EL0, where the wipe's cache maintenance traps: the radio
- * owner then wipes at EL1 (os_wifi_credential_poll). */
-_Atomic unsigned board_fail_from_el0;
-#endif
 static void fail_session(void)
 {
 #ifdef SUNSTONE_A733_OS
-    /* A fault ends the session: the Wi-Fi credential leaves RAM first (EL1 callers only). Only a radio session receives
-     * a credential (tools/board_images.py), and the session decode ties the radio grant to a radio workload. */
-    if(a733_board_radio_workload(board.session.workload)&&os_task_at_el1()&&
-       !atomic_load_explicit(&board_fail_from_el0,memory_order_acquire))
-        os_wifi_credential_wipe();
+    /* A fault ends the session: the Wi-Fi credential leaves RAM first. Only a radio session receives a credential
+     * (tools/board_images.py), and the session decode ties the radio grant to a radio workload. */
+    if(a733_board_radio_workload(board.session.workload))os_wifi_credential_wipe();
 #endif
     fail_close();
 }

@@ -176,7 +176,7 @@ def classify_owner(func: str, loc: str, pc: int, irq_base: int, irq_end: int, ir
     if func.startswith('ss_owner_') or func in ('ssKernelInspect', 'ssKernelMakeReady'):
         return 'owner_queue'
     if func in ('vTaskSwitchContext', 'ssKernelSwitch', 'ssKernelPullIdle', 'ssKernelBandSet',
-                'os_space_switch_in', 'ssKernelPullTargets'):
+                'ssKernelPullTargets'):
         return 'switch'
     if func.startswith(('ssKernel', 'ss_control_', 'ss_notification_', 'vPort', 'xPort', 'ulPort', 'pxPort')):
         return 'scheduler_service'

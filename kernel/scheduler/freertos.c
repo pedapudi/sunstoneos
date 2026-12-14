@@ -1035,7 +1035,8 @@ static bool ssKernelAddTask(TCB_t *t, const void *const *requested_space)
         /* The tag os_space_assign gives the task below. */
         TCB_t *creator = ssKernelSelf();
         const void *space = requested_space ? *requested_space : t->pxTaskTag ? (const void *)t->pxTaskTag :
-                            creator ? (const void *)creator->pxTaskTag : NULL;
+                            creator ? (const void *)creator->pxTaskTag :
+                            os_space_app_init_active ? (const void *)&os_space_application_tag : NULL;
         unsigned placed = os_space_placed_priority(space, (unsigned)t->uxPriority, mask, a733_rt_effective_service_mask());
         t->uxPriority = placed;
 #if ( configUSE_MUTEXES == 1 )

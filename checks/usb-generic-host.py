@@ -35,7 +35,7 @@ def main():
     parser.add_argument('--services', type=Path, default=ROOT,
                         help='Source checkout supplying the OS broker')
     parser.add_argument('--resume', action='store_true')
-    parser.add_argument('--alias', action='store_true', help='Model the real application RO alias and compile its actual TX adapter')
+    parser.add_argument('--os-host', dest='alias', action='store_true', help='Model the OS host: its arena at the OS address and its actual TX adapter')
     defaults = ['hid', 'hid-large', 'hid-error', 'hid-alternates', 'serial', 'serial-nak-in',
                 'serial-nak-out', 'serial-cancel', 'serial-lost-control', 'serial-in-error',
                 'serial-in-error-return', 'serial-return-held', 'iso', 'iso-depth-refused',
@@ -144,7 +144,7 @@ bool model_usb_address_space(unsigned slots) {
              '-DSUNSTONE_SYSINFO=1', '-DSUNSTONE_USB_HOST_DEVICES=127', '-DA733_USB_MEMORY_END=0x43000000', *SANITIZE]
     flags += ['-I' + str(path) for path in includes]
     if args.alias:
-        flags += ['-DSUNSTONE_USB_APP_ALIAS=1']
+        flags += ['-DSUNSTONE_USB_OS_HOST=1']
     objects, dependencies = [], set()
     for number, unit in enumerate(units):
         obj, dep = out / f'unit-{number}.o', out / f'unit-{number}.d'
@@ -163,7 +163,7 @@ bool model_usb_address_space(unsigned slots) {
                          ROOT / 'drivers/usb/host/serial-source.py',
                          ROOT / 'drivers/usb/host/serial-control.inc',
                          ROOT / 'drivers/usb/host/hub.patch'])
-    record = {'result': 'PASS', 'hardware_access': False, 'cases': args.cases, 'application_alias': args.alias,
+    record = {'result': 'PASS', 'hardware_access': False, 'cases': args.cases, 'os_host': args.alias,
               'boundary': 'Actual classes, adapter, xHCI and resource providers; modeled controller, peripherals, Type-C checkpoint and IRQ delivery. No CPU startup or physical timing proof.',
               'inputs': {str(p): hashlib.sha256(p.read_bytes()).hexdigest()
                          for p in sorted(dependencies)},

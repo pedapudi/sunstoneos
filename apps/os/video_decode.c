@@ -811,7 +811,6 @@ void os_video_decode_irq(void)
     portYIELD_FROM_ISR(woken);
 }
 
-int os_video_decode_task_privileged(void (*entry)(void *),void *context){return !context&&entry==os_video_decode_task;}
 int os_video_decode_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
 /* A FAULT service first gets its close: DONE once it is CLOSED, FAULT (site 0x941) when a close step failed or the
  * failure was uncertain (apps/os/device-fault.h). */

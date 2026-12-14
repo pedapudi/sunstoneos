@@ -177,9 +177,6 @@ static void loader(void *unused)
     vTaskSuspend(NULL);
 }
 
-/* The loader runs at EL1: it writes regions that the application sees read-only and drives the device. */
-int os_large_task_privileged(void (*entry)(void *), void *context)
-{ (void)context; return entry == loader || os_memory_task_privileged(entry); }
 /* The SD binding authorizes the pins its card needs (apps/os/large_sd.c); a board without one authorizes none. */
 __attribute__((weak)) int os_large_sd_pins(struct a733_pin_handoff *pins) { (void)pins; return 1; }
 int os_large_pins(struct a733_pin_handoff *pins) { return os_large_sd_pins(pins); }
@@ -187,8 +184,6 @@ extern int os_sd_quiesce_register(void) __attribute__((weak));
 int os_large_start(void)
 {
     if(os_sd_quiesce_register&&!os_sd_quiesce_register())return 0;
-    /* The service of the application's run-time memory requests (apps/os/memory.c). */
-    if(!os_memory_start())return 0;
     const int need_loader = os_large_count();
     if (!need_loader) return 1;
     return os_guarded_task_create_affinity(loader, "large-load", 2048, NULL, PRIORITY, &task_state, a733_rt_effective_service_mask()) != NULL;

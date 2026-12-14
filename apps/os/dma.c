@@ -85,8 +85,6 @@ static _Noreturn void fatal(void *unused)
         for(;;)vTaskSuspend(NULL);
     platform_panic("DMA retained state",1);
 }
-int os_dma_task_privileged(void (*entry)(void *),void *arg)
-{return a733_dma_pool_task_privileged(entry,arg)==pdTRUE;}
 int os_dma_pins(struct a733_pin_handoff *unused)
 {(void)unused;return os_session_admitted()!=NULL;}
 static int mask_timely(void)
@@ -159,7 +157,7 @@ int os_dma_memory(void)
     const size_t descriptors=(size_t)__builtin_popcount(OS_DMA_COPY_CHANNELS)*DEVICE_MEMORY_PAGE;
     /* Allocate data before the application page tables are published. Its
      * writable blocks contain only the copy's input/output, never DMA links. */
-    void *data=os_owner_memory_below(2*descriptors,DEVICE_MEMORY_PAGE,OS_MEMORY_EL0_WRITE,A733_DMA0_DATA_LIMIT);
+    void *data=os_owner_memory_below(2*descriptors,DEVICE_MEMORY_PAGE,OS_MEMORY_CACHED,A733_DMA0_DATA_LIMIT);
     if(!data)return 0;
     dma.data=data;dma.data_bytes=2*descriptors;
     /* With the I2S stream granted, the audio service's pool takes the data and the descriptor pages

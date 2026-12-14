@@ -115,7 +115,6 @@ static struct npu_meta *meta_init(struct umem *ledger)
     meta_state.ledger=ledger;meta_state.newest=NULL;
     return &meta_state.meta;
 }
-static unsigned creating; /* Only while os_npu_start creates its two tasks. */
 static int clock_now(uint64_t *now)
 {return a733_counter_clock_now(&providers.shared.counter,now);}
 static int fail(void);
@@ -233,14 +232,9 @@ static int fail_at(uint32_t line,enum npu_service_operation op,unsigned model,ui
         if(watch){f->watch_valid=1;f->now=watch->now;f->end=watch->end;f->gate=watch->gate;}
         /* These fields have atomic publication. A timeout does not authorize
          * reading mutable controller fields owned by the NPU worker. The
-         * runtime and its slot table are in kernel ledger pages, which an
-         * application's tables do not map. Every task of an application runs
-         * at EL0, so an EL0 caller (a retirement failure in ss_finish, or any
-         * other task of the application) records slot_state 0 and reads only
-         * the signal words in the image. The device state is null before
-         * admission and the slot pointer before prepare. */
-        extern int os_task_at_el1(void);
-        f->slot_state=os_task_at_el1()&&npu.device&&RT.slot?
+         * device state is null before admission and the slot pointer before
+         * prepare. */
+        f->slot_state=npu.device&&RT.slot?
             atomic_load_explicit(&RT.slot[0].state,memory_order_acquire):0;
         f->runtime_failed=atomic_load_explicit(&npu.signals.runtime_failed,memory_order_acquire);
         f->irq_pending=atomic_load_explicit(&npu.signals.irq_pending,memory_order_acquire);
@@ -799,9 +793,6 @@ failed:
 /* The bootstrap and the registered client call a733_counter_clock_now, which
  * masks DAIF, so both start at EL1t. Only their two creations in
  * os_npu_start qualify; any other task with these entries starts at EL0. */
-int os_npu_task_privileged(void (*entry)(void *),void *context)
-{return (creating&&!context&&(entry==bootstrap||entry==os_npu_client_task))||
-    npu_service_task_privileged(entry,context)==pdTRUE;}
 /* A session that does not grant the NPU leaves its entries without effect: no pin, task, interrupt or register. */
 int os_npu_pins(struct a733_pin_handoff *pins){return pins&&os_session_admitted();}
 /* Each start refusal records its own source line (group NPU, value 0). */
@@ -1070,10 +1061,8 @@ int os_npu_start(void)
     if(!a733_npu_startup_init(&npu.device->startup,&startup,&p,NULL,NULL))return REFUSE();
     /* The low boot mode of the grant's performance service: the NPU starts at its 492 MHz point. */
     if(os_perf_enabled()&&os_perf_boot_mode()==2&&!a733_npu_startup_rate(&npu.device->startup,492))return REFUSE();
-    creating=1;
     npu.bootstrap=os_guarded_task_create_affinity(bootstrap,"os-npu-boot",STACK,NULL,4,&npu.device->tasks[0],OS_NPU_AFFINITY);
     npu.client=os_guarded_task_create_affinity(os_npu_client_task,"os-npu-app",STACK,NULL,3,&npu.device->tasks[1],OS_NPU_AFFINITY);
-    creating=0;
     /* Under the ring the graphs are loaded when it opens, after the scheduler has started (npu_runtime_load_resident):
      * hashing and assembling megabytes would outlast the second that the secondary cores wait for the primary core. */
     TaskHandle_t clients[]={npu.client};

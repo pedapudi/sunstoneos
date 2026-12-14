@@ -32,8 +32,6 @@
 #include "../../apps/os/application.h"
 #include "../../apps/os/os-task.h"
 TaskHandle_t os_application_main_task(void);
-uint64_t os_sd_owner_entry_ttbr(void) __attribute__((weak));
-extern uint64_t os_space_kernel_ttbr;
 TaskHandle_t os_sd_owner_task(void) __attribute__((weak));
 uint32_t os_sd_owner_cores_served(void) __attribute__((weak));   /* only an image with the SD owner has one */
 const uint64_t *os_large_tag(void);
@@ -294,7 +292,6 @@ static void monitor(void *unused)
                     put(&s, " sdowner="); put_dec(&s, xTaskGetApplicationTaskTag(owner) != 0);
                     put(&s, " sdowner_cores="); put_dec(&s, vTaskCoreAffinityGet(owner));
                     put(&s, " sdowner_served="); put_dec(&s, os_sd_owner_cores_served());
-                    put(&s, " sdentry="); put_dec(&s, os_sd_owner_entry_ttbr() != os_space_kernel_ttbr);   /* 1: it began in a space */
                 }
                 flush(&s);
             }
@@ -433,7 +430,7 @@ const struct os_large_device *__wrap_os_large_device(void)
     return &device;
 }
 #endif
-void os_large_report(const struct large_slot *slot, const struct app_space *space)
+void os_large_report(const struct large_slot *slot)
 {
     struct line l = {.used = 0};
     put(&l, "LARGE-ADMITTED index="); put_dec(&l, slot->index);
@@ -441,8 +438,6 @@ void os_large_report(const struct large_slot *slot, const struct app_space *spac
     put(&l, " bytes="); put_hex(&l, slot->bytes);
     put(&l, " flags="); put_dec(&l, slot->flags);
     put(&l, " state="); put_dec(&l, slot->state);
-    put(&l, " tables="); put_dec(&l, space->tables);
-    put(&l, " asid="); put_dec(&l, space->asid);
     flush(&l);
 }
 #endif

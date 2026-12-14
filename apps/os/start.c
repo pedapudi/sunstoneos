@@ -30,16 +30,11 @@ _Static_assert(OS_RECOGNITION_CORE==A733_SMP_APPLICATION_CORE,"recognition core 
 _Static_assert(BOARD_SERVICE_PMIC==0&&BOARD_SERVICE_USB0==1&&BOARD_SERVICE_TYPEC==2&&BOARD_SERVICE_POWER==3&&BOARD_SERVICE_USB2==4,
     "USB service selection IDs");
 int board_usb0_enabled(void){return os_granted(OS_GRANT_USB0);}
+/* Every task of the OS image runs at EL1 in the kernel's one translation table, the application's among them: the
+ * application and the OS are one trust domain (docs/memory-protection.md). The board's port asks this hook for the
+ * exception level of each task it creates. */
 int board_application_task_privileged(void (*entry)(void *),void *context)
-{
-#ifdef SUNSTONE_CPU0_ONESHOT
-    extern bool ss_kernel_active_idle_entry(void (*)(void *));
-    if (ss_kernel_active_idle_entry(entry)) return 1;
-#endif
-    for(unsigned i=0;i<os_application_count;++i)
-        if(SS_STACK_CALL(os_applications.task_privileged, os_applications[i].task_privileged)(entry,context)==1)return 1;
-    return 0;
-}
+{(void)entry;(void)context;return 1;}
 int board_application_pins(struct a733_pin_handoff *pins)
 {
 #ifdef SUNSTONE_SYSINFO_LOG
@@ -75,10 +70,6 @@ int board_application_start(void)
         board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0xfffc,(const void *)os_obs_accels_start);return 0;}
     if(ss_account_start()!=0){
         board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0xfffb,(const void *)ss_account_start);return 0;}
-#endif
-#ifdef SUNSTONE_IMAGE_TASK_COUNTS
-    if(!os_scheduler_publish_memory()){
-        board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0xfffa,(const void *)os_scheduler_publish_memory);return 0;}
 #endif
 #ifdef SUNSTONE_SYSINFO_LOG
     os_log_boot_ready();

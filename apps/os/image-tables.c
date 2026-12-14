@@ -74,7 +74,6 @@ int os_board_providers_init(const struct a733_native_usb_config *config,void (*f
 {
     const struct os_session *session=os_session_admitted();
     if(!session)return 0;
-    SS_STACK_ARRAY(os_applications.task_privileged,os_applications,task_privileged);
     SS_STACK_ARRAY(os_applications.pins,os_applications,pins);
     SS_STACK_ARRAY(os_applications.start,os_applications,start);
     size_t count=0;
@@ -125,7 +124,7 @@ const unsigned sunstone_deadline_slot_count = OS_DEADLINE_OWNERS;
 __attribute__((used,retain)) const struct os_application os_applications[] = {
     OS_START_TABLE
 #ifdef SUNSTONE_APPLICATION_ENTRY
-    {SUNSTONE_APPLICATION_NAME,os_application_task_privileged,os_application_pins,os_application_start},
+    {SUNSTONE_APPLICATION_NAME,os_application_pins,os_application_start},
 #endif
 };
 const unsigned os_application_count=sizeof(os_applications)/sizeof(os_applications[0]);

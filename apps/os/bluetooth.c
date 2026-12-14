@@ -1687,7 +1687,6 @@ static enum os_quiesce_result quiesce_step(struct os_quiesce *q)
     return OS_QUIESCE_PENDING;
 }
 static struct os_quiesce bluetooth_quiesce={.owner=OS_QUIESCE_BLUETOOTH,.order=OS_QUIESCE_DEVICES,.step=quiesce_step};
-int os_bluetooth_task_privileged(void (*entry)(void *),void *context){(void)entry;(void)context;return 0;}
 /* UART1 (PG6..PG9) and the wake pins PM3 and PM4 join the pin manager's authority beside the radio's PG0..PG5, PM0 and
  * PM1, under the same PM latch record. */
 int os_bluetooth_pins(struct a733_pin_handoff *pins)
