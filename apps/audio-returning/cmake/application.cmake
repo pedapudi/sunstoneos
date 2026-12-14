@@ -1,4 +1,4 @@
-if(NOT os_lifetime STREQUAL "return" OR SUNSTONE_A733_OS_DMA OR
+if(NOT os_lifetime STREQUAL "return" OR
     SUNSTONE_A733_OS_USB_CLASSES OR SUNSTONE_A733_OS_GPU OR SUNSTONE_A733_OS_RADIO_SCAN OR
     SUNSTONE_A733_OS_SD_WRITE OR SUNSTONE_A733_HW_FACTS)
   message(FATAL_ERROR "The I2S capture fixture requires the returning OS with exclusive I2S0 and DMA0")

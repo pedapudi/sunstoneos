@@ -171,14 +171,18 @@ int os_cpu_clock_step(const struct a733_thermal_policy *);
 int os_cpu_clock_busy(void);
 /* EL0-safe: 1 once the grant's requests have finished, whatever their result, and in a session without a grant. */
 int os_cpu_clock_ready(void);
-#ifdef SUNSTONE_A733_OS_DMA
+/* The RAM-copy service (include/sunstone_dma.h, apps/os/dma.c). With the I2S stream granted too, the audio service's
+ * pool is DMA0's one owner and carries the copy channels: os_audio_dma_pool gives that pool once the stream is open
+ * (NULL before), and os_dma_copy_data the copy buffers that os_dma_memory allocated for it. */
 int os_dma_task_privileged(void (*)(void *),void *);
 int os_dma_pins(struct a733_pin_handoff *);
 int os_dma_start(void);
 void os_dma_irq(void);
 void os_dma0_irq(void);
 int os_dma_return_ready(void);
-#endif
+int os_dma_copy_data(void **,size_t *);
+struct a733_dma_pool_session;
+struct a733_dma_pool_session *os_audio_dma_pool(void);
 /* The header I2C class (include/sunstone_i2c.h, apps/os/i2c.c). The image's tables (apps/os/image-tables.c) name the controllers the
  * session grants; with none, the service touches nothing. */
 void os_i2c_task(void *);

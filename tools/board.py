@@ -1345,7 +1345,7 @@ class Live:
     def prepare(self, info):
         if 'usb_vbus_probe_profile' in info.get('symbols', {}):
             usb_power.admit_diagnostic(self)
-        if info.get('dma'):
+        if info.get('dma') and images.dma_admission(self.args, info) is not None:
             require(self.dma_binding is not None, 'DMA runner has no original-instance admission.')
         live = {} if info.get('native_probe') or self.args.kind=='probe' else self.live_state(info.get('finite_npu',False))
         if live.get('words'):

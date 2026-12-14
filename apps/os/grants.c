@@ -67,7 +67,6 @@ static const struct {unsigned services;const char *reason;unsigned lifetimes;} r
      * station off, beside back-to-back NPU jobs, raised CPU clocks and an HFP stream with no change to NPU latency or HFP
      * loss against the runs alone. The station beside the NPU is not measured. */
     {OS_GRANT_NPU|OS_GRANT_STATION,"the NPU profile requires the recorded recognition composition, not the Wi-Fi station"},
-    {OS_GRANT_AUDIO|OS_GRANT_DMA,"one DMA0 owner and INTID 143: the adopted RAM-copy service excludes the I2S stream"},
 #ifndef SUNSTONE_A733_OS_AUDIO_RETURN
     {OS_GRANT_AUDIO,"the returning image links no Secure DMA0 preparation for I2S",LIFETIME(A733_LIFETIME_RETURN)},
 #endif

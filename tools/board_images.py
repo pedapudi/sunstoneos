@@ -451,7 +451,8 @@ def dma_admission(args, info, live=None):
     records = load('runner_dma_records', ROOT/'apps/os/host.py')
     typed = len(raw) >= 600 and struct.unpack_from('<Q', raw, 592)[0] == records.SESSION_MAGIC
     service = records.session_decode(raw)['extents'].get(DMA_EXTENT) if typed else None
-    require(bool(service) == bool(info.get('dma')), 'Native DMA profile and service extent differ.')
+    # Every OS image links the RAM-copy service (apps/os/dma.c); a session grants it with its record.
+    require(not service or info.get('dma'), 'DMA service extent for an image without the native DMA profile.')
     if service is None:
         return None
     require(len(service) == 160 and struct.unpack_from('<3Q', service) == (DMA_MAGIC, 1, 160),
@@ -501,7 +502,7 @@ def policy(info, args, session=None):
     d = info['descriptor']
     approved = args.approved_by == 'coordinator'
     if getattr(args, 'lifetime', 'returning') == 'resident':
-        require(info.get('generic') and not info.get('dma') and args.kind == 'cpu-return',
+        require(info.get('generic') and args.kind == 'cpu-return',
                 'Resident FEL qualification requires a generic CPU OS image.')
         require(not preserving(args), 'Resident watchdog reset loses DRAM; --preserve-dram is incompatible.')
         # The run must end by itself, so the board returns to FEL: the linked stop-on-finish test profile ends any resident

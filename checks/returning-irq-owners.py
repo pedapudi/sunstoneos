@@ -47,7 +47,8 @@ GRANTED = {
     'os_radio_irq': ('RADIO', 'apps/os/session.c: the radio or the bluetooth device bit grants the radio owner'),
     'os_bluetooth_irq': ('RADIO', 'apps/os/session.c: the bluetooth device bit grants the radio owner, and '
                          'apps/os/bluetooth.c opens UART1 only under both'),
-    'os_dma0_irq': ('DMA', 'apps/os/dma.c: the RAM-copy service owns DMA0 when granted, else the I2S stream'),
+    'os_dma0_irq': ('DMA', 'apps/os/dma.c: DMA0\'s one owner, the I2S stream\'s pool when AUDIO is granted (it carries '
+                    'the RAM-copy channels too), the RAM-copy service\'s when DMA alone is'),
 }
 # Handlers routed without their owner in the returning lifetime, whose line the return keeps pending as the device's own
 # level: the handler, its INTID and the source text of the exception.

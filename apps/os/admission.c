@@ -138,22 +138,36 @@ int os_session_valid(const struct os_session *s)
         if(n->pck_client==OS_GPU_CLIENT||n->owner==OS_GPU_FIRMWARE_OWNER||n->owner==OS_GPU_SESSION_OWNER)return 0;
 #endif
     }
-#ifdef SUNSTONE_A733_OS_DMA
     if(s->granted&OS_GRANT_DMA){
+        /* The RAM-copy service's DMA0 handoff: its channels routed to the CPU, the recovery the admitted lifetime
+         * gives (OS_AUDIO_DMA_ESTABLISHED, as for the I2S stream), the board fabric and lease. */
         const struct os_dma_session *dm=&s->dma;
         const struct a733_dma_handoff *h=&dm->handoff;
         const struct a733_dma_platform_config *d=&h->allowed;
         if(dm->magic!=OS_DMA_SESSION_MAGIC||dm->version!=1||dm->bytes!=sizeof(*dm)||
-           !present(dm->evidence,32)||h->controller!=0x04601000||h->established!=A733_DMA_HANDOFF_REQUIRED||
-           h->evidence!=s->board.lease||h->owned_channels!=0xffff||h->service_channels!=1||
+           !present(dm->evidence,32)||h->controller!=0x04601000||h->established!=OS_AUDIO_DMA_ESTABLISHED(os_lifetime())||
+           h->evidence!=s->board.lease||h->owned_channels!=0xffff||!h->service_channels||
+           (h->service_channels&~d->desired_cpu)||
            d->handoff!=s->board.lease||!d->owner||d->deadline_us||d->cold||d->route_change_mask||
-           d->expected_cpu!=d->desired_cpu||d->expected_mcu!=d->desired_mcu||!(d->desired_cpu&1)||
+           d->expected_cpu!=d->desired_cpu||d->expected_mcu!=d->desired_mcu||
            memcmp(d->fabric,s->board.fabric,sizeof(d->fabric))||
            memcmp(d->rate_hz,s->board.fabric_hz,sizeof(d->rate_hz))||d->owner==s->thermal_owner)return 0;
         for(unsigned i=0;i<4;++i)if(owners[i]==d->owner)return 0;
         if(cpu_owner&&d->owner==cpu_owner)return 0;
+        if(s->granted&OS_GRANT_AUDIO){
+            /* With the I2S stream, DMA0 has one owner: the audio service's pool carries these channels beside the
+             * stream's (apps/os/audio.c), under the stream's handoff. The two records must describe that one owner and
+             * platform (the handoff identity aside, which the returning lifetime assigns to the stream after sealing)
+             * and disjoint channels. */
+            const struct a733_dma_platform_config *a=&s->audio.dma;
+            if(memcmp(a->fabric,d->fabric,sizeof(d->fabric))||memcmp(a->rate_hz,d->rate_hz,sizeof(d->rate_hz))||
+               a->expected_cpu!=d->expected_cpu||a->expected_mcu!=d->expected_mcu||a->desired_cpu!=d->desired_cpu||
+               a->desired_mcu!=d->desired_mcu||a->route_change_mask!=d->route_change_mask||a->owner!=d->owner||
+               a->deadline_us!=d->deadline_us||a->cold!=d->cold||s->audio.dma_owned_channels!=h->owned_channels||
+               s->audio.dma_controller!=h->controller||s->audio.dma_established!=h->established||
+               (h->service_channels&s->audio.dma_service_channels))return 0;
+        }
     }
-#endif
     if(os_composition_refused(s->granted,os_lifetime()))return 0;
     return 1;
 }

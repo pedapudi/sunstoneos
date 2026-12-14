@@ -19,11 +19,6 @@
 /* The build options that still select a service's code. OS_WITH_x(...) is its arguments when the option is on and
  * nothing when it is off; each goes when its option goes (docs/designs/one-os-image.md). */
 #define OS_ALWAYS(...) __VA_ARGS__
-#ifdef SUNSTONE_A733_OS_DMA
-#define OS_WITH_DMA(...) __VA_ARGS__
-#else
-#define OS_WITH_DMA(...)
-#endif
 /* The video decoder service is an object library (SUNSTONE_A733_OS_VIDEO_DECODE): an image links it when its application
  * lists sunstone-a733-os-video-decode in LIBRARIES. */
 #ifdef SUNSTONE_A733_OS_VIDEO_DECODE
@@ -85,7 +80,7 @@
     X(NPU, 0, OS_ALWAYS) \
     X(AUDIO, 1, OS_ALWAYS) \
     X(CPU_CLOCK, 2, OS_ALWAYS) \
-    X(DMA, 3, OS_WITH_DMA) \
+    X(DMA, 3, OS_ALWAYS) \
     X(RADIO, 4, OS_ALWAYS) \
     X(USB0, 6, OS_ALWAYS) \
     X(STATION, 7, OS_ALWAYS)
@@ -101,7 +96,7 @@
     X(AUDIO, SS_EXTENT_AUDIO, audio, OS_AUDIO_SESSION_BYTES, OS_AUDIO_SESSION_MAGIC, OS_AUDIO_SESSION_VERSION, SS_DEVICE_AUDIO_I2S) \
     X(NPU, SS_EXTENT_NPU, npu, OS_NPU_SESSION_BYTES, OS_NPU_SESSION_MAGIC, OS_NPU_SESSION_VERSION, 0) \
     X(CPU_CLOCK, SS_EXTENT_CPU_GRANT, cpu_clock, OS_CPU_CLOCK_SESSION_BYTES, A733_CPU_CLOCK_GRANT_MAGIC, A733_CPU_CLOCK_GRANT_VERSION, 0) \
-    X(DMA, SS_EXTENT_DMA, dma, OS_DMA_SESSION_BYTES, OS_DMA_SESSION_MAGIC, OS_DMA_SESSION_VERSION, OS_RECORD_LINKED)
+    X(DMA, SS_EXTENT_DMA, dma, OS_DMA_SESSION_BYTES, OS_DMA_SESSION_MAGIC, OS_DMA_SESSION_VERSION, 0)
 
 /* X(name, prefix, start, with, owners): an entry of the fixed start list, in list order, before the application's own
  * (apps/os/start.c). The entry's functions are prefix_task_privileged, prefix_pins and start. owners is the number of
@@ -124,7 +119,7 @@
     X("tlbi", os_tlbi, os_tlbi_start, OS_WITH_TLBI, 1) \
     X("npu", os_npu, os_npu_start, OS_ALWAYS, 4) \
     X("audio", os_audio, os_capture_start, OS_ALWAYS, 3) \
-    X("dma", os_dma, os_dma_start, OS_WITH_DMA, 2) \
+    X("dma", os_dma, os_dma_start, OS_ALWAYS, 2) \
     X("radio", os_radio, os_radio_start, OS_ALWAYS, 0) \
     X("bluetooth", os_bluetooth, os_bluetooth_start, OS_WITH_BLUETOOTH, 0) \
     X("i2c", os_i2c, os_i2c_start, OS_ALWAYS, 1) \
@@ -161,9 +156,9 @@ enum { OS_SERVICE_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_SERVICE_ID_) OS_SERVICE
 /* The deadline owners of the image, one slot each (runtime/deadline.c): every task that can register one. The image's
  * own tables size the slots from this sum (apps/os/image-tables.c), since only they see the services that the image
  * links per application (the video decoder and encoder). The terms:
- * - each linked start entry's owners column, with the DMA0 pool's two tasks (dma-boot and dma-service) counted once in
- *   an image that links both the audio and the dma rows: platform/a733/dma_pool_session.c creates them for one pool
- *   session per boot (its instance, which a second initialization refuses);
+ * - each linked start entry's owners column, with the DMA0 pool's two tasks (dma-boot and dma-service) counted once,
+ *   though both the audio and the dma rows count them: platform/a733/dma_pool_session.c creates them for one pool
+ *   session per boot (its instance, which a second initialization refuses), the audio service's or the dma service's;
  * - the board's seven registering tasks (apps/board/main.c): board-usb0 (apps/os/usb0-wait.h), board-typec and
  *   board-power (apps/os/typec-wait.h), board-usb2, board-radio, board-net and board-watchdog, the supervisor.
  *   board-pmic registers none;
@@ -196,7 +191,7 @@ enum { OS_SERVICE_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_SERVICE_ID_) OS_SERVICE
 #define OS_LATENCY_DEADLINES 0u
 #endif
 #define OS_START_OWNERS_(name, prefix, start, with, owners) with((owners) +)
-#define OS_DEADLINE_OWNERS (OS_START_ROWS(OS_START_OWNERS_) 0u - OS_WITH_DMA(OS_DMA_POOL_OWNERS +) 0u + \
+#define OS_DEADLINE_OWNERS (OS_START_ROWS(OS_START_OWNERS_) 0u - OS_DMA_POOL_OWNERS + \
     OS_BOARD_DEADLINE_OWNERS + OS_APPLICATION_DEADLINE_OWNERS + OS_LARGE_SD_DEADLINES + OS_BG_DEADLINES + \
     OS_LATENCY_DEADLINES)
 /* The supervision table's rows after the application's, and the grant each one needs, indexed by service id. */

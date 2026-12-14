@@ -149,8 +149,9 @@ typedef void *TaskHandle_t;
 enum { A733_DMA_POOL_EMPTY,A733_DMA_POOL_WAITING,A733_DMA_POOL_READY,A733_DMA_POOL_FAILED };
 struct dma_service_wait_record { atomic_uint_fast64_t waits,wakes,idle_us,idle_notifications,idle_timeouts,deadline_expiries; };
 static struct dma_service_wait_record dma_service_wake_record;
-static struct { struct { unsigned admitted;atomic_uint state;struct { unsigned initialized;atomic_uint_fast64_t irq_deliveries;
-    atomic_uint idle_waiting; } service; } pool; } dma;
+struct pool { unsigned admitted;atomic_uint state;struct { unsigned initialized;atomic_uint_fast64_t irq_deliveries;
+    atomic_uint idle_waiting; } service; };
+static struct { struct pool pool,*p; } dma;
 static void *main_task;
 static unsigned dma_quiesce,return_ready,worker_retired;
 static TaskHandle_t current;
@@ -166,7 +167,9 @@ static void refused(struct ss_dma_owner_stats *out){
     struct ss_dma_owner_stats before=*out;assert(!ss_dma_owner_stats(out)&&!memcmp(&before,out,sizeof(before)));
 }
 int main(void){
+    struct ss_dma_owner_stats out0;
     main_task=current=(void *)1;dma.pool.admitted=dma.pool.service.initialized=1;
+    dma.p=NULL;assert(!os_dma_stats_snapshot(&out0));dma.p=&dma.pool;
     atomic_store(&dma.pool.state,A733_DMA_POOL_READY);worker_retired=1;
     atomic_store(&dma_service_wake_record.waits,11);atomic_store(&dma_service_wake_record.wakes,7);
     atomic_store(&dma_service_wake_record.idle_us,1000000);atomic_store(&dma_service_wake_record.idle_notifications,3);
@@ -219,8 +222,9 @@ enum dma_service_operation { DMA_SERVICE_STATUS,DMA_SERVICE_SUBMIT };
 #define A733_SMP_COUNTER_HZ 24000000
 struct dma_service_request { unsigned operation,job;uint64_t timeout; };
 struct dma_service_reply { unsigned result,phase,outcome,holds_buffers; };
-static struct { struct { atomic_uint state;unsigned service; } pool;uint64_t ticket;
- unsigned operation,awaiting_completion;atomic_uint_fast64_t events;uint64_t request_event,completion_event; } dma;
+struct pool { atomic_uint state;unsigned service; };
+static struct { struct pool pool,*p;uint64_t ticket;
+ unsigned job,operation,awaiting_completion;atomic_uint_fast64_t events;uint64_t request_event,completion_event; } dma;
 static unsigned sends,notifies,race,finished,caller_ok=1;
 static void os_application_wake_main(void){++notifies;}
 static int caller(void){return caller_ok;}
@@ -235,14 +239,14 @@ static int dma_service_collect(unsigned *service,uint64_t ticket,struct dma_serv
  *out=(struct dma_service_reply){DMA_SERVICE_OK,finished?DMA_SERVICE_RESULT:DMA_SERVICE_RUNNING,DMA_SERVICE_COMPLETE,1};return 1;
 }
 int main(void){
- memset(&dma,0,sizeof(dma));atomic_store(&dma.pool.state,A733_DMA_POOL_READY);
+ memset(&dma,0,sizeof(dma));dma.p=&dma.pool;atomic_store(&dma.pool.state,A733_DMA_POOL_READY);
  assert(ss_dma_complete()==0&&sends==1&&notifies==1);
  for(unsigned i=0;i<1000;++i)assert(ss_dma_complete()==0&&sends==1);
  caller_ok=0;assert(ss_dma_complete()==-1&&sends==1);caller_ok=1;
  atomic_store(&dma.pool.state,A733_DMA_POOL_FAILED);assert(ss_dma_complete()==-1&&sends==1);
  atomic_store(&dma.pool.state,A733_DMA_POOL_READY);assert(ss_dma_complete()==0&&sends==1);
  finished=1;client_event(&dma,DMA_SERVICE_PROGRESS_EVENT);assert(ss_dma_complete()==1&&sends==2);
- memset(&dma,0,sizeof(dma));atomic_store(&dma.pool.state,A733_DMA_POOL_READY);sends=notifies=finished=0;race=1;
+ memset(&dma,0,sizeof(dma));dma.p=&dma.pool;atomic_store(&dma.pool.state,A733_DMA_POOL_READY);sends=notifies=finished=0;race=1;
  assert(ss_dma_complete()==0&&sends==1);assert(ss_dma_complete()==0&&sends==2);
  for(unsigned i=0;i<1000;++i)assert(ss_dma_complete()==0&&sends==2);
  puts("PASS DMA adapter: a reply cannot reissue STATUS; raced device publication remains visible");

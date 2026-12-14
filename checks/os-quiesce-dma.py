@@ -31,7 +31,8 @@ def function(text, name):
 def registered(text):
     start = function(text, 'os_dma_start')
     return ('os_quiesce_register(&dma_quiesce)' in start and
-            start.index('os_quiesce_register') < start.index('a733_dma_pool_session_init'))
+            start.index('os_quiesce_register') < start.index('a733_dma_pool_session_init') and
+            start.index('os_quiesce_register') < start.index('dma_service_bind'))
 
 
 PRELUDE = r'''
@@ -45,8 +46,10 @@ PRELUDE = r'''
 #define SUNSTONE_CRUMB_HERE() ((const void *)(uintptr_t)0x1234)
 enum { A733_DMA_POOL_EMPTY, A733_DMA_POOL_WAITING, A733_DMA_POOL_READY, A733_DMA_POOL_FAILED };
 struct service { atomic_uint quiesce_fault; };
-struct pool { atomic_uint state; struct service service; };
-static struct { struct pool pool; atomic_uint ready; unsigned mask_fault; } dma;
+struct pool { atomic_uint state, retired; struct service service; };
+static struct { struct pool pool; struct pool *p; atomic_uint ready; unsigned mask_fault; } dma;
+/* The audio service's pool, which the dma service's client shares when the session grants the I2S stream too. */
+static struct pool audio_pool;
 static int closing, failing, service_reply, bootstrap_reply;
 static unsigned service_calls, bootstrap_calls, panic_calls, suspended, exits;
 static jmp_buf ending;
@@ -65,7 +68,8 @@ static _Noreturn void platform_exit(unsigned detail)
 TEST = r'''
 static void reset(void)
 {
-    atomic_store(&dma.ready,0);atomic_store(&dma.pool.state,A733_DMA_POOL_READY);
+    dma.p=&dma.pool;atomic_store(&dma.ready,0);atomic_store(&dma.pool.state,A733_DMA_POOL_READY);
+    atomic_store(&audio_pool.state,A733_DMA_POOL_READY);atomic_store(&audio_pool.retired,0);
     atomic_store(&dma_quiesce.result,OS_QUIESCE_PENDING);
     atomic_store(&dma_quiesce.fault_state,0);atomic_store(&dma_quiesce.requested,1);
     dma.mask_fault=0;atomic_store(&dma.pool.service.quiesce_fault,0);service_reply=bootstrap_reply=0;
@@ -89,12 +93,23 @@ int main(void)
     assert(dma_quiesce.value==(A733_DMA_POOL_READY|3u<<24));
     reset();atomic_store(&dma.pool.state,A733_DMA_POOL_FAILED);
     assert(dma_quiesce_step(&dma_quiesce)==OS_QUIESCE_FAULT&&!service_calls);
+    /* Not granted: nothing started, nothing to retire. */
+    reset();dma.p=NULL;assert(dma_quiesce_step(&dma_quiesce)==OS_QUIESCE_DONE&&!service_calls);
+    /* Shared pool: the audio service retires it; the step waits for that and never quiesces it itself. */
+    reset();dma.p=&audio_pool;atomic_store(&audio_pool.state,A733_DMA_POOL_WAITING);
+    assert(dma_quiesce_step(&dma_quiesce)==OS_QUIESCE_PENDING&&!service_calls);
+    atomic_store(&audio_pool.state,A733_DMA_POOL_READY);
+    assert(dma_quiesce_step(&dma_quiesce)==OS_QUIESCE_PENDING&&!service_calls&&!atomic_load(&dma.ready));
+    atomic_store(&audio_pool.retired,1);
+    assert(dma_quiesce_step(&dma_quiesce)==OS_QUIESCE_DONE&&!service_calls&&!bootstrap_calls&&atomic_load(&dma.ready));
+    reset();dma.p=&audio_pool;atomic_store(&audio_pool.state,A733_DMA_POOL_FAILED);
+    assert(dma_quiesce_step(&dma_quiesce)==OS_QUIESCE_FAULT&&!service_calls);
     reset();if(!setjmp(ending))fatal(NULL);
     assert(suspended==1&&!panic_calls&&!exits&&(dma_quiesce.site&0xfff)==0x812);
     reset();closing=failing=0;atomic_store(&dma_quiesce.requested,0);
     if(!setjmp(ending))fatal(NULL);
     assert(panic_calls==1&&!suspended&&!exits);
-    puts("PASS DMA return adapter: idle completion, pending proof, retained fault and fatal parking");
+    puts("PASS DMA return adapter: idle completion, pending proof, retained fault, fatal parking and the shared pool");
 }
 '''
 
@@ -104,7 +119,7 @@ def build(text, out, name):
     directory.mkdir(parents=True, exist_ok=True)
     descriptor = re.search(r'static struct os_quiesce dma_quiesce=\{.*?\};', text, re.S).group(0)
     source = directory / 'check.c'
-    source.write_text(PRELUDE + function(text, 'dma_quiesce_step') + '\n' + descriptor + '\n' +
+    source.write_text(PRELUDE + function(text, 'shared') + '\n' + function(text, 'dma_quiesce_step') + '\n' + descriptor + '\n' +
                       function(text, 'fatal') + '\n' + TEST)
     binary = directory / 'check'
     command = ['clang-21', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Wno-unused-function',

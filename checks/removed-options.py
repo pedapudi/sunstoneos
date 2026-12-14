@@ -45,6 +45,8 @@ REMOVED = {
                             '(os_granted(OS_GRANT_NPU))',
     'SUNSTONE_A733_OS_NPU_QUEUE': 'every OS image links the NPU ring; the session\'s in_flight above one selects it',
     'SUNSTONE_A733_OS_NPU_OBSERVE': 'every OS image links the NPU observer; the session\'s observe flag selects it',
+    'SUNSTONE_A733_OS_DMA': 'every OS image links the RAM-copy service; the session\'s DMA record grants it '
+                            '(os_granted(OS_GRANT_DMA))',
 }
 # Uses that stay on purpose: (tree-relative path, option) -> reason.
 ALLOWED = {
