@@ -64,12 +64,9 @@ static int problem(unsigned error, unsigned peer, unsigned detail)
     return 0;
 }
 
-/* Set once the links close: a stop of the OS ends the run, and the close then has CLOSE_US of its own. */
-static int closing;
-
 static int wait_until(uint64_t until)
 {
-    if (now() >= until || (!closing && ss_stop_requested()))
+    if (now() >= until)
         return 0;
     ss_progress();
     ss_wait_until(until);
@@ -263,7 +260,8 @@ void bt_check_le_links_run(const struct bt_check_input *in)
 {
     if (in->peer_bytes != sizeof(*input))
         ss_fail(1);
-    /* The run has no deadline of its own beyond each operation's: it ends when it completes or the OS stops. */
+    /* The run has no deadline of its own beyond each operation's: it ends when it completes, or the OS's stop parks
+     * it. */
     const uint64_t until = UINT64_MAX;
     input = in->peer;
     for (unsigned i = 0; i < PEERS; ++i) {
@@ -282,7 +280,6 @@ void bt_check_le_links_run(const struct bt_check_input *in)
     for (unsigned i = 0; i < PEERS; ++i)
         if (peers[i].open && ss_ble_disconnect(peers[i].link) != 1)
             problem(DISCONNECT, i, BAD_EVENT);
-    closing = 1;
     const uint64_t close_by = now() + CLOSE_US;
     while (open_count && next(close_by)) {}
     if (open_count)

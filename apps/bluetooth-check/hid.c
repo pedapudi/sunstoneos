@@ -96,13 +96,11 @@ static int failed(enum error error, int detail)
     return 0;
 }
 
-static int wait(void)
+static void wait(void)
 {
-    /* The run has no deadline of its own: a stop of the OS ends it. */
-    if (ss_stop_requested()) return failed(TIMEOUT, 0);
+    /* The run has no deadline of its own: a stop of the OS parks it here. */
     ss_progress();
     ss_wait_until(UINT64_MAX);
-    return 1;
 }
 
 static int ready(int starting)
@@ -167,7 +165,7 @@ static int next(void)
                 (void)ss_bluetooth_status(&status);
                 return failed(CONTROLLER, (int)status.fault_detail);
             }
-            if (!wait()) return 0;
+            wait();
             continue;
         }
         if (event.type == SS_BLE_EVENT_PARAM_REQUEST) {
@@ -479,7 +477,8 @@ void bt_check_hid_run(const struct bt_check_input *in)
 
     int state, r;
     while (!(state = ready(1))) {
-        if (result.error || !wait()) goto finish;
+        if (result.error) goto finish;
+        wait();
     }
     if (state < 0) {
         struct ss_bluetooth_status status = {0};

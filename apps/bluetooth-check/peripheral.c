@@ -131,7 +131,6 @@ static uint64_t now(void) { return ss_counter_ticks() / 24; }
 
 static void wait(uint64_t until)
 {
-    if (ss_stop_requested()) ss_fail(1);
     ss_progress();
     ss_wait_until(until);
 }
@@ -479,7 +478,7 @@ _Noreturn void bluetooth_check_peripheral(const void *in, size_t bytes)
     for (;;) {
         if (ss_bluetooth_status(&result.bluetooth) != 1) ss_fail(3);
         if (result.bluetooth.state != SS_BLUETOOTH_STARTING) break;
-        /* The controller's start has no deadline of the case's own: a stop of the OS ends the wait (wait). */
+        /* The controller's start has no deadline of the case's own: a stop of the OS parks the wait. */
         wait(UINT64_MAX);
     }
     if (result.bluetooth.state == SS_BLUETOOTH_READY) {

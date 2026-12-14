@@ -22,8 +22,8 @@ struct bt_check_input {
     size_t second_bytes;
 };
 
-/* A case runs until it completes or the OS stops; it then closes its link and finishes with what it measured. Its
- * waits have no deadline of their own beyond each operation's: the run's bound is the runner's stop. */
+/* A case runs until it completes; it then closes its link and finishes with what it measured. Its waits have no
+ * deadline of their own beyond each operation's: the run's bound is the runner's stop, which parks the application. */
 SS_NORETURN void bt_check_le_run(const struct bt_check_input *in, int report_measurement);
 SS_NORETURN void bt_check_hid_run(const struct bt_check_input *in);
 SS_NORETURN void bt_check_le_links_run(const struct bt_check_input *in);
