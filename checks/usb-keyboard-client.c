@@ -34,7 +34,7 @@ static void owner_body(void *unused)
 void os_application_usb_changed(void)
 {atomic_fetch_add_explicit(&application_notifications,1,memory_order_relaxed);}
 int a733_usb2_read_sector(struct a733_usb2_native *n,uint32_t lba,uint64_t deadline)
-{assert(n==&board.host&&lba==7&&deadline==A733_USB2_NO_DEADLINE);++storage_submissions;return 1;}
+{assert(n==&board.host&&lba==7&&deadline==20000);++storage_submissions;return 1;}
 int a733_usb2_read_result(struct a733_usb2_native *n,uint8_t data[512])
 {assert(n==&board.host);if(!storage_complete)return 0;memset(data,0x5a,512);return 1;}
 int a733_usb2_hid_result(struct a733_usb2_native *n,struct a733_usb2_hid_report *report)
