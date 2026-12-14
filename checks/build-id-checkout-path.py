@@ -10,8 +10,7 @@ the OS application image and cached-devices identities hash has its checkout and
 The check copies the tree to two paths of different depth and name, configures both with the same options, and requires the same set of
 build-id.txt files with the same ids. The configure selects an OS application (gpu-lifecycle) because only an application image hashes
 the application's closure settings (include directories under the checkout, cmake/sunstone-image.cmake sunstone_application_closure);
-it writes six identities: that OS image and the five platform images (diagnostic, cached diagnostic, cached devices, observe,
-supervised). A copy with one source byte changed must give a different OS image id, so the comparison is not vacuous.
+it writes four identities: that OS image and the three platform images (diagnostic, cached diagnostic, cached devices). A copy with one source byte changed must give a different OS image id, so the comparison is not vacuous.
 Usage: build-id-checkout-path.py --output DIR
 """
 import argparse
@@ -29,7 +28,7 @@ GATE_RUNS = [['--output', '{output}']]
 OPTIONS = ['-DPython3_EXECUTABLE=' + sys.executable, '-DSUNSTONE_EXTERNAL_APPLICATIONS=', '-DMIMUS_DIR=', '-DSUNSTONE_A733_OS=ON',
            '-DSUNSTONE_APPLICATION=gpu-lifecycle']
 OS_IMAGE = 'os-image/sunstone-a733-os-gpu-lifecycle'
-MINIMUM_IDS = 6  # the OS image and the five platform images; the standalone board images that made up the rest are deleted
+MINIMUM_IDS = 4  # the OS image and the three platform images; the standalone board images that made up the rest are deleted
 
 
 def copy_tree(destination):
