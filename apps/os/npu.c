@@ -905,10 +905,11 @@ __attribute__((noinline)) static int construct(void)
     unsigned model_count=0;
     struct npu_meta *const meta=meta_init(led);
     if(g->pack){
-        if(!queued)return REFUSE(0x816);    /* the synchronous service reloads one slot with different graphs: no slot is sized by one graph */
+        /* The queue keeps graph i resident in slot i, so its slots are the pack's graphs. The synchronous service loads its
+         * one slot with each graph in turn, so that slot is sized by the largest graph of the pack. */
         const uint8_t *const source=g->pack;
         if(os_npu_index_check(source,g->pack_bytes,g->graphs,g->graph_bytes)!=OS_NPU_INDEX_OK||
-           g->slots!=g->graphs)return REFUSE(0x818);
+           (queued&&g->slots!=g->graphs))return REFUSE(0x818);
         model_count=g->graphs;
         /* Nothing reads the application's buffer again after this copy: the runtime decodes and lays out the copies. */
         uint64_t t0,t1;
@@ -922,6 +923,8 @@ __attribute__((noinline)) static int construct(void)
             /* A copy entry (npu-graph-index.h) is a second registration of an earlier graph: it takes that graph's kernel copy,
              * and the runtime gives it that graph's coefficients. */
             if(os_npu_index_copy(source,i,&original)){
+                /* A copy shares its original's coefficients from the original's slot: it needs a slot of its own. */
+                if(!queued)return REFUSE(0x816);
                 models[i]=(struct npu_runtime_model){models[original].data,models[original].bytes,original+1};
                 continue;
             }
@@ -934,7 +937,7 @@ __attribute__((noinline)) static int construct(void)
         }
         if(!clock_now(&t1))return REFUSE(0x819);
         sealed_record.graphs=model_count;sealed_record.bytes=total;sealed_record.copy_us=t1-t0;
-        bounds.per_graph=1;
+        bounds.per_graph=queued;
     }else{
         if(!g->graph_bytes||!g->tensor_bytes)return REFUSE(0x808);
         extern const uint32_t ss_npu_graph_command_bytes __attribute__((weak));
