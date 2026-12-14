@@ -85,7 +85,7 @@ static struct {
     struct a733_power_domain_row row;
     struct a733_rail_token rail;
     struct a733_clock_token clock;
-    unsigned de_sys;   /* this service's use of DE_SYS (apps/os/de-sys.c), from the open's row request to the close */
+    unsigned de_sys;   /* this service's use of DE_SYS (apps/os/de-sys.c), from the row's ON answer to the close */
     uint64_t pck_token;
     unsigned pck_client;
     struct ss_g2d_info info;
@@ -295,9 +295,6 @@ static int do_open(void)
     const uint32_t module=g2d.info.entry[SS_G2D_CCU_G2D_CLK];
     if((module&0x80000000)&&(module&0x7fffffff)!=G2D_MODULE_WORD){refuse(G2D_STEP_MODULE,module);goto refused;}
     g2d.info.pck_bit8=bit8(g2d.info.entry);
-    /* The G2D's CCU words through a use of DE_SYS, which the HDMI display and the DI share (apps/os/de-sys.c). Taken
-     * last before the row request, so that every refusal before it leaves no use; it writes no register. */
-    if(!g2d.de_sys&&!os_de_sys_get(&g2d.de_sys)){refuse(G2D_STEP_CLOCK,0x100);goto refused;}
     /* Power before clocks: the vendor attaches G2D to domain 1 before its probe changes a clock or reset. */
     /* The owner answers on the row's wake, which notifies this task; the wait blocks until that or the deadline. */
     g2d.info.row_request_us=owner_us();
@@ -318,6 +315,11 @@ static int do_open(void)
     g2d.info.domain_on_ticks=ss_counter_ticks();
     g2d.info.row_on_us=owner_us();
     copy_transition();
+    /* The G2D's CCU words through a use of DE_SYS, which the HDMI display and the DI share (apps/os/de-sys.c), taken
+     * after the row's ON answer: its first use is the open's first CCU write (closing the subsystem's gates and
+     * asserting the shared reset), so a refusal before it writes nothing. Only the DE_SYS users take that lease, so a
+     * failure here is a fault, not a refusal. */
+    if(!g2d.de_sys&&!os_de_sys_get(&g2d.de_sys))return fail(G2D_STEP_CLOCK,0x100);
     /* g2d_clock_enable: reset (rst_bus_g2d), then the shared DE_SYS reset; the assigned 300 MHz rate is set at probe
      * with the gate off; then the bus clock and the module clock. The DE AHB and DESYS MBUS gates are critical clocks,
      * already on (checked by the domain owner). */
@@ -350,10 +352,8 @@ static int do_open(void)
     atomic_store(&g2d.dev.phase,OS_DEVICE_OPEN);
     return 1;
 refused:
-    /* Nothing was written: the engine stays closed and the leases stay held until the close, except the use of
-     * DE_SYS, which a refused row returns so that a closed G2D holds none. The entry words are those read before the
-     * refusal, or zero for a refusal before the read. */
-    (void)os_de_sys_put(&g2d.de_sys);
+    /* Nothing was written: the engine stays closed and the leases stay held until the close. The entry words are
+     * those read before the refusal, or zero for a refusal before the read. */
     atomic_store(&g2d.dev.phase,OS_DEVICE_CLOSED);
     return -1;
 }

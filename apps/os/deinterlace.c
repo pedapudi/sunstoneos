@@ -144,12 +144,13 @@ static int open_op(void *unused)
     if(di.open)return 1;
     if(di.faulted)return -1;
     uint32_t detail;
-    if(!os_owner_domain_on(&di.domain,os_pck_media_client(OS_PCK_DEINTERLACE),&detail)){note(F_DOMAIN,detail);return -1;}
-    /* The parents, shared; the DI's own words through a use of DE_SYS, which the HDMI display and the G2D share
-     * (apps/os/de-sys.c). */
+    /* The DI's own words through a use of DE_SYS, which the HDMI display and the G2D share (apps/os/de-sys.c), taken
+     * before domain 1 so that a first use asserts the shared reset before the domain powers; then the parents, shared. */
+    if(!os_de_sys_get(&di.de_sys)){note(F_CLOCK,1);return -1;}
+    if(!os_owner_domain_on(&di.domain,os_pck_media_client(OS_PCK_DEINTERLACE),&detail)){
+        note(F_DOMAIN,detail);(void)os_de_sys_put(&di.de_sys);return -1;}
     if(!di.clock.id&&!os_owner_clock(OWNER_ID,A733_CLOCK_OSC|A733_CLOCK_REF|A733_CLOCK_PERI0|A733_CLOCK_FABRIC,0,
-                                     &di.clock)){note(F_CLOCK,0);return -1;}
-    if(!os_de_sys_get(&di.de_sys)){note(F_CLOCK,1);(void)os_owner_clock_release(&di.clock);return -1;}
+                                     &di.clock)){note(F_CLOCK,0);(void)os_de_sys_put(&di.de_sys);return -1;}
     const uint32_t peri0=os_owner_rd(CCU+0xa0),gates=os_owner_rd(PERI0_STATUS);
     if(!a733_clock_ref24_valid(os_owner_rd(0x07090160),os_owner_rd(CCU))||!a733_clock_peri0_valid(peri0)||
        (gates&PERI0_600M_RUNNING)!=PERI0_600M_RUNNING){note(F_SOURCE,peri0);return give_back();}

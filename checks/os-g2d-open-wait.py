@@ -3,8 +3,9 @@
 
 The owner task's serve, do_open and tokens run as linked in the OS G2D check image under AArch64 emulation. The
 service's rail, clock and PCK600 leases are already held, so tokens goes straight to the supply wait. A G2D that
-is closed holds no use of DE_SYS (apps/os/de-sys.c): an open that passes its supply wait takes one, the first, before
-its row request, with the registry's grant modeled; a refused open takes none. The power-domain
+is closed holds no use of DE_SYS (apps/os/de-sys.c): an open takes one after the row's ON answer, the first, whose
+gate closing and reset are the open's first CCU write, with the registry's grant and the users' mutex modeled; a
+refused open or a row timeout takes none. The power-domain
 owner is not linked in: the check sets the fields that the two deadline functions read (include/a733_power_domains.h)
 as apps/os/main.c sets them (the owner's tick, 1,000 us; the provider's startup deadline, none: OS_NO_DEADLINE_US;
 the provider's clock), and it plays the owner by setting the authority word's DCDC2-verified bit and by answering the
@@ -255,6 +256,10 @@ def run_case(image, fields, enums, name, verified=None, answer=None, deadline=T0
         'aarch64_device_translate': translate,
         'board_live': lambda m: ret(m, 1),
         'a733_clock_acquire': de_sys_lease,
+        # The DE_SYS users' mutex (apps/os/de-sys.c): created on first use, taken and given by the one owner task.
+        'xQueueCreateMutexStatic': lambda m: ret(m, m.reg_read(UC_ARM64_REG_X1)),
+        'xQueueSemaphoreTake': lambda m: (state.__setitem__('mutex', state.get('mutex', 0) + 1), ret(m, 1)),
+        'xQueueGenericSend': lambda m: (state.__setitem__('mutex', state.get('mutex', 0) - 1), ret(m, 1)),
         'vTaskEnterCritical': lambda m: ret(m),
         'vTaskExitCritical': lambda m: ret(m),
         'a733_platform_lock_enter': stop('first CCU write'),
@@ -287,7 +292,7 @@ def run_case(image, fields, enums, name, verified=None, answer=None, deadline=T0
     IL, XL = L['ss_g2d_info'], L['ss_g2d_transition']
     record = {'case': name, 'stopped': state['stopped'], 'waits': state['waits'], 'request_at': state['request_at'],
               'answer_at': state['answer_at'], 'end': state['time'], 'phase': get(field('dev.phase')),
-              'de_sys_at': state['de_sys_at'], 'de_sys_held': get(field('de_sys')),
+              'de_sys_at': state['de_sys_at'], 'de_sys_held': get(field('de_sys')), 'mutex': state.get('mutex', 0),
               'de_sys_users': get(image.address('users', '/apps/os/de-sys.c')),
               'register_writes': state['writes'],
               'fault_step': get(field('dev.fault_step')),
@@ -324,11 +329,7 @@ def expect(record, enums, verified=None, answer=None, deadline=T0 + OPEN_ALLOWAN
         if record['de_sys_at'] is not None or record['de_sys_held'] or record['de_sys_users']:
             problems.append(f'a refused open must hold no use of DE_SYS: {record}')
         return problems
-    # A use of DE_SYS, the first, taken once before the row request and still held.
-    if record['de_sys_at'] is None or record['de_sys_at'] > (record['request_at'] or 0) or \
-            not record['de_sys_held'] or record['de_sys_users'] != 1:
-        problems.append(f"the open must take its DE_SYS use before the row request: at {record['de_sys_at']}, "
-                        f"held {record['de_sys_held']}, users {record['de_sys_users']}")
+    # No use of DE_SYS before the row's ON answer: its first use is the open's first CCU write.
     request = verified or T0
     if record['request_at'] != request:
         problems.append(f'the row must be requested at {request} us, not {record["request_at"]}')
@@ -340,9 +341,16 @@ def expect(record, enums, verified=None, answer=None, deadline=T0 + OPEN_ALLOWAN
         if record['result'] != -1 or record['fault_step'] != enums['G2D_STEP_ROW_TIMEOUT'] or \
                 record['phase'] != enums['OS_DEVICE_FAULT'] or record['end'] != row:
             problems.append(f'the open must fail at the row deadline {row} us with ROW_TIMEOUT, FAULT: {record}')
+        if record['de_sys_at'] is not None or record['de_sys_held'] or record['de_sys_users']:
+            problems.append(f'a row timeout must take no use of DE_SYS: {record}')
         return problems
     if record['stopped'] != 'first CCU write':
         problems.append(f'the open must proceed to its first CCU write after the ON answer: {record}')
+    # That write is the first DE_SYS use's (closing the subsystem's gates, then the shared reset), under the users'
+    # lease, taken after the answer and under their mutex.
+    if record['de_sys_at'] is None or record['de_sys_at'] < record['answer_at'] or record['mutex'] != 1:
+        problems.append(f"the first DE_SYS use must follow the ON answer under the users' mutex: lease at "
+                        f"{record['de_sys_at']}, answer at {record['answer_at']}, mutex {record['mutex']}")
     copied = record['transition']
     want = dict(TRANSITION, command_at=record['answer_at'] - 400, first_at=record['answer_at'] - 350,
                 pending_at=record['answer_at'] - 100, reached_at=record['answer_at'])

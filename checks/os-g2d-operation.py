@@ -562,6 +562,7 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         # The registry's release of the DE_SYS users' lease: the one token this run holds.
         token = m.reg_read(UC_ARM64_REG_X1)
         assert get(token + image.layouts['a733_clock_token']['id'], 8) == DE_SYS_LEASE, 'only the DE_SYS lease is released'
+        assert state.get('mutex') == 1, 'the lease is returned under the users\' mutex'
         state['events'].append('de-sys-lease')
         ret(m, 0)                                       # A733_CLOCK_OK
 
@@ -607,6 +608,10 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         'a733_platform_lock_enter': lambda m: ret(m, 1),
         'a733_platform_lock_leave': lambda m: ret(m),
         'a733_clock_release': de_sys_release,
+        # The DE_SYS users' mutex (apps/os/de-sys.c): created on first use, taken and given by the one owner task.
+        'xQueueCreateMutexStatic': lambda m: ret(m, m.reg_read(UC_ARM64_REG_X1)),
+        'xQueueSemaphoreTake': lambda m: (state.__setitem__('mutex', state.get('mutex', 0) + 1), ret(m, 1)),
+        'xQueueGenericSend': lambda m: (state.__setitem__('mutex', state.get('mutex', 0) - 1), ret(m, 1)),
         'board_live': lambda m: ret(m, 1),
         'gicv3_spi_masked': lambda m: ret(m, 1),
         'os_iommu_map': lambda m: (state['map'].append(span_list(m.reg_read(UC_ARM64_REG_X0), m.reg_read(UC_ARM64_REG_X1))), ret(m, 1)),

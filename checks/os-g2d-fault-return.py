@@ -122,6 +122,7 @@ def run_case(image, layout, steps, name, fault_step, ccu_words, stuck=None, sche
 
     def de_sys_release(m):
         assert get(m.reg_read(UC_ARM64_REG_X1), 8) == DE_SYS_LEASE, 'only the DE_SYS users\' lease is released here'
+        assert state.get('mutex') == 1, 'the lease is returned under the users\' mutex'
         state['de_sys_released'] += 1
         ret(m, 0)                                       # A733_CLOCK_OK
     put(image.address('owner', UNIT), FAKE_TASK, 8)
@@ -236,6 +237,10 @@ def run_case(image, layout, steps, name, fault_step, ccu_words, stuck=None, sche
         'a733_platform_lock_enter': lambda m: ret(m, 1),
         'a733_platform_lock_leave': lambda m: ret(m),
         'a733_clock_release': de_sys_release,
+        # The DE_SYS users' mutex (apps/os/de-sys.c): created on first use, taken and given by the one owner task.
+        'xQueueCreateMutexStatic': lambda m: ret(m, m.reg_read(UC_ARM64_REG_X1)),
+        'xQueueSemaphoreTake': lambda m: (state.__setitem__('mutex', state.get('mutex', 0) + 1), ret(m, 1)),
+        'xQueueGenericSend': lambda m: (state.__setitem__('mutex', state.get('mutex', 0) - 1), ret(m, 1)),
         'board_live': lambda m: ret(m, 1),
         'os_stop_requested': lambda m: ret(m, state['requested']),
         'os_cpu_return_failing': lambda m: ret(m, 0),

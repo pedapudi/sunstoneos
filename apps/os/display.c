@@ -285,8 +285,8 @@ static int pll_de(void)
         (rd(CCU+0x5c0)&(1u<<5))&&(rd(CCU+0x5e0)&(1u<<11))&&(rd(CCU+0x5e4)&0x40302)==0x40302;
 }
 /* The DE clock 0xa00 (gate 31, mux and M 0: PLL_DE 3X undivided, 600 MHz), its bus gate and reset 0xa04, and the
- * DE_SYS reset 0xa74 shared with the G2D and the DI: this service releases it and never asserts it; the last DE_SYS
- * user's put does (apps/os/de-sys.c). */
+ * DE_SYS reset 0xa74 shared with the G2D and the DI: this service releases it and never asserts it; the first DE_SYS
+ * use (taken here before domain 1) and the last user's put do (apps/os/de-sys.c). */
 static const struct step de_down[]={{0xa00,1u<<31,0},{0xa04,1,0},{0xa04,1u<<16,0}};
 static const struct step de_up_steps[]={
     {0xa74,1u<<16,1u<<16},{0xa04,1u<<16,1u<<16},{0xa00,0x0700001f,0},{0xa04,1,1},{0xa00,1u<<31,1u<<31}

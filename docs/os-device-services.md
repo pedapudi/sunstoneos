@@ -169,10 +169,15 @@ bit 16 (CCU 0xa74, the register's only field). DE_SYS has no rate of its own: ea
 parents leased shared and never retuned. The users therefore never need to agree on a rate.
 
 The clock registry's DE_SYS scope is exclusive, so the users hold it together through
-[apps/os/de-sys.c](../apps/os/de-sys.c): the first use takes the lease for all of them and the last returns it. Each
-service takes a use at its open and returns it at its close; a service releases the shared reset in its own bring-up
-and never asserts it. The last use's return asserts it, after that service has closed its own gates, as the vendor
-asserts it for its last consumer. A service that faulted keeps its use until its close succeeds.
+[apps/os/de-sys.c](../apps/os/de-sys.c): the first use takes the lease for all of them and the last returns it. One
+mutex serialises the uses; its holder's work is bounded by the registry's own retries, so a waiter has no bound of its
+own. The first use brings the subsystem to reset from whatever boot or a failure left: it closes the DE's, the DI's
+and the G2D's module and bus gates and asserts the shared reset. The display and the deinterlacer take their use
+before they ask for domain 1, so that assertion precedes the domain's power, as the DE images did; the G2D takes its
+use after its row's ON answer, as its first CCU write. Each service then releases the shared reset in its own
+bring-up and never asserts it; a service that joins writes nothing. The last use's return asserts the reset, after
+that service has closed its own gates, as the vendor asserts it for its last consumer. A service that faulted keeps
+its use until its close succeeds. `checks/de-sys-users.py` races the gets and puts in host threads.
 
 ### PCIe
 

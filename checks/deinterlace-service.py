@@ -7,7 +7,8 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
-CHECK_INPUTS = ['apps/os/deinterlace.c', 'apps/os/device-owner.h', 'apps/os/de-sys.c', 'include/sunstone_deinterlace.h']
+CHECK_INPUTS = ['apps/os/deinterlace.c', 'apps/os/device-owner.h', 'apps/os/de-sys.c',
+                'checks/usb-diagnostic-protocol/include/semphr.h', 'include/sunstone_deinterlace.h']
 
 
 def main():
