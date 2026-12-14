@@ -2149,7 +2149,7 @@ def run_image(args, backend=Live, guard=None):
                 result['recovery_fel'] = images.load('freeze_card_fel_tool', ROOT/'tools/card_recovery.py').freeze_fel(args.fel, fel)
                 args.fel = fel
         owner = backend(args, evidence, result)
-        if guard is not None:
+        if guard is not None and type(owner) is Live:   # the real device layer, not a model of it
             owner.guard = guard
         owner.credential = credential
         # Gates hold their next step while this runner is in its FEL work (gate_slots.BoardFel); the hold ends with the run's own lifetime.
