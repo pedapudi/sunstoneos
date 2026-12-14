@@ -141,6 +141,8 @@ TASK_ONLY = {
     ('put_bytes', PY_SERVICE): ((PY_SERVICE,), 'the output function in that same VM invocation'),
     ('relay_task', 'apps/ssh-shell/main.c'): (('apps/ssh-shell/main.c',), 'the relay task entry of the ssh-shell '
                                              'application, which its main creates once the SSH service answers'),
+    ('storage_main', 'apps/all-services/main.c'): (('apps/all-services/main.c',), 'the storage task entry of the all-services '
+                                                   'application, which its main creates when the storage workload runs'),
     ('worker', 'apps/cpu-runtime-qualification/reliability.c'): (
         ('apps/cpu-runtime-qualification/reliability.c',), 'the cpu-rel task entry of the CPU reliability '
         'qualification, which its main creates on each worker core'),
