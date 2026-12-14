@@ -398,6 +398,51 @@ def data_start(boot, start):
     return start + reserved + fats * fat_size
 
 
+# The write bounds of a card boot. A card boot has no runner to admit its writes, so the slot carries them: the session grants
+# card-write and its first input is this card's file area, which the OS's enable checks against the card's CID and every
+# write against the range (apps/os/sd_owner.c, drivers/storage/a733_storage_bounds.c). The file area is the whole FAT32
+# volume, not only its data area: creating or growing a file also writes the FATs and the FSInfo sector, which lie in front
+# of the data area (include/fat32_rw.h; checks/storage-write-guard.py lists what a write touches). The file system's own
+# writer refuses any sector outside the FATs, FSInfo, directories and data, so the range is the outer of two limits.
+def volume(read):
+    """(first sector, end sector) of the card's FAT32 volume, from the card itself through read(sector) -> 512 bytes: the start
+    from the MBR's single FAT32 entry, the size from BPB_TotSec32 of the boot sector there. The volume must lie inside its
+    MBR entry and have a data area, so the range never reaches another partition, the boot area or the slots before it."""
+    mbr = read(0)
+    first, entry_end = partition_extent(mbr)
+    boot = read(first)
+    _, end = partition_bounds({0: mbr, first: boot})
+    require(end <= entry_end, 'The FAT32 volume runs past its MBR partition entry.')
+    require(data_start(boot, first) < end, 'The FAT32 volume has no data area.')
+    return first, end
+
+
+def card_write_input(read, card_cid):
+    """The first input of a card session that grants card-write: the version 4 blob of the card's FAT32 volume and its CID."""
+    first, end = volume(read)
+    return encode_scratch((first, end - first), card_cid)
+
+
+def cid_hex(words):
+    """The CID as the bounds name it (four response words, most significant first, each big-endian) from the MMC core's
+    four words (tools/storage-update.py card_record)."""
+    require(isinstance(words, (list, tuple)) and len(words) == 4 and all(type(w) is int and 0 <= w < 2**32 for w in words),
+            'The CID is four 32-bit words.')
+    return struct.pack('>4I', *words).hex()
+
+
+def admit_card_input(blob, extent, card_cid=None):
+    """(first sector, sector count) of a card session's write bounds, which must be a version 4 blob whose one range lies
+    inside extent, the card's FAT32 volume (volume), and, when card_cid is given, names that card."""
+    require(len(blob) == 48 + 16 + 16 and blob[:8] == SCRATCH_MAGIC and struct.unpack_from('<II', blob, 8) == (1, 0) and
+            not any(blob[16:48]), 'The card write bounds are not one range with no backup (SSBW0004).')
+    first, count = struct.unpack_from('<QQ', blob, 48)
+    require(count > 0 and extent[0] <= first and first + count <= extent[1],
+            'The card write bounds leave the card\'s FAT32 volume.')
+    require(card_cid is None or blob[64:] == bytes.fromhex(card_cid), 'The card write bounds name another card.')
+    return first, count
+
+
 def validate(ranges, backup_ranges, data_ranges, backup_sha256, sectors, start, end):
     """Check the write ranges, the backup ranges and the data exemption against the backup's own tables."""
     require(ranges, 'The approval needs at least one write range.')

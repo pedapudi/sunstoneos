@@ -327,6 +327,10 @@ both models in one span at `0x44000000`, preserving their fixed addresses.
 The other two assets are the session and the WAV. `boot-slots.py plan
 --os-session` accepts an unassigned zero-epoch recorded template and binds
 both board and grant generation before computing the slot's extent hashes.
+When the session grants `card-write`, one asset must hold its first input,
+the card's write bounds, and their range must lie inside the FAT32 volume of
+the card image being planned (`card_write_check`; the volume is the MBR's
+FAT32 entry sized by the boot sector's `BPB_TotSec32`).
 
 ## Install, update and rollback
 
