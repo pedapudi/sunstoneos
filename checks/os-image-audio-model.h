@@ -24,13 +24,8 @@ static unsigned model_critical,model_delays;
 uint64_t a733_smp_counter(void){return model_ticks;} /* Replay is not selected in this model. */
 void board_fail(void *v){(void)v;board_failed=1;}
 static void check(int ok,unsigned code){if(!ok){os_check_result=code;__asm__ volatile("brk #0");for(;;){}}}
-/* The admitted lifetime of the modeled session (enum a733_lifetime), at EL1 and in admission alike. */
-static unsigned model_lifetime=A733_LIFETIME_RESIDENT;
-unsigned board_session_lifetime(void){return model_lifetime;}
-unsigned os_lifetime(void){return model_lifetime;}
 void board_service_progress(unsigned service){check(service==OS_TASK_AUDIO,80);++reports;}
-/* The supervised lifetime keeps no progress record. */
-#define REPORTS(n) (model_lifetime==A733_LIFETIME_RESIDENT?(n):0u)
+#define REPORTS(n) (n)
 _Noreturn void platform_panic(const char *file,unsigned line)
 {(void)file;os_check_result=200+line;__asm__ volatile("brk #0");for(;;){}}
 void vTaskDelay(TickType_t ticks)
