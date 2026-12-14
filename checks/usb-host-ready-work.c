@@ -178,11 +178,9 @@ static void test(void *unused)
     busy=1;irq.burst=0;unsigned before=waits;
     for(unsigned i=0;i<32;++i){assert(a733_xhci_poll(&x)==A733_XHCI_BUSY);board_host_irq_wait();}
     assert(waits==before+(baseline?32:1));
-    /* The transfer sets no bound; the host's own next deadline does. */
-    assert(a733_xhci_next_deadline(&x)>now+100000);
-    elapse(a733_xhci_next_deadline(&x)-now);assert(a733_xhci_poll(&x)==A733_XHCI_RETAINED&&memory()==DEVICE_MEMORY_RETAINED);
-    assert(!a733_xhci_work_pending(&x));
-    puts("PASS delayed reset/run/command/TD, idle enqueue, bounded BUSY and deadline retention");
+    /* The transfer sets no bound, and the running host has none of its own. */
+    assert(a733_xhci_next_deadline(&x)==A733_XHCI_NO_DEADLINE);
+    puts("PASS delayed reset/run/command/TD, idle enqueue and bounded BUSY");
 }
 int main(int argc,char **argv)
 {
