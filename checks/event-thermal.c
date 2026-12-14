@@ -79,9 +79,9 @@ static void test(void *unused)
     /* The registered return request wakes an owner blocked on its next
      * sample. Its separate mask and stop steps retain their own deadline. */
     returning=1;
-    assert(os_quiesce_step(NULL)==OS_QUIESCE_PENDING);
+    assert(os_quiesce_step_to(NULL,OS_QUIESCE_PMIC,NULL)==OS_QUIESCE_PENDING);
     wait_until(phase+1001000);
-    assert(stops==1&&os_quiesce_step(NULL)==OS_QUIESCE_DONE);
+    assert(stops==1&&os_quiesce_step_to(NULL,OS_QUIESCE_PMIC,NULL)==OS_QUIESCE_DONE);
     unsigned before=clocks;wait_until(phase+1025000);assert(clocks==before);
     puts("PASS thermal owner: exact cadence, interrupt wake and quiesce stop");
 #else

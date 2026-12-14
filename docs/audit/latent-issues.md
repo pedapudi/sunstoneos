@@ -1,5 +1,7 @@
 # Latent issues
 
+A dated report of the audit (see [README](README.md)). The OS session it describes was removed on 2026-12-13.
+
 This document lists confirmed defects in SunstoneOS at commit 70a4e63
 (branch `audit/integration`), ordered from high to low severity. Each entry
 gives the symptom, the root cause with links to the code, a concrete failure
@@ -747,7 +749,7 @@ SDXC card, leaving a started write, retained resources and a host intent with
 no result. Recovery needs a new qualified backup and restore session.
 
 **Root cause.** Each request gets `operation_deadline = now + min(remaining,
-1 s)` ([a733_storage_update.c:112](../../drivers/storage/a733_storage_update.c#L112)).
+1 s)` (a733_storage_update.c:112).
 A WRITE chunk carries two sectors, each a separate CMD24 followed by CMD13
 polling through programming, and the verify read must finish by the same
 deadline. SDXC cards may stay write-busy for 500 ms per block; Linux allows

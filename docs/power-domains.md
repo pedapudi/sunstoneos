@@ -89,7 +89,7 @@ timed from the command reaching the PPU. The service reads status for up to
 steps, until status reads 8 or the transition deadline expires. That
 deadline is the earlier of 10 ms after the command and the service's
 configured deadline (`deadline` in `struct a733_power_service_config`): the
-session deadline in a standalone image, and `OS_NO_DEADLINE_US`, beyond every
+run's bound in the standalone power probe (`apps/board-bundles-power`), and `OS_NO_DEADLINE_US`, beyond every
 counter value, in the OS image (`apps/os/main.c`). Time is checked before the
 status read and again after a target status, so a read that crosses the
 deadline cannot complete the transition. A command issued at or after the
@@ -295,8 +295,8 @@ priority. The board evidence below includes the measured step duration.
 
 The integrated OS image's supervisor requires every started service to
 report progress within 1 s, so the OS configures the service with a 500 ms
-idle cap and no deadline (`apps/os/main.c`). The other images have no idle cap
-and block until their session deadline when idle.
+idle cap and no deadline (`apps/os/main.c`). The standalone power probe has no idle cap
+and blocks until its run's bound when idle.
 
 Park and stop requests notify the service: the GPU
 finite-return stop and the accelerator's finite quiescence. They complete only
@@ -381,7 +381,7 @@ the cost model.
   domain-5 power-off and reopen, a failed unpin answered FAILED, and the NPU
   interface. `--deadlines` selects ON/OFF samples before, at and after the
   bound, status reads crossing the bound, failed/regressed completion clocks,
-  earlier session cutoffs and expired command admission. `--delays` selects
+  earlier configured deadlines and expired command admission. `--delays` selects
   inherited OFF/ON and repeated transitions, exact first-OFF write/readback order,
   18 initialization failures with retained pins, and preservation of an untouched
   domain-4 register block. `--domain2` selects domain 2: no gate read, the
@@ -459,7 +459,7 @@ operation. No production change was needed.
   before.
 - Reads of `0xc00`–`0xc10` before and after the delay-row write; the PCK-600
   technical reference manual does not name these offsets.
-- DCDC2 and DCDC4 selectors unchanged after PSCI CPU_ON and over a session,
+- DCDC2 and DCDC4 selectors unchanged after PSCI CPU_ON and over a run,
   and a bus capture with no second S_TWI0 master.
 - USB0 and audio latency with PMIC requests running, SMP and single core.
 - The duration of each service step during a DCDC3 selector write at the

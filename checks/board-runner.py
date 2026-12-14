@@ -174,7 +174,7 @@ class Model:
                 and self.clock>=getattr(self,'reset_at',0):
             self.number += 1
             self.pending = False
-            if not self.launched:self.card_reset()  # the session's WDT0 reset reaches the new instance
+            if not self.launched:self.card_reset()  # the run's WDT0 reset reaches the new instance
             if getattr(self,'second_reset_at',None) is not None:
                 # The warm proof re-entered FEL with WDT0 re-armed at 0xb1; its expiry is the next reset.
                 self.pending,self.reset_at,self.second_reset_at=True,self.second_reset_at,None
@@ -504,7 +504,7 @@ def lifecycle(root,variant,restore=False,dirty=None,resident=False,recovery=Fals
                 plan['lifetime']='resident'
                 plan['watchdog']['mode']=0x41
             if recovery:
-                del plan['run_seconds']    # the probe's compiled session length bounds it
+                del plan['run_seconds']    # the probe's compiled length (its watchdog marker) bounds it (run_limit)
                 plan.update(format='card-fel-recovery',nonce=1,launch=['exe','0x52000'],launch_seconds=2,uploads=[(0x52000,args.image)],
                     profile={'version':5,'gate_address':0x52000,'gate_bytes':len(CARD_GATE),'gate_watchdog':0xb1,'rtc_stage':0x0c02,
                              'request_record':0x4800,'entry':entry,'gate_sha256':images.hashlib.sha256(CARD_GATE).hexdigest()},
@@ -520,7 +520,7 @@ def lifecycle(root,variant,restore=False,dirty=None,resident=False,recovery=Fals
             if variant=='fel-after-return':self.tx('readl','0x20')
             if variant=='host-error':raise TypeError('injected decoder bug after normal return')
             if variant=='invalid-report':
-                with patch.object(images,'capture',side_effect=ValueError('Application result belongs to another session')):
+                with patch.object(images,'capture',side_effect=ValueError('Application result belongs to another run')):
                     return super().capture(plan)
             if variant=='journal-error':
                 self.journal_error=OSError('journal full after return')
@@ -807,7 +807,7 @@ def bench_launcher_cases(out):
     contract=images.contract_bytes(identity,5,7,9,0x44000000,34<<20)
     assert struct.unpack_from('<4Q',contract,176)==(2,0x44000000,34<<20,0),'boot_source and the volume in reserved[0..2]'
     def run(name,page=contract,watchdog=(0x41,1,2),registers=None):
-        return sram_launcher.execute([],code,b'',page,b'',magic,224,name,watchdog=watchdog,resident=True,registers=registers)
+        return sram_launcher.execute([],code,b'',page,magic,224,name,watchdog=watchdog,resident=True,registers=registers)
     launch=run('bench')
     assert launch.stop==['handoff'] and launch.report[0]==9 and launch.canary_intact,(launch.stop,launch.report[:2])
     start=launch.ticks[0]
@@ -984,7 +984,7 @@ def rearm_stage2_cases(out):
         result,model,owner=lifecycle(out/variant,variant,recovery=True,entry=2,configure=configure)
         test,writes=result['rearm_expiry'],result['rearm_writes']
         assert not model.quarantined and result['dram_mode']=='sram-only',(variant,result)
-        # The session reset went through the gate's warm path: its record at the second contact holds mode 0x41.
+        # The run's reset went through the gate's warm path: its record at the second contact holds mode 0x41.
         second=result['power_epoch'][1]
         assert second['gate']['warm'] and second['gate']['mode']==0x41 and writes['power_epoch']==2,(variant,second)
         # One replay upload, then the gate entry, the gap and the stage-2 entry, each once and in that order.
@@ -1074,7 +1074,7 @@ def boot_once_cases(out):
         def setup(model):
             fel=model.discover
             model.ROM_REVISION,model.OS_REVISION='02b3','0100'
-            # SERVING models a session with no end: the OS serves until `reboot usb`, from the card boot (after the
+            # SERVING models a run with no end: the OS serves until `reboot usb`, from the card boot (after the
             # gate, boot0 and the slot load) or, with 'before', already when the run starts (a card that booted its slot
             # after a host power loss).
             model.serving=serving=='before'
@@ -1159,7 +1159,7 @@ def boot_once_cases(out):
     assert calls[:4]==['info','stall','info','refused'] and calls[-1]=='reboot usb' and len(hooked['recovered_s'])==1,(calls,hooked)
     assert [e['phase'] for e in result['reclaimed']]==['deadline'] and result['reclaimed'][0]['fel_s'] is not None,result['reclaimed']
     assert boot['passed'] and boot['expected']['last']==board.crumbs.EL3_STOP<<16|0x6003,boot
-    passed('boot-once-unbounded-session-stalls-recovers-and-is-reclaimed-at-the-deadline')
+    passed('boot-once-unbounded-run-stalls-recovers-and-is-reclaimed-at-the-deadline')
     # A card that booted its slot without the host (a host power loss) serves when the run starts: the runner reclaims
     # it before taking the FEL device, then runs as usual.
     result,model,owner,calls=usb0(commands=('reboot usb',),serving='before')
@@ -1200,7 +1200,7 @@ def boot_once_cases(out):
     assert boot['gate']['cold'] and boot['gate']['once'] and boot['observed']['last']==0 and not boot['passed']
     assert_no_launch(model)
     passed('boot-once-different-record-fails-and-reports-it')
-    # Admission: coordinator approval, the resident lifetime, and the frozen queue option.
+    # Admission: coordinator approval, --lifetime resident, and the frozen queue option.
     info={'generic':True,'dma':False,'symbols':{},'descriptor':{}}
     args=arguments(out,'--kind','cpu-return',development=True);args.boot_once_slot=out/'slot.json'
     with patch.object(images,'boot_once_slot',return_value=slot):
@@ -1227,7 +1227,7 @@ def boot_once_cases(out):
     assert 'boot_once_slot' in board.FROZEN_OPTIONS and command[command.index('--boot-once-slot')+1]=='/slot.json',command
     passed('boot-once-requires-coordinator-approval-and-is-frozen')
     # --boot-once-measure os: the diagnostic stage 2 parks after its 0x41 arming; the pass is step 0x0f with the stage-2 tag
-    # and the warm record of a 0x41 expiry, and the wait has no session term.
+    # and the warm record of a 0x41 expiry, and the wait has no term from the image.
     def measure(variant):
         def configure(args):
             args.boot_once_slot=out/'slot.json';args.approved_by='coordinator';args.boot_once_measure='os'
@@ -1308,7 +1308,7 @@ def boot_once_slot_cases(out):
     def write(digest,**extra):
         manifest.write_text(json.dumps({'kind':'a733-boot-slot-plan','slot':'A','generation':3,'entry':0x41000000,
             'extents':[{'name':'runtime.bin','kind':1,'load':0x41000000,'bytes':len(runtime),'sha256':digest},
-                       {'name':'session.bin','kind':2,'load':0x41f00000,'bytes':4,'sha256':'1'*64}],**extra}))
+                       {'name':'asset.bin','kind':2,'load':0x41f00000,'bytes':4,'sha256':'1'*64}],**extra}))
     # A chain with an OS row that lacks a measured recovery (stage 2's former 0x41 arming, tools/boot_chain.py): refused
     # before the manifest is read.
     write(images.hashlib.sha256(runtime).hexdigest())
@@ -1407,18 +1407,18 @@ def transport_cases(out):
             assert result['transport_recovered'] and not owner.armed
         flag,marker=board.crumbs.RESET_WORDS['flag'],board.crumbs.MARKER
         if variant=='normal':
-            # The first contact sets the cold-boot marker; the instance after the session's reset finds it retained.
+            # The first contact sets the cold-boot marker; the instance after the run's reset finds it retained.
             epochs=result['power_epoch']
             assert epochs[0]['words']['marker']==0 and epochs[0]['marker_after']==board.crumbs.MARKER_KEYED
             assert all(e['words']['marker']==board.crumbs.MARKER_KEYED and 'marker_after' not in e for e in epochs[1:])
             first=next(i for i,c in enumerate(model.calls) if hex(marker) in c and 'writel' in c)
             reset=next(i for i,c in enumerate(model.calls) if '0x16aa0041' in c)
-            assert first<reset,'The marker is set before the session reset can reach a card.'
+            assert first<reset,'The marker is set before the run\'s reset can reach a card.'
         if variant.startswith('card-'):
-            # The session's own WDT0 reset (mode 0x41) passed through the card gate; the runner cleared its record.
-            session=result['power_epoch'][1]
-            assert session['words']['flag']==0x0c024041 and session['flag_after']==0,(variant,session)
-            assert session['gate']=={'cold':False,'warm':True,'unmarked':False,'once':False,'requested':False,'refused_step':0,'mode':0x41}
+            # The run's own WDT0 reset (mode 0x41) passed through the card gate; the runner cleared its record.
+            epoch=result['power_epoch'][1]
+            assert epoch['words']['flag']==0x0c024041 and epoch['flag_after']==0,(variant,epoch)
+            assert epoch['gate']=={'cold':False,'warm':True,'unmarked':False,'once':False,'requested':False,'refused_step':0,'mode':0x41}
         if variant.startswith('card-watchdog-'):
             # The gate disarmed WDT0; the record's low byte is the mode the image armed, so the return is a watchdog reset.
             armed=int(variant.rsplit('-',1)[1],16)
@@ -1427,7 +1427,7 @@ def transport_cases(out):
             assert back['before']==0 and back['mode_at_reset']==armed and back['gate']['mode']==armed and back['gate']['warm']
             assert result['dram_lost'] and model.registers[flag]==0
         if variant in ('card-boot-once-stale','card-running-stale'):
-            # First contact clears it before the session's reset, so that reset takes the warm path.
+            # First contact clears it before the run's reset, so that reset takes the warm path.
             first=result['power_epoch'][0]
             assert first['words']['flag']==(board.crumbs.BOOT_ONCE if variant=='card-boot-once-stale' else board.crumbs.RUNNING) and first['gate'] is None and first['flag_after']==0,first
             clear=next(i for i,c in enumerate(model.calls) if c[:3]==['writel',hex(flag),'0x0'])
@@ -2373,7 +2373,7 @@ def gpu_capture_cases(out, gpu_images):
         assert info['generic'] and 'thermal' in geo
         diagnostic=gpu.get('bisect')
         host=images.load('capture_fixture_host',ROOT/'apps/os/host.py')
-        limit=host.FAILURE.size        # the result size of a session that states none (apps/os/host.py run_description)
+        limit=host.FAILURE.size        # the result size of a run that states none (apps/os/host.py run_description)
         variants=['normal','foreign-output','foreign-gpu','foreign-thermal','thermal-unknown','thermal-incomplete','short-gpu']
         if diagnostic:
             variants+=['wrong-diagnostic','normal-for-diagnostic']

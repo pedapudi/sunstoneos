@@ -15,6 +15,12 @@ records what each package changed and which findings remain deferred.
   Its requirement in the historical round-five findings below is superseded.
   Crypto-engine exclusion remains unresolved; current support claims are in
   the [hardware matrix](../hardware.md).
+- **Sessions removed (2026-12-13):** the OS no longer has a session. It
+  starts its services at boot and runs until it is stopped
+  ([OS image](../os-image.md)). The board session, its grants and finish
+  times, and the standalone images' session records that these documents
+  describe at their commits are gone; findings and rounds about them are
+  closed by that removal.
 - **Code audited:** branch `bringup` at commit `70a4e63`, checked out as branch
   `audit/integration`.
 - **Goal measured against:** [docs/goal.md](../goal.md). SunstoneOS must

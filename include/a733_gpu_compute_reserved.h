@@ -8,7 +8,7 @@
 struct a733_gpu_compute_reserved;
 struct a733_gpu_compute_binding {
     uintptr_t self;
-    struct a733_gpu_compute_reserved *session;
+    struct a733_gpu_compute_reserved *reserved;
     struct a733_gpu_reserved *firmware;
     struct pvr_gpu_service *service;
     struct device_memory_pool *wb, *nc;

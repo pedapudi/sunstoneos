@@ -219,31 +219,16 @@ with watchdog supervision, was deleted on 2026-12-13; its
 [record](history/storage-maintenance-launch-20261213.md) remains. The OS image's
 storage service writes the card in its place.
 
-
-The [native mimus image](mimus-smp.md#native-eight-core-recognition-and-supervised-capture) uses the
-same central build with the SMP C++ runtime and recorded or paced recognition.
-Its target is `sunstone-a733-mimus-native`.
-
 The OS image composes its sources, options and USB host objects in
 `cmake/sunstone-os-core.cmake` on the cached eight-core platform. Its radio needs
-`SUNSTONE_RSN_DIR` to identify the authenticated supplicant source.
+`SUNSTONE_RSN_DIR` to identify the authenticated supplicant source. Every OS image
+runs until it is stopped; `add_sunstone_image` takes only the application.
 
-The application profiles built from the supervised board, such as
-`SUNSTONE_A733_PWM`, `SUNSTONE_A733_STORAGE_READ` and `SUNSTONE_A733_THERMAL`,
-require `SUNSTONE_BOARD_SUPERVISED=ON` on the command line. Configuration stops
-before the board target is created when one of them is enabled without it,
-and the profile does not change the mode in the cache. Disabling the profile
-therefore leaves the requested board mode unchanged. A build directory
-configured before this rule may still hold the mode that an earlier profile
-set; pass the mode explicitly or use a fresh directory.
-
-The `sunstone-a733-camera` target connects native OV5640 capture to USB0 output.
-The separate `a733-smp-supervised` target runs the all-core observer with the
-watchdog disabled and manual recovery. Both are available through the central
-build. Their component documents describe distinct physical admission requirements:
-[camera](history/camera-application-20261213.md) and [supervised observer](history/a733-smp-supervised-20261214.md).
-
-The `sunstone-a733-gpu-render` target is enabled when `SUNSTONE_GPU_FIRMWARE`
-points to the pinned firmware described by the [GPU application](history/gpu-application-20261213.md).
-It connects fixed rendering and copied USB output; physical admission remains
-separate from compilation.
+`SUNSTONE_A733_DEINTERLACE` builds the standalone DI301 probe on the board target
+with the watchdog disabled, so it requires `SUNSTONE_BOARD_SUPERVISED=ON` on the
+command line; configuration stops before the board target is created when the
+profile is enabled without it. The camera, supervised-observer and GPU-render
+images were deleted on 2026-12-13 and 2026-12-14; their records are
+[camera](history/camera-application-20261213.md),
+[supervised observer](history/a733-smp-supervised-20261214.md) and
+[GPU application](history/gpu-application-20261213.md).

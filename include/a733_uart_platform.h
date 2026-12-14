@@ -103,7 +103,7 @@ enum a733_uart_platform_result a733_uart_platform_irq_sync(struct a733_uart_plat
 enum a733_uart_platform_result a733_uart_platform_live(struct a733_uart_platform *,uint64_t deadline);
 /* A successful live guard also installs its admitted next-operation bound on
  * the READY core clock callback. Higher protocol operation deadlines do not
- * extend; callers must retain an independent fixed lifetime/session cap. */
+ * extend; each caller bounds its own operation. */
 /* Requires stopped submissions and peer_quiescent=1. Poll advances real UART
  * drain, reset assertion, gate removal, pin restoration and clock release.
  * Any uncertain step retains every unreleased real token. No auto-retry of data

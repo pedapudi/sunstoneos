@@ -19,9 +19,8 @@ An immutable, file-backed ELF profile records the selected size, width, height,
 UYVY input and NV16 output, still or stream operation, plane and slot lengths,
 table capacity, and linked memory reservation. The build identity includes these
 values and every defining source. Host preparation reads the profile from a
-read-only load segment, validates its arithmetic and the linker symbols, and
-binds the session to that image; host observation uses the profile. The session
-and USB wire layouts carry no additional fields: the image identity
+read-only load segment, validates its arithmetic and the linker symbols;
+host observation uses the profile. The USB wire layout carries no additional fields: the image identity
 authenticates the profile, and each USB response carries the total payload
 length. Preserved VGA images form an explicit legacy profile.
 
@@ -109,18 +108,22 @@ the hardware page format and device page size are unchanged.
 
 ## Pool binding before CPU mappings
 
+This section describes the standalone camera application, deleted on 2026-12-13 with its
+session ([camera application](../history/camera-application-20261213.md)). The driver's size
+rules above remain.
+
 The camera linker patch reserves the external pool as a distinct NOLOAD
-segment. Code, mutable application state, the session at `0x41f00000`, and the
+segment. Code, mutable application state, the session at `0x41f00000` (of that image), and the
 monitor and CPU tables at `0x42000000..0x42200000` keep separate reservations.
 The external segment is writable, non-executable, identity-addressed, and has
-zero file bytes. The host uploads only initialized image segments and the
-session; it neither uploads nor clears the 32 MiB reservation.
+zero file bytes. The host uploaded only initialized image segments and the
+session; it neither uploaded nor cleared the 32 MiB reservation.
 
-The camera boot hook retains and validates the session before CPU table
-construction. A camera-only mapping admission hook requires that retained
+The camera boot hook retained and validated the session before CPU table
+construction. A camera-only mapping admission hook required that retained
 session, the compiled image and profile identity, the exact linker pool
-endpoints, and no non-cacheable pool, and it succeeds before any external
-mapping is added. The host requires DDR ownership evidence for both
+endpoints, and no non-cacheable pool, and it succeeded before any external
+mapping was added. The host required DDR ownership evidence for both
 `0x41000000..0x42200000` and `0x48000000..0x4a000000`, bound to the image and
 session memory digest. A compact reservation record cannot admit a large image.
 
@@ -136,7 +139,7 @@ Pre-scheduler pool preparation checks one write translation per 2 MiB block
 and publishes the allocator only after every check succeeds; the camera check
 requires the exact endpoints. There is no fallback to a smaller reservation or
 to the general 768 MiB pool, and failed admission publishes no allocator. The
-one-second boot deadline and sixty-second supervised session bound the run; no
+one-second boot deadline and sixty-second supervised session bounded the run; no
 physical startup time follows from the memory estimate.
 
 ## Bounded delivery and retained stop
@@ -161,7 +164,7 @@ which neither the cached reference nor modeled images provide.
 
 ## Work and validation
 
-A still session makes two allocations and copies the completed image. The
+A still capture makes two allocations and copies the completed image. The
 stream allocates its source once and USB copies requested bytes from the
 retired slot. Admission fills the guarded source area. At completion the
 consumer invalidates only the delivered payloads. The largest stream scans

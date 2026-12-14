@@ -204,7 +204,7 @@ def main():
         run(binary, 2, i);cases += 1
         run(binary, 3, i);cases += 1
     run(binary, 4);cases += 1
-    orders = ('WORK', 'QUEUES', 'DEVICES', 'CLOCK', 'THERMAL', 'PMIC', 'TERMINALS')
+    orders = ('WORK', 'QUEUES', 'DEVICES', 'CLOCK', 'THERMAL', 'PMIC')
     earliest = min(range(len(required)), key=lambda i: orders.index(expected_order(required[i])))
     for mode in (6, 8):
         run(binary, mode, earliest);cases += 1

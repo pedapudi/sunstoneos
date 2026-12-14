@@ -1,5 +1,7 @@
 # Bring-up gaps against the accepted goal
 
+A dated report of the audit (see [README](README.md)). The OS session it describes was removed on 2026-12-13.
+
 The [accepted goal](../goal.md) makes SunstoneOS a complete FreeRTOS-based
 operating system for the Orange Pi Zero 3W (Allwinner A733). It is complete when
 the following all exist:
@@ -646,7 +648,7 @@ bus time at that rate ([board radio record](../board-radio.md)). That exceeds th
 **Link loss is terminal (`radio-net-9`).** A deauthentication or beacon loss
 moves the link to DOWN, which the network layer converts into a fault that
 retains the whole radio, Bluetooth included. Reconnect requires a healthy link.
-The [radio session record](../radio-session.md) gives the blocker: port closure
+The [radio session record](../radio-station.md) gives the blocker: port closure
 needs the station index that the disconnect handler has already invalidated.
 
 - *Offline:* first establish from firmware or upstream source whether the

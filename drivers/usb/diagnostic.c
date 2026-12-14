@@ -277,7 +277,7 @@ static void usb_task(void *argument)
         // Mode 2 bounds an unattended bring-up attempt; mode 3 stays resident.
         if (RESULT->mode == 2 && xTaskGetTickCount() - start > pdMS_TO_TICKS(8000))
             platform_panic("USB host check deadline", 0);
-        // Application sessions recover when their host stops sending commands.
+        // Mode 4 ends when its host stops sending commands.
         if (RESULT->mode == 4 && xTaskGetTickCount() - last_command > pdMS_TO_TICKS(30000))
             platform_panic("USB host lease expired", 0);
         last_progress = counter();

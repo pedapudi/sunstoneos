@@ -17,7 +17,7 @@
 #define SUNSTONE_CRUMB_FAIL_BOARD 0x1u
 #define SUNSTONE_CRUMB_FAIL_SITE(group) (SUNSTONE_CRUMB_FAIL_##group<<12|((uint32_t)__LINE__&0xfffu))
 enum board_radio_result {BOARD_RADIO_PENDING,BOARD_RADIO_RETAINED,BOARD_RADIO_INVALID};
-static struct {unsigned platform;struct {struct {enum aic8800_firmware_state state;} firmware;} session;} radio;
+static struct {unsigned platform;struct {struct {enum aic8800_firmware_state state;} firmware;} station;} radio;
 static struct {TaskHandle_t handles[8];_Atomic unsigned radio_result,radio_bytes,watchdog_state,fatal;struct {unsigned provider;} typec;} board;
 static struct {struct {_Atomic unsigned pmic_ready;} shared;} providers;
 static jmp_buf pass_end;
@@ -105,7 +105,7 @@ static void owner(void *unused)
     atomic_store(&providers.shared.pmic_ready,1);
     /* The module's firmware has started, so the owner publishes the service ready; the client runs once the owner's
      * bring-up has published its result (1). */
-    radio.session.firmware.state=AIC8800_FW_START_CONFIRMED;
+    radio.station.firmware.state=AIC8800_FW_START_CONFIRMED;
     if(index==6)atomic_store(&board.radio_result,1);
     if(mode<2){host_run_at(1000000,observe,NULL);host_run_at(2000000,publication,NULL);}
     if(mode==2||mode==3||mode==5){

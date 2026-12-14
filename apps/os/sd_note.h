@@ -24,9 +24,9 @@ static inline uint64_t os_sd_first_fault(const struct sunxi_mmc *core)
     uint32_t r = core->result.interrupts | core->result.rint_late;
     return (uint64_t)((r >> 2) & 0x3fffu) | (uint64_t)((r >> 18) & 1u) << 14 | (uint64_t)(core->result.fault_line & 0x7ffu) << 15;
 }
-/* The aux of a failed recovery (15 bits): the platform's result in 2:0 and its fault flag in 3; board_live_refusal() bits 30:28 (bit 28 board fatal; the OS sets no other) in 6:4; the
- * owner's lifetime deadline passed in 7; the first fault's piece size class in 9:8 and IDMAC error bits in 13:10; in 14 that the loop ended on a platform result and not on
- * board_live() or the lifetime. */
+/* The aux of a failed recovery (15 bits): the platform's result in 2:0 and its fault flag in 3; board_live_refusal() bits 30:28 (bit 28 board fatal; the OS sets no other) in 6:4; in 7
+ * that the clock reached OS_NO_DEADLINE_US (never: the owner has no deadline); the first fault's piece size class in 9:8 and IDMAC error bits in 13:10; in 14 that the loop ended on a platform result and not on
+ * board_live() or that bound. */
 static inline uint64_t os_sd_recover_aux(unsigned result, unsigned platform_fault, unsigned refusal, unsigned lifetime, unsigned piece, unsigned idst, unsigned result_exit)
 {
     return (uint64_t)(result & 7u) | (uint64_t)(platform_fault & 1u) << 3 | (uint64_t)(refusal & 7u) << 4 | (uint64_t)(lifetime & 1u) << 7 | (uint64_t)(piece & 3u) << 8 |

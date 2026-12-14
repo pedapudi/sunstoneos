@@ -19,7 +19,7 @@ struct a733_adc_ops {
   * injection/FIFO/DMA/old handlers/remote writers, mappings/security and qualified
   * recovery. INTID70 is owned/masked before startup. Cold parent setup excludes
   * every THS/ADC consumer. Shared GPADC24M permits adoption only, never retune.
-  * Supervised permanent retention/manual power removal is permitted; software
+  * A fault retains its resources; software
   * deadlines cannot recover stalled MMIO. No pad or reference writes are allowed. */
  int (*authorize)(void *,const struct a733_adc_config *,const struct a733_clock_token *);
  /* enter:1 acquired,0 busy,negative denial without ownership. */

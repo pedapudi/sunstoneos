@@ -51,7 +51,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 VARIANTS = {
-    # The one OS image: it admits the supervised and the resident lifetime and selects one from the contract magic.
+    # The one OS image variant; the OS has one lifetime and runs until it is stopped.
     'sup': ['-DSUNSTONE_IRQ_FP_UNSAVED=ON'],
     # The NPU service and its EL0 ring, the CPU clock owner and the performance service are in every image
     # (docs/designs/one-os-image.md).

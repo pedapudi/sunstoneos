@@ -116,12 +116,10 @@ EL3 keeps its read-write entry for the block, because it writes the boot
 record (`os_boot`, `apps/os/admission.c`) with translation off.
 
 The build identity is read-only data, so in the OS image it lies in this
-block. The EL3 launcher (`platform/a733-smp-supervised/launch.c`), the
-runner's launch request (`apps/os/prepare.py`) and the image check
-(`tools/check-a733-smp.py`) admit it from `0x4100_0000` to the end of the
-read-only data block, and only in a load segment that is not writable. The image
-check requires that block to start at most at `0x41a0_0000`, so the launcher and
-the runner bound the identity by `0x41bf_ffe0`.
+block. The image check (`tools/check-a733-smp.py`) admits it from `0x4100_0000`
+to the end of the read-only data block, and only in a load segment that is not
+writable. The image check requires that block to start at most at `0x41a0_0000`,
+so the identity lies below `0x41bf_ffe0`.
 
 With the uncached block linked, the device pool must end at or
 below `0x41c0_0000` (`ASSERT(... __device_pool_end <= 0x41c00000 ...)` in

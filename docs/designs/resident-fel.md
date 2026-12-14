@@ -99,6 +99,5 @@ it does not measure indefinite resident supervision.
 - USB0 requires current rail readbacks. The failed run captures neither DCDC9
   nor ELDO6; its programmed-voltage expectations differ from an older port-3-3
   observation. Keep the exact rail guards until current inputs are established.
-- The returning lifetime has no qualified USB0 shutdown.
 - The current EL1 watchdog renewal check requires BOOT low. Its disagreement
   with cold card entry remains open.

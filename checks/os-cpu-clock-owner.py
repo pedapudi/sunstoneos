@@ -14,8 +14,7 @@ progress breadcrumbs out) are the image's own. The cases:
                 transition completion writes its domain's PLL and mux words; CPU-L and the DSU are compared with their
                 boot words after a modeled ROM reset of both, CPU-B with what the close left;
   retained      a retained driver failure in each driver state records its cause once, with the owner's phase.
-The returning lifetime's initial-state guard (apps/os/cpu-return-entry.c) runs only when os_returning(), which no
-image is, so no image links it and no case runs it.
+The owner calls no initial-state guard (apps/os/cpu-return-entry.c has no caller), so no case runs it.
 """
 import argparse,importlib.util,struct
 from pathlib import Path
@@ -138,8 +137,8 @@ class ReturnModel(Model):
  def inspect(self):
   self.inspections.append(self.uc.reg_read(prior.fault.REGS[1]));self.put32(self.c+self.cf['inspect_only'],1);return PENDING
  def pass_(self):
-  """The supervisor's stop pass over every quiesce class (os_quiesce_step_to up to OS_QUIESCE_TERMINALS)."""
-  return self.call(0,'os_quiesce_step_to',(0,6,0))&0xffffffff
+  """The supervisor's stop pass over every quiesce class (os_quiesce_step_to up to OS_QUIESCE_PMIC, the last)."""
+  return self.call(0,'os_quiesce_step_to',(0,5,0))&0xffffffff
  def request(self):
   self.requests.append((self.uc.reg_read(prior.fault.REGS[1]),self.uc.reg_read(prior.fault.REGS[2])));return PENDING
  def result(self):return self.u32(self.quiesce+self.layout.layouts['os_quiesce']['result'])

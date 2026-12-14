@@ -1,6 +1,6 @@
 # Cached eight-core device reservations
 
-The cached image can reserve the existing NPU convolution session, GPU firmware
+The cached image can reserve the NPU convolution service's state, GPU firmware
 and fixed GPU compute context before task creation. This is offline preparation.
 GPU and NPU startup still require their actual platform, power, identity, interrupt,
 recovery and isolation providers.
@@ -41,16 +41,16 @@ calls [the device constructor](../platform/a733-smp-cached/devices.c). Admission
 checks actual barrier completion, primary EL1 identity, enabled caches and the
 unreleased kernel flag. Admission also checks the startup deadline before
 construction and before publishing success. Secondary cores remain behind the kernel release flag.
-The primary constructs the actual NPU session, GPU firmware state, MIPS mappings,
+The primary constructs the NPU convolution state, GPU firmware state, MIPS mappings,
 compute programs, context, command and planner-sized GPU page tables. Successful
 preparation is published with release/acquire ordering. A failed admitted attempt
 cannot retry; all acquired parent allocations remain reserved. No child allocation
 can release its parent.
 
 These constructors occupy 399 write-back pages and 51 non-cacheable pages.
-The write-back pool retains 113 free pages, or 452 KiB. A real CE entropy session
+The write-back pool retains 113 free pages, or 452 KiB. A CE entropy engine
 would consume one additional page, leaving 448 KiB. This composition creates no
-entropy session or entropy readiness. A 640×480 NV16 camera frame alone requires
+entropy engine or entropy readiness. A 640×480 NV16 camera frame alone requires
 600 KiB. Concurrent camera, video, DMA and accelerator use needs additional boot
 reservations backed by a qualified DRAM handoff; the initial pools do not establish
 capacity for every onboard device.

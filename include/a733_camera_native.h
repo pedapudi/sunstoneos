@@ -67,7 +67,7 @@ struct a733_camera_boot_record {
 /* Exactly one connector: media.camera_mclk_mask 2 selects CAM1; 4 selects
  * CAM2. The authenticated media and camera records bind this choice to the
  * inherited pin roles, reset wiring, settle/deskew and electrical evidence.
- * Other masks refuse before allocation. The session/boot record ABI is unchanged. */
+ * Other masks refuse before allocation. The boot record ABI is unchanged. */
 struct a733_camera_native_config {
     const struct a733_camera_boot_record *boot; /* Protected retained record. */
     struct a733_media_clock *media;
@@ -121,11 +121,10 @@ struct a733_camera_native {
  * This does not qualify the 4 KiB guard policy; the boot evidence must do so.
  * Parent/media/pin/rail/provider objects remain private and platform-lived. */
 int a733_camera_native_init(struct a733_camera_native *,const struct a733_camera_native_config *);
-/* Version 2 boot record and exact SUPERVISED_PROOF; same retained providers and
- * controllers. Manual whole-board power removal replaces watchdog admission,
- * never actual reset/drain/exclusion, mapped guards or live ownership. */
-int a733_camera_native_supervised_init(struct a733_camera_native *,const struct a733_camera_native_config *);
-/* Finite supervised continuous mode. The caller supplies a private metadata
+/* Finite continuous mode, admitted only with a version 2 boot record and exact
+ * SUPERVISED_PROOF: the supervised lifetime's manual whole-board power removal in
+ * place of watchdog admission. No image links this driver, and the OS has no such
+ * lifetime (it recovers through WDT0). The caller supplies a private metadata
  * record for each of at least three slots. The native owner sizes the guarded
  * plane spans for those slots and admits them against the IOMMU table and
  * device-memory reservation. The metadata remains live through stop or fault.

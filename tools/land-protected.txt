@@ -62,14 +62,11 @@ include/a733_npu_startup.h
 include/a733_display_pll.h
 drivers/dram/a733_dram.c
 
-# Storage write paths: the card write driver, the update service and the tools that plan card writes.
+# Storage write paths: the card write driver and the tools that plan card writes.
 drivers/storage/sunxi_mmc.c
 drivers/storage/a733_mmc_platform*.c
-drivers/storage/a733_storage_update.c
-drivers/storage/storage_update_usb.c
 include/sunxi_mmc.h
 include/a733_mmc_platform*.h
-include/a733_storage_update*.h
 tools/prepare-microsd-boot.py
 tools/prepare-card-ddr.py
 tools/boot-slots.py

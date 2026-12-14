@@ -73,7 +73,7 @@ MEMORY {
 SECTIONS {
     .text : { *(.text*) } > CODE
     .rodata : { *(.rodata*) } > CODE
-    .storage_session 0x41f00000 (NOLOAD) : { . += 4096; } > RAM
+    .other_nobits 0x41f00000 (NOLOAD) : { . += 4096; } > RAM
     .result 0x42000000 (NOLOAD) : {
         __a733_smp_result = .; . += 0x4000;
     } > MONITOR

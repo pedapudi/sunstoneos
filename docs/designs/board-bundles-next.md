@@ -98,7 +98,7 @@ written acceptance of an uncovered bus stall.
 | 26 | Returning | Bundle 25 again in the same lifetime with no power removal |
 | 27 | Read | Clock-audit dump of CCU, PRCM, CPU PLL and RTC clock words for [the clock audit](../clock-audit.md) |
 | 28 | Returning | First GPU job: the fixed 32-lane compute job between health check and stop |
-| 29 | Returning | Eight timed GPU compute jobs on one context ([job-session design](gpu-job-session.md)) |
+| 29 | Returning | Eight timed GPU compute jobs on one context ([job-session design](../history/gpu-job-session-20261214.md)) |
 | 30-33 | Returning | CPU step 6: top points held across the ROM return, then rail and boot-word reads, then rails restored to 800 mV |
 | 34 | Returning | Two GPU integer matrix products with exact sums, cleanup and OFF |
 

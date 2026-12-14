@@ -104,7 +104,7 @@ every point. Any failure retains the platform, including
 the changed module register. A low-speed card stays at one bit and 400 kHz.
 
 The normal board-radio and Bluetooth firmware owners request this mode before
-session construction. Their session refuses a low-speed fallback before borrowing
+station construction. Their station refuses a low-speed fallback before borrowing
 the card; lower-level callers retain the explicit one-bit option.
 Physical qualification requires a
 coordinator-owned CMD53 debug identity exchange at four bits and 25 MHz that
@@ -241,10 +241,8 @@ dormant latch history. Its effect on each neighboring pin is explicit:
 
 The OS image's PM record is a compile-time constant: the identity and owner of
 [a733_board.h](../include/a733_board.h) with `known_mask=value=0`
-(`apps/os/main.c`). The native supervised board session validator accepts the
-same zero-mask form with a nonzero identity and owner. Older images reject
-the zero-mask form; complete records remain compatible. The returning identity
-producer still requires the complete mask and historical provenance. The OS
+(`apps/os/main.c`). Older images reject the zero-mask form; complete records
+remain compatible. The OS
 Bluetooth profile accepts the same zero-mask form; standalone Bluetooth still
 requires a complete record. The OS reads the radio profile and the pinned
 firmware from `/sunstone/firmware/` on the volume
@@ -278,22 +276,21 @@ mutex. Exclusive SDIO FIFO access does not acquire that mutex per word.
 Provider callbacks must be bounded and non-reentrant.
 
 Only completed host preparation and card enumeration permit borrowing the actual
-card. A generation-bound token identifies its single downstream owner. Before
-each operation, that owner calls the binding's live guard, which checks real
-clock and rail ownership, pin ownership and health, and the PMIC provider lifetime.
-A fixed lifetime deadline bounds authorization independently of operation
-deadlines. A fresh operation deadline is accepted only while the host is READY,
-after any prior completion has been consumed. Active or unconsumed work cannot
-extend its existing deadline, and the lifetime deadline never extends.
+card. A generation-bound token identifies its single downstream owner, the
+[radio station](radio-station.md). The platform's bootstrap deadline bounds the
+bring-up until the borrow; after it, each operation carries its own deadline. A
+fresh operation deadline is accepted only while the host is READY, after any
+prior completion has been consumed. Active or unconsumed work cannot extend its
+existing deadline.
 
 Register and host callbacks check monotonic time around hardware work. A late or
-uncertain access retains clock, rail and pin tokens, card state, pending request
-and borrowed buffers. A fault inside the common mutex retains that mutex.
-Subsequent fault polling performs no MMIO or automatic recovery.
-A software deadline cannot interrupt a stalled bus transaction. The platform
-admission therefore requires independent recovery. Its supervised RAM-only PIO
-mode permits confirmed whole-board power removal while all radio resources
-remain retained; it grants no retry or reuse after uncertainty.
+uncertain access fails the radio: the failure shutdown below runs where the
+hardware still answers, and the radio keeps only its own clock token and its
+rail token, so the clock registry, the rail ledger and the PMIC stay usable for
+every other service. The card state, pending request and borrowed buffers stay
+as they were. Subsequent fault polling performs no automatic recovery. A
+software deadline cannot interrupt a stalled bus transaction; only a reset ends
+one.
 
 ## Shutdown reads back every step
 
@@ -377,9 +374,9 @@ The normal PM startup checks are recorded in
 `~/.cache/sunstoneos/evidence/radio-startup-facts-1026/`. The focused pin model
 checks live outputs outside the claimed pin mask, neighboring configuration,
 later output priming, inherited-output restoration and first-write failure.
-Sanitizer admission checks cover supervised, resident and returning board
-records, plus OS and standalone Bluetooth profiles. The existing returning
-constructor and CMD53 evidence is reused for its unchanged application path;
+Sanitizer admission checks covered the board records of the retired supervised,
+resident and returning images, plus OS and standalone Bluetooth profiles. The
+returning constructor's CMD53 evidence is reused for its unchanged path;
 it does not establish physical radio operation or execute the PM mode.
 
 The native supervised radio/headset OS profile builds with the current pinned

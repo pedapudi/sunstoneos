@@ -25,11 +25,11 @@ int a733_ce_entropy_attach(struct a733_ce_entropy *s,struct a733_ce_engine *engi
 {
     if (!s || s->initialized || !engine || !engine->initialized || engine->fault || engine->client ||
         !(a733_ce_capabilities(engine->controller.config.profile)&A733_CE_CAP_TRNG) ||
-        !a733_ce_engine_outside(engine,s,offsetof(struct a733_ce_entropy,owned_session)) ||
+        !a733_ce_engine_outside(engine,s,offsetof(struct a733_ce_entropy,owned_engine)) ||
         !a733_ranges_disjoint(s,sizeof(*s),engine->binding.pool,sizeof(*engine->binding.pool)) ||
         !a733_ranges_disjoint(s,sizeof(*s),(void *)engine->binding.pool->backing.cpu,engine->binding.pool->backing.bytes) ||
         !a733_clock_storage_disjoint(engine->binding.registry,s,sizeof(*s)) ||
-        (engine!=&s->owned_session && !a733_ranges_disjoint(s,sizeof(*s),engine,sizeof(*engine)))) return 0;
+        (engine!=&s->owned_engine && !a733_ranges_disjoint(s,sizeof(*s),engine,sizeof(*engine)))) return 0;
     s->self=(uintptr_t)s;s->engine=engine;s->bound_engine=engine;
     s->next_generation=1;s->initialized=1;atomic_init(&s->busy,0);return 1;
 }
@@ -43,8 +43,8 @@ int a733_ce_entropy_bind(struct a733_ce_entropy *s,struct device_memory_pool *po
         !a733_clock_storage_disjoint(registry,s,sizeof(*s)) ||
         !a733_ranges_disjoint(s,sizeof(*s),c,sizeof(*c)) || !a733_ranges_disjoint(s,sizeof(*s),o,sizeof(*o)) ||
         !a733_ranges_disjoint(s,sizeof(*s),token,sizeof(*token))) return 0;
-    if (!a733_ce_engine_bind(&s->owned_session,pool,lease,c,o,cookie,registry,token)) return 0;
-    return a733_ce_entropy_attach(s,&s->owned_session);
+    if (!a733_ce_engine_bind(&s->owned_engine,pool,lease,c,o,cookie,registry,token)) return 0;
+    return a733_ce_entropy_attach(s,&s->owned_engine);
 }
 enum a733_ce_entropy_result a733_ce_entropy_request(struct a733_ce_entropy *s,size_t bytes,
     uint64_t deadline,uint64_t *generation)
@@ -60,8 +60,8 @@ enum a733_ce_entropy_result a733_ce_entropy_request(struct a733_ce_entropy *s,si
     if (SS_STACK_LOAD(a733_ce_ops.now_us, s->engine->controller.ops.now_us)(s->engine->controller.cookie,&now)!=1 || now<s->last_now) return retain(s);
     s->last_now=now;
     if (now>=deadline) return finish(s,A733_CE_ENTROPY_INVALID);
-    enum a733_ce_result claimed=a733_ce_engine_claim(s->engine,s,offsetof(struct a733_ce_entropy,owned_session),
-        A733_CE_CLIENT_ENTROPY,&s->session_generation);
+    enum a733_ce_result claimed=a733_ce_engine_claim(s->engine,s,offsetof(struct a733_ce_entropy,owned_engine),
+        A733_CE_CLIENT_ENTROPY,&s->engine_generation);
     if (claimed==A733_CE_BUSY) return finish(s,A733_CE_ENTROPY_BUSY);
     if (claimed==A733_CE_INVALID) return finish(s,A733_CE_ENTROPY_INVALID);
     if (claimed!=A733_CE_PENDING) return retain(s);
@@ -79,7 +79,7 @@ enum a733_ce_entropy_result a733_ce_entropy_poll(struct a733_ce_entropy *s,uint6
         return finish(s,A733_CE_ENTROPY_INVALID);
     if (s->consumed) return finish(s,A733_CE_ENTROPY_CONSUMED);
     if (!s->active) return finish(s,A733_CE_ENTROPY_INVALID);
-    if (!a733_ce_engine_client(s->engine,s,A733_CE_CLIENT_ENTROPY,s->session_generation)) return retain(s);
+    if (!a733_ce_engine_client(s->engine,s,A733_CE_CLIENT_ENTROPY,s->engine_generation)) return retain(s);
     if (!time_ok(s,s->deadline)) return retain(s);
     if (s->need_request) {
         enum a733_ce_result r=a733_ce_request(&s->engine->controller,s->deadline);
@@ -100,7 +100,7 @@ enum a733_ce_entropy_result a733_ce_entropy_poll(struct a733_ce_entropy *s,uint6
     zero(block,sizeof(block));
     if (s->filled==s->wanted) {
         if (!time_ok(s,s->deadline)) return retain(s);
-        if (!a733_ce_engine_done(s->engine,s,A733_CE_CLIENT_ENTROPY,s->session_generation)) return retain(s);
+        if (!a733_ce_engine_done(s->engine,s,A733_CE_CLIENT_ENTROPY,s->engine_generation)) return retain(s);
         for (size_t i=0;i<s->wanted;++i) out[i]=s->staging[i];
         zero(s->staging,sizeof(s->staging));s->active=0;s->consumed=1;
         return finish(s,A733_CE_ENTROPY_BYTES);

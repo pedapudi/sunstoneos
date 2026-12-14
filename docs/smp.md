@@ -103,7 +103,7 @@ paths. [The scheduler locks status](status/scheduler-locks.md) records the
 board qualification, and the
 [multicore performance design](designs/multicore-performance-1025.md) gives the
 references and measurements. `PMR` writes without `DSB` stay open until a
-supervised eight-core board session, as
+eight-core board run, as
 [the design](designs/smp-heterogeneous.md) requires.
 
 ### Measured cost
@@ -158,7 +158,7 @@ python3 checks/a733-smp-cached.py --evidence "$cache/evidence/smp-cached-count" 
 
 The counts are emulator evidence. QEMU models no cache-line transfer between
 cores, so it shows neither the cost of a nesting word written by another core
-nor the benefit of the per-core lines; only a board session can measure those.
+nor the benefit of the per-core lines; only a board run can measure those.
 
 ### SGIs leave EL1 code without a supervisor call
 
@@ -303,7 +303,7 @@ them to capture and compare their state. Temporary loop values preserve the
 register patterns and condition flags on the task's stack.
 A yield supervisor call also runs with all register patterns loaded.
 
-One bounded session passed all 64 migrations on 2026-10-16. Comparisons cover
+One bounded run passed all 64 migrations on 2026-10-16. Comparisons cover
 `x0`–`x30`, the stack pointer, `q0`–`q31`, condition flags in `NZCV`, rounding
 control in `FPCR`, and status flags in `FPSR`. This is functional emulator
 evidence for those state values. It does not exercise every interrupt priority

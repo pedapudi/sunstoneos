@@ -129,7 +129,7 @@ Credential residue. The runner backs up image RAM before it delivers the credent
 return it reads only named blocks: the return report, the output record, the radio descriptor and the record it names, and
 the device-range list; it then restores image RAM from the backup. Nothing the runner reads holds the SSID or key, and the
 record carries neither. During the registered return, the owner erases its independent credential copies at EL1 on every
-terminal path. Positive module shutdown also permits erasing the session's target, connect command, held records, queued
+terminal path. Positive module shutdown also permits erasing the station's target, connect command, held records, queued
 events, supplicant keys, key store and transport buffers. An uncertain stop retains those accepted-transfer and protocol
 buffers unchanged; it cannot authorize their erasure. Each permitted erase uses stores the compiler cannot remove and
 cleans the bytes to DRAM. `checks/board-radio.c` checks credential residue after completed cleanup and separately verifies
@@ -314,8 +314,8 @@ profile without them, and a profile that sets DHCP at any other stage. The seque
    lease names and waits for the response. The client zeroes any returned address before it stores the reply.
 4. On the client's reply, if the lease is still held, the owner takes the network offline (`sunstone_net_offline`). The
    IP task runs the stack's network-down processing, which stops DHCP's timer and closes its socket, and then
-   acknowledges. The owner returns the session from the network to the management layer
-   (`a733_radio_session_park_network`), which discards any held data frames, and the stage ends at `scanned`. The module
+   acknowledges. The owner returns the station from the network to the management layer
+   (`a733_radio_park_network`), which discards any held data frames, and the stage ends at `scanned`. The module
    then shuts down as after association.
 
 Every wait is a blocked task. The owner wakes on radio interrupts and on the client's notification. The IP task wakes on
@@ -631,11 +631,9 @@ no dropped frames) the access point sent HE MCS 11 at 20 MHz, 143 Mbit/s:
 ### The exchange is bounded by the traffic's end
 
 The data stage's bound is the traffic's end (`traffic_bound` in `apps/os/board-radio.c`) rather than the address
-stage's 17 s. In the board application, which stops the module itself before its session ends, that is the 50 s
-startup deadline. In the OS image the OS stops the radio when the OS stops, and the radio's lifetime bound has no
-end, so the traffic runs until the host's `reboot usb` or another stop. The startup deadline bounds bring-up only; as the traffic bound it ended the exchange of station run
-`1797209369332460136-9bd97cba` 48 s into a 600 s run. The runtime lease (20 s, renewed 7 s before its
-end) renews inside the bound. The client gives every request the time left until 2 s before it, and the close 1 s.
+stage's 17 s. That is the startup deadline, which the OS image sets to none: the OS stops the radio when the OS
+stops, so the traffic runs until the host's `reboot usb` or another stop. When the startup deadline was 50 s, as the
+traffic bound it ended the exchange of station run `1797209369332460136-9bd97cba` 48 s into a 600 s run. The client gives every request the time left until 2 s before it, and the close 1 s.
 The owner's offline fence then has the last 1 s. A request still waiting when its time ends returns a timeout and the
 client closes the socket.
 
@@ -741,7 +739,7 @@ The address and data stages keep a progress trail as they go
 (`board_radio_trail` in `apps/os/radio.h`). The client writes the local
 exchange's step and the bytes the stack has taken in that step's phase at the
 end of each of its passes. At the end of each poll the owner writes the
-adapter's transmit depth, the class of that poll's session result (BUSY when a
+adapter's transmit depth, the class of that poll's station result (BUSY when a
 shared lock or clock is held elsewhere), the chip's free transmit buffers at
 the last reading a data frame took, the data frames the poll put on the bus and
 the received frames it handled, and whether the stage's bound had passed. If
@@ -781,7 +779,7 @@ held, the longest stall with frames queued and none sent (with the reading,
 hold reason and depth then), and the longest gap between received frames. A
 missed prediction needs these as much as a fault does.
 
-The address stage's bound is checked before the session poll. A poll returns
+The address stage's bound is checked before the station poll. A poll returns
 BUSY while another owner holds a shared lock or clock; checked only after it,
 a BUSY that lasted would hold the stage past its bound, the application past
 its finish, and the return past its own bound. Run
@@ -818,7 +816,7 @@ owner then stopped at the start of the download (step 9), answering none of
 the transport, the last credit reading was 2 (the reserve, so no data frame
 could go), and the poll sent and received nothing. That pass was a normal one.
 A poll that fails does not write the trail, so whether a fault followed is not
-recorded. The failing poll now writes it once, with its session result's
+recorded. The failing poll now writes it once, with its station result's
 class.
 
 Run 1796817592998032460-2ce0ccea took the transmit path as the vendor driver
@@ -1039,21 +1037,21 @@ predates the 128-byte station section; this branch's decoder reads the record.
 Record head flags bit 19 adds a 256-byte phase section (`struct a733_radio_phases`). For each of the four exchange
 phases (reference upload, current upload, download, image stream) it holds the window, the owner's time split into
 running, waiting with nothing queued, waiting with a frame held for the chip's buffers, and waiting on an SD request,
-the frames sent and received, the flow-control holds, and the owner's passes, session polls and the time those polls
-spent proving the platform live and serving the network.
+the frames sent and received, the flow-control holds, and the owner's passes, station polls and the time those polls
+spent serving the network. (Until the liveness proof was removed, the section also held the time each poll spent
+proving the platform live; that word is now unused and zero.)
 
 Run 1796831613529111052-84898fc4 was the first with the section. The owner ran 70% of the reference upload
 (7.13 Mbit/s) and 86% of the current upload (10.85 Mbit/s), and the SD bus took 3 to 4%. Run
-1796831938405569233-68db7a18 counted session polls: 43 per frame sent in the current upload, 22.8 us each. Run
+1796831938405569233-68db7a18 counted station polls: 43 per frame sent in the current upload, 22.8 us each. Run
 1796832119124360781-4ca6244c split each poll: 13.9 us proving the platform live (the clock, rail, PMIC, pin and lock
 leases and two clock reads) and 9.0 us serving the network.
 
-A lease ends only at the session's deadline, which renewal moves 5 to 7 s ahead and proves again, or by a provider
-failure that its owner also reports. The session now lets a passing proof stand for the radio owner's 500 us pass
-budget, and always proves a renewal the platform has not yet accepted. Run 1796832356920987675-5b2cac21 (commit
-6c7055ab4) measured it:
+At the time the radio still renewed a lease 5 to 7 s ahead and proved the platform live on each poll. Commit
+6c7055ab4 let a passing proof stand for the radio owner's 500 us pass budget; run 1796832356920987675-5b2cac21
+measured it (the lease and the proof have since been removed):
 
-| Phase | Rate | Session poll | Owner running | Held for buffers | Nothing queued |
+| Phase | Rate | Station poll | Owner running | Held for buffers | Nothing queued |
 | --- | --- | --- | --- | --- | --- |
 | Reference upload | 6.86 Mbit/s | 10.7 us | 47% (was 70%) | 25% | 22% |
 | Current upload | 10.91 Mbit/s | 10.9 us | 59% (was 86%) | 29% | 4% |
@@ -1366,7 +1364,7 @@ fast one at these rates. The board's radio profile now selects power save off (d
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.
-The scan-only profile constructs the platform and session without CE entropy or
+The scan-only profile constructs the platform and station without CE entropy or
 a stored network credential. The preparation and runner tools support the guard
 and stage limit.
 
@@ -1391,8 +1389,8 @@ SunstoneOS adds two checks beyond the vendor handler:
 ### Teardown, application notification and recovery sequence
 
 1. **Network teardown (`aic8800_netdev_link_down`, `net_link_down`):** Drops all receive-reordering windows (`reorder_reset`), stops DHCP without transmitting `DHCPRELEASE`, clears IPv4 address, netmask, gateway, DNS servers, pending DNS lookups, pending ICMP echoes, ARP entries (including queued packets), IPv4 reassembly buffers and control-ring frames. Open TCP and UDP sockets receive `SS_ST_ERROR` with `STCP_ERR_LINK_LOST` and wake their application tasks immediately; `task_receive` maps this code to `SUNSTONE_NET_LINK_LOST`. TCP listeners stay bound across recovery while unaccepted connections are closed. Socket close operations (`SUNSTONE_NET_CALL_CLOSE`, `NET_OP_CLOSE`) remain admitted while recovering; new socket or query operations fail fast with `SUNSTONE_NET_LINK_LOST`. `os_observe_wifi` publishes the `connecting`, `securing`, `online`, `link` and `addressed` state changes on `net/wifi0`.
-2. **Disconnect and key retirement (`board_radio` `recover_poll`):** Parks the network back to `MANAGEMENT`. If the firmware link is still up (data-path stall, `MM_PKTLOSS_IND` or self-triggered test), the owner issues `SM_DISCONNECT_REQ` (`0x1803`, reason 3) and waits for `AIC8800_WIFI_LINK_DOWN`. It then calls `a733_radio_session_retire_security` (skipping port close and pairwise key delete because the firmware station is gone, deleting every valid group key with `MM_KEY_DEL_REQ`, running `wpa_sm_deinit`, and zeroing PMK and supplicant memory) followed by `a733_radio_session_finish_security`.
-3. **Backoff and rejoin:** Backoff starts at one IEEE 802.11 beacon interval (`100 TU = 102.4 ms`) and doubles on each failed attempt (`102.4 ms`, `204.8 ms`, `409.6 ms`, ...), capped by the connect timeout and always bounded by the radio's lifetime deadline and the stage deadline. The owner sleeps on `recover_backoff_until` in `event_work` with zero tick polling. The first attempt connects directly to the last BSSID and channel. If refused, timed out or interrupted mid-handshake, the next attempt runs a passive scan to rediscover the stored SSID and RSN element (handling channel changes or another AP in the ESS), rebuilds target and security parameters from `ss_wifi_credential()`, rearms the supplicant (`a733_radio_session_rearm_security`), immediately zeroes the owner PMK copy, completes the four-way handshake, and resumes the network (`a733_radio_session_resume_network`) to acquire a fresh DHCP lease or restore the static address.
+2. **Disconnect and key retirement (`board_radio` `recover_poll`):** Parks the network back to `MANAGEMENT`. If the firmware link is still up (data-path stall, `MM_PKTLOSS_IND` or self-triggered test), the owner issues `SM_DISCONNECT_REQ` (`0x1803`, reason 3) and waits for `AIC8800_WIFI_LINK_DOWN`. It then calls `a733_radio_retire_security` (skipping port close and pairwise key delete because the firmware station is gone, deleting every valid group key with `MM_KEY_DEL_REQ`, running `wpa_sm_deinit`, and zeroing PMK and supplicant memory) followed by `a733_radio_finish_security`.
+3. **Backoff and rejoin:** Backoff starts at one IEEE 802.11 beacon interval (`100 TU = 102.4 ms`) and doubles on each failed attempt (`102.4 ms`, `204.8 ms`, `409.6 ms`, ...), capped by the connect timeout and always bounded by the radio's lifetime deadline and the stage deadline. The owner sleeps on `recover_backoff_until` in `event_work` with zero tick polling. The first attempt connects directly to the last BSSID and channel. If refused, timed out or interrupted mid-handshake, the next attempt runs a passive scan to rediscover the stored SSID and RSN element (handling channel changes or another AP in the ESS), rebuilds target and security parameters from `ss_wifi_credential()`, rearms the supplicant (`a733_radio_rearm_security`), immediately zeroes the owner PMK copy, completes the four-way handshake, and resumes the network (`a733_radio_resume_network`) to acquire a fresh DHCP lease or restore the static address.
 
 ### Retries
 
@@ -1453,4 +1451,4 @@ Building `sunstone-a733-os-radio-scan` with `-DSUNSTONE_RADIO_TEST_REASSOCIATE=O
 
 ### Retention breadcrumbs and owner wake invariants
 
-Before an unclean fault retains the shared clock registry, `a733_radio_platform_retained_note` records `SUNSTONE_CRUMB_FAIL_RADIO` (`0xe`, platform stage and line, board and recovery stage, session fail line/stage, transport/Wi-Fi error, link state, abort flags, and pre-retention `clocks.failed`), and `a733_ce_retained_note` records `SUNSTONE_CRUMB_FAIL_CE` (`0xd` with `SUNSTONE_CRUMB_CE_ENGINE`, CE line, stage, operation, reservoir state, and `status_ns`/`error_ns`). Both run before `a733_clock_retain()` so thermal liveness cannot mask the primary fault, and `tools/a733-crumbs.py` decodes both records. In-flight CE TRNG refills are driven by the non-secure CE completion interrupt (GIC INTID 200, SPI 168, active-high level-sensitive, routed to `A733_SMP_NETWORK_CORE` at priority `0xd8`; secure INTID 201 stays masked): `drivers/crypto/a733_ce_events.c` unmasks INTID 200 before `SUBMIT` writes `CE_TLR_NS`, the ISR (`os_ce_irq`) only masks INTID 200 and notifies the radio owner without touching CE MMIO, `os_ce_entropy_prepare(&until)` re-reads `CE_ISR_NS` in task context under `A733_PLATFORM_REGISTER_LOCK` whenever it unmasks in `WAIT` (covering both level and edge delivery), and `os_ce_retire_step()` masks, drains and clears INTID 200 before gating CE clocks; `a733_radio_platform_retain()` refreshes `last_now` before arming the 2 s failure-shutdown bound; and `net_lwip_dhcp()` aligns lwIP's fine and coarse DHCP timers to the start time so the first `DHCPDISCOVER` waits the full 2.0 s backoff.
+Before an unclean fault retains the shared clock registry, `a733_radio_platform_retained_note` records `SUNSTONE_CRUMB_FAIL_RADIO` (`0xe`, platform stage and line, board and recovery stage, station fail line/stage, transport/Wi-Fi error, link state, abort flags, and pre-retention `clocks.failed`), and `a733_ce_retained_note` records `SUNSTONE_CRUMB_FAIL_CE` (`0xd` with `SUNSTONE_CRUMB_CE_ENGINE`, CE line, stage, operation, reservoir state, and `status_ns`/`error_ns`). Both run before `a733_clock_retain()` so thermal liveness cannot mask the primary fault, and `tools/a733-crumbs.py` decodes both records. In-flight CE TRNG refills are driven by the non-secure CE completion interrupt (GIC INTID 200, SPI 168, active-high level-sensitive, routed to `A733_SMP_NETWORK_CORE` at priority `0xd8`; secure INTID 201 stays masked): `drivers/crypto/a733_ce_events.c` unmasks INTID 200 before `SUBMIT` writes `CE_TLR_NS`, the ISR (`os_ce_irq`) only masks INTID 200 and notifies the radio owner without touching CE MMIO, `os_ce_entropy_prepare(&until)` re-reads `CE_ISR_NS` in task context under `A733_PLATFORM_REGISTER_LOCK` whenever it unmasks in `WAIT` (covering both level and edge delivery), and `os_ce_retire_step()` masks, drains and clears INTID 200 before gating CE clocks; `a733_radio_platform_retain()` refreshes `last_now` before arming the 2 s failure-shutdown bound; and `net_lwip_dhcp()` aligns lwIP's fine and coarse DHCP timers to the start time so the first `DHCPDISCOVER` waits the full 2.0 s backoff.

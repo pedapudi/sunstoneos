@@ -834,7 +834,7 @@ static void runtime_settle(struct npu_service *s)
         /* An NPU MMU exception during a job: fail that job only, then recover as the vendor driver does
          * (vip2/task/vip_drv_task_common.c:463-535). The slot is released first, so that its read-only region is
          * checked like that of a finished job; the reply carries the status and the address; then the NPU is
-         * cancelled and re-initialized and the session goes on. */
+         * cancelled and re-initialized and the service goes on. */
         const unsigned client = s->running;
         rt->marks |= NPU_MARK_CAPTURED | NPU_MARK_SETTLE;
         SS_STACK_CALL(npu_runtime_hooks.finished, rt->hooks.finished)(rt->context, client, NPU_SERVICE_JOB_FAULT);
@@ -1025,7 +1025,7 @@ static void worker(void *argument)
             continue;
         }
         /* Keep the native counter extension current even during long idle
-         * sessions. A faulted backend must not receive any further callbacks. */
+         * periods. A faulted backend must not receive any further callbacks. */
         if (!active(s->controller.state) && s->controller.state != A733_NPU_FAULT)
             (void)SS_STACK_CALL(npu_controller_ops.microseconds, s->ops.microseconds)(s->cookie);
         /* At most one request between polls: queued STATUS traffic cannot

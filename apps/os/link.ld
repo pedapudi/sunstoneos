@@ -92,10 +92,7 @@ SECTIONS {
             __uncached_pool_end == 0x41e00000),
            "uncached pool overlaps image state or write-back pool")
     ASSERT(__bss_end <= 0x41f00000 && __device_pool_end <= 0x41f00000 &&
-           __uncached_pool_end <= 0x41f00000, "storage session overlaps mutable RAM")
-    .storage_session 0x41f00000 (NOLOAD) : {
-        __storage_session_start = .; . += 4096; __storage_session_end = .;
-    } > RAM
+           __uncached_pool_end <= 0x41f00000, "mutable RAM exceeds the platform's 0x41f00000 bound (memory.c)")
     ASSERT(__a733_smp_boot_stack_top <= 0x421f0000, "monitor allocations exceed RAM")
     ASSERT(__tables_end <= 0x42200000, "tables exceed reservation")
     /DISCARD/ : { *(.comment) *(.eh_frame*) *(.note*) }

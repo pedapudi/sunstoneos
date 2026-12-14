@@ -2,7 +2,7 @@
 
 This record describes images and tools before application-kit separation.
 Its physical results apply only to the recorded inputs. Current composition
-and commands are in [the OS image guide](os-image.md).
+and commands are in [the OS image guide](../os-image.md).
 
 # Integrated OS image
 
@@ -18,7 +18,7 @@ thermal service together. Four optional builds add more services:
 - the headset build recognizes speech from a Bluetooth headset in place of
   the recorded WAV. An mSBC option adds wideband headset speech;
 - the GPU linear build places mimus linear layers on the CPU or the GPU
-  ([recognition dispatch](recognition-dispatch.md)). Recorded recognition
+  ([recognition dispatch](../recognition-dispatch.md)). Recorded recognition
   supports supervised and resident lifetimes with the pinned exact-sum hook.
 
 The radio build combines with either capture build. With the headset, one
@@ -43,7 +43,7 @@ Recorded GPU recognition and the separate NPU application compose in both
 lifetimes. The optional performance service controls CPU, GPU and stopped-NPU
 operating points in supervised and resident recorded profiles. Native builds
 and focused software checks do not establish physical OS operation. The sources are in
-[apps/os](../apps/os) and the build is [cmake/a733-os.cmake](../cmake/a733-os.cmake).
+[apps/os](../../apps/os) and the build is [cmake/a733-os.cmake](../../cmake/a733-os.cmake).
 
 ## Lifetimes
 
@@ -59,7 +59,7 @@ either lifetime.
 | | Supervised | Resident |
 | --- | --- | --- |
 | CMake option | `SUNSTONE_A733_OS=ON` | also `SUNSTONE_A733_OS_RESIDENT=ON` |
-| Contract producer | FEL host launcher (`tools/check-a733-os-supervised.py`) | Stage-2 loader ([boot slots](boot-slots.md)) |
+| Contract producer | FEL host launcher (`tools/check-a733-os-supervised.py`) | Stage-2 loader ([boot slots](../boot-slots.md)) |
 | Contract magic | `0x415337334f534331` | `0x415337334f524331` |
 | Result magic | `0x415337334f535231` | `0x415337334f525231` |
 | WDT0 | Disabled, never renewed | Armed in the four-second mode by the loader |
@@ -112,7 +112,7 @@ numbers and the windows below remain fixed across workloads.
 The windows are configuration. No board measurement of the longest pause of
 each loop exists yet. One radio owner pass repeats session polls with a
 500-microsecond elapsed-time budget checked between bounded steps, then sleeps one tick
-([board radio](board-radio.md)); the network client never waits on its
+([board radio](../board-radio.md)); the network client never waits on its
 socket queues. The radio owner and network client are the board's own tasks
 in `apps/os/main.c`; the radio build compiles that file with a build patch
 (`apps/os/main.patch`, since replaced by `apps/os/main.c`) that adds the two reports. A radio
@@ -138,7 +138,7 @@ live, the task closes admission (`board_fail`), revokes the Type-C attachment
 and exits with status 5 through `a733_smp_exit_privileged`. The watchdog then
 resets the board within four seconds of the last renewal. The exit records
 the reason in the supervising core's retained fault slot
-([fault capture](fault-capture.md), [reset](reset.md)).
+([fault capture](../fault-capture.md), [reset](../reset.md)).
 
 The renewal (`apps/os/watchdog.c`) takes the register mutex, checks that WDT0
 is in the four-second mode with reset output, and that the ROM redirect words
@@ -149,11 +149,11 @@ requires the FEL redirect and flag that the resident contract forbids.
 
 ## Interrupt table
 
-[irq.c](../apps/os/irq.c) defines the table used by the shared
-[interrupt table](a733-smp-cached.md#a-fixed-interrupt-table-serves-images-with-several-device-owners).
+[irq.c](../../apps/os/irq.c) defines the table used by the shared
+[interrupt table](../a733-smp-cached.md#a-fixed-interrupt-table-serves-images-with-several-device-owners).
 It has one entry: the thermal sensor interrupt, INTID 71, on CPU0 with GIC
 priority `0xd8`. The microphone build adds the DMA0 interrupt, INTID 143, on
-CPU0 with the same priority; CPU0 runs the DMA service worker. The OS boot ([boot.c](../apps/os/boot.c)) calls
+CPU0 with the same priority; CPU0 runs the DMA service worker. The OS boot ([boot.c](../../apps/os/boot.c)) calls
 `a733_irq_table_route` after common boot has disabled every SPI and both
 groups, and stops with status 3, detail `0x310`, if routing is refused, or
 detail `0x311` if the distributor's write-pending bit stays set until the
@@ -166,9 +166,9 @@ then core 6. The recognizer and the GPU worker run on that core, and the link
 check requires the route's core to equal `os_recognition_core` in the image.
 
 The radio and the headset add no table entry. The radio owner polls SDC1
-with its interrupt, INTID 194, masked ([radio platform](radio-platform.md)),
+with its interrupt, INTID 194, masked ([radio platform](../radio-platform.md)),
 the crypto engine is polled, and the Bluetooth owner polls UART1 with its
-interrupt masked ([Bluetooth H4/HCI](bluetooth-hci.md)). Common boot leaves
+interrupt masked ([Bluetooth H4/HCI](../bluetooth-hci.md)). Common boot leaves
 these sources disabled.
 
 The image applies no per-device `platform.patch`. Every table interrupt is
@@ -179,7 +179,7 @@ outside the table, or on another core, takes the existing status-4 stop.
 
 ## Start list
 
-[start.c](../apps/os/start.c) defines `os_applications`, a fixed list of named
+[start.c](../../apps/os/start.c) defines `os_applications`, a fixed list of named
 entries, and implements the three board application hooks over it. `main.c`
 still calls the hooks at their existing points: pins before the shared
 providers are constructed, start after the shared tasks are bound, and both
@@ -201,12 +201,12 @@ the board hooks, so its behavior is unchanged. The OS build compiles the
 mimus board application with a build patch
 ([application.patch](https://github.com/pedapudi/mimus/blob/c2dcb5a92b527e850a1cb7a380b07bd125d3d70b/sunstoneos/apps/os/application.patch)) so that its pin and
 start entries accept the image's workloads, and replaces the mimus board's
-EL3 publication hook with [identity.c](../apps/os/identity.c).
+EL3 publication hook with [identity.c](../../apps/os/identity.c).
 
 ## Session and contract
 
 The session at `0x41f00000` is the 592-byte supervised board session followed
-by the thermal owner's facts ([os.h](../apps/os/os.h)):
+by the thermal owner's facts ([os.h](../../apps/os/os.h)):
 
 | Bytes | Field |
 | --- | --- |
@@ -230,7 +230,7 @@ authority and SID evidence as the Bluetooth image does: the evidence is the
 SHA-256 of the Bluetooth profile at `0x43000000`. With the radio, the radio
 profile occupies `0x43000000` and the Bluetooth profile is at `0x43008000`.
 
-The OS admission ([admission.c](../apps/os/admission.c)) requires the OS
+The OS admission ([admission.c](../../apps/os/admission.c)) requires the OS
 contract magic, `reserved[0] = 0x41f00000`, `reserved[1]` equal to the session
 size and the SHA-256 of the whole session in `reserved[2..5]`. The thermal owner must differ from the
 PMIC, USB0, Type-C and USB2 owners, and the thermal fields follow the thermal
@@ -240,7 +240,7 @@ entry reads it through `board_session_sealed`.
 
 ## Thermal service
 
-[thermal.c](../apps/os/thermal.c) uses the thermal driver and the fixed board
+[thermal.c](../../apps/os/thermal.c) uses the thermal driver and the fixed board
 policy for the session lifetime. It reads all five channels every 25 ms, or
 sooner after the thermal interrupt, and passes each result to the policy. A
 CRITICAL level, a driver fault, a lost owner or an unexpected result ends the
@@ -333,7 +333,7 @@ The focused checks use modeled devices and task scheduling:
   admission, thermal task, window hooks, report copy and USB exchange. It checks
   page bounds, immutable generations, malformed requests, the excluded profile,
   terminal failure and separate host artifacts.
-- [CPU owner](../checks/os-cpu-clock-native.py) covers CPU-B, CPU-L and DSU
+- [CPU owner](../../checks/os-cpu-clock-native.py) covers CPU-B, CPU-L and DSU
   request order, sensor waits, no grant and retained failure, with modeled
   driver completion and the real grant decoder and DSU table.
 
@@ -374,9 +374,9 @@ Power and thermal integration remains incomplete:
   the OS start list. The default operating point is 852 MHz at 800 mV; the
   optional low performance mode uses 492 MHz at the same voltage. The
   OS service gates jobs on thermal freshness and stops on thermal refusal.
-  The [finite board profile](history/npu-board-20261213.md#thermal-admission-and-orderly-stop)
+  The [finite board profile](npu-board-20261213.md#thermal-admission-and-orderly-stop)
   also integrates thermal admission and orderly stop. Startup routes the shared SRAM to the NPU
-  ([routing design](designs/npu-sram-route.md)). Their healthy CLOSE disables
+  ([routing design](../designs/npu-sram-route.md)). Their healthy CLOSE disables
   local clocks, asserts engine resets and routes the SRAM back to the CPU
   while retaining the power-domain and PLL ownership; it does not establish
   reusable whole-device power recovery.
@@ -392,12 +392,12 @@ into either OS lifetime with recorded input. The resident profile accepts CPU
 operating-point grants. A supervised NPU/CPU-clock build requires either the
 performance service or the combined GPU profile. GPU and NPU performance
 control compose in either lifetime. Microphone, radio and headset combinations
-with the NPU remain refused. [Resident NPU integration](designs/resident-npu.md) describes cold-card
+with the NPU remain refused. [Resident NPU integration](../designs/resident-npu.md) describes cold-card
 authority, initialized non-executable assets, bounded health and the combined
-eight-worker ShuffleNet evidence. [Concurrent GPU/NPU integration](designs/os-gpu-npu.md)
+eight-worker ShuffleNet evidence. [Concurrent GPU/NPU integration](../designs/os-gpu-npu.md)
 adds the supervised eight-worker GPU path with independent startup, fixed-owner
 and client checks, and distinct combined clock authority.
-[Resident GPU integration](designs/resident-gpu.md) carries the same composition
+[Resident GPU integration](../designs/resident-gpu.md) carries the same composition
 through the existing card format, with cold reset and shared-clock prerequisites.
 `SUNSTONE_OS_NPU_CLIENT_MODEL` selects the catalogue entry of
 `tools/npu-fixtures.json` that the client runs (default 0, the
@@ -436,7 +436,7 @@ SHA-256 of the linked model's SHA-256 digest.
   terminal and leaves only CLOSE. A new freshness time alone wakes no task;
   the bootstrap and the client are notified only when the allow or stop
   state changes.
-- **Application client.** [npu-client.c](../apps/os/npu-client.c) loads the
+- **Application client.** [npu-client.c](../../apps/os/npu-client.c) loads the
   selected model and, for each job, copies the linked input and fills every
   output tensor with the word `0xc35a3ca5`, as the convolution SUBMIT does.
   The runtime cleans and invalidates the output lines before the job, so an
@@ -488,7 +488,7 @@ nothing writes the report afterwards. A retained failure fails the board,
 and USB0 sends no frame after that, so a retained report is never readable
 over USB; it stays in RAM.
 
-[npu-report.py](../apps/os/npu-report.py) decodes the report and classifies
+[npu-report.py](../../apps/os/npu-report.py) decodes the report and classifies
 it as pending, matched, mismatch or refused; retained applies only to a
 report read from RAM. A numerical mismatch appears as a completed report
 with a nonzero mismatch count. A job that wrote nothing appears as a
@@ -524,15 +524,15 @@ The `SUNSTONE_A733_OS_AUDIO` build adds a capture stream from an I2S0
 microphone on PB5 (BCLK), PB6 (LRCK) and PB8 (DIN), with two 32-bit wire slots.
 The stream's client chooses the rate, the channel count and the sample size,
 the period size and the number of ring slots in a buffer that the client
-supplies ([audio-stream.h](../apps/os/audio-stream.h)). The recognizer's
-client captures 16 kHz mono 16-bit samples. [audio.c](../apps/os/audio.c)
+supplies ([audio-stream.h](../../apps/os/audio-stream.h)). The recognizer's
+client captures 16 kHz mono 16-bit samples. [audio.c](../../apps/os/audio.c)
 composes the stream as the
-[I2S image](history/i2s-application-20261213.md) does: the board's clock registry, pin manager,
+[I2S image](i2s-application-20261213.md) does: the board's clock registry, pin manager,
 register mutex and counter serve a separate audio lease owner, an audio
 parent, the I2S0 receive binding and one DMA0 channel through the
-[DMA service](dma-service.md). The DMA0 interrupt wakes the DMA worker at each
+[DMA service](../dma-service.md). The DMA0 interrupt wakes the DMA worker at each
 period's queue end, with a one-tick fallback; the
-[I2S stream](i2s-stream.md#fifo-occupancy-bounds-the-handoff) describes why
+[I2S stream](../i2s-stream.md#fifo-occupancy-bounds-the-handoff) describes why
 that matters for the period bridge.
 
 The 184 bytes after the thermal facts carry the receive facts:
@@ -550,7 +550,7 @@ The established facts follow the lifetime. The supervised lifetime requires
 `0x5f`, whose recovery is manual power removal, and starts the DMA service
 with its supervised entry. The resident lifetime requires `0x3f`, whose
 recovery is the watchdog reset, and starts the DMA service with its default
-entry ([DMA startup](../include/a733_dma_startup.h)).
+entry ([DMA startup](../../include/a733_dma_startup.h)).
 
 The admission applies the I2S image's DMA rules to these fields: one service
 channel on the controller at `0x04601000`, every channel owned, the board's
@@ -558,7 +558,7 @@ fabric clocks, the board lease as handoff and evidence identity, and no
 deadline in the session. The DMA owner differs from every board owner and
 from the thermal owner. The admission passes the capture client's parameter
 to that client's own check, `os_audio_client_admit`, which
-[start.c](../apps/os/start.c) binds to the recognizer's limit of 1 to 5 s.
+[start.c](../../apps/os/start.c) binds to the recognizer's limit of 1 to 5 s.
 
 Each recognition generation captures one utterance after its trigger: at
 startup for workload 0, after each keyboard Enter for workload 4. The
@@ -608,7 +608,7 @@ order fails every later request.
 ## Radio station
 
 The radio build admits board workload 1. The board composition then runs the
-radio as it does in the board image ([board radio](board-radio.md)). It
+radio as it does in the board image ([board radio](../board-radio.md)). It
 starts the radio platform on SDC1, loads the firmware and associates. It
 secures the link with WPA2, using entropy from the crypto engine, acquires an
 IPv4 address by DHCP or uses a fixed one, and makes one TCP exchange as
@@ -619,7 +619,7 @@ USB0 output: the mimus result frame has no free field for it. The peer of
 the TCP exchange observes the exchange.
 
 `main.c` refuses radio and crypto engine owners equal to a board owner. The
-`radio` start entry ([radio.c](../apps/os/radio.c)) checks the owners that the
+`radio` start entry ([radio.c](../../apps/os/radio.c)) checks the owners that the
 OS session adds. Before any provider exists, it copies the radio profile and
 checks it against the session's SHA-256. It then refuses a radio or crypto
 engine owner equal to the thermal owner or, in the microphone build, the DMA
@@ -632,9 +632,9 @@ deadline 10 ms before the session ends. The supervised radio build keeps them.
 The module owner requests four-bit 25 MHz SDIO before its first platform poll
 and refuses a slow-card fallback before firmware transfer. At that rate the
 firmware bus-time lower bound is 0.242 s, versus 46.689 s at one bit and 400 kHz
-([firmware budget](board-radio.md)). Actual startup latency remains unmeasured.
+([firmware budget](../board-radio.md)). Actual startup latency remains unmeasured.
 The resident radio build
-replaces the bounds with [radio_profile.c](../apps/os/radio_profile.c):
+replaces the bounds with [radio_profile.c](../../apps/os/radio_profile.c):
 bootstrap 120 s after the session start, and the session's unbounded
 lifetime for the radio, its station (the startup deadline, 130 s until
 2026-12-13) and its client. The bootstrap offset is configuration, not a board
@@ -646,7 +646,7 @@ A resident slot needs the radio profile and firmware span as a third asset at
 
 ## Bluetooth headset recognition
 
-The headset build runs the [native Bluetooth application](bluetooth-native.md)
+The headset build runs the [native Bluetooth application](../bluetooth-native.md)
 on the board's shared providers. The application runs H4/HCI over UART1,
 pairs securely with the headset, serves the hands-free audio gateway and
 receives audio over SCO or eSCO. The image admits the repeated profiles
@@ -671,10 +671,10 @@ image, and the module has no second independent load.
   bootstrap-only radio session and runs HCI.
 - With the radio, the board's radio owner owns the module and loads the
   firmware once with its full Wi-Fi session
-  ([radio session](radio-session.md)). The Bluetooth application attaches to
+  ([radio session](../radio-station.md)). The Bluetooth application attaches to
   that module as a second client (`bluetooth_application_attach`). The radio
   owner task polls the application after each radio poll through
-  `os_module_poll`, which the radio build's [main.patch](../apps/os/main.patch)
+  `os_module_poll`, which the radio build's main.patch
   adds to `apps/os/main.c`. The client takes the session's firmware
   generation while Wi-Fi is up, reconnecting or recovering.
 
@@ -702,10 +702,10 @@ owners, topology, radio identity and firmware spans must equal the radio's.
 
 ### Capture client
 
-The capture client ([headset.c](../apps/os/headset.c)) is the segment
+The capture client (headset.c) is the segment
 consumer. It requests a recording only while a recognition generation waits
 for audio, through the application's request word
-([repeated capture](bluetooth-native.md#one-voice-recognition-activation-records-one-segment)):
+([repeated capture](../bluetooth-native.md#one-voice-recognition-activation-records-one-segment)):
 
 - In workload 0 it requests ACCEPT, which admits the headset button.
 - In workload 4 each new generation, started by the Enter key, requests START,
@@ -771,7 +771,7 @@ authority or PM latch other than the radio's.
 ## Recognition on the Cortex-A76 cores and granted CPU operating points
 
 Every OS build sets `configTASK_DEFAULT_CORE_AFFINITY` to the A55 mask 0x3F
-([a733_smp_placement.h](../include/a733_smp_placement.h)), so a task created
+([a733_smp_placement.h](../../include/a733_smp_placement.h)), so a task created
 without an affinity runs only on cores 0 to 5. The recognizer runs on core 2
 and the engine's second inference worker (`apps/mimus/parallel_runtime.cc`)
 on core 3, through
@@ -780,8 +780,8 @@ GPU linear build's own recognizer patch. The shared-peripheral interrupts
 and the PMIC task are on core 0; other unplaced tasks may run on any A55
 core, including the recognition pair. The
 options below are off by
-default; the [design](designs/cpu-a76-dvfs.md) and its
-[measurements](evidence/cpu-a76-dvfs.jsonl) give the budgets.
+default; the [design](../designs/cpu-a76-dvfs.md) and its
+[measurements](../evidence/cpu-a76-dvfs.jsonl) give the budgets.
 
 - **`A733_A76_ADMITTED`**, a CMake option and compile definition. The
   recognizer moves to core 6 and the inference worker to core 7, and
@@ -798,8 +798,8 @@ default; the [design](designs/cpu-a76-dvfs.md) and its
   generation and refuses a grant owner equal to any other owner. Only
   approval step `TOP` grants both clusters, at the bin's top points, and
   then the owner also raises the DSU
-  ([CPU top points](designs/cpu-top-opp.md#the-default-path)). The
-  thermal task owns the driver ([CPU clock](cpu-clock.md#the-integrated-os-image-owns-the-driver-in-its-thermal-task));
+  ([CPU top points](../designs/cpu-top-opp.md#the-default-path)). The
+  thermal task owns the driver ([CPU clock](../cpu-clock.md#the-integrated-os-image-owns-the-driver-in-its-thermal-task));
   a record that names no cluster changes no clock or voltage. The recognizer
   starts each timed run only after the owner has finished its requests; an
   owner that has not finished within one second ends the session with an
@@ -824,7 +824,7 @@ added.
 ## Performance-mode service: USB0 operation 8
 
 `SUNSTONE_A733_OS_PERF=ON` adds the high and low performance modes
-([user guide](performance-modes.md), [design](designs/performance-modes.md)).
+([user guide](../performance-modes.md), [design](../designs/performance-modes.md)).
 It needs `SUNSTONE_A733_OS_CPU_CLOCK` and supports recorded recognition in
 either lifetime, including eight workers and the GPU and NPU together. The
 NPU profile also carries the CPU grant; that session is 1,176 bytes.
@@ -851,13 +851,13 @@ link check records `perf_modes`; the host requires the exact opcode capability.
 - **GPU.** The existing GPU worker acknowledges forced idle, orders voltage
   and clock changes, publishes firmware clock/time-correlation data and
   acknowledges idle cancellation. Failed or overdue transitions retain
-  ownership and end the board lifetime. See [GPU performance control](designs/gpu-performance.md).
+  ownership and end the board lifetime. See [GPU performance control](../designs/gpu-performance.md).
 - **NPU.** After its session's local stop, the NPU bootstrap task waits for
   retune requests instead of suspending, and changes PLL_NPU with
   `a733_npu_startup_retune_until`. Each request supplies a fresh absolute
   deadline, so the stopped provider remains usable after the finite NPU
   workload ends. The request mailbox remains occupied until its matching
-  answer is published. See [resident performance integration](designs/resident-performance.md).
+  answer is published. See [resident performance integration](../designs/resident-performance.md).
 
 A request with operation 8 carries its command in the flags byte: 0 report,
 1 read back, 2 switch. A switch names the mode in offset bits 9:8 (1 high,
@@ -927,7 +927,7 @@ set without the headset. GPU builds require the pinned firmware and model
 inputs and set their own output mapping; callers must not override
 `A733_GPU_OUTPUT_EL0_READ_ONLY`. Supervised GPU builds use recorded input,
 optionally with CPU clock control, the NPU service and performance commands.
-They exclude microphone, radio and headset services ([recognition dispatch](recognition-dispatch.md#build-gate)).
+They exclude microphone, radio and headset services ([recognition dispatch](../recognition-dispatch.md#build-gate)).
 Supervised radio and headset builds request the existing fast SDIO mode;
 physical firmware-loading time remains unqualified (see [Radio station](#radio-station)).
 
@@ -1011,9 +1011,9 @@ without the microphone, the radio and the headset:
 
 The command is in the file's header comment.
 The retired `checks/os-image-stage2.py` ran the stage-2 entry path
-and passed its contract to this model (see [boot slots](boot-slots.md#checks)).
+and passed its contract to this model (see [boot slots](../boot-slots.md#checks)).
 
-[os-image-radio.py](../checks/os-image-radio.py) compiles `apps/os/radio.c`
+[os-image-radio.py](../../checks/os-image-radio.py) compiles `apps/os/radio.c`
 and, in a resident build, `apps/os/radio_profile.c` with the radio build's own
 flags and runs them under unicorn. The radio entry admits the nominal
 profile and refuses a changed profile, owners equal to the thermal or DMA
@@ -1023,7 +1023,7 @@ fixed bootstrap and startup offsets and the session's lifetime, and refuse a
 60-second session, a profile that already carries a deadline and a changed
 profile.
 
-[os-image-headset.py](../checks/os-image-headset.py) compiles
+os-image-headset.py compiles
 `apps/os/headset.c` with a headset build's flags, links the real WAV
 conversions and runs it under unicorn against a modeled segment publisher
 with the Bluetooth application's request word, borrow, acknowledgment and
@@ -1047,7 +1047,7 @@ only before a failure. The mSBC build wraps a wideband segment unchanged and
 refuses an unknown capture state; other builds refuse a wideband segment.
 The recognizer's request rules and the client's wake-up are also checked.
 
-[os-image-identity.py](../checks/os-image-identity.py) runs the linked
+[os-image-identity.py](../../checks/os-image-identity.py) runs the linked
 image's EL3 publication hook under unicorn. Each build admits its own
 workloads and publishes the recognition inputs; the radio build also
 publishes the profile and firmware span and the chip-ID record, and the
@@ -1057,7 +1057,7 @@ With both, workload 1 is admitted and the Bluetooth profile is copied from
 A second call, a Bluetooth profile of another size and a refused profile
 publish nothing more.
 
-[os-image-audio.py](../checks/os-image-audio.py) compiles `apps/os/audio.c`
+[os-image-audio.py](../../checks/os-image-audio.py) compiles `apps/os/audio.c`
 and the recognizer's adapter with the microphone build's own flags, against
 modeled DMA service replies, and runs them under unicorn:
 
@@ -1088,14 +1088,14 @@ The build directory must export its compile commands
 [os-image-dispatch.py](https://github.com/pedapudi/mimus/blob/port/sunstoneos-split/sunstoneos/checks/os-image-dispatch.py) checks the GPU linear
 build's placement table, dispatcher, mapping rules, pool pages, arena
 assertion, supervision of GPU waits and configuration gate on the host
-([recognition dispatch](recognition-dispatch.md#host-checks));
+([recognition dispatch](../recognition-dispatch.md#host-checks));
 `checks/pvr-mimus-service.py` (removed from the OS in `468c2b75`) and
 [gpu-recognition-engine.py](https://github.com/pedapudi/mimus/blob/port/sunstoneos-split/sunstoneos/checks/gpu-recognition-engine.py) check its GPU
-session and hook ([gpu-mimus-service.md](gpu-mimus-service.md)).
+session and hook ([gpu-mimus-service.md](../gpu-mimus-service.md)).
 
 ## Supervised preparation and launch
 
-[prepare.py](../apps/os/prepare.py) freezes one supervised session offline.
+prepare.py freezes one supervised session offline.
 It requires the passed link check of the exact image, a reviewed session
 template of 808 or 992 bytes and a reviewed entry record
 (`a733-os-supervised-entry-v1`), and refuses to prepare without them. The
@@ -1118,7 +1118,7 @@ board's SRAM launcher rebuilt for the OS request magic `0x415337334f534c31`,
 the OS contract magic and the session size, every evidence byte the record
 cites, and the three recognition inputs.
 
-Radio and headset preparation uses [radio-assets.py](../apps/os/radio-assets.py).
+Radio and headset preparation uses radio-assets.py.
 The entry record's `radio_assets` field is an absolute `path` and `sha256`
 reference to an `a733-os-radio-assets-v1` JSON record. That record has
 `reviewed: true`, the entry's `identity`, `port`, `image_sha256`, `epoch`,
@@ -1135,7 +1135,7 @@ facts. It describes these existing inputs:
 | `bluetooth_wiring`, `bluetooth_sid`, `bluetooth_transport`, `bluetooth_scheduling` | With headset, path/hash references matching the profile's wiring, SID, fresh-transport and scheduling evidence digests |
 | `payloads` | Four objects with absolute `path`, `sha256` and integer `address`, in ADID, Bluetooth patch, patch-table and Wi-Fi firmware order |
 
-The existing [radio firmware catalogue](radio-firmware.md) fixes each payload's
+The existing [radio firmware catalogue](../radio-firmware.md) fixes each payload's
 size and hash; the profile's decoded chip identity selects the Wi-Fi variant.
 The profiles must agree on shared module owners, topology, PM authority, chip
 identity and firmware spans. Radio uses workload 1 and its profile at
@@ -1144,7 +1144,7 @@ the headset profile goes at `0x43008000`. The four shared firmware spans stay
 inside `0x43010000..0x43100000`. Upload ranges cannot overlap one another,
 the image, the session or the recognition inputs.
 
-The platform facts retain the [radio qualification prerequisites](radio-sdio-qualification.md).
+The platform facts retain the [radio qualification prerequisites](../radio-sdio-qualification.md).
 The startup record must set the existing `peri0_400mhz_branch_verified` predicate
 for the firmware owner's four-bit mode. Native startup independently observes
 and leases that branch throughout use.
@@ -1153,7 +1153,7 @@ slow-only images omitted. Constructor checks and exact-image software evidence
 establish that the selected module owner requests it.
 Fitted supply routing and stable inherited PM2 behavior remain mandatory.
 An authenticated PM record with zero mask and value selects the normal OS
-[pin ownership contract](pins.md#configuration-preserves-neighbors-and-primes-output-latches).
+[pin ownership contract](../pins.md#configuration-preserves-neighbors-and-primes-output-latches).
 A complete mask still requires verified latch history or a verified reset
 contract. Neither form supplies fitted-board facts or authorizes another
 module power/reset writer.
@@ -1214,7 +1214,7 @@ options. Both the workload rule and staged USB0 mode use it. The USB0 owner must
 and device-stack startup. Recognition then authenticates the staged models
 and WAV and produces one transcript without an external USB disk.
 
-The [autonomous card bundle](designs/autonomous-card-os.md) supplies the
+The [autonomous card bundle](../designs/autonomous-card-os.md) supplies the
 resident recorded session, models and WAV from the selected slot. Its complete
 performance profile uses eight workers and a fresh per-boot CPU grant for both
 clusters' vendor operating points. Resident supervision requires only the
@@ -1238,12 +1238,12 @@ The resulting image uses the 808-byte session and requests no CPU operating-poin
 change. Its recognition task and inference worker run on A55 cores 2 and 3.
 
 This configuration still starts all eight CPUs through
-[cached boot](../platform/a733-smp-cached/boot.c) before the shared scheduler
+[cached boot](../../platform/a733-smp-cached/boot.c) before the shared scheduler
 runs. Disabling A76 recognition changes task placement; it does not remove
 secondary startup, coherence, interrupt delivery or scheduling from the image.
 The current CPU qualification image has physically completed its finite
 all-eight workload and per-core timer checks, as recorded in the
-[handoff](handoff.md). That evidence establishes the tested CPU path; the
+[handoff](../handoff.md). That evidence establishes the tested CPU path; the
 integrated OS composition still needs its own supervised execution.
 
 Offline preparation requires these inputs for the selected board and image:
@@ -1339,4 +1339,4 @@ No integrated OS physical execution is established by these checks.
   measured service windows; the resident microphone build also needs a
   reviewed audio entry record with the resident DMA facts.
 
-Results of host checks that no longer exist are kept in the evidence record [os-image-history.jsonl](evidence/os-image-history.jsonl).
+Results of host checks that no longer exist are kept in the evidence record [os-image-history.jsonl](../evidence/os-image-history.jsonl).

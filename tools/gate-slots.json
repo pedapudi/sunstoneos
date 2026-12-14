@@ -52,7 +52,7 @@
   "reserved_cpus_comment": "CPUs that gates and the processes they start never use: the xhci interrupt of the board's USB port is handled almost entirely on CPU 23 (/proc/interrupts, 1.19 million of its interrupts there; 2026-11-13), and the runner's FEL transfers wait on it.",
   "qemu_checks": {
     "_comment": "Host hang bounds measured with 24 copies of the radio checks and 8 copies of the multi-threaded latency model beside 36 busy processes (tools/measure-kill-limits.py, 2026-11-14). The latency checks use the latency model bound for both instruction-counted cause runs and multi-threaded NPU runs. Each measured record gives the load and exit statuses. A second host kill is inconclusive (checks/harness.py, until_booted).",
-    "a733-radio-session": {
+    "a733-radio": {
       "slowest_loaded_run_seconds": 7.3,
       "kill_multiplier": 4,
       "measured": {

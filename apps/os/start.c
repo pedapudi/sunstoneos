@@ -58,7 +58,7 @@ int board_application_start(void)
         if(started!=1){
             board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),i,(const void *)os_applications[i].start);return 0;}
     }
-    /* The stop's PMIC and terminal owners and its per-core terminal tasks (apps/os/cpu-return.c). */
+    /* The stop's PMIC owner and its per-core terminal tasks (apps/os/cpu-return.c). */
     if(!os_cpu_return_start()){
         board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0xfffe,(const void *)os_cpu_return_start);return 0;}
 #ifdef SUNSTONE_SYSINFO

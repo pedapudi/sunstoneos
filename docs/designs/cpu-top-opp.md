@@ -183,7 +183,7 @@ Lower points are optional performance modes. A managed bin-4 thermal
 transition reduces the DSU and clusters in the order allowed by their
 ratio and voltage requirements. A stop lowers every granted domain to its
 boot point and both supplies to 800 mV
-([the close](../cpu-clock.md#a-stop-closes-every-granted-domain-to-800-mv)).
+([the close](../cpu-clock.md#a-stop-closes-every-raised-domain-to-800-mv)).
 CRITICAL stops the OS.
 [Thermal policy and clock order](../cpu-clock.md#the-thermal-policy-selects-operating-points)
 

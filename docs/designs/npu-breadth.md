@@ -9,7 +9,7 @@ listed at the end are open. Section numbers refer to
 The runtime loads compiled models into slots. The session declares the slot count, and the admitted graphs determine the
 storage for commands, descriptors, coefficients, shader programs, inputs and outputs. A synchronous client can switch its
 slot's model while other slots run. The resident queue keeps one model per slot. The standalone
-[session code](../../drivers/npu/npu_session.c) supplies the comparison used by the host measurements below.
+session code (`drivers/npu/npu_session.c`, deleted; [record](../history/npu-session-runtime-20261214.md)) supplied the comparison used by the host measurements below.
 
 ## Data flow and ownership
 

@@ -1,5 +1,7 @@
 # Storage maintenance requires an independently armed watchdog
 
+**Retired on 2026-12-14.** The storage-maintenance supervisor, its storage grant and its session were deleted on 2026-12-13 with the OS session. The OS renews WDT0 itself ([apps/os/watchdog.c](../../apps/os/watchdog.c)) with the register helpers that remain in [platform/a733/maintenance_watchdog.c](../../platform/a733/maintenance_watchdog.c).
+
 The maintenance supervisor bounds native USB storage sessions with the CPUX
 hardware watchdog. It adopts an already armed timer and permits a reload only
 after useful storage work and a host exchange complete. Physical timer reload,

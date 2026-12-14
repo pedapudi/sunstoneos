@@ -784,7 +784,7 @@ static int control_response(const struct a733_xhci_notice *e)
     if(s[3]==1){
         unsigned speed=device->speed,is_hub=p[4]==9;
         /* A nested hub is a USB2 high-speed hub below another high-speed hub,
-         * admitted while its tier stays within the session's hub_tiers. */
+         * admitted while its tier stays within the configured hub_tiers. */
         unsigned nested=n->control_device&&device->tier>=1&&device->tier<n->hub_tiers&&speed==3&&(p[6]==1||p[6]==2);
         if(!n->control_device&&n->platform.config.topology_mode&&
            is_hub!=(n->platform.config.topology_mode==2))return 0;

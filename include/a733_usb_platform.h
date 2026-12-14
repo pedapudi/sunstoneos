@@ -42,18 +42,13 @@ struct a733_usb_failure {
 struct a733_usb_platform_ops {
     int (*now_us)(void *,uint64_t *);
     /* 1 authenticates the exact owner/handoff/token, persistent rail and sink
-     * session ownership, 24 MHz selected PHY reference and Device mappings. USB0 device,
+     * ownership, 24 MHz selected PHY reference and Device mappings. USB0 device,
      * EHCI and OHCI GIC INTIDs188/189/190 must be disabled with no active or
      * pending interrupt and no ISR executing or retaining controller access.
      * The same authority establishes
-     * independent recovery, external DMA exclusion/drain and USB0 reset safety.
-     * A supervised RAM-only USB0 PIO image may instead bind an explicit manual
-     * whole-board power-removal plan: retain every resource on uncertainty,
-     * never enable USB0 DMA, and never reuse this lifetime before confirmed
-     * removal of every board power source. This supplies no autonomous cutoff
-     * or live DMA-drain guarantee. Initial external DMA exclusion/drain and
-     * reset safety remain required. Host/source ports need separate authority.
-     * ROM_DEVICE additionally requires a supervised PIO ROM lifetime with no
+     * independent recovery (the armed WDT0's board reset), external DMA exclusion/drain and USB0 reset
+     * safety. Host/source ports need separate authority.
+     * ROM_DEVICE additionally requires no
      * prior undrained USB DMA, no concurrent ROM/firmware controller access,
      * and exclusive USB0 takeover authority. Active DMA is refused, never
      * stopped speculatively. The 150 ms detach interval is not bus-drain proof.

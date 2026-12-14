@@ -35,7 +35,7 @@ gives the source of every point.
 Every OS image has the service. It starts on a chip whose speed bin has
 performance modes (`os_cpu_perf_modes` in `apps/os/cpu.c`), and its boot
 switch to the high mode is the raise of both clusters to the bin's top points
-([CPU clocks](cpu-clock.md#the-configuration-permits-operating-points)). On a
+([CPU clocks](cpu-clock.md#the-speed-bin-bounds-the-operating-points)). On a
 chip of another bin the service does not start. The points are the reviewed
 points of `tools/cpu-reviewed-points.json`. See
 [the OS service](os-image.md#performance-mode-service-usb0-operation-8).

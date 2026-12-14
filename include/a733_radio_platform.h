@@ -102,15 +102,15 @@ struct a733_radio_borrow { uint64_t generation,owner; };
 /* A bus request that reached its own deadline (a733_radio_platform.c host_time), captured once, before the host is
  * stopped. The deadline is checked before the controller's state is read, so a request that finished while no one
  * polled it reads as a timeout; the live registers tell the two apart. submitted_us: the host clock's last reading when
- * the request was accepted; deadline_us: its deadline (its own timeout, cut to the transport's lease); at_us: the
+ * the request was accepted; deadline_us: its deadline (its own timeout, cut to the transport's deadline); at_us: the
  * reading that found it passed; seen_us: the controller driver's reading before that one, so at_us - seen_us is the
- * time the controller went unpolled; stop_deadline_us: the stop's bound if a stop had been requested, else 0; lease_us: the transport's
- * deadline (filled by the owner's record). rint, status, idst, imask: the SMHC's raw interrupts, status, IDMAC status
+ * time the controller went unpolled; stop_deadline_us: the stop's bound if a stop had been requested, else 0; transport_deadline_us: the
+ * transport's deadline (filled by the owner's record). rint, status, idst, imask: the SMHC's raw interrupts, status, IDMAC status
  * and interrupt mask, read live; tbc0, tbc1: bytes moved between card and FIFO, and FIFO and memory; chda: the
  * IDMAC's current descriptor. state: bits 7:0 the host state, 8 a stop requested, 11:9 the stop phase, 12 the response
  * seen, 13 the DMA read's last descriptor closed, 14 registers read, 31:16 the platform stage. */
 struct a733_radio_host_timeout {
-    uint64_t submitted_us,deadline_us,at_us,seen_us,stop_deadline_us,lease_us;
+    uint64_t submitted_us,deadline_us,at_us,seen_us,stop_deadline_us,transport_deadline_us;
     uint32_t rint,status,idst,imask,tbc0,tbc1,chda,state;
 };
 struct a733_radio_platform {
@@ -212,7 +212,7 @@ int a733_radio_platform_sdio_irq_view(struct a733_radio_platform *,uint32_t *raw
  * any write, or the failure shutdown finished with every readback matched (PM1 low, clocks off, BLDO5 off; the next
  * bring-up powers the module on again from off). Such a
  * failure keeps the board alive: it leaves the register lock and the leases as they are, sets no failure bit, and the
- * session ends with a normal return and its record. A watchdog reset loses DRAM, and with it the record. */
+ * board runs on with the radio's record. A watchdog reset loses DRAM, and with it the record. */
 static inline int a733_radio_platform_clean(const struct a733_radio_platform *p)
 {return p->refused||(p->abort_done&&(p->abort_flags&16u));}
 /* Pure scope planning and init; no MMIO. Fresh private storage only. All inputs,

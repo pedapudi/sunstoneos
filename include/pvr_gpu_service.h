@@ -209,9 +209,9 @@ struct pvr_gpu_service_config {
      * on the device the queue's context opens. */
     struct a733_gpu_render *render_queue;
     /* Worker-only admission for recoverable queue timeout/reset. Return 1
-     * with the current absolute session limit; retain all resources on refusal.
+     * with the absolute end recovery must meet; retain all resources on refusal.
      * Recovery keeps the original stop and restart deadlines across polls. */
-    int (*recovery_begin)(void *,uint64_t *session_limit);
+    int (*recovery_begin)(void *,uint64_t *limit);
 #ifdef PVR_GPU_PERFORMANCE
     /* Concrete OS GPU performance owner, using a second pre-bound client. */
     struct pvr_gpu_clock_ops performance_clock;

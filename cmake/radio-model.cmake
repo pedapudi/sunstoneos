@@ -1,4 +1,4 @@
-# The radio's driver stack on the kernel check's QEMU base, for the host models of the dispatcher and the session
+# The radio's driver stack on the kernel check's QEMU base, for the host models of the dispatcher and the station
 # (cmake/radio-dispatch.cmake, cmake/radio-station.cmake). sunstone_radio_model makes one such model from these sources
 # and the model's own check. The network task has its own host checks (checks/net-task.py), so no network is linked.
 set(SUNSTONE_RSN_DIR "" CACHE PATH "External authenticated wpa_supplicant source")

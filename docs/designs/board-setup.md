@@ -12,7 +12,7 @@ transfers then run at the rate they had before it. `wifi join` of the associated
 network with an unchanged key changes nothing on the link. With a changed key,
 or after `wifi forget`, it re-associates in about 5 s through the link-loss
 recovery ([radio service stages](radio-service-stages.md)), which closes open
-connections, the shell's own included; a bench session ends there without a
+connections, the shell's own included; an SSH session ends there without a
 radio failure. Card setup uses
 the SSH server ([ssh.md](ssh.md)), the Wi-Fi credential record
 ([wifi-credentials.md](../wifi-credentials.md)), Bluetooth bond files

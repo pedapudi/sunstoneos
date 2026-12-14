@@ -23,7 +23,6 @@ tools/training-record.py
 tools/card_recovery.py
 tools/boot_chain.py
 tools/a733-crumbs.py
-tools/vendor-mbus.py
 patches/sunxi-a733-sram.patch
 boot/a733/launch-survey.S
 boot/a733/rearm-stage2.S
@@ -90,10 +89,7 @@ tools/prepare-card-ddr.py
 tools/boot-slots.py
 drivers/storage/sunxi_mmc.c
 drivers/storage/a733_mmc_platform*.c
-drivers/storage/a733_storage_update.c
-drivers/storage/storage_update_usb.c
 include/sunxi_mmc.h
 include/a733_mmc_platform*.h
 include/a733_storage_bounds.h
-include/a733_storage_update*.h
 apps/os/sd_owner.c

@@ -76,7 +76,7 @@ def main():
                 '-ffreestanding', '-fno-builtin', '-mgeneral-regs-only', '-I' + str(config),
                 *common, '-I' + str(port), '-MMD', '-MF', str(out / (name + '.d')),
                 '-c', 'drivers/net/a733_radio_entropy.c', '-o', str(out / (name + '.o'))])
-        # Atomic session-fault publication changes one shared header. Compile
+        # Atomic client-fault publication changes one shared header. Compile
         # each direct native consumer once; do not replay their protocol cases.
         native_consumers = ['a733_ce_engine', 'a733_ce_entropy', 'a733_ce_hash',
                             'a733_ce_cipher', 'a733_ce_native']
@@ -109,7 +109,7 @@ def main():
         output = run('model', [str(model)])
         assert ('PASS radio entropy:' if args.fixture == 'refill' else 'PASS radio entropy contention:') in output
         (out / 'result.json').write_text(json.dumps({'passed': True, 'elf_sha256': sha(model),
-            'scope': 'Actual adapter, CE entropy/session/controller, clock registry and pool; modeled counter, task identity, mutex dispatch, CE MMIO and DMA bytes. Native adapter compiled against single-core and cached eight-core headers; five affected CE native consumers compiled once.',
+            'scope': 'Actual adapter, CE entropy/engine/controller, clock registry and pool; modeled counter, task identity, mutex dispatch, CE MMIO and DMA bytes. Native adapter compiled against single-core and cached eight-core headers; five affected CE native consumers compiled once.',
             'limits': 'No physical entropy qualification, RF, network application execution or performance measurement.'}, indent=2) + '\n')
     finally:
         (out / 'commands.json').write_text(json.dumps(commands, indent=2) + '\n')

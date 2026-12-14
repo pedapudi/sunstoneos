@@ -89,7 +89,7 @@ static struct {
     _Atomic unsigned finish_requested;
     char name[SS_BOARD_NAME_MAX + 1];
     bool restart_reply; /* SSH task only, consumed after it steps the requesting connection */
-    unsigned restart_target; /* enum os_stop_target: RETURN finishes the application, a resident target stops */
+    unsigned restart_target; /* enum os_stop_target: NONE asks the application to finish, any other stops the OS */
     struct sunstone_net_call end_serve;
 
     uint8_t *keys;

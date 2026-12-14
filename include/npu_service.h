@@ -155,7 +155,7 @@ struct npu_service_activity_sample {
 };
 /* Private diagnostic state, reserved for the complete service lifetime. The
  * worker owns every non-atomic field. check validates retained resources and
- * the original session deadline, at recovery entry (0), recovery completion
+ * the original request deadline, at recovery entry (0), recovery completion
  * (1), and during activity/cancel/recovery progress (2). trigger returns the
  * timestamp captured after the native doorbell's completed MMIO write.
  * irq restarts the existing stopped-to-masked binding without local shutdown. */
@@ -372,7 +372,7 @@ static inline void npu_service_runtime_stop(struct npu_service *s, uint64_t unti
  * submits command for client, whose request is held, while the controller is
  * READY with no job: 1 started, 0 mask deferred (retry later), 2 expired
  * before borrowing the command, -1 refused or faulted. The checked absolute
- * clock is used only for requests with a session cutoff. release sends the
+ * clock is used only for requests with a deadline. release sends the
  * client's held reply with result and state.
  * retain faults the controller after a runtime integrity failure, which then
  * releases every held reply with FAULT and refuses all later requests. */

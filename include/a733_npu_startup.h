@@ -25,8 +25,8 @@ struct a733_npu_startup_providers {
     struct a733_rail_leases *rails;
     struct a733_power_domains *domains;
 };
-/* owner: the clock, rail and row owner. deadline_us: the session end in the
- * counter's microseconds. pck_client: the image's PCK client of the NPU. */
+/* owner: the clock, rail and row owner. deadline_us: the NPU's end in the
+ * counter's microseconds (the OS: none of its own, apps/os/npu.c end()). pck_client: the image's PCK client of the NPU. */
 struct a733_npu_startup_config {
     struct a733_npu_platform_config fabric;
     uint64_t owner, deadline_us;
@@ -104,7 +104,7 @@ struct a733_npu_startup {
      * register window may be accessed. Written by the bootstrap task with
      * release order; read by the service worker before each access. */
     atomic_uint window_open;
-    /* First physical-OFF refusal, sampled only from retained session state.
+    /* First physical-OFF refusal, sampled only from the provider's retained state.
      * No PMIC or domain access is needed to enforce the board policy.
      * off_counted is UINT32_MAX if the service request was still pending. */
     unsigned off_refusal, off_authority, off_request, off_counted, off_sram_routed;
@@ -155,7 +155,7 @@ enum a733_npu_platform_result a733_npu_startup_stop(struct a733_npu_startup *);
  * startup as every startup fault does. */
 int a733_npu_startup_retune(struct a733_npu_startup *, unsigned mhz);
 /* A new stopped-provider command, with its own fixed absolute deadline.
- * The caller grants this operation under its still-live lifetime authority.
+ * The caller is the NPU's owner, which is still live.
  * Checks retained ownership and time even at the current rate. Does not alter
  * config.deadline_us, reopen the register window or authorize a restart. */
 int a733_npu_startup_retune_until(struct a733_npu_startup *, unsigned mhz, uint64_t deadline_us);

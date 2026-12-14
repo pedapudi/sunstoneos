@@ -21,7 +21,7 @@ MBUS clocks the memory-bus fabric between the DRAM controller and the bus master
 
 ## The restore repeats the ROM's sequence with boot0's source, from SRAM
 
-`a733_el3_mbus_restore()` in [`include/a733_el3_mbus.h`](../../include/a733_el3_mbus.h) runs at EL3 in both EL3 monitors (`platform/a733/monitor.c`, `apps/storage-read-single-core/monitor.c`), before their security setup, and in both SMP boots (`platform/a733-smp/boot.c`, `platform/a733-smp-cached/boot.c`) and the secondary identity probe (`boot/a733/secondary-identity-probe.c`) before any secondary core is released. No driver has started an MBUS master at that point.
+`a733_el3_mbus_restore()` in [`include/a733_el3_mbus.h`](../../include/a733_el3_mbus.h) runs at EL3 in both EL3 monitors (`platform/a733/monitor.c`, `apps/storage-read-single-core/monitor.c`), before their security setup, and in the SMP boot (`platform/a733-smp-cached/boot.c`) and the secondary identity probe (`boot/a733/secondary-identity-probe.c`) before any secondary core is released. No driver has started an MBUS master at that point.
 
 - **Admission.** It acts only when the masked word (gate, DFS enable, update, source and divider) is the ROM's `0x84000000` and MSI_LITE0's gate and both resets read released. At `0x81000000` it does nothing, and any other value is left alone for the drivers' fabric checks. The ROM's clock setup runs on every forced-FEL entry whether or not boot0 ran in the power cycle, so a lifetime without boot0 also starts at `0x84000000` and is restored. That is intended: 600 MHz is right whenever the bus starts at the ROM's 400 MHz, and PERI0_600M runs in both cases.
 - **Bus masters.** Before any write it requires the masters that an earlier image could have left running to be idle. Otherwise it skips the restore with no write and returns the code below: MBUS stays at 400 MHz, the monitor logs the code, and the image continues. An image that returned with the GPU still clocked therefore does not stop every later image of the lifetime. The drivers' fabric checks then see 400 MHz and refuse sessions that name 600 MHz.
@@ -40,15 +40,15 @@ MBUS clocks the memory-bus fabric between the DRAM controller and the bus master
 
 ## Fabric records name 600 MHz
 
-In the OS image the fabric is a compile-time constant: `A733_BOARD_FABRIC` in `include/a733_board.h` names MBUS `0x81000000` at 600,000,000 Hz, and the clock provider holds that word shared for every bus client. The standalone bring-up images keep their own session records. A driver there compares the live MBUS word with its session's fabric record. Every driver's parent table admits source 1, and the drivers stay read-only on MBUS. A standalone session built from captures taken after a ROM return names `0x84000000` and 400,000,000 Hz, and an image with the restore refuses it.
+In the OS image the fabric is a compile-time constant: `A733_BOARD_FABRIC` in `include/a733_board.h` names MBUS `0x81000000` at 600,000,000 Hz, and the clock provider holds that word shared for every bus client. The standalone images that compared a session's fabric record with the live MBUS word were deleted with the session on 2026-12-13.
 
-[`tools/vendor-mbus.py`](../../tools/vendor-mbus.py) holds boot0's word and rate and rewrites a fabric record that names the ROM's word and rate; it returns any other record unchanged, so software-only fixtures keep the fabric they model. Every standalone session producer in the repository passes its record through it: the application producers that extend a board session (`apps/{g2d,h264-encode,hevc}/producer.py`; the deinterlace, DisplayPort and ISP0 producers were deleted with their applications) and the three producers that build a session from a board configuration (`tools/check-a733-storage-launch.py`, `tools/check-a733-mimus-native.py`, `apps/usb-returning/prepare.py`). The coordinator's set tools that write fabric records live with the frozen sets, outside the repository, and need the same rule when the sets are rebuilt.
+`tools/vendor-mbus.py`, which rewrote such a record's ROM word and rate to boot0's, was deleted with the last of its callers.
 
-A frozen bundle keeps its own image, which runs at 400 MHz after a ROM return, so each still admits its session as frozen. Rebuilding its image from the current tree needs a session that names 600 MHz. The frozen sets that name `0x84000000` are listed in `mbus-restore-board-qualification`.
+A frozen bundle keeps its own image, which runs at 400 MHz after a ROM return. The frozen sets that name `0x84000000` are listed in `mbus-restore-board-qualification`.
 
 ## G2D runs at 300 MHz
 
-The vendor device tree assigns G2D 300 MHz (`sun60iw2p1.dtsi` lines 3383–3384), and the CCU's first G2D parent is PERI0_300M (`ccu-sun60iw2.c`, `g2d_parents`). `A733_G2D_MODULE` is source 0 undivided, 300 MHz, and the session check, the host producer and the preparer require `(0, 300000000)`. The native parent check requires PERI0_2X ÷ 4 = 300 MHz and the software and auto gates of PERI0_2X, PERI0_600M and PERI0_300M (manual 4.1.6.249 bits 27, 25, 21, 20, 11, 9, 5 and 4; status 4.1.6.258), as the microSD driver's PERI0_300M check does. The supply stays DCDC2 at 800 mV.
+The vendor device tree assigns G2D 300 MHz (`sun60iw2p1.dtsi` lines 3383–3384), and the CCU's first G2D parent is PERI0_300M (`ccu-sun60iw2.c`, `g2d_parents`). `A733_G2D_MODULE` is source 0 undivided, 300 MHz, and the OS G2D service programs it (`G2D_MODULE_WORD` and `G2D_MODULE_HZ` in `apps/os/g2d.c`). The native parent check requires PERI0_2X ÷ 4 = 300 MHz and the software and auto gates of PERI0_2X, PERI0_600M and PERI0_300M (manual 4.1.6.249 bits 27, 25, 21, 20, 11, 9, 5 and 4; status 4.1.6.258), as the microSD driver's PERI0_300M check does. The supply stays DCDC2 at 800 mV.
 
 ## Deferred changes
 
@@ -68,7 +68,6 @@ The vendor device tree assigns G2D 300 MHz (`sun60iw2p1.dtsi` lines 3383–3384)
 - `checks/a733-smp-cached.py` models boot0's value, so the restore makes no write there; no host check (evidence: a733-smp-supervised-secondary-local) admits the restore's two reads.
 - `checks/sram-window-reservation.py` fails when any linker script region, `ldr sp` stack, Python SRAM region table or hexadecimal literal outside the owning files overlaps `0x5f000`–`0x5ffff`. The DDR start (`tools/run-ddr.py`, `boot/a733/ddr-entry.S`) loads boot0 over the page before any image runs and is allowed with that reason.
 - `checks/board-bundles.py`: the row numbers with `RESERVED_POSITIONS` (19 and 20) count from 1 without a gap.
-- No host check covers a session that names G2D at 300 MHz or the refusal of a 100 MHz session.
 
 ## Open work
 

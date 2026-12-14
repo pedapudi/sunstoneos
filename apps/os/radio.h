@@ -12,7 +12,7 @@
 struct board_radio_config {
     struct a733_native_usb *shared;
     struct a733_radio_platform_config platform;
-    struct a733_radio_config session;
+    struct a733_radio_config station;
     struct a733_radio_entropy_config entropy;
     struct aic8800_wifi_target target;
     struct aic8800_supplicant_config security;
@@ -33,7 +33,7 @@ struct board_radio_config {
      * point that carries the stored credential's SSID, joins it on its scan channel and runs the four-way handshake with the
      * CE owner's entropy (apps/os/ce.c; UNQUALIFIED, bring-up only), then stops at SCANNED with the supplicant authorized.
      * No address is requested. connect_timeout_us bounds the authentication and association exchange; security_timeout_us the
-     * four-way handshake; both stop at the session deadline. */
+     * four-way handshake; both stop at the startup deadline. */
     unsigned associate;
     uint64_t connect_timeout_us;
     /* The address stage (BOARD_RADIO_STAGE_ADDRESS), on an associating owner: once the supplicant authorizes, the owner
@@ -64,8 +64,10 @@ struct board_radio_config {
      * OS services' calls (sunstone_net.h struct sunstone_net_call) until one fence bound before the startup deadline,
      * which ends the stage normally: the network parks inside the stage's bound and the module shuts down in order. */
     unsigned serve;
-    /* The run the ask and answer name: the session epoch the runner draws at each launch (tools/session.py), which the
-     * peer reads from the run's session.json. Another run's peer, started early or for another board, does not answer. */
+    /* The run the ask and answer name: the boot's epoch (os_boot()->epoch, set by apps/os/radio.c), which the runner draws
+     * at each launch and stages in the boot contract (tools/board_images.py), and which the peer reads from the run's
+     * prepared plan (tools/lan_peer.py entry_epoch). Another run's peer, started early or for another board, does not
+     * answer. */
     uint64_t lan_run;
     /* Stop after enumeration (no four-bit widening, no transport, no firmware), for the smallest
      * probe; the owner then reports BOARD_RADIO_SCANNED with the report at stage enumerated. */
@@ -79,7 +81,7 @@ struct board_radio {
     struct board_radio_config config;
     struct a733_radio_platform_native native;
     struct a733_radio_platform platform;
-    struct a733_radio session;
+    struct a733_radio station;
 #ifdef SUNSTONE_A733_RADIO_IRQ
     struct a733_radio_events events;
     uint64_t event_until,event_caller_limit,event_caller_due;
@@ -92,9 +94,6 @@ struct board_radio {
     struct a733_radio_entropy entropy;
     struct a733_ce_entropy ce_source;
     atomic_uint failed,network_started;
-    atomic_uint_fast64_t completed_transfers;
-    atomic_uint_fast64_t watchdog_deadline;
-    atomic_uint snapshot_busy;
     atomic_uint client_status,verified_received;
     const struct board_radio_profile *startup_profile;
     uint64_t client_ticket,client_handle,listener_handle;
@@ -125,7 +124,7 @@ struct board_radio {
     uint8_t cand_width; /* the width that rate assumes: 0 20 MHz, 1 40 MHz, 2 80 MHz */
     /* The RSN summary in the record: whether one is set, and the RSSI of the result it came from. */
     uint8_t rsn_recorded;int8_t rsn_rssi;
-    unsigned cand_found,entropy_begun,wiped; /* wiped: the credential-derived memory was zeroed; the session is not polled again */
+    unsigned cand_found,entropy_begun,wiped; /* wiped: the credential-derived memory was zeroed; the station is not polled again */
     /* The address stage. The network's random words: the owner draws them from the CE reservoir (whose calls are owner-only)
      * and the network task takes them when it starts; one producer and one consumer, so the two counters need no lock. */
     uint32_t net_random[16];
@@ -149,7 +148,7 @@ struct board_radio {
     uint64_t sample_at,sample_origin,sample_last[23],station_sampled;
     atomic_uint data_done;
     /* The progress trail (board_radio_trail), written as each task goes: the client's at the end of each of its passes,
-     * the owner's at the end of each of its polls, with the class of that poll's session result. */
+     * the owner's at the end of each of its polls, with the class of that poll's station result. */
     atomic_uint trail_client,trail_owner;
     unsigned trail_result;
     uint64_t trail_sent,trail_received; /* the network's counts at the owner's last trail */
@@ -197,7 +196,7 @@ struct board_radio {
     atomic_uint lan_phase;
     unsigned phase_seen;
     uint64_t phase_at,phase_base[12],phase_wait[4];
-    /* Owner profile counts since the network started: passes, session polls, and microseconds in each. */
+    /* Owner profile counts since the network started: passes, station polls, and microseconds in each. */
     uint64_t profile[4];
     struct a733_radio_phases phases;
     uint8_t has_phases;
@@ -261,7 +260,7 @@ struct board_radio {
 int board_radio_owner_wait(struct board_radio *,uint64_t caller_limit);
 int board_radio_client_wait(struct board_radio *);
 void board_radio_irq(struct board_radio *);
-/* Pointer-free immutable boot profile, authenticated by the board session.
+/* Pointer-free immutable boot profile, which the OS reads from the card's volume (apps/os/radio_profile.c).
  * Evidence describes actual external qualification; no field qualifies CE.
  * Firmware addresses name retained read-only image spans, not upload commands. */
 /* Versions 3 to 6 were the full station: 3 and 4 ran one outgoing TCP exchange, 5 and 6 listened (4 and 6 were the supervised
@@ -294,7 +293,7 @@ struct board_radio_profile {
     struct aic8800_wifi_target target;
     uint8_t pmk[32],ap_rsn[256];uint16_t ap_rsn_bytes;
     uint8_t address[4],netmask[4],gateway[4];
-    uint64_t session_owner,bootstrap_deadline_us,runtime_lease_us,renew_margin_us; /* runtime_lease_us and renew_margin_us: unused (the radio has no lease); kept for the layout. */
+    uint64_t station_owner,bootstrap_deadline_us,unused[2]; /* unused: written as zero; nothing reads it */
     uint64_t binding_timeout_us,command_timeout_us,refill_timeout_us,tx_timeout_us;
     uint64_t startup_deadline_us,association_timeout_us,security_timeout_us;
     uint32_t queue_timeout_ticks,client_timeout_ticks;
@@ -305,9 +304,9 @@ struct board_radio_profile {
     uint8_t network_dns[4],network_reserved[3];
     uint32_t address_timeout_ticks,lease_cap_ticks;
 };
-/* Profile version 7 is a scan-only session; see radio.c. Inline so that every image that
+/* Profile version 7 is a scan-only station; see radio.c. Inline so that every image that
  * links the board composition has it without linking the radio owner. */
-/* How far a scan-only session runs before it shuts down: the scan itself (0), SDIO enumeration with the
+/* How far a scan-only station runs before it shuts down: the scan itself (0), SDIO enumeration with the
  * vendor and device ID read (1), enumeration plus the module's chip-ID words (2), or through the firmware upload to the module's start confirmation (3). The profile carries it
  * in the first reserved byte after the network fields, so no wire layout changes. */
 #define BOARD_RADIO_STAGE_SCAN 0u
@@ -385,17 +384,13 @@ int board_radio_startup(struct board_radio *,struct a733_native_usb *,
     struct board_radio_ce_provider *,const void *provider_state,size_t provider_bytes,
     const struct board_radio_profile *,const uint8_t digest[32],const struct board_radio_chip_id *,
     TaskHandle_t owner,TaskHandle_t client,atomic_uint *recovery_state);
-/* Successful nonempty controller transactions only; polling, empty status
- * reads and time alone never advance the watchdog's progress input. */
-uint64_t board_radio_completed_transfers(const struct board_radio *);
-int board_radio_watchdog(struct board_radio *,uint64_t *progress,uint64_t *deadline);
 /* The address and data stages' progress as the client and the owner last wrote it, for a failure record when the stage
  * fails or its owner has stopped (apps/os/radio_scan.c, apps/os/radio.c). Any task may read it. Bits:
  *   31:28 the local exchange's step (LAN_OPEN_UDP 1 to LAN_REPORT 15 in apps/os/board-radio.c; 0 before it starts;
  *         the upload's end also reads 15)
  *   27:23 bytes the stack has taken in that step's phase (upload, download or the current frame), 128 KiB units, at
  *         most 31
- *   22:21 the owner's last session poll: 0 advanced or waited, 1 BUSY (a shared lock or clock held elsewhere), 3 any
+ *   22:21 the owner's last station poll: 0 advanced or waited, 1 BUSY (a shared lock or clock held elsewhere), 3 any
  *         other result (2 is unused)
  *   20:16 the chip's free buffers at the last reading a data frame took, at most 31
  *   15    clear: the association tail that the same failure value carries before this stage sets it
@@ -433,17 +428,17 @@ int board_radio_init(struct board_radio *,const struct board_radio_config *);
  * timeouts; PENDING is reported until the address returns. */
 enum board_radio_result board_radio_poll(struct board_radio *);
 /* Begin shutting the module down, for a normal return. Owner task only, from the
- * terminal scanned stage of a scan-only session, with the transport idle: no
+ * terminal scanned stage of a scan-only station, with the transport idle: no
  * pending host request, no held record. From then on the owner polls only the
  * platform's shutdown, whose every step is read back (a733_radio_platform_shutdown),
  * and board_radio_poll reports BOARD_RADIO_DOWN when it is done. Returns 0 and
- * changes nothing if the session is not in that state. */
+ * changes nothing if the station is not in that state. */
 int board_radio_shutdown(struct board_radio *,uint64_t deadline_us);
 /* The staged service's report: the stage reached and what was observed on the way.
  * Valid after init when report_memory was supplied, else NULL. Owner task only;
  * a host reads it through a733_radio_report_encode. */
 const struct a733_radio_report *board_radio_report(const struct board_radio *);
-/* Owner-only terminal copies and credential erasure after session stop. No
+/* Owner-only terminal copies and credential erasure after the station stops. No
  * device poll, retain, command or deadline extension occurs here. */
 enum board_radio_result board_radio_stop_result(struct board_radio *,enum a733_radio_state);
 /* Existing copied bounded socket queues; call from configured client tasks. */

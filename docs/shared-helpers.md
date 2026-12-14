@@ -57,7 +57,7 @@ representable exclusive end.
 | --- | --- | --- | --- | --- |
 | Exclusive end, zero allowed | p non-NULL; p + n fits | `a733_span_excl` | 10 | `drivers/net/aic8800_*.c`, `drivers/storage/sunxi_sdio.c` |
 | Exclusive end, nonempty | p non-NULL; n nonzero; p + n fits | `a733_span_excl_nonempty` | 26 | `drivers/gpu/pvr_*.c`, `drivers/npu/nbg_*.c`, `platform/a733/gpu_memory.c` |
-| Last byte, nonempty | p non-NULL; n nonzero; p + n - 1 fits | `a733_span_incl_nonempty` | 6 | `drivers/bluetooth/bt_acl.c`, `drivers/npu/npu_session.c` |
+| Last byte, nonempty | p non-NULL; n nonzero; p + n - 1 fits | `a733_span_incl_nonempty` | 6 | `drivers/bluetooth/bt_acl.c` |
 | Last byte, empty accepted | n zero accepted with any p, including NULL | `a733_span_incl_or_empty` | 2 | `drivers/bluetooth/bt_h4.c`, `drivers/uart/a733_uart.c` |
 | Last byte, empty only when absent | n zero accepted only with NULL | `a733_span_incl_or_null_empty` | 1 | `drivers/spi/a733_spi.c` (32-bit length) |
 | Containment | [start, start + n) inside [base, base + bytes), no sums formed | `a733_extent_within` | 3 | `contains` in `drivers/gpu/pvr_compute_programs.c` and `inside` in `pvr_compute_job.c`, which take structures; `drivers/npu/nbg_model.c` |
@@ -77,7 +77,7 @@ ordinary address. A *wrapping* range is one whose exclusive end does not fit.
 | Fail-closed overlap | True when either end wraps or a byte is shared; no NULL rule | `a733_ranges_overlap_or_wrap` (pointers), `a733_extents_overlap_or_wrap` (integers) | 16 | `drivers/display/*.c`, `drivers/camera/*.c`, `drivers/pinctrl/a733_pins.c`, `drivers/iommu/a733_iommu.c` |
 | Fail-closed, empty never overlaps | Zero length never overlaps; otherwise fail-closed | `a733_extents_overlap_nonempty_or_wrap` | 1 | `drivers/display/a733_dsi.c` |
 | Disjoint, wrap refused, no NULL rule | Both ends fit and no shared address | `a733_extents_disjoint_checked` | 3 | `drivers/display/a733_dp.c`, `a733_display_pll.c`, `drivers/gpu/a733_gpu_platform.c` |
-| Intersection by distance | Integer intervals intersect; zero length never does; no wrap concept | `a733_extents_intersect` | 7 | `drivers/npu/a733_npu_memory.c`, `npu_session.c`, `drivers/spi/a733_spi.c`, `drivers/uart/a733_uart.c` |
+| Intersection by distance | Integer intervals intersect; zero length never does; no wrap concept | `a733_extents_intersect` | 7 | `drivers/npu/a733_npu_memory.c`, `drivers/spi/a733_spi.c`, `drivers/uart/a733_uart.c` |
 | Disjoint, unchecked | `a + an <= b \|\| b + bn <= a`, modular | `a733_extents_disjoint_prechecked` | 22 | `drivers/gpu/pvr_*.c`, `drivers/npu/nbg_assembly.c`, `platform/a733/gpu_memory.c` |
 | Overlap, unchecked | `a < b + bn && b < a + an`, modular | `a733_extents_overlap_prechecked` | 24 | `drivers/net/aic8800_*.c`, `drivers/dma/*.c`, `drivers/npu/nbg_*.c`, `runtime/device_memory_pool.c` |
 
@@ -148,7 +148,7 @@ use them. A `struct a733_mapping_rule` states the rule:
 | Device registers, write, outer shareable | `WRITE`, `{0x00, OUTER}`, identity | `device` in `drivers/video/a733_video_unit.c` |
 | Device registers, one direction | `READ` or `WRITE`, `{0x00, ANY}`, identity | `platform/a733/maintenance_watchdog.c` `mappings` |
 | NPU device registers | `{0x00, ANY}` or `{0x04, ANY}`, given physical address | `device_mapping` in `platform/a733/npu_native.c` |
-| Write-back pools and images | `WRITE` or `READ`, `{0xff, INNER}`, identity | `memory_reservations.c`, `dma_pool_session.c` `image`, `gpu_reserved.c` `private_image` |
+| Write-back pools and images | `WRITE` or `READ`, `{0xff, INNER}`, identity | `memory_reservations.c`, `a733_dma_pool.c` `image`, `gpu_reserved.c` `private_image` |
 | Normal-NC pool | `READ_WRITE`, `{0x44, OUTER \| INNER}`, same SH, identity | `memory_uncached.c`, NC pages in `device_memory_layout.c` |
 | Display mapping | `READ_WRITE`, given attribute with `OUTER \| INNER` unless the attribute is 0x00, same SH, given physical address | `a733_display_native_mapping()` |
 | USB2 buffers | `WRITE`, given attribute with `OUTER \| INNER` for 0x44 and `ANY` otherwise, identity | `mappings` in `drivers/usb/a733_usb2_native.c` |

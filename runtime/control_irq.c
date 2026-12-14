@@ -357,7 +357,7 @@ void __wrap_vApplicationIRQHandler(uint64_t interrupt)
         struct core_state *s = &state[core];
         if (__atomic_load_n(&s->requested, __ATOMIC_ACQUIRE)) {
             const unsigned stop = __atomic_load_n(&s->stop, __ATOMIC_ACQUIRE);
-            /* Both compares remain owned until the session retires, including
+            /* Both compares remain owned until the measurement retires, including
              * stale pending deliveries after their stop acknowledgment. */
             if (interrupt == INTID || interrupt == TASK_INTID) {
                 /* A pre-arm PPI30 can retain an inherited priority. Only an

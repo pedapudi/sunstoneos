@@ -26,7 +26,7 @@ struct a733_display_framebuffer_config {
     uint32_t parent_bytes, frame_span; /* frame_span excludes the table. */
     enum a733_de_output output;        /* TV0 or TV1 RGB565. */
     void *context;
-    /* Designated task, live session and unchanged admitted session record. */
+    /* 1 while the designated task's owner of the output is live. */
     int (*current)(void *);
     /* The lent output clock, rail, PMIC lifetime and PCK lease remain live. */
     int (*output_owned)(void *);

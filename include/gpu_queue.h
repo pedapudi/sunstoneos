@@ -112,7 +112,7 @@ struct gpu_queue_program {
 
 /* One lease adopts the first bytes of memory that ss_memory_acquire took with
  * a GPU access bit (include/sunstone_app.h), named by the address the call
- * returned, or of a session input that starts on a 2 MiB block with no other input or output in its blocks, named by
+ * returned, or of an application input (an /input/ file) that starts on a 2 MiB block with no other input or output in its blocks, named by
  * its address and rounded up to 2 MiB. bytes is a multiple of 2 MiB at most
  * the memory's size; zero takes all of it. CPU and GPU access come from the bits the memory was taken with:
  * - CPU write and GPU read: the queue cleans each job's declared range
@@ -127,7 +127,7 @@ struct gpu_queue_program {
  *   bypass the CPU cache (MAIR 0x44), so the queue skips per-job cache
  *   maintenance on that lease while preserving overlap checks and bounds.
  * The OS records each lease as a mapping in the memory ledger, so
- * ss_memory_release refuses the memory for the rest of the session and the
+ * ss_memory_release refuses the memory for the rest of the boot and the
  * GPU's map, which never changes, stays valid. */
 struct gpu_queue_lease_request { uint64_t address, bytes; };
 struct gpu_queue_lease_info {
