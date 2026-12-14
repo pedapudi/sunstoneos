@@ -673,7 +673,9 @@ int os_audio_capture_open(const struct ss_audio_format *f,uint8_t *pcm,size_t ca
 }
 int os_audio_capture_read(uint32_t sequence,void **pcm,size_t *bytes)
 {
-    if(!capture_task||atomic_load_explicit(&capture_app.open,memory_order_acquire)!=CAPTURE_READY)return -1;
+    /* A failed stream is the audio service's "no device" (fail_with): its task is parked and answers no request. */
+    if(!capture_task||atomic_load_explicit(&capture_app.failed,memory_order_acquire)||
+       atomic_load_explicit(&capture_app.open,memory_order_acquire)!=CAPTURE_READY)return -1;
     unsigned requested=atomic_load_explicit(&capture_app.request,memory_order_relaxed);
     if(sequence<requested)return -1;
     if(sequence>requested){

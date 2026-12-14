@@ -819,11 +819,12 @@ int main(int argc,char **argv)
     setup();m.pmic[0x13]=31;
     b=boot(200,1,0);
     assert(b.result==A733_NPU_PLATFORM_RETAINED && s.failed && !r.writes && !r.enters && tokens_released());
-    /* The supply never completes (the service never runs): refused at the
-     * wait's deadline, which the provider's startup deadline anchors. */
+    /* The supply never completes (the service never runs): the PMIC provider's startup has no deadline of its own
+     * (a733_power_supply_deadline), so the wait is refused at the startup's own deadline. */
     setup();
-    b=boot(1200,0,0);
-    assert(b.result==A733_NPU_PLATFORM_RETAINED && !r.writes && !r.enters && tokens_released());
+    b=boot((unsigned)(s.config.deadline_us/TICK_US)+2,0,0);
+    assert(b.result==A733_NPU_PLATFORM_RETAINED && m.now>=s.config.deadline_us && !r.writes && !r.enters &&
+           tokens_released());
     printf("\"supply_wait_refused_after_us\":%llu,",(unsigned long long)b.elapsed_us);
     /* The power service's first step comes 3.5 ticks after the startup's
      * token step; the supply wait spans it and the startup reaches READY. */

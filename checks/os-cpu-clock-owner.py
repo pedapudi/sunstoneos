@@ -296,6 +296,9 @@ def retained_diagnostics(image,layout,members):
   # LOCK with the whole request expired distinguishes expiry from a lock read.
   if state==10:m.put64(m.c+c['deadline'],1000000)
   assert m.call(0,'a733_cpu_clock_poll',(m.c,))==RETAINED,name
+  # The model's stop holds the owner's record (apps/os/quiesce.c os_quiesce_record); the supervisor's next pass notes it
+  # with the board's note (os_quiesce_step_to, os_quiesce_note_faults(board_fail_note)), which writes the words.
+  m.call(0,'os_quiesce_note_faults',(layout.address('board_fail_note'),))
   words={k:m.u32(0x07090000+off) for k,off in cpu_crumbs.WORDS.items()}
   failure=cpu_crumbs.board_failure(words,defines,image.path)
   if state==9:

@@ -22,11 +22,12 @@ Cases:
   that cover the surface and stay inside its region.
 - cache-refusal: the first cache maintenance refuses. The operation fails at step 59 (RUN_CACHE) with no launch write,
   and the service stays open, so the application's close can run (this check does not run the close).
-- timeout: the engine never sets task end. The operation fails at step 62 (RUN_TIMEOUT) and the service is FAULT,
-  which retains its gates, leases and mapping.
-- Close after a fault (docs/g2d-os.md#operations): the application's close of the FAULT service runs through the image's
-  own close with the CCU and PCK1 registers modeled. The close must stop the engine (0x28 update off, the 0x08 AHB
-  reset pulse) and read it idle before master 10 is detached, and then gate and reset the engine.
+- timeout: the engine never sets task end. The operation fails at step 62 (RUN_TIMEOUT); outside a stop the owner
+  closes the faulted service at once (apps/os/device-fault.h os_device_contain), so it ends CLOSED with step 62 kept.
+- Close after a fault (docs/g2d-os.md#operations): the owner's own close of the FAULT service, in the operation's
+  request, runs through the image's close with the CCU and PCK1 registers modeled; the application's close then finds
+  the service CLOSED. The close must stop the engine (0x28 update off, the 0x08 AHB reset pulse) and read it idle
+  before master 10 is detached, and then gate and reset the engine.
   - timeout-close: after the timeout the engine is still running (0x28 bit 0 and 0x100 bit 31 set) until the reset
     pulse. The close returns 1, the service is CLOSED, and the fault record keeps step 62.
   - timeout-stuck-close: the engine still reads running after the reset pulse. The close fails, the service stays
@@ -722,8 +723,9 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
             post_convert(op)
             serve('operation %d' % (len(ops) + 1))
             ops.append(op_record())
+    # The operation's events include the owner's own close of a fault outside a stop (apps/os/g2d.c serve).
     run = {'result': struct.unpack('<i', uc.mem_read(field('result'), 4))[0], 'phase': get(field('dev.phase')),
-           'fault_step': get(field('dev.fault_step'))}
+           'fault_step': get(field('dev.fault_step')), 'events': list(state['events'])}
     if close:
         # The application takes the operation's result, then posts its close.
         state['events'].clear()
@@ -989,8 +991,11 @@ def check_fills(record):
 
 
 def check_close(record, step, closes):
-    name, run, events = record['case'], record['run'], record['events']
-    assert run['result'] == -1 and run['phase'] == FAULT and run['fault_step'] == step, (name, 'operation', run)
+    # Outside a stop the owner closes a faulted service at once (apps/os/device-fault.h os_device_contain), in the
+    # operation's own request; the application's later close finds it CLOSED, or FAULT when that close failed.
+    name, run, events = record['case'], record['run'], record['run']['events']
+    assert run['result'] == -1 and run['phase'] == (CLOSED if closes else FAULT) and run['fault_step'] == step, \
+        (name, 'operation', {k: v for k, v in run.items() if k != 'events'})
     assert record['fault_step'] == step, (name, 'the close must keep the first fault', record['fault_step'])
     stop = [e for e in events if e.startswith('reset-')]
     assert stop[:2] == ['reset-0', 'reset-3'], (name, 'the close must pulse the mixer and rotator resets', events)
@@ -1117,11 +1122,11 @@ def main():
                 check_stray_in_mixer(record, vendor)
             elif name == 'rotate-timeout-close':
                 o, run = record['ops'][0], record['run']
-                assert (run['result'], run['phase'], run['fault_step']) == (-1, FAULT, STEP_RUN_TIMEOUT), (name, run)
+                assert (run['result'], run['phase'], run['fault_step']) == (-1, CLOSED, STEP_RUN_TIMEOUT), (name, run)
                 assert o['fault_value'] == ROT_INT_ENABLE, (name, 'the fault keeps the ROT_INT word', hex(o['fault_value']))
                 assert record['result'] == 1 and record['phase'] == CLOSED and record['fault_step'] == STEP_RUN_TIMEOUT, \
                     (name, 'close', record['result'], record['phase'], record['fault_step'])
-                assert record['detach'] == [(1 << G2D_MASTER, False)] and 'reset-0' in record['events'], (name, record)
+                assert record['detach'] == [(1 << G2D_MASTER, False)] and 'reset-0' in run['events'], (name, record)
             elif name in refusals:
                 _, step, value = refusals[name]
                 o = record['ops'][0]
@@ -1149,7 +1154,7 @@ def main():
                 assert not any(o == 0x28 and v & 1 for o, v in engine.writes), (record, 'launched')
             else:
                 assert record['result'] == -1 and record['fault_step'] == STEP_RUN_TIMEOUT, record
-                assert record['phase'] == FAULT, record
+                assert record['phase'] == CLOSED, record  # closed by its owner at once: a contained fault
             record['passed'] = True
             saved(record)
         except AssertionError as error:
