@@ -496,6 +496,20 @@ def bind_dma_identity(admission, args, identity):
 
 
 
+def card_write_devices(args, session=None):
+    """The device grants of the session the run uses: the encoded session when there is one, the boot-once slot's bound
+    copy, or the template's (prepare takes its devices from the template). None when none of them can be read."""
+    try:
+        if session is None and getattr(args, 'boot_once_slot', None):
+            return boot_once_slot(args).get('devices')
+        if session is None:
+            session = session_template(args)[1].read_bytes()
+        records = load('card_write_records', ROOT/'apps/os/host.py')
+        return records.session_decode(session)['devices']
+    except (OSError, ValueError, struct.error):
+        return None
+
+
 def policy(info, args, session=None):
     """Check board policy. For a typed session return its daemon-decoded grants and run description."""
     d = info['descriptor']
@@ -558,7 +572,18 @@ def policy(info, args, session=None):
                 'Card FEL recovery carries no clock, rail or power transition authority.')
         require(not preserving(args), 'Card FEL recovery uses only SRAM and has no DRAM preservation.')
         load('card_fel_recovery_tool', ROOT/'tools/card_recovery.py').fel_bytes(args.fel)
-    if storage or bounds.classify(args.image) == 'write-capable':
+    if bounds.SESSION_GATE in (info.get('symbols') or {}):
+        # The image writes the card only under its session's card-write grant (apps/os/sd_owner.c write_granted), so the
+        # session, not the image, decides whether the run can write: the grant needs the admission, and an image whose
+        # session grants no writes runs without one. A session the runner cannot read counts as granting writes.
+        devices = card_write_devices(args, session)
+        granted = devices is None or bool(devices & bounds.CARD_WRITE)
+        require(not args.storage_write or granted,
+                '--storage-write needs a session that grants card writes (SS_DEVICE_CARD_WRITE, tools/session.py).')
+        writes = storage or granted
+    else:
+        writes = storage or bounds.classify(args.image) == 'write-capable'
+    if writes:
         bounds.admit(d, args, sha(args.image))
     # The reviewed operating points are data (tools/cpu-reviewed-points.json, protected), shared with tools/session.py.
     reviewed = {k: tuple(v) for k, v in json.loads((ROOT / 'tools/cpu-reviewed-points.json').read_text())['points'].items()}
@@ -939,13 +964,15 @@ def boot_once_slot(args):
             'another application.' % named)
     session = [e for e in extents if isinstance(e, dict) and e.get('kind') == 2 and e.get('load') == 0x41f00000]
     copy = path.parent / 'os-session.bin'
-    run_us = None
+    run_us = devices = None
     if len(session) == 1 and copy.is_file():
         bound = copy.read_bytes()
         require(hashlib.sha256(bound).hexdigest() == session[0].get('sha256'),
                 'The plan directory\'s os-session.bin differs from the slot manifest\'s session extent.')
-        run_us = card.host.decode_run(card.host.session_decode(bound)['extents'])['run_us']
+        decoded = card.host.session_decode(bound)
+        run_us, devices = card.host.decode_run(decoded['extents'])['run_us'], decoded['devices']
     return {'manifest_sha256': hashlib.sha256(raw).hexdigest(), 'slot': manifest.get('slot'), 'run_us': run_us,
+            'devices': devices,
             'generation': manifest.get('generation'), 'entry': manifest.get('entry'),
             'runtime_sha256': digest, 'runtime_bytes': len(flat),
             'extents': [{k: e.get(k) for k in ('name', 'kind', 'load', 'bytes', 'sha256')} for e in extents]}

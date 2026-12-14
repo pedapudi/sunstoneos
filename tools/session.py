@@ -136,7 +136,10 @@ REVIEWED = ROOT / 'tools/cpu-reviewed-points.json'
 # the service is linked.
 GRANTABLE = {'gpu': 'os_gpu_queue_start_entry', 'usb-device': 'board_usb0_task', 'g2d': 'os_g2d_start',
              'video-decode': 'os_video_decode_start', 'video-encode': 'os_video_encode_start',
-             'bluetooth': 'os_bluetooth_start'}
+             'bluetooth': 'os_bluetooth_start',
+             # Card writes within the bounds that are the session's first input (apps/os/sd_owner.c write_granted); the
+             # runner admits them with the coordinator's approval record (tools/storage_bounds.py).
+             'card-write': 'os_card_write_session_gate'}
 DEVICE_PROFILES = {
     'usb-host': ('usb-keyboard', ('os_usb_service_init', 'os_usb_quiesce_start')),
     'usb-camera': ('usb-camera', ('os_usb_service_init', 'os_usb_quiesce_start', 'ss_usb_camera_acquire')),
@@ -596,6 +599,9 @@ def build(image, out, npu=None, inputs=(), decoder=None, fact_file=FACTS, npu_po
     run_us = storage_run_us(plan, run_us)
     if 'audio' in plan['services'] and (inputs or outputs):
         raise SessionError('audio-i2s: the fixture takes no run inputs or external output buffers')
+    if plan['devices'] & host.abi.DEVICES['card-write'] and not inputs:
+        # apps/os/session.c refuses the grant without an input extent: the bounds are the first input.
+        raise SessionError('devices: card-write needs the card\'s write bounds as the first --input')
     plan['run'] = run_of(inputs, host, outputs, run_us, return_reserve_us, result_bytes)
     plan['lifetime_seconds'] = session_lifetime(plan['run'], lifetime_seconds)
     plan['npu_pool_request'] = tuple(npu_pool)
