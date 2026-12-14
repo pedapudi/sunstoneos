@@ -68,12 +68,19 @@ inputs on a card entry as on a FEL entry. The session's pool request stays
 
 `card.py cold_profile` admits the NPU record beside every other record the
 session decode accepts. It refuses the NPU with the Wi-Fi station (the
-`NPU|STATION` row of [grants.c](../../apps/os/grants.c)), an NPU owner,
-command admission or supervisor that is zero or aliases another provider, an
-NPU clock client equal to the board's, and a missing digest among the five
-the record carries (admission, clock, power, supervision, DDR). The image's
-own admission checks the rest on entry, as on a FEL entry. For the bundle path
-(`card.py prepare`), `policy_check` binds those five digests to evidence files.
+`NPU|STATION` row of [grants.c](../../apps/os/grants.c)), an NPU owner that is
+zero or aliases another provider, and an NPU clock client equal to the board's.
+The image's own admission checks the rest on entry, as on a FEL entry.
+
+The record no longer names a command-admission or supervisor identity, or five
+digests (admission, clock, power, supervision, DDR); its bytes are reserved and
+ignored ([npu-session.h](../../apps/os/npu-session.h)). The identities came from
+the standalone NPU composition, where EL3 admitted commands for a separate
+supervisor; in the OS the EL1 service and the OS supervisor, both fixed by the
+image, play those parts. The digests were copied from a reviewed session, and
+admission only tested that they were nonzero; the bundle path bound them to
+evidence files whose contents nothing read. The NPU's clock, power and DDR state
+are what its startup reads and the owners it takes, below.
 
 The NPU's cold entry is its FEL entry. Nothing on the card path is specific to
 the NPU:

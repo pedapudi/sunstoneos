@@ -108,9 +108,10 @@ THERMAL = [('magic', 'Q'), ('version', 'Q'), ('bytes', 'Q'), ('thermal_owner', '
            ('reserved0', 'B'), ('limits', '15H'), ('reserved', '2s'), ('cpu_critical_millicelsius', 'I')]
 GRANT = [('magic', 'Q'), ('version', 'Q'), ('bytes', 'Q'), ('owner', 'Q'), ('epoch', 'Q'), ('generation', 'Q'), ('clusters', 'I'),
          ('max_mhz', '2I'), ('unused', 'I'), ('perf', 'I'), ('reserved', '28s')]
-NPU = [('magic', 'Q'), ('version', 'Q'), ('bytes', 'Q'), ('owner', 'Q'), ('command_admission', 'Q'), ('supervisor', 'Q'),
+# The NPU record's two identity words and five digests are reserved and written as zero (apps/os/npu-session.h).
+NPU = [('magic', 'Q'), ('version', 'Q'), ('bytes', 'Q'), ('owner', 'Q'), ('_reserved_identities', '16x'),
        ('pck_client', 'I'), ('flags', 'I'), ('sequences', 'I'), ('graph_region', 'I'), ('pool_base', 'Q'), ('pool_bytes', 'Q'),
-       ('admission', '32s'), ('clock', '32s'), ('power', '32s'), ('supervision', '32s'), ('ddr', '32s'),
+       ('_reserved_digests', '160x'),
        ('slots', 'I'), ('in_flight', 'I'), ('graphs', 'I'), ('links', 'I'), ('graph_bytes', 'I'), ('tensor_bytes', 'I')]
 AUDIO = [('magic', 'Q'), ('version', 'Q'), ('bytes', 'Q'), ('evidence', '32s'),
          ('fabric', '3I'), ('rate_hz', '3I'), ('expected_cpu', 'I'), ('expected_mcu', 'I'),
