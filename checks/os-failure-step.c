@@ -1,5 +1,5 @@
-/* Execute the production registry with the actors generated from session
- * grants. Delays stand for owner publications, not modeled hardware effects. */
+/* Execute the production registry with the actors generated from the owners in
+ * apps/os. Delays stand for owner publications, not modeled hardware effects. */
 #include "quiesce.h"
 #include "cpu-return-step.h"
 #include <assert.h>

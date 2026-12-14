@@ -75,7 +75,6 @@ completion notifications, PCM delivery and retirement. It measures neither
 microphone fidelity nor external wire timing. The separate [I2S loopback
 probe](../i2s-application.md) covers changing sample values and duplex DMA.
 
-`checks/os-audio-return.py` runs nominal and refused Secure setup and restore
-against modeled registers. It packs the real image's session, admits it with
-the image's host harness, verifies ordinary lease reseeding and checks that
-altering authority fields refuses admission.
+`checks/os-dma-open.py` runs the Secure DMA0 open that every boot now makes
+(apps/os/dma-open.c), with its refusals and its restore, against modeled
+registers. The returning fixture's own EL3 step and its check are gone.
