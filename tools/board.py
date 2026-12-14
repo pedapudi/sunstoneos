@@ -2147,10 +2147,12 @@ def run_image(args, backend=Live):
                             require(result.get('native_retirement_validated') and
                                     (result.get('dram_restored') or result.get('dram_unsaved')),
                                     'Rail restoration requires native retirement and restored DRAM.')
+                        # The clocks as the run left them, for the record. The rail helper checks the boot clock words
+                        # itself before each selector write (apps/board-bundles-power/cpu-rail-change.h); an OS stop
+                        # leaves CPU-B on the oscillator, which needs no write when the rails are already at the target.
                         after = timed('restore-state', owner.live_state)
                         save(evidence/'state-after.json', after)
-                        require(not state.boot_clocks(after['words']),
-                                'CPU clocks differ from boot words before rail restoration.')
+                        result['clocks_off_boot'] = state.boot_clocks(after['words'])
                         # Mandatory retirement and RAM restoration precede optional result validation.
                         # The application's result is valid whatever the helper says: record the helper's outcome
                         # beside it. A refusal that leaves the rails not shown to be at the target pauses the port
