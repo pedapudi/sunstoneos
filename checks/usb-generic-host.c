@@ -46,9 +46,14 @@ void usb2_source_reference(uint32_t *p){(void)p;assert(0);}
 int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base){(void)bytes;(void)access;(void)base;assert(0);return -1;}
 int os_memory_held_release(void *base){(void)base;assert(0);return -1;}
 void *os_owner_memory(uint64_t bytes,uint64_t align,unsigned attributes){(void)bytes;(void)align;(void)attributes;return 0;}
-static struct ss_grant application_grant;
-const struct ss_grant *ss_grant(void){return &application_grant;}
 int ss_live(void){return 1;}
+#include "../apps/os/os-services.h"
+/* The application is live, no stop has begun, and the USB host service opens on the first class call. */
+int os_application_live(void){return 1;}
+int os_stop_requested(void){return 0;}
+static int usb_host_opened;
+int os_service_open(enum os_service s){assert(s==OS_SERVICE_USB_HOST);usb_host_opened=1;return 1;}
+int os_service_started(enum os_service s){assert(s==OS_SERVICE_USB_HOST);return usb_host_opened;}
 static unsigned hid_large,hid_error,hid_alternates,fixture_class,inputs,packets,payload_bytes,control_count,serial_echoes;
 static unsigned direct_write,gate_held,gate_busy;
 static uint64_t tx_ready_at,completed_tx;
@@ -280,7 +285,7 @@ static void generic_wire(void)
 static void input(void *context,const struct sunstone_hid_event *e)
 {(void)context;if(e->type==SUNSTONE_HID_KEY){assert(e->usage==4&&e->value==1);++inputs;}}
 static void released(void *context,unsigned device,uint64_t token)
-{(void)context;assert(device==SS_DEVICE_USB_SERIAL);os_usb_serial_native_release(token);}
+{(void)context;assert(device==OS_USB_SERIAL);os_usb_serial_native_release(token);}
 static int write_serial(void *context,uint64_t sequence,const void *data,size_t bytes)
 {if(direct_write)assert(gate_held);return usb_write(context,sequence,data,bytes);}
 extern bool model_usb_address_space(unsigned slots);
@@ -462,7 +467,6 @@ int main(int argc,char **argv)
     }
     fixture_class=!strncmp(argv[1],"hid",3)?1:!strncmp(argv[1],"serial",6)?2:!strncmp(argv[1],"iso",3)?3:!strcmp(argv[1],"bulk")?4:!strcmp(argv[1],"mjpeg")?5:6;
     direct_write=!strcmp(argv[1],"serial-direct")||!strcmp(argv[1],"serial-stale");
-    application_grant.devices=SS_DEVICE_USB_KEYBOARD|SS_DEVICE_USB_MOUSE|SS_DEVICE_USB_SERIAL|SS_DEVICE_USB_CAMERA;
     const struct os_usb_service_ops ops={.release=released,.write=write_serial,
         .enter=direct_write?client_enter:NULL,.leave=direct_write?client_leave:NULL,
         .control=serial_control,.configured=serial_configured,.cancel=serial_cancel};os_usb_service_init(&ops,NULL);
@@ -501,7 +505,8 @@ int main(int argc,char **argv)
         puts("PASS generic TinyUSB HID enumeration, report parsing and IRQ completion");
     }else if(fixture_class==2){
         struct ss_usb_serial_buffer b;int got=0;
-        for(unsigned k=0;k<10000&&!got&&!n.failed;++k){poll();os_usb_serial_native_poll();os_usb_service_dispatch();got=ss_usb_serial_acquire(&b);}
+        /* Until the port has connected (its identity read) the call answers SS_USB_NO_DEVICE; it is retried. */
+        for(unsigned k=0;k<10000&&got!=1&&!n.failed;++k){poll();os_usb_serial_native_poll();os_usb_service_dispatch();got=ss_usb_serial_acquire(&b);}
         if(n.failed||got!=1)fprintf(stderr,"serial failed result%d failed%u controls%u packets%u phase%u time%llu\n",got,n.failed,control_count,bulk_sent,n.core.phase,(unsigned long long)m.now);
         assert(!n.failed&&got==1&&b.bytes==64);
         /* The port connected only after the host read the serial number, which ended short (entry

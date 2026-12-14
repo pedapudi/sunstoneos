@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 from harness import CACHE, CLANG, SANITIZE, environment
+from host_rtos import KERNEL
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -138,7 +139,8 @@ bool model_usb_address_space(unsigned slots) {
         'tusb.c', 'host/usbh.c', 'common/tusb_fifo.c',
         'class/msc/msc_host.c', 'class/hid/hid_host.c']]
     includes = [out, out / 'tinyusb', ROOT / 'drivers/usb/host', public,
-                ROOT / 'include', ROOT / 'checks', tiny]
+                ROOT / 'include', ROOT / 'checks', tiny, ROOT / 'platform/a733-smp-cached',
+                ROOT / 'checks/host', KERNEL / 'include']
     flags = ['-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
              '-Wno-unused-function', '-DSUNSTONE_USB_HOST_GENERIC=1',
              '-DSUNSTONE_SYSINFO=1', '-DSUNSTONE_USB_HOST_DEVICES=127', '-DA733_USB_MEMORY_END=0x43000000', *SANITIZE]
