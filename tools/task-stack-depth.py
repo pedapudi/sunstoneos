@@ -1554,24 +1554,49 @@ def carry_linked_sizes(original, relinked):
             destination.write(struct.pack('<I', size))
 
 def linked_command_argument(image, caller, site, target):
-    """Read AAPCS64 w1 at a command transfer with a straight-line prefix."""
-    argument = None
-    for insn in image.instructions(image.functions[caller]):
+    """Read the values AAPCS64 w1 can hold at a command transfer, from the basic block that ends in it.
+
+    The block starts after the last call, branch or branch target before the transfer, so a
+    command inlined into a loop is read like one in a straight-line function. A constant (mov)
+    gives one value; a conditional select of constants (csel, or cinc of one) gives each value
+    it chooses between, as when the compiler merges two inlined commands into one call. Any
+    other write makes a register unknown. A function with a register branch (a jump table) has
+    targets this cannot see, so only a transfer with no branch before it is read there."""
+    instructions = list(image.instructions(image.functions[caller]))
+    jumps = [insn for insn in instructions if CS_GRP_JUMP in insn.groups]
+    if (any(insn.operands[-1].type != ARM64_OP_IMM for insn in jumps)
+            and any(insn.address < site for insn in jumps)):
+        return None
+    targets = {insn.operands[-1].imm for insn in jumps if insn.operands[-1].type == ARM64_OP_IMM}
+    values = {}
+    def name(insn, reg):
+        text = insn.reg_name(reg)
+        return text[1:] if text[:1] in ('w', 'x') and text[1:].isdigit() else text
+    for insn in instructions:
+        if insn.address in targets:
+            values = {}
         if insn.address == site:
             if (insn.mnemonic in ('b', 'bl') and insn.operands[0].type == ARM64_OP_IMM
                     and insn.operands[0].imm == target):
-                return argument
+                return values.get('1')
             return None
         if any(group in insn.groups for group in (CS_GRP_CALL, CS_GRP_JUMP, CS_GRP_RET)):
-            return None
-        if not any(insn.reg_name(reg) in ('w1', 'x1') for reg in insn.regs_access()[1]):
+            values = {}
             continue
         operands = insn.operands
-        if (insn.mnemonic == 'mov' and len(operands) == 2
-                and operands[0].type == ARM64_OP_REG and operands[1].type == ARM64_OP_IMM):
-            argument = operands[1].imm
+        sources = [values.get(name(insn, o.reg)) if o.type == ARM64_OP_REG else None for o in operands[1:]]
+        if insn.mnemonic == 'mov' and len(operands) == 2 and operands[1].type == ARM64_OP_IMM:
+            result = frozenset((operands[1].imm,))
+        elif insn.mnemonic == 'csel' and len(sources) == 2 and None not in sources:
+            result = sources[0] | sources[1]
+        elif insn.mnemonic == 'cinc' and len(sources) == 1 and sources[0] is not None:
+            result = sources[0] | {v + 1 for v in sources[0]}
         else:
-            argument = None
+            result = None
+        for reg in insn.regs_access()[1]:
+            values[name(insn, reg)] = None
+        if operands and operands[0].type == ARM64_OP_REG:
+            values[name(insn, operands[0].reg)] = result
     return None
 
 
@@ -1676,8 +1701,8 @@ def scheduler_linked_limits(image, graph, entry):
         unit = image.functions[command].file
         delete, out_of_line, cleanup_ranges = scheduler_debug_facts(image.path, unit)
         no_delete = out_of_line and all(
-            (argument := linked_command_argument(image, caller, site, command)) is not None
-            and argument != delete and command == target
+            (arguments := linked_command_argument(image, caller, site, command)) is not None
+            and delete not in arguments and command == target
             for caller, site, target in commands
         )
         no_delete &= command not in graph or (entry != command and bool(commands))
