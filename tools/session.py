@@ -453,9 +453,9 @@ def describe(image, npu=None, host=None, clock_grant=False, perf=None, device_pr
         plan['audio'] = {'owner': owner, 'capture_samples': frames}
     selection = (DEVICE_PROFILES[device_profile][0], *PROFILE_ALTERNATIVES.get(device_profile, ())) if device_profile else ()
     if device_profile and any(granted & names[name] for name in selection):
-        # The NPU beside the radio owner is measured with the Bluetooth controller alone (apps/os/grants.c), not beside
-        # the Wi-Fi station or another profile's device.
-        if 'npu' in plan['services'] and (device_profile != 'radio-scan' or granted & names['radio']):
+        # The NPU beside the radio owner (station and Bluetooth controller) is measured (docs/designs/one-os-image.md);
+        # another profile's device is not.
+        if 'npu' in plan['services'] and device_profile != 'radio-scan':
             raise SessionError('device profile: %s has no reviewed NPU combination' % device_profile)
         plan['device_profile'] = device_profile
     return plan

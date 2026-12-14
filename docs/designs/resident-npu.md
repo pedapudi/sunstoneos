@@ -67,8 +67,7 @@ inputs on a card entry as on a FEL entry. The session's pool request stays
 `0:0`; `card.py` refuses an explicit request below the load limit.
 
 `card.py cold_profile` admits the NPU record beside the thermal, CPU grant,
-input and run records. It refuses the NPU with the Wi-Fi station (the
-`NPU|STATION` row of [grants.c](../../apps/os/grants.c)), an NPU owner,
+input and run records, beside the radio and bluetooth devices. It refuses an NPU owner,
 command admission or supervisor that is zero or aliases another provider, an
 NPU clock client equal to the board's, and a missing digest among the five
 the record carries (admission, clock, power, supervision, DDR). The image's

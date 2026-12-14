@@ -251,8 +251,7 @@ def cold_from(root, image, radio_stage_limit=None, **build):
 
 def cold_npu_and_bluetooth(args):
     """The NPU record and the bluetooth device in the cold card profile (apps/os/card.py cold_profile): an NPU session with
-    a CPU grant and a Bluetooth controller session without one pass; each term the two branches add is refused, and so is
-    a CPU grant beside the radio owner (the resident CPU_CLOCK|RADIO row of apps/os/grants.c)."""
+    a CPU grant and a Bluetooth controller session with one pass; each term the two branches add is refused."""
     root = args.output/'cold-npu-bluetooth'
     root.mkdir()
     inputs = [write(root/('input-%d.bin' % i), b'model card input %d\n' % i) for i in range(2)]
@@ -274,12 +273,10 @@ def cold_npu_and_bluetooth(args):
         except ValueError:pass
         else:raise AssertionError('Cold NPU term accepted: ' + name)
     raw, asset = cold_from(root/'bluetooth', args.bluetooth_image, radio_stage_limit=3, devices=('bluetooth',),
-                           device_profile='radio-scan')
+                           device_profile='radio-scan', clock_grant=True)
     linked = checker.check(args.bluetooth_image)
     card.cold_profile(raw, args.bluetooth_image, linked, asset)
     refusals = {'no-radio-asset': (raw, None), 'other-radio-profile': (raw, bytes([asset[0] ^ 1]) + asset[1:])}
-    refusals['bluetooth-with-CPU-grant'] = cold_from(root/'bluetooth-cpu', args.bluetooth_image, radio_stage_limit=3,
-                                                     devices=('bluetooth',), device_profile='radio-scan', clock_grant=True)
     for name, (changed, given) in refusals.items():
         try:card.cold_profile(changed, args.bluetooth_image, linked, given)
         except ValueError:pass

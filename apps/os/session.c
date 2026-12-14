@@ -198,7 +198,6 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
     /* Each service extent that the session carries is copied and grants its service. A service is granted only when
      * the image has it, and the I2S receive record only with the I2S device. An absent record grants nothing. */
     if(radio)out->granted|=OS_GRANT_RADIO; /* the radio owner, whichever of its clients the session grants */
-    if(h->devices&SS_DEVICE_RADIO)out->granted|=OS_GRANT_STATION; /* and its Wi-Fi station */
     if(h->devices&SS_DEVICE_USB_DEVICE)out->granted|=OS_GRANT_USB0;
     {
         /* The declared records (apps/os/os-services.h). need is 0 for an optional record, OS_RECORD_LINKED for one the

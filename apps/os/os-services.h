@@ -78,17 +78,14 @@
 /* X(NAME, bit, with): a service that a session grants, its bit in the granted set (OS_GRANT_NAME) and the option that
  * links its code (OS_LINKED_NAME is 1 when it is linked). A session cannot grant a service whose code the image lacks.
  * Bit 5 was the retired headset's (the headset is now a Hands-Free peer of the Bluetooth controller, which RADIO
- * grants); it stays unused so that no other grant takes its meaning. STATION is the radio owner's Wi-Fi station,
- * granted with RADIO by the radio device; it has no record or task of its own, and names the station for the
- * refused compositions (apps/os/grants.c). */
+ * grants); it stays unused so that no other grant takes its meaning. */
 #define OS_GRANT_ROWS(X) \
     X(NPU, 0, OS_ALWAYS) \
     X(AUDIO, 1, OS_ALWAYS) \
     X(CPU_CLOCK, 2, OS_ALWAYS) \
     X(DMA, 3, OS_WITH_DMA) \
     X(RADIO, 4, OS_ALWAYS) \
-    X(USB0, 6, OS_ALWAYS) \
-    X(STATION, 7, OS_ALWAYS)
+    X(USB0, 6, OS_ALWAYS)
 
 /* X(GRANT, extent, field, bytes, magic, version, need): the record a granted service carries, as the session extent of
  * that type, copied to the field of struct os_session. A record that is present grants its service. need says when the
