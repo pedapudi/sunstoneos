@@ -113,8 +113,6 @@ int npu_arch_zva_block_is_64(void) { return 1; }
 void npu_arch_zero_line(uintptr_t at) { memset((void *)at, 0, 64); }
 int board_live(void *context) { assert(!context); return (int)live_value; }
 uint64_t os_cpu_return_cutoff(void){abort();}
-/* The fault case's expected reply window: the NPU's end (npu.end), which the case sets. */
-static uint64_t application_finish_us;
 void board_service_progress(unsigned service){(void)service;}
 int board_service_deadline_register(unsigned service)
 {assert(service==OS_TASK_NPU);return sunstone_deadline_register();}
@@ -470,7 +468,9 @@ static void client_all(void)
             fclose(f);
         }
         if (fault_case) {
-            expected_fault_window_ms[fault_jobs] = (unsigned)((application_finish_us - host_time_us()) / 1000);
+            /* The record names the wait the SUBMIT had: to the NPU's end (apps/os/npu.c end(), the open's end when no stop
+             * has published a deadline), which no longer comes from an application finish time. */
+            expected_fault_window_ms[fault_jobs] = (unsigned)((end() - host_time_us()) / 1000);
             const int r = os_npu_submit(1000000);
             fault_result[fault_jobs] = r;
             if (r == 2) fault_seen[fault_jobs] = os_npu_last_fault;
@@ -1172,7 +1172,6 @@ int main(int argc, char **argv)
     if (getenv("JOB_US")) job_us = (unsigned)strtoul(getenv("JOB_US"), NULL, 0);
     if (mode == 25) {
         fault_case = 1;
-        application_finish_us = 8000000;
         if (getenv("NPU_HOOK_SLOT")) sunstone_npu_hook_slot = atoi(getenv("NPU_HOOK_SLOT"));
         if (getenv("NPU_HOOK_ADDRESS")) sunstone_npu_hook_address = (uint32_t)strtoul(getenv("NPU_HOOK_ADDRESS"), NULL, 0);
         if (getenv("NPU_GIC_DEFER")) gic_defer_left = (unsigned)atoi(getenv("NPU_GIC_DEFER"));
@@ -1377,7 +1376,9 @@ int main(int argc, char **argv)
     }
     check_low_range_unmapped(&npu.device->runtime);
     check_constant_region_read_only();
-    npu.end = long_run ? UINT64_C(1000000000000) : UINT64_C(60000000);
+    /* The NPU's end (apps/os/npu.c end()), which bounds every wait. The fault case's blocked jobs wait until it, so it is
+     * 8 s there, inside the run's 30 s bound, as the application's finish time that once bounded them was. */
+    npu.end = long_run ? UINT64_C(1000000000000) : fault_case ? UINT64_C(8000000) : UINT64_C(60000000);
     npu.bootstrap = os_guarded_task_create_affinity_words(bootstrap, "os-npu-boot", STACK, NULL, 4,
                                                           &npu_tasks[0], OS_NPU_AFFINITY);
     TaskFunction_t worker = mode == 33 ? queue_client : client;
