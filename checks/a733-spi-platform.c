@@ -136,10 +136,10 @@ static void working(void)
         if(route==A733_SPI3_PE) {
             uint8_t rx[4]={0};struct a733_spi_transfer t={A733_SPI_READ,0,rx,0,4,0,0,0};
             assert(a733_spi_platform_submit(&f.platform,&t,100000)==A733_SPI_PLATFORM_PENDING);
-            /* Each transfer poll revalidates the parent once, inside admission. */
+            /* A running transfer is polled without revalidating the parent. */
             enum a733_spi_platform_result r=A733_SPI_PLATFORM_PENDING;
             for(unsigned i=0;i<100&&r==A733_SPI_PLATFORM_PENDING;i++) {
-                f.osc_reads=0;r=a733_spi_platform_poll(&f.platform,8);assert(f.osc_reads==1);
+                f.osc_reads=0;r=a733_spi_platform_poll(&f.platform,8);assert(!f.osc_reads);
             }
             assert(r==A733_SPI_PLATFORM_COMPLETE);
             assert(f.transactions==1&&rx[0]==1&&rx[3]==4);

@@ -24,28 +24,23 @@ static int fault(struct a733_camera_platform *s){s->state=A733_CAMERA_PLATFORM_F
 static int tick(struct a733_camera_platform *s){
     return a733_camera_clock(s->ops.now_us,s->context,&s->now,s->deadline)?1:fault(s);
 }
-static int initialize(struct a733_camera_platform *s,
-    const struct a733_camera_platform_ops *o,void *ctx,uint32_t proof){
+int a733_camera_platform_init(struct a733_camera_platform *s,const struct a733_camera_platform_ops *o,void *ctx){
     if(!s || !o || s->initialized || s->state!=A733_CAMERA_PLATFORM_NEW ||
        a733_ranges_overlap_or_wrap(s,sizeof(*s),o,sizeof(*o)) ||
        (ctx && a733_ranges_overlap_or_wrap(s,sizeof(*s),ctx,1)) ||
-       !o->now_us || !o->admit || !o->read || !o->write)return -1;
-    s->ops=*o;s->context=ctx;s->required_proof=proof;s->initialized=1;return 1;
+       !o->now_us || !o->read || !o->write)return -1;
+    s->ops=*o;s->context=ctx;s->initialized=1;return 1;
 }
-int a733_camera_platform_init(struct a733_camera_platform *s,const struct a733_camera_platform_ops *o,void *ctx)
-{return initialize(s,o,ctx,A733_CAMERA_REQUIRED_PROOF);}
-int a733_camera_platform_supervised_init(struct a733_camera_platform *s,const struct a733_camera_platform_ops *o,void *ctx)
-{return initialize(s,o,ctx,A733_CAMERA_SUPERVISED_PROOF);}
 int a733_camera_platform_open(struct a733_camera_platform *s,uint64_t d){
     if(!s || !s->initialized || s->state!=A733_CAMERA_PLATFORM_NEW || !d || d<=s->now)return -1;
-    s->deadline=d;s->state=A733_CAMERA_PLATFORM_ADMIT;return 1;
+    s->deadline=d;s->state=A733_CAMERA_PLATFORM_CHECK;return 1;
 }
 static int rd(struct a733_camera_platform *s,uint16_t off,uint32_t *v){
-    if(s->ops.read(s->context,s->admission.token,off,v,s->deadline)!=1 || tick(s)!=1)return fault(s);
+    if(s->ops.read(s->context,off,v,s->deadline)!=1 || tick(s)!=1)return fault(s);
     return 1;
 }
 static int wr(struct a733_camera_platform *s,uint16_t off,uint32_t v){
-    if(s->ops.write(s->context,s->admission.token,off,v,s->deadline)!=1 || tick(s)!=1)return fault(s);
+    if(s->ops.write(s->context,off,v,s->deadline)!=1 || tick(s)!=1)return fault(s);
     return 1;
 }
 static int program(struct a733_camera_platform *s){
@@ -67,23 +62,12 @@ static int program(struct a733_camera_platform *s){
     return 0;
 }
 int a733_camera_platform_poll(struct a733_camera_platform *s){
-    uint32_t v;int r;
+    uint32_t v;
     if(!s || !s->initialized || s->state==A733_CAMERA_PLATFORM_FAULT)return -1;
     if(s->state==A733_CAMERA_PLATFORM_ACTIVE)return 1;
     if(s->state==A733_CAMERA_PLATFORM_NEW)return -1;
     if(tick(s)!=1)return -1;
     switch(s->state){
-    case A733_CAMERA_PLATFORM_ADMIT:{
-        struct a733_camera_admission a=s->admission;
-        r=s->ops.admit(s->context,s->deadline,&a);
-        if(s->admission.token && s->admission.token!=a.token)return fault(s);
-        s->admission=a;
-        if(r<0 || r>1 || (r && !a.token) || tick(s)!=1)return fault(s);
-        if(!r)return 0;
-        if(a.proof!=s->required_proof ||
-           (a.origin!=A733_CAMERA_COLD_RESET && a.origin!=A733_CAMERA_RESOLVED_RESET_HANDOFF))return fault(s);
-        s->state=A733_CAMERA_PLATFORM_CHECK;return 0;
-    }
     case A733_CAMERA_PLATFORM_CHECK:
         if(rd(s,observations[s->index],&v)!=1)return -1;
         s->observed[s->index]=v;

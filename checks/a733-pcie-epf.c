@@ -53,7 +53,7 @@ static void begin(unsigned wide,unsigned bar)
 }
 static enum a733_pcie_result advance(void)
 {
- enum a733_pcie_result r=a733_pcie_epf_poll(&client);
+ enum a733_pcie_result r=a733_pcie_epf_poll(&client,CALLER_DEADLINE);
  if(r!=A733_PCIE_RETAINED)assert(pmic_model_step(&model)!=A733_PMIC_RETAINED);
  model.now+=100;return r;
 }
@@ -83,10 +83,10 @@ static void refused(void)
  enum a733_pcie_result r=A733_PCIE_PENDING;
  for(unsigned i=0;i<20&&r!=A733_PCIE_RETAINED;++i)r=advance();
  assert(r==A733_PCIE_RETAINED&&client.failed&&irq_stopped);
- assert(a733_pcie_epf_copy(&client,output)!=A733_PCIE_READY);
+ assert(a733_pcie_epf_copy(&client,output,CALLER_DEADLINE)!=A733_PCIE_READY);
  for(unsigned i=0;i<3;++i){enum device_memory_state state;struct device_memory_extent e;
   assert(device_memory_describe(&memory,client.leases[i],&e,&state)&&state==DEVICE_MEMORY_RETAINED);}
- unsigned writes=trace_count;assert(a733_pcie_epf_poll(&client)==A733_PCIE_RETAINED&&trace_count==writes);
+ unsigned writes=trace_count;assert(a733_pcie_epf_poll(&client,CALLER_DEADLINE)==A733_PCIE_RETAINED&&trace_count==writes);
 }
 int main(int argc,char **argv)
 {
@@ -120,9 +120,9 @@ int main(int argc,char **argv)
     assert(!strcmp(mode,"nominal")||!strcmp(mode,"wide")||!strcmp(mode,"gen2")||
         !strcmp(mode,"gen3")||!strcmp(mode,"gen3-fallback"));assert(advance()==A733_PCIE_READY);
     assert(port.endpoint.link_status==(0x10|negotiated));
-    assert(a733_pcie_epf_copy(&client,(void *)&port)==A733_PCIE_INVALID);
-    assert(a733_pcie_epf_copy(&client,(void *)&model.clocks)==A733_PCIE_INVALID);
-    assert(a733_pcie_epf_copy(&client,output)==A733_PCIE_READY&&client.published);
+    assert(a733_pcie_epf_copy(&client,(void *)&port,CALLER_DEADLINE)==A733_PCIE_INVALID);
+    assert(a733_pcie_epf_copy(&client,(void *)&model.clocks,CALLER_DEADLINE)==A733_PCIE_INVALID);
+    assert(a733_pcie_epf_copy(&client,output,CALLER_DEADLINE)==A733_PCIE_READY&&client.published);
     assert(!memcmp(output,(void *)(client.memory[0].cpu+4096),4096));
     unsigned writes=trace_count;assert(advance()==A733_PCIE_READY&&trace_count==writes);
     for(unsigned i=0;i<3;++i){enum device_memory_state state;struct device_memory_extent e;

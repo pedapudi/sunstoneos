@@ -25,7 +25,7 @@ int main(int argc,char **argv)
  assert(!strcmp(argv[1],"nominal")||!strcmp(argv[1],"wide"));
  begin(!strcmp(argv[1],"wide"),0);log_writes();
  wait_command();endpoint_complete();assert(advance()==A733_PCIE_READY);
- assert(a733_pcie_epf_copy(&client,output)==A733_PCIE_READY&&client.published);
+ assert(a733_pcie_epf_copy(&client,output,CALLER_DEADLINE)==A733_PCIE_READY&&client.published);
  assert(advance()==A733_PCIE_READY);
  return 0;
 }

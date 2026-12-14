@@ -658,7 +658,7 @@ int main(int argc,char **argv)
         if(mode>=16 && mode<=18)assert(frames==1 && cache_syncs==1 && rearms==1 && scap_writes==(mode==18) && camera.discarded==1 &&
             camera.capture.state==A733_CAPTURE_FAULT && camera.capture.dma.owner==A733_CAMERA_DEVICE &&
             camera.capture.dma.token && camera.capture.receiver.token && camera.capture.route.token &&
-            camera.capture.sensor.token && camera.capture.iommu.admission.token && camera.capture.token);
+            camera.capture.sensor.token && camera.capture.token);
         if(mode==16)assert(camera.capture.dma.state==A733_CAM_DMA_FAULT && fills==1);
         if(mode==17)assert(camera.capture.receiver.state==A733_CSI_FAULT && fills==2);
         if(mode==18)assert(camera.capture.receiver.state==A733_CSI_FAULT && fills==2 && !(parser[3]&3));

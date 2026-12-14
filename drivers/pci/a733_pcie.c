@@ -8,7 +8,7 @@
 #define CFG UINT32_C(0x20000000)
 #define BIT(n) (UINT32_C(1)<<(n))
 #define IRQ_MASK UINT32_C(0x0300ff00)
-enum { CLOCK,RAIL,RAIL_WAIT,ADMIT,PCK,SUPPLY,PINS,BASELINE,ENABLE,PHY,RC,
+enum { CLOCK,RAIL,RAIL_WAIT,IDENTITY,PCK,SUPPLY,PINS,BASELINE,ENABLE,PHY,RC,
     RESET_WAIT,RESET_RELEASE,TRAIN,LINK,IDENTIFY,READY,STOP_RESET,STOP_DOWN,STOPPED };
 static const enum a733_rail supplies[]={A733_RAIL_DCDC2,A733_RAIL_BLDO1};
 static const uint32_t uv[]={800000,1800000};
@@ -27,7 +27,6 @@ int a733_pcie_output_outside(const struct a733_pcie *p,const void *v,size_t n)
 static int config_valid(const struct a733_pcie_config *c)
 {
     if(!c->owner||!c->identity||!c->topology||!c->deadline||
-        c->lifetime_deadline<c->deadline||c->lifetime_deadline>UINT64_MAX-100000||
         c->link_speed<1||c->link_speed>3)return 0;
     for(unsigned i=0;i<4;++i) {
         if(!a733_pin_config_valid_banked(A733_PIN_D,20+i,c->inherited[i]))return 0;
@@ -50,7 +49,7 @@ int a733_pcie_init(struct a733_pcie *p,const struct a733_pcie_config *c,
         !clocks->initialized||!pins->initialized||rails->self!=rails||pmic->self!=pmic||
         !a733_gpu_resources_client(pck,c->pck_client)||rails->binding.gpu!=pck||rails->binding.clocks!=clocks||
         pmic->clocks!=clocks||pmic->rails!=rails||pmic->pins!=pins||
-        !o->now||!o->current||!o->admit||!o->enter||!o->leave||!o->retain||
+        !o->now||!o->current||!o->enter||!o->leave||!o->retain||
         !o->read||!o->write||!o->outside||!config_valid(c)||
         !a733_ranges_disjoint(p,sizeof(*p),c,sizeof(*c))||!a733_ranges_disjoint(p,sizeof(*p),o,sizeof(*o))||
         !a733_clock_storage_disjoint(clocks,p,sizeof(*p))||!a733_ranges_disjoint(p,sizeof(*p),pins,sizeof(*pins))||
@@ -65,7 +64,7 @@ static int timely(struct a733_pcie *p)
 {
     uint64_t now;
     if(p->ops.now(p->cookie,&now)!=1||!a733_monotonic_advance(now,&p->last_now))return 0;
-    return now<p->deadline&&now<p->config.lifetime_deadline;
+    return now<p->deadline;
 }
 int a733_pcie_read(struct a733_pcie *p,uintptr_t a,unsigned w,uint32_t *v)
 {return timely(p)&&p->ops.read(p->cookie,a,w,v)==1&&timely(p);}
@@ -218,14 +217,14 @@ static int atu_ack(struct a733_pcie *p,uintptr_t at,uint32_t expected,uint64_t s
     for(unsigned n=0;n<(1u<<20);++n) {
         uint32_t value;
         if(!timely(p)) {
-            p->atu_failure=p->last_now>=p->deadline||p->last_now>=p->config.lifetime_deadline?2:1;return 0;
+            p->atu_failure=p->last_now>=p->deadline?2:1;return 0;
         }
         if(p->ops.read(p->cookie,at+4,4,&value)!=1){p->atu_failure=1;return 0;}
         /* Keep a successful bus observation even when its trailing deadline
          * check refuses it. It is diagnostic, never an accepted completion. */
         p->last_value=value;
         if(!timely(p)) {
-            p->atu_failure=p->last_now>=p->deadline||p->last_now>=p->config.lifetime_deadline?2:1;return 0;
+            p->atu_failure=p->last_now>=p->deadline?2:1;return 0;
         }
         if(p->last_now-start>=20000){p->atu_failure=2;return 0;}
         if((value&BIT(31))==expected)return 1;
@@ -334,7 +333,10 @@ enum a733_pcie_result a733_pcie_poll(struct a733_pcie *p)
     if(!enter(p))return A733_PCIE_BUSY;
     if(p->failed)return finish(p,fault(p));
     if(p->test||p->function||p->phase>READY)return finish(p,p->phase==STOPPED?A733_PCIE_STOPPED:A733_PCIE_INVALID);
-    p->deadline=p->phase==READY?p->config.lifetime_deadline:p->config.deadline;
+    /* A READY port with no operation has nothing to time; operations carry
+     * their own deadlines. Bring-up runs under the configured deadline. */
+    if(p->phase==READY)return finish(p,A733_PCIE_READY);
+    p->deadline=p->config.deadline;
     if(!timely(p))return finish(p,fault(p));
     int h=health(p);if(h<0)return finish(p,fault(p));if(!h)return finish(p,A733_PCIE_PENDING);
     if(p->phase==CLOCK) {
@@ -360,8 +362,7 @@ enum a733_pcie_result a733_pcie_poll(struct a733_pcie *p)
         if(r==A733_GPU_RESOURCE_BUSY)return finish(p,A733_PCIE_PENDING);
         if(r!=A733_GPU_RESOURCE_OK)return finish(p,fault(p));
         p->pck_lease.mask=A733_GPU_RESOURCE_OSC|A733_GPU_RESOURCE_PCK;p->pck_lease.mode=A733_GPU_RESOURCE_STABLE;++p->phase;
-    } else if(p->phase==ADMIT) {
-        if(p->ops.admit(p->cookie,&p->config)!=1||!timely(p))return finish(p,fault(p));
+    } else if(p->phase==IDENTITY) {
         enum a733_pmic_status r=a733_pmic_identity(p->pmic,&p->pmic_lifetime);
         if(r==A733_PMIC_BUSY)return finish(p,A733_PCIE_PENDING);
         if(r!=A733_PMIC_READY)return finish(p,fault(p));++p->phase;
@@ -442,7 +443,6 @@ enum a733_pcie_result a733_pcie_poll(struct a733_pcie *p)
                 }
             }
             break;
-        case READY:ok=parent_profile(p)&&masked(p)&&link(p)&&check(p,CFG+4,4,0);break;
         default:ok=0;break;
         }
         if(!ok)return finish(p,fault(p));
@@ -459,9 +459,6 @@ enum a733_pcie_result a733_pcie_identity(struct a733_pcie *p,struct a733_pcie_en
     if(p->failed)return finish(p,A733_PCIE_RETAINED);
     if(p->test||p->function||p->phase>READY)return finish(p,p->phase==STOPPED?A733_PCIE_STOPPED:A733_PCIE_INVALID);
     if(p->phase!=READY)return finish(p,A733_PCIE_PENDING);
-    p->deadline=p->config.lifetime_deadline;
-    if(!timely(p))return finish(p,fault(p));
-    int h=health(p);if(h<0)return finish(p,fault(p));if(!h)return finish(p,A733_PCIE_BUSY);
     *out=p->endpoint;return finish(p,A733_PCIE_READY);
 }
 enum a733_pcie_result a733_pcie_config_read(struct a733_pcie *p,unsigned function,unsigned offset,
@@ -490,13 +487,13 @@ enum a733_pcie_result a733_pcie_config_read(struct a733_pcie *p,unsigned functio
 }
 
 static enum a733_pcie_result claim(struct a733_pcie *p,struct a733_pcie_epf_test *test,
-    struct a733_pcie_function *function)
+    struct a733_pcie_function *function,uint64_t deadline)
 {
     if((!test&&!function)||!enter(p))return A733_PCIE_BUSY;
     if(p->failed)return finish(p,A733_PCIE_RETAINED);
     if(p->test||p->function||p->phase>READY)return finish(p,A733_PCIE_INVALID);
     if(p->phase!=READY)return finish(p,A733_PCIE_PENDING);
-    p->deadline=p->config.lifetime_deadline;
+    p->deadline=deadline;
     if(!timely(p))return finish(p,fault(p));
     int h=health(p);if(h<0)return finish(p,fault(p));if(!h)return finish(p,A733_PCIE_BUSY);
     int l=lock(p);if(l<0)return finish(p,fault(p));if(!l)return finish(p,A733_PCIE_BUSY);
@@ -505,10 +502,10 @@ static enum a733_pcie_result claim(struct a733_pcie *p,struct a733_pcie_epf_test
         return finish(p,fault(p));
     p->test=test;p->function=function;return finish(p,A733_PCIE_READY);
 }
-enum a733_pcie_result a733_pcie_test_claim(struct a733_pcie *p,struct a733_pcie_epf_test *test)
-{return claim(p,test,NULL);}
-enum a733_pcie_result a733_pcie_function_claim(struct a733_pcie *p,struct a733_pcie_function *function)
-{return claim(p,NULL,function);}
+enum a733_pcie_result a733_pcie_test_claim(struct a733_pcie *p,struct a733_pcie_epf_test *test,uint64_t deadline)
+{return claim(p,test,NULL,deadline);}
+enum a733_pcie_result a733_pcie_function_claim(struct a733_pcie *p,struct a733_pcie_function *function,uint64_t deadline)
+{return claim(p,NULL,function,deadline);}
 static enum a733_pcie_result client_lock(struct a733_pcie *p,uint64_t deadline)
 {
     if(!enter(p))return A733_PCIE_BUSY;
@@ -522,13 +519,13 @@ static enum a733_pcie_result client_lock(struct a733_pcie *p,uint64_t deadline)
 }
 enum a733_pcie_result a733_pcie_test_lock(struct a733_pcie *p,struct a733_pcie_epf_test *test,uint64_t deadline)
 {
-    if(!p||p->self!=p||!test||p->test!=test||!deadline||deadline>p->config.lifetime_deadline)return A733_PCIE_INVALID;
+    if(!p||p->self!=p||!test||p->test!=test||!deadline)return A733_PCIE_INVALID;
     return client_lock(p,deadline);
 }
 enum a733_pcie_result a733_pcie_function_lock(struct a733_pcie *p,struct a733_pcie_function *function,uint64_t deadline)
 {
     if(!p||p->self!=p||!function||p->function!=function||p->client_stopped||
-       !deadline||deadline>p->config.lifetime_deadline)return A733_PCIE_INVALID;
+       !deadline)return A733_PCIE_INVALID;
     return client_lock(p,deadline);
 }
 enum a733_pcie_result a733_pcie_client_end(struct a733_pcie *p,int ok)
@@ -545,7 +542,7 @@ enum a733_pcie_result a733_pcie_client_end(struct a733_pcie *p,int ok)
  * cold; the endpoint test client never establishes that. */
 enum a733_pcie_result a733_pcie_stop(struct a733_pcie *p,uint64_t deadline)
 {
-    if(!p||p->self!=p||!deadline||deadline>p->config.lifetime_deadline)return A733_PCIE_INVALID;
+    if(!p||p->self!=p||!deadline)return A733_PCIE_INVALID;
     if(!enter(p))return A733_PCIE_BUSY;
     if(p->failed)return finish(p,A733_PCIE_RETAINED);
     if(p->phase==STOPPED)return finish(p,A733_PCIE_STOPPED);

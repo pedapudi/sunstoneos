@@ -20,11 +20,6 @@ static int current(void *cookie)
 }
 static int now(void *cookie,uint64_t *v)
 {struct a733_pcie_native *n=cookie;return n->locks->now(n->locks->context,v);}
-static int admit(void *cookie,const struct a733_pcie_config *c)
-{
-    struct a733_pcie_native *n=cookie;
-    return current(n)&&c==&n->port->config?n->admit(n->admission_cookie,c):-1;
-}
 static int enter(void *cookie,uint64_t deadline)
 {
     struct a733_pcie_native *n=cookie;
@@ -161,13 +156,12 @@ static int outside(void *cookie,const void *v,size_t bytes)
     return n&&a733_ranges_disjoint(n,sizeof(*n),v,bytes)&&a733_ranges_disjoint(n->locks,sizeof(*n->locks),v,bytes);
 }
 int a733_pcie_native_init(struct a733_pcie_native *n,struct a733_pcie *port,
-    struct a733_platform_locks *locks,void *task,
-    int (*admission)(void *,const struct a733_pcie_config *),void *cookie)
+    struct a733_platform_locks *locks,void *task)
 {
-    if(!n||n->initialized||!port||port->self||!locks||!locks->initialized||!task||!admission||
+    if(!n||n->initialized||!port||port->self||!locks||!locks->initialized||!task||
         !a733_ranges_disjoint(n,sizeof(*n),port,sizeof(*port))||!a733_ranges_disjoint(n,sizeof(*n),locks,sizeof(*locks))||
         !a733_ranges_disjoint(port,sizeof(*port),locks,sizeof(*locks)))return 0;
-    n->port=port;n->locks=locks;n->owner_task=task;n->admit=admission;n->admission_cookie=cookie;
-    n->operations=(struct a733_pcie_ops){now,current,admit,enter,leave,retain,read,write,outside};
+    n->port=port;n->locks=locks;n->owner_task=task;
+    n->operations=(struct a733_pcie_ops){now,current,enter,leave,retain,read,write,outside};
     n->initialized=1;return 1;
 }
