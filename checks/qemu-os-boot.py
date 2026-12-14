@@ -819,6 +819,8 @@ def main():
     c = run_case('service-stall', os_elf, scenario(fault=5, usb_ready_ms=usb_delay_ms, hold_ms=4000))
     c.failed_with('BOARD')
     c.require('STOP status=5 detail=2' in c.output, 'the supervisor did not name the stalled transport')
+    word = int(c.failure['caller'], 16)
+    c.require(word >> 28 == 4 and word >> 24 & 15 == 2, 'the stop record %#x does not name the stale transport' % word)
     c.require(1_000_000 <= int(c.failure['t_us']) < 2_500_000, 'the stall was reported at %s us' % c.failure['t_us'])
     c = run_case('service-silent', os_elf, scenario(fault=4, usb_ready_ms=usb_delay_ms, limit_ms=9000, hold_ms=5000))
     # At the launcher's first expiry (4 s) the supervisor, which runs every 20 ms, refuses renewal because the
@@ -831,6 +833,8 @@ def main():
     else:
         c.failed_with('BOARD')
         c.require('STOP status=5 detail=2' in c.output, 'the supervisor did not name the silent transport')
+        word = int(c.failure['caller'], 16)
+        c.require(word >> 28 == 3 and word >> 24 & 15 == 2, 'the stop record %#x does not name the silent transport' % word)
         c.require(4_000_000 <= int(c.failure['t_us']) < 4_300_000, 'the stop came at %s us' % c.failure['t_us'])
 
     # 8. A data abort at EL0 (the failure return's admission, apps/os/cpu-return-el0.S): the real
@@ -1127,14 +1131,19 @@ def main():
     # them) must not end the wait: the card opens. The host check's mutant of the wait (checks/event-sd.py) is the control.
     opened(run_case('storage-write-open-stray-notification', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms, fault=10),
                     mode4, MEMORY, card), 'a stray notification ended the owner wait')
-    # A retained platform register lock (what a failed controller transaction leaves) during the fence's binding: the thermal
-    # service cannot read its sensors and, after the five seconds without a reading, ends the run as CRITICAL for lack of a
-    # reading, with the stale marker and the channel in the record (nothing in the SD path is at fault in this record).
+    # A retained platform register lock (what a failed controller transaction leaves) during the fence's binding: no task can
+    # reach registers again. The thermal service cannot read its sensors, but its own stop comes only after five seconds
+    # without a reading, past the bench watchdog's four-second window (apps/os/bench-launch.c, mode 0x41). The supervisor's
+    # watchdog reload needs the same lock, so the first stop is the supervisor's refused renewal when its first reload is
+    # due, near the first expiry: the record's caller word names reason 6, the reload refused, and no service
+    # (apps/os/services.c board_resident_stop_record).
     c = run_case('storage-write-lock-retained', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms, fault=11, limit_ms=14000),
                  mode4, MEMORY, card)
-    c.failed_with('THERMAL')
-    word = int(c.failure['value'], 16)
-    c.require(word >> 31 == 1 and word >> 30 & 1, 'the stop record %#x does not mark a channel lost for lack of a reading' % word)
+    c.failed_with('BOARD')
+    word = int(c.failure['caller'], 16)
+    c.require(word >> 28 == 6 and word >> 24 & 15 == 0, 'the stop record %#x does not name the refused watchdog reload' % word)
+    c.require('STOP status=5 detail=0' in c.output and 3_900_000 <= int(c.failure['t_us']) < 4_300_000,
+              'the supervisor did not stop at its first reload: %s us' % c.failure['t_us'])
     # A failed clock provider ends the thermal owner's liveness: the record names the term (bit 2) and not a reading.
     c = run_case('storage-write-clocks-failed', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms, fault=12, limit_ms=8000),
                  mode4, MEMORY, card)

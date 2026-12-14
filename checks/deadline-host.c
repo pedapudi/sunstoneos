@@ -202,36 +202,24 @@ static void runtime_cases(void *unused)
     puts("PASS deadline arm, notification-before-sleep, exact expiry, cancellation, simultaneous owners, task-handle identity, slot bound once through the task-local pointer, a foreign pointer refused, fixed admission, owner progress, and an owner whose waits use index 2 neither ended nor emptied by an index-0 input");
 }
 
-/* Execute the real service supervisor against the same runtime state. The board
- * session that the OS sees has zero time fields: the absolute runtime deadline
- * exists only in board.session, so it is supplied by board_runtime_deadline_us(). */
+/* Execute the real service supervisor against the same runtime state. */
 #define SUNSTONE_OS_H
 #define SUNSTONE_OS_APPLICATION_H
-/* Grant bits and service IDs come from apps/os/os-services.h. This session
- * grants USB0, whose board-service window is shortened for the model.
- * Other optional services are not granted. */
+/* Service and task IDs come from apps/os/os-services.h. USB0's board-service window is shortened for the model; the
+ * optional services are not opened, so only the core tasks (the PMIC, USB0, the application and thermal) are watched. */
 #include "os-services.h"
 #define OS_RENEW_US 1000000u
 struct os_task_row { const char *name; uint64_t window_us; };
 const struct os_task_row os_task_rows[OS_TASKS]={
     {"pmic",1000000},{"usb0",100},{"typec",1000000},{"power",1000000},
-    {"usb2",1000000},{"application",1000000},OS_SERVICE_TABLE};
-struct os_session { struct { unsigned workload; uint64_t deadline_us; } board; unsigned granted; };
-static const struct os_session test_session={{0,0},OS_GRANT_USB0};
-static uint64_t board_runtime_deadline_us_value=100000;
-uint64_t board_runtime_deadline_us(void){return board_runtime_deadline_us_value;}
-static const struct os_session *os_session_admitted(void){return &test_session;}
-static int a733_board_host_workload(unsigned workload){(void)workload;return 1;}
+    {"usb2",1000000},{"application",0},OS_TASK_TABLE};
 static int os_application_finished(void){return 0;}
-/* The modeled session has no run bound, so completion never ends it (services.c stops_on_finish). */
-static uint64_t os_application_finish_by_us(void){return 0;}
 static int os_application_succeeded(void){return 0;}
 static int os_watchdog_reload(void *owner){(void)owner;return 1;}
 int os_watchdog_policy(void *owner,int running){(void)owner;(void)running;return 1;}
-const struct ss_run_fact *os_session_run(void){return NULL;}
-/* The NPU service is in every image; this session does not grant it, so its finished state is never asked. */
+/* The NPU service is in every image; it is not opened here, so its finished state is never asked. */
 static int os_npu_complete(void){return 0;}
-/* The GPU queue is in every image; this session does not grant it, so its state is idle (0). */
+/* The GPU queue is in every image; with no GPU fault its state is idle (0). */
 #define OS_STOP_DETAIL_GPU_LOSS UINT64_C(0x4750554c)
 static unsigned os_gpu_queue_state(void){return 0;}
 extern uint64_t os_application_window_us;     /* apps/os/os.h; services.c defines it */
@@ -266,7 +254,6 @@ static void services_cases(void *unused)
     assert(board_service_deadline_register(1));
     for(unsigned i=0;i<OS_TASKS;++i)board_service_progress(i);
     assert(os_services_healthy(host_time_us())==1);
-    assert(!board_service_blocked_until(1,100001)); /* Beyond the runtime deadline. */
     host_run_now(other_task_blocked,NULL);
     host_advance_us(9900);
     assert(os_services_healthy(host_time_us())==0);

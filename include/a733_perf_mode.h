@@ -138,7 +138,7 @@ enum a733_perf_reason a733_perf_request(struct a733_perf *, enum a733_perf_comma
  * pending, at most A733_PERF_STEPS actions per call. Returns the record's
  * result: RUNNING while the command runs, then DONE, REFUSED or STOPPED. */
 enum a733_perf_result a733_perf_step(struct a733_perf *);
-/* The mode that read-back points show for the owned blocks. Pure. */
+/* The mode that read-back points show for the owned blocks whose clocks run. Pure. */
 enum a733_perf_mode a733_perf_mode_of(const struct a733_perf_entry *, unsigned owned, unsigned read_ok,
     const struct a733_perf_point read[A733_PERF_BLOCKS]);
 /* Pure planner: the ordered actions that move the blocks in `change` from

@@ -207,10 +207,10 @@ static uint64_t expected_bound(enum kind kind)
 {
     switch(kind){
     case K_READ: return OS_SD_STEP_US+OS_SD_READ_WORST_US;
-    case K_CLASSIFIED_WRITE: case K_WRITE_RANGE: case K_SLOT_WRITE:
+    case K_CLASSIFIED_WRITE: case K_WRITE_RANGE: case K_BOOT_WRITE:
         return OS_SD_STEP_US+SUNXI_SD_WRITE_BUSY_US+SUNXI_SD_WRITE_BUSY_US/2u+2u*(OS_SD_WIRE_BLOCK_MAX_US+OS_SD_PAUSE_US);
     /* A step, then the read of the partition table (the fence) with its recovery ladder, before the fence is bound. */
-    case K_FENCE: case K_SLOT_OPEN: case K_SLOT_CLOSE: return 2u*OS_SD_STEP_US+OS_SD_READ_WORST_US;
+    case K_FENCE: case K_BOOT_OPEN: case K_BOOT_CLOSE: return 2u*OS_SD_STEP_US+OS_SD_READ_WORST_US;
     case K_UNIT: return OS_SD_STEP_US+SUNXI_SD_READ_ACCESS_US+OS_SD_WIRE_BLOCK_MAX_US+2u*OS_SD_PAUSE_US;
     case K_REGION: case K_RELEASE_REGION: case K_TRANSACTION: return OS_SD_STEP_US;
     case K_CLOSE: return OS_SD_STEP_US+OS_SD_GIC_TRIES*OS_SD_PAUSE_US+OS_SD_CLOSE_WORST_US;

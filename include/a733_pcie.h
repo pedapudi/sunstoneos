@@ -5,8 +5,8 @@
 enum a733_pcie_result { A733_PCIE_PENDING, A733_PCIE_READY, A733_PCIE_BUSY,
     A733_PCIE_INVALID, A733_PCIE_RETAINED, A733_PCIE_STOPPED };
 /* This profile requires an authenticated V1.2 board/endpoint handoff: external
- * endpoint power is already stable, PD22 is its active-low PERST and starts
- * asserted, PD23 is not driven, and no endpoint has inherited DMA ownership.
+ * endpoint power is already stable, PD22 is its active-low PERST (the platform
+ * asserts it when it takes the pins), and PD23 is not driven.
  * The caller excludes secure/remote writers, GIC handlers and interrupt-route
  * writers for INTIDs168–175/184/185, and all COMB1 USB3 users. Shared
  * SERDES100MHz and PCK7 are already ON. No global reset or rail write occurs.

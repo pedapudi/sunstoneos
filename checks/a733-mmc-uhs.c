@@ -83,7 +83,8 @@ static int uhs_platform_write(void *v, uintptr_t a, uint32_t value)
         if (a == s->platform.base + 0x30 || a == s->platform.base + 0x38) *pmic_model_word(&s->power, 0x03400218) &= ~2u;     /* the controller's reset and the clear of its status deassert the line */
         return uhs_write(&u, (uint32_t)(a - s->platform.base), value);
     }
-    if (a == 0x03400198) { assert(value == 2u); *pmic_model_word(&s->power, 0x03400118) &= ~value; return 1; }
+    /* GICD_ICENABLER6, ICPENDR6, ICACTIVER6: the open's disable and clears of this controller's interrupt. */
+    if (a == 0x03400198 || a == 0x03400298 || a == 0x03400398) { assert(value == 2u); *pmic_model_word(&s->power, a - 0x80) &= ~value; return 1; }
     assert(a == s->platform.module || a == s->platform.bus);
     if (a == s->platform.module) {
         uint32_t setting = value & 0x07001f1fu;

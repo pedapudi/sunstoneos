@@ -64,7 +64,7 @@ static void bluetooth_cases(void)
         if(bad==1)b.topology++;
         if(bad==2)b.wiring_evidence[0]=0;
         if(bad==3)b.expected.function=0;
-        if(bad==4)b.inherited_level=0;
+        if(bad==4)b.inherited_level=2;   /* only 0 or 1; the found level itself is not compared */
         if(bad==5)b.reserved=1;
         if(bad==6)r.power.pins.handoff.authorized[A733_PIN_M]&=~4u;
         assert(!a733_radio_platform_bluetooth_stop(&r.radio,&b)&&!r.radio.bluetooth_stop.authority);
