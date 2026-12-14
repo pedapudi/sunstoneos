@@ -2629,7 +2629,7 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
         .admit=SS_STACK_BIND(a733_radio_platform_native.admit, radio_authorize),.admission_context=p,
         .entropy={.source=&r->ce_source,.owner=owner,.pool_mutex=p->pool_mutex,.clock=&shared->counter,
             .qualification_record=f->entropy_record,.request_timeout_us=f->refill_timeout_us,
-            .provider_state=providers,.provider_bytes=provider_bytes,.qualified=entropy_qualified,
+            .provider_state=providers,.provider_bytes=provider_bytes,.qualified=SS_STACK_BIND(a733_radio_entropy.qualified, entropy_qualified),
             .qualification_context=p,.qualification_bytes=sizeof(*p)},
         .target=f->target,.startup_deadline_us=f->startup_deadline_us,
         .association_timeout_us=f->association_timeout_us,.security_timeout_us=f->security_timeout_us};

@@ -376,6 +376,8 @@ static void serve(struct job *j)
     taskEXIT_CRITICAL();
     long result;
     mount->settings_access = j->settings;
+    /* Every image links this service; only an image whose callers keep os_storage_exclusive binds a run (apps/os/ssh.c). */
+    SS_STACK_EMPTY_IF_DEAD(storage_exclusive.run, os_storage_exclusive);
     if (j->declare) result = declare(j->declare);
     else if (j->exclusive)
         result = SS_STACK_CALL(storage_exclusive.run, j->exclusive->run)(mount, j->exclusive->context);

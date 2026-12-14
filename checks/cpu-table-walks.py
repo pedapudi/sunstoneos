@@ -303,7 +303,9 @@ def measure(image_path, baseline):
             assert m.read(el3_l3 + (page - 0x42000000) // 4096 * 8) == 0
         assert m.read(level2 + (stack_base - 0x40000000) // 0x200000 * 8) == 0
         enter = calls(functions['a733_cached_enter_el1'])
-        assert enter[:enter.index('a733_cpu_coherence_enable_el1')].count('a733_cpu_coherence_flush') == 3
+        # Before enabling EL1 translation each core flushes the Nonsecure alias of the boot record and of its own stack
+        # slice (apps/os/continue.S); the sealed session's header and payload, once the other two flushes, are gone.
+        assert enter[:enter.index('a733_cpu_coherence_enable_el1')].count('a733_cpu_coherence_flush') == 2
         cases['stack-backing-is-in-the-monitor-hole-and-flushed-in-both-security-states'] = True
         stack_pages = stack_bytes // 4096
         pages_per_core = stack_pages // 8

@@ -141,6 +141,8 @@ TASK_ONLY = {
     ('put_bytes', PY_SERVICE): ((PY_SERVICE,), 'the output function in that same VM invocation'),
     ('relay_task', 'apps/ssh-shell/main.c'): (('apps/ssh-shell/main.c',), 'the relay task entry of the ssh-shell '
                                              'application, which its main creates once the SSH service answers'),
+    ('storage_main', 'apps/all-services/main.c'): (('apps/all-services/main.c',), 'the storage task entry of the all-services '
+                                                   'application, which its main creates when the storage workload runs'),
     ('worker', 'apps/cpu-runtime-qualification/reliability.c'): (
         ('apps/cpu-runtime-qualification/reliability.c',), 'the cpu-rel task entry of the CPU reliability '
         'qualification, which its main creates on each worker core'),
@@ -311,7 +313,9 @@ class Image:
                     value = operands[1].imm
                 elif instruction.mnemonic == 'add' and len(operands) == 3 and operands[2].type == arm64.ARM64_OP_IMM \
                         and operands[1].reg in pages:
-                    value = pages[operands[1].reg] + operands[2].imm
+                    # ADD (immediate) may shift its 12-bit immediate left by 12 (add x8, x8, #0x200, lsl #12).
+                    shift = operands[2].shift
+                    value = pages[operands[1].reg] + (operands[2].imm << (shift.value if shift.type == arm64.ARM64_SFT_LSL else 0))
                 if value in self.functions:
                     taken[value].add(self.unit(address))
         return taken

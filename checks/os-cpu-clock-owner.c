@@ -1,5 +1,5 @@
 /* Actual OS owner ordering; driver/device completion is modeled. The real
- * grant decoder and DSU table select the requests below. */
+ * vendor tables (the bin's top points and the DSU point) select the requests below. */
 #include <string.h>
 #define a733_cpu_clock_init model_init
 #define a733_cpu_clock_inspect model_inspect
@@ -20,7 +20,6 @@ struct board_application board;
 struct board_provider providers;
 static uint32_t fail_site,fail_value;static unsigned fail_notes;
 void board_fail_note(uint32_t site,uint32_t value,const void *caller){(void)caller;fail_site=site;fail_value=value;++fail_notes;}
-static struct os_session session;
 static struct a733_thermal_policy thermal_policy;
 static uint64_t time_us=100;
 static unsigned inspections,requests,domains[3],targets[3],pending,selected,returning,settles,settled[2],lowered;
@@ -36,27 +35,31 @@ void os_obs_clock(unsigned domain,uint64_t hz,unsigned source)
     observed_hz[domain]=hz;
 }
 #endif
-const struct os_session *os_session_admitted(void){return &session;}
-int os_granted(unsigned mask){return mask&&(session.granted&mask)==mask;}
-/* The performance service (checks/perf-os-model.c models it): a grant without perf never reaches it, in FOLLOW or
- * before. With perf its first step answers "not yet" and its second a terminal failure, whose state word the refusal
- * must record. */
-static unsigned perf_steps,perf_busy;
-int os_perf_busy(void){check(session.cpu_clock.perf!=0,93);return (int)perf_busy;}
+/* This boot's identity, which names the driver's grant. */
+static const struct os_boot boot_record={.epoch=1,.generation=2};
+const struct os_boot *os_boot(void){return &boot_record;}
+/* The performance service (checks/perf-os-model.c models it) runs only in a bin with performance modes (mode 3 here);
+ * otherwise it is never reached, in FOLLOW or before. Its first step answers "not yet" and its second a terminal
+ * failure, whose state word the refusal must record. */
+static unsigned perf_steps,perf_busy,perf_bin;
+const struct a733_perf_entry *a733_perf_entry(uint32_t sid_word)
+{static const struct a733_perf_entry entry;(void)sid_word;return perf_bin?&entry:NULL;}
+int os_perf_busy(void){check(perf_bin,93);return (int)perf_busy;}
 #define PERF_WORD (UINT32_C(0x80000000)|UINT32_C(0x2a)<<4)
 int os_perf_step(struct a733_cpu_clock *c,const struct a733_thermal_policy *p,int burst)
-{(void)c;(void)p;(void)burst;check(session.cpu_clock.perf!=0,90);return ++perf_steps==1 ? 0 : -1;}
-uint32_t os_perf_fault_word(int burst){check(session.cpu_clock.perf!=0,92);return PERF_WORD|(uint32_t)(burst&7);}
+{(void)c;(void)p;(void)burst;check(perf_bin,90);return ++perf_steps==1 ? 0 : -1;}
+uint32_t os_perf_fault_word(int burst){check(perf_bin,92);return PERF_WORD|(uint32_t)(burst&7);}
 /* The supervised lifetime: the returning units (apps/os/cpu-return*.c) are outside this owner model, and the entry guard
  * that the returning lifetime adds is never reached. */
 /* Modes 4-6 request the return after the inspections, mode 7 before the first step, and the clock owner's quiesce class
  * with it. */
 int os_stop_requested(void){return (int)returning;}
 int model_quiesce_requested(const struct os_quiesce *q){return returning&&q==&clock_quiesce;}
-/* CPU-B at boot0's 1014 MHz through its PLL (source 3), the other domains at their boot points. */
+/* CPU-B at boot0's 1014 MHz through its PLL (source 3), the other domains at their boot points; speed bin 4, except in
+ * mode 1, a chip whose fuse code has no column in the vendor tables. */
 int model_report(int (*read)(void *,uintptr_t,uint32_t *),void *cookie,struct a733_cpu_clock_report *r)
 {
-    (void)read;(void)cookie;*r=(struct a733_cpu_clock_report){.dcxo_hz=26000000,.bin=4,.binned=1};
+    (void)read;(void)cookie;*r=(struct a733_cpu_clock_report){.dcxo_hz=26000000,.bin=4,.binned=selected!=1};
     static const uint32_t boot[3]={494,1014,494};
     for(unsigned i=0;i<3;++i)r->domain[i]=(struct a733_cpu_clock_domain){.source=3,.hz=boot[i]*UINT64_C(1000000),.decoded=1};
     return 1;
@@ -73,7 +76,7 @@ int model_init(struct a733_cpu_clock *c,const struct a733_cpu_clock_config *conf
     struct a733_rail_leases *rails,struct a733_pmic *pmic,const struct a733_thermal_policy *policy)
 {
     (void)ops;(void)cookie;(void)clocks;(void)rails;(void)pmic;(void)policy;
-    c->config=*config;c->report.binned=1;c->report.bin=4;
+    c->config=*config;c->report.binned=selected!=1;c->report.bin=4;
     c->applied_mhz[0]=494;c->applied_mhz[1]=1014;return 1;
 }
 enum a733_cpu_clock_status model_inspect(struct a733_cpu_clock *c,enum a733_cpu_domain d,uint64_t end)
@@ -112,16 +115,11 @@ enum a733_cpu_clock_status model_close(struct a733_cpu_clock *c,uint64_t end)
 }
 void os_cpu_owner_check(unsigned mode)
 {
-    selected=mode;
+    selected=mode;perf_bin=mode==3;
     check(os_cpu_admit(),39);
-    session.board.epoch=1;session.board.generation=2;session.granted=OS_GRANT_CPU_CLOCK;
-    struct a733_cpu_clock_grant_record *g=&session.cpu_clock;
-    g->magic=A733_CPU_CLOCK_GRANT_MAGIC;g->version=1;g->bytes=sizeof(*g);g->owner=10;
-    if(mode!=1){g->epoch=1;g->generation=2;g->clusters=3;g->max_mhz[0]=1794;g->max_mhz[1]=2002;}
-    if(mode==3)g->perf=1;
     thermal_policy.initialized=1;atomic_init(&thermal_policy.published_seen,0);
     if(mode==7){
-        /* A stop before the first step: START loads the grant, inspects nothing and goes straight to the close, which
+        /* A stop before the first step: START sets up the driver, inspects nothing and goes straight to the close, which
          * settles both rails (never read) and records them. */
         returning=1;
         check(os_cpu_clock_step(&thermal_policy)==1&&!inspections&&owner.driver.closing&&settles==1,23);
@@ -133,7 +131,7 @@ void os_cpu_owner_check(unsigned mode)
     check(os_cpu_clock_step(&thermal_policy)==1,5);
     check(os_cpu_clock_step(&thermal_policy)==1,6);
     check(os_cpu_clock_step(&thermal_policy)==1&&inspections==2&&!requests,7);
-    if(mode==1){check(os_cpu_clock_ready(),8);goto done;}
+    if(mode==1){check(os_cpu_clock_ready()&&!owner.driver.config.grant.clusters,8);goto done;}
     if(mode>=4){
         /* Entry 1796799500515299089-6fc4aca4 on 3-3: both raises expired after their voltage writes, so the return found
          * CPU-L at 494 MHz with DCDC5 at 1000 mV and CPU-B at 1014 MHz with DCDC3 at 1050 mV, and no clock changed. Mode
@@ -147,7 +145,7 @@ void os_cpu_owner_check(unsigned mode)
         check(os_cpu_clock_step(&thermal_policy)==1&&settles==1&&settled[0]==A733_CPU_LITTLE,32);
         if(mode==5){
             /* Every step of the close must complete: an expired settle may have left its rail anywhere between the two
-             * voltages, so the close fails, and the session with it, rather than return with an unknown rail. */
+             * voltages, so the close fails, and the owner with it, rather than return with an unknown rail. */
             check(os_cpu_clock_step(&thermal_policy)==-1&&settles==1&&fail_notes==1&&!os_cpu_return_clock_done(),33);
             check(fail_value==A733_CPU_CLOCK_EXPIRED&&os_cpu_clock_busy(),38);
             goto done;
@@ -182,14 +180,16 @@ void os_cpu_owner_check(unsigned mode)
     check(os_cpu_clock_step(&thermal_policy)==1&&os_cpu_clock_ready()&&ready_wakes==1,15);
     check(domains[0]==A733_CPU_BIG&&domains[1]==A733_CPU_LITTLE&&domains[2]==A733_CPU_DSU,16);
     check(targets[0]==2002&&targets[1]==1794&&targets[2]==1274,17);
+    check(owner.driver.config.grant.session==2&&owner.driver.config.grant.max_mhz[0]==1794&&
+          owner.driver.config.grant.max_mhz[1]==2002&&!owner.driver.config.grant.perf,42);
     check(owner.count==3,18);
 #ifdef SUNSTONE_SYSINFO
     check(observed_hz[A733_CPU_LITTLE]==UINT64_C(1794000000)&&
           observed_hz[A733_CPU_BIG]==UINT64_C(2002000000)&&
           observed_hz[A733_CPU_DSU]==UINT64_C(1274000000),41);
 #endif
-    /* FOLLOW without perf: later steps follow the driver and never reach the performance service, so a session
-     * without perf makes no readback snapshot (the radio session's board run failed in that service, cpu.c 275). */
+    /* FOLLOW without perf: later steps follow the driver and never reach the performance service, so a bin without
+     * performance modes makes no readback snapshot. */
     for(unsigned i=0;i<8;++i)check(os_cpu_clock_step(&thermal_policy)==1&&requests==3&&!perf_steps&&!fail_notes,19);
     check(!os_cpu_clock_busy(),97);
 done:
