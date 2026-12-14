@@ -333,7 +333,7 @@ name an image were checked for what they mean:
 
 - **Bytes, and right to be.** An admission and a queue job bind the exact bytes that run on the board:
   `tools/board_images.py` (descriptor and DMA admissions: `image_sha256 == sha(image)`),
-  `tools/sunstone-image-link.py`, `tools/a733-crumbs.py` (`bundle_image`), the `tools/check-a733-*-supervised.py` admissions, the frozen and
+  `tools/sunstone-image-link.py`, `tools/a733-crumbs.py` (`bundle_image`), the `tools/check-a733-*-supervised.py` bundles, the frozen and
   submitted copies of `tools/board_image_store.py` and the job and result hashes of `tools/board.py`. After a rebuild at a new commit an
   admission of the old image names the old bytes, so it is prepared again; the build id is unchanged.
 - **Build id, and right to be.** EL3 admission (`apps/os/admission.c`) accepts an image only when the contract's build ID equals the
@@ -569,13 +569,14 @@ follow:
   sentinel and system-register accesses hooks just those. A model that
   advances state on every instruction keeps the unranged hook.
 
-The SRAM launchers that admit a prepared session share one AArch32 model,
+The SRAM launchers share one AArch32 model,
 [checks/sram_launcher.py](../checks/sram_launcher.py). Its `execute` runs the
 actual launcher instructions with modeled system registers, counter and
-reset registers, and its `verify` requires the published deadlines on
-admission and an unchanged contract with restored registers on refusal. The
-per-device `*-launcher.py` checks supply the session and contract formats,
-the supervision deadline and the mutation cases.
+reset registers. [checks/board-runner.py](../checks/board-runner.py) runs it on
+the runner's bench launcher with the 224-byte OS contract: the handoff, the
+watchdog mode and the RVBAR writes. Its `verify` and `check_bundle`, which
+admitted a prepared session for the standalone supervised launchers, have no
+caller now.
 
 ## Find the checks that cover a change
 
