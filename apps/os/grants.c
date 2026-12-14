@@ -76,11 +76,6 @@ static const struct {unsigned services;const char *reason;unsigned lifetimes;} r
 #endif
     {OS_GRANT_NPU|OS_GRANT_DMA,"the returning lifetime has no qualified retirement of the NPU beside the RAM-copy service",
         LIFETIME(A733_LIFETIME_RETURN)},
-#ifdef SUNSTONE_A733_OS_USB_JPEG
-    {OS_GRANT_AUDIO,"the USB camera decoder owns run-time non-cacheable allocation; the I2S stream needs allocator serialization"},
-    {OS_GRANT_RADIO,"the USB camera decoder owns run-time non-cacheable allocation; the radio owner (Wi-Fi or Bluetooth) needs allocator serialization"},
-    {OS_GRANT_NPU,"the USB camera decoder owns run-time non-cacheable allocation; the NPU service needs allocator serialization"},
-#endif
 #ifdef SUNSTONE_A733_OS_GPU
     {OS_GRANT_AUDIO,"the supervised GPU queue requires the recorded recognition composition, not live I2S capture",
         LIFETIME(A733_LIFETIME_SUPERVISED)|LIFETIME(A733_LIFETIME_RETURN)},

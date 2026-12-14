@@ -200,7 +200,6 @@ Today's rules, and what each becomes at admission:
 | Radio or bluetooth device | one AIC8800 owner, the radio owner | either device grants the radio owner (`OS_GRANT_RADIO`, the radio workload); the Wi-Fi station runs only with the radio device, so a Bluetooth-only session's radio profile stops at the firmware stage. The refusals below that name the radio apply to the Bluetooth controller too; those that name the station do not |
 | Resident with CPU grant and audio or radio | policy: "recorded-card session profile" | admission refuses it until a measurement lifts it |
 | NPU with audio or Wi-Fi station | policy: "recorded recognition" | admission refuses it until a measurement lifts it; the Bluetooth controller alone was measured and is admitted |
-| USB JPEG with audio, radio, NPU, GPU linear | allocator serialization | admission refuses it; fixed by allocator work, not by this design |
 | CPU return with resident, audio, radio, USB classes | return path not qualified | admission refuses it |
 | NPU with GPU or DMA in a returning session | retirement not qualified | admission refuses it |
 
