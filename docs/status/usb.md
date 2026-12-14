@@ -37,7 +37,8 @@ and MaxPorts because the controller was inactive.
 | Full-speed CDC-ACM with attached ESP32-S3 (port 3-3) | qualified on the board for a returning lifetime | 8 SYNC replies before and after peripheral reset | `1796806484924109101-9476a4b9` |
 | Serial completion timing with 40 µs xHCI moderation (port 3-3) | measured on the attached ESP32-S3 | receive gap 473 µs p50 and 1943 µs p95. Write completion 564 µs p50 and 2037 µs p95 | [Serial timing method](../usb-serial.md#serial-completion-timing), [USB evidence](../evidence/usb.jsonl) |
 | Registered host and Type-C retirement | empty port and attached ESP32-S3 qualified on their respective boards | one shared three-second return deadline | [owner audit](../designs/failure-return-audit.md), [usb.jsonl](../evidence/usb.jsonl) |
-| Physical HID, UVC, additional serial devices and higher modes | open | none | open work 1 to 6 |
+| UVC webcam enumeration and isochronous streaming (port 3-1, camera attached) | measured on the board for a returning lifetime | USB Video Class camera, 640 by 480 YUYV, 614,400-byte frames in 230 isochronous slices | `1797229900677073780-4aa1580e`, `1797230093063200088-b97a5522` |
+| Physical HID, additional serial devices and higher modes | open | none | open work 1 to 6 |
 
 ## Open work
 
@@ -54,7 +55,12 @@ and MaxPorts because the controller was inactive.
 4. Close the real-time gaps in the [real-time audit](driver-realtime-audit.md): a bounded privileged serial submission interface, more than one outstanding TX per endpoint, a connected IRQ wake path for the JPEG variant, and physical timing and idle current.
 5. Complete native exact-mode selection, shared application-kit lifecycle binding and verified stream stop; the compatibility camera API still serves current applications.
 6. Add wider classes, isochronous OUT, higher SuperSpeed modes, PD, VCONN, role swaps and applicable alternate modes.
-7. Resolve the device-class overlap files: `apps/os/client.c`, `drivers/usb/host/uvc-camera.c`, `include/sunstone_uvc_camera.h`, `checks/device-classes-usb.c` and `checks/device-classes-usb.py`.
+7. Webcam faults seen on 3-1. With a camera attached, the Type-C stop on the failure return does not complete: the
+   return fails in `usb_return_wait` with value 6, and the second failure replaces the application's breadcrumb
+   (entry `1797229602589969381-83685ca1`). Runs that started after an orderly RMR return saw no USB connection
+   (`6d121ad1`, `6f069cc6`; cutoff value 0x8128d0d0: Type-C MONITOR, platform ready, no root-port activity). Runs
+   that started after a reset connected; the RMR return is being replaced by a full chip reset.
+8. Resolve the device-class overlap files: `apps/os/client.c`, `drivers/usb/host/uvc-camera.c`, `include/sunstone_uvc_camera.h`, `checks/device-classes-usb.c` and `checks/device-classes-usb.py`.
 
 ## Host and Type-C
 
