@@ -119,7 +119,9 @@ CONFIGURE_ROOTS = ('CMakeLists.txt', 'cmake/aarch64-clang.cmake')
 # Variables that name the checkout in include() and add_subdirectory() arguments.
 SOURCE_ROOT_VARIABLES = ('SUNSTONE_SOURCE_ROOT', 'CMAKE_SOURCE_DIR', 'PROJECT_SOURCE_DIR', 'os_root', 'gd_root', 'network_root')
 # Cache areas that hold no evidence or build output: toolchains, pinned sources, the host venv.
-NEUTRAL_AREAS = {'host', 'sources', 'venv'}
+# gate-results only memoizes verdicts keyed on every input they follow from (checks/result_cache.py), so a missing or empty
+# area changes no result.
+NEUTRAL_AREAS = {'host', 'sources', 'venv', 'gate-results'}
 # Checks the text scan would call pure-host but that cannot run without arguments.
 NOT_PURE = {
     'sae-openssl.py': 'the default run needs --openssl, --upstream and --evidence; --verify-source needs a pinned source tree',

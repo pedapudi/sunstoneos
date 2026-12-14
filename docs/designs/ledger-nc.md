@@ -121,6 +121,10 @@ and failure paths at one and 127 enabled slots.
 `checks/usb-ledger-alias.py` executes the cold table builder, OS constructor,
 translation readbacks and alias update in a linked USB image. It verifies
 payload-only permissions and the absence of a linked NC arena.
+`checks/usb-memory-alias.py` compiles the alias binding with its ledger,
+application-space and translation results supplied. Each refusal must return
+before any table store, barrier or TLBI, and the binding must clear,
+invalidate and make the alias tables in break-before-make order.
 
 The models establish instruction execution and software ownership, not physical
 cache visibility or controller DMA. The required empty-port board run remains

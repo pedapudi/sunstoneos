@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Execute the linked finite H.264 and HEVC owners from open through picture retirement."""
 import argparse
+import functools
 import importlib.util
 import json
 import struct
@@ -61,8 +62,12 @@ def fixture(codec):
     return struct.pack('<I', first) + (directory/'two-pictures.hevc').read_bytes(), None
 
 
+# The four scenarios of a codec share one walk of the service unit's DWARF; harness.Image memoizes the rest of the parse.
+members = functools.lru_cache(base.members)
+
+
 def run(elf, codec, scenario, reference):
-    layout, enums = base.members(elf)
+    layout, enums = members(elf)
     image = Image(elf, base.LAYOUTS)
     engine = Codec(codec)
     data, default_ref = fixture(codec)

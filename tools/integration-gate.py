@@ -399,9 +399,12 @@ def main(argv=None):
                 index = selector.indexer.generate()
                 affected_plan = selector.plan(args.affected, args.changed, index=index)
                 if args.only is not None:
-                    unknown = sorted(set(args.only) - set(index))
-                    if unknown:
-                        parser.error('--only names checks that are not in the index: ' + ', '.join(unknown))
+                    # tools/land.py selects through each recorded tree's inputs too, so it can name a check that this tree
+                    # removed. A removed check has nothing to run here; the checks that replace it are in the index and selected.
+                    removed = sorted(set(args.only) - set(index))
+                    if removed:
+                        print('--only: not in this tree, nothing to run: ' + ', '.join(removed), flush=True)
+                        args.only = [name for name in args.only if name in index]
                     # Each named check is selected as if its own file had changed (it is always one of its own inputs), and only
                     # the named checks are kept.
                     own = selector.plan(changed=['checks/' + name for name in args.only], index=index) if args.only else {'checks': []}
@@ -800,11 +803,8 @@ def main(argv=None):
             elif results.get('central-configure') != 'PASS':
                 skip('bundle-' + name + '-build', 'central-configure did not pass')
             else:
-                # A bundle is a list of build-opp.py arguments, or {"builder": script, "args": [...]} for another builder
-                # that takes --platform-build and --evidence and writes build/probe.elf (apps/storage-read-returning/build.py).
-                builder, builder_args = ((bundle_args['builder'], bundle_args.get('args', [])) if isinstance(bundle_args, dict)
-                                         else ('apps/board-bundles-power/build-opp.py', bundle_args))
-                run('bundle-' + name + '-build', [python, builder, *builder_args,
+                # A bundle is a list of build-opp.py arguments; it writes build/probe.elf.
+                run('bundle-' + name + '-build', [python, 'apps/board-bundles-power/build-opp.py', *bundle_args,
                                                    '--platform-build', build_dir, '--evidence', output_dir])
         for name, recipe in fixtures.items():
             # Idempotent: a fixture that is current is left alone, one that a cache cleanup deleted is rebuilt.

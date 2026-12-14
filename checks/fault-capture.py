@@ -28,7 +28,7 @@ from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
 from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
 from harness import machine as harness_machine
-from harness import load_segments, map_segments
+from harness import load_segments, map_segments, symbol_table
 from unicorn.arm64_const import (UC_ARM64_REG_X0, UC_ARM64_REG_X29, UC_ARM64_REG_LR, UC_ARM64_REG_SP,
                                  UC_ARM64_REG_PC)
 
@@ -59,11 +59,11 @@ class Image:
         with open(path, 'rb') as f:
             elf = ELFFile(f)
             self.segments = load_segments(elf)
-            self.symbols, self.sizes = {}, {}
-            for s in elf.get_section_by_name('.symtab').iter_symbols():
-                if s.name and s['st_info']['bind'] == 'STB_GLOBAL':
-                    self.symbols[s.name] = s['st_value']
-                    self.sizes[s.name] = s['st_size']
+        self.symbols, self.sizes = {}, {}
+        for name, value, size, bind, _ in symbol_table(path):
+            if name and bind == 'STB_GLOBAL':
+                self.symbols[name] = value
+                self.sizes[name] = size
         assert 'a733_speculation_mitigations' not in self.symbols
         assert 'a733_cached_el1_bhb_vectors' not in self.symbols
         self.path = Path(path)

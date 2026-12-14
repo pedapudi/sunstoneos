@@ -39,7 +39,7 @@ the shared pool, 123 after it) and the backing is 14 MiB. Placement is a ledger
 result below 4 GiB; OS images reserve no fixed linked USB arena.
 CPU-only HID parser state uses cached ledger memory sized by the admitted address count.
 `checks/a733-xhci-dma.py --devices 127` checks controller geometry;
-`checks/usb-ledger-memory.py` and `checks/usb-ledger-alias.py` check the OS
+`checks/usb-ledger-memory.py`, `checks/usb-ledger-alias.py` and `checks/usb-memory-alias.py` check the OS
 allocation, mapping and refusal paths. Every page retains its admitted address
 for the lease's lifetime. The parent stays
 DEVICE-owned during operation and is never returned to the allocator.

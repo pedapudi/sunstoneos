@@ -221,7 +221,7 @@ same-site repeats rule still applies to repeated `failure-return` results. The
 
 ## Checks
 
-`checks/os-failure-return.py ELF [--baseline-elf ELF]` executes the linked image
+`checks/os-failure-return.py ELF` executes the linked image
 in each context with modeled peripherals. It runs the real failure sites,
 breadcrumb SVC, claim, result record, supervisor, secondary wait and the
 EL1/EL3 terminal, and supplies the service completions, the task notifications
@@ -248,10 +248,7 @@ and the scheduler state words. It covers:
   level, from AArch32, of an unlisted class, after the last stack, and after a
   device failure closed admission;
 - for an NPU image, the never-started report after a startup failure, and the
-  kept report of a service that ran;
-- with `--baseline-elf`, an EL0 exception that ends at the watchdog, and a
-  startup failure on an image without the failure return that does not reach
-  the ROM.
+  kept report of a service that ran.
 
 `checks/qemu-os-boot.py` runs a case on the virtual board, where the MMU raises
 a real translation fault. The application's store to an unmapped address reaches

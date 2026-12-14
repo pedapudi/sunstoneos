@@ -28,19 +28,20 @@ TYPES = {'pvr_gpu_service', 'pvr_gpu_service_config', 'pvr_gpu_service_client',
 @lru_cache(maxsize=None)
 def load(image_path):
     image = Image(image_path, TYPES)
-    enums = {}
+    enums = dict(image.enums)
     performance = {}
+    # The service's performance member has an anonymous structure type: it is read from the unit that defines the service.
     with image_path.open('rb') as stream:
         for cu in ELFFile(stream).get_dwarf_info().iter_CUs():
+            if not cu.get_top_DIE().attributes['DW_AT_name'].value.decode().endswith('/drivers/gpu/pvr_gpu_service.c'):
+                continue
             for die in cu.iter_DIEs():
-                if die.tag == 'DW_TAG_enumerator':
-                    enums[die.attributes['DW_AT_name'].value.decode()] = die.attributes['DW_AT_const_value'].value
                 if die.tag == 'DW_TAG_structure_type' and die.attributes.get('DW_AT_name') and die.attributes['DW_AT_name'].value == b'pvr_gpu_service':
                     for member in die.iter_children():
                         if member.tag == 'DW_TAG_member' and member.attributes.get('DW_AT_name') and member.attributes['DW_AT_name'].value == b'performance':
                             typ = member.get_DIE_from_attribute('DW_AT_type')
                             performance = {m.attributes['DW_AT_name'].value.decode(): m.attributes['DW_AT_data_member_location'].value for m in typ.iter_children() if m.tag == 'DW_TAG_member'}
-
+    assert performance, 'no performance member in struct pvr_gpu_service'
     return image, enums, performance
 
 

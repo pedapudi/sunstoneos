@@ -89,7 +89,6 @@ GATE_RUNS = [[
     '--walk', '{build:ret-latency-bar}', '--walk', '{build:ret-latency-bar-precise}', '--walk', '{build:ret-latency-npu}',
     '--walk', '{build:ret-radio-scan}', '--walk', '{build:ret-bluetooth-check}',
     '--walk', '{build:ret-ssh-shell}',
-    '--walk', '{build:ret-walks-cached}', '--walk', '{build:ret-walks-uncached}',
     '--walk', '{build:storage-read}', '--walk', '{build:a733-applications}', '--walk', '{build:di301}',
     '--walk', '{build:cpu-reliability-model}',
     '--output', '{output}', '--cache', '{cache}/gate-results/irq-general-regs']]

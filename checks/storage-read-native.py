@@ -20,6 +20,13 @@ SD0_LAYOUTS=('a733_clock_leases','a733_mmc_platform','a733_mmc_platform_native',
  'a733_rail_binding','a733_rail_leases','board_application','board_provider','storage_read_application',
  'storage_read_consumer','storage_read_session','storage_read_slot','sunxi_mmc')
 def sd0_image(path):return harness.Image(path,SD0_LAYOUTS)
+class CodeHooks(dict):
+ """Hooked addresses and their names. Each new address gets its own Unicorn code hook (harness.hook_addresses): a code hook
+ without a range calls into Python before every emulated instruction, and the machine acts only at these addresses."""
+ def __init__(self,cpu,callback):super().__init__();self.cpu=cpu;self.callback=callback
+ def __setitem__(self,address,name):
+  if address not in self:harness.hook_addresses(self.cpu,[address],self.callback)
+  super().__setitem__(address,name)
 def module(name,path):
  s=importlib.util.spec_from_file_location(name,path);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);return m
 class Machine:
@@ -50,12 +57,13 @@ class Machine:
   self.regs.update({0x020020a0:0xfe000000|(99<<8)|(1<<20),0x02003908:((1<<11)|(1<<2)|(1<<1))*0x10001,0x02003988:((1<<11)|(1<<2)|(1<<1))<<16,0x02000070:1})
   csd=(1<<126)|(9<<80)|((5|(1<<10))<<84)|(0x7fff<<48)|(0x32<<96);self.csd=[(csd>>(96-32*i))&0xffffffff for i in range(4)];self.cid=[0x12345678+i for i in range(4)]
   names=['board_live','a733_smp_counter','a733_counter_clock_now','aarch64_device_translate','xTaskGetCurrentTaskHandle','xTaskGetSchedulerState','xQueueGetMutexHolder','xQueueSemaphoreTake','xQueueGenericSend','vTaskDelay','a733_platform_lock_enter','a733_platform_lock_leave','a733_platform_lock_retain','a733_rail_acquire','a733_rail_poll','a733_rail_status','a733_rail_retain','a733_pmic_identity','a733_pmic_live','a733_pmic_submit','a733_pmic_result','a733_pmic_reap','a733_pins_acquire_banked','a733_pins_held_banked','a733_pins_read_inputs_banked','a733_native_usb_step','a733_native_usb_health','tusb_rhport_init','tud_task_ext','tud_vendor_n_available','tud_vendor_n_read','tud_vendor_n_write','tud_vendor_n_write_flush','a733_cpu_coherence_publish']
-  self.hooks={image.address(n):n for n in names}
+  self.hooks=CodeHooks(self.cpu,self.code)
+  for n in names:self.hooks[image.address(n)]=n
   # The TX FIFO's free space, so that the shared USB0 service, which repeats
   # passes while they make progress (apps/board/usb0_service.h, since
   # 3387ddc0), sees a full FIFO until tud_vendor_tx_cb drains it.
   if 'tud_vendor_n_write_available' in image.symbols:self.hooks[image.address('tud_vendor_n_write_available')]='tud_vendor_n_write_available'
-  self.cpu.hook_add(UC_HOOK_CODE,self.code);self.cpu.hook_add(UC_HOOK_MEM_READ,self.read_mmio,begin=0x02000000,end=0x07ffffff);self.cpu.hook_add(UC_HOOK_MEM_WRITE,self.write_mmio,begin=0x02000000,end=0x07ffffff)
+  harness.hook_addresses(self.cpu,[0x50fff000],self.code);self.cpu.hook_add(UC_HOOK_MEM_READ,self.read_mmio,begin=0x02000000,end=0x07ffffff);self.cpu.hook_add(UC_HOOK_MEM_WRITE,self.write_mmio,begin=0x02000000,end=0x07ffffff)
   assert self.call('a733_clock_leases_init',clock,image.address('a733_counter_clock_now'),self.shared+self.usb['counter'],image.address('board_clock_holders'),1)==1
  def write(self,a,v,n=4):self.cpu.mem_write(a,int(v).to_bytes(n,'little'))
  def read(self,a,n=4):return int.from_bytes(self.cpu.mem_read(a,n),'little')
