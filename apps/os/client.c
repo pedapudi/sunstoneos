@@ -617,13 +617,15 @@ stopped:
      * 30:28; aux is the root port's last PORTSC bits 13:0 with PRC (bit 21) in bit 14. For the controller's reset (source
      * 6) the value adds the PHY and core setup in bits 27:11: RST_CTRL.PHY_RST found (11) and after (12), PHY_CTRL.SIDDQ
      * found (13) and after (14), GUSB2PHYCFG.SUSPHY (15) and PHYSOFTRST (16), GCTL.CORESOFTRESET (17) and PRTCAPDIR
-     * (19:18); aux is PHY_CTRL as found, bits 14:0. */
+     * (19:18), the RTC DCXO_SERDES0 and SERDES1 gates as found (21:20), PHY_CTRL as found bits 20:15 (27:22); aux is
+     * PHY_CTRL as found, bits 14:0. */
     else if(board.host.core.guard_fault){
         const struct a733_usb2_platform *pp=&board.host.platform;const uint32_t source=board.host.core.deadline_source;
         const int reset=(source&7u)==6u;
         const uint32_t setup=reset?(pp->phy_rst_found&1u)<<11|(pp->phy_rst_after&1u)<<12|((pp->phy_ctl_found>>3)&1u)<<13|
             ((pp->phy_ctl_after>>3)&1u)<<14|((pp->gusb2phycfg_after>>6)&1u)<<15|((pp->gusb2phycfg_after>>31)&1u)<<16|
-            ((pp->gctl_after>>11)&1u)<<17|((pp->gctl_after>>12)&3u)<<18:0;
+            ((pp->gctl_after>>11)&1u)<<17|((pp->gctl_after>>12)&3u)<<18|((pp->rtc_serdes_found>>4)&3u)<<20|
+            ((pp->phy_ctl_found>>15)&63u)<<22:0;
         usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|(reset?pp->phy_ctl_found&0x7fffu:((board.host.core.last_portsc&0x3fffu)|
             ((board.host.core.last_portsc>>21)&1u)<<14))<<16,
             (source&0x7ffu)|setup|(uint32_t)(board.host.core.guard_fault&7u)<<28,SUNSTONE_CRUMB_HERE());}

@@ -305,12 +305,13 @@ enum a733_usb2_result a733_usb2_platform_poll(struct a733_usb2_platform *p)
             update(p,CCU+0x1350,0x8100001f,0x81000000)&&update(p,CCU+0x1354,0x8700001f,0x80000000)&&
             update(p,CCU+0x1364,0x8700001f,p->config.superspeed?0:0x81000003)&&update(p,0x06c00008,0x330010,p->config.superspeed?0x30010:0x130010)&&
             update(p,CCU+0x135c,B(16),B(16));break;
-        /* Power the PHY, then take it out of its own reset: SIDDQ (PHY_CTRL bit 3) cleared, then PHY_RST (RST_CTRL,
-         * PHY+0x28 bit 0) set, the vendor PHY driver's order (sunxi-awphy-plat.c sunxi_phy_set). Without PHY_RST the
-         * PHY's clock to the core need not run, and the xHCI reset never completed (entries 1797232170154560786-8f299a5a
-         * and 1797232903259859083-aec1e004). The found and resulting words are kept for the host's failure report. */
+        /* The PHY as found and after setup, and the RTC domain's DCXO_SERDES gates (0x0709016c bits 5:4), which a warm
+         * watchdog reset keeps, for the host's failure report: since the owner's power cycle the xHCI reset never
+         * completes (entries 1797232170154560786-8f299a5a, 1797232903259859083-aec1e004), while the same code connected
+         * before it. PHY+0x28 is only read: a write of its bit 0 did not hold (entry 1797233198583571387-afc37006). */
         case PHY_SETUP:ok=ck(p,PHY+0x10,0x107183,0x2000)&&rd(p,PHY+0x10,&p->phy_ctl_found)&&rd(p,PHY+0x28,&p->phy_rst_found)&&
-            update(p,PHY+0x18,UINT32_MAX,0x143338d6)&&update(p,PHY+0x10,0x428,0x420)&&update(p,PHY+0x28,B(0),B(0))&&
+            rd(p,0x0709016c,&p->rtc_serdes_found)&&
+            update(p,PHY+0x18,UINT32_MAX,0x143338d6)&&update(p,PHY+0x10,0x428,0x420)&&
             rd(p,PHY+0x10,&p->phy_ctl_after)&&rd(p,PHY+0x28,&p->phy_rst_after);break;
         case SS_SETUP:
             if(p->config.superspeed){int r=a733_usb3_phy_poll(p);if(r<0)ok=0;else if(!r)return finish(p,A733_USB2_PENDING);}
@@ -370,7 +371,7 @@ int a733_usb2_platform_stop(struct a733_usb2_platform *p,uint64_t deadline)
         if(p->ss_published&2)ok=update(p,DWC+0xd024,B(30),p->ss_dwc_before&B(30));
         break;
     case PHY2:
-        if(p->phase>PHY_SETUP)ok=update(p,PHY+0x28,B(0),0)&&update(p,PHY+0x10,0x428,8);
+        if(p->phase>PHY_SETUP)ok=update(p,PHY+0x10,0x428,8);
         break;
     case ROUTE:ok=update(p,0x06c00008,0x330010,0);break;
     case CLOCK_OFF:
@@ -396,7 +397,7 @@ uint32_t a733_usb2_platform_mask(uintptr_t a)
     switch(a){case CCU+0x13c0:return SERDES_CFG_MASK;case CCU+0x13c4:return SERDES_RESET;
     case CCU+0x1348:return 0x87000000;case CCU+0x1350:return 0x8100001f;
     case CCU+0x1354:case CCU+0x1364:return 0x8700001f;case CCU+0x135c:return B(16);
-    case 0x06c00008:return 0x330010;case PHY+0x10:return 0x428;case PHY+0x18:return UINT32_MAX;case PHY+0x28:return B(0);
+    case 0x06c00008:return 0x330010;case PHY+0x10:return 0x428;case PHY+0x18:return UINT32_MAX;
     case DWC+0xc200:return 0x80003d58;case DWC+0xc2c0:return B(31)|B(17);
     case DWC+0xc110:return 0xfff8383b;case DWC+0xc12c:return 0xffc00000;case DWC+0xc630:return 0xff3fff00;
     default:return 0;}
@@ -406,7 +407,7 @@ int a733_usb2_platform_address(uintptr_t a,unsigned writing)
     if(a&3)return 0;if(a733_usb2_platform_mask(a))return 1;if(writing)return 0;
     switch(a){case CCU:case CCU+0xa0:case CCU+0xa8:case CCU+0xac:case CCU+0x500:case CCU+0x580:
     case CCU+0x588:case CCU+0x1908:case CCU+0x1988:case CCU+0x13c0:case CCU+0x13c4:
-    case CCU+0x5c0:case CCU+0x5e0:case CCU+0x1b28:case 0x07090160:case 0x070101ac:
+    case CCU+0x5c0:case CCU+0x5e0:case CCU+0x1b28:case 0x07090160:case 0x0709016c:case 0x070101ac:case PHY+0x28:
     case 0x07067000:case 0x07067008:case 0x07068000:case 0x07068008:
     case 0x03400000:case 0x03400114:case 0x03400214:case 0x03400314:
     case DWC+0xc120:case DWC+0xc1a0:case DWC+0xc140:case DWC+0xc144:case DWC+0xc14c:return 1;
