@@ -10,7 +10,7 @@
  *
  * sunstone_crumb(stage, value) records a stage from EL0 or EL1, in a task or
  * an interrupt handler: it issues SVC #0x5c0d, which the returning image's EL1
- * vector stores without using RAM (apps/os/vectors.patch). EL3 code
+ * vector stores without using RAM (apps/os/continue.S). EL3 code
  * uses sunstone_crumb_el3(). Every store is one 32-bit word, so a crumb from
  * another core can replace LAST but cannot tear it. Images without
  * SUNSTONE_CRUMBS compile all calls to nothing.

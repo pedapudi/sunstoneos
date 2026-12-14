@@ -976,7 +976,7 @@ The QEMU board of `checks/qemu-os-boot.py` ran the same OS and application
 sources (resident lifetime, stop on finish) with that input record twice. The
 RTC words follow from the printed failures: LAST from the EL3 stop, and FAULT
 by running the `.Lfail_record` block of the stage 3 image's
-`apps/os/vectors.patch` in Unicorn on the failure sequence.
+`apps/os/continue.S` in Unicorn on the failure sequence.
 
 | Run | Application | Failures | LAST | FAULT |
 |---|---|---|---|---|

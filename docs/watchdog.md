@@ -37,7 +37,7 @@ in this order:
 
 The upper key is `0x16aa0000`. The transport reads back the lower words and
 requires mode/configuration/output to be `0xb1`, `1`, `2` before execution.
-The image's [EL3 admission](../apps/os/boot.patch) checks the same
+The image's [EL3 admission](../apps/os/boot.c) checks the same
 values and requires both ROM redirect flags inactive. It does not install a
 CPU redirect for watchdog recovery.
 
@@ -58,7 +58,7 @@ A failure, a passed service window or a stalled supervisor ends these restarts.
 WDT0 then resets the board within the remaining interval.
 
 Under the returning lifetime (EL3 lifetime word 3), the
-[EL3 stop patch](../apps/os/boot.patch) records `EL3_STOP`
+[EL3 stop](../apps/os/boot.c) records `EL3_STOP`
 and the stop status/detail. If the mode still equals `0xb1`, it writes
 `0x16aa0001` to mode and `0x14af` to restart. Mode `0x01` selects 0.5 seconds.
 EL3 then parks with interrupts masked. Other watchdog modes are left unchanged;
@@ -94,7 +94,7 @@ and value in the RTC failure words. Later failures preserve that record.
 [ss_fail()](../apps/os/application.c) records its detail and return address
 through that group before ending the run.
 
-Under the same lifetime, the [vector patch](../apps/os/vectors.patch) also records an EL1/EL3
+Under the same lifetime, the [EL1 vectors](../apps/os/continue.S) also records an EL1/EL3
 fault or deliberate nonzero exit when no failure is present. A successful SMC
 records no fault. For software failures, bit 31 of the site word identifies a
 return address; the decoder symbolizes the preceding call instruction.

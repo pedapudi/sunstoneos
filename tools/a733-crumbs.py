@@ -616,7 +616,7 @@ def decode(words, epoch, elf=None):
                            'x0': fault & 255, 'esr' if level == 3 or fault & 255 == 4 else 'detail': hex(words['esr']),
                            'elr': hex(words['elr']), 'far': hex(words['far'])}
     if fault >> 24 != defines['FAULT_MAGIC'] and words['elr'] == OS_STOP_RECORD_MAGIC:
-        # The OS's stop record beside its EL3 stop, where no failure or result holds the words (apps/os/boot.patch).
+        # The OS's stop record beside its EL3 stop, where no failure or result holds the words (apps/os/boot.c).
         result['stop_record'] = {'faulted_owners': hex(words['esr']), 'radio_state': hex(words['far'])}
     if fault >> 24 != defines['FAULT_MAGIC'] and words['elr'] == defines['RESULT_MAGIC']:
         # A finished application's result beside the stop reason (sunstone_crumb_result).

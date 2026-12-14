@@ -141,7 +141,7 @@ void a733_storage_maintenance_stop(unsigned status)
     __asm__ volatile("mrs %0, CurrentEL":"=r"(el));
     const unsigned level=(unsigned)((el>>2)&3);
     /* A stop's reset ending (os_stop_supervise) is an intentional stop. Its EL3 stop record survives reset; a synthetic
-     * failure would obscure it. At EL3 the stop itself writes the record (apps/os/boot.patch). */
+     * failure would obscure it. At EL3 the stop itself writes the record (apps/os/boot.c). */
     const int completion=level==1&&status==OS_STOP_STATUS&&os_stop_requested();
     if(!completion&&level!=3)a733_storage_maintenance_note(status,level,__builtin_return_address(0));
     fail_close();a733_typec_revoke(&board.typec.provider);

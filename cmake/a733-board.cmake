@@ -1,6 +1,7 @@
-# The board composition the OS image builds on (cmake/sunstone-os-core.cmake takes its sources): the cached boot and
-# the shared providers (USB, Type-C, radio, crypto engine), without storage authority or maintenance workers. It has
-# no main of its own; the target is never linked by itself.
+# The board composition that the remaining standalone board applications build on (cmake/a733-board-application.cmake):
+# the cached boot and the shared providers (USB, Type-C, radio, crypto engine), without storage authority or
+# maintenance workers. It has no main of its own; the target is never linked by itself. The OS image composes its own
+# (cmake/sunstone-os-core.cmake).
 if(NOT TARGET sunstone-a733-storage-maintenance)
   include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-storage-maintenance.cmake")
 endif()
@@ -11,16 +12,9 @@ if(NOT SUNSTONE_RSN_DIR OR NOT SUNSTONE_NETWORK_C_HEADERS)
 endif()
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 include("${SUNSTONE_SOURCE_ROOT}/cmake/radio-security.cmake")
-option(SUNSTONE_BOARD_SUPERVISED "The supervised boot (platform/a733-smp-supervised), which the OS image requires" OFF)
+option(SUNSTONE_BOARD_SUPERVISED "The supervised boot (platform/a733-smp-supervised)" OFF)
 option(SUNSTONE_BOARD_USB2_IRQ "CPU0 interrupt completion for the supervised board USB2 owner" OFF)
-# The OS image builds on this board composition and always links the USB host's input, serial and camera class
-# services, which wait on the host's interrupt (apps/os/client.c); the board application keeps both as options. The
-# classes call the OS's USB service (apps/os/usb-service.c), so they are compiled into the OS's own host objects
-# (a733-os-usb2-host, below), not into a733-board-usb2-host, which the board applications of the same build link.
 set(board_usb2_irq ${SUNSTONE_BOARD_USB2_IRQ})
-if(SUNSTONE_A733_OS)
-  set(board_usb2_irq ON)
-endif()
 set(board_root "${SUNSTONE_SOURCE_ROOT}")
 set(board_build "${CMAKE_CURRENT_BINARY_DIR}/board-application")
 file(MAKE_DIRECTORY "${board_build}")
@@ -105,27 +99,6 @@ set(board_host_sources "${board_root}/drivers/usb/a733_xhci_tinyusb.c"
   "${board_host_tiny}/common/tusb_fifo.c")
 add_library(a733-board-usb2-host OBJECT ${board_host_sources})
 set(board_host_targets a733-board-usb2-host)
-set(board_os_host_inputs)
-if(SUNSTONE_A733_OS)
-  # The OS's host: the same stack with the generic class configuration and the class services.
-  set(board_cdc_source "${board_build}/cdc-native.c")
-  execute_process(COMMAND "${Python3_EXECUTABLE}" "${board_root}/drivers/usb/host/serial-source.py"
-    --source "${TINYUSB_DIR}/src/class/cdc/cdc_host.c" --output "${board_cdc_source}"
-    COMMAND_ERROR_IS_FATAL ANY)
-  set(board_class_sources "${board_root}/drivers/usb/host/hid.c" "${board_root}/drivers/usb/host/serial.c"
-    "${board_root}/drivers/usb/host/uvc.c" "${board_root}/drivers/usb/host/uvc-camera.c"
-    "${board_root}/drivers/usb/host/serial-native.c")
-  add_library(a733-os-usb2-host OBJECT ${board_host_sources} "${board_cdc_source}" ${board_class_sources})
-  target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_USB_HOST_GENERIC=1 SUNSTONE_USB_APP_ALIAS=1)
-  set_source_files_properties("${board_cdc_source}" TARGET_DIRECTORY a733-os-usb2-host
-    PROPERTIES COMPILE_OPTIONS "-Wno-unused-function;-iquote${TINYUSB_DIR}/src/class/cdc")
-  list(APPEND board_host_targets a733-os-usb2-host)
-  set(board_os_host_inputs ${board_class_sources} "${board_root}/drivers/usb/host/serial-source.py"
-    "${board_root}/drivers/usb/host/serial-control.inc" "${TINYUSB_DIR}/src/class/cdc/cdc_host.c")
-  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    "${board_root}/drivers/usb/host/serial-source.py"
-    "${board_root}/drivers/usb/host/serial-control.inc")
-endif()
 get_target_property(board_options sunstone-a733-storage-maintenance COMPILE_OPTIONS)
 foreach(host IN LISTS board_host_targets)
   target_include_directories(${host} BEFORE PRIVATE "${board_host_tiny}")
