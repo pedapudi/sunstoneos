@@ -8,7 +8,6 @@
 #define WDT UINT64_C(0x02050000)
 #define KEY 0x16aa0000u
 static struct sunstone_probe_session admitted __attribute__((section(".monitor_state")));
-uint64_t sunstone_probe_deadline __attribute__((section(".monitor_state")));
 static uint64_t started __attribute__((section(".monitor_state")));
 extern void clean_data_cache(void);
 extern _Noreturn void sunstone_probe_smc(unsigned status);
@@ -54,6 +53,11 @@ static void entry_word(uintptr_t address,uint32_t mask,uint32_t expected,unsigne
         sunstone_probe_fault(0x20+secondary_fault.check,secondary_fault.observed,
             (uintptr_t)SUNSTONE_CRUMB_HERE(),secondary_fault.address);
 }
+/* The acquisition's bound has a hardware reason, not a run length: a PCK-600 PPU acknowledges a dynamic-disable and
+ * completes OFF once the core's in-flight transition drains (DEN0051E 3.4.3), microseconds for a core that is already
+ * OFF or quiescing, and nothing here waits on software. 100 ms is far past that, so a wait that reaches it is a PPU
+ * that will not acknowledge; the fault (site 0x28) names the register, which a WDT0 reset would not. The sample limit
+ * covers a counter that does not advance, where no time bound could fire. */
 struct entry_window { uint64_t last,deadline; unsigned polls; };
 static void entry_bound(struct entry_window *w,uintptr_t address)
 {
@@ -68,7 +72,6 @@ __attribute__((weak)) uint64_t sunstone_probe_acquire_secondaries(void)
     uint32_t dynamic=0;
     struct entry_window w={.last=counter()};
     w.deadline=w.last+COUNTER_HZ/10;
-    if(w.deadline>sunstone_probe_deadline)w.deadline=sunstone_probe_deadline;
     /* Preflight every core before any write; never shut down an active owner.
      * Only acknowledged static/dynamic OFF and clear start requests qualify. */
     for(unsigned c=1;c<8;++c){
@@ -156,12 +159,15 @@ RECOVERY _Noreturn void sunstone_probe_fault(uint64_t site,uint64_t esr,uint64_t
     }
     for(;;)__asm__ volatile("wfe");
 }
+/* Progress renews WDT0, the probe's only bound: a probe that stops reporting progress is reset by it (the
+ * host-armed 16-second mode 0xb1), which is how a stalled EL3 probe, with no other path back, reaches FEL. The probe
+ * has no run length; the runner decides how long it waits. */
 RECOVERY void sunstone_probe_progress_el3(void)
 {
-    if(counter()>=sunstone_probe_deadline || (mmio_read(WDT+0x14)&0xffff)!=0xb1)sunstone_probe_timeout();
+    if((mmio_read(WDT+0x14)&0xffff)!=0xb1)sunstone_probe_watchdog_lost();
     mmio_write(WDT+0x0c,0x14af);sunstone_crumb_el3(SUNSTONE_CRUMB_PROBE_PROGRESS,0);
 }
-RECOVERY _Noreturn void sunstone_probe_timeout(void)
+RECOVERY _Noreturn void sunstone_probe_watchdog_lost(void)
 {sunstone_probe_fault(2,0,0,0);}
 void sunstone_probe_begin(void)
 {
@@ -170,9 +176,9 @@ void sunstone_probe_begin(void)
     const struct sunstone_probe_marker *m=&sunstone_probe_marker;
 
     admitted=*SESSION;
-    if(admitted.magic!=SUNSTONE_PROBE_SESSION_MAGIC || admitted.version!=1 || admitted.bytes!=128 ||
-       !admitted.epoch || !admitted.generation || !admitted.lease || !admitted.seconds ||
-       admitted.seconds>m->seconds || admitted.reserved[0] || admitted.reserved[1] || admitted.reserved[2] ||
+    if(admitted.magic!=SUNSTONE_PROBE_SESSION_MAGIC || admitted.version!=2 || admitted.bytes!=128 ||
+       !admitted.epoch || !admitted.generation || !admitted.lease ||
+       admitted.reserved[0] || admitted.reserved[1] || admitted.reserved[2] || admitted.reserved[3] ||
        admitted.input_bytes!=m->input_bytes ||
        hash((void *)(uintptr_t)m->input_address,m->input_bytes)!=admitted.input_hash ||
        (mmio_read(WDT+0x14)&0xffff)!=m->watchdog_mode ||
@@ -185,7 +191,7 @@ void sunstone_probe_begin(void)
     if(el!=12)sunstone_probe_fault(0x10,el,(uintptr_t)SUNSTONE_CRUMB_HERE(),0);
     if(mpidr&0xffffff)sunstone_probe_fault(0x11,mpidr,(uintptr_t)SUNSTONE_CRUMB_HERE(),0);
     if(ctl&0x1005)sunstone_probe_fault(0x12,ctl,(uintptr_t)SUNSTONE_CRUMB_HERE(),0);
-    started=counter();sunstone_probe_deadline=started+admitted.seconds*COUNTER_HZ;
+    started=counter();
     if(sunstone_probe_acquire_secondaries()!=SUNSTONE_PROBE_READY)sunstone_probe_fault(0x16,0,0,0);
     if(!secondaries_off())sunstone_probe_fault(0x20+secondary_fault.check,
         secondary_fault.observed,(uintptr_t)SUNSTONE_CRUMB_HERE(),secondary_fault.address);
@@ -217,7 +223,7 @@ RECOVERY _Noreturn void sunstone_probe_return(unsigned status)
     uint64_t el,ctl,el1;
     __asm__ volatile("msr daifset,#15\n mrs %0,CurrentEL\n mrs %1,sctlr_el3\n mrs %2,sctlr_el1":"=r"(el),"=r"(ctl),"=r"(el1)::"memory");
     if(el!=12 || (ctl&0x1005) || (el1&0x1005) || status==0xffffffffu ||
-       counter()>=sunstone_probe_deadline || MAILBOX[2]!=SUNSTONE_PROBE_READY || MAILBOX[1]!=status ||
+       MAILBOX[2]!=SUNSTONE_PROBE_READY || MAILBOX[1]!=status ||
        MAILBOX[0]>sunstone_probe_marker.payload_bytes || !secondaries_off())sunstone_probe_fault(4,0,0,0);
     if(sunstone_probe_restore_interrupts()!=SUNSTONE_PROBE_READY)sunstone_probe_fault(6,0,0,0);
     sunstone_crumb_el3(SUNSTONE_CRUMB_PROBE_CLEAN,0);
@@ -232,7 +238,6 @@ RECOVERY _Noreturn void sunstone_probe_return(unsigned status)
      * tail must contain no cache instruction after the optional release. */
     __asm__ volatile("ic iallu\n dsb sy\n isb":::"memory");
     if(sunstone_probe_release_secondaries()!=SUNSTONE_PROBE_READY)sunstone_probe_fault(0x17,0,0,0);
-    if(counter()>=sunstone_probe_deadline)sunstone_probe_timeout();
     mmio_write(WDT+0x14,KEY);
     uint32_t mode=mmio_read(WDT+0x14);
     if(mode&1)sunstone_probe_fault(5,0,0,0);

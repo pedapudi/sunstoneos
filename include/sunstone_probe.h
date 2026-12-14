@@ -16,30 +16,32 @@
  * refuses the image if it links any card write symbol or lacks sunxi_mmc_read_only_build. */
 #define SUNSTONE_PROBE_STORAGE_READ_ONLY 4u
 #define SUNSTONE_PROBE_WDT_MODE 0xb1u
+/* Version 2: neither record carries a run length. A probe runs until it completes, or until it stops renewing WDT0
+ * and the watchdog resets the board; how long the runner waits for it is the runner's limit (--run-seconds). */
 struct sunstone_probe_marker {
-    uint64_t magic,version,bytes,watchdog_mode,seconds;
+    uint64_t magic,version,bytes,watchdog_mode;
     uint64_t session_address,session_bytes,result_address,result_bytes;
     uint64_t payload_address,payload_bytes,input_address,input_bytes,flags;
 };
 struct sunstone_probe_session {
-    uint64_t magic,version,bytes,epoch,generation,lease,seconds,input_bytes,input_hash;
-    uint64_t image[4],reserved[3];
+    uint64_t magic,version,bytes,epoch,generation,lease,input_bytes,input_hash;
+    uint64_t image[4],reserved[4];
 };
 struct sunstone_probe_result {
     uint64_t magic,version,bytes,epoch,generation,lease,status,payload_bytes,payload_hash;
     uint64_t cleanup,retired,start_ticks,end_ticks,failure_site,watchdog_mode,complete;
 };
-_Static_assert(sizeof(struct sunstone_probe_marker)==112,"probe marker ABI");
+_Static_assert(sizeof(struct sunstone_probe_marker)==104,"probe marker ABI");
 _Static_assert(sizeof(struct sunstone_probe_session)==128,"probe session ABI");
 _Static_assert(sizeof(struct sunstone_probe_result)==128,"probe result ABI");
-#define SUNSTONE_PROBE_IMAGE_FLAGS(payload,capacity,input,length,seconds_,flags_) \
+#define SUNSTONE_PROBE_IMAGE_FLAGS(payload,capacity,input,length,flags_) \
     __attribute__((used,retain,section(".probe_marker"))) \
     const struct sunstone_probe_marker sunstone_probe_marker = { \
-        SUNSTONE_PROBE_MAGIC,1,112,SUNSTONE_PROBE_WDT_MODE,seconds_, \
+        SUNSTONE_PROBE_MAGIC,2,104,SUNSTONE_PROBE_WDT_MODE, \
         SUNSTONE_PROBE_SESSION_ADDRESS,128,SUNSTONE_PROBE_RESULT_ADDRESS,128, \
         payload,capacity,input,length,flags_ }
-#define SUNSTONE_PROBE_IMAGE(payload,capacity,input,length,seconds_) \
-    SUNSTONE_PROBE_IMAGE_FLAGS(payload,capacity,input,length,seconds_,SUNSTONE_PROBE_RETURNABLE)
+#define SUNSTONE_PROBE_IMAGE(payload,capacity,input,length) \
+    SUNSTONE_PROBE_IMAGE_FLAGS(payload,capacity,input,length,SUNSTONE_PROBE_RETURNABLE)
 extern const struct sunstone_probe_marker sunstone_probe_marker;
 /* Strong image-owned implementation. Retire DMA/IRQs/workers and restore
  * resources before returning READY. A failure must return another value. */
@@ -62,7 +64,8 @@ _Noreturn void sunstone_probe_complete(unsigned status,size_t bytes); /* EL1 or 
 size_t sunstone_probe_payload_used(void);
 _Noreturn void sunstone_probe_fault(uint64_t site,uint64_t esr,uint64_t elr,uint64_t far); /* EL3 */
 _Noreturn void sunstone_probe_return(unsigned status); /* EL3, after owned IRQ restoration */
-_Noreturn void sunstone_probe_timeout(void);
+/* Site 2: WDT0 no longer holds the host-armed mode, so renewing it would not bound a stall. */
+_Noreturn void sunstone_probe_watchdog_lost(void);
 _Noreturn void sunstone_probe_fail(uint64_t site,uint64_t detail);
 void sunstone_probe_progress_el3(void);
 static inline void sunstone_probe_progress(void)
@@ -72,5 +75,4 @@ static inline void sunstone_probe_progress(void)
     register uint64_t op __asm__("x0")=0x734;
     __asm__ volatile("smc #0":"+r"(op)::"memory");
 }
-extern uint64_t sunstone_probe_deadline;
 #endif

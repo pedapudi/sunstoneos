@@ -3336,8 +3336,9 @@ def input_argument(text):
 
 
 def run_limit(plan):
-    """How long the runner lets a launched run take before it reclaims or waits out the board: the OS plan's own limit
-    (--run-seconds), or the compiled length that a probe image's watchdog marker names."""
+    """How long the runner lets a launched run take before it reclaims or waits out the board: the runner's limit
+    (--run-seconds) for an OS image or a native probe, neither of which has a length of its own; a raw probe's or the
+    card recovery gate's watchdog marker still names one."""
     return plan['run_seconds'] if 'run_seconds' in plan else plan['watchdog']['seconds']
 
 

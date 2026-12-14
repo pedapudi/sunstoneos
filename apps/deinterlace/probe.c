@@ -42,8 +42,7 @@
 __attribute__((section(".monitor_state"), aligned(64))) uint8_t sunstone_probe_input[FRAME];
 _Alignas(64) struct di_probe_report sunstone_probe_payload;
 SUNSTONE_PROBE_IMAGE((uintptr_t)&sunstone_probe_payload, sizeof(sunstone_probe_payload),
-                     (uintptr_t)&sunstone_probe_input, sizeof(sunstone_probe_input),
-                     20);
+                     (uintptr_t)&sunstone_probe_input, sizeof(sunstone_probe_input));
 
 static struct a733_deinterlace_plan plan;
 static struct a733_iommu_owner iommu;
@@ -134,7 +133,7 @@ static int iommu_now(void *unused, uint64_t *us)
     (void)unused;
     const uint64_t now = counter();
     *us = now / (COUNTER_HZ / 1000000u);
-    return now < sunstone_probe_deadline ? 1 : -1;
+    return 1;
 }
 
 static int iommu_read(void *unused, uint32_t offset, uint32_t *value)

@@ -8,7 +8,7 @@
 #define DMA UINT32_C(0x04601000)
 #define DMA_RESULT ((struct dma_authority_result *)(uintptr_t)0x42000100)
 #define IRQ_WORD (4u*(143u/32u))
-SUNSTONE_PROBE_IMAGE(0x42000100,sizeof(struct dma_authority_result),0,0,20);
+SUNSTONE_PROBE_IMAGE(0x42000100,sizeof(struct dma_authority_result),0,0);
 uint64_t dma_authority_saved_vbar;
 static uint32_t saved_gic[4];
 static unsigned collected;

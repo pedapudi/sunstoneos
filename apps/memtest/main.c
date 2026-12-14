@@ -9,7 +9,7 @@
 #include "boot.h"
 #include "memtest.h"
 #include "sunstone_probe.h"
-SUNSTONE_PROBE_IMAGE(MEMTEST_RECORD_ADDRESS,4096,0x41005000,128,20);
+SUNSTONE_PROBE_IMAGE(MEMTEST_RECORD_ADDRESS,4096,0x41005000,128);
 extern struct memtest_contract sunstone_probe_input __attribute__((alias("memtest_contract")));
 uint64_t sunstone_probe_quiesce(void)
 {

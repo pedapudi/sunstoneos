@@ -14,7 +14,9 @@ RESULT_MAGIC=0x3153455242505353
 COMPLETE=0x454e4f4442505353
 LAUNCH=0x42004000
 RECEIPT=0x42000080
-FIELDS=('magic','version','bytes','watchdog_mode','seconds','launch_address','launch_bytes',
+# Version 2 (include/sunstone_probe.h): neither the marker nor the launch record carries a run length; the runner's
+# --run-seconds is how long it waits for the probe.
+FIELDS=('magic','version','bytes','watchdog_mode','launch_address','launch_bytes',
         'result_address','result_bytes','payload_address','payload_bytes','input_address','input_bytes','flags')
 RETURNABLE=1
 STORAGE_READ_ONLY=4
@@ -54,18 +56,18 @@ def inspect(image, usb_pool=None):
         if symbol.name in ('__bss_start','__bss_end') and symbol['st_shndx']!='SHN_UNDEF':
             require(symbol.name not in symbols,'Ambiguous probe symbol.');symbols[symbol.name]=symbol
     marker=symbols.get('sunstone_probe_marker')
-    require(marker is not None and marker['st_size']==112 and type(marker['st_shndx']) is int,'Missing immutable native probe marker.')
+    require(marker is not None and marker['st_size']==104 and type(marker['st_shndx']) is int,'Missing immutable native probe marker.')
     section=elf.get_section(marker['st_shndx']);offset=marker['st_value']-section['sh_addr']
     require(section['sh_type']=='SHT_PROGBITS' and section['sh_flags']&2 and not section['sh_flags']&1 and
-            0<=offset<=section['sh_size']-112,'Probe marker must be immutable allocated data.')
-    require(any(p['p_type']=='PT_LOAD' and p['p_vaddr']<=marker['st_value'] and marker['st_value']+112<=p['p_vaddr']+p['p_filesz'] for p in elf.iter_segments()),'Probe marker has no file-backed load coverage.')
-    m=dict(zip(FIELDS,struct.unpack('<14Q',section.data()[offset:offset+112])))
-    require((m['magic'],m['version'],m['bytes'])==(MAGIC,1,112),'Unsupported native probe ABI.')
+            0<=offset<=section['sh_size']-104,'Probe marker must be immutable allocated data.')
+    require(any(p['p_type']=='PT_LOAD' and p['p_vaddr']<=marker['st_value'] and marker['st_value']+104<=p['p_vaddr']+p['p_filesz'] for p in elf.iter_segments()),'Probe marker has no file-backed load coverage.')
+    m=dict(zip(FIELDS,struct.unpack('<13Q',section.data()[offset:offset+104])))
+    require((m['magic'],m['version'],m['bytes'])==(MAGIC,2,104),'Unsupported native probe ABI.')
     require(m['flags'] in (RETURNABLE,RETURNABLE|STORAGE_READ_ONLY),'Probe requires power removal or lacks normal-return capability.')
     if m['flags']&STORAGE_READ_ONLY:
         problems=load_scan().scan(data)
         require(not problems,'Read-only storage probe fails the card write-path scan: '+'; '.join(problems))
-    require(m['watchdog_mode']==0xb1 and 1<=m['seconds']<=600 and
+    require(m['watchdog_mode']==0xb1 and
             (m['launch_address'],m['launch_bytes'],m['result_address'],m['result_bytes'])==
             (LAUNCH,128,RECEIPT,128),'Probe watchdog or launch/receipt geometry differs.')
     arena = usb_pool(elf) if usb_pool else None
@@ -115,7 +117,7 @@ def inspect(image, usb_pool=None):
         object_at('sunstone_probe_input',m['input_address'],m['input_bytes'])
         require(not (p<m['input_address']+m['input_bytes'] and m['input_address']<p+n),'Probe input overlaps output.')
     else:require(m['input_address']==0,'Empty probe input must have address zero.')
-    return {'marker':m,'uploads':uploads,'watchdog':{'mode':m['watchdog_mode'],'seconds':m['seconds']},
+    return {'marker':m,'uploads':uploads,'watchdog':{'mode':m['watchdog_mode']},
             'storage_read_only':bool(m['flags']&STORAGE_READ_ONLY),'payload_zeroed_by_image':zeroed}
 
 
@@ -126,7 +128,7 @@ def prepare(image,info,inputs,out):
     out.mkdir(parents=True,exist_ok=False)
     epoch,generation,lease=[secrets.randbits(62)|1 for _ in range(3)]
     digest=hashlib.sha256(Path(image).read_bytes()).digest()
-    raw=struct.pack('<9Q',LAUNCH_MAGIC,1,128,epoch,generation,lease,m['seconds'],len(value),fnv(value))+digest+bytes(24)
+    raw=struct.pack('<8Q',LAUNCH_MAGIC,2,128,epoch,generation,lease,len(value),fnv(value))+digest+bytes(32)
     (out/'launch.bin').write_bytes(raw)
     uploads=[]
     for i,p in enumerate(info['uploads']):
@@ -149,6 +151,6 @@ def receipt(raw,plan):
             (RESULT_MAGIC,1,128,plan['epoch'],plan['generation'],plan['lease'],COMPLETE),'Probe receipt is incomplete or belongs to another launch.')
     require(r['cleanup']==7 and r['retired']==0xfe and not r['failure_site'] and r['watchdog_mode']==0,
             'Probe receipt lacks complete cleanup/retirement.')
-    require(r['payload_bytes']<=plan['marker']['payload_bytes'] and r['start_ticks']<=r['end_ticks'] and
-            r['end_ticks']-r['start_ticks']<=plan['watchdog']['seconds']*24000000,'Probe receipt exceeds payload/time bounds.')
+    require(r['payload_bytes']<=plan['marker']['payload_bytes'] and r['start_ticks']<=r['end_ticks'],
+            'Probe receipt exceeds its payload bound or its counters run backwards.')
     return r
