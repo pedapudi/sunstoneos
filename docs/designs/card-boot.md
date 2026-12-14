@@ -421,10 +421,12 @@ stage.
 
 ## Coexistence with the scratch partition and backups
 
-- **Separate write classes.** Scratch writes (`SSBW0004`) admit CMD25 only
-  inside the partition at 139,264 for this CID, so they cannot reach the boot
-  area. Boot-area writes use `storage_boot_area` with mode 10, whose ranges
-  end below the partition start.
+- **Separate write classes.** From an OS image the card's write fence admits
+  CMD25 only inside the partition at 139,264 for this CID, and below it only
+  the window of one boot target that `ss_card_boot_begin` opens: slot A's or
+  slot B's header and payload area, or the monitor package at 32,800..40,959
+  (`include/a733_storage_fence.h`). Sector 0 and the first stage are outside
+  every window; replacing them takes FEL and a host card writer.
 - **Backup before every boot-area write.** Goal section 4 requires a host
   backup of the card and the backup-first update path with slot fallback. A
   read-only capture immediately before each write supplies the backup of
