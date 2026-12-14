@@ -12,7 +12,6 @@ struct a733_native_usb_config {
     struct a733_pmic_config pmic;
     struct a733_pin_handoff pins;
     struct a733_usb_platform_config usb;
-    uint32_t usb_supply_uv[4];
 };
 /* One permanent owner. The application retains admission and failure policy. */
 struct a733_native_usb {

@@ -95,6 +95,21 @@ static int usb_write(void *p,uintptr_t a,uint32_t v)
     return a733_usb_platform_native_write(NULL,a,v)==1 ? 1 :
         usb_denied(n,A733_NATIVE_USB_DENIAL_ADAPTER,0);
 }
+/* The USB0/USB1 PHY supplies, read from the PMIC and checked against the A733 datasheet V0.93, never written.
+ * DCDC1 and DC1SW2 feed VCC33-USB and VCC33-18-USB: 3.3 V typical (recommended operating conditions), 3.63 V
+ * maximum (table 5.1); the datasheet leaves the minimum TBD, so 2.97 V is the same 10 % below typical, an assumption.
+ * ELDO6 feeds VDD08-USB: 0.744-0.88 V (table 5.1). DCDC9 feeds no USB pin: it is ELDOIN, ELDO6's input
+ * (schematic sheet 6, docs/pmic-runtime.md), so it must be above ELDO6's output; the AXP8191 dropout is not in the
+ * pinned sources, so no margin is claimed. Index 3 (ELDO6) is read after index 2 (DCDC9). */
+static int usb_supply_in_range(unsigned index,uint32_t uv,uint32_t dcdc9_uv)
+{
+    switch(index) {
+    case 0:case 1:return uv>=2970000&&uv<=3630000;
+    case 2:return 1;
+    case 3:return uv>=744000&&uv<=880000&&dcdc9_uv>uv;
+    default:return 0;
+    }
+}
 static int usb_step_bad(struct a733_native_usb *n,int result)
 {n->usb_step_result=result;return -1;}
 int a733_native_usb_step(struct a733_native_usb *n)
@@ -132,12 +147,12 @@ int a733_native_usb_step(struct a733_native_usb *n)
         enum a733_pmic_status r=a733_pmic_result(&n->pmic,&n->usb_request[n->usb_rail_index],s);
         if(r==A733_PMIC_BUSY||r==A733_PMIC_PENDING)return 0;
         if(r!=A733_PMIC_COMPLETE)return usb_step_bad(n,r);
-        /* A read that completed but does not match the session: report the bytes read
+        /* A read that completed but is outside the supply's range: report the bytes read
          * (status, enable register, selector, chip; bit 28 a page or revision mismatch),
          * so the stop record says which value differs. */
         if(s->rail!=rail[n->usb_rail_index]||s->page_before||s->page_after||
            s->chip!=3||s->revision||s->decoded!=1||s->enabled!=1||
-           s->programmed_uv!=n->boot.usb_supply_uv[n->usb_rail_index])
+           !usb_supply_in_range(n->usb_rail_index,s->programmed_uv,n->usb_snapshot[2].programmed_uv))
             return usb_step_bad(n,(int)((unsigned)r|(unsigned)s->enable<<8|(unsigned)s->selector<<16|
                 (unsigned)(s->chip&15)<<24|(unsigned)!!(s->page_before|s->page_after|s->revision)<<28));
         n->usb_step=4;return 0;
@@ -160,11 +175,7 @@ static int native_usb_init(struct a733_native_usb *n,const struct a733_native_us
     struct a733_gpu_resource_client *pck_clients,size_t pck_client_count)
 {
     if(!n||!b||!live||!fail||n->used||!b->identity||!b->usb.owner||!b->pmic.owner||
-       b->usb.owner==b->pmic.owner||b->usb.handoff!=b->identity||b->pmic.identity!=b->identity||
-       b->usb_supply_uv[0]!=3300000||b->usb_supply_uv[1]!=3300000||
-       b->usb_supply_uv[2]<500000||b->usb_supply_uv[2]>1820000||
-       b->usb_supply_uv[3]<500000||b->usb_supply_uv[3]>1500000||
-       b->usb_supply_uv[2]<=b->usb_supply_uv[3])return 0;
+       b->usb.owner==b->pmic.owner||b->usb.handoff!=b->identity||b->pmic.identity!=b->identity)return 0;
     n->used=1;n->boot=*b;n->live=live;n->fail=fail;n->context=context;
     atomic_init(&n->pmic_ready,0);atomic_init(&n->usb_prepared,0);
     if(!a733_counter_clock_init(&n->counter,24000000)||

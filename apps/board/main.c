@@ -453,7 +453,6 @@ void a733_smp_diagnostic_start(void)
         b.pins.latch[1]=(struct a733_pin_latch_handoff){s->latch_m_identity,s->latch_m_owner,s->latch_m_known_mask,s->latch_m_value};
     }
     b.usb.owner=s->usb0_owner;b.usb.handoff=s->generation;b.usb.deadline_us=s->deadline_us;b.usb.cold_reference=s->usb0_cold_reference;
-    for(unsigned i=0;i<4;++i)b.usb_supply_uv[i]=s->usb_supply_uv[i];
     for(unsigned i=0;i<3;++i){b.usb.fabric[i]=s->fabric[i];b.usb.rate_hz[i]=s->fabric_hz[i];}
 #ifdef SUNSTONE_BOARD_APPLICATION
     if(board_application_pins(&b.pins)!=1)platform_panic("board application pins",10);
