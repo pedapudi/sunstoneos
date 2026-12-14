@@ -921,10 +921,10 @@ throughput is timed by the host in a later bounded board session.
 ### Stop hashing a health frame on every poll
 
 **Finding:** `npu-2` (medium).
-**Files:** [apps/npu-runtime-large/usb.c](../../apps/npu-runtime-large/usb.c),
-[apps/npu-runtime-large/runtime.c](../../apps/npu-runtime-large/runtime.c),
+**Files (since removed):** apps/npu-runtime-large/usb.c,
+apps/npu-runtime-large/runtime.c,
 [apps/accelerators/usb.c](../../apps/accelerators/usb.c),
-[apps/npu-runtime/usb.c](../../apps/npu-runtime/usb.c).
+apps/npu-runtime/usb.c.
 
 **Current behavior.** To make request expiry latch while a host stalls,
 `a733_observe_privileged()` builds and discards a full 1024-byte response

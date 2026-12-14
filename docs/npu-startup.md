@@ -356,7 +356,7 @@ The baseline interrupt consumer has an opt-in software composition for two
 inference requests separated by CLOSE, local stop and restart. Build it with
 `apps/npu-interrupt/build.py --restart --evidence PATH`. Its identity is
 `npu-interrupt-restart-return-v1`; it accepts neither the large graph nor the
-thermal or checkpoint profile. The [interrupt host](../apps/npu-interrupt/host.py)
+thermal or checkpoint profile. The interrupt host (since removed)
 prepares and captures this diagnostic using its own exact-image restart admission.
 Same-instance physical restart remains unqualified.
 

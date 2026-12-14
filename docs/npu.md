@@ -280,7 +280,7 @@ its own checked register access, private allocations, cache publication, bounded
 polling and FreeRTOS task/lock interfaces through repository source. It does not
 link the Linux driver or its file and ioctl interfaces into FreeRTOS. The first
 trusted convolution defaults to polling with interrupt ID 97 masked. The optional
-[finite interrupt profile](../apps/npu-interrupt/README.md) implements deferred
+finite interrupt profile (since removed) implements deferred
 completion on that interrupt. The bounded returning profiles require interrupt
 completion and have the physical evidence above. Broader concurrent use remains
 unqualified.

@@ -157,7 +157,7 @@ memory access. The design names that action.
 - [drivers/npu/npu_service.c](../drivers/npu/npu_service.c) `worker`: a
   one-tick wait while the controller is active, and a one-tick notification
   wait when an interrupt-bound poll made no progress.
-- [apps/npu-runtime/main.c](../apps/npu-runtime/main.c): the client waits for
+- apps/npu-runtime/main.c (since removed): the client waits for
   queued work with `vTaskDelay(1)`.
 - [apps/accelerators/usb.c](../apps/accelerators/usb.c): eight USB polls,
   then one tick, independent of progress.
@@ -341,7 +341,7 @@ keep the manager lock.
   `fail` when `lock` does not return 1, which includes a register-lock wait
   that timed out under contention; `fail` retains the clock, the rail and any
   held register lock.
-- [apps/npu-runtime/main.c](../apps/npu-runtime/main.c) retains the NPU
+- apps/npu-runtime/main.c (since removed) retained the NPU
   session on any refused request.
 
 **Cost.** The project retains resources when a driver cannot tell whether

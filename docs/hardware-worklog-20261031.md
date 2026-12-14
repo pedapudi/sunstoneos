@@ -2502,7 +2502,7 @@ to the stated scope:
   Terminal CLOSE and authenticated local gate/reset shutdown now pass focused
   checks and Astra review. The finite inference adapter is integrated with
   retained session and complete memory cleanup in the returning platform.
-  The optional single-core [interrupt profile](../apps/npu-interrupt/README.md)
+  The optional single-core interrupt profile (since removed)
   runs bootstrap and two inferences through deferred interrupt 97 service.
   Only the owner task acknowledges events and acquires output. Source-off CLOSE
   and verified GIC stop precede ownership release. Host success requires three
@@ -2511,7 +2511,7 @@ to the stated scope:
   pass; eighteen root routing/dispatch/monitor instruction cases also pass.
   Integration matches all 184 compiled inputs and verifies 144 sources, 1,026
   artifacts and four tools under `npu-interrupt-service-20261019/root-integration.json`.
-  The [retained runtime application](../apps/npu-runtime/README.md) now accepts
+  The retained runtime application (since removed) now accepts
   repeated copied inputs for the same selected model. SUBMIT, request-bound READ,
   copied output and REAP preserve mailbox ownership through full USB delivery.
   Healthy CLOSE requires source-off/IRQ stop and local gate/reset shutdown;
