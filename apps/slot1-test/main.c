@@ -10,7 +10,7 @@
  *   2  overflow the main stack: an EL0 write fault in the guard block just below the stack. */
 #include "sunstone_app.h"
 
-void slot1_test_main(const struct ss_grant *grant);
+void slot1_test_main(void);
 void slot1_test_init(void);
 
 #ifndef SLOT1_TEST_MODE
@@ -31,9 +31,8 @@ void slot1_test_init(void)
     ss_main_task(2, 8192, SS_CORE(2));
     ss_progress_window(2000000);
 }
-void slot1_test_main(const struct ss_grant *grant)
+void slot1_test_main(void)
 {
-    (void)grant;
 #if SLOT1_TEST_MODE == 2
     (void)burn(1000);                                       /* about 500 KiB of frames on an 8 KiB stack */
     ss_fail(0x1e11);

@@ -26,7 +26,7 @@ The application `apps/rtc-alarm` opens the RTC, reads the calendar the RTC holds
 - The owner finishes the alarm within 5 ms of the interrupt and the final calendar is at or after the alarm target.
 - A second run of the same image reads, at its start, the calendar of the first run's end plus the real time between the runs divided by the measured RTC second, which shows that the calendar survives the return to the host.
 
-Time budget: boot and admission about 1.2 s, wait for the CPU clock owner until about 9 s, application about 4 s (set 5 ms, alarm 3.3 s), against a 60 s session, a 55 s finish bound, a 30 s run bound and a 2 s progress window (the application reports progress at most 0.5 s apart). If the alarm interrupt never arrives, the owner cancels the alarm at 8 s and the record shows a timeout, so an overrun is a decoded result, not a watchdog reset.
+Time budget: boot and admission about 1.2 s, wait for the CPU clock owner until about 9 s, application about 4 s (set 5 ms, alarm 3.3 s), within a 2 s progress window (the application reports progress at most 0.5 s apart). If the alarm interrupt never arrives, the owner cancels the alarm at 8 s and the record shows a timeout, so an overrun is a decoded result, not a watchdog reset.
 
 ## The board fits a 32.768 kHz crystal; proposal to select it
 
@@ -59,7 +59,7 @@ The service writes only `+0x00` and `+0x04`, and only while the owner runs the s
 - Ten RTC seconds on the crystal take 10.000000 s of system counter time within 50 ppm. Resolution: each edge is found by 20 us sleeps plus wake and read latency, under 50 us per edge, so the difference of the two edges is known to under 100 us, 10 ppm over ten seconds. The reference is the 24 MHz system counter, not a calibrated standard, so the 50 ppm allows for its own tolerance and for the crystal's 20 ppm.
 - If the crystal fails to start, the record shows result 2 with the health bits, and the RTC stays on the RC.
 
-Time budget: boot and the wait for the CPU clock owner about 9 s, the RC measurement about 7 s (a 1.4 s edge search and five seconds), the selection under 10 ms, the crystal measurement about 11 s, the alarm about 4 s: about 31 s of application against a 45 s run bound, a 60 s session and a 55 s finish bound. The application reports progress every 0.5 s while it waits for any step, well inside the 2 s progress window.
+Time budget: boot and the wait for the CPU clock owner about 9 s, the RC measurement about 7 s (a 1.4 s edge search and five seconds), the selection under 10 ms, the crystal measurement about 11 s, the alarm about 4 s: about 31 s of application. The application reports progress every 0.5 s while it waits for any step, well inside the 2 s progress window.
 
 ### Result
 
