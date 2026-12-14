@@ -43,7 +43,7 @@ static void a733_typec_revoke(void *provider) {(void)provider;++revokes;}
 static int a733_typec_native_stop_result(void *typec);
 static struct {
  void *handles[8]; atomic_uint result; struct { uint64_t deadline_us; } session;
- struct {unsigned core_started,stop_phase; struct {unsigned marker;} core;
+ struct {unsigned core_started,stop_phase; struct {unsigned marker,fault_line,guard_fault;} core;
    struct {unsigned stop_phase,failed; uint32_t fault_order; enum a733_fault_block block;} platform;} host;
  /* The Type-C stop's progress words that the USB stop's step-6 wait reports (apps/os/client.c usb_return_poll). */
  struct {unsigned marker,opened; uint32_t fault_order; enum a733_fault_block block; atomic_uint provider_stopped,power_stopped; unsigned stop_phase;
