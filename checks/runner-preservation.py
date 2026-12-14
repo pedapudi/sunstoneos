@@ -40,8 +40,7 @@ def refused(call, *words):
 
 def plan_with(extents):
     return {'image_ram': (0x41000000, 0x1200000), 'input_regions': [],
-            'geometry': {'report_address': 0x42000000, 'report_bytes': 0x4000, 'output_address': 0x42004000,
-                         'output_bytes': 0x1000, 'monitor': (0x42000000, 0x42200000),
+            'geometry': {'output_address': 0x42004000, 'output_bytes': 0x1000,
                          'cached_writable': (0x41200000, 0x42000000),
                          'application_regions': [{'address': a, 'bytes': n} for a, n in extents]}}
 

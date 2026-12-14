@@ -1,10 +1,9 @@
 --- boot.c
 +++ boot-os.c
-@@ -2,8 +2,18 @@
+@@ -2,8 +2,17 @@
  #include "a733_device_memory_layout.h"
  #endif
  #include "cached.h"
-+#include "cpu-return-runtime.h"
 +#include "cpu-return.h"
 +#include "sunstone_crumb.h"
 +#include "a733_admission_refusal.h"
@@ -19,7 +18,7 @@
  #include <stddef.h>
  static struct a733_smp_contract admission __attribute__((section(".bss.a733_smp_monitor")));
  static struct a733_cpu_start power[7] __attribute__((section(".bss.a733_smp_monitor")));
-@@ -17,16 +27,75 @@
+@@ -17,16 +27,136 @@
  }
  static uint32_t read32(uintptr_t a) {barrier();uint32_t v=*(volatile uint32_t *)a;barrier();return v;}
  static void write32(uintptr_t a,uint32_t v) {barrier();*(volatile uint32_t *)a=v;barrier();}
@@ -31,7 +30,7 @@
 +    const unsigned word=*(volatile unsigned *)&a733_smp_lifetime;
 +    return word==A733_LIFETIME_RETURN||(!word&&admission.magic==A733_OS_RETURN_CONTRACT_MAGIC);
 +}
-+/* The resident stop's reset ending (power-plan D1 and D3; os_stop_supervise in apps/os/cpu-return.c), on core 0 with
++/* A stop's reset ending, resident or returning (power-plan D1 and D3; os_stop_supervise in apps/os/cpu-return.c), on core 0 with
 + * cores 1-7 parked at EL1 and the EL3_STOP crumb in LAST. GP2 names where the next boot goes: boot-once runs the card
 + * again (a reboot); the boot ROM's FEL request returns to the USB loader (reboot usb, the session deadline, a CRITICAL
 + * reading). The reset is the stage-2 loader's (boot/a733/stage2/loader.c system_reset): with WDT0 disarmed first, as
@@ -40,6 +39,65 @@
 + * (apps/os/watchdog.c os_watchdog_policy: the running value only in a serving session's reboot, else 0, so the gate's
 + * expiry boots the card again or takes its warm path and keeps LAST), and WDT0 is armed again in the gate's order
 + * (output, configuration, mode, restart), the arming the board has shown to expire. */
++/* The resets outside WDT0, for a resident stop whose SRST did not reset the board. On port 3-1 a board whose epoch a
++ * WDT0 expiry had started, after boot0 ran, took neither WDT0's SRST nor its re-armed expiry (run
++ * 1797220648872508626-be829686; card boots on port 3-3 in docs/designs/card-boot-chain.md did the same), and only
++ * removing power recovered it. The fallbacks, in order, each recorded in the TIME word as RESET_STEP | n before it runs,
++ * so a later contact shows which one reset the board:
++ * 1. The CPUS-domain watchdog's SRST (S_WDG, 0x07021000, the WDT0 register layout, A733 manual 8.3.5) in configuration
++ *    1, whole-system reset. It shares no register with WDT0, so whether it resets the board tells a fault in WDT0 from
++ *    one further along the reset path.
++ * 2. The PMIC's restart: AXP8191 register 0x55 bit 6, the vendor's own reboot of this board (its SCP firmware's system
++ *    reset sets that bit; bit 7 of the same register is power-off, U-Boot pmu_axp8191.c). The PMIC sequences its rails
++ *    off and on, as a replug does, so no SoC state can block it. S_TWI0 is idle here: the stop quiesced the PMIC owner
++ *    and parked the other cores. The bytes follow the PMIC driver's byte-mode sequence (drivers/power/a733_pmic.c,
++ *    phase()): device 0x36, a register read with a repeated START, then the write, each ended by a STOP.
++ * Step 2's word carries, in bits 8-15, the 0x55 value read before the write: bit 3 there is the PMIC's restart when
++ * PWROK is pulled low, which U-Boot sets (pmu_axp8191.c, pmu_axp8191_ap_reset_enable) and this boot chain never writes.
++ * Step 3 records that both returned with the board still running; the WDT0 re-arm below is then the last resort. */
++#define RESET_STEP UINT32_C(0x52530000)
++static int twi_step(uintptr_t twi,int data,uint32_t control,uint32_t status,uint64_t until)
++{
++    if(data>=0)write32(twi+0x8,(uint32_t)data);
++    write32(twi+0xc,control);
++    for(;;){
++        const uint32_t c=read32(twi+0xc);
++        if(c&8)return (c&0xf4)==0x40&&(read32(twi+0x10)&0xff)==status;
++        if(a733_smp_counter()>=until)return 0;
++    }
++}
++static int twi_stop(uintptr_t twi,uint64_t until)
++{
++    write32(twi+0xc,0x58);
++    while(a733_smp_counter()<until)if(!(read32(twi+0xc)&0x10)&&(read32(twi+0x10)&0xff)==0xf8)return 1;
++    return 0;
++}
++/* One PMIC register byte; a transaction is at most five bytes, under 5 ms at the driver's slowest 10 kHz. */
++static int pmic_byte(unsigned reg,int write,uint8_t *value)
++{
++    const uintptr_t twi=0x07083000u;
++    const uint64_t until=a733_smp_counter()+A733_SMP_COUNTER_HZ/20u;
++    int ok=twi_step(twi,-1,0x68,0x08,until)&&twi_step(twi,0x6c,0x48,0x18,until)&&twi_step(twi,(int)reg,0x48,0x28,until);
++    if(ok&&write)ok=twi_step(twi,*value,0x48,0x28,until);
++    else if(ok&&(ok=twi_step(twi,-1,0x68,0x10,until)&&twi_step(twi,0x6d,0x48,0x40,until)&&twi_step(twi,-1,0x48,0x58,until)))
++        *value=(uint8_t)read32(twi+0x8);
++    return twi_stop(twi,until)&&ok;
++}
++static void reset_outside_wdt0(void)
++{
++    const uintptr_t time=SUNSTONE_CRUMB_RTC+SUNSTONE_CRUMB_TIME;
++    write32(time,RESET_STEP|1u);
++    write32(0x07021010,0x16aa0001u);write32(0x07021008,0x16aa0001u);
++    uint64_t from=a733_smp_counter();
++    while(a733_smp_counter()-from<A733_SMP_COUNTER_HZ/10u){}
++    write32(time,RESET_STEP|2u);
++    uint8_t v;
++    if((read32(0x07083000u+0xc)&0xff)==0x40&&(read32(0x07083000u+0x10)&0xff)==0xf8&&pmic_byte(0x55,0,&v)){
++        write32(time,RESET_STEP|(uint32_t)v<<8|2u);v=(uint8_t)(v|0x40u);
++        if(pmic_byte(0x55,1,&v)){from=a733_smp_counter();while(a733_smp_counter()-from<A733_SMP_COUNTER_HZ){}}
++    }
++    write32(time,RESET_STEP|3u);
++}
 +static void resident_reset(unsigned target)
 +{
 +    /* The record's other words, where no failure (FAULT) or result (ELR 'RSLT') holds them: the owners that faulted or
@@ -60,6 +118,7 @@
 +    write32(0x02050008,0x16aa0001u);
 +    const uint64_t from=a733_smp_counter();
 +    while(a733_smp_counter()-from<A733_SMP_COUNTER_HZ/10u){}
++    reset_outside_wdt0();
 +    write32(gp2,policy);
 +    write32(0x02050018,0x16aa0002u);write32(0x02050010,0x16aa0001u);
 +    write32(0x02050014,0x16aa00b1u);write32(SUNSTONE_CRUMB_WDT_RESTART,0x14afu);
@@ -78,18 +137,19 @@
      barrier();RESULT->stage=5;barrier();
 -    /* Supervised terminal halt retains all CPUs, registers and reservations.
 -     * No reset occurs. USB may be unavailable; manual reconnection owns recovery. */
-+    /* Returning, under the host-armed WDT0 (include/sunstone_crumb.h): shorten
-+     * it to its 0.5 s interval and restart it, so the board returns to FEL
-+     * through the watchdog reset with the breadcrumbs kept. Any other WDT0
-+     * state is left. The terminal halt retains all CPUs, registers and
-+     * reservations. In the supervised lifetime no reset occurs: USB may be
-+     * unavailable and manual reconnection owns recovery. In the resident
-+     * lifetime the independently armed watchdog owns reset; this image never
-+     * feeds, disarms or resets it. */
-+    if(ret&&(read32(0x02050014)&0xffff)==SUNSTONE_CRUMB_WATCHDOG_MODE){
++    /* The OS's stop (status 6) in the lifetimes that stop resets the system itself (resident_reset). Any other stop of
++     * the returning lifetime runs under the host-armed WDT0 (include/sunstone_crumb.h): shorten it to its 0.5 s
++     * interval and restart it, so the board returns to FEL through the watchdog reset with the breadcrumbs kept. Any
++     * other WDT0 state is left. The terminal halt retains all CPUs, registers and reservations. In the supervised
++     * lifetime no reset occurs: USB may be unavailable and manual reconnection owns recovery. In the resident
++     * lifetime the independently armed watchdog owns reset; outside its stop this image never feeds, disarms or
++     * resets it. */
++    const int stop=status==OS_STOP_STATUS&&
++        (a733_smp_lifetime==A733_LIFETIME_RESIDENT||a733_smp_lifetime==A733_LIFETIME_RETURN);
++    if(ret&&!stop&&(read32(0x02050014)&0xffff)==SUNSTONE_CRUMB_WATCHDOG_MODE){
 +        write32(0x02050014,0x16aa0001u);write32(SUNSTONE_CRUMB_WDT_RESTART,0x14afu);
 +    }
-+    if(a733_smp_lifetime==A733_LIFETIME_RESIDENT&&status==OS_STOP_STATUS)resident_reset((unsigned)detail&7u);
++    if(stop)resident_reset((unsigned)detail&7u);
      for(;;)__asm__ volatile("wfe");
  }
 +/* A breadcrumb of the returning lifetime, after admission wrote the word. */
@@ -97,7 +157,7 @@
  static int boot_state(void)
  {
      uint64_t el,mpidr,sctlr;unsigned core;
-@@ -74,17 +143,46 @@
+@@ -74,17 +203,47 @@
      uint64_t *out=(uint64_t *)&admission;
      for(unsigned i=0;i<sizeof(admission)/8;++i)out[i]=in[i];
      barrier();
@@ -131,8 +191,9 @@
 +           read32(0x070501d4)!=admission.alternate_flag)a733_smp_stop(1,2);
 +    }
 +    /* Returning: the host armed WDT0 in this profile's mode, system reset and
-+     * reset output (include/sunstone_crumb.h), with no reset redirect. The
-+     * return path disarms it; any stop or hang ends in a watchdog reset to FEL. */
++     * reset output (include/sunstone_crumb.h), with no reset redirect. The OS
++     * restarts it while live; its stop resets the system to FEL (resident_reset),
++     * and a failure or a hang ends in the watchdog reset to FEL. */
 +    else if(a733_smp_lifetime==A733_LIFETIME_RETURN) {
 +        if((read32(0x02050014)&0xffff)!=SUNSTONE_CRUMB_WATCHDOG_MODE || (read32(0x02050010)&0xffff)!=1 ||
 +           (read32(0x02050018)&0xffff)!=2 || read32(0x070501c0) || read32(0x070501d4))a733_smp_stop(1,2);
@@ -148,24 +209,19 @@
      RESULT->generation=admission.generation;RESULT->start_counter=a733_smp_counter();
      RESULT->status=UINT64_MAX;RESULT->stage=1;
      extern int board_session_prepare(const struct a733_smp_contract *);
-@@ -94,9 +192,15 @@
+@@ -94,9 +252,10 @@
      #endif
      extern int board_identity_prepare(uint64_t);
      if(!board_identity_prepare(admission.startup_deadline))a733_smp_stop(3,0x30a);
 -    if(a733_cpu_coherence_publish(A733_STORAGE_SESSION_ADDRESS,4096,admission.startup_deadline)!=1)
 +    if(a733_cpu_coherence_publish(A733_STORAGE_SESSION_ADDRESS,admission.reserved[1],admission.startup_deadline)!=1)
          a733_smp_stop(3,0x308);
-+    /* The returning lifetime's qualification state and the SPI routes it restores before the ROM return. */
-+    if(a733_smp_lifetime==A733_LIFETIME_RETURN){
-+        if(!a733_qualification_boot(admission.epoch,admission.diagnostic_deadline))a733_smp_stop(4,0x735);
-+        os_cpu_return_spi_save();
-+    }
      a733_cached_prepare(admission.epoch,admission.startup_deadline,admission.diagnostic_deadline,admission.lease);
 +    RETURN_CRUMB(SUNSTONE_CRUMB_EL3_MONITOR,0);
      /* GICv3 security/routing sequence follows the existing EL3 monitor. */
      uint32_t ctlr=read32(0x03400000),banks=(read32(0x03400004)&31)+1;
      if(ctlr&(1u<<6))a733_smp_stop(2,2);
-@@ -108,22 +212,43 @@
+@@ -108,22 +272,43 @@
      for(unsigned i=1;i<banks;++i)write32(0x03400180+i*4,UINT32_MAX);
      wait_clear(0x03400000,1u<<31);
      write32(0x03400000,(ctlr&~7u)|0x30);wait_clear(0x03400000,1u<<31);

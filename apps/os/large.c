@@ -24,7 +24,6 @@
 #include "owner-memory.h"
 #include "aarch64_device_memory.h"
 #include "a733_cpu_coherence.h"
-#include "device-ranges.h"
 #include "npu.h"
 #include "sunstone_notify.h"
 #include "sunstone_task_stack.h"
@@ -891,43 +890,6 @@ int os_large_gpu_lease_drop(const void *context, uint64_t address)
     SS_STACK_TABLE(umem_space_unmap.quiesced, queue_space_ops, quiesced);
     return context && umem_lookup(&ledger, address, &b) == UMEM_OK &&
         umem_unmap(&ledger, &b, &queue_space_ops, (void *)context, address) == UMEM_OK;
-}
-
-/* ---- The device ranges the EL3 terminal cleans (apps/os/device-ranges.h) ---- */
-uint64_t os_device_ranges_head;
-/* The counter at the start and end of each core's walk of the published ranges in the return terminal (cores 0 to 7, two words each);
- * the terminal writes and cleans them, the runner copies them out. */
-uint64_t os_cpu_return_walk[16];
-static struct os_device_range_page *range_tail;
-int os_device_range_publish(uint64_t base, uint64_t bytes)
-{
-    if (ledger_ready <= 0 || !bytes || ((base | bytes) & 63) || base < UINT64_C(0x42200000) || base + bytes < base ||
-        base + bytes > APP_REGION_LIMIT) return 0;
-    taskENTER_CRITICAL();
-    int ok = 1;
-    if (!range_tail || range_tail->count == OS_DEVICE_RANGES_PER_PAGE) {
-        struct umem_buf b;
-        struct umem_request r = {.bytes = sizeof(struct os_device_range_page), .align = 4096, .owner = UMEM_OWNER_KERNEL, .flags = UMEM_RAW,
-                                  .phys_max = UINT64_C(1) << 32};   /* the runner reads the pages over FEL, which has 32-bit addresses */
-        if (umem_alloc(&ledger, &r, &b) == 0) {
-            struct os_device_range_page *page = (struct os_device_range_page *)(uintptr_t)b.base;
-            memset(page, 0, sizeof *page);
-            if (range_tail) {
-                range_tail->next = b.base;
-                if (!aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE, (uintptr_t)range_tail, sizeof *range_tail)) ok = 0;
-            } else os_device_ranges_head = b.base;
-            range_tail = page;
-        } else ok = 0;
-    }
-    if (ok) {
-        range_tail->range[range_tail->count] = (struct os_device_range){base, bytes};
-        __atomic_store_n(&range_tail->count, range_tail->count + 1, __ATOMIC_RELEASE);
-        __asm__ volatile("dsb sy" ::: "memory");
-        /* The runner reads the page over FEL after the return; cached lines do not survive it. */
-        if (!aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE, (uintptr_t)range_tail, sizeof *range_tail)) ok = 0;
-    }
-    taskEXIT_CRITICAL();
-    return ok;
 }
 
 volatile uint8_t os_space_app_init_active;

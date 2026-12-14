@@ -333,7 +333,7 @@ static void test_restart(void)
     assert(!os_ssh_restart_allowed());
     lifetime=A733_LIFETIME_RETURN;
     assert(os_ssh_restart_allowed());
-    os_ssh_restart_reply(OS_STOP_RETURN);
+    os_ssh_restart_reply(OS_STOP_NONE);
     assert(restart_progress(&k,20,false)==UINT64_MAX);
     assert(!ss_ssh_finish_requested());
     /* The reply taken: the wait for its acknowledgment ends at the connection's RTO as read then. */

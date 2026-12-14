@@ -27,7 +27,8 @@
 #define A733_BOARD_RESIDENT_CONTRACT_MAGIC UINT64_C(0x4153373342524332)
 /* The lifetime that EL3 admission verified from the contract magic. Zero
  * before admission. The returning lifetime runs under the host-armed WDT0 and
- * returns to the ROM after its application (apps/os/cpu-return.c). */
+ * halts after its application, until the host's `reboot usb` or its finish
+ * time resets the board to FEL (apps/os/cpu-return.c). */
 enum a733_lifetime { A733_LIFETIME_SUPERVISED=1, A733_LIFETIME_RESIDENT=2, A733_LIFETIME_RETURN=3 };
 /* The OS image's EL3 lifetime word (EL3 monitor memory) and the EL3 result
  * record's magic for that lifetime (apps/os/admission.c). */

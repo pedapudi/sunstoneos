@@ -131,7 +131,6 @@ int a733_platform_lock_enter(struct a733_platform_locks *locks,enum a733_platfor
     return 0; /* Ordinary contention or an already released late acquisition. */
 }
 int os_stop_requested(void){return model_failing!=0;}
-int os_cpu_return_failing(void){return model_failing!=0;}
 uint64_t os_stop_deadline_us(void){return return_deadline_pending?0:3000000;}
 void os_quiesce_complete(struct os_quiesce *q)
 {check(service_retired&&pool_retired&&parent_retired&&!audio->pending&&!held_ticket&&phase==DMA_SERVICE_CLOSED,182);atomic_store(&q->result,OS_QUIESCE_DONE);}

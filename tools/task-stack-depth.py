@@ -1731,10 +1731,6 @@ def scheduler_linked_limits(image, graph, entry, task_count):
                 # The task mask is raised before the assertion. The prior API
                 # mask makes a nested ssKernelTaskMask return before asserting.
                 maximum = 1
-            elif relation == ('failure_claim', 'a733_qualification_worker_done'):
-                # The terminal is prescheduler-only and the failure claim is
-                # published before the call, so a nested claim returns early.
-                maximum = 0 if primary else 1
             elif no_delete and relation in {
                     ('ssKernelCommand', 'ssKernelWaitCleanup'),
                     ('ssKernelCommandsFinish', 'ssKernelWaitCleanup')}:

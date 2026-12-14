@@ -93,12 +93,12 @@ enum a733_perf_status os_gpu_perf_action(enum a733_perf_action a, uint32_t v, ui
 struct device_memory_pool *a733_memory_uncached_init(void) { ABSENT("usb host memory"); }
 uint32_t os_usb_host_snapshot(void) { return 0; }
 
-/* The returning lifetime's units (apps/os/cpu-return*.c) are not linked: the virtual board's scenarios run the supervised
- * and resident lifetimes, whose paths test os_returning() or os_stop_requested() before any other entry. */
+/* The stop routine and the returning lifetime's supervision (apps/os/cpu-return*.c) are not linked: the virtual board's
+ * scenarios run the supervised and resident lifetimes, whose paths test os_returning() or os_stop_requested() before
+ * any other entry. */
 #include "../../apps/os/cpu-return.h"
 uint32_t os_cpu_return_entry_refusal;
 int os_stop_requested(void) { return 0; }
-int os_cpu_return_failing(void) { return 0; }
 uint64_t os_stop_deadline_us(void) { return 0; }
 int os_cpu_return_pmic_fault(uint32_t site,uint32_t value,const void *caller)
 { (void)site;(void)value;(void)caller;return 0; }
@@ -107,12 +107,10 @@ uint64_t os_cpu_return_cutoff(void) { return UINT64_MAX; }
  * registers nothing here, no stop command is taken, no terminal needs EL1, and a CRITICAL reading takes the thermal
  * owner's failure path. */
 int os_cpu_return_start(void) { return 1; }
-int os_cpu_return_task_privileged(void (*entry)(void *), void *context) { (void)entry; (void)context; return 0; }
 int os_stop_acceptable(enum os_stop_target t) { (void)t; return 0; }
 int os_stop_request(enum os_stop_target t) { (void)t; return 0; }
 int os_stop_critical(uint32_t site, uint32_t value, const void *caller) { (void)site; (void)value; (void)caller; return 0; }
 void os_cpu_return_begin(const uint8_t *data, size_t bytes) { (void)data; (void)bytes; ABSENT("cpu return begin"); }
-void os_cpu_return_thermal_done(void) { ABSENT("cpu return thermal"); }
 int os_cpu_return_devices_ready(void) { ABSENT("cpu return devices"); }
 int os_cpu_return_entry_guard(const struct a733_cpu_clock *c, const struct a733_thermal_policy *p, uint64_t now,
     int (*read)(void *, uintptr_t, uint32_t *), void *context)

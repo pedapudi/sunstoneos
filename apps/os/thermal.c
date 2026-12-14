@@ -393,12 +393,11 @@ static uint32_t lost_liveness(void)
 static int fault_from(uint32_t site,const void *here)
 {cancel_from(site,here);thermal.retaining=1;(void)mask();return -1;}
 #define fault() fault_from(SUNSTONE_CRUMB_FAIL_SITE(THERMAL),SUNSTONE_CRUMB_HERE())
-/* A CRITICAL reading stops the session (power-plan D1): the resident lifetime's stop recorded as thermal (a reset to the
- * USB loader), the returning lifetime's failure return. This task is the CPU clock owner's only caller, and the clocks
- * that CRITICAL found raised are the ones to lower, so it keeps stepping the owner, which closes when the stop's CLOCK
- * class asks, and retains its own token only after that (cpu-close handoff). Until then the load stays CRITICAL: the
- * NPU is cancelled and no new GPU or CPU raise is admitted. Without a CPU clock grant, or once no stop can begin, the
- * fault ends the session as before. */
+/* A CRITICAL reading stops the session (power-plan D1): the stop recorded as thermal, a reset to the USB loader. This
+ * task is the CPU clock owner's only caller, and the clocks that CRITICAL found raised are the ones to lower, so it keeps
+ * stepping the owner, which closes when the stop's CLOCK class asks, and retains its own token only after that
+ * (cpu-close handoff). Until then the load stays CRITICAL: the NPU is cancelled and no new GPU or CPU raise is admitted.
+ * Without a CPU clock grant, or once no stop can begin, the fault ends the session as before. */
 static int critical_from(uint32_t site,const void *here)
 {
     thermal.critical_word=critical_reading();
@@ -486,7 +485,7 @@ static int step(void)
      * no THS read. Quantizing this through 25 ms reads can exceed 125 ms. */
     record_reading(a733_smp_counter()/24,a733_thermal_policy_level(&thermal.policy));
     /* After the thermal step, so a CRITICAL reading ends the session first. */
-    if(os_cpu_clock_step(&thermal.policy)<0&&!os_cpu_return_failing())return fault();
+    if(os_cpu_clock_step(&thermal.policy)<0)return fault();
     return 1;
 }
 /* THS interrupts wake the owner before these deadlines. Admission, GIC RWP
@@ -520,7 +519,7 @@ static void thermal_stop_step(void)
     enum a733_thermal_result result=a733_thermal_stop(&thermal.driver,deadline());
     if(result==A733_THERMAL_BUSY)return;
     if(result!=A733_THERMAL_STOPPED||!live()){cancel();return;}
-    os_cpu_return_thermal_done();os_quiesce_complete(&thermal_quiesce);
+    sunstone_crumb(SUNSTONE_CRUMB_THERMAL_DONE,0);os_quiesce_complete(&thermal_quiesce);
 }
 void os_thermal_task(void *unused)
 {

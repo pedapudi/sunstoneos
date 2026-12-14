@@ -70,7 +70,7 @@ HOST_ONLY = {
     'usb-disconnect.py': '--output',      # sysfs metadata fixtures; no device is opened
     'usb-access-discover.py': '--output', # fixture sysfs tree; no device is opened
     'board-npu-on-admission.py': '--out',        # offline admission with a model of the runner
-    'board-return-preservation.py': '--out',     # models of the runner's helper and return ordering
+    'board-helper-preservation.py': '--out',     # models of the runner's rail helper DRAM save and restore
     'board-usb-power.py': '--out',               # models of the VBUS probe and the port policy
     'cpu-npu-concurrency.py': '--out',           # host producer, arithmetic, observer and receipt cases
     'memtest-plan.py': '--out',                  # plan arithmetic

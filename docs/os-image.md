@@ -69,9 +69,10 @@ admits two lifetimes and selects one at run time from the contract magic
 ([the design](designs/one-os-image.md#lifetime-word-and-sealed-session)): the
 supervised lifetime uses the bounded board session, which the run's deadlines size,
 and in the resident lifetime the watchdog owner renews the watchdog from
-service progress. The returning lifetime has its own contract magic and ends
-with the success-only return and its retirement requirements
-([the design](designs/one-os-image.md)); the runner launches every image in it.
+service progress. The returning lifetime has its own contract magic; a finished
+or failed run halts, keeps serving USB0 while the host reads the result, and
+ends with the OS stop's reset (`reboot usb`, or the session deadline)
+([the ending](designs/failure-return.md)); the runner launches every image in it.
 Faults retain resources unless their owning path proves retirement.
 
 `tools/dev-run.py cpu-return` runs one CPU-return image on one board under
@@ -92,8 +93,8 @@ field `lifetime_seconds`, so one image runs sessions of different lifetimes. EL3
 admission requires the contract's diagnostic deadline to fall that many seconds
 after arming, the session decoder bounds the run's deadlines by it, and the
 thermal reading table takes ten rows per second of it from the memory ledger,
-below 4 GiB, at admission. After the return the runner copies the table's head from image RAM
-and then the rows at the address the head holds.
+below 4 GiB, at admission. Once the OS has halted the runner reads the table's head from image RAM
+and then the rows at the address the head holds, over USB0.
 The image itself compiles no lifetime: its watchdog marker (version 3) leaves the
 lifetime word zero, and the runner takes the lifetime from the session.
 
@@ -255,17 +256,21 @@ A new service is therefore:
 
 ## Host messages and results
 
-When the session grants `usb-device`, the OS owns USB0 and the 64-byte frame
-header. Operations 5–8 preserve fault,
-NPU, thermal and performance reports. Operation `0x80` reads the generic
-`ss_result_record`; its 56-byte header binds epoch, generation, status and
-payload length. Application payloads are opaque to the OS.
+The OS owns USB0 and the 64-byte frame header on every boot. Operations 5–8
+preserve fault, NPU, thermal and performance reports. Operation `0x80` reads
+the generic `ss_result_record`; its 56-byte header binds epoch, generation,
+status and payload length. Application payloads are opaque to the OS.
+Operation `0x82` reads physical memory that the OS maps as Normal, one reply
+frame at a time, and only once the OS has halted (`include/sunstone_session.h`
+`SS_HOST_MEMORY_OP`): the runner reads the result and output regions with it
+before it stops the board.
 
 Application requests use a declared operation range. The USB owner wakes the
 responder through a task notification. It admits the next request only after
 the previous reply completes on USB. Mimus owns operations 0–4 and transcript
-decoding. `ss_finish()` publishes the generic result, then ends the task or
-starts the image's returning path.
+decoding. Application requests need the session's `usb-device`.
+`ss_finish()` publishes the generic result, then ends the task; in a bench run
+the OS then halts.
 
 ## Capture services
 

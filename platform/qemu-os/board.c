@@ -31,7 +31,6 @@
 #include "../../apps/os/os.h"
 #include "../../apps/os/application.h"
 #include "../../apps/os/os-task.h"
-#include "../../apps/os/cpu-return-el0.h"
 TaskHandle_t os_application_main_task(void);
 TaskHandle_t os_sd_owner_task(void) __attribute__((weak));
 uint32_t os_sd_owner_cores_served(void) __attribute__((weak));   /* only an image with the SD owner has one */
@@ -145,14 +144,6 @@ void qemu_os_crumb_result(uint64_t word, uint64_t bytes)
     put(&l, " bytes="); put_dec(&l, bytes & 0xffffffffu);
     put(&l, " core="); put_dec(&l, core_id());
     flush(&l);
-}
-/* The returning lifetime is not linked here, so no claim follows. The vector under test is
- * apps/os/cpu-return-el0.S: this function records what the OS image's function records
- * (apps/os/cpu-return.c) and suspends the task, which runs on the stack the vector gave it. */
-_Noreturn void os_cpu_return_el0_fault(uint64_t esr, uint64_t far, uint64_t elr)
-{
-    sunstone_crumb_fail(os_cpu_return_el0_site(esr), os_cpu_return_el0_value(esr, far), (const void *)(uintptr_t)elr);
-    for (;;) vTaskSuspend(NULL);
 }
 
 /* ---- Deadline owners ----------------------------------------------------- */

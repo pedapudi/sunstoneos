@@ -13,7 +13,6 @@
  * these failures with the existing board failure path. */
 int os_stop_requested(void){return 0;}
 uint64_t os_stop_deadline_us(void){return 0;}  /* no stop: the NPU's end is the session's */
-int os_cpu_return_failing(void){return 0;}
 int os_npu_complete(void){abort();}
 int os_granted(unsigned mask){(void)mask;abort();}
 struct board_application board;

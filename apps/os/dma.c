@@ -13,7 +13,6 @@
 #include "../board/application.h"
 #include "a733_dma_pool_session.h"
 #include "device-memory.h"
-#include "device-ranges.h"
 #include "dma_address_width.h"
 #include "owner-memory.h"
 #include "dma_service_i2s_irq.h"
@@ -159,7 +158,7 @@ int os_dma_memory(void)
     /* Allocate data before the application page tables are published. Its
      * writable blocks contain only the copy's input/output, never DMA links. */
     void *data=os_owner_memory_below(2*descriptors,DEVICE_MEMORY_PAGE,OS_MEMORY_CACHED,A733_DMA0_DATA_LIMIT);
-    if(!data||!os_device_range_publish((uintptr_t)data,2*descriptors))return 0;
+    if(!data)return 0;
     dma.data=data;dma.data_bytes=2*descriptors;
     /* With the I2S stream granted, the audio service's pool takes the data and the descriptor pages
      * (os_dma_copy_data). */

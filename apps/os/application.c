@@ -217,7 +217,7 @@ void os_application_wake_main(void){os_wake(main_task);}
 static unsigned stop_told;
 static enum os_quiesce_result application_quiesce_step(struct os_quiesce *q)
 {
-    if(!main_task||os_application_finished()||os_cpu_return_failing())return OS_QUIESCE_DONE;
+    if(!main_task||os_application_finished())return OS_QUIESCE_DONE;
     q->bound_us=os_application_window_us;
     if(!stop_told){stop_told=1;os_wake(main_task);}
     return OS_QUIESCE_PENDING;
@@ -645,7 +645,12 @@ static void main_entry(void *unused)
     usb_empty_measure();
 #else
     atomic_store_explicit(&main_ticks,a733_smp_counter(),memory_order_release);
-    ss_application.main(&grant);ss_fail(0x755);
+    ss_application.main(&grant);
+    /* A bench run (the returning lifetime) ends with ss_finish or ss_fail: its host waits for that record. On a card
+     * boot a main that returns ends its task, and the OS goes on serving until it is stopped. */
+    if(board_session_lifetime()!=A733_LIFETIME_RESIDENT)ss_fail(0x755);
+    atomic_store_explicit(&finished,1,memory_order_release);
+    for(;;)vTaskSuspend(NULL);
 #endif
 }
 #ifdef SUNSTONE_SYSINFO_LOG
@@ -878,7 +883,7 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
     application_wait_for(peer_finished,0x75d);
     if(!os_gpu_queue_quiesce())ss_fail(0x75e);
     /* Every lifetime retires the GPU and the NPU here: they stop only through the application's own close, which the
-     * returning lifetime's ROM return and a resident stop's device classes (apps/os/cpu-return.c) both need, also when
+     * stop's device classes (apps/os/cpu-return.c) need, also when
      * the stop comes long after the finish. A resident session bounds the NPU's wait by the application's declared
      * window (ss_progress_window), as its own finish has no supervisor cutoff. */
     const int returning=os_returning();
@@ -973,7 +978,8 @@ int os_host_memory(void)
     os_frame=os_owner_memory(sizeof(*os_frame)+page,0,OS_MEMORY_CACHED);
     if(!os_frame)return 0;
     os_frame_bytes=page;
-    if(!ss_application.main)return 1;
+    /* The application's own requests need its USB device (apps/os/usb0.c). */
+    if(!ss_application.main||!(os_session_devices()&SS_DEVICE_USB_DEVICE))return 1;
     mailbox.frame=os_owner_memory(sizeof(*mailbox.frame)+app,0,OS_MEMORY_CACHED);
     return mailbox.frame!=NULL;
 }

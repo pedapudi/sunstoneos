@@ -77,11 +77,12 @@ def execute(segments, code, request, contract, session, contract_magic, contract
     saved.update({UC_ARM_REG_SP: 0x70000, UC_ARM_REG_LR: 0x60000, UC_ARM_REG_CPSR: cpu.reg_read(UC_ARM_REG_CPSR)})
     for register, value in saved.items():
         cpu.reg_write(register, value)
-    mmio = {MODE: 0, CONFIG: 0, FLAG: 0, ALT: 0, RVBAR: 0, RVBAR + 4: 0}
+    # Every OS launch reads the ROM redirect words and GP2 (tools/board_images.py launcher).
+    mmio = {MODE: 0, CONFIG: 0, FLAG: 0, ALT: 0, 0x070501c4: 0, 0x07090108: 0, RVBAR: 0, RVBAR + 4: 0}
     if watchdog is not None:
         mmio.update({MODE: watchdog[0], CONFIG: watchdog[1], 0x02050018: watchdog[2]})
     if resident:
-        mmio.update({0x070501c4: 0, 0x07090108: 0, 0x0205000c: 0})
+        mmio.update({0x0205000c: 0})
     if registers:
         assert set(registers) <= mmio.keys()
         mmio.update(registers)

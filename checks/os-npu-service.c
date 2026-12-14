@@ -91,7 +91,6 @@ TaskHandle_t os_task_create_static_affinity_set(const void *space, TaskFunction_
 int os_stop_requested(void){return 0;}
 /* No stop publishes a deadline here: the NPU's end is the session's (apps/os/npu.c end). */
 uint64_t os_stop_deadline_us(void){return 0;}
-int os_cpu_return_failing(void){return 0;}
 #ifndef UNGRANTED_CASE
 int os_npu_complete(void){abort();}
 #endif
@@ -170,9 +169,6 @@ static unsigned char sunstone_npu_canary[1];
 static int sunstone_npu_hook_slot = -1;
 static uint32_t sunstone_npu_hook_address;
 #endif
-/* The ranges that the EL3 terminal cleans (apps/os/device-ranges.h): the host check has no terminal. os_npu_pool_prepare
- * publishes the pool it reserved from the ledger; the check prepares its own runtime and does not go through it. */
-int os_device_range_publish(uint64_t base, uint64_t bytes) { (void)base; (void)bytes; return 1; }
 /* The sizing calls of the runtime take their work memory from the caller. */
 static enum npu_declaration_result reserve_with(const struct npu_runtime_model *models, unsigned count, unsigned slots,
                                                 size_t pool, size_t *bytes, struct npu_runtime_bounds bounds)

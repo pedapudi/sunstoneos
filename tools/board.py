@@ -506,6 +506,13 @@ class Live:
         return result.stdout
 
     def read(self, address, size, path):
+        if getattr(self, 'usb0', None) is not None:
+            # A halted OS serves its memory over USB0 (bench).
+            console = images.load('board_usb0_console', ROOT/'tools/usb0_console.py')
+            data = console.read_memory(self.usb0, address, size, time.monotonic() + max(30, size/1000000+10))
+            Path(path).write_bytes(data)
+            self.unsynced_readbacks.append(path)
+            return data
         self.tx('read', hex(address), size, path, timeout=max(30, size/100000+10))
         data = Path(path).read_bytes()
         require(len(data) == size, 'Incomplete FEL readback.')
@@ -826,10 +833,11 @@ class Live:
         self.record['watchdog_return'] = {'before': before, 'after': after, 'words': words, 'reset_words': reset_words,
                                           'gate': gate, 'mode_at_reset': crumbs.effective_mode(before, gate)}
         self.journal()
-        if gate:
-            # The first-stage gate disarmed WDT0 on its warm path; its record carries the mode it read.
+        if gate or reset_words['flag'] == crumbs.FEL_REQUEST:
+            # The first-stage gate disarmed WDT0 on its warm path; its record carries the mode it read. Without a gate the
+            # OS stop's FEL request stays in GP2; the next OS launch requires GP2 clear (tools/board_images.py launcher).
             cleared = self.tx('writel', hex(crumbs.RESET_WORDS['flag']), '0x0', 'readl', hex(crumbs.RESET_WORDS['flag']))
-            require(int(cleared, 16) == 0, 'The first-stage gate record did not clear.')
+            require(int(cleared, 16) == 0, 'The first-stage gate record or FEL request did not clear.')
         self.observe_return_power('native-return')
         return crumbs.effective_mode(before, gate),after,words
 
@@ -1447,15 +1455,8 @@ class Live:
             # The pre-launch rail helper restored its own bytes; nothing else is saved or restored.
             self.record.update(dram_unsaved=True, dram_restored=False)
         if plan.get('format') == 'generic':
+            # No DRAM preservation: an OS bench run ends with a system reset (images.policy refuses --preserve-dram).
             images.validate_uploads(plan)
-            if preserve:
-                total, seconds = images.require_budget(plan, getattr(self.args, 'preserve_budget_s', None))
-                self.record.update(preserve_bytes=total, preserve_estimate_s=round(seconds, 1))
-                print('preservation: %d MiB backed up and restored, estimated %.0f s' % (total >> 20, seconds), flush=True)
-                plan['dram_backups'] = images.backup_dram(self, plan['preserve_regions'])
-                self.record['dram_backups'] = plan['dram_backups']
-                self.record.update(dram_restored=False, dram_dirty=True)
-                self.journal()
         if plan.get('format') == 'npu':
             plan['finite'].require_entry_state(self.tx)
             if preserve:
@@ -1508,6 +1509,8 @@ class Live:
             self.tx(*plan['launch'])
         if self.fel:
             self.fel.release()          # the board runs the application: no host-timed work until it returns
+        if plan.get('format') == 'generic' and plan.get('lifetime') != 'resident':
+            return self.bench(plan, launched)
         self.wait(plan['watchdog']['session_seconds'] + crumbs.interval(plan['watchdog']['mode']) + 10)
         if self.fel:
             self.fel.acquire()
@@ -1559,7 +1562,93 @@ class Live:
         usb_power.enforce(self)
         return 'returned'
 
+    def bench(self, plan, launched):
+        """An OS bench run (the returning lifetime, docs/board-runner.md). The OS halts once its application has finished
+        or failed and keeps serving USB0. The runner waits for the OS device (bcdDevice 0x0100), polls the result
+        (SS_HOST_RESULT_OP) until the OS reports it ready, waits for the halt (the OS reads memory only once halted,
+        SS_HOST_MEMORY_OP), reads the result and the OS's records over USB0 (images.capture), then sends `reboot usb`
+        (reclaim_os): the EL3 stop resets the system with GP2 asking for FEL. A run whose result is not ready by the
+        session's end is reclaimed the same way; a board that never serves USB0 ends at the OS's own DEADLINE stop or at
+        the host-armed WDT0 expiry. Either way the crumbs are read at FEL (returned()). 'returned' when the result was read
+        and the board stopped with `reboot usb`; 'watchdog-reset' otherwise."""
+        console = images.load('board_usb0_console', ROOT/'tools/usb0_console.py')
+        session_end = launched + plan['watchdog']['session_seconds']
+        deadline = session_end + crumbs.interval(plan['watchdog']['mode']) + 10
+        bench = self.record['bench'] = {}
+        captured, node = None, None
+        while node is None and self.now() < session_end:
+            node = self.os_node()
+            if node is None:
+                try:
+                    if self.access.identity(self.access.discover(self.args.port)) != self.identity:
+                        break           # a new FEL instance: the board reset before it served USB0
+                except (OSError, ValueError):
+                    pass
+                self.sleep(.05)
+        if node is not None:
+            bench['os_s'] = round(self.now()-launched, 3)
+            channel = None
+            try:
+                channel = console.Channel(node)
+                status = console.result_status(channel, time.monotonic() + max(0, session_end - self.now()))
+                bench['result_s'] = round(self.now()-launched, 3)
+                if status is not None:
+                    bench['result_status'] = status
+                    self.record['failure_return'] = status == console.RESULT_FAILED
+                    # The halt follows the result: the stop classes up to the CPU clock (STOP_BOUND_S at most).
+                    console.await_halt(channel, plan['geometry']['output_address'], time.monotonic() + STOP_BOUND_S)
+                    bench['halted_s'] = round(self.now()-launched, 3)
+                    self.usb0 = channel
+                    self.record['usb0_serving'] = True
+                    try:
+                        captured = images.capture(self, plan, self.args)
+                    finally:
+                        self.usb0 = None
+                        self.record['usb0_serving'] = False
+            except Exception as error:   # Recorded; the reset below decides how the run ended.
+                bench['error'] = f'{type(error).__name__}: {error}'[:300]
+            finally:
+                if channel is not None:
+                    try:
+                        channel.close()
+                    except Exception:
+                        pass
+            self.journal()
+            node = self.os_node()
+        if node is not None:
+            fel = self.reclaim_os(node, 'stop' if captured is not None else 'deadline')
+            self.adopt(fel)
+            self.failed = False
+            self.deadline = None
+            self.reset_since_dram = True
+        else:
+            self.wait(max(1, deadline - self.now()))
+        if self.fel:
+            self.fel.acquire()
+        before, after, words = self.returned()
+        decoded = crumbs.decode(words, plan['epoch'], self.args.image if self.args.image.suffix == '.elf' else None)
+        self.record['breadcrumbs'] = decoded
+        save(self.evidence/'breadcrumbs.json', decoded)
+        require(not after & 1, 'WDT0 did not disarm after return.')
+        self.record['dram_lost'] = True
+        last = decoded.get('last', {})
+        stopped = (decoded.get('session') and last.get('stage') == crumbs.EL3_STOP and last.get('core') == 0 and
+                   resident_stop_reset(self.record['watchdog_return']['reset_words']))
+        reclaimed = any(entry['phase'] == 'stop' for entry in self.record.get('reclaimed', ()))
+        if captured is not None and reclaimed and stopped and last['value'] == resident_stop_value(OS_STOP_REBOOT_USB):
+            self.bench_captured = captured
+            self.record['normal_return'] = True
+            usb_power.enforce(self)
+            return 'returned'
+        # The OS's own DEADLINE stop ends a run whose application did not finish; it is an expected reset, not a hang.
+        self.record['expected_reset'] = bool(stopped and last['value'] == resident_stop_value(OS_STOP_DEADLINE) and
+                                             not decoded.get('fault') and not words['fault'] and
+                                             not self.record.get('cleanup_failure'))
+        return 'watchdog-reset'
+
     def capture(self, plan):
+        if getattr(self, 'bench_captured', None) is not None:
+            return self.bench_captured      # read over USB0 before the stop (bench)
         try:
             return images.capture(self, plan, self.args)
         except BaseException as error:
@@ -3246,8 +3335,7 @@ def run_options(parser, submit=False):
                         '(docs/designs/card-boot.md, stage 2).')
     parser.add_argument('--usb0-run', action='append', metavar='COMMAND',
                         help='With --boot-once-slot, once the OS USB0 device appears, run COMMAND (repeatable) over USB0, then a '
-                        'request the OS must refuse and the first command again, and record their output (tools/usb0_console.py). '
-                        'The slot\'s session must grant usb-device.')
+                        'request the OS must refuse and the first command again, and record their output (tools/usb0_console.py).')
     parser.add_argument('--no-preflight', metavar='REASON',
                         help='Queue or check an image whose host pre-flight cannot run; REASON is recorded in the entry and the result.')
     parser.add_argument('--descriptor', type=Path, help='Hash-bound image metadata; defaults to IMAGE.board.json.')
