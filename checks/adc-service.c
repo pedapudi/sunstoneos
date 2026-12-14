@@ -88,8 +88,10 @@ int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value)
 uint64_t os_owner_now_us(void){return now_us;}
 void os_owner_sleep_us(uint64_t us){now_us+=us;}
 /* The converter: once enabled with the interrupt on, every selected channel converts and the handler runs. */
+static uint64_t wait_span;
 int os_owner_wait(int (*ready)(void *),void *context,uint64_t until)
 {
+    wait_span=until-now_us;
     if(!ready(context)&&converts&&(ctrl&CTRL_EN)&&gic_enabled){
         now_us+=37;
         for(unsigned n=0;n<SS_ADC_CHANNELS;++n)if(cs_en&(1u<<n)){data[n]=100u*n+7u;ints|=1u<<n;}
@@ -141,6 +143,8 @@ int main(void)
     /* A converter that never converts: the open fails at its bound, holds the reset and returns the lease. */
     converts=0;
     assert(ss_adc_open(1,0)==-1&&!clock_held&&bgr==0&&!gic_enabled);
+    /* Its bound: the calibration allowance plus one channel at the 480-cycle period, 20 us at 24 MHz. */
+    assert(wait_span==10000u+20u);
     assert(ss_adc_info(&info)==1&&info.fault==F_FIRST&&info.channels==0);
     converts=1;
     /* GPADC0_24M not running from the oscillator: refused before any controller write. */

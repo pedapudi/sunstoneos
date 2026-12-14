@@ -44,6 +44,7 @@
 #define CONVERT_CYCLES 13u
 #define DEFAULT_ACQUIRE 48u   /* 0x2f + 1: 2 us */
 #define DEFAULT_PERIOD 480u   /* 0x1df + 1: 50 kHz */
+#define CALIBRATION_ALLOWANCE_US 10000u  /* a guess, not derived: see the first-conversion wait in open_op */
 
 enum fault { F_NONE, F_CLOCK, F_SOURCE, F_RESET, F_GIC, F_FIRST, F_CLOSE };
 static struct os_owner owner;
@@ -126,14 +127,19 @@ static int open_op(void *p)
     if(!os_owner_gic_enable(&line)){note(F_GIC,1);(void)stop();return -1;}
     const uint64_t started=os_owner_now_us();
     os_owner_wr(CTRL,os_owner_rd(CTRL)|CTRL_EN);
-    /* The converter calibrates itself at enable (GP_CTRL bit 23) and the manual gives no duration for that, so the wait
-     * for the first conversions ends on their interrupt, not on a computed time. The bound only detects a converter
-     * that never converts. Its 10 ms is not derived: it is a guess far above one round of the seven channels at the
-     * slowest period, and first_conversion_us reports what each open took, so the first board run can replace it with
-     * a measured value. */
-    const uint64_t rounds=(uint64_t)(SS_ADC_CHANNELS+1u)*period/24u;
+    /* The wait for the first conversions ends on their interrupt; the bound only detects a converter that never
+     * converts. It has two parts.
+     * Derived: in continuous mode the converter takes one sample per period of the 24 MHz clock, channel by channel
+     * (manual 18.12.5.2; ADC_FIRST_DLY keeps its reset 0, so no sample is skipped), so the first value of every
+     * selected channel is in by channels x period cycles, rounded up to the next microsecond.
+     * Not derived: the converter calibrates itself at enable (GP_CTRL bit 23, kept at its reset 1) and neither the
+     * manual nor any board record gives that duration. CALIBRATION_ALLOWANCE_US is a guess: 10 ms is about 18000
+     * conversion times (0.542 us each), with no basis for saying how close it is to the real figure.
+     * first_conversion_us reports what each open took, so the first board run can replace the guess with a measured
+     * value and a stated margin. */
+    const uint64_t round_us=((uint64_t)__builtin_popcount(a->channels)*period+23u)/24u;
     SS_STACK_TARGET(os_owner.ready,all_seen);
-    if(!os_owner_wait(SS_STACK_BIND(os_owner.ready,all_seen),NULL,started+10000u+rounds)){
+    if(!os_owner_wait(SS_STACK_BIND(os_owner.ready,all_seen),NULL,started+CALIBRATION_ALLOWANCE_US+round_us)){
         note(F_FIRST,atomic_load_explicit(&adc.seen,memory_order_acquire));(void)stop();return -1;}
     adc.first_us=(uint32_t)(os_owner_now_us()-started);
     adc.open=1;

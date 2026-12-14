@@ -66,9 +66,12 @@ the old standalone driver required.
 The 24 MHz clock GPADC0_24M is shared with the thermal sensor, which gates it on at boot. The service leases that
 clock shared and never writes it.
 
-The bound on the first conversions after enable (10 ms) is not derived, because the manual gives no calibration time.
-`ss_adc_info().first_conversion_us` records what each open took, so the first board run can replace the bound with a
-measured value.
+The bound on the first conversions after enable has two parts. One is derived: in continuous mode the converter
+takes one sample per period, channel by channel, so every selected channel has a value after channels x period cycles
+of the 24 MHz clock. The other is a guess: the converter calibrates itself at enable, and neither the manual nor any
+board record gives how long that takes. The service allows 10 ms for it, about 18000 conversion times, with no basis
+for saying how close that is. `ss_adc_info().first_conversion_us` records what each open took, so the first board run
+can replace the guess with a measured value.
 
 ### SPI
 
