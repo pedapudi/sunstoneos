@@ -74,10 +74,10 @@ Each layer owns one thing and calls only the layer below it.
 
   The default storage-write test plans 803 ms per 4 MiB flush using the
   p99 measured on port 3-1 (section 11). It adds identification, an
-  allowance for recovery and the application supervision window. A
-  session with an explicit run deadline uses that value for the test's
-  `finish_by_us`. The driver uses the enclosing board deadline and the
-  supervisor's return deadline, so the test can still sync and close.
+  allowance for recovery and the application supervision window
+  (`tools/storage_session.py`), about 124 s, which the board runner's
+  default limit covers. A session has no run deadline; the driver's own
+  bounds end a stalled write, so the test can still sync and close.
 - **Interrupt completion.** `large_sd.c:os_sd_irq` reads the masked status `MINTSTS`, accumulates it for the core (`irq_taken`), writes the same bits back to `RINTSTS` to acknowledge them, and wakes the owner. `storage_wait.c:storage_wait_run` polls, then sleeps on the interrupt or a one-shot timer as the core's wait hint says; a recheck timer bounds each interrupt sleep, so a lost interrupt delays a request and never hangs it.
 - **The storage service.** An application that lists `sunstone-a733-os-storage` in its `LIBRARIES` gets the card's FAT32 data partition from the OS (`apps/os/storage.c`, the `storage` entry of `apps/os/os-services.h`). The service's worker task mounts the volume when the OS starts, whatever the radio, SSH or the network are doing, and holds the volume and every descriptor; see "The storage service" below.
 - **Raw block device.** An application in an image without the storage service links the FAT32 service and the SDK file calls into itself, or writes raw sectors, and receives a block device from the owner: `include/sunstone_storage.h:ss_storage_enable` (verifies the bounds and opens writes), `ss_storage_open_read` (reads only), `ss_storage_region` (registers the flush buffer, so the service writes from it without a copy), `ss_storage_device` (fills the `fwr_device`), `ss_storage_close`, `ss_storage_diagnostic` and `ss_storage_mode` (the failure and mode records of section 8). The storage-write and storage-fs tests and the Bluetooth check's card bonds use this path. In an image with the storage service these calls are refused, so that the volume has one writer.

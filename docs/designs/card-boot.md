@@ -197,12 +197,13 @@ runs after it:
    every slot, and stage 2 enters the slot's image on any cold record
    (`loader.c` still also requires ONCE or the flag; the check goes at its
    next rewrite). Every OS boot serves USB0 (since 2026-12-13), so the host
-   can reclaim any slot's image; the planner no longer requires a slot
-   session without a run time to grant `usb-device` (F6).
+   can reclaim any slot's image; the planner requires no slot session to
+   grant `usb-device` (F6). No OS session has a time bound of its own, so
+   only the host's `reboot usb` ends a serving slot image.
 
    Hang recovery uses one fact the OS can state and the gate can read: the
-   OS was serving when the reset came. A resident OS whose session has no
-   end (no run time, not the stop-on-finish diagnostic) writes the running
+   OS was serving when the reset came. Every resident OS session except the
+   stop-on-finish diagnostic writes the running
    value `A733_CARD_FEL_RUNNING` (`0x5e7e0c02`) to GP2 at the first renewal
    after every service it granted has reported, and the watchdog renews
    only while GP2 holds the word it last wrote (`apps/os/watchdog.c`,
@@ -213,12 +214,14 @@ runs after it:
    ends in the warm path and FEL after one retry, and the board never loops
    on a boot that cannot serve. No count is needed: the proof is spent by
    the reset that uses it. The stop clears the running value for every
-   target except `reboot` (the `reboot usb`, deadline, thermal and halt
-   stops end serving, so a hang in them goes to FEL); EL3's software-reset
-   fallback keeps the running value only for a serving session's `reboot`.
-   A bounded session (a bench card image, whose run time ends it) never
-   writes the value, so its hangs keep the warm path to FEL with the
-   breadcrumbs intact for the runner.
+   target except `reboot` (the `reboot usb`, the diagnostic's deadline,
+   thermal and halt stops end serving, so a hang in them goes to FEL); EL3's
+   software-reset fallback keeps the running value only for a serving
+   session's `reboot`. The stop-on-finish diagnostic and the returning
+   lifetime (a FEL bench run) never write the value, so their hangs keep the
+   warm path to FEL with the breadcrumbs intact for the runner. Stage 2
+   clears GP2 before the OS starts, so the OS cannot tell a boot-once boot
+   from a power-up and writes the value in both.
 4. **Card writes put the header sector last and re-zero it on a failed
    read-back.** See
    [Writing and removing the first stage](#writing-and-removing-the-first-stage).
@@ -324,9 +327,9 @@ redirect-writing images on a gated port (rule 5).
 | F1 | No valid header at sectors 16, 256 or 2064 | ROM enters FEL | ROM steps 4 and 5 |
 | F2 | A ROM redirect word is nonzero at a warm gate entry | The gate records `0x82` and parks with WDT0 as found; the board stays off USB until a power loss | Gate source, `refuse`; every recorded contact read zero; rule 5 removes the known writers; the stopping stage 2 clears the words before its own resets |
 | F3 | The gate's cold-path arming does not take | boot0, stage 2 and the OS run unguarded; a hang needs a replug, and the RMR return still reaches FEL | The cold path writes the arming with no read-back; the code `0x86` read-back exists only on the warm and request paths |
-| F4 | A hang in boot0, stage 2 or the OS | The arming expires within 18.2 s; the warm path enters FEL, except after an OS with no end served: then the gate's cold path boots the card again (rule 3) | Rule 2; elements in the table above; `checks/card-fel-recovery.py` running-value cases |
+| F4 | A hang in boot0, stage 2 or the OS | The arming expires within 18.2 s; the warm path enters FEL, except after a resident OS (not the stop-on-finish diagnostic) served: then the gate's cold path boots the card again (rule 3) | Rule 2; elements in the table above; `checks/card-fel-recovery.py` running-value cases |
 | F5 | The gate's arming does not expire after boot0 | The stopping stage 2 resets the system itself and falls back to the RMR return after 26 s; a hang in boot0 or stage 2 in this case needs a replug | Measured not to happen on port 3-3 in an epoch started by a software reset (`1796771435750716143-dc72d2c9`) and in one started by a power-up; the two card boots that started from a WDT0 expiry and did not return remain unexplained |
-| F6 | A healthy image restarts WDT0 indefinitely | The runner reclaims it with `reboot usb` over USB0; an image whose session grants no `usb-device` and has no end would hold the board until power is removed, and every power-up would repeat the boot | Rule 3; `tools/boot-slots.py` refuses such a slot session |
+| F6 | A healthy image restarts WDT0 indefinitely | The runner reclaims it with `reboot usb` over USB0, which every OS boot serves; no OS session ends by itself, so without the host the board serves until power is removed, and every power-up repeats the boot | Rule 3; `checks/standalone-boot-slots.py` |
 | F7 | A first-stage write is interrupted | The header is absent (FEL) or the complete new image is present | Header-last order |
 | F8 | A header reads back wrong after its write | The writer writes the header sector as zeros again in the same session; if that also fails, the ROM's checksum refuses a damaged body and enters FEL | Step 6; bit 18 of `0x000f3504` and `0x03006210` read set on port 3-3 (stage 0) |
 | F9 | Power is lost during a card boot | The next power-up repeats the cold path; the boot path writes nothing to the card | Stage 2 and the OS card path issue no card write |

@@ -28,7 +28,7 @@ A failure keeps the stage reached and names the stage that did not complete. A
 later stage implies every earlier one.
 
 The firmware-only stage ends SDIO traffic when the module confirms startup. The
-radio owner then holds the platform for the admitted session lifetime so the
+radio owner then holds the platform until the OS stops so the
 Bluetooth UART client can continue. The finished SDIO upload contributes no
 event deadline. The owner still proves the platform lease and waits for the
 Bluetooth owner to close before shutting down the module.
@@ -390,9 +390,12 @@ Ticks are milliseconds. The bounds start at three points:
 Each frame has 2 s to transmit and 3 s in the queue. The lease cap is 10 minutes, far beyond the stage. Every bound
 also stops at the 50 s startup deadline (`bounded_deadline` in `apps/board/radio.c`).
 
-Three later deadlines follow in session time. The radio client application must finish by 55 s: the 60 s session end
-less the 5 s return reserve of its session, which is earlier than its 52 s run bound from its start.
-The radio owner's deadline is 10 ms before the session end, and the session ends at 60 s.
+The 50 s startup deadline and the 60 s session end below are the bounds of a board image's supervised session
+(`apps/board/radio_profile.c`). In the OS image a session has no time bound: the firmware bootstrap keeps a 120 s bound
+from the session start, and the startup, client and radio lifetime deadlines are the session's, which has none
+(`apps/os/radio_profile.c`); the board runner's limit ends the run. Under the board image's bounds the radio client
+application must finish by 55 s, the 60 s session end less a 5 s return reserve; the radio owner's deadline is 10 ms
+before the session end.
 
 - **Nominal.** On the board, firmware is confirmed about 2 s into the session and association authorizes about 4.5 s
   in. The lease should follow within 1 to 2 s and the DNS answer within tens of milliseconds; with the fence and the
@@ -632,8 +635,8 @@ no dropped frames) the access point sent HE MCS 11 at 20 MHz, 143 Mbit/s:
 The data stage's bound is the traffic's end (`traffic_bound` in `apps/board/radio.c`) rather than the address
 stage's 17 s. In the board application, which stops the module itself before its session ends, that is the 50 s
 startup deadline. In the OS image the OS stops the radio when the session stops, so the traffic runs while the session
-serves: a returning session's ends at its return cutoff, 5 s before its deadline, and other lifetimes' at the radio's
-lifetime bound. The startup deadline bounds bring-up only; as the traffic bound it ended the exchange of station run
+serves, up to the radio's lifetime bound, which follows the session's end; no OS session has one since 2026-12-13,
+so the traffic runs until the host's `reboot usb` or another stop. The startup deadline bounds bring-up only; as the traffic bound it ended the exchange of station run
 `1797209369332460136-9bd97cba` 48 s into a 600 s returning session. The runtime lease (20 s, renewed 7 s before its
 end) renews inside the bound. The client gives every request the time left until 2 s before it, and the close 1 s.
 The owner's offline fence then has the last 1 s. A request still waiting when its time ends returns a timeout and the

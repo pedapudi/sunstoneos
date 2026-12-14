@@ -333,8 +333,8 @@ connection change, suspend, overcurrent, failed transfers, an unexpected
 slot/TRB or malformed status prevents further callbacks and caller-output copy.
 Both slots and the whole DMA parent remain retained. A hub status transfer that
 ends with USB Transaction Error or Split Transaction Error is held without a
-callback for at most 1 s before that retention. The hub status transfer carries
-the session lifetime as its deadline, so this hold limit applies to it. Type-C
+callback for at most 1 s before that retention. The hub status transfer has no
+deadline of its own (a session has no time bound), so this hold limit applies to it. Type-C
 VBUS shutdown does not prove that a self-powered hub or its downstream ports
 lost external power.
 
@@ -866,7 +866,7 @@ root attachment while it debounces the connection. A device that leaves in
 that window ends its own enumeration when TinyUSB finds the port disconnected.
 
 A device must mount by the startup deadline. After a removal, the adapter waits
-for a new attachment until the session lifetime ends. The next root attachment
+for a new attachment until the OS stops (a session has no time bound). The next root attachment
 or hub port connection must then mount within the startup budget, measured
 from that attachment. The budget is the startup deadline minus the time at
 which the TinyUSB stack started.

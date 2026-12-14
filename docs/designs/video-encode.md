@@ -200,8 +200,8 @@ only when their output spans are disjoint. Applications keep output spans separa
 `ss_video_encode_picture` submits and reaps one picture.
 
 `ss_video_encode_open_stream_until`, `ss_video_encode_submit_until` and `ss_video_encode_picture_until` take an absolute
-deadline in counter microseconds. The plain calls use the session's application finish time. An application without a finish
-time supplies the deadline explicitly. Returning sessions limit the deadline to the CPU return cutoff. The open also observes
+deadline in counter microseconds. The plain calls wait without a deadline, since a session has no time bound; an application
+that wants one supplies it explicitly. The open also observes
 the power provider's supply and transition deadlines. Each picture's deadline covers queued work, register accesses, the
 interrupt wait and result publication. An expired queued picture is refused before starting the encoder.
 

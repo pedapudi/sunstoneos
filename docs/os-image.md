@@ -67,11 +67,10 @@ routes, image identity and the application's external symbol references.
 `add_sunstone_image()` selects `supervised` or `return`. A supervised image
 admits two lifetimes and selects one at run time from the contract magic
 ([the design](designs/one-os-image.md#lifetime-word-and-sealed-session)): the
-supervised lifetime uses the bounded board session, which the run's deadlines size,
-and in the resident lifetime the watchdog owner renews the watchdog from
+supervised lifetime (QEMU) has no session deadline, and in the resident lifetime the watchdog owner renews the watchdog from
 service progress. The returning lifetime has its own contract magic; a finished
 or failed run halts, keeps serving USB0 while the host reads the result, and
-ends with the OS stop's reset (`reboot usb`, or the session deadline)
+ends with the OS stop's reset when the host sends `reboot usb`
 ([the ending](designs/failure-return.md)); the runner launches every image in it.
 Faults retain resources unless their owning path proves retirement.
 
@@ -85,40 +84,30 @@ the input. `--check-only` prepares the bundle and compares the board's
 read-only clock, GPADC and SID state with the image's entry checks without a
 launch.
 
-## The session carries its lifetime
+## A session has no time bound
 
-The session lifetime is the time from the launcher arming the board to the
-diagnostic deadline. The session carries it in seconds, in the board prefix
-field `lifetime_seconds`, so one image runs sessions of different lifetimes. EL3
-admission requires the contract's diagnostic deadline to fall that many seconds
-after arming, the session decoder bounds the run's deadlines by it, and the
-thermal reading table takes ten rows per second of it from the memory ledger,
-below 4 GiB, at admission. Once the OS has halted the runner reads the table's head from image RAM
-and then the rows at the address the head holds, over USB0.
-The image itself compiles no lifetime: its watchdog marker (version 3) leaves the
-lifetime word zero, and the runner takes the lifetime from the session.
+An OS session carries no lifetime, finish time, run time or return reserve.
+The board prefix field `lifetime_seconds` is zero in every session, and
+admission refuses another value. The contract of every OS lifetime has no
+diagnostic deadline; the returning and supervised contracts have no expiry
+either, and the resident contract's expiry is its WDT0 arming. A wait that the
+session's end used to bound waits without a deadline
+(`ss_wait_until(UINT64_MAX)`).
 
-`tools/session.py build` writes the lifetime given with `--lifetime-seconds`, or
-by default the one [session_lifetime.py](../tools/session_lifetime.py) derives
-from the run's deadlines:
+The host ends a run: the board runner sends `reboot usb` when its own limit
+passes (`board.py --run-seconds`, [the runner](board-runner.md#an-os-bench-run-ends-over-usb0)).
+A hang still resets the board. The OS renews the host-armed WDT0 and S_WDG only
+while its services report, so a hung OS stops renewing and the watchdog resets
+it. The image's watchdog marker (`os_cpu_return_watchdog`, version 4) names
+only the WDT0 mode the host arms.
 
-    lifetime = max(60 s, ceil(1 s startup + 2 s setup + run_us + return_reserve_us))
-
-The 1 s is `A733_BOARD_STARTUP_SECONDS`. The 2 s is an allowance (with the 1 s startup bound, 2.5 times the worst time outside the application measured in the 2026-11-02 runs, 1.20 s; see `tools/session_setup_time.py`) for service
-start, application admission and input digests before `main`; an application
-that needs longer sets a longer `--run-us`. The 60 s floor is the lifetime
-of an application that needs less, so its services and the runner's failure
-recovery keep their earlier timing. A given lifetime has no floor, but it must
-hold the startup and setup allowance, `run_us` and `return_reserve_us`. The OS
-session decoder refuses a run whose `run_us` ends later than the lifetime
-minus `return_reserve_us`. The derivation includes both terms.
-
-The board prefix encodes the lifetime as an unsigned 32-bit count of seconds,
-and the contract encodes deadlines as 64-bit counter ticks. The supervisor
-renews the 16 s watchdog while the session runs. The host rejects a lifetime
-whose thermal report would exceed its unsigned 32-bit byte count. The memory
-ledger admits the required table below 4 GiB, with ten 56-byte rows per
-declared second and two additional rows.
+The thermal reading table holds the first 60 s of a run
+(`OS_THERMAL_RECORD_SECONDS` in `apps/os/thermal.c`): ten 56-byte rows per
+second plus an initial and a terminal row, 602 rows, taken from the memory
+ledger below 4 GiB at admission. Later rows are dropped and the report's
+overflow field records it. Once the OS has halted the runner reads the
+table's head from image RAM and then the rows at the address the head holds,
+over USB0.
 
 The RTC breadcrumb TIME word stores the low 29 bits of the 24 MHz counter
 shifted right by 10. Its power-on timestamp wraps after about 22,906 s.
@@ -127,15 +116,11 @@ including during longer sessions. [Breadcrumb layout](../include/sunstone_crumb.
 The 600 s limit in the [probe contract](board-probe-contract.md) applies to
 raw probe images.
 
-A test that needs five minutes sets `--run-us` to 300 s and gets a 308 s
-session. The storage-write test derives its write guard from the session's own
-deadline (six seconds before it, for the sync and close), not from a fixed time.
-
 ## Admission, startup and memory
 
 The application's code and the session state what a run needs: the init hook
 places the main task and sets the supervision window, and the session gives the
-inputs, outputs, devices and deadlines. Tables compiled from the application's
+inputs, outputs and devices. Tables compiled from the application's
 name and the services the image links (`apps/os/image-tables.c`) supply
 startup, supervision and interrupt routing. The OS authenticates input contents
 before calling the application main function. An image with no application

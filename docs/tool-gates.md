@@ -34,7 +34,6 @@ SD profile 3 requires `--allow-sd-1v8` when preparing inputs and when launching 
 | [tools/usb_guard.py](../tools/usb_guard.py) | The shared USB re-enumeration budget and the host xHCI health check; refuses board work after the controller has died. |
 | [tools/usb-access.py](../tools/usb-access.py) | Grants and revokes access to the single attached FEL device; refuses to choose among several. |
 | [tools/host_admission.py](../tools/host_admission.py) | Runs the EL3 admission of an OS image on the host, using the image's own admission code, before a board run. |
-| [tools/session_lifetime.py](../tools/session_lifetime.py) | Derives the session lifetime of a returning image from its run deadlines and applies the bounds and refusal terms. |
 | [tools/board_usb_power.py](../tools/board_usb_power.py) | Observes and recovers the VBUS enable on PL8 (TYPEC24). |
 | [tools/storage-update.py](../tools/storage-update.py) | Preserve card bytes and prepare bounded native updates. |
 | [tools/host_space.py](../tools/host_space.py), [tools/host_priority.py](../tools/host_priority.py) | Keep the gate, the landing and the board runner off `/tmp`, refuse to start where space is short, and set the scheduling priority of host processes that share the machine with the runner. |

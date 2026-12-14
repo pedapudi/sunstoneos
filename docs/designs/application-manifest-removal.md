@@ -4,6 +4,13 @@
 board run.** The image keeps one primary application and its optional GPU
 peer; running several applications at once is outside this design.
 
+A later change removed the session's time bound: the run deadline, return
+reserve, finish time and session lifetime that stages 2 and 3 below moved into
+the session no longer exist. The RUN extent carries the result size alone, and
+the board runner's own limit (`board.py --run-seconds`,
+[board-runner.md](../board-runner.md)) decides how long a run may take. The
+stages below describe those fields as they were landed.
+
 Today every application has a `manifest.json` ([the application
 interface](app-abi.md)). `tools/sunstone-manifest.py` turns it into the
 `sunstone_manifest` section of the image and into generated tables, and host
@@ -23,8 +30,8 @@ carries today ends in one of three places:
   memory it allocates come from symbols and calls.
 - **The OS.** Table sizes come from the unified memory ledger at the time a
   task, device or buffer is created, instead of from counts fixed at build time.
-- **The host's run description.** The inputs, the devices to grant, the run
-  deadline, the CPU clock grant and the result size of one finite run belong to
+- **The host's run description.** The inputs, the devices to grant, the CPU
+  clock grant and the result size of one finite run belong to
   the bring-up harness. They are command-line options of the session tool and
   the board runner, and reach the image in the session, as several of them
   already do. They describe one run, so no per-application file holds them and

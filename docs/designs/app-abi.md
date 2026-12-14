@@ -79,7 +79,7 @@ The application's code states its identity and placement:
 
 The session states the run (`tools/session.py build`): the inputs the host
 uploads, the outputs the host reads back, the large regions, the devices to
-grant, the run deadline, the return reserve and the result size. Each input
+grant and the result size. Each input
 and output has an address that the host places and a length. The host places
 them on 2 MiB boundaries in the application window `0x44000000`-`0x47000000`,
 then in the slot 1 area `0x48000000`-`0x79000000`, then in upper memory from
@@ -93,10 +93,10 @@ record. The CPU clock grant is the session's, and a returning session must
 carry it. Large regions are session records (`SS_EXTENT_LARGE`,
 [large regions](large-app-regions.md)).
 
-The session carries its lifetime; by default the session tool derives it from
-the run deadline and the return reserve
-([os-image.md](../os-image.md#the-session-carries-its-lifetime)). The OS refuses a
-session whose lifetime does not hold them.
+A session has no time bound: it carries no lifetime, run deadline or return
+reserve, and the board prefix's `lifetime_seconds` must be zero. The host ends a
+run with `reboot usb`; the board runner's own limit decides when
+([board-runner.md](../board-runner.md)).
 
 **The NPU core.** `struct ss_grant.npu_core` names the core whose task may use the NPU queue (`SS_NPU_CORE_NONE`, `0xffffffff`, when the session grants none). The OS fills it
 from `os_npu_queue_core()` (`apps/os/npu.h`), the same function that the queue's own test calls (`apps/os/npu-queue.c`). An
@@ -151,7 +151,7 @@ Extent types (`include/sunstone_session.h`):
   reservation (6) and the adopted DMA0 service facts (7).
 - **The run description**: INPUTS (16), an address, length and SHA-256 for
   each input; OUTPUTS (17), an address and length for each output; RUN (18),
-  the run deadline, the return reserve and the result size; and LARGE (19),
+  the result size alone (8 bytes; admission refuses another size); and LARGE (19),
   one record for each large region. Inputs and outputs are in run-description
   order.
 
@@ -195,8 +195,7 @@ card with a malformed grant is refused before it is written.
 - that every input and output lies in a placement area, on a 2 MiB boundary in
   upper memory, and overlaps no other, and that the large records are well
   formed;
-- for finite lifetimes, that the session lifetime leaves the run deadline and
-  the return reserve.
+- that the run fact is the 8-byte `struct ss_run_fact`.
 
 The board prefix keeps a `workload` word that must agree with the device
 grant (`apps/os/session.c`). It is 0 for storage, 4 for storage with keyboard, 2 for

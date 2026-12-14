@@ -112,7 +112,9 @@ shell image with the public key and an interactive mode input. Set
 `SUNSTONE_WIFI_PROFILE` to the runner-managed profile for the bench. The SSH service
 counts authenticated connections so the host's key scan cannot end the run.
 A closed final connection wakes the application to withdraw the records and
-stop the service. The session deadline bounds runs without a logout.
+stop the service. Without a logout the runner's limit ends the run with
+`reboot usb`: `tools/sunstone.py` sets it (`board.py --run-seconds`) to the login
+minutes plus OS setup, radio startup and cleanup.
 
 ## Shell settings
 
@@ -222,28 +224,17 @@ Each stage is one deliverable, gated once and run on the board once.
 Stages 1 through 3 serve the bench. The stage 4 resident image uses the same
 card configuration.
 
-### The stage 4 image and its two sessions
+### The stage 4 image and its session
 
 The resident image is the SSH shell application (`-DSUNSTONE_APPLICATION=ssh-shell`;
 MicroPython is on by default); its session grants card writes (`--device card-write`,
-with the card's bounds as the first input). It admits every lifetime. In the resident lifetime the station serves
-the network up to its lifetime deadline, and the SSH service and the shell
-take a zero finish time as no deadline.
-
-A bench slot and a production slot hold the same image and differ only in the
-session:
-
-- **Bench.** The run description bounds the application's run (`--run-us`,
-  300 s on port 3-1). The application then has a finish time, and the SSH
-  service ends it when the last authenticated connection closes or when a
-  user runs `reboot`. Without a login the bound ends it. When the application
-  ends, the supervisor stops renewing WDT0 (`apps/os/services.c`,
-  `stops_on_finish`), and the card gate's `0xb1` arming expires and returns
-  the board to FEL. A boot-once run of this slot ends in the stop-on-finish
-  record: GP2 `0x0c0240b1`, LAST `0x01115000`.
-- **Production.** The run description has no bound (`run_us` 0). The
-  application has no finish time, `reboot` answers that restart is
-  unavailable, and the image serves until power is removed.
+with the card's bounds as the first input). It admits every lifetime. A
+session has no time bound, so in the resident lifetime the station, the SSH
+service and the shell serve until the OS stops. A bench slot and a production
+slot hold the same image and the same session. On the bench the host stops it
+with `reboot usb` over USB0 (the runner's reclaim, [board runner](../board-runner.md)),
+or a user stops it with `reboot` over SSH; in production it serves until power
+is removed.
 
 The slot has five extents: the runtime at `0x41000000`, the session at
 `0x41f00000`, the radio profile and its four firmware images at `0x43000000`,
@@ -256,7 +247,7 @@ the built ELF and `S` a work directory:
 ```
 apps/os/card.py card-bounds --card-image CARD --cid CID --output S/bounds.bin
 tools/session.py build IMG --out S/t --input S/bounds.bin --device radio --device card-write \
-    --device-profile radio-scan --run-us 300000000        # omit --run-us for production
+    --device-profile radio-scan
 apps/os/card.py cold-session S/t/template/session.bin --image IMG \
     --link-check BUILD/os-image/sunstone-a733-os-ssh-shell/link-check.json \
     --card-image CARD --cid CID --bounds S/bounds.bin \
@@ -283,8 +274,8 @@ flat_runtime` and `flat_area` of the ELF; the SID words are the board's. The
 plan's payload and header go to the card with mode 10 writes. A bench boot is
 then `tools/board.py submit IMG --kind cpu-return --lifetime resident
 --boot-once-slot S/plan/plan.json --approved-by coordinator`. The runner
-admits it without the stop-on-finish test profile because the slot's session
-bounds the run, and it waits that bound longer for the board's return.
+admits it without the stop-on-finish test profile because every OS boot
+serves USB0: at the wait's deadline it stops the OS with `reboot usb`.
 The run needs `--storage-write` and the scratch descriptor, because the image
 can write the card. A boot-once run delivers no input, so the runner finds the
 scratch bounds among the slot's asset extents. The submission pre-flight runs
@@ -306,7 +297,9 @@ BASELINE and ENABLE steps in `drivers/storage/a733_mmc_platform.c`). Stage 2
 admits and keeps the same state (`boot/a733/stage2/admission.c`).
 
 Stage 4 is board-qualified on port 3-1 (2026-12-12, slot A generation 9,
-run bound 300 s, [evidence](../evidence/board-setup.jsonl)):
+run bound 300 s, [evidence](../evidence/board-setup.jsonl)). Those boots used a
+session that bounded the run, which the OS no longer supports; with it the
+logout ended the session by itself:
 
 - **Install.** A FEL run of the image saved the network file with
   `wifi join bench`, and `wifi list` showed `bench 0`. The board advertised

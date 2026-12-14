@@ -266,10 +266,9 @@ option names its needs ([the removal design](designs/application-manifest-remova
 
 - **Placement and supervision window:** the init hook (`ss_main_task`,
   `ss_progress_window`), described above.
-- **Inputs, outputs, large regions, devices, run deadline, return reserve and
-  result size:** the session, built by `tools/session.py build` from `--input`,
-  `--output`, `--large`, `--device`, `--run-us`, `--return-reserve-us` and
-  `--result-bytes`. The application names an input or output by its index in
+- **Inputs, outputs, large regions, devices and result size:** the session,
+  built by `tools/session.py build` from `--input`, `--output`, `--large`,
+  `--device` and `--result-bytes`. The application names an input or output by its index in
   `ss_grant()->regions`, which lists the inputs and then the outputs in the
   order of the options, and a large region by its index in the `--large` list.
   It defines those indices itself; hello-compute reads `regions[0]`.
@@ -332,15 +331,12 @@ The session facts the application relies on:
 - **The NPU bounds** (`--npu BOUNDS.json`, `npu_bounds` in `tools/session.py`) limit
   the ring depth and the joined sequences that the application opens with
   `ss_npu_queue_open` ([NPU resources](designs/npu-resources.md)).
-- **Run bounds.** `--run-us` is the longest time from `<name>_main` to
-  `ss_finish` (0, the default, leaves the session deadline less the return
-  reserve). `--return-reserve-us` (default 5 s) is the time kept after the
-  latest permitted `ss_finish` for the return path. By default the session
-  lifetime is `max(60 s, ceil(3 s + run_us + return_reserve_us))`, and
-  `--lifetime-seconds` sets another
-  ([session lifetime](os-image.md#the-session-carries-its-lifetime)).
-  `ss_grant()->finish_by_us` reports the finish time; `ss_finish` after it fails
-  with `0x756`.
+- **No run time.** A session has no time bound of its own: it carries no
+  finish time, run time or return reserve, and a wait bounded only by the
+  session's end waits without a deadline. The host decides how long a run may
+  take: the board runner sends `reboot usb` when its limit passes
+  (`board.py --run-seconds`, [the runner](board-runner.md)), and
+  `ss_stop_requested` reports that stop to the application.
 - **Result.** `--result-bytes` (default 48, the failure record's size) is the
   largest `ss_finish` payload. Admission allocates a result record of that
   capacity in the ledger below 4 GiB, and the image's fixed 104-byte record
@@ -402,7 +398,7 @@ the image, and collects a result. These parts of the kit serve it:
 - **Inputs** are placed by the host before launch and authenticated by
   the main task.
 - **`ss_grant()`** reports the session's device grant, region spans (the
-  inputs with their uploaded lengths, then the outputs), the cores and the finish time.
+  inputs with their uploaded lengths, then the outputs) and the cores.
 - **`ss_live()`** returns 0 until the granted devices are ready, 1 while the
   session is live, and -1 once it has ended.
 - **`ss_finish`** copies the result into the result record. In the returning
@@ -415,10 +411,9 @@ the image, and collects a result. These parts of the kit serve it:
   [Host channel contract](designs/app-abi.md#applications-call-the-os-through-plain-functions).
 
 A long-running application, in the resident lifetime, uses the same entry point
-and calls. Its `finish_by_us` is 0, it uses the device classes, `ss_progress`
-and `ss_wait_until`, and `ss_finish` ends the application while the OS keeps the
-result readable over the host channel. It typically has no inputs and no
-run deadline.
+and calls. It uses the device classes, `ss_progress` and `ss_wait_until`, and
+`ss_finish` ends the application while the OS keeps the result readable over the
+host channel. It typically has no inputs.
 
 ## Building and running an application
 
@@ -529,8 +524,8 @@ $board submit "$build/sunstone-a733-os-hello.elf" --kind cpu-return --port any -
 | `0x750` | The session ended or never became live before `<name>_main`. |
 | `0x751`, `0x752`, `0x753` | An input is missing from the session, the session ended during authentication, or its SHA-256 differs. |
 | `0x755` | `<name>_main` returned in a bench session. |
-| `0x756` | `ss_finish` from a task other than the main task, after the finish time, or with more bytes than the session's result capacity. |
-| `0x757` | `ss_wait_until` or `ss_usb_wait` from a task without a deadline slot, or past the finish time. |
+| `0x756` | `ss_finish` from a task other than the main task, a second time, or with more bytes than the session's result capacity. |
+| `0x757` | `ss_wait_until` or `ss_usb_wait` from a task without a deadline slot. |
 
 ## Limits today
 

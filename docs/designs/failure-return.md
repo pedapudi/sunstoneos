@@ -24,8 +24,9 @@ same stop as the resident lifetime.
 2. **The OS halts.** Either record requests `OS_STOP_HALT`. The stop's classes
    quiesce, in order, up to the CPU clock class (`OS_QUIESCE_CLOCK`), through
    each owner's own stop path. USB0, the PMIC and thermal keep running. The OS
-   then reports itself halted (`os_stop_halted`) and the session's deadline
-   becomes the session finish time (`os_application_finish_by_us`).
+   then reports itself halted (`os_stop_halted`) and keeps renewing its
+   watchdog while the services it keeps report. The session has no time
+   bound: the OS serves until the host sends `reboot usb`.
 3. **The host reads.** Over USB0 the runner polls the result
    (`SS_HOST_RESULT_OP`, 0x80) until the OS reports it ready, then reads the
    result and output regions and the OS's records with `SS_HOST_MEMORY_OP`
