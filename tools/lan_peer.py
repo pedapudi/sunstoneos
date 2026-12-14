@@ -563,7 +563,7 @@ def serve_ceiling(connection, board, blast_s=CEILING_BLAST_S):
     return result
 
 
-def serve(entry, wait_s, ceiling=False, sample_tcp=True, blast_s=CEILING_BLAST_S):
+def serve(entry, wait_s, ceiling=False, sample_tcp=True, blast_s=CEILING_BLAST_S, down_s=DOWN_S):
     connection, board, asks = discover(now() + wait_s, entry)
     connection = Watched(connection)
     connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -630,7 +630,7 @@ def serve(entry, wait_s, ceiling=False, sample_tcp=True, blast_s=CEILING_BLAST_S
         start = now()
         chunk = memoryview(bytes(DOWN_CHUNK_BYTES))
         count = 0
-        while now() - start < DOWN_S:
+        while now() - start < down_s:
             n = connection.send(chunk)
             sent.append([round(now() - connection.start, 6), n])
             count += n
@@ -691,10 +691,13 @@ def main():
     p.add_argument('--blast-s', type=float, default=CEILING_BLAST_S,
                    help='with --ceiling, seconds to send datagrams to the board (default %(default)s)')
     p.add_argument('--no-tcp-info', action='store_true', help='do not sample TCP_INFO (it takes the socket lock)')
+    p.add_argument('--down-seconds', type=float, default=DOWN_S,
+                   help='seconds of download (default %(default)s); a longer one loads the station for the length of a '
+                        'composition measurement (docs/designs/one-os-image.md)')
     a = p.parse_args()
     entry_epoch(a.entry)  # refuses an entry that is not in the queue before waiting
     try:
-        result = serve(a.entry, a.wait, a.ceiling, not a.no_tcp_info, a.blast_s)
+        result = serve(a.entry, a.wait, a.ceiling, not a.no_tcp_info, a.blast_s, a.down_seconds)
     except (OSError, TimeoutError) as error:
         result = {'error': type(error).__name__ + ': ' + str(error)}
     tmp = a.out + '.part'
