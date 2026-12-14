@@ -23,16 +23,19 @@ read from the command line, the image or tools/session-facts.json:
   devices, flags, workload          --device NAME for each class to grant, each granted when the session can grant it: the GPU, when the
                                     image links the GPU service. It has no session record, so the bit and the image's service are the whole
                                     grant. --device-profile radio-scan selects the passive scan producer and its pinned sources.
-                                    --device-profile usb-host (a keyboard), usb-camera or usb-serial grants the USB host class with the usb-host
-                                    board profile, whose facts and sources tools/session-facts.json records. Other classes need facts
+                                    A USB host class (usb-storage, usb-keyboard, usb-mouse, usb-serial, usb-camera) is granted when
+                                    the image links the USB host service and the class's entry point, and puts the usb-host board
+                                    facts (tools/session-facts.json) over the control or NPU records; --device-profile usb-host,
+                                    usb-camera or usb-serial names the same. audio-i2s outside the fixture profile needs
+                                    --capture-samples. Other classes need facts
                                     this file does not pin (see DEVICE_FACTS); an optional one is left out
                                     and named in session.json, a required one is an error that names what is missing.
                                     --device-profile audio-i2s uses the I2S capture fixture's linked DMA0 profile. The session
                                     requests a live Secure EL3 handoff from this boot. It carries no external DMA0 authority
   which service records             the thermal record always; the CPU clock grant only with --clock-grant (and --perf); the NPU service
                                     with --npu, which an application that uses the NPU needs (its image links an NPU entry point,
-                                    NPU_ENTRY_POINTS in tools/sunstone_abi.py; the NPU is a service, not a device bit); a DMA
-                                    copy service is refused
+                                    NPU_ENTRY_POINTS in tools/sunstone_abi.py; the NPU is a service, not a device bit); the I2S
+                                    owner's with audio-i2s; no RAM-copy (DMA) record
   NPU bounds                        --npu BOUNDS, a JSON object (npu_bounds): slots, in_flight, graphs, links, graph_bytes,
                                     tensor_bytes, sequences, observe and graph_input. Admission reserves the NPU's memory for them;
                                     ss_npu_queue_open asks for a depth and sequences within them
@@ -128,6 +131,8 @@ DERIVED = {'prefix': {'magic', 'version', 'bytes', 'epoch', 'generation', 'lease
            'cpu_grant': {'magic', 'version', 'bytes', 'epoch', 'generation', 'clusters', 'max_mhz', 'unused', 'perf', 'reserved'},
            'npu': {'magic', 'version', 'bytes', 'flags', 'sequences', 'graph_region', 'pool_base', 'pool_bytes',
                    'slots', 'in_flight', 'graphs', 'links', 'graph_bytes', 'tensor_bytes'}}
+# The audio record outside the fixture profile: everything but the owner and the inherited pins (build_session).
+DERIVED['audio'] = {name for name, _ in AUDIO if not name.startswith('_')} - {'owner', 'inherited'}
 NPU_BOUNDS = ('slots', 'in_flight', 'graphs', 'links', 'graph_bytes', 'tensor_bytes')
 REVIEWED = ROOT / 'tools/cpu-reviewed-points.json'
 # Device classes a session can grant, and the symbol that shows the image links the service behind each. The GPU, G2D and video
@@ -145,24 +150,28 @@ DEVICE_PROFILES = {
     'usb-camera': ('usb-camera', ('os_usb_service_init', 'os_usb_quiesce_start', 'ss_usb_camera_acquire')),
     'usb-serial': ('usb-serial', ('os_usb_service_init', 'os_usb_quiesce_start', 'ss_usb_serial_identity')),
     'radio-scan': ('radio', ('os_radio_start', 'os_radio_result_descriptor')),
+    'audio-i2s': ('audio-i2s', ('os_audio_return_profile', 'os_audio_return_prepare', 'os_audio_return_restore',
+                              'os_audio_return_pin_profile')),
 }
 # The radio owner owns the AIC8800 module for each of its clients: the radio-scan profile serves the Wi-Fi station (the radio
 # device) or, without it, the Bluetooth controller alone (the bluetooth device), with the station off. A profile whose
 # selection is listed here may be chosen by any of these devices instead of its own.
 PROFILE_ALTERNATIVES = {
     'radio-scan': ('bluetooth',),
-    'audio-i2s': ('audio-i2s', ('os_audio_return_profile', 'os_audio_return_prepare', 'os_audio_return_restore',
-                              'os_audio_return_pin_profile')),
 }
+# The USB host classes, each served by the USB host service and, for some, a class entry point. A session that grants any
+# of them takes the usb-host board facts (tools/session-facts.json profiles_comment['usb-host']) over its control or NPU
+# records, and workload 0 (apps/os/session.c), with or without a USB device profile; a USB profile only names one class.
+USB_HOST_SERVICE = ('os_usb_service_init', 'os_usb_quiesce_start')
+USB_HOST_CLASSES = {'usb-storage': ('ss_storage_read',), 'usb-keyboard': (), 'usb-mouse': (),
+                    'usb-serial': ('ss_usb_serial_identity',), 'usb-camera': ('ss_usb_camera_acquire',)}
+# The I2S capture service every OS image links (apps/os/capture.c); outside the returning fixture's profile a session grants
+# audio-i2s with an AUDIO record that tools/session-facts.json and --capture-samples complete (describe, build_session).
+CAPTURE_SERVICE = 'os_capture_start'
 RADIO_SCAN_SOURCES = ('tools/radio_scan_prepare.py', 'docs/designs/radio-vendor-power-sequence.md')
 # What the other classes need and the facts file does not pin: a grant of any of them is refused or left out.
-DEVICE_FACTS = {'usb-storage': 'the USB storage workload (workload 0 with the storage service and its card facts)',
-                'usb-keyboard': 'a host workload unless the session selects --device-profile usb-host',
-                'audio-i2s': 'a linked Secure DMA0 claim unless the session selects --device-profile audio-i2s',
+DEVICE_FACTS = {'audio-i2s': 'a capture length (--capture-samples) unless the session selects --device-profile audio-i2s',
                 'audio-headset': 'nothing: the headset library is retired; a headset is a Hands-Free peer of --device bluetooth',
-                'usb-mouse': 'the USB class services, which the returning lifetime excludes',
-                'usb-serial': 'a host workload unless the session selects --device-profile usb-serial',
-                'usb-camera': 'a host workload unless the session selects --device-profile usb-camera',
                 'radio': 'an explicit scan-only profile or association admission'}
 
 
@@ -181,7 +190,9 @@ def devices_for(devices, symbols, names, device_profile=None):
         raise SessionError('devices: bluetooth runs on the radio owner, whose profile --device-profile radio-scan supplies')
     granted = 0
     for name in sorted(set(devices)):
-        required_symbols = (selected[1] if selected and name == selected[0] else (GRANTABLE[name],) if name in GRANTABLE else ())
+        required_symbols = (selected[1] if selected and name == selected[0] else (GRANTABLE[name],) if name in GRANTABLE else
+                            (CAPTURE_SERVICE,) if name == 'audio-i2s' else
+                            (*USB_HOST_SERVICE, *USB_HOST_CLASSES[name]) if name in USB_HOST_CLASSES else ())
         if selected and name in choices[1:] and selected[0] not in devices:
             required_symbols = (*required_symbols, *selected[1])
         missing = [symbol for symbol in required_symbols if symbol not in symbols]
@@ -334,6 +345,18 @@ def resolved_profile(data, name):
     return {kind: {**base.get(kind, {}), **profile.get(kind, {})} for kind in kinds}
 
 
+def layered_profile(data, name):
+    """A profile's records; BASE+OVERLAY takes BASE's records under the fields OVERLAY itself names (not its base's)."""
+    if '+' not in name:
+        return resolved_profile(data, name)
+    base, overlay = name.split('+', 1)
+    records, own = resolved_profile(data, base), data['profiles'].get(overlay)
+    if own is None:
+        raise SessionError('profile: tools/session-facts.json has no profile %s' % overlay)
+    kinds = (set(records) | set(own)) - {'base'}
+    return {kind: {**records.get(kind, {}), **own.get(kind, {})} for kind in kinds}
+
+
 def profile_values(profile, kind, derived):
     """The full value dictionary of a record: the profile's facts and the derived fields, refusing an overlap."""
     given = dict(profile.get(kind, {}))
@@ -393,7 +416,8 @@ def npu_bounds(source):
     return {**values, 'flags': 1 if raw.get('observe', False) else 0, 'graph_region': graph_region}
 
 
-def describe(image, npu=None, host=None, clock_grant=False, perf=None, device_profile=None, devices=(), large=None):
+def describe(image, npu=None, host=None, clock_grant=False, perf=None, device_profile=None, devices=(), large=None,
+             capture_samples=None):
     """Everything about IMAGE that the session depends on, or a SessionError naming the field that cannot be determined."""
     host = host or records()
     image = Path(image)
@@ -430,7 +454,8 @@ def describe(image, npu=None, host=None, clock_grant=False, perf=None, device_pr
         plan['services'].append('npu')
         plan['npu'] = npu_bounds(npu)
         plan['npu_from'] = str(npu) if not isinstance(npu, dict) else 'given'
-    plan['profile'] = 'npu' if 'npu' in plan['services'] else 'control'
+    plan['usb_host'] = any(granted & names[name] for name in USB_HOST_CLASSES)
+    plan['profile'] = board_profile_name(plan)
     if device_profile == 'audio-i2s':
         if granted != names['audio-i2s'] or not clock_grant or perf or npu is not None or large is not None:
             raise SessionError('audio-i2s: use only the I2S device, the reviewed CPU clock grant and no large regions')
@@ -445,14 +470,27 @@ def describe(image, npu=None, host=None, clock_grant=False, perf=None, device_pr
         magic, owner, frames = struct.unpack('<3Q', declaration)
         if magic != AUDIO_RETURN_MAGIC or not owner or not 0 < frames < 1 << 32:
             raise SessionError('audio-i2s: the image has no valid capture profile')
+        if capture_samples is not None:
+            raise SessionError('audio-i2s: the fixture image declares its capture length; --capture-samples is for other sessions')
         plan['services'].append('audio')
         plan['audio'] = {'owner': owner, 'capture_samples': frames}
+    elif granted & names['audio-i2s']:
+        # Capture in any other session: the I2S owner's record (build_session). The length bounds the one capture
+        # buffer the OS reserves at admission (os_audio_capture_memory, 4 bytes a frame); ss_capture_open checks it
+        # against the application's format, which the session does not know.
+        if capture_samples is None or not 0 < capture_samples < 1 << 32:
+            raise SessionError('audio-i2s: a capture session needs --capture-samples N, 0 < N < 2^32')
+        plan['services'].append('audio')
+        plan['audio'] = {'capture_samples': capture_samples}
+    elif capture_samples is not None:
+        raise SessionError('audio-i2s: --capture-samples needs --device audio-i2s')
     selection = (DEVICE_PROFILES[device_profile][0], *PROFILE_ALTERNATIVES.get(device_profile, ())) if device_profile else ()
     if device_profile and any(granted & names[name] for name in selection):
-        # The NPU beside the radio owner is measured with the Bluetooth controller alone (apps/os/grants.c), not beside
-        # the Wi-Fi station or another profile's device.
-        if 'npu' in plan['services'] and (device_profile != 'radio-scan' or granted & names['radio']):
-            raise SessionError('device profile: %s has no reviewed NPU combination' % device_profile)
+        # The NPU beside the radio owner is measured with the Bluetooth controller alone; apps/os/grants.c refuses it
+        # beside the Wi-Fi station. The NPU beside a USB host class has no refusal there: the session takes the NPU
+        # records with the usb-host prefix facts (board_profile_name).
+        if 'npu' in plan['services'] and device_profile == 'radio-scan' and granted & names['radio']:
+            raise SessionError('device profile: radio-scan has no reviewed NPU combination with the Wi-Fi station')
         plan['device_profile'] = device_profile
     return plan
 
@@ -467,9 +505,21 @@ def run_of(inputs, host, outputs=(), run_us=None, return_reserve_us=None, result
         raise SessionError('run description: %s' % error) from None
 
 
+def board_profile_name(plan):
+    """The board profile of a plan: the NPU's records with the NPU, else the control profile's, under the usb-host prefix
+    facts when the session grants a USB host class or selects a USB device profile ('usb-host' over control,
+    'npu+usb-host' over the NPU's)."""
+    base = 'npu' if 'npu' in plan.get('services', ()) else 'control'
+    name = plan.get('device_profile')
+    if not (plan.get('usb_host') or name in DEVICE_PROFILES and DEVICE_PROFILES[name][0] in USB_HOST_CLASSES):
+        return base
+    return 'usb-host' if base == 'control' else base + '+usb-host'
+
+
 def device_profile_facts(plan, data):
     """Select the board facts and validate the sources of an explicit device profile."""
     name = plan.get('device_profile')
+    plan['profile'] = board_profile_name(plan)
     if name in (None, 'audio-i2s'):
         return {}
     selected = data.get('device_profiles', {}).get(name)
@@ -485,9 +535,8 @@ def device_profile_facts(plan, data):
         for source in RADIO_SCAN_SOURCES:
             if hashlib.sha256((ROOT / source).read_bytes()).hexdigest() != sources[source]:
                 raise SessionError('radio-scan: source hash differs for %s' % source)
-    # The radio owner serving the Bluetooth controller alone beside the NPU (plan() admits no other device profile with
-    # the NPU) takes the NPU's board facts; the profile's own records are the radio's.
-    plan['profile'] = 'npu' if name == 'radio-scan' and 'npu' in plan['services'] else expected
+    # The radio profile's own records are the radio's; the board records are the plan's (board_profile_name): the NPU's
+    # beside the NPU, under the usb-host prefix facts beside a USB host class.
     return selected
 
 
@@ -498,7 +547,7 @@ def build_session(plan, fact_file=FACTS, host=None, entropy=secrets.randbits):
     _, address, identity = base.image_parts(Path(plan['image']))
     data = facts(fact_file)
     selected = device_profile_facts(plan, data)
-    profile = resolved_profile(data, plan['profile'])
+    profile = layered_profile(data, plan['profile'])
     epoch, generation, lease = [entropy(62) | 1 for _ in range(3)]
     prefix = pack('prefix', profile_values(profile, 'prefix', {
         'magic': SESSION_MAGIC, 'version': SESSION_VERSION, 'bytes': 592, 'epoch': epoch, 'generation': generation,
@@ -534,7 +583,27 @@ def build_session(plan, fact_file=FACTS, host=None, entropy=secrets.randbits):
             'magic': host.SERVICE_MAGIC[host.NPU], 'version': host.SERVICE_VERSION[host.NPU], 'bytes': host.SERVICE_BYTES[host.NPU],
             'pool_base': plan['npu_pool_request'][0], 'pool_bytes': plan['npu_pool_request'][1], **plan['npu']})
         services[host.NPU] = pack('npu', npu)
-    if 'audio' in plan['services']:
+    if 'audio' in plan['services'] and plan.get('device_profile') != 'audio-i2s':
+        # The I2S owner in a resident or FEL session (apps/os/admission.c, OS_GRANT_AUDIO): the board fabric, and the
+        # board lease as the DMA0 handoff and evidence identity, so the record names this session; the established
+        # facts the admitted lifetime gives (OS_AUDIO_DMA_ESTABLISHED, apps/os/os.h: 0x3f outside the supervised
+        # lifetime); channel 0 as the receive stream's, routed to the CPU. The controller is adopted (dma_cold 0): EL1
+        # finds DMA0 open with its routes set and writes no gate or security register (drivers/dma/a733_dma_platform.c
+        # baseline), so something before EL1 must open it, as the returning fixture's EL3 does; a cold EL1 start would
+        # take the channels' security from their reset value, which the manual does not settle (docs/dma.md). The audio
+        # parent clock starts cold (audio_cold 1), as the fixture's. The owner and the inherited PB5, PB6 and PB8
+        # configurations are facts (tools/session-facts.json, audio): the pin owner compares the inherited ones with
+        # the live pins before it writes and refuses a difference (drivers/pinctrl/a733_pins.c).
+        values = unpack('prefix', prefix)
+        audio = profile_values(profile, 'audio', {
+            'magic': host.SERVICE_MAGIC[host.AUDIO], 'version': host.SERVICE_VERSION[host.AUDIO],
+            'bytes': host.SERVICE_BYTES[host.AUDIO], 'evidence': identity,
+            'fabric': values['fabric'], 'rate_hz': values['fabric_hz'], 'expected_cpu': 1, 'expected_mcu': 0,
+            'desired_cpu': 1, 'desired_mcu': 0, 'route_change_mask': 0, 'handoff': lease, 'deadline_us': 0,
+            'dma_cold': 0, 'controller': 0x04601000, 'dma_evidence': lease, 'established': 0x3f,
+            'owned_channels': 0xffff, 'service_channels': 1, 'audio_cold': 1, 'reserved': bytes(7), **plan['audio']})
+        services[host.AUDIO] = pack('audio', audio)
+    elif 'audio' in plan['services']:
         # EL3 enables just the DMA0 leaf gates, grants its RX channel and
         # verifies the route in this boot. EL1 adopts the sealed board lease.
         values = unpack('prefix', prefix)
@@ -575,17 +644,17 @@ def time_server(text):
 
 def build(image, out, npu=None, inputs=(), decoder=None, fact_file=FACTS, npu_pool=(0, 0),
           clock_grant=False, perf=None, device_profile=None, lifetime_seconds=None, outputs=(), run_us=None,
-          return_reserve_us=None, result_bytes=None, devices=(), large=None, time=None):
+          return_reserve_us=None, result_bytes=None, devices=(), large=None, time=None, capture_samples=None):
     """Write OUT/template/session.bin, input files and session.json; returns the record. time is the declared time
     server, (address bytes, port); the record keeps its port only, since the address is the local network's."""
     host = records()
-    plan = describe(image, npu, host, clock_grant, perf, device_profile, devices, large)
+    plan = describe(image, npu, host, clock_grant, perf, device_profile, devices, large, capture_samples)
     if time is not None:
         if not plan['devices'] & host.abi.DEVICES['radio']:
             raise SessionError('time server: the session must grant the radio device')
         plan['time_server'] = time
     run_us = storage_run_us(plan, run_us)
-    if 'audio' in plan['services'] and (inputs or outputs):
+    if plan.get('device_profile') == 'audio-i2s' and (inputs or outputs):
         raise SessionError('audio-i2s: the fixture takes no run inputs or external output buffers')
     if plan['devices'] & host.abi.DEVICES['card-write'] and not inputs:
         # apps/os/session.c refuses the grant without an input extent: the bounds are the first input.
@@ -619,7 +688,9 @@ def build(image, out, npu=None, inputs=(), decoder=None, fact_file=FACTS, npu_po
         record['npu'] = plan['npu']
         record['npu_from'] = plan['npu_from']
     if 'audio' in plan['services']:
-        record['audio'] = {**plan['audio'], 'dma_authority': 'live-secure-el3', 'dma_service_channels': 1}
+        fixture = plan.get('device_profile') == 'audio-i2s'
+        record['audio'] = {**plan['audio'], 'dma_service_channels': 1,
+                           'dma_authority': 'live-secure-el3' if fixture else 'adopted, opened before EL1'}
     if plan.get('device_profile'):
         record['device_profile'] = plan['device_profile']
         record['device_profile_sources'] = plan.get('device_profile_sources', {})
@@ -813,6 +884,8 @@ def main(argv=None):
                    help='the session lifetime in seconds (default: derived from the run by tools/session_lifetime.py)')
     b.add_argument('--npu-pool', type=lambda text: tuple(int(x, 0) for x in text.split(':')), default=(0, 0), metavar='BASE:BYTES',
                    help='a placement request for the NPU reservation (default 0:0, the allocator chooses; the ledger refuses an extent that is not free)')
+    b.add_argument('--capture-samples', type=int, metavar='N',
+                   help='with --device audio-i2s outside the fixture profile: the capture length in frames the OS reserves')
     b.add_argument('--time-server', metavar='ADDRESS:PORT',
                    help='the time client\'s declared server, tried after DHCP option 42\'s (needs --device radio)')
     c = commands.add_parser('check', help='decode a session and print its fields')
@@ -830,7 +903,8 @@ def main(argv=None):
                            npu_pool=args.npu_pool, clock_grant=args.clock_grant, perf=args.perf, device_profile=args.device_profile,
                            lifetime_seconds=args.lifetime_seconds, outputs=args.output, run_us=args.run_us,
                            return_reserve_us=args.return_reserve_us, result_bytes=args.result_bytes, devices=args.device,
-                           large=args.large, time=time_server(args.time_server) if args.time_server else None)
+                           large=args.large, time=time_server(args.time_server) if args.time_server else None,
+                           capture_samples=args.capture_samples)
             print('wrote %s (%d bytes, profile %s, services %s)' % (args.out / 'template/session.bin', record['session_bytes'],
                                                                    record['profile'], ', '.join(record['services'])))
             print('submit with: board.py submit %s --template %s%s%s ...' % (

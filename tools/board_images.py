@@ -450,7 +450,8 @@ def dma_admission(args, info, live=None):
     raw = path.read_bytes()
     records = load('runner_dma_records', ROOT/'apps/os/host.py')
     typed = len(raw) >= 600 and struct.unpack_from('<Q', raw, 592)[0] == records.SESSION_MAGIC
-    service = records.session_decode(raw)['extents'].get(DMA_EXTENT) if typed else None
+    extents = records.session_decode(raw)['extents'] if typed else {}
+    service = extents.get(DMA_EXTENT)
     # Every OS image links the RAM-copy service (apps/os/dma.c); a session grants it with its record.
     require(not service or info.get('dma'), 'DMA service extent for an image without the native DMA profile.')
     if service is None:
@@ -462,11 +463,22 @@ def dma_admission(args, info, live=None):
     owner, handoff, deadline, cold = struct.unpack_from('<3QI', service, 104)
     controller, evidence, established, owned, channels = struct.unpack_from('<2QI2H', service, 136)
     epoch, generation, lease = struct.unpack_from('<3Q', raw, 24)
+    # The terms of apps/os/admission.c (OS_GRANT_DMA) that need no image: an adopted controller bound to this session, the
+    # established facts of some lifetime (OS_AUDIO_DMA_ESTABLISHED: 0x5f supervised, 0x3f otherwise; the image's own
+    # admission, which policy() runs, checks the one its lifetime gives), and service channels routed to the CPU.
     require(fabric == struct.unpack_from('<6I', raw, 488) and owner and
             handoff == evidence == lease and not deadline and not cold and not route_mask and
-            expected_cpu == desired_cpu and expected_mcu == desired_mcu and desired_cpu & 1 and
-            controller == 0x04601000 and established == 0x3f and owned == 0xffff and channels == 1,
-            'DMA requires the fixed inherited DMA0 configuration and drained ownership.')
+            expected_cpu == desired_cpu and expected_mcu == desired_mcu and channels and not channels & ~desired_cpu and
+            controller == 0x04601000 and established in (0x3f, 0x5f) and owned == 0xffff,
+            'DMA requires an adopted DMA0 configuration bound to this session, with drained ownership.')
+    audio = extents.get(records.AUDIO)
+    if audio is not None:
+        # With the I2S stream DMA0 has one owner (apps/os/audio.c): both records describe the same platform and owner,
+        # and the copy channels are disjoint from the stream's channel 0.
+        require(audio[56:104] == service[56:104] and audio[104:112] == service[104:112] and
+                audio[120:132] == service[120:132] and audio[136:144] == service[136:144] and
+                audio[152:156] == service[152:156] and audio[156:158] == service[156:158] and not channels & 1,
+                'DMA and I2S records must describe one DMA0 owner and platform, with disjoint channels.')
     authority_path = template/'dma-authority.json'
     require(authority_path.is_file(), 'DMA requires template/dma-authority.json with physical authority.')
     data = authority_path.read_bytes()
@@ -811,6 +823,17 @@ def prepare(args, info, live, out, *, dma_binding=None):
         if struct.unpack_from('<I', grant, 64)[0] > 2 or any(grant[68:96]):
             grant[64:96] = bytes(32)
         services[records.CPU_GRANT] = grant
+    if records.AUDIO in services:
+        # The I2S owner's handoff and evidence name the session by its lease (tools/session.py); the returning fixture's
+        # record names none (0), since its lease is assigned after sealing, and keeps them.
+        audio = bytearray(services[records.AUDIO])
+        named = struct.unpack_from('<Q', audio, 112)[0], struct.unpack_from('<Q', audio, 144)[0]
+        if any(named):
+            require(named == (struct.unpack_from('<Q', raw, 40)[0],) * 2,
+                    'The I2S record names a lease other than its template session\'s.')
+            struct.pack_into('<Q', audio, 112, lease)
+            struct.pack_into('<Q', audio, 144, lease)
+        services[records.AUDIO] = audio
     if DMA_EXTENT in services:
         dma = bytearray(services[DMA_EXTENT])
         struct.pack_into('<Q', dma, 112, lease)
