@@ -129,7 +129,7 @@ EXCLUDED = [
     (r'^apps/os/lifetime\.c$', 'replaced by platform/qemu-os/lifetime.c'),
     (r'^apps/os/(irq|supervisor-wait|npu-observe)\.c$|^apps/board/audio\.c$',
      'A733-only paths that platform/qemu-os/platform.c, board.c or absent.c supply'),
-    (r'^platform/a733-smp-cached/(memory\.c|start\.S)$|^platform/a733/(cpu_coherence|cpu_entry|cpu_entry_native|'
+    (r'^platform/a733-smp-cached/(memory\.c|start\.S|continue\.c)$|^platform/a733/(cpu_coherence|cpu_entry|cpu_entry_native|'
      r'cpu_start|fault|memory_reservations|memory_uncached)\.(c|S)$|^runtime/memory_unaligned\.c$',
      'the A733 platform layer: platform/qemu-os/start.S and platform.c replace it'),
     (r'^kernel/scheduler/', 'the owner scheduler: every image links its sources'),
@@ -1038,10 +1038,12 @@ def main():
     # after it was ready is named by the supervisor; a transport that never reports is
     # reset by the watchdog at the first expiry. These sessions have no run bound (a production card boot), so the
     # supervisor keeps renewing after the application completes.
+    # USB0 serves on every boot (apps/os/session.c), so its owner is supervised here too and reports from the start;
+    # the application, without the USB device, does not wait for the host.
     c = run_case('resident-normal-start', no_usb_elf,
-                 scenario(fault=4, usb_ready_ms=60000, hold_ms=5000, lifetime=2), run_us=0)
+                 scenario(usb_ready_ms=usb_delay_ms, hold_ms=5000, lifetime=2), run_us=0)
     c.clean()
-    c.require('USB0-START' not in c.output, 'an ungranted resident USB0 task started')
+    c.require('USB0-START' in c.output, 'the resident USB0 task did not start')
     c.require(c.finished is not None and bytes.fromhex(c.finished['result']) == expected
               and int(c.finished['t_us']) >= 5_000_000, 'the resident session did not outlive the first watchdog expiry')
     crumb = lines(c.output, 'RESULT-CRUMB')
@@ -1050,7 +1052,7 @@ def main():
     # carries the FEL ROM's (PERI0/6, 100 MHz), as tools/board_state.py records it from a FEL contact. The thermal owner
     # reads APB1 itself, so its startup adopts boot0's value and the application finishes; an owner that takes the
     # session's value refuses at its APB1 check (stage 3 rerun, 1796773759089937026-957dc553).
-    c = run_case('resident-boot0-apb1', no_usb_elf, scenario(fault=4, usb_ready_ms=60000, hold_ms=5000, lifetime=2),
+    c = run_case('resident-boot0-apb1', no_usb_elf, scenario(usb_ready_ms=usb_delay_ms, hold_ms=5000, lifetime=2),
                  apb1=(0x03000005, 100000000), run_us=0)
     c.clean()
     c.require(c.finished is not None and bytes.fromhex(c.finished['result']) == expected,
@@ -1060,7 +1062,7 @@ def main():
     # (platform/qemu-os/absent.c), so the request goes nowhere and the supervisor keeps renewing: the application's
     # result is recorded and renewal does not stop at the completion, as it did before D2.
     c = run_case('resident-bench-completion-requests-stop', no_usb_elf,
-                 scenario(fault=4, usb_ready_ms=60000, hold_ms=5000, lifetime=2))
+                 scenario(usb_ready_ms=usb_delay_ms, hold_ms=5000, lifetime=2))
     crumb = lines(c.output, 'RESULT-CRUMB')
     c.require(len(crumb) == 1 and int(crumb[0]['word'], 16) == adler32(data),
               'the bench session did not finish its application: %s' % crumb)
