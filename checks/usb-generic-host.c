@@ -54,6 +54,7 @@ int os_stop_requested(void){return 0;}
 static int usb_host_opened;
 int os_service_open(enum os_service s){assert(s==OS_SERVICE_USB_HOST);usb_host_opened=1;return 1;}
 int os_service_started(enum os_service s){assert(s==OS_SERVICE_USB_HOST);return usb_host_opened;}
+int os_service_failed(enum os_service s){assert(s==OS_SERVICE_USB_HOST);return 0;}
 static unsigned hid_large,hid_error,hid_alternates,fixture_class,inputs,packets,payload_bytes,control_count,serial_echoes;
 static unsigned direct_write,gate_held,gate_busy;
 static uint64_t tx_ready_at,completed_tx;
