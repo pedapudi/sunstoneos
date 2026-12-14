@@ -331,13 +331,10 @@ elseif(SUNSTONE_APPLICATION STREQUAL "storage-check")
     LIBRARIES sunstone-a733-os-storage)
   add_sunstone_image(sunstone-a733-os-storage-check LIFETIME ${os_lifetime} APPLICATION storage-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "storage-fs-test")
-  # Qualifies the SDK file API (include/sunstone_fs.h) on the card; its session grants card writes like storage-write-test's,
-  # so the runner needs the coordinator's approval record for its bounds.
+  # Qualifies the storage service's file calls (include/sunstone_storage.h) on the volume.
   add_sunstone_application(storage-fs
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/storage-fs-test/main.c"
             "${SUNSTONE_SOURCE_ROOT}/apps/storage-fs-test/qualify.c"
-            "${SUNSTONE_SOURCE_ROOT}/drivers/storage/fat32_rw.c"
-            "${SUNSTONE_SOURCE_ROOT}/drivers/storage/sunstone_fs.c"
     INCLUDE_DIRECTORIES "${SUNSTONE_SOURCE_ROOT}/apps/storage-fs-test")
   add_sunstone_image(sunstone-a733-os-storage-fs-test LIFETIME ${os_lifetime} APPLICATION storage-fs)
 elseif(SUNSTONE_APPLICATION STREQUAL "latency-cost")
