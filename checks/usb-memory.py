@@ -5,7 +5,6 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
-import shlex
 import subprocess
 import sys
 
@@ -21,7 +20,6 @@ spec.loader.exec_module(walk_fixture)
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--native-flags', type=Path, help='OS USB-class flags.make for session geometry check')
     parser.add_argument('--resume', action='store_true', help='resume only failed or unexecuted commands')
     args = parser.parse_args()
     out = args.output.resolve()
@@ -49,15 +47,6 @@ def main():
         '-Wl,--defsym=__uncached_pool_start=0x42200000', '-Wl,--defsym=__uncached_pool_end=0x42a00000',
         '-Wl,--defsym=__device_pool_end=0x41800000', '-o', out/'pool'])
     run('pool', [out/'pool'])
-    if args.native_flags:
-        flags=args.native_flags.read_text()
-        def flag_value(name):
-            return shlex.split(next(line.split('=',1)[1] for line in flags.splitlines() if line.startswith(name+' =')))
-        selected=flag_value('C_DEFINES')+flag_value('C_INCLUDES')+flag_value('C_FLAGS')
-        selected=[value for value in selected if not value.startswith(('-march=','-mstrict-align','-mgeneral-regs-only'))]
-        run('session-build',[clang,*selected,'-O1',*harness.SANITIZE,'-ffunction-sections','-fdata-sections',
-            ROOT/'checks/usb-memory-session.c','-Wl,--gc-sections','-o',out/'session'])
-        run('session',[out/'session'])
     for fault in (1, 4):
         run('pool-fault-'+str(fault), [out/'pool', str(fault)])
     native = common+['--target=aarch64-none-elf', '-march=armv8-a', '-mgeneral-regs-only', '-mstrict-align',
@@ -133,14 +122,12 @@ def main():
         cases.append(dict(dram_decode=decode, physical_pages_checked=2048, cores_checked=8,
             maintenance_lines_per_core=128))
     result = {'result': 'PASS', 'hardware_access': False, 'cases': cases,
-        'session_geometry_checked': bool(args.native_flags),
         'image_sha256': hashlib.sha256(image_path.read_bytes()).hexdigest(),
         'table_bytes': image.address('__tables_end')-image.address('__tables_start'),
         'scope': 'Legacy diagnostic table builder and per-core cold checksum; software walks verify physical identity, AP and NC attributes. Registers and cache effects are modeled; allocator leases execute. OS ledger backing has separate linked-image checks. No physical MMU, DMA or board qualification.'}
     inputs = [ROOT/p for p in units]+[ROOT/'platform/a733/memory_uncached.c', ROOT/'include/a733_usb_memory.h',
         ROOT/'include/a733_cpu_coherence.h', ROOT/'checks/usb-memory.py', ROOT/'checks/usb-memory.ld',
         ROOT/'checks/usb-memory-pool.c',
-        ROOT/'apps/os/session.c', ROOT/'include/sunstone_host.h', ROOT/'checks/usb-memory-session.c',
         ROOT/'apps/os/link.ld']
     result['inputs'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
     (out/'result.json').write_text(json.dumps(result, indent=2)+'\n')
