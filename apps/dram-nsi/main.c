@@ -18,7 +18,8 @@
 void dram_nsi_main(void);
 void dram_nsi_init(void);
 _Static_assert(configNUMBER_OF_CORES == DN_CORES, "eight physical cores required");
-_Static_assert(sizeof(struct dn_result) <= 16384, "output grant");
+/* The result is larger than the 48-byte fixed record. */
+const uint32_t ss_result_bytes = sizeof(struct dn_result);
 _Static_assert(DN_REGION_BYTES + DN_STAGGER_WRAP <= DN_SLOT_BYTES, "a region fits its slot");
 static struct dn_result result;
 static StaticTask_t state[DN_CORES];
@@ -204,8 +205,6 @@ void dram_nsi_worker(void *arg)
 void dram_nsi_init(void)
 {
     ss_main_task(2, 8192, SS_CORE(6));
-    const struct ss_grant *g = ss_grant();
-    if (!g || g->main_core != 6 || g->worker_cores != 0xbf) ss_fail(0xc701);
     for (unsigned core = 0; core < DN_CORES; ++core) {
         workers[core] = xTaskCreateStaticAffinitySet(dram_nsi_worker, "nsi", 1024,
             (void *)(uintptr_t)core, 2, stack[core], &state[core], 1u << core);

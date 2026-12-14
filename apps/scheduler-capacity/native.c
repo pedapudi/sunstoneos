@@ -8,7 +8,7 @@
 void cpu_capacity_main(void);
 void cpu_capacity_init(void);
 _Static_assert(configNUMBER_OF_CORES==CAPACITY_CORES,"eight physical cores required");
-_Static_assert(sizeof(struct capacity_result)<=65536,"output grant");
+const uint32_t ss_result_bytes=sizeof(struct capacity_result);
 /* Public wrapper supplied by the OS; tasks only read the boot snapshot. */
 extern int ss_cpu_observations(unsigned,struct ss_cpu_observation *);
 static struct capacity_result result;
@@ -40,17 +40,15 @@ static void worker(void *arg)
 void cpu_capacity_init(void)
 {
     ss_main_task(2, 8192, SS_CORE(6));
-    const struct ss_grant *g=ss_grant();
-    if(!g||g->main_core!=6||g->worker_cores!=0xbf)ss_fail(0xca01);
     for(unsigned core=0;core<CAPACITY_CORES;++core){
         workers[core]=ss_task_create_static_affinity_set(worker,"capacity",1024,
             (void *)(uintptr_t)core,2,stack[core],&state[core],1u<<core);
         if(!workers[core])ss_fail(0xca02);
     }
 }
-void cpu_capacity_main(const struct ss_grant *g)
+void cpu_capacity_main(void)
 {
-    (void)g;controller=xTaskGetCurrentTaskHandle();
+    controller=xTaskGetCurrentTaskHandle();
     while(!ss_clock_ready()||ss_throttled()){
         if(ss_stop_requested())ss_fail(0xca03);ss_progress();vTaskDelay(1);
     }

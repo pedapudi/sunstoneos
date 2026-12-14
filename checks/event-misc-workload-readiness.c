@@ -6,9 +6,9 @@
 static TaskHandle_t main_task;
 static struct {unsigned waits;} result;
 static unsigned clock_ready,thermal_ready,progresses,race;
-static uint64_t finish_by;
-static uint64_t now(void){return host_time_us();}
-static int ss_live(void){return 1;}
+/* The periodic-poll mutation calls it. */
+static __attribute__((unused)) uint64_t now(void){return host_time_us();}
+static int ss_stop_requested(void){return 0;}
 static void ss_progress(void){++progresses;}
 static _Noreturn void ss_fail(unsigned code){fprintf(stderr,"failure %x\n",code);abort();}
 static int ss_clock_ready(void)
@@ -20,9 +20,10 @@ static int ss_clock_ready(void)
 static int ss_throttled(void){return !thermal_ready;}
 static void ss_wait_until(uint64_t until)
 {
-    assert(until==finish_by);
+    assert(until==UINT64_MAX);
     host_advance_us(250); /* Preemption after the caller observed its clock. */
-    assert(sunstone_deadline_wait_until(until)!=SUNSTONE_DEADLINE_ERROR);
+    /* The OS waits without a deadline of the caller's own (OS_NO_DEADLINE_US); past the model's run here. */
+    assert(sunstone_deadline_wait_until(5000000)!=SUNSTONE_DEADLINE_ERROR);
 }
 #include "workload-readiness.inc"
 static void observe(void *unused)
@@ -33,7 +34,7 @@ static void thermal_event(void *unused)
 {(void)unused;thermal_ready=1;xTaskNotifyGive(main_task);}
 static void owner(void *unused)
 {
-    (void)unused;main_task=xTaskGetCurrentTaskHandle();finish_by=5000000;
+    (void)unused;main_task=xTaskGetCurrentTaskHandle();
     assert(sunstone_deadline_register());
     if(!race){host_run_at(1000000,observe,NULL);host_run_at(2000000,clock_event,NULL);host_run_at(3000000,thermal_event,NULL);}
     wait_ready();

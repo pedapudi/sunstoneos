@@ -4,21 +4,23 @@
 #include "report.h"
 #include <string.h>
 
+/* The report is larger than the 48-byte fixed record. */
+const uint32_t ss_result_bytes=sizeof(struct dma_event_result);
+
 void dma_events_main(void);
 void dma_events_init(void);
-static uint64_t deadline;
 static uint64_t now(void){return ss_counter_ticks()/24;}
 static void wait(void)
 {
-    uint64_t t=now();
-    if(ss_stop_requested()||t>=deadline)ss_fail(0xd01);
-    ss_progress();ss_wait_until(deadline);
+    /* The RAM-copy owner's publications wake the main task; the wait has no deadline of its own. */
+    if(ss_stop_requested())ss_fail(0xd01);
+    ss_progress();ss_wait_until(UINT64_MAX);
 }
 static void sleep_until(uint64_t until)
 {
     for(;;){
         uint64_t t=now();if(t>=until)return;
-        if(ss_stop_requested()||t>=deadline)ss_fail(0xd02);
+        if(ss_stop_requested())ss_fail(0xd02);
         ss_progress();ss_wait_until(until);
     }
 }
@@ -39,10 +41,9 @@ void dma_events_init(void)
 {
     ss_main_task(2, 4096, SS_CORE(6));
 }
-void dma_events_main(const struct ss_grant *grant)
+void dma_events_main(void)
 {
-    if(!grant||!grant->finish_by_us)ss_fail(0xd04);
-    deadline=grant->finish_by_us;top();
+    top();
     struct dma_event_result result={.magic=UINT64_C(0x31545645414d444f),.version=1};
     struct ss_dma_buffers buffers;
     int r;while(!(r=ss_dma_open(&buffers)))wait();if(r<0||buffers.bytes!=4096)ss_fail(0xd05);

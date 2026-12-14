@@ -18,7 +18,8 @@
 void dram_scaling_main(void);
 void dram_scaling_init(void);
 _Static_assert(configNUMBER_OF_CORES == DS_CORES, "eight physical cores required");
-_Static_assert(sizeof(struct ds_result) <= 16384, "output grant");
+/* The result is larger than the 48-byte fixed record. */
+const uint32_t ss_result_bytes = sizeof(struct ds_result);
 _Static_assert(DS_REGION_BYTES + DS_STAGGER_WRAP <= DS_SLOT_BYTES, "a region fits its slot");
 static struct ds_result result;
 static StaticTask_t state[DS_CORES];
@@ -115,8 +116,6 @@ static void worker(void *arg)
 void dram_scaling_init(void)
 {
     ss_main_task(2, 8192, SS_CORE(6));
-    const struct ss_grant *g = ss_grant();
-    if (!g || g->main_core != 6 || g->worker_cores != 0xbf) ss_fail(0xc701);
     for (unsigned core = 0; core < DS_CORES; ++core) {
         workers[core] = ss_task_create_static_affinity_set(worker, "scaling", 1024,
             (void *)(uintptr_t)core, 2, stack[core], &state[core], 1u << core);

@@ -1,5 +1,5 @@
-/* Returning scheduler fixture: declared timers, one copied result, no device
- * access or attached application input. */
+/* Scheduler fixture: declared timers, one copied result, no device access and no input. Its waits have no deadline of
+ * their own: readiness publications, the final background stop and an OS stop wake them. */
 #include "sunstone_app.h"
 #include <stdint.h>
 #include "sunstone_bg.h"
@@ -16,21 +16,19 @@ struct result {
     uint32_t version,waits,stopped,tlbi_wakes,tlbi_issued,tlbi_core;
 };
 static struct result result;
-_Static_assert(sizeof(struct result)<=128,"Result fits the declared output");
+const uint32_t ss_result_bytes=sizeof(struct result);
 static uint64_t now(void){return ss_counter_ticks()/24;}
-static uint64_t finish_by;
 static void wait_ready(void)
 {
     while(!ss_clock_ready()||ss_throttled()){
-        uint64_t time=now();
-        if(time>=finish_by||ss_stop_requested())ss_fail(0x7c01);
-        ss_progress();++result.waits;ss_wait_until(finish_by);
+        if(ss_stop_requested())ss_fail(0x7c01);
+        ss_progress();++result.waits;ss_wait_until(UINT64_MAX);
     }
 }
 static void wait_until(uint64_t until)
 {
     for(uint64_t time=now();time<until;time=now()){
-        if(time>=finish_by||ss_stop_requested())ss_fail(0x7c01);
+        if(ss_stop_requested())ss_fail(0x7c01);
         ss_progress();++result.waits;ss_wait_until(until);
     }
 }
@@ -45,10 +43,8 @@ void event_waits_init(void)
 {
     ss_main_task(2, 4096, SS_CORE(6));
 }
-void event_waits_main(const struct ss_grant *grant)
+void event_waits_main(void)
 {
-    if(!grant||grant->main_core!=6||grant->worker_cores!=0xbf||grant->devices||!grant->finish_by_us)ss_fail(0x7c02);
-    finish_by=grant->finish_by_us;
     wait_ready();
     if(!at_top())ss_fail(0x7c03);
     struct sunstone_tlbi_sample first,last;
@@ -57,9 +53,9 @@ void event_waits_main(const struct ss_grant *grant)
     wait_until(start+600000);vSunstoneBgPhase(2);wait_until(start+1200000);
     uint64_t stopping=now();vSunstoneBgStop();
     while(ulSunstoneBgStopped()!=SUNSTONE_BG_TASKS){
-        uint64_t time=now();if(time>=finish_by)ss_fail(0x7c04);
+        if(ss_stop_requested())ss_fail(0x7c04);
         ss_progress();++result.waits;
-        ss_wait_until(finish_by);
+        ss_wait_until(UINT64_MAX);
     }
     result.stopping_us=now()-stopping;result.elapsed_us=now()-start;
     for(unsigned p=0;p<2;++p){result.bursts[p]=ulSunstoneBgValue(p+1,0,0);result.busy_us[p]=ulSunstoneBgValue(p+1,1,0);}

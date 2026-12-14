@@ -22,6 +22,9 @@ static StackType_t stacks[REL_CORES][1024];
 static TaskHandle_t handles[REL_CORES];
 static atomic_uint started,done[REL_CORES];
 static struct reliability_result result;
+const uint32_t ss_result_bytes=sizeof(struct reliability_result);
+/* The main task's core (cpu_reliability_init); every other core runs a worker. */
+#define REL_MAIN_CORE 6u
 extern uint64_t check_fp_context(uint64_t);
 static TickType_t admitted_tick;
 
@@ -80,17 +83,15 @@ static void worker(void *argument)
     /* No payload/result stores follow this release. Remaining kernel stores
      * retire at the OS per-core terminal barrier before cache cleanup. */
     atomic_store_explicit(&done[core],1,memory_order_release);
-    xTaskNotifyGive(handles[ss_grant()->main_core]);
+    xTaskNotifyGive(handles[REL_MAIN_CORE]);
     vTaskSuspend(NULL);
     ss_fail(0x500|core);
 }
 void cpu_reliability_init(void)
 {
-    ss_main_task(2, 8192, SS_CORE(6));
-    const struct ss_grant *grant=ss_grant();
+    ss_main_task(2, 8192, SS_CORE(REL_MAIN_CORE));
     admitted_tick=xTaskGetTickCount();
-    require(grant && grant->main_core==6 && grant->worker_cores==0xbf,6,0);
-    for(unsigned c=0;c<REL_CORES;++c)if(c!=grant->main_core){
+    for(unsigned c=0;c<REL_CORES;++c)if(c!=REL_MAIN_CORE){
         handles[c]=ss_task_create_static_affinity_set(worker,"cpu-rel",1024,(void *)(uintptr_t)c,
             2,stacks[c],&tasks[c],(UBaseType_t)1<<c);
         require(handles[c]!=NULL,6,c);
@@ -104,9 +105,9 @@ static int at_top(void)
     for(unsigned i=0;i<sizeof(prefix)-1;++i)if(clock[i]!=prefix[i])return 0;
     return 1;
 }
-void cpu_reliability_main(const struct ss_grant *grant)
+void cpu_reliability_main(void)
 {
-    unsigned core=grant->main_core;
+    unsigned core=REL_MAIN_CORE;
     handles[core]=xTaskGetCurrentTaskHandle();
     while(!ss_clock_ready()){live(core);vTaskDelay(1);}
     /* Pinned 26 MHz, bin-4 vendor points from a733_cpu_clock.c. The OS

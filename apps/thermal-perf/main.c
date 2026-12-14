@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* Exercise the real sensor → policy → CPU/PMIC owner path during a bounded load. The trips are the policy's own
- * (the session's, normally the vendor's 90 C passive and 110 C critical): the heat runs until the policy reports a
- * CPU passive crossing or until the session's finish time leaves only the cooling and join budget (a soak). */
+ * (the vendor's 90 C passive and 110 C critical, or the build's SUNSTONE_THERMAL_PERF_PASSIVE_MC): the heat runs until
+ * the policy reports a CPU passive crossing or for the length that /input/heat-us gives (a soak). */
 #include "FreeRTOS.h"
 #include "task.h"
 #include "sunstone_app.h"
@@ -16,6 +16,7 @@ void thermal_perf_init(void);
 void thermal_perf_main(void);
 
 static struct thermal_trial trial = {.workers = HEAT_MASK};
+const uint32_t ss_result_bytes = sizeof(struct thermal_trial);
 static StaticTask_t worker_tcb[HEAT_WORKERS];
 SS_LINKED_TASKS(heat, worker_tcb);
 static StackType_t worker_stack[HEAT_WORKERS][1024];
@@ -49,8 +50,6 @@ static void compute(void *arg)
 void thermal_perf_init(void)
 {
     if (ss_main_task(2, 8192, SS_CORE(6))) ss_fail(0xaa01);
-    const struct ss_grant *g = ss_grant();
-    if (!g || g->main_core != 6 || (g->worker_cores & HEAT_MASK) != HEAT_MASK) ss_fail(0xaa02);
     for (unsigned i = 0; i < HEAT_WORKERS; ++i) {
         workers[i] = ss_task_create_static_affinity_set(compute, "heat", 1024, (void *)(uintptr_t)i,
                         2, worker_stack[i], &worker_tcb[i], SS_CORE(cores[i]));
@@ -112,9 +111,22 @@ static void set_heat(enum heat_state state)
     for (unsigned i = 0; i < HEAT_WORKERS; ++i) xTaskNotifyGive(workers[i]);
 }
 
-void thermal_perf_main(const struct ss_grant *g)
+/* The heat's length from its input file; the application fails (0xaa04) without one. */
+static uint64_t heat_us(void)
 {
-    /* 5 s cool baseline, heat until the finish time leaves COOL_US + JOIN_US, then cooling, join and report. */
+    uint64_t us = 0;
+    int fd;
+    if (ss_storage_files(1, 512) || (fd = ss_file_open(THERMAL_PERF_INPUT, SS_FILE_READ)) < 0) ss_fail(0xaa04);
+    const long got = ss_file_read(fd, 0, &us, sizeof us);
+    (void)ss_file_close(fd);
+    if (got != (long)sizeof us || !us) ss_fail_value(0xaa04, (uint32_t)got);
+    return us;
+}
+
+void thermal_perf_main(void)
+{
+    /* 5 s cool baseline, heat for the input's length, then cooling, join and report. */
+    const uint64_t heat_length = heat_us();
     uint64_t now = ss_counter_ticks()/24, cutoff = now + 5000000;
     enum thermal_step stage = TOP_BEFORE;
     unsigned crossed = 0;
@@ -123,9 +135,7 @@ void thermal_perf_main(const struct ss_grant *g)
         if (!observe(&trial.last)) { trial.status = CLOCK_LINE; break; }
         struct trial_sample *s = &trial.last;
         now = s->us;
-        if (ss_stop_requested() || now >= g->finish_by_us || g->finish_by_us - now <= 2000000) {
-            trial.status = NO_BUDGET; break;
-        }
+        if (ss_stop_requested()) { trial.status = NO_BUDGET; break; }
         if (now >= cutoff) {
             trial.status = stage == TOP_BEFORE ? START_TIMEOUT : stage == PASSIVE ? SOAKED :
                            stage == MIDDLE ? HEAT_TIMEOUT : COOL_TIMEOUT;
@@ -138,8 +148,7 @@ void thermal_perf_main(const struct ss_grant *g)
             cleared(s,9) && at_point(&s->point,0)) {
             /* The report needs a fresh row before the declared window. */
             ss_activity_begin();
-            if (g->finish_by_us - now <= COOL_US + JOIN_US) { trial.status = NO_BUDGET; break; }
-            remember(stage++); cutoff = g->finish_by_us - COOL_US - JOIN_US; set_heat(HEAT);
+            remember(stage++); cutoff = now + heat_length; set_heat(HEAT);
         } else if (stage == PASSIVE && s->level == 1 && hot(s)) {
             crossed = s->passive & 9u;
             remember(stage++);
@@ -160,7 +169,7 @@ void thermal_perf_main(const struct ss_grant *g)
     cutoff = ss_counter_ticks()/24 + 2000000;
     while ((trial.joined = atomic_load_explicit(&joined,memory_order_acquire)) != HEAT_MASK) {
         now = ss_counter_ticks()/24;
-        if (now >= cutoff || now >= g->finish_by_us) { trial.status = JOIN_TIMEOUT; break; }
+        if (now >= cutoff) { trial.status = JOIN_TIMEOUT; break; }
         ss_progress();
         vTaskDelay(1);
     }
