@@ -205,6 +205,9 @@ int main(int argc,char **argv)
     if(is("halt-hce"))halt_error=BIT(12);
     if(is("halt-cnr"))halt_error=BIT(11);
     stop_bells=doorbells;
+    /* An attached device left idle longer than the teardown bound before the stop: the owner made no observation in
+     * that time, so the stop's teardown deadlines must start from the stop, not the last observation. */
+    if(is("idle"))now+=6000000;
     uint64_t deadline=now+1000000;
     if(is("lost"))lost=1;
     if(is("error"))reg[0x44/4]|=BIT(12);

@@ -12,7 +12,7 @@ CASES = [f'phase-{i}' for i in range(17)] + [
     'empty', 'active', 'irq', 'address-zero', 'enable-pending', 'hub', 'borrowed', 'iso', 'halted-endpoint', 'recovery-stop', 'recovery-reset',
     'port-reset', 'busy', 'unknown-phase', 'publication', 'reset-timeout',
     'port-reset-timeout', 'command-timeout', 'transfer-deadline', 'wrong-completion',
-    'deadline-extension', 'halt-timeout', 'halt-hse', 'halt-hce', 'halt-cnr', 'lost', 'error']
+    'deadline-extension', 'halt-timeout', 'halt-hse', 'halt-hce', 'halt-cnr', 'lost', 'error', 'idle']
 
 
 def main():

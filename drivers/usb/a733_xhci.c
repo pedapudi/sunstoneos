@@ -1376,6 +1376,11 @@ int a733_xhci_stop(struct a733_xhci *x,uint64_t absolute_deadline)
             x->phase==P_RESET_WAIT?S_RESET_WAIT:S_CHECK_HALTED;
         x->connected=0;x->isoch.requested=0;
         if(x->port_reset==1)x->port_reset=0; /* Software request never issued. */
+        /* The teardown bounds below (detach: DETACH_US) count from now. The last observation can be older than the bound:
+         * an owner with an idle device makes none, and a stop then found its device's teardown deadline already passed
+         * and refused the halt (all-services stops on 3-3: guard refusal 3 at the stop's first step). */
+        {uint64_t now;
+         if(SS_STACK_CALL(a733_xhci.now, x->ops.now)(x->context,&now)!=1||!a733_deadline_admit(now,&x->last_now,x->stop_deadline)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}}
         for(unsigned j=0;j<a733_xhci_device_count(x);++j){
             struct a733_xhci_device *d=&x->devices[j];
             for(unsigned i=0;i<a733_xhci_endpoint_count(d);++i)d->endpoints[i].caller=NULL;
@@ -1384,8 +1389,6 @@ int a733_xhci_stop(struct a733_xhci *x,uint64_t absolute_deadline)
         if(x->phase==P_CAP){
             if(x->operational||x->publication||x->command_kind){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
             /* init owns memory, but has performed no controller access. */
-            uint64_t now;
-            if(SS_STACK_CALL(a733_xhci.now, x->ops.now)(x->context,&now)!=1||!a733_deadline_admit(now,&x->last_now,x->stop_deadline)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
             x->stop_phase=S_DONE;return 1;
         }
     }else if(absolute_deadline<x->stop_deadline)x->stop_deadline=absolute_deadline;
