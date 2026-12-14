@@ -412,7 +412,7 @@ the image, and collects a result. These parts of the kit serve it:
   `ss_host_reply_limits`. Applications without this array use the original
   1,024-byte limit. The host reads the 64-byte frame header and collects the
   payload across transfers.
-  [Host channel contract](designs/app-abi.md#applications-call-the-os-through-plain-functions-that-are-safe-at-el0).
+  [Host channel contract](designs/app-abi.md#applications-call-the-os-through-plain-functions).
 
 A long-running application, in the resident lifetime, uses the same entry point
 and calls. Its `finish_by_us` is 0, it uses the device classes, `ss_progress`

@@ -56,7 +56,7 @@ with loader close, but excludes interrupted writes and transport recovery
 3. Measure sustained throughput on broader extents and cards, and qualify card replacement, removal and recovery, and voltage timing.
 4. Implement SDR50 and DDR50; add GPT, multiple volumes and clients.
 5. Qualify registered failure return during filesystem writes, including each retained unsafe phase. Existing write qualification also needs more interruption points, other cards, directories other than `/sunstone-test/` and concurrent writers.
-6. Map kernel and driver data EL1-only (backlog, wider than storage). An EL0 application can reach the write-service bounds object, private blob copy and controller state. The service detects a changed blob by re-hashing it on every use ([memory protection](../memory-protection.md#backlog-kernel-and-driver-data-are-reachable-from-el0)).
+6. Closed: the application runs at EL1 in the kernel's table, one trust domain with the OS, so no mapping of kernel and driver data is planned against it ([memory protection](../memory-protection.md#in-the-os-image-the-application-and-the-os-are-one-trust-domain)). The service still re-hashes its blob copy on every use.
 7. Try the busy-clear interrupt (`THLD.BCIG`, `RINTSTS` bits 17 and 13) in place of the DAT0 busy timer, and compare the flush-latency distribution and the owner task's CPU time.
 8. Images that link the SD core without `SUNXI_MMC_READ_ONLY` (the earlier driver probes) are write-capable to the runner and need a rebuild with that definition, or a coordinator approval record, before they run again.
 9. Switch the application's verify to `fwr_read_cursor` and run it on the board.
