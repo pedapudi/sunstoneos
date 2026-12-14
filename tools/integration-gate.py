@@ -401,9 +401,12 @@ def main(argv=None):
                 index = selector.indexer.generate()
                 affected_plan = selector.plan(args.affected, args.changed, index=index)
                 if args.only is not None:
-                    unknown = sorted(set(args.only) - set(index))
-                    if unknown:
-                        parser.error('--only names checks that are not in the index: ' + ', '.join(unknown))
+                    # tools/land.py selects through each recorded tree's inputs too, so it can name a check that this tree
+                    # removed. A removed check has nothing to run here; the checks that replace it are in the index and selected.
+                    removed = sorted(set(args.only) - set(index))
+                    if removed:
+                        print('--only: not in this tree, nothing to run: ' + ', '.join(removed), flush=True)
+                        args.only = [name for name in args.only if name in index]
                     # Each named check is selected as if its own file had changed (it is always one of its own inputs), and only
                     # the named checks are kept.
                     own = selector.plan(changed=['checks/' + name for name in args.only], index=index) if args.only else {'checks': []}
