@@ -1,5 +1,7 @@
 # Native read-only microSD service
 
+This is the record of the standalone SD read image (`sunstone-a733-storage-read`) as it stood when it was deleted on 2026-12-13 with the board session. The OS storage service (`apps/os/storage.c`) and its SD0 owner (`apps/os/sd_owner.c`, `apps/os/large_sd.c`) replace it; links to the deleted image files are plain text.
+
 `sunstone-a733-storage-read.elf` identifies an inserted SD card on SD0 and
 serves bounded reads from two fixed native client tasks. One MMC task owns
 all controller and provider calls. A native application task reads its sealed
@@ -56,7 +58,7 @@ The existing 880-byte version-two session uses its former reserved word at
 offset 860 as typed `sd_profile`. Zero selects the original one-bit 400 kHz
 path. One selects four-bit default speed up to the card's CSD limit and
 25 MHz. Two requires four-bit high speed at 50 MHz. Three requests UHS-I SDR104
-at 1.8 V, with high speed as its fallback ([design](sd-card.md)). Profile zero preserves its original
+at 1.8 V, with high speed as its fallback ([design](../sd-card.md)). Profile zero preserves its original
 pin route and version-two response. Nonzero profiles also require a read-only,
 file-backed SD capability marker in the actual image. An older legacy image
 cannot be prepared for a new profile merely because its session size matches.
@@ -73,7 +75,7 @@ sequence; its preparation also requires topology authority for approved 1.8 V
 signalling, an exclusive PF bank writer, observed adaptive withstand mode and
 whole-board power removal after the lifetime.
 
-The actual [MMC controller and platform](sd-card.md) read SCR, negotiate ACMD6 and,
+The actual [MMC controller and platform](../sd-card.md) read SCR, negotiate ACMD6 and,
 for profile two, check and select high speed through CMD6. Card-output disable
 and completed update precede the local module-clock change. Completed timing
 and clock readback plus final CMD13 precede client access. Native and USB clients
@@ -109,7 +111,7 @@ that the card is already cold. Both cold-state fields must be absent or false.
 The default policy still requires both cold controller and cold card authority.
 Maintenance and write admission are unchanged.
 
-The [native platform](../drivers/storage/a733_mmc_platform.c) checks that SDC0's
+The [native platform](../../drivers/storage/a733_mmc_platform.c) checks that SDC0's
 module clock is gated and its bus/reset bits are clear, and refuses enabled,
 pending or active IRQ193 state. It checks the exact inherited PF pin configuration
 and actual card presence. It enables the local bus while holding reset for at
@@ -133,7 +135,7 @@ performs no pin writes; an uncertain write faults the pin manager and retains
 ownership. The service does not restore JTAG or release pins after uncertainty.
 Actual pulls, drives, supplies and signaling still need board-specific authority.
 
-The [native controller](../drivers/storage/sunxi_mmc.c) refuses an active command,
+The [native controller](../../drivers/storage/sunxi_mmc.c) refuses an active command,
 busy controller/card state or enabled DMA before its software reset. It waits
 for reset bits to clear, configures one-bit legacy PIO and checks clock/control
 readback. It then sends CMD0 once with zero argument and the initialization
@@ -154,7 +156,7 @@ voltage setting alone cannot establish the card's signaling mode.
 
 The pinned A733 manual's section 11.3.8.6 defines `SEND_INIT_SEQ` at command bit
 15. The pinned bootloader's `drivers/mmc/sunxi_mmc.c` sets that flag for CMD0.
-These are the existing [MMC source references](sd-card.md), not runtime dependencies.
+These are the existing [MMC source references](../sd-card.md), not runtime dependencies.
 The first attempt preserves the medium: it issues initialization/identification
 and read commands, with no media write, erase, trim or regulator change. A power
 cycle is a recovery action after a retained failure, rather than a requirement

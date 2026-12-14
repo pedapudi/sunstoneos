@@ -156,11 +156,6 @@ IMAGES = {
         '-DSUNSTONE_SCHED_LATENCY_TRACE=ON',
         '-DSUNSTONE_LATENCY_NPU=ON',
     ], 'target': 'sunstone-a733-os-latency', 'elf': 'sunstone-a733-os-latency.elf'},
-    # The SD bus profile is specified by the session fixture, independently of the supervised read image.
-    'storage-read': {'configure': [
-        '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
-        '-DSUNSTONE_A733_STORAGE_READ=ON',
-    ], 'target': 'sunstone-a733-storage-read', 'elf': 'sunstone-a733-storage-read.elf'},
     # the cold-entry monitor with the stage-2 slot loader (boot/a733/stage2); the stage-2 and standalone-boot checks load its ELF and binary from the build directory
     'stage2': {'configure': [
         '-DSUNSTONE_A733_STAGE2=ON',

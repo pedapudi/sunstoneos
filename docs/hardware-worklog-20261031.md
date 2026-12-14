@@ -954,7 +954,7 @@ to the stated scope:
   mux 3 for SDC2 and mux 4 for SDC3. Focused host checks cover both routes,
   conflicting ownership and controller refusal; native compilation passes.
   Earlier model evidence used the NAND pin function and cannot establish correct
-  eMMC routing. The [native read-only eMMC application](emmc-read-application.md)
+  eMMC routing. The native read-only eMMC application
   connects either explicitly selected controller to the existing copied-client
   service. Both controller instruction checks, admission and host capture pass.
   Evidence: `emmc-native-20261018/`. Neither current board has eMMC populated;
@@ -988,7 +988,7 @@ to the stated scope:
   checks pass under `resume-maintenance-usb-1026/snapshot/`; added cost is
   100 code bytes and 32 task-frame bytes with no additional buffers.
   No profile has written physical media or measured DMA backup throughput. The separate
-  [supervised read-only SD service](storage-read-application.md) identifies the
+  [supervised read-only SD service](history/storage-read-application-20261213.md) identifies the
   card and serves repeated ranges to two native clients: up to sixty-four sectors
   through DMA in high-speed profiles, or eight sectors through PIO in legacy
   profiles. Optional eMMC remains eight-sector PIO.

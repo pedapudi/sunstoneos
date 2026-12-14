@@ -1093,7 +1093,7 @@ boundary.
 **Files:** [drivers/storage/sunxi_mmc.c](../../drivers/storage/sunxi_mmc.c),
 [include/sunxi_mmc.h](../../include/sunxi_mmc.h),
 [platform/a733-storage-update/worker.c](../../platform/a733-storage-update/worker.c),
-[apps/storage-read/native.c](../../apps/storage-read/native.c).
+apps/storage-read/native.c.
 
 **Current behavior.** The SD/eMMC core moves at most 16 FIFO words (64 bytes)
 per poll and reads STATUS before every word. Every owner polls once per tick.
