@@ -75,7 +75,7 @@ def main():
         command = flags + [str(ROOT / p) for p in (*sources, 'runtime/memory.c', 'runtime/memmove.c')] + [
             '-nostdlib', '--ld-path=' + str(lld), '-Wl,-Ttext=0x41000000', '-Wl,-e,os_check_run', '-Wl,--gc-sections']
         command += ['-Wl,--wrap=os_audio_stream_open']
-        runs = [(mode, case, frames) for mode, case in enumerate(model.CASES)
+        runs = [(mode, case, frames) for mode, case in enumerate(model.CASES) if case
                 for frames in (model.LENGTHS if mode == 0 else [16000])]
         segments, symbols = model.image(command, args.output, owner + '-return')
         cases = {}
