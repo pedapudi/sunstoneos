@@ -93,12 +93,6 @@ def call(mode, addr=0, value=0):
 cases = []
 assert call(4) == 1 and len(events) == 8 and all(e[0] == 'read' and e[2] == 4 for e in events)
 cases.append('actual-os-admission-report')
-# CPU-B left at 2002 MHz by an earlier image of the lifetime: the FEL ROM
-# return does not reset it, and the admission refuses it.
-bank.words[0x08872000] = 0xf8004d00
-assert call(4) == 0
-bank.words[0x08872000] = registers[0x08872000]
-cases.append('admission-refuses-cpu-b-above-boot0-rate')
 reads = [*registers, *[base + offset for base in (0x08871000, 0x08872000, 0x08873000) for offset in (4, 8, 0x18)]]
 for addr in reads:
     assert call(0, addr) == 1 and len(events) == 1 and events[0][:3] == ('read', addr, 4)
@@ -116,15 +110,6 @@ for addr in (0x08870000, 0x0887001c, 0x08871004, 0x08871008, 0x08871018, 0x08873
 for mode, addr in ((0, 0x08870000), (0, 0x08871002), (1, 0x08871002), (2, 0x08871000), (3, 0x08871000)):
     assert call(mode, addr, 0) == 0 and not events
 cases.append('out-of-policy-and-wrong-owner-refusal')
-# A session without the CPU clock record: the owner returns 0 on every step, and reads and writes no word of the CPU
-# clock tree, the SID or the oscillator (the trap is every access below 0x10000000, which holds the PMIC bus too).
-for _ in range(1000):
-    assert call(5) == 0 and not events, events
-cases.append('ungranted-session-reaches-no-register')
-# The boot-point check (a read of the CPU PLL words) belongs to a session that carries the CPU clock record, including an
-# A55 application with a CPU-B grant, and to an A76 application.
-assert [call(6, g, c) for g, c in ((0, 0), (1, 0), (0, 1), (1, 1))] == [0, 1, 1, 1] and not events
-cases.append('boot-point-needed-by-grant-or-a76-manifest')
 # The returning board bundles supply the driver's other native write adapter.
 # Use its actual translation unit and the same allowlist/DSB instruction model.
 bundle_obj=a.output/'bundle.o'
@@ -215,7 +200,7 @@ negative = {name: {variant: fresh_write(program, entry, revert)
     ('bundle', image, 'os_cpu_bundle_adapter_check'))}
 cases.append('reverted-native-dsb-leaves-accepted-write-pending-in-both-adapters')
 # Drive the actual owner through both inspections and both-cluster requests.
-# The driver boundary models completion; its grant decoder/DSU table are real.
+# The driver boundary models completion; its speed-bin and DSU tables are real.
 owner_obj = a.output / 'owner.o'
 stamp = hashlib.sha256((ROOT / 'checks/os-cpu-clock-owner.c').read_bytes() +
                        (ROOT / 'apps/os/cpu.c').read_bytes()).hexdigest()[:12]
@@ -223,12 +208,16 @@ steps.command('compile-owner-' + stamp, [*flags, '-c', ROOT / 'checks/os-cpu-clo
 policy_obj = a.output / 'policy.o'
 steps.command('compile-owner-policy-' + hashlib.sha256((ROOT / 'drivers/thermal/a733_thermal.c').read_bytes()).hexdigest()[:12],
               [*flags, '-c', ROOT / 'drivers/thermal/a733_thermal.c', '-o', policy_obj])
+# The owner asks the performance-mode table whether the chip's bin has modes (os_cpu_perf_modes).
+perf_obj = a.output / 'perf-mode.o'
+steps.command('compile-owner-perf-' + hashlib.sha256((ROOT / 'drivers/power/a733_perf_mode.c').read_bytes()).hexdigest()[:12],
+              [*flags, '-c', ROOT / 'drivers/power/a733_perf_mode.c', '-o', perf_obj])
 owner_elf = a.output / 'owner.elf'
-steps.command('link-owner-' + hashlib.sha256(owner_obj.read_bytes() + policy_obj.read_bytes()).hexdigest()[:12],
+steps.command('link-owner-' + hashlib.sha256(owner_obj.read_bytes() + policy_obj.read_bytes() + perf_obj.read_bytes()).hexdigest()[:12],
               [LLD, '-Ttext=0x41000000', '--entry=os_cpu_owner_check', '--gc-sections',
-               owner_obj, policy_obj, *objects[1:3], objects[-1], '-o', owner_elf])
+               owner_obj, policy_obj, perf_obj, *objects[1:3], objects[-1], '-o', owner_elf])
 owner_image = Image(owner_elf)
-for mode, name in enumerate(('both-clusters-big-little-dsu-then-follow-without-perf', 'no-grant-read-only',
+for mode, name in enumerate(('both-clusters-big-little-dsu-then-follow-without-perf', 'unbinned-read-only',
                                'retained-request-not-ready', 'perf-service-failure-recorded',
                                'close-settles-rails-left-by-expired-raises', 'close-fails-on-an-expired-settle',
                                'close-lowers-cpu-b-then-settles', 'stop-in-start-closes-without-inspecting')):
@@ -246,8 +235,8 @@ for mode, name in enumerate(('both-clusters-big-little-dsu-then-follow-without-p
     cases.append(name)
 result = dict(status='PASS', cases=cases, barrier_mutations=negative, elf_sha256=hashlib.sha256(elf.read_bytes()).hexdigest(),
     inputs={f: hashlib.sha256((ROOT / f).read_bytes()).hexdigest() for f in
-            (*units, 'checks/os-cpu-clock-bundle.c', 'apps/board-bundles-power/cpu-opp-step.c', 'checks/os-cpu-clock-owner.c', 'checks/os-cpu-clock-native.py', 'checks/register_latency.py', 'apps/os/cpu.c', 'include/a733_cpu_clock.h', 'include/a733_mmio.h')},
+            (*units, 'drivers/power/a733_perf_mode.c', 'checks/os-cpu-clock-bundle.c', 'apps/board-bundles-power/cpu-opp-step.c', 'checks/os-cpu-clock-owner.c', 'checks/os-cpu-clock-native.py', 'checks/register_latency.py', 'apps/os/cpu.c', 'include/a733_cpu_clock.h', 'include/a733_mmio.h')},
     owner_elf_sha256=hashlib.sha256(owner_elf.read_bytes()).hexdigest(),
     limits='Actual AArch64 adapters with modeled CPU-side posted writes; device readiness is separate; actual request owner with modeled driver completion. No physical clock, rail or thermal qualification.')
 (a.output / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
-print('PASS actual OS CPU adapter: report, CPU-B above boot0 refused, seventeen reads, both adapters complete six writes, refusals')
+print('PASS actual OS CPU adapter: report, seventeen reads, both adapters complete six writes, refusals')

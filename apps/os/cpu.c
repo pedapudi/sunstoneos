@@ -273,14 +273,10 @@ int os_cpu_clock_step(const struct a733_thermal_policy *policy)
         SS_STACK_TABLE(a733_cpu_clock_ops.read, clock_ops, read);
         SS_STACK_TABLE(a733_cpu_clock_ops.write, clock_ops, write);
         SS_STACK_TABLE(a733_cpu_clock_report.read, clock_ops, read);
-        /* What the driver may change: both clusters up to the bin's top points, named with this boot's generation. A
-         * chip without a bin column gets an empty grant, under which the driver inspects and reports and changes
-         * nothing. */
-        struct a733_cpu_clock_config config={.owner=A733_BOARD_CPU_OWNER};
-        uint32_t top[2];bin_tops(top);
+        /* The driver may set any point of the chip's speed bin, up to its top points; a chip without a bin column has
+         * no points, and the driver inspects and reports and changes nothing. */
+        const struct a733_cpu_clock_config config={.owner=A733_BOARD_CPU_OWNER};
         owner.perf=os_cpu_perf_modes();
-        if(top[0])config.grant=(struct a733_cpu_clock_grant){.session=os_boot()->generation,.clusters=3,
-            .max_mhz={top[0],top[1]},.perf=owner.perf?A733_PERF_HIGH:0};
         if(!a733_cpu_clock_init(c,&config,&clock_ops,&owner,&providers.shared.clocks,&providers.shared.rails,
                &providers.shared.pmic,policy))return REFUSED(0);
         owner.phase=INSPECT;owner.cluster=A733_CPU_LITTLE;
@@ -332,13 +328,11 @@ int os_cpu_clock_step(const struct a733_thermal_policy *policy)
          * for the clusters' top points. A chip without a bin column has no points and gets no request. */
         static const unsigned order[3]={A733_CPU_BIG,A733_CPU_LITTLE,A733_CPU_DSU};
         static const unsigned sensor[3]={1u<<0,1u<<3,1u<<3};
-        const struct a733_cpu_clock_grant *g=&c->config.grant;
-        for(;owner.cluster<3;++owner.cluster){
+        uint32_t top[2];bin_tops(top);
+        for(;top[0]&&owner.cluster<3;++owner.cluster){
             const unsigned d=order[owner.cluster];
-            const unsigned granted=d==A733_CPU_DSU ? g->clusters==3u : g->clusters&(1u<<d);
-            if(!granted)continue;
             if(!(a733_thermal_policy_seen(policy)&sensor[owner.cluster]))return 1;
-            uint32_t target=d==A733_CPU_DSU ? 0 : g->max_mhz[d];
+            uint32_t target=d==A733_CPU_DSU ? 0 : top[d];
             if(d==A733_CPU_DSU){
                 const uint32_t big=c->applied_mhz[A733_CPU_BIG] ? c->applied_mhz[A733_CPU_BIG] : mhz(A733_CPU_BIG);
                 target=c->report.binned ? a733_cpu_clock_dsu_top(c->report.bin,c->applied_mhz[A733_CPU_LITTLE],big) : 0;
