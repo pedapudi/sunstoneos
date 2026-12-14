@@ -23,7 +23,9 @@ struct port {
  uint64_t generation, next_cookie; uint16_t packet;
  bool attached, ftdi, waiting_page;
 };
-static struct port ports[SS_USB_SERIAL_PORTS];
+/* One record per device address the host can hold, taken from the host's owner memory at the first port's use, not kept
+ * static (apps/os/owner-memory.h). Null until then. */
+static struct port *ports;
 static inline void publish_stats(struct port *p,unsigned n) {
 #ifdef SUNSTONE_SYSINFO
  if(os_obs_serial_stats && p->generation)os_obs_serial_stats(&p->observer,n,p->generation,p->attached,&p->stats);
@@ -47,15 +49,20 @@ bool ss_usb_serial_set_retained(unsigned retained)
  if(!retained||retained>=A733_XHCI_ISOCH_BUFFERS)return false;
  const unsigned count=retained+1; /* The active IN transfer owns its own page. */
  if(count<receive_depth)return false;
- for(unsigned n=0;n<SS_USB_SERIAL_PORTS;++n)
+ for(unsigned n=0;ports&&n<SS_USB_SERIAL_PORTS;++n)
   if(ports[n].ops&&!reserve(&ports[n],count))return false;
- for(unsigned n=0;n<SS_USB_SERIAL_PORTS;++n)
+ for(unsigned n=0;ports&&n<SS_USB_SERIAL_PORTS;++n)
   if(ports[n].ops)ports[n].depth=count;
  receive_depth=count;return true;
 }
 __attribute__((weak)) void ss_usb_serial_ready(unsigned p) { (void)p; }
 __attribute__((weak)) void ss_usb_serial_changed(unsigned p, bool a) { (void)p; (void)a; }
-static struct port *get(unsigned p) { return p < SS_USB_SERIAL_PORTS ? &ports[p] : NULL; }
+static struct port *get(unsigned p)
+{
+ if(p>=SS_USB_SERIAL_PORTS)return NULL;
+ if(!ports&&!(ports=usb_host_zalloc(SS_USB_SERIAL_PORTS*sizeof(*ports))))return NULL;
+ return &ports[p];
+}
 static void free_slot(struct port *p,unsigned n,struct slot *s) {
  if(p->ops && s->data) { SS_STACK_LOAD(ss_usb_serial_buffer_ops.release, p->ops->release)(p->context,n,s->dma_token); s->data=NULL; }
  s->state=FREE;

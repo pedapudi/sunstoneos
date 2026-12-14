@@ -4,12 +4,15 @@
 #include "sunstone_usb_transport.h"
 #include "sunstone_usb_service.h"
 #include "tusb.h"
+#include "usb-host-memory.h"
 #include <limits.h>
 #include <string.h>
 /* identify: 0 none, 1 the serial-number read is due, 2 it is in flight, 3 the identity is published. */
 struct native_port { uint8_t address,in,out; bool attached; unsigned identify; uint16_t vid,pid; uint8_t string[128]; struct ss_usb_serial_identity id; };
 static uint64_t attachments;
-static struct native_port ports[SS_USB_SERIAL_PORTS];
+/* One record per device address the host can hold (SS_USB_SERIAL_PORTS): taken from the host's owner memory, the OS's ledger,
+ * when the host starts the serial path, not kept static (apps/os/owner-memory.h). Null until then. */
+static struct native_port *ports;
 static struct sunstone_usb_transport *transport;
 static struct { unsigned port; uint64_t token, core_token; const uint8_t *data; size_t bytes; bool deferred; } loan;
 static uint64_t sequence;
@@ -30,6 +33,7 @@ static void release(void *ctx,unsigned n,uint64_t token) {
 static const struct ss_usb_serial_buffer_ops buffer_ops={acquire,release};
 int os_usb_serial_native_start(struct sunstone_usb_transport *t) {
  if(!t || !t->ops || !t->ops->acquire || !t->ops->release || !t->ops->submit) return -1;
+ if(!ports && !(ports=usb_host_zalloc(SS_USB_SERIAL_PORTS*sizeof(*ports)))) return -1;
  transport=t; return 1;
 }
 int os_usb_serial_native_depth(unsigned retained) {
@@ -94,7 +98,7 @@ static void serial_read(tuh_xfer_t *x) {
 /* Host task, each pass: read a newly attached port's IDs and serial number. A read refused because the device's
  * control pipe is busy is tried again on a later pass, which that transfer's completion brings. */
 void os_usb_serial_native_poll(void) {
- if(stopping) return;
+ if(stopping || !ports) return;
  for(unsigned n=0;n<SS_USB_SERIAL_PORTS;n++) {
   struct native_port *p=&ports[n]; tusb_desc_device_t d; uint32_t h[5];
   if(ss_usb_serial_waiting_page(n)) (void)sunstone_cdch_rx_start((uint8_t)n);
@@ -112,7 +116,7 @@ void os_usb_serial_native_poll(void) {
  }
 }
 static void publish(void) {
- if(stopping || loan.token) return;
+ if(stopping || !ports || loan.token) return;
  for(unsigned n=0;n<SS_USB_SERIAL_PORTS;n++) {
   struct ss_usb_serial_view v;
   /* Data that arrives before the port is identified waits in the class ring until it connects. */
@@ -127,7 +131,7 @@ static void publish(void) {
  }
 }
 void ss_usb_serial_ready(unsigned n) { (void)n; publish(); }
-unsigned os_usb_serial_native_state(void) { return (ports[0].attached ? 1u : 0u) | (ports[0].identify & 3u) << 1; }
+unsigned os_usb_serial_native_state(void) { return ports ? (ports[0].attached ? 1u : 0u) | (ports[0].identify & 3u) << 1 : 0u; }
 void os_usb_serial_native_release(uint64_t token) {
  if(!loan.token || loan.token!=token) return;
  if(tx.busy && tx.borrowed) { loan.deferred=true; return; }
@@ -201,7 +205,7 @@ int os_usb_serial_native_config(unsigned n,uint32_t baud,unsigned bits,unsigned 
 }
 /* SET_CONTROL_LINE_STATE alone: the configured() chain then completes after this one transfer. */
 int os_usb_serial_native_control(unsigned lines) {
- if(stopping || lines>3) return -1;
+ if(stopping || !transport || lines>3) return -1;
  for(unsigned n=0;n<SS_USB_SERIAL_PORTS;n++) if(ports[n].attached && ports[n].identify==3) {
   struct config *c=&configs[n]; if(c->busy) return -1;
   config_port=n; *c=(struct config){.busy=true,.step=3};
@@ -222,7 +226,7 @@ int os_usb_serial_native_config_result(unsigned n) {
 }
 
 int os_usb_serial_native_configure(const struct ss_usb_serial_line *line) {
- if(!line) return -1;
+ if(!line || !transport) return -1;
  for(unsigned n=0;n<SS_USB_SERIAL_PORTS;n++) if(ports[n].attached) {
   config_port=n;
   return os_usb_serial_native_config(n,line->baud,line->bits,line->parity,line->stop,line->rtscts!=0);
@@ -233,12 +237,13 @@ int os_usb_serial_native_configured(void) { return os_usb_serial_native_config_r
 
 extern void sunstone_cdch_control_quiesced(uint8_t);
 void os_usb_serial_native_quiesced(unsigned n) {
- if(n>=SS_USB_SERIAL_PORTS || ports[n].attached) return;
+ if(!ports || n>=SS_USB_SERIAL_PORTS || ports[n].attached) return;
  if(tx.busy && tx.port==n) write_done(NULL,2,0);
  configs[n].busy=false; configs[n].result=-1;
  sunstone_cdch_control_quiesced((uint8_t)n); ss_usb_serial_quiesced(n);
 }
 void os_usb_serial_native_quiesce(uint8_t address) {
+ if(!ports) return;
  for(unsigned n=0;n<SS_USB_SERIAL_PORTS;n++) if(ports[n].address==address) os_usb_serial_native_quiesced(n);
 }
 /* Original host task, only after the controller halt proof. Detaching the
