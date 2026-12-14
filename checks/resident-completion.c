@@ -1,8 +1,8 @@
 /* Production resident supervision with modeled service progress and WDT0.
  * The FreeRTOS shim supplies task context; no hardware is accessed. The
- * second argument is the application's finish time: nonzero for a bounded
- * session, whose completion requests the stop routine's DEADLINE ending (D2)
- * as the stop-on-finish diagnostic's does, and renewal goes on into the stop. */
+ * application has no finish time: its completion stops the OS only in the
+ * stop-on-finish diagnostic, through the stop routine's DEADLINE ending (D2);
+ * otherwise renewal goes on after it. */
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -10,43 +10,32 @@
 #include "host_rtos.h"
 #include "os.h"
 #include "application.h"
-#include "sunstone_session.h"
 static uint64_t ticks=12000000;
 static unsigned reloads,finished,succeeded,deadline_requests;
 /* Declared weak as apps/os/services.c declares it, before this definition. */
 int os_stop_deadline_request(void) __attribute__((weak));
 int os_stop_deadline_request(void){++deadline_requests;return 1;}
-static uint64_t finish_by;
 #ifdef SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH
 #define STOPS 1
 #else
-#define STOPS (finish_by!=0)
+#define STOPS 0
 #endif
 uint64_t a733_fault_pending;
 uint64_t board_runtime_deadline_us(void){return UINT64_MAX;}
 int os_watchdog_reload(void *owner){assert(owner==&ticks);++reloads;return 1;}
-/* The GP2 policy word (apps/os/watchdog.c): the running value is written once every service reported, only in a session
- * with no end (no run time and not the stop-on-finish diagnostic), so a bounded session's hang keeps the warm path. */
+/* The GP2 policy word (apps/os/watchdog.c): the running value is asked for once every service has reported (the
+ * watchdog unit writes the card's word only on a card boot). */
 static int policy_word;static unsigned policy_writes;
 int os_watchdog_policy(void *owner,int running)
 {assert(owner==&ticks);if(running!=policy_word){++policy_writes;policy_word=running;}return 1;}
-const struct ss_run_fact *os_session_run(void){static struct ss_run_fact run;run.run_us=finish_by?1000000:0;return &run;}
 int os_application_finished(void){return finished;}
 int os_application_succeeded(void){return succeeded;}
-uint64_t os_application_finish_by_us(void){return finish_by;}
 int os_npu_complete(void){return 0;}
-static void model_main(const struct ss_grant *grant){(void)grant;}
+static void model_main(void){}
 const struct ss_application ss_application={.name="model",.main=model_main};
-const struct os_session *os_session_admitted(void)
-{
-#define EVERY(name,bit,with) |OS_GRANT_##name
-    static const struct os_session s={.board={.workload=4},.granted=0 OS_GRANT_ROWS(EVERY)};
-#undef EVERY
-    return &s;
-}
 const struct os_task_row os_task_rows[OS_TASKS]={
     {"pmic",1000000},{"usb0",1000000},{"typec",1000000},
-    {"power",1000000},{"usb2",1000000},{"application",1000000},OS_SERVICE_TABLE};
+    {"power",1000000},{"usb2",1000000},{"application",0},OS_TASK_TABLE};
 /* Every image links the GPU queue; with no GPU fault and no waiting recognizer its state is idle (0). */
 unsigned os_gpu_queue_state(void){return 0;}
 #include SERVICES_SOURCE
@@ -65,7 +54,7 @@ static void task(void *argument)
     }
     for(unsigned i=0;i<OS_TASKS;++i)board_service_progress(i);
     assert(board_resident_renew(&ticks,4*24000000)==1&&reloads==1);
-    assert(policy_word==!STOPS&&policy_writes==(unsigned)!STOPS);
+    assert(policy_word==1&&policy_writes==1);
     finished=1;succeeded=mode!=2;
     if(mode==3)a733_fault_pending=1;
     if(mode==4){host_advance_us(2000000);ticks=host_counter();} /* Stale service. */
@@ -89,8 +78,7 @@ static void task(void *argument)
 }
 int main(int argc,char **argv)
 {
-    assert(argc==3);unsigned mode=(unsigned)atoi(argv[1]);
-    finish_by=strtoull(argv[2],NULL,0);
+    assert(argc==2);unsigned mode=(unsigned)atoi(argv[1]);
     host_rtos_run(task,&mode,2,10000000);
     puts("PASS resident completion");return 0;
 }

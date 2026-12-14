@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Check deliberate completion and failure discrimination in resident supervision, for the stop-on-finish diagnostic
-and for production builds in bounded (bench) and unbounded sessions."""
+and for production builds, where a finished application does not stop the OS."""
 import argparse
 import json
 from pathlib import Path
@@ -11,8 +11,7 @@ from harness import environment
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--out', '{output}']]
-CHECK_INPUTS = ['apps/os/services.c', 'apps/os/application.c', 'apps/os/main.patch',
-                'checks/resident-completion.c']
+CHECK_INPUTS = ['apps/os/services.c', 'apps/os/os-services.h', 'checks/resident-completion.c']
 
 
 def main():
@@ -32,11 +31,9 @@ def main():
                                            ROOT / 'platform/a733-smp-cached', ROOT / 'apps/os', ROOT / 'apps/board'])
         for mode, name in enumerate(('liveness-bypass', 'silent-services', 'failed-result',
                                      'fault-before-stop', 'stale-service', 'successful-completion')):
-            # A bounded session (a finish time) stops at completion in either build; an unbounded one only in the
-            # diagnostic.
-            for finish_by in (0, 90_000_000):
-                subprocess.run([str(binary), str(mode), str(finish_by)], check=True, env=environment(), capture_output=True)
-                rows.append({'diagnostic': diagnostic, 'bounded': bool(finish_by), 'case': name, 'passed': True})
+            # Completion stops the OS only in the diagnostic.
+            subprocess.run([str(binary), str(mode)], check=True, env=environment(), capture_output=True)
+            rows.append({'diagnostic': diagnostic, 'case': name, 'passed': True})
     (args.out / 'results.json').write_text(json.dumps({'physical_access': False, 'rows': rows}, indent=2) + '\n')
     print('PASS %d resident completion cases; no device access' % len(rows))
 
