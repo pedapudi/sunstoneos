@@ -97,7 +97,7 @@ static struct {
     /* Operations. job and done belong to the owner task while a RUN_OP request is posted. */
     struct ss_g2d_job job;
     struct ss_g2d_done done;
-    struct a733_g2d_session commands;
+    struct a733_g2d_operation commands;
     struct gicv3_spi gic;
     uint8_t *rcq;
     uint64_t rcq_iova;
@@ -811,7 +811,7 @@ static int do_run(void)
     if(reads&&!src)return run_refuse(G2D_STEP_RUN_SURFACE,(uint32_t)(j->source.base>>21)|0x80000000u);
     if(rotate)return do_rotate(j,d,l,src);
     if(convert)return do_convert(j,d,l,src);
-    struct a733_g2d_session *c=&g2d.commands;
+    struct a733_g2d_operation *c=&g2d.commands;
     memset(c,0,sizeof(*c));
     c->width=j->output.width;c->height=j->output.height;c->stride=j->output.stride;
     c->op=blit?A733_G2D_BLIT:A733_G2D_FILL;
