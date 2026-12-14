@@ -79,6 +79,8 @@ void board_fail_at(uint32_t site,uint32_t value,const void *caller)
 int os_stop_requested(void){return 0;}
 /* The quiesce overrun revokes the Type-C provider; no stop overruns in this check. */
 void a733_typec_revoke(struct a733_typec *t){(void)t;assert(0);}
+/* A host fault asks whether its Type-C side has stopped (apps/os/client.c usb_contained); here it never stopped. */
+int a733_typec_native_stop_result(struct a733_typec_native *t){(void)t;return 0;}
 uint64_t os_stop_deadline_us(void){return 0;}
 /* The owner task body (board_host_task) is compiled but not run here. */
 void os_service_await(enum os_service s){(void)s;assert(0);}
