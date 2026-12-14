@@ -167,7 +167,40 @@ int main(void) {
   f = sunstone_uvc_acquire(&s);
   assert(f && f->bytes == 1 && f->slice[0].data[0] == 44);
   assert(!sunstone_uvc_release_ticket(&s, f, f->generation, f->sequence));
+  /* The selection rule (sunstone_uvc_select) on a fake catalog: YUYV 640x480 at 30 and 15 fps, YUYV 1920x1080 at 5,
+   * MJPEG 1920x1080 at 30 and 15, MJPEG 1280x720 continuous 5 to 30 in steps of 333333 (100 ns), MJPEG 640x480 at 30. */
+  static struct sunstone_uvc_catalog k;
+  memset(&k, 0, sizeof(k));
+  const struct sunstone_uvc_mode fake[] = {
+      {SUNSTONE_UVC_YUYV, 1, 1, 1, 640, 480, 333333, 614400},
+      {SUNSTONE_UVC_YUYV, 1, 2, 1, 1920, 1080, 2000000, 4147200},
+      {SUNSTONE_UVC_MJPEG, 2, 1, 1, 1920, 1080, 333333, 4147200},
+      {SUNSTONE_UVC_MJPEG, 2, 2, 1, 1280, 720, 333333, 1843200},
+      {SUNSTONE_UVC_MJPEG, 2, 3, 1, 640, 480, 333333, 614400}};
+  k.modes = 5;
+  memcpy(k.mode, fake, sizeof(fake));
+  k.intervals[0].count = 2; k.intervals[0].discrete[0] = 333333; k.intervals[0].discrete[1] = 666666;
+  k.intervals[1].count = 1; k.intervals[1].discrete[0] = 2000000;
+  k.intervals[2].count = 2; k.intervals[2].discrete[0] = 666666; k.intervals[2].discrete[1] = 333333;
+  k.intervals[3].minimum = 333333; k.intervals[3].maximum = 2000000; k.intervals[3].step = 333333;
+  k.intervals[4].count = 1; k.intervals[4].discrete[0] = 333333;
+  uint32_t iv = 0;
+  assert(sunstone_uvc_fps_max(&k, 1) == 5 && sunstone_uvc_fps_max(&k, 2) == 30 && sunstone_uvc_fps_max(&k, 3) == 30);
+  /* Exact match, the continuous range giving 15 fps. */
+  assert(sunstone_uvc_select(&k, SUNSTONE_UVC_MJPEG, 1280, 720, 15, &iv) == 3 && iv == 666666);
+  /* Any format, the largest: both 1920x1080 modes, MJPEG for its higher rate, at that rate. */
+  assert(sunstone_uvc_select(&k, 0, 0, 0, 0, &iv) == 2 && iv == 333333);
+  /* A size and fps 0: the highest rate that size allows, per format. */
+  assert(sunstone_uvc_select(&k, 0, 1920, 1080, 0, &iv) == 2 && iv == 333333);
+  assert(sunstone_uvc_select(&k, SUNSTONE_UVC_YUYV, 1920, 1080, 0, &iv) == 1 && iv == 2000000);
+  /* A rate only: the largest mode that lists it. */
+  assert(sunstone_uvc_select(&k, 0, 0, 0, 5, &iv) == 1 && iv == 2000000);
+  /* No match: the size in that format, a rate the size lacks, a rate off the continuous steps. */
+  iv = 7;
+  assert(sunstone_uvc_select(&k, SUNSTONE_UVC_YUYV, 1280, 720, 0, &iv) == -1 && iv == 7);
+  assert(sunstone_uvc_select(&k, SUNSTONE_UVC_MJPEG, 1920, 1080, 60, &iv) == -1);
+  assert(sunstone_uvc_select(&k, SUNSTONE_UVC_MJPEG, 1280, 720, 7, &iv) == -1);
   puts("UVC: probe layouts, negotiated bandwidth, zero-copy bytes, detach "
-       "leases, overflow, malformed payload and backpressure passed");
+       "leases, overflow, malformed payload, backpressure and mode selection passed");
   return 0;
 }

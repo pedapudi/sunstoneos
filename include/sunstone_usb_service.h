@@ -45,10 +45,11 @@ int os_usb_service_serial(const struct ss_usb_serial_buffer *buffer);
 int os_usb_service_camera_pin(uint64_t token,struct ss_usb_camera_frame *frame);
 void os_usb_service_camera_unpin(uint64_t token);
 unsigned os_usb_service_camera_depth(void);
-/* The application's mode request (ss_usb_camera_request): 1 with its format (SS_USB_FRAME_*, 0 any) and size, 0 none. */
-int os_usb_service_camera_request(uint32_t *format,uint32_t *width,uint32_t *height);
-/* The host owner publishes the camera catalog and negotiation (NULL clears it) for ss_usb_camera_catalog. */
-void os_usb_service_camera_catalog(const struct ss_usb_camera_catalog *catalog);
+/* The application's selection (ss_usb_camera_select) as a mode whose zero fields mean any; all zero without one. */
+void os_usb_service_camera_want(struct ss_usb_camera_mode *want);
+/* The host owner publishes the attached camera's catalog (NULL clears it) for ss_usb_camera_modes and select. */
+struct sunstone_uvc_catalog;
+void os_usb_service_camera_catalog(const struct sunstone_uvc_catalog *catalog);
 int os_usb_service_frame(const struct ss_usb_camera_frame *frame);
 void os_usb_service_write_complete(uint64_t sequence, int status, size_t actual);
 #endif

@@ -359,25 +359,69 @@ static void async_setup(struct sunstone_uvc_negotiation *n, uint8_t request,
                       (uint8_t)(n->length >> 8)};
   memcpy(n->setup, setup, 8);
 }
-int sunstone_uvc_choose(const struct sunstone_uvc_catalog *c, unsigned format,
-                        unsigned width, unsigned height) {
-  if (!c || (!width != !height) || c->modes > SUNSTONE_UVC_MODES)
+static unsigned interval_fps(uint32_t interval) {
+  return interval ? (unsigned)((UINT32_C(10000000) + interval / 2) / interval) : 0;
+}
+unsigned sunstone_uvc_fps_max(const struct sunstone_uvc_catalog *c, unsigned i) {
+  if (!c || i >= c->modes || i >= SUNSTONE_UVC_MODES)
+    return 0;
+  uint32_t shortest = c->intervals[i].count ? UINT32_MAX : c->intervals[i].minimum;
+  for (unsigned k = 0; k < c->intervals[i].count && k < SUNSTONE_UVC_INTERVALS; k++)
+    if (c->intervals[i].discrete[k] < shortest)
+      shortest = c->intervals[i].discrete[k];
+  return interval_fps(shortest == UINT32_MAX ? 0 : shortest);
+}
+/* The interval of mode i that gives fps (0: the shortest), or 0 when it has none. */
+static uint32_t mode_interval(const struct sunstone_uvc_catalog *c, unsigned i,
+                              unsigned fps) {
+  const unsigned count = c->intervals[i].count;
+  uint32_t best = 0;
+  if (count) {
+    for (unsigned k = 0; k < count && k < SUNSTONE_UVC_INTERVALS; k++) {
+      const uint32_t v = c->intervals[i].discrete[k];
+      if ((!fps || interval_fps(v) == fps) && (!best || v < best))
+        best = v;
+    }
+    return best;
+  }
+  const uint32_t lo = c->intervals[i].minimum, hi = c->intervals[i].maximum,
+                 step = c->intervals[i].step;
+  if (!fps)
+    return lo;
+  /* A continuous range: the step-aligned interval nearest the rate's, if it is in the range and has that rate. */
+  const uint32_t want = (UINT32_C(10000000) + fps / 2) / fps;
+  if (!step || want < lo)
+    return 0;
+  const uint32_t v = lo + (want - lo + step / 2) / step * step;
+  return v <= hi && interval_fps(v) == fps ? v : 0;
+}
+int sunstone_uvc_select(const struct sunstone_uvc_catalog *c, unsigned format,
+                        unsigned width, unsigned height, unsigned fps,
+                        uint32_t *interval) {
+  if (!c || !interval || c->modes > SUNSTONE_UVC_MODES)
     return -1;
   int best = -1;
+  uint32_t best_interval = 0;
   for (unsigned i = 0; i < c->modes; i++) {
     const struct sunstone_uvc_mode *m = &c->mode[i];
-    if ((format && m->format != format) ||
-        (width && (m->width != width || m->height != height)))
+    if ((format && m->format != format) || (width && m->width != width) ||
+        (height && m->height != height))
+      continue;
+    const uint32_t v = mode_interval(c, i, fps);
+    if (!v)
       continue;
     if (best >= 0) {
       const struct sunstone_uvc_mode *b = &c->mode[best];
       const uint64_t area = (uint64_t)m->width * m->height,
                      best_area = (uint64_t)b->width * b->height;
-      if (area < best_area || (area == best_area && m->interval >= b->interval))
+      if (area < best_area || (area == best_area && v >= best_interval))
         continue;
     }
     best = (int)i;
+    best_interval = v;
   }
+  if (best >= 0)
+    *interval = best_interval;
   return best;
 }
 int sunstone_uvc_negotiate_begin(struct sunstone_uvc_negotiation *n,

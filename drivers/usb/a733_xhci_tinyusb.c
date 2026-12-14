@@ -39,9 +39,10 @@ static struct {
     struct sunstone_uvc_catalog catalog;
     struct sunstone_uvc stream;
     struct sunstone_uvc_negotiation negotiation;
-    unsigned address,interface,ready,starting,active,failed,bulk_bytes,bulk_requested,dropped,control_pending,preferred_format;
-    /* An application's mode request (a733_usb2_camera_request), and a negotiated mode the retained pages cannot hold. */
-    unsigned requested,request_format,request_width,request_height,refused;
+    unsigned address,interface,ready,starting,active,failed,bulk_bytes,bulk_requested,dropped,control_pending;
+    /* The selection (a733_usb2_camera_select; all 0, the camera's largest mode), and whether the selected mode was
+     * refused: none listed, or its negotiated frames do not fit the retained pages. */
+    unsigned want_format,want_width,want_height,want_fps,refused;
     uint64_t generation,bulk_token;
     uint8_t *bulk_buffer;
     struct sunstone_uvc_frame *frames;
@@ -1826,20 +1827,10 @@ static void camera_control_done(void *context,unsigned result,size_t actual)
     sunstone_uvc_expect_mode(&camera.stream,&camera.negotiation.mode);
     camera.starting=0;camera.active=1;camera.bulk_bytes=0;camera.dropped=host->core.isoch.dropped;
 }
-int a733_usb2_camera_select_format(struct a733_usb2_native *n,unsigned format)
+int a733_usb2_camera_select(struct a733_usb2_native *n,unsigned format,unsigned width,unsigned height,unsigned fps)
 {
-    if(n!=host||!owner()||!n->generic_host||
-       (format&&format!=SUNSTONE_UVC_MJPEG&&format!=SUNSTONE_UVC_YUYV))return 0;
-    if(camera.active||camera.starting)return camera.preferred_format==format;
-    camera.preferred_format=format;return 1;
-}
-int a733_usb2_camera_request(struct a733_usb2_native *n,unsigned format,unsigned width,unsigned height)
-{
-    if(n!=host||!owner()||!n->generic_host||(format&&format!=SUNSTONE_UVC_MJPEG&&format!=SUNSTONE_UVC_YUYV)||
-       !width!=!height||width>65535||height>65535)return 0;
-    if(camera.active||camera.starting)return camera.requested&&camera.request_format==format&&
-        camera.request_width==width&&camera.request_height==height;
-    camera.requested=1;camera.request_format=format;camera.request_width=width;camera.request_height=height;return 1;
+    if(n!=host||!owner()||!n->generic_host||(format&&format!=SUNSTONE_UVC_MJPEG&&format!=SUNSTONE_UVC_YUYV))return 0;
+    camera.want_format=format;camera.want_width=width;camera.want_height=height;camera.want_fps=fps;return 1;
 }
 const struct sunstone_uvc_catalog *a733_usb2_camera_catalog(struct a733_usb2_native *n)
 {return n==host&&owner()&&camera.ready?&camera.catalog:NULL;}
@@ -1856,18 +1847,12 @@ int a733_usb2_camera_start_depth(struct a733_usb2_native *n,unsigned retained)
     for(unsigned i=0;i<camera.stream.frames;++i)if(camera.stream.frame[i].state==2)return 0;
     if(camera.generation==UINT64_MAX)return -1;
     ++camera.generation;
-    unsigned preferred=camera.preferred_format?camera.preferred_format:SUNSTONE_UVC_YUYV,selected=UINT32_MAX;
-    if(camera.requested){
-        const int chosen=sunstone_uvc_choose(&camera.catalog,camera.request_format,camera.request_width,camera.request_height);
-        if(chosen<0){camera.refused=1;camera.failed=1;return -1;}
-        selected=(unsigned)chosen;
-    }else{
-    for(unsigned i=0;i<camera.catalog.modes;++i)if(camera.catalog.mode[i].format==preferred){selected=i;break;}
-    for(unsigned i=0;i<camera.catalog.modes;++i)if(camera.catalog.mode[i].format==preferred&&
-       camera.catalog.mode[i].width==640&&camera.catalog.mode[i].height==480){selected=i;break;}
-    if(selected==UINT32_MAX){if(camera.preferred_format)return -1;selected=0;}
-    }
-    if(sunstone_uvc_negotiate_begin(&camera.negotiation,&camera.catalog,&camera.catalog.mode[selected])!=1)return -1;
+    uint32_t interval;
+    const int selected=sunstone_uvc_select(&camera.catalog,camera.want_format,camera.want_width,camera.want_height,
+        camera.want_fps,&interval);
+    if(selected<0){camera.refused=1;camera.failed=1;return -1;}
+    struct sunstone_uvc_mode mode=camera.catalog.mode[selected];mode.interval=interval;
+    if(sunstone_uvc_negotiate_begin(&camera.negotiation,&camera.catalog,&mode)!=1)return -1;
     camera.frame_count=count;
     camera.starting=1;camera.control_pending=1;
     if(!transport_control(&n->transport,(uint8_t)camera.address,camera.negotiation.setup,camera.negotiation.data,SS_STACK_BIND(sunstone_usb_transport.complete, camera_control_done),NULL)){
@@ -1964,8 +1949,8 @@ void a733_usb2_set_input(struct a733_usb2_native *n,a733_usb2_input_emit emit,vo
 int a733_usb2_camera_start(struct a733_usb2_native *n){(void)n;return -1;}
 int a733_usb2_camera_start_depth(struct a733_usb2_native *n,unsigned retained)
 {(void)n;(void)retained;return -1;}
-int a733_usb2_camera_select_format(struct a733_usb2_native *n,unsigned format){(void)n;(void)format;return 0;}
-int a733_usb2_camera_request(struct a733_usb2_native *n,unsigned f,unsigned w,unsigned h){(void)n;(void)f;(void)w;(void)h;return 0;}
+int a733_usb2_camera_select(struct a733_usb2_native *n,unsigned f,unsigned w,unsigned h,unsigned r)
+{(void)n;(void)f;(void)w;(void)h;(void)r;return 0;}
 const struct sunstone_uvc_catalog *a733_usb2_camera_catalog(struct a733_usb2_native *n){(void)n;return NULL;}
 const struct sunstone_uvc_negotiation *a733_usb2_camera_negotiation(struct a733_usb2_native *n){(void)n;return NULL;}
 const struct sunstone_uvc_mode *a733_usb2_camera_mode(struct a733_usb2_native *n){(void)n;return NULL;}

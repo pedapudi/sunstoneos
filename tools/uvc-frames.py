@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Turn the usb-webcam application's result (a run's output.bin) into images and the camera's mode catalog.
+"""Turn the usb-webcam application's result (a run's output.bin) into images and the camera's list of modes.
 
-The result layout is apps/usb-webcam/main.c's: four little-endian 64-bit words (the frame count, the frame bytes, the
-catalog bytes and whether the requested mode was refused), then four words per frame slot (sequence, bytes, format,
-width << 32 | height), then the catalog (struct ss_usb_camera_catalog, include/sunstone_app.h), then the frames back
-to back. YUYV frames convert with the BT.601 limited-range matrix, the one UVC's uncompressed YUY2 format uses by
-default (UVC 1.5 payload "Uncompressed", color matching descriptor default) and are written as PNG. MJPEG frames are
-written as they came, as .jpg, and also as PNG when ffmpeg is installed. The catalog is printed and written to
-catalog.txt.
+The result layout is apps/usb-webcam/main.c's: six little-endian 64-bit words (the frame count, the frame bytes, the
+camera's mode count, the negotiated dwMaxVideoFrameSize, the chosen mode's format << 32 | fps and its width << 32 |
+height), then four words per frame slot (sequence, bytes, format, width << 32 | height), then 64 mode slots of four
+32-bit words (format, width, height, fps_max; struct ss_usb_camera_mode), then the frames back to back. YUYV frames
+convert with the BT.601 limited-range matrix, the one UVC's uncompressed YUY2 format uses by default (UVC 1.5 payload
+"Uncompressed", color matching descriptor default) and are written as PNG. MJPEG frames are written as they came, as
+.jpg, and also as PNG when ffmpeg is installed. The modes are printed and written to modes.txt.
 
     uvc-frames.py OUTPUT.BIN --out DIR [--brighten]
 
---brighten also writes a viewing copy of each frame: the luma is stretched so its 99.5th percentile is full scale, with
-a gamma of 1/2.2 on top, for a dim room. The plain PNG is the camera's own exposure.
+--brighten also writes a viewing copy of each YUYV frame: the luma is stretched so its 99.5th percentile is full scale,
+with a gamma of 1/2.2 on top, for a dim room. The plain PNG is the camera's own exposure.
 """
 import argparse
 import shutil
@@ -26,57 +26,36 @@ import numpy as np
 
 MJPEG, YUYV = 1, 2  # SS_USB_FRAME_* in include/sunstone_app.h
 SLOTS = 4           # FRAMES in apps/usb-webcam/main.c
-MODES, INTERVALS = 64, 57  # SS_USB_CAMERA_MODES, SS_USB_CAMERA_INTERVALS
-MODE_WORDS = 9 + INTERVALS
-CATALOG_BYTES = 4 * (6 + MODES * MODE_WORDS)
-HEADER = 32 + 32 * SLOTS
+MODES = 64          # MODES in apps/usb-webcam/main.c
+HEADER = 48 + 32 * SLOTS
+LIST = 16 * MODES
+NAMES = {MJPEG: 'MJPEG', YUYV: 'YUYV'}
 
 
-def catalog(raw):
-    """The catalog as a dict, or None when the result holds none."""
-    count, total, size, refused = struct.unpack_from('<4Q', raw)
-    if not size:
-        return None
-    if size != CATALOG_BYTES or HEADER + size > len(raw):
-        raise ValueError('a %d-byte catalog where %d is expected' % (size, CATALOG_BYTES))
-    words = struct.unpack_from('<%dI' % (CATALOG_BYTES // 4), raw, HEADER)
-    modes, selected, refused_word, interval, max_video, max_payload = words[:6]
-    if modes > MODES:
-        raise ValueError('%d catalog modes' % modes)
-    out = {'selected': selected, 'refused': refused_word, 'interval': interval, 'max_video_frame': max_video,
-           'max_payload': max_payload, 'modes': []}
-    for i in range(modes):
-        w = words[6 + i * MODE_WORDS:6 + (i + 1) * MODE_WORDS]
-        fmt, width, height, max_frame, default, n, lo, hi, step = w[:9]
-        out['modes'].append({'format': fmt, 'width': width, 'height': height, 'max_frame': max_frame,
-                             'default_interval': default, 'intervals': list(w[9:9 + min(n, INTERVALS)]),
-                             'range': None if n else (lo, hi, step)})
-    return out
-
-
-def catalog_lines(c):
-    fps = lambda interval: 1e7 / interval if interval else 0
+def modes(raw):
+    """The header's mode lines: each listed mode, the chosen mode and the negotiated frame bound."""
+    count, total, listed, max_bytes, format_fps, size = struct.unpack_from('<6Q', raw)
     lines = []
-    for i, m in enumerate(c['modes']):
-        rates = (', '.join('%g' % round(fps(v), 2) for v in m['intervals']) if m['intervals'] else
-                 '%g to %g fps in steps of %d x 100 ns' % (fps(m['range'][1]), fps(m['range'][0]), m['range'][2]))
-        lines.append('mode %d: %s %dx%d, max frame %d bytes, default %g fps, rates %s%s' % (
-            i + 1, {MJPEG: 'MJPEG', YUYV: 'YUYV'}.get(m['format'], '?%d' % m['format']), m['width'], m['height'],
-            m['max_frame'], fps(m['default_interval']), rates, '  <- selected' if c['selected'] == i + 1 else ''))
-    lines.append('negotiated: mode %d, %g fps, dwMaxVideoFrameSize %d, dwMaxPayloadTransferSize %d%s' % (
-        c['selected'], fps(c['interval']), c['max_video_frame'], c['max_payload'], ', REFUSED' if c['refused'] else ''))
+    for i in range(min(listed, MODES)):
+        fmt, w, h, fps = struct.unpack_from('<4I', raw, HEADER + 16 * i)
+        lines.append('mode %d: %s %dx%d up to %d fps' % (i + 1, NAMES.get(fmt, '?%d' % fmt), w, h, fps))
+    if listed > MODES:
+        lines.append('(%d more modes not recorded)' % (listed - MODES))
+    if size:
+        lines.append('chosen: %s %dx%d at %d fps, dwMaxVideoFrameSize %d' % (
+            NAMES.get(format_fps >> 32, '?'), size >> 32, size & 0xffffffff, format_fps & 0xffffffff, max_bytes))
     return lines
 
 
 def frames(raw):
-    count, total, size, refused = struct.unpack_from('<4Q', raw)
+    count, total = struct.unpack_from('<2Q', raw)
     if count > SLOTS:
         raise ValueError('%d frames in a result with %d slots' % (count, SLOTS))
-    at = HEADER + size
+    at = HEADER + LIST
     if at + total > len(raw):
         raise ValueError('the result holds %d frame bytes of the %d it declares' % (len(raw) - at, total))
     for i in range(count):
-        sequence, size, kind, wh = struct.unpack_from('<4Q', raw, 32 + 32 * i)
+        sequence, size, kind, wh = struct.unpack_from('<4Q', raw, 48 + 32 * i)
         yield {'sequence': sequence, 'format': kind, 'width': wh >> 32, 'height': wh & 0xffffffff,
                'data': raw[at:at + size]}
         at += size
@@ -119,10 +98,9 @@ def main():
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     raw = args.result.read_bytes()
-    c = catalog(raw)
-    if c:
-        lines = catalog_lines(c)
-        (args.out / 'catalog.txt').write_text('\n'.join(lines) + '\n')
+    lines = modes(raw)
+    if lines:
+        (args.out / 'modes.txt').write_text('\n'.join(lines) + '\n')
         print('\n'.join(lines))
     for i, f in enumerate(frames(raw)):
         name = args.out / ('frame-%d' % i)

@@ -269,29 +269,9 @@ static int usb_control(void *unused,unsigned lines)
 static void usb_cancel(void *unused,unsigned config)
 {(void)unused;os_usb_serial_native_cancel(config);}
 static void os_usb_camera_native_release(uint64_t);
-static int camera_started,camera_connected;
-/* What the application last saw of the catalog: 1 the catalog, 2 with the negotiation; camera_refused once a requested
- * mode was refused (stage 8), which ends this attachment's stream without failing the host. */
-static int camera_published,camera_refused;
-static struct ss_usb_camera_catalog camera_catalog;
-static void camera_publish(const struct sunstone_uvc_catalog *c,const struct sunstone_uvc_negotiation *n,unsigned refused)
-{
-    struct ss_usb_camera_catalog *out=&camera_catalog;
-    memset(out,0,sizeof(*out));
-    out->modes=c->modes<SS_USB_CAMERA_MODES?c->modes:SS_USB_CAMERA_MODES;
-    for(unsigned i=0;i<out->modes;++i){
-        const struct sunstone_uvc_mode *m=&c->mode[i];struct ss_usb_camera_mode *o=&out->mode[i];
-        o->format=m->format==SUNSTONE_UVC_MJPEG?SS_USB_FRAME_MJPEG:SS_USB_FRAME_YUYV;
-        o->width=m->width;o->height=m->height;o->max_frame=m->max_frame;o->default_interval=m->interval;
-        o->interval_count=c->intervals[i].count<SS_USB_CAMERA_INTERVALS?c->intervals[i].count:SS_USB_CAMERA_INTERVALS;
-        o->minimum=c->intervals[i].minimum;o->maximum=c->intervals[i].maximum;o->step=c->intervals[i].step;
-        for(unsigned k=0;k<o->interval_count;++k)o->interval[k]=c->intervals[i].discrete[k];
-        if(n&&m->format==n->mode.format&&m->index==n->mode.index&&m->frame==n->mode.frame)out->selected=i+1;
-    }
-    if(n){out->interval=n->mode.interval;out->max_video_frame=n->maximum;out->max_payload=n->payload;}
-    out->refused=refused;
-    os_usb_service_camera_catalog(out);
-}
+/* camera_published: the catalog the application can read is the driver's; camera_refused: the selected mode was
+ * refused (stage 8), which ends this attachment's stream without failing the host. */
+static int camera_started,camera_connected,camera_published,camera_refused;
 static uint64_t camera_token;
 static struct camera_lease {
     const struct sunstone_uvc_frame *frame;
@@ -300,8 +280,6 @@ static struct camera_lease {
 } *camera_lease;
 static void camera_poll(void)
 {
-    const unsigned depth=os_usb_service_camera_depth();
-    if(!depth)return;
     /* The controller starts at a device's attachment: before one there is no camera, which is not a failure (the
      * application's acquire answers that no frame is ready). The driver's start refuses then, as it is not yet owned. */
     if(!board.host.core_started){
@@ -309,25 +287,24 @@ static void camera_poll(void)
         if(camera_published)os_usb_service_camera_catalog(NULL);
         camera_connected=0;camera_started=0;camera_published=0;camera_refused=0;return;
     }
-    if(camera_refused)return;
+    /* The catalog is the application's to read from the moment the camera's descriptors are parsed, opened or not. */
+    const struct sunstone_uvc_catalog *catalog=a733_usb2_camera_catalog(&board.host);
+    if(!catalog!=!camera_published){os_usb_service_camera_catalog(catalog);camera_published=!!catalog;}
+    const unsigned depth=os_usb_service_camera_depth();
+    if(!depth||camera_refused)return;
     if(!camera_lease){
         camera_lease=os_owner_memory((uint64_t)depth*sizeof(*camera_lease),0,OS_MEMORY_CACHED);
         if(!camera_lease){usb_fail();return;}
     }
     if(!camera_started){
-        const struct sunstone_uvc_catalog *catalog=a733_usb2_camera_catalog(&board.host);
-        if(catalog&&!camera_published){camera_publish(catalog,NULL,0);camera_published=1;}
-        uint32_t format,width,height;
-        if(os_usb_service_camera_request(&format,&width,&height)&&!a733_usb2_camera_request(&board.host,
-           format==SS_USB_FRAME_MJPEG?SUNSTONE_UVC_MJPEG:format==SS_USB_FRAME_YUYV?SUNSTONE_UVC_YUYV:0,width,height)){
-            usb_fail();return;
-        }
+        struct ss_usb_camera_mode want;os_usb_service_camera_want(&want);
+        if(!a733_usb2_camera_select(&board.host,want.format==SS_USB_FRAME_MJPEG?SUNSTONE_UVC_MJPEG:
+           want.format==SS_USB_FRAME_YUYV?SUNSTONE_UVC_YUYV:0,want.width,want.height,want.fps_max)){usb_fail();return;}
         int r=a733_usb2_camera_start_depth(&board.host,depth);
-        /* A requested mode the camera lacks, or whose negotiated frames the retained pages cannot hold, is the
-         * application's refusal: it reads why from the catalog, and its acquire answers -1. */
-        if(r<0&&catalog&&a733_usb2_camera_stage(&board.host)==8){
-            camera_publish(catalog,a733_usb2_camera_negotiation(&board.host),1);camera_refused=1;
-            os_usb_service_disconnected(OS_USB_CAMERA);return;
+        /* A selection the camera lists no mode for, or whose negotiated frames the retained pages cannot hold, ends
+         * this attachment's stream: the application's acquire answers -1, and the host's state names stage 8. */
+        if(r<0&&a733_usb2_camera_stage(&board.host)==8){
+            camera_refused=1;os_usb_service_disconnected(OS_USB_CAMERA);return;
         }
         if(r<0){usb_fail();return;}camera_started=r;
     }
@@ -335,10 +312,6 @@ static void camera_poll(void)
     if(!mode){if(camera_connected)os_usb_service_disconnected(OS_USB_CAMERA);camera_connected=0;camera_started=0;return;}
     struct sunstone_camera_mode camera_mode;
     if(sunstone_uvc_camera_mode(mode,&camera_mode)!=1){usb_fail();return;}
-    if(camera_published<2){
-        const struct sunstone_uvc_catalog *catalog=a733_usb2_camera_catalog(&board.host);
-        if(catalog){camera_publish(catalog,a733_usb2_camera_negotiation(&board.host),0);camera_published=2;}
-    }
     if(!camera_connected){os_usb_service_connected(OS_USB_CAMERA);camera_connected=1;}
     for(unsigned slot=0;slot<depth;++slot)if(!camera_lease[slot].frame){
         const struct sunstone_uvc_frame *frame=a733_usb2_camera_acquire(&board.host);if(!frame)return;
@@ -351,7 +324,8 @@ static void camera_poll(void)
         for(size_t i=0;i<shared.span_count;++i)lease->slice[i]=(struct ss_usb_frame_slice){shared.spans[i].data,shared.spans[i].bytes};
         struct ss_usb_camera_frame view={.token=lease->token,.sequence=shared.sequence,.slices=lease->slice,
             .slice_count=shared.span_count,.bytes=shared.bytes[0],.width=camera_mode.width,.height=camera_mode.height,
-            .format=camera_mode.format==SUNSTONE_CAMERA_YUYV?SS_USB_FRAME_YUYV:SS_USB_FRAME_MJPEG};
+            .format=camera_mode.format==SUNSTONE_CAMERA_YUYV?SS_USB_FRAME_YUYV:SS_USB_FRAME_MJPEG,
+            .max_bytes=a733_usb2_camera_negotiation(&board.host)?a733_usb2_camera_negotiation(&board.host)->maximum:0};
         if(os_usb_service_frame(&view)!=1){os_usb_camera_native_release(lease->token);return;}
     }
 }

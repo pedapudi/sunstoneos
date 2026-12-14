@@ -213,18 +213,15 @@ int a733_usb2_audio_read(struct a733_usb2_native *,struct a733_usb2_audio_block 
 const struct sunstone_uvc_mode *a733_usb2_camera_mode(struct a733_usb2_native *);
 /* How far the camera got, for failure reports: 0 no video configuration accepted, 1 its UVC descriptors parsed, 2 the
  * device configured, 3 probe and commit under way, 4 streaming with no frame completed, 5 a frame completed, 6 failed
- * before streaming (negotiation, endpoint or stream start), 7 failed while streaming, 8 the requested mode is not in
+ * before streaming (negotiation, endpoint or stream start), 7 failed while streaming, 8 the selected mode is not in
  * the catalog or its negotiated frames do not fit the retained isochronous pages (nothing streams). */
 unsigned a733_usb2_camera_stage(struct a733_usb2_native *);
 int a733_usb2_camera_start(struct a733_usb2_native *);
 int a733_usb2_camera_start_depth(struct a733_usb2_native *,unsigned retained);
-/* Select a UVC format before starting. A requested format has no fallback
- * to another encoding; zero restores the default YUYV preference. */
-int a733_usb2_camera_select_format(struct a733_usb2_native *,unsigned format);
-/* An application's mode request, before starting: format 0 any, width and height 0 the largest picture, else that
- * exact size (sunstone_uvc_choose picks from the camera's catalog). It replaces the default VGA YUYV preference. 1
- * accepted, 0 refused (bad arguments, or a different request once the stream is starting). */
-int a733_usb2_camera_request(struct a733_usb2_native *,unsigned format,unsigned width,unsigned height);
+/* The stream's mode, applied at the next start: format 0 any, width, height or fps 0 any (sunstone_uvc_select picks
+ * from the camera's catalog: the largest match, at its highest rate unless fps names one). Without a selection the
+ * camera's largest mode. 1 kept, 0 refused (bad arguments). */
+int a733_usb2_camera_select(struct a733_usb2_native *,unsigned format,unsigned width,unsigned height,unsigned fps);
 /* The attached camera's mode catalog once its descriptors are parsed, else NULL. */
 const struct sunstone_uvc_catalog *a733_usb2_camera_catalog(struct a733_usb2_native *);
 /* The probe/commit outcome (dwMaxVideoFrameSize in maximum, dwMaxPayloadTransferSize in payload) while streaming, or

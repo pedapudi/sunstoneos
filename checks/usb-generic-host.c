@@ -580,7 +580,7 @@ int main(int argc,char **argv)
         assert(got==1&&b.bytes==64&&!n.failed);assert(ss_usb_serial_release(b.token)==1);os_usb_service_dispatch();
         puts("PASS generic TinyUSB CP2102 zero-copy app echo, held detach lease and reattachment");
     }else{
-        if(fixture_class==5||fixture_class==6)assert(a733_usb2_camera_select_format(&n,SUNSTONE_UVC_MJPEG));
+        if(fixture_class==5||fixture_class==6)assert(a733_usb2_camera_select(&n,SUNSTONE_UVC_MJPEG,0,0,0));
         if(fixture_class==6){assert(a733_usb2_camera_start(&n)==-1&&!n.failed);puts("PASS explicit MJPEG selection refuses an unsupported encoding");return 0;}
         assert(a733_usb2_camera_start_depth(&n,A733_XHCI_ISOCH_BUFFERS)==-1);
         const int refused=!strcmp(argv[1],"iso-depth-refused");
@@ -595,7 +595,7 @@ int main(int argc,char **argv)
             return 0;
         }
         const struct sunstone_uvc_frame *f=NULL;
-        if(fixture_class==5)assert(a733_usb2_camera_select_format(&n,SUNSTONE_UVC_MJPEG));
+        if(fixture_class==5)assert(a733_usb2_camera_select(&n,SUNSTONE_UVC_MJPEG,0,0,0));
         for(unsigned k=0;k<20000&&!f&&!n.failed;++k){poll();f=a733_usb2_camera_acquire(&n);}
         if(!f||n.failed)fprintf(stderr,"camera failed class%u phase%u controls%u packets%u bytes%u time%llu\n",fixture_class,n.core.phase,control_count,packets,payload_bytes,(unsigned long long)m.now);
         unsigned total=fixture_class==5?4:614400;

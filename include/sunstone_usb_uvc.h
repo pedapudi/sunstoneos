@@ -4,7 +4,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "sunstone_camera.h"
-#define SUNSTONE_UVC_SLICES 1024
+/* Payloads per assembled frame: a 4,147,200-byte frame (1920x1080 at two bytes a pixel) in 3070-byte payloads is
+ * 1351 (include/a733_usb_memory.h). */
+#define SUNSTONE_UVC_SLICES 1536
 #define SUNSTONE_UVC_MODES 64
 #define SUNSTONE_UVC_ALTS 16
 #define SUNSTONE_UVC_INTERVALS 57 /* Maximum entries in a 255-byte frame descriptor. */
@@ -91,11 +93,15 @@ struct sunstone_uvc_negotiation {
   size_t length;
   uint32_t maximum, payload;
 };
-/* The catalog mode an application's request names: format 0 any (else SUNSTONE_UVC_MJPEG or SUNSTONE_UVC_YUYV), width
- * and height both 0 for the largest picture, else that exact size. Among the matches the shortest default frame
- * interval wins (the rate the negotiation asks for), then the earlier mode. The index, or -1 when none matches. */
-int sunstone_uvc_choose(const struct sunstone_uvc_catalog *, unsigned format,
-                        unsigned width, unsigned height);
+/* A mode's highest frame rate, frames per second rounded to the nearest, from its shortest frame interval. */
+unsigned sunstone_uvc_fps_max(const struct sunstone_uvc_catalog *, unsigned mode);
+/* The catalog mode a selection names (include/sunstone_app.h ss_usb_camera_select). A zero field means any: format 0
+ * any (else SUNSTONE_UVC_MJPEG or SUNSTONE_UVC_YUYV), width or height 0 any, fps 0 the highest that mode allows, else
+ * a mode must list an interval of that rate (rounded to whole frames per second). Of the matches the largest picture
+ * wins, then the higher rate, then the earlier mode. Returns its index and the frame interval to negotiate (100 ns
+ * units), or -1 when none matches. */
+int sunstone_uvc_select(const struct sunstone_uvc_catalog *, unsigned format, unsigned width,
+                        unsigned height, unsigned fps, uint32_t *interval);
 int sunstone_uvc_negotiate_begin(struct sunstone_uvc_negotiation *,
                                  const struct sunstone_uvc_catalog *,
                                  const struct sunstone_uvc_mode *);

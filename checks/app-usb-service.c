@@ -2,6 +2,7 @@
  * their retirement. The OS around it is the fixture's: whether the application runs, whether a stop has begun, and the
  * USB host service, which the broker opens on the first class call. */
 #include "sunstone_usb_service.h"
+#include "sunstone_usb_uvc.h"
 #include "os.h"
 #include "application.h"
 #include "cpu-return.h"
@@ -212,6 +213,42 @@ int main(void)
     assert(ss_input_event(&event)==1&&event.sequence==EVENTS+2);
     assert(ss_input_event(&event)==0);
 
+    /* The camera's modes and the selection: none attached; a selection kept before the catalog; then a published
+     * catalog (YUYV 640x480 at 30, MJPEG 1920x1080 at 30 and 15, YUYV 1920x1080 at 5) listed largest first, the
+     * largest chosen at its highest rate, an exact mode, a size with fps 0, and no match, which keeps the last. */
+    {
+        struct ss_usb_camera_mode list[4],chosen,want={0};
+        assert(ss_usb_camera_modes(list,4)==SS_USB_NO_DEVICE);
+        want=(struct ss_usb_camera_mode){SS_USB_FRAME_YUYV,320,240,0};
+        assert(ss_usb_camera_select(&want,&chosen)==1&&chosen.width==320);
+        struct ss_usb_camera_mode applied;os_usb_service_camera_want(&applied);
+        assert(applied.format==SS_USB_FRAME_YUYV&&applied.width==320&&applied.height==240&&!applied.fps_max);
+        static struct sunstone_uvc_catalog c;
+        c.modes=3;
+        c.mode[0]=(struct sunstone_uvc_mode){SUNSTONE_UVC_YUYV,1,1,1,640,480,333333,614400};
+        c.mode[1]=(struct sunstone_uvc_mode){SUNSTONE_UVC_MJPEG,2,1,1,1920,1080,333333,4147200};
+        c.mode[2]=(struct sunstone_uvc_mode){SUNSTONE_UVC_YUYV,1,2,1,1920,1080,2000000,4147200};
+        c.intervals[0].count=1;c.intervals[0].discrete[0]=333333;
+        c.intervals[1].count=2;c.intervals[1].discrete[0]=333333;c.intervals[1].discrete[1]=666666;
+        c.intervals[2].count=1;c.intervals[2].discrete[0]=2000000;
+        os_usb_service_camera_catalog(&c);
+        assert(ss_usb_camera_modes(list,2)==3);
+        assert(list[0].format==SS_USB_FRAME_MJPEG&&list[0].width==1920&&list[0].fps_max==30);
+        assert(list[1].format==SS_USB_FRAME_YUYV&&list[1].width==1920&&list[1].fps_max==5);
+        assert(ss_usb_camera_modes(list,4)==3&&list[2].width==640&&list[2].fps_max==30);
+        want=(struct ss_usb_camera_mode){0};
+        assert(ss_usb_camera_select(&want,&chosen)==1&&chosen.format==SS_USB_FRAME_MJPEG&&chosen.width==1920&&
+               chosen.height==1080&&chosen.fps_max==30);
+        want=(struct ss_usb_camera_mode){SS_USB_FRAME_MJPEG,1920,1080,15};
+        assert(ss_usb_camera_select(&want,&chosen)==1&&chosen.fps_max==15);
+        want=(struct ss_usb_camera_mode){SS_USB_FRAME_YUYV,1920,1080,0};
+        assert(ss_usb_camera_select(&want,&chosen)==1&&chosen.fps_max==5);
+        want=(struct ss_usb_camera_mode){SS_USB_FRAME_YUYV,1280,720,0};
+        assert(ss_usb_camera_select(&want,&chosen)==-1);
+        os_usb_service_camera_want(&applied);
+        assert(applied.format==SS_USB_FRAME_YUYV&&applied.width==1920&&applied.height==1080);
+        os_usb_service_camera_catalog(NULL);assert(ss_usb_camera_modes(list,4)==SS_USB_NO_DEVICE);
+    }
     /* A pinned frame rejects release until the OS finishes its gather. */
     stop=1;assert(ss_usb_camera_open(6)==-1&&!camera_views);stop=0;
     assert(ss_usb_camera_open(0)==-1&&ss_usb_camera_open(UINT32_MAX)==-1);

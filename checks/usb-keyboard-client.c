@@ -52,6 +52,13 @@ int a733_usb2_camera_start_depth(struct a733_usb2_native *n,unsigned frames)
 {(void)n;(void)frames;assert(0);return -1;}
 int os_usb_serial_native_depth(unsigned n){(void)n;assert(0);return -1;}
 unsigned os_usb_service_camera_depth(void){return 0;}
+/* No camera attaches in this check: no catalog to publish, no selection to apply. */
+const struct sunstone_uvc_catalog *a733_usb2_camera_catalog(struct a733_usb2_native *n){(void)n;return NULL;}
+void os_usb_service_camera_catalog(const struct sunstone_uvc_catalog *c){(void)c;assert(0);}
+void os_usb_service_camera_want(struct ss_usb_camera_mode *w){(void)w;assert(0);}
+int a733_usb2_camera_select(struct a733_usb2_native *n,unsigned f,unsigned w,unsigned h,unsigned r)
+{(void)n;(void)f;(void)w;(void)h;(void)r;assert(0);return 0;}
+const struct sunstone_uvc_negotiation *a733_usb2_camera_negotiation(struct a733_usb2_native *n){(void)n;assert(0);return NULL;}
 void *os_owner_memory(uint64_t bytes,uint64_t align,unsigned attributes)
 {(void)bytes;(void)align;(void)attributes;assert(0);return NULL;}
 const struct sunstone_uvc_mode *a733_usb2_camera_mode(struct a733_usb2_native *n){(void)n;assert(0);return NULL;}

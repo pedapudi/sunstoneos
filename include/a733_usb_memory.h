@@ -11,7 +11,18 @@
 #define A733_USB_MEMORY_BYTES (A733_USB_MEMORY_END-A733_USB_MEMORY_BASE)
 #endif
 #define A733_USB_MEMORY_DATA_OFFSET 0x40000
+/* The data pool: retained transfer pages, one 4 KiB page per isochronous payload (A733_XHCI_ISOCH_PACKET). A UVC
+ * stream holds every payload of its frames until they are released, and admits a mode only if two of its frames (one
+ * the application holds, one assembling) and the transfer ring fit (a733_xhci_tinyusb.c camera_depth_fits). Sized for
+ * a 1920x1080 mode whose negotiated dwMaxVideoFrameSize is the uncompressed size, 4,147,200 bytes (what USB 2.0
+ * webcams commonly report for their MJPEG modes too): 1351 payloads of 3070 bytes per frame (3072-byte high-bandwidth
+ * packets less the two-byte header), 2702 pages for two frames and up to 254 for the ring, 2956 of 3072 pages. The
+ * linked layout of the legacy diagnostic images keeps its 4 MiB. */
+#if defined(SUNSTONE_USB_LEDGER_MEMORY) && SUNSTONE_USB_LEDGER_MEMORY
+#define A733_USB_MEMORY_DATA_BYTES 0xc00000
+#else
 #define A733_USB_MEMORY_DATA_BYTES 0x400000
+#endif
 /* The parent lease is sized from the device count. Each device record owns two
  * context pages (a 64-byte input context holds 33 contexts and a device
  * context 32: 2112 and 2048 bytes) and, per endpoint, one ring page and one

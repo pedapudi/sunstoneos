@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """tools/uvc-frames.py reads the usb-webcam result layout and converts YUYV with the BT.601 limited-range matrix.
 
-The check builds a result as apps/usb-webcam/main.c lays it out (count, frame bytes, catalog bytes and refusal, four
-four-word frame slots, a catalog of two modes, the frames back to back) with two 4x2 YUYV frames: limited-range white, black and the 75% colour bars' red and blue
+The check builds a result as apps/usb-webcam/main.c lays it out (six header words, four four-word frame slots, a list
+of two modes, the frames back to back) with two 4x2 YUYV frames: limited-range white, black and the 75% colour bars' red and blue
 (ITU-R BT.601 Y, Cb, Cr codes), then mid grey. It converts the result and reads each PNG back: every pixel must be
 within one step of the colour the codes stand for. A result that declares more frame bytes than it holds, or a YUYV
-frame of the wrong size, must be refused. The catalog must be printed with each mode's rates and the negotiation.
+frame of the wrong size, must be refused. The modes and the chosen one must be printed.
 """
 import argparse
 from pathlib import Path
@@ -28,27 +28,18 @@ def frame(pairs):
     return b''.join(bytes((y, u, y, v)) for y, u, v in pairs)
 
 
-MODES, INTERVALS = 64, 57
-CATALOG_BYTES = 4 * (6 + MODES * (9 + INTERVALS))
-
-
-def catalog():
-    """Two modes: MJPEG 1920x1080 at 30 and 15 fps (selected), YUYV 640x480 continuous 5 to 30 fps."""
-    def mode(fmt, w, h, max_frame, default, intervals, rng=(0, 0, 0)):
-        return struct.pack('<9I', fmt, w, h, max_frame, default, len(intervals), *rng) + \
-            struct.pack('<%dI' % INTERVALS, *(intervals + [0] * (INTERVALS - len(intervals))))
-    body = struct.pack('<6I', 2, 1, 0, 333333, 4147200, 3072)
-    body += mode(1, 1920, 1080, 4147200, 333333, [333333, 666666])
-    body += mode(2, 640, 480, 614400, 333333, [], (333333, 2000000, 333333))
-    return body + bytes(CATALOG_BYTES - len(body))
+MODES = 64
 
 
 def result(frames, declared=None):
+    """Two listed modes, MJPEG 1920x1080 at 30 fps (chosen) and YUYV 640x480 at 30 fps, then the frames."""
     body = b''.join(frames)
+    head = struct.pack('<6Q', len(frames), len(body) if declared is None else declared, 2, 4147200, 1 << 32 | 30,
+                       1920 << 32 | 1080)
     slots = b''.join(struct.pack('<4Q', i + 1, len(f), 2, W << 32 | H) for i, f in enumerate(frames))
     slots += bytes(32 * (SLOTS - len(frames)))
-    return struct.pack('<4Q', len(frames), len(body) if declared is None else declared, CATALOG_BYTES, 0) + slots + \
-        catalog() + body
+    listed = struct.pack('<8I', 1, 1920, 1080, 30, 2, 640, 480, 30) + bytes(16 * (MODES - 2))
+    return head + slots + listed + body
 
 
 def read_png(path):
@@ -88,10 +79,9 @@ def main():
     good.mkdir()
     run = convert(result([frame(first), frame(second)]), good)
     assert run.returncode == 0, run.stderr
-    assert 'mode 1: MJPEG 1920x1080, max frame 4147200 bytes, default 30 fps, rates 30, 15  <- selected' in run.stdout, run.stdout
-    assert 'mode 2: YUYV 640x480, max frame 614400 bytes, default 30 fps, rates 5 to 30 fps in steps of 333333' in run.stdout, run.stdout
-    assert 'negotiated: mode 1, 30 fps, dwMaxVideoFrameSize 4147200, dwMaxPayloadTransferSize 3072' in run.stdout, run.stdout
-    assert (good / 'catalog.txt').read_text().count('mode ') == 3
+    assert 'mode 1: MJPEG 1920x1080 up to 30 fps\nmode 2: YUYV 640x480 up to 30 fps\n' in run.stdout, run.stdout
+    assert 'chosen: MJPEG 1920x1080 at 30 fps, dwMaxVideoFrameSize 4147200' in run.stdout, run.stdout
+    assert (good / 'modes.txt').read_text().count('mode ') == 2
     for name, pairs in (('frame-0.png', first), ('frame-1.png', second)):
         pixels = [px for row in read_png(good / name) for px in row]
         expected = [CODES[c] for c in pairs for _ in range(2)]
