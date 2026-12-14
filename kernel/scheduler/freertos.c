@@ -227,6 +227,7 @@ struct ssKernelTask {
     uint32_t notify_value;
     bool notify_finished;
     bool indefinite, unordered, cleanup_queued, resources_destroyed, cleanup_control_deferred;
+    bool cleaning; /* this task is inside ssKernelCleanup; written only by the task */
 #ifdef SUNSTONE_SYSINFO_ACCOUNT
     struct ss_account_task *account;
 #endif
@@ -3517,6 +3518,12 @@ static void ssKernelCleanup(void)
     struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
     configASSERT(!cpu->control_draining && !cpu->selecting && !cpu->preempt &&
                  !ssKernelHolds(cpu));
+    /* A destructor that leaves a critical section comes back here; the outer call claims what is left, so a task's
+     * stack holds one destructor however many tasks wait for cleanup (tools/task-stack-depth.py bounds it so). */
+    TCB_t *self = ssKernelSelf();
+    struct ssKernelTask *own = self ? &ssKernelTasks[self->uxOwnerSlot] : NULL;
+    if (own && own->cleaning) return;
+    if (own) own->cleaning = true;
     for (unsigned w = 0; w < SS_OWNER_WORDS; ++w) for (;;) {
         UBaseType_t irq = portSET_INTERRUPT_MASK();
         uint64_t bits = atomic_load_explicit(&ssKernelCleanupPending[w], memory_order_acquire);
@@ -3558,6 +3565,7 @@ static void ssKernelCleanup(void)
         portCLEAR_INTERRUPT_MASK(irq);
         ssKernelCleanupRelease(caller);
     }
+    if (own) own->cleaning = false;
 }
 static void ssKernelWaitCleanup(unsigned slot, uint64_t incarnation)
 {
