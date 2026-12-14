@@ -97,8 +97,15 @@ def source_problems(sources, required):
             body = function(text, d['callback'])
             if re.search(FORBIDDEN, body):
                 errors.append(owner + ': stop in quiesce callback')
-            if owner == 'NPU' and re.search(r'\bos_npu_(?:thermal|close|queue_sdk_fail)\s*\(', body):
+            # The NPU's step never closes the application's queue itself: closing it under an outstanding completion
+            # would turn that completion into retention. Only for an application the stop has parked, which can close
+            # nothing, may it ask the NPU's own terminal stop (os_npu_thermal), in which the worker drains or cancels
+            # the job in hardware before the client, the queue's sole owner, closes the queue.
+            if owner == 'NPU' and re.search(r'\bos_npu_(?:close|queue_sdk_fail)\s*\(', body):
                 errors.append('NPU: supervisor callback closes the application queue')
+            if owner == 'NPU' and re.search(r'\bos_npu_thermal\s*\(', body) and \
+                    not re.search(r'\bif\s*\(\s*os_application_stopped\s*\(\s*\)[^;]*\bos_npu_thermal\s*\(', body):
+                errors.append('NPU: terminal stop for an application that is not parked')
     # An application failure records itself and fails the board; WDT0 ends it. It neither stops an owner nor starts a stop.
     application = sources['apps/os/application.c']
     for name in FAILURES:
@@ -138,6 +145,12 @@ def source_mutants(sources, required):
         a, _ = function_span(sources[path], name)
         mutated = sources[path][:a+1] + STOP_MUTATION + sources[path][a+1:]
         assert error in source_problems({**sources, path: mutated}, required), (path, name)
+        count += 1
+    npu = sources['apps/os/npu.c']
+    for mutation, error in ((('os_application_stopped()&&', ''), 'NPU: terminal stop for an application that is not parked'),
+                            (('clock_now(&now))os_npu_thermal(0,1,0,now);', 'clock_now(&now))os_npu_close();'), 'NPU: supervisor callback closes the application queue')):
+        assert npu.count(mutation[0]) == 1, mutation
+        assert error in source_problems({**sources, 'apps/os/npu.c': npu.replace(*mutation)}, required), error
         count += 1
     clock = sources['apps/os/cpu.c']
     mutated, n = re.subn(r'if\s*\(atomic_load_explicit\(&return_done,[^)]*\)\)\s*return\s+1\s*;', '', clock)
