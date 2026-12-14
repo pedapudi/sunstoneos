@@ -1,5 +1,7 @@
 # Bring-up gaps against the accepted goal
 
+A dated report of the audit (see [README](README.md)). The OS session it describes was removed on 2026-12-13.
+
 The [accepted goal](../goal.md) makes SunstoneOS a complete FreeRTOS-based
 operating system for the Orange Pi Zero 3W (Allwinner A733). It is complete when
 the following all exist:

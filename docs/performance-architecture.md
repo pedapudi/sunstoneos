@@ -185,7 +185,7 @@ design states its period and the condition that removes it.
 ### 1.4 Re-hashing immutable buffers on every request
 
 **Where.** The standalone model session checks immutable data with SHA-256 on
-each job in [npu_session.c](../drivers/npu/npu_session.c). The finite convolution
+each job in npu_session.c. The finite convolution
 adapter hashes at OPEN and CLOSE. The OS runtime uses CRC32C for its interim
 command, table and read-only checks.
 

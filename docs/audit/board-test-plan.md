@@ -1,5 +1,7 @@
 # RAM-only board tests ranked by risk
 
+A dated report of the audit (see [README](README.md)). The OS session it describes was removed on 2026-12-13.
+
 This plan orders the physical tests that can run on the attached Orange Pi
 Zero 3W without writing storage. It is a plan only. None of these tests may run
 until the user confirms that the board can be reconnected if it loses its USB

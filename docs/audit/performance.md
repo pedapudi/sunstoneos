@@ -1,5 +1,7 @@
 # Performance optimizations
 
+A dated report of the audit (see [README](README.md)). The OS session it describes was removed on 2026-12-13.
+
 This report lists performance changes for SunstoneOS on the Orange Pi Zero 3W
 (Allwinner A733). It is ordered by impact on the project goal in
 [docs/goal.md](../goal.md): complete warm mimus speech recognition in at most
@@ -1168,8 +1170,8 @@ step.
 
 **Finding:** `storage-5` (medium).
 **Files:** platform/a733-storage-maintenance/session.c,
-[include/a733_storage_update.h](../../include/a733_storage_update.h),
-[drivers/storage/a733_storage_update.c](../../drivers/storage/a733_storage_update.c),
+include/a733_storage_update.h,
+drivers/storage/a733_storage_update.c,
 `tools/storage-update.py` (retired 2026-12-13).
 
 **Current behavior.** The maintenance image is the only one allowed to write.

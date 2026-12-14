@@ -219,7 +219,7 @@ The thermal owner, the CPU clocks and performance modes remain OS services.
 `ss_throttled()` exposes the load hint. The activity and clock-information
 calls preserve application thermal-window and clock records without putting
 device access in the application. Detailed thermal mechanisms and historical
-measurements are in the [service record](os-image-history.md#thermal-service).
+measurements are in the [service record](history/os-image-history.md#thermal-service).
 
 ## One owner serves the AIC8800 module
 
@@ -227,14 +227,14 @@ The radio owner is the module's one owner: it loads the firmware and serves the
 Wi-Fi station and the Bluetooth controller service, which start at the
 application's first radio or Bluetooth call. The OS owns UART, SDIO, Wi-Fi and Bluetooth
 device service state.
-[The shared-owner record](os-image-history.md#one-owner-serves-the-aic8800-module)
+[The shared-owner record](history/os-image-history.md#one-owner-serves-the-aic8800-module)
 retains the supported wiring, firmware and scheduling constraints.
 
 ## Performance-mode service: USB0 operation 8
 
 Performance-mode requests remain OS operation 8. CPU, GPU and NPU owners
 retain their existing resource coordination and failure bounds.
-[The service record](os-image-history.md#performance-mode-service-usb0-operation-8)
+[The service record](history/os-image-history.md#performance-mode-service-usb0-operation-8)
 contains the operating-point and protocol details.
 
 ## First bounded launch with recorded audio
