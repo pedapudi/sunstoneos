@@ -16,7 +16,7 @@ add_sunstone_application(${latency_name}
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../native.c" "${CMAKE_CURRENT_LIST_DIR}/../workload.c"
   INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/..")
 target_compile_definitions(${latency_name} PRIVATE SUNSTONE_LATENCY=1 SUNSTONE_LATENCY_RUN_US=${latency_run_us})
-option(SUNSTONE_ACCOUNT_IRQ_COMPARE "Select the IRQ accounting writer in a latency session" OFF)
+option(SUNSTONE_ACCOUNT_IRQ_COMPARE "Select the IRQ accounting writer in a latency run" OFF)
 if(SUNSTONE_ACCOUNT_IRQ_COMPARE)
   if(NOT SUNSTONE_LATENCY_SYSINFO_TOP)
     message(FATAL_ERROR "IRQ accounting comparison requires the sysinfo latency fixture")

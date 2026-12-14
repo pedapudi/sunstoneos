@@ -44,7 +44,6 @@ uint64_t a733_fault_pending;
 static void model_main(void){}
 const struct ss_application ss_application={.name="model",.main=model_main};
 int os_application_finished(void){return 0;}
-int os_application_succeeded(void){return 0;}
 /* The modeled NPU service never finishes, so it keeps the periodic-progress path as every other service. */
 int os_npu_complete(void){return 0;}
 /* The GPU queue is in every image; with no GPU fault its state is idle (0). */
@@ -87,7 +86,7 @@ static struct outcome run(int park_core,uint64_t park_at,int stalled,uint64_t st
             if(ms%10==0)board_service_progress((unsigned)s);
         }
         if(!stopped&&ms%20==0&&board_resident_renew(&ticks,4*HZ)!=1){
-            /* apps/board/main.c: board_fail, then a733_smp_exit_privileged(5, detail). */
+            /* apps/os/main.c: board_fail, then a733_smp_exit_privileged(5, detail). */
             stopped=1;o.refused=ticks;
 #ifdef SUNSTONE_A733_FAULT_PAGE
             o.detail=board_resident_stop_detail();

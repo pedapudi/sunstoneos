@@ -156,7 +156,7 @@ struct result {
     uint32_t irq_entries[8];                         /* handler entries of INTID 193 per core */
     uint64_t sdmode[5];                              /* the bus speed mode and its steps (ss_storage_mode; apps/os/large_sd.c, os_sd_mode) */
 };
-_Static_assert(sizeof(struct result) == 512, "result size is the --result-bytes of its session");
+_Static_assert(sizeof(struct result) == 512, "result size is the runner's --result-bytes");
 const uint32_t ss_result_bytes = sizeof(struct result);
 static struct result r;
 

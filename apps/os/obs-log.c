@@ -61,7 +61,7 @@ void os_log_ssh(void *context, const char *line)
     os_log_append(portGET_CORE_ID(), SS_LOG_INFO, SS_LOG_SSH, line, strlen(line));
 }
 
-/* Each service task owns its count of armed channels. A task lives through session changes,
+/* Each service task owns its count of armed channels. A task lives through arm and disarm changes,
  * so a notification already in flight after disarm can only cause an extra condition check. */
 static struct {
     _Atomic(TaskHandle_t) task;

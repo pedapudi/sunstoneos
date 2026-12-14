@@ -63,7 +63,7 @@ static enum board_radio_result radio_terminal_result(struct board_radio *r,enum 
     os_radio_scan_step(r,(int)terminal);
     return terminal;
 }
-/* The owner bypasses ordinary board/session polling as soon as return is
+/* The owner bypasses ordinary board polling as soon as return is
  * requested. The accepted SDIO transfer drains while Bluetooth closes; only
  * its protocol release authorizes the shared module's physical shutdown. */
 /* docs/designs/failure-return-audit.md, "A faulted device service closes before it reports". The failure shutdown

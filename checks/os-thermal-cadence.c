@@ -1,7 +1,7 @@
 /* Execute the real owner step and report writer (apps/os/thermal.c) on the real FreeRTOS
  * kernel under the host shim (checks/host/). The owner is the test task, its critical sections
  * are the kernel's, and the counter is the shim's A733 counter set by each command. The
- * sensor device, the GIC, the CPU clock step and the board lifetime are modeled at their
+ * sensor device, the GIC, the CPU clock step and the boot record are modeled at their
  * boundary. checks/os-thermal-cadence.py drives it over a pipe: one command per line. */
 #include <assert.h>
 #include <stdio.h>
@@ -19,7 +19,7 @@
 struct board_application board;
 struct board_provider providers;
 uint64_t cadence_state[12],cadence_read_times[256];
-/* The reading table of a 60 s session, which os_thermal_start takes from the ledger on the board. */
+/* The reading table, which os_thermal_start takes from the ledger on the board. */
 #define CADENCE_ROWS (60u*10u+2u)
 static struct os_thermal_reading cadence_rows[CADENCE_ROWS];
 uint8_t cadence_report[sizeof(struct os_thermal_report)+CADENCE_ROWS*sizeof(struct os_thermal_reading)];
@@ -75,7 +75,7 @@ enum a733_thermal_result cadence_read(struct a733_thermal *d,uint64_t deadline,s
  * sanitizer's global registration references the owner's operation tables; a call
  * fails the check. */
 #define NEVER(name) static void never_##name(void){fprintf(stderr,"FAIL %s called\n",#name);abort();}
-NEVER(translate)NEVER(token_status)NEVER(lock)NEVER(native)NEVER(cpu_admit)NEVER(session)NEVER(memory)
+NEVER(translate)NEVER(token_status)NEVER(lock)NEVER(native)NEVER(cpu_admit)NEVER(memory)
 int aarch64_device_translate(uintptr_t a,int w,struct aarch64_translation *t){(void)a;(void)w;(void)t;never_translate();return 0;}
 enum a733_clock_result a733_clock_token_status(struct a733_clock_leases *c,const struct a733_clock_token *t)
 {(void)c;(void)t;never_token_status();return A733_CLOCK_OK;}
@@ -85,7 +85,9 @@ int a733_platform_lock_retain(struct a733_platform_locks *l,enum a733_platform_l
 int a733_thermal_native_read(void *c,uintptr_t a,uint32_t *v){(void)c;(void)a;(void)v;never_native();return 0;}
 int a733_thermal_native_write(void *c,uintptr_t a,uint32_t v){(void)c;(void)a;(void)v;never_native();return 0;}
 int os_cpu_admit(void){never_cpu_admit();return 0;}
-const struct os_session *os_session_admitted(void){never_session();return NULL;}
+/* The boot record the report header names (apps/os/os-boot.h). */
+static struct os_boot boot;
+const struct os_boot *os_boot(void){return &boot;}
 void *os_owner_memory_below(uint64_t b,uint64_t a,unsigned at,uint64_t l){(void)b;(void)a;(void)at;(void)l;never_memory();return NULL;}
 
 /* Operations: reset, step, begin/end window, delay, temperature, retaining,
@@ -102,8 +104,8 @@ int cadence_control(unsigned op,uint64_t at,uint64_t value)
         thermal_record_origin_us=0;
         clock_busy=0;reads=clocks=failures=read_fault=0;last_fail_value=0;read_delay=0;poll_ready=0;rearm_ok=1;temperature=40000;valid_mask=31;
         thermal.handle=xTaskGetCurrentTaskHandle();thermal.active=1;thermal.masked=1;
-        thermal.driver.initialized=1;board.session.deadline_us=at+60000000;
-        board.session.epoch=11;board.session.generation=12;
+        thermal.driver.initialized=1;
+        boot.epoch=11;boot.generation=12;
         a733_thermal_policy_init(&thermal.policy,at,policy,&thermal);
         a733_thermal_policy_cpu_limit(&thermal.policy,70000);
         atomic_store_explicit(&load_state,A733_THERMAL_THROTTLE,memory_order_relaxed);

@@ -37,7 +37,7 @@ USB0_REASONS = {int(value): name.lower().replace('_', ' ') for name, value in re
 GUARD_RAIL_LINE = next((i for i, line in enumerate(
     (Path(__file__).resolve().parents[1] / 'apps/os/cpu-return-entry.c').read_text().splitlines(), 1)
     if 'return REFUSE((c->rail_uv[0]/' in line), None)
-# board_live_refusal() bits (apps/board/main.c) and bounded()'s margin bit.
+# board_live_refusal() bits (apps/os/main.c) and bounded()'s margin bit.
 LIVE_REFUSAL = ((28, 'board.fatal already set'), (29, 'service window (live_until) expired'),
                 (30, 'session deadline passed'), (31, 'within 10 ms of the deadline'))
 # Watchdog interval for mode bits 7:4 (drivers/watchdog/a733_watchdog.c).
@@ -616,7 +616,7 @@ def decode(words, epoch, elf=None):
                            'x0': fault & 255, 'esr' if level == 3 or fault & 255 == 4 else 'detail': hex(words['esr']),
                            'elr': hex(words['elr']), 'far': hex(words['far'])}
     if fault >> 24 != defines['FAULT_MAGIC'] and words['elr'] == OS_STOP_RECORD_MAGIC:
-        # The OS's stop record beside its EL3 stop, where no failure or result holds the words (apps/os/boot.patch).
+        # The OS's stop record beside its EL3 stop, where no failure or result holds the words (apps/os/boot.c).
         result['stop_record'] = {'faulted_owners': hex(words['esr']), 'radio_state': hex(words['far'])}
     if fault >> 24 != defines['FAULT_MAGIC'] and words['elr'] == defines['RESULT_MAGIC']:
         # A finished application's result beside the stop reason (sunstone_crumb_result).

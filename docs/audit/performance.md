@@ -761,7 +761,7 @@ regression. Re-run the lock, watchdog and DMA host checks.
 ### Keep service tasks off recognition cores
 
 **Findings:** `usb-4` (low), `supervisor-apps-12` (low).
-**Files:** [apps/board/main.c](../../apps/board/main.c),
+**Files:** apps/board/main.c,
 [drivers/usb/a733_typec.c](../../drivers/usb/a733_typec.c),
 [include/a733_typec.h](../../include/a733_typec.h),
 [drivers/i2c/a733_twi.c](../../drivers/i2c/a733_twi.c).
@@ -838,7 +838,7 @@ session spends moving evidence, and they gate devices that later feed mimus.
 **Files:** [drivers/usb/diagnostic.c](../../drivers/usb/diagnostic.c),
 [drivers/usb/tusb_config.h](../../drivers/usb/tusb_config.h),
 [patches/tinyusb-a733-dcd.patch](../../patches/tinyusb-a733-dcd.patch),
-[apps/board/usb0.c](../../apps/board/usb0.c),
+apps/board/usb0.c,
 apps/camera/usb0.c,
 apps/h264/stream-usb.c,
 apps/gpu-display/usb.c,
@@ -921,10 +921,10 @@ throughput is timed by the host in a later bounded board session.
 ### Stop hashing a health frame on every poll
 
 **Finding:** `npu-2` (medium).
-**Files:** [apps/npu-runtime-large/usb.c](../../apps/npu-runtime-large/usb.c),
-[apps/npu-runtime-large/runtime.c](../../apps/npu-runtime-large/runtime.c),
+**Files (since removed):** apps/npu-runtime-large/usb.c,
+apps/npu-runtime-large/runtime.c,
 apps/accelerators/usb.c,
-[apps/npu-runtime/usb.c](../../apps/npu-runtime/usb.c).
+apps/npu-runtime/usb.c.
 
 **Current behavior.** To make request expiry latch while a host stalls,
 `a733_observe_privileged()` builds and discards a full 1024-byte response
@@ -1092,7 +1092,7 @@ boundary.
 **Finding:** `storage-1` (medium).
 **Files:** [drivers/storage/sunxi_mmc.c](../../drivers/storage/sunxi_mmc.c),
 [include/sunxi_mmc.h](../../include/sunxi_mmc.h),
-[platform/a733-storage-update/worker.c](../../platform/a733-storage-update/worker.c),
+platform/a733-storage-update/worker.c,
 apps/storage-read/native.c.
 
 **Current behavior.** The SD/eMMC core moves at most 16 FIFO words (64 bytes)
@@ -1167,7 +1167,7 @@ step.
 ### Speed up the write-capable maintenance path
 
 **Finding:** `storage-5` (medium).
-**Files:** [platform/a733-storage-maintenance/session.c](../../platform/a733-storage-maintenance/session.c),
+**Files:** platform/a733-storage-maintenance/session.c,
 [include/a733_storage_update.h](../../include/a733_storage_update.h),
 [drivers/storage/a733_storage_update.c](../../drivers/storage/a733_storage_update.c),
 `tools/storage-update.py` (retired 2026-12-13).
@@ -1240,7 +1240,7 @@ accesses; the existing QEMU kernel and board fixtures.
 **Finding:** `usb-9` (low).
 **Files:** [drivers/usb/a733_xhci.c](../../drivers/usb/a733_xhci.c),
 [drivers/usb/a733_xhci_tinyusb.c](../../drivers/usb/a733_xhci_tinyusb.c),
-[apps/board/client.c](../../apps/board/client.c).
+apps/board/client.c.
 
 **Current behavior.** In polling mode the USB host owner calls
 `a733_usb2_native_poll` once per tick. Each call performs one xHCI event or one
@@ -1264,7 +1264,7 @@ mass-storage enumeration plus a 64-sector read before and after.
 ### Repeat transport steps while they progress
 
 **Finding:** `radio-net-2` (medium).
-**Files:** [apps/board/main.c](../../apps/board/main.c),
+**Files:** apps/board/main.c,
 [drivers/net/a733_radio_session.c](../../drivers/net/a733_radio_session.c),
 [drivers/net/aic8800_sdio_transport.c](../../drivers/net/aic8800_sdio_transport.c),
 [drivers/storage/sunxi_sdio.c](../../drivers/storage/sunxi_sdio.c).
@@ -1275,7 +1275,7 @@ record parse. At the current 1-bit 400 kHz bus (about 50 KB/s), the bus itself
 is the throughput limit, so the 16-word budget does not bind. The tick costs
 time around small control steps, mainly the 2880 Bluetooth patch-table word
 writes. The cold bootstrap's bus time alone is about 43 s, longer than the 40 s
-bootstrap deadline in [apps/board/radio_profile.c](../../apps/board/radio_profile.c).
+bootstrap deadline in apps/board/radio_profile.c.
 
 **Proposed change.** Report "made progress" or "waiting" from the transport and
 dispatcher. In the radio owner, repeat the session poll while it progresses,
@@ -1311,7 +1311,7 @@ verifier and `storage_digest.c`.
 **Proposed change.** Hash a bounded budget per step; a few KiB already reduces
 verification below 100 ms. Replace both private copies with
 `storage_digest.c`, which means adding it to the radio source lists in
-[cmake/a733-board.cmake](../../cmake/a733-board.cmake) and
+cmake/a733-board.cmake and
 `cmake/radio-network.cmake` (since removed).
 
 **Expected gain.** About 6 s off radio startup and about 60 lines of duplicated
@@ -1798,7 +1798,7 @@ unchanged write traces; an identical 65,536-byte modeled OV5640 register image.
 ### Compute image identity at build time
 
 **Finding:** `build-system-7` (medium).
-**Files:** [cmake/a733-board.cmake](../../cmake/a733-board.cmake),
+**Files:** cmake/a733-board.cmake,
 [cmake/a733-mimus-native.cmake](https://github.com/pedapudi/mimus/blob/port/sunstoneos-split/sunstoneos/cmake/a733-mimus-native.cmake),
 [cmake/a733-smp-cached.cmake](../../cmake/a733-smp-cached.cmake).
 

@@ -28,8 +28,6 @@ patches/sunxi-a733-sram.patch
 boot/a733/launch-survey.S
 boot/a733/rearm-stage2.S
 boot/a733/upload-digest.S
-apps/board/prepare.py
-apps/board/launch.c
 platform/a733-smp-supervised/launch.c
 apps/os/bench-launch.c
 tools/fat32_image.py
@@ -82,12 +80,11 @@ tools/radio_scan_prepare.py
 docs/designs/radio-vendor-power-sequence.md
 
 # EL3 contract admission, the boot record and the service table: what the OS admits and which services it starts.
-apps/board/admission.c
 apps/os/admission.c
 apps/os/cpu.c
 apps/os/os-services.h
 apps/os/image-tables.c
-include/sunstone_session.h
+include/sunstone_host.h
 include/a733_board_application.h
 apps/os/cpu-return-entry.c
 apps/os/sealed-lifetime.h
@@ -106,6 +103,4 @@ include/sunxi_mmc.h
 include/a733_mmc_platform*.h
 include/a733_storage_bounds.h
 include/a733_storage_update*.h
-platform/a733-storage-update/**
-platform/a733-storage-maintenance/**
 apps/os/sd_owner.c

@@ -331,10 +331,10 @@ boot to the primary agent.
 | Contract variant | Lifetime | Watchdog and FEL fields |
 | --- | --- | --- |
 | Generic cached admission ([admission.c](../../platform/a733-smp-cached/admission.c)) | 4 s watchdog lease | Required, FEL flag `0x5aa5a55a` |
-| Supervised board ([admission.c](../../apps/board/admission.c)) | 60 s; 20 s for G2D, DisplayPort, deinterlace and ISP0 | Required to be zero |
+| Supervised board (admission.c) | 60 s; 20 s for G2D, DisplayPort, deinterlace and ISP0 | Required to be zero |
 | Armed board and storage maintenance | Session deadline below the recovery bound | Required |
 | Supervised mimus | 180 s | Required to be zero |
-| Device launch ([launch.c](../../platform/a733-device-launch/launch.c)) | 2 s diagnostic window, 4 s watchdog | Required |
+| Device launch (launch.c) | 2 s diagnostic window, 4 s watchdog | Required |
 
 The shared interrupt handler stops the system once the counter passes the
 diagnostic deadline. Board images also stop their services when

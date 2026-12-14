@@ -1604,7 +1604,7 @@ class Live:
 # A bounded resident session ends with the OS's stop (power-plan D2): at its finish time the OS requests the DEADLINE stop,
 # runs its quiesce classes, parks cores 1-7 and calls EL3, which writes LAST as stage 0x0111 with status 6 (OS_STOP_STATUS)
 # in bits 15:12 and the detail below them, the FEL request to GP2, disarms WDT0 and resets the system through WDT_SRST_REG
-# (apps/os/boot.patch, resident_reset). The detail is the target (apps/os/cpu-return.h: 3 REBOOT_USB, 4 DEADLINE) with no
+# (apps/os/boot.c, resident_reset). The detail is the target (apps/os/cpu-return.h: 3 REBOOT_USB, 4 DEADLINE) with no
 # overrun (0x8), faulted-owner (0x10) or unparked-core (0x20) flag on a clean stop. The card gate (D3) keeps LAST and stores
 # its request record with the WDT0 mode it read, 0 after EL3's disarm.
 OS_STOP_STATUS, OS_STOP_REBOOT_USB, OS_STOP_DEADLINE = 6, 3, 4

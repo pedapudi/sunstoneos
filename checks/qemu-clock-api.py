@@ -46,9 +46,10 @@ def run(output, tickless=False, negative=None):
     image = ClockImage(output, extra_defines=defines, extra_sources=sources)
     app = image.application('clock-api', ['checks/qemu-os/clock-api-main.c'])
     elf = image.build(app, wraps=['vApplicationIRQHandler'])
-    raw, contract, _ = qemu.session_for(elf, None)
+    volume = qemu.bench_volume([])
+    contract = qemu.contract_for(elf, volume)
     log = output/'clock-api.log'
-    text, status, seconds = qemu.boot(elf, raw, contract, qemu.scenario(limit_ms=8000), [], log)
+    text, status, seconds = qemu.boot(elf, contract, volume, qemu.scenario(limit_ms=8000), log)
     case = qemu.Case('scheduler-clock-apis', text, status, seconds, log)
     if negative:
         source = (root/'kernel/scheduler/freertos.c').read_text().splitlines()

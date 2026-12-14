@@ -37,7 +37,7 @@ enum os_quiesce_owner {
     OS_QUIESCE_APPLICATION=SUNSTONE_CRUMB_QUIESCE_APPLICATION,
     OS_QUIESCE_STORAGE_SERVICE=SUNSTONE_CRUMB_QUIESCE_STORAGE_SERVICE,
 };
-/* Each service owns one descriptor for the session. Registration precedes
+/* Each service owns one descriptor for the boot. Registration precedes
  * task creation or device access. The supervisor alone invokes step, which
  * must never wait. Hardware work stays on the task authorized to perform it.
  * requested is published before step; result and fault_state publish owner

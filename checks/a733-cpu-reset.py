@@ -13,14 +13,12 @@ from harness import CLANG, environment, refused
 ROOT = Path(__file__).resolve().parents[1]
 ASSEMBLY = ['platform/a733/monitor.S', 'platform/a733/probe.S', 'checks/a733-aarch64.S',
             'boot/a733/native-startup-probe.S', 'boot/a733/a64-entry-probe.S',
-            'boot/a733/primary-publication-probe.S', 'apps/cpu-runtime-qualification/terminal.S',
-            'apps/npu-finite/return.S']
+            'boot/a733/primary-publication-probe.S', 'apps/os/qualification/terminal.S']
 C_CALLER = 'boot/a733/stage2/loader.c'
 # A literal list, so checks/check-index.py can read it; main() requires it to match.
 CHECK_INPUTS = ['include/a733_cpu_reset.h', 'platform/a733/monitor.S', 'platform/a733/probe.S',
                 'checks/a733-aarch64.S', 'boot/a733/native-startup-probe.S', 'boot/a733/a64-entry-probe.S',
-                'boot/a733/primary-publication-probe.S', 'apps/cpu-runtime-qualification/terminal.S',
-                'apps/npu-finite/return.S', 'boot/a733/stage2/loader.c']
+                'boot/a733/primary-publication-probe.S', 'apps/os/qualification/terminal.S', 'boot/a733/stage2/loader.c']
 
 
 def reset_wait(parts):

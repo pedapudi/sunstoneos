@@ -142,11 +142,13 @@ EXCLUDED = [
     (r'^drivers/dram/', 'the DRAM decode probe, which needs the A733 DRAM controller'),
     (r'^apps/os/cpu-return(-entry|-spi)?\.c$', 'the CPU return: absent.c answers that no CPU return is '
      'requested'),
-    (r'^apps/os/(irq|npu-observe)\.c$|^apps/board/audio\.c$',
+    (r'^apps/os/(irq|npu-observe)\.c$',
      'A733-only paths that platform/qemu-os/platform.c, board.c or absent.c supply'),
     (r'^platform/a733-smp-cached/(memory\.c|start\.S)$|^platform/a733/(cpu_coherence|cpu_entry|cpu_entry_native|'
-     r'cpu_start|fault|memory_reservations|memory_uncached)\.(c|S)$|^runtime/memory_unaligned\.c$',
-     'the A733 platform layer: platform/qemu-os/start.S and platform.c replace it'),
+     r'cpu_start|fault|memory_reservations|memory_uncached)\.(c|S)$|^runtime/memory_unaligned\.c$|'
+     r'^apps/os/(boot|platform)\.c$|^apps/os/continue\.S$',
+     'the A733 platform layer, with the OS image\'s EL3 boot, platform hooks and EL1 continuation: '
+     'platform/qemu-os/start.S and platform.c replace it'),
     (r'^kernel/scheduler/', 'the owner scheduler: every image links its sources'),
     (r'^runtime/(cxx_terminate|new_delete)\.cc$', 'the virtual board links C applications and uses the OS SMP C library'),
 ]

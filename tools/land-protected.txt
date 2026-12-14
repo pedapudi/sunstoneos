@@ -72,8 +72,6 @@ drivers/storage/storage_update_usb.c
 include/sunxi_mmc.h
 include/a733_mmc_platform*.h
 include/a733_storage_update*.h
-platform/a733-storage-update/**
-platform/a733-storage-maintenance/**
 tools/prepare-microsd-boot.py
 tools/prepare-card-ddr.py
 tools/boot-slots.py

@@ -143,7 +143,7 @@ permanently. A service fault or an unexpected reply retains every model.
 ## Emulator checks
 
 no host check compiles
-[npu-session.c](../checks/npu-session.c), the runtime and its dependencies with
+`checks/npu-session.c` (deleted on 2026-12-13, with no driver left), the runtime and its dependencies with
 the npu-service-model target's flags and link line, embeds catalogue models
 after verifying their hashes, and runs QEMU with two Cortex-A55 cores:
 

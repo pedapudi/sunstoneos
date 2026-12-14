@@ -89,11 +89,9 @@ enum board_clock_holder {
 static struct a733_clock_holder board_clock_holders[BOARD_CLOCK_HOLDER_COUNT
     + A733_I2C_BUS_COUNT + A733_UART_PORT_COUNT
     ];
-static uint64_t service_deadline(void)
-{return atomic_load_explicit(&board.live_until,memory_order_acquire)-10000;}
+/* The board is live until a fatal failure; the OS has no end time. */
 int board_live(void *unused)
-{(void)unused;return !atomic_load_explicit(&board.fatal,memory_order_acquire)&&
-    a733_smp_counter()/24<atomic_load_explicit(&board.live_until,memory_order_acquire);}
+{(void)unused;return !atomic_load_explicit(&board.fatal,memory_order_acquire);}
 static void fail_close(void)
 {atomic_fetch_or_explicit(&board.watchdog_state,4,memory_order_release);
  atomic_store_explicit(&board.fatal,1,memory_order_release);}
@@ -103,9 +101,7 @@ static atomic_uint fail_recorded,fail_first_site,fail_second_recorded;
 uint32_t board_live_refusal(void)
 {
     const uint64_t now=a733_smp_counter()/24;
-    return (atomic_load_explicit(&board.fatal,memory_order_acquire)?1u<<28:0)|
-        (now>=atomic_load_explicit(&board.live_until,memory_order_acquire)?1u<<29:0)|
-        (uint32_t)((now/1000)&0x0fffffff);
+    return (atomic_load_explicit(&board.fatal,memory_order_acquire)?1u<<28:0)|(uint32_t)((now/1000)&0x0fffffff);
 }
 /* EL0 or EL1. The first caller records its site in the breadcrumb words. */
 __attribute__((noinline)) void board_fail_note(uint32_t site,uint32_t value,const void *caller)
@@ -131,7 +127,7 @@ __attribute__((noinline)) void board_fail_at(uint32_t site,uint32_t value,const 
 /* This hook is used by the existing cached EL1/EL3 fatal paths. It only closes
  * atomic admission; those paths record their own fault, and EL3 cannot use
  * the breadcrumb SVC. The independent watchdog owns recovery from stopped CPUs. */
-/* (a733_storage_maintenance_note, apps/board/stop_note.h) The hook that every EL3 stop and every privileged exit calls (platform/a733-storage-maintenance, continue.S and platform.c), from EL1 or from EL3 on any core, with the exit's status.
+/* (a733_storage_maintenance_note, apps/board/stop_note.h) The hook that every EL3 stop and every privileged exit calls (apps/os/continue.S and platform.c), from EL1 or from EL3 on any core, with the exit's status.
  * It closes admission for the whole board, so a stop with a non-zero status records the first failure itself when nothing has: a fatal stop with no record is a defect. A status of
  * zero is a clean exit and leaves no note. From EL1 the note goes through the SVC like board_fail's; EL3 cannot use the SVC and writes the words directly
  * (sunstone_crumb_el3_fail). The value is 0xfc00 | level. */
@@ -141,7 +137,7 @@ void a733_storage_maintenance_stop(unsigned status)
     __asm__ volatile("mrs %0, CurrentEL":"=r"(el));
     const unsigned level=(unsigned)((el>>2)&3);
     /* A stop's reset ending (os_stop_supervise) is an intentional stop. Its EL3 stop record survives reset; a synthetic
-     * failure would obscure it. At EL3 the stop itself writes the record (apps/os/boot.patch). */
+     * failure would obscure it. At EL3 the stop itself writes the record (apps/os/boot.c). */
     const int completion=level==1&&status==OS_STOP_STATUS&&os_stop_requested();
     if(!completion&&level!=3)a733_storage_maintenance_note(status,level,__builtin_return_address(0));
     fail_close();a733_typec_revoke(&board.typec.provider);
@@ -221,8 +217,7 @@ static void typec(void *unused)
             else vTaskDelay(1);
             continue;
         }
-        if(!board_live(NULL)||a733_smp_counter()/24>=service_deadline())
-            a733_typec_revoke(&board.typec.provider);
+        if(!board_live(NULL))a733_typec_revoke(&board.typec.provider);
         if(!started&&board_live(NULL)&&atomic_load_explicit(&providers.shared.pmic_ready,memory_order_acquire)){
             if(a733_typec_begin(&board.typec.provider,OS_NO_DEADLINE_US)<0)a733_typec_revoke(&board.typec.provider);
             started=1;
@@ -247,8 +242,7 @@ static void power(void *unused)
             }
             BOARD_PROGRESS(BOARD_SERVICE_POWER);vTaskDelay(1);continue;
         }
-        if(!board_live(NULL)||a733_smp_counter()/24>=service_deadline())
-            a733_typec_revoke(&board.typec.provider);
+        if(!board_live(NULL))a733_typec_revoke(&board.typec.provider);
         (void)a733_typec_native_power_poll(&board.typec);
         BOARD_PROGRESS(BOARD_SERVICE_POWER);
         /* Retained or failed USB work never suspends this task: it waits for the next lease expiry or event. */
@@ -433,7 +427,6 @@ void a733_smp_diagnostic_start(void)
     if(!boot->ready||boot->epoch!=a733_cached_runtime[0].epoch)platform_panic("boot record",2);
     atomic_init(&board.radio_result,0);
     atomic_init(&board.watchdog_state,1);
-    atomic_init(&board.live_until,OS_NO_DEADLINE_US);
     atomic_init(&board.result,0);
     /* The providers' handoff identity is this boot's generation; their owners and pins are the board's
      * (include/a733_board.h). */

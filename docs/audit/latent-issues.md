@@ -315,7 +315,7 @@ supervised session.
 
 **Root cause.** The profile sets the bootstrap deadline to session start plus
 40 s inside a 60 s session
-([radio_profile.c:19](../../apps/board/radio_profile.c#L19)). The platform
+(radio_profile.c:19). The platform
 caps the SDIO module clock at 800 kHz
 ([a733_radio_platform.c:256](../../drivers/net/a733_radio_platform.c#L256)),
 which gives a 400 kHz clock on one data line ([docs/sdio.md](../sdio.md)).
@@ -342,7 +342,7 @@ radio. Raising the deadline cannot help, because the session ends at 60 s.
   coalescing consecutive table pairs into memory-block writes. The vendor
   protocol writes table words one at a time, so coalescing needs care.
 - Correct [docs/board-radio.md](../board-radio.md) and
-  [docs/board-application.md](../board-application.md), which give a
+  [docs/history/board-application-20261213.md](../history/board-application-20261213.md), which give a
   7.82 s minimum based on 391,000 raw bytes and ignore the padding.
 - Do not queue the radio board test with this profile until bus time fits.
 
@@ -1048,7 +1048,7 @@ reading [launch.c](../../platform/a733-smp-supervised/launch.c) and chaining
 Python `str.replace` calls for the request magic, request and contract
 versions, session-size admission and the 20 s to 60 s deadline
 (apps/monitor/prepare.py:55-57,
-[apps/board/prepare.py:131-133](../../apps/board/prepare.py#L131)).
+apps/board/prepare.py:131-133).
 `str.replace` does nothing when its anchor is missing. A few scripts assert the
 anchor (hevc, isp0, g2d, displayport, deinterlace, gpu-render, camera, mimus);
 h264 and h264-encode guard only some anchors; board, monitor, rtc,
@@ -1059,7 +1059,7 @@ has happened once already (commit 235e52b, corrected by 6407e26).
 
 **Failure scenario.** Reformatting `20*A733_SMP_COUNTER_HZ` as `20u*` leaves
 the monitor launcher at 20 s. The image's contract admission
-([apps/board/admission.c:93](../../apps/board/admission.c#L93)) refuses it at
+(apps/board/admission.c:93) refuses it at
 boot, before device work, so the session fails closed and one scarce board
 attempt is wasted.
 
@@ -1186,13 +1186,13 @@ accepts hunks with up to two mismatched context lines and with offsets, and
 `--silent` hides the warning. The function is redefined in about 31
 CMakeLists files and applied at about 152 sites, and patches chain several
 levels deep. Five single-core `main.patch` files already apply with fuzz 2 at
-an offset of 26 lines against [apps/board/main.c](../../apps/board/main.c).
+an offset of 26 lines against apps/board/main.c.
 Those patches insert `msr daifset,#15` interrupt masking before the native USB
 bind, the radio startup and the scheduler start. Base-file hash guards exist
 only in the storage-maintenance, smp-supervised and smp-observe fragments.
 
 **Failure scenario.** An edit to an unguarded intermediate patch such as
-[apps/board/boot.patch](../../apps/board/boot.patch), or to a base near
+apps/board/boot.patch, or to a base near
 repeated context, lets a downstream hunk land elsewhere. The image builds with
 startup code no one reviewed, for example leaving interrupts unmasked during
 single-core startup.
@@ -1604,7 +1604,7 @@ releases the lease and asserts the refusal.
 
 **Root cause.** `board_radio_profile_runtime` requires a 60,000,000 µs
 deadline and derives 40 s and 50 s bounds
-([radio_profile.c:12-19](../../apps/board/radio_profile.c#L12)), while the
+(radio_profile.c:12-19), while the
 lifetime is the macro `A733_BOARD_SUPERVISED_SECONDS`. `apps/bluetooth/bluetooth.c`
 holds a fourth copy.
 
@@ -1624,7 +1624,7 @@ admitted. In `apps/monitor/prepare.py`, substitute the macro as
 compares.
 
 **Root cause.** The ID hashes a hand-kept input list
-([a733-board.cmake:133](../../cmake/a733-board.cmake#L133)). It misses
+(a733-board.cmake:133). It misses
 `network/include/FreeRTOSIPConfig.h`, `drivers/usb/*.h` and
 `drivers/usb/host/tusb_config.h`, and represents flags only as literals in the
 storage and smp-cached identities. Options such as `SUNSTONE_BOARD_USB2_IRQ`

@@ -10,7 +10,7 @@
  *
  * sunstone_crumb(stage, value) records a stage from EL0 or EL1, in a task or
  * an interrupt handler: it issues SVC #0x5c0d, which the returning image's EL1
- * vector stores without using RAM (apps/os/vectors.patch). EL3 code
+ * vector stores without using RAM (apps/os/continue.S). EL3 code
  * uses sunstone_crumb_el3(). Every store is one 32-bit word, so a crumb from
  * another core can replace LAST but cannot tear it. Images without
  * SUNSTONE_CRUMBS compile all calls to nothing.
@@ -35,7 +35,7 @@
  * The first fault after entry fills FAULT, ESR, ELR and FAR; later ones leave
  * them. The success SMC (x0 = 0) records nothing.
  *
- * The first board failure (board_fail_at, apps/board/main.c) fills the same
+ * The first board failure (board_fail_at, apps/os/main.c) fills the same
  * words, from EL0 or EL1, through SVC #0x5c0e, before any later exit:
  *   FAULT 0xfa << 24 | core << 20 | 0xb << 16 | SPSR_EL1.M << 8 (0 EL0, 4/5 EL1)
  *   ESR   site: group << 12 | source line or detail, aux << 16 (bits 30:16),
@@ -234,7 +234,7 @@ enum {
     SUNSTONE_CRUMB_PROBE_CLEAN = 0x0803,
     SUNSTONE_CRUMB_PROBE_POLICY = 0x0804, /* inherited policy; core << 12 | PWPR */
     SUNSTONE_CRUMB_RETURN_ROM = 0x0503,     /* value: WDT0 mode after disarm */
-    SUNSTONE_CRUMB_RETURN_RETAINED = 0x0504, /* value: core << 8 | reason; the return's shutdown stopped and parked (retained() in apps/cpu-runtime-qualification/runtime.c) */
+    SUNSTONE_CRUMB_RETURN_RETAINED = 0x0504, /* value: core << 8 | reason; the return's shutdown stopped and parked (retained() in apps/os/qualification/runtime.c) */
     SUNSTONE_CRUMB_NPU_WAIT_STARTUP = 0x0601,
     SUNSTONE_CRUMB_NPU_OPEN = 0x0602,
     SUNSTONE_CRUMB_NPU_BOOTSTRAP_READY = 0x0603,

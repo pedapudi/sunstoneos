@@ -1,4 +1,4 @@
-/* The USB0 console (SS_HOST_CONSOLE_OP, include/sunstone_session.h): one shell command line at a time from the host,
+/* The USB0 console (SS_HOST_CONSOLE_OP, include/sunstone_host.h): one shell command line at a time from the host,
  * run by the shell on a local channel (network/ssh/ssh.h ssh_local_*, network/ssh/ssh_session.c), with the output
  * passed to the USB0 owner through a ring. Every image links it and the shell; the SSH service, when linked, is the
  * shell's other transport and runs the same table.
@@ -24,7 +24,7 @@
 #include "a733_rt_partition.h"
 #include "ssh.h"
 #include "ssh-info.h"
-#include "sunstone_session.h"
+#include "sunstone_host.h"
 #include "sunstone_net_memory.h"
 #include "sunstone_deadline.h"
 #include <sunstone_stack_callbacks.h>
@@ -39,7 +39,7 @@
 /* The engine's queue between a command and the ring. */
 #define CONSOLE_OUT 1024u
 /* A command still running when its host has not asked for one bulk wait and one transfer (SS_HOST_CONSOLE_WAIT_MS each,
- * include/sunstone_session.h) ends with status 124, as timeout(1) reports: its host has gone, and a streaming command
+ * include/sunstone_host.h) ends with status 124, as timeout(1) reports: its host has gone, and a streaming command
  * holds nothing past it. The run, RUN request or not, counts as an ask. */
 #define CONSOLE_HOST_GONE_US (2u * 1000u * SS_HOST_CONSOLE_WAIT_MS)
 #define CONSOLE_TIMED_OUT 124

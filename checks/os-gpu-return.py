@@ -67,7 +67,7 @@ for case in cases:
     def field(base,typ,name):return base+image.layouts[typ][name]
     def sf(base,typ,name,value,n=4):put(field(base,typ,name),value,n)
     gpu=image.address('gpu','/apps/os/gpu.c');service=field(gpu,'gpu_private','service')
-    component=field(field(gpu,'gpu_private','session'),'a733_gpu_queue','component')
+    component=field(field(gpu,'gpu_private','queue'),'a733_gpu_queue','component')
     power=field(gpu,'gpu_private','power');board=image.address('board')
     session=field(board,'board_application','session')
     zero_jobs=case in ('no-completed-job','thermal-parked-no-jobs','render-only')

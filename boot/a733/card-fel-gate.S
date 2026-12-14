@@ -50,7 +50,7 @@ warm:
     b selected
 requested:
     /* The vendor FEL request, written before a reset by the OS's stops that end
-     * in FEL (apps/os/boot.patch) and by the runner. Its record carries the
+     * in FEL (apps/os/boot.c) and by the runner. Its record carries the
      * request flag, which the warm path never sets. */
     mov r8,#(A733_CARD_FEL_RECORD_WARM|A733_CARD_FEL_RECORD_REQUESTED)
 selected:

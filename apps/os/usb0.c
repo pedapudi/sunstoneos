@@ -3,7 +3,7 @@
  * console task (apps/os/console.c); this task copies their line and output.
  *
  * The host's input never stops the OS: a request the OS does not serve gets a
- * refusal frame (SS_HOST_REFUSED, include/sunstone_session.h), and a request
+ * refusal frame (SS_HOST_REFUSED, include/sunstone_host.h), and a request
  * that TinyUSB fails is stalled. stop() remains for the OS's own invariants and
  * for the OS to stop. */
 #include "os.h"

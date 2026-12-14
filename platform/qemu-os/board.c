@@ -31,7 +31,7 @@
 #include "cached.h"
 #include "sunstone_crumb.h"
 #include "../../apps/os/os-boot.h"
-int os_boot_prepare(const struct a733_smp_contract *c);   /* apps/os/admission.c, declared by apps/os/boot.patch */
+int os_boot_prepare(const struct a733_smp_contract *c);   /* apps/os/admission.c, declared by apps/os/boot.c */
 #include "../../apps/board/application.h"
 #include "../../apps/os/os.h"
 #include "../../apps/os/application.h"
@@ -125,7 +125,7 @@ void qemu_os_crumb(uint64_t stage, uint64_t value) { (void)stage; (void)value; }
 void qemu_os_crumb_fail(uint64_t site, uint64_t value, uint64_t caller)
 {
     /* A later failure is printed too, as LATER-FAILURE: on the A733 the EL1 vector lets a device failure that follows an
-     * application failure replace the RTC words (apps/os/vectors.patch, .Lfail_second), so the host needs the sequence. */
+     * application failure replace the RTC words (apps/os/continue.S, .Lfail_second), so the host needs the sequence. */
     const int later = (int)atomic_exchange(&failed, 1);
     struct line l = {.used = 0};
     const unsigned group = (unsigned)(site >> 12) & 0xf;
@@ -377,7 +377,7 @@ void kernel_main(void)
     c.expires_at = start + 4 * A733_SMP_COUNTER_HZ;
     c.watchdog_mode = 0x41; c.watchdog_configuration = 1; c.watchdog_output = 2;
     c.magic = A733_OS_CONTRACT_MAGIC;
-    /* EL3: the admission, then the boot record the OS reads (apps/os/boot.patch). */
+    /* EL3: the admission, then the boot record the OS reads (apps/os/boot.c). */
     if (!a733_smp_contract_valid(&c, a733_smp_counter())) platform_panic("launch contract refused", 1);
     if (!os_boot_prepare(&c)) platform_panic("boot record refused", 2);
     a733_cached_runtime[0] = (struct a733_cached_runtime){.epoch = c.epoch, .startup_deadline = c.startup_deadline,

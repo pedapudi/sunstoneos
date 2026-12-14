@@ -33,7 +33,7 @@ LAYOUT = '<4I2Q10I'
 
 
 def decode(raw, epoch, generation, never_started=False):
-    """The report's fields; raises ValueError for another layout or session.
+    """The report's fields; raises ValueError for another layout or boot.
 
     never_started accepts finished=2, the report of a failure return before the
     NPU service ran (apps/os/npu.h): stopped=1, retained=0, nothing else set."""
@@ -46,7 +46,7 @@ def decode(raw, epoch, generation, never_started=False):
     if (r['magic'], r['version'], r['bytes']) != (MAGIC, 1, REPORT_BYTES):
         raise ValueError('Not an NPU report.')
     if (r['epoch'], r['generation']) != (epoch, generation):
-        raise ValueError('NPU report names another session.')
+        raise ValueError('NPU report names another boot.')
     if never_started and r['finished'] == 2:
         if (r['stopped'], r['retained']) != (1, 0) or any(r[k] for k in FIELDS[6:] if k not in ('retained', 'stopped')) \
                 or any(raw[72:]):

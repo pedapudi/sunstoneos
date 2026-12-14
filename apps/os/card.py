@@ -134,8 +134,7 @@ def flat_area(image):
 def flat_runtime(image):
     """Validate allocated sections and flatten only initialized runtime bytes below the application image area.
 
-    Load segments can span linker gaps and the NOBITS session reservation.
-    The named monitor reservations also have no file bytes to upload. The
+    Load segments can span linker gaps. The named monitor reservations have no file bytes to upload. The
     area's segments are the slot's area extent (flat_area).
     """
     elf, loads, inside = runtime_elf(image)
@@ -144,10 +143,7 @@ def flat_runtime(image):
                 0x41000004 <= p['p_vaddr'] + p['p_filesz'] for p in loads),
             'Runtime entry has no initialized executable instruction.')
     allocated = [s for s in elf.iter_sections() if s['sh_flags'] & 2 and s['sh_size']]
-    session = [s for s in allocated if s.name == '.storage_session']
-    require(len(session) <= 1, 'Duplicate session reservation.')
-    reservations = {'.storage_session': (0x41f00000, 0x41f01000),
-                    '.result': (0x42000000, 0x42004000),
+    reservations = {'.result': (0x42000000, 0x42004000),
                     '.contract': (0x42004000, 0x42005000),
                     '.monitor_bss': (0x42005000, 0x421f0000),
                     '.boot_stack': (0x42005000, 0x421f0000),
@@ -160,7 +156,7 @@ def flat_runtime(image):
             start, end = reservations[section.name]
             valid = (section['sh_type'] == 'SHT_NOBITS' and section['sh_flags'] & 3 == 3 and
                      not section['sh_flags'] & 4 and start <= low < high <= end)
-            if section.name in ('.storage_session', '.result', '.contract'):
+            if section.name in ('.result', '.contract'):
                 valid = valid and (low, high) == (start, end)
             elif section.name == '.monitor_bss':
                 valid = valid and low == start
@@ -193,8 +189,7 @@ def flat_runtime(image):
         require(0 <= p['p_filesz'] <= p['p_memsz'], 'Invalid runtime load size.')
         if high == low:
             continue
-        image_end = 0x41f01000 if session else 0x41f00000
-        require((0x41000000 <= low < high <= image_end) or
+        require((0x41000000 <= low < high <= 0x41f00000) or
                 (not p['p_filesz'] and 0x42000000 <= low < high <= 0x42200000),
                 'Runtime load overlaps reserved memory.')
         require(not p['p_filesz'] or low + p['p_filesz'] <= 0x41f00000,
