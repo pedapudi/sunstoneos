@@ -6,7 +6,8 @@ A fake network lives in a temporary config directory under the output directory,
 - the PMK derivation matches the IEEE 802.11i test vectors, and the fingerprint is HMAC-SHA256 of the PMK under the label;
 - `add` runs under a pseudo-terminal, never echoes the password, and writes the directory at 0700 and the file at 0600;
 - `list` prints names and SSIDs only;
-- a submission records the name and the fingerprint, a dry-run launch writes the network file to its cluster in the
+- a submission's record and the run's result carry the fingerprint only: the credential's name is the runner's input
+  (the entry's options) and appears in no run evidence or refusal text; a dry-run launch writes the network file to its cluster in the
   modeled board's bench volume by readback, and no byte of the password or the PMK, raw, hex or base64, appears in any file of the queue, the entry, the
   ledger, state.json or the result;
 - the scan fails when the PMK or the password is written into the entry (mutation);
@@ -266,6 +267,19 @@ def dry_run(queue, job, wifi, entry):
     return result, Dry.model
 
 
+# The fake credential's name in the forms a record would hold it: quoted in JSON, and as its file's name.
+NAME_FORMS = ('"home"', 'home.json')
+
+
+def no_name(*places):
+    """Fail when a run's evidence (its directory) or the ledger holds the credential's name."""
+    files = [f for p in places for f in ([p] if p.is_file() else sorted(p.rglob('*'))) if f.is_file()]
+    assert files
+    for f in files:
+        text = f.read_bytes().decode('utf-8', 'replace')
+        assert not any(form in text for form in NAME_FORMS), f
+
+
 def queue_cases(wifi, config, work):
     entry = wifi.load('home', config)
     os.environ[wifi.CONFIG_ENVIRONMENT] = str(config)
@@ -276,18 +290,19 @@ def queue_cases(wifi, config, work):
     args = arguments(root, '--wifi', 'home')
     job = queue.submit(args)
     fingerprint = wifi.fingerprint(entry['pmk'])
-    assert job['wifi'] == {'name': 'home', 'fingerprint': fingerprint}
+    assert job['wifi'] == {'fingerprint': fingerprint}
     assert job['options']['wifi'] == 'home' and job['options']['wifi_fingerprint'] == fingerprint
     entry_record = json.loads((Path(job['directory'])/'entry.json').read_text())
-    assert entry_record['wifi'] == {'name': 'home', 'fingerprint': fingerprint}
-    passed('submit-records-only-name-and-fingerprint')
+    assert entry_record['wifi'] == {'fingerprint': fingerprint}
+    passed('submit-records-the-fingerprint-and-keeps-the-name-as-the-runner-input')
     result, model = dry_run(queue, job, wifi, entry)
-    assert result['outcome'] == 'returned' and result['wifi'] == {'name': 'home', 'fingerprint': fingerprint}, result
+    assert result['outcome'] == 'returned' and result['wifi'] == {'fingerprint': fingerprint}, result
     record = wifi.card_file(entry)
     assert model.memory[WIFI_FILE] == record and len(record) == 260
     done = queue.job(job['id'])
-    assert done['result']['wifi'] == {'name': 'home', 'fingerprint': fingerprint}
-    assert json.loads((Path(job['directory'])/'run/result.json').read_text())['wifi']['name'] == 'home'
+    assert done['result']['wifi'] == {'fingerprint': fingerprint}
+    no_name(Path(job['directory'])/'run', queue.root/'ledger.jsonl')
+    passed('the-run-evidence-and-the-ledger-carry-no-credential-name')
     assert json.loads((Path(job['directory'])/'run/result.json').read_text())['wifi_delivered'] is True
     transfers = [t['arguments'] for t in json.loads((Path(job['directory'])/'run/run.json').read_text())['transactions']]
     assert any(a[0] == 'write' and a[1] == hex(WIFI_FILE) and a[2].startswith('/proc/self/fd/') for a in transfers)
@@ -336,7 +351,8 @@ def refusal_cases(wifi, config, work):
         result, model = dry_run(queue, job, wifi, entry)
         assert model is None and result['outcome'] == 'refused-before-launch' and not result['launch_attempted'], result
         assert text in result['first_failure']['detail'], result['first_failure']
-        assert result['wifi']['name'] == 'home'
+        assert set(result['wifi']) == {'fingerprint'} and NAME_FORMS[0] not in json.dumps(result), result
+        no_name(Path(job['directory'])/'run', queue.root/'ledger.jsonl')
         scan(queue.root, needles)
         return result
 

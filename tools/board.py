@@ -63,15 +63,19 @@ def wifi_module():
 def load_wifi(name, fingerprint=None):
     """The stored credential NAME, after its directory and file modes pass and, when given, its fingerprint matches.
 
-    The refusal text names the credential and the fingerprints, never a value."""
+    A refusal becomes a run's first failure, which is evidence, so its text carries the fingerprints and the reason but
+    neither a value nor the name: the file's path, which holds the name, reads as 'for the --wifi name'."""
     wifi = wifi_module()
     try:
         entry = wifi.load(name)
     except wifi.CredentialError as error:
-        raise ValueError('Wi-Fi credential %r refused: %s' % (name, error)) from None
+        reason = str(error)
+        if isinstance(name, str) and wifi.NAME.fullmatch(name):
+            reason = reason.replace(str(wifi.file_path(name)), 'for the --wifi name')
+        raise ValueError('Wi-Fi credential refused: %s' % reason) from None
     now = wifi.fingerprint(entry['pmk'])
     require(fingerprint is None or now == fingerprint,
-            'Wi-Fi credential %r changed since submit (fingerprint %s then, %s now); resubmit the run.' % (name, fingerprint, now))
+            'Wi-Fi credential changed since submit (fingerprint %s then, %s now); resubmit the run.' % (fingerprint, now))
     return entry
 
 
@@ -2153,8 +2157,9 @@ def run_image(args, backend=Live, guard=None):
     try:
         if getattr(args, 'wifi', None):
             # Read the user's file here, in this process, before any other work: a missing file, a bad mode or a changed
-            # fingerprint refuses the run before the device is touched. The result carries the name and fingerprint only.
-            result['wifi'] = {'name': args.wifi, 'fingerprint': getattr(args, 'wifi_fingerprint', None)}
+            # fingerprint refuses the run before the device is touched. The result is evidence and carries the fingerprint
+            # only (tools/wifi-credential.py fingerprint: a hash of the PMK, not of the name).
+            result['wifi'] = {'fingerprint': getattr(args, 'wifi_fingerprint', None)}
             entry = load_wifi(args.wifi, result['wifi']['fingerprint'])
             result['wifi']['fingerprint'] = wifi_module().fingerprint(entry['pmk'])
             credential = bytearray(wifi_module().card_file(entry))
@@ -2787,8 +2792,10 @@ class Queue:
         check_wifi_stage(args)
         wifi = None
         if getattr(args, 'wifi', None):
-            # Only the name and the fingerprint are recorded; the value stays in the user's config directory.
-            wifi = {'name': args.wifi, 'fingerprint': wifi_module().fingerprint(load_wifi(args.wifi)['pmk'])}
+            # The job's record carries the fingerprint only. The name is the runner's input and stays in options['wifi'],
+            # the private queue entry and the runner's command line; it never enters the run's evidence. The value stays
+            # in the user's config directory.
+            wifi = {'fingerprint': wifi_module().fingerprint(load_wifi(args.wifi)['pmk'])}
         identifier = f'{time.time_ns()}-{uuid.uuid4().hex[:8]}'
         directory = self.root/'entries'/identifier
         directory.mkdir(parents=True, exist_ok=False)
@@ -2826,7 +2833,7 @@ class Queue:
         if getattr(args, 'decoder_origin', None):
             options['decoder_origin'] = str(args.decoder_origin)
         if wifi:
-            options['wifi'], options['wifi_fingerprint'] = wifi['name'], wifi['fingerprint']
+            options['wifi'], options['wifi_fingerprint'] = args.wifi, wifi['fingerprint']
         options['input'] = []
         for i,path in enumerate(args.input):
             # Each input keeps its name under /input on the bench volume (application_inputs).
@@ -2894,7 +2901,7 @@ class Queue:
                 return None
             if job.get('wifi'):
                 try:
-                    load_wifi(job['wifi']['name'], job['wifi']['fingerprint'])
+                    load_wifi(job['options']['wifi'], job['wifi']['fingerprint'])
                 except ValueError as error:
                     self.refused(state, job, str(error))
                     return None
@@ -3145,7 +3152,7 @@ class Queue:
 
     @staticmethod
     def runner_command(job, port):
-        """The runner process for a claimed job. A Wi-Fi credential appears as its name and fingerprint only."""
+        """The runner process for a claimed job. A Wi-Fi credential appears as its name (the input) and fingerprint only."""
         command = [str(PYTHON),'-B',str(ROOT/'tools/board.py'),'run',job['image'],'--port',port,
                    '--evidence',str(Path(job['directory'])/'run'),
                    '--process-record',str(Path(job['directory'])/'runner-process.json'),
@@ -3405,7 +3412,7 @@ def run_options(parser, submit=False):
     parser.add_argument('--input', action='append', type=input_argument, default=[], metavar='[NAME=]PATH',
                         help='A file the application reads as /input/NAME on the bench volume (NAME defaults to the file\'s name). Repeatable.')
     parser.add_argument('--wifi', metavar='NAME', help='Give the run the Wi-Fi network NAME (created by tools/wifi-credential.py) as /sunstone/wifi/network '
-                        'on the bench volume (a fixed path: the name never enters the volume). The job records the name and the credential fingerprint; the daemon reads the file at '
+                        'on the bench volume (a fixed path: the name never enters the volume). The run records carry the credential fingerprint only; the name stays in the private queue entry, and the daemon reads the file at '
                         'launch and writes it into the volume from memory.')
     parser.add_argument('--wifi-fingerprint', help=argparse.SUPPRESS)
     parser.add_argument('--fel', type=Path, default=state.FEL)
