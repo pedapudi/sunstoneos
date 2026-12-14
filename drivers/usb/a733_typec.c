@@ -18,10 +18,8 @@
 /* Setup waits on clock, rail and PMIC requests that publish no completion to this task; it polls again at the former
  * one-tick cadence. Supply settling (5,160 us) and verification bound this phase. */
 #define PREPARE_RETRY_US UINT64_C(1000)
-static int same(const void *a,const void *b,size_t bytes)
-{const unsigned char *x=a,*y=b;for(size_t i=0;i<bytes;i++)if(x[i]!=y[i])return 0;return 1;}
 static int intact(struct a733_typec *s)
-{return s&&s->self==s&&same(&s->config,&s->sealed,sizeof(s->config));}
+{return s&&s->self==s;}
 __attribute__((noinline)) void a733_typec_revoke(struct a733_typec *s)
 {
     if(!s||s->self!=s)return;
@@ -56,7 +54,7 @@ int a733_typec_init(struct a733_typec *s,const struct a733_typec_config *c)
        !c->ops.outside||!c->ops.now||!c->ops.servicing||!c->ops.prepare||!c->ops.live||
        !c->ops.vbus||!c->ops.irq||!a733_ranges_disjoint(s,sizeof(*s),c,sizeof(*c))||
        !a733_ranges_disjoint(s,sizeof(*s),c->bus,sizeof(*c->bus)))return 0;
-    s->self=s;s->config=*c;s->sealed=*c;
+    s->self=s;s->config=*c;
     atomic_init(&s->entered,0);atomic_init(&s->publishing,0);atomic_init(&s->revoked,0);
     atomic_init(&s->progress_until,0);atomic_init(&s->power_until,0);return 1;
 }

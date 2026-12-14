@@ -33,8 +33,7 @@ static int faulted(const struct a733_rail_leases *m)
 static enum a733_rail_result time_check(struct a733_rail_leases *m,uint64_t deadline)
 {
     uint64_t now;
-    if(m->binding.now!=m->sealed_now || m->binding.context!=m->sealed_context ||
-       SS_STACK_CALL(a733_rail_binding.now, m->binding.now)(m->binding.context,&now)!=1 || !a733_monotonic_advance(now,&m->last_now))return fault(m);
+    if(SS_STACK_CALL(a733_rail_binding.now, m->binding.now)(m->binding.context,&now)!=1 || !a733_monotonic_advance(now,&m->last_now))return fault(m);
     return now<deadline ? A733_RAIL_READY : A733_RAIL_EXPIRED;
 }
 static a733_rail_mask_t expand(a733_rail_mask_t mask)
@@ -79,7 +78,7 @@ int a733_rail_leases_init(struct a733_rail_leases *m,const struct a733_rail_bind
     const unsigned bits=count>1 ? 32u-(unsigned)__builtin_clz(count-1) : 0u;
     *m=(struct a733_rail_leases){.self=m,.holders=holders,.holder_count=count,
         .index_mask=(unsigned)((UINT64_C(1)<<bits)-1),.index_bits=bits,
-        .next_generation=1,.next_borrow=1,.binding=b,.sealed_now=b.now,.sealed_context=b.context};
+        .next_generation=1,.next_borrow=1,.binding=b};
     for(unsigned i=0;i<count;++i)
         holders[i]=(struct a733_rail_holder){.slot.owner=(uint64_t)i+1};
     atomic_init(&m->authority.word,0);atomic_init(&m->busy,0);

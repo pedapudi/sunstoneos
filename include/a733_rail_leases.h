@@ -83,8 +83,6 @@ struct a733_rail_leases {
     a733_rail_mask_t shared_held, exclusive_held;
     uint64_t next_generation, next_borrow, last_now;
     struct a733_rail_binding binding;
-    int (*sealed_now)(void *, uint64_t *);
-    void *sealed_context;
     unsigned sharers[A733_RAIL_COUNT];  /* Shared holders of each output. */
     struct a733_rail_borrow_slot borrows[A733_RAIL_BORROWS];
 };
