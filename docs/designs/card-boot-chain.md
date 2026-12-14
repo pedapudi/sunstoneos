@@ -41,7 +41,7 @@ run returns only through an expiry.
   change, the gate wrote mode `0xb1` over that retained `0x41`, and stage 2
   wrote `0x41` over the gate's `0xb1`, each without a disarm. Every expiry
   that the board has shown followed an arming from mode 0: the runner's
-  `0x41` at each session reset and the rail-restore helper's `0xb1`. The gate
+  `0x41` at each run's first reset and the rail-restore helper's `0xb1`. The gate
   and stage 2 now write mode 0 first; the gap is a few register writes.
 
   Two FEL-only runs on port 3-1 then wrote `0xb1` over a running `0x41`
