@@ -582,9 +582,11 @@ static void main_entry(void *unused)
             (void)ss_file_close(fd);
             usb_inventory(observation_us);
         }
-        /* No such file: the run names no observation. Any other refusal fails with the open's error number
-         * (entry 1797254290413277266-88a51f65 placed the file, yet the launcher went on to the port report). */
-        if(fd!=-ENOENT)ss_fail_value(0x796,(uint32_t)-fd);
+        /* No such file: the run names no observation. Any other refusal fails with detail 0x800 plus the open's error
+         * number (entry 1797254290413277266-88a51f65 placed the file, yet the launcher went on to the port report). The
+         * number is in the detail because a device failure that follows keeps only the detail of the application's
+         * record (include/sunstone_crumb.h; entry 1797254629679143724-ff306ec4 lost 0x796's value that way). */
+        if(fd!=-ENOENT)ss_fail(0x800|((uint32_t)-fd&0xffu));
     }
     if(os_usb_failure_state()&4u)usb_port_report();
     usb_empty_measure();
