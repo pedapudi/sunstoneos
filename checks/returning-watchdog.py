@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Check the host-armed watchdog and RTC breadcrumbs of returning images.
 
-  returning-watchdog.py --out DIR [--image ELF] [--baseline ELF] [--clang C --lld L]
+  returning-watchdog.py --out DIR [--image ELF] [--baseline ELF]
 
-Without --image, check the breadcrumb layout and decoder. Transport, quarantine
-and watchdog classification use the fake-board cases in checks/board-runner.py.
+Without --image, check the breadcrumb layout and decoder. Transport, quarantine,
+watchdog classification and the bench launcher's WDT0 restart use the fake-board
+cases in checks/board-runner.py.
 The optional image checks execute the actual native watchdog and fatal paths.
 """
 import argparse
@@ -110,24 +111,6 @@ def header_cases():
     f = crumbs.decode(words, EPOCH)['board_failure']
     assert (f['phase'], f['cluster'], f['status'], f['status_bits']) == (2, 0, '0x901c', 16), f
     passed('decode-board-failure-and-stop-status')
-
-
-
-
-
-
-
-
-def launcher_case(out, clang, lld):
-    prepare = load('checked_os_prepare', 'apps/os/prepare.py')
-    for mode, name in ((None, 'disabled'), (0xb1, 'armed')):
-        target = out / ('launcher-' + name); target.mkdir()
-        prepare.build_launcher(target, 904, clang, lld, mode)
-        text = (target / 'launch.c').read_text() + (target / 'board-launch-base.c').read_text()
-        armed = '(rd(0x02050014)&0xffff)==0xb1 && (rd(0x02050010)&0xffff)==1 && (rd(0x02050018)&0xffff)==2 &&'
-        assert (armed in text) == (mode is not None)
-        assert ('!(rd(0x02050014)&1) && !(rd(0x02050010)&0x100) &&' in text) == (mode is None)
-        passed('launcher-' + name, bytes=(target / 'launch.bin').stat().st_size)
 
 
 def native_cases(image_path, baseline):
@@ -309,15 +292,9 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--image', type=Path)
     parser.add_argument('--baseline', type=Path)
-    parser.add_argument('--clang', type=Path)
-    parser.add_argument('--lld', type=Path)
     args = parser.parse_args()
-    if bool(args.clang) != bool(args.lld):
-        parser.error('the launcher case needs --clang and --lld together')
     args.out.mkdir(parents=True, exist_ok=False)
     header_cases()
-    if args.clang and args.lld:
-        launcher_case(args.out, args.clang, args.lld)
     if args.image:
         native_cases(args.image, args.baseline)
     (args.out / 'results.json').write_text(json.dumps({'physical_access': False, 'cases': rows}, indent=1) + '\n')

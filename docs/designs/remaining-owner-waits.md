@@ -39,10 +39,10 @@ today, so no board run can measure them yet:
 - The Type-C and GPIO power tasks start only for a host workload
   (`a733_board_host_workload()`). The one application that declares a USB host
   device, `apps/usb-empty-fail`, is host-checked only. A host workload needs
-  session facts that [`session-facts.json`](../../tools/session-facts.json)
-  does not pin: the bank-L latch authority, source voltage and current, the
+  session facts that `tools/session-facts.json` (removed with the session on 2026-12-13)
+  did not pin: the bank-L latch authority, source voltage and current, the
   comparator threshold, the FUSB302 identity, the USB2 revision and the Type-C
-  and USB2 owners (`DEVICE_FACTS` in [`session.py`](../../tools/session.py),
+  and USB2 owners (`DEVICE_FACTS` in `tools/session.py`, removed,
   checked by [`admission.c`](../../apps/board/admission.c)). These are open
   work item 1 in [USB status](../status/usb.md), not a small admission change.
 

@@ -3,8 +3,7 @@
 IMAGES are CMake recipes built once per tree state, with one target or a list of targets built in one invocation (a recipe with
 'project' configures that directory of the checkout on its own: tools/build_graph.configure_command); the gate's
 OS variants (VARIANTS) are named directly and need no recipe.
-{elf:X} and {build:X} are an image's ELF and build directory, {session:X} the session bytes tools/gate_session.py builds for
-image X (with the NPU bounds the recipe's 'npu' names, for an image that uses the NPU, and one placeholder input for each of the recipe's 'inputs', the inputs its application reads), {bundle:X} the probe ELF that apps/board-bundles-power/build-opp.py builds for bundle X (BUNDLES lists its arguments),
+{elf:X} and {build:X} are an image's ELF and build directory, {bundle:X} the probe ELF that apps/board-bundles-power/build-opp.py builds for bundle X (BUNDLES lists its arguments),
 {fixture:X} the directory of fixture X (FIXTURES). A fixture is host data that checks read and that a cleanup of the cache may delete,
 so the gate runs its idempotent build command before the checks that name it and a build that is current does nothing.
 """
@@ -69,8 +68,7 @@ IMAGES = {
         '-DSUNSTONE_APPLICATION=cpu-npu-load',
         '-DSUNSTONE_APPLICATION_cpu-npu-load_ROOT={source}/apps/cpu-npu-concurrency',
         '-DSUNSTONE_CPU_NPU_ARTIFACTS={cache}/build/npu-board/session-artifacts.json',
-    ], 'target': 'sunstone-a733-os', 'elf': 'sunstone-a733-os.elf', 'npu': 'apps/cpu-npu-concurrency/npu.json',
-        'inputs': 2},   # the model list and the input tensor: grant->regions[0] and [1] of apps/cpu-npu-concurrency/main.c
+    ], 'target': 'sunstone-a733-os', 'elf': 'sunstone-a733-os.elf'},
     # the returning GPU image of apps/gpu-lifecycle (apps/gpu-lifecycle/README.md)
     'ret-gpu': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',

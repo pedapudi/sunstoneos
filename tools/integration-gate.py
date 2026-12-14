@@ -153,9 +153,9 @@ def classify_affected(entries, index, inputs):
 
 
 def placeholders(command):
-    """The (kind, name) pairs a registered command asks for: {elf:IMAGE}, {build:IMAGE}, {session:IMAGE}, {bundle:NAME} and {fixture:NAME}."""
+    """The (kind, name) pairs a registered command asks for: {elf:IMAGE}, {build:IMAGE}, {bundle:NAME} and {fixture:NAME}."""
     return sorted({(m.group(1), m.group(2)) for part in command
-                   for m in re.finditer(r'\{(elf|build|session|bundle|fixture):([A-Za-z0-9_-]+)\}', part)})
+                   for m in re.finditer(r'\{(elf|build|bundle|fixture):([A-Za-z0-9_-]+)\}', part)})
 
 
 def compatibility_variables(source):
@@ -658,7 +658,7 @@ def main(argv=None):
         return 1
     # An image is built once per tree state: the key names the revision, the tracked diff and the untracked files.
     tree_key = hashlib.sha256(repr(state).encode()).hexdigest()[:16]
-    recipes, bundles, sessions, fixtures = {}, {}, [], {}
+    recipes, bundles, fixtures = {}, {}, {}
     for check in classified['supplied']:
         for run_ in inputs['checks'][check]['runs']:
             for kind, image in placeholders(run_['args']):
@@ -668,8 +668,6 @@ def main(argv=None):
                     bundles[image] = inputs['bundles'][image]
                 elif image in inputs['images']:
                     recipes[image] = inputs['images'][image]
-                if kind == 'session' and image not in sessions:
-                    sessions.append(image)
 
     def mark_built(directory):
         directory.mkdir(parents=True, exist_ok=True)
@@ -689,18 +687,15 @@ def main(argv=None):
     def bundle_file(name):
         return build_root / ('gate-bundle-' + name + '-' + tree) / ('out-' + tree_key) / 'build/probe.elf'
 
-    def session_file(image):
-        return evidence / 'sessions' / (image + '.bin')
-
     def fixture_directory(name):
         return cache / inputs['fixtures'][name]['directory']
 
     def resolve(argument):
         def one(match):
             kind, name = match.group(1), match.group(2)
-            return str({'elf': image_file, 'build': image_directory, 'bundle': bundle_file, 'session': session_file,
+            return str({'elf': image_file, 'build': image_directory, 'bundle': bundle_file,
                         'fixture': fixture_directory}[kind](name))
-        return re.sub(r'\{(elf|build|session|bundle|fixture):([A-Za-z0-9_-]+)\}', one, argument).replace('{cache}', str(cache)).replace('{source}', str(source))
+        return re.sub(r'\{(elf|build|bundle|fixture):([A-Za-z0-9_-]+)\}', one, argument).replace('{cache}', str(cache)).replace('{source}', str(source))
 
     def discover(name, directory):
         """The build targets that CMake lists, or None after a failure."""
@@ -809,16 +804,6 @@ def main(argv=None):
         for name, recipe in fixtures.items():
             # Idempotent: a fixture that is current is left alone, one that a cache cleanup deleted is rebuilt.
             run('fixture-' + name, [python, *[value.replace('{directory}', str(fixture_directory(name))) for value in recipe['build']]])
-        for image in sessions:
-            if results.get('img-' + image + '-build') == 'PASS':
-                # An image that uses the NPU names the session's NPU bounds in its recipe (tools/gate_images.py 'npu').
-                bounds = inputs['images'].get(image, {}).get('npu')
-                # An image whose application reads inputs names how many (tools/gate_images.py 'inputs').
-                count = inputs['images'].get(image, {}).get('inputs')
-                run('session-' + image, [python, 'tools/gate_session.py', image_file(image), session_file(image),
-                                         *(['--npu', bounds] if bounds else []), *(['--inputs', str(count)] if count else [])])
-            else:
-                skip('session-' + image, 'img-' + image + '-build did not pass')
         for name in (configured if args.full else applications):
             directory, selected = application_builds[name], applications.get(name, [])
             selected = list(dict.fromkeys(['sunstone-a733-os', *selected]))
@@ -872,7 +857,6 @@ def main(argv=None):
                 directory = evidence / 'images' / stem
                 command = [python, 'checks/' + check, *[resolve(a).replace('{output}', str(directory)) for a in run_['args']]]
                 needs = [('fixture-' + image) if kind == 'fixture' else ('bundle-%s-build' % image) if kind == 'bundle' else
-                         ('session-' + image) if kind == 'session' else
                          ('os-' + image if image in VARIANTS else 'img-' + image) + '-build'
                          for kind, image in placeholders(run_['args'])]
                 tasks.append({'name': 'image-' + stem, 'command': command, 'script': check,

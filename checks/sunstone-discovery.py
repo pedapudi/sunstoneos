@@ -22,7 +22,7 @@ import sunstone_ssh as ssh
 
 GATE_RUNS = [['--output', '{output}']]
 CHECK_INPUTS = ['tools/dnssd.py', 'tools/sunstone.py', 'tools/sunstone_ssh.py', 'tools/ssh_board.py',
-                'tools/mpremote_ssh.py', 'tools/session_lifetime.py']
+                'tools/mpremote_ssh.py']
 LOOPBACK = socket.inet_ntoa(bytes((127, 0, 0, 1)))
 BLOB = b'\0\0\0\x0bssh-ed25519\0\0\0\x20' + bytes(range(32))
 FINGERPRINT = ssh.fingerprint(BLOB)
@@ -140,17 +140,19 @@ class CLI(unittest.TestCase):
             self.assertEqual(sunstone.main(['ssh', '--port', '3-3', '--key', str(self.key),
                                             '--image', str(self.image), '--state', str(self.prepared),
                                             '--minutes', '2', '--wait', '1']), 0)
-        build, check, submit = invocations
-        self.assertEqual(build[3], 'build')
-        self.assertEqual(Path(build[build.index('--input') + 1]).read_bytes(), self.authorized)
-        self.assertEqual(Path(build[build.index('--input', build.index('--input') + 1) + 1]).read_bytes(), b'bench-v1')
-        self.assertEqual(build[build.index('--run-us') + 1], str((50 + 120 + 1 + 3) * 1_000_000))
+        check, submit = invocations
+        first = check.index('--input')
+        name, _, path = check[first + 1].partition('=')
+        self.assertEqual((name, Path(path).read_bytes()), ('authorized_keys', self.authorized))
+        name, _, path = check[check.index('--input', first + 1) + 1].partition('=')
+        self.assertEqual((name, Path(path).read_bytes()), ('mode', b'bench-v1'))
+        self.assertEqual(check[check.index('--run-seconds') + 1], str(50 + 120 + 1 + 3 + 5))
         self.assertEqual(check[3], 'check')
         self.assertEqual(submit[3], 'submit')
         self.assertEqual(submit[submit.index('--port') + 1], '3-3')
         self.assertIn('--no-wait', submit)
         self.assertEqual(submit[submit.index('--wifi') + 1], 'test-profile')
-        work = Path(build[build.index('--out') + 1]).parent
+        work = Path(check[check.index('--evidence') + 1]).parent
         self.assertEqual((work / 'hypothesis.txt').read_text().strip(), submit[submit.index('--hypothesis') + 1])
         executable, command = execute.call_args.args
         self.assertEqual(executable, 'ssh')

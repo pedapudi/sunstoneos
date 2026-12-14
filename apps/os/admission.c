@@ -53,8 +53,9 @@ unsigned a733_smp_contract_refusal(const struct a733_smp_contract *c,uint64_t no
     if(c->bytes!=sizeof(*c))return A733_REFUSAL(A733_REFUSAL_MAGIC_VERSION,A733_MAGIC_SIZE);
     /* This image, and no other, is what the contract's writer loaded. */
     if(memcmp(c->build_id,a733_smp_build_id,32))return A733_REFUSAL(A733_REFUSAL_BUILD_ID,0);
-    /* The boot's identity: the epoch is the arming time, and the generation is the slot's or the runner's. */
-    if(!c->generation||c->inverse_generation!=~c->generation||c->epoch!=c->armed_at)
+    /* The boot's identity, which the writer chose so that records can be matched to this boot: on the card stage 2
+     * uses the arming time as the epoch, on the bench the runner a random one it knows before the run. */
+    if(!c->epoch||!c->generation||c->inverse_generation!=~c->generation)
         return A733_REFUSAL(A733_REFUSAL_CONTRACT_FIELD,A733_FIELD_IDENTITY);
     const int card=c->boot_source==A733_BOOT_SOURCE_CARD,bench=c->boot_source==A733_BOOT_SOURCE_BENCH;
     if(!card&&!bench)return A733_REFUSAL(A733_REFUSAL_CONTRACT_FIELD,0);

@@ -28,6 +28,7 @@ import gate_slots
 import host_priority
 import host_space
 from host_evidence import evidence_directory
+from radio_scan_prepare import ASSOCIATING_STAGES
 
 ROOT, CACHE = images.ROOT, images.CACHE
 PYTHON = CACHE / 'venv/bin/python3'
@@ -69,12 +70,10 @@ def load_wifi(name, fingerprint=None):
 
 
 def check_wifi_stage(args):
-    """An association run needs an uploaded credential or a radio image that reads the card."""
-    if images.card_wifi_requested(args):
-        with Path(args.image).open('rb') as stream:
-            is_elf = stream.read(4) == b'\x7fELF'
-        require(is_elf and 'os_wifi_card_load' in images.symbols(args.image),
-                'This radio image needs --wifi NAME to associate. It has no card configuration loader.')
+    """A bench run that associates reads its network from the volume's /sunstone/wifi, which only --wifi fills; a card
+    boot reads the card's own."""
+    require(getattr(args, 'radio_stage_limit', 0) not in ASSOCIATING_STAGES or getattr(args, 'wifi', None) or
+            getattr(args, 'boot_once_slot', None), 'This radio stage associates: give --wifi NAME.')
 
 
 def save(path, value, durable=True):
@@ -113,7 +112,7 @@ class TransportFailure(RuntimeError):
 #                                                       may hold the image; later writes of the epoch add nothing to know
 #   register writes (writel and any unknown command)    rail, clock, watchdog and power state: always synced
 #   execution (exe, reset64, spl)                       the launch and every code run: always synced, and they start a new DRAM epoch
-# The longest a gate holds a step for one run's FEL work: the returning lifetime of a session (tools/session.py, 60 s).
+# The longest a gate holds a step for one run's FEL work: the runner's default wait for a returning run (apps/os/host.py RUN_SECONDS, 60 s).
 FEL_HOLD_SECONDS = 60
 FEL_READS = frozenset({'version', 'ver', 'hexdump', 'dump', 'read', 'readl', 'sid'})
 FEL_COMMANDS = FEL_READS | {'write', 'writel', 'exe', 'reset64', 'spl', 'fill', 'clear'}
@@ -625,7 +624,7 @@ class Live:
 
     def mark_residue(self, region):
         save(self.residue_marker(), {'port': self.args.port, 'address': region['address'], 'bytes': region['bytes'],
-                                     'reason': 'the radio session may populate the Wi-Fi credential region',
+                                     'reason': 'the run\'s volume held the Wi-Fi credential file',
                                      'evidence': str(self.evidence), 'time': time.time()})
 
     def region_is_zero(self, region):
@@ -641,7 +640,7 @@ class Live:
         return not any(data)
 
     def zero_credential(self, region, label='dram-zero'):
-        """Make the credential region zero and prove it by a readback: 'wiped-by-session' when it already reads zero,
+        """Make the credential region zero and prove it by a readback: 'wiped-by-os' when it already reads zero,
         'zeroed-by-runner' after the write. A fresh FEL instance (a watchdog return) has its DRAM brought up again first.
         Removes the marker. Raises when it cannot: the marker then stays."""
         require(not self.failed, 'A failed FEL transaction forbids further requests.')
@@ -649,7 +648,7 @@ class Live:
         if self.reset_since_dram:
             self.dram(label)
         if self.region_is_zero(region):
-            state = 'wiped-by-session'
+            state = 'wiped-by-os'
         else:
             self.upload_credential(region['address'], bytes(region['bytes']))  # the write and its readback, which must be zero
             require(self.region_is_zero(region), 'The credential region did not read zero after the zero write.')
@@ -658,7 +657,7 @@ class Live:
         return state
 
     def finish_credential(self, result):
-        """On every exit of a session that began a credential upload: zero the region and read it back, and record the
+        """On every exit of a run that began a credential upload: zero the region and read it back, and record the
         region, the size and whether it read zero. If that cannot run, the entry records that the credential may remain and
         the marker keeps the port's next credential run from starting until a zero write succeeds. Never raises an
         ordinary error."""
@@ -697,19 +696,17 @@ class Live:
                                  'credential runs are refused until a zero write succeeds.' % error) from None
 
     def deliver_credential(self, plan):
-        """Initialize the credential region before launch, including an empty record for card startup."""
+        """Write the Wi-Fi card file (tools/wifi-credential.py card_file) from memory into the cluster the bench volume
+        reserves for /sunstone/wifi/NAME (plan['credential']), after the volume's upload and before launch."""
         region = plan.get('credential')
-        if self.credential is None and region is None:
+        if self.credential is None:
+            require(region is None, 'The plan reserves a Wi-Fi file but the runner holds no credential.')
             return
-        require(region and (self.credential is None or region['bytes'] == len(self.credential)),
-                'The session has no Wi-Fi credential region.')
+        require(region and region['bytes'] == len(self.credential), 'The volume reserves no Wi-Fi file of the card size.')
         # The marker is durable before the first byte leaves this process: a crash, a hang or a board that never returns
         # then leaves a record that the region may hold the credential.
         self.credential_region = {'address': region['address'], 'bytes': region['bytes']}
         self.mark_residue(self.credential_region)
-        if self.credential is None:
-            self.upload_credential(region['address'], bytes(region['bytes']))
-            return
         self.upload_credential(region['address'], self.credential)
         self.credential[:] = bytes(len(self.credential))
         self.credential = None
@@ -1436,8 +1433,6 @@ class Live:
         if images.npu_on_required(info):
             live['words'].update(self.npu_on_state())
         plan = images.prepare(self.args, info, live, self.evidence/'bundle')
-        if getattr(self.args, 'session_revision', None):
-            check_preflight(self.args, info, plan)
         plan['failure_return'] = bool(info.get('failure_return'))
         return plan
 
@@ -1911,7 +1906,7 @@ def run_image(args, backend=Live):
             result['wifi'] = {'name': args.wifi, 'fingerprint': getattr(args, 'wifi_fingerprint', None)}
             entry = load_wifi(args.wifi, result['wifi']['fingerprint'])
             result['wifi']['fingerprint'] = wifi_module().fingerprint(entry['pmk'])
-            credential = bytearray(wifi_module().board_record(entry))
+            credential = bytearray(wifi_module().card_file(entry))
             del entry
         data = args.image.read_bytes()
         result['image_sha256'] = hashlib.sha256(data).hexdigest()
@@ -1948,10 +1943,8 @@ def run_image(args, backend=Live):
                 require(Path(args.rail_helper).is_file() and images.sha(args.rail_helper) == state.RAIL_HELPER_SHA256,
                         'Approved rail helper is absent or changed; refused before device access.')
             if credential is not None:
-                require(info.get('generic') and 'ss_wifi_credential' in images.symbols(frozen),
-                        'The image does not receive a Wi-Fi credential (it does not link ss_wifi_credential); refused before device access.')
-                # Every OS image links the receiver; only a session that grants the radio device reads the credential and
-                # wipes it at the session end, which the preparation checks (tools/board_images.py credential_session).
+                require(info.get('generic') and 'os_wifi_card_load' in images.symbols(frozen),
+                        'The image reads no Wi-Fi card file (it does not link os_wifi_card_load); refused before device access.')
             application_inputs(args, info, evidence)
             images.load('storage_bounds', ROOT/'tools/storage_bounds.py').verify_delivered(args)
             if info.get('card_fel_recovery'):
@@ -1970,11 +1963,11 @@ def run_image(args, backend=Live):
                 if boot_slot is not None:
                     # The card boots instead of an upload: nothing is launched, no DRAM is brought up, the board is away.
                     result['dram_mode'] = 'sram-only'
-                    # A slot session that bounds the application's run extends the image's declared session by that bound.
-                    session_seconds = info['watchdog']['session_seconds'] + -(-(boot_slot.get('run_us') or 0) // 1000000)
-                    timed('boot-once', lambda: owner.boot_once(session_seconds, getattr(args, 'boot_once_measure', None),
-                                                               getattr(args, 'usb0_run', None) or (),
-                                                               bounded=bool(boot_slot.get('run_us'))))
+                    # The slot's OS has no run bound of its own: it serves until it stops, and the wait reclaims it at
+                    # the deadline (boot_once, reclaim_os).
+                    timed('boot-once', lambda: owner.boot_once(info['watchdog']['session_seconds'],
+                                                               getattr(args, 'boot_once_measure', None),
+                                                               getattr(args, 'usb0_run', None) or (), bounded=False))
                     boot = result['boot_once'] = owner.record['boot_once']
                     result.update(outcome='watchdog-reset', dram_lost=True, rom_returned=True, expected_reset=boot['passed'])
                     if not boot['passed']:
@@ -2002,8 +1995,7 @@ def run_image(args, backend=Live):
                     result['dram_mode'] = 'sram-only'
                 else:
                     timed('dram', owner.dram)
-                    timed('credential-residue', lambda: owner.clear_stale_residue(
-                        credential is not None or images.card_wifi_requested(args)))
+                    timed('credential-residue', lambda: owner.clear_stale_residue(credential is not None))
                 if helper_only or info['entry_guard'] or args.kind == 'npu':
                     timed('rails', owner.rails)
                 if helper_only:
@@ -2207,8 +2199,7 @@ def check_image(args):
         load_wifi(wifi)
     if args.kind == 'rail-helper':
         require(images.sha(args.image) == state.RAIL_HELPER_SHA256, 'Rail helper binary differs from the pinned one.')
-        report = {**source_record, 'admitted': True, 'physical_access': False, 'image_sha256': images.sha(args.image),
-                  'preflight': {'admitted': None, 'preflight': 'not applicable', 'reason': 'pinned rail helper'}}
+        report = {**source_record, 'admitted': True, 'physical_access': False, 'image_sha256': images.sha(args.image)}
         save(evidence_directory(args.evidence)/'admission.json', report)
         print(json.dumps(report, indent=2))
         return 0
@@ -2225,17 +2216,16 @@ def check_image(args):
     application_inputs(args, info, evidence)
     images.load('storage_bounds', ROOT/'tools/storage_bounds.py').verify_delivered(args)
     if not images.enters_image(args):
-        # The card's stage 2 stops before the image: no upload, no session, no result to check.
+        # The card's stage 2 stops before the image: no upload and no result to check.
         report = {**source_record, 'admitted': True, 'physical_access': False, 'image_sha256': images.sha(args.image), 'watchdog': info['watchdog'],
-                  'uploads': [], 'preflight': {'admitted': None, 'preflight': 'not applicable', 'reason': 'the run does not enter the image'}}
+                  'uploads': []}
         save(evidence/'admission.json', report)
         print(json.dumps(report, indent=2))
         return 0
     if getattr(args, 'boot_once_slot', None):
-        # The card boots the slot's own session: nothing is uploaded, and the pre-flight is the submission's.
+        # The card boots the slot's own image: nothing is uploaded.
         report = {**source_record, 'admitted': True, 'physical_access': False, 'image_sha256': images.sha(args.image),
-                  'watchdog': info['watchdog'], 'uploads': [],
-                  'preflight': apply_override(args, boot_once_preflight(args, args.image, bool(getattr(args, 'session_revision', None))))}
+                  'watchdog': info['watchdog'], 'uploads': []}
         save(evidence/'admission.json', report)
         print(json.dumps(report, indent=2))
         return 0
@@ -2253,129 +2243,20 @@ def check_image(args):
                                'readback_bytes': sum(Path(p).stat().st_size for _, p in verification['readback'])}
     if verification['mode'] == 'digest':
         report['upload_verify']['helper_sha256'] = images.sha(images.build_upload_digest(evidence/'upload-digest'))
-    report.update({k: plan[k] for k in ('epoch', 'generation', 'lease', 'lifetime', 'marker', 'profile', 'host_admission') if k in plan})
-    report['preflight'] = check_preflight(args, info, plan)
+    report.update({k: plan[k] for k in ('epoch', 'generation', 'lease', 'lifetime', 'marker', 'profile', 'volume', 'credential') if k in plan})
     save(evidence/'admission.json', report)
     print(json.dumps(report, indent=2))
     return 0
-
-
-def apply_override(args, record):
-    """Refuse a record whose pre-flight is unavailable unless --no-preflight REASON records an override."""
-    reason = getattr(args, 'no_preflight', None)
-    if reason is not None and not reason.strip():
-        raise PreflightUnavailable('--no-preflight needs a reason.')
-    if record.get('unavailable'):
-        if reason is None:
-            raise PreflightUnavailable('Pre-flight cannot run: %s. Fix that, or record an override with --no-preflight REASON.'
-                                       % record['unavailable'])
-        record = dict(record, override=reason.strip())
-    return record
-
-
-class PreflightUnavailable(ValueError):
-    """The host pre-flight cannot run for an image that has a typed session; nothing is queued."""
-
-
-NOT_TYPED_KINDS = ('probe', 'usb-class', 'rail-helper')
-
-
-def check_preflight(args, info, plan):
-    """The record of the host admission `check` ran, or the refusal when a typed session has none (see preflight_submission)."""
-    if not info.get('generic') or info.get('finite_npu') or info.get('native_probe'):
-        return {'admitted': None, 'preflight': 'not applicable', 'reason': 'not a typed-session OS image'}
-    return apply_override(args, plan.get('host_admission') or {'admitted': None, 'unavailable': 'no host admission in the plan'})
 
 
 def offline_plan(args, info, live, out):
     return images.prepare(args, info, live, out)
 
 
-def preflight_submission(args, source, directory):
-    """Run the image's own EL3 admission on the session the runner will send, before the submission is queued.
-
-    Builds the session as the runner does (from the frozen inputs and template, with the recorded board words in place of
-    a live read) and runs the admission code compiled with the image's definitions (tools/host_admission.py). A refusal
-    names the failing term and refuses the submission. An image that is not a typed-session OS image (a probe, a finite
-    NPU image) has no host admission: its record says `not applicable`. When the pre-flight cannot run for an image that
-    has a typed session, PreflightUnavailable refuses the submission unless --no-preflight REASON is given; the record
-    then carries the reason and the override. `directory` is the queue entry; None builds the session from the arguments."""
-    return apply_override(args, preflight_record(args, source, directory))
-
-
-def preflight_record(args, source, directory):
-    pinned = bool(getattr(args, 'session_revision', None))
-    if pinned and args.kind == 'rail-helper':
-        require(images.sha(source) == state.RAIL_HELPER_SHA256, 'Rail helper binary differs from the pinned one.')
-        return {'admitted': None, 'preflight': 'not applicable', 'reason': 'pinned rail helper'}
-    descriptor = args.descriptor or Path(str(source)+'.board.json')
-    try:
-        manifest = None
-        if args.kind == 'npu' and 'ss_result_record' not in images.symbols(source):
-            manifest = json.loads(images.finite_npu_files(args)[0].read_bytes())
-        info = images.inspect(source, args.kind, json.loads(descriptor.read_text()) if descriptor.exists() else None,
-                              args.host_tree, manifest=manifest, enters=images.enters_image(args), pinned=pinned)
-    except (ValueError, OSError, KeyError) as error:
-        if pinned:
-            raise
-        if args.kind in NOT_TYPED_KINDS:
-            return {'admitted': None, 'preflight': 'not applicable', 'reason': 'image not inspectable: %s' % error}
-        return {'admitted': None, 'unavailable': 'image not inspectable: %s' % error}
-    if pinned:
-        images.policy(info, args)
-        images.load('storage_bounds', ROOT/'tools/storage_bounds.py').verify_delivered(args)
-    typed = info.get('generic') and not info.get('finite_npu') and not info.get('native_probe')
-    if not typed and not pinned:
-        return {'admitted': None, 'preflight': 'not applicable', 'reason': 'not a typed-session OS image'}
-    if not images.enters_image(args):
-        return {'admitted': None, 'preflight': 'not applicable', 'reason': 'the run does not enter the image'}
-    if getattr(args, 'boot_once_slot', None):
-        return boot_once_preflight(args, source, pinned)
-    words = images.offline_words() if typed or info.get('finite_npu') or args.kind not in ('probe', 'usb-class') else {}
-    if words is None:
-        return {'admitted': None, 'unavailable': 'no recorded board words on this machine (board_images.offline_words)'}
-    frozen = argparse.Namespace(**vars(args))
-    frozen.image = source
-    if directory is not None:
-        frozen.input = [directory/f'input-{i}.bin' for i, _ in enumerate(args.input)]
-        frozen.template = directory/'template' if (directory/'template').is_dir() else args.template
-    import tempfile
-    with tempfile.TemporaryDirectory(prefix='preflight-', dir=CACHE) as scratch:
-        try:
-            if pinned:
-                plan = offline_plan(frozen, info, {'words': words}, Path(scratch)/'bundle')
-            else:
-                plan = images.prepare(frozen, info, {'words': words}, Path(scratch)/'bundle')
-        except images.AdmissionRefusal:
-            raise
-        except (ValueError, OSError, KeyError) as error:
-            if pinned:
-                raise
-            return {'admitted': None, 'unavailable': 'session not built offline: %s' % error}
-    if pinned:
-        return check_preflight(args, info, plan)
-    return plan.get('host_admission') or {'admitted': None, 'unavailable': 'no host admission in the plan'}
-
-
-def boot_once_preflight(args, source, pinned):
-    """A boot-once run sends no session: the card boots the slot's own, whose bound copy lies beside the manifest
-    (images.boot_once_slot). The image's admission runs on that session with a nonzero epoch in place of the one stage 2
-    stamps at entry (boot/a733/stage2/loader.c), and on the launch contract derived from it (apps/os/prepare.py)."""
-    copy = Path(args.boot_once_slot).parent/'os-session.bin'
-    if not copy.is_file():
-        return {'admitted': None, 'unavailable': 'the boot-once slot has no os-session.bin beside its manifest'}
-    raw = bytearray(copy.read_bytes())
-    struct.pack_into('<Q', raw, 24, 1)
-    tree = args.host_tree or ROOT
-    _, address, identity = images.load('boot_once_image_parts', tree/'tools/check-a733-smp.py').image_parts(Path(source))
-    _, contract = images.load('boot_once_request', tree/'apps/os/prepare.py').request_bytes(address, identity, bytes(raw))
-    return images.preflight_admission(source, bytes(raw), contract, None, getattr(args, 'lifetime', 'returning'),
-                                      source_tree=tree if pinned else None, binary=getattr(args, 'admission_harness', None),
-                                      image_origin=getattr(args, 'image_origin', None))
-
-
 def application_inputs(args, info, evidence):
-    """Freeze consumed inputs and check that a run description holds them before device access."""
+    """Freeze the run's inputs before device access, each as EVIDENCE/input-I/NAME: NAME is the file's name under /input
+    on the bench volume (--input NAME=PATH, else the file's own name; input-I for an input the decoder or the default
+    supplies), and the order is the command line's (tools/storage_bounds.py reads the first)."""
     if not info.get('generic'):
         return
     tree = args.host_tree or ROOT
@@ -2400,32 +2281,31 @@ def application_inputs(args, info, evidence):
             binding = decoder.BINDING
             require(isinstance(binding, dict) and binding.get('image_sha256') == images.sha(args.image),
                     'Frozen decoder BINDING must name the selected image SHA-256.')
-    values = [p.read_bytes() for p in args.input]
-    if not values and getattr(args, 'decode_application', False) and decoder and hasattr(decoder, 'inputs'):
-        values = decoder.inputs()
-    if not values and application == 'hello-compute':
-        values = [b'SunstoneOS board control\n']
-    if values:
-        host.run_description(values)
-        args.input = [images.write(evidence/f'input-{i}.bin', value) for i, value in enumerate(values)]
+    named = [(images.input_name(p), p.read_bytes()) for p in args.input]
+    if not named and getattr(args, 'decode_application', False) and decoder and hasattr(decoder, 'inputs'):
+        named = [(f'input-{i}', value) for i, value in enumerate(decoder.inputs())]
+    if not named and application == 'hello-compute':
+        named = [('input-0', b'SunstoneOS board control\n')]
+    fat32 = images.load('runner_fat32', ROOT/'tools/fat32_image.py')
+    for name, _ in named:
+        fat32.check_name(name)
+    require(len({name.casefold() for name, _ in named}) == len(named), 'Two inputs have the same name under /input.')
+    frozen = []
+    for i, (name, value) in enumerate(named):
+        (evidence/f'input-{i}').mkdir(parents=True, exist_ok=True)
+        frozen.append(images.write(evidence/f'input-{i}'/name, value))
+    args.input = frozen
 
 
 def rail_restore_choice(args, plan):
     """Whether the runner restores the CPU rails after a validated normal return, and why.
 
-    --restore-rails restores after every such return and --no-restore-rails never does, for a run that measures the
-    raised state. Without either, the runner restores after a session whose CPU clock grant admits a transition
-    (tools/board_images.py cpu_grant_raises), and after a session whose grant it did not read: the return lowers only
-    CPU-B, so such a session can leave DCDC5 raised for the next one."""
+    --no-restore-rails keeps the raised state for a run that measures it. Otherwise the runner restores: any OS image may
+    raise the CPU clock, and the return lowers only CPU-B, so a run can leave DCDC5 raised for the next one."""
     chosen = getattr(args, 'restore_rails', None)
-    if chosen is True:
-        return True, 'requested'
     if chosen is False:
         return False, 'opted out'
-    raises = plan.get('cpu_grant_raises') if isinstance(plan, dict) else None
-    if raises is None:
-        return True, 'grant not read'
-    return (True, 'grant admits a transition') if raises else (False, 'grant admits no transition')
+    return True, 'requested' if chosen else 'default'
 
 
 def load_decoder(args):
@@ -2442,13 +2322,12 @@ def development(argv=None):
     parser = argparse.ArgumentParser(description='Compatibility commands for tools/board.py')
     parser.add_argument('kind', choices=('cpu-return', 'gpu-return', 'npu', 'usb-class', 'rail-helper'))
     parser.add_argument('--image', type=Path)
-    parser.add_argument('--input', type=Path, action='append', default=[])
+    parser.add_argument('--input', type=input_argument, action='append', default=[])
     parser.add_argument('--decoder', type=Path)
     parser.add_argument('--records', type=Path)
     parser.add_argument('--template', type=Path)
     parser.add_argument('--manifest', type=Path)
     parser.add_argument('--descriptor', type=Path)
-    parser.add_argument('--no-preflight', metavar='REASON')
     parser.add_argument('--queue', type=Path, help='the queue root the command reads (default: the live queue)')
     parser.add_argument('--approved-by', choices=('coordinator',))
     parser.add_argument('--host-tree', type=Path)
@@ -2480,11 +2359,9 @@ def development(argv=None):
         command += ['--port', args.port]
     if args.state:
         command += ['--state', str(args.state)]
-    if args.kind == 'cpu-return':
-        command += ['--records', str(args.records or state.RECORDS)]
-    elif args.records:
+    if args.records:
         command += ['--records', str(args.records)]
-    for name in ('template', 'manifest', 'descriptor', 'host_tree', 'objcopy', 'approved_by', 'no_preflight'):
+    for name in ('template', 'manifest', 'descriptor', 'host_tree', 'objcopy', 'approved_by'):
         if getattr(args, name):
             command += ['--'+name.replace('_','-'), str(getattr(args, name))]
     if args.restore_rails is not None and args.kind not in ('npu', 'usb-class'):
@@ -2497,7 +2374,8 @@ def development(argv=None):
         command += ['--decoder', str(args.decoder)]
     command += ['--decode-application']
     for path in args.input:
-        command += ['--input', str(path)]
+        name = getattr(path, 'volume_name', None)
+        command += ['--input', name + '=' + str(path) if name else str(path)]
     return main(['--queue', str(args.queue), *command] if args.queue else command)
 
 
@@ -2701,7 +2579,6 @@ class Queue:
         if pinned:
             if args.kind == 'npu' and 'ss_result_record' not in images.symbols(image):
                 args.manifest, args.records = images.finite_npu_files(args)
-            args.image_origin = source
             args.descriptor = args.descriptor or Path(str(source)+'.board.json')
             args.image = image
         if (args.decode_application or (pinned and args.decoder)) and args.kind != 'rail-helper':
@@ -2727,9 +2604,6 @@ class Queue:
                 target = directory/(name+path.suffix)
                 if path.resolve() != target.resolve():
                     shutil.copy2(path, target)
-                    # The slot's bound session copy travels with its manifest: boot_once_slot reads the run bound from it.
-                    if name == 'boot_once_slot' and (path.parent/'os-session.bin').is_file():
-                        shutil.copy2(path.parent/'os-session.bin', directory/'os-session.bin')
                 options[name] = str(target)
         if getattr(args, 'decoder_origin', None):
             options['decoder_origin'] = str(args.decoder_origin)
@@ -2737,69 +2611,31 @@ class Queue:
             options['wifi'], options['wifi_fingerprint'] = wifi['name'], wifi['fingerprint']
         options['input'] = []
         for i,path in enumerate(args.input):
-            target = directory/f'input-{i}.bin'
-            target.write_bytes(path.read_bytes())
+            # Each input keeps its name under /input on the bench volume (application_inputs).
+            target = directory/f'input-{i}'/images.input_name(path)
+            if Path(path).resolve() != target.resolve():
+                target.parent.mkdir(exist_ok=True)
+                target.write_bytes(Path(path).read_bytes())
             options['input'].append(str(target))
         descriptor = args.descriptor or Path(str(source)+'.board.json')
         if descriptor.exists():
             target = directory/'image.board.json'
             target.write_bytes(descriptor.read_bytes())
             options['descriptor'] = str(target)
-        template = args.template or (images.GPU_TEMPLATE if args.kind=='gpu-return' else images.CONTROL)
-        if args.kind not in ('probe', 'usb-class', 'rail-helper'):
-            if args.kind == 'npu' and 'ss_result_record' not in images.symbols(source):
-                manifest, session = images.finite_npu_files(args)
-                destination = directory/'template'
-                destination.mkdir()
-                shutil.copy2(session, destination/'session.bin')
-                shutil.copy2(manifest, destination/'manifest.json')
-            elif args.kind=='gpu-return':
-                shutil.copytree(template, directory/'template')
-            else:
-                # Generic sessions need service facts and inputs,
-                # without the old application's assets or binaries.
-                destination = directory/'template'
-                destination.mkdir()
-                if (template/'session.bin').is_file():
-                    shutil.copy2(template/'session.bin',destination/'session.bin')
-                    for path in template.glob('input-*.bin'):
-                        shutil.copy2(path,destination/path.name)
-                else:
-                    (destination/'board').mkdir()
-                    shutil.copy2(template/'board/session-template.bin',destination/'board/session-template.bin')
-            options['template'] = str(directory/'template')
-        # The image's own admission, on the exact session and contract, before the board could be touched.
-        try:
-            if pinned:
-                frozen_args = argparse.Namespace(**vars(args))
-                for name in ('descriptor', 'template', 'records', 'manifest', 'boot_once_slot', 'decoder'):
-                    setattr(frozen_args, name, Path(options[name]) if options.get(name) else None)
-                frozen_args.input = [Path(p) for p in options['input']]
-                preflight = preflight_submission(frozen_args, image, directory)
-                if preflight.get('harness'):
-                    harness = directory/'host_admission'
-                    shutil.copy2(preflight['harness'], harness)
-                    options['admission_harness'] = preflight['harness'] = str(harness)
-                elif preflight.get('unavailable'):
-                    options['admission_unavailable'] = preflight['unavailable']
-            else:
-                preflight = preflight_submission(args, source, directory)
-        except (ValueError, OSError):
-            # Nothing was queued: move the half-built entry directory out of the queue (never delete it).
-            trash = CACHE/'trash'/f'refused-submit-{identifier}'
-            trash.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(directory), str(trash))
-            raise
-        if preflight.get('override'):
-            print('pre-flight not run (override recorded): %s; reason: %s' % (preflight['unavailable'], preflight['override']),
-                  file=sys.stderr)
+        if args.kind == 'npu' and 'ss_result_record' not in images.symbols(source):
+            # A finite NPU image (apps/npu-finite) keeps its own session and build manifest.
+            manifest, session = images.finite_npu_files(args)
+            destination = directory/'template'
+            destination.mkdir()
+            shutil.copy2(session, destination/'session.bin')
+            shutil.copy2(manifest, destination/'manifest.json')
+            options['template'] = str(destination)
         # Capture the complete queued input inventory, including templates.
         frozen = {str(p.relative_to(directory)): images.sha(p) for p in directory.rglob('*') if p.is_file()}
         job = {'id': identifier, 'submitted': time.time(), 'image': str(image),
                'image_sha256': hashlib.sha256(data).hexdigest(), 'port': args.port, 'kind': args.kind,
                'worker': args.worker, 'hypothesis': args.hypothesis.strip(), 'state': 'queued', 'reference': reference,
-               'directory': str(directory), 'result_path': str(directory/'run/result.json'), 'options': options, 'frozen': frozen,
-               'preflight': preflight}
+               'directory': str(directory), 'result_path': str(directory/'run/result.json'), 'options': options, 'frozen': frozen}
         if pinned:
             job['session_revision'] = options['session_revision'] = args.session_revision
             job['policy_revision'] = revisions.head(ROOT)
@@ -2854,7 +2690,6 @@ class Queue:
                 return
             if job.get('stop_requested') and not result.get('host_stop'):
                 return  # The coordinator must retire helpers and observe the port lock first.
-            result['preflight'] = job.get('preflight')
             save(job['result_path'], result)
             images.record_board_words(result)
             job.update(state='done', result=result, completed=time.time())
@@ -3193,7 +3028,39 @@ class Queue:
 # The caller-controlled launch options a submission freezes in its queue entry.
 # Frozen options whose False differs from leaving them out: --no-restore-rails opts out of the automatic restoration.
 NEGATABLE_OPTIONS = ('restore_rails',)
-FROZEN_OPTIONS = ('kind','lifetime','approved_by','storage_write','host_tree','fel','rail_helper','ddr_build','ddr_restore','training_dir','restore_rails','preserve_dram','preserve_budget_s','decode_application','objcopy','no_preflight','npu_pool','radio_stage_limit','marker_clear_test','verify','boot_once_slot','rearm_expiry','boot_once_measure','usb0_run')
+FROZEN_OPTIONS = ('kind','lifetime','approved_by','storage_write','host_tree','fel','rail_helper','ddr_build','ddr_restore','training_dir','restore_rails','preserve_dram','preserve_budget_s','decode_application','objcopy','volume_mib','run_seconds','radio_stage_limit','marker_clear_test','verify','boot_once_slot','rearm_expiry','boot_once_measure','usb0_run')
+
+
+def run_seconds(text):
+    """Argument type of --run-seconds: a positive whole number of seconds."""
+    value = int(text, 10)
+    if value <= 0:
+        raise argparse.ArgumentTypeError('give a positive number of seconds')
+    return value
+
+
+def volume_mib(text):
+    """Argument type of --volume-mib: a positive even number of MiB below 4 GiB."""
+    value = int(text, 10)
+    if not (0 < value < 4096 and value % 2 == 0):
+        raise argparse.ArgumentTypeError('give an even number of MiB between 2 and 4094')
+    return value
+
+
+class InputPath(type(Path())):
+    """An --input path with the name it has under /input on the bench volume (tools/board_images.py input_name)."""
+    volume_name = None
+
+
+def input_argument(text):
+    """Argument type of --input: NAME=PATH, or PATH named by its own file name. Text with '=' that names an existing
+    file is that file."""
+    name, mark, path = text.partition('=')
+    if not mark or Path(text).exists() or not name or '/' in name:
+        return InputPath(text)
+    value = InputPath(path)
+    value.volume_name = name
+    return value
 
 
 def radio_stage_limit(text):
@@ -3215,8 +3082,13 @@ def run_options(parser, submit=False):
     parser.add_argument('--kind', choices=('cpu-return','gpu-return','npu','probe','usb-class','rail-helper'), default='cpu-return', required=submit)
     parser.add_argument('--manifest', type=Path, help='Exact finite NPU build manifest.')
     parser.add_argument('--objcopy', type=Path, default=Path('/usr/bin/llvm-objcopy-21'))
-    parser.add_argument('--npu-pool', default='0:0', metavar='BASE:BYTES',
-                        help='Ask for the NPU reservation at this base and size (default 0:0: the allocator chooses). The ledger refuses an extent that is not free DRAM above the image or that crosses a 4 GiB window.')
+    parser.add_argument('--run-seconds', type=run_seconds, metavar='S',
+                        help='How long the runner waits for the OS image before it reclaims the board with `reboot usb` '
+                        '(default: the image\'s watchdog marker, 60 s for one that carries no time). The run\'s hang bound '
+                        'stays the four-second WDT0 that the OS restarts.')
+    parser.add_argument('--volume-mib', type=volume_mib, metavar='MIB',
+                        help='Size of the bench volume in MiB, a multiple of 2 (default: the files plus a 32 MiB margin for outputs, '
+                        'at least the smallest FAT32 volume; tools/board_images.py VOLUME_MARGIN).')
     parser.add_argument('--radio-stage-limit', type=radio_stage_limit, default=0, metavar='N',
                         help='How far the radio scan image runs: 0 a full run (default), 1 enumeration, 2 plus the chip-ID words, 3 through the firmware upload, 4 the CE entropy stage alone, 5 association with the --wifi network and the four-way handshake (entropy unqualified, bring-up only), 6 association, then DHCP and one DNS lookup, 7 the address stage, then one HTTP GET over TCP to a public host, 8 the address stage, then the network kept up for the sockets of the OS services until the startup deadline (the serve stage). Frozen in the queue entry and written into the prepared radio profile.')
     parser.add_argument('--approved-by', choices=('coordinator',))
@@ -3248,13 +3120,10 @@ def run_options(parser, submit=False):
                         help='With --boot-once-slot, once the OS USB0 device appears, run COMMAND (repeatable) over USB0, then a '
                         'request the OS must refuse and the first command again, and record their output (tools/usb0_console.py). '
                         'The slot\'s session must grant usb-device.')
-    parser.add_argument('--no-preflight', metavar='REASON',
-                        help='Queue or check an image whose host pre-flight cannot run; REASON is recorded in the entry and the result.')
     parser.add_argument('--descriptor', type=Path, help='Hash-bound image metadata; defaults to IMAGE.board.json.')
     parser.add_argument('--restore-rails', action=argparse.BooleanOptionalAction, default=None,
-                        help='Restore guarded CPU rails after a validated normal return. Without this option the runner restores '
-                        'them after a session whose CPU clock grant admits a transition; --no-restore-rails keeps the raised '
-                        'state for a run that measures it.')
+                        help='Restore guarded CPU rails after a validated normal return (the default); --no-restore-rails keeps the '
+                        'raised state for a run that measures it.')
     parser.add_argument('--preserve-dram', action='store_true',
                         help='Qualification run: save the image DRAM before launch and restore it after retirement. Development runs skip both.')
     parser.add_argument('--verify', choices=images.VERIFY_MODES, default='digest',
@@ -3266,12 +3135,14 @@ def run_options(parser, submit=False):
     parser.add_argument('--decoder', type=Path, help='Application payload decoder; its decoded result is recorded in the result.')
     parser.add_argument('--decoder-origin', type=Path, help=argparse.SUPPRESS)
     parser.add_argument('--decode-application', action='store_true', help='Use the application decoder and its default inputs when available.')
-    parser.add_argument('--records', type=Path, help='Board, thermal and CPU session records for a generic image.')
-    parser.add_argument('--template', type=Path, help='Typed-session bundle, or legacy bundle with board/ and assets/.')
-    parser.add_argument('--host-tree', type=Path, help='Host source tree for image geometry, session preparation and return validation.')
-    parser.add_argument('--input', action='append', type=Path, default=[])
-    parser.add_argument('--wifi', metavar='NAME', help='Deliver the Wi-Fi credential NAME (created by tools/wifi-credential.py) to the board as a separate input. '
-                        'The job records the name and the credential fingerprint; the daemon reads the file at launch.')
+    parser.add_argument('--records', type=Path, help='The session of a finite NPU image (apps/npu-finite).')
+    parser.add_argument('--template', type=Path, help='Directory with the session.bin and manifest.json of a finite NPU image.')
+    parser.add_argument('--host-tree', type=Path, help='Host source tree for image geometry and return validation.')
+    parser.add_argument('--input', action='append', type=input_argument, default=[], metavar='[NAME=]PATH',
+                        help='A file the application reads as /input/NAME on the bench volume (NAME defaults to the file\'s name). Repeatable.')
+    parser.add_argument('--wifi', metavar='NAME', help='Give the run the Wi-Fi network NAME (created by tools/wifi-credential.py) as /sunstone/wifi/NAME '
+                        'on the bench volume. The job records the name and the credential fingerprint; the daemon reads the file at '
+                        'launch and writes it into the volume from memory.')
     parser.add_argument('--wifi-fingerprint', help=argparse.SUPPRESS)
     parser.add_argument('--fel', type=Path, default=state.FEL)
     parser.add_argument('--rail-helper', type=Path, default=state.RAIL_HELPER)
@@ -3290,8 +3161,6 @@ def main(argv=None):
     run = commands.add_parser('run')
     run_options(run)
     run.add_argument('--session-revision', help=argparse.SUPPRESS)
-    run.add_argument('--admission-harness', type=Path, help=argparse.SUPPRESS)
-    run.add_argument('--admission-unavailable', help=argparse.SUPPRESS)
     run.add_argument('--evidence',type=Path)
     check = commands.add_parser('check')
     run_options(check)
