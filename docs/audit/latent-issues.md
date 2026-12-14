@@ -541,7 +541,7 @@ launch is expected to stop during preload, before the image runs, and
 quarantine the board.
 
 **Root cause.** `transaction()` in
-[check-a733-smp-supervised.py:333](../../tools/check-a733-smp-supervised.py#L333)
+check-a733-smp-supervised.py:333
 runs every `sunxi-fel` invocation with `timeout=15`. `preload` sends each
 segment as one invocation that writes the whole extent and reads it back
 ([check-a733-smp.py:253](../../tools/check-a733-smp.py#L253)). The mimus
@@ -1044,7 +1044,7 @@ applications generate launchers with the wrong deadline, magic or version, and
 preparation still succeeds.
 
 **Root cause.** Each board-derived application builds its SRAM launcher by
-reading [launch.c](../../platform/a733-smp-supervised/launch.c) and chaining
+reading launch.c and chaining
 Python `str.replace` calls for the request magic, request and contract
 versions, session-size admission and the 20 s to 60 s deadline
 (apps/monitor/prepare.py:55-57,
@@ -1701,7 +1701,7 @@ measured, so a computed budget is premature.
 **Root cause.** `session_node()` maps ENOENT and ENODEV to absent
 ([usb-access.py:158](../../tools/usb-access.py#L158)), but callers then call
 `access.identity(candidate)` again without that mapping
-([check-a733-smp-supervised.py:346](../../tools/check-a733-smp-supervised.py#L346),
+(check-a733-smp-supervised.py:346,
 [a733-returning-host.py:50](../../tools/a733-returning-host.py#L50), and about
 a dozen other tools).
 

@@ -28,7 +28,6 @@ patches/sunxi-a733-sram.patch
 boot/a733/launch-survey.S
 boot/a733/rearm-stage2.S
 boot/a733/upload-digest.S
-platform/a733-smp-supervised/launch.c
 apps/os/bench-launch.c
 tools/fat32_image.py
 platform/a733-smp-observe/launch.S

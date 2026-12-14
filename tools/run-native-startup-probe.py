@@ -16,7 +16,6 @@ def module(name,path):
     spec=importlib.util.spec_from_file_location(name,path);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
 prior=module('startup_prior',ROOT/'tools/run-a64-entry-probe.py')
 base=prior.base
-supervised=module('startup_supervised',ROOT/'tools/check-a733-smp-supervised.py')
 require,digest,save=base.require,base.digest,base.save_json
 returning=module('probe_returning',ROOT/'tools/a733-returning-host.py')
 TCR_UNCACHED=module('startup_tcr',ROOT/'tools/a733_tcr.py').UNCACHED_WALK

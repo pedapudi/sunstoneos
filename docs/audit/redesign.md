@@ -1343,7 +1343,7 @@ Findings: `host-tools-5`, `host-tools-6`, `host-tools-7`, `host-tools-11`,
 ### 14.1 Board access tools
 
 All physical access goes through the shared session function `run_session` in
-[tools/check-a733-smp-supervised.py](../../tools/check-a733-smp-supervised.py)
+tools/check-a733-smp-supervised.py
 and about 24 per-device wrappers.
 
 - **Copied claim validation** (`host-tools-6`, medium). Twenty-four wrappers
