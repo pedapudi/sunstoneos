@@ -121,7 +121,11 @@ static int before(struct a733_typec_native *n)
         a733_deadline_admit(t,&n->last_now,n->deadline);
 }
 static int observed(struct a733_typec_native *n,uintptr_t a,uint32_t mask,uint32_t v)
-{return before(n)&&(a733_mmio_read32_dsb_sy_both(a)&mask)==v&&before(n);}
+{
+    if(!before(n))return 0;uint32_t r=a733_mmio_read32_dsb_sy_both(a);
+    if((r&mask)!=v){if(!n->check_address){n->check_address=(uint32_t)a;n->check_value=r;}return 0;}
+    return before(n);
+}
 static int update(struct a733_typec_native *n,uintptr_t a,uint32_t mask,uint32_t value)
 {if(!before(n))return 0;uint32_t v=(a733_mmio_read32_dsb_sy_both(a)&~mask)|(value&mask);if(!before(n))return 0;
  a733_mmio_write32_dsb_sy_both(a,v);return observed(n,a,UINT32_MAX,v);}
@@ -162,12 +166,12 @@ static int prepare(void *p,uint64_t d)
         if(x==A733_PINS_BUSY)return 0;if(x!=A733_PINS_OK)goto fault;
         atomic_store_explicit(&n->gpio_ready,1,memory_order_release);notify(n->config.power_task);++n->stage;break;}
     case 8:
-        r=authority(n,1);if(r<0)goto fault;if(!r)return 0;
-        {enum a733_pins_result x=a733_pins_held_banked(n->config.pins,&n->pin,&owned,d);
+        n->fault_point=1;r=authority(n,1);if(r<0)goto fault;if(!r)return 0;
+        n->fault_point=2;{enum a733_pins_result x=a733_pins_held_banked(n->config.pins,&n->pin,&owned,d);
          if(x==A733_PINS_BUSY)return 0;if(x!=A733_PINS_OK||!owned)goto fault;}
-        r=a733_platform_lock_step(n->config.locks,A733_PLATFORM_REGISTER_LOCK,d);
+        n->fault_point=3;r=a733_platform_lock_step(n->config.locks,A733_PLATFORM_REGISTER_LOCK,d);
         if(r<0)goto fault;if(!r)return 0;
-        n->held=1;
+        n->held=1;n->fault_point=4;
         /* S_TWI1 shares TWI0's register set. The PMU registers of S_TWI0 are
          * absent from its manual register map and are never probed here. */
         /* A warm watchdog reset keeps the R_CCU domain, so a run that ended inside its stop leaves S_TWI1 clocked and
@@ -184,21 +188,21 @@ static int prepare(void *p,uint64_t d)
          * PLL_REF output. The boot firmware hands off source 4 (0x04000000 at every FEL handoff on both boards, with a
          * 26 MHz DCXO), as apps/os/i2c.c accepts for S_TWI2. The shared OSC/APBS1/REF leases and remote exclusion
          * retain this image. */
-        uint32_t apbs1=a733_mmio_read32_dsb_sy_both(APBS1),oscillator=a733_mmio_read32_dsb_sy_both(UINT32_C(0x07090160));
+        n->fault_point=5;uint32_t apbs1=a733_mmio_read32_dsb_sy_both(APBS1),oscillator=a733_mmio_read32_dsb_sy_both(UINT32_C(0x07090160));
         if(!before(n)||(apbs1&~UINT32_C(0x07000000)))goto fault;
         if(apbs1==0){if((oscillator&UINT32_C(0x10000002))!=UINT32_C(0x10000002))goto fault;n->input_hz=a733_clock_dcxo_hz(oscillator);}
         else if(apbs1==UINT32_C(0x04000000)){
             if(!a733_clock_ref24_valid(oscillator,a733_mmio_read32_dsb_sy_both(CCU))||!before(n))goto fault;n->input_hz=24000000;}
         else goto fault;
-        if(!a733_twi_divider(n->input_hz,&n->divider,&n->rate_hz))goto fault;
-        if(!update(n,BGR,0x20000,0x20000)||!update(n,BGR,2,2)||
+        n->fault_point=6;if(!a733_twi_divider(n->input_hz,&n->divider,&n->rate_hz))goto fault;
+        n->fault_point=7;if(!update(n,BGR,0x20000,0x20000)||!update(n,BGR,2,2)||
            !observed(n,BASE+0xc,0xfc,0)||!observed(n,BASE+0x10,255,0xf8)||
            !observed(n,BASE+0x200,0x80000003,0)||!observed(n,BASE+0x210,3,0)||
            !observed(n,BASE+0x214,0xffff0000,0)||!observed(n,BASE+0x218,0x01000100,0)||
            !observed(n,BASE+0x21c,0x007f007f,0)||!observed(n,BASE+0x18,1,0)||
            !observed(n,BASE+0x20,0x35,0x30)||!update(n,BASE+0x14,255,n->divider)||
            !update(n,BASE+0x1c,3,0)||!update(n,BASE+0xc,0xfd,0x40))goto fault;
-        a733_platform_lock_leave(n->config.locks,A733_PLATFORM_REGISTER_LOCK);n->held=0;
+        a733_platform_lock_leave(n->config.locks,A733_PLATFORM_REGISTER_LOCK);n->held=0;n->fault_point=8;
         if(!before(n)||!a733_twi_init_controller(&n->bus,&n->bus_ops,n,n->divider,
            (enum a733_twi_controller)n->wiring->typec_i2c_controller,1))goto fault;
         ++n->stage;break;

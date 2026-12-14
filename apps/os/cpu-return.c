@@ -316,6 +316,10 @@ __attribute__((noinline)) _Noreturn void os_cpu_return_el0_fault(uint64_t esr,ui
 int os_cpu_return_failure(uint32_t site,uint32_t value,const void *caller)
 {
     if(((site>>12)&15u)!=SUNSTONE_CRUMB_FAIL_APPLICATION)return 0;
+    /* The failure that starts the return also keeps a breadcrumb: when the return itself then fails, LAST is replaced
+     * by the return's own stop, and only this record says what started it (entry 1797235416693230803-b0d50def). */
+    if(!atomic_load_explicit(&failing,memory_order_acquire)&&!atomic_load_explicit(&closing,memory_order_acquire))
+        board_fail_note(site,value,caller);
     return failure_claim(SS_FAILURE_RUNNING,site,value,caller);
 }
 /* Unlike a device failure, which retains resources that only the watchdog reset releases, an owner whose wait failed

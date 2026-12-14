@@ -565,7 +565,11 @@ static int usb_return_poll(uint64_t deadline)
     if(board.handles[3])xTaskNotifyGive(board.handles[3]);
     result=a733_typec_native_stop_result(&board.typec);
     if(result<0)return usb_stop_fault(0x804,2);
-    if(!result)return usb_return_waits(6,0);
+    /* The Type-C provider's and power task's stop flags (bits 1:0 and 3:2), the provider's state (8:4) and the native
+     * stop phase (12:9): which of the two tasks has not finished its stop. */
+    if(!result)return usb_return_waits(6,(atomic_load_explicit(&board.typec.provider_stopped,memory_order_acquire)&3u)|
+        (atomic_load_explicit(&board.typec.power_stopped,memory_order_acquire)&3u)<<2|((unsigned)board.typec.provider.state&31u)<<4|
+        (board.typec.stop_phase&15u)<<9);
     os_quiesce_complete(&usb_quiesce);return 1;
 }
 static void usb_return_wait(uint64_t deadline)
@@ -614,12 +618,15 @@ static void host_failure_report(uint32_t stop_value)
     const struct a733_typec *tp=&board.typec.provider;
     /* A provider that faulted in PREPARE records no step of its own there (a733_typec.c fault: state 1, the rest 0): its
      * fault record then carries the native adapter's preparation stage (platform/a733/typec_native.c prepare, 0 to 9) in
-     * bits 29:26, which only MEASURE fills otherwise. */
+     * bits 29:26 and its stage-8 checkpoint (fault_point) in bits 21:18, which only MEASURE fills otherwise. A failed
+     * register check of the adapter is reported like the platform's: aux the address's bits 14:0, value what it read. */
     const uint32_t provider_record=tp->fault_record&&(tp->fault_record&31u)==A733_TYPEC_PREPARE?
-        tp->fault_record|(board.typec.stage&15u)<<26:tp->fault_record;
+        tp->fault_record|(board.typec.stage&15u)<<26|(board.typec.fault_point&15u)<<18:tp->fault_record;
     /* A register check that failed: aux is the register address's bits 14:0, the value what it read. */
     if(fp->check_address)
         usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|(fp->check_address&0x7fffu)<<16,fp->check_value,SUNSTONE_CRUMB_HERE());
+    else if(fp->fault_revoked&&board.typec.check_address)
+        usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|(board.typec.check_address&0x7fffu)<<16,board.typec.check_value,SUNSTONE_CRUMB_HERE());
     else usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|aux<<16,!fp->fault_revoked?stop_value:tp->fault_record?provider_record:
         board.typec.stop_reason?UINT32_C(0xa5000000)|board.typec.stop_reason:
         tp->revoked_by?(uint32_t)tp->revoked_by:stop_value,SUNSTONE_CRUMB_HERE());
