@@ -1,6 +1,7 @@
 /* Application execution and the application's calls. Device ownership stays in the
  * USB, capture, thermal and clock service tasks. */
 #include "os.h"
+#include <errno.h>
 #include "sunstone_log.h"
 #include "sunstone_stack_callbacks.h"
 #include "sunstone_task_capacity.h"
@@ -581,6 +582,9 @@ static void main_entry(void *unused)
             (void)ss_file_close(fd);
             usb_inventory(observation_us);
         }
+        /* No such file: the run names no observation. Any other refusal fails with the open's error number
+         * (entry 1797254290413277266-88a51f65 placed the file, yet the launcher went on to the port report). */
+        if(fd!=-ENOENT)ss_fail_value(0x796,(uint32_t)-fd);
     }
     if(os_usb_failure_state()&4u)usb_port_report();
     usb_empty_measure();
