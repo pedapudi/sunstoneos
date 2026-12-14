@@ -9,12 +9,11 @@ registers, and requires for each image:
 
   profile      os_contract_profile names the OS contract magic and version 3;
   card         a card contract (boot source 1, WDT0 as the card's gate arms it: mode 0xb1, configuration 1,
-               output 2, expiry 16 s after arming, no volume) is admitted, sets a733_smp_lifetime to the resident word,
-               and os_boot_prepare then records its source, identity, arming time and mode with ready 1;
+               output 2, expiry 16 s after arming, no volume) is admitted, and os_boot_prepare then records its source, identity, arming time and mode with ready 1;
   bench        a bench contract (boot source 2, mode 0x41, expiry 4 s after arming, a volume on a 2 MiB boundary at or
                above 0x48000000, below 4 GiB, outside the application image area) is admitted likewise, its volume in
                the record; every term the admission names refuses with its named detail
-               (a733_smp_refusal_detail(1, 1), the board's stop detail) and leaves the lifetime word 0: magic,
+               (a733_smp_refusal_detail(1, 1), the board's stop detail): magic,
                version and size; build ID; epoch, generation and inverse generation; boot source; armed after now;
                startup deadline other than one second after arming, or passed; any diagnostic deadline; expiry other
                than the mode's interval; the other source's watchdog mode, the FEL flag and the redirect; a bench
@@ -64,7 +63,6 @@ def constant(text, name):
 
 CONTRACT_MAGIC = constant(HEADER, 'A733_OS_CONTRACT_MAGIC')
 RESULT_MAGIC = constant(HEADER, 'A733_OS_RESULT_MAGIC')
-RESIDENT = int(re.search(r'A733_LIFETIME_RESIDENT=(\d+)', HEADER)[1])
 
 
 def refusal(term, sub=None):
@@ -117,9 +115,6 @@ class Admission:
         self.m.call('a733_smp_refusal_detail', status, detail)
         return self.m.uc.reg_read(record.GPR[0])
 
-    def word(self, name):
-        return struct.unpack('<I', self.m.uc.mem_read(self.image.address(name), 4))[0]
-
     def boot(self):
         low, _ = self.image.record
         layout = self.image.layouts['os_boot']
@@ -139,7 +134,6 @@ def one_image(path):
         a = Admission(image)
         contract = a.contract(source)
         assert a.admit(contract) == 0, source
-        assert a.word('a733_smp_lifetime') == RESIDENT, (source, a.word('a733_smp_lifetime'))
         assert a.m.call('os_boot_prepare', CONTRACT) == 1, source
         boot = a.boot()
         expected = {'boot_source': 1 if source == 'card' else 2, 'epoch': 11, 'generation': 22, 'armed_at': ARMED,
@@ -208,7 +202,6 @@ def one_image(path):
     for name, source, change, now, expected in refused:
         a = Admission(image)
         assert a.admit(a.contract(source, **change), now) == expected, (name, hex(a.admit(a.contract(source, **change), now)))
-        assert a.word('a733_smp_lifetime') == 0, name
         assert a.m.call('os_boot_prepare', CONTRACT) == 0 and a.boot()['ready'] == 0, name
         cases[f'refuses-{name}'] = True
     return cases
@@ -228,7 +221,7 @@ def main():
         print(f'{path}: {len(cases)} cases')
     (a.output / 'results.json').write_text(json.dumps(report, indent=2) + '\n')
     print(f'PASS os contract admission: {total} cases over {len(a.image)} images; card and bench contracts admitted and '
-          'recorded, every named term refused with its detail and no lifetime, the stale-contract details after an '
+          'recorded, every named term refused with its detail and no boot record, the stale-contract details after an '
           'admission, the result magic and the power policy')
 
 

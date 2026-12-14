@@ -44,7 +44,7 @@
 #endif
 /* X(NAME, name, prefix, start, with, owners, class): a service (OS_SERVICE_NAME is its id) and its entry of the fixed
  * start list, in list order, before the application's own (apps/os/start.c). The entry's functions are
- * prefix_task_privileged, prefix_pins and start; they run before the scheduler, declare the service's pins and create its
+ * prefix_pins and start; they run before the scheduler, declare the service's pins and create its
  * tasks. class is OS_CORE or OS_OPTIONAL (above). owners is the number of tasks the entry can create whose entry function
  * registers a deadline owner (sunstone_deadline_register): the tasks its start function creates, and the tasks those tasks
  * create. The count assumes that each creation call creates one task. checks/deadline-owners.py derives the same number
@@ -144,9 +144,9 @@ enum { OS_TASK_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_TASK_ID_) OS_TASKS };
     [4] = OS_SERVICE_USB_HOST, [OS_TASK_APPLICATION] = OS_SERVICE_COUNT, OS_SUPERVISED_ROWS(OS_TASK_SERVICE_)}
 /* The start list's entries and their prototypes (struct os_application, apps/os/application.h). */
 #define OS_START_PROTOTYPE_(NAME, name, prefix, start, with, owners, class) \
-    int prefix##_task_privileged(void (*)(void *), void *); int prefix##_pins(struct a733_pin_handoff *); int start(void);
+    int prefix##_pins(struct a733_pin_handoff *); int start(void);
 #define OS_START_PROTOTYPES OS_SERVICE_ROWS(OS_START_PROTOTYPE_)
-#define OS_START_ENTRY_(NAME, name, prefix, start, with, owners, class) with({name, prefix##_task_privileged, prefix##_pins, start},)
+#define OS_START_ENTRY_(NAME, name, prefix, start, with, owners, class) with({name, prefix##_pins, start},)
 #define OS_START_TABLE OS_SERVICE_ROWS(OS_START_ENTRY_)
 #define OS_SERVICE_CLASS_(NAME, name, prefix, start, with, owners, class) [OS_SERVICE_##NAME] = (class),
 #define OS_SERVICE_CLASSES {OS_SERVICE_ROWS(OS_SERVICE_CLASS_) [OS_SERVICE_USB_HOST] = OS_OPTIONAL}

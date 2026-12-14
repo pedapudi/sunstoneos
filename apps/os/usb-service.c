@@ -4,9 +4,6 @@
 #include "sunstone_usb_service.h"
 #include <stdatomic.h>
 #include <string.h>
-#ifdef SUNSTONE_USB_APP_ALIAS
-#include "a733_usb_memory.h"
-#endif
 #include "sunstone_usb_serial.h"
 #include "sunstone_usb_uvc.h"
 #include "owner-memory.h"
@@ -18,11 +15,7 @@
 #define serial_SLOTS 1u
 /* State values are free, ready, held and release. The camera also pins at 4. */
 static struct { atomic_uint state; struct ss_usb_serial_buffer value; } serial[serial_SLOTS];
-static struct { struct ss_usb_camera_frame value;
-#ifdef SUNSTONE_USB_APP_ALIAS
-    struct ss_usb_frame_slice slices[SUNSTONE_UVC_SLICES];
-#endif
-} *camera;
+static struct { struct ss_usb_camera_frame value; } *camera;
 static atomic_uint *camera_states;
 /* The host owns the published token and the JPEG gather pin. The application
  * can change the shared state, which only requests a transition. */
@@ -194,11 +187,7 @@ int ss_input_dropped(uint64_t *events)
 static int serial_prepare(unsigned i)
 {
     struct ss_usb_serial_buffer *v=&serial[i].value;
-    if(!v->data||!v->bytes)return 0;
-#ifdef SUNSTONE_USB_APP_ALIAS
-    v->data=a733_usb_memory_to_app(v->data,v->bytes);if(!v->data)return 0;
-#endif
-    return 1;
+    return v->data&&v->bytes;
 }
 static int camera_prepare(unsigned i)
 {
@@ -207,16 +196,8 @@ static int camera_prepare(unsigned i)
     for(size_t n=0;n<v->slice_count;++n){const struct ss_usb_frame_slice *slice=&v->slices[n];
         if(!slice->data||!slice->bytes||slice->bytes>v->bytes-total)return 0;
         total+=slice->bytes;
-#ifdef SUNSTONE_USB_APP_ALIAS
-        const uint8_t *data=a733_usb_memory_to_app(slice->data,slice->bytes);if(!data)return 0;
-        camera[i].slices[n]=(struct ss_usb_frame_slice){data,slice->bytes};
-#endif
     }
-    if(total!=v->bytes)return 0;
-#ifdef SUNSTONE_USB_APP_ALIAS
-    v->slices=camera[i].slices;
-#endif
-    return 1;
+    return total==v->bytes;
 }
 #define serial_state(i) serial[i].state
 #define camera_state(i) camera_states[i]

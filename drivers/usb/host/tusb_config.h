@@ -41,7 +41,7 @@
 /* The fixed host and the OS's generic host own every control producer.
  * Their requests carry completions so the owner never pumps another event
  * while dispatching one. Standalone generic and audio hosts keep sync calls. */
-#if !SUNSTONE_USB_HOST_AUDIO && (!SUNSTONE_USB_HOST_GENERIC || defined(SUNSTONE_USB_APP_ALIAS))
+#if !SUNSTONE_USB_HOST_AUDIO && (!SUNSTONE_USB_HOST_GENERIC || defined(SUNSTONE_USB_OS_HOST))
 #define SUNSTONE_USB_HOST_ASYNC_ONLY 1
 #else
 #define SUNSTONE_USB_HOST_ASYNC_ONLY 0

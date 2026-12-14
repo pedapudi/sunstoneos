@@ -42,7 +42,6 @@ struct board_application {
 #endif
     TaskHandle_t handles[8];
     atomic_uint fatal,result,watchdog_state,radio_result,radio_bytes;
-    atomic_uint_fast64_t live_until;
     uint8_t sector[512];
     uint8_t dual_result[1088];
     uint8_t ss_result[544];
@@ -66,8 +65,8 @@ void board_fail_at(uint32_t site,uint32_t value,const void *caller);
 /* Records a failure that the caller's caller will make through board_fail_at
  * without failing yet, so the specific site wins the record. */
 void board_fail_note(uint32_t site,uint32_t value,const void *caller);
-/* Why board_live() is false: bit 28 board.fatal, bit 29 the service window
- * (live_until); bits 27:0 the counter in ms. */
+/* Why board_live() is false: bit 28 board.fatal (the OS has no end time);
+ * bits 27:0 the counter in ms. */
 uint32_t board_live_refusal(void);
 /* Resident lifetime. Each listed service calls board_service_progress after
  * every bounded iteration of its loop; recording is one atomic store, safe at

@@ -2,7 +2,8 @@
  * "The OS host channel and console"). The image links neither the radio nor the SSH service: the console and its
  * command table are in every image. The result is the seconds it held.
  *
- * It holds until the OS stops (a console command, apps/os/ssh-info.c).
+ * It holds until the OS stops: a `reboot`, `reboot usb` or `halt` command over the console (apps/os/ssh-info.c), which
+ * is how the host ends a run.
  *
  * One application request, USB0_HOLD_STALL (header-only, no payload), makes it stop reporting progress after its reply:
  * the supervisor then refuses WDT0's renewal, as for any application that hangs, and the board resets by the watchdog.

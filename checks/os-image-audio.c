@@ -22,7 +22,7 @@ int umem_alloc(struct umem *m,const struct umem_request *r,struct umem_buf *b)
 int a733_dma_pool_session_storage(const void *p,size_t n){(void)p;(void)n;check(0,238);return 0;}
 void *os_owner_memory(uint64_t bytes,uint64_t align,unsigned attributes)
 {
-    check(bytes&&align==0&&attributes==OS_MEMORY_EL0_WRITE,233);
+    check(bytes&&align==0&&attributes==OS_MEMORY_CACHED,233);
     if(bytes>sizeof(capture_storage))return NULL;
     ++pcm_reservations;
     return capture_storage;
@@ -142,7 +142,6 @@ int a733_platform_lock_enter(struct a733_platform_locks *locks,enum a733_platfor
     return 0; /* Ordinary contention or an already released late acquisition. */
 }
 int os_stop_requested(void){return model_failing!=0;}
-int os_cpu_return_failing(void){return model_failing!=0;}
 uint64_t os_stop_deadline_us(void){return return_deadline_pending?0:3000000;}
 void os_quiesce_complete(struct os_quiesce *q)
 {check(service_retired&&pool_retired&&parent_retired&&!audio->pending&&!held_ticket&&phase==DMA_SERVICE_CLOSED,182);atomic_store(&q->result,OS_QUIESCE_DONE);}

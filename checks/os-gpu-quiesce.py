@@ -10,7 +10,7 @@ from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP
-from harness import machine as harness_machine, Image, save, skip_crumbs, seal_lifetime, map_segments
+from harness import machine as harness_machine, Image, save, skip_crumbs, map_segments
 SCRATCH = 0x50000000
 
 GATE_RUNS = [['--image', '{elf:ret-gpu}', '--output', '{output}']]
@@ -40,7 +40,7 @@ rows=[]
 for case in a.case or CASES:
     u=harness_machine()
     map_segments(u, image.segments, extra=((SCRATCH, 0x20000),))
-    skip_crumbs(u,image);seal_lifetime(u,image)
+    skip_crumbs(u,image)
     def put(address,value,n=4):u.mem_write(address,int(value).to_bytes(n,'little'))
     def get(address,n=4):return int.from_bytes(u.mem_read(address,n),'little')
     def field(base,typ,name):return base+image.layouts[typ][name]
@@ -51,7 +51,7 @@ for case in a.case or CASES:
     board=image.address('board');session=field(board,'board_application','session')
     # The main task's handle, as the OS sets it when it creates the task: the address of its task storage.
     task=image.address('main_task_state','/apps/os/application.c');put(image.address('main_task','/apps/os/application.c'),task,8)
-    sf(board,'board_application','live_until',60000000,8);sf(session,'a733_board_session','deadline_us',60000000,8)
+    sf(session,'a733_board_session','deadline_us',60000000,8)
     state={'time':100,'operation':None,'ticket':0,'requests':[],'deadlines':[],'waits':0,'creates':0,'delays':0}
     clients=SCRATCH + 0x10000
     if case!='unconstructed':
@@ -196,9 +196,8 @@ def invoke(name):
     u.emu_start(image.address(name),SCRATCH,count=100000)
     assert u.reg_read(UC_ARM64_REG_PC)==SCRATCH
     return u.reg_read(UC_ARM64_REG_X0)
-end=60000000
-if 'os_cpu_return_cutoff' in image.symbols:end=min(end,invoke('os_cpu_return_cutoff')//24)
-assert invoke('recovery_limit')==end-10000
-rows.append({'case':'recovery-limit-microseconds','passed':True,'expected_limit':end-10000})
+end=(2**64-1)//24    # OS_NO_DEADLINE_US (apps/os/os.h): the OS has no end time, so recovery has no limit of its own
+assert invoke('recovery_limit')==end
+rows.append({'case':'recovery-limit-microseconds','passed':True,'expected_limit':end})
 save(a.output/'results.json',{'physical_access':False,'image_sha256':hashlib.sha256(a.image.read_bytes()).hexdigest(),'cases':rows})
 print('PASS native GPU quiescence:',len(rows),'cases')

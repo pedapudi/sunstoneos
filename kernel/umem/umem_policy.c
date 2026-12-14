@@ -119,3 +119,33 @@ int umem_policy_convert(void *ctx, uint64_t chunk, unsigned policy)
     SS_STACK_CALL(umem_cpu_ops.isb, p->cpu.isb)(p->cpu.ctx);
     return 0;
 }
+
+/* AP[2], bit 7 of a stage-1 block descriptor: 1 is read-only at every exception level that has access. */
+#define AP_READ_ONLY (UINT64_C(1) << 7)
+int umem_policy_protect(struct umem_el1_map *p, uint64_t chunk, int writable)
+{
+    if (!p || (chunk & (BLOCK - 1)) || chunk < SLOT1_BASE || chunk >= (uint64_t)(2 + UMEM_POLICY_UPPER_SLOTS) * UMEM_GIB)
+        return -1;
+    unsigned slot = (unsigned)(chunk >> 30);
+    if (slot >= 2 && !(p->split_mask & (1u << (slot - 2)))) return -1;   /* an unsplit slot is one block */
+    unsigned tables = 0;
+    for (struct umem_policy_table *t = p->tables; t; t = t->next) {
+        uint64_t *e = entry_of(t, chunk);
+        if (!e) continue;
+        if ((*e & 3) != 1 || (*e & UINT64_C(0x0000ffffffe00000)) != chunk) return -1;
+        ++tables;
+    }
+    if (!tables) return -1;
+    /* A permission change keeps the output address, attributes and block size, so it needs no break-before-make
+     * (Arm ARM D8.16.1); the invalidation makes it take effect on every core. */
+    for (struct umem_policy_table *t = p->tables; t; t = t->next) {
+        uint64_t *e = entry_of(t, chunk);
+        if (e) SS_STACK_CALL(umem_cpu_ops.store, p->cpu.store)(p->cpu.ctx, e,
+                                                                writable ? *e & ~AP_READ_ONLY : *e | AP_READ_ONLY);
+    }
+    SS_STACK_CALL(umem_cpu_ops.dsb_ish, p->cpu.dsb_ish)(p->cpu.ctx);
+    SS_STACK_CALL(umem_cpu_ops.tlbi_va_all_asids, p->cpu.tlbi_va_all_asids)(p->cpu.ctx, chunk);
+    SS_STACK_CALL(umem_cpu_ops.dsb_ish, p->cpu.dsb_ish)(p->cpu.ctx);
+    SS_STACK_CALL(umem_cpu_ops.isb, p->cpu.isb)(p->cpu.ctx);
+    return 0;
+}

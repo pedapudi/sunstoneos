@@ -116,19 +116,27 @@ def header_cases():
 def native_cases(image_path, baseline):
     host = load('checked_os_host_marker', 'apps/os/host.py')
     marker = host.watchdog_marker(image_path)
-    assert marker == {'mode': 0xb1, 'session_seconds': 60}, marker
+    # Version 4: the WDT0 mode only; an OS run has no length for the marker to name (apps/os/cpu-return.c).
+    assert marker == {'mode': 0xb1}, marker
     if baseline:
         assert host.watchdog_marker(baseline) is None
     passed('image-watchdog-marker')
     prior = load('checked_cpu_model', 'checks/cpu-runtime-qualification.py')
     model = lambda: prior.Model(prior.fault.Image(Path(image_path)))
     rtc = lambda m, offset: m.u32(crumbs.RTC + offset)
+    # sunstone_crumb (include/sunstone_crumb.h) is inline, so a four-instruction stub makes its SVC: stage
+    # SUNSTONE_CRUMB_THERMAL_DONE (0x0221), value 0. The OS stores no progress breadcrumb (LAST holds its stop record):
+    # the image's EL1 vector returns by ERET and writes no RTC word.
     m = model()
+    stub = 0x41ef0000
+    for n, word in enumerate((0xd2804420, 0xd2800001, 0xd40b81a1, 0xd65f03c0)):   # mov x0/x1, svc #0x5c0d, ret
+        m.put32(stub + 4 * n, word)
+    m.s['crumb_stub'] = stub
     for core in (2, 7):
-        m.call(core, 'os_cpu_return_thermal_done')
-        assert m.stop == 'return' and rtc(m, 0x104) == 0x0221 << 16 and rtc(m, 0x10c) >> 29 == core
+        m.call(core, 'crumb_stub')
+        assert m.stop == 'return' and rtc(m, 0x104) == 0 and rtc(m, 0x10c) == 0, (hex(rtc(m, 0x104)), hex(rtc(m, 0x10c)))
     assert rtc(m, 0x110) == 0, 'a breadcrumb SVC is not a fault'
-    passed('el1-svc-breadcrumb-and-eret')
+    passed('el1-svc-breadcrumb-stores-nothing-and-erets')
     def el3_ready(m):
         # The fault record stores only after the EL3 identity-map checks pass:
         # the cached SCTLR/TCR/MAIR/TTBR state and every core's adopted record.
@@ -161,27 +169,6 @@ def native_cases(image_path, baseline):
     m.call(0, 'a733_cached_smc', (0, 0))
     assert rtc(m, 0x110) == 0, 'the success SMC records no fault'
     passed('success-smc-records-nothing')
-    m = model()
-    m.put32(0x02050014, 0xb1)
-    m.call(0, 'a733_qualification_rom')
-    assert m.stop == 'rom'
-    writes = [(a, v) for _, a, size, v in m.writes if a == 0x02050014]
-    assert writes == [(0x02050014, 0x16aa0000)], writes
-    assert rtc(m, 0x104) == 0x0503 << 16
-    assert rtc(m, 0x10c) & 0x1fffffff and rtc(m, 0x10c) >> 29 == 0, 'RETURN_ROM records its time and core'
-    passed('rom-return-disarms-before-rmr')
-    # A disarm that does not take: record the mode read back and park.
-    m = model()
-    m.put32(0x02050014, 0xb1)
-    rom = m.s['a733_qualification_rom']
-    def still_enabled(uc, address, size, unused):
-        if int.from_bytes(uc.mem_read(address, 4), 'little') == 0xb9401401:  # ldr w1, [x0, #0x14]
-            m.put32(0x02050014, 0xb1)
-    m.uc.hook_add(prior.UC_HOOK_CODE, still_enabled, begin=rom, end=rom + 0x40)
-    m.call(0, 'a733_qualification_rom')
-    assert m.stop == 'park' and rtc(m, 0x104) == 0x0503 << 16 | 0xb1
-    assert not any(a == 0x08001004 for _, a, _, v in m.writes), 'no RVBAR write before parking'
-    passed('rom-return-parks-while-enabled')
     # The EL3 stop: record EL3_STOP, then shorten only the host-armed WDT0.
     class Stop(prior.Model):
         def code(self, uc, a, size, unused):

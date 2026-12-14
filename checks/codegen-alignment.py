@@ -29,8 +29,8 @@ import shlex
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-# EL3 entry points: the monitor boot, which admits the launch contract and enables the MMU, and the return terminal's restore.
-EL3_ROOTS = ('a733_smp_boot', 'a733_qualification_restore_local')
+# EL3 entry point: the monitor boot, which admits the launch contract and enables the MMU.
+EL3_ROOTS = ('a733_smp_boot',)
 # Where EL3 hands over to code that runs at EL1 with the MMU on; the walk from the roots stops there.
 EL1_ENTRIES = {'a733_cached_el1', 'a733_cached_enter_el1', 'a733_smp_primary_el1', 'a733_smp_pre_scheduler',
                'a733_memory_local_prepare', 'local_boot', 'prepare_core', 'a733_cpu_continue_primary_boot',

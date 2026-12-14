@@ -253,8 +253,7 @@ The version-2 USB exchange accepts STATUS, WRITE, END and CANCEL with a
 ID and next period sequence. A WRITE supplies one period with its exact
 length. A copied 512-byte response reports staging credits and accepted,
 committed and consumed frames. Its ownership continues through the final USB
-zero-length packet. Each exchange has one absolute one-second deadline,
-clipped to the session lifetime; at most twice the period count plus 64
+zero-length packet. Each exchange has one absolute one-second deadline; at most twice the period count plus 64
 requests are admitted.
 
 Host END is required before the final service END, including a full final

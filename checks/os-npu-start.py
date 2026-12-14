@@ -55,7 +55,6 @@ class Start:
         self.sealed = e.address('__os_sealed_start')
         assert self.sealed + len(session) <= e.address('__os_sealed_end')
         u.mem_write(self.sealed, session)
-        harness.seal_lifetime(u, e)
         self.calls = []
         self.names = {}
         for name, addrs in e.symbols.items():
@@ -207,10 +206,10 @@ class Start:
     def start_hooks(self):
         """Names of os_applications[i].start in list order."""
         table, count = self.addr('os_applications'), self.get(self.addr('os_application_count'), 4)
-        size = 8 * 4
+        size = 8 * 3                        # name, pins, start (struct os_application, apps/os/application.h)
         out = []
         for i in range(count):
-            fields = [self.get(table + i * size + 8 * k) for k in range(4)]
+            fields = [self.get(table + i * size + 8 * k) for k in range(3)]
             out.append([self.names.get(f, hex(f)) for f in fields])
         return out
 
@@ -237,7 +236,6 @@ def run(image, session_path, case='accept'):
     s.uc.mem_write(board + fields['admitted_session'], s.session[:ctypes_size(sf, s)])
     s.uc.mem_write(board + fields['session'], s.session[:PREFIX])
     s.put(board + fields['session'] + sf['deadline_us'], 60_000_000)
-    s.put(board + fields['live_until'], 60_000_000)
     # What common boot and the image's own interrupt table leave in the GIC
     # distributor (ARE set, 1024 lines); the real table routine writes the routes.
     s.put(0x03400000, 0x30, 4)

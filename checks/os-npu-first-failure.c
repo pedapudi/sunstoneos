@@ -13,7 +13,6 @@
  * these failures with the existing board failure path. */
 int os_stop_requested(void){return 0;}
 uint64_t os_stop_deadline_us(void){return 0;}  /* no stop: the NPU's end is the session's */
-int os_cpu_return_failing(void){return 0;}
 int os_npu_complete(void){abort();}
 int os_granted(unsigned mask){(void)mask;abort();}
 struct board_application board;
@@ -24,7 +23,7 @@ static unsigned mode,live_value=1,send_calls,collect_calls,board_failures;
 static uint32_t first_site,first_value;
 static const void *first_caller;
 static uint64_t now_value=1000;
-static uint64_t application_finish, return_cutoff, sent_until, sent_timeout, ready_at;
+static uint64_t sent_until, sent_timeout, ready_at;
 static const uint64_t sent_ticket=UINT64_C(0x123456789abc);
 static jmp_buf suspended;
 _Noreturn void __assert_func(const char *file,int line,const char *function,const char *condition)
@@ -36,14 +35,9 @@ int npu_service_runtime_parked(const struct npu_service *service)
 int board_live(void *context){assert(!context);return (int)live_value;}
 /* A supervised session: the lifetime the NPU service reads (apps/os/lifetime.c, apps/os/sealed.c); it reports no
  * resident progress. */
-unsigned board_session_lifetime(void){return return_cutoff?A733_LIFETIME_RETURN:A733_LIFETIME_SUPERVISED;}
-uint64_t os_cpu_return_cutoff(void){assert(return_cutoff);return return_cutoff*24;}
-uint64_t os_application_finish_by_us(void){return application_finish;}
-unsigned os_lifetime(void){return A733_LIFETIME_SUPERVISED;}
 void board_service_progress(unsigned service){(void)service;}
 uint32_t board_live_refusal(void){return live_value?0:UINT32_C(1)<<28;}
 void os_application_wake_main(void){}   /* the application's end wait (apps/os/application.c); no application runs here */
-int os_task_at_el1(void){return 1;}   /* the failure records are made as the NPU's own (EL1) tasks here */
 void board_fail_note(uint32_t site,uint32_t value,const void *caller)
 {if(!first_site){first_site=site;first_value=value;first_caller=caller;}}
 void board_fail(void *context){assert(!context);++board_failures;live_value=0;}
@@ -133,19 +127,15 @@ static void submit_deadline(void)
         assert(sent_timeout==3000000&&sent_until==npu.end-recovery);
         assert(now_value==ready_at&&deadline_waits==1&&last_until==npu.end);
     } else if(mode==21) {
-        application_finish=now_value+recovery;
+        /* A service end that leaves no room for the recovery is refused before any send. */
+        npu.end=now_value+recovery;atomic_store(&npu.gate,(npu.end<<3)|ALLOW);
         assert(call(NPU_SERVICE_SUBMIT,0,1)==0&&!send_calls&&!collect_calls);
-    } else if(mode==22) {
-        application_finish=now_value+recovery+25;
+    } else {
+        /* The timeout is clipped to the recovery's start before the service end, and the wait runs to the end. */
+        npu.end=now_value+recovery+25;atomic_store(&npu.gate,(npu.end<<3)|ALLOW);
         ready_at=now_value+25;
         assert(call(NPU_SERVICE_SUBMIT,0,UINT64_MAX)==0);
-        assert(sent_timeout==25&&sent_until==ready_at&&last_until==application_finish);
-    } else {
-        return_cutoff=5000000;
-        application_finish=6000000;
-        const uint64_t usable=return_cutoff-OS_NPU_RETIREMENT_MARGIN_TICKS/24;
-        assert(call(NPU_SERVICE_SUBMIT,0,UINT64_MAX)==1);
-        assert(sent_until==usable-recovery&&sent_timeout==sent_until-now_value);
+        assert(sent_timeout==25&&sent_until==ready_at&&last_until==npu.end);
     }
     assert(!board_failures&&!atomic_load(&npu.failed));
     emit_record();

@@ -12,7 +12,7 @@ from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP
-from harness import machine as harness_machine, Image, save, refused, skip_crumbs, seal_lifetime, map_segments
+from harness import machine as harness_machine, Image, save, refused, skip_crumbs, map_segments
 ROOT=Path(__file__).resolve().parents[1]
 SCRATCH = 0x50000000
 
@@ -73,7 +73,7 @@ rows=[]
 for name,fail_step,mutation in cases:
  u=harness_machine()
  map_segments(u, im.segments, extra=((SCRATCH, 0x20000),))
- skip_crumbs(u,im);seal_lifetime(u,im)
+ skip_crumbs(u,im)
  def put(address,value,n=4):u.mem_write(address,int(value).to_bytes(n,'little'))
  def get(address,n=4):return int.from_bytes(u.mem_read(address,n),'little')
  def sf(base,typ,n,value,size=4):put(field(base,typ,n),value,size)
@@ -232,8 +232,9 @@ for name,fail_step,mutation in cases:
   # the registered owner. Execute the actual claim and registry; no stub
   # supplies the completion result or substitutes a hardware proof.
   assert call('os_cpu_return_failure',SCRATCH + 0x4001,1,0x1234)==1
-  assert call('os_cpu_return_failing')==1 and call('os_stop_requested')==1
-  outcome=call('os_quiesce_step')
+  assert call('os_stop_requested')==1
+  # The failure's halt: the stop steps the owners up to the CPU clock class (apps/os/cpu-return.c os_stop_supervise).
+  outcome=call('os_quiesce_step_to',0,enums['OS_QUIESCE_CLOCK'],0)
   assert outcome==enums['OS_QUIESCE_DONE' if mutation is None else 'OS_QUIESCE_FAULT'],(name,outcome,state)
   assert get(field(entry,'os_quiesce','result'))==outcome
   if mutation is not None:assert get(field(entry,'os_quiesce','fault_state'))==2
@@ -276,7 +277,7 @@ for name,fail_step,mutation in cases:
    assert get(field(result_address,'ss_result','status'),8)==2
   assert call('os_stop_requested')==1
   # Registry completion is idempotent and must preserve the original receipt.
-  assert call('os_quiesce_step')==enums['OS_QUIESCE_DONE']
+  assert call('os_quiesce_step_to',0,enums['OS_QUIESCE_CLOCK'],0)==enums['OS_QUIESCE_DONE']
   assert bytes(u.mem_read(im.address('os_gpu_return_report'),64))==raw
   (a.output/(name+'-result.bin')).write_bytes(u.mem_read(result_address,56))
   if thermal_layout is not None:

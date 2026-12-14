@@ -14,8 +14,7 @@ static inline unsigned os_npu_queue_core(void){return OS_NPU_CORE;}
 #define OS_NPU_AFFINITY (1u<<OS_NPU_CORE)
 /* The NPU's memory is taken from the unified memory ledger at the service's first open (ss_npu_open; construct in
  * apps/os/npu.c): the reservation the runtime's layout of the declaration needs, as memory the application holds (its
- * tensor and ring windows are in it), published for the EL3 terminal (apps/os/device-ranges.h); the EL1-private state and
- * metadata come from kernel-owned ledger memory. */
+ * tensor and ring windows are in it); the EL1-private state and metadata come from kernel-owned ledger memory. */
 /* The image links no graph: the application registers each one (os_npu_register). The report still names a client model,
  * always zero. */
 extern const unsigned os_npu_client_model;
@@ -76,7 +75,6 @@ int os_npu_retirement_check(void);
 #define OS_NPU_STATE_LINKED (1u<<14)
 unsigned os_npu_retirement_state(void);
 void os_npu_client_task(void *);
-int os_npu_task_privileged(void (*)(void *),void *);
 struct a733_pin_handoff;
 int os_npu_pins(struct a733_pin_handoff *);
 int os_npu_start(void);
@@ -91,8 +89,6 @@ unsigned os_npu_links(void);
 unsigned os_npu_sequences(void);
 /* Client task, at its start: waits for the open. 1 once the runtime is constructed, 0 when the open failed. */
 int os_npu_client_await(void);
-int os_npu_never_ran(void);
-void os_npu_report_unstarted(uint64_t epoch,uint64_t generation);
 /* The open's declaration selects the EL0 ring (ss_npu_config_queued); 0 before the open. */
 int os_npu_queued(void);
 struct npu_runtime *os_npu_queue_runtime(void);
@@ -134,13 +130,7 @@ void os_npu_thermal(int allow,int stop,uint64_t until,uint64_t now);
  * USB0 sends no further frame, so that report is readable only from RAM.
  * refused=1 means a thermal stop, including one for stale thermal data,
  * ended the work before the selected number of jobs. */
-/* finished is 1 for a report that the client filled and 2 for the report of a
- * failure return before the service ran (os_npu_never_ran): nothing was
- * powered or submitted, so stopped=1, retained=0 and every other field except
- * the header and the boot's identities is zero. The failure return publishes it
- * with the failure record's epoch and generation. A host accepts finished=2
- * only together with a failure return (apps/os/cpu-return-host.py). */
-#define OS_NPU_REPORT_NOT_STARTED 2u
+/* finished is 1 for a report that the client filled. */
 #define OS_NPU_REPORT_OP 6u
 #define OS_NPU_REPORT_MAGIC UINT32_C(0x5255504e) /* "NPUR" */
 #define OS_NPU_REPORT_BYTES 104u

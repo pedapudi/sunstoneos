@@ -71,7 +71,7 @@ BaseType_t xTaskGenericNotify(TaskHandle_t task, UBaseType_t index, uint32_t val
     ++wakes;
     return pdPASS;
 }
-uint16_t os_large_gpu_asid(void) { return 3; }
+uint16_t os_large_application_owner(void) { return 3; }
 int os_gpu_vulkan_admit(void) { return SS_GPU_VK_OK; }
 uint64_t os_gpu_vulkan_deadline(void) { return 50000; }
 uint64_t sunstone_deadline_now_us(void) { return service.last_now; }
@@ -135,7 +135,7 @@ static int record_dispatch(const unsigned char *ctx, const unsigned char *kick, 
 {
     const unsigned char *control = lookup(pvr_get32(ctx)), *ring = lookup(pvr_get32(ctx + 4));
     CHECK_FW(control && ring && lookup(pvr_get32(ctx+24)) && lookup(pvr_get32(ctx+136)));
-    CHECK_FW(pvr_get32(ctx+32) == 1 && pvr_get32(ctx+144) == os_large_gpu_asid());
+    CHECK_FW(pvr_get32(ctx+32) == 1 && pvr_get32(ctx+144) == os_large_application_owner());
     if (dm == 4) CHECK_FW(!memcmp(ctx+152, input->compute_registers, sizeof(input->compute_registers)));
     const unsigned first = dispatch_count;
     uint32_t pos = pvr_get32(control + 4), end = pvr_get32(kick + 12), mask = pvr_get32(kick + 16);
@@ -496,7 +496,7 @@ unsigned exercise(const struct streams *raw)
     uint64_t private_id = 0;
     struct ss_gpu_vk_request maps[3];
     for (unsigned i = 0; i < 3; ++i) {
-        const struct umem_request rq = {.bytes = UMEM_CHUNK, .align = UMEM_CHUNK, .owner = os_large_gpu_asid(),
+        const struct umem_request rq = {.bytes = UMEM_CHUNK, .align = UMEM_CHUNK, .owner = os_large_application_owner(),
             .policy = UMEM_NC, .access = SS_ACCESS_READ | SS_ACCESS_WRITE | SS_ACCESS_GPU_READ |
                 SS_ACCESS_GPU_WRITE | SS_ACCESS_UNCACHED};
         if (i == 1) {

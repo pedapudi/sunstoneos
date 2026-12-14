@@ -13,7 +13,6 @@
 #include "../board/application.h"
 #include "a733_dma_pool_session.h"
 #include "device-memory.h"
-#include "device-ranges.h"
 #include "dma_address_width.h"
 #include "owner-memory.h"
 #include "dma_service_i2s_irq.h"
@@ -60,8 +59,6 @@ static enum os_quiesce_result dma_quiesce_step(struct os_quiesce *q)
 }
 static struct os_quiesce dma_quiesce={.owner=OS_QUIESCE_DMA,
     .order=OS_QUIESCE_DEVICES,.step=dma_quiesce_step};
-int os_dma_task_privileged(void (*entry)(void *),void *arg)
-{return a733_dma_pool_task_privileged(entry,arg)==pdTRUE;}
 int os_dma_pins(struct a733_pin_handoff *unused)
 {(void)unused;return 1;}
 int os_dma0_handoff(uint16_t service_channels,uint64_t deadline_us,struct a733_dma_handoff *out)
@@ -88,8 +85,8 @@ int os_dma_memory(void)
     if(dma.data)return 0;
     const size_t descriptors=(size_t)__builtin_popcount(OS_DMA_COPY_CHANNELS)*DEVICE_MEMORY_PAGE;
     /* Its writable blocks contain only the copy's input/output, never DMA links. */
-    void *data=os_owner_memory_below(2*descriptors,DEVICE_MEMORY_PAGE,OS_MEMORY_EL0_WRITE,A733_DMA0_DATA_LIMIT);
-    if(!data||!os_device_range_publish((uintptr_t)data,2*descriptors))return 0;
+    void *data=os_owner_memory_below(2*descriptors,DEVICE_MEMORY_PAGE,OS_MEMORY_CACHED,A733_DMA0_DATA_LIMIT);
+    if(!data)return 0;
     dma.data=data;dma.data_bytes=2*descriptors;
     return 1;
 }

@@ -448,6 +448,19 @@ int umem_alloc(struct umem *u, const struct umem_request *rq, struct umem_buf *o
     for (unsigned d = 0; d < UMEM_DEVICES; ++d)
         if ((rq->device_mask >> d) & 1u && (!b.max || u->device_limit[d] < b.max)) b.max = u->device_limit[d];
     int at = (rq->flags & UMEM_AT) != 0;
+#ifdef SUNSTONE_UMEM_TEST_WINDOW_END
+    /* Test images only (cmake SUNSTONE_UMEM_TEST_WINDOW): every request that is not pinned and may lie above 4 GiB is placed
+     * in [BASE, END), so that the memory of every device master in the image has the physical address bits under test. A
+     * request bounded to 4 GiB (records the runner reads over FEL, GPU firmware objects, DMA0 descriptors) keeps its place.
+     * A request with no device and no limit (CPU memory, or a large region a device reaches only through the IOMMU) that
+     * does not fit the window is placed as usual: the 1 GiB region of the SD test does not fit the 1 GiB above 12 GiB. */
+    const struct bounds unwindowed = b;
+    const int plain = !b.max;
+    if (!at && (!b.max || b.max > (UINT64_C(1) << 32))) {
+        if (b.min < SUNSTONE_UMEM_TEST_WINDOW_BASE) b.min = SUNSTONE_UMEM_TEST_WINDOW_BASE;
+        if (!b.max || b.max > SUNSTONE_UMEM_TEST_WINDOW_END) b.max = SUNSTONE_UMEM_TEST_WINDOW_END;
+    }
+#endif
     if (at && (rq->base < b.min || (rq->base & (align - 1)) || rq->base + bytes < rq->base ||
                (b.max && rq->base + bytes > b.max) ||
                (b.window && (rq->base & ~(b.window - 1)) != ((rq->base + bytes - 1) & ~(b.window - 1))))) return UMEM_INVALID;
@@ -458,6 +471,10 @@ int umem_alloc(struct umem *u, const struct umem_request *rq, struct umem_buf *o
     u->exact_first = (rq->flags & UMEM_REUSE) != 0;
     if (!r) r = alloc_locked(u, bytes, align, &b, rq->policy, rq->owner, at, rq->base,
                              !(rq->flags & UMEM_NO_CONVERT), &a);
+#ifdef SUNSTONE_UMEM_TEST_WINDOW_END
+    if (r == UMEM_NO_SPACE && plain && !at)
+        r = alloc_locked(u, bytes, align, &unwindowed, rq->policy, rq->owner, at, rq->base, !(rq->flags & UMEM_NO_CONVERT), &a);
+#endif
     u->exact_first = 0;
     if (!r) {
         uint8_t was_dirty = a->e.flags & E_DIRTY;
@@ -787,6 +804,34 @@ unsigned umem_for_each(struct umem *u, uint16_t owner, int (*fn)(void *, const s
 }
 uint64_t umem_free_bytes(const struct umem *u) { return u->free_bytes; }
 
+/* Each device's physical address width, from the device's own hardware source (docs/designs/unified-memory.md, "Each device
+ * has one measured width", which gives the board run behind each row). DRAM ends at 0x3_4000_0000, below 2^34, so every row
+ * of 2^34 or more leaves the device unrestricted by width. */
+static const uint64_t device_width[UMEM_DEVICES] = {
+    /* NPU MMU leaf entries carry physical bits 39:32 (vendor vip_drv_mmu.c). Its page tables share one 4 GiB window, which
+     * the NPU's requests state as their window, not as a limit. */
+    [0] = UINT64_C(1) << 40,
+    /* GPU MMU: 36-bit physical (the firmware feature record). Firmware objects state their own limit (pvr_fw_heap.c). */
+    [1] = UINT64_C(1) << 36,
+    /* DMA0 data: descriptor parameter bits 11-13 and 15-17 carry address bits 34:32 (A733 manual; vendor sunxi-dma.c).
+     * Its descriptors state 0xffff_f800, the link word's end-of-chain value. */
+    [2] = UINT64_C(1) << 35,
+    /* Display, camera and codecs are system IOMMU masters: leaf and directory bits 9:8 hold physical bits 33:32 (vendor
+     * sunxi-iommu-pgtable.c). The camera route's parameter word holds a device address, an IOVA below 4 GiB
+     * (A733_IOMMU_IOVA_LIMIT, vendor vin source), which bounds the IOVA and not the physical page behind it. */
+    [3] = UINT64_C(1) << 34, [4] = UINT64_C(1) << 34, [5] = UINT64_C(1) << 34,
+    /* xHCI: 64-bit if HCCPARAMS1.AC64 is set (xHCI 1.2, 5.3.6), which is unread on this part: the driver starts the
+     * controller, and reads AC64, only once a device attaches (a733_usb2_native_poll), and neither board has one. */
+    [6] = UINT64_C(1) << 32,
+    /* PCIe endpoint DMA: the root port's inbound width is unpublished and needs an endpoint's read to measure; the board
+     * has none attached. */
+    [7] = UINT64_C(1) << 32,
+    /* Crypto engine: task descriptor addresses below 2^40 (vendor sunxi-ce, drivers/crypto/a733_ce.c). */
+    [8] = UINT64_C(1) << 40,
+    /* SD IDMAC: the descriptor holds the buffer address shifted right by 2 in 32 bits. */
+    [9] = UINT64_C(1) << 34,
+};
+
 int umem_device_limit_set(struct umem *u, unsigned bit, uint64_t limit)
 {
     if (!u || bit >= UMEM_DEVICES || limit < UMEM_GIB) return UMEM_INVALID;
@@ -812,7 +857,7 @@ int umem_init(struct umem *u, const struct umem_hooks *h, void *cells, size_t ce
     u->hooks = *h;
     u->chunk_policy = chunk_policy; u->chunk_base = chunk_base; u->chunk_count = chunk_count;
     memset(chunk_policy, 0, (size_t)chunk_count);
-    for (unsigned d = 0; d < UMEM_DEVICES; ++d) u->device_limit[d] = UMEM_GIB * 4;
+    for (unsigned d = 0; d < UMEM_DEVICES; ++d) u->device_limit[d] = device_width[d];
     C *pool = cells;
     for (size_t i = cell_count; i-- > 0;) cell_put(u, &pool[i]);
     for (unsigned i = 0; i < range_count; ++i) {

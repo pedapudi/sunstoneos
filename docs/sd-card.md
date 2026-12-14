@@ -74,8 +74,9 @@ Each layer owns one thing and calls only the layer below it.
 
   The default storage-write test plans 803 ms per 4 MiB flush using the
   p99 measured on port 3-1 (section 11). It adds identification, an
-  allowance for recovery and the application supervision window. The
-  driver bounds each operation by its own timeout and, once the OS stops,
+  allowance for recovery and the application supervision window, about
+  124 s in the worst case, which the board runner's default limit (180 s)
+  covers. The driver bounds each operation by its own timeout and, once the OS stops,
   by the stop's bound, so the test can still sync and close.
 - **Interrupt completion.** `large_sd.c:os_sd_irq` reads the masked status `MINTSTS`, accumulates it for the core (`irq_taken`), writes the same bits back to `RINTSTS` to acknowledge them, and wakes the owner. `storage_wait.c:storage_wait_run` polls, then sleeps on the interrupt or a one-shot timer as the core's wait hint says; a recheck timer bounds each interrupt sleep, so a lost interrupt delays a request and never hangs it.
 - **The storage service.** Every OS image has the storage service, a core service (`apps/os/storage.c`, the `storage` entry of `apps/os/os-services.h`): on a card boot it mounts the card's FAT32 data partition, and on a bench boot the FAT32 image that the runner placed in DRAM, through a RAM block device under the same FAT32 code. The service's worker task mounts the volume when the OS starts, whatever the radio, SSH or the network are doing, and holds the volume and every descriptor; see "The storage service" below.

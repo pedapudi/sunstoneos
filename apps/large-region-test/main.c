@@ -1,9 +1,10 @@
-/* large-region-test: a 512 MiB file read from the volume into 1 GiB of memory taken with ss_memory_acquire, then read at
- * EL0 in the application's own address space. It reads /input/read-test (512 MiB, the stream of tools/region_test_file.py)
- * with ss_file_read and times the read, then reads the memory with the 128-byte vector loads of
- * apps/dram-bandwidth/kernel.c and times the passes with the 24 MHz counter. It also times the task switch between a task
- * in its space and one in none. When the file is absent or the read fails, it reports that and returns normally. The
- * host checks the data by the fold of the full passes (host.py), which the file's stream determines.
+/* large-region-test: a 512 MiB file read from the volume into 1 GiB of memory taken with ss_memory_acquire. It reads
+ * /input/read-test (512 MiB, the stream of tools/region_test_file.py) with ss_file_read and times the read, then reads
+ * the memory with the 128-byte vector loads of apps/dram-bandwidth/kernel.c and times the passes with the 24 MHz counter.
+ * It also times the task switch between two application tasks and between an application task and an untagged one;
+ * every task runs in the kernel's table, so the two figures measure the same switch. When the file is absent or the read
+ * fails, it reports that and returns normally. The host checks the data by the fold of the full passes (host.py), which
+ * the file's stream determines.
  *
  * The bandwidth is a figure only at the top operating points of the speed bin, which the OS raises at boot
  * (ss_clock_ready); the result records the counter and the clock record is the host's. */
@@ -129,7 +130,7 @@ void large_region_main(void)
     r.tag = TAG_DONE;
     const uint64_t *base = taken;
     const size_t bytes = MEMORY_BYTES;
-    /* The task switch with and without a TTBR0 write. */
+    /* The task switch between two tagged tasks and between a tagged and an untagged task. */
     main_handle = xTaskGetCurrentTaskHandle();
     peer_handle = xTaskCreateStaticAffinitySet(peer, "peer", 512, NULL, 3, peer_stack, &peer_state, (UBaseType_t)1 << ss_main_core());
     ss_large_attach(peer_handle);

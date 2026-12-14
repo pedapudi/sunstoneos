@@ -2,7 +2,6 @@
 #include "a733_device_memory_layout.h"
 #endif
 #include "cached.h"
-#include "cpu-return-runtime.h"
 #include "cpu-return.h"
 #include "sunstone_crumb.h"
 #include "a733_admission_refusal.h"
@@ -27,7 +26,7 @@ uint64_t a733_smp_counter(void)
 }
 static uint32_t read32(uintptr_t a) {barrier();uint32_t v=*(volatile uint32_t *)a;barrier();return v;}
 static void write32(uintptr_t a,uint32_t v) {barrier();*(volatile uint32_t *)a=v;barrier();}
-/* The resident stop's reset ending (power-plan D1 and D3; os_stop_supervise in apps/os/cpu-return.c), on core 0 with
+/* The stop's reset ending (power-plan D1 and D3; os_stop_supervise in apps/os/cpu-return.c), on core 0 with
  * cores 1-7 parked at EL1 and the EL3_STOP crumb in LAST. GP2 names where the next boot goes: boot-once runs the card
  * again (a reboot); the boot ROM's FEL request returns to the USB loader (reboot usb, a CRITICAL
  * reading). The reset is the stage-2 loader's (boot/a733/stage2/loader.c system_reset): with WDT0 disarmed first, as

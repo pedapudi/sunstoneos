@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the task-creation hook of include/os_space.h: space from the creator's tag or the creation call, a direct creation in the init hook refused, the default affinity of an OS task equal to the build's service mask, that of an application's task equal to the A55 cores outside the service mask and the network core, and an application task's priority capped below the service tasks when its mask touches a service core."""
+"""Check the task-creation hook of include/os_space.h: the tag from the creator or the creation call, a direct creation in the init hook tagged as the application's with its cores noted, the default affinity of an OS task equal to the build's service mask, that of an application's task equal to the A55 cores outside the service mask and the network core, and an application task's priority capped below the service tasks when its mask touches a service core."""
 import argparse
 from pathlib import Path
 import subprocess

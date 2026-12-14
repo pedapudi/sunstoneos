@@ -399,18 +399,12 @@ static int open_card(void)
     return 1;
 }
 
-/* TTBR0 and the task tag as the owner's first instruction found them: the QEMU check requires the kernel's table, and the board report
- * carries both (ss_storage_owner_space). */
-static volatile uint64_t entry_ttbr0;
+/* The task tag as the owner's first instruction found it: the board report carries it (ss_storage_owner_space). */
 static volatile uint8_t entry_seen, entry_tagged;
-uint64_t os_sd_owner_entry_ttbr(void) { return entry_ttbr0; }
 /* The owner exists from the OS start, but the card stays unpowered until the first storage call asks for it (start): the
  * owner sleeps on its request notification and opens the card when it finds the state STARTING. */
 static void owner_main(void *unused)
 {
-    uint64_t ttbr;
-    __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(ttbr));
-    entry_ttbr0 = ttbr;
     entry_tagged = xTaskGetApplicationTaskTag(NULL) != NULL;
     entry_seen = 1;
     (void)unused;
@@ -506,8 +500,6 @@ static int post(_Atomic(struct request *) *slot, struct request *r, int wait)
     return atomic_load(&r->done) == 1;
 }
 
-/* The owner reads the CCU and drives SMHC0, so the scheduler creates it at EL1 (board_application_task_privileged). */
-int os_sd_task_privileged(void (*entry)(void *), void *context) { (void)context; return entry == owner_main; }
 /* The card's pins are the binding's (os_large_sd_pins, apps/os/large_sd.c). */
 int os_sd_pins(struct a733_pin_handoff *pins) { return pins != NULL; }
 /* The start entry of the SD0 owner (apps/os/os-services.h, in every image): the owner task, which opens nothing until a storage
@@ -738,7 +730,8 @@ int ss_storage_pf_bank(uint64_t *out)
 int ss_storage_owner_space(uint64_t *out)
 {
     if (!out) return 0;
-    *out = !entry_seen ? 0 : (uint64_t)(entry_ttbr0 == os_space_kernel_ttbr ? 1 : 2) | (uint64_t)entry_tagged << 2;
+    /* Every task runs in the kernel's table (include/os_space.h): bits 1:0 are 1 once the owner has run. */
+    *out = !entry_seen ? 0 : 1 | (uint64_t)entry_tagged << 2;
     return 1;
 }
 int ss_storage_owner_stats(struct ss_storage_owner_stats *out)

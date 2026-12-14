@@ -82,7 +82,6 @@ apps/os/image-tables.c
 include/sunstone_host.h
 include/a733_board_application.h
 apps/os/cpu-return-entry.c
-apps/os/sealed-lifetime.h
 
 # Storage authority, card identification, backup-first writes and boot selection.
 tools/storage_bounds.py

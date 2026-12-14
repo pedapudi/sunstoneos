@@ -176,22 +176,21 @@ def read_result(exchange, image, epoch, generation):
     return decode_result(raw, epoch, generation)
 
 
-WATCHDOG_MARKER, WATCHDOG_VERSIONS, CRUMB_RTC = 0x31544457534f5243, (2, 3), 0x07090000
-# How long the runner gives a bench run before it reclaims the board with `reboot usb` (tools/board.py Live.wait), for an
-# image whose marker carries no time of its own (version 3): 60 s, which held the applications of the 2026-11-02 queue
-# except those that move hundreds of MiB. The runner's own choice; the image has no run bound.
-RUN_SECONDS = 60
+WATCHDOG_MARKER, CRUMB_RTC = 0x31544457534f5243, 0x07090000
+# The marker's size by version: version 2, another returning image's, holds its compiled lifetime in a fifth word;
+# version 4, the OS's, holds none, as an OS run has no length. Version 3, an earlier OS image's, is refused.
+WATCHDOG_BYTES = {2: 40, 4: 32}
+# The longest compiled lifetime a version 2 marker may hold: the board prefix's 32-bit seconds field.
+WATCHDOG_MAX_SECONDS = (1 << 32) - 1
 
 
 def watchdog_marker(image):
-    """{'mode', 'session_seconds'} of an image's watchdog, or None (apps/os/cpu-return.c). session_seconds is the
-    runner's wait (tools/board.py reads the key by that name).
+    """{'mode'} of an OS image's watchdog, {'mode', 'session_seconds'} of another returning image's, or None
+    (apps/os/cpu-return.c, apps/npu-finite/watchdog.c).
 
-    The host arms that WDT0 mode before launch. The image restarts it while it
-    runs, disarms it on its only normal return and records breadcrumbs in RTC
-    words (include/sunstone_crumb.h). A version 2 marker holds the image's
-    compiled run time; a version 3 marker holds none, and the wait is then
-    RUN_SECONDS."""
+    The host arms that WDT0 mode before launch. The image restarts it while it is live and records breadcrumbs in RTC
+    words (include/sunstone_crumb.h). A version 2 marker holds the image's compiled lifetime, which its own EL3 ends.
+    A version 4 marker, the OS's, holds none: the runner's own limit bounds the run (docs/board-runner.md)."""
     raw = Path(image).read_bytes() if isinstance(image, (str, Path)) else bytes(image)
     elf = ELFFile(io.BytesIO(raw))
     table = elf.get_section_by_name('.symtab')
@@ -199,18 +198,21 @@ def watchdog_marker(image):
              s['st_shndx'] != 'SHN_UNDEF'] if table else []
     if not found:
         return None
-    require(len(found) == 1 and found[0]['st_size'] == 40 and type(found[0]['st_shndx']) is int,
+    size = found[0]['st_size']
+    require(len(found) == 1 and size in WATCHDOG_BYTES.values() and type(found[0]['st_shndx']) is int,
             'Watchdog marker geometry differs.')
     section, address = elf.get_section(found[0]['st_shndx']), int(found[0]['st_value'])
     offset = address - section['sh_addr']
-    data = section.data()[offset:offset + 40]
-    require(section['sh_type'] == 'SHT_PROGBITS' and len(data) == 40, 'Watchdog marker has no image bytes.')
-    magic, version, mode, rtc, seconds = struct.unpack('<5Q', data)
-    if version == 3:
-        require(not seconds, 'A version 3 watchdog marker carries no lifetime.')
-        seconds = RUN_SECONDS
-    require((magic, rtc) == (WATCHDOG_MARKER, CRUMB_RTC) and version in WATCHDOG_VERSIONS and mode & 0xff0f == 1 and
-            1 <= mode >> 4 <= 11 and 1 <= seconds < 1 << 32, 'Watchdog marker differs.')
+    data = section.data()[offset:offset + size]
+    require(section['sh_type'] == 'SHT_PROGBITS' and len(data) == size, 'Watchdog marker has no image bytes.')
+    magic, version, mode, rtc = struct.unpack_from('<4Q', data)
+    require(version != 3, 'A version 3 watchdog marker belongs to an earlier OS image; rebuild the image.')
+    require((magic, rtc) == (WATCHDOG_MARKER, CRUMB_RTC) and WATCHDOG_BYTES.get(version) == size and
+            mode & 0xff0f == 1 and 1 <= mode >> 4 <= 11, 'Watchdog marker differs.')
+    if version == 4:
+        return {'mode': mode}
+    seconds, = struct.unpack_from('<Q', data, 32)
+    require(1 <= seconds <= WATCHDOG_MAX_SECONDS, 'Watchdog marker differs.')
     return {'mode': mode, 'session_seconds': seconds}
 
 

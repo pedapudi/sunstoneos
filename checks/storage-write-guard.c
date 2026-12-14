@@ -1,5 +1,5 @@
 /* Host model for the storage-write test's time guard: apps/storage-write-test/main.c is compiled unchanged except for a
- * scaled-down file and guard (FILE_BYTES, GUARD_US or RUN_US), against a file-backed card image whose writes are slow (a fixed
+ * scaled-down file and guard (FILE_BYTES, GUARD_US), against a file-backed card image whose writes are slow (a fixed
  * time per write call on a virtual clock) and a stub of the OS kit; ss_card_open returns that card. The model refuses writes
  * outside the FAT copies and data area, and ss_finish stores the 512-byte result in the file named by RESULT and exits. In mode
  * 9 with a new volume in the input, it admits only that volume's boot, FSInfo, backup boot and backup FSInfo sectors, both FATs
