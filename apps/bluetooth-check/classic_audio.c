@@ -151,7 +151,7 @@ void bt_check_classic_audio_run(const struct bt_check_input *in)
         }
         if (!requested) {
             requested = ss_classic_connect_discovered(input->uuid, input->inquiry_periods, &peer,
-                (enum ss_classic_profile)out.profile, NULL, 0, 0, deadline - at);
+                (enum ss_classic_profile)out.profile, NULL, 0, 0, UINT64_MAX);
             if (requested < 0) {
                 out.status = 14;
                 break;
@@ -165,18 +165,16 @@ void bt_check_classic_audio_run(const struct bt_check_input *in)
         }
         if (out.status || out.disconnected) break;
 
-        at = now();
-        if (at >= deadline) break;
         if (!closing && out.profile == SS_CLASSIC_A2DP_SOURCE && out.configuration && !submitted) {
             const int r = ss_classic_send(fixture + CONFIGURATION_BYTES, fixture_bytes - CONFIGURATION_BYTES,
-                                          deadline - at);
+                                          UINT64_MAX);
             if (r < 0) out.status = 16;
             if (r == 1) ++submitted;
         }
         if (!closing && out.profile == SS_CLASSIC_AVRCP && out.connected && submitted < 2 &&
             out.transmitted == submitted) {
             const uint8_t command[] = {AVRCP_PLAY, (uint8_t)submitted};
-            const int r = ss_classic_send(command, sizeof(command), deadline - at);
+            const int r = ss_classic_send(command, sizeof(command), UINT64_MAX);
             if (r < 0) out.status = 16;
             if (r == 1) ++submitted;
         }

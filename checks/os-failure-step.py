@@ -94,20 +94,14 @@ def source_problems(sources, required):
             if owner == 'NPU' and re.search(r'\bos_npu_(?:thermal|close|queue_sdk_fail)\s*\(', body):
                 errors.append('NPU: supervisor callback closes the application queue')
     cpu = sources['apps/os/cpu-return.c']
-    claim = function(cpu, 'failure_claim')
-    if re.search(r'\b(?:xTaskNotify\w*|vTaskNotify\w*|ulTaskNotify\w*|os_npu_thermal|xTaskResume\w*|vTaskResume\w*)\s*\(', claim):
-        errors.append('failure_claim calls a task-level API')
+    # An application failure records itself and requests the halt; it does not stop owners itself. The halt's classes
+    # and their bounds are the stop's (os_stop_supervise), which the resident stop checks cover.
+    claim = function(cpu, 'os_cpu_return_failure')
+    if re.search(r'\b(?:os_npu_thermal|os_npu_close|xTaskResume\w*|vTaskResume\w*)\s*\(', claim):
+        errors.append('the failure record stops an owner itself')
     supervisor = function(cpu, 'os_cpu_return_supervise')
     if re.search(r'\bos_npu_(?:thermal|close)\s*\(', supervisor):
         errors.append('supervisor closes the application NPU queue')
-    timeout = re.search(r'os_cpu_return_expired\([^;]*OS_FAILURE_RETURN_US\)', supervisor)
-    step = re.search(r'if\s*\(\s*os_quiesce_step\(board_fail_note\)\s*!=\s*OS_QUIESCE_DONE\s*\)\s*return\s*;', supervisor)
-    if not timeout or not step or timeout.start() > step.start():
-        errors.append('supervisor must enforce the shared bound before the registry completion gate')
-    # An owner still pending at the bound records its progress (os_quiesce_expire) before the faults are noted.
-    if not re.search(r'os_cpu_return_expired\([^;]*OS_FAILURE_RETURN_US\)\)\s*\{\s*os_quiesce_expire\(\);\s*'
-                     r'os_quiesce_note_faults\(board_fail_note\);\s*fail\(0x742\);', supervisor):
-        errors.append('supervisor must report pending fault records before timeout')
     clock = function(sources['apps/os/cpu.c'], 'os_cpu_clock_step')
     done = re.search(r'if\s*\(atomic_load_explicit\(&return_done,[^)]*\)\)\s*return\s+1\s*;', clock)
     if not done or done.start() > clock.index('a733_cpu_clock_burst'):
@@ -133,7 +127,7 @@ def source_mutants(sources, required):
             assert owner + ': stop in quiesce callback' in errors, (owner, errors)
             count += 2
     cpu = sources['apps/os/cpu-return.c']
-    for name in ('failure_claim', 'os_cpu_return_supervise'):
+    for name in ('os_cpu_return_failure', 'os_cpu_return_supervise'):
         a, _ = function_span(cpu, name)
         mutated = cpu[:a+1] + '\n os_npu_thermal(0,1,0,0);\n' + cpu[a+1:]
         assert source_problems({**sources, 'apps/os/cpu-return.c': mutated}, required)
@@ -266,19 +260,6 @@ def main():
     bad = build(root, args.output, required, 'mutant-pending-hides-later-fault',
                 registry=registry[:a] + driven.replace('os_quiesce_note_faults(note);', '(void)note;') + registry[b:])
     assert not run(bad, 6, earliest, success=False), 'a pending class hid a later fault'
-    mutants += 1
-    cpu = sources['apps/os/cpu-return.c']
-    # The returning supervisor's flush; the resident stop (os_stop_supervise, later in the file) has its own.
-    flush = 'os_quiesce_note_faults(board_fail_note);'
-    a, b = function_span(cpu, 'os_cpu_return_supervise')
-    assert cpu[a:b].count(flush) == 1 and a <= cpu.index(flush) < b
-    assert 'supervisor must report pending fault records before timeout' in source_problems(
-        {**sources, 'apps/os/cpu-return.c': cpu.replace(flush, '', 1)}, required)
-    mutants += 1
-    expire = 'os_quiesce_expire();'
-    assert cpu.count(expire) == 1
-    assert 'supervisor must report pending fault records before timeout' in source_problems(
-        {**sources, 'apps/os/cpu-return.c': cpu.replace(expire, '')}, required)
     mutants += 1
     unsafe_complete = '{atomic_store_explicit(&q->result,OS_QUIESCE_DONE,memory_order_release);}'
     a, b = function_span(registry, 'os_quiesce_complete')

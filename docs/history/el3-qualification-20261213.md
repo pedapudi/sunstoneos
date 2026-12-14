@@ -1,5 +1,7 @@
 # Qualifying the EL3 security setup on port 3-3
 
+This runbook was moved from docs/board-runbooks/ to the history on 2026-12-13, when the standalone board images, the returning kernel diagnostics they drove and the supervised capture tools were deleted; the runner refuses those images. It is kept as the record of the procedure. Links to deleted files are plain text.
+
 Status: prepared offline; nothing here has run. It runs in a fresh port 3-3
 lifetime.
 
@@ -57,7 +59,7 @@ What a departure would mean:
 
 ## Names
 
-Set the variables of [the README](README.md#names-used-in-every-runbook)
+Set the variables of [the README](board-runbooks-ranks-6-to-9-20261213.md#names-used-in-every-runbook)
 with `PORT=3-3`, then:
 
 ```sh
@@ -86,7 +88,7 @@ which loads the runner and host modules from `$N/source-22501205/`.
    `$S/bb18-read`. Record all six words.
 5. The 91-word capture `$S/state-1`; compare it with `$S/state-0`.
 6. Runs 3 to 8 follow steps 2.1 to 2.5 of the
-   [refreeze qualification](refreeze-qualification.md#commands), with
+   [refreeze qualification](refreeze-qualification-20261213.md#commands), with
    `$N/bundles-22501205/` in place of `$N/bundles-6cd9d008/` and the record
    names `r3` to `r8`. The continuity list starts with every record of
    steps 1 to 5 in order: `$S/s7-ddr`, `$S/state-0`, `$S/q1-kc-cache-off`,
@@ -94,7 +96,7 @@ which loads the runner and host modules from `$N/source-22501205/`.
    `$S/r3-cache-off` and `$S/r3-survey`.
 
 The outcomes of each launch are those of the
-[refreeze qualification](refreeze-qualification.md#outcomes-of-one-launch)
+[refreeze qualification](refreeze-qualification-20261213.md#outcomes-of-one-launch)
 and of each prepared runbook. Stop at the first run that does not
 complete, and do not retry in this lifetime.
 

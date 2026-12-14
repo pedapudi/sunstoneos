@@ -67,7 +67,6 @@ int os_board_providers_init(const struct a733_native_usb_config *config,void (*f
     struct a733_rail_holder *rail_holders,unsigned rail_holder_count,
     struct a733_clock_holder *clock_holders,unsigned clock_holder_count)
 {
-    SS_STACK_ARRAY(os_applications.task_privileged,os_applications,task_privileged);
     SS_STACK_ARRAY(os_applications.pins,os_applications,pins);
     SS_STACK_ARRAY(os_applications.start,os_applications,start);
     size_t count=0;
@@ -114,7 +113,7 @@ const unsigned sunstone_deadline_slot_count = OS_DEADLINE_OWNERS;
 __attribute__((used,retain)) const struct os_application os_applications[] = {
     OS_START_TABLE
 #ifdef SUNSTONE_APPLICATION_ENTRY
-    {SUNSTONE_APPLICATION_NAME,os_application_task_privileged,os_application_pins,os_application_start},
+    {SUNSTONE_APPLICATION_NAME,os_application_pins,os_application_start},
 #endif
 };
 const unsigned os_application_count=sizeof(os_applications)/sizeof(os_applications[0]);
@@ -231,7 +230,8 @@ const struct a733_irq_route a733_irq_routes[] = {
 #ifdef SUNSTONE_A733_OS_VIDEO_ENCODE
     {80,0,0xd8,os_video_encode_irq},
 #endif
-    /* The USB0 device controller (udc, GIC_SPI 156) in every image: its owner (apps/os/usb0-wait.h) enables it. */
+    /* The USB0 device controller (udc, GIC_SPI 156) in every image: its owner (apps/os/usb0-wait.h) enables it on
+     * every boot. */
     {188,0,0xd8,os_usb0_irq},
     /* GPADC0 (GIC_SPI 38): its owner enables the line only while an open waits for the first conversions (apps/os/adc.c). */
     {70,0,0xd8,os_adc_irq},
@@ -256,9 +256,4 @@ const struct a733_irq_route a733_irq_routes[] = {
 struct ss_account_irq ss_account_spi[sizeof(a733_irq_routes)/sizeof(a733_irq_routes[0])];
 #endif
 const unsigned a733_irq_route_count=sizeof(a733_irq_routes)/sizeof(a733_irq_routes[0]);
-#include "cpu-return-spi.h"
-/* The CPU return saves each routed interrupt's distributor state: one record for each route. */
-struct os_return_irq os_return_irq_saved[sizeof(a733_irq_routes)/sizeof(a733_irq_routes[0])]
-    __attribute__((section(".bss.a733_smp_monitor"),aligned(128)));
-const unsigned os_return_irq_capacity=sizeof(os_return_irq_saved)/sizeof(os_return_irq_saved[0]);
 

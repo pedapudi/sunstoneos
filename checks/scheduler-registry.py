@@ -23,13 +23,17 @@ def main():
     build = args.build_dir.resolve()
     build.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, TMPDIR=str(build))
-    binary = build / 'scheduler-registry'
-    subprocess.run([args.cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-O1', '-g',
-                    '-fsanitize=address,undefined', '-pthread', '-D_XOPEN_SOURCE=700',
-                    '-DSS_KERNEL_TEST_METADATA_REUSE', str(ROOT / 'kernel/scheduler/owner.c'),
-                    str(ROOT / 'kernel/scheduler/freertos_registry.c'),
-                    str(ROOT / 'checks/scheduler-registry.c'), '-o', str(binary)], check=True, env=env)
-    print(subprocess.run([str(binary)], check=True, text=True, capture_output=True, env=env).stdout, end='')
+    # The fixed table of the models, then the image's run-time storage, whose
+    # slot count grows in blocks.
+    for name, defines in (('scheduler-registry', []),
+                          ('scheduler-registry-image', ['-DSUNSTONE_IMAGE_TASK_COUNTS'])):
+        binary = build / name
+        subprocess.run([args.cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-O1', '-g',
+                        '-fsanitize=address,undefined', '-pthread', '-D_XOPEN_SOURCE=700',
+                        '-DSS_KERNEL_TEST_METADATA_REUSE', *defines, str(ROOT / 'kernel/scheduler/owner.c'),
+                        str(ROOT / 'kernel/scheduler/freertos_registry.c'),
+                        str(ROOT / 'checks/scheduler-registry.c'), '-o', str(binary)], check=True, env=env)
+        print(subprocess.run([str(binary)], check=True, text=True, capture_output=True, env=env).stdout, end='')
 
 
 if __name__ == '__main__':

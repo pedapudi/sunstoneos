@@ -30,7 +30,7 @@ def rodata_block(elf):
 
 HOOKS = ('board_application_task_privileged', 'board_application_pins', 'board_application_start',
          'a733_smp_diagnostic_start', 'a733_smp_contract_valid', 'vApplicationIRQHandler')
-ROUTE_BYTES, APPLICATION_BYTES = 16, 32
+ROUTE_BYTES, APPLICATION_BYTES = 16, 24
 
 
 class Elf:
@@ -112,7 +112,7 @@ def check(image, application=None):
     raw = read('os_applications')
     assert len(raw) % APPLICATION_BYTES == 0, 'start table geometry'
     for offset in range(0, len(raw), APPLICATION_BYTES):
-        name, *hooks = struct.unpack_from('<4Q', raw, offset)
+        name, *hooks = struct.unpack_from("<3Q", raw, offset)
         assert all(hook in functions for hook in hooks), 'unlinked start hook'
         starts.append({'name': elf.cstring(name)})
     names = [s['name'] for s in starts]
@@ -123,11 +123,12 @@ def check(image, application=None):
         pointer = struct.unpack_from('<Q', read('ss_application'))[0]
         application = elf.cstring(pointer) if pointer else 'none'
     names_defined = {symbol['name'] for symbol in defined}
-    # The session carries its lifetime (tools/session.py), so a returning image's watchdog marker carries none: version 3
-    # with a zero last word.
+    # An OS run has no length of its own, so the image's watchdog marker carries none: version 4, four words
+    # (apps/os/cpu-return.c).
     if application != 'none' and 'os_cpu_return_watchdog' in names_defined:
-        marker = struct.unpack_from('<5Q', read('os_cpu_return_watchdog'))
-        assert marker[1] == 3 and marker[4] == 0, 'the watchdog marker is not version 3 with no lifetime: %r' % (marker,)
+        raw = read('os_cpu_return_watchdog')
+        assert len(raw) == 32 and struct.unpack_from('<4Q', raw)[1] == 4, \
+            'the watchdog marker is not version 4 with no lifetime: %r' % (raw.hex(),)
     features = {'audio': 'os_audio_stream_open', 'radio': 'os_radio_start',
                 'npu': 'os_npu_start', 'gpu_queue': 'os_gpu_queue_start',
                 'cpu_clock': 'os_cpu_clock_step', 'perf_modes': 'os_perf_boot_mode'}
@@ -177,19 +178,6 @@ def memory_routines(objects, nm, image):
             'the image does not link ' + routine
     return {'strict_callers': sorted(strict), 'unaligned_callers': sorted(unaligned),
             'both': sorted(set(strict) & set(unaligned))}
-
-
-def breadcrumb_lifetime(elf):
-    """The public diagnostic header reads only the four-byte lifetime word, a constant in the read-only block
-    (apps/os/admission.c)."""
-    found = [s for s in elf.symbols if s['name'] == 'os_crumb_lifetime' and s['shndx'] != 0]
-    assert len(found) == 1, 'breadcrumb lifetime: ambiguous or absent os_crumb_lifetime'
-    word = found[0]
-    RODATA = rodata_block(elf)
-    assert word['bind'] == 1 and word['type'] == 1 and word['size'] == 4 and word['value'] % 4 == 0 and \
-        RODATA[0] <= word['value'] < word['value'] + 4 <= RODATA[1], \
-        'breadcrumb lifetime: the word must be four read-only bytes'
-    return 'os_crumb_lifetime'
 
 
 def application_symbols(elf, objects, libraries, runtime_libraries, nm):
@@ -262,8 +250,6 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm):
     # The unaligned memory routines are what an application's memcpy, memmove and memset call (runtime/memory_unaligned.c,
     # include/sunstone_relaxed_memory.h): the same contract as the C library's routines, and stateless.
     allowed |= {'ss_memcpy_unaligned', 'ss_memmove_unaligned', 'ss_memset_unaligned'}
-    if 'os_crumb_lifetime' in external:
-        allowed.add(breadcrumb_lifetime(elf))
     allowed |= {name for name in linked if re.match(r'^(?:[xv]|ux|ul|uc|pv|pc)[A-Z]', name)
                 or name == 'eTaskGetState'}
     # FreeRTOS configASSERT is a board-supplied kernel callback.

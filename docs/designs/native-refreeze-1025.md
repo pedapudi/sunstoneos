@@ -1,6 +1,6 @@
 # Design: running the returning diagnostics on the native image built from bringup
 
-Status: **host-tested**. The builders, host modules and instruction models are implemented and pass against the current native image; no board has run it. The board sequences are [the refreeze qualification runbook](../board-runbooks/refreeze-qualification.md) and [the EL3 qualification runbook](../board-runbooks/el3-qualification.md).
+Status: **host-tested**. The builders, host modules and instruction models are implemented and pass against the current native image; no board has run it. The board sequences are [the refreeze qualification runbook](../history/refreeze-qualification-20261213.md) and [the EL3 qualification runbook](../history/el3-qualification-20261213.md).
 
 The returning diagnostics patch a frozen native image and add an overlay. The image must carry the corrected EL1 entry: VPIDR_EL2, VMPIDR_EL2 and CNTHP_CTL_EL2, the three active-priority copies, the Secure priority mask, SCTLR_EL1.nTWE, and the per-core controller's wait for GICD_CTLR.RWP ([multicore correctness](multicore-correctness-1025.md)). The image `762237cd…`, frozen on 2026-10-18, lacks them, and the old frozen bundles that still bind it run from their own source copies.
 
@@ -53,5 +53,5 @@ Host-model results only, from the archive at `22501205`: all fifteen profiles bu
 
 ## Limitations and open work
 
-- Open: the board runs of [the refreeze qualification](../board-runbooks/refreeze-qualification.md) and [the EL3 qualification](../board-runbooks/el3-qualification.md) with this image.
+- Open: the board runs of [the refreeze qualification](../history/refreeze-qualification-20261213.md) and [the EL3 qualification](../history/el3-qualification-20261213.md) with this image.
 - `a733_smp_boot`'s call to `a733_el3_security_setup` is unrun on a board, because no returning image enters EL1 through it.

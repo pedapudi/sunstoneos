@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Admit the public breadcrumb's lifetime word without exposing sealed inputs."""
+"""An application may reference the public kit and its breadcrumb header, never a private OS symbol."""
 import argparse
 import copy
 import importlib.util
@@ -36,33 +36,19 @@ def main():
         return link.application_symbols(image, [object_path], [], [], '/usr/bin/llvm-nm-21')
     result = check(elf)
     assert result['gpu_program_bytes'] == 0
-    cases = ['empty-os-without-application', 'public-header-lifetime-reference']
-    owner = next(s for s in elf.symbols if s['name'] == 'os_sealed')
-    sealed = owner['value']
-    lifetime = next(s['value'] for s in elf.symbols if s['name'] == 'os_crumb_lifetime')
-    for name, field, value in (
-            ('session-word', 'value', sealed),
-            ('ready-word', 'value', lifetime - 4),
-            ('past-owner', 'value', sealed + owner['size']),
-            ('inherited-object-size', 'size', owner['size']),
-            ('function-alias', 'type', 2), ('absolute-alias', 'shndx', 0xfff1),
-            ('weak-definition', 'bind', 2)):
-        changed = copy.deepcopy(elf)
-        alias = next(s for s in changed.symbols if s['name'] == 'os_crumb_lifetime')
-        alias[field] = value
-        refused(lambda: check(changed), 'breadcrumb lifetime', kind=AssertionError)
-        cases.append(name)
-    duplicate = copy.deepcopy(elf)
-    duplicate.symbols.append(copy.deepcopy(next(s for s in elf.symbols if s['name'] == 'os_crumb_lifetime')))
-    refused(lambda: check(duplicate), 'breadcrumb lifetime', kind=AssertionError)
-    cases.append('duplicate-alias')
+    # The OS build compiles the progress breadcrumb out (include/sunstone_crumb.h), so the public header references no
+    # OS symbol.
+    cases = ['empty-os-without-application', 'public-header-breadcrumb-references-nothing']
+    # A private OS object for the refusals below: the stop record (apps/os/cpu-return.h), which no kit header declares.
+    PRIVATE = 'os_stop_record'
+    assert any(s['name'] == PRIVATE and s['shndx'] != 0 for s in elf.symbols), 'the image does not define ' + PRIVATE
     private = args.output / 'private.c'
-    private.write_text('extern unsigned os_sealed[];unsigned private_read(void){return os_sealed[0];}\n')
+    private.write_text('extern unsigned %s[];unsigned private_read(void){return %s[0];}\n' % (PRIVATE, PRIVATE))
     private_obj = args.output / 'private.o'
     subprocess.run([str(CLANG), '--target=aarch64-none-elf', '-O2', '-ffreestanding',
                     '-c', str(private), '-o', str(private_obj)], check=True, capture_output=True)
-    refused(lambda: check(elf, private_obj), 'private OS symbols: os_sealed', kind=AssertionError)
-    cases.append('sealed-input-reference-refused')
+    refused(lambda: check(elf, private_obj), 'private OS symbols: ' + PRIVATE, kind=AssertionError)
+    cases.append('private-object-reference-refused')
     # The public calls are the kit's ss_ and gpu_queue_ declarations plus one named measurement call. A sunstone_
     # declaration in a kit header stays private: a copy of the tool reads a kit whose sunstone_app.h declares one.
     tree = args.output / 'kit-tree'
@@ -85,15 +71,15 @@ def main():
     cases.append('sunstone-prefixed-kit-declaration-refused')
     kit_check('kit-tlbi', 'struct s;int sunstone_tlbi_sample(struct s *);int f(void){return sunstone_tlbi_sample(0);}\n')()
     cases.append('named-measurement-call-admitted')
-    weak = kit_check('weak-dispatch', 'extern unsigned os_sealed[] __attribute__((weak));\n'
-                     'unsigned f(void){return os_sealed ? os_sealed[0] : 0;}\n')
-    refused(weak, 'private OS symbols: os_sealed', kind=AssertionError)
+    weak = kit_check('weak-dispatch', 'extern unsigned %s[] __attribute__((weak));\n'
+                     'unsigned f(void){return %s ? %s[0] : 0;}\n' % (PRIVATE, PRIVATE, PRIVATE))
+    refused(weak, 'private OS symbols: ' + PRIVATE, kind=AssertionError)
     cases.append('resolved-private-weak-reference-refused')
     local = copy.deepcopy(elf)
-    next(s for s in local.symbols if s['name'] == 'os_sealed')['bind'] = 0
+    next(s for s in local.symbols if s['name'] == PRIVATE)['bind'] = 0
     weak(local)
     cases.append('local-definition-does-not-resolve-weak-reference')
-    local.symbols = [s for s in local.symbols if s['name'] != 'os_sealed']
+    local.symbols = [s for s in local.symbols if s['name'] != PRIVATE]
     weak(local)
     cases.append('absent-weak-reference-admitted')
     (args.output / 'result.json').write_text(json.dumps({'passed': True, 'cases': cases}, indent=2) + '\n')

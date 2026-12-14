@@ -42,7 +42,7 @@ import usb_guard
 
 
 def save():
-    (args.evidence / "session.json").write_text(json.dumps(record, indent=2) + "\n")
+    (args.evidence / "run.json").write_text(json.dumps(record, indent=2) + "\n")
 
 
 def fel(*arguments, pass_fds=()):

@@ -219,9 +219,6 @@ static void usb_release(void *unused,unsigned device,uint64_t token)
 static int usb_write(void *unused,uint64_t sequence,const void *data,size_t bytes)
 {
     (void)unused;
-#ifdef SUNSTONE_USB_APP_ALIAS
-    void *native=a733_usb_memory_from_app(data,bytes);if(native)data=native;
-#endif
     return os_usb_serial_native_write(sequence,data,bytes);
 }
 static void usb_input(void *unused,const struct sunstone_hid_event *e);

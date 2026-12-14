@@ -9,7 +9,7 @@
  *   store of the supervision record per 256 MiB.
  *   Integrity, afterwards and untimed: write the 64-bit hash of each word's address over the whole extent, read it back,
  *   count the words that differ.
- * Faults at the edges of acquired memory and from a task in no application space are heap-test's modes 1 and 2. */
+ * Every task runs at EL1 in the kernel's table, so there is no fault probe at the edges of acquired memory. */
 #include "sunstone_app.h"
 #include "FreeRTOS.h"
 #include "task.h"

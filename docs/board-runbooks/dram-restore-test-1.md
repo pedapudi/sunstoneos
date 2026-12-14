@@ -437,7 +437,7 @@ there does not qualify warm restores. A board whose DRAM is already
 trained in the current FEL instance first resets through WDT0 to a new FEL
 instance, as the port 3-1 run of 2026-10-31 did, so that `init_DRAM` starts
 from reset controller and PHY state. With
-`F=~/.cache/sunstoneos/evidence/dram-final-readback-1031` and `S` the session's
+`F=~/.cache/sunstoneos/evidence/dram-final-readback-1031` and `S` the run's
 evidence directory:
 
 1. Restore DDR start (`rs-ddr`), first with the survey build, for port 3-1:
@@ -468,7 +468,7 @@ evidence directory:
 
 A restore failure or hang ends in one WDT0 reset, about 6 s, and one full
 training, about 5.1 s. A failure of that fallback, or of any later step,
-stops the board's session as every runner does today.
+stops the board's run as every runner does today.
 
 ## Qualifying the restore later
 

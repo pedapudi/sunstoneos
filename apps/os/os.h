@@ -73,7 +73,6 @@ void board_usb0_provider_fail(void *);
 /* Fixed start list entries; each runs at the board hook of the same name. */
 struct a733_pin_handoff;
 void os_thermal_task(void *);
-int os_thermal_task_privileged(void (*)(void *),void *);
 int os_thermal_pins(struct a733_pin_handoff *);
 int os_thermal_start(void);
 struct tskTaskControlBlock;
@@ -96,7 +95,6 @@ int os_cpu_clock_ready(void);
 /* The RAM-copy service (include/sunstone_dma.h, apps/os/dma.c). The audio service's pool is DMA0's one owner and carries
  * the copy channels: os_audio_dma_pool gives that pool once the stream is bound (NULL before), and os_dma_copy_data the
  * copy buffers that os_dma_memory allocated for it. */
-int os_dma_task_privileged(void (*)(void *),void *);
 int os_dma_pins(struct a733_pin_handoff *);
 int os_dma_start(void);
 void os_dma0_irq(void);
@@ -107,7 +105,6 @@ struct a733_dma_pool_session *os_audio_dma_pool(void);
 /* The header I2C class (include/sunstone_i2c.h, apps/os/i2c.c): every bus the board description routes to the header. A
  * bus is touched only between its open and its close. */
 void os_i2c_task(void *);
-int os_i2c_task_privileged(void (*)(void *),void *);
 int os_i2c_pins(struct a733_pin_handoff *);
 int os_i2c_start(void);
 void os_i2c_irq_twi0(void);
@@ -120,7 +117,6 @@ void os_i2c_irq_s_twi2(void);
  * flags: bit 0 normal mode (header pins), bit 1 loopback. */
 #include "sunstone_serial.h"
 void os_serial_task(void *);
-int os_serial_task_privileged(void (*)(void *),void *);
 int os_serial_pins(struct a733_pin_handoff *);
 int os_serial_start(void);
 void os_serial_irq_uart2(void);
@@ -134,13 +130,11 @@ void os_serial_irq_s_uart1(void);
 #include "sunstone_gpio.h"
 #include "sunstone_pwm.h"
 void os_hio_task(void *);
-int os_hio_task_privileged(void (*)(void *),void *);
 int os_hio_pins(struct a733_pin_handoff *);
 int os_hio_start(void);
 void os_hio_irq(void);
 /* The RTC class (include/sunstone_rtc.h, apps/os/rtc.c). */
 void os_rtc_task(void *);
-int os_rtc_task_privileged(void (*)(void *),void *);
 int os_rtc_pins(struct a733_pin_handoff *);
 int os_rtc_start(void);
 void os_rtc_irq(void);
@@ -149,12 +143,10 @@ void os_rtc_irq(void);
  * configuration. */
 #include "audio-stream.h"
 void os_audio_task(void *);
-int os_audio_task_privileged(void (*)(void *),void *);
 int os_audio_pins(struct a733_pin_handoff *);
 void os_audio_irq(void);
 /* The radio service's start entry (apps/os/radio.c): it registers the radio's stop step and touches nothing of the
  * module, whose owner and network client tasks main.c creates. */
-int os_radio_task_privileged(void (*)(void *),void *);
 int os_radio_pins(struct a733_pin_handoff *);
 int os_radio_start(void);
 /* Open the radio service: the result of os_service_open(OS_SERVICE_RADIO). The first network call
@@ -192,7 +184,6 @@ void os_gpu_client_memory(void);
 #define OS_GPU_QUEUE_OWNER UINT32_C(0x4f534731)
 #define OS_STOP_DETAIL_GPU_LOSS UINT64_C(0x4750554c)
 enum { OS_GPU_CALL_LOST=-1,OS_GPU_CALL_TIMEOUT=-2 };
-int os_gpu_queue_task_privileged(void (*)(void *),void *);
 int os_gpu_queue_pins(struct a733_pin_handoff *);
 int os_gpu_queue_start_entry(void);
 void os_gpu_queue_irq(void);

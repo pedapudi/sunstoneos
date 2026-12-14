@@ -13,10 +13,6 @@ struct os_large_device {
 const struct os_large_device *os_large_device(void);
 /* Release the device (the SD binding restores clock, pins and rail). */
 void os_large_device_close(void);
-struct aarch64_translation;
-/* The EL0 translation of address in the application's tables (a733_translate_fn); the current regime's when the image has no
- * application space. */
-int os_large_translate_el0(uintptr_t address, int write, struct aarch64_translation *out);
 /* The application's extent that holds address (apps/os/large.c): base, size and SS_ACCESS_* bits; 0 when the address is
  * not in memory the application took with ss_memory_acquire or that a device class holds for it. */
 int os_large_extent(uint64_t address, uint64_t *base, uint64_t *bytes, unsigned *access);

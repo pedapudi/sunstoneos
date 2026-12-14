@@ -271,7 +271,7 @@ elseif(SUNSTONE_APPLICATION STREQUAL "heap-test")
   if(NOT SUNSTONE_A733_DRAM_DECODE_PROBE)
     message(FATAL_ERROR "heap-test needs -DSUNSTONE_A733_DRAM_DECODE_PROBE=ON")
   endif()
-  set(SUNSTONE_HEAP_TEST_MODE "0" CACHE STRING "0: use the heap; 1: read it from a task in no space; 2: read the byte after it; 3: share it with a worker")
+  set(SUNSTONE_HEAP_TEST_MODE "0" CACHE STRING "0: use the heap; 3: share it with a worker")
   add_sunstone_application(heap-test
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/heap-test/main.c")
   set(SUNSTONE_HEAP_TEST_NOTIFY_WAIT "0" CACHE STRING "1: mode 3 waits for the worker's task notification, not its flag")

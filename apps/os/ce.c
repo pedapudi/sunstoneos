@@ -512,7 +512,6 @@ static void ce_owner(void *unused)
         if(ce.started&&!ce.retired&&a733_ce_waiting(&ce.engine)){++ce.wait_wakes;if(waited==SUNSTONE_DEADLINE_EXPIRED)++ce.wait_deadline_wakes;}
     }
 }
-int os_ce_task_privileged(void (*entry)(void *),void *context){return !context&&entry==ce_owner;}
 int os_ce_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
 int os_ce_start(void)
 {

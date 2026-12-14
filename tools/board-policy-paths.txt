@@ -37,13 +37,8 @@ platform/a733-smp-cached/boot.h
 
 # Readable physical addresses, DRAM ownership, watchdog and mandatory retirement.
 tools/memory_layout.py
-tools/dma-nonsecure-access.py
 tools/radio_result_channel.py
 apps/os/cpu-return-host.py
-apps/npu-finite/*.py
-apps/npu-interrupt/host.py
-apps/npu-convolution/observe.py
-apps/npu-convolution/prepare-supervised.py
 
 # Voltage and clock points, supply and domain owners, physical power sequences.
 tools/cpu-reviewed-points.json
@@ -57,7 +52,6 @@ drivers/power/a733_power_domains*.c
 drivers/power/a733_perf_mode.c
 drivers/gpu/a733_gpu_power.c
 drivers/gpu/a733_gpu_performance.c
-drivers/gpu/a733_gpu_clock_parent.c
 drivers/gpu/pvr_gpu_clock.c
 drivers/npu/a733_npu_startup.c
 drivers/dram/a733_dram.c
@@ -80,23 +74,18 @@ apps/os/perf.[ch]
 tools/radio_scan_prepare.py
 docs/designs/radio-vendor-power-sequence.md
 
-# EL3 and OS grant checks, the service table and the wire IDs of these grants.
+# EL3 contract admission, the boot record and the service table: what the OS admits and which services it starts.
 apps/os/admission.c
-apps/os/session.c
-apps/os/grants.c
 apps/os/cpu.c
 apps/os/os-services.h
 apps/os/image-tables.c
 include/sunstone_host.h
 include/a733_board_application.h
 apps/os/cpu-return-entry.c
-apps/os/sealed-lifetime.h
-apps/os/lifetime.c
 
 # Storage authority, card identification, backup-first writes and boot selection.
 tools/storage_bounds.py
 tools/sd_read_only_scan.py
-tools/storage-update.py
 tools/prepare-microsd-boot.py
 tools/prepare-card-ddr.py
 tools/boot-slots.py

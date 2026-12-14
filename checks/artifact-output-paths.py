@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Refuse stale grant, plan and launch-bundle destinations without redirection."""
+"""Refuse stale plan and launch-bundle destinations without redirection."""
 import argparse
 import importlib.util
 import json
@@ -25,7 +25,6 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True)
     cases = {}
-    storage = module('artifact_storage_update', 'tools/storage-update.py')
     slots = module('artifact_boot_slots', 'tools/boot-slots.py')
 
     def refuses(name, action):
@@ -44,21 +43,14 @@ def main():
         else:
             cases[name] = {'passed': False, 'failure': 'Existing artifact destination was accepted.'}
 
-    def grant(destination):
-        with storage.ProtectedDirectory(destination, create=True):
-            raise AssertionError('A second grant can be prepared below the stale grant.')
-
-    refuses('storage-grant', grant)
     refuses('slot-plan', slots.new_directory)
-    for name in ('smp', 'device-launch', 'smp-observe', 'smp-supervised'):
+    for name in ('smp', 'smp-observe', 'smp-supervised'):
         host = module('artifact_' + name.replace('-', '_'), 'tools/check-a733-' + name + '.py')
         def prepare(destination, host=host, name=name):
             arguments = [args.output / 'version-two.elf', None]
             if name == 'smp-supervised':
                 arguments.append(None)
             arguments += [destination, 'clang-21', harness.LLD]
-            if name == 'device-launch':
-                arguments.append(None)
             with patch.object(host, 'image_parts', return_value=([], 0x41000000, bytes([2]) * 32)), \
                     patch.object(host.subprocess, 'run', side_effect=AssertionError('Compiler reached after stale output.')):
                 host.prepare(*arguments)
@@ -67,7 +59,7 @@ def main():
     refuses('memory-test', lambda destination: memory.prepare(SimpleNamespace(output=destination)))
     (args.output / 'results.json').write_text(json.dumps(cases, indent=2) + '\n')
     assert all(row['passed'] for row in cases.values()), cases
-    print('PASS: seven artifact producers refuse stale outputs and preserve version one without redirection.')
+    print(f'PASS: {len(cases)} artifact producers refuse stale outputs and preserve version one without redirection.')
 
 
 if __name__ == '__main__':

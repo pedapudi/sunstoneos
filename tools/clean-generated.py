@@ -317,14 +317,29 @@ def remove(path):
         path.unlink()
 
 
+def stat_or_none(path):
+    """lstat, or None for a file a running build removed after the directory was listed."""
+    try:
+        return path.lstat()
+    except FileNotFoundError:
+        return None
+
+
 def size(path):
     if path.is_file() or path.is_symlink():
-        return path.lstat().st_size
-    return sum(p.lstat().st_size for p in path.rglob("*") if p.is_file() and not p.is_symlink())
+        st = stat_or_none(path)
+        return st.st_size if st else 0
+    return sum(st.st_size for p in path.rglob("*") if p.is_file() and not p.is_symlink() for st in [stat_or_none(p)] if st)
 
 
 def newest(path):
-    stamps = [path.lstat().st_mtime] + [p.lstat().st_mtime for p in path.rglob("*")]
+    # Builds run while this scans; a file that vanishes mid-scan was being changed, so the directory counts as new.
+    stamps = []
+    for p in [path, *path.rglob("*")]:
+        st = stat_or_none(p)
+        if st is None:
+            return float("inf")
+        stamps.append(st.st_mtime)
     return max(stamps)
 
 

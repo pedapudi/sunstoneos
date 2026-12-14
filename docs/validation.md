@@ -219,7 +219,11 @@ then runs the checks in parallel, longest first: the order follows the host seco
 usable cores, below; 8 and `-j 12` for `--full`). The
 gate starts no new check while `MemAvailable` is below `--min-available-gb`
 (default 32); a check that cannot start within `--memory-wait` seconds
-(default 3600) fails as not started. `--check-timeout` bounds each check
+(default 3600) fails as not started. A wall-time step (the timing lock's list, below) also waits, holding the lock, until
+the 1-minute load average is below `--max-load` (default: the core count). Above that, runnable threads outnumber the cores, and QEMU's
+vCPU threads and host-timed bounds stretch with the queue. Landing 244 (2026-12-13) failed latency-npu's warm bound at load averages
+of 44 and 60 on 24 cores, with a guest byte-identical to main's that passed at about 33-35. The core count is therefore a conservative
+choice, not a measured edge. A step that cannot start within the same `--memory-wait` fails as not started. `--check-timeout` bounds each check
 (default 3600 seconds). A check that runs QEMU or times a result runs alone,
 after the parallel group finishes: the kernel and soak checks, every external
 application check, the indexed checks named in `SERIAL_CHECKS` in

@@ -1,5 +1,7 @@
 # Rank 7 follow-up: all-eight-core pre-scheduler in a clean lifetime
 
+This runbook was moved from docs/board-runbooks/ to the history on 2026-12-13, when the standalone board images, the returning kernel diagnostics they drove and the supervised capture tools were deleted; the runner refuses those images. It is kept as the record of the procedure. Links to deleted files are plain text.
+
 Status: **offline preparation complete**; coordinator review and a fresh
 port-3-1 lifetime are required before launch.
 Package: `~/.cache/sunstoneos/evidence/cpu-diagnosis-20261024/`.
@@ -23,7 +25,7 @@ first-task run, in the same powered lifetime on 2026-10-18 (queue row 163,
 `all-core-pre-scheduler-20261018/entry-corrected/physical-008/`). In both
 lifetimes in which the first-task diagnostic failed, the first-task launch
 was the first launch to request a secondary power-up.
-[The diagnosis](rank-7-diagnosis.md#the-corrected-diagnostic-did-not-return-in-a-clean-lifetime)
+[The diagnosis](rank-7-diagnosis-20261213.md#the-corrected-diagnostic-did-not-return-in-a-clean-lifetime)
 gives the reasoning.
 
 ## Frozen inputs and reused evidence
@@ -116,7 +118,7 @@ Each runner refuses an existing evidence directory.
    ```
 
    Every word must match the clean values in
-   [rank-7-corrected.md](rank-7-corrected.md#commands), step 1. A different
+   [rank-7-corrected.md](rank-7-corrected-20261213.md#commands), step 1. A different
    word: stop and report it; do not launch.
 
 2. Turn the instruction cache off and survey:

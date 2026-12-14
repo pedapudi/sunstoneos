@@ -2,10 +2,6 @@
 #define SUNSTONE_A733_BOARD_APPLICATION_H
 #include <stdint.h>
 #include <stddef.h>
-/* The lifetimes of the board images. The OS image has one, run until stopped, whose word is the resident one
- * (apps/os/admission.c); the returning word remains for the stop path's code that still tests it. */
-enum a733_lifetime { A733_LIFETIME_SUPERVISED=1, A733_LIFETIME_RESIDENT=2, A733_LIFETIME_RETURN=3 };
-extern unsigned a733_smp_lifetime;
 uint64_t a733_smp_result_magic(void);
 /* The integrated OS image (apps/os) has one contract magic and one result magic (platform/a733-smp-cached/boot.h gives
  * the contract's layout; apps/os/admission.c the terms). The contract carries everything the OS is told at its start:

@@ -87,7 +87,7 @@ def main():
     workspace_started = False
 
     def save():
-        (args.evidence / "session.json").write_text(json.dumps(record, indent=2) + "\n")
+        (args.evidence / "run.json").write_text(json.dumps(record, indent=2) + "\n")
 
     def transaction(*arguments):
         nonlocal transport_failed

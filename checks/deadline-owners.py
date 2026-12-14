@@ -305,8 +305,8 @@ class Image:
         """(name, start function) of each entry of the image's start list (os_applications)."""
         table, rows = self.symbols['os_applications'], []
         raw = self.read(table['st_value'], table['st_size'])
-        for i in range(table['st_size'] // 32):
-            name, _privileged, _pins, start = struct.unpack_from('<4Q', raw, 32 * i)
+        for i in range(table['st_size'] // 24):
+            name, _pins, start = struct.unpack_from('<3Q', raw, 24 * i)
             text = self.read(name, 64)
             rows.append((text[:text.index(0)].decode(), start))
         return rows

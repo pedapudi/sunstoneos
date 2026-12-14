@@ -132,15 +132,14 @@ a bench boot's hang returns to FEL ([card boot](card-boot.md)).
   outside its own sources, the `ss_*` calls, FreeRTOS and the C and C++
   libraries.
 
-## Applications call the OS through plain functions that are safe at EL0
+## Applications call the OS through plain functions
 
-FreeRTOS tasks on SunstoneOS run at EL0 unless the image selects EL1, and EL0
-tasks call kernel functions directly; kernel data, stacks and heap are mapped
-read-write at EL0 ([memory protection](../memory-protection.md)). Each call
-is an atomic store or load in shared memory, with an EL1 owner task doing the
-device work. A system-call trap for each call would add an exception entry and
-exit and would isolate nothing while EL0 can write kernel data. Applications
-are trusted code, and the calls check no ownership.
+The application and the OS are one trust domain. The application's tasks are
+ordinary FreeRTOS tasks at EL1 in the kernel's one translation table, as the
+OS's tasks are ([memory protection](../memory-protection.md)); an application
+calls FreeRTOS and the OS directly, with no supervisor call. Each call is an
+atomic store or load in shared memory, with an owner task doing the device
+work. Applications are trusted code, and the calls check no ownership.
 
 | Call | Behaviour |
 | --- | --- |
@@ -226,7 +225,14 @@ of that field for its own operations.
   `sunstone_task_capacity.h` beside a static task control block or array to
   include its capacity in the image. `TASK_COUNT` covers application workers
   outside those contributions, including tasks awaiting retirement. The OS
-  counts the main task separately.
+  counts the main task separately. These counts size the scheduler's tables at
+  boot; they are not a limit. An application may also create tasks with
+  `xTaskCreate`, from its init hook or any task: the TCB comes from the heap,
+  the stack from the guarded stack allocator above an unmapped guard page, and
+  the scheduler's tables grow when they are full, so memory bounds the number of
+  tasks. `vTaskDelete` returns both. The caller's stack size and the guard page
+  protect such a task; the stack-depth proof (`tools/task-stack-depth.py`)
+  covers the OS's own tasks.
 - **`add_sunstone_image(target LIFETIME supervised|return APPLICATION name)`**:
   the image. It compiles `apps/os/image-tables.c` with the application's name
   and entry point, links the core, the services and the application, and adds
@@ -244,8 +250,7 @@ add_sunstone_image(sunstone-a733-os-hello LIFETIME return APPLICATION hello-comp
 the image links:
 
 - **Start list:** the OS service entries, then the application's entry with
-  `os_application_task_privileged`, `os_application_pins` and
-  `os_application_start`. The OS runs `<name>_init` and creates the main task
+  `os_application_pins` and `os_application_start`. The OS runs `<name>_init` and creates the main task
   before the scheduler starts.
 - **Supervision table:** board services, then the application, then the
   supervised OS service tasks (`OS_SUPERVISED_ROWS`). The application's live

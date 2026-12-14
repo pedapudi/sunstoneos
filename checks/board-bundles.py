@@ -292,10 +292,10 @@ def run_reader(work, name, words, values, restore=True, reuse_output=False):
     assert set(fel.ops) <= {'read', 'readl', 'write'}, fel.ops
     if reuse_output:
         assert (evidence / 'earlier.json').read_text() == 'preserve earlier evidence\n'
-        sessions = list(evidence.glob('*/session.json'))
-        assert len(sessions) == 1 and not (evidence / 'session.json').exists()
-        evidence = sessions[0].parent
-    return json.loads((evidence / 'session.json').read_text()), fel.commands, quarantined, error
+        runs = list(evidence.glob('*/run.json'))
+        assert len(runs) == 1 and not (evidence / 'run.json').exists()
+        evidence = runs[0].parent
+    return json.loads((evidence / 'run.json').read_text()), fel.commands, quarantined, error
 
 
 def check_reader(work):

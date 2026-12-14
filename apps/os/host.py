@@ -93,29 +93,30 @@ def result_geometry(image):
     return {'address': address, 'bytes': size}
 
 
-def decode_result(raw, epoch, generation):
-    """The payload of a published result record that ss_finish completed (status FINISHED)."""
+def decode_result(raw, epoch):
+    """The payload of a published result record that ss_finish completed (status FINISHED). A result belongs to the run
+    whose epoch it carries; its fifth word is reserved (include/sunstone_host.h) and not read."""
     raw = bytes(raw)
     require(len(raw) >= RESULT.size, 'Truncated application result.')
-    magic, version, capacity, actual, actual_generation, status, used = RESULT.unpack_from(raw)
-    require((magic, version, capacity, actual, actual_generation, status) ==
-            (RESULT_MAGIC, RESULT_VERSION, len(raw), epoch, generation, RESULT_FINISHED),
+    magic, version, capacity, actual, _, status, used = RESULT.unpack_from(raw)
+    require((magic, version, capacity, actual, status) ==
+            (RESULT_MAGIC, RESULT_VERSION, len(raw), epoch, RESULT_FINISHED),
             'Application result is incomplete or belongs to another boot.')
     require(used <= len(raw) - RESULT.size, 'Application result payload exceeds capacity.')
     return raw[RESULT.size:RESULT.size + used]
 
 
-def published_location(raw, epoch, generation, result_bytes=None):
+def published_location(raw, epoch, result_bytes=None):
     """(address, bytes) of the published record that the fixed record names (status PUBLISHED), or None when the fixed
     record holds a failure. The record lies below 4 GiB, where the runner's FEL reads reach; with result_bytes (the
     application's ss_result_bytes) its size must be that capacity plus the header."""
     raw = bytes(raw)
     require(len(raw) == RESULT_FIXED_BYTES, 'The fixed result record is %d bytes.' % RESULT_FIXED_BYTES)
-    magic, version, capacity, actual, actual_generation, status, used = RESULT.unpack_from(raw)
+    magic, version, capacity, actual, _, status, used = RESULT.unpack_from(raw)
     if (magic, status) == (RESULT_MAGIC, RESULT_FAILED):
         return None
-    require((magic, version, capacity, actual, actual_generation, status, used) ==
-            (RESULT_MAGIC, RESULT_VERSION, len(raw), epoch, generation, RESULT_PUBLISHED, 16),
+    require((magic, version, capacity, actual, status, used) ==
+            (RESULT_MAGIC, RESULT_VERSION, len(raw), epoch, RESULT_PUBLISHED, 16),
             'The fixed result record publishes no record of this boot.')
     address, size = struct.unpack_from('<2Q', raw, RESULT.size)
     require(RESULT.size <= size and 0x40000000 <= address and address + size <= 1 << 32 and
@@ -124,16 +125,15 @@ def published_location(raw, epoch, generation, result_bytes=None):
     return address, size
 
 
-def decode_failure(raw, epoch, generation):
+def decode_failure(raw, epoch):
     """The record of a failure return: the fixed record with status FAILED and an ss_failure payload.
 
-    The generation is zero when the failure preceded the boot record.
     Returns the decoded fields and the payload bytes."""
     raw = bytes(raw)
     require(len(raw) >= RESULT.size, 'Truncated failure result.')
-    magic, version, capacity, actual, actual_generation, status, used = RESULT.unpack_from(raw)
-    require((magic, version, capacity, actual, status) == (RESULT_MAGIC, RESULT_VERSION, len(raw), epoch, RESULT_FAILED) and
-            actual_generation in (generation, 0), 'Failure result is absent or belongs to another boot.')
+    magic, version, capacity, actual, _, status, used = RESULT.unpack_from(raw)
+    require((magic, version, capacity, actual, status) == (RESULT_MAGIC, RESULT_VERSION, len(raw), epoch, RESULT_FAILED),
+            'Failure result is absent or belongs to another boot.')
     require(used == FAILURE.size and used <= len(raw) - RESULT.size, 'Failure record has the wrong length.')
     payload = raw[RESULT.size:RESULT.size + used]
     magic, version = struct.unpack_from('<QI', payload)
@@ -145,11 +145,12 @@ def decode_failure(raw, epoch, generation):
         _, _, context, value, caller, core, site, counter = FAILURE.unpack(payload)
     require(context in FAILURE_CONTEXTS and core < 8, 'Failure record is malformed.')
     return {'context': FAILURE_CONTEXTS[context], 'site': site, 'value': value, 'caller': caller, 'core': core,
-            'counter': counter, 'generation_bound': actual_generation != 0}, payload
+            'counter': counter}, payload
 
 
-def read_result(exchange, image, epoch, generation):
-    """Read one complete OS result over the caller-owned framed transport.
+def read_result(exchange, image, epoch):
+    """Read one complete OS result over the caller-owned framed transport. Each frame must carry the run's epoch; its
+    generation word is not read.
 
     The OS serves the published record, whose size the first frame gives. Return None when the first frame reports an
     unfinished application. Each exchange runs once; transport errors propagate to the owner without retry.
@@ -160,12 +161,12 @@ def read_result(exchange, image, epoch, generation):
         count = 1024 if total is None else min(1024, total - offset)
         frame = bytes(exchange(REQUEST.pack(RESULT_OP, 0, count, offset, 0)))
         require(len(frame) >= FRAME.size, 'Truncated result frame.')
-        magic, version, state, size, capacity, actual_offset, storage, op, actual_epoch, actual_generation, tag = FRAME.unpack_from(frame)
+        magic, version, state, size, capacity, actual_offset, storage, op, actual_epoch, _, tag = FRAME.unpack_from(frame)
         if total is None and state:
             require(RESULT.size <= capacity, 'Result frame names no complete record.')
             total, count = capacity, min(count, capacity)
-        require((magic, version, actual_offset, storage, op, actual_epoch, actual_generation, tag) ==
-                (FRAME_MAGIC, 1, offset, 0, RESULT_OP, epoch, generation, bytes(16)) and (total is None or capacity == total),
+        require((magic, version, actual_offset, storage, op, actual_epoch, tag) ==
+                (FRAME_MAGIC, 1, offset, 0, RESULT_OP, epoch, bytes(16)) and (total is None or capacity == total),
                 'Result frame identity or geometry differs.')
         require(state in (0, 1) and len(frame) == FRAME.size + size, 'Invalid result frame state or size.')
         if not state:
@@ -173,25 +174,22 @@ def read_result(exchange, image, epoch, generation):
             return None
         require(size == count, 'Incomplete result frame payload.')
         raw.extend(frame[FRAME.size:])
-    return decode_result(raw, epoch, generation)
+    return decode_result(raw, epoch)
 
 
-WATCHDOG_MARKER, WATCHDOG_VERSIONS, CRUMB_RTC = 0x31544457534f5243, (2, 3), 0x07090000
-# How long the runner gives a bench run before it reclaims the board with `reboot usb` (tools/board.py Live.wait), for an
-# image whose marker carries no time of its own (version 3): 60 s, which held the applications of the 2026-11-02 queue
-# except those that move hundreds of MiB. The runner's own choice; the image has no run bound.
-RUN_SECONDS = 60
+WATCHDOG_MARKER, CRUMB_RTC = 0x31544457534f5243, 0x07090000
+# The marker is version 4, the OS's, four words: an OS run has no length of its own, so the marker holds none. Earlier
+# versions belong to images that are gone (version 2, the finite NPU's, held a compiled lifetime; version 3, an earlier
+# OS image's) and are refused.
+WATCHDOG_VERSION, WATCHDOG_BYTES = 4, 32
 
 
 def watchdog_marker(image):
-    """{'mode', 'session_seconds'} of an image's watchdog, or None (apps/os/cpu-return.c). session_seconds is the
-    runner's wait (tools/board.py reads the key by that name).
+    """{'mode'} of an OS image's watchdog marker (apps/os/cpu-return.c), or None for an image without one.
 
-    The host arms that WDT0 mode before launch. The image restarts it while it
-    runs, disarms it on its only normal return and records breadcrumbs in RTC
-    words (include/sunstone_crumb.h). A version 2 marker holds the image's
-    compiled run time; a version 3 marker holds none, and the wait is then
-    RUN_SECONDS."""
+    The host arms that WDT0 mode before launch. The image restarts it while it is live and records breadcrumbs in RTC
+    words (include/sunstone_crumb.h). The marker holds no run length: the runner's own limit bounds the run
+    (docs/board-runner.md)."""
     raw = Path(image).read_bytes() if isinstance(image, (str, Path)) else bytes(image)
     elf = ELFFile(io.BytesIO(raw))
     table = elf.get_section_by_name('.symtab')
@@ -199,19 +197,18 @@ def watchdog_marker(image):
              s['st_shndx'] != 'SHN_UNDEF'] if table else []
     if not found:
         return None
-    require(len(found) == 1 and found[0]['st_size'] == 40 and type(found[0]['st_shndx']) is int,
+    size = found[0]['st_size']
+    require(len(found) == 1 and size == WATCHDOG_BYTES and type(found[0]['st_shndx']) is int,
             'Watchdog marker geometry differs.')
     section, address = elf.get_section(found[0]['st_shndx']), int(found[0]['st_value'])
     offset = address - section['sh_addr']
-    data = section.data()[offset:offset + 40]
-    require(section['sh_type'] == 'SHT_PROGBITS' and len(data) == 40, 'Watchdog marker has no image bytes.')
-    magic, version, mode, rtc, seconds = struct.unpack('<5Q', data)
-    if version == 3:
-        require(not seconds, 'A version 3 watchdog marker carries no lifetime.')
-        seconds = RUN_SECONDS
-    require((magic, rtc) == (WATCHDOG_MARKER, CRUMB_RTC) and version in WATCHDOG_VERSIONS and mode & 0xff0f == 1 and
-            1 <= mode >> 4 <= 11 and 1 <= seconds < 1 << 32, 'Watchdog marker differs.')
-    return {'mode': mode, 'session_seconds': seconds}
+    data = section.data()[offset:offset + size]
+    require(section['sh_type'] == 'SHT_PROGBITS' and len(data) == size, 'Watchdog marker has no image bytes.')
+    magic, version, mode, rtc = struct.unpack_from('<4Q', data)
+    require(version == WATCHDOG_VERSION, 'A version %d watchdog marker belongs to an earlier image; rebuild the image.' % version)
+    require((magic, rtc) == (WATCHDOG_MARKER, CRUMB_RTC) and
+            mode & 0xff0f == 1 and 1 <= mode >> 4 <= 11, 'Watchdog marker differs.')
+    return {'mode': mode}
 
 
 def usb_pool_geometry(elf):

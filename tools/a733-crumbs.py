@@ -37,7 +37,8 @@ USB0_REASONS = {int(value): name.lower().replace('_', ' ') for name, value in re
 GUARD_RAIL_LINE = next((i for i, line in enumerate(
     (Path(__file__).resolve().parents[1] / 'apps/os/cpu-return-entry.c').read_text().splitlines(), 1)
     if 'return REFUSE((c->rail_uv[0]/' in line), None)
-# board_live_refusal() bits (apps/os/main.c) and bounded()'s margin bit.
+# board_live_refusal() bits (apps/os/main.c) and bounded()'s margin bit; the OS now sets only bit 28, and bits 29 to 31
+# stay for decoding the records of older images.
 LIVE_REFUSAL = ((28, 'board.fatal already set'), (29, 'service window (live_until) expired'),
                 (30, 'session deadline passed'), (31, 'within 10 ms of the deadline'))
 # Watchdog interval for mode bits 7:4 (drivers/watchdog/a733_watchdog.c).
@@ -109,6 +110,7 @@ MARKER_CLEAR = 0x16aa0000
 FEL_REQUEST, GATE_STAGE = 0x5aa5a55a, 0x0c02
 # The OS's resident stop in LAST (stage EL3_STOP, status OS_STOP_STATUS) and its record words (apps/os/cpu-return.h).
 OS_STOP_STATUS, OS_STOP_RECORD_MAGIC = 6, 0x53544f50   # 'STOP' in ELR
+# 4, the DEADLINE stop, is no longer requested; it stays for decoding the records of older images.
 OS_STOP_TARGETS = {2: 'reboot', 3: 'reboot usb', 4: 'deadline', 5: 'thermal'}
 OS_STOP_FLAGS = {'overrun': 0x8, 'faulted': 0x10, 'unparked': 0x20}
 GATE_FLAGS = {'cold': 0x8000, 'warm': 0x4000, 'unmarked': 0x2000, 'once': 0x1000,
@@ -233,39 +235,12 @@ def symbolize(elf, address):
         return best
 
 
-def finite_npu_failure_image(elf):
-    """Frozen finite NPU images used group 8 before CPU retention used it.
-
-    Require the finite return producers, rather than a general NPU service:
-    a mixed CPU/NPU OS image can legitimately emit CPU retention failures.
-    The caller supplies the validated launched ELF, not the current source tree.
-    """
-    if elf is None:
-        return False
-    try:
-        from elftools.elf.elffile import ELFFile
-        from elftools.common.exceptions import ELFError
-    except ImportError:
-        return False
-    try:
-        with open(elf, 'rb') as stream:
-            table = ELFFile(stream).get_section_by_name('.symtab')
-            names = {s.name for s in table.iter_symbols()
-                     if s['st_shndx'] != 'SHN_UNDEF'} if table else set()
-        return {'npu_finite_receipt', 'npu_finite_rom_return'} <= names
-    except (OSError, ELFError):
-        return False
-
-
 def board_failure(words, defines, elf):
     """Decode a level 0xb record: the first board_fail and its site."""
     fault, site, caller, value = words['fault'], words['esr'], words['elr'], words['far']
     groups = {v: k[len('FAIL_'):].lower() for k, v in defines.items()
               if k.startswith('FAIL_') and k not in ('FAIL_SVC', 'FAIL_LEVEL', 'FAIL_LEVEL_SECOND', 'FAIL_RETURN')}
     group = (site >> 12) & 15
-    legacy_npu = group == 8 and finite_npu_failure_image(elf)
-    if legacy_npu:
-        groups[group] = 'npu'
     slot = (fault >> 8) & 255
     record = {'core': (fault >> 20) & 15, 'level': FAIL_LEVEL, 'group': groups.get(group, f'unknown {group}'),
               'site': site & 0xfff, 'aux': site >> 16 & 0x7fff, 'caller': hex(caller), 'value': hex(value),
@@ -282,8 +257,6 @@ def board_failure(words, defines, elf):
         if record['owner'] == 'storage' and 0x921 <= record['code'] <= 0x92c:
             record['session'] = value
             record['storage_phase'] = storage_phases[record['code'] - 0x921]
-    if legacy_npu:
-        record['group_source'] = 'finite NPU ELF (legacy group 8)'
     record['site_kind'] = ('code' if record['group'] == 'quiesce' else
                            'detail' if record['group'] in ('cpu_return', 'application', 'usb0') else 'source line')
     if record['group'] == 'usb0':
@@ -319,7 +292,8 @@ def board_failure(words, defines, elf):
         record['thermal_reading'] = {'channel': value >> 24 & 7, 'celsius': (value & 0xffffff) / 1000,
                                      'stale': bool(value >> 30 & 1)}
     if record['group'] == 'thermal' and value >> 29 == 1:
-        # apps/os/thermal.c lost_liveness(): the thermal owner left liveness; which terms of live() failed.
+        # apps/os/thermal.c lost_liveness(): the thermal owner left liveness; which terms of live() failed. Bit 1, the
+        # application's finish time, is set only by older images, whose application had one.
         names = ('board_live', 'application_deadline', 'clock_provider_failed', 'thermal_failed', 'reading_deadline_passed',
                  'register_lock_retained')
         record['thermal_liveness_lost'] = [n for i, n in enumerate(names) if value >> i & 1]
@@ -477,7 +451,7 @@ def board_failure(words, defines, elf):
 
 
 # The stage-2 monitor's progress words (boot/a733/stage2/marks.h, docs/designs/card-boot-chain.md "Stage-2 progress
-# words"). They share the RTC words with the session breadcrumbs and are told apart by the tag.
+# words"). They share the RTC words with the OS's breadcrumbs and are told apart by the tag.
 STAGE2_TAG = 0x53320001
 STAGE2_STEPS = {1: 'entry: gate record consumed (detail 1), absent (0) or clear not read back (2)', 2: 'counter',
                 3: 'remote writers', 4: 'CPU owner and cache clean', 5: 'card open', 6: 'slot A header',
@@ -527,7 +501,7 @@ def decode_stage2(words):
 
 
 def decode(words, epoch, elf=None):
-    """Summarize the seven words; a tag of another session yields no stages.
+    """Summarize the seven words; a tag of another run (another epoch) yields no stages.
     elf, the image ELF, symbolizes a board failure's caller."""
     defines, stages = header()
     def stage(word):
@@ -535,13 +509,13 @@ def decode(words, epoch, elf=None):
         return {'stage': number, 'name': stages.get(number, 'UNKNOWN'), 'value': word & 0xffff}
     result = {'words': {k: hex(v) for k, v in words.items()}}
     tag = words['tag']
-    result['session'] = (tag >> 16 == defines['TAG_MAGIC'] and (tag & 0xffff) == (epoch & 0xffff))
+    result['this_run'] = (tag >> 16 == defines['TAG_MAGIC'] and (tag & 0xffff) == (epoch & 0xffff))
     if tag == STAGE2_TAG:
         result['stage2'] = decode_stage2(words)
         result['summary'] = result['stage2']['summary']
         return result
-    if not result['session']:
-        result['summary'] = ('no breadcrumb of this session: the image stopped before its EL3 entry '
+    if not result['this_run']:
+        result['summary'] = ('no breadcrumb of this run: the image stopped before its EL3 entry '
                              'or did not write RTC words')
         return result
     last, time, fault = words['last'], words['time'], words['fault']
@@ -639,7 +613,7 @@ def decode(words, epoch, elf=None):
     if 'result' in result:
         parts.append('result %s (%d bytes)' % (result['result']['first_word'], result['result']['payload_bytes']))
     if result.get('last', {}).get('admission_refusal'):
-        parts.append('EL3 admission refused the session: ' + result['last']['admission_refusal']['meaning'])
+        parts.append('EL3 admission refused the image: ' + result['last']['admission_refusal']['meaning'])
     if result.get('last', {}).get('clock_return'):
         r = result['last']['clock_return']
         parts.append('CPU clock return ' + r['step'] + ', owner %s, cluster %d, driver state %d' %

@@ -59,7 +59,7 @@ boards afterwards. Rank 9 passed on port 3-3 on 2026-10-24, first with
 `rank-9-usb-v3/` and then with `rank-9-usb-v4/` on the current platform.
 Rank 7 did not return on port 3-1 in two lifetimes, so eight-core execution
 is unqualified and rank 8 waits for an offline diagnosis. [The runbooks for ranks
-6 to 9](../board-runbooks/README.md) list each remaining command per board,
+6 to 9](../history/board-runbooks-ranks-6-to-9-20261213.md) list each remaining command per board,
 its admission records, success text, timeout and stop condition, and the
 frozen bundles under `~/.cache/sunstoneos/evidence/board-bundles-20261023/`.
 After the forced-stall return, the kernel runner that ranks 6 and 9 use

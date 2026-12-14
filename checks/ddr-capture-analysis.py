@@ -50,7 +50,7 @@ def make(root, board, lifetime, capture, complete=True, extra=False, truncated=F
     (ddr / "firmware.log").write_text(LOG)
     # Lifetime 1 of each board is a P-state-0-only training, lifetime 0 an
     # initialization-only run, so the design's kind diff has two kinds.
-    (ddr / "session.json").write_text(json.dumps({"manifest": {"variant": "pstate0" if lifetime else "init-only"}}))
+    (ddr / "run.json").write_text(json.dumps({"manifest": {"variant": "pstate0" if lifetime else "init-only"}}))
     out = root / f"b{board}-l{lifetime}-c{capture}"
     out.mkdir()
     layout = stages(extra)[:2] if truncated else stages(extra)
@@ -64,10 +64,10 @@ def make(root, board, lifetime, capture, complete=True, extra=False, truncated=F
         (out / "stage3-controller.bin").write_bytes(struct.pack("<4I", *(value(k, board, lifetime, capture) for k in kinds)))
     words = ["0x%08x" % w for w in [0x7f8, 9] + [0] * 126]
     words[7] = "0x%08x" % (0x30001001 if lifetime or board else 0x1001)
-    session = {"complete": complete, "port": f"3-{1 + 2 * board}", "temperature_note": "fixture",
+    run = {"complete": complete, "port": f"3-{1 + 2 * board}", "temperature_note": "fixture",
                "ddr_evidence": str(ddr), "parameter_block": words, "manifest": {"stages": layout},
                "stages": [{"output": f"stage{i}-{s['name']}.bin"} for i, s in enumerate(layout, 1)]}
-    (out / "session.json").write_text(json.dumps(session))
+    (out / "run.json").write_text(json.dumps(run))
     return out
 
 

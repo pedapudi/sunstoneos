@@ -73,12 +73,12 @@ def main():
         unanswered.append(name)
     assert not unanswered, ('checks with no registry answer; declare GATE_RUNS, GATE_BOARD or GATE_WAIVED in them', unanswered[:10])
     # refusal
-    probe = {'check': 'os-failure-return.py', 'needs': ['elf', '--out']}
-    assert gate.classify_affected([probe], index, inputs)['supplied'] == ['os-failure-return.py']
+    probe = {'check': 'resident-linked.py', 'needs': ['elf', '--out']}
+    assert gate.classify_affected([probe], index, inputs)['supplied'] == ['resident-linked.py']
     stripped = json.loads(json.dumps(inputs))
-    del stripped['checks']['os-failure-return.py']
+    del stripped['checks']['resident-linked.py']
     result = gate.classify_affected([probe], index, stripped)
-    assert result['unsupplied'] == [('os-failure-return.py', ['elf', '--out'])] and not result['supplied'], result
+    assert result['unsupplied'] == [('resident-linked.py', ['elf', '--out'])] and not result['supplied'], result
     usb = next(n for n, e in sorted(index.items()) if e.get('usb') and not e['pure_host'])
     result = gate.classify_affected([{'check': usb, 'needs': ['USB access']}], index, stripped)
     assert result['board'] == [usb] and not result['unsupplied'], result

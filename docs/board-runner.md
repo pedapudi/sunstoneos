@@ -133,7 +133,7 @@ Every hypothesis states a worked time budget: the stage durations summed and com
 
 A bound in a hypothesis takes the worst measured value of its term, not the last run's.
 
-The upload term is the one most often left out. On 2026-11-13 an 8.4 MB raw-extent input added 29.6 s to `launch` (run `1794597286400818219-efba4fcf`: 51.1 s in total against a predicted 23 s), and a 2.1 MB input added 7.6 s (run `1794597791506349833-a4fde388`). The image's own work runs inside the runner's wait (`session_seconds` of the plan's watchdog: 60 s for an image whose marker carries no time, `RUN_SECONDS` in `apps/os/host.py`), which starts when the image does; the upload comes before it. A preserving run adds its two DRAM transfers, as measured above.
+The upload term is the one most often left out. On 2026-11-13 an 8.4 MB raw-extent input added 29.6 s to `launch` (run `1794597286400818219-efba4fcf`: 51.1 s in total against a predicted 23 s), and a 2.1 MB input added 7.6 s (run `1794597791506349833-a4fde388`). The image's own work runs inside the runner's limit (`--run-seconds`, below), which starts at launch; the upload comes before it. A preserving run adds its two DRAM transfers, as measured above.
 
 ### Build, package, submit and wait
 
@@ -199,23 +199,22 @@ resets a hung one; no stop-on-finish profile is required. A resident test uses d
 refused because the expected reset destroys DRAM.
 
 Both lifetimes use the one bench launch ([Launch an OS image on the
-bench](#launch-an-os-image-on-the-bench)). The observation bound is the image's
-run time, 60 seconds for the hello-compute diagnostic.
+bench](#launch-an-os-image-on-the-bench)). The observation bound is the
+runner's limit (`--run-seconds`) plus the WDT0 interval and the 10 s margin.
 
-The run ends with the OS's DEADLINE stop (power-plan D2): at its finish
-time the OS runs its stop routine and EL3 writes LAST, sets the FEL request in
+The run ends as every OS bench run does: once the result is ready the runner
+sends `halt`, reads over USB0 and sends `reboot usb`. On that stop (power-plan
+D2) the OS runs its stop routine and EL3 writes LAST, sets the FEL request in
 GP2, disarms WDT0 and resets the system through `WDT_SRST_REG`. The card gate
 keeps LAST and stores its request record (D3); a board without the gate keeps
 the request itself. The runner recognizes that reset by the record or the
-request in GP2, since WDT0 then reads disarmed. The expected end retains
-outcome `watchdog-reset` and records `expected_reset: true`. Success requires
-the run's RTC tag, an EL3 stop on core 0 with stage `0x0111` and value
-`0x6004` (status 6, target DEADLINE, no overrun, faulted-owner or unparked-core
-flag), no fault or board-failure record, and no cleanup failure. Every other
-reset fails, including the WDT0 expiry with value `0x5000` that ended runs
-before D2. The runner disarms WDT0 on the
-new FEL instance and reads no DRAM result or application output. The status and
-submit commands accept this exact expected end as successful.
+request in GP2, since WDT0 then reads disarmed. Success requires the run's RTC
+tag, an EL3 stop on core 0 with stage `0x0111` and value `0x6003` (status 6,
+target REBOOT_USB, no overrun, faulted-owner or unparked-core flag), no fault
+record, and no cleanup failure. A run reclaimed at the runner's limit ends with
+the same stop; its reset is expected (`expected_reset: true`), but it has no
+result. A WDT0 expiry fails the run: an application failure is a board failure
+and ends there, with its record in the breadcrumbs.
 
 [Resident FEL entry](designs/resident-fel.md) accepts the same dynamic-OFF state
 as returning entry. Cold card boot retains stage 2's static-OFF contract.
@@ -262,8 +261,9 @@ from captured board words (`--state`), and the runner builds it again under the 
 | `0x52000` | `launch.bin`, at most `0xc00` bytes | `apps/os/bench-launch.c` with `platform/a733-smp-observe/launch.S` |
 
 The contract is `struct a733_smp_contract` (`platform/a733-smp-cached/boot.h`, 224 bytes) as the runner writes it:
-magic 0, version 3, size 224, a random odd 62-bit epoch, generation and lease (the epoch's low 16 bits tag the RTC
-breadcrumbs), `inverse_generation`, the image's build ID, and three words that the OS names through a union over
+magic 0, version 3, size 224, a random odd 62-bit epoch, generation and lease (the epoch names the run: its low 16 bits tag the RTC
+breadcrumbs, and a result record or USB0 result frame is this run's when it carries the epoch; the result's generation word
+is reserved and not read), `inverse_generation`, the image's build ID, and three words that the OS names through a union over
 `reserved[0..2]`: `boot_source` 2 (bench; 1 is a card boot), `volume_base` and `volume_bytes`. The timing and watchdog
 words and the FEL and redirect words are zero.
 
@@ -287,9 +287,8 @@ Any refusal writes its step (1 to 8) to the report word and parks the core; the 
 within four seconds. The image's EL3 admission checks the published contract again. `checks/board-runner.py` runs the
 launcher's own instructions (`bench_launcher_cases`) on the contract the runner writes and on each refused variant.
 
-The run is bounded by the runner's wait (`session_seconds` of the plan's watchdog, 60 s for an image whose marker
-carries no time), after which a still-serving OS is reclaimed with `reboot usb`, and by WDT0, which the OS restarts while
-it runs. An OS image whose application links a USB host class entry point (`USB_HOST_ENTRY_POINTS` in
+The run is bounded by the runner's limit (`--run-seconds`, below), after which a still-serving OS is reclaimed with
+`reboot usb`, and by WDT0, which the OS restarts while it runs. An OS image whose application links a USB host class entry point (`USB_HOST_ENTRY_POINTS` in
 `tools/board_images.py`) is a USB class launch and needs `--approved-by coordinator`.
 
 What the runner no longer checks, and why: it builds no session, so there is no host admission of one, no
@@ -416,7 +415,7 @@ The gate's image-copying checks write sparse copies (`harness.copy_image`, `cp -
 Three more rules keep a run's FEL work off the load of the gates (measured 2026-11-13; the host stages of run `1794607200843702122-d2ed7876` took
 launch 10.7 s, DRAM 3.0 s and a total of 27.2 s with four gates running, against about 6.7, 2.2 and 21 s):
 
-- **The journal syncs only where recovery needs it.** The runner saved and synced `session.json` before and after every FEL transaction
+- **The journal syncs only where recovery needs it.** The runner saved and synced its journal (then `session.json`, now `run.json`) before and after every FEL transaction
   (182 saves of two syncs each in a 91-transaction run, 364 syncs, and 42 more for the readback files); one `fsync` takes 1.3 ms on an idle host
   and 66 ms at the median, 980 ms at the 99th percentile beside three writers, even in the idle I/O class, because the ext4 journal is shared.
   `tools/board.py` now classifies each transaction (`fel_effects`) and syncs the write-ahead entry only before one that recovery must know:
@@ -426,7 +425,7 @@ launch 10.7 s, DRAM 3.0 s and a total of 27.2 s with four gates running, against
   whole record, carries them to disk. The readback files and the journal are synced once at the end of the run. A host crash in the middle of a
   run can therefore lose the unsynced reads and staging writes of the last stretch; it cannot lose the record of anything that changed the board.
   The queue's own recovery (`Queue.recover`) reads no journal, only `result.json` and the runner's process record; a person or
-  `tools/finish-fel-read.py` reads `session.json` to learn what the board may hold.
+  `tools/finish-fel-read.py` reads `run.json` to learn what the board may hold.
 - **A gate holds its next step during the FEL work.** The runner holds a shared lock on `~/.cache/sunstoneos/board-fel.lock` from the start of the run,
   releases it while the board runs the application, and takes it again for the restore. A gate (`gate_slots.wait_for_board`) asks for the
   lock without waiting before it starts each step and waits while a runner holds it; the steps already running continue. The kernel frees the
@@ -599,12 +598,40 @@ contract, the launcher and the zeroed result and report pages have field or
 sentinel checks at most. The runner's verification therefore covers every
 upload itself, before launch.
 
+## An OS bench run ends over USB0
+
+A bench run of an OS image (`tools/board.py` `Live.bench`): FEL launch; wait
+for the OS device (bcdDevice `0x0100`); poll the result (`SS_HOST_RESULT_OP`)
+until the OS reports it ready; send `halt` on the USB0 console and wait for the
+halt; read the result, outputs and records over USB0 (`SS_HOST_MEMORY_OP`,
+`tools/usb0_console.py`); send `reboot usb` and wait for FEL; read the
+breadcrumbs and restore the rails over FEL.
+
+The OS does not stop at its application's end, and nothing in the image bounds
+how long a run takes; the runner decides. `--run-seconds N` (frozen with the
+submission; default `RUN_SECONDS`, 180 s, whose reason is given beside it in
+`tools/board.py`) is the limit from launch. A run whose result is not ready when
+the limit passes is reclaimed with `reboot usb` as well (`reclaimed` phase
+`limit`): the board comes back as asked, so the reset is expected, but the run
+has no result. A run of a length its caller chooses, such as an interactive
+login (`tools/sunstone.py`), passes its own limit. A board that never serves
+USB0, or an OS that hangs, stops restarting the WDT0 arming the runner set at
+launch (mode `0x41`, four seconds). WDT0 bounds a hang, not the run: the OS
+renews it while it is healthy. The reset finds GP2 without the running value,
+which a bench boot never writes, so the board comes back in FEL; the runner
+waits the limit plus the WDT0 interval and 10 s for it. An application failure
+is a board failure (the record is in the breadcrumbs) and ends at the watchdog.
+The stop leaves the FEL request in GP2, which the runner clears; every
+OS launch requires GP2 and the ROM redirect words clear. A bench run ends with
+a system reset, so `--preserve-dram` is refused for it. Standalone probe images
+keep their FEL read-back.
+
 ## Interpret the result and recovery state
 
 | Outcome | Meaning |
 | --- | --- |
-| `returned` | Matching return breadcrumbs, a valid retirement report and a success result record. The output is recorded, and `decoded` holds the application decoder's result. This does not qualify the device's complete functionality. |
-| `failure-return` | The image returned normally with a result record that is not a success record: either it linked the [failure return](designs/failure-return.md) and returned after its first failure, or its result record carries a nonzero status, a foreign session or a malformed report. Retirement is valid (an NPU image may publish the never-started stop report, `finished` 2, which is accepted only here) and DRAM is restored; the breadcrumbs and the returned `ss_failure` record describe the failure. The result is failed (exit status 1) and `first_failure` holds the record. The port is not quarantined and not paused. |
+| `returned` | For an OS bench run: the result was read over USB0 after the halt and the board stopped with `reboot usb` (EL3 stop crumb on core 0, reset words of the stop); for a probe image: matching return breadcrumbs and a valid retirement report. In both, a success result record. The output is recorded, and `decoded` holds the application decoder's result. This does not qualify the device's complete functionality. |
+| `failure-return` | The run ended as `returned` but with a result record that is not a success record: a result with a nonzero status, a result of another run (another epoch) or a malformed report. The breadcrumbs and the result record describe the failure ([where failures end](designs/failure-return.md#where-failures-end)). The result is failed (exit status 1) and `first_failure` holds the record. The port is not quarantined and not paused. |
 | `watchdog-reset` | A new permitted FEL instance returned with WDT0 still enabled. Breadcrumbs identify the last stage and any first fault. DRAM is lost. The runner disarms WDT0 on the fresh instance and releases it: the result records `dram_released_by_reset`, the instance is not quarantined, and the port is not paused. |
 | `no-return` | No accessible new FEL instance appeared within the watchdog window and margin. Recovery is unresolved. |
 | `refused-before-launch` | Image, session, helper or prerequisite validation stopped the submitted image before launch. Earlier setup helpers may have run. |
@@ -728,7 +755,7 @@ Native probes follow [the probe contract](board-probe-contract.md) and use
 `board.py check` for host-only admission. A raw watchdog-reset diagnostic
 requires `IMAGE.board.json`, schema `sunstone-board-probe-v1`, bound
 to the image SHA-256. It names entry `0x41000000`, report `0x42000000`, watchdog
-mode and session duration, `purpose: watchdog-reset-diagnostic`, storage-write
+mode and run length in seconds (`watchdog: {mode, seconds}`), `purpose: watchdog-reset-diagnostic`, storage-write
 intent and any operating points.
 Declarations describe a reviewed probe; they do not establish electrical facts.
 
@@ -814,8 +841,8 @@ marker reads clear.
 `--boot-once-slot MANIFEST.json` replaces the launch with one boot of the
 card's slot. It requires `--approved-by coordinator` and `--lifetime resident`
 and is frozen into the queue entry; the queued copy of the manifest is
-hashed with the other inputs. The image argument is the slot's runtime ELF,
-the one with the linked stop-on-finish profile. Submission and the run flatten
+hashed with the other inputs. The image argument is the slot's runtime ELF.
+Submission and the run flatten
 it as `apps/os/card.py` does and refuse it unless the SHA-256 of the result
 equals the hash of the runtime extent (kind 1) in the manifest, which is the
 plan of `tools/boot-slots.py`. The result then names what the card boots.
@@ -829,9 +856,9 @@ After the normal first contact, which sets the marker and clears GP2, the runner
    and executes nothing and brings up no DRAM;
 3. waits with no FEL session. The card gate takes its cold path once, boot0
    trains DRAM and loads the package, the stage-2 monitor loads the slot and
-   enters the image, which runs its test. At its finish time the OS stops
-   (DEADLINE) and EL3 resets the system with the FEL request, which the gate's
-   requested path turns into FEL;
+   enters the image. The OS serves until the wait's deadline, when the runner
+   reclaims it with `reboot usb` (below), and EL3 resets the system with the
+   FEL request, which the gate's requested path turns into FEL;
 4. reads, in the one transaction that also disarms WDT0, the reset words and the
    breadcrumb words, then clears GP2.
 
@@ -843,12 +870,12 @@ in seconds from the arming of WDT0:
 | `start_s` | 3 | the software reset request's bound |
 | `gate_watchdog_s` | 16 | the gate's cold-path WDT0 (`0xb1`), which covers boot0, DRAM training (about 5.1 s) and the package load |
 | `slot_load_s` | 30 | the stage-2 loader's bound for the whole slot load |
-| `resident_session_s` | the image's run time, 60 for the hello-compute diagnostic | the watchdog marker the image declares, as for `--lifetime resident` |
-| `stop_s` | 23 | the OS's stop after the finish time: six quiesce classes and the park of cores 1-7 at the shared 3 s bound (`OS_FAILURE_RETURN_US`, chosen) and the console reply's 2 s drain; an image whose owners declare longer bounds can end unresolved |
+| `run_s` | the runner's limit, `--run-seconds` (180 by default) | an OS run has no length of its own |
+| `stop_s` | 23 | the OS's stop: six quiesce classes and the park of cores 1-7 at the shared 3 s bound (`OS_FAILURE_RETURN_US`, chosen) and the console reply's 2 s drain; an image whose owners declare longer bounds can end unresolved |
 | `reset_fallback_s` | 16 | EL3's WDT0 `0xb1` arming if its software reset does not come |
 | `margin_s` | 10 | FEL re-enumeration, as in every other wait |
 
-The total is 158 s for a 60 s run. A board that has not reappeared by then
+The total is 278 s with the default limit. A board that has not reappeared by then
 is a no-return: the instance is quarantined, the port pauses, and the runner
 never retries or resets again.
 
@@ -857,8 +884,8 @@ the deadline terms, the seconds to return, WDT0 mode before and after the
 return, the reset words with the gate record decoded, the breadcrumb words and
 their decoding, the LAST word and the stop value. The pass is the gate's warm
 request record `0x0c024800` (WARM, REQUESTED, the disarmed mode 0), the marker
-`0x16aa16aa`, LAST `0x01116004` (stage `0x0111`, the DEADLINE stop; `0x01116003`
-after a `reboot usb` over USB0) and no fault; the outcome is then `watchdog-reset` with
+`0x16aa16aa`, LAST `0x01116003` (stage `0x0111`, the REBOOT_USB stop after a
+`reboot usb` over USB0) and no fault; the outcome is then `watchdog-reset` with
 `expected_reset: true`. Any other words give the same outcome with a
 `first_failure` that lists the expected and observed words.
 
@@ -887,16 +914,16 @@ in `tools/board.py`); a boot-once wait whose deadline finds the OS still
 serving does the same once. The wait for FEL is the stop's bound plus the
 gate's `0xb1` interval and the 10 s margin, because a stop that hangs ends in
 WDT0's reset and the gate's warm path. The result lists each reclaim under
-`reclaimed` (phase `contact` or `deadline`). The slot's OS has no end of its
-own, so a boot-once run passes after a deadline reclaim with the `reboot usb`
-stop.
+`reclaimed` (phase `contact` or `deadline`; a bench run's are `stop` and
+`limit`). The slot's OS has no end of its own, so a boot-once run passes after
+a deadline reclaim with the `reboot usb` stop.
 
 `--boot-once-measure os` adds to a boot-once run the measurement of the OS
 row's WDT0 arming after boot0 ([card-boot-chain.md](designs/card-boot-chain.md),
 "Measuring the OS row"). It requires `--approved-by coordinator` and is
 admitted only while `measurable()` in `tools/boot_chain.py` returns nothing.
 The card must hold the diagnostic stage 2, which parks after its `0x41`
-arming. The deadline then has no session term (64 s), and the pass is the
+arming. The deadline then has no run term (64 s), and the pass is the
 warm record `0x0c024041`, the marker `0x16aa16aa`, the stage-2 tag
 `0x53320001`, LAST `0x0c030f00` and no fault. The result decodes the
 stage-2 progress words under `boot_once.decoded.stage2`.
@@ -1036,9 +1063,9 @@ $board run "$checks/qualification/watchdog-probe.bin" --port 3-1 --kind probe
 ```
 
 Run these in order, inspecting each result before proceeding. The first expected
-outcome is `returned`, with the exact hello-compute payload and seven retired
-secondaries. The GPU control also predicts `returned`, with a decoded GPU
-retirement report. A native GPU failure instead produces its retained first
+outcome is `returned`, with the exact hello-compute payload read over USB0
+after the halt. The GPU control also predicts `returned`, with a decoded GPU
+receipt. A native GPU failure instead produces its retained first
 failure; it is physical evidence requiring investigation.
 
 The final probe records `EL3_ENTRY` and parks without touching storage or

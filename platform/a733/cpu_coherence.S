@@ -5,9 +5,6 @@
 #include "a733_cpu_coherence.h"
 .global a733_cpu_coherence_tcr
 .set a733_cpu_coherence_tcr, A733_CPU_COHERENCE_TCR
-#if defined(SUNSTONE_USB_HOST_GENERIC) && SUNSTONE_USB_HOST_GENERIC
-#include "a733_usb_memory.h"
-#endif
 
 .if (A733_CPU_COHERENCE_TCR_CACHED_WALK >> 48) | (A733_CPU_COHERENCE_TCR_UNCACHED_WALK >> 48)
 .error "A733_CPU_COHERENCE_TCR needs a fourth move"
@@ -296,16 +293,6 @@ a733_cpu_coherence_flush:
     cmp x8, x0
     b.eq .Lrefuse_el1
     flush_page x8
-#if defined(SUNSTONE_USB_HOST_GENERIC) && SUNSTONE_USB_HOST_GENERIC
-    /* These fixed EL1-only L3 pages are part of the same immutable profile.
-     * Flush in Nonsecure space before the walker can consume their words. */
-    adrp x3, a733_cached_usb_el1_l3
-    add x3, x3, :lo12:a733_cached_usb_el1_l3
-    .rept A733_USB_MEMORY_ALIAS_TABLES
-    flush_page x3
-    add x3, x3, #4096
-    .endr
-#endif
  #if defined(SUNSTONE_A733_OS)
     adrp x3, a733_cached_table_alias_l3
     add x3, x3, :lo12:a733_cached_table_alias_l3
@@ -322,14 +309,6 @@ a733_cpu_coherence_flush:
     mov x5, xzr
     sum_page x0
     sum_page x8
-#if defined(SUNSTONE_USB_HOST_GENERIC) && SUNSTONE_USB_HOST_GENERIC
-    adrp x8, a733_cached_usb_el1_l3
-    add x8, x8, :lo12:a733_cached_usb_el1_l3
-    .rept A733_USB_MEMORY_ALIAS_TABLES
-    sum_page x8
-    add x8, x8, #4096
-    .endr
-#endif
  #if defined(SUNSTONE_A733_OS)
     adrp x8, a733_cached_table_alias_l3
     add x8, x8, :lo12:a733_cached_table_alias_l3

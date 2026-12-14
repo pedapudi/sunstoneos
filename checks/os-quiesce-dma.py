@@ -54,7 +54,7 @@ static _Noreturn void platform_exit(unsigned detail) { (void)detail; exit(90); }
  * owner's fault (apps/os/quiesce.c os_quiesce_fault). */
 static int stopping;
 int os_stop_requested(void) { return stopping; }
-int os_cpu_return_failing(void) { return stopping; }
+int os_stop_resident(void) { return stopping; }
 '''
 TEST = r'''
 static void reset(void)

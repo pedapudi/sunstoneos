@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The session catalogue tool's ctypes mirror of struct nbg_assembly_layout matches the C structure.
 
-tools/npu-session-catalogue.py passes a Layout structure to the native assembler. If its size or a field offset differs
+tools/npu-catalogue.py passes a Layout structure to the native assembler. If its size or a field offset differs
 from the compiled structure, the assembler writes past the Python object. This check builds the real assembler
 and the ABI helper (drivers/npu/nbg_layout_abi.c) from the real header and compares size and every offset; --tool names
 another copy of the tool, to show that an older mirror fails.
@@ -10,11 +10,11 @@ import argparse, ctypes as c, importlib.util, subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ['tools/npu-session-catalogue.py', 'include/nbg_assembly.h', 'drivers/npu/nbg_layout_abi.c',
+CHECK_INPUTS = ['tools/npu-catalogue.py', 'include/nbg_assembly.h', 'drivers/npu/nbg_layout_abi.c',
                 'drivers/npu/nbg_assembly.c', 'checks/npu-catalogue-layout.py']
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output', type=Path, required=True)
-parser.add_argument('--tool', type=Path, default=ROOT / 'tools/npu-session-catalogue.py')
+parser.add_argument('--tool', type=Path, default=ROOT / 'tools/npu-catalogue.py')
 args = parser.parse_args()
 args.output.mkdir(parents=True, exist_ok=False)
 lib = args.output / 'native.so'

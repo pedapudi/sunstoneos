@@ -12,7 +12,6 @@
 static struct os_quiesce report_quiesce={.owner=OS_QUIESCE_NPU,.order=OS_QUIESCE_QUEUES};
 int os_stop_requested(void){return 0;}
 uint64_t os_stop_deadline_us(void){return 0;}  /* no stop: the NPU's end is the session's */
-int os_cpu_return_failing(void){return 0;}
 int os_npu_quiesce_fault(uint32_t site,uint32_t value,const void *caller)
 {return os_quiesce_fault(&report_quiesce,site,value,caller);}
 struct board_application board;
@@ -61,8 +60,6 @@ unsigned os_npu_stopped(void){return native_closed;}
 int board_live(void *context){assert(!context);return 1;}
 /* A supervised session: the lifetime the NPU service reads (apps/os/lifetime.c, apps/os/sealed.c); it reports no
  * resident progress. */
-unsigned board_session_lifetime(void){return A733_LIFETIME_SUPERVISED;}
-unsigned os_lifetime(void){return A733_LIFETIME_SUPERVISED;}
 void board_service_progress(unsigned service){(void)service;}
 void os_application_wake_main(void){}   /* the application's end wait (apps/os/application.c); no application runs here */
 void board_fail_note(uint32_t site,uint32_t value,const void *caller)
