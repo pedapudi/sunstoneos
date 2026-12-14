@@ -60,7 +60,7 @@ static struct {
     struct pvr_compute_queue *component;
     /* Set once in start; read by the application after the scheduler starts. */
     unsigned started;
-    /* Written only by a refused pre-scheduler constructor, never by runtime. The returning lifetime reads them. */
+    /* Written only by a refused pre-scheduler constructor, never by runtime. The stop's GPU report reads them. */
     unsigned constructor_refusal, constructor_worker_suspended;
     /* Application task lifecycle; job admission belongs to the queue. */
     atomic_uint opened, parked, failed, retired, manual_closed;
@@ -169,7 +169,6 @@ static int gpu_start_body(unsigned core)
 {
     if (core >= configNUMBER_OF_CORES || gpu.started || !os_gpu_client_task ||
         xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) return 0;
-    if(os_returning()&&gpu.constructor_refusal)return 0;
     /* Each refusal below leaves OPEN refused and the boot on the CPU; pages
      * acquired before it stay retained. */
     struct a733_pmic_lifetime lifetime;
@@ -518,7 +517,7 @@ static int gpu_retire_body(void)
     atomic_store(&gpu.waiting,0);
     return 1;
 }
-/* The returning lifetime's GPU retirement (apps/os/cpu-return.c). */
+/* The GPU's retirement in a stop (apps/os/cpu-return.c). */
 __attribute__((used,retain)) const uint32_t os_gpu_untouched_return_version=2;
 __attribute__((used,retain)) const uint32_t os_gpu_failure_return_version=4;
 __attribute__((used,retain)) uint64_t os_gpu_return_report[12];
