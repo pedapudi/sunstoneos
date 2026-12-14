@@ -7,9 +7,10 @@ AArch64 compilation passes; no host check remains. Physical signaling and panel 
 remain unqualified. No panel has been selected.
 
 The controller API requires a prepared host and physical layer (PHY).
-The native scanout application binds a display session to the PHY, video
-timing, display engine and selected panel commands. The session needs a fitted
-panel and independently qualified electrical and clock authority.
+The standalone scanout application (`apps/dsi-scanout`), which bound the PHY,
+video timing, display engine and selected panel commands, was deleted; the OS
+display service that replaces it comes in a separate stream. A display needs a
+fitted panel and independently qualified electrical and clock authority.
 [Controller API](../include/a733_dsi.h), [scanout](display-scanout.md).
 
 ## Register ownership follows the shared host and PHY reset
@@ -125,10 +126,9 @@ a high-speed output limit of 1 GHz and a low-speed output limit of 1.2 GHz.
 Those specified limits do not establish a qualified board or panel lane rate.
 Native compilation passes. Physical signaling remains unqualified.
 
-The scanout application composes display PLL and media-clock admission,
-timing-controller routing, immutable framebuffer ownership and panel command
-sequencing. Each session supplies panel timings and power requirements.
-Physical PLL operation, signaling, interrupt delivery and panel behavior
+The deleted scanout application composed display PLL and media-clock
+admission, timing-controller routing, immutable framebuffer ownership and panel
+command sequencing. Physical PLL operation, signaling, interrupt delivery and panel behavior
 remain unqualified.
 
 ## No host check compares packets and register images

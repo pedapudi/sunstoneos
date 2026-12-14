@@ -121,6 +121,10 @@ that EL1 reads through `os_boot()` (`apps/os/os-boot.h`). The watchdog policy
 follows the boot source: a hang of a serving card boot boots the card again, and
 a bench boot's hang returns to FEL ([card boot](card-boot.md)).
 
+The contract keeps its 224-byte layout until stage 2 is next refreshed: the
+words the boot record does not copy stay in place, unused
+([boot slots](../boot-slots.md#the-entry-path-writes-the-os-contract)).
+
 ## Host tools read the image
 
 - **Host tools** read the application's name, the symbols that tell what the

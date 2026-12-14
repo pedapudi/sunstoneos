@@ -47,8 +47,8 @@ static void complete(xfer_result_t result) {
 void os_usb_service_serial_identity(const struct ss_usb_serial_identity *v) {
  ++identities; if(v) published_identity=*v; else memset(&published_identity,0,sizeof(published_identity));
 }
-void os_usb_service_connected(unsigned d) { assert(d==SS_DEVICE_USB_SERIAL); connected++; }
-void os_usb_service_disconnected(unsigned d) { assert(d==SS_DEVICE_USB_SERIAL); disconnected++; }
+void os_usb_service_connected(unsigned d) { assert(d==OS_USB_SERIAL); connected++; }
+void os_usb_service_disconnected(unsigned d) { assert(d==OS_USB_SERIAL); disconnected++; }
 int os_usb_service_serial(const struct ss_usb_serial_buffer *b) { published=*b; return 1; }
 void os_usb_service_write_complete(uint64_t seq,int result,size_t actual) {
  assert((seq==7 && result==1 && actual==62)||(seq==8 && result==-1 && actual==0)); writes++;

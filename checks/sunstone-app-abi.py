@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Check the application interface without an external application checkout.
 
-The host header (include/sunstone_host.h) is compiled for the host and for AArch64 with -Wpadded, so that its layout
-assertions hold on both targets. hello-compute is compiled for both
-targets with -Wmissing-prototypes, then run on a host model of the OS calls (checks/sunstone-app-abi.c) with inputs at the
-boundaries of its checksum blocks and of its progress reports, and at 1 MiB. Each result record carries the Adler-32 of the
+The host header (include/sunstone_host.h) is compiled for the host and for AArch64 with -Wpadded, so
+that its layout assertions hold on both targets. hello-compute is compiled for both
+targets with -Wmissing-prototypes, then run on a host model of the OS calls (checks/sunstone-app-abi.c), which serves its
+input file /input/data from a host file, with inputs at the boundaries of its checksum blocks and of its progress reports,
+and at 1 MiB. Each result record carries the Adler-32 of the
 input and its length, and the progress reports match the block count.
 """
 import argparse
@@ -36,7 +37,7 @@ for target, compiler, flags in [('host', a.cc, []),
                                 ('aarch64', a.clang, ['--target=aarch64-none-elf', '-ffreestanding', '-mgeneral-regs-only'])]:
     out = a.build / target
     out.mkdir()
-    # The session header is for the OS, the loader and host tools; its layout assertions must hold on both targets too.
+    # The header is for the OS, the loader and host tools; its layout assertions must hold on both targets too.
     run(compiler, *warn, *flags, '-I', ROOT / 'include', '-fsyntax-only', '-x', 'c', '-include', 'sunstone_host.h', '/dev/null')
     run(compiler, *warn[:-2], '-Wmissing-prototypes', *flags, '-I', ROOT / 'include', '-O2', '-c', ROOT / 'apps/hello-compute/main.c',
         '-o', out / 'hello-compute.o')

@@ -239,9 +239,10 @@ dormant latch history. Its effect on each neighboring pin is explicit:
 | PM4 | Bluetooth wake input | Mux and pull remain intact; input samples do not become latch evidence |
 | PM5 | No external net drawn on sheet 9 | Any live GPIO-output level and its configuration are preserved |
 
-The native supervised board session validator and the OS image accept a
-nonzero PM record identity and owner with `known_mask=value=0`; the OS image
-inherits the same `SUNSTONE_BOARD_SUPERVISED` definition. Older images reject
+The OS image's PM record is a compile-time constant: the identity and owner of
+[a733_board.h](../include/a733_board.h) with `known_mask=value=0`
+(`apps/os/main.c`). The native supervised board session validator accepts the
+same zero-mask form with a nonzero identity and owner. Older images reject
 the zero-mask form; complete records remain compatible. The returning identity
 producer still requires the complete mask and historical provenance. The OS
 Bluetooth profile accepts the same zero-mask form; standalone Bluetooth still

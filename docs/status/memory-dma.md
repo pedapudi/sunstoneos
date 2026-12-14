@@ -26,11 +26,11 @@ Native mappings, privileged reservation pools, cache maintenance, DMA0 services 
 
 ## Open work
 
-1. Measure CPU memory latency with the NPU job stream and DMA masters loading memory and the CPU port priorities raised ([DRAM bandwidth open work](../designs/dram-bandwidth.md#open-work)); the probes that did this (`apps/dram-qos`, removed from the tree; see its history) need an NPU application that registers its graphs and a captured DMA session record. CPU-only runs show no effect. Separate the A55 core 0 latency tail from the OS tick.
+1. Measure CPU memory latency with the NPU job stream and DMA masters loading memory and the CPU port priorities raised ([DRAM bandwidth open work](../designs/dram-bandwidth.md#open-work)); the probes that did this (`apps/dram-qos`, removed from the tree; see its history) need an NPU application that registers its graphs and a DMA copy load; the OS RAM-copy service now runs on every boot (see [DMA](#dma)). CPU-only runs show no effect. Separate the A55 core 0 latency tail from the OS tick.
 2. Qualify full-capacity memory and device visibility, and physical range ownership with external-pool mapping.
 3. Cover restore temperature, lower DRAM points, card deployment and decoding of the boot0 memory configuration ([training restore open work](../designs/dram-training-restore.md#open-work)). Read the controller's row-hit and bank-conflict counters if documented.
 4. Establish physical static secondary-OFF ownership for the [native probe contract](../board-probe-contract.md).
-5. Qualify the OS RAM-copy DMA service once its session provides authority. See [DMA](#dma).
+5. Qualify the OS RAM-copy DMA service on a board; a card boot of `dma-events` is the first physical copy. See [DMA](#dma).
 
 ## DMA
 
@@ -46,7 +46,7 @@ The returning media fixtures exercise IOMMU translation and retirement for VE0 m
 
 The DMA0 RAM-copy service needs physical channel, controller and data-access authority and transfer tests. DMA1 is blocked by an unresolved CPUS request and DRAM encoding. Additional IOMMU masters, concurrent media traffic and DMA-engine load on the memory system need physical evidence. See [memory map](../memory-protection.md), [DMA](../dma.md), [IOMMU](../iommu.md) and [storage](storage.md) for the physical SD DMA reads.
 
-The OS owns DMA0 from startup (2026-12-13): its EL3 opens the controller, sets every channel Non-secure by a Secure write and read-back, and routes every channel to the CPU (`apps/os/dma-open.c`), so the RAM-copy service runs in every session without a session record or runner authority. The RAM-copy client, catalogue and `dma-events` application have host and emulator evidence; a card boot of `dma-events` is the first physical copy (hypothesis in `apps/os/dma-open.c`).
+The OS owns DMA0 from startup (2026-12-13): its EL3 opens the controller, sets every channel Non-secure by a Secure write and read-back, and routes every channel to the CPU (`apps/os/dma-open.c`), so the RAM-copy service runs on every boot without runner authority. The RAM-copy client, catalogue and `dma-events` application have host and emulator evidence; a card boot of `dma-events` is the first physical copy (hypothesis in `apps/os/dma-open.c`).
 
 ## Evidence
 
