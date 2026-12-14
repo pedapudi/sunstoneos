@@ -42,10 +42,11 @@ IMAGES = {
     'ret-venc': {'configure': [
         '-DSUNSTONE_APPLICATION=venc-check',
     ], 'target': 'sunstone-a733-os-venc-check', 'elf': 'sunstone-a733-os-venc-check.elf'},
+    # The OS image with the hello-compute application. Every OS image links the USB host's class services and takes
+    # their memory from the ledger, 127 device records here as by default (cmake/usb-host-devices.cmake).
     'os-usb-ledger': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_APPLICATION=hello-compute',
-        '-DSUNSTONE_A733_OS_USB_CLASSES=ON', '-DSUNSTONE_BOARD_USB2_IRQ=ON',
         '-DSUNSTONE_USB_HOST_DEVICES=127',
     ], 'target': 'sunstone-a733-os-hello', 'elf': 'sunstone-a733-os-hello.elf'},
     'card-fel-recovery': {'configure': [

@@ -46,7 +46,7 @@ spec = importlib.util.spec_from_file_location('cpu_table_walks', ROOT / 'checks/
 walks = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(walks)
 LAYOUT = walks.load('memory_layout', ROOT / 'tools/memory_layout.py').record()
-CODE, RODATA = tuple(LAYOUT['image']['code']), tuple(LAYOUT['image']['os_rodata'])
+CODE, RODATA_BYTES = tuple(LAYOUT['image']['code']), LAYOUT['image']['os_rodata_bytes']
 APP_AREA = tuple(LAYOUT['app_area'])
 HEAD = (0x40000000, 0x48000000)          # level-1 slot 1's first 128 MiB: the image, the monitor and the EL0 window
 HEAD_BLOCKS = 63                         # every 2 MiB of HEAD except the monitor block
@@ -178,11 +178,13 @@ def summary(image, tables):
     return rows
 
 
-def mutations(image, tables):
-    """Each mutation and the rule it must trip; the overlay is cleared after each."""
+def mutations(image, tables, rodata_block):
+    """Each mutation and the rule it must trip; the overlay is cleared after each. The text mutations take the last text
+    block, the one the OS image adds when its code needs more than one (apps/os/sealed-link.patch)."""
     l2 = tables.word(tables.root, 1) & 0xfffffffff000
-    text, rodata = l2 + 8 * ((CODE[0] - 0x40000000) >> 21), l2 + 8 * ((RODATA[0] - 0x40000000) >> 21)
-    text_word, rodata_word = tables.word(l2, (CODE[0] - 0x40000000) >> 21), tables.word(l2, (RODATA[0] - 0x40000000) >> 21)
+    last = rodata_block - 0x200000
+    text, rodata = l2 + 8 * ((last - 0x40000000) >> 21), l2 + 8 * ((rodata_block - 0x40000000) >> 21)
+    text_word, rodata_word = tables.word(l2, (last - 0x40000000) >> 21), tables.word(l2, (rodata_block - 0x40000000) >> 21)
     results = {}
 
     def trial(name, rule, overlay, sections=None):
@@ -228,8 +230,12 @@ def check(path):
     tables = Tables(machine, image.address('a733_cached_el1_l1'))
     found = violations(image, tables)
     assert not found, found
-    assert image.address('__os_rodata_block') == RODATA[0], 'the OS link script places RODATA elsewhere'
-    return {'tables': summary(image, tables), 'mutations': mutations(image, tables)}
+    # The read-only data block follows the text blocks (apps/os/sealed-link.patch); the walk above has held every section
+    # in it, and every text section before it, to its rule.
+    rodata_block = image.address('__os_rodata_block')
+    assert CODE[1] <= rodata_block and not rodata_block % RODATA_BYTES and \
+        image.address('__os_ram_block') == rodata_block + RODATA_BYTES, 'the OS link script places RODATA elsewhere'
+    return {'tables': summary(image, tables), 'mutations': mutations(image, tables, rodata_block)}
 
 
 def main():

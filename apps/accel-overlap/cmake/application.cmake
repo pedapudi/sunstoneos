@@ -6,9 +6,6 @@ if(NOT SUNSTONE_GPU_FAST_TIMING OR NOT SUNSTONE_NPU_WAKE_TIMING OR NOT SUNSTONE_
   message(FATAL_ERROR "accel-overlap needs SUNSTONE_GPU_FAST_TIMING, SUNSTONE_NPU_WAKE_TIMING and "
                       "SUNSTONE_ACCEL_PLL_WATCH: it reads both completion stamps and the PLL_NPU watch")
 endif()
-if(SUNSTONE_A733_OS_USB_CLASSES)
-  message(FATAL_ERROR "accel-overlap runs without the USB class services")
-endif()
 add_sunstone_application(accel-overlap
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../main.c"
   INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/.."

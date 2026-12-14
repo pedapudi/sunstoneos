@@ -49,8 +49,6 @@ enum os_quiesce_result os_quiesce_result(const struct os_quiesce *q) { return at
 '''
 
 USB_SUPPORT = r'''
-#define SUNSTONE_BOARD_USB2_IRQ 1
-#define SUNSTONE_A733_OS_USB_CLASSES 1
 static int halt_result,irq_result,broker_idle,platform_result,typec_result,request_result=1;
 static unsigned halt_calls,irq_calls,platform_calls,broker_stops,typec_requests;
 static uint64_t usb_now;

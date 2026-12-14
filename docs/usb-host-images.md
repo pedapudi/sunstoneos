@@ -92,16 +92,14 @@ export TMPDIR="$scratch/tmp"
 
 for class in input serial camera; do
   "$cfg" "$PWD" "$build/$class" -DMIMUS_DIR= -DSUNSTONE_A733_OS=ON \
-    -DSUNSTONE_APPLICATION="usb-$class" -DSUNSTONE_A733_OS_USB_CLASSES=ON \
-    -DSUNSTONE_BOARD_USB2_IRQ=ON -DCMAKE_C_COMPILER=/usr/bin/clang-21 \
+    -DSUNSTONE_APPLICATION="usb-$class" -DCMAKE_C_COMPILER=/usr/bin/clang-21 \
     -DCMAKE_ASM_COMPILER=/usr/bin/clang-21 -DCMAKE_CXX_COMPILER=/usr/bin/clang++-21 \
     -DPython3_EXECUTABLE="$py" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
   cmake --build "$build/$class" --target "sunstone-a733-os-usb-$class" -j2
 done
 
 "$cfg" "$PWD" "$build/camera-jpeg" -DMIMUS_DIR= -DSUNSTONE_A733_OS=ON \
-  -DSUNSTONE_APPLICATION=usb-camera -DSUNSTONE_A733_OS_USB_CLASSES=ON \
-  -DSUNSTONE_BOARD_USB2_IRQ=ON -DSUNSTONE_A733_OS_USB_JPEG=ON \
+  -DSUNSTONE_APPLICATION=usb-camera -DSUNSTONE_A733_OS_USB_JPEG=ON \
   -DCMAKE_C_COMPILER=/usr/bin/clang-21 -DCMAKE_ASM_COMPILER=/usr/bin/clang-21 \
   -DCMAKE_CXX_COMPILER=/usr/bin/clang++-21 -DPython3_EXECUTABLE="$py" \
   -DCMAKE_EXPORT_COMPILE_COMMANDS=ON

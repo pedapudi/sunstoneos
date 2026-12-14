@@ -93,9 +93,7 @@ int os_application_gpu_share_bind(struct pvr_compute_queue *q)
     return 1;
 }
 #include "boot.h"
-#ifdef SUNSTONE_A733_OS_USB_CLASSES
 #include "sunstone_usb_service.h"
-#endif
 #ifdef SUNSTONE_NEWLIB
 #include "runtime.h"
 #endif
@@ -529,11 +527,9 @@ void os_application_host_observed(int ready)
     BOARD_PROGRESS(BOARD_SERVICE_USB2);
 
     if(!ready)return;
-#ifdef SUNSTONE_A733_OS_USB_CLASSES
     if(!(grant.devices&SS_DEVICE_USB_STORAGE)){
         atomic_store_explicit(&board.result,3,memory_order_release);os_wake(main_task);return;
     }
-#endif
     enum a733_usb2_device_kind expected=(grant.devices&SS_DEVICE_USB_KEYBOARD)?A733_USB2_DEVICE_DUAL:A733_USB2_DEVICE_MSC;
     if(a733_usb2_device_kind(&board.host)!=expected){board_fail(NULL);return;}
     int live=board.host.core.ops.live?SS_STACK_CALL(a733_xhci.live, board.host.core.ops.live)(board.host.core.context,
@@ -888,11 +884,9 @@ extern _Atomic unsigned board_fail_from_el0;
 __attribute__((noinline)) _Noreturn void ss_fail_value(uint32_t detail,uint32_t value)
 {
     OS_FAIL_FROM_EL0();
-#ifdef SUNSTONE_A733_OS_USB_CLASSES
     /* A USB application's failure that names no aux carries the host's state there. */
     uint32_t os_usb_host_snapshot(void);
     if(!(detail&UINT32_C(0x7fff0000)))detail|=(os_usb_host_snapshot()&0x7fffu)<<16;
-#endif
     board_fail_at(SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_APPLICATION<<12|
         (detail&UINT32_C(0x7fff0fff)),value,__builtin_return_address(0));
     for(;;)vTaskSuspend(NULL);
@@ -925,10 +919,8 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
     const int returning=os_returning();
     const uint64_t window_end=a733_smp_counter()/24+os_application_window_us;
     if(!os_gpu_retire())ss_fail(0x757);
-#ifdef SUNSTONE_A733_OS_USB_CLASSES
     os_usb_service_retire();
     application_wait_for(os_usb_service_idle,0x758);
-#endif
 #ifdef SUNSTONE_A733_OS_SD_WRITE
     /* The storage service drains the accepted requests, closes every descriptor and unmounts the volume, so that the
      * card holds a clean volume whatever the lifetime. */

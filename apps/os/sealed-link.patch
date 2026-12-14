@@ -1,20 +1,27 @@
 --- input
 +++ output
-@@ -2,27 +2,59 @@
+@@ -1,28 +1,65 @@
+ ENTRY(a733_smp_entry)
  PROVIDE(_freertos_vector_table = a733_cached_el1_vectors);
  MEMORY {
-     CODE (rx) : ORIGIN = 0x41000000, LENGTH = 2M
+-    CODE (rx) : ORIGIN = 0x41000000, LENGTH = 2M
 -    RAM (rw) : ORIGIN = 0x41200000, LENGTH = 14M
-+    RODATA (r) : ORIGIN = 0x41200000, LENGTH = 2M
-+    RAM (rw) : ORIGIN = 0x41400000, LENGTH = 12M
++    CODE (rx) : ORIGIN = 0x41000000, LENGTH = 16M
++    RAM (rw) : ORIGIN = 0x41000000, LENGTH = 16M
      MONITOR (rw) : ORIGIN = 0x42000000, LENGTH = 2M
 +    APP (rwx) : ORIGIN = 0x80000000, LENGTH = 0x80000000
  }
++/* Text, read-only data and RAM follow each other from 0x41000000 to the monitor, each starting on a 2 MiB level-2
++ * block: text takes as many blocks as the linked code needs, read-only data with the sealed session one block, and RAM
++ * the rest. RAM's first section is placed at __os_ram_block, so the two regions never overlap; RAM stays a region of its
++ * own so that the loader sees it as its own segment. The table builder maps each part from the symbols below
++ * (platform/a733-smp-cached/memory.c). */
++REGION_ALIAS("RODATA", CODE);
  SECTIONS {
-+    /* The table builder makes this level-2 block read-only and execute-never at EL1 and EL0
-+     * (platform/a733-smp-cached/memory.c). */
-+    __os_rodata_block = ORIGIN(RODATA);
-+    ASSERT(ORIGIN(RODATA) % 0x200000 == 0 && LENGTH(RODATA) == 0x200000, "RODATA must be one 2 MiB block")
++    /* The table builder makes the blocks from 0x41000000 to __os_rodata_block read-only and executable, the
++     * block at __os_rodata_block read-only and execute-never, at EL1 and EL0 (platform/a733-smp-cached/memory.c). */
++    __os_rodata_block = ADDR(.rodata);
++    __os_ram_block = __os_rodata_block + 0x200000;
      .text : {
 -        KEEP(*(.text.a733_smp_boot)) *(.text*)
 +        KEEP(*(.text.a733_smp_boot)) . = ALIGN(64); *(EXCLUDE_FILE(*libsunstone-app.a:*) .text.wake) *(EXCLUDE_FILE(*libsunstone-app.a:*) .text*)
@@ -22,8 +29,8 @@
 -    .rodata : { *(.rodata*) } > CODE
 +    /* Read-only data has its own 2 MiB block, which EL1 and EL0 map
 +     * read-only and execute-never (docs/memory-protection.md); text keeps
-+     * the CODE block, so each stays one level-2 block entry. */
-+    .rodata : {
++     * its own blocks before it, so each part is whole level-2 block entries. */
++    .rodata : ALIGN(0x200000) {
 +        *(EXCLUDE_FILE(*libsunstone-app.a:*) .rodata*) *(.gcc_except_table*)
 +        . = ALIGN(4);
 +        __start_sunstone_task_counts = .;
@@ -47,16 +54,17 @@
 +        *(.bss.os_sealed)
 +        . = ALIGN(64);
 +        __os_sealed_payload = .;
-+        . = MIN(ORIGIN(RODATA) + LENGTH(RODATA),
++        . = MIN(__os_ram_block,
 +                __os_sealed_payload + (__a733_smp_result - __storage_session_start));
 +        __os_sealed_end = .;
 +    } > RODATA
-+    ASSERT(__os_sealed_end > __os_sealed_start && __os_sealed_end <= ORIGIN(RODATA) + LENGTH(RODATA),
++    ASSERT(__os_sealed_end > __os_sealed_start && __os_sealed_end <= __os_ram_block,
 +           "the sealed session must end inside the read-only RODATA block")
      /* C++ metadata carries writable ELF flags. Keep it with writable RAM
 -     * rather than the read-only executable block, including the GOT. */
+-    .init_array : {
 +     * rather than a read-only block, including the GOT. */
-     .init_array : {
++    .init_array __os_ram_block : {
          __init_array_start = .;
          KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*))) KEEP(*(.init_array))
          __init_array_end = .;
@@ -66,7 +74,7 @@
      /* The thread-local template (C11 thread_local): each task copies it to the
       * top of its stack at creation (pxPortInitialiseStack, freertos-smp-c.patch). */
      .tdata : ALIGN(ALIGNOF(.tbss)) { __tdata_start = .; *(.tdata .tdata.*) __tdata_end = .; } > RAM
-@@ -44,11 +76,19 @@
+@@ -44,11 +81,19 @@
      .boot_stack (NOLOAD) : ALIGN(4096) {
          . += 16384; __a733_smp_boot_stack_top = .;
      } > MONITOR
@@ -87,7 +95,7 @@
          . = ALIGN(16); __bss_end = .;
      } > RAM
      /* The newlib heap (runtime/newlib.c). A C++ application sets its size
-@@ -98,5 +138,24 @@
+@@ -98,5 +143,24 @@
      } > RAM
      ASSERT(__a733_smp_boot_stack_top <= 0x421f0000, "monitor allocations exceed RAM")
      ASSERT(__tables_end <= 0x42200000, "tables exceed reservation")

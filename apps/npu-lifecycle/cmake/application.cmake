@@ -1,9 +1,6 @@
 # The NPU lifecycle diagnostic (apps/npu-lifecycle/README.md): twenty cycles of start, inference, CLOSE and local stop across
 # two graphs while every CPU core runs checked matrix products. The OS image links no graph: the application carries both
 # graphs and their authenticated vectors (apps/npu-graphs/vectors.py) and registers the graphs at run time.
-if(SUNSTONE_A733_OS_USB_CLASSES)
-  message(FATAL_ERROR "The NPU lifecycle diagnostic requires an OS image without the USB class services")
-endif()
 set(SUNSTONE_NPU_LIFECYCLE_ARTIFACTS "" CACHE FILEPATH "The artifacts map (name -> model, input and reference files) of the graphs in apps/npu-lifecycle/models.json")
 if(NOT EXISTS "${SUNSTONE_NPU_LIFECYCLE_ARTIFACTS}")
   message(FATAL_ERROR "The NPU lifecycle diagnostic requires SUNSTONE_NPU_LIFECYCLE_ARTIFACTS")

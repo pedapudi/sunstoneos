@@ -13,7 +13,7 @@ def main():
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
-    defines = ['SUNSTONE_A733_OS_USB_CLASSES=1']
+    defines = []
     includes = [ROOT / 'apps/os', ROOT / 'apps/board']
     def build(name, client=None, quiet=False):
         defs = defines + (['KEYBOARD_CLIENT_SOURCE="%s"' % client] if client else [])

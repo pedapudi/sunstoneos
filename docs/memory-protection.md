@@ -24,9 +24,9 @@ EL0 access described in their mappings.
 | --- | --- | --- | --- |
 | `0x0`–`0x4000_0000` | MMIO | 1 GiB block, Device-nGnRnE, XN | none |
 | `0x4000_0000`–`0x4100_0000` | boot0 and launcher | 2 MiB blocks, WB, XN | read-write |
-| `0x4100_0000`–`0x4120_0000` | text | one 2 MiB block, WB, read-only | read-only, executable |
-| `0x4120_0000`–`0x4140_0000` | OS images: read-only data and the sealed session | one 2 MiB block, WB, read-only, XN | read-only |
-| `0x4140_0000`–`0x4200_0000` | data, BSS, stacks, heap | WB, XN | read-write |
+| `0x4100_0000`–`T` | text; `T` = `0x4120_0000`, or in OS images the first block boundary after the linked text | 2 MiB blocks, WB, read-only | read-only, executable |
+| `T`–`T + 0x20_0000` | OS images: read-only data and the sealed session | one 2 MiB block, WB, read-only, XN | read-only |
+| after that, to `0x4200_0000` | data, BSS, stacks, heap | WB, XN | read-write |
 | `0x4200_0000`–`0x4220_0000` | secure monitor and tables | invalid | none |
 | `0x4220_0000`–`0x4800_0000` | boot assets; recognizer models, input and arena | WB, XN | read-write |
 | `0x4800_0000`–`0x7800_0000` | extended: pool `dma32`; local: no owner | 384 blocks, WB, XN | none |
@@ -64,14 +64,19 @@ replaces, so EL0 can read and write both local pools.
 
 ## Read-only data has its own execute-never block in the OS image
 
-The OS link script places `.rodata`, the exception tables
-and the other read-only sections, and last the sealed session, in a
-`RODATA` region of one 2 MiB block at `0x4120_0000`, between the text block and
-RAM, which now starts at `0x4140_0000` (12 MiB). The table builder sets that
-block's level-2 entry to AP[2:1] = 0b11 and sets UXN and PXN
-(`platform/a733-smp-cached/memory.c`, from the linker symbol
-`__os_rodata_block`): read-only at EL1 and EL0 and executable at neither. The
-text block keeps its entry, read-only and executable at EL1 and EL0. Text, read-only data and
+The OS link script (`apps/os/sealed-link.patch`) gives the text as many 2 MiB
+blocks from `0x4100_0000` as the linked code needs, then places `.rodata`, the
+exception tables and the other read-only sections, and last the sealed session,
+in one 2 MiB block at the next block boundary (`__os_rodata_block`), and starts
+RAM at the block after it (`__os_ram_block`). An OS image with every device
+service linked has about 2.1 MB of text, so its text takes two blocks, read-only
+data lies at `0x4140_0000` and RAM starts at `0x4160_0000`. The table builder
+(`platform/a733-smp-cached/memory.c`) copies the first text block's entry,
+read-only and executable at EL1 and EL0 (EL3 executes it too), to each further
+text block, and sets the read-only data block's level-2 entry to AP[2:1] = 0b11
+with UXN and PXN: read-only at EL1 and EL0 and executable at neither. It refuses
+a layout whose read-only data block does not end below the storage session at
+`0x41f0_0000`. Text, read-only data and
 data therefore each remain level-2 block entries: the first 128 MiB of DRAM is
 still 63 valid blocks and no level-3 table, so the TLB reach does not change.
 EL3 keeps its read-write entry for the block, because it writes the sealed
@@ -81,8 +86,10 @@ session with translation off. Application spaces copy these entries below
 The build identity is read-only data, so in the OS image it lies in this
 block. The EL3 launcher (`platform/a733-smp-supervised/launch.c`), the
 runner's launch request (`apps/board/prepare.py`) and the image check
-(`tools/check-a733-smp.py`) admit it from `0x4100_0000` to `0x413f_ffe0`, and
-only in a load segment that is not writable.
+(`tools/check-a733-smp.py`) admit it from `0x4100_0000` to the end of the
+read-only data block, and only in a load segment that is not writable. The image
+check requires that block to start at most at `0x41a0_0000`, so the launcher and
+the runner bound the identity by `0x41bf_ffe0`.
 
 With the uncached block linked, the device pool must end at or
 below `0x41c0_0000` (`ASSERT(... __device_pool_end <= 0x41c00000 ...)` in

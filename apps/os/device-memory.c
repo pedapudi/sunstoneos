@@ -3,8 +3,6 @@
 #include "owner-memory.h"
 #include "a733_memory_reservations.h"
 #include "a733_memory_uncached.h"
-#include "a733_xhci.h"
-#include "dma_address_width.h"
 
 int os_device_pool_init(struct device_memory_pool *pool, size_t bytes, size_t leases,
                         enum device_memory_type type, uint64_t physical_limit)
@@ -34,14 +32,3 @@ struct device_memory_pool *a733_memory_reservations_init(void)
     return ce.initialized || os_device_pool_init(&ce, DEVICE_MEMORY_PAGE, 1, DEVICE_MEMORY_WRITE_BACK,
                                                  UINT64_C(1) << 40) ? &ce : NULL;
 }
-
-#if !defined(SUNSTONE_USB_LEDGER_MEMORY) || !SUNSTONE_USB_LEDGER_MEMORY
-/* The legacy USB host has one parent lease and no EL0 data alias. The generic
- * class host uses its own admission and alias publication in usb-memory.c. */
-struct device_memory_pool *a733_memory_uncached_init(void)
-{
-    static struct device_memory_pool usb;
-    return usb.initialized || os_device_pool_init(&usb, A733_XHCI_MEMORY_BYTES, 1, DEVICE_MEMORY_NON_CACHEABLE,
-                                                  DMA_ADDRESS_32BIT_LIMIT) ? &usb : NULL;
-}
-#endif

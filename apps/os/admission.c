@@ -12,8 +12,8 @@
 #undef a733_smp_contract_valid
 /* An image built with a service whose retirement is qualified only for the returning lifetime (the RAM-copy DMA
  * service, the GPU qualification builds) admits that lifetime alone (SUNSTONE_A733_OS_RETURN_ONLY,
- * cmake/sunstone-os-core.cmake). USB class images refuse the returning lifetime except the USB host diagnostics
- * (SUNSTONE_A733_USB_RETURN), which select the registered host and Type-C retirement. */
+ * cmake/sunstone-os-core.cmake). Every image admits the returning lifetime: the USB host and its class services retire
+ * through the registered host and Type-C retirement (apps/os/client.c usb_return_poll). */
 #ifdef SUNSTONE_A733_OS_RETURN_ONLY
 #define OS_RETURN_ONLY 1
 #else
@@ -24,16 +24,11 @@
 #else
 #define OS_SUPERVISES 1
 #endif
-#if defined(SUNSTONE_A733_OS_USB_CLASSES) && !defined(SUNSTONE_A733_USB_RETURN)
-#define OS_RETURNS 0
-#else
-#define OS_RETURNS 1
-#endif
 /* The OS contract magics this image admits, by lifetime (supervised, resident, returning; 0 for a lifetime it does not
  * admit). Offline card preparation and the runner's launcher read these compiled constants, so a session cannot
  * relabel an image's lifetime. */
 __attribute__((used,retain)) const uint64_t os_contract_profile[3]={OS_SUPERVISES?A733_OS_CONTRACT_MAGIC:0,
-    OS_RETURN_ONLY?0:A733_OS_RESIDENT_CONTRACT_MAGIC,OS_RETURNS?A733_OS_RETURN_CONTRACT_MAGIC:0};
+    OS_RETURN_ONLY?0:A733_OS_RESIDENT_CONTRACT_MAGIC,A733_OS_RETURN_CONTRACT_MAGIC};
 /* The lifetime admission verified from the contract magic (enum a733_lifetime), 0 before. EL3 monitor memory: the
  * admission below writes it once, when the contract passes, and the EL3 boot reads it for the watchdog readback, the
  * result record and the cores' startup. */
@@ -46,7 +41,7 @@ static unsigned os_contract_lifetime(uint64_t magic)
 {
     if(OS_SUPERVISES&&magic==A733_OS_CONTRACT_MAGIC)return A733_LIFETIME_SUPERVISED;
     if(!OS_RETURN_ONLY&&magic==A733_OS_RESIDENT_CONTRACT_MAGIC)return A733_LIFETIME_RESIDENT;
-    if(OS_RETURNS&&magic==A733_OS_RETURN_CONTRACT_MAGIC)return A733_LIFETIME_RETURN;
+    if(magic==A733_OS_RETURN_CONTRACT_MAGIC)return A733_LIFETIME_RETURN;
     return 0;
 }
 /* The EL3 result record's magic for the admitted lifetime. */
