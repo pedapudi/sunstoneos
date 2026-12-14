@@ -101,11 +101,12 @@ uint64_t board_resident_stop_detail(void);
 /* The failure record of a refused renewal (apps/os/services.c): value in bits 31:0, caller in bits 63:32. */
 uint64_t board_resident_stop_record(void);
 /* The OS image admits both lifetimes (apps/os/admission.c); EL1 reads the
- * admitted one from the sealed session (apps/os/sealed.c). A supervised
- * session reports no progress: nothing renews its watchdog. */
+ * admitted one from the sealed session (apps/os/sealed.c). Services report
+ * progress in both: a returning session's stop and halt renew the watchdog from
+ * the PMIC, USB0 and thermal reports (apps/os/services.c board_resident_halt_renew). */
 unsigned board_session_lifetime(void);
 #define BOARD_RESIDENT() (board_session_lifetime()==A733_LIFETIME_RESIDENT)
-#define BOARD_PROGRESS(service) ((void)(BOARD_RESIDENT()&&(board_service_progress(service),1)))
+#define BOARD_PROGRESS(service) board_service_progress(service)
 #else
 #define BOARD_RESIDENT() 0
 #define BOARD_PROGRESS(service) ((void)0)

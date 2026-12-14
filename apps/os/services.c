@@ -285,6 +285,9 @@ int board_resident_halt_renew(void *supervisor)
     unsigned first=OS_SERVICES;
     const int r=renew(supervisor,a733_smp_counter()/24,
         HALT_SERVICES,&first);
+    /* A halt can come before a kept owner's first report (an application that finishes as USB0 starts): until it
+     * reports, renewal waits without renewing, and the armed watchdog bounds an owner that never does. */
+    if(r<0)return 1;
     if(r!=1){if(first<OS_SERVICES)stop_detail=first+1;return 0;}
     return 1;
 }
