@@ -1,25 +1,15 @@
-/* Radio profile bounds of the integrated OS image, chosen by the admitted
- * lifetime. A supervised session takes those of apps/board/radio_profile.c
- * (compiled as board_radio_profile_supervised by
- * apps/os/radio_profile_supervised.c), which require a session that ends 60 s
- * after it starts. A resident session has no end: main.c sets its deadline to
- * UINT64_MAX/24 us, beyond every counter value. The firmware bootstrap keeps a
- * fixed offset from the session start (the existing 120 s bound for four-bit
- * 25 MHz operation; configuration, not a board measurement); a radio that
- * misses it fails. The station itself has no end before the lifetime: its
- * startup deadline is the lifetime, so a station without a network retries
- * (apps/board/radio.c recover_poll) and the radio lifetime and the client
- * deadline follow the session's. */
+/* Radio profile bounds of the integrated OS image. No OS session has an end: main.c sets its deadline to UINT64_MAX/24
+ * us, beyond every counter value, in every lifetime. The firmware bootstrap keeps a fixed offset from the session start
+ * (the existing 120 s bound for four-bit 25 MHz operation; configuration, not a board measurement); a radio that misses
+ * it fails. The station itself has no end: its startup deadline is the session's, so a station without a network
+ * retries (apps/board/radio.c recover_poll) and the radio lifetime and the client deadline follow the session's. The
+ * board images' bounds for a session that ends 60 s after it starts stay in apps/board/radio_profile.c. */
 #include "../board/application.h"
 #include "a733_storage_digest.h"
 #include <string.h>
-int board_radio_profile_supervised(struct board_radio_profile *,const struct board_radio_profile *,
-    const struct a733_board_session *,uint8_t[32]);
-int board_radio_profile_resident(struct board_radio_profile *,const struct board_radio_profile *,
-    const struct a733_board_session *,uint8_t[32]);
 #define OS_RADIO_BOOTSTRAP_US 120000000u
 #define OS_RADIO_CLIENT_MARGIN_US 10000u
-int board_radio_profile_resident(struct board_radio_profile *out,const struct board_radio_profile *raw,
+int board_radio_profile_runtime(struct board_radio_profile *out,const struct board_radio_profile *raw,
     const struct a733_board_session *session,uint8_t digest[32])
 {
     if(!out||!raw||!session||!digest||out==raw||raw->magic!=BOARD_RADIO_PROFILE_MAGIC||
@@ -39,10 +29,4 @@ int board_radio_profile_resident(struct board_radio_profile *out,const struct bo
     out->startup_deadline_us=out->platform.lifetime_deadline_us;
     storage_digest_bytes(out,sizeof(*out),digest);
     return 1;
-}
-int board_radio_profile_runtime(struct board_radio_profile *out,const struct board_radio_profile *raw,
-    const struct a733_board_session *session,uint8_t digest[32])
-{
-    return BOARD_RESIDENT()?board_radio_profile_resident(out,raw,session,digest):
-        board_radio_profile_supervised(out,raw,session,digest);
 }

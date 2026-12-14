@@ -680,7 +680,7 @@ int os_audio_capture_open(const struct ss_audio_format *f)
     atomic_store_explicit(&capture_app.waiter,xTaskGetCurrentTaskHandle(),memory_order_relaxed);
     atomic_store_explicit(&capture_app.open,CAPTURE_OPEN,memory_order_release);
     xTaskNotifyGive(capture_task);
-    const uint64_t until=g->finish_by_us?g->finish_by_us:board.session.deadline_us;
+    const uint64_t until=board.session.deadline_us;
     while(!capture_open_done()&&ss_live()==1&&a733_smp_counter()/24<until)
         if(os_application_wait_unless(until,capture_open_done)==SUNSTONE_DEADLINE_ERROR)break;
     unsigned state=atomic_load_explicit(&capture_app.open,memory_order_acquire);

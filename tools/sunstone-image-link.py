@@ -123,11 +123,12 @@ def check(image, application=None):
         pointer = struct.unpack_from('<Q', read('ss_application'))[0]
         application = elf.cstring(pointer) if pointer else 'none'
     names_defined = {symbol['name'] for symbol in defined}
-    # The session carries its lifetime (tools/session.py), so a returning image's watchdog marker carries none: version 3
-    # with a zero last word.
+    # An OS session has no length, so a returning image's watchdog marker carries none: version 4, four words
+    # (apps/os/cpu-return.c).
     if application != 'none' and 'os_cpu_return_watchdog' in names_defined:
-        marker = struct.unpack_from('<5Q', read('os_cpu_return_watchdog'))
-        assert marker[1] == 3 and marker[4] == 0, 'the watchdog marker is not version 3 with no lifetime: %r' % (marker,)
+        raw = read('os_cpu_return_watchdog')
+        assert len(raw) == 32 and struct.unpack_from('<4Q', raw)[1] == 4, \
+            'the watchdog marker is not version 4 with no lifetime: %r' % (raw.hex(),)
     features = {'audio': 'os_audio_stream_open', 'radio': 'os_radio_start',
                 'npu': 'os_npu_start', 'gpu_queue': 'os_gpu_queue_start',
                 'cpu_clock': 'os_cpu_clock_step', 'perf_modes': 'os_perf_boot_mode'}

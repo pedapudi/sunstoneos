@@ -167,10 +167,6 @@ static uint64_t recovery_limit(void *unused)
     if (!board_live(NULL)) return 0;
     uint64_t end=atomic_load_explicit(&board.live_until,memory_order_acquire);
     if (board.session.deadline_us<end) end=board.session.deadline_us;
-    if (os_returning()) {
-        const uint64_t cutoff=os_cpu_return_cutoff()/24;
-        if (cutoff<end) end=cutoff;
-    }
     return end>10000 ? end-10000 : 0;
 }
 static int gpu_start_body(unsigned core);
@@ -599,7 +595,7 @@ static int gpu_return_untouched_body(int supervisor)
        (cold ? (!gpu.started || gpu.component!=m || !p->initialized || !b->initialized ||
                 !s->initialized || !s->worker) : (gpu.started || gpu.component)) ||
        gpu.opened || gpu.parked || gpu.failed || gpu.retired || gpu.manual_closed || gpu.epoch || gpu.accepted_ticket ||
-       os_gpu_return_started() || (!supervisor&&a733_smp_counter()>=os_cpu_return_cutoff()))return 0;
+       os_gpu_return_started())return 0;
     if((!p->initialized&&!zero_bytes(p,sizeof(*p))) ||
        p->phase!=A733_GPU_PLATFORM_NEW || p->token || p->delegated || p->deadline || p->last_now ||
        p->power.phase!=A733_GPU_POWER_NEW || p->power.error || p->power.deadline || p->power.last_now ||
@@ -736,8 +732,7 @@ static int gpu_return_body(uint64_t completed)
 {
     if(xTaskGetCurrentTaskHandle()!=os_gpu_client_task || !gpu.started || !gpu.component ||
        gpu.failed || !pvr_compute_queue_clients_idle(gpu.component) || gpu.component->owed ||
-       atomic_load(&gpu.component->recovering) || !gpu.epoch || os_gpu_return_started() ||
-       a733_smp_counter()>=os_cpu_return_cutoff())return 0;
+       atomic_load(&gpu.component->recovering) || !gpu.epoch || os_gpu_return_started())return 0;
     atomic_store_explicit(&return_state,1,memory_order_release);
     if(gpu.opened) { if(!os_gpu_queue_retire())return 0; }
     if(!gpu.parked || gpu.opened || !a733_gpu_backend_stopped(&gpu.backend,&gpu.service))return 0;

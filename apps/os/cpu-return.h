@@ -8,26 +8,21 @@
  * a733_smp_lifetime instead. */
 unsigned board_session_lifetime(void);
 static inline int os_returning(void){return board_session_lifetime()==A733_LIFETIME_RETURN;}
-#define OS_CPU_RETURN_RESERVE_US UINT64_C(5000000)
-/* The application's NPU retirement wait in ss_finish gives up this many counter ticks (one second) before the supervisor's
- * cutoff, so its failure, which names the unmet conditions, is recorded first. */
-#define OS_NPU_RETIREMENT_MARGIN_TICKS UINT64_C(24000000)
 /* The shared bound of a stop class whose owners declare none, and of the secondary cores' park. */
 #define OS_FAILURE_RETURN_US UINT64_C(3000000)
 uint64_t a733_smp_counter(void);
 /* The radio owner reports each poll result (apps/os/radio_scan.c). */
 struct board_radio;
 void os_radio_scan_step(struct board_radio *,int result);
-uint64_t os_cpu_return_cutoff(void);
 /* The one stop routine (apps/os/cpu-return.c, power-plan D1). A trigger sets the stop and its target; the supervisor
  * steps the registered owners (apps/os/quiesce.c) class by class and ends the session by the target:
  * REBOOT, REBOOT_USB  the `reboot` and `reboot usb` commands: a system reset with GP2 asking the card gate for one card
  *         boot or for FEL (power-plan D3);
- * DEADLINE  a bounded session's end (its finish time or its application's finish): reset to FEL as REBOOT_USB;
+ * DEADLINE  the stop-on-finish diagnostic's end at its application's finish (SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH,
+ *         apps/os/services.c): reset to FEL as REBOOT_USB. No session has a time bound;
  * THERMAL  a CRITICAL temperature: the CPU close, then reset to FEL as REBOOT_USB;
  * HALT    the `halt` command, and a returning session's finish or application failure: owners stop except USB0, the
- *         PMIC and thermal; the board waits for its power to be removed, for `reboot` or `reboot usb`, or for its
- *         bounded session's finish time.
+ *         PMIC and thermal; the board waits for its power to be removed, or for `reboot` or `reboot usb`.
  * The values are the stop record's target field (bits 2:0 of LAST's detail); 1 is unused. */
 enum os_stop_target {
     OS_STOP_NONE=0, OS_STOP_REBOOT=2, OS_STOP_REBOOT_USB=3, OS_STOP_DEADLINE=4, OS_STOP_THERMAL=5, OS_STOP_HALT=6

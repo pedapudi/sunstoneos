@@ -32,8 +32,7 @@ struct ss_ssh {
      * grant. The server copies them during the call, so a session input (ss_grant()->regions) serves. */
     const void *authorized_keys;
     size_t authorized_keys_bytes;
-    /* Finish the run when its last authenticated connection closes; the session needs a finish time. A resident
-     * session with a finish time, a bench card boot, does this without the flag. */
+    /* Finish the run when its last authenticated connection closes. */
     bool finish_on_logout;
     const struct ss_ssh_command *commands;
     size_t command_count;
@@ -52,7 +51,7 @@ struct ss_ssh {
     /* Interpreter memory reserved when the service starts. Set all three to zero to omit the interpreter. */
     size_t python_heap_bytes, python_stack_bytes, python_ring_bytes;
     /* The application's main task can accept a request to drain the service and finish (reboot), in a returning
-     * session or a resident one with a finish time. */
+     * session. */
     unsigned allow_restart;
     /* Use /sunstone/ssh/host_key from the card, creating it on first use. Reload its authorized_keys at each
      * authentication. Requires files and an empty in-memory authorized_keys declaration. */
@@ -105,8 +104,7 @@ int ss_ssh_wait(struct ss_ssh_run *run, unsigned what, uint64_t until_us);
 #define SS_SSH_GONE 4u                  /* the channel closed or the connection dropped: writes take nothing */
 unsigned ss_ssh_state(const struct ss_ssh_run *run);
 /* Ends the run with status (0 to 255) after the output written so far: returns once that output has left the ring or
- * the run is gone, and the memory is the application's again. At the grant's finish_by_us it returns without that, and
- * the memory stays the run's to the session's end. The run must not be used afterwards. */
+ * the run is gone, and the memory is the application's again. The run must not be used afterwards. */
 void ss_ssh_exit(struct ss_ssh_run *run, int status);
 
 /* The board shell delegates its settings commands to the OS service. The first Bluetooth command after Bluetooth is

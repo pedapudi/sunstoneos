@@ -112,7 +112,6 @@ extern void (*const __app_task_init_start[])(void) __attribute__((weak));
 extern void (*const __app_task_init_end[])(void) __attribute__((weak));
 /* The main task, for the virtual board's tests that give it a notification the OS would not (platform/qemu-os). */
 TaskHandle_t os_application_main_task(void){return main_task;}
-static atomic_uint_fast64_t finish_by;
 static _Atomic uint64_t main_ticks;  /* the counter as main_entry calls the application's main; 0 before */
 const struct ss_grant *ss_grant(void)
 {
@@ -286,8 +285,8 @@ void os_application_usb_changed(void)
  * predicate or reaches the task through its notification. */
 static int application_wait_event(uint64_t until,int (*ready)(void *),void *context,unsigned wake_on_time)
 {
-    /* UINT64_MAX asks for no deadline of the caller's own (sunstone_app.h); the session's deadline bounds the wait, and
-     * a resident session's lies beyond every counter value (apps/board/main.c). The deadline wait refuses UINT64_MAX. */
+    /* UINT64_MAX asks for no deadline (sunstone_app.h); the session's deadline, which lies beyond every counter value in
+     * every OS lifetime (apps/board/main.c), stands for it, as the deadline wait refuses UINT64_MAX. */
     if(until==UINT64_MAX)until=board.session.deadline_us;
     struct os_waiter self={.task=xTaskGetCurrentTaskHandle(),.wake_on_time=wake_on_time};
     const int is_main=self.task==main_task;
@@ -349,9 +348,7 @@ int ss_time_wait(uint64_t generation,uint64_t until_us)
  * second predicate check in application_wait_until_unless close the race. */
 static void application_wait_for(int (*done)(void),uint32_t failure)
 {
-    uint64_t until=board.session.deadline_us-10000;
-    const uint64_t finish=atomic_load_explicit(&finish_by,memory_order_acquire);
-    if(finish&&finish<until)until=finish;
+    const uint64_t until=board.session.deadline_us-10000;
     while(!SS_STACK_CALL(app_wait_done,done)()){
         if(ss_live()<0||a733_smp_counter()/24>=until)ss_fail(failure);
         ss_progress();
@@ -375,9 +372,8 @@ static _Noreturn void usb_port_report(void);
  * window had an attachment, so the launcher reports the port instead. */
 static _Noreturn void usb_empty_measure(void)
 {
-    uint64_t before[5],after[5],limit=board.session.deadline_us-10000;
-    const uint64_t finish=atomic_load_explicit(&finish_by,memory_order_acquire);
-    if(finish&&finish<limit)limit=finish;
+    uint64_t before[5],after[5];
+    const uint64_t limit=board.session.deadline_us-10000;
     os_usb_empty_observe(before);
     const uint64_t end=a733_smp_counter()/24+1000000;
     if(end>=limit)ss_fail(0x750);
@@ -406,8 +402,6 @@ static int usb_port_mounted(void){return (os_usb_failure_state()&8u)!=0;}
 static _Noreturn void usb_port_report(void)
 {
     uint64_t limit=board.session.deadline_us-10000;
-    const uint64_t finish=atomic_load_explicit(&finish_by,memory_order_acquire);
-    if(finish&&finish<limit)limit=finish;
     const uint64_t now=a733_smp_counter()/24;
     if(now+3000000<limit)limit=now+3000000;
     while(!usb_port_mounted()){
@@ -425,8 +419,7 @@ static _Noreturn void usb_inventory(uint32_t observation_us)
 {
     const uint64_t now=a733_smp_counter()/24;
     const uint64_t end=now+observation_us;
-    const uint64_t finish=atomic_load_explicit(&finish_by,memory_order_acquire);
-    if(!observation_us||end>=board.session.deadline_us-10000||(finish&&end>=finish))ss_fail(0x795);
+    if(!observation_us||end>=board.session.deadline_us-10000)ss_fail(0x795);
     while(a733_smp_counter()/24<end){
         if(ss_live()<0)ss_fail(0x795);
         ss_progress();
@@ -457,11 +450,7 @@ static int application_entry_ready(void)
 static int live_changed(void){return application_entry_ready()!=0;}
 void ss_wait_until(uint64_t until)
 {
-    const uint64_t limit=atomic_load_explicit(&finish_by,memory_order_acquire);
-    if(limit&&a733_smp_counter()/24>=limit)ss_fail(0x757);
-    if(limit&&until>limit)until=limit;
     if(application_wait_until(until)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);
-    if(limit&&a733_smp_counter()/24>=limit)ss_fail(0x757);
 }
 void ss_usb_wait(uint32_t wait_us)
 {
@@ -556,11 +545,7 @@ int os_application_pins(struct a733_pin_handoff *pins)
     return 1;
 }
 static int peer_within_session(void)
-{
-    uint64_t limit=atomic_load_explicit(&finish_by,memory_order_acquire);
-    if (!limit || board.session.deadline_us<limit) limit=board.session.deadline_us;
-    return ss_live()>=0 && limit && a733_smp_counter()/24<limit;
-}
+{return ss_live()>=0 && a733_smp_counter()/24<board.session.deadline_us;}
 static void peer_entry(void *context)
 {
     struct gpu_peer *peer = context;
@@ -623,17 +608,9 @@ static void main_entry(void *unused)
         sunstone_crumb(SUNSTONE_CRUMB_ASSET_DONE,input);
         if(memcmp(hash,facts[input].sha256,32))ss_fail(0x753);
     }
-    uint64_t now=a733_smp_counter()/24;
-    if(run->run_us){
-        if(now>UINT64_MAX-run->run_us)ss_fail(0x754);
-        uint64_t limit=now+run->run_us;
-        if(!grant.finish_by_us||limit<grant.finish_by_us)grant.finish_by_us=limit;
-    }
-    atomic_store_explicit(&finish_by,grant.finish_by_us,memory_order_release);
     /* Opted-in constructors run with the same task, TLS and grant as main. */
     for (void (*const *entry)(void) = __app_task_init_start; entry != __app_task_init_end; ++entry)
         SS_STACK_CALL(app_task_init.call,*entry)();
-    for (unsigned i = 0; i < gpu_peer_count; ++i) gpu_peers[i].grant.finish_by_us = grant.finish_by_us;
     atomic_store_explicit(&peer_ready, 1, memory_order_release);
     for (unsigned i = 0; i < gpu_peer_count; ++i)
         xTaskNotifyGiveIndexed(gpu_peers[i].task, SS_NOTIFY_DEADLINE);
@@ -675,14 +652,6 @@ void os_application_log_main(void)
 #endif
 int os_application_start(void)
 {return !ss_application.main||atomic_load_explicit(&prepared,memory_order_acquire);}
-uint64_t os_application_finish_by_us(void)
-{return atomic_load_explicit(&finish_by,memory_order_acquire);}
-int os_application_deadline(void)
-{
-    uint64_t limit=os_application_finish_by_us();
-    /* Once a stop runs, its own bounds end the session (apps/os/cpu-return.c), not the finish time. */
-    return !limit||os_application_finished()||os_stop_requested()||a733_smp_counter()/24<limit;
-}
 int os_large_prepare(void);
 const uint64_t *os_large_tag(void);
 const void *os_large_task_tag(void);
@@ -770,13 +739,6 @@ int os_application_prepare(void)
     if(grant.devices&SS_DEVICE_AUDIO_I2S)grant.capture_frames=s->audio.capture_samples;
     /* Large regions come from the ledger before any task exists; a refusal stops the application. */
     if(!os_large_prepare())return 0;
-    /* board.session holds the contract-derived absolute deadline. The
-     * sealed session returned by os_session_admitted retains zero times. A
-     * resident session has no end, so its application has no finish time. */
-    if(os_lifetime()!=A733_LIFETIME_RESIDENT){
-        if(board.session.deadline_us<=run->return_reserve_us)return 0;
-        grant.finish_by_us=board.session.deadline_us-run->return_reserve_us;
-    }
     atomic_store_explicit(&prepared,1,memory_order_release);
 #ifdef SUNSTONE_NEWLIB
     /* The static constructors run only here, after os_large_prepare attached the ledger's region as the C library's
@@ -887,15 +849,13 @@ extern int os_storage_retired(void) __attribute__((weak));
 static int storage_retired(void){return os_storage_retired&&os_storage_retired();}
 _Noreturn void ss_finish(const void *data,size_t bytes)
 {
-    if(xTaskGetCurrentTaskHandle()!=main_task || (!data&&bytes)||!published||bytes>published_capacity||os_application_finished()||
-       (grant.finish_by_us&&a733_smp_counter()/24>=grant.finish_by_us))ss_fail(0x756);
+    if(xTaskGetCurrentTaskHandle()!=main_task || (!data&&bytes)||!published||bytes>published_capacity||os_application_finished())
+        ss_fail(0x756);
     application_wait_for(peer_finished,0x75d);
     if(!os_gpu_queue_quiesce())ss_fail(0x75e);
     /* Every lifetime retires the GPU and the NPU here: they stop only through the application's own close, which the
-     * stop's device classes (apps/os/cpu-return.c) need, also when
-     * the stop comes long after the finish. A resident session bounds the NPU's wait by the application's declared
-     * window (ss_progress_window), as its own finish has no supervisor cutoff. */
-    const int returning=os_returning();
+     * stop's device classes (apps/os/cpu-return.c) need, also when the stop comes long after the finish. The NPU's wait
+     * is bounded by the application's declared window (ss_progress_window): no session has an end to bound it. */
     const uint64_t window_end=a733_smp_counter()/24+os_application_window_us;
     if(!os_gpu_retire())ss_fail(0x757);
     os_usb_service_retire();
@@ -911,19 +871,11 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
     /* SDK CLOSE transfers no bootstrap/local-stop authority. Wait for its
      * immutable client report and revalidate the live IRQ/runtime state. */
     while(!os_npu_retirement_check()){
-        /* Give up one second before the supervisor's cutoff, so that this failure, which names the unmet conditions,
-         * is the first one recorded rather than the supervisor's. The stop takes milliseconds. */
-        if(ss_live()<0||a733_smp_counter()+OS_NPU_RETIREMENT_MARGIN_TICKS>=os_cpu_return_cutoff()||
-           (!returning&&a733_smp_counter()/24>=window_end)||
-           (grant.finish_by_us&&a733_smp_counter()/24+OS_NPU_RETIREMENT_MARGIN_TICKS/24>=grant.finish_by_us))
-            ss_fail_value(0x75f,os_npu_retirement_state());
+        /* At the window's end this failure names the unmet conditions. The stop takes milliseconds. */
+        if(ss_live()<0||a733_smp_counter()/24>=window_end)ss_fail_value(0x75f,os_npu_retirement_state());
         ss_progress();
-        /* The client's report and the bootstrap's local stop wake the main task (os_application_wake_main); the wait
-         * ends one second before the supervisor's cutoff, where the check above names the unmet conditions. */
-        uint64_t giveup=os_cpu_return_cutoff()/24-OS_NPU_RETIREMENT_MARGIN_TICKS/24;
-        if(grant.finish_by_us&&grant.finish_by_us-OS_NPU_RETIREMENT_MARGIN_TICKS/24<giveup)giveup=grant.finish_by_us-OS_NPU_RETIREMENT_MARGIN_TICKS/24;
-        if(!returning&&window_end<giveup)giveup=window_end;
-        if(application_wait_until_unless(giveup,SS_STACK_BIND(app_wait_unless,npu_retired))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);
+        /* The client's report and the bootstrap's local stop wake the main task (os_application_wake_main). */
+        if(application_wait_until_unless(window_end,SS_STACK_BIND(app_wait_unless,npu_retired))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);
     }
     /* The radio owner and the return supervisor wipe the Wi-Fi credential once os_application_finished() holds
      * (os_wifi_credential_poll). */

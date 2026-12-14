@@ -425,18 +425,6 @@ static void stopped_wait(void)
 }
 static int caller(void)
 {return live()&&npu.client&&xTaskGetSchedulerState()==taskSCHEDULER_RUNNING&&xTaskGetCurrentTaskHandle()==npu.client;}
-static uint64_t submit_wait_limit(uint64_t end)
-{
-    uint64_t finish=os_application_finish_by_us();
-    if(os_returning()){
-        const uint64_t cutoff=os_cpu_return_cutoff()/24;
-        const uint64_t margin=OS_NPU_RETIREMENT_MARGIN_TICKS/24;
-        if(!finish||cutoff<finish)finish=cutoff;
-        if(finish<=margin)return 0;
-        finish-=margin;
-    }
-    return finish&&finish<end?finish:end;
-}
 /* A stalled or mismatched reply retains the outstanding runtime ticket;
  * wrappers never retry a submission or free its windows. */
 static int call(enum npu_service_operation op,unsigned model,uint64_t timeout)
@@ -448,10 +436,9 @@ static int call(enum npu_service_operation op,unsigned model,uint64_t timeout)
     BOARD_PROGRESS(OS_SERVICE_NPU);
     uint64_t end=wait_limit(),submit_until=0;
     if(op==NPU_SERVICE_SUBMIT){
-        end=submit_wait_limit(end);
-        /* An MMU exception may need the vendor cancel handshake followed by
+                /* An MMU exception may need the vendor cancel handshake followed by
          * the same bootstrap timeout used for OPEN. Leave that time before
-         * the application, session or thermal work deadline. */
+         * the session or thermal work deadline. */
         const uint64_t recovery=RT.service.runtime->open_timeout_us+A733_NPU_RECOVERY_CANCEL_US;
         if(end<=now||end-now<=recovery)return 0;
         submit_until=end-recovery;
@@ -627,7 +614,7 @@ int os_npu_queue_load_wait(void)
 {
     uint64_t now;
     if(progress(&now)!=1)return 0;
-    const uint64_t cutoff=submit_wait_limit(wait_limit());
+    const uint64_t cutoff=wait_limit();
     return now<cutoff&&wait_until(cutoff,1,0)==1&&clock_now(&now)&&now<cutoff;
 }
 void os_npu_queue_end(void){complete();}

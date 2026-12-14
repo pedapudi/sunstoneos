@@ -964,7 +964,7 @@ static int call(unsigned op,uint64_t deadline_us)
         return r;
     }
     if(state==POSTED)return g2d.op==op?0:-1;
-    if(op==OPEN_OP)g2d.job_deadline=os_media_job_deadline(ss_grant(),deadline_us);
+    if(op==OPEN_OP)g2d.job_deadline=os_media_requested_deadline(deadline_us);
     g2d.op=op;g2d.waiter=xTaskGetCurrentTaskHandle();
     atomic_store_explicit(&g2d.request,POSTED,memory_order_release);
     xTaskNotifyGive(owner);
@@ -990,7 +990,7 @@ int ss_g2d_run_until(const struct ss_g2d_job *job,struct ss_g2d_done *done,uint6
     if(!job)return -1;
     const unsigned state=atomic_load_explicit(&g2d.request,memory_order_acquire);
     if(granted()&&state!=POSTED&&state!=DONE){
-        uint64_t deadline=os_media_job_deadline(ss_grant(),deadline_us);
+        uint64_t deadline=os_media_requested_deadline(deadline_us);
         if(deadline<=now_us())return -1;
         g2d.job=*job;g2d.job_deadline=deadline;
     }

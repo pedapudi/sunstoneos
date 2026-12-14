@@ -20,6 +20,7 @@
 #include "a733_video_encode_platform.h"
 #include "a733_video_h264_encode.h"
 #include "cpu-return.h"
+#include "media-deadline.h"
 #include "device-fault.h"
 #include "dma_address_width.h"
 #include "aarch64_device_memory.h"
@@ -168,20 +169,9 @@ static uint64_t session_deadline(void)
     const uint64_t end=board.session.deadline_us;
     return !end?UINT64_MAX:end>10000?end-10000:0;
 }
-static uint64_t grant_deadline(uint64_t requested)
-{
-    const struct ss_grant *grant=ss_grant();
-    const uint64_t cutoff=grant?grant->finish_by_us:0;
-    return requested&&(!cutoff||requested<cutoff)?requested:cutoff;
-}
 static uint64_t bound_work_deadline(uint64_t requested)
 {
-    uint64_t cutoff=session_deadline();
-    if(os_returning()){
-        if(board.session.deadline_us<=OS_CPU_RETURN_RESERVE_US)return 0;
-        cutoff=board.session.deadline_us-OS_CPU_RETURN_RESERVE_US;
-    }
-    const uint64_t until=grant_deadline(requested);
+    const uint64_t cutoff=session_deadline(),until=os_media_requested_deadline(requested);
     return until<cutoff?until:cutoff;
 }
 static uint64_t close_deadline(void)
@@ -1298,7 +1288,7 @@ int ss_video_encode_submit_until(const struct ss_video_encode_job *job,uint64_t 
     if(!granted())return -1;
     ve.submit_refusal=0;
     if(!job||atomic_load(&ve.dev.quiesce_wanted)||atomic_load(&ve.dev.phase)!=OS_DEVICE_OPEN)return -1;
-    deadline_us=grant_deadline(deadline_us);
+    deadline_us=os_media_requested_deadline(deadline_us);
     if(deadline_us<=now_us())return submit_refuse(VE_STEP_ENCODE_TIMEOUT,0);
     const uint64_t n=atomic_load_explicit(&ve.submitted,memory_order_relaxed);
     if(n-atomic_load_explicit(&ve.reaped,memory_order_acquire)>=ve.stream.outstanding)return 0;

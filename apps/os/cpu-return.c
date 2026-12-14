@@ -1,8 +1,8 @@
 /* The one stop routine (power-plan D1) and the returning lifetime's supervision before it. Every lifetime that stops
  * (returning and resident) ends through os_stop_supervise: the owners stop class by class, cores 1-7 park, and the EL3
  * stop resets the system (apps/os/boot.patch resident_reset) with GP2 naming the next boot. A returning (bench) session
- * halts when its application finishes or fails, so the host reads the result over USB0 and sends `reboot usb`; at the
- * session's finish time the halt becomes the DEADLINE reset. */
+ * halts when its application finishes or fails, so the host reads the result over USB0 and sends `reboot usb`. The
+ * session has no time bound: the host decides how long a run may take, and a hang ends at the host-armed WDT0. */
 #include "cpu-return.h"
 #include "os-task.h"
 #include "sunstone_stack_callbacks.h"
@@ -20,13 +20,12 @@
 #include <string.h>
 #include "npu.h"
 #include "a733_mmio.h"
-/* The host arms WDT0 in this mode before launch, waits for the session
- * length plus one interval, and reads the breadcrumbs at this address after a
- * watchdog reset (apps/os/cpu-return-host.py). Version 3: the session carries
- * its length (the board prefix's lifetime_seconds), so the last word, which
- * held a compiled length in version 2, is zero. */
-__attribute__((used,retain)) const uint64_t os_cpu_return_watchdog[5]={
-    UINT64_C(0x31544457534f5243),3,SUNSTONE_CRUMB_WATCHDOG_MODE,SUNSTONE_CRUMB_RTC,0
+/* The host arms WDT0 in this mode before launch, which bounds a hang: the supervisor restarts it every OS_RENEW_US
+ * while the OS is live. The host reads the breadcrumbs at this address after a watchdog reset
+ * (apps/os/cpu-return-host.py). Version 4: the session has no length, so the marker carries none; the host's own limit
+ * bounds a run (docs/board-runner.md). */
+__attribute__((used,retain)) const uint64_t os_cpu_return_watchdog[4]={
+    UINT64_C(0x31544457534f5243),4,SUNSTONE_CRUMB_WATCHDOG_MODE,SUNSTONE_CRUMB_RTC
 };
 static atomic_uint closing,pmic_done;
 /* The stop: its target (os_stop_request), the deadline of the class being stepped (0 in a halt's quiet state), the
@@ -39,14 +38,8 @@ static TaskHandle_t terminal_handle[8];
 /* The site is the detail; the caller symbolizes the failing check. */
 __attribute__((noinline)) static _Noreturn void fail(unsigned detail)
 {board_fail_at(SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_CPU_RETURN<<12|(detail&0xfff),0,__builtin_return_address(0));platform_exit(detail);}
-/* A session that grants the GPU retires its linear queue before the finish, which takes up to 2 s of the reserve
- * (apps/os/gpu.c); every other session's application must finish by the ordinary cutoff. */
+/* A session that grants the GPU retires its linear queue before the finish (apps/os/gpu.c). */
 static int gpu_granted(void){return !!(os_session_devices()&SS_DEVICE_GPU);}
-static uint64_t completion_cutoff(void)
-{
-    if(gpu_granted())return (board.session.deadline_us-(OS_CPU_RETURN_RESERVE_US-2000000))*24;
-    return os_cpu_return_cutoff();
-}
 /* A refusal records why: board_live_refusal() bits, bit 31 for the last
  * 10 ms before the deadline, and the deadline in seconds in the site. */
 __attribute__((noinline)) static void bounded(void)
@@ -60,8 +53,6 @@ __attribute__((noinline)) static void bounded(void)
         board_live_refusal()|(late?1u<<31:0),__builtin_return_address(0));
     platform_exit(detail);
 }
-uint64_t os_cpu_return_cutoff(void)
-{return (board.session.deadline_us-OS_CPU_RETURN_RESERVE_US)*24;}
 uint64_t os_stop_deadline_us(void){return atomic_load_explicit(&stop_deadline,memory_order_acquire);}
 static uint64_t return_lock_deadline(void *unused)
 {(void)unused;return os_stop_deadline_us();}
@@ -108,7 +99,7 @@ int os_stop_request(enum os_stop_target t)
     if(atomic_compare_exchange_strong_explicit(&target,&none,t,memory_order_acq_rel,memory_order_acquire)){
         atomic_store_explicit(&closing,1,memory_order_release);
     }else{
-        /* A halt takes a later reboot, a CRITICAL reading or its bounded session's finish time; the classes it has
+        /* A halt takes a later reboot or a CRITICAL reading; the classes it has
          * already stopped stay done (apps/os/quiesce.h). */
         unsigned halt=OS_STOP_HALT;
         if(t==OS_STOP_HALT||
@@ -147,9 +138,7 @@ int os_cpu_return_pmic_fault(uint32_t site,uint32_t value,const void *caller)
 {return os_quiesce_fault(&pmic_quiesce,site,value,caller);}
 int os_cpu_return_start(void)
 {
-    /* Every lifetime registers the PMIC owner and creates the terminals, which park the secondary cores at a stop's end.
-     * Only the returning lifetime checks its deadline. */
-    if(os_returning()&&board.session.deadline_us<=OS_CPU_RETURN_RESERVE_US+10000)return 0;
+    /* Every lifetime registers the PMIC owner and creates the terminals, which park the secondary cores at a stop's end. */
     providers.shared.locks.deadline=SS_STACK_BIND(a733_platform_locks.deadline,return_lock_deadline);
     providers.shared.pin_native.locks.now=SS_STACK_BIND(a733_pin_lock.now,return_pin_now);
     SS_STACK_TARGET(os_quiesce.step,pmic_quiesce_step);
@@ -166,8 +155,7 @@ int os_cpu_return_start(void)
  * `reboot usb`. */
 void os_cpu_return_begin(const uint8_t *text,size_t bytes)
 {
-    if((!text&&bytes)||bytes>os_application_result_capacity()||os_stop_requested()||
-       a733_smp_counter()>=completion_cutoff())fail(0x738);
+    if((!text&&bytes)||bytes>os_application_result_capacity()||os_stop_requested())fail(0x738);
     if(gpu_granted()&&!os_gpu_return_ready())fail(0x740);
     if(!os_cpu_return_devices_ready())fail(0x741);
     const struct ss_result *result=os_application_result();
@@ -209,26 +197,17 @@ void os_cpu_return_pmic(void)
     for(;;)vTaskSuspend(NULL);
 }
 extern void os_radio_watch(void) __attribute__((weak));
-/* The returning lifetime's supervisor pass before a stop: the host-armed WDT0 is restarted while the board is live and
- * inside its deadline. An application still running at the cutoff records its latest progress site (and the unmet NPU
- * retirement conditions) and the session ends with the DEADLINE stop to FEL. */
+/* The returning lifetime's supervisor pass before a stop: the host-armed WDT0 is restarted while the board is live.
+ * The session has no end of its own: the application runs until it finishes or fails, the host's `reboot usb` stops
+ * it, or a hang lets WDT0 reset the board. */
 void os_cpu_return_supervise(void)
 {
     bounded();
-    /* Live and before the deadline: restart WDT0. fail() never returns, and a
-     * stalled supervisor stops the restarts, so WDT0 resets one interval later. */
+    /* Live: restart WDT0. fail() never returns, and a stalled supervisor stops the restarts, so WDT0 resets one
+     * interval later. */
     sunstone_watchdog_restart();
     /* The radio's stall watch (apps/os/radio.c), in images with the radio station. */
     if(os_radio_watch)os_radio_watch();
-    uint64_t cutoff=os_cpu_return_cutoff();
-    /* The recognizer starts this phase before its original cutoff, after
-     * every inference worker stopped. Recognition itself gets no extension. */
-    if(os_gpu_return_started())cutoff=completion_cutoff();
-    if(a733_smp_counter()<cutoff)return;
-    const unsigned npu=os_granted(OS_GRANT_NPU)?os_npu_retirement_state()&0x7fffu:0;
-    board_fail_note(SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_CPU_RETURN<<12|0x73c|(uint32_t)npu<<16,
-        os_application_progress_site(),SUNSTONE_CRUMB_HERE());
-    if(!os_stop_request(OS_STOP_DEADLINE))fail(0x73c);
 }
 /* The stop itself. The supervisor steps it on each pass; nothing here waits. */
 extern int os_watchdog_reload(void *supervisor);
@@ -318,15 +297,14 @@ int os_stop_supervise(void *supervisor)
     const enum os_stop_target t=os_stop_target();
     const int halt=t==OS_STOP_HALT;
     /* Only a reboot keeps the running policy word: if its stop hangs, WDT0's reset still boots the card, which is where
-     * the reboot goes. Every other target ends serving (FEL, a deadline, a CRITICAL reading, a halt awaiting power-off),
-     * so a hang in it takes the gate's warm path to FEL (apps/os/watchdog.c os_watchdog_policy). */
+     * the reboot goes. Every other target ends serving (FEL, the stop-on-finish diagnostic's end, a CRITICAL reading, a
+     * halt awaiting power-off), so a hang in it takes the gate's warm path to FEL (apps/os/watchdog.c
+     * os_watchdog_policy). */
     if(t!=OS_STOP_REBOOT&&os_watchdog_policy(supervisor,0)!=1)return 0;
     if(halt&&atomic_load_explicit(&halted,memory_order_acquire)){
-        /* A bounded session's run ends at its finish time even when halted (D2): the halt becomes its DEADLINE reset,
-         * inside the session's lifetime, which renewal must not outlive. */
-        const uint64_t finish=os_application_finish_by_us();
-        if(!finish||now<finish||!os_stop_request(OS_STOP_DEADLINE)){halt_led();return board_resident_halt_renew(supervisor);}
-        return stop_renew(supervisor,now);
+        /* A halted board serves USB0 until `reboot`, `reboot usb` or the removal of power; a hang of its kept owners
+         * stops the renewal. */
+        halt_led();return board_resident_halt_renew(supervisor);
     }
     /* USB0 carries the command's reply and, in a halt, the next command; the reset ends it with the board. */
     os_quiesce_exclude(1u<<OS_QUIESCE_USB0);

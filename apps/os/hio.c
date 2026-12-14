@@ -411,12 +411,7 @@ static void close_pwm(struct slot *s)
 /* --- owner: commands ------------------------------------------------------------------------------------------------ */
 static int pad_level(const struct slot *s){return (int)((rd(bank_base(s->pin->bank)+0x10)>>s->pin->pin)&1u);}
 static uint64_t sample_deadline(uint64_t start,uint64_t duration)
-{
-    const uint64_t finish=ss_grant()->finish_by_us;
-    const uint64_t limit=finish?sunstone_deadline_counter(finish):UINT64_MAX;
-    if(start>=limit)return limit;
-    return start+(duration<limit-start?duration:limit-start);
-}
+{return duration<UINT64_MAX-start?start+duration:UINT64_MAX;}
 static int sample_expired(uint64_t now,uint64_t limit)
 {return now>=limit||atomic_load_explicit(&quiesce_wanted,memory_order_relaxed);}
 static int run_command(void)

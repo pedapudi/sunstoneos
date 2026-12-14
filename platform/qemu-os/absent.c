@@ -102,7 +102,6 @@ int os_stop_requested(void) { return 0; }
 uint64_t os_stop_deadline_us(void) { return 0; }
 int os_cpu_return_pmic_fault(uint32_t site,uint32_t value,const void *caller)
 { (void)site;(void)value;(void)caller;return 0; }
-uint64_t os_cpu_return_cutoff(void) { return UINT64_MAX; }
 /* The stop routine is in apps/os/cpu-return.c too, which is not linked: its start, which every lifetime now calls,
  * registers nothing here, no stop command is taken, no terminal needs EL1, and a CRITICAL reading takes the thermal
  * owner's failure path. */

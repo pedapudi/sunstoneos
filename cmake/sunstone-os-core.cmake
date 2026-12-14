@@ -299,10 +299,10 @@ list(REMOVE_ITEM os_sources "${os_root}/apps/board/main.c")
 list(APPEND os_sources "${os_build}/main.c")
 list(APPEND os_patches "${os_root}/apps/os/main.patch")
 list(APPEND os_generated "${os_build}/main.c")
-# The radio profile bounds follow the admitted lifetime (apps/os/radio_profile.c); the returning lifetime takes the
-# supervised ones.
+# No OS session has an end, so the OS takes its own radio profile bounds (apps/os/radio_profile.c), not those of the
+# board images' 60 s session.
 list(REMOVE_ITEM os_sources "${os_root}/apps/board/radio_profile.c")
-list(APPEND os_added apps/os/radio_profile.c apps/os/radio_profile_supervised.c)
+list(APPEND os_added apps/os/radio_profile.c)
 # The I2S capture service and the RAM-copy service are in every image, and a session grants each (docs/designs/
 # one-os-image.md). They share DMA0's one owner (apps/os/dma.c). The sources are the I2S image's receive composition
 # (cmake/a733-i2s-application.cmake).

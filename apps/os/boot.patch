@@ -32,7 +32,7 @@
 +}
 +/* A stop's reset ending, resident or returning (power-plan D1 and D3; os_stop_supervise in apps/os/cpu-return.c), on core 0 with
 + * cores 1-7 parked at EL1 and the EL3_STOP crumb in LAST. GP2 names where the next boot goes: boot-once runs the card
-+ * again (a reboot); the boot ROM's FEL request returns to the USB loader (reboot usb, the session deadline, a CRITICAL
++ * again (a reboot); the boot ROM's FEL request returns to the USB loader (reboot usb, the stop-on-finish diagnostic, a CRITICAL
 + * reading). The reset is the stage-2 loader's (boot/a733/stage2/loader.c system_reset): with WDT0 disarmed first, as
 + * the manual asks of WDT_SRST_REG (A733 manual 8.3.6.3), and the ROM redirect words cleared, since the gate refuses a
 + * nonzero one. If the board still runs 100 ms later the reset did not happen: GP2 gets back the policy word it held

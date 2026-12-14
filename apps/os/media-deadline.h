@@ -4,18 +4,18 @@
 #include "cpu-return.h"
 #include "sunstone_app.h"
 
-static inline uint64_t os_media_job_deadline(const struct ss_grant *grant, uint64_t requested)
+/* The deadline an application asked for, or none (UINT64_MAX) when it passed zero. A session has no time bound, so a job
+ * without a deadline of its own runs until it completes or a stop (`reboot usb`, a CRITICAL reading) quiesces its owner. */
+static inline uint64_t os_media_requested_deadline(uint64_t requested)
 {
-    uint64_t deadline = grant->finish_by_us;
-    return requested && (!deadline || requested < deadline) ? requested : deadline;
+    return requested ? requested : UINT64_MAX;
 }
 
-/* Keep the supervisor's CPU/device return interval available after a timeout. */
+/* A job's deadline, short of the session's end by the 10 ms every session bound keeps. */
 static inline uint64_t os_media_return_clip(uint64_t deadline, uint64_t session_end)
 {
-    uint64_t reserve = os_returning() ? OS_CPU_RETURN_RESERVE_US : 10000u;
-    if (session_end <= reserve) return 0;
-    uint64_t cutoff = session_end - reserve;
+    if (session_end <= 10000u) return 0;
+    uint64_t cutoff = session_end - 10000u;
     return deadline < cutoff ? deadline : cutoff;
 }
 

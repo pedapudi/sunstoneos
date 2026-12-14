@@ -239,8 +239,8 @@ elseif(SUNSTONE_APPLICATION STREQUAL "large-region-test")
     message(FATAL_ERROR "large-region-test needs -DSUNSTONE_A733_DRAM_DECODE_PROBE=ON")
   endif()
   # The test runs on the A76 cluster with CPU clock grants. Its session lists the card file as large region 0
-  # (tools/session.py --large) and grants a 120 s run deadline (--run-us), 40 s for the short read and the failure
-  # variant; the lifetime follows the run deadline (tools/session_lifetime.py). The image links the card loader.
+  # (tools/session.py --large); the runner's default run limit (tools/board.py RUN_SECONDS) covers its run. The image
+  # links the card loader.
   set(large_region_source "${SUNSTONE_SOURCE_ROOT}/apps/large-region-test/main.c")
   option(SUNSTONE_LARGE_REGION_FAIL_AFTER_READ "Fail the application after the card file listed in the session passes its digest check" OFF)
   option(SUNSTONE_LARGE_REGION_SHORT_READ "Read the card file listed in the session and report SD waits" OFF)

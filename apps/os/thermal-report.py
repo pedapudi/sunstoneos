@@ -6,19 +6,18 @@ Only CPU-clock OS images answer it. Version 2 rows use a 125 ms schedule from th
 thermal owner, in physical order CPUB, DDR, NPU, CPUL, GPU. The report survives
 later recognitions; a critical board failure can prevent its USB delivery.
 """
-import importlib.util
-from pathlib import Path
 import struct
-
-_spec = importlib.util.spec_from_file_location('thermal_session_lifetime', Path(__file__).resolve().parents[2] / 'tools/session_lifetime.py')
-lifetime = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(lifetime)
 
 OP, MAGIC = 7, 0x5448524d
 LEGACY_HEADER_BYTES = 72
-HEADER_BYTES, ROW_BYTES = lifetime.THERMAL_HEADER_BYTES, lifetime.THERMAL_ROW_BYTES
-MAX_ROWS = lifetime.THERMAL_MAX_ROWS
+# apps/os/thermal-report.h: the 80-byte header and 56-byte row; the report's byte count is a uint32_t.
+HEADER_BYTES, ROW_BYTES = 80, 56
+MAX_ROWS = ((1 << 32) - 1 - HEADER_BYTES) // ROW_BYTES
 MAX_BYTES = HEADER_BYTES + ROW_BYTES * MAX_ROWS
+# The OS's table (apps/os/thermal.c os_thermal_memory): ten rows per second for OS_THERMAL_RECORD_SECONDS, 60 s, plus an
+# initial and a terminal row.
+RECORD_SECONDS = 60
+ROWS = RECORD_SECONDS * 10 + 2
 PERIOD_US = 125000
 # configTICK_RATE_HZ=1000: one wakeup tick and one read/publication tick.
 # Integer microseconds from the 24 MHz counter add at most 1 us. This is an
@@ -98,10 +97,9 @@ def classify(report):
     return 'complete'
 
 
-def capture(exchange, epoch, generation, *, lifetime_seconds):
-    """Read an already published window within the session's declared table size."""
-    lifetime.check_thermal(lifetime_seconds)
-    max_extent = HEADER_BYTES + lifetime.thermal_rows(lifetime_seconds) * ROW_BYTES
+def capture(exchange, epoch, generation):
+    """Read an already published window within the OS's table size."""
+    max_extent = HEADER_BYTES + ROWS * ROW_BYTES
 
     def page(offset, count, expected=0, total=None):
         frame = exchange(struct.pack('<BBHIQ', OP, 0, count, offset, expected))

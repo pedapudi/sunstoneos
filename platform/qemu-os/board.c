@@ -360,10 +360,10 @@ void kernel_main(void)
         c.magic = A733_OS_RESIDENT_CONTRACT_MAGIC;
         qemu_os_watchdog_arm();
     } else {
-        /* The runner's launcher: the diagnostic deadline ends the lifetime the session carries. */
-        c.diagnostic_deadline = start + (uint64_t)((const struct a733_board_session *)(uintptr_t)A733_BOARD_SESSION_ADDRESS)
-            ->lifetime_seconds * A733_SMP_COUNTER_HZ;
-        c.expires_at = c.diagnostic_deadline;
+        /* The runner's launcher: an OS session has no time bound, so no diagnostic deadline and no expiry. The
+         * scenario's limit ends a run that does not end itself (qemu_os.h limit_us). */
+        c.diagnostic_deadline = A733_SMP_NO_DEADLINE;
+        c.expires_at = A733_SMP_NO_DEADLINE;
         c.magic = A733_OS_CONTRACT_MAGIC;
     }
     if (!a733_smp_contract_valid(&c, a733_smp_counter())) platform_panic("launch contract refused", 1);

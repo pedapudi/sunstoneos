@@ -42,8 +42,8 @@ struct ss_video_encode_stream_config {
      * capacity, limited by the encoder's bitstream size register. */
     uint32_t h264_picture_bytes;
 };
-/* The deadline is in absolute counter microseconds. Zero uses the application's finish time.
- * A resident application without a finish time supplies an explicit deadline. */
+/* The deadline is in absolute counter microseconds. Zero asks for no deadline of the job's own: the job runs until it completes or a stop ends the session (a session has
+ * no time bound). */
 int ss_video_encode_open_stream_until(const struct ss_video_encode_stream_config *config, uint64_t deadline_us);
 int ss_video_encode_open_stream(const struct ss_video_encode_stream_config *config);
 /* Default configuration used by ss_video_encode_open. */
@@ -106,8 +106,8 @@ int ss_video_encode_picture_until(const struct ss_video_encode_job *job, uint64_
 int ss_video_encode_submit(const struct ss_video_encode_job *job);
 /* Absolute counter microseconds for the queued picture, hardware completion and result.
  * When the interrupt arrives in time and the owner observes it late, the owner retires the picture and reap reports
- * a late result. Zero selects the application's finish time, which also bounds an explicit deadline when present.
- * A resident application without a finish time supplies a deadline for each picture. */
+ * a late result. Zero asks for no deadline of the job's own: the job runs until it completes or a stop ends the session (a session has
+ * no time bound). */
 int ss_video_encode_submit_until(const struct ss_video_encode_job *job, uint64_t deadline_us);
 int ss_video_encode_reap(struct ss_video_encode_done *out);
 /* Copy the answer of the latest encode into out: 1 copied, 0 none yet, -1 not granted. */

@@ -89,7 +89,6 @@ struct ss_grant {
     uint32_t capture_frames;        /* I2S: exact frames; 0 without capture */
     uint32_t npu_core;              /* the core whose task may use the NPU queue (SS_NPU_CORE_NONE without it): the main core on the
                                      * A55 cluster, else a worker core, on which the application creates its producer task */
-    uint64_t finish_by_us;          /* counter microseconds; 0 in a resident session whose run has no bound */
 };
 
 /* Optional composition of trusted GPU submitters in the application
@@ -164,9 +163,10 @@ int ss_memory_acquire(uint64_t bytes, unsigned access, void **base);
 int ss_memory_release(void *base);
 /* 1 live with the granted devices ready, 0 not ready yet, -1 ended. */
 int ss_live(void);
-/* 1 once the OS stops: a `reboot`, `reboot usb` or `halt` command, or the end of a bounded session (its finish time less
- * the window ss_progress_window declared). The main task's waits return when it begins. The application then finishes
- * (ss_finish) within that window; one still running at its end is recorded, and a reboot goes ahead without it. */
+/* 1 once the OS stops: a `reboot`, `reboot usb` or `halt` command. A session has no time bound of its own: the host ends
+ * a run with `reboot usb`. The main task's waits return when the stop begins. The application then finishes (ss_finish)
+ * within the window ss_progress_window declared; one still running at its end is recorded, and a reboot goes ahead
+ * without it. */
 int ss_stop_requested(void);
 /* One atomic store: this application's supervision record. */
 void ss_progress(void);
@@ -436,9 +436,8 @@ int ss_input_dropped(uint64_t *events);
  * Call the class operation again after waking; notifications may coalesce. */
 void ss_usb_wait(uint32_t wait_us);
 /* Application tasks: wait to an absolute microsecond deadline in the
- * ss_counter_ticks()/24 epoch, clipped to the granted work finish. A deadline
- * at or before the current time returns at once. In a resident session
- * without a finish time (finish_by_us 0), UINT64_MAX waits without one. The main task and workers on
+ * ss_counter_ticks()/24 epoch. A deadline at or before the current time
+ * returns at once; UINT64_MAX waits without one. The main task and workers on
  * CPUs with local deadline timers use a precise timer. An unregistered worker
  * on a CPU without one rounds its timeout up past the deadline to a kernel tick. Wake hints
  * may return early; recheck the operation after each return. An exhausted
@@ -559,7 +558,7 @@ int ss_progress_window(uint64_t window_us);
 /* Copy the result into the OS result record and end this application. In a
  * returning lifetime the OS then returns to the host; in the resident
  * lifetime the record stays readable over the host channel. Refused
- * results (too large, after finish_by_us) end the session as ss_fail does. */
+ * results (too large) end the session as ss_fail does. */
 SS_NORETURN void ss_finish(const void *result, size_t bytes);
 /* End the session with an application-defined detail word. */
 SS_NORETURN void ss_fail(uint32_t detail);

@@ -12,8 +12,8 @@
 #include "a733_fault.h"
 #endif
 uint64_t a733_smp_counter(void);
-/* The absolute runtime deadline (apps/board/main.c). The sealed session's
- * board prefix has zero time fields and cannot bound a wait. */
+/* The absolute runtime deadline (apps/board/main.c): in the OS it lies beyond every counter value, as no OS session
+ * has an end, and it stands for "no bound". The sealed session's board prefix has zero time fields. */
 uint64_t board_runtime_deadline_us(void);
 /* Windows bound active work and the interval from a wake to its checked
  * result. They are configuration, not board measurements of worst latency. */
@@ -162,27 +162,17 @@ static uint64_t stop_detail;
 __attribute__((used,retain)) const uint64_t os_resident_test_profile[3]={
     UINT64_C(0x3154534554525353),2,0x6004};
 #endif
-/* Whether completion ends a resident session: always in the stop-on-finish
- * diagnostic, otherwise when the session bounds the application's run (its
- * run description's run time, so the application has a finish time). A
- * bounded session is a bench card boot: its end resets the board, and the
- * card gate returns it to FEL. An unbounded session, a production card boot,
- * continues supervising after completion. The finish time is published before
- * the application starts and never changes. */
-static int stops_on_finish(void)
-{
-#ifdef SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH
-    return 1;
-#else
-    return os_application_finish_by_us()!=0;
-#endif
-}
-/* A bounded session ends through the stop routine (D2), so a renewal that stops is never its completion: a board_live
+/* Only the stop-on-finish diagnostic ends a resident session at its application's completion; every other resident
+ * session continues supervising after completion until a stop command, a hang or the removal of power ends it. The
+ * diagnostic ends through the stop routine (D2), so a renewal that stops is never its completion: a board_live
  * refusal, which bypasses renewal, records 0xfff when no selected service has gone stale. */
 static uint64_t resident_stop_detail(void)
 {
-    if(!stops_on_finish())return stop_detail;
+#ifdef SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH
     return stop_detail?stop_detail:0xfff;
+#else
+    return stop_detail;
+#endif
 }
 /* A GPU loss: a GPU fault ended the boot, or the recognizer went silent while
  * it waited for OPEN or for a job's record. The supervisor calls this after
@@ -196,20 +186,7 @@ uint64_t board_resident_stop_detail(void)
         return OS_STOP_DETAIL_GPU_LOSS;
     return resident_stop_detail();
 }
-#include "sunstone_session.h"
-const struct ss_run_fact *os_session_run(void);
 int os_watchdog_policy(void *supervisor,int running);
-/* A session with no end: no run time in its run description (and not the stop-on-finish diagnostic). Read from the
- * sealed session, so it holds from the first supervisor pass, before the application publishes its finish time. */
-static int serves_indefinitely(void)
-{
-#ifdef SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH
-    return 0;
-#else
-    const struct ss_run_fact *run=os_session_run();
-    return !run||!run->run_us;
-#endif
-}
 
 struct board_radio;
 struct board_radio *os_board_radio(void) __attribute__((weak));
@@ -257,22 +234,16 @@ int board_resident_renew(void *supervisor,uint64_t first_expiry)
      * startup. Records never return to zero, so this precedes any renewal. */
     if(r<0&&ticks<first_expiry)return 1;
     if(r!=1){if(first<OS_SERVICES)stop_detail=first+1;return 0;}
+#ifdef SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH
+    /* The diagnostic ends through the stop routine (power-plan D2) once its application has finished and the selected
+     * services report. It never writes the running value, so its hang keeps the warm path to FEL and its record. */
+    if(os_application_succeeded()&&os_stop_deadline_request)(void)os_stop_deadline_request();
+#else
     /* Every service the session granted has reported, USB0's console among them, so the host can reach this OS: from
-     * here a session with no end is serving, and a hang of it boots the card again instead of entering FEL
-     * (docs/designs/card-boot.md, rule 3). A bounded session's hang keeps the warm path to FEL and its record. */
-    if(serves_indefinitely()&&os_watchdog_policy(supervisor,1)!=1)return 0;
-    /* A bounded session (its application has a finish time) ends through the stop routine (power-plan D2), once the
-     * selected services report: when its application finishes, or one application window before the finish time, so
-     * the application, told by ss_stop_requested, finishes inside the window it declared before the finish time fails
-     * it; at the finish time itself when the run is no longer than the window, so the run is not cut short before it
-     * starts. The finish time is published as the run starts (apps/os/application.c), which this pass first sees within
-     * one supervisor period. */
-    static uint64_t run_seen;
-    const uint64_t finish=os_application_finish_by_us(),window=os_application_window_us;
-    if(finish&&!run_seen)run_seen=now;
-    const uint64_t stop_at=!finish?0:finish>window&&finish-window>run_seen?finish-window:finish;
-    if(stops_on_finish()&&(os_application_succeeded()||(stop_at&&now>=stop_at))&&os_stop_deadline_request)
-        (void)os_stop_deadline_request();
+     * here the session is serving, and a hang of it boots the card again instead of entering FEL
+     * (docs/designs/card-boot.md, rule 3). */
+    if(os_watchdog_policy(supervisor,1)!=1)return 0;
+#endif
     return 1;
 }
 /* Supervising task only, in a halt's quiet state (apps/os/cpu-return.c): the owners a halt keeps are the PMIC, USB0 and

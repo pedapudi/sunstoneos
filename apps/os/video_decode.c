@@ -860,9 +860,9 @@ static int call(unsigned op,const struct ss_video_decode_jpeg *job,uint64_t dead
 #ifdef SUNSTONE_VDEC_CODEC
        ||op==DECODE_OP
 #endif
-      )vd.job_deadline=os_media_job_deadline(ss_grant(),deadline_us);
+      )vd.job_deadline=os_media_requested_deadline(deadline_us);
     if(job){
-        uint64_t deadline=os_media_job_deadline(ss_grant(),deadline_us);
+        uint64_t deadline=os_media_requested_deadline(deadline_us);
         if(deadline<=now_us())return -1;
         vd.job=*job;vd.job_deadline=deadline;
     }

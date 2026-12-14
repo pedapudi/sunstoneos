@@ -128,10 +128,13 @@ static uint64_t fresh_until(void)
     }
     return until+A733_THERMAL_STALE_US;
 }
-/* The table holds the session's lifetime: ten rows per second plus an initial and a terminal row
- * (tools/session_lifetime.py thermal_rows), taken from the ledger at admission (os_thermal_memory). One
- * owner appends at most 8 rows/s. Readers acquire the count; published rows never change. No allocation,
- * I/O, wait or additional THS read occurs here. */
+/* The table holds the first OS_THERMAL_RECORD_SECONDS of a run: ten rows per second plus an initial and a terminal
+ * row (apps/os/thermal-report.py ROWS), taken from the ledger at admission (os_thermal_memory). A session has no length
+ * to size it from. 60 s is the length the table had for a bench session's default lifetime; whether any reader needs
+ * longer is not known. Later rows are dropped and the overflow flag records it. One owner appends at most 8 rows/s.
+ * Readers acquire the count; published rows never change. No allocation, I/O, wait or additional THS read occurs
+ * here. */
+#define OS_THERMAL_RECORD_SECONDS 60u
 /* The first count publication releases this immutable cadence origin to the
  * recognizer, which publishes its selected first slot in the version 2 header. */
 static uint64_t thermal_record_origin_us;
@@ -223,7 +226,7 @@ int os_thermal_report_copy(uint64_t expected,uint32_t offset,size_t bytes,
 }
 static uint64_t deadline(void){return board.session.deadline_us-10000;}
 static int live(void)
-{return board_live(NULL)&&os_application_deadline()&&!atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)&&
+{return board_live(NULL)&&!atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)&&
     !atomic_load_explicit(&thermal.failed,memory_order_acquire)&&a733_smp_counter()/24<deadline();}
 static int owner(void)
 {return thermal.handle&&xTaskGetCurrentTaskHandle()==thermal.handle&&live();}
@@ -242,7 +245,7 @@ uint32_t os_cpu_return_thermal_state(void)
     return (thermal.active?0:1)|(thermal.driver.initialized?0:2)|(thermal.driver.fault?4:0)|(thermal.retaining?8:0)|
         (atomic_load_explicit(&thermal.failed,memory_order_acquire)?16:0)|
         (a733_clock_token_status(&providers.shared.clocks,&thermal.token)==A733_CLOCK_OK?0:32)|(board_live(NULL)?0:64)|
-        (os_application_deadline()?0:128)|(atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)?256:0);
+        (atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)?256:0);
 }
 static int now(void *v,uint64_t *n)
 {return v==&thermal?a733_counter_clock_now(&providers.shared.counter,n):0;}
@@ -385,7 +388,7 @@ static uint32_t lost_liveness(void)
         return (uint32_t)a733_clock_failed_by;
     }
 #endif
-    return 0x20000000u|(board_live(NULL)?0u:1u)|(os_application_deadline()?0u:2u)|
+    return 0x20000000u|(board_live(NULL)?0u:1u)|
         (atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)?4u:0u)|
         (atomic_load_explicit(&thermal.failed,memory_order_acquire)?8u:0u)|(a733_smp_counter()/24<deadline()?0u:16u)|
         ((atomic_load_explicit(&providers.shared.locks.retained,memory_order_acquire)&1u)?32u:0u)|((board_live_refusal()>>28&7u)<<8);
@@ -583,7 +586,7 @@ int os_thermal_memory(void)
     const struct os_session *s=os_session_admitted();
     if(readings.rows)return 1;
     if(!s)return 0;
-    const uint64_t capacity=(uint64_t)a733_board_session_seconds(&s->board)*10u+2u;
+    const uint64_t capacity=(uint64_t)OS_THERMAL_RECORD_SECONDS*10u+2u;
     /* Operation 7 stores the complete report's byte count in a uint32_t. */
     if(capacity>(UINT32_MAX-sizeof(struct os_thermal_report))/sizeof(*readings.rows))return 0;
     readings.rows=os_owner_memory_below(capacity*sizeof(*readings.rows),0,OS_MEMORY_CACHED,UINT64_C(1)<<32);
