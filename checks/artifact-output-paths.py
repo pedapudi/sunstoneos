@@ -44,7 +44,7 @@ def main():
             cases[name] = {'passed': False, 'failure': 'Existing artifact destination was accepted.'}
 
     refuses('slot-plan', slots.new_directory)
-    for name in ('smp', 'smp-observe', 'smp-supervised'):
+    for name in ('smp', 'smp-supervised'):
         host = module('artifact_' + name.replace('-', '_'), 'tools/check-a733-' + name + '.py')
         def prepare(destination, host=host, name=name):
             arguments = [args.output / 'version-two.elf', None]

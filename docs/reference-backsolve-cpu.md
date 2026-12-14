@@ -212,7 +212,7 @@ The vendor BL31 sets these values:
   port selects GIC-600 support (`allwinner-common-ncat2.mk:16`).
 
 The board reads `GICR_PWRR = n << 8` on frame `n`
-(`docs/a733-smp-supervised.md`, "ROM reads identify all interrupt frames").
+(`docs/history/a733-smp-supervised-20261214.md`, "ROM reads identify all interrupt frames").
 In the GIC-600 TRM's field layout, bits 23:16 are RDG, the redistributor number,
 and bits 15:8 are RDGO, the core's offset within it (TRM section 4.4.5, table
 4-26). All eight frames therefore report redistributor 0: one redistributor
