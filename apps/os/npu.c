@@ -454,15 +454,8 @@ static void stopped_wait(void)
 }
 static int caller(void)
 {return live()&&npu.client&&xTaskGetSchedulerState()==taskSCHEDULER_RUNNING&&xTaskGetCurrentTaskHandle()==npu.client;}
-/* A submission waits to the NPU's end, and at most the NPU row's supervision window (OS_SUPERVISED_ROWS,
- * apps/os/os-services.h) from the submit. A job that is still unanswered by then is a hung NPU or worker: the supervisor
- * would reset the board at that same window, with no record of where the NPU stopped. Ending the wait there costs a
- * healthy job nothing and lets the failure record name the worker's stage and marks first. */
-static uint64_t submit_wait_limit(uint64_t end,uint64_t now)
-{
-    const uint64_t window=os_task_rows[OS_TASK_NPU].window_us;
-    return now<end&&end-now>window?now+window:end;
-}
+/* A submission waits to the NPU's end; there is no application finish time to stop short of. */
+static uint64_t submit_wait_limit(uint64_t end){return end;}
 /* A stalled or mismatched reply retains the outstanding runtime ticket;
  * wrappers never retry a submission or free its windows. */
 static int call(enum npu_service_operation op,unsigned model,uint64_t timeout)
@@ -474,7 +467,7 @@ static int call(enum npu_service_operation op,unsigned model,uint64_t timeout)
     BOARD_PROGRESS(OS_TASK_NPU);
     uint64_t end=wait_limit(),submit_until=0;
     if(op==NPU_SERVICE_SUBMIT){
-        end=submit_wait_limit(end,now);
+        end=submit_wait_limit(end);
         /* An MMU exception may need the vendor cancel handshake followed by
          * the same bootstrap timeout used for OPEN. Leave that time before
          * the stop or thermal work deadline. */
@@ -653,7 +646,7 @@ int os_npu_queue_load_wait(void)
 {
     uint64_t now;
     if(progress(&now)!=1)return 0;
-    const uint64_t cutoff=wait_limit();
+    const uint64_t cutoff=submit_wait_limit(wait_limit());
     return now<cutoff&&wait_until(cutoff,1,0)==1&&clock_now(&now)&&now<cutoff;
 }
 void os_npu_queue_end(void){complete();}

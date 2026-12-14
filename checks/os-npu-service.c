@@ -410,13 +410,6 @@ static void declare(const struct ss_npu_config *c)
     declared = *c;
     atomic_store_explicit(&declared_state, c->slots || c->in_flight || c->graphs ? 2u : 0u, memory_order_release);
 }
-/* The supervision rows as the image's tables define them (apps/os/image-tables.c): the NPU's row gives the SUBMIT's
- * longest wait (apps/os/npu.c submit_wait_limit). */
-const struct os_task_row os_task_rows[OS_TASKS] = {
-    {"board-pmic",1000000},{"board-usb0",1000000},{"board-typec",1000000},{"board-power",1000000},{"board-usb2",1000000},
-    {"os-npu-check",0},
-    OS_TASK_TABLE
-};
 /* The service table (apps/os/services.c). The cases that run the service have opened it before the scheduler starts, so
  * the bootstrap's wait for the open returns at once; case 32 never opens it. */
 static TaskHandle_t npu_owner;
@@ -475,10 +468,9 @@ static void client_all(void)
             fclose(f);
         }
         if (fault_case) {
-            /* The record names the wait the SUBMIT had: to the NPU's end (apps/os/npu.c end()), and at most the NPU
-             * row's supervision window from the submit (submit_wait_limit). */
-            const uint64_t at = host_time_us();
-            expected_fault_window_ms[fault_jobs] = (unsigned)((submit_wait_limit(end(), at) - at) / 1000);
+            /* The record names the wait the SUBMIT had: to the NPU's end (apps/os/npu.c end(), the open's end when no stop
+             * has published a deadline), which no longer comes from an application finish time. */
+            expected_fault_window_ms[fault_jobs] = (unsigned)((end() - host_time_us()) / 1000);
             const int r = os_npu_submit(1000000);
             fault_result[fault_jobs] = r;
             if (r == 2) fault_seen[fault_jobs] = os_npu_last_fault;
@@ -1384,7 +1376,9 @@ int main(int argc, char **argv)
     }
     check_low_range_unmapped(&npu.device->runtime);
     check_constant_region_read_only();
-    npu.end = long_run ? UINT64_C(1000000000000) : UINT64_C(60000000);
+    /* The NPU's end (apps/os/npu.c end()), which bounds every wait. The fault case's blocked jobs wait until it, so it is
+     * 8 s there, inside the run's 30 s bound, as the application's finish time that once bounded them was. */
+    npu.end = long_run ? UINT64_C(1000000000000) : fault_case ? UINT64_C(8000000) : UINT64_C(60000000);
     npu.bootstrap = os_guarded_task_create_affinity_words(bootstrap, "os-npu-boot", STACK, NULL, 4,
                                                           &npu_tasks[0], OS_NPU_AFFINITY);
     TaskFunction_t worker = mode == 33 ? queue_client : client;
