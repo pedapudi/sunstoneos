@@ -103,7 +103,7 @@ static void storage_setup_selected(enum sunxi_mmc_kind kind,enum a733_mmc_emmc_h
     *pmic_model_word(&m.power,0x02000070)=1;
     *pmic_model_word(&m.power,0x02000190)=2; /* Externally held eMMC reset. */
     struct a733_mmc_platform_config c={.owner=42,.handoff=200,.topology=201,
-        .kind=kind,.emmc_host=host,.deadline_us=1000000,.lifetime_deadline_us=10000000,.voltage_mask=0x00300000,
+        .kind=kind,.emmc_host=host,.deadline_us=1000000,.voltage_mask=0x00300000,
         .fabric={0,1u<<31,1u<<31},.fabric_hz={24000000,24000000,24000000}};
     const unsigned pins[]={0,1,5,6,8,9,10,11,13,14,15,16};
     for(unsigned i=0;i<(kind==SUNXI_MMC_SD?7u:12u);++i) {

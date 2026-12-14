@@ -64,7 +64,7 @@ static int construct(void)
  storage_read.deadline=now+storage_read.session.identify_us;
  storage_read.config=(struct a733_mmc_platform_config){.owner=storage_read.session.owner,
  .handoff=storage_read.session.authority,.topology=board.session.topology,
- .deadline_us=storage_read.deadline,.lifetime_deadline_us=limit(),
+ .deadline_us=storage_read.deadline,
 #ifdef SUNSTONE_EMMC_READ
  .kind=SUNXI_MMC_EMMC,.emmc_host=storage_read.session.emmc_host,
 #else

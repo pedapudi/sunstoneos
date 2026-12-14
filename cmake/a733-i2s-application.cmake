@@ -9,11 +9,9 @@ file(MAKE_DIRECTORY "${i2s_build}")
 get_target_property(i2s_sources sunstone-a733-storage-maintenance SOURCES)
 foreach(source IN ITEMS
  platform/a733-storage-maintenance/main.c platform/a733-storage-maintenance/session.c
- platform/a733-storage-maintenance/admission.c platform/a733-storage-update/bootstrap.c
- platform/a733-storage-update/worker.c platform/a733-storage-update/usb.c
- drivers/storage/a733_storage_update.c drivers/storage/storage_update_usb.c
+ platform/a733-storage-maintenance/admission.c
  drivers/storage/a733_mmc_platform.c drivers/storage/a733_mmc_platform_native.c
- drivers/storage/sunxi_mmc.c drivers/watchdog/a733_maintenance_watchdog.c)
+ drivers/storage/sunxi_mmc.c)
  list(REMOVE_ITEM i2s_sources "${i2s_root}/${source}")
 endforeach()
 list(REMOVE_ITEM i2s_sources "${storage_build}/build-id.c")

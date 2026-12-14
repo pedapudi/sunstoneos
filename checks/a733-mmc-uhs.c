@@ -136,7 +136,7 @@ static void begin(unsigned pf_mode, unsigned fast, unsigned caps)
     *pmic_model_word(&m.power, 0x02000048) = 2u << 10;
     *pmic_model_word(&m.power, 0x02000070) = 1;
     struct a733_mmc_platform_config c = {.owner = 42, .handoff = 200, .topology = 201, .kind = SUNXI_MMC_SD,
-        .deadline_us = 8000000, .lifetime_deadline_us = 10000000, .voltage_mask = 0x00300000,
+        .deadline_us = 8000000, .voltage_mask = 0x00300000,
         .sd_profile = SUNXI_MMC_SD_UHS_SDR104, .sdr25_only = (uint8_t)cfg_sdr25, .start_1v8 = (uint8_t)cfg_start18, .dma = cfg_dma ? dma_area : NULL,
         .dma_slots = cfg_dma ? SUNXI_MMC_DMA_SLOTS(128u * 1024u) : 0,
         .pf_switchable = (uint8_t)!cfg_pf_fixed,
@@ -226,13 +226,6 @@ static void attempt_timeout(uint8_t *buffer)
         assert(!m.platform.fault_why);
         read_ok(buffer);
     }
-
-    uint64_t caller = m.platform.config.lifetime_deadline_us;
-    assert(a733_mmc_platform_read(&m.platform, 8, 8, buffer, 4096, caller) == A733_MMC_PENDING);
-    commands = u.base.command_count;
-    m.power.now = caller;
-    assert(a733_mmc_platform_poll(&m.platform) == A733_MMC_RETAINED);
-    assert(m.platform.core.borrowed == buffer && m.platform.fault && u.base.command_count == commands);
 
     /* An expired attempt cannot be recovered after losing the pin lease. */
     begin(1, 1, 3); assert(settle()==A733_MMC_READY);

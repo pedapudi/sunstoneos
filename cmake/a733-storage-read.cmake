@@ -7,5 +7,4 @@ sunstone_board_application(storage-read
  SOURCES apps/storage-read/modes.c apps/storage-read/main.c apps/storage-read/native.c
   apps/storage-read/client.c apps/storage-read/usb0.c apps/storage-read/admission.c
   apps/storage-read/snapshot.c drivers/storage/a733_mmc_platform.c
-  drivers/storage/a733_mmc_platform_native.c drivers/storage/sunxi_mmc.c
-  drivers/storage/a733_storage_update.c)
+  drivers/storage/a733_mmc_platform_native.c drivers/storage/sunxi_mmc.c)

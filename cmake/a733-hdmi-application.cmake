@@ -21,11 +21,9 @@ file(MAKE_DIRECTORY "${hdmi_build}")
 get_target_property(hdmi_sources sunstone-a733-storage-maintenance SOURCES)
 foreach(source IN ITEMS
  platform/a733-storage-maintenance/main.c platform/a733-storage-maintenance/session.c
- platform/a733-storage-maintenance/admission.c platform/a733-storage-update/bootstrap.c
- platform/a733-storage-update/worker.c platform/a733-storage-update/usb.c
- drivers/storage/a733_storage_update.c drivers/storage/storage_update_usb.c
+ platform/a733-storage-maintenance/admission.c
  drivers/storage/a733_mmc_platform.c drivers/storage/a733_mmc_platform_native.c
- drivers/storage/sunxi_mmc.c drivers/watchdog/a733_maintenance_watchdog.c
+ drivers/storage/sunxi_mmc.c
  platform/a733/maintenance_watchdog.c platform/a733/native_usb.c
  drivers/usb/a733_usb_platform.c drivers/usb/a733_usb_platform_native.c)
  list(REMOVE_ITEM hdmi_sources "${hdmi_root}/${source}")

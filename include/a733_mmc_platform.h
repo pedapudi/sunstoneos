@@ -15,11 +15,11 @@ static inline unsigned a733_mmc_slot(enum sunxi_mmc_kind kind,enum a733_mmc_emmc
 #define A733_MMC_GIC_BIT(slot) (UINT32_C(1)<<((slot)+1)) /* GIC enable word 0x118. */
 /* Private, permanent provider. SD selects SDC0; eMMC explicitly selects SDC2
  * or SDC3. Zero preserves the existing default SDC2 selection.
- * Default APIs are read-only. A separate actual storage update service may bind
- * a permanent range owner. Only the completed, read-only SD high-speed path
- * supports terminal close; no power change, recovery or raw-command API exists. */
+ * Default APIs are read-only; a write-capable build adds bounded descriptor-DMA
+ * writes (a733_mmc_platform_write_dma). Only the SD high-speed and UHS-I paths
+ * support terminal close; no power change or raw-command API exists. */
 struct a733_mmc_platform_config {
-    uint64_t owner, handoff, topology, deadline_us, lifetime_deadline_us;
+    uint64_t owner, handoff, topology, deadline_us; /* deadline_us bounds the open; each later operation brings its own. */
     enum sunxi_mmc_kind kind;
     uint32_t voltage_mask;
     enum sunxi_mmc_sd_profile sd_profile; /* SD only; default0 unchanged. UHS-I
@@ -34,8 +34,7 @@ struct a733_mmc_platform_config {
     /* NULL: reads use programmed I/O. Otherwise the IDMAC descriptor area
      * (sunxi_mmc.h): identity-mapped, non-cacheable, 64-byte aligned, outside
      * the result page [0x42000000, 0x42004000) and below 16 GiB; reads then
-     * use IDMAC within the registered descriptor area. An exclusive SD HIGH_SPEED4
-     * update service may bind; its writes remain authorized one-sector PIO. */
+     * use IDMAC within the registered descriptor area. */
     volatile struct sunxi_mmc_dma_descriptor *dma;
     size_t dma_slots;
     uint8_t observe_s18;       /* SD high speed only: ACMD41 carries S18R and its S18A is recorded; no CMD11 (sunxi_mmc.h) */
@@ -104,7 +103,6 @@ struct a733_mmc_platform_ops {
      * adapter does not link cache maintenance. */
     int (*dma_sync)(void *,uint8_t *,size_t,unsigned);
 };
-struct a733_storage_update;
 struct a733_mmc_platform {
     struct a733_mmc_platform_config config;
     struct a733_mmc_platform_ops ops;
@@ -120,8 +118,6 @@ struct a733_mmc_platform {
     struct a733_pmic_request request;
     struct a733_pmic_snapshot snapshots[3];
     struct sunxi_mmc core;
-    uint8_t update_snapshot[SUNXI_MMC_BLOCK_BYTES]; /* One sector in the authenticated update protocol. */
-    struct a733_storage_update *update; /* Exclusive permanent service binding. */
     atomic_uint busy;
     a733_clock_mask_t shared;
     uintptr_t base, module, bus;
@@ -130,7 +126,7 @@ struct a733_mmc_platform {
     unsigned initialized, stage, fault, held, clock_retained, rail_retained;
     unsigned rail_index, core_call;
     /* Where the first fault arose, for the owner's report: the source line of fail(), why timely() refused (1 the operation's deadline,
-     * 2 the lifetime deadline, 3 the clock or the update liveness), and the first register access the adapter refused (SMHC offset / 4 + 1,
+     * 3 the clock), and the first register access the adapter refused (SMHC offset / 4 + 1,
      * 0xff for another address; 0 none). Zero until a fault. */
     uint16_t fault_line, fault_why, refused;
     unsigned recover_errors;         /* A733_MMC_ERROR results since the last completed read (a733_mmc_platform_recover) */
@@ -198,12 +194,11 @@ enum a733_mmc_platform_result a733_mmc_platform_write_dma(struct a733_mmc_platfo
 /* ACMD13: the 64-byte SD Status into a buffer outside the platform; PENDING, then poll and take as for a read. */
 enum a733_mmc_platform_result a733_mmc_platform_sd_status(struct a733_mmc_platform *,uint8_t *,uint64_t deadline);
 /* Explicit read-only cancellation/failure retention. The designated current
- * owner may call after expiry; no live-I/O admission or MMIO occurs. Rejects
- * update-bound providers. BUSY means serialization/metadata bookkeeping must
+ * owner may call after expiry; no live-I/O admission or MMIO occurs. BUSY means serialization/metadata bookkeeping must
  * be retried; output must already be revoked and borrowed buffers retained. */
 enum a733_mmc_platform_result a733_mmc_platform_retain(struct a733_mmc_platform *);
 /* Terminal restoration, never cancellation/recovery. SD HIGH_SPEED4 only,
- * READY after a successful collected read, no borrower or update binding.
+ * READY after a successful collected read, no borrower.
  * Repeat close with the SAME absolute deadline while PENDING/BUSY; poll does
  * not advance close. CLOSED means module/bus/reset and pins restored and SD
  * leases released. Any uncertainty retains remaining ownership forever. */
@@ -223,14 +218,8 @@ enum a733_mmc_platform_result a733_mmc_platform_restart(struct a733_mmc_platform
  * otherwise INVALID, and the owner retains the platform. The mode and every step are in the card record (card.mode_log). */
 enum a733_mmc_platform_result a733_mmc_platform_recover(struct a733_mmc_platform *,uint64_t deadline);
 /* The recoveries a request can use before the ladder ends: two per mode (identify again, then step down) through SDR104, SDR50 and SDR25 to SDR12 at 1.8 V, and the one at SDR12
- * that is refused. An owner's retry loop is bounded by this and by its lifetime deadline; checks/a733-mmc-uhs.c walks the ladder and requires the same count. */
+ * that is refused. An owner's retry loop is bounded by this and by its own deadline; checks/a733-mmc-uhs.c walks the ladder and requires the same count. */
 #define A733_MMC_RECOVERIES (2u * 4u)
-/* Private service composition. A copied pointer cannot establish ownership:
- * the service authenticates its self, exact platform and complete grant. */
-int a733_mmc_platform_storage(struct a733_mmc_platform *,const void *,size_t);
-int a733_mmc_platform_update_bind(struct a733_mmc_platform *,struct a733_storage_update *);
-enum a733_mmc_platform_result a733_mmc_platform_update_poll(struct a733_mmc_platform *,struct a733_storage_update *);
-enum a733_mmc_platform_result a733_mmc_platform_update_io(struct a733_mmc_platform *,struct a733_storage_update *,
-    unsigned operation,uint64_t first,uint32_t blocks,void *,size_t,uint64_t deadline);
-void a733_mmc_platform_update_retain(struct a733_mmc_platform *,struct a733_storage_update *);
+/* 1 when [v, v+n) lies outside every object the platform and its providers own. */
+int a733_mmc_platform_storage(struct a733_mmc_platform *,const void *v,size_t n);
 #endif
