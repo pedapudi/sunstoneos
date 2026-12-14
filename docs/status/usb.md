@@ -40,6 +40,7 @@ and MaxPorts because the controller was inactive.
 | Serial completion timing with 40 µs xHCI moderation (port 3-3) | measured on the attached ESP32-S3 | receive gap 473 µs p50 and 1943 µs p95. Write completion 564 µs p50 and 2037 µs p95 | [Serial timing method](../usb-serial.md#serial-completion-timing), [USB evidence](../evidence/usb.jsonl) |
 | Registered host and Type-C retirement | empty port and attached ESP32-S3 qualified on their respective boards | one shared three-second return deadline | [owner audit](../designs/failure-return-audit.md), [usb.jsonl](../evidence/usb.jsonl) |
 | UVC webcam enumeration and isochronous streaming (port 3-1, camera attached) | measured on the board for a returning lifetime | USB Video Class camera, 640 by 480 YUYV, 614,400-byte frames in 230 isochronous slices | `1797229900677073780-4aa1580e`, `1797230093063200088-b97a5522`, `1797263931740738906-f156f33a` |
+| UVC mode list and selection (port 3-1) | measured on the board for a returning lifetime | the camera lists 34 modes, MJPEG up to 1920 by 1080 at 30 frames/s and YUYV 1920 by 1080 at 5; the default selection streams MJPEG 1920 by 1080 (frames of 89,100 and 152,343 bytes) | `1797266169341284703-50787437`, `1797268058395008246-8dc6df9e` |
 | Physical HID, additional serial devices and higher modes | open | none | open work 1 to 6 |
 
 ## Open work
@@ -54,7 +55,14 @@ and MaxPorts because the controller was inactive.
 2. Qualify physical devices, DMA visibility, interrupt delivery, source current and cutoff, sustained traffic, capture contents and continuity, serial flow control and overruns, repeated attachment and recovery. An overloaded output may stay above the controller threshold, so VBUS loss does not always reveal an overload.
 3. Qualify physical cold start, fabric and security ownership, and wider USB1, USB2 and DWC3 operation.
 4. Close the real-time gaps in the [real-time audit](driver-realtime-audit.md): a bounded privileged serial submission interface, more than one outstanding TX per endpoint, a connected IRQ wake path for the JPEG variant, and physical timing and idle current.
-5. Complete native exact-mode selection, shared application-kit lifecycle binding and verified stream stop; the compatibility camera API still serves current applications.
+5. Shared application-kit lifecycle binding and verified stream stop. Mode selection is done
+   (`ss_usb_camera_modes`, `ss_usb_camera_select`, [design](../designs/usb-host-classes.md#choosing-the-camera-mode)).
+   Open defect: outside YUYV 640 by 480 at 30 frames/s the stream stops after its first frames (MJPEG 1920 by 1080:
+   frames 1 and 3, then none; MJPEG 640 by 480, YUYV 640 by 480 at 15 and YUYV 1920 by 1080 the same). At the stall
+   (`1797268195448166869-07c4e151`, instrumented) the ring held 112 queued TDs with none completed for 5 s, after 79
+   Ring Overrun events and over 4,095 Short Packet completions, and no SUCCESS-with-residual completion; the host did not
+   fail its 100 ms isochronous bound, so the owner saw no further ring event. Next: the Ring Overrun recovery and the
+   USB2 interrupt re-arm under overruns, against xHCI 1.2 section 4.10.3.1 and Linux's handling.
 6. Add wider classes, isochronous OUT, higher SuperSpeed modes, PD, VCONN, role swaps and applicable alternate modes.
 7. Webcam faults seen on 3-1. A failure return failed in `usb_return_wait` at the Type-C step (value 6), and the
    second failure replaced the application's breadcrumb (entry `1797229602589969381-83685ca1`). On 3-3 the same failure
