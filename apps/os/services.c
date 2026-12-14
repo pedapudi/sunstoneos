@@ -184,7 +184,7 @@ static uint64_t resident_stop_detail(void)
 /* A GPU loss: a GPU fault ended the boot, or the recognizer went silent while
  * it waited for OPEN or for a job's record. The supervisor calls this after
  * board_live's acquire of the board failure, and the recognizer records the
- * session state before its release of that failure, so no renewal pass is
+ * queue's state before its release of that failure, so no renewal pass is
  * needed: after board_fail, supervise() never calls board_resident_renew. */
 uint64_t board_resident_stop_detail(void)
 {
@@ -255,7 +255,7 @@ int board_resident_renew(void *supervisor,uint64_t first_expiry)
 }
 /* Supervising task only, in a halt's quiet state (apps/os/cpu-return.c): the owners a halt keeps are the PMIC, USB0 and
  * thermal monitoring; every other service has stopped and reports nothing. Renewal follows those three exactly as
- * board_resident_renew follows the session's set, so a halted board whose USB0 or thermal owner stops is reset. */
+ * board_resident_renew follows the started services, so a halted board whose USB0 or thermal owner stops is reset. */
 /* BOARD_SERVICE_PMIC and BOARD_SERVICE_USB0 (apps/board/application.h, checked by apps/os/start.c), and thermal. */
 #define HALT_SERVICES ((1u<<0)|(1u<<1)|(1u<<OS_TASK_THERMAL))
 int board_resident_halt_renew(void *supervisor)

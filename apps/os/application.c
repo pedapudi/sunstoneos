@@ -532,12 +532,11 @@ int os_application_pins(struct a733_pin_handoff *pins)
 {
     return pins!=NULL;
 }
-static int peer_within_session(void){return os_application_live()>=0;}
 static void peer_entry(void *context)
 {
     struct gpu_peer *peer = context;
     while (!atomic_load_explicit(&peer_ready,memory_order_acquire)) {
-        if (!peer_within_session()) ss_fail(0x759);
+        if (os_application_live() < 0) ss_fail(0x759);
         if(sunstone_deadline_task_wait_until(OS_NO_DEADLINE_US,SS_NOTIFY_DEADLINE)==SUNSTONE_DEADLINE_ERROR)
             ss_fail(0x758);
     }
@@ -545,7 +544,7 @@ static void peer_entry(void *context)
     /* Returning from the entry does not release a GPU-owned buffer. */
     if (!peer_queue || !peer->client) ss_fail(0x75a);
     while (atomic_load(&peer_queue->clients[peer->client].client_owed)) {
-        if (!peer_within_session()) ss_fail(0x75b);
+        if (os_application_live() < 0) ss_fail(0x75b);
         struct gpu_queue_context c={peer_queue->generation,peer->client};
         struct gpu_queue_record record;
         int r=gpu_queue_wait(c,&record,1);
@@ -571,7 +570,7 @@ static void main_entry(void *unused)
     while(!(live=application_entry_ready())){
         /* A stop before entry ends the application with no result: it never ran, and the stop's WORK step
          * (application_quiesce_step) waits for its end, which only a finish gives. The finish retires the services
-         * the session opened, as at any other end. Without this the step expires at the window and the stop becomes a
+         * the application opened, as at any other end. Without this the step expires at the window and the stop becomes a
          * fault (0x769 at this loop; run 1797222105737298800-c260bb20, usb-storage granted with no device attached). */
         if(os_stop_requested())ss_finish(NULL,0);
         ss_progress();
@@ -915,7 +914,7 @@ int ss_host_recv(struct ss_host_request *request,uint32_t wait_us)
     /* Publish waiter before checking the request to avoid a lost wake-up. */
     atomic_store_explicit(&mailbox.waiter,xTaskGetCurrentTaskHandle(),memory_order_seq_cst);
     unsigned state=atomic_load_explicit(&mailbox.state,memory_order_seq_cst);
-    /* Sleep until a request arrives, the session ends or wait_us has passed; a wake-up for another reason, such as
+    /* Sleep until a request arrives, the board fails or wait_us has passed; a wake-up for another reason, such as
      * a USB event the OS reports, does not end the call. */
     for(uint64_t until=a733_smp_counter()/24+wait_us;state==HOST_EMPTY&&wait_us&&a733_smp_counter()/24<until&&board_live(NULL);){
         /* The offer wakes only a registered waiter: test the mailbox again once registered. */

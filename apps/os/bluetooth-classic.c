@@ -40,7 +40,7 @@ _Static_assert(BT_ACL_FAULT_TRANSMIT < 16 && BT_H4_ERROR_LINE < 16 && A733_UART_
  * at revision 0845b8f6, pinned in sources bluetooth-hfp), indexed by attempt
  * (policy.c:731) with the last repeated once they run out (src/main.conf:335).
  * BlueZ stops after seven attempts (policy.c:62, 823); the resident gateway
- * pages for as long as its session serves. */
+ * pages for as long as the OS runs. */
 static const uint8_t reconnect_seconds[] = {1, 2, 4, 8, 16, 32, 64};
 /* The host's bound to answer a Connection Request; the controller's 5 s
  * accept timeout (bluetooth.c configure_synchronous) refuses it after. */
