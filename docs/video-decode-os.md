@@ -1,8 +1,8 @@
 # Video decoder in the OS image
 
 The OS image has a JPEG service for the VE decoder at `0x01c0e000`.
-The session grants access through `SS_DEVICE_VIDEO_DECODE`. Applications call
-[the decoder API](../include/sunstone_video_decode.h). The priority-3
+Applications call [the decoder API](../include/sunstone_video_decode.h); the
+first open starts the service. The priority-3
 owner task on CPU 4 uses the shared platform binding for decoder registers.
 The power-domain owner controls PCK600 domain 2.
 An image links the service when its application lists
@@ -17,10 +17,10 @@ See the [video evidence](evidence/video.jsonl).
 
 Applications can set an absolute job deadline with `ss_video_decode_jpeg_until`.
 Open accepts an absolute deadline through `ss_video_decode_open_until`.
-The original calls use the application run deadline. A resident application
-without a run deadline supplies one for open and each job. Returning sessions
-reserve time for device and CPU return. A return request wakes the owner
-even during an interrupt wait. An unfinished job enters the retained failure
+The original calls give no deadline: a job then waits for the decoder's
+completion interrupt, and a stop of the OS ends that wait
+(apps/os/media-deadline.h). A stop request wakes the owner even during an
+interrupt wait. An unfinished job enters the retained failure
 path so the owner can close the device before detaching its mappings.
 
 ## Vendor sequence and the native diff
@@ -45,7 +45,7 @@ The open adds checks that the vendor driver does not make, each read before the 
 
 Input is a baseline 8-bit YCbCr 4:2:0 JPEG with one interleaved scan, up to
 1920 by 1080 pixels. The application supplies its source and destination as
-leased large-region extents. The owner snapshots and parses the input once
+memory it took with `ss_memory_acquire`, named by base address. The owner snapshots and parses the input once
 in private cached memory.
 
 Masters 6 and 7 share the IOMMU directory. The input span is read-only
