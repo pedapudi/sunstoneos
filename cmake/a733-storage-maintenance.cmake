@@ -1,4 +1,5 @@
-# Dedicated compact cached image for the immutable storage maintenance session.
+# The storage maintenance image's source set, which the board and OS core builds start from. The image has no service of
+# its own since the storage update was deleted; its target stays defined for its SOURCES.
 if(NOT DEFINED SUNSTONE_SOURCE_ROOT)
   set(SUNSTONE_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
@@ -55,8 +56,6 @@ foreach(pair "dcd_sunxi_musb.c|tinyusb-a733-dcd.patch" "musb_def.h|tinyusb-a733-
     "${storage_root}/patches/${patch_name}")
 endforeach()
 set(storage_extra
-  platform/a733-storage-maintenance/main.c platform/a733-storage-maintenance/admission.c
-  platform/a733-storage-maintenance/session.c
   drivers/storage/storage_digest.c
   drivers/storage/a733_mmc_platform.c drivers/storage/a733_mmc_platform_native.c drivers/storage/sunxi_mmc.c
   drivers/clock/a733_clock_leases.c drivers/power/a733_rail_leases.c
@@ -78,7 +77,6 @@ file(GLOB storage_headers "${storage_root}/include/*.h" "${storage_root}/runtime
 file(GLOB_RECURSE storage_usb_headers "${TINYUSB_DIR}/src/*.h")
 set(storage_inputs ${storage_sources} ${storage_headers} ${storage_usb_headers}
   "${CMAKE_CURRENT_LIST_FILE}" "${storage_build}/link.ld"
-  "${storage_root}/platform/a733-storage-maintenance/session.h"
   "${storage_root}/platform/a733-storage-maintenance/FreeRTOSConfig.h"
   "${storage_root}/platform/a733-storage-maintenance/CMakeLists.txt"
   "${storage_root}/platform/a733-storage-update/tusb_config.h"
