@@ -76,7 +76,7 @@ slot. Releasing the matching frame token returns that slot to the ring. A stale
 token or a second outstanding frame is refused.
 
 The interface carries CSI planes or USB frame spans without copying pixel
-payloads. The native CSI adapter authenticates the existing owner and session
+payloads. The native CSI adapter checks the existing owner and the capture's
 deadline through the native capture entry point. It serves privileged callers;
 EL0 capability publication and buffer mappings remain an integration gap.
 Stopping the current native stream stops the sensor and then retains a fault
@@ -260,7 +260,7 @@ the slot. The native binding then invalidates the image payload in each plane
 before making it available. The privileged streaming interface hands the
 consumer these views and returns the slot to the pool on release.
 
-The finite diagnostic discards any frames requested by the session. For the
+The finite diagnostic discards the frames it requested other than the selected one. For the
 selected frame, `a733_camera_native_stream_snapshot` returns its slot to the
 free queue and enters sensor stop before the next owner poll. Those two steps
 perform no I/O. The DMA address registers cannot name that slot, and after
@@ -335,13 +335,13 @@ these checks establish no sensor compatibility, image quality or physical timing
 
 `SUNSTONE_CAMERA_SIZE` selects QQVGA, QCIF, QVGA, VGA, NTSC, PAL, XGA, 720P,
 1080P, or QSXGA. Native construction derives the existing two-lane UYVY mode
-before allocating. The selected geometry is immutable for the session.
+before allocating. The selected geometry is immutable for the boot.
 [The layout and admission design](designs/camera-native-modes.md) lists every
 size and its guarded reservation.
 
 Still sizes through PAL and stream sizes through VGA retain the compact 2 MiB
 pool. Larger images reserve only `0x48000000..0x4a000000`, a 32 MiB write-back
-pool. Sealed session and profile admission precede the sixteen external CPU
+pool. Profile admission precedes the sixteen external CPU
 mapping blocks and allocator publication. Other memory profiles are incompatible,
 and the camera branch does not call the general DRAM map expansion.
 The largest stream uses 48 KiB of IOMMU tables, 8 KiB of parameters and six

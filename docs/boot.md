@@ -74,7 +74,7 @@ and recovery remain required. No storage write or physical cold boot has occurre
 
 The 60-byte SRAM probe executes in
 AArch32 at `0x52000`, records CPU registers at `0x52200`, and returns to FEL.
-The recovery tool reserves `0x71000` for its instruction-cache workaround. The session
+The recovery tool reserves `0x71000` for its instruction-cache workaround. The run
 saved 64 bytes at each address before loading code and restored those bytes after
 reading the result. Readback matched every saved region.
 
@@ -89,7 +89,7 @@ reading the result. Readback matched every saved region.
 The tool's internal write function disables instruction caching, but its public
 `write` command bypasses that function. The probe confirms that instruction
 caching remained enabled. The RAM loader must explicitly invalidate instructions
-before replacing code at an address that has already executed. The session
+before replacing code at an address that has already executed. The run
 issued no persistent-storage operations or device reset.
 
 The initial combined command stopped after execution because the tool consumed
