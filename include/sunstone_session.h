@@ -81,16 +81,16 @@ struct ss_input_fact {
 struct ss_output_fact {
     uint64_t address, bytes;
 };
-/* run_us bounds the run from the start of <name>_main (0: the session lifetime bounds it); the CPU return keeps
- * return_reserve_us before the session deadline; result_bytes is the most that ss_finish may publish, and admission
- * takes a record of that size below 4 GiB, where the runner's 32-bit FEL reads reach it. */
+/* result_bytes is the most that ss_finish may publish, and admission takes a record of that size below 4 GiB, where the
+ * runner's 32-bit FEL reads reach it. A session carries no run time: the host ends a run with `reboot usb`
+ * (docs/board-runner.md). */
 struct ss_run_fact {
-    uint64_t run_us, return_reserve_us, result_bytes;
+    uint64_t result_bytes;
 };
 SS_STATIC_ASSERT(sizeof(struct ss_session_header) == 64 && offsetof(struct ss_session_header, devices) == 24 &&
     offsetof(struct ss_session_header, image_sha256) == 32, "ss_session_header layout");
 SS_STATIC_ASSERT(sizeof(struct ss_extent) == 8 && sizeof(struct ss_input_fact) == 48 && sizeof(struct ss_output_fact) == 16 &&
-    sizeof(struct ss_run_fact) == 24, "ss_extent layout");
+    sizeof(struct ss_run_fact) == 8, "ss_extent layout");
 
 /* Host channel frame header: today's 64-byte USB0 response header. */
 #define SS_FRAME_MAGIC UINT32_C(0x424d494d)

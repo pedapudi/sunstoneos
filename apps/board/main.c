@@ -415,9 +415,10 @@ void a733_smp_diagnostic_start(void)
 #ifdef SUNSTONE_BOARD_SUPERVISED
     board.admitted_session=board.session;
     board.session.session_start_ticks=a733_cached_runtime[0].startup_deadline-A733_BOARD_STARTUP_SECONDS*A733_SMP_COUNTER_HZ;
-    /* Resident: UINT64_MAX/24 us, beyond any counter value, so board_live and
-     * the service deadlines derived from it never expire; drivers only
-     * subtract from or compare with it. */
+    /* The contract's diagnostic deadline. Every OS lifetime has none: then
+     * UINT64_MAX/24 us, beyond any counter value, so board_live and the
+     * service deadlines derived from it never expire; drivers only subtract
+     * from or compare with it. */
     board.session.deadline_us=a733_cached_runtime[0].diagnostic_deadline/24;
 #endif
     struct a733_board_session *s=&board.session;

@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Default storage-write test duration from measured flush and card startup.
+"""Worst-case storage-write test duration from measured flush and card startup.
 
-The test's declared file size determines the number of measured 4 MiB flushes.
-The session adds recovery planning and the application's supervision window.
-The caller can supply a different deadline, independent of these measurements.
+The test's declared file size determines the number of measured 4 MiB flushes;
+the owner's recovery ladder and the application's supervision window are added.
+A session carries no run time: this is the longest run an application in the
+tree bounds for itself, which the runner's default limit (tools/board.py
+RUN_SECONDS) covers, and the interruption mode's run window (INT_RUN_US,
+apps/storage-write-test/main.c) is derived the same way.
 """
 import re
 from pathlib import Path

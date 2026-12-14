@@ -28,8 +28,9 @@ It writes, under --out:
   decoder-frozen.py    with --freeze-decoder: the decoder bound to this image (see below); the session and the submit line use it
   recipe.txt           the commands, to repeat the build and to submit
 
-The session's run time, result size and devices are options of tools/session.py (--run-us, --result-bytes, --device); pass
-them with --session-args 'ARGS'. The application's own README names the values it needs.
+The session's result size and devices are options of tools/session.py (--result-bytes, --device); pass them with
+--session-args 'ARGS'. The application's own README names the values it needs. A session has no run time: a run that needs
+longer than the runner's default limit is submitted with board.py --run-seconds.
 
 An application whose decoder must be bound to the image (its host.py offers --freeze-image ELF --decoder-output FILE, such as
 apps/cpu-npu-concurrency: the decode needs the mode and the linked reference) is built with --freeze-decoder 'ARGS', the
@@ -134,7 +135,7 @@ def main():
     p.add_argument('--freeze-decoder', metavar='ARGS', help="the arguments that bind the application's decoder to the image (host.py --freeze-image)")
     p.add_argument('--queue-depth', type=int, default=64)
     p.add_argument('--session-args', default='', metavar='ARGS',
-                   help="more options for tools/session.py build, such as '--run-us 20000000 --result-bytes 4096 --device gpu'")
+                   help="more options for tools/session.py build, such as '--result-bytes 4096 --device gpu'")
     p.add_argument('--cfg', type=Path, default=CACHE / 'bin/cfg.sh', help='the host configuration script (cfg.sh SRC BUILD args...)')
     p.add_argument('--no-build', action='store_true', help='write the data and the NPU bounds only')
     args = p.parse_args()

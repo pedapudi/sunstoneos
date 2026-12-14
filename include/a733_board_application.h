@@ -27,8 +27,9 @@
 #define A733_BOARD_RESIDENT_CONTRACT_MAGIC UINT64_C(0x4153373342524332)
 /* The lifetime that EL3 admission verified from the contract magic. Zero
  * before admission. The returning lifetime runs under the host-armed WDT0 and
- * halts after its application, until the host's `reboot usb` or its finish
- * time resets the board to FEL (apps/os/cpu-return.c). */
+ * halts after its application, until the host's `reboot usb` resets the board
+ * to FEL (apps/os/cpu-return.c). It has no time bound of its own: the host
+ * decides how long a run may take (docs/board-runner.md). */
 enum a733_lifetime { A733_LIFETIME_SUPERVISED=1, A733_LIFETIME_RESIDENT=2, A733_LIFETIME_RETURN=3 };
 /* The OS image's EL3 lifetime word (EL3 monitor memory) and the EL3 result
  * record's magic for that lifetime (apps/os/admission.c). */
@@ -46,11 +47,9 @@ uint64_t a733_smp_result_magic(void);
 #define A733_OS_RETURN_CONTRACT_MAGIC UINT64_C(0x415337334f544331)
 #define A733_OS_RETURN_RESULT_MAGIC UINT64_C(0x415337334f545231)
 #define A733_OS_SESSION_BYTES 808u
-/* The session lifetime: the time from the launcher arming the board to the diagnostic deadline. An OS
- * session carries it in lifetime_seconds, which tools/session.py writes (tools/session_lifetime.py), so one
- * OS image runs sessions of different lifetimes. The other board images compile a fixed lifetime,
- * A733_BOARD_SUPERVISED_SECONDS, and require that field to be zero.
- * lifetime_seconds is a uint32_t in the board prefix. */
+/* The session lifetime of the board images: the time from the launcher arming the board to the diagnostic deadline,
+ * a fixed A733_BOARD_SUPERVISED_SECONDS. An OS session has no lifetime: its contract has no diagnostic deadline in any
+ * lifetime. Every image requires the board prefix's lifetime_seconds, a uint32_t, to be zero. */
 #define A733_BOARD_LIFETIME_MAX_SECONDS UINT32_MAX
 #ifndef A733_BOARD_STARTUP_SECONDS
 #define A733_BOARD_STARTUP_SECONDS 1u
@@ -108,15 +107,11 @@ struct a733_smp_contract;
 _Static_assert(sizeof(struct a733_board_session)==592,"sealed board session geometry");
 _Static_assert(offsetof(struct a733_board_session,usb_topology)==404,"sealed USB topology offset");
 _Static_assert(offsetof(struct a733_board_session,lifetime_seconds)==156,"session lifetime offset");
-/* The session lifetime in seconds (see A733_BOARD_LIFETIME_MAX_SECONDS above). */
+#ifndef SUNSTONE_A733_OS
+/* A board image's session lifetime in seconds (see A733_BOARD_LIFETIME_MAX_SECONDS above). */
 static inline uint32_t a733_board_session_seconds(const struct a733_board_session *s)
-{
-#ifdef SUNSTONE_A733_OS
-    return s->lifetime_seconds;
-#else
-    (void)s;return A733_BOARD_SUPERVISED_SECONDS;
+{(void)s;return A733_BOARD_SUPERVISED_SECONDS;}
 #endif
-}
 int a733_board_session_valid(const struct a733_board_session *,uint64_t now_ticks);
 int a733_board_contract_valid(const struct a733_smp_contract *,
     const struct a733_board_session *,const uint8_t build_id[32],uint64_t now_ticks);

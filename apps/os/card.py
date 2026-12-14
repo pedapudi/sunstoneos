@@ -133,8 +133,7 @@ def cold_profile(raw, image, linked, radio_asset=None, card_write=None):
     """The session of a card slot. card_write is (bounds, volume, cid) for a session that grants card-write: the bytes of
     its first input as the slot holds them, the card's FAT32 volume (tools/storage_bounds.py volume) and its CID."""
     decoded = template_check(raw, image)
-    module('cold_board_prefix', 'apps/board/prepare.py').session_check(raw[:host.PREFIX_BYTES], usb_reference_modes=(1,), lifetime=True)
-    host.session_lifetime.check_thermal(host.session_seconds(raw))
+    module('cold_board_prefix', 'apps/board/prepare.py').session_check(raw[:host.PREFIX_BYTES], usb_reference_modes=(1,), os_session=True)
     require(struct.unpack_from('<3Q', raw) == (0x4153373342535332, 2, host.PREFIX_BYTES) and
             struct.unpack_from('<Q', raw, 40)[0] and raw[48:80].hex() == linked['build_id'],
             'Cold board prefix differs from the linked image.')

@@ -224,20 +224,11 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
     size_t large_bytes=0;
     const struct ss_large_region *large=session_extent(raw,bytes,SS_EXTENT_LARGE,&large_bytes);
     if(large&&large_bytes%sizeof(*large))REFUSE(A733_DECODE_EXTENT);
-    if(!run||run_bytes!=sizeof(*run))REFUSE(A733_DECODE_RUN_DEADLINE);
+    if(!run||run_bytes!=sizeof(*run))REFUSE(A733_DECODE_RUN_FACT);
 #ifdef SUNSTONE_A733_OS_AUDIO_RETURN
     if(os_lifetime()==A733_LIFETIME_RETURN&&(out->granted&OS_GRANT_AUDIO)&&
        (h->devices!=SS_DEVICE_AUDIO_I2S||inputs||outputs||large))REFUSE(A733_DECODE_DEVICES);
 #endif
-    /* The immutable supervised board prefix has zero time fields and carries
-     * the session's lifetime. Contract admission binds the run to armed_at
-     * plus that lifetime; main.c derives the absolute runtime deadline only
-     * after admission. A resident session has no end. */
-    if(os_lifetime()!=A733_LIFETIME_RESIDENT){
-        const uint64_t lifetime_us=(uint64_t)a733_board_session_seconds(raw)*1000000;
-        if(run->return_reserve_us>=lifetime_us)REFUSE(A733_DECODE_RETURN_RESERVE);
-        if(run->run_us>lifetime_us-run->return_reserve_us)REFUSE(A733_DECODE_RUN_DEADLINE);
-    }
     if(!os_session_valid(out))REFUSE(A733_DECODE_SERVICE);
     return 1;
 }

@@ -7,8 +7,9 @@ time of the RETURN_ROM stage on the same counter. Their difference is the time f
 ROM return: EL3 startup, OS setup, the application's run and the return. That total is dominated by the application's
 own work (a 512 MiB file write, a 1 GiB heap fill, a recognition), so it cannot bound the setup. Where an application's
 result carries its own elapsed time from inside main (storage-write: total_ticks, taken after the mount), the difference is the
-overhead outside the application: startup, setup and return. tools/session_lifetime.py takes its allowance from that
-difference. Prints the totals per application, the pooled maximum, 99th percentile and count, and the overhead.
+overhead outside the application: startup, setup and return. The runner's default run limit (tools/board.py RUN_SECONDS)
+and the login budget of tools/sunstone.py take their figures from this measurement; it reads the evidence of runs made when
+sessions still carried a lifetime. Prints the totals per application, the pooled maximum, 99th percentile and count, and the overhead.
 Usage: session_setup_time.py [--entries DIR] [--since TIMESTAMP_NS_PREFIX]
 """
 import argparse

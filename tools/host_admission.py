@@ -6,8 +6,8 @@ tool builds, for the host, the admission code of the image under test: apps/os/a
 patched copy in the build tree), apps/os/session.c, apps/board/admission.c, the storage digest, the image's build
 ID and its application's name, all with the compile definitions of the image's own configured build. It then runs
 them on the bytes the runner will send: the session uploaded to A733_BOARD_SESSION_ADDRESS and the contract the
-launcher completes (platform/a733-smp-supervised/launch.c: arming time, startup deadline, diagnostic deadline and
-expiry from the image's lifetime). A refusal names the failing term as the board's stop detail does
+launcher completes (platform/a733-smp-supervised/launch.c: arming time and startup deadline; an OS session has no
+diagnostic deadline and no expiry). A refusal names the failing term as the board's stop detail does
 (include/a733_admission_refusal.h, tools/a733-crumbs.py).
 
 No device access. The build directory is the CMake build that produced the image (found from the image's path);
@@ -132,7 +132,6 @@ def image_facts(image, tree=ROOT):
         return {'application': application, 'contract_magic': returning_magic(profile),
                 'contract_magics': profile,
                 'profile': [m for m in struct.unpack_from('<%dQ' % (len(profile) // 8), profile) if m],
-                'seconds': struct.unpack_from('<5Q', marker)[4],
                 'session_staging': getattr(host, 'STAGING_BYTES', 1 << 16),
                 'session_storage': host.session_capacity(symbols) if 'os_session_storage_bytes' in symbols else None}
 
@@ -341,8 +340,9 @@ def compile_harness(out, image, source, tool_tree, units, defines, includes):
     raise Unavailable('cannot link the admission code: %s' % done.stderr.strip()[:400])
 
 
-def completed_contract(contract, seconds, magic, armed_at=COUNTER_HZ * 3600):
-    """The contract after the launcher: the runner's bytes with the launcher's time fields and magic."""
+def completed_contract(contract, magic, armed_at=COUNTER_HZ * 3600):
+    """The contract after the launcher: the runner's bytes with the launcher's time fields and magic. No OS session has a
+    diagnostic deadline; the resident launcher's expiry is its four-second WDT0 arming, the returning launcher's none."""
     import struct
     raw = bytearray(contract)
     for name in ('armed_at', 'startup_deadline', 'diagnostic_deadline', 'expires_at', 'magic'):
@@ -351,8 +351,8 @@ def completed_contract(contract, seconds, magic, armed_at=COUNTER_HZ * 3600):
     struct.pack_into('<Q', raw, CONTRACT_OFFSETS['armed_at'], armed_at)
     struct.pack_into('<Q', raw, CONTRACT_OFFSETS['startup_deadline'], armed_at + STARTUP_SECONDS * COUNTER_HZ)
     resident = magic == 0x415337334f524331
-    struct.pack_into('<Q', raw, CONTRACT_OFFSETS['diagnostic_deadline'], (1 << 64) - 1 if resident else armed_at + seconds * COUNTER_HZ)
-    struct.pack_into('<Q', raw, CONTRACT_OFFSETS['expires_at'], armed_at + (4 if resident else seconds) * COUNTER_HZ)
+    struct.pack_into('<Q', raw, CONTRACT_OFFSETS['diagnostic_deadline'], (1 << 64) - 1)
+    struct.pack_into('<Q', raw, CONTRACT_OFFSETS['expires_at'], armed_at + 4 * COUNTER_HZ if resident else (1 << 64) - 1)
     if resident:
         if any(raw[120:144]):
             raise ValueError('the runner\'s resident watchdog fields are nonzero before the launcher')
@@ -376,23 +376,15 @@ def evaluate(binary, session, completed, now):
     return {'detail': int(found[1], 16), 'decode': int(found[2]), 'stop': int(found[3], 16)}
 
 
-def explain(detail, image, session, seconds=None, tree=ROOT):
-    """Message for a refusal: the named term and, for the lifetime terms, the run fact's numbers."""
+def explain(detail, tree=ROOT):
+    """Message for a refusal: the named term."""
     crumbs = load('host_admission_crumbs', tree / 'tools/a733-crumbs.py')
     named = crumbs.refusal_detail(detail)
     text = 'EL3 admission would stop the board with a733_smp_stop(1, %#x): %s' % (detail, named['meaning'] if named else 'unnamed')
-    if named and named.get('sub') in ('return_reserve', 'run_deadline'):
-        lifetime = load('host_admission_lifetime', tree / 'tools/session_lifetime.py')
-        records = load('host_admission_records', tree / 'apps/os/host.py')
-        try:
-            run = records.decode_run(records.session_decode(session)['extents'])
-            lifetime.check(run['run_us'], run['return_reserve_us'], seconds or image_facts(image, tree)['seconds'])
-        except (lifetime.LifetimeError, ValueError) as error:
-            text += '; ' + str(error)
     return text, named
 
 
-def preflight(image, session, contract, seconds=None, build=None, cache=None, lifetime='returning', *,
+def preflight(image, session, contract, build=None, cache=None, lifetime='returning', *,
               source_tree=None, image_origin=None, binary=None):
     """Run the image's admission on the session and the launcher-completed contract.
 
@@ -400,24 +392,20 @@ def preflight(image, session, contract, seconds=None, build=None, cache=None, li
     admission cannot be built (the caller decides whether that blocks)."""
     tree = Path(source_tree) if source_tree is not None else ROOT
     facts = image_facts(image, tree)
-    if seconds is None:
-        # A version 3 watchdog marker carries no lifetime: the session does (lifetime_seconds of the board prefix at offset 156,
-        # include/a733_board_application.h).
-        seconds = facts['seconds'] or int.from_bytes(session[156:160], 'little')
     if binary is None:
         binary = build_harness(image, build, cache, source_tree=source_tree, image_origin=image_origin)
     elif not Path(binary).is_file():
         raise Unavailable('the admission harness frozen with the submission is missing: %s' % binary)
     magic = contract_magic(facts['contract_magics'], lifetime)
-    completed, now = completed_contract(contract, seconds, magic)
+    completed, now = completed_contract(contract, magic)
     result = evaluate(binary, session, completed, now)
     detail, decode, stop = result['detail'], result['decode'], result['stop']
     if detail != stop:
         raise Unavailable('the board stop %#x differs from the admission refusal %#x' % (stop, detail))
-    report = {'admitted': detail == 0, 'detail': detail, 'decode_subterm': decode, 'lifetime_seconds': seconds, 'lifetime': lifetime,
+    report = {'admitted': detail == 0, 'detail': detail, 'decode_subterm': decode, 'lifetime': lifetime,
               'harness': str(binary)}
     if detail:
-        message, named = explain(detail, image, session, seconds, tree)
+        message, named = explain(detail, tree)
         raise AdmissionRefused(message, detail, named['term'] if named else None, named.get('sub') if named else None)
     return report
 
@@ -428,7 +416,6 @@ def main(argv=None):
     parser.add_argument('image', type=Path)
     parser.add_argument('session', type=Path)
     parser.add_argument('contract', type=Path, help='the runner\'s contract.bin, before the launcher completes it')
-    parser.add_argument('--seconds', type=int)
     parser.add_argument('--lifetime', choices=('returning', 'resident'), default='returning')
     parser.add_argument('--build', type=Path, help='the CMake build directory of the image, when it is not under it')
     args = parser.parse_args(argv)
@@ -437,7 +424,7 @@ def main(argv=None):
         if args.build:
             home = re.search(r'^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$', (args.build / 'CMakeCache.txt').read_text(), re.M)
             located = (args.build.resolve(), Path(home.group(1)))
-        print(json.dumps(preflight(args.image, args.session.read_bytes(), args.contract.read_bytes(), args.seconds,
+        print(json.dumps(preflight(args.image, args.session.read_bytes(), args.contract.read_bytes(),
                                    build=located, lifetime=args.lifetime), indent=2))
     except AdmissionRefused as error:
         print('refused: %s' % error, file=sys.stderr)

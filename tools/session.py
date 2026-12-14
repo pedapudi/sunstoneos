@@ -2,8 +2,8 @@
 """Build and check the typed board session of a SunstoneOS image, with no device access and no old queue entry.
 
     session.py build IMAGE --out DIR [--npu BOUNDS] [--large REGIONS] [--input FILE ...] [--output BYTES ...]
-                             [--run-us N] [--return-reserve-us N] [--result-bytes N] [--device NAME ...] [--clock-grant]
-                             [--decoder FILE] [--device-profile usb-host|usb-camera|usb-serial|radio-scan|audio-i2s] [--lifetime-seconds N]
+                             [--result-bytes N] [--device NAME ...] [--clock-grant]
+                             [--decoder FILE] [--device-profile usb-host|usb-camera|usb-serial|radio-scan|audio-i2s]
     session.py check DIR_OR_SESSION [--image IMAGE] [--admit [--lifetime returning|resident]] [--json]
 
 build writes the complete session of IMAGE to DIR/template/session.bin, the input files to DIR/template/input-N.bin, and DIR/session.json, which
@@ -13,11 +13,11 @@ decoder (for example the one apps/npu-graphs/host.py writes) to DIR/decoder.py, 
 read from the command line, the image or tools/session-facts.json:
 
   image identity                    the image's build ID (tools/check-a733-smp.py), in the board prefix and the session header
-  run description                   the inputs (--input FILE, repeated), the outputs (--output BYTES, repeated), --run-us, --return-reserve-us
-                                    and --result-bytes, the most bytes ss_finish publishes (docs/designs/application-manifest-removal.md,
+  run description                   the inputs (--input FILE, repeated), the outputs (--output BYTES, repeated) and --result-bytes,
+                                    the most bytes ss_finish publishes (docs/designs/application-manifest-removal.md,
                                     "The harness separates from the application"). The host places each input and output
-                                    (apps/os/host.py run_description); without the options run_us is 0, the return reserve 5 s
-                                    and the result 48 bytes
+                                    (apps/os/host.py run_description); without the option the result is 48 bytes. A session
+                                    carries no run time: the runner decides how long a run may take (board.py --run-seconds)
   large regions                     --large REGIONS, a JSON list of the regions the card loader fills or the memory it hands over
                                     (tools/sunstone_abi.py large_records); the application names each by its place in the list
   devices, flags, workload          --device NAME for each class to grant, each granted when the session can grant it: the GPU, when the
@@ -42,8 +42,6 @@ read from the command line, the image or tools/session-facts.json:
                                     ss_npu_queue_open asks for a depth and sequences within them
                                     (docs/designs/application-manifest-removal.md, stage 6)
   NPU pool request                  --npu-pool BASE:BYTES (default 0:0: the allocator chooses)
-  session lifetime                  --lifetime-seconds N, or the lifetime tools/session_lifetime.py derives from the run description's
-                                    run_us and return reserve; the OS admission refuses a lifetime those deadlines do not fit
   board and evidence facts          tools/session-facts.json: the board prefix, thermal and grant records and the NPU authority words of
                                     the profile the image needs ("npu" for an application that uses the NPU, "usb-host" for a USB
                                     host device profile, else "control"); a profile with a base takes the base's records and replaces
@@ -500,12 +498,10 @@ def describe(image, npu=None, host=None, clock_grant=False, perf=None, device_pr
     return plan
 
 
-def run_of(inputs, host, outputs=(), run_us=None, return_reserve_us=None, result_bytes=None):
+def run_of(inputs, host, outputs=(), result_bytes=None):
     """The run description (apps/os/host.py run_description) from the command line."""
-    options = {k: v for k, v in (('run_us', run_us), ('return_reserve_us', return_reserve_us),
-                                 ('result_bytes', result_bytes)) if v is not None}
     try:
-        return host.run_description([Path(p).read_bytes() for p in inputs], outputs, **options)
+        return host.run_description([Path(p).read_bytes() for p in inputs], outputs, result_bytes=result_bytes)
     except ValueError as error:
         raise SessionError('run description: %s' % error) from None
 
@@ -556,7 +552,7 @@ def build_session(plan, fact_file=FACTS, host=None, entropy=secrets.randbits):
     epoch, generation, lease = [entropy(62) | 1 for _ in range(3)]
     prefix = pack('prefix', profile_values(profile, 'prefix', {
         'magic': SESSION_MAGIC, 'version': SESSION_VERSION, 'bytes': 592, 'epoch': epoch, 'generation': generation,
-        'lease': lease, 'image': identity, 'lifetime_seconds': plan['lifetime_seconds']}))
+        'lease': lease, 'image': identity, 'lifetime_seconds': 0}))
     if plan.get('device_profile') == 'radio-scan':
         scan = load('session_tool_radio_scan', ROOT / RADIO_SCAN_SOURCES[0])
         prefix = bytearray(prefix)
@@ -642,8 +638,8 @@ def time_server(text):
 
 
 def build(image, out, npu=None, inputs=(), decoder=None, fact_file=FACTS, npu_pool=(0, 0),
-          clock_grant=False, perf=None, device_profile=None, lifetime_seconds=None, outputs=(), run_us=None,
-          return_reserve_us=None, result_bytes=None, devices=(), large=None, time=None, capture_samples=None):
+          clock_grant=False, perf=None, device_profile=None, outputs=(), result_bytes=None, devices=(), large=None,
+          time=None, capture_samples=None):
     """Write OUT/template/session.bin, input files and session.json; returns the record. time is the declared time
     server, (address bytes, port); the record keeps its port only, since the address is the local network's."""
     host = records()
@@ -652,14 +648,12 @@ def build(image, out, npu=None, inputs=(), decoder=None, fact_file=FACTS, npu_po
         if not plan['devices'] & host.abi.DEVICES['radio']:
             raise SessionError('time server: the session must grant the radio device')
         plan['time_server'] = time
-    run_us = storage_run_us(plan, run_us)
     if plan.get('device_profile') == 'audio-i2s' and (inputs or outputs):
         raise SessionError('audio-i2s: the fixture takes no run inputs or external output buffers')
     if plan['devices'] & host.abi.DEVICES['card-write'] and not inputs:
         # apps/os/session.c refuses the grant without an input extent: the bounds are the first input.
         raise SessionError('devices: card-write needs the card\'s write bounds as the first --input')
-    plan['run'] = run_of(inputs, host, outputs, run_us, return_reserve_us, result_bytes)
-    plan['lifetime_seconds'] = session_lifetime(plan['run'], lifetime_seconds)
+    plan['run'] = run_of(inputs, host, outputs, result_bytes)
     plan['npu_pool_request'] = tuple(npu_pool)
     values = [data for _, data in plan['run']['inputs']]
     raw, ids = build_session(plan, fact_file, host)
@@ -674,11 +668,11 @@ def build(image, out, npu=None, inputs=(), decoder=None, fact_file=FACTS, npu_po
               'facts': str(Path(fact_file).resolve().relative_to(ROOT)) if Path(fact_file).resolve().is_relative_to(ROOT) else str(fact_file),
               'facts_sha256': hashlib.sha256(Path(fact_file).read_bytes()).hexdigest(),
               'services': plan['services'], 'quiesce_actors': quiesce_actors(plan), 'devices': plan['devices'], 'flags': plan['flags'], 'session_bytes': len(raw),
-              'session_sha256': hashlib.sha256(raw).hexdigest(), 'lifetime_seconds': plan['lifetime_seconds'], **ids,
+              'session_sha256': hashlib.sha256(raw).hexdigest(), **ids,
               'inputs': [{'file': 'template/input-%d.bin' % i, 'address': a, 'bytes': len(v), 'sha256': hashlib.sha256(v).hexdigest()}
                          for i, (a, v) in enumerate(plan['run']['inputs'])],
               'outputs': [{'address': a, 'bytes': n} for a, n in plan['run']['outputs']],
-              **{k: plan['run'][k] for k in ('run_us', 'return_reserve_us', 'result_bytes')}}
+              'result_bytes': plan['run']['result_bytes']}
     if plan.get('large'):
         record['large'] = plan['large']
     if plan.get('time_server'):
@@ -710,36 +704,6 @@ def build(image, out, npu=None, inputs=(), decoder=None, fact_file=FACTS, npu_po
     return record
 
 
-def storage_run_us(plan, run_us):
-    """Use the caller's deadline or the measured default for the write test."""
-    if run_us is not None or plan.get('application') != 'storage-write':
-        return run_us
-    module = load('session_tool_storage', ROOT / 'tools/storage_session.py')
-    try:
-        return module.required_run_us(plan['application'])[0]
-    except module.StorageSessionError as error:
-        raise SessionError('storage session: %s' % error) from None
-
-
-def session_lifetime(run, seconds=None):
-    """The session's lifetime in seconds: the given one, or the one tools/session_lifetime.py derives from the run description's
-    deadlines. A given lifetime must hold the startup and setup allowance, the run and the return reserve; the derived one also
-    has the floor."""
-    lifetime = load('session_tool_lifetime', ROOT / 'tools/session_lifetime.py')
-    deadlines = (run['run_us'], run['return_reserve_us'])
-    try:
-        if seconds is None:
-            return lifetime.derive(*deadlines)
-        needed = lifetime.required_seconds(*deadlines)
-        if seconds < needed:
-            raise lifetime.LifetimeError('lifetime_range', 'the lifetime of %d s is shorter than the %d s the run needs '
-                                         '(startup, setup, run_us and return_reserve_us)' % (seconds, needed))
-        lifetime.check(*deadlines, seconds)
-    except lifetime.LifetimeError as error:
-        raise SessionError('lifetime: %s' % error) from None
-    return seconds
-
-
 def find_session(path):
     path = Path(path)
     for candidate in (path, path / 'template/session.bin', path / 'session.bin'):
@@ -762,7 +726,7 @@ def inspect(raw, image=None, host=None):
         raise SessionError('decode: %s' % error) from None
     prefix = unpack('prefix', raw[:592])
     report = {'bytes': len(raw), 'sha256': hashlib.sha256(raw).hexdigest(), 'prefix': {k: prefix[k] for k in (
-        'epoch', 'generation', 'lease', 'image', 'qualification', 'workload', 'usb_topology', 'lifetime_seconds')},
+        'epoch', 'generation', 'lease', 'image', 'qualification', 'workload', 'usb_topology')},
         'identity': decoded['identity'], 'devices': decoded['devices'], 'flags': decoded['flags'], 'extents': {}}
     problems = []
     names = {host.THERMAL: 'thermal', host.CPU_GRANT: 'cpu_grant', host.NPU: 'npu', host.AUDIO: 'audio'}
@@ -775,7 +739,7 @@ def inspect(raw, image=None, host=None):
         elif kind == host.OUTPUTS:
             report['extents']['outputs'] = [{'address': a, 'bytes': n} for a, n in struct.iter_unpack(host.OUTPUT.format, data)]
         elif kind == host.RUN_FACT:
-            report['extents']['run'] = dict(zip(('run_us', 'return_reserve_us', 'result_bytes'), host.RUN.unpack(data)))
+            report['extents']['run'] = dict(zip(('result_bytes',), host.RUN.unpack(data)))
         else:
             report['extents']['kind %d' % kind] = {'bytes': len(data)}
     grant = report['extents'].get('cpu_grant')
@@ -833,7 +797,6 @@ def show(report, stream=sys.stdout):
     print('image identity %s' % p['image'], file=stream)
     print('session identity %s' % report['identity'], file=stream)
     print('devices %#x flags %d workload %d' % (report['devices'], report['flags'], p['workload']), file=stream)
-    print('lifetime %d s' % p['lifetime_seconds'], file=stream)
     for name, value in report['extents'].items():
         if name == 'inputs':
             for i, item in enumerate(value):
@@ -842,8 +805,7 @@ def show(report, stream=sys.stdout):
             for i, item in enumerate(value):
                 print('output %d: %d bytes at %#x' % (i, item['bytes'], item['address']), file=stream)
         elif name == 'run':
-            print('run: run_us %d return_reserve_us %d result_bytes %d' % (value['run_us'], value['return_reserve_us'],
-                                                                         value['result_bytes']), file=stream)
+            print('run: result_bytes %d' % value['result_bytes'], file=stream)
         elif name == 'npu':
             print('npu: flags %#x pool request %#x+%#x declaration slots %d in_flight %d graphs %d links %d '
                   'graph_bytes %d tensor_bytes %d sequences %d' % (value['flags'], value['pool_base'],
@@ -873,8 +835,6 @@ def main(argv=None):
                    help='an output of BYTES, which admission zeroes and the host reads back, in run-description order (repeat)')
     b.add_argument('--large', type=Path, metavar='REGIONS',
                    help='the large regions, a JSON list (tools/sunstone_abi.py large_records), in the order the application names them')
-    b.add_argument('--run-us', type=int, help='the run bound from the start of the main task (default 0: the session bounds it)')
-    b.add_argument('--return-reserve-us', type=int, help='the time the CPU return keeps before the session deadline (default 5 s)')
     b.add_argument('--result-bytes', type=int, help='the most bytes ss_finish publishes (default 48, the failure record)')
     b.add_argument('--device', action='append', default=[], metavar='NAME', help='a device class to grant (repeat)')
     b.add_argument('--clock-grant', action='store_true', help='grant the CPU clock at the reviewed points')
@@ -882,8 +842,6 @@ def main(argv=None):
     b.add_argument('--decoder', type=Path, help='the application decoder, copied to OUT/decoder.py')
     b.add_argument('--device-profile', choices=tuple(DEVICE_PROFILES),
                    help='a requested USB, passive radio or returning I2S device profile; requires its linked service')
-    b.add_argument('--lifetime-seconds', type=int, metavar='N',
-                   help='the session lifetime in seconds (default: derived from the run by tools/session_lifetime.py)')
     b.add_argument('--npu-pool', type=lambda text: tuple(int(x, 0) for x in text.split(':')), default=(0, 0), metavar='BASE:BYTES',
                    help='a placement request for the NPU reservation (default 0:0, the allocator chooses; the ledger refuses an extent that is not free)')
     b.add_argument('--capture-samples', type=int, metavar='N',
@@ -903,8 +861,7 @@ def main(argv=None):
         if args.command == 'build':
             record = build(args.image, args.out, args.npu, args.input, args.decoder,
                            npu_pool=args.npu_pool, clock_grant=args.clock_grant, perf=args.perf, device_profile=args.device_profile,
-                           lifetime_seconds=args.lifetime_seconds, outputs=args.output, run_us=args.run_us,
-                           return_reserve_us=args.return_reserve_us, result_bytes=args.result_bytes, devices=args.device,
+                           outputs=args.output, result_bytes=args.result_bytes, devices=args.device,
                            large=args.large, time=time_server(args.time_server) if args.time_server else None,
                            capture_samples=args.capture_samples)
             print('wrote %s (%d bytes, profile %s, services %s)' % (args.out / 'template/session.bin', record['session_bytes'],

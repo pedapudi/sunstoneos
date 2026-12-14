@@ -23,7 +23,6 @@ def module(name, path):
 
 abi = module('ss_host_abi', ROOT / 'tools/sunstone_abi.py')
 memory_layout = module('ss_host_memory_layout', ROOT / 'tools/memory_layout.py')
-session_lifetime = module('ss_host_session_lifetime', ROOT / 'tools/session_lifetime.py')
 PREFIX_BYTES = 592
 LAYOUT = memory_layout.record()
 STAGING_BYTES = LAYOUT['monitor']['range'][0] - LAYOUT['image']['session']
@@ -34,7 +33,7 @@ EXTENT = struct.Struct('<II')
 # The run description (include/sunstone_session.h): struct ss_input_fact, ss_output_fact and ss_run_fact.
 INPUT = struct.Struct('<QQ32s')
 OUTPUT = struct.Struct('<QQ')
-RUN = struct.Struct('<3Q')
+RUN = struct.Struct('<Q')
 # The extent types of include/sunstone_session.h, and the records of the OS services as apps/os/os-services.h declares them.
 EXTENTS = abi.abi_enum('include/sunstone_session.h', 'SS_EXTENT_')
 THERMAL, AUDIO, NPU, CPU_GRANT, JPEG, USB_MEMORY, INPUTS, DMA, OUTPUTS, RUN_FACT = (EXTENTS[n] for n in (
@@ -136,25 +135,23 @@ def parse_npu_pool(text):
     return base, size
 
 
-def run_description(inputs=(), outputs=(), run_us=0, return_reserve_us=5000000, result_bytes=None, taken=()):
+def run_description(inputs=(), outputs=(), result_bytes=None, taken=()):
     """The run description of a session (docs/designs/application-manifest-removal.md, "The harness separates from the
-    application"): {'inputs': [(address, data)], 'outputs': [(address, bytes)], 'run_us', 'return_reserve_us',
-    'result_bytes'}.
+    application"): {'inputs': [(address, data)], 'outputs': [(address, bytes)], 'result_bytes'}.
 
     The host places the inputs, then the outputs (their sizes in outputs), from the start of the application window, then
-    the slot 1 area, then upper memory (tools/sunstone_abi.py place). run_us 0 lets the session lifetime bound the run; the
-    return reserve defaults to OS_CPU_RETURN_RESERVE_US (apps/os/cpu-return.h); the result size defaults to the failure
-    record (struct ss_failure), the least a failure return publishes. taken is the memory the image itself occupies in those
-    areas, (address, bytes) pairs: its application image area (tools/memory_layout.py app_extents)."""
+    the slot 1 area, then upper memory (tools/sunstone_abi.py place). A session carries no run time: the host's runner
+    decides how long a run may take (docs/board-runner.md). The result size defaults to the failure record (struct
+    ss_failure), the least a failure return publishes. taken is the memory the image itself occupies in those areas,
+    (address, bytes) pairs: its application image area (tools/memory_layout.py app_extents)."""
     values = [bytes(data) for data in inputs]
     sizes = [int(n) for n in outputs]
     require(all(n > 0 for n in sizes), 'An output has at least one byte.')
     addresses = abi.place([max(1, len(v)) for v in values] + sizes, taken)
     run = {'inputs': list(zip(addresses[:len(values)], values)), 'outputs': list(zip(addresses[len(values):], sizes)),
-           'run_us': run_us, 'return_reserve_us': return_reserve_us,
            'result_bytes': FAILURE.size if result_bytes is None else result_bytes}
-    require(all(type(run[k]) is int and 0 <= run[k] < 1 << 64 for k in ('run_us', 'return_reserve_us', 'result_bytes')),
-            'Run deadlines and result size are unsigned 64-bit integers.')
+    require(type(run['result_bytes']) is int and 0 <= run['result_bytes'] < 1 << 64,
+            'The result size is an unsigned 64-bit integer.')
     return run
 
 
@@ -174,7 +171,7 @@ def run_extents(run):
     records = {INPUTS: facts} if facts else {}
     if run['outputs']:
         records[OUTPUTS] = b''.join(OUTPUT.pack(a, n) for a, n in run['outputs'])
-    records[RUN_FACT] = RUN.pack(run['run_us'], run['return_reserve_us'], run['result_bytes'])
+    records[RUN_FACT] = RUN.pack(run['result_bytes'])
     return records
 
 
@@ -183,9 +180,9 @@ def decode_run(extents):
     facts, outputs, run = extents.get(INPUTS, b''), extents.get(OUTPUTS, b''), extents.get(RUN_FACT)
     require(len(facts) % INPUT.size == 0 and len(outputs) % OUTPUT.size == 0 and run is not None and len(run) == RUN.size,
             'Malformed run description extents.')
-    run_us, reserve, result = RUN.unpack(run)
+    result, = RUN.unpack(run)
     return {'inputs': [(a, n, d.hex()) for a, n, d in INPUT.iter_unpack(facts)], 'outputs': list(OUTPUT.iter_unpack(outputs)),
-            'run_us': run_us, 'return_reserve_us': reserve, 'result_bytes': result}
+            'result_bytes': result}
 
 
 def run_placed(run):
@@ -420,21 +417,21 @@ def read_result(exchange, image, epoch, generation):
     return decode_result(raw, epoch, generation)
 
 
-WATCHDOG_MARKER, WATCHDOG_VERSIONS, CRUMB_RTC = 0x31544457534f5243, (2, 3), 0x07090000
-# The board prefix's lifetime_seconds (struct a733_board_session in include/a733_board_application.h).
-LIFETIME_OFFSET = 156
+WATCHDOG_MARKER, CRUMB_RTC = 0x31544457534f5243, 0x07090000
+# The marker's size by version: version 2 holds a compiled session lifetime in a fifth word; version 4, the OS's, holds
+# none, as an OS session has no length. Version 3, an OS image whose sessions carried their length, is refused.
+WATCHDOG_BYTES = {2: 40, 4: 32}
+# The longest compiled lifetime a version 2 marker may hold: the board prefix's 32-bit seconds field.
+WATCHDOG_MAX_SECONDS = (1 << 32) - 1
 
 
 def watchdog_marker(image):
-    """{'mode', 'session_seconds'} of a returning image's watchdog, or None (apps/os/cpu-return.c).
+    """{'mode'} of an OS image's watchdog, {'mode', 'session_seconds'} of another returning image's, or None
+    (apps/os/cpu-return.c, apps/npu-finite/watchdog.c).
 
-    The host arms that WDT0 mode before launch. The image restarts it while its
-    session is live, disarms it on its only normal return and records
-    breadcrumbs in RTC words (include/sunstone_crumb.h). A version 2 marker
-    holds the image's compiled session lifetime. A version 3 marker holds none,
-    because the session carries it (session_seconds below); session_seconds is
-    then the lifetime tools/session.py writes by default for a run without
-    deadlines, and a runner that holds the session takes the session's."""
+    The host arms that WDT0 mode before launch. The image restarts it while it is live and records breadcrumbs in RTC
+    words (include/sunstone_crumb.h). A version 2 marker holds the image's compiled session lifetime, which its own EL3
+    ends. A version 4 marker, the OS's, holds none: the runner's own limit bounds the run (docs/board-runner.md)."""
     raw = Path(image).read_bytes() if isinstance(image, (str, Path)) else bytes(image)
     elf = ELFFile(io.BytesIO(raw))
     table = elf.get_section_by_name('.symtab')
@@ -442,24 +439,23 @@ def watchdog_marker(image):
              s['st_shndx'] != 'SHN_UNDEF'] if table else []
     if not found:
         return None
-    require(len(found) == 1 and found[0]['st_size'] == 40 and type(found[0]['st_shndx']) is int,
+    size = found[0]['st_size']
+    require(len(found) == 1 and size in WATCHDOG_BYTES.values() and type(found[0]['st_shndx']) is int,
             'Watchdog marker geometry differs.')
     section, address = elf.get_section(found[0]['st_shndx']), int(found[0]['st_value'])
     offset = address - section['sh_addr']
-    data = section.data()[offset:offset + 40]
-    require(section['sh_type'] == 'SHT_PROGBITS' and len(data) == 40, 'Watchdog marker has no image bytes.')
-    magic, version, mode, rtc, seconds = struct.unpack('<5Q', data)
-    if version == 3:
-        require(not seconds, 'A version 3 watchdog marker carries no lifetime.')
-        seconds = session_lifetime.derive(0, 5000000)
-    require((magic, rtc) == (WATCHDOG_MARKER, CRUMB_RTC) and version in WATCHDOG_VERSIONS and mode & 0xff0f == 1 and
-            1 <= mode >> 4 <= 11 and 1 <= seconds <= session_lifetime.MAX_SECONDS, 'Watchdog marker differs.')
+    data = section.data()[offset:offset + size]
+    require(section['sh_type'] == 'SHT_PROGBITS' and len(data) == size, 'Watchdog marker has no image bytes.')
+    magic, version, mode, rtc = struct.unpack_from('<4Q', data)
+    require(version != 3, 'A version 3 watchdog marker belongs to an OS image whose sessions carried their length; '
+            'rebuild the image.')
+    require((magic, rtc) == (WATCHDOG_MARKER, CRUMB_RTC) and WATCHDOG_BYTES.get(version) == size and
+            mode & 0xff0f == 1 and 1 <= mode >> 4 <= 11, 'Watchdog marker differs.')
+    if version == 4:
+        return {'mode': mode}
+    seconds, = struct.unpack_from('<Q', data, 32)
+    require(1 <= seconds <= WATCHDOG_MAX_SECONDS, 'Watchdog marker differs.')
     return {'mode': mode, 'session_seconds': seconds}
-
-
-def session_seconds(raw):
-    """The lifetime a session carries (the board prefix's lifetime_seconds); zero in a session written before it did."""
-    return struct.unpack_from('<I', raw, LIFETIME_OFFSET)[0]
 
 
 def usb_pool_geometry(elf):
