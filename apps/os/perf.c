@@ -289,8 +289,8 @@ static void publish(void)
 }
 static unsigned cpu_owned(void)
 {
-    const uint32_t clusters=perf.cpu->config.grant.clusters;
-    return (clusters&1u ? A733_PERF_BIT(A733_PERF_CPU_L) : 0u)|(clusters&2u ? A733_PERF_BIT(A733_PERF_CPU_B) : 0u);
+    /* The clusters are the clock driver's to change on a binned chip (a733_cpu_clock_request). */
+    return perf.cpu->report.binned ? A733_PERF_BIT(A733_PERF_CPU_L)|A733_PERF_BIT(A733_PERF_CPU_B) : 0u;
 }
 int os_perf_step(struct a733_cpu_clock *cpu,const struct a733_thermal_policy *policy,int burst)
 {

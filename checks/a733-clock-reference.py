@@ -10,7 +10,7 @@ for name,output,boundary in [('checks/a733-mmc-platform.c','mmc-platform-fixture
  raw=(ROOT/name).read_text();(a.output/output).write_text(raw[:raw.index(boundary)])
 raw=(ROOT/'checks/sunxi-mmc.c').read_text();(a.output/'mmc-card-model.h').write_text(raw[raw.index('struct model {'):raw.index('static int barrier(void *ctx)')])
 common=['drivers/clock/a733_clock_leases.c','drivers/power/a733_rail_leases.c','drivers/power/a733_pmic.c','drivers/gpu/a733_gpu_resources.c','drivers/pinctrl/a733_pins.c','drivers/pinctrl/a733_pin_tables.c']
-plans={'sd':common+['drivers/storage/a733_storage_update.c','drivers/storage/storage_digest.c','drivers/storage/a733_mmc_platform.c','drivers/storage/sunxi_mmc.c','checks/a733-clock-reference-sd.c'],'pmic':common+['checks/a733-clock-reference-pmic.c'],'usb':['drivers/clock/a733_clock_leases.c','drivers/usb/a733_usb_platform.c','checks/a733-clock-reference-usb.c']}
+plans={'sd':common+['drivers/storage/storage_digest.c','drivers/storage/a733_mmc_platform.c','drivers/storage/sunxi_mmc.c','checks/a733-clock-reference-sd.c'],'pmic':common+['checks/a733-clock-reference-pmic.c'],'usb':['drivers/clock/a733_clock_leases.c','drivers/usb/a733_usb_platform.c','checks/a733-clock-reference-usb.c']}
 results=[]
 for name in a.providers:
  sources=plans[name]

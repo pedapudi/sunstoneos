@@ -112,7 +112,7 @@ REGIONS = (SURFACE, SOURCE)        # a plan's region number to its extent's base
 # the source.
 OUTPUT_REFUSED, SOURCE_REFUSED = SURFACE >> 21, SOURCE >> 21 | 0x80000000
 BUILT = RCQ + 0x100000          # the builder's own page for the expected arguments
-SESSION = RCQ + 0x101000        # the session that page is built from
+OPERATION = RCQ + 0x101000      # the operation record that page is built from
 IOVA_BASE = 0x10000000
 LINE = 64
 # System registers that the cache maintenance reads, as the image's EL1 tasks see them on the board: CurrentEL 1, the
@@ -758,20 +758,20 @@ def saved(record):
 
 
 def built(uc, image, op, width, height, stride, offset, record):
-    """The image's own builder, a733_g2d_commands_at, run on the session a blit of op names, with the device addresses
+    """The image's own builder, a733_g2d_commands_at, run on the operation record of the blit op names, with the device addresses
     the operation must use: the output region at IOVA_BASE, the source region at IOVA_BASE + 2 MiB and the command
     page after them. Returns whether the service's command page equals it."""
-    sl = image.layouts['a733_g2d_session']
-    uc.mem_write(SESSION, bytes(904))
+    sl = image.layouts['a733_g2d_operation']
+    uc.mem_write(OPERATION, bytes(4096))
     def put(at, value): uc.mem_write(at, int(value).to_bytes(4, 'little'))
     for k, v in (('width', width), ('height', height), ('stride', stride), ('op', 2), ('format', op['format']),
                  ('output_format', op['output_format']), ('sx', op['sx']), ('sy', op['sy']), ('dx', op['dx']),
                  ('dy', op['dy']), ('w', op['w']), ('h', op['h'])):
-        put(SESSION + sl[k], v)
+        put(OPERATION + sl[k], v)
     rcq_iova = IOVA_BASE + 2 * REGION_BYTES
     for register, value in zip((UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, arm64_const.UC_ARM64_REG_X3,
                                 arm64_const.UC_ARM64_REG_X4, arm64_const.UC_ARM64_REG_X5),
-                               (BUILT, 4096, SESSION, IOVA_BASE + REGION_BYTES + offset, IOVA_BASE + offset, rcq_iova)):
+                               (BUILT, 4096, OPERATION, IOVA_BASE + REGION_BYTES + offset, IOVA_BASE + offset, rcq_iova)):
         uc.reg_write(register, value)
     uc.reg_write(UC_ARM64_REG_SP, STACK - 0x100)
     uc.reg_write(UC_ARM64_REG_LR, 0)
@@ -1013,7 +1013,7 @@ def main():
     a = p.parse_args()
     a.output.mkdir(parents=True, exist_ok=False)
     image = Image(a.image, {'ss_g2d_job', 'ss_g2d_surface',
-                            'ss_g2d_done', 'a733_iommu_owner', 'a733_iommu_span', 'a733_g2d_session'})
+                            'ss_g2d_done', 'a733_iommu_owner', 'a733_iommu_span', 'a733_g2d_operation'})
     with a.image.open('rb') as stream:
         elf = ELFFile(stream)
         fields = {}

@@ -65,7 +65,7 @@ PROFILE = {'magic': 0, 'version': 8, 'bytes': 12, 'platform_authority': 16, 'pla
 PLATFORM = {'owner': 0, 'topology': 32, 'fabric': 56, 'fabric_hz': 68, 'expected': 80, 'desired': 104, 'card': 128}
 RAIL = {'dcdc1': 0, 'bldo5': 2, 'cldo1': 3}   # enum a733_radio_rail
 # The owner tokens of the radio's platform record, its firmware session (the radio driver's own, struct
-# a733_radio_session_config) and the PM latch (apps/os/radio_profile.c OS_RADIO_*_OWNER, include/a733_board.h).
+# a733_radio_config) and the PM latch (apps/os/radio_profile.c OS_RADIO_*_OWNER, include/a733_board.h).
 PLATFORM_OWNER, SESSION_OWNER, PM_OWNER = 0x5241444f5053, 0x5241444f5353, 0x5241444f504d
 # The board facts the profile's platform record repeats: the topology owner token and the three fabric clock words with
 # their rates, as include/a733_board.h has them (A733_BOARD_TOPOLOGY, A733_BOARD_FABRIC, A733_BOARD_FABRIC_HZ, with

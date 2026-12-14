@@ -171,7 +171,7 @@ int a733_perf_init(struct a733_perf *p,uint32_t sid_word,unsigned owned,const st
 {
     if(!p || !ops || !ops->now || !ops->admit || !ops->act || (owned&~A733_PERF_SELECTABLE))return 0;
     *p=(struct a733_perf){.entry=a733_perf_entry(sid_word),.ops=*ops,.cookie=cookie};
-    /* The DSU shares DCDC5 with CPU-L and changes under CPU-L's grant. */
+    /* The DSU shares DCDC5 with CPU-L and changes with it. */
     p->owned=owned|((owned&BIT(CPU_L)) ? BIT(DSU) : 0u);
     p->record.owned=p->owned;
     if(p->entry)for(unsigned b=0;b<A733_PERF_BLOCKS;++b)p->record.target[b]=p->entry->point[0][b];

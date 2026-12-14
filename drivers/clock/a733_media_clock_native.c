@@ -45,8 +45,12 @@ int a733_media_clock_native_write(void *cookie,uintptr_t address,uint32_t value)
     }
     a733_mmio_dsb_sy();
     uint32_t old=a733_mmio_read32(address);
-    if (((value^old)&~mask) || (!module && (old&~value&mask))) return 0;
-    if (module && (old&BIT(31)) && ((old^value)&mask)) return 0;
+    const uint32_t down=old&~value&mask;
+    /* Up, at the cold start: a gate or reset word only sets bits; a module word changes only while its gate is closed.
+     * Down, at a fault (a733_media_clock_contain): a write that only clears bits, in a module word only its gate. */
+    const int off=down && !(value&~old&mask) && (!module || down==BIT(31));
+    if ((value^old)&~mask) return 0;
+    if (!off && ((!module && down) || (module && (old&BIT(31)) && ((old^value)&mask)))) return 0;
     if (mclk && (value&BIT(31))) return 0;
     if (address==CCU+0x5e4 && (old&0x40302)!=0x40302) return 0;
     a733_mmio_write32(address,value);

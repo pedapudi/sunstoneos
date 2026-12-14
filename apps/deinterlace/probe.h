@@ -1,7 +1,7 @@
 #ifndef SUNSTONE_DEINTERLACE_PROBE_H
 #define SUNSTONE_DEINTERLACE_PROBE_H
 
-#include "a733_deinterlace_application.h"
+#include "a733_deinterlace.h"
 
 #define DI_PROBE_INTID 84u
 #define DI_PROBE_MAGIC UINT64_C(0x3152503130334944) /* DI301PR1 */

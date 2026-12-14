@@ -792,7 +792,7 @@ a record is held, the transport does not drain the aggregate
 so the runtime step that promotes the supplicant to AUTHORIZED never runs, and
 `attachment_ready` (which requires no held record) stays false. The reconnect
 path already discards such frames
-([a733_radio_session.c:136](../../drivers/net/a733_radio_session.c#L136)).
+([a733_radio_session.c:136](../../drivers/net/a733_radio.c)).
 
 **Failure scenario.** The access point sends a broadcast ARP or mDNS frame
 that the firmware places after the SET_CONTROL_PORT confirmation in the same

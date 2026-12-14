@@ -379,6 +379,11 @@ static void publish_ready(int result)
     if (m) os_application_wake_task(m);
 }
 
+/* The SD0 platform's fault number (apps/os/large_sd.c; weak: the host checks of the owner link no binding). The card's
+ * failure is noted by the open (open_card) or by the stop's record, not by an owner record when it happens, so the number
+ * is marked noted here: later faults do not stand aside for it (os_quiesce_note_recorded). */
+extern uint32_t os_sd_fault_order(void) __attribute__((weak));
+static void platform_fault_noted(void){if(os_sd_fault_order)os_quiesce_order_noted(os_sd_fault_order());}
 /* Open the card for the first storage call. The open's waits are bounded by the owner's own deadline slot
  * (os_sd_open_owner registers it), so every caller of start hears the result. */
 static int open_card(void)
@@ -393,6 +398,7 @@ static int open_card(void)
          * the SD0 binding (the diagnostic word: stage in bits 7:0, its detail above). */
         board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(APPLICATION), diag_word(), SUNSTONE_CRUMB_HERE());
         publish_ready(-1);
+        platform_fault_noted();
         return 0;
     }
     publish_ready(1);
@@ -423,7 +429,7 @@ static void owner_main(void *unused)
         for (;;) {
             if(owner_quiesce_step())break;
             struct request *r = atomic_exchange(&writer_slot, NULL);
-            if (r) { serve(r); continue; }
+            if (r) { serve(r); platform_fault_noted(); continue; }
             break;
         }
     }

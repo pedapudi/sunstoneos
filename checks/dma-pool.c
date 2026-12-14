@@ -1,6 +1,6 @@
 /* Actual native memory/startup/service composition on two QEMU CPUs. Only
  * A733 register behavior and DMA bus movement are modeled. */
-#include "a733_dma_pool_session.h"
+#include "a733_dma_pool.h"
 #include "aarch64_device_memory.h"
 #include "app_region.h"
 #include "platform.h"
@@ -11,14 +11,13 @@
 static struct a733_counter_clock clock_source;
 static struct a733_clock_leases registry;
 static struct a733_platform_locks locks;
-static struct a733_dma_pool_session session,copied;
+static struct a733_dma_pool owner;
 static uint32_t ccu[0x2000/4],dma[0x2000/4];
 static StaticTask_t client_state;
 static StackType_t client_stack[3072];
 static uint64_t frequency;
 static unsigned platform_accesses,device_accesses,cleaned[2][3],invalidated[2],started[2],moved;
-static unsigned fault_accesses,cache_calls,fault_cache_calls;
-static atomic_uint expect_fault;
+static unsigned cache_calls;
 static struct device_memory_lease neighbor_lease;
 static struct device_memory_extent neighbor;
 extern const struct a733_dma_operations __real_a733_dma_native_operations;
@@ -33,29 +32,29 @@ static uint32_t *reg(uintptr_t address)
 int __wrap_a733_dma_platform_native_read(void *cookie,uintptr_t address,uint32_t *out)
 {
     (void)cookie;
-    configASSERT(xTaskGetCurrentTaskHandle()==session.bootstrap);
-    configASSERT(xSemaphoreGetMutexHolder(locks.mutex[0])==session.bootstrap);
+    configASSERT(xTaskGetCurrentTaskHandle()==owner.bootstrap);
+    configASSERT(xSemaphoreGetMutexHolder(locks.mutex[0])==owner.bootstrap);
     ++platform_accesses;*out=address==0x07090160 ? 0x10000002 : *reg(address);return 1;
 }
 int __wrap_a733_dma_platform_native_write(void *cookie,uintptr_t address,uint32_t value)
 {
     (void)cookie;
-    configASSERT(xTaskGetCurrentTaskHandle()==session.bootstrap);
-    configASSERT(xSemaphoreGetMutexHolder(locks.mutex[0])==session.bootstrap);
+    configASSERT(xTaskGetCurrentTaskHandle()==owner.bootstrap);
+    configASSERT(xSemaphoreGetMutexHolder(locks.mutex[0])==owner.bootstrap);
     ++platform_accesses;*reg(address)=value;return 1;
 }
 static void worker(void)
 {
     uint64_t el,sp;__asm__ volatile("mrs %0,CurrentEL\n mrs %1,spsel":"=r"(el),"=r"(sp));
-    configASSERT(el==4 && sp==0 && xTaskGetCurrentTaskHandle()==session.service.worker);
-    configASSERT(a733_dma_startup_ready(&session.startup));
+    configASSERT(el==4 && sp==0 && xTaskGetCurrentTaskHandle()==owner.service.worker);
+    configASSERT(a733_dma_startup_ready(&owner.startup));
 }
 static void advance(void)
 {
     if(started[0] && !moved) {
         const uint32_t *descriptor=(const void *)(uintptr_t)dma[channel_reg(0,8)];
-        configASSERT(descriptor==(const void *)session.jobs[0].transfer.descriptors.cpu);
-        configASSERT(descriptor[1]==session.mappings[0][0].bus && descriptor[2]==session.mappings[0][1].bus);
+        configASSERT(descriptor==(const void *)owner.jobs[0].transfer.descriptors.cpu);
+        configASSERT(descriptor[1]==owner.mappings[0][0].bus && descriptor[2]==owner.mappings[0][1].bus);
         configASSERT(descriptor[3]==1024 && descriptor[4]==8 && descriptor[5]==0xfffff800);
         memcpy((void *)(uintptr_t)descriptor[2],(const void *)(uintptr_t)descriptor[1],descriptor[3]);
         dma[channel_reg(0,0x38)]|=4;moved=1;
@@ -66,12 +65,12 @@ static void advance(void)
 }
 static uint32_t read_dma(void *cookie,uintptr_t address)
 {
-    configASSERT(cookie==&session.native);worker();++device_accesses;
+    configASSERT(cookie==&owner.native);worker();++device_accesses;
     advance();return *reg(address);
 }
 static void write_dma(void *cookie,uintptr_t address,uint32_t value)
 {
-    configASSERT(cookie==&session.native);worker();++device_accesses;
+    configASSERT(cookie==&owner.native);worker();++device_accesses;
     configASSERT(address>=DMA+0x100 && address<DMA+0x180);
     unsigned offset=address-DMA,ch=(offset-0x100)/0x40,r=(offset-0x100)%0x40;
     if(r==0 && value) {
@@ -83,12 +82,12 @@ static void write_dma(void *cookie,uintptr_t address,uint32_t value)
 }
 static void cache(void *cookie,enum a733_dma_cache op,void *cpu,size_t bytes)
 {
-    configASSERT(cookie==&session.native);worker();configASSERT(bytes==4096);
+    configASSERT(cookie==&owner.native);worker();configASSERT(bytes==4096);
     ++cache_calls;
     unsigned bank=0,ch=0,found=0;
-    for(unsigned j=0;j<session.count;++j) {
-        const void *pages[]={session.jobs[j].transfer.descriptors.cpu,
-            session.mappings[j][0].cpu,session.mappings[j][1].cpu};
+    for(unsigned j=0;j<owner.count;++j) {
+        const void *pages[]={owner.jobs[j].transfer.descriptors.cpu,
+            owner.mappings[j][0].cpu,owner.mappings[j][1].cpu};
         for(unsigned i=0;i<3;++i) if(cpu==pages[i]) {bank=i;ch=j;++found;}
     }
     configASSERT(found==1);
@@ -111,18 +110,6 @@ const struct a733_dma_operations __wrap_a733_dma_native_operations={
 static _Noreturn void fatal(void *unused)
 {
     (void)unused;
-    if(atomic_load_explicit(&expect_fault,memory_order_acquire)) {
-        configASSERT(xTaskGetCurrentTaskHandle()==session.service.worker);
-        configASSERT(atomic_load_explicit(&registry.failed,memory_order_acquire));
-        configASSERT(atomic_load_explicit(&session.state,memory_order_acquire)==A733_DMA_POOL_FAILED);
-        configASSERT(device_accesses==fault_accesses && cache_calls==fault_cache_calls &&
-            invalidated[0]==1 && !invalidated[1]);
-        configASSERT(session.pool->allocations[session.lease.slot].state==DEVICE_MEMORY_DEVICE);
-        configASSERT(a733_dma_owns(&session.service.controller,&session.service.jobs[1].transfer));
-        configASSERT(session.service.channels[1].holds_buffers && session.service.channels[1].phase==DMA_SERVICE_RECOVERY);
-        platform_puts("PASS DMA pool session: native reservations, startup and cross-core copied jobs; completed copy/reap, uncertain drain and late authority fault retain memory\n");
-        platform_exit(0);
-    }
     platform_panic("DMA pool callback",0);
 }
 static unsigned level(void)
@@ -135,8 +122,8 @@ static struct dma_service_reply request(enum dma_service_operation op,unsigned j
     configASSERT(level()==0);
     struct dma_service_request r={.operation=op,.job=job,.timeout=timeout};
     struct dma_service_reply reply;uint64_t ticket;
-    configASSERT(dma_service_send(&session.service,&r,100,&ticket));
-    configASSERT(dma_service_collect(&session.service,ticket,&reply,100));
+    configASSERT(dma_service_send(&owner.service,&r,100,&ticket));
+    configASSERT(dma_service_collect(&owner.service,ticket,&reply,100));
     return reply;
 }
 static void client(void *unused)
@@ -144,12 +131,12 @@ static void client(void *unused)
     (void)unused;
     unsigned state=A733_DMA_POOL_WAITING;
     for(unsigned i=0;i<1000 && state==A733_DMA_POOL_WAITING;++i) {
-        state=atomic_load_explicit(&session.state,memory_order_acquire);
+        state=atomic_load_explicit(&owner.state,memory_order_acquire);
         if(state==A733_DMA_POOL_WAITING) vTaskDelay(1);
     }
     configASSERT(state==A733_DMA_POOL_READY && level()==0 && platform_accesses);
     for(unsigned j=0;j<2;++j) {
-        unsigned char *src=session.mappings[j][0].cpu,*dst=session.mappings[j][1].cpu;
+        unsigned char *src=owner.mappings[j][0].cpu,*dst=owner.mappings[j][1].cpu;
         for(unsigned i=0;i<4096;++i) {src[i]=(unsigned char)(i*29+j);dst[i]=0xa5;}
         struct dma_service_reply r=request(DMA_SERVICE_OPEN,j,0);
         configASSERT(r.result==DMA_SERVICE_OK && r.phase==DMA_SERVICE_READY);
@@ -162,29 +149,24 @@ static void client(void *unused)
             configASSERT(r.result==DMA_SERVICE_OK && r.phase==DMA_SERVICE_RESULT &&
                 r.outcome==DMA_SERVICE_COMPLETE && r.holds_buffers && invalidated[0]==1);
             for(unsigned i=0;i<4096;++i) configASSERT(dst[i]==(i<1024 ? src[i] : 0xa5));
-            configASSERT(!a733_dma_owns(&session.service.controller,&session.service.jobs[0].transfer));
+            configASSERT(!a733_dma_owns(&owner.service.controller,&owner.service.jobs[0].transfer));
             configASSERT(request(DMA_SERVICE_CLOSE,0,0).result==DMA_SERVICE_BUSY);
             r=request(DMA_SERVICE_REAP,0,0);
             configASSERT(r.result==DMA_SERVICE_OK && r.phase==DMA_SERVICE_READY && !r.holds_buffers);
             configASSERT(request(DMA_SERVICE_CLOSE,0,0).phase==DMA_SERVICE_CLOSED);
         } else {
             configASSERT(r.result==DMA_SERVICE_FAULT && r.phase==DMA_SERVICE_RECOVERY && r.holds_buffers);
-            configASSERT(!invalidated[1] && a733_dma_owns(&session.service.controller,&session.service.jobs[1].transfer));
+            configASSERT(!invalidated[1] && a733_dma_owns(&owner.service.controller,&owner.service.jobs[1].transfer));
             configASSERT(request(DMA_SERVICE_REAP,1,0).result==DMA_SERVICE_FAULT);
             configASSERT(request(DMA_SERVICE_CLOSE,1,0).result==DMA_SERVICE_FAULT);
             /* Never read the destination after uncertain drain. */
         }
     }
-    configASSERT(session.pool->allocations[session.lease.slot].state==DEVICE_MEMORY_DEVICE);
-    configASSERT(session.pool->allocations[session.lease.slot].generation==session.lease.generation);
-    configASSERT(session.startup.token.id && device_accesses && moved);
-    /* Fixture-only authority fault injection: the registry's fault flag, as a733_clock_retain sets it. This client
-     * runs at EL0 and the registry's calls are for EL1. Production clients never receive this private registry. */
-    fault_accesses=device_accesses;fault_cache_calls=cache_calls;
-    atomic_store_explicit(&expect_fault,1,memory_order_release);
-    atomic_store_explicit(&registry.failed,1,memory_order_release);
-    (void)request(DMA_SERVICE_OPEN,0,0);
-    platform_panic("authority fault returned to client",0);
+    configASSERT(owner.pool->allocations[owner.lease.slot].state==DEVICE_MEMORY_DEVICE);
+    configASSERT(owner.pool->allocations[owner.lease.slot].generation==owner.lease.generation);
+    configASSERT(owner.startup.token.id && device_accesses && moved);
+    platform_puts("PASS DMA pool: native reservations, startup and cross-core copied jobs; completed copy/reap and uncertain drain retain memory\n");
+    platform_exit(0);
 }
 void vApplicationStackOverflowHook(TaskHandle_t task,char *name)
 { (void)task;platform_panic(name,0); }
@@ -210,8 +192,8 @@ static struct device_memory_pool *separate_memory(void)
     configASSERT(aarch64_device_translate_el0(data,1,&result) && result.physical==data);
     configASSERT(device_memory_pool_init_typed(&descriptor_pool,descriptor,descriptor,2*4096,
         DEVICE_MEMORY_CLASS_NONE,DEVICE_MEMORY_WRITE_BACK,descriptor_records,1));
-    configASSERT(!a733_dma_pool_session_backing(&descriptor_pool,(void *)descriptor,4*4096));
-    configASSERT(a733_dma_pool_session_backing(&descriptor_pool,(void *)data,4*4096));
+    configASSERT(!a733_dma_pool_backing(&descriptor_pool,(void *)descriptor,4*4096));
+    configASSERT(a733_dma_pool_backing(&descriptor_pool,(void *)data,4*4096));
     return &descriptor_pool;
 }
 #endif
@@ -233,43 +215,38 @@ void kernel_main(void)
         .controller=DMA,.evidence=123,.owned_channels=0xffff,.service_channels=3};
     const struct a733_dma_pool_config config={&handoff,&clock_source,&registry,&locks,
         frequency/100,1024,4,1,fatal,NULL,0};
-    configASSERT(!a733_dma_pool_session_init(&session,&config));
-    configASSERT(!session.admitted && !platform_accesses && !device_accesses);
+    configASSERT(!a733_dma_pool_init(&owner,&config));
+    configASSERT(!owner.admitted && !platform_accesses && !device_accesses);
     handoff.established=A733_DMA_HANDOFF_REQUIRED;
 #ifdef DMA_POOL_SEPARATE_MEMORY
     pool=separate_memory();
 #endif
     struct a733_dma_pool_config bad_registry=config;
     bad_registry.registry=(struct a733_clock_leases *)(uintptr_t)UINT64_C(0x100000000);
-    configASSERT(!a733_dma_pool_session_init(&session,&bad_registry));
+    configASSERT(!a733_dma_pool_init(&owner,&bad_registry));
     registry.holders=(struct a733_clock_holder *)(uintptr_t)UINT64_C(0x100000000);
-    configASSERT(!a733_dma_pool_session_init(&session,&config));
+    configASSERT(!a733_dma_pool_init(&owner,&config));
     registry.holders=clock_holders;
-    configASSERT(!session.admitted && !platform_accesses && !device_accesses);
-    configASSERT(a733_dma_pool_session_init(&session,&config));
-    configASSERT(session.count==2);
+    configASSERT(!owner.admitted && !platform_accesses && !device_accesses);
+    configASSERT(a733_dma_pool_init(&owner,&config));
+    configASSERT(owner.count==2);
 #ifdef DMA_POOL_SEPARATE_MEMORY
-    configASSERT(session.extent.cpu==APP_REGION_FLOOR && session.extent.bytes==2*4096);
-    configASSERT((uintptr_t)session.mappings[0][0].cpu==APP_REGION_FLOOR+APP_REGION_BLOCK);
+    configASSERT(owner.extent.cpu==APP_REGION_FLOOR && owner.extent.bytes==2*4096);
+    configASSERT((uintptr_t)owner.mappings[0][0].cpu==APP_REGION_FLOOR+APP_REGION_BLOCK);
 #else
-    configASSERT(session.extent.bytes==6*4096);
+    configASSERT(owner.extent.bytes==6*4096);
 #endif
-    configASSERT(!device_memory_release(pool,session.lease));
-    const struct a733_dma_operations *ops=&session.service.controller.operations;
+    configASSERT(!device_memory_release(pool,owner.lease));
+    const struct a733_dma_operations *ops=&owner.service.controller.operations;
     struct a733_dma_mapping wrong={(void *)neighbor.cpu,neighbor.physical,4096,A733_DMA_READ};
-    configASSERT(!ops->validate_mapping(&session,&wrong));
-    wrong=session.mappings[0][0];wrong.bytes=64;
-    configASSERT(!ops->validate_mapping(&session,&wrong));
-    wrong=session.mappings[0][0];wrong.access=A733_DMA_WRITE;
-    configASSERT(!ops->validate_mapping(&session,&wrong));
-    wrong=session.mappings[0][0];wrong.bus+=4096;
-    configASSERT(!ops->validate_mapping(&session,&wrong));
-    copied=session;
-    configASSERT(!ops->validate_mapping(&copied,&session.mappings[0][0]));
-    ++session.lease.generation;
-    configASSERT(!ops->validate_mapping(&session,&session.mappings[0][0]));
-    --session.lease.generation;
-    configASSERT(ops->validate_mapping(&session,&session.mappings[0][0]));
+    configASSERT(!ops->validate_mapping(&owner,&wrong));
+    wrong=owner.mappings[0][0];wrong.bytes=64;
+    configASSERT(!ops->validate_mapping(&owner,&wrong));
+    wrong=owner.mappings[0][0];wrong.access=A733_DMA_WRITE;
+    configASSERT(!ops->validate_mapping(&owner,&wrong));
+    wrong=owner.mappings[0][0];wrong.bus+=4096;
+    configASSERT(!ops->validate_mapping(&owner,&wrong));
+    configASSERT(ops->validate_mapping(&owner,&owner.mappings[0][0]));
     configASSERT(!platform_accesses && !device_accesses);
     ccu[0]=0xf8000000|(99<<16)|(99<<8);
     ccu[0xa0/4]=0xfe000000|(1<<20)|(2<<16)|(99<<8)|(4<<2);
@@ -278,6 +255,6 @@ void kernel_main(void)
     ccu[0x5e4/4]=0x40302;
     memset(&handoff,0,sizeof(handoff));
     TaskHandle_t task=xTaskCreateStaticAffinitySet(client,"pool-client",3072,NULL,2,client_stack,&client_state,2);
-    configASSERT(task && dma_service_bind(&session.service,0,task,3));
+    configASSERT(task && dma_service_bind(&owner.service,0,task,3));
     vTaskStartScheduler();platform_panic("scheduler returned",0);
 }

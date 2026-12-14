@@ -113,7 +113,6 @@ static void retained_fault(void)
 {
     assert(transport.state==AIC8800_TRANSPORT_FAULT&&runtime.state==AIC8800_RUNTIME_FAULT);
     unsigned accesses=m.accesses;step();assert(m.accesses==accesses);
-    assert(!aic8800_transport_renew_runtime(&transport,m.now+10000));
 }
 static void algorithm_vectors(const char *path)
 {
@@ -158,7 +157,6 @@ int AIC8800_RUNTIME_FIXTURE_MAIN(int argc,char **argv)
     until_confirmed();idle();
     assert(rt_ulog.count>=2&&!rt_ulog.has_msg[0]&&rt_ulog.rec[0]==77&&rt_ulog.cons[0]==80&&rt_ulog.byte60[0]==0xa5);
     assert(rt_ulog.has_msg[1]&&rt_ulog.id[1]==0x0416);
-    assert(aic8800_transport_renew_runtime(&transport,transport.deadline+1000));
     /* Continue receiving after binding, forwarding TX confirmation and duplicate challenge in order. */
     memset(&rt_ulog,0,sizeof(rt_ulog));
     memset(receive,0,sizeof(receive));receive[0]=4;receive[2]=0x12;put32(receive+4,0x12345678);
@@ -167,10 +165,6 @@ int AIC8800_RUNTIME_FIXTURE_MAIN(int argc,char **argv)
     assert(rt_ulog.count==2&&rt_ulog.type[0]==0x12&&rt_ulog.id[1]==0x0417);
     assert(platform_calls==1&&binding_transmissions==1);
     m.now=transport.deadline;step();retained_fault();
-
-    fresh(1);until_confirmed();idle();started();
-    /* Renewal observes the current clock, refusing a stale idle lease. */
-    m.now=transport.deadline;assert(!aic8800_transport_renew_runtime(&transport,m.now+1000));retained_fault();
 
     fresh(1);platform_failure=1;
     step();

@@ -539,6 +539,15 @@ class Case:
         registered, refused = (int(self.owners[k]) for k in ('registered', 'refused'))
         self.require(refused == 0, '%d tasks registered a deadline owner and %d were refused' % (registered, refused))
 
+    def ran_on_after(self, group):
+        """A device fault: the service named group recorded it and reported "no device", and the OS ran on. The run
+        ended at the board's own end (status 0) with no stop, panic, exception or watchdog reset
+        (apps/os/quiesce.c os_quiesce_fault_at)."""
+        self.require(self.failure is not None and self.failure['group'] == group,
+                     'no %s fault record: %s' % (group, self.failure and self.failure['line']))
+        bad = [l for l in self.output.splitlines() if l.startswith(('PANIC', 'EXCEPTION', 'STOP', 'WATCHDOG-RESET', 'TIMEOUT'))]
+        self.require(not bad and self.status == 0, 'the device fault stopped the board: status %d, %s' % (self.status, bad[:3]))
+
     def failed_with(self, group, detail=None):
         self.require(self.failure is not None and self.status == 3, 'no failure record (status %d)' % self.status)
         self.require(self.failure['group'] == group, 'failure names %s, expected %s' % (self.failure['group'], group))
@@ -801,11 +810,18 @@ def main():
     c.require(word >> 31 == 1 and not word >> 30 & 1 and (word >> 24 & 7) == 3 and 61_000 <= (word & 0xffffff) <= 63_000,
               'the stop record holds %#x, not channel 3 near 62000 mC' % word)
 
-    # 4. An OS service that fails to start stops the OS with a named record, not a hang.
-    for fault, group in ((1, 'THERMAL'), (3, 'PMIC')):
-        c = run_case('service-start-fault-%d' % fault, os_elf, scenario(fault=fault, usb_ready_ms=usb_delay_ms))
-        c.failed_with(group)
-        c.require(int(c.failure['t_us']) < 1_000_000, 'the record came late: %s us' % c.failure['t_us'])
+    # 4. A device fault is a "no device", not a stop: erased sensor calibration fails the thermal service at its start, the
+    # record names it, and the OS runs on and serves the application's storage. Without readings the throttle never
+    # clears, so no clock rises. The PMIC supplies every rail: its failure still stops the OS with a named record.
+    c = run_case('service-start-fault-1', os_elf, scenario(fault=1, usb_ready_ms=usb_delay_ms))
+    c.ran_on_after('THERMAL')
+    c.require(int(c.failure['t_us']) < 1_000_000, 'the record came late: %s us' % c.failure['t_us'])
+    c.require(c.finished is not None and bytes.fromhex(c.finished['result']) == expected,
+              'the application did not finish while the thermal service was unavailable')
+    c.require(c.cleared is None, 'the throttle cleared with no thermal service')
+    c = run_case('service-start-fault-3', os_elf, scenario(fault=3, usb_ready_ms=usb_delay_ms))
+    c.failed_with('PMIC')
+    c.require(int(c.failure['t_us']) < 1_000_000, 'the record came late: %s us' % c.failure['t_us'])
     # A closed sensor clock is a state the thermal owner establishes itself: it reads GPADC24M before its lease, takes
     # the clock exclusively and configures it, so the application finishes.
     c = run_case('thermal-clock-closed', os_elf, scenario(fault=2, usb_ready_ms=usb_delay_ms))
@@ -1137,25 +1153,18 @@ def main():
     # them) must not end the wait: the card opens. The host check's mutant of the wait (checks/event-sd.py) is the control.
     opened(run_case('storage-write-open-stray-notification', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms, fault=10),
                     mode4, MEMORY, card), 'a stray notification ended the owner wait')
-    # A retained platform register lock (what a failed controller transaction leaves) during the fence's binding: no task can
-    # reach registers again. The thermal service cannot read its sensors, but its own stop comes only after five seconds
-    # without a reading, past the bench watchdog's four-second window (apps/os/bench-launch.c, mode 0x41). The supervisor's
-    # watchdog reload needs the same lock, so the first stop is the supervisor's refused renewal when its first reload is
-    # due, near the first expiry: the record's caller word names reason 6, the reload refused, and no service
-    # (apps/os/services.c board_resident_stop_record).
-    c = run_case('storage-write-lock-retained', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms, fault=11, limit_ms=14000),
-                 mode4, MEMORY, card)
-    c.failed_with('BOARD')
-    word = int(c.failure['caller'], 16)
-    c.require(word >> 28 == 6 and word >> 24 & 15 == 0, 'the stop record %#x does not name the refused watchdog reload' % word)
-    c.require('STOP status=5 detail=0' in c.output and 3_900_000 <= int(c.failure['t_us']) < 4_300_000,
-              'the supervisor did not stop at its first reload: %s us' % c.failure['t_us'])
-    # A failed clock provider ends the thermal owner's liveness: the record names the term (bit 2) and not a reading.
+    # A failed controller transaction during the fence's binding gives the platform register lock back
+    # (a733_platform_lock_retain): the fault stays the SD controller's own. The thermal service keeps reading its sensors and
+    # the supervisor keeps reloading the watchdog through the 9 s the binding stalls, and the card then opens.
+    opened(run_case('storage-write-lock-retained', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms, fault=11, limit_ms=14000),
+                    mode4, MEMORY, card), 'a released register lock stopped the board')
+    # A failed clock provider ends the thermal owner's liveness: the record names the term (bit 2) and not a reading. The
+    # provider is a clock parent, so its users see their device unavailable and the OS runs on.
     c = run_case('storage-write-clocks-failed', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms, fault=12, limit_ms=8000),
                  mode4, MEMORY, card)
-    c.failed_with('THERMAL')
+    c.ran_on_after('THERMAL')
     word = int(c.failure['value'], 16)
-    c.require(word >> 29 == 1 and word >> 2 & 1, 'the stop record %#x does not name the failed clock provider' % word)
+    c.require(word >> 29 == 1 and word >> 2 & 1, 'the record %#x does not name the failed clock provider' % word)
     # A failed open leaves its stage as the first failure record, so a later thermal or watchdog stop cannot hide it.
     c = run_case('storage-write-open-fails', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms, fault=13), mode4, MEMORY, card)
     c.require(c.failure is not None and c.failure['group'] == 'APPLICATION', 'a failed SD open left no application failure record')

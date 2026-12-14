@@ -26,8 +26,8 @@ int a733_usb_platform_native_write(void *cookie,uintptr_t a,uint32_t v)
 {
     (void)cookie;uint32_t mask,w1c=0;
     if (a==CCU+0x1340) mask=0x87000000;
-    else if (a==CCU+0x1300) mask=BIT(30);
-    else if (a==CCU+0x1304) mask=BIT(24)|BIT(8);
+    else if (a==CCU+0x1300) mask=BIT(31)|BIT(30);
+    else if (a==CCU+0x1304) mask=0x01110111;
     else if (a==USB+0x40) mask=BIT(6);
     else if (a==USB+0x48) mask=UINT32_MAX;
     else if (a==USB+0x50) mask=255;
@@ -40,10 +40,11 @@ int a733_usb_platform_native_write(void *cookie,uintptr_t a,uint32_t v)
     __asm__ volatile("dsb sy" ::: "memory");
     uint32_t old=*(volatile const uint32_t *)a;
     if (((v^old)&~(mask|w1c)) || (v&w1c)) return 0;
-    if ((a==CCU+0x1300 || a==USB+0x420) && (old&~v&mask)) return 0;
-    /* ROM takeover may assert only the device reset, keeping its gate on. */
-    if (a==CCU+0x1304 && (old&~v&mask) &&
-        ((old&mask)!=0x01000100 || (v&mask)!=0x100)) return 0;
+    if (a==USB+0x420 && (old&~v&mask)) return 0;
+    /* USB0's resets and gates: any may be asserted or gated off (the block reset); only the PHY reset (CCU+0x1300
+     * bit 30) and the device reset and gate (CCU+0x1304 bits 24, 8) may be released or opened. */
+    if (a==CCU+0x1300 && (~old&v&BIT(31))) return 0;
+    if (a==CCU+0x1304 && (~old&v&mask&~(BIT(24)|BIT(8)))) return 0;
     if ((a==USB+0x40 || a==USB+0x48 || a==USB+0x50 || a==USB+0x500) && (v&mask)) return 0;
     if (a==CCU+0x1340 && (((old^v)&0x07000000) && ((old|v)&BIT(31)))) return 0;
     if (a==CCU+0x1340 && ((v>>24)&7)>1) return 0;

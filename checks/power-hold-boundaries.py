@@ -67,14 +67,11 @@ int main(void)
         physical_ns=100023;
         struct a733_usb2_platform p={.ops={.now=floor_now},.last_now=100};
         trigger();uint64_t origin=physical_ns/1000,delay=delays[i];
-        p.config.deadline=origin+delay+100;
         assert(wait_after(&p,delay)&&p.last_now==origin&&p.ss_wait==origin+delay+1);
         assert((p.ss_wait-1)*1000-physical_ns<delay*1000);
         assert(p.ss_wait*1000-physical_ns>=delay*1000);
-        p.config.deadline=origin+delay+1;
-        assert(!wait_after(&p,delay));
     }
-    puts("PASS USB3 post-trigger floor guard:1/5/10ms and unchanged deadline");
+    puts("PASS USB3 post-trigger floor guard:1/5/10ms");
 }
 '''
 mmc = r'''

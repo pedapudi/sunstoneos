@@ -31,6 +31,27 @@
  * and rearmed over, unread, before the image that becomes readable; zero keeps
  * the single exposure. Each is a complete stop/start cycle of the sensor.
  */
+/* Boot-record origin and proof vocabulary. */
+enum a733_camera_origin {
+    A733_CAMERA_ORIGIN_UNKNOWN,
+    A733_CAMERA_COLD_RESET,
+    A733_CAMERA_RESOLVED_RESET_HANDOFF
+};
+enum a733_camera_proof {
+    A733_CAMERA_RESET_PROVEN = 1u << 0,
+    A733_CAMERA_HANDOFF_RESOLVED = 1u << 1,
+    A733_CAMERA_ALL_PATHS_EXCLUDED = 1u << 2,
+    A733_CAMERA_PRODUCERS_QUIET = 1u << 3,
+    A733_CAMERA_CLOCKS_HELD = 1u << 4,
+    A733_CAMERA_POWER_HELD = 1u << 5,
+    A733_CAMERA_PINS_QUALIFIED = 1u << 6,
+    A733_CAMERA_RAW_TRIM_APPROVED = 1u << 7,
+    A733_CAMERA_RECOVERY_QUALIFIED = 1u << 8,
+    A733_CAMERA_TRANSACTIONS_DRAINED = 1u << 9,
+    A733_CAMERA_MANUAL_POWER_REMOVAL = 1u << 10
+};
+#define A733_CAMERA_REQUIRED_PROOF 0x3ffu
+#define A733_CAMERA_SUPERVISED_PROOF 0x6ffu
 struct a733_camera_boot_record {
     uint64_t version,bytes,owner,epoch,generation,lease,deadline_us;
     uint64_t build[4],evidence[4];

@@ -86,6 +86,7 @@ static const uint32_t capacity[3]={VD_MAX_INPUT,VD_MAX_LUMA,VD_MAX_LUMA/2u};
 /* The application's memory that holds a buffer: an extent it took with ss_memory_acquire, named by its base address. */
 struct large_slot {uint64_t base,bytes;unsigned access;};
 static TaskHandle_t owner;
+static struct os_quiesce video_decode_quiesce;
 static struct {
     struct a733_power_domain_row row;
     struct a733_rail_token rail;
@@ -116,7 +117,7 @@ static struct {
     unsigned op;int result;
     uint64_t limit, job_deadline;
     TaskHandle_t waiter;
-} vd={.dev={.site=0x941,.owner=&owner},.gic={GICD,VD_INTID}};
+} vd={.dev={.site=0x941,.owner=&owner,.quiesce=&video_decode_quiesce},.gic={GICD,VD_INTID}};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(video_decode, owner_tcb);
 
@@ -762,6 +763,8 @@ static void serve(void)
     else if(vd.op==CLOSE_OP)r=closable()?do_close():phase==OS_DEVICE_CLOSED?1:-1;
     /* A decode on a service that is not OPEN is refused with nothing recorded (apps/os/device-fault.h). */
     else if(vd.op==DECODE_OP)r=phase==OS_DEVICE_OPEN?do_decode():-1;
+    /* A fault outside a stop: the service is unavailable, and its close puts the decoder in reset with its clocks gated. */
+    if(os_device_contain(&vd.dev,1))(void)do_close();
     vd.result=r;
     atomic_store_explicit(&vd.request,DONE,memory_order_release);
     os_application_wake_task(vd.waiter);
@@ -822,7 +825,8 @@ static enum os_quiesce_result quiesce_step(struct os_quiesce *q)
     if(result==OS_QUIESCE_PENDING)wake_owner(NULL);
     return result;
 }
-static struct os_quiesce video_decode_quiesce={.owner=OS_QUIESCE_VIDEO_DECODE,.order=OS_QUIESCE_DEVICES,.step=quiesce_step};
+static struct os_quiesce video_decode_quiesce={.owner=OS_QUIESCE_VIDEO_DECODE,.order=OS_QUIESCE_DEVICES,.step=quiesce_step,
+    .device=OS_QUIESCE_DEVICE(OS_SERVICE_VIDEO_DECODE)};
 int os_video_decode_start(void)
 {
     /* The owner task exists from boot and sleeps until a request: the decoder's domain, clocks and interrupt come up in
@@ -864,7 +868,8 @@ static int call(unsigned op,const struct ss_video_decode_jpeg *job,uint64_t dead
        ||op==DECODE_OP
 #endif
       )vd.job_deadline=os_media_job_deadline(deadline_us);
-    if(op==OPEN_OP)(void)os_service_open(OS_SERVICE_VIDEO_DECODE);
+    /* A service a fault made unavailable refuses the open: no device. */
+    if(op==OPEN_OP&&os_service_open(OS_SERVICE_VIDEO_DECODE)<0)return -1;
     if(job){
         uint64_t deadline=os_media_job_deadline(deadline_us);
         if(deadline<=now_us())return -1;

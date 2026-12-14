@@ -365,6 +365,7 @@ int npu_runtime_queue_claim(struct npu_runtime_queue *q, struct npu_runtime *rt)
     const int armed = SS_STACK_CALL(npu_irq_ops.rearm, rt->service.irq_ops.rearm)(rt->service.irq_cookie);
     if (armed == 1) { q->claimed = 1; rt->service.irq_masked = 0; }
     else {
+        if (armed < 0) npu_service_irq_mask_lost(rt->service.signals);
         atomic_store_explicit(&q->queue.failed, 1, memory_order_release);
         atomic_store_explicit(&rt->service.signals->runtime_failed, 1, memory_order_release);
     }
@@ -622,6 +623,7 @@ int npu_runtime_queue_return(struct npu_runtime_queue *q)
      * SRE port that can clear DAIF on exit, so invoke it before our raw lock.
      * A late IRQ during masking is retained and caught by the locked recheck. */
     int result = SS_STACK_CALL(npu_irq_ops.mask, s->irq_ops.mask)(s->irq_cookie);
+    if (result < 0) npu_service_irq_mask_lost(s->signals);
     const uint64_t saved = npu_runtime_queue_lock();
     const uint64_t count = atomic_load_explicit(&q->queue.completed, memory_order_acquire);
     if (!npu_queue_idle(&q->queue) || atomic_load_explicit(&q->runtime->service.signals->runtime_failed, memory_order_acquire) ||

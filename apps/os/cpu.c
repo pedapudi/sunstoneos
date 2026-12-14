@@ -113,8 +113,10 @@ static enum os_quiesce_result clock_quiesce_step(struct os_quiesce *q)
     if(os_cpu_return_clock_done())return OS_QUIESCE_DONE;
     return os_quiesce_result(q);
 }
+/* A device owner with no service of its own: a CPU clock fault leaves the CPU clocks at their last setting, is recorded,
+ * and the OS runs on (apps/os/quiesce.h). */
 static struct os_quiesce clock_quiesce={.owner=OS_QUIESCE_CPU_CLOCK,
-    .order=OS_QUIESCE_CLOCK,.step=clock_quiesce_step};
+    .order=OS_QUIESCE_CLOCK,.step=clock_quiesce_step,.device=OS_QUIESCE_DEVICE_ONLY};
 int os_cpu_quiesce_register(void)
 {
     SS_STACK_TARGET(os_quiesce.step, clock_quiesce_step);
@@ -157,7 +159,7 @@ void a733_cpu_clock_retained_note(const struct a733_cpu_clock *c,
         (uint32_t)!!c->clock.id<<25|(uint32_t)!!c->rail.id<<26|(uint32_t)!!c->request.id<<27|
         (uint32_t)(c->last_now>=c->deadline)<<28|(uint32_t)(c->last_now>=c->timer)<<29|
         (uint32_t)!!a733_cpu_clock_parked(c)<<30|(uint32_t)!!c->critical<<31;
-    sunstone_crumb_fail(SUNSTONE_CRUMB_FAIL_CPU_RETAINED<<12|(line&0xfffu)|aux<<16,value,here);
+    os_quiesce_record(&clock_quiesce,c->fault_order,SUNSTONE_CRUMB_FAIL_CPU_RETAINED<<12|(line&0xfffu)|aux<<16,value,here);
 }
 void a733_cpu_clock_pll_mismatch_note(const struct a733_cpu_clock *c,
     unsigned line,const void *here,uint32_t pll)
@@ -165,7 +167,7 @@ void a733_cpu_clock_pll_mismatch_note(const struct a733_cpu_clock *c,
     if(c!=&owner.driver)return;
     uint32_t aux=(c->n&255u)|(c->cluster&3u)<<8|(c->state&15u)<<10|
         (uint32_t)!!os_stop_requested()<<14;
-    sunstone_crumb_fail(SUNSTONE_CRUMB_FAIL_CPU_PLL<<12|(line&0xfffu)|aux<<16,pll,here);
+    os_quiesce_record(&clock_quiesce,c->fault_order,SUNSTONE_CRUMB_FAIL_CPU_PLL<<12|(line&0xfffu)|aux<<16,pll,here);
 }
 static int clock_now(void *v,uint64_t *out)
 {return v==&owner&&a733_counter_clock_now(&providers.shared.counter,out);}
@@ -225,12 +227,12 @@ static void publish_ready(void)
 }
 static uint64_t later(uint64_t us)
 {uint64_t now;return a733_counter_clock_now(&providers.shared.counter,&now)?now+us:0;}
-/* Each refusal records its line, phase, cluster and full status word before
- * the thermal owner's fault() ends the boot (include/sunstone_crumb.h). */
+/* Each refusal records its line, phase, cluster and full status word (include/sunstone_crumb.h); from then on the owner
+ * changes no clock (os_cpu_clock_step). */
 static int refused(uint32_t site,const void *here,uint32_t status)
 {
     site|=SUNSTONE_CRUMB_CPU_AUX|((uint32_t)owner.phase<<8|(owner.cluster&0xffu))<<16;
-    if(!os_quiesce_fault(&clock_quiesce,site,status,here))board_fail_note(site,status,here);
+    if(!os_quiesce_fault_at(&clock_quiesce,owner.driver.fault_order,site,status,here))board_fail_note(site,status,here);
     return -1;
 }
 #define REFUSED(status) refused(SUNSTONE_CRUMB_FAIL_SITE(CPU_CLOCK),SUNSTONE_CRUMB_HERE(),(uint32_t)(status))
@@ -261,7 +263,7 @@ int os_cpu_clock_step(const struct a733_thermal_policy *policy)
 {
     struct a733_cpu_clock *c=&owner.driver;
     if(atomic_load_explicit(&return_done,memory_order_acquire))return 1;
-    if(os_quiesce_result(&clock_quiesce)==OS_QUIESCE_FAULT)return -1;
+    if(os_quiesce_result(&clock_quiesce)==OS_QUIESCE_FAULT||os_quiesce_recorded(&clock_quiesce))return -1;
     /* A stop may come in any phase, including before the raises finish: an application need not wait for
      * ss_clock_ready(). From then on the driver is closing, so the owner starts no inspection or request, the driver
      * no thermal transition, and a transition in flight finishes without raising. The close then lowers every
@@ -273,14 +275,10 @@ int os_cpu_clock_step(const struct a733_thermal_policy *policy)
         SS_STACK_TABLE(a733_cpu_clock_ops.read, clock_ops, read);
         SS_STACK_TABLE(a733_cpu_clock_ops.write, clock_ops, write);
         SS_STACK_TABLE(a733_cpu_clock_report.read, clock_ops, read);
-        /* What the driver may change: both clusters up to the bin's top points, named with this boot's generation. A
-         * chip without a bin column gets an empty grant, under which the driver inspects and reports and changes
-         * nothing. */
-        struct a733_cpu_clock_config config={.owner=A733_BOARD_CPU_OWNER};
-        uint32_t top[2];bin_tops(top);
+        /* The driver may set any point of the chip's speed bin, up to its top points; a chip without a bin column has
+         * no points, and the driver inspects and reports and changes nothing. */
+        const struct a733_cpu_clock_config config={.owner=A733_BOARD_CPU_OWNER};
         owner.perf=os_cpu_perf_modes();
-        if(top[0])config.grant=(struct a733_cpu_clock_grant){.session=os_boot()->generation,.clusters=3,
-            .max_mhz={top[0],top[1]},.perf=owner.perf?A733_PERF_HIGH:0};
         if(!a733_cpu_clock_init(c,&config,&clock_ops,&owner,&providers.shared.clocks,&providers.shared.rails,
                &providers.shared.pmic,policy))return REFUSED(0);
         owner.phase=INSPECT;owner.cluster=A733_CPU_LITTLE;
@@ -332,13 +330,11 @@ int os_cpu_clock_step(const struct a733_thermal_policy *policy)
          * for the clusters' top points. A chip without a bin column has no points and gets no request. */
         static const unsigned order[3]={A733_CPU_BIG,A733_CPU_LITTLE,A733_CPU_DSU};
         static const unsigned sensor[3]={1u<<0,1u<<3,1u<<3};
-        const struct a733_cpu_clock_grant *g=&c->config.grant;
-        for(;owner.cluster<3;++owner.cluster){
+        uint32_t top[2];bin_tops(top);
+        for(;top[0]&&owner.cluster<3;++owner.cluster){
             const unsigned d=order[owner.cluster];
-            const unsigned granted=d==A733_CPU_DSU ? g->clusters==3u : g->clusters&(1u<<d);
-            if(!granted)continue;
             if(!(a733_thermal_policy_seen(policy)&sensor[owner.cluster]))return 1;
-            uint32_t target=d==A733_CPU_DSU ? 0 : g->max_mhz[d];
+            uint32_t target=d==A733_CPU_DSU ? 0 : top[d];
             if(d==A733_CPU_DSU){
                 const uint32_t big=c->applied_mhz[A733_CPU_BIG] ? c->applied_mhz[A733_CPU_BIG] : mhz(A733_CPU_BIG);
                 target=c->report.binned ? a733_cpu_clock_dsu_top(c->report.bin,c->applied_mhz[A733_CPU_LITTLE],big) : 0;

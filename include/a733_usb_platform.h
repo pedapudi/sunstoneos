@@ -3,6 +3,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include "a733_clock_leases.h"
+#include "a733_fault_block.h"
 
 enum a733_usb_start_mode { A733_USB_ADOPT_REFERENCE=0, A733_USB_COLD_REFERENCE=1,
     A733_USB_ROM_DEVICE=2 };
@@ -86,6 +87,9 @@ struct a733_usb_platform {
     uint64_t last_now, wait_until;
     a733_clock_mask_t shared, exclusive;
     uint32_t reference; /* Admitted gate/selector; retained through verification. */
+    /* CCU+0x1300, 0x1304, 0x1308, 0x130c and 0x1340 as the start found them, before the USB0 block reset: a
+     * diagnostic of what the boot handed over (a card boot, a FEL launch or a watchdog reset). */
+    uint32_t found[5];
     unsigned parent_mhz[3], stage, step, initialized, fault, held, wrote;
     struct a733_usb_failure failure;
     uintptr_t last_address;
@@ -93,6 +97,9 @@ struct a733_usb_platform {
     uint32_t last_observed;
     unsigned last_observed_valid,io_busy,poll_writes,writes_attempted,writes_completed;
     int last_callback_result;
+    unsigned opened; /* this start has put USB0 through reset itself: a fault then resets and gates it */
+    uint32_t fault_order; /* a733_fault_order.h: taken at the first fault */
+    enum a733_fault_block block; /* what the first fault did to USB0's own resets and gates */
 };
 /* Zero once. Objects/config/ops/registry are private, disjoint and live until
  * disposal. Callbacks are bounded and non-reentrant, return exactly 1 on

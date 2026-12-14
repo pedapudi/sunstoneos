@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ['apps/os/client.c', 'apps/os/main.c', 'apps/os/quiesce.h',
+CHECK_INPUTS = ['apps/os/client.c', 'apps/os/main.c', 'apps/os/quiesce.h', 'include/a733_fault_order.h',
                 'checks/os-quiesce-radio.py', 'apps/os/quiesce.c', 'apps/os/radio.c', 'apps/os/radio_scan.c',
                 'apps/os/board-radio.c', 'include/sunstone_stack_callbacks.h']
 
@@ -29,8 +29,8 @@ static int skipped(const struct os_quiesce *q) {(void)q; return 0;}
 static uint64_t os_stop_deadline_us(void) {return published_deadline;}
 static struct {
  void *handles[8]; struct { uint64_t deadline_us; } session;
- struct {unsigned core_started,stop_phase; struct {unsigned marker;} core; struct {unsigned stop_phase;} platform;} host;
- struct {unsigned marker;} typec;
+ struct {unsigned core_started,stop_phase; struct {unsigned marker;} core; struct {unsigned stop_phase; uint32_t fault_order;} platform;} host;
+ struct {unsigned marker; uint32_t fault_order;} typec;
 } board;
 #ifndef SUNSTONE_CRUMB_FAIL_BOARD
 #define SUNSTONE_CRUMB_FAIL_BOARD 1u
@@ -117,7 +117,12 @@ int main(void)
     os_quiesce_complete(&usb_quiesce);
     assert(os_quiesce_result(&usb_quiesce)==OS_QUIESCE_FAULT);
     atomic_store(&usb_quiesce.requested,0);
-    failing=0;usb_stop_fault(0x801,1);assert(fatal==1);fatal=0;
+    /* Outside a stop the USB host is a device that failed: the record is kept, the board is not failed and the result
+     * stays PENDING, so a later stop still runs the host's shutdown (apps/os/quiesce.c os_quiesce_fault_at). */
+    atomic_store(&usb_quiesce.fault_state,0);atomic_store(&usb_quiesce.result,OS_QUIESCE_PENDING);
+    failing=0;usb_stop_fault(0x801,1);
+    assert(!fatal&&atomic_load(&usb_quiesce.fault_state)==2&&usb_quiesce.value==1&&
+        os_quiesce_result(&usb_quiesce)==OS_QUIESCE_PENDING);
     reset_usb();
     closing=1;published_deadline=0;assert(usb_return_unpublished());
     published_deadline=3000000;assert(!usb_return_unpublished());
@@ -169,7 +174,17 @@ def build(out, name, body, cases):
     # Run the production fault/completion transitions. The request bit here
     # represents a class whose supervisor publication is already complete.
     registry = (ROOT / 'apps/os/quiesce.c').read_text()
-    transitions = function(registry, 'void os_quiesce_complete(') + function(registry, 'int os_quiesce_fault(')
+    # A fault's record and its "no device" outside a stop (os_quiesce_fault_at); the services and the board's note are
+    # not linked, so the weak hooks are null and the noting is a stub.
+    hooks = ('#include "a733_fault_order.h"\n'
+             'extern void os_service_absent(enum os_service) __attribute__((weak));\n'
+             'extern void board_fail_note(uint32_t,uint32_t,const void *) __attribute__((weak));\n'
+             'void os_quiesce_note_recorded(void (*note)(uint32_t,uint32_t,const void *),int all){(void)note;(void)all;}\n'
+             'static atomic_uint_fast64_t recorded_orders;\n')
+    transitions = hooks + ''.join(function(registry, f) for f in (
+        'static void order_recorded(', 'void os_quiesce_complete(', 'int os_quiesce_stopping(', 'int os_quiesce_recorded(', 'static void record(',
+        'static void note_due(',
+        'int os_quiesce_fault_at(', 'int os_quiesce_fault(', 'void os_quiesce_order_noted('))
     source.write_text(PRELUDE + transitions + body + cases)
     subprocess.run(['clang-21', '-std=c11', '-Wall', '-Wextra', '-Wno-unused-function',
                     '-fsanitize=address,undefined', '-I' + str(ROOT / 'apps/os'), '-I' + str(ROOT / 'include'),
@@ -186,7 +201,7 @@ def usb(out):
     registration = 'os_quiesce_register(&usb_quiesce)'
     assert body.count(registration) == 1
     assert build(out, 'usb-no-registration', body.replace(registration, '1'), USB_CASES).returncode != 0
-    step = '    if(os_quiesce_fault(&usb_quiesce,site,value,caller))return;'
+    step = '    if(os_quiesce_fault_at(&usb_quiesce,host?host:typec,site,value,caller))return;'
     assert body.count(step) == 1
     assert build(out, 'usb-exit-in-return', body.replace(step, step.replace('return;', '{platform_exit(6);return;}')), USB_CASES).returncode != 0
     halt = 'int result=a733_usb2_native_halt(&board.host,deadline);'

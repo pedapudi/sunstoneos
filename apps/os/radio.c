@@ -20,7 +20,8 @@
 static enum os_quiesce_result radio_quiesce_step(struct os_quiesce *);
 static void radio_quiesce_expired(struct os_quiesce *);
 static struct os_quiesce radio_quiesce={
-    .owner=OS_QUIESCE_RADIO,.order=OS_QUIESCE_DEVICES,.step=radio_quiesce_step,.expired=radio_quiesce_expired
+    .owner=OS_QUIESCE_RADIO,.order=OS_QUIESCE_DEVICES,.step=radio_quiesce_step,.expired=radio_quiesce_expired,
+    .device=OS_QUIESCE_DEVICE(OS_SERVICE_RADIO)
 };
 static unsigned shutdown_started;
 /* The Bluetooth controller service (apps/os/bluetooth.c): 1 closed, 0 open, -1 retained. Absent outside the radio station. */
@@ -57,7 +58,7 @@ static void radio_quiesce_refuse(uint32_t value)
     if(!os_radio_quiesce_fault(value,SUNSTONE_CRUMB_HERE()))
         board_fail_at(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x901u,value,SUNSTONE_CRUMB_HERE());
 }
-static enum board_radio_result radio_terminal_result(struct board_radio *r,enum a733_radio_session_result result)
+static enum board_radio_result radio_terminal_result(struct board_radio *r,enum a733_radio_state result)
 {
     enum board_radio_result terminal=board_radio_stop_result(r,result);
     os_radio_scan_step(r,(int)terminal);
@@ -77,7 +78,7 @@ int os_radio_quiesce_poll(struct board_radio *r,int result)
     if(!os_radio_quiesce_requested())return 0;
     if(os_quiesce_result(&radio_quiesce)!=OS_QUIESCE_PENDING){
         if(os_quiesce_result(&radio_quiesce)==OS_QUIESCE_FAULT)
-            (void)radio_terminal_result(r,A733_SESSION_RETAINED);
+            (void)radio_terminal_result(r,A733_STATION_FAILED);
         return 2;
     }
     if(!shutdown_started){
@@ -90,25 +91,25 @@ int os_radio_quiesce_poll(struct board_radio *r,int result)
             if(!os_radio_failure_closed(r)){
                 radio_quiesce_refuse(r->platform.fail_line?r->platform.fail_line<<16|(r->platform.fail_stage&0xffffu):
                     r->session.fail_line<<16|0x100u|(r->session.fail_stage&0xfeffu));
-                (void)radio_terminal_result(r,A733_SESSION_RETAINED);return 2;
+                (void)radio_terminal_result(r,A733_STATION_FAILED);return 2;
             }
             /* The module is off: the networks read from the volume leave memory with it. */
             os_wifi_card_release();os_quiesce_complete(&radio_quiesce);return 2;
         }
         /* Bluetooth's UART1 closes before the module loses power; a retained port leaves its own fault record. */
         if(os_bluetooth_closed&&!os_bluetooth_closed())return 1;
-        if(!a733_radio_session_stop(&r->session,deadline)){
-            radio_quiesce_refuse(0x904u);(void)radio_terminal_result(r,A733_SESSION_RETAINED);return 2;
+        if(!a733_radio_stop(&r->session,deadline)){
+            radio_quiesce_refuse(0x904u);(void)radio_terminal_result(r,A733_STATION_FAILED);return 2;
         }
         shutdown_started=1;
     }
-    enum a733_radio_session_result stopped=a733_radio_session_poll(&r->session);
-    if(stopped==A733_SESSION_RETAINED||stopped==A733_SESSION_INVALID){
+    enum a733_radio_state stopped=a733_radio_poll(&r->session);
+    if(stopped==A733_STATION_FAILED||stopped==A733_STATION_INVALID){
         radio_quiesce_refuse(r->platform.fail_line?r->platform.fail_line<<16|(r->platform.fail_stage&0xffffu):
             r->session.fail_line<<16|0x100u|(r->session.fail_stage&0xfeffu));
         (void)radio_terminal_result(r,stopped);return 2;
     }
-    if(stopped==A733_SESSION_DOWN){
+    if(stopped==A733_STATION_DOWN){
         if(radio_terminal_result(r,stopped)!=BOARD_RADIO_DOWN){
             radio_quiesce_refuse(0x908u);return 2;
         }
@@ -158,7 +159,8 @@ void a733_radio_platform_retained_note(const struct a733_radio_platform *p,unsig
         (((uint32_t)r->session.wifi.link&0x7u)<<23)|
         ((uint32_t)(p->abort_flags&0x1fu)<<26)|
         (atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)?1u<<31:0u);
-    board_fail_note(SUNSTONE_CRUMB_FAIL_RADIO<<12|fail_line|aux<<16,value,here);
+    /* In fault order: on 3-3 this note, a knock-on of the SD fault, took the first record from it. */
+    os_quiesce_record(&radio_quiesce,p->fault_order,SUNSTONE_CRUMB_FAIL_RADIO<<12|fail_line|aux<<16,value,here);
 }
 /* The board's own radio tasks are privileged by main.c; the network runs in the radio owner, so the service adds none. */
 /* The start entry runs at boot in every image. main.c declares the module's pins (banks G and M) with the board's

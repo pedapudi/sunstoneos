@@ -44,7 +44,16 @@ static int enter(void *v,uint64_t deadline)
 static void leave(void *v)
 {struct a733_pmic_native *n=v;n->holding=0;a733_platform_lock_leave(n->locks,A733_PLATFORM_I2C_LOCK);}
 static void retain(void *v)
-{struct a733_pmic_native *n=v;configASSERT(a733_platform_lock_retain(n->locks,A733_PLATFORM_I2C_LOCK)==1);}
+{struct a733_pmic_native *n=v;n->holding=0;configASSERT(a733_platform_lock_retain(n->locks,A733_PLATFORM_I2C_LOCK)==1);}
+static int registers_enter(void *v,uint64_t deadline)
+{
+    struct a733_pmic_native *n=v;
+    if(!current(n) || n->holding || n->registers ||
+       !a733_platform_lock_enter(n->locks,A733_PLATFORM_REGISTER_LOCK,deadline))return 0;
+    n->registers=1;return 1;
+}
+static void registers_leave(void *v)
+{struct a733_pmic_native *n=v;n->registers=0;a733_platform_lock_leave(n->locks,A733_PLATFORM_REGISTER_LOCK);}
 /* No task check per access: only a733_pmic_poll() reaches these accessors,
  * and it checks the provider task at entry and holds the provider object
  * (checks/pmic-tree.py keeps both facts). */
@@ -62,13 +71,34 @@ static int owned(struct a733_pmic_native *n)
  * registers that admission and startup read keep DSB SY on both sides
  * (docs/designs/pmic-access.md, item 6 of section "Change"). */
 static int twi(uintptr_t a){return (a&~(uintptr_t)0xfffu)==0x07083000u;}
+/* Startup's opening of S_TWI0 and the fault path's closing of it (a733_pmic.c open_twi0 and contain), on the provider
+ * task holding the register lock and not the I2C mutex: R_CCU's TWI bus gate/reset word may be read, and written only
+ * to change S_TWI0's gate (bit 0) or reset (bit 16), every other bit, S_TWI1's and S_TWI2's among them, as read.
+ * registers_enter checked the task, as enter does for owned(). The barriers are those of every other non-TWI register: DSB SY on both sides of a read, after a write. Kept out of line so
+ * that the data path keeps its own single barrier (checks/power-write-order.py). */
+#define TWI_BGR 0x0701019cu
+__attribute__((noinline)) static int bgr_read(struct a733_pmic_native *n,uint32_t *out)
+{
+    if(!n->registers || n->holding)return 0;
+    *out=a733_mmio_read32_dsb_sy_both(TWI_BGR);return 1;
+}
+__attribute__((noinline)) static int bgr_write(struct a733_pmic_native *n,uint32_t value)
+{
+    if(!n->registers || n->holding)return 0;
+    const uint32_t old=a733_mmio_read32_dsb_sy_both(TWI_BGR);
+    if(((old^value)&~0x10001u) || value==old)return 0;
+    a733_mmio_write32_dsb_sy_after(TWI_BGR,value);return 1;
+}
 static int read32(void *v,uintptr_t a,uint32_t *out)
 {
+    /* Startup's read of the same word goes the I2C mutex's way, below. */
+    if(out && a==TWI_BGR && !((struct a733_pmic_native *)v)->holding)return bgr_read(v,out);
     if(!out || !owned(v) || !a733_pmic_native_address(a,0))return 0;
     *out=twi(a) ? a733_mmio_read32(a) : a733_mmio_read32_dsb_sy_both(a);return 1;
 }
 static int write32(void *v,uintptr_t a,uint32_t value)
 {
+    if(a==TWI_BGR)return bgr_write(v,value);
     if(!owned(v) || !a733_pmic_native_address(a,1) || value>255 ||
        (a==0x0708300cu && value!=0x48 && value!=0x58 && value!=0x68))return 0;
     a733_mmio_write32_dsb_sy_after(a,value);
@@ -89,7 +119,7 @@ int a733_pmic_native_init(struct a733_pmic_native *n,struct a733_platform_locks 
     const struct a733_counter_clock *c=locks->context;
     if(!c->initialized || !c->frequency || c->frequency%1000000u ||
        !a733_pmic_divisor_init(c->frequency/1000000u,&n->ticks_per_us))return 0;
-    n->locks=locks;n->task=task;n->holding=0;
+    n->locks=locks;n->task=task;n->holding=0;n->registers=0;
     n->pmic_bus_ops=(struct a733_pmic_ops){
         .now=SS_STACK_BIND(a733_pmic_ops.now, now),
         .current=SS_STACK_BIND(a733_pmic_ops.current, current),
@@ -99,6 +129,8 @@ int a733_pmic_native_init(struct a733_pmic_native *n,struct a733_platform_locks 
         .read=SS_STACK_BIND(a733_pmic_ops.read, read32),
         .write=SS_STACK_BIND(a733_pmic_ops.write, write32),
         .outside=SS_STACK_BIND(a733_pmic_ops.outside, outside),
+        .registers_enter=SS_STACK_BIND(a733_pmic_ops.registers_enter, registers_enter),
+        .registers_leave=SS_STACK_BIND(a733_pmic_ops.registers_leave, registers_leave),
     };
     n->initialized=1;return 1;
 }

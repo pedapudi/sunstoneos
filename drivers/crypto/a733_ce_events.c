@@ -119,7 +119,7 @@ int a733_ce_events_prepare(struct a733_ce_events *e,uint64_t *until)
         if(e->engine->initialized&&!a733_ce_idle(e->engine))return 1;
         return 0;
     }
-    const uint64_t deadline=e->engine->config.deadline_us;
+    const uint64_t deadline=e->engine->deadline;
     if(deadline&&(!*until||deadline<*until))*until=deadline;
     if(atomic_load_explicit(&e->pending,memory_order_acquire))return 1;
     if(!e->masked)return 0;

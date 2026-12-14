@@ -37,7 +37,6 @@ static int usb_gpu_init(struct a733_gpu_resource_manager *g,const struct a733_gp
 {(void)unused;const struct a733_gpu_resource_ops o={pmic_model_now,gpu_read,gpu_update,pmic_model_gpu_rail};struct pmic_model *model=v;model->pck_client.id=PMIC_MODEL_PCK_CLIENT;
     return a733_gpu_resources_init_clients(g,&o,v,&model->pck_client,1);}
 static int current(void *v){(void)v;return !m.worker;}
-static int admit(void *v,const struct a733_usb2_platform_config *c){assert(v==&m&&c->identity==88&&c->topology==12);return 1;}
 static int lock(void *v,uint64_t d){struct pmic_model *p=v;if(p->register_held||p->now>=d)return 0;p->register_held=1;return 1;}
 static void unlock(void *v){struct pmic_model *p=v;assert(p->register_held);p->register_held=0;}
 static void retain(void *v){assert(((struct pmic_model *)v)->register_held);}
@@ -67,13 +66,13 @@ static void setup(void)
     *pmic_model_word(&m,0x06a0c120)=0x3331190a;*pmic_model_word(&m,0x06a0c1a0)=0x3139302a;
     *pmic_model_word(&m,0x06a0c140)=2;*pmic_model_word(&m,0x06a0c144)=1u<<24;*pmic_model_word(&m,0x06a0c14c)=4;
     const struct a733_typec_config tc={.ops={pmic_model_outside,pmic_model_now,current,unused_prepare,current,unused_vbus,unused_irq},
-        .context=&m,.bus=&bus,.owner=70,.generation=71,.qualification=72,.recovery=73,
+        .context=&m,.bus=&bus,.owner=70,.generation=71,
         .source_min_mv=5000,.source_max_mv=5100,.source_ma=500,.zero_threshold_max_mv=800,.device_id=0x80};
     assert(a733_typec_init(&role,&tc));observe_role();
-    struct a733_usb2_platform_config c={.owner=99,.identity=88,.topology=12,.deadline=4000000,.lifetime_deadline=30000000,
+    struct a733_usb2_platform_config c={.owner=99,.identity=88,
         .pck_client=2,.fabric={0,0x83000002,0x84000001},.fabric_hz={24000000,200000000,200000000},
         .supply_uv={3300000,3300000,800000,800000,1800000},.revision=0x3139302a};
-    const struct a733_usb2_platform_ops o={pmic_model_now,current,admit,lock,unlock,retain,read_reg,write_reg,pmic_model_outside,unused_half,unused_half_write};
+    const struct a733_usb2_platform_ops o={pmic_model_now,current,lock,unlock,retain,read_reg,write_reg,pmic_model_outside,unused_half,unused_half_write};
     n.self=&n;n.initialized=1;
     assert(a733_usb2_platform_init(&n.platform,&c,&o,&m,&m.clocks,&m.rails,&m.provider,&m.gpu,&role));
     for(unsigned i=0;i<10000;++i){
@@ -520,7 +519,7 @@ static void start_core(void)
     const struct a733_xhci_ops ops={cn,current,live,rr,ww,w64,barrier,out,notice};
     reg[0]=0x01100040;reg[1]=(1u<<24)|(1u<<8)|3;reg[4]=(0x20u<<16)|1|4|8;reg[5]=0x2000;reg[6]=0x1000;
     reg[0x80/4]=0x02000002;reg[0x84/4]=0x20425355;reg[0x88/4]=0x101;reg[0x44/4]=1;reg[0x48/4]=1;
-    n.core_started=1;assert(a733_xhci_init(&n.core,&ops,&n,&n.private_pool,n.memory,71,4000000,30000000));
+    n.core_started=1;assert(a733_xhci_init(&n.core,&ops,&n,&n.private_pool,n.memory,71,4000000));
     assert(a733_usb2_host_bind(&n));n.stack_started=1;
 }
 static int poll(void){m.now+=100;observe_role();tick();return a733_usb2_host_poll(&n);}

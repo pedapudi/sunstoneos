@@ -63,6 +63,8 @@ def main():
                          'call_unless', 'application_wait_until_unless', 'os_application_wait_unless'))
     production = (states+'\n'+group+'\n'+declared+'\n'+os_wait+'\n'+function(platform_source,'controller')+'\n'+
                   function(owner,'owner_open_allowed')+'\n'+function(owner,'publish_ready')+'\n'+
+                  # The fault-number bookkeeping (apps/os/quiesce.c os_quiesce_order_noted) is not this check's subject.
+                  'static void platform_fault_noted(void){}\n'+
                   function(owner,'open_card')+'\n'+entry+'\n'+
                   '\n'.join(function(owner,n) for n in ('is_write','bound_from_now','os_sd_write_progress','main_wait','open_published','main_request_done'))+'\n'+
                   function(owner,'wait_ready')+'\n'+function(owner,'start')+'\n'+

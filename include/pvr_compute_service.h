@@ -23,9 +23,8 @@ struct pvr_gpu_service_config;
  * are admitted, exactly covering programs and non-UFO job allocations without
  * extra aliases. Firmware objects are never mapped into the workload VM.
  * Native translation checks establish CPU/PA correspondence, not reservation
- * ownership or GPU visibility. job.admit must also prove the table/map binding,
- * physical exclusions of all other platform users and heap bases. The offline
- * producer selects the MC1 address layout. Physical core-mode admission occurs
+ * ownership or GPU visibility; the job builder (pvr_compute_job) admits the
+ * table/map binding once when it builds the job. The offline producer selects the MC1 address layout. Physical core-mode admission occurs
  * after power enable and before computation through service.compute_mode. */
 struct pvr_compute_service_config {
     const struct pvr_compute_job_config *job;
@@ -68,8 +67,7 @@ struct pvr_compute_service {
 /* Before scheduler startup and firmware publication, at EL1 with enabled MMU
  * and cache. Bind to a zero/uninitialized service. Refusal preserves outputs.
  * Validates complete CPU/PA spans and aliases against service firmware/resources,
- * VM backing, private state, descriptors and page lists. Caller supplies the
- * remaining reservation proof through job.admit. No buffer writes,
+ * VM backing, private state, descriptors and page lists. No buffer writes,
  * cache maintenance or GPU access. Success sets config.compute. */
 int pvr_compute_service_rebind(struct pvr_compute_service *,struct pvr_gpu_service *,
     struct pvr_gpu_service_config *,const struct pvr_compute_service_config *);
@@ -78,7 +76,7 @@ int pvr_compute_service_bind(struct pvr_compute_service *, struct pvr_gpu_servic
 /* Internal privileged service-worker interface. Objects join the initial MIPS
  * table build; no live firmware-table update occurs. OPEN publication cleans
  * one data page or one VM table page per poll. READY requires complete admission
- * and publication. begin admits the fixed workload repeatedly after acquired completion, retaining
+ * and publication. begin repeats the fixed workload after acquired completion, retaining
  * the client ring and advancing its timeline without wrap. No reinitialization
  * or resource release is supported. */
 /* Post-power admission before the first firmware register write. Rechecked at

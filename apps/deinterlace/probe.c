@@ -257,7 +257,7 @@ void di_probe_interrupt(void)
 
 static void launch(void)
 {
-    const struct a733_deinterlace_session geometry = {
+    const struct a733_deinterlace_job geometry = {
         .width = 640, .height = 480, .y_stride = 640, .uv_stride = 640,
         .format = A733_DEINTERLACE_FORMAT_NV12, .mode = A733_DEINTERLACE_WEAVE, .top_field_first = 1,
     };

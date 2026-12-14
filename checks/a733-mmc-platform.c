@@ -103,7 +103,7 @@ static void storage_setup_selected(enum sunxi_mmc_kind kind,enum a733_mmc_emmc_h
     *pmic_model_word(&m.power,0x02000070)=1;
     *pmic_model_word(&m.power,0x02000190)=2; /* Externally held eMMC reset. */
     struct a733_mmc_platform_config c={.owner=42,.handoff=200,.topology=201,
-        .kind=kind,.emmc_host=host,.deadline_us=1000000,.lifetime_deadline_us=10000000,.voltage_mask=0x00300000,
+        .kind=kind,.emmc_host=host,.deadline_us=1000000,.voltage_mask=0x00300000,
         .fabric={0,1u<<31,1u<<31},.fabric_hz={24000000,24000000,24000000}};
     const unsigned pins[]={0,1,5,6,8,9,10,11,13,14,15,16};
     for(unsigned i=0;i<(kind==SUNXI_MMC_SD?7u:12u);++i) {
@@ -137,8 +137,40 @@ static void retained(void)
 {
     unsigned a=m.accesses;
     assert(a733_mmc_platform_poll(&m.platform)==A733_MMC_RETAINED&&a==m.accesses);
-    assert(a733_clock_token_status(&m.power.clocks,&m.platform.clock)==A733_CLOCK_FAULT);
-    if(m.platform.rail.id)assert(a733_rail_status(&m.power.rails,&m.platform.rail)==A733_RAIL_RETAINED);
+    assert(a733_clock_token_status(&m.power.clocks,&m.platform.clock)==A733_CLOCK_INVALID);
+    if(m.platform.rail.id)assert(a733_rail_status(&m.power.rails,&m.platform.rail)==A733_RAIL_INVALID);
+}
+/* The fault's containment (a733_fault_block.h) took the five accesses after before, from a running controller: the
+ * module gate off, then the bus gate off and the reset asserted, with the fabric and the inherited source words as set
+ * up. */
+static __attribute__((unused)) void contained(unsigned before)
+{
+    assert(m.platform.fault&&m.platform.block==A733_FAULT_BLOCK_OFF&&m.platform.fault_order&&m.accesses==before+5);
+    assert(!(*pmic_model_word(&m.power,m.platform.module)>>31)&&!(*pmic_model_word(&m.power,m.platform.bus)&0x10001));
+    assert(*pmic_model_word(&m.power,0x02002580)==1u<<31&&*pmic_model_word(&m.power,0x02002588)==1u<<31);
+    assert(*pmic_model_word(&m.power,0x020025c0)==1u<<24&&*pmic_model_word(&m.power,0x020025e0)==1u<<30);
+}
+/* Composition item 3: an open that has reached card identification finishes before the controller is reset. Retain
+ * answers BUSY with no access until the open ends, and goes ahead once the open's deadline has passed. */
+static __attribute__((unused)) void identification(void)
+{
+    storage_setup(SUNXI_MMC_SD);
+    while(m.platform.stage!=14)assert(step()!=A733_MMC_RETAINED); /* IDENTIFY */
+    unsigned a,busy=0;
+    for(enum a733_mmc_platform_result r=A733_MMC_PENDING;r!=A733_MMC_READY;r=step()) {
+        assert(r!=A733_MMC_RETAINED&&m.platform.stage==14);a=m.accesses;
+        assert(a733_mmc_platform_retain(&m.platform)==A733_MMC_BUSY&&!m.platform.fault&&m.accesses==a);++busy;
+    }
+    assert(busy&&m.platform.stage==15);
+    uint32_t order=atomic_load(&a733_fault_order_counter);a=m.accesses;
+    assert(a733_mmc_platform_retain(&m.platform)==A733_MMC_RETAINED);contained(a);
+    assert(m.platform.fault_order==order+1);a=m.accesses;
+    assert(a733_mmc_platform_retain(&m.platform)==A733_MMC_RETAINED&&m.accesses==a&&m.platform.fault_order==order+1);
+    storage_setup(SUNXI_MMC_SD);
+    while(m.platform.stage!=14)assert(step()!=A733_MMC_RETAINED);
+    m.power.now=m.platform.deadline;a=m.accesses;
+    assert(a733_mmc_platform_retain(&m.platform)==A733_MMC_RETAINED);contained(a);
+    printf("MMC identification finished before reset: %u BUSY retains\n",busy);
 }
 static __attribute__((unused)) void reset_boundary(void)
 {
@@ -219,8 +251,8 @@ int main(int argc,char **argv)
     assert(a733_mmc_platform_read(&m.platform,0,1,buffer,sizeof(buffer),1000000)==A733_MMC_PENDING);
     *pmic_model_word(&m.power,0x02000310)=1u<<6;
     unsigned a=m.accesses;
-    assert(a733_mmc_platform_poll(&m.platform)==A733_MMC_RETAINED&&a==m.accesses&&m.platform.core.borrowed==buffer);
-    retained();
+    assert(a733_mmc_platform_poll(&m.platform)==A733_MMC_RETAINED&&m.platform.core.borrowed==buffer);
+    contained(a);retained();
     storage_setup(SUNXI_MMC_EMMC);ready_storage();m.power.pins.failed=1;
     assert(a733_mmc_platform_read(&m.platform,0,1,buffer,sizeof(buffer),1000000)==A733_MMC_RETAINED);
     assert(m.platform.pin.id&&m.platform.clock.id);retained();
@@ -236,7 +268,13 @@ int main(int argc,char **argv)
     assert(r==A733_MMC_RETAINED&&m.platform.pin.id&&!m.module_at&&!m.card.calls);retained();
     storage_setup(SUNXI_MMC_EMMC);m.fail_write=1;
     r=A733_MMC_PENDING;for(unsigned i=0;i<1000&&r!=A733_MMC_RETAINED;++i)r=step();
-    assert(r==A733_MMC_RETAINED&&m.register_retained&&m.platform.pin.id);retained();
+    assert(r==A733_MMC_RETAINED&&m.register_retained&&m.platform.pin.id);
+    /* The refused write still reached the model's word: nothing of the controller's was left set to clear. */
+    assert(m.platform.block==A733_FAULT_BLOCK_OFF&&!(*pmic_model_word(&m.power,m.platform.bus)&0x10001));retained();
+    /* The register lock unavailable at a fault outside it: the record says the controller may still be clocked. */
+    storage_setup(SUNXI_MMC_EMMC);ready_storage();m.register_retained=1;
+    assert(a733_mmc_platform_retain(&m.platform)==A733_MMC_RETAINED&&m.platform.block==A733_FAULT_BLOCK_UNKNOWN);
+    assert((*pmic_model_word(&m.power,m.platform.bus)&0x10001)==0x10001);
     for(unsigned k=SUNXI_MMC_SD;k<=SUNXI_MMC_EMMC;++k) {
         enum sunxi_mmc_kind kind=(enum sunxi_mmc_kind)k;
         assert(!a733_mmc_platform_native_address(kind,0x04021000,0));
@@ -245,7 +283,7 @@ int main(int argc,char **argv)
         assert(!a733_mmc_platform_native_address(kind,0x02000070,1));
         assert(!a733_mmc_platform_native_address(kind,(k==SUNXI_MMC_SD?0x04020000:0x04022000)+0x200,1));
     }
-    reset_boundary();
-    puts("PASS: real MMC/clock/pin/rail/PMIC composition, selected routes, read release and retained faults");
+    reset_boundary();identification();
+    puts("PASS: real MMC/clock/pin/rail/PMIC composition, selected routes, read release, retained and contained faults");
     return 0;
 }

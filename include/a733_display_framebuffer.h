@@ -62,6 +62,8 @@ struct a733_display_framebuffer {
     struct a733_de_config de_config;
     uint64_t last_now,until;
     unsigned stage,index,held,failed,boot_ready,domain_requested;
+    uint32_t fault_order; /* a733_fault_order number of the first fault; 0 while healthy. */
+    unsigned contained;   /* 1 once a fault left the DE gated and in reset (or untouched); 0: may still be clocked. */
 };
 /* Boot only, before the scheduler: bind zeroed storage, acquire the parent,
  * fill it with 0xa5 and build the IOMMU table. With colorbars, the frame is
@@ -88,5 +90,8 @@ int a733_display_framebuffer_ready(const struct a733_display_framebuffer *);
 /* One locked owned-register access; an uncertain access retains. */
 int a733_display_framebuffer_read(struct a733_display_framebuffer *,uintptr_t,uint32_t *);
 int a733_display_framebuffer_write(struct a733_display_framebuffer *,uintptr_t,uint32_t);
+/* The fault path, once: the DE gated and in reset (contained), the register mutex given back, both clock tokens
+ * released and the memory kept retained; fault_order numbers the fault. Restart is a733_display_framebuffer_boot on
+ * zeroed storage before the scheduler, as at power-on. */
 void a733_display_framebuffer_retain(struct a733_display_framebuffer *);
 #endif

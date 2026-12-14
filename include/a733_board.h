@@ -17,8 +17,9 @@
 /* Owner tokens of the clock, rail and pin providers: one fixed value per driver, distinct from every other, so that a
  * lease names who holds it. 101 to 114 are the identities the reviewed sessions used; the others are the constants
  * their drivers already carried. */
-#define A733_BOARD_TOPOLOGY UINT64_C(101)          /* the USB wiring's identity in the Type-C and USB2 handoffs */
-#define A733_BOARD_RECOVERY UINT64_C(104)
+/* The radio's wiring identity: the radio platform matches it against the Bluetooth stop record's (a733_radio_platform.c
+ * bluetooth_stop). Type-C and USB2 no longer take a topology or recovery identity. */
+#define A733_BOARD_TOPOLOGY UINT64_C(101)
 #define A733_BOARD_PMIC_OWNER UINT64_C(105)
 #define A733_BOARD_USB0_OWNER UINT64_C(106)
 #define A733_BOARD_THERMAL_OWNER UINT64_C(107)
@@ -48,11 +49,10 @@
  * the SD path reads enabled at 1.8 V (drivers/storage/a733_mmc_platform.c). No stage before the OS writes them, so a
  * FEL and a card boot hand over the same values, and the OS writes none: the rails are shared by SD0, USB0 and the
  * USB2 host for the whole boot, so no one of them may change a rail the others run on (drivers/usb/a733_usb2_platform.c
- * SUPPLY). Each reads the rails and stops when a PHY's supply is not this value, because enabling a PHY on another
- * voltage is outside what the board was built with. */
+ * SUPPLY). The USB2 host reads the rails and stops when a PHY's supply is not this value, because enabling a PHY on
+ * another voltage is outside what the board was built with. USB0 checks the datasheet ranges instead
+ * (platform/a733/native_usb.c usb_supply_in_range). */
 #define A733_BOARD_USB_SUPPLY_UV {3300000u, 3300000u, 1240000u, 800000u, 1800000u}
-/* USB0's 24 MHz reference comes up cold: the OS enables it (drivers/usb/a733_usb_platform.c A733_USB_COLD_REFERENCE). */
-#define A733_BOARD_USB0_COLD_REFERENCE 1u
 
 /* VBUS of the Type-C port as a source. 4750 to 5500 mV: the USB Type-C vSafe5V range of the board's TYPEC16 input,
  * which the SY6280 switches to VBUS_TYPEC (schematic v1.2 sheet 11, docs/typec.md). 500 mA: the USB 2.0 default

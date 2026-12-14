@@ -15,7 +15,7 @@ struct a733_pmic_consumer_config {
  * No consumer release or automatic retry is provided after uncertainty. */
 struct a733_pmic_consumer {
     struct a733_pmic_consumer *self;
-    struct a733_pmic_consumer_config config, sealed;
+    struct a733_pmic_consumer_config config;
     struct a733_rail_token rail;
     struct a733_pmic_request request;
     struct a733_pmic_snapshot snapshot;

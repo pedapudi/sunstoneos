@@ -316,7 +316,7 @@ int a733_pcie_nvme_init(struct a733_pcie_nvme *n,struct a733_pcie *p,
     clear(region(n,ASQ),data);
     return 1;
 }
-enum a733_pcie_result a733_pcie_nvme_poll(struct a733_pcie_nvme *n)
+enum a733_pcie_result a733_pcie_nvme_poll(struct a733_pcie_nvme *n,uint64_t deadline)
 {
     if(!n||n->self!=n)return A733_PCIE_INVALID;
     if(n->failed)return A733_PCIE_RETAINED;
@@ -324,14 +324,14 @@ enum a733_pcie_result a733_pcie_nvme_poll(struct a733_pcie_nvme *n)
     struct a733_pcie_function *f=&n->function;struct a733_pcie *p=f->port;
     enum a733_pcie_result r;
     if(n->stage==FUNCTION||n->stage==STOP){
-        r=a733_pcie_function_poll(f);
+        r=a733_pcie_function_poll(f,deadline);
         if(r==A733_PCIE_READY&&n->stage==FUNCTION)n->stage=CHECK;
         else if(r==A733_PCIE_STOPPED&&n->stage==STOP)n->stage=PORT;
         else if(r!=A733_PCIE_PENDING&&r!=A733_PCIE_BUSY){fail(n);return A733_PCIE_RETAINED;}
         return A733_PCIE_PENDING;
     }
     if(n->stage==PORT){
-        r=a733_pcie_stop(p,p->config.lifetime_deadline);
+        r=a733_pcie_stop(p,deadline);
         if(r==A733_PCIE_STOPPED){
             (void)device_memory_retain(n->pool,n->lease);n->stage=STOPPED;return A733_PCIE_STOPPED;
         }
@@ -339,7 +339,7 @@ enum a733_pcie_result a733_pcie_nvme_poll(struct a733_pcie_nvme *n)
         return A733_PCIE_PENDING;
     }
     uint32_t events=0;
-    r=a733_pcie_function_begin(f,p->config.lifetime_deadline,&events);
+    r=a733_pcie_function_begin(f,deadline,&events);
     if(r!=A733_PCIE_READY){
         if(r!=A733_PCIE_BUSY&&r!=A733_PCIE_PENDING){fail(n);return A733_PCIE_RETAINED;}
         return A733_PCIE_PENDING;

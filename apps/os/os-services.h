@@ -89,10 +89,12 @@ enum os_service { OS_SERVICE_ROWS(OS_SERVICE_ID_) OS_SERVICE_USB_HOST, OS_SERVIC
 
 /* X(NAME, name, window_us, service, with): a task the supervisor watches, after the board's five and the application
  * (OS_TASK_NAME, in this order). It must report within window_us once its service has started
- * (os_service_started(service)); OS_SERVICE_COUNT names no service: the task reports from boot. Every id is in every image.
+ * (os_service_started(service)); OS_SERVICE_COUNT names no service: the task reports from boot. A core service's task
+ * reports from boot and stops being watched once a device fault fails its service (thermal: apps/os/thermal.c). Every id
+ * is in every image.
  * The Bluetooth controller service runs on the radio owner and reports as RADIO. */
 #define OS_SUPERVISED_ROWS(X) \
-    X(THERMAL, "thermal", 1000000, OS_SERVICE_COUNT, OS_ALWAYS) \
+    X(THERMAL, "thermal", 1000000, OS_SERVICE_THERMAL, OS_ALWAYS) \
     X(NPU, "npu", 5000000, OS_SERVICE_NPU, OS_ALWAYS) \
     X(AUDIO, "audio", 1000000, OS_SERVICE_AUDIO, OS_ALWAYS) \
     X(RADIO, "radio", 1000000, OS_SERVICE_RADIO, OS_ALWAYS) \
@@ -106,8 +108,8 @@ enum { OS_TASK_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_TASK_ID_) OS_TASKS };
  * own tables size the slots from this sum (apps/os/image-tables.c), since only they see the services that the image
  * links per application (the video decoder and encoder). The terms:
  * - each linked start entry's owners column, with the DMA0 pool's two tasks (dma-boot and dma-service) counted once,
- *   though both the audio and the dma rows count them: platform/a733/dma_pool_session.c creates them for one pool
- *   session per boot (its instance, which a second initialization refuses), the audio service's or the dma service's;
+ *   though both the audio and the dma rows count them: platform/a733/a733_dma_pool.c creates them for one pool
+ *   per boot (its instance, which a second initialization refuses), the audio service's or the dma service's;
  * - the board's seven registering tasks (apps/os/main.c): board-usb0 (apps/os/usb0-wait.h), board-typec and
  *   board-power (apps/os/typec-wait.h), board-usb2, board-radio, board-net and board-watchdog, the supervisor.
  *   board-pmic registers none;

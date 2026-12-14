@@ -6,8 +6,8 @@ physical counter. It prepares fixed RAM-copy jobs for an admitted subset of the
 controller's sixteen channels. Hardware operation remains unqualified.
 
 The reusable constructor is in
-[platform/a733/dma_pool_session.c](../platform/a733/dma_pool_session.c), with its
-contract in [a733_dma_pool_session.h](../include/a733_dma_pool_session.h).
+[platform/a733/a733_dma_pool.c](../platform/a733/a733_dma_pool.c), with its
+contract in [a733_dma_pool_session.h](../include/a733_dma_pool.h).
 The deleted copy application (`apps/dma-copy/main.c`, [record](history/dma-copy-application-20261213.md)) selected every admitted channel, ran one copy per channel, checked the copied
 bytes and untouched padding, reaped each result, closed each channel and suspended.
 The service and its resources remain allocated afterward.

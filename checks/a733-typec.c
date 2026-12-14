@@ -98,16 +98,16 @@ static void finish_setup(void)
     for(unsigned b=0;b<2;b++)handoff.latch[b]=(struct a733_pin_latch_handoff){100+b,900,a733_pin_bank_mask(A733_PIN_L+b),0};
     assert(a733_pins_init_banks(&pins,&pin_native.operations,&pin_native,&handoff));
     assert(a733_pmic_native_init(&pmic_native,&locks,(void *)2));
-    const struct a733_pmic_config pmic_config={777,888,1000000,{{2,1,1},{2,1,1}}};
+    const struct a733_pmic_config pmic_config={777,888,{{2,1,1},{2,1,1}}};
     assert(a733_pmic_native_bind(&pmic,&pmic_config,&pmic_native,&clocks,&rails,&pins));
     config=(struct a733_typec_native_config){.clocks=&clocks,.pins=&pins,.rails=&rails,.pmic=&pmic,.locks=&locks,
         .provider_task=(void *)1,.power_task=(void *)3,
-        .electrical={.owner=42,.generation=51,.qualification=52,.recovery=53,.source_min_mv=4750,
+        .electrical={.owner=42,.generation=51,.source_min_mv=4750,
         .source_max_mv=5250,.source_ma=500,.zero_threshold_max_mv=600,.device_id=0x80}};
     assert(a733_typec_native_init(&port,&config));
     assert(!a733_typec_native_init(&copied,&config));
     scheduler=1;typec_checkpoint(9);
-    if(!typec_stop_case)assert(a733_typec_begin(&port.provider,1000000)==0);
+    if(!typec_stop_case)assert(a733_typec_begin(&port.provider)==0);
 }
 static int service(unsigned run_provider)
 {
@@ -262,7 +262,11 @@ unsigned typec_native_check(void)
     if(typec_fault_case==3){
         typec_wire_fault=1;
         for(unsigned k=0;k<1000&&!port.bus_fault;k++)service(1);
-        assert(port.bus_fault&&atomic_load(&locks.retained)==(1u<<A733_PLATFORM_I2C1_LOCK)&&queue_owner[A733_PLATFORM_I2C1_LOCK]==(void *)1);
+        /* The faulted holder gives the I2C lock back (a733_platform_lock_retain), then contains S_TWI1 under the register
+         * lock, given back too: its gate off and reset asserted, S_TWI0's (the PMIC bus) bits as they were. */
+        assert(port.bus_fault&&!atomic_load(&locks.retained)&&!queue_owner[A733_PLATFORM_I2C1_LOCK]&&
+               !queue_owner[A733_PLATFORM_REGISTER_LOCK]);
+        assert(port.block==A733_FAULT_BLOCK_OFF&&port.fault_order&&(*(volatile uint32_t *)0x0701019c&0x30003)==0x10001);
         for(unsigned k=0;k<10&&atomic_load(&port.output_state)!=1;k++)service(1);
         retained();return 0;
     }

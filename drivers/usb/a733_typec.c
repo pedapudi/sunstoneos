@@ -18,10 +18,8 @@
 /* Setup waits on clock, rail and PMIC requests that publish no completion to this task; it polls again at the former
  * one-tick cadence. Supply settling (5,160 us) and verification bound this phase. */
 #define PREPARE_RETRY_US UINT64_C(1000)
-static int same(const void *a,const void *b,size_t bytes)
-{const unsigned char *x=a,*y=b;for(size_t i=0;i<bytes;i++)if(x[i]!=y[i])return 0;return 1;}
 static int intact(struct a733_typec *s)
-{return s&&s->self==s&&same(&s->config,&s->sealed,sizeof(s->config));}
+{return s&&s->self==s;}
 __attribute__((noinline)) void a733_typec_revoke(struct a733_typec *s)
 {
     if(!s||s->self!=s)return;
@@ -49,22 +47,22 @@ static void fault(struct a733_typec *s)
 int a733_typec_init(struct a733_typec *s,const struct a733_typec_config *c)
 {
     if(!s||s->self||!c||!c->context||!c->bus||!c->owner||!c->generation||
-       !c->qualification||!c->recovery||c->source_min_mv<4750||c->source_max_mv>5500||
+       c->source_min_mv<4750||c->source_max_mv>5500||
        c->source_min_mv>c->source_max_mv||c->displayport>1||
        (c->displayport&&c->source_max_mv>5250)||c->source_ma<500||!c->zero_threshold_max_mv||
        c->zero_threshold_max_mv>800||(c->device_id&&(c->device_id<0x80||c->device_id>0x82))||
        !c->ops.outside||!c->ops.now||!c->ops.servicing||!c->ops.prepare||!c->ops.live||
        !c->ops.vbus||!c->ops.irq||!a733_ranges_disjoint(s,sizeof(*s),c,sizeof(*c))||
        !a733_ranges_disjoint(s,sizeof(*s),c->bus,sizeof(*c->bus)))return 0;
-    s->self=s;s->config=*c;s->sealed=*c;
+    s->self=s;s->config=*c;
     atomic_init(&s->entered,0);atomic_init(&s->publishing,0);atomic_init(&s->revoked,0);
     atomic_init(&s->progress_until,0);atomic_init(&s->power_until,0);return 1;
 }
-int a733_typec_begin(struct a733_typec *s,uint64_t deadline)
+int a733_typec_begin(struct a733_typec *s)
 {
     if(!intact(s)||s->state!=A733_TYPEC_NEW||SS_STACK_CALL(a733_typec_ops.servicing, s->config.ops.servicing)(s->config.context)!=1||
-       !deadline||!clock_read(s)||deadline<=s->now)return -1;
-    s->startup_deadline=deadline;s->state=A733_TYPEC_PREPARE;return 0;
+       !clock_read(s))return -1;
+    s->state=A733_TYPEC_PREPARE;return 0;
 }
 /* Repeated polls advance this one actual shared-engine transaction. */
 static int io(struct a733_typec *s,unsigned reg,unsigned reading,unsigned value)
@@ -73,7 +71,6 @@ static int io(struct a733_typec *s,unsigned reg,unsigned reading,unsigned value)
     if(s->bus_failed)return -1;
     if(!s->transaction){
         uint64_t d;if(!a733_deadline_after(s->now,TRANSACTION_US,&d))return -1;
-        if(!s->shutdown_attempted&&s->state<A733_TYPEC_MONITOR&&d>s->startup_deadline)d=s->startup_deadline;
         if(s->shutdown_attempted&&d>s->shutdown_deadline)d=s->shutdown_deadline;
         if(a733_twi_request(b,ADDRESS,(uint16_t)reg,reading,(uint8_t)value,d)!=0)return -1;
         s->transaction=1;s->transaction_deadline=d;return 0;
@@ -180,7 +177,7 @@ static int step(struct a733_typec *s)
     int r;
     switch(s->state){
     case A733_TYPEC_PREPARE:
-        r=SS_STACK_CALL(a733_typec_ops.prepare, s->config.ops.prepare)(s->config.context,s->startup_deadline);
+        r=SS_STACK_CALL(a733_typec_ops.prepare, s->config.ops.prepare)(s->config.context,A733_TYPEC_NO_DEADLINE);
         if(r==1){s->prepared=1;s->state=A733_TYPEC_OFF;}else if(!r)s->wait_until=s->now+PREPARE_RETRY_US;
         return r<0?-1:0;
     case A733_TYPEC_OFF:
@@ -345,11 +342,10 @@ int a733_typec_poll(struct a733_typec *s)
     s->wait_until=0;s->wait_irq=0;
     if(!clock_read(s)){fault(s);s->state=A733_TYPEC_UNCERTAIN;goto done;}
     /* No service-gap limit: a late poll only lengthens a hold that is a minimum (settle, debounce) or checks a limit
-     * at the poll (startup, rise, discharge). While VBUS is on, the power task drops it when progress_until or
+     * at the poll (rise, discharge). While VBUS is on, the power task drops it when progress_until or
      * power_until lapses, whatever this task does. */
     if(!s->shutdown_attempted&&
-       (atomic_load_explicit(&s->revoked,memory_order_acquire)||
-        (s->state<A733_TYPEC_MONITOR&&s->now>=s->startup_deadline)))fault(s);
+       atomic_load_explicit(&s->revoked,memory_order_acquire))fault(s);
     if(s->prepared&&!s->shutdown_attempted){
         r=SS_STACK_CALL(a733_typec_ops.live, s->config.ops.live)(s->config.context);
         if(r<0)fault(s);else if(!r){s->wait_until=s->now+RETRY_US;goto done;}

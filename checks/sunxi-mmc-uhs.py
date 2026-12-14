@@ -152,7 +152,7 @@ sheet = text['A733-datasheet.txt']
 assert re.search(r'1R3\s+PF6\s+I/O\s+Z\s+PU/PD\s+4 mA\s+VCC18-PF/VCC-IO', sheet)
 assert re.search(r'VCC18-PF\s+1\.8 V Power Supply for PF', sheet)
 
-sources = ['drivers/storage/a733_storage_update.c', 'drivers/storage/storage_digest.c', 'drivers/storage/a733_mmc_platform.c',
+sources = ['drivers/storage/storage_digest.c', 'drivers/storage/a733_mmc_platform.c',
            'drivers/storage/sunxi_mmc.c', 'drivers/clock/a733_clock_leases.c', 'drivers/power/a733_rail_leases.c',
            'drivers/power/a733_pmic.c', 'drivers/gpu/a733_gpu_resources.c', 'drivers/pinctrl/a733_pins.c',
            'drivers/pinctrl/a733_pin_tables.c']

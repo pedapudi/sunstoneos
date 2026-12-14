@@ -69,11 +69,6 @@ static int wr(struct a733_spi *s,unsigned o,uint32_t v)
     if (!timely(s) || s->ops.write32(s->context,s->plan.base+o,v)!=1) return fault(s);
     return timely(s);
 }
-static int admission(struct a733_spi *s)
-{
-    if (!timely(s) || s->ops.admit(s->context,&s->format,&s->plan)!=1) return fault(s);
-    return timely(s);
-}
 static int idle(struct a733_spi *s)
 {
     uint32_t t,f,b;
@@ -94,14 +89,14 @@ int a733_spi_begin(struct a733_spi *s,const struct a733_spi_ops *ops,void *ctx,
     struct a733_spi_plan p;
     uint32_t g;
     if (!s||!ops||!f||s->state!=A733_SPI_CLOSED || !deadline ||
-        !ops->admit||!ops->read32||!ops->write32||!ops->read8||!ops->write8||!ops->now_us ||
+        !ops->read32||!ops->write32||!ops->read8||!ops->write8||!ops->now_us ||
         f->cs>3||f->mode>3||f->lsb_first>1||f->active_high>1 ||
         f->lanes>4||f->lanes==3||f->dma>1||(f->dma&&!a733_spi_dma_request(f->port)) ||
         a733_spi_plan(f->port,f->max_hz,&p)) return -1;
     s->plan=p;s->format=*f;s->ops=*ops;s->context=ctx;s->deadline=deadline;
     s->last_now=0;s->errors=0;s->sent=0;s->received=0;s->dma_requests=0;
     s->state=A733_SPI_RESETTING;
-    if (!admission(s)||!rd(s,GCR,&g)) return s->state;
+    if (!timely(s)||!rd(s,GCR,&g)) return s->state;
     if ((g&(GCR_SRST|1u)) || !idle(s)) { fault(s);return s->state; }
     /* Reset only an exclusively owned disabled controller. */
     wr(s,GCR,GCR_SRST);
@@ -139,7 +134,7 @@ int a733_spi_submit(struct a733_spi *s,const struct a733_spi_transfer *t,uint64_
     }
     if (n>0xffffffu) return -1;
     s->deadline=deadline;
-    if (!admission(s)||!idle(s)||!errors(s,&st)) return s->state;
+    if (!timely(s)||!idle(s)||!errors(s,&st)) return s->state;
     if (t->dma) {
         if (!rd(s,NDMA,&v)||!rd(s,FCR,&fcr)) return s->state;
         if (v!=0xe5u||fcr!=FIFO_CONTROL) { fault(s);return s->state; }
@@ -192,7 +187,7 @@ int a733_spi_poll(struct a733_spi *s,unsigned budget)
     if(!s||!budget||budget>64)return -1;
     if(s->state==A733_SPI_CLOSED||s->state==A733_SPI_READY||
        s->state==A733_SPI_COMPLETE||s->state==A733_SPI_FAULT)return s->state;
-    if(!admission(s))return s->state;
+    if(!timely(s))return s->state;
     switch(s->state) {
     case A733_SPI_RESETTING:
         if(!rd(s,GCR,&v)||v&GCR_SRST)break;
@@ -237,7 +232,7 @@ int a733_spi_dma_stop(struct a733_spi *s,uint64_t deadline)
     /* A fresh bounded cleanup deadline permits only request gating. The
      * transaction is abandoned: CS, buffers and leases stay retained. */
     s->deadline=deadline;
-    if(admission(s)&&requests_off(s))fault(s);
+    if(timely(s)&&requests_off(s))fault(s);
     return s->state;
 }
 int a733_spi_reap(struct a733_spi *s)
@@ -251,7 +246,7 @@ int a733_spi_close(struct a733_spi *s,uint64_t deadline)
     if(!s||s->state!=A733_SPI_READY||!deadline)return -1;
     s->deadline=deadline;
     uint32_t v;
-    if(!admission(s)||!idle(s)||!rd(s,FCR,&v))return s->state;
+    if(!timely(s)||!idle(s)||!rd(s,FCR,&v))return s->state;
     if(v&(TX_DRQ|RX_DRQ)){fault(s);return s->state;}
     if(!wr(s,IER,0)||!wr(s,GCR,0x82))return s->state;
     if(rd(s,GCR,&v)) {if(v!=0x82)fault(s);else s->state=A733_SPI_CLOSED;}
