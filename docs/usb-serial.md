@@ -169,8 +169,9 @@ status stripping; it does not establish UART operation or one-megabaud timing.
 
 ## Serial completion timing
 
-The returning `usbserial-probe` image times 32 successive ROM SYNC commands
-when the session supplies a 4,864-byte output region and result capacity.
+The `usbserial-probe` image times 32 successive ROM SYNC commands when the
+run has an input named `timing` (`tools/board.py run IMAGE --input timing=FILE`;
+its content is not read), and then returns the 4,864-byte timing result.
 It drains a warm-up exchange before recording. Each timed command expects
 eight replies and records the architectural counter at application submission,
 write-result delivery and each receive buffer acquisition. The decoder

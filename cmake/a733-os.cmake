@@ -150,7 +150,7 @@ elseif(SUNSTONE_APPLICATION STREQUAL "memcpy-bench")
 elseif(SUNSTONE_APPLICATION STREQUAL "dma-events")
   include("${SUNSTONE_SOURCE_ROOT}/apps/dma-events/cmake/application.cmake")
 elseif(SUNSTONE_APPLICATION STREQUAL "usb0-hold")
-  # Holds a bounded session while the host runs OS commands over USB0 (apps/usb0-hold/main.c).
+  # Holds the OS running while the host runs OS commands over USB0 (apps/usb0-hold/main.c).
   include("${SUNSTONE_SOURCE_ROOT}/apps/usb0-hold/cmake/application.cmake")
 elseif(SUNSTONE_APPLICATION STREQUAL "thermal-perf")
   # Real heat against the session's trips (the vendor's 90 C passive and 110 C critical). The 2026-12-11 step

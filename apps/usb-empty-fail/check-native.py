@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Execute the linked application launcher and empty-port diagnostic.
 
-The scheduler, clock and board liveness are modeled. The image's main_entry,
-ss_live, grant/readiness checks, run fact, finish deadline, checkpoint predicate,
-application grant check, the launcher's one-second owner wake measurement and
+The scheduler, clock, board liveness, the storage service's settling and its
+file calls are modeled. The image's main_entry, its readiness wait, the
+checkpoint predicate, the application's empty main, the launcher's read of
+/input/observation, its inventory, its one-second owner wake measurement and
 its attached-port report execute. The model's owners wake a fixed number of
 times during the window; the failure value must carry exactly those counts,
 saturated, and the detail the FUSB302 Device ID. With an attachment, the
@@ -21,7 +22,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'checks'))
 from harness import Image, hook_addresses, machine
-from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP
+from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP
 from inventory import decode, failures
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -29,15 +30,13 @@ parser.add_argument('--image', type=Path, required=True)
 parser.add_argument('--output', type=Path, required=True)
 args = parser.parse_args()
 args.output.mkdir(parents=True, exist_ok=False)
-image = Image(args.image, {'board_application', 'a733_board_session', 'ss_grant', 'ss_span', 'a733_typec_native', 'a733_typec',
-                           'a733_usb2_device_report'})
+image = Image(args.image, {'board_application', 'a733_typec_native', 'a733_typec', 'a733_usb2_device_report'})
 rows = []
 cases = ['ready', 'no-checkpoints', 'host-only', 'typec-only', 'extra-checkpoint',
-         'unprepared', 'usb-device-not-ready', 'usb-device-ready', 'ready-after-wake', 'expired-wait',
-         'board-dead', 'deadline-registration-failed', 'expired-checkpoint-pending',
-         'expired-checkpoint-ready', 'board-lost-checkpoint-ready', 'tick-polling', 'window-board-lost',
+         'storage-unsettled', 'board-dead', 'deadline-registration-failed',
+         'board-lost-checkpoint-ready', 'tick-polling', 'window-board-lost',
          'attached-mounted', 'attached-mounts-later', 'attached-no-mount', 'cc-rd-ra', 'attached-in-window',
-         'inventory-empty', 'inventory-attached', 'inventory-over-budget']
+         'inventory-empty', 'inventory-attached', 'inventory-zero', 'observation-short']
 ATTACHED = ('attached-mounted', 'attached-mounts-later', 'attached-no-mount')
 INVENTORY_RESULTS = {
     'inventory-empty': struct.pack('<14I', 1, 0, 0, 0, 0, 0, 0, 0, 0, 127, 31, 508, 128, 0),
@@ -55,10 +54,13 @@ WAKES = {'ready': (0, 0, 0), 'tick-polling': (1000, 1000, 20000), 'window-board-
 CC = {'cc-rd-ra': (1, 2, 0)}
 PACKED = {'ready': 0, 'cc-rd-ra': 0, 'tick-polling': 255 | 255 << 8 | 20000 << 16}
 DEVICE_ID = 0x81
+SENTINEL = 0x80580000          # main_entry's return address: mapped, never code
 for case in cases:
     u = machine()
     u.mem_map(0x41000000, 0x1200000)
-    u.mem_map(0x80000000, 0x20000)
+    # The application's text at 0x80000000 and read-only data at 0x80200000 (the image's EL0 window), and the model's
+    # stack and return sentinel above them.
+    u.mem_map(0x80000000, 0x600000)
     for address, data in image.parts:
         if data:
             u.mem_write(address, data)
@@ -72,20 +74,9 @@ for case in cases:
     def local(name):
         return image.address(name, '/apps/os/application.c')
 
-    grant = local('grant')
     board = image.address('board')
-    session = board + image.layouts['board_application']['session']
-    put(session + image.layouts['a733_board_session']['deadline_us'], 60000000, 8)
-    usb_device = case in ('usb-device-not-ready', 'usb-device-ready', 'ready-after-wake', 'expired-wait')
-    put(grant + image.layouts['ss_grant']['devices'], (1 << 1) | ((1 << 9) if usb_device else 0))
-    put(grant + image.layouts['ss_grant']['finish_by_us'], 55000000, 8)
-    put(local('prepared'), case != 'unprepared')
-    # Keyboard-only sessions omit USB0, so readiness stays zero throughout.
-    # Synthetic USB-device grants test the helper, then fail the app's exact grant check.
-    put(local('usb_ready'), case == 'usb-device-ready')
     checkpoints = {'no-checkpoints': 0, 'host-only': 1, 'typec-only': 2, 'extra-checkpoint': 7,
-                   'expired-checkpoint-pending': 0, 'attached-mounted': 13, 'attached-mounts-later': 5,
-                   'attached-no-mount': 5}.get(case, 3)
+                   'attached-mounted': 13, 'attached-mounts-later': 5, 'attached-no-mount': 5}.get(case, 3)
     if case == 'extra-checkpoint':
         checkpoints = 9  # a mount bit without a started controller is not ready
     checkpoint_address = image.address('usb_failure_checkpoints', '/apps/os/client.c')
@@ -96,21 +87,10 @@ for case in cases:
     put(report + 2, DEVICE_ID, 1)
     put(report + 4, 0x31a, 4)
     u.mem_write(report + 8, record)
-    run_fact = 0x80010000
-    put(run_fact, 10000000, 8)
-    put(run_fact + 8, 5000000, 8)
-    put(run_fact + 16, 256, 8)
     put(checkpoint_address, checkpoints)
-    input_fact = 0
-    if case.startswith('inventory-'):
-        spans, data, input_fact = 0x80010100, 0x80010140, 0x80010180
-        payload = struct.pack('<I', 10000000 if case == 'inventory-over-budget' else 2000000)
-        u.mem_write(data, payload)
-        u.mem_write(input_fact, struct.pack('<QQ', data, len(payload)) + hashlib.sha256(payload).digest())
-        put(spans + image.layouts['ss_span']['base'], data, 8)
-        put(spans + image.layouts['ss_span']['bytes'], len(payload), 8)
-        put(grant + image.layouts['ss_grant']['regions'], spans, 8)
-        put(grant + image.layouts['ss_grant']['region_count'], 1)
+    # /input/observation: the observation's length in microseconds, four little-endian bytes (absent: no inventory).
+    observation = (struct.pack('<I', 0) if case == 'inventory-zero' else b'\x40\x42' if case == 'observation-short' else
+                   struct.pack('<I', 2000000) if case.startswith('inventory-') else None)
     wakes = image.address('os_usb_owner_wakes')
     for index, start in enumerate((7, 11, 13)):
         put(wakes + 8 * index, start, 8)
@@ -122,9 +102,9 @@ for case in cases:
     put(provider + image.layouts['a733_typec']['candidate'], cc[2])
     state = {'clock_us': 1000000, 'registered': 0, 'waits': 0, 'delays': 0,
              'board_checks': 0, 'counter_reads': 0, 'terminal': None}
-    names = ['board_service_deadline_register', 'board_live', 'ss_progress', 'a733_smp_counter',
-             'os_session_inputs', 'os_session_run', 'application_wait_event', 'vTaskDelay', 'ss_fail',
-             'ss_fail_value', 'ss_finish', 'os_usb_host_state', 'sunstone_crumb']
+    names = ['board_service_deadline_register', 'board_live', 'ss_progress', 'a733_smp_counter', 'os_storage_settled',
+             'ss_file_open', 'ss_file_read', 'ss_file_close', 'application_wait_event', 'ss_fail', 'ss_fail_value',
+             'ss_finish', 'os_usb_host_state', 'sunstone_crumb']
     hooks = {image.address(name): name for name in names}
 
     def ret(value=0):
@@ -149,14 +129,21 @@ for case in cases:
             ret()
         elif name == 'a733_smp_counter':
             state['counter_reads'] += 1
-            if case == 'expired-checkpoint-ready' and state['counter_reads'] >= 2:
-                state['clock_us'] = 11000000
             ret(state['clock_us'] * 24)
-        elif name == 'os_session_inputs':
-            put(arg, bool(input_fact))
-            ret(input_fact)
-        elif name == 'os_session_run':
-            ret(run_fact)
+        elif name == 'os_storage_settled':
+            ret(case != 'storage-unsettled')
+        elif name == 'ss_file_open':
+            path = bytes(uc.mem_read(arg, 64)).split(b'\0')[0]
+            assert path == b'/input/observation' and uc.reg_read(UC_ARM64_REG_X1) == 1, (case, path)
+            state['opened'] = observation is not None
+            ret(3 if observation is not None else (1 << 64) - 2)   # a descriptor, or -ENOENT
+        elif name == 'ss_file_read':
+            assert arg == 3 and uc.reg_read(UC_ARM64_REG_X1) == 0 and uc.reg_read(UC_ARM64_REG_X3) == 4, (case, state)
+            uc.mem_write(uc.reg_read(UC_ARM64_REG_X2), observation)
+            ret(len(observation))
+        elif name == 'ss_file_close':
+            assert arg == 3
+            ret()
         elif name == 'os_usb_host_state':
             ret(HOST_STATE)
         elif name == 'ss_finish':
@@ -201,25 +188,8 @@ for case in cases:
                 ret(1)
             elif case in ('no-checkpoints', 'host-only', 'typec-only', 'extra-checkpoint'):
                 stop('checkpoint-wait')
-            elif case == 'expired-checkpoint-pending':
-                # The checkpoint wait (application_wait_for) returns after the run deadline has passed.
-                state['clock_us'] = 11000000
-                ret(1)
-            elif case == 'ready-after-wake':
-                put(local('usb_ready'), 1)
-                ret()
-            elif case == 'expired-wait':
-                state['clock_us'] = 59990000
-                ret()
             else:
                 stop('readiness-wait')
-        elif name == 'vTaskDelay':
-            assert arg == 1
-            state['delays'] += 1
-            if case == 'expired-checkpoint-pending':
-                ret()
-            else:
-                stop('checkpoint-wait')
         elif name == 'ss_fail':
             stop(f'failure-{arg:x}')
         elif name == 'ss_fail_value':
@@ -228,22 +198,19 @@ for case in cases:
             stop('injected')
 
     hook_addresses(u, hooks, hook)
-    u.reg_write(UC_ARM64_REG_SP, 0x8001f000)
-    u.reg_write(UC_ARM64_REG_LR, 0x80000000)
-    u.emu_start(local('main_entry'), 0x80000000, count=100000)
-    expected = ('readiness-wait' if case in ('unprepared', 'usb-device-not-ready') else
+    u.reg_write(UC_ARM64_REG_SP, 0x8057f000)
+    u.reg_write(UC_ARM64_REG_LR, SENTINEL)
+    u.emu_start(local('main_entry'), SENTINEL, count=100000)
+    expected = ('readiness-wait' if case == 'storage-unsettled' else
                 'checkpoint-wait' if case in ('no-checkpoints', 'host-only', 'typec-only', 'extra-checkpoint') else
-                'failure-750' if case in ('board-dead', 'expired-wait', 'expired-checkpoint-pending',
-                                        'expired-checkpoint-ready', 'board-lost-checkpoint-ready', 'window-board-lost') else
+                'failure-750' if case in ('board-dead', 'board-lost-checkpoint-ready', 'window-board-lost') else
                 'failure-756' if case == 'deadline-registration-failed' else
-                'failure-791' if case in ('usb-device-ready', 'ready-after-wake') else
-                'failure-795' if case == 'inventory-over-budget' else
+                'failure-795' if case in ('inventory-zero', 'observation-short') else
                 'finished' if case in ('attached-mounted', 'attached-mounts-later', 'attached-in-window') or
                 case in INVENTORY_RESULTS else 'injected')
     assert state['registered'] == 1 and state['terminal'] == expected, (case, state)
-    if expected in ('injected', 'checkpoint-wait', 'failure-791', 'finished'):
-        assert get(local('finish_by'), 8) == 11000000, (case, 'run deadline missing')
-        assert get(grant + image.layouts['ss_grant']['finish_by_us'], 8) == 11000000
+    if expected in ('injected', 'finished') and case not in INVENTORY_RESULTS:
+        assert state.get('opened') is False, (case, 'the launcher did not look for /input/observation')
     if case in INVENTORY_RESULTS:
         assert state['waits'] == 2 and state['finished'] == INVENTORY_RESULTS[case].hex(), (case, state)
         inventory = decode(bytes.fromhex(state['finished']))
