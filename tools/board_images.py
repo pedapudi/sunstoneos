@@ -970,7 +970,7 @@ def boot_once_slot(args):
         require(hashlib.sha256(bound).hexdigest() == session[0].get('sha256'),
                 'The plan directory\'s os-session.bin differs from the slot manifest\'s session extent.')
         decoded = card.host.session_decode(bound)
-        run_us, devices = card.host.decode_run(decoded['extents'])['run_us'], decoded['devices']
+        run_us, devices = card.host.decode_run(decoded['extents'])['run_us'], decoded.get('devices')
     return {'manifest_sha256': hashlib.sha256(raw).hexdigest(), 'slot': manifest.get('slot'), 'run_us': run_us,
             'devices': devices,
             'generation': manifest.get('generation'), 'entry': manifest.get('entry'),
