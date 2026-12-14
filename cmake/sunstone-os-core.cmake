@@ -386,7 +386,18 @@ list(APPEND os_external_inputs "${os_root}/apps/bluetooth/msbc-source.json")
 # The libsbc license (LGPL-2.1-or-later) and its pinned source record stay beside the build that links the codec.
 file(COPY "${SUNSTONE_BT_SBC_DIR}/COPYING.LIB" "${os_root}/apps/bluetooth/msbc-source.json"
   DESTINATION "${os_bluetooth}/msbc-license")
-set(os_sbc_sources "${SUNSTONE_BT_SBC_DIR}/sbc/sbc.c" "${SUNSTONE_BT_SBC_DIR}/sbc/sbc_primitives.c")
+# libsbc calls its encoder primitives and frame packers through pointers. The native stack proof
+# (tools/task-stack-depth.py) resolves an indirect call only through a named slot, so a reviewed overlay of the pinned
+# sources marks each call (SS_STACK_CALL) and each assignment (SS_STACK_BIND), as for newlib and the supplicant.
+set(os_sbc_sources)
+file(MAKE_DIRECTORY "${os_bluetooth}/sbc")
+foreach(name IN ITEMS sbc sbc_primitives)
+  set(patch "${os_root}/patches/libsbc-${name}-stack-callbacks.patch")
+  apply_build_patch("${os_bluetooth}/sbc/${name}.c" "${SUNSTONE_BT_SBC_DIR}/sbc/${name}.c" "${patch}")
+  list(APPEND os_sbc_sources "${os_bluetooth}/sbc/${name}.c")
+  list(APPEND os_generated "${os_bluetooth}/sbc/${name}.c")
+  list(APPEND os_external_inputs "${patch}")
+endforeach()
 list(APPEND os_sources ${os_sbc_sources})
 # A76 placement, CPU operating-point grants and the performance-mode service are in every image, and a session grants
 # them (docs/designs/one-os-image-cpu.md). The admission record reads the CPU clock words once before the scheduler.
@@ -786,7 +797,7 @@ endif()
 # Classic workers.
 target_include_directories(sunstone-a733-os-core PRIVATE "${SUNSTONE_BT_SBC_DIR}")
 set_source_files_properties(${os_sbc_sources} TARGET_DIRECTORY sunstone-a733-os-core
-  PROPERTIES COMPILE_DEFINITIONS SBC_HIGH_PRECISION=1)
+  PROPERTIES COMPILE_DEFINITIONS SBC_HIGH_PRECISION=1 COMPILE_OPTIONS "-iquote;${SUNSTONE_BT_SBC_DIR}/sbc")
 target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/network/lwip" "${lwip_port_headers}" "${os_lwip}/include"
   "${os_root}/network/ssh")
 # lwIP's own warnings are not this repository's (checks/net-task.py builds it the same way).
