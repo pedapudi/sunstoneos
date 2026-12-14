@@ -80,7 +80,7 @@ This mechanism requires bounded scheduling, register access and DMA drain on the
 real board. For mono receive at 16 kHz with an empty FIFO at the boundary, the
 deadline is 63 samples, about 3.9 ms. Without a DMA interrupt, the worker detects queue end at its next
 FreeRTOS tick, up to 1 ms late. The native I2S image binds the DMA0 interrupt
-with a one-tick fallback ([i2s-application.md](i2s-application.md)), which
+with a one-tick fallback ([i2s-application.md](history/i2s-application-20261213.md)), which
 removes that detection delay while delivery works and keeps the tick bound when
 it does not. A two-core register model cannot establish that these bounds hold
 at 16 kHz. Physical timing, interrupt latency and FIFO continuity remain

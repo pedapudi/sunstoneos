@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Register sequencing and training adapted from sunxi_edp.c and
- * trilinear_dp14.c, pinned in apps/displayport/sources.json.
+ * trilinear_dp14.c, pinned in drivers/display/displayport-sources.json.
  * Copyright (c) 2007-2022 Allwinnertech Co., Ltd. */
 #include "a733_dp_internal.h"
 #include "a733_display_modes.h"

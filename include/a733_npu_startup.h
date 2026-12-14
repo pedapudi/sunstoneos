@@ -1,6 +1,6 @@
 #ifndef SUNSTONE_A733_NPU_STARTUP_H
 #define SUNSTONE_A733_NPU_STARTUP_H
-/* The NPU startup sequencer: docs/npu-startup.md and docs/designs/npu-board.md. */
+/* The NPU startup sequencer: docs/npu-startup.md and docs/history/npu-board-20261213.md. */
 /* Where this header says "before scheduling" or "pre-scheduler" for a construction call, it means while no NPU task can
  * run: before the scheduler starts, or in the one owner task that constructs at the service's first open
  * (include/npu_construct.h). */

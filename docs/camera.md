@@ -198,7 +198,7 @@ sensor yet. Processing live sensor frames in ISP0 still requires raw receiver
 input, parser-to-ISP0 routing, ISP0 operation on a live input with a stop and
 drain sequence, the ISP's second IOMMU master in the capture coordinator,
 scaling, statistics, exposure/white-balance integration and tuning. The
-[recorded-image ISP0 application](camera-isp0.md) processes a frame from memory
+[recorded-image ISP0 application](history/camera-isp0-20261213.md) processes a frame from memory
 instead. No ISP functionality is established by the OV5640 host checks.
 The receiver must establish the real connector-to-parser route; device-tree
 sensor numbers are not sufficient proof of physical lane routing.
@@ -246,7 +246,7 @@ The [capture coordinator](camera-capture.md) accepts any UYVY or YUYV mode;
 the native application selects its UYVY size at build time. Both still and finite
 streaming support the full range with [bounded reservations](designs/camera-native-modes.md).
 
-The [supervised stream application](camera-application.md#finite-streaming-exports-one-frame-and-retains-the-hardware)
+The [supervised stream application](history/camera-application-20261213.md#finite-streaming-exports-one-frame-and-retains-the-hardware)
 uses continuous capture into three slots per plane. It consumes any requested
 discard frames, selects one completed NV16 frame, then requests sensor stop
 before the slot can be reused. USB reads the image from that slot. Hardware

@@ -21,7 +21,7 @@ python3 -B apps/gpu-linear-replay/prepare.py "$out/grids.json" "$overlay" "$out/
 Compile the control from that Mimus checkout's
 `sunstoneos/shaders/pvr_mimus_linear.cl` with profile 3 and pristine Mesa
 `86c7176d`. Compile `checks/pvr-compute-linear-tiled.cl` with profile 4.
-Each compile uses `apps/gpu-program/compile.py compile --session --queue-program`.
+Each compile uses `tools/gpu-program-compile.py compile --session --queue-program`.
 Use these capture directory names.
 
 | Directory | Mesa compiler | Predication |

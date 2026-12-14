@@ -31,7 +31,7 @@ power removal; output can remain enabled if a fault prevents stopping it.
 The separate retained-framebuffer mode additionally requires a live native DE
 and memory provider. It authenticates the exact ARMED source before enabling
 TV0; the non-DMA reservation cannot authorize that path. See the
-[framebuffer image](hdmi-framebuffer.md). No mode permits resource reuse or
+[framebuffer image](history/hdmi-framebuffer-20261213.md). No mode permits resource reuse or
 claims global drain. The initial handoff establishes exclusion of remote software,
 all VO1 consumers and both complete resistor-control words at `0x03000160` and
 `0x03000164`. No other native component currently writes those words. An

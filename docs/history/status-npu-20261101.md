@@ -347,7 +347,7 @@ Remaining work includes repeated startup, broader graph/operator and numerical
 coverage, model switching under load, OS EL0 SDK access, mimus integration, concurrent
 CPU/GPU operation and safe fault recovery. See [startup](../npu-startup.md),
 [service](../npu-service.md), [SRAM routing](../designs/npu-sram-route.md),
-[runtime breadth](../designs/npu-breadth.md), [board image](../designs/npu-board.md)
+[runtime breadth](../designs/npu-breadth.md), [board image](npu-board-20261213.md)
 and [conformance](../npu-conformance.md).
 
 

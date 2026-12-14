@@ -1,7 +1,7 @@
 #include "a733_cpu_coherence.h"
 /* QEMU fixture for the large application region: boots at EL1 with the MMU on, builds the kernel
  * tables of the probe platform, then runs the real ledger, space builder and EL0 routines
- * (apps/sd-read-probe/region.c, el0.S) and checks what each EL0 access did. */
+ * (apps/sd-backup-probe/region.c, el0.S) and checks what each EL0 access did. */
 #include "region.h"
 #include "a733_device_memory_layout.h"
 #include "umem.h"

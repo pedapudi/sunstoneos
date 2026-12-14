@@ -54,7 +54,7 @@ def slot_defines():
 
 
 def compiler():
-    spec = importlib.util.spec_from_file_location('program_compile', ROOT / 'apps/gpu-program/compile.py')
+    spec = importlib.util.spec_from_file_location('program_compile', ROOT / 'tools/gpu-program-compile.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

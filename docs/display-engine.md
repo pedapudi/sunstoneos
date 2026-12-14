@@ -262,7 +262,7 @@ under that workload. The timestamps identify controller observations.
 Physical output also depends on HDMI negotiation, electrical timing and
 sink behavior. The retained GPU-to-HDMI image requires a monitor and a
 supervisor with whole-board power removal for recovery.
-[GPU-to-HDMI preparation](gpu-display-preparation.md).
+[GPU-to-HDMI preparation](history/gpu-display-preparation-20261213.md).
 
 ### Published frames remain immutable until retirement can be proved
 

@@ -61,7 +61,7 @@ same configuration.
 cases. Set `PCO_DEBUG_PRINT=cs,internal,passes,stats` while capturing both
 compilers' output.
 
-- Use `apps/gpu-program/compile.py compile --profile 3 --queue-program` with
+- Use `tools/gpu-program-compile.py compile --profile 3 --queue-program` with
   each compiler and `checks/pvr-compute-fp32.cl`. Write the captures to
   `fp32-baseline` and `fp32-grouped`.
 - Compile `sunstoneos/shaders/pvr_mimus_linear.cl` from mimus revision

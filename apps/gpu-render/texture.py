@@ -1,39 +1,15 @@
 #!/usr/bin/env python3
-"""Upload indexed textured triangles and copy frames from an owned GPU session."""
+"""Build the indexed-texture device input of the GPU render profiles 2, 3 and 4.
+
+These builders came from the retired standalone gpu-render image; tools/gpu-conformance.py still builds its scenes
+with them. CHUNK is the 64 KiB transfer piece that tool's USB time model counts.
+"""
 import math
 import struct
-import time
 
-STATUS,BEGIN,WRITE,SUBMIT,READ_FRAME,CLOSE=range(6)
 CHUNK=65536
-SCREEN_SIZE=1<<13  # BXM screen_size8K, rogue_hw_utils.h:249-255.
 TEXTURE_SIZE=1<<14  # Rogue sampled extent, rogue_hw_utils.h:276-281.
 MAX_STRIDE=1<<15     # STRIDE_IMAGE_WORD1.stride, rogue/texstate.xml:465.
-VERSIONS={2:4,3:5,4:6}
-
-def session(base,width=1920,height=1080,profile=2,*,sample_stride=None,sample_height=None):
-    """Declare output geometry and the sampled RGBA8 capacity (pitch in pixels)."""
-    if sample_stride is None:sample_stride=(width+1)&~1
-    if sample_height is None:sample_height=height
-    if (profile not in (2,3,4) or len(base)!=592 or not 0<width<=SCREEN_SIZE or not 0<height<=SCREEN_SIZE or
-            not 0<sample_stride<=MAX_STRIDE or not 0<sample_height<=TEXTURE_SIZE):
-        raise ValueError('GPU texture session geometry')
-    return base+struct.pack('<5Q',0x4153373347545831,profile+2,632,
-                            width|(sample_stride<<32),height|(sample_height<<32))
-
-def session_geometry(raw):
-    """Decode each 632-byte wire version into profile, target and source capacity."""
-    magic,version,size,width,height=struct.unpack_from('<5Q',raw,592)
-    if magic!=0x4153373347545831 or not 1<=version<=6 or size!=len(raw) or size!=632:
-        raise ValueError('Invalid GPU texture session envelope')
-    if version<=3:
-        if not 0<width<=1920 or not 0<height<=1080:raise ValueError('Invalid legacy GPU output')
-        return version+1,width,height,1920,1080
-    pitch,rows=width>>32,height>>32
-    width,height=width&0xffffffff,height&0xffffffff
-    if not 0<width<=SCREEN_SIZE or not 0<height<=SCREEN_SIZE or not 0<pitch<=MAX_STRIDE or not 0<rows<=TEXTURE_SIZE:
-        raise ValueError('Invalid GPU texture session geometry')
-    return version-2,width,height,pitch,rows
 
 def input_bytes(vertices,indices,width,height,pixels,*,profile=2,state=0,batches=(),stride=None):
     """Build position/UV vertices, uint16 indices, profile-4 batch records and
@@ -97,78 +73,3 @@ def batch_valid(first,count,state,stencil,index_count):
     if count<3 or count%3 or first>index_count or count>index_count-first or state>>23 or (state>>4)&3==3:return False
     if (state>>6)&7>4 or (state&(1<<9) and (state>>6)&7) or stencil>>24:return False
     return bool(state&(1<<10)) or (not state&(0xfff<<11) and not stencil)
-
-def request(operation,frame,epoch,generation=0,offset=0,payload=b'',shape=(0,0,0,0,0),state=0,profile=2):
-    if len(payload)>CHUNK:raise ValueError('GPU copied chunk bound')
-    return struct.pack('<4I2Q8I',0x49585047,VERSIONS[profile],operation,frame,epoch,generation,offset,len(payload),*shape,state)+payload
-
-def frames(write,read,epoch,inputs,timeout=50,*,profile=2):
-    """Use supplied bounded transport functions; stream each frame before reuse.
-
-    write(bytes, remaining_seconds) sends one request. read(maximum_bytes,
-    remaining_seconds) returns a nonempty prefix. Neither function opens a device.
-    """
-    if profile not in (2,3,4) or not 0<epoch<2**64 or not 0<timeout<60:raise ValueError('GPU session deadline')
-    end=time.monotonic()+timeout
-    def remaining():
-        n=end-time.monotonic()
-        if n<=0:raise TimeoutError('GPU texture operation deadline')
-        return n
-    def exact(n):
-        out=bytearray();boundary=False
-        while len(out)<n:
-            part=bytes(read(min(CHUNK,n-len(out)),remaining()))
-            if not part:
-                # TinyUSB's FIFO path emits one automatic ZLP after a
-                # packet-aligned burst. It may delimit consecutive chunks or
-                # remain pending before the next response header.
-                if boundary:raise ValueError('Repeated empty GPU transfer')
-                boundary=True;continue
-            if len(part)>n-len(out):raise ValueError('GPU output stream length')
-            boundary=False
-            out.extend(part)
-        remaining();return bytes(out)
-    def exchange(operation,frame,generation=0,offset=0,payload=b'',shape=(0,0,0,0,0),state=0):
-        raw=request(operation,frame,epoch,generation,offset,payload,shape,state,profile)
-        if write(raw,remaining())!=len(raw):raise ValueError('Short GPU texture request')
-        # Ask for one byte beyond the fixed header: at full speed its 64-byte
-        # packet must terminate with TinyUSB's ZLP. At high speed the same
-        # header is already a short packet. Native code publishes body chunks
-        # only after this header transfer completes.
-        header=bytes(read(65,remaining()))
-        if not header:header=bytes(read(65,remaining()))
-        if len(header)!=64:raise ValueError('GPU response header transfer')
-        h=struct.unpack('<12I2Q',header)
-        if h[:2]!=(0x4f585047,VERSIONS[profile]) or h[3]!=operation or h[12]!=epoch or h[9]:
-            raise ValueError('GPU texture response identity')
-        return h
-    h=exchange(STATUS,0)
-    if h[2]!=0 or h[4]!=0:raise ValueError('GPU texture session already used')
-    outputs=[];current=0
-    for item in inputs:
-        shape,data=item[:2];state=item[2] if len(item)==3 else 0
-        if not state_valid(profile,state):raise ValueError('GPU graphics state')
-        if current>=(2**32-1)//2:raise ValueError('GPU frame sequence exhausted')
-        h=exchange(BEGIN,current,shape=shape,state=state)
-        if h[2]!=1 or h[4]!=current:raise ValueError('GPU input draft refused')
-        generation=h[13]
-        for offset in range(0,len(data),CHUNK):
-            h=exchange(WRITE,current,generation,offset,data[offset:offset+CHUNK])
-            if h[2]!=1 or h[13]!=generation:raise ValueError('GPU upload refused')
-        h=exchange(SUBMIT,current,generation)
-        current+=1
-        if h[2]!=1 or h[4]!=current:raise ValueError('GPU draw incomplete')
-        h=exchange(READ_FRAME,current)
-        width,height,stride,total=h[5:9]
-        if h[2]!=1 or h[4]!=current or not 0<width<=SCREEN_SIZE or not 0<height<=SCREEN_SIZE or stride!=(width+1)&~1 or total!=stride*height*4 or h[10]!=total:
-            raise ValueError('GPU framebuffer geometry')
-        outputs.append({'width':width,'height':height,'stride':stride,'pixels':exact(total)})
-    h=exchange(CLOSE,current)
-    if h[2]!=1 or h[4]!=current or h[11]!=1:raise ValueError('GPU shutdown incomplete')
-    return outputs
-
-def capture_frames(device,epoch,inputs,timeout=50,*,profile=2):
-    """Use the coordinator's identity-validated, locked, already running handle."""
-    def write(data,remaining):return device.write(0x02,data,timeout=max(1,int(remaining*1000)))
-    def read(n,remaining):return device.read(0x81,n,timeout=max(1,int(remaining*1000)))
-    return frames(write,read,epoch,inputs,timeout,profile=profile)

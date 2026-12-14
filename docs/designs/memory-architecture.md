@@ -81,7 +81,7 @@ Inside the critical section, acquire records the slot, computes the clean range 
 
 The clean uses EL1-only instructions (`aarch64_device_cache_stride()` reads `CurrentEL`), so acquire on a write-back pool must run at EL1. Every caller does, because each acquires memory for a device it programs, and MMIO has no EL0 mapping. An EL0 task that acquired a recycled write-back extent would take an undefined-instruction exception rather than receive a refusal.
 
-Three consumers (`platform/a733/gpu_compute_reserved.c`, `platform/a733/gpu_graphics_memory.c` and `apps/uart/dma.c`) write zeros over a fresh extent and clean all of it before device use, so on a recycled extent the lines below the watermark are cleaned twice at admission. A zeroed acquire that replaces their own zeroing is open work.
+Two consumers (`platform/a733/gpu_compute_reserved.c` and `platform/a733/gpu_graphics_memory.c`) write zeros over a fresh extent and clean all of it before device use, so on a recycled extent the lines below the watermark are cleaned twice at admission. A zeroed acquire that replaces their own zeroing is open work.
 
 `uncached` owners issue `DMB OSHST` before a doorbell and `DMB OSHLD` after completion. Each transition is a holder state write plus maintenance of the (offset, length) write sets declared at admission. Device-to-device transitions need no maintenance. CPU to device cleans the write set. Device to CPU runs `DMB OSHLD` after the completion read, then `aarch64_device_cache(CLEAN_INVALIDATE)` over the write set; the CPU writes none of a DEVICE extent, so the invalidate cannot discard data unless the holder rule is broken.
 

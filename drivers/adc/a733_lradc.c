@@ -3,7 +3,7 @@
  * Copyright (C) 2019 frank@allwinnertech.com
  * Register/channel/clock sequencing adapted from pinned sunxi-lradc.c.
  * A733-only raw observation and retained lifecycle use the existing ADC adapter.
- * See apps/adc/lradc-sources.json for source pins and manual differences. */
+ * See drivers/adc/lradc-sources.json for source pins and manual differences. */
 #include "a733_lradc.h"
 #include "a733_clock_reference.h"
 #include "a733_range.h"
