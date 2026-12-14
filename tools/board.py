@@ -335,10 +335,62 @@ class Live:
                 self.journal_error = self.journal_error or error
         self.unsynced_readbacks = []
 
+    def os_node(self):
+        """The accessible OS USB0 device (bcdDevice 0x0100) on this port, or None."""
+        try:
+            node = self.access.discover(self.args.port, revision=self.access.OS_REVISION)
+        except (OSError, ValueError):
+            return None
+        return node if os.access(node, os.R_OK | os.W_OK) else None
+
+    def reclaim_os(self, node, phase):
+        """Return a serving OS on this port to FEL with `reboot usb` over USB0 (docs/designs/card-boot.md, rule 3): every
+        card slot is autonomous, so a host power loss boots the card's OS, and a session with no end serves until stopped.
+        The caller holds the port's board lock. The wait for FEL is the OS stop's own bound plus the reset fallback the
+        boot-once deadline uses (STOP_BOUND_S, the gate's 0xb1 interval, BOOT_ONCE_MARGIN_S): a stop that hangs ends in
+        WDT0's reset, and the stop cleared GP2's running value, so the gate takes its warm path to FEL. Recorded under
+        reclaimed; raises NoReturn when FEL does not come."""
+        console = images.load('board_usb0_console', ROOT/'tools/usb0_console.py')
+        entry = {'phase': phase, 'node': str(node)}
+        self.record.setdefault('reclaimed', []).append(entry)
+        started = self.now()
+        bound = STOP_BOUND_S + crumbs.interval(BOOT_ONCE_GATE_COLD_MODE) + BOOT_ONCE_MARGIN_S
+        try:
+            entry['status'], output = console.run(node, 'reboot usb', STOP_REPLY_S + STOP_SHARED_S)
+            entry['output'] = output.decode(errors='replace')
+        except Exception as error:      # Recorded: the OS may have left or refused; FEL decides below.
+            entry['error'] = f'{type(error).__name__}: {error}'[:300]
+        self.journal()
+        while self.now() < started + bound:
+            try:
+                fel = self.access.discover(self.args.port)
+                if os.access(fel, os.R_OK | os.W_OK):
+                    entry['fel_s'] = round(self.now()-started, 3)
+                    self.journal()
+                    return fel
+            except (OSError, ValueError):
+                pass
+            self.sleep(.05)
+        entry['fel_s'] = None
+        self.record['no_return'] = True
+        self.journal()
+        raise NoReturn(f'The OS on port {self.args.port} did not return to FEL within {bound:g} seconds of `reboot usb`.')
+
+    def reachable(self):
+        """This port's FEL device; a serving OS in its place is reclaimed first (reclaim_os)."""
+        try:
+            return self.access.discover(self.args.port)
+        except ValueError:
+            node = self.os_node()
+            if node is None:
+                raise
+        with self.access.board_lock(node) as node:
+            return self.reclaim_os(node, 'contact')
+
     @contextlib.contextmanager
     def locked(self):
         # Explicit discovery prevents this process from opening another board.
-        node = self.access.discover(self.args.port)
+        node = self.reachable()
         with self.access.board_lock(node) as node:
             self.adopt(node)
             try:
@@ -688,8 +740,11 @@ class Live:
         # are the only record of where it stopped.
         entry = {'sequence': self.sequence, 'words': values, 'contact': contact, 'gate': crumbs.gate_record(values['flag'])}
         commands = []
-        # A boot-once value left in GP2 would boot the card at the session's reset; clear it with any gate record.
-        if entry['gate'] or values['flag'] == crumbs.BOOT_ONCE:
+        # A boot-once or running value left in GP2 would boot the card at the session's reset; clear it with any gate
+        # record. FEL never sees the running value from a gated card (the gate consumes it), only from a board that reset
+        # without one.
+        boots = values['flag'] in (crumbs.BOOT_ONCE, crumbs.RUNNING)
+        if entry['gate'] or boots:
             commands += ['writel', hex(crumbs.RESET_WORDS['flag']), '0x0']
         if values['marker'] & 0xffff != crumbs.MARKER_SET:
             commands += ['writel', hex(crumbs.MARKER), hex(crumbs.MARKER_KEYED)]
@@ -697,8 +752,8 @@ class Live:
             after = [int(x, 16) for x in self.tx(*commands, 'readl', hex(crumbs.RESET_WORDS['flag']),
                                                  'readl', hex(crumbs.MARKER)).split()]
             entry.update(flag_after=after[0], marker_after=after[1])
-            require(after[0] == 0 or not (entry['gate'] or values['flag'] == crumbs.BOOT_ONCE),
-                    'The first-stage gate record or boot-once value did not clear.')
+            require(after[0] == 0 or not (entry['gate'] or boots),
+                    'The first-stage gate record, boot-once or running value did not clear.')
             require(after[1] & 0xffff == crumbs.MARKER_SET, 'The cold-boot marker did not read back after its keyed write.')
         if getattr(self.args, 'marker_clear_test', False) and not self.record.get('power_epoch'):
             self.marker_clear_test()
@@ -816,7 +871,17 @@ class Live:
             # A new instance has enumerated, so the board did return: only udev's permission grant is late, which a loaded
             # host delays. Give it a further 30 s instead of reporting no return.
             if self.now() >= deadline and not (enumerated_at is not None and self.now() < enumerated_at+30):
-                break
+                # A serving OS at the deadline (a session with no end, or one booted again after a hang) is reclaimed
+                # once; this process already holds the port's board lock.
+                node = None if self.record.get('reclaimed') else self.os_node()
+                if node is None:
+                    break
+                fel = self.reclaim_os(node, 'deadline')
+                self.adopt(fel)
+                self.failed = False
+                self.deadline = None
+                self.reset_since_dram = True
+                return
             self.sleep(.05)
         self.record['no_return'] = True
         raise NoReturn(f'No accessible new FEL instance within {seconds:g} seconds.')
@@ -830,7 +895,7 @@ class Live:
         self.sanity()
         self.record['fresh_fel'] = True
 
-    def boot_once(self, session_seconds, measure=None, usb0_run=()):
+    def boot_once(self, session_seconds, measure=None, usb0_run=(), bounded=True):
         """Boot the card once under test control: write the boot-once value to GP2, reset through WDT0 and launch nothing.
 
         The first-stage gate on the card replaces the value with its cold record and boots boot0, DRAM training, the stage-2
@@ -843,7 +908,8 @@ class Live:
         the wait has no session term. For 'os' the epoch starts with the runner's 0x41 expiry instead.
 
         With `usb0_run` (--usb0-run), the runner runs those commands over USB0 while the image runs (usb0_commands()); the
-        wait ends at the same deadline and the pass rule is unchanged."""
+        wait ends at the same deadline and the pass rule is unchanged. A session with no end (`bounded` false) still serves
+        at the deadline: the wait reclaims it with `reboot usb` (reclaim_os), which passes with the REBOOT_USB stop."""
         flag, marker = crumbs.RESET_WORDS['flag'], crumbs.MARKER
         stop = BOOT_ONCE_MEASURES[measure] if measure else None
         terms = boot_once_deadline(0 if measure else session_seconds, measure)
@@ -889,6 +955,10 @@ class Live:
         # A `reboot usb` over USB0 ends the boot with its own stop; every other boot ends at its finish time.
         usb = any(step.get('status') == 0 and step.get('command') == 'reboot usb'
                   for step in record.get('usb0_run', {}).get('steps', ()))
+        # A reclaim at the deadline (wait(), reclaim_os) ends the boot with the same stop. A bounded session that needed
+        # one did not end by itself, so it does not pass.
+        reclaimed = any(entry['phase'] == 'deadline' for entry in self.record.get('reclaimed', ()))
+        usb = usb or reclaimed
         last = crumbs.EL3_STOP << 16 | resident_stop_value(OS_STOP_REBOOT_USB) if usb else BOOT_ONCE_STOP
         expected = {'gp2': BOOT_ONCE_RETURN_RECORD, 'marker': crumbs.MARKER_KEYED, 'last': last, 'fault': 0}
         if measure:
@@ -897,7 +967,8 @@ class Live:
         if measure:
             observed['tag'] = words['tag']
         record['expected'], record['observed'] = expected, observed
-        record['passed'] = bool(observed == expected and (measure or decoded['session']) and not decoded.get('board_failure'))
+        record['passed'] = bool(observed == expected and (measure or decoded['session']) and not decoded.get('board_failure')
+                               and not (reclaimed and bounded))
         self.journal()
 
     def usb0_commands(self, record, deadline, commands):
@@ -908,7 +979,9 @@ class Live:
 
         The stop commands (apps/os/ssh-info.c) change what follows them. After `reboot` exits 0 the card boots again, so
         the steps go on with the OS device of the next boot, a new device node (rebooted_s). After `reboot usb` the board
-        resets to FEL and the steps end there. After `halt` the OS keeps USB0 and the steps go on with the same device."""
+        resets to FEL and the steps end there. After `halt` the OS keeps USB0 and the steps go on with the same device.
+        The step @stall sends usb0-hold's stall request (apps/usb0-hold/main.c), so the image hangs; the steps go on with
+        the OS device of the boot after WDT0's reset (recovered_s), or end when FEL enumerates first."""
         console = images.load('board_usb0_console', ROOT/'tools/usb0_console.py')
         result = record['usb0_run'] = {'commands': list(commands), 'steps': []}
         started = self.now()
@@ -947,6 +1020,9 @@ class Live:
                     raise TimeoutError('the boot deadline passed')
                 if kind == 'refused':
                     step['reason'] = console.refused(node, seconds=seconds)
+                elif line == STALL_STEP:
+                    state, _ = console.request(node, USB0_HOLD_STALL, min(seconds, STOP_REPLY_S))
+                    step['status'] = 0 if state == 1 else state
                 else:
                     step['status'], output = console.run(node, line, seconds)
                     step['output'] = output.decode(errors='replace')
@@ -957,6 +1033,16 @@ class Live:
                 return
             step['seconds'] = round(self.now()-started-step['at_s'], 3)
             self.journal()
+            if kind == 'run' and step['status'] == 0 and line == STALL_STEP:
+                # The image stops reporting: WDT0 resets the board, and the gate's cold path boots the card again when
+                # the OS was serving a session with no end (GP2's running value), or enters FEL.
+                node = os_device(node)
+                if node is None:
+                    self.journal()
+                    return
+                result.setdefault('recovered_s', []).append(round(self.now()-started, 3))
+                self.journal()
+                continue
             if kind == 'run' and step['status'] == 0 and line.split()[:1] == ['reboot']:
                 if line.split() == ['reboot', 'usb']:
                     result['ended'] = 'reboot usb'
@@ -1545,6 +1631,8 @@ BOOT_ONCE_MEASURES = {
 }
 BOOT_ONCE_SLOT_LOAD_S = 30      # the stage-2 loader's bound for the whole slot load (docs/boot-slots.md)
 BOOT_ONCE_MARGIN_S = 10         # the FEL re-enumeration margin every runner wait uses
+# --usb0-run's hang step and the request it sends (apps/usb0-hold/main.c USB0_HOLD_STALL).
+STALL_STEP, USB0_HOLD_STALL = '@stall', 0x10
 
 
 REARM_WINDOW_S = 5  # a reset counts as the 16 s interval when it appears within this many seconds after it
@@ -1892,7 +1980,8 @@ def run_image(args, backend=Live):
                     # A slot session that bounds the application's run extends the image's declared session by that bound.
                     session_seconds = info['watchdog']['session_seconds'] + -(-(boot_slot.get('run_us') or 0) // 1000000)
                     timed('boot-once', lambda: owner.boot_once(session_seconds, getattr(args, 'boot_once_measure', None),
-                                                               getattr(args, 'usb0_run', None) or ()))
+                                                               getattr(args, 'usb0_run', None) or (),
+                                                               bounded=bool(boot_slot.get('run_us'))))
                     boot = result['boot_once'] = owner.record['boot_once']
                     result.update(outcome='watchdog-reset', dram_lost=True, rom_returned=True, expected_reset=boot['passed'])
                     if not boot['passed']:

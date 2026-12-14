@@ -861,9 +861,28 @@ runs the first command again. Each step is bounded by 10 s and all of them by
 the boot's deadline. `boot_once.usb0_run` records each step's exit status and
 output, the refusal's reason, or the first failure, which ends the steps. The
 wait, its deadline and the pass rule are those of the same boot without the
-option. The slot's session must grant `usb-device`. Outside a run,
-`tools/sunstone.py usb --port P run COMMAND` does the same under the port's
-board lock, so it refuses while a run holds the port.
+option. The slot's session must grant `usb-device`. The step `@stall` sends
+usb0-hold's stall request (`apps/usb0-hold/main.c`, operation `0x10`): the image
+replies and stops reporting, WDT0 resets the board, and the steps go on with
+the OS device of the next boot (`recovered_s`) or end when FEL appears first.
+Outside a run, `tools/sunstone.py usb --port P run COMMAND` does the same
+under the port's board lock, so it refuses while a run holds the port.
+
+**Reclaiming a serving OS.** Every card slot boots on a power-up
+([card boot, rule 3](designs/card-boot.md#the-escape-one-arming-per-card-boot)),
+so after a host power loss the port can hold the OS USB0 device instead of
+FEL. A run that finds no FEL device and one accessible OS device takes the
+port's board lock on it, sends `reboot usb` and waits for FEL (`reclaim_os`
+in `tools/board.py`); a boot-once wait whose deadline finds the OS still
+serving does the same once. The wait for FEL is the stop's bound plus the
+gate's `0xb1` interval and the 10 s margin, because a stop that hangs ends in
+WDT0's reset and the gate's warm path. The result lists each reclaim under
+`reclaimed` (phase `contact` or `deadline`). A boot-once run passes after a
+deadline reclaim with the `reboot usb` stop only when the slot session has no
+end; a bounded session that needed one did not end itself and fails. A
+resident boot-once run without the stop-on-finish profile needs a slot
+session that bounds the run or grants `usb-device`, so that it can be
+reclaimed.
 
 `--boot-once-measure os` adds to a boot-once run the measurement of the OS
 row's WDT0 arming after boot0 ([card-boot-chain.md](designs/card-boot-chain.md),
