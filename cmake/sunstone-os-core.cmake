@@ -289,7 +289,7 @@ list(APPEND os_added apps/os/radio_profile.c)
 # The I2S capture service and the RAM-copy service are in every image, and a session grants each (docs/designs/
 # one-os-image.md). They share DMA0's one owner (apps/os/dma.c). The sources are the I2S image's receive composition
 # (the deleted cmake/a733-i2s-application.cmake).
-list(APPEND os_added apps/os/audio.c apps/os/dma.c platform/a733/dma_pool_session.c platform/a733/dma_startup.c
+list(APPEND os_added apps/os/audio.c apps/os/dma.c platform/a733/a733_dma_pool.c platform/a733/dma_startup.c
     platform/a733/dma_native.c drivers/dma/dma_memory.c drivers/dma/a733_dma.c drivers/dma/a733_dma_controller.c
     drivers/dma/a733_dma_platform.c drivers/dma/a733_dma_platform_native.c drivers/dma/dma_service.c
     drivers/dma/dma_service_i2s.c drivers/dma/dma_service_i2s_stream.c drivers/audio/a733_i2s.c

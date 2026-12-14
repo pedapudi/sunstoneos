@@ -2471,13 +2471,13 @@ static int ce_authorize(void *cookie,const struct a733_ce_config *c,const struct
     for(unsigned i=0;i<3;++i)if(c->fabric[i]!=f->ce.fabric[i]||c->fabric_hz[i]!=f->ce.fabric_hz[i])return 0;
     return 1;
 }
-static int entropy_qualified(void *cookie,const struct a733_ce_session *engine,uint64_t record)
+static int entropy_qualified(void *cookie,const struct a733_ce_engine *engine,uint64_t record)
 {
     struct board_radio_ce_provider *p=cookie;const struct board_radio_profile *f=p->profile;
     return p->used&&p->source&&engine==p->source->engine&&engine==&p->source->owned_session&&
         record==f->entropy_record&&record&&f->characterization_record&&f->startup_test_record&&
         f->health_enable_epoch&&evidence(f->entropy_evidence)&&engine->binding.token.id==p->token.id&&
-        engine->binding.config.health_profile==f->ce.health_profile&&!f->ce.configure_health;
+        engine->controller.config.health_profile==f->ce.health_profile&&!f->ce.configure_health;
 }
 /* The address stage's one lookup (BOARD_RADIO_STAGE_ADDRESS): an A query for this name through the leased DNS server. */
 static const char address_name[]="example.com";

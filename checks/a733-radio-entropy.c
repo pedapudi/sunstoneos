@@ -19,7 +19,7 @@ static struct a733_radio_entropy *live_adapter;
 static struct model *live_model;
 static unsigned give_fault,pool_calls;
 struct backing {struct model model;StaticSemaphore_t mutex;struct a733_counter_clock clock;};
-struct qualification {struct a733_ce_session *engine;unsigned calls,accepted;};
+struct qualification {struct a733_ce_engine *engine;unsigned calls,accepted;};
 TaskHandle_t xTaskGetCurrentTaskHandle(void) {return current;}
 BaseType_t xTaskGetSchedulerState(void) {return scheduler;}
 int a733_counter_clock_now(void *cookie,uint64_t *value)
@@ -37,7 +37,7 @@ BaseType_t xQueueGenericSend(QueueHandle_t queue,const void *item,TickType_t wai
     }
     return pdTRUE;
 }
-static int qualified(void *cookie,const struct a733_ce_session *e,uint64_t record)
+static int qualified(void *cookie,const struct a733_ce_engine *e,uint64_t record)
 {struct qualification *q=cookie;assert(e==q->engine && record==19);++q->calls;return q->accepted;}
 static void init(struct backing *b,struct qualification *q,struct a733_radio_entropy *a)
 {
@@ -128,7 +128,7 @@ int main(void)
     /* Another typed client's fault is visible while that client still holds the pool. */
     init(&b,&q,&a);assert(fill(&b,&a)==A733_RADIO_ENTROPY_READY);
     reads=b.model.reads;writes=b.model.writes;current=OTHER;mutex_owner=OTHER;
-    assert(a733_ce_session_retain(b.model.service.engine)==A733_CE_RETAINED);
+    assert(a733_ce_engine_retain(b.model.service.engine)==A733_CE_RETAINED);
     assert(atomic_load(&b.model.service.engine->fault) && atomic_load(&b.model.registry.failed));
     current=IP;memset(out,0xa5,sizeof(out));assert(!a733_radio_entropy_bytes(&a,out,32));unchanged(out,sizeof(out));
     current=OWNER;assert(a733_radio_entropy_poll(&a)==A733_RADIO_ENTROPY_BUSY && atomic_load(&a.fault));

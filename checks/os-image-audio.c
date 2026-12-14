@@ -19,7 +19,7 @@ static unsigned pcm_reservations;
 struct umem *os_large_umem(void){check(0,238);return NULL;}
 int umem_alloc(struct umem *m,const struct umem_request *r,struct umem_buf *b)
 {(void)m;(void)r;(void)b;check(0,238);return UMEM_NO_SPACE;}
-int a733_dma_pool_session_storage(const void *p,size_t n){(void)p;(void)n;check(0,238);return 0;}
+int a733_dma_pool_storage(const void *p,size_t n){(void)p;(void)n;check(0,238);return 0;}
 void *os_owner_memory(uint64_t bytes,uint64_t align,unsigned attributes)
 {
     check(bytes&&align==0&&attributes==OS_MEMORY_EL0_WRITE,233);
@@ -146,8 +146,6 @@ int os_cpu_return_failing(void){return model_failing!=0;}
 uint64_t os_stop_deadline_us(void){return return_deadline_pending?0:3000000;}
 void os_quiesce_complete(struct os_quiesce *q)
 {check(service_retired&&pool_retired&&parent_retired&&!audio->pending&&!held_ticket&&phase==DMA_SERVICE_CLOSED,182);atomic_store(&q->result,OS_QUIESCE_DONE);}
-int a733_dma_pool_session_return_limit(struct a733_dma_pool_session *s,uint64_t d)
-{check(s==&audio->pool&&d==3000000,183);return 1;}
 int dma_service_retired(const struct dma_service *s)
 {check(s==&audio->pool.service,184);return service_retired;}
 int dma_service_quiesce(struct dma_service *s)
@@ -156,7 +154,7 @@ int dma_service_quiesce(struct dma_service *s)
     if(retire_block==1)return -1;
     service_retired=1;return 1;
 }
-int a733_dma_pool_session_retire(struct a733_dma_pool_session *s)
+int a733_dma_pool_retire(struct a733_dma_pool *s)
 {
     check(s==&audio->pool&&service_retired,186);
     if(retire_block==2)return 0;

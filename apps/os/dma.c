@@ -1,5 +1,5 @@
 /* The RAM-copy service (include/sunstone_dma.h): a fixed catalogue on DMA0's channel 1 (OS_DMA_COPY_CHANNELS).
- * DMA0 has one owner per boot (platform/a733/dma_pool_session.c), whose pool session, worker and INTID 143 handler are
+ * DMA0 has one owner per boot (platform/a733/a733_dma_pool.c), whose pool, worker and INTID 143 handler are
  * built before the scheduler and serve every channel: the I2S stream's channel 0 and this service's channel 1. That owner
  * is the audio service's pool (apps/os/audio.c), in every image, because the hardware gives the two clients one
  * controller, one interrupt line and one adoption. This service is the pool's second client: it keeps the copy buffers,
@@ -11,7 +11,7 @@
 #include "a733_rt_partition.h"
 #include "application.h"
 #include "../board/application.h"
-#include "a733_dma_pool_session.h"
+#include "a733_dma_pool.h"
 #include "device-memory.h"
 #include "device-ranges.h"
 #include "dma_address_width.h"
@@ -27,7 +27,7 @@
 
 static struct {
     /* The pool (the audio service's), this service's job there, and whether its client closed the job. */
-    struct a733_dma_pool_session *p;
+    struct a733_dma_pool *p;
     unsigned job,closed;
     void *data;size_t data_bytes;
     uint64_t ticket;
@@ -104,7 +104,7 @@ int os_dma_start(void)
     /* The audio service started first (OS_SERVICE_ROWS) and its pool carries this service's channels after the
      * stream's. The application's main task is the pool's second client, bound to the first of those jobs. With no
      * application, or no pool, there is no client and nothing to bind: ss_dma_open then answers -1. */
-    struct a733_dma_pool_session *pool=os_audio_dma_pool();
+    struct a733_dma_pool *pool=os_audio_dma_pool();
     if(dma.p)return 0;
     if(!os_application_main_task()||!pool||pool->ram_count!=(unsigned)__builtin_popcount(OS_DMA_COPY_CHANNELS))return 1;
     SS_STACK_TARGET(os_quiesce.step, dma_quiesce_step);

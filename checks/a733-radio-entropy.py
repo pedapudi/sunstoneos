@@ -49,7 +49,7 @@ def main():
                   '-I' + str(freertos / 'include')]
         fixture = 'checks/a733-radio-entropy.c' if args.fixture == 'refill' else 'checks/a733-radio-entropy-contention.c'
         sources = [fixture, 'drivers/net/a733_radio_entropy.c',
-                   'drivers/crypto/a733_ce_entropy.c', 'drivers/crypto/a733_ce_session.c',
+                   'drivers/crypto/a733_ce_entropy.c', 'drivers/crypto/a733_ce_engine.c',
                    'drivers/crypto/a733_ce.c', 'drivers/clock/a733_clock_leases.c',
                    'runtime/device_memory_pool.c']
         objects = []
@@ -78,7 +78,7 @@ def main():
                 '-c', 'drivers/net/a733_radio_entropy.c', '-o', str(out / (name + '.o'))])
         # Atomic session-fault publication changes one shared header. Compile
         # each direct native consumer once; do not replay their protocol cases.
-        native_consumers = ['a733_ce_session', 'a733_ce_entropy', 'a733_ce_hash',
+        native_consumers = ['a733_ce_engine', 'a733_ce_entropy', 'a733_ce_hash',
                             'a733_ce_cipher', 'a733_ce_native']
         for name in native_consumers:
             run('native-' + name, [args.cc, '--target=aarch64-none-elf', '-mcpu=cortex-a55',

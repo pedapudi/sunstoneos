@@ -23,7 +23,7 @@
 #include "../board/application.h"
 #include "a733_audio_leases.h"
 #include "a733_i2s_platform_native.h"
-#include "a733_dma_pool_session.h"
+#include "a733_dma_pool.h"
 #include "device-memory.h"
 #include "dma_address_width.h"
 #include "dma_service_i2s_irq.h"
@@ -47,7 +47,7 @@ enum { PERIODS=4 };
 enum { MODULE_HZ=24576000, SLOT_BITS=32, OPERATION_US=10000 };
 enum { PREPARE, POOL, IDLE, OPEN, OPENING, SUBMIT, GET, CHECK, PUT, CANCEL, DRAIN,
        REAP, CLOSE, CLOSING, RETURN_POOL, RETURN_PARENT, RETURN_DONE };
-/* The stream's state, with the DMA pool session and the task stack, comes from the unified ledger before the
+/* The stream's state, with the DMA pool and the task stack, comes from the unified ledger before the
  * scheduler starts. */
 static struct os_audio_state {
     struct a733_dma_handoff dma;
@@ -56,7 +56,7 @@ static struct os_audio_state {
     struct a733_i2s_platform binding;
     struct dma_service_i2s_stream_profile stream;
     struct a733_dma_pool_config config;
-    struct a733_dma_pool_session pool;
+    struct a733_dma_pool pool;
     struct dma_service_i2s_irq irq;
     StaticTask_t task;TaskHandle_t handle;
     atomic_uint failed,ready;
@@ -113,7 +113,7 @@ static void capture_notify(void);
 static TaskHandle_t capture_task;
 static int capture_step(void);
 SS_LINKED_TASKS(audio, audio->task);
-/* The capture and RAM-copy entries share the DMA pool's one boot session. */
+/* The capture and RAM-copy entries share the one DMA pool of the boot. */
 SS_LINKED_TASKS(dma_boot, audio->pool.bootstrap_state);
 SS_LINKED_TASKS(dma_service, audio->pool.service.worker_state);
 /* Optional post-return telemetry, written only by the audio owner. */
@@ -255,7 +255,7 @@ static int step(void)
     if(returning){
         if(!audio->return_deadline){
             audio->return_deadline=os_stop_deadline_us();
-            if(!audio->return_deadline||a733_dma_pool_session_return_limit(&audio->pool,audio->return_deadline)!=1)return -1;
+            if(!audio->return_deadline)return -1;
         }
         if(a733_smp_counter()/24>=audio->return_deadline)return -1;
         atomic_store_explicit(&audio->halted,atomic_load_explicit(&audio->requested,memory_order_acquire),memory_order_release);
@@ -371,7 +371,7 @@ static int step(void)
         if(state==A733_DMA_POOL_WAITING)return 0;
         if(state!=A733_DMA_POOL_READY)return -1;
         r=dma_service_quiesce(&audio->pool.service);if(r<=0)return r;
-        r=a733_dma_pool_session_retire(&audio->pool);if(r<=0)return r;
+        r=a733_dma_pool_retire(&audio->pool);if(r<=0)return r;
         audio->stage=RETURN_PARENT;return 0;}
     case RETURN_PARENT:{
         enum a733_i2s_resource_result p=a733_audio_parent_retire(&audio->parent,audio->return_deadline);
@@ -489,7 +489,7 @@ int os_audio_stream_stop(void)
     return 0;
 }
 void os_audio_irq(void){if(audio)dma_service_i2s_irq_handler(&audio->irq);}
-struct a733_dma_pool_session *os_audio_dma_pool(void){return audio&&audio->handle?&audio->pool:NULL;}
+struct a733_dma_pool *os_audio_dma_pool(void){return audio&&audio->handle?&audio->pool:NULL;}
 static int mask(void *cookie)
 {
     struct dma_service_i2s_irq *irq=cookie;
@@ -579,7 +579,7 @@ int os_audio_stream_configure(const struct os_audio_stream_config *c)
     audio->pool.service.jobs[0].stream.stream.format=f;
     return 1;
 }
-/* The state's pages, zeroed, from the ledger. The DMA pool session accepts them as
+/* The state's pages, zeroed, from the ledger. The DMA pool accepts them as
  * its storage and refuses DMA transfers into them, as it does for the image. Serialized boot only: the start list runs
  * before the scheduler. */
 static int allocate(void)
@@ -591,7 +591,7 @@ static int allocate(void)
     struct umem_buf b;
     if(!ledger||umem_alloc(ledger,&r,&b)!=UMEM_OK)return 0;
     memset((void *)(uintptr_t)b.base,0,sizeof(*audio));
-    if(!a733_dma_pool_session_storage((const void *)(uintptr_t)b.base,(size_t)b.bytes))return 0;
+    if(!a733_dma_pool_storage((const void *)(uintptr_t)b.base,(size_t)b.bytes))return 0;
     audio=(struct os_audio_state *)(uintptr_t)b.base;return 1;
 }
 static void capture_notify(void)
@@ -739,8 +739,8 @@ int os_audio_stream_open(const struct os_audio_stream_config *c)
         (size_t)__builtin_popcount(copies)*DEVICE_MEMORY_PAGE;
     static struct device_memory_pool stream_pool;
     if(!os_device_pool_init(&stream_pool,stream_bytes,1,DEVICE_MEMORY_WRITE_BACK,A733_DMA0_DESCRIPTOR_LIMIT) ||
-       !a733_dma_pool_session_backing(&stream_pool,copy_data,copy_bytes))return 0;
-    if(!a733_dma_pool_session_stream_init(&audio->pool,&audio->config,&audio->stream,PERIODS,c->period_bytes))return 0;
+       !a733_dma_pool_backing(&stream_pool,copy_data,copy_bytes))return 0;
+    if(!a733_dma_pool_stream_init(&audio->pool,&audio->config,&audio->stream,PERIODS,c->period_bytes))return 0;
     return dma_service_bind(&audio->pool.service,0,audio->handle,1)&&
         dma_service_bind_event(&audio->pool.service,0,SS_STACK_BIND(dma_service_client.notify, audio_event),audio)&&
         dma_service_i2s_irq_bind(&audio->irq,&audio->pool.service,A733_SMP_COUNTER_HZ)&&
