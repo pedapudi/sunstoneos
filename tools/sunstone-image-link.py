@@ -123,8 +123,8 @@ def check(image, application=None):
         pointer = struct.unpack_from('<Q', read('ss_application'))[0]
         application = elf.cstring(pointer) if pointer else 'none'
     names_defined = {symbol['name'] for symbol in defined}
-    # The session carries its lifetime (tools/session.py), so a returning image's watchdog marker carries none: version 3
-    # with a zero last word.
+    # The OS runs until it is stopped and the runner bounds a bench run, so an image's watchdog marker carries no lifetime:
+    # version 3 with a zero last word.
     if application != 'none' and 'os_cpu_return_watchdog' in names_defined:
         marker = struct.unpack_from('<5Q', read('os_cpu_return_watchdog'))
         assert marker[1] == 3 and marker[4] == 0, 'the watchdog marker is not version 3 with no lifetime: %r' % (marker,)
