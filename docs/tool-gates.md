@@ -10,7 +10,7 @@ An image hash, a historical host-source snapshot, a queue-ready state or a claim
 
 ## Output paths
 
-SMP, device, storage, observer, supervised and returning launchers print the actual evidence directory before acquiring the board. Reusing an evidence parent creates a timestamped child; the printed path identifies that run, and earlier results stay in place.
+Launch tools print the actual evidence directory before acquiring the board. Reusing an evidence parent creates a timestamped child; the printed path identifies that run, and earlier results stay in place.
 
 Slot plans, build outputs, generated inputs and launch bundles require the exact requested destination to be unused and refuse an existing path. They never redirect into a child that a later command might overlook.
 

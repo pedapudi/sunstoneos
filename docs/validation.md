@@ -261,16 +261,16 @@ ends early, so the path of the larger delays does not rise monotonically (8,000 
 ### QEMU guest time in the radio checks
 
 A QEMU guest that runs without `-icount` counts a tick, a timeout and a clock reading in the host's time, so a verdict that reads them changes
-with the speed and the load of the host. The four radio checks that start a guest (`a733-radio-session`, `aic8800-dispatch`, `radio-network`
+with the speed and the load of the host. The four radio checks that start a guest (`a733-radio`, then named `a733-radio-session`, `aic8800-dispatch`, `radio-network`
 and `radio-network-dhcp-dns`, 29 guest runs in all) did not use it. With 24 copies of each run at once beside 24 busy host processes
-(48 runs of each of the 29, 1,392 in all), 83 runs failed: 76 of 336 in `a733-radio-session` (six of its seven cases), 3 of 240 in
+(48 runs of each of the 29, 1,392 in all), 83 runs failed: 76 of 336 in `a733-radio` (six of its seven cases), 3 of 240 in
 `aic8800-dispatch` (the deadline case), 1 of 240 in `radio-network-dhcp-dns` (the DHCP case) and 3 of 48 in the `late` case of
 `radio-network`. The console output of the DHCP, static-address and SNTP cases differed in every run, because it prints times.
 
 They now pass `harness.QEMU_DETERMINISTIC` (`-accel tcg,thread=single -icount shift=0,sleep=off`), the flags of the yield models and the
 latency-control models, so that guest time follows the instructions executed. Under the same load all 1,392 runs pass and each case writes
 one console output, byte for byte, in all 48 runs; alone the verdict and the output are the same as before. The slowest run beside the
-busy processes was 3.8 s (`a733-radio-session`), 1.4 s (`aic8800-dispatch`), 1.8 s (`radio-network`) and 7.0 s (the DHCP case); the host
+busy processes was 3.8 s (`a733-radio`), 1.4 s (`aic8800-dispatch`), 1.8 s (`radio-network`) and 7.0 s (the DHCP case); the host
 kill limit of each check is 4 times the slowest run, recorded per check in `qemu_checks` of [tools/gate-slots.json](../tools/gate-slots.json)
 (re-measured at a higher load in "A run the host stops"), and only ends a run that hangs: a run it kills is run once more. `checks/qemu-icount-audit.py` fails a check that starts a guest without `-icount` unless it is listed with the
 reason its verdict does not read guest time: `checks/smp-ticket-lock.py` and `tools/check-smp.py` run multi-threaded TCG on purpose, to
@@ -337,7 +337,7 @@ name an image were checked for what they mean:
 
 - **Bytes, and right to be.** An admission and a queue job bind the exact bytes that run on the board:
   `tools/board_images.py` (descriptor and DMA admissions: `image_sha256 == sha(image)`),
-  `tools/sunstone-image-link.py`, `tools/a733-crumbs.py` (`bundle_image`), the `tools/check-a733-*-supervised.py` bundles, the frozen and
+  `tools/sunstone-image-link.py`, `tools/a733-crumbs.py` (`bundle_image`), the `tools/check-a733-smp-supervised.py` bundles, the frozen and
   submitted copies of `tools/board_image_store.py` and the job and result hashes of `tools/board.py`. After a rebuild at a new commit an
   admission of the old image names the old bytes, so it is prepared again; the build id is unchanged.
 - **Build id, and right to be.** EL3 admission (`apps/os/admission.c`) accepts an image only when the contract's build ID equals the
@@ -381,7 +381,7 @@ appears. `checks/device-memory-capacity.py` is outside it: its images boot from 
 The kill bound is `kill_multiplier` (4) times the slowest run of any case of the check, measured by `tools/measure-kill-limits.py` with
 every command of the check's result file run 24 at once beside 36 busy processes (a load average of 67 to 121, twice the gate's), and
 recorded with the load reached and the exit statuses in `qemu_checks` and `host_checks` of `tools/gate-slots.json`. The figures changed
-from 3.8, 1.4, 1.8, 7.0 and 5.8 s (24 busy processes) to 7.3 (`a733-radio-session`), 5.3 (`aic8800-dispatch`), 5.5 (`radio-network`), 8.4
+from 3.8, 1.4, 1.8, 7.0 and 5.8 s (24 busy processes) to 7.3 (`a733-radio`), 5.3 (`aic8800-dispatch`), 5.5 (`radio-network`), 8.4
 (the DHCP case) and 9.3 s (`latency-cause-model`, 8 copies); the host checks measured 22.0 s (`scheduler-owner`, an ASan binary) and 27.9 s
 (`scheduler-control-stop`).
 
@@ -578,9 +578,7 @@ The SRAM launchers share one AArch32 model,
 actual launcher instructions with modeled system registers, counter and
 reset registers. [checks/board-runner.py](../checks/board-runner.py) runs it on
 the runner's bench launcher with the 224-byte OS contract: the handoff, the
-watchdog mode and the RVBAR writes. Its `verify` and `check_bundle`, which
-admitted a prepared session for the standalone supervised launchers, have no
-caller now.
+watchdog mode and the RVBAR writes.
 
 ## Find the checks that cover a change
 
