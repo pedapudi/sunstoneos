@@ -72,10 +72,10 @@ static inline int os_device_refuse(struct os_device_fault *f, unsigned step, uin
 static inline int os_device_fail(struct os_device_fault *f, unsigned step, uint32_t value, unsigned unsettled)
 {
     if(!f->fault_step){f->fault_step=step;f->fault_value=value;}
-    (void)a733_fault_order_take(&f->fault_order);
     atomic_store_explicit(&f->phase, OS_DEVICE_FAULT, memory_order_seq_cst);
     if(atomic_load_explicit(&f->close_started, memory_order_seq_cst) || unsettled)
         atomic_store_explicit(&f->reported, 1, memory_order_release);
+    (void)a733_fault_order_take(&f->fault_order);
     /* Outside a stop: the record the quiesce step would report, kept now with the fault's number. */
     if(f->quiesce && !os_quiesce_stopping(f->quiesce))
         (void)os_quiesce_fault_at(f->quiesce, f->fault_order, SUNSTONE_CRUMB_FAIL_RETURN | SUNSTONE_CRUMB_FAIL_BOARD << 12 | f->site,

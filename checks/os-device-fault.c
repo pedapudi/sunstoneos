@@ -78,6 +78,11 @@ static void model_store(atomic_uint *p, unsigned v, memory_order o)
 static uint32_t noted_site, noted_value;
 int os_quiesce_fault(struct os_quiesce *q, uint32_t site, uint32_t value, const void *caller)
 {(void)q;(void)caller;noted_site=site;noted_value=value;return 1;}
+/* The model's service has no descriptor (dev.quiesce is NULL): it runs inside a stop, where the quiesce step reports, so
+ * the outside-a-stop record (os_device_fail) and containment (os_device_contain) are never reached. */
+int os_quiesce_stopping(const struct os_quiesce *q){(void)q;abort();}
+int os_quiesce_fault_at(struct os_quiesce *q, uint32_t order, uint32_t site, uint32_t value, const void *caller)
+{(void)q;(void)order;(void)site;(void)value;(void)caller;abort();}
 BaseType_t xTaskGenericNotify(TaskHandle_t t, UBaseType_t index, uint32_t value, eNotifyAction action, uint32_t *previous)
 {(void)t;(void)index;(void)value;(void)action;(void)previous;notified++;return pdPASS;}
 

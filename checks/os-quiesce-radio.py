@@ -127,7 +127,11 @@ int main(void)
     reset();radio_quiesce_refuse(0x904u);os_quiesce_expire();assert(radio_quiesce.value==0x904u);
     reset();os_quiesce_complete(&radio_quiesce);os_quiesce_expire();
     assert(os_quiesce_result(&radio_quiesce)==OS_QUIESCE_DONE&&atomic_load(&radio_quiesce.fault_state)==0);
-    reset();failing=0;atomic_store(&radio_quiesce.requested,0);radio_quiesce_refuse(1);assert(fatal==1);
+    /* Outside a stop the radio is a device that failed: its record is kept with its own site, the board is not failed and
+     * the result stays PENDING, so a later stop still steps the radio's shutdown (apps/os/quiesce.c os_quiesce_fault_at). */
+    reset();failing=0;atomic_store(&radio_quiesce.requested,0);radio_quiesce_refuse(1);
+    assert(!fatal&&os_quiesce_recorded(&radio_quiesce)&&radio_quiesce.value==1&&radio_quiesce.own_site&&
+        os_quiesce_result(&radio_quiesce)==OS_QUIESCE_PENDING);
     return 0;
 }
 '''

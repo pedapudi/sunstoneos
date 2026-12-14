@@ -74,6 +74,15 @@ static void record(struct os_quiesce *q,uint32_t order,uint32_t site,uint32_t va
         atomic_store_explicit(&q->fault_state,2,memory_order_release);
     }
 }
+/* Outside a stop: note what is due now. An owner that never registered is not in the list the notes walk, so its
+ * own record is noted at once, out of number order. */
+static void note_due(struct os_quiesce *q)
+{
+    if(!board_fail_note)return;
+    if(!__atomic_load_n(&q->registered,__ATOMIC_ACQUIRE)&&os_quiesce_recorded(q)&&!__atomic_exchange_n(&q->visited,1u,__ATOMIC_ACQ_REL))
+        board_fail_note(q->site,q->value,q->caller);
+    os_quiesce_note_recorded(board_fail_note,0);
+}
 int os_quiesce_fault_at(struct os_quiesce *q,uint32_t order,uint32_t site,uint32_t value,const void *caller)
 {
     const int stopping=os_quiesce_stopping(q);
@@ -84,13 +93,13 @@ int os_quiesce_fault_at(struct os_quiesce *q,uint32_t order,uint32_t site,uint32
      * "no device" to its callers and the OS runs on. The result stays as it was, so a later stop still steps the owner
      * (a close, the CE's wipe). */
     if(q->device!=OS_QUIESCE_DEVICE_ONLY&&os_service_absent)os_service_absent((enum os_service)(q->device-1u));
-    if(board_fail_note)os_quiesce_note_recorded(board_fail_note,0);
+    note_due(q);
     return 2;
 }
 void os_quiesce_record(struct os_quiesce *q,uint32_t order,uint32_t site,uint32_t value,const void *caller)
 {
     record(q,order,site,value,caller,1);
-    if(!os_quiesce_stopping(q)&&board_fail_note)os_quiesce_note_recorded(board_fail_note,0);
+    if(!os_quiesce_stopping(q))note_due(q);
 }
 int os_quiesce_fault(struct os_quiesce *q,uint32_t site,uint32_t value,const void *caller)
 {return os_quiesce_fault_at(q,0,site,value,caller);}
