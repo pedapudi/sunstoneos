@@ -1,6 +1,7 @@
 /* Application execution and the application's calls. Device ownership stays in the
  * USB, capture, thermal and clock service tasks. */
 #include "os.h"
+#include <errno.h>
 #include "sunstone_log.h"
 #include "sunstone_stack_callbacks.h"
 #include "sunstone_task_capacity.h"
@@ -566,18 +567,29 @@ static void main_entry(void *unused)
     /* Only this diagnostic waits for empty-port service startup. Keep the
      * private owner predicate out of the application's public ABI. */
     extern int os_usb_failure_ready(void);
+    /* The USB host is an optional service that the first class call opens; this diagnostic measures it and makes no
+     * class call, so the launcher opens it (entry 1797254085318153752-66586954 waited here until the runner's limit). */
+    (void)os_service_open(OS_SERVICE_USB_HOST);
     application_wait_for(os_usb_failure_ready,0x750);
     /* The application returns at once. The launcher then takes the observation the input file asks for: /input/observation
      * holds its length in microseconds as four little-endian bytes. */
     ss_application.main();
     {
         uint32_t observation_us;
+        /* No file opens until the image declares its descriptors (ss_storage_files): one, read only, as
+         * hello-compute declares (entry 1797254713859374185-340e93d9 failed 0x818, EMFILE, without it). */
+        if(ss_storage_files(1,512)<0)ss_fail(0x797);
         const int fd=ss_file_open("/input/observation",SS_FILE_READ);
         if(fd>=0){
             if(ss_file_read(fd,0,&observation_us,sizeof(observation_us))!=(long)sizeof(observation_us))ss_fail(0x795);
             (void)ss_file_close(fd);
             usb_inventory(observation_us);
         }
+        /* No such file: the run names no observation. Any other refusal fails with detail 0x800 plus the open's error
+         * number (entry 1797254290413277266-88a51f65 placed the file, yet the launcher went on to the port report). The
+         * number is in the detail because a device failure that follows keeps only the detail of the application's
+         * record (include/sunstone_crumb.h; entry 1797254629679143724-ff306ec4 lost 0x796's value that way). */
+        if(fd!=-ENOENT)ss_fail(0x800|((uint32_t)-fd&0xffu));
     }
     if(os_usb_failure_state()&4u)usb_port_report();
     usb_empty_measure();

@@ -172,6 +172,8 @@ struct a733_xhci {
      * the reset state in 11:8 and the reset's allowance in milliseconds in 27:12. */
     uint32_t deadline_source;
     uint32_t last_portsc; /* The root port's last PORTSC read, for the same report. */
+    uint32_t last_usbcmd,last_usbsts; /* The last USBCMD and USBSTS reads of the reset phases (P_HALTED, P_RESET_WAIT). */
+    uint64_t hcrst_deadline; /* HCRST_US after the first reset-phase poll; 0 before it. */
     uint64_t reset_started;
     unsigned context_bytes,scratchpads,cap_slots,cap_ports,usb2_port,ext_cursor,ext_steps,speed;
     unsigned event_trbs,event_segments,erst_max;

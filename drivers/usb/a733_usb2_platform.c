@@ -326,19 +326,32 @@ enum a733_usb2_result a733_usb2_platform_poll(struct a733_usb2_platform *p)
         int o=observe(p);if(o<0)return finish(p,fault(p));if(!o)return finish(p,A733_USB2_PENDING);
         int ok=parents(p)&&masked(p);
         if(ok)switch(p->phase){
-        case BASELINE:ok=ck(p,CCU+0x1348,B(31),0)&&ck(p,CCU+0x1350,B(31),0)&&
-            ck(p,CCU+0x1354,B(31),0)&&ck(p,CCU+0x135c,B(16),0)&&
-            ck(p,CCU+0x1364,B(31),0)&&ck(p,0x06c00008,0x330010,0);break;
+        /* A run that ended inside its stop (a warm watchdog reset keeps CCU state) can leave the block clocked, out of
+         * reset or routed. The OS owns the block, so this is no reason to refuse: BASELINE records what it found, asserts
+         * the block reset, gates the clocks and clears the route, and CLOCKS then runs the documented sequence from
+         * reset. On a block already at reset these are reads only (update writes nothing when the value holds). */
+        case BASELINE:ok=rd(p,CCU+0x1348,&p->baseline_found[0])&&rd(p,CCU+0x1350,&p->baseline_found[1])&&
+            rd(p,CCU+0x1354,&p->baseline_found[2])&&rd(p,CCU+0x135c,&p->baseline_found[3])&&
+            rd(p,CCU+0x1364,&p->baseline_found[4])&&rd(p,0x06c00008,&p->baseline_found[5])&&
+            update(p,CCU+0x135c,B(16),0)&&update(p,CCU+0x1348,B(31),0)&&update(p,CCU+0x1350,B(31),0)&&
+            update(p,CCU+0x1354,B(31),0)&&update(p,CCU+0x1364,B(31),0)&&update(p,0x06c00008,0x330010,0);break;
         case CLOCKS:ok=update(p,CCU+0x1348,0x87000000,0x80000000)&&
             update(p,CCU+0x1350,0x8100001f,0x81000000)&&update(p,CCU+0x1354,0x8700001f,0x80000000)&&
             update(p,CCU+0x1364,0x8700001f,p->config.superspeed?0:0x81000003)&&update(p,0x06c00008,0x330010,p->config.superspeed?0x30010:0x130010)&&
             update(p,CCU+0x135c,B(16),B(16));break;
-        case PHY_SETUP:ok=ck(p,PHY+0x10,0x107183,0x2000)&&
-            update(p,PHY+0x18,UINT32_MAX,0x143338d6)&&update(p,PHY+0x10,0x428,0x420);break;
+        /* The PHY as found and after setup, and the RTC domain's DCXO_SERDES gates (0x0709016c bits 5:4), which a warm
+         * watchdog reset keeps, for the host's failure report: since the owner's power cycle the xHCI reset never
+         * completes (entries 1797232170154560786-8f299a5a, 1797232903259859083-aec1e004), while the same code connected
+         * before it. PHY+0x28 is only read: a write of its bit 0 did not hold (entry 1797233198583571387-afc37006). */
+        case PHY_SETUP:ok=ck(p,PHY+0x10,0x107183,0x2000)&&rd(p,PHY+0x10,&p->phy_ctl_found)&&rd(p,PHY+0x28,&p->phy_rst_found)&&
+            rd(p,0x0709016c,&p->rtc_serdes_found)&&
+            update(p,PHY+0x18,UINT32_MAX,0x143338d6)&&update(p,PHY+0x10,0x428,0x420)&&
+            rd(p,PHY+0x10,&p->phy_ctl_after)&&rd(p,PHY+0x28,&p->phy_rst_after);break;
         case SS_SETUP:
             if(p->config.superspeed){int r=a733_usb3_phy_poll(p);if(r<0)ok=0;else if(!r)return finish(p,A733_USB2_PENDING);}
             break;
-        case GLOBAL:ok=globals(p);if(ok&&p->config.superspeed){
+        case GLOBAL:ok=globals(p)&&rd(p,DWC+0xc110,&p->gctl_after)&&rd(p,DWC+0xc200,&p->gusb2phycfg_after);
+            if(ok&&p->config.superspeed){
             ok=rd(p,DWC+0xd024,&p->ss_dwc_before);
             if(ok){p->ss_published|=2;ok=update(p,DWC+0xd024,B(30),B(30));}}break;
         default:ok=0;break;}
@@ -427,7 +440,7 @@ int a733_usb2_platform_address(uintptr_t a,unsigned writing)
     if(a&3)return 0;if(a733_usb2_platform_mask(a))return 1;if(writing)return 0;
     switch(a){case CCU:case CCU+0xa0:case CCU+0xa8:case CCU+0xac:case CCU+0x500:case CCU+0x580:
     case CCU+0x588:case CCU+0x1908:case CCU+0x1988:case CCU+0x13c0:case CCU+0x13c4:
-    case CCU+0x5c0:case CCU+0x5e0:case CCU+0x1b28:case 0x07090160:case 0x070101ac:
+    case CCU+0x5c0:case CCU+0x5e0:case CCU+0x1b28:case 0x07090160:case 0x0709016c:case 0x070101ac:case PHY+0x28:
     case 0x07067000:case 0x07067008:case 0x07068000:case 0x07068008:
     case 0x03400000:case 0x03400114:case 0x03400214:case 0x03400314:
     case DWC+0xc120:case DWC+0xc1a0:case DWC+0xc140:case DWC+0xc144:case DWC+0xc14c:return 1;

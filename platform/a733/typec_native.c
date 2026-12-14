@@ -26,6 +26,17 @@ static int intact(struct a733_typec_native *n)
 {return n&&n->self==n&&instance==n&&same(&n->config,&n->sealed,sizeof(n->config));}
 static int current(void *p)
 {struct a733_typec_native *n=p;return intact(n)&&a733_task_context_owner_el1(n->config.provider_task);}
+/* A revoke wakes both owners: the provider steps to its shutdown and the power task drives PL8 low. Only from a task at
+ * EL1 outside interrupts and critical sections (a revoke can come from an interrupt, or from the EL3 stop); there the
+ * owners' own wait bounds still apply. */
+static void revoked(void *p)
+{
+    struct a733_typec_native *n=p;uint64_t el;
+    __asm__ volatile("mrs %0, CurrentEL":"=r"(el));
+    if(!intact(n)||el!=4||!a733_task_context_any_no_el_check())return;
+    if(n->config.provider_task)notify(n->config.provider_task);
+    if(n->config.power_task)notify(n->config.power_task);
+}
 static int now(void *p,uint64_t *out)
 {
     struct a733_typec_native *n=p;
@@ -147,10 +158,36 @@ static int before(struct a733_typec_native *n)
         a733_deadline_admit(t,&n->last_now,n->deadline);
 }
 static int observed(struct a733_typec_native *n,uintptr_t a,uint32_t mask,uint32_t v)
-{return before(n)&&(a733_mmio_read32_dsb_sy_both(a)&mask)==v&&before(n);}
+{
+    if(!before(n))return 0;uint32_t r=a733_mmio_read32_dsb_sy_both(a);
+    if((r&mask)!=v){if(!n->check_address){n->check_address=(uint32_t)a;n->check_value=r;}return 0;}
+    return before(n);
+}
 static int update(struct a733_typec_native *n,uintptr_t a,uint32_t mask,uint32_t value)
 {if(!before(n))return 0;uint32_t v=(a733_mmio_read32_dsb_sy_both(a)&~mask)|(value&mask);if(!before(n))return 0;
  a733_mmio_write32_dsb_sy_both(a,v);return observed(n,a,UINT32_MAX,v);}
+/* SCL at 100 kHz needs 4.7 us low and 4.0 us high (UM10204 table 10): each line level is held 10 us. */
+static int line(struct a733_typec_native *n,uint32_t level)
+{
+    uint64_t start,t;a733_mmio_write32_dsb_sy_both(BASE+0x20,level);
+    if(!now(n,&start))return 0;
+    do{if(!now(n,&t))return 0;}while(t-start<10);
+    return 1;
+}
+static int bus_clear(struct a733_typec_native *n)
+{
+    /* LCR: bit 0 SDA output enable, 1 SDA level, 2 SCL output enable, 3 SCL level, 4 and 5 the SDA and SCL states. */
+    ++n->bus_clears;
+    if(!line(n,0xf))return 0;
+    for(unsigned i=0;i<9&&!(a733_mmio_read32_dsb_sy_both(BASE+0x20)&0x10);++i)if(!line(n,0x7)||!line(n,0xf))return 0;
+    /* STOP: SDA low while SCL is low, SCL high, then SDA high; then release both lines to the controller. */
+    if(!line(n,0x7)||!line(n,0x5)||!line(n,0xd)||!line(n,0xf)||!line(n,0)||!before(n))return 0;
+    /* Still busy: the report gives the line control word with the found one in bits 15:8. */
+    const uint32_t after=a733_mmio_read32_dsb_sy_both(BASE+0x20);
+    if((after&0x3f)==0x30)return 1;
+    if(!n->check_address){n->check_address=(uint32_t)(BASE+0x20);n->check_value=(after&255u)|(n->lcr_found&255u)<<8;}
+    return 0;
+}
 static int snapshot(struct a733_typec_native *n,unsigned i)
 {
     enum a733_rail rail=(enum a733_rail)n->wiring->supplies[i];
@@ -188,35 +225,55 @@ static int prepare(void *p,uint64_t d)
         if(x==A733_PINS_BUSY)return 0;if(x!=A733_PINS_OK)goto fault;
         atomic_store_explicit(&n->gpio_ready,1,memory_order_release);notify(n->config.power_task);++n->stage;break;}
     case 8:
-        r=authority(n,1);if(r<0)goto fault;if(!r)return 0;
-        {enum a733_pins_result x=a733_pins_held_banked(n->config.pins,&n->pin,&owned,d);
+        n->fault_point=1;r=authority(n,1);if(r<0)goto fault;if(!r)return 0;
+        n->fault_point=2;{enum a733_pins_result x=a733_pins_held_banked(n->config.pins,&n->pin,&owned,d);
          if(x==A733_PINS_BUSY)return 0;if(x!=A733_PINS_OK||!owned)goto fault;}
-        r=a733_platform_lock_step(n->config.locks,A733_PLATFORM_REGISTER_LOCK,d);
+        n->fault_point=3;r=a733_platform_lock_step(n->config.locks,A733_PLATFORM_REGISTER_LOCK,d);
         if(r<0)goto fault;if(!r)return 0;
-        n->held=1;
+        n->held=1;n->fault_point=4;
         /* S_TWI1 shares TWI0's register set. The PMU registers of S_TWI0 are
          * absent from its manual register map and are never probed here. */
+        /* A warm watchdog reset keeps the R_CCU domain, so a run that ended inside its stop leaves S_TWI1 clocked and
+         * configured (entries 1797234664823273424-7acd3bf8 and 1797234928953078881-ada0f697 refused here). The OS owns
+         * S_TWI1 and nothing else in the image uses it: whatever is found, preparation gates it off and asserts its
+         * reset (the stop's order below), then releases the reset and opens the gate, so the controller starts from
+         * reset and the reset-value checks that follow prove the reset worked. The found word is kept. */
+        if(!before(n))goto fault;
+        n->bgr_found=a733_mmio_read32_dsb_sy_both(BGR);
+        if((n->bgr_found&2)&&!update(n,BGR,2,0))goto fault;
+        if((n->bgr_found&0x20000)&&!update(n,BGR,0x20000,0))goto fault;
         if(!observed(n,BGR,0x20002,0)||!before(n))goto fault;
-        n->opened=1; /* The gate and reset were found off: from here a fault gates and resets S_TWI1 (block_off). */
-        /* APBS1 (R_CCU+0x10, manual 4.2.5.3) with M=1: source 0 is the raw DCXO, source 4 SYS_CLK24M, the normalized
-         * PLL_REF output. The boot firmware hands off source 4 (0x04000000 at every FEL handoff on both boards, with a
-         * 26 MHz DCXO), as apps/os/i2c.c accepts for S_TWI2. The shared OSC/APBS1/REF leases and remote exclusion
-         * retain this image. */
-        uint32_t apbs1=a733_mmio_read32_dsb_sy_both(APBS1),oscillator=a733_mmio_read32_dsb_sy_both(UINT32_C(0x07090160));
-        if(!before(n)||(apbs1&~UINT32_C(0x07000000)))goto fault;
-        if(apbs1==0){if((oscillator&UINT32_C(0x10000002))!=UINT32_C(0x10000002))goto fault;n->input_hz=a733_clock_dcxo_hz(oscillator);}
-        else if(apbs1==UINT32_C(0x04000000)){
-            if(!a733_clock_ref24_valid(oscillator,a733_mmio_read32_dsb_sy_both(CCU))||!before(n))goto fault;n->input_hz=24000000;}
-        else goto fault;
-        if(!a733_twi_divider(n->input_hz,&n->divider,&n->rate_hz))goto fault;
-        if(!update(n,BGR,0x20000,0x20000)||!update(n,BGR,2,2)||
-           !observed(n,BASE+0xc,0xfc,0)||!observed(n,BASE+0x10,255,0xf8)||
+        n->opened=1; /* The gate and reset are off (reset above): from here a fault gates and resets S_TWI1 (block_off). */
+        /* APBS1 (R_CCU+0x10, manual 4.2.5.3; ccu-sun60iw2-r.c r_apbs1_clk): source in bits 26:24, divider M+1 in bits
+         * 4:0. Source 0 is the raw DCXO, source 4 SYS_CLK24M, the normalized PLL_REF output. APBS1 is shared (the PMIC's
+         * S_TWI0, the S_UARTs, S_TWI2) and this adapter holds only a shared lease, so it never writes APBS1: it takes
+         * the rate APBS1 runs at and derives the bus divider from it. The boot firmware hands off 0x04000000; another
+         * documented source or M is used as found. Sources 1 to 3 (32 kHz, the internal oscillator, a PLL this adapter
+         * holds no lease on) are refused. */
+        n->fault_point=5;uint32_t apbs1=a733_mmio_read32_dsb_sy_both(APBS1),oscillator=a733_mmio_read32_dsb_sy_both(UINT32_C(0x07090160));
+        n->apbs1_found=apbs1;n->oscillator_found=oscillator;
+        if(!before(n)||(apbs1&~UINT32_C(0x0700001f)))goto fault;
+        {const uint32_t source=apbs1>>24&7u,m=(apbs1&31u)+1u;
+         if(source==0){if((oscillator&UINT32_C(0x10000002))!=UINT32_C(0x10000002))goto fault;n->input_hz=a733_clock_dcxo_hz(oscillator)/m;}
+         else if(source==4){
+             if(!a733_clock_ref24_valid(oscillator,a733_mmio_read32_dsb_sy_both(CCU))||!before(n))goto fault;n->input_hz=24000000u/m;}
+         else goto fault;}
+        n->fault_point=6;if(!a733_twi_divider(n->input_hz,&n->divider,&n->rate_hz))goto fault;
+        n->fault_point=7;if(!update(n,BGR,0x20000,0x20000)||!update(n,BGR,2,2))goto fault;
+        /* The FUSB302 is outside the SoC: a watchdog reset during a transfer can leave it holding SDA low, and the
+         * controller then starts from reset on a busy bus (entry 1797235791868363354-1f2958aa: TWI_STAT 0xf9 after the
+         * reset). As the boot loader does (u-boot sunxi_i2c.c i2c_set_clock, twi_send_clk_9pulse) and the I2C bus-clear
+         * procedure describes (UM10204 3.1.16), a bus whose lines are not both high gets up to nine SCL pulses through
+         * the line control register until the device releases SDA, then a STOP. */
+        n->lcr_found=a733_mmio_read32_dsb_sy_both(BASE+0x20);n->stat_found=a733_mmio_read32_dsb_sy_both(BASE+0x10);
+        if((n->lcr_found&0x30)!=0x30&&!bus_clear(n))goto fault;
+        if(!observed(n,BASE+0xc,0xfc,0)||!observed(n,BASE+0x10,255,0xf8)||
            !observed(n,BASE+0x200,0x80000003,0)||!observed(n,BASE+0x210,3,0)||
            !observed(n,BASE+0x214,0xffff0000,0)||!observed(n,BASE+0x218,0x01000100,0)||
            !observed(n,BASE+0x21c,0x007f007f,0)||!observed(n,BASE+0x18,1,0)||
            !observed(n,BASE+0x20,0x35,0x30)||!update(n,BASE+0x14,255,n->divider)||
            !update(n,BASE+0x1c,3,0)||!update(n,BASE+0xc,0xfd,0x40))goto fault;
-        a733_platform_lock_leave(n->config.locks,A733_PLATFORM_REGISTER_LOCK);n->held=0;
+        a733_platform_lock_leave(n->config.locks,A733_PLATFORM_REGISTER_LOCK);n->held=0;n->fault_point=8;
         if(!before(n)||!a733_twi_init_controller(&n->bus,&n->bus_ops,n,n->divider,
            (enum a733_twi_controller)n->wiring->typec_i2c_controller,1))goto fault;
         ++n->stage;break;
@@ -225,6 +282,8 @@ static int prepare(void *p,uint64_t d)
     }
     if(!before(n))goto fault;return 0;
 fault:
+    /* An APBS1 or oscillator word this adapter cannot use: the report gives APBS1 as the failed check. */
+    if(n->fault_point==5&&!n->check_address){n->check_address=(uint32_t)APBS1;n->check_value=n->apbs1_found;}
     contain(n,n->held);n->setup_fault=1;a733_typec_revoke(&n->provider);return -1;
 }
 static int vbus(void *p,unsigned on,uint64_t d)
@@ -316,6 +375,7 @@ int a733_typec_native_init(struct a733_typec_native *n,const struct a733_typec_n
         .live=SS_STACK_BIND(a733_typec_ops.live, live),
         .vbus=SS_STACK_BIND(a733_typec_ops.vbus, vbus),
         .irq=SS_STACK_BIND(a733_typec_ops.irq, irq),
+        .revoked=SS_STACK_BIND(a733_typec_ops.revoked, revoked),
     };cfg.context=n;cfg.bus=&n->bus;
     instance=n;return a733_typec_init(&n->provider,&cfg);
 }

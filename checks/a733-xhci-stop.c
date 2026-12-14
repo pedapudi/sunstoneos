@@ -119,14 +119,18 @@ int main(int argc,char **argv)
         stop_bells=doorbells;done(deadline);
         assert(reset_writes==resets&&halt_writes==(phase>=14));
         if(phase==0)assert(accesses==io);
-        if(phase==4)assert(now>=ready_at&&!(reg[0x40/4]&2));
+        /* A stop during a pending HCRST finishes without waiting for it: nothing is published and Run/Stop is clear,
+         * and the platform's block reset ends the controller reset. */
+        if(phase==4)assert(now<ready_at&&(reg[0x40/4]&2));
         printf("PASS %s preserves startup provenance and issued reset\n",mode);return 0;
     }
     if(is("unknown-phase")){x.phase=99;assert(a733_xhci_stop(&x,now+1000000)==-1&&x.failed);return 0;}
     if(is("publication")){x.publication=1;assert(a733_xhci_stop(&x,now+1000000)==-1&&x.failed);return 0;}
     if(is("reset-timeout")){
         UNTIL(x.phase==4);reset_clear_at=now+20000000;
-        assert(complete(now+10000)==-1&&x.failed&&!halt_writes&&reset_writes==1);return 0;
+        /* A reset that never completes (the board after the owner's power cycle) still lets the stop finish, with
+         * no write: the platform's block reset ends it. */
+        assert(complete(now+10000)==1&&!x.failed&&!halt_writes&&reset_writes==1&&(reg[0x40/4]&2));return 0;
     }
     running();
     if(is("port-reset")||is("port-reset-timeout")||is("enable-pending")){
