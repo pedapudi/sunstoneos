@@ -9,7 +9,7 @@ import subprocess
 import harness  # noqa: E402
 
 CHECK_INPUTS = ['runtime/gpu_call.S', 'include/pvr_gpu_call.h',
-                'patches/freertos-gpu-call.patch', 'patches/freertos-smp-asm.patch',
+                'patches/freertos-gpu-call.patch', 'patches/freertos-smp-asm.patch', 'patches/freertos-smp-privileged.patch',
                 'patches/freertos-smp-c.patch', 'patches/freertos-smp-macro.patch',
                 'platform/qemu-smp', 'checks/gpu-call.c', 'checks/gpu-call-abi.S']
 GATE_RUNS = [
@@ -24,7 +24,7 @@ def main():
     p.add_argument('--linker', type=Path, required=True)
     p.add_argument('--qemu', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True)
-    p.add_argument('--case', choices=['normal', 'no-dispatch', 'no-gateway'], action='append')
+    p.add_argument('--case', choices=['normal', 'no-dispatch', 'no-gateway', 'el1'], action='append')
     a = p.parse_args()
     root = Path(__file__).resolve().parents[1]
     a.output.mkdir(parents=True, exist_ok=False)
@@ -52,6 +52,10 @@ def main():
         run(['patch', '--batch', str(target)], data=(root / 'patches' / patch).read_text())
     run(['patch', '--batch', str(a.output / 'portASM.S')],
         data=(root / 'patches/freertos-gpu-call.patch').read_text())
+    # The task's starting level comes from npu_service_task_privileged (checks/gpu-call.c), as in an OS image, whose
+    # every task starts at EL1t; the el1 case's client is such a task.
+    run(['patch', '--batch', str(a.output / 'port.c')],
+        data=(root / 'patches/freertos-smp-privileged.patch').read_text())
     kernel, kernel_includes, image_flags, kernel_flags = harness.scheduler_kernel(
         a.freertos, a.output / 'kernel', a.output / 'portASM.S')
     # The fixture-only SVC returns the actual exception-origin mode. It never
@@ -87,7 +91,7 @@ def main():
         run([a.clang, *flags, *extra, '-c', source, '-o', obj])
         objects.append(obj)
     results = []
-    for case in a.case or ['normal', 'no-dispatch', 'no-gateway']:
+    for case in a.case or ['normal', 'no-dispatch', 'no-gateway', 'el1']:
         case_dir = a.output / case
         case_dir.mkdir()
         own = [root / 'checks/gpu-call.c']

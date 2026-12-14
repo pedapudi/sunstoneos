@@ -1,4 +1,4 @@
-/* Real EL0 tasks exercise the fixed gateway and the production SMP port. */
+/* Real EL0 tasks exercise the fixed gateway and the production SMP port; in the el1 case an EL1t task calls past it. */
 #include "FreeRTOS.h"
 #include "task.h"
 #include "platform.h"
@@ -84,6 +84,17 @@ void vApplicationIRQHandler(uint64_t interrupt)
 static void worker(void *unused)
 {
     (void)unused;
+#if defined(GPU_CALL_EL1)
+    /* A task at EL1t, as every task of an OS image: the gateway refuses its supervisor calls, and pvr_gpu_call reaches
+     * the dispatcher directly, on the same stack, at EL1t, with the callee-saved registers preserved. */
+    configASSERT(caller_mode() == 4 && privilege() == 1);
+    configASSERT(raw_enter() == -1 && raw_exit() == -1 && caller_mode() == 4);
+    configASSERT(pvr_gpu_call(2, (void *)&entered) == 0x1234);
+    configASSERT(gpu_call_abi(2, (void *)&entered) == 0x1234);
+    configASSERT(caller_mode() == 4 && privilege() == 1);
+    platform_puts("PASS GPU call: an EL1t task calls the dispatcher directly\n");
+    platform_exit(0);
+#endif
     configASSERT(caller_mode() == 0 && privilege() == 0);
     configASSERT(raw_enter() == -1 && raw_exit() == -1 && caller_mode() == 0);
 #if defined(GPU_CALL_NO_GATEWAY)
@@ -116,6 +127,17 @@ static __attribute__((unused)) void controller(void *unused)
     }
     __atomic_store_n(&release_call, 1, __ATOMIC_RELEASE);
     vTaskSuspend(NULL);
+}
+/* The port's starting level (patches/freertos-smp-privileged.patch): the client starts at EL1t in the el1 case only. */
+BaseType_t npu_service_task_privileged(TaskFunction_t code, void *parameters)
+{
+    (void)parameters;
+#if defined(GPU_CALL_EL1)
+    return code == worker;
+#else
+    (void)code;
+    return pdFALSE;
+#endif
 }
 void vApplicationStackOverflowHook(TaskHandle_t task, char *name)
 { (void)task; platform_panic(name, 0); }

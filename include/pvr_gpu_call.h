@@ -4,10 +4,11 @@
 extern "C" {
 #endif
 
-/* Bounded GPU work in the calling EL0 task's context. The fixed privileged
+/* Bounded GPU work in the calling task's context. The fixed privileged
  * dispatcher validates the operation, admitted task and argument extents.
- * Its return value reaches the caller after restoring EL0. Refused gateway
- * entry, or an absent dispatcher, returns -1.
+ * An EL0 task enters it through the fixed gateway, and its return value
+ * reaches the caller after restoring EL0; a task at EL1t calls it directly.
+ * Refused gateway entry, or an absent dispatcher, returns -1.
  *
  * This uses the existing trusted shared-address-space task stacks. It does
  * not isolate a hostile task or protect a task's stack from its peers.
