@@ -151,7 +151,7 @@ elseif(SUNSTONE_APPLICATION STREQUAL "usb0-hold")
   # Holds the OS running while the host runs OS commands over USB0 (apps/usb0-hold/main.c).
   include("${SUNSTONE_SOURCE_ROOT}/apps/usb0-hold/cmake/application.cmake")
 elseif(SUNSTONE_APPLICATION STREQUAL "thermal-perf")
-  # Real heat against the session's trips (the vendor's 90 C passive and 110 C critical). The 2026-12-11 step
+  # Real heat against the OS's trips (the vendor's 90 C passive and 110 C critical). The 2026-12-11 step
   # qualification lowered the CPU passive trip to 44 C, because the heat could not reach 90 C in its 8 s window; give
   # -DSUNSTONE_THERMAL_PERF_PASSIVE_MC=44000 to repeat it.
   set(SUNSTONE_THERMAL_PERF_PASSIVE_MC "" CACHE STRING "thermal-perf only: a lowered CPU passive trip in millicelsius")
@@ -276,7 +276,7 @@ elseif(SUNSTONE_APPLICATION STREQUAL "compose-measure")
   include("${SUNSTONE_SOURCE_ROOT}/apps/compose-measure/cmake/application.cmake")
   add_sunstone_image(sunstone-a733-os-compose-measure APPLICATION compose-measure)
 elseif(SUNSTONE_APPLICATION STREQUAL "all-services")
-  # Every service at once in one session (apps/all-services/README.md). The Wi-Fi worker runs its exchange on the radio's
+  # Every service at once in one boot (apps/all-services/README.md). The Wi-Fi worker runs its exchange on the radio's
   # client task, as wifi-udp-check does.
   include("${SUNSTONE_SOURCE_ROOT}/apps/all-services/cmake/application.cmake")
   add_sunstone_image(sunstone-a733-os-all-services APPLICATION all-services)
