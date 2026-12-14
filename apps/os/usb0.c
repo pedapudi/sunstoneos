@@ -8,7 +8,6 @@
  * for the end of the session. */
 #include "os.h"
 #include "cpu-return.h"
-#include "quiesce.h"
 #include "sunstone_stack_callbacks.h"
 #include "application.h"
 #include "../board/application.h"
@@ -20,44 +19,7 @@
 #include <string.h>
 #include "sunstone_crumb.h"
 #include "sunstone_usb0_stop.h"
-enum { USB0_UNSTARTED, USB0_STARTED, USB0_SEALED };
-static atomic_uint usb0_startup;
-static enum os_quiesce_result usb0_quiesce_step(struct os_quiesce *);
-static struct os_quiesce usb0_quiesce={
-    .owner=OS_QUIESCE_USB0,.order=OS_QUIESCE_DEVICES,.step=usb0_quiesce_step
-};
-/* Only inspect these owner fields after sealing startup. The constructor
- * copies configuration without calling providers or touching the controller. */
-static int usb0_untouched(void)
-{
-    const struct a733_native_usb *p=&providers.shared;
-    if(p->usb_step||p->usb_rail_index||p->usb_step_result||p->usb_io_denial||p->usb_provider_denial||
-       atomic_load_explicit(&p->usb_prepared,memory_order_acquire)||
-       p->usb.stage||p->usb.step||p->usb.fault||p->usb.held||
-       atomic_load_explicit(&p->usb.busy,memory_order_acquire)||
-       p->usb.wrote||p->usb.writes_attempted||p->usb.writes_completed||p->usb.poll_writes||
-       p->usb.last_now||p->usb.wait_until||p->usb.last_address||p->usb.last_sample_us||
-       p->usb.failure.kind||p->usb.token.id||p->usb_rail.id||p->usb_power.provider)return 0;
-    for(unsigned i=0;i<4;++i)if(p->usb_request[i].id)return 0;
-    return 1;
-}
-static enum os_quiesce_result usb0_quiesce_step(struct os_quiesce *q)
-{
-    unsigned state=USB0_UNSTARTED;
-    if(atomic_compare_exchange_strong_explicit(&usb0_startup,&state,USB0_SEALED,
-        memory_order_acq_rel,memory_order_acquire))state=USB0_SEALED;
-    if(state==USB0_SEALED&&usb0_untouched())return OS_QUIESCE_DONE;
-    const unsigned reason=state==USB0_SEALED?USB0_STOP_RETURN_PROOF:USB0_STOP_RETURN_ACTIVE;
-    (void)os_quiesce_fault(q,SUNSTONE_CRUMB_FAIL_RETURN|(SUNSTONE_CRUMB_FAIL_USB0<<12)|reason,
-        state,__builtin_return_address(0));
-    return OS_QUIESCE_FAULT;
-}
-static int usb0_claim_start(void)
-{
-    unsigned state=USB0_UNSTARTED;
-    return atomic_compare_exchange_strong_explicit(&usb0_startup,&state,USB0_STARTED,
-        memory_order_acq_rel,memory_order_acquire);
-}
+#include "a733_mapping_check.h"
 static void usb0_wait_retire(void);
 static _Noreturn void stop(unsigned reason,int result)
 {
@@ -65,17 +27,12 @@ static _Noreturn void stop(unsigned reason,int result)
     const unsigned step=provider?(providers.shared.usb_step|(providers.shared.usb_rail_index<<8)):0;
     const uint32_t site=SUNSTONE_CRUMB_FAIL_RETURN|(SUNSTONE_CRUMB_FAIL_USB0<<12)|reason|((step&0x7fff)<<16);
     usb0_wait_retire();
-    if(!os_quiesce_fault(&usb0_quiesce,site,(uint32_t)result,__builtin_return_address(0)))
-        board_fail_at(site,(uint32_t)result,__builtin_return_address(0));
+    board_fail_at(site,(uint32_t)result,__builtin_return_address(0));
     for(;;)vTaskSuspend(NULL);
 }
 void board_usb0_provider_fail(void *unused)
 {(void)unused;stop(USB0_STOP_PROVIDER_RETAIN,providers.shared.usb.failure.callback_result);}
-static int usb0_live(void)
-{
-    if(os_cpu_return_failing()||os_quiesce_requested(&usb0_quiesce))stop(USB0_STOP_RETURN_ACTIVE,USB0_STARTED);
-    return board_live(NULL);
-}
+static int usb0_live(void){return board_live(NULL);}
 /* The ROM's IDs in every lifetime, because the host's access rule grants only those on a board's port; bcdDevice
  * (USB0_BCD, 0x0100) tells this device from the ROM's FEL device (tools/usb-access.py discover()). */
 #define USB0_PID 0xefe8
@@ -216,6 +173,22 @@ static void console_request(void)
     console_count=request.count;console_wait=1;
     os_console_asked();
 }
+/* SS_HOST_MEMORY_OP (include/sunstone_session.h). The translation check runs on this task, the only reader. */
+static void memory_request(void)
+{
+    static const struct a733_mapping_rule normal={A733_MAPPING_READ,2,
+        {{A733_MAIR_NORMAL_WB,A733_SH_ANY},{A733_MAIR_NORMAL_NC,A733_SH_ANY}},0,1};
+    if(request.flags||request.offset||!request.count){refuse(request.op,"malformed memory request");return;}
+    if(!os_stop_halted()){refuse(request.op,"memory is read only once the board has halted");return;}
+    size_t n=request.count<os_host_frame_bytes()?request.count:os_host_frame_bytes();
+    const uintptr_t address=(uintptr_t)request.argument;
+    if(address!=request.argument||!a733_mapping_check_pages(aarch64_device_translate,address,address,n,&normal)){
+        refuse(request.op,"the OS does not map that memory as Normal");return;}
+    struct ss_host_frame *h=os_host_frame();
+    memcpy(h+1,(const void *)address,n);
+    os_reply(1,n,(uint32_t)n,0,request.op);
+    queue(h,sizeof(*h)+n);
+}
 static void os_request(void)
 {
     if(request.op==SS_HOST_RESULT_OP){
@@ -234,6 +207,7 @@ static void os_request(void)
         queue(h,sizeof(*h)+n);return;
     }
     if(request.op==SS_HOST_CONSOLE_OP){console_request();return;}
+    if(request.op==SS_HOST_MEMORY_OP){memory_request();return;}
 #ifdef SUNSTONE_A733_FAULT_PAGE
     if(request.op==5){if(request.flags||request.offset||request.count||request.argument){refuse(request.op,"malformed fault request");return;}
         report.fault=a733_fault_previous;queue(&report.fault,sizeof(report.fault));return;}
@@ -259,6 +233,7 @@ static void os_request(void)
 }
 static void application_request(void)
 {
+    if(!(os_session_devices()&SS_DEVICE_USB_DEVICE)){refuse(request.op,"the application takes no requests");return;}
     if(app_waiting||app_abandoned){refuse(request.op,"an application request is pending");return;}
     if(!os_host_offer(&request)){refuse(request.op,"the application takes no requests");return;}
     app_waiting=1;
@@ -330,11 +305,6 @@ static void exchange(void)
 void board_usb0_task(void *unused)
 {
     (void)unused;
-    if(!os_granted(OS_GRANT_USB0))for(;;)vTaskSuspend(NULL);
-    SS_STACK_TARGET(os_quiesce.step, usb0_quiesce_step);
-    SS_STACK_TARGET(os_quiesce.expired, 0);
-    if(!os_quiesce_register(&usb0_quiesce))stop(USB0_STOP_REGISTRATION,0);
-    if(!usb0_claim_start())for(;;)vTaskSuspend(NULL);
     if(!usb0_wait_bind())stop(USB0_STOP_REGISTRATION,1);
     usb0_service_start();os_application_usb_ready();usb0_service_run(exchange);
 }
