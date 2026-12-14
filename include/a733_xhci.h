@@ -182,6 +182,7 @@ struct a733_xhci {
     unsigned root_u1,root_u2,usb2_companion_port,companion_root;
     unsigned slot_type,publication,notifying,port_power_control;
     unsigned irq_mode,irq_service,irq_events,irq_asserted;
+    unsigned irq_streaming; /* The moderation interval written is the isochronous stream's (IMOD_STREAM). */
     uint64_t reset_deadline,stop_deadline,halt_deadline;
     unsigned stop_phase; /* Private return state; the startup phase remains provenance. */
 #if SUNSTONE_USB_HOST_GENERIC

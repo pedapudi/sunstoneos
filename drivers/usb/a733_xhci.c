@@ -71,6 +71,13 @@ enum { P_CAP,P_EXT,P_HALTED,P_RESET,P_RESET_WAIT,P_MEMORY,P_DCBAA,P_COMMAND,
 enum { S_NONE,S_DRAIN,S_RESET_WAIT,S_CHECK_HALTED,S_DISABLE_IRQ,S_HALT,S_HALT_WAIT,S_DONE };
 /* 40 us at 250 ns per unit, the Linux xhci-plat interval. */
 #define IMOD_INTERVAL 160u
+/* 1 ms while an isochronous ring is open. Its completions come one per service interval (125 us at bInterval 1), so at
+ * 40 us every completion is its own interrupt and owner pass, and a pass costs about 80 us of core 0 on this board
+ * whatever it consumes: a 1920x1080 MJPEG stream held the service core for most of each second and starved the PMIC
+ * owner past its 1 s supervision window (entries 1797271342483293493-2be26cc0, 1797271401636214428-f4ceccce). At 1 ms
+ * a pass takes about 8 completions. The ring covers depth x interval (31.75 ms at 254 x 125 us), far longer; other
+ * transfers during a stream wait at most 1 ms for their interrupt. */
+#define IMOD_STREAM 4000u
 #define HALT_US 16000u /* xHCI 1.2 section 5.4.1 Run/Stop maximum halt latency. */
 #define STATUS_FAULT (BIT(2)|BIT(11)|BIT(12)) /* HSE, CNR, HCE. */
 enum { C_ENABLE=9,C_DISABLE=10,C_ADDRESS=11,C_CONFIGURE=12,C_EVALUATE=13,C_RESET_ENDPOINT=14,C_STOP=15,C_SET_DEQUEUE=16 };
@@ -1259,6 +1266,10 @@ enum a733_xhci_result a733_xhci_poll(struct a733_xhci *x)
     case P_ACTIVE:
         if(!rd(x,x->operational+4,&v)||(v&(1|BIT(2)|BIT(11)|BIT(12)))||!port(x,0)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         if(x->failed){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
+        if(x->irq_mode&&x->irq_streaming!=!!x->isoch.requested){
+            if(!wr(x,x->runtime+0x24,x->isoch.requested?IMOD_STREAM:IMOD_INTERVAL)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
+            x->irq_streaming=!!x->isoch.requested;
+        }
         if(!x->irq_mode||x->irq_service){
             int e=event_step(x);if(e<0){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
             if(e>0){
@@ -1926,7 +1937,7 @@ int a733_xhci_interrupt_start(struct a733_xhci *x)
        !wr(x,x->operational,command|BIT(2))||
        !rd(x,x->operational,&command)||command!=5){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
     /* Own the startup backlog even when no CPU interrupt was delivered. */
-    x->irq_mode=1;x->irq_service=1;x->irq_events=0;x->irq_asserted=!!(iman&1);return 1;
+    x->irq_mode=1;x->irq_service=1;x->irq_streaming=0;x->irq_events=0;x->irq_asserted=!!(iman&1);return 1;
 failed:fault(x);return -1;
 }
 int a733_xhci_interrupt_finish(struct a733_xhci *x)
