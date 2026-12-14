@@ -88,9 +88,9 @@ timed from the command reaching the PPU. The service reads status for up to
 50 µs after the command, then once per step with a one-tick block between
 steps, until status reads 8 or the transition deadline expires. That
 deadline is the earlier of 10 ms after the command and the service's
-configured deadline (`deadline` in `struct a733_power_service_config`): the
-session deadline in a standalone image, and `OS_NO_DEADLINE_US`, beyond every
-counter value, in the OS image (`apps/os/main.c`). Time is checked before the
+configured deadline (`deadline` in `struct a733_power_service_config`), which
+the OS sets to `OS_NO_DEADLINE_US`, beyond every counter value
+(`apps/os/main.c`). Time is checked before the
 status read and again after a target status, so a read that crosses the
 deadline cannot complete the transition. A command issued at or after the
 configured deadline writes no delay or policy register and retains the already counted row and pin. A domain-5
@@ -295,8 +295,7 @@ priority. The board evidence below includes the measured step duration.
 
 The integrated OS image's supervisor requires every started service to
 report progress within 1 s, so the OS configures the service with a 500 ms
-idle cap and no deadline (`apps/os/main.c`). The other images have no idle cap
-and block until their session deadline when idle.
+idle cap and no deadline (`apps/os/main.c`).
 
 Park and stop requests notify the service: the GPU
 finite-return stop and the accelerator's finite quiescence. They complete only

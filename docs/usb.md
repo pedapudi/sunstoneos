@@ -179,8 +179,8 @@ recovery. Those checks remain part of the USB qualification issue.
 
 ## Native application USB0 service
 
-Supervised native applications own USB0 through the board providers and
-expose a vendor result channel on the same endpoints. Most applications
+The OS owns USB0 through the board providers and
+exposes a vendor result channel on the same endpoints. Most applications
 derived from the board image include the shared header
 `apps/os/usb0_service.h`.
 It supplies their device, configuration, qualifier and string descriptors

@@ -235,10 +235,8 @@ review pass under `npu-usb-terminal-20261018/`. The corrected image has not
 established physical USB reporting or NPU execution; the reporting defect does
 not identify the earlier physical failure's cause.
 
-Recovery depends on the selected profile. The watchdog profile requires qualified
-watchdog recovery and ROM return. The supervised RAM-only profile instead uses
-reviewed manual whole-board power removal, storage preservation and one bounded
-attempt. Independent watchdog qualification is not a blanket prerequisite.
+Recovery from a hang is the armed WDT0's board reset, which the OS keeps armed
+while it runs (`apps/os/watchdog.c`).
 Every resource remains reserved until the selected recovery condition is met.
 
 This document assumes familiarity with drivers, virtual memory, and neural
@@ -503,7 +501,7 @@ owned internal SRAM; its physical confinement remains unqualified.
    Reuse published source and representative compiler output; inspect binary
    loader references where source is insufficient.
 5. **Broaden application inference after the fixed path works.** The current
-   service already provides model/session lifetime, copied tensor input and
+   service already provides open-to-close model ownership, copied tensor input and
    output, asynchronous jobs, deadlines and explicit result reaping. Wider
    capability queries, limits and concurrent-client behavior need an explicit
    supported contract and hardware evidence. Required NPU behavior must work

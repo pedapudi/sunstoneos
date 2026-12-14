@@ -106,7 +106,7 @@ existing identity and layout.
 
 A request follows BEGIN, strictly ascending UPLOAD chunks, COMMIT, READ chunks,
 and FINISH. BEGIN fixes the monotonically increasing request ID and a deadline
-of at most five seconds, capped by the session deadline. COMMIT requires every
+of at most five seconds. COMMIT requires every
 input byte and hashes the owned staging copy before release-publication to the
 unchanged native client. READ copies at most 512 output bytes into a response.
 Only the full response's USB transmit callback advances the delivered offset.

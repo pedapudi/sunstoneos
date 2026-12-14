@@ -89,9 +89,8 @@ Both use the same documented period field.
 
 The platform must authenticate readable SID shadows, AVCC/ADC and digital supply
 stability, Device mappings, register security permissions, remote-writer exclusion
-and reviewed operation-specific recovery. A supervised RAM-only session keeps
-every resource until confirmed whole-board power removal; its software deadline
-cannot recover a stalled MMIO access.
+and reviewed operation-specific recovery; in the OS that is the armed WDT0's
+board reset. A software deadline cannot recover a stalled MMIO access.
 No thermal PCK domain is described by the source. The board schematic labels for
 analog supplies require physical revision/rail confirmation; this driver changes
 no voltage, PCK policy or eFuse contents.
@@ -139,7 +138,7 @@ publishes one of three levels:
   when the controller returns a result other than a sample, `AGAIN` or `BUSY`,
   when a sample repeats an earlier sequence number or carries an impossible
   time, or when the supplied time moves backward. The consumer stops admitting
-  work and requests a supervised stop or board power-off. The level is terminal
+  work and requests a stop of the OS or board power-off. The level is terminal
   until power removal.
 
 | Channel | Passive trip | Hysteresis | Critical trip |

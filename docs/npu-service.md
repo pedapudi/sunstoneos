@@ -5,8 +5,8 @@ Application tasks at EL0, the unprivileged execution level, send copied requests
 to one preemptible driver task at EL1. That task exclusively calls the
 [controller core](npu-controller.md) and its [native CPU adapter](npu-native.md).
 The finite interrupt image uses this service for physically qualified
-ShuffleNetV2 inference. The runtime also supplies the board and supervised OS
-profiles; those application profiles retain their separate qualification limits.
+ShuffleNetV2 inference. The runtime also supplies the OS image's NPU service,
+which keeps its own qualification limits.
 
 The [interface](../include/npu_service.h) uses static storage and FreeRTOS queues.
 The [implementation](../drivers/npu/npu_service.c) owns the controller state,
