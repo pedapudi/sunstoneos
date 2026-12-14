@@ -232,6 +232,8 @@ int main(void)
     setup(&m,0x81000000,0x30003,4);
     peer.m=&m;atomic_store_explicit(&peer.stop,0,memory_order_release);atomic_store_explicit(&peer.ops,0,memory_order_release);
     pthread_t th;assert(pthread_create(&th,NULL,clock_peer,NULL)==0);
+    /* The cycles overlap the peer only once it runs: on a loaded host the 200 cycles can end before it is scheduled. */
+    while(!atomic_load_explicit(&peer.ops,memory_order_acquire))sched_yield();
     for(unsigned i=0;i<200;++i){
         struct a733_ce_config c={.owner=5,.handoff=7,.deadline_us=UINT64_C(100000000),.profile=A733_CE_TRNG_ONLY,
             .fabric={0x03000001,0x83000000,0x84000000},.fabric_hz={300000000,600000000,400000000}};
