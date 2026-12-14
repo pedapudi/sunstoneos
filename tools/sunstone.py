@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """List SunstoneOS boards on the LAN, start an interactive bench login, or run a command over USB0."""
 import argparse
+import contextlib
 from contextlib import contextmanager
 import fcntl
 import hashlib
@@ -208,15 +209,26 @@ def usb_run(args):
     spec.loader.exec_module(access)
     sys.path.insert(0, str(ROOT / 'tools'))
     import usb0_console
+    import usb_guard
+    refusal = usb_guard.port_refusal(args.port)
+    if refusal:
+        raise ValueError(refusal)
     node = access.discover(args.port, revision=access.OS_REVISION)
     out = sys.stdout.buffer
+    # `reboot` and `reboot usb` re-enumerate the board once (the OS leaves; the card's OS or FEL comes): an event in the
+    # shared churn budget (tools/usb_guard.py), like the runner's.
+    words = args.command.split()
+    churn = usb_guard.a733_reenumeration(args.port, 'console ' + ' '.join(words), 1) if words[:1] == ['reboot'] \
+        else contextlib.nullcontext()
     try:
-        with access.board_lock(node) as node:
+        with access.board_lock(node) as node, churn:
             status, _ = usb0_console.run(node, args.command, args.timeout, output=lambda data: (out.write(data), out.flush()))
     except BlockingIOError as error:
         raise ValueError(f'{error.strerror}; a board run holds the port, so try again when it ends') from None
     except usb0_console.Refused as error:
         raise ValueError(f'the OS refused the command: {error}') from None
+    except (usb0_console.Unresponsive, usb0_console.Gone) as error:
+        raise ValueError(f'{error}; do not retry: pause the port (tools/board.py stop) and tell the owner') from None
     except TimeoutError as error:
         raise ValueError(str(error)) from None
     return status
