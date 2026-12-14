@@ -39,8 +39,6 @@
 #include "sunstone_npu_queue_service.h"
 #include "npu_runtime_queue.h"
 #include "../apps/board/application.h"
-/* The session's inputs (apps/os/session.c): this fixture grants no graph input region, so there are none. */
-const struct ss_input_fact *os_session_inputs(unsigned *count){if(count)*count=0;return NULL;}
 #include <assert.h>
 #include <sys/mman.h>
 #include <stdio.h>
@@ -82,17 +80,27 @@ TaskHandle_t os_task_create_static_affinity_set(const void *space, TaskFunction_
 #ifndef OS_NPU_SOURCE
 #define OS_NPU_SOURCE "../apps/os/npu.c"
 #endif
+/* The open's construction (apps/os/npu.c construct: the reservation from the memory service, the runtime's layout, the
+ * SDK, startup and interrupt bindings) is what each case below does itself, with the bounds it tests, before the
+ * scheduler starts. So the bootstrap's call of construct() is this check's answer that the runtime is constructed: the
+ * declaration and the definition become construct_unused(void), which nothing calls, and the call os_npu_check_constructed().
+ * The rest of the bootstrap, the client and the service are the production code. */
+static int os_npu_check_constructed(void);
+#define construct(...) CONSTRUCT_ ## __VA_ARGS__
+#define CONSTRUCT_ os_npu_check_constructed()
+#define CONSTRUCT_void construct_unused(void)
 #include OS_NPU_SOURCE
+#undef construct
 #include "../apps/os/npu-declaration.c"
 #include "../apps/os/quiesce.c"
 
 /* These runtime cases execute before the supervisor requests a return. The
  * registry remains real; no application client publishes retirement here. */
 int os_stop_requested(void){return 0;}
-/* No stop publishes a deadline here: the NPU's end is the session's (apps/os/npu.c end). */
+/* No stop publishes a deadline here: the NPU's end is the case's own (apps/os/npu.c end). */
 uint64_t os_stop_deadline_us(void){return 0;}
 int os_cpu_return_failing(void){return 0;}
-#ifndef UNGRANTED_CASE
+#ifndef UNOPENED_CASE
 int os_npu_complete(void){abort();}
 #endif
 
@@ -104,13 +112,9 @@ uint64_t npu_arch_stack_select(void) { return 0; }
 int npu_arch_zva_block_is_64(void) { return 1; }
 void npu_arch_zero_line(uintptr_t at) { memset((void *)at, 0, 64); }
 int board_live(void *context) { assert(!context); return (int)live_value; }
-/* A supervised session: the lifetime the NPU service reads (apps/os/lifetime.c, apps/os/sealed.c); it reports no
- * resident progress. */
-unsigned board_session_lifetime(void){return A733_LIFETIME_SUPERVISED;}
 uint64_t os_cpu_return_cutoff(void){abort();}
+/* The fault case's expected reply window: the NPU's end (npu.end), which the case sets. */
 static uint64_t application_finish_us;
-uint64_t os_application_finish_by_us(void){return application_finish_us;}
-unsigned os_lifetime(void){return A733_LIFETIME_SUPERVISED;}
 void board_service_progress(unsigned service){(void)service;}
 int board_service_deadline_register(unsigned service)
 {assert(service==OS_TASK_NPU);return sunstone_deadline_register();}
@@ -191,7 +195,7 @@ static size_t requirements_of(const struct npu_runtime_model *models, unsigned c
     size_t bytes = 0;
     return reserve_with(models, count, slots, SIZE_MAX / 4, &bytes, (struct npu_runtime_bounds){0}) == NPU_DECLARATION_OK ? bytes : 0;
 }
-static unsigned long_run; /* case 26: many jobs through one session, which sets no job count */
+static unsigned long_run; /* case 26: many jobs through one open, which sets no job count */
 /* Case 34: the cycles asked for and completed, the cold refusals seen, and the results of a failed reopen. */
 static unsigned restart_cycles, restart_done, restart_cold_refused, restart_failed;
 static int restart_reopen_result = 1;
@@ -397,22 +401,32 @@ void a733_npu_startup_retain(struct a733_npu_startup *s) { assert(s == &npu.devi
 int a733_npu_startup_bind_task(struct a733_npu_startup *s, TaskHandle_t task) { s->task = task; return 1; }
 
 uint32_t a733_npu_startup_wait_ticks(struct a733_npu_startup *s) { (void)s; abort(); }
-/* The performance-mode service is not granted here: the NPU starts at its default rate and is never retuned. */
+/* The performance-mode service is off here: the NPU starts at its default rate and is never retuned. */
 int os_perf_enabled(void) { return 0; }
 unsigned os_perf_boot_mode(void) { return 0; }
 int a733_npu_startup_retune_until(struct a733_npu_startup *s, unsigned mhz, uint64_t deadline_us)
 { (void)s; (void)mhz; (void)deadline_us; abort(); }
-/* The sealed session grants one job. */
-static struct os_session session_record;
-const struct os_session *os_session(void) { return &session_record; }
-int os_granted(unsigned mask) { return mask && (session_record.granted & mask) == mask; }
-#ifdef UNGRANTED_CASE
-/* Case 32 links the real os_npu_start. Everything it reaches before it touches the service is a trap: an ungranted
- * session must return before the SDK binding, the session read and the pool. */
+/* The application's declaration, as ss_npu_open keeps it (apps/os/npu.c declared). */
+static void declare(const struct ss_npu_config *c)
+{
+    declared = *c;
+    atomic_store_explicit(&declared_state, c->slots || c->in_flight || c->graphs ? 2u : 0u, memory_order_release);
+}
+/* The service table (apps/os/services.c). The cases that run the service have opened it before the scheduler starts, so
+ * the bootstrap's wait for the open returns at once; case 32 never opens it. */
+static TaskHandle_t npu_owner;
+static unsigned npu_opened, npu_ready, npu_absent;
+void os_service_owner(enum os_service s, TaskHandle_t t) { assert(s == OS_SERVICE_NPU); npu_owner = t; }
+int os_service_started(enum os_service s) { assert(s == OS_SERVICE_NPU); return (int)npu_opened; }
+void os_service_await(enum os_service s) { assert(s == OS_SERVICE_NPU && npu_opened); }
+void os_service_ready(enum os_service s) { assert(s == OS_SERVICE_NPU); ++npu_ready; }
+void os_service_absent(enum os_service s) { assert(s == OS_SERVICE_NPU); ++npu_absent; }
+static int os_npu_check_constructed(void) { return npu.started && npu.attempted; }
+#ifdef UNOPENED_CASE
+/* Case 32 links the real os_npu_start. Everything the NPU's open reaches is a trap: an NPU the application never opens
+ * must stop at creating its two tasks. */
 static unsigned start_reached;
-const struct os_session *os_session_admitted(void) { ++start_reached; return &session_record; }
 int ss_npu_service_bind_event(void (*f)(void *), void *c) { (void)f; (void)c; ++start_reached; return 1; }
-unsigned char __os_npu_pool_start[1], __os_npu_pool_end[1];
 #endif
 
 /* The client: the sequence of the OS application mailbox, through the wrapper. */
@@ -671,19 +685,19 @@ static void queue_client(void *unused)
         assert(os_npu_register(m->data, m->bytes, &entry) == 0 && npu.device->runtime.register_refusal == NPU_REGISTER_FULL);
     }
     if (getenv("MUTATE_SEQUENCES")) {
-        /* The open asks for one more joined sequence than the session states: it is refused, with its own failure detail
-         * (0x70f), since admission reserved command allocations for the session's sequences only. */
+        /* The queue's open asks for one more joined sequence than the NPU's open declared: it is refused, with its own
+         * failure detail (0x70f), since the open reserved command allocations for the declared sequences only. */
         struct ss_npu_queue *m = NULL;
         for (unsigned spin = 0;; ++spin) {
             const int r = ss_npu_queue_open(os_npu_in_flight(), os_npu_sequences() + 1u, &m);
-            if (r == 1) { fprintf(stderr, "the queue opened with more sequences than the session states\n"); abort(); }
+            if (r == 1) { fprintf(stderr, "the queue opened with more sequences than declared\n"); abort(); }
             if (r < 0) break;
             assert(spin < 100000);
             (void)os_npu_queue_sdk_step();
             (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2));
         }
         assert(first_site && (first_value & 0xffff) == 0x70f);
-        puts("PASS an open asking for more sequences than the session states is refused, failure detail 0x70f");
+        puts("PASS an open asking for more sequences than declared is refused, failure detail 0x70f");
         fflush(stdout);
         _exit(0);
     }
@@ -759,8 +773,8 @@ static void client(void *unused)
         vTaskSuspend(NULL);
     }
     if (long_run) {
-        /* A session never fails because it has run a number of jobs: the session record says 1, and the job count is
-         * far beyond the former limit of eight. */
+        /* An open never fails because it has run a number of jobs: the job count is far beyond the former limit of
+         * eight. */
         assert(os_npu_load(0) == 1);
         for (unsigned i = 0; i < os_npu_input_count; ++i) {
             struct npu_runtime_tensor t;
@@ -1069,25 +1083,21 @@ int main(int argc, char **argv)
     assert(argc == 2 || argc == 3);
     host_timer_handler(sunstone_deadline_irq);
     const unsigned mode = (unsigned)strtoul(argv[1], NULL, 10);
-#ifdef UNGRANTED_CASE
+#ifdef UNOPENED_CASE
     if (mode == 32) {
-        /* Case 32: a session that does not grant the NPU. The start entry succeeds without binding the SDK, creating a
-         * task, or reaching the platform: the service stays unstarted and the thermal and retirement hooks have nothing
-         * to act on. */
-        session_record.granted = 0;
-        /* The admission-time preparation returns before it reads the session or the ledger: no reservation, published
-         * range or guard extent. The ledger is never initialized, so any use of it would also show. */
-        static uint64_t unused_ledger[64];
-        assert(os_npu_pool_prepare((struct umem *)unused_ledger, 1) == 1 && !npu.prepared && !npu.device && !start_reached);
-        assert(os_npu_start() == 1 && !npu.started && !npu.attempted && !start_reached && !guarded_task_stacks);
+        /* Case 32: an NPU the application has not opened. The start entry creates the bootstrap and client tasks and
+         * names the bootstrap the service's owner, without binding the SDK, taking the device's memory or reaching the
+         * platform; the thermal and retirement hooks have nothing to act on. */
+        assert(os_npu_start() == 1 && npu.bootstrap && npu.client && npu_owner == npu.bootstrap && guarded_task_stacks == 2);
+        assert(!npu.started && !npu.attempted && !npu.device && !start_reached);
         os_npu_thermal(1, 0, 1000000, 1);
         assert(!npu.started && os_npu_retirement_check() == 1);
-        printf("PASS case 32: an ungranted NPU service touches nothing\n");
+        printf("PASS case 32: an unopened NPU service touches nothing\n");
         return 0;
     }
 #endif
-    /* The cases below prepare the runtime themselves, so they hold the device state that a granted admission takes from the
-     * ledger (device_take in apps/os/npu.c). */
+    /* The cases below prepare the runtime themselves, so they hold the device state that the open takes from the ledger
+     * (device_take in apps/os/npu.c). */
     static struct os_npu_device device;
     npu.device = &device;
     device.runtime.service.signals = &npu.signals;   /* as device_take does */
@@ -1115,23 +1125,19 @@ int main(int argc, char **argv)
         assert(npu_runtime_reservation(forty, 40, 1, 64u << 20, &with_forty) == NPU_DECLARATION_OK && with_forty >= one);
         assert(npu_runtime_tables_bytes(40, 1) >= 40 * 100);
         /* The declaration against the image and its tables. The image links one graph and no queue. */
-        struct os_npu_session n = {0};
+        struct ss_npu_config n = {0};
         assert(os_npu_declaration_admitted(&n) == NPU_DECLARATION_MISSING); /* no default: nothing declared is refused */
         n.slots = 1; n.in_flight = 1; n.graphs = 1;
         assert(os_npu_declaration_admitted(&n) == NPU_DECLARATION_OK);
         n.in_flight = 100000; /* full width: far beyond one byte, admitted when the tables hold it (the queue's does not) */
         assert(os_npu_declaration_admitted(&n) == NPU_DECLARATION_TABLES);
         n.in_flight = 1;
-        struct os_npu_session bad = n;
+        struct ss_npu_config bad = n;
         bad.slots = 2; assert(os_npu_declaration_admitted(&bad) == NPU_DECLARATION_SLOTS); /* one client task */
         bad = n; bad.in_flight = 0; assert(os_npu_declaration_admitted(&bad) == NPU_DECLARATION_DEPTH);
         bad = n; bad.graphs = 0; assert(os_npu_declaration_admitted(&bad) == NPU_DECLARATION_GRAPHS);
         bad = n; bad.graphs = 17; assert(os_npu_declaration_admitted(&bad) == NPU_DECLARATION_OK); /* graphs have no table limit */
         bad = n; bad.graphs = 100000; assert(os_npu_declaration_admitted(&bad) == NPU_DECLARATION_OK);
-        /* The flags: observation is admitted only in the returning lifetime, and no other bit at all. */
-        bad = n; assert(os_npu_session_flags_admitted(&bad, 0) && os_npu_session_flags_admitted(&bad, 1));
-        bad.flags = OS_NPU_OBSERVE; assert(!os_npu_session_flags_admitted(&bad, 0) && os_npu_session_flags_admitted(&bad, 1));
-        bad.flags = 2; assert(!os_npu_session_flags_admitted(&bad, 0) && !os_npu_session_flags_admitted(&bad, 1));
         const struct npu_declaration good = {1, 1, 1, 0};
         const struct npu_tables small = {8, 16, 64, 256}, large = {UINT32_MAX, 100000, 1000000, 100000};
         const struct npu_image_needs none = {1, 1, 0}, two_graphs = {1, 2, 0}, queued = {3, 1, 2};
@@ -1305,26 +1311,29 @@ int main(int argc, char **argv)
     }
     if (mode == 33) {
         model_space_build(pool, need, !getenv("MUTATE_POOL_UNMAPPED"));
-        /* A session that grants the NPU and declares more than one job in flight selects the ring (os_npu_queued): neither
-         * alone does. */
-        session_record.granted = 0; session_record.npu.in_flight = 64;
+        /* The open's declaration selects the ring (os_npu_queued) when it has more than one job in flight; none
+         * declared selects nothing. */
+        struct ss_npu_config config = {0};
+        declare(&config);
         assert(!os_npu_queued());
-        session_record.granted = OS_GRANT_NPU; session_record.npu.in_flight = 1;
+        config.slots = 1; config.graphs = 1; config.in_flight = 1;
+        declare(&config);
         assert(!os_npu_queued());
         /* The synchronous service admits exactly one slot; the ring admits the slots declared. */
-        struct os_npu_session declared = session_record.npu;
-        declared.slots = 3; declared.graphs = 3; declared.links = 0;
-        assert(os_npu_declaration_admitted(&declared) == NPU_DECLARATION_SLOTS);
-        declared.in_flight = 2;
-        assert(os_npu_declaration_admitted(&declared) == NPU_DECLARATION_OK);
+        struct ss_npu_config other = config;
+        other.slots = 3; other.graphs = 3; other.links = 0;
+        assert(os_npu_declaration_admitted(&other) == NPU_DECLARATION_SLOTS);
+        other.in_flight = 2;
+        assert(os_npu_declaration_admitted(&other) == NPU_DECLARATION_OK);
         /* Joined sequences run on the ring alone. */
-        declared.sequences = 1;
-        assert(os_npu_declaration_admitted(&declared) == NPU_DECLARATION_OK);
-        declared.in_flight = 1; declared.slots = 1; declared.graphs = 1;
-        assert(os_npu_declaration_admitted(&declared) == NPU_DECLARATION_SEQUENCES);
+        other.sequences = 1;
+        assert(os_npu_declaration_admitted(&other) == NPU_DECLARATION_OK);
+        other.in_flight = 1; other.slots = 1; other.graphs = 1;
+        assert(os_npu_declaration_admitted(&other) == NPU_DECLARATION_SEQUENCES);
         first_site = first_value = first_caller = 0;     /* the refusal above left its note */
-        session_record.npu.in_flight = 64;
-        session_record.npu.sequences = bounds.sequences;   /* the most sequences the open may ask for */
+        config.slots = slots; config.graphs = slots; config.in_flight = 64;
+        config.sequences = bounds.sequences;   /* the most sequences the open may ask for */
+        declare(&config);
         assert(os_npu_queued());
         assert(os_npu_queue_prepare(&npu.device->runtime));   /* the bind and the tables, as the admission-time preparation runs them */
     }
@@ -1370,10 +1379,10 @@ int main(int argc, char **argv)
     check_constant_region_read_only();
     npu.end = long_run ? UINT64_C(1000000000000) : UINT64_C(60000000);
     npu.bootstrap = os_guarded_task_create_affinity_words(bootstrap, "os-npu-boot", STACK, NULL, 4,
-                                                          &npu.device->tasks[0], OS_NPU_AFFINITY);
+                                                          &npu_tasks[0], OS_NPU_AFFINITY);
     TaskFunction_t worker = mode == 33 ? queue_client : client;
     npu.client = os_guarded_task_create_affinity_words(worker, "os-npu-app", STACK, NULL, 3,
-                                                      &npu.device->tasks[1], OS_NPU_AFFINITY);
+                                                      &npu_tasks[1], OS_NPU_AFFINITY);
     assert(npu.bootstrap && npu.client && guarded_task_stacks == 2);
     npu.device->startup.initialized = 1;
     npu.device->startup.providers.counter = &providers.shared.counter;
@@ -1391,7 +1400,7 @@ int main(int argc, char **argv)
     }
     npu.initial_deadline = 1000000;
     atomic_init(&npu.gate, npu.initial_deadline << 3);
-    npu.started = 1; npu.attempted = 1;
+    npu.started = 1; npu.attempted = 1; npu_opened = 1;
     /* The thermal owner allows work until its first deadline. */
     os_npu_thermal(1, 0, npu.end, 0);
     host_rtos_run(verify, NULL, 6, long_run ? UINT64_C(4000000000) : 30000000);
