@@ -3,7 +3,6 @@ include("${CMAKE_CURRENT_LIST_DIR}/latency-instrumentation.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/codegen-align.cmake")
 option(SUNSTONE_A733_OS "Build the integrated OS image" OFF)
 option(SUNSTONE_A733_OS_SD_SDR104_200 "Use 200 MHz SDR104 at 1.8 V on SMHC0" ON)
-option(SUNSTONE_A733_OS_USB_JPEG "OS camera MJPEG hardware decoder" OFF)
 option(SUNSTONE_SSH_PROFILE "The SSH service's time per stage and its stats command (apps/os/ssh.c struct conn_stats)" OFF)
 option(SUNSTONE_MICROPYTHON "Embed MicroPython in the SSH service" ON)
 option(SUNSTONE_SYSINFO_NO_RT_TASK_TIME "Omit per-task CPU time on cores 1-7 while retaining task inventory and IRQ accounting" ON)
@@ -88,13 +87,6 @@ endif()
 if(SUNSTONE_A733_OS_GPU_RECOVERY_TEST AND
    NOT SUNSTONE_APPLICATION STREQUAL "gpu-lifecycle")
   message(FATAL_ERROR "GPU recovery qualification requires the returning GPU lifecycle image")
-endif()
-# The OS image programs the IOMMU through its one owner (drivers/iommu/a733_iommu_owner.c, docs/iommu.md). USB JPEG
-# still programs it through drivers/iommu/a733_iommu.c, so the two would share the banks with no common state. The
-# two files also define one symbol, a733_iommu_programmer, so a link of both fails even without this refusal.
-if(SUNSTONE_A733_OS_USB_JPEG)
-  message(FATAL_ERROR "USB JPEG programs the IOMMU through drivers/iommu/a733_iommu.c; the OS image's IOMMU owner "
-    "must be its only programmer, so USB JPEG is refused until its decoder attaches through the owner")
 endif()
 if(NOT SUNSTONE_BOARD_SUPERVISED OR NOT TARGET sunstone-a733-board)
   message(FATAL_ERROR "The OS kit requires the supervised native board composition")
@@ -468,22 +460,14 @@ foreach(pair "return-runtime.c|return-runtime|${os_qualification}/runtime.c"
   list(APPEND os_patches "${patch_file}")
   list(APPEND os_external_inputs "${original}")
 endforeach()
-if(NOT SUNSTONE_A733_OS_USB_JPEG)
-  # The video unit core is shared by the decoder and encoder services: its own library, linked once whichever of them an
-  # image carries (cmake/sunstone-image.cmake). The USB JPEG option links it into the core instead.
-  list(APPEND os_added drivers/video/a733_video_unit.c)
-endif()
+# The video unit core is shared by the decoder and encoder services: its own library, linked once whichever of them an
+# image carries (cmake/sunstone-image.cmake).
+list(APPEND os_added drivers/video/a733_video_unit.c)
 list(APPEND os_added apps/os/quiesce.c apps/os/cpu-return.c apps/os/cpu-return-el0.S apps/os/cpu-return-spi.c apps/os/cpu-return-entry.c)
 list(APPEND os_include_dirs "${os_build}")
 list(APPEND os_external_inputs "${os_qualification}/runtime.h" "${os_build}/cpu-return-runtime.h")
 # The video decoder service (apps/os/video_decode.c) runs the decoder platform binding. Both are an object library
-# that an image links only when its application declares the video-decode device (cmake/sunstone-image.cmake); the
-# USB JPEG option links the binding into the core instead.
-if(SUNSTONE_A733_OS_USB_JPEG)
-  list(APPEND os_added apps/os/usb-jpeg-native.c apps/jpeg/input.c
-    drivers/video/a733_video_jpeg.c drivers/video/a733_video_jpeg_run.c
-    drivers/video/a733_video_platform.c drivers/video/a733_video_unit.c drivers/iommu/a733_iommu.c)
-endif()
+# that an image links only when its application declares the video-decode device (cmake/sunstone-image.cmake).
 if(SUNSTONE_A733_CPU_TOPOLOGY)
   list(APPEND os_added kernel/scheduler/topology.c platform/a733/cpu_topology.c
     platform/a733/cpu_observation.c drivers/board/orangepi_zero3w.c
@@ -586,13 +570,11 @@ foreach(service audio gpu npu radio video-core video-decode video-encode)
     elseif(service STREQUAL "video-decode")
       # Linked into an image whose application lists it in LIBRARIES, with the decoder binding unless the core already has
       # it. The image's tables take its start entry from the definition.
-      if(NOT SUNSTONE_A733_OS_USB_JPEG)
-        set(video_decode_binding drivers/video/a733_video_platform.c
-          drivers/video/a733_video_jpeg.c drivers/video/a733_video_jpeg_run.c)
-        list(TRANSFORM video_decode_binding PREPEND "${os_root}/")
-        target_sources(sunstone-a733-os-video-decode PRIVATE ${video_decode_binding})
-        list(APPEND os_external_inputs ${video_decode_binding})
-      endif()
+      set(video_decode_binding drivers/video/a733_video_platform.c
+        drivers/video/a733_video_jpeg.c drivers/video/a733_video_jpeg_run.c)
+      list(TRANSFORM video_decode_binding PREPEND "${os_root}/")
+      target_sources(sunstone-a733-os-video-decode PRIVATE ${video_decode_binding})
+      list(APPEND os_external_inputs ${video_decode_binding})
       target_compile_definitions(sunstone-a733-os-video-decode PRIVATE SUNSTONE_A733_OS_VIDEO_DECODE=1
         INTERFACE SUNSTONE_A733_OS_VIDEO_DECODE=1)
     elseif(service STREQUAL "video-encode")
@@ -692,21 +674,14 @@ if(NOT (SUNSTONE_CPU0_PERIODIC_TICK OR SUNSTONE_CONTROL_IRQ OR SUNSTONE_LATENCY_
          (SUNSTONE_LATENCY_TLBI OR NOT SUNSTONE_LATENCY_RELEASE_MASK MATCHES "^0x0+$"))))
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_CPU0_ONESHOT=1)
 endif()
-if(SUNSTONE_A733_OS_USB_JPEG)
-  target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_OS_USB_JPEG=1)
-endif()
 if(SUNSTONE_G2D_CONVERT_VARIANTS)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_G2D_CONVERT_VARIANTS=1)
 endif()
 # Every OS image links the USB host's input, serial and camera class services (drivers/usb/host, cmake/a733-board.cmake)
-# with the interrupt-completed host, and grants them by the session's device bits. Their memory is the ledger's.
+# with the interrupt-completed host; an application opens them. Their memory is the ledger's.
 target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_USB_HOST_GENERIC=1 SUNSTONE_USB_APP_ALIAS=1 SUNSTONE_USB_LEDGER_MEMORY=1)
 target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_USB_LEDGER_MEMORY=1)
-if(NOT SUNSTONE_A733_OS_USB_JPEG)
-  # The retained JPEG adapter still needs owner passes for setup and copied
-  # readout. Enable its precise wait only after IRQ81 and readiness are wired.
-  target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_HOST_DEADLINE=1)
-endif()
+target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_HOST_DEADLINE=1)
 target_compile_options(sunstone-a733-os-core PRIVATE "$<$<COMPILE_LANGUAGE:C>:-fstack-size-section>")
 target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_APPLICATION=1 SUNSTONE_BOARD_USB2_DUAL=1 SUNSTONE_A733_OS=1 SUNSTONE_NATIVE_PASSIVE_IDLE_STACK=1 SUNSTONE_A733_RADIO_IRQ=1 SUNSTONE_TASK_DEADLINES=1 SUNSTONE_A733_IRQ_TABLE=1 SUNSTONE_A733_FAULT_PAGE=1
   SUNSTONE_STACK_CALLBACK_METADATA=1
@@ -932,9 +907,6 @@ file(GLOB os_headers "${os_root}/apps/os/*.h")
 list(APPEND os_headers "${os_root}/include/a733_usb_memory.h" "${os_root}/include/sunstone_usb_service.h"
   "${os_root}/include/sunstone_usb_hid.h" "${os_root}/include/sunstone_usb_serial.h"
   "${os_root}/include/sunstone_usb_uvc.h" "${os_root}/include/sunstone_usb_transport.h")
-if(SUNSTONE_A733_OS_USB_JPEG)
-  list(APPEND os_headers "${os_root}/apps/jpeg/native-shared.h" "${os_root}/include/sunstone_usb_jpeg.h")
-endif()
 set(os_inputs ${board_inputs} ${board_os_host_inputs} ${os_sources} ${os_headers} ${os_generated} ${os_patches} ${os_external_inputs}
   "${os_root}/include/os_memory_tables.h" "${os_root}/include/umem.h"
   "${os_root}/include/umem_policy.h" "${os_root}/include/umem_cpu.h"

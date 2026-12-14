@@ -206,7 +206,7 @@ int os_capture(unsigned g,const uint8_t **wav,size_t *bytes);
 
 /* Resident services after the board's own (apps/board/application.h): the linked application reports as the first of them,
  * then the services of OS_SUPERVISED_ROWS (apps/os/os-services.h), whose ids OS_SERVICE_* are defined there. The
- * supervisor requires progress only from the services the session grants (apps/os/services.c). */
+ * supervisor requires progress only from the core services and the optional ones coming up or running (apps/os/services.c). */
 struct os_task_row { const char *name; uint64_t window_us; };
 extern const struct os_task_row os_task_rows[OS_TASKS];
 /* The application's window, which replaces its row's (ss_progress_window; apps/os/services.c). */
@@ -215,12 +215,12 @@ void board_service_progress(unsigned);
 /* Bind this service once to its owning task and fixed deadline slot. A fresh
  * wait certificate supports a separately bounded operation health deadline. */
 int board_service_deadline_register(unsigned);
-/* Declare the next wait's operation budget, within the admitted session.
+/* Declare the next wait's operation budget.
  * An alarm may mature normally; the owner must then check the device and
  * report real progress within its service window and this absolute budget. */
 int board_service_blocked_until(unsigned,uint64_t);
 /* The certificate of a wait that ends at its first argument's time: that end plus the service's window, within the
- * second argument (the caller's own hard cutoff; UINT64_MAX for none) and the session (apps/os/services.c). */
+ * second argument (the caller's own hard cutoff; UINT64_MAX for none) (apps/os/services.c). */
 int board_service_blocked_wait(unsigned,uint64_t,uint64_t);
 void os_usb0_notify(void);
 int os_application_finished(void);

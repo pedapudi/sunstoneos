@@ -519,20 +519,11 @@ struct ss_usb_camera_frame {
 int ss_usb_camera_open(unsigned frames);
 int ss_usb_camera_acquire(struct ss_usb_camera_frame *frame);
 int ss_usb_camera_release(uint64_t token);
-struct ss_usb_decoded_frame {
-    const uint8_t *data; /* packed active planar Y, Cb, Cr rows (YU12) */
-    size_t bytes;
-    uint32_t width, height;
-};
-/* One MJPEG decode per image, through the optional OS JPEG hardware owner.
- * Retain token until this call returns 1 or -1. Output stays read-only and
- * retained for the image lifetime. 0 pending; -1 refused or failed. */
-int ss_usb_camera_decode(uint64_t token, struct ss_usb_decoded_frame *frame);
 /* Create a task of the application: it runs in the application's address space, from its first instruction, whichever
  * task or hook creates it. Same arguments as FreeRTOS xTaskCreateStaticAffinitySet (the stack is a StackType_t array, the
  * control block a StaticTask_t, the priority and affinity UBaseType_t); returns the TaskHandle_t, or null when the creation
  * is refused. The init hook of the application, which runs before the scheduler, must use this call: a task made there by a
- * direct FreeRTOS call has no space to take, and the OS fails the session with detail 0x7a1 at the creation. A task that a
+ * direct FreeRTOS call has no space to take, and the OS fails the application with detail 0x7a1 at the creation. A task that a
  * running application task creates with a direct FreeRTOS call still takes its creator's space. */
 void *ss_task_create_static_affinity_set(void (*entry)(void *), const char *name, uint32_t stack_words, void *arg,
                                          unsigned long priority, void *stack, void *tcb, unsigned long affinity);
@@ -551,7 +542,7 @@ void *ss_task_create_static_affinity_set(void (*entry)(void *), const char *name
  * main_core SS_MAIN_CORE_ANY and no worker cores. A main task on a Cortex-A76 core, or any task the application creates there,
  * needs the A76 boot point, which the OS checks before the scheduler starts; after that, a creation on an A76 core is refused
  * unless the check ran. stack_bytes is a multiple of 8 and at least 4096 bytes. Admission allocates the stack from free
- * memory and maps it above a guard page. In a session with an NPU queue a main task on Cortex-A55 cores runs on the
+ * memory and maps it above a guard page. When the application has opened an NPU queue, a main task on Cortex-A55 cores runs on the
  * queue's core (ss_npu_core()).
  * Returns 0, or -1 outside the init hook or for a value it refuses; a refusal in the hook also refuses the application's
  * start. */
@@ -559,14 +550,14 @@ int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity);
 /* The longest gap between ss_progress calls that supervision allows, in microseconds; 1 s without the call. Init hook only.
  * Returns 0, or -1 outside the init hook or for 0, which also refuses the application's start. */
 int ss_progress_window(uint64_t window_us);
-/* Copy the result into the OS result record and end this application. In a
- * returning lifetime the OS then returns to the host; in the resident
- * lifetime the record stays readable over the host channel. Refused
- * results (too large) end the application as ss_fail does. */
+/* Copy the result into the OS result record and end this application. The
+ * OS keeps running and the record stays readable over the host channel.
+ * Refused results (too large) end the application as ss_fail does. */
 SS_NORETURN void ss_finish(const void *result, size_t bytes);
-/* End the session with an application-defined detail word. */
+/* Fail the application with an application-defined detail word: the OS
+ * records it as the boot's first failure and stops renewing the watchdog. */
 SS_NORETURN void ss_fail(uint32_t detail);
-/* End the session with a measured operand. The low 12 detail bits identify
+/* Fail the application with a measured operand. The low 12 detail bits identify
  * the check; bits 16..30 retain application context. Value is recorded
  * unchanged in the first-failure breadcrumb. */
 SS_NORETURN void ss_fail_value(uint32_t detail,uint32_t value);

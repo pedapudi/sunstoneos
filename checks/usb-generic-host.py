@@ -118,7 +118,7 @@ bool model_usb_address_space(unsigned slots) {
     (out / 'usb-client-write.inc').write_text(client[begin:end] + '\n')
     public = out / 'service-include'
     public.mkdir(exist_ok=True)
-    for name in ('sunstone_app.h', 'sunstone_usb_service.h', 'sunstone_usb_jpeg.h'):
+    for name in ('sunstone_app.h', 'sunstone_usb_service.h'):
         path = services / 'include' / name
         if path.exists():
             shutil.copy2(path, public / name)

@@ -15,7 +15,7 @@ from harness import CLANG, SANITIZE, environment
 
 CHECK_INPUTS = ['drivers/video/a733_video_jpeg_run.c', 'include/a733_video_jpeg_run.h',
                 'drivers/video/a733_video_jpeg.c', 'checks/a733-video-jpeg-run.c',
-                'checks/register_latency.h', 'apps/os/usb-jpeg-native.c',
+                'checks/register_latency.h',
                 'apps/jpeg/native.c', 'apps/jpeg/fixture.py', 'apps/jpeg/fixtures.json']
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -43,9 +43,7 @@ def run(label, command, expected=0):
 
 
 source = root/'drivers/video/a733_video_jpeg_run.c'
-caller = (root/'apps/os/usb-jpeg-native.c').read_text().split('int ss_usb_jpeg_native_poll(', 1)[1]
-assert 'a733_video_jpeg_advance(&jpeg.run,1024)' in caller
-hot = source.read_text().split('int a733_video_jpeg_advance(', 1)[1]+caller
+hot = source.read_text().split('int a733_video_jpeg_advance(', 1)[1]
 assert not re.search(r'\b(vTaskDelay|pdMS_TO_TICKS|ulTaskNotifyTake|xQueueReceive)\s*\(', hot), 'tick wait in ready JPEG work'
 spec = importlib.util.spec_from_file_location('jpeg_fixture', root/'apps/jpeg/fixture.py')
 fixture = importlib.util.module_from_spec(spec)

@@ -258,7 +258,7 @@ function(add_sunstone_image target)
   # that puts its start entry in the image's tables (apps/os/os-services.h).
   # The video decoder and encoder services share one unit core (drivers/video/a733_video_unit.c), linked once for an image that
   # carries either or both.
-  if(NOT SUNSTONE_A733_OS_USB_JPEG AND "${app_libraries}" MATCHES "sunstone-a733-os-video-(decode|encode)")
+  if("${app_libraries}" MATCHES "sunstone-a733-os-video-(decode|encode)")
     list(APPEND app_libraries sunstone-a733-os-video-core)
   endif()
   sunstone_prepare_newlib_stack()

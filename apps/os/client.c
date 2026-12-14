@@ -133,51 +133,6 @@ static void usb_inventory_snapshot(void)
 }
 uint32_t os_usb_host_state(void);
 #endif
-#ifdef SUNSTONE_A733_OS_USB_JPEG
-#include "sunstone_usb_service.h"
-#include "sunstone_usb_jpeg.h"
-#include "../jpeg/a733_jpeg_application.h"
-#include "a733_usb_memory.h"
-static struct {atomic_uint state;uint64_t token;struct ss_usb_decoded_frame view;int result;} decode;
-int ss_usb_camera_decode(uint64_t token,struct ss_usb_decoded_frame *view)
-{
-    if(!token||!view||os_application_live()<0)return -1;
-    unsigned state=atomic_load_explicit(&decode.state,memory_order_acquire);
-    if(!state){decode.token=token;atomic_store_explicit(&decode.state,1,memory_order_release);
-        if(board.handles[4])xTaskNotifyGive(board.handles[4]);return 0;}
-    if(token!=decode.token)return -1;
-    if(state!=3)return 0;if(decode.result==1)*view=decode.view;return decode.result;
-}
-static void decode_poll(void)
-{
-    unsigned state=atomic_load_explicit(&decode.state,memory_order_acquire);
-    if(state==1){
-        struct ss_usb_camera_frame frame;
-        if(!os_usb_service_camera_pin(decode.token,&frame)){decode.result=-1;atomic_store_explicit(&decode.state,3,memory_order_release);void os_application_usb_changed(void);os_application_usb_changed();return;}
-        static struct ss_usb_jpeg_slice slices[1024];
-        static struct a733_jpeg_session session;
-        size_t bytes=0;const void *raw=os_session_extent(SS_EXTENT_JPEG,&bytes);
-        int r=0;
-        if(raw&&bytes==sizeof(session)&&frame.format==SS_USB_FRAME_MJPEG&&frame.slice_count<=1024){
-            memcpy(&session,raw,sizeof(session));session.board=board.session;
-            for(size_t i=0;i<frame.slice_count;++i)slices[i]=(struct ss_usb_jpeg_slice){a733_usb_memory_from_app(frame.slices[i].data,frame.slices[i].bytes),frame.slices[i].bytes};
-            const struct ss_usb_jpeg_frame input={frame.token,slices,frame.slice_count,frame.bytes,frame.width,frame.height};
-            r=ss_usb_jpeg_native_begin(&session,&input);
-        }
-        os_usb_service_camera_unpin(decode.token);
-        if(r!=1){decode.result=-1;atomic_store_explicit(&decode.state,3,memory_order_release);void os_application_usb_changed(void);os_application_usb_changed();return;}
-        atomic_store_explicit(&decode.state,2,memory_order_release);state=2;
-    }
-    if(state==2){struct ss_usb_jpeg_view view;int r=ss_usb_jpeg_native_poll(&view);
-        if(r){decode.result=r;if(r==1)decode.view=(struct ss_usb_decoded_frame){view.data,view.bytes,view.width,view.height};
-            atomic_store_explicit(&decode.state,3,memory_order_release);
-            void os_application_usb_changed(void);os_application_usb_changed();}
-    }
-}
-#else
-int ss_usb_camera_decode(uint64_t token,struct ss_usb_decoded_frame *view)
-{(void)token;(void)view;return -1;}
-#endif
 #include "sunstone_usb_service.h"
 #include "sunstone_usb_serial.h"
 #include "sunstone_usb_hid.h"
@@ -577,9 +532,6 @@ void board_host_task(void *unused)
 #endif
         if(board_host_irq_after()<0){why=5;break;}
         camera_poll();
-#ifdef SUNSTONE_A733_OS_USB_JPEG
-        decode_poll();
-#endif
         os_usb_service_dispatch();
         os_usb_serial_native_poll();
         /* The storage class's attachment, for ss_storage_read's immediate answer. */
