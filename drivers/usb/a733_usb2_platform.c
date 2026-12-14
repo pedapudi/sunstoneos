@@ -311,6 +311,10 @@ enum a733_usb2_result a733_usb2_platform_poll(struct a733_usb2_platform *p)
          * before it. PHY+0x28 is only read: a write of its bit 0 did not hold (entry 1797233198583571387-afc37006). */
         case PHY_SETUP:ok=ck(p,PHY+0x10,0x107183,0x2000)&&rd(p,PHY+0x10,&p->phy_ctl_found)&&rd(p,PHY+0x28,&p->phy_rst_found)&&
             rd(p,0x0709016c,&p->rtc_serdes_found)&&
+            /* DCXO_SERDES0 (RTC 0x0709016c bit 4): the DWC3's usb3-phy, combo0_usb, takes it in the vendor DT, and Linux
+             * initialises that PHY for a USB2-only port too. Found 0 after the power cycle, with HCRST never completing
+             * (entry 1797233476058864954-9cb4fa91); the stop restores the found value. */
+            update(p,0x0709016c,B(4),B(4))&&
             update(p,PHY+0x18,UINT32_MAX,0x143338d6)&&update(p,PHY+0x10,0x428,0x420)&&
             rd(p,PHY+0x10,&p->phy_ctl_after)&&rd(p,PHY+0x28,&p->phy_rst_after);break;
         case SS_SETUP:
@@ -375,7 +379,7 @@ int a733_usb2_platform_stop(struct a733_usb2_platform *p,uint64_t deadline)
         break;
     case ROUTE:ok=update(p,0x06c00008,0x330010,0);break;
     case CLOCK_OFF:
-        ok=update(p,CCU+0x1348,B(31),0)&&update(p,CCU+0x1350,B(31),0)&&
+        ok=(p->phase<=PHY_SETUP||update(p,0x0709016c,B(4),p->rtc_serdes_found&B(4)))&&update(p,CCU+0x1348,B(31),0)&&update(p,CCU+0x1350,B(31),0)&&
            update(p,CCU+0x1354,B(31),0)&&update(p,CCU+0x1364,B(31),0);
         break;
     case RESET_OFF:ok=update(p,CCU+0x135c,B(16),0);break;
@@ -397,7 +401,7 @@ uint32_t a733_usb2_platform_mask(uintptr_t a)
     switch(a){case CCU+0x13c0:return SERDES_CFG_MASK;case CCU+0x13c4:return SERDES_RESET;
     case CCU+0x1348:return 0x87000000;case CCU+0x1350:return 0x8100001f;
     case CCU+0x1354:case CCU+0x1364:return 0x8700001f;case CCU+0x135c:return B(16);
-    case 0x06c00008:return 0x330010;case PHY+0x10:return 0x428;case PHY+0x18:return UINT32_MAX;
+    case 0x06c00008:return 0x330010;case PHY+0x10:return 0x428;case PHY+0x18:return UINT32_MAX;case 0x0709016c:return B(4);
     case DWC+0xc200:return 0x80003d58;case DWC+0xc2c0:return B(31)|B(17);
     case DWC+0xc110:return 0xfff8383b;case DWC+0xc12c:return 0xffc00000;case DWC+0xc630:return 0xff3fff00;
     default:return 0;}
