@@ -81,6 +81,12 @@ The thermal reading table is a ring in the image (`OS_THERMAL_ROWS` in
 reads the table's head and then the rows from image RAM over USB0, once the OS
 has halted (`SS_HOST_MEMORY_OP`).
 
+A hang still resets the board. The OS renews the host-armed WDT0 and S_WDG only
+while its services report, so a hung OS stops renewing and the watchdog resets
+it. The image's watchdog marker (`os_cpu_return_watchdog` in
+`apps/os/cpu-return.c`, version 4) names only the WDT0 mode the host arms; it
+carries no run length.
+
 The RTC breadcrumb TIME word stores the low 29 bits of the 24 MHz counter
 shifted right by 10. Its power-on timestamp wraps after about 22,906 s.
 `tools/a733-crumbs.py` reports `seconds_since_power_on` modulo that period,

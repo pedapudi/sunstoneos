@@ -25,10 +25,13 @@ TARGET = 'sunstone-a733-os-ssh-shell'
 PORTS = ('3-1', '3-3')
 DEFAULT_MINUTES = 5
 DEFAULT_KEY = Path.home() / '.ssh/id_ed25519'
-STARTUP_SECONDS = 50  # Returning radio's startup bound, apps/board/radio_profile.c.
+# The radio firmware's bootstrap bound (OS_RADIO_BOOTSTRAP_US, apps/os/radio_profile.c). The station then has no deadline
+# of its own, so this is the budget for the network to come up, not a measured time.
+STARTUP_SECONDS = 120
 FENCE_SECONDS = 1  # Radio's ADDRESS_FENCE_BOUND_US, apps/board/radio.c.
 RADIO_CLEANUP_SECONDS = 3  # Radio's FAILURE_SHUTDOWN_BOUND_US, apps/board/radio.c.
-RETURN_SECONDS = 5  # The OS's return after the last login ends: the stop and the ROM return.
+# Arm to the application's main(): EL3 startup and OS setup, 1.03 to 1.20 s measured on the 2026-11-02 runs, with margin.
+SETUP_SECONDS = 3
 REFERENCE = 'docs/designs/board-setup.md#stages'
 
 
@@ -124,9 +127,9 @@ def submit(image, args, authorized, seconds):
     mode = work / 'mode'
     mode.write_bytes(b'bench-v1')
 
-    # Budget radio startup and its address fence around the requested login
-    # interval, and the return: the runner waits that long (--run-seconds).
-    run_s = STARTUP_SECONDS + seconds + FENCE_SECONDS + RADIO_CLEANUP_SECONDS + RETURN_SECONDS
+    # The runner's limit for the run (board.py --run-seconds): OS setup, radio startup, the requested login interval,
+    # the address fence and radio cleanup. The run itself has no length; at the limit the runner sends `reboot usb`.
+    run_s = SETUP_SECONDS + STARTUP_SECONDS + seconds + FENCE_SECONDS + RADIO_CLEANUP_SECONDS
     # The image reads them as /input/authorized_keys and /input/mode on the bench volume.
     inputs = ['--input', f'authorized_keys={keys}', '--input', f'mode={mode}']
     plan = [str(image), '--kind', 'cpu-return', '--port', args.port, '--reference', REFERENCE,
@@ -155,7 +158,8 @@ def submit(image, args, authorized, seconds):
     hypothesis = (f'Expect one SSH service for the queued epoch and a clean return after the last login ends. '
                   f'Budget {STARTUP_SECONDS} s for radio startup, {seconds} s for login, '
                   f'{FENCE_SECONDS} s to fence the network, {RADIO_CLEANUP_SECONDS} s for radio cleanup '
-                  f'and {RETURN_SECONDS} s for return: the runner waits {run_s} s.')
+                  f'and {SETUP_SECONDS} s for OS setup. '
+                  f'The runner sends `reboot usb` {run_s} s after launch if the login has not ended.')
     if args.hypothesis:
         hypothesis = args.hypothesis.read_text().strip() + '\n' + hypothesis
     (work / 'hypothesis.txt').write_text(hypothesis + '\n')

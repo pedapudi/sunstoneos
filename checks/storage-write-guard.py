@@ -2,7 +2,7 @@
 """Check the time guard of apps/storage-write-test (the path that protects the card when the write rate is lower than expected).
 
 checks/storage-write-guard.c compiles the application's main.c unchanged except for a 24 MiB file and a 50 ms guard (the board
-runs 512 MiB and derives its guard from the runner's wait), over a file-backed card whose every write call takes time on a
+runs 512 MiB with no guard: a run ends when its work ends), over a file-backed card whose every write call takes time on a
 virtual clock. Cases, each on a fresh mkfs.fat image:
   slow       the guard fires: status 11, fewer bytes than the file, the file closed at the length written, `fsck.fat -n` clean,
              the file equal to the first `written_bytes` of the tools/region_test_file.py stream, a clean-flagged volume;
@@ -13,7 +13,7 @@ virtual clock. Cases, each on a fresh mkfs.fat image:
              writes nothing; otherwise `fsck.fat -n` is clean at the volume's offset, the BPB equals `mkfs.fat -F 32 -s 32 -R 32 -a -h FIRST`, only the boot, FSInfo, backup
              boot, backup FSInfo, both FATs and the root cluster are written (the boot sector last) and nothing outside the volume changes; mode 0 then creates the file once
              sector 0 points at the volume;
-  derived    without GUARD_US the guard is the runner's wait (RUN_US) less the close reserve, from the main task's start;
+  board      the build with no GUARD_US on the slow card: no guard fires, status 0 and the whole file;
   format     mode 9 on the whole-file image (a scratch card's restore): status 0, `fsck.fat -n` clean, the file and its directory gone, the whole partition outside the
              FATs, the boot sector's label and the FSInfo counts the only other writes, the geometry kept; the region file then created again by mode 0, whole and equal to the stream.
 """
@@ -126,20 +126,16 @@ def main():
     assert len(data) > 0 and data == stream(len(data)), 'file differs from the stream prefix'
     synced = len(data)
 
-    # derived: with no GUARD_US the guard is CLOSE_RESERVE_US before the runner's wait (RUN_US) ends, counted from the main task's
-    # start; a 40 ms wait (on the model's virtual clock, which advances by the 1.5 ms per write call) and a 20 ms close reserve
-    # stop the write about 20 ms in and leave time to close
-    derived = out / 'guard-derived'
-    r = subprocess.run([c for c in cc[:-2] if not c.startswith('-DGUARD_US')] + ['-DRUN_US=40000', '-DCLOSE_RESERVE_US=20000', '-o', str(derived)],
-                       capture_output=True, text=True)
+    # board: the build with no GUARD_US has no guard, so the same slow card writes the whole file
+    board = out / 'guard-board'
+    r = subprocess.run([c for c in cc[:-2] if not c.startswith('-DGUARD_US')] + ['-o', str(board)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
-    derived_img = out / 'derived.img'; make_image(derived_img)
-    d8 = run(derived, derived_img, 0, out / 'derived.result', 1500)
-    assert d8['status'] == 11 and 0 < d8['written_bytes'] < FILE and d8['detail'] == d8['written_bytes'], d8
-    assert 0 < d8['total_ticks'] / 24 <= 40000, d8['total_ticks']      # the write stopped and closed inside the 40 ms wait (virtual clock)
-    fsck_clean(derived_img)
-    data8, clean8 = volume_state(derived_img)
-    assert clean8 and data8 == stream(len(data8)) and len(data8) <= d8['written_bytes'], 'derived-guard file differs from the stream prefix'
+    board_img = out / 'board.img'; make_image(board_img)
+    d8 = run(board, board_img, 0, out / 'board.result', 1500)
+    assert d8['status'] == 0 and d8['written_bytes'] == FILE, d8
+    fsck_clean(board_img)
+    data8, clean8 = volume_state(board_img)
+    assert clean8 and data8 == stream(FILE), 'board-build file differs from the stream'
 
     # fast: no delay, no guard
     fast_img = out / 'fast.img'; make_image(fast_img)

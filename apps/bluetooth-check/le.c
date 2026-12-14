@@ -28,8 +28,6 @@
 #define OPERATION_US 60000000u
 /* The hold: how long after the ring is full the application still reads nothing, so that the controller holds data. */
 #define HOLD_US 1000000u
-/* What the application keeps after the notifications for the disconnection (a 2 s HCI command bound) and its finish. */
-#define CLOSE_RESERVE_US 5000000u
 /* The values: a 300-byte readable value needs a Read Blob after its first 246 bytes; the written value is 200 bytes. */
 #define READ_BYTES 300u
 #define WRITE_BYTES 200u
@@ -450,12 +448,11 @@ static void exchange(uint64_t until)
     for (unsigned i = 0; i < WRITE_BYTES; ++i) written[i] = write_byte(i);
     op = (struct ss_ble_gatt_op){.kind = SS_BLE_WRITE, .handle = handles.writable, .length = WRITE_BYTES, .data = written};
     l->write_status = gatt(&op, &l->write_us);
-    const uint64_t limit = until - CLOSE_RESERVE_US;
     if (in->stream) {
         if (!handles.command) return;
-        wait_transport(limit);
-        if (in->stream == STREAM_EXACT && (result.exact.closed || !exact_interval(limit))) return;
-        write_stream(limit);
+        wait_transport(until);
+        if (in->stream == STREAM_EXACT && (result.exact.closed || !exact_interval(until))) return;
+        write_stream(until);
         if (result.stream.command_bytes != STREAM_BYTES) return;
     }
     /* Subscribe: notifications on in the Client Characteristic Configuration (Vol 3 Part G 3.3.3.3). */
@@ -471,12 +468,12 @@ static void exchange(uint64_t until)
         for (;;) {
             if (ss_bluetooth_status(&s) != 1) ss_fail(3);
             if (!full_at && s.events_max >= EVENTS) full_at = now();
-            if ((full_at && now() >= full_at + HOLD_US) || now() >= limit) break;
+            if ((full_at && now() >= full_at + HOLD_US) || now() >= until) break;
             wait(full_at ? full_at + HOLD_US : now() + 50000);
         }
         l->hold_events = s.events_max;
     }
-    /* Then every queued notification, until each of the peer's is received or counted as dropped, or the close reserve. */
+    /* Then every queued notification, until each of the peer's is received or counted as dropped. */
     for (;;) {
         if (ss_bluetooth_status(&s) != 1) ss_fail(3);
         if (l->notifications + s.frames_overflow >= in->notifications) break;
@@ -485,8 +482,8 @@ static void exchange(uint64_t until)
             if (event.type == SS_BLE_EVENT_DISCONNECTED) { disconnected(&event); return; }
             continue;
         }
-        if (now() >= limit) break;
-        wait(limit);
+        if (now() >= until) break;
+        wait(until);
     }
     l->notify_us = now() - t;
     l->overflow = s.frames_overflow;

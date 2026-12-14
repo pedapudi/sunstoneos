@@ -320,6 +320,12 @@ throughput ([board measurement](designs/scheduler-realtime.md#board-measurement)
   host) makes `ss_stop_requested()` return 1 and ends the main task's waits.
   The application then has its supervision window to call `ss_finish`; the stop
   goes ahead without an application still running at its end.
+- **No run time.** Nothing in the image bounds how long the application runs:
+  it has no finish time, and a wait with no deadline of its own waits until it
+  completes or a stop ends it. The host decides how long a run may take: the
+  board runner sends `reboot usb` to a run whose result is not ready when its
+  limit passes (`tools/board.py --run-seconds`, default 180 s,
+  [the runner](board-runner.md)).
 
 An application that runs until the board stops calls `ss_progress` within its
 window, checks `ss_stop_requested()` in its loop, and calls `ss_finish` when it

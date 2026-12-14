@@ -43,9 +43,8 @@ uint64_t pvr_gpu_service_epoch(const struct pvr_gpu_service *s)
 {check(s == &gpu.service, 56); return model_epoch;}
 uint64_t a733_gpu_render_completed(const struct a733_gpu_render *r)
 {return atomic_load(&r->completed);}
-/* The supervised lifetime: the returning cutoff (apps/os/cpu-return.c) is outside this model and its branch is not taken. */
+/* The supervised lifetime: the returning branches (apps/os/cpu-return.c) are outside this model and not taken. */
 unsigned board_session_lifetime(void){return A733_LIFETIME_SUPERVISED;}
-uint64_t os_cpu_return_cutoff(void){return UINT64_MAX;}
 /* Link the actual registry, with no return requested in this supervised
  * thermal model. Its retained descriptor also references terminal callbacks;
  * reaching those callbacks is outside the model and fails the case. */

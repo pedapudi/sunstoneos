@@ -175,7 +175,7 @@ void bt_check_classic_run(const struct bt_check_input *in)
                         else tx_mtu = (uint32_t)mtu;
                     } else
 #endif
-                        if (ss_classic_send(serial_payload, sizeof(serial_payload), deadline - now()) != 1)
+                        if (ss_classic_send(serial_payload, sizeof(serial_payload), UINT64_MAX) != 1)
                             result.status = 9;
                 }
                 break;
@@ -255,12 +255,10 @@ void bt_check_classic_run(const struct bt_check_input *in)
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
         while (!result.status && tx_stream && tx_mtu && result.connected && !closing &&
                tx_queued < tx_stream && tx_head - tx_tail < SPP_WINDOW) {
-            const uint64_t at = now();
-            if (at >= deadline) { result.status = 9; break; }
             const uint32_t remaining = tx_stream - tx_queued;
             const uint32_t chunk = remaining < tx_mtu ? remaining : tx_mtu;
             stream_fill(tx_frame, tx_queued, chunk);
-            const int sent = ss_classic_send(tx_frame, chunk, deadline - at);
+            const int sent = ss_classic_send(tx_frame, chunk, UINT64_MAX);
             if (sent < 0) { result.status = 9; break; }
             if (!sent) break;
             tx_inflight[tx_head++ % SPP_WINDOW] = chunk;

@@ -293,9 +293,10 @@ def inspect(image, kind, descriptor=None, host_tree=None, manifest=None, enters=
                     failure_return='npu_failure_return_profile' in names)
     marker = host.watchdog_marker(image) if names else descriptor.get('watchdog')
     require(marker is not None, 'Image does not admit the host-armed watchdog; rebuild with RTC breadcrumbs.')
-    require(set(marker) == {'mode', 'session_seconds'} and all(type(v) is int for v in marker.values()) and
+    # An OS image's marker names only the WDT0 mode (version 4); a raw probe's also its compiled session length.
+    require(set(marker) in ({'mode'}, {'mode', 'session_seconds'}) and all(type(v) is int for v in marker.values()) and
             marker['mode'] & 0xff0f == 1 and 1 <= marker['mode'] >> 4 <= 11 and
-            1 <= marker['session_seconds'], 'Invalid watchdog marker.')
+            1 <= marker.get('session_seconds', 1) < 1 << 32, 'Invalid watchdog marker.')
     generic = 'ss_result_record' in names
     geometry = None
     if kind != 'probe':
@@ -338,7 +339,7 @@ def policy(info, args):
                 'Resident FEL qualification requires a generic CPU OS image.')
         require(not preserving(args), 'Resident watchdog reset loses DRAM; --preserve-dram is incompatible.')
         # The board comes back to FEL without a stop-on-finish profile: USB0 is a core service of every OS image, so
-        # the runner reclaims a run still serving at its deadline with `reboot usb` (tools/board.py reclaim_os), and the
+        # the runner reclaims a run still serving at its limit with `reboot usb` (tools/board.py reclaim_os), and the
         # four-second WDT0 that the supervisor renews resets a hung one.
     require(not getattr(args, 'marker_clear_test', False) or approved, '--marker-clear-test requires --approved-by coordinator.')
     if getattr(args, 'rearm_expiry', None):
@@ -527,9 +528,8 @@ def bench_plan(args, info, out, tree=ROOT):
                 (LAUNCHER_SRAM[0], launcher(out, tree))]
     returning = load('prepare_return_geometry', tree/'apps/os/cpu-return-host.py')
     plan = dict(epoch=epoch, generation=generation, lease=lease, uploads=uploads, launch=['exe', hex(LAUNCHER_SRAM[0])],
-                # How long the runner waits for the run before it reclaims the board: --run-seconds, else the image's
-                # marker (60 s, apps/os/host.py RUN_SECONDS, for a marker that carries none).
-                watchdog={'mode': 0x41, 'session_seconds': getattr(args, 'run_seconds', None) or info['watchdog']['session_seconds']},
+                # The runner's limit for the run (--run-seconds, tools/board.py run_limit); the image carries none.
+                watchdog={'mode': 0x41}, run_seconds=args.run_seconds,
                 lifetime=getattr(args, 'lifetime', 'returning'), format='generic', geometry=info['report_geometry'],
                 return_host=returning, image_ram=returning.IMAGE_RAM, app_extents=memory_layout.app_extents(args.image),
                 volume={'base': volume_base, 'bytes': size, 'uploaded_bytes': len(volume.image),
@@ -890,7 +890,7 @@ def capture(owner, plan, args):
         (out/'output.bin').write_bytes(payload)
         return {'valid': values[:3] == (0x534b4552, 5, 0), 'payload': payload,
                 'report': {'magic': values[0], 'stage': values[1], 'status': values[2]}}
-    # An OS bench run (tools/board.py Live.bench): the board has halted after its application and serves USB0, and every
+    # An OS bench run (tools/board.py Live.bench): the runner has halted the board after its application, it serves USB0, and every
     # read below goes over USB0 (SS_HOST_MEMORY_OP) before the runner sends `reboot usb`.
     records = plan['return_host']
     geo = plan['geometry']

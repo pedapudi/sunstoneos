@@ -145,11 +145,11 @@ class Model:
                 if early:
                     self.registers[board.crumbs.RTC+0x110]=0x0c040c02
             else:
-                # The OS's stop at the finish time (or after `reboot usb`, stop_target 3) reset the system through EL3 with
-                # WDT0 disarmed and the FEL request in GP2; the gate kept LAST and stored its request record (D2, D3).
+                # The OS's stop on `reboot usb` (over --usb0-run, or the runner's at its limit) reset the system through EL3
+                # with WDT0 disarmed and the FEL request in GP2; the gate kept LAST and stored its request record (D2, D3).
                 self.registers[flag]=0x0c024800
                 self.registers[board.crumbs.RTC+0x100]=0x5c0d0001
-                self.registers[board.crumbs.RTC+0x104]=board.crumbs.EL3_STOP<<16|0x6000|getattr(self,'stop_target',4)
+                self.registers[board.crumbs.RTC+0x104]=board.crumbs.EL3_STOP<<16|0x6000|getattr(self,'stop_target',3)
             self.registers[board.crumbs.WDT_MODE]=0
             return
         self.registers[flag]=0x0c024000|self.registers[board.crumbs.WDT_MODE]&0xff
@@ -245,7 +245,7 @@ class Model:
                         self.registers.get(board.crumbs.RESET_WORDS['flag'])==board.crumbs.BOOT_ONCE:
                     # The software reset starts the card boot: the gate, boot0 (DRAM training 5.1 s measured), stage 2's open and
                     # slot load (about 1 s). The stopping stage 2 then resets the system itself; -fallback adds the 26 s wait and
-                    # ROM 0x20. A full card boot adds the image's modeled 1 s lifetime and the gate's 16 s 0xb1 interval.
+                    # ROM 0x20. A full card boot adds the runner's 1 s limit and the gate's 16 s 0xb1 interval.
                     if self.variant.startswith('card-once-expiry'):
                         # The 0xb1 expiry 16.97 s after the last restart (port 3-3), or the build's own reset after its 26 s wait.
                         self.pending,self.reset_at=True,self.clock+0.6+0.1+5.1+1+(26.6 if self.variant.endswith('fallback') else 16.97)
@@ -274,7 +274,7 @@ class Model:
                     self.pending=True
                     if self.registers.get(board.crumbs.RESET_WORDS['flag'])==board.crumbs.BOOT_ONCE:
                         # The card boots: the 4 s WDT0 interval, the gate and boot0 (DRAM training 5.1 s measured), the slot load
-                        # (a few seconds) and the image's modeled 1 s lifetime and 4 s final interval, with no FEL instance meanwhile.
+                        # (a few seconds), the runner's 1 s limit and the 4 s final interval, with no FEL instance meanwhile.
                         self.reset_at=self.clock+4+5.1+3+1+4
                         if self.variant=='card-once-late':self.reset_at=self.clock+board.boot_once_deadline(1)['total_s']+5
                 if address==board.crumbs.WDT_MODE and value&1 and self.variant=='partial-arm' and not self.arm_failed:
@@ -490,12 +490,13 @@ def lifecycle(root,variant,restore=False,dirty=None,resident=False,recovery=Fals
                 self.record['cleanup_failure']='injected returned USB source cleanup failure'
         def prepare(self,info):
             if dirty:self.record[dirty]=True
-            plan={'epoch':1,'generation':2,'watchdog':{'mode':0xb1,'session_seconds':1},
+            plan={'epoch':1,'generation':2,'watchdog':{'mode':0xb1},'run_seconds':1,
                   'uploads':uploads or [(0x41000000,args.image)],'launch':['exe','0x52000']}
             if resident:
                 plan['lifetime']='resident'
                 plan['watchdog']['mode']=0x41
             if recovery:
+                del plan['run_seconds']    # the probe's compiled session length bounds it
                 plan.update(format='card-fel-recovery',nonce=1,launch=['exe','0x52000'],launch_seconds=2,uploads=[(0x52000,args.image)],
                     profile={'version':5,'gate_address':0x52000,'gate_bytes':len(CARD_GATE),'gate_watchdog':0xb1,'rtc_stage':0x0c02,
                              'request_record':0x4800,'entry':entry,'gate_sha256':images.hashlib.sha256(CARD_GATE).hexdigest()},
@@ -522,7 +523,7 @@ def lifecycle(root,variant,restore=False,dirty=None,resident=False,recovery=Fals
                                 # An answer that JSON cannot hold: the decoded pixels as bytes.
                                 'def decode(payload):\n    return {"pixels": payload}\ndef failures(decoded):\n    return []\n' if variant=='decoder-bytes' else
                                 'def decode(payload):\n    raise ValueError("malformed payload")\n')
-    info={'entry_guard':not recovery,'descriptor':{},'watchdog':{'mode':0xb1,'session_seconds':1}}
+    info={'entry_guard':not recovery,'descriptor':{},'watchdog':{'mode':0xb1}}
     if recovery:info['card_fel_recovery']=True
     with patch.object(images,'inspect',return_value=info),patch.object(images,'policy'), \
          patch.object(board.state,'RAIL_HELPER_SHA256',images.sha(args.image) if helper else board.state.RAIL_HELPER_SHA256), \
@@ -1012,11 +1013,12 @@ def boot_once_cases(out):
     """--boot-once-slot: GP2 gets the boot-once value and reads back, WDT0 resets the board, nothing is launched or uploaded, and the
     runner waits with no FEL session for the card boot to end in the image's watchdog reset."""
     flag,slot=board.crumbs.RESET_WORDS['flag'],{'runtime_sha256':'0'*64,'slot':'A','generation':1}
+    # The modeled boot runs 1 s: the runner's limit (--run-seconds) is 1 s here.
     terms=board.boot_once_deadline(1)
-    assert terms=={'start_s':3,'gate_watchdog_s':16,'slot_load_s':30,'resident_session_s':1,'stop_s':23,'reset_fallback_s':16,
+    assert terms=={'start_s':3,'gate_watchdog_s':16,'slot_load_s':30,'run_s':1,'stop_s':23,'reset_fallback_s':16,
                    'margin_s':10,'total_s':99},terms
     def run(variant,record=slot,name=None):
-        def configure(args):args.boot_once_slot=out/'slot.json';args.approved_by='coordinator'
+        def configure(args):args.boot_once_slot=out/'slot.json';args.approved_by='coordinator';args.run_seconds=1
         with patch.object(images,'boot_once_slot',return_value=record):
             return lifecycle(out/(name or variant),variant,resident=True,configure=configure)
     def assert_no_launch(model):
@@ -1029,8 +1031,8 @@ def boot_once_cases(out):
     assert boot['gp2_written']==board.crumbs.BOOT_ONCE==boot['gp2_readback'] and boot['passed'],boot
     assert boot['reset_words']['flag']==0x0c024800 and boot['reset_words']['marker']==board.crumbs.MARKER_KEYED,boot
     assert boot['gate']=={'cold':False,'warm':True,'unmarked':False,'once':False,'requested':True,'refused_step':0,'mode':0},boot['gate']
-    assert boot['last']==board.crumbs.EL3_STOP<<16|0x6004 and boot['stop_value']==0x6004 and boot['decoded']['last']['stage']==0x0111,boot
-    assert boot['decoded']['last']['stop']=={'target':'deadline','overrun':False,'faulted':False,'unparked':False},boot
+    assert boot['last']==board.crumbs.EL3_STOP<<16|0x6003 and boot['stop_value']==0x6003 and boot['decoded']['last']['stage']==0x0111,boot
+    assert boot['decoded']['last']['stop']=={'target':'reboot usb','overrun':False,'faulted':False,'unparked':False},boot
     assert boot['deadline']==terms and 13<boot['seconds_to_return']<terms['total_s'],boot
     assert result['boot_once_slot']==slot and result['dram_mode']=='sram-only' and not result['launch_attempted']
     assert_no_launch(model)
@@ -1040,8 +1042,14 @@ def boot_once_cases(out):
     assert model.registers[flag]==0 and not model.quarantined,'The gate record is cleared at the return.'
     assert [c for c in model.calls if c[:1]==['version']].__len__()==1,'No second FEL contact before the card boot ends.'
     passed('boot-once-pass')
+    # The runner's own limit sizes the wait: a longer --run-seconds lengthens the run term alone.
+    def longer(args):args.boot_once_slot=out/'slot.json';args.approved_by='coordinator';args.run_seconds=4
+    with patch.object(images,'boot_once_slot',return_value=slot):
+        result,model,owner=lifecycle(out/'card-once-limit','card-once-pass',resident=True,configure=longer)
+    assert result['boot_once']['passed'] and result['boot_once']['deadline']==board.boot_once_deadline(4),result['boot_once']
+    passed('boot-once-deadline-takes-the-runner-limit')
     # --usb0-run: the commands run over USB0 while the image's OS device is on the port (bcdDevice 0100, during the modeled
-    # 1 s lifetime that ends 16 s before the gate's reset), then a refused request and the first command again. The wait,
+    # 1 s limit that ends 16 s before the gate's reset), then a refused request and the first command again. The wait,
     # its deadline and the pass rule are those of the same boot without the option.
     def usb0(failing=None,commands=('info','log'),record=slot,serving=None):
         calls=[];boots=[200]
@@ -1094,7 +1102,7 @@ def boot_once_cases(out):
             console=types.SimpleNamespace(run=run,refused=refused,request=request)
             model.console=console
         def configure(args):
-            args.boot_once_slot=out/'slot.json';args.approved_by='coordinator';args.usb0_run=list(commands)
+            args.boot_once_slot=out/'slot.json';args.approved_by='coordinator';args.usb0_run=list(commands);args.run_seconds=1
         real_load=images.load
         name='card-once-usb0'+('-'+failing if failing else '')+('-'+'-'.join(commands).replace(' ','_') if commands!=('info','log') else '')
         name+=('-serving-'+serving if serving else '')
@@ -1143,6 +1151,17 @@ def boot_once_cases(out):
     command=board.Queue.runner_command(job,'3-1')
     assert 'usb0_run' in board.FROZEN_OPTIONS and command[-4:]==['--usb0-run','info','--usb0-run','log -n 5'],command
     passed('boot-once-usb0-run-is-frozen-into-the-runner-command')
+    # The runner's own limit: a positive whole number of seconds, RUN_SECONDS by default, frozen with the submission.
+    job={'image':'/image.elf','directory':str(out),'options':{'run_seconds':600}}
+    command=board.Queue.runner_command(job,'3-1')
+    assert 'run_seconds' in board.FROZEN_OPTIONS and command[command.index('--run-seconds')+1]=='600',command
+    assert arguments(out,'--run-seconds','600').run_seconds==600 and arguments(out).run_seconds==board.RUN_SECONDS
+    for bad in ('0','-5','1.5'):
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):arguments(out,'--run-seconds',bad)
+        except SystemExit:pass
+        else:raise AssertionError(('--run-seconds admitted',bad))
+    passed('run-seconds-is-the-runner-limit-and-is-frozen-into-the-runner-command')
     result,model,owner=run('card-once-gp2-stuck')
     assert result['outcome']=='refused-before-launch' and 'read back' in result['first_failure']['detail'],result
     assert result['boot_once']['gp2_readback']==0 and not any(hex(board.WDT_SRST) in c for c in model.calls) and model.registers[flag]==0
@@ -1200,7 +1219,7 @@ def boot_once_cases(out):
     result,model,owner=measure('card-once-measure')
     boot=result['boot_once']
     assert boot['passed'] and result['expected_reset'] and boot['measure']=='os',boot
-    assert boot['deadline']['resident_session_s']==0 and boot['deadline']['total_s']==64,boot['deadline']
+    assert boot['deadline']['run_s']==0 and boot['deadline']['total_s']==64,boot['deadline']
     assert boot['expected']=={'gp2':0x0c024041,'marker':board.crumbs.MARKER_KEYED,'last':0x0c030f00,'fault':0,
                               'tag':board.crumbs.STAGE2_TAG},boot['expected']
     assert boot['decoded']['stage2']['last']['step']==0x0f,boot['decoded']
@@ -1645,7 +1664,7 @@ def development_dram_cases(out):
         saved=[{'address':0x41000000,'bytes':4096,'file':'x','sha256':'0'}]
         if preserve:owner.record.update(dram_backups=saved,dram_dirty=True,dram_restored=False)
         else:owner.record.update(dram_unsaved=True,dram_restored=False)
-        plan={'format':'generic','uploads':[],'epoch':1,'watchdog':{'mode':0xb1,'session_seconds':1},'launch':['exe','0x52000']}
+        plan={'format':'generic','uploads':[],'epoch':1,'watchdog':{'mode':0xb1},'run_seconds':1,'launch':['exe','0x52000']}
         # A failure after validated retirement: development keeps the instance, preserve quarantines it.
         for validated in (True,False):
             owner.quarantined=False;owner.record['quarantined']=False
@@ -2255,12 +2274,13 @@ def offline(out,hello):
     passed('real-hello-bench-volume-contract-and-launcher')
 
 
-def bench_board(model, output_address, ending, status=1, session_seconds=1):
+def bench_board(model, output_address, ending, status=1, run_seconds=1):
     """The OS side of a bench run (tools/board.py Live.bench, docs/board-runner.md) on MODEL's FEL. From the launch the ROM's
     FEL device is gone. ENDING 'result': the OS serves USB0 (bcdDevice 0100), reports the application's result STATUS and
     keeps running; on the runner's `halt` it halts and then serves its memory, until `reboot usb`: the EL3 stop (status 6, target REBOOT_USB) resets the system 2 s later
-    with WDT0 disarmed and GP2 asking for FEL (no card gate). 'late': the OS serves, but no result is ready by the session's
-    end. 'silent': the OS never serves USB0 and the host-armed WDT0 resets the board at the session's end plus its interval;
+    with WDT0 disarmed and GP2 asking for FEL (no card gate). 'late': the OS serves, but no result is ready by the runner's
+    limit (the plan's run_seconds). 'silent': the OS never serves USB0 and the host-armed WDT0 resets the board at the limit
+    plus its interval;
     Model('watchdog') leaves that expiry's registers. Returns the USB0 console the runner loads and the list of its
     operations in order. Install it before the runner's owner takes MODEL's process."""
     assert (ending=='silent')==(model.variant=='watchdog'),(ending,model.variant)
@@ -2278,9 +2298,9 @@ def bench_board(model, output_address, ending, status=1, session_seconds=1):
         launched=model.launched
         result=process(command,**kw)
         if model.launched and not launched:
-            model.session_end=model.clock+session_seconds
+            model.run_end=model.clock+run_seconds
             model.serving=ending!='silent'
-            model.reset_at=float('inf') if model.serving else model.session_end+board.crumbs.interval(0xb1)
+            model.reset_at=float('inf') if model.serving else model.run_end+board.crumbs.interval(0xb1)
         return result
     def channel(at):
         assert at==node and model.serving
@@ -2288,7 +2308,7 @@ def bench_board(model, output_address, ending, status=1, session_seconds=1):
         return types.SimpleNamespace(close=lambda:calls.append('close'))
     def result_status(channel,deadline):
         if ending=='late':
-            model.clock=max(model.clock,model.session_end)    # polled until the session's end
+            model.clock=max(model.clock,model.run_end)    # polled until the run's end
             calls.append('no result')
             return None
         calls.append('result')
@@ -2382,7 +2402,7 @@ def gpu_capture_cases(out, gpu_images):
                 def dram(self):pass
                 def rails(self,phase='rails'):pass
                 def prepare(self,info):
-                    plan={'epoch':epoch,'generation':generation,'watchdog':{'mode':0xb1,'session_seconds':1},
+                    plan={'epoch':epoch,'generation':generation,'watchdog':{'mode':0xb1},'run_seconds':1,
                             'uploads':[],'launch':['exe','0x52000'],'format':'generic','geometry':geo,'return_host':return_host,
                             'image_ram':return_host.IMAGE_RAM,'input_regions':[]}
                     plan['preserve_regions']=images.preservation_regions(plan)
@@ -2452,12 +2472,13 @@ def report_cases(out,hello):
     # The records went over USB0 only: no FEL request names them.
     assert not any(hex(at) in command for command in model.calls for at in (address,PUBLISHED_AT)),model.calls
     passed('bench-result-halt-usb0-read-then-reboot-usb-to-fel')
-    # No result by the run's end: the runner stops the serving OS with `reboot usb`; the run did not pass.
+    # No result by the runner's limit: the runner stops the serving OS with `reboot usb`; the board came back as asked
+    # (an expected reset), but the run did not pass.
     result,model,calls=bench('bench-late','late')
-    assert result['outcome']=='watchdog-reset' and not board.result_passed(result),result
+    assert result['outcome']=='watchdog-reset' and not board.result_passed(result) and result['expected_reset'],result
     assert calls==['open','no result','close','reboot usb'],calls
-    assert [entry['phase'] for entry in result['reclaimed']]==['deadline'] and result['breadcrumbs']['last']['value']==stop
-    passed('bench-no-result-by-session-end-then-reboot-usb')
+    assert [entry['phase'] for entry in result['reclaimed']]==['limit'] and result['breadcrumbs']['last']['value']==stop
+    passed('bench-no-result-by-the-runner-limit-then-reboot-usb')
     # No OS device: nothing goes over USB0 and the host-armed WDT0's reset ends the run.
     result,model,calls=bench('bench-silent','silent')
     assert result['outcome']=='watchdog-reset' and not board.result_passed(result) and not result.get('expected_reset'),result
@@ -2498,7 +2519,7 @@ def report_cases(out,hello):
                     return {'words':{hex(0x8871000+0x1000*d+o):v for d in range(3)
                                      for o,v in ((0,board.state.BOOT_PLL[d]),(0x1c,board.state.BOOT_MUX[d]))}}
                 def prepare(self,info):
-                    plan={'epoch':1,'generation':2,'watchdog':{'mode':0xb1,'session_seconds':1},
+                    plan={'epoch':1,'generation':2,'watchdog':{'mode':0xb1},'run_seconds':1,
                           'uploads':[],'launch':['exe','0x52000'],'format':'generic','geometry':geo,'return_host':return_host,
                           'image_ram':return_host.IMAGE_RAM,'input_regions':[]}
                     plan['preserve_regions']=images.preservation_regions(plan)

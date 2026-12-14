@@ -17,13 +17,12 @@
 #include <string.h>
 #include "npu.h"
 #include "a733_mmio.h"
-/* The host arms WDT0 in this mode before launch, waits for the session
- * length plus one interval, and reads the breadcrumbs at this address after a
- * watchdog reset (apps/os/cpu-return-host.py). Version 3: the session carries
- * its length (the board prefix's lifetime_seconds), so the last word, which
- * held a compiled length in version 2, is zero. */
-__attribute__((used,retain)) const uint64_t os_cpu_return_watchdog[5]={
-    UINT64_C(0x31544457534f5243),3,SUNSTONE_CRUMB_WATCHDOG_MODE,SUNSTONE_CRUMB_RTC,0
+/* The host arms WDT0 in this mode before launch, which bounds a hang: the supervisor restarts it every OS_RENEW_US
+ * while the OS is live. The host reads the breadcrumbs at this address after a watchdog reset
+ * (apps/os/cpu-return-host.py). Version 4: a run has no length, so the marker carries none; the host's own limit
+ * bounds a run (docs/board-runner.md). */
+__attribute__((used,retain)) const uint64_t os_cpu_return_watchdog[4]={
+    UINT64_C(0x31544457534f5243),4,SUNSTONE_CRUMB_WATCHDOG_MODE,SUNSTONE_CRUMB_RTC
 };
 static atomic_uint closing,pmic_done;
 /* The stop: its target (os_stop_request), the deadline of the class being stepped (0 in a halt's quiet state), the
@@ -240,10 +239,12 @@ int os_stop_supervise(void *supervisor)
     const enum os_stop_target t=os_stop_target();
     const int halt=t==OS_STOP_HALT;
     /* Only a reboot keeps the running policy word: if its stop hangs, WDT0's reset still boots the card, which is where
-     * the reboot goes. Every other target ends serving (FEL, a deadline, a CRITICAL reading, a halt awaiting power-off),
-     * so a hang in it takes the gate's warm path to FEL (apps/os/watchdog.c os_watchdog_policy). */
+     * the reboot goes. Every other target ends serving (FEL, a CRITICAL reading, a halt awaiting power-off), so a hang in
+     * it takes the gate's warm path to FEL (apps/os/watchdog.c os_watchdog_policy). */
     if(t!=OS_STOP_REBOOT&&os_watchdog_policy(supervisor,0)!=1)return 0;
     if(halt&&atomic_load_explicit(&halted,memory_order_acquire)){
+        /* A halted board serves USB0 until `reboot`, `reboot usb` or the removal of power; a hang of its kept owners
+         * stops the renewal. */
         halt_led();return board_resident_halt_renew(supervisor);
     }
     /* USB0 carries the command's reply and, in a halt, the next command; the reset ends it with the board. */

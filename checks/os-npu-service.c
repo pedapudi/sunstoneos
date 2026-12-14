@@ -464,9 +464,9 @@ static void client_all(void)
             fclose(f);
         }
         if (fault_case) {
-            /* The record names the wait the SUBMIT had: to the NPU's end (apps/os/npu.c end(), the open's end when no stop
-             * has published a deadline), which no longer comes from an application finish time. */
-            expected_fault_window_ms[fault_jobs] = (unsigned)((end() - host_time_us()) / 1000);
+            /* The record names the wait the SUBMIT had: it ends NPU_WAITER_MARGIN_US before the NPU's end (apps/os/npu.c
+             * waiter_limit and end()), so a blocked worker's failure precedes the owner's refusal at the end. */
+            expected_fault_window_ms[fault_jobs] = (unsigned)((end() - NPU_WAITER_MARGIN_US - host_time_us()) / 1000);
             const int r = os_npu_submit(1000000);
             fault_result[fault_jobs] = r;
             if (r == 2) fault_seen[fault_jobs] = os_npu_last_fault;
@@ -1341,8 +1341,8 @@ int main(int argc, char **argv)
     }
     check_low_range_unmapped(&npu.device->runtime);
     check_constant_region_read_only();
-    /* The NPU's end (apps/os/npu.c end()), which bounds every wait. The fault case's blocked jobs wait until it, so it is
-     * 8 s there, inside the run's 30 s bound, as the application's finish time that once bounded them was. */
+    /* The NPU's end (apps/os/npu.c end()), which bounds every wait. The fault scenarios end the service at 8 s, so a
+     * blocked worker's reply wait (to 7 s, NPU_WAITER_MARGIN_US before it) ends inside the modeled run. */
     npu.end = long_run ? UINT64_C(1000000000000) : fault_case ? UINT64_C(8000000) : UINT64_C(60000000);
     npu.bootstrap = os_guarded_task_create_affinity_words(bootstrap, "os-npu-boot", STACK, NULL, 4,
                                                           &npu_tasks[0], OS_NPU_AFFINITY);

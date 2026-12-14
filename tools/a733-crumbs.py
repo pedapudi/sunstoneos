@@ -319,7 +319,8 @@ def board_failure(words, defines, elf):
         record['thermal_reading'] = {'channel': value >> 24 & 7, 'celsius': (value & 0xffffff) / 1000,
                                      'stale': bool(value >> 30 & 1)}
     if record['group'] == 'thermal' and value >> 29 == 1:
-        # apps/os/thermal.c lost_liveness(): the thermal owner left liveness; which terms of live() failed.
+        # apps/os/thermal.c lost_liveness(): the thermal owner left liveness; which terms of live() failed. Bit 1, the
+        # application's finish time, is set only by older images, whose application had one.
         names = ('board_live', 'application_deadline', 'clock_provider_failed', 'thermal_failed', 'reading_deadline_passed',
                  'register_lock_retained')
         record['thermal_liveness_lost'] = [n for i, n in enumerate(names) if value >> i & 1]

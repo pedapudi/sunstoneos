@@ -23,7 +23,9 @@ survive the end of the run, and the run ends with the OS's one stop path
    on the USB0 console. The halt requests `OS_STOP_HALT`. The stop's classes
    quiesce, in order, up to the CPU clock class (`OS_QUIESCE_CLOCK`), through
    each owner's own stop path. USB0, the PMIC and thermal keep running. The OS
-   then reports itself halted (`os_stop_halted`).
+   then reports itself halted (`os_stop_halted`) and keeps renewing its
+   watchdog while the services it keeps report. Nothing bounds how long it
+   stays halted: it serves until the runner sends `reboot usb`.
 3. **The host reads.** The runner reads the result and output regions and the
    OS's records with `SS_HOST_MEMORY_OP` (0x82). The OS serves memory reads
    only once it has halted, so a read cannot race the application's writes, and

@@ -132,7 +132,7 @@ void bt_check_classic_hfp_run(const struct bt_check_input *in)
         }
         if (!requested) {
             requested = ss_classic_connect_discovered(input->uuid, input->inquiry_periods,
-                &policy, SS_CLASSIC_HFP_AG, NULL, 0, 0, deadline - at);
+                &policy, SS_CLASSIC_HFP_AG, NULL, 0, 0, UINT64_MAX);
             if (requested < 0) {
                 out.status = 3;
                 break;

@@ -21,6 +21,7 @@
 #include "a733_video_encode_platform.h"
 #include "a733_video_h264_encode.h"
 #include "cpu-return.h"
+#include "media-deadline.h"
 #include "device-fault.h"
 #include "dma_address_width.h"
 #include "aarch64_device_memory.h"

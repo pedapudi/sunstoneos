@@ -199,7 +199,8 @@ runs after it:
    bench. The bench stays reachable because the OS serves USB0 on every boot
    and the runner can end it: it sends `reboot usb` (the OS stops, EL3 writes
    the vendor request and the gate enters FEL), at the start of a run that
-   finds the OS device instead of FEL and at a boot-once run's deadline
+   finds the OS device instead of FEL and at the end of a boot-once run's
+   wait (`--run-seconds`)
    ([board runner](../board-runner.md), reclaiming a serving OS). So
    `tools/boot-slots.py` sets the slot header's autonomous-boot flag on
    every slot, and stage 2 enters the slot's image on any cold record
@@ -218,9 +219,11 @@ runs after it:
    ends in the warm path and FEL after one retry, and the board never loops
    on a boot that cannot serve. No count is needed: the proof is spent by
    the reset that uses it. The stop clears the running value for every
-   target except `reboot` (the `reboot usb`, deadline, thermal and halt
-   stops end serving, so a hang in them goes to FEL); EL3's software-reset
-   fallback keeps the running value only for a `reboot`.
+   target except `reboot` (the `reboot usb`, thermal and halt stops end
+   serving, so a hang in them goes to FEL); EL3's software-reset fallback
+   keeps the running value only for a `reboot`. A bench boot never writes
+   the value, so its hangs keep the warm path to FEL with the breadcrumbs
+   intact for the runner.
 4. **Card writes put the header sector last and re-zero it on a failed
    read-back.** See
    [Writing and removing the first stage](#writing-and-removing-the-first-stage).
