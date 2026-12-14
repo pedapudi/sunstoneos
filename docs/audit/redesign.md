@@ -501,7 +501,7 @@ disagree (`cpu-startup-4`):
 | Copy | `SCR_EL3` | `MDCR_EL3`, `MDCR_EL2` | `SCTLR_EL2` | Entry admission | Set/way invalidate at entry |
 | --- | --- | --- | --- | --- | --- |
 | [platform/a733/monitor.S](../../platform/a733/monitor.S) and [monitor.c](../../platform/a733/monitor.c) | `0x505` (RES1 bits 4-5 clear) | not written | `0` | none | yes |
-| [apps/storage-read-single-core/monitor.c](../../apps/storage-read-single-core/monitor.c) and [start.S](../../apps/storage-read-single-core/start.S) | `0x505` | not written | `0` | yes | yes |
+| apps/storage-read-single-core/monitor.c and start.S | `0x505` | not written | `0` | yes | yes |
 | [platform/a733/cpu_continue.S](../../platform/a733/cpu_continue.S), [platform/a733-smp-cached/continue.S](../../platform/a733-smp-cached/continue.S) | `0x535` (TF-A) | `MTPME`, `0` | RES1 | yes | no |
 
 The Arm architecture leaves the `MDCR` trap fields UNKNOWN after a warm

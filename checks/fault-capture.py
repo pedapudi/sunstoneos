@@ -469,7 +469,7 @@ def line_format(work):
 
 
 def sources():
-    """Constants shared with the stage-2 loader and the single-core patch context."""
+    """Constants shared with the stage-2 loader."""
     loader = (ROOT / 'boot/a733/stage2/loader.c').read_text()
     header = (ROOT / 'include/a733_fault.h').read_text()
     magic = re.search(r'#define REPORT_MAGIC UINT64_C\((0x[0-9a-f]+)\)', loader).group(1)
@@ -477,11 +477,7 @@ def sources():
     assert 'ENTERED = 6' in loader and 'A733_FAULT_STAGE2_ENTERED 6u' in header
     assert re.search(r'struct \{ uint64_t header, generation, load, extent; \} slot\[2\];\s+uint64_t reserved1\[40\];',
                      loader), 'stage-2 report layout changed'
-    with tempfile.TemporaryDirectory() as work:
-        subprocess.run(['patch', '-F0', '--silent', '--output', str(Path(work) / 'out.c'),
-                        str(ROOT / 'platform/a733/platform.c'),
-                        str(ROOT / 'apps/storage-read-single-core/platform.patch')], check=True)
-    return dict(stage2_magic=magic, single_core_patch='applies with fuzz 0')
+    return dict(stage2_magic=magic)
 
 
 def baseline_path(image):

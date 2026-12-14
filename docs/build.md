@@ -59,13 +59,9 @@ not match. A hunk whose exact context sits a few lines away from its recorded
 line is still accepted. No reject file is written.
 
 The central `CMakeLists.txt` uses this function for every profile it includes.
-The standalone boot-CPU projects `apps/crypto-single-core`,
-`apps/pwm-single-core`, `apps/thermal-single-core` and
-`apps/storage-read-single-core` include the same file. The other standalone
-projects under `apps/` and `platform/` define their own copy, which accepts
-fuzz. A host check exercises exact, offset and fuzzy application, applies the
-boot-CPU PWM `main.patch` to `apps/board/main.c` and to a changed copy of it,
-and checks the board-mode rule described below:
+The standalone projects (`apps/latency`, `apps/latency-cost` and the
+`platform/a733-smp*` projects) include the same file. A host check exercises exact, offset and fuzzy application and checks
+the board-mode rule described below:
 
 ```sh
 PATH="$HOME/.cache/sunstoneos/host/usr/lib/llvm-21/bin:$PATH" \
