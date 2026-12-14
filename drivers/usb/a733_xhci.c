@@ -151,11 +151,16 @@ static int guard(struct a733_xhci *x,uint64_t deadline)
  * and never past the deadline, which guard() enforces. A provider can stay
  * BUSY while it waits for a lock this caller holds, so a longer BUSY fails
  * like a refusal. Submission and configuration calls use it too, because
- * their callers treat refusal as a lost session. */
+ * their callers treat refusal as a lost session. The stop retries the same
+ * way: BUSY is contention for the platform lock, not a controller fault, and
+ * the retry only observes again (no access is repeated) within the stop's own
+ * deadline. Without it a BUSY between a stop step's guard and one of its reads
+ * refused the halt (all-services on 3-1, entry 1797287210020494421-4ead1d07:
+ * quiesce 0x801, fault line in checked()). */
 static int settled(struct a733_xhci *x,uint64_t deadline)
 {
     int live=guard(x,deadline);const uint64_t start=x->last_now;
-    while(!x->stop_phase&&!live&&x->last_now-start<BUSY_US)live=guard(x,deadline);
+    while(!live&&x->last_now-start<BUSY_US)live=guard(x,deadline);
     return live;
 }
 /* Every access still needs a fresh observation. */
