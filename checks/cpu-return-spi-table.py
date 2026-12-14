@@ -52,11 +52,6 @@ uint64_t fixture_time MONITOR_DATA;
 uint64_t a733_smp_counter(void){return ++fixture_time;}
 #define TABLE __attribute__((section(".bss.a733_cached_tables"),aligned(4096)))
 uint64_t a733_cached_el3_l2[512] TABLE,a733_cached_el3_l3[512] TABLE;
-/* Every OS image links the USB host's memory aliases, whose L3 tables the monitor mapping marks like the others. */
-#if defined(SUNSTONE_USB_HOST_GENERIC) && SUNSTONE_USB_HOST_GENERIC
-#include "a733_usb_memory.h"
-uint64_t a733_cached_usb_el1_l3[A733_USB_MEMORY_ALIAS_TABLES][512] TABLE;
-#endif
 uint64_t a733_cached_el1_l1[512] TABLE,a733_cached_el1_l2[512] TABLE;
 unsigned char a733_cpu_el1_stacks[8*A733_CONTINUE_STACK_BYTES]
     __attribute__((section(".bss.a733_os_el1_stacks"), aligned(4096)));

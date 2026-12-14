@@ -77,9 +77,7 @@ def main():
     run('link', [ld, '-T', ROOT/'checks/usb-memory.ld', '--gc-sections', '--undefined=a733_cpu_coherence_check_el1',
         *objects, '-o', image_path])
     image = harness.Image(image_path)
-    # This fixture retains the diagnostic images' fixed pool profile. The OS
-    # ledger profile and absence of a linked arena are checked on the actual
-    # USB OS ELF by checks/usb-ledger-alias.py.
+    # This fixture retains the diagnostic images' fixed pool profile.
 
     def machine(decode=1):
         m = walk_fixture.Machine(image)
@@ -112,16 +110,6 @@ def main():
                     assert translated[4] >> 53 & 1
                 else:
                     assert translated[4] >> 5 & 1  # EL3 Nonsecure output.
-        for address in range(0x7a000000, 0x7a600000, 4096):
-            assert walk(m, address, 3) is None
-            translated = walk(m, address, 1)
-            if 0x7a040000 <= address < 0x7a440000:
-                assert translated and translated[:4] == (address-0x37e00000, 3, 2, 3)
-                assert translated[4] >> 53 & 1 and translated[4] >> 54 & 1
-                # Page offsets must preserve identity to the same physical byte.
-                assert walk(m, address+4095, 1)[0] == address-0x37e00000+4095
-            else:
-                assert translated is None
         # Neighboring reservations retain write-back attributes. In
         # particular, no USB NC mapping can reach the NPU pool or staging.
         for low,high in ((0x42a00000,0x43000000),(0x43000000,0x43100000),
@@ -130,11 +118,6 @@ def main():
             for address in range(low,high,4096):
                 translated=walk(m,address,1)
                 assert translated and translated[0]==address and translated[2:4]==(1,3)
-        alias_tables = image.address('a733_cached_usb_el1_l3')
-        for table in range(3):
-            assert walk(m, alias_tables+table*4096, 1) is None  # Tables inaccessible at EL1/EL0.
-            mapped = walk(m, alias_tables+table*4096, 3)
-            assert mapped and mapped[2:4] == (2, 3) and mapped[4] >> 5 & 1
         root = image.address('a733_cached_el1_l1')
         # Every core runs the actual assembly cold check. System registers and
         # DC instructions are modeled; table loads, sums and branches execute.
@@ -144,18 +127,11 @@ def main():
             assert m.call('a733_cpu_coherence_check_el1', root, 1000000) == 1
             flushed = [t[2] for t in m.trace if t[0] == 'dc' and t[1] == 'civac']
             expected = set()
-            for base in [root, image.address('a733_cached_el1_l2'), *[alias_tables+i*4096 for i in range(3)]]:
+            for base in [root, image.address('a733_cached_el1_l2')]:
                 expected.update(range(base, base+4096, 64))
-            assert len(flushed) == 320 and set(flushed) == expected
-        # Each added page is bound by the sum, including an invalid guard PTE.
-        for table in range(3):
-            address = alias_tables+table*4096
-            previous = m.read(address)
-            m.write(address, previous ^ 0x1000)
-            assert m.call('a733_cpu_coherence_check_el1', root, 1000000) == 0xffffffff
-            m.write(address, previous)
-        cases.append(dict(dram_decode=decode, physical_pages_checked=2048, alias_pages_checked=1536,
-            shared_pages=1024, cores_checked=8, maintenance_lines_per_core=320, corrupt_l3_pages_refused=3))
+            assert len(flushed) == 128 and set(flushed) == expected
+        cases.append(dict(dram_decode=decode, physical_pages_checked=2048, cores_checked=8,
+            maintenance_lines_per_core=128))
     result = {'result': 'PASS', 'hardware_access': False, 'cases': cases,
         'session_geometry_checked': bool(args.native_flags),
         'image_sha256': hashlib.sha256(image_path.read_bytes()).hexdigest(),

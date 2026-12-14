@@ -2,7 +2,6 @@
 #include "a733_memory_uncached.h"
 #include "aarch64_device_memory.h"
 #include "owner-memory.h"
-#include "usb-memory.h"
 
 unsigned fixture_mode,fixture_scheduler,fixture_clean;
 uint64_t fixture_base=UINT64_C(0x50000000),fixture_trace[10];
@@ -17,12 +16,6 @@ void *os_owner_memory_below(uint64_t bytes,uint64_t align,unsigned attrs,uint64_
     fixture_trace[0]=bytes;fixture_trace[1]=align;fixture_trace[2]=attrs;fixture_trace[3]=limit;
     ++fixture_trace[4];
     return fixture_mode==1?0:(void *)(uintptr_t)fixture_base;
-}
-int os_usb_memory_alias(uint64_t base,uint64_t bytes)
-{
-    ++fixture_trace[5];fixture_trace[6]=base;fixture_trace[7]=bytes;
-    fixture_trace[8]=a733_usb_memory_parent_base();
-    return fixture_mode!=2;
 }
 int aarch64_device_cache(enum aarch64_cache_op op,uintptr_t base,size_t bytes)
 { (void)op;(void)base;(void)bytes;++fixture_clean;return 1; }
@@ -44,10 +37,6 @@ uint64_t fixture_take_jpeg(void)
     if(!device_memory_retain(p,jpeg))return 0;
     return extent.cpu;
 }
-uint64_t fixture_to_app(uint64_t base,uint64_t bytes)
-{ return (uintptr_t)a733_usb_memory_to_app((void *)(uintptr_t)base,(size_t)bytes); }
-uint64_t fixture_from_app(uint64_t base,uint64_t bytes)
-{ return (uintptr_t)a733_usb_memory_from_app((void *)(uintptr_t)base,(size_t)bytes); }
 int fixture_pool_valid(unsigned variant)
 {
     struct device_memory_pool *p=a733_memory_uncached_init();

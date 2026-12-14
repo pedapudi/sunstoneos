@@ -709,7 +709,7 @@ if(SUNSTONE_G2D_CONVERT_VARIANTS)
 endif()
 # Every OS image links the USB host's input, serial and camera class services (drivers/usb/host, cmake/a733-board.cmake)
 # with the interrupt-completed host, and grants them by the session's device bits. Their memory is the ledger's.
-target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_USB_HOST_GENERIC=1 SUNSTONE_USB_APP_ALIAS=1 SUNSTONE_USB_LEDGER_MEMORY=1)
+target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_USB_HOST_GENERIC=1 SUNSTONE_USB_OS_HOST=1 SUNSTONE_USB_LEDGER_MEMORY=1)
 target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_USB_LEDGER_MEMORY=1)
 if(NOT SUNSTONE_A733_OS_USB_JPEG)
   # The retained JPEG adapter still needs owner passes for setup and copied

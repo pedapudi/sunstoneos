@@ -4,15 +4,6 @@
 #include "a733_cpu_start.h"
 #include "a733_device_memory_layout.h"
 #include "os_memory_tables.h"
-#if defined(SUNSTONE_A733_OS) && defined(SUNSTONE_USB_HOST_GENERIC) && SUNSTONE_USB_HOST_GENERIC
-#include "umem.h"
-#include "umem_cpu.h"
-#include "sunstone_stack_callbacks.h"
-#include "app_region.h"
-#include "aarch64_device_memory.h"
-extern struct umem *os_large_umem(void);
-extern const struct app_space *os_large_space(void);
-#endif
 #ifdef SUNSTONE_A733_OS
 #include "../../apps/os/application.h"
 #endif
@@ -23,9 +14,7 @@ extern const struct app_space *os_large_space(void);
 #endif
 #endif
 /* Physical pools use 2 MiB level-2 blocks, so one translation per block
- * checks their attributes at admission. The generic USB application alias
- * uses separate level-3 pages and is outside those allocator checks.
- * checks/usb-memory.py verifies its page permissions and physical targets. */
+ * checks their attributes at admission. */
 const uintptr_t a733_local_pool_stride = (uintptr_t)2 << 20;
 #if defined(A733_GPU_OUTPUT_EL0_READ_ONLY) && defined(SUNSTONE_A733_EXTENDED_DEVICE_MEMORY)
 #error "The read-only GPU output view rewrites local-layout entries; the extended layout has none"
@@ -56,9 +45,6 @@ __attribute__((used, retain)) uint32_t os_el1_stack_used_bytes(unsigned core)
     return 0;
 }
 #endif
-#endif
-#if defined(SUNSTONE_USB_HOST_GENERIC) && SUNSTONE_USB_HOST_GENERIC
-uint64_t a733_cached_usb_el1_l3[A733_USB_MEMORY_ALIAS_TABLES][512] TABLE;
 #endif
 /* Word 0 holds the EL1 table sum; the rest keeps the line to itself. Code
  * names it last so that it follows the table pages (checks/cpu-table-walks.py). */
@@ -125,9 +111,8 @@ extern const char __app_image_start[] __attribute__((weak)), __app_rodata_start[
     __app_data_start[] __attribute__((weak)), __app_image_end[] __attribute__((weak));
 /* Each level-1 slot the area occupies becomes a level-2 table of 2 MiB blocks with the slot's attributes, mapped as the
  * image's own blocks are: text read-only and executable at EL1 and EL0 (AP[2:1] = 0b11, PXN and UXN clear), read-only data
- * read-only and execute-never, data read-write at EL1 and EL0 and execute-never. Every task reaches them, whatever its
- * space, as it reaches the core's blocks: kernel code that runs in any task links and unlinks the application's task
- * records, which lie in its bss. The slot must be mapped already: the DRAM decode check passed there. */
+ * read-only and execute-never, data read-write at EL1 and EL0 and execute-never. Every task runs at EL1 and reaches them
+ * as it reaches the core's blocks. The slot must be mapped already: the DRAM decode check passed there. */
 static int area_tables(void)
 {
     const uint64_t text = (uintptr_t)__app_image_start, rodata = (uintptr_t)__app_rodata_start,
@@ -277,12 +262,7 @@ int a733_cached_memory_prepare(void)
          * Device mapping of the remaining monitor pages. */
         if (a >= (uintptr_t)__tables_start && a + 4096 <= (uintptr_t)__tables_end) {
             v |= 8 | (UINT64_C(3) << 8);
-            if (a == (uintptr_t)a733_cached_el1_l1 || a == (uintptr_t)a733_cached_el1_l2
-#if defined(SUNSTONE_USB_HOST_GENERIC) && SUNSTONE_USB_HOST_GENERIC
-                || (a >= (uintptr_t)a733_cached_usb_el1_l3 &&
-                    a < (uintptr_t)a733_cached_usb_el1_l3 + sizeof(a733_cached_usb_el1_l3))
-#endif
-            ) v |= BIT(5);
+            if (a == (uintptr_t)a733_cached_el1_l1 || a == (uintptr_t)a733_cached_el1_l2) v |= BIT(5);
         }
         a733_cached_el3_l3[i] = v;
     }
@@ -334,41 +314,15 @@ int a733_cached_memory_prepare(void)
         a733_cached_el1_l2[i]=common|BIT(53);
     }
 #endif
-    /* The application alias contains payload pages only. AP=11 is read-only
-     * at EL0 and EL1; drivers write through the private identity view. */
-    for(unsigned table=0;table<A733_USB_MEMORY_ALIAS_TABLES;++table){
-        uintptr_t va=A733_USB_MEMORY_ALIAS_BASE+(uintptr_t)table*0x200000;
-        for(unsigned page=0;page<512;++page){
-            uintptr_t address=va+(uintptr_t)page*4096;
-            uint64_t v=0;
-#if !defined(SUNSTONE_USB_LEDGER_MEMORY) || !SUNSTONE_USB_LEDGER_MEMORY
-            if(address>=A733_USB_MEMORY_APP_START&&address<A733_USB_MEMORY_APP_END)
-                v=(address-A733_USB_MEMORY_ALIAS_BASE+A733_USB_MEMORY_BASE)|BIT(54)|BIT(53)|
-                    BIT(10)|(UINT64_C(3)<<8)|(UINT64_C(3)<<6)|8|3;
-#else
-            (void)address; /* Admission binds the payload after its NC allocation. */
-#endif
-            a733_cached_usb_el1_l3[table][page]=v;
-        }
-        unsigned i=(unsigned)((va-0x40000000)>>21);
-        a733_cached_el1_l2[i]=(uintptr_t)a733_cached_usb_el1_l3[table]|3;
-        a733_cached_el3_l2[i]=0;
-    }
 #endif
     #if defined(SUNSTONE_A733_OS)
     if (!area_tables()) return 0;
-    /* The table and stack aliases share the walker's write-back policy.
-     * Application roots retain the EL1-only entry below the ledger's upper ranges. */
+    /* The table and stack aliases share the walker's write-back policy. */
     for (unsigned i = 0; i < 512; ++i) a733_cached_table_alias_l3[i] = 0;
     const uint64_t flags = BIT(54) | BIT(53) | BIT(10) | (UINT64_C(3) << 8) | 4 | 3;
     a733_cached_table_alias_l3[0] = (uintptr_t)a733_cached_el1_l1 | flags;
     a733_cached_table_alias_l3[1] = (uintptr_t)a733_cached_el1_l2 | flags;
     enum { stack_page = (OS_EL1_STACK_BASE - OS_KERNEL_TABLE_ALIAS_BASE) / OS_EL1_STACK_PAGE };
-    #if defined(SUNSTONE_USB_HOST_GENERIC) && SUNSTONE_USB_HOST_GENERIC
-    _Static_assert(stack_page >= 2 + A733_USB_MEMORY_ALIAS_TABLES, "stack and USB table aliases overlap");
-    for (unsigned i = 0; i < A733_USB_MEMORY_ALIAS_TABLES; ++i)
-        a733_cached_table_alias_l3[2 + i] = (uintptr_t)a733_cached_usb_el1_l3[i] | flags;
-    #endif
     for (unsigned slot = 2; slot < 4; ++slot)
         a733_cached_table_alias_l3[OS_KERNEL_AREA_ALIAS_INDEX(slot)] = (uintptr_t)a733_cached_el1_area_l2[slot - 2] | flags;
     _Static_assert(stack_page >= 2 && A733_CONTINUE_STACK_BYTES % OS_EL1_STACK_PAGE == 0,
@@ -392,10 +346,6 @@ int a733_cached_memory_prepare(void)
     for (unsigned i = 0; i < 512; ++i)
         sum += a733_cached_table_alias_l3[i] + a733_cached_el1_area_l2[0][i] + a733_cached_el1_area_l2[1][i];
     #endif
-    #if defined(SUNSTONE_USB_HOST_GENERIC) && SUNSTONE_USB_HOST_GENERIC
-    for(unsigned table=0;table<A733_USB_MEMORY_ALIAS_TABLES;++table)
-        for(unsigned page=0;page<512;++page)sum+=a733_cached_usb_el1_l3[table][page];
-#endif
     a733_cached_el1_table_sum[0] = sum;
 #if defined(SUNSTONE_A733_EXTENDED_DEVICE_MEMORY)
     return a733_device_memory_tables_complete();
@@ -404,50 +354,3 @@ int a733_cached_memory_prepare(void)
 #endif
 }
 
-#if defined(SUNSTONE_A733_OS) && defined(SUNSTONE_USB_HOST_GENERIC) && SUNSTONE_USB_HOST_GENERIC
-/* Admission binds the payload view once, after the ledger owns the NC arena
- * and before an application root copies the kernel's slot-1 table. */
-int os_usb_memory_alias(uint64_t parent_base, uint64_t parent_bytes)
-{
-    static uint64_t bound_base, bound_bytes;
-    if (bound_base) return parent_base == bound_base && parent_bytes == bound_bytes;
-    if (!parent_base || (parent_base & (UMEM_CHUNK - 1)) || parent_bytes != A733_USB_MEMORY_PARENT_BYTES ||
-        parent_base >= (UINT64_C(1) << 32) || parent_bytes > (UINT64_C(1) << 32) - parent_base || os_large_space()) return 0;
-    struct umem *u = os_large_umem();
-    struct umem_buf b;
-    struct umem_extent e;
-    if (!u || umem_lookup(u, parent_base, &b) || umem_describe(u, &b, &e, 0) ||
-        e.owner != UMEM_OWNER_KERNEL || e.policy != UMEM_NC || e.bytes < parent_bytes) return 0;
-    /* Refuse the complete mapping before writing any alias descriptor. */
-    for (uint64_t offset = A733_USB_MEMORY_DATA_OFFSET;
-         offset < A733_USB_MEMORY_DATA_OFFSET + A733_USB_MEMORY_DATA_BYTES; offset += UMEM_PAGE) {
-        struct aarch64_translation tr;
-        if (!aarch64_device_translate((uintptr_t)(parent_base + offset), 1, &tr) ||
-            tr.physical != parent_base + offset || tr.attributes != 0x44 ||
-            (tr.shareability != 2 && tr.shareability != 3)) return 0;
-    }
-    uint64_t (*tables)[512] = (uint64_t (*)[512])(uintptr_t)(OS_KERNEL_TABLE_ALIAS_BASE + 2 * 4096);
-    const struct umem_cpu_ops *cpu = &umem_cpu_el1;
-    for (unsigned t = 0; t < A733_USB_MEMORY_ALIAS_TABLES; ++t)
-        for (unsigned p = 0; p < 512; ++p) SS_STACK_CALL(umem_cpu_ops.store, cpu->store)(cpu->ctx, &tables[t][p], 0);
-    SS_STACK_CALL(umem_cpu_ops.dsb_ish, cpu->dsb_ish)(cpu->ctx);
-    for (uint64_t offset = A733_USB_MEMORY_DATA_OFFSET;
-         offset < A733_USB_MEMORY_DATA_OFFSET + A733_USB_MEMORY_DATA_BYTES; offset += UMEM_PAGE)
-        SS_STACK_CALL(umem_cpu_ops.tlbi_va_all_asids, cpu->tlbi_va_all_asids)(cpu->ctx, A733_USB_MEMORY_ALIAS_BASE + offset);
-    SS_STACK_CALL(umem_cpu_ops.dsb_ish, cpu->dsb_ish)(cpu->ctx);
-    SS_STACK_CALL(umem_cpu_ops.isb, cpu->isb)(cpu->ctx);
-    for (unsigned t = 0; t < A733_USB_MEMORY_ALIAS_TABLES; ++t)
-        for (unsigned p = 0; p < 512; ++p) {
-            uint64_t offset = (uint64_t)t * UMEM_CHUNK + (uint64_t)p * UMEM_PAGE;
-            uint64_t d = 0;
-            if (offset >= A733_USB_MEMORY_DATA_OFFSET && offset < A733_USB_MEMORY_DATA_OFFSET + A733_USB_MEMORY_DATA_BYTES)
-                d = (parent_base + offset) | BIT(54) | BIT(53) | BIT(10) | (UINT64_C(3) << 8) |
-                    (UINT64_C(3) << 6) | 8 | 3;
-            SS_STACK_CALL(umem_cpu_ops.store, cpu->store)(cpu->ctx, &tables[t][p], d);
-        }
-    SS_STACK_CALL(umem_cpu_ops.dsb_ish, cpu->dsb_ish)(cpu->ctx);
-    SS_STACK_CALL(umem_cpu_ops.isb, cpu->isb)(cpu->ctx);
-    bound_base = parent_base; bound_bytes = parent_bytes;
-    return 1;
-}
-#endif
