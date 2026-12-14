@@ -76,6 +76,13 @@ static int write32(void *cookie,uintptr_t a,uint32_t v)
         if(v!=4)return 0;
     } else if(a==UINT32_C(0x02002d10)||a==UINT32_C(0x02002d1c)) {
         uint32_t mask=a==UINT32_C(0x02002d10)?UINT32_C(0x87001f1f):UINT32_C(0x10001);
+        a733_mmio_dsb_sy();
+        uint32_t old=a733_mmio_read32(a);
+        /* The fault's containment (a733_radio_platform.c contain) clears the module gate alone, whatever route and
+         * divisor the clock was left with. */
+        if(a==UINT32_C(0x02002d10)&&(old&UINT32_C(0x80000000))&&v==(old&~UINT32_C(0x80000000))) {
+            a733_mmio_write32_dsb_sy_both(a,v);return 1;
+        }
         if(a==UINT32_C(0x02002d10)) {
             /* Identification: SYS24M / 30. The bus points (a733_radio_platform.c
              * points): PERI0 400 MHz / 8, / 4 and / 1, and PERI0 300 MHz / 1.
@@ -85,8 +92,6 @@ static int write32(void *cookie,uintptr_t a,uint32_t v)
             if(clock!=29&&clock!=UINT32_C(0x01000007)&&clock!=UINT32_C(0x01000003)&&
                clock!=UINT32_C(0x01000000)&&clock!=UINT32_C(0x02000000))return 0;
         }
-        a733_mmio_dsb_sy();
-        uint32_t old=a733_mmio_read32(a);
         if((old^v)&~mask)return 0;
     }
     a733_mmio_write32_dsb_sy_both(a,v);return 1;

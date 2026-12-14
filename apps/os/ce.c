@@ -223,8 +223,7 @@ static int op_poll(void *v,uint8_t block[A733_CE_PROBE_BYTES])
         ((unsigned)r&7u)<<16|((ce.engine.status_ns>>4)&3u)<<19|(ce.engine.error_ns&7u)<<21;
     return r==A733_CE_RANDOM?1:(r==A733_CE_PENDING||r==A733_CE_BUSY)?0:-1;
 }
-/* Capture the CE engine and reservoir state before a733_clock_retain() marks the
- * shared clock registry failed, so thermal liveness does not mask a CE timeout. */
+/* Capture the CE engine and reservoir state at the controller's first fault, before its containment and token release. */
 void a733_ce_retained_note(const struct a733_ce *p,unsigned line,const void *here)
 {
     if(p!=&ce.engine)return;
@@ -239,15 +238,14 @@ void a733_ce_retained_note(const struct a733_ce *p,unsigned line,const void *her
     const uint32_t value=(p->status_ns&0xffffu)|((p->error_ns&0xffffu)<<16);
     board_fail_note(SUNSTONE_CRUMB_FAIL_CE<<12|fail_line|aux<<16|SUNSTONE_CRUMB_CE_ENGINE,value,here);
 }
-/* A failure inside the controller retains its own resources. Before the engine exists the bring-up is complete and consistent (or retained by the clock code itself), no task has started, and nothing is retained, so the session returns with its record. */
+/* A failure after the engine exists is the controller's fault (a733_ce_fault): noted once, the CE block reset and
+ * gated, its clock token released. Before the engine exists the bring-up is complete and consistent (or handled by the
+ * clock code itself) and no task has started, so the session returns with its record. */
 static void op_retain(void *v)
 {
     (void)v;
     (void)a733_ce_events_disarm(&ce.events);
-    if(ce.token.id&&ce.engine.initialized){
-        a733_ce_retained_note(&ce.engine,(unsigned)__LINE__,SUNSTONE_CRUMB_HERE());
-        (void)a733_clock_retain(&providers.shared.clocks,&ce.token);
-    }
+    if(ce.token.id&&ce.engine.initialized)(void)a733_ce_fault(&ce.engine);
 }
 /* The failing step's own detail for the record. Bring-up: the clock provision's first failing source line (bits 11:0)
  * and the admission denial (bits 20:12). Allocation: the step that failed (bits 3:0: 1 no ledger, 2 alloc, 3 prepare,

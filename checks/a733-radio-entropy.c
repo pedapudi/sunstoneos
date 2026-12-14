@@ -122,7 +122,7 @@ int main(void)
     reads=b.model.reads;writes=b.model.writes;current=IP;memset(out,0xa5,sizeof(out));
     assert(!a733_radio_entropy_bytes(&a,out,32));unchanged(out,sizeof(out));
     current=OWNER;assert(a733_radio_entropy_poll(&a)==A733_RADIO_ENTROPY_RETAINED);
-    assert(b.model.reads==reads && b.model.writes==writes);
+    contained(&b.model,reads,writes);
     cleared(b.model.service.staging,sizeof(b.model.service.staging));cleared(a.reservoir,sizeof(a.reservoir));
 
     /* Another typed client's fault is visible while that client still holds the pool. */
@@ -134,7 +134,7 @@ int main(void)
     current=OWNER;assert(a733_radio_entropy_poll(&a)==A733_RADIO_ENTROPY_BUSY && atomic_load(&a.fault));
     mutex_owner=NULL;
     assert(a733_radio_entropy_poll(&a)==A733_RADIO_ENTROPY_RETAINED);
-    assert(b.model.reads==reads && b.model.writes==writes);
+    contained(&b.model,reads,writes);
 
     /* An admitted refill expires even while another pool user holds its mutex. */
     init(&b,&q,&a);assert(fill(&b,&a)==A733_RADIO_ENTROPY_READY);
@@ -147,7 +147,7 @@ int main(void)
     assert(a733_radio_entropy_poll(&a)==A733_RADIO_ENTROPY_BUSY && atomic_load(&a.fault) && !a.count);
     current=IP;memset(out,0xa5,sizeof(out));assert(!a733_radio_entropy_bytes(&a,out,1));unchanged(out,sizeof(out));
     current=OWNER;mutex_owner=NULL;assert(a733_radio_entropy_poll(&a)==A733_RADIO_ENTROPY_RETAINED);
-    assert(b.model.reads==reads && b.model.writes==writes);empty_staging(&b.model);
+    contained(&b.model,reads,writes);empty_staging(&b.model);
 
     /* Waiting for the same occupied CE client does not renew the refill bound. */
     init(&b,&q,&a);uint64_t old=0;struct a733_ce_entropy other={0};

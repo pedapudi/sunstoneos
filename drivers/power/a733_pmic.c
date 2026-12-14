@@ -8,6 +8,7 @@ extern void os_obs_pmic(const struct a733_pmic_snapshot *) __attribute__((weak))
 #include "a733_clock_reference.h"
 #include "a733_gpu_opp.h"
 #include "a733_range.h"
+#include "a733_fault_order.h"
 #define TWI UINT32_C(0x07083000)
 #define BIT(n) (UINT32_C(1)<<(n))
 #define POLL_PHASES 8u /* Bus phases one poll may advance. */
@@ -80,12 +81,50 @@ static int enter(struct a733_pmic *p)
 }
 static enum a733_pmic_status leave(struct a733_pmic *p,enum a733_pmic_status r)
 {atomic_store_explicit(&p->busy,0,memory_order_release);return r;}
+static int rd(struct a733_pmic *p,uintptr_t a,uint32_t *v)
+{return SS_STACK_CALL(a733_pmic_ops.read, p->pmic_bus_ops.read)(p->cookie,a,v)==1;}
+static int wr(struct a733_pmic *p,uintptr_t a,uint32_t v)
+{return SS_STACK_CALL(a733_pmic_ops.write, p->pmic_bus_ops.write)(p->cookie,a,v)==1;}
+/* R_CCU's TWI bus gate/reset word: S_TWI0 gate bit 0 and reset bit 16 (A733_CLOCK_S_TWI0 in a733_clock_leases.h);
+ * S_TWI1 has bits 1 and 17 and S_TWI2 bits 2 and 18. */
+#define TWI_BGR UINT32_C(0x0701019c)
+#define TWI0_GATE BIT(0)
+#define TWI0_RESET BIT(16)
+/* Provider task only, once. The I2C mutex goes back first: platform locks do not nest, and the bus is not used again.
+ * Then, under the register lock with a bounded wait, the gate and then the reset are cleared, each a read-modify-write
+ * of S_TWI0's bit alone, read back: the order the Type-C provider takes S_TWI1 down in the same word
+ * (platform/a733/typec_native.c, its stop). No PMIC register is written. */
+static unsigned contain(struct a733_pmic *p)
+{
+    void *c=p->cookie;
+    if(p->held) {
+        SS_STACK_CALL(a733_pmic_ops.retain, p->pmic_bus_ops.retain)(c);p->retained=1;p->held=0;
+    }
+    if(!p->pmic_bus_ops.registers_enter || !p->pmic_bus_ops.registers_leave)return A733_PMIC_CONTAIN_NO_PATH;
+    uint64_t now;
+    if(SS_STACK_CALL(a733_pmic_ops.now, p->pmic_bus_ops.now)(c,&now)!=1 || now>UINT64_MAX-A733_PMIC_CONTAIN_US ||
+       SS_STACK_CALL(a733_pmic_ops.registers_enter, p->pmic_bus_ops.registers_enter)(c,now+A733_PMIC_CONTAIN_US)!=1)
+        return A733_PMIC_CONTAIN_NO_LOCK;
+    uint32_t v;unsigned result=A733_PMIC_CONTAINED;
+    if(!rd(p,TWI_BGR,&v) ||
+       ((v&TWI0_GATE) && (!wr(p,TWI_BGR,v&~TWI0_GATE) || !rd(p,TWI_BGR,&v) || (v&TWI0_GATE))) ||
+       ((v&TWI0_RESET) && (!wr(p,TWI_BGR,v&~TWI0_RESET) || !rd(p,TWI_BGR,&v) || (v&TWI0_RESET))))
+        result=A733_PMIC_CONTAIN_WRITE;
+    SS_STACK_CALL(a733_pmic_ops.registers_leave, p->pmic_bus_ops.registers_leave)(c);
+    return result;
+}
+/* A provider fault: every client sees it through the state word. Its number is taken at the first fault, on whichever
+ * task found it; two clients that find it at once may both draw a number, and the first stored is kept. The
+ * containment runs on the provider task, now or at its next poll (a733_pmic_work's RETAIN). */
 static enum a733_pmic_status fault(struct a733_pmic *p)
 {
-    if(p->held && !p->retained && SS_STACK_CALL(a733_pmic_ops.current, p->pmic_bus_ops.current)(p->cookie)==1) {
-        SS_STACK_CALL(a733_pmic_ops.retain, p->pmic_bus_ops.retain)(p->cookie);p->retained=1;
+    if(!__atomic_load_n(&p->fault_order,__ATOMIC_RELAXED)) {
+        uint32_t none=0;
+        (void)__atomic_compare_exchange_n(&p->fault_order,&none,a733_fault_order_next(),0,__ATOMIC_RELAXED,__ATOMIC_RELAXED);
     }
     p->failed=1;a733_power_authority_set(&p->rails->authority,A733_POWER_PROVIDER_FAULT);
+    if(!p->contained && SS_STACK_CALL(a733_pmic_ops.current, p->pmic_bus_ops.current)(p->cookie)==1)
+        p->contained=contain(p);
     return A733_PMIC_RETAINED;
 }
 /* Revocation check at poll entry and before each further bus phase: one
@@ -105,10 +144,6 @@ static int timely(struct a733_pmic *p)
 {return time_now(p) && p->last_now<p->deadline;}
 /* Register accesses make no time read: transfer() checks the deadline once
  * per bus phase, and admission and startup once after their reads. */
-static int rd(struct a733_pmic *p,uintptr_t a,uint32_t *v)
-{return SS_STACK_CALL(a733_pmic_ops.read, p->pmic_bus_ops.read)(p->cookie,a,v)==1;}
-static int wr(struct a733_pmic *p,uintptr_t a,uint32_t v)
-{return SS_STACK_CALL(a733_pmic_ops.write, p->pmic_bus_ops.write)(p->cookie,a,v)==1;}
 static int match(struct a733_pmic *p,uintptr_t a,uint32_t mask,uint32_t expected)
 {uint32_t v;return rd(p,a,&v) && (v&mask)==expected;}
 static struct a733_pmic_lifetime identity(struct a733_pmic *p)
@@ -218,10 +253,10 @@ unsigned a733_pmic_work(const struct a733_pmic *p,uint64_t now,uint64_t *spin_un
             respin=now+(p->bit_ns/4u+999u)/1000u;
         *spin_until=phase_end>respin ? phase_end : respin;
     }
-    /* fault() sets the state word after the plain failed flag; held and
-     * retained change only on this task. */
+    /* fault() sets the state word after the plain failed flag; contained
+     * changes only on this task. */
     if(a733_power_authority_load(&p->rails->authority)&A733_POWER_PMIC_TRANSFER)
-        return A733_PMIC_WORK_FAILED|(p->held && !p->retained ? A733_PMIC_WORK_RETAIN : 0);
+        return A733_PMIC_WORK_FAILED|(!p->contained ? A733_PMIC_WORK_RETAIN : 0);
     unsigned work=p->stage!=S_READY ? A733_PMIC_WORK_STARTUP : 0;
     if(atomic_load_explicit(&p->queued,memory_order_acquire))work|=A733_PMIC_WORK_QUEUED;
     if(p->active<A733_PMIC_REQUESTS)work|=A733_PMIC_WORK_ACTIVE|(p->waiting ? A733_PMIC_WORK_WAITING : 0);

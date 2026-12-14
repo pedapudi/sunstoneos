@@ -1,3 +1,4 @@
+#include "a733_fault_order.h"
 #include "npu_construct.h"
 #include "a733_npu_startup.h"
 #include "sunstone_stack_callbacks.h"
@@ -256,12 +257,36 @@ static int check_at(struct a733_npu_startup *s,uintptr_t a,uint32_t mask,uint32_
     (void)site;(void)where;return 0;
 }
 #define check(s,a,mask,expected) check_at(s,a,mask,expected,SUNSTONE_CRUMB_FAIL_SITE(NPU),SUNSTONE_CRUMB_HERE())
+static int route_to_cpu(struct a733_npu_startup *s);
+/* The fault's containment (A733_NPU_CONTAINED), once: local stop's table and the SRAM route back, the order of
+ * a733_npu_startup_stop, under the register lock the fault holds or takes with a bounded wait. The time read is the
+ * raw one: the startup deadline has often passed by the time of a fault. */
+static unsigned contain(struct a733_npu_startup *s)
+{
+    if(!s->clock.id)return A733_NPU_CONTAIN_UNOWNED;
+    const int held=s->register_held!=0;
+    if(!held) {
+        uint64_t t;
+        if(SS_STACK_CALL(npu_startup_ops.now, s->ops.now)(s->cookie,&t)!=1 || t>UINT64_MAX-A733_NPU_CONTAIN_US ||
+           SS_STACK_CALL(npu_startup_ops.enter, s->ops.enter)(s->cookie,t+A733_NPU_CONTAIN_US)!=1)
+            return A733_NPU_CONTAIN_NO_LOCK;
+        s->register_held=1;
+    }
+    const unsigned result=apply(s,local_stop,STEPS(local_stop)) && (!s->sram_routed || route_to_cpu(s)) ?
+        A733_NPU_CONTAINED : A733_NPU_CONTAIN_WRITE;
+    if(held)SS_STACK_CALL(npu_startup_ops.retain, s->ops.retain)(s->cookie);
+    else SS_STACK_CALL(npu_startup_ops.leave, s->ops.leave)(s->cookie);
+    s->register_held=0;
+    return result;
+}
 static enum a733_npu_platform_result fault_at(struct a733_npu_startup *s,uint32_t site,const void *where)
 {
     STARTUP_STATE_FAIL(s,s->stage,site,where);(void)site;(void)where;
     atomic_store_explicit(&s->window_open,0,memory_order_release);
     s->failed=1;
-    if(s->register_held)SS_STACK_CALL(npu_startup_ops.retain, s->ops.retain)(s->cookie);
+    (void)a733_fault_order_take(&s->fault_order);
+    if(!s->contained)s->contained=contain(s);
+    else if(s->register_held){SS_STACK_CALL(npu_startup_ops.retain, s->ops.retain)(s->cookie);s->register_held=0;}
     return RETAINED;
 }
 /* Before local PLL/NPU writes: release tokens. Established shared gates
@@ -753,6 +778,8 @@ static enum a733_npu_platform_result physical_off_refused(struct a733_npu_startu
     }
     sunstone_crumb(SUNSTONE_CRUMB_NPU_POWER_REFUSED,s->off_refusal);
     STATE_FAIL(s,s->off_refusal);
+    /* A refusal of the board policy, not a hardware fault: the block stays as it is, with no register access. */
+    if(!s->contained)s->contained=A733_NPU_CONTAIN_REFUSAL;
     return fault(s);
 }
 enum a733_npu_platform_result a733_npu_startup_power_off(struct a733_npu_startup *s)

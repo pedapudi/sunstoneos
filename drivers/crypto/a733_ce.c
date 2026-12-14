@@ -12,6 +12,7 @@
 #include "a733_clock_reference.h"
 #include "a733_ce.h"
 #include "a733_ce_digest_methods.h"
+#include "a733_fault_order.h"
 #include "sunstone_crumb.h"
 #include <stddef.h>
 #define CCU UINT32_C(0x02002000)
@@ -145,16 +146,60 @@ static enum a733_ce_result finish(struct a733_ce *p,enum a733_ce_result r)
 {atomic_store_explicit(&p->busy,0,memory_order_release);return r;}
 __attribute__((weak)) void a733_ce_retained_note(const struct a733_ce *p,unsigned line,const void *here)
 {(void)p;(void)line;(void)here;}
+/* The CE's own block, taken down in the order of a733_ce_clock_retire, the reverse of a733_ce_clock_provision's
+ * bring-up: the bus gate (CE_BGR_REG bit 1), the CE's MBUS gate (bit 2 of CCU 0x5e4, whose other bits belong to other
+ * modules), the module clock gate (CE_CLK_REG bit 31), the other gate (CE_BGR_REG bit 0), both resets (CE_BGR_REG
+ * CE_SYS_RST bit 17 and CE_RST bit 16; U-Boot clock_autogen.h:2506-2517, as a733_ce_clock.c cites), then the module
+ * source and divider. Provision brings the CE up from exactly this state. A task in flight does not hold this back:
+ * provision takes the same reset-and-gate step on a CE found enabled at entry, as the exclusion of whatever DMA the
+ * boot left running. Each step is a read-modify-write of the CE's own bits under the register lock, read back; the
+ * raw callbacks, because the request's deadline may be what faulted. No PLL, fabric word or other parent is written. */
+static const struct { uint32_t offset,bits; } contain_steps[]={
+    {0xac4,BIT(1)},{0x5e4,BIT(2)},{0xac0,BIT(31)},{0xac4,BIT(0)},{0xac4,BIT(17)|BIT(16)},{0xac0,0x0700001f}};
+static unsigned contain(struct a733_ce *p)
+{
+    void *c=p->cookie;
+    if (!p->held) {
+        uint64_t now;
+        if (SS_STACK_LOAD(a733_ce_ops.now_us, p->ops.now_us)(c,&now)!=1 || now>UINT64_MAX-A733_CE_CONTAIN_US)
+            return A733_CE_CONTAIN_NO_LOCK;
+        int lock=SS_STACK_LOAD(a733_ce_ops.enter, p->ops.enter)(c,now+A733_CE_CONTAIN_US);
+        if (lock!=1) {if (lock) SS_STACK_LOAD(a733_ce_ops.retain, p->ops.retain)(c);return A733_CE_CONTAIN_NO_LOCK;}
+        p->held=1;
+    }
+    unsigned result=A733_CE_CONTAINED;
+    for (unsigned i=0;i<sizeof(contain_steps)/sizeof(contain_steps[0]);++i) {
+        const uintptr_t a=CCU+contain_steps[i].offset;const uint32_t bits=contain_steps[i].bits;
+        uint32_t v;
+        if (SS_STACK_LOAD(a733_ce_ops.read, p->ops.read)(c,a,&v)!=1) {result=A733_CE_CONTAIN_WRITE;break;}
+        if (!(v&bits)) continue;
+        if (SS_STACK_LOAD(a733_ce_ops.write, p->ops.write)(c,a,v&~bits)!=1 ||
+            SS_STACK_LOAD(a733_ce_ops.read, p->ops.read)(c,a,&v)!=1 || (v&bits)) {result=A733_CE_CONTAIN_WRITE;break;}
+    }
+    /* The retain callback gives the lock back (a733_platform_lock_retain), the fault staying the CE's own. */
+    SS_STACK_LOAD(a733_ce_ops.retain, p->ops.retain)(c);p->held=0;
+    return result;
+}
 static enum a733_ce_result fail_at(struct a733_ce *p,unsigned line,const void *here)
 {
     if (!p->fail_line) p->fail_line=line;
-    if (!p->fault) a733_ce_retained_note(p,line,here);
-    p->fault=1;
+    if (!p->fault) {
+        (void)a733_fault_order_take(&p->fault_order);
+        a733_ce_retained_note(p,line,here);
+        p->fault=1;p->contained=contain(p);
+    }
     if (p->held) {SS_STACK_LOAD(a733_ce_ops.retain, p->ops.retain)(p->cookie);p->held=0;}
     if (a733_clock_retain(p->registry,&p->token)==A733_CLOCK_BUSY) return finish(p,A733_CE_BUSY);
     p->stage=FAILED;return finish(p,A733_CE_RETAINED);
 }
 #define failed(p) fail_at((p),(unsigned)__LINE__,SUNSTONE_CRUMB_HERE())
+enum a733_ce_result a733_ce_fault(struct a733_ce *p)
+{
+    if (!p || !p->initialized || p->self!=(uintptr_t)p) return A733_CE_INVALID;
+    if (atomic_exchange_explicit(&p->busy,1,memory_order_acquire)) return A733_CE_BUSY;
+    if (p->stage==FAILED) return finish(p,A733_CE_RETAINED);
+    return failed(p);
+}
 static enum a733_ce_result poll(struct a733_ce *p,uint8_t *output,size_t output_bytes)
 {
     if (!p || !p->initialized || p->self!=(uintptr_t)p || !p->task_configured || !output ||

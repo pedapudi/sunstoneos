@@ -491,7 +491,12 @@ int npu_convolution_bind(struct npu_convolution *c,struct a733_npu_startup *star
 static enum a733_npu_platform_result platform_step(struct npu_convolution *c,int stop)
 {
     if(!c || !c->bound || !c->startup || xTaskGetSchedulerState()!=taskSCHEDULER_RUNNING ||
-       xTaskGetCurrentTaskHandle()!=c->startup->task || !good(c))return A733_NPU_PLATFORM_RETAINED;
+       xTaskGetCurrentTaskHandle()!=c->startup->task)return A733_NPU_PLATFORM_RETAINED;
+    /* A fault resets the NPU's own block through the startup, once no job can still be running (the runtime's rule). */
+    if(!good(c)) {
+        if(npu_service_irq_stopped(&c->service))a733_npu_startup_retain(c->startup);
+        return A733_NPU_PLATFORM_RETAINED;
+    }
     if(stop && !atomic_load_explicit(&c->closed,memory_order_acquire))return A733_NPU_PLATFORM_RETAINED;
     enum a733_npu_platform_result result=stop ? a733_npu_startup_stop(c->startup) :
         a733_npu_startup_step(c->startup);

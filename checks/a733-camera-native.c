@@ -354,7 +354,7 @@ static void setup(void)
     assert(a733_pins_init_banks(&pm.pins,&pins,&pm,&handoff));
     struct a733_pmic_config pc={777,888,{{2,1,1},{2,1,1}}};
     struct a733_pmic_ops po={pmic_model_now,pmic_model_current,pmic_model_enter,pmic_model_leave,
-        pmic_model_retain,pmic_model_read,pmic_model_write,provider_outside};
+        pmic_model_retain,pmic_model_read,pmic_model_write,provider_outside,pmic_model_registers_enter,pmic_model_registers_leave};
     assert(a733_pmic_init(&pm.provider,&pc,&po,&pm,&pm.clocks,&pm.rails,&pm.pins));
     assert(a733_pmic_identity(&pm.provider,&pm.lifetime)==A733_PMIC_READY);
     while(a733_pmic_live(&pm.provider,&pm.lifetime)!=A733_PMIC_READY)assert(pmic_model_step(&pm)!=A733_PMIC_RETAINED);
