@@ -1371,7 +1371,7 @@ and about 24 per-device wrappers.
   under the old key.
 - **Unreachable success exit** (`host-tools-11`). After a capture,
   `run_session` holds board ownership in an endless loop, as
-  [docs/a733-smp-supervised.md](../a733-smp-supervised.md) documents, so its
+  [docs/a733-smp-supervised.md](../history/a733-smp-supervised-20261214.md) documents, so its
   final `print` and `return 0` never run. Proposal: print the summary inside
   `retain_after_capture` after saving and before quarantine, and remove the
   dead branch.

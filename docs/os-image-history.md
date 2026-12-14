@@ -1260,7 +1260,7 @@ Offline preparation requires these inputs for the selected board and image:
   Secure and Nonsecure DRAM access, exclusive CPU/memory/DMA ownership,
   exclusion of remote writers, USB clocks/power/reset ownership and device
   mappings, and physical counter continuity. The inherited
-  [validator](../tools/check-a733-smp-observe.py) requires evidence for each
+  validator (tools/check-a733-smp-observe.py, deleted) requires evidence for each
   condition. A record labeled `physical_coherence_result=under-test` does
   not qualify coherence or resolve a failed startup.
 - Thermal initial-state, electrical, clock and supervision records bound to

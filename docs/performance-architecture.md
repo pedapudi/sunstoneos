@@ -161,8 +161,7 @@ memory access. The design names that action.
   queued work with `vTaskDelay(1)`.
 - apps/accelerators/usb.c: eight USB polls,
   then one tick, independent of progress.
-- [platform/a733-smp-observe/usb_service.c](../platform/a733-smp-observe/usb_service.c):
-  one USB pass per tick.
+- platform/a733-smp-observe/usb_service.c (since removed): one USB pass per tick.
 
 **Cost.** Each state transition observed by a tick poll costs up to 1 ms of
 latency, and every waiting task wakes 1000 times per second. A GPU compute job

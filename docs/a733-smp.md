@@ -1,6 +1,6 @@
 # Eight-core diagnostic image awaits physical recovery qualification
 
-> **Superseded.** Use the cached base in [supervised startup](a733-smp-supervised.md)
+> **Superseded.** Use the cached base in [supervised startup](history/a733-smp-supervised-20261214.md)
 > and [cached SMP](a733-smp-cached.md). This uncached image predates two physical
 > corrections that exist only in `platform/a733-smp-cached/continue.S`: Secure
 > `ICC_PMR_EL1` initialization at EL3 and `SCTLR_EL1.nTWE`. Its continuation in

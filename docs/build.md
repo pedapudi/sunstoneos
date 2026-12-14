@@ -243,7 +243,7 @@ The `sunstone-a733-camera` target connects native OV5640 capture to USB0 output.
 The separate `a733-smp-supervised` target runs the all-core observer with the
 watchdog disabled and manual recovery. Both are available through the central
 build. Their component documents describe distinct physical admission requirements:
-[camera](history/camera-application-20261213.md) and [supervised observer](a733-smp-supervised.md).
+[camera](history/camera-application-20261213.md) and [supervised observer](history/a733-smp-supervised-20261214.md).
 
 The `sunstone-a733-gpu-render` target is enabled when `SUNSTONE_GPU_FIRMWARE`
 points to the pinned firmware described by the [GPU application](history/gpu-application-20261213.md).

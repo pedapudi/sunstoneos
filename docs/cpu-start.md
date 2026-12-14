@@ -12,7 +12,7 @@ EL3/EL1 entry, SMC return and exact translation restoration also pass on every
 secondary under `secondary-cache-probe-20261018/physical-111/`. Targets execute
 separately; concurrent coherence, interrupt delivery and FreeRTOS scheduling
 remain unqualified.
-The [startup record](a733-smp-supervised.md) holds the physical observations and
+The [startup record](history/a733-smp-supervised-20261214.md) holds the physical observations and
 remaining interrupt, cache-coherence and scheduling requirements.
 
 ON and OFF are the hardware controller's reported power states for the target
@@ -131,6 +131,6 @@ checks; no secondary processor executed in this model or on the board.
 The native integration binds privileged register access, a reserved EL3 entry
 and mailboxes. Physical core-1 entry and shutdown pass before release; execution
 after release, interrupt preparation and coherent scheduling remain unresolved.
-The [supervised diagnostic](a733-smp-supervised.md) uses a reviewed RAM-only
+The [supervised diagnostic](history/a733-smp-supervised-20261214.md) uses a reviewed RAM-only
 return procedure and manual power removal after failure. Watchdog-dependent
 images retain their separate recovery prerequisites.

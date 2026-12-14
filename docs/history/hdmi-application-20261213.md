@@ -15,7 +15,7 @@ CEC, HDCP and hotplug interrupts. The application does not reduce that scope.
 
 ## The image retains ownership through supervised recovery
 
-This is a distinct [supervised RAM-only session](../a733-smp-supervised.md).
+This is a distinct [supervised RAM-only session](a733-smp-supervised-20261214.md).
 The watchdog must remain disabled. An immutable session identifies the actual
 cold handoff, full analog profile, rail and oscillator admission, PMIC wiring,
 remote-owner exclusion and manual-recovery plan. No default analog image or
