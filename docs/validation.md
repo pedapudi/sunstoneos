@@ -337,7 +337,7 @@ name an image were checked for what they mean:
 
 - **Bytes, and right to be.** An admission and a queue job bind the exact bytes that run on the board:
   `tools/board_images.py` (descriptor and DMA admissions: `image_sha256 == sha(image)`),
-  `tools/sunstone-image-link.py`, `tools/a733-crumbs.py` (`bundle_image`), the `tools/check-a733-smp-supervised.py` bundles, the frozen and
+  `tools/sunstone-image-link.py`, `tools/a733-crumbs.py` (`bundle_image`), the frozen and
   submitted copies of `tools/board_image_store.py` and the job and result hashes of `tools/board.py`. After a rebuild at a new commit an
   admission of the old image names the old bytes, so it is prepared again; the build id is unchanged.
 - **Build id, and right to be.** EL3 admission (`apps/os/admission.c`) accepts an image only when the contract's build ID equals the

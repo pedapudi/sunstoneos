@@ -45,7 +45,7 @@ The tool holds a fixed table of rows, and each row has one of three classes:
   described below.
 - **Terminal.** Every other runner. The supervised runners keep the A733 port
   lock after every outcome until whole-board power removal is confirmed
-  (`run_session` in `tools/check-a733-smp-supervised.py`). A Terminal test ends
+  (the supervised runner, deleted on 2026-12-14). A Terminal test ends
   the board's use until power removal, so none runs while the board cannot be reconnected.
 - **Excluded.** The test needs an accessory, a voltage or clock change, or an
   intentional hang: GPU and NPU hang reset, voltage and clock changes, display

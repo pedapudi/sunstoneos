@@ -297,8 +297,8 @@ runs after it:
    and clears a boot-once value at every first contact, and refuses a
    boot-once run while `tools/boot_chain.py` names an unproven stage. It must
    also refuse, on a port whose card holds the gate, any image whose launcher
-   writes the ROM redirect words: `platform/a733-smp/launch.c` and the
-   storage, device and observer launchers write `0x070501c0` and GP2 before
+   writes the ROM redirect words: the SMP, storage, device and observer
+   launchers of that time wrote `0x070501c0` and GP2 before
    arming WDT0.
 
 Under rule 2 a card boot has one arming from mode 0, made before boot0's
