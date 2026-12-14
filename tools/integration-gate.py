@@ -292,7 +292,10 @@ def main(argv=None):
     parser.add_argument('--min-available-gb', type=float, default=32,
                         help='start no new check while MemAvailable is below this many GiB (default: 32)')
     parser.add_argument('--memory-wait', type=int, default=3600,
-                        help='seconds a check waits for MemAvailable to recover before it fails unstarted (default: 3600)')
+                        help='seconds a check waits for MemAvailable (or a wall-time step for the load) to recover before it '
+                        'fails unstarted (default: 3600)')
+    parser.add_argument('--max-load', type=float, default=os.cpu_count(),
+                        help='start no wall-time step while the 1-minute load average is at or above this (default: the core count)')
     parser.add_argument('--check-timeout', type=int, default=3600, help='seconds allowed to each check (default: 3600)')
     parser.add_argument('--strict-docs', action='store_true',
                         help='fail, instead of warn, when a documentation-link or status-record check fails')
@@ -884,18 +887,36 @@ def main(argv=None):
                 skip(task['name'], ', '.join(missing) + ' did not pass')
             elif timing(task['name'], task['script']):
                 with gate_slots.timing_lock(cache, args.label, note, priority=args.priority):
-                    run(task['name'], task['command'], task['script'], args.check_timeout)
+                    if wait_for_host(task['name'], timing=True):
+                        run(task['name'], task['command'], task['script'], args.check_timeout)
+                    else:
+                        results[task['name']] = 'FAIL'
+                        note('FAIL %s: not started; the host stayed busy (the WAIT above) for %d seconds' % (task['name'], args.memory_wait))
             else:
                 run(task['name'], task['command'], task['script'], args.check_timeout)
 
-        def wait_for_memory(name):
+        def host_busy(timing):
+            free = available_gib()
+            if free is not None and free < args.min_available_gb:
+                return 'MemAvailable %.1f GiB is below %g GiB' % (free, args.min_available_gb)
+            # A wall-time step measures the host when runnable threads outnumber the cores: QEMU's vCPU threads then wait for a core,
+            # and an emulated or host bound stretches with them. Landing 244 (2026-12-13) failed latency-npu's warm bound at load
+            # averages of 44 and 60 on 24 cores with a guest byte-identical to main's, which passed at about 33-35. The core count
+            # is the point where the run queue stops exceeding the cores on average; the passes at 33-35 show it is not a sharp
+            # edge, so the guard is conservative rather than measured exactly.
+            load = os.getloadavg()[0]
+            if timing and load >= args.max_load:
+                return '1-minute load average %.1f is not below %g' % (load, args.max_load)
+            return None
+
+        def wait_for_host(name, timing=False):
             deadline, announced = time.monotonic() + args.memory_wait, False
             while True:
-                free = available_gib()
-                if free is None or free >= args.min_available_gb:
+                busy = host_busy(timing)
+                if busy is None:
                     return True
                 if not announced:
-                    note('WAIT %s: MemAvailable %.1f GiB is below %g GiB' % (name, free, args.min_available_gb))
+                    note('WAIT %s: %s' % (name, busy))
                     announced = True
                 if time.monotonic() >= deadline:
                     return False
@@ -915,7 +936,7 @@ def main(argv=None):
             with ThreadPoolExecutor(workers) as pool:
                 for task in batch:
                     slots.acquire()
-                    if wait_for_memory(task['name']):
+                    if wait_for_host(task['name']):
                         pool.submit(work, task)
                     else:
                         slots.release()

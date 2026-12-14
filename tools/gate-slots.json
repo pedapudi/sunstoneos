@@ -26,6 +26,7 @@
     "tick-footprint-budget.py",
     "gpu-conformance.py",
     "land.py",
+    "board-runner.py",
     "submit-wait.py",
     "latency-npu.py"
   ],
