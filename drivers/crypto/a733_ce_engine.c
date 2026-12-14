@@ -42,6 +42,9 @@ enum a733_ce_result a733_ce_engine_retain(struct a733_ce_engine *s)
     if (!s || !s->initialized) return A733_CE_INVALID;
     atomic_store_explicit(&s->fault,1,memory_order_release);
     (void)device_memory_retain(s->binding.pool,s->binding.lease);
+    /* The engine's fault is its controller's: the same path ends with the CE block reset and gated and the token
+     * released (a733_ce_fault). The page stays retained: a DMA cut short by the reset may still have touched it. */
+    if (a733_ce_fault(&s->controller)==A733_CE_BUSY) return A733_CE_BUSY;
     if (a733_clock_retain(s->binding.registry,&s->binding.token)==A733_CLOCK_BUSY) return A733_CE_BUSY;
     s->terminal=1;return A733_CE_RETAINED;
 }

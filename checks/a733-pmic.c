@@ -97,6 +97,10 @@ struct pmic_model {
      * read after the latest STOP write. */
     unsigned in_time_read,stop_pending;uint64_t stop_read;
     unsigned worker,register_held,i2c_held,retained,wire,selected,reads,writes;
+    /* S_TWI0's opening at startup and its reset on a fault (a733_pmic.c open_twi0, contain): accesses of R_CCU's TWI
+     * gate/reset word under the register lock, counted apart from the bus's, the written values kept in order;
+     * registers_busy keeps the lock from the provider. */
+    unsigned bgr_reads,bgr_writes,registers_busy;uint32_t bgr_written[8];
     unsigned fail_phase,fail_status,stall_phase,stop_stall;
     /* Optional observer of each PMIC register data write. */
     void (*pmic_written)(void *,uint8_t reg,uint8_t value);void *observer;
@@ -156,9 +160,28 @@ MODEL_UNSANITIZED static void pmic_model_probe(struct pmic_model *m,unsigned wri
     if(m->probe_live && a733_pmic_live(&m->provider,&m->lifetime)==A733_PMIC_BUSY)++m->live_busy;
     if(m->concurrent)m->concurrent(m);
 }
+/* The register lock as the provider's fault path takes it: on the provider task, after it gave the I2C mutex back (the
+ * model's retain keeps i2c_held set, so a retained mutex counts as given back). */
+MODEL_UNSANITIZED static int pmic_model_registers_enter(void *v,uint64_t deadline)
+{
+    struct pmic_model *m=v;MODEL_GUARD();assert(PMIC_WORKER(m) && (!m->i2c_held || m->retained));
+    if(m->register_held || m->registers_busy || m->now>=deadline)return 0;m->register_held=1;return 1;
+}
+MODEL_UNSANITIZED static void pmic_model_registers_leave(void *v)
+{struct pmic_model *m=v;MODEL_GUARD();assert(PMIC_WORKER(m) && m->register_held);m->register_held=0;}
+/* R_CCU 0x0701019c under the register lock: the native adapter's rule, only S_TWI0's gate and reset bits change. */
+MODEL_UNSANITIZED static int pmic_model_bgr(struct pmic_model *m,uintptr_t address,uint32_t *value,unsigned write)
+{
+    if(address!=0x0701019c || !m->register_held || !PMIC_WORKER(m))return 0;
+    uint32_t *word=pmic_model_word(m,address);
+    if(!write){++m->bgr_reads;*value=*word;return 1;}
+    assert(!((*word^*value)&~UINT32_C(0x10001)) && *value!=*word && m->bgr_writes<8);
+    m->bgr_written[m->bgr_writes++]=*value;*word=*value;return 1;
+}
 MODEL_UNSANITIZED static int pmic_model_read(void *v,uintptr_t address,uint32_t *out)
 {
-    struct pmic_model *m=v;MODEL_GUARD();assert(PMIC_WORKER(m) && m->i2c_held && !m->retained);pmic_model_probe(m,0);
+    struct pmic_model *m=v;MODEL_GUARD();
+    if(pmic_model_bgr(m,address,out,0))return 1;assert(PMIC_WORKER(m) && m->i2c_held && !m->retained);pmic_model_probe(m,0);
     assert(a733_pmic_native_address(address,0));++m->reads;
     if(address==0x0708300c && m->flag_at && (m->now_ns ? m->now*1000+m->frac_ns>=m->flag_ns : m->now>=m->flag_at)){*pmic_model_word(m,address)=m->flag_value;m->flag_at=0;}
     if(address==0x07083010 && m->status_late){++m->status_waits;if(!--m->status_late)*pmic_model_word(m,address)=0xf8;}
@@ -167,7 +190,8 @@ MODEL_UNSANITIZED static int pmic_model_read(void *v,uintptr_t address,uint32_t 
 }
 MODEL_UNSANITIZED static int pmic_model_write(void *v,uintptr_t address,uint32_t value)
 {
-    struct pmic_model *m=v;MODEL_GUARD();assert(PMIC_WORKER(m) && m->i2c_held && !m->retained);pmic_model_probe(m,1);
+    struct pmic_model *m=v;MODEL_GUARD();
+    if(pmic_model_bgr(m,address,&value,1))return 1;assert(PMIC_WORKER(m) && m->i2c_held && !m->retained);pmic_model_probe(m,1);
     assert(a733_pmic_native_address(address,1) && value<=255);++m->writes;
     assert(m->trace_count<4096);m->trace[m->trace_count++]=(struct pmic_model_word){address,value};
     if(address==0x07083008){*pmic_model_word(m,address)=value;return 1;}
@@ -256,7 +280,8 @@ static void pmic_model_setup(struct pmic_model *m)
     assert(a733_pins_init_banks(&m->pins,&pin_ops,m,&handoff));
     const struct a733_pmic_config config={777,888,{{2,1,1},{2,1,1}}};
     const struct a733_pmic_ops ops={pmic_model_now,pmic_model_current,pmic_model_enter,
-        pmic_model_leave,pmic_model_retain,pmic_model_read,pmic_model_write,pmic_model_outside};
+        pmic_model_leave,pmic_model_retain,pmic_model_read,pmic_model_write,pmic_model_outside,
+        pmic_model_registers_enter,pmic_model_registers_leave};
     assert(a733_pmic_init(&m->provider,&config,&ops,m,&m->clocks,&m->rails,&m->pins));
     assert(a733_pmic_identity(&m->provider,&m->lifetime)==A733_PMIC_READY);
 }
@@ -471,6 +496,55 @@ static void fault_containment_cases(void)
     finish(&m,&qa,&s);assert(s.programmed_uv==3300000 && a733_pmic_reap(&m.provider,&qa)==A733_PMIC_COMPLETE);
     assert(a733_rail_release(&m.rails,&a,m.now+1000000)==A733_RAIL_READY && !m.provider.failed);
     puts("PASS PMIC and rail ledger: a client's fault releases its own claims; the provider and another client keep working");
+    /* A provider fault (a bus status the transfer did not expect) ends with S_TWI0 gated and then held in reset, its
+     * two bits of the shared R_CCU word cleared and S_TWI1's and S_TWI2's as they were, every PMIC output as it was
+     * programmed, a fault order number taken; every client then sees the provider RETAINED. */
+    pmic_model_setup(&m);*pmic_model_word(&m,0x0701019c)=0x70007;ready(&m);
+    uint8_t outputs[256];memcpy(outputs,m.pmic,sizeof(outputs));
+    a=rail(&m,10,A733_RAIL_BIT(A733_RAIL_DCDC1));m.fail_phase=2;m.fail_status=0x20;
+    assert(a733_pmic_submit(&m.provider,10,&a,A733_RAIL_DCDC1,1000000,&qa)==A733_PMIC_PENDING);
+    for(unsigned i=0;i<40 && !m.provider.failed;++i)pmic_model_step(&m);
+    assert(m.provider.failed && m.provider.contained==A733_PMIC_CONTAINED && m.provider.fault_order);
+    assert(*pmic_model_word(&m,0x0701019c)==0x60006 && m.bgr_writes==2 && !m.register_held);
+    assert(!memcmp(outputs,m.pmic,sizeof(outputs)));
+    assert(a733_pmic_live(&m.provider,&m.lifetime)==A733_PMIC_RETAINED &&
+           a733_pmic_result(&m.provider,&qa,&s)==A733_PMIC_RETAINED);
+    assert(a733_pmic_work(&m.provider,0,NULL)==A733_PMIC_WORK_FAILED);
+    const uint32_t first=m.provider.fault_order;
+    /* A fault that a client finds (here a clock fault in the state word, seen by result) is latched on the client's
+     * task; the provider task's next poll takes the fault steps, and only then is RETAIN clear. */
+    pmic_model_setup(&m);ready(&m);
+    a=rail(&m,10,A733_RAIL_BIT(A733_RAIL_DCDC1));
+    assert(a733_pmic_submit(&m.provider,10,&a,A733_RAIL_DCDC1,1000000,&qa)==A733_PMIC_PENDING);
+    a733_power_authority_set(&m.rails.authority,A733_POWER_CLOCK_FAULT);
+    assert(a733_pmic_result(&m.provider,&qa,&s)==A733_PMIC_RETAINED && m.provider.failed && !m.provider.contained);
+    assert(a733_pmic_work(&m.provider,0,NULL)==(A733_PMIC_WORK_FAILED|A733_PMIC_WORK_RETAIN));
+    assert(m.provider.fault_order>first && *pmic_model_word(&m,0x0701019c)==0x10001);
+    assert(pmic_model_step(&m)==A733_PMIC_RETAINED && m.provider.contained==A733_PMIC_CONTAINED);
+    assert(!*pmic_model_word(&m,0x0701019c) && a733_pmic_work(&m.provider,0,NULL)==A733_PMIC_WORK_FAILED);
+    /* The register lock held elsewhere past the fault path's wait: S_TWI0 is left as it was and the record says so. */
+    pmic_model_setup(&m);ready(&m);m.registers_busy=1;
+    a=rail(&m,10,A733_RAIL_BIT(A733_RAIL_DCDC1));m.fail_phase=2;m.fail_status=0x20;
+    assert(a733_pmic_submit(&m.provider,10,&a,A733_RAIL_DCDC1,1000000,&qa)==A733_PMIC_PENDING);
+    for(unsigned i=0;i<40 && !m.provider.failed;++i)pmic_model_step(&m);
+    assert(m.provider.contained==A733_PMIC_CONTAIN_NO_LOCK && *pmic_model_word(&m,0x0701019c)==0x10001 && !m.bgr_writes);
+    /* Init from reset: a fault's containment leaves S_TWI0 closed (neighbors set here); a new provider lifetime, with
+     * that word and the PMIC outputs as the fault left them, opens S_TWI0 at startup in the Type-C provider's order,
+     * reset released then gate opened, reaches READY and completes a request. A word found open is only read. */
+    pmic_model_setup(&m);*pmic_model_word(&m,0x0701019c)=0x70007;ready(&m);
+    assert(m.bgr_reads==1 && !m.bgr_writes);
+    a=rail(&m,10,A733_RAIL_BIT(A733_RAIL_DCDC1));m.fail_phase=2;m.fail_status=0x20;
+    assert(a733_pmic_submit(&m.provider,10,&a,A733_RAIL_DCDC1,1000000,&qa)==A733_PMIC_PENDING);
+    for(unsigned i=0;i<40 && !m.provider.failed;++i)pmic_model_step(&m);
+    assert(m.provider.contained==A733_PMIC_CONTAINED && *pmic_model_word(&m,0x0701019c)==0x60006);
+    memcpy(outputs,m.pmic,sizeof(outputs));
+    pmic_model_setup(&m);*pmic_model_word(&m,0x0701019c)=0x60006;memcpy(m.pmic,outputs,sizeof(outputs));ready(&m);
+    assert(*pmic_model_word(&m,0x0701019c)==0x70007 && m.bgr_writes==2 &&
+           m.bgr_written[0]==0x70006 && m.bgr_written[1]==0x70007 && !m.register_held && !m.provider.failed);
+    a=rail(&m,10,A733_RAIL_BIT(A733_RAIL_DCDC1));
+    assert(a733_pmic_submit(&m.provider,10,&a,A733_RAIL_DCDC1,1000000,&qa)==A733_PMIC_PENDING);
+    finish(&m,&qa,&s);assert(s.programmed_uv==3300000 && a733_pmic_reap(&m.provider,&qa)==A733_PMIC_COMPLETE);
+    puts("PASS PMIC provider fault: S_TWI0 gated and held in reset, its neighbors and every PMIC output unchanged, the fault order taken; without the register lock, left as it was; a new lifetime opens S_TWI0 from reset and serves a request");
 }
 static void count_data_write(void *count,uint8_t reg,uint8_t value){(void)reg;(void)value;++*(unsigned *)count;}
 int main(int argc,char **argv)

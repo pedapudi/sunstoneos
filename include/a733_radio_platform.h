@@ -46,8 +46,9 @@ enum a733_radio_platform_stage {
     /* Shutdown, in order: PM1 low, controller quiesce, module and bus clocks off, BLDO5 off, DOWN. */
     RSTAGE_SHUTDOWN_PM1, RSTAGE_SHUTDOWN_CONTROLLER, RSTAGE_SHUTDOWN_CONTROLLER_WAIT, RSTAGE_SHUTDOWN_CLOCKS,
     RSTAGE_SHUTDOWN_POWER, RSTAGE_SHUTDOWN_POWER_WAIT, RSTAGE_DOWN,
-    /* Failure shutdown: after the power-on writes, a failure first drives PM1 low, stops the SDC1 clocks and
-     * turns BLDO5 off, each read back where the hardware still answers, and only then retains. */
+    /* Failure shutdown: after the power-on writes, a failure first drives PM1 low and stops the SDC1 clocks, each
+     * read back where the hardware still answers, and only then retains. BLDO5 stays as programmed: a fault changes no
+     * rail. ABORT_POWER and ABORT_POWER_WAIT are no longer entered; kept so the stage numbers in recorded runs decode. */
     RSTAGE_ABORT_PM1, RSTAGE_ABORT_CLOCKS, RSTAGE_ABORT_POWER, RSTAGE_ABORT_POWER_WAIT
 };
 enum a733_radio_platform_result { A733_RADIO_PENDING, A733_RADIO_BUSY,
@@ -167,7 +168,8 @@ struct a733_radio_platform {
     uint8_t reference[512],probe_data[512],cccr_reference[4],cccr_probe[4];
     /* already_on: the first-run guard found BLDO5 on at 1.8V with PG at 1.8V (a reset left it on), so the two
      * power-on writes are skipped. aborting/abort_done/abort_flags: the failure shutdown (bit0 ran, bit1 PM1 low,
-     * bit2 clocks off, bit3 BLDO5 off; all of bits 1 to 3 that applied read back matched sets bit4). */
+     * bit2 clocks off, bit3 no longer set (was BLDO5 off); all of bits 1 and 2 that applied read back matched sets
+     * bit4). The fault's containment (contained, below) sets bits 1 and 2 too when it takes those steps. */
     unsigned already_on,aborting,abort_done,abort_flags,abort_from;
     /* Where the first failure was decided: the source line of the fail call and the stage then. Zero while healthy. */
     unsigned fail_line,fail_stage;
@@ -181,7 +183,23 @@ struct a733_radio_platform {
     uint64_t stop_deadline;
     struct sunxi_sdio_result stop_result;
     unsigned stop_requested,stop_phase,stop_completed,stop_unprepared,stop_bus,stop_powered,peer_stopped,stop_released,stop_from;
+    /* The first fault's place in the board's fault order (a733_fault_order.h), zero while healthy, and how its
+     * containment ended (A733_RADIO_CONTAINED and the values after it), zero until it ran. */
+    uint32_t fault_order;
+    unsigned contained;
 };
+/* Every fault ends, once, on the owner task, with the module held off by its own pin and SDC1 reset and gated: PM1
+ * driven low through the radio's pin lease (if held and not already low), then, with INTID 194 retired, under the
+ * register lock, SDC1's module clock gate (CCU 0xd10 bit 31) and its bus gate and reset (CCU 0xd1c bits 0 and 16)
+ * cleared, each read back, only those bits written. No rail, PMIC output, clock parent or fabric word is touched. */
+enum { A733_RADIO_CONTAINED=1,         /* SDC1 module gate, bus gate and reset all clear, read back */
+       A733_RADIO_CONTAIN_NO_LOCK=2,   /* the register lock was not had within A733_RADIO_CONTAIN_US */
+       A733_RADIO_CONTAIN_WRITE=3,     /* a write or its readback failed */
+       A733_RADIO_CONTAIN_IRQ=4,       /* INTID 194 not retired: SDC1 left clocked so that no interrupt is lost */
+       A733_RADIO_CONTAIN_UNOWNED=5 }; /* failed before the SDC1 clock lease: SDC1 is not the radio's to write */
+/* The containment's wait for the pin owner and for the register lock. Each holder keeps the lock for a bounded register
+ * sequence; one that keeps it longer is itself stuck. Chosen as two 1 ms scheduler ticks, not measured. */
+#define A733_RADIO_CONTAIN_US 2000u
 /* Sole-owner wait preparation with the same host callback admission as poll.
  * The platform scopes core_call for initialization and stopping, where a
  * public borrower may not access the controller. See sunxi_sdio_event_prepare. */
@@ -190,8 +208,9 @@ int a733_radio_platform_event_prepare(struct a733_radio_platform *,uint64_t *unt
  * Owner task only, while the controller is ready and borrowed and no stop is requested. Changes no state, records
  * no failure, and returns 0 when it cannot read now. */
 int a733_radio_platform_sdio_irq_view(struct a733_radio_platform *,uint32_t *raw,uint32_t *mask);
-/* The failure left nothing powered, so no reset is needed to release anything: the first-run guard refused before
- * any write, or the failure shutdown finished with every readback matched (PM1 low, clocks off, BLDO5 off). Such a
+/* The failure left the module off, so no reset is needed to release anything: the first-run guard refused before
+ * any write, or the failure shutdown finished with every readback matched (PM1 low, clocks off; BLDO5 is left as
+ * programmed, and the next bring-up's first-run guard finds it on and skips the power-on writes). Such a
  * failure keeps the board alive: it leaves the register lock and the leases as they are, sets no failure bit, and the
  * session ends with a normal return and its record. A watchdog reset loses DRAM, and with it the record. */
 static inline int a733_radio_platform_clean(const struct a733_radio_platform *p)
@@ -245,8 +264,8 @@ int a733_radio_platform_shutdown(struct a733_radio_platform *,const struct a733_
 enum a733_radio_platform_result a733_radio_platform_bluetooth_wake(struct a733_radio_platform *,
     const struct a733_radio_borrow *,uint64_t deadline,unsigned *level);
 enum a733_radio_platform_result a733_radio_platform_poll(struct a733_radio_platform *);
-/* Owner only: a failure found outside the platform. Runs the failure shutdown where the module is powered; the
- * platform then keeps its own clock and rail leases. */
+/* Owner only: a failure found outside the platform. Runs the failure shutdown where the module is powered, then the
+ * containment above; the platform's own clock and rail claims are then released (a733_clock_retain_token). */
 enum a733_radio_platform_result a733_radio_platform_retain(struct a733_radio_platform *);
 /* Exactly one downstream owner borrows the real enumerated card. This does not
  * select firmware or establish Wi-Fi/Bluetooth readiness. From the borrow on, each
@@ -260,6 +279,8 @@ enum a733_radio_platform_result a733_radio_platform_wake(struct a733_radio_platf
     const struct a733_radio_borrow *,uint64_t deadline,unsigned *level);
 /* Optional image-owned hook called immediately before an unclean fault retains
  * the radio's clock, rail and register-lock resources, so the first-failure
- * breadcrumb names the radio platform site. */
+ * breadcrumb names the radio platform site. A knock-on stands aside: the hook is
+ * not called when another owner took an earlier fault number (fault_order > 1),
+ * so the record keeps the first cause by time. */
 void a733_radio_platform_retained_note(const struct a733_radio_platform *,unsigned line,const void *here);
 #endif

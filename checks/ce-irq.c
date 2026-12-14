@@ -5,7 +5,10 @@
  * - completion racing unmask in WAIT (even under edge-only GIC delivery);
  * - GICD_CTLR.RWP busy deferring SUBMIT rather than starting with INTID 200 masked;
  * - retirement with INTID 200 active and pending;
- * - refusal when secure INTID 201 is unmasked, route targets another core, or trigger/priority mismatches. */
+ * - refusal when secure INTID 201 is unmasked, route targets another core, or trigger/priority mismatches;
+ * - a fault: the CE's own block reset and gated (CE_BGR_REG, CE_CLK_REG, its MBUS gate bit), its neighbors and every
+ *   parent word untouched, the fault order taken and the token released; with the register lock unavailable, nothing
+ *   written and the record saying so. */
 #include "host_rtos.h"
 #include "a733_ce.h"
 #include "a733_ce_events.h"
@@ -27,8 +30,9 @@ static struct {
     uint32_t icfgr, prio, isenabler, ispendr, isactiver, rwp_busy, clears;
     uint64_t irouter;
     uint32_t ce_tda0, ce_tda1, ce_icr, ce_isr, ce_tlr, ce_esr, ce_lpc;
+    uint32_t ce_clk, ce_bgr, mbus; /* CCU 0xac0, 0xac4 and 0x5e4: the CE's own words, and its MBUS gate's neighbors. */
     unsigned in_isr, isr_ce_accesses, ce_reads, ce_writes, lock_held, lock_busy;
-    unsigned fast_complete, edge_mode, mask_calls, rearm_calls;
+    unsigned fast_complete, edge_mode, mask_calls, rearm_calls, authorize_uncertain;
 } model;
 
 static struct a733_clock_leases clocks;
@@ -111,10 +115,11 @@ int gicv3_spi_masked(const struct gicv3_spi *s)
 
 static int ce_now(void *v,uint64_t *out){(void)v;*out=host_time_us();return 1;}
 static int ce_authorize(void *v,const struct a733_ce_config *c,const struct a733_clock_token *t,const struct a733_ce_memory *m)
-{(void)v;(void)c;(void)t;(void)m;assert(!(model.isenabler&(BIT200|BIT201)));return 1;}
+{(void)v;(void)c;(void)t;(void)m;assert(!(model.isenabler&(BIT200|BIT201)));return model.authorize_uncertain?2:1;}
 static int ce_enter(void *v,uint64_t d){(void)v;(void)d;if(model.lock_busy)return 0;assert(!model.lock_held);model.lock_held=1;return 1;}
 static void ce_leave(void *v){(void)v;assert(model.lock_held);model.lock_held=0;}
-static void ce_retain(void *v){(void)v;}
+/* As a733_platform_lock_retain: the lock is given back. */
+static void ce_retain(void *v){(void)v;assert(model.lock_held);model.lock_held=0;}
 static int ce_sync(void *v,struct a733_ce_memory *m,enum a733_ce_sync s)
 {(void)v;(void)m;(void)s;assert(!model.in_isr);return 1;}
 
@@ -143,9 +148,9 @@ static int ce_read(void *v,uintptr_t a,uint32_t *out)
     case CCU+0x588: *out=0x84000000u; return 1;
     case CCU+0x1908: *out=0x0a060a06u; return 1;
     case CCU+0x1988: *out=0x0a060000u; return 1;
-    case CCU+0xac0: *out=0x81000000u; return 1;
-    case CCU+0xac4: *out=0x30003u; return 1;
-    case CCU+0x5e4: *out=4u; return 1;
+    case CCU+0xac0: *out=model.ce_clk; return 1;
+    case CCU+0xac4: *out=model.ce_bgr; return 1;
+    case CCU+0x5e4: *out=model.mbus; return 1;
     case NS+0x00: *out=model.ce_tda0; return 1;
     case NS+0x04: *out=model.ce_tda1; return 1;
     case NS+0x08: *out=model.ce_icr; return 1;
@@ -172,6 +177,11 @@ static int ce_write(void *v,uintptr_t a,uint32_t val)
         if(model.fast_complete)hw_complete(NULL);
         return 1;
     case NS+0xd0: model.ce_lpc=val; return 1;
+    /* The native adapter's rule (a733_ce_native_write): only the CE's own bits, only cleared. Every other CCU word,
+     * the fabric and PLL words among them, takes the default. */
+    case CCU+0xac0: assert(!((model.ce_clk^val)&~UINT32_C(0x8700001f))&&!(val&~model.ce_clk)); model.ce_clk=val; return 1;
+    case CCU+0xac4: assert(!((model.ce_bgr^val)&~UINT32_C(0x30003))&&!(val&~model.ce_bgr)); model.ce_bgr=val; return 1;
+    case CCU+0x5e4: assert((model.mbus^val)==4u&&!(val&4u)); model.mbus=val; return 1;
     default: assert(0); return 0;
     }
 }
@@ -188,6 +198,7 @@ static void setup_ce(void)
     model.prio=A733_GIC_NS_VIEW(CE_IRQ_STORED_PRIORITY);
     model.irouter=(uint64_t)portGET_CORE_ID()<<8;
     model.ce_lpc=2u;
+    model.ce_clk=0x81000000u;model.ce_bgr=0x30003u;model.mbus=0x40306u;
     assert(a733_clock_leases_init(&clocks,ce_now,NULL,A733_CLOCK_HOLDERS(clock_holders)));
     assert(a733_clock_acquire(&clocks,1u,
         A733_CLOCK_PERI0|A733_CLOCK_REF|A733_CLOCK_OSC|A733_CLOCK_FABRIC|A733_CLOCK_RC16M,
@@ -299,7 +310,35 @@ static void owner(void *unused)
         assert(a733_ce_events_begin(&events)==0&&atomic_load(&events.failed)==1);
     }
 
+    /* Case 7: a task that ends in an error status faults the controller. The fault ends with the CE's own block reset
+     * and gated in the order of its retirement, the neighbors of its MBUS gate as they were, no other word written, a
+     * fault order number taken and the clock token released. */
+    setup_ce();
+    assert(a733_ce_events_begin(&events)==1);
+    submit_to_wait(host_time_us()+2000000u);
+    model.ce_esr=1u;hw_complete(NULL);
+    assert(a733_ce_poll(&engine,block)==A733_CE_RETAINED&&engine.fault&&engine.fail_line);
+    assert(engine.contained==A733_CE_CONTAINED&&!model.lock_held);
+    assert(!(model.ce_clk&UINT32_C(0x8700001f))&&!(model.ce_bgr&UINT32_C(0x30003))&&model.mbus==0x40302u);
+    const uint32_t first=engine.fault_order;
+    assert(first&&a733_clock_token_status(&clocks,&token)==A733_CLOCK_INVALID);
+    assert(a733_ce_poll(&engine,block)==A733_CE_RETAINED&&engine.fault_order==first); /* one number per fault */
+    (void)a733_ce_events_disarm(&events);
+
+    /* Case 8: a fault outside the register lock (an authorization that answers neither yes nor no) while another holder
+     * keeps the lock past the fault path's wait: nothing is written, the record says the block may still be clocked,
+     * and the token is released all the same. */
+    setup_ce();
+    assert(a733_ce_request(&engine,host_time_us()+2000000u)==A733_CE_PENDING);
+    model.lock_busy=1;model.authorize_uncertain=1;
+    const unsigned writes=model.ce_writes;
+    assert(a733_ce_poll(&engine,block)==A733_CE_RETAINED&&engine.contained==A733_CE_CONTAIN_NO_LOCK);
+    assert(model.ce_writes==writes&&model.ce_clk==0x81000000u&&model.ce_bgr==0x30003u&&model.mbus==0x40306u);
+    assert(engine.fault_order>first&&a733_clock_token_status(&clocks,&token)==A733_CLOCK_INVALID);
+    model.lock_busy=0;model.authorize_uncertain=0;
+
     puts("PASS CE INTID 200: interrupt-driven refill, fast completion, unmask race, RWP defer, pending/active retirement and route checks");
+    puts("PASS CE fault: own block reset and gated, neighbors and parents untouched, fault order taken, token released; no lock, no write");
 }
 
 int main(void)

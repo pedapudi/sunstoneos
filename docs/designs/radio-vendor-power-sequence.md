@@ -143,9 +143,10 @@ through the return.
 A completed scan can report DONE only after DOWN readbacks, PMIC request
 retirement and credential cleanup.
 A scan station that fails after its first write runs the failure shutdown
-instead. It drives PM1 low, retires the SDC1 interrupt, gates the module and
-bus clocks with the reset asserted, and powers BLDO5 off and reaps the PMIC
-request, reading back each step. When every step matches, the radio's quiesce
+instead. It drives PM1 low, retires the SDC1 interrupt and gates the module and
+bus clocks with the reset asserted, reading back each step. BLDO5 stays as
+programmed: a fault changes no rail, and the next bring-up's first-run guard
+finds BLDO5 on and skips the power-on writes. When every step matches, the radio's quiesce
 step reports DONE and the fault returns inside the radio record
 ([failure return](failure-return-audit.md)). The SDIO host moves data through
 its CPU FIFO with DMA disabled, so a transport fault leaves no bus master to

@@ -29,6 +29,17 @@ int a733_ce_native_write(void *cookie,uintptr_t a,uint32_t v)
 {
     (void)cookie;
     uint32_t mask=0;
+    /* The controller's fault path (a733_ce.c contain) takes its own block down: in CE_CLK_REG, CE_BGR_REG and the MBUS
+     * gate word it may clear the CE's own bits only, never set one and never change a neighbor's. The bring-up goes
+     * through a733_ce_clock_native_write, the cold provider's adapter. */
+    if (a==CCU+0xac0 || a==CCU+0xac4 || a==CCU+0x5e4) {
+        const uint32_t own=a==CCU+0xac0?UINT32_C(0x8700001f):a==CCU+0xac4?UINT32_C(0x30003):UINT32_C(4);
+        a733_mmio_dsb_sy();
+        const uint32_t old=a733_mmio_read32(a);
+        if (((old^v)&~own) || (v&~old) || v==old) return 0;
+        a733_mmio_write32(a,v);
+        a733_mmio_dsb_sy();return 1;
+    }
     if (a<NS || a>NS+0xd0) return 0;
     switch (a-NS) {
     case 0:mask=UINT32_MAX;break;

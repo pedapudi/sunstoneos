@@ -149,6 +149,10 @@ struct a733_ce {
     uint64_t hash_total_bits;
     unsigned initialized,stage,fault,held,health_programmed;
     unsigned fail_line; /* The source line of the first failure in a733_ce.c; zero while healthy. */
+    /* The first fault's place in the board's fault order (a733_fault_order.h), zero while healthy, and how far its
+     * containment got (A733_CE_CONTAINED and the values after it). */
+    uint32_t fault_order;
+    unsigned contained;
     unsigned operation,task_configured,hash_bytes,hash_continue;
     unsigned cipher_bytes,cipher_decrypt,key_dirty,key_clean_complete;
     unsigned hash_method,result_bytes,cipher_control;
@@ -220,7 +224,21 @@ int a733_ce_waiting(const struct a733_ce *);
  * returns 1 if completion/error is latched (or stage is no longer WAIT), 0 if hardware is still
  * running, -2 if busy, or -1 on fault/timeout. */
 int a733_ce_wait_status(struct a733_ce *);
-/* Optional image-owned hook called immediately before a CE engine fault retains
- * the shared clock registry, so the first-failure breadcrumb names the CE site. */
+/* Optional image-owned hook called once, at the controller's first fault, before its containment and before its clock
+ * token is released, so the first-failure breadcrumb names the CE site. */
 void a733_ce_retained_note(const struct a733_ce *,unsigned line,const void *here);
+/* A fault ends with the CE's own block held in reset and gated: CE_BGR_REG (CCU 0xac4) gates 1:0 and resets 17:16
+ * clear, CE_CLK_REG (0xac0) gate 31, source 26:24 and divider 4:0 clear, the CE's MBUS gate (bit 2 of 0x5e4) clear;
+ * the state a733_ce_clock_provision brings the CE up from, so a restart is that bring-up again. No parent clock, PLL
+ * or fabric word (0x500/0x580/0x588) is written. contained records the outcome: */
+enum { A733_CE_CONTAINED=1,        /* reset held and gated, each write read back */
+       A733_CE_CONTAIN_NO_LOCK=2,  /* the register lock was not had within A733_CE_CONTAIN_US: may still be clocked */
+       A733_CE_CONTAIN_WRITE=3 };  /* a write or its readback failed: may still be clocked */
+/* The fault path's wait for the register lock. Every holder keeps the lock for a bounded register sequence; a holder
+ * that keeps it longer is itself stuck, and the fault path does not wait on it. Chosen as two 1 ms scheduler ticks
+ * (a733_platform_lock_enter waits in ticks), not measured. */
+#define A733_CE_CONTAIN_US 2000u
+/* Fault the controller from outside (its engine's fault): the same path as a controller failure, so it ends with the
+ * block contained and the token released. BUSY while another call holds the controller. */
+enum a733_ce_result a733_ce_fault(struct a733_ce *);
 #endif

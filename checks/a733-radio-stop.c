@@ -270,7 +270,12 @@ int main(void)
     assert(a733_radio_platform_stop(&r.radio,&token,deadline));
     r.power.now=r.radio.host.deadline;unsigned accesses=r.accesses,writes=r.power.writes;
     assert(a733_radio_platform_poll(&r.radio)==A733_RADIO_RETAINED);
-    assert(!r.radio.aborting&&r.radio.deadline==deadline&&r.accesses==accesses&&r.power.writes==writes);
+    /* No abort, and no PMIC write; the fault's containment alone: PM1 low, then SDC1's module gate and its bus gate
+     * and reset cleared, each read back (six register accesses). A later poll adds nothing. */
+    assert(!r.radio.aborting&&r.radio.deadline==deadline&&r.accesses==accesses+6&&r.power.writes==writes);
+    assert(r.radio.contained==A733_RADIO_CONTAINED&&r.radio.fault_order&&!(*pmic_model_word(&r.power,0x07025040)&2));
+    assert(!(*pmic_model_word(&r.power,0x02002d10)&(1u<<31))&&!(*pmic_model_word(&r.power,0x02002d1c)&0x10001));
+    accesses=r.accesses;
     assert(a733_radio_platform_poll(&r.radio)==A733_RADIO_RETAINED&&r.accesses==accesses&&r.power.writes==writes);
     puts("PASS radio partial stop, accepted-command completion and deadline retention");
     return 0;

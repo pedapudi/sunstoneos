@@ -4,6 +4,7 @@
 #include "a733_range.h"
 #include "a733_radio_profile.h"
 #include "sunstone_crumb.h"
+#include "a733_fault_order.h"
 #include "sunxi_smhc.h"
 #define CCU UINT32_C(0x02002000)
 #define SDC UINT32_C(0x04021000)
@@ -77,19 +78,22 @@ static int abort_possible(struct a733_radio_platform *p)
 __attribute__((weak)) void a733_radio_platform_retained_note(const struct a733_radio_platform *p,
     unsigned line,const void *here)
 {(void)p;(void)line;(void)here;}
+static unsigned contain(struct a733_radio_platform *p);
 static enum a733_radio_platform_result fail_at(struct a733_radio_platform *p,unsigned line,const void *here,int allow_abort)
 {
     if(line&&!p->fail_line){p->fail_line=line;p->fail_stage=p->stage;}
+    (void)a733_fault_order_take(&p->fault_order);
     /* Even a retained MMIO/ownership failure keeps the route and handler;
      * retirement masks delivery before attempting any source cleanup. */
     if(p->interrupt_retire)(void)SS_STACK_LOAD(a733_radio_platform.interrupt_retire, p->interrupt_retire)(p->interrupt_context);
     /* An abort is never cut short: while it runs inside its deadline the failure waits for it. */
     if(p->aborting&&!p->stop_requested&&p->last_now<p->deadline)return A733_RADIO_PENDING;
     if(a733_radio_platform_clean(p)){
-        /* Nothing is powered: leave the register lock and keep every lease as it is. */
+        /* The module is off: leave the register lock and keep every lease as it is. */
         p->fault=1;
         if(p->host.initialized)sunxi_sdio_stop(&p->host,SUNXI_SDIO_IO_ERROR);
         if(p->held){SS_STACK_LOAD(a733_radio_platform_ops.leave, p->ops.leave)(p->cookie);p->held=0;}
+        if(!p->contained)p->contained=contain(p);
         return A733_RADIO_RETAINED;
     }
     if(allow_abort&&abort_possible(p)){
@@ -100,12 +104,15 @@ static enum a733_radio_platform_result fail_at(struct a733_radio_platform *p,uns
         p->deadline=p->last_now+ABORT_US;p->stage=RSTAGE_ABORT_PM1;
         return A733_RADIO_PENDING;
     }
-    if(!p->fault)a733_radio_platform_retained_note(p,line,here);
+    /* A knock-on stands aside: an owner that took an earlier fault number reports the first cause. */
+    if(!p->fault&&p->fault_order==1)a733_radio_platform_retained_note(p,line,here);
     p->fault=1;
     if(p->host.initialized)sunxi_sdio_stop(&p->host,SUNXI_SDIO_IO_ERROR);
     if(p->held){SS_STACK_LOAD(a733_radio_platform_ops.retain, p->ops.retain)(p->cookie);p->held=0;}
-    /* The module's state is uncertain: the radio keeps its own clock and rail leases, so that no other client changes
-     * SDC1's clocks or BLDO5 under it. Other holders of the shared clock registry and rail ledger are unaffected. */
+    if(!p->contained)p->contained=contain(p);
+    /* The module is held off and SDC1 reset: the radio gives back its own clock claims (a733_clock_retain_token
+     * releases only this token's), and keeps its rail lease marked retained so that BLDO5 stays as programmed. Other
+     * holders of the shared clock registry and rail ledger are unaffected. */
     if(p->clock.id&&!p->retained) {
         enum a733_clock_result r=a733_clock_retain_token(p->clocks,&p->clock);
         if(r!=A733_CLOCK_BUSY)p->retained=1;
@@ -963,11 +970,10 @@ static enum a733_radio_platform_result stop_poll(struct a733_radio_platform *p)
 }
 /* The failure shutdown. Every step is best effort and read back where the hardware answers; a step that
  * cannot be done sets no success bit and the next still runs: PM1 low first (the module off), then the
- * SDC1 clocks, then BLDO5 off. Afterwards the platform retains as it always did. The caller's finish()
- * releases the register lock. */
+ * SDC1 clocks. BLDO5 stays as programmed: a fault changes no rail. Afterwards the platform retains as it
+ * always did. The caller's finish() releases the register lock. */
 #define ABORT_PM1_LOW 2u
 #define ABORT_CLOCKS_OFF 4u
-#define ABORT_BLDO5_OFF 8u
 #define ABORT_MATCHED 16u
 static enum a733_radio_platform_result abort_end(struct a733_radio_platform *p,unsigned wanted)
 {
@@ -977,7 +983,7 @@ static enum a733_radio_platform_result abort_end(struct a733_radio_platform *p,u
 }
 static enum a733_radio_platform_result abort_poll(struct a733_radio_platform *p)
 {
-    unsigned wanted=ABORT_PM1_LOW|ABORT_BLDO5_OFF|(p->abort_from>=RSTAGE_BUS_GATE?ABORT_CLOCKS_OFF:0u);
+    unsigned wanted=ABORT_PM1_LOW|(p->abort_from>=RSTAGE_BUS_GATE?ABORT_CLOCKS_OFF:0u);
     if(p->stage==RSTAGE_ABORT_PM1) {
         enum a733_pins_result r=a733_pins_write_outputs(p->pins,&p->pin_lease,A733_PIN_M,2,0,p->deadline);
         if(r==A733_PINS_BUSY&&timely(p))return A733_RADIO_BUSY;
@@ -1003,25 +1009,38 @@ static enum a733_radio_platform_result abort_poll(struct a733_radio_platform *p)
                 }
             }
         }
-        p->stage=RSTAGE_ABORT_POWER;return A733_RADIO_PENDING;
-    }
-    if(p->stage==RSTAGE_ABORT_POWER) {
-        enum a733_pmic_status r=a733_pmic_submit_power_off(p->pmic,p->config.owner,&p->rail,A733_RAIL_BLDO5,
-            RADIO_IO_CODE,p->deadline,&p->pmic_request);
-        if(r==A733_PMIC_BUSY&&timely(p))return A733_RADIO_BUSY;
-        if(r!=A733_PMIC_PENDING||!p->pmic_request.id)return abort_end(p,wanted);
-        p->stage=RSTAGE_ABORT_POWER_WAIT;return A733_RADIO_PENDING;
-    }
-    struct a733_pmic_snapshot off;
-    enum a733_pmic_status r=a733_pmic_result(p->pmic,&p->pmic_request,&off);
-    if(r==A733_PMIC_PENDING||r==A733_PMIC_BUSY)return A733_RADIO_PENDING;
-    if(r==A733_PMIC_COMPLETE&&off.rail==A733_RAIL_BLDO5&&!off.page_before&&!off.page_after&&off.chip==3&&
-       !off.revision&&!off.enabled&&(off.selector&31u)==RADIO_IO_CODE) {
-        r=a733_pmic_reap(p->pmic,&p->pmic_request);
-        if(r==A733_PMIC_BUSY)return A733_RADIO_PENDING;
-        if(r==A733_PMIC_COMPLETE){p->pmic_request=(struct a733_pmic_request){0};p->abort_flags|=ABORT_BLDO5_OFF;}
     }
     return abort_end(p,wanted);
+}
+/* The fault's containment (a733_radio_platform.h, A733_RADIO_CONTAINED), once, with the register lock not held. The
+ * order is the failure shutdown's: PM1 low first, so the module is off before its bus clock stops. Accesses are made
+ * through the adapter directly, not rd/wr: the bring-up deadline has often passed by the time of a fault. */
+static unsigned contain(struct a733_radio_platform *p)
+{
+    void *c=p->cookie;uint64_t now;
+    if(SS_STACK_LOAD(a733_radio_platform_ops.now_us, p->ops.now_us)(c,&now)!=1||now>UINT64_MAX-A733_RADIO_CONTAIN_US)
+        return A733_RADIO_CONTAIN_NO_LOCK;
+    const uint64_t until=now+A733_RADIO_CONTAIN_US;
+    if(p->pin_lease.id&&!(p->abort_flags&ABORT_PM1_LOW)&&
+       a733_pins_write_outputs(p->pins,&p->pin_lease,A733_PIN_M,2,0,until)==A733_PINS_OK)p->abort_flags|=ABORT_PM1_LOW;
+    if(p->abort_flags&ABORT_CLOCKS_OFF)return A733_RADIO_CONTAINED;
+    if(!p->clock.id)return A733_RADIO_CONTAIN_UNOWNED;
+    /* The failure shutdown's constraint: SDC1's clocks stop only once its interrupt is retired. */
+    if(p->interrupt_retire&&
+       SS_STACK_LOAD(a733_radio_platform.interrupt_retire, p->interrupt_retire)(p->interrupt_context)!=1)
+        return A733_RADIO_CONTAIN_IRQ;
+    if(SS_STACK_LOAD(a733_radio_platform_ops.enter, p->ops.enter)(c,until)!=1)return A733_RADIO_CONTAIN_NO_LOCK;
+    int (*const read)(void *,uintptr_t,uint32_t *)=SS_STACK_LOAD(a733_radio_platform_ops.read, p->ops.read);
+    int (*const write)(void *,uintptr_t,uint32_t)=SS_STACK_LOAD(a733_radio_platform_ops.write, p->ops.write);
+    uint32_t m,b;unsigned result=A733_RADIO_CONTAINED;
+    if(read(c,CCU+0xd10,&m)!=1||
+       ((m&BIT(31))&&(write(c,CCU+0xd10,m&~BIT(31))!=1||read(c,CCU+0xd10,&m)!=1||(m&BIT(31))))||
+       read(c,CCU+0xd1c,&b)!=1||
+       ((b&0x10001u)&&(write(c,CCU+0xd1c,b&~0x10001u)!=1||read(c,CCU+0xd1c,&b)!=1||(b&0x10001u))))
+        result=A733_RADIO_CONTAIN_WRITE;
+    else{p->abort_flags|=ABORT_CLOCKS_OFF;p->running_module=m;}
+    SS_STACK_LOAD(a733_radio_platform_ops.leave, p->ops.leave)(c);
+    return result;
 }
 /* One bounded shutdown step; the caller's finish() releases the register lock. */
 static enum a733_radio_platform_result shutdown_poll(struct a733_radio_platform *p)
