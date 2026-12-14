@@ -78,7 +78,7 @@ class Model(terminal.KernelPages,owner.Model):
   self.hooks[layout.address('xTaskGetSchedulerState')]=lambda:2
   # Every image links the GPU queue and the finish retires it first (apps/os/application.c). This session grants no GPU,
   # so the retirement is the never-constructed return, whose real code checks/os-gpu-untouched.py and
-  # os-gpu-unconstructed.py run; here it publishes that code's version-2 receipt with reason 0 (as cpu-npu-return-chain.py).
+  # os-gpu-unconstructed.py run; here it publishes that code's version-2 receipt with reason 0.
   def gpu_retire():
    self.uc.mem_write(layout.address('os_gpu_return_report'),struct.pack('<8Q',0x3152475033333741,2,64,
     self.u64(session+sf['epoch']),self.u64(session+sf['generation']),0,0,0)+bytes(32));return 1
