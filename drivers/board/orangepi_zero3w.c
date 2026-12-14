@@ -83,7 +83,10 @@ static const struct sunstone_header_pin header_pins[] = {
     {"PD1",32,A733_PIN_D,1,1,7},
     {"PD2",36,A733_PIN_D,2,2,7},
     {"PD3",33,A733_PIN_D,3,3,7},
-    {"PD4",37,A733_PIN_D,4,4,7}
+    {"PD4",37,A733_PIN_D,4,4,7},
+    /* The fan connector's switch, off the header: PD5 drives Q2's gate through R89 (schematic sheet 5, docs/pwm.md),
+     * PWM0-5 at function 7 (manual table 18-31). Position 0 names it (SS_PWM_FAN). */
+    {"PD5",0,A733_PIN_D,5,5,7}
 };
 /* SPI3 on the 40-pin header: PE1 clock (23), PE2 MOSI (19), PE3 MISO (21), PE0 CS0 (24), PE4 CS1 (26), function 5
  * (board manual V1.0 section 3.16.3; vendor device tree spi3_pin_default). */

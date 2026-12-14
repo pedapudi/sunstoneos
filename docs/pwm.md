@@ -3,14 +3,14 @@
 The PWM0 driver (`drivers/pwm/a733_pwm.c`) programs the controller's channels in
 cycle mode. The OS header GPIO and PWM service (`apps/os/hio.c`,
 [design](designs/header-gpio-pwm.md)) drives channels 0 to 4 on the header pads
-PD0 to PD4. The fan's channel 5 on PD5 and the status LED on PL7 have no owner:
-the standalone fan and LED image that drove them (PWM0 channel 5 at 40 kHz,
-600-tick period; PL7 as an active-high GPIO) was deleted on 2026-12-13 with the
-board session, without having run on the board. Fan control in the OS means
-adding PD5 to the board description and driving it through the header PWM
-service, or letting the thermal policy own it. Waveform, gate voltage,
-discharge time, off-current and visible LED behavior need physical
-qualification.
+PD0 to PD4, and channel 5 on the fan's PD5. The board description lists PD5 at
+position 0, which applications name as `SS_PWM_FAN` (include/sunstone_pwm.h);
+`apps/fan-pwm` runs it at 40 kHz, the 600-tick period that the retired
+standalone fan image chose. The status LED on PL7 still has no owner: that image
+drove it as an active-high GPIO and was deleted on 2026-12-13 with the board
+session, without having run on the board. No thermal policy drives the fan.
+Waveform, gate voltage, discharge time, off-current and visible LED behavior
+need physical qualification.
 
 The [board wiring audit](board-wiring.md) is the canonical routing and
 population record. It accounts for the fan switch, LED, exposed header routes,

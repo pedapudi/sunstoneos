@@ -177,7 +177,10 @@ int main(void)
     for(unsigned i=0;i<sizeof(header_pins)/sizeof(header_pins[0]);++i)
         header_pins[i]=(struct sunstone_header_pin){.header=i+1,.bank=A733_PIN_D,.pin=i,.pwm_channel=UINT8_MAX};
     header_pins[0].pwm_channel=0;
+    /* Position 0 is the board's off-header pin (the fan's PD5): a slot like any other. */
+    header_pins[8]=(struct sunstone_header_pin){.header=0,.bank=A733_PIN_D,.pin=8,.pwm_channel=5,.pwm_function=7};
     assert(os_hio_pins(&pins)&&slot_count==10&&header_bytes==10*sizeof(*slots));
+    {size_t fan;assert(slot_of(SS_PWM_FAN,&fan)&&fan==8&&!slot_of(9,&fan));}
     /* A pin that another class also routes (D3 here) is still a header pin: the first open leases it. */
     assert(slots[3].pin==&header_pins[3]&&slots[9].pin==&header_pins[9]&&(pins.authorized[A733_PIN_D]&0x3ffu)==0x3ffu);
     assert(os_hio_start()&&owner==&owner_tcb);

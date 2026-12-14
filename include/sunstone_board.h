@@ -42,7 +42,8 @@ struct sunstone_spi_route {
 };
 /* A pin of the 40-pin header that the GPIO and PWM classes offer (include/sunstone_gpio.h, include/sunstone_pwm.h): its physical
  * position in the board manual V1.0 section 3.16.4 and the V1.2 schematic sheet 17, its pad, and the PWM0 channel and pin function
- * that reach it (UINT8_MAX: none). The pad's only other functions are display data lines the board does not use. */
+ * that reach it (UINT8_MAX: none). The pad's only other functions are display data lines the board does not use. Position 0 is
+ * the fan connector's switch, the one board pad the classes offer that is not on the header (SS_PWM_FAN). */
 struct sunstone_header_pin {
     const char *name;
     uint8_t header, bank, pin, pwm_channel, pwm_function;
