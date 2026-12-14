@@ -237,17 +237,16 @@ of that field for its own operations.
   tasks. `vTaskDelete` returns both. The caller's stack size and the guard page
   protect such a task; the stack-depth proof (`tools/task-stack-depth.py`)
   covers the OS's own tasks.
-- **`add_sunstone_image(target LIFETIME supervised|return APPLICATION name)`**:
+- **`add_sunstone_image(target APPLICATION name)`**:
   the image. It compiles `apps/os/image-tables.c` with the application's name
   and entry point, links the core, the services and the application, and adds
-  the application sources to the build identity. The OS has one lifetime; the
-  `LIFETIME` value enters only the build identity, and `SUNSTONE_PMU_RESULT`
-  requires `return`.
+  the application sources to the build identity. `SUNSTONE_PMU_RESULT`
+  requires an application.
 
 ```cmake
 add_sunstone_application(hello-compute
   SOURCES apps/hello-compute/main.c)
-add_sunstone_image(sunstone-a733-os-hello LIFETIME return APPLICATION hello-compute)
+add_sunstone_image(sunstone-a733-os-hello APPLICATION hello-compute)
 ```
 
 `apps/os/image-tables.c` defines, from the application's name and the services

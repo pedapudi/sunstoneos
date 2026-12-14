@@ -283,7 +283,6 @@ def main():
     parser.add_argument('--image', type=Path, required=True)
     parser.add_argument('--application', required=True)
     parser.add_argument('--build-id', type=Path, required=True)
-    parser.add_argument('--lifetime', choices=('supervised', 'return'), required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--application-objects', type=Path, nargs='*', default=[])
     parser.add_argument('--application-library', type=Path, action='append', default=[])
@@ -306,7 +305,7 @@ def main():
         print('FAIL OS image link:', error, file=sys.stderr)
         return 1
     result.update(passed=True, application=args.application, target=args.image.stem,
-                  lifetime=args.lifetime, build_id=args.build_id.read_text().strip(),
+                  build_id=args.build_id.read_text().strip(),
                   image_sha256=hashlib.sha256(args.image.read_bytes()).hexdigest())
     args.output.write_text(json.dumps(result, indent=2) + '\n')
     print('PASS OS image link:', args.application, len(result['interrupts']), 'interrupts,',

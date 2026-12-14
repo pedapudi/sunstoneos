@@ -43,8 +43,7 @@ option(SUNSTONE_A733_HW_FACTS "Record the hardware facts table on every core bef
 # warning instead of failing the configure. Nothing reads it.
 if(DEFINED CACHE{SUNSTONE_A733_OS_CPU_RETURN})
   if(SUNSTONE_A733_OS_CPU_RETURN)
-    message(WARNING "SUNSTONE_A733_OS_CPU_RETURN is removed and ignored: every OS image links the returning lifetime, "
-      "and the runner's contract selects it (docs/designs/one-os-image.md)")
+    message(WARNING "SUNSTONE_A733_OS_CPU_RETURN is removed and ignored: every OS image runs until it is stopped")
   endif()
   unset(SUNSTONE_A733_OS_CPU_RETURN CACHE)
 endif()
@@ -69,22 +68,15 @@ if(NOT SUNSTONE_A733_OS AND NOT SUNSTONE_A733_OS_CORE AND NOT SUNSTONE_A733_OS_H
   return()
 endif()
 include_guard(GLOBAL)
-# Every OS image links the returning lifetime and selects it at run time from the contract magic. The GPU qualification
-# builds make an image that admits the returning lifetime alone (SUNSTONE_A733_OS_RETURN_ONLY). The radio owner's
-# quiesce is registered in every lifetime, and the one stop routine steps it in each, so the radio admits every lifetime.
-set(os_return_only OFF)
 # The empty-port USB diagnostic (apps/usb-empty-fail) fails after measuring its owners; its build records the USB owners'
 # checkpoints and wakes for it (SUNSTONE_A733_USB_FAILURE_TEST).
 set(os_usb_failure_test OFF)
 if(SUNSTONE_APPLICATION STREQUAL "usb-empty-fail")
   set(os_usb_failure_test ON)
 endif()
-if(SUNSTONE_A733_OS_GPU_RECOVERY_TEST OR SUNSTONE_A733_OS_GPU_BISECT)
-  set(os_return_only ON)
-endif()
 if(SUNSTONE_A733_OS_GPU_RECOVERY_TEST AND
    NOT SUNSTONE_APPLICATION STREQUAL "gpu-lifecycle")
-  message(FATAL_ERROR "GPU recovery qualification requires the returning GPU lifecycle image")
+  message(FATAL_ERROR "GPU recovery qualification requires the GPU lifecycle image")
 endif()
 # The OS builds on the cached eight-core platform (cmake/a733-smp-cached.cmake): it compiles that platform's generated
 # kernel units (the partitioned scheduler's tasks.c, queue.c and event_groups.c, the port and continue-core.c).
@@ -578,7 +570,7 @@ endif()
 list(REMOVE_DUPLICATES os_added)
 list(TRANSFORM os_added PREPEND "${os_root}/")
 option(SUNSTONE_PMU_ACCOUNT "Enable per-core PMU counters with EL0 read access for region accounting (needs SUNSTONE_IRQ_COUNT)" OFF)
-option(SUNSTONE_PMU_RESULT "Prefix returning application results with main-core PMU activity counts" OFF)
+option(SUNSTONE_PMU_RESULT "Prefix application results with main-core PMU activity counts" OFF)
 option(SUNSTONE_BG_LOAD "Add the unpinned background load of the scheduler comparison (measurement)" OFF)
 if(SUNSTONE_BG_LOAD)
   list(APPEND os_sources "${os_root}/runtime/bg_load.c")
@@ -795,7 +787,6 @@ target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_APPLICAT
   SUNSTONE_DEADLINE_IMAGE_SLOTS=1
   SUNSTONE_IMAGE_TASK_COUNTS=1
   "$<$<BOOL:${os_usb_failure_test}>:SUNSTONE_A733_USB_FAILURE_TEST=1>"
-  "$<$<BOOL:${os_return_only}>:SUNSTONE_A733_OS_RETURN_ONLY=1>"
   "$<$<BOOL:${SUNSTONE_GPU_FAST_TIMING}>:SUNSTONE_GPU_FAST_TIMING=1>"
   "$<$<BOOL:${SUNSTONE_NPU_WAKE_TIMING}>:SUNSTONE_NPU_WAKE_TIMING=1>"
   "$<$<BOOL:${SUNSTONE_ACCEL_PLL_WATCH}>:SUNSTONE_ACCEL_PLL_WATCH=1>"

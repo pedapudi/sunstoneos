@@ -27,11 +27,8 @@ def render(manifest, image=None, *, kind=None, expected=None, first_failure=None
     declared = launch.get('sha256') or record.get('image_sha256') or record.get('elf_sha256')
     if declared != digest:
         raise ValueError('Build manifest does not match the image SHA-256.')
-    kind = kind or launch.get('kind') or ('cpu-return' if record.get('lifetime') == 'return' else 'probe')
-    fallback = EXPECTED
-    if record.get('lifetime') in ('supervised', 'resident'):
-        fallback = 'refused-before-launch: this OS lifetime needs a finite watchdog and return contract.'
-    expected = expected or launch.get('expected_result') or record.get('expected_result') or fallback
+    kind = kind or launch.get('kind') or 'probe'
+    expected = expected or launch.get('expected_result') or record.get('expected_result') or EXPECTED
     decode = first_failure or launch.get('first_failure') or FIRST_FAILURE
     def manifest_path(value):
         path = Path(value)
