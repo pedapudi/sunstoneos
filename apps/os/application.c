@@ -566,6 +566,9 @@ static void main_entry(void *unused)
     /* Only this diagnostic waits for empty-port service startup. Keep the
      * private owner predicate out of the application's public ABI. */
     extern int os_usb_failure_ready(void);
+    /* The USB host is an optional service that the first class call opens; this diagnostic measures it and makes no
+     * class call, so the launcher opens it (entry 1797254085318153752-66586954 waited here until the runner's limit). */
+    (void)os_service_open(OS_SERVICE_USB_HOST);
     application_wait_for(os_usb_failure_ready,0x750);
     /* The application returns at once. The launcher then takes the observation the input file asks for: /input/observation
      * holds its length in microseconds as four little-endian bytes. */

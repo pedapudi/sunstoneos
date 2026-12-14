@@ -16,6 +16,7 @@ PRELUDE = r'''
 #include "os-services.h"
 #include "sunstone_stack_callbacks.h"
 #include <assert.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 static unsigned returning=1, failing=1, registered, notifications, fatal, closing, application_wakes;
 static uint64_t published_deadline;
@@ -30,7 +31,9 @@ static uint64_t os_stop_deadline_us(void) {return published_deadline;}
 static struct {
  void *handles[8]; struct { uint64_t deadline_us; } session;
  struct {unsigned core_started,stop_phase; struct {unsigned marker;} core; struct {unsigned stop_phase; uint32_t fault_order;} platform;} host;
- struct {unsigned marker; uint32_t fault_order;} typec;
+ /* The Type-C stop's progress words that the USB stop's step-6 wait reports (apps/os/client.c usb_return_poll). */
+ struct {unsigned marker; uint32_t fault_order; atomic_uint provider_stopped,power_stopped; unsigned stop_phase;
+   struct {unsigned state,shutdown_attempted; atomic_uint revoked;} provider; struct {unsigned state;} bus;} typec;
 } board;
 #ifndef SUNSTONE_CRUMB_FAIL_BOARD
 #define SUNSTONE_CRUMB_FAIL_BOARD 1u
