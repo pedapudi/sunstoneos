@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Helper of the linked OS model of checks/cpu-npu-integration.py: the NPU device state. The success terminal this
-module once executed, the ROM return, no longer exists: the OS ends with the stop routine (apps/os/cpu-return.c), which
-checks/resident-linked.py executes.
+module once executed, the ROM return, no longer exists: the OS ends with the stop routine (apps/os/cpu-return.c), whose
+last classes checks/os-cpu-return-services.py executes.
 """
 
 # The NPU's open takes its device state (startup, runtime and task control blocks) from the unified ledger (device_take
