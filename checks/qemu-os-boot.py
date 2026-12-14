@@ -54,7 +54,8 @@ OBJCOPY = '/usr/lib/llvm-21/bin/llvm-objcopy'
 
 
 def freertos_dir():
-    found = sorted((CACHE / 'sources').glob('FreeRTOS-Kernel-*'))
+    # The source cache keeps a digest file beside the unpacked tree (FreeRTOS-Kernel-<commit>.sha256).
+    found = sorted(p for p in (CACHE / 'sources').glob('FreeRTOS-Kernel-*') if p.is_dir())
     assert len(found) == 1, 'the pinned FreeRTOS kernel source is missing from the source cache'
     return found[0]
 
@@ -1329,11 +1330,15 @@ def main():
               'upper memory result %#x at %#x, %#x bytes, fold %#x' % (tag, address, size, fold))
 
     # The main stack's virtual span starts above installed DRAM and leaves its first page unmapped.
+    # The main task runs at EL1 on SP_EL0: its first store into the guard faults, and the vector, which checks SP_EL0 at
+    # every exception taken from a task, reports a stack pointer in the guard page (status 6).
     c = run_case('main-stack-overflow-hits-guard', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(2), '4G')
-    c.failed_with('APPLICATION', 0xe24)
-    guard = int(c.failure['value'], 16)
+    violation = lines(c.output, 'SP-EL0-VIOLATION')
+    c.require(c.status == 6 and len(violation) == 1 and violation[0]['core'] == '2',
+              'no stack-pointer report from the main task (status %d)' % c.status)
+    guard = int(violation[0]['SP_EL0'], 16)
     guard_base = host.memory_layout.record()['upper_area'][1]
-    c.require(guard_base <= guard < guard_base + 4096, 'FAR %#x is outside the stack guard page' % guard)
+    c.require(guard_base <= guard < guard_base + 4096, 'SP_EL0 %#x is outside the stack guard page' % guard)
     c = run_case('main-stack-exceeds-one-block', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(4), '4G')
     c.clean()
     c = run_case('main-stack-exceeds-free-memory', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(5), '4G')

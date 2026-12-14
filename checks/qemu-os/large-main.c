@@ -65,67 +65,6 @@ static void capped(const struct ss_grant *grant)
     ss_finish(seen, sizeof(seen));
 }
 
-void large_test_init(void);
-/* The session's only input (checks/qemu-os-boot.py) is the first of the grant's regions. */
-#define LARGE_TEST_REGION_INPUT 0u
-#define LARGE_TEST_LARGE_WEIGHTS 0u
-
-#include "FreeRTOS.h"
-#include "task.h"
-
-#define FILE_BYTES (4u << 20)
-#define TAG_OK UINT64_C(0x4c4152474f4b)         /* "LARGOK" */
-#define TAG_FAILED UINT64_C(0x4c415247464c)     /* "LARGFL" */
-#define TAG_MISMATCH UINT64_C(0x4c4152474d4d)   /* "LARGMM" */
-#define CAPTURE_FRAMES 4096u
-#define CAPTURE_BYTES (2u * CAPTURE_FRAMES)
-#define REPLAY_FRAMES 2048u                     /* the whole 4,096-byte input region */
-
-/* Mode 3: an application task whose affinity includes the service core runs at priority 1 at most, whatever it asks
- * (include/os_space.h os_space_placed_priority): at creation, when moved there, and when tagged after creation. Two of
- * them then spin on core 0 without yielding, which at 5 would starve the OS's tasks there. */
-#define TAG_CAP UINT64_C(0x4c4152474350)        /* "LARGCP" */
-static StaticTask_t spinner_state[3];
-static StackType_t spinner_stack[3][512];
-static void spinner(void *unused)
-{
-    (void)unused;
-    (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-    for (volatile uint64_t n = 0;; ++n) {}
-}
-static void capped(const struct ss_grant *grant)
-{
-    const UBaseType_t main_core = (UBaseType_t)1 << grant->main_core;
-    uint64_t seen[7] = {TAG_CAP};
-    TaskHandle_t t[3];
-    for (unsigned i = 0; i < 3; ++i) {
-        t[i] = xTaskCreateStaticAffinitySet(spinner, "spin", 512, NULL, 5, spinner_stack[i], &spinner_state[i],
-                                            i ? main_core : 1u);
-        if (!t[i]) ss_fail(0xe07);
-    }
-    seen[1] = uxTaskPriorityGet(t[0]);          /* created on core 0: 1 */
-    seen[2] = uxTaskPriorityGet(t[1]);          /* on the main task's core, blocked: 5 */
-    vTaskCoreAffinitySet(t[1], 1u);
-    seen[3] = uxTaskPriorityGet(t[1]);          /* moved to core 0: 1 */
-    vTaskSetApplicationTaskTag(t[2], 0);        /* an OS task now */
-    vTaskCoreAffinitySet(t[2], 1u);
-    seen[4] = uxTaskPriorityGet(t[2]);          /* an OS task on core 0 keeps 5 */
-    ss_large_attach(t[2]);
-    seen[5] = uxTaskPriorityGet(t[2]);          /* tagged again: 1 */
-    xTaskNotifyGive(t[0]);
-    xTaskNotifyGive(t[1]);
-    vTaskDelay(20);                             /* two spin on core 0 */
-    seen[6] = 2;
-    ss_finish(seen, sizeof(seen));
-}
-
-static void intruder(void *unused)
-{
-    (void)unused;
-    (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);   /* until the creator has taken it out of the space */
-    (void)*region;                                /* no application space: a permission fault at EL0 */
-    ss_fail(0xe02);                               /* never reached */
-}
 
 void large_test_init(void)
 {
