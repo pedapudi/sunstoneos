@@ -66,6 +66,8 @@ CORE0 = {
                     'handler only on the same core'),
     'os_deinterlace_irq': ('os_deinterlace_start', 'the handler and the owner share only atomics; the owner was placed with '
                            'its route, as every device owner of apps/os/device-owner.h is'),
+    'os_pcie_irq': ('os_pcie_start', 'the handler reads the live flag and the INTx mask the owner sets before it, and alone '
+                    'acknowledges the SII status; the owner was placed with its route'),
     'os_hio_irq': ('os_hio_start', 'the owner\'s pin-manager calls and the handler share only atomics and the status register, which the handler alone acknowledges'),
     'os_usb0_irq': (None, 'the owner rearms only after its handler returned on the same core; apps/os/main.patch pins it there'),
     'os_typec_irq': (None, 'the Type-C provider rearms only after its handler returned on the same core; apps/os/main.patch pins it '

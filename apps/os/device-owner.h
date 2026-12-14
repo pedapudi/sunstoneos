@@ -31,6 +31,9 @@ int os_owner_serve_one(struct os_owner *);
 /* Owner task only. */
 uint32_t os_owner_rd(uintptr_t);
 void os_owner_wr(uintptr_t, uint32_t);
+/* 16-bit access, for registers whose neighbouring half has write-one-to-clear bits or that are 16 bits wide. */
+uint16_t os_owner_rd16(uintptr_t);
+void os_owner_wr16(uintptr_t, uint16_t);
 /* Read-modify-write under the common register lock, for registers that other owners also write (the CCU); 1 when the
  * readback shows the field written. */
 int os_owner_update(uintptr_t, uint32_t mask, uint32_t value);
@@ -52,6 +55,8 @@ int os_owner_pins(uint64_t owner_id, const struct a733_pin_request_banked *, uns
     struct a733_pin_lease_banked *, int *retained);
 /* Return the pins to the state they held before the lease; 1 released. */
 int os_owner_pins_release(struct a733_pin_lease_banked *);
+/* Drive the leased GPIO outputs in mask of one bank to levels; 1 written and read back. */
+int os_owner_pins_write(const struct a733_pin_lease_banked *, unsigned bank, uint32_t mask, uint32_t levels);
 /* The shared rate of the APB1 bus (CCU+0x518) and the leases it needs: the 24 MHz oscillator or PERI0, as boot left it.
  * 0 when the parent is neither. */
 uint32_t os_owner_apb1_hz(a733_clock_mask_t *shared);

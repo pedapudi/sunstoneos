@@ -84,6 +84,7 @@
     X(ADC, "adc", os_adc, os_adc_start, OS_ALWAYS, 1, OS_OPTIONAL) \
     X(SPI, "spi", os_spi, os_spi_start, OS_ALWAYS, 1, OS_OPTIONAL) \
     X(DEINTERLACE, "deinterlace", os_deinterlace, os_deinterlace_start, OS_ALWAYS, 1, OS_OPTIONAL) \
+    X(PCIE, "pcie", os_pcie, os_pcie_start, OS_ALWAYS, 1, OS_OPTIONAL) \
     X(CONSOLE, "console", os_console, os_console_start, OS_ALWAYS, 0, OS_CORE)
 /* Every row has an id in every image, linked or not, so that the core and the separately built service libraries
  * agree on the numbers. The optional service of the board's USB host tasks follows the rows' ids. */

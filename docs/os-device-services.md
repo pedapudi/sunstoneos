@@ -37,6 +37,8 @@ then returns its clock and pin leases.
 | Crypto Engine (hash, HMAC, AES) | [sunstone_ce.h](../include/sunstone_ce.h) | [apps/os/ce-app.c](../apps/os/ce-app.c), in the owner of [apps/os/ce.c](../apps/os/ce.c) | `checks/ce-app-service.py` | `apps/ce-vectors` |
 | Fan (PD5, PWM0 channel 5) | [sunstone_pwm.h](../include/sunstone_pwm.h), `SS_PWM_FAN` | [apps/os/hio.c](../apps/os/hio.c), the header PWM class | `checks/hio-service.py` | `apps/fan-pwm` |
 | DI301 deinterlacer | [sunstone_deinterlace.h](../include/sunstone_deinterlace.h) | [apps/os/deinterlace.c](../apps/os/deinterlace.c) | `checks/deinterlace-service.py` | `apps/deinterlace-check` |
+| PCIe root port and the device behind it | [sunstone_pcie.h](../include/sunstone_pcie.h) | [apps/os/pcie.c](../apps/os/pcie.c) | `checks/pcie-service.py` | `apps/pcie-check` |
+| NVMe drive behind the PCIe port | [sunstone_nvme.h](../include/sunstone_nvme.h) | [apps/os/nvme.c](../apps/os/nvme.c), on the owner of [apps/os/pcie.c](../apps/os/pcie.c) | `checks/pcie-service.py` | `apps/pcie-check` |
 
 ### GPADC0
 
@@ -154,3 +156,79 @@ detaches the master.
 DE_SYS is one exclusive clock lease. The G2D service holds it from its first open to the next boot, so in one boot an
 application can use the deinterlacer or the G2D, not both. MOTION has not run on the board, and which instant its
 output shows is not yet measured.
+
+### PCIe
+
+The root port PCIE0 drives one lane on the COMB1 PHY to the board's sixteen-pin FPC connector (schematic v1.2
+sheet 16). An open does the following:
+
+1. It drives PERST# (PD22) low, puts the PHY and the controller in reset with their clocks gated, and brings them up
+   in the vendor kernel's order. The PHY sequence uses the internal 100 MHz reference
+   (`drivers/pci/a733_pcie_phy_table.c`).
+2. It sets up the root complex: one lane, bus 1 below the port, the 96 MiB memory window at `0x22000000`, and a
+   target speed of 8 GT/s (`max-link-speed` in the vendor device tree).
+3. It releases PERST# 100 ms after the PHY's PLL locks, enables link training, and directs one speed change once the
+   link is up.
+4. It waits 100 ms after training, then reads the device's identity. A device that answers "not ready" is asked again
+   until 1 s after PERST# release. Both times are from the PCIe Base Specification, section 6.6.1.
+
+If the link is not up 1 s after PERST# release, nothing is attached: the open puts the port back in reset and returns
+0. A board with nothing on the connector therefore fails the open cleanly, and the boot never depends on the port.
+
+None of these waits has an interrupt to end it, so each checks its condition at doubling intervals from 100 µs.
+Each wait therefore ends within twice the time its condition took. The PLL lock and the iATU enable have no specified
+time; the 20 ms bound on each is a guess, and `ss_pcie_info().pll_lock_us` records the lock time on every open.
+
+The port checks, and never writes, what it runs on but does not own: the 24 MHz reference, PLL_PERI0 with its 400
+and 600 MHz outputs, the SERDES AHB and MBUS gates, power domain 7 with its PCK bus clock, and `CM_PCIE0` (power on,
+autonomous control off). Boot leaves all of these on, as the USB2 host also requires. The SERDES clock and reset are
+common to every SERDES user. The port adopts them at 100 MHz. After a FEL boot, where nothing has set them, it sets
+them under an exclusive lease, as the USB2 host does.
+
+The service writes no rail. The PHY's supplies are DCDC2 (0.8 V) and CLDO5 (1.8 V), which the vendor device tree
+marks boot-on and always-on, and BLDO1 (1.8 V), which also powers the PL pins of the PMIC's own bus. The connector's
+5 V pins are unswitched. Its power-enable pin, PCIE_PWREN_H on PD23, is not driven, so a carrier that waits for that
+pin stays unpowered.
+
+### NVMe
+
+The NVMe service runs on the PCIe port's owner task, because the drive is the port's device. `ss_nvme_open` brings
+the port up and checks that the device is an NVMe controller (class 01 08 02). It places BAR0 in the port's memory
+window and starts the controller as NVMe Base 2.0 section 3.5.1 describes:
+
+1. It disables the controller and enables it with the admin queues.
+2. It identifies the controller and the namespace.
+3. It creates one I/O queue pair.
+
+While the drive is open, `ss_pcie_open` refuses. `ss_pcie_close` also closes the drive.
+
+Each command's completion wakes the owner through the drive's INTx. The root port latches the Assert_INTA message
+in its SII status, and the SII interrupt (INTID 184) notifies the owner. Only the controller's ready and shutdown
+status have no interrupt. Those waits check at doubling intervals, bounded by CAP.TO and RTD3E.
+
+The sizes come from the controller and from how the owner works:
+
+- **Queues.** The owner serves one call at a time and runs one command at a time. A queue of two entries is the
+  smallest the specification allows, and it holds that one command. CAP.MQES must allow two entries.
+- **Transfer size.** A command moves at most MDTS pages. A longer read or write runs as several commands. Where
+  MDTS sets no limit, the service chooses 2 MiB, the most that PRP1 and one PRP list page address.
+- **Memory.** The queues, the identify page, the PRP list and a bounce buffer of one command's size are
+  non-cacheable memory below 4 GiB, from the OS allocator. The port has no IOMMU and no inbound translation, so the
+  drive uses the CPU's physical addresses.
+
+There is no specified bound on a command. The service uses 30 s, the Linux driver's default I/O timeout. A drive
+that misses it is treated as hung: the service shuts it down and puts the port in reset.
+
+The close follows NVMe Base 3.5.3:
+
+1. It deletes the I/O submission queue, then its completion queue.
+2. It shuts the controller down normally, which commits the drive's volatile write cache. The shutdown wait is
+   RTD3E, or at least 5 s (the Linux default).
+3. It turns bus mastering off and stops the interrupt.
+4. It asserts PERST#.
+5. It returns the memory. Only now can the drive no longer write to it.
+
+A namespace whose format carries metadata is refused.
+
+`apps/pcie-check` reads the first eight blocks of namespace 1 and reports their FNV-1a digest. It never writes to
+the drive.
