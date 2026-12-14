@@ -559,7 +559,7 @@ void a733_smp_diagnostic_start(void)
         radio.config.lan_run=s->epoch;
     }
     /* The resident service reports progress to the watchdog (1 s window). */
-    const struct a733_power_service_config service={s->pmic_owner,s->deadline_us,1000000u/configTICK_RATE_HZ,
+    const struct a733_power_service_config service={s->pmic_owner,1000000u/configTICK_RATE_HZ,
         BOARD_RESIDENT()?500000u:0};
     if(!a733_power_domains_native_init(&providers.domains_native,board.handles[0])||
        !a733_power_domains_init(&providers.domains,&providers.shared.pmic,&providers.domains_native.operations,

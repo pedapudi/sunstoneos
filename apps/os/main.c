@@ -519,7 +519,7 @@ void a733_smp_diagnostic_start(void)
        &board.typec.provider,SS_STACK_BIND(a733_usb2_native.admit, host_admit),&board))platform_panic("board usb2",8);
     if(!board_host_irq_bind())platform_panic("board usb2 irq",8);
     /* The PMIC service reports progress to the supervisor (1 s window). */
-    const struct a733_power_service_config service={A733_BOARD_PMIC_OWNER,OS_NO_DEADLINE_US,1000000u/configTICK_RATE_HZ,500000u};
+    const struct a733_power_service_config service={A733_BOARD_PMIC_OWNER,1000000u/configTICK_RATE_HZ,500000u};
     if(!a733_power_domains_native_init(&providers.domains_native,board.handles[0])||
        !a733_power_domains_init(&providers.domains,&providers.shared.pmic,&providers.domains_native.operations,
            &providers.domains_native,&service))platform_panic("board power domains",12);

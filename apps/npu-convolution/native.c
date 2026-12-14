@@ -642,7 +642,7 @@ int a733_npu_application_init(TaskHandle_t client)
            &app.registry,&app.rails,&app.pins) ||
        a733_pmic_identity(&app.pmic,&app.pmic_lifetime)!=A733_PMIC_READY ||
        !a733_gpu_resources_native_use_pmic(&app.gpu_native,&app.gpu,&app.pmic))goto failed;
-    const struct a733_power_service_config service={p->pmic_owner,deadline,1000000u/configTICK_RATE_HZ,0};
+    const struct a733_power_service_config service={p->pmic_owner,1000000u/configTICK_RATE_HZ,0};
     if(!a733_power_domains_native_init(&app.domains_native,app.pmic_task) ||
        !a733_power_domains_init(&app.domains,&app.pmic,&app.domains_native.operations,&app.domains_native,&service))
         goto failed;

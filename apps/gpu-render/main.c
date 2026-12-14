@@ -489,7 +489,7 @@ void a733_smp_diagnostic_start(void)
 #else
     if(!a733_native_usb_bind(&app.shared,app.handles[0],app.handles[1]))platform_panic("GPU USB bind",5);
 #endif
-    const struct a733_power_service_config service={s->pmic_owner,s->deadline_us,1000000u/configTICK_RATE_HZ,0};
+    const struct a733_power_service_config service={s->pmic_owner,1000000u/configTICK_RATE_HZ,0};
     if(!a733_power_domains_native_init(&app.domains_native,app.handles[0])||
        !a733_power_domains_init(&app.domains,&app.shared.pmic,&app.domains_native.operations,
            &app.domains_native,&service))platform_panic("GPU power domains",5);

@@ -121,7 +121,7 @@ void a733_smp_diagnostic_start(void)
           &app.clocks,&app.rails,&app.pins)||
        !a733_gpu_resources_native_use_pmic(&app.pck_native,&app.pck,&app.pmic))
         platform_panic("HDMI PMIC",9);
-    const struct a733_power_service_config service={app.session.pmic.owner,app.deadline,1000000u/configTICK_RATE_HZ,0};
+    const struct a733_power_service_config service={app.session.pmic.owner,1000000u/configTICK_RATE_HZ,0};
     if(!a733_power_domains_native_init(&app.domains_native,app.handles[0])||
        !a733_power_domains_init(&app.domains,&app.pmic,&app.domains_native.operations,&app.domains_native,&service))
         platform_panic("HDMI power domains",9);

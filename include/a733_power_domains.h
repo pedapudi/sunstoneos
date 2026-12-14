@@ -40,7 +40,7 @@ _Static_assert(((A733_POWER_SUPPLY_DONE | A733_POWER_DCDC2_VERIFIED | A733_POWER
  * timed on the board with measure_transitions set (struct
  * a733_power_transition); their command-to-status times then size it. */
 #define A733_POWER_PCK_SPIN_US 50u
-/* Bound from pck600_domains.c lines 112-121, capped by the service deadline.
+/* Bound from pck600_domains.c lines 112-121.
  * Target status must be observed and checked strictly before that bound. */
 #define A733_POWER_PCK_BOUND_US 10000u
 /* Longest PMIC byte-phase spin in one service step. */
@@ -55,14 +55,12 @@ struct a733_power_domain_ops {
     int (*write)(void *, uintptr_t, uint32_t);
     void (*notify)(void *);
 };
-/* owner: rail-ledger owner of the supply-verification token. deadline: the
- * session end in the PMIC clock's microseconds; no new PCK command is admitted
- * at or after it, and pending PCK completion must precede it.
+/* owner: rail-ledger owner of the supply-verification token.
  * tick_us: one scheduler tick.
  * idle_us: the longest idle block, for images whose service reports progress
- * to a watchdog; 0 blocks until the deadline. */
+ * to a watchdog; 0 blocks until the next timed event. */
 struct a733_power_service_config {
-    uint64_t owner, deadline;
+    uint64_t owner;
     uint32_t tick_us, idle_us;
 };
 /* Domain states, service task only. */
@@ -183,7 +181,7 @@ static inline uint64_t a733_power_row_deadline(const struct a733_power_domains *
  * supply verification and every domain transition, and returns the ticks to
  * block in ulTaskNotifyTake(pdTRUE, ticks): 1 while PMIC work, a held I2C
  * mutex, a BUSY lock or a domain transition is pending; otherwise the ticks
- * to the next timed event or the session deadline, capped by idle_us.
+ * to the next timed event, capped by idle_us.
  * UINT32_MAX means no timed event remains. */
 uint32_t a733_power_service_step(struct a733_power_domains *);
 /* Service task only: the PMIC provider is idle, no supply-verification request
