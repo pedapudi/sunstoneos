@@ -312,8 +312,7 @@ list(APPEND os_external_inputs ${os_npu_headers}
 set(os_include_dirs)
 # The Bluetooth controller service's Classic profiles, in every image: the BR/EDR workers, their pinned
 # Zephyr security sources and the HFP gateway's mSBC codec with its pinned libsbc sources, all in the core with the
-# controller service on the radio owner (docs/designs/bluetooth-bringup.md). The standalone Bluetooth image takes the same
-# pins (cmake/a733-bluetooth.cmake).
+# controller service on the radio owner (docs/designs/bluetooth-bringup.md). The pins are in drivers/bluetooth.
 set(SUNSTONE_BT_SECURITY_DIR "" CACHE PATH "Pinned Zephyr BR/EDR security source directory")
 set(SUNSTONE_BT_SBC_DIR "" CACHE PATH "Pinned BlueZ libsbc2.0 source directory")
 set(os_sbc_sources)
