@@ -10,7 +10,11 @@ mutants of the service, each of which breaks one rule and must make some case fa
 - the fault does not fail the pictures queued behind the one that hung;
 - the application's close of a FAULT service does not run the binding's close;
 - the access unit is copied without the parameter sets of an IDR picture;
-- the completion is not acknowledged before the next picture (the interrupt check of the next start then refuses it)."""
+- the completion is not acknowledged before the next picture (the interrupt check of the next start then refuses it).
+
+A mutant's verdict follows from this check's own files, the fixture and the service text, so it is recorded under their content
+(checks/result_cache.py control) and runs again only when one of them changes; --all-mutants runs every one. A mutant
+recompiles only checks/os-venc-service.c, which includes the service, and links the other units' objects from the first build."""
 import argparse
 import hashlib
 import os
@@ -21,12 +25,14 @@ import sys
 
 sys.dont_write_bytecode = True
 import host_rtos
-from harness import environment
+from harness import CACHE, environment
+import result_cache
 
 GATE_RUNS = [['--output', '{output}']]
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['apps/os/video_encode.c', 'checks/os-venc-service.c', 'drivers/video/a733_video_encode_platform.c',
-                'drivers/video/a733_video_h264_encode.c', 'drivers/video/a733_video_jpeg_encode.c', 'drivers/video/a733_video_unit.c']
+                'drivers/video/a733_video_h264_encode.c', 'drivers/video/a733_video_jpeg_encode.c', 'drivers/video/a733_video_unit.c',
+                'checks/result_cache.py']
 CASES = ['open-close', 'close-mask-busy', 'close-mask-enabled', 'open-deadline', 'quiesce-open', 'h264-stream',
          'h264-capacity', 'jpeg-stream', 'jpeg-alias', 'queue', 'queue-memory', 'deadline', 'hang', 'quiesce',
          'quiesce-active', 'quiesce-fault', 'jpeg-padding', 'h264-padding', 'late-owner', 'submit-fault']
@@ -46,25 +52,32 @@ MUTANTS = [
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument('--output', type=Path, required=True)
 parser.add_argument('--case', choices=CASES, action='append', help='Run selected cases without mutants')
+parser.add_argument('--all-mutants', action='store_true', help='run every mutant, recorded verdicts included')
 args = parser.parse_args()
+verdicts = None if args.all_mutants else CACHE / 'gate-results/video-encode-service'
 out = args.output
 out.mkdir(parents=True, exist_ok=False)
 includes = [ROOT / 'apps/os', ROOT / 'checks', ROOT / 'apps/board', ROOT / 'platform/a733-storage-update', ROOT / 'platform/a733-smp-cached',
             ROOT / 'drivers/usb', ROOT / 'network/include', ROOT / 'platform/qemu-smp']
 
 
+FLAGS = ['-Wno-error', '-w', '-ffunction-sections', '-fdata-sections']
+
+
 def build(name, service=None):
     root = out / name
-    units = list(UNITS)
+    units, objects = list(UNITS), ()
     if service:
+        # Only the fixture includes the service (VENC_SERVICE_SOURCE); the other units are the first build's objects.
+        units, objects = UNITS[:1], [host_rtos.unit_object(out / 'exe', unit) for unit in UNITS[1:]]
         shutil.copytree(ROOT / 'apps/os', root / 'apps/os', dirs_exist_ok=True)
         (root / 'apps/os/video_encode.c').write_text(service)
         inc = [root / 'apps/os', *includes]
     else:
         inc = includes
     defines = DEFINES + ([f'VENC_SERVICE_SOURCE="{root}/apps/os/video_encode.c"'] if service else [])
-    return host_rtos.build(root, units, 'os-venc', defines=defines, includes=inc,
-                           flags=['-Wno-error', '-w', '-ffunction-sections', '-fdata-sections'], link=['-Wl,--gc-sections', '-Wl,--allow-multiple-definition'])
+    return host_rtos.build(root, units, 'os-venc', defines=defines, includes=inc, flags=FLAGS, objects=objects, deadline=True,
+                           link=['-Wl,--gc-sections', '-Wl,--allow-multiple-definition'])
 
 
 def run(exe, case):
@@ -86,15 +99,21 @@ if args.case:
     sys.exit(0)
 refused = []
 text = (ROOT / 'apps/os/video_encode.c').read_text()
+checker = result_cache.checker(Path(__file__), ROOT / 'checks/os-venc-service.c', ROOT / 'checks/host_rtos.py', ROOT / 'checks/harness.py',
+                               *sorted(p for p in (ROOT / 'checks/host').rglob('*') if p.is_file()),
+                               extra=(result_cache.compiler(host_rtos.CLANG, [*host_rtos.FLAGS, *FLAGS]),))
 for i, (name, old, new) in enumerate(MUTANTS):
     assert text.count(old) == 1, (name, old[:60])
-    mutant = build(f'm{i}', text.replace(old, new))
-    caught = None
-    for case in CASES:
-        done = run(mutant, case)
-        if done.returncode != 0 or f'PASS {case}' not in done.stdout:
-            caught = case
-            break
-    assert caught, ('mutant survived', name)
-    refused.append(dict(mutant=name, refused_by=caught))
-print(f'PASS video encoder service: {len(CASES)} cases on the real owner task and binding, {len(refused)} mutants refused')
+    mutated = text.replace(old, new)
+
+    def control():
+        mutant = build(f'm{i}', mutated)
+        for case in CASES:
+            done = run(mutant, case)
+            if done.returncode != 0 or f'PASS {case}' not in done.stdout:
+                return dict(mutant=name, refused_by=case)
+        raise AssertionError(('mutant survived', name))
+
+    verdict, reused = result_cache.control(verdicts, result_cache.key(checker, name, old, new, mutated), control)
+    refused.append(dict(verdict, recorded=reused))
+print(f'PASS video encoder service: {len(CASES)} cases on the real owner task and binding, {len(refused)} mutants refused ({sum(r["recorded"] for r in refused)} by their recorded verdicts)')

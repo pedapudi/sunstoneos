@@ -26,7 +26,7 @@ import a733_tcr
 
 # This OS application has no pinned upper-memory inputs; the cases below add
 # their own reservation fixture without depending on an external application.
-GATE_RUNS = [['--image', '{elf:ret-walks-cached}', '--output', '{output}']]
+GATE_RUNS = [['--image', '{elf:sup}', '--output', '{output}']]
 CHECK_INPUTS = ['apps/os/large.c', 'apps/os/owner-memory.h', 'kernel/umem/umem.c',
                 'kernel/umem/umem_policy.c', 'arch/aarch64/umem_cpu.c',
                 'arch/aarch64/device_memory.c', 'include/umem.h', 'include/umem_policy.h',
@@ -78,7 +78,7 @@ class Model:
         self.operations = dict(civac=0, table_cleans=0, tlbi=0, descriptor_stores=0)
         self.uncached_walk = not image.tcr & 0xf00
         self.table_dirty, self.table_clean_pending = set(), set()
-        self.table_regions = [(ALIAS, ALIAS + 8192)]
+        self.table_regions = []
         self.split_bytes = ((self.field('umem_el1_map', 'split_mask') - self.field('umem_el1_map', 'split')) //
                             image.sizes['umem_policy_table']) * 4096
         self.sparse_pages = set()
@@ -100,12 +100,45 @@ class Model:
         self.write_words(self.slot1, l2)
         self.write_words(ALIAS, root)
         self.write_words(ALIAS + 4096, l2)
-        self.u.hook_add(UC_HOOK_MEM_WRITE, self.store)
+        # Stores reach store() only at the addresses the model tracks: a write hook on every store costs a Python call
+        # per store, and the owners zero megabytes of backing. The tracked addresses are the table regions, the split
+        # tables once the policy names them, and each conversion's descriptors.
+        self.watched = []
+        self.table_region(ALIAS, ALIAS + 8192)
+        self.split_field = self.policy + self.field('umem_el1_map', 'split_pages')
+        self.split = 0
+        self.u.hook_add(UC_HOOK_MEM_WRITE, self.split_store, begin=self.split_field - 15, end=self.split_field + 7)
+        self.track_split(self.read(self.split_field))
         self.u.hook_add(UC_HOOK_MEM_INVALID, self.unmapped)
         sites = harness.instruction_sites(image.parts, lambda word:
             harness.system_register_access(word) or bool(harness.barriers(word)))
         harness.hook_addresses(self.u, [*sites, self.entry, self.critical_enter, self.critical_exit, RETURN], self.code)
         harness.hook_addresses(self.u, [image.address('umem_init')], self.initial_cells)
+
+    def watch(self, low, high):
+        """Report stores that start in [low, high) to store(); returns the hook, which a caller may delete."""
+        self.watched.append((low, high))
+        return self.u.hook_add(UC_HOOK_MEM_WRITE, self.store, begin=low, end=high - 1)
+
+    def watching(self, address):
+        return any(low <= address < high for low, high in self.watched)
+
+    def table_region(self, low, high):
+        self.table_regions.append((low, high))
+        self.watch(low, high)
+
+    def track_split(self, split):
+        if split and split != self.split:
+            self.watch(split, split + self.split_bytes)
+        self.split = split
+
+    def split_store(self, u, access, address, size, value, unused):
+        """The policy's split_pages word as this store leaves it: the hook runs before the store lands."""
+        word = bytearray(u.mem_read(self.split_field, 8))
+        data = value.to_bytes(size, 'little')
+        for offset in range(max(address, self.split_field), min(address + size, self.split_field + 8)):
+            word[offset - self.split_field] = data[offset - address]
+        self.track_split(int.from_bytes(word, 'little'))
 
     def initial_cells(self, u, address, size, unused):
         base = u.reg_read(UC_ARM64_REG_X0 + 2)
@@ -178,7 +211,8 @@ class Model:
         return result
 
     def store(self, u, access, address, size, value, unused):
-        split = self.read(self.policy + self.field('umem_el1_map', 'split_pages'))
+        split = self.split
+        assert split == self.read(self.split_field), 'the tracked split tables differ from the policy'
         if any(lo <= address < hi for lo, hi in self.table_regions) or split and split <= address < split + self.split_bytes:
             self.operations['descriptor_stores'] += 1
             if self.uncached_walk:
@@ -226,6 +260,9 @@ class Model:
             assert not self.table_dirty, 'conversion returns before descriptor cache cleaning completes'
             self.active['status'] = signed(u.reg_read(UC_ARM64_REG_X0))
             self.active['after'] = self.entries(self.active['chunk'])
+            for hook, extent in self.active.pop('hooks'):
+                u.hook_del(hook)
+                self.watched.remove(extent)
             self.conversions.append(self.active)
             self.active = None
             if address != RETURN:
@@ -249,6 +286,8 @@ class Model:
                                before=self.entries(chunk), cleaned=set(), cache_complete=False,
                                events=[], table_cleans=[], return_address=u.reg_read(UC_ARM64_REG_LR))
             self.active['return'] = self.active.pop('return_address')
+            self.active['hooks'] = [(self.watch(entry, entry + 8), (entry, entry + 8)) for entry, old in self.active['before']
+                                    if not self.watching(entry)]
             if FLOOR <= chunk < 0x340000000:
                 for root in self.roots:
                     self.translate(root, chunk)
@@ -363,7 +402,8 @@ class Model:
         self.write_words(table + self.field('umem_policy_table', 'base'), [GIB])
         self.call('umem_policy_add_table', self.policy, table)
         self.roots.append(root)
-        self.table_regions += [(root, root + 4096), (l2, l2 + 4096)]
+        self.table_region(root, root + 4096)
+        self.table_region(l2, l2 + 4096)
 
     def policy_byte(self, chunk):
         pointer = self.read(self.ledger + self.field('umem', 'chunk_policy'))

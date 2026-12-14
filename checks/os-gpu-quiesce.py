@@ -27,16 +27,13 @@ a=p.parse_args();a.output.mkdir(parents=True,exist_ok=False)
 types={'ss_application','board_application','a733_board_session','pvr_gpu_service','pvr_compute_queue',
        'a733_gpu_queue','a733_gpu_platform','a733_gpu_backend','pvr_gpu_service_request','pvr_gpu_service_reply',
        'pvr_gpu_service_client','pvr_compute_queue_client','pvr_gpu_service_config','pvr_compute_fast'}
-image=Image(a.image,types);enums={}
+image=Image(a.image,types);enums=dict(image.enums);client_bytes=image.sizes['pvr_compute_queue_client']
+# The private GPU state is the type of the static gpu in apps/os/gpu.c: only that unit's DIEs are read.
 with a.image.open('rb') as f:
-    dwarf=ELFFile(f).get_dwarf_info()
-    for cu in dwarf.iter_CUs():
+    for cu in ELFFile(f).get_dwarf_info().iter_CUs():
+        if not cu.get_top_DIE().attributes['DW_AT_name'].value.decode().endswith('/apps/os/gpu.c'):continue
         for die in cu.iter_DIEs():
-            if die.tag=='DW_TAG_structure_type' and die.attributes.get('DW_AT_name') and die.attributes['DW_AT_name'].value==b'pvr_compute_queue_client' and 'DW_AT_byte_size' in die.attributes:
-                client_bytes=die.attributes['DW_AT_byte_size'].value
-            if die.tag=='DW_TAG_enumerator':
-                enums[die.attributes['DW_AT_name'].value.decode()]=die.attributes['DW_AT_const_value'].value
-            if die.tag=='DW_TAG_variable' and die.attributes.get('DW_AT_name') and die.attributes['DW_AT_name'].value==b'gpu' and cu.get_top_DIE().attributes['DW_AT_name'].value.decode().endswith('/apps/os/gpu.c'):
+            if die.tag=='DW_TAG_variable' and die.attributes.get('DW_AT_name') and die.attributes['DW_AT_name'].value==b'gpu':
                 typ=die.get_DIE_from_attribute('DW_AT_type');gpu_bytes=typ.attributes['DW_AT_byte_size'].value
                 image.layouts['gpu_private']={c.attributes['DW_AT_name'].value.decode():c.attributes['DW_AT_data_member_location'].value for c in typ.iter_children() if c.tag=='DW_TAG_member'}
 rows=[]

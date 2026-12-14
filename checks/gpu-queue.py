@@ -21,8 +21,11 @@ from harness import environment
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
+# The default cases, then the returning build (GPU_QUEUE_RETURNING): the final PARK (31-33, which os-gpu-return relies on),
+# the worker's failure return (69-75, which os-quiesce-gpu relies on) and the graphics-only lifetime (76).
 GATE_RUNS = [
     ['--output', '{output}', '--freertos', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2', '--tinyusb', '{cache}/sources/tinyusb-d668b0abb7219b9ce324fa88d46604bb9e869973', '--firmware', '{cache}/sources/gpu/rogue_36.56.104.183_v1.fw', '--qemu', '{cache}/host/usr/bin/qemu-system-aarch64', '--lld', '{cache}/host/usr/lib/llvm-21/bin/ld.lld'],
+    ['--output', '{output}', '--cases', '31', '32', '33', '69', '70', '71', '72', '73', '74', '75', '76', '--freertos', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2', '--tinyusb', '{cache}/sources/tinyusb-d668b0abb7219b9ce324fa88d46604bb9e869973', '--firmware', '{cache}/sources/gpu/rogue_36.56.104.183_v1.fw', '--qemu', '{cache}/host/usr/bin/qemu-system-aarch64', '--lld', '{cache}/host/usr/lib/llvm-21/bin/ld.lld'],
 ]
 CASES = {1: 'grid replay, exact sums', 2: 'grid replay, pattern sums', 3: 'grid replay, jobs complete at once',
          4: 'as 3 with one firmware event per job', 5: 'refused jobs', 6: 'coalesced wake and reserved request capacity',
@@ -73,6 +76,7 @@ CASES = {1: 'grid replay, exact sums', 2: 'grid replay, pattern sums', 3: 'grid 
          73: 'failure return waits for an interrupt-completed direct job',
          74: 'failure return preserves lost queue ownership',
          75: 'failure return preserves a producer transport lock',
+         76: 'graphics-only OPEN, interrupt, protected CLOSE, retained reopen and PARK',
          77: 'caller-declared nine retained records span multiple payload pages',
          78: 'caller declaration exceeding the retained payload aperture',
          79: 'two independent raw contexts use one power lifetime and cleanly release their objects',
@@ -269,10 +273,10 @@ def main():
         parser.add_argument('--' + name, type=Path, required=True)
     args = parser.parse_args()
     performance = any(25 <= c <= 30 or c==68 for c in args.cases)
-    returning = any(31 <= c <= 33 or 69 <= c <= 75 for c in args.cases)
+    returning = any(31 <= c <= 33 or 69 <= c <= 76 for c in args.cases)
     recovery = any(41 <= c <= 49 or c==52 for c in args.cases)
     assert not recovery or all(41 <= c <= 49 or c==52 for c in args.cases) and not args.trace
-    assert not returning or all(31 <= c <= 33 or 69 <= c <= 75 for c in args.cases) and not args.trace
+    assert not returning or all(31 <= c <= 33 or 69 <= c <= 76 for c in args.cases) and not args.trace
     assert not performance or all(25 <= c <= 30 or c==68 for c in args.cases) and not args.trace
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)

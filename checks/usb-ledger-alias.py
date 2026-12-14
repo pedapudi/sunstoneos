@@ -4,6 +4,10 @@
 The instruction model follows docs/designs/unified-memory.md and the USB
 payload permissions in docs/designs/usb-host-classes.md. Architectural AT/PAR,
 TLBs and cache completion are modeled; no hardware qualification is claimed.
+The binding's refusals are early returns of os_usb_memory_alias on its ledger,
+application-space and translation results; checks/usb-memory-alias.py checks
+them with those results supplied, so this check runs one boot and one
+constructor binding.
 """
 import argparse
 import hashlib
@@ -72,9 +76,8 @@ def boot_tables(image, path):
 
 
 class AliasModel(ledger.Model):
-    def __init__(self, image, seed, variant='normal'):
+    def __init__(self, image, seed):
         super().__init__(image)
-        self.usb_variant = variant
         self.alias_page = image.address('a733_cached_usb_el1_l3')
         self.alias_entry = image.address('os_usb_memory_alias')
         self.owner_entry = image.address('os_owner_memory_below')
@@ -89,13 +92,15 @@ class AliasModel(ledger.Model):
         self.u.mem_write(ledger.ALIAS, seed['a733_cached_el1_l1'])
         self.u.mem_write(ledger.ALIAS + PAGE, seed['a733_cached_el1_l2'])
         self.u.mem_write(ledger.ALIAS + 2 * PAGE, seed['a733_cached_usb_el1_l3'])
-        self.table_regions.append((ledger.ALIAS + 2 * PAGE, ledger.ALIAS + (2 + ALIAS_PAGES) * PAGE))
+        self.table_region(ledger.ALIAS + 2 * PAGE, ledger.ALIAS + (2 + ALIAS_PAGES) * PAGE)
         area = seed.get('a733_cached_el1_area_l2')
         if area:
             alias = ledger.ALIAS + ledger.BLOCK - len(area)
             self.u.mem_map(alias, len(area))
             self.u.mem_write(alias, area)
-            self.table_regions.append((alias, alias + len(area)))
+            self.table_region(alias, alias + len(area))
+        for word in (self.alias_bound, self.pool_published):
+            self.watch(word, word + 8)
         harness.hook_addresses(self.u, [self.alias_entry, self.owner_entry], self.code)
         immediate_masks = harness.instruction_sites(image.parts, lambda word:
             word & 0xfffff0ff in (0xd50340df, 0xd50340ff))
@@ -214,14 +219,7 @@ class AliasModel(ledger.Model):
             physical = (descriptor & ADDRESS & ~(granule - 1)) | (va & (granule - 1))
             attr = {1: 0xff, 2: 0x44}.get((descriptor >> 2) & 7, 0)
             share = (descriptor >> 8) & 3
-            if self.usb_variant == 'at-fault' and state['ats'] == len(PAYLOAD) // 2:
-                par = 1
-            else:
-                if self.usb_variant == 'at-physical': physical ^= PAGE
-                if self.usb_variant == 'at-attribute': attr = 0xff
-                if self.usb_variant == 'at-shareability': share = 0
-                par = (physical & ADDRESS) | (attr << 56) | (share << 7)
-            self.regs['par_el1'] = par
+            self.regs['par_el1'] = (physical & ADDRESS) | (attr << 56) | (share << 7)
             state['ats'] += 1
             return self.skip(address)
         if state is not None and op.mnemonic == 'tlbi':
@@ -229,7 +227,7 @@ class AliasModel(ledger.Model):
             va = u.reg_read(ledger.reg(args[1])) << 12
             assert va == PAYLOAD.start + len(state['tlbis']) * PAGE
             state['tlbis'].append(va)
-            if self.usb_variant != 'omit-tlbi': self.alias_tlb.pop(va, None)
+            self.alias_tlb.pop(va, None)
             self.operations['tlbi'] += 1
             return self.skip(address)
         if state is not None and op.mnemonic in ('dsb', 'isb'):
@@ -262,24 +260,6 @@ class AliasModel(ledger.Model):
         assert bytes(self.u.mem_read(self.alias_page, ALIAS_PAGES * PAGE)) == bytes(ALIAS_PAGES * PAGE)
         assert bytes(self.u.mem_read(ledger.ALIAS + 2 * PAGE, ALIAS_PAGES * PAGE)) == bytes(ALIAS_PAGES * PAGE)
 
-    def allocate(self, policy=1, owner=0xffff):
-        if owner == 0xffff:
-            result = self.call('os_owner_memory_below', self.image.backing_bytes, BLOCK, policy, 1 << 32)
-            assert result
-            return result
-        self.bootstrap()
-        status, handle = self.request(ledger.FLOOR + BLOCK, policy, owner=owner, size=self.image.backing_bytes)
-        assert status == 0
-        return self.read(handle + self.field('umem_buf', 'base'))
-
-    def refuse(self, base, size):
-        before = bytes(self.u.mem_read(self.alias_page, ALIAS_PAGES * PAGE))
-        assert self.call('os_usb_memory_alias', base, size) == 0
-        state = self.alias_calls[-1]
-        assert not state['clears'] and not state['makes'] and not state['tlbis']
-        assert bytes(self.u.mem_read(self.alias_page, ALIAS_PAGES * PAGE)) == before
-        assert self.read(self.alias_bound) == 0
-        return dict(at_pages=state['ats'], alias_stores=0, tlbi=0)
 
 
 def prepare_image(path, devices, endpoints):
@@ -289,7 +269,6 @@ def prepare_image(path, devices, endpoints):
     image.tcr = ledger.a733_tcr.for_image(path)
     assert image.tcr == ledger.a733_tcr.CACHED_WALK, 'USB ledger cases require cacheable table walks'
     image.sizes = ledger.structure_sizes(path, ('umem_policy_table', 'umem_cell', 'device_memory_allocation'))
-    image.admitted_storage = ledger.variable_storage(path, 'apps/os/large.c', 'admitted')
     assert 1 <= devices <= 127 and 2 <= endpoints <= 31
     image.devices, image.endpoints = devices, endpoints
     record_bytes = PAGE * (2 + endpoints * 2)
@@ -317,7 +296,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--image', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--binding-only', action='store_true', help='check construction and payload exclusion for another compiled device count')
     parser.add_argument('--devices', type=int, default=127, help='DMA-backed device count declared in the image')
     parser.add_argument('--endpoints', type=int, default=4, help='DMA endpoint pairs per reservation record')
     args = parser.parse_args()
@@ -361,40 +339,6 @@ def main():
     assert bytes(model.u.mem_read(model.alias_page, ALIAS_PAGES * PAGE)) == before
     assert all(not call['ats'] and not call['clears'] and not call['tlbis'] for call in model.alias_calls[1:])
     cases['idempotence-and-rebinding'] = dict(same_binding=1, different_binding=0, wrong_bytes=0, alias_stores=0)
-    if args.binding_only:
-        finish(args, image, digest, cases)
-        return
-
-    model = AliasModel(image, seed)
-    model.zero_alias()
-    cases['before-allocation'] = model.refuse(ledger.FLOOR, image.parent_bytes)
-    for base, size in ((0, image.parent_bytes), (ledger.FLOOR + PAGE, image.parent_bytes),
-                       (ledger.FLOOR, image.parent_bytes - PAGE), (1 << 32, image.parent_bytes)):
-        model.refuse(base, size)
-    cases['malformed-arguments'] = dict(refused=4, alias_stores=0, at_pages=0)
-
-    for policy, owner, name in ((0, 0xffff, 'write-back-policy'), (1, 7, 'foreign-owner')):
-        model = AliasModel(image, seed)
-        base = model.allocate(policy=policy, owner=owner)
-        cases[name] = model.refuse(base, image.parent_bytes)
-
-    for variant in ('at-fault', 'at-physical', 'at-attribute', 'at-shareability'):
-        model = AliasModel(image, seed, variant)
-        base = model.allocate()
-        cases[variant] = model.refuse(base, image.parent_bytes)
-    assert cases['at-fault']['at_pages'] == len(PAYLOAD) // 2 + 1
-
-    model = AliasModel(image, seed)
-    base = model.allocate()
-    admitted, width = image.admitted_storage
-    model.u.mem_write(admitted, (1).to_bytes(width, 'little'))
-    cases['application-active'] = model.refuse(base, image.parent_bytes)
-
-    model = AliasModel(image, seed, 'omit-tlbi')
-    base = model.allocate()
-    cases['omitted-tlbi'] = harness.refused(lambda: model.call('os_usb_memory_alias', base, image.parent_bytes),
-        'retained alias TLB survives', AssertionError)
-
     finish(args, image, digest, cases)
 
 

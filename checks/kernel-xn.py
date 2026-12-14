@@ -37,8 +37,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Every OS image the gate builds.
 GATE_RUNS = [['--image', '{elf:sup}', '--image', '{elf:os-usb-ledger}', '--image',
                '{elf:resident-stop}', '--image', '{elf:card-profile}', '--image', '{elf:ret-npu-load}', '--image',
-               '{elf:ret-gpu}', '--image', '{elf:ret-latency}', '--image', '{elf:ret-radio-scan}', '--image',
-               '{elf:ret-walks-cached}', '--image', '{elf:ret-walks-uncached}', '--output', '{output}']]
+               '{elf:ret-gpu}', '--image', '{elf:ret-latency}', '--image', '{elf:ret-radio-scan}', '--output', '{output}']]
 sys.path.insert(0, str(ROOT / 'checks'))
 import harness  # noqa: E402,F401  Refuses to run with assertions disabled.
 

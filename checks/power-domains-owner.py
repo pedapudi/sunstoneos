@@ -21,6 +21,9 @@ supply verification over modeled PCK600, CCU and R_CCU registers (checks/power-d
 The five delay words and the policy nibble that the owner writes to domain 2 must equal the SUN60IW2_PCK_VE_DEC row
 of the hash-pinned vendor pck600_domains.c, written at the offsets of its sun60iw2 PMU table (sunxi_pd_init, then
 sunxi_do_pmu_set_power_domain with COMMAND_ON). Each mutant changes one text in the owner; a model run must fail.
+A mutant's verdict follows from this check's own files and the owner's text, so it is recorded under their content
+(checks/result_cache.py control) and runs again only when one of them changes; --all-mutants runs every one. The units are
+compiled once; a mutant recompiles only the owner and relinks.
 """
 import argparse
 import hashlib
@@ -31,6 +34,7 @@ import subprocess
 import sys
 
 from harness import CACHE, CLANG, SANITIZE, environment
+import result_cache
 
 sys.dont_write_bytecode = True
 GATE_RUNS = [['--output', '{output}']]
@@ -47,7 +51,7 @@ CHECK_INPUTS = ['drivers/power/a733_power_domains.c', 'include/a733_power_domain
                 'drivers/gpu/a733_gpu_resources.c', 'drivers/pinctrl/a733_pins.c', 'drivers/pinctrl/a733_pin_tables.c',
                 'drivers/power/a733_pmic_consumer.c', 'drivers/gpu/a733_gpu_power.c', 'checks/power-domains-pck.c',
                 'checks/power-domains-service.c', 'checks/power-domains-model.h', 'checks/a733-pmic.c',
-                'checks/data/power-domains-traces.txt']
+                'checks/data/power-domains-traces.txt', 'checks/result_cache.py']
 TRACES = ROOT / 'checks/data/power-domains-traces.txt'
 OWNER_SOURCE = 'drivers/power/a733_power_domains.c'
 MUTANTS = [
@@ -84,20 +88,27 @@ MUTANTS = [
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument('--output', type=Path, required=True)
+parser.add_argument('--all-mutants', action='store_true', help='run every mutant, recorded verdicts included')
 args = parser.parse_args()
+verdicts = None if args.all_mutants else CACHE / 'gate-results/power-domains-owner'
 out = args.output.resolve()
 out.mkdir(parents=True, exist_ok=False)
 runtime = {**environment(), 'UBSAN_OPTIONS': 'halt_on_error=1', 'ASAN_OPTIONS': 'detect_leaks=0', 'TMPDIR': str(out)}
 flags = ['-std=c11', '-Wall', '-Wextra', '-O1', '-g', *SANITIZE]
 
 
-def build(model, binary, owner_root=ROOT, strict=True):
-    """owner_root supplies the owner's source and header (a mutant tree)."""
-    units = [ROOT / u for u in UNITS] + [owner_root / OWNER_SOURCE]
-    command = [CLANG, *flags, *(['-Werror'] if strict else []), '-I', owner_root / 'include',
-               '-I', ROOT / 'include', '-I', ROOT / 'checks', ROOT / 'checks' / model, *units, '-o', binary]
+def compile_unit(source, obj, strict=True):
+    """Compile one unit to an object; a mutant is compiled without -Werror (it may leave a variable unused)."""
+    obj.parent.mkdir(parents=True, exist_ok=True)
+    command = [CLANG, *flags, *(['-Werror'] if strict else []), '-I', ROOT / 'include', '-I', ROOT / 'checks', '-c', source, '-o', obj]
     result = subprocess.run(list(map(str, command)), capture_output=True, text=True, env=runtime)
-    binary.with_suffix('.build.log').write_text(result.stdout + result.stderr)
+    obj.with_suffix('.build.log').write_text(result.stdout + result.stderr)
+    assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
+    return obj
+
+
+def link(objects, binary):
+    result = subprocess.run(list(map(str, [CLANG, *flags, *objects, '-o', binary])), capture_output=True, text=True, env=runtime)
     assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
 
 
@@ -130,8 +141,10 @@ def vendor_row():
 
 
 words, power_offset, status_mask, command_on = vendor_row()
+objects = {unit: compile_unit(ROOT / unit, out / 'objects' / (unit.replace('/', '_') + '.o')) for unit in [*UNITS, OWNER_SOURCE]}
+models = {name: compile_unit(ROOT / 'checks' / name, out / 'objects' / (name + '.o')) for name in ('power-domains-pck.c', 'power-domains-service.c')}
 binary = out / 'pck'
-build('power-domains-pck.c', binary)
+link([models['power-domains-pck.c'], *objects.values()], binary)
 whole = run(binary)
 assert whole.returncode == 0, whole.stdout[-2000:] + whole.stderr[-2000:]
 assert whole.stdout.splitlines()[-1].startswith('PASS power-domain owner')
@@ -161,25 +174,33 @@ assert deadlines.returncode == 0, deadlines.stdout[-2000:] + deadlines.stderr[-2
 assert deadlines.stdout.splitlines()[-1].startswith('PASS row deadlines')
 
 service = out / 'service'
-build('power-domains-service.c', service)
+link([models['power-domains-service.c'], *objects.values()], service)
 result = run(service)
 assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
 assert result.stdout.splitlines()[-1].startswith('PASS PMIC service task')
 
 refused = []
+text = (ROOT / OWNER_SOURCE).read_text()
+checker = result_cache.checker(Path(__file__), ROOT / 'checks/harness.py',
+                               *(ROOT / name for name in CHECK_INPUTS if name.startswith('checks/')),
+                               extra=(result_cache.compiler(CLANG, flags), VENDOR_SHA256, BINDING_SHA256))
 for i, (old, new, name) in enumerate(MUTANTS):
-    text = (ROOT / OWNER_SOURCE).read_text()
     assert text.count(old) == 1, (name, old)
-    root = out / 'mutants' / str(i)
-    (root / OWNER_SOURCE).parent.mkdir(parents=True)
-    (root / OWNER_SOURCE).write_text(text.replace(old, new))
-    (root / 'include').mkdir()
-    (root / 'include/a733_power_domains.h').write_bytes((ROOT / 'include/a733_power_domains.h').read_bytes())
-    mutant = root / 'pck'
-    build('power-domains-pck.c', mutant, owner_root=root, strict=False)  # a mutant may leave a variable unused
-    failed = [mode for mode in ([], ['--domain2'], ['--domain3']) if run(mutant, *mode).returncode != 0]
-    assert failed, ('mutant survived', name)
-    refused.append(dict(mutant=name, failed=[' '.join(m) or 'whole model' for m in failed]))
+    mutated = text.replace(old, new)
+
+    def control():
+        root = out / 'mutants' / str(i)
+        (root / OWNER_SOURCE).parent.mkdir(parents=True)
+        (root / OWNER_SOURCE).write_text(mutated)
+        mutant = root / 'pck'
+        owner = compile_unit(root / OWNER_SOURCE, root / 'owner.o', strict=False)
+        link([models['power-domains-pck.c'], *(owner if unit == OWNER_SOURCE else obj for unit, obj in objects.items())], mutant)
+        failed = [mode for mode in ([], ['--domain2'], ['--domain3']) if run(mutant, *mode).returncode != 0]
+        assert failed, ('mutant survived', name)
+        return dict(mutant=name, failed=[' '.join(m) or 'whole model' for m in failed])
+
+    verdict, reused = result_cache.control(verdicts, result_cache.key(checker, old, new, mutated), control)
+    refused.append(dict(verdict, recorded=reused))
 
 summary = dict(vendor_sha256=VENDOR_SHA256, domain2_delay_row=[f'{a:#x}={v:#x}' for a, v in written],
                domain2_policy=f'{policy[0]:#010x}', slow_record=record, measured_record=measured,
@@ -187,4 +208,4 @@ summary = dict(vendor_sha256=VENDOR_SHA256, domain2_delay_row=[f'{a:#x}={v:#x}' 
                inputs={name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in CHECK_INPUTS})
 (out / 'result.json').write_text(json.dumps(summary, indent=1) + '\n')
 print(f'PASS power-domain owner models: domains 1, 4 and 5 with {trace_lines} accesses as committed, '
-      f'domain 2 programmed as the vendor VE_DEC row, the service task, {len(refused)} mutants refused')
+      f'domain 2 programmed as the vendor VE_DEC row, the service task, {len(refused)} mutants refused ({sum(r["recorded"] for r in refused)} by their recorded verdicts)')
