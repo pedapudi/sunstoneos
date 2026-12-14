@@ -23,8 +23,8 @@
  * Their own operations carry their own deadlines; the USB quiesce stops them in order once D is published.
  *
  * The owners and the handler run on core 0 (the route in apps/os/image-tables.c and the board task affinity in
- * apps/os/main.patch), so when an owner runs the handler has returned; the kernel critical section orders the
- * handler's mask against the provider's rearm. Include once, from apps/os/main.patch, after the board state. */
+ * apps/os/main.c), so when an owner runs the handler has returned; the kernel critical section orders the
+ * handler's mask against the provider's rearm. Include once, from apps/os/main.c, after the board state. */
 #ifndef SUNSTONE_OS_TYPEC_WAIT_H
 #define SUNSTONE_OS_TYPEC_WAIT_H
 #include "gicv3_spi.h"

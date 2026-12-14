@@ -12,7 +12,7 @@
  *   each of its service steps.
  * - a deadline: a register hold of the USB0 platform provider during startup.
  *
- * The owner and its handler run on core 0 (the route below and the board task affinity in apps/os/main.patch), so when
+ * The owner and its handler run on core 0 (the route below and the board task affinity in apps/os/main.c), so when
  * the owner runs the handler has returned and the kernel has ended the interrupt; the kernel critical section orders
  * the handler's mask against the owner's rearm. Include once, from apps/os/usb0.c, after the service header. */
 #ifndef SUNSTONE_OS_USB0_WAIT_H
