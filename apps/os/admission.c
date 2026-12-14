@@ -58,9 +58,12 @@ unsigned a733_smp_contract_refusal(const struct a733_smp_contract *c,uint64_t no
      * to be the ones that arming gives; EL3 reads the registers back against these words (apps/os/boot.c). */
     const uint64_t window=os_boot_watchdog_ticks(c->watchdog_mode);
     if(c->armed_at>now||c->armed_at>UINT64_MAX-window)return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_ARMED);
+    /* The bring-up bound, one second after the arming: every wait of EL3 and early EL1 bring-up (core power-up,
+     * coherence, GIC routing, the boot record's flushes, the cores' meeting before the scheduler starts) stops at
+     * startup_deadline with its own named detail, where a hang would otherwise wait for WDT0's reset, which records
+     * nothing. Nothing reads it once the scheduler runs: it bounds the boot, not the OS's run. */
     if(c->startup_deadline!=c->armed_at+A733_SMP_COUNTER_HZ||now>=c->startup_deadline)
         return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_STARTUP);
-    if(c->diagnostic_deadline!=A733_SMP_NO_DEADLINE)return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_DIAGNOSTIC);
     if(c->expires_at!=c->armed_at+window)return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_EXPIRY);
     if(c->watchdog_mode!=(card?0xb1u:0x41u)||c->watchdog_configuration!=1||c->watchdog_output!=2||
        c->fel_flag||c->redirect_flag||c->redirect_entry||c->alternate_flag)

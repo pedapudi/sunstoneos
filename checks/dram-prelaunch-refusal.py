@@ -4,8 +4,6 @@ import argparse
 import importlib.util
 import json
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import patch
 
 import harness
 
@@ -25,9 +23,10 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True)
     results = []
-    for family in ('smp', 'smp-supervised'):
+    # The FEL diagnostic transport (tools/check-a733-smp.py); its observer and supervised launch families are deleted.
+    for family in ('smp',):
         host = module('dram_refusal_' + family.replace('-', '_'), 'tools/check-a733-' + family + '.py')
-        base = host if family == 'smp' else host.base
+        base = host
         for failure in ('comparison', 'restore', 'test-transport', 'restore-transport', 'short-test',
                         'backup-transport', 'backup-short', 'restored-journal'):
             output = args.output / (family + '-' + failure)
@@ -89,28 +88,9 @@ def main():
     assert not actions and record['prelaunch_refusal'] == 'dram-not-ready'
     results.append(dict(family='returning', failure='comparison', passed=True))
 
-    cpu = module('dram_cpu_qualification', 'apps/cpu-runtime-qualification/host.py')
-    def transport(settings, **callbacks):
-        state = {'dirty': False, 'launch_attempted': False, 'transport_failed': False}
-        try:
-            callbacks['execute'](lambda *a: None, lambda: None, lambda: None, {}, state, lambda: None)
-        except cpu.base.DramNotReady as error:
-            assert state['dirty'] is False
-            actions = []
-            returning.retain_failure(cpu.base, state, lambda: None,
-                lambda: actions.append('quarantine'), error, hold=lambda: actions.append('hold'))
-            assert not actions
-        else:
-            raise AssertionError('CPU qualification did not refuse the unready DRAM.')
-    survey = SimpleNamespace(capture_caller=lambda *a: {}, caller_interval=lambda _: (0x70000, 60))
-    with patch.object(cpu.base, 'module', return_value=survey), \
-            patch.object(cpu.base, 'verify_dram', side_effect=cpu.base.DramNotReady('Restored comparison mismatch')), \
-            patch.object(cpu.returning, 'run', side_effect=transport):
-        cpu.run(SimpleNamespace(evidence=args.output, bundle=args.output))
-    results.append(dict(family='cpu-returning', failure='comparison', passed=True))
     (args.output / 'results.json').write_text(json.dumps(results, indent=2) + '\n')
     assert all(row['passed'] for row in results), [r for r in results if not r['passed']]
-    print('PASS: 42 prelaunch cases release only exact restored mismatches and retain uncertain probes.')
+    print(f'PASS: {len(results)} prelaunch cases release only exact restored mismatches and retain uncertain probes.')
 
 
 if __name__ == '__main__':

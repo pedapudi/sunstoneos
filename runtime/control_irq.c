@@ -30,7 +30,7 @@
 #endif
 
 extern void __real_vApplicationIRQHandler(uint64_t interrupt);
-extern struct { uint64_t epoch, startup_deadline, diagnostic_deadline, redistributor, reserved[12]; } a733_cached_runtime[8];
+extern struct { uint64_t epoch, startup_deadline, redistributor, reserved[13]; } a733_cached_runtime[8]; /* struct a733_cached_runtime, platform/a733-smp-cached/cached.h */
 
 #define INTID 27u       /* EL1 virtual timer: the control path */
 #define TASK_INTID 30u  /* EL1 physical timer: the task path (core 0 keeps it for the scheduler tick) */
