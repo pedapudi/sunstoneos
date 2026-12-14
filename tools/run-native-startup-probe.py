@@ -174,8 +174,8 @@ def controller_snapshot(raw,core_raw):
     requirements,core,revision,patch=struct.unpack_from('<IBBB',raw,112)
     plan.update(requirements=requirements,core=core,revision=revision,patch=patch)
     state=dict(zip(('core','index','phase','error','state'),struct.unpack_from('<5I',raw,160)))
-    core_names=('epoch','core','state','error','redistributor','esr','far','elr','sctlr3','ttbr3','clusteridr','startup_deadline','diagnostic_deadline')
-    return {'identity':identity,'plan':plan,**state,'core_record':dict(zip(core_names,struct.unpack('<16Q',core_raw)[:13]))}
+    core_names=('epoch','core','state','error','redistributor','esr','far','elr','sctlr3','ttbr3','clusteridr','startup_deadline')
+    return {'identity':identity,'plan':plan,**state,'core_record':dict(zip(core_names,struct.unpack('<16Q',core_raw)[:12]))}
 
 def gic_snapshot(raw):
     require(len(raw)==512,'Short GIC snapshot.')

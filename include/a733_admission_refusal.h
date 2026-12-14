@@ -14,13 +14,14 @@ enum a733_refusal_term {
     A733_REFUSAL_MAGIC_VERSION = 2,   /* contract magic, version or size */
     A733_REFUSAL_BUILD_ID = 3,        /* the contract's build ID is not this image's */
     A733_REFUSAL_DEVICE_MEMORY = 4,   /* the device-memory handoff words */
-    A733_REFUSAL_TIMING = 5,          /* armed_at, startup, diagnostic and expiry deadlines, watchdog fields */
+    A733_REFUSAL_TIMING = 5,          /* armed_at, startup deadline, expiry, watchdog fields */
     A733_REFUSAL_STALE_RESULT = 8,    /* the staged contract changed during the copy, or a result exists */
     A733_REFUSAL_CONTRACT_FIELD = 9,  /* epoch, generation, inverse generation or lease */
 };
+/* Sub-term 3 named the finish time (the contract's diagnostic_deadline), which no image checks any more; the others keep
+ * their numbers so that a recorded stop decodes the same. */
 enum a733_refusal_sub_timing {
-    A733_TIMING_ARMED = 1, A733_TIMING_STARTUP = 2, A733_TIMING_DIAGNOSTIC = 3, A733_TIMING_EXPIRY = 4,
-    A733_TIMING_WATCHDOG_FIELDS = 5,
+    A733_TIMING_ARMED = 1, A733_TIMING_STARTUP = 2, A733_TIMING_EXPIRY = 4, A733_TIMING_WATCHDOG_FIELDS = 5,
 };
 enum a733_refusal_sub_magic { A733_MAGIC_MAGIC = 1, A733_MAGIC_VERSION = 2, A733_MAGIC_SIZE = 3 };
 enum a733_refusal_sub_field { A733_FIELD_IDENTITY = 1 };    /* epoch, generation, inverse generation or lease */

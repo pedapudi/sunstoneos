@@ -223,7 +223,7 @@ void a733_smp_boot(void)
         a733_smp_stop(3,0x308);
     /* The contract carries no lease of its own: the generation, which admission requires nonzero, names this boot to the
      * monitor and to the secondary cores' startup. */
-    a733_cached_prepare(admission.epoch,admission.startup_deadline,admission.diagnostic_deadline,admission.generation);
+    a733_cached_prepare(admission.epoch,admission.startup_deadline,admission.generation);
     /* GICv3 security/routing sequence follows the existing EL3 monitor. */
     uint32_t ctlr=read32(0x03400000),banks=(read32(0x03400004)&31)+1;
     if(ctlr&(1u<<6))a733_smp_stop(2,2);
