@@ -1046,9 +1046,9 @@ $board run "$checks/qualification/watchdog-probe.bin" --port 3-1 --kind probe
 ```
 
 Run these in order, inspecting each result before proceeding. The first expected
-outcome is `returned`, with the exact hello-compute payload and seven retired
-secondaries. The GPU control also predicts `returned`, with a decoded GPU
-retirement report. A native GPU failure instead produces its retained first
+outcome is `returned`, with the exact hello-compute payload read over USB0
+after the halt. The GPU control also predicts `returned`, with a decoded GPU
+receipt. A native GPU failure instead produces its retained first
 failure; it is physical evidence requiring investigation.
 
 The final probe records `EL3_ENTRY` and parks without touching storage or

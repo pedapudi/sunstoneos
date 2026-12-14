@@ -125,8 +125,9 @@ deadline, transport-lock contention, a publication before wait registration,
 a publication during registration, expiry, direct fence delivery, sub-tick close
 deadlines, accumulated idle duration and performance ownership that prevents
 CLOSE. `checks/event-gpu-receipt.py` checks both receipt lengths and rejection of
-malformed proofs and telemetry. `checks/board-return-preservation.py` executes
-the runner's restoration path with both valid and malformed GPU telemetry.
+malformed proofs and telemetry. `checks/board-runner.py --only gpu-capture`
+runs the runner's bench capture of a real GPU image's receipt over the modeled
+USB0, with valid and malformed records.
 `checks/os-gpu-quiesce.py` checks native shutdown with modeled service replies.
 These cases establish software
 wait behavior; they do not measure board interrupt latency, power or WFI.
