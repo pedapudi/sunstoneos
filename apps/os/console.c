@@ -214,11 +214,8 @@ int os_console_server(const struct ssh_server *server) { return server && server
 int os_console_idle(void) { return atomic_load_explicit(&console.state, memory_order_acquire) == IDLE; }
 int os_console_pins(struct a733_pin_handoff *pins) { return pins != NULL; }
 
-/* A session without the USB0 grant has no host to serve: nothing starts. */
 int os_console_start(void)
 {
-    if (!os_session_admitted()) return 0;
-    if (!os_granted(OS_GRANT_USB0)) return 1;
     SS_STACK_TABLE(ssh_env.alloc, console_environment, alloc);
     SS_STACK_TABLE(ssh_env.release, console_environment, release);
     SS_STACK_TABLE(ssh_pipe.alloc, console_environment, alloc);

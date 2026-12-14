@@ -1,7 +1,7 @@
 #ifndef SUNSTONE_OS_CONSOLE_H
 #define SUNSTONE_OS_CONSOLE_H
-/* The USB0 console (apps/os/console.c), in every image: the start list starts it (apps/os/os-services.h) when the
- * session grants USB0, and the USB0 owner calls the rest. */
+/* The USB0 console (apps/os/console.c), in every image: the start list starts it (apps/os/os-services.h),
+ * and the USB0 owner calls the rest. */
 #include <stddef.h>
 #include <stdint.h>
 struct a733_pin_handoff;

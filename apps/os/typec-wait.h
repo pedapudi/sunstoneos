@@ -98,14 +98,14 @@ static void typec_owner_bind(unsigned service)
     if(board_service_deadline_register(service))typec_wait.precise[service-BOARD_SERVICE_TYPEC]=1;
     else a733_typec_revoke(&board.typec.provider);
 }
-/* Sleep until `until` or a notification. The certificate tells the supervisor the owner is blocked, not stalled,
- * until the session's end; after it only a stop request follows. */
+/* Sleep until `until` or a notification. The certificate tells the supervisor the owner is blocked, not stalled;
+ * only a stop request ends the wait otherwise. */
 static void typec_owner_wait(unsigned service,uint64_t until)
 {
     unsigned *precise=&typec_wait.precise[service-BOARD_SERVICE_TYPEC];
     TYPEC_COUNT_WAKE(service);
     if(!*precise){vTaskDelay(1);return;}
-    const uint64_t now=typec_now_us(),revoke=service_deadline(),limit=board.session.deadline_us;
+    const uint64_t now=typec_now_us(),revoke=service_deadline(),limit=OS_NO_DEADLINE_US;
     if(now>=limit){(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);return;}
     if(now<revoke&&until>revoke)until=revoke;
     if(until>limit)until=limit;

@@ -6,7 +6,6 @@
 #include "sunstone_task_capacity.h"
 #include "cpu-return-step.h"
 #include "quiesce.h"
-#include "sunstone_wifi_credential.h"
 #include "cpu-return-el0.h"
 #include "application.h"
 #include "os.h"
@@ -50,40 +49,40 @@ __attribute__((noinline)) static _Noreturn void fail(unsigned detail)
  * conditions (os_npu_retirement_state, 15 bits; zero for a session that does not grant the NPU). */
 __attribute__((noinline)) static _Noreturn void fail_cutoff(void)
 {
-    unsigned npu=os_granted(OS_GRANT_NPU)?os_npu_retirement_state()&0x7fffu:0;
+    unsigned npu=os_service_started(OS_SERVICE_NPU)?os_npu_retirement_state()&0x7fffu:0;
     board_fail_at(SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_CPU_RETURN<<12|0x73c|(uint32_t)npu<<16,
         os_application_progress_site(),__builtin_return_address(0));
     platform_exit(0x73c);
 }
 /* A session that grants the GPU retires its linear queue in the return phase, which takes up to 2 s of the reserve
  * (apps/os/gpu.c); every other session's return phase starts at the ordinary cutoff. */
-static int gpu_granted(void){return !!(os_session_devices()&SS_DEVICE_GPU);}
+static int gpu_granted(void){return os_service_started(OS_SERVICE_GPU);}
 static uint64_t completion_cutoff(void)
 {
-    if(gpu_granted())return (board.session.deadline_us-(OS_CPU_RETURN_RESERVE_US-2000000))*24;
+    if(gpu_granted())return (OS_NO_DEADLINE_US-(OS_CPU_RETURN_RESERVE_US-2000000))*24;
     return os_cpu_return_cutoff();
 }
 /* A refusal records why: board_live_refusal() bits, bit 31 for the last
  * 10 ms before the deadline, and the deadline in seconds in the site. */
 __attribute__((noinline)) static void bounded(void)
 {
-    const int late=a733_smp_counter()/24>=board.session.deadline_us-10000;
+    const int late=a733_smp_counter()/24>=OS_NO_DEADLINE_US-10000;
     const unsigned npu_line=atomic_load_explicit(&os_npu_first_failure.ready,memory_order_acquire)==2?os_npu_first_failure.site&0xfffu:0;
     const unsigned detail=os_cpu_return_bounded_detail(atomic_load_explicit(&board.fatal,memory_order_acquire),a733_smp_counter()/24,
-        atomic_load_explicit(&board.live_until,memory_order_acquire),board.session.deadline_us,late,npu_line);
+        atomic_load_explicit(&board.live_until,memory_order_acquire),OS_NO_DEADLINE_US,late,npu_line);
     if(!detail)return;
-    board_fail_at(SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_CPU_RETURN<<12|0x736|(uint32_t)((board.session.deadline_us/1000000)&0x7fff)<<16,
+    board_fail_at(SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_CPU_RETURN<<12|0x736|(uint32_t)((OS_NO_DEADLINE_US/1000000)&0x7fff)<<16,
         board_live_refusal()|(late?1u<<31:0),__builtin_return_address(0));
     platform_exit(detail);
 }
 uint64_t os_cpu_return_cutoff(void)
-{return (board.session.deadline_us-OS_CPU_RETURN_RESERVE_US)*24;}
+{return (OS_NO_DEADLINE_US-OS_CPU_RETURN_RESERVE_US)*24;}
 uint64_t os_stop_deadline_us(void)
 {
     if(!os_returning())return atomic_load_explicit(&stop_deadline,memory_order_acquire);
     uint64_t since=atomic_load_explicit(&return_since_us,memory_order_acquire);
-    if(!since||board.session.deadline_us<=10000)return 0;
-    uint64_t limit=since+OS_FAILURE_RETURN_US,session=board.session.deadline_us-10000;
+    if(!since||OS_NO_DEADLINE_US<=10000)return 0;
+    uint64_t limit=since+OS_FAILURE_RETURN_US,session=OS_NO_DEADLINE_US-10000;
     return limit<session?limit:session;
 }
 static uint64_t return_lock_deadline(void *unused)
@@ -109,7 +108,7 @@ enum os_stop_target os_stop_target(void)
 int os_stop_critical(uint32_t site,uint32_t value,const void *caller)
 {
     const int stopping=os_returning()?os_cpu_return_owner_failure(site,value,caller):os_stop_request(OS_STOP_THERMAL);
-    return os_granted(OS_GRANT_CPU_CLOCK)&&!os_cpu_return_clock_done()&&(stopping||os_stop_requested());
+    return !os_cpu_return_clock_done()&&(stopping||os_stop_requested());
 }
 int os_stop_deadline_request(void){return os_stop_request(OS_STOP_DEADLINE);}
 int os_stop_resident(void){return !os_returning()&&atomic_load_explicit(&target,memory_order_acquire)!=OS_STOP_NONE;}
@@ -117,7 +116,7 @@ int os_stop_halted(void){return atomic_load_explicit(&halted,memory_order_acquir
 /* Whether os_stop_request would take T now: no stop yet, or a halt that a reboot or a CRITICAL reading follows. */
 int os_stop_acceptable(enum os_stop_target t)
 {
-    if(board_session_lifetime()!=A733_LIFETIME_RESIDENT||t<OS_STOP_REBOOT||t>OS_STOP_HALT)return 0;
+    if(t<OS_STOP_REBOOT||t>OS_STOP_HALT)return 0;
     const unsigned now=atomic_load_explicit(&target,memory_order_acquire);
     return now==OS_STOP_NONE||(now==OS_STOP_HALT&&(t==OS_STOP_REBOOT||t==OS_STOP_REBOOT_USB||t==OS_STOP_THERMAL));
 }
@@ -125,7 +124,7 @@ int os_stop_request(enum os_stop_target t)
 {
     /* The resident lifetime only: the returning lifetime has its own stop, and the supervised lifetime's supervisor steps
      * none (apps/os/main.patch supervise). */
-    if(board_session_lifetime()!=A733_LIFETIME_RESIDENT||t<OS_STOP_REBOOT||t>OS_STOP_HALT)return 0;
+    if(t<OS_STOP_REBOOT||t>OS_STOP_HALT)return 0;
     /* The target first, then the stop: a reader that sees closing (os_stop_target) sees its target. In a resident
      * session nothing else sets closing (os_cpu_return_begin and failure_claim are the returning lifetime's). */
     unsigned none=OS_STOP_NONE;
@@ -152,7 +151,7 @@ int os_cpu_return_ready(void)
     if(!atomic_load_explicit(&ready,memory_order_acquire))return 0;
     /* Before the scheduler no service task has run, so no device was opened. */
     if(atomic_load_explicit(&prefail,memory_order_acquire))return 1;
-    if(os_granted(OS_GRANT_NPU)&&!os_npu_complete())return 0;
+    if(os_service_started(OS_SERVICE_NPU)&&!os_npu_complete())return 0;
     return 1;
 }
 /* A resident stop's end of a secondary core: interrupts masked, its timers and its GIC group off, so it takes no
@@ -200,7 +199,7 @@ int os_cpu_return_start(void)
      * owner's quiesce and the USB host's and Type-C's retirement (apps/os/client.c usb_return_poll), so any workload
      * the session decode computed from the device grant can return. */
     if(!os_returning())goto owners;
-    if(board.session.deadline_us<=OS_CPU_RETURN_RESERVE_US+10000)return 0;
+    if(OS_NO_DEADLINE_US<=OS_CPU_RETURN_RESERVE_US+10000)return 0;
 owners:
     providers.shared.locks.deadline=SS_STACK_BIND(a733_platform_locks.deadline,return_lock_deadline);
     providers.shared.pin_native.locks.now=SS_STACK_BIND(a733_pin_lock.now,return_pin_now);
@@ -266,9 +265,9 @@ static int failure_claim(unsigned context,uint32_t site,uint64_t value,const voi
     atomic_store_explicit(&failing_since_us,a733_smp_counter()/24,memory_order_release);
     /* An application task calls this at EL0: only EL1 code, which runs before
      * the scheduler, may read the monitor's epoch. */
-    uint64_t epoch=board.session.epoch;
+    uint64_t epoch=os_boot()->epoch;
     if(!epoch&&before_scheduler)epoch=a733_cached_runtime[0].epoch;
-    os_application_failed(&record,epoch,board.session.generation);
+    os_application_failed(&record,epoch,os_boot()->generation);
     /* The host validates the NPU stop report of every failure return of a session that grants the NPU. Before the
      * scheduler no NPU task can run, so a service that has not run (a refusal
      * in os_npu_start, or a failure before it) publishes that nothing was
@@ -276,7 +275,7 @@ static int failure_claim(unsigned context,uint32_t site,uint64_t value,const voi
      * the report when it stops; a bootstrap task that has not run yet could still
      * power the NPU, so no such report is made here. The session may not be decoded yet, so the report is published
      * whatever it grants; the host reads it only for a session that grants the NPU. */
-    if(before_scheduler)os_npu_report_unstarted(epoch,board.session.generation);
+    if(before_scheduler)os_npu_report_unstarted(epoch,os_boot()->generation);
     atomic_store_explicit(&failing,1,memory_order_release);
     /* The claim also runs where the task API is not legal (the unexpected-interrupt handler with interrupts masked, the SVC handler of
      * ss_fail, the EL0 fault stub), so it only publishes `failing`; the supervisor, a task, drives registered owner steps. */
@@ -427,7 +426,7 @@ extern int os_usb0_sending(void);
  * by one bulk wait and one transfer of the host (SS_HOST_CONSOLE_WAIT_MS each), as a console command's own host bound
  * (apps/os/console.c CONSOLE_HOST_GONE_US). A session without USB0 has nothing to drain. */
 #define STOP_REPLY_US (2u*1000u*SS_HOST_CONSOLE_WAIT_MS)
-static int reply_drained(void){return !os_granted(OS_GRANT_USB0)||(os_console_idle()&&!os_usb0_sending());}
+static int reply_drained(void){return os_console_idle()&&!os_usb0_sending();}
 /* WDT0 is restarted every OS_RENEW_US while the stop is inside its bound, as board_resident_renew does outside it. */
 static int stop_renew(void *supervisor,uint64_t now)
 {
@@ -502,11 +501,7 @@ int os_stop_supervise(void *supervisor)
      * so a hang in it takes the gate's warm path to FEL (apps/os/watchdog.c os_watchdog_policy). */
     if(t!=OS_STOP_REBOOT&&os_watchdog_policy(supervisor,0)!=1)return 0;
     if(halt&&atomic_load_explicit(&halted,memory_order_acquire)){
-        /* A bounded session's run ends at its finish time even when halted (D2): the halt becomes its DEADLINE reset,
-         * inside the session's lifetime, which renewal must not outlive. */
-        const uint64_t finish=os_application_finish_by_us();
-        if(!finish||now<finish||!os_stop_request(OS_STOP_DEADLINE)){halt_led();return board_resident_halt_renew(supervisor);}
-        return stop_renew(supervisor,now);
+        halt_led();return board_resident_halt_renew(supervisor);
     }
     /* USB0 carries the command's reply and, in a halt, the next command; the reset ends it with the board. */
     os_quiesce_exclude(1u<<OS_QUIESCE_USB0);

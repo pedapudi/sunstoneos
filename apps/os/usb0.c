@@ -5,14 +5,13 @@
  * The host's input never stops the OS: a request the OS does not serve gets a
  * refusal frame (SS_HOST_REFUSED, include/sunstone_session.h), and a request
  * that TinyUSB fails is stalled. stop() remains for the OS's own invariants and
- * for the end of the session. */
+ * for the OS to stop. */
 #include "os.h"
 #include "cpu-return.h"
 #include "quiesce.h"
 #include "sunstone_stack_callbacks.h"
 #include "application.h"
 #include "../board/application.h"
-#include "../board/session.h"
 #include "boot.h"
 #include "platform.h"
 #include "tusb.h"
@@ -76,7 +75,7 @@ static int usb0_live(void)
     if(os_cpu_return_failing()||os_quiesce_requested(&usb0_quiesce))stop(USB0_STOP_RETURN_ACTIVE,USB0_STARTED);
     return board_live(NULL);
 }
-/* The ROM's IDs in every lifetime, because the host's access rule grants only those on a board's port; bcdDevice
+/* The ROM's IDs, because the host's access rule grants only those on a board's port; bcdDevice
  * (USB0_BCD, 0x0100) tells this device from the ROM's FEL device (tools/usb-access.py discover()). */
 #define USB0_PID 0xefe8
 #define USB0_PRODUCT "sunstoneos native OS"
@@ -190,7 +189,7 @@ static struct ss_host_frame *os_reply(unsigned state,size_t bytes,uint32_t total
 {
     struct ss_host_frame *h=os_host_frame();
     *h=(struct ss_host_frame){.magic=SS_FRAME_MAGIC,.version=1,.state=state,.bytes=(uint32_t)bytes,.total=total,
-        .offset=offset,.op=op,.epoch=board.session.epoch,.generation=board.session.generation};
+        .offset=offset,.op=op,.epoch=os_boot()->epoch,.generation=os_boot()->generation};
     return h;
 }
 /* After a refused request the OUT stream may not start at a request: drop what has arrived. */
@@ -238,12 +237,12 @@ static void os_request(void)
     if(request.op==5){if(request.flags||request.offset||request.count||request.argument){refuse(request.op,"malformed fault request");return;}
         report.fault=a733_fault_previous;queue(&report.fault,sizeof(report.fault));return;}
 #endif
-    /* Operation 6 exists for a session that grants the NPU. */
-    if(request.op==6&&os_granted(OS_GRANT_NPU)){
+    /* Operation 6 answers once the NPU has been opened: before that there is no report. */
+    if(request.op==6&&os_service_started(OS_SERVICE_NPU)){
         if(request.flags||request.offset||request.count||request.argument){refuse(request.op,"malformed NPU request");return;}
         os_npu_report_copy(report.npu);queue(report.npu,sizeof(report.npu));return;}
-    /* Operations 7 and 8 exist for a session that grants the CPU clock, and the second for one that grants perf. */
-    if(request.op==7&&os_granted(OS_GRANT_CPU_CLOCK)){
+    /* Operations 7 and 8: the thermal and performance reports of the core services. */
+    if(request.op==7){
         if(request.flags||!request.count){refuse(request.op,"malformed thermal request");return;}
         struct ss_host_frame *h=os_host_frame();
         size_t copied=0,cap=request.count<os_host_frame_bytes()?request.count:os_host_frame_bytes();uint32_t total=0;
@@ -255,7 +254,7 @@ static void os_request(void)
         if(request.count||command>OS_PERF_SWITCH||(command!=OS_PERF_SWITCH&&(request.offset||request.argument))||
            (request.offset&~OS_PERF_SELECTION_MASK)){refuse(request.op,"malformed performance request");return;}
         os_perf_usb(command,request.offset,request.argument,report.perf);queue(report.perf,sizeof(report.perf));return;}
-    refuse(request.op,"no such operation in this session");
+    refuse(request.op,"no such operation");
 }
 static void application_request(void)
 {
@@ -330,7 +329,6 @@ static void exchange(void)
 void board_usb0_task(void *unused)
 {
     (void)unused;
-    if(!os_granted(OS_GRANT_USB0))for(;;)vTaskSuspend(NULL);
     SS_STACK_TARGET(os_quiesce.step, usb0_quiesce_step);
     SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_quiesce_register(&usb0_quiesce))stop(USB0_STOP_REGISTRATION,0);

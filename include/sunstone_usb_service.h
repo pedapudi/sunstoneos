@@ -21,7 +21,13 @@ struct os_usb_service_ops {
 struct ss_usb_serial_identity;
 void os_usb_service_serial_identity(const struct ss_usb_serial_identity *identity);
 void os_usb_service_init(const struct os_usb_service_ops *ops, void *context);
+/* The USB host's device classes, as bits: the masks of os_usb_service_connected and os_usb_service_disconnected, and
+ * the device of the release callback. */
+enum { OS_USB_STORAGE = 1u << 0, OS_USB_KEYBOARD = 1u << 1, OS_USB_MOUSE = 1u << 2, OS_USB_SERIAL = 1u << 3,
+       OS_USB_CAMERA = 1u << 4 };
 void os_usb_service_connected(unsigned devices);
+/* The classes with a device attached now (OS_USB_* bits); any task. */
+unsigned os_usb_service_attached(void);
 void os_usb_service_disconnected(unsigned devices);
 void os_usb_service_dispatch(void);
 /* Application exit refuses new acquisitions and releases held leases after

@@ -87,8 +87,6 @@ static struct {
     TaskHandle_t stop_waiter;
     int stop_answer;
     _Atomic unsigned finish_requested;
-    bool login_seen;
-    uint64_t serve_until;
     char name[SS_BOARD_NAME_MAX + 1];
     bool restart_reply; /* SSH task only, consumed after it steps the requesting connection */
     unsigned restart_target; /* enum os_stop_target: RETURN finishes the application, a resident target stops */
@@ -766,11 +764,6 @@ static void request_finish(void)
         os_application_wake_main();
 }
 
-static void finish_after_logout(bool logged_in)
-{
-    if (ssh.request.finish_on_logout && ssh.login_seen && !logged_in) request_finish();
-}
-
 /* Once the engine has copied the reply and channel status into the socket,
  * wait for the peer's cumulative acknowledgment. A disconnected caller can
  * leave immediately. Only the SSH task owns the connection and these states.
@@ -806,8 +799,7 @@ static void discover_ssh(void)
     uint8_t key[] = {0, 0, 0, 11, 's', 's', 'h', '-', 'e', 'd', '2', '5', '5', '1', '9',
                      0, 0, 0, 32, [19 + 31] = 0};
     ssh_server_host_key(ssh.server, key + 19);
-    ssh.discover = (struct sunstone_net_call){.name = ssh.name, .port = ssh.listen.port,
-                                             .serve_until = ssh.serve_until};
+    ssh.discover = (struct sunstone_net_call){.name = ssh.name, .port = ssh.listen.port};
     storage_digest_bytes(key, sizeof key, ssh.discover.fingerprint);
     post(&ssh.discover, SUNSTONE_NET_CALL_DISCOVER_SSH);
 }
@@ -983,15 +975,13 @@ static void task(void *unused)
             post(&ssh.accept,SUNSTONE_NET_CALL_ACCEPT);ssh.accept_busy=true;
         }
         uint64_t next=UINT64_MAX;
-        bool again=false, logged_in=false;
+        bool again=false;
         for(struct conn **pk=&ssh.conns,*k;(k=*pk);){
             if(k->closing){
                 if(!done(&k->close)){pk=&k->next;continue;}
                 *pk=k->next;if(k->ssh)ssh_conn_free(k->ssh);release(NULL,k,sizeof *k);continue;
             }
             const uint64_t d=service(k);
-            const bool authenticated=ssh_conn_authenticated(k->ssh);
-            ssh.login_seen|=authenticated;
             const uint8_t *out;
             const size_t waiting=ssh_conn_output(k->ssh,&out);
             if(ssh_conn_done(k->ssh)&&(!waiting||(ss_sock_status(&k->ring)&SS_ST_ERROR))){
@@ -1001,7 +991,6 @@ static void task(void *unused)
                 k->close=(struct sunstone_net_call){.sock=k->sock};post(&k->close,SUNSTONE_NET_CALL_CLOSE);
                 k->closing=true;pk=&k->next;continue;
             }
-            logged_in|=authenticated;
             if(d<next)next=d;
             /* Received bytes the engine refused wait for its output to leave, so the wait is then for TX room alone. */
             const unsigned what=(k->held?0u:SS_WAIT_RX)|(waiting?SS_WAIT_TX:0u);
@@ -1013,7 +1002,6 @@ static void task(void *unused)
             if(r<next)next=r;
             pk=&k->next;
         }
-        finish_after_logout(logged_in);
         if(listener_accept_ready()&&!ss_sock_wait_prepare(&ssh.listener,SS_WAIT_RX))again=true;
         for(struct ss_ssh_run *r=ssh.runs;r;r=r->next_run)if(run_live(r)&&!ss_kernel_sleep(&r->kernel))again=true;
         if(!again){
@@ -1042,26 +1030,19 @@ int os_ssh_task_privileged(void (*entry)(void *),void *context)
 int os_ssh_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
 int os_ssh_start(void)
 {
-    if(!os_session_admitted())return 0;
     owner=os_guarded_task_create_affinity(task,"os-ssh",48u * 1024u / sizeof(StackType_t),NULL,SSH_PRIORITY, &owner_tcb,a733_rt_effective_service_mask());
     return owner!=NULL;
 }
 
 /* --- application call --------------------------------------------------------------------------------------------- */
 static int answered(void){return atomic_load_explicit(&ssh.requested,memory_order_acquire)==2;}
-/* The application calls this at EL0, which cannot read CurrentEL (os_lifetime): the sealed copy answers there. */
-static int bench_resident(void)
-{return board_session_lifetime()==A733_LIFETIME_RESIDENT&&ss_grant()&&ss_grant()->finish_by_us;}
-/* The session's finish time; UINT64_MAX, no deadline, in a resident session without one (sunstone_app.h). */
-static uint64_t session_until(void){const uint64_t f=ss_grant()->finish_by_us;return f?f:UINT64_MAX;}
 int ss_ssh_serve(const struct ss_ssh *config)
 {
     unsigned idle=0;
-    if(!owner||!ss_grant()||!config||!config->pending_opens||!config->tcp_buffer_bytes||
+    if(!owner||!config||!config->pending_opens||!config->tcp_buffer_bytes||
        (config->packet_bytes&&config->packet_bytes<SSH_MIN_PACKET_BYTES)||
        (config->card_identity&&(!config->files||config->authorized_keys_bytes))||
        (config->authorized_keys_bytes&&!config->authorized_keys)||
-       (config->finish_on_logout&&!ss_grant()->finish_by_us)||
        (config->command_count&&!config->commands)||config->command_count>SIZE_MAX/sizeof(struct app_command)||
 #ifndef SUNSTONE_MICROPYTHON
        config->python_heap_bytes||
@@ -1102,10 +1083,6 @@ int ss_ssh_serve(const struct ss_ssh *config)
         ssh.app=app;ssh.app_count=config->command_count;
     }
     ssh.request=*config;ssh.waiter=xTaskGetCurrentTaskHandle();
-    /* A resident session with a finish time is a bench card boot: the last logout ends it, as finish_on_logout does,
-     * and so does reboot, so the board returns to the host. A resident session without one never ends this way. */
-    if(bench_resident())ssh.request.finish_on_logout=true;
-    if(ssh.request.finish_on_logout)ssh.serve_until=ss_grant()->finish_by_us;
     atomic_store_explicit(&ssh.requested,1,memory_order_release);
     xTaskNotifyGive(owner);
     while(!answered())
@@ -1116,12 +1093,11 @@ int ss_ssh_serve(const struct ss_ssh *config)
 /* --- the application's side of its commands' runs -------------------------------------------------------------------- */
 static int serving(void){return answered()&&ssh.answer==1;}
 static int stopped(void){return atomic_load_explicit(&ssh.stop,memory_order_acquire)==2;}
-/* The returning lifetime's restart (the application finishes) where the application allows it. A resident session's
- * stop commands (apps/os/ssh-info.c) need only a serving SSH service. */
+/* The stop commands (apps/os/ssh-info.c) need only a serving SSH service. */
 int os_ssh_restart_allowed(void)
 {
     if(!serving()||atomic_load(&ssh.stop))return 0;
-    return os_returning()?ssh.request.allow_restart:board_session_lifetime()==A733_LIFETIME_RESIDENT;
+    return 1;
 }
 void os_ssh_restart_reply(unsigned target){ssh.restart_target=target;ssh.restart_reply=true;}
 int ss_ssh_finish_requested(void)
@@ -1285,11 +1261,11 @@ void ss_ssh_exit(struct ss_ssh_run *r,int status)
     if(r->app.sh)ss_sock_shutdown(&r->app);
     atomic_store_explicit(&r->exited,1,memory_order_release);
     xTaskNotifyGive(owner);
-    /* The service ends the run within its next passes, or the channel's end does; only the session's end stops the wait,
-     * and the run then stays the service's. */
-    const uint64_t until=session_until();
+    /* The service ends the run within its next passes, or the channel's end does; only a failed wait stops this one,
+     * and the run then stays the service's. UINT64_MAX: no deadline of the caller's own. */
+    const uint64_t until=UINT64_MAX;
     while(!run_done(r)){
-        if(now_us()>=until||os_application_wait_ready(until,SS_STACK_BIND(app_wait_ready, run_done),r)==SUNSTONE_DEADLINE_ERROR){
+        if(os_application_wait_ready(until,SS_STACK_BIND(app_wait_ready, run_done),r)==SUNSTONE_DEADLINE_ERROR){
             set_waiter(r,NULL,false);
             return;
         }

@@ -26,7 +26,7 @@ static struct os_accel_queue_stats sources[OS_ACCEL_SOURCES];
 #define FIELD(n,t,u,k,m) {.name=n,.type=t,.unit=u,.kind=k,.meaning=m}
 #define COUNT(n,m) FIELD(n,SS_OBS_U64,"jobs",SS_OBS_COUNTER,m)
 static const struct ss_obs_field fields[] = {
-    FIELD("admitted",SS_OBS_BOOL,"",SS_OBS_GAUGE,"The session admits this owner"),
+    FIELD("admitted",SS_OBS_BOOL,"",SS_OBS_GAUGE,"The owner has started"),
     COUNT("submissions","Jobs accepted by the owner"),
     COUNT("completions","Jobs whose completion the owner observed"),
     COUNT("faults","Accepted jobs ended by an error or reset"),
