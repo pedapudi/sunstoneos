@@ -2331,10 +2331,9 @@ def churned(owner, what, count, action):
     disconnect and connect: the reset to FEL, a rail helper's return, an image's return (one more when the image's OS
     enumerates USB0, which the kernel log corrects the count for), a card boot (its OS, then FEL: two). The DRAM helper
     returns within its FEL instance and is no event."""
-    churn = getattr(owner, 'churn', None)
-    if churn is None:          # a backend without the device layer (a model in a check)
+    if getattr(owner, 'guard', None) is None:     # no USB safety guard: a model of the runner in a check
         return action()
-    with churn(what, count):
+    with owner.churn(what, count):
         return action()
 
 
