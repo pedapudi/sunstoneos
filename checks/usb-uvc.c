@@ -167,6 +167,19 @@ int main(void) {
   f = sunstone_uvc_acquire(&s);
   assert(f && f->bytes == 1 && f->slice[0].data[0] == 44);
   assert(!sunstone_uvc_release_ticket(&s, f, f->generation, f->sequence));
+  /* Empty intervals (zero-length packets) before and inside a frame are released and leave it whole. */
+  {
+    uint8_t start[] = {2, 1, 45}, end[] = {2, 3, 46}, empty[1];
+    const unsigned before = releases;
+    assert(!sunstone_uvc_payload(&s, 13, empty, 0, empty, 0));
+    assert(!sunstone_uvc_payload(&s, 13, start, 3, start, 0));
+    assert(!sunstone_uvc_payload(&s, 13, empty, 0, empty, 0));
+    assert(!sunstone_uvc_payload(&s, 13, end, 3, end, 0));
+    f = sunstone_uvc_acquire(&s);
+    assert(f && f->bytes == 2 && f->slices == 2 && f->slice[0].data[0] == 45 &&
+           f->slice[1].data[0] == 46 && releases == before + 2);
+    assert(!sunstone_uvc_release_ticket(&s, f, f->generation, f->sequence));
+  }
   /* The selection rule (sunstone_uvc_select) on a fake catalog: YUYV 640x480 at 30 and 15 fps, YUYV 1920x1080 at 5,
    * MJPEG 1920x1080 at 30 and 15, MJPEG 1280x720 continuous 5 to 30 in steps of 333333 (100 ns), MJPEG 640x480 at 30. */
   static struct sunstone_uvc_catalog k;

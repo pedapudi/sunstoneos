@@ -262,6 +262,14 @@ static int payload_validated(struct sunstone_uvc *s, uint64_t generation,
     SS_STACK_LOAD(sunstone_uvc_ops.release, s->ops.release)(s->ops.context, lease);
     return -1;
   }
+  /* An interval in which the camera had nothing to send completes with no bytes: no header, no data, nothing lost.
+   * Between and inside MJPEG frames most intervals are such (at 1920x1080, 67000 of 80000 in 10 s, entry
+   * 1797271061949982269-b75ac62f); taken for a broken header, each one dropped the frame around it. The pinned Linux
+   * uvc_video_decode_isoc skips it the same way. */
+  if (!status && !n) {
+    SS_STACK_LOAD(sunstone_uvc_ops.release, s->ops.release)(s->ops.context, lease);
+    return 0;
+  }
   struct sunstone_uvc_frame *f = &s->frame[s->current];
   int valid = n >= 2 && p[0] >= 2 && p[0] <= n && (!(p[1] & 4) || p[0] >= 6) &&
               (!(p[1] & 8) || p[0] >= ((p[1] & 4) ? 12 : 8));
