@@ -282,6 +282,19 @@ static unsigned written(unsigned from,uintptr_t address,unsigned width,uint32_t 
         if(trace[i].address==address&&trace[i].width==width&&(trace[i].value&mask)==value)return i+1;
     return 0;
 }
+/* The fault's containment (a733_fault_block.h) is the last five writes from write number from: the port's own resets
+ * asserted, then its own gates off, each word's other bits kept. The SERDES and fabric words are read-only to the port
+ * and the COMB1 words (0x0709016c, 0x06c00004) are not among them. */
+static void contained(unsigned from)
+{
+    static const uintptr_t at[]={0x0200338c,0x02002574,0x02003380,0x02003384,0x02002574};
+    static const uint32_t own[]={0x30000,1u<<16,1u<<31,1u<<31,2};
+    assert(port.failed&&port.block==A733_FAULT_BLOCK_OFF&&port.fault_order&&trace_count==from+5);
+    for(unsigned i=0;i<5;++i)assert(trace[from+i].address==at[i]&&trace[from+i].width==4&&!(trace[from+i].value&own[i]));
+    assert(!(*pmic_model_word(&model,0x0200338c)&0x30000)&&!(*pmic_model_word(&model,0x02002574)&0x10002));
+    assert(!(*pmic_model_word(&model,0x02003380)>>31)&&!(*pmic_model_word(&model,0x02003384)>>31));
+    assert(*pmic_model_word(&model,0x020033c0)==0x81000005&&*pmic_model_word(&model,0x020033c4)==1u<<16);
+}
 static void windows(void)
 {
     /* Native iATU writes must repeat the owned region's recorded window. */
@@ -358,18 +371,18 @@ static void atu_latency(void)
     setup();assert(complete()==A733_PCIE_READY);atu_off_us=4000;
     start=model.now;before=trace_count;
     assert(a733_pcie_config_read(&port,0,0,start+1000,&value)==A733_PCIE_RETAINED);
-    assert(model.now-start>=1000&&model.now-start<1100&&trace_count==before+1);
+    assert(model.now-start>=1000&&model.now-start<1100);contained(before+1);
     assert(port.atu_failure==2&&port.atu_address==0x06300004&&!port.atu_expected&&(port.last_value&(1u<<31)));
     /* A stuck disable cannot be followed by address programming. */
     setup();assert(complete()==A733_PCIE_READY);atu_stall_off=1;
     start=model.now;before=trace_count;
     assert(a733_pcie_config_read(&port,0,0,start+500000,&value)==A733_PCIE_RETAINED);
-    assert(trace_count==before+1&&atu_effect.pending&&model.now-start<20100);
+    assert(atu_effect.pending&&model.now-start<20100);contained(before+1);
     /* Frozen fixture time leaves readback stale; the finite read cap ends it. */
     setup();assert(complete()==A733_PCIE_READY);model.now_step=0;
     start=model.now;reads=atu_reads;before=trace_count;
     assert(a733_pcie_config_read(&port,0,0,start+500000,&value)==A733_PCIE_RETAINED);
-    assert(model.now==start&&atu_reads-reads==(1u<<20)&&trace_count==before+1&&reg_retained);
+    assert(model.now==start&&atu_reads-reads==(1u<<20)&&reg_retained);contained(before+1);
     assert(port.atu_failure==3&&port.atu_address==0x06300004&&!port.atu_expected&&port.atu_started==start);
     printf("ATU frozen clock: %u acknowledgment reads, retained without address writes\n",atu_reads-reads);
 }
@@ -393,7 +406,7 @@ static void hold_boundaries(void)
     setup();while(port.phase!=11)assert(step()!=A733_PCIE_RETAINED);
     port.config.deadline=port.perst_since+100000;model.now=port.config.deadline;model.now_step=0;
     unsigned before=trace_count;
-    assert(a733_pcie_poll(&port)==A733_PCIE_RETAINED&&trace_count==before&&!reset_rise);
+    assert(a733_pcie_poll(&port)==A733_PCIE_RETAINED&&!reset_rise);contained(before);
     puts("PCIe minimum holds: fractional origin, costly GPIO completion, exact100ms pending and original deadline retained");
 }
 static void references(void)
@@ -418,7 +431,7 @@ static void references(void)
         if(bad==1)*pmic_model_word(&model,0x07090160)&=~(1u<<28);
         if(bad==2)*pmic_model_word(&model,0x07090160)&=~2u;
         if(bad==3)*pmic_model_word(&model,0x02002000)&=~(1u<<28);
-        retained();assert(!phy_done&&!trace_count);
+        retained();assert(!phy_done&&!trace_count&&port.block==A733_FAULT_BLOCK_UNOPENED&&port.fault_order);
     }
 }
 int main(int argc,char **argv)
@@ -463,6 +476,17 @@ int main(int argc,char **argv)
     speeds();
     atu_latency();
     hold_boundaries();
-    puts("PASS: PCIe references, Gen2/Gen3 change/fallback, delayed ATU and minimum holds, retained failures");
+    /* Model case: a fault after READY ends with the port's own resets asserted and gates off, the shared parents as
+     * they were, and the next fault number taken once. */
+    setup();assert(complete()==A733_PCIE_READY);
+    uint32_t order=atomic_load(&a733_fault_order_counter),serdes=*pmic_model_word(&model,0x020033c0);
+    uint32_t comb=*pmic_model_word(&model,0x0709016c),phy=*pmic_model_word(&model,0x06c00004);
+    unsigned from=trace_count;late_fault=0;
+    atomic_store_explicit(&model.clocks.failed,1,memory_order_release);
+    assert(a733_pcie_config_read(&port,0,0,model.now+10000,&value)==A733_PCIE_RETAINED);
+    contained(from);assert(port.fault_order==order+1&&serdes==0x81000005);
+    assert(*pmic_model_word(&model,0x0709016c)==comb&&*pmic_model_word(&model,0x06c00004)==phy);
+    from=trace_count;assert(a733_pcie_poll(&port)==A733_PCIE_RETAINED&&trace_count==from&&port.fault_order==order+1);
+    puts("PASS: PCIe references, Gen2/Gen3 change/fallback, delayed ATU and minimum holds, retained failures, contained faults");
     return 0;
 }

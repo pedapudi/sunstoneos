@@ -262,7 +262,11 @@ unsigned typec_native_check(void)
     if(typec_fault_case==3){
         typec_wire_fault=1;
         for(unsigned k=0;k<1000&&!port.bus_fault;k++)service(1);
-        assert(port.bus_fault&&atomic_load(&locks.retained)==(1u<<A733_PLATFORM_I2C1_LOCK)&&queue_owner[A733_PLATFORM_I2C1_LOCK]==(void *)1);
+        /* The faulted holder gives the I2C lock back (a733_platform_lock_retain), then contains S_TWI1 under the register
+         * lock, given back too: its gate off and reset asserted, S_TWI0's (the PMIC bus) bits as they were. */
+        assert(port.bus_fault&&!atomic_load(&locks.retained)&&!queue_owner[A733_PLATFORM_I2C1_LOCK]&&
+               !queue_owner[A733_PLATFORM_REGISTER_LOCK]);
+        assert(port.block==A733_FAULT_BLOCK_OFF&&port.fault_order&&(*(volatile uint32_t *)0x0701019c&0x30003)==0x10001);
         for(unsigned k=0;k<10&&atomic_load(&port.output_state)!=1;k++)service(1);
         retained();return 0;
     }

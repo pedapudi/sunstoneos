@@ -15,6 +15,7 @@
 #define PHY UINT32_C(0x06b00000)
 #define BUSY_US 2000u /* Longest provider BUSY repeated inside one access. */
 enum { CLOCK,RAIL,RAIL_WAIT,IDENTITY,PCK,SUPPLY,ATTACH,SERDES,BASELINE,CLOCKS,PHY_SETUP,SS_SETUP,GLOBAL,READY };
+enum { REAP=1,PHY3,RESTORE_DWC,PHY2,ROUTE,CLOCK_OFF,RESET_OFF,VERIFY,STOPPED }; /* stop_phase */
 /* The common SERDES clock, serdes-phy-cfg at CCU+0x13c0, as the vendor combo PHY sets it for USB: 100 MHz
  * (sunxi-cadence-combophy.c combo0_usb_phy_init, clk_set_rate 100000000), from pll-peri0-600m (mux 1 of
  * ccu-sun60iw2.c serdes_phy_cfg_parents) divided by M=6. DisplayPort's 0x80000000 (sys24M, apps/displayport/native.c)
@@ -138,8 +139,28 @@ static int attachment(struct a733_usb2_platform *p)
         t.generation!=p->attachment.generation||t.polarity!=p->attachment.polarity))return -1;
     r=a733_typec_validate(p->typec,&t,p->deadline);if(r==1)p->attachment=t;return r;
 }
+/* A fault's containment, in the order of the stop (CLOCK_OFF, RESET_OFF): the host's own gates off (CCU+0x1348,
+ * 0x1350, 0x1354, 0x1364 bit 31), then its reset asserted (CCU+0x135c bit 16). Only between CLOCKS, where the host
+ * opens them (BASELINE found them clear), and the stop's RESET_OFF. The SERDES clock and reset (CCU+0x13c0, 0x13c4,
+ * SERDES_COMMON), the USB01 reference, the USB3 PHY (COMB0), the route word 0x06c00008 in the shared USB/PCIe domain,
+ * PERI0 and the fabric are shared parents and stay as they are. */
+static void block_off(struct a733_usb2_platform *p)
+{
+    static const uintptr_t at[]={CCU+0x1348,CCU+0x1350,CCU+0x1354,CCU+0x1364,CCU+0x135c};
+    static const uint32_t own[]={B(31),B(31),B(31),B(31),B(16)};
+    if(p->phase<CLOCKS||p->stop_phase>RESET_OFF)return;
+    uint64_t now;unsigned held=p->held,i=0;
+    p->block=A733_FAULT_BLOCK_UNKNOWN;
+    if(!held&&(SS_STACK_CALL(a733_usb2_platform.now, p->ops.now)(p->cookie,&now)!=1||
+       SS_STACK_CALL(a733_usb2_platform.enter, p->ops.enter)(p->cookie,now+A733_FAULT_LOCK_US)!=1))return;
+    for(uint32_t v;i<5&&SS_STACK_CALL(a733_usb2_platform.read, p->ops.read)(p->cookie,at[i],&v)==1&&
+        SS_STACK_CALL(a733_usb2_platform.write, p->ops.write)(p->cookie,at[i],v&~own[i])==1;++i){}
+    if(i==5)p->block=A733_FAULT_BLOCK_OFF;
+    if(!held)SS_STACK_CALL(a733_usb2_platform.leave, p->ops.leave)(p->cookie);
+}
 static enum a733_usb2_result fault_at(struct a733_usb2_platform *p,unsigned line)
 {
+    if(!p->failed){(void)a733_fault_order_take(&p->fault_order);block_off(p);}
     if(!p->failed){p->fault_line=line;p->fault_revoked=atomic_load_explicit(&p->typec->revoked,memory_order_acquire)!=0;}
     p->failed=1;a733_typec_revoke(p->typec);
     if(p->held){SS_STACK_CALL(a733_usb2_platform.retain, p->ops.retain)(p->cookie);p->held=0;}
@@ -336,7 +357,6 @@ void a733_usb2_platform_lost(struct a733_usb2_platform *p)
 {if(enter(p))finish(p,fault(p));}
 int a733_usb2_platform_stop(struct a733_usb2_platform *p,uint64_t deadline)
 {
-    enum { REAP=1,PHY3,RESTORE_DWC,PHY2,ROUTE,CLOCK_OFF,RESET_OFF,VERIFY,STOPPED };
     if(!enter(p))return 0;
     if(p->stop_phase==STOPPED){finish(p,A733_USB2_READY);return 1;}
     if(p->failed||!deadline)goto failed;

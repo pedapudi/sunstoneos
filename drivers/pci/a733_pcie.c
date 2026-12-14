@@ -108,8 +108,26 @@ static int health(struct a733_pcie *p)
     }
     return 1;
 }
+/* A fault's containment once ENABLE has opened the port (BASELINE found every bit below clear): the resets asserted,
+ * then the gates off, the bits ENABLE sets (ccu-sun60iw2.c): RST_BUS_PCIE0 and RST_BUS_PCIE0_PWRUP (CCU+0x138c bits
+ * 17, 16), RST_BUS_ITS_PCIE0 (CCU+0x574 bit 16), then pcie0-aux and pcie0-axi-slv (CCU+0x1380, 0x1384 bit 31) and
+ * its-pcie0-aclk (CCU+0x574 bit 1). The SERDES and combo-PHY registers ENABLE also writes (0x0709016c, 0x06c00004,
+ * 0x06c000f0, 0x06c06c44) are COMB1/SERDES, which USB3 shares, so they stay; so do PERI0 and the fabric. */
+static void block_off(struct a733_pcie *p)
+{
+    static const uintptr_t at[]={CCU+0x138c,CCU+0x574,CCU+0x1380,CCU+0x1384,CCU+0x574};
+    static const uint32_t own[]={0x30000,BIT(16),BIT(31),BIT(31),BIT(1)};
+    if(p->phase<ENABLE)return;
+    uint64_t now;unsigned held=p->held,i=0;
+    p->block=A733_FAULT_BLOCK_UNKNOWN;
+    if(!held&&(p->ops.now(p->cookie,&now)!=1||p->ops.enter(p->cookie,now+A733_FAULT_LOCK_US)!=1))return;
+    for(uint32_t v;i<5&&p->ops.read(p->cookie,at[i],4,&v)==1&&p->ops.write(p->cookie,at[i],4,v&~own[i])==1;++i){}
+    if(i==5)p->block=A733_FAULT_BLOCK_OFF;
+    if(!held)p->ops.leave(p->cookie);
+}
 static enum a733_pcie_result fault(struct a733_pcie *p)
 {
+    if(!p->failed){(void)a733_fault_order_take(&p->fault_order);block_off(p);}
     p->failed=1;
     if(p->held){p->ops.retain(p->cookie);p->held=0;}
     if(p->clock.id&&!p->clock_retained) {

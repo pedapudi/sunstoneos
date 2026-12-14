@@ -54,8 +54,22 @@ int a733_pwm_plan(const struct a733_pwm_config *c,struct a733_pwm_plan *p,a733_c
  ((uint32_t)(ticks-1)<<16)|(uint32_t)active,(uint32_t)ticks,(uint32_t)active,duration};
  *shared=A733_CLOCK_FABRIC|A733_CLOCK_REF|A733_CLOCK_OSC|(source==3?A733_CLOCK_PERI0:0)|(c->led_enabled?A733_CLOCK_APBS0:0);return 1;
 }
+/* A fault's containment once ENABLE has opened the block: the bus reset asserted, then the bus gate off (BGR bits 16
+ * and 0, the bits ENABLE and RELEASE set). The PWM has no module gate here: PCGR (PWM+0x40) is inside the block.
+ * APB0 (CCU+0x510), PLL_REF and PERI0 are never written; the LED's PL7 and the fan pin keep their leases. */
+static void block_off(struct a733_pwm *p)
+{
+ if(!p->opened)return;
+ uint64_t now;uint32_t v;unsigned held=p->held;
+ p->block=A733_FAULT_BLOCK_UNKNOWN;
+ if(!held&&(p->ops.now_us(p->cookie,&now)!=1||p->ops.enter(p->cookie,now+A733_FAULT_LOCK_US)!=1))return;
+ if(p->ops.read(p->cookie,BGR,&v)==1&&p->ops.write(p->cookie,BGR,v&~BIT(16))==1&&
+    p->ops.write(p->cookie,BGR,v&~(BIT(16)|1u))==1)p->block=A733_FAULT_BLOCK_OFF;
+ if(!held)p->ops.leave(p->cookie);
+}
 static enum a733_pwm_result fail(struct a733_pwm *p,unsigned error)
 {
+ if(!p->fault){(void)a733_fault_order_take(&p->fault_order);block_off(p);}
  p->fault=1;if(!p->report.error)p->report.error=error;
  if(p->held){p->ops.retain(p->cookie);p->held=0;}
  if(p->clock.id&&!p->clock_retained&&a733_clock_retain(p->clocks,&p->clock)!=A733_CLOCK_BUSY)p->clock_retained=1;
@@ -179,8 +193,9 @@ static enum a733_pwm_result hardware(struct a733_pwm *p,unsigned notice)
   !rd(p,GIC+0x208,&v)||(v&BIT(3))||!rd(p,GIC+0x308,&v)||(v&BIT(3))||
   !rd(p,GIC+0x88,&v)||!(v&BIT(3))||!rd(p,GIC+0xd08,&v)||(v&BIT(3))||
   !rd(p,GIC+0xc10,&v)||(v&(3u<<6))||!rd(p,GIC+0x440,&v)||(v&0xff000000)!=0xd8000000||
-  !zero(p,GIC+0x6218)||!zero(p,GIC+0x621c)||
-  !exact(p,BGR,p->initial_bgr|1))return fail(p,10);
+  !zero(p,GIC+0x6218)||!zero(p,GIC+0x621c))return fail(p,10);
+  p->opened=1; /* The gate and reset were found off: from here a fault resets and gates the block (block_off). */
+  if(!exact(p,BGR,p->initial_bgr|1))return fail(p,10);
   break;
  case RELEASE:if(!exact(p,BGR,p->initial_bgr|0x10001))return fail(p,10);
   break;

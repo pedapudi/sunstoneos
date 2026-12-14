@@ -228,8 +228,30 @@ static int core_detached(struct a733_usb_platform *p)
 }
 static enum a733_usb_platform_result finish(struct a733_usb_platform *p,enum a733_usb_platform_result r)
 {atomic_store_explicit(&p->busy,0,memory_order_release);return r;}
+/* A fault's containment once this start has itself put USB0 through reset (opened): the same writes as BLOCK_RESET,
+ * the device, EHCI and OHCI resets, then their bus gates (CCU+0x1304 bits 24, 20, 16, then 8, 4, 0), then the PHY reset
+ * and the USB0 clock gate (CCU+0x1300 bits 30, 31), each word written, as update() does, only while one of its bits is
+ * set; a restart is that start again. A ROM takeover opens only at
+ * ROM_RESET_ASSERT, after its DMA start bits read clear and SoftConn is off (docs/designs/usb-session-takeover.md):
+ * a USB0 reset with ROM DMA running is the hazard, so a fault before then leaves the ROM's block as found. The PHY
+ * reference (CCU+0x1340, USB01_REF, which USB1 and USB2 share), the fabric and PERI0 are never written. */
+static void block_off(struct a733_usb_platform *p)
+{
+    static const uintptr_t at[]={CCU+0x1304,CCU+0x1304,CCU+0x1300};
+    static const uint32_t own[]={0x01110000u,0x111u,0xc0000000u};
+    if(!p->opened)return;
+    uint64_t now;unsigned held=p->held,i=0;
+    p->block=A733_FAULT_BLOCK_UNKNOWN;
+    if(!held&&(SS_STACK_CALL(a733_usb_platform_ops.now_us, p->ops.now_us)(p->cookie,&now)!=1||
+       SS_STACK_CALL(a733_usb_platform_ops.enter, p->ops.enter)(p->cookie,now+A733_FAULT_LOCK_US)!=1))return;
+    for(uint32_t v;i<3&&SS_STACK_CALL(a733_usb_platform_ops.read, p->ops.read)(p->cookie,at[i],&v)==1&&
+        (!(v&own[i])||SS_STACK_CALL(a733_usb_platform_ops.write, p->ops.write)(p->cookie,at[i],v&~own[i])==1);++i){}
+    if(i==3)p->block=A733_FAULT_BLOCK_OFF;
+    if(!held)SS_STACK_CALL(a733_usb_platform_ops.leave, p->ops.leave)(p->cookie);
+}
 static enum a733_usb_platform_result failed(struct a733_usb_platform *p)
 {
+    if(!p->fault){(void)a733_fault_order_take(&p->fault_order);block_off(p);}
     if(!p->failure.kind)record(p,A733_USB_FAILURE_STAGE,p->last_address,0,0,
         p->last_observed,p->last_observed_valid,p->last_callback_result);
     p->fault=1;
@@ -305,6 +327,7 @@ enum a733_usb_platform_result a733_usb_platform_poll(struct a733_usb_platform *p
      * interval of the physically exercised drivers/usb/a733_usb.c sequence. */
     case BLOCK_RESET:{
         static const uint32_t found[5]={0x1300,0x1304,0x1308,0x130c,0x1340};
+        p->opened=1; /* From here a fault resets and gates USB0 (block_off). */
         ok=1;for(unsigned i=0;ok&&i<5;++i)ok=rd(p,CCU+found[i],&p->found[i]);
         ok=ok&&update(p,CCU+0x1304,0x01110000,0,0)&&update(p,CCU+0x1304,0x111,0,0)&&
             update(p,CCU+0x1300,0xc0000000u,0,0)&&wait_start(p,1000);
@@ -323,8 +346,9 @@ enum a733_usb_platform_result a733_usb_platform_poll(struct a733_usb_platform *p
         (!clear||wait_start(p,150000));next=clear?ROM_WAIT_DISCONNECT:ROM_WAIT_SOFTCONN;break;
     case ROM_WAIT_SOFTCONN:ok=softconn_clear(p,&clear)&&(!clear||wait_start(p,150000));
         next=clear?ROM_WAIT_DISCONNECT:ROM_WAIT_SOFTCONN;break;
-    case ROM_RESET_ASSERT:ok=rom_pio(p)&&core_detached(p)&&
-        update(p,CCU+0x1304,BIT(24),0,0)&&wait_start(p,1000);break;
+    case ROM_RESET_ASSERT:ok=rom_pio(p)&&core_detached(p);
+        if(ok){p->opened=1;ok=update(p,CCU+0x1304,BIT(24),0,0)&&wait_start(p,1000);} /* DMA off: a fault may reset */
+        break;
     case ROM_RESET_RELEASE:ok=bits(p,CCU+0x1304,0x01110111,0x100)&&
         update(p,CCU+0x1304,BIT(24),BIT(24),0)&&wait_start(p,40);break;
     case ROM_CORE_CHECK:ok=core_detached(p);break;

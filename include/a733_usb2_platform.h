@@ -3,6 +3,7 @@
 #define SUNSTONE_A733_USB2_PLATFORM_H
 #include "a733_pmic.h"
 #include "a733_typec.h"
+#include "a733_fault_block.h"
 #define A733_USB2_SUPPLIES 5u
 /* Cold, direct USB2 host on TYPEC24. The immutable admission authenticates
  * V1.2 wiring, measured supply stability, independent recovery and exclusion
@@ -54,6 +55,8 @@ struct a733_usb2_platform {
     atomic_uint busy;
     uint64_t deadline,last_now;
     unsigned phase,supply_index,held,failed,clock_retained,rail_retained;
+    uint32_t fault_order; /* a733_fault_order.h: taken at the first fault */
+    enum a733_fault_block block; /* what the first fault did to the host's own gates and reset */
     unsigned serdes_step; /* The SERDES phase's step; see serdes() in a733_usb2_platform.c. */
     unsigned ss_phase,ss_failed;uint64_t ss_wait;
     unsigned stop_phase,ss_stop_phase,ss_published;

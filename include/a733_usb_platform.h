@@ -3,6 +3,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include "a733_clock_leases.h"
+#include "a733_fault_block.h"
 
 enum a733_usb_start_mode { A733_USB_ADOPT_REFERENCE=0, A733_USB_COLD_REFERENCE=1,
     A733_USB_ROM_DEVICE=2 };
@@ -96,6 +97,9 @@ struct a733_usb_platform {
     uint32_t last_observed;
     unsigned last_observed_valid,io_busy,poll_writes,writes_attempted,writes_completed;
     int last_callback_result;
+    unsigned opened; /* this start has put USB0 through reset itself: a fault then resets and gates it */
+    uint32_t fault_order; /* a733_fault_order.h: taken at the first fault */
+    enum a733_fault_block block; /* what the first fault did to USB0's own resets and gates */
 };
 /* Zero once. Objects/config/ops/registry are private, disjoint and live until
  * disposal. Callbacks are bounded and non-reentrant, return exactly 1 on

@@ -198,6 +198,7 @@ static void policy_read(uintptr_t a,unsigned width)
 static int native_write(uintptr_t a,unsigned width,uint32_t v)
 {
     if(!a733_pcie_native_address(a,width,1)&&!a733_pcie_function_native_address(&port,a,width,1))return 0;
+    if(a733_pcie_native_fault_write(a,width,*pmic_model_word(&model,a),v))return 1;
     if(a==0x06000004&&v!=0x102&&!a733_pcie_function_native_write(&port,a,width,v))return 0;
     if((port.function||!a733_pcie_native_address(a,width,1))&&!a733_pcie_function_native_write(&port,a,width,v))return 0;
     if(a>=0x06300000&&a<0x06302000&&!a733_pcie_atu_write_allowed(&port,a,v))return 0;
@@ -564,7 +565,9 @@ static void function_case(const char *mode)
         assert(a733_pcie_function_suspend(&plain));
         assert(a733_pcie_function_poll(&plain,CALLER_DEADLINE)==A733_PCIE_PENDING&&plain.stage==8);
         model.now=CALLER_DEADLINE;unsigned accesses=ep_accesses;
-        assert(a733_pcie_function_poll(&plain,CALLER_DEADLINE)==A733_PCIE_RETAINED&&ep_accesses==accesses);
+        /* No endpoint access; the port's fault containment reads and clears its five CCU words. */
+        assert(a733_pcie_function_poll(&plain,CALLER_DEADLINE)==A733_PCIE_RETAINED&&ep_accesses==accesses+10&&
+            port.block==A733_FAULT_BLOCK_OFF);
         puts("PCIe PM holds: costly fractional D0/D3hot writes, exact10ms pending and expired deadline retained");return;
     }
     if(!strcmp(mode,"multifunction")){

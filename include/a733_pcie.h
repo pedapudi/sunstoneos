@@ -1,6 +1,7 @@
 #ifndef SUNSTONE_A733_PCIE_H
 #define SUNSTONE_A733_PCIE_H
 #include "a733_pmic.h"
+#include "a733_fault_block.h"
 
 enum a733_pcie_result { A733_PCIE_PENDING, A733_PCIE_READY, A733_PCIE_BUSY,
     A733_PCIE_INVALID, A733_PCIE_RETAINED, A733_PCIE_STOPPED };
@@ -79,6 +80,8 @@ struct a733_pcie {
     uint64_t deadline,last_now,wait_until;
     uint64_t perst_since; /* Start of the current PERST timing interval: hold start, PHY completion, then release. */
     unsigned phase,phy_index,supply_index,held,failed,clock_retained,rail_retained;
+    uint32_t fault_order; /* a733_fault_order.h: taken at the first fault */
+    enum a733_fault_block block; /* what the first fault did to the port's own resets and gates */
     unsigned speed_change; /* Directed speed change requested above Gen1. */
     unsigned client_stopped; /* The claimed function client finished its orderly stop. */
     uintptr_t atu_address;

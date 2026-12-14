@@ -1,6 +1,7 @@
 #ifndef SUNSTONE_A733_ADC_H
 #define SUNSTONE_A733_ADC_H
 #include "a733_clock_leases.h"
+#include "a733_fault_block.h"
 #define A733_ADC_CHANNELS 4u
 #define A733_ADC_INTID 70u /* A733 DTS SPI38, not the generic manual IRQ93. */
 enum a733_adc_result {A733_ADC_PENDING,A733_ADC_BUSY,A733_ADC_READY,A733_ADC_AGAIN,A733_ADC_SAMPLE,A733_ADC_RETAINED,A733_ADC_INVALID,A733_ADC_STOPPED};
@@ -28,12 +29,15 @@ struct a733_adc_ops {
 struct a733_adc {
  struct a733_adc_config config;struct a733_adc_ops ops;struct a733_clock_token token;
  struct a733_clock_leases *registry;void *cookie;atomic_uint busy;struct a733_adc_thresholds thresholds;
- uint64_t deadline,last_now;uint32_t sequence,low_seen,high_seen;unsigned initialized,stage,fault,held;
+ uint64_t deadline,last_now;uint32_t sequence,low_seen,high_seen;unsigned initialized,stage,fault,held,opened;
+ uint32_t fault_order; /* a733_fault_order.h: taken at the first fault */
+ enum a733_fault_block block; /* what the first fault did to the GPADC's own reset and gates */
 };
 /* Private zero-once objects and token are disjoint and permanent. GPADC is
  * exclusive; REF/OSC/FABRIC and GPADC24M stable, PERI0 stable for APB1 parent3.
  * configure_adc_clock additionally requires exclusive GPADC24M. Callbacks are
- * bounded/nonreentrant. No reset assertion, release or restart is provided. */
+ * bounded/nonreentrant. A fault after startup opened the block asserts its reset and gates it (a733_fault_block.h);
+ * no release or restart is provided. */
 int a733_adc_init(struct a733_adc *,const struct a733_adc_config *,const struct a733_adc_ops *,void *,struct a733_clock_leases *,const struct a733_clock_token *);
 /* Owner task, after init and before the first poll; no MMIO. Selects compare
  * windows that startup programs before enabling the converter. Without this

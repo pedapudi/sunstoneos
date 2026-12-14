@@ -757,6 +757,8 @@ static int stop_platform(const char *mode)
         result=a733_usb2_platform_stop(&n.platform,deadline);
         if(!result)assert(pmic_model_step(&m)!=A733_PMIC_RETAINED);m.now+=20;
     }
+    /* A register lock held elsewhere is not waited on past its bound: the record says the host may still be clocked. */
+    if(held)assert(n.platform.block==A733_FAULT_BLOCK_UNKNOWN&&(*pmic_model_word(&m,0x0200335c)&(1u<<16)));
     if(held||bad){assert(result<0&&n.platform.failed);puts("PASS USB platform stop fault retains local resources");return 0;}
     assert(result==1&&!n.platform.failed&&!m.register_held&&!n.platform.request.id);
     if(target<=9)assert(platform_writes==before_writes);
@@ -927,7 +929,23 @@ int main(int argc,char **argv)
         assert(ss_conflict==1?c.id:r.id);puts("PASS COMB0/DCDC2 conflict prevents every PHY/controller publication and retains ownership");return 0;
     }
     if(ss_mode&&ss_bad==6){assert(!n.platform.self&&!platform_writes);puts("PASS modeled500mA source refuses SS platform construction");return 0;}
-    if(ss_mode&&ss_bad==5){for(unsigned i=0;i<20000&&!n.platform.failed;++i){observe_role();a733_usb2_platform_poll(&n.platform);pmic_model_step(&m);m.now+=20;}assert(n.platform.failed&&!n.core_started&&n.platform.clock.exclusive&A733_CLOCK_COMB0);puts("PASS Cadence PMA timeout retains before controller DMA publication");return 0;}
+    if(ss_mode&&ss_bad==5){
+        /* The faulting poll's containment (a733_fault_block.h): the host's own gates off and reset asserted; the SERDES
+         * clock and reset and the USB/PCIe route word as the poll found them; the next fault number, once. */
+        uint32_t shared[3]={0},order=atomic_load(&a733_fault_order_counter);
+        for(unsigned i=0;i<20000&&!n.platform.failed;++i){
+            shared[0]=*pmic_model_word(&m,0x020033c0);shared[1]=*pmic_model_word(&m,0x020033c4);shared[2]=*pmic_model_word(&m,0x06c00008);
+            observe_role();a733_usb2_platform_poll(&n.platform);pmic_model_step(&m);m.now+=20;
+        }
+        assert(n.platform.failed&&!n.core_started&&n.platform.clock.exclusive&A733_CLOCK_COMB0);
+        assert(n.platform.block==A733_FAULT_BLOCK_OFF&&n.platform.fault_order==order+1);
+        const uintptr_t gates[]={0x02003348,0x02003350,0x02003354,0x02003364};
+        for(unsigned i=0;i<4;++i)assert(!(*pmic_model_word(&m,gates[i])&(1u<<31)));
+        assert(!(*pmic_model_word(&m,0x0200335c)&(1u<<16)));
+        assert(shared[0]==*pmic_model_word(&m,0x020033c0)&&shared[1]==*pmic_model_word(&m,0x020033c4)&&
+               shared[2]==*pmic_model_word(&m,0x06c00008)&&(shared[1]&(1u<<16)));
+        unsigned writes=platform_writes;assert(a733_usb2_platform_poll(&n.platform)==A733_USB2_RETAINED&&platform_writes==writes);
+        puts("PASS Cadence PMA timeout retains before controller DMA publication; host gated and reset, SERDES kept");return 0;}
     prepare();if(ss_mode){assert(ss_halfwords>100&&ss_ready_pending_reads&&!ss_ready_effect.pending&&
         !!(*pmic_model_word(&m,0x06c01000)&(1u<<12))==ss_reverse&&*pmic_model_word(&m,0x06a0d024)==(1u<<30));}
     assert(platform_writes&&*pmic_model_word(&m,0x02003364)==(ss_mode?0:0x81000003));

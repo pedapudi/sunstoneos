@@ -1,6 +1,7 @@
 #ifndef SUNSTONE_A733_MMC_PLATFORM_H
 #define SUNSTONE_A733_MMC_PLATFORM_H
 #include "a733_clock_leases.h"
+#include "a733_fault_block.h"
 #include "a733_pins.h"
 #include "a733_pmic.h"
 #include "sunxi_mmc.h"
@@ -124,6 +125,8 @@ struct a733_mmc_platform {
     uint64_t last_now, deadline, reset_since;
     uint32_t initial_module, initial_bus, voltage_mode, running_module;
     unsigned initialized, stage, fault, held, clock_retained, rail_retained;
+    uint32_t fault_order; /* a733_fault_order.h: taken at the first fault */
+    enum a733_fault_block block; /* what the first fault did to the controller's own gates and reset */
     unsigned rail_index, core_call;
     /* Where the first fault arose, for the owner's report: the source line of fail(), why timely() refused (1 the operation's deadline,
      * 3 the clock), and the first register access the adapter refused (SMHC offset / 4 + 1,
@@ -193,9 +196,11 @@ enum a733_mmc_platform_result a733_mmc_platform_write_dma(struct a733_mmc_platfo
 #endif
 /* ACMD13: the 64-byte SD Status into a buffer outside the platform; PENDING, then poll and take as for a read. */
 enum a733_mmc_platform_result a733_mmc_platform_sd_status(struct a733_mmc_platform *,uint8_t *,uint64_t deadline);
-/* Explicit read-only cancellation/failure retention. The designated current
- * owner may call after expiry; no live-I/O admission or MMIO occurs. BUSY means serialization/metadata bookkeeping must
- * be retried; output must already be revoked and borrowed buffers retained. */
+/* Explicit cancellation/failure retention. The designated current owner may call after expiry; no live-I/O admission
+ * occurs. Once ENABLE has opened the controller, the first fault gates it and asserts its reset (a733_fault_block.h).
+ * BUSY means serialization/metadata bookkeeping must be retried, or that identification is under way (until the open's
+ * deadline): the owner polls the open to its end, then retains (composition item 3). Output must already be revoked and borrowed buffers
+ * retained. */
 enum a733_mmc_platform_result a733_mmc_platform_retain(struct a733_mmc_platform *);
 /* Terminal restoration, never cancellation/recovery. SD HIGH_SPEED4 only,
  * READY after a successful collected read, no borrower.
