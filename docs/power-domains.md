@@ -1,4 +1,4 @@
-# One service owns PCK600 domains 1, 2, 3, 4 and 5
+# One service owns PCK600 domains 0, 1, 2, 3, 4, 5 and 10
 
 Status: **implemented and host-modeled**. On port 3-3 on 2026-10-24, two
 returning images ran it: one made 32 PMIC snapshots and the adoption reads
@@ -13,16 +13,23 @@ reached state, and a delay row (`+0x170`, `+0x174`, `+0xc00`–`+0xc10`) that th
 pinned vendor driver initializes when it registers each domain.
 [`drivers/power/a733_power_domains.c`](../drivers/power/a733_power_domains.c)
 is the writer of domain 1 (DE_SYS, the display engine and G2D), domain 2
-(VE_DEC, the video decoder), domain 3 (VE_ENC, the video encoder), domain 4 (NPU) and domain 5 (GPU_TOP). HDMI and
-DisplayPort write domain 10 themselves. The video decoder and encoder request domains 2 and 3 through their rows and write no
-PCK600 register. The design and its review are in
+(VE_DEC, the video decoder), domain 3 (VE_ENC, the video encoder), domain 4 (NPU), domain 5 (GPU_TOP), domain 0
+(VI, the camera's CSI and ISP) and domain 10 (VO1, the HDMI output). The video decoder and encoder request domains 2 and
+3 through their rows and write no PCK600 register.
+
+Domains 0 and 10 take domain 2's profile. The vendor gives them the same delay row as every sun60iw2 domain
+(`pck600_domains.c`, `sun60iw2_pck600_pm_domains`). Their logic supply is VDD-SYS on DCDC2: the schematic's power tree
+feeds VDD-SYS and VDD08-HDMI from DCDC2 and names no other core supply for VI or VO1. Their master gates (VI: CCU
+`0x5c0` bit 2 and `0x5e0` bit 24; VO1: `0x5c0` bit 4) are `CLK_IS_CRITICAL`, and the consumer handles them after ON.
+The HDMI images opened the VO1 gate after the domain read ON. Neither domain powers off. CLDO2 (VCC18-HDMI), the HDMI
+PHY's 1.8 V IO supply, is not switched by domain 10; the display service checks it. The design and its review are in
 [docs/designs/power-domains.md](designs/power-domains.md).
 
 ## Consumers hold rows
 
 A consumer registers one **row** for its domain before the scheduler starts:
 the domain, its owner identity and a pointer to its rail token, which must
-hold the domain's supply (DCDC2 for domains 1, 2 and 4, DCDC4 for domain 5). The
+hold the domain's supply (DCDC2 for domains 0, 1, 2, 3, 4 and 10, DCDC4 for domain 5). The
 row lives in the consumer's storage
 ([`a733_power_domain_row.h`](../include/a733_power_domain_row.h)). The
 consumer runs its own authorization, then stores ON in the row with release

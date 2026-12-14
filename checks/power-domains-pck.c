@@ -610,15 +610,104 @@ static void domain3_cases(void)
         A733_POWER_DOMAIN3_FAULT|A733_POWER_DOMAIN4_FAULT|A733_POWER_DOMAIN5_FAULT))==A733_POWER_DOMAIN3_FAULT);
     puts("PASS domain 3: no gate read, delay row and ON command in its own block, adoption, incoherent refusal on bit 15");
 }
-/* The owner's two row deadlines (include/a733_power_domains.h), for domains 1, 2, 4 and 5 on the actual owner: supply
+/* Domains 0 (VI) and 10 (VO1), the camera's and the HDMI output's: domain 2's profile (no gate read, DCDC2, no
+ * power-off), each on its own slot and fault bit. For each: OFF to ON with every gate closed writes the delay row and
+ * the ON command in its own block only (printed for checks/power-domains-owner.py to compare with the vendor's VI and
+ * VO1 rows); found ON it is adopted with no write; an OFF request is refused at the row and the rail stays pinned; a
+ * row whose token does not hold DCDC2 (never acquired, another owner's, or DCDC4 alone) is refused with no PPU access
+ * and no fault bit, and the same row is admitted once its token holds DCDC2; an incoherent domain is refused with its
+ * own fault bit alone; a power-on that is never acknowledged fails with its own bit and leaves a domain-1 row
+ * admissible. */
+static void domain_0_10_cases(void)
+{
+    static const unsigned ids[]={0,10},slots[]={5,6};
+    static const unsigned faults[]={A733_POWER_DOMAIN0_FAULT,A733_POWER_DOMAIN10_FAULT};
+    const unsigned all=A733_POWER_DOMAIN0_FAULT|A733_POWER_DOMAIN1_FAULT|A733_POWER_DOMAIN2_FAULT|
+        A733_POWER_DOMAIN3_FAULT|A733_POWER_DOMAIN4_FAULT|A733_POWER_DOMAIN5_FAULT|A733_POWER_DOMAIN10_FAULT;
+    for(unsigned k=0;k<2;++k) {
+        const unsigned id=ids[k];const uintptr_t base=A733_POWER_PCK_DOMAIN(id);
+        struct a733_power_domain_row row={0};struct a733_rail_token token={0};
+        /* OFF to ON. */
+        setup();d.ccu_5c0=d.ccu_5e0=0;d.ack_us=120;
+        assert(a733_power_domain_row_init(&row,&d.owner,id,100+id,&token));
+        domains_boot();token=domains_rail(100+id,A733_RAIL_DCDC2);
+        unsigned from=d.trace_n;
+        assert(a733_power_domain_request(&row,1));service_step();
+        assert(settle(&row,NULL)==A733_POWER_ROW_ON && (d.ppu[id][0]&15)==8 && (d.ppu[id][2]&15)==8);
+        assert(!gate_reads_since(from) && !(a733_power_authority_load(&m.rails.authority)&all));
+        unsigned n=0;
+        for(unsigned i=from;i<d.trace_n;++i) {
+            assert(d.trace[i].address==RCCU_BASE+0x1ac || (d.trace[i].address>=base && d.trace[i].address<base+0x1000));
+            if(!d.trace[i].write)continue;
+            if(n<5)printf("domain%u-delay 0x%03lx 0x%08x\n",id,(unsigned long)(d.trace[i].address-base),d.trace[i].value);
+            else {assert(n==5 && d.trace[i].address==base);printf("domain%u-policy 0x%08x\n",id,d.trace[i].value);}
+            ++n;
+        }
+        assert(n==6 && d.owner.transition[slots[k]].commands==1 && row.transition.commands==1);
+        /* No power-off: the request is refused before the owner sees it, and the pin holds the rail. */
+        assert(!a733_power_domain_request(&row,0) && row.counted && a733_power_domain_state(&row)==A733_POWER_ROW_ON);
+        assert(a733_rail_release(&m.rails,&token,m.now+1000)==A733_RAIL_BUSY);
+
+        /* Found ON: adopted with no write and no command. */
+        setup();d.ppu[id][0]|=8;d.ppu[id][2]|=8;d.ack_us=0;row=(struct a733_power_domain_row){0};token=(struct a733_rail_token){0};
+        assert(a733_power_domain_row_init(&row,&d.owner,id,110+id,&token));
+        domains_boot();token=domains_rail(110+id,A733_RAIL_DCDC2);
+        from=d.trace_n;assert(a733_power_domain_request(&row,1));service_step();
+        assert(a733_power_domain_state(&row)==A733_POWER_ROW_ON && !writes_since(from) &&
+               !d.owner.transition[slots[k]].commands && row.counted);
+
+        /* The rail not held: refused with no PPU access and no fault bit, each time. */
+        setup();d.ack_us=0;row=(struct a733_power_domain_row){0};token=(struct a733_rail_token){0};
+        assert(a733_power_domain_row_init(&row,&d.owner,id,120+id,&token));
+        domains_boot();
+        for(unsigned c=0;c<3;++c) {
+            if(c==1)token=domains_rail(130+id,A733_RAIL_DCDC2);  /* another owner's token */
+            if(c==2){assert(a733_rail_release(&m.rails,&token,m.now+1000)==A733_RAIL_READY);
+                     token=domains_rail(120+id,A733_RAIL_DCDC4);} /* the row's owner, the wrong rail */
+            const unsigned reads=d.ppu_reads,writes=d.ppu_writes;
+            assert(a733_power_domain_request(&row,1));service_step();
+            assert(a733_power_domain_state(&row)==A733_POWER_ROW_REFUSED && !row.counted);
+            assert(d.ppu_reads==reads && d.ppu_writes==writes && !(a733_power_authority_load(&m.rails.authority)&all));
+        }
+        assert(a733_rail_release(&m.rails,&token,m.now+1000)==A733_RAIL_READY);
+        token=domains_rail(120+id,A733_RAIL_DCDC2);
+        assert(a733_power_domain_request(&row,1));service_step();
+        assert(settle(&row,NULL)==A733_POWER_ROW_ON && row.counted && (d.ppu[id][2]&15)==8);
+
+        /* Incoherent: refused with no write and its own fault bit alone. */
+        setup();d.ppu[id][0]|=8;d.ack_us=0;row=(struct a733_power_domain_row){0};token=(struct a733_rail_token){0};
+        assert(a733_power_domain_row_init(&row,&d.owner,id,140+id,&token));
+        domains_boot();token=domains_rail(140+id,A733_RAIL_DCDC2);
+        from=d.trace_n;assert(a733_power_domain_request(&row,1));service_step();
+        assert(a733_power_domain_state(&row)==A733_POWER_ROW_REFUSED && !writes_since(from));
+        assert((a733_power_authority_load(&m.rails.authority)&all)==faults[k]);
+
+        /* Never acknowledged: FAILED at the bound with its own bit, the pin retained; domain 1 still admitted. */
+        struct a733_power_domain_row de={0};struct a733_rail_token de_token={0};
+        setup();d.stall[id]=1;row=(struct a733_power_domain_row){0};token=(struct a733_rail_token){0};
+        assert(a733_power_domain_row_init(&row,&d.owner,id,150+id,&token));
+        assert(a733_power_domain_row_init(&de,&d.owner,1,160+id,&de_token));
+        domains_boot();token=domains_rail(150+id,A733_RAIL_DCDC2);de_token=domains_rail(160+id,A733_RAIL_DCDC2);
+        assert(a733_power_domain_request(&row,1));
+        service_until(m.now+A733_POWER_PCK_BOUND_US+2*TICK_US);
+        assert(a733_power_domain_state(&row)==A733_POWER_ROW_FAILED && row.counted);
+        assert((a733_power_authority_load(&m.rails.authority)&all)==faults[k]);
+        assert(a733_rail_release(&m.rails,&token,m.now+1000)==A733_RAIL_BUSY);
+        d.ack_us=0;assert(a733_power_domain_request(&de,1));
+        service_step();assert(a733_power_domain_state(&de)==A733_POWER_ROW_ON);
+    }
+    puts("PASS domains 0 and 10: no gate read, delay row and ON command in their own blocks, adoption, no power-off, "
+         "refusal without the DCDC2 rail, incoherent refusal and timeout on bits 16 and 17 alone");
+}
+/* The owner's two row deadlines (include/a733_power_domains.h), for domains 0, 1, 2, 4, 5 and 10 on the actual owner: supply
  * verification ends by the supply deadline taken before the first step, and the ON answer comes by the row deadline
  * taken at the request, also when a busy rail ledger delays the admission by one retry. The worst case acknowledges
  * one tick before the owner's own A733_POWER_PCK_BOUND_US bound, after the retry: the latest ON the owner still
  * answers, which the two ticks must cover. */
 static void row_deadline_cases(void)
 {
-    static const unsigned ids[]={1,2,4,5};
-    for(unsigned k=0;k<4;++k)for(unsigned busy=0;busy<3;++busy) {
+    static const unsigned ids[]={1,2,4,5,0,10};
+    for(unsigned k=0;k<6;++k)for(unsigned busy=0;busy<3;++busy) {
         const unsigned worst=busy==2;
         setup();d.ack_us=worst ? A733_POWER_PCK_BOUND_US-TICK_US : 120;
         struct a733_rail_token t={0};struct a733_power_domain_row r={0};
@@ -648,7 +737,7 @@ static void row_deadline_cases(void)
                worst ? " busy ledger, acknowledged at the owner's last check" : busy ? " busy ledger" : "",(unsigned long long)verified,(unsigned long long)supply_bound,
                (unsigned long long)(m.now-requested),(unsigned long long)(bound-requested));
     }
-    puts("PASS row deadlines: domains 1, 2, 4 and 5, with and without a busy-ledger retry, and at the worst case");
+    puts("PASS row deadlines: domains 0, 1, 2, 4, 5 and 10, with and without a busy-ledger retry, and at the worst case");
 }
 int main(int argc,char **argv)
 {
@@ -665,6 +754,7 @@ int main(int argc,char **argv)
     if(argc==2 && !strcmp(argv[1],"--domain-traces")){domain_traces();return 0;}
     if(argc==2 && !strcmp(argv[1],"--domain2")){domain2_cases();return 0;}
     if(argc==2 && !strcmp(argv[1],"--domain3")){domain3_cases();return 0;}
+    if(argc==2 && !strcmp(argv[1],"--domains-0-10")){domain_0_10_cases();return 0;}
     if(argc==2)gpu_trace_run(argv[1]);
     /* An image with no row verifies nothing and reads no PMIC register. */
     setup();domains_boot();
