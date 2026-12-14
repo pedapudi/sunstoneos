@@ -49,7 +49,7 @@ static void counters_poll(void);
 #include "task.h"
 #include <stdatomic.h>
 
-void accel_overlap_main(const struct ss_grant *grant);
+void accel_overlap_main(void);
 void accel_overlap_init(void);
 #define ACCEL_OVERLAP_REGION_MODELS 0u
 #define ACCEL_OVERLAP_REGION_VECTORS 1u
@@ -197,7 +197,7 @@ static _Noreturn void fail(unsigned site, uint32_t value)
 { ss_fail_value((phase_index << 16) | (site & 0xfffu), value); }
 static void live(void)
 {
-    if (ss_live() < 0) fail(0x001, 0);
+    if (ss_stop_requested()) fail(0x001, 0);
     ss_progress();
 }
 
@@ -695,7 +695,7 @@ static void gpu_submit(void)
     const TickType_t began = xTaskGetTickCount();
     int r;
     while ((r = gpu_queue_submit(context, &gpu_job)) == GPU_QUEUE_PARKED) {
-        if (ss_live() < 0 || xTaskGetTickCount() - began >= GPU_WAIT_TICKS) break;
+        if (ss_stop_requested() || xTaskGetTickCount() - began >= GPU_WAIT_TICKS) break;
         ss_progress(); vTaskDelay(1);
     }
     if (r != GPU_QUEUE_OK) fail(0x040, (uint32_t)r);
@@ -923,7 +923,7 @@ void accel_overlap_init(void)
 #endif
 }
 
-void accel_overlap_main(const struct ss_grant *grant)
+void accel_overlap_main(void)
 {
     main_task = xTaskGetCurrentTaskHandle();
     /* The CPU fills the GPU's input, which the GPU reads; the GPU writes its output, which the CPU only reads. The streams and

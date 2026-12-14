@@ -23,14 +23,14 @@ static uint64_t read_kicks(void)
 }
 
 void vulkan_compute_transfer_init(void);
-void vulkan_compute_transfer_main(const struct ss_grant *);
+void vulkan_compute_transfer_main(void);
 
 void vulkan_compute_transfer_init(void)
 {
     ss_main_task(2, 2u << 20, SS_CORE(6));
 }
 
-void vulkan_compute_transfer_main(const struct ss_grant *grant)
+void vulkan_compute_transfer_main(void)
 {
     const struct ss_span *shader = grant->regions;
     if (grant->main_core != 6 || !(grant->devices & SS_DEVICE_GPU) ||
@@ -45,7 +45,7 @@ void vulkan_compute_transfer_main(const struct ss_grant *grant)
             mode_label[3] >= '1' && mode_label[3] <= '5';
         if (!is_fp16 && !is_fir) ss_fail(3);
         while (!ss_clock_ready() || ss_throttled()) {
-            if (ss_live() < 0 || now_us() >= grant->finish_by_us) ss_fail(4);
+            if (ss_stop_requested() || now_us() >= grant->finish_by_us) ss_fail(4);
             ss_progress();
             ss_wait_until(now_us() + 1000);
         }

@@ -9,7 +9,7 @@
 #include "record.h"
 #include <string.h>
 
-void vdec_check_main(const struct ss_grant *grant);
+void vdec_check_main(void);
 void vdec_check_init(void);
 #define VDEC_CHECK_LARGE_JPEG 0u
 #define VDEC_CHECK_LARGE_PIXELS 1u
@@ -48,7 +48,7 @@ static int finish_call(int (*call)(void))
     for (;;) {
         const int r = call();
         if (r) return r;
-        if (ss_live() < 0) ss_fail(1);
+        if (ss_stop_requested()) ss_fail(1);
         ss_progress();
         ss_video_decode_wait(100000);
     }
@@ -73,7 +73,7 @@ static void clock_words(uint64_t out[2])
 static uint8_t *region(unsigned index, size_t bytes)
 {
     int ready;
-    do { ss_progress(); ready = ss_large_wait(index, 100000); } while (ready == 0 && ss_live() >= 0);
+    do { ss_progress(); ready = ss_large_wait(index, 100000); } while (ready == 0 && !ss_stop_requested());
     size_t capacity = 0;
     uint8_t *base = ready == 1 ? ss_large_base(index, &capacity) : NULL;
     return base && capacity >= bytes ? base : NULL;
@@ -83,7 +83,7 @@ void vdec_check_init(void)
 {
     ss_main_task(2, 8192, SS_CORE(2));
 }
-void vdec_check_main(const struct ss_grant *grant)
+void vdec_check_main(void)
 {
     (void)grant;
     static struct video_decode_check_result result;
@@ -93,7 +93,7 @@ void vdec_check_main(const struct ss_grant *grant)
     unsigned recorded_first = 0;
     const uint64_t began = ss_counter_ticks();
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_live() < 0 || ss_counter_ticks() - began > VD_CHECK_CLOCK_TICKS) break;
+        if (ss_stop_requested() || ss_counter_ticks() - began > VD_CHECK_CLOCK_TICKS) break;
         ss_progress();
         vTaskDelay(1);
     }

@@ -9,7 +9,7 @@
 #include "sunstone_large.h"
 #include <string.h>
 
-void g2d_check_main(const struct ss_grant *grant);
+void g2d_check_main(void);
 void g2d_check_init(void);
 #define G2D_CHECK_LARGE_SURFACE 0u
 #define G2D_CHECK_LARGE_SOURCE 1u
@@ -66,7 +66,7 @@ static int finish_call(int (*call)(void *), void *arg)
     for (;;) {
         const int r = call(arg);
         if (r) return r;
-        if (ss_live() < 0) ss_fail(1);
+        if (ss_stop_requested()) ss_fail(1);
         ss_progress();
         ss_g2d_wait(100000);
     }
@@ -110,7 +110,7 @@ static uint32_t find_alpha(const uint8_t *source, uint32_t stride, const struct 
 static uint8_t *region(unsigned index, size_t bytes)
 {
     int ready;
-    do { ss_progress(); ready = ss_large_wait(index, 100000); } while (ready == 0 && ss_live() >= 0);
+    do { ss_progress(); ready = ss_large_wait(index, 100000); } while (ready == 0 && !ss_stop_requested());
     size_t capacity = 0;
     uint8_t *base = ready == 1 ? ss_large_base(index, &capacity) : NULL;
     return base && capacity >= bytes ? base : NULL;
@@ -120,7 +120,7 @@ void g2d_check_init(void)
 {
     ss_main_task(2, 8192, SS_CORE(2));
 }
-void g2d_check_main(const struct ss_grant *grant)
+void g2d_check_main(void)
 {
     (void)grant;
     static struct g2d_check_result result;

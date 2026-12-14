@@ -77,7 +77,7 @@ static int submit(struct gpu_queue_context context, const struct gpu_queue_job *
     for (;;) {
         const int status = gpu_queue_submit_fence(context, job, fence);
         if (fence->serial || !(first && status == GPU_QUEUE_PARKED) ||
-            ss_live() < 0 || xTaskGetTickCount() - begin >= WAIT)
+            ss_stop_requested() || xTaskGetTickCount() - begin >= WAIT)
             return status;
         ss_progress();
         vTaskDelay(1);
@@ -121,14 +121,14 @@ static void verify(const struct replay_case *c, const struct ss_span *models, co
 }
 
 void gpu_linear_replay_init(void);
-void gpu_linear_replay_main(const struct ss_grant *grant);
+void gpu_linear_replay_main(void);
 
 void gpu_linear_replay_init(void)
 {
     ss_main_task(2, 8192, SS_CORE(6));
 }
 
-void gpu_linear_replay_main(const struct ss_grant *grant)
+void gpu_linear_replay_main(void)
 {
     if (!(grant->devices & SS_DEVICE_GPU) || grant->region_count != 3)
         ss_fail(1);

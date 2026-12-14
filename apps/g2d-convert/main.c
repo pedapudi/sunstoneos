@@ -35,7 +35,7 @@
 #include <string.h>
 #include "a733_g2d_csc_tables.h"
 
-void g2d_convert_main(const struct ss_grant *grant);
+void g2d_convert_main(void);
 void g2d_convert_init(void);
 #define G2D_CONVERT_LARGE_SURFACE 0u
 #define G2D_CONVERT_LARGE_SOURCE 1u
@@ -174,7 +174,7 @@ static int finish_call(int (*call)(void *), void *arg)
     for (;;) {
         const int r = call(arg);
         if (r) return r;
-        if (ss_live() < 0) ss_fail(1);
+        if (ss_stop_requested()) ss_fail(1);
         ss_progress();
         ss_g2d_wait(100000);
     }
@@ -186,7 +186,7 @@ static int run_call(void *done) { return ss_g2d_run(&job, done); }
 static uint8_t *region(unsigned index, size_t bytes)
 {
     int ready;
-    do { ss_progress(); ready = ss_large_wait(index, 100000); } while (ready == 0 && ss_live() >= 0);
+    do { ss_progress(); ready = ss_large_wait(index, 100000); } while (ready == 0 && !ss_stop_requested());
     size_t capacity = 0;
     uint8_t *base = ready == 1 ? ss_large_base(index, &capacity) : NULL;
     return base && capacity >= bytes ? base : NULL;
@@ -279,7 +279,7 @@ void g2d_convert_init(void)
 {
     ss_main_task(2, 8192, SS_CORE(6));
 }
-void g2d_convert_main(const struct ss_grant *grant)
+void g2d_convert_main(void)
 {
     static struct g2d_convert_result result;
     result.magic = G2D_CONVERT_MAGIC;
@@ -299,7 +299,7 @@ void g2d_convert_main(const struct ss_grant *grant)
     /* The CPU clock owner finishes the grant's requests (CPU-B to its top point) before any timing; the line it
      * reports is recorded, not required. */
     while (!ss_clock_ready()) {
-        if (ss_live() < 0) ss_fail(2);
+        if (ss_stop_requested()) ss_fail(2);
         ss_progress();
         ss_wait_until(ss_counter_ticks() / 24 + 1000);
     }

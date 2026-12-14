@@ -9,7 +9,7 @@
 #include <stddef.h>
 #include <string.h>
 
-void vulkan_replay_main(const struct ss_grant *grant);
+void vulkan_replay_main(void);
 void vulkan_replay_init(void);
 #define REGION_PACKAGE 0u
 /* The package (tools/gpu-vulkan.py package) begins with this magic. */
@@ -46,7 +46,7 @@ void vulkan_replay_init(void)
 {
     ss_main_task(2, 8192, SS_CORE(2));
 }
-void vulkan_replay_main(const struct ss_grant *grant)
+void vulkan_replay_main(void)
 {
     /* The original one-input session measures repeated frames. A second
      * input selects the FENCE comparison on the same immutable package. */

@@ -89,7 +89,7 @@ static int finish_call(int (*call)(void))
     for (;;) {
         const int r = call();
         if (r) return r;
-        if (ss_live() < 0) ss_fail(1);
+        if (ss_stop_requested()) ss_fail(1);
         ss_progress();
         ss_video_encode_wait(100000);
     }
@@ -114,7 +114,7 @@ static void clock_words(uint64_t out[2])
 static uint8_t *region(unsigned index, size_t bytes)
 {
     int ready;
-    do { ss_progress(); ready = ss_large_wait(index, 100000); } while (ready == 0 && ss_live() >= 0);
+    do { ss_progress(); ready = ss_large_wait(index, 100000); } while (ready == 0 && !ss_stop_requested());
     size_t capacity = 0;
     uint8_t *base = ready == 1 ? ss_large_base(index, &capacity) : NULL;
     return base && capacity >= bytes ? base : NULL;
@@ -167,7 +167,7 @@ static const struct grid_config grid_configs[VE_CHECK_GRID] = {
 #define VE_CHECK_720_IN 0x180000u  /* input slot bytes of the 1280 by 720 stream: 1.5 MiB, four of them */
 #define VE_CHECK_720_OUT0 1048576u /* the stream's output slots follow the grid's 1 MiB output */
 
-void venc_check_main(const struct ss_grant *grant);
+void venc_check_main(void);
 void venc_check_init(void);
 
 /* The main task on core 2 with an 8 KiB stack. */
@@ -176,7 +176,7 @@ void venc_check_init(void)
     ss_main_task(2, 8192, SS_CORE(2));
 }
 
-void venc_check_main(const struct ss_grant *grant)
+void venc_check_main(void)
 {
     (void)grant;
     static struct video_encode_check_result result;
@@ -184,7 +184,7 @@ void venc_check_main(const struct ss_grant *grant)
     result.stage = 2;
     const uint64_t began = ss_counter_ticks();
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_live() < 0 || ss_counter_ticks() - began > VE_CHECK_CLOCK_TICKS) break;
+        if (ss_stop_requested() || ss_counter_ticks() - began > VE_CHECK_CLOCK_TICKS) break;
         ss_progress();
         vTaskDelay(1);
     }
@@ -225,7 +225,7 @@ void venc_check_main(const struct ss_grant *grant)
                 unsigned submitted = 0, reaped = 0;
                 result.stream_start_ticks = ss_counter_ticks();
                 while (reaped < VE_CHECK_STREAM) {
-                    if (ss_live() < 0) ss_fail(2);
+                    if (ss_stop_requested()) ss_fail(2);
                     ss_progress();
                     int moved = 0;
                     while (submitted < VE_CHECK_STREAM) {
@@ -306,7 +306,7 @@ void venc_check_main(const struct ss_grant *grant)
                 unsigned submitted = 0, reaped = 0;
                 result.stream720_start_ticks = ss_counter_ticks();
                 while (reaped < VE_CHECK_STREAM720) {
-                    if (ss_live() < 0) ss_fail(3);
+                    if (ss_stop_requested()) ss_fail(3);
                     ss_progress();
                     int moved = 0;
                     while (submitted < VE_CHECK_STREAM720) {

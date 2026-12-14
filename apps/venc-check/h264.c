@@ -67,7 +67,7 @@ static int finish_call(int (*call)(void))
     for (;;) {
         const int r = call();
         if (r) return r;
-        if (ss_live() < 0) ss_fail(1);
+        if (ss_stop_requested()) ss_fail(1);
         ss_progress();
         ss_video_encode_wait(100000);
     }
@@ -92,7 +92,7 @@ static void clock_words(uint64_t out[2])
 static uint8_t *region(unsigned index, size_t bytes)
 {
     int ready;
-    do { ss_progress(); ready = ss_large_wait(index, 100000); } while (ready == 0 && ss_live() >= 0);
+    do { ss_progress(); ready = ss_large_wait(index, 100000); } while (ready == 0 && !ss_stop_requested());
     size_t capacity = 0;
     uint8_t *base = ready == 1 ? ss_large_base(index, &capacity) : NULL;
     return base && capacity >= bytes ? base : NULL;
@@ -113,11 +113,11 @@ static void fill_picture(uint8_t *buf, uint32_t k)
     }
 }
 
-void venc_h264_main(const struct ss_grant *grant);
+void venc_h264_main(void);
 void venc_h264_init(void);
 void venc_h264_init(void) { ss_main_task(2, 8192, SS_CORE(2)); }
 
-void venc_h264_main(const struct ss_grant *grant)
+void venc_h264_main(void)
 {
     (void)grant;
     static struct venc_h264_result result;
@@ -129,7 +129,7 @@ void venc_h264_main(const struct ss_grant *grant)
     result.key_picture = VENC_H264_KEY;
     const uint64_t began = ss_counter_ticks();
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_live() < 0 || ss_counter_ticks() - began > VE_CHECK_CLOCK_TICKS) break;
+        if (ss_stop_requested() || ss_counter_ticks() - began > VE_CHECK_CLOCK_TICKS) break;
         ss_progress();
         vTaskDelay(1);
     }
@@ -147,7 +147,7 @@ void venc_h264_main(const struct ss_grant *grant)
             result.generate_ticks = ss_counter_ticks() - g;
             unsigned submitted = 0, reaped = 0;
             result.stream_start_ticks = ss_counter_ticks();
-            while (reaped < VENC_H264_PICTURES && ss_live() >= 0) {
+            while (reaped < VENC_H264_PICTURES && !ss_stop_requested()) {
                 ss_progress();
                 unsigned moved = 0;
                 while (submitted < VENC_H264_PICTURES) {

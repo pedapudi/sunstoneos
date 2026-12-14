@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 void g2d_check_init(void);
-void g2d_check_main(const struct ss_grant *grant);
+void g2d_check_main(void);
 
 enum {
     REGIONS = 4, PAIRS = REGIONS / 2, OPS = 3, WORDS = (2u << 20) / sizeof(uint32_t),
@@ -39,7 +39,7 @@ static int finish_call(int (*call)(void *), void *result)
     for (;;) {
         const int r = call(result);
         if(r) return r;
-        if(ss_live() < 0) ss_fail(1);
+        if(ss_stop_requested()) ss_fail(1);
         ss_progress();
         ss_g2d_wait(100000);
     }
@@ -51,7 +51,7 @@ static uint32_t *region(unsigned index)
     do {
         ss_progress();
         ready = ss_large_wait(index, 100000);
-    } while(ready == 0 && ss_live() >= 0);
+    } while(ready == 0 && !ss_stop_requested());
     size_t bytes = 0;
     uint32_t *base = ready == 1 ? ss_large_base(index, &bytes) : NULL;
     return bytes == WORDS * sizeof(uint32_t) ? base : NULL;
@@ -88,7 +88,7 @@ static unsigned mismatches(const uint32_t *p, unsigned index, unsigned generatio
 
 void g2d_check_init(void) { ss_main_task(2, 8192, SS_CORE(2)); }
 
-void g2d_check_main(const struct ss_grant *grant)
+void g2d_check_main(void)
 {
     (void)grant;
     uint32_t *regions[REGIONS];

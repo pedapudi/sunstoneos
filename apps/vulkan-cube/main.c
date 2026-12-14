@@ -33,7 +33,7 @@ void cube_pixels(unsigned frame, struct cube_frame *r, const unsigned char *bgra
 }
 
 void vulkan_cube_init(void);
-void vulkan_cube_main(const struct ss_grant *);
+void vulkan_cube_main(void);
 void vulkan_cube_init(void)
 {
     /* Give Mesa the stack block already reserved beside the guard by
@@ -41,7 +41,7 @@ void vulkan_cube_init(void)
     ss_main_task(2, 2u << 20, SS_CORE(6));
 }
 
-void vulkan_cube_main(const struct ss_grant *grant)
+void vulkan_cube_main(void)
 {
     const struct ss_span *s = grant->regions;
     if (grant->main_core != 6 || !(grant->devices & SS_DEVICE_GPU) || grant->region_count != 5 ||
@@ -51,7 +51,7 @@ void vulkan_cube_main(const struct ss_grant *grant)
         if (s[i].bytes < 20 || (s[i].bytes & 3) || ((uintptr_t)s[i].base & 3)) ss_fail(2);
     if (setenv("PVR_I_WANT_A_BROKEN_VULKAN_DRIVER", "1", 1)) ss_fail(4);
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_live() < 0 || cube_now_us() >= grant->finish_by_us) ss_fail(3);
+        if (ss_stop_requested() || cube_now_us() >= grant->finish_by_us) ss_fail(3);
         ss_progress();
         ss_wait_until(cube_now_us() + 1000);
     }
