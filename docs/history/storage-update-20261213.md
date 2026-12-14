@@ -326,7 +326,7 @@ host reference. The affected native units and existing embedding fixtures
 compile; their old protocol workloads were not rerun. Evidence is preserved in
 `~/.cache/sunstoneos/evidence/storage-update-20261017/batch1`. Native task, mutex,
 USB and watchdog execution remain outside that result. The
-[watchdog composition](../maintenance-watchdog.md) has separate focused evidence;
+[watchdog composition](maintenance-watchdog-20261214.md) has separate focused evidence;
 it does not establish complete image execution.
 
 The supply profiles, native C write-admission guards and USB framing/provider

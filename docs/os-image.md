@@ -136,7 +136,7 @@ Non-secure and routes every channel to the CPU (`apps/os/dma-open.c`), and EL1
 derives the handoff (`os_dma0_handoff`). With the I2S stream, the stream takes
 channel 0 and the copy service channel 1 of the one owner. The CPU clock and
 the performance-mode service follow the chip's speed bin
-([CPU clocks](cpu-clock.md#the-configuration-permits-operating-points)).
+([CPU clocks](cpu-clock.md#the-speed-bin-bounds-the-operating-points)).
 
 The video decoder, the video encoder and SSH are object libraries that an
 image links when its application lists them in `LIBRARIES`. The Bluetooth

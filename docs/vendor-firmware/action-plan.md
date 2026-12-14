@@ -66,7 +66,7 @@ Performance actions also pass the gate in
 [performance architecture](../performance-architecture.md) section 4: a short
 design with budgets, a review, and measurements before and after. Every clock
 or voltage change on a board needs the user's approval for that change
-([CPU clocks](../cpu-clock.md#the-configuration-permits-operating-points)).
+([CPU clocks](../cpu-clock.md#the-speed-bin-bounds-the-operating-points)).
 
 ## Ranked actions
 

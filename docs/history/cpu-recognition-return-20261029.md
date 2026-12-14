@@ -97,7 +97,7 @@ owner starts no further inspection or raise, and the driver is closing: a
 transition already in flight, an inspection or a raise, finishes first, and a
 raise in flight is refused before any write. When the supervisor requests the
 clock owner's quiesce class, the owner runs the driver's close
-(`a733_cpu_clock_close`, [cpu-clock.md](../cpu-clock.md#a-stop-closes-every-granted-domain-to-800-mv)):
+(`a733_cpu_clock_close`, [cpu-clock.md](../cpu-clock.md#a-stop-closes-every-raised-domain-to-800-mv)):
 CPU-B and CPU-L go back to boot0's 1014 MHz and, with a CPU-L grant, a DSU
 raised above boot0's 780 MHz goes to 598 MHz, which the cluster lowerings
 need under the vendor cap. Only what the session raised above boot0's state
