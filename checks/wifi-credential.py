@@ -12,7 +12,8 @@ A fake network lives in a temporary config directory under the output directory,
 - the scan fails when the PMK or the password is written into the entry (mutation);
 - a missing file, a changed fingerprint, a bad file mode and a bad directory mode refuse the run before launch;
 - the bench volume reserves /sunstone/wifi/NAME as zero bytes of the card file's size, and the plan names its cluster;
-- the OS receiver (apps/os/wifi_credential.c) decodes the record, refuses malformed ones and wipes it.
+- the OS's card file size is the tool's, and the radio's card network list (apps/os/wifi_card.c) takes the files of
+  /sunstone/wifi, refuses malformed ones, selects by priority, updates and forgets networks and wipes every record.
 
 No device is opened.
 """
@@ -401,45 +402,20 @@ def volume_rule_cases(work):
     passed('bench-volume-reserves-the-wifi-file-and-holds-no-credential-byte')
 
 
-def board_side_cases(wifi, work):
-    header = (ROOT/'include/sunstone_wifi_credential.h').read_text()
-    assert int(re.search(r'RECORD_BYTES (\d+)u', header).group(1)) == wifi.RECORD_BYTES
+def card_file_cases(wifi, work):
+    """The OS reads the files that the tool writes: the same card file size (apps/os/wifi-card.h)."""
     card = (ROOT/'apps/os/wifi-card.h').read_text()
     assert int(re.search(r'#define OS_WIFI_CARD_BYTES[^\n]*?(\d+)', card).group(1)) == wifi.CARD_FILE_BYTES, 'the card file size'
-    entry = {'ssid': SSID, 'pmk': wifi.pmk(PASSWORD, SSID), 'password': PASSWORD}
-    record = wifi.board_record(entry)
-    (work/'record.bin').write_bytes(record)
-    (work/'ssid.bin').write_bytes(SSID.encode())
-    (work/'pmk.bin').write_bytes(entry['pmk'])
-    (work/'password.bin').write_bytes(PASSWORD.encode())
-    for flag in ('-O0', '-O2'):
-        binary = work/('receiver'+flag)
-        subprocess.run(['clang', flag, '-Wall', '-Wextra', '-Werror', '-I', str(ROOT/'include'), str(ROOT/'checks/wifi-credential.c'),
-                        '-o', str(binary)], check=True)
-        run = subprocess.run([str(binary), str(work/'record.bin'), str(work/'ssid.bin'), str(work/'pmk.bin'), str(work/'password.bin')], capture_output=True, text=True)
-        assert run.returncode == 0 and run.stdout.strip() == 'PASS', run.stdout
-        for needle in forms(wifi, entry):
-            assert needle not in (run.stdout+run.stderr).encode()
-    # The wipe and the copy clear are real stores at -O2, not removed as dead.
-    listing = subprocess.run(['objdump', '-d', '--no-show-raw-insn', str(work/'receiver-O2')], capture_output=True, text=True).stdout
-    for function in ('os_wifi_credential_wipe',):
-        body = re.search(r'<%s>:\n(.*?)\n\n' % function, listing, re.S)
-        assert body and re.search(r'\bmovb\s+\$0x0|\bmov\s+byte ptr', body.group(1)), function
-    # The target build: the same source for AArch64, with the cache clean.
-    out = work/'receiver-a64.o'
-    subprocess.run(['clang', '--target=aarch64-none-elf', '-ffreestanding', '-O2', '-Wall', '-Wextra', '-Werror',
-                    '-I', str(ROOT/'include'), '-I', str(ROOT/'runtime/include'), '-c', str(ROOT/'apps/os/wifi_credential.c'),
-                    '-o', str(out)], check=True)
-    disassembly = subprocess.run(['/usr/bin/llvm-objdump-21', '-d', str(out)], capture_output=True, text=True).stdout
-    assert 'dc\tcivac' in disassembly and 'strb' in disassembly
-    # The value reaches no result word, failure note or diagnostic: the receiver has no formatting or recording call.
-    source = re.sub(r'/\*.*?\*/', '', (ROOT/'apps/os/wifi_credential.c').read_text(), flags=re.S)
-    assert not re.search(r'printf|snprintf|crumb|board_fail|log\(|result', source)
-    # Both session-end hooks name the wipe, and the cmake radio build links the receiver.
-    assert 'os_wifi_credential_wipe();' in (ROOT/'apps/os/application.c').read_text()
-    assert 'os_wifi_credential_wipe();' in (ROOT/'apps/board/main.c').read_text()
-    assert 'apps/os/wifi_credential.c' in (ROOT/'cmake/sunstone-os-core.cmake').read_text()
-    passed('os-receiver-decodes-refuses-malformed-and-wipes (host -O0 -O2, AArch64 object)')
+    card_check = work/'card-wifi'
+    subprocess.run(['clang', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT/'include'),
+                    '-I', str(ROOT/'checks/deadline-host'),
+                    '-ffunction-sections', '-Wl,--gc-sections',
+                    str(ROOT/'checks/card-wifi.c'), str(ROOT/'apps/os/wifi_card.c'),
+                    str(ROOT/'apps/os/wifi-card-format.c'),
+                    '-o', str(card_check)], check=True)
+    for mode in ('empty', 'list'):
+        subprocess.run([card_check, mode], check=True)
+    passed('card-network-list-load-validation-priority-update-and-wipe')
 
 
 def main():
@@ -456,16 +432,7 @@ def main():
     config = tool_cases(wifi, work)
     queue_cases(wifi, config, work)
     refusal_cases(wifi, config, work)
-    board_side_cases(wifi, work)
-    card_check = work/'card-wifi'
-    subprocess.run(['clang', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT/'include'),
-                    '-I', str(ROOT/'checks/deadline-host'),
-                    '-ffunction-sections', '-Wl,--gc-sections',
-                    str(ROOT/'checks/card-wifi.c'), str(ROOT/'apps/os/wifi_card.c'),
-                    str(ROOT/'apps/os/wifi-card-format.c'),
-                    '-o', str(card_check)], check=True)
-    subprocess.run([card_check], check=True)
-    passed('card-network-list-upload-precedence-validation-priority-and-wipe')
+    card_file_cases(wifi, work)
     assert snapshot_real_residue() == real, 'the check left a file in the live credential-residue directory'
     passed('no-file-left-in-the-live-credential-residue-directory')
     board.save(work/'results.json', rows)
