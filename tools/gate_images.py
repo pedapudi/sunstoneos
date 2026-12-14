@@ -237,7 +237,6 @@ IMAGES = {
         '-DSUNSTONE_A733_OS=OFF',
     ], 'target': [
         'a733-smp-cached-diagnostic', 'a733-smp-observe', 'a733-smp-supervised', 'sunstone-a733-smp-cached-devices',
-        'sunstone-a733-storage-maintenance',
     ], 'elf': 'a733-smp-cached-diagnostic.elf'},
     # the image that links the services a core option selects: the invalidation task, whose deadline owners
     # checks/deadline-owners.py derives with the other OS images'. It is built and read, never run.

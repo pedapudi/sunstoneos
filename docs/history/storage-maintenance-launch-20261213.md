@@ -73,7 +73,7 @@ service state. The existing cache adapter cleans its exact borrowed range
 before DMA and invalidates it only after the core proves descriptor completion
 and controller drain. Failed transfers retain the range, descriptors and leases.
 Writes remain one-sector PIO, with DMA disabled and CPU FIFO selected before
-CMD24. See [the backup protocol](storage-update.md) for batching and memory costs.
+CMD24. See [the backup protocol](../storage-update.md) for batching and memory costs.
 
 Runtime exits revoke subsequent feeds. Fatal exceptions use the existing atomic
 lease after validating the current EL3 translation and every core’s canonical
@@ -125,7 +125,7 @@ existing `USBExchange`, `Client`, `backup` or `apply` implementation. USB revisi
 permanently ends communication and quarantines that instance. No reconnect retry
 resumes a partially completed storage session.
 
-The active USB task follows the [shared USB0 burst policy](../apps/board/usb0_service.h):
+The active USB task follows the [shared USB0 burst policy](../../apps/board/usb0_service.h):
 at most 200 microseconds or 64 passes, with up to 125 microseconds of polling
 after recent progress, then a one-tick fairness delay. An idle first pass ends
 the burst immediately. Maintenance polls the controller before TinyUSB
@@ -175,4 +175,4 @@ response takes 8 scheduler ticks rather than the 66 of a one-pass-per-tick
 loop, and a one-packet response takes one rather than two; idle remains one
 pass per tick. No retained check repeats the comparison, and the counts
 establish scheduling behavior under the model, not physical throughput (see
-[the evidence file](evidence/storage-maintenance-launch.jsonl)).
+[the evidence file](../evidence/storage-maintenance-launch.jsonl)).

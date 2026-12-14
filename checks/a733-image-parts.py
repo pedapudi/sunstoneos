@@ -18,7 +18,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}', '--ledger-usb-elf', '{elf:os-usb-ledger}']]
 CHECK_INPUTS = ['tools/check-a733-smp.py', 'apps/os/usb-memory.c',
-                'platform/a733-smp-cached/link.ld', 'platform/a733-storage-maintenance/link.patch',
+                'apps/os/link.ld',
                 'include/a733_usb_memory.h', 'apps/os/session.c', 'apps/os/usb-service.c']
 
 
@@ -62,8 +62,7 @@ a733_smp_build_id: .fill 32,1,1
 .space 1
 ''')
     run([harness.CLANG, '--target=aarch64-none-elf', '-c', source, '-o', out / 'image.o'])
-    run(['patch', '--fuzz=0', '-o', out / 'storage.ld', ROOT / 'platform/a733-smp-cached/link.ld',
-         ROOT / 'platform/a733-storage-maintenance/link.patch'])
+    (out / 'storage.ld').write_bytes((ROOT / 'apps/os/link.ld').read_bytes())
     (out / 'usb.ld').write_text('''ENTRY(a733_smp_entry)
 MEMORY {
     CODE (rx) : ORIGIN = 0x41000000, LENGTH = 2M

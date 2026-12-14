@@ -334,7 +334,7 @@ boot to the primary agent.
 | Supervised board (admission.c) | 60 s; 20 s for G2D, DisplayPort, deinterlace and ISP0 | Required to be zero |
 | Armed board and storage maintenance | Session deadline below the recovery bound | Required |
 | Supervised mimus | 180 s | Required to be zero |
-| Device launch ([launch.c](../../platform/a733-device-launch/launch.c)) | 2 s diagnostic window, 4 s watchdog | Required |
+| Device launch (launch.c) | 2 s diagnostic window, 4 s watchdog | Required |
 
 The shared interrupt handler stops the system once the counter passes the
 diagnostic deadline. Board images also stop their services when

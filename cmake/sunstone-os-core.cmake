@@ -771,7 +771,7 @@ set_property(TARGET sunstone-a733-os-core PROPERTY COMPILE_OPTIONS -march=armv8-
   -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O2 -g -Wall -Wextra -march=armv8.1-a+lse
   "$<$<COMPILE_LANGUAGE:C>:-include;stdint.h>")
 target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/apps/board"
-  "${os_root}/platform/a733-storage-update" "${os_root}/platform/a733-smp-cached" "${os_root}/drivers/usb"
+  "${os_root}/platform/a733-smp-cached" "${os_root}/drivers/usb"
   "${TINYUSB_DIR}/src" "${os_root}/include" "${FREERTOS_DIR}/include" "${os_cached}")
 # The EL3 secure monitor, the supervised boot, the USB0 device stack and the USB2 owner's interrupt completion.
 target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_SECURE_MONITOR=1 SUNSTONE_A733_SMP_DIAGNOSTIC=1

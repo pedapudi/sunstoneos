@@ -108,6 +108,4 @@ include/sunxi_mmc.h
 include/a733_mmc_platform*.h
 include/a733_storage_bounds.h
 include/a733_storage_update*.h
-platform/a733-storage-update/**
-platform/a733-storage-maintenance/**
 apps/os/sd_owner.c

@@ -970,7 +970,7 @@ to the stated scope:
   The [maintenance watchdog](maintenance-watchdog.md) passes focused progress,
   cutoff and permanent-loss checks. The native tasks and USB binding
   are implemented. Focused supply, native MMC admission and USB callback checks
-  pass. The complete [maintenance image and launcher](storage-maintenance-launch.md)
+  pass. The complete [maintenance image and launcher](history/storage-maintenance-launch-20261213.md)
   are integrated; focused instruction and host checks pass. A session word now
   lets the maintenance image select the four-bit default-speed or high-speed SD
   profile; zero keeps one data line at 400 kHz. High-speed SD backups now use

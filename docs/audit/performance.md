@@ -1092,7 +1092,7 @@ boundary.
 **Finding:** `storage-1` (medium).
 **Files:** [drivers/storage/sunxi_mmc.c](../../drivers/storage/sunxi_mmc.c),
 [include/sunxi_mmc.h](../../include/sunxi_mmc.h),
-[platform/a733-storage-update/worker.c](../../platform/a733-storage-update/worker.c),
+platform/a733-storage-update/worker.c,
 apps/storage-read/native.c.
 
 **Current behavior.** The SD/eMMC core moves at most 16 FIFO words (64 bytes)
@@ -1167,7 +1167,7 @@ step.
 ### Speed up the write-capable maintenance path
 
 **Finding:** `storage-5` (medium).
-**Files:** [platform/a733-storage-maintenance/session.c](../../platform/a733-storage-maintenance/session.c),
+**Files:** platform/a733-storage-maintenance/session.c,
 [include/a733_storage_update.h](../../include/a733_storage_update.h),
 [drivers/storage/a733_storage_update.c](../../drivers/storage/a733_storage_update.c),
 [tools/storage-update.py](../../tools/storage-update.py).

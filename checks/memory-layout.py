@@ -373,9 +373,8 @@ def check_app_area_image(record, directory):
                         '-o', directory / f'{name}.o'], check=True)
     archive = directory / 'libsunstone-app.a'
     subprocess.run(['llvm-ar-21', 'rcs', archive, directory / 'app.o'], check=True)
-    script = ROOT / 'platform/a733-smp-cached/link.ld'
-    for patch, name in (('platform/a733-storage-maintenance/link.patch', 'storage.ld'),
-                        ('apps/os/sealed-link.patch', 'app-area.ld')):
+    script = ROOT / 'apps/os/link.ld'
+    for patch, name in (('apps/os/sealed-link.patch', 'app-area.ld'),):
         output = directory / name
         subprocess.run(['patch', '--silent', '--fuzz=0', '--reject-file=-', '--output', output, script, ROOT / patch],
                        check=True)

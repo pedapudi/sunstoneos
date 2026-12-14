@@ -212,7 +212,6 @@ endif()
 # replace the exact one for every later profile.
 include(cmake/patch.cmake)
 include(cmake/a733-smp-cached-devices.cmake)
-include(cmake/a733-storage-maintenance.cmake)
 include(cmake/a733-smp-observe.cmake)
 include(cmake/dma.cmake)
 include(cmake/npu.cmake)
