@@ -30,6 +30,7 @@
 struct ss_kernel_registry {
 #ifdef SS_OWNER_RUNTIME_STORAGE
     struct ss_owner_descriptor *descriptor;
+    unsigned first; /* the boot block's slots; a lookup reads it beside the descriptor pointer */
     bool *registered, *mapped;
 #else
     struct ss_owner_descriptor descriptor[SS_OWNER_SLOTS];
@@ -37,7 +38,6 @@ struct ss_kernel_registry {
 #endif
     uint64_t next_incarnation;
     const struct ss_owner_backend *backend;
-    unsigned first;
     /* Keys that are not zero (mapped or tombstones) in each block. A sparse
      * registry fills a block to half of its slots with keys from zero, so a
      * lookup that misses a block ends after a few lines; a full one fills it. */

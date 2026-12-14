@@ -7,6 +7,21 @@
 /* Handles are addresses of these stand-ins; the registry never dereferences them. */
 static _Alignas(64) unsigned char tasks[1024][64];
 static struct ss_kernel_registry r;
+#ifdef SS_OWNER_RUNTIME_STORAGE
+/* The image layout: the kernel binds the registry to storage it maps (kernel/scheduler/freertos.c). Here 128 slots. */
+_Atomic unsigned ss_owner_slots = 128;
+unsigned ss_owner_slot_shift = 7;
+static struct ss_owner_descriptor descriptors[2][128];
+static bool registered[2][128], mapped[2][128];
+static void bind(struct ss_kernel_registry *registry)
+{
+    const unsigned i = registry != &r; /* r, or home()'s empty registry */
+    registry->descriptor = descriptors[i];
+    registry->registered = registered[i];
+    registry->mapped = mapped[i];
+}
+#define ss_kernel_registry_init(registry, backend) (bind(registry), ss_kernel_registry_init(registry, backend))
+#endif
 static unsigned initialized;
 static void count_init(void *context, unsigned slot, uint64_t incarnation)
 { (void)context; (void)slot; (void)incarnation; ++initialized; }
@@ -106,7 +121,7 @@ static void stale_key(void)
 static void full_table(void)
 {
     ss_kernel_registry_init(&r, NULL);
-    unsigned used[SS_OWNER_SLOTS] = {0}, homes = 0;
+    unsigned used[128] = {0}, homes = 0;
     for (unsigned i = 0; i < SS_OWNER_SLOTS; ++i) {
         unsigned slot = ss_kernel_handle_register(&r, tasks[i], NULL, NULL);
         assert(slot < SS_OWNER_SLOTS && !used[slot]++);
@@ -217,6 +232,7 @@ static void exhausted_incarnations(void)
 /* A growing kernel's registry (ss_kernel_registry_extend, ss_kernel_registry_sparse): blocks of 32, 32 and 64
  * slots each take keys from zero up to half their slots, a lookup finds every key, and retired tombstones return
  * to zero at the end of their runs, so a second round finds the same room. */
+#ifdef SS_OWNER_RUNTIME_STORAGE
 static void sparse_blocks(void)
 {
     ss_kernel_registry_init(&r, NULL);
@@ -240,6 +256,7 @@ static void sparse_blocks(void)
         assert(!r.used[0] && !r.used[1] && !r.used[2]);
     }
 }
+#endif
 
 int main(void)
 {
@@ -251,7 +268,11 @@ int main(void)
     full_table();
     metadata_across_reuse();
     exhausted_incarnations();
+#ifdef SS_OWNER_RUNTIME_STORAGE
     sparse_blocks();
+    puts("scheduler registry, image storage: the above and half-filled growth blocks pass");
+#else
     puts("scheduler registry: home slots, collision chains, tombstones, recycled addresses, "
-         "stale keys, concurrent metadata reuse and half-filled growth blocks pass");
+         "stale keys and concurrent metadata reuse pass");
+#endif
 }
