@@ -205,7 +205,7 @@ and 0.0102 for INT8. The network binary graph records one scale and zero
 point for each input and output tensor; the per-channel weight scales appear
 only in the compiled coefficients. Results are under
 `~/.cache/sunstoneos/build/audit-npu-runtime/compiler/work/dual-u8/` and
-`dual-i8/`. The [session runtime](npu-session.md) catalogues both graphs.
+`dual-i8/`. The deleted [session runtime](history/npu-session-runtime-20261214.md) catalogued both graphs.
 
 The [mimus layer study](npu-mimus-linear.md) uses the same image to compile
 mimus linear layers with INT16 activations.

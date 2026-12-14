@@ -97,7 +97,7 @@ opens DMA0 before EL1, sets every channel Non-secure by a Secure write and
 read-back, and routes every channel to the CPU (`apps/os/dma-open.c`), so the
 RAM-copy service runs in every image without a DMA record or runner
 authority. The standalone images keep the
-[DMA access contract](../dma-pool-session.md). Software wait evidence does not
+[DMA access contract](../dma-pool.md). Software wait evidence does not
 replace a physical copy; a card boot of `dma-events` is the first.
 
 ## The I2S owner waits for requests, replies and completed periods

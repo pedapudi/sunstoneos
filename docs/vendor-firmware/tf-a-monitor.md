@@ -597,7 +597,7 @@ Secondary power-on is [`cpu_start.c`](../../platform/a733/cpu_start.c).
    BL31 writes `0xffff` to `0x04601020` and `0x04024020` (`@0xc458`,
    `@0xc460`). A FEL-booted SunstoneOS image inherits their reset value. This
    affects the DMA0 consumers in
-   [the DMA pool session](../dma-pool-session.md) and the DMA1 analysis in
+   [the DMA pool](../dma-pool.md) and the DMA1 analysis in
    [the DMA document](../dma.md#dma1-request-routing-remains-unresolved).
 3. **The CCU and PRCM security switches gate Nonsecure clock writes.**
    `CCMU_SEC_SWITCH_REG = 7` makes PLL, bus and MBUS registers Nonsecure;

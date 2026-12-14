@@ -81,8 +81,8 @@ automatic fault reset and task-deletion cleanup remain unimplemented.
 ## Shared mode gives each client its own session
 
 `npu_service_share`, called after initialization and before scheduling, lets
-several clients use the controller at once. The [session runtime](npu-session.md)
-uses it to run several models. Each bound client opens its own session: the
+several clients use the controller at once. The deleted [session runtime](history/npu-session-runtime-20261214.md)
+used it to run several models. Each bound client opens its own session: the
 first OPEN boots the controller and later OPENs join it, even while the
 bootstrap is still running. Sharing refuses a command table in which any
 command overlaps the internal-SRAM window, because the controller would refuse
