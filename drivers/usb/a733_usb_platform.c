@@ -9,9 +9,8 @@
 #define W1C UINT32_C(0x70)
 enum { ACQUIRE, AUTHORIZE, BASELINE, REF_OFF, REF_SELECT, REF_ENABLE, WAIT_REF,
     DEVICE_RESET, DEVICE_GATE, WAIT_DEVICE, CORE_CHECK, PHY_CONTROL, PHY_RESET,
-    ROUTE, TUNE, FORCE_DEVICE, VERIFY, PUBLISH, COMPLETE, FAULTED, ROM_CHECK, ROM_MASK, ROM_DISCONNECT, ROM_WAIT_DISCONNECT,
-    ROM_RESET_ASSERT, ROM_WAIT_RESET, ROM_RESET_RELEASE, ROM_WAIT_RELEASE, ROM_CORE_CHECK,
-    ROM_WAIT_SOFTCONN, BLOCK_RESET, WAIT_BLOCK_RESET }; /* The block reset precedes BASELINE; numbered last. */
+    ROUTE, TUNE, FORCE_DEVICE, VERIFY, PUBLISH, COMPLETE, FAULTED,
+    BLOCK_RESET, WAIT_BLOCK_RESET }; /* The block reset precedes BASELINE; numbered last. */
 static const uint32_t fabric_offsets[]={0x500,0x580,0x588};
 static const uint32_t fabric_masks[]={0x0300001f,0x8700001f,0x8700001f};
 static const unsigned parent_mhz[3][8]={
@@ -26,7 +25,7 @@ int a733_usb_platform_init(struct a733_usb_platform *p,const struct a733_usb_pla
     const struct a733_usb_platform_ops *o,void *cookie,struct a733_clock_leases *registry)
 {
     if (!p || p->initialized || !c || !o || !registry || !c->owner || !c->handoff ||
-        !c->deadline_us || c->cold_reference>A733_USB_ROM_DEVICE || !o->now_us || !o->authorize ||
+        !c->deadline_us || !o->now_us || !o->authorize ||
         !o->enter || !o->leave || !o->retain || !o->read || !o->write) return 0;
     const void *objects[]={p,c,o,registry};
     const size_t sizes[]={sizeof(*p),sizeof(*c),sizeof(*o),sizeof(*registry)};
@@ -43,9 +42,8 @@ int a733_usb_platform_init(struct a733_usb_platform *p,const struct a733_usb_pla
         if (!mhz[i] || (mhz[i]*1000000u)%div || c->rate_hz[i]!=(mhz[i]*1000000u)/div) return 0;
         if (mhz[i]!=24) shared|=A733_CLOCK_PERI0;
     }
-    a733_clock_mask_t exclusive=A733_CLOCK_USB0;
-    if (c->cold_reference==A733_USB_COLD_REFERENCE) exclusive|=A733_CLOCK_USB01_REF;
-    else shared|=A733_CLOCK_USB01_REF;
+    /* The start reprograms the PHY reference, which USB1 shares: it holds the reference exclusively until PUBLISH. */
+    const a733_clock_mask_t exclusive=A733_CLOCK_USB0|A733_CLOCK_USB01_REF;
     *p=(struct a733_usb_platform){.config=*c,.ops=*o,.registry=registry,.cookie=cookie,
         .shared=shared,.exclusive=exclusive,.initialized=1,.self=(uintptr_t)p};
     for (unsigned i=0;i<3;++i) p->parent_mhz[i]=mhz[i];
@@ -104,25 +102,6 @@ static int update(struct a733_usb_platform *p,uintptr_t a,uint32_t mask,uint32_t
     if (next==old) return 1;
     return store(p,a,mask,old,next)&&bits(p,a,mask,value);
 }
-/* Packed PCTL/DEVCTL/EPIND/VEND0 word at USB0+0x40. Required: DEVCTL
- * BDEVICE. Refused: HOSTREQ, HOSTMODE and VEND0 DMA request selection (bits
- * 25..31). Every other bit is inherited; SoftConn is removed below. */
-#define ROM_WORD_MASK (BIT(9)|BIT(10)|BIT(15)|0xfe000000u)
-/* Remove SoftConn (PCTL bit 6) with one write; the native adapter stores
- * only the PCTL byte, as the pinned BSP, TinyUSB and the matched ROM do. */
-static int soft_disconnect(struct a733_usb_platform *p)
-{
-    uint32_t old;
-    if (!rd(p,USB+0x40,&old)) return 0;
-    return !(old&BIT(6)) || store(p,USB+0x40,BIT(6),old,old&~BIT(6));
-}
-/* One read of the word, under the admission rule; reports SoftConn clear. */
-static int softconn_clear(struct a733_usb_platform *p,unsigned *clear)
-{
-    uint32_t v;
-    if (!rd(p,USB+0x40,&v) || !value_bits(p,USB+0x40,v,ROM_WORD_MASK,BIT(15))) return 0;
-    *clear=!(v&BIT(6));return 1;
-}
 static int wait_start(struct a733_usb_platform *p,uint64_t delay)
 {
     if(!timely(p))return 0;
@@ -178,44 +157,14 @@ static int reference_valid(struct a733_usb_platform *p)
     if(a733_clock_dcxo_hz(osc)==24000000)return 1;
     record(p,A733_USB_FAILURE_DIRECT_OSC,UINT32_C(0x07090160),0,24000000,osc,1,1);return 0;
 }
-static int reference_selected(struct a733_usb_platform *p,uint32_t v)
-{
-    p->reference=v&REF_MASK;
-    if(p->reference!=BIT(31)&&p->reference!=(BIT(31)|BIT(24))){
-        record(p,A733_USB_FAILURE_REFERENCE_SELECT,CCU+0x1340,REF_MASK&~BIT(24),BIT(31),v,1,1);return 0;}
-    return reference_valid(p);
-}
 static int cold(struct a733_usb_platform *p)
 {
-    uint32_t osc,v;
-    if (!bits(p,CCU+0x1300,0xc0000000u,0) || !bits(p,CCU+0x1304,0x01110111,0)) return 0;
-    if (p->config.cold_reference==A733_USB_COLD_REFERENCE) {
-        if (!bits(p,CCU+0x1308,0xc0000000u,0) || !bits(p,CCU+0x130c,0x00110011,0) ||
-            !rd(p,UINT32_C(0x07090160),&osc)) return 0;
-        /* Manual4.1.6.198: selector0 SYS_CLK24M; selector1 raw DCXO. */
-        p->reference=BIT(31)|(a733_clock_dcxo_hz(osc)==24000000?BIT(24):0);
-        return 1;
-    }
-    if (!rd(p,CCU+0x1340,&v)) return 0;
-    return reference_selected(p,v);
-}
-/* A device-only, PIO ROM handoff. These observations reject a running DMA
- * engine; they do not establish completion of previously issued bus writes. */
-static int rom_baseline(struct a733_usb_platform *p)
-{
-    uint32_t v;
-    if (!bits(p,CCU+0x1300,0xc0000000u,BIT(30)) ||
-        !bits(p,CCU+0x1304,0x01110111,0x01000100) ||
-        !rd(p,CCU+0x1340,&v)) return 0;
-    return reference_selected(p,v);
-}
-static int rom_pio(struct a733_usb_platform *p)
-{
-    /* VEND0 bus selection is inherited: pinned USBC_SelectBus sets it for
-     * PIO. The VEND0 test cannot see every DMA selection (TX endpoint 1
-     * selects DRQ 0); the start bits and PIO-only history remain the guard. */
-    if (!bits(p,USB+0x40,ROM_WORD_MASK,BIT(15))) return 0;
-    for (unsigned i=0;i<16;++i) if (!bits(p,USB+0x540+i*16,BIT(31),0)) return 0;
+    uint32_t osc;
+    if (!bits(p,CCU+0x1300,0xc0000000u,0) || !bits(p,CCU+0x1304,0x01110111,0) ||
+        !bits(p,CCU+0x1308,0xc0000000u,0) || !bits(p,CCU+0x130c,0x00110011,0) ||
+        !rd(p,UINT32_C(0x07090160),&osc)) return 0;
+    /* Manual4.1.6.198: selector0 SYS_CLK24M; selector1 raw DCXO. */
+    p->reference=BIT(31)|(a733_clock_dcxo_hz(osc)==24000000?BIT(24):0);
     return 1;
 }
 static int core_detached(struct a733_usb_platform *p)
@@ -231,9 +180,7 @@ static enum a733_usb_platform_result finish(struct a733_usb_platform *p,enum a73
 /* A fault's containment once this start has itself put USB0 through reset (opened): the same writes as BLOCK_RESET,
  * the device, EHCI and OHCI resets, then their bus gates (CCU+0x1304 bits 24, 20, 16, then 8, 4, 0), then the PHY reset
  * and the USB0 clock gate (CCU+0x1300 bits 30, 31), each word written, as update() does, only while one of its bits is
- * set; a restart is that start again. A ROM takeover opens only at
- * ROM_RESET_ASSERT, after its DMA start bits read clear and SoftConn is off (docs/designs/usb-session-takeover.md):
- * a USB0 reset with ROM DMA running is the hazard, so a fault before then leaves the ROM's block as found. The PHY
+ * set; a restart is that start again. The PHY
  * reference (CCU+0x1340, USB01_REF, which USB1 and USB2 share), the fabric and PERI0 are never written. */
 static void block_off(struct a733_usb_platform *p)
 {
@@ -291,23 +238,20 @@ enum a733_usb_platform_result a733_usb_platform_poll(struct a733_usb_platform *p
         int r=SS_STACK_CALL(a733_usb_platform_ops.authorize, p->ops.authorize)(p->cookie,&p->config,&p->token);
         if(r!=0&&r!=1){record(p,A733_USB_FAILURE_AUTHORITY,0,0,0,0,0,r);return failed(p);}
         if(!timely(p))return failed(p);
-        if (r) p->stage=p->config.cold_reference==A733_USB_ROM_DEVICE?BASELINE:BLOCK_RESET;
+        if (r) p->stage=BLOCK_RESET;
         return finish(p,A733_USB_PLATFORM_PENDING);
     }
     if (p->stage==PUBLISH) {
-        if (p->config.cold_reference==A733_USB_COLD_REFERENCE) {
-            struct a733_clock_token replacement;
-            cr=a733_clock_publish_stable(p->registry,&p->token,A733_CLOCK_USB01_REF,
-                p->config.deadline_us,&replacement);
-            if (cr==A733_CLOCK_BUSY) return finish(p,A733_USB_PLATFORM_BUSY);
-            if(cr!=A733_CLOCK_OK){record(p,A733_USB_FAILURE_CLOCK_TOKEN,0,0,0,0,0,cr);return failed(p);}
-            p->token=replacement; /* Adopt the sole live token before callbacks. */
-        }
+        struct a733_clock_token replacement;
+        cr=a733_clock_publish_stable(p->registry,&p->token,A733_CLOCK_USB01_REF,
+            p->config.deadline_us,&replacement);
+        if (cr==A733_CLOCK_BUSY) return finish(p,A733_USB_PLATFORM_BUSY);
+        if(cr!=A733_CLOCK_OK){record(p,A733_USB_FAILURE_CLOCK_TOKEN,0,0,0,0,0,cr);return failed(p);}
+        p->token=replacement; /* Adopt the sole live token before callbacks. */
         if (!timely(p)) return failed(p);
         p->stage=COMPLETE;return finish(p,A733_USB_PLATFORM_PREPARED);
     }
-    if (p->stage==WAIT_BLOCK_RESET || p->stage==WAIT_REF || p->stage==WAIT_DEVICE ||
-        p->stage==ROM_WAIT_DISCONNECT || p->stage==ROM_WAIT_RESET || p->stage==ROM_WAIT_RELEASE) {
+    if (p->stage==WAIT_BLOCK_RESET || p->stage==WAIT_REF || p->stage==WAIT_DEVICE) {
         if (p->last_now<p->wait_until) return finish(p,A733_USB_PLATFORM_PENDING);
         p->stage=p->stage==WAIT_BLOCK_RESET?BASELINE:p->stage+1;return finish(p,A733_USB_PLATFORM_PENDING);
     }
@@ -319,7 +263,7 @@ enum a733_usb_platform_result a733_usb_platform_poll(struct a733_usb_platform *p
         return finish(p,A733_USB_PLATFORM_BUSY);
     }
     if (!timely(p)) return failed(p);
-    int ok=0;unsigned clear=0,next=p->stage+1;
+    int ok=0;unsigned next=p->stage+1;
     switch (p->stage) {
     /* Whatever the boot left (the ROM's FEL device, a card boot's cold block, a stopped OS), the start puts USB0 in
      * its reset state and runs the documented init from there: PHY reset and USB0 clock gate (CCU+0x1300 bits 30,
@@ -332,26 +276,7 @@ enum a733_usb_platform_result a733_usb_platform_poll(struct a733_usb_platform *p
         ok=ok&&update(p,CCU+0x1304,0x01110000,0,0)&&update(p,CCU+0x1304,0x111,0,0)&&
             update(p,CCU+0x1300,0xc0000000u,0,0)&&wait_start(p,1000);
         break;}
-    case BASELINE:ok=stable(p)&&(p->config.cold_reference==A733_USB_ROM_DEVICE?rom_baseline(p):cold(p));break;
-    case ROM_CHECK:ok=rom_baseline(p)&&rom_pio(p);break;
-    case ROM_MASK:ok=rom_pio(p)&&update(p,USB+0x48,UINT32_MAX,0,0)&&
-        update(p,USB+0x50,255,0,0)&&update(p,USB+0x500,65535,0,0)&&
-        update(p,USB+0x400,15,0,W1C);break;
-    /* Same disconnect/reset intervals as the physically exercised PIO path in
-     * a733_usb_prepare(). The disconnect interval is not a bus-drain proof. */
-    /* The 150 ms detach interval starts at the first read with SoftConn
-     * clear. Until then later polls only re-read, bounded by the deadline;
-     * ROM_RESET_ASSERT checks the bit again before the reset write. */
-    case ROM_DISCONNECT:ok=rom_pio(p)&&soft_disconnect(p)&&softconn_clear(p,&clear)&&
-        (!clear||wait_start(p,150000));next=clear?ROM_WAIT_DISCONNECT:ROM_WAIT_SOFTCONN;break;
-    case ROM_WAIT_SOFTCONN:ok=softconn_clear(p,&clear)&&(!clear||wait_start(p,150000));
-        next=clear?ROM_WAIT_DISCONNECT:ROM_WAIT_SOFTCONN;break;
-    case ROM_RESET_ASSERT:ok=rom_pio(p)&&core_detached(p);
-        if(ok){p->opened=1;ok=update(p,CCU+0x1304,BIT(24),0,0)&&wait_start(p,1000);} /* DMA off: a fault may reset */
-        break;
-    case ROM_RESET_RELEASE:ok=bits(p,CCU+0x1304,0x01110111,0x100)&&
-        update(p,CCU+0x1304,BIT(24),BIT(24),0)&&wait_start(p,40);break;
-    case ROM_CORE_CHECK:ok=core_detached(p);break;
+    case BASELINE:ok=stable(p)&&cold(p);break;
     case REF_OFF:ok=update(p,CCU+0x1340,BIT(31),0,0);break;
     case REF_SELECT:ok=bits(p,CCU+0x1340,BIT(31),0)&&update(p,CCU+0x1340,0x07000000,p->reference&0x07000000,0);break;
     case REF_ENABLE:ok=update(p,CCU+0x1340,BIT(31),BIT(31),0)&&wait_start(p,10);break;
@@ -385,9 +310,6 @@ enum a733_usb_platform_result a733_usb_platform_poll(struct a733_usb_platform *p
     if (!ok || !timely(p)) return failed(p);
     SS_STACK_CALL(a733_usb_platform_ops.leave, p->ops.leave)(p->cookie);p->held=0;
     if (!timely(p)) return failed(p);
-    if (p->stage==BASELINE && p->config.cold_reference==A733_USB_ROM_DEVICE) p->stage=ROM_CHECK;
-    else if (p->stage==ROM_CORE_CHECK) p->stage=PHY_CONTROL;
-    else if (p->stage==BASELINE && !p->config.cold_reference) p->stage=DEVICE_RESET;
-    else p->stage=next;
+    p->stage=next;
     return finish(p,A733_USB_PLATFORM_PENDING);
 }

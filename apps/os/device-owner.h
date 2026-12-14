@@ -1,0 +1,116 @@
+#ifndef SUNSTONE_OS_DEVICE_OWNER_H
+#define SUNSTONE_OS_DEVICE_OWNER_H
+/* The owner of a device that the application calls (docs/application-guide.md): one OS task, at EL1 on the service core,
+ * that runs every register operation of the device. An application call names an operation and its arguments; the
+ * owner runs the calls one at a time in the order they arrived, and the calling task sleeps until its call has run and
+ * then returns the operation's result. Several application tasks may call the same device: their calls queue. There is
+ * no polling and no trap; the call is a list insertion and a notification each way.
+ *
+ * The helpers below are what every such owner needs and nothing device-specific: register access, the common
+ * register lock for read-modify-write of the shared clock and reset registers, sleeps on the precise timer, waits for
+ * an interrupt's notification, the clock lease and the GIC line. They run on the owner task only. */
+#include <stdatomic.h>
+#include <stdint.h>
+#include "FreeRTOS.h"
+#include "task.h"
+#include "a733_clock_leases.h"
+#include "gicv3_spi.h"
+
+struct os_owner_call;
+struct os_owner {
+    TaskHandle_t task;
+    struct os_owner_call *head, *tail;
+};
+/* Application task: have the owner run call `op` of its service on arg, and return its result; -1 when the owner has
+ * not started. The owner dispatches each call by a direct call on op, never through a function pointer: its task is
+ * linked into every image (OS_SERVICE_ROWS), and an indirect call there would have no linked target in an image whose
+ * application makes no call (tools/task-stack-depth.py). */
+int os_owner_call(struct os_owner *, unsigned op, void *arg);
+/* Owner task: the oldest queued call, waiting for one (os_owner_next) or NULL when there is none (os_owner_take, for
+ * an owner with other work of its own, the Crypto Engine's refills); its op and argument; and its end, with the result
+ * that the caller's os_owner_call returns. */
+struct os_owner_call *os_owner_next(struct os_owner *);
+struct os_owner_call *os_owner_take(struct os_owner *);
+unsigned os_owner_call_op(const struct os_owner_call *);
+void *os_owner_call_arg(const struct os_owner_call *);
+void os_owner_finish(struct os_owner_call *, int result);
+/* The owner task's body after its deadline registration: serve calls forever through the service's dispatch. */
+#define OS_OWNER_SERVE(o, dispatch) \
+    for(;;){struct os_owner_call *const call_=os_owner_next(o); \
+        os_owner_finish(call_,(dispatch)(os_owner_call_op(call_),os_owner_call_arg(call_)));}
+
+/* Owner task only. */
+uint32_t os_owner_rd(uintptr_t);
+void os_owner_wr(uintptr_t, uint32_t);
+/* 16-bit access, for registers whose neighbouring half has write-one-to-clear bits or that are 16 bits wide. */
+uint16_t os_owner_rd16(uintptr_t);
+void os_owner_wr16(uintptr_t, uint16_t);
+/* Byte registers (blocks such as the DesignWare HDMI controller that the vendor accesses a byte at a time). */
+uint8_t os_owner_rd8(uintptr_t);
+void os_owner_wr8(uintptr_t, uint8_t);
+/* Read-modify-write under the common register lock, for registers that other owners also write (the CCU); 1 when the
+ * readback shows the field written. */
+int os_owner_update(uintptr_t, uint32_t mask, uint32_t value);
+/* Microseconds on the precise timer (sunstone_deadline_now_us). */
+uint64_t os_owner_now_us(void);
+void os_owner_sleep_us(uint64_t);
+/* Sleep until ready(context) or the absolute time `until`; an interrupt handler that makes it true notifies the owner
+ * (os_owner_notify_from_isr). 1 ready, 0 the time passed first. */
+int os_owner_wait(int (*ready)(void *), void *context, uint64_t until);
+void os_owner_notify_from_isr(const struct os_owner *);
+/* Take a clock lease for owner_id, retrying while the registry is busy with another owner's change; 1 held. */
+int os_owner_clock(uint64_t owner_id, a733_clock_mask_t shared, a733_clock_mask_t exclusive, struct a733_clock_token *);
+int os_owner_clock_release(struct a733_clock_token *);
+/* A use of the DE_SYS subsystem (DE0, DI, G2D; apps/os/de-sys.c), by a service whose block lies in it, in place of a
+ * lease of A733_CLOCK_DE_SYS: the first use takes that lease for all the users and the last returns it, asserting the
+ * shared DE_SYS reset (CCU 0xa74 bit 16) after the last user has closed its own gates. A user releases that reset in
+ * its own bring-up as before (a release under another user changes nothing) and never asserts it. *held is the
+ * caller's flag, so a repeated get or put changes nothing. 1 done; 0 refused (the lease, or another user's change
+ * that did not end) or, for a put, the reset or the lease failed and the use stays held. */
+int os_de_sys_get(unsigned *held);
+int os_de_sys_put(unsigned *held);
+/* Lease pins for owner_id in the function each request names, retrying while the pin manager is busy; 1 held. A
+ * lease the manager could not complete is retained by it (and so by the caller): 0, with *retained set. */
+struct a733_pin_request_banked;
+struct a733_pin_lease_banked;
+int os_owner_pins(uint64_t owner_id, const struct a733_pin_request_banked *, unsigned count,
+    struct a733_pin_lease_banked *, int *retained);
+/* Return the pins to the state they held before the lease; 1 released. */
+int os_owner_pins_release(struct a733_pin_lease_banked *);
+/* Drive the leased GPIO outputs in mask of one bank to levels; 1 written and read back. */
+int os_owner_pins_write(const struct a733_pin_lease_banked *, unsigned bank, uint32_t mask, uint32_t levels);
+/* The programmed state of PMIC output rail (enum a733_rail) under a shared lease of it, which the caller keeps until
+ * os_owner_rail_release so that no other owner switches the output off or changes it meanwhile: whether the output is
+ * enabled and its decoded setpoint in microvolts. A PMIC read proves programmed values only, not the voltage on the
+ * board. 1 read and decoded. */
+struct a733_rail_token;
+int os_owner_rail(uint64_t owner_id, unsigned rail, struct a733_rail_token *lease, unsigned *enabled, uint32_t *uv);
+int os_owner_rail_release(struct a733_rail_token *);
+/* The shared rate of the APB1 bus (CCU+0x518) and the leases it needs: the 24 MHz oscillator or PERI0, as boot left it.
+ * 0 when the parent is neither. */
+uint32_t os_owner_apb1_hz(a733_clock_mask_t *shared);
+/* Enable a routed SPI at the distributor, or disable it and observe the disable; 1 done. */
+int os_owner_gic_enable(const struct gicv3_spi *);
+int os_owner_gic_disable(const struct gicv3_spi *);
+
+/* A PCK600 power domain (1 DE_SYS, 2 VE_DEC, 3 VE_ENC, 4 NPU) for a device whose block lies in it, through the one
+ * power-domain owner (include/a733_power_domains.h), in the order the G2D service uses (apps/os/g2d.c): the DCDC2 rail
+ * lease, the PCK600 bus lease for the service's PCK client (it keeps the PPU clock, R_CCU+0x1ac bit 0, that the owner
+ * reads), the boot verification of DCDC2, then the row's ON answer. Nothing here writes a rail or a PPU: the
+ * power-domain owner does. The leases and the row stay held once the domain is ON, because the owner keeps a counted
+ * row's rail pinned and turns domains 1 to 4 off never. */
+#include "a733_power_domain_row.h"
+#include "a733_rail_leases.h"
+struct os_owner_domain {
+    struct a733_power_domain_row row;
+    struct a733_rail_token rail;
+    uint64_t pck_token;
+    const struct os_owner *owner;
+};
+/* Before the scheduler (the service's start entry, before the power service first runs): register the row for
+ * owner_id; the owner answers it by notifying the device owner's task. 1 registered. */
+int os_owner_domain_register(struct os_owner_domain *, const struct os_owner *, unsigned domain, uint64_t owner_id);
+/* Owner task: the domain ON. 1 ON; 0 refused or failed, with *detail the stage (1 rail, 2 PCK lease, 3 supply, 4 row
+ * request, 5 row answer) << 24 | that stage's result. */
+int os_owner_domain_on(struct os_owner_domain *, unsigned pck_client, uint32_t *detail);
+#endif

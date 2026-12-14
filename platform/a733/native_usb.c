@@ -59,7 +59,7 @@ static int usb_authorize(void *p,const struct a733_usb_platform_config *c,const 
     struct a733_native_usb *n=p;
     const struct a733_usb_platform_config *b=&n->boot.usb;
     if(!SS_STACK_CALL(a733_native_usb.live, n->live)(n->context)||c!=&n->usb.config||c->owner!=b->owner||c->handoff!=b->handoff||
-       c->deadline_us!=b->deadline_us||c->cold_reference!=b->cold_reference||
+       c->deadline_us!=b->deadline_us||
        memcmp(c->fabric,b->fabric,sizeof(c->fabric))||memcmp(c->rate_hz,b->rate_hz,sizeof(c->rate_hz))||
        t!=&n->usb.token||t->owner!=c->owner)return -1;
     return usb_providers(n);

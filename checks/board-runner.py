@@ -1461,13 +1461,15 @@ def transport_cases(out):
             ('watchdog-before-entry','watchdog-reset'),('missing-return','host-error'),
             ('wrong-return-epoch','host-error'),('fel-after-return','host-error'),
             ('decoder-failure','returned'),('decoder-invalid','host-error'),('decoder-bytes','returned'),
-            ('restore-failure','host-error'),('restore-clock','host-error'),
+            ('restore-failure','host-error'),('restore-clock','returned'),
             ('normal','returned'),('watchdog','watchdog-reset')):
         result,model,owner=lifecycle(out/('restore-'+variant),variant,restore=True)
         assert result['outcome']==expected,(variant,result)
         assert bool(model.quarantined)==(variant in ('fel-after-return','missing-return','wrong-return-epoch')),(variant,model.quarantined)
-        assert bool(result.get('rails_restored'))==(variant in ('normal','decoder-failure','decoder-invalid','decoder-bytes'))
-        assert owner.rail_phases==(['rails','restore-rails'] if variant in ('normal','decoder-failure','decoder-invalid','decoder-bytes','restore-failure') else ['rails'])
+        assert bool(result.get('rails_restored'))==(variant in ('normal','decoder-failure','decoder-invalid','decoder-bytes','restore-clock'))
+        assert owner.rail_phases==(['rails','restore-rails'] if variant in ('normal','decoder-failure','decoder-invalid','decoder-bytes','restore-failure','restore-clock') else ['rails'])
+        # Clocks off the boot words are recorded; the rail helper guards its own writes (tools/board.py restore-state).
+        assert (result.get('clocks_off_boot')==['CPU-L']) if variant=='restore-clock' else not result.get('clocks_off_boot'),(variant,result)
         if variant=='decoder-bytes':
             # result.json was saved (lifecycle reads it back) with the error in place of the answer, and the run does not pass.
             saved=json.loads(Path(result['result_path']).read_text())
@@ -2489,6 +2491,14 @@ def report_cases(out,hello):
     # The records went over USB0 only: no FEL request names them.
     assert not any(hex(at) in command for command in model.calls for at in (address,PUBLISHED_AT)),model.calls
     passed('bench-result-halt-usb0-read-then-reboot-usb-to-fel')
+    # A result that fits the fixed record (an application with no ss_result_bytes, such as hello-compute) is in the
+    # fixed record itself: status FINISHED there, and no second read.
+    fixed=struct.pack('<7Q',0x31544c5553455241,1,104,1,0,1,8)+b'complete'+bytes(40)
+    result,model,calls=bench('bench-result-inline','result')
+    assert result['outcome']=='returned' and board.result_passed(result),result
+    assert calls==['open','result','close','halt','open','halted',('read',address,len(fixed)),'close','reboot usb'],calls
+    assert (root/'bench-result-inline/run/output.bin').read_bytes()==b'complete'
+    passed('bench-result-in-the-fixed-record-is-decoded')
     # No result by the runner's limit: the runner stops the serving OS with `reboot usb`; the board came back as asked
     # (an expected reset), but the run did not pass.
     result,model,calls=bench('bench-late','late')
@@ -2805,7 +2815,8 @@ def decode(payload):
                               [p.read_text() for p in queue.glob('entries/*/runner.log')]))
     def revision():
         return json.loads(record.read_text())['started_revision'] if record.is_file() else None
-    common = [image, '--kind','probe', '--port','3-1', '--verify','readback', '--decoder',worker/decoder]
+    # --run-seconds passes through both CLIs and the exec into the daemon's runner, and is frozen with the submission.
+    common = [image, '--kind','probe', '--port','3-1', '--verify','readback', '--decoder',worker/decoder, '--run-seconds','120']
     submit = ['submit', *common, '--no-wait', '--worker','fixture', '--hypothesis','Decode the four captured words.',
               '--reference','docs/board-runner.md#submit-a-frozen-image-and-hypothesis']
     try:
@@ -2821,6 +2832,7 @@ def decode(payload):
         second = Path(cli(worker, *submit).stdout.splitlines()[-1])
         entry = json.loads((second.parent.parent/'entry.json').read_text())
         assert entry['state'] == 'queued' and entry['session_revision'] == submitted
+        assert entry['options']['run_seconds'] == 120, entry['options']
         assert not second.exists() and revision() == started
 
         policy = 'tools/cpu-reviewed-points.json'
@@ -2852,6 +2864,7 @@ def decode(payload):
             assert result['decoded'] == {'stage':10,'failed':20,'no_device':30,'done':40}, result
             assert result['host_tree_git_revision'] == submitted and result['daemon_git_revision'] == started
         passed('submitted-ABI-admitted-and-decoded-after-the-worker-branch-advances')
+        passed('check-and-submit-take-run-seconds-through-the-daemon-runner')
         passed('policy-path-named-by-check-and-submit')
         passed('approved-policy-content-admitted-and-later-edit-refused')
         passed('daemon-exec-follows-main-after-running-and-queued-children-finish')

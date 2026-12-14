@@ -847,12 +847,13 @@ def capture(owner, plan, args):
             copied[name] = owner.read(address, size, out/(name + '.bin'))
         except (ValueError, struct.error) as error:
             thermal_rows_error = str(error)
-    # The published result record is in ledger DRAM that the OS took at admission; the fixed record names it.
+    # A published result record is in ledger DRAM that the OS took at start, and the fixed record names it; a result
+    # that fits the fixed record is in the fixed record itself (apps/os/host.py published_location).
     published_error = None
     try:
         location = records.host.published_location(copied['output-record'], plan['epoch'])
-        if location is not None:
-            copied['result-record'] = owner.read(location[0], location[1], out/'result-record.bin')
+        copied['result-record'] = (copied['output-record'] if location is None else
+                                   owner.read(location[0], location[1], out/'result-record.bin'))
     except (ValueError, struct.error) as error:
         published_error = str(error)
     decoded = records.mandatory_return(copied, geo, plan['epoch'], plan['generation'])

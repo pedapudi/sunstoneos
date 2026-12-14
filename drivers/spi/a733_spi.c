@@ -1,3 +1,4 @@
+#include "sunstone_stack_callbacks.h"
 #include "a733_spi.h"
 #include "a733_range.h"
 
@@ -56,17 +57,17 @@ static int fault(struct a733_spi *s) { s->state=A733_SPI_FAULT;return 0; }
 static int timely(struct a733_spi *s)
 {
     uint64_t t;
-    if (s->ops.now_us(s->context,&t)!=1 || !a733_deadline_admit(t,&s->last_now,s->deadline)) return fault(s);
+    if (SS_STACK_CALL(a733_spi_ops.now_us,s->ops.now_us)(s->context,&t)!=1 || !a733_deadline_admit(t,&s->last_now,s->deadline)) return fault(s);
     return 1;
 }
 static int rd(struct a733_spi *s,unsigned o,uint32_t *v)
 {
-    if (!timely(s) || s->ops.read32(s->context,s->plan.base+o,v)!=1) return fault(s);
+    if (!timely(s) || SS_STACK_CALL(a733_spi_ops.read32,s->ops.read32)(s->context,s->plan.base+o,v)!=1) return fault(s);
     return timely(s);
 }
 static int wr(struct a733_spi *s,unsigned o,uint32_t v)
 {
-    if (!timely(s) || s->ops.write32(s->context,s->plan.base+o,v)!=1) return fault(s);
+    if (!timely(s) || SS_STACK_CALL(a733_spi_ops.write32,s->ops.write32)(s->context,s->plan.base+o,v)!=1) return fault(s);
     return timely(s);
 }
 static int idle(struct a733_spi *s)
@@ -169,14 +170,14 @@ static int move(struct a733_spi *s,unsigned budget)
     unsigned count=rx<budget?rx:budget;
     for(unsigned i=0;i<count;i++) {
         uint8_t byte;
-        if (s->ops.read8(s->context,s->plan.base+RXD,&byte)!=1) return fault(s);
+        if (SS_STACK_CALL(a733_spi_ops.read8,s->ops.read8)(s->context,s->plan.base+RXD,&byte)!=1) return fault(s);
         s->transfer.rx[s->received++]=byte;
     }
     if (count&&!timely(s)) return 0;
     count=64u-tx;if(count>budget)count=budget;
     if(count>s->transfer.tx_bytes-s->sent)count=s->transfer.tx_bytes-s->sent;
     for(unsigned i=0;i<count;i++) {
-        if (s->ops.write8(s->context,s->plan.base+TXD,s->transfer.tx[s->sent])!=1) return fault(s);
+        if (SS_STACK_CALL(a733_spi_ops.write8,s->ops.write8)(s->context,s->plan.base+TXD,s->transfer.tx[s->sent])!=1) return fault(s);
         s->sent++;
     }
     return !count||timely(s);

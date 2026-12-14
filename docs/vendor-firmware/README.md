@@ -455,7 +455,7 @@ loader uses none of them.
 | `fixs-brom-hex` | `sources/brom/fixs-brom-blob.hex` | [sources.md](../../docs/sources.md) |
 | `fixs-brom` | `sources/brom/fixs-brom.bin` | [watchdog.md](../../docs/watchdog.md) |
 | `ns-brom-hex` | `sources/brom/ns-brom-blob.hex` | [video-platform.md](../../docs/video-platform.md) |
-| `ns-brom` | `sources/brom/ns-brom.bin` | [usb-platform.md](../../docs/usb-platform.md), [usb-session-takeover.md](../../docs/designs/usb-session-takeover.md) |
+| `ns-brom` | `sources/brom/ns-brom.bin` | [usb-platform.md](../../docs/usb-platform.md), [usb-session-takeover.md](../designs/usb-session-takeover.md) |
 | `board-secure-rom` | `evidence/rom-copy-20261016-084055/physical-rom.bin` | [check-a733-smp.py](../../tools/check-a733-smp.py), [check-fel-input.py](../../tools/check-fel-input.py), [check-watchdog-configuration.py](../../tools/check-watchdog-configuration.py), [check-watchdog-expiry.py](../../tools/check-watchdog-expiry.py), [watchdog.md](../../docs/watchdog.md), [usb-platform.md](../../docs/usb-platform.md), [video-platform.md](../../docs/video-platform.md), [README.md](../history/usb-returning-20261213.md) |
 | `boot0-sdcard-orangepizero3w` | `sources/board-boot/boot0_sdcard_orangepizero3w.fex` | [prepare-microsd-boot.py](../../tools/prepare-microsd-boot.py), [prepare-ddr.py](../../tools/prepare-ddr.py), no host check (evidence: cold-entry-cache-wrapper (docs/evidence/cold-entry.jsonl)), [boot.md](../../docs/boot.md), [microsd-boot-package.md](../../docs/microsd-boot-package.md), [cold-entry.md](../../docs/cold-entry.md) |
 | `boot0-sdcard-orangepizero3w-1800m` | `sources/board-boot/boot0_sdcard_orangepizero3w_1800M.fex` | No repository consumer; reference analysis only |

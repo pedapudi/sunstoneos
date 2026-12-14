@@ -97,9 +97,10 @@ static void setup(struct model *m,uint32_t clk,uint32_t bgr,uint32_t mbus)
     *reg(m,CCU+0x1908)=0x0a060a06;*reg(m,CCU+0x1988)=0x0a060000;
     *reg(m,CCU+0xac0)=clk;*reg(m,CCU+0xac4)=bgr;*reg(m,CCU+0x5e4)=mbus;
 }
+static enum a733_ce_profile profile=A733_CE_TRNG_ONLY;
 static int provision(struct model *m,struct a733_ce_clock *clock)
 {
-    struct a733_ce_config c={.owner=5,.profile=A733_CE_TRNG_ONLY,
+    struct a733_ce_config c={.owner=5,.profile=profile,
         .fabric={0x03000001,0x83000000,0x84000000},.fabric_hz={300000000,600000000,400000000}};
     for(unsigned i=0;i<3;++i)*reg(m,CCU+(unsigned[]){0x500,0x580,0x588}[i])=c.fabric[i];
     const struct a733_ce_clock_ops ops={authorize,now,enter,leave,retain,read_reg,write_reg};
@@ -151,6 +152,13 @@ int main(void)
         {0xac0,0x01000000},{0xac4,0x30000},{0xac4,0x30001},{0xac0,0x81000000},{0x5e4,4},{0xac4,0x30003}};
     assert(m.writes==12);
     for(unsigned i=0;i<12;++i)assert(m.log[i][0]==order[i][0]&&m.log[i][1]==order[i][1]);
+    /* The OS owner's profile, the TRNG with the hash and AES units: the same token (with RC16M) and the same sequence.
+     * The hash and AES units alone must not hold RC16M. */
+    profile=A733_CE_TRNG_SHA256_AES128;setup(&m,0x81000000,0x30003,4);
+    assert(provision(&m,&clock)==1&&clock.state==A733_CE_CLOCK_READY&&m.writes==12);
+    profile=A733_CE_SHA256_AES128;setup(&m,0x81000000,0x30003,4);
+    assert(!provision(&m,&clock)&&m.writes==0);
+    profile=A733_CE_TRNG_ONLY;
     /* Neighbors are preserved wherever they stand: the older capture had bits 1, 8 and 18 set as well. */
     setup(&m,0x81000000,0x30003,0x40306);
     assert(provision(&m,&clock)==1&&*reg(&m,CCU+0x5e4)==0x40306&&m.writes==12);
@@ -234,6 +242,8 @@ int main(void)
     setup(&m,0x81000000,0x30003,4);
     peer.m=&m;atomic_store_explicit(&peer.stop,0,memory_order_release);atomic_store_explicit(&peer.ops,0,memory_order_release);
     pthread_t th;assert(pthread_create(&th,NULL,clock_peer,NULL)==0);
+    /* The cycles overlap the peer only once it runs: on a loaded host the 200 cycles can end before it is scheduled. */
+    while(!atomic_load_explicit(&peer.ops,memory_order_acquire))sched_yield();
     for(unsigned i=0;i<200;++i){
         struct a733_ce_config c={.owner=5,.profile=A733_CE_TRNG_ONLY,
             .fabric={0x03000001,0x83000000,0x84000000},.fabric_hz={300000000,600000000,400000000}};

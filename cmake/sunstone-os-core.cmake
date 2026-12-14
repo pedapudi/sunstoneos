@@ -215,6 +215,16 @@ set(os_added apps/os/main.c apps/os/admission.c apps/os/identity.c apps/os/irq.c
 list(APPEND os_added apps/os/sd_owner.c drivers/storage/a733_storage_bounds.c drivers/storage/a733_storage_fence.c drivers/storage/storage_wait.c)
 # The USB host and its class services take their non-cacheable memory from the ledger (apps/os/usb-memory.c).
 list(APPEND os_added apps/os/usb-memory.c)
+# The device services that the standalone images used to drive (docs/os-device-services.md), each an optional service
+# whose owner runs the application's calls (apps/os/device-owner.c).
+list(APPEND os_added apps/os/device-owner.c apps/os/adc.c)
+list(APPEND os_added apps/os/spi.c drivers/spi/a733_spi.c)
+list(APPEND os_added apps/os/camera.c drivers/camera/ov5640.c)
+list(APPEND os_added apps/os/ce-app.c)
+list(APPEND os_added apps/os/deinterlace.c)
+list(APPEND os_added apps/os/de-sys.c)
+list(APPEND os_added apps/os/pcie.c apps/os/nvme.c drivers/pci/a733_pcie_phy_table.c)
+list(APPEND os_added apps/os/display.c apps/os/display-power.c drivers/display/sunstone_edid.c)
 # The OS image's layout: text, read-only data with the boot record, RAM and the application image area.
 apply_build_patch("${os_build}/link-os.ld" "${os_root}/apps/os/link.ld" "${os_root}/apps/os/link.patch")
 list(APPEND os_patches "${os_root}/apps/os/link.patch")

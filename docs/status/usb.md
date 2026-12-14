@@ -14,7 +14,9 @@ physical failure-return qualification remains open.
 **Board-qualified scope:** High-speed inherited-clock USB0 PIO status, echo,
 logging and return pass: native takeover clears SoftConn, completes a 40-byte
 exchange, quiesces USB and returns responsively
-(record `usb-session-takeover-r9-v3`). On port 3-1, with TYPEC24 physically
+(record `usb-session-takeover-r9-v3`); that takeover mode was deleted on
+2026-12-14, and the USB0 start now resets the block from whatever state it
+finds ([USB platform](../usb-platform.md)). On port 3-1, with TYPEC24 physically
 empty, the source-disabled control, a one-second VBUS pulse and a ten-second
 VBUS hold return normally; VBUS rises within 6.8 ms and falls within 2.0 ms
 (records in the table below). Port 3-3 has passing full-speed ESP32-S3
@@ -31,7 +33,7 @@ and MaxPorts because the controller was inactive.
 
 | Capability | Status | Key figure | Evidence or design |
 | --- | --- | --- | --- |
-| USB0 takeover from the ROM device session (port 3-3) | qualified on the board | exchange of 40 bytes sent, 1 packet received | [design](../designs/usb-session-takeover.md), `usb-session-takeover-r9-v3` |
+| USB0 takeover from the ROM device session (port 3-3), deleted 2026-12-14 | qualified on the board before deletion | exchange of 40 bytes sent, 1 packet received | [design](../designs/usb-session-takeover.md), `usb-session-takeover-r9-v3` |
 | Type-C source-disabled control, one-second VBUS pulse, ten-second VBUS hold (port 3-1, TYPEC24 empty) | qualified on the board | VBUS rise at most 6.8 ms, fall at most 2.0 ms | [usb.jsonl](../evidence/usb.jsonl) |
 | Host classes: HID, BOT sector reads, serial bridges, UVC, UAC1 microphone | host-tested | 640 by 480 YUYV at 30 frames/s needs 18.432 MB/s | [design](../designs/usb-host-classes.md) |
 | Full-speed CDC-ACM with attached ESP32-S3 (port 3-3) | qualified on the board for a returning lifetime | 8 SYNC replies before and after peripheral reset | `1796806484924109101-9476a4b9` |
@@ -73,7 +75,7 @@ TYPEC24, the USB-C and DisplayPort connector, requires a USB-C adapter or hub. T
 
 ## Evidence
 
-Designs: [USB0 takeover](../designs/usb-session-takeover.md) (`docs/evidence/usb-session-takeover.jsonl`) and [host classes](../designs/usb-host-classes.md).
+Designs: [USB0 takeover](../designs/usb-session-takeover.md) (deleted mode) (`docs/evidence/usb-session-takeover.jsonl`) and [host classes](../designs/usb-host-classes.md).
 
 Board results are records in `docs/evidence/usb.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-usb-20261101.md).
 

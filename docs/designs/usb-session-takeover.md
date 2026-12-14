@@ -1,6 +1,11 @@
 # USB0 takeover from the boot ROM's device session
 
-Status: implemented; qualified on the board on one board (port 3-3), with
+This is the design of the USB0 ROM device mode (`A733_USB_ROM_DEVICE`) as it stood when the mode was deleted on
+2026-12-14; it stays at this path because evidence records name it. Its last users, the single-core supervised images, went with the board session; the USB0 start now resets
+the block from whatever state it finds ([USB platform](../usb-platform.md)). Paths and identifiers below are in git
+history only.
+
+Status at deletion: implemented; qualified on the board on one board (port 3-3), with
 later changes host-modeled. The admission rule and the takeover sequence run
 in the USB platform provider (`drivers/usb/a733_usb_platform.c`); its one
 native write path for USB0 registers is `a733_usb_platform_native_write`

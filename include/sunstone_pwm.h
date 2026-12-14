@@ -10,6 +10,9 @@
 extern "C" {
 #endif
 
+/* The fan connector's switch (PD5, PWM0 channel 5), which is not on the header; the board's other pins are named by their header
+ * position. The pad drives the switch transistor's gate: active high turns the fan on (docs/pwm.md). */
+#define SS_PWM_FAN 0u
 #define SS_PWM_ACTIVE_HIGH 1u
 #define SS_PWM_CAPTURE 2u      /* also run the channel's capture input on the same pad (the pad's own input path) */
 struct ss_pwm_config {
