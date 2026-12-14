@@ -61,10 +61,10 @@ static uint64_t lease_token(void)
 #define BUSY_US 2000u /* Longest provider BUSY repeated inside one access. */
 enum { P_CAP,P_EXT,P_HALTED,P_RESET,P_RESET_WAIT,P_MEMORY,P_DCBAA,P_COMMAND,
        P_ERST_SIZE,P_ERST_BASE,P_ERDP,P_IMAN,P_CONFIG,P_RUN,P_RUNNING,P_POWER,P_ACTIVE };
-/* Bound on the controller's reset, from the first CNR poll to HCRST and CNR clear. A run that connects passes it at once
- * (not measured more finely); the bound is not a hardware figure. It makes a controller that never leaves reset fail with
- * its phase and registers recorded instead of waiting for the session's end. */
-#define HCRST_US 1000000u
+/* Bound on the controller's reset, from the first CNR poll to HCRST and CNR clear. It is not a hardware figure: its
+ * purpose is a failure with the phase and registers recorded before the session ends, and it is long so that it cannot
+ * cut a slow reset that would complete (how long a good reset takes on this board is not measured). */
+#define HCRST_US 10000000u
 enum { S_NONE,S_DRAIN,S_RESET_WAIT,S_CHECK_HALTED,S_DISABLE_IRQ,S_HALT,S_HALT_WAIT,S_DONE };
 /* 40 us at 250 ns per unit, the Linux xhci-plat interval. */
 #define IMOD_INTERVAL 160u
@@ -1169,8 +1169,11 @@ enum a733_xhci_result a733_xhci_poll(struct a733_xhci *x)
         }
         x->deadline_source=source;
     }
-    if(x->phase>=P_HALTED&&x->phase<=P_RESET_WAIT&&!x->hcrst_deadline)
-        x->hcrst_deadline=x->last_now<UINT64_MAX-HCRST_US?x->last_now+HCRST_US:UINT64_MAX;
+    if(x->phase>=P_HALTED&&x->phase<=P_RESET_WAIT){
+        if(!x->hcrst_deadline)x->hcrst_deadline=x->last_now<UINT64_MAX-HCRST_US?x->last_now+HCRST_US:UINT64_MAX;
+        /* Source 6, the controller's reset: the phase in 7:3, the last USBCMD.HCRST (8), USBSTS.CNR (9) and HCH (10). */
+        x->deadline_source=6u|(x->phase&31u)<<3|((x->last_usbcmd>>1)&1u)<<8|((x->last_usbsts>>11)&1u)<<9|(x->last_usbsts&1u)<<10;
+    }
     int live=guard(x,x->phase>=P_HALTED&&x->phase<=P_RESET_WAIT&&x->hcrst_deadline<x->deadline?x->hcrst_deadline:x->deadline);
     if(!live)return A733_XHCI_BUSY;if(live<0){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
     uint32_t v;

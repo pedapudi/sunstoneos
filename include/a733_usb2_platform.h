@@ -54,10 +54,12 @@ struct a733_usb2_platform {
     unsigned phase,supply_index,held,failed,clock_retained,rail_retained;
     unsigned serdes_step; /* The SERDES phase's step; see serdes() in a733_usb2_platform.c. */
     unsigned ss_phase,ss_failed;uint64_t ss_wait;
-    unsigned core_step;uint64_t core_wait; /* The GLOBAL phase's DWC3 soft reset; see soft_reset() in a733_usb2_platform.c. */
     unsigned stop_phase,ss_stop_phase,ss_published;
     uint32_t ss_rtc_before,ss_dwc_before;
     uint32_t revision; /* The DWC_usb31 VER_NUMBER as read in the GLOBAL phase; 0 before. */
+    /* For the host's failure report: PHY_CTRL (PHY+0x10) and RST_CTRL (PHY+0x28) as found and after PHY_SETUP, and GCTL
+     * and GUSB2PHYCFG after GLOBAL. */
+    uint32_t phy_ctl_found,phy_rst_found,phy_ctl_after,phy_rst_after,gctl_after,gusb2phycfg_after;
     /* The first fault: its source line in a733_usb2_platform.c, and whether the Type-C provider was already revoked. */
     unsigned fault_line,fault_revoked;
     uint32_t check_address,check_value; /* The first register check that read a value outside its mask: a diagnostic. */

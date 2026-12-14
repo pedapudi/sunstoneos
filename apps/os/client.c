@@ -614,11 +614,19 @@ stopped:
     /* A refused endpoint-0 completion is reported as itself (a733_usb2_native control_refused), the loss line in aux. */
     if(board.host.platform.fault_revoked&&!board.host.control_refused)host_failure_report(stop_value);
     /* A guard that refused is reported as the deadline's source (a733_xhci deadline_source) with the refusal in bits
-     * 30:28; aux is the root port's last PORTSC bits 13:0 with PRC (bit 21) in bit 14. */
-    else if(board.host.core.guard_fault)
-        usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|((board.host.core.last_portsc&0x3fffu)|
-            ((board.host.core.last_portsc>>21)&1u)<<14)<<16,
-            board.host.core.deadline_source|(uint32_t)(board.host.core.guard_fault&7u)<<28,SUNSTONE_CRUMB_HERE());
+     * 30:28; aux is the root port's last PORTSC bits 13:0 with PRC (bit 21) in bit 14. For the controller's reset (source
+     * 6) the value adds the PHY and core setup in bits 27:11: RST_CTRL.PHY_RST found (11) and after (12), PHY_CTRL.SIDDQ
+     * found (13) and after (14), GUSB2PHYCFG.SUSPHY (15) and PHYSOFTRST (16), GCTL.CORESOFTRESET (17) and PRTCAPDIR
+     * (19:18); aux is PHY_CTRL as found, bits 14:0. */
+    else if(board.host.core.guard_fault){
+        const struct a733_usb2_platform *pp=&board.host.platform;const uint32_t source=board.host.core.deadline_source;
+        const int reset=(source&7u)==6u;
+        const uint32_t setup=reset?(pp->phy_rst_found&1u)<<11|(pp->phy_rst_after&1u)<<12|((pp->phy_ctl_found>>3)&1u)<<13|
+            ((pp->phy_ctl_after>>3)&1u)<<14|((pp->gusb2phycfg_after>>6)&1u)<<15|((pp->gusb2phycfg_after>>31)&1u)<<16|
+            ((pp->gctl_after>>11)&1u)<<17|((pp->gctl_after>>12)&3u)<<18:0;
+        usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|(reset?pp->phy_ctl_found&0x7fffu:((board.host.core.last_portsc&0x3fffu)|
+            ((board.host.core.last_portsc>>21)&1u)<<14))<<16,
+            (source&0x7ffu)|setup|(uint32_t)(board.host.core.guard_fault&7u)<<28,SUNSTONE_CRUMB_HERE());}
     else if(board.host.control_refused)
         usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|(board.host.lost_line&0x7fffu)<<16,board.host.control_refused,SUNSTONE_CRUMB_HERE());
     /* aux: the xHCI guard's first refusal (a733_xhci guard_fault) in bits 2:0, then the state word's bits 11:0. */
@@ -638,14 +646,14 @@ uint32_t os_usb_host_snapshot(void);
  * P_CAP to P_ACTIVE = 16), the root port announced (12), connected (13) and the host mounted (14). Bits 11:5 depend on the
  * phase. From P_ACTIVE on, PORTSC is read on every poll: its CCS (5), PED (6), link state PLS (10:7) and port power PP
  * (11). Before it, the last reset-phase reads: USBCMD RS (5) and HCRST (6), USBSTS HCH (7), HSE (8), CNR (9) and HCE (10),
- * and whether the platform's DWC3 soft reset finished (11). */
+ * and the PHY's RST_CTRL.PHY_RST after PHY_SETUP (11). */
 uint32_t os_usb_host_attach(void)
 {
     const struct a733_xhci *x=&board.host.core;
     uint32_t mid;
     if(x->phase>=16){const uint32_t v=x->last_portsc;mid=(v&3u)|((v>>5)&15u)<<2|((v>>9)&1u)<<6;}
     else{const uint32_t c=x->last_usbcmd,s=x->last_usbsts;
-        mid=(c&3u)|(s&1u)<<2|((s>>2)&1u)<<3|((s>>11)&1u)<<4|((s>>12)&1u)<<5|(board.host.platform.core_step>=2?1u:0u)<<6;}
+        mid=(c&3u)|(s&1u)<<2|((s>>2)&1u)<<3|((s>>11)&1u)<<4|((s>>12)&1u)<<5|(board.host.platform.phy_rst_after&1u)<<6;}
     return (x->phase<31?x->phase:31u)|mid<<5|(x->announced?1u:0u)<<12|(x->connected?1u:0u)<<13|(board.host.mounted?1u:0u)<<14;
 }
 uint32_t os_usb_host_snapshot(void)

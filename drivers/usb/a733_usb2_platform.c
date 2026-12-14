@@ -14,10 +14,6 @@
 #define DWC UINT32_C(0x06a00000)
 #define PHY UINT32_C(0x06b00000)
 #define BUSY_US 2000u /* Longest provider BUSY repeated inside one access. */
-/* Each hold of the DWC3 core and USB2 PHY soft reset in soft_reset(). The vendor host driver (xhci_sunxi.c
- * sunxi_core_soft_reset) and U-Boot (xhci-dwc3.c) both hold 100 ms per step. This is their value, not a measured need: the
- * A733 gives no PHY ready indication (the vendor PHY code reads PHY_STATUS only for its view-control data). */
-#define SOFT_RESET_US 100000u
 enum { CLOCK,RAIL,RAIL_WAIT,ADMIT,PCK,SUPPLY,ATTACH,SERDES,BASELINE,CLOCKS,PHY_SETUP,SS_SETUP,GLOBAL,READY };
 /* The common SERDES clock, serdes-phy-cfg at CCU+0x13c0, as the vendor combo PHY sets it for USB: 100 MHz
  * (sunxi-cadence-combophy.c combo0_usb_phy_init, clk_set_rate 100000000), from pll-peri0-600m (mux 1 of
@@ -239,23 +235,6 @@ static int parents(struct a733_usb2_platform *p)
 }
 static int masked(struct a733_usb2_platform *p)
 {return ck(p,0x03400000,B(31),0)&&ck(p,0x03400114,B(27),0)&&ck(p,0x03400214,B(27),0)&&ck(p,0x03400314,B(27),0);}
-/* The DWC3 core and USB2 PHY soft reset that precedes the core's configuration, in the references' order: core into reset,
- * PHY reset asserted; PHY released; core released once the PHY is stable. Without it the xHCI reset never completed in
- * some runs (entry 1797232170154560786-8f299a5a stayed in P_RESET_WAIT for the whole session). 1 done, 0 pending, -1 failed. */
-static int soft_reset(struct a733_usb2_platform *p)
-{
-    uint64_t now;
-    if(SS_STACK_CALL(a733_usb2_platform.now, p->ops.now)(p->cookie,&now)!=1||!a733_monotonic_advance(now,&p->last_now))return -1;
-    if(now<p->core_wait)return 0;
-    switch(p->core_step){
-    case 0:if(!update(p,DWC+0xc110,B(11),B(11))||!update(p,DWC+0xc200,B(31),B(31)))return -1;break; /* CORESOFTRESET, PHYSOFTRST */
-    case 1:if(!update(p,DWC+0xc200,B(31),0))return -1;break;
-    case 2:return update(p,DWC+0xc110,B(11),0)?1:-1;
-    default:return -1;
-    }
-    if(now>=p->config.deadline||SOFT_RESET_US>=p->config.deadline-now)return -1;
-    p->core_wait=now+SOFT_RESET_US;++p->core_step;return 0;
-}
 static int globals(struct a733_usb2_platform *p)
 {
     uint32_t id,revision,mode,power,phy;
@@ -326,13 +305,18 @@ enum a733_usb2_result a733_usb2_platform_poll(struct a733_usb2_platform *p)
             update(p,CCU+0x1350,0x8100001f,0x81000000)&&update(p,CCU+0x1354,0x8700001f,0x80000000)&&
             update(p,CCU+0x1364,0x8700001f,p->config.superspeed?0:0x81000003)&&update(p,0x06c00008,0x330010,p->config.superspeed?0x30010:0x130010)&&
             update(p,CCU+0x135c,B(16),B(16));break;
-        case PHY_SETUP:ok=ck(p,PHY+0x10,0x107183,0x2000)&&
-            update(p,PHY+0x18,UINT32_MAX,0x143338d6)&&update(p,PHY+0x10,0x428,0x420);break;
+        /* Power the PHY, then take it out of its own reset: SIDDQ (PHY_CTRL bit 3) cleared, then PHY_RST (RST_CTRL,
+         * PHY+0x28 bit 0) set, the vendor PHY driver's order (sunxi-awphy-plat.c sunxi_phy_set). Without PHY_RST the
+         * PHY's clock to the core need not run, and the xHCI reset never completed (entries 1797232170154560786-8f299a5a
+         * and 1797232903259859083-aec1e004). The found and resulting words are kept for the host's failure report. */
+        case PHY_SETUP:ok=ck(p,PHY+0x10,0x107183,0x2000)&&rd(p,PHY+0x10,&p->phy_ctl_found)&&rd(p,PHY+0x28,&p->phy_rst_found)&&
+            update(p,PHY+0x18,UINT32_MAX,0x143338d6)&&update(p,PHY+0x10,0x428,0x420)&&update(p,PHY+0x28,B(0),B(0))&&
+            rd(p,PHY+0x10,&p->phy_ctl_after)&&rd(p,PHY+0x28,&p->phy_rst_after);break;
         case SS_SETUP:
             if(p->config.superspeed){int r=a733_usb3_phy_poll(p);if(r<0)ok=0;else if(!r)return finish(p,A733_USB2_PENDING);}
             break;
-        case GLOBAL:{int r=soft_reset(p);if(r<0)ok=0;else if(!r)return finish(p,A733_USB2_PENDING);}
-            ok=ok&&globals(p);if(ok&&p->config.superspeed){
+        case GLOBAL:ok=globals(p)&&rd(p,DWC+0xc110,&p->gctl_after)&&rd(p,DWC+0xc200,&p->gusb2phycfg_after);
+            if(ok&&p->config.superspeed){
             ok=rd(p,DWC+0xd024,&p->ss_dwc_before);
             if(ok){p->ss_published|=2;ok=update(p,DWC+0xd024,B(30),B(30));}}break;
         default:ok=0;break;}
@@ -386,7 +370,7 @@ int a733_usb2_platform_stop(struct a733_usb2_platform *p,uint64_t deadline)
         if(p->ss_published&2)ok=update(p,DWC+0xd024,B(30),p->ss_dwc_before&B(30));
         break;
     case PHY2:
-        if(p->phase>PHY_SETUP)ok=update(p,PHY+0x10,0x428,8);
+        if(p->phase>PHY_SETUP)ok=update(p,PHY+0x28,B(0),0)&&update(p,PHY+0x10,0x428,8);
         break;
     case ROUTE:ok=update(p,0x06c00008,0x330010,0);break;
     case CLOCK_OFF:
@@ -412,7 +396,7 @@ uint32_t a733_usb2_platform_mask(uintptr_t a)
     switch(a){case CCU+0x13c0:return SERDES_CFG_MASK;case CCU+0x13c4:return SERDES_RESET;
     case CCU+0x1348:return 0x87000000;case CCU+0x1350:return 0x8100001f;
     case CCU+0x1354:case CCU+0x1364:return 0x8700001f;case CCU+0x135c:return B(16);
-    case 0x06c00008:return 0x330010;case PHY+0x10:return 0x428;case PHY+0x18:return UINT32_MAX;
+    case 0x06c00008:return 0x330010;case PHY+0x10:return 0x428;case PHY+0x18:return UINT32_MAX;case PHY+0x28:return B(0);
     case DWC+0xc200:return 0x80003d58;case DWC+0xc2c0:return B(31)|B(17);
     case DWC+0xc110:return 0xfff8383b;case DWC+0xc12c:return 0xffc00000;case DWC+0xc630:return 0xff3fff00;
     default:return 0;}

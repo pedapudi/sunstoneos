@@ -77,8 +77,7 @@ static void setup(void)
     const struct a733_usb2_platform_ops o={pmic_model_now,current,admit,lock,unlock,retain,read_reg,write_reg,pmic_model_outside,unused_half,unused_half_write};
     n.self=&n;n.initialized=1;
     assert(a733_usb2_platform_init(&n.platform,&c,&o,&m,&m.clocks,&m.rails,&m.provider,&m.gpu,&role));
-    /* 20 us polls: the platform's two 100 ms DWC3 soft-reset holds (a733_usb2_platform.c SOFT_RESET_US) and the rest. */
-    for(unsigned i=0;i<20000;++i){
+    for(unsigned i=0;i<10000;++i){
         observe_role();enum a733_usb2_result r=a733_usb2_platform_poll(&n.platform);
         if(r==A733_USB2_READY)return;
         assert(r!=A733_USB2_RETAINED);assert(pmic_model_step(&m)!=A733_PMIC_RETAINED);m.now+=20;
