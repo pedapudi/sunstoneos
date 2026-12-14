@@ -212,7 +212,7 @@ def config(args):
     for name in filter(None, args.inputs.split(',')):
         inputs |= INPUTS[name]
     return CONFIG.pack(CONFIG_MAGIC, inputs, args.seconds, args.segment_ms, args.capture_hz, args.wifi_period_us,
-                       FLAG_READ_BACK if args.read_back else 0, 0)
+                       FLAG_READ_BACK if args.read_back else 0, getattr(args, 'capture_frames', 0))
 
 
 def serve(sock, token, seconds, record):
@@ -251,6 +251,7 @@ def main():
     c.add_argument('--seconds', type=int, default=0, help='the window; 0 runs until the OS stops the application')
     c.add_argument('--segment-ms', type=int, default=6000)
     c.add_argument('--capture-hz', type=int, default=16000)
+    c.add_argument('--capture-frames', type=int, default=0, help='frames of each I2S capture; 0 runs no capture')
     c.add_argument('--wifi-period-us', type=int, default=10000)
     c.add_argument('--read-back', action='store_true')
     p = actions.add_parser('prepare-peer')

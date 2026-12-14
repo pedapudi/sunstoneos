@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* all-services: every service of the OS image at once, in one session, for as long as the session runs
+/* all-services: every service of the OS image at once, in one run, for as long as the configuration says
  * (README.md; docs/designs/one-os-image.md). It extends apps/compose-measure, whose NPU and HFP parts it copies, with
  * one worker for each further service, and records what each did in the same 10 s rows:
  *
@@ -7,23 +7,26 @@
  *   HFP       the Bluetooth hands-free gateway serving a host peer's repeated voice activations (compose-measure);
  *   GPU       vector-add jobs through the GPU queue one after another, each output checked (apps/queue-add's program);
  *   DMA       4 KiB RAM copies through the DMA0 copy service one after another, each verified (apps/latency/native.c);
- *   capture   I2S capture of the session's frame count, one sequence after another (apps/audio-returning);
+ *   capture   I2S capture of the configured frame count, one sequence after another;
  *   storage   a rolling file written, read back and compared every row, and the result file (a card build);
  *   Wi-Fi     a steady UDP echo exchange with a LAN peer (station.c, on the radio's client task);
- *   USB host  each granted class used through its own call: storage sectors read and read again, input events, the
+ *   USB host  each class used through its own call: storage sectors read and read again, input events, the
  *             serial device's identity, camera frames (usb_poll);
- * with the CPU clocks of the session's grant (ss_clock_ready) and the thermal policy sampled every second. The USB0
- * host channel needs nothing from the application; the result records the session's device word, which names it.
+ * with the CPU clocks raised (ss_clock_ready) and the thermal policy sampled every second. The USB0 host channel needs
+ * nothing from the application.
  *
- * A worker whose service the session does not grant is skipped and recorded as such, so one image runs with any subset;
- * a worker that fails stops alone and the others go on. The NPU, HFP, GPU, DMA and capture workers are state machines of
- * the main task, polled between its waits, and so is the USB host worker: the GPU queue binds its context to the main task, the DMA copy service binds
- * its client to the main task, and the NPU, HFP and capture calls return at once. The storage worker is a task of its
- * own, because each file call waits for the card. The Wi-Fi worker runs on the radio's client task (station.c).
+ * An application uses a service by calling it, so every worker runs that has what it needs: the NPU its graph pack, HFP
+ * and Wi-Fi their peer records, capture a frame count in the configuration, storage a writable volume. A worker whose
+ * service does not open (no such hardware on this board, or its bring-up failed) is recorded as not available, and one
+ * that lacks its input as such, so one image runs on any board; a worker that fails stops alone and the others go on.
+ * The NPU, HFP, GPU, DMA and capture workers are state machines of the main task, polled between its waits, and so is
+ * the USB host worker: the GPU queue binds its context to the main task, the DMA copy service binds its client to the
+ * main task, and the NPU, HFP and capture calls return at once. The storage worker is a task of its own, because each
+ * file call waits for the card. The Wi-Fi worker runs on the radio's client task (station.c).
  *
- * Inputs, in order: in a session that grants card writes (SS_DEVICE_CARD_WRITE) the card's write bounds first (the
- * storage service's); the 32-byte configuration; then those its inputs field names: the graph pack and its input vectors (INPUT_NPU), the HFP
- * peer's 20-byte record (INPUT_HFP), the LAN peer's 16-byte record (INPUT_LAN). */
+ * Inputs, files under /input/ on the volume: config, the 32-byte configuration; and those its inputs field names:
+ * models and vectors, the graph pack and its input vectors (INPUT_NPU); hfp-peer, the HFP peer's 20-byte record
+ * (INPUT_HFP); lan-peer, the LAN peer's 16-byte record (INPUT_LAN). */
 #include "sunstone_app.h"
 #include "sunstone_classic.h"
 #include "sunstone_dma.h"
@@ -36,7 +39,7 @@
 #include <string.h>
 
 void all_services_init(void);
-void all_services_main(const struct ss_grant *grant);
+void all_services_main(void);
 
 /* compose-measure's declaration, as mimus's: 64 events of 255 bytes, 480 ms of wideband audio between the task's polls;
  * the gateway's SDP server and its RFCOMM listener for the peer's own connection. */
@@ -50,7 +53,7 @@ SS_BLUETOOTH_CLASSIC_SYNC_PROFILES_TX(1, 2, 1, 1, SS_CLASSIC_HFP_AG, 64, 6, UINT
  * SETUP_US: the HFP connection's inquiry and page (ss_classic_connect_discovered's 60 s bound) and the peer's first
  * activation, compose-measure's setup bound.
  * END_US: what the end needs after the last job: the HFP close, then the final result write; the progress window
- * declares it, so the OS's stop of a bounded session comes that long before its finish.
+ * declares it, so a stop of the OS gives the application that long to finish.
  * GPU_WAIT_TICKS and GPU_JOB_US: apps/queue-add's waits and job bound for the same program.
  * WIFI_CLOSE_US: the socket close, apps/wifi-udp-check's bound. */
 #define POLL_US 250u
@@ -68,6 +71,8 @@ SS_BLUETOOTH_CLASSIC_SYNC_PROFILES_TX(1, 2, 1, 1, SS_CLASSIC_HFP_AG, 64, 6, UINT
 #define ROW_US ((uint64_t)ROW_SECONDS * 1000000u)
 
 static struct result out;
+/* The whole result is published: more than the fixed record holds, so the application declares it. */
+const uint32_t ss_result_bytes = sizeof(struct result);
 static uint8_t npu_output[64];
 struct station station;
 
@@ -147,14 +152,21 @@ static void sample_thermal(uint64_t at)
 
 /* --- NPU: one synchronous job after another (compose-measure) -------------------------------------------------- */
 struct npu { int running; unsigned model; const uint8_t *input; size_t input_bytes; uint64_t started; };
-/* The NPU from the graph pack and its vectors; a refused registration means the session grants no NPU. */
+/* The NPU from the graph pack and its vectors: one slot, one job in flight, one graph of the pack's length, and tensors
+ * no larger than the vectors file or the output buffer. An open that fails means this board has no NPU to use. */
 static void npu_open(struct npu *n, const struct ss_span *models, const struct ss_span *vectors)
 {
     const uint8_t *const pack = models->base;
     const uint64_t bytes = models->bytes;
     if (bytes < 32 || word(pack, 4) != 0x4c444d4eu || word(pack + 4, 4) != 1 || word(pack + 8, 8) != 1) { fail(W_NPU, 2); return; }
     const uint64_t offset = word(pack + 16, 8), graph_bytes = word(pack + 24, 8);
-    if (!graph_bytes || offset < 32 || offset > bytes || graph_bytes > bytes - offset) { fail(W_NPU, 3); return; }
+    if (!graph_bytes || offset < 32 || offset > bytes || graph_bytes > bytes - offset || graph_bytes > UINT32_MAX ||
+        vectors->bytes > UINT32_MAX) { fail(W_NPU, 3); return; }
+    const struct ss_npu_config declaration = {.slots = 1, .in_flight = 1, .graphs = 1, .graph_bytes = (uint32_t)graph_bytes,
+        .tensor_bytes = vectors->bytes > sizeof npu_output ? (uint32_t)vectors->bytes : (uint32_t)sizeof npu_output};
+    int opened;
+    while ((opened = ss_npu_open(&declaration)) == 0) { ss_progress(); vTaskDelay(1); }
+    if (opened != 1) { out.worker[W_NPU].state = W_NOT_GRANTED; return; }
     const uint64_t begin = now();
     int registered;
     while ((registered = ss_npu_register_graph(pack + offset, (size_t)graph_bytes, &n->model)) == 0) {
@@ -212,8 +224,8 @@ static void npu_poll(struct npu *n, int start)
         if (memcmp(npu_output, cpu_npu_reference, out.npu.output_bytes)) ++out.npu.mismatches;
     }
 }
-/* 1 closed, -1 when the session grants no NPU. A granted NPU that ran nothing is closed too: the OS retires only a
- * closed mailbox at ss_finish, and a returning session waits for that retirement. */
+/* 1 closed, -1 when the NPU was never opened. An NPU that ran nothing is closed too: the OS retires only a closed
+ * mailbox at ss_finish. */
 static int npu_close(void)
 {
     int closed;
@@ -551,21 +563,21 @@ static int dma_poll(struct dma *d, int start)
     return d->stage != DMA_DONE && d->stage != DMA_FILL;
 }
 
-/* --- I2S capture: the session's frame count, one sequence after another ---------------------------------------- */
-/* Each sequence starts the stream, takes grant->capture_frames frames into the capture buffer and stops it
+/* --- I2S capture: the configured frame count, one sequence after another --------------------------------------- */
+/* Each sequence starts the stream, takes the open's frame count into the capture buffer and stops it
  * (apps/os/audio.c capture_step), so the buffer cannot overrun; what is measured is each capture's time against its
  * frames' duration (expected_us) and its samples. */
 struct capture { int running; uint32_t sequence; uint64_t started; };
-static void capture_open(const struct ss_grant *grant, uint32_t rate)
+static void capture_open(uint32_t frames, uint32_t rate)
 {
     struct capture_totals *t = &out.capture;
     t->rate_hz = rate;
-    t->frames_each = grant->capture_frames;
-    t->expected_us = rate ? (uint32_t)((uint64_t)grant->capture_frames * 1000000u / rate) : 0;
+    t->frames_each = frames;
+    t->expected_us = rate ? (uint32_t)((uint64_t)frames * 1000000u / rate) : 0;
     if (!rate) { fail(W_CAPTURE, 4); return; }  /* the configuration names no capture rate */
-    const struct ss_audio_format format = {rate, 1, 16, grant->capture_frames, grant->capture_frames};
-    const int opened = ss_capture_open(&format);
-    if (opened != 1) fail(W_CAPTURE, 1);
+    const struct ss_audio_format format = {rate, 1, 16, frames, frames};
+    /* The open allocates the buffer and starts the I2S service; a board without the microphone path fails it. */
+    if (ss_capture_open(&format) != 1) out.worker[W_CAPTURE].state = W_NOT_GRANTED;
 }
 /* 1 while a capture is in flight. */
 static int capture_poll(struct capture *c, int start)
@@ -614,20 +626,18 @@ static int capture_poll(struct capture *c, int start)
     return 1;
 }
 
-/* --- USB host: each granted class through its own call ---------------------------------------------------------- */
+/* --- USB host: each class through its own call ------------------------------------------------------------------ */
 /* Storage reads sectors 0..USB_SECTORS-1 in turn, one at a time. Every mass-storage device has those 32 KiB, and the
  * application never writes the device, so a sector's second and later reads must hash as its first did. The input
  * queue holds USB_EVENTS events: a boot-protocol device reports at most every 1 ms (a 1 ms interrupt interval), and the
  * main task is away at most one 100 ms wait, so 128 cover it with room. The serial identity is read once a second; the
  * camera's frames are released as soon as they are acquired (one published frame, the default the first acquire
- * opens). A class whose device is absent is recorded by its zero counts, not as a failure; storage is the exception,
- * because a session grants it for a stick it was built for. */
+ * opens). A class whose device is absent answers SS_USB_NO_DEVICE and is recorded by its zero counts, not as a
+ * failure: the board runs with whatever is plugged in. */
 #define USB_SECTORS 64u
 #define USB_EVENTS 128u
-#define USB_CLASSES (SS_DEVICE_USB_STORAGE | SS_DEVICE_USB_KEYBOARD | SS_DEVICE_USB_MOUSE | SS_DEVICE_USB_SERIAL | \
-                     SS_DEVICE_USB_CAMERA)
 struct usb {
-    uint32_t classes, sector, failed_row;
+    uint32_t sector, failed_row;
     int reading;
     uint64_t started, next_identity, attachment;
     uint32_t hash[USB_SECTORS];
@@ -640,12 +650,10 @@ static uint32_t fnv(const uint8_t *data, size_t bytes)
     for (size_t i = 0; i < bytes; ++i) h = (h ^ data[i]) * 16777619u;
     return h;
 }
-static void usb_open(struct usb *u, uint32_t classes)
+static void usb_open(struct usb *u)
 {
-    u->classes = classes;
-    out.usb.classes = classes;
     u->failed_row = UINT32_MAX;
-    if ((classes & (SS_DEVICE_USB_KEYBOARD | SS_DEVICE_USB_MOUSE)) && ss_input_open(USB_EVENTS) != 1) fail(W_USB, 1);
+    if (ss_input_open(USB_EVENTS) != 1) fail(W_USB, 1);
 }
 /* 1 while a storage read is in flight. */
 static int usb_poll(struct usb *u, int start, uint64_t at)
@@ -659,8 +667,9 @@ static int usb_poll(struct usb *u, int start, uint64_t at)
             return u->reading;
         }
         u->reading = 0;
-        if (got < 0) {
-            /* Counted, then tried again in the next row: a stick that is not there fails once a row, not every pass. */
+        if (got == SS_USB_NO_DEVICE) u->failed_row = out.rows;  /* no stick: asked again in the next row */
+        else if (got < 0) {
+            /* Counted, then tried again in the next row, not every pass. */
             ++t->storage_failures;
             u->failed_row = out.rows;
         } else {
@@ -676,17 +685,18 @@ static int usb_poll(struct usb *u, int start, uint64_t at)
         }
     }
     if (!active(W_USB)) return 0;
-    if (start && (u->classes & SS_DEVICE_USB_STORAGE) && u->failed_row != out.rows) {
+    if (start && u->failed_row != out.rows) {
         u->started = now();
         const int got = ss_storage_read(u->sector, u->data);
-        if (got < 0) { ++t->storage_failures; u->failed_row = out.rows; }
+        if (got == SS_USB_NO_DEVICE) u->failed_row = out.rows;
+        else if (got < 0) { ++t->storage_failures; u->failed_row = out.rows; }
         else u->reading = 1;  /* a 1 here is collected by the next pass's repeated call */
     }
-    if (u->classes & (SS_DEVICE_USB_KEYBOARD | SS_DEVICE_USB_MOUSE)) {
+    {
         struct ss_input_event event;
         while (ss_input_event(&event) == 1) ++t->input_events;
     }
-    if ((u->classes & SS_DEVICE_USB_SERIAL) && at >= u->next_identity) {
+    if (at >= u->next_identity) {
         u->next_identity = at + 1000000u;
         struct ss_usb_serial_identity identity;
         if (ss_usb_serial_identity(&identity) == 1) {
@@ -694,7 +704,7 @@ static int usb_poll(struct usb *u, int start, uint64_t at)
             t->serial_halts = identity.halts;
         }
     }
-    if (u->classes & SS_DEVICE_USB_CAMERA) {
+    {
         struct ss_usb_camera_frame frame;
         if (ss_usb_camera_acquire(&frame) == 1) {
             ++t->camera_frames;
@@ -705,12 +715,10 @@ static int usb_poll(struct usb *u, int start, uint64_t at)
     }
     return u->reading;
 }
-static void usb_close(const struct usb *u)
+static void usb_close(void)
 {
-    if (u->classes & (SS_DEVICE_USB_KEYBOARD | SS_DEVICE_USB_MOUSE)) {
-        uint64_t dropped = 0;
-        if (ss_input_dropped(&dropped) == 1) out.usb.input_dropped = clip32(dropped);
-    }
+    uint64_t dropped = 0;
+    if (ss_input_dropped(&dropped) == 1) out.usb.input_dropped = clip32(dropped);
 }
 
 /* --- storage: a rolling file and the result file, once a row --------------------------------------------------- */
@@ -792,8 +800,8 @@ static void storage_main(void *unused)
     struct storage_totals *t = &out.storage;
     t->bytes_each = (uint32_t)STORAGE_BYTES;
     t->mounted = ss_storage_mounted();
-    /* 2 writable; 1 read-only: the owner refused the bounds that the session's card-write grant gave. */
-    if (t->mounted != 2) out.worker[W_STORAGE] = (struct worker){W_FAILED, (uint32_t)-t->mounted, now()};
+    /* 2 writable; 1 read-only: the card has no partition the write fence can open (apps/os/sd_owner.c). */
+    if (t->mounted != 2) out.worker[W_STORAGE].state = W_NOT_GRANTED;
     else {
         const int rc = ss_storage_files(1, STORAGE_BYTES);
         if (rc) out.worker[W_STORAGE] = (struct worker){W_FAILED, (uint32_t)-rc, now()};
@@ -820,12 +828,9 @@ static void storage_main(void *unused)
         }
     }
 }
-/* FLAG_READ_BACK: the result an earlier run left on the card, from the mount (read-only without card writes); nothing
- * else runs. A granted NPU is closed, as every run closes it, so that a returning session retires it. */
+/* FLAG_READ_BACK: the result an earlier run left on the volume; nothing else runs. */
 static _Noreturn void read_back(void)
 {
-    const int closed = npu_close();
-    if (closed != 1 && closed != -1) ss_fail_value(0xf32, (uint32_t)closed);
     if (ss_storage_mounted() < 1) ss_fail_value(0xf30, (uint32_t)-ss_storage_mounted());
     const int rc = read_file(RESULT_PATH, &out, sizeof out);
     if (rc) ss_fail_value(0xf31, (uint32_t)-rc);
@@ -871,58 +876,85 @@ void all_services_init(void)
     ss_progress_window(END_US);
 }
 
-void all_services_main(const struct ss_grant *grant)
+/* One input file, whole. Small records go to the caller's buffer; the graph pack and the vectors to memory taken from
+ * the ledger for their length. 0, or the negated errno of the step that failed. */
+static int input_read(const char *path, void *data, size_t bytes)
 {
-    /* The card's write bounds come first in a session that grants card writes. */
-    const unsigned first = grant && (grant->devices & SS_DEVICE_CARD_WRITE) ? 1 : 0;
+    uint64_t size = 0;
+    int directory = 0;
+    const int rc = ss_file_stat(path, &size, &directory);
+    if (rc) return rc;
+    if (directory || size != bytes) return -1;
+    return read_file(path, data, bytes);
+}
+static int input_load(const char *path, struct ss_span *span)
+{
+    uint64_t size = 0;
+    int directory = 0;
+    int rc = ss_file_stat(path, &size, &directory);
+    if (rc) return rc;
+    if (directory || !size) return -1;
+    void *base = NULL;
+    if (ss_memory_acquire(size, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_CPU_ONLY, &base) != SS_MEMORY_OK) return -2;
+    if ((rc = read_file(path, base, (size_t)size)) != 0) return rc;
+    *span = (struct ss_span){base, (size_t)size};
+    return 0;
+}
+
+void all_services_main(void)
+{
     const uint64_t started = now();
-    if (!grant || grant->region_count <= first || grant->regions[first].bytes != sizeof(struct config)) ss_fail_value(0xf01, 0);
-    const struct config *config = grant->regions[first].base;
-    if (config->magic == CONFIG_MAGIC && config->flags == FLAG_READ_BACK && grant->region_count == first + 1) read_back();
+    /* One descriptor at a time, with a flush buffer of the storage worker's file size (its declaration is this one). */
+    int rc = ss_storage_files(1, STORAGE_BYTES);
+    if (rc) ss_fail_value(0xf00, (uint32_t)-rc);
+    static struct config configuration;
+    if ((rc = input_read("/input/config", &configuration, sizeof configuration)) != 0) ss_fail_value(0xf01, (uint32_t)-rc);
+    const struct config *config = &configuration;
+    if (config->magic == CONFIG_MAGIC && config->flags == FLAG_READ_BACK) read_back();
     const unsigned inputs = config->inputs;
-    const unsigned regions = first + 1 + (inputs & INPUT_NPU ? 2u : 0u) + (inputs & INPUT_HFP ? 1u : 0u) +
-                             (inputs & INPUT_LAN ? 1u : 0u);
     if (config->magic != CONFIG_MAGIC || (inputs & ~(unsigned)(INPUT_NPU | INPUT_HFP | INPUT_LAN)) ||
-        grant->region_count != regions || ((inputs & INPUT_HFP) && !config->segment_ms) ||
+        ((inputs & INPUT_HFP) && !config->segment_ms) ||
         ((inputs & INPUT_LAN) && !config->wifi_period_us) || config->flags) ss_fail_value(0xf01, 1);
-    unsigned next = first + 1;
+    static struct ss_span model_span, vector_span;
     const struct ss_span *models = NULL, *vectors = NULL;
-    if (inputs & INPUT_NPU) { models = &grant->regions[next++]; vectors = &grant->regions[next++]; }
+    if (inputs & INPUT_NPU) {
+        if (input_load("/input/models", &model_span) || input_load("/input/vectors", &vector_span)) ss_fail_value(0xf01, 6);
+        models = &model_span; vectors = &vector_span;
+    }
+    static struct fixture_input peer_record;
     const struct fixture_input *peer = NULL;
     if (inputs & INPUT_HFP) {
-        if (grant->regions[next].bytes != sizeof *peer) ss_fail_value(0xf01, 2);
-        peer = grant->regions[next++].base;
+        if (input_read("/input/hfp-peer", &peer_record, sizeof peer_record)) ss_fail_value(0xf01, 2);
+        peer = &peer_record;
         if (!peer->rfcomm_channel || peer->reconnects ||
             peer->features != (SS_CLASSIC_HFP_WIDEBAND | SS_CLASSIC_HFP_VOICE_RECOGNITION)) ss_fail_value(0xf01, 3);
     }
+    static struct lan_peer lan_record;
     const struct lan_peer *lan = NULL;
     if (inputs & INPUT_LAN) {
-        if (grant->regions[next].bytes != sizeof *lan) ss_fail_value(0xf01, 4);
-        lan = grant->regions[next++].base;
+        if (input_read("/input/lan-peer", &lan_record, sizeof lan_record)) ss_fail_value(0xf01, 4);
+        lan = &lan_record;
         if (!lan->port) ss_fail_value(0xf01, 5);
     }
 
     out.tag = RESULT_TAG;
     out.version = 1;
-    out.devices = grant->devices;
-    out.main_core = grant->main_core;
-    out.capture_frames = grant->capture_frames;
-    out.finish_by_us = grant->finish_by_us;
-    /* Which workers the session grants. The NPU has no device bit: its registration answers (npu_open). The DMA copy
-     * service has none either: its open answers (dma_poll). The storage service: its mount (storage_main). */
-    const uint32_t devices = grant->devices;
+    out.main_core = ss_main_core();
+    out.capture_frames = config->capture_frames;
+    /* Every worker with what it needs runs; a service that does not open marks its worker not available at its open
+     * (npu_open, capture_open, dma_poll, storage_main). */
     out.worker[W_NPU].state = models ? W_RUNNING : W_NO_INPUT;
-    out.worker[W_HFP].state = !(devices & SS_DEVICE_BLUETOOTH) ? W_NOT_GRANTED : peer ? W_RUNNING : W_NO_INPUT;
-    out.worker[W_GPU].state = devices & SS_DEVICE_GPU ? W_RUNNING : W_NOT_GRANTED;
+    out.worker[W_HFP].state = peer ? W_RUNNING : W_NO_INPUT;
+    out.worker[W_GPU].state = W_RUNNING;
     out.worker[W_DMA].state = W_RUNNING;
-    out.worker[W_CAPTURE].state = (devices & SS_DEVICE_AUDIO_I2S) && grant->capture_frames ? W_RUNNING : W_NOT_GRANTED;
-    out.worker[W_WIFI].state = !(devices & SS_DEVICE_RADIO) ? W_NOT_GRANTED : lan ? W_RUNNING : W_NO_INPUT;
-    out.worker[W_STORAGE].state = devices & SS_DEVICE_CARD_WRITE ? W_RUNNING : W_NOT_GRANTED;
-    out.worker[W_USB].state = devices & USB_CLASSES ? W_RUNNING : W_NOT_GRANTED;
-    if (active(W_STORAGE)) {
+    out.worker[W_CAPTURE].state = config->capture_frames ? W_RUNNING : W_NO_INPUT;
+    out.worker[W_WIFI].state = lan ? W_RUNNING : W_NO_INPUT;
+    out.worker[W_STORAGE].state = W_RUNNING;
+    out.worker[W_USB].state = W_RUNNING;
+    {
         /* An A55 core other than the service core: the task mostly waits for the card's owner. */
-        const uint32_t cores = grant->worker_cores & SS_CORES_A55 & ~SS_CORE(0);
-        if (!cores) ss_fail_value(0xf02, grant->worker_cores);
+        const uint32_t cores = ss_worker_cores() & SS_CORES_A55 & ~SS_CORE(0);
+        if (!cores) ss_fail_value(0xf02, ss_worker_cores());
         storage_task = ss_task_create_static_affinity_set(storage_main, "all-storage", STORAGE_STACK_WORDS, NULL, 2,
                                                           storage_stack, &storage_tcb, cores & (~cores + 1u));
         if (!storage_task) ss_fail_value(0xf02, 0);
@@ -935,10 +967,10 @@ void all_services_main(const struct ss_grant *grant)
     struct gpu gpu = {0};
     if (active(W_GPU)) gpu_open(&gpu);
     struct capture capture = {0};
-    if (active(W_CAPTURE)) capture_open(grant, config->capture_hz);
+    if (active(W_CAPTURE)) capture_open(config->capture_frames, config->capture_hz);
     struct dma dma = {0};
     static struct usb usb;  /* static: its sector buffer and hashes stay off the main task's stack */
-    if (active(W_USB)) usb_open(&usb, devices & USB_CLASSES);
+    if (active(W_USB)) usb_open(&usb);
     struct wifi_seen wifi_seen = {0};
     if (active(W_WIFI)) {
         station.peer = (uint32_t)lan->address[0] << 24 | (uint32_t)lan->address[1] << 16 |
@@ -978,9 +1010,7 @@ void all_services_main(const struct ss_grant *grant)
         rows_advance(at);
         if (running) {
             if (window && at >= out.begin_us + window) out.end_reason = END_WINDOW;
-            else if (grant->finish_by_us && at + END_US >= grant->finish_by_us) out.end_reason = END_FINISH;
             else if (ss_stop_requested()) out.end_reason = END_STOP;
-            else if (ss_live() < 0) out.end_reason = END_LIVE;
             if (out.end_reason) {
                 running = 0;
                 atomic_store_explicit(&station.stop, 1, memory_order_release);
@@ -1032,7 +1062,7 @@ void all_services_main(const struct ss_grant *grant)
         const int rc = gpu_queue_close(gpu.context, GPU_WAIT_TICKS);
         if (rc != GPU_QUEUE_OK) fail(W_GPU, 7 | (uint32_t)rc << 8);
     }
-    usb_close(&usb);
+    usb_close();
     /* Wi-Fi totals. */
     out.wifi.tx_bytes = atomic_load_explicit(&station.tx_bytes, memory_order_relaxed);
     out.wifi.rx_bytes = atomic_load_explicit(&station.rx_bytes, memory_order_relaxed);
@@ -1054,8 +1084,7 @@ void all_services_main(const struct ss_grant *grant)
     if (active(W_GPU) && (!out.gpu.jobs || out.gpu.failures || out.gpu.mismatches)) fail(W_GPU, 12);
     if (active(W_DMA) && (!out.dma.copies || out.dma.mismatches)) fail(W_DMA, 12);
     if (active(W_CAPTURE) && !out.capture.captures) fail(W_CAPTURE, 12);
-    if (active(W_USB) && (usb.classes & SS_DEVICE_USB_STORAGE) && (!out.usb.storage_reads || out.usb.storage_failures))
-        fail(W_USB, 12);
+    if (active(W_USB) && out.usb.storage_failures) fail(W_USB, 12);
     if (active(W_WIFI) && (!out.wifi.echoed || out.wifi.errors || out.wifi.bad)) fail(W_WIFI, 12);
     for (unsigned w = 0; w < WORKERS; ++w)
         if (w != W_STORAGE && out.worker[w].state == W_RUNNING) out.worker[w].state = W_DONE;
