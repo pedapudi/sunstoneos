@@ -32,11 +32,6 @@ BOUNDED = 0x736      # cpu-return bounded(): its value carries board_live_refusa
 USB0_REASONS = {int(value): name.lower().replace('_', ' ') for name, value in re.findall(
     r'^#define USB0_STOP_(\w+) (\d+)u$',
     (ROOT / 'include/sunstone_usb0_stop.h').read_text(), re.M)}
-# The entry guard's rail refusal (apps/os/cpu-return-entry.c), whose detail is
-# DCDC5 << 10 | DCDC3, each in 10 mV units.
-GUARD_RAIL_LINE = next((i for i, line in enumerate(
-    (Path(__file__).resolve().parents[1] / 'apps/os/cpu-return-entry.c').read_text().splitlines(), 1)
-    if 'return REFUSE((c->rail_uv[0]/' in line), None)
 # board_live_refusal() bits (apps/os/main.c) and bounded()'s margin bit; the OS now sets only bit 28, and bits 29 to 31
 # stay for decoding the records of older images.
 LIVE_REFUSAL = ((28, 'board.fatal already set'), (29, 'service window (live_until) expired'),
@@ -350,13 +345,9 @@ def board_failure(words, defines, elf):
                 'fail_point': points[point] if point < len(points) else point,
                 'rail': ('DCDC5', 'DCDC3', 'DCDC4', 'DCDC2')[value >> 28 & 3], 'cpu_busy': bool(value >> 30 & 1)}
         if site & defines['CPU_GUARD']:
-            # The entry guard's refusal word: detail << 12 | guard line.
+            # An older image's entry-guard refusal word: detail << 12 | line of its guard source, which the tree no
+            # longer has.
             record['guard_line'], record['guard_detail'] = value & 0xfff, hex(value >> 12)
-            if GUARD_RAIL_LINE is not None and record['guard_line'] == GUARD_RAIL_LINE:
-                # Matched against this tree's guard source; an image of
-                # another revision can number its lines differently.
-                record['dcdc5_mv'], record['dcdc3_mv'] = 10 * (value >> 22 & 0x3ff), 10 * (value >> 12 & 0x3ff)
-                record['rail_line_source'] = 'apps/os/cpu-return-entry.c of the decoding tree'
     if record['group'] == 'cpu_pll':
         aux=record['aux']
         record.update(expected_n=aux&255, domain=aux>>8&3, driver_state=aux>>10&15,

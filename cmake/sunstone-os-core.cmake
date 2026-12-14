@@ -560,7 +560,7 @@ list(APPEND os_include_dirs "${os_build}")
 # The video unit core is shared by the decoder and encoder services: its own library, linked once whichever of them an
 # image carries (cmake/sunstone-image.cmake).
 list(APPEND os_added drivers/video/a733_video_unit.c)
-list(APPEND os_added apps/os/quiesce.c apps/os/cpu-return.c apps/os/cpu-return-entry.c)
+list(APPEND os_added apps/os/quiesce.c apps/os/cpu-return.c)
 list(APPEND os_include_dirs "${os_build}")
 # The video decoder service (apps/os/video_decode.c) runs the decoder platform binding. Both are an object library
 # that an image links only when its application declares the video-decode device (cmake/sunstone-image.cmake).

@@ -63,9 +63,6 @@ int model_report(int (*read)(void *,uintptr_t,uint32_t *),void *cookie,struct a7
 /* The readiness publication wakes the application's main task once (apps/os/cpu.c publish_ready). */
 static unsigned ready_wakes;
 void os_application_wake_main(void){++ready_wakes;}
-uint32_t os_cpu_return_entry_refusal;
-int os_cpu_return_entry_guard(const struct a733_cpu_clock *c,const struct a733_thermal_policy *p,uint64_t now,
-    int (*read)(void *,uintptr_t,uint32_t *),void *context){(void)c;(void)p;(void)now;(void)read;(void)context;check(0,91);return -1;}
 int a733_counter_clock_now(void *v,uint64_t *out){(void)v;*out=++time_us;return 1;}
 int model_init(struct a733_cpu_clock *c,const struct a733_cpu_clock_config *config,
     const struct a733_cpu_clock_ops *ops,void *cookie,struct a733_clock_leases *clocks,

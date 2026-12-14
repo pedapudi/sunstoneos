@@ -118,7 +118,6 @@ void board_host_irq_schedule(uint64_t deadline, int ready) { (void)deadline; (vo
 /* The CPU-return units (apps/os/cpu-return*.c) are not linked: no stop command reaches the virtual board, and the paths
  * that would use them test os_stop_requested() before any other entry. */
 #include "../../apps/os/cpu-return.h"
-uint32_t os_cpu_return_entry_refusal;
 int os_stop_requested(void) { return 0; }
 uint64_t os_stop_deadline_us(void) { return 0; }
 int os_cpu_return_pmic_fault(uint32_t site,uint32_t value,const void *caller)
@@ -133,9 +132,6 @@ int os_stop_acceptable(enum os_stop_target t) { (void)t; return 0; }
 int os_stop_request(enum os_stop_target t) { (void)t; return 0; }
 int os_stop_critical(uint32_t site, uint32_t value, const void *caller) { (void)site; (void)value; (void)caller; return 0; }
 int os_cpu_return_devices_ready(void) { ABSENT("cpu return devices"); }
-int os_cpu_return_entry_guard(const struct a733_cpu_clock *c, const struct a733_thermal_policy *p, uint64_t now,
-    int (*read)(void *, uintptr_t, uint32_t *), void *context)
-{ (void)c; (void)p; (void)now; (void)read; (void)context; ABSENT("cpu return entry guard"); }
 
 /* The scan producer (apps/os/radio_scan.c) runs in the radio owner, which finds no radio here. */
 void os_radio_scan_step(struct board_radio *r, int result) { (void)r; (void)result; ABSENT("radio scan"); }

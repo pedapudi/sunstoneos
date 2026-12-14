@@ -14,7 +14,7 @@ progress breadcrumbs out) are the image's own. The cases:
                 transition completion writes its domain's PLL and mux words; CPU-L and the DSU are compared with their
                 boot words after a modeled ROM reset of both, CPU-B with what the close left;
   retained      a retained driver failure in each driver state records its cause once, with the owner's phase.
-The owner calls no initial-state guard (apps/os/cpu-return-entry.c has no caller), so no case runs it.
+The owner calls no initial-state guard, so no case runs one.
 """
 import argparse,importlib.util,struct
 from pathlib import Path
