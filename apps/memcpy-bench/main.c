@@ -1,4 +1,4 @@
-/* memcpy-bench: the speed of the strict and the unaligned memory routines on one Cortex-A55 core at the granted clock.
+/* memcpy-bench: the speed of the strict and the unaligned memory routines on one Cortex-A55 core at the top clock of its speed bin.
  *
  * The application's memcpy and memset calls are renamed to the unaligned routines (include/sunstone_relaxed_memory.h, as for
  * every application), so this file names the two versions it measures: the strict ones that the pre-MMU code links
@@ -23,7 +23,7 @@
 #include <stdint.h>
 #include <string.h>
 
-void memcpy_bench_main(const struct ss_grant *grant);
+void memcpy_bench_main(void);
 void memcpy_bench_init(void);
 #undef memcpy
 #undef memset
@@ -36,7 +36,8 @@ void *ss_memmove_unaligned(void *dest, const void *src, size_t count);
 struct bench_case { uint32_t routine, size, src_offset, dst_offset; uint64_t iterations, ticks; };
 _Static_assert(sizeof(struct bench_case) == 32, "record layout");
 struct bench_result { uint32_t cases, cluster_mhz_hint; uint64_t counter_hz; struct bench_case record[96]; };
-_Static_assert(sizeof(struct bench_result) <= 4096, "the result fits the --result-bytes of its session");
+/* The result is larger than the 48-byte fixed record. */
+const uint32_t ss_result_bytes = sizeof(struct bench_result);
 
 enum { STRICT_COPY, UNALIGNED_COPY, STRICT_SET, UNALIGNED_SET, ROWS_STRICT, ROWS_COPY, ROWS_MOVE, COLD_STRICT, COLD_COPY, COLD_OVERLAP };
 #define TARGET_BYTES (32u << 20)
@@ -148,13 +149,12 @@ void memcpy_bench_init(void)
 {
     ss_main_task(2, 8192, SS_CORE(2));
 }
-void memcpy_bench_main(const struct ss_grant *grant)
+void memcpy_bench_main(void)
 {
-    (void)grant;
     void *taken;
     if (ss_memory_acquire(16u << 20, SS_MEMORY_READ | SS_MEMORY_WRITE, &taken) != SS_MEMORY_OK) ss_fail(2);
     uint8_t *const work = taken;
-    while (!ss_clock_ready()) { if (ss_live() < 0) ss_fail(1); ss_progress(); }
+    while (!ss_clock_ready()) { if (ss_stop_requested()) ss_fail(1); ss_progress(); }
     for (size_t i = 0; i < (16u << 20); i += 8) *(volatile uint64_t *)(work + i) = i * 0x9e3779b97f4a7c15ull;
     result.counter_hz = 24000000;
     static const uint32_t sizes[] = {64, 1024, 4096, 32768, 262144, 4194304};
