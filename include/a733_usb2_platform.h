@@ -54,6 +54,7 @@ struct a733_usb2_platform {
     unsigned phase,supply_index,held,failed,clock_retained,rail_retained;
     unsigned serdes_step; /* The SERDES phase's step; see serdes() in a733_usb2_platform.c. */
     unsigned ss_phase,ss_failed;uint64_t ss_wait;
+    unsigned core_step;uint64_t core_wait; /* The GLOBAL phase's DWC3 soft reset; see soft_reset() in a733_usb2_platform.c. */
     unsigned stop_phase,ss_stop_phase,ss_published;
     uint32_t ss_rtc_before,ss_dwc_before;
     uint32_t revision; /* The DWC_usb31 VER_NUMBER as read in the GLOBAL phase; 0 before. */

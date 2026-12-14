@@ -13,7 +13,7 @@
  * the Type-C source (the registered return path, docs/status/usb.md).
  *
  * Failures: 2 the camera refused or disconnected, 3 a frame's slices disagree with its size, 4 a release refused, 5 the
- * first frame is too large, 6 no frame before the run's finish, 7 no heap for the result. */
+ * first frame is too large, 7 no heap for the result. */
 #include "sunstone_app.h"
 
 #include <stdlib.h>
@@ -22,9 +22,8 @@
 void usb_webcam_main(const struct ss_grant *grant);
 void usb_webcam_init(void);
 
-/* MARGIN_US: a frame wait ends this long before the run's finish, so the application's own failure, with the host's
- * state, is recorded before the OS ends the run; it covers one 20 ms ss_usb_wait and the call into the OS. */
-enum { FRAMES = 4, SPACING_US = 1000000, WAIT_US = 20000, MARGIN_US = 100000 };
+/* The application has no time bound of its own: it waits for frames until it has them or the run is stopped. */
+enum { FRAMES = 4, SPACING_US = 1000000, WAIT_US = 20000 };
 
 void usb_webcam_init(void)
 {
@@ -32,7 +31,6 @@ void usb_webcam_init(void)
 }
 
 static uint64_t now_us(void) { return ss_counter_ticks() / 24; }
-static uint64_t give_up_us;
 static unsigned copied, seen;
 
 /* A failure names the step in its detail and carries the frames copied and seen; ss_fail_value adds the USB host's
@@ -51,7 +49,6 @@ static void next_frame(struct ss_usb_camera_frame *frame, uint64_t not_before_us
             if (ss_usb_camera_release(frame->token) != 1) fail(4);
             continue;
         }
-        if (now_us() >= give_up_us) fail(6);
         ss_progress();
         ss_usb_wait(WAIT_US);
     }
@@ -59,8 +56,7 @@ static void next_frame(struct ss_usb_camera_frame *frame, uint64_t not_before_us
 
 void usb_webcam_main(const struct ss_grant *grant)
 {
-    if (grant->devices != SS_DEVICE_USB_CAMERA || grant->region_count || grant->finish_by_us <= MARGIN_US) ss_fail(1);
-    give_up_us = grant->finish_by_us - MARGIN_US;
+    if (grant->devices != SS_DEVICE_USB_CAMERA || grant->region_count) ss_fail(1);
     const size_t header = (2 + 4 * FRAMES) * sizeof(uint64_t);
     uint64_t *result = NULL;
     uint8_t *out = NULL;

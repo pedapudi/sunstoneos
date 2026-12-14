@@ -166,9 +166,12 @@ static void setup(void)
 }
 extern void usb2_native_mapping_check(void);
 extern void usb2_source_reference(uint32_t *);
+/* Polls at 20 us that cover the platform's two 100 ms DWC3 soft-reset holds (a733_usb2_platform.c SOFT_RESET_US) with
+ * room for the other phases. */
+#define SOFT_RESET_POLLS (2u*100000u/20u+1000u)
 static void prepare(void)
 {
-    for(unsigned i=0;i<10000;++i){observe_role();enum a733_usb2_result r=a733_usb2_platform_poll(&n.platform);
+    for(unsigned i=0;i<10000u+SOFT_RESET_POLLS;++i){observe_role();enum a733_usb2_result r=a733_usb2_platform_poll(&n.platform);
         if(r==A733_USB2_READY)return;
         if(r==A733_USB2_RETAINED)fprintf(stderr,"platform phase%u now%llu writes%u\n",n.platform.phase,(unsigned long long)m.now,platform_writes);
         assert(r!=A733_USB2_RETAINED);assert(pmic_model_step(&m)!=A733_PMIC_RETAINED);m.now+=20;}
@@ -910,7 +913,7 @@ int main(int argc,char **argv)
         uint64_t waited=m.now-stuck_at;assert(waited>=2000&&waited<3000);
         busy_stuck=0;atomic_store(&m.rails.busy,0);
         enum a733_usb2_result r=A733_USB2_PENDING;
-        for(unsigned i=0;i<100&&r!=A733_USB2_READY;++i){m.now+=20;observe_role();r=a733_usb2_platform_poll(&n.platform);assert(r!=A733_USB2_RETAINED);}
+        for(unsigned i=0;i<SOFT_RESET_POLLS&&r!=A733_USB2_READY;++i){m.now+=20;observe_role();r=a733_usb2_platform_poll(&n.platform);assert(r!=A733_USB2_RETAINED);}
         assert(r==A733_USB2_READY&&!reg_fault);
         printf("PASS registry BUSY for %llu us before the first register access releases REGISTER_LOCK; the platform then reaches READY\n",(unsigned long long)waited);
         return 0;}

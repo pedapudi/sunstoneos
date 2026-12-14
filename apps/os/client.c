@@ -635,14 +635,18 @@ uint32_t os_usb_host_snapshot(void);
  * session that grants the camera its stage, a733_usb2_camera_stage, else the serial class's port 0 state,
  * os_usb_serial_native_state), the last PORTSC's CCS (10) and PED (11), root ATTACH notices up to 7 (14:12). */
 /* The controller's attachment for the application entry wait's cutoff (15 bits): the xHCI startup phase (4:0, a733_xhci.c
- * P_CAP to P_ACTIVE = 16), the last PORTSC read's CCS (5), PED (6), link state PLS (10:7) and port power PP (11), the root
- * port announced (12), connected (13) and the host mounted (14). PORTSC is read on every poll from P_ACTIVE on, so a zero
- * there before P_ACTIVE means no read, not an empty port. */
+ * P_CAP to P_ACTIVE = 16), the root port announced (12), connected (13) and the host mounted (14). Bits 11:5 depend on the
+ * phase. From P_ACTIVE on, PORTSC is read on every poll: its CCS (5), PED (6), link state PLS (10:7) and port power PP
+ * (11). Before it, the last reset-phase reads: USBCMD RS (5) and HCRST (6), USBSTS HCH (7), HSE (8), CNR (9) and HCE (10),
+ * and whether the platform's DWC3 soft reset finished (11). */
 uint32_t os_usb_host_attach(void)
 {
-    const struct a733_xhci *x=&board.host.core;const uint32_t v=x->last_portsc;
-    return (x->phase<31?x->phase:31u)|(v&3u)<<5|((v>>5)&15u)<<7|((v>>9)&1u)<<11|(x->announced?1u:0u)<<12|
-        (x->connected?1u:0u)<<13|(board.host.mounted?1u:0u)<<14;
+    const struct a733_xhci *x=&board.host.core;
+    uint32_t mid;
+    if(x->phase>=16){const uint32_t v=x->last_portsc;mid=(v&3u)|((v>>5)&15u)<<2|((v>>9)&1u)<<6;}
+    else{const uint32_t c=x->last_usbcmd,s=x->last_usbsts;
+        mid=(c&3u)|(s&1u)<<2|((s>>2)&1u)<<3|((s>>11)&1u)<<4|((s>>12)&1u)<<5|(board.host.platform.core_step>=2?1u:0u)<<6;}
+    return (x->phase<31?x->phase:31u)|mid<<5|(x->announced?1u:0u)<<12|(x->connected?1u:0u)<<13|(board.host.mounted?1u:0u)<<14;
 }
 uint32_t os_usb_host_snapshot(void)
 {

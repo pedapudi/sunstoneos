@@ -61,6 +61,10 @@ static uint64_t lease_token(void)
 #define BUSY_US 2000u /* Longest provider BUSY repeated inside one access. */
 enum { P_CAP,P_EXT,P_HALTED,P_RESET,P_RESET_WAIT,P_MEMORY,P_DCBAA,P_COMMAND,
        P_ERST_SIZE,P_ERST_BASE,P_ERDP,P_IMAN,P_CONFIG,P_RUN,P_RUNNING,P_POWER,P_ACTIVE };
+/* Bound on the controller's reset, from the first CNR poll to HCRST and CNR clear. A run that connects passes it at once
+ * (not measured more finely); the bound is not a hardware figure. It makes a controller that never leaves reset fail with
+ * its phase and registers recorded instead of waiting for the session's end. */
+#define HCRST_US 1000000u
 enum { S_NONE,S_DRAIN,S_RESET_WAIT,S_CHECK_HALTED,S_DISABLE_IRQ,S_HALT,S_HALT_WAIT,S_DONE };
 /* 40 us at 250 ns per unit, the Linux xhci-plat interval. */
 #define IMOD_INTERVAL 160u
@@ -1117,7 +1121,8 @@ uint64_t a733_xhci_next_deadline(const struct a733_xhci *x)
 {
     if(!owner(x)||x->failed)return 0;
     if(x->stop_phase==S_DONE)return 0;
-    if(x->phase!=P_ACTIVE&&!x->stop_phase)return x->deadline;
+    if(x->phase!=P_ACTIVE&&!x->stop_phase)
+        return x->phase>=P_HALTED&&x->phase<=P_RESET_WAIT&&x->hcrst_deadline&&x->hcrst_deadline<x->deadline?x->hcrst_deadline:x->deadline;
     uint64_t next=x->stop_phase?x->stop_deadline:x->lifetime_deadline;
     if(x->stop_phase&&x->phase<P_RUNNING&&x->deadline<next)next=x->deadline;
     if(x->stop_phase==S_HALT_WAIT&&x->halt_deadline<next)next=x->halt_deadline;
@@ -1164,19 +1169,23 @@ enum a733_xhci_result a733_xhci_poll(struct a733_xhci *x)
         }
         x->deadline_source=source;
     }
-    int live=guard(x,x->deadline);if(!live)return A733_XHCI_BUSY;if(live<0){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
+    if(x->phase>=P_HALTED&&x->phase<=P_RESET_WAIT&&!x->hcrst_deadline)
+        x->hcrst_deadline=x->last_now<UINT64_MAX-HCRST_US?x->last_now+HCRST_US:UINT64_MAX;
+    int live=guard(x,x->phase>=P_HALTED&&x->phase<=P_RESET_WAIT&&x->hcrst_deadline<x->deadline?x->hcrst_deadline:x->deadline);
+    if(!live)return A733_XHCI_BUSY;if(live<0){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
     uint32_t v;
     switch(x->phase) {
     case P_CAP:if(!capabilities(x)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->phase=P_EXT;break;
     case P_EXT:if(!extension(x)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}break;
     case P_HALTED:
-        if(!rd(x,x->operational,&v)||(v&3)||!rd(x,x->operational+4,&v)||!(v&1)||(v&(BIT(2)|BIT(12)))){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
+        if(!rd(x,x->operational,&x->last_usbcmd)||(x->last_usbcmd&3)||!rd(x,x->operational+4,&x->last_usbsts)||
+           !((v=x->last_usbsts)&1)||(v&(BIT(2)|BIT(12)))){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         if(v&BIT(11))break;
         if(!rd(x,x->operational+8,&v)||!(v&1)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->phase=P_RESET;break;
     case P_RESET:if(!wr(x,x->operational,2)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->phase=P_RESET_WAIT;break;
     case P_RESET_WAIT:
-        if(!rd(x,x->operational,&v)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}if(v&2)break;
-        if(!rd(x,x->operational+4,&v)||!(v&1)||(v&(BIT(2)|BIT(12)))){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}if(v&BIT(11))break;
+        if(!rd(x,x->operational,&x->last_usbcmd)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}if(x->last_usbcmd&2)break;
+        if(!rd(x,x->operational+4,&x->last_usbsts)||!((v=x->last_usbsts)&1)||(v&(BIT(2)|BIT(12)))){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}if(v&BIT(11))break;
         x->phase=P_MEMORY;break;
     case P_MEMORY:if(!layout(x)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->phase=P_DCBAA;break;
     case P_DCBAA:if(!wr64(x,x->operational+0x30,x->dcbaa_pa)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->publication=1;x->phase=P_COMMAND;break;
