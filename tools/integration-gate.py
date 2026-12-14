@@ -51,10 +51,10 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 VARIANTS = {
-    # The one OS image: it admits the supervised and the resident lifetime and selects one from the contract magic.
+    # The one OS image variant; the OS has one lifetime and runs until it is stopped.
     'sup': ['-DSUNSTONE_IRQ_FP_UNSAVED=ON'],
-    # The NPU service and its EL0 ring, the CPU clock owner and the performance service are in every image, and a session
-    # grants them (docs/designs/one-os-image.md, docs/designs/one-os-image-cpu.md).
+    # The NPU service and its EL0 ring, the CPU clock owner and the performance service are in every image
+    # (docs/designs/one-os-image.md).
 }
 # OS-core checks and the central target each needs. The core central build is
 # configured without external applications.
@@ -153,9 +153,9 @@ def classify_affected(entries, index, inputs):
 
 
 def placeholders(command):
-    """The (kind, name) pairs a registered command asks for: {elf:IMAGE}, {build:IMAGE}, {session:IMAGE}, {bundle:NAME} and {fixture:NAME}."""
+    """The (kind, name) pairs a registered command asks for: {elf:IMAGE}, {build:IMAGE}, {bundle:NAME} and {fixture:NAME}."""
     return sorted({(m.group(1), m.group(2)) for part in command
-                   for m in re.finditer(r'\{(elf|build|session|bundle|fixture):([A-Za-z0-9_-]+)\}', part)})
+                   for m in re.finditer(r'\{(elf|build|bundle|fixture):([A-Za-z0-9_-]+)\}', part)})
 
 
 def compatibility_variables(source):
@@ -292,7 +292,10 @@ def main(argv=None):
     parser.add_argument('--min-available-gb', type=float, default=32,
                         help='start no new check while MemAvailable is below this many GiB (default: 32)')
     parser.add_argument('--memory-wait', type=int, default=3600,
-                        help='seconds a check waits for MemAvailable to recover before it fails unstarted (default: 3600)')
+                        help='seconds a check waits for MemAvailable (or a wall-time step for the load) to recover before it '
+                        'fails unstarted (default: 3600)')
+    parser.add_argument('--max-load', type=float, default=os.cpu_count(),
+                        help='start no wall-time step while the 1-minute load average is at or above this (default: the core count)')
     parser.add_argument('--check-timeout', type=int, default=3600, help='seconds allowed to each check (default: 3600)')
     parser.add_argument('--strict-docs', action='store_true',
                         help='fail, instead of warn, when a documentation-link or status-record check fails')
@@ -658,7 +661,7 @@ def main(argv=None):
         return 1
     # An image is built once per tree state: the key names the revision, the tracked diff and the untracked files.
     tree_key = hashlib.sha256(repr(state).encode()).hexdigest()[:16]
-    recipes, bundles, sessions, fixtures = {}, {}, [], {}
+    recipes, bundles, fixtures = {}, {}, {}
     for check in classified['supplied']:
         for run_ in inputs['checks'][check]['runs']:
             for kind, image in placeholders(run_['args']):
@@ -668,8 +671,6 @@ def main(argv=None):
                     bundles[image] = inputs['bundles'][image]
                 elif image in inputs['images']:
                     recipes[image] = inputs['images'][image]
-                if kind == 'session' and image not in sessions:
-                    sessions.append(image)
 
     def mark_built(directory):
         directory.mkdir(parents=True, exist_ok=True)
@@ -689,18 +690,15 @@ def main(argv=None):
     def bundle_file(name):
         return build_root / ('gate-bundle-' + name + '-' + tree) / ('out-' + tree_key) / 'build/probe.elf'
 
-    def session_file(image):
-        return evidence / 'sessions' / (image + '.bin')
-
     def fixture_directory(name):
         return cache / inputs['fixtures'][name]['directory']
 
     def resolve(argument):
         def one(match):
             kind, name = match.group(1), match.group(2)
-            return str({'elf': image_file, 'build': image_directory, 'bundle': bundle_file, 'session': session_file,
+            return str({'elf': image_file, 'build': image_directory, 'bundle': bundle_file,
                         'fixture': fixture_directory}[kind](name))
-        return re.sub(r'\{(elf|build|session|bundle|fixture):([A-Za-z0-9_-]+)\}', one, argument).replace('{cache}', str(cache)).replace('{source}', str(source))
+        return re.sub(r'\{(elf|build|bundle|fixture):([A-Za-z0-9_-]+)\}', one, argument).replace('{cache}', str(cache)).replace('{source}', str(source))
 
     def discover(name, directory):
         """The build targets that CMake lists, or None after a failure."""
@@ -809,16 +807,6 @@ def main(argv=None):
         for name, recipe in fixtures.items():
             # Idempotent: a fixture that is current is left alone, one that a cache cleanup deleted is rebuilt.
             run('fixture-' + name, [python, *[value.replace('{directory}', str(fixture_directory(name))) for value in recipe['build']]])
-        for image in sessions:
-            if results.get('img-' + image + '-build') == 'PASS':
-                # An image that uses the NPU names the session's NPU bounds in its recipe (tools/gate_images.py 'npu').
-                bounds = inputs['images'].get(image, {}).get('npu')
-                # An image whose application reads inputs names how many (tools/gate_images.py 'inputs').
-                count = inputs['images'].get(image, {}).get('inputs')
-                run('session-' + image, [python, 'tools/gate_session.py', image_file(image), session_file(image),
-                                         *(['--npu', bounds] if bounds else []), *(['--inputs', str(count)] if count else [])])
-            else:
-                skip('session-' + image, 'img-' + image + '-build did not pass')
         for name in (configured if args.full else applications):
             directory, selected = application_builds[name], applications.get(name, [])
             selected = list(dict.fromkeys(['sunstone-a733-os', *selected]))
@@ -872,7 +860,6 @@ def main(argv=None):
                 directory = evidence / 'images' / stem
                 command = [python, 'checks/' + check, *[resolve(a).replace('{output}', str(directory)) for a in run_['args']]]
                 needs = [('fixture-' + image) if kind == 'fixture' else ('bundle-%s-build' % image) if kind == 'bundle' else
-                         ('session-' + image) if kind == 'session' else
                          ('os-' + image if image in VARIANTS else 'img-' + image) + '-build'
                          for kind, image in placeholders(run_['args'])]
                 tasks.append({'name': 'image-' + stem, 'command': command, 'script': check,
@@ -884,18 +871,36 @@ def main(argv=None):
                 skip(task['name'], ', '.join(missing) + ' did not pass')
             elif timing(task['name'], task['script']):
                 with gate_slots.timing_lock(cache, args.label, note, priority=args.priority):
-                    run(task['name'], task['command'], task['script'], args.check_timeout)
+                    if wait_for_host(task['name'], timing=True):
+                        run(task['name'], task['command'], task['script'], args.check_timeout)
+                    else:
+                        results[task['name']] = 'FAIL'
+                        note('FAIL %s: not started; the host stayed busy (the WAIT above) for %d seconds' % (task['name'], args.memory_wait))
             else:
                 run(task['name'], task['command'], task['script'], args.check_timeout)
 
-        def wait_for_memory(name):
+        def host_busy(timing):
+            free = available_gib()
+            if free is not None and free < args.min_available_gb:
+                return 'MemAvailable %.1f GiB is below %g GiB' % (free, args.min_available_gb)
+            # A wall-time step measures the host when runnable threads outnumber the cores: QEMU's vCPU threads then wait for a core,
+            # and an emulated or host bound stretches with them. Landing 244 (2026-12-13) failed latency-npu's warm bound at load
+            # averages of 44 and 60 on 24 cores with a guest byte-identical to main's, which passed at about 33-35. The core count
+            # is the point where the run queue stops exceeding the cores on average; the passes at 33-35 show it is not a sharp
+            # edge, so the guard is conservative rather than measured exactly.
+            load = os.getloadavg()[0]
+            if timing and load >= args.max_load:
+                return '1-minute load average %.1f is not below %g' % (load, args.max_load)
+            return None
+
+        def wait_for_host(name, timing=False):
             deadline, announced = time.monotonic() + args.memory_wait, False
             while True:
-                free = available_gib()
-                if free is None or free >= args.min_available_gb:
+                busy = host_busy(timing)
+                if busy is None:
                     return True
                 if not announced:
-                    note('WAIT %s: MemAvailable %.1f GiB is below %g GiB' % (name, free, args.min_available_gb))
+                    note('WAIT %s: %s' % (name, busy))
                     announced = True
                 if time.monotonic() >= deadline:
                     return False
@@ -915,7 +920,7 @@ def main(argv=None):
             with ThreadPoolExecutor(workers) as pool:
                 for task in batch:
                     slots.acquire()
-                    if wait_for_memory(task['name']):
+                    if wait_for_host(task['name']):
                         pool.submit(work, task)
                     else:
                         slots.release()

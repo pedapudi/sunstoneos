@@ -7,7 +7,8 @@
  * so its ss_wait_until returns
  * early.
  *
- * A session uses Bluetooth by granting SS_DEVICE_BLUETOOTH (SS_DEVICE_RADIO adds the Wi-Fi station), and the application declares what it
+ * The controller starts for an application that declares Bluetooth; it needs the radio module's firmware files on the
+ * volume (/sunstone/firmware/) and nothing else. The application declares what it
  * needs with SS_BLE_DECLARE(roles, links, events, scan_unique, att_mtu), which defines the constant ss_ble and the
  * storage the service uses. A central with one link, 64 queue entries, 256 advertisers per unique scan and an ATT_MTU
  * of 247 declares SS_BLE_DECLARE(SS_BLE_CENTRAL, 1, 64, 256, 247).
@@ -319,7 +320,7 @@ struct ss_ble {
 extern const struct ss_ble ss_ble;
 /* Define ss_bluetooth_runtime_declaration to 1 to defer Bluetooth startup
  * until the main task selects exactly one declaration. Its storage must
- * stay live for the session. Returns 1 on selection or -1 on refusal. */
+ * stay live until the OS stops. Returns 1 on selection or -1 on refusal. */
 extern const unsigned ss_bluetooth_runtime_declaration;
 struct ss_bluetooth_classic;
 int ss_bluetooth_declare(const struct ss_ble *le, const struct ss_bluetooth_classic *classic);

@@ -33,8 +33,7 @@ struct a733_platform_locks {
 int a733_platform_locks_init(struct a733_platform_locks *, int (*now)(void *, uint64_t *), void *);
 /* Returns 1 only if admitted before the absolute deadline. Waiting uses finite
  * tick intervals; dispatch can occur after the deadline, but late ownership is
- * returned without permitting I/O. A lock retained by a failed transaction
- * remains owned; this API has no forced unlock or recovery path. */
+ * returned without permitting I/O. */
 int a733_platform_lock_enter(struct a733_platform_locks *, enum a733_platform_lock, uint64_t);
 /* One acquisition attempt, waiting at most one existing scheduler tick.
  * Returns 1 acquired, 0 ordinary contention, -1 invalid context, retained
@@ -44,7 +43,8 @@ int a733_platform_lock_step(struct a733_platform_locks *, enum a733_platform_loc
 /* Checks only the dynamic time bound, not task, mutex or device ownership. */
 int a733_platform_lock_live(struct a733_platform_locks *);
 void a733_platform_lock_leave(struct a733_platform_locks *, enum a733_platform_lock);
-/* Mark uncertain external state while still owning the mutex. Other clients
- * subsequently refuse admission. Recovery requires an independent reset. */
+/* A holder's fault: it gives the lock back, so the fault stays its own device's and every other client keeps the
+ * lock. Called while owning the mutex; the device resets its own block before it uses the lock again. The retained
+ * word is no longer set. */
 int a733_platform_lock_retain(struct a733_platform_locks *, enum a733_platform_lock);
 #endif

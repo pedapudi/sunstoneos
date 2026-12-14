@@ -37,7 +37,7 @@ TODAY = {
     'image.bss_limit': 0x42000000,
     'image.writable_ceiling': 0x41c00000,
     'image.uncached_block': (0x41c00000, 0x41e00000),
-    'image.session': 0x41f00000,
+    'image.ram_bound': 0x41f00000,
     'monitor.range': (0x42000000, 0x42200000),
     'monitor.result': (0x42000000, 0x42004000),
     'monitor.contract': (0x42004000, 0x42005000),
@@ -100,15 +100,14 @@ def check_npu_reservation():
 def check_sources(record):
     cached = linker_script(ROOT / 'platform/a733-smp-cached/link.ld', record)
     require('ASSERT(__bss_end <= 0x%x' % record['image']['bss_limit'] in cached, 'linker script bss limit differs')
-    linker_script(ROOT / 'apps/board-single-core/link.ld', record)
     # The OS link script: read-only data in its own block, RAM after it.
-    patch = (ROOT / 'apps/os/sealed-link.patch').read_text()
+    patch = (ROOT / 'apps/os/link.patch').read_text()
     rodata, ram = record['image']['os_rodata_bytes'], record['image']['ram']
     require('+    .rodata : ALIGN(0x%x) {' % rodata in patch and
             '+    __os_ram_block = __os_rodata_block + 0x%x;' % rodata in patch and
             '+    .init_array __os_ram_block : {' in patch and
             '+    RAM (rw) : ORIGIN = 0x%x, LENGTH = %dM' % (record['image']['entry'], (ram[1] - record['image']['entry']) // MIB) in patch,
-            'apps/os/sealed-link.patch: the read-only data block or RAM differs from the record')
+            'apps/os/link.patch: the read-only data block or RAM differs from the record')
     for symbol, key in (('.result', 'result'), ('.contract', 'contract')):
         match = re.search(r'\%s (0x[0-9a-f]+) \(NOLOAD\)' % symbol, cached)
         require(match and number(match[1]) == record['monitor'][key][0], 'linker script %s address differs' % symbol)
@@ -144,33 +143,7 @@ def check_consumers(record):
         print('memory-layout: cpu-return-host not loaded (%s); skipped' % error)
         return
     require(returning.IMAGE_RAM == memory_layout.extent(record['image']['image_ram']), 'CPU-return image RAM differs')
-    # A placement request exists only when someone asks for one: a template whose NPU record holds stale pool words produces a
-    # session with zero words, and an explicit request sets exactly them.
-    import struct
-    host_records = load_module('layout_os_host', ROOT / 'apps/os/host.py')
-    stale = bytearray(host_records.SERVICE_BYTES[host_records.NPU])
-    struct.pack_into('<QQ', stale, host_records.NPU_POOL_REQUEST_OFFSET, 0x47400000, 0x800000)
-    stale[0] = 0x5a; stale[200] = 0xa5
-    services = {host_records.NPU: bytes(stale)}
-    clean = host_records.set_npu_pool_request(services, 0, 0)[host_records.NPU]
-    require(struct.unpack_from('<QQ', clean, host_records.NPU_POOL_REQUEST_OFFSET) == (0, 0) and clean[0] == 0x5a and clean[200] == 0xa5 and
-            len(clean) == len(stale), 'a template with stale pool words does not produce a session with zero words')
-    asked = host_records.set_npu_pool_request(services, 0x180000000, 0x4000000)[host_records.NPU]
-    require(struct.unpack_from('<QQ', asked, host_records.NPU_POOL_REQUEST_OFFSET) == (0x180000000, 0x4000000), 'an explicit request is not written')
-    require(struct.unpack_from('<QQ', services[host_records.NPU], host_records.NPU_POOL_REQUEST_OFFSET) == (0x47400000, 0x800000),
-            'the services were changed in place')
-    for bad in ((0x180000000, 0), (0, 0x4000000), (-1, 5)):
-        try:
-            host_records.set_npu_pool_request(services, *bad)
-        except ValueError:
-            continue
-        require(False, 'a half-formed request %r is accepted' % (bad,))
-    require(host_records.parse_npu_pool('0x180000000:0x4000000') == (0x180000000, 0x4000000) and host_records.parse_npu_pool(None) == (0, 0),
-            'the request text does not parse')
-    runner = (ROOT / 'tools/board_images.py').read_text()
-    require('set_npu_pool_request' in (ROOT / 'apps/os/prepare.py').read_text() and
-            "pool = records.parse_npu_pool(getattr(args, 'npu_pool', None))" in runner and 'npu_pool=pool' in runner,
-            'the session preparation does not set the request from its explicit argument')
+    # What the run publishes: the list head and first page, the terminal walk's counters and the placement guard.
     import struct
     registered = returning.decode_published({'npu-register': struct.pack('<8Q', 80, 13815360, 8000, 4000, 36000, 0, 0, 0)}, {})['npu_register']
     require(registered['graphs'] == 80 and registered['per_graph_us'] == {'copy': 100.0, 'decode': 50.0, 'layout': 450.0},
@@ -196,8 +169,8 @@ def check_shape(record):
             'code, RAM and monitor are not one contiguous image range')
     require(image['entry'] == code[0], 'entry is not the first code byte')
     require(ram[0] <= image['writable_ceiling'] <= image['bss_limit'] <= ram[1], 'writable ceiling lies outside RAM')
-    require(image['uncached_block'][0] == image['writable_ceiling'] and image['uncached_block'][1] <= image['session'], 'uncached block overlaps the session')
-    require(ram[0] <= image['session'] < ram[1], 'session lies outside RAM')
+    require(image['uncached_block'][0] == image['writable_ceiling'] and image['uncached_block'][1] <= image['ram_bound'], 'uncached block crosses the RAM bound')
+    require(ram[0] <= image['ram_bound'] < ram[1], 'RAM bound lies outside RAM')
     result, contract = monitor['result'], monitor['contract']
     require(result[1] == contract[0] and contract[1] <= monitor['bss_first'] < monitor['tables'] < monitor['range'][1],
             'monitor records overlap')
@@ -285,11 +258,11 @@ def check_image(path, record):
     image, monitor = record['image'], record['monitor']
     require(elf['e_entry'] == image['entry'], '%s: entry differs' % path)
     app = record['app_area']
-    # An OS image's text takes every 2 MiB block before its read-only data block (apps/os/sealed-link.patch), one
+    # An OS image's text takes every 2 MiB block before its read-only data block (apps/os/link.patch), one
     # read-only data block of os_rodata_bytes; other images keep the one CODE block.
     code_end = symbols.get('__os_rodata_block', image['code'][1])
     require(image['code'][1] <= code_end and not code_end % (2 * MIB) and
-            code_end + image['os_rodata_bytes'] <= image['session'], '%s: text blocks misplaced' % path)
+            code_end + image['os_rodata_bytes'] <= image['ram_bound'], '%s: text blocks misplaced' % path)
     for segment in elf.iter_segments():
         if segment['p_type'] != 'PT_LOAD' or not segment['p_memsz']:
             continue
@@ -303,7 +276,7 @@ def check_image(path, record):
         if segment['p_flags'] & 1:
             require(high <= code_end, '%s: executable segment outside the text blocks' % path)
         if segment['p_filesz']:
-            require(low + segment['p_filesz'] <= monitor['range'][0] or low >= image['session'], '%s: file bytes in the monitor interval' % path)
+            require(low + segment['p_filesz'] <= monitor['range'][0] or low >= image['ram_bound'], '%s: file bytes in the monitor interval' % path)
     require(symbols.get('__a733_smp_result') == monitor['result'][0], '%s: result address differs' % path)
     require(symbols.get('__a733_smp_contract') == monitor['contract'][0], '%s: contract address differs' % path)
     require(symbols['__bss_end'] <= image['bss_limit'], '%s: bss ends above the limit' % path)
@@ -316,7 +289,7 @@ def check_image(path, record):
 CORE_SOURCE = """.section .text.a733_smp_boot,"ax"
 .global a733_smp_entry
 a733_smp_entry: b app
-.section .bss.os_sealed,"aw",%nobits
+.section .bss.os_boot,"aw",%nobits
 .space 64
 """
 APP_SOURCE = """.section .text.app,"ax"
@@ -345,9 +318,8 @@ def check_app_area_image(record, directory):
                         '-o', directory / f'{name}.o'], check=True)
     archive = directory / 'libsunstone-app.a'
     subprocess.run(['llvm-ar-21', 'rcs', archive, directory / 'app.o'], check=True)
-    script = ROOT / 'platform/a733-smp-cached/link.ld'
-    for patch, name in (('platform/a733-storage-maintenance/link.patch', 'storage.ld'),
-                        ('apps/os/sealed-link.patch', 'app-area.ld')):
+    script = ROOT / 'apps/os/link.ld'
+    for patch, name in (('apps/os/link.patch', 'app-area.ld'),):
         output = directory / name
         subprocess.run(['patch', '--silent', '--fuzz=0', '--reject-file=-', '--output', output, script, ROOT / patch],
                        check=True)

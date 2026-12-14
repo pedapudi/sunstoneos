@@ -1,8 +1,8 @@
 #ifndef SUNSTONE_OS_OWNER_MEMORY_H
 #define SUNSTONE_OS_OWNER_MEMORY_H
 /* The memory of a device owner (the NPU runtime, the capture buffer, the USB service), taken from the unified
- * ledger when the session's grant is made (docs/designs/unified-memory.md, "Device owners"). Every size comes from the
- * application's declaration; no owner keeps a static pool. The memory is kernel-owned for the session's lifetime: no owner
+ * ledger when the owner starts or its service is opened (docs/designs/unified-memory.md, "Device owners"). Every size
+ * comes from the open's arguments or the built image; no owner keeps a static pool. The memory is kernel-owned: no owner
  * gives it back until its device mapping and all DMA references have retired.
  *
  * Attributes:
@@ -20,6 +20,9 @@
  * zeroed. ss_memory_release refuses it; only os_memory_held_release gives it back. Both return an
  * SS_MEMORY_ status. */
 int os_memory_held_acquire(uint64_t bytes, unsigned access, void **base);
+/* The same for memory a device reaches as well: devices (UMEM_DEV_*) names them, and the ledger places the extent within
+ * every named device's physical address limit and alignment rule (kernel/umem/umem.c). */
+int os_memory_device_acquire(uint64_t bytes, unsigned access, uint32_t devices, void **base);
 int os_memory_held_release(void *base);
 
 enum { OS_MEMORY_CACHED = 0, OS_MEMORY_DEVICE = 1u << 0 };
@@ -45,7 +48,7 @@ static inline void *os_owner_memory_from_below(struct umem *ledger, uint64_t byt
 }
 static inline void *os_owner_memory_from(struct umem *ledger, uint64_t bytes, uint64_t align, unsigned attributes)
 { return os_owner_memory_from_below(ledger, bytes, align, attributes, 0); }
-/* The same from the OS's ledger (apps/os/large.c), once admission has prepared it. */
+/* The same from the OS's ledger (apps/os/large.c), which the first request prepares. */
 void *os_owner_memory(uint64_t bytes, uint64_t align, unsigned attributes);
 /* The same request with an exclusive physical limit from the device's DMA reach. */
 void *os_owner_memory_below(uint64_t bytes, uint64_t align, unsigned attributes, uint64_t physical_limit);

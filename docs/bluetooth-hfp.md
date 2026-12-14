@@ -20,8 +20,9 @@ Successful AT exchange establishes control state only. Headset audio requires
 a separate controller and application path.
 
 In the integrated OS image that path is the Bluetooth controller service on the
-radio owner, which a session starts with the bluetooth device
-(`apps/os/bluetooth-classic-hfp.c`, `include/sunstone_classic.h`). An
+radio owner, which starts on the application's first Bluetooth call
+(`apps/os/bluetooth.c`, `apps/os/bluetooth-classic-hfp.c`,
+`include/sunstone_classic.h`). An
 application asks for the gateway with `ss_classic_peer.hfp_features`:
 `SS_CLASSIC_HFP_WIDEBAND` negotiates mSBC, which the OS decodes to 16 kHz PCM
 (`drivers/bluetooth/bt_msbc.c`), with CVSD otherwise or after the controller
@@ -34,8 +35,9 @@ which drove the same engine from its own module owner, was retired on
 2026-12-13; the standalone Bluetooth image (`cmake/a733-bluetooth.cmake`)
 keeps that stack.
 
-The OS gateway serves the configured headset for the whole session. It pages
-the headset at session start. Between connections it keeps page scan on,
+The OS gateway serves the configured headset until the application disconnects
+it or the OS stops. It pages the headset when the application calls
+`ss_classic_connect`. Between connections it keeps page scan on,
 publishes the AG SDP record (handle `0x10000`, RFCOMM channel 1) and listens on
 that channel. Page scan starts after the security module's Secure Connections
 setup, as its last configuration command: the controller refuses Write Secure
@@ -43,7 +45,7 @@ Connections Host Support while it scans or pages (Core 5.4 Vol 4 Part E
 7.3.92). The first board run, with scan enabled during HCI configuration,
 faulted on that refusal. It accepts a connection from the configured or bonded peer only;
 the controller's accept timeout refuses any other peer. The link key from the
-session's first bond stays in owner memory, so a reconnection does not pair
+first bond after boot stays in owner memory, so a reconnection does not pair
 again (`ENCRYPTED` with restored 1, no `BONDED`).
 
 When a connection ends, or the first page fails, the application receives
@@ -53,13 +55,14 @@ with restored `SS_CLASSIC_ACCEPTED` when the headset opened the connection and 0
 when the gateway paged it. The next step depends on how the connection ended:
 
 - After link loss or a failed page, the gateway pages the headset again until it
-  answers or the session ends. The interval follows BlueZ's reconnect policy:
+  answers or the service ends. The interval follows BlueZ's reconnect policy:
   1, 2, 4, 8, 16, 32 and 64 seconds, then 64 seconds for every later attempt.
   The sources are `plugins/policy.c` lines 62 and 65 (seven attempts on these
   intervals) and line 731 (the last interval is kept), and `src/main.conf`
   line 335 ("the last interval is repeated"), BlueZ revision `0845b8f6`, pinned
   in `sources.lock.json`. BlueZ stops after seven attempts. The gateway keeps
-  paging, because nothing but the session's end bounds its service.
+  paging, because only the application's disconnect or the OS's stop ends its
+  service.
 - After the headset ends the connection, the gateway does not page. This covers
   HCI reasons 0x13 and 0x15 and `SS_CLASSIC_PROFILE_CLOSED`, a release of the
   service level connection. HFP 1.9 section 4.2.2 leaves the next connection
@@ -309,7 +312,7 @@ the application's sample format. The no-call capture path still requires
 qualified audio setup, scheduling, buffering and shutdown.
 
 The native application implements controller-bound CVSD capture and optional
-[mSBC capture](bluetooth-native.md#wideband-capture-through-the-existing-recognizer)
+[mSBC capture](history/bluetooth-native-20261213.md#wideband-capture-through-the-existing-recognizer)
 through the existing repeated recognizer. Model checks establish the described
 software behavior. Headset interoperability and real microphone samples require
 physical qualification.
@@ -373,7 +376,7 @@ Published BlueZ code is a reading reference and is not copied into this runtime.
 
 
 The native recognition application records [one segment per voice-recognition
-activation](bluetooth-native.md#repeated-headset-capture-and-recognition)
+activation](history/bluetooth-native-20261213.md#repeated-headset-capture-and-recognition)
 within one session. Two input slots and exact transcript delivery
 acknowledgments provide backpressure; capture stops on backlog or loss. The
 audio connection opens at the first activation and stays open. Physical
@@ -384,6 +387,6 @@ the existing transparent eSCO connection. They encode actual 16 kHz PCM with the
 pinned libsbc implementation; silence and caller audio share encoder history and
 H2 sequencing. They do not reinterpret 16 kHz input after a CVSD selection.
 Playback-only and capture/recognition duplex use the same authenticated HFP/HCI
-owner. [Their copied-input contract](bluetooth-native.md#caller-pcm-playback-and-duplex)
+owner. [Their copied-input contract](history/bluetooth-native-20261213.md#caller-pcm-playback-and-duplex)
 retains the distinction between controller credits, disconnect flushing and
 unqualified acoustic delivery.

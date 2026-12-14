@@ -27,7 +27,7 @@ No CSI sensor is attached, no MIPI panel is selected, and no USB peripheral is a
 3. Complete CSI EL0 publication and independent drain.
 4. Admit more display modes: the PLL planner refuses the Innolux 56.9 MHz mode, the LCD planner refuses the 1280-line LG panel, parallel LCD has no native board route, and DisplayPort admits one EDID extension in its 256-byte result.
 5. Add a Type-C controller adapter for any controller other than the FUSB302 on S_TWI1.
-6. Fix the rejected hunk in `apps/storage-read-single-core/platform.patch` that blocks the standalone DSI application configure.
+6. Add the display OS service (a separate stream): the standalone HDMI, DSI, DisplayPort and GPU display images were deleted on 2026-12-13; the display drivers and their unit checks stay.
 7. Measure latency percentiles, throughput, CPU cost, idle power and visible pixels once the sensor, panel and peripherals are attached.
 
 ## Evidence

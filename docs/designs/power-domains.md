@@ -38,15 +38,15 @@ if another file writes a block the owner holds.
 - **Read-only check.** `a733_power_domain_check` runs the domain-level reads
   and the adoption check and writes nothing. Each consumer calls it before its
   first reset or clock write. Reads whose expected value depends on the block
-  or session stay in the consumer, such as the GPU reset idle check and the
+  or the image stay in the consumer, such as the GPU reset idle check and the
   framebuffer's check for inherited scanout DMA.
 - **Service task.** One task per image runs every PMIC transaction and domain
   transition. The image's loop calls `a733_power_service_step()`, which
   advances all queued work and returns the ticks to block in
   `ulTaskNotifyTake(pdTRUE, ticks)`. It returns one tick while a slot is
   QUEUED or ACTIVE, the I2C mutex is held, a poll returned BUSY, or a domain
-  transition is pending; otherwise it returns the ticks to the session
-  deadline. Park and stop requests from task context notify the service.
+  transition is pending; otherwise it returns the ticks to the service
+  deadline, which the OS image sets to `OS_NO_DEADLINE_US` (`apps/os/main.c`). Park and stop requests from task context notify the service.
   Fail functions that run from interrupt and fault paths (`gpu_application_fail`,
   `board_fail`) do not notify; the service observes a revocation within one
   tick or at its next timed wake. The integrated OS image's watchdog requires
@@ -90,11 +90,11 @@ if another file writes a block the owner holds.
   reads status once per one-tick step until FAILED at 10 ms, the vendor bound
   (`pck600_domains.c` lines 112–121). Section 1.3 permits this tick wait for a
   device without qualified interrupt delivery.
-- **Deadline.** A transition's deadline is the earlier of the service session
+- **Deadline.** A transition's deadline is the earlier of the service
   deadline and 10 ms after the completed policy write. The owner rejects a
   status observation at or after the deadline and checks time again after a
   target read. Before programming delays or the policy it checks that the
-  session remains open; this does not erase an adopted ON state or reclaim
+  service deadline has not passed; this does not erase an adopted ON state or reclaim
   retained resources. The consumer's own earlier deadline remains its
   responsibility.
 - **Domain 4 keeps the pinned NPU order.** The NPU startup calls
@@ -152,7 +152,7 @@ a device, so no cache maintenance occurs.
 | Accelerator (`apps/npu-convolution/native.c`) | 3, core 0 |
 | GPU display (`apps/gpu-display/main.c`) | 2, core 0 |
 | HDMI (`apps/hdmi/main.c`) | 3, core 0 |
-| DisplayPort and G2D (`apps/board/main.c`) | 3, core 0 |
+| DisplayPort and G2D (`apps/os/main.c`) | 3, core 0 |
 
 In the accelerator image the service at priority 3 on core 0 ties with
 `gpu-service` and preempts the `gpu-compute` client (priority 2, core 0). While

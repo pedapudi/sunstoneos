@@ -3,8 +3,8 @@ if(SUNSTONE_APPLICATION STREQUAL "latency-dma")
 else()
   set(latency_name latency)
 endif()
-# The run budget that the measurement paces itself by (SUNSTONE_LATENCY_RUN_US, apps/latency/workload.c). The session's run
-# deadline (--run-us of tools/session.py) must be the same length: the NPU load needs 8 s, the control report 15 s, the rest 12 s.
+# The run budget that the measurement paces itself by (SUNSTONE_LATENCY_RUN_US, apps/latency/workload.c): the NPU load needs
+# 8 s, the control report 15 s, the rest 12 s. A bench run waits at least this long (tools/board.py --run-seconds).
 set(latency_run_us 12000000)
 if(SUNSTONE_LATENCY_NPU)
   set(latency_run_us 8000000)
@@ -16,7 +16,7 @@ add_sunstone_application(${latency_name}
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../native.c" "${CMAKE_CURRENT_LIST_DIR}/../workload.c"
   INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/..")
 target_compile_definitions(${latency_name} PRIVATE SUNSTONE_LATENCY=1 SUNSTONE_LATENCY_RUN_US=${latency_run_us})
-option(SUNSTONE_ACCOUNT_IRQ_COMPARE "Select the IRQ accounting writer in a latency session" OFF)
+option(SUNSTONE_ACCOUNT_IRQ_COMPARE "Select the IRQ accounting writer in a latency run" OFF)
 if(SUNSTONE_ACCOUNT_IRQ_COMPARE)
   if(NOT SUNSTONE_LATENCY_SYSINFO_TOP)
     message(FATAL_ERROR "IRQ accounting comparison requires the sysinfo latency fixture")
@@ -38,6 +38,22 @@ if(SUNSTONE_LATENCY_SYSINFO_TOP)
   set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/../top.c" PROPERTIES
     COMPILE_DEFINITIONS "SUNSTONE_LATENCY_SYSINFO_TOP=1;SUNSTONE_LATENCY_RUN_US=${latency_run_us}")
   target_compile_definitions(${latency_name} PRIVATE SUNSTONE_LATENCY_SYSINFO_TOP=1)
+  # The reader's settings (apps/latency/top.c, workload.c): its period (0: no reader), with SUNSTONE_ACCOUNT_IRQ_COMPARE
+  # the IRQ accounting writer (0 the current, 1 the original), and the pace of the two A76 streams in bytes per second
+  # (0: unpaced).
+  set(SUNSTONE_LATENCY_TOP_PERIOD_US 0 CACHE STRING "The sysinfo top reader's period in microseconds (0: no reader)")
+  set(SUNSTONE_LATENCY_TOP_IRQ_WRITER 0 CACHE STRING "The IRQ accounting writer with SUNSTONE_ACCOUNT_IRQ_COMPARE: 0 current, 1 original")
+  set(SUNSTONE_LATENCY_A76_BYTES_PER_SECOND "0,0" CACHE STRING "The pace of the CPU6 and CPU7 streams in bytes per second (0: unpaced)")
+  if(NOT SUNSTONE_LATENCY_TOP_PERIOD_US MATCHES "^[0-9]+$" OR NOT SUNSTONE_LATENCY_TOP_IRQ_WRITER MATCHES "^[01]$" OR
+     NOT SUNSTONE_LATENCY_A76_BYTES_PER_SECOND MATCHES "^[0-9]+,[0-9]+$")
+    message(FATAL_ERROR "SUNSTONE_LATENCY_TOP_PERIOD_US, SUNSTONE_LATENCY_TOP_IRQ_WRITER or SUNSTONE_LATENCY_A76_BYTES_PER_SECOND is malformed")
+  endif()
+  string(REPLACE "," ";" latency_a76 "${SUNSTONE_LATENCY_A76_BYTES_PER_SECOND}")
+  list(GET latency_a76 0 latency_a76_6)
+  list(GET latency_a76 1 latency_a76_7)
+  target_compile_definitions(${latency_name} PRIVATE SUNSTONE_LATENCY_TOP_PERIOD_US=${SUNSTONE_LATENCY_TOP_PERIOD_US}ull
+    SUNSTONE_LATENCY_TOP_IRQ_WRITER=${SUNSTONE_LATENCY_TOP_IRQ_WRITER}ull
+    SUNSTONE_LATENCY_A76_6_BYTES_PER_SECOND=${latency_a76_6}ull SUNSTONE_LATENCY_A76_7_BYTES_PER_SECOND=${latency_a76_7}ull)
 endif()
 if(SUNSTONE_LATENCY_CONTROL)
   target_sources(${latency_name} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../control.c")
@@ -89,6 +105,8 @@ endif()
 if(SUNSTONE_LATENCY_NPU)
   target_sources(${latency_name} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../npu.c")
   target_compile_definitions(${latency_name} PRIVATE SUNSTONE_LATENCY_NPU=1)
+  # The input reader of apps/cpu-npu-concurrency: /input/models and /input/vectors into acquired memory.
+  target_include_directories(${latency_name} PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/cpu-npu-concurrency")
 endif()
 if(SUNSTONE_LATENCY_NC)
   target_sources(${latency_name} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../nc.c")

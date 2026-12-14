@@ -24,7 +24,7 @@ int a733_display_native_enter(struct a733_platform_locks *l,uint64_t d)
 void a733_display_native_leave(struct a733_platform_locks *l)
 {assert(l==(void *)&n&&n.held);n.held=0;}
 void a733_display_native_retain(struct a733_platform_locks *l)
-{assert(l==(void *)&n&&n.held);n.retained=1;}
+{assert(l==(void *)&n&&n.held);n.held=0;++n.retained;}
 int a733_display_native_read(uintptr_t a,uint32_t *out)
 {return read32(&m,&native.binding.resources,a,out);}
 int a733_display_native_write(uintptr_t a,uint32_t value)
@@ -132,9 +132,9 @@ int main(void)
     owner_ok=1;assert(a733_display_native_prepare(&native,m.now+100000));
     assert(run_native()==DISPLAY_SCANOUT_READY);m.fail_write=1;
     assert(a733_display_native_request(&native,DISPLAY_SCANOUT_START,m.now+100000));
-    assert(run_native()==DISPLAY_SCANOUT_FAULT_RETAINED&&n.retained&&n.held);
+    assert(run_native()==DISPLAY_SCANOUT_FAULT_RETAINED&&n.retained&&!n.held);
     before=m.calls;assert(a733_display_native_poll(&native)==DISPLAY_SCANOUT_FAULT_RETAINED&&before==m.calls);
-    puts("wrong-task admission has no effects; uncertain native write retains the common mutex and terminal polling makes no MMIO");
+    puts("wrong-task admission has no effects; uncertain native write gives the common mutex back and terminal polling makes no MMIO");
     /* Replay authenticates before changing phase and again inside DE admit.
      * Its immutable ring needs one full walk across both checks. */
     replay_fixture=5;c=fixture();assert(a733_display_native_init(&native,&c));

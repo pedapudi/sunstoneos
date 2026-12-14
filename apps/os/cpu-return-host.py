@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Layout and result decoding of an OS bench run (the returning lifetime).
+"""Layout and result decoding of an OS bench run.
 
-A returning OS image halts after its application calls ss_finish or ss_fail and serves USB0, where the host reads its
+An OS image halts after its application calls ss_finish or ss_fail and serves USB0, where the host reads its
 records (SS_HOST_MEMORY_OP) before it sends `reboot usb` (tools/board.py Live.bench). Its watchdog marker names the WDT0
 mode that the host arms (include/sunstone_crumb.h), and its result record ss_result_record holds the application's result
 or its failure (apps/os/host.py). geometry() reads the linked addresses of those records, and the application decodes its
@@ -28,7 +28,7 @@ require = host.require
 thermal_capture = host.module('return_host_thermal', ROOT / 'apps/os/cpu-return-thermal.py')
 gpu_capture = host.module('return_host_gpu', ROOT / 'apps/os/gpu-return.py')
 npu_capture = host.module('return_host_npu', ROOT / 'apps/os/npu-report.py')
-# Image RAM below the session page; every run backs it up and restores it.
+# Image RAM (tools/memory_layout.py); every run backs it up and restores it.
 IMAGE_RAM = memory_layout.extent(LAYOUT['image']['image_ram'])
 # The cached writable RAM: data, bss, stacks and heap, below the monitor interval.
 RAM = tuple(LAYOUT['image']['ram'])
@@ -122,9 +122,9 @@ def geometry(image):
                 symbols['__bss_start'][0] <= address < address + size <= symbols['__bss_end'][0],
                 'Radio result descriptor differs from writable image BSS.')
         result['radio_result'] = {'address': address, 'bytes': size}
-    # What a run publishes about its NPU memory and timing. Every image links the NPU service, but only a session of an
-    # application that uses the NPU (its image links an NPU entry point, tools/sunstone_abi.py NPU_ENTRY_POINTS) grants it,
-    # so only such an image's NPU records are read.
+    # What a run publishes about its NPU memory and timing. Every image links the NPU service, but only an application
+    # that uses the NPU (its image links an NPU entry point, tools/sunstone_abi.py NPU_ENTRY_POINTS) opens it, so only
+    # such an image's NPU records are read.
     begin, end = result['cached_writable']
     npu = host.abi.uses_npu(symbols)
     for symbol, key, bytes_ in (('os_npu_guard_record', 'npu_guard', 64),
@@ -159,7 +159,7 @@ def decode_npu_stop(raw, epoch, generation):
     report = dict(zip(npu_capture.FIELDS, struct.unpack_from(npu_capture.LAYOUT, raw)))
     require((report['magic'], report['version'], report['bytes'], report['epoch'], report['generation']) ==
             (npu_capture.MAGIC, 1, npu_capture.REPORT_BYTES, epoch, generation),
-            'Native NPU stop layout or session differs.')
+            'Native NPU stop layout or run (epoch, generation) differs.')
     require((report['finished'], report['stopped'], report['retained']) == (1, 1, 0),
             'Native NPU local stop incomplete or faulted.')
     # Functional mismatch/refusal does not revoke local quiescence. Its copied
@@ -212,7 +212,7 @@ def decode_published(copied, geometry):
 
 
 def mandatory_return(copied, qualification, epoch, generation):
-    """Validate the NPU's local stop, when the session grants it, before anything else is decoded."""
+    """Validate the NPU's local stop, when the image uses the NPU, before anything else is decoded."""
     result = {}
     if 'npu_stop' in qualification:
         result['npu_stop'] = decode_npu_stop(copied['npu-stop'], epoch, generation)
@@ -222,7 +222,7 @@ def mandatory_return(copied, qualification, epoch, generation):
 def decode_rails(raw):
     """The clock owner's last confirmed PMIC readbacks; zero means unread.
 
-    These readings follow the owner's close, which settles every granted rail,
+    These readings follow the owner's close, which settles every rail it raised,
     and precede the external helper's rail normalization.
     """
     dcdc5, dcdc3 = struct.unpack('<2I', raw)
@@ -252,10 +252,9 @@ def main():
     parser.add_argument('--image', type=Path)
     parser.add_argument('--record', type=Path, required=True)
     parser.add_argument('--epoch', type=lambda x: int(x, 0), required=True)
-    parser.add_argument('--generation', type=lambda x: int(x, 0), required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
-    payload = host.decode_result(args.record.read_bytes(), args.epoch, args.generation)
+    payload = host.decode_result(args.record.read_bytes(), args.epoch)
     with args.output.open('xb') as stream:
         stream.write(payload)
     print(json.dumps({'bytes': len(payload), 'sha256': hashlib.sha256(payload).hexdigest()}))

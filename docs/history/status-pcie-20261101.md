@@ -46,5 +46,5 @@ that authority. Bridges/switches, ASPM, root DMA and physical Gen3/fallback
 qualification remain open. NVMe writes require user-designated scratch
 media and coordinator approval.
 
-See [PCIe](../pcie.md), [endpoint test](../pcie-test-application.md),
-[application](../pcie-application.md) and [NVMe](../pcie-nvme.md).
+See [PCIe](../pcie.md), endpoint test,
+application and NVMe.

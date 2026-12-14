@@ -25,9 +25,9 @@ freshness deadline carry that deadline. Readers can skip unfamiliar fields by na
 | `cpu/<core>`, `task/<id>` | Boot topology supplies core type (enum). The generic timer supplies counter frequency (Hz). Task registration supplies name (string), initial priority and initial affinity mask (unsigned, unitless). The scheduler supplies execution state (enum). Core 0 supplies run time (unsigned ticks), including its idle task. The other cores expose task inventory and IRQ counters. |
 | `irq/<core>/<intid>`, `rt/<core>/<path>` | The interrupt port supplies entry count and outer interrupt time (ticks). A measured release path supplies sample count, worst wake and absolute period jitter (ns), and missed declared deadlines (count). Path and epoch distinguish ISR entry, task wake and benchmark phase. |
 | `rt/partition`, `rt/class/{quiet-a55,quiet-a76,streaming-a55,streaming-a76,service}` | Boot partition plan supplies active state, declared real-time, quiet and bulk core masks, reserved L3 way groups and ways, programmed `CLUSTERPARTCR_EL1`, wake working-set bytes, and declared working-set bytes. Each class row supplies assigned core mask, L3 scheme and ways, measured busy-phase mean and maximum wake latency (ns, unavailable where unmeasured), wake cache-line footprint, and measurement conditions. |
-| `device/<instance>`, `usb/<port-path>` | Linked service declaration, grant and owner supply class, admitted/open/fault state and last fault code. The USB host publishes attachment generation, bus/port, descriptor class, vendor and product IDs at enumeration. A linked controller and a device attached to it are different objects. |
+| `device/<instance>`, `usb/<port-path>` | Linked service class, whether its owner has started (an optional service starts at its first open), last owner phase (closed, opening, open, closing, fault) and last fault step. The USB host publishes attachment generation, bus/port, descriptor class, vendor and product IDs at enumeration. A linked controller and a device attached to it are different objects. |
 | `thermal/{cpub,ddr,npu,cpul,gpu}`, `clock/<domain>`, `rail/<output>` | Thermal policy supplies temperature (signed m°C), level and freshness. Clock and rail owners publish last verified rate (Hz), source, enabled state and voltage (µV) where known. Distinguish a programmed setpoint from a measured supply voltage. |
-| `mem/ledger`, `mem/heap`, `mem/large-<index>` | Allocator publishes usable, free and metadata bytes from one accounting update. The C heap reports its break high-water mark in bytes. Session regions report capacity in bytes and loader state. Heap and region reservations already count against the ledger. |
+| `mem/ledger`, `mem/heap` | Allocator publishes usable, free and metadata bytes from one accounting update. The C heap reports its break high-water mark in bytes. Heap reservations already count against the ledger. |
 | `net/wifi0`, `socket/<id>`, `bt/hci0` | Radio/network owner supplies station phase, link state, traffic bytes and TCP state, acknowledged bytes and smoothed RTT (µs). Bluetooth owner supplies controller state, link count and faults. Publish link and traffic diagnostics without credentials or key material. |
 | `accel/{gpu0,npu0,video-decode0,video-encode0,dma0}` | Each engine owner supplies admitted state, submissions, completions, faults and cumulative busy ticks where it observes start and completion. Count elapsed time since the first active job, including the open interval at sample time. Close the interval on the last completion. Label queued-to-complete occupancy separately where hardware execution time is unavailable. |
 | `app/<linked-app>/<instance>` | The application declares field names, types and units. For example, a controller can publish completed cycles (unsigned count) and last cycle duration (unsigned ns). The shell needs no application-specific code. |
@@ -38,8 +38,8 @@ The Vulkan owner counts each accepted render, compute or transfer request once, 
 firmware commands. At shutdown it records completed requests before marking outstanding work as faulted.
 
 The image supplies static descriptors from its linked service/start and interrupt route tables. CPUs come from the
-boot topology, regions from the session, tasks and sockets from creation, and USB devices from enumeration.
-An ungranted service can report its admission state without probing hardware. Counts come from these sources.
+boot topology, tasks and sockets from creation, and USB devices from enumeration.
+An optional service that has not started reports that state without probing hardware. Counts come from these sources.
 Each dynamically registered object acquires its own storage. The directory, schemas, observation records and
 task accounting cells live in the shared FreeRTOS heap, so they remain accessible across application address
 spaces. A buffer supplied by a reader stays in that reader's address space. Registration reports exhaustion.
@@ -204,7 +204,7 @@ Start records use a linear prefix sized from the image's declared boot events an
 the end of startup and retain it for this boot. Runtime records wrap in the per-core rings. `dmesg` starts with
 the sealed prefix and the oldest retained runtime record even on the first login hours later. Overflow or an
 oversized record produces a counted gap. Earlier ROM output is outside this capture. RTC breadcrumbs continue to
-carry reset-surviving progress and fault state. [Board start](../../apps/board/main.c) · [RTC breadcrumbs](../../include/sunstone_crumb.h)
+carry reset-surviving progress and fault state. [Board start](../../apps/os/main.c) · [RTC breadcrumbs](../../include/sunstone_crumb.h)
 
 An image with SSH reserves 4,096 live log bytes per core by default. The one-minute system-information workload
 opens 22 SSH connections. Each first-attempt login uses 88 bytes. A peer disconnect uses 56 bytes and a TCP EOF uses
@@ -251,7 +251,7 @@ channel's working directory. SSH continues stepping other channels while Python 
 | VM and GC | At start take the image's declared heap bytes from the unified allocator, align for GC and call `gc_init` and `mp_init`. Use the task's real stack bounds. GC scans that task's stack, saved AArch64 registers and registered VM roots. All Python allocation, callbacks and GC run there with IRQs enabled. A startup allocation failure refuses the invocation. Teardown closes files and registry handles, deinitializes the VM and returns its allocation. |
 | Input and output | Bind `mp_hal_stdin_rx_chr`, `mp_hal_stdout_tx_strn` and stream polling to the command endpoints. Only the interpreter task sleeps on input or room. Deliver Ctrl-C as a pending `KeyboardInterrupt` through the VM event hook, including in a compute loop. Disconnect wakes blocked I/O and cancels execution at a VM safe point, even if user code catches Ctrl-C. |
 | Time | Derive `mp_hal_ticks_us` and `mp_hal_ticks_ms` from the monotonic counter using the port's wrap semantics. Sleep and timed waits use a registered service deadline. A VM event hook sees both expiry and cancellation. |
-| Scripts, files and imports | `python path.py` opens the path relative to the session directory. The import/stat and file stream hooks use the SD owner binding to `ss_open/read/write/lseek/stat/close` and its directory iterator. Preserve negated errno, append/truncate semantics, served root and session write grant. Unsupported seeks report an error. |
+| Scripts, files and imports | `python path.py` opens the path relative to the session directory. The import/stat and file stream hooks use the SD owner binding to `ss_open/read/write/lseek/stat/close` and its directory iterator. Preserve negated errno, append/truncate semantics, served root and the card's write fence. Unsupported seeks report an error. |
 | Device access | Expose typed reads through `sunstone`. Omit `machine.mem*`, interrupt masking, native emitters, inline assembly, native `.mpy` imports, FFI and arbitrary-address views such as `uctypes` and address-based `bytearray_at`. The driver owns MMIO, interrupts and device memory. Scripts receive copies of strings, fields and records. |
 
 [GC register helper](https://github.com/micropython/micropython/blob/v1.29.0/shared/runtime/gchelper_generic.c) ·
@@ -290,24 +290,23 @@ banner on the same channel. [SSH bridge](../../tools/mpremote_ssh.py) · [mpremo
 
 ## Existing status interfaces
 
-A compatibility wrapper preserves return values, grants, freshness and error behavior for existing callers.
+A compatibility wrapper preserves return values, freshness and error behavior for existing callers.
 Observers read data at its source. In particular, a registry read cannot consume a fault, issue a mailbox request,
 scan a live stack or open a device.
 
 | Existing interface | Disposition and reason |
 | --- | --- |
 | `ss_thermal_status`, `ss_throttled` | Wrap thermal reporting at policy publication. Keep the fast throttle test. `ss_thermal_status` currently collects policy fields independently of the packed level/deadline word. [Thermal policy](../../apps/os/thermal.c) |
-| `ss_radio_status`, `ss_bluetooth_status` | Keep the application lifecycle calls and their absent-service behavior. Publish phase/failure from the radio owner and granted HCI state from the Bluetooth owner. The radio status alone contains no TCP or station traffic counts. [Radio](../../apps/os/radio_scan.c) · [Bluetooth](../../apps/os/bluetooth.c) |
+| `ss_radio_status`, `ss_bluetooth_status` | Keep the application lifecycle calls and their absent-service behavior. Publish phase/failure from the radio owner and HCI state from the Bluetooth owner. The radio status alone contains no TCP or station traffic counts. [Radio](../../apps/os/radio_scan.c) · [Bluetooth](../../apps/os/bluetooth.c) |
 | `ss_cpu_topology_info`, `ss_cpu_topology`, `ss_cpu_observations` | Keep the placement and boot-observation APIs. Read immutable topology for CPU records. [Topology API](../../runtime/cpu_topology_app.c) |
 | `ss_clock_info` | Replace text as the telemetry source. Publish from the owner values used by its formatter. Keep the existing line format for applications and fixtures that parse it. [Formatter](../../apps/os/cpu.c) · [Example consumer](../../apps/dma-events/main.c) |
 | `ss_dma_owner_stats`, `ss_storage_owner_stats` | Wrap owner counters for registry readers. Keep the application's conditional reads, DMA result geometry and SD histogram for diagnostics. The read-only SD loader exposes its stats after close. [DMA contract](../../include/sunstone_dma.h) · [Storage contract](../../include/sunstone_storage.h) |
 | `ss_npu_queue_status`, `ss_npu_model_info`, `ss_npu_last_fault` | Keep fence polling, model sizing and the destructive mailbox fault read. Publish model counts and fault events at the owner. Model info can itself need a mailbox round trip. [Queue](../../runtime/npu_app_queue.c) · [Mailbox](../../runtime/npu_app.c) |
-| `ss_large_status` | Keep region readiness for application control flow. Mirror state and capacity by session index. [Large region service](../../apps/os/large.c) |
 | `ss_serial_info`, `ss_i2c_info`, `ss_gpio_info`, `ss_pwm_info` | Keep port and fault diagnostics. Publish from the owner when it records a change. GPIO and PWM info go through the owner command path. [Serial](../../apps/os/serial.c) · [I²C](../../apps/os/i2c.c) · [Header I/O](../../apps/os/hio.c) |
 | `ss_usb_serial_stats` | Wrap per-port stats at attach/service/detach. The public header and capture/lifetime checks consume this interface. [USB serial owner](../../drivers/usb/host/serial.c) · [Capture check](../../checks/usb-serial-capture.c) |
 | `struct ss_g2d_info`, `struct ss_rtc_info` | Keep the proof returned by `ss_g2d_open` and `ss_rtc_open[_with]`. These are records returned by operations. The respective owner publishes the observable fields. [G2D](../../include/sunstone_g2d.h) · [RTC](../../include/sunstone_rtc.h) |
 | `ulSunstoneControlStatsRead`, `ss_latency_snapshot` | Keep synchronized benchmark reads. The control stats need caller synchronization and the latency snapshot copies per-core results. Live health needs an owner publication at a measured release/deadline. Report unavailable in images without that source. [Control contract](../../include/sunstone_control.h) · [Latency recorder](../../runtime/latency.c) |
-| `core_load_take`, `ulSunstoneIrqCount` | Replace shared deltas with cumulative task/core/IRQ samples. Give the radio timeline its own cursor and preserve its record format; keep diagnostic IRQ-bin semantics for benchmark consumers. [Radio timeline producer](../../apps/board/radio.c) · [IRQ measurement](../../runtime/irq_count.c) |
+| `core_load_take`, `ulSunstoneIrqCount` | Replace shared deltas with cumulative task/core/IRQ samples. Give the radio timeline its own cursor and preserve its record format; keep diagnostic IRQ-bin semantics for benchmark consumers. [Radio timeline producer](../../apps/os/board-radio.c) · [IRQ measurement](../../runtime/irq_count.c) |
 | `stcp_info`, `ss_heap_peak`, `struct umem` | Keep the TCP-owner query, C heap high-water call and allocator. Copy socket stats while the connection is live. Publish ledger totals at committed changes. The ledger is mutable allocator state. [TCP](../../network/tcp/tcp.c) · [Heap](../../runtime/newlib.c) · [Ledger](../../include/umem.h) |
 
 ## Qualification

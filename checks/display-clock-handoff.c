@@ -10,6 +10,7 @@ static struct native_model {
     struct a733_display_pll pll;
     uint32_t ccu[0x2000/4],domains[10][3],osc,pck;
     unsigned setup,held,retained,reads,writes,late,auth_pending;
+    unsigned refuse_write; /* The write with this number is refused (a media fault after earlier writes). */
 } n;
 #define DISPLAY_MODEL_RESOURCE_ID (n.media.token.id)
 /* The register fixture checks the issuing media clock’s live token. */
@@ -33,9 +34,9 @@ static uint32_t *source_word(uintptr_t a)
     return reg(a);
 }
 static int source_read(void *v,uintptr_t a,uint32_t *out)
-{assert(v==&n && (n.setup || n.held) && !n.retained);++n.reads;*out=*source_word(a);return 1;}
+{assert(v==&n && (n.setup || n.held));++n.reads;*out=*source_word(a);return 1;}
 static int source_write(void *v,uintptr_t a,uint32_t value)
-{assert(v==&n && n.held && !n.retained);++n.writes;*source_word(a)=value;return 1;}
+{assert(v==&n && n.held);if(++n.writes==n.refuse_write)return 0;*source_word(a)=value;return 1;}
 static int source_enter(void *v,uint64_t deadline)
 {assert(v==&n && !n.held && m.now<deadline);n.held=1;return 1;}
 static void source_leave(void *v)
@@ -44,7 +45,8 @@ static void source_leave(void *v)
     assert(!a733_media_clock_prepared(&n.media) || n.pll.initialized);
     assert(!a733_display_pll_ready(&n.pll));
 }
-static void source_retain(void *v){assert(v==&n && n.held);n.retained=1;}
+/* A holder's fault gives the register mutex back (a733_platform_lock_retain); access needs it entered again. */
+static void source_retain(void *v){assert(v==&n && n.held);n.held=0;++n.retained;}
 static int source_barrier(void *v){assert(v==&n && n.held);return 1;}
 static int media_auth(void *v,const struct a733_media_clock_config *c,
                       const struct a733_clock_token *t,const struct a733_gpu_resource_lease *p)
@@ -100,7 +102,8 @@ static struct a733_display_handoff_config config(void)
         .request=request_image,.recovery_generation=3,.context=&m,.authorize_handoff=admission,
         .platform={consumer_now,NULL,frame,consumer_auth,consumer_read,consumer_write,barrier,panel,drain,quiet,NULL}};
 }
-static void prepare_sources(void)
+/* The registry, the PCK manager and an initialized media clock (DE and VO0) over the cold CCU words. */
+static void media_sources(void)
 {
     memset(&n,0,sizeof(n));memset(&m,0,sizeof(m));m.now=1;n.setup=1;n.pck=1;n.osc=0x10000002;
     n.ccu[0]=0xf8000000u|(99u<<8)|(99u<<16);
@@ -124,6 +127,10 @@ static void prepare_sources(void)
     const struct a733_media_clock_ops mo={source_now,media_auth,source_enter,source_leave,source_retain,source_read,source_write};
     assert(!a733_media_clock_init(&n.media,&mc,&mo,&n,&n.registry,&n.manager,2,&n.client.lease));
     assert(a733_media_clock_init(&n.media,&mc,&mo,&n,&n.registry,&n.manager,2,&pck));n.setup=0;
+}
+static void prepare_sources(void)
+{
+    media_sources();
     enum a733_media_clock_result mr=A733_MEDIA_PENDING;
     for(unsigned i=0;mr==A733_MEDIA_PENDING && i<100;++i)mr=a733_media_clock_poll(&n.media);
     assert(mr==A733_MEDIA_PREPARED && a733_media_clock_prepared(&n.media));
@@ -191,19 +198,67 @@ int main(void)
     calls=m.calls;n.media.cookie=&m;
     assert(!a733_display_handoff_request(&handoff,DISPLAY_SCANOUT_OBSERVE,m.now+10000));
     assert(a733_display_handoff_poll(&handoff)==DISPLAY_SCANOUT_FAULT_RETAINED && calls==m.calls);
-    assert(n.registry.failed && handoff.clock.id>handoff.original.id && n.media.token.id==handoff.clock.id);
+    assert(!n.registry.failed && handoff.clock.id>handoff.original.id && n.media.token.id==handoff.clock.id);
     puts("actual media/PLL publication and scanout start; copied/duplicate source and post-adoption mutation passed");
 
     restore_sources();bind();n.pll.config.context=&m;calls=m.calls;
     assert(a733_display_handoff_poll(&handoff)==DISPLAY_SCANOUT_FAULT_RETAINED);
-    assert(n.registry.failed && !handoff.transferred && handoff.clock.id==handoff.original.id && !handoff.resources.id && calls==m.calls);
+    assert(!n.registry.failed && !handoff.transferred && handoff.clock.id==handoff.original.id && !handoff.resources.id && calls==m.calls);
     restore_sources();bind();n.late=1;
-    assert(a733_display_handoff_poll(&handoff)==DISPLAY_SCANOUT_FAULT_RETAINED && handoff.failed && n.registry.failed);
+    assert(a733_display_handoff_poll(&handoff)==DISPLAY_SCANOUT_FAULT_RETAINED && handoff.failed && !n.registry.failed);
     assert(handoff.clock.id>handoff.original.id && n.media.token.id==handoff.clock.id && n.media.transferred && n.pll.transferred);
     assert(handoff.scanout.ownership.resources.id==handoff.clock.id && !handoff.scanout.phy.initialized);
     calls=m.calls;before=m.now;
     assert(a733_display_handoff_poll(&handoff)==DISPLAY_SCANOUT_FAULT_RETAINED && m.calls==calls && m.now==before);
     puts("prepublication refusal and postpublication deadline with retention preserve the only live token");
+
+    /* Model case, a fault while the display runs: the DE and VO0 blocks the media clock opened are gated and in reset
+     * again, every shared parent word (PLL_DE, PERI0, the fabric) and the DISPLL1 PHY words are as before the fault,
+     * the register mutex is given back, the token is released for the next owner and the fault has its number. */
+    restore_sources();bind();assert(run_handoff()==DISPLAY_SCANOUT_READY);
+    assert(a733_display_handoff_request(&handoff,DISPLAY_SCANOUT_START,m.now+10000));
+    assert(run_handoff()==DISPLAY_SCANOUT_ACTIVE);
+    uint32_t ccu_before[0x2000/4],phy_before[sizeof(m.phy)/sizeof(*m.phy)];
+    memcpy(ccu_before,n.ccu,sizeof(ccu_before));memcpy(phy_before,m.phy,sizeof(phy_before));
+    n.pll.config.context=&m;
+    assert(a733_display_handoff_poll(&handoff)==DISPLAY_SCANOUT_FAULT_RETAINED);
+    static const struct {unsigned offset;uint32_t bits;} leaf[]={{0xa00,1u<<31},{0xa04,0x10001},{0xa74,0x10000},
+        {0x1588,1u<<31},{0x158c,0x10001},{0x150c,0x10001},{0x16c4,0x10001},{0x16e4,0x10000}};
+    for(unsigned i=0;i<sizeof(leaf)/sizeof(*leaf);++i){
+        assert(ccu_before[leaf[i].offset/4]&leaf[i].bits);assert(!(n.ccu[leaf[i].offset/4]&leaf[i].bits));
+    }
+    static const unsigned parents[]={0x0,0xa0,0x2e0,0x500,0x580,0x588,0x5c0,0x5e0,0x5e4,0x1908,0x1928};
+    for(unsigned i=0;i<sizeof(parents)/sizeof(*parents);++i)assert(n.ccu[parents[i]/4]==ccu_before[parents[i]/4]);
+    assert(!memcmp(phy_before,m.phy,sizeof(phy_before)));
+    assert(n.media.contained && handoff.fault_order && !n.held && !n.registry.failed);
+    assert(a733_clock_token_status(&n.registry,&handoff.clock)==A733_CLOCK_INVALID);
+    {struct a733_clock_token next;
+     assert(a733_clock_acquire(&n.registry,55,0,A733_CLOCK_VO0|A733_CLOCK_DE_SYS|A733_CLOCK_DISPLL1,1000000,&next)==A733_CLOCK_OK);}
+    puts("a fault while scanning out leaves DE and VO0 gated and in reset, DISPLL1 and the parents unchanged, the token free");
+
+    /* Model case, the media clock's own fault partway through its cold start: the seventh write (the VO0 module
+     * source) is refused after six reset releases. Each reset it released is asserted again, newest first and read
+     * back, so every CCU word, parents and fabric included, is as the cold start found it; the mutex is given back,
+     * the token released and the fault numbered. */
+    media_sources();
+    uint32_t cold[0x2000/4];memcpy(cold,n.ccu,sizeof(cold));n.refuse_write=7;
+    enum a733_media_clock_result mr=A733_MEDIA_PENDING;
+    for(unsigned i=0;(mr==A733_MEDIA_PENDING || mr==A733_MEDIA_BUSY) && i<100;++i)mr=a733_media_clock_poll(&n.media);
+    assert(mr==A733_MEDIA_RETAINED && n.media.fault_order && n.media.contained && !n.held && n.writes==13);
+    assert(!memcmp(cold,n.ccu,sizeof(cold)) && !n.registry.failed);
+    assert(a733_clock_token_status(&n.registry,&n.media.token)==A733_CLOCK_INVALID);
+    /* The thermal rule: once the THS holder has faulted, a media cold start is refused with the named reason, before
+     * it takes a token or touches a register. */
+    media_sources();
+    struct a733_clock_token ths;
+    assert(a733_clock_acquire(&n.registry,7,A733_CLOCK_OSC|A733_CLOCK_REF|A733_CLOCK_FABRIC,
+        A733_CLOCK_THS|A733_CLOCK_GPADC24M,1000000,&ths)==A733_CLOCK_OK);
+    assert(a733_clock_retain(&n.registry,&ths)==A733_CLOCK_OK);
+    n.reads=n.writes=0;
+    assert(a733_media_clock_poll(&n.media)==A733_MEDIA_REFUSED && n.media.refusal==A733_CLOCK_REFUSE_NO_TEMPERATURE);
+    assert(!n.writes && !n.reads && !n.media.token.id);
+    puts("a media fault after its first writes puts back every reset it released; with no temperature reading the "
+         "media start is refused untouched");
     free(register_checkpoint);return 0;
 }
 

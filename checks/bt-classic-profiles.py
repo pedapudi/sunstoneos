@@ -14,8 +14,8 @@ CHECK_INPUTS = [
     'apps/os/bluetooth-classic.c',
     'apps/os/bluetooth-classic.h',
     'apps/os/bluetooth-classic-audio.h',
-    'apps/bluetooth/security-source.py',
-    'apps/bluetooth/security-source.json',
+    'drivers/bluetooth/security-source.py',
+    'drivers/bluetooth/security-source.json',
     'include/sunstone_classic.h',
     'drivers/bluetooth/bt_hid_host.c',
     'drivers/bluetooth/bt_classic_inquiry.c',
@@ -42,7 +42,7 @@ def main():
                     '-I', ROOT / 'include', *sources, '-o', image], check=True)
     subprocess.run([image], check=True)
     security = options.output.resolve() / 'security'
-    subprocess.run([sys.executable, ROOT / 'apps/bluetooth/security-source.py',
+    subprocess.run([sys.executable, ROOT / 'drivers/bluetooth/security-source.py',
                     '--source', options.security, '--output', security], check=True)
     owner = options.output.resolve() / 'classic-owner'
     subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O1', '-g',

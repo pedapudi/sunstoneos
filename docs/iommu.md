@@ -86,8 +86,8 @@ sets. The USB master has no power-domain property in that device tree.
 The GPU/display application can therefore use USB0 programmed I/O while retaining
 the display mask `0x0100`. It does not enable USB DMA, install USB translations,
 or inspect USB micro-register faults. Initial exclusion and drain still cover
-every DMA master, and unexpected global bank faults retain the session.
-The [G2D fill/copy application](g2d.md) uses the same exclusion rule with its
+every DMA master, and unexpected global bank faults retain the IOMMU.
+The [G2D fill/copy application](history/g2d-20261213.md) uses the same exclusion rule with its
 master-10 profile. Its fixed source, output and command mappings remain owned
 until whole-board power removal.
 
@@ -268,7 +268,7 @@ drain.
   is enabled.
 - **USB stays bypassed.** The device tree lists USB as an IOMMU master with no
   power domain, and the Linux setup writes its bypass to 1. The OS image's USB
-  controllers run DMA throughout a session, so the first attach sets USB's
+  controllers run DMA throughout a boot, so the first attach sets USB's
   bypass with the attached masters. The owner touches no other unattached
   master: those micro registers need the master's power domain and clocks, and
   the Linux register wrappers skip a master that has not probed.
@@ -316,11 +316,9 @@ drain.
   failure's step, address and readback value. Faulted partial detach can leave
   reservations linked while peers hold the directory.
 
-The owner is the only IOMMU programmer in an OS image. The OS build refuses
-`SUNSTONE_A733_OS_USB_JPEG`, whose decoder still programs the banks through
-drivers/iommu/a733_iommu.c, until that decoder attaches through the owner. The
-two files also define one symbol, `a733_iommu_programmer`, so a link of both
-fails.
+The owner is the only IOMMU programmer in an OS image. drivers/iommu/a733_iommu.c,
+which the standalone images use, defines the same symbol, `a733_iommu_programmer`,
+so a link of both fails.
 
 Table memory comes from the caller through an allocation callback; the OS image
 supplies non-cacheable pages from the unified allocator. The owner never writes
@@ -328,7 +326,7 @@ the IOMMU bus gate words. A caller attaches a master only while that master's
 power domain is on and its clocks run.
 
 Status: host-tested. The host test, [a733-iommu-owner.py](../checks/a733-iommu-owner.py),
-runs one session in which G2D (master 10) attaches first and the decoder
+runs one sequence in which G2D (master 10) attaches first and the decoder
 (masters 6 and 7) attaches second; all three are on bank 1. A register model
 records every access, and a walk model translates each master's IOVA from its
 own bank's directory base through table memory. The test checks the

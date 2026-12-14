@@ -7,7 +7,7 @@
 #include "sunstone_i2c.h"
 #include <string.h>
 
-void i2c_scan_main(const struct ss_grant *grant);
+void i2c_scan_main(void);
 void i2c_scan_init(void);
 
 #define MAGIC UINT64_C(0x3143325f5343414e)   /* "NAC_2C1" little-endian marker, checked by host.py */
@@ -25,6 +25,8 @@ _Static_assert(sizeof(struct record)==152,"record size");
 struct report {uint64_t magic;uint32_t version,records,records_expected,failed;uint64_t reserved;struct record record[BUSES*RATES];};
 _Static_assert(sizeof(struct report)==32+BUSES*RATES*152,"report size");
 static struct report report;
+/* The report is larger than the fixed 48-byte result record. */
+const uint32_t ss_result_bytes = sizeof(struct report);
 
 static void wait_for(int (*call)(unsigned,uint32_t),unsigned bus,uint32_t rate,int *status)
 {
@@ -86,14 +88,13 @@ void i2c_scan_init(void)
     ss_main_task(2, 8192, SS_CORE(2));
     ss_progress_window(2000000);
 }
-void i2c_scan_main(const struct ss_grant *grant)
+void i2c_scan_main(void)
 {
-    (void)grant;
     static const uint32_t rates[RATES]={100000,400000};
     /* The CPU clock owner raises both clusters while the application starts. Like the other CPU-return applications,
      * scan only once it has finished and the thermal policy is not throttling, so the scan sees a settled system. */
     while(!ss_clock_ready()||ss_throttled()){
-        if(ss_live()<0)ss_fail(0x1c20);
+        if(ss_stop_requested())ss_fail(0x1c20);
         ss_progress();
         ss_usb_wait(1000);
     }

@@ -2,8 +2,7 @@
 """Exercise tools/board.py with a fake FEL and board; no USB access.
 
 The model covers ownership, transfers, WDT recovery and the durable queue.
-Optional --hello prepares a real generic CPU-return ELF without a board; the generic-npu group also takes
---npu-image, a generic ELF whose application declares the NPU.
+Optional --hello prepares a real OS ELF for the bench without a board (the offline group).
 """
 import argparse
 import contextlib
@@ -97,6 +96,9 @@ class Model:
         if variant=='card-cold-record':
             # The RTC clock source after boot0's unkeyed gain write, and the ROM redirect words, which must read clear.
             self.registers.update({0x07090000:0x401c})
+        if variant=='card-once-loop-kept':
+            # The card gate recorded one hang reset earlier in this power epoch (include/a733_card_fel_gate.h).
+            self.registers[0x07090100]=0xb0000729
         self.replay_writes = []  # (address, value) of each register store the arming replay made
         self.calls = []
         self.writes = []    # (address, bytes) of every write, in order: the sealed source is gone after the call
@@ -146,11 +148,15 @@ class Model:
                 if early:
                     self.registers[board.crumbs.RTC+0x110]=0x0c040c02
             else:
-                # The OS's stop at the finish time (or after `reboot usb`, stop_target 3) reset the system through EL3 with
-                # WDT0 disarmed and the FEL request in GP2; the gate kept LAST and stored its request record (D2, D3).
+                # The OS's stop on `reboot usb` (over --usb0-run, or the runner's at its limit) reset the system through EL3
+                # with WDT0 disarmed and the FEL request in GP2; the gate kept LAST and stored its request record (D2, D3).
                 self.registers[flag]=0x0c024800
-                self.registers[board.crumbs.RTC+0x100]=0x5c0d0001
-                self.registers[board.crumbs.RTC+0x104]=board.crumbs.EL3_STOP<<16|0x6000|getattr(self,'stop_target',4)
+                # A resident OS keeps a TAG with the gate's boot-loop times; card-once-loop-reset: the image hung once
+                # during the run, and the gate recorded that reset's time before it booted the card again.
+                tag=self.registers.get(board.crumbs.RTC+0x100,0)
+                self.registers[board.crumbs.RTC+0x100]=(0xb0000905 if self.variant=='card-once-loop-reset' else
+                                                        tag if tag>>25==0x58 else 0x5c0d0001)
+                self.registers[board.crumbs.RTC+0x104]=board.crumbs.EL3_STOP<<16|0x6000|getattr(self,'stop_target',3)
             self.registers[board.crumbs.WDT_MODE]=0
             return
         self.registers[flag]=0x0c024000|self.registers[board.crumbs.WDT_MODE]&0xff
@@ -168,7 +174,7 @@ class Model:
                 and self.clock>=getattr(self,'reset_at',0):
             self.number += 1
             self.pending = False
-            if not self.launched:self.card_reset()  # the session's WDT0 reset reaches the new instance
+            if not self.launched:self.card_reset()  # the run's WDT0 reset reaches the new instance
             if getattr(self,'second_reset_at',None) is not None:
                 # The warm proof re-entered FEL with WDT0 re-armed at 0xb1; its expiry is the next reset.
                 self.pending,self.reset_at,self.second_reset_at=True,self.second_reset_at,None
@@ -246,7 +252,7 @@ class Model:
                         self.registers.get(board.crumbs.RESET_WORDS['flag'])==board.crumbs.BOOT_ONCE:
                     # The software reset starts the card boot: the gate, boot0 (DRAM training 5.1 s measured), stage 2's open and
                     # slot load (about 1 s). The stopping stage 2 then resets the system itself; -fallback adds the 26 s wait and
-                    # ROM 0x20. A full card boot adds the image's modeled 1 s lifetime and the gate's 16 s 0xb1 interval.
+                    # ROM 0x20. A full card boot adds the runner's 1 s limit and the gate's 16 s 0xb1 interval.
                     if self.variant.startswith('card-once-expiry'):
                         # The 0xb1 expiry 16.97 s after the last restart (port 3-3), or the build's own reset after its 26 s wait.
                         self.pending,self.reset_at=True,self.clock+0.6+0.1+5.1+1+(26.6 if self.variant.endswith('fallback') else 16.97)
@@ -275,7 +281,7 @@ class Model:
                     self.pending=True
                     if self.registers.get(board.crumbs.RESET_WORDS['flag'])==board.crumbs.BOOT_ONCE:
                         # The card boots: the 4 s WDT0 interval, the gate and boot0 (DRAM training 5.1 s measured), the slot load
-                        # (a few seconds) and the image's modeled 1 s lifetime and 4 s final interval, with no FEL instance meanwhile.
+                        # (a few seconds), the runner's 1 s limit and the 4 s final interval, with no FEL instance meanwhile.
                         self.reset_at=self.clock+4+5.1+3+1+4
                         if self.variant=='card-once-late':self.reset_at=self.clock+board.boot_once_deadline(1)['total_s']+5
                 if address==board.crumbs.WDT_MODE and value&1 and self.variant=='partial-arm' and not self.arm_failed:
@@ -324,15 +330,16 @@ class Model:
                     self.registers[board.crumbs.WDT_MODE] = 0xb1
                 elif self.variant == 'missing-return':
                     self.registers[board.crumbs.RTC+0x104] = 0
-                elif self.variant == 'wrong-return-session':
+                elif self.variant == 'wrong-return-epoch':
                     self.registers[board.crumbs.RTC+0x100] ^= 1
                 if self.variant.startswith('resident-'):
-                    # The DEADLINE stop's ending: EL3 disarmed WDT0 and reset with the FEL request; the card gate kept LAST
-                    # and stored its request record (D2, D3). resident-watchdog is the old ending, a WDT0 expiry.
+                    # The REBOOT_USB stop's ending (the runner's reclaim): EL3 disarmed WDT0 and reset with the FEL request;
+                    # the card gate kept LAST and stored its request record (D2, D3). resident-watchdog is the old ending, a
+                    # WDT0 expiry.
                     old = self.variant == 'resident-watchdog'
                     self.registers[board.crumbs.WDT_MODE] = 1 if old else 0
                     self.registers[board.crumbs.RESET_WORDS['flag']] = 0 if old else 0x0c024800
-                    self.registers[board.crumbs.RTC+0x104] = board.crumbs.EL3_STOP << 16 | (0x5000 if old else 0x6004)
+                    self.registers[board.crumbs.RTC+0x104] = board.crumbs.EL3_STOP << 16 | (0x5000 if old else 0x6003)
                     if self.variant == 'resident-overrun':self.registers[board.crumbs.RTC+0x104] |= 0x8
                     if self.variant == 'resident-stale':self.registers[board.crumbs.RTC+0x100] ^= 1
                     if self.variant == 'resident-wrong-status':self.registers[board.crumbs.RTC+0x104] ^= 0x1000
@@ -447,10 +454,10 @@ class Model:
         self.clock+=hashed/(0.2e6 if self.variant=='digest-slow' else self.digest_rate)
 
 
-def lifecycle(root,variant,restore=False,dirty=None,grant='absent',resident=False,recovery=False,entry=1,configure=None,
+def lifecycle(root,variant,restore=False,dirty=None,resident=False,recovery=False,entry=1,configure=None,
               verify=None,uploads=None,setup=None,helper=False,bench=None):
-    """BENCH, a geometry, makes the plan an OS bench run's (format generic, the returning lifetime); setup installs the
-    modeled OS (bench_board). A bench run preserves no DRAM."""
+    """BENCH, a geometry, makes the plan an OS bench run's (format generic); setup installs the modeled OS (bench_board).
+    A bench run preserves no DRAM."""
     root.mkdir()
     args=arguments(root, development=resident or recovery or bench is not None)
     if configure:configure(args)
@@ -491,20 +498,20 @@ def lifecycle(root,variant,restore=False,dirty=None,grant='absent',resident=Fals
                 self.record['cleanup_failure']='injected returned USB source cleanup failure'
         def prepare(self,info):
             if dirty:self.record[dirty]=True
-            plan={'epoch':1,'generation':2,'watchdog':{'mode':0xb1,'session_seconds':1},
+            plan={'epoch':1,'generation':2,'watchdog':{'mode':0xb1},'run_seconds':1,
                   'uploads':uploads or [(0x41000000,args.image)],'launch':['exe','0x52000']}
             if resident:
                 plan['lifetime']='resident'
                 plan['watchdog']['mode']=0x41
             if recovery:
+                del plan['run_seconds']    # the probe's compiled length (its watchdog marker) bounds it (run_limit)
                 plan.update(format='card-fel-recovery',nonce=1,launch=['exe','0x52000'],launch_seconds=2,uploads=[(0x52000,args.image)],
                     profile={'version':5,'gate_address':0x52000,'gate_bytes':len(CARD_GATE),'gate_watchdog':0xb1,'rtc_stage':0x0c02,
                              'request_record':0x4800,'entry':entry,'gate_sha256':images.hashlib.sha256(CARD_GATE).hexdigest()},
-                    watchdog={'mode':0x41,'gate_mode':0xb1,'session_seconds':60})
-            if grant!='absent':plan['cpu_grant_raises']=grant
+                    watchdog={'mode':0x41,'gate_mode':0xb1,'seconds':60})
             if bench is not None:
                 host=images.load('checked_return_host',ROOT/'apps/os/cpu-return-host.py')
-                plan.update(format='generic',devices=0,return_host=host,image_ram=host.IMAGE_RAM,input_regions=[],
+                plan.update(format='generic',return_host=host,image_ram=host.IMAGE_RAM,input_regions=[],
                             geometry=dict(bench,cached_writable=[host.RAM[0],host.RAM[0]+0x100000],application_regions=[]))
                 plan['preserve_regions']=images.preservation_regions(plan)
             return plan
@@ -513,7 +520,7 @@ def lifecycle(root,variant,restore=False,dirty=None,grant='absent',resident=Fals
             if variant=='fel-after-return':self.tx('readl','0x20')
             if variant=='host-error':raise TypeError('injected decoder bug after normal return')
             if variant=='invalid-report':
-                with patch.object(images,'capture',side_effect=ValueError('Application result belongs to another session')):
+                with patch.object(images,'capture',side_effect=ValueError('Application result belongs to another run')):
                     return super().capture(plan)
             if variant=='journal-error':
                 self.journal_error=OSError('journal full after return')
@@ -524,7 +531,7 @@ def lifecycle(root,variant,restore=False,dirty=None,grant='absent',resident=Fals
                                 # An answer that JSON cannot hold: the decoded pixels as bytes.
                                 'def decode(payload):\n    return {"pixels": payload}\ndef failures(decoded):\n    return []\n' if variant=='decoder-bytes' else
                                 'def decode(payload):\n    raise ValueError("malformed payload")\n')
-    info={'entry_guard':not recovery,'descriptor':{},'watchdog':{'mode':0xb1,'session_seconds':1}}
+    info={'entry_guard':not recovery,'descriptor':{},'watchdog':{'mode':0xb1}}
     if recovery:info['card_fel_recovery']=True
     with patch.object(images,'inspect',return_value=info),patch.object(images,'policy'), \
          patch.object(board.state,'RAIL_HELPER_SHA256',images.sha(args.image) if helper else board.state.RAIL_HELPER_SHA256), \
@@ -593,7 +600,7 @@ def card_recovery_cases(out,image=None):
     else:raise AssertionError('--marker-clear-test admitted without approval')
     args.marker_clear_test=False;args.approved_by='coordinator'
     passed('marker-clear-test-requires-coordinator-approval')
-    with patch.object(images,'load',return_value=types.SimpleNamespace(SESSION_GATE='os_card_write_session_gate',classify=lambda _: 'write-capable')):
+    with patch.object(images,'load',return_value=types.SimpleNamespace(OS_CARD_OPEN='ss_card_open',OS_CARD_BOOT='ss_card_boot_begin',classify=lambda _: 'write-capable')):
         try:images.policy(info,args)
         except ValueError:pass
         else:raise AssertionError('Card recovery SD core accepted')
@@ -760,7 +767,7 @@ def resident_cases(out):
             assert result['first_failure'] is None and not owner.armed and not model.quarantined
         if variant=='resident-cleanup':
             assert result['breadcrumbs']['last']['stage']==board.crumbs.EL3_STOP
-            assert result['breadcrumbs']['last']['value']==0x6004 and result['cleanup_failure']
+            assert result['breadcrumbs']['last']['value']==0x6003 and result['cleanup_failure']
         passed(variant)
     # The same retained stop under another lifetime remains a failed watchdog run.
     result, _, _ = lifecycle(out/'returning-resident-stop', 'resident-stop')
@@ -768,11 +775,10 @@ def resident_cases(out):
     passed('returning-stop-is-not-a-resident-success')
     root=out/'resident-policy';root.mkdir()
     args=arguments(root, '--lifetime', 'resident', development=True)
-    info={'generic':True,'symbols':{'os_resident_test_profile':(0,24)},'descriptor':{}}
+    info={'generic':True,'symbols':{},'descriptor':{}}
     args.kind='cpu-return'
-    marker=struct.pack('<3Q',0x3154534554525353,2,0x6004)
-    bounds=types.SimpleNamespace(SESSION_GATE='os_card_write_session_gate',classify=lambda _: 'read-only')
-    with patch.object(images, 'symbol_bytes', return_value=marker), patch.object(images, 'load', return_value=bounds):
+    bounds=types.SimpleNamespace(OS_CARD_OPEN='ss_card_open',OS_CARD_BOOT='ss_card_boot_begin',classify=lambda _: 'read-only')
+    with patch.object(images, 'load', return_value=bounds):
         images.policy(info,args)
         assert args.approved_by is None
         for name, value in (('preserve_dram',True),('kind','probe')):
@@ -781,117 +787,60 @@ def resident_cases(out):
             except ValueError:pass
             else:raise AssertionError(('resident policy accepted',name))
             setattr(args,name,saved)
-        with patch.object(images, 'symbol_bytes', return_value=marker[:-1]+b'\x01'):
-            try:images.policy(info,args)
-            except ValueError:pass
-            else:raise AssertionError('resident marker mismatch accepted')
     assert 'lifetime' in board.FROZEN_OPTIONS
     job={'image':str(args.image),'directory':str(root),'options':{'lifetime':'resident'}}
     command=board.Queue.runner_command(job,'3-1')
     assert command[command.index('--lifetime')+1]=='resident'
-    passed('resident-policy-without-power-approval-marker-development-and-frozen-selection')
+    passed('resident-policy-without-power-approval-development-and-frozen-selection')
 
 
-def resident_launcher_cases(out):
-    """Run the real SRAM launcher instructions against the native resident contract."""
+def bench_launcher_cases(out):
+    """Run the real OS bench launcher (apps/os/bench-launch.c with platform/a733-smp-observe/launch.S) on the contract
+    the runner uploads (tools/board_images.py contract_bytes), under the WDT0 the runner armed."""
     import sram_launcher
-    admission=images.load('runner_test_admission',ROOT/'tools/host_admission.py')
-    producer=images.load('runner_test_request',ROOT/'apps/board/prepare.py')
-    session=bytearray(904)
-    struct.pack_into('<6Q',session,0,0x4153373342535332,2,592,1,2,3)
-    identity=bytes(range(32));address=0x41001000
-    request, contract=producer.request_bytes(address,identity,1,2,3,session)
-    request=struct.pack('<Q',0x415337334f534c31)+request[8:]
-    contract=bytearray(contract);struct.pack_into('<Q',contract,184,len(session))
-    for lifetime, magic, mode in (('returning',0x415337334f544331,0xb1),('resident',0x415337334f524331,0x41)):
-        root=out/('launcher-'+lifetime);root.mkdir()
-        images.launcher(root,len(session),mode,60,magic=magic)
-        launch=sram_launcher.execute([(address,identity)],(root/'launch.bin').read_bytes(),request,contract,session,
-                                     magic,224,lifetime,watchdog=(mode,1,2),resident=lifetime=='resident')
-        assert launch.stop==['handoff'] and launch.report[0]==12 and launch.session_intact and launch.canary_intact
-        expected,_=admission.completed_contract(contract,60,magic,launch.ticks[0])
-        assert launch.published==expected[:224],(lifetime,launch.published.hex(),expected[:224].hex())
-        assert launch.writes==([(0x0205000c,0x14af)] if lifetime=='resident' else [])+[
-            (sram_launcher.RVBAR,0x41000000),(sram_launcher.RVBAR+4,0)]
-        if lifetime=='resident':
-            assert launch.restart_ticks==[launch.ticks[0]]
-            restarted=launch.events.index(('write',0x0205000c))
-            assert launch.events[restarted+1:restarted+4]==[
-                ('read',sram_launcher.MODE),('read',sram_launcher.CONFIG),('read',0x02050018)]
-            assert struct.unpack_from('<2Q',launch.published,96)==((1<<64)-1,launch.ticks[0]+4*24000000)
-            assert struct.unpack_from('<3Q',launch.published,120)==(0x41,1,2)
-            assert not any(launch.published[144:176])
-            for bad in ((0xb1,1,2),(0x41,0x101,2),(0x41,1,0)):
-                try:sram_launcher.execute([(address,identity)],(root/'launch.bin').read_bytes(),request,contract,session,
-                                          magic,224,str(bad),watchdog=bad,resident=True)
-                except AssertionError as error:assert 'unexpectedly parked' in str(error),str(error)
-                else:raise AssertionError(('resident launcher admitted incorrect WDT',bad))
-        # Every OS lifetime stops through apps/os/watchdog.c, which renews WDT0 only with the redirect words and GP2 clear.
-        for flag in (sram_launcher.FLAG,0x070501c4,sram_launcher.ALT,0x07090108):
-            try:sram_launcher.execute([(address,identity)],(root/'launch.bin').read_bytes(),request,contract,session,
-                                      magic,224,hex(flag),watchdog=(mode,1,2),resident=lifetime=='resident',registers={flag:1})
-            except AssertionError as error:assert 'unexpectedly parked' in str(error),str(error)
-            else:raise AssertionError((lifetime+' launcher admitted active redirect or FEL flag',flag))
-        passed('real-'+lifetime+'-launcher-contract-and-watchdog')
-    for profile in (struct.pack('<3Q',1,0,3),struct.pack('<Q',1)):
-        try:admission.contract_magic(profile,'resident')
-        except ValueError:pass
-        else:raise AssertionError('a linked profile without resident authority was admitted')
-    passed('resident-contract-selection-refuses-unlinked-lifetime')
-    nonzero=bytearray(contract);struct.pack_into('<Q',nonzero,120,0x41)
-    try:admission.completed_contract(nonzero,60,0x415337334f524331)
-    except ValueError:pass
-    else:raise AssertionError('host completion concealed a nonzero initial watchdog field')
-    passed('resident-preflight-refuses-prepopulated-watchdog-fields')
-
-
-def resident_image_case(out, image, template):
-    """Prepare the real bounded resident ELF and execute its own native admission."""
-    root=out/'resident-image';root.mkdir()
-    args=arguments(root,'--lifetime','resident','--template',str(template),development=True)
-    args.image=image
-    info=images.inspect(image,'cpu-return')
-    words=images.offline_words()
-    assert words,'The native admission needs captured board words.'
-    results={}
-    for lifetime in ('resident','returning'):
-        args.lifetime=lifetime
-        plan=images.prepare(args,info,{'words':words},root/lifetime)
-        assert plan['host_admission'].get('admitted') is True,plan['host_admission']
-        assert plan['lifetime']==lifetime and plan['watchdog']['mode']==(0x41 if lifetime=='resident' else 0xb1)
-        results[lifetime]={'admission':plan['host_admission'],'watchdog':plan['watchdog'],
-                           'launcher_sha256':images.sha(root/lifetime/'launch.bin')}
-    board.save(root/'admission.json',{'physical_access':False,'coordinator_approval':False,
-        'scope':'Host fixture of approved arguments; no launch authorization.',
-        'image_sha256':images.sha(image),'lifetimes':results})
-    passed('real-resident-image-and-returning-native-admission')
+    header=(ROOT/'include/a733_board_application.h').read_text()
+    magic=int(re.search(r'#define A733_OS_CONTRACT_MAGIC UINT64_C\((0x[0-9a-f]+)\)',header).group(1),16)
+    startup=int(re.search(r'#define A733_BOARD_STARTUP_SECONDS (\d+)u',header).group(1))
+    root=out/'bench-launcher';root.mkdir()
+    code=images.launcher(root).read_bytes()
+    identity=bytes(range(32))
+    contract=images.contract_bytes(identity,5,7,9,0x44000000,34<<20)
+    assert struct.unpack_from('<4Q',contract,176)==(2,0x44000000,34<<20,0),'boot_source and the volume in reserved[0..2]'
+    def run(name,page=contract,watchdog=(0x41,1,2),registers=None):
+        return sram_launcher.execute([],code,b'',page,magic,224,name,watchdog=watchdog,resident=True,registers=registers)
+    launch=run('bench')
+    assert launch.stop==['handoff'] and launch.report[0]==9 and launch.canary_intact,(launch.stop,launch.report[:2])
+    start=launch.ticks[0]
+    assert launch.restart_ticks==[start] and len(launch.ticks)==2
+    assert launch.writes==[(0x0205000c,0x14af),(sram_launcher.RVBAR,0x41000000),(sram_launcher.RVBAR+4,0)],launch.writes
+    restarted=launch.events.index(('write',0x0205000c))
+    assert launch.events[restarted+1:restarted+4]==[('read',sram_launcher.MODE),('read',sram_launcher.CONFIG),('read',0x02050018)]
+    hz=sram_launcher.COUNTER_HZ
+    expected=bytearray(contract[:224])
+    struct.pack_into('<Q',expected,0,magic)
+    struct.pack_into('<4Q',expected,80,start,start+startup*hz,(1<<64)-1,start+4*hz)
+    struct.pack_into('<3Q',expected,120,0x41,1,2)
+    assert launch.published==bytes(expected),(launch.published.hex(),bytes(expected).hex())
+    passed('bench-launcher-publishes-the-contract-and-restarts-wdt0')
+    refusals=[('wdt-'+hex(w[0])+'-'+hex(w[1])+'-'+hex(w[2]),contract,w,None) for w in ((0xb1,1,2),(0x41,0x101,2),(0x41,1,0),(0,0,0))]
+    refusals+=[('flag-'+hex(f),contract,(0x41,1,2),{f:1}) for f in (sram_launcher.FLAG,0x070501c4,sram_launcher.ALT,0x07090108)]
+    for name,offset,value in (('published',0,magic),('version',8,2),('bytes',16,232),('epoch',24,0),('generation',32,0),
+                              ('inverse',40,0),('armed',80,1),('mode',120,0x41),('fel',144,1),('card',176,1)):
+        page=bytearray(contract);struct.pack_into('<Q',page,offset,value)
+        refusals.append(('contract-'+name,bytes(page),(0x41,1,2),None))
+    for name,page,watchdog,registers in refusals:
+        try:run(name,page,watchdog,registers)
+        except AssertionError as error:assert 'unexpectedly parked' in str(error),(name,str(error))
+        else:raise AssertionError(('the bench launcher started the image',name))
+    passed('bench-launcher-parks-on-a-wrong-contract-watchdog-or-fel-word')
 
 
 def automatic_restore_cases(out):
-    """The runner restores the CPU rails after a session whose CPU clock grant admits a transition, unless the run opts
-    out with --no-restore-rails; the option, frozen in a queue entry, reaches the runner as given."""
-    # The grant fields the rule reads sit where the header puts them: the layout in tools/session.py, from which
-    # cpu_grant_raises takes its offsets, against offsetof in include/a733_cpu_clock.h.
-    layout=images.load('runner_grant_layout',ROOT/'tools/session.py')
-    probe=out/'grant-offsets.c'
-    probe.write_text('#include <stddef.h>\n#include "a733_cpu_clock.h"\n'+''.join(
-        '_Static_assert(offsetof(struct a733_cpu_clock_grant_record,%s)==%d,"%s");\n'%(name,layout.offset('cpu_grant',name),name)
-        for name in ('clusters','unused','perf'))+
-        '_Static_assert(sizeof(struct a733_cpu_clock_grant_record)==%d,"size");\n'%layout.LAYOUTS['cpu_grant'][1])
-    compiled=subprocess.run(['clang','-fsyntax-only','-Wall','-Werror','-I',str(ROOT/'include'),str(probe)],capture_output=True,text=True)
-    assert compiled.returncode==0,'the CPU grant layout in tools/session.py differs from include/a733_cpu_clock.h:\n'+compiled.stderr
-    record=bytearray(96)
-    struct.pack_into('<3Q',record,0,0x4153373343505531,1,96)
-    assert images.cpu_grant_raises(None) is False and images.cpu_grant_raises(bytes(record)) is False
-    assert images.cpu_grant_raises(bytes(95)) is None,'a record of another size is not read as granting nothing'
-    for clusters,raises in ((0,False),(1,True),(2,True),(3,True)):
-        struct.pack_into('<I',record,layout.offset('cpu_grant','clusters'),clusters)
-        assert images.cpu_grant_raises(bytes(record))==raises,clusters
-    for restore,grant,restored,choice in (
-            (None,True,True,'grant admits a transition'),(None,False,False,'grant admits no transition'),
-            (None,'absent',True,'grant not read'),(False,True,False,'opted out'),(True,False,True,'requested')):
-        name='auto-%s-%s'%(restore,grant)
-        result,model,owner=lifecycle(out/name,'normal',restore=restore,grant=grant)
+    """The runner restores the CPU rails after every validated normal return unless the run opts out with
+    --no-restore-rails; the option, frozen in a queue entry, reaches the runner as given."""
+    for restore,restored,choice in ((None,True,'default'),(False,False,'opted out'),(True,True,'requested')):
+        name='auto-%s'%restore
+        result,model,owner=lifecycle(out/name,'normal',restore=restore)
         assert result['outcome']=='returned' and result['rail_restore_choice']==choice,(name,result.get('rail_restore_choice'))
         assert owner.rail_phases==(['rails','restore-rails'] if restored else ['rails']),(name,owner.rail_phases)
         assert bool(result.get('rails_restored'))==restored,name
@@ -904,7 +853,7 @@ def automatic_restore_cases(out):
         options=argparse.ArgumentParser();board.run_options(options,submit)
         given=lambda *extra:options.parse_args(['/image.elf','--port','3-1','--kind','cpu-return',*extra]).restore_rails
         assert (given(),given('--restore-rails'),given('--no-restore-rails'))==(None,True,False),submit
-    passed('rails-restored-after-a-grant-that-admits-a-transition-unless-opted-out')
+    passed('rails-restored-after-every-normal-return-unless-opted-out')
 
 
 def marker_clear_cases(out):
@@ -1035,7 +984,7 @@ def rearm_stage2_cases(out):
         result,model,owner=lifecycle(out/variant,variant,recovery=True,entry=2,configure=configure)
         test,writes=result['rearm_expiry'],result['rearm_writes']
         assert not model.quarantined and result['dram_mode']=='sram-only',(variant,result)
-        # The session reset went through the gate's warm path: its record at the second contact holds mode 0x41.
+        # The run's reset went through the gate's warm path: its record at the second contact holds mode 0x41.
         second=result['power_epoch'][1]
         assert second['gate']['warm'] and second['gate']['mode']==0x41 and writes['power_epoch']==2,(variant,second)
         # One replay upload, then the gate entry, the gap and the stage-2 entry, each once and in that order.
@@ -1071,11 +1020,12 @@ def boot_once_cases(out):
     """--boot-once-slot: GP2 gets the boot-once value and reads back, WDT0 resets the board, nothing is launched or uploaded, and the
     runner waits with no FEL session for the card boot to end in the image's watchdog reset."""
     flag,slot=board.crumbs.RESET_WORDS['flag'],{'runtime_sha256':'0'*64,'slot':'A','generation':1}
+    # The modeled boot runs 1 s: the runner's limit (--run-seconds) is 1 s here.
     terms=board.boot_once_deadline(1)
-    assert terms=={'start_s':3,'gate_watchdog_s':16,'slot_load_s':30,'resident_session_s':1,'stop_s':23,'reset_fallback_s':16,
+    assert terms=={'start_s':3,'gate_watchdog_s':16,'slot_load_s':30,'run_s':1,'stop_s':23,'reset_fallback_s':16,
                    'margin_s':10,'total_s':99},terms
     def run(variant,record=slot,name=None):
-        def configure(args):args.boot_once_slot=out/'slot.json';args.approved_by='coordinator'
+        def configure(args):args.boot_once_slot=out/'slot.json';args.approved_by='coordinator';args.run_seconds=1
         with patch.object(images,'boot_once_slot',return_value=record):
             return lifecycle(out/(name or variant),variant,resident=True,configure=configure)
     def assert_no_launch(model):
@@ -1088,8 +1038,8 @@ def boot_once_cases(out):
     assert boot['gp2_written']==board.crumbs.BOOT_ONCE==boot['gp2_readback'] and boot['passed'],boot
     assert boot['reset_words']['flag']==0x0c024800 and boot['reset_words']['marker']==board.crumbs.MARKER_KEYED,boot
     assert boot['gate']=={'cold':False,'warm':True,'unmarked':False,'once':False,'requested':True,'refused_step':0,'mode':0},boot['gate']
-    assert boot['last']==board.crumbs.EL3_STOP<<16|0x6004 and boot['stop_value']==0x6004 and boot['decoded']['last']['stage']==0x0111,boot
-    assert boot['decoded']['last']['stop']=={'target':'deadline','overrun':False,'faulted':False,'unparked':False},boot
+    assert boot['last']==board.crumbs.EL3_STOP<<16|0x6003 and boot['stop_value']==0x6003 and boot['decoded']['last']['stage']==0x0111,boot
+    assert boot['decoded']['last']['stop']=={'target':'reboot usb','overrun':False,'faulted':False,'unparked':False},boot
     assert boot['deadline']==terms and 13<boot['seconds_to_return']<terms['total_s'],boot
     assert result['boot_once_slot']==slot and result['dram_mode']=='sram-only' and not result['launch_attempted']
     assert_no_launch(model)
@@ -1099,19 +1049,32 @@ def boot_once_cases(out):
     assert model.registers[flag]==0 and not model.quarantined,'The gate record is cleared at the return.'
     assert [c for c in model.calls if c[:1]==['version']].__len__()==1,'No second FEL contact before the card boot ends.'
     passed('boot-once-pass')
-    # A slot session that bounds the application's run (a bench card boot) extends the resident term by that bound.
-    result,model,owner=run('card-once-pass',dict(slot,run_us=2_000_001),'card-once-bounded')
+    # A TAG with boot-loop times from earlier in the power epoch, kept by the OS, still names this boot's words; a time
+    # the gate recorded during the run means the card booted again, and the run does not pass.
+    result,model,owner=run('card-once-loop-kept')
+    boot=result['boot_once']
+    assert boot['passed'] and boot['decoded']['this_run'] and not boot['card_loop_resets'],boot
+    assert boot['decoded']['card_loop']['newer_units']==0x729 and boot['tag_before']==0xb0000729,boot
+    result,model,owner=run('card-once-loop-reset')
+    boot=result['boot_once']
+    assert not boot['passed'] and boot['card_loop_resets'] and boot['decoded']['this_run'],boot
+    assert not board.result_passed(result,decoded=False),result
+    passed('boot-once-card-loop-times')
+    # The runner's own limit sizes the wait: a longer --run-seconds lengthens the run term alone.
+    def longer(args):args.boot_once_slot=out/'slot.json';args.approved_by='coordinator';args.run_seconds=4
+    with patch.object(images,'boot_once_slot',return_value=slot):
+        result,model,owner=lifecycle(out/'card-once-limit','card-once-pass',resident=True,configure=longer)
     assert result['boot_once']['passed'] and result['boot_once']['deadline']==board.boot_once_deadline(4),result['boot_once']
-    passed('boot-once-deadline-covers-the-slot-session-run-bound')
+    passed('boot-once-deadline-takes-the-runner-limit')
     # --usb0-run: the commands run over USB0 while the image's OS device is on the port (bcdDevice 0100, during the modeled
-    # 1 s lifetime that ends 16 s before the gate's reset), then a refused request and the first command again. The wait,
+    # 1 s limit that ends 16 s before the gate's reset), then a refused request and the first command again. The wait,
     # its deadline and the pass rule are those of the same boot without the option.
     def usb0(failing=None,commands=('info','log'),record=slot,serving=None):
         calls=[];boots=[200]
         def setup(model):
             fel=model.discover
             model.ROM_REVISION,model.OS_REVISION='02b3','0100'
-            # SERVING models a session with no end: the OS serves until `reboot usb`, from the card boot (after the
+            # SERVING models a run with no end: the OS serves until `reboot usb`, from the card boot (after the
             # gate, boot0 and the slot load) or, with 'before', already when the run starts (a card that booted its slot
             # after a host power loss).
             model.serving=serving=='before'
@@ -1157,7 +1120,7 @@ def boot_once_cases(out):
             console=types.SimpleNamespace(run=run,refused=refused,request=request)
             model.console=console
         def configure(args):
-            args.boot_once_slot=out/'slot.json';args.approved_by='coordinator';args.usb0_run=list(commands)
+            args.boot_once_slot=out/'slot.json';args.approved_by='coordinator';args.usb0_run=list(commands);args.run_seconds=1
         real_load=images.load
         name='card-once-usb0'+('-'+failing if failing else '')+('-'+'-'.join(commands).replace(' ','_') if commands!=('info','log') else '')
         name+=('-serving-'+serving if serving else '')
@@ -1188,20 +1151,15 @@ def boot_once_cases(out):
     assert calls==['reboot usb'] and hooked['ended']=='reboot usb' and 'rebooted_s' not in hooked,hooked
     assert result['boot_once']['passed'] and result['boot_once']['expected']['last']==board.crumbs.EL3_STOP<<16|0x6003,result['boot_once']
     passed('boot-once-usb0-run-ends-after-reboot-usb')
-    # A session with no end (docs/designs/card-boot.md, rule 3) still serves at the deadline: the wait reclaims it once
-    # with `reboot usb`, and the boot passes with the REBOOT_USB stop. @stall hangs the image; the steps go on with the OS
-    # of the boot after the reset.
-    unbounded=dict(slot,run_us=None)
-    result,model,owner,calls=usb0(commands=('info','@stall','info'),record=unbounded,serving='boot')
+    # The slot's OS has no end of its own (docs/designs/card-boot.md, rule 3) and still serves at the deadline: the wait
+    # reclaims it once with `reboot usb`, and the boot passes with the REBOOT_USB stop. @stall hangs the image; the steps go
+    # on with the OS of the boot after the reset.
+    result,model,owner,calls=usb0(commands=('info','@stall','info'),serving='boot')
     boot=result['boot_once'];hooked=boot['usb0_run']
     assert calls[:4]==['info','stall','info','refused'] and calls[-1]=='reboot usb' and len(hooked['recovered_s'])==1,(calls,hooked)
     assert [e['phase'] for e in result['reclaimed']]==['deadline'] and result['reclaimed'][0]['fel_s'] is not None,result['reclaimed']
     assert boot['passed'] and boot['expected']['last']==board.crumbs.EL3_STOP<<16|0x6003,boot
-    passed('boot-once-unbounded-session-stalls-recovers-and-is-reclaimed-at-the-deadline')
-    # A bounded session that still serves at the deadline did not end by itself: reclaimed, but not passed.
-    result,model,owner,calls=usb0(commands=('info',),record=dict(slot,run_us=1),serving='boot')
-    assert [e['phase'] for e in result['reclaimed']]==['deadline'] and not result['boot_once']['passed'],result['boot_once']
-    passed('boot-once-bounded-session-needing-a-reclaim-fails')
+    passed('boot-once-unbounded-run-stalls-recovers-and-is-reclaimed-at-the-deadline')
     # A card that booted its slot without the host (a host power loss) serves when the run starts: the runner reclaims
     # it before taking the FEL device, then runs as usual.
     result,model,owner,calls=usb0(commands=('reboot usb',),serving='before')
@@ -1211,6 +1169,17 @@ def boot_once_cases(out):
     command=board.Queue.runner_command(job,'3-1')
     assert 'usb0_run' in board.FROZEN_OPTIONS and command[-4:]==['--usb0-run','info','--usb0-run','log -n 5'],command
     passed('boot-once-usb0-run-is-frozen-into-the-runner-command')
+    # The runner's own limit: a positive whole number of seconds, RUN_SECONDS by default, frozen with the submission.
+    job={'image':'/image.elf','directory':str(out),'options':{'run_seconds':600}}
+    command=board.Queue.runner_command(job,'3-1')
+    assert 'run_seconds' in board.FROZEN_OPTIONS and command[command.index('--run-seconds')+1]=='600',command
+    assert arguments(out,'--run-seconds','600').run_seconds==600 and arguments(out).run_seconds==board.RUN_SECONDS
+    for bad in ('0','-5','1.5'):
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):arguments(out,'--run-seconds',bad)
+        except SystemExit:pass
+        else:raise AssertionError(('--run-seconds admitted',bad))
+    passed('run-seconds-is-the-runner-limit-and-is-frozen-into-the-runner-command')
     result,model,owner=run('card-once-gp2-stuck')
     assert result['outcome']=='refused-before-launch' and 'read back' in result['first_failure']['detail'],result
     assert result['boot_once']['gp2_readback']==0 and not any(hex(board.WDT_SRST) in c for c in model.calls) and model.registers[flag]==0
@@ -1231,11 +1200,10 @@ def boot_once_cases(out):
     assert boot['gate']['cold'] and boot['gate']['once'] and boot['observed']['last']==0 and not boot['passed']
     assert_no_launch(model)
     passed('boot-once-different-record-fails-and-reports-it')
-    # Admission: coordinator approval, the resident lifetime, and the frozen queue option.
-    info={'generic':True,'dma':False,'symbols':{'os_resident_test_profile':0},'descriptor':{}}
+    # Admission: coordinator approval, --lifetime resident, and the frozen queue option.
+    info={'generic':True,'dma':False,'symbols':{},'descriptor':{}}
     args=arguments(out,'--kind','cpu-return',development=True);args.boot_once_slot=out/'slot.json'
-    profile=struct.pack('<3Q',0x3154534554525353,2,0x6004)
-    with patch.object(images,'symbol_bytes',return_value=profile),patch.object(images,'boot_once_slot',return_value=slot):
+    with patch.object(images,'boot_once_slot',return_value=slot):
         for lifetime,approved,word in (('resident',None,'coordinator'),('returning','coordinator','resident')):
             args.lifetime,args.approved_by=lifetime,approved
             try:images.policy(info,args)
@@ -1243,23 +1211,12 @@ def boot_once_cases(out):
             else:raise AssertionError(('--boot-once-slot admitted',lifetime,approved))
         args.lifetime,args.approved_by='resident','coordinator'
         real_load=images.load
-        with patch.object(images,'load',lambda name,path:types.SimpleNamespace(SESSION_GATE='os_card_write_session_gate',classify=lambda _:'no-core') if name=='storage_bounds' else real_load(name,path)):
+        with patch.object(images,'load',lambda name,path:types.SimpleNamespace(OS_CARD_OPEN='ss_card_open',OS_CARD_BOOT='ss_card_boot_begin',classify=lambda _:'no-core') if name=='storage_bounds' else real_load(name,path)):
             images.policy(info,args)
-    # Without the stop-on-finish profile a resident boot-once run is reclaimed with `reboot usb` over USB0, which every OS
-    # boot serves: any slot session is admitted.
-    plain={'generic':True,'dma':False,'symbols':{},'descriptor':{}}
-    usb=images.card_devices()['usb-device']
-    for run_us,devices,admitted in ((None,None,True),(0,0,True),(0,1 if usb!=1 else 2,True),(600_000_000,0,True),(None,usb,True)):
-        with patch.object(images,'boot_once_slot',return_value=dict(slot,run_us=run_us,devices=devices)),\
-             patch.object(images,'load',lambda name,path:types.SimpleNamespace(SESSION_GATE='os_card_write_session_gate',classify=lambda _:'no-core') if name=='storage_bounds' else real_load(name,path)):
-            try:images.policy(plain,args)
-            except ValueError as error:assert not admitted and 'bounds the application' in str(error),(run_us,error)
-            else:assert admitted,('an unreclaimable resident session admitted',run_us,devices)
-    passed('boot-once-resident-without-profile-admits-any-slot-session')
     for slot_path,measured in ((None,None),(out/'slot.json','os')):
         args.boot_once_slot,args.boot_once_measure,args.usb0_run=slot_path,measured,['info']
-        with patch.object(images,'boot_once_slot',return_value=slot),patch.object(images,'symbol_bytes',return_value=profile),\
-             patch.object(images,'load',lambda name,path:types.SimpleNamespace(SESSION_GATE='os_card_write_session_gate',classify=lambda _:'no-core') if name=='storage_bounds' else real_load(name,path)):
+        with patch.object(images,'boot_once_slot',return_value=slot),\
+             patch.object(images,'load',lambda name,path:types.SimpleNamespace(OS_CARD_OPEN='ss_card_open',OS_CARD_BOOT='ss_card_boot_begin',classify=lambda _:'no-core') if name=='storage_bounds' else real_load(name,path)):
             try:images.policy(info,args)
             except ValueError as error:assert '--usb0-run' in str(error),error
             else:raise AssertionError(('--usb0-run admitted',slot_path,measured))
@@ -1270,7 +1227,7 @@ def boot_once_cases(out):
     assert 'boot_once_slot' in board.FROZEN_OPTIONS and command[command.index('--boot-once-slot')+1]=='/slot.json',command
     passed('boot-once-requires-coordinator-approval-and-is-frozen')
     # --boot-once-measure os: the diagnostic stage 2 parks after its 0x41 arming; the pass is step 0x0f with the stage-2 tag
-    # and the warm record of a 0x41 expiry, and the wait has no session term.
+    # and the warm record of a 0x41 expiry, and the wait has no term from the image.
     def measure(variant):
         def configure(args):
             args.boot_once_slot=out/'slot.json';args.approved_by='coordinator';args.boot_once_measure='os'
@@ -1279,7 +1236,7 @@ def boot_once_cases(out):
     result,model,owner=measure('card-once-measure')
     boot=result['boot_once']
     assert boot['passed'] and result['expected_reset'] and boot['measure']=='os',boot
-    assert boot['deadline']['resident_session_s']==0 and boot['deadline']['total_s']==64,boot['deadline']
+    assert boot['deadline']['run_s']==0 and boot['deadline']['total_s']==64,boot['deadline']
     assert boot['expected']=={'gp2':0x0c024041,'marker':board.crumbs.MARKER_KEYED,'last':0x0c030f00,'fault':0,
                               'tag':board.crumbs.STAGE2_TAG},boot['expected']
     assert boot['decoded']['stage2']['last']['step']==0x0f,boot['decoded']
@@ -1351,7 +1308,7 @@ def boot_once_slot_cases(out):
     def write(digest,**extra):
         manifest.write_text(json.dumps({'kind':'a733-boot-slot-plan','slot':'A','generation':3,'entry':0x41000000,
             'extents':[{'name':'runtime.bin','kind':1,'load':0x41000000,'bytes':len(runtime),'sha256':digest},
-                       {'name':'session.bin','kind':2,'load':0x41f00000,'bytes':4,'sha256':'1'*64}],**extra}))
+                       {'name':'asset.bin','kind':2,'load':0x41f00000,'bytes':4,'sha256':'1'*64}],**extra}))
     # A chain with an OS row that lacks a measured recovery (stage 2's former 0x41 arming, tools/boot_chain.py): refused
     # before the manifest is read.
     write(images.hashlib.sha256(runtime).hexdigest())
@@ -1377,22 +1334,7 @@ def boot_once_slot_cases(out):
     args.boot_once_measure='os'
     with patch.object(images,'load',lambda name,path:types.SimpleNamespace(flat_runtime=lambda image:runtime,flat_area=lambda image:None)
                       if name=='boot_once_runtime' else real_load(name,path)):
-        assert images.boot_once_slot(args)['slot']=='A' and images.boot_once_slot(args)['run_us'] is None
-    # The plan directory's bound session copy gives the run bound when it is the session extent's bytes.
-    copy=out/'os-session.bin'
-    host=types.SimpleNamespace(session_decode=lambda raw:{'extents':raw,'devices':0},decode_run=lambda raw:{'run_us':int(raw)})
-    stub=lambda name,path:(types.SimpleNamespace(flat_runtime=lambda image:runtime,flat_area=lambda image:None,host=host)
-                           if name=='boot_once_runtime' else real_load(name,path))
-    for content,expected in ((b'90000000',90000000),(b'7',None)):
-        copy.write_bytes(content)
-        manifest.write_text(manifest.read_text().replace('1'*64,images.hashlib.sha256(b'90000000').hexdigest()))
-        with patch.object(images,'load',stub):
-            try:found=images.boot_once_slot(args)['run_us']
-            except ValueError as error:assert expected is None and 'os-session.bin differs' in str(error),error
-            else:assert found==expected,(content,found)
-    copy.rename(out/'os-session.bin.used')
-    write(images.hashlib.sha256(runtime).hexdigest())
-    passed('boot-once-slot-run-bound-from-the-bound-session-copy')
+        assert images.boot_once_slot(args)['slot']=='A'
     args.boot_once_measure=args.approved_by=None
     for measure in ('stage2','stage2-expiry'):
         args.boot_once_measure,args.approved_by=measure,'coordinator'
@@ -1465,18 +1407,18 @@ def transport_cases(out):
             assert result['transport_recovered'] and not owner.armed
         flag,marker=board.crumbs.RESET_WORDS['flag'],board.crumbs.MARKER
         if variant=='normal':
-            # The first contact sets the cold-boot marker; the instance after the session's reset finds it retained.
+            # The first contact sets the cold-boot marker; the instance after the run's reset finds it retained.
             epochs=result['power_epoch']
             assert epochs[0]['words']['marker']==0 and epochs[0]['marker_after']==board.crumbs.MARKER_KEYED
             assert all(e['words']['marker']==board.crumbs.MARKER_KEYED and 'marker_after' not in e for e in epochs[1:])
             first=next(i for i,c in enumerate(model.calls) if hex(marker) in c and 'writel' in c)
             reset=next(i for i,c in enumerate(model.calls) if '0x16aa0041' in c)
-            assert first<reset,'The marker is set before the session reset can reach a card.'
+            assert first<reset,'The marker is set before the run\'s reset can reach a card.'
         if variant.startswith('card-'):
-            # The session's own WDT0 reset (mode 0x41) passed through the card gate; the runner cleared its record.
-            session=result['power_epoch'][1]
-            assert session['words']['flag']==0x0c024041 and session['flag_after']==0,(variant,session)
-            assert session['gate']=={'cold':False,'warm':True,'unmarked':False,'once':False,'requested':False,'refused_step':0,'mode':0x41}
+            # The run's own WDT0 reset (mode 0x41) passed through the card gate; the runner cleared its record.
+            epoch=result['power_epoch'][1]
+            assert epoch['words']['flag']==0x0c024041 and epoch['flag_after']==0,(variant,epoch)
+            assert epoch['gate']=={'cold':False,'warm':True,'unmarked':False,'once':False,'requested':False,'refused_step':0,'mode':0x41}
         if variant.startswith('card-watchdog-'):
             # The gate disarmed WDT0; the record's low byte is the mode the image armed, so the return is a watchdog reset.
             armed=int(variant.rsplit('-',1)[1],16)
@@ -1485,7 +1427,7 @@ def transport_cases(out):
             assert back['before']==0 and back['mode_at_reset']==armed and back['gate']['mode']==armed and back['gate']['warm']
             assert result['dram_lost'] and model.registers[flag]==0
         if variant in ('card-boot-once-stale','card-running-stale'):
-            # First contact clears it before the session's reset, so that reset takes the warm path.
+            # First contact clears it before the run's reset, so that reset takes the warm path.
             first=result['power_epoch'][0]
             assert first['words']['flag']==(board.crumbs.BOOT_ONCE if variant=='card-boot-once-stale' else board.crumbs.RUNNING) and first['gate'] is None and first['flag_after']==0,first
             clear=next(i for i,c in enumerate(model.calls) if c[:3]==['writel',hex(flag),'0x0'])
@@ -1517,13 +1459,13 @@ def transport_cases(out):
     rearm_expiry_cases(out)
     for variant,expected in (
             ('watchdog-before-entry','watchdog-reset'),('missing-return','host-error'),
-            ('wrong-return-session','host-error'),('fel-after-return','host-error'),
+            ('wrong-return-epoch','host-error'),('fel-after-return','host-error'),
             ('decoder-failure','returned'),('decoder-invalid','host-error'),('decoder-bytes','returned'),
             ('restore-failure','host-error'),('restore-clock','host-error'),
             ('normal','returned'),('watchdog','watchdog-reset')):
         result,model,owner=lifecycle(out/('restore-'+variant),variant,restore=True)
         assert result['outcome']==expected,(variant,result)
-        assert bool(model.quarantined)==(variant in ('fel-after-return','missing-return','wrong-return-session')),(variant,model.quarantined)
+        assert bool(model.quarantined)==(variant in ('fel-after-return','missing-return','wrong-return-epoch')),(variant,model.quarantined)
         assert bool(result.get('rails_restored'))==(variant in ('normal','decoder-failure','decoder-invalid','decoder-bytes'))
         assert owner.rail_phases==(['rails','restore-rails'] if variant in ('normal','decoder-failure','decoder-invalid','decoder-bytes','restore-failure') else ['rails'])
         if variant=='decoder-bytes':
@@ -1532,8 +1474,8 @@ def transport_cases(out):
             assert 'decoded' not in saved and saved['decoder_failures']==[] and 'bytes' in saved['decode_error']['decoded'],saved
             assert not board.result_passed(saved) and any(l.startswith('decode error: ') for l in board.result_summary(saved))
         if variant=='watchdog-before-entry':
-            assert result['dram_lost'] and not result['breadcrumbs']['session']
-        if variant in ('missing-return','wrong-return-session','watchdog-before-entry'):
+            assert result['dram_lost'] and not result['breadcrumbs']['this_run']
+        if variant in ('missing-return','wrong-return-epoch','watchdog-before-entry'):
             assert not any(c[0]=='read' and int(c[1],0)>=0x41000000 for c in model.calls[model.calls.index(['exe','0x52000'])+1:])
         passed('restore-and-classification-'+variant)
     root=out/'journal-armed';root.mkdir()
@@ -1724,7 +1666,7 @@ def upload_verify_cases(out):
 
 def development_dram_cases(out):
     """A development run transfers no DRAM; --preserve-dram keeps the save, restore and DRAM quarantine."""
-    normal={'session':True,'last':{'stage':board.crumbs.RETURN_ROM,'value':0}}
+    normal={'this_run':True,'last':{'stage':board.crumbs.RETURN_ROM,'value':0}}
     for preserve in (False,True):
         root=out/('dram-mode-'+('preserve' if preserve else 'development'));root.mkdir()
         args=arguments(root,development=not preserve)
@@ -1739,7 +1681,7 @@ def development_dram_cases(out):
         saved=[{'address':0x41000000,'bytes':4096,'file':'x','sha256':'0'}]
         if preserve:owner.record.update(dram_backups=saved,dram_dirty=True,dram_restored=False)
         else:owner.record.update(dram_unsaved=True,dram_restored=False)
-        plan={'format':'generic','uploads':[],'epoch':1,'watchdog':{'mode':0xb1,'session_seconds':1},'launch':['exe','0x52000']}
+        plan={'format':'generic','uploads':[],'epoch':1,'watchdog':{'mode':0xb1},'run_seconds':1,'launch':['exe','0x52000']}
         # A failure after validated retirement: development keeps the instance, preserve quarantines it.
         for validated in (True,False):
             owner.quarantined=False;owner.record['quarantined']=False
@@ -2309,7 +2251,7 @@ def artifacts(out):
     image=root/'watchdog-probe.bin'
     board.save(Path(str(image)+'.board.json'),{'schema':'sunstone-board-probe-v1','purpose':'watchdog-reset-diagnostic','image_sha256':images.sha(image),
         'entry':0x41000000,'report_address':0x42000000,'storage_write':False,'operating_points':[],
-        'watchdog':{'mode':0x41,'session_seconds':1}})
+        'watchdog':{'mode':0x41,'seconds':1}})
     from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM
     uc=Uc(UC_ARCH_ARM64,UC_MODE_ARM)
     uc.mem_map(0x41000000,4096);uc.mem_write(0x41000000,image.read_bytes())
@@ -2318,41 +2260,44 @@ def artifacts(out):
     tag,last=struct.unpack('<2I',uc.mem_read(board.crumbs.RTC+0x100,8))
     assert tag==0x5c0d0001 and last==0x01010000
     decoded=board.crumbs.decode(dict(tag=tag,last=last,time=0,fault=0,esr=0,elr=0,far=0),1)
-    assert decoded['session'] and decoded['last']['name']=='EL3_ENTRY'
+    assert decoded['this_run'] and decoded['last']['name']=='EL3_ENTRY'
     import zlib
     (root/'hello-expected.bin').write_bytes(struct.pack('<IIQ',zlib.adler32(b'SunstoneOS board control\n'),0,len(b'SunstoneOS board control\n')))
     passed('watchdog-probe-real-instructions-and-control-expectation')
 
 
 def offline(out,hello):
-    source=json.loads((board.state.EVIDENCE/'sol-resume-20261031/port-3-3/cpu-thermal-state/session.json').read_text())
-    words={}
-    for t in source['transactions']:
-        c=t['command'];addresses=[int(c[i+1],16) for i,x in enumerate(c) if x=='readl']
-        words.update({hex(a):int(v,16) for a,v in zip(addresses,t['stdout'].split())})
+    """Prepare the real hello ELF for the bench as `check` does: its segments, the FAT32 volume with the named input,
+    the version-3 contract with boot_source 2 and the volume, and the launcher."""
+    words=images.offline_words()
+    assert words,'The state check needs captured board words.'
     root=out/'offline';root.mkdir()
     args=arguments(root,development=True);args.image=hello
+    data=root/'data.bin';data.write_bytes(b'SunstoneOS board control\n')
+    args.input=[board.input_argument('greeting.txt=%s'%data)]
     plan=images.prepare(args,images.inspect(hello,'cpu-return'),{'words':words},root/'hello')
-    records=images.load('check_generic_session',ROOT/'apps/os/host.py')
-    raw=(root/'hello/session.bin').read_bytes();decoded=records.session_decode(raw)
-    assert decoded['devices']==0 and decoded['flags']==records.BIND_SID
-    assert records.INPUTS in decoded['extents'] and plan['format']=='generic'
-    assert plan['host_admission'].get('admitted') is True, plan['host_admission']      # the image's own EL3 admission ran on these bytes
-    assert not (root/'hello/assets').exists()
-    assert (root/'hello/launch.bin').stat().st_size<=0xc00
-    passed('real-hello-typed-session-inputs-and-armed-launcher')
-    # The legacy GPU ladder case is retired: it prepared an image built outside this tree and needed that build's host
-    # tree (the removed gpu-bisect-1031-crumbs worktree), so it failed wherever the tree was absent. The generic GPU
-    # return path is covered by the gpu-capture group, which takes real generic GPU ELFs with --gpu-image.
+    assert plan['format']=='generic' and plan['launch']==['exe','0x52000'] and plan['watchdog']['mode']==0x41
+    volume=plan['volume'];base,size=volume['base'],volume['bytes']
+    assert base%(2<<20)==0 and size%(2<<20)==0 and base+size<=1<<32 and '/input/greeting.txt' in volume['files']
+    taken=[(a,a+Path(p).stat().st_size) for a,p in plan['uploads'] if Path(p).name.startswith('segment-')]
+    for low,high in taken+[(0x42000000,0x42200000),(0x47000000,0x47400000)]:
+        assert high<=base or low>=base+size,('the volume overlaps',hex(low),hex(high))
+    uploads={Path(p).name:a for a,p in plan['uploads']}
+    assert uploads['volume.bin']==base and uploads['contract.bin']==0x42004000 and uploads['launch.bin']==0x52000
+    contract=(root/'hello/contract.bin').read_bytes()
+    assert struct.unpack_from('<3Q',contract,8)==(3,224,plan['epoch']) and struct.unpack_from('<3Q',contract,176)==(2,base,size)
+    assert not any(contract[80:112]) and not any(contract[120:176]),'the launcher writes the timing and watchdog words'
+    assert (root/'hello/launch.bin').stat().st_size<=0xc00 and 'credential' not in plan
+    passed('real-hello-bench-volume-contract-and-launcher')
 
 
-
-def bench_board(model, output_address, ending, status=1, session_seconds=1):
+def bench_board(model, output_address, ending, status=1, run_seconds=1):
     """The OS side of a bench run (tools/board.py Live.bench, docs/board-runner.md) on MODEL's FEL. From the launch the ROM's
-    FEL device is gone. ENDING 'result': the OS serves USB0 (bcdDevice 0100), reports the application's result STATUS, halts
-    and then serves its memory, until `reboot usb`: the EL3 stop (status 6, target REBOOT_USB) resets the system 2 s later
-    with WDT0 disarmed and GP2 asking for FEL (no card gate). 'late': the OS serves, but no result is ready by the session's
-    end. 'silent': the OS never serves USB0 and the host-armed WDT0 resets the board at the session's end plus its interval;
+    FEL device is gone. ENDING 'result': the OS serves USB0 (bcdDevice 0100), reports the application's result STATUS and
+    keeps running; on the runner's `halt` it halts and then serves its memory, until `reboot usb`: the EL3 stop (status 6, target REBOOT_USB) resets the system 2 s later
+    with WDT0 disarmed and GP2 asking for FEL (no card gate). 'late': the OS serves, but no result is ready by the runner's
+    limit (the plan's run_seconds). 'silent': the OS never serves USB0 and the host-armed WDT0 resets the board at the limit
+    plus its interval;
     Model('watchdog') leaves that expiry's registers. Returns the USB0 console the runner loads and the list of its
     operations in order. Install it before the runner's owner takes MODEL's process."""
     assert (ending=='silent')==(model.variant=='watchdog'),(ending,model.variant)
@@ -2370,9 +2315,9 @@ def bench_board(model, output_address, ending, status=1, session_seconds=1):
         launched=model.launched
         result=process(command,**kw)
         if model.launched and not launched:
-            model.session_end=model.clock+session_seconds
+            model.run_end=model.clock+run_seconds
             model.serving=ending!='silent'
-            model.reset_at=float('inf') if model.serving else model.session_end+board.crumbs.interval(0xb1)
+            model.reset_at=float('inf') if model.serving else model.run_end+board.crumbs.interval(0xb1)
         return result
     def channel(at):
         assert at==node and model.serving
@@ -2380,22 +2325,25 @@ def bench_board(model, output_address, ending, status=1, session_seconds=1):
         return types.SimpleNamespace(close=lambda:calls.append('close'))
     def result_status(channel,deadline):
         if ending=='late':
-            model.clock=max(model.clock,model.session_end)    # polled until the session's end
+            model.clock=max(model.clock,model.run_end)    # polled until the run's end
             calls.append('no result')
             return None
         calls.append('result')
         return status
     def await_halt(channel,address,deadline):
-        assert address==output_address and calls[-1]=='result'
-        model.halted=True
-        calls.append('halt')
+        assert address==output_address and model.halted,'the OS halts only on the runner\'s halt'
+        calls.append('halted')
     def read_memory(channel,address,size,deadline):
         assert model.serving and model.halted,'the OS serves memory only once halted'
         calls.append(('read',address,size))
         return bytes(model.memory.get(address+n,0) for n in range(size))
     def run(at,line,seconds):
-        assert at==node and model.serving and line=='reboot usb',line
+        assert at==node and model.serving and line in ('halt','reboot usb'),line
         calls.append(line)
+        if line=='halt':
+            assert 'result' in calls,'the runner halts the OS once its result is ready'
+            model.halted=True
+            return 0,b''
         model.serving=False
         model.reset_at=model.clock+2
         model.registers.update({board.crumbs.RESET_WORDS['flag']:board.crumbs.FEL_REQUEST,board.crumbs.WDT_MODE:0,
@@ -2425,7 +2373,7 @@ def gpu_capture_cases(out, gpu_images):
         assert info['generic'] and 'thermal' in geo
         diagnostic=gpu.get('bisect')
         host=images.load('capture_fixture_host',ROOT/'apps/os/host.py')
-        limit=host.FAILURE.size        # the result size of a session that states none (apps/os/host.py run_description)
+        limit=host.FAILURE.size        # the result size of a run that states none (apps/os/host.py run_description)
         variants=['normal','foreign-output','foreign-gpu','foreign-thermal','thermal-unknown','thermal-incomplete','short-gpu']
         if diagnostic:
             variants+=['wrong-diagnostic','normal-for-diagnostic']
@@ -2471,7 +2419,7 @@ def gpu_capture_cases(out, gpu_images):
                 def dram(self):pass
                 def rails(self,phase='rails'):pass
                 def prepare(self,info):
-                    plan={'epoch':epoch,'generation':generation,'watchdog':{'mode':0xb1,'session_seconds':1},
+                    plan={'epoch':epoch,'generation':generation,'watchdog':{'mode':0xb1},'run_seconds':1,
                             'uploads':[],'launch':['exe','0x52000'],'format':'generic','geometry':geo,'return_host':return_host,
                             'image_ram':return_host.IMAGE_RAM,'input_regions':[]}
                     plan['preserve_regions']=images.preservation_regions(plan)
@@ -2515,7 +2463,7 @@ def report_cases(out,hello):
     refusals and its capture over the modeled USB0."""
     root=out/'reports';root.mkdir()
     host=images.load('checked_application_host',ROOT/'apps/os/host.py')
-    limit=host.FAILURE.size   # the result size of a session that states none (apps/os/host.py run_description)
+    limit=host.FAILURE.size   # the result size of an application that states none (apps/os/host.py run_description)
     output=struct.pack('<7Q',0x31544c5553455241,1,56+limit,1,2,1,8)+b'complete'+bytes(limit-8)
     fixed=published_fixed(PUBLISHED_AT,len(output),1,2)
     address=0x40100000      # the image's fixed result record; the modeled OS serves any address
@@ -2529,10 +2477,11 @@ def report_cases(out,hello):
                                          bench={'output_address':address,'output_bytes':len(fixed)})
         return result,model,console[1]
     stop=board.resident_stop_value(board.OS_STOP_REBOOT_USB)
-    # The application finishes: the result, the halt, the records read over USB0, `reboot usb`, then FEL.
+    # The application finishes: the result, the runner's `halt`, the records read over USB0, `reboot usb`, then FEL.
     result,model,calls=bench('bench-result','result')
     assert result['outcome']=='returned' and board.result_passed(result),result
-    assert calls==['open','result','halt',('read',address,len(fixed)),('read',PUBLISHED_AT,len(output)),'close','reboot usb'],calls
+    assert calls==['open','result','close','halt','open','halted',('read',address,len(fixed)),('read',PUBLISHED_AT,len(output)),
+                   'close','reboot usb'],calls
     assert [entry['phase'] for entry in result['reclaimed']]==['stop'] and result['reclaimed'][0]['fel_s'] is not None
     assert result['breadcrumbs']['last']['value']==stop and result['normal_return']
     assert result['return_report']['output_capture_status']=='decoded'
@@ -2540,12 +2489,13 @@ def report_cases(out,hello):
     # The records went over USB0 only: no FEL request names them.
     assert not any(hex(at) in command for command in model.calls for at in (address,PUBLISHED_AT)),model.calls
     passed('bench-result-halt-usb0-read-then-reboot-usb-to-fel')
-    # No result by the session's end: the runner stops the serving OS with `reboot usb`; the run did not pass.
+    # No result by the runner's limit: the runner stops the serving OS with `reboot usb`; the board came back as asked
+    # (an expected reset), but the run did not pass.
     result,model,calls=bench('bench-late','late')
-    assert result['outcome']=='watchdog-reset' and not board.result_passed(result),result
+    assert result['outcome']=='watchdog-reset' and not board.result_passed(result) and result['expected_reset'],result
     assert calls==['open','no result','close','reboot usb'],calls
-    assert [entry['phase'] for entry in result['reclaimed']]==['deadline'] and result['breadcrumbs']['last']['value']==stop
-    passed('bench-no-result-by-session-end-then-reboot-usb')
+    assert [entry['phase'] for entry in result['reclaimed']]==['limit'] and result['breadcrumbs']['last']['value']==stop
+    passed('bench-no-result-by-the-runner-limit-then-reboot-usb')
     # No OS device: nothing goes over USB0 and the host-armed WDT0's reset ends the run.
     result,model,calls=bench('bench-silent','silent')
     assert result['outcome']=='watchdog-reset' and not board.result_passed(result) and not result.get('expected_reset'),result
@@ -2562,7 +2512,7 @@ def report_cases(out,hello):
         passed('gpu-kind-refuses-image-that-submits-no-gpu-work')
         return_host=images.load('checked_return_host',ROOT/'apps/os/cpu-return-host.py')
         geo=images.inspect(hello,'cpu-return')['report_geometry']
-        # Every OS image links the GPU queue's receipt; a session that grants no GPU returns the never-opened receipt
+        # Every OS image links the GPU queue's receipt; an application that opens no GPU returns the never-opened receipt
         # (version 2, reason 0, apps/os/gpu-return.py), which the runner's capture admits.
         assert 'gpu_receipt' in geo and 'thermal' not in geo
         untouched=struct.pack('<8Q',0x3152475033333741,2,64,1,2,0,0,0)+bytes(geo['gpu_receipt']['bytes']-64)
@@ -2586,10 +2536,9 @@ def report_cases(out,hello):
                     return {'words':{hex(0x8871000+0x1000*d+o):v for d in range(3)
                                      for o,v in ((0,board.state.BOOT_PLL[d]),(0x1c,board.state.BOOT_MUX[d]))}}
                 def prepare(self,info):
-                    # The control template's CPU grant (both clusters) admits a transition.
-                    plan={'epoch':1,'generation':2,'watchdog':{'mode':0xb1,'session_seconds':1},
+                    plan={'epoch':1,'generation':2,'watchdog':{'mode':0xb1},'run_seconds':1,
                           'uploads':[],'launch':['exe','0x52000'],'format':'generic','geometry':geo,'return_host':return_host,
-                          'image_ram':return_host.IMAGE_RAM,'input_regions':[],'cpu_grant_raises':True,'devices':0}
+                          'image_ram':return_host.IMAGE_RAM,'input_regions':[]}
                     plan['preserve_regions']=images.preservation_regions(plan)
                     return plan
             owners=[]
@@ -2599,9 +2548,11 @@ def report_cases(out,hello):
             with patch.object(board.os,'access',return_value=True),bench_console(console),contextlib.redirect_stdout(io.StringIO()):
                 result=board.run_image(args,Recorded)
             assert result['outcome']==('failure-return' if foreign else 'returned'),result
-            # The rails are restored after the run whether or not the application's result is a success.
-            assert result['rail_restore_choice']=='grant admits a transition',result
-            assert owners[0].rail_phases==('rails','restore-rails') and result['rails_restored'] is True,owners[0].rail_phases
+            assert result['rail_restore_choice']=='default',result
+            # The OS image links no CPU entry guard (apps/os/cpu.c calls it only when os_returning(), which is 0), so the
+            # runner runs the rail helper neither before the launch nor after the run (tools/board.py run_image).
+            assert not images.inspect(hello,'cpu-return')['entry_guard']
+            assert owners[0].rail_phases==() and 'rails_restored' not in result,owners[0].rail_phases
             report=result['return_report']
             assert report['thermal_capture_status']=='absent'
             assert report['output_capture_status']==('malformed' if foreign else 'decoded')
@@ -2650,7 +2601,7 @@ def owned_ddr_cases(out):
             assert not owner.armed and not owner.failed
         assert not model.quarantined
         assert len(owner.record['dram_record_rejections'])==1 and owner.record['dram_training_record'] is None
-        assert json.loads((root/'dram/session.json').read_text())['complete']==(not failed)
+        assert json.loads((root/'dram/run.json').read_text())['complete']==(not failed)
         passed('actual-ddr-owner-injection-'+('failure' if failed else 'success'))
 
 
@@ -2717,259 +2668,6 @@ def rail_cases(out):
         if expired:assert not (root/'rails/rail-result.bin').exists(),'Never read DRAM after possible WDT expiry.'
         else:assert owner.record['rails']['dcdc5_uv']==800000
         passed('pinned-rail-helper-'+variant)
-
-
-def generic_npu_case(out, hello, image):
-    """A generic image whose application uses the NPU (it links ss_npu_run), such as the gate image ret-npu-load."""
-    import gate_session
-    root=out/'generic-npu';root.mkdir()
-    source=json.loads((board.state.EVIDENCE/'sol-resume-20261031/port-3-3/cpu-thermal-state/session.json').read_text())
-    words={}
-    for transaction in source['transactions']:
-        command=transaction['command']
-        addresses=[int(command[i+1],16) for i,value in enumerate(command) if value=='readl']
-        words.update({hex(address):int(value,16) for address,value in zip(addresses,transaction['stdout'].split())})
-    for address,mask in images.NPU_ENTRY_GATES.items():words[hex(address)]=words.get(hex(address),0)|mask
-    for address in images.NPU_PCK4:words[hex(address)]=8
-    template=gate_session.npu_template(image,root,ROOT/'apps/cpu-npu-concurrency/npu.json')
-    # The session grants the NPU exactly when the application declares it. A typed NPU record for an application that
-    # declares no NPU is refused, and so is the control template, which has no NPU record, for one that declares it.
-    args=arguments(root,'--kind','cpu-return','--template',str(template));args.image=hello
-    try:images.prepare(args,images.inspect(hello,'cpu-return'),{'words':words},root/'undeclared-bundle')
-    except ValueError as error:assert 'the record is present and the application does not' in str(error),str(error)
-    else:raise AssertionError('an NPU record was prepared for an application that declares no NPU')
-    args=arguments(root,'--kind','npu');args.image=image
-    info=images.inspect(image,'npu')
-    assert info['generic'] and not info.get('finite_npu') and 'npu_stop' in info['report_geometry']
-    try:images.prepare(args,info,{'words':words},root/'control-bundle')
-    except ValueError as error:assert 'the record is absent and the application declares it' in str(error),str(error)
-    else:raise AssertionError('a session without an NPU record was prepared for an application that declares the NPU')
-    args=arguments(root,'--kind','npu','--template',str(template));args.image=image
-    plan=images.prepare(args,info,{'words':words},root/'bundle')
-    assert plan['format']=='generic'
-    queued=arguments(root,'--kind','npu','--template',str(root/'bundle'),submit=True);queued.image=image
-    job=board.Queue(root/'queue').submit(queued)
-    assert (Path(job['directory'])/'template/session.bin').read_bytes()==(root/'bundle/session.bin').read_bytes()
-    reached=[]
-    def backend(*args):
-        reached.append(True)
-        raise RuntimeError('modeled stop after preflight')
-    result=board.run_image(args,backend)
-    assert reached and 'modeled stop after preflight' in result['first_failure']['detail']
-    model=Model('normal');owner=board.Live(args,root,{},access=model,process=model.process,now=model.now,sleep=model.sleep)
-    read_words=[]
-    def tx(*commands):
-        read_words.extend(int(commands[i+1],16) for i,value in enumerate(commands) if value=='readl')
-        return ' '.join('0' for _ in read_words)
-    owner.tx=tx
-    owner.live_state(False)
-    assert tuple(read_words)==board.state.WORDS
-    origin={'group':'npu','site':123,'caller':'0x41200100','value':'0x8'}
-    decoded={'board_failure':origin,'last':{'name':'NPU_RETAINED'},'summary':'native failure'}
-    with patch.object(board.crumbs,'decode',return_value=decoded):
-        result,_,_=lifecycle(out/'native-first-failure','watchdog')
-    assert result['first_failure']['site']=='npu:123:0x41200100'
-    assert result['first_failure']['native_site']==123 and result['first_failure']['value']=='0x8'
-    passed('generic-npu-keeps-typed-session-preflight-and-live-register-set')
-
-
-def finite_npu_cases(out, image_root, state, fixture, host_tree=None, cases=()):
-    live = json.loads(state.read_bytes())
-    template = out/'npu-template'
-    template.mkdir()
-    (template/'session.bin').write_bytes((image_root/'session-template.bin').read_bytes())
-    for name in ('local-restart','model-switch','sdk-access','power-cycle'):
-        if cases and name not in cases:
-            continue
-        root = out/('npu-'+name)
-        root.mkdir()
-        image = root/'image.elf'
-        image.write_bytes((image_root/name/'image.elf').read_bytes())
-        (root/'manifest.json').write_bytes((image_root/name/'manifest.json').read_bytes())
-        args = arguments(root,'--kind','npu','--template',str(template))
-        args.image = image
-        if name=='power-cycle':
-            # The current runner must also refuse a frozen parser that still
-            # recognizes and accepts the old POWER geometry. No backend may
-            # be constructed, including when --host-tree selects that parser.
-            def no_backend(*values,**keywords):raise AssertionError('board backend created')
-            assert host_tree is not None, 'Supply --npu-host-tree with the prior POWER-capable parser'
-            frozen_finite=images.load('power_capable_irq',host_tree/'apps/npu-interrupt/host.py').finite
-            records=images.load('power_capable_records',ROOT/'apps/os/host.py')
-            old_facts=images.finite_npu_info(image,records,frozen_finite,
-                json.loads((root/'manifest.json').read_bytes()))
-            assert old_facts['execution_profile']==frozen_finite.POWER
-            for number,tree in enumerate((None,host_tree)):
-                args.host_tree=tree
-                args.evidence=root/('refused-'+str(number))
-                result=board.run_image(args,backend=no_backend)
-                assert result['outcome']=='refused-before-launch' and not result['launch_attempted']
-                assert 'physical NPU OFF' in result['first_failure']['detail'] or \
-                    'supported finite NPU profile' in result['first_failure']['detail']
-            passed('finite-npu-physical-off-refused-before-backend-including-frozen-host')
-            continue
-        info = images.inspect(image,'npu')
-        assert info['finite_npu'] and not info['entry_guard']
-        plan = images.prepare(args,info,live,root/'bundle')
-        assert plan['format']=='npu' and plan['watchdog']=={'mode':0xb1,'session_seconds':20}
-        assert all(source.is_file() for _,source in plan['uploads'])
-        if name == 'model-switch':
-            plan.update(json.loads((fixture/'identities.json').read_bytes()))
-            backup = root/'backup.bin'
-            backup.write_bytes(bytes(plan['finite'].DRAM[1]))
-            plan.update(dram_backup=backup,dram_backup_sha256=images.sha(backup))
-            class Owner:
-                evidence=root
-                record={}
-                restored=[]
-                def read(self,address,size,path):
-                    key={0x42000000:'monitor',plan['geometry']['log']:'platform',plan['geometry']['receipt']:'receipt'}[address]
-                    raw=(fixture/'nominal'/(key+'.bin')).read_bytes()
-                    assert len(raw)==size
-                    path.write_bytes(raw)
-                    return raw
-                def upload(self,address,path):
-                    assert address==0x41000000 and path.stat().st_size==0x1200000
-                    self.restored.append(address)
-                def journal(self):pass
-            owner=Owner()
-            captured=images.capture(owner,plan,args)
-            assert captured['valid'] and owner.restored==[0x41000000] and owner.record['dram_restored']
-            owner.restored.clear()
-            original=owner.read
-            def corrupt(address,size,path):
-                raw=original(address,size,path)
-                return bytes([raw[0]^1])+raw[1:] if address==plan['geometry']['receipt'] else raw
-            owner.read=corrupt
-            try:images.capture(owner,plan,args)
-            except ValueError:pass
-            else:raise AssertionError('Malformed finite retirement accepted')
-            assert not owner.restored
-            model=Model('normal')
-            live_owner=board.Live(args,root,{},access=model,process=model.process,now=model.now,sleep=model.sleep)
-            live_owner.read=corrupt
-            with live_owner.locked():
-                try:live_owner.capture(plan)
-                except board.Mismatch:pass
-                else:raise AssertionError('Malformed report accepted by live capture')
-            assert live_owner.quarantined and not live_owner.record.get('dram_restored')
-        if name == 'local-restart':
-            calls=[]
-            model=Model('normal')
-            owner=board.Live(args,root,{},access=model,process=model.process,now=model.now,sleep=model.sleep)
-            finite=plan['finite']
-            original_check=finite.require_entry_state
-            finite.require_entry_state=lambda tx:calls.append('entry')
-            owner.read=lambda address,size,path:(path.write_bytes(bytes(size)),calls.append(('backup',address,size)))[0]
-            owner.upload=lambda address,path:calls.append(('upload',address))
-            owner.sanity=lambda:calls.append('rom')
-            owner.arm=lambda mode:None
-            def stop(*args):raise RuntimeError('stop before launch')
-            owner.tx=stop
-            try:
-                try:owner.launch(plan)
-                except RuntimeError:pass
-            finally:finite.require_entry_state=original_check
-            assert calls[0]=='entry' and calls[1]==('backup',0x41000000,0x1200000)
-            assert calls[-2:]==['rom','entry'] and owner.record['npu_dirty']
-            assert plan['dram_backup'].stat().st_size==0x1200000
-            owner.tx=lambda *args:None
-            owner.wait=lambda *args:None
-            owner.returned=lambda:(0,0,{})
-            normal={'session':True,'last':{'stage':board.crumbs.RETURN_ROM,'value':0}}
-            with patch.object(finite,'require_entry_state'),patch.object(board.crumbs,'decode',return_value=normal) as decode:
-                assert owner.launch(plan)=='returned'
-                assert decode.call_args.args[2]==image
-            try:
-                with owner.locked():raise ValueError('modeled dirty preload refusal')
-            except ValueError:pass
-            assert owner.quarantined
-            queued=arguments(root,'--kind','npu','--template',str(template),submit=True)
-            queued.image=image
-            job=board.Queue(root/'queue').submit(queued)
-            frozen=Path(job['directory'])/'template'
-            assert (frozen/'manifest.json').read_bytes()==(image.parent/'manifest.json').read_bytes()
-            assert (frozen/'session.bin').read_bytes()==(template/'session.bin').read_bytes()
-            assert not (Path(job['directory'])/'references.json').exists()
-        passed('finite-npu-frozen-preparation-'+name)
-
-
-def preflight_cases(out):
-    """An unavailable host pre-flight refuses; only a recorded --no-preflight reason lets it through."""
-    root=out/'preflight';root.mkdir()
-    typed={'generic':True,'symbols':{'ss_npu_run':(0,32)}}
-    cache=root/'cache';cache.mkdir()           # no capture and no recorded words here, as on a machine without the evidence cache
-    on={'status':'ON','words':{hex(a):m for a,m in images.NPU_ENTRY_GATES.items()}|{hex(a):8 for a in images.NPU_PCK4}}
-    def prepare(args,info,live,out_dir,**kw):
-        images.validate_npu_on(live['words'])
-        return {'host_admission':{'admitted':True}}
-    def count(queue):
-        with queue.locked() as state:return len(state['jobs'])+len(state['history'])
-    def submit(name,*extra):
-        (root/name).mkdir(exist_ok=True);queue=board.Queue(root/name/'state');args=arguments(root/name,*extra,submit=True);args.hypothesis=name
-        return queue,args
-    def refuses(queue,args):
-        before=count(queue)
-        try:queue.submit(args)
-        except board.PreflightUnavailable as error:
-            assert 'Pre-flight cannot run' in str(error) and '--no-preflight' in str(error),str(error)
-        else:raise AssertionError('an unavailable pre-flight queued the image')
-        assert count(queue)==before,'a refused submission was queued'
-        assert not [d for d in (queue.root/'entries').glob('*') if not (d/'entry.json').exists()],'a refusal left a half-built entry'
-    with patch.object(images,'CACHE',cache),patch.object(board,'CACHE',cache),patch.object(images,'inspect',return_value=typed),\
-         patch.object(images,'prepare',side_effect=prepare),patch.object(board,'port_idle',return_value=True):
-        # An image with a typed session and no recorded board words: the pre-flight cannot run, and nothing is queued.
-        queue,args=submit('unavailable');assert images.offline_words() is None
-        refuses(queue,args)
-        passed('preflight-unavailable-refuses-submit')
-        # The old path (warn and continue) must fail this check.
-        with patch.object(board,'apply_override',lambda a,record:record):
-            try:refuses(queue,args)
-            except AssertionError:pass
-            else:raise AssertionError('restoring warn-and-continue did not fail the check')
-        passed('preflight-warn-and-continue-mutation-fails-the-check')
-        # An explicit override queues, records its reason in the entry, and carries it into the result.
-        queue,args=submit('override','--no-preflight','the recorded words are being rebuilt');job=queue.submit(args)
-        assert job['preflight']['override']=='the recorded words are being rebuilt' and job['preflight']['unavailable'],job['preflight']
-        assert json.loads((Path(job['directory'])/'entry.json').read_text())['preflight']['override']
-        assert queue.claim('3-1');queue.complete(job['id'],{'outcome':'returned','first_failure':None})
-        result=json.loads(Path(job['result_path']).read_text())
-        assert result['preflight']['override']=='the recorded words are being rebuilt',result
-        queue,args=submit('override-empty','--no-preflight','  ')
-        try:queue.submit(args)
-        except board.PreflightUnavailable as error:assert 'needs a reason' in str(error)
-        else:raise AssertionError('an empty override reason was accepted')
-        passed('preflight-override-needs-and-records-a-reason')
-        # check: a typed session with no host admission refuses; an override records.
-        plan={'host_admission':{'admitted':None,'unavailable':'no cached harness'}}
-        (root/'check').mkdir(exist_ok=True);probe_args=arguments(root/'check')
-        try:board.check_preflight(probe_args,typed,plan)
-        except board.PreflightUnavailable:pass
-        else:raise AssertionError('check accepted an unavailable pre-flight')
-        probe_args.no_preflight='harness is built by the gate';assert board.check_preflight(probe_args,typed,plan)['override']
-        passed('preflight-unavailable-refuses-check')
-        # A run that read the NPU entry state refreshes the recorded words; the next submission pre-flights.
-        before=images.offline_words();assert before is None
-        queue,args=submit('refresh');refuses(queue,args)
-        donor,donor_args=submit('donor','--no-preflight','seed');donor_job=donor.submit(donor_args);assert donor.claim('3-1')
-        donor.complete(donor_job['id'],{'outcome':'returned','npu_on_admission':dict(on,status='refused'),'sid':'a'})
-        assert images.offline_words() is None,'a refused NPU entry state refreshed the words'
-        queue,args=submit('refresh');refuses(queue,args)
-        donor2,donor2_args=submit('donor2','--no-preflight','seed');donor2_job=donor2.submit(donor2_args);assert donor2.claim('3-1')
-        donor2.complete(donor2_job['id'],{'outcome':'watchdog-reset','npu_on_admission':on,'sid':'b'})
-        assert images.offline_words()==on['words']
-        queue,args=submit('refreshed');job=queue.submit(args)
-        assert job['preflight']=={'admitted':True},job['preflight']
-        passed('preflight-passes-with-words-refreshed-from-a-run')
-    # A probe image is not a typed-session image: its entry says so, and it queues.
-    root2=root/'probe';root2.mkdir()
-    queue=board.Queue(root2/'state');args=arguments(root2,submit=True)
-    job=queue.submit(args)
-    assert job['preflight'].get('preflight')=='not applicable' and not job['preflight'].get('unavailable'),job['preflight']
-    with patch.object(images,'inspect',return_value={'generic':False}):
-        args.hypothesis='probe not typed';job=queue.submit(args)
-    assert job['preflight']['preflight']=='not applicable'
-    passed('preflight-probe-records-not-applicable')
 
 
 def removed_cases(out):
@@ -3081,8 +2779,8 @@ def decode(payload):
     git(main, 'worktree', 'add', '-q', '-b', 'worker', str(worker), 'HEAD')
     sdk = worker/'include/sunstone_app.h'
     original = sdk.read_text()
-    initial = 'stage, failed, done, reserved'
-    changed = 'stage, failed, reserved, done'
+    initial = 'stage, failed, done, no_device'
+    changed = 'stage, failed, no_device, done'
     assert initial in original
     sdk.write_text(original.replace(initial, changed))
     git(worker, 'commit', '-qam', 'Change the application result layout')
@@ -3151,7 +2849,7 @@ def decode(payload):
         for result_path in (first, second):
             result = json.loads(result_path.read_text())
             assert result['outcome'] == 'returned', result
-            assert result['decoded'] == {'stage':10,'failed':20,'reserved':30,'done':40}, result
+            assert result['decoded'] == {'stage':10,'failed':20,'no_device':30,'done':40}, result
             assert result['host_tree_git_revision'] == submitted and result['daemon_git_revision'] == started
         passed('submitted-ABI-admitted-and-decoded-after-the-worker-branch-advances')
         passed('policy-path-named-by-check-and-submit')
@@ -3167,30 +2865,17 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out',type=Path,required=True)
     parser.add_argument('--hello',type=Path)
-    parser.add_argument('--resident-image',type=Path,help='Bounded stop-on-finish OS ELF for resident native admission.')
-    parser.add_argument('--resident-template',type=Path,help='Typed session template directory for --resident-image.')
     parser.add_argument('--card-recovery-image',type=Path,help='Actual RAM-only first-stage RTC recovery ELF.')
     parser.add_argument('--gpu-image',type=Path,action='append',help='Real generic GPU ELF for gpu-capture group; repeat for diagnostic and ordinary images.')
-    parser.add_argument('--npu-image',type=Path,help='Generic ELF whose application declares the NPU, for the generic-npu group (gate image ret-npu-load)')
-    parser.add_argument('--npu-images',type=Path)
-    parser.add_argument('--npu-state',type=Path)
-    parser.add_argument('--npu-fixture',type=Path)
-    parser.add_argument('--npu-host-tree',type=Path,help='Frozen host tree whose NPU parser still admits POWER')
-    parser.add_argument('--npu-case',action='append',default=[],
-                        choices=('local-restart','model-switch','sdk-access','power-cycle'),
-                        help='Run only selected finite NPU cases; repeat to resume unfinished cases.')
-    parser.add_argument('--only',default='transport,resident,card-recovery,queue,queue-integrity,policy,preflight,daemon,stop,artifacts,reports,ddr,rails,offline',help='Comma-separated groups to resume.')
+    parser.add_argument('--only',default='transport,resident,card-recovery,queue,queue-integrity,policy,daemon-code,daemon,stop,artifacts,reports,ddr,rails,offline',help='Comma-separated groups to resume.')
     args=parser.parse_args()
     args.out.mkdir(parents=True,exist_ok=False)
     # The board runner's FEL lock, run evidence and scratch go to this check's own directory (checks/gate-slots.py).
     board.CACHE=args.out.resolve()/'board-cache';board.CACHE.mkdir()
     groups=args.only.split(',')
     if 'transport' in groups:transport_cases(args.out);removed_cases(args.out);automatic_restore_cases(args.out)
-    if 'resident' in groups:resident_cases(args.out);resident_launcher_cases(args.out)
+    if 'resident' in groups:resident_cases(args.out);bench_launcher_cases(args.out)
     if 'card-recovery' in groups:card_recovery_cases(args.out,args.card_recovery_image)
-    if 'resident' in groups and args.resident_image:
-        assert args.resident_template,'--resident-image needs --resident-template'
-        resident_image_case(args.out,args.resident_image,args.resident_template)
     if 'queue' in groups:
         with patch.object(board,'port_idle',return_value=True):queue_cases(args.out)
         with patch.object(board,'port_idle',return_value=True):withdraw_cases(args.out)
@@ -3199,8 +2884,7 @@ def main():
     if 'queue-integrity' in groups:
         with patch.object(board,'port_idle',return_value=True):queue_integrity_cases(args.out)
     if 'policy' in groups:policy_cases(args.out)
-    if 'preflight' in groups:preflight_cases(args.out)
-    if 'preflight' in groups:daemon_code_cases(args.out)
+    if 'daemon-code' in groups:daemon_code_cases(args.out)
     if 'daemon' in groups:
         with patch.object(board,'port_idle',return_value=True):daemon_cases(args.out)
     if 'stop' in groups:stop_cases(args.out)
@@ -3210,8 +2894,6 @@ def main():
     if 'ddr' in groups:owned_ddr_cases(args.out)
     if 'rails' in groups:rail_cases(args.out)
     if args.hello and 'offline' in groups:offline(args.out,args.hello)
-    if 'generic-npu' in groups:generic_npu_case(args.out,args.hello,args.npu_image)
-    if 'npu' in groups:finite_npu_cases(args.out,args.npu_images,args.npu_state,args.npu_fixture,args.npu_host_tree,args.npu_case)
     board.save(args.out/'results.json',rows)
     print(f'{len(rows)} checks passed; no device access')
 

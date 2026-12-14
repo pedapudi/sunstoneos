@@ -1,4 +1,4 @@
-/* The radio client's wait (board_radio_client_wait and task_ready from apps/board/radio.c) on the real FreeRTOS kernel
+/* The radio client's wait (board_radio_client_wait and task_ready from apps/os/board-radio.c) on the real FreeRTOS kernel
  * and deadline runtime. The client is an OS service task: the owner's answers (owner_answer) and the network task's ring
  * publications (aic8800_netdev.c wake_app) wake it with xTaskNotifyGive on index 0, and its deadline waits take index 0.
  * The check shows that it sleeps until one of those or its own timers, never on the tick, and that ready work needs no
@@ -40,7 +40,6 @@ static void test(void *unused)
 {
     (void)unused;client=xTaskGetCurrentTaskHandle();
     radio.constructed=1;radio.config.scan_only=1;radio.config.network.clients[0]=client;
-    radio.platform.config.lifetime_deadline_us=6000000;
     /* A full station has no client exchange. */
     radio.config.scan_only=0;assert(board_radio_client_wait(&radio)==-1&&!waits);radio.config.scan_only=1;
     /* Idle: no address stage. The client sleeps through 1 s until the notification at 2 s. */
@@ -71,10 +70,9 @@ static void test(void *unused)
     radio.lan_until=5000000;radio.client_ticket=6;
     assert(board_radio_client_wait(&radio)==1&&host_time_us()==5000000&&waits==5);
     assert(board_radio_client_wait(&radio)==1&&host_time_us()==5000000&&waits==5);
-    /* A failed radio: the client sleeps to its own bound, which then ends it. */
+    /* A failed radio ends the client at once: it has no bound of its own to sleep to. */
     atomic_store(&radio.failed,1);
-    assert(board_radio_client_wait(&radio)==1&&host_time_us()==6000000&&waits==6);
-    assert(board_radio_client_wait(&radio)==-1&&waits==6);
+    assert(board_radio_client_wait(&radio)==-1&&host_time_us()==5000000&&waits==5);
 }
 int main(void)
 {

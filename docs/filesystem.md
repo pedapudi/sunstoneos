@@ -4,8 +4,8 @@ The [FatFs port](../drivers/storage/fatfs_port.c) reads files from a FAT12,
 FAT16, FAT32 or exFAT volume on the microSD card. A resident image can then load
 mimus models and configuration by path from an ordinary card partition, in place
 of fixed sector ranges. The port reads through the polled
-[SD/eMMC core](sd-card.md) and never writes to the card. Card writes remain limited
-to the backup-first [storage update service](storage-update.md).
+[SD/eMMC core](sd-card.md) and never writes to the card. The OS image's storage
+service writes the card ([SD card reference](sd-card.md)).
 
 Status: implemented and host-modeled. Host checks cover FAT16, FAT32 and exFAT
 card images, read through a RAM device and through the actual polled core with a

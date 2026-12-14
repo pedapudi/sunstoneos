@@ -83,7 +83,8 @@ static int uhs_platform_write(void *v, uintptr_t a, uint32_t value)
         if (a == s->platform.base + 0x30 || a == s->platform.base + 0x38) *pmic_model_word(&s->power, 0x03400218) &= ~2u;     /* the controller's reset and the clear of its status deassert the line */
         return uhs_write(&u, (uint32_t)(a - s->platform.base), value);
     }
-    if (a == 0x03400198) { assert(value == 2u); *pmic_model_word(&s->power, 0x03400118) &= ~value; return 1; }
+    /* GICD_ICENABLER6, ICPENDR6, ICACTIVER6: the open's disable and clears of this controller's interrupt. */
+    if (a == 0x03400198 || a == 0x03400298 || a == 0x03400398) { assert(value == 2u); *pmic_model_word(&s->power, a - 0x80) &= ~value; return 1; }
     assert(a == s->platform.module || a == s->platform.bus);
     if (a == s->platform.module) {
         uint32_t setting = value & 0x07001f1fu;
@@ -135,7 +136,7 @@ static void begin(unsigned pf_mode, unsigned fast, unsigned caps)
     *pmic_model_word(&m.power, 0x02000048) = 2u << 10;
     *pmic_model_word(&m.power, 0x02000070) = 1;
     struct a733_mmc_platform_config c = {.owner = 42, .handoff = 200, .topology = 201, .kind = SUNXI_MMC_SD,
-        .deadline_us = 8000000, .lifetime_deadline_us = 10000000, .voltage_mask = 0x00300000,
+        .deadline_us = 8000000, .voltage_mask = 0x00300000,
         .sd_profile = SUNXI_MMC_SD_UHS_SDR104, .sdr25_only = (uint8_t)cfg_sdr25, .start_1v8 = (uint8_t)cfg_start18, .dma = cfg_dma ? dma_area : NULL,
         .dma_slots = cfg_dma ? SUNXI_MMC_DMA_SLOTS(128u * 1024u) : 0,
         .pf_switchable = (uint8_t)!cfg_pf_fixed,
@@ -225,13 +226,6 @@ static void attempt_timeout(uint8_t *buffer)
         assert(!m.platform.fault_why);
         read_ok(buffer);
     }
-
-    uint64_t caller = m.platform.config.lifetime_deadline_us;
-    assert(a733_mmc_platform_read(&m.platform, 8, 8, buffer, 4096, caller) == A733_MMC_PENDING);
-    commands = u.base.command_count;
-    m.power.now = caller;
-    assert(a733_mmc_platform_poll(&m.platform) == A733_MMC_RETAINED);
-    assert(m.platform.core.borrowed == buffer && m.platform.fault && u.base.command_count == commands);
 
     /* An expired attempt cannot be recovered after losing the pin lease. */
     begin(1, 1, 3); assert(settle()==A733_MMC_READY);

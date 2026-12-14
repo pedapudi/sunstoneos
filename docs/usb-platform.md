@@ -123,9 +123,9 @@ binding can establish complete shutdown and drain.
 
 The existing `cold_reference` configuration word is an explicit start mode:
 0 adopts the reference with a cold controller, 1 initializes a cold reference
-and controller, and 2 takes over the ROM device controller. The board session
-layout remains unchanged. Native session admission allows mode 2 only for the
-supervised single-core SD workload; host preparation must bind its takeover
+and controller, and 2 takes over the ROM device controller. The board image's session
+admission (deleted 2026-12-13) allowed mode 2 only for the
+supervised single-core SD workload, with host preparation binding its takeover
 authority to that image and target.
 
 Mode 2 requires USB0 PHY/reset controls `0x40000000` under mask `0xc0000000`
@@ -177,8 +177,8 @@ existing cold cases and actual second-board clock/control inputs, ordered
 ROM takeover, active DMA/host refusal and every failed or ineffective write.
 Native MMIO guards pass in `usb-rom-handoff-20261018-native/`, reusing those
 host results after correcting the linker path. The focused review accepted
-the corrected sequence. Separate session cases accept mode 2 only for the
-supervised single-core SD workload and preserve refusal in other builds.
+the corrected sequence. Separate admission cases of that time accepted mode 2 only for the
+supervised single-core SD workload and preserved refusal in other builds.
 These checks model register behavior. The ROM capture below establishes the
 second board's PIO implementation and selector; host admission and physical
 native takeover remain required evidence.
@@ -269,7 +269,7 @@ mimus workload, board operation or performance benchmark was repeated.
 
 ## Bounded native observation and return
 
-The [finite USB diagnostic](../apps/usb-returning/README.md) composes the existing
+The [finite USB diagnostic](history/usb-returning-20261213.md) (deleted on 2026-12-13) composed the existing
 PMIC and USB providers with the accepted returning FreeRTOS platform. It observes
 one complete PIO response within a fixed window, parks PMIC work, masks controller
 interrupt generation, detaches, and verifies quiescence before the monitor enters
@@ -283,17 +283,12 @@ a successful write; partial write/reset state stays retained. Focused software
 checks pass. The corrected image remains physically unqualified and requires
 fresh admission after the failed lifetime's cold recovery.
 
-## Open work: a USB0 device session on the control profile
+## USB supplies are the values programmed at handoff
 
-No OS session yet grants the USB0 device. A session that does would stop in
-the supply check on both boards: the control profile of
-`tools/session-facts.json` gives DCDC9 1.2 V and ELDO6 0.9 V, and the boards
-are programmed at handoff to 1.24 V and 0.8 V. The `usb-host` profile already
-cites those programmed values (register `0x1a` = `0xc8` and `0x3f` = `0x0c`,
-docs/power.md), and on port 3-1 the first USB host run with the control
-values stopped in the SUPPLY phase (entry `1796754875879109206-38965e28`). The
-USB platform compares each rail exactly and writes none. A device-mode session
-needs the control profile's two values corrected to the programmed ones, or a
-device profile that takes the `usb-host` supply words. The bench card image
-does not need USB0: it returns through its SSH service
-([card boot, open work](designs/card-boot.md#open-work)).
+The OS image's USB supply values are constants of the board
+(`A733_BOARD_USB_SUPPLY_UV`, `include/a733_board.h`): the values the boards are
+programmed to at handoff, DCDC9 1.24 V and ELDO6 0.8 V (register `0x1a` =
+`0xc8` and `0x3f` = `0x0c`, docs/power.md). The USB platform compares each rail
+exactly with them and writes none. On port 3-1 a USB host run that expected
+1.2 V and 0.9 V stopped in the SUPPLY phase (entry
+`1796754875879109206-38965e28`).

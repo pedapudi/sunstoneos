@@ -7,11 +7,11 @@
 #include <setjmp.h>
 #include <stdlib.h>
 #include <stdio.h>
-/* The client runs outside supervisor return. Route its fault callback through
- * the real registry with an unrequested owner descriptor. */
+/* The client runs outside any stop. Route its fault callback through the real
+ * registry with an unrequested owner descriptor. */
 static struct os_quiesce report_quiesce={.owner=OS_QUIESCE_NPU,.order=OS_QUIESCE_QUEUES};
 int os_stop_requested(void){return 0;}
-uint64_t os_stop_deadline_us(void){return 0;}  /* no stop: the NPU's end is the session's */
+uint64_t os_stop_deadline_us(void){return 0;}  /* no stop has published a deadline */
 int os_npu_quiesce_fault(uint32_t site,uint32_t value,const void *caller)
 {return os_quiesce_fault(&report_quiesce,site,value,caller);}
 struct board_application board;
@@ -19,7 +19,7 @@ struct board_provider providers;
 #ifdef REPORT_BUILTIN
 const struct ss_application ss_application={0};
 #else
-static void model_main(const struct ss_grant *grant){(void)grant;}
+static void model_main(void){}
 const struct ss_application ss_application={.name="model",.main=model_main};
 #endif
 const unsigned os_npu_client_model=3;
@@ -27,11 +27,15 @@ static const uint8_t input[]={1,2,3,4};
 static unsigned step,submits,failed,refuse_submit,after_submit,native_closed,mode,input_visits;
 static uint32_t first_site,first_value;
 static uint8_t tensor_input[4],tensor_output[8];
-static struct os_session session;
 static jmp_buf suspended;
 _Noreturn void __assert_func(const char *file,int line,const char *function,const char *condition)
 {(void)file;(void)line;(void)function;puts(condition);fflush(NULL);abort();}
-const struct os_session *os_session(void){return &session;}
+/* The boot the report names (apps/os/os-boot.h); the parser (apps/os/npu-report.py) is given the same pair. */
+static const struct os_boot boot_record={.epoch=10,.generation=20,.ready=1};
+const struct os_boot *os_boot(void){return &boot_record;}
+/* The open has constructed the runtime (apps/os/npu.c); the declaration selects the mailbox, not the queue. */
+int os_npu_client_await(void){return 1;}
+int os_npu_queued(void){return 0;}
 int os_npu_open(void){return 1;}
 int os_npu_load(unsigned model){assert(!model);after_submit=0;input_visits=0;return 1;}
 int os_npu_tensor(enum nbg_section_id section,unsigned index,struct npu_runtime_tensor *t)
@@ -58,10 +62,7 @@ int os_npu_progress(void){return 1;}
 int os_npu_stopping(void){return 0;}
 unsigned os_npu_stopped(void){return native_closed;}
 int board_live(void *context){assert(!context);return 1;}
-/* A supervised session: the lifetime the NPU service reads (apps/os/lifetime.c, apps/os/sealed.c); it reports no
- * resident progress. */
-unsigned board_session_lifetime(void){return A733_LIFETIME_SUPERVISED;}
-unsigned os_lifetime(void){return A733_LIFETIME_SUPERVISED;}
+/* The supervisor's progress record (apps/os/services.c) is outside this model. */
 void board_service_progress(unsigned service){(void)service;}
 void os_application_wake_main(void){}   /* the application's end wait (apps/os/application.c); no application runs here */
 void board_fail_note(uint32_t site,uint32_t value,const void *caller)
@@ -93,14 +94,13 @@ uint32_t ulTaskGenericNotifyTake(UBaseType_t index,BaseType_t clear,TickType_t w
 {(void)index;(void)clear;(void)wait;return 0;}
 /* The owner's waits (apps/os/npu.c os_npu_wait) end at a modeled event or
  * deadline; the step model above drives the requests between them. */
-int board_service_deadline_register(unsigned service){assert(service==OS_SERVICE_NPU);return 1;}
+int board_service_deadline_register(unsigned service){assert(service==OS_TASK_NPU);return 1;}
 int os_npu_wait(void){return 1;}
 void os_npu_publish_wakes(void){}
 void vTaskSuspend(TaskHandle_t task){assert(!task);longjmp(suspended,1);}
 int main(int argc,char **argv)
 {
     assert(argc==3);mode=(unsigned)strtoul(argv[1],NULL,10);
-    board.session.epoch=10;board.session.generation=20;
     static struct npu_runtime runtime;atomic_init(&runtime.count,1);os_npu_runtime_for_sdk=&runtime;
     if(!setjmp(suspended))os_npu_client_task(NULL);
     struct os_npu_report report;os_npu_report_copy((uint8_t *)&report);
@@ -109,10 +109,10 @@ int main(int argc,char **argv)
     /* An image without an application has no client: the service opens and closes, and the report says refused. */
     assert(!mode&&!submits&&!failed&&os_npu_complete());
     assert(report.stopped&&!report.retained&&report.refused&&!report.jobs&&!report.output_bytes&&!report.mismatches);
-    assert(!report.jobs_selected);   /* the session sets no job count, and no application ran */
+    assert(!report.jobs_selected);   /* nothing selects a job count, and no application ran */
 #else
     const unsigned jobs=mode==0?2:mode==1||mode==4||mode==5?0:1;
-    /* An application's jobs are not selected by the session: the report gives the jobs it ran in both words. */
+    /* Nothing selects an application's job count: the report gives the jobs it ran in both words. */
     assert(report.jobs==jobs&&report.jobs_selected==jobs&&report.output_bytes==(jobs?8:0));
     if(mode==0)assert(step==5&&submits==3&&!failed&&os_npu_complete());
     if(mode==3)assert(step==3&&submits==1&&!failed&&os_npu_complete());

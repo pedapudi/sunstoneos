@@ -38,7 +38,7 @@ def record():
             'code': (0x41000000, 0x41200000),
             'ram': (0x41200000, 0x42000000),
             # The OS image (apps/os/sealed-link.patch) takes as many 2 MiB blocks of text from 'entry' as its linked code
-            # needs, then one block of read-only data and the sealed session at the next block boundary
+            # needs, then one block of read-only data at the next block boundary
             # (__os_rodata_block), which EL1 and EL0 map read-only and execute-never, and starts its RAM after that block
             # (__os_ram_block). The addresses follow from each image's link; this is the read-only data's size.
             'os_rodata_bytes': BLOCK,
@@ -49,7 +49,9 @@ def record():
             # CPU-return images keep heap and device pool below the optional uncached block
             'writable_ceiling': 0x41c00000,
             'uncached_block': (0x41c00000, 0x41e00000),
-            'session': 0x41f00000,
+            # the top of the image's mutable RAM, which the platform enforces (platform/a733-smp-cached/memory.c); the
+            # 1 MiB above it held the storage write record before the OS kept that record in its own RAM, and is unused
+            'ram_bound': 0x41f00000,
         },
         'monitor': {
             'range': (0x42000000, 0x42200000),

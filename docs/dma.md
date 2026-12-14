@@ -9,7 +9,7 @@ The [polled controller core](../drivers/dma/a733_dma_controller.c) implements
 channel claims, mapped-buffer ownership, cache-operation callbacks, completion,
 and bounded cancellation. It has no host model. The [RAM admission policy and
 native cache/MMIO adapter](dma-memory.md) have host and FreeRTOS emulator checks.
-The [DMA pool session](dma-pool-session.md) registers board RAM, and the native
+The [DMA pool](dma-pool.md) registers board RAM, and the native
 policy admits the UART2, I2S0 and HDMI-audio FIFO routes their images use. The
 [DMA service](dma-service.md) serializes production access, and the
 [DMA platform startup](dma-platform.md) prepares DMA0 clocks, reset and CPU

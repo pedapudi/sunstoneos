@@ -1,19 +1,19 @@
 #ifndef SUNSTONE_A733_CE_ENTROPY_H
 #define SUNSTONE_A733_CE_ENTROPY_H
-#include "a733_ce_session.h"
+#include "a733_ce_engine.h"
 #include "device_memory_pool.h"
 #define A733_CE_ENTROPY_MAX 256u
 enum a733_ce_entropy_result { A733_CE_ENTROPY_PENDING,A733_CE_ENTROPY_BUSY,
     A733_CE_ENTROPY_BYTES,A733_CE_ENTROPY_CONSUMED,A733_CE_ENTROPY_RETAINED,A733_CE_ENTROPY_INVALID };
 struct a733_ce_entropy {
     uintptr_t self;
-    struct a733_ce_session *engine,*bound_engine;
+    struct a733_ce_engine *engine,*bound_engine;
     atomic_uint busy;
-    uint64_t next_generation,generation,session_generation,deadline,last_now;
+    uint64_t next_generation,generation,engine_generation,deadline,last_now;
     unsigned initialized,active,consumed,need_request,fault,terminal;
     size_t wanted,filled;
     uint8_t staging[A733_CE_ENTROPY_MAX];
-    struct a733_ce_session owned_session; /* Optional embedded owner; client metadata precedes it. */
+    struct a733_ce_engine owned_engine; /* Optional embedded owner; client metadata precedes it. */
 };
 /* Zero service storage once. Bind one actual CPU-owned page of this owner's device pool. The config's
  * address fields are replaced by that page's real physical extent. The complete
@@ -22,7 +22,7 @@ struct a733_ce_entropy {
  * Hold the pool's existing common service lock for this call and EVERY request,
  * poll and other allocator/consumer operation. All state is private, disjoint
  * from the pool; never copy/reinitialize it or call its CE controller directly.
- * engine identifies the one actual shared session; SHA clients bind that object.
+ * engine identifies the one shared CE engine; SHA clients bind that object.
  * Source-defined task completion permits same-reservation reuse, not global
  * drain or memory release. Authority/health/startup qualification requirements
  * of a733_ce_init remain applicable. Output remains UNQUALIFIED for production
@@ -31,15 +31,15 @@ struct a733_ce_entropy {
 int a733_ce_entropy_bind(struct a733_ce_entropy *,struct device_memory_pool *,
     struct device_memory_lease,const struct a733_ce_config *,const struct a733_ce_ops *,
     void *,struct a733_clock_leases *,const struct a733_clock_token *);
-/* Attach an entropy client to an already bound session with TRNG capability.
- * The session and client lifetimes remain coupled; no alternate token is created. */
-int a733_ce_entropy_attach(struct a733_ce_entropy *,struct a733_ce_session *);
-/* Serialized boot only: construct the embedded owned_session with
- * a733_ce_session_native_init, which claims the one native CE instance,
+/* Attach an entropy client to an already bound engine with TRNG capability.
+ * The engine and client lifetimes remain coupled; no alternate token is created. */
+int a733_ce_entropy_attach(struct a733_ce_entropy *,struct a733_ce_engine *);
+/* Serialized boot only: construct the embedded owned_engine with
+ * a733_ce_engine_native_init, which claims the one native CE instance,
  * acquires one page of the actual singleton linker pool and binds native CE
  * MMIO/cache operations, then attach this client to it. A refusal before that
  * constructor binds nothing; an attach failure after it retains the bound
- * session and its page. No peripheral MMIO here. Must run after platform_init,
+ * engine and its page. No peripheral MMIO here. Must run after platform_init,
  * before concurrent users, with real native authority. */
 int a733_ce_entropy_native_init(struct a733_ce_entropy *,const struct a733_ce_config *,
     const struct a733_ce_ops *,void *,struct a733_clock_leases *,const struct a733_clock_token *);

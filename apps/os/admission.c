@@ -1,192 +1,87 @@
-/* OS contract and session admission over the board's own checks. The board
- * validator runs unchanged on the board prefix; this unit adds the OS
- * magic numbers, the extension and a digest over the complete session. */
-#include "os.h"
-#include "audio-return.h"
+/* EL3 admission of the OS contract (platform/a733-smp-cached/boot.h), and the boot record the OS reads afterwards
+ * (os-boot.h). The contract is the whole handoff: who started the image (the card's stage 2 or the bench runner), how
+ * WDT0 was armed, and where a bench boot's volume lies. Board facts are compiled in (include/a733_board.h), every
+ * service is linked and available, and configuration and data are files, so there is nothing else to admit. Each term
+ * below is checked because the boot depends on it: a wrong image, a watchdog that is not the one the supervisor renews,
+ * or a volume range that the image itself occupies. */
+#include "os-boot.h"
+#include "a733_board_application.h"
 #include "a733_admission_refusal.h"
-/* The OS image admits the resident lifetime as well as the supervised one; the board check below applies the resident
- * timing terms to the resident board magic. */
-#define A733_BOARD_ADMITS_RESIDENT 1
-#define a733_smp_contract_valid os_board_contract_unused
-#include "../board/admission.c"
-#undef a733_smp_contract_valid
-/* An image built with a service whose retirement is qualified only for the returning lifetime (the RAM-copy DMA
- * service, the GPU qualification builds) admits that lifetime alone (SUNSTONE_A733_OS_RETURN_ONLY,
- * cmake/sunstone-os-core.cmake). Every image admits the returning lifetime: the USB host and its class services retire
- * through the registered host and Type-C retirement (apps/os/client.c usb_return_poll). */
-#ifdef SUNSTONE_A733_OS_RETURN_ONLY
-#define OS_RETURN_ONLY 1
-#else
-#define OS_RETURN_ONLY 0
+#include "a733_cpu_coherence.h"
+#include "boot.h"
+#include "app_region.h"
+#include <stddef.h>
+#include <string.h>
+#ifndef __aarch64__
+/* Host fixtures supply the cache-maintenance boundary. */
+int a733_cpu_coherence_flush(uint64_t,uint64_t,uint64_t);
 #endif
-#if OS_RETURN_ONLY
-#define OS_SUPERVISES 0
-#else
-#define OS_SUPERVISES 1
+#define OS_CONTRACT_VERSION 3u
+/* The OS contract's magic and version, for the tools that write it (the card's stage 2 and the runner's launcher). */
+__attribute__((used,retain)) const uint64_t os_contract_profile[2]={A733_OS_CONTRACT_MAGIC,OS_CONTRACT_VERSION};
+uint64_t a733_smp_result_magic(void){return A733_OS_RESULT_MAGIC;}
+/* Where a bench volume may lie: in the memory the ledger manages (apps/os/large.c), because the ledger is what keeps
+ * every other owner out of the range, so at or above the ledger's floor (APP_REGION_FLOOR, include/app_region.h: below
+ * it are the image, its EL3 monitor block and the stage-2 loader's window); outside the application image area; below
+ * 4 GiB because the runner's FEL writes have 32-bit addresses; on a 2 MiB boundary because the ledger holds the range
+ * in level-2 blocks; whole 512-byte sectors. */
+#define OS_VOLUME_FLOOR APP_REGION_FLOOR
+extern uint8_t __app_image_start[],__app_image_end[];
+static int volume_placed(uint64_t base,uint64_t bytes)
+{
+    if(!bytes||(bytes&511u)||(base&0x1fffffu)||base<OS_VOLUME_FLOOR||base>(UINT64_C(1)<<32)||
+       bytes>(UINT64_C(1)<<32)-base)return 0;
+#ifdef __aarch64__
+    const uint64_t app=(uintptr_t)__app_image_start,app_end=(uintptr_t)__app_image_end;
+    /* An empty application image area overlaps nothing. */
+    if(app<app_end&&base<app_end&&app<base+bytes)return 0;
 #endif
-/* The OS contract magics this image admits, by lifetime (supervised, resident, returning; 0 for a lifetime it does not
- * admit). Offline card preparation and the runner's launcher read these compiled constants, so a session cannot
- * relabel an image's lifetime. */
-__attribute__((used,retain)) const uint64_t os_contract_profile[3]={OS_SUPERVISES?A733_OS_CONTRACT_MAGIC:0,
-    OS_RETURN_ONLY?0:A733_OS_RESIDENT_CONTRACT_MAGIC,A733_OS_RETURN_CONTRACT_MAGIC};
-/* The lifetime admission verified from the contract magic (enum a733_lifetime), 0 before. EL3 monitor memory: the
- * admission below writes it once, when the contract passes, and the EL3 boot reads it for the watchdog readback, the
- * result record and the cores' startup. */
-unsigned a733_smp_lifetime __attribute__((section(".bss.a733_smp_monitor")));
-/* The lifetime that the contract under admission names, while its session is decoded (os_lifetime,
- * apps/os/lifetime.c); 0 outside a733_smp_contract_refusal. EL3 monitor memory. */
-unsigned os_admitting_lifetime __attribute__((section(".bss.a733_smp_monitor")));
-/* The lifetime that an OS contract magic names, among those this image admits; 0 for any other magic. */
-static unsigned os_contract_lifetime(uint64_t magic)
-{
-    if(OS_SUPERVISES&&magic==A733_OS_CONTRACT_MAGIC)return A733_LIFETIME_SUPERVISED;
-    if(!OS_RETURN_ONLY&&magic==A733_OS_RESIDENT_CONTRACT_MAGIC)return A733_LIFETIME_RESIDENT;
-    if(magic==A733_OS_RETURN_CONTRACT_MAGIC)return A733_LIFETIME_RETURN;
-    return 0;
-}
-/* The EL3 result record's magic for the admitted lifetime. */
-uint64_t a733_smp_result_magic(void)
-{
-    return a733_smp_lifetime==A733_LIFETIME_RESIDENT?A733_OS_RESIDENT_RESULT_MAGIC:
-        a733_smp_lifetime==A733_LIFETIME_RETURN?A733_OS_RETURN_RESULT_MAGIC:A733_OS_RESULT_MAGIC;
-}
-int os_session_valid(const struct os_session *s)
-{
-    if(!s||!a733_board_session_valid(&s->board,0)||!os_workload_valid(s->board.workload)||
-       s->magic!=A733_OS_SESSION_MAGIC||s->version!=OS_SESSION_VERSION||s->bytes!=os_session_wire_bytes(s->granted)||
-       !s->thermal_owner||!s->thermal_authority||!present(s->thermal_initial,32)||
-       !present(s->thermal_electrical,32)||!present(s->thermal_clocks,32)||
-       !present(s->thermal_supervision,32)||s->configure_adc_clock>1||s->alarm_mask!=31||
-       s->critical_mask!=31||s->reserved0||present(s->reserved,2)||s->cpu_critical_millicelsius>110000||(s->apb1&~UINT32_C(0x0300001f)))
-        return 0;
-    /* The thermal owner is distinct from every board owner. */
-    uint64_t owners[]={s->board.pmic_owner,s->board.usb0_owner,s->board.typec_owner,s->board.usb2_owner};
-    for(unsigned i=0;i<4;++i)if(owners[i]==s->thermal_owner)return 0;
-    unsigned parent=s->apb1>>24,div=(s->apb1&31)+1;
-    uint32_t hz=parent==0?24000000u:parent==3?600000000u:0;
-    if(!hz||hz%div||s->apb1_hz!=hz/div)return 0;
-    for(unsigned i=0;i<5;++i)if(!s->limits[i][0]||s->limits[i][0]>=s->limits[i][1]||s->limits[i][1]>4095||
-       !s->limits[i][2]||s->limits[i][2]>s->limits[i][0])return 0;
-    /* Each service's record is validated only when the session grants it; an absent record grants nothing. */
-    uint64_t cpu_owner=0;(void)cpu_owner;
-    /* A returning session carries the CPU clock grant for its image's workload,
-     * both clusters and no performance mode. */
-    const int returning=os_lifetime()==A733_LIFETIME_RETURN;
-    if(returning&&!(s->granted&OS_GRANT_CPU_CLOCK))return 0;
-    if(s->granted&OS_GRANT_AUDIO){
-        /* The I2S stream's own terms: its owner token (the I2S clock and pin owner, apps/os/audio.c, carried in the
-         * record's DMA0 configuration word), the capture length, the audio parent's cold start and the inherited pins. */
-        const struct os_audio_session *a=&s->audio;
-        const struct a733_dma_platform_config *d=&a->dma;
-        if(a->magic!=OS_AUDIO_SESSION_MAGIC||a->version!=OS_AUDIO_SESSION_VERSION||a->bytes!=sizeof(*a)||
-           !present(a->evidence,32)||!d->owner||d->owner==s->thermal_owner||d->owner==OS_DMA0_OWNER||
-           a->audio_cold>1||!a->capture_samples||present(a->reserved,7))
-            return 0;
-        for(unsigned i=0;i<4;++i)if(owners[i]==d->owner)return 0;
-        if(os_dma_owned()){
-            /* DMA0 is the OS's (apps/os/dma-open.c): the stream takes channel 0 of the handoff the OS derives
-             * (os_dma0_handoff), so the record names no DMA0 configuration. Every DMA0 field but the owner is zero, so
-             * that a record written for an image whose session described DMA0 is refused rather than half read. The
-             * fields were the session's description of an inherited controller (fabric, routes, the lease as handoff
-             * identity, the established facts, the channels); with DMA0 opened by this image's own EL3, each is derived
-             * from the board prefix and the lifetime instead. */
-            if(d->fabric[0]|d->fabric[1]|d->fabric[2]|d->rate_hz[0]|d->rate_hz[1]|d->rate_hz[2]|d->expected_cpu|
-               d->expected_mcu|d->desired_cpu|d->desired_mcu|d->route_change_mask|d->cold||d->handoff||d->deadline_us||
-               a->dma_controller||a->dma_evidence||a->dma_established||a->dma_owned_channels||a->dma_service_channels)
-                return 0;
-        }
-#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
-        else{
-            /* The returning I2S fixture's EL3 owns DMA0 (apps/os/audio-return.c): the sealed record requests the only
-             * live EL3 profile it implements, one service channel on the board fabric. Its private lease is assigned
-             * after sealing. USB0 is granted in every session (apps/os/session.c). */
-            if(d->handoff||a->dma_evidence||d->deadline_us||a->dma_established!=OS_AUDIO_DMA_ESTABLISHED(os_lifetime())||
-               a->dma_owned_channels!=0xffff||a->dma_service_channels!=1||a->dma_controller!=0x04601000||
-               memcmp(d->fabric,s->board.fabric,sizeof(d->fabric))||memcmp(d->rate_hz,s->board.fabric_hz,sizeof(d->rate_hz))||
-               (s->granted&~OS_GRANT_USB0)!=(OS_GRANT_AUDIO|OS_GRANT_CPU_CLOCK)||s->board.workload!=2||
-               memcmp(a->evidence,s->board.image,sizeof(a->evidence))||d->owner!=OS_AUDIO_RETURN_OWNER||
-               d->expected_cpu!=1||d->desired_cpu!=1||d->expected_mcu||d->desired_mcu||d->route_change_mask||
-               d->cold||a->audio_cold!=1||a->capture_samples!=OS_AUDIO_RETURN_FRAMES||
-               present(a->inherited,sizeof(a->inherited)))return 0;
-        }
-#endif
-    }
-    if(s->granted&OS_GRANT_CPU_CLOCK){
-        /* The grant names this session; its owner holds only the CPU clock and rail leases. The performance service
-         * switches both clusters, or none, and a grant without clusters carries no perf (a733_cpu_clock_grant_load). */
-        struct a733_cpu_clock_config cpu;
-        if(!a733_cpu_clock_grant_load(&s->cpu_clock,s->board.epoch,s->board.generation,&cpu)||
-           cpu.owner==s->thermal_owner)return 0;
-        if(returning&&(cpu.grant.clusters!=3||s->cpu_clock.perf))return 0;
-        for(unsigned i=0;i<4;++i)if(owners[i]==cpu.owner)return 0;
-        cpu_owner=cpu.owner;
-        if((s->granted&OS_GRANT_NPU)&&cpu.owner==s->npu.owner)return 0;
-        if((s->granted&OS_GRANT_AUDIO)&&cpu.owner==s->audio.dma.owner)return 0;
-    }
-    if(s->granted&OS_GRANT_NPU){
-        const struct os_npu_session *n=&s->npu;
-        if(n->magic!=OS_NPU_SESSION_MAGIC||n->version!=OS_NPU_SESSION_VERSION||n->bytes!=sizeof(*n)||!n->owner||
-           n->pck_client==s->board.pck_client||
-           /* A graph input number is 1-based into the session's inputs, whose count is one byte; npu.c checks it against them. */
-           !os_npu_session_flags_admitted(n,returning)||n->graph_region>UINT8_MAX||os_npu_declaration_admitted(n)!=NPU_DECLARATION_OK||
-           n->owner==s->thermal_owner||n->owner==s->board.latch_owner||n->owner==s->board.latch_m_owner)
-            return 0;
-        for(unsigned i=0;i<4;++i)if(n->owner==owners[i])return 0;
-        if(n->pck_client==OS_GPU_CLIENT||n->owner==OS_GPU_FIRMWARE_OWNER||n->owner==OS_GPU_SESSION_OWNER)return 0;
-        /* Beside live I2S capture, each of the two providers keeps its own owner identity. */
-        if((s->granted&OS_GRANT_AUDIO)&&n->owner==s->audio.dma.owner)return 0;
-    }
-    /* DMA0's owner token (OS_DMA0_OWNER) is the OS's in every session: no other provider may name it. The RAM-copy
-     * service's grant is the decode's (os_dma_owned) and carries no record. */
-    if(s->thermal_owner==OS_DMA0_OWNER||cpu_owner==OS_DMA0_OWNER||
-       ((s->granted&OS_GRANT_NPU)&&s->npu.owner==OS_DMA0_OWNER))return 0;
-    for(unsigned i=0;i<4;++i)if(owners[i]==OS_DMA0_OWNER)return 0;
-    if(!(s->granted&OS_GRANT_DMA)!=!os_dma_owned())return 0;
-    if(os_composition_refused(s->granted,os_lifetime()))return 0;
     return 1;
 }
-/* Zero when the contract and the session at A733_BOARD_SESSION_ADDRESS are admitted; otherwise the named refusal of
- * include/a733_admission_refusal.h. The terms are checked in the order the stop detail lists them: contract
- * identity, the session decode (which includes the run deadline's fit in the lifetime), the session digest, then the
- * board prefix against the contract (build ID, timing, fields). */
+/* Zero when the contract is admitted; otherwise the named refusal of include/a733_admission_refusal.h. */
 unsigned a733_smp_contract_refusal(const struct a733_smp_contract *c,uint64_t now)
 {
-    const void *raw=(const void *)A733_BOARD_SESSION_ADDRESS;
-    struct os_session decoded;const struct os_session *s=&decoded;
     if(!c)return A733_REFUSAL(A733_REFUSAL_CONTRACT_FIELD,0);
-    const unsigned lifetime=os_contract_lifetime(c->magic);
-    if(!lifetime)return A733_REFUSAL(A733_REFUSAL_MAGIC_VERSION,A733_MAGIC_MAGIC);
-    if(c->reserved[0]!=A733_BOARD_SESSION_ADDRESS)return A733_REFUSAL(A733_REFUSAL_SESSION_BIND,A733_BIND_CONTRACT);
-    if(c->reserved[1]>os_session_storage_bytes())return A733_REFUSAL(A733_REFUSAL_SESSION_DECODE,A733_DECODE_FRAMING);
-    /* The decode applies the terms of the lifetime the contract names (the run deadline's fit, the DMA handoff, the
-     * refused compositions). */
-    unsigned why=0;
-    *(volatile unsigned *)&os_admitting_lifetime=lifetime;
-    const int decoded_ok=os_session_decode_why(raw,c->reserved[1],&decoded,&why);
-    *(volatile unsigned *)&os_admitting_lifetime=0;
-    if(!decoded_ok)return A733_REFUSAL(A733_REFUSAL_SESSION_DECODE,why);
-    uint8_t hash[32];storage_digest_bytes(raw,c->reserved[1],hash);
-    if(memcmp(hash,&c->reserved[2],32))return A733_REFUSAL(A733_REFUSAL_SESSION_BIND,A733_BIND_DIGEST);
-    /* The board check binds every remaining field against the board prefix, under the board magic of the same
-     * lifetime, which selects its timing and watchdog terms. */
-    struct a733_smp_contract base=*c;base.reserved[1]=sizeof(s->board);
-    base.magic=lifetime==A733_LIFETIME_RESIDENT?A733_BOARD_RESIDENT_CONTRACT_MAGIC:A733_BOARD_CONTRACT_MAGIC;
-    storage_digest_bytes(&s->board,sizeof(s->board),(void *)&base.reserved[2]);
-    return a733_board_contract_refusal(&base,&s->board,a733_smp_build_id,now);
+    if(c->magic!=A733_OS_CONTRACT_MAGIC)return A733_REFUSAL(A733_REFUSAL_MAGIC_VERSION,A733_MAGIC_MAGIC);
+    if(c->version!=OS_CONTRACT_VERSION)return A733_REFUSAL(A733_REFUSAL_MAGIC_VERSION,A733_MAGIC_VERSION);
+    if(c->bytes!=sizeof(*c))return A733_REFUSAL(A733_REFUSAL_MAGIC_VERSION,A733_MAGIC_SIZE);
+    /* This image, and no other, is what the contract's writer loaded. */
+    if(memcmp(c->build_id,a733_smp_build_id,32))return A733_REFUSAL(A733_REFUSAL_BUILD_ID,0);
+    /* The boot's identity, which the writer chose so that records can be matched to this boot: on the card stage 2
+     * uses the arming time as the epoch, on the bench the runner a random one it knows before the run. */
+    if(!c->epoch||!c->generation||c->inverse_generation!=~c->generation)
+        return A733_REFUSAL(A733_REFUSAL_CONTRACT_FIELD,A733_FIELD_IDENTITY);
+    const int card=c->boot_source==A733_BOOT_SOURCE_CARD,bench=c->boot_source==A733_BOOT_SOURCE_BENCH;
+    if(!card&&!bench)return A733_REFUSAL(A733_REFUSAL_CONTRACT_FIELD,0);
+    /* WDT0 as armed before the OS, which never re-arms it (docs/designs/card-boot.md, rule 2): the card's gate arms 16 s
+     * (mode 0xb1), the runner 4 s (0x41). The supervisor's first renewal must come before expires_at, so the times have
+     * to be the ones that arming gives; EL3 reads the registers back against these words (apps/os/boot.c). */
+    const uint64_t window=os_boot_watchdog_ticks(c->watchdog_mode);
+    if(c->armed_at>now||c->armed_at>UINT64_MAX-window)return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_ARMED);
+    /* The bring-up bound, one second after the arming: every wait of EL3 and early EL1 bring-up (core power-up,
+     * coherence, GIC routing, the boot record's flushes, the cores' meeting before the scheduler starts) stops at
+     * startup_deadline with its own named detail, where a hang would otherwise wait for WDT0's reset, which records
+     * nothing. Nothing reads it once the scheduler runs: it bounds the boot, not the OS's run. */
+    if(c->startup_deadline!=c->armed_at+A733_SMP_COUNTER_HZ||now>=c->startup_deadline)
+        return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_STARTUP);
+    if(c->expires_at!=c->armed_at+window)return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_EXPIRY);
+    if(c->watchdog_mode!=(card?0xb1u:0x41u)||c->watchdog_configuration!=1||c->watchdog_output!=2||
+       c->fel_flag||c->redirect_flag||c->redirect_entry||c->alternate_flag)
+        return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_WATCHDOG_FIELDS);
+    /* The volume: the card's FAT32 partition from the card, and from the bench the image the runner placed in DRAM. */
+    if(card?(c->volume_base||c->volume_bytes):!volume_placed(c->volume_base,c->volume_bytes))
+        return A733_REFUSAL(A733_REFUSAL_CONTRACT_FIELD,0);
+    if(c->reserved_os[0]||c->reserved_os[1]||c->reserved_os[2])return A733_REFUSAL(A733_REFUSAL_CONTRACT_FIELD,0);
+    return 0;
 }
 /* What the last admission check decided, for the stop that follows it (a733_smp_refusal_detail). The monitor
  * section is EL3 memory: only the EL3 admission and its stop touch it. */
 static struct {uint64_t magic,generation;unsigned state,why;} refusal __attribute__((section(".bss.a733_smp_monitor")));
 int a733_smp_contract_valid(const struct a733_smp_contract *c,uint64_t now)
 {
-    unsigned why=a733_smp_contract_refusal(c,now);
-    /* The lifetime is written once. A later contract of another lifetime is refused, so no caller can change the
-     * watchdog expectation after the first admission. */
-    if(!why&&a733_smp_lifetime&&a733_smp_lifetime!=os_contract_lifetime(c->magic))
-        why=A733_REFUSAL(A733_REFUSAL_MAGIC_VERSION,A733_MAGIC_MAGIC);
+    const unsigned why=a733_smp_contract_refusal(c,now);
     refusal.state=why?2:1;refusal.why=why;
     if(c){refusal.magic=c->magic;refusal.generation=c->generation;}
-    if(!why)a733_smp_lifetime=os_contract_lifetime(c->magic);
     return !why;
 }
 /* The stop of a refused admission is a733_smp_stop(1,1). Name it: the refused term of the contract check, a
@@ -201,4 +96,40 @@ uint64_t a733_smp_refusal_detail(unsigned status,uint64_t detail)
     if(source->magic!=refusal.magic||source->generation!=refusal.generation)
         return A733_REFUSAL(A733_REFUSAL_STALE_RESULT,A733_STALE_SOURCE);
     return A733_REFUSAL(A733_REFUSAL_STALE_RESULT,A733_STALE_RESULT);
+}
+/* The boot record, in the image's read-only data block (apps/os/link.patch): EL3 writes it with translation off and
+ * flushes the Secure alias before and after, and each core flushes the Nonsecure alias before it enables EL1
+ * translation (apps/os/continue.S), so that the first cached read misses to DRAM. */
+static struct os_boot record __attribute__((section(".bss.os_boot"),aligned(64)));
+__asm__(".globl os_boot_record\n.set os_boot_record, record");
+const struct os_boot *os_boot(void){return &record;}
+/* The monitor clears this word before admission. */
+static unsigned attempted __attribute__((section(".bss.a733_smp_monitor")));
+/* Primary EL3, after a733_smp_contract_valid accepted the contract. 1 published; 0 a second call or a refused flush. */
+int os_boot_prepare(const struct a733_smp_contract *c)
+{
+    if(attempted||!c||refusal.state!=1)return 0;
+    attempted=1;
+    if(a733_cpu_coherence_flush((uintptr_t)&record,sizeof(record),c->startup_deadline)!=1)return 0;
+    volatile struct os_boot *r=&record;
+    /* DRAM retains the last boot's record: clear the mark before writing the new words. */
+    r->ready=0;
+    r->boot_source=c->boot_source;r->epoch=c->epoch;r->generation=c->generation;r->armed_at=c->armed_at;
+    r->watchdog_mode=c->watchdog_mode;r->volume_base=c->volume_base;r->volume_bytes=c->volume_bytes;
+#ifdef __aarch64__
+    __asm__ volatile("dsb sy":::"memory");
+#endif
+    r->ready=1;
+    if(a733_cpu_coherence_flush((uintptr_t)&record,sizeof(record),c->startup_deadline)==1)return 1;
+    r->ready=0;return 0;
+}
+/* The fixed secondary-core power allowlist: each core's configuration words, and the power policy word that holds a
+ * secondary core in static OFF until startup releases it (docs/designs/cold-cpu-static-off.md). */
+int a733_smp_power_address(unsigned core,uintptr_t address,int write)
+{
+    if(core<1||core>=8)return 0;
+    uintptr_t cfg=UINT32_C(0x08001000)+(uintptr_t)core*0x1000;
+    if(address==cfg||address==cfg+4||address==cfg+8||address==UINT32_C(0x07050200)+core*4||
+       address==UINT32_C(0x07050220)+core*4||address==UINT32_C(0x07052000)+(uintptr_t)core*0x1000)return 1;
+    return !write&&address==UINT32_C(0x07052008)+(uintptr_t)core*0x1000;
 }

@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "sunstone_app.h"
 
-void clock_api_main(const struct ss_grant *grant);
+void clock_api_main(void);
 void clock_api_init(void);
+/* The PASS message is 53 bytes, more than the 48 bytes of the fixed record. */
+const uint32_t ss_result_bytes = 64;
 
 #include "FreeRTOS.h"
 #include "task.h"
@@ -43,9 +45,8 @@ void clock_api_init(void)
     ss_main_task(3, 8192, SS_CORE(6));
 }
 
-void clock_api_main(const struct ss_grant *grant)
+void clock_api_main(void)
 {
-    (void)grant;
     atomic_store_explicit(&increment_request, 1, memory_order_release);
     portYIELD_CORE(0);
     for (unsigned waited = 0; !atomic_load_explicit(&increment_done, memory_order_acquire); ++waited) {

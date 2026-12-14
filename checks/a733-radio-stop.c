@@ -64,7 +64,7 @@ static void bluetooth_cases(void)
         if(bad==1)b.topology++;
         if(bad==2)b.wiring_evidence[0]=0;
         if(bad==3)b.expected.function=0;
-        if(bad==4)b.inherited_level=0;
+        if(bad==4)b.inherited_level=2;   /* only 0 or 1; the found level itself is not compared */
         if(bad==5)b.reserved=1;
         if(bad==6)r.power.pins.handoff.authorized[A733_PIN_M]&=~4u;
         assert(!a733_radio_platform_bluetooth_stop(&r.radio,&b)&&!r.radio.bluetooth_stop.authority);
@@ -80,7 +80,7 @@ static void bluetooth_cases(void)
         assert(sunxi_sdio_submit(&r.radio.host,&request,r.power.now+20000));
         unsigned commands=r.commands;uint64_t deadline=r.power.now+3000000;
         assert(a733_radio_platform_stop(&r.radio,&token,deadline));
-        assert(a733_radio_platform_live(&r.radio,&token,deadline)==A733_RADIO_INVALID);
+        {unsigned level=9;assert(a733_radio_platform_wake(&r.radio,&token,deadline,&level)==A733_RADIO_INVALID&&level==9);}
         for(unsigned i=0;i<500;++i)assert(stop_step()==A733_RADIO_PENDING);
         assert(r.radio.stop_phase==1&&r.radio.stop_completed&&r.radio.stop_result.response==0x7a);
         assert(r.commands==commands+1&&r.radio.stage==RSTAGE_READY&&!r.radio.peer_stopped);
@@ -227,6 +227,7 @@ int main(void)
     assert(!a733_radio_platform_bluetooth(&r.radio,&wake));
     for(unsigned off=0;off<2;++off)for(unsigned stage=RSTAGE_ACQUIRE;stage<=RSTAGE_READY;++stage){
         if(!off&&stage>=RSTAGE_POWER_ON&&stage<=RSTAGE_VERIFY_RAILS)continue;
+        if(stage==RSTAGE_ADMIT)continue; /* No longer entered. */
         startup(stage,off);
         unsigned commands=r.commands,enabled=!!(r.power.pmic[0x21]&4);
         struct a733_radio_borrow token={0};uint64_t deadline=r.power.now+3000000;
@@ -269,7 +270,12 @@ int main(void)
     assert(a733_radio_platform_stop(&r.radio,&token,deadline));
     r.power.now=r.radio.host.deadline;unsigned accesses=r.accesses,writes=r.power.writes;
     assert(a733_radio_platform_poll(&r.radio)==A733_RADIO_RETAINED);
-    assert(!r.radio.aborting&&r.radio.deadline==deadline&&r.accesses==accesses&&r.power.writes==writes);
+    /* No abort, and no PMIC write; the fault's containment alone: PM1 low, then SDC1's module gate and its bus gate
+     * and reset cleared, each read back (six register accesses). A later poll adds nothing. */
+    assert(!r.radio.aborting&&r.radio.deadline==deadline&&r.accesses==accesses+6&&r.power.writes==writes);
+    assert(r.radio.contained==A733_RADIO_CONTAINED&&r.radio.fault_order&&!(*pmic_model_word(&r.power,0x07025040)&2));
+    assert(!(*pmic_model_word(&r.power,0x02002d10)&(1u<<31))&&!(*pmic_model_word(&r.power,0x02002d1c)&0x10001));
+    accesses=r.accesses;
     assert(a733_radio_platform_poll(&r.radio)==A733_RADIO_RETAINED&&r.accesses==accesses&&r.power.writes==writes);
     puts("PASS radio partial stop, accepted-command completion and deadline retention");
     return 0;

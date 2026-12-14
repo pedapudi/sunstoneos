@@ -1,8 +1,8 @@
 ENTRY(_start)
 /* Code and read-only data share the one block that the platform maps read-only
- * and executable. Data follows. The scenario page, the launch contract and
- * the sealed session are loaded at fixed addresses above RAM by the check, as
- * the stage-2 loader places them on the board. */
+ * and executable. Data follows. The scenario page and the bench contract are
+ * loaded at fixed addresses above RAM by the check, and the bench volume at its
+ * contract address, as the bench launcher places them on the board. */
 MEMORY {
     CODE (rx) : ORIGIN = 0x41000000, LENGTH = 2M
     RAM (rw) : ORIGIN = 0x41200000, LENGTH = 10M
@@ -33,13 +33,6 @@ SECTIONS {
         __init_array_start = .;
         KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*))) KEEP(*(.init_array))
         __init_array_end = .;
-    } > RAM
-    .sealed (NOLOAD) : ALIGN(64) {
-        KEEP(*(.bss.os_sealed))
-        . = ALIGN(64);
-        __os_sealed_payload = .;
-        . += 0x42000000 - 0x41f00000;
-        __os_sealed_end = .;
     } > RAM
     .bss (NOLOAD) : ALIGN(64) {
         __bss_start = .;

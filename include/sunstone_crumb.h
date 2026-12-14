@@ -9,22 +9,24 @@
  * these words from the new FEL instance (tools/a733-crumbs.py).
  *
  * sunstone_crumb(stage, value) records a stage from EL0 or EL1, in a task or
- * an interrupt handler: it issues SVC #0x5c0d, which the returning image's EL1
- * vector stores without using RAM (apps/os/vectors.patch). EL3 code
+ * an interrupt handler: it issues SVC #0x5c0d, which the image's EL1 vector
+ * stores without using RAM. The OS image (SUNSTONE_A733_OS) stores none: its
+ * LAST is the stop record, and its vector returns from the SVC (apps/os/continue.S). EL3 code
  * uses sunstone_crumb_el3(). Every store is one 32-bit word, so a crumb from
  * another core can replace LAST but cannot tear it. Images without
  * SUNSTONE_CRUMBS compile all calls to nothing.
  *
- * While the session is live, the CPU0 supervisor restarts WDT0 every 20 ms
- * (sunstone_watchdog_restart). A failure stops the restarts, so WDT0 resets
- * the board one interval after the failure or after the session deadline.
- * The only normal return disarms WDT0, records RETURN_ROM with the mode read
+ * While the OS runs, its supervisor restarts WDT0 (apps/os/watchdog.c;
+ * sunstone_watchdog_restart below has no caller). A failure stops the restarts, so WDT0 resets
+ * the board one interval after the failure.
+ * A probe's normal ROM return disarms WDT0, records RETURN_ROM with the mode read
  * back, and parks instead of returning if the enable bit is still set. The
  * EL3 stop (a733_smp_stop) shortens an armed WDT0 to 0.5 s and restarts it, so
  * a deliberate stop returns to FEL about half a second later.
  *
  * Words (RTC base 0x07090000):
- *   0x100 TAG   0x5c0d << 16 | low 16 bits of the session epoch
+ *   0x100 TAG   0x5c0d << 16 | low 16 bits of the boot epoch; a boot keeps the card gate's boot-loop
+ *               times instead (A733_CARD_LOOP_MAGIC in 31:25, include/a733_card_fel_gate.h)
  *   0x104 LAST  stage << 16 | low 16 bits of value
  *   0x10c TIME  core << 29 | (CNTPCT >> 10) & 0x1fffffff (42.7 us units)
  *   0x110 FAULT 0xfa << 24 | core << 20 | level << 16 | vector slot << 8 | x0 low byte
@@ -35,7 +37,7 @@
  * The first fault after entry fills FAULT, ESR, ELR and FAR; later ones leave
  * them. The success SMC (x0 = 0) records nothing.
  *
- * The first board failure (board_fail_at, apps/board/main.c) fills the same
+ * The first board failure (board_fail_at, apps/os/main.c) fills the same
  * words, from EL0 or EL1, through SVC #0x5c0e, before any later exit:
  *   FAULT 0xfa << 24 | core << 20 | 0xb << 16 | SPSR_EL1.M << 8 (0 EL0, 4/5 EL1)
  *   ESR   site: group << 12 | source line or detail, aux << 16 (bits 30:16),
@@ -107,7 +109,7 @@
 #define SUNSTONE_CRUMB_QUIESCE_CPU_CLOCK 0x8u
 #define SUNSTONE_CRUMB_QUIESCE_THERMAL_OWNER 0x9u
 #define SUNSTONE_CRUMB_QUIESCE_PMIC_OWNER 0xau
-#define SUNSTONE_CRUMB_QUIESCE_TERMINAL_OWNER 0xbu
+#define SUNSTONE_CRUMB_QUIESCE_TERMINAL_OWNER 0xbu   /* the returning lifetime's terminals, retired; kept so its records decode */
 #define SUNSTONE_CRUMB_QUIESCE_USB0 0xcu
 #define SUNSTONE_CRUMB_QUIESCE_I2C 0xdu
 #define SUNSTONE_CRUMB_QUIESCE_RTC 0xeu
@@ -136,8 +138,8 @@
  * sets the shared clock registry failed, so thermal liveness does not mask the radio fault.
  * Site's line field: platform fail_line (or failing line of a733_radio_platform.c; 0 for an outside retain whose abort
  * failed). aux: platform stage[5:0], board recover state[9:6], board stage[12:10], stop_requested[13],
- * deadline expired[14]. FAR bits 15:0 hold session fail_line[11:0] and session fail_stage[15:12] (0..12) when a
- * session failure site is present; otherwise bits 15:12 are 0xf and bits 11:0 discriminate the SDIO host state:
+ * deadline expired[14]. FAR bits 15:0 hold the radio driver's fail_line[11:0] and fail_stage[15:12] (0..12) when
+ * the driver (drivers/net/a733_radio.c) decided the failure; otherwise bits 15:12 are 0xf and bits 11:0 discriminate the SDIO host state:
  * host.state[3:0], host.prepare_fail[7:4] (enum sunxi_sdio_prepare_fail), host.result.error[11:8].
  * FAR bits 31:16: transport error[19:16], wifi error[22:20], wifi link[25:23], abort_flags[30:26],
  * pre-retention clocks.failed[31]. ELR: failing statement. */
@@ -234,7 +236,7 @@ enum {
     SUNSTONE_CRUMB_PROBE_CLEAN = 0x0803,
     SUNSTONE_CRUMB_PROBE_POLICY = 0x0804, /* inherited policy; core << 12 | PWPR */
     SUNSTONE_CRUMB_RETURN_ROM = 0x0503,     /* value: WDT0 mode after disarm */
-    SUNSTONE_CRUMB_RETURN_RETAINED = 0x0504, /* value: core << 8 | reason; the return's shutdown stopped and parked (retained() in apps/cpu-runtime-qualification/runtime.c) */
+    SUNSTONE_CRUMB_RETURN_RETAINED = 0x0504, /* value: core << 8 | reason; the return's shutdown stopped and parked (older images' retained(); kept so their records decode) */
     SUNSTONE_CRUMB_NPU_WAIT_STARTUP = 0x0601,
     SUNSTONE_CRUMB_NPU_OPEN = 0x0602,
     SUNSTONE_CRUMB_NPU_BOOTSTRAP_READY = 0x0603,
@@ -318,21 +320,16 @@ enum {
 #define SUNSTONE_GPU_TIMING_CRUMB(stage,value) ((void)0)
 #endif
 #ifdef SUNSTONE_CRUMBS
-#ifdef SUNSTONE_A733_OS
-/* The OS image's sealed lifetime copy (apps/os/sealed.c), readable at EL1 and EL0. Breadcrumbs are stored only under the
- * returning lifetime (3, A733_LIFETIME_RETURN), so another lifetime takes no SVC. Weak: a host harness that links no
- * sealed session records no breadcrumb. */
-extern const volatile uint32_t os_crumb_lifetime __attribute__((weak));
-#define SUNSTONE_CRUMB_LIVE() (&os_crumb_lifetime && os_crumb_lifetime == 3u)
-#else
-#define SUNSTONE_CRUMB_LIVE() 1
-#endif
 static inline void sunstone_crumb(uint32_t stage, uint32_t value)
 {
     SUNSTONE_GPU_TIMING_CRUMB(stage,value);
-    if (!SUNSTONE_CRUMB_LIVE()) return;
+#ifdef SUNSTONE_A733_OS
+    /* The OS stores no progress breadcrumb: LAST holds its stop record (apps/os/boot.c a733_smp_stop). */
+    (void)stage; (void)value;
+#else
     __asm__ volatile("mov x0, %0\n mov x1, %1\n svc #0x5c0d"
         :: "r"((uint64_t)stage), "r"((uint64_t)value) : "x0", "x1", "memory");
+#endif
 }
 /* EL3 only: MMU off, or the cached monitor's Device identity map of 0-1 GiB. */
 static inline void sunstone_crumb_el3(uint32_t stage, uint32_t value)
@@ -358,7 +355,7 @@ static inline void sunstone_crumb_result(uint32_t word, uint32_t bytes)
         :: "r"((uint64_t)word), "r"((uint64_t)bytes) : "x0", "x1", "memory");
 }
 /* EL3 only: a failure note from a path that cannot use the SVC. It fills FAULT, ESR, ELR and FAR as the first board failure does, with level 3 in FAULT, and only while FAULT is
- * still clear: the first fault or failure of a session keeps its record. */
+ * still clear: the first fault or failure of a boot keeps its record. */
 static inline void sunstone_crumb_el3_fail(uint32_t site, uint32_t value, const void *caller)
 {
     uint64_t mpidr;
@@ -375,20 +372,25 @@ static inline void sunstone_watchdog_restart(void)
     *(volatile uint32_t *)(uintptr_t)SUNSTONE_CRUMB_WDT_RESTART = 0x14afu;
     __asm__ volatile("dsb sy" ::: "memory");
 }
-/* Boot core at EL3 entry: tag this session and clear the other words. */
-static inline void sunstone_crumb_el3_start(uint64_t epoch)
+/* Boot core at EL3 entry: tag this boot with `tag` and clear the other words. */
+static inline void sunstone_crumb_el3_start_tag(uint32_t tag)
 {
     volatile uint32_t *rtc = (volatile uint32_t *)(uintptr_t)SUNSTONE_CRUMB_RTC;
     rtc[SUNSTONE_CRUMB_LAST / 4] = 0; rtc[SUNSTONE_CRUMB_TIME / 4] = 0;
     rtc[SUNSTONE_CRUMB_FAULT / 4] = 0; rtc[SUNSTONE_CRUMB_ESR / 4] = 0;
     rtc[SUNSTONE_CRUMB_ELR / 4] = 0; rtc[SUNSTONE_CRUMB_FAR / 4] = 0;
-    rtc[SUNSTONE_CRUMB_TAG / 4] = SUNSTONE_CRUMB_TAG_MAGIC << 16 | (uint32_t)(epoch & 0xffff);
+    rtc[SUNSTONE_CRUMB_TAG / 4] = tag;
     __asm__ volatile("dsb sy" ::: "memory");
+}
+static inline void sunstone_crumb_el3_start(uint64_t epoch)
+{
+    sunstone_crumb_el3_start_tag(SUNSTONE_CRUMB_TAG_MAGIC << 16 | (uint32_t)(epoch & 0xffff));
 }
 #else
 static inline void sunstone_crumb(uint32_t stage, uint32_t value) { SUNSTONE_GPU_TIMING_CRUMB(stage,value); (void)stage; (void)value; }
 static inline void sunstone_crumb_el3(uint32_t stage, uint32_t value) { (void)stage; (void)value; }
 static inline void sunstone_crumb_el3_start(uint64_t epoch) { (void)epoch; }
+static inline void sunstone_crumb_el3_start_tag(uint32_t tag) { (void)tag; }
 static inline void sunstone_watchdog_restart(void) {}
 static inline void sunstone_crumb_fail(uint32_t site, uint64_t value, const void *caller) { (void)site; (void)value; (void)caller; }
 static inline void sunstone_crumb_result(uint32_t word, uint32_t bytes) { (void)word; (void)bytes; }

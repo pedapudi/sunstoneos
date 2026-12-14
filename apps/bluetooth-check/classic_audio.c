@@ -112,38 +112,38 @@ static int complete(const struct fixture_result *out, size_t bytes)
     }
 }
 
-void bt_check_classic_audio_run(const struct ss_grant *grant)
+void bt_check_classic_audio_run(const struct bt_check_input *in)
 {
     struct fixture_result out = {0};
     const uint64_t started = now();
-    if (!grant || !(grant->devices & SS_DEVICE_BLUETOOTH) || !grant->region_count ||
-        grant->regions[0].bytes != sizeof(struct fixture_input) ||
-        grant->finish_by_us <= started + CLOSE_US)
+    if (in->peer_bytes != sizeof(struct fixture_input))
         ss_fail(1);
-    const struct fixture_input *input = grant->regions[0].base;
+    const struct fixture_input *input = in->peer;
     out.profile = input->profile;
     const uint8_t *fixture = NULL;
     size_t fixture_bytes = 0;
     if (out.profile == SS_CLASSIC_A2DP_SOURCE || out.profile == SS_CLASSIC_A2DP_SINK) {
-        if (grant->region_count != 2 || grant->regions[1].bytes <= CONFIGURATION_BYTES ||
-            grant->regions[1].bytes > CONFIGURATION_BYTES + MEDIA_PAYLOAD_BYTES)
+        /* /input/media: the SBC configuration, then the media payload. */
+        if (in->second_bytes <= CONFIGURATION_BYTES || in->second_bytes > CONFIGURATION_BYTES + MEDIA_PAYLOAD_BYTES)
             ss_fail(2);
-        fixture = grant->regions[1].base;
-        fixture_bytes = grant->regions[1].bytes;
-    } else if (out.profile != SS_CLASSIC_AVRCP || grant->region_count != 1) {
+        fixture = in->second;
+        fixture_bytes = in->second_bytes;
+    } else if (out.profile != SS_CLASSIC_AVRCP || in->second_bytes) {
         ss_fail(2);
     }
 
     struct ss_classic_peer peer = {.allow_just_works = 1, .minimum_security = 2};
     if (out.profile == SS_CLASSIC_A2DP_SOURCE)
         memcpy(peer.source_sbc_endpoint, fixture, sizeof(peer.source_sbc_endpoint));
-    const uint64_t run_by = grant->finish_by_us - CLOSE_US;
+    /* The run has no deadline of its own beyond each operation's: it ends when it completes or the OS stops. Once
+     * complete, the link has CLOSE_US to close. */
+    uint64_t close_by = UINT64_MAX;
     int requested = 0, closing = 0;
     unsigned submitted = 0;
     while (!out.status && !out.disconnected) {
         uint64_t at = now();
-        const uint64_t deadline = closing ? grant->finish_by_us : run_by;
-        if (at >= deadline) break;
+        const uint64_t deadline = closing ? close_by : UINT64_MAX;
+        if (at >= deadline || (!closing && ss_stop_requested())) break;
         struct ss_bluetooth_status controller;
         if (ss_bluetooth_status(&controller) != 1 || controller.state == SS_BLUETOOTH_FAILED) {
             out.status = 13;
@@ -151,7 +151,7 @@ void bt_check_classic_audio_run(const struct ss_grant *grant)
         }
         if (!requested) {
             requested = ss_classic_connect_discovered(input->uuid, input->inquiry_periods, &peer,
-                (enum ss_classic_profile)out.profile, NULL, 0, 0, deadline - at);
+                (enum ss_classic_profile)out.profile, NULL, 0, 0, UINT64_MAX);
             if (requested < 0) {
                 out.status = 14;
                 break;
@@ -165,28 +165,26 @@ void bt_check_classic_audio_run(const struct ss_grant *grant)
         }
         if (out.status || out.disconnected) break;
 
-        at = now();
-        if (at >= deadline) break;
         if (!closing && out.profile == SS_CLASSIC_A2DP_SOURCE && out.configuration && !submitted) {
             const int r = ss_classic_send(fixture + CONFIGURATION_BYTES, fixture_bytes - CONFIGURATION_BYTES,
-                                          deadline - at);
+                                          UINT64_MAX);
             if (r < 0) out.status = 16;
             if (r == 1) ++submitted;
         }
         if (!closing && out.profile == SS_CLASSIC_AVRCP && out.connected && submitted < 2 &&
             out.transmitted == submitted) {
             const uint8_t command[] = {AVRCP_PLAY, (uint8_t)submitted};
-            const int r = ss_classic_send(command, sizeof(command), deadline - at);
+            const int r = ss_classic_send(command, sizeof(command), UINT64_MAX);
             if (r < 0) out.status = 16;
             if (r == 1) ++submitted;
         }
         if (!out.status && !closing && complete(&out, fixture_bytes)) {
             if (ss_classic_disconnect(CLOSE_US) != 1) out.status = 17;
-            else closing = 1;
+            else { closing = 1; close_by = now() + CLOSE_US; }
         }
         if (!out.status) {
             ss_progress();
-            ss_wait_until(closing ? grant->finish_by_us : run_by);
+            ss_wait_until(deadline);
         }
     }
     if (!out.status && (out.encrypted != 1 || out.connected != 1 || out.disconnected != 1 ||

@@ -5,7 +5,6 @@
  * clear, no hierarchical table attributes). The model refuses any descriptor
  * bit it does not model. */
 #include "app_region.h"
-#include "app_large.h"
 #include "a733_device_memory_layout.h"
 #include <assert.h>
 #include <stdio.h>
@@ -183,135 +182,6 @@ static unsigned count_leaves(uint64_t ttbr0, uint64_t base, uint64_t bytes, uint
         va = (va & ~(r.leaf - 1)) + r.leaf;
     }
     return n;
-}
-
-static struct ss_large_region record(unsigned index, uint64_t bytes, const char *path)
-{
-    struct ss_large_region r = {.index = index, .bytes = bytes, .source_bytes = bytes};
-    memset(r.sha256, 0x5a, 32);
-    strncpy(r.path, path, sizeof r.path);
-    return r;
-}
-
-/* An unfilled read-write record, which has no source. The heap record that once followed it (flag 8) is gone: the heap
- * grows from the ledger at run time, so that flag is refused as unknown. */
-static void heap_cases(struct app_region_range *all)
-{
-    struct app_region_ledger l;
-    struct large_slot slots[8];
-    struct ss_large_region heap = {.index = 0, .flags = SS_LARGE_UNFILLED | SS_LARGE_WRITE, .bytes = 8 * MIB};
-    assert(ss_large_records_valid(&heap, 1));
-    assert(linit(&l, 0, 8, all, 1) == 0 && large_admit(&l, 3, &heap, 1, slots, 8) == APP_REGION_OK);
-    assert(slots[0].base == 0x80000000 && slots[0].bytes == 8 * MIB && slots[0].state == SS_LARGE_PENDING &&
-           slots[0].flags == heap.flags && app_region_owner_of(&l, slots[0].base + 8 * MIB - 1) == 3);
-    /* After a declared region, both keep their pending state. */
-    struct ss_large_region both[2] = {record(0, GIB, "/a.bin"), heap};
-    both[1].index = 1;
-    assert(ss_large_records_valid(both, 2) && linit(&l, 0, 8, all, 1) == 0 && large_admit(&l, 4, both, 2, slots, 8) == APP_REGION_OK);
-    assert(slots[0].state == SS_LARGE_PENDING && slots[1].state == SS_LARGE_PENDING && slots[1].base == 0xc0000000);
-    /* Refusals: each changes nothing. */
-    struct ss_large_region r[2];
-    int refusals = 0;
-#define REFUSE_HEAP(edit) do { memcpy(r, both, sizeof r); edit; assert(!ss_large_records_valid(r, 2)); \
-        assert(linit(&l, 0, 8, all, 1) == 0 && large_admit(&l, 6, r, 2, slots, 8) == APP_REGION_INVALID); ++refusals; } while (0)
-    REFUSE_HEAP(r[1].flags |= SS_LARGE_EXTENT);                /* a source kind */
-    REFUSE_HEAP(r[1].flags = SS_LARGE_WRITE);                  /* without UNFILLED and without a source */
-    REFUSE_HEAP(r[1].source_bytes = 4096);                    /* a source */
-    REFUSE_HEAP(r[1].sha256[7] = 1);                          /* a digest */
-    REFUSE_HEAP(r[1].path[0] = '/');                          /* a path */
-    REFUSE_HEAP(r[1].first_sector = 5);
-    REFUSE_HEAP(r[1].bytes = 8 * MIB + 4096);                 /* not a multiple of 2 MiB */
-    REFUSE_HEAP(r[1].flags |= 8);                             /* the former heap flag */
-    assert(refusals == 8 && app_region_free_bytes(&l) == 11 * GIB);
-    /* The record counts in the total: one that does not fit the upper memory is refused. */
-    struct ss_large_region huge = heap;
-    huge.bytes = 12 * GIB;
-    assert(!ss_large_records_valid(&huge, 1));
-    huge.bytes = 6 * GIB;
-    assert(linit(&l, 0, 8, all, 1) == 0 && large_admit(&l, 3, &huge, 1, slots, 8) == APP_REGION_OK);
-    assert(large_admit(&l, 5, &huge, 1, slots, 8) == APP_REGION_NO_SPACE && app_region_free_bytes(&l) == 5 * GIB);
-}
-
-/* Large-region records: validation and all-or-nothing admission through the ledger. */
-static void large_cases(void)
-{
-    struct app_region_range all[] = {{APP_REGION_BASE, APP_REGION_LIMIT - APP_REGION_BASE}};
-    struct app_region_ledger l;
-    struct large_slot slots[8];
-    struct ss_large_region ok[2] = {record(0, GIB, "/sunstone-test/sunstone-region-test.bin"), record(1, 4 * MIB, "")};
-    ok[0].source_bytes = 512 * MIB;
-    ok[1].flags = SS_LARGE_WRITE | SS_LARGE_EXTENT; ok[1].first_sector = 40960;
-    assert(ss_large_records_valid(ok, 2) && ss_large_records_valid(0, 0));
-    assert(linit(&l, 0, 8, all, 1) == 0);
-    assert(large_admit(&l, 3, ok, 2, slots, 8) == APP_REGION_OK);
-    assert(slots[0].base == 0x80000000 && slots[0].bytes == GIB && slots[0].state == SS_LARGE_PENDING && slots[0].index == 0);
-    assert(slots[1].bytes == 4 * MIB && slots[1].flags == (SS_LARGE_WRITE | SS_LARGE_EXTENT) && slots[1].base == 0xc0000000);
-    assert(app_region_owner_of(&l, slots[0].base) == 3 && app_region_owner_of(&l, slots[1].base + 4 * MIB - 1) == 3);
-    assert(app_region_free_bytes(&l) == 11 * GIB - GIB - 4 * MIB);
-    /* A region with no source is valid with every source field zero, and refused with any of them set. */
-    struct ss_large_region unfilled[1] = {{.index = 0, .flags = SS_LARGE_WRITE | SS_LARGE_UNFILLED, .bytes = 6 * GIB}};
-    assert(ss_large_records_valid(unfilled, 1));
-    assert(linit(&l, 0, 8, all, 1) == 0 && large_admit(&l, 6, unfilled, 1, slots, 8) == APP_REGION_OK);
-    assert(slots[0].base == 0x80000000 && slots[0].bytes == 6 * GIB && slots[0].base + slots[0].bytes > UINT64_C(0x100000000));
-    struct ss_large_region bad = unfilled[0];
-    bad.source_bytes = MIB; assert(!ss_large_records_valid(&bad, 1));
-    bad = unfilled[0]; bad.sha256[3] = 1; assert(!ss_large_records_valid(&bad, 1));
-    bad = unfilled[0]; strcpy(bad.path, "/a"); assert(!ss_large_records_valid(&bad, 1));
-    bad = unfilled[0]; bad.flags |= SS_LARGE_EXTENT; assert(!ss_large_records_valid(&bad, 1));
-    bad = unfilled[0]; bad.first_sector = 5; assert(!ss_large_records_valid(&bad, 1));
-    /* Records out of index order are refused: the section is in index order by construction. */
-    struct ss_large_region swapped[2] = {ok[1], ok[0]};
-    assert(linit(&l, 0, 8, all, 1) == 0 && large_admit(&l, 4, swapped, 2, slots, 8) == APP_REGION_INVALID);
-
-    /* All or nothing: a second region that does not fit releases the first and changes nothing. */
-    struct ss_large_region big[2] = {record(0, 6 * GIB, "/a.bin"), record(1, 5 * GIB, "/b.bin")};
-    assert(linit(&l, 0, 8, all, 1) == 0);
-    uint64_t taken_base, taken_bytes;
-    assert(app_region_acquire(&l, 9, 2 * GIB, APP_REGION_READ, &taken_base, &taken_bytes) == 0);   /* another owner holds 2 GiB */
-    save(0);
-    assert(large_admit(&l, 5, big, 2, slots, 8) == APP_REGION_NO_SPACE);
-    assert(unchanged(0) && !slots[0].bytes && !slots[1].bytes && app_region_free_bytes(&l) == 9 * GIB);
-    struct app_region_range none[1];
-    struct app_region_ledger empty;
-    assert(linit(&empty, 1, 8, none, 0) == 0 && large_admit(&empty, 5, ok, 2, slots, 8) == APP_REGION_NO_SPACE);
-    /* The number of records is the session's: five records are valid, and a ledger sized for four refuses the
-     * fifth entry and holds nothing. */
-    struct ss_large_region five[5] = {record(0, 2 * MIB, "/a"), record(1, 2 * MIB, "/b"), record(2, 2 * MIB, "/c"),
-                                      record(3, 2 * MIB, "/d"), record(4, 2 * MIB, "/e")};
-    assert(ss_large_records_valid(five, 5));
-    assert(linit(&l, 0, 5, all, 1) == 0 && large_admit(&l, 6, five, 5, slots, 8) == APP_REGION_OK && slots[4].bytes == 2 * MIB);
-    assert(linit(&l, 0, 4, all, 1) == 0 && large_admit(&l, 6, five, 5, slots, 8) == APP_REGION_QUOTA);
-    assert(app_region_free_bytes(&l) == 11 * GIB && !slots[0].bytes);
-    /* The total must fit the upper memory, not a constant. */
-    struct ss_large_region many[2] = {record(0, 6 * GIB, "/a"), record(1, 6 * GIB, "/b")};
-    assert(!ss_large_records_valid(many, 2));
-
-    /* Malformed records are refused whatever the ledger holds. */
-    struct ss_large_region r[2];
-    int refusals = 0;
-#define REFUSE(edit) do { memcpy(r, ok, sizeof r); edit; assert(!ss_large_records_valid(r, 2)); \
-        assert(large_admit(&l, 6, r, 2, slots, 8) == APP_REGION_INVALID); ++refusals; } while (0)
-    assert(linit(&l, 0, 8, all, 1) == 0);
-    REFUSE(r[1].index = 0);                                  /* duplicate index */
-    REFUSE(r[1].index = 2);                                  /* index beyond the count */
-    REFUSE(r[0].flags = 8);                                  /* unknown flag */
-    REFUSE(r[0].bytes = GIB + 4096);                         /* not a multiple of 2 MiB */
-    REFUSE(r[0].bytes = 0);
-    REFUSE(r[0].bytes = 12 * GIB);                           /* beyond upper memory */
-    REFUSE(r[0].source_bytes = GIB + 1);
-    REFUSE(r[0].source_bytes = 0);
-    /* A zero digest is valid: the region loads without a check. */
-    { struct ss_large_region nodigest = ok[0]; memset(nodigest.sha256, 0, 32); assert(ss_large_records_valid(&nodigest, 1)); }
-    REFUSE(strcpy(r[0].path, "relative.bin"));
-    REFUSE(strcpy(r[0].path, "/bad name.bin"));
-    REFUSE(strcpy(r[0].path, ""));
-    REFUSE(memset(r[0].path, 'a', sizeof r[0].path); r[0].path[0] = '/');   /* no terminator */
-    REFUSE(r[0].path[sizeof r[0].path - 3] = 'x');                              /* data after the terminator */
-    REFUSE(r[0].first_sector = 7);                            /* a file with a sector */
-    REFUSE(strcpy(r[1].path, "/x"));                          /* an extent with a path */
-    REFUSE(r[1].first_sector = 0);                            /* an extent at the partition table */
-    assert(refusals == 16 && app_region_free_bytes(&l) == 11 * GIB);
-    heap_cases(all);
 }
 
 /* Level-1 slot 1 above the 128 MiB that EL0 reaches in every space: a space that owns bytes there gets its own copy of
@@ -882,7 +752,6 @@ int main(void)
         wide.asid = 0x1234;
         assert((app_space_ttbr0(&wide) >> 48) == 0x1234 && (app_space_ttbr0(&wide) & APP_PTE_ADDR_MASK) == wide.root_physical);
     }
-    large_cases();
     slot1_cases();
     pool_cases();
     policy_table_cases();

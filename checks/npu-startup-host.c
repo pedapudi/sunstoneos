@@ -72,7 +72,7 @@ static struct {
     unsigned fabric_reads,fabric_updates,fabric_fail_update,fabric_bad_readback,fabric_expire;
     uintptr_t fabric_order[3];
     uintptr_t last_write;
-    unsigned register_busy,expire_at_write; /* Stopped-retune fault injection only. */
+    unsigned register_busy,expire_at_write; /* Stopped-retune and fault-containment injection only. */
     unsigned stop_at_settle,spin_stalled,spin_reads;
     uint64_t local_open_ns;
 } r;
@@ -631,6 +631,26 @@ static int restart(void)
         } else assert(result==A733_NPU_PLATFORM_RETAINED && s.failed && !atomic_load(&s.window_open));
         bootstrap_running=0;
     }
+    /* A fault while READY, here one found outside the startup (a runtime fault with its interrupt stopped): the NPU's
+     * own block ends as local stop leaves it, gates closed and the AHB, AXI and core resets asserted, the SRAM back with
+     * the CPU, and the register lock given back; PLL_NPU, the SRAM reset, PCK domain 4 and the tokens stay. */
+    setup();assert(boot(200,1,0).result==A733_NPU_PLATFORM_READY);
+    {
+        const uint32_t pll=r.ccu[0x2a0/4];const unsigned ppu=d.ppu_writes,pll_writes=r.pll_writes;
+        bootstrap_running=1;a733_npu_startup_retain(&s);bootstrap_running=0;
+        assert(s.failed && s.contained==A733_NPU_CONTAINED && s.fault_order && !atomic_load(&s.window_open) && !r.held);
+        assert(!(r.ccu[0xb00/4]&0x80000000) && (r.ccu[0xb04/4]&0xf0001)==(1u<<19) && r.sysctrl==2 && !s.sram_routed);
+        assert(r.ccu[0x2a0/4]==pll && r.pll_writes==pll_writes && d.ppu_writes==ppu && (d.ppu[4][0]&15)==8 && tokens_held());
+    }
+    /* The register lock held elsewhere past the fault's wait: the block is left as it was, and the record says so. */
+    setup();assert(boot(200,1,0).result==A733_NPU_PLATFORM_READY);
+    {
+        const unsigned writes=r.writes;r.register_busy=1;
+        bootstrap_running=1;a733_npu_startup_retain(&s);bootstrap_running=0;r.register_busy=0;
+        assert(s.failed && s.contained==A733_NPU_CONTAIN_NO_LOCK && r.writes==writes && !r.held);
+        assert((r.ccu[0xb00/4]&0x80000000) && (r.ccu[0xb04/4]&0xf0001)==0xf0001 && s.sram_routed);
+    }
+    puts("PASS NPU fault: own module and bus gates closed and resets asserted, SRAM back with the CPU, PLL_NPU, domain 4 and tokens unchanged; without the register lock, left as it was");
     puts("PASS same-lifetime NPU restart: retained identities, no PCK/PLL writes, local-open and five retained failures");
     return 0;
 }
@@ -799,12 +819,12 @@ int main(int argc,char **argv)
     setup();m.pmic[0x13]=31;
     b=boot(200,1,0);
     assert(b.result==A733_NPU_PLATFORM_RETAINED && s.failed && !r.writes && !r.enters && tokens_released());
-    /* The supply never completes (the service never runs): refused at the
-     * wait's deadline, which the provider's startup deadline anchors. */
+    /* The supply never completes (the service never runs): the PMIC provider's startup has no deadline of its own
+     * (a733_power_supply_deadline), so the wait is refused at the startup's own deadline. */
     setup();
-    b=boot(1200,0,0);
-    assert(b.result==A733_NPU_PLATFORM_RETAINED && !r.writes && !r.enters && tokens_released());
-    assert(m.now>=m.provider.config.startup_deadline+A733_POWER_SUPPLY_SETTLE_US+A733_POWER_SUPPLY_BUDGET_US);
+    b=boot((unsigned)(s.config.deadline_us/TICK_US)+2,0,0);
+    assert(b.result==A733_NPU_PLATFORM_RETAINED && m.now>=s.config.deadline_us && !r.writes && !r.enters &&
+           tokens_released());
     printf("\"supply_wait_refused_after_us\":%llu,",(unsigned long long)b.elapsed_us);
     /* The power service's first step comes 3.5 ticks after the startup's
      * token step; the supply wait spans it and the startup reaches READY. */

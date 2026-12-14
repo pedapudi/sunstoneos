@@ -1,8 +1,8 @@
 #ifndef NPU_TIMING_H
 #define NPU_TIMING_H
-/* The NPU job timing application (main.c): every graph of the models region runs alone, one job at a time, then with jobs in
- * flight, and the counter ticks of each are kept. The data region (pack.py) names each graph's inputs and reference outputs;
- * the result is struct npu_timing_result. All numbers are little-endian. */
+/* The NPU job timing application (main.c): every graph of /input/models runs alone, one job at a time, then with jobs in
+ * flight, and the counter ticks of each are kept. The data file /input/vectors (pack.py) names each graph's inputs and
+ * reference outputs; the result is struct npu_timing_result. All numbers are little-endian. */
 #include <stdint.h>
 #define NPU_TIMING_MAGIC 0x4d49544eu          /* "NTIM" */
 #define NPU_TIMING_VERSION 2u
@@ -16,7 +16,7 @@ struct npu_timing_graph_desc {
     /* The prefix pass, in an OS built with SUNSTONE_NPU_OP_TIMING: for k = 1 .. prefixes, prefix_jobs single jobs that run the
      * graph's first k operations only (struct ss_npu_queue_cut), after one warm-up job (0: no such pass). */
     uint32_t prefixes, prefix_jobs;
-    uint64_t input_offset, input_bytes;           /* the inputs, in the graph's order, from the start of the data region */
+    uint64_t input_offset, input_bytes;           /* the inputs, in the graph's order, from the start of the data file */
     uint64_t reference_offset, reference_bytes;   /* the simulator's outputs, in the graph's order */
 };
 struct npu_timing_header {

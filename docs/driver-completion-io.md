@@ -26,7 +26,7 @@ The Linux BSP references use revision
 `2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`. Their source-lock keys or component
 manifests preserve URLs and hashes:
 
-- RTC: [apps/rtc/sources.json](../apps/rtc/sources.json), `rtc-sunxi.c`,
+- RTC: [drivers/rtc/sources.json](../drivers/rtc/sources.json), `rtc-sunxi.c`,
   `wait_bits_cleared` and `sunxi_rtc_settime`.
 - I2S: source-lock keys `board-audio-snd-sunxi-i2s-c` and
   `board-audio-snd-sun60iw2-i2s-c`.
@@ -196,7 +196,7 @@ These files contain no hardware register writes:
 - `bluetooth/bt_acl.c`, `bt_avdtp.c`, `bt_h4.c`, `bt_hci.c`, `bt_hfp_ag.c`,
   `bt_l2cap.c`, `bt_rfcomm.c`, `bt_sco.c`, `bt_sdp.c`, `bt_sdp_server.c`,
   `bt_security.c`.
-- `net/a733_radio_entropy.c`, `a733_radio_session.c`, `aic8800_data.c`,
+- `net/a733_radio_entropy.c`, `a733_radio.c`, `aic8800_data.c`,
   `aic8800_dispatch.c`, `aic8800_openssl.c`,
   `aic8800_openssl_libc.c`, `aic8800_runtime.c`, `aic8800_sae.c`,
   `aic8800_sdio_codec.c`, `aic8800_security.c`, `aic8800_supplicant.c`,

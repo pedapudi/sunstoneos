@@ -1,9 +1,9 @@
 # Native A733 thermal monitoring
 
 The thermal driver implements cold initialization, factory calibration and
-polling for the A733's five physical sensors. The supervised
-[thermal application](thermal-application.md) binds it to the native shared
-providers, deferred interrupt service and copied USB observation. It also programs alarm, hysteresis
+polling for the A733's five physical sensors. The OS thermal service
+(`apps/os/thermal.c`, a core service in every image) binds it to the shared
+providers and its interrupt. The driver also programs alarm, hysteresis
 and critical-temperature interrupt thresholds and collects their pending events.
 Physical temperature accuracy and interrupt delivery remain unqualified.
 
@@ -89,9 +89,8 @@ Both use the same documented period field.
 
 The platform must authenticate readable SID shadows, AVCC/ADC and digital supply
 stability, Device mappings, register security permissions, remote-writer exclusion
-and reviewed operation-specific recovery. A supervised RAM-only session keeps
-every resource until confirmed whole-board power removal; its software deadline
-cannot recover a stalled MMIO access.
+and reviewed operation-specific recovery; in the OS that is the armed WDT0's
+board reset. A software deadline cannot recover a stalled MMIO access.
 No thermal PCK domain is described by the source. The board schematic labels for
 analog supplies require physical revision/rail confirmation; this driver changes
 no voltage, PCK policy or eFuse contents.
@@ -139,7 +138,7 @@ publishes one of three levels:
   when the controller returns a result other than a sample, `AGAIN` or `BUSY`,
   when a sample repeats an earlier sequence number or carries an impossible
   time, or when the supplied time moves backward. The consumer stops admitting
-  work and requests a supervised stop or board power-off. The level is terminal
+  work and requests a stop of the OS or board power-off. The level is terminal
   until power removal.
 
 | Channel | Passive trip | Hysteresis | Critical trip |
@@ -163,14 +162,12 @@ Those readings span 30.566 to 43.276 °C at roughly 125 ms intervals. Behavior
 near 90 °C at the owner's 25 ms sampling interval remains unmeasured.
 [Run with the largest reversal](evidence/storage.jsonl)
 
-Every session profile in `tools/session-facts.json` sets
-`cpu_critical_millicelsius` to zero, which selects the table above. A session
-may lower the CPU critical trip for a test fixture
-(`a733_thermal_policy_cpu_limit`) and can never raise it. Until 2026-12-13
-the profiles set 70 °C, a margin for the first top-point qualification runs
-(6d77a16d5) when nothing had run at raised clocks on this board; it made
-CRITICAL end a session 20 °C before the 90 °C passive trip could cool it, and
-it never traced to the vendor's zones, where 70 °C only starts fans.
+The OS image uses the table above. A test image may lower the CPU critical
+trip with the build definition `SUNSTONE_THERMAL_TEST_CRITICAL_MC`
+(`apps/os/thermal.c`, `a733_thermal_policy_cpu_limit`) and can never raise it
+above the vendor's 110 °C; the default, 0, keeps the vendor trip. A trip below
+the 90 °C passive trip ends the run at CRITICAL before throttling could cool
+the chip, so only test images set one.
 
 With the vendor trips, six cores computing at the top points (CPU-L, CPU-B and
 DSU at 1794, 2002 and 1274 MHz) for 608 s on the bare board on port 3-1 reached
@@ -191,7 +188,7 @@ passive trip at 85 °C because JEDEC specifies LPDDR5 standard refresh up to
 temperature-driven refresh. The input is the SoC's THS DDR channel, which
 measures near the memory controller and has an unknown offset from the DRAM
 die. A passive crossing on CPU or GPU selects the intermediate clock points
-for a managed bin-4 session. The active channel's temperature reaching halfway
+for a managed bin-4 chip. The active channel's temperature reaching halfway
 from its passive to its effective critical trip selects the lower points. The
 midpoint leaves half of the interval for further cooling. A DDR crossing or
 stale reading selects the lower points immediately. The lower stage stays
@@ -202,8 +199,8 @@ Every trip lies in the code ≤ 1769 branch of the conversion formula, where
 temperature decreases strictly as the code increases. For example, code 1309
 converts to 90.034 °C, code 1394 to 85.019 °C and code 970 to 110.035 °C. The
 discontinuity at code 1769 therefore cannot reorder a reading relative to a
-trip. The hardware alarm and critical thresholds are separate per-session raw
-codes. The thermal application requires all five alarm and critical
+trip. The hardware alarm and critical thresholds are separate raw codes in each
+configuration. The thermal application requires all five alarm and critical
 interrupts, while the returning client disables them, so the policy cannot
 depend on either setting.
 

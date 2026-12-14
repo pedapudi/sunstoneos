@@ -42,8 +42,6 @@ one definition, `include/a733_el3_security.h`:
   application and OS images use through their boot patches. It makes the writes
   after starting the secondaries, which wait for the primary's continuation, and
   before that continuation;
-- `platform/a733-smp/boot.c`, the same sequence in the uncached eight-core
-  diagnostic `a733-smp-diagnostic`.
 
 The two assembly interrupt probes (`boot/a733/primary-interrupt-probe.S` and
 `secondary-interrupt-probe.S`) also enter EL1, only to take a timer or software
@@ -258,7 +256,7 @@ per transition.
    (`apps/gpu-power-id`, board-bundle rows 12 and 13) run two ON/OFF cycles for
    that purpose. Their prediction is in `gpu-vendor-default-two-cycles`.
 2. **EL3 setup on port 3-3.** The [EL3 qualification
-   runbook](../board-runbooks/el3-qualification.md) runs in one fresh port 3-3
+   runbook](../history/el3-qualification-20261213.md) runs in one fresh port 3-3
    lifetime; its prediction is in `gpu-vendor-default-el3-port-3-3`.
 3. **Which step is necessary.** Separate the security writes, the supply and the
    GPU PLL as causes of the readable identity, if the distinction is needed.

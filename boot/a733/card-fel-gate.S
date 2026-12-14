@@ -29,10 +29,11 @@ a733_card_fel_gate:
     moveq r8,#A733_CARD_FEL_RECORD_ONCE
     beq cold
     /* A serving OS's running value: its hang reset boots the card again, as a
-     * power-up does, with no ONCE flag; the cold record spends the value. */
+     * power-up does, with no ONCE flag; the cold record spends the value.
+     * The boot-loop rate decides first (running). */
     ldr r2,=A733_CARD_FEL_RUNNING
     cmp r1,r2
-    beq cold
+    beq running
     /* An earlier gate record keeps its cold-path flag for this power epoch. */
     lsr r2,r1,#16
     movw r3,#A733_CARD_FEL_STAGE
@@ -50,7 +51,7 @@ warm:
     b selected
 requested:
     /* The vendor FEL request, written before a reset by the OS's stops that end
-     * in FEL (apps/os/boot.patch) and by the runner. Its record carries the
+     * in FEL (apps/os/boot.c) and by the runner. Its record carries the
      * request flag, which the warm path never sets. */
     mov r8,#(A733_CARD_FEL_RECORD_WARM|A733_CARD_FEL_RECORD_REQUESTED)
 selected:
@@ -163,6 +164,53 @@ refuse:
 parked:
     wfi
     b parked
+running:
+    /* Boot-loop rate (include/a733_card_fel_gate.h, A733_CARD_LOOP_*): the
+     * times of the last two hang resets are in TAG. A third within the window
+     * takes the warm path, FEL with WDT0 as the policy word sets it, and marks
+     * TAG held; otherwise this reset's time replaces the older one. Now: the
+     * RTC calendar (A733 manual 9.1.7: DAY 0x10 bits 15:0, HMS 0x14 hour
+     * 20:16, minute 13:8, second 5:0) in seconds, to 4 s units modulo 4096,
+     * made nonzero. A read that straddles midnight is a day late: that reset
+     * then counts as outside the window. */
+    ldr r3,=0x07090000
+    ldr r5,[r3,#0x10]
+    ldr r6,[r3,#0x14]
+    uxth r5,r5
+    ldr r2,=86400
+    mul r9,r5,r2
+    ubfx r2,r6,#16,#5
+    movw r10,#3600
+    mla r9,r2,r10,r9
+    ubfx r2,r6,#8,#6
+    mov r10,#60
+    mla r9,r2,r10,r9
+    and r2,r6,#63
+    add r9,r9,r2
+    ubfx r9,r9,#A733_CARD_LOOP_UNIT_SHIFT,#12
+    orr r9,r9,#1
+    ldr r10,[r3,#0x100]
+    lsr r2,r10,#25
+    cmp r2,#(A733_CARD_LOOP_MAGIC>>1)       /* the magic, held or not */
+    movne r10,#0
+    ubfx r11,r10,#12,#12                    /* the older time, 0 for none */
+    ubfx r12,r10,#0,#12                     /* the newer time */
+    cmp r11,#0
+    beq loop_record
+    sub r2,r9,r11
+    ubfx r2,r2,#0,#12
+    cmp r2,#A733_CARD_LOOP_WINDOW
+    bhs loop_record
+    orr r10,r10,#A733_CARD_LOOP_HELD
+    str r10,[r3,#0x100]
+    dsb sy
+    b warm
+loop_record:
+    lsl r2,r12,#12
+    orr r2,r2,r9
+    orr r2,r2,#(A733_CARD_LOOP_MAGIC<<24)
+    str r2,[r3,#0x100]
+    dsb sy
 cold:
     /* The RTC supply was lost, the runner asked for one card boot, or a
      * serving OS hung: mark this power epoch, then continue to boot0. */

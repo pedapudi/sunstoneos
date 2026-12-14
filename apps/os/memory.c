@@ -47,11 +47,13 @@ int ss_memory_release(void *base)
 /* A device class's memory for the application (apps/os/application.h): a capture buffer, a serial ring, a USB input queue.
  * The class holds it from its open to its close, so ss_memory_release refuses it. */
 int os_memory_held_acquire(uint64_t bytes, unsigned access, void **base)
+{ return os_memory_device_acquire(bytes, access, 0, base); }
+int os_memory_device_acquire(uint64_t bytes, unsigned access, uint32_t devices, void **base)
 {
     if (!base) return SS_MEMORY_INVALID;
     if (stopping()) return SS_MEMORY_FAILED;
     uint64_t address;
-    const int status = status_of(os_large_acquire_held(bytes, access, &address));
+    const int status = status_of(os_large_acquire_held(bytes, access, devices, &address));
     if (status == SS_MEMORY_OK) *base = (void *)(uintptr_t)address;
     return status;
 }

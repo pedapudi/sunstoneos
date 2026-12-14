@@ -47,7 +47,7 @@ release_block(struct pvr_ss_winsys *ss, struct ss_block *block, bool space_dropp
       block->release_failed = true;
       return;
    }
-   /* Session shutdown may already have closed the memory service. The OS
+   /* Application shutdown may already have closed the memory service. The OS
     * still owns the application's ledger record and reclaims it on exit. */
    if (status != SS_MEMORY_OK)
       mesa_loge("SunstoneOS memory release failed after GPU space drop (%d)", status);

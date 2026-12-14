@@ -4,7 +4,7 @@
  * Result {tag, constructor block, 1 if it was not zero, first block of the main task, heap peak, linked heap start}. */
 #include "sunstone_app.h"
 
-void heap_test_main(const struct ss_grant *grant);
+void heap_test_main(void);
 void heap_test_init(void);
 
 #include <stddef.h>
@@ -33,9 +33,8 @@ void heap_test_init(void)
     ss_main_task(2, 8192, SS_CORE(2));
 }
 
-void heap_test_main(const struct ss_grant *grant)
+void heap_test_main(void)
 {
-    (void)grant;
     if (constructor_calls != 1 || constructor_block == (void *)-1) ss_fail(0xe0d);
     for (unsigned i=0;i<1024;++i)
         if (((const unsigned char *)constructor_block)[i]!=0xa5) ss_fail(0xe0e);

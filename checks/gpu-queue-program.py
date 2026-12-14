@@ -18,7 +18,7 @@ p.add_argument('--build',type=Path,required=True)
 p.add_argument('--cc',default='clang')
 p.add_argument('--ld',default='ld.lld',help='configured AArch64-capable linker; preserve the ld.lld basename')
 a=p.parse_args();a.build.mkdir(parents=True,exist_ok=True)
-spec=importlib.util.spec_from_file_location('program_compile',ROOT/'apps/gpu-program/compile.py')
+spec=importlib.util.spec_from_file_location('program_compile',ROOT/'tools/gpu-program-compile.py')
 c=importlib.util.module_from_spec(spec);spec.loader.exec_module(c)
 def program(folder,source):
     """A shipped queue program: its record, descriptor and the compiler binary rebuilt from the descriptor's words."""

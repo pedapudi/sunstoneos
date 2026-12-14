@@ -90,7 +90,7 @@ static void reset_owner(void)
 {
     memset(&transaction,0,sizeof transaction);atomic_store(&retirement,0);
     atomic_store(&storage_state,SD_OPEN);atomic_store(&closed,0);atomic_store(&posting,0);
-    loader_slot=writer_slot=NULL;close_calls=0;close_ok=1;
+    writer_slot=NULL;close_calls=0;close_ok=1;
     atomic_store(&storage_quiesce.result,OS_QUIESCE_PENDING);
     atomic_store(&storage_quiesce.requested,0);atomic_store(&storage_quiesce.fault_state,0);
     storage_quiesce.site=storage_quiesce.value=storage_quiesce.visited=0;requested=failing=0;
@@ -141,7 +141,7 @@ static void return_without_application(void)
     struct fwr_run *reservations = file.runs;
     /* The owner has no usable filesystem object or application lock. */
     memset(&volume,0xa5,sizeof volume);memset(&file,0x5a,sizeof file);
-    enum os_quiesce_result q=os_quiesce_step(NULL);
+    enum os_quiesce_result q=os_quiesce_step_to(NULL,OS_QUIESCE_PMIC,NULL);
     if(oracle_dirty){
         assert(q==OS_QUIESCE_FAULT&&close_calls==0);
         assert(storage_quiesce.value==1&&storage_quiesce.site>=0x1921&&storage_quiesce.site<=0x192c);

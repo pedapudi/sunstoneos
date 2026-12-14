@@ -3,13 +3,15 @@
 #include "sunstone_stack_callbacks.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
-/* Optional OS catalogue runtime. The board owns every power/clock provider;
- * this consumer owns one fixed RAM reservation, startup row and client slot. */
+/* The NPU service, an optional service (OS_SERVICE_NPU). Its two tasks exist from boot and wait. The application opens it
+ * with ss_npu_open and its declaration; the bootstrap task then takes the runtime's memory from the ledger, constructs the
+ * runtime and starts the NPU. The board owns every power and clock provider; this consumer owns its reservation, its
+ * startup row and its client slot. Nothing of the NPU is powered, clocked or mapped before the open. */
 #include "os.h"
 #include "a733_rt_partition.h"
 #include "perf.h"
 #include "npu.h"
-#include "../board/application.h"
+#include "board.h"
 #include "a733_mapping_check.h"
 #include "aarch64_device_memory.h"
 #include "umem.h"
@@ -22,34 +24,37 @@
 #include "sunstone_npu_service.h"
 #include "sunstone_npu_queue.h"
 #include "npu-graph-index.h"
+#include "npu_construct.h"
 #include "sunstone_deadline.h"
 #include <string.h>
 #define ALLOW UINT64_C(1)
 #define ACCEPTED UINT64_C(2)
 #define STOP UINT64_C(4)
 #define STACK 4096u
-/* The device state of a session that grants the NPU: the runtime with its service, the startup and the bootstrap and client
- * task control blocks. It comes from the unified ledger when the session is admitted (device_take), as
- * kernel memory that only EL1 reaches, so an image without an NPU session holds only the pointer. The application's task
- * reads none of it: the words its retirement wait reads (ss_finish waits on os_npu_retirement_check) are the runtime's
- * signals, which stay in the image below. */
+/* The device state of an open NPU: the runtime with its service, and the startup. It comes from the ledger at the open
+ * (device_take), as kernel memory that only EL1 reaches, so an image that never opens the NPU holds only the pointer.
+ * The application's task reads none of it: the words its retirement wait reads (ss_finish waits on
+ * os_npu_retirement_check) are the runtime's signals, which stay in the image below. */
 struct os_npu_device {
     struct npu_runtime runtime;
     struct a733_npu_startup startup;
-    StaticTask_t tasks[2];
 };
+/* The bootstrap and client tasks, created at boot. */
+static StaticTask_t npu_tasks[2];
 static struct os_npu_application {
-    struct os_npu_device *device; /* NULL until a granted admission takes it */
+    struct os_npu_device *device; /* NULL until the open takes it */
     /* The runtime's interrupt, park and failure words (struct npu_service_signals), in image memory that the application's
      * tables map, so that its task reads them at EL0. The runtime's service points to them (device_take). */
     struct npu_service_signals signals;
-    struct umem_buf pool;
-    int prepared;
+    void *pool;
+    /* The open's result when it failed before the NPU answered (the hardware is absent or the declaration does not
+     * fit): nothing is retained, the service reports absent and the stop path has nothing to wait for. */
+    atomic_uint absent;
     TaskHandle_t bootstrap,client;
     atomic_uint_fast64_t gate;
     atomic_uint active,closed,stopped,failed;
     /* The deadline of the transition under way: a CLOSE's local stop, or a restart and its OPEN (zero when none). The client
-     * sets it, the bootstrap clears it when the stop or the restart completes; watch() fails the session at it. */
+     * sets it, the bootstrap clears it when the stop or the restart completes; watch() fails the NPU at it. */
     atomic_uint_fast64_t transition_by;
     /* A restart the client asks for (os_npu_reopen) and the bootstrap's answer. */
     atomic_uint restart;
@@ -57,13 +62,15 @@ static struct os_npu_application {
     unsigned attempted,started,opened,jobs;
     uint32_t window_ms; /* the reply wait window of the last call */
 } npu;
-SS_LINKED_TASKS(npu_boot_and_client, npu.device->tasks);
+SS_LINKED_TASKS(npu_boot_and_client, npu_tasks);
 SS_LINKED_TASKS(npu_service, npu.device->runtime.service.worker_state);
-/* The runtime and its service: EL1 code only (the NPU's own tasks, the queue's supervisor call and admission). */
+/* The runtime and its service: EL1 code only (the NPU's own tasks and the queue's supervisor call). */
+/* The owner while it constructs (include/npu_construct.h). */
+TaskHandle_t npu_constructor;
 #define RT (npu.device->runtime)
 /* The EL1-private metadata of the runtime, the service and the queue adapter (include/npu_pool.h, struct npu_meta): memory that
  * no EL0 table maps and that the NPU's page tables do not map. It comes from kernel-owned ledger chunks, taken when a table is
- * asked for: at admission for the declaration's tables, and later for run-time links. A chunk starts with a header (the chunk
+ * asked for: at the open for the declaration's tables, and later for run-time links. A chunk starts with a header (the chunk
  * before it and its ledger handle). A block released last is given back to its chunk, and an empty chunk goes back to the
  * ledger. A rejected graph may have needed a chunk of its own before decoding. */
 struct meta_chunk { struct meta_chunk *previous; struct umem_buf buffer; size_t used; uint64_t padding[2]; };
@@ -115,14 +122,19 @@ static struct npu_meta *meta_init(struct umem *ledger)
     meta_state.ledger=ledger;meta_state.newest=NULL;
     return &meta_state.meta;
 }
+static atomic_uint bootstrap_ran; /* The bootstrap task has run: the service may have powered or submitted. */
+/* The application's declaration, kept from the first ss_npu_open: 0 none, 1 being written, 2 complete. */
+static struct ss_npu_config declared;
+static atomic_uint declared_state;
 static int clock_now(uint64_t *now)
 {return a733_counter_clock_now(&providers.shared.counter,now);}
 static int fail(void);
 /* Bootstrap and mailbox wait telemetry. Only the named task writes its row. */
 struct npu_service_wake_record os_npu_owner_wakes[2];
 enum { RESTART_NONE, RESTART_ASKED, RESTART_DONE, RESTART_REFUSED };
-/* The NPU's end: the session's (npu.end), or the stop's deadline once a stop has published one (os_stop_deadline_us, the
- * QUEUES class's bound in a resident stop), whichever is first. Every reader of the end comes here. */
+/* The NPU's end: none of its own (npu.end is OS_NO_DEADLINE_US less the 10 ms the other owners keep), or the stop's
+ * deadline once a stop has published one (os_stop_deadline_us, the QUEUES class's bound). Every reader of the end comes
+ * here. */
 static uint64_t end(void)
 {
     const uint64_t stop=os_stop_deadline_us();
@@ -140,7 +152,7 @@ static int wait_until(uint64_t until,unsigned owner,int idle)
     struct npu_service_wake_record *r=&os_npu_owner_wakes[owner];
     const uint64_t start=sunstone_deadline_now_us(),limit=wait_limit();
     if(until>limit)until=limit;
-    if(owner==1&&!board_service_blocked_wait(OS_SERVICE_NPU,until,limit))return fail();
+    if(owner==1&&!board_service_blocked_wait(OS_TASK_NPU,until,limit))return fail();
     ++r->waits;
     const int result=sunstone_deadline_wait_until(until);
     if(result==SUNSTONE_DEADLINE_ERROR)return fail();
@@ -161,9 +173,17 @@ static enum os_quiesce_result npu_quiesce_step(struct os_quiesce *q)
     return os_quiesce_result(q);
 }
 static struct os_quiesce npu_quiesce={.owner=OS_QUIESCE_NPU,
-    .order=OS_QUIESCE_QUEUES,.step=npu_quiesce_step};
+    .order=OS_QUIESCE_QUEUES,.step=npu_quiesce_step,.device=OS_QUIESCE_DEVICE(OS_SERVICE_NPU)};
 int os_npu_quiesce_fault(uint32_t site,uint32_t value,const void *caller)
-{return os_quiesce_fault(&npu_quiesce,site,value,caller);}
+{
+    const int held=os_quiesce_fault_at(&npu_quiesce,npu.device?npu.device->startup.fault_order:0u,site,value,caller);
+    /* A mask the interrupt controller never confirmed ends the boot, even outside a stop, as the GPU's unmaskable
+     * interrupt does (os_gpu_queue_irq). Retaining the NPU does not contain it: the GIC is shared by every core and
+     * device, so a source it still delivers takes the core it is routed to, and a distributor that does not answer
+     * a mask is not the NPU's to hold. In a stop (held is 1) the stop holds the fault, as for the GPU. */
+    if(held!=1 && atomic_load_explicit(&npu.signals.irq_mask_lost,memory_order_acquire))board_fail_at(site,value,caller);
+    return held;
+}
 struct os_npu_failure os_npu_first_failure;
 struct os_npu_fault_info os_npu_last_fault;
 #ifdef SUNSTONE_NPU_FAULT_HOOK
@@ -218,7 +238,8 @@ static int fail_at(uint32_t line,enum npu_service_operation op,unsigned model,ui
     const uint32_t site=SUNSTONE_CRUMB_FAIL_NPU<<12|(line&0xfffu)|SUNSTONE_CRUMB_NPU_REQUEST|
         ((uint32_t)op&7u)<<24|((uint32_t)ticket&255u)<<16;
     /* First-note ownership belongs to the existing board latch. In particular,
-     * a native register or startup failure must survive this caller's refusal. */
+     * a native register or startup failure must survive this caller's refusal. A stop holds the fault (1); outside one
+     * it is the NPU's "no device" (2), recorded in fault order, and the board runs on. */
     const int returning_fault=os_npu_quiesce_fault(site,(uint32_t)observed,where);
     if(!returning_fault)board_fail_note(site,(uint32_t)observed,where);
     atomic_store_explicit(&npu.failed,1,memory_order_release);
@@ -232,7 +253,7 @@ static int fail_at(uint32_t line,enum npu_service_operation op,unsigned model,ui
         if(watch){f->watch_valid=1;f->now=watch->now;f->end=watch->end;f->gate=watch->gate;}
         /* These fields have atomic publication. A timeout does not authorize
          * reading mutable controller fields owned by the NPU worker. The
-         * device state is null before admission and the slot pointer before
+         * device state is null before the open and the slot pointer before
          * prepare. */
         f->slot_state=npu.device&&RT.slot?
             atomic_load_explicit(&RT.slot[0].state,memory_order_acquire):0;
@@ -328,7 +349,7 @@ static int progress(uint64_t *now)
 {
     struct watch_failure why;
     if(!watch(now,&why))return fail_watch(NPU_SERVICE_STATUS,UINT32_MAX,0,NULL,&why);
-    BOARD_PROGRESS(OS_SERVICE_NPU);return 1;
+    BOARD_PROGRESS(OS_TASK_NPU);return 1;
 }
 int os_npu_progress(void)
 {uint64_t now;return progress(&now);}
@@ -378,8 +399,12 @@ unsigned os_npu_retirement_state(void)
     if(atomic_load_explicit(&npu.signals.runtime_parked,memory_order_acquire))s|=OS_NPU_STATE_PARKED;
     return s;
 }
+/* An NPU that was never opened, or whose open failed before anything was powered, has nothing to retire. */
 int os_npu_retirement_check(void)
-{return !os_granted(OS_GRANT_NPU)||(!retirement_fault()&&os_npu_complete());}
+{
+    return !os_service_started(OS_SERVICE_NPU)||atomic_load_explicit(&npu.absent,memory_order_acquire)||
+        (!retirement_fault()&&os_npu_complete());
+}
 /* Performance modes: the request number and rate in one word, the answer
  * number and result in another; the bootstrap serves requests only after the
  * local stop. */
@@ -393,7 +418,7 @@ int os_npu_perf_retune(unsigned mhz,unsigned sequence,uint64_t deadline)
     uint64_t now;
     if(!npu.bootstrap || !live() || !os_npu_perf_stopped() || (mhz!=492 && mhz!=852) ||
        !sequence || sequence>0xffff || atomic_load_explicit(&perf_request,memory_order_acquire) ||
-       !clock_now(&now) || now>=deadline || deadline>board.session.deadline_us-10000)return 0;
+       !clock_now(&now) || now>=deadline)return 0;
     perf_deadline=deadline;
     atomic_store_explicit(&perf_request,sequence<<16|mhz,memory_order_release);
     xTaskNotifyGive(npu.bootstrap);return 1;
@@ -425,18 +450,12 @@ static void stopped_wait(void)
 }
 static int caller(void)
 {return live()&&npu.client&&xTaskGetSchedulerState()==taskSCHEDULER_RUNNING&&xTaskGetCurrentTaskHandle()==npu.client;}
-static uint64_t submit_wait_limit(uint64_t end)
-{
-    uint64_t finish=os_application_finish_by_us();
-    if(os_returning()){
-        const uint64_t cutoff=os_cpu_return_cutoff()/24;
-        const uint64_t margin=OS_NPU_RETIREMENT_MARGIN_TICKS/24;
-        if(!finish||cutoff<finish)finish=cutoff;
-        if(finish<=margin)return 0;
-        finish-=margin;
-    }
-    return finish&&finish<end?finish:end;
-}
+/* A waiter for NPU work gives up this long before the service's end (npu.end, a stop's deadline or a transition), so
+ * its failure, which names the blocked worker's stage and marks, is recorded before the owner's own refusal at the end.
+ * A service without an end (the OS sets none of its own) leaves the wait unbounded. One second, the margin the application's
+ * retirement wait kept before the supervisor's refusal. */
+#define NPU_WAITER_MARGIN_US 1000000u
+static uint64_t waiter_limit(uint64_t end){return end>NPU_WAITER_MARGIN_US?end-NPU_WAITER_MARGIN_US:0;}
 /* A stalled or mismatched reply retains the outstanding runtime ticket;
  * wrappers never retry a submission or free its windows. */
 static int call(enum npu_service_operation op,unsigned model,uint64_t timeout)
@@ -445,13 +464,13 @@ static int call(enum npu_service_operation op,unsigned model,uint64_t timeout)
     struct npu_service_reply reply={0};
     struct watch_failure why;
     if(!watch(&now,&why))return fail_watch(op,model,0,NULL,&why);
-    BOARD_PROGRESS(OS_SERVICE_NPU);
+    BOARD_PROGRESS(OS_TASK_NPU);
     uint64_t end=wait_limit(),submit_until=0;
     if(op==NPU_SERVICE_SUBMIT){
-        end=submit_wait_limit(end);
+        end=waiter_limit(end);
         /* An MMU exception may need the vendor cancel handshake followed by
          * the same bootstrap timeout used for OPEN. Leave that time before
-         * the application, session or thermal work deadline. */
+         * the service's end. */
         const uint64_t recovery=RT.service.runtime->open_timeout_us+A733_NPU_RECOVERY_CANCEL_US;
         if(end<=now||end-now<=recovery)return 0;
         submit_until=end-recovery;
@@ -498,7 +517,7 @@ static int call(enum npu_service_operation op,unsigned model,uint64_t timeout)
         ((reply.result==NPU_SERVICE_EXPIRED&&reply.state==A733_NPU_READY)||
          (reply.result==NPU_SERVICE_CANCELED&&reply.state==A733_NPU_DRAINED)))return 0;
     if(reply.result==NPU_SERVICE_JOB_FAULT&&reply.fault==A733_NPU_MMU&&op==NPU_SERVICE_SUBMIT) {
-        /* An NPU MMU exception failed this job; the service recovers the NPU and the session goes on. The fault is
+        /* An NPU MMU exception failed this job; the service recovers the NPU and the work goes on. The fault is
          * published for the application (os_npu_last_fault) and the call returns 2. */
         if(RT.service.runtime)RT.service.runtime->marks|=NPU_MARK_READ;
         os_npu_last_fault.mmu_status=reply.mmu_status;os_npu_last_fault.mmu_address=reply.mmu_address;
@@ -533,7 +552,7 @@ int os_npu_open(void)
 }
 /* What taking the application's graphs cost, for the runner to copy out of image RAM: the number of graphs, the bytes copied,
  * and the microseconds in the copy, the container decode and the layout, summed over the graphs. Graphs copied out of the
- * declared region at admission are timed there (the copy, then the runtime's prepare, whose layout includes each graph's
+ * open's graph pack are timed there (the copy, then the runtime's prepare, whose layout includes each graph's
  * decode: decode_us is zero for them); graphs registered later add the runtime's own counters (npu_runtime_counters).
  * The EL0 queue's close adds its idle clock gate's count of gates and ungates and the longest ungate in microseconds, from the
  * doorbell's request to the quiet interrupt check (docs/designs/npu-idle-power-owner.md). */
@@ -544,7 +563,7 @@ struct os_npu_register_record{
 };
 struct os_npu_register_record os_npu_register_record;
 static struct os_npu_register_record sealed_record;
-/* The NPU's starts and completed local stops in this lifetime: the bootstrap counts them, the record carries them. */
+/* The NPU's starts and completed local stops since boot: the bootstrap counts them, the record carries them. */
 static uint64_t starts,stops;
 void os_npu_idle_record(uint64_t gates,uint64_t resumes,uint64_t max_us)
 {
@@ -559,7 +578,7 @@ void os_npu_publish_wakes(void)
     os_npu_register_record.wakes[1]=os_npu_owner_wakes[0];
     os_npu_register_record.wakes[2]=os_npu_owner_wakes[1];
 }
-/* Where admission's time went, for the runner to copy out of image RAM (apps/os/cpu-return-host.py decodes it as npu_prepare):
+/* Where the open's construction time went, for the runner to copy out of image RAM (apps/os/cpu-return-host.py decodes it as npu_prepare):
  * microseconds of the reservation, the runtime's prepare by part (npu_runtime_prepare_parts), what follows prepare, and the
  * whole; then the core's cycles and the generic counter's ticks over the whole, so the clock the work ran at is measured, and
  * the core's SCTLR_EL1 and MIDR_EL1 (the data cache state and the core). */
@@ -594,7 +613,7 @@ static uint64_t midr_now(void){return 0;}
 #endif
 int os_npu_register(const void *model,size_t bytes,unsigned *entry)
 {
-    /* The graph is admitted like a linked one and must fit the bounds declared in the session (npu_runtime_register). */
+    /* The graph is admitted by its structure and must fit the bounds the open declared (npu_runtime_register). */
     if(!(caller()&&entry&&npu_runtime_register(&RT,model,bytes,entry)))return 0;
     const struct npu_runtime_counters *c=&RT.counters;
     os_npu_register_record=(struct os_npu_register_record){.graphs=sealed_record.graphs+c->registered,
@@ -627,14 +646,13 @@ int os_npu_queue_load_wait(void)
 {
     uint64_t now;
     if(progress(&now)!=1)return 0;
-    const uint64_t cutoff=submit_wait_limit(wait_limit());
+    const uint64_t cutoff=waiter_limit(wait_limit());
     return now<cutoff&&wait_until(cutoff,1,0)==1&&clock_now(&now)&&now<cutoff;
 }
 void os_npu_queue_end(void){complete();}
 int os_npu_submit(uint64_t timeout)
 {
-    const struct os_session *s=os_session();
-    if(!caller()||!npu.opened||!timeout||!s||!claim())return 0;
+    if(!caller()||!npu.opened||!timeout||!claim())return 0;
     int result=call(NPU_SERVICE_SUBMIT,0,timeout);
     complete();
 #ifdef SUNSTONE_NPU_FAULT_HOOK
@@ -650,8 +668,7 @@ int os_npu_submit(uint64_t timeout)
     if(result==1)++npu.jobs;return result;
 }
 /* CLOSE ends the work the NPU holds; the bootstrap then stops it locally (clocks gated, resets asserted). The stop must follow
- * within five seconds, or before the session ends. A later os_npu_reopen starts it again in the same lifetime; a thermal STOP
- * alone is terminal. */
+ * within five seconds, or before a stop's bound. A later os_npu_reopen starts it again; a thermal STOP alone is terminal. */
 int os_npu_close(void)
 {
     if(!caller()||!npu.opened||atomic_load_explicit(&npu.closed,memory_order_acquire))return 0;
@@ -682,7 +699,6 @@ int os_npu_reopen(void)
     atomic_store_explicit(&npu.transition_by,0,memory_order_release);
     return opened;
 }
-static void guard_check(void);
 /* The bootstrap's wait between two steps of a startup or a restart: 50 us, or the startup's own deadline while it waits for
  * the supply, the domain row or the settle (their publications notify this task). */
 static int step_wait(enum a733_npu_platform_result r)
@@ -724,18 +740,34 @@ static int restart(void)
     atomic_store_explicit(&npu.restart,RESTART_DONE,memory_order_release);
     xTaskNotifyGive(npu.client);return 1;
 }
+static int construct(void);
+/* The open failed before the NPU answered: the service reports absent, the client parks and the board stays live. */
+static void absent(void)
+{
+    atomic_store_explicit(&npu.absent,1,memory_order_release);
+    os_service_absent(OS_SERVICE_NPU);
+    if(npu.client)xTaskNotifyGive(npu.client);
+    os_application_wake_main();
+}
 static void bootstrap(void *unused)
 {
     (void)unused;unsigned begun=0;
-    if(!sunstone_deadline_register()){(void)FAIL_REQUEST(NPU_SERVICE_OPEN,0,0,NULL,1,0);goto failed;}
+    const int registered=sunstone_deadline_register();
+    /* Nothing of the NPU is touched before the application opens it (ss_npu_open). */
+    os_service_await(OS_SERVICE_NPU);
+    if(!registered||!construct()){absent();vTaskSuspend(NULL);return;}
+    atomic_store_explicit(&bootstrap_ran,1,memory_order_release);
+    xTaskNotifyGive(npu.client);
     for(;;) {
         uint64_t now;struct watch_failure why;
         if(!watch(&now,&why)){(void)fail_watch(NPU_SERVICE_STATUS,UINT32_MAX,0,NULL,&why);goto failed;}
         if(!begun) {
             if(now>=npu.initial_deadline)os_npu_thermal(0,1,0,now);
             if(os_npu_stopping()) {
-                /* No startup step or activation has occurred; nothing can restart it. */
-                guard_check();atomic_store_explicit(&npu.stopped,1,memory_order_release);os_application_wake_main();
+                /* No startup step or activation has occurred; nothing can restart it. The thermal policy refused the
+                 * start, so the open fails. */
+                atomic_store_explicit(&npu.stopped,1,memory_order_release);os_service_absent(OS_SERVICE_NPU);
+                os_application_wake_main();
                 xTaskNotifyGive(npu.client);vTaskSuspend(NULL);return;
             }
             if(!claim()){
@@ -745,12 +777,21 @@ static void bootstrap(void *unused)
             complete();begun=1;++starts;record_transitions();
         }
         enum a733_npu_platform_result r=npu_runtime_startup_poll(&RT);
-        if(r==A733_NPU_PLATFORM_RETAINED){(void)FAIL_REQUEST(NPU_SERVICE_OPEN,0,0,NULL,A733_NPU_PLATFORM_READY,r);goto failed;}
+        if(r==A733_NPU_PLATFORM_RETAINED){
+            /* The NPU did not come up: its supply, its power domain or its clocks did not answer within the startup's
+             * own bounds (drivers/npu/a733_npu_startup.c), and the startup keeps what it holds. That fails the open,
+             * with the stage in the first-failure note; no job was accepted, so the board stays live. */
+            (void)os_quiesce_fault_at(&npu_quiesce,npu.device->startup.fault_order,SUNSTONE_CRUMB_FAIL_SITE(NPU),0x820u|((unsigned)npu.device->startup.stage&15u),
+                SUNSTONE_CRUMB_HERE());
+            atomic_store_explicit(&npu.stopped,1,memory_order_release);
+            absent();vTaskSuspend(NULL);return;
+        }
         if(r==A733_NPU_PLATFORM_READY) {
             enum npu_service_result activated=npu_service_activate(&RT.service);
             if(activated==NPU_SERVICE_OK) {
                 atomic_store_explicit(&perf_ready,1,memory_order_release);
-                atomic_store_explicit(&npu.active,1,memory_order_release);xTaskNotifyGive(npu.client);
+                atomic_store_explicit(&npu.active,1,memory_order_release);os_service_ready(OS_SERVICE_NPU);
+                xTaskNotifyGive(npu.client);
                 for(;;) {
                     /* Open: wait for the CLOSE, stop locally, then wait for a restart (stopped_wait) and open again. */
                     if(!watch(&now,&why)){(void)fail_watch(NPU_SERVICE_STATUS,UINT32_MAX,0,NULL,&why);goto failed;}
@@ -766,7 +807,7 @@ static void bootstrap(void *unused)
                         r=npu_runtime_stop_poll(&RT);
                         if(r==A733_NPU_PLATFORM_RETAINED){(void)FAIL_REQUEST(NPU_SERVICE_CLOSE,0,0,NULL,A733_NPU_PLATFORM_READY,r);goto failed;}
                         if(r==A733_NPU_PLATFORM_READY) {
-                            guard_check();++stops;record_transitions();
+                            ++stops;record_transitions();
                             atomic_store_explicit(&npu.transition_by,0,memory_order_release);
                             atomic_store_explicit(&npu.stopped,1,memory_order_release);os_application_wake_main();
                             xTaskNotifyGive(npu.client);
@@ -793,145 +834,87 @@ failed:
 /* The bootstrap and the registered client call a733_counter_clock_now, which
  * masks DAIF, so both start at EL1t. Only their two creations in
  * os_npu_start qualify; any other task with these entries starts at EL0. */
-/* A session that does not grant the NPU leaves its entries without effect: no pin, task, interrupt or register. */
-int os_npu_pins(struct a733_pin_handoff *pins){return pins&&os_session_admitted();}
-/* Each start refusal records its own source line (group NPU, value 0). */
-static int refused(uint32_t site,const void *here){board_fail_note(site,0,here);return 0;}
-#define REFUSE() refused(SUNSTONE_CRUMB_FAIL_SITE(NPU),SUNSTONE_CRUMB_HERE())
-/* The in-flight depth the session declares: the deepest queue the application may open. */
-unsigned os_npu_in_flight(void)
-{
-    const struct os_session *s=os_session();
-    return s?s->npu.in_flight:0;
-}
-/* The tensor links the session declares: the most edges the application may choose at run time (ss_npu_queue_open_linked). */
-unsigned os_npu_links(void)
-{
-    const struct os_session *s=os_session();
-    return s?s->npu.links:0;
-}
-/* The joined sequences the session states: the most the application may ask for at open (ss_npu_queue_open). */
-unsigned os_npu_sequences(void)
-{
-    const struct os_session *s=os_session();
-    return s?s->npu.sequences:0;
-}
-int os_npu_observed(void)
-{
-    const struct os_session *s=os_session();
-    return s&&os_granted(OS_GRANT_NPU)&&(s->npu.flags&OS_NPU_OBSERVE);
-}
-int os_npu_queued(void)
-{
-    const struct os_session *s=os_session();
-    return s&&os_granted(OS_GRANT_NPU)&&os_npu_session_queued(&s->npu);
-}
-/* The queue adapter's tables are carved into the object that os_npu_queue_sdk_bind binds, so the bind comes first: it runs at
- * admission with the tables, not at start. The host check of the open path runs this same function. */
+/* The NPU has no pin. */
+int os_npu_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
+/* Each refusal records its own source line (group NPU) with the detail that says what did not fit. */
+static int refused(uint32_t detail,const void *here){board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(NPU),detail,here);return 0;}
+#define REFUSE(detail) refused((detail),SUNSTONE_CRUMB_HERE())
+/* The open's declaration; zero before a complete one. */
+static const struct ss_npu_config *declaration(void)
+{return atomic_load_explicit(&declared_state,memory_order_acquire)==2?&declared:NULL;}
+/* The in-flight depth the open declared: the deepest queue the application may open. */
+unsigned os_npu_in_flight(void){const struct ss_npu_config *c=declaration();return c?c->in_flight:0;}
+/* The tensor links the open declared: the most edges the application may choose at run time (ss_npu_queue_open_linked). */
+unsigned os_npu_links(void){const struct ss_npu_config *c=declaration();return c?c->links:0;}
+/* The joined sequences the open declared: the most the application may ask for at ss_npu_queue_open. */
+unsigned os_npu_sequences(void){const struct ss_npu_config *c=declaration();return c?c->sequences:0;}
+/* The declaration selects the queue (more than one job in flight). */
+int os_npu_queued(void){const struct ss_npu_config *c=declaration();return c&&ss_npu_config_queued(c);}
+/* The queue adapter's tables are carved into the object that os_npu_queue_sdk_bind binds, so the bind comes first. The
+ * host check of the open path runs this same function. */
 int os_npu_queue_prepare(struct npu_runtime *rt)
 {
     return os_npu_queue_sdk_bind()&&os_npu_queue_tables(rt);
 }
-/* A pool placed above 4 GiB is tested against an alias: if the NPU drops the high physical bits, its accesses land at the same low
- * 32 bits. The OS fills a kernel-owned extent at that alias with a pattern, publishes it, and checks it when the NPU client ends, so
- * a stray write is seen. An alias below DRAM (the both-bits placement) is the SoC's own address space and cannot be guarded. The
- * runner copies the record out of image RAM. */
-struct os_npu_guard_record{uint64_t pool_base,pool_bytes,guard_base,guard_bytes,checked,differing_words,first_difference,pattern;};
-struct os_npu_guard_record os_npu_guard_record;
-#define GUARD_PATTERN UINT64_C(0xa5a5a5a5a5a5a5a5)
-static struct umem_buf guard_buf;
-/* Reserved before the runtime prepares, so that nothing else takes the alias; trimmed and filled once the pool is trimmed. */
-static int guard_reserve(struct umem *led,uint64_t base,uint64_t bytes)
-{
-    const uint64_t alias=base&UINT64_C(0xffffffff);
-    if(alias==base||alias<UINT64_C(0x42200000)||alias+bytes>UINT64_C(0x340000000))return 1;   /* nothing to guard */
-    const struct umem_request r={.bytes=bytes,.align=4096,.base=alias,.owner=UMEM_OWNER_KERNEL,.flags=UMEM_RAW|UMEM_AT};
-    return umem_alloc(led,&r,&guard_buf)==UMEM_OK;
-}
-static int guard_finish(struct umem *led,uint64_t base,uint64_t kept)
-{
-    os_npu_guard_record.pool_base=base;os_npu_guard_record.pool_bytes=kept;os_npu_guard_record.pattern=GUARD_PATTERN;
-    if(!guard_buf.cell)return 1;
-    if(umem_trim(led,&guard_buf,kept)!=UMEM_OK)return 0;
-    const uint64_t alias=guard_buf.base;
-    memset((void *)(uintptr_t)alias,0xa5,(size_t)kept);
-    if(!aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,(uintptr_t)alias,(size_t)kept))return 0;
-    os_npu_guard_record.guard_base=alias;os_npu_guard_record.guard_bytes=kept;
-    return 1;
-}
-/* Called at each local stop, before the stopped proof is published: how many words of the guard differ from the pattern,
- * which nothing writes again, so a stray write stays counted. checked counts the checks; first_difference is the first one
- * any check found. */
-static void guard_check(void)
-{
-    struct os_npu_guard_record *r=&os_npu_guard_record;
-    if(!r->guard_bytes)return;
-    if(!aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,(uintptr_t)r->guard_base,(size_t)r->guard_bytes))return;
-    const volatile uint64_t *w=(const volatile uint64_t *)(uintptr_t)r->guard_base;
-    uint64_t differing=0,first=0;
-    for(uint64_t i=0;i<r->guard_bytes/8;++i)if(w[i]!=GUARD_PATTERN){if(!differing)first=r->guard_base+i*8;++differing;}
-    r->differing_words=differing;if(!r->first_difference)r->first_difference=first;++r->checked;
-}
-/* Each refusal of the admission-time preparation records its source line in group NPU, with the detail that says what did not
- * fit; os_npu_start then refuses (the application is not stopped by an NPU it cannot use). */
-static int unprepared(uint32_t detail,const void *here){board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(NPU),detail,here);return 1;}
-#define UNPREPARED(detail) unprepared((detail),SUNSTONE_CRUMB_HERE())
 const unsigned os_npu_client_model=0;
-/* The device state, zeroed, from the ledger that admission prepares: kernel memory that EL1 alone reaches
- * (apps/os/owner-memory.h). Admission runs before the scheduler, so nothing else reads the pointer while it is set. The
+/* The device state, zeroed, from the ledger: kernel memory that EL1 alone reaches (apps/os/owner-memory.h). The
  * runtime's service reads and writes its signal words in the image from here on. */
-static int device_take(struct umem *led)
+static int device_take(void)
 {
     if(npu.device)return 1;
-    struct os_npu_device *d=os_owner_memory_from(led,sizeof(struct os_npu_device),UMEM_PAGE,OS_MEMORY_CACHED);
+    struct os_npu_device *d=os_owner_memory(sizeof(struct os_npu_device),UMEM_PAGE,OS_MEMORY_CACHED);
     if(!d)return 0;
     d->runtime.service.signals=&npu.signals;
     npu.device=d;return 1;
 }
-int os_npu_pool_prepare(struct umem *led,uint16_t owner)
+/* The first open, on the bootstrap task: take the NPU's memory from the ledger for the declaration, construct the runtime
+ * in it and bind the service, the startup and the interrupt. Nothing here touches the NPU's power, clocks or registers:
+ * the startup that follows does (bootstrap). 1 constructed; 0 refused, with the reason in the first-failure note, which
+ * fails the open and leaves the board live. */
+__attribute__((noinline)) static int construct(void)
 {
-    /* Not granted: no reservation, published range or guard. */
-    if(!os_granted(OS_GRANT_NPU))return 1;
-    /* Refuse a granted NPU service if its fixed interrupt/owner core is declared real-time. */
-    if(a733_rt_effective_rt_mask() & OS_NPU_AFFINITY)return REFUSE();
-    const struct os_session *s=os_session_admitted();
-    if(!s||!led||npu.prepared||npu.attempted)return 1;
-    const struct os_npu_session *g=&s->npu;
+    extern int os_npu_sdk_bind(const struct npu_runtime *);
+    extern int os_npu_diagnostic_bind(struct npu_runtime *) __attribute__((weak));
+    const struct ss_npu_config *const g=declaration();
+    if(!g||npu.attempted)return REFUSE(0x800);
+    npu.attempted=1;
+    os_accel_event(OS_ACCEL_NPU, OS_ACCEL_ADMIT, 0);
+    /* The NPU's interrupt, and with it every NPU task, is on one fixed core (OS_NPU_CORE): an image that declares that
+     * core real-time cannot also serve the NPU there. */
+    if(a733_rt_effective_rt_mask() & OS_NPU_AFFINITY)return REFUSE(0x80a);
     static const struct a733_mapping_rule wb={A733_MAPPING_WRITE,1,{{A733_MAIR_NORMAL_WB,A733_SH_INNER}},0,1};
     uint64_t total_begin=0,reserve_begin=0,reserve_end=0,prepare_end=0,finish_end=0;
     cycles_enable();
     const uint64_t cycles_begin=cycles_now(),ticks_begin=ticks_now();
     (void)clock_now(&total_begin);
-    /* The application's declaration sets the slots; the reservation covers them all, so that nothing is allocated on
-     * the job path. A declaration that does not fit names the resource in the record's value. */
-    if(os_npu_declaration_admitted(g)!=NPU_DECLARATION_OK)return 1;
-    if(!device_take(led))return UNPREPARED(0x81c);
-    const struct npu_declaration declared=os_npu_declaration_of(g);
-    const unsigned slots=declared.slots;
-    const int queued=os_npu_session_queued(g);
-    /* The image links no graph. Either the session names the input region that holds the application's graphs
-     * (graph_region): admission copies each one out of it and sizes the pool from the copies, and a later registration is
-     * refused (NPU_REGISTER_SEALED); or the application registers every graph at run time (ss_npu_register_graph), within the
-     * bounds the session declares, and each slot is sized by those bounds. */
+    const enum npu_declaration_result admitted=os_npu_declaration_admitted(g);
+    if(admitted!=NPU_DECLARATION_OK)return 0; /* recorded by the check */
+    /* The device state first: taking it prepares the ledger, which the metadata allocator then uses (apps/os/large.c). */
+    extern struct umem *os_large_umem(void);
+    if(!device_take())return REFUSE(0x81c);
+    struct umem *const led=os_large_umem();
+    if(!led)return REFUSE(0x81c);
+    const unsigned slots=g->slots;
+    const int queued=ss_npu_config_queued(g);
+    /* The image links no graph. Either the open gives a graph pack (an index and the graphs behind it,
+     * apps/os/npu-graph-index.h): each graph is copied out of it and each slot is sized by its own graph, and a later
+     * registration is refused (NPU_REGISTER_SEALED); or the application registers every graph afterwards
+     * (ss_npu_register_graph), within the bounds it declared, and each slot is sized by those bounds. */
     struct npu_runtime_bounds bounds={0};
     struct npu_runtime_model *models=NULL;
     unsigned model_count=0;
     struct npu_meta *const meta=meta_init(led);
-    if(g->graph_region){
-        if(!queued)return UNPREPARED(0x816);    /* the synchronous service reloads one slot with different graphs: no slot is sized by one graph */
-        unsigned inputs=0;
-        const struct ss_input_fact *const in=os_session_inputs(&inputs);
-        if(g->graph_region>inputs)return UNPREPARED(0x817);
-        const struct ss_input_fact *const region=&in[g->graph_region-1];
-        const uint8_t *const source=(const uint8_t *)(uintptr_t)region->address;
-        if(os_npu_index_check(source,region->bytes,declared.graphs,declared.graph_bytes)!=OS_NPU_INDEX_OK||
-           declared.slots!=declared.graphs)return UNPREPARED(0x818);
-        model_count=declared.graphs;
-        /* Nothing reads the application's region again after this copy: the runtime decodes and lays out the copies. */
+    if(g->pack){
+        if(!queued)return REFUSE(0x816);    /* the synchronous service reloads one slot with different graphs: no slot is sized by one graph */
+        const uint8_t *const source=g->pack;
+        if(os_npu_index_check(source,g->pack_bytes,g->graphs,g->graph_bytes)!=OS_NPU_INDEX_OK||
+           g->slots!=g->graphs)return REFUSE(0x818);
+        model_count=g->graphs;
+        /* Nothing reads the application's buffer again after this copy: the runtime decodes and lays out the copies. */
         uint64_t t0,t1;
-        if(!clock_now(&t0))return UNPREPARED(0x819);
+        if(!clock_now(&t0))return REFUSE(0x819);
         models=npu_meta_allocate(meta,(size_t)model_count*sizeof(*models));
-        if(!models)return UNPREPARED(0x81a);
+        if(!models)return REFUSE(0x81a);
         uint64_t total=0;
         for(unsigned i=0;i<model_count;++i){
             uint64_t offset,length;
@@ -944,138 +927,155 @@ int os_npu_pool_prepare(struct umem *led,uint16_t owner)
             }
             os_npu_index_entry(source,i,&offset,&length);
             void *const copy=npu_meta_allocate(meta,(size_t)length);
-            if(!copy)return UNPREPARED(0x81a);
+            if(!copy)return REFUSE(0x81a);
             memcpy(copy,source+offset,(size_t)length);
             models[i]=(struct npu_runtime_model){copy,(size_t)length,0};
             total+=length;
         }
-        if(!clock_now(&t1))return UNPREPARED(0x819);
+        if(!clock_now(&t1))return REFUSE(0x819);
         sealed_record.graphs=model_count;sealed_record.bytes=total;sealed_record.copy_us=t1-t0;
         bounds.per_graph=1;
     }else{
-        if(!declared.graph_bytes||!declared.tensor_bytes)return UNPREPARED(0x808);
+        if(!g->graph_bytes||!g->tensor_bytes)return REFUSE(0x808);
         extern const uint32_t ss_npu_graph_command_bytes __attribute__((weak));
-        bounds=(struct npu_runtime_bounds){.capacity=declared.graphs,.graph_bytes=declared.graph_bytes,
-            .tensor_bytes=declared.tensor_bytes,
+        bounds=(struct npu_runtime_bounds){.capacity=g->graphs,.graph_bytes=g->graph_bytes,
+            .tensor_bytes=g->tensor_bytes,
             .command_bytes=&ss_npu_graph_command_bytes?ss_npu_graph_command_bytes:0};
     }
-    /* The ring keeps graph i resident in slot i: each slot is sized by its own graph, not by the largest. The queue's
+    /* The queue keeps graph i resident in slot i: each slot is sized by its own graph, not by the largest. The queue's
      * tables (handles, tensors, edges, ring entries) are reserved with the rest, from the declared links and jobs in flight. */
-    if(queued){bounds.queue=1;bounds.queue_links=declared.links;bounds.queue_image_links=(unsigned)ss_npu_queue_edges.count;
-        bounds.queue_depth=declared.in_flight;bounds.sequences=declared.sequences;}
-    /* Reserve the largest extent the NPU can address inside one 4 GiB window (its tables share one physical window and its
-     * address limit is the device-width table's), let prepare place the declaration from the start of it, then give
-     * back what it did not use. Sizing the reservation first would admit every graph twice before the scheduler, which the
-     * secondary cores wait for one second at most: a layout takes tens of milliseconds on a Cortex-A55 at the boot clock. */
-    uint64_t base,bytes;
+    if(queued){bounds.queue=1;bounds.queue_links=g->links;bounds.queue_image_links=(unsigned)ss_npu_queue_edges.count;
+        bounds.queue_depth=g->in_flight;bounds.sequences=g->sequences;}
+    /* The size of the reservation: what the runtime's own layout of the declaration needs (npu_runtime_requirements_with),
+     * a multiple of its 2 MiB groups. With a graph pack the sizing admits each graph once more than prepare does; a
+     * layout takes tens of milliseconds on a Cortex-A55, and this task is not the boot path. */
     (void)clock_now(&reserve_begin);
-    const uint64_t request_base=g->pool_request[0],request_bytes=g->pool_request[1];
-    const int requested=request_base||request_bytes;
-    if(requested){
-        /* A placement request: exactly this extent, or a refusal. The ledger refuses it unless it is free DRAM above the image
-         * below the NPU's width, and refuses one that crosses a 4 GiB window. */
-        if(!request_base||!request_bytes||((request_base|request_bytes)&(NPU_RUNTIME_GROUP_BYTES-1)))return UNPREPARED(0x810);
-        base=request_base;bytes=request_bytes;
-    }else{
-        const struct umem_request shape={.policy=UMEM_WB,.device_mask=UMEM_DEV_NPU,.window=UINT64_C(1)<<32};
-        if(umem_largest(led,&shape,&base,&bytes)!=UMEM_OK)return UNPREPARED(0x801);
-        bytes&=~(uint64_t)(NPU_RUNTIME_GROUP_BYTES-1);
-        if(!bytes)return UNPREPARED(0x802);
+    size_t scratch_bytes=0;
+    if(model_count){
+        scratch_bytes=npu_runtime_scratch_bytes(models,model_count);
+        bounds.scratch=scratch_bytes?npu_meta_allocate(meta,scratch_bytes):NULL;
+        bounds.scratch_bytes=scratch_bytes;
+        if(!bounds.scratch)return REFUSE((uint32_t)NPU_DECLARATION_MODEL);
     }
-    const struct umem_request take={.bytes=bytes,.align=NPU_RUNTIME_GROUP_BYTES,.base=base,.owner=owner,.flags=UMEM_RAW|UMEM_AT,
-        .access=UMEM_PROT_READ|UMEM_PROT_WRITE,.device_mask=UMEM_DEV_NPU,.window=UINT64_C(1)<<32};
-    if(umem_alloc(led,&take,&npu.pool)!=UMEM_OK)return UNPREPARED(requested?0x812:0x803);
-    if(requested&&!guard_reserve(led,base,bytes))return UNPREPARED(0x814);
+    const size_t need=npu_runtime_requirements_with(models,model_count,slots,&bounds);
+    if(bounds.scratch){npu_meta_release(meta,bounds.scratch,scratch_bytes);bounds.scratch=NULL;bounds.scratch_bytes=0;}
+    if(!need)return REFUSE(0x804);
+    /* The reservation is the application's memory: its tensor windows and its ring are in it, and the kernel's table maps
+     * it at EL1, where every task runs. The NPU reaches it through its own page tables, whose entries the driver limits to
+     * 4 GiB of physical address until a board test covers more, and whose tables share one 4 GiB physical window
+     * (drivers/npu/a733_npu_mmu.c; docs/designs/unified-memory.md). The request names the NPU, so the ledger places the
+     * extent within the NPU's limit (UMEM_DEV_NPU, kernel/umem/umem.c device_limit) and its alignment rule. */
+    void *pool=NULL;
+    if(os_memory_device_acquire(need,SS_MEMORY_READ|SS_MEMORY_WRITE,UMEM_DEV_NPU,&pool)!=SS_MEMORY_OK)return REFUSE(0x803);
+    const uint64_t base=(uintptr_t)pool;
+    npu.pool=pool;
     (void)clock_now(&reserve_end);
+    if(!a733_mapping_check_stride(aarch64_device_translate,(uintptr_t)base,base,need,0x200000,&wb))return REFUSE(0x806);
+    /* From here this task constructs objects that the NPU's other tasks read without a lock (include/npu_construct.h).
+     * They are all pinned to this core: the client waits for this task's notification, and the worker that the bind
+     * creates waits until the constructor's name is cleared. */
+    npu_constructor=xTaskGetCurrentTaskHandle();
+    int ok=0;
     struct npu_runtime_config config={.models=models,.count=model_count,.slots=slots,.bounds=bounds,.cpu=(uintptr_t)base,
-        .physical=base,.bytes=bytes,.register_cpu=0x03600000,
-        .register_physical=0x03600000,.fatal=SS_STACK_BIND(npu_native.fatal, fatal),.meta=meta,.now_us=prepare_clock};
+        .physical=base,.bytes=need,.register_cpu=0x03600000,
+        .register_physical=0x03600000,.fatal=SS_STACK_BIND(npu_native.fatal, fatal),.meta=meta,.now_us=SS_STACK_BIND(npu_runtime.now_us, prepare_clock)};
     uint64_t layout_begin=0,layout_end=0;
     (void)clock_now(&layout_begin);
     const int layout_ok=npu_runtime_prepare(&RT,&config);
     (void)clock_now(&layout_end);
     sealed_record.layout_us=layout_end>=layout_begin?layout_end-layout_begin:0;
     prepare_end=layout_end;
-    if(!layout_ok){
-        /* Name the cause: prepare says which resource did not fit (a graph that is refused, the NPU's address space, or the
-         * memory for the declaration's tables and regions). The extent stays held. */
-        return UNPREPARED(RT.refusal!=NPU_DECLARATION_OK?(uint32_t)RT.refusal:0x804);
-    }
+    /* Name the cause: prepare says which resource did not fit (a graph that is refused, the NPU's address space, or the
+     * memory for the declaration's tables and regions). The extent stays held. */
+    if(!layout_ok){(void)REFUSE(RT.refusal!=NPU_DECLARATION_OK?(uint32_t)RT.refusal:0x804);goto out;}
     /* The bounds are an upper limit on what the graphs need, never a size: a graph beyond them is refused. */
-    for(unsigned i=0;i<model_count&&declared.tensor_bytes;++i){
+    for(unsigned i=0;i<model_count&&g->tensor_bytes;++i){
         const struct nbg_assembly_layout *p=&RT.plans[i];
         size_t in=0,out=0;
         for(unsigned j=0;j<p->inputs;++j)in+=p->buffers[NBG_ALLOC_INPUT+j].payload_bytes;
         for(unsigned j=0;j<p->outputs;++j)out+=p->buffers[NBG_ALLOC_INPUT+p->inputs+j].payload_bytes;
-        if(in>declared.tensor_bytes||out>declared.tensor_bytes)return UNPREPARED(0x81b);
+        if(in>g->tensor_bytes||out>g->tensor_bytes){(void)REFUSE(0x81b);goto out;}
     }
-    const size_t kept=npu_runtime_trim_parent(&RT);
-    if(!kept||umem_trim(led,&npu.pool,kept)!=UMEM_OK)return UNPREPARED(0x805);
-    if(!a733_mapping_check_stride(aarch64_device_translate,(uintptr_t)base,base,kept,0x200000,&wb))return UNPREPARED(0x806);
-    if(requested&&!guard_finish(led,base,kept))return UNPREPARED(0x813);
-    /* The queue's tables are in the reservation: take them before the scheduler starts, so the application's first open
-     * finds its ring sized for the declaration. */
-    if(queued&&!os_npu_queue_prepare(&RT))return UNPREPARED((uint32_t)NPU_DECLARATION_MEMORY);
+    if(!npu_runtime_trim_parent(&RT)){(void)REFUSE(0x805);goto out;}
+    /* The queue's tables are in the reservation: the application's queue open finds its ring sized for the declaration. */
+    if(queued&&!os_npu_queue_prepare(&RT)){(void)REFUSE((uint32_t)NPU_DECLARATION_MEMORY);goto out;}
     os_npu_register_record=sealed_record;
     (void)clock_now(&finish_end);
     const struct npu_runtime_prepare_parts *pt=&RT.parts;
     os_npu_prepare_record=(struct os_npu_prepare_record){sealed_record.graphs,sealed_record.bytes,sealed_record.copy_us,
         reserve_end-reserve_begin,pt->decode_us,pt->layout_us,pt->carve_us,pt->place_us,pt->fill_us,pt->native_us,
         finish_end-prepare_end,finish_end-total_begin,cycles_now()-cycles_begin,ticks_now()-ticks_begin,sctlr_now(),midr_now()};
-    npu.prepared=1;
-    return 1;
-}
-int os_npu_start(void)
-{
-    extern int os_npu_sdk_bind(const struct npu_runtime *);
-    extern int os_npu_diagnostic_bind(struct npu_runtime *) __attribute__((weak));
-    /* Not granted: no binding, task, interrupt or register access. */
-    if(!os_granted(OS_GRANT_NPU))return 1;
-    os_accel_event(OS_ACCEL_NPU, OS_ACCEL_ADMIT, 0);
-    SS_STACK_TARGET(os_quiesce.step, npu_quiesce_step);
-    SS_STACK_TARGET(os_quiesce.expired, 0);
-    if(!os_quiesce_register(&npu_quiesce))return REFUSE();
-    if(!ss_npu_service_bind_event(SS_STACK_BIND(npu_mailbox.notify, sdk_notify),NULL))return REFUSE();
-    const struct os_session *s=os_session_admitted();
-    if(!s)return REFUSE();
-    if(npu.attempted)return REFUSE();
-    if(board.session.deadline_us<=10000)return REFUSE();
-    npu.attempted=1;
-    const struct os_npu_session *g=&s->npu;
-    /* The reservation was made when the application was admitted (os_npu_pool_prepare). */
-    if(!npu.prepared)return REFUSE();
-    if(!os_npu_sdk_bind(&RT))return REFUSE();
-    const struct a733_board_session *b=&s->board;
-    /* The NPU's work ends with the session: the deadline less the 10 ms that the other owners keep. A resident session's
-     * deadline is UINT64_MAX/24 us (apps/board/main.c), so a resident NPU has no end of its own and runs for as long as the
-     * session does; the thermal gate and the health window below still bound every request. A stop's deadline is the
-     * second end of this value (end()), read by wait_limit(), capped() and watch(); the startup configuration below is
-     * made before any stop. */
-    npu.end=board.session.deadline_us-10000;
-    const struct a733_npu_startup_config startup={{{b->fabric[0],b->fabric[1],b->fabric[2]},
-        {b->fabric_hz[0],b->fabric_hz[1],b->fabric_hz[2]}},g->owner,npu.end,g->pck_client};
+    /* The application's mailbox and the runtime behind it. */
+    if(!ss_npu_service_bind_event(SS_STACK_BIND(npu_mailbox.notify, sdk_notify),NULL)||!os_npu_sdk_bind(&RT)){(void)REFUSE(0x821);goto out;}
+    /* The NPU runs until it is stopped: its end is the OS's (OS_NO_DEADLINE_US) less the 10 ms that the other owners
+     * keep, and a stop's deadline is the second end (end()), read by wait_limit(), capped() and watch(). The thermal
+     * gate and the health window still bound every request. */
+    npu.end=OS_NO_DEADLINE_US-10000;
+    static const uint32_t fabric[3]=A733_BOARD_FABRIC,fabric_hz[3]=A733_BOARD_FABRIC_HZ;
+    const struct a733_npu_startup_config startup={{{fabric[0],fabric[1],fabric[2]},
+        {fabric_hz[0],fabric_hz[1],fabric_hz[2]}},A733_BOARD_NPU_OWNER,npu.end,A733_BOARD_NPU_PCK_CLIENT};
     const struct a733_npu_startup_providers p={&providers.shared.counter,&providers.shared.clocks,
         &providers.shared.locks,&providers.shared.gpu,&providers.shared.rails,&providers.domains};
-    if(!a733_npu_startup_init(&npu.device->startup,&startup,&p,NULL,NULL))return REFUSE();
-    /* The low boot mode of the grant's performance service: the NPU starts at its 492 MHz point. */
-    if(os_perf_enabled()&&os_perf_boot_mode()==2&&!a733_npu_startup_rate(&npu.device->startup,492))return REFUSE();
-    npu.bootstrap=os_guarded_task_create_affinity(bootstrap,"os-npu-boot",STACK,NULL,4,&npu.device->tasks[0],OS_NPU_AFFINITY);
-    npu.client=os_guarded_task_create_affinity(os_npu_client_task,"os-npu-app",STACK,NULL,3,&npu.device->tasks[1],OS_NPU_AFFINITY);
-    /* Under the ring the graphs are loaded when it opens, after the scheduler has started (npu_runtime_load_resident):
-     * hashing and assembling megabytes would outlast the second that the secondary cores wait for the primary core. */
+    if(!a733_npu_startup_init(&npu.device->startup,&startup,&p,NULL,NULL)){(void)REFUSE(0x822);goto out;}
+    /* The low boot mode of the performance service: the NPU starts at its 492 MHz point. */
+    if(os_perf_enabled()&&os_perf_boot_mode()==2&&!a733_npu_startup_rate(&npu.device->startup,492)){(void)REFUSE(0x823);goto out;}
+    /* Under the queue the graphs are loaded when it opens (npu_runtime_load_resident). */
     TaskHandle_t clients[]={npu.client};
     uint64_t now;
-    if(!npu.bootstrap||!npu.client)return REFUSE();
-    if(!a733_npu_startup_bind_task(&npu.device->startup,npu.bootstrap))return REFUSE();
-    if(!(os_npu_session_queued(g)?npu_runtime_bind_resident(&RT,&npu.device->startup,npu.client,4,OS_NPU_AFFINITY):
-         npu_runtime_bind(&RT,&npu.device->startup,clients,4,OS_NPU_AFFINITY)))return REFUSE();
-    if(!os_npu_irq_bind(&RT))return REFUSE();
-    /* The synchronous service restarts after a CLOSE and its local stop (os_npu_reopen). The ring does not: its queue and
+    if(!a733_npu_startup_bind_task(&npu.device->startup,npu.bootstrap)){(void)REFUSE(0x824);goto out;}
+    if(!(queued?npu_runtime_bind_resident(&RT,&npu.device->startup,npu.client,4,OS_NPU_AFFINITY):
+         npu_runtime_bind(&RT,&npu.device->startup,clients,4,OS_NPU_AFFINITY))){(void)REFUSE(0x825);goto out;}
+    if(!os_npu_irq_bind(&RT)){(void)REFUSE(0x826);goto out;}
+    /* The synchronous service restarts after a CLOSE and its local stop (os_npu_reopen). The queue does not: its queue and
      * idle power owner are claimed once (docs/designs/npu-lifecycle.md). */
-    if(!os_npu_session_queued(g)&&!npu_runtime_restart_enable(&RT,SS_STACK_BIND(npu_service.restart_irq, os_npu_irq_restart)))return REFUSE();
-    if(os_npu_diagnostic_bind&&!os_npu_diagnostic_bind(&RT))return REFUSE();
-    if(npu.end>(UINT64_MAX>>3)-5000000||!clock_now(&now))return REFUSE();
-    if(now>=npu.end)return REFUSE();
+    if(!queued&&!npu_runtime_restart_enable(&RT,SS_STACK_BIND(npu_service.restart_irq, os_npu_irq_restart))){(void)REFUSE(0x827);goto out;}
+    if(os_npu_diagnostic_bind&&!os_npu_diagnostic_bind(&RT)){(void)REFUSE(0x828);goto out;}
+    if(!clock_now(&now)){(void)REFUSE(0x829);goto out;}
+    /* The first start is admitted by fresh NORMAL thermal readings within one second, as each restart is (restart). */
     npu.initial_deadline=now+1000000;
-    atomic_init(&npu.gate,npu.initial_deadline<<3);npu.started=1;return 1;
+    atomic_store_explicit(&npu.gate,npu.initial_deadline<<3,memory_order_release);npu.started=1;
+    ok=1;
+out:
+    npu_constructor=NULL;
+    /* The worker, when the bind created it, waits for this. */
+    if(npu.device&&RT.service.worker)xTaskNotifyGive(RT.service.worker);
+    return ok;
+}
+/* The application's open (include/sunstone_app.h). The first call records the declaration and opens the service; each
+ * call reports the service's state. */
+int ss_npu_open(const struct ss_npu_config *config)
+{
+    if(!config||!config->slots||!config->in_flight||!config->graphs)return -1;
+    unsigned state=0;
+    if(atomic_compare_exchange_strong_explicit(&declared_state,&state,1,memory_order_acq_rel,memory_order_acquire)){
+        declared=*config;
+        atomic_store_explicit(&declared_state,2,memory_order_release);
+    }else{
+        /* The NPU is one device with one reservation: a second declaration that differs finds it busy. */
+        if(state!=2||memcmp(&declared,config,sizeof(declared)))return -1;
+    }
+    return os_service_open(OS_SERVICE_NPU);
+}
+/* At boot, in every image: the stop step and the two tasks, which wait for the open. No memory beyond their stacks, no
+ * interrupt and no register. */
+int os_npu_start(void)
+{
+    SS_STACK_TARGET(os_quiesce.step, npu_quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
+    if(!os_quiesce_register(&npu_quiesce))return 0;
+    npu.bootstrap=os_guarded_task_create_affinity(bootstrap,"os-npu-boot",STACK,NULL,4,&npu_tasks[0],OS_NPU_AFFINITY);
+    npu.client=os_guarded_task_create_affinity(os_npu_client_task,"os-npu-app",STACK,NULL,3,&npu_tasks[1],OS_NPU_AFFINITY);
+    if(!npu.bootstrap||!npu.client)return 0;
+    os_service_owner(OS_SERVICE_NPU,npu.bootstrap);
+    return 1;
+}
+/* Client task, at its start: 1 once the open has constructed the runtime, 0 when the open failed (the task then has
+ * nothing to serve). */
+int os_npu_client_await(void)
+{
+    for(;;){
+        if(atomic_load_explicit(&npu.absent,memory_order_acquire))return 0;
+        if(atomic_load_explicit(&bootstrap_ran,memory_order_acquire))return 1;
+        (void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
+    }
 }

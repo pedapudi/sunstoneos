@@ -43,7 +43,7 @@ __attribute__((section(".monitor_state"), aligned(64))) uint8_t sunstone_probe_i
 _Alignas(64) struct di_probe_report sunstone_probe_payload;
 SUNSTONE_PROBE_IMAGE((uintptr_t)&sunstone_probe_payload, sizeof(sunstone_probe_payload),
                      (uintptr_t)&sunstone_probe_input, sizeof(sunstone_probe_input),
-                     A733_DEINTERLACE_SESSION_SECONDS);
+                     20);
 
 static struct a733_deinterlace_plan plan;
 static struct a733_iommu_owner iommu;
@@ -257,7 +257,7 @@ void di_probe_interrupt(void)
 
 static void launch(void)
 {
-    const struct a733_deinterlace_session geometry = {
+    const struct a733_deinterlace_job geometry = {
         .width = 640, .height = 480, .y_stride = 640, .uv_stride = 640,
         .format = A733_DEINTERLACE_FORMAT_NV12, .mode = A733_DEINTERLACE_WEAVE, .top_field_first = 1,
     };

@@ -14,7 +14,7 @@ import shutil
 import struct
 import subprocess
 from harness import environment, save
-CHECK_INPUTS = ['apps/cpu-npu-concurrency/main.c', 'apps/cpu-npu-concurrency/gemm.h', 'apps/cpu-npu-concurrency/receipt.h', 'apps/cpu-npu-concurrency/host.py', 'apps/cpu-npu-concurrency/vectors.py', 'apps/os/npu-observe.c', 'apps/os/application.c', 'apps/os/cpu-return.c', 'apps/os/npu.c', 'apps/os/npu-declaration.c', 'apps/os/npu-irq.c', 'apps/os/thermal.c', 'apps/os/cpu-return-host.py', 'drivers/npu/npu_service.c', 'drivers/npu/a733_npu_runtime.c', 'platform/a733/npu_irq.c', 'include/sunstone_app.h', 'include/npu_service.h', 'include/a733_npu_irq.h', 'cmake/sunstone-os-core.cmake', 'checks/cpu-npu-concurrency/producer.c', 'checks/cpu-npu-concurrency/FreeRTOS.h', 'checks/cpu-npu-concurrency/task.h', 'checks/cpu-npu-concurrency/npu.h', 'checks/cpu-npu-concurrency/a733_npu_irq.h']
+CHECK_INPUTS = ['apps/cpu-npu-concurrency/main.c', 'apps/cpu-npu-concurrency/gemm.h', 'apps/cpu-npu-concurrency/receipt.h', 'apps/cpu-npu-concurrency/host.py', 'apps/cpu-npu-concurrency/vectors.py', 'apps/cpu-npu-concurrency/input.h', 'apps/cpu-npu-concurrency/npu.json', 'apps/os/npu-observe.c', 'apps/os/application.c', 'apps/os/cpu-return.c', 'apps/os/npu.c', 'apps/os/npu-declaration.c', 'apps/os/npu-irq.c', 'apps/os/thermal.c', 'apps/os/cpu-return-host.py', 'drivers/npu/npu_service.c', 'drivers/npu/a733_npu_runtime.c', 'platform/a733/npu_irq.c', 'include/sunstone_app.h', 'include/npu_service.h', 'include/a733_npu_irq.h', 'cmake/sunstone-os-core.cmake', 'checks/cpu-npu-concurrency/producer.c', 'checks/cpu-npu-concurrency/FreeRTOS.h', 'checks/cpu-npu-concurrency/task.h', 'checks/cpu-npu-concurrency/npu.h', 'checks/cpu-npu-concurrency/a733_npu_irq.h', 'checks/cpu-npu-concurrency/os.h']
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT/'apps/cpu-npu-concurrency'
 p=argparse.ArgumentParser(description=__doc__)
@@ -33,11 +33,11 @@ def run(command,expected=0):
     return r
 adapter=a.out/'npu-observe.c';shutil.copyfile(ROOT/'apps/os/npu-observe.c',adapter)
 disabled=a.out/'observer-disabled.c'
-# A session that does not declare observation (OS_NPU_OBSERVE): the adapter refuses the observer and touches no register,
-# task or counter, so every one of those is a trap here.
-disabled.write_text('#include <stdlib.h>\n#include "npu.h"\n#include "sunstone_app.h"\n#include "a733_npu_irq.h"\n'
+# An observer registered after the NPU service opened: the adapter refuses it and touches no register, task or counter,
+# so every one of those is a trap here.
+disabled.write_text('#include <stdlib.h>\n#include "npu.h"\n#include "sunstone_app.h"\n#include "a733_npu_irq.h"\n#include "os.h"\n'
     'static int callback(void *c,unsigned e,const struct ss_npu_observation *s){(void)c;(void)e;(void)s;return 1;}\n'
-    'int os_npu_observed(void){return 0;}\n'
+    'int os_service_started(enum os_service s){return s==OS_SERVICE_NPU;}\n'
     'int xTaskGetSchedulerState(void){abort();}\nvoid xTaskNotifyGive(TaskHandle_t t){(void)t;abort();}\n'
     'int npu_service_observe(struct npu_service *s,void (*f)(void *,const struct npu_service *,unsigned),void *c){(void)s;(void)f;(void)c;abort();}\n'
     'uint64_t ss_counter_ticks(void){abort();}\nuint64_t npu_application_irq_ticks(void){abort();}\nunsigned npu_application_irq_count(void){abort();}\n'
@@ -45,11 +45,15 @@ disabled.write_text('#include <stdlib.h>\n#include "npu.h"\n#include "sunstone_a
 run([a.cc,'-std=c11','-O2','-I'+str(ROOT/'checks/cpu-npu-concurrency'),'-I'+str(ROOT/'include'),
      str(disabled),str(adapter),'-o',str(a.out/'observer-disabled')])
 run([str(a.out/'observer-disabled')])
-results.append(dict(case='observer-undeclared-refused-no-register-or-task-access',passed=True))
+results.append(dict(case='observer-after-open-refused-no-register-or-task-access',passed=True))
+# The NPU declaration header as cmake/npu-declaration.cmake writes it from npu.json.
+declaration=json.loads((APP/'npu.json').read_text())
+fields=('slots','in_flight','graphs','links','sequences','graph_bytes','tensor_bytes')
+(a.out/'npu-declaration.h').write_text('#define NPU_DECLARATION {%s}\n'%','.join('.%s=%du'%(f,declaration.get(f,0)) for f in fields))
 def build(label,mode,source=APP/'main.c'):
     output=a.out/label
     command=[a.cc,'-std=c11','-O2','-ffp-contract=off','-pthread',
-        '-I'+str(ROOT/'checks/cpu-npu-concurrency'),'-I'+str(ROOT/'include'),'-I'+str(APP)]
+        '-I'+str(ROOT/'checks/cpu-npu-concurrency'),'-I'+str(ROOT/'include'),'-I'+str(APP),'-I'+str(a.out)]
     if mode:command+=['-DCPU_NPU_WITH_NPU=1']
     run([*command,str(source),*([str(adapter)] if mode else []),str(ROOT/'checks/cpu-npu-concurrency/producer.c'),'-o',str(output)])
     return output

@@ -43,8 +43,8 @@ transition complete only when the cited reference assigns that meaning.
   `bsp/drivers/iommu/sunxi-iommu-v2.c:516–540` (`sunxi_tlb_flush`) and
   `sunxi_iommu_hw_init`; SHA-256
   `2cfa66d29a1223d259486c29ef6722fc6eb3679990f39592c8c4d4b11442e31d`.
-- **CE:** [security sources](../apps/crypto/security-sources.json) and
-  [clock sources](../apps/crypto/clock-sources.json), same Linux revision,
+- **CE:** [security sources](../drivers/crypto/security-sources.json) and
+  [clock sources](../drivers/crypto/clock-sources.json), same Linux revision,
   `bsp/drivers/ce/v5/sunxi_ce_reg.c:393–474` and `sunxi_ce_proc.c`.
 - **GIC:** Arm IHI 0069G §12.9.1, GICD_CTLR.RWP, and §12.9.7,
   GICD_ICENABLER. Cached text and hash record are indexed in
@@ -84,7 +84,7 @@ Offsets in this table are relative to the named register bank.
 | Same, `a733_npu_advance`, completed bootstrap | After bootstrap event, full idle and output acquire: 10 µs before READY. | VIPLite `vip_drv_hardware.c:848–850`. This post-bootstrap hold is separate from the pre-trigger reset-event drain. The native delay includes rounding allowance; the controller rechecks its deadline before publishing READY. |
 | Same, `a733_npu_cancel`, `a733_npu_advance` | Cancel bit 3 at `+0x3a8`, 100 µs assert, release, completion bit 4 and full idle. | NPU `vipdrv_hw_cancel:1119–1200`. Completion and ownership checks are present. The minimum pulse now starts at a post-write timestamp and waits strictly beyond 100 rounded µs. The separate original timeout origin remains unchanged, including time consumed by the assertion callback. |
 | Same, `a733_npu_close` | IRQ enable `+0x14=0`, MMU `+0x388=0`. | NPU hardware source plus native closed-state contract. Readback of IRQ mask and MMU enable, barrier and full idle precede CLOSED. No separate apply field is documented. |
-| `npu_session.c`, `a733_npu_runtime.c`, `npu_convolution.c`, native platform adapter | Forwarded controller writes and delay callbacks. | These retain the same controller sequence and native timing dependency. Native platform allowlists admit only the startup fields above and issue DSB after each write. |
+| `a733_npu_runtime.c`, `npu_convolution.c`, native platform adapter | Forwarded controller writes and delay callbacks. | These retain the same controller sequence and native timing dependency. Native platform allowlists admit only the startup fields above and issue DSB after each write. |
 
 ## DMA, IOMMU and crypto completion-sensitive writes
 
@@ -234,6 +234,6 @@ through the CCB and NPU controller remains covered in the tables above.
 - **NPU:** `a733_npu_memory.c`, `a733_npu_mmu.c`, `a733_npu_platform.c`, `a733_npu_runtime_interim.c`, `catalogue.py`, `nbg_assembly.c`, `nbg_checksum.c`, `nbg_command.h`, `nbg_model.c`, `nbg_relocation.c`, `nbg_sh_nt.c`, `npu_job.c`, `npu_models.inc`, `npu_service.c`.
 - **DMA:** `a733_dma.c`, `dma_memory.c`, `dma_service.c`, `dma_service_i2s.c`, `dma_service_i2s_stream.c`.
 - **IOMMU:** every file has an entry in the tables.
-- **CRYPTO:** `a733_ce_cipher.c`, `a733_ce_entropy.c`, `a733_ce_hash.c`, `a733_ce_session.c`.
+- **CRYPTO:** `a733_ce_cipher.c`, `a733_ce_entropy.c`, `a733_ce_hash.c`, `a733_ce_engine.c`.
 
 The recorded results of the removed host checks are in [the evidence record](evidence/driver-completion-accelerators.jsonl).

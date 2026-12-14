@@ -54,8 +54,24 @@ static int time_ok(struct a733_uart_platform *s)
     uint64_t now;
     return s->ops.now_us(s->cookie,&now)==1 && a733_deadline_admit(now,&s->last_now,s->deadline);
 }
+/* A fault's containment: the bus reset asserted, then the bus gate off, the order of the close (S_RESET, S_GATE_OFF):
+ * bits 16 and 0 of the port's own BGR word, or bits 16+n and n of R_CCU+0x18c, a word the other S_UART shares, so the
+ * write keeps every other bit. Only between S_GATE, where this driver opens the gate, and S_GATE_OFF, where its close
+ * has put the bits back: outside that the block is as the driver found it. The parent, APB_UART (CCU+0x538) or APBS1
+ * (R_CCU+0x10), is never written. The init's own reset hold (S_RESET_HOLD) makes the reset take effect at a restart. */
+static void block_off(struct a733_uart_platform *s)
+{
+    if (s->stage<S_GATE || s->stage>S_GATE_OFF) return;
+    uint64_t now; uint32_t v,g=gate(s),reset=g<<16; unsigned held=s->held;
+    s->block=A733_FAULT_BLOCK_UNKNOWN;
+    if (!held && (s->ops.now_us(s->cookie,&now)!=1 || s->ops.enter(s->cookie,now+A733_FAULT_LOCK_US)!=1)) return;
+    if (s->ops.read(s->cookie,bus(s),&v)==1 && s->ops.write(s->cookie,bus(s),v&~reset)==1 &&
+        s->ops.write(s->cookie,bus(s),v&~(g|reset))==1) s->block=A733_FAULT_BLOCK_OFF;
+    if (!held) s->ops.leave(s->cookie);
+}
 static enum a733_uart_platform_result fault(struct a733_uart_platform *s)
 {
+    if (!s->fault) { (void)a733_fault_order_take(&s->fault_order); block_off(s); }
     s->fault=1;
     if (s->held) { s->ops.retain(s->cookie); s->held=0; }
     if (s->clock.id && !s->retained) {

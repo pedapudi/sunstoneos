@@ -1,6 +1,4 @@
 #include "wifi-card.h"
-#include "sunstone_wifi_credential.h"
-#include <errno.h>
 #include <string.h>
 
 int pbkdf2_sha1(const char *passphrase, const uint8_t *ssid, size_t ssid_len,
@@ -9,6 +7,28 @@ int pbkdf2_sha1(const char *passphrase, const uint8_t *ssid, size_t ssid_len,
 static int alnum_ascii(char c)
 {
     return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+}
+
+static uint32_t word(const uint8_t *record, unsigned offset)
+{
+    return (uint32_t)record[offset + 3] << 24 | (uint32_t)record[offset + 2] << 16 | (uint32_t)record[offset + 1] << 8 |
+        record[offset];
+}
+/* Every byte of [from, to) is zero. */
+static int zeros(const uint8_t *record, unsigned from, unsigned to)
+{
+    uint8_t any = 0;
+    for (unsigned i = from; i < to; ++i) any |= record[i];
+    return !any;
+}
+/* A well-formed credential record (wifi-card.h): the PMK is always present, the password optional. */
+int os_wifi_record_valid(const uint8_t *record)
+{
+    const uint32_t flags = word(record, 16), ssid_bytes = word(record, 20), password_bytes = word(record, 24);
+    return !memcmp(record, "SSWIFIC1", 8) && word(record, 8) == 1 && !word(record, 12) && (flags & 1u) && !(flags & ~3u) &&
+        ssid_bytes >= 1 && ssid_bytes <= 32 && !word(record, 28) &&
+        ((flags & 2u) ? password_bytes >= 1 && password_bytes <= 64 : password_bytes == 0) &&
+        zeros(record, 32 + ssid_bytes, 64) && zeros(record, 96 + password_bytes, OS_WIFI_RECORD_BYTES);
 }
 
 int os_wifi_name_valid(const char *name)
@@ -23,7 +43,7 @@ int os_wifi_name_valid(const char *name)
 
 int32_t os_wifi_card_priority(const uint8_t record[OS_WIFI_CARD_BYTES])
 {
-    const uint8_t *p = record + SS_WIFI_CREDENTIAL_RECORD_BYTES;
+    const uint8_t *p = record + OS_WIFI_RECORD_BYTES;
     return (int32_t)((uint32_t)p[3] << 24 | (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0]);
 }
 
@@ -41,8 +61,8 @@ static void wipe(void *base, size_t bytes)
     while (bytes--) *p++ = 0;
 }
 
-/* The card file: the runner's 256-byte record (include/sunstone_wifi_credential.h, tools/wifi-credential.py
- * board_record) and the priority, little-endian. Every writer of the format goes through here. */
+/* The card file: the 256-byte record (wifi-card.h, tools/wifi-credential.py board_record) and the priority,
+ * little-endian. */
 static int layout(uint8_t out[OS_WIFI_CARD_BYTES], const uint8_t *ssid, size_t ssid_bytes, const uint8_t pmk[32],
                   const uint8_t *password, size_t password_bytes, int32_t priority)
 {
@@ -57,7 +77,7 @@ static int layout(uint8_t out[OS_WIFI_CARD_BYTES], const uint8_t *ssid, size_t s
     memcpy(out + 64, pmk, 32);
     if (password) memcpy(out + 96, password, password_bytes);
     for (unsigned i = 0; i < 4; ++i)
-        out[SS_WIFI_CREDENTIAL_RECORD_BYTES + i] = (uint8_t)((uint32_t)priority >> (i * 8));
+        out[OS_WIFI_RECORD_BYTES + i] = (uint8_t)((uint32_t)priority >> (i * 8));
     return 1;
 }
 
@@ -84,15 +104,4 @@ int os_wifi_card_record(uint8_t out[OS_WIFI_CARD_BYTES], const char *ssid, const
     }
     wipe(pmk, sizeof pmk);
     return ok;
-}
-
-int os_wifi_delivered_card_record(uint8_t out[OS_WIFI_CARD_BYTES])
-{
-    uint8_t record[SS_WIFI_CREDENTIAL_RECORD_BYTES];
-    int rc = os_wifi_delivered_copy(record);
-    /* The copy is a valid record (os_wifi_record_valid): its fields are in bounds. */
-    if (!rc && !layout(out, record + 32, record[20], record + 64, record[16] & 2 ? record + 96 : NULL, record[24], 0))
-        rc = -EINVAL;
-    wipe(record, sizeof record);
-    return rc;
 }

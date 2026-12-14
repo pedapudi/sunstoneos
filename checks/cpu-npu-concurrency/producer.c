@@ -15,6 +15,7 @@
 #include "task.h"
 #include "sunstone_app.h"
 #include "npu.h"
+#include "os.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,8 +24,6 @@
 #include <unistd.h>
 static _Thread_local unsigned core=6;
 static const char *scenario,*destination;
-static struct ss_span spans[2];
-static struct ss_grant grant={.main_core=6,.worker_cores=0xbf,.regions=spans};
 /* The virtual scheduler. Slots 0-7 are the tasks of cores 0-7 and slot 8 the NPU service; a slot's clock is the virtual time
  * at which it next runs (WAITING: until a notification). */
 #define SLOTS 9u
@@ -76,9 +75,8 @@ static void wake(unsigned k){if(slot[self].clock<slot[k].clock)slot[k].clock=slo
 static uint64_t now_ticks(void){return slot[self].clock;}   /* the caller's time, without yielding */
 uint64_t ss_counter_ticks(void){return COUNTER_BASE+advance(COUNTER_COST);}
 unsigned host_core(void){return !strcmp(scenario,"wrong-core")&&core==3?2:core;}
-const struct ss_grant *ss_grant(void){return &grant;}
 int ss_main_task(unsigned priority,uint32_t stack_bytes,uint32_t affinity){(void)priority;(void)stack_bytes;(void)affinity;return 0;}
-int ss_live(void){return 1;}
+int ss_stop_requested(void){return 0;}
 /* Model the OS: throttled until the clock grant completes 30 ms after start,
  * as the initial THROTTLE state holds until every sensor has been read. */
 static int ready_now(void){return now_ticks()>UINT64_C(720000);}
@@ -99,8 +97,8 @@ void ss_activity_end(int success){if(!success)abort();}
 _Noreturn void ss_fail_value(uint32_t detail,uint32_t value){fprintf(stderr,"FIRST_FAULT detail=%08x value=%08x\n",detail,value);fflush(stderr);_Exit(2);}
 _Noreturn void ss_fail(uint32_t detail){ss_fail_value(detail,detail);}
 static atomic_uint sdk_closed;
-/* The OS waits in ss_finish for the NPU client's report, which only ss_npu_close publishes: a session that grants the NPU and
- * finishes without closing it stops there (apps/os/application.c, detail 0x75f) instead of returning its record. */
+/* The OS waits in ss_finish for the NPU client's report, which only ss_npu_close publishes: an application that opened the
+ * NPU and finishes without closing it stops there (apps/os/application.c, detail 0x75f) instead of returning its record. */
 _Noreturn void ss_finish(const void *data,size_t bytes){
 #ifdef CPU_NPU_WITH_NPU
     if(!atomic_load(&sdk_closed))ss_fail_value(0x75f,0);
@@ -152,10 +150,27 @@ static void *observer_cookie;
 static uint8_t input_data[32],reference_data[2]={0,0xff};
 const uint8_t cpu_npu_reference[2]={0,0xff};
 const size_t cpu_npu_reference_bytes=2;
-/* The runner's two input regions: the models region (an index of one graph of four bytes, as tools/npu-external-pack.py
- * writes it, and the graph on the next page) and the vectors region (the input tensor). */
+/* The two input files: /input/models (an index of one graph of four bytes, as tools/npu-external-pack.py writes it, and the
+ * graph on the next page) and /input/vectors (the input tensor). The application reads them into acquired memory. */
 static uint8_t models_region[8192]={'N','M','D','L',1,0,0,0, 1,0,0,0,0,0,0,0, 0,0x10,0,0,0,0,0,0, 4,0,0,0,0,0,0,0};
 static uint8_t vectors_region[32];
+static const struct { const char *path; const uint8_t *data; size_t bytes; } files[]={
+    {"/input/models",models_region,sizeof(models_region)},{"/input/vectors",vectors_region,sizeof(vectors_region)}};
+static int file_index(const char *path){for(int i=0;i<2;++i)if(!strcmp(path,files[i].path))return i;return -1;}
+int ss_storage_files(unsigned count,size_t each){return count&&each?0:-22;}
+int ss_file_stat(const char *path,uint64_t *size,int *directory){int i=file_index(path);if(i<0)return -2;*size=files[i].bytes;*directory=0;return 0;}
+int ss_file_open(const char *path,unsigned flags){return flags==SS_FILE_READ?file_index(path):-22;}
+long ss_file_read(int fd,uint64_t offset,void *data,size_t bytes)
+{if(fd<0||fd>1||offset>files[fd].bytes)return -9;if(bytes>files[fd].bytes-offset)bytes=files[fd].bytes-offset;memcpy(data,files[fd].data+offset,bytes);return (long)bytes;}
+int ss_file_close(int fd){return fd<0||fd>1?-9:0;}
+int ss_memory_acquire(uint64_t bytes,unsigned flags,void **base){(void)flags;return (*base=calloc(1,bytes))?SS_MEMORY_OK:-12;}
+/* The open is pending once, as the NPU task answers it through the mailbox, and must carry npu.json's declaration. */
+static atomic_uint open_asked;
+int ss_npu_open(const struct ss_npu_config *c)
+{
+    if(c->slots!=1||c->in_flight!=1||c->graphs!=1||c->pack||!c->graph_bytes||!c->tensor_bytes)return -1;
+    return atomic_fetch_add(&open_asked,1)?1:0;
+}
 const struct os_npu_vector os_npu_inputs[]={{input_data,sizeof(input_data)}};
 const struct os_npu_vector os_npu_references[]={{reference_data,sizeof(reference_data)}};
 const unsigned os_npu_input_count=1,os_npu_output_count=1;
@@ -210,18 +225,14 @@ int ss_npu_run(unsigned model,const void *input,size_t input_bytes,void *output,
     return 0;
 }
 int ss_npu_close(void){if(atomic_load(&request)==1)return 0;atomic_store(&sdk_closed,1);return 1;}
-extern void cpu_npu_load_init(void),cpu_npu_load_main(const struct ss_grant *);
+extern void cpu_npu_load_init(void),cpu_npu_load_main(void);
 extern int os_npu_diagnostic_bind(struct npu_runtime *);
-/* The session of this model declares observation (OS_NPU_OBSERVE). */
-int os_npu_observed(void){return 1;}
+/* The observer registers before the NPU opens (apps/os/npu-observe.c). */
+int os_service_started(enum os_service s){(void)s;return atomic_load(&open_asked)>1;}
 int main(int argc,char **argv)
 {
     if(argc!=3)return 4;scenario=argv[1];destination=argv[2];
     pthread_cond_init(&slot[6].turn,NULL);slot[6].state=LIVE;   /* this thread is the main task on core 6, at time 0 */
-    grant.finish_by_us=ss_counter_ticks()/24+8000000;
-    grant.region_count=2;
-    spans[0]=(struct ss_span){models_region,sizeof(models_region)};
-    spans[1]=(struct ss_span){vectors_region,sizeof(vectors_region)};
     cpu_npu_load_init();
 #ifdef CPU_NPU_WITH_NPU
     runtime.service.ops.read=idle;runtime.service.worker=&service_task;
@@ -229,5 +240,5 @@ int main(int argc,char **argv)
     pthread_mutex_lock(&big);start_slot(SERVICE_SLOT);slot[SERVICE_SLOT].clock=WAITING;pthread_mutex_unlock(&big);
     if(pthread_create(&service_task.thread,NULL,service,NULL))abort();
 #endif
-    cpu_npu_load_main(&grant);return 3;
+    cpu_npu_load_main();return 3;
 }

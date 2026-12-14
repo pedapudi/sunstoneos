@@ -30,9 +30,11 @@
  *   - Duplicate data packets: the stub applies a data packet only when its sequence number is the next one and
  *     answers an error otherwise. The real stub's handling of a repeated sequence number is not modelled. */
 #include "sunstone_app.h"
+#include "sunstone_storage.h"
 #include "usb_serial_lines.h"
-void esp_flash_main(const struct ss_grant *grant);    /* apps/esp-flash/main.c */
+void esp_flash_main(void);    /* apps/esp-flash/main.c */
 #include "md5_hash.h"
+#include <errno.h>
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -85,8 +87,9 @@ static jmp_buf finished;
 static uint8_t result[1 << 16];
 static size_t result_bytes;
 static uint32_t fail_detail;
-static struct ss_span span;
-static struct ss_grant grant;
+/* The run's /input/package. */
+static const uint8_t *package_bytes;
+static size_t package_size;
 
 /* ---- device output ---- */
 static void emit_raw(const uint8_t *data, size_t n, uint64_t at)
@@ -427,8 +430,35 @@ static void advance(uint64_t until)
 void ss_wait_until(uint64_t absolute_us) { if(absolute_us > m.now) advance(absolute_us); service_attach(); }
 void ss_usb_wait(uint32_t wait_us) { advance(m.now + wait_us); }
 void ss_progress(void) {}
-const struct ss_grant *ss_grant(void) { return &grant; }
-int ss_live(void) { return 1; }
+int ss_stop_requested(void) { return 0; }
+
+/* The storage service with the one input file, /input/package. */
+static const char package_path[] = "/input/package";
+int ss_storage_files(unsigned files, size_t each) { return files && each && each % 512 == 0 ? 0 : -EINVAL; }
+int ss_file_stat(const char *path, uint64_t *size, int *directory)
+{
+    if(strcmp(path, package_path)) return -ENOENT;
+    *size = package_size; *directory = 0;
+    return 0;
+}
+int ss_file_open(const char *path, unsigned flags) { return strcmp(path, package_path) ? -ENOENT : flags == SS_FILE_READ ? 3 : -EACCES; }
+long ss_file_read(int fd, uint64_t offset, void *data, size_t bytes)
+{
+    if(fd != 3) return -EBADF;
+    if(offset >= package_size) return 0;
+    if(bytes > package_size - offset) bytes = (size_t)(package_size - offset);
+    memcpy(data, package_bytes + offset, bytes);
+    return (long)bytes;
+}
+int ss_file_close(int fd) { return fd == 3 ? 0 : -EBADF; }
+static void *package_memory;
+int ss_memory_acquire(uint64_t bytes, unsigned access, void **base)
+{
+    (void)access;
+    if(package_memory || !(package_memory = malloc(bytes ? bytes : 1))) return SS_MEMORY_FAILED;
+    *base = package_memory;
+    return SS_MEMORY_OK;
+}
 int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity) { (void)priority; (void)stack_bytes; (void)affinity; return 0; }
 int ss_progress_window(uint64_t window_us) { (void)window_us; return 0; }
 
@@ -544,14 +574,14 @@ static uint8_t *read_file(const char *path, size_t *n)
 static int run(const char *package_path, const char *out_path)
 {
     size_t n; uint8_t *package = read_file(package_path, &n);
-    span = (struct ss_span){package, n};
-    grant = (struct ss_grant){.devices = SS_DEVICE_USB_SERIAL, .region_count = 1, .regions = &span};
+    package_bytes = package; package_size = n;
     int how = setjmp(finished);
-    if(!how) esp_flash_main(&grant);
+    if(!how) esp_flash_main();
     FILE *f = fopen(out_path, "wb");
     if(how == 1) fwrite(result, 1, result_bytes, f);
     fclose(f);
     free(package);
+    free(package_memory); package_memory = NULL;
     return how == 1 ? 0 : (int)fail_detail;
 }
 
@@ -598,7 +628,7 @@ int main(int argc, char **argv)
      * watchdog does this to a firmware that stops in its startup). */
     if(!strcmp(m.mutant, "watchdog")) m.watchdog_armed = 1;
     if(!strcmp(m.mutant, "hpm-dc")) m.flash_dc = 1;
-    /* The device is running its firmware and attached when the session starts. */
+    /* The device is running its firmware and attached when the run starts. */
     m.mode = FIRMWARE; m.attach_at = 1; m.now = 0;
     service_attach(); advance(1);
     char path[4096];
@@ -609,7 +639,7 @@ int main(int argc, char **argv)
         boot(FIRMWARE, 100000u);
         m.drop_after = -1; m.drop_forever = 0;
         m.rx_head = m.rx_tail;
-        m.tx_seq = 0; m.tx_busy = 0; m.cfg_seq = 0;   /* a new session starts the USB service's sequence numbers again */
+        m.tx_seq = 0; m.tx_busy = 0; m.cfg_seq = 0;   /* a new run starts the USB service's sequence numbers again */
         advance(m.now + 200000u);
         snprintf(path, sizeof(path), "%s/result-rerun.bin", argv[2]);
         status |= run(argv[4], path);

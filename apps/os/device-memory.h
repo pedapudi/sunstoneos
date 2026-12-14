@@ -5,7 +5,7 @@
 /* Reserve identity-mapped, kernel-only backing for a legacy lease owner.
  * The caller supplies its page span, maximum simultaneous leases and the
  * exclusive end of its master's address space. Allocate only at owner
- * construction. The backing remains reserved until the session ends. */
+ * construction. The backing remains reserved while the OS runs. */
 int os_device_pool_init(struct device_memory_pool *, size_t bytes, size_t leases,
                         enum device_memory_type, uint64_t physical_limit);
 #endif

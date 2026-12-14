@@ -529,7 +529,7 @@ def main():
         assert r.returncode == 0, f'{name} failed:\n{r.stdout}'
         return r.stdout
 
-    for path in ['platform/a733/cpu_pmu.c', 'include/a733_cpu_pmu.h', 'platform/a733-smp/FreeRTOSConfig.h',
+    for path in ['platform/a733/cpu_pmu.c', 'include/a733_cpu_pmu.h', 'platform/a733-smp-cached/FreeRTOSConfig.h',
                  'patches/freertos-smp-macro.patch']:
         read(ROOT / path)
     port = out / 'port'
@@ -542,7 +542,7 @@ def main():
     (out / 'module.ld').write_text('ENTRY(a733_cpu_pmu_begin)\nSECTIONS {\n . = 0x10000; .text : { *(.text*) }\n'
                                    ' . = 0x20000; .data : { *(.data*) *(.rodata*) } .bss : { *(.bss*) }\n'
                                    ' /DISCARD/ : { *(.comment) *(.note*) }\n}\n')
-    includes = [ROOT / 'platform/a733-smp', ROOT / 'include', ROOT / 'runtime/include', a.freertos / 'include', port]
+    includes = [ROOT / 'platform/a733-smp-cached', ROOT / 'include', ROOT / 'runtime/include', a.freertos / 'include', port]
     obj = out / 'cpu_pmu.o'
     run('compile', [CLANG, *FLAGS, *['-I' + str(i) for i in includes], '-c', ROOT / 'platform/a733/cpu_pmu.c',
                     '-o', obj])

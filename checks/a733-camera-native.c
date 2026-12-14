@@ -352,9 +352,9 @@ static void setup(void)
     for(unsigned b=1;b<A733_PIN_BANKS;b++)handoff.authorized[b]=a733_pin_bank_mask(b);
     for(unsigned i=0;i<2;i++)handoff.latch[i]=(struct a733_pin_latch_handoff){100+i,900,a733_pin_bank_mask(A733_PIN_L+i),0};
     assert(a733_pins_init_banks(&pm.pins,&pins,&pm,&handoff));
-    struct a733_pmic_config pc={777,888,1000000,{{2,1,1},{2,1,1}}};
+    struct a733_pmic_config pc={777,888,{{2,1,1},{2,1,1}}};
     struct a733_pmic_ops po={pmic_model_now,pmic_model_current,pmic_model_enter,pmic_model_leave,
-        pmic_model_retain,pmic_model_read,pmic_model_write,provider_outside};
+        pmic_model_retain,pmic_model_read,pmic_model_write,provider_outside,pmic_model_registers_enter,pmic_model_registers_leave};
     assert(a733_pmic_init(&pm.provider,&pc,&po,&pm,&pm.clocks,&pm.rails,&pm.pins));
     assert(a733_pmic_identity(&pm.provider,&pm.lifetime)==A733_PMIC_READY);
     while(a733_pmic_live(&pm.provider,&pm.lifetime)!=A733_PMIC_READY)assert(pmic_model_step(&pm)!=A733_PMIC_RETAINED);
@@ -658,7 +658,7 @@ int main(int argc,char **argv)
         if(mode>=16 && mode<=18)assert(frames==1 && cache_syncs==1 && rearms==1 && scap_writes==(mode==18) && camera.discarded==1 &&
             camera.capture.state==A733_CAPTURE_FAULT && camera.capture.dma.owner==A733_CAMERA_DEVICE &&
             camera.capture.dma.token && camera.capture.receiver.token && camera.capture.route.token &&
-            camera.capture.sensor.token && camera.capture.iommu.admission.token && camera.capture.token);
+            camera.capture.sensor.token && camera.capture.token);
         if(mode==16)assert(camera.capture.dma.state==A733_CAM_DMA_FAULT && fills==1);
         if(mode==17)assert(camera.capture.receiver.state==A733_CSI_FAULT && fills==2);
         if(mode==18)assert(camera.capture.receiver.state==A733_CSI_FAULT && fills==2 && !(parser[3]&3));

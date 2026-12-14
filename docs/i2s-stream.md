@@ -38,7 +38,7 @@ PERIOD_GET grants one period and a fresh generation ticket. PERIOD_PUT consumes
 that ticket once:
 it returns capture storage or commits immutable playback data. Applications
 finish all memory access before queuing PUT. The service refuses stale or
-repeated tickets. Reopening a cleanly closed session preserves the generation
+repeated tickets. Reopening a cleanly closed stream preserves the generation
 sequence. Task abandonment retains its periods and reservations indefinitely.
 
 Finite capture publishes a period only after DMA completion, verified drain, cache
@@ -80,7 +80,7 @@ This mechanism requires bounded scheduling, register access and DMA drain on the
 real board. For mono receive at 16 kHz with an empty FIFO at the boundary, the
 deadline is 63 samples, about 3.9 ms. Without a DMA interrupt, the worker detects queue end at its next
 FreeRTOS tick, up to 1 ms late. The native I2S image binds the DMA0 interrupt
-with a one-tick fallback ([i2s-application.md](i2s-application.md)), which
+with a one-tick fallback ([i2s-application.md](history/i2s-application-20261213.md)), which
 removes that detection delay while delivery works and keeps the tick bound when
 it does not. A two-core register model cannot establish that these bounds hold
 at 16 kHz. Physical timing, interrupt latency and FIFO continuity remain
@@ -112,7 +112,7 @@ direction closes. The closed stream object cannot reopen during that interval.
 Uncertain failure marks both streams for recovery and prohibits subsequent
 device access, including an idle peer. A busy observer permits no device access
 and preserves the original deadline.
-Expired or uncertain authority retains the session.
+A lease the stream no longer holds, or an expired deadline, retains the stream.
 
 The platform uses PB5 for BCLK and PB6 for LRCK. Capture uses PB8 function 3,
 `i2s0_din0`; playback uses PB7 function 3, `i2s0_dout0`. PB4 function 3 optionally
@@ -173,7 +173,7 @@ unqualified.
 
 ## Hardware-linked repeated streaming
 
-Native session directions 3, 4 and 5 use one fixed four-descriptor ring per
+The repeated capture, playback and duplex modes use one fixed four-descriptor ring per
 direction. The final descriptor links to the first descriptor. Capture and
 playback use separate channels, catalogues and memory. Finite directions retain
 their completed-period API. The existing paired provider keeps shared clocks and
@@ -222,11 +222,11 @@ survives raw-ring overrun. A full USB ring stops capture without overwriting any
 unread copy. USB slots still require complete transfer delivery and exact ACK.
 
 The guard costs one period of capture latency and one period of consumer
-tolerance. Native session directions 3 and 5 use four periods, which leaves
+tolerance. The repeated capture and duplex modes use four periods, which leaves
 the single value `C == k+2`: the client must return each staging copy within
 one period, 128 ms for 2,048 16-bit mono frames at 16 kHz. An eight-period
 ring would leave five values, so the client could fall four periods behind.
-The driver and the DMA pool already accept eight periods, but the session
+The driver and the DMA pool already accept eight periods, but the OS audio service
 shares its period count with the finite directions and the USB transfer sizes,
 so an eight-period receive ring needs a period count of its own there.
 
@@ -378,19 +378,19 @@ A full client ring drops the completed copy and still returns its ticket.
 The next delivered frame offset exposes that gap. The declared span holds the
 PCM slots and one record per slot. Finite capture acquires a single ledger
 allocation for the declared maximum PCM, the last DMA period's padding, and
-the number of complete periods needed for the session's frame count.
+the number of complete periods needed for the open's `max_frames`.
 
 Finite mode remains the default. Admission requires whole PCM frames and
 whole DMA bursts. The completion path checks the remaining FIFO hold time and
 retains or stops when it cannot keep up. The available time depends on the FIFO
 occupancy at completion and the sample rate. Cyclic mode also requires the
-physical completion and reuse ordering described above. Existing OS session tools
-have no cyclic-mode admission record, so no cyclic OS board launch is queued.
+physical completion and reuse ordering described above. No cyclic OS board
+launch is queued.
 The native audio launcher's existing ordering condition remains required.
 
 The OS checks period kind, ticket order, frame continuity, arithmetic overflow
 and observation-time order before publication. A copy refusal retains the held
-period and ends the session. Stop waits for the service's canceled result with
+period and ends the stream. Stop waits for the service's canceled result with
 buffers held. A subsequent start reaps, closes and reopens through the existing
 service before accepting another capture generation.
 

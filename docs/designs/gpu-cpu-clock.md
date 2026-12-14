@@ -1,6 +1,6 @@
 # GPU recognition with CPU operating-point control
 
-Status: **host-tested**. Supervised recorded GPU recognition with the CPU clock owner and two A76 inference workers is implemented across the OS tree (`apps/os/gpu.c`, `apps/os/cpu.c`) and the mimus checkout (`recognition-dispatch.patch`, `prepare.py`), and passes its software checks. It uses a session with the GPU and CPU clock grants. Physical integrated GPU recognition is **open**; no hardware run is authorized by this design.
+Status: **host-tested**. Supervised recorded GPU recognition with the CPU clock owner and two A76 inference workers is implemented across the OS tree (`apps/os/gpu.c`, `apps/os/cpu.c`) and the mimus checkout (`recognition-dispatch.patch`, `prepare.py`), and passes its software checks. Physical integrated GPU recognition is **open**; no hardware run is authorized by this design.
 
 ## Independent CPU and GPU clocks
 
@@ -16,14 +16,13 @@ The CPU clock owner ([apps/os/cpu.c](../../apps/os/cpu.c)), the thermal owner ([
 
 The paths are `drivers/clock/a733_cpu_clock.c`, `drivers/clock/a733_clock_leases.c`, `drivers/gpu/a733_gpu_platform.c`, `drivers/gpu/a733_gpu_resources.c` and `drivers/power/a733_pmic.c`. CPU-L's clock lease also holds the DSU rate stable, and the DSU lease holds both cluster rates. Drivers raise voltage before frequency and lower frequency before any voltage decrease, so no new shared-resource manager or power sequence is needed.
 
-The CPU driver requests the highest granted points in CPU-B, CPU-L, DSU order. A normal high-clock session uses the TOP approval for the chip's speed bin; the tables and the DSU voltage and rate rule are those of [the CPU top-point design](cpu-top-opp.md). GPU startup holds 1008 MHz at 960 mV, including the firmware's serialized rate. Read-only grants and lower explicit grants are diagnostic modes.
+The CPU driver requests the top points of the chip's speed bin in CPU-B, CPU-L, DSU order; the tables and the DSU voltage and rate rule are those of [the CPU top-point design](cpu-top-opp.md). GPU startup holds 1008 MHz at 960 mV, including the firmware's serialized rate.
 
 ## Startup and admission
 
 - The GPU recognition patch (`recognition-dispatch.patch` in the mimus checkout, as the ordinary recognition patch) contains the bounded `os_cpu_clock_ready()` wait. After input authentication and before the first GPU OPEN it waits at most 1000 one-tick delays, checking the board lifetime on every delayed pass and entering the terminal failure path on expiry or revocation. GPU OPEN and timed inference therefore follow resolution of the initial CPU requests, and no wait is added per GPU job.
-- The GPU's pre-provider `session_owners_distinct()` checks the board owner, the thermal owner and the CPU grant owner against the fixed firmware and session identities (`OS_GPU_FIRMWARE_OWNER`, `OS_GPU_SESSION_OWNER`). Either alias is rejected before provider construction, and host admission rejects the same aliases before it prepares a launch bundle.
-- The plain GPU host reader requires an 808-byte linked session; a CPU grant adds a 96-byte record, so this profile is 904 bytes. The ELF contract, the CPU clock feature and the session bytes must agree (`apps/os/prepare.py` derives the expected size as `OS_BYTES + GRANT_BYTES` only for the CPU_CLOCK feature).
-- CMake and the link check permit supervised recorded GPU plus CPU_CLOCK with A76 admission and the two-worker placement. The performance, eight-worker ([gpu-eight-workers.md](gpu-eight-workers.md)), NPU ([os-gpu-npu.md](os-gpu-npu.md)) and supervised capture, radio and headset extensions are separate compositions. Resident GPU with CPU grants uses [resident-gpu.md](resident-gpu.md).
+- The GPU's owner tokens (`OS_GPU_FIRMWARE_OWNER`, `OS_GPU_QUEUE_OWNER`, `apps/os/os.h`) are fixed constants, distinct from the board, thermal and CPU owner tokens of `include/a733_board.h`.
+- CMake and the link check permit supervised recorded GPU with the two-worker placement on the A76 cores. The performance, eight-worker ([gpu-eight-workers.md](gpu-eight-workers.md)), NPU ([os-gpu-npu.md](os-gpu-npu.md)) and supervised capture, radio and headset extensions are separate compositions. Resident GPU uses [resident-gpu.md](resident-gpu.md).
 
 Readiness means the CPU owner's startup requests have resolved. It does not claim that a thermally refused request reached its target; the CLOCK report records the applied rates. A retained CPU transition fails the board before GPU OPEN, and a pre-write refusal preserves the CPU owner's safe behavior.
 
@@ -53,6 +52,6 @@ Records: [gpu-cpu-clock.jsonl](../evidence/gpu-cpu-clock.jsonl). The fixtures mo
 
 ## Limitations and open work
 
-- GPU performance commands need an acknowledged idle and hold boundary; [gpu-performance.md](gpu-performance.md) implements them and CPU_CLOCK admission alone does not imply them.
-- Concurrent GPU and NPU execution needs distinct device identities, session composition, service progress and combined failure retention ([os-gpu-npu.md](os-gpu-npu.md)); shared-PMIC evidence does not establish complete OS coexistence.
+- GPU performance commands need an acknowledged idle and hold boundary; [gpu-performance.md](gpu-performance.md) implements them and the CPU clock owner alone does not imply them.
+- Concurrent GPU and NPU execution needs distinct device identities, service progress and combined failure retention ([os-gpu-npu.md](os-gpu-npu.md)); shared-PMIC evidence does not establish complete OS coexistence.
 - Open: run the combined image on a board and qualify the CPU and GPU clock interleaving under thermal load.

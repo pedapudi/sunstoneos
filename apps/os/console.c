@@ -1,4 +1,4 @@
-/* The USB0 console (SS_HOST_CONSOLE_OP, include/sunstone_session.h): one shell command line at a time from the host,
+/* The USB0 console (SS_HOST_CONSOLE_OP, include/sunstone_host.h): one shell command line at a time from the host,
  * run by the shell on a local channel (network/ssh/ssh.h ssh_local_*, network/ssh/ssh_session.c), with the output
  * passed to the USB0 owner through a ring. Every image links it and the shell; the SSH service, when linked, is the
  * shell's other transport and runs the same table.
@@ -24,14 +24,14 @@
 #include "a733_rt_partition.h"
 #include "ssh.h"
 #include "ssh-info.h"
-#include "sunstone_session.h"
+#include "sunstone_host.h"
 #include "sunstone_net_memory.h"
 #include "sunstone_deadline.h"
 #include <sunstone_stack_callbacks.h>
 #include <stdatomic.h>
 #include <string.h>
 
-/* Below the stop chain on the service core (USB0 and the supervisor at 4, the PMIC at 3, apps/os/main.patch); level
+/* Below the stop chain on the service core (USB0 and the supervisor at 4, the PMIC at 3, apps/os/main.c); level
  * with the SD owner (2), which time slicing shares; above application tasks there (at most 1, apps/os/application.c). */
 #define CONSOLE_PRIORITY 2u
 /* One TinyUSB TX FIFO (CFG_TUD_VENDOR_TX_BUFSIZE): a reply page never waits on the ring for less than a FIFO. */
@@ -39,7 +39,7 @@
 /* The engine's queue between a command and the ring. */
 #define CONSOLE_OUT 1024u
 /* A command still running when its host has not asked for one bulk wait and one transfer (SS_HOST_CONSOLE_WAIT_MS each,
- * include/sunstone_session.h) ends with status 124, as timeout(1) reports: its host has gone, and a streaming command
+ * include/sunstone_host.h) ends with status 124, as timeout(1) reports: its host has gone, and a streaming command
  * holds nothing past it. The run, RUN request or not, counts as an ask. */
 #define CONSOLE_HOST_GONE_US (2u * 1000u * SS_HOST_CONSOLE_WAIT_MS)
 #define CONSOLE_TIMED_OUT 124
@@ -213,11 +213,8 @@ int os_console_server(const struct ssh_server *server) { return server && server
 int os_console_idle(void) { return atomic_load_explicit(&console.state, memory_order_acquire) == IDLE; }
 int os_console_pins(struct a733_pin_handoff *pins) { return pins != NULL; }
 
-/* A session without the USB0 grant has no host to serve: nothing starts. */
 int os_console_start(void)
 {
-    if (!os_session_admitted()) return 0;
-    if (!os_granted(OS_GRANT_USB0)) return 1;
     SS_STACK_TABLE(ssh_env.alloc, console_environment, alloc);
     SS_STACK_TABLE(ssh_env.release, console_environment, release);
     SS_STACK_TABLE(ssh_pipe.alloc, console_environment, alloc);

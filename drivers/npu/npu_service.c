@@ -1,3 +1,4 @@
+#include "npu_construct.h"
 #include "npu_arch.h"
 #include "sunstone_stack_callbacks.h"
 #include "sunstone_task_stack.h"
@@ -146,7 +147,7 @@ static int irq_mask(struct npu_service *s)
     if(s->irq_retained)return -1;
     int r=irq_call(s, IRQ_MASK_WAIT, &s->irq_ops.mask);
     if(r==1){s->irq_masked=1;s->irq_rearming=0;s->irq_waiting&=~(1u<<IRQ_REARM_WAIT);}
-    else if(r<0){s->irq_retained=1;irq_fault(s);}
+    else if(r<0){s->irq_retained=1;irq_fault(s);npu_service_irq_mask_lost(s->signals);}
     return r;
 }
 #ifdef SUNSTONE_NPU_ACTIVE_CANCEL
@@ -376,7 +377,7 @@ SERVICE_INLINE int irq_progress(struct npu_service *s)
         if(!atomic_load_explicit(&s->signals->irq_pending,memory_order_acquire)) {
             int r=irq_call(s, IRQ_REARM_WAIT, &s->irq_ops.rearm);
             if(r>=0){s->irq_masked=0;s->irq_rearming=r==0;}
-            else {s->irq_retained=1;irq_fault(s);}
+            else {s->irq_retained=1;irq_fault(s);npu_service_irq_mask_lost(s->signals);}
         }
         taskEXIT_CRITICAL();
     }
@@ -786,9 +787,9 @@ int npu_service_runtime_parked(const struct npu_service *s)
 int npu_service_observe(struct npu_service *s,
     void (*observe)(void *,const struct npu_service *,unsigned),void *cookie)
 {
-    /* Set once, before the scheduler starts: the sites below branch on a pointer that no later code writes. */
+    /* Set once, during construction: the sites below branch on a pointer that no later code writes. */
     if(!s||!s->initialized||!s->runtime||!observe||s->observe||
-       xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED)return 0;
+       !npu_constructing())return 0;
     s->observe=observe;s->observe_cookie=cookie;return 1;
 }
 /* The worker's half of a restart (npu_service_restart_resume asks for it): with the interrupt's critical section held, the
@@ -833,7 +834,7 @@ static void runtime_settle(struct npu_service *s)
         /* An NPU MMU exception during a job: fail that job only, then recover as the vendor driver does
          * (vip2/task/vip_drv_task_common.c:463-535). The slot is released first, so that its read-only region is
          * checked like that of a finished job; the reply carries the status and the address; then the NPU is
-         * cancelled and re-initialized and the session goes on. */
+         * cancelled and re-initialized and the service goes on. */
         const unsigned client = s->running;
         rt->marks |= NPU_MARK_CAPTURED | NPU_MARK_SETTLE;
         SS_STACK_CALL(npu_runtime_hooks.finished, rt->hooks.finished)(rt->context, client, NPU_SERVICE_JOB_FAULT);
@@ -1013,6 +1014,9 @@ static void worker(void *argument)
 #else
     (void)stack;
 #endif
+    /* Created under a running scheduler by an owner that is still constructing (npu_construct.h): the hooks and the
+     * interrupt binding are not all written yet, so wait for the owner's notification that they are. */
+    while (npu_construction_pending()) (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     if (s->runtime) SS_STACK_CALL(npu_service.loop, s->runtime->loop)(s);
     for (;;) {
         if(s->restart_irq)resume(s);
@@ -1021,7 +1025,7 @@ static void worker(void *argument)
             continue;
         }
         /* Keep the native counter extension current even during long idle
-         * sessions. A faulted backend must not receive any further callbacks. */
+         * periods. A faulted backend must not receive any further callbacks. */
         if (!active(s->controller.state) && s->controller.state != A733_NPU_FAULT)
             (void)SS_STACK_CALL(npu_controller_ops.microseconds, s->ops.microseconds)(s->cookie);
         /* At most one request between polls: queued STATUS traffic cannot
@@ -1106,7 +1110,7 @@ static int initialize(struct npu_service *s, const struct a733_npu_ops *ops, voi
     if (!s || instance || s->initialized || !ops || !image || !commands ||
         !s->client_count || !count || count > s->table_commands || !priority || priority >= configMAX_PRIORITIES ||
         !affinity || (affinity >> configNUMBER_OF_CORES) ||
-        xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED ||
+        !npu_constructing() ||
         !ops->read || !ops->write || !ops->microseconds || !ops->delay ||
         !ops->barrier || !ops->publish || !ops->finish) return 0;
     const struct a733_npu_ops saved_ops=*ops;
@@ -1196,7 +1200,7 @@ int npu_service_restart_enable(struct npu_service *s,int (*irq)(void *),int (*re
        s->cancel_diagnostic ||
 #endif
        !s->irq_bound || (s->shared && !s->runtime) || !s->activation.bootstrap || !s->clients[0].task ||
-       xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED)return 0;
+       !npu_constructing())return 0;
     for(unsigned i=1;i<s->client_count;++i)if(s->clients[i].task)return 0;
     s->restart_irq=irq;s->restart_ready=ready;return 1;
 }
@@ -1274,7 +1278,7 @@ int npu_service_share(struct npu_service *s)
 #ifdef SUNSTONE_NPU_ACTIVE_CANCEL
         s->cancel_diagnostic ||
 #endif
-        xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) return 0;
+        !npu_constructing()) return 0;
     /* The controller refuses a command touching internal SRAM before any
      * device access; rejecting it here keeps dispatch refusals impossible. */
     for (unsigned i = 0; i < s->command_count; ++i)
@@ -1288,7 +1292,7 @@ int npu_service_runtime(struct npu_service *s, const struct npu_service_runtime 
     static struct npu_service_runtime_state state;
     if (!s || s != instance || !s->initialized || !s->shared || s->runtime || !r ||
         !r->request || !r->step || !r->finished || !r->closed || r->idle_hint > 1 ||
-        xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) return 0;
+        !npu_constructing()) return 0;
     state.hooks = *r; state.context = context; state.loop = SS_STACK_BIND(npu_service.loop, runtime_worker);
     atomic_init(&state.stop_by_us, 0);
     s->runtime = &state;
@@ -1349,7 +1353,7 @@ static int bind_common(struct npu_service *s, unsigned slot, TaskHandle_t task)
 #endif
         slot >= s->client_count || !task ||
         task == s->worker || s->clients[slot].task ||
-        xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) return 0;
+        !npu_constructing()) return 0;
     for (unsigned i = 0; i < s->client_count; ++i)
         if (s->clients[i].task == task) return 0;
     return 1;
@@ -1405,7 +1409,7 @@ int npu_service_bind_irq(struct npu_service *s,const struct npu_service_irq_ops 
     if(!s || s!=instance || !s->initialized || s->irq_bound || !ops ||
        !ops->mask || !ops->rearm || !ops->stop || !cookie ||
        !route || (route&(route-1)) || route!=s->affinity ||
-       xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED)return 0;
+       !npu_constructing())return 0;
     s->irq_ops=*ops;s->irq_cookie=cookie;s->irq_bound=1;return 1;
 }
 void npu_service_irq_notify_from_isr(struct npu_service *s,int mask_ok,BaseType_t *woken)

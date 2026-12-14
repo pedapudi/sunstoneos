@@ -83,13 +83,13 @@ import result_cache  # noqa: E402
 
 # The gate builds whose configuration sets SUNSTONE_IRQ_FP_UNSAVED; main refuses a GATE_RUNS that walks a different set.
 GATE_RUNS = [[
-    '--walk', '{build:sup}', '--walk', '{build:os-usb-ledger}',
-    '--walk', '{build:resident-stop}', '--walk', '{build:card-profile}', '--walk', '{build:ret-npu-load}',
+    '--walk', '{build:sup}', '--walk', '{build:os-all-services}', '--walk', '{build:os-usb-ledger}',
+    '--walk', '{build:card-profile}', '--walk', '{build:ret-npu-load}',
     '--walk', '{build:ret-gpu}', '--walk', '{build:ret-g2d}', '--walk', '{build:ret-latency}',
     '--walk', '{build:ret-latency-bar}', '--walk', '{build:ret-latency-bar-precise}', '--walk', '{build:ret-latency-npu}',
     '--walk', '{build:ret-radio-scan}', '--walk', '{build:ret-bluetooth-check}',
     '--walk', '{build:ret-ssh-shell}',
-    '--walk', '{build:storage-read}', '--walk', '{build:a733-applications}', '--walk', '{build:di301}',
+    '--walk', '{build:a733-applications}', '--walk', '{build:di301}',
     '--walk', '{build:cpu-reliability-model}',
     '--output', '{output}', '--cache', '{cache}/gate-results/irq-general-regs']]
 CHECK_INPUTS = ('patches/freertos-smp-asm.patch', 'patches/freertos-mask-returns.patch', 'patches/freertos-latency-asm.patch',
@@ -98,11 +98,11 @@ CHECK_INPUTS = ('patches/freertos-smp-asm.patch', 'patches/freertos-mask-returns
                 'platform/a733-smp-cached/platform.c', 'platform/a733-smp-cached/irq_table.c',
                 'platform/a733-smp-cached/continue.S', 'kernel/scheduler', 'drivers', 'docs/driver-validation.md',
                 # the configuration chain that sets configSS_IRQ_SAVES_FP, and the builds the check discovers it in
-                'include/FreeRTOSConfig.h', 'platform/a733-storage-maintenance/FreeRTOSConfig.h',
-                'apps/board/FreeRTOSConfig.h', 'apps/camera/FreeRTOSConfig.h', 'apps/hdmi/FreeRTOSConfig.h',
+                'include/FreeRTOSConfig.h',
+                'apps/os/config/FreeRTOSConfig.h',
                 'CMakeLists.txt', 'cmake', 'tools/gate_images.py', 'tools/integration-gate.py', 'checks/fp-context.S',
                 # the application table whose init hook and main the walk excludes
-                'apps/os/application.h', 'apps/os/image-tables.c', 'apps/bluetooth-check/bond_disk.c',
+                'apps/os/application.h', 'apps/os/image-tables.c',
                 'tools/task-stack-depth.py', 'checks/result_cache.py', 'cmake/source-revision-write.cmake')
 VECTORS = ('a733_cached_el1_vectors',)
 # Functions that reach FP code and whose addresses only task code, boot code or the secondary cores' EL3 entry uses
@@ -112,12 +112,7 @@ PY_SERVICE = 'apps/os/python-service.c'
 APP = 'apps/cpu-npu-concurrency/main.c'
 FP_TASK = 'the FP-context task entry of the diagnostic, which creates one per core; check_fp_context (checks/fp-context.S) ' \
           'verifies that its own FP registers survive task switches'
-BOND_DISK = 'apps/bluetooth-check/bond_disk.c'
-BOND_DISK_IO = ('an in-memory block device callback on the HID check application task’s private FAT32 volume; '
-                'only the application task uses that volume through the SDK file API')
 TASK_ONLY = {
-    ('disk_read', BOND_DISK): ((BOND_DISK,), BOND_DISK_IO),
-    ('disk_write', BOND_DISK): ((BOND_DISK,), BOND_DISK_IO),
     ('a733_cpu_secondary_continue', 'continue.S'): (
         ('platform/a733/cpu_entry_native.c',), 'the EL3 continuation that a powered-on secondary core branches to from '
         'a733_cpu_secondary_entry; it parks unless it runs at EL3, and its boot path reaches os_application_prepare'),
@@ -137,7 +132,6 @@ TASK_ONLY = {
     ('worker', APP): ((APP,), 'the cpu-gemm task entry of the CPU and NPU load application, which its init hook '
                       'creates'),
     ('worker', 'platform/a733-smp-cached/diagnostic.c'): (('platform/a733-smp-cached/diagnostic.c',), FP_TASK),
-    ('worker', 'platform/a733-smp-observe/diagnostic.c'): (('platform/a733-smp-observe/diagnostic.c',), FP_TASK),
     ('main_entry', 'a733-smp-cached-diagnostic.dir/application.c'): (
         ('a733-smp-cached-diagnostic.dir/application.c',), 'the cpu-rel-main task entry of the CPU reliability model '
         '(checks/cpu-reliability-model/application.c), which its init creates'),
@@ -147,6 +141,8 @@ TASK_ONLY = {
     ('put_bytes', PY_SERVICE): ((PY_SERVICE,), 'the output function in that same VM invocation'),
     ('relay_task', 'apps/ssh-shell/main.c'): (('apps/ssh-shell/main.c',), 'the relay task entry of the ssh-shell '
                                              'application, which its main creates once the SSH service answers'),
+    ('storage_main', 'apps/all-services/main.c'): (('apps/all-services/main.c',), 'the storage task entry of the all-services '
+                                                   'application, which its main creates when the storage workload runs'),
     ('worker', 'apps/cpu-runtime-qualification/reliability.c'): (
         ('apps/cpu-runtime-qualification/reliability.c',), 'the cpu-rel task entry of the CPU reliability '
         'qualification, which its main creates on each worker core'),
@@ -317,7 +313,9 @@ class Image:
                     value = operands[1].imm
                 elif instruction.mnemonic == 'add' and len(operands) == 3 and operands[2].type == arm64.ARM64_OP_IMM \
                         and operands[1].reg in pages:
-                    value = pages[operands[1].reg] + operands[2].imm
+                    # ADD (immediate) may shift its 12-bit immediate left by 12 (add x8, x8, #0x200, lsl #12).
+                    shift = operands[2].shift
+                    value = pages[operands[1].reg] + (operands[2].imm << (shift.value if shift.type == arm64.ARM64_SFT_LSL else 0))
                 if value in self.functions:
                     taken[value].add(self.unit(address))
         return taken

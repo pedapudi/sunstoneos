@@ -16,18 +16,16 @@ all NPU register reads. A first non-idle sample precedes counter snapshot A.
 Checked arithmetic wakes the existing worker after every CPU advances. The
 worker takes snapshot B and then requires the same job still RUNNING and busy.
 Every job also requires one actual IRQ receipt and a complete output match.
-The combined profile's NPU bounds (`npu.json`) set `"observe": true`.
-The admission refuses that declaration outside the returning lifetime, and
-`ss_npu_observe` refuses an application whose session does not declare it.
-The application registers its graph after admission, so the declaration's
+The application opens the NPU with the declaration of `npu.json`
+(`ss_npu_open`) and registers its graph after the open, so the declaration's
 `tensor_bytes` must hold the graph's whole write region: its memory pool and
 its outputs, each in whole pages. For shufflenet-v2-published the OS layout
 (`nbg_assembly_layout`) gives a 1,093,632-byte pool and a 4,096-byte output, so
 the declaration holds 1,097,728 bytes; the input needs 151,552 and the
 coefficients and descriptors 917,504, inside `graph_bytes`.
 
-Work admits no new CPU unit after its five-second cutoff. NPU admission reserves
-2.2 seconds before that cutoff; CLOSE retains a separate two-second allowance.
+Work admits no new CPU unit after its five-second cutoff (`CPU_NPU_WORK_US`).
+NPU admission reserves 2.2 seconds before that cutoff.
 Workers acknowledge one stop epoch before the application publishes its
 1,728-byte receipt. Native FINISHED requires SDK CLOSE, final worker park,
 local NPU stop and live failure checks. The terminal cleans the explicit eight
@@ -37,30 +35,29 @@ Register the application with these root-project CMake settings, using the
 repository's existing compiler and dependency configuration:
 
 ```text
--DSUNSTONE_A733_OS=ON -DSUNSTONE_MIMUS_BOARD_APPLICATION=ON
+-DSUNSTONE_A733_OS=ON
 -DSUNSTONE_APPLICATION=cpu-npu-load
 -DSUNSTONE_APPLICATION_cpu-npu-load_ROOT=<source>/apps/cpu-npu-concurrency
 ```
 
 For the combined profile add the artifact map of the reviewed
 shufflenet-v2-published graph and vectors. The application links only the reference output (at most eight bytes). The
-graph and the input arrive in the session's two inputs, `models` and `vectors` (inputs 0 and 1), which the runner uploads: `models`
-starts with the graph index that `tools/npu-external-pack.py` writes ("NMDL", version, count, then each graph's offset and
-length) and holds the graph behind it; `vectors` holds the input tensors. The application reads the index, registers the graph
-with the OS at run time (`ss_npu_register_graph`, as the declaration's `graph_bytes` and `tensor_bytes` bound it) and runs the
-input from the second region. Its NPU bounds (`npu.json`) name no `graph_input`: that field needs the ring (more than one job in flight),
-and this application runs the synchronous service.
+graph and the input are two files on the bench volume, `/input/models` and `/input/vectors`, which the application reads into
+memory of its own (`ss_memory_acquire`): `models` starts with the graph index that `tools/npu-external-pack.py` writes
+("NMDL", version, count, then each graph's offset and length) and holds the graph behind it; `vectors` holds the input
+tensors. The application opens the NPU, registers the graph at run time (`ss_npu_register_graph`, as the declaration's
+`graph_bytes` and `tensor_bytes` bound it) and runs the input from the second file.
 
 ```text
 -DSUNSTONE_CPU_NPU_ARTIFACTS=<artifact-map.json>
 ```
 
 `vectors.py --artifacts <artifact-map.json> --models checks/data/npu-test-model-list.json --name shufflenet-v2-published
---output <reference.c> --region <vectors.region>` authenticates the graph, the input and the reference against the catalogue
-and writes the reference source and the vectors region. `tools/npu-app-image.py --app apps/cpu-npu-concurrency --session-args '--run-us 8000000 --result-bytes 1728'
---freeze-decoder '--mode 1' --define SUNSTONE_CPU_NPU_ARTIFACTS=<artifact-map.json>` packs
-the models region, states both inputs' addresses, sizes and digests and the declaration in the session, and builds the
-image and a session built from the decoder frozen to that image (`--freeze-decoder` is required: the unfrozen decoder fails at the runner's decode), for a board run. The gate image (`ret-npu-load`) uses a session with unpinned inputs.
+--output <reference.c> --region <vectors-file>` authenticates the graph, the input and the reference against the catalogue
+and writes the reference source and the vectors file. `tools/npu-app-image.py --app apps/cpu-npu-concurrency
+--freeze-decoder '--mode 1' --define SUNSTONE_CPU_NPU_ARTIFACTS=<artifact-map.json>` packs the models file and builds the
+image and a decoder frozen to it (`--freeze-decoder` is required: the unfrozen decoder fails at decode); it prints the
+`--input models=... --input vectors=...` arguments of the bench run.
 
 The diagnostic rejects GPU, DMA, performance mode, audio, radio, headset and USB
 class composition. Its source enables FP instructions within the existing task

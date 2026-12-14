@@ -212,7 +212,7 @@ The vendor BL31 sets these values:
   port selects GIC-600 support (`allwinner-common-ncat2.mk:16`).
 
 The board reads `GICR_PWRR = n << 8` on frame `n`
-(`docs/a733-smp-supervised.md`, "ROM reads identify all interrupt frames").
+(`docs/history/a733-smp-supervised-20261214.md`, "ROM reads identify all interrupt frames").
 In the GIC-600 TRM's field layout, bits 23:16 are RDG, the redistributor number,
 and bits 15:8 are RDGO, the core's offset within it (TRM section 4.4.5, table
 4-26). All eight frames therefore report redistributor 0: one redistributor
@@ -421,7 +421,7 @@ The ranking orders divergences by how likely each is to stop a core in a
 park loop or a silent hang on the current images. Every failed check in the
 returning overlay and in the cached image ends in a park loop. CPU0 parks as
 well, so a refusal and a hardware hang look the same from the host unless the
-CPU0 return deadline is built in (`docs/board-runbooks/rank-7-diagnosis.md`,
+CPU0 return deadline is built in (`docs/history/rank-7-diagnosis-20261213.md`,
 "Every refusal in the diagnostic looks like a hang").
 
 1. **GICR_CTLR is compared with a saved value, including its status bits**
@@ -440,7 +440,7 @@ CPU0 return deadline is built in (`docs/board-runbooks/rank-7-diagnosis.md`,
    passed ten times in one lifetime. It is also consistent with the port 3-1
    rank 7 non-return of 2026-10-24 in a clean lifetime. That diagnostic runs
    the same CPU0 restoration after the secondaries have started, where a
-   refusal parks CPU0 (`docs/board-runbooks/rank-7-diagnosis.md`, check 4). No
+   refusal parks CPU0 (`docs/history/rank-7-diagnosis-20261213.md`, check 4). No
    record of that run identifies the failing check. The masking is on `work/workload-bisect-1025`
    (`456c47ab`); `bringup` and the frozen rank 7 and rank 8 bundles still carry
    the full comparison.

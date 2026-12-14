@@ -23,9 +23,10 @@ image = os_boot.Image(args.output / 'image', extra_units=[
 app = image.application('mesa-locks', [])
 app[1].append((RUNTIME / 'tests/locks.c', include))
 elf = image.build(app)
-session, contract, run = os_boot.session_for(elf, bytes(16))
+volume = os_boot.bench_volume([])
+contract = os_boot.contract_for(elf, volume)
 log = args.output / 'run.log'
-output, status, seconds = os_boot.boot(elf, session, contract, os_boot.scenario(), run['inputs'], log)
+output, status, seconds = os_boot.boot(elf, contract, volume, os_boot.scenario(), log)
 case = os_boot.Case('mesa-locks', output, status, seconds, log)
 case.clean()
 assert bytes.fromhex(case.finished['result']) == struct.pack('<5I', 0, 1, 2, 1, 2), case.finished

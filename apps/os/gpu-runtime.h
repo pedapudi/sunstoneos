@@ -6,9 +6,9 @@
 #define OS_GPU_WAIT_TICKS 10u
 int os_gpu_queue_quiesce(void);
 #ifdef SUNSTONE_A733_OS_GPU_BISECT
-#if !defined(SUNSTONE_A733_OS_RETURN_ONLY) || OS_GPU_BISECT_STAGE < 1 || OS_GPU_BISECT_STAGE > 4 || \
+#if OS_GPU_BISECT_STAGE < 1 || OS_GPU_BISECT_STAGE > 4 || \
     (OS_GPU_BISECT_STAGE == 3 && OS_GPU_BISECT_LIMIT < 1)
-#error "GPU diagnostics require a returning image and a valid limit"
+#error "GPU diagnostics require a valid stage and limit"
 #endif
 #define OS_GPU_RETURN_VERSION 3
 #define OS_GPU_RETURN_VALUE ((uint64_t)OS_GPU_BISECT_STAGE << 32 | OS_GPU_BISECT_LIMIT)

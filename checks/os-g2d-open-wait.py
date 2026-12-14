@@ -4,7 +4,7 @@
 The owner task's serve, do_open and tokens run as linked in the OS G2D check image under AArch64 emulation. The
 service's rail, clock and PCK600 leases are already held, so tokens goes straight to the supply wait. The power-domain
 owner is not linked in: the check sets the fields that the two deadline functions read (include/a733_power_domains.h)
-as apps/board/main.c sets them (the owner's tick, 1,000 us; the provider's startup deadline, the session deadline;
+as apps/os/main.c sets them (the owner's tick, 1,000 us; the provider's startup deadline, none: OS_NO_DEADLINE_US;
 the provider's clock), and it plays the owner by setting the authority word's DCDC2-verified bit and by answering the
 domain-1 row at scheduled times. Every clock reads one model time, which advances only in the service's deadline
 waits; a wait ends at its target or at the next scheduled owner event, whichever comes first. The entry registers
@@ -12,9 +12,10 @@ hold words that g2d.c's entry checks accept (PERI0 enabled and locked, its 300M 
 reset, INTID 83 quiet); they are not a board measurement. The open is stopped at its first CCU write, the first step
 after the row's ON answer.
 
-Bounds, with T the time the open starts and limit the open's deadline, min(T + 850,000 us, the session end - 10 ms):
-- the supply wait ends at limit: the startup deadline the supply deadline is anchored at is the session deadline,
-  which lies past limit;
+Bounds, with T the time the open starts and limit the open's deadline, the caller's (ss_g2d_open_until; T + 850,000 us
+unless a case says otherwise):
+- the supply wait ends at limit: the startup deadline the supply deadline is anchored at is none, which lies past
+  limit;
 - the row wait ends at min(request time + 10,000 + 2,000 us, limit).
 No register is written before the row's ON answer: a refusal and a row timeout leave every modeled register as the
 open found it.
@@ -25,17 +26,18 @@ Cases:
   transition record.
 - verified-during: DCDC2 is verified at T + 8,000 us, during the supply wait, which targets limit. The row is
   requested at the verification, reads PENDING, and is answered ON.
-- supply-deadline-passes: DCDC2 is never verified. The one wait targets the supply deadline, T + 500,000 us, and the
+- supply-deadline-passes: DCDC2 is never verified. The one wait targets the supply deadline, which is limit, and the
   open is refused at it with G2D_STEP_SUPPLY, the service CLOSED and no row request.
-- supply-deadline-clipped: as supply-deadline-passes, with the session ending 60 ms after T: the wait targets the
-  open's deadline, T + 50,000 us, and the open is refused there.
+- supply-deadline-clipped: as supply-deadline-passes, with the caller's deadline 50 ms after T: the wait targets it,
+  T + 50,000 us, and the open is refused there.
 - clock-read-fails: DCDC2 is not verified and the provider's clock read fails, so the supply deadline is 0: the open is
   refused at G2D_STEP_SUPPLY with no wait and no row request.
 - row-answer-after-supply: DCDC2 is verified at T + 3,000 us and the owner answers the row 11,000 us after the request,
   inside the 12,000 us row deadline. The open proceeds.
 - row-timeout: DCDC2 is verified before the open and the row is never answered. The row wait targets the row deadline
-  and the open fails there with G2D_STEP_ROW_TIMEOUT, the service FAULT.
-- row-deadline-clipped: as row-timeout, with the session ending 18 ms after T: the row wait targets the open's
+  and the open fails there with G2D_STEP_ROW_TIMEOUT, the service FAULT; outside a stop the owner then begins the
+  service's close, where the model ends.
+- row-deadline-clipped: as row-timeout, with the caller's deadline 8 ms after T: the row wait targets the open's
   deadline, T + 8,000 us, not T + 12,000 us, and the open fails there.
 
 Mutants, each g2d.c compiled with one text changed and linked with the image's own link command into the output
@@ -70,6 +72,7 @@ STUBS, STACK = 0x60100000, 0x60800000
 PMIC_NOW, NOTIFY = STUBS, STUBS + 0x100
 T0 = 2_000_000
 OPEN_ALLOWANCE_US = 850_000            # Deadline submitted by the modeled caller.
+NO_DEADLINE_US = (2**64 - 1) // 24    # OS_NO_DEADLINE_US (apps/os/os.h)
 PCK_BOUND_US, TICK_US = 10_000, 1000
 DCDC2_VERIFIED = 1 << 2                # A733_POWER_DCDC2_VERIFIED
 GENERATION_MASK = 0xffffffff >> 3      # A733_POWER_ROW_GENERATION_MASK
@@ -93,16 +96,16 @@ CASES = {
     'verified-before': dict(verified=0, answer=600),
     'verified-during': dict(verified=T0 + 8000, answer=600),
     'supply-deadline-passes': dict(),
-    'supply-deadline-clipped': dict(session=T0 + 60_000),
+    'supply-deadline-clipped': dict(deadline=T0 + 50_000),
     'clock-read-fails': dict(clock_fails=True),
     'row-answer-after-supply': dict(verified=T0 + 3000, answer=11_000),
     'row-timeout': dict(verified=0),
-    'row-deadline-clipped': dict(verified=0, session=T0 + 18_000),
+    'row-deadline-clipped': dict(verified=0, deadline=T0 + 8_000),
 }
 
 
 def load(path):
-    image = Image(path, {'board_application', 'a733_board_session', 'board_provider', 'a733_native_usb',
+    image = Image(path, {'board_provider', 'a733_native_usb',
                          'a733_rail_leases', 'a733_power_domains', 'a733_power_service_config', 'a733_pmic',
                          'a733_pmic_config', 'a733_power_domain_row', 'a733_power_transition', 'a733_rail_token',
                          'a733_clock_token', 'ss_g2d_info', 'ss_g2d_transition'})
@@ -122,7 +125,7 @@ def load(path):
     return image, fields, enums
 
 
-def run_case(image, fields, enums, name, verified=None, answer=None, session=60_000_000, clock_fails=False):
+def run_case(image, fields, enums, name, verified=None, answer=None, deadline=T0 + OPEN_ALLOWANCE_US, clock_fails=False):
     uc = harness_machine()
     map_segments(uc, image.segments)
     for base, size in ((CCU, 0x2000), (R_CCU, 0x1000), (PCK1, 0x1000), (RTC, 0x1000), (GICD, 0x1000), (STUBS, 0x1000)):
@@ -137,8 +140,6 @@ def run_case(image, fields, enums, name, verified=None, answer=None, session=60_
         put(address, word)
     g2d = image.address('g2d', UNIT)
     def field(n): return g2d + fields[n]
-    board = image.address('board')
-    put(board + L['board_application']['session'] + L['a733_board_session']['deadline_us'], session, 8)
     providers = image.address('providers')
     domains = providers + L['board_provider']['domains']
     shared = providers + L['board_provider']['shared']
@@ -147,7 +148,6 @@ def run_case(image, fields, enums, name, verified=None, answer=None, session=60_
     put(domains + L['a733_power_domains']['pmic'], pmic, 8)
     put(domains + L['a733_power_domains']['config'] + L['a733_power_service_config']['tick_us'], TICK_US)
     put(pmic + L['a733_pmic']['pmic_bus_ops'], PMIC_NOW, 8)     # its first member, now
-    put(pmic + L['a733_pmic']['config'] + L['a733_pmic_config']['startup_deadline'], session, 8)
     if verified == 0:
         put(authority, DCDC2_VERIFIED)
     # The leases the start entry and an earlier open left held, the domain-1 row that the start entry registered, and
@@ -158,7 +158,7 @@ def run_case(image, fields, enums, name, verified=None, answer=None, session=60_
     row = field('row')
     RL = L['a733_power_domain_row']
     put(row + RL['domains'], domains, 8); put(row + RL['notify'], NOTIFY, 8); put(row + RL['domain'], 1)
-    put(field('job_deadline'), T0 + OPEN_ALLOWANCE_US, 8)
+    put(field('job_deadline'), deadline, 8)
     put(field('dev.phase'), enums['OS_DEVICE_CLOSED']); put(field('op'), enums['OPEN_OP']); put(field('request'), enums['POSTED'])
 
     state = {'time': T0, 'waits': [], 'request_at': None, 'answer_at': None, 'stopped': None, 'unmapped': None,
@@ -248,6 +248,12 @@ def run_case(image, fields, enums, name, verified=None, answer=None, session=60_
     for base, size in ((CCU, 0x2000), (R_CCU, 0x1000), (PCK1, 0x1000), (RTC, 0x1000), (GICD, 0x1000)):
         uc.hook_add(UC_HOOK_MEM_WRITE, written, begin=base, end=base + size - 1)
     hook_addresses(uc, {NOTIFY}, lambda m, a, s, u: notify(m))
+    # A failed open outside a stop is closed by its owner at once (apps/os/device-fault.h os_device_contain): the
+    # close's first store, close_started set (the open clears it), ends the model there, with the service still FAULT.
+    # The close's own path is os-g2d-operation's.
+    close_started = field('dev.close_started')
+    uc.hook_add(UC_HOOK_MEM_WRITE, lambda m, access, address, size, value, data: value and stop('contained close')(m),
+                begin=close_started, end=close_started + 3)
 
     def unmapped(m, access, address, size, value, data):
         state['unmapped'] = (access, hex(address), hex(m.reg_read(UC_ARM64_REG_PC)))
@@ -274,10 +280,10 @@ def run_case(image, fields, enums, name, verified=None, answer=None, session=60_
     return record
 
 
-def expect(record, enums, verified=None, answer=None, session=60_000_000, clock_fails=False):
+def expect(record, enums, verified=None, answer=None, deadline=T0 + OPEN_ALLOWANCE_US, clock_fails=False):
     """The bounds and outcome the case must show; an empty list when it does."""
     problems = []
-    limit = min(T0 + OPEN_ALLOWANCE_US, session - 10_000)
+    limit = deadline
     supply = 0 if clock_fails else limit
     if record['register_writes']:
         problems.append(f"no register may be written before the row's ON answer: {record['register_writes'][:6]}")
@@ -307,9 +313,10 @@ def expect(record, enums, verified=None, answer=None, session=60_000_000, clock_
     if not row_waits or row_waits[0][2] != row:
         problems.append(f'the row wait must target {row} us: {row_waits}')
     if answer is None:
-        if record['result'] != -1 or record['fault_step'] != enums['G2D_STEP_ROW_TIMEOUT'] or \
+        if record['stopped'] != 'contained close' or record['fault_step'] != enums['G2D_STEP_ROW_TIMEOUT'] or \
                 record['phase'] != enums['OS_DEVICE_FAULT'] or record['end'] != row:
-            problems.append(f'the open must fail at the row deadline {row} us with ROW_TIMEOUT, FAULT: {record}')
+            problems.append(f'the open must fail at the row deadline {row} us with ROW_TIMEOUT, and its owner '
+                            f'begin the close: {record}')
         return problems
     if record['stopped'] != 'first CCU write':
         problems.append(f'the open must proceed to its first CCU write after the ON answer: {record}')

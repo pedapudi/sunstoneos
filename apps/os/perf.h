@@ -6,7 +6,7 @@
 /* USB0 operation 8. The request's flags byte is the command: 0 report, 1 read
  * back, 2 switch. A switch names the mode in offset bits 9:8 (1 high, 2 low)
  * and the blocks in bits 4:0 (bit 0 CPU-L, 1 CPU-B, 3 GPU, 4 NPU) and the
- * session's epoch in the generation field. The answer is the report alone,
+ * boot's epoch in the generation field. The answer is the report alone,
  * without the 64-byte frame header. */
 #define OS_PERF_OP 8u
 #define OS_PERF_REPORT_MAGIC UINT32_C(0x4d465250) /* "PRFM" */
@@ -33,8 +33,9 @@ struct os_perf_report {
 };
 _Static_assert(sizeof(struct os_perf_report)==OS_PERF_REPORT_BYTES,"OS performance report geometry");
 /* The image's boot mode (1 high, 2 low), which the link check records. */
-/* The performance-mode service is on when the session grants the CPU clock with perf, and its boot mode is the grant's
- * (1 high, 2 low). Both are loads of the admitted session. */
+/* The performance-mode service is on when the chip's speed bin has performance modes, and its boot mode is the high one
+ * (1). os_cpu_perf_modes (apps/os/cpu.c) answers from the clock record that the thermal start read. */
+int os_cpu_perf_modes(void);
 int os_perf_enabled(void);
 unsigned os_perf_boot_mode(void);
 /* Thermal task only. A boot phase, active engine or posted command needs the short owner retry. */
@@ -44,7 +45,7 @@ struct a733_thermal_policy;
 /* Thermal task, in os_cpu_clock_step after each driver burst, with that
  * burst's result: one bounded service step. Returns 1 once the boot switch
  * has finished, 0 before, and -1 after publishing a terminal failure. The
- * caller must end the session on -1, preserving retained ownership. */
+ * caller must fail the board on -1, preserving retained ownership. */
 int os_perf_step(struct a733_cpu_clock *, const struct a733_thermal_policy *, int burst);
 /* The failure record's value word after os_perf_step returned -1 (apps/os/cpu.c): bit 31 set, 2:0 the burst's driver
  * result, 3 the service's failed flag, 8:4 the engine's retained blocks, 11:9 its failed block (5 none), 13:12 the

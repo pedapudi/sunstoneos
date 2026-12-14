@@ -284,7 +284,6 @@ static int init_route(struct a733_i2s_platform *s, struct a733_audio_parent *par
         unsigned pin = requests[i].pb_pin;
         if (pin < 4 || pin > 8 || (pin != 4 && pin != 5 && pin != 6 && (data_pin?pin!=data_pin:(pin!=7 && pin!=8))) || (mask & BIT(pin)) ||
             requests[i].desired.function != 3 ||
-            !a733_pin_config_valid(pin,requests[i].expected) ||
             !a733_pin_config_valid(pin,requests[i].desired)) return 0;
         mask |= BIT(pin);
     }

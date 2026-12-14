@@ -1,33 +1,7 @@
 #ifndef SUNSTONE_APP_LARGE_H
 #define SUNSTONE_APP_LARGE_H
 #include "app_region.h"
-#include "sunstone_large.h"
-/* One admitted large region of an application. */
-struct large_slot {
-    uint64_t base, bytes;
-    uint32_t index, flags, state, error;
-    uint64_t loaded, total, started_us, finished_us;
-    uint64_t copy_us, digest_us;      /* time the loader spent copying into the region and hashing; the rest of the load is the card */
-};
-/* Take every region of the application's records from the ledger, all or nothing. out has out_capacity
- * (at least count) entries and is indexed by the record's index. Returns an app_region_status; on failure
- * nothing is held. */
-int large_admit(struct app_region_ledger *, uint16_t owner, const struct ss_large_region *records, unsigned count,
-                struct large_slot *out, unsigned out_capacity);
-
-/* The allocator that large_admit_with takes regions from. acquire reserves bytes (rounded up to 2 MiB) for owner and
- * returns the base and rounded size; release gives back the region that starts at base. Both return an
- * app_region_status. */
-struct large_allocator {
-    void *ctx;
-    int (*acquire)(void *ctx, uint16_t owner, uint64_t bytes, unsigned access, uint64_t *base, uint64_t *rounded);
-    int (*release)(void *ctx, uint16_t owner, uint64_t base);
-};
-int large_admit_with(const struct large_allocator *, uint16_t owner, const struct ss_large_region *records, unsigned count,
-                     struct large_slot *out, unsigned out_capacity);
-
-/* The block device the loader reads, supplied by the board; the default is none (the regions then fail
- * as unloadable and the application learns it). */
+/* The card's block device, supplied by the board's SD binding (apps/os/large_sd.c). */
 #include "fat32_ro.h"
 struct os_large_device {
     struct fat32_device sync;          /* absolute sectors; used for the volume's metadata between requests */
@@ -37,15 +11,9 @@ struct os_large_device {
     uint32_t buffer_sectors;
 };
 const struct os_large_device *os_large_device(void);
-/* Called by the loader task after its last region: release the device (the SD binding restores clock, pins and rail). */
+/* Release the device (the SD binding restores clock, pins and rail). */
 void os_large_device_close(void);
-/* 1 when the image's loader task reads the card (apps/os/large_load.c): a region that is not the heap starts the task, and
- * a region with a source makes it open the device. Fixed for the image. */
-int os_large_reads_card(void);
-/* The loader's access to the admitted regions (apps/os/large.c). */
-unsigned os_large_count(void);
-struct aarch64_translation;
-struct large_slot *os_large_slot_mutable(unsigned index);
-const struct ss_large_region *os_large_record(unsigned index);
-void os_large_finish(unsigned index, unsigned state, uint32_t error);   /* final state, wakes the waiters */
+/* The application's extent that holds address (apps/os/large.c): base, size and SS_ACCESS_* bits; 0 when the address is
+ * not in memory the application took with ss_memory_acquire or that a device class holds for it. */
+int os_large_extent(uint64_t address, uint64_t *base, uint64_t *bytes, unsigned *access);
 #endif

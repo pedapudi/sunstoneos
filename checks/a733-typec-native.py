@@ -205,9 +205,12 @@ def checkpoint(uc,a,n,context):
 def failure(uc,a,n,context):
  text=bytes(uc.mem_read(uc.reg_read(UC_ARM64_REG_X0),512)).split(b'\0')[0].decode(errors='replace')
  panic.append({'file':text,'line':uc.reg_read(UC_ARM64_REG_X1)});uc.emu_stop()
+# A fault's containment (a733_fault_block.h) gates and resets S_TWI1 after the deadline that caused the fault: reading
+# R_CCU+0x19c and writes that only clear its bits are not device access, so they may follow the deadline.
+def containment(a,value=None):return a==0x0701019c and (value is None or not value&~get(a))
 def read(uc,access,a,n,value,context):
  if a>=0x40000000:return
- if variable('typec_deadline_crossed'):
+ if variable('typec_deadline_crossed') and not containment(a):
   put(symbols['typec_late_mmio'],variable('typec_late_mmio')+1)
   raise AssertionError(('MMIO after return deadline',hex(a),test_time()))
  state['mmio']+=1;put(symbols['typec_mmio_count'],state['mmio'])
@@ -238,7 +241,7 @@ def read(uc,access,a,n,value,context):
    put(symbols['typec_deadline_crossed'],1);put(symbols['typec_cross_deadline'],0)
 def write(uc,access,a,n,value,context):
  if a>=0x40000000:return
- if variable('typec_deadline_crossed'):
+ if variable('typec_deadline_crossed') and not containment(a,value):
   put(symbols['typec_late_mmio'],variable('typec_late_mmio')+1)
   raise AssertionError(('MMIO after return deadline',hex(a),test_time()))
  state['mmio']+=1;put(symbols['typec_mmio_count'],state['mmio'])

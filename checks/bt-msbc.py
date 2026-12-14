@@ -7,7 +7,7 @@ import hashlib
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ['checks/bt-msbc.c', 'drivers/bluetooth/bt_msbc.c', 'include/bt_msbc.h', 'apps/bluetooth/msbc-source.json']
+CHECK_INPUTS = ['checks/bt-msbc.c', 'drivers/bluetooth/bt_msbc.c', 'include/bt_msbc.h', 'drivers/bluetooth/msbc-source.json']
 GATE_RUNS = [['--sbc', '{cache}/sources/bluetooth-msbc', '--output', '{output}']]
 
 
@@ -18,7 +18,7 @@ def main():
     options = parser.parse_args()
     options.output.mkdir(parents=True, exist_ok=False)
     # The codec under test is the pinned one: every manifest file must match before it is compiled.
-    for source in json.loads((ROOT / 'apps/bluetooth/msbc-source.json').read_text())['sources']:
+    for source in json.loads((ROOT / 'drivers/bluetooth/msbc-source.json').read_text())['sources']:
         digest = hashlib.sha256((options.sbc / source['path']).read_bytes()).hexdigest()
         if digest != source['sha256']:
             raise SystemExit('pinned libsbc input differs: ' + source['path'])

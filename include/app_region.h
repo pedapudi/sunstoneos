@@ -23,8 +23,8 @@
  * (0x80000000 to 0x340000000), which bounds the usable ranges (a range is a run of slots) and the level-2
  * pages of one space (a slot has one level-2 table however many regions touch it), so a space needs at most
  * APP_SPACE_PAGES pages: the root and one table per slot. The number of regions is bounded by the memory:
- * each takes at least one 2 MiB block. A ledger holds the regions the session names; the caller gives it
- * storage for that many, which the image sizes from the session's input, output and large-region limits. */
+ * each takes at least one 2 MiB block. A ledger holds the regions its caller records; the caller gives it
+ * storage for that many. */
 #define APP_REGION_SLOTS 12u
 #define APP_REGION_MAX_REGIONS ((APP_REGION_LIMIT - APP_REGION_FLOOR) / APP_REGION_BLOCK)
 #define APP_SPACE_PAGES (1u + APP_REGION_SLOTS)
@@ -92,7 +92,7 @@ uint64_t app_region_free_bytes(const struct app_region_ledger *);
  * TCR_EL1.AS (bit 36) selects 16 bits in the translation regime. The pool hands out 1 to 65535 only when the
  * hardware has 16 bits and TCR_EL1.AS is set; otherwise 1 to 255, because with AS clear the hardware ignores the
  * upper byte of the ASID field and two spaces would share a number. 0 is the kernel's. The pool gives each number
- * out once and never takes one back: nothing tears a space down today (an application runs until the session ends and
+ * out once and never takes one back: nothing tears a space down today (an application runs until the OS stops and
  * the board resets), so no ASID is reused. A teardown that returned a number would have to clear the space's tables
  * and execute `DSB ISH; TLBI ASIDE1IS, <asid << 48>; DSB ISH` before the number could name another space; until that
  * exists, exhaustion is the refusal (app_asid_alloc returns 0). */

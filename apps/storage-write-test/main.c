@@ -1,88 +1,56 @@
 /* storage-write-test: creates /sunstone-test/sunstone-region-test.bin (512 MiB, the counter-mode SHA-256 stream of
  * tools/region_test_file.py) on the card through the FAT32 write service, and measures the write path.
  *
- * It runs only in a session that grants card writes (SS_DEVICE_CARD_WRITE), on the runner's bounded-write admission: the first input is the
- * admitted bounds blob (tools/storage_bounds.py), which the OS verifies against the card before any write. The second input
- * selects a mode (a little-endian u32, then a u64):
- *   0  create the file, sync, close, unmount and report (no read-back); a time guard (guard_expired: one ladder walk and the progress window before the session's deadline) stops the write, syncs and
- *      closes, and reports E_TIMEOUT with the bytes written;
+ * It runs on a bench boot, where the OS volume is in DRAM and the card is free: it opens the card as a block device with
+ * ss_card_open (include/sunstone_storage.h), whose writes the card's write fence admits only inside the FAT32 partition. The
+ * runner admits it on a listed scratch card (tools/storage_bounds.py admit_os). The input /input/mode selects a mode (a
+ * little-endian u32; bytes 16..31 are mode 9's range):
+ *   0  create the file, sync, close, unmount and report (no read-back); in the host guard check a time guard (guard_expired, GUARD_US) stops the
+ *      write, syncs and closes, and reports E_TIMEOUT with the bytes written;
  *   5  continue the file to FILE_BYTES: the existing file must be a whole number of CHUNKs and at most FILE_BYTES, and its first CHUNK must be the
  *      stream's; the stream then appends from that offset under the same guard, with the per-phase timings (volume_size is the size found);
- *   6  open the card for reading and report (the QEMU boot check of the read-only open);
- *   4  open the card, enable the writes and report (the QEMU boot check; no mount, no write);
  *   3  read the whole file back against the stream and report (a separate run; the file must be FILE_BYTES long);
- *   1  interruption, lifetime 1: wait until CUT_WINDOW_US before the session's own deadline (grant->finish_by_us), then create the NEW file
- *      INT_PATH and write the stream into it (a sync every 8 MiB, at most INT_CAP bytes) until the OS ends the session at that deadline, in the
- *      middle of a flush. It never touches PATH. No result is returned: the session is cut;
- *   8  interruption, lifetime 2: mount with recovery (the writer is enabled), report what recovery did, read the interrupted file back against the
- *      stream up to the size the volume holds, and report the size of PATH (written_bytes), which must be unchanged;
- *   2  read back the file at PATH against the stream and report (read-only open);
- *   9  format a FAT32 volume (scratch cards only; the bounds admit writes inside the partition and nothing else): zero both FATs and the root
- *      cluster, set FAT entries 0 to 2, rewrite the FSInfo sector. written_bytes is the bytes zeroed; no file is created. With bytes 16..31 of the mode input zero
+ *   2  read back the file at PATH against the stream and report;
+ *   4  open the card and report (the QEMU boot check of the open; no mount, no write);
+ *   9  format a FAT32 volume (scratch cards only): zero both FATs and the root cluster, set FAT entries 0 to 2, rewrite the FSInfo sector.
+ *      written_bytes is the bytes zeroed; no file is created. With bytes 16..31 of the mode input zero
  *      the volume is the MBR partition and its boot sector and geometry are kept. With a nonzero (u64 first sector, u64 sector count) there instead, a new
  *      volume is created at exactly that range, which must lie wholly inside the MBR's FAT32 partition (status 14 and nothing written otherwise) and hold at
  *      least 65,525 clusters: the geometry of `mkfs.fat -F 32 -s 32 -R 32 -h first` (512-byte sectors, 32 sectors per cluster, 32 reserved sectors, two FATs
  *      sized by the Microsoft formula, root cluster 2, FSInfo at 1, backup boot sector at 6 and backup FSInfo at 7, label "NO NAME"). The FATs and the root
  *      cluster are written first, the FSInfo sectors and the backup boot sector next and the boot sector last, so an interrupted run leaves no valid-looking volume.
- *      The new volume is then mounted and unmounted at `first`. The MBR is not changed; a later mode 10 write of sector 0 points the partition at it.
- *  10  write one raw extent below the partition (the boot-area class of tools/storage_bounds.py): the mode input is a 512-byte header (u32 10, u32 0,
- *      u64 first sector) followed by the candidate sectors, up to one boot slot of 40,960 sectors. The extent must equal the blob's single write range, or
- *      nothing is written (status 14). The OS re-reads the blob's backup ranges before the first write. The application writes the extent in ascending
- *      pieces from the flush region with its first sector last (write_extent), reads it back, compares it with the candidate and re-reads sector 0. An extent that does not start at sector 0 must
- *      leave sector 0 as it was; an extent that starts at sector 0 (an MBR write) must leave sector 0 equal to the candidate's first sector (status 15
- *      otherwise). The application then re-reads the MBR, so a new partition entry takes effect, and mounts and unmounts that FAT32 partition without writing,
- *      so a raw write ends at a validated filesystem point (status 4 when the MBR no longer holds exactly one FAT32 entry, 5 when the mount fails).
- *      Result: written_bytes the bytes written (with the zero sectors), flushes the pieces, recoveries the first sector's re-zero (write_extent), flush_ticks and read_ticks the write and read-back times, mismatches and first_mismatch
- *      the read-back comparison, volume_size 1 when sector 0 read as expected (see above), and the histogram words 0..7 the read-back SHA-256 and 8..15
- *      the candidate's SHA-256, both computed on the board.
- * The result (512 bytes) carries the write rate, the flush latency percentiles, the wear counters, the owner task's busy
- * time, and the measured CPU clock. Rates are figures only for an image at the approved top operating points. */
+ *      The new volume is then mounted and unmounted at `first`. The MBR is not changed; nothing in the OS writes it.
+ * Writes below the partition (boot slots, the monitor package) are apps/card-install's. The result (512 bytes) carries the
+ * write rate, the flush latency percentiles, the wear counters, the owner task's busy time, and the measured CPU clock. Rates
+ * are figures only for an image at the approved top operating points. */
 #include "sunstone_app.h"
 #include "fat32_rw.h"
 #include <sunstone_stack_callbacks.h>
-#include "../os/sd_hw.h"                          /* the owner's ladder walk (OS_SD_SESSION_LADDER_US), for the time guard */
 #include <string.h>
 
-void storage_write_main(const struct ss_grant *grant);
+void storage_write_main(void);
 void storage_write_init(void);
-#define STORAGE_WRITE_REGION_BOUNDS 0u
-#define STORAGE_WRITE_REGION_MODE 1u
 
 #define MIB (UINT64_C(1) << 20)
 #ifndef FILE_BYTES                                /* the host guard check shrinks the file and the guard */
 #define FILE_BYTES (512 * MIB)
 #endif
 #define PATH "/sunstone-test/sunstone-region-test.bin"
-#define INT_PATH "/sunstone-test/interrupt-test.bin"      /* the interruption test writes only here */
-#ifndef INT_CAP
-#define INT_CAP (64 * MIB)
-#endif
-#ifndef CUT_WINDOW_US
-#define CUT_WINDOW_US UINT64_C(4000000)
-#endif
 #define CHUNK 65536u
-#ifndef SYNC_EVERY
-#define SYNC_EVERY (8 * MIB)
-#endif
 #define MAX_FLUSHES 4096u
-/* The longest gap between progress calls that supervision allows. The session builder (tools/storage_session.py) reads it: the owner's wait
- * is declared blocked up to its bound, and the supervisor finds the application stale one window later. */
+/* The longest gap between progress calls that supervision allows: the owner's wait is declared blocked up to its bound, and
+ * the supervisor finds the application stale one window later. */
 #define PROGRESS_WINDOW_US UINT64_C(2000000)
 #define TAG UINT64_C(0x5357544553544f4b)          /* "SWTESTOK" */
 #define COUNTER_HZ UINT64_C(24000000)
-/* Stop starting writes with enough time for the default recovery allowance
- * and a final sync. The application grant supplies the total deadline.
- * The host fixture can override the close reserve or phase duration. */
-#ifndef CLOSE_RESERVE_US
-#define CLOSE_RESERVE_US (OS_SD_SESSION_LADDER_US + PROGRESS_WINDOW_US)
-#endif
+/* A run ends when its work ends; the runner's --run-seconds (default 180 s) covers the whole 512 MiB write. The host guard
+ * check gives a duration from the main task's start (GUARD_US) so that the stop and clean close of a write or read-back on a
+ * slow card can be checked. */
+static uint64_t main_ticks;                       /* the main task's start */
 #ifdef GUARD_US
-static int guard_expired(uint64_t since_ticks) { return (ss_counter_ticks() - since_ticks) * 1000000u / COUNTER_HZ >= GUARD_US; }
-static void guard_set(const struct ss_grant *grant) { (void)grant; }
+static int guard_expired(void) { return (ss_counter_ticks() - main_ticks) * 1000000u / COUNTER_HZ >= GUARD_US; }
 #else
-static uint64_t guard_at_us;                      /* absolute counter time to stop by; 0: the session has no deadline */
-static int guard_expired(uint64_t since_ticks) { (void)since_ticks; return guard_at_us && ss_counter_ticks() * 1000000u / COUNTER_HZ >= guard_at_us; }
-static void guard_set(const struct ss_grant *grant) { guard_at_us = grant->finish_by_us > CLOSE_RESERVE_US ? grant->finish_by_us - CLOSE_RESERVE_US : 0; }
+static int guard_expired(void) { return 0; }
 #endif
 
 /* One SHA-256 compression of a 64-byte block from the standard initial state (sha256_ce.S; ARMv8 Cryptographic Extension). */
@@ -142,48 +110,6 @@ static void stream_fill(uint8_t *dst, uint64_t offset, size_t n)
     }
 }
 
-/* --- SHA-256 of a byte stream (FIPS 180-4), for the raw-extent mode's read-back and candidate ------------------------- */
-struct sha256 { uint32_t h[8]; uint8_t block[64]; uint64_t bytes; };
-static void sha256_compress(uint32_t h[8], const uint8_t m[64])
-{
-    uint32_t w[64], v[8];
-    for (unsigned i = 0; i < 16; ++i) w[i] = (uint32_t)m[4 * i] << 24 | (uint32_t)m[4 * i + 1] << 16 | (uint32_t)m[4 * i + 2] << 8 | m[4 * i + 3];
-    for (unsigned i = 16; i < 64; ++i) {
-        uint32_t s0 = ROR(w[i - 15], 7) ^ ROR(w[i - 15], 18) ^ (w[i - 15] >> 3), s1 = ROR(w[i - 2], 17) ^ ROR(w[i - 2], 19) ^ (w[i - 2] >> 10);
-        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-    }
-    memcpy(v, h, sizeof v);
-    for (unsigned i = 0; i < 64; ++i) {
-        uint32_t t1 = v[7] + (ROR(v[4], 6) ^ ROR(v[4], 11) ^ ROR(v[4], 25)) + ((v[4] & v[5]) ^ (~v[4] & v[6])) + K[i] + w[i];
-        uint32_t t2 = (ROR(v[0], 2) ^ ROR(v[0], 13) ^ ROR(v[0], 22)) + ((v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]));
-        v[7] = v[6]; v[6] = v[5]; v[5] = v[4]; v[4] = v[3] + t1; v[3] = v[2]; v[2] = v[1]; v[1] = v[0]; v[0] = t1 + t2;
-    }
-    for (unsigned i = 0; i < 8; ++i) h[i] += v[i];
-}
-static void sha256_init(struct sha256 *s)
-{
-    static const uint32_t iv[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
-    memcpy(s->h, iv, sizeof iv); s->bytes = 0;
-}
-static void sha256_add(struct sha256 *s, const uint8_t *p, size_t n)
-{
-    while (n) {
-        size_t at = (size_t)(s->bytes % 64), take = 64 - at < n ? 64 - at : n;
-        memcpy(s->block + at, p, take);
-        s->bytes += take; p += take; n -= take;
-        if (at + take == 64) sha256_compress(s->h, s->block);
-    }
-}
-static void sha256_end(struct sha256 *s, uint8_t out[32])
-{
-    uint64_t bits = s->bytes * 8;
-    uint8_t pad[72] = {0x80};
-    size_t at = (size_t)(s->bytes % 64), n = (at < 56 ? 56 : 120) - at;
-    for (unsigned i = 0; i < 8; ++i) pad[n + i] = (uint8_t)(bits >> (56 - 8 * i));
-    sha256_add(s, pad, n + 8);
-    for (unsigned i = 0; i < 8; ++i) { out[4 * i] = (uint8_t)(s->h[i] >> 24); out[4 * i + 1] = (uint8_t)(s->h[i] >> 16); out[4 * i + 2] = (uint8_t)(s->h[i] >> 8); out[4 * i + 3] = (uint8_t)s->h[i]; }
-}
-
 /* --- the CPU clock: a chain of dependent adds timed against the 24 MHz counter ------------------------------------- */
 static uint64_t cpu_cycles_per_second(uint64_t *ticks_out)
 {
@@ -191,14 +117,21 @@ static uint64_t cpu_cycles_per_second(uint64_t *ticks_out)
     *ticks_out = 0;
     return 0;
 #else
-    const uint64_t loops = 20000000u;                       /* 64 dependent adds each */
-    uint64_t t0 = ss_counter_ticks(), x = 0, n = loops;
-    __asm__ volatile(
-        "1:\n" ".rept 64\n" "add %[x], %[x], #1\n" ".endr\n" "subs %[n], %[n], #1\n" "b.ne 1b\n"
-        : [x] "+r"(x), [n] "+r"(n) : : "cc");
-    uint64_t t1 = ss_counter_ticks();
-    *ticks_out = t1 - t0;
-    return x == loops * 64 && t1 > t0 ? loops * 64 * 24000000u / (t1 - t0) : 0;
+    /* 20 pieces of a million loops of 64 dependent adds, each timed on its own, with progress between them: the whole
+     * chain takes about a second on the A733 and longer under emulation, past the progress window. */
+    const uint64_t pieces = 20u, loops = 1000000u;
+    uint64_t ticks = 0, x = 0;
+    for (uint64_t p = 0; p < pieces; ++p) {
+        uint64_t n = loops;
+        const uint64_t t0 = ss_counter_ticks();
+        __asm__ volatile(
+            "1:\n" ".rept 64\n" "add %[x], %[x], #1\n" ".endr\n" "subs %[n], %[n], #1\n" "b.ne 1b\n"
+            : [x] "+r"(x), [n] "+r"(n) : : "cc");
+        ticks += ss_counter_ticks() - t0;
+        ss_progress();
+    }
+    *ticks_out = ticks;
+    return x == pieces * loops * 64 && ticks ? pieces * loops * 64 * 24000000u / ticks : 0;
 #endif
 }
 
@@ -217,14 +150,14 @@ struct result {
     uint32_t irq_entries[8];                         /* handler entries of INTID 193 per core */
     uint64_t sdmode[5];                              /* the bus speed mode and its steps (ss_storage_mode; apps/os/large_sd.c, os_sd_mode) */
 };
-_Static_assert(sizeof(struct result) == 512, "result size is the --result-bytes of its session");
+_Static_assert(sizeof(struct result) == 512, "result size is the runner's --result-bytes");
+const uint32_t ss_result_bytes = sizeof(struct result);
 static struct result r;
 
-static int card_open, activity;
+static int activity;
 static void finish_report(void)
 {
     if (activity) { ss_activity_end(r.status == 0); activity = 0; }          /* closes the thermal window the image reports */
-    if (card_open) { (void)ss_storage_close(); card_open = 0; }
     uint64_t space;                                                         /* app_core bits 34:32: the owner's address space at its first instruction */
     if (ss_storage_owner_space(&space)) r.app_core = (r.app_core & 0xffffffffu) | (space & 7) << 32;
     uint64_t bank;                                                          /* app_core bits 51:35: the PF bank record (ss_storage_pf_bank) */
@@ -232,8 +165,7 @@ static void finish_report(void)
     ss_finish(&r, sizeof r);
 }
 #define E_MISMATCH 13
-#define E_EXTENT 14        /* mode 10: the extent is not the blob's single write range, or the candidate is not whole sectors; nothing written */
-#define E_SECTOR0 15       /* mode 10: sector 0 read differently from what the extent implies (unchanged, or the candidate's first sector) */
+#define E_EXTENT 14        /* mode 9: the new volume's range is not inside the partition; nothing written */
 enum { OK = 0, E_BOUNDS = 1, E_REGION = 2, E_DEVICE = 3, E_MBR = 4, E_MOUNT = 5, E_DIR = 6, E_OPEN = 7, E_WRITE = 8, E_CLOSE = 9, E_READ = 10, E_TIMEOUT = 11, E_SIZE = 12 };
 
 static uint32_t flush_ticks[MAX_FLUSHES];
@@ -288,7 +220,7 @@ static void verify(const char *path, uint64_t bytes)
 {
     uint64_t t0 = ss_counter_ticks();
     /* The phases of a read-back, for the result: flush_ticks is the time inside fwr_read, generate_ticks the stream, close_ticks the compare;
-     * flushes counts the reads and written_bytes the bytes compared. A guard (guard_expired, since the start of the verify) stops it with E_TIMEOUT
+     * flushes counts the reads and written_bytes the bytes compared. A guard (guard_expired, host check only) stops it with E_TIMEOUT
      * and the offset in detail, so a slow read still returns what it measured. */
     size_t step = CHUNK;
     uint8_t *rd = check, *gen = chunk;
@@ -313,7 +245,7 @@ static void verify(const char *path, uint64_t bytes)
         r.close_ticks += ss_counter_ticks() - a2;
         r.written_bytes = off + n;
         ss_progress();
-        if (guard_expired(t0) && off + n < bytes) { r.status = E_TIMEOUT; r.detail = off + n; break; }
+        if (guard_expired() && off + n < bytes) { r.status = E_TIMEOUT; r.detail = off + n; break; }
     }
     r.read_ticks = ss_counter_ticks() - t0;
 }
@@ -413,113 +345,33 @@ static int format_partition(uint64_t base, uint64_t sectors, int fresh)
     return OK;
 }
 
-/* Mode 10: the header's extent, checked against the blob's single write range (SSBW0003: magic, write count, backup count, digest, ranges, CID). */
-#define EXTENT_HEADER 512u
-static int extent_of(const struct ss_span *bounds, const struct ss_span *mode, uint64_t *first, uint64_t *count)
-{
-    const uint8_t *b = bounds->base, *m = mode->base;
-    if (mode->bytes <= EXTENT_HEADER || (mode->bytes - EXTENT_HEADER) % 512u || bounds->bytes < 48u + 16u + 16u || memcmp(b, "SSBW0003", 8) ||
-        le32(b + 8) != 1) return 0;
-    *first = le64(m + 8); *count = (mode->bytes - EXTENT_HEADER) / 512u;
-    return le64(b + 48) == *first && le64(b + 56) == *count;
-}
-
-/* Write sectors [from, to) of the candidate (or zeros when src is null) at first + from, in pieces from the flush region. */
-static int write_range(const uint8_t *src, uint64_t first, uint64_t from, uint64_t to, uint32_t piece)
-{
-    for (uint64_t done = from; done < to; ) {
-        uint32_t n = to - done < piece ? (uint32_t)(to - done) : piece;
-        if (src) memcpy(scratch, src + done * 512u, (size_t)n * 512u);     /* the owner writes from the registered flush region */
-        else memset(scratch, 0, (size_t)n * 512u);
-        if (SS_STACK_LOAD(fwr_device.write, device.write)(device.context, first + done, n, scratch) != 1) { r.detail = first + done; return E_WRITE; }
-        done += n; r.written_bytes += (uint64_t)n * 512u; ++r.flushes; ss_progress();
-    }
-    return OK;
-}
-
-/* Read sectors [from, to) back and compare them with the candidate (or zeros when want is null), adding the bytes read to got
- * when given. Returns E_READ, or OK with the differing bytes counted in r.mismatches. */
-static int read_range(const uint8_t *want, uint64_t first, uint64_t from, uint64_t to, uint32_t piece, struct sha256 *got)
-{
-    for (uint64_t done = from; done < to; ) {
-        uint32_t n = to - done < piece ? (uint32_t)(to - done) : piece;
-        if (SS_STACK_LOAD(fwr_device.read, device.read)(device.context, first + done, n, scratch) != 1) { r.detail = first + done; return E_READ; }
-        if (got) sha256_add(got, scratch, (size_t)n * 512u);
-        for (size_t i = 0; i < (size_t)n * 512u; ++i)
-            if (scratch[i] != (want ? want[done * 512u + i] : 0)) { if (!r.mismatches++) r.first_mismatch = done * 512u + i; }
-        done += n; ss_progress();
-    }
-    return OK;
-}
-
-/* Write the candidate over [first, first + count), read it back and compare. Returns 0, or an error status with r.detail the
- * failing sector. The ROM and boot0 accept an image by its first sector (an eGON.BT0 header, a TOC1 header or a slot header), so
- * an extent of more than one sector that does not start at sector 0 keeps that sector invalid until the rest reads back whole
- * (docs/designs/card-boot.md, "Writing and removing the first stage"): the first sector is written as zeros and read back, then
- * the other sectors are written and read back, and the first sector is written last. If the final read-back of the extent
- * differs, the first sector is written as zeros again in the same session; r.recoveries is then 1 when the zeros read back and
- * 2 when they did not. An MBR write is sector 0 alone and is written directly. */
-static int write_extent(const uint8_t *candidate, uint64_t first, uint64_t count)
-{
-    static uint8_t sector0[2][512] __attribute__((aligned(64)));
-    uint32_t piece = device.max_write_sectors ? device.max_write_sectors : 256u;
-    if (piece > scratch_bytes / 512u) piece = (uint32_t)(scratch_bytes / 512u);
-    if (piece > 256u) piece = 256u;                                    /* one read request carries at most 256 blocks (docs/sd-card.md section 5) */
-    if (!piece || SS_STACK_LOAD(fwr_device.read, device.read)(device.context, 0, 1, sector0[0]) != 1) { r.detail = 0; return E_READ; }
-    struct sha256 want, got;
-    sha256_init(&want); sha256_add(&want, candidate, (size_t)count * 512u); sha256_end(&want, (uint8_t *)r.histogram + 32);
-    uint64_t staged = first != 0 && count > 1;                         /* 1: the first sector goes last */
-    int e;
-    uint64_t w0 = ss_counter_ticks();
-    if (staged) {
-        if ((e = write_range(0, first, 0, 1, piece)) || (e = read_range(0, first, 0, 1, piece, 0))) return e;
-        if (r.mismatches) { r.detail = first; return E_MISMATCH; }
-    }
-    if ((e = write_range(candidate, first, staged, count, piece))) return e;
-    if (staged) {
-        if ((e = read_range(candidate, first, 1, count, piece, 0))) return e;
-        if (r.mismatches) return E_MISMATCH;                          /* the first sector still reads as zeros */
-        if ((e = write_range(candidate, first, 0, 1, piece))) return e;
-    }
-    uint64_t w1 = ss_counter_ticks();
-    r.flush_ticks = w1 - w0;
-    sha256_init(&got);
-    e = read_range(candidate, first, 0, count, piece, &got);
-    sha256_end(&got, (uint8_t *)r.histogram);
-    r.read_ticks = ss_counter_ticks() - w1;
-    if (!e && r.mismatches && staged) {
-        uint64_t seen = r.mismatches, at = r.first_mismatch;
-        r.mismatches = 0;
-        int z = write_range(0, first, 0, 1, piece);
-        if (!z) z = read_range(0, first, 0, 1, piece, 0);
-        r.recoveries = !z && !r.mismatches ? 1 : 2;
-        r.mismatches = seen; r.first_mismatch = at;
-    }
-    if (e) return e;
-    if (SS_STACK_LOAD(fwr_device.read, device.read)(device.context, 0, 1, sector0[1]) != 1) { r.detail = 0; return E_READ; }
-    r.volume_size = !memcmp(first == 0 ? candidate : sector0[0], sector0[1], 512);      /* an MBR write must leave the candidate's first sector there */
-    if (r.mismatches) return E_MISMATCH;
-    return r.volume_size ? OK : E_SECTOR0;
-}
-
 void storage_write_init(void)
 {
     ss_main_task(2, 65536, SS_CORE(6));
     ss_progress_window(PROGRESS_WINDOW_US);
 }
-void storage_write_main(const struct ss_grant *grant)
+#define MODE_INPUT "/input/mode"
+void storage_write_main(void)
 {
-    const struct ss_span *bounds = &grant->regions[STORAGE_WRITE_REGION_BOUNDS], *mode = &grant->regions[STORAGE_WRITE_REGION_MODE];
+    main_ticks = ss_counter_ticks();
+    /* The mode: the first 32 bytes of /input/mode (a missing tail reads as zero). */
+    static uint8_t m[32];
+    {
+        int fd = ss_storage_files(1, 512) < 0 ? -1 : ss_file_open(MODE_INPUT, SS_FILE_READ);
+        long got = fd < 0 ? -1 : ss_file_read(fd, 0, m, sizeof m);
+        if (fd >= 0) (void)ss_file_close(fd);
+        if (got < 4) ss_fail(0x5f2);
+    }
     /* The flush buffer: 16 MiB that the storage owner writes from, taken while the application runs. */
     struct ss_span flushed = {.bytes = 16u << 20};
     if (ss_memory_acquire(flushed.bytes, SS_MEMORY_READ | SS_MEMORY_WRITE, &flushed.base) != SS_MEMORY_OK) ss_fail(0x5f1);
     const struct ss_span *flush = &flushed;
     r.tag = TAG; r.counter_hz = 24000000u; r.file_bytes = FILE_BYTES;
     while (!ss_clock_ready()) { ss_progress(); }
-    const uint8_t *m = mode->base;
     uint32_t mode_id = m[0] | m[1] << 8 | m[2] << 16 | (uint32_t)m[3] << 24;
     r.mode = mode_id;
-    r.app_core = grant->main_core;
+    const uint32_t main_core = ss_main_core();
+    r.app_core = main_core;
     {
         /* The boot snapshot of ID_AA64ISAR0_EL1 (EL0 cannot read it): the application's core if it was observed, else the first observed
          * Cortex-A76 core (part 0xd0b), which has the same implementation. `observed` holds a bit per observed core and, from bit 32,
@@ -529,7 +381,7 @@ void storage_write_main(const struct ss_grant *grant)
         for (unsigned c = 0; c < 8; ++c) {
             if (!ss_cpu_observations(c, &o)) continue;
             r.observed |= UINT64_C(1) << c | ((o.isar0 >> 12) & 15) << (32 + 4 * c);
-            if (c == grant->main_core || (!have && ((o.midr >> 4) & 0xfff) == 0xd0b)) { pick = o; have = (c == grant->main_core) ? 2 : 1; }
+            if (c == main_core || (!have && ((o.midr >> 4) & 0xfff) == 0xd0b)) { pick = o; have = (c == main_core) ? 2 : 1; }
         }
         r.isar0 = pick.isar0;
         use_ce = have && ((pick.isar0 >> 12) & 15) != 0;
@@ -544,23 +396,18 @@ void storage_write_main(const struct ss_grant *grant)
     r.cpu_hz = cpu_cycles_per_second(&r.cpu_calibration_ticks);
     ss_progress();
     ss_activity_begin(); activity = 1;                          /* the thermal report covers the card work */
-    uint64_t extent_first = 0, extent_count = 0;
-    if (mode_id == 10 && !extent_of(bounds, mode, &extent_first, &extent_count)) { r.status = E_EXTENT; finish_report(); }
-    card_open = 1;                                             /* enabling opens the card in the owner task, even if it then refuses */
-    /* The read-back modes (2, 3, 6) open the card for reading and verify no bounds: the backup sectors the blob hashes change with every session. */
-    const int read_only = mode_id == 2 || mode_id == 3 || mode_id == 6;                 /* 1 and 8 write: the writer is enabled */
-    if (!(read_only ? ss_storage_open_read() : ss_storage_enable(bounds->base, bounds->bytes))) { r.status = E_BOUNDS; (void)ss_storage_diagnostic(r.diag); finish_report(); }
+    /* The card as a block device, writing from the flush buffer. A card whose partition table gives no fence opens
+     * read-only (1); the read-back modes (2, 3) and the open (4) need no more. */
+    const int card = ss_card_open(flush->base, flush->bytes, &device);
+    if (card < 0 || (card < 2 && mode_id != 2 && mode_id != 3 && mode_id != 4)) { r.status = E_BOUNDS; r.detail = (uint64_t)card; (void)ss_storage_diagnostic(r.diag); finish_report(); }
     scratch = flush->base; scratch_bytes = flush->bytes;
-    if (!ss_storage_region(flush->base, flush->bytes)) { r.status = E_REGION; (void)ss_storage_diagnostic(r.diag); finish_report(); }
-    if (!ss_storage_device(&device)) { r.status = E_DEVICE; (void)ss_storage_diagnostic(r.diag); finish_report(); }
     r.au_sectors = device.au_sectors;
-    if (mode_id == 4 || mode_id == 6) { collect(); finish_report(); }   /* open (4: and enable the writes) only: the QEMU boot checks */
+    if (mode_id == 4) { collect(); finish_report(); }
     uint64_t base, sectors;
     if (!mbr_partition(&base, &sectors)) { r.status = E_MBR; finish_report(); }
-    guard_set(grant);
     uint64_t t_start = ss_counter_ticks();
     if (mode_id == 9) {
-        uint64_t first = mode->bytes >= 32 ? le64(m + 16) : 0, count = mode->bytes >= 32 ? le64(m + 24) : 0;
+        uint64_t first = le64(m + 16), count = le64(m + 24);
         const int fresh = first || count;
         if (!fresh) r.status = (uint64_t)format_partition(base, sectors, 0);
         else if (!count || first < base || first - base > sectors || count > sectors - (first - base)) { r.status = E_EXTENT; r.detail = 1; }   /* inside the partition only */
@@ -572,23 +419,6 @@ void storage_write_main(const struct ss_grant *grant)
             else if ((verified = fwr_unmount(&volume))) { r.status = E_CLOSE; r.detail = (uint64_t)-verified; }
         }
         collect(); r.total_ticks = ss_counter_ticks() - t_start; finish_report();
-    }
-    if (mode_id == 10) {
-        uint8_t hashes[64];
-        if (extent_first + extent_count > base) r.status = E_EXTENT;               /* below the partition only */
-        else r.status = (uint64_t)write_extent((const uint8_t *)mode->base + EXTENT_HEADER, extent_first, extent_count);
-        memcpy(hashes, r.histogram, sizeof hashes);
-        uint64_t rezeroed = r.recoveries;                                            /* write_extent's re-zero of the first sector */
-        /* Raw writes have no filesystem proof until mount and clean unmount validate them. An MBR write may have moved the partition, so the entry is read again. */
-        if (!mbr_partition(&base, &sectors)) { if (!r.status) r.status = E_MBR; }
-        else {
-            int verified = mount(base, sectors);
-            if (verified) { if (!r.status) { r.status = E_MOUNT; r.detail = (uint64_t)-verified; } }
-            else if ((verified = fwr_unmount(&volume)) && !r.status) { r.status = E_CLOSE; r.detail = (uint64_t)-verified; }
-        }
-        collect(); memcpy(r.histogram, hashes, sizeof hashes);                    /* the hashes replace the wear histogram, which raw writes do not fill */
-        r.recoveries = rezeroed;                                                     /* a raw write reports its re-zero in place of the filesystem's recovery count */
-        r.total_ticks = ss_counter_ticks() - t_start; finish_report();
     }
     int rc = mount(base, sectors);
     if (rc) { r.status = E_MOUNT; r.detail = (uint64_t)-rc; finish_report(); }
@@ -602,40 +432,6 @@ void storage_write_main(const struct ss_grant *grant)
         collect(); r.total_ticks = ss_counter_ticks() - t_start;
         (void)fwr_unmount(&volume);
         finish_report();
-    }
-    if (mode_id == 8) {                                               /* the recovery lifetime of the interruption test */
-        uint64_t size = 0, region = 0; int dir = 0;
-        if (fwr_exists(&volume, INT_PATH, &size, &dir) == FWR_OK && !dir) {
-            r.volume_size = size;
-            if (size) verify(INT_PATH, size);
-        } else r.detail = 1;                                           /* no entry: nothing was synced before the cut */
-        if (fwr_exists(&volume, PATH, &region, &dir) == FWR_OK) r.written_bytes = region; else r.status = E_OPEN;
-        collect(); r.total_ticks = ss_counter_ticks() - t_start;
-        rc = fwr_unmount(&volume);
-        if (rc && !r.status) { r.status = E_CLOSE; r.detail = (uint64_t)-rc; }
-        finish_report();
-    }
-    if (mode_id == 1) {                                               /* the cut lifetime: the session's own deadline ends it mid-flush */
-        uint64_t finish_by = grant->finish_by_us;
-        uint64_t cut_at = finish_by - CUT_WINDOW_US;
-        if (!finish_by || finish_by < CUT_WINDOW_US || ss_counter_ticks() * 1000000u / COUNTER_HZ >= cut_at) { r.status = E_SIZE; finish_report(); }
-        while (ss_counter_ticks() * 1000000u / COUNTER_HZ < cut_at) { ss_progress(); ss_usb_wait(2000); }
-        rc = fwr_open(&volume, &file, INT_PATH, FWR_O_CREATE, INT_CAP, flush->base, flush->bytes);   /* CREATE only: it never replaces a file */
-        if (rc) { r.status = E_OPEN; r.detail = (uint64_t)-rc; finish_report(); }
-        uint64_t put_total = 0, last_sync = 0;
-        for (uint64_t off = 0; off < INT_CAP; off += CHUNK) {
-            stream_fill(chunk, off, CHUNK);
-            size_t put = 0;
-            while (put < CHUNK) {
-                put += fwr_write(&file, chunk + put, CHUNK - put);
-                if (fwr_service(&file, 0) < 0) { r.status = E_WRITE; finish_report(); }
-                ss_progress();
-            }
-            put_total = off + CHUNK;
-            if (put_total - last_sync >= SYNC_EVERY) { if (fwr_sync(&file)) { r.status = E_WRITE; finish_report(); } last_sync = put_total; }
-            ss_progress();
-        }
-        for (;;) { ss_progress(); ss_usb_wait(2000); }                  /* the cap came first: wait for the deadline */
     }
     uint64_t start_off = 0;
     unsigned open_mode = FWR_O_CREATE;
@@ -691,7 +487,7 @@ void storage_write_main(const struct ss_grant *grant)
         if (fl > 0) { r.flush_ticks += dt; if (flushes < MAX_FLUSHES) flush_ticks[flushes] = (uint32_t)dt; ++flushes; }
         r.written_bytes = off + CHUNK;
         ss_progress();
-        if ((mode_id == 0 || mode_id == 5) && guard_expired(t_start) && off + CHUNK < FILE_BYTES) { timed_out = 1; break; }
+        if ((mode_id == 0 || mode_id == 5) && guard_expired() && off + CHUNK < FILE_BYTES) { timed_out = 1; break; }
     }
     uint64_t c0 = ss_counter_ticks();
     rc = fwr_close(&file);

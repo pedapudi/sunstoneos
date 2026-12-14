@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Prepare a private peer input, serve one UDP exchange and decode the board result."""
+"""Prepare a private peer input, serve one UDP exchange and decode the board result.
+
+The board reads the prepared file as /input/peer (tools/board.py run --input peer=FILE)."""
 import argparse
 import json
 import math

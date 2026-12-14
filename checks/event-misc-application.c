@@ -1,6 +1,7 @@
 /* Real application wait functions, with FreeRTOS task switching and the real
- * deadline runtime. Device producers and the session are modeled here. */
+ * deadline runtime. Device producers and the board's liveness are modeled here. */
 #include "host_rtos.h"
+#include "application-limits.h"   /* OS_NO_DEADLINE_US, from apps/os/os.h (checks/event-misc-application.py) */
 #include "sunstone_deadline.h"
 #include "sunstone_notify.h"
 #include "sunstone_stack_callbacks.h"
@@ -12,24 +13,22 @@
 #include <string.h>
 static TaskHandle_t main_task;
 static atomic_uint main_wake_pending;
-static struct {struct {uint64_t deadline_us;} session;} board;
 static uint64_t os_application_window_us=1000000;
-enum {OS_SERVICE_APPLICATION};
-static atomic_uint_fast64_t finish_by;
+enum {OS_TASK_APPLICATION};
 static unsigned complete,progresses,waits,race;
 static void os_wake(TaskHandle_t);
 static int board_service_blocked_until(unsigned service,uint64_t until)
 {
-    assert(service==OS_SERVICE_APPLICATION&&until==5000000);
+    /* An application wait without a deadline of its own: the far deadline plus the application's window. */
+    assert(service==OS_TASK_APPLICATION&&until==OS_NO_DEADLINE_US+os_application_window_us);
     if(race){complete=1;os_wake(main_task);}
     return 1;
 }
-/* As apps/os/services.c: the wait's end plus the window, within the session. */
+/* As apps/os/services.c: the wait's end plus the window, never past the cutoff. */
 static int board_service_blocked_wait(unsigned service,uint64_t until,uint64_t cutoff)
-{const uint64_t w=os_application_window_us,end=board.session.deadline_us;uint64_t limit=until>UINT64_MAX-w?UINT64_MAX:until+w;
- if(cutoff>end)cutoff=end;return board_service_blocked_until(service,limit<cutoff?limit:cutoff);}
-static int ss_live(void){return 1;}
-static uint64_t a733_smp_counter(void){return host_counter();}
+{const uint64_t w=os_application_window_us;uint64_t limit=until>UINT64_MAX-w?UINT64_MAX:until+w;
+ return board_service_blocked_until(service,limit<cutoff?limit:cutoff);}
+static int board_live(void *unused){assert(!unused);return 1;}
 static void ss_progress(void){++progresses;}
 static _Noreturn void ss_fail(uint32_t site){fprintf(stderr,"failure %u\n",site);abort();}
 unsigned sunstone_deadline_notify_index(void){return SS_NOTIFY_DEADLINE;}
@@ -59,8 +58,7 @@ static void publish(void *unused)
 {(void)unused;complete=1;os_wake(main_task);}
 static void owner(void *unused)
 {
-    (void)unused;main_task=xTaskGetCurrentTaskHandle();board.session.deadline_us=5000000;
-    atomic_store(&finish_by,4000000);
+    (void)unused;main_task=xTaskGetCurrentTaskHandle();
     assert(sunstone_deadline_register());
     if(!race){host_run_at(1000000,observe,NULL);host_run_at(2000000,publish,NULL);}
     application_wait_for(done,1);

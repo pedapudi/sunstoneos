@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Check USB return event waits and precise no-IRQ status retry."""
+"""Check the USB owner's stop waits (apps/os/client.c usb_return_wait): before the stop's bound is published the owner
+sleeps for the publication (no deadline of its own, OS_NO_DEADLINE_US), and once it is published it retries the no-IRQ
+status (HCHalted, GIC retirement) in 50 us. A mutation that polls on the 1 ms tick instead must fail."""
 import argparse
 import importlib.util
 import json
@@ -16,7 +18,9 @@ def main():
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
     source=(ROOT/'apps/os/client.c').read_text()
     # Every image binds the USB2 host interrupt (apps/os/client.c host_wait); the unbound 1 ms poll profile is gone.
-    production=module.function(source,'usb_return_wait')
+    # The far deadline of a wait without one of its own (apps/os/os.h).
+    far=next(l for l in (ROOT/'apps/os/os.h').read_text().splitlines() if l.startswith('#define OS_NO_DEADLINE_US '))
+    production=far+'\n'+module.function(source,'usb_return_wait')
     (args.output/'usb-return-events.inc').write_text(production)
     exe=host_rtos.build(args.output/'build',['checks/event-misc-usb-return.c','runtime/deadline.c'],
                         'usb-return-events',includes=[args.output],link=['-Wl,--wrap=sunstone_deadline_wait_until'])

@@ -97,6 +97,6 @@ completion. Credits do not establish headset rendering or wire drain.
 Physical pairing, microphone/speaker interoperability and safe shutdown remain
 open. Recognition belongs to the external application.
 
-See [I2S stream](../i2s-stream.md), [native application](../i2s-application.md),
-[platform](../i2s-platform.md), [HDMI audio](../hdmi-audio.md),
-[HDMI preparation](../hdmi-audio-preparation.md) and [headset](../bluetooth-hfp.md).
+See [I2S stream](../i2s-stream.md), [native application](i2s-application-20261213.md),
+[platform](../i2s-platform.md), [HDMI audio](hdmi-audio-20261213.md),
+[HDMI preparation](hdmi-audio-preparation-20261213.md) and [headset](../bluetooth-hfp.md).

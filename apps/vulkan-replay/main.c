@@ -9,9 +9,8 @@
 #include <stddef.h>
 #include <string.h>
 
-void vulkan_replay_main(const struct ss_grant *grant);
+void vulkan_replay_main(void);
 void vulkan_replay_init(void);
-#define REGION_PACKAGE 0u
 /* The package (tools/gpu-vulkan.py package) begins with this magic. */
 static const char MAGIC[8] = {'S', 'S', 'V', 'K', 'R', 'P', '0', '1'};
 /* The work memory holds the package copy and the 544 parameter-manager pages
@@ -42,27 +41,43 @@ struct replay_result {
 };
 _Static_assert(offsetof(struct replay_result, fence) == 88 + 24 * FRAMES + IMAGE_BYTES, "replay result");
 
+/* The FENCE comparison's result (version 6) is the larger; the OS's fixed record holds 48 bytes. */
+const uint32_t ss_result_bytes = sizeof(struct replay_result);
+
+/* Read the whole file at path into memory, which must hold bytes; 0 or -1. */
+static int read_input(const char *path, void *data, uint64_t bytes)
+{
+    const int fd = ss_file_open(path, SS_FILE_READ);
+    if (fd < 0) return -1;
+    const long got = ss_file_read(fd, 0, data, (size_t)bytes);
+    (void)ss_file_close(fd);
+    return got == (long)bytes ? 0 : -1;
+}
+
 void vulkan_replay_init(void)
 {
     ss_main_task(2, 8192, SS_CORE(2));
 }
-void vulkan_replay_main(const struct ss_grant *grant)
+void vulkan_replay_main(void)
 {
-    /* The original one-input session measures repeated frames. A second
-     * input selects the FENCE comparison on the same immutable package. */
-    const int fence = grant->region_count == 2 && grant->regions[1].bytes == 8 &&
-        !memcmp(grant->regions[1].base, "FENCE212", 8);
-    if (grant->region_count != 1 && !fence) ss_fail(1);
+    /* The package, /input/replay.bin, alone measures repeated frames. The file /input/fence holding the eight
+     * bytes FENCE212 selects the FENCE comparison on the same package. */
+    uint64_t bytes = 0, fence_bytes = 0;
+    int directory = 0;
+    char selector[8] = {0};
+    if (ss_storage_files(1, 512) < 0 || ss_file_stat("/input/replay.bin", &bytes, &directory) || directory) ss_fail(1);
+    const int fence = !ss_file_stat("/input/fence", &fence_bytes, &directory) && !directory && fence_bytes == 8 &&
+        !read_input("/input/fence", selector, 8) && !memcmp(selector, "FENCE212", 8);
+    if (fence_bytes && !fence) ss_fail(1);
     const unsigned frames = fence ? 3 : FRAMES;
-    const uint64_t bytes = grant->regions[REGION_PACKAGE].bytes;
-    const void *input = grant->regions[REGION_PACKAGE].base;
-    if (bytes < 64 || memcmp(input, MAGIC, sizeof(MAGIC))) ss_fail(2);
     /* The CPU writes the package and the GPU may read it; the render path
      * copies it into memory only the GPU and the kernel write. */
     void *package, *memory;
-    if (ss_memory_acquire(bytes, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_GPU_READ, &package) != SS_MEMORY_OK ||
+    if (bytes < 64 ||
+        ss_memory_acquire(bytes, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_GPU_READ, &package) != SS_MEMORY_OK ||
         ss_memory_acquire(MEMORY_BYTES, SS_MEMORY_READ | SS_MEMORY_GPU_WRITE, &memory) != SS_MEMORY_OK) ss_fail(3);
-    memcpy(package, input, bytes);
+    if (read_input("/input/replay.bin", package, bytes)) ss_fail(1);
+    if (memcmp(package, MAGIC, sizeof(MAGIC))) ss_fail(2);
     ss_progress();
     const struct gpu_queue_context_config config = {.job_us = REPLAY_US, .program = &gpu_queue_program,
         .lease_count = 2, .lease = {{.address = (uintptr_t)package}, {.address = (uintptr_t)memory}}};

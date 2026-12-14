@@ -41,7 +41,6 @@ int os_obs_clock_register(struct ss_obs_writer *, const char *path);
 void os_obs_clock_readback(struct ss_obs_writer *, uint64_t hz, unsigned source, int enabled);
 void os_obs_thermal(const struct a733_thermal_policy *, unsigned level);
 void os_obs_ledger(const struct umem *);
-void os_obs_large(unsigned index);
 void os_obs_pmic(const struct a733_pmic_snapshot *);
 void os_obs_usb_attach(struct ss_obs_writer *, unsigned root_port, unsigned route,
                        unsigned class_code, unsigned vendor, unsigned product);

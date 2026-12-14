@@ -28,8 +28,7 @@ def main():
                 ('unknown', {0x07064000:7, 0x07064008:7}),
                 ('missing-gate', {0x070101ac:None}), ('missing-status', {0x07064008:None}),
                 ('on-high-bits', {0x07064000:0x108, 0x07064008:0x208})]
-    kinds = [('finite', {'finite_npu':True, 'symbols':{}}),
-             ('generic', {'generic':True, 'symbols':{'ss_npu_run':(0,32)}})]
+    kinds = [('generic', {'generic':True, 'symbols':{'ss_npu_run':(0,32)}})]
     for profile, info in kinds:
         for variant, changed in variants:
             words = dict(good)
@@ -48,7 +47,7 @@ def main():
                         assert words[0x070101ac]&1 and words[0x020025c0]&(1<<6) and words[0x020025e0]&(1<<18)
                     calls.extend(addresses)
                     return ' '.join(hex(words[a]) for a in addresses if words[a] is not None)
-                def live_state(self,finite_npu=False):
+                def live_state(self):
                     return {'words':{},'port':'3-3','identity':[1,2,3,4,5]}
                 def journal(self):pass
                 def upload(self,*values,**kwargs):raise AssertionError('admission uploaded an image')

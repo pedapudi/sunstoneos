@@ -9,10 +9,7 @@ struct a733_radio_dma_region { uint8_t *base; size_t bytes; };
 struct a733_radio_platform_native {
     struct a733_radio_platform_ops operations;
     struct a733_platform_locks *locks;
-    void *owner_task,*admission_cookie;
-    int (*admit)(void *,const struct a733_radio_platform_config *,const struct a733_clock_token *);
-    int (*extension)(void *,const struct a733_radio_platform_config *,const struct a733_clock_token *);
-    void *extension_cookie;
+    void *owner_task;
     unsigned initialized;
     /* Descriptor DMA (a733_radio_platform_native_dma): the buffers it may move, and the descriptor list's lease. */
     struct a733_radio_dma_region dma_regions[A733_RADIO_DMA_REGIONS];
@@ -56,18 +53,11 @@ static inline int a733_radio_platform_native_address(uintptr_t a,unsigned writin
 /* No MMIO. owner_task is the real lifetime FreeRTOS TaskHandle_t. Same common
  * register lock as pin/clock/GIC writers; actual shared PMIC provider is separate. */
 int a733_radio_platform_native_init(struct a733_radio_platform_native *,
-    struct a733_platform_locks *,void *owner_task,
-    int (*admit)(void *,const struct a733_radio_platform_config *,const struct a733_clock_token *),void *);
+    struct a733_platform_locks *,void *owner_task);
 /* Before the scheduler starts, once: move SDC1's CMD53 data by descriptor DMA. Each region is whole 64-byte lines of
  * identity-mapped, write-back, inner-shareable memory below 16 GiB, checked here through the page tables; cache
  * maintenance accepts only buffers inside them. The descriptor list is taken from the Normal non-cacheable boot pool
  * and never released: a request that faulted can leave the IDMAC holding it. Sets operations.dma and dma_sync. */
 int a733_radio_platform_native_dma(struct a733_radio_platform_native *,
     const struct a733_radio_dma_region *,unsigned count);
-/* Before the scheduler starts, add one admission that must also accept after
- * the first one does. A client that adds the Bluetooth wake extension to a
- * platform built by another owner authenticates that extension here, as the
- * platform's admission contract requires. */
-int a733_radio_platform_native_extend(struct a733_radio_platform_native *,
-    int (*admit)(void *,const struct a733_radio_platform_config *,const struct a733_clock_token *),void *);
 #endif

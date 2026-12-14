@@ -29,6 +29,17 @@ int a733_ce_native_write(void *cookie,uintptr_t a,uint32_t v)
 {
     (void)cookie;
     uint32_t mask=0;
+    /* The controller's fault path (a733_ce.c contain) takes its own block down: in CE_CLK_REG, CE_BGR_REG and the MBUS
+     * gate word it may clear the CE's own bits only, never set one and never change a neighbor's. The bring-up goes
+     * through a733_ce_clock_native_write, the cold provider's adapter. */
+    if (a==CCU+0xac0 || a==CCU+0xac4 || a==CCU+0x5e4) {
+        const uint32_t own=a==CCU+0xac0?UINT32_C(0x8700001f):a==CCU+0xac4?UINT32_C(0x30003):UINT32_C(4);
+        a733_mmio_dsb_sy();
+        const uint32_t old=a733_mmio_read32(a);
+        if (((old^v)&~own) || (v&~old) || v==old) return 0;
+        a733_mmio_write32(a,v);
+        a733_mmio_dsb_sy();return 1;
+    }
     if (a<NS || a>NS+0xd0) return 0;
     switch (a-NS) {
     case 0:mask=UINT32_MAX;break;
@@ -121,25 +132,25 @@ int a733_ce_native_sync(void *cookie,struct a733_ce_memory *m,enum a733_ce_sync 
 
 #include "a733_ce_entropy.h"
 #include "a733_memory_reservations.h"
-int a733_ce_session_native_init(struct a733_ce_session *s,const struct a733_ce_config *c,
+int a733_ce_engine_native_init(struct a733_ce_engine *s,const struct a733_ce_config *c,
     const struct a733_ce_ops *platform,void *cookie,struct a733_clock_leases *registry,
     const struct a733_clock_token *token)
 {
     if (!s || s->initialized || !c || !platform || !registry || !token || !c->owner) return 0;
-    if (!a733_ce_session_native_claim(s)) return 0;
+    if (!a733_ce_engine_native_claim(s)) return 0;
     /* This constructor is serialized during boot. The initializer returns the
      * actual singleton and verifies its linker reservation/translations once. */
     struct device_memory_pool *pool=a733_memory_reservations_init();
-    if (!pool) {a733_ce_session_native_abort(s);return 0;}
+    if (!pool) {a733_ce_engine_native_abort(s);return 0;}
     struct device_memory_lease lease;struct device_memory_extent extent;
-    if (!device_memory_acquire(pool,c->owner,DEVICE_MEMORY_PAGE,&lease,&extent)) {a733_ce_session_native_abort(s);return 0;}
+    if (!device_memory_acquire(pool,c->owner,DEVICE_MEMORY_PAGE,&lease,&extent)) {a733_ce_engine_native_abort(s);return 0;}
     struct a733_ce_ops ops=*platform;
     ops.read=SS_STACK_BIND(a733_ce_ops.read, a733_ce_native_read);
     ops.write=SS_STACK_BIND(a733_ce_ops.write, a733_ce_native_write);
     ops.sync=SS_STACK_BIND(a733_ce_ops.sync, a733_ce_native_sync);
-    if (a733_ce_session_bind(s,pool,lease,c,&ops,cookie,registry,token)) return 1;
+    if (a733_ce_engine_bind(s,pool,lease,c,&ops,cookie,registry,token)) return 1;
     /* No controller/MMIO operation has occurred on a failed binding. */
-    (void)device_memory_release(pool,lease);a733_ce_session_native_abort(s);return 0;
+    (void)device_memory_release(pool,lease);a733_ce_engine_native_abort(s);return 0;
 }
 
 int a733_ce_entropy_native_init(struct a733_ce_entropy *s,const struct a733_ce_config *c,
@@ -154,8 +165,8 @@ int a733_ce_entropy_native_init(struct a733_ce_entropy *s,const struct a733_ce_c
     struct device_memory_pool *pool=a733_memory_reservations_init();
     if (!pool || !a733_ranges_disjoint(s,sizeof(*s),pool,sizeof(*pool)) ||
         !a733_ranges_disjoint(s,sizeof(*s),(void *)pool->backing.cpu,pool->backing.bytes)) return 0;
-    if (!a733_ce_session_native_init(&s->owned_session,c,platform,cookie,registry,token)) return 0;
-    if (a733_ce_entropy_attach(s,&s->owned_session)) return 1;
+    if (!a733_ce_engine_native_init(&s->owned_engine,c,platform,cookie,registry,token)) return 0;
+    if (a733_ce_entropy_attach(s,&s->owned_engine)) return 1;
     /* The page is DEVICE and the controller bound; keep both retained. */
-    (void)a733_ce_session_retain(&s->owned_session);return 0;
+    (void)a733_ce_engine_retain(&s->owned_engine);return 0;
 }

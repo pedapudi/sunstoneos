@@ -21,8 +21,8 @@ it does not establish a SunstoneOS boot chain or authorize writing either card.
 The source assessment and exact reference hashes are preserved under
 `~/.cache/sunstoneos/evidence/microsd-boot-package-20261020/`.
 
-The current SunstoneOS entry requires EL3 and a sealed launch contract supplied
-by the RAM loader. Packing that ELF as U-Boot does not establish either
+The current SunstoneOS entry requires EL3 and a launch contract, written by
+stage 2 or by the bench runner, that EL3 admits. Packing that ELF as U-Boot does not establish either
 precondition. The pinned monitor's header and inspected code use `0x48000000`,
 which is also the start of the current extended device pool. Retaining that
 monitor would require an explicit memory reservation and a compatible CPU
@@ -74,7 +74,7 @@ and recovery remain required. No storage write or physical cold boot has occurre
 
 The 60-byte SRAM probe executes in
 AArch32 at `0x52000`, records CPU registers at `0x52200`, and returns to FEL.
-The recovery tool reserves `0x71000` for its instruction-cache workaround. The session
+The recovery tool reserves `0x71000` for its instruction-cache workaround. The run
 saved 64 bytes at each address before loading code and restored those bytes after
 reading the result. Readback matched every saved region.
 
@@ -89,7 +89,7 @@ reading the result. Readback matched every saved region.
 The tool's internal write function disables instruction caching, but its public
 `write` command bypasses that function. The probe confirms that instruction
 caching remained enabled. The RAM loader must explicitly invalidate instructions
-before replacing code at an address that has already executed. The session
+before replacing code at an address that has already executed. The run
 issued no persistent-storage operations or device reset.
 
 The initial combined command stopped after execution because the tool consumed

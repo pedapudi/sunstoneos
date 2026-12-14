@@ -1,7 +1,8 @@
-/* Execute the production registry with the actors generated from session
- * grants. Delays stand for owner publications, not modeled hardware effects. */
+/* Execute the production registry with the actors generated from the owners in
+ * apps/os, through the classes a reboot's stop steps (apps/os/cpu-return.c
+ * os_stop_supervise: every class up to the PMIC). Delays stand for owner
+ * publications, not modeled hardware effects. */
 #include "quiesce.h"
-#include "cpu-return-step.h"
 #include <assert.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -30,7 +31,7 @@ static unsigned notes, late_fault;
  * store. An owner may observe that store before the class release. */
 void os_quiesce_publication_probe(struct os_quiesce *q)
 {
-    static unsigned seen[OS_QUIESCE_TERMINALS+1];
+    static unsigned seen[OS_QUIESCE_PMIC+1];
     if(mode!=7)return;
     unsigned peers=0;
     for(unsigned i=0;i<COUNT;++i)peers+=actors[i].step.order==q->order;
@@ -65,9 +66,7 @@ static enum os_quiesce_result poll_owner(struct os_quiesce *q)
     for(unsigned i=0;i<COUNT;++i)
         if(actors[i].step.order<q->order)
             assert(os_quiesce_result(&actors[i].step)!=OS_QUIESCE_PENDING);
-    if(q->order==OS_QUIESCE_TERMINALS && !os_quiesce_drained_before(OS_QUIESCE_TERMINALS))
-        return OS_QUIESCE_FAULT;
-    if((mode==3 && index==target) || (mode==4 && q->order!=OS_QUIESCE_TERMINALS)) {
+    if((mode==3 && index==target) || mode==4) {
         assert(os_quiesce_fault(q,0x80007000u|index,0xabc000u|index,(void *)(uintptr_t)(0x1000+index)));
         os_quiesce_complete(q);
         assert(os_quiesce_result(q)==OS_QUIESCE_FAULT);
@@ -89,6 +88,7 @@ static void note(uint32_t site,uint32_t value,const void *caller)
     assert(value==(0xabc000u|i) && caller==(void *)(uintptr_t)(0x1000+i));
     assert(!actors[i].notes++);++notes;
 }
+static enum os_quiesce_result stop_pass(void){return os_quiesce_step_to(note,OS_QUIESCE_PMIC,NULL);}
 int main(int argc,char **argv)
 {
     assert(argc==4);
@@ -99,7 +99,7 @@ int main(int argc,char **argv)
     /* Reverse registration order must not change class ordering. */
     for(unsigned i=0;i<COUNT;++i)assert(os_quiesce_register(&actors[i].step));
     assert(!os_quiesce_register(&actors[0].step));
-    assert(os_quiesce_step(note)==OS_QUIESCE_PENDING);
+    assert(stop_pass()==OS_QUIESCE_PENDING);
     for(unsigned i=0;i<COUNT;++i)assert(!actors[i].calls);
     failing=mode!=0;requested=1;
     struct os_quiesce late={.owner=OS_QUIESCE_NPU,.order=OS_QUIESCE_QUEUES,.step=poll_owner};
@@ -107,17 +107,17 @@ int main(int argc,char **argv)
     if(mode==6||mode==8||mode==9||mode==10){
         late_fault=COUNT;
         for(unsigned i=0;i<COUNT;++i)
-            if(actors[i].step.order>actors[target].step.order&&actors[i].step.order!=OS_QUIESCE_TERMINALS){late_fault=i;break;}
+            if(actors[i].step.order>actors[target].step.order){late_fault=i;break;}
         assert(late_fault<COUNT);
     }
     enum os_quiesce_result result=OS_QUIESCE_PENDING;
-    for(now_us=0;!os_cpu_return_expired(now_us,0,RETURN_LIMIT_US);now_us+=10000){
+    for(now_us=0;now_us<RETURN_LIMIT_US;now_us+=10000){
         if(mode==6&&now_us==10000){
             assert(!os_quiesce_requested(&actors[late_fault].step));
             assert(os_quiesce_fault(&actors[late_fault].step,0x80007000u|late_fault,
                 0xabc000u|late_fault,(void *)(uintptr_t)(0x1000+late_fault)));
         }
-        result=os_quiesce_step(note);
+        result=stop_pass();
         if(mode==6&&now_us>=10000){
             assert(notes==1&&actors[late_fault].notes==1);
             assert(!actors[late_fault].calls&&!os_quiesce_requested(&actors[late_fault].step));
@@ -141,30 +141,20 @@ int main(int argc,char **argv)
         assert(os_quiesce_result(&actors[target].step)==OS_QUIESCE_FAULT);
         assert(notes==(mode==9?1u:0u));
         assert(actors[late_fault].finished);
-        for(unsigned i=0;i<COUNT;++i)
-            if(actors[i].step.order==OS_QUIESCE_TERMINALS)assert(!actors[i].finished);
     }else if(mode==3||mode==4){
         assert(now_us==RETURN_LIMIT_US && result!=OS_QUIESCE_DONE);
-        unsigned terminals=0;
-        for(unsigned i=0;i<COUNT;++i)terminals+=actors[i].step.order==OS_QUIESCE_TERMINALS;
-        assert(notes==(mode==3?1u:COUNT-terminals));
+        assert(notes==(mode==3?1u:COUNT));
         for(unsigned i=0;i<COUNT;++i)assert(actors[i].calls);
-        assert(!os_quiesce_drained_before(OS_QUIESCE_TERMINALS));
+        assert(!os_quiesce_drained_before(OS_QUIESCE_PMIC+1));
     }else{
         assert(result==OS_QUIESCE_DONE && now_us<delay_us+200000u && !notes);
         for(unsigned i=0;i<COUNT;++i)assert(actors[i].finished);
         unsigned total=0,observations=0;
         for(unsigned i=0;i<COUNT;++i){total+=actors[i].calls;observations+=actors[i].observations;}
-        assert(os_quiesce_step(note)==OS_QUIESCE_DONE);
+        assert(stop_pass()==OS_QUIESCE_DONE);
         unsigned after=0,observed=0;
         for(unsigned i=0;i<COUNT;++i){after+=actors[i].calls;observed+=actors[i].observations;}
         assert(total==after&&observed==observations+COUNT);
     }
-    assert(os_cpu_return_expired(RETURN_LIMIT_US,0,RETURN_LIMIT_US));
-    assert(!os_cpu_return_expired(RETURN_LIMIT_US-1,0,RETURN_LIMIT_US));
-    assert(os_cpu_return_bounded_detail(0,100,60000000,60000000,0,0)==0);
-    assert(os_cpu_return_bounded_detail(1,100,60000000,60000000,0,0)==OS_BOUNDED_FATAL);
-    assert(os_cpu_return_bounded_detail(1,100,60000000,60000000,0,0x28b)==(OS_BOUNDED_FATAL_NPU|0x28b));
-    assert(os_cpu_return_bounded_detail(0,60000000,60000000,60000000,0,0)==OS_BOUNDED_DEADLINE);
     return 0;
 }

@@ -1,5 +1,5 @@
 /* The latency fixture runs the SSH shell's top scanner on its pinned CPU0
- * worker. Only the session input differs between the two reader settings. */
+ * worker. Only the image's reader setting (SUNSTONE_LATENCY_TOP_PERIOD_US) differs between the two. */
 #include "top.h"
 #include "obs-view.h"
 #include "sunstone_latency.h"

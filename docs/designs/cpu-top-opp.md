@@ -183,11 +183,11 @@ Lower points are optional performance modes. A managed bin-4 thermal
 transition reduces the DSU and clusters in the order allowed by their
 ratio and voltage requirements. A stop lowers every granted domain to its
 boot point and both supplies to 800 mV
-([the close](../cpu-clock.md#a-stop-closes-every-granted-domain-to-800-mv)).
-CRITICAL ends the session.
+([the close](../cpu-clock.md#a-stop-closes-every-raised-domain-to-800-mv)).
+CRITICAL stops the OS.
 [Thermal policy and clock order](../cpu-clock.md#the-thermal-policy-selects-operating-points)
 
-The OS image's clock owner (`apps/os/cpu.c`) requests CPU-B, then CPU-L, each once its own sensor has a reading, and, for a grant of both clusters only, then the DSU at the point that `a733_cpu_clock_dsu_top` derives from the rates that CPU-L and CPU-B reached. A one-cluster grant leaves the DSU at its boot point. `apps/os/admission.c` accepts a grant of both clusters. Each grant is bound to one session; a standing per-board record for the top points, which the resident lifetime also needs, is not implemented.
+The OS image's clock owner (`apps/os/cpu.c`) takes both clusters' top points from the chip's speed bin (`a733_cpu_clock_top`). It requests CPU-B, then CPU-L, each once its own sensor has a reading, and then the DSU at the point that `a733_cpu_clock_dsu_top` derives from the rates that CPU-L and CPU-B reached. A chip whose bin has no column in the vendor tables keeps every CPU clock at its boot point.
 
 ## Invariants for CPU-B across a ROM return
 
@@ -226,5 +226,4 @@ At the top points, the per-core relaxed atomic increment loop runs about 3.85 ti
 ## Open work
 
 1. **B1, then TOP** on the integrated OS image ([cpu-a76-dvfs.md](cpu-a76-dvfs.md), prediction in `cpu-top-opp-step7-prediction`). Needs rank 5, the refrozen rank 7 and rank 8 bundles, a reviewed physical entry record, templates with the CPU trip set to 70000, a producer of the B1 record, and a power cycle (the boards cannot be power-cycled until further notice).
-2. A standing per-board approval record for the top points, needed by the resident lifetime.
-3. Board run of the rail-return helper after a fatal or deadline outcome.
+2. Board run of the rail-return helper after a fatal or deadline outcome.

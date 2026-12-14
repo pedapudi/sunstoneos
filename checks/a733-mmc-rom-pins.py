@@ -12,7 +12,7 @@ for pin in (0,1,3,5):
  assert 'SUNXI_FUNCTION(0x3, "jtag")' in body
 raw=(ROOT/'checks/sunxi-mmc.c').read_text();(a.output/'mmc-card-model.h').write_text(raw[raw.index('struct model {'):raw.index('static int barrier(void *ctx)')])
 platform=(ROOT/'checks/a733-mmc-platform.c').read_text();(a.output/'mmc-platform-fixture.h').write_text(platform[:platform.index('int main(')])
-sources=['drivers/storage/a733_storage_update.c','drivers/storage/storage_digest.c','drivers/storage/a733_mmc_platform.c','drivers/storage/sunxi_mmc.c','drivers/clock/a733_clock_leases.c','drivers/power/a733_rail_leases.c','drivers/power/a733_pmic.c','drivers/gpu/a733_gpu_resources.c','drivers/pinctrl/a733_pins.c','drivers/pinctrl/a733_pin_tables.c','checks/a733-mmc-rom-pins.c']
+sources=['drivers/storage/storage_digest.c','drivers/storage/a733_mmc_platform.c','drivers/storage/sunxi_mmc.c','drivers/clock/a733_clock_leases.c','drivers/power/a733_rail_leases.c','drivers/power/a733_pmic.c','drivers/gpu/a733_gpu_resources.c','drivers/pinctrl/a733_pins.c','drivers/pinctrl/a733_pin_tables.c','checks/a733-mmc-rom-pins.c']
 command=['/usr/bin/clang-21','-std=c11','-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-Iinclude','-Ichecks','-I'+str(a.output),*sources,'-o',str(a.output/'check')]
 for name,cmd in [('build',command),('run',[str(a.output/'check'),*(['--remaining'] if a.remaining else ['--mismatch'] if a.mismatch else [])])]:
  result=subprocess.run(cmd,cwd=ROOT,capture_output=True,text=True);(a.output/(name+'.log')).write_text(result.stdout+result.stderr)

@@ -7,12 +7,13 @@
  * policy and the NPU hooks are modeled: a CPU change ends after a few owner
  * steps and writes the rail before the clock when raising and after it when
  * lowering; a thermal transition can hold the driver; the NPU retune answers
- * after two steps once its session has stopped.
+ * after two steps once its job has stopped.
  *
  * checks/perf-mode.py copies apps/os/perf.c and these shims into its output
- * directory and builds this file there twice: with PERF_MODEL_NPU its session
- * grants the NPU, without it the session grants only the CPU clock. Every OS
- * image links the NPU hooks. Output: one JSON line, then PASS. */
+ * directory and builds this file there twice: with PERF_MODEL_NPU the NPU
+ * service has been opened, without it the NPU is not open, so a switch naming
+ * it is not ready. The owner owns the NPU and GPU blocks in every image; the
+ * GPU service is not open here. Output: one JSON line, then PASS. */
 #define a733_cpu_clock_request fake_cpu_clock_request
 #define a733_cpu_clock_report fake_cpu_clock_report
 #define a733_rail_acquire fake_rail_acquire
@@ -27,13 +28,9 @@
 #include <assert.h>
 #include <stdio.h>
 
-struct board_shim board={{UINT64_C(0x1122334455667788),7}};
-/* The session grants the CPU clock with the performance service at its high boot mode, and the NPU. */
-#ifdef PERF_MODEL_NPU
-struct os_session perf_model_session={.cpu_clock={.perf=1},.granted=OS_GRANT_CPU_CLOCK|OS_GRANT_NPU};
-#else
-struct os_session perf_model_session={.cpu_clock={.perf=1},.granted=OS_GRANT_CPU_CLOCK};
-#endif
+/* This boot's record: its epoch and generation name the report and a switch's freshness. */
+static const struct os_boot boot={.epoch=UINT64_C(0x1122334455667788),.generation=7};
+const struct os_boot *os_boot(void){return &boot;}
 struct providers_shim providers;
 static unsigned thermal_wakes;
 void *os_thermal_task_handle(void){return &thermal_wakes;}
@@ -59,6 +56,8 @@ static struct {
     unsigned npu_ready, npu_stopped, retunes, retune_steps, retune_stuck; uint32_t retune_mhz; unsigned retune_seq;
 } m;
 static struct a733_cpu_clock cpu;
+/* As apps/os/cpu.c: the service runs where the mode table has the chip's speed bin (the model's is bin 4). */
+int os_cpu_perf_modes(void){return a733_perf_entry(cpu.report.sid_word)!=NULL;}
 static struct a733_thermal_policy policy;
 
 int fake_counter_now(void *c,uint64_t *t){assert(c==&providers.shared.counter);*t=m.now;return 1;}
@@ -160,8 +159,8 @@ uint32_t a733_mmio_read32(uintptr_t a)
     default:assert(0);return 0;
     }
 }
-/* The GPU service is in every image; the modeled session does not start it, so it neither owns nor readies its
- * block, and the engine, which refuses a block not owned, never hands it a GPU action. */
+/* The GPU service is in every image and is not opened here: its block is not ready, so the engine never hands it
+ * a GPU action. */
 int os_gpu_perf_owner(void){return 0;}
 int os_gpu_perf_ready(void){return 0;}
 enum a733_perf_status os_gpu_perf_action(enum a733_perf_action a,uint32_t v,uint64_t d,int s,struct a733_perf_point *p)
@@ -192,7 +191,7 @@ static struct os_perf_report usb(unsigned command,uint32_t selection,uint64_t ep
     os_perf_usb(command,selection,epoch,raw);memcpy(&r,raw,sizeof(r));
     assert(thermal_wakes==wakes+(r.answer==OS_PERF_ANSWER_ACCEPTED));
     assert(r.magic==OS_PERF_REPORT_MAGIC && r.version==1 && r.bytes==OS_PERF_REPORT_BYTES &&
-        r.epoch==board.session.epoch && r.generation==7);
+        r.epoch==boot.epoch && r.generation==7);
     return r;
 }
 /* Run until the command numbered `number` has completed. */
@@ -207,11 +206,15 @@ static struct os_perf_report wait(uint32_t number,unsigned limit)
     fprintf(stderr,"wait number=%u phase=%u engine=%u accepted=%u completed=%u busy=%u cancelled=%u failed=%u\n",number,perf.phase,perf.engine.phase,perf.accepted,perf.completed,perf.cpu_busy,perf.cancelled,perf.failed);
     assert(0);return usb(OS_PERF_REPORT,0,0);
 }
+/* The blocks a switch names: CPU-L and CPU-B, and the NPU where its service is open. */
 #ifdef PERF_MODEL_NPU
 #define OWNED 0x13u
 #else
 #define OWNED 0x03u
 #endif
+/* Every image's owner owns CPU-L, CPU-B, the DSU, the GPU and the NPU. The GPU is not open here, so it reads stopped
+ * at 0 MHz; a stopped block runs at no point and does not make the board's mode mixed (a733_perf_mode_of). */
+#define ALL_OWNED 0x1fu
 int main(void)
 {
     unsigned cases=0;
@@ -219,8 +222,11 @@ int main(void)
      * CPU rail at 800 mV; DCDC4 at 960 mV; the NPU at 852 MHz, running. */
     m.mhz[L]=494;m.mhz[B]=1014;m.mhz[D]=494;m.mhz[N]=852;
     m.mv[L]=m.mv[B]=m.mv[D]=800;m.mv[G]=960;m.mv[N]=800;
-    cpu.config.owner=77;cpu.config.grant.clusters=3;cpu.report.sid_word=0x496;
-    m.level=A733_THERMAL_THROTTLE;m.seen=0x1f;m.npu_ready=1;
+    cpu.config.owner=77;cpu.report.sid_word=0x496;cpu.report.bin=4;cpu.report.binned=1;
+    m.level=A733_THERMAL_THROTTLE;m.seen=0x1f;
+#ifdef PERF_MODEL_NPU
+    m.npu_ready=1;
+#endif
     /* Boot: nothing until NORMAL with every sensor read. */
     for(unsigned i=0;i<10;++i)assert(tick()==0);
     /* Before the first publication a report request is answered busy. */
@@ -232,7 +238,7 @@ int main(void)
     assert(!os_perf_busy() && !thermal_wakes);
     struct os_perf_report r=usb(OS_PERF_REPORT,0,0);
     assert(m.mhz[L]==1794 && m.mhz[B]==2002 && m.mhz[D]==1274 && m.mv[L]==1000 && m.mv[B]==1050);
-    assert(r.mode==A733_PERF_HIGH && !r.state && r.boot_mode==1 && r.bin==0x400 && r.owned==(OWNED|4u) &&
+    assert(r.mode==A733_PERF_HIGH && !r.state && r.boot_mode==1 && r.bin==0x400 && r.owned==ALL_OWNED &&
         r.read_ok==0x1f && !r.reserved0 && r.block[L].mhz==1794 && r.block[B].mv==1050 &&
         r.block[G].mhz==0 && (r.stopped&8u) && r.accepted==0 && r.completed==0 && !m.leases);
     ++cases;
@@ -243,14 +249,14 @@ int main(void)
     assert(m.mmio_reads==idle_reads && m.snapshots==idle_snapshots && m.requests==idle_requests);
     ++cases;
     /* A switch with a stale epoch is refused by USB0 and posts nothing. */
-    r=usb(OS_PERF_SWITCH,0x200|OWNED,board.session.epoch+1);
+    r=usb(OS_PERF_SWITCH,0x200|OWNED,boot.epoch+1);
     assert(r.answer==OS_PERF_ANSWER_STALE && !r.number && !atomic_load(&mailbox));
     ++cases;
 #ifdef PERF_MODEL_NPU
-    /* High to low while the NPU session runs: the switch holds until it
-     * stops, then retunes the stopped NPU; a second command meanwhile is
-     * answered busy. */
-    r=usb(OS_PERF_SWITCH,0x200|OWNED,board.session.epoch);
+    /* High to low while an NPU job runs: the switch holds until it stops,
+     * then retunes the stopped NPU; a second command meanwhile is answered
+     * busy. */
+    r=usb(OS_PERF_SWITCH,0x200|OWNED,boot.epoch);
     assert(r.answer==OS_PERF_ANSWER_ACCEPTED && r.number==1 && os_perf_busy());
     assert(usb(OS_PERF_READ,0,0).answer==OS_PERF_ANSWER_BUSY);
     for(unsigned i=0;i<100;++i){(void)tick();assert(usb(OS_PERF_REPORT,0,0).state && !m.retunes && m.mhz[L]==1794);}
@@ -258,13 +264,18 @@ int main(void)
     r=wait(1,100);
     assert(m.retunes==1 && m.mhz[N]==492 && (r.stopped&16u) && r.block[N].mhz==492);
 #else
-    r=usb(OS_PERF_SWITCH,0x200|OWNED,board.session.epoch);
+    r=usb(OS_PERF_SWITCH,0x200|OWNED,boot.epoch);
     assert(r.answer==OS_PERF_ANSWER_ACCEPTED && r.number==1 && os_perf_busy());
     assert(usb(OS_PERF_READ,0,0).answer==OS_PERF_ANSWER_BUSY);
     r=wait(1,100);
-    /* The NPU is not owned in this build: a switch that names it is refused. */
+    /* The NPU is not open: the switch leaves it at the boot rate, its high point, with its clock running, so the
+     * board is MIXED. */
+#define SWITCHED_MODE A733_PERF_MIXED
 #endif
-    assert(r.result==A733_PERF_RESULT_DONE && !r.reason && r.mode==A733_PERF_LOW && r.command==A733_PERF_COMMAND_SWITCH);
+#ifndef SWITCHED_MODE
+#define SWITCHED_MODE A733_PERF_LOW
+#endif
+    assert(r.result==A733_PERF_RESULT_DONE && !r.reason && r.mode==SWITCHED_MODE && r.command==A733_PERF_COMMAND_SWITCH);
     assert(m.mhz[L]==1196 && m.mhz[B]==1404 && m.mhz[D]==910 && m.mv[L]==800 && m.mv[B]==800 && !m.leases);
     assert(!r.reserved0 && r.block[D].target_mhz==910);
     ++cases;
@@ -275,26 +286,26 @@ int main(void)
     ++cases;
     /* A thermal change invalidates the cached plan before any write. */
     m.active=2;m.block=B;m.target=1014;m.steps=3;
-    r=usb(OS_PERF_SWITCH,0x100|0x3u,board.session.epoch);assert(r.answer==OS_PERF_ANSWER_ACCEPTED);
+    r=usb(OS_PERF_SWITCH,0x100|0x3u,boot.epoch);assert(r.answer==OS_PERF_ANSWER_ACCEPTED);
     r=wait(r.number,20);
     assert(r.result==A733_PERF_RESULT_REFUSED && !r.read_ok && m.requests==requests);
     while(m.active)(void)tick();
     r=usb(OS_PERF_READ,0,0);r=wait(r.number,100);
     assert(r.read_ok==0x1f && m.thermal_completions==1);
-    r=usb(OS_PERF_SWITCH,0x100|0x3u,board.session.epoch);r=wait(r.number,100);
+    r=usb(OS_PERF_SWITCH,0x100|0x3u,boot.epoch);r=wait(r.number,100);
     assert(r.result==A733_PERF_RESULT_DONE && m.mhz[L]==1794 && m.mhz[B]==2002 && m.mhz[D]==1274);
     ++cases;
     /* NORMAL returns before an in-flight change finishes. Its completion
      * cannot authorize the rest of the old plan. */
     unsigned before=m.requests;
-    r=usb(OS_PERF_SWITCH,0x200|3u,board.session.epoch);
+    r=usb(OS_PERF_SWITCH,0x200|3u,boot.epoch);
     (void)tick();assert(m.active==1);
     m.level=A733_THERMAL_THROTTLE;(void)tick();
     m.level=A733_THERMAL_NORMAL;(void)tick();assert(m.active==1);
     r=wait(r.number,100);
     assert(r.result==A733_PERF_RESULT_STOPPED && r.reason==A733_PERF_THERMAL && !r.read_ok &&
         m.requests==before+1 && !m.leases);
-    r=usb(OS_PERF_SWITCH,0x100|3u,board.session.epoch);r=wait(r.number,10);
+    r=usb(OS_PERF_SWITCH,0x100|3u,boot.epoch);r=wait(r.number,10);
     assert(r.result==A733_PERF_RESULT_REFUSED && m.requests==before+1);
     r=usb(OS_PERF_READ,0,0);r=wait(r.number,100);assert(r.read_ok==0x1f);
     ++cases;
@@ -313,7 +324,7 @@ int main(void)
     assert(!r.read_ok && !m.leases && !m.outstanding);
     {
         const unsigned before=m.requests;
-        r=usb(OS_PERF_SWITCH,0x200|3u,board.session.epoch);r=wait(r.number,10);
+        r=usb(OS_PERF_SWITCH,0x200|3u,boot.epoch);r=wait(r.number,10);
         assert(r.result==A733_PERF_RESULT_REFUSED && m.requests==before && !m.leases);
     }
     /* The model then reopens the driver, which no stop does, so the later cases start from a fresh readback. */
@@ -324,13 +335,17 @@ int main(void)
      * named. Each completes its number with nothing changed. */
     struct { const char *name; uint32_t selection; unsigned level; enum a733_perf_reason reason; } refusals[]={
         {"thermal",0x200|0x3u,A733_THERMAL_THROTTLE,A733_PERF_NOT_READY},
-        {"gpu",0x200|0x8u,A733_THERMAL_NORMAL,A733_PERF_NOT_OWNED},
+        {"gpu",0x200|0x8u,A733_THERMAL_NORMAL,A733_PERF_NOT_READY},
+#ifndef PERF_MODEL_NPU
+        /* The NPU service is not open in this build. */
+        {"npu",0x200|0x10u,A733_THERMAL_NORMAL,A733_PERF_NOT_READY},
+#endif
         {"dsu",0x200|0x4u,A733_THERMAL_NORMAL,A733_PERF_REQUEST},
         {"no mode",0x003u,A733_THERMAL_NORMAL,A733_PERF_REQUEST}};
     for(unsigned i=0;i<sizeof(refusals)/sizeof(*refusals);++i) {
         m.level=refusals[i].level;
         const unsigned before=m.requests;
-        r=usb(OS_PERF_SWITCH,refusals[i].selection,board.session.epoch);assert(r.answer==OS_PERF_ANSWER_ACCEPTED);
+        r=usb(OS_PERF_SWITCH,refusals[i].selection,boot.epoch);assert(r.answer==OS_PERF_ANSWER_ACCEPTED);
         r=wait(r.number,10);
         assert(r.result==A733_PERF_RESULT_REFUSED && r.reason==refusals[i].reason && m.requests==before && !m.leases);
         ++cases;
@@ -339,7 +354,7 @@ int main(void)
     /* A report copied while the thermal task writes it is answered busy,
      * and a command is not posted on an unstable copy. */
     atomic_fetch_add(&report_sequence,1);
-    r=usb(OS_PERF_SWITCH,0x200|0x3u,board.session.epoch);
+    r=usb(OS_PERF_SWITCH,0x200|0x3u,boot.epoch);
     assert(r.answer==OS_PERF_ANSWER_BUSY && !atomic_load(&mailbox) && !r.number);
     atomic_fetch_add(&report_sequence,1);
     ++cases;
@@ -379,17 +394,17 @@ int main(void)
     }
 #ifdef PERF_MODEL_NPU
     /* An unanswered retune is unknown, even if the bootstrap did not
-     * publish its own failure. The CPU owner must terminate the session. */
+     * publish its own failure. The CPU owner fails, which stops the OS. */
     r=usb(OS_PERF_READ,0,0);r=wait(r.number,100);assert(r.read_ok==0x1f);
     m.retune_stuck=1;
-    r=usb(OS_PERF_SWITCH,0x100|16u,board.session.epoch);assert(r.answer==OS_PERF_ANSWER_ACCEPTED);
+    r=usb(OS_PERF_SWITCH,0x100|16u,boot.epoch);assert(r.answer==OS_PERF_ANSWER_ACCEPTED);
     int terminal=0;
     for(unsigned i=0;i<100 && !terminal;++i)terminal=tick()<0;
     r=usb(OS_PERF_REPORT,0,0);
     assert(terminal && perf.failed && r.reason==A733_PERF_STEP_FAILED && m.npu_stopped);
     ++cases;
 #endif
-    /* A retained driver: the report records the stop before the session ends. */
+    /* A retained driver: the report records the stop before the OS stops. */
     const unsigned completed=usb(OS_PERF_REPORT,0,0).completed;
     (void)os_perf_step(&cpu,&policy,A733_CPU_CLOCK_RETAINED);
     r=usb(OS_PERF_REPORT,0,0);

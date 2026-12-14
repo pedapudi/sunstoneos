@@ -3,8 +3,8 @@
 /* Serial class (docs/designs/serial-class.md). An application opens a UART by its number with its format; it declares
  * nothing beforehand. The ports are UART2 to UART6, S_UART0 and S_UART1 (enum a733_uart_bus port numbers 2 to 8 in
  * include/a733_uart_bus.h: the console UART0 and the Bluetooth UART1 are never offered). Normal mode uses the header pins:
- * the OS offers it only where the board description routes the port to the header and no device the session grants holds
- * those pins, takes the pin lease at open and returns it at close. Loopback mode uses the controller's internal loop
+ * the OS offers it where the board description routes the port to the header, takes the pin lease at open and returns it
+ * at close; while another class holds one of those pins the open is refused. Loopback mode uses the controller's internal loop
  * (MCR LOOP): no pin lease and no pin mux, the TX pad stays idle; it is also the diagnostic mode, the only one that accepts
  * ss_serial_control. The receive ring and the trace come from the memory ledger at open, mapped read-write for the application to read (the handler can run while an application task is current, and a read-only EL0
  * mapping is read-only to EL1 too), and go back at close.
@@ -85,7 +85,7 @@ struct ss_serial_info {
     uint32_t events, events_dropped;   /* trace entries kept, and handler entries beyond the trace size */
     uint32_t fault, fault_detail;      /* the first failure of the port, 0 for none */
 };
-/* Counters and the plan: valid for a granted port at any time, and the way to read why an open failed. 1 filled, -1 not granted. */
+/* Counters and the plan: valid for an offered port at any time, and the way to read why an open failed. 1 filled, -1 not offered. */
 int ss_serial_info(unsigned port, struct ss_serial_info *info);
 
 /* Controller diagnostics, loopback mode only: they run in the owner task and answer like the other calls (0 until done). */

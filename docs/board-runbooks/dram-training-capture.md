@@ -89,18 +89,19 @@ no host check passed with the two new cases.
 
 ## Commands for one lifetime
 
-Set the variables of [the README](README.md#names-used-in-every-runbook)
-with `PORT` set to the board, then:
-
 ```sh
+PORT=3-1      # or 3-3
+PY=~/.cache/sunstoneos/venv/bin/python
+FEL=~/.cache/sunstoneos/build/sunxi-a733/sunxi-fel
+V=~/.cache/sunstoneos/evidence/board-bundles-20261023   # its common/bundle-run.py
 F=~/.cache/sunstoneos/evidence/dram-training-capture-v5-20261025
 C=$F/port-$PORT
-S=<a new session directory for a fresh lifetime of this board>
+S=<a new evidence directory for a fresh lifetime of this board>
 T="<temperature note: room temperature, minutes since power-on, any load or heating>"
 ```
 
 0. The board is in a fresh lifetime after a power removal, and no runner
-   has used it since. The session access rule for the port is installed
+   has used it since. The reconnect access rule for the port is installed
    (`tools/usb-access.py check-session --port $PORT`).
 1. Cold DDR, unchanged:
 
@@ -126,7 +127,7 @@ T="<temperature note: room temperature, minutes since power-on, any load or heat
 3. Second capture: step 2 again with `dc-capture-2`. Registers that differ
    between the two are status registers.
 
-Each command runs once. A nonzero exit stops that board's session: the
+Each command runs once. A nonzero exit stops that board's run: the
 runner keeps the port lock, quarantines the instance and waits for the
 coordinator. A stage that stops the bus leaves the ROM unable to answer,
 and the board then needs a power removal; earlier stages are already on the
@@ -247,7 +248,7 @@ $PY -B $A <one board's p0- and in-capture-N directories> --trained-kind pstate0 
 
 The tool reads each capture's training kind from its DDR record. Parameter
 words *n* in this runbook are the parameter block's words, which
-`session.json` lists as `parameter_block` and which start at offset `0x400`
+the run record (`run.json`; `session.json` before 2026-12-13) lists as `parameter_block` and which start at offset `0x400`
 of `bootparam-buffer.bin`: words 32–51 are that file's 32-bit words 288–307.
 
 ## Predictions and pass criteria
@@ -255,7 +256,7 @@ of `bootparam-buffer.bin`: words 32–51 are that file's 32-bit words 288–307.
 | Item | Prediction | Source |
 | --- | --- | --- |
 | `dc-ddr/firmware.log` | Results 7 for P-states 1, 2, 3 and 0; 12,288 MiB; `DRAM BOOT DRIVE INFO` to `Actual DRAM SIZE` 5,083–5,103 ms; `select dram para5` | 58 earlier logs |
-| Each capture's `session.json` | `complete` true; six stages with `done` true and `progress` equal to the last entry; `port` equal to `PORT` | Reader and runner checks |
+| Each capture's `run.json` | `complete` true; six stages with `done` true and `progress` equal to the last entry; `port` equal to `PORT` | Reader and runner checks |
 | `muxsel` in every PHY stage | 1 | boot0's last PHY read after training sets it to 1 (`0x5768a`) |
 | `ucclk` | Recorded; no prediction | Not written by boot0 after training |
 | Stage 1 chip ID | Equal in every capture of a board, different between the boards | SID |
@@ -265,7 +266,7 @@ of `bootparam-buffer.bin`: words 32–51 are that file's 32-bit words 288–307.
 | Classifier, after three lifetimes per board | Controller words mostly constant; PHY byte-lane and message-block registers include lifetime-class values; status registers few and confined to the APB-only, DRTUB and message-block areas | The PHY's training writes lane registers; the mailbox and handshake registers change on their own |
 | Classifier, both boards | Board-class registers include stage 1 and part of the byte-lane registers | Chip ID and per-chip training |
 
-A board's session passes when every command exits 0 and every prediction
+A board's run passes when every command exits 0 and every prediction
 of the first six rows holds. The classifier rows are expectations that the
 analysis tests, not pass criteria: the result defines the restore set
 whatever it is. A stage-2 halfword at or above `0x80` means the window holds
@@ -307,7 +308,7 @@ the commands differ from the four-P-state ones only as listed.
   its tables at `0x4a000` and results at `0x4b000`–`0x5f9a4`, in boot0's
   body area, which is free after the wrapper returns, and omits stage 6.
   *Predictions:* the wrapper returns to FEL with stage 5; if it does not
-  return within the host's 30 s limit, the session stops with quarantine. With firmware result 7, the log shows
+  return within the host's 30 s limit, the run stops with quarantine. With firmware result 7, the log shows
   `Actual DRAM SIZE =12288 M`, `dram_tpr13 = 10061` and most likely
   `DRAM simple test FAIL… read 10 times again`; `dram_mib` is 0 and
   `dram_tpr10` reads `0x80010000` (bit 29 cleared at `0x49c9a`). With any

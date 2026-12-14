@@ -5,6 +5,7 @@
 #include <string.h>
 #include "a733_radio_platform_native.h"
 #include "a733_radio_result.h"
+#include "a733_fault_order.h"
 struct radio_model {
     struct pmic_model power;
     struct a733_radio_platform radio;
@@ -19,7 +20,7 @@ struct radio_model {
     uint32_t fifo[1024];unsigned fifo_head,fifo_count;uint64_t tune_hang;
     uint8_t written[512];unsigned write_fn,write_address,write_bytes,write_seen;
     unsigned window[4][2],bad_read,bad_write,lost_read,no_f0,s18a,tune_commands;
-    unsigned commands,ready_queries,accesses,register_retained,admitted,fail_write,fail_command,fail_pm1;
+    unsigned commands,ready_queries,accesses,register_retained,fail_write,fail_command,fail_pm1;
     uint64_t pins_at,enabled_at,module_at,first_host_at;
     uint64_t pins_ticks,enabled_ticks;
     unsigned fraction,gpio_cost;
@@ -102,22 +103,16 @@ static int radio_now_owned(void *v,uint64_t *out)
     assert(m->radio.host.entered&&m->radio.checked_call==m->radio.host.calls&&!m->power.worker);
     ++owned_now_reads;*out=m->power.now;return 1;
 }
-static int radio_admit(void *v,const struct a733_radio_platform_config *c,const struct a733_clock_token *t)
-{
-    struct radio_model *m=v;
-    assert(c->handoff==200 && c->topology.identity==201 && t->owner==42);
-    assert(a733_clock_token_status(&m->power.clocks,t)==A733_CLOCK_OK);
-    ++m->admitted;return 1;
-}
 static int radio_enter(void *v,uint64_t deadline)
-{struct radio_model *m=v;return m->register_retained?0:pmic_model_pin_enter(&m->power,deadline);}
+{struct radio_model *m=v;return pmic_model_pin_enter(&m->power,deadline);}
 static void radio_leave(void *v){pmic_model_pin_leave(&((struct radio_model *)v)->power);}
+/* As a733_platform_lock_retain: the faulted holder gives the lock back; register_retained records that it did. */
 static void radio_retain(void *v)
-{struct radio_model *m=v;assert(m->power.register_held);m->register_retained=1;}
+{struct radio_model *m=v;assert(m->power.register_held);m->register_retained=1;pmic_model_pin_leave(&m->power);}
 static void host_accessible(struct radio_model *m)
 {
     /* Only widening holds the register lock, for its module-clock change. */
-    assert(m->admitted && m->radio.pin_lease.id);
+    assert(m->radio.pin_lease.id);
     assert(!m->power.register_held || m->radio.host.state==SUNXI_SDIO_WIDENING || m->radio.host.state==SUNXI_SDIO_RETIMING);
     assert(a733_rail_status(&m->power.rails,&m->radio.rail)==A733_RAIL_READY);
     assert(m->enabled_at && m->power.now-m->enabled_at>=50000);
@@ -239,7 +234,7 @@ static int radio_write(void *v,uintptr_t a,uint32_t value)
         }
         return 1;
     }
-    assert(m->power.register_held && m->admitted);
+    assert(m->power.register_held);
     if(a==0x03400198){assert(value==4);*pmic_model_word(&m->power,0x03400118)&=~4u;}
     else {
         assert(a==0x02002d10 || a==0x02002d1c);
@@ -267,8 +262,8 @@ static void radio_cis(struct radio_model *m,unsigned function)
 }
 static int radio_try_setup(enum a733_radio_rail supply)
 {
-    /* Each setup represents a separate simulated board lifetime. */
-    memset(&r,0,sizeof(r));pmic_model_setup(&r.power);
+    /* Each setup represents a separate simulated board lifetime, with its own fault order. */
+    memset(&r,0,sizeof(r));pmic_model_setup(&r.power);atomic_store(&a733_fault_order_counter,0u);
     r.power.pins.operations.write=radio_pin_write;
     *pmic_model_word(&r.power,0x02002000)=0xf8000000u|(99u<<16)|(99u<<8);
     *pmic_model_word(&r.power,0x02002580)=1u<<31;
@@ -287,12 +282,12 @@ static int radio_try_setup(enum a733_radio_rail supply)
     /* The vendor wlan and bt power helpers enable BLDO5 (VCC-PG) and CLDO1
      * (VCC-PM) at 1.8V from VBAT's always-on DCDC1; DCDC8 is not in that path. */
     struct a733_radio_platform_config config={.owner=42,.handoff=200,
-        .deadline_us=3000000,.lifetime_deadline_us=10000000,
+        .deadline_us=3000000,
         .topology={201,A733_RADIO_DCDC1,supply,A733_RADIO_CLDO1,supply},
         .fabric={0,1u<<31,1u<<31},.fabric_hz={24000000,24000000,24000000},
         .card={.supported_ocr=0x00300000,.command_timeout=20000,.ready_poll_interval=100}};
     for(unsigned i=0;i<8;++i)config.desired[i].function=i<6?2:i==6?0:1;
-    const struct a733_radio_platform_ops ops={radio_now,radio_current,radio_admit,radio_enter,
+    const struct a733_radio_platform_ops ops={radio_now,radio_current,radio_enter,
         radio_leave,radio_retain,radio_read,radio_write,radio_barrier,NULL,NULL,radio_read_owned,radio_write_owned,radio_now_owned};
     int ok=a733_radio_platform_init(&r.radio,&config,&ops,&r,&r.power.clocks,
         &r.power.pins,&r.power.rails,&r.power.provider);
@@ -332,8 +327,10 @@ static void retained_without_io(void)
     unsigned accesses=r.accesses,writes=r.power.writes;
     assert(a733_radio_platform_poll(&r.radio)==A733_RADIO_RETAINED);
     assert(r.accesses==accesses && r.power.writes==writes);
-    assert(a733_clock_token_status(&r.power.clocks,&r.radio.clock)==A733_CLOCK_FAULT);
-    assert(a733_rail_status(&r.power.rails,&r.radio.rail)==A733_RAIL_RETAINED);
+    assert(a733_clock_token_status(&r.power.clocks,&r.radio.clock)==A733_CLOCK_INVALID);
+    /* The radio keeps its own clock and rail leases; the shared registry is not failed by the radio's fault. */
+    assert(!atomic_load_explicit(&r.power.clocks.failed,memory_order_acquire)||r.power.provider.failed);
+    assert(!r.radio.rail.id||r.radio.rail_retained);
 }
 static void minimum_power_intervals(void)
 {
@@ -375,22 +372,19 @@ int main(void)
     assert(!a733_radio_platform_borrow(&r.radio,80,(void *)&r.power.pins,&card));
     assert(a733_radio_platform_borrow(&r.radio,80,&token,&card) && card==&r.radio.card);
     assert(!a733_radio_platform_borrow(&r.radio,81,&token,&card));
-    struct a733_radio_borrow forged=token;++forged.generation;
-    assert(a733_radio_platform_live(&r.radio,&forged,r.power.now+1000)==A733_RADIO_INVALID);
+    struct a733_radio_borrow forged=token;++forged.generation;unsigned level=9;
+    assert(a733_radio_platform_wake(&r.radio,&forged,r.power.now+1000,&level)==A733_RADIO_INVALID&&level==9);
     uint64_t deadline=r.power.now+1000;
-    assert(a733_radio_platform_live(&r.radio,&token,deadline)==A733_RADIO_READY);
     struct sunxi_sdio_request request;struct sunxi_sdio_result result;
     assert(sdio_card_cmd52(card,1,0x40,1,1,0x7a,&request));
     assert(sunxi_sdio_submit(&r.radio.host,&request,deadline));
-    assert(a733_radio_platform_live(&r.radio,&token,deadline+1)==A733_RADIO_INVALID);
     /* One owner check per controller call, at its first time read; every read of the call then takes the owned clock. */
     owner_checks=owned_now_reads=checked_now_reads=0;unsigned polls=0;
     for(unsigned i=0;i<20 && r.radio.host.state!=SUNXI_SDIO_DONE;++i){++r.power.now;sunxi_sdio_poll(&r.radio.host);++polls;}
     assert(sunxi_sdio_take_result(&r.radio.host,&result) && !result.error && result.response==0x7a);
     assert(owner_checks==polls&&!checked_now_reads&&owned_now_reads>polls);
     r.power.now=deadline+1;deadline=r.power.now+1000;
-    assert(a733_radio_platform_live(&r.radio,&token,deadline)==A733_RADIO_READY);
-    *pmic_model_word(&r.power,0x07025040)|=1;unsigned level=9;
+    *pmic_model_word(&r.power,0x07025040)|=1;
     assert(a733_radio_platform_wake(&r.radio,&token,deadline,&level)==A733_RADIO_READY && level==1);
     assert(a733_radio_platform_wake(&r.radio,&token,deadline,(void *)&r.power.rails)==A733_RADIO_INVALID);
     /* A request whose own deadline passes before the controller driver polls again is stopped by the clock check, and
@@ -405,7 +399,7 @@ int main(void)
      assert(c->submitted_us==accepted&&c->deadline_us==deadline-500&&c->at_us==deadline-250&&c->seen_us==accepted);
      assert(!c->stop_deadline_us&&c->rint==raw&&c->tbc0==0x1234&&c->chda==0x5678);
      assert((c->state&255u)==SUNXI_SDIO_QUEUED&&(c->state&16384u)&&!(c->state&256u)&&c->state>>16==RSTAGE_READY);}
-    assert(a733_radio_platform_live(&r.radio,&token,deadline+1000)==A733_RADIO_RETAINED);
+    assert(a733_radio_platform_wake(&r.radio,&token,deadline+1000,&level)==A733_RADIO_RETAINED);
     retained_without_io();
     /* DCDC8 is not in the vendor radio power path: it never becomes a radio supply. */
     assert(!radio_try_setup(A733_RADIO_DCDC8));
@@ -451,7 +445,7 @@ int main(void)
         assert(pmic_log_count==3&&pmic_log[2].reg==0x21&&pmic_log[2].value==0xfb&&!pmic_log[2].pm1); /* BLDO5 off after PM1 low. */
         assert(r.power.pmic[0x2e]==0x2d&&!(r.power.pmic[0x21]&4)&&r.power.pmic[0x2f]==13);
         assert(r.radio.host.state==SUNXI_SDIO_QUIESCED&&!r.radio.pmic_request.id);
-        assert(a733_radio_platform_live(&r.radio,&down_token,r.power.now+1000)==A733_RADIO_INVALID);
+        {unsigned down_level=9;assert(a733_radio_platform_wake(&r.radio,&down_token,r.power.now+1000,&down_level)==A733_RADIO_INVALID);}
         assert(a733_radio_platform_poll(&r.radio)==A733_RADIO_DOWN);
     }
     /* First-run guard: observes DCDC8 and the pad power words before any write and
@@ -503,8 +497,9 @@ int main(void)
         if(mismatch==3)assert(!r.radio.guard_done); /* The earlier DCDC1 check refuses first. */
         if(mismatch==2)assert(!r.radio.guard_done);
     }
-    /* Failure after the power-on writes: PM1 low, then the SDC1 clocks, then BLDO5 off, each read back, and only then
-     * the retention. No response to CMD5, an error on CMD3 or CMD7, and a failing PM1 write after power-on. */
+    /* Failure after the power-on writes: PM1 low, then the SDC1 clocks, then BLDO5 off (the bring-up's off steps),
+     * each read back, and only then the retention. No response to CMD5, an error on CMD3 or CMD7, and a failing PM1
+     * write after power-on, which leaves BLDO5 on: it goes off only once PM1 reads low. */
     for(unsigned failure=0;failure<4;++failure) {
         radio_setup();r.power.pmic[0x21]&=(uint8_t)~4u;r.power.pmic[0x2e]=0x3a;
         *pmic_model_word(&r.power,0x02000048)=1u<<12;*pmic_model_word(&r.power,0x07025348)=3u<<2;
@@ -519,20 +514,21 @@ int main(void)
         }
         assert(status==A733_RADIO_RETAINED&&aborted_first&&r.radio.abort_done&&r.radio.fault);
         assert(!(*pmic_model_word(&r.power,0x07025040)&2));                       /* PM1 low. */
-        assert(!(r.power.pmic[0x21]&4)&&r.power.pmic[0x2e]==0x2d);                 /* BLDO5 off, selector kept. */
-        assert(pmic_log_count==3&&pmic_log[2].reg==0x21&&pmic_log[2].value==0xfb);
-        if(failure!=3)assert(!pmic_log[2].pm1);                                    /* PM1 low before BLDO5 off. */
-        if(failure!=3){
-            assert((r.radio.abort_flags&16u)&&(r.radio.abort_flags&14u)==14u);     /* Every readback matched. */
-            assert(!(*pmic_model_word(&r.power,0x02002d10)&(1u<<31)));            /* Clocks off. */
-            assert(!(*pmic_model_word(&r.power,0x02002d1c)&0x10001));
-        } else assert(!(r.radio.abort_flags&16u)&&(r.radio.abort_flags&8u));       /* PM1 failed; BLDO5 still went off. */
+        if(failure!=3) {                                                           /* BLDO5 off after PM1 low, */
+            assert(!(r.power.pmic[0x21]&4)&&r.power.pmic[0x2e]==0x2d&&pmic_log_count==3);
+            assert(pmic_log[2].reg==0x21&&pmic_log[2].value==0xfb&&!pmic_log[2].pm1);
+        } else assert((r.power.pmic[0x21]&4)&&pmic_log_count==2);                 /* on while PM1 did not go low. */
+        assert(!(*pmic_model_word(&r.power,0x02002d10)&(1u<<31)));                /* SDC1 module gate off, */
+        assert(!(*pmic_model_word(&r.power,0x02002d1c)&0x10001));                 /* bus gate off, reset asserted. */
+        assert(r.radio.contained==A733_RADIO_CONTAINED&&r.radio.fault_order==1&&!r.power.register_held);
+        if(failure!=3)assert((r.radio.abort_flags&16u)&&(r.radio.abort_flags&14u)==14u); /* Every readback matched. */
+        else assert(!(r.radio.abort_flags&16u)&&(r.radio.abort_flags&4u)&&!(r.radio.abort_flags&8u)); /* PM1 failed; SDC1 still reset. */
         assert(!r.first_host_at||failure!=3);
         emit_result("failure-shutdown",&r.radio,0);
     }
-    /* The session fails after READY, or during transport setup (the platform is READY in both): an outside retain
-     * starts the failure shutdown, later retains never cut it short, and the polls complete it with PM1 low and
-     * BLDO5 off. The platform records no failure line of its own for it. A step that hangs past the deadline ends
+    /* The station fails after READY, or during transport setup (the platform is READY in both): an outside retain
+     * starts the failure shutdown, later retains never cut it short, and the polls complete it with PM1 low,
+     * SDC1 reset and gated and BLDO5 off. The platform records no failure line of its own for it. A step that hangs past the deadline ends
      * in the ordinary retention with the shutdown unfinished. */
     for(unsigned hang=0;hang<2;++hang) {
         radio_setup();r.power.pmic[0x21]&=(uint8_t)~4u;r.power.pmic[0x2e]=0x3a;
@@ -549,9 +545,13 @@ int main(void)
             r.power.now+=3000000; /* Past the abort's deadline. */
             status=a733_radio_platform_poll(&r.radio);
             assert(status==A733_RADIO_RETAINED&&r.radio.fault&&!r.radio.abort_done&&(r.power.pmic[0x21]&4));
-            assert(!a733_radio_platform_clean(&r.radio)&&a733_clock_token_status(&r.power.clocks,&r.radio.clock)==A733_CLOCK_FAULT);
-            /* The retained-note hook ran before a733_clock_retain marked the shared clock registry failed. */
+            assert(!a733_radio_platform_clean(&r.radio)&&a733_clock_token_status(&r.power.clocks,&r.radio.clock)==A733_CLOCK_INVALID);
+            /* The retained-note hook ran, and the radio's fault left the shared clock registry healthy. */
             assert(retained_note_calls==1&&retained_note_line&&!retained_note_clocks_failed);
+            /* The unfinished shutdown still ends contained: PM1 low, SDC1 reset and gated, the lock given back. */
+            assert(r.radio.contained==A733_RADIO_CONTAINED&&r.radio.fault_order==1&&!r.power.register_held);
+            assert(!(*pmic_model_word(&r.power,0x07025040)&2)&&!(*pmic_model_word(&r.power,0x02002d10)&(1u<<31))&&
+                   !(*pmic_model_word(&r.power,0x02002d1c)&0x10001));
             continue;
         }
         status=A733_RADIO_PENDING;
@@ -561,13 +561,34 @@ int main(void)
         }
         assert(status==A733_RADIO_RETAINED&&r.radio.abort_done&&r.radio.fault&&(r.radio.abort_flags&16u));
         assert(!(*pmic_model_word(&r.power,0x07025040)&2));            /* PM1 low. */
-        assert(!(r.power.pmic[0x21]&4)&&r.power.pmic[0x2e]==0x2d);      /* BLDO5 off. */
+        assert(!(r.power.pmic[0x21]&4)&&r.power.pmic[0x2e]==0x2d);      /* BLDO5 off, its selector as programmed. */
+        assert(!(*pmic_model_word(&r.power,0x02002d1c)&0x10001)&&r.radio.contained==A733_RADIO_CONTAINED);
         assert(!r.radio.fail_line&&!r.radio.refused);
-        /* A completed failure shutdown leaves nothing powered: the failure is clean, nothing is retained, and the
+        /* A completed failure shutdown leaves the module off: the failure is clean, nothing is retained, and the
          * record carries it. */
         assert(a733_radio_platform_clean(&r.radio)&&!r.register_retained&&!retained_note_calls);
         assert(a733_clock_token_status(&r.power.clocks,&r.radio.clock)==A733_CLOCK_OK);
         assert(a733_rail_status(&r.power.rails,&r.radio.rail)!=A733_RAIL_RETAINED);
+    }
+    /* The radio as a knock-on (composition item 2): another owner took an earlier fault number, so the radio's own
+     * number is the later one, which its note carries for the image to order; the radio still ends contained, with SDC1
+     * reset and gated and PM1 low. Its shutdown is cut off by the deadline here, before the BLDO5 step, so every rail
+     * stays as programmed. */
+    {
+        radio_setup();r.power.pmic[0x21]&=(uint8_t)~4u;r.power.pmic[0x2e]=0x3a;
+        *pmic_model_word(&r.power,0x02000048)=3u<<12;*pmic_model_word(&r.power,0x07025348)=3u<<2;
+        status=A733_RADIO_PENDING;
+        for(unsigned i=0;i<4000 && status!=A733_RADIO_READY;++i){status=radio_step();assert(status!=A733_RADIO_RETAINED);}
+        uint32_t earlier=0;(void)a733_fault_order_take(&earlier);
+        uint8_t rails[256];memcpy(rails,r.power.pmic,sizeof(rails));
+        retained_note_calls=0;
+        assert(a733_radio_platform_retain(&r.radio)==A733_RADIO_PENDING&&r.radio.fault_order==earlier+1);
+        r.power.now+=3000000;
+        assert(a733_radio_platform_poll(&r.radio)==A733_RADIO_RETAINED&&r.radio.fault&&retained_note_calls==1);
+        assert(r.radio.contained==A733_RADIO_CONTAINED&&!memcmp(rails,r.power.pmic,sizeof(rails)));
+        assert(!(*pmic_model_word(&r.power,0x07025040)&2)&&!(*pmic_model_word(&r.power,0x02002d10)&(1u<<31))&&
+               !(*pmic_model_word(&r.power,0x02002d1c)&0x10001));
+        puts("PASS radio fault: SDC1 reset and gated, PM1 low, every rail as programmed, the fault order taken; a knock-on's note carries the later number");
     }
     /* An outside retain after an idle period longer than ABORT_US (2 s) must refresh last_now before
      * setting the abort deadline; otherwise abort_poll immediately expires and retains the clock registry. */
@@ -630,8 +651,10 @@ int main(void)
     radio_setup();r.power.pmic[0x2e]=12;
     status=A733_RADIO_PENDING;
     for(unsigned i=0;i<500 && status!=A733_RADIO_RETAINED;++i)status=radio_step();
-    assert(status==A733_RADIO_RETAINED && !r.accesses && !r.radio.pin_lease.id && !pmic_log_count);
-    assert(r.radio.pmic_request.id && a733_pmic_reap(&r.power.provider,&r.radio.pmic_request)!=A733_PMIC_COMPLETE);
+    /* The containment's two reads of SDC1's clock words, which the radio leased first, find them off: no write. */
+    assert(status==A733_RADIO_RETAINED && r.accesses==2 && !r.radio.pin_lease.id && !pmic_log_count);
+    assert(r.radio.contained==A733_RADIO_CONTAINED && r.radio.fault_order==1);
+    assert(r.radio.pmic_request.id); /* The request stays with the failed radio; the rail ledger is not faulted. */
     retained_without_io();
     /* A clock write with uncertain completion retains the common lock. */
     radio_setup();r.fail_write=1;status=A733_RADIO_PENDING;

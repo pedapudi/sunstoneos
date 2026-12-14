@@ -8,7 +8,6 @@
 #include "sunstone_usb_serial.h"
 #include "a733_thermal.h"
 #include "a733_cpu_clock.h"
-#include "app_large.h"
 #include "runtime.h"
 #include "sunstone_app.h"
 #include "ss_account.h"
@@ -174,20 +173,6 @@ static int read_heap(void *ctx,struct os_obs_output *out)
     return os_obs_set(out,0,VALUE(runtime_heap_peak()));
 }
 
-static const char *const region_states[] = {"pending","loading","ready","failed"};
-static const struct ss_obs_field region_fields[] = {
-    U("capacity_bytes","B","Reserved extent including alignment"), E("state",region_states,"Loader state"),
-    U("error",NULL,"Loader error on failure")
-};
-static struct ss_obs_writer *regions;
-void os_obs_large(unsigned index)
-{
-    if (!regions || index>=os_large_count()) return;
-    const struct large_slot *s=os_large_slot_mutable(index);
-    struct ss_obs_value values[] = {VALUE(s->bytes),VALUE(s->state),MAYBE(s->state==SS_LARGE_FAILED,s->error)};
-    publish(&regions[index],values,COUNT(values));
-}
-
 static const char *const core_types[] = {"cortex-a55","cortex-a76"};
 static const struct ss_obs_field cpu_fields[] = {
     U("core",NULL,"Logical CPU number"), E("type",core_types,"Observed core type"),
@@ -226,7 +211,7 @@ static const char *const classes[] = {
 };
 static const char *const phases[] = {"closed","opening","open","closing","fault"};
 static const struct ss_obs_field device_fields[] = {
-    E("class",classes,"Controller or service class"), B("admitted","Session admitted this owner"),
+    E("class",classes,"Controller or service class"), B("started","Owner has started; an optional service starts at its first open"),
     E("state",phases,"Last owner phase"), U("fault",NULL,"Last failing owner step"),
     U("detail",NULL,"Detail reported with the failing step")
 };
@@ -305,39 +290,50 @@ void os_obs_serial_stats(struct ss_obs_writer *w,unsigned port,uint64_t gen,int 
     publish(w,values,COUNT(values));
 }
 
+/* Every linked service's row says whether the service has started: a core service from boot, an optional one from its
+ * first open (os_service_started), read when the row is read. */
 struct linked_device {
     const char *name;
     enum os_obs_device_class class_id;
-    unsigned app_bit,grant_bit;
+    enum os_service service;
 };
 static const struct linked_device linked[] = {
-    {"thermal",OS_OBS_SENSOR,0,0}, {"sd",OS_OBS_STORAGE,0,0}, {"npu",OS_OBS_ENGINE,0,OS_GRANT_NPU},
-    {"audio",OS_OBS_AUDIO,0,OS_GRANT_AUDIO}, {"dma",OS_OBS_DMA,0,OS_GRANT_DMA},
-    {"radio",OS_OBS_RADIO,0,OS_GRANT_RADIO}, {"bluetooth",OS_OBS_RADIO,SS_DEVICE_BLUETOOTH,0},
-    {"video-decode",OS_OBS_ENGINE,SS_DEVICE_VIDEO_DECODE,0},
-    {"video-encode",OS_OBS_ENGINE,SS_DEVICE_VIDEO_ENCODE,0}, {"gpu-queue",OS_OBS_ENGINE,SS_DEVICE_GPU,0}
+    {"thermal",OS_OBS_SENSOR,OS_SERVICE_THERMAL}, {"sd",OS_OBS_STORAGE,OS_SERVICE_SD}, {"npu",OS_OBS_ENGINE,OS_SERVICE_NPU},
+    {"audio",OS_OBS_AUDIO,OS_SERVICE_AUDIO}, {"dma",OS_OBS_DMA,OS_SERVICE_DMA},
+    {"radio",OS_OBS_RADIO,OS_SERVICE_RADIO}, {"bluetooth",OS_OBS_RADIO,OS_SERVICE_BLUETOOTH},
+#ifdef SUNSTONE_A733_OS_VIDEO_DECODE
+    {"video-decode",OS_OBS_ENGINE,OS_SERVICE_VIDEO_DECODE},
+#endif
+#ifdef SUNSTONE_A733_OS_VIDEO_ENCODE
+    {"video-encode",OS_OBS_ENGINE,OS_SERVICE_VIDEO_ENCODE},
+#endif
+    {"gpu-queue",OS_OBS_ENGINE,OS_SERVICE_GPU}, {"usb2",OS_OBS_USB,OS_SERVICE_USB_HOST}
 };
-static struct os_obs_device linked_rows[COUNT(linked)];
-static struct os_obs_device pmic_device, usb2_device, usb0_device;
+static struct ss_obs_writer linked_rows[COUNT(linked)];
+static struct os_obs_device pmic_device, usb0_device;
+static int read_linked(void *ctx,struct os_obs_output *out)
+{
+    const struct linked_device *d=&linked[(uintptr_t)ctx];
+    out->row->ticks=ss_counter_ticks();
+    out->row->frequency=a733_counter_time_frequency();
+    int r=os_obs_set(out,0,VALUE(d->class_id));
+    return r?r:os_obs_set(out,1,BOOL(os_service_started(d->service)));
+}
 
 static int controllers(void)
 {
-    const struct os_session *session=os_session_admitted();
-    const struct ss_grant *grant=ss_grant();
-    unsigned app_bits=grant ? grant->devices : 0;
     for (size_t i=0; i<COUNT(linked); ++i) {
         const struct linked_device *d=&linked[i];
-        for (unsigned j=0; j<os_application_count; ++j) {
-            if (strcmp(os_applications[j].name,d->name)) continue;
-            int admitted=(!d->app_bit || (d->app_bit&app_bits)) &&
-                         (!d->grant_bit || (session && (d->grant_bit&session->granted)));
-            if (!os_obs_device_register(&linked_rows[i],d->name,d->class_id,admitted,0)) return 0;
-            break;
-        }
+        char path[sizeof("device/")+strlen(d->name)];
+        memcpy(path,"device/",sizeof("device/")-1);
+        memcpy(path+sizeof("device/")-1,d->name,strlen(d->name)+1);
+        struct ss_obs_def def={.path=path, .schema={device_fields,COUNT(device_fields)},
+            .read=SS_STACK_BIND(ss_obs_def.read, read_linked), .ctx=(void *)(uintptr_t)i};
+        if (os_obs_register(&def,&linked_rows[i])) return 0;
     }
-    return os_obs_device_register(&pmic_device,"pmic",OS_OBS_POWER,session!=NULL,0) &&
-           os_obs_device_register(&usb0_device,"usb0",OS_OBS_USB,session && (session->granted&OS_GRANT_USB0),0) &&
-           os_obs_device_register(&usb2_device,"usb2",OS_OBS_USB,session && a733_board_host_workload(session->board.workload),0)
+    /* The PMIC and USB0 are core: they run from boot. */
+    return os_obs_device_register(&pmic_device,"pmic",OS_OBS_POWER,1,0) &&
+           os_obs_device_register(&usb0_device,"usb0",OS_OBS_USB,1,0)
            && os_i2c_obs_start() && os_serial_obs_start() && os_hio_obs_start() && os_rtc_obs_start() && os_g2d_obs_start();
 }
 
@@ -412,16 +408,6 @@ int os_obs_devices_start(void)
     if (os_obs_register(&def,&heap)) return 0;
     def=(struct ss_obs_def){.path="mem/ledger", .schema={ledger_fields,COUNT(ledger_fields)}, .read=SS_STACK_BIND(ss_obs_def.read, read_ledger), .ctx=&ledger_sample};
     if (os_obs_register(&def,&ledger)) return 0;
-    if (os_large_count()) {
-        regions=os_obs_calloc(os_large_count(),sizeof(*regions));
-        if (!regions) return 0;
-        for (unsigned i=0; i<os_large_count(); ++i) {
-            char path[sizeof("mem/large-4294967295")]="mem/large-";
-            os_obs_append_u64(path+sizeof("mem/large-")-1,i);
-            if (!create(path,region_fields,COUNT(region_fields),&regions[i])) return 0;
-            os_obs_large(i);
-        }
-    }
     for (unsigned i=0;i<COUNT(cpus);++i) {
         char path[sizeof("cpu/4294967295")]="cpu/";
         os_obs_append_u64(path+sizeof("cpu/")-1,i);

@@ -212,15 +212,13 @@ static int owner(void)
 static int clock_now(uint64_t *v)
 {
     return owner()&&SS_STACK_CALL(a733_xhci.now, host->core.ops.now)(host->core.context,v)==1&&
-        a733_deadline_admit(*v,&host->last_now,host->platform.config.lifetime_deadline);
+        a733_monotonic_advance(*v,&host->last_now);
 }
 static uint64_t deadline(void)
 {
     uint64_t now,later;if(!clock_now(&now)||!a733_deadline_after(now,1000000,&later))return 0;
     uint64_t d=host->hid.pending?host->hid.deadline:later;
-    if(!host->mounted&&host->mount_deadline&&d>host->mount_deadline)d=host->mount_deadline;
     if(host->read_pending&&d>host->read_deadline)d=host->read_deadline;
-    if(d>host->platform.config.lifetime_deadline)d=host->platform.config.lifetime_deadline;
     return d;
 }
 static int begin_loss(unsigned line)
@@ -258,18 +256,6 @@ static void notice_lost_at(unsigned line)
 #define delivery_lost_at notice_lost_at
 #endif
 #define delivery_lost() delivery_lost_at(__LINE__)
-/* A reported removal waits for the next attachment until the lifetime ends.
- * That attachment must mount within the startup budget measured from it. */
-static unsigned attach_deadline_error(void)
-{
-    uint64_t now,end=host->platform.config.lifetime_deadline;
-    if(host->mount_deadline)return 0;
-    if(!clock_now(&now))return __LINE__;
-    host->mount_deadline=end-now>host->mount_budget?now+host->mount_budget:end;
-    return 0;
-}
-static uint64_t mount_bound(void)
-{return host->mount_deadline?host->mount_deadline:host->platform.config.lifetime_deadline;}
 extern uint32_t a733_tinyusb_next_timeout_ms(uint32_t now_ms);
 int a733_usb2_host_work_pending(struct a733_usb2_native *n)
 {
@@ -288,16 +274,15 @@ uint64_t a733_usb2_host_deadline(struct a733_usb2_native *n)
     if(n->core_started){if(!owner()||n!=host||SS_STACK_CALL(a733_xhci.now, n->core.ops.now)(n->core.context,&now)!=1)return 0;}
     else if(!n->core_ops.now||SS_STACK_LOAD(a733_xhci.now, n->core_ops.now)(n,&now)!=1)return 0;
     /* Before the attachment there is nothing to poll: the provider notifies the owner when it publishes or fails. */
-    if(!n->core_started&&a733_usb2_platform_attaching(&n->platform))return n->platform.config.deadline;
+    if(!n->core_started&&a733_usb2_platform_attaching(&n->platform))return A733_USB2_NO_DEADLINE;
     if(!n->core_started||!n->stack_started){
         uint64_t retry=now>UINT64_MAX-50?UINT64_MAX:now+50;
-        return retry<n->platform.config.deadline?retry:n->platform.config.deadline;
+        return retry;
     }
     if(n!=host||!owner())return 0;
     uint64_t next=a733_xhci_next_deadline(&n->core);if(!next)return 0;
 #define EARLIER(d) do{uint64_t value=(d);if(value<next)next=value;}while(0)
     if(!n->core.irq_mode){uint64_t retry=now>UINT64_MAX-50?UINT64_MAX:now+50;EARLIER(retry);}
-    if(!n->mounted&&n->mount_deadline)EARLIER(n->mount_deadline);
     if(n->read_pending)EARLIER(n->read_deadline);
     if(n->hid.pending)EARLIER(n->hid.deadline);
     if(n->audio.starting)EARLIER(n->audio.start_deadline);
@@ -387,8 +372,7 @@ unsigned a733_tinyusb_slot_count(void)
 int a733_usb2_host_bind(struct a733_usb2_native *n)
 {
     if(host||!n||n->self!=n||!n->core_started||!n->core.self||SS_STACK_CALL(a733_xhci.current, n->core.ops.current)(n->core.context)!=1)return 0;
-    host=n;uint64_t now;if(!clock_now(&now)||now>=n->platform.config.deadline){lost();return 0;}
-    n->mount_deadline=n->platform.config.deadline;n->mount_budget=n->platform.config.deadline-now;
+    host=n;uint64_t now;if(!clock_now(&now)){lost();return 0;}
     if(n->generic_host)n->transport.generation=n->core.generation;
     const tusb_rhport_init_t init={.role=TUSB_ROLE_HOST,.speed=n->core.require_ss?TUSB_SPEED_SUPER:TUSB_SPEED_HIGH};
     if(!tusb_init(0,&init)){lost();return 0;}return 1;
@@ -413,15 +397,14 @@ static int prepare_device_tables(struct a733_usb2_native *n)
 int a733_usb2_host_poll(struct a733_usb2_native *n)
 {
     uint64_t now;if(n!=host||!clock_now(&now)){lost();return -1;}
-    if((!host->mounted&&host->mount_deadline&&now>=host->mount_deadline)||
-        (host->read_pending&&now>=host->read_deadline)||
+    if((host->read_pending&&now>=host->read_deadline)||
         (host->hid.pending&&now>=host->hid.deadline)){lost();return -1;}
     if(host->audio.starting&&now>=host->audio.start_deadline){lost();return -1;}
     for(unsigned i=0;i<hub_count(host);++i){
         struct a733_usb2_hub *h=&host->hubs[i];
         if(h->present&&h->status_deferred&&now>=h->power_good_deadline&&host->core.devices[h->record-1].hub_configured){
             if(!a733_xhci_transfer(&host->core,h->address,h->endpoint,h->status_buffer,h->status_bytes,
-               host->platform.config.lifetime_deadline)){
+               A733_USB2_NO_DEADLINE)){
                 lost();return -1;
             }
             h->status_deferred=0;
@@ -776,14 +759,12 @@ static int control_response(const struct a733_xhci_notice *e)
                 if(!hub_bit(connected,port)){
                     if(!n->generic_host&&hub->connected_ports>=(n->dual_leaf?2u:1u))return 0;
                     hub_set(connected,port);++hub->connected_ports;hub->selected_port=port;
-                    const unsigned line=attach_deadline_error();
-                    if(line)delivery_lost_at(line);
                 }
             }else if(hub_bit(connected,port)){
                 /* Only a reported disconnect of a disabled port removes the
                  * child: TinyUSB then closes it and the core disables its slot. */
                 if(!(changes&1)||(status&2))return 0;
-                hub_clear(connected,port);--hub->connected_ports;n->mount_deadline=0;return 1;
+                hub_clear(connected,port);--hub->connected_ports;return 1;
             }
             for(unsigned j=1;j<a733_xhci_device_count(&n->core);++j)
                 if(n->core.devices[j].parent==device->slot&&n->core.devices[j].parent_port==port&&n->core.devices[j].zero_retired&&
@@ -803,7 +784,7 @@ static int control_response(const struct a733_xhci_notice *e)
     if(s[3]==1){
         unsigned speed=device->speed,is_hub=p[4]==9;
         /* A nested hub is a USB2 high-speed hub below another high-speed hub,
-         * admitted while its tier stays within the session's hub_tiers. */
+         * admitted while its tier stays within the configured hub_tiers. */
         unsigned nested=n->control_device&&device->tier>=1&&device->tier<n->hub_tiers&&speed==3&&(p[6]==1||p[6]==2);
         if(!n->control_device&&n->platform.config.topology_mode&&
            is_hub!=(n->platform.config.topology_mode==2))return 0;
@@ -964,8 +945,6 @@ void a733_usb2_host_notice(void *cookie,const struct a733_xhci_notice *event)
         if(n->audio_seen)forget(n->audio.address);
         for(unsigned i=0;i<hub_count(n);++i)hub_release(&n->hubs[i]);
         n->control_buffer=NULL;n->control_bytes=0;
-        const unsigned line=attach_deadline_error();
-        if(line)notice_lost_at(line);
         hcd_event_device_attach(0,false);
     }else if(event->kind==A733_XHCI_REMOVE){
         /* Result 0 is an orderly root disconnect: the core is tearing down
@@ -978,7 +957,7 @@ void a733_usb2_host_notice(void *cookie,const struct a733_xhci_notice *event)
 #if SUNSTONE_USB_HOST_GENERIC
         halt_forget(~0u);
 #endif
-        mounted_update();n->mount_deadline=0;hcd_event_device_remove(0,false);
+        mounted_update();hcd_event_device_remove(0,false);
     }
     else if(event->kind==A733_XHCI_TRANSFER){
         uint64_t now,d=deadline();
@@ -1244,7 +1223,7 @@ uint32_t a733_usb2_lun_sectors(struct a733_usb2_native *n,unsigned lun)
 int a733_usb2_read_lun_sector(struct a733_usb2_native *n,unsigned lun,uint32_t lba,uint64_t d)
 {
     uint64_t now;if(n!=host||!clock_now(&now)||!n->msc_mounted||n->read_pending||n->read_complete||
-        n->read_failed||lba>=a733_usb2_lun_sectors(n,lun)||d<=now||d>n->platform.config.lifetime_deadline)return 0;
+        n->read_failed||lba>=a733_usb2_lun_sectors(n,lun)||d<=now)return 0;
     if(SS_STACK_CALL(a733_xhci.live, n->core.ops.live)(n->core.context,n->core.generation,d)!=1)return 0;
     if(!a733_xhci_read_recovery(&n->core,n->address))return 0;
     n->read_deadline=d;n->read_pending=1;n->bot_retried=0;n->read_lun=lun;
@@ -1280,7 +1259,7 @@ void tuh_hid_mount_cb(uint8_t address,uint8_t instance,const uint8_t *descriptor
     if(!owner()||!host->hid_seen||address!=host->hid_address||host->hid_mounted||instance||
        !a733_xhci_device_speed(&host->core,address)||!descriptor||bytes!=host->hid.descriptor_bytes||
        !bytes||bytes>sizeof(host->hid.descriptor)||!clock_now(&now)||
-       SS_STACK_CALL(a733_xhci.live, host->core.ops.live)(host->core.context,host->core.generation,mount_bound())!=1){lost();return;}
+       SS_STACK_CALL(a733_xhci.live, host->core.ops.live)(host->core.context,host->core.generation,A733_USB2_NO_DEADLINE)!=1){lost();return;}
     memcpy(host->hid.descriptor,descriptor,bytes);if(!host->dual_leaf)host->address=address;host->hid_mounted=1;mounted_update();
 }
 void tuh_hid_umount_cb(uint8_t address,uint8_t instance)
@@ -1318,7 +1297,7 @@ int a733_usb2_hid_receive(struct a733_usb2_native *n,uint64_t d)
 {
     uint64_t now;
     if(n!=host||!clock_now(&now)||!n->hid_mounted||
-       n->hid.pending||n->hid.complete||d<=now||d>n->platform.config.lifetime_deadline)return 0;
+       n->hid.pending||n->hid.complete||d<=now)return 0;
     if(SS_STACK_CALL(a733_xhci.live, n->core.ops.live)(n->core.context,n->core.generation,d)!=1)return 0;
     n->hid.deadline=d;n->hid.pending=1;n->hid.event_seen=0;n->hid.event_bytes=0;
     if(!tuh_hid_receive_report((uint8_t)n->hid_address,0)){lost();return 0;}return 1;
@@ -1352,7 +1331,7 @@ void tuh_audio_mount_cb(uint8_t index)
 {
     struct a733_usb2_audio *a=&host->audio;
     if(!owner()||index||!host->audio_seen||host->audio_mounted||tuh_audio_get_dev_addr(0)!=a->address||
-       capture_stream()==0xff||SS_STACK_CALL(a733_xhci.live, host->core.ops.live)(host->core.context,host->core.generation,mount_bound())!=1){lost();return;}
+       capture_stream()==0xff||SS_STACK_CALL(a733_xhci.live, host->core.ops.live)(host->core.context,host->core.generation,A733_USB2_NO_DEADLINE)!=1){lost();return;}
     a->stream=capture_stream();host->audio_mounted=1;mounted_update();
 }
 void tuh_audio_umount_cb(uint8_t index)
@@ -1379,7 +1358,7 @@ int a733_usb2_audio_start(struct a733_usb2_native *n,uint32_t rate,unsigned chan
 {
     uint64_t now;struct a733_usb2_audio *a=&n->audio;
     if(n!=host||!clock_now(&now)||!n->audio_mounted||a->starting||a->started||!rate||!channels||
-       d<=now||d>n->platform.config.lifetime_deadline||SS_STACK_CALL(a733_xhci.live, n->core.ops.live)(n->core.context,n->core.generation,d)!=1)return 0;
+       d<=now||SS_STACK_CALL(a733_xhci.live, n->core.ops.live)(n->core.context,n->core.generation,d)!=1)return 0;
     unsigned config=0xff;
     for(unsigned i=0;i<tuh_audio_config_count(0,(uint8_t)a->stream);++i){
         tuh_audio_stream_config_t c;
@@ -1405,7 +1384,7 @@ int a733_usb2_audio_read(struct a733_usb2_native *n,struct a733_usb2_audio_block
     if(!out||!a733_usb2_platform_outside(&n->platform,out,sizeof(*out)))return -1;
     uint32_t available=tuh_audio_read_available(0,(uint8_t)a->stream),limit=A733_USB2_AUDIO_BLOCK_BYTES/(2u*a->channels);
     if(!available)return 0;
-    int live=SS_STACK_CALL(a733_xhci.live, n->core.ops.live)(n->core.context,n->core.generation,n->platform.config.lifetime_deadline);
+    int live=SS_STACK_CALL(a733_xhci.live, n->core.ops.live)(n->core.context,n->core.generation,A733_USB2_NO_DEADLINE);
     if(live<0){lost();return -1;}if(!live)return 0;
     memset(out,0,sizeof(*out));
     uint32_t frames=tuh_audio_read(0,(uint8_t)a->stream,out->data,available<limit?available:limit);
@@ -1753,7 +1732,7 @@ int a733_usb2_device_report(const struct a733_usb2_native *n,unsigned index,stru
 
 void tuh_mount_cb(uint8_t address)
 {
-    if(owner()&&generic_at(address)){generic_at(address)->mounted=1;mounted_update();host->mount_deadline=0;}
+    if(owner()&&generic_at(address)){generic_at(address)->mounted=1;mounted_update();}
 }
 void tuh_umount_cb(uint8_t address)
 {
@@ -1763,7 +1742,7 @@ void tuh_umount_cb(uint8_t address)
     (void)address;
     if(owner()&&host->generic_host){
         struct a733_usb2_generic *g=generic_at(address);if(g)g->mounted=0;
-        mounted_update();host->mount_deadline=0;
+        mounted_update();
     }
 }
 

@@ -74,8 +74,12 @@ struct a733_ce_memory {
     _Alignas(64) uint8_t cipher_output[1024];
     _Alignas(64) uint8_t key[64];
 };
+/* No deadline: beyond any reading of the microsecond clock (the 24 MHz counter / 24), and still convertible back to
+ * counter ticks without overflow. The bring-up's lock entries take it; each request carries its own (a733_ce_request). */
+#define A733_CE_NO_DEADLINE (UINT64_MAX/24)
 struct a733_ce_config {
-    uint64_t owner, handoff, health_profile, deadline_us;
+    /* reserved0 and reserved1 are unused; they keep the radio profile's byte layout (apps/os/board.h). */
+    uint64_t owner, reserved0, health_profile, reserved1;
     uint64_t descriptor_physical, output_physical;
     uint32_t fabric[3], fabric_hz[3]; /* AHB0500, NSI0580, MBUS0588. */
     uint32_t health[4]; /* Reserved, zero: the vendor's non-secure driver programs no health register. */
@@ -92,10 +96,8 @@ struct a733_ce_ops {
      * clients, remote firmware, IRQ handlers and clock/reset writers;
      * For TRNG capability: RC16M, supplies and the double-entropy-source mode enabled here (non-secure bank only, as
      * the vendor sunxi-ce driver does); stable AHB/NSI/MBUS paths; both
-     * GIC routes owned/masked; qualified recovery. A supervised RAM-only image
-     * may bind confirmed whole-board power removal as terminal recovery while
-     * retaining the DEVICE page, descriptors, keys and all authority forever
-     * on uncertainty. Manual removal supplies no live drain or reuse proof;
+     * GIC routes owned/masked; recovery from a hang (the armed WDT0's board reset), the DEVICE
+     * page, descriptors and keys retained on uncertainty. The reset supplies no live drain or reuse proof;
      * initial DMA drain, mappings, exclusion and entropy qualification remain
      * mandatory. A CPU/interconnect stall can prevent software deadlines.
      * This provides authority, not
@@ -106,10 +108,10 @@ struct a733_ce_ops {
      * IV +320, input +384), including all cache lines. AES uses
      * cipher output +2432 (1024 bytes) and key +3456 (64 bytes). TRNG uses 256/64-byte DMA extents;
      * cache-line ownership, no aliases or remote accesses. Keep all leases.
-     * Success grants immutable authority through the retained lifetime and all
+     * Success holds for the boot: all
      * rearmed requests and every capability in profile. SHA-only admission
      * or AES-only admission requires no health profile or entropy/startup assertion. deadline_us bounds execution only; it cannot limit or
-     * silently extend this lifetime authority. */
+     * silently extend the authorization. */
     int (*authorize)(void *,const struct a733_ce_config *,const struct a733_clock_token *,
         const struct a733_ce_memory *);
     int (*enter)(void *,uint64_t); /* 1 held; 0 busy; other uncertain. */
@@ -140,10 +142,15 @@ struct a733_ce {
     void *cookie;
     atomic_uint busy;
     uint64_t last_now;
+    uint64_t deadline; /* The current request's (a733_ce_request); A733_CE_NO_DEADLINE before the first. */
     uint32_t error_ns,error_secure,status_ns,status_secure;
     uint64_t hash_total_bits;
     unsigned initialized,stage,fault,held,health_programmed;
     unsigned fail_line; /* The source line of the first failure in a733_ce.c; zero while healthy. */
+    /* The first fault's place in the board's fault order (a733_fault_order.h), zero while healthy, and how far its
+     * containment got (A733_CE_CONTAINED and the values after it). */
+    uint32_t fault_order;
+    unsigned contained;
     unsigned operation,task_configured,hash_bytes,hash_continue;
     unsigned cipher_bytes,cipher_decrypt,key_dirty,key_clean_complete;
     unsigned hash_method,result_bytes,cipher_control;
@@ -178,7 +185,7 @@ enum a733_ce_result a733_ce_request(struct a733_ce *,uint64_t deadline_us);
  * intermediate digest as IV. total_bits counts all submitted blocks including
  * caller software padding. Every task keeps LPKG clear; no hardware padding.
  * Returns DIGEST for the task's 32-byte digest using the same poll API. The
- * shared session is the sole caller; do not interleave direct controller use. */
+ * shared engine (a733_ce_engine) is the sole caller; do not interleave direct controller use. */
 enum a733_ce_result a733_ce_hash_request(struct a733_ce *,const uint8_t *,size_t,
     const uint8_t iv[32],unsigned continuation,uint64_t total_bits,uint64_t deadline_us);
 /* The same compression task for any hash method: input is a whole number of
@@ -189,8 +196,8 @@ enum a733_ce_result a733_ce_digest_request(struct a733_ce *,enum a733_ce_hash_me
 enum a733_ce_result a733_ce_digest_poll(struct a733_ce *,uint8_t *state,size_t bytes);
 /* Typed AES-128 ECB task, 16..1024 bytes in complete blocks, decrypt 0/1.
  * Input/key are copied into private memory; normal input-key selection only.
- * No IV, counter, padding, authentication or key-ladder operation. The actual
- * session is the sole caller. CIPHER returns task bytes once; all later tasks
+ * No IV, counter, padding, authentication or key-ladder operation. The shared
+ * engine is the sole caller. CIPHER returns task bytes once; all later tasks
  * and client release remain blocked until key cleanup succeeds. */
 enum a733_ce_result a733_ce_cipher_request(struct a733_ce *,const uint8_t key[16],
     const uint8_t *,size_t,unsigned decrypt,uint64_t deadline_us);
@@ -206,7 +213,7 @@ enum a733_ce_result a733_ce_cipher_task_poll(struct a733_ce *,uint8_t *,size_t);
  * the same way before returning its result; a TRNG completion zeros output. Neither proves internal CE
  * key-register erasure or global engine drain. */
 enum a733_ce_result a733_ce_cipher_clear_key(struct a733_ce *);
-/* Callback-free completion boundary used by the retained session owner. */
+/* Callback-free completion boundary used by the engine's owner. */
 int a733_ce_idle(const struct a733_ce *);
 /* Callback-free stage queries for interrupt-driven waiting (drivers/crypto/a733_ce_events.c). */
 int a733_ce_submitting(const struct a733_ce *);
@@ -215,7 +222,21 @@ int a733_ce_waiting(const struct a733_ce *);
  * returns 1 if completion/error is latched (or stage is no longer WAIT), 0 if hardware is still
  * running, -2 if busy, or -1 on fault/timeout. */
 int a733_ce_wait_status(struct a733_ce *);
-/* Optional image-owned hook called immediately before a CE engine fault retains
- * the shared clock registry, so the first-failure breadcrumb names the CE site. */
+/* Optional image-owned hook called once, at the controller's first fault, before its containment and before its clock
+ * token is released, so the first-failure breadcrumb names the CE site. */
 void a733_ce_retained_note(const struct a733_ce *,unsigned line,const void *here);
+/* A fault ends with the CE's own block held in reset and gated: CE_BGR_REG (CCU 0xac4) gates 1:0 and resets 17:16
+ * clear, CE_CLK_REG (0xac0) gate 31, source 26:24 and divider 4:0 clear, the CE's MBUS gate (bit 2 of 0x5e4) clear;
+ * the state a733_ce_clock_provision brings the CE up from, so a restart is that bring-up again. No parent clock, PLL
+ * or fabric word (0x500/0x580/0x588) is written. contained records the outcome: */
+enum { A733_CE_CONTAINED=1,        /* reset held and gated, each write read back */
+       A733_CE_CONTAIN_NO_LOCK=2,  /* the register lock was not had within A733_CE_CONTAIN_US: may still be clocked */
+       A733_CE_CONTAIN_WRITE=3 };  /* a write or its readback failed: may still be clocked */
+/* The fault path's wait for the register lock. Every holder keeps the lock for a bounded register sequence; a holder
+ * that keeps it longer is itself stuck, and the fault path does not wait on it. Chosen as two 1 ms scheduler ticks
+ * (a733_platform_lock_enter waits in ticks), not measured. */
+#define A733_CE_CONTAIN_US 2000u
+/* Fault the controller from outside (its engine's fault): the same path as a controller failure, so it ends with the
+ * block contained and the token released. BUSY while another call holds the controller. */
+enum a733_ce_result a733_ce_fault(struct a733_ce *);
 #endif

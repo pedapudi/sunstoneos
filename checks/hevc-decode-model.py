@@ -24,7 +24,7 @@ import subprocess
 ROOT=Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
 CACHE=Path.home()/'.cache/sunstoneos'
-SOURCES=['checks/hevc-decode-model.c','apps/hevc/parse.c','apps/hevc/storage.c',
+SOURCES=['checks/hevc-decode-model.c','drivers/video/hevc/parse.c','checks/hevc-decode-model/storage.c',
     'drivers/video/a733_video_hevc.c','drivers/video/a733_video_platform.c','drivers/video/a733_video_unit.c',
     'drivers/clock/a733_clock_leases.c','drivers/gpu/a733_gpu_resources.c','drivers/storage/storage_digest.c',
     'runtime/device_memory_pool.c','drivers/iommu/a733_iommu.c']
@@ -70,10 +70,10 @@ def main():
     first=int(packets[1]['pos']);reference=json.loads((a.evidence/'stream-adapted-registers/result.json').read_text())
     assert reference['identity']['chip']==0x3331000021320 and reference['stream']['sha256']==hashlib.sha256(clip.read_bytes()).hexdigest()
     gst=out/'gst'
-    run(['python3',ROOT/'apps/hevc/gst-source.py','--source',a.source,'--reader',a.reader,'--output',gst],out/'gst-source.log')
+    run(['python3',ROOT/'drivers/video/hevc/gst-source.py','--source',a.source,'--reader',a.reader,'--output',gst],out/'gst-source.log')
     flags=[a.clang,'-std=c11','-O1','-g','-fsanitize=address,undefined','-fno-sanitize-recover=all',
-        '-ffunction-sections','-fdata-sections','-DSUNSTONE_BOARD_SUPERVISED=1','-I'+str(ROOT/'include'),
-        '-I'+str(ROOT/'checks'),'-I'+str(ROOT/'apps/hevc'),'-I'+str(gst),'-I'+str(ROOT/'platform/a733-smp-cached')]
+        '-ffunction-sections','-fdata-sections','-I'+str(ROOT/'include'),
+        '-I'+str(ROOT/'checks'),'-I'+str(ROOT/'checks/hevc-decode-model'),'-I'+str(ROOT/'drivers/video/hevc'),'-I'+str(gst),'-I'+str(ROOT/'platform/a733-smp-cached')]
     objects=[]
     for name in ('gst-hevc-parser.c','gst-nal.c'):
         # Third-party generated sources: warnings stay upstream's.

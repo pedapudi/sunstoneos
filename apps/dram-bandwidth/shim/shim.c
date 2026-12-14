@@ -8,7 +8,7 @@
 #include "../result.h"
 #include <string.h>
 void dram_bandwidth_init(void);
-void dram_bandwidth_main(const struct ss_grant *);
+void dram_bandwidth_main(void);
 #include <time.h>
 static __thread StaticTask_t *self;
 static __thread unsigned my_core = 6;
@@ -71,8 +71,6 @@ int xTaskNotifyGive(TaskHandle_t t)
     return 1;
 }
 void vTaskDelay(TickType_t ticks) { struct timespec s = {0, (long)ticks * 1000000}; nanosleep(&s, 0); }
-static struct ss_grant grant;
-const struct ss_grant *ss_grant(void) { return &grant; }
 /* The OS's memory, zeroed and 2 MiB aligned, on the host. */
 int ss_memory_acquire(uint64_t bytes, unsigned access, void **base)
 {
@@ -83,7 +81,7 @@ int ss_memory_acquire(uint64_t bytes, unsigned access, void **base)
     memset(*base, 0, rounded);
     return SS_MEMORY_OK;
 }
-int ss_live(void) { return 1; }
+int ss_stop_requested(void) { return 0; }
 void ss_progress(void) {}
 int ss_clock_ready(void) { return 1; }
 int ss_throttled(void) { return 0; }
@@ -111,9 +109,7 @@ int main(void)
 {
     spurious = getenv("SHIM_SPURIOUS") != 0;
     srand(7);
-    grant.main_core = 6;
-    grant.worker_cores = 0xbf;
     dram_bandwidth_init();
-    dram_bandwidth_main(&grant);
+    dram_bandwidth_main();
     return 3;
 }

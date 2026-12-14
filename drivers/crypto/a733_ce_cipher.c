@@ -2,7 +2,7 @@
 enum { REQUEST,WAIT,CLEAN,PUBLISH,DONE };
 static void zero(void *p,size_t n) {volatile uint8_t *b=p;while (n--) *b++=0;}
 static int outside(const struct a733_ce_cipher *s,const void *p,size_t n)
-{return a733_ranges_disjoint(s,sizeof(*s),p,n) && a733_ce_session_outside(s->bound_engine,p,n);}
+{return a733_ranges_disjoint(s,sizeof(*s),p,n) && a733_ce_engine_outside(s->bound_engine,p,n);}
 static void private_clear(struct a733_ce_cipher *s)
 {
     zero(s->key,sizeof(s->key));zero(s->iv,sizeof(s->iv));zero(s->hash_subkey,sizeof(s->hash_subkey));
@@ -14,15 +14,15 @@ static enum a733_ce_cipher_result finish(struct a733_ce_cipher *s,enum a733_ce_c
 static enum a733_ce_cipher_result retain(struct a733_ce_cipher *s)
 {
     s->fault=1;private_clear(s);
-    if (a733_ce_session_retain(s->bound_engine)==A733_CE_BUSY) return finish(s,A733_CE_CIPHER_BUSY);
+    if (a733_ce_engine_retain(s->bound_engine)==A733_CE_BUSY) return finish(s,A733_CE_CIPHER_BUSY);
     s->terminal=1;return finish(s,A733_CE_CIPHER_RETAINED);
 }
 static int bound(struct a733_ce_cipher *s)
-{return s->self==(uintptr_t)s && s->engine==s->bound_engine && a733_ce_session_bound(s->bound_engine);}
+{return s->self==(uintptr_t)s && s->engine==s->bound_engine && s->bound_engine->initialized && !s->bound_engine->fault;}
 static int time_ok(struct a733_ce_cipher *s)
 {
     uint64_t now;
-    return s->bound_engine->binding.ops.now_us(s->bound_engine->binding.cookie,&now)==1 &&
+    return s->bound_engine->controller.ops.now_us(s->bound_engine->controller.cookie,&now)==1 &&
         a733_deadline_admit(now,&s->last_now,s->deadline);
 }
 /* GHASH multiplication in GF(2^128) (SP 800-38D 6.3) without data-dependent
@@ -67,11 +67,11 @@ static void advance(uint8_t counter[16],uint64_t blocks,unsigned width_bytes)
 }
 static size_t output_bytes(const struct a733_ce_cipher *s)
 {return s->mode!=A733_CE_CIPHER_GCM ? s->length:s->length+(s->decrypt?0:s->tag_bytes);}
-int a733_ce_cipher_bind(struct a733_ce_cipher *s,struct a733_ce_session *engine)
+int a733_ce_cipher_bind(struct a733_ce_cipher *s,struct a733_ce_engine *engine)
 {
-    if (!s || s->initialized || !a733_ce_session_bound(engine) ||
-        !(a733_ce_capabilities(engine->binding.config.profile)&A733_CE_CAP_AES) ||
-        !a733_ce_session_outside(engine,s,sizeof(*s))) return 0;
+    if (!s || s->initialized || !engine || !engine->initialized || engine->fault ||
+        !(a733_ce_capabilities(engine->controller.config.profile)&A733_CE_CAP_AES) ||
+        !a733_ce_engine_outside(engine,s,sizeof(*s))) return 0;
     s->self=(uintptr_t)s;s->engine=engine;s->bound_engine=engine;s->initialized=1;s->next_generation=1;
     atomic_init(&s->busy,0);return 1;
 }
@@ -107,9 +107,9 @@ enum a733_ce_cipher_result a733_ce_cipher_start(struct a733_ce_cipher *s,const s
             !a733_ranges_disjoint(buffers[i],sizes[i],generation,sizeof(*generation)))) return finish(s,A733_CE_CIPHER_INVALID);
     if (s->active) return finish(s,A733_CE_CIPHER_BUSY);
     uint64_t now;
-    if (s->engine->binding.ops.now_us(s->engine->binding.cookie,&now)!=1 || now<s->last_now) return retain(s);
+    if (s->engine->controller.ops.now_us(s->engine->controller.cookie,&now)!=1 || now<s->last_now) return retain(s);
     s->last_now=now;if (now>=deadline) return finish(s,A733_CE_CIPHER_INVALID);
-    enum a733_ce_result result=a733_ce_session_claim(s->engine,s,sizeof(*s),A733_CE_CLIENT_AES128,&s->session_generation);
+    enum a733_ce_result result=a733_ce_engine_claim(s->engine,s,sizeof(*s),A733_CE_CLIENT_AES128,&s->engine_generation);
     if (result==A733_CE_BUSY) return finish(s,A733_CE_CIPHER_BUSY);
     if (result==A733_CE_INVALID) return finish(s,A733_CE_CIPHER_INVALID);
     if (result!=A733_CE_PENDING) return retain(s);
@@ -165,7 +165,7 @@ enum a733_ce_cipher_result a733_ce_cipher_poll(struct a733_ce_cipher *s,uint64_t
     if (!generation || generation!=s->generation || bytes!=output_bytes(s) || !output || !outside(s,output,bytes))
         return finish(s,A733_CE_CIPHER_INVALID);
     if (s->phase==DONE) return finish(s,A733_CE_CIPHER_CONSUMED);
-    if (!s->active || !a733_ce_session_client(s->engine,s,A733_CE_CLIENT_AES128,s->session_generation) || !time_ok(s))
+    if (!s->active || !a733_ce_engine_client(s->engine,s,A733_CE_CLIENT_AES128,s->engine_generation) || !time_ok(s))
         return retain(s);
     struct a733_ce *controller=&s->engine->controller;
     enum a733_ce_result r;
@@ -216,7 +216,7 @@ enum a733_ce_cipher_result a733_ce_cipher_poll(struct a733_ce_cipher *s,uint64_t
     if (s->phase!=PUBLISH || !time_ok(s)) return retain(s);
     enum a733_clock_result token=a733_clock_token_status(s->engine->binding.registry,&s->engine->binding.token);
     if (token==A733_CLOCK_BUSY) return finish(s,A733_CE_CIPHER_BUSY);
-    if (token!=A733_CLOCK_OK || !a733_ce_session_done(s->engine,s,A733_CE_CLIENT_AES128,s->session_generation)) return retain(s);
+    if (token!=A733_CLOCK_OK || !a733_ce_engine_done(s->engine,s,A733_CE_CLIENT_AES128,s->engine_generation)) return retain(s);
     if (!s->rejected) {
         size_t offset=gcm?16:0;
         for (size_t i=0;i<s->length;++i) output[i]=s->output[offset+i];

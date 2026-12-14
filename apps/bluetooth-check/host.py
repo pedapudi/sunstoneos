@@ -1,10 +1,23 @@
 #!/usr/bin/env python3
-"""Decode the controller status and the central or peripheral Bluetooth exercise.
+"""Decode the controller status and the central or peripheral Bluetooth exercise, and write the run's case input.
 
 The native applications report operation statuses, timings and match counts. The
 peripheral result pairs with the BlueZ central record for end-to-end validation.
+
+The board reads its inputs as files under /input (apps/bluetooth-check/main.c), passed as
+`tools/board.py run IMAGE --input NAME=FILE`:
+  case      the case selector: `host.py case NAME FILE` writes it (CASES);
+  peer      the peer fixture's record, which the fixture tool writes to its --input: tools/bluetooth_peer.py (le,
+            le-measurement), tools/bluetooth_central.py (le and le-measurement as the peripheral),
+            tools/bluetooth_hid_peer.py (le-hid; with --restore-input the 49-byte records of the two boots that keep the
+            bond on the volume), tools/bluetooth_classic_peer.py (classic), tools/bluetooth_audio_peer.py (classic-audio),
+            tools/bluetooth_hfp_peer.py (classic-hfp), apps/bluetooth-check/le_links_host.py --dut-input (le-links);
+  expected  classic SPP only, optional: the byte counts the peer streams, `host.py expected RECEIVED [SENT] FILE`;
+  media     classic-audio A2DP only: the SBC configuration and media payload, the file given to
+            tools/bluetooth_audio_peer.py --sbc.
 """
 import struct
+import sys
 
 RADIO = struct.Struct('<4I')
 BLUETOOTH = struct.Struct('<4I4B6H8s64s4B4x3Q2H6I7I5I4x')
@@ -56,6 +69,20 @@ def link(values):
 
 def inputs():
     return []
+
+
+# enum bluetooth_check_case of main.c.
+CASES = {'le': 1, 'le-hid': 2, 'le-links': 3, 'classic': 4, 'classic-audio': 5, 'classic-hfp': 6, 'le-measurement': 7}
+
+
+def case_input(case):
+    """/input/case: 'B', 'T', 1 and the case number."""
+    return b'BT\x01' + bytes([CASES[case]])
+
+
+def expected_input(received, sent=None):
+    """/input/expected for the classic SPP case: the bytes the peer sends, or the received and sent counts, one zero."""
+    return struct.pack('<I', received) if sent is None else struct.pack('<II', received, sent)
 
 
 def controller(payload):
@@ -282,3 +309,18 @@ def failures(values):
                 transport['current']['tx_octets'] != 251 or transport['current']['rx_octets'] != 251):
             result.append('Both directions require 2M PHY and 251 link-layer octets.')
     return result
+
+
+def main(argv):
+    if len(argv) == 3 and argv[0] == 'case' and argv[1] in CASES:
+        payload = case_input(argv[1])
+    elif argv[:1] == ['expected'] and len(argv) in (3, 4):
+        payload = expected_input(*map(int, argv[1:-1]))
+    else:
+        raise SystemExit('usage: host.py case {%s} FILE | host.py expected RECEIVED [SENT] FILE' % ','.join(CASES))
+    with open(argv[-1], 'wb') as out:
+        out.write(payload)
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

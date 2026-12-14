@@ -72,4 +72,4 @@ The delivery time measures the job from publication to the interrupt, excluding 
 - The standalone finite diagnostic wakes once per tick to check its deadline.
   The integrated OS uses precise deadline waits; its physical wake count is unqualified.
 - The cycle counters are those the vendor's profiling build reads; whether they count while the clock is gated between jobs does not affect a job's differences.
-- The two-start set of [the interrupt runbook](../board-runbooks/npu-irq-starts.md) (492 MHz then 852 MHz, two jobs per start) has no recorded per-rate result for the 492 MHz start; the prediction is in the record above.
+- The two-start set of the interrupt runbook (since removed with the finite image) (492 MHz then 852 MHz, two jobs per start) has no recorded per-rate result for the 492 MHz start; the prediction is in the record above.

@@ -21,7 +21,7 @@ from harness import environment
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}', '--graphs', '{fixture:npu-graphs}']]
 CACHE = Path.home() / '.cache/sunstoneos'
-CHECK_INPUTS = ('tools/npu-fixtures.json', 'checks/os-npu-ungranted-traps.c', 'apps/os/npu.c', 'apps/os/npu-declaration.c', 'apps/os/quiesce.c', 'apps/os/quiesce.h', 'apps/os/npu-queue.c', 'tools/npu-test-models.py', 'drivers/npu/a733_npu_runtime.c',
+CHECK_INPUTS = ('tools/npu-fixtures.json', 'checks/os-npu-unopened-traps.c', 'apps/os/npu.c', 'apps/os/npu-declaration.c', 'apps/os/quiesce.c', 'apps/os/quiesce.h', 'apps/os/npu-queue.c', 'tools/npu-test-models.py', 'drivers/npu/a733_npu_runtime.c',
                 'drivers/npu/npu_service.c', 'drivers/npu/nbg_assembly.c', 'runtime/npu_app_queue.c', 'drivers/npu/npu_runtime_sequence.c',
                 'checks/os-npu-service.c', 'checks/os-npu-service.py', 'checks/nbg_wide.py', 'include/npu_runtime.h')
 sys.path.insert(0, str(ROOT / 'checks'))
@@ -78,7 +78,7 @@ env = {**os.environ} if args.artifacts else {**os.environ, 'SUNSTONE_NPU_MODEL_D
 subprocess.run([sys.executable, str(ROOT / 'tools/npu-test-models.py'), '--artifacts', str(out / 'artifacts.json'),
                 '--models', str(out / 'list.json'), '--model', '0', '--all', '--output', str(generated / 'npu-models.c')],
                check=True, env=env)
-includes = [ROOT / 'apps/os', ROOT / 'checks', generated, ROOT / 'apps/board', ROOT / 'platform/a733-storage-update', ROOT / 'platform/a733-smp-cached',
+includes = [ROOT / 'apps/os', ROOT / 'checks', generated, ROOT / 'apps/os/config', ROOT / 'platform/a733-smp-cached',
             ROOT / 'drivers/usb', ROOT / 'network/include', ROOT / 'platform/qemu-smp']
 UNITS = ('checks/os-npu-service.c', 'kernel/umem/umem.c', 'drivers/npu/npu_declaration.c', 'drivers/npu/a733_npu_runtime.c', 'drivers/npu/a733_npu_runtime_interim.c',
          'drivers/npu/npu_pool.c', 'drivers/npu/npu_service.c', 'drivers/npu/a733_npu_controller.c', 'drivers/npu/a733_npu_memory.c',
@@ -90,7 +90,7 @@ UNITS = ('checks/os-npu-service.c', 'kernel/umem/umem.c', 'drivers/npu/npu_decla
          'drivers/npu/npu_runtime_sequence.c', 'drivers/npu/a733_npu_sequence.c',
          'runtime/deadline.c')
 DEFINES = ['SUNSTONE_A733_OS=1',
-           'SUNSTONE_BOARD_APPLICATION=1', 'SUNSTONE_BOARD_SUPERVISED=1', 'OS_NPU_CORE=0u']
+           'SUNSTONE_BOARD_APPLICATION=1', 'OS_NPU_CORE=0u']
 exe = host_rtos.build(out / 'exe', [*UNITS, generated / 'npu-models.c'], 'os-npu-service', defines=DEFINES, includes=includes,
                       flags=['-Wno-error', '-w', '-ffunction-sections', '-fdata-sections'], link=['-Wl,--gc-sections'])
 done = subprocess.run([str(exe), '30', str(out)], capture_output=True, text=True, env={**environment(), **({'EXPECT_WIDE': '1'} if EXPECT_WIDE else {})}, timeout=1800)
@@ -116,8 +116,8 @@ for name, env in (('restart', {}), ('submit longer than two seconds', {'CYCLES':
     assert ('refused restart' in lines[-1]) == ('RESTART_IRQ_REFUSE' in env or 'RESTART_STARTUP_RETAIN' in env), (name, lines[-1])
     print('%s: %s' % (name, lines[-1]))
 # Case 32 links the real os_npu_start. Every service call it makes after its first test is left unresolved, so that
-# reaching one (a binding, a pool, a platform call) stops the program: an ungranted session must return before them.
-exe32 = host_rtos.build(out / 'exe32', [*UNITS, 'checks/os-npu-ungranted-traps.c', generated / 'npu-models.c'], 'os-npu-service-ungranted', defines=[*DEFINES, 'UNGRANTED_CASE=1'], includes=includes,
+# reaching one (a binding, a pool, a platform call) stops the program: an NPU the application has not opened makes none of them.
+exe32 = host_rtos.build(out / 'exe32', [*UNITS, 'checks/os-npu-unopened-traps.c', generated / 'npu-models.c'], 'os-npu-service-unopened', defines=[*DEFINES, 'UNOPENED_CASE=1'], includes=includes,
                         flags=['-Wno-error', '-w', '-ffunction-sections', '-fdata-sections'],
                         link=['-Wl,--gc-sections'])
 done = subprocess.run([str(exe32), '32', str(out)], capture_output=True, text=True, env=environment(), timeout=600)
@@ -185,7 +185,7 @@ bad = subprocess.run([str(qexe), '33', str(out)], capture_output=True, text=True
                      env={**environment(), 'MUTATE_POOL_UNMAPPED': '1', **({'EXPECT_WIDE': '1'} if EXPECT_WIDE else {})}, timeout=3000)
 assert bad.returncode == 0 and 'PASS the open is refused' in bad.stdout, ('mutation not refused', bad.stdout[-400:], bad.stderr[-800:])
 print('PASS mutation: an unmapped pool fails the queue open with its own reason')
-# Mutation: the open asks for more joined sequences than the session states (one, as in the sequence run above). The open must be
+# Mutation: the queue's open asks for more joined sequences than the NPU's open declared (one, as in the sequence run above). The open must be
 # refused with its own failure detail (0x70f).
 if not args.artifacts:
     bad = subprocess.run([str(qexe), '33', str(out)], capture_output=True, text=True, timeout=3000,
@@ -193,4 +193,4 @@ if not args.artifacts:
                               'NPU_SEQUENCES': '1', 'MUTATE_SEQUENCES': '1'})
     assert bad.returncode == 0 and 'PASS an open asking for more sequences' in bad.stdout, (
         'sequence mutation not refused', bad.stdout[-400:], bad.stderr[-800:])
-    print('PASS mutation: an open with more sequences than the session states is refused with its own reason')
+    print('PASS mutation: an open with more sequences than declared is refused with its own reason')

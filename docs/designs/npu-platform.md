@@ -20,6 +20,11 @@ design, and the unrun budgets, are in
 
 ## Admission copies the session page once and validates the copy
 
+This section applies to the standalone NPU images that call `npu_session_copy`
+(`apps/npu-finite`, `apps/npu-runtime`, `apps/npu-sdk`). The OS image has no
+session page: the application's `ss_npu_open` call supplies the configuration,
+and the NPU's memory comes from the ledger (`apps/os/npu.c`).
+
 The host launcher places a session page at `0x41f00000`; the EL3 contract
 carries its SHA-256. The EL3 contract step (`a733_smp_contract_valid`) checks
 only contract fields (magic, version, build ID, epoch, generation, lease,

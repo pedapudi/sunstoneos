@@ -1,7 +1,7 @@
 /* The OS image's IOMMU wiring (apps/os/iommu.h): the owner's register access, its table memory from the unified
  * ledger, the A733_CLOCK_IOMMU_SYS lease, one mutex that serializes every caller, and the device address space. */
 #include "os.h"
-#include "../board/application.h"
+#include "board.h"
 #include "iommu.h"
 #include "a733_clock_leases.h"
 #include "a733_counter_clock.h"
@@ -73,8 +73,7 @@ static void release(void *c, uint32_t *cpu, uint64_t pa, size_t bytes)
 /* The tables are non-cacheable: a full-system barrier orders their stores before the next register write. */
 static int publish(void *c) { (void)c; __asm__ volatile("dsb sy" ::: "memory"); return 1; }
 /* Lease deadlines are in the counter clock that the clock leases compare against, as for the G2D service's own
- * leases. A take ends no later than 10 ms before the session's deadline; a release, which the quiesce path may make
- * after that point, has only the call's own bound. */
+ * leases. Each call, a take or a release, has the call's own bound (IOMMU_CALL_US). */
 static uint64_t lease_now(void)
 {
     uint64_t t = 0;
@@ -83,9 +82,9 @@ static uint64_t lease_now(void)
 static int clock_lease(void *c, int take)
 {
     (void)c;
-    const uint64_t at = lease_now(), session = take ? board.session.deadline_us - 10000 : UINT64_MAX;
-    if(!at || at >= session) return -1;
-    const uint64_t limit = at + IOMMU_CALL_US < session ? at + IOMMU_CALL_US : session;
+    const uint64_t at = lease_now();
+    if(!at) return -1;
+    const uint64_t limit = at + IOMMU_CALL_US;
     for(;;) {
         const enum a733_clock_result r = take ?
             a733_clock_acquire(&providers.shared.clocks, IOMMU_OWNER, A733_CLOCK_FABRIC, A733_CLOCK_IOMMU_SYS, limit,

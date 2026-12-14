@@ -2,7 +2,7 @@
 """Execute the linked return of a faulted video decoder service (apps/os/video_decode.c) through the production quiesce
 registry.
 
-The image's own os_quiesce_register, os_quiesce_step_to (to the halt's ceiling), decoder quiesce step, owner task and decoder platform binding run
+The image's own os_quiesce_register, os_quiesce_step_to over every class, decoder quiesce step, owner task and decoder platform binding run
 under AArch64 emulation, with the owner task run between supervisor passes as its task would be. The binding is
 initialized by its own a733_video_platform_init from a configuration at the vendor point; the decoder is then left as
 the stage-1 board run 1794712072331160946-bd447f26 left it, refused in hold B (cold step 4) with PLL_VE0 running and
@@ -12,7 +12,7 @@ decoder's init: each case translates each of the ten pages once, however many re
 registry answers that its lease is held. The image checks a declared PCK client and its held lease in the modeled
 provider. Time advances 10 ms per supervisor pass; the supervisor's
 shared bound is 3 s (OS_FAILURE_RETURN_US, apps/os/cpu-return.c), after which the image stops at site 0x742 and the
-watchdog reset ends the session.
+watchdog reset ends the boot.
 
 Cases, each starting from a service that failed in hold B (phase FAULT, step VD_STEP_COLD):
 - quiesce-closes: the quiesce asks the owner task, which runs the service's one close in the vendor order: module
@@ -22,7 +22,7 @@ Cases, each starting from a service that failed in hold B (phase FAULT, step VD_
 - application-closes: the application's close request (as apps/vdec-check/main.c makes after a failed open) runs the
   same close and is answered -1; the registry then reaches DONE.
 - close-step-fails: the CCU bus-gate word does not hold its write. The close fails, the quiesce step reports FAULT
-  with site 0x941 once per pass, and the registry never reaches DONE: the session fails at the bound.
+  with site 0x941 once per pass, and the registry never reaches DONE: the return fails at the bound.
 - uncertain-access: the binding's failure was an access with an unknown effect. The close touches nothing and the
   registry reports FAULT (site 0x941).
 - quiesce-among-close-stores: as quiesce-closes, but the quiesce step that runs during the close is placed at every
@@ -37,17 +37,18 @@ it comes among the CCU writes:
   any CCU write and is answered 1.
 - decode-detach-fails: as decode-timeout-closes, but the detach fails: the service stays FAULT (site 0x941).
 One case runs a decode, from an OPEN service whose decoder is started as after the stage-1 open:
-- decode-runs: the application's decode request through the image's do_decode, executor, binding and INTID 81
-  handler. The large regions, the allocator and the IOMMU owner are hooks; the decoder model sets completion at the
-  trigger, and the planes are filled with the pinned reference at the programmed stride before the handler runs. The
-  answer is 1, the copied 2,304 bytes and the answer's SHA-256 equal the reference, the three buffers are mapped at
-  the predicted device addresses, both masters are scanned, the handler masks INTID 81, the record holds 661 writes
-  and one armed interrupt, and the close that follows detaches the masters before any CCU write.
+- decode-runs: the application's decode request through the image's do_decode, executor, binding and INTID 81 handler.
+  The application's two memory extents (os_large_extent), the allocator and the IOMMU owner are hooks; the decoder
+  model sets completion at the trigger, and the planes are filled with the pinned reference at the programmed stride
+  before the handler runs. The answer is 1, the copied 2,304 bytes and the answer's SHA-256 equal the reference, the
+  three buffers are mapped at the predicted device addresses, both masters are scanned, the handler masks INTID 81,
+  the record holds 661 writes and one armed interrupt, and the close that follows detaches the masters before any CCU
+  write.
 One more case starts from a CLOSED service whose open the application has requested, with the CCU at the port 3-3 FEL
 words and the published nonsecure boot ROM mapped:
 - row-wait: the open runs its read-only entry hold and requests domain 2, which the owner never answers. Before
-  supply verification ends, the service waits on the supply budget (A733_POWER_SUPPLY_SETTLE_US +
-  A733_POWER_SUPPLY_BUDGET_US + one tick, anchored at the PMIC startup deadline or now); once DCDC2 is verified,
+  supply verification ends, the service waits until the open's own deadline (the PMIC startup has no deadline of
+  its own, so a733_power_supply_deadline gives no earlier bound); once DCDC2 is verified,
   on the PCK600 bound plus two ticks. Past that bound the open is refused with step VD_STEP_ROW_TIMEOUT: the service
   ends CLOSED with no register written and no close, and the binding drops the open's deadline so that a reopen runs.
 - row-wait-deadline: the same open, but the caller's open deadline passes during the supply wait, so the binding
@@ -56,7 +57,7 @@ words and the published nonsecure boot ROM mapped:
 - record-layout: every member offset of the board record (struct vdec_check_record, with the binding's cold record,
   the owner's transition record and the decode record embedded) and of the decode's answer in apps/vdec-check/host.py
   equals the image's DWARF, so the host decodes the bytes the image returns; and apps/vdec-check/fixture.h holds the
-  bytes of apps/jpeg/fixture.py.
+  bytes of apps/vdec-check/fixture.py.
 Three cases run the owner task without a break at its deadline waits, with each task notification index's pending
 count modeled: a give adds one to the owner's count at its index, a deadline wait returns at once (notified) when its
 index has a count and otherwise at its deadline (expired), and takes its index's count on its way out, and the
@@ -96,13 +97,13 @@ GATE_RUNS = [['--image', '{elf:ret-vdec}', '--output', '{output}']]
 UNIT = '/apps/os/video_decode.c'
 CCU, RTC, R_CCU, GIC, PCK, VE = 0x02002000, 0x07090000, 0x07010000, 0x03400000, 0x07062000, 0x01c0e000
 STACKS, SENTINEL, NOTE, SCRATCH = 0x60000000, 0x60100000, 0x60100100, 0x60100200
-RET, PMIC_NOW, SESSION = 0x60100600, 0x60100700, 0x60100800
+RET, PMIC_NOW = 0x60100600, 0x60100700
 ROM, ROM_BASE = Path.home() / '.cache/sunstoneos/sources/brom/ns-brom.bin', 0x17000
 ROM_SHA256 = '95be69c916846a8259578565f3193a6b9ab0625294d5374f3dc6c2f667fc6169'
 # The port 3-3 FEL words (checks/a733-video-cold.c): decoder in reset and gated, PLL_VE0 disabled.
 FEL = {0x220: 0x41305a00, 0x22c: 0x30000000, 0x580: 0x80000000, 0x588: 0x80000000, 0x5c0: 0x110103ff,
        0x5e0: 0xf1055803, 0x5e4: 0x4, 0x1b10: 0x00020000, 0x1918: 0x00030003, 0x1998: 0x00030000}
-SETTLE_US, BUDGET_US, PCK_BOUND_US, TICK_US = 5160, 100000, 10000, 1000
+PCK_BOUND_US, TICK_US = 10000, 1000
 OPEN_ALLOWANCE_US = 850_000  # Deadline submitted by the modeled caller.
 DCDC2_VERIFIED = 1 << 2
 BOUND_US, PASS_US = 3_000_000, 10_000
@@ -122,14 +123,14 @@ PLL_INHERITED = 1 << 24
 # the module gate open at mux 1, reset and bus gate released, the MBUS clock gate opened with its key.
 HOLD_B = {0x220: 0xf9204d00, 0xa88: 0x81000000, 0xa8c: 0x00040004, 0x5e4: 0x00040306, 0x5c0: 0x1101037f,
           0x5e0: 0xf1045803, 0x1b10: 0x00020000, 0x1918: 0x00030003, 0x1998: 0x00030000}
-LAYOUTS = {'board_application', 'a733_board_session', 'a733_video_decoder', 'a733_video_unit', 'vdec_check_decode',
+LAYOUTS = {'a733_video_decoder', 'a733_video_unit', 'vdec_check_decode',
            'ss_video_decode_done',
            'a733_video_platform_config', 'a733_clock_token', 'a733_gpu_resource_lease', 'a733_power_domain_row',
            'a733_gpu_resource_manager', 'a733_gpu_resource_client',
            'vdec_check_record', 'board_provider', 'a733_native_usb', 'a733_rail_leases', 'a733_power_domains',
            'a733_pmic', 'a733_pmic_config', 'a733_rail_token', 'a733_video_cold_record', 'a733_power_transition',
-           'a733_power_service_config', 'video_decode_check_result', 'large_slot', 'os_iommu_iova'}
-# The decode case's memory: the application's two large regions and the owner's allocations.
+           'a733_power_service_config', 'video_decode_check_result', 'os_iommu_iova'}
+# The decode case's memory: the application's two memory extents and the owner's allocations.
 REGIONS, ARENA = 0x61000000, 0x61200000
 IOVA_BASE = 0x10000000  # apps/os/iommu-space.h
 VERSION_E0, VERSION_E4 = 0x00033310, 0x00021320  # identity 0x0003331000021320, the board's (run 6b3ec3f5)
@@ -228,8 +229,6 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
     def unit_field(field): return unit + L['a733_video_unit'][field]
     def config_field(field): return config + L['a733_video_platform_config'][field]
 
-    board = image.address('board')
-    put(board + L['board_application']['session'] + L['a733_board_session']['deadline_us'], 60_000_000, 8)
     put(vd + layout['job_deadline'], 240_000, 8)
 
     def ret(m, value=None):
@@ -347,7 +346,6 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
         'board_live': lambda m: ret(m, 1),
         'os_stop_requested': lambda m: ret(m, state['requested']),
         'os_application_wake_task': lambda m: ret(m),
-        'os_session_admitted': lambda m: ret(m, SESSION),
         'a733_rail_poll': lambda m: ret(m, 0),                  # A733_RAIL_READY: the decoder's DCDC2 token
         # The IOMMU owner's detach of masters 6 and 7: when it comes among the CCU writes, and its answer.
         'os_iommu_detach': iommu_detach,
@@ -484,7 +482,7 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
     state['requested'] = 1
     start, results, events = state['time'], [], None
     while state['time'] - start < BOUND_US:
-        result = call(image.address('os_quiesce_step_to'), NOTE, halt_ceiling(), 0) & 0xffffffff
+        result = call(image.address('os_quiesce_step_to'), NOTE, image.enums['OS_QUIESCE_PMIC'], 0) & 0xffffffff
         results.append(result)
         if result == QUIESCE['DONE']:
             break
@@ -495,7 +493,7 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
             state['slice_done'] = False
             enter(task, 0, stack=STACKS + 0x40000)
             writer = uc.context_save()
-            enter(image.address('os_quiesce_step_to'), NOTE, halt_ceiling(), 0)
+            enter(image.address('os_quiesce_step_to'), NOTE, image.enums['OS_QUIESCE_PMIC'], 0)
             reader = uc.context_save()
             events = cores.run(writer, reader, schedule, lambda: state['slice_done'],
                                lambda: uc.reg_read(UC_ARM64_REG_PC) == SENTINEL)
@@ -545,16 +543,23 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
     host = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(host)
     fspec = importlib.util.spec_from_file_location('jpeg_fixture', Path(__file__).resolve().parents[1] /
-                                                   'apps/jpeg/fixture.py')
+                                                   'apps/vdec-check/fixture.py')
     fixture = importlib.util.module_from_spec(fspec)
     fspec.loader.exec_module(fixture)
     jpeg, reference = fixture.nonconstant(), fixture.nonconstant_reference()
     uc.mem_map(REGIONS, 0x400000)
-    slots = SCRATCH + 0x400
-    for index, base in enumerate((REGIONS, REGIONS + 0x100000)):
-        slot, f = slots + 0x80 * index, L['large_slot']
-        put(slot + f['base'], base, 8); put(slot + f['bytes'], 0x100000, 8)
-        put(slot + f['flags'], 1); put(slot + f['state'], 2)                # SS_LARGE_WRITE, SS_LARGE_READY
+    extents = (REGIONS, REGIONS + 0x100000)     # the application's input and output memory, 1 MiB each
+
+    def extent(m):
+        # os_large_extent: the memory at one of the two bases, readable and writable (SS_ACCESS_READ | WRITE).
+        address = m.reg_read(UC_ARM64_REG_X0)
+        if address not in extents:
+            return ret(m, 0)
+        for register, value, n in ((UC_ARM64_REG_X1, address, 8), (UC_ARM64_REG_X2, 0x100000, 8),
+                                   (UC_ARM64_REG_X3, 3, 4)):
+            if m.reg_read(register):
+                put(m.reg_read(register), value, n)
+        ret(m, 1)
     uc.mem_write(REGIONS, jpeg)
     uc.mem_write(REGIONS + 0x100000, b'\x5a' * host.PIXELS)
     put(unit_field('failed'), 0); put(unit_field('token'), VD_OWNER, 8)
@@ -624,14 +629,14 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
         uc.mem_write(m.reg_read(UC_ARM64_REG_X1), bytes(40))
         ret(m, 1)
 
-    for symbol, callback in (('os_large_slot', lambda m: ret(m, slots + 0x80 * m.reg_read(UC_ARM64_REG_X0))),
+    for symbol, callback in (('os_large_extent', extent),
                              ('os_owner_memory_below', owner_memory), ('os_iommu_iova', iova),
                              ('os_iommu_attach', attach), ('os_iommu_scan', scan),
                              ('os_iommu_unmap', unmap), ('os_iommu_map', remap),
                              ('os_owner_private_memory_release', release), ('aarch64_device_cache', cache)):
         hook_addresses(uc, {image.address(symbol)}, lambda m, a, s, u, c=callback: c(m))
     job = vd + layout['job']
-    for field, value, n in (('input_region', 0, 4), ('output_region', 1, 4), ('input_offset', 0, 8),
+    for field, value, n in (('input_base', extents[0], 8), ('output_base', extents[1], 8), ('input_offset', 0, 8),
                             ('output_offset', 0, 8), ('input_bytes', len(jpeg), 4), ('output_bytes', host.PIXELS, 4)):
         put(job + layout['job.' + field] - layout['job'], value, n)
     task = image.address('os_video_decode_task', UNIT)
@@ -756,10 +761,9 @@ def row_wait_case(uc, image, layout, enums, state, put, get, ret, task_call, ccu
     pmic = shared + L['a733_native_usb']['pmic']
     domains = providers + L['board_provider']['domains']
     put(domains + L['a733_power_domains']['pmic'], pmic, 8)
-    # The owner's configured tick, as apps/board/main.c sets it (1000000 / configTICK_RATE_HZ): the row deadlines read it.
+    # The owner's configured tick, as apps/os/main.c sets it (1000000 / configTICK_RATE_HZ): the row deadlines read it.
     put(domains + L['a733_power_domains']['config'] + L['a733_power_service_config']['tick_us'], TICK_US)
     put(pmic + L['a733_pmic']['pmic_bus_ops'], PMIC_NOW, 8)  # its first member, now
-    put(pmic + L['a733_pmic']['config'] + L['a733_pmic_config']['startup_deadline'], 0, 8)  # the provider started
     authority = shared + L['a733_native_usb']['rails'] + L['a733_rail_leases']['authority']
     put(vd + layout['job_deadline'], state['time'] + OPEN_ALLOWANCE_US, 8)
     put(vd + layout['op'], enums['OPEN_OP']); put(vd + layout['request'], enums['POSTED'])
@@ -777,7 +781,7 @@ def row_wait_case(uc, image, layout, enums, state, put, get, ret, task_call, ccu
     state['slice_done'] = False
     task_call()
     target, at = state['waits'][-1]
-    rows.append(target - at)                                   # before verification: the supply budget
+    rows.append(target - at)                                   # before verification: the open's deadline
     if at_deadline:
         state['time'] += OPEN_ALLOWANCE_US + TICK_US
         resume()                                               # past the open's deadline: refused, then the idle block
@@ -786,10 +790,10 @@ def row_wait_case(uc, image, layout, enums, state, put, get, ret, task_call, ccu
         resume()                                               # verified: the PCK600 bound
         state['time'] += PCK_BOUND_US + 2 * TICK_US
         resume()                                               # past it: refused, then the idle block
-    supply, verified = SETTLE_US + BUDGET_US + TICK_US, PCK_BOUND_US + 2 * TICK_US
+    supply, verified = OPEN_ALLOWANCE_US, PCK_BOUND_US + 2 * TICK_US
     problems = []
     if not supply - 100 <= rows[0] <= supply:
-        problems.append(f'before verification the wait must be the supply budget, {supply} us: {rows[0]} us')
+        problems.append(f'before verification the wait must end at the open deadline, {supply} us: {rows[0]} us')
     if not at_deadline and not verified - 100 <= rows[1] <= verified:
         problems.append(f'after verification the wait must be the PCK600 bound plus two ticks, {verified} us: {rows[1]} us')
     if get(vd + layout['request']) != enums['DONE'] or get(vd + layout['result']) != 0xffffffff:
@@ -841,7 +845,7 @@ def record_layout(image):
     except (TypeError, ValueError) as error:
         problems.append(f'host.py decode() output does not serialize as JSON: {error}')
     if not host.fixture_header_matches(Path(__file__).resolve().parents[1]):
-        problems.append('apps/vdec-check/fixture.h differs from apps/jpeg/fixture.py')
+        problems.append('apps/vdec-check/fixture.h differs from apps/vdec-check/fixture.py')
     return problems
 
 

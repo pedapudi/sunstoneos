@@ -2,7 +2,7 @@
  * network owner allocates socket rings in the kernel's space. */
 #include <sunstone_stack_callbacks.h>
 #include "check.h"
-#include "../board/radio.h"
+#include "../os/radio.h"
 #include "../os/application.h"
 #include "sunstone_deadline.h"
 #include "../../network/sockring.h"
@@ -88,15 +88,10 @@ static unsigned exchange(struct ss_sock *socket, uint64_t until)
     return CHECK_OK;
 }
 
-static uint64_t bounded(uint64_t absolute_us)
-{
-    return absolute_us < check.finish_by_us ? absolute_us : check.finish_by_us;
-}
-
 static void run_check(void)
 {
     struct ss_sock socket;
-    const uint64_t until = bounded(sunstone_deadline_now_us() + EXCHANGE_US);
+    const uint64_t until = sunstone_deadline_now_us() + EXCHANGE_US;
     uint64_t start = ss_counter_ticks();
     call.task = xTaskGetCurrentTaskHandle();
     call.ring_bytes = SS_RECORD_HEADER + PAYLOAD_BYTES;
@@ -108,7 +103,7 @@ static void run_check(void)
     ss_sock_attach(&socket, call.shared, call.tx, call.rx, SS_STACK_BIND(ss_sock.kernel_call, notify_network), call.sock);
     check.result.status = exchange(&socket, until);
     start = ss_counter_ticks();
-    if (!socket_call(SUNSTONE_NET_CALL_CLOSE, bounded(sunstone_deadline_now_us() + CLOSE_US)) &&
+    if (!socket_call(SUNSTONE_NET_CALL_CLOSE, sunstone_deadline_now_us() + CLOSE_US) &&
         check.result.status == CHECK_OK)
         check.result.status = CLOSE_FAILED;
     check.result.close_ticks = ss_counter_ticks() - start;

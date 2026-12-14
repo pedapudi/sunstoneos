@@ -1,6 +1,16 @@
 /* Execute the actual OS request predicates. RTOS waits and runtime replies
  * are modeled; no MMIO or accelerator work occurs. */
+/* The open's construction (apps/os/npu.c construct: the reservation, the runtime's layout, the SDK, startup and interrupt
+ * bindings) is what main() below sets up itself: the device state, its slot, the gate and the start. So the bootstrap's
+ * call of construct() is this check's answer that the runtime is constructed: the declaration and the definition become
+ * construct_unused(void), which nothing calls, and the call os_npu_check_constructed(). The rest of the bootstrap is the
+ * production code. */
+static int os_npu_check_constructed(void);
+#define construct(...) CONSTRUCT_ ## __VA_ARGS__
+#define CONSTRUCT_ os_npu_check_constructed()
+#define CONSTRUCT_void construct_unused(void)
 #include "../apps/os/npu.c"
+#undef construct
 #include "../apps/os/npu-declaration.c"
 #include "../apps/os/quiesce.c"
 #include "npu-queue-unlinked.c"
@@ -9,12 +19,16 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
-/* Request failures precede supervisor return. The real registry must leave
- * these failures with the existing board failure path. */
-int os_stop_requested(void){return 0;}
-uint64_t os_stop_deadline_us(void){return 0;}  /* no stop: the NPU's end is the session's */
+/* The NPU has no end of its own (npu.end is OS_NO_DEADLINE_US less 10 ms, as the open sets it), so a finite end is a
+ * stop's published deadline (apps/os/cpu-return.c os_stop_deadline_us). The deadline cases model a stop that has published
+ * it and not yet reached the NPU's class (QUEUES): the real registry has not requested the NPU's quiesce, so its failures
+ * are the NPU's own "no device" (apps/os/quiesce.c os_quiesce_fault_at). Zero: no stop. */
+static uint64_t stop_deadline;
+int os_stop_requested(void){return stop_deadline!=0;}
+uint64_t os_stop_deadline_us(void){return stop_deadline;}
+/* The retirement check (npu_quiesce_step) runs only once a stop reaches the NPU's class, which no case does. */
 int os_npu_complete(void){abort();}
-int os_granted(unsigned mask){(void)mask;abort();}
+int os_service_started(enum os_service s){(void)s;abort();}
 struct board_application board;
 /* The guard check of the stop step reads memory that the model keeps coherent; this run reserves no guard. */
 int aarch64_device_cache(enum aarch64_cache_op op,uintptr_t cpu,size_t bytes){(void)op;return cpu&&bytes;}
@@ -23,7 +37,7 @@ static unsigned mode,live_value=1,send_calls,collect_calls,board_failures;
 static uint32_t first_site,first_value;
 static const void *first_caller;
 static uint64_t now_value=1000;
-static uint64_t application_finish, return_cutoff, sent_until, sent_timeout, ready_at;
+static uint64_t sent_until, sent_timeout, ready_at;
 static const uint64_t sent_ticket=UINT64_C(0x123456789abc);
 static jmp_buf suspended;
 _Noreturn void __assert_func(const char *file,int line,const char *function,const char *condition)
@@ -33,12 +47,7 @@ _Noreturn void __assert_func(const char *file,int line,const char *function,cons
 int npu_service_runtime_parked(const struct npu_service *service)
 {assert(service==&npu.device->runtime.service);return 1;}
 int board_live(void *context){assert(!context);return (int)live_value;}
-/* A supervised session: the lifetime the NPU service reads (apps/os/lifetime.c, apps/os/sealed.c); it reports no
- * resident progress. */
-unsigned board_session_lifetime(void){return return_cutoff?A733_LIFETIME_RETURN:A733_LIFETIME_SUPERVISED;}
-uint64_t os_cpu_return_cutoff(void){assert(return_cutoff);return return_cutoff*24;}
-uint64_t os_application_finish_by_us(void){return application_finish;}
-unsigned os_lifetime(void){return A733_LIFETIME_SUPERVISED;}
+/* The supervisor's progress record (apps/os/services.c) is outside this model. */
 void board_service_progress(unsigned service){(void)service;}
 uint32_t board_live_refusal(void){return live_value?0:UINT32_C(1)<<28;}
 void os_application_wake_main(void){}   /* the application's end wait (apps/os/application.c); no application runs here */
@@ -102,7 +111,7 @@ int sunstone_deadline_wait_until(uint64_t until)
 int board_service_blocked_until(unsigned service,uint64_t until){(void)service;(void)until;return 1;}
 int board_service_blocked_wait(unsigned service,uint64_t until,uint64_t cutoff){(void)cutoff;return board_service_blocked_until(service,until);}
 void vTaskSuspend(TaskHandle_t task){assert(!task);longjmp(suspended,1);}
-/* The modeled session grants no performance service (apps/os/perf.c), so a stopped bootstrap suspends. */
+/* The performance service is off here (apps/os/perf.c), so a stopped bootstrap suspends. */
 int os_perf_enabled(void){return 0;}
 unsigned os_perf_boot_mode(void){return 0;}
 void vTaskDelay(TickType_t ticks){(void)ticks;abort();}
@@ -114,36 +123,42 @@ enum a733_npu_platform_result npu_runtime_stop_poll(struct npu_runtime *r)
 {assert(r==&npu.device->runtime);return A733_NPU_PLATFORM_RETAINED;}
 uint32_t a733_npu_startup_wait_ticks(struct a733_npu_startup *s)
 {(void)s;abort();}
+/* The service table (apps/os/services.c): the application has opened the NPU, so the bootstrap's wait for the open
+ * returns at once. The bootstrap publishes the open's result. */
+static unsigned service_ready,service_absent;
+void os_service_await(enum os_service s){assert(s==OS_SERVICE_NPU);}
+void os_service_ready(enum os_service s){assert(s==OS_SERVICE_NPU);++service_ready;}
+void os_service_absent(enum os_service s){assert(s==OS_SERVICE_NPU);++service_absent;}
+static int os_npu_check_constructed(void){return npu.started&&npu.device&&npu.device->runtime.slot;}
 static void emit_record(void)
 {printf("%u %u %u %u\n",first_site,first_value,(uint32_t)os_npu_first_failure.ticket,os_npu_first_failure.operation);}
 static struct npu_runtime_slot slot_zero; /* the slot table is carved at prepare; no runtime is prepared here */
-static struct os_npu_device device; /* what a granted admission takes from the ledger */
+static struct os_npu_device device; /* what the open takes from the ledger (apps/os/npu.c device_take) */
 static void submit_deadline(void)
 {
     static struct npu_service_runtime_state service={.open_timeout_us=1000000};
     const uint64_t recovery=service.open_timeout_us+A733_NPU_RECOVERY_CANCEL_US;
     RT.service.runtime=&service;
-    npu.end=10000000;
-    atomic_store(&npu.gate,(npu.end<<3)|ALLOW);
+    /* A SUBMIT's waiter gives up NPU_WAITER_MARGIN_US before the end (apps/os/npu.c waiter_limit), and the send's
+     * own end leaves the recovery before that. */
+    const uint64_t margin=NPU_WAITER_MARGIN_US;
+    stop_deadline=10000000;
+    atomic_store(&npu.gate,(stop_deadline<<3)|ALLOW);
     if(mode==20) {
         ready_at=now_value+2500000;
         assert(call(NPU_SERVICE_SUBMIT,0,3000000)==1);
-        assert(sent_timeout==3000000&&sent_until==npu.end-recovery);
-        assert(now_value==ready_at&&deadline_waits==1&&last_until==npu.end);
+        assert(sent_timeout==3000000&&sent_until==stop_deadline-margin-recovery);
+        assert(now_value==ready_at&&deadline_waits==1&&last_until==stop_deadline-margin);
     } else if(mode==21) {
-        application_finish=now_value+recovery;
+        /* A stop's deadline that leaves no room for the recovery is refused before any send. */
+        stop_deadline=now_value+margin+recovery;atomic_store(&npu.gate,(stop_deadline<<3)|ALLOW);
         assert(call(NPU_SERVICE_SUBMIT,0,1)==0&&!send_calls&&!collect_calls);
-    } else if(mode==22) {
-        application_finish=now_value+recovery+25;
+    } else {
+        /* The timeout is clipped to the recovery's start before the waiter's end, and the wait runs to that end. */
+        stop_deadline=now_value+margin+recovery+25;atomic_store(&npu.gate,(stop_deadline<<3)|ALLOW);
         ready_at=now_value+25;
         assert(call(NPU_SERVICE_SUBMIT,0,UINT64_MAX)==0);
-        assert(sent_timeout==25&&sent_until==ready_at&&last_until==application_finish);
-    } else {
-        return_cutoff=5000000;
-        application_finish=6000000;
-        const uint64_t usable=return_cutoff-OS_NPU_RETIREMENT_MARGIN_TICKS/24;
-        assert(call(NPU_SERVICE_SUBMIT,0,UINT64_MAX)==1);
-        assert(sent_until==usable-recovery&&sent_timeout==sent_until-now_value);
+        assert(sent_timeout==25&&sent_until==ready_at&&last_until==stop_deadline-margin);
     }
     assert(!board_failures&&!atomic_load(&npu.failed));
     emit_record();
@@ -151,13 +166,13 @@ static void submit_deadline(void)
 int main(int argc,char **argv)
 {
     assert(argc==2);npu.device=&device;device.runtime.service.signals=&npu.signals;npu.device->runtime.slot=&slot_zero;mode=(unsigned)strtoul(argv[1],NULL,10);
-    npu.started=1;npu.end=1000000;npu.initial_deadline=2000;
+    npu.started=1;npu.end=OS_NO_DEADLINE_US-10000;npu.initial_deadline=2000; /* the end as the open sets it */
     atomic_store(&npu.gate,(UINT64_C(900000)<<3)|ALLOW);
     atomic_store(&npu.device->runtime.slot[0].state,NPU_RUNTIME_READY);
     if(mode>=20){submit_deadline();return 0;}
-    if(mode==10)npu.end=now_value+1;
-        if(mode==14)live_value=0;
-    if(mode==16)now_value=npu.end;
+    if(mode==10)stop_deadline=now_value+1;
+    if(mode==14)live_value=0;
+    if(mode==16)now_value=stop_deadline=1000000;
     if(mode==17)atomic_store(&npu.gate,(now_value<<3)|STOP);
     if(mode==18)npu.started=0;
     if(mode==19)atomic_store(&npu.failed,1);
@@ -166,12 +181,26 @@ int main(int argc,char **argv)
             atomic_store(&npu.closed,1);
             atomic_store(&npu.signals.irq_stopped,1);
         }
+        if(mode==11)npu.device->startup.stage=A733_NPU_STARTUP_SUPPLY;
         if(!setjmp(suspended))bootstrap(NULL);
-        assert(board_failures==1&&atomic_load(&os_npu_first_failure.ready)==2);
+        assert(atomic_load(&bootstrap_ran)&&!send_calls&&!collect_calls);
+        if(mode==11) {
+            /* A startup that did not come up fails the open, not the board: the stage is in the first note, the
+             * service reports absent, and no request failure is recorded. */
+            assert(!board_failures&&live_value&&!atomic_load(&npu.failed)&&!atomic_load(&os_npu_first_failure.ready));
+            /* The startup's fault record (os_quiesce_fault_at) and the open's absent() both publish absent; it is idempotent. */
+            assert(atomic_load(&npu.absent)&&atomic_load(&npu.stopped)&&service_absent>=1&&!service_ready);
+            assert((first_site>>12&15)==SUNSTONE_CRUMB_FAIL_NPU&&!(first_site&SUNSTONE_CRUMB_NPU_REQUEST));
+            assert(first_value==(0x820u|A733_NPU_STARTUP_SUPPLY));
+            emit_record();return 0;
+        }
+        /* An NPU fault is the NPU's "no device" (apps/os/npu.c fail_at): recorded, the service absent, no board failure. */
+        assert(!board_failures&&atomic_load(&os_npu_first_failure.ready)==2);
+        assert(service_absent==1&&service_ready==(mode==13));
         unsigned op=mode==13?NPU_SERVICE_CLOSE:NPU_SERVICE_OPEN;
         assert(os_npu_first_failure.operation==op);
         assert(os_npu_first_failure.observed==(mode==12?NPU_SERVICE_DENIED:A733_NPU_PLATFORM_RETAINED));
-        assert(!send_calls&&!collect_calls);emit_record();return 0;
+        emit_record();return 0;
     }
     const int result=call(NPU_SERVICE_LOAD,2,0);
     if(mode==0||mode==8) {
@@ -182,7 +211,8 @@ int main(int argc,char **argv)
         }
         emit_record();return 0;
     }
-    assert(result==-1&&board_failures==1&&atomic_load(&npu.failed));
+    /* The request's fault is the NPU's "no device": recorded and noted, the service absent, no board failure. */
+    assert(result==-1&&!board_failures&&atomic_load(&npu.failed)&&service_absent==1);
     const struct os_npu_failure *f=&os_npu_first_failure;
     assert(atomic_load(&f->ready)==2&&f->operation==NPU_SERVICE_LOAD&&f->model==2);
     assert(f->ticket==(mode==1||mode>=14?0:sent_ticket));
@@ -197,13 +227,13 @@ int main(int argc,char **argv)
     if(mode==6)assert(f->expected==A733_NPU_READY&&f->observed==A733_NPU_RUNNING);
     if(mode==7)assert(f->watch_valid&&f->expected==1&&f->observed==0);
     if(mode==14||mode==15||mode==18)assert(f->watch_valid&&f->expected==1&&f->observed==0);
-    if(mode==16)assert(f->watch_valid&&f->now==npu.end&&f->expected==npu.end&&f->observed==npu.end);
+    if(mode==16)assert(f->watch_valid&&f->now==stop_deadline&&f->expected==stop_deadline&&f->observed==stop_deadline);
     if(mode==17)assert(f->watch_valid&&f->now==now_value&&f->expected==now_value&&f->observed==now_value&&(f->gate&STOP));
     if(mode==19)assert(f->watch_valid&&f->expected==0&&f->observed==1);
     /* A window shorter than one scheduler tick is not refused: the caller
      * waits once to its exact deadline, rechecks the reply, then reports it
      * missing. */
-    if(mode==10)assert(send_calls==1&&collect_calls==2&&deadline_waits==1&&last_until==npu.end);
+    if(mode==10)assert(send_calls==1&&collect_calls==2&&deadline_waits==1&&last_until==stop_deadline);
     /* Later downstream refusal preserves both the original RTC latch and
      * the first local native snapshot, including full 64-bit operands. */
     uint32_t saved=first_site;uint64_t observed=f->observed;

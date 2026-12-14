@@ -1,6 +1,7 @@
 /* Compiled models loaded into fixed slots at runtime and run concurrently on
  * the one NPU. Design, budgets and failure classes:
  * docs/designs/npu-breadth.md. */
+#include "npu_construct.h"
 #include "npu_arch.h"
 #include "sunstone_stack_callbacks.h"
 #include "npu_runtime.h"
@@ -28,7 +29,7 @@ enum {
 
 static size_t pages(size_t bytes) { return (bytes + PAGE - 1) & ~(size_t)(PAGE - 1); }
 /* The clock of prepare's timing parts: zero when the runtime was given none, and for the sizing calls (rt NULL). */
-#define parts_now(rt) ((rt) && (rt)->now_us ? (rt)->now_us((rt)->now_cookie) : (uint64_t)0)
+#define parts_now(rt) ((rt) && (rt)->now_us ? SS_STACK_CALL(npu_runtime.now_us, (rt)->now_us)((rt)->now_cookie) : (uint64_t)0)
 static size_t whole_groups(size_t bytes)
 { return (bytes + NPU_RUNTIME_GROUP_BYTES - 1) & ~(size_t)(NPU_RUNTIME_GROUP_BYTES - 1); }
 static size_t lines(size_t bytes) { return (bytes + 63) & ~(size_t)63; }
@@ -477,7 +478,7 @@ int npu_runtime_prepare(struct npu_runtime *rt, const struct npu_runtime_config 
 {
     if (rt && !rt->service.signals) rt->service.signals = &rt->service.own_signals;   /* the owner gave no signal words */
     if (!rt || !config || rt->prepared || atomic_load(&rt->service.signals->runtime_failed) ||
-        xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) return 0;
+        !npu_constructing()) return 0;
     const struct npu_runtime_config v = *config;
     if ((v.count && !v.models) || (!v.count && !v.bounds.capacity) || !v.slots || !v.meta ||
         v.register_physical != 0x03600000 || !v.fatal ||
@@ -963,8 +964,7 @@ static int load_work(struct npu_runtime *rt)
  * Output preparation must stay clean and invalidate: the OS NPU client
  * (apps/os/npu-client.c) writes a fill pattern to the outputs before SUBMIT
  * and detects a job that writes nothing by the bytes that keep it. An
- * invalidate alone would discard that pattern and expose stale memory.
- * checks/npu-session-runtime.c requires the whole output span flushed. */
+ * invalidate alone would discard that pattern and expose stale memory. */
 static void prepare_work(struct npu_runtime *rt, struct npu_runtime_slot *s);
 static void prepare_step(struct npu_runtime *rt, struct npu_runtime_slot *s)
 {
@@ -1196,7 +1196,7 @@ static int bind(struct npu_runtime *rt, struct a733_npu_startup *startup, const 
     if (!good(rt) || rt->bound || (rt->tensor_links && !resident) ||
         !startup || !startup->initialized || !startup->task || (resident ? !owner : !clients) ||
         private_overlap(rt, (uintptr_t)startup, sizeof(*startup)) ||
-        xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED)
+        !npu_constructing())
         return 0;
     for (unsigned i = 0; i < rt->slots; ++i) {
         const TaskHandle_t task = resident ? owner : clients[i];
@@ -1414,7 +1414,11 @@ static enum a733_npu_platform_result platform_step(struct npu_runtime *rt, int s
     /* The bootstrap allocation and the NPU tables are checked once, at
      * activation (prepared); the startup and stop tables write only clock and
      * reset words. */
+    /* A runtime fault resets the NPU's own block through the startup, once no job can still be running: the stop's
+     * own order, which closes the controller and stops its interrupt first. While a job may be in flight (its interrupt
+     * not stopped, or no interrupt bound to tell) the block is left clocked: a reset mid-transfer is not known safe. */
     if (!good(rt)) {
+        if (npu_service_irq_stopped(&rt->service)) a733_npu_startup_retain(rt->startup);
         fault(rt); return A733_NPU_PLATFORM_RETAINED;
     }
     /* A collected CLOSE reply can precede the worker's last runtime step.

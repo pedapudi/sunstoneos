@@ -1,18 +1,15 @@
-/* The OS services: the one declaration of each service that a session can grant, the record it carries, its entry in the
- * fixed start list and the tasks the supervisor watches. Everything else is derived from these rows:
- * - in C, the grant bits, whether the image links a service, the service ids and the supervision table (apps/os/os.h),
- *   the session decode of the records (apps/os/session.c), their wire size (apps/os/grants.c), the progress the
- *   supervisor requires (apps/os/services.c), the start list (apps/os/image-tables.c, from the macros) and
- *   the image's deadline-owner slots (OS_DEADLINE_OWNERS);
- * - in Python, the record sizes, magics and versions of the host session builder (apps/os/host.py) and the grants and
- *   records that checks/os-session-grants.py covers, which read the rows of this file.
- * The numbers of the application ABI, the device bits and the session extent types, stay in include/sunstone_app.h and
- * include/sunstone_session.h; the rows name them. Adding a service is a row in each list that applies, plus its code:
- * the start entries, the record's struct in struct os_session and its validation in apps/os/admission.c.
+/* The OS services: the one declaration of each service, its entry in the fixed start list, whether it is a core service
+ * (its hardware starts at boot) or an optional one (its hardware starts on the first open or call), and the tasks the
+ * supervisor watches. Everything else is derived from these rows: the service ids, the start list
+ * (apps/os/image-tables.c), the supervision table and the progress the supervisor requires (apps/os/services.c), and the
+ * image's deadline-owner slots (OS_DEADLINE_OWNERS).
+ *
+ * Every linked service is available to the application: there is nothing to declare or grant. A core service that fails
+ * to start fails the boot, because the OS cannot run without it. An optional service creates its tasks at boot and
+ * touches its hardware only after os_service_open; one whose hardware is absent fails its open and never the boot.
  *
  * Python reads the rows as written: one X(...) per line, arguments separated by commas, no nested parentheses except in
- * a macro name the rows already use. This header declares no functions, so
- * host models can include it alone. */
+ * a macro name the rows already use. This header declares no functions, so host models can include it alone. */
 #ifndef SUNSTONE_OS_SERVICES_H
 #define SUNSTONE_OS_SERVICES_H
 
@@ -45,101 +42,75 @@
 #else
 #define OS_WITH_SSH(...)
 #endif
-/* The storage service (apps/os/storage.c): an image links it when its application lists sunstone-a733-os-storage in
- * LIBRARIES. */
-#ifdef SUNSTONE_A733_OS_STORAGE
-#define OS_WITH_STORAGE(...) __VA_ARGS__
-#else
-#define OS_WITH_STORAGE(...)
-#endif
-
-/* X(NAME, bit, with): a service that a session grants, its bit in the granted set (OS_GRANT_NAME) and the option that
- * links its code (OS_LINKED_NAME is 1 when it is linked). A session cannot grant a service whose code the image lacks.
- * Bit 5 was the retired headset's (the headset is now a Hands-Free peer of the Bluetooth controller, which RADIO
- * grants); it stays unused so that no other grant takes its meaning. */
-#define OS_GRANT_ROWS(X) \
-    X(NPU, 0, OS_ALWAYS) \
-    X(AUDIO, 1, OS_ALWAYS) \
-    X(CPU_CLOCK, 2, OS_ALWAYS) \
-    X(DMA, 3, OS_ALWAYS) \
-    X(RADIO, 4, OS_ALWAYS) \
-    X(USB0, 6, OS_ALWAYS)
-
-/* X(GRANT, extent, field, bytes, magic, version, need): the record a granted service carries, as the session extent of
- * that type, copied to the field of struct os_session. A record that is present grants its service. need says when the
- * record must be present: 0 never (an optional service), OS_RECORD_LINKED whenever the image links the service, or a
- * device bit, which the session must hold exactly when the record is present. The radio has no record: RADIO is the
- * radio owner, the AIC8800 module's one owner, granted by the radio or the bluetooth device bit with a radio workload in
- * the board prefix (apps/os/session.c); the Wi-Fi station runs only with the radio device bit. DMA has no record either:
- * the OS owns DMA0 from startup and derives its handoff (apps/os/dma-open.c, os_dma0_handoff), and the decode grants the
- * RAM-copy service in every session the OS owns DMA0 in (os_dma_owned). */
-#define OS_RECORD_LINKED 0xffffffffu
-#define OS_RECORD_ROWS(X) \
-    X(AUDIO, SS_EXTENT_AUDIO, audio, OS_AUDIO_SESSION_BYTES, OS_AUDIO_SESSION_MAGIC, OS_AUDIO_SESSION_VERSION, SS_DEVICE_AUDIO_I2S) \
-    X(NPU, SS_EXTENT_NPU, npu, OS_NPU_SESSION_BYTES, OS_NPU_SESSION_MAGIC, OS_NPU_SESSION_VERSION, 0) \
-    X(CPU_CLOCK, SS_EXTENT_CPU_GRANT, cpu_clock, OS_CPU_CLOCK_SESSION_BYTES, A733_CPU_CLOCK_GRANT_MAGIC, A733_CPU_CLOCK_GRANT_VERSION, 0)
-
-/* X(name, prefix, start, with, owners): an entry of the fixed start list, in list order, before the application's own
- * (apps/os/start.c). The entry's functions are prefix_pins and start. owners is the number of
- * tasks the entry can create whose entry function registers a deadline owner (sunstone_deadline_register): the tasks its
- * start function creates, and the tasks those tasks create. The count assumes that each creation call creates one task.
- * checks/deadline-owners.py derives the same number from the linked code of each image and refuses a column that
- * differs. The audio and dma rows both count the DMA0 pool's two tasks (OS_DMA_POOL_OWNERS). The npu row counts
- * the EL0 queue's idle power owner, which the queue's open starts. The large row counts none: its loader reads through
- * the SD0 owner. The sd row's task, the SD0 owner, registers when it opens the card for the first storage call. */
+/* X(NAME, name, prefix, start, with, owners, class): a service (OS_SERVICE_NAME is its id) and its entry of the fixed
+ * start list, in list order, before the application's own (apps/os/start.c). The entry's functions are
+ * prefix_pins and start; they run before the scheduler, declare the service's pins and create its
+ * tasks. class is OS_CORE or OS_OPTIONAL (above). owners is the number of tasks the entry can create whose entry function
+ * registers a deadline owner (sunstone_deadline_register): the tasks its start function creates, and the tasks those tasks
+ * create. The count assumes that each creation call creates one task. checks/deadline-owners.py derives the same number
+ * from the linked code of each image and refuses a column that differs. The audio and dma rows both count the DMA0
+ * pool's two tasks (OS_DMA_POOL_OWNERS). The npu row counts the queue's idle power owner, which the queue's open starts.
+ * The large row counts none. The sd row's task, the SD0 owner, registers when it opens the card for the first storage
+ * call. The board's own tasks (apps/os/main.c) are not start entries: the PMIC and USB0 are core, and the USB host
+ * (Type-C, port power, USB2) and the radio (owner and network client) are the optional services USB_HOST and RADIO. */
 #ifdef SUNSTONE_MICROPYTHON
 #define OS_SSH_DEADLINE_OWNERS 1u
 #else
 #define OS_SSH_DEADLINE_OWNERS 0u
 #endif
-#define OS_START_ROWS(X) \
-    X("thermal", os_thermal, os_thermal_start, OS_ALWAYS, 1) \
-    X("large", os_large, os_large_start, OS_ALWAYS, 0) \
-    X("ce", os_ce, os_ce_start, OS_ALWAYS, 1) \
-    X("tlbi", os_tlbi, os_tlbi_start, OS_WITH_TLBI, 1) \
-    X("npu", os_npu, os_npu_start, OS_ALWAYS, 4) \
-    X("audio", os_audio, os_capture_start, OS_ALWAYS, 3) \
-    X("dma", os_dma, os_dma_start, OS_ALWAYS, 2) \
-    X("radio", os_radio, os_radio_start, OS_ALWAYS, 0) \
-    X("bluetooth", os_bluetooth, os_bluetooth_start, OS_ALWAYS, 0) \
-    X("i2c", os_i2c, os_i2c_start, OS_ALWAYS, 1) \
-    X("serial", os_serial, os_serial_start, OS_ALWAYS, 1) \
-    X("hio", os_hio, os_hio_start, OS_ALWAYS, 1) \
-    X("rtc", os_rtc, os_rtc_start, OS_ALWAYS, 1) \
-    X("g2d", os_g2d, os_g2d_start, OS_ALWAYS, 1) \
-    X("video-decode", os_video_decode, os_video_decode_start, OS_WITH_VIDEO_DECODE, 1) \
-    X("video-encode", os_video_encode, os_video_encode_start, OS_WITH_VIDEO_ENCODE, 1) \
-    X("gpu-queue", os_gpu_queue, os_gpu_queue_start_entry, OS_ALWAYS, 1) \
-    X("sd", os_sd, os_sd_start, OS_ALWAYS, 1) \
-    X("storage", os_storage, os_storage_start, OS_WITH_STORAGE, 0) \
-    X("ssh", os_ssh, os_ssh_start, OS_WITH_SSH, OS_SSH_DEADLINE_OWNERS) \
-    X("console", os_console, os_console_start, OS_ALWAYS, 0)
+#define OS_CORE 1
+#define OS_OPTIONAL 0
+#define OS_SERVICE_ROWS(X) \
+    X(THERMAL, "thermal", os_thermal, os_thermal_start, OS_ALWAYS, 1, OS_CORE) \
+    X(LARGE, "large", os_large, os_large_start, OS_ALWAYS, 0, OS_CORE) \
+    X(CE, "ce", os_ce, os_ce_start, OS_ALWAYS, 1, OS_OPTIONAL) \
+    X(TLBI, "tlbi", os_tlbi, os_tlbi_start, OS_WITH_TLBI, 1, OS_CORE) \
+    X(NPU, "npu", os_npu, os_npu_start, OS_ALWAYS, 4, OS_OPTIONAL) \
+    X(AUDIO, "audio", os_audio, os_capture_start, OS_ALWAYS, 3, OS_OPTIONAL) \
+    X(DMA, "dma", os_dma, os_dma_start, OS_ALWAYS, 2, OS_OPTIONAL) \
+    X(RADIO, "radio", os_radio, os_radio_start, OS_ALWAYS, 0, OS_OPTIONAL) \
+    X(BLUETOOTH, "bluetooth", os_bluetooth, os_bluetooth_start, OS_ALWAYS, 0, OS_OPTIONAL) \
+    X(I2C, "i2c", os_i2c, os_i2c_start, OS_ALWAYS, 1, OS_OPTIONAL) \
+    X(SERIAL, "serial", os_serial, os_serial_start, OS_ALWAYS, 1, OS_OPTIONAL) \
+    X(HIO, "hio", os_hio, os_hio_start, OS_ALWAYS, 1, OS_OPTIONAL) \
+    X(RTC, "rtc", os_rtc, os_rtc_start, OS_ALWAYS, 1, OS_OPTIONAL) \
+    X(G2D, "g2d", os_g2d, os_g2d_start, OS_ALWAYS, 1, OS_OPTIONAL) \
+    X(VIDEO_DECODE, "video-decode", os_video_decode, os_video_decode_start, OS_WITH_VIDEO_DECODE, 1, OS_OPTIONAL) \
+    X(VIDEO_ENCODE, "video-encode", os_video_encode, os_video_encode_start, OS_WITH_VIDEO_ENCODE, 1, OS_OPTIONAL) \
+    X(GPU, "gpu-queue", os_gpu_queue, os_gpu_queue_start_entry, OS_ALWAYS, 1, OS_OPTIONAL) \
+    X(SD, "sd", os_sd, os_sd_start, OS_ALWAYS, 1, OS_CORE) \
+    X(STORAGE, "storage", os_storage, os_storage_start, OS_ALWAYS, 0, OS_CORE) \
+    X(SSH, "ssh", os_ssh, os_ssh_start, OS_WITH_SSH, OS_SSH_DEADLINE_OWNERS, OS_OPTIONAL) \
+    X(CONSOLE, "console", os_console, os_console_start, OS_ALWAYS, 0, OS_CORE)
+/* Every row has an id in every image, linked or not, so that the core and the separately built service libraries
+ * agree on the numbers. The optional service of the board's USB host tasks follows the rows' ids. */
+#define OS_SERVICE_ID_(NAME, name, prefix, start, with, owners, class) OS_SERVICE_##NAME,
+enum os_service { OS_SERVICE_ROWS(OS_SERVICE_ID_) OS_SERVICE_USB_HOST, OS_SERVICE_COUNT };
 
-/* X(NAME, name, window_us, grant, with): a task the supervisor watches, after the board's five and the application
- * (OS_SERVICE_NAME, in this order). It must report within window_us, and only when the session grants every service in
- * grant (0: every session). Every id is in every image. The Bluetooth controller service runs on the radio owner and
- * reports as RADIO. */
+/* X(NAME, name, window_us, service, with): a task the supervisor watches, after the board's five and the application
+ * (OS_TASK_NAME, in this order). It must report within window_us once its service has started
+ * (os_service_started(service)); OS_SERVICE_COUNT names no service: the task reports from boot. A core service's task
+ * reports from boot and stops being watched once a device fault fails its service (thermal: apps/os/thermal.c). Every id
+ * is in every image.
+ * The Bluetooth controller service runs on the radio owner and reports as RADIO. */
 #define OS_SUPERVISED_ROWS(X) \
-    X(THERMAL, "thermal", 1000000, 0, OS_ALWAYS) \
-    X(NPU, "npu", 5000000, OS_GRANT_NPU, OS_ALWAYS) \
-    X(AUDIO, "audio", 1000000, OS_GRANT_AUDIO, OS_ALWAYS) \
-    X(RADIO, "radio", 1000000, OS_GRANT_RADIO, OS_ALWAYS) \
-    X(NETWORK, "network", 1000000, OS_GRANT_RADIO, OS_ALWAYS)
+    X(THERMAL, "thermal", 1000000, OS_SERVICE_THERMAL, OS_ALWAYS) \
+    X(NPU, "npu", 5000000, OS_SERVICE_NPU, OS_ALWAYS) \
+    X(AUDIO, "audio", 1000000, OS_SERVICE_AUDIO, OS_ALWAYS) \
+    X(RADIO, "radio", 1000000, OS_SERVICE_RADIO, OS_ALWAYS) \
+    X(NETWORK, "network", 1000000, OS_SERVICE_RADIO, OS_ALWAYS)
 
-/* What the rows define. */
-#define OS_GRANT_BIT_(NAME, bit, with) OS_GRANT_##NAME = 1u << (bit),
-#define OS_GRANT_LINKED_(NAME, bit, with) OS_LINKED_##NAME = with(1) + 0,
-enum { OS_GRANT_ROWS(OS_GRANT_BIT_) };
-enum { OS_GRANT_ROWS(OS_GRANT_LINKED_) };
-#define OS_SERVICE_ID_(NAME, name, window_us, grant, with) with(OS_SERVICE_##NAME,)
-enum { OS_SERVICE_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_SERVICE_ID_) OS_SERVICES };
+/* What the rows define. The supervised tasks' ids: the board's five (apps/os/board.h BOARD_SERVICE_*), the
+ * application, then the rows. */
+#define OS_TASK_ID_(NAME, name, window_us, service, with) with(OS_TASK_##NAME,)
+enum { OS_TASK_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_TASK_ID_) OS_TASKS };
 /* The deadline owners of the image, one slot each (runtime/deadline.c): every task that can register one. The image's
  * own tables size the slots from this sum (apps/os/image-tables.c), since only they see the services that the image
  * links per application (the video decoder and encoder). The terms:
  * - each linked start entry's owners column, with the DMA0 pool's two tasks (dma-boot and dma-service) counted once,
- *   though both the audio and the dma rows count them: platform/a733/dma_pool_session.c creates them for one pool
- *   session per boot (its instance, which a second initialization refuses), the audio service's or the dma service's;
- * - the board's seven registering tasks (apps/board/main.c): board-usb0 (apps/os/usb0-wait.h), board-typec and
+ *   though both the audio and the dma rows count them: platform/a733/a733_dma_pool.c creates them for one pool
+ *   per boot (its instance, which a second initialization refuses), the audio service's or the dma service's;
+ * - the board's seven registering tasks (apps/os/main.c): board-usb0 (apps/os/usb0-wait.h), board-typec and
  *   board-power (apps/os/typec-wait.h), board-usb2, board-radio, board-net and board-watchdog, the supervisor.
  *   board-pmic registers none;
  * - the supervised application's main task (apps/os/application.c);
@@ -162,19 +133,23 @@ enum { OS_SERVICE_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_SERVICE_ID_) OS_SERVICE
 #else
 #define OS_LATENCY_DEADLINES 0u
 #endif
-#define OS_START_OWNERS_(name, prefix, start, with, owners) with((owners) +)
-#define OS_DEADLINE_OWNERS (OS_START_ROWS(OS_START_OWNERS_) 0u - OS_DMA_POOL_OWNERS + \
+#define OS_START_OWNERS_(NAME, name, prefix, start, with, owners, class) with((owners) +)
+#define OS_DEADLINE_OWNERS (OS_SERVICE_ROWS(OS_START_OWNERS_) 0u - OS_DMA_POOL_OWNERS + \
     OS_BOARD_DEADLINE_OWNERS + OS_APPLICATION_DEADLINE_OWNERS + OS_BG_DEADLINES + \
     OS_LATENCY_DEADLINES)
-/* The supervision table's rows after the application's, and the grant each one needs, indexed by service id. */
-#define OS_SERVICE_ENTRY_(NAME, name, window_us, grant, with) with({name, window_us},)
-#define OS_SERVICE_TABLE OS_SUPERVISED_ROWS(OS_SERVICE_ENTRY_)
-#define OS_SERVICE_GRANT_(NAME, name, window_us, grant, with) with([OS_SERVICE_##NAME] = (grant),)
-#define OS_SERVICE_GRANTS {[1] = OS_GRANT_USB0, OS_SUPERVISED_ROWS(OS_SERVICE_GRANT_)}
+/* The supervision table's rows after the application's, and the service each one follows, indexed by task id. Of the
+ * board's five, the PMIC and USB0 report from boot and Type-C, power and USB2 once the USB host has started. */
+#define OS_TASK_ENTRY_(NAME, name, window_us, service, with) with({name, window_us},)
+#define OS_TASK_TABLE OS_SUPERVISED_ROWS(OS_TASK_ENTRY_)
+#define OS_TASK_SERVICE_(NAME, name, window_us, service, with) with([OS_TASK_##NAME] = (service),)
+#define OS_TASK_SERVICES {[0] = OS_SERVICE_COUNT, [1] = OS_SERVICE_COUNT, [2] = OS_SERVICE_USB_HOST, [3] = OS_SERVICE_USB_HOST, \
+    [4] = OS_SERVICE_USB_HOST, [OS_TASK_APPLICATION] = OS_SERVICE_COUNT, OS_SUPERVISED_ROWS(OS_TASK_SERVICE_)}
 /* The start list's entries and their prototypes (struct os_application, apps/os/application.h). */
-#define OS_START_PROTOTYPE_(name, prefix, start, with, owners) \
+#define OS_START_PROTOTYPE_(NAME, name, prefix, start, with, owners, class) \
     int prefix##_pins(struct a733_pin_handoff *); int start(void);
-#define OS_START_PROTOTYPES OS_START_ROWS(OS_START_PROTOTYPE_)
-#define OS_START_ENTRY_(name, prefix, start, with, owners) with({name, prefix##_pins, start},)
-#define OS_START_TABLE OS_START_ROWS(OS_START_ENTRY_)
+#define OS_START_PROTOTYPES OS_SERVICE_ROWS(OS_START_PROTOTYPE_)
+#define OS_START_ENTRY_(NAME, name, prefix, start, with, owners, class) with({name, prefix##_pins, start},)
+#define OS_START_TABLE OS_SERVICE_ROWS(OS_START_ENTRY_)
+#define OS_SERVICE_CLASS_(NAME, name, prefix, start, with, owners, class) [OS_SERVICE_##NAME] = (class),
+#define OS_SERVICE_CLASSES {OS_SERVICE_ROWS(OS_SERVICE_CLASS_) [OS_SERVICE_USB_HOST] = OS_OPTIONAL}
 #endif

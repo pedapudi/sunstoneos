@@ -1,23 +1,24 @@
 #ifndef SUNSTONE_A733_PCIE_H
 #define SUNSTONE_A733_PCIE_H
 #include "a733_pmic.h"
+#include "a733_fault_block.h"
 
 enum a733_pcie_result { A733_PCIE_PENDING, A733_PCIE_READY, A733_PCIE_BUSY,
     A733_PCIE_INVALID, A733_PCIE_RETAINED, A733_PCIE_STOPPED };
 /* This profile requires an authenticated V1.2 board/endpoint handoff: external
- * endpoint power is already stable, PD22 is its active-low PERST and starts
- * asserted, PD23 is not driven, and no endpoint has inherited DMA ownership.
+ * endpoint power is already stable, PD22 is its active-low PERST (the platform
+ * asserts it when it takes the pins), and PD23 is not driven.
  * The caller excludes secure/remote writers, GIC handlers and interrupt-route
  * writers for INTIDs168–175/184/185, and all COMB1 USB3 users. Shared
  * SERDES100MHz and PCK7 are already ON. No global reset or rail write occurs.
  * Identity-mapped Device apertures and reviewed operation-specific recovery
- * are prerequisites: qualified independent reset, or supervised permanent
- * retention until confirmed whole-board power removal. Software deadlines
+ * are prerequisites: qualified independent reset, or the armed WDT0's board reset. Software deadlines
  * cannot recover stalled MMIO; the physical recovery path must be qualified before use.
- * deadline bounds software progress, not an unresponsive physical bus access.
+ * deadline bounds bring-up's software progress, not an unresponsive physical
+ * bus access. Every later operation takes its caller's deadline.
  */
 struct a733_pcie_config {
-    uint64_t owner, identity, topology, deadline, lifetime_deadline;
+    uint64_t owner, identity, topology, deadline;
     unsigned pck_client;
     struct a733_pin_config inherited[4]; /* PD20..23; PD22 GPIO output low. */
     uint32_t fabric[3]; /* Exact AHB/NSI/MBUS selectors/divisors/gates. */
@@ -29,7 +30,6 @@ struct a733_pcie_config {
 struct a733_pcie_ops {
     int (*now)(void *,uint64_t *);
     int (*current)(void *);
-    int (*admit)(void *,const struct a733_pcie_config *);
     int (*enter)(void *,uint64_t);
     void (*leave)(void *);
     void (*retain)(void *);
@@ -79,6 +79,8 @@ struct a733_pcie {
     uint64_t deadline,last_now,wait_until;
     uint64_t perst_since; /* Start of the current PERST timing interval: hold start, PHY completion, then release. */
     unsigned phase,phy_index,supply_index,held,failed,clock_retained,rail_retained;
+    uint32_t fault_order; /* a733_fault_order.h: taken at the first fault */
+    enum a733_fault_block block; /* what the first fault did to the port's own resets and gates */
     unsigned speed_change; /* Directed speed change requested above Gen1. */
     unsigned client_stopped; /* The claimed function client finished its orderly stop. */
     uintptr_t atu_address;
@@ -100,6 +102,8 @@ struct a733_pcie {
 int a733_pcie_init(struct a733_pcie *,const struct a733_pcie_config *,
     const struct a733_pcie_ops *,void *,struct a733_clock_leases *,struct a733_pins *,
     struct a733_rail_leases *,struct a733_pmic *,struct a733_gpu_resource_manager *);
+/* Advances bring-up under config.deadline. A READY port returns READY with no
+ * register or lease access. */
 enum a733_pcie_result a733_pcie_poll(struct a733_pcie *);
 /* READY publishes copied direct endpoint0:0 identity with BME observed clear.
  * Above Gen1 the link trains at 2.5 GT/s, then one directed speed change runs
@@ -129,9 +133,9 @@ int a733_pcie_output_outside(const struct a733_pcie *,const void *,size_t);
  * busy+register ownership through client_end; fault retains resources and any
  * held register mutex. A function client sets client_stopped while it holds
  * that lock, only after its own orderly stop. */
-enum a733_pcie_result a733_pcie_test_claim(struct a733_pcie *,struct a733_pcie_epf_test *);
+enum a733_pcie_result a733_pcie_test_claim(struct a733_pcie *,struct a733_pcie_epf_test *,uint64_t deadline);
 enum a733_pcie_result a733_pcie_test_lock(struct a733_pcie *,struct a733_pcie_epf_test *,uint64_t);
-enum a733_pcie_result a733_pcie_function_claim(struct a733_pcie *,struct a733_pcie_function *);
+enum a733_pcie_result a733_pcie_function_claim(struct a733_pcie *,struct a733_pcie_function *,uint64_t deadline);
 enum a733_pcie_result a733_pcie_function_lock(struct a733_pcie *,struct a733_pcie_function *,uint64_t);
 enum a733_pcie_result a733_pcie_client_end(struct a733_pcie *,int);
 /* Orderly port stop, advanced by repeated calls until STOPPED or RETAINED.

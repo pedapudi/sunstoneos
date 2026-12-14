@@ -2,21 +2,23 @@
  * image): xTaskCreate takes the TCB from the heap and the stack from the guarded stack allocator, and the scheduler's
  * slot table grows when it is full (kernel/scheduler/freertos.c, ssKernelGrow).
  *
- * Its input region holds a mode (u64):
+ * The file /input/mode holds a mode (mode.h):
  *   mode 0: the init hook creates a task; the main task checks that it ran, creates TASKS tasks (more than the image's
  *           boot slot count), checks that each ran, deletes them all, creates TASKS more and checks those, and finishes
  *           with {tag, created, ran, created again, ran again, lowest stack of each round, init task ran}.
  *   mode 1: the main task creates a task whose recursion runs off the bottom of its stack into the guard page below
  *           it; the main task finishes with TAG_BAD if it is still running a second later. */
 #include "sunstone_app.h"
+#include "mode.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdatomic.h>
 #include <stdint.h>
 
-void tasks_test_main(const struct ss_grant *grant);
+void tasks_test_main(void);
 void tasks_test_init(void);
-#define TASKS_TEST_REGION_INPUT 0u
+/* Mode 0's result: eight words, more than the failure record's size that an application which states none gets. */
+const uint32_t ss_result_bytes = 8 * 8;
 #define TAG_OK UINT64_C(0x5441534b53204f4b)   /* "TASKS OK" */
 #define TAG_BAD UINT64_C(0x5441534b53204241)  /* "TASKS BA" */
 #define TASKS 300u
@@ -91,9 +93,9 @@ static void overflowing(void *unused)
     for (;;) vTaskDelay(1000);
 }
 
-void tasks_test_main(const struct ss_grant *grant)
+void tasks_test_main(void)
 {
-    const uint64_t mode = ((const uint64_t *)grant->regions[TASKS_TEST_REGION_INPUT].base)[0];
+    const uint64_t mode = qemu_test_mode();
     if (mode == 1) {
         if (xTaskCreate(overflowing, "overflow", 2048, NULL, 1, NULL) != pdPASS) ss_fail(0xe32);
         vTaskDelay(1000);

@@ -14,7 +14,7 @@ def main():
     binary = host_rtos.build(
         args.output, ['checks/obs-devices.c', 'apps/os/obs-devices.c', 'runtime/obs.c',
                       'drivers/usb/host/serial.c'], 'obs-devices',
-        defines=['SUNSTONE_COUNTER_MODEL=1', 'SUNSTONE_SYSINFO=1'], includes=[ROOT/'apps/os', ROOT/'apps/board',
+        defines=['SUNSTONE_COUNTER_MODEL=1', 'SUNSTONE_SYSINFO=1'], includes=[ROOT/'apps/os', ROOT/'apps/os/config',
         ROOT/'platform/a733-smp-cached', ROOT/'drivers/usb', ROOT/'network/include'], flags=['-pthread'], shim=False)
     host_rtos.run(binary).check_returncode()
 

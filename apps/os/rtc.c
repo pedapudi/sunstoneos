@@ -13,7 +13,7 @@ static struct ss_obs_writer observed_clock;
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
-#include "../board/application.h"
+#include "board.h"
 #include "a733_rtc.h"
 #include "a733_platform_locks.h"
 #include "a733_mmio.h"
@@ -33,6 +33,7 @@ _Static_assert(sizeof(struct ss_rtc_time)==sizeof(struct a733_rtc_time),"time la
 enum op {NONE,OPEN_OP,SET_OP,READ_OP,ARM_OP,CLOSE_OP,SELECT_OP,MEASURE_OP};
 enum {POSTED=1,DONE=2};
 static TaskHandle_t owner;
+static struct os_quiesce rtc_quiesce;
 static struct {
     struct a733_rtc rtc;
     struct a733_clock_token clock;
@@ -49,7 +50,7 @@ static struct {
     struct ss_rtc_switch sw;struct ss_rtc_rate rate;atomic_uint switching;
     uint64_t irq_ticks,alarm_deadline_us;
     TaskHandle_t waiter;
-} rtc={.dev={.site=0x921,.owner=&owner}};
+} rtc={.dev={.site=0x921,.owner=&owner,.quiesce=&rtc_quiesce}};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(rtc, owner_tcb);
 
@@ -196,7 +197,8 @@ static int measure(unsigned n)
     rtc.rate.edge_a_ticks=a;rtc.rate.edge_b_ticks=b;rtc.rate.status=1;
     return 1;
 }
-static int do_open(void)
+/* start: the OS-start attempt (os_rtc_task), which only tries; an application's open otherwise. */
+static int do_open(int start)
 {
     os_device_open_begin(&rtc.dev);
     const uint64_t limit=lease_now()+40000000;
@@ -213,7 +215,17 @@ static int do_open(void)
         SS_STACK_BIND(a733_rtc_ops.read, ops_read),
         SS_STACK_BIND(a733_rtc_ops.write, ops_write)
     };
-    if(!a733_rtc_open_rc(&rtc.rtc,&ops,&rtc,limit)){fail(2);return -1;}
+    if(!a733_rtc_open_rc(&rtc.rtc,&ops,&rtc,limit)){
+        /* An RTC that does not answer the OS-start attempt is not a fault yet: the open only read, so nothing needs
+         * undoing but the clock claim, and the application's first open tries again and reports the RTC absent then
+         * (the start's comment in os_rtc_task). Recording it here would make the service absent before any client
+         * asked, and leave a failure record on a board without this RTC. */
+        if(start&&a733_clock_release(&providers.shared.clocks,&rtc.clock,lease_now()+50000)==A733_CLOCK_OK){
+            rtc.clock=(struct a733_clock_token){0};memset(&rtc.rtc,0,sizeof(rtc.rtc));
+            atomic_store(&rtc.dev.phase,OS_DEVICE_CLOSED);return -1;
+        }
+        fail(2);return -1;
+    }
     rtc.info.initial=*(struct ss_rtc_time *)&rtc.rtc.snapshot.initial;
     rtc.info.clock_control=rtc.rtc.snapshot.clock_control;rtc.info.clock_status=rtc.rtc.snapshot.clock_status;
     rtc.info.prescaler=rtc.rtc.prescaler;rtc.info.calibration=rtc.rtc.calibration;rtc.info.oscillator=rtc.rtc.oscillator;
@@ -228,13 +240,26 @@ static int do_open(void)
     memcpy(&rtc.info.crystal,&rtc.sw,sizeof(rtc.sw));
     return 1;
 }
+/* The close of a closable service (closable()): 1 once CLOSED, -1 when a step failed. */
+static int close_service(void)
+{
+    (void)os_device_close_begin(&rtc.dev);
+    if(rtc.rtc.state==A733_RTC_ARMED){end_alarm(1);if(atomic_load(&rtc.dev.phase)==OS_DEVICE_FAULT)return -1;}
+    atomic_store(&rtc.live,0);
+    if(!gic_masked()){fail(8);return -1;}
+    if(a733_clock_release(&providers.shared.clocks,&rtc.clock,lease_now()+50000)!=A733_CLOCK_OK){fail(9);return -1;}
+    rtc.clock=(struct a733_clock_token){0};
+    memset(&rtc.rtc,0,sizeof(rtc.rtc));
+    atomic_store(&rtc.alarm_state,0);
+    atomic_store(&rtc.dev.phase,OS_DEVICE_CLOSED);return 1;
+}
 static void serve(void)
 {
     if(atomic_load_explicit(&rtc.request,memory_order_acquire)!=POSTED)return;
     const unsigned phase=atomic_load(&rtc.dev.phase);
     int r=-1;
     switch(rtc.op){
-    case OPEN_OP:if(phase==OS_DEVICE_CLOSED)r=do_open();else if(phase==OS_DEVICE_OPEN)r=1;break;
+    case OPEN_OP:if(phase==OS_DEVICE_CLOSED)r=do_open(0);else if(phase==OS_DEVICE_OPEN)r=1;break;
     case SELECT_OP:
         if(phase==OS_DEVICE_OPEN&&rtc.rtc.state==A733_RTC_READY&&rtc.rtc.read_source==A733_RTC_READ_RC_NORMAL)r=do_select();
         break;
@@ -278,20 +303,14 @@ static void serve(void)
         }
         break;
     case CLOSE_OP:
-        if(closable()){
-            (void)os_device_close_begin(&rtc.dev);
-            if(rtc.rtc.state==A733_RTC_ARMED){end_alarm(1);if(atomic_load(&rtc.dev.phase)==OS_DEVICE_FAULT){r=-1;break;}}
-            atomic_store(&rtc.live,0);
-            if(!gic_masked()){fail(8);r=-1;break;}
-            if(a733_clock_release(&providers.shared.clocks,&rtc.clock,lease_now()+50000)!=A733_CLOCK_OK){fail(9);r=-1;break;}
-            rtc.clock=(struct a733_clock_token){0};
-            memset(&rtc.rtc,0,sizeof(rtc.rtc));
-            atomic_store(&rtc.alarm_state,0);
-            atomic_store(&rtc.dev.phase,OS_DEVICE_CLOSED);r=1;
-        }else if(phase==OS_DEVICE_CLOSED)r=1;
+        if(closable())r=close_service();
+        else if(phase==OS_DEVICE_CLOSED)r=1;
         break;
     default:break;
     }
+    /* A fault outside a stop that the close can settle: the service is unavailable, and the close cancels its alarm,
+     * masks the line and releases the clock. */
+    if(os_device_contain(&rtc.dev,settles(rtc.dev.fault_step)))(void)close_service();
     rtc.result=r;
     atomic_store_explicit(&rtc.request,DONE,memory_order_release);
     os_application_wake_task(rtc.waiter);
@@ -300,18 +319,46 @@ void os_rtc_task(void *unused)
 {
     (void)unused;
     if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
-    /* Every image routes the alarm line, and the RTC keeps an alarm armed before a reset: one that fires later holds the
-     * level line. The owner disarms it before anything else; the session's own alarms start from a quiet RTC, as the
-     * open requires. */
-    struct a733_rtc scratch;unsigned found=0;
+    /* The RTC keeps an alarm armed across a reset, and one that fires later holds the level line. The owner touches the
+     * RTC only once the application has asked for it: before its first request it disarms such an alarm, so that the
+     * application's own alarms start from a quiet RTC, as the open requires. An RTC that does not answer faults the
+     * service, which refuses its calls; the board runs on. */
+    unsigned quieted=0;
     const struct a733_rtc_ops ops={
         SS_STACK_BIND(a733_rtc_ops.now_us, ops_now),
         SS_STACK_BIND(a733_rtc_ops.read, ops_read),
         SS_STACK_BIND(a733_rtc_ops.write, ops_write)
     };
-    if(!a733_rtc_quiet_alarm(&scratch,&ops,NULL,lease_now()+20000,&found))fail(8);
+    /* The calendar runs on the 32.768 kHz crystal from OS start, when the crystal is healthy (do_open selects it; an
+     * unhealthy one leaves the RC): the card gate's boot-loop window (include/a733_card_fel_gate.h) counts in RTC
+     * seconds, and the RC's are about 1.19 s (docs/status/buses-rtc.md), so on the RC 10 minutes would be about 12 to
+     * 14. The RTC domain keeps the selection across watchdog resets, so after the first boot of a power epoch the open
+     * finds the crystal already selected. The open needs a quiet RTC, so the start quiets a kept alarm first; the device
+     * closes again at once and an application opens it as before. If the RTC does not answer here, the application's
+     * first request tries again and the service reports the RTC absent then. */
+    {
+        struct a733_rtc scratch;unsigned found=0;
+        if(a733_rtc_quiet_alarm(&scratch,&ops,NULL,lease_now()+20000,&found)){
+            quieted=1;os_service_ready(OS_SERVICE_RTC);
+            if(atomic_load(&rtc.dev.phase)==OS_DEVICE_CLOSED&&do_open(1)==1){
+                if(a733_clock_release(&providers.shared.clocks,&rtc.clock,lease_now()+50000)!=A733_CLOCK_OK)fail(9);
+                else{
+                    (void)os_device_close_begin(&rtc.dev);
+                    rtc.clock=(struct a733_clock_token){0};
+                    memset(&rtc.rtc,0,sizeof(rtc.rtc));
+                    atomic_store(&rtc.dev.phase,OS_DEVICE_CLOSED);
+                }
+            }
+        }
+    }
     for(;;){
         uint64_t next=now_us()+10000000;
+        if(!quieted&&atomic_load_explicit(&rtc.request,memory_order_acquire)==POSTED){
+            struct a733_rtc scratch;unsigned found=0;
+            quieted=1;
+            if(a733_rtc_quiet_alarm(&scratch,&ops,NULL,lease_now()+20000,&found))os_service_ready(OS_SERVICE_RTC);
+            else{fail(8);os_service_absent(OS_SERVICE_RTC);}
+        }
         serve();
         if(atomic_load_explicit(&rtc.irq_flag,memory_order_acquire)&&atomic_load(&rtc.alarm_state)==POSTED){
             atomic_store(&rtc.irq_flag,0);end_alarm(0);
@@ -336,12 +383,13 @@ int os_rtc_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
  * 0x921) when one failed or when the close cannot settle the driver (apps/os/device-fault.h). The report value is the
  * fault step << 24. */
 static enum os_quiesce_result quiesce_step(struct os_quiesce *q){return os_device_quiesce_step(&rtc.dev,q);}
-static struct os_quiesce rtc_quiesce={.owner=OS_QUIESCE_RTC,.order=OS_QUIESCE_DEVICES,.step=quiesce_step};
+static struct os_quiesce rtc_quiesce={.owner=OS_QUIESCE_RTC,.order=OS_QUIESCE_DEVICES,.step=quiesce_step,
+    .device=OS_QUIESCE_DEVICE(OS_SERVICE_RTC)};
 int os_rtc_start(void)
 {
     SS_STACK_TARGET(os_quiesce.step, quiesce_step);
     SS_STACK_TARGET(os_quiesce.expired, 0);
-    if(!os_session_admitted()||!os_quiesce_register(&rtc_quiesce))return 0;
+    if(!os_quiesce_register(&rtc_quiesce))return 0;
     rtc.gic=(struct gicv3_spi){GICD,228};
     owner=os_guarded_task_create_affinity(os_rtc_task,"os-rtc",2048,NULL,4, &owner_tcb,1);
     return owner!=NULL;
@@ -350,7 +398,10 @@ int os_rtc_start(void)
 /* --- application calls ---------------------------------------------------------------------------------------------- */
 static int call(unsigned op,uint32_t a,uint32_t b)
 {
-    if(!ss_grant()||atomic_load(&rtc.dev.quiesce_wanted))return -1;
+    if(atomic_load(&rtc.dev.quiesce_wanted))return -1;
+    /* The first call starts the service: the owner touches the RTC when it serves that request. A service a fault made
+     * unavailable refuses the open: no device. */
+    if(os_service_open(OS_SERVICE_RTC)<0&&op==OPEN_OP)return -1;
     const unsigned state=atomic_load_explicit(&rtc.request,memory_order_acquire);
     if(state==DONE){
         if(rtc.op!=op)return -1;
@@ -378,7 +429,7 @@ int ss_rtc_read(struct ss_rtc_time *t,uint64_t *ticks)
 int ss_rtc_arm(unsigned seconds){return seconds<1||seconds>10?-1:call(ARM_OP,seconds,0);}
 int ss_rtc_alarm(struct ss_rtc_alarm *a)
 {
-    if(!ss_grant()||!a)return -1;
+    if(!a)return -1;
     const unsigned s=atomic_load_explicit(&rtc.alarm_state,memory_order_acquire);
     if(s==DONE){*a=rtc.alarm;return 1;}
     return atomic_load(&rtc.dev.phase)==OS_DEVICE_FAULT?-1:0;
@@ -393,7 +444,6 @@ void ss_rtc_wait(uint32_t wait_us)
 int ss_rtc_close(void){return call(CLOSE_OP,0,0);}
 int ss_rtc_fault(uint32_t *step)
 {
-    if(!ss_grant())return -1;
     if(step)*step=rtc.dev.fault_step;
     return rtc.dev.fault_step?1:0;
 }

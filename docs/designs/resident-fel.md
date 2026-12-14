@@ -3,7 +3,7 @@
 Status: the bounded resident completion diagnostic is qualified on port 3-3.
 Continuous resident supervision and cold card boot remain unqualified.
 FEL is the boot ROM's USB loader; the
-[autonomous card design](autonomous-card-os.md) defines cold card boot.
+[card boot design](card-boot.md) defines cold card boot.
 
 ## Resident entry accepts the established FEL state
 
@@ -23,7 +23,7 @@ The resident startup checks each core before its first register write:
 An ON core, unknown policy or mismatched acknowledgment refuses before startup
 writes. The explicit cold controller profile retains its strict static-OFF check.
 `platform/a733/cpu_start.c` selects the release sequence from the verified entry
-state. `apps/os/boot.patch` selects resident admission for the resident lifetime.
+state.
 
 Stage 2 establishes static OFF before card loading, as described in the
 [cold CPU contract](cold-cpu-static-off.md). Its policy-zero check and cache
@@ -53,29 +53,26 @@ WDT0 uses mode `0x41`, configuration 1 and output 2, with zero FEL and redirect
 fields. The launcher timestamps immediately before one CTRL restart and checks
 readbacks and the one-millisecond publication bound. Native startup has a
 one-second deadline; the initial contract expiry is four seconds after the
-restart timestamp. The resident contract has no diagnostic deadline.
+restart timestamp. The contract has no diagnostic deadline.
 
 The diagnostic build uses hello-compute, healthy selected services and a
 successful application result to stop renewal. Its supervisor runs on core 0
 and suppresses the synthetic maintenance failure note for that intentional
 exit. Real application, service and processor failures retain RTC records.
-Ordinary resident builds continue supervision after application completion.
+Ordinary builds continue supervision after application completion.
 An immutable ELF marker identifies the completion diagnostic
 (`os_resident_test_profile`).
 
-## USB0 ownership requires its device grant
+## USB0 runs in every boot
 
-The session grants the USB0 vendor device service as `usb-device`
-(`SS_DEVICE_USB_DEVICE`). Session decoding derives `OS_GRANT_USB0` from that
-device bit. It adds no service extent. The board creates the USB0 task only
-when the session grants it, independently of the lifetime. The application
-waits for USB0 readiness only when that device is granted. Resident supervision
-requires USB0 progress only when its task exists.
+USB0 is a core service: the board creates the USB0 task on every boot
+(`apps/os/main.c`), and the supervisor requires its progress. The application
+does not wait for USB0 readiness before it starts.
 
-Hello-compute declares no USB device. Its session creates no USB0 task and
-initializes no USB0 platform. Shared PMIC, rail and GPU provider binding remains
-available; binding without a USB task is still one-shot. The application runs
-and completes without USB enumeration or a USB-ready publication.
+The qualified diagnostic run below ran hello-compute without a USB0 task or
+USB0 platform. Shared PMIC, rail and GPU provider binding remained available;
+binding without a USB task is still one-shot. The application ran and completed
+without USB enumeration or a USB-ready publication.
 
 USB0 failures use the retained failure group `0xb`. Each guard has a stable
 reason in `include/sunstone_usb0_stop.h`. The site's auxiliary field carries
@@ -88,22 +85,19 @@ no DRAM after reset. The [prediction record](../evidence/resident-fel.jsonl),
 `resident-fel-no-usb0-proposal`, contains the time budget and expected result.
 The frozen input manifest and exact host commands are in that record's evidence
 directory. The [application evidence](../evidence/application.jsonl), entry
-`1794474070488494360-23d98e20`, records the matching session and core-0
+`1794474070488494360-23d98e20`, records the matching run and core-0
 EL3 stop `0x0111/0x5000`, with no retained fault or board failure. The watchdog
-resets to FEL and DRAM is lost. The diagnostic excludes USB0 through its
-session grant. This result qualifies the marked completion test;
+resets to FEL and DRAM is lost. That run excluded USB0. This result qualifies
+the marked completion test;
 it does not measure indefinite resident supervision.
 
 ## Open work
 
-- A resident session that grants USB0 over FEL requires the
-  [ROM takeover mode](usb-session-takeover.md). Cached-SMP session admission
-  refuses that mode today. Its controller, interrupt and DMA exclusion must be
-  bound before a USB0-granted FEL run; a device grant supplies none of that authority.
+- USB0 after a FEL entry requires the
+  [ROM takeover mode](usb-session-takeover.md). Its controller, interrupt and
+  DMA exclusion must be bound before USB0 runs after a FEL entry.
 - USB0 requires current rail readbacks. The failed run captures neither DCDC9
   nor ELDO6; its programmed-voltage expectations differ from an older port-3-3
   observation. Keep the exact rail guards until current inputs are established.
-- The returning lifetime has no qualified USB0 shutdown. Its composition
-  admission refuses `OS_GRANT_USB0` until that path exists.
 - The current EL1 watchdog renewal check requires BOOT low. Its disagreement
-  with cold resident admission remains in the card design's open work.
+  with cold card entry remains open.

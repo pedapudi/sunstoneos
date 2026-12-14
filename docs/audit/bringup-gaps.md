@@ -1,5 +1,7 @@
 # Bring-up gaps against the accepted goal
 
+A dated report of the audit (see [README](README.md)). The OS session it describes was removed on 2026-12-13.
+
 The [accepted goal](../goal.md) makes SunstoneOS a complete FreeRTOS-based
 operating system for the Orange Pi Zero 3W (Allwinner A733). It is complete when
 the following all exist:
@@ -100,7 +102,7 @@ and NPU. Three mechanisms prevent combination:
   different devices cannot be combined into one handler.
 - The board composition exposes one link-time application hook,
   `board_application_start` in
-  [application.h](../../apps/board/application.h). Twenty-three files define it,
+  [application.h](../../apps/os/board.h). Twenty-three files define it,
   so any two board applications produce duplicate symbols.
 - Eleven images, including I2S, HDMI, camera, GPU render and NPU runtime,
   define their own `a733_smp_diagnostic_start` and never use the board
@@ -213,7 +215,7 @@ therefore join objects that disagree on that layout.
   `sunstone_returning_image` function.
 - Fix: move the shared closure, tool-hash and evidence-freeze logic into one
   helper.
-- Keep `apps/rtc-returning`. The [RTC application record](../rtc-application.md)
+- Keep `apps/rtc-returning`. The RTC application record
   documents it as the read-only finite client; add a path reference to it there.
 
 **No index or runner for checks (`checks-harness-10`).** Of 537 tracked Python
@@ -331,10 +333,10 @@ boot to the primary agent.
 | Contract variant | Lifetime | Watchdog and FEL fields |
 | --- | --- | --- |
 | Generic cached admission ([admission.c](../../platform/a733-smp-cached/admission.c)) | 4 s watchdog lease | Required, FEL flag `0x5aa5a55a` |
-| Supervised board ([admission.c](../../apps/board/admission.c)) | 60 s; 20 s for G2D, DisplayPort, deinterlace and ISP0 | Required to be zero |
+| Supervised board (admission.c) | 60 s; 20 s for G2D, DisplayPort, deinterlace and ISP0 | Required to be zero |
 | Armed board and storage maintenance | Session deadline below the recovery bound | Required |
 | Supervised mimus | 180 s | Required to be zero |
-| Device launch ([launch.c](../../platform/a733-device-launch/launch.c)) | 2 s diagnostic window, 4 s watchdog | Required |
+| Device launch (launch.c) | 2 s diagnostic window, 4 s watchdog | Required |
 
 The shared interrupt handler stops the system once the counter passes the
 diagnostic deadline. Board images also stop their services when
@@ -375,7 +377,7 @@ watchdog renewal continues while services progress and stops when one stalls.
   sector range. It denies writes by default, backs up the range first and
   re-authorizes every write command. It reads each write back and binds the
   backup hash to the grant.
-- [storage-update.py](../../tools/storage-update.py) provides backup, prepare and
+- `tools/storage-update.py` (retired 2026-12-13) provides backup, prepare and
   restore flows.
 - Physical FEL recovery through the BOOT and GND pads is documented in the
   [board wiring record](../board-wiring.md).
@@ -646,7 +648,7 @@ bus time at that rate ([board radio record](../board-radio.md)). That exceeds th
 **Link loss is terminal (`radio-net-9`).** A deauthentication or beacon loss
 moves the link to DOWN, which the network layer converts into a fault that
 retains the whole radio, Bluetooth included. Reconnect requires a healthy link.
-The [radio session record](../radio-session.md) gives the blocker: port closure
+The [radio session record](../radio-station.md) gives the blocker: port closure
 needs the station index that the disconnect handler has already invalidated.
 
 - *Offline:* first establish from firmware or upstream source whether the
@@ -752,9 +754,9 @@ frame with verified dimensions and ordering, then repeated stop and start.
   `color_bars=0` in
   [a733_camera_native.c](../../drivers/camera/a733_camera_native.c), and no
   record field selects the pattern. Add a test-pattern field to the boot record
-  and bind it in [prepare.py](../../apps/camera/prepare.py), updating the record
+  and bind it in prepare.py, updating the record
   version and layout checks. Add an NV16 decoder and bar check in
-  [observe.py](../../apps/camera/observe.py). Take the bar layout from the
+  observe.py. Take the bar layout from the
   OV5640 source or datasheet.
 - **One frame per boot (`camera-1`).** The coordinator, receiver and frame DMA
   have no restart lifecycle, so the image captures one frame per power cycle.
@@ -811,7 +813,7 @@ mimus session first needs a larger DRAM reservation.
 - **HEVC sources are absent (`video-8`).** The HEVC CMake file lists nine
   sources that do not exist here. The parser and controller live in a separate,
   unreviewed worktree. *Offline:* replace the existing misleading error in
-  [a733-hevc.cmake](../../cmake/a733-hevc.cmake) with one that names the missing
+  a733-hevc.cmake with one that names the missing
   integration. After review, integrate onto the shared decoder platform.
 - **JPEG limited to about 64 by 64 pixels (`video-9`).** The native application
   is a 4 KiB fixture profile. The decoder supports 1920 by 1080. *Offline,* after

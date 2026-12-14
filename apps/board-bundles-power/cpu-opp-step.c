@@ -84,7 +84,7 @@ enum { OP_CLOCK, OP_VOLT, OP_RATE };
 struct op { uint8_t kind, domain; uint16_t mhz, mv; };
 struct plan {
     const char *text;              /* BEGIN and COMPLETE text. */
-    uint32_t clusters, max_mhz[2]; /* The grant; a CPU-L grant also admits the DSU. */
+    uint32_t clusters, max_mhz[2]; /* Unused: the plan layout's former grant words. */
     unsigned count;
     struct op ops[6];
     uint16_t entry_mv[2];          /* DCDC5 and DCDC3 at admission; 0: 800 mV. */
@@ -163,8 +163,8 @@ static TaskHandle_t owner;
 static unsigned sets;
 
 /* Thermal callbacks: the common register mutex through the ADC native
- * binding, as the returning thermal image (apps/thermal-returning/main.c)
- * binds them. Neither analog interrupt may be pending or enabled. */
+ * binding, as the deleted returning thermal image (apps/thermal-returning/main.c)
+ * bound them. Neither analog interrupt may be pending or enabled. */
 static int now_us(void *unused, uint64_t *out)
 { (void)unused; return a733_counter_clock_now(&bb_power.counter, out); }
 static int quiet(void)
@@ -543,10 +543,9 @@ static void client(void *unused)
     if (sensor_set() != A733_THERMAL_NORMAL || hottest_mc >= OPP_LIMIT_MC)
         refuse("thermal level");
 
-    /* The grant names the plan's clusters and maxima; the session is this
-     * image, bound to port 3-3 by the approval record beside it. */
-    const struct a733_cpu_clock_config config = {CPU_OWNER, {plan.clusters ? 1u : 0u, plan.clusters,
-        {plan.max_mhz[0], plan.max_mhz[1]}, 0}};
+    /* The driver's limits are the chip's speed bin and thermal; the plan's
+     * own points are the only ones this step requests. */
+    const struct a733_cpu_clock_config config = {CPU_OWNER};
     static const struct a733_cpu_clock_ops ops = {cpu_now, cpu_read, cpu_write};
     REQUIRE(a733_cpu_clock_init(&cpu, &config, &ops, NULL, &bb_power.clocks, &bb_power.rails, &bb_power.pmic,
                                 &policy), "CPU clock init");

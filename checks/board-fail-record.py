@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The C side of the retained failure record: which failure notes reach the vector (apps/board/fail_record.h), with two mutants."""
+"""The C side of the retained failure record: which failure notes reach the vector (apps/os/fail_record.h), with two mutants."""
 import argparse
 import subprocess
 from pathlib import Path
@@ -9,14 +9,14 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output', type=Path, required=True)
 args = parser.parse_args()
 args.output.mkdir(parents=True, exist_ok=True)
-header = (ROOT / 'apps/board/fail_record.h').read_text()
+header = (ROOT / 'apps/os/fail_record.h').read_text()
 
 
 def build(text, name):
     d = args.output / name
-    (d / 'apps/board').mkdir(parents=True, exist_ok=True)
+    (d / 'apps/os').mkdir(parents=True, exist_ok=True)
     (d / 'checks').mkdir(exist_ok=True)
-    (d / 'apps/board/fail_record.h').write_text(text)
+    (d / 'apps/os/fail_record.h').write_text(text)
     (d / 'checks/board-fail-record.c').write_text((ROOT / 'checks/board-fail-record.c').read_text())
     binary = d / 'check'
     subprocess.run(['clang-21', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-fsanitize=address,undefined', str(d / 'checks/board-fail-record.c'), '-o', str(binary)],

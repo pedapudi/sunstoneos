@@ -30,7 +30,7 @@ struct fixture_input {
  * set when the gateway accepted the peer's next connection rather than
  * paging (CONNECTED's restored SS_CLASSIC_ACCEPTED), outage_ms the time
  * from that event to the next CONNECTED, and restored the ENCRYPTED events
- * that reused the session's link key (one per reconnection attempt).
+ * that reused the run's link key (one per reconnection attempt).
  * extra_outages counts the ends the peer did not script (a loss before the
  * first connection, or during a capture) that the gateway recovered from;
  * such a connection captures again. */
@@ -97,14 +97,12 @@ static void receive(struct fixture_result *out, struct tone *tone,
     }
 }
 
-void bt_check_classic_hfp_run(const struct ss_grant *grant)
+void bt_check_classic_hfp_run(const struct bt_check_input *in)
 {
     const uint64_t started = now();
-    if (!grant || !(grant->devices & SS_DEVICE_BLUETOOTH) || grant->region_count != 1 ||
-        grant->regions[0].bytes != sizeof(struct fixture_input) ||
-        grant->finish_by_us <= started + CLOSE_US) ss_fail(1);
+    if (in->peer_bytes != sizeof(struct fixture_input)) ss_fail(1);
 
-    const struct fixture_input *input = grant->regions[0].base;
+    const struct fixture_input *input = in->peer;
     if (!input->rfcomm_channel || input->reconnects > OUTAGES ||
         (input->reconnects && (input->features & VOICE)) ||
         (input->features & ~(SS_CLASSIC_HFP_WIDEBAND | SS_CLASSIC_HFP_VOICE_RECOGNITION))) ss_fail(1);
@@ -115,15 +113,17 @@ void bt_check_classic_hfp_run(const struct ss_grant *grant)
      * it, two activations: the application ends the first (+BVRA: 0) and the
      * peer starts the second, which reopens the audio connection. */
     const unsigned wanted = input->features & VOICE ? 2 : 1u + input->reconnects;
-    const uint64_t run_by = grant->finish_by_us - CLOSE_US;
+    /* The run has no deadline of its own beyond each operation's: it ends when it completes or the OS stops. Once
+     * complete, the link has CLOSE_US to close. */
+    uint64_t close_by = UINT64_MAX;
     struct fixture_result out = {.features = input->features, .reconnects = input->reconnects};
     struct tone tone = {0};
     int requested = 0, closing = 0, capturing = 0, ending = 0, linked = 0, captured = 0, timing = 0;
     uint64_t outage_at = 0;
     while (!out.status && !out.disconnected) {
         const uint64_t at = now();
-        const uint64_t deadline = closing ? grant->finish_by_us : run_by;
-        if (at >= deadline) break;
+        const uint64_t deadline = closing ? close_by : UINT64_MAX;
+        if (at >= deadline || (!closing && ss_stop_requested())) break;
         struct ss_bluetooth_status controller = {0};
         if (ss_bluetooth_status(&controller) != 1 || controller.state == SS_BLUETOOTH_FAILED) {
             out.status = 2;
@@ -132,7 +132,7 @@ void bt_check_classic_hfp_run(const struct ss_grant *grant)
         }
         if (!requested) {
             requested = ss_classic_connect_discovered(input->uuid, input->inquiry_periods,
-                &policy, SS_CLASSIC_HFP_AG, NULL, 0, 0, deadline - at);
+                &policy, SS_CLASSIC_HFP_AG, NULL, 0, 0, UINT64_MAX);
             if (requested < 0) {
                 out.status = 3;
                 break;
@@ -243,13 +243,14 @@ void bt_check_classic_hfp_run(const struct ss_grant *grant)
         }
         if (!closing && out.captures == wanted) {
             closing = ss_classic_disconnect(CLOSE_US);
+            close_by = now() + CLOSE_US;
             if (closing != 1) {
                 out.status = 11;
                 break;
             }
         }
         ss_progress();
-        ss_wait_until(closing ? grant->finish_by_us : run_by);
+        ss_wait_until(deadline);
     }
     /* A quiet or unrelated stream has little energy at the transmitted
      * frequency. Phase is unknown after codec delay and packet boundaries. */

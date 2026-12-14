@@ -56,9 +56,8 @@ static void worker(void *arg)
 }
 
 void mesa_locks_init(void) { ss_main_task(2, 8192, SS_CORE(2)); }
-void mesa_locks_main(const struct ss_grant *grant)
+void mesa_locks_main(void)
 {
-    (void)grant;
     VERIFY(constructor_state == 23);
     pthread_condattr_t a;
     VERIFY(!pthread_condattr_init(&a));

@@ -10,7 +10,7 @@
 /* Closed profile: four DP-only lanes, 5.4Gb/s, RGB888 720p60, one immutable
  * DE1 RGB565 surface. Source-dependent physical admission belongs to native
  * construction. Callback success is exactly1; failure permanently retains. */
-enum a733_dp_error { A733_DP_OK,A733_DP_ARGUMENT,A733_DP_AUTHORITY,
+enum a733_dp_error { A733_DP_OK,A733_DP_ARGUMENT,
     A733_DP_TIME,A733_DP_IO,A733_DP_PHY,A733_DP_AUX,A733_DP_SINK,
     A733_DP_EDID,A733_DP_TRAINING,A733_DP_SOURCE,A733_DP_STATUS };
 enum a733_dp_state { A733_DP_NEW,A733_DP_PREPARING,A733_DP_READY,
@@ -25,7 +25,7 @@ struct a733_dp_result {
 };
 _Static_assert(sizeof(struct a733_dp_result)==352,"DP copied controller result");
 struct a733_dp_ops {
-    int (*admit)(void *,unsigned); /* 0 prepare/service,1 immutable DE ARMED,2 output stopped. */
+    int (*armed)(void *); /* 1 once the display engine scanning out the surface is armed (immutable): the stream may start. */
     int (*read)(void *,uintptr_t,unsigned,uint32_t *);
     int (*write)(void *,uintptr_t,unsigned,uint32_t);
     int (*barrier)(void *);
@@ -40,7 +40,7 @@ struct a733_dp_config {
 };
 struct a733_dp {
     struct a733_dp *self;
-    struct a733_dp_config config,sealed;
+    struct a733_dp_config config;
     struct a733_dp_result result;
     uint64_t last_now;
     unsigned entered,failed,phy_ready,stream_started;

@@ -36,10 +36,12 @@ struct a733_pcie_epf_test {
 int a733_pcie_epf_init(struct a733_pcie_epf_test *,struct a733_pcie *,
     const struct a733_pcie_epf_config *,struct device_memory_pool *,
     const struct a733_pcie_epf_irq *);
-enum a733_pcie_result a733_pcie_epf_poll(struct a733_pcie_epf_test *);
+/* deadline bounds this call's port access; the completion wait also ends at
+ * the operation's own deadline. */
+enum a733_pcie_result a733_pcie_epf_poll(struct a733_pcie_epf_test *,uint64_t deadline);
 /* Owner-task copied output only. All allocations and MMIO authority remain
  * retained after this copy. A software timeout cannot establish DMA drain. */
-enum a733_pcie_result a733_pcie_epf_copy(struct a733_pcie_epf_test *,uint8_t[4096]);
+enum a733_pcie_result a733_pcie_epf_copy(struct a733_pcie_epf_test *,uint8_t[4096],uint64_t deadline);
 void a733_pcie_epf_stop(struct a733_pcie_epf_test *);
 /* Exact lower native MMIO policy, active only after the core's one-way claim. */
 int a733_pcie_epf_native_address(const struct a733_pcie *,uintptr_t,unsigned,unsigned);

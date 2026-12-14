@@ -53,8 +53,8 @@ Terms used throughout:
 
 ## Every service task and where it may run
 
-The table covers the tasks of the OS image: `apps/board/main.c` as patched by
-[main.patch](../../apps/os/main.patch), the `apps/os` services and the drivers they start. Routes come from
+The table covers the tasks of the OS image: the board's own tasks
+([apps/os/main.c](../../apps/os/main.c)), the `apps/os` services and the drivers they start. Routes come from
 the table in [`apps/os/image-tables.c`](../../apps/os/image-tables.c), which EL3 boot code writes once into `GICD_IROUTER`
 (`a733_irq_table_route`, [irq_table.c](../../platform/a733-smp-cached/irq_table.c)). Every route is targeted
 (`Interrupt_Routing_Mode` 0). Nothing rewrites a route while the scheduler runs, except the CPU return, which restores
@@ -68,15 +68,14 @@ A local interrupt mask excludes a handler only on its own core.
 
 | Task | Affinity today | Wake source | Route | Checks that assert route or core | Handler exclusion | Class |
 | --- | --- | --- | --- | --- | --- | --- |
-| `board-pmic` | core 0, explicit (`apps/board/main.c:410`) | Owner requests notify it. Its idle deadline is 500 ms in resident images or the session deadline in returning images. | none | `checks/qemu-os-boot.py`, `checks/power-domains-tree.py` | no handler | core 0 |
+| `board-pmic` | core 0, explicit (`apps/os/main.c:410`) | Owner requests notify it. Its idle deadline is 500 ms (`apps/os/main.c:522`). | none | `checks/qemu-os-boot.py`, `checks/power-domains-tree.py` | no handler | core 0 |
 | `board-usb0` | core 0 (`main.patch`) | INTID 188 handler, notifications and deadlines (`apps/os/usb0-wait.h`) | 188 to core 0 | `checks/service-placement.py` | the owner rearms only after its handler returned on the same core; kernel critical section on both sides | core 0: bound to its handler's core |
 | `board-typec`, `board-power` | core 0 (`main.patch`) | INTID 230 handler (PL9, the FUSB302 INT_N), notifications and deadlines (`apps/os/typec-wait.h`) | 230 to core 0 | `checks/service-placement.py` | the provider rearms only after its handler returned on the same core; kernel critical section on both sides | core 0: bound to its handler's core |
-| `board-radio`, `board-net` (radio client) | the owner: `A733_SMP_NETWORK_CORE`, explicit in IRQ images (`main.patch`): core 5 in builds that start the network, core 0 otherwise (rule 5); the client: default | poll every tick (`apps/board/main.c:166-211`); INTID 194 handler in IRQ images | 194 to `A733_SMP_NETWORK_CORE` | `a733_radio_events_begin` requires the owner on the core that `GICD_IROUTER` names for INTID 194, with a targeted route (`a733_radio_events.c`); `checks/event-misc-sdio.py` covers a route to another core, to the owner's core and an untargeted route; `checks/service-placement.py` refuses a route to any core but 0 and 5; `checks/event-misc-radio-wiring.py` pins the text | kernel critical section on both sides | dedicated core in network builds; otherwise core 0, bound to its handler's core |
-| `board-usb2` (USB2 and xHCI host) | core 0, explicit in IRQ images (`apps/board/main.c:413`) | INTID 187 handler | 187 to core 0 | none | kernel critical section on both sides | movable |
+| `board-radio`, `board-net` (radio client) | the owner: `A733_SMP_NETWORK_CORE`, explicit in IRQ images (`main.patch`): core 5 in builds that start the network, core 0 otherwise (rule 5); the client: default | poll every tick (`apps/os/main.c:166-211`); INTID 194 handler in IRQ images | 194 to `A733_SMP_NETWORK_CORE` | `a733_radio_events_begin` requires the owner on the core that `GICD_IROUTER` names for INTID 194, with a targeted route (`a733_radio_events.c`); `checks/event-misc-sdio.py` covers a route to another core, to the owner's core and an untargeted route; `checks/service-placement.py` refuses a route to any core but 0 and 5; `checks/event-misc-radio-wiring.py` pins the text | kernel critical section on both sides | dedicated core in network builds; otherwise core 0, bound to its handler's core |
+| `board-usb2` (USB2 and xHCI host) | core 0, explicit in IRQ images (`apps/os/main.c:413`) | INTID 187 handler | 187 to core 0 | none | kernel critical section on both sides | movable |
 | `board-watchdog` (the supervisor) | core 0, explicit (`main.patch:296`) | precise deadline | none | `cpu-return.c:324` fails with `0x73f` off core 0 | none | core 0 |
 | `os-thermal` | default | INTID 71 handler; precise deadline | 71 to core 0 | `checks/qemu-os-boot.py:872-877,1313-1314` require `thermal_cores=='1'` | kernel critical section on both sides | movable |
 | `sd-owner` | default | INTID 193 handler; requests | 193 to core 0 | `checks/event-sd.py:240` pins the route text; `checks/qemu-os-boot.py:1313` requires `sdowner_cores=='1'` | atomics and write-one-to-clear status; before it reconfigures the controller, the owner waits until INTID 193 is masked and inactive, so no handler is still running on core 0 | movable |
-| `large-load` | the service mask (`large_load.c:177`) | notifications from the SD owner | none | none | none | movable |
 | `os-rtc` | core 0, explicit (`rtc.c:315`) | INTID 228 handler; precise deadline | 228 to core 0 | none | atomics and a distributor mask | core 0 |
 | `os-i2c` | core 0, explicit (`i2c.c:474`) | requests; the handler wakes the application directly | 43-46 and 237 to core 0 | none | **same core only** (`i2c.c:376,401`) | core 0 |
 | `os-serial` | core 0, explicit (`serial.c:580`) | requests; the handler wakes the application directly | one per port, to core 0 | `checks/serial-loopback.py:55` pins the route text | **same core only** (`serial.c:207-224,307`) | core 0 |
@@ -86,7 +85,7 @@ A local interrupt mask excludes a handler only on its own core.
 | `os-audio`, `dma-boot`, `dma-service` | default, and the service mask through the DMA owner's configuration (`dma.c:129`, `audio.c:485`) | notifications; INTID 143 handler | 143 to core 0 | `dma_service.c:579` requires a nonempty mask | kernel critical section on both sides | movable |
 | `os-headset`, `bluetooth` | default | INTID 35 handler | 35 to core 0 | `configASSERT` of the binding (`headset.c:129`) | kernel critical section on both sides | movable |
 | Bluetooth controller service (on the radio owner, `apps/os/bluetooth.c`) | the radio owner's core | INTID 35 handler; HCI command and connection deadlines | 35 to the radio owner's core (`A733_SMP_NETWORK_CORE`) | `checks/service-placement.py` | the handler masks its line and notifies the radio owner on the same core, which rearms the line after its HCI steps | bound to the radio owner's core |
-| `os-npu-boot`, `os-npu-app`, `npu-service`, `npu-power` | `1 << OS_NPU_CORE` (core 1) | INTID 97 handler; the direct queue's producer | 97 to `OS_NPU_CORE` | `os_npu_irq_bind` (`npu_irq.c:145`), the callbacks' core test (`npu_irq.c:48-53`), `npu_service.c:1313`, `npu_runtime_queue.c:290`, `checks/latency-npu.py:180-189` | **same core only:** the queue lock is `msr daifset` (`npu_runtime_queue.c:36-42`), and the queue sets `SCTLR_EL1.UCI` on that core | bound to the application's grant core |
+| `os-npu-boot`, `os-npu-app`, `npu-service`, `npu-power` | `1 << OS_NPU_CORE` (core 1) | INTID 97 handler; the direct queue's producer | 97 to `OS_NPU_CORE` | `os_npu_irq_bind` (`npu_irq.c:145`), the callbacks' core test (`npu_irq.c:48-53`), `npu_service.c:1313`, `npu_runtime_queue.c:290`, `checks/latency-npu.py:180-189` | **same core only:** the queue lock is `msr daifset` (`npu_runtime_queue.c:36-42`), and the queue sets `SCTLR_EL1.UCI` on that core | bound to `OS_NPU_CORE` |
 | `gpu-service` | core 0 (`os_gpu_queue_start(A733_SMP_SERVICE_CORE)`) | INTID 95 handler | 95 to core 0 | `os_gpu_queue_start_entry` refuses a route to another core | the queue send and notification are cross-core safe | core 0 |
 | `os-cpu-return` terminals | `1 << c` for each core | the supervisor's notifications | none | `cpu-return.c:104` fails with `0x737` off its core | per-core by purpose | bound to each core |
 
@@ -95,7 +94,7 @@ Core 0 takes the periodic tick (PPI 30) and the compare of its own precise deadl
 (`platform.c:144,171,205`). Cores 1 to 7 each take their own physical timer (PPI 30, `platform.c:200-202`), armed for
 that core's next deadline.
 
-The NPU owners stay on the core of the application's grant, even when the application pins a task there. The direct
+The NPU owners stay on `OS_NPU_CORE` (`apps/os/npu.h`), even when the application pins a task there. The direct
 queue needs this: its producer, its lock and its `SCTLR_EL1.UCI` setting share one core with the NPU interrupt. The
 GPU service and interrupt 95 are on core 0 in every image, so the GPU's interrupt work stays off cores 1 to 7. A
 client on another core pays one cross-core wake for each completion wake.

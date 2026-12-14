@@ -8,8 +8,8 @@ This directory holds two things:
 - **espflash**, a component that any SunstoneOS application can link. It writes a set of flash regions to an Espressif
   chip attached to a USB host port, checks every region's MD5 on the chip and resets the chip into the new firmware. A
   robot application uses it to update a peripheral microcontroller in the field.
-- **esp-flash**, an application built on the component. It takes a package of regions as a session input, flashes it,
-  captures the new firmware's console output and returns a report.
+- **esp-flash**, an application built on the component. It reads a package of regions from its input file
+  `/input/package`, flashes it, captures the new firmware's console output and returns a report.
 
 The component drives Espressif's
 [esp-serial-flasher](https://github.com/espressif/esp-serial-flasher) 2.1.0 (Apache-2.0), pinned in `sources.lock.json`
@@ -90,8 +90,8 @@ add_sunstone_application(my-robot
 target_compile_definitions(my-robot PRIVATE ${ESPFLASH_DEFINITIONS})
 ```
 
-The application's session must grant the `usb-serial` device (`tools/session.py build --device usb-serial`); every OS
-image links the USB serial service. The definitions compile out the library's logging and rename its MD5 functions, which
+Every OS image links the USB serial service, which starts the USB host on the application's first USB serial call. The
+definitions compile out the library's logging and rename its MD5 functions, which
 would otherwise collide with the MD5 that the OS core links for Wi-Fi.
 
 A minimal use:
@@ -122,21 +122,17 @@ Images must be padded to a multiple of 4 bytes, and the MD5 covers the padded by
 
 ### Region sources
 
-A region reads its stored bytes through `struct espflash_source`, a read callback with a context. Session inputs use
-`espflash_memory_source`. A file on the microSD card uses a read over the SDK file API:
+A region reads its stored bytes through `struct espflash_source`, a read callback with a context. Bytes in memory use
+`espflash_memory_source`; the esp-flash application reads its input file into memory first. A file on the volume can
+also be read in place through the storage service's file calls (`include/sunstone_storage.h`):
 
 ```c
-struct card_file { struct ss_fs *fs; int fd; };
-
-static int card_read(void *context, uint32_t pos, void *buffer, uint32_t bytes)
+static int volume_read(void *context, uint32_t pos, void *buffer, uint32_t bytes)
 {
-    struct card_file *f = context;
-    if(ss_lseek(f->fs, f->fd, pos, SEEK_SET) != pos) return -1;
-    return ss_read(f->fs, f->fd, buffer, bytes) == (ssize_t)bytes ? 0 : -1;
+    const int fd = *(const int *)context;
+    return ss_file_read(fd, pos, buffer, bytes) == (long)bytes ? 0 : -1;
 }
 ```
-
-The SDK file API is host-tested only; no OS image links it yet.
 
 ### Compressed regions
 
@@ -154,7 +150,8 @@ source in `component.cmake`. Only the ESP32-S3 entry exists.
 
 ## The esp-flash application
 
-The application reads one session input, `package`, of up to 16 MiB. `package.py` builds it from images on the host:
+The application reads one input file, `/input/package`, into memory it takes for it. `package.py` builds it from images
+on the host, and the run passes it as `tools/board.py run IMAGE --input package=out.espf`:
 
 ```
 python3 apps/esp-flash/package.py out.espf --flash-args BUILD/flash_args --chip esp32s3 \

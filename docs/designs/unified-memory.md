@@ -1,10 +1,10 @@
 # Design: one memory allocator for the CPU, GPU, NPU and DMA
 
-Status: **design**, with the ledger core **implemented** and checked on the host and in QEMU (`kernel/umem/umem.c`, `kernel/umem/umem_policy.c`, `include/umem.h`). The OS image admits its large regions through the ledger, and its NPU reservation: the largest extent the NPU can address is reserved when the application is admitted, trimmed to what the runtime places, mapped in the application's tables and published for the return (`apps/os/device-ranges.h`); the NPU service's EL1 metadata comes from kernel-owned ledger chunks. The EL3 tables map all DRAM that the decode check passed. The mappings of the GPU, NPU and IOMMU spaces, the SDK calls and the other migration steps are not built. The inventory records the code as it stands before the migration; every section after the inventory specifies the end state. Board runs listed under the migration order are unscheduled.
+Status: **design**, with the ledger core **implemented** and checked on the host and in QEMU (`kernel/umem/umem.c`, `kernel/umem/umem_policy.c`, `include/umem.h`). The OS image takes the bench volume and its NPU reservation from the ledger: the NPU's reservation is taken at the application's first `ss_npu_open`, trimmed to what the runtime places, mapped in the application's space and published for the return (`apps/os/device-ranges.h`); the NPU service's EL1 metadata comes from kernel-owned ledger chunks. The EL3 tables map all DRAM that the decode check passed. The mappings of the GPU, NPU and IOMMU spaces, the SDK calls and the other migration steps are not built. The inventory records the code as it stands before the migration; every section after the inventory specifies the end state. Board runs listed under the migration order are unscheduled.
 
 Readers are assumed to know AArch64 stage-1 translation, the FreeRTOS SMP port and non-coherent DMA. They should also have read [memory-architecture.md](memory-architecture.md), [memory-map-12g.md](memory-map-12g.md), [application-memory-layout.md](application-memory-layout.md), [large-app-regions.md](large-app-regions.md), [dma-high-memory.md](dma-high-memory.md), [npu-resources.md](npu-resources.md) and [../memory-protection.md](../memory-protection.md).
 
-The board has 12 GiB of LPDDR5 at `0x4000_0000`..`0x3_4000_0000`. Today four allocators and a set of fixed windows divide it: the region ledger over upper memory, the `dma32` and `uncached` device pools, the NPU pool, and the session tool's application window. A buffer in one of them cannot move to another, and each fixed window bounds what a device can use.
+The board has 12 GiB of LPDDR5 at `0x4000_0000`..`0x3_4000_0000`. Today four allocators and a set of fixed windows divide it: the region ledger over upper memory, the `dma32` and `uncached` device pools, the NPU pool, and the application window of `tools/memory_layout.py`. A buffer in one of them cannot move to another, and each fixed window bounds what a device can use.
 
 One ledger owns all DRAM above the OS image. A buffer has an owner, a size, a cache policy and a set of mappings: in the EL0 address spaces of applications, in the GPU MMU, in the NPU MMU and in the shared IOMMU tables. Buffers are allocated at run time and freed back to the ledger. Every bound is one of two kinds: the memory itself, or a hardware limit that a source or a board measurement supports. A build parameter, a window chosen for convenience, or a second fixed table is an artificial cap, and the migration removes each one.
 
@@ -19,7 +19,7 @@ Each row gives the value, where the code sets it, the reason the code or its doc
 | C1 | OS code and read-only data | 2 MiB at `0x4100_0000` | `CODE` in `platform/a733-smp-cached/link.ld`, `apps/board-single-core/link.ld` | The OS and the application share the block; the OS uses 0.75 MB | Software. The entry address `0x4100_0000` comes from the boot chain; the length does not |
 | C2 | OS data, bss, stacks, heap | 14 MiB at `0x4120_0000`, `ASSERT(__bss_end <= 0x42000000)` | `RAM` in `link.ld`; `__heap_end <= 0x41c00000` in `apps/os/cpu-return-host.py` | Image placement | Software |
 | C3 | Monitor, result, contract, boot tables | `0x4200_0000`..`0x4220_0000`, tables at `0x421f_0000` | `MONITOR` in `link.ld` | The EL3 monitor, boot record and translation tables live there | Software, fixed by the boot chain ([application-memory-layout.md](application-memory-layout.md), "What stays fixed") |
-| C4 | Local write-back device pool | Linked, page-aligned writable RAM below the uploaded session | `__device_pool_size` in the platform build, placement assertions in `link.ld` and translation checks in `platform/a733/memory_reservations.c` | Excludes image state, the session and the non-cacheable block | Linked reservation. Several build profiles still declare 2 MiB. |
+| C4 | Local write-back device pool | Linked, page-aligned writable RAM below the non-cacheable block | `__device_pool_size` in the platform build, placement assertions in `link.ld` and translation checks in `platform/a733/memory_reservations.c` | Excludes image state and the non-cacheable block | Linked reservation. Several build profiles still declare 2 MiB. |
 | C5 | Local uncached block | one 2 MiB block at `0x41c0_0000` | `__uncached_pool_size`, `ASSERT(== 2097152)` in `link.ld`; `a733_memory_boot_uncached()` | "never share cached and uncached aliases", so one complete level-2 block | Software |
 | C6 | Extended `dma32` pool | `0x4800_0000`..`0x7800_0000`, 768 MiB | `A733_DEVICE_WB_START/END` in `include/a733_device_memory_layout.h` | Pool below 4 GiB, in 2 MiB blocks | Software |
 | C7 | Extended `uncached` pool | `0x7800_0000`..`0x7900_0000`, 16 MiB, Normal non-cacheable | `A733_DEVICE_NC_START/END` | Same | Software |
@@ -29,13 +29,13 @@ Each row gives the value, where the code sets it, the reason the code or its doc
 | C11 | Unowned hole | `0x7900_0000`..`0x8000_0000`, 112 MiB, invalid at EL1 | `platform/a733-smp-cached/memory.c`; `include/a733_device_memory_layout.h` | "no owner, and the boot0 secure region is not located" | Unproven hardware fact. The secure region has no pinned source |
 | C12 | Vendor monitor reservation | `0x4800_0000`..`0x4900_0000` | Vendor `sun60iw2p1.dtsi` | Reserved for the vendor BL31 | Hardware source, but the SunstoneOS TOC1 package omits that monitor, so the range is free ([remote-writers.md](../remote-writers.md)) |
 | C13 | EL0 reach through the shared table | `0x4000_0000`..`0x4800_0000`, 128 MiB | `platform/a733/platform.c` (64 blocks); `el0` in `tools/memory_layout.py`; `APP_REGION_FLOOR` in `include/app_region.h` | "DRAM above `0x48000000` is closed to EL0" in the cached profile; one boot table serves every EL0 task | Software |
-| C14 | Application window | `0x4400_0000`..`0x4700_0000`, 48 MiB | `window` in `tools/memory_layout.py` | Placement window for session inputs and outputs, GPU buffers and the NPU pool | Software |
-| C15 | Slot 1 area and upper area | `0x4800_0000`..`0x7900_0000`; `0x8000_0000`..`0x3_4000_0000` | `slot1_area`, `upper_area` in `tools/memory_layout.py` | Session tool placement order | Software |
+| C14 | Application window | `0x4400_0000`..`0x4700_0000`, 48 MiB | `window` in `tools/memory_layout.py` | Placement window that `tools/memory_layout.py` gives a run's inputs and outputs, GPU buffers and the NPU pool | Software |
+| C15 | Slot 1 area and upper area | `0x4800_0000`..`0x7900_0000`; `0x8000_0000`..`0x3_4000_0000` | `slot1_area`, `upper_area` in `tools/memory_layout.py` | Placement order in `tools/memory_layout.py` | Software |
 | C16 | Boot assets and legacy USB arena | `0x4220_0000`..`0x4800_0000`; legacy USB arena `0x4220_0000`..`0x42a0_0000`, 8 MiB | `include/a733_usb_memory.h` (`A733_USB_MEMORY_BASE/END` in non-ledger profiles), existing images | Pinned runner uploads and legacy diagnostics; OS USB backing comes from the ledger | Software |
 | C17 | Region ledger granule and floor | 2 MiB extents, 12 level-1 slots, floor `0x4800_0000` | `APP_REGION_BLOCK`, `APP_REGION_SLOTS`, `APP_REGION_FLOOR` in `include/app_region.h` | Smallest extent that a block descriptor maps; the floor is the end of the shared EL0 window | Granule: software (4 KiB pages exist). Slots: hardware (level-1 entries over 12 GiB) |
 | C18 | Application spaces per image | one space, 13 table pages | `arena_pages[APP_SPACE_PAGES][512]` and one `space` in `apps/os/large.c` | Admission builds the one application's space | Software |
 | C19 | ASID count | 255, or 65,535 with `TCR_EL1.AS` | `app_asid_pool` in `include/app_region.h` | `ID_AA64MMFR0_EL1.ASIDBits` and `TCR_EL1.AS` | Hardware (Arm ARM D8) |
-| C20 | Regions per session; heap | the session's inputs and outputs (`SS_SESSION_FACTS_MAX`); the heap grows from the ledger beyond its linked 1 MiB | `ss_grant_spans` in `apps/os/image-tables.c`; `heap_base` in `tools/memory_layout.py` | Session format; "not a limit" per the layout design | Software |
+| C20 | Heap | the heap grows from the ledger beyond its linked 1 MiB | `heap_base` in `tools/memory_layout.py` | "not a limit" per the layout design | Software |
 | C21 | Table arena | 16 pages (64 KiB) | [large-app-regions.md](large-app-regions.md), "Page tables and TLB reach" | Sized for 13 pages per space | Software |
 | C22 | Runner reach and boot-slot load | FEL addresses below 4 GiB; slots load below `0x4700_0000` | `runner_dram`, `boot_slot_load` in `tools/memory_layout.py` | The FEL request record has 32-bit address and length (sunxi-tools `b92f4ed3`) | Hardware for the host runner only. It does not bound run-time memory |
 | C23 | SD loader buffers | three 128 KiB buffers and the descriptor pool below 2^34 | `apps/os/large_sd.c` | The controller descriptor holds the address shifted right by 2 in 32 bits | Hardware; reads into buffers above 4 GiB pass on the board ("Each device has one measured width") |
@@ -53,7 +53,7 @@ Each row gives the value, where the code sets it, the reason the code or its doc
 | N6 | Command allocation per slot | 524,288 bytes when graphs are registered later | `NPU_RUNTIME_COMMAND_BYTES` | A later graph's stream length is unknown | Software. The fetch size `A733_NPU_FETCH_BYTES` (524,280) is hardware (N8) |
 | N7 | Model container | 256 MiB | `NBG_MODEL_MAX_BYTES` in `include/nbg_model.h`; `MAX_FILE_BYTES` in `tools/inspect-nbg.py` | The loader's own choice; "the format does not bound" it | Software |
 | N8 | NPU MMU geometry | 32-bit device address; 40-bit physical; 256 directory entries of 16 MiB; one page size per 16 MiB (4 KiB, 64 KiB, 1 MiB, 16 MiB); directory and leaf tables share physical bits 39:32; device addresses below `0x10_0000` unmapped and the SRAM window `0x40_0000`..`0x48_0000` unmapped; command fetch at most 65,535 × 8 bytes | `drivers/npu/a733_npu_mmu.c` (`PA_LIMIT`, `VA_LIMIT`, `BLOCK_BYTES`); `A733_NPU_MMU_LOW_RESERVED` | Vendor driver `vip2/memory/vip_drv_mmu.c` (page encoding, same-upper-byte constraint, SRAM window at lines 721-729); `vipdMAX_CMD_SIZE` | Hardware, from the vendor driver. Physical addresses above 4 GiB are unproven on the board |
-| N9 | Per-service fixed buffers | convolution service: command 524,288, input 524,288, output 262,144, model 8,192 or 1 MiB, I/O 512, table 20,480 bytes; session bootstrap 524,288, 8 models | `NPU_CONVOLUTION_*` in `include/npu_convolution.h`, `include/npu_convolution_layout.h`; `NPU_SESSION_*` in `include/npu_session.h` | Layout of the trusted first convolution and the finite session | Software |
+| N9 | Per-service fixed buffers | convolution service: command 524,288, input 524,288, output 262,144, model 8,192 or 1 MiB, I/O 512, table 20,480 bytes | `NPU_CONVOLUTION_*` in `include/npu_convolution.h`, `include/npu_convolution_layout.h` | Layout of the trusted first convolution | Software |
 | N10 | Tensor size in the SDK | 1 MiB per tensor | `SS_NPU_MAX_TENSOR_BYTES` in `include/sunstone_app.h` | `ss_npu_run` copies tensors in and out | Software |
 | N11 | Clients, slots, handles, tensors | 31, 31, 31, 8 | `NPU_SERVICE_CLIENTS`, `SS_NPU_QUEUE_MAX_HANDLES`, `SS_NPU_QUEUE_MAX_TENSORS`, `NBG_ASSEMBLY_MAX_TENSORS` | 32-bit command mask; array sizes | Software. Another stream (`work/npu-nocaps-1103`) removes these |
 
@@ -65,7 +65,7 @@ Each row gives the value, where the code sets it, the reason the code or its doc
 | G2 | Compute payload and tables | 88 payload pages; 256 table pages; a client buffer of at most 64 pages | `A733_GPU_COMPUTE_PAYLOAD_PAGES`; `PVR_COMPUTE_SERVICE_TABLE_PAGES` in `include/pvr_compute_service.h`; `pvr_compute_service.c` | Fixed evidence workload | Software |
 | G3 | Graphics tables and maps | 35 table pages; `PVR_RENDER_REGIONS + 10` maps | `A733_GPU_GRAPHICS_TABLE_PAGES`, `A733_GPU_GRAPHICS_MAX_MAPS` in `include/a733_gpu_graphics_memory.h` | Fixed render profile | Software |
 | G4 | Texture size | 1920 × 1080 | `PVR_RENDER_TEXTURE_MAX_*` in `include/pvr_render_texture.h` | Service profile | Software |
-| G5 | Session storage in image RAM | CPU address in `0x4100_0000`..`__device_pool_start` | `private_image()` in `platform/a733/gpu_reserved.c`, `gpu_compute_reserved.c`, `gpu_graphics_memory.c` | Identity-mapped image storage excludes aliases into the pools | Software |
+| G5 | GPU state in image RAM | CPU address in `0x4100_0000`..`__device_pool_start` | `private_image()` in `platform/a733/gpu_reserved.c`, `gpu_compute_reserved.c`, `gpu_graphics_memory.c` | Identity-mapped image storage excludes aliases into the pools | Software |
 | G6 | Firmware image and allocation | 4 MiB image, 16 MiB allocation | `PVR_FW_MAX_IMAGE`, `PVR_FW_MAX_ALLOCATION` in `include/pvr_firmware.h` | Parser limits | Software |
 | G7 | GPU MMU geometry | 40-bit virtual, 36-bit physical, catalogue of 1,024 entries, page sizes 4, 16, 64 and 256 KiB, one page size per 2 MiB region; table pages at most 1 + 1,024 + 524,288 | `PA_LIMIT`, `MAX_TABLE_PAGES` in `platform/a733/gpu_vm_memory.c`; `size_code()` in `drivers/gpu/pvr_gpu_vm.c`; `include/pvr_gpu_vm.h` | The firmware feature record states the widths; erratum BRN 71317 excludes 1 MiB and 2 MiB data pages | Hardware, from the pinned firmware feature record and the vendor erratum list. Physical identity is unverified on the board |
 | G8 | Firmware virtual layout | PDS and USC heaps 4 GiB each at `0xda_0000_0000` and `0xe0_0000_0000`; general heap 128 GiB at `0x80_0000_0000`; firmware base `0xc090_0000`, `0xc0a0_0000` | `heap_base[]` in `platform/a733/gpu_compute_reserved.c`; `FW_BASE`, `GPU_BASE`, `TABLE_BASE` in `gpu_graphics_memory.c` | "the pinned native heap profile" | Hardware (firmware profile); virtual only, so it does not bound physical memory |
@@ -104,7 +104,7 @@ The ledger owns every byte from `0x4220_0000` (the end of the OS image, monitor 
 The region ledger of `kernel/appmem/app_region.c` is the starting point. It keeps the properties that the board qualified: extents of one owner, the 1 GiB placement preference for large regions, release with refusal for non-owners, and `app_region_owner_of()`. It gains these properties:
 
 - **Page granularity.** An extent is a multiple of 4 KiB, the smallest unit that every consumer maps (CPU, GPU, NPU and IOMMU all use 4 KiB pages). The 2 MiB block stays the CPU mapping unit for extents that are 2 MiB aligned and 2 MiB long; smaller extents get level-3 tables.
-- **Run-time growth.** Entry storage grows by carving 4 KiB pages from the ledger itself, owned by the kernel and mapped in no application space. The entry count is bounded by memory: at 88 bytes an entry, 3,145,728 buffers of 4 KiB would use 264 MiB, and measured use with 40,000 live buffers of up to 128 KiB is 5.4 MiB. No entry table is sized from the session.
+- **Run-time growth.** Entry storage grows by carving 4 KiB pages from the ledger itself, owned by the kernel and mapped in no application space. The entry count is bounded by memory: at 88 bytes an entry, 3,145,728 buffers of 4 KiB would use 264 MiB, and measured use with 40,000 live buffers of up to 128 KiB is 5.4 MiB. No entry table is sized in advance.
 - **Ordered index.** Extents sit in one treap ordered by address, and free extents also in a list per policy and size class. Lookup, insertion and removal take a logarithmic number of steps. A request with no constraint takes the first extent of the next larger size class, so it visits few extents: with 40,000 live buffers the 99th percentile is 79 steps and the worst 178. A request with an alignment, window, physical limit or non-default policy visits every free extent of the classes it can fit, so its worst case grows with fragmentation (5,036 steps measured). A release costs 87 steps on average and 272 at worst.
 - **Constraints per request.** A request names a size, an alignment, a physical window (`phys_max`, the exclusive upper bound, and optionally a naturally aligned window that the extent may not cross) and a cache policy. Placement is first fit among the extents of the next larger size class (the request's own class last, or first with `UMEM_REUSE`), and aligned to the largest device page of the devices in the request. A request of 1 GiB or more is placed on a 1 GiB boundary when one is free.
 - **Owners.** An owner is an application space (ASID), the kernel, or a service. The kernel owner keeps its extents out of every application space, as the NPU pool does today.
@@ -150,7 +150,7 @@ end of the largest free WB extent. Application roots share untouched kernel
 tables and register private copies for conversion. Wholly owned, uniformly WB
 gigabytes retain their large application mappings; the hook refuses conversion
 under any remaining private level-1 block. Those regions remain allocated until
-session end. Conversion runs at allocation, and an NC chunk stays NC until a
+the OS stops. Conversion runs at allocation, and an NC chunk stays NC until a
 WB request needs it and no WB extent fits.
 
 Policy follows use. CPU-written, device-read data that the CPU rereads (weights, tensors, command buffers) is `WB` with a clean at hand-off. Descriptor rings, firmware queues, scanout buffers and any buffer that a device writes while the CPU polls are `NC`. A write-combining CPU mapping is the `NC` attribute on this core family; no further attribute is used.
@@ -182,7 +182,7 @@ image's `.bss` stay EL0-writable, as the memory architecture records.
 
 ### Device owners
 
-A device owner is the OS code that drives a device for a session: the NPU runtime, the audio capture buffer, the USB host service (and, until its retirement on 2026-12-13, the headset). An owner takes its memory from the ledger when the session's grant is made, through one helper, `os_owner_memory` (`apps/os/owner-memory.h`), and keeps no static pool. The helper takes a size, an alignment and attributes, and returns zeroed memory owned by the kernel for the rest of the session. No owner gives the memory back: the session's end (the ROM return or the reset) ends it.
+A device owner is the OS code that drives a device: the NPU runtime, the audio capture buffer, the USB host service (and, until its retirement on 2026-12-13, the headset). An owner takes its memory from the ledger when its service starts or opens, through one helper, `os_owner_memory` (`apps/os/owner-memory.h`), and keeps no static pool. The helper takes a size, an alignment and attributes, and returns zeroed memory owned by the kernel until the OS stops. No owner gives the memory back: the OS's stop (a reboot, the ROM return or the reset) ends it.
 
 | Attribute | Meaning |
 | --- | --- |
@@ -195,8 +195,9 @@ Memory without an EL0 attribute remains EL1-only in every root. An EL0-visible
 request rounds to 2 MiB blocks and must precede application table construction;
 the helper refuses it afterwards. The OS installs `convert_chunk` and supports
 `OS_MEMORY_DEVICE`. `os_owner_memory_below()` adds a device's physical limit.
-Lazy initialization reserves session-pinned regions before table or device
-allocations, and subsequent admission reuses the same ledger.
+Lazy initialization reserves the pinned ranges (the application image area and,
+on a bench boot, the bench volume) before table or device allocations, and later
+allocations reuse the same ledger.
 
 The OS build setting `SUNSTONE_USB_HOST_DEVICES` sizes USB from 1 to 127 devices, default 24. Its controller and retained
 JPEG backing occupies an 8 MiB NC extent at 24 devices or 14 MiB at 127, below
@@ -219,7 +220,7 @@ channel. The allocator rounds the DMA0 data to the application table's
 2 MiB mapping granularity, so descriptors and data have separate permissions.
 
 Standalone images keep linker reservations because they start the device
-without OS application admission or its ledger. This includes cached memory
+without the OS's ledger. This includes cached memory
 diagnostics and standalone board, GPU, NPU, DMA, I2S, camera, display, G2D, ISP,
 JPEG, video codec, deinterlacer, SPI, UART, PCIe and storage profiles.
 The reservation symbols also remain available to the boot code, with empty
@@ -247,7 +248,7 @@ The NPU MMU has one directory, a 32-bit device address space of 256 sixteen-MiB 
 
 ### GPU: per-context page tables
 
-`pvr_gpu_vm_build()` builds a catalogue (root), directories and leaves from sorted, physically contiguous spans; the firmware context record names the root. Each GPU context (session) has its own tables. The GPU data heap is 128 GiB of virtual space at `0x80_0000_0000`, which exceeds installed memory, so no GPU virtual allocator bound reaches the memory limit. Buffers are mapped with the largest page that their physical and virtual alignment admits, up to 256 KiB. The ledger aligns a GPU-flagged request of at least 256 KiB to 256 KiB. Table memory comes from the ledger with `phys_max` 2^36. The `PVR_GPU_VM_COHERENT` flag stays clear, because no measurement shows that it establishes coherence. A change to a live context follows the translation-cache invalidation protocol of [gpu-flush.md](../gpu-flush.md), which has host evidence only.
+`pvr_gpu_vm_build()` builds a catalogue (root), directories and leaves from sorted, physically contiguous spans; the firmware context record names the root. Each GPU context has its own tables. The GPU data heap is 128 GiB of virtual space at `0x80_0000_0000`, which exceeds installed memory, so no GPU virtual allocator bound reaches the memory limit. Buffers are mapped with the largest page that their physical and virtual alignment admits, up to 256 KiB. The ledger aligns a GPU-flagged request of at least 256 KiB to 256 KiB. Table memory comes from the ledger with `phys_max` 2^36. The `PVR_GPU_VM_COHERENT` flag stays clear, because no measurement shows that it establishes coherence. A change to a live context follows the translation-cache invalidation protocol of [gpu-flush.md](../gpu-flush.md), which has host evidence only.
 
 Firmware objects (code, data, MIPS tables, shared records) keep their own rules: MIPS tables map the firmware's pages by the remap registers, queues and records are `NC`, and code and data are `WB`. Their sizes come from `pvr_fw_requirements` of the loaded firmware image.
 
@@ -286,7 +287,7 @@ The first both-bits runs (GEMM 1797224113870345138-f3337dbc, G2D 179722412386511
 
 **Graphs and command streams run as compiled.** The services validate structure and addresses at admission, as the NPU loader's relocation and the GPU service do today, and they never rewrite a stream's access pattern. Out-of-range device accesses fault in the MMU; the NPU fault path (`ss_npu_last_fault`) and the GPU fault capture report the address.
 
-**EL0.** EL0 reaches only what its tables map. The shared boot table shrinks to the OS image, `0x4000_0000`..`0x4220_0000`: OS code, data, heap and the session record, which the SDK calls reach as plain function calls. Every other byte of DRAM is a ledger buffer, and a buffer is mapped at EL0 in the spaces of its owner and of the applications the owner grants. This replaces the cached-profile rule "DRAM above `0x4800_0000` is closed to EL0". The old rule exists because one table serves every EL0 task; per-application tables already map upper memory, so the rule becomes a property of the tables and needs no address threshold. A byte outside the application's mappings, including another application's buffer, a device buffer and the ledger's metadata, takes a permission or translation fault at EL0. The OS image stays EL0-readable and writable by design: SDK calls are plain function calls, and no system-call gate is planned (see Limitations).
+**EL0.** EL0 reaches only what its tables map. The shared boot table shrinks to the OS image, `0x4000_0000`..`0x4220_0000`: OS code, data and heap, which the SDK calls reach as plain function calls. Every other byte of DRAM is a ledger buffer, and a buffer is mapped at EL0 in the spaces of its owner and of the applications the owner grants. This replaces the cached-profile rule "DRAM above `0x4800_0000` is closed to EL0". The old rule exists because one table serves every EL0 task; per-application tables already map upper memory, so the rule becomes a property of the tables and needs no address threshold. A byte outside the application's mappings, including another application's buffer, a device buffer and the ledger's metadata, takes a permission or translation fault at EL0. The OS image stays EL0-readable and writable by design: SDK calls are plain function calls, and no system-call gate is planned (see Limitations).
 
 **Checks stay at EL1.** The ledger, the table builders, cache maintenance and every device register write run at EL1. EL0 holds handles and mapped pointers only. Handles carry a generation, so a stale handle is refused after free.
 
@@ -299,7 +300,7 @@ The drivers treat every device as non-coherent: the CPU cleans what a device rea
 | Device | Reads | Writes | Maintenance in the existing driver |
 | --- | --- | --- | --- |
 | CPU, all cores | coherent | coherent | None between cores. `aarch64_device_cache()` runs only at EL1 and ends with `DSB SY` |
-| NPU | MMU-translated, direct DRAM | MMU-translated, direct DRAM | Publication cleans the tables and every device-readable allocation, and cleans and invalidates every device-written allocation, then a barrier before submit. Completion invalidates the written allocations of the finished command's group only, so one session's completion cannot discard another client's dirty lines ([npu-memory.md](../npu-memory.md)) |
+| NPU | MMU-translated, direct DRAM | MMU-translated, direct DRAM | Publication cleans the tables and every device-readable allocation, and cleans and invalidates every device-written allocation, then a barrier before submit. Completion invalidates the written allocations of the finished command's group only, so one client's completion cannot discard another client's dirty lines ([npu-memory.md](../npu-memory.md)) |
 | GPU | MMU-translated | MMU-translated | Class (a) input: clean written bytes at submit. Class (b) output: invalidate the bytes the client reads at completion; clean and invalidate at submit only when the client wrote it. Class (c) device-only: clean and invalidate once at open. Firmware queues in `NC`: barriers only. Page tables: cleaned once after construction ([gpu-runtime.md](gpu-runtime.md)) |
 | DMA0 | direct | direct | Clean before the device reads; clean and invalidate over the written range after completion; the callback table maps `enum a733_dma_cache` onto `enum aarch64_cache_op` |
 | IOMMU masters | translated | translated | The pool rule: clean before a device read, `DMB OSHLD` then clean and invalidate before a CPU read of device output; the IOMMU's own tables are cleaned before the directory base is written |
@@ -389,7 +390,7 @@ int umem_unmap(struct umem *, struct umem_buf, const struct umem_space_ops *, vo
 
 The NPU stream takes four things from it:
 
-- The pool becomes a set of `umem_alloc` calls at admission, sized by `npu_runtime_reservation`.
+- The pool becomes a set of `umem_alloc` calls at the NPU's open, sized by `npu_runtime_reservation`.
 - The table arena becomes one `umem_alloc` with `window` 4 GiB and the computed size.
 - Each region and tensor becomes a `umem_map` into the application's NPU space.
 - The slot, region and buffer counts size their arrays from the declaration at start, and the arrays come from the ledger.
@@ -415,9 +416,9 @@ A run that returns a different result changes the device-width table of "Each de
 - `checks/os-npu-pool-bind.py` and `checks/npu-pool-size.py` are replaced by a check that an image links no pool constant, and `checks/memory-layout.py` drops the pool rows.
 - The QEMU OS boot (`checks/qemu-os-boot.py`) runs with a 1 GiB allocation at admission.
 
-**Board run.** One OS image with an application that declares an NPU session and allocates three NPU buffer sets with `UMEM_AT` at `0x1_0000_0000` (physical bit 32 only), `0x2_0000_0000` (bit 33 only) and `0x3_0000_0000` (both), each holding a tensor set, the command buffer and a table extent for the matching directory. The run submits the qualified add graph 1,000 times per placement and compares every output with the host reference, then runs a second application space that reads the first one's tensor and the NPU job whose command stream addresses an unmapped device page.
+**Board run.** One OS image with an application that opens the NPU and allocates three NPU buffer sets with `UMEM_AT` at `0x1_0000_0000` (physical bit 32 only), `0x2_0000_0000` (bit 33 only) and `0x3_0000_0000` (both), each holding a tensor set, the command buffer and a table extent for the matching directory. The run submits the qualified add graph 1,000 times per placement and compares every output with the host reference, then runs a second application space that reads the first one's tensor and the NPU job whose command stream addresses an unmapped device page.
 
-**Prediction.** All 3,000 jobs return the reference output with the guard words intact. The second space takes a permission fault at the tensor's address (data fault status `0x0d` for a 1 GiB block, `0x0e` for a 2 MiB block, `0x0f` for a 4 KiB page, by the level of the kernel's entry). The unmapped-page job ends in an NPU MMU exception (`ss_npu_last_fault` returns the faulting device address) and the session stays usable. Allocation and zeroing of a 1 GiB buffer on one A55 core completes in no more than 0.5 s (one A55 core streams 5.5 GB/s in the memory records, plus a clean pass and a factor of two). If the NPU ignores physical bits 39:32 or the directory window, a job in the second or third placement reads or writes low memory, and the guard check catches it.
+**Prediction.** All 3,000 jobs return the reference output with the guard words intact. The second space takes a permission fault at the tensor's address (data fault status `0x0d` for a 1 GiB block, `0x0e` for a 2 MiB block, `0x0f` for a 4 KiB page, by the level of the kernel's entry). The unmapped-page job ends in an NPU MMU exception (`ss_npu_last_fault` returns the faulting device address) and the NPU stays usable. Allocation and zeroing of a 1 GiB buffer on one A55 core completes in no more than 0.5 s (one A55 core streams 5.5 GB/s in the memory records, plus a clean pass and a factor of two). If the NPU ignores physical bits 39:32 or the directory window, a job in the second or third placement reads or writes low memory, and the guard check catches it.
 
 ### Step 2: the GPU reservations
 
@@ -427,7 +428,7 @@ A run that returns a different result changes the device-width table of "Each de
 
 - The GPU table walker (`checks/a733-gpu-vm-memory.c`, `checks/gpu-graphics-memory.c`) over contexts built from ledger buffers at addresses above 4 GiB, with the 256 KiB page selection and a refusal of 1 MiB and 2 MiB pages.
 - A replay of the admission order of every GPU image through the ledger in `checks/umem-ledger.c`, comparing table bytes and free extents against the fixed reservations they replace (the `checks/device-memory-capacity.c` replay shape).
-- `checks/gpu-session-isolation.c`, the check [gpu-runtime.md](gpu-runtime.md) plans: every catalogue entry, free-list entry and command address of a session lies in a buffer mapped to that session.
+- A GPU context isolation check, which [gpu-runtime.md](gpu-runtime.md) plans: every catalogue entry, free-list entry and command address of a context lies in a buffer mapped to that context.
 - The cache hand-off model of `checks/memory-reservations.c` over the generalized `umem_handoff`.
 
 **Board run.** The GPU compute image runs the four changed-input local-memory GEMMs of the qualified records in [gpu.jsonl](../evidence/gpu.jsonl). A, B and C come from the ledger in three placements: below 4 GiB, bit 32 only, and bits 33 and 32. Firmware objects stay below 4 GiB, their working limit. A second GPU context runs a job that reads an address that only the first context maps.
@@ -437,8 +438,8 @@ A run that returns a different result changes the device-width table of "Each de
 ### Step 3: the device and uncached pools
 
 **Scope.** OS device owners use the ledger as described under Device owners.
-Standalone images require admission before they can use the ledger in place of
-their linked reservations. The remaining design work includes providing an
+Standalone images keep their linked reservations, since they start without the
+OS's ledger. The remaining design work includes providing an
 IOVA allocator for the camera and letting the IOMMU builder take the span
 count from its caller.
 
@@ -461,7 +462,7 @@ count from its caller.
 
 ### Step 4: the application window
 
-**Scope.** The application window, the slot 1 area, the boot assets range and the USB arena become ledger buffers. A session input or output with address 0 is placed by the ledger at admission; one with a pinned address (runner uploads) uses `UMEM_AT`. The shared EL0 table shrinks to `0x4000_0000`..`0x4220_0000`. `window`, `el0`, `slot1_area`, `upper_area` and `boot_slot_load` leave `tools/memory_layout.py`, `APP_REGION_FLOOR` becomes the OS image end, the session tool places regions with the ledger's rules, and the heap threshold `heap_link_max` goes. Rows C13 to C16, C17 (granule), C20 and C21 fall. Rows C1 to C3 stay.
+**Scope.** The application window, the slot 1 area, the boot assets range and the USB arena become ledger buffers. A pinned runner upload (the bench volume) uses `UMEM_AT`. The shared EL0 table shrinks to `0x4000_0000`..`0x4220_0000`. `window`, `el0`, `slot1_area`, `upper_area` and `boot_slot_load` leave `tools/memory_layout.py`, `APP_REGION_FLOOR` becomes the OS image end, and the heap threshold `heap_link_max` goes. Rows C13 to C16, C17 (granule), C20 and C21 fall. Rows C1 to C3 stay.
 
 **Host checks.**
 
@@ -469,7 +470,6 @@ count from its caller.
 - `checks/app-region.c` over the 4 KiB granule, level-3 mappings, mappings added after start, and a buffer shared between two spaces; the TLB model of the existing check shows both outcomes of a global entry.
 - The golden boot-table comparison (`checks/device-memory-capacity.py`) for the shrunken EL0 map: EL0 access exists for the OS image only.
 - `checks/region-el0.py` on QEMU: every address of the old window faults for a space that does not own it.
-- Sessions built with the pinned addresses of the existing records produce the same admission result as before.
 
 **Board run.** The qualified probe image that runs EL0 routines in three address spaces. Each space owns one 8 MiB buffer placed by the ledger inside the old window range (`0x4400_0000`..`0x4700_0000`), one 3 MiB buffer in the slot 1 area and one 1 GiB region in upper memory, and each routine reads and writes its own buffers and then touches the other two spaces' buffers.
 
@@ -519,4 +519,4 @@ Each needs a board measurement unless it says otherwise.
 - A buffer is one physically contiguous extent. Fragmentation after long runs can refuse a large request while memory is free. A buffer of several extents is a later extension; it needs EL0 addresses that differ from physical addresses, which the identity mapping excludes today.
 - Masters of one IOMMU bank share an address space, so containment between those masters is by mapping lifetime.
 - The OS image stays EL0-readable and writable. SDK calls are plain function calls and no system-call gate is planned: per-application page tables and the device MMUs isolate buffers at no per-access cost, and application performance takes priority over containing the OS image.
-- The design adds no quota. An application can exhaust memory; a reservation that the session states and admission guarantees is the extension if a deployment needs it.
+- The design adds no quota. An application can exhaust memory; a reservation that the application states and the OS guarantees at its start is the extension if a deployment needs it.

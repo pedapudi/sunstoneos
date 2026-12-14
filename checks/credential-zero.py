@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""The runner zeroes the Wi-Fi credential region on every exit of a session that uploaded one, and proves it by a readback.
+"""The runner zeroes the Wi-Fi card file in the bench volume on every exit of a run that wrote one, and proves it by a readback.
 
 A modeled FEL board (sparse memory, a transaction log) stands in for the device; the fake credential lives in a temporary
 config directory under the output directory, never in ~/.config. For each exit kind the check shows the zero write is planned
 and read back as zero, or that the entry records that the credential may remain:
 
-- the session wiped the region itself: the runner reads zero and writes nothing more;
+- the OS wiped the region itself: the runner reads zero and writes nothing more;
 - a normal return, a failure return, a host error after launch: the runner writes zeros and reads zero back;
 - a watchdog return to FEL: the fresh instance's DRAM is brought up again first, then the zero write;
 - no return to FEL, a failed transport, a zero write that does not read back as zero: the entry says the credential may
@@ -79,8 +79,8 @@ class ZeroDry(wc.Dry):
         self.deliver_credential(plan)
         self.record['launch_attempted'] = True
         scenario, model = ZeroDry.scenario, wc.Dry.model
-        if scenario.get('session_wipes'):
-            model.memory[wc.wifi_module().RECORD_ADDRESS] = bytes(wc.wifi_module().RECORD_BYTES)
+        if scenario.get('os_wipes'):
+            model.memory[wc.WIFI_FILE] = bytes(wc.wifi_module().CARD_FILE_BYTES)
         kind = scenario['kind']
         if kind == 'failure-return':
             self.record.update(breadcrumbs={'board_failure': {'site': 'x', 'group': 'board', 'caller': '0'}, 'summary': ''},
@@ -100,14 +100,14 @@ class ZeroDry(wc.Dry):
         return 'returned'
 
 
-def case(work, label, shared, wifi, entry, kind='returned', session_wipes=False, stuck=False):
+def case(work, label, shared, wifi, entry, kind='returned', os_wipes=False, stuck=False):
     """One credential run on the shared modeled board; returns (result, queue job)."""
     root = work/label
     root.mkdir()
     queue = board.Queue(work/'queue')  # one queue root: its credential-residue directory is the marker directory
     queue.resume('3-1')  # a no-return result pauses the port, as the daemon does; the next case resumes it
     job = queue.submit(wc.arguments(root, '--wifi', 'home'))
-    ZeroDry.scenario = {'kind': kind, 'session_wipes': session_wipes}
+    ZeroDry.scenario = {'kind': kind, 'os_wipes': os_wipes}
     shared.zero_writes_stick = stuck
     shared.log = []
     result, _ = wc.dry_run(queue, job, wifi, entry)
@@ -123,7 +123,7 @@ def cases(work):
     config = wc.tool_cases(wifi, work)
     os.environ[wc.CONFIG_ENVIRONMENT] = str(config)
     entry = wifi.load('home', config)
-    address, size = wifi.RECORD_ADDRESS, wifi.RECORD_BYTES
+    address, size = wc.WIFI_FILE, wifi.CARD_FILE_BYTES
     needles = wc.forms(wifi, entry)
     shared = Model()
     roots = []
@@ -142,29 +142,31 @@ def cases(work):
         def zero_writes(model):
             return [e for e in model.log if e[0] == 'write' and e[1] == address and e[3]]
 
-        # Card startup begins with an empty upload slot even if DRAM held a valid old record.
-        # Simulate the OS loading that slot from FAT and an exit before its own wipe.
+        # A run without --wifi writes nothing and leaves no marker; a plan that reserves a file the runner holds no
+        # credential for is refused before any write.
         args = wc.arguments(work, '--radio-stage-limit', '8')
         args.credential_residue = residue
         wc.Dry.model = shared
         owner = ZeroDry(args, work, {})
         owner.sanity()
-        shared.memory[address] = wifi.board_record(entry)
-        owner.deliver_credential({'credential': {'address': address, 'bytes': size}})
-        assert marker.exists() and zeros(shared, address) and 'wifi_delivered' not in owner.record
-        shared.memory[address] = wifi.board_record(entry)
-        owner.finish_credential(owner.record)
-        assert wipe_info(owner.record, 'zeroed-by-runner')['readback_zero']
-        assert zeros(shared, address) and not marker.exists()
-        passed('card-credential-window-starts-empty-and-is-wiped-after-return')
+        shared.log = []
+        owner.deliver_credential({})
+        try:
+            owner.deliver_credential({'credential': {'address': address, 'bytes': size}})
+        except ValueError as error:
+            assert 'holds no credential' in str(error), error
+        else:
+            raise AssertionError('a reserved Wi-Fi file without a credential was accepted')
+        assert not shared.log and not marker.exists() and owner.credential_region is None
+        passed('run-without-wifi-writes-no-credential-region')
 
-        # The session wiped it: the runner reads zero and writes nothing.
-        result, job, root = case(work, 'wiped', shared, wifi, entry, session_wipes=True)
+        # The OS wiped it: the runner reads zero and writes nothing.
+        result, job, root = case(work, 'wiped', shared, wifi, entry, os_wipes=True)
         roots.append(root)
-        assert result['outcome'] == 'returned' and wipe_info(result, 'wiped-by-session')['readback_zero'] is True
+        assert result['outcome'] == 'returned' and wipe_info(result, 'wiped-by-os')['readback_zero'] is True
         assert len(uploaded(shared)) == 1 and not zero_writes(shared) and not marker.exists() and zeros(shared, address)
         assert not result.get('credential_may_remain') and not job.get('credential_may_remain')
-        passed('session-wiped-region-reads-zero-and-needs-no-write')
+        passed('os-wiped-region-reads-zero-and-needs-no-write')
         # Normal return, failure return, host error: the runner's zero write and its readback.
         for kind, outcome in (('returned', 'returned'), ('failure-return', 'failure-return'), ('host-error', 'host-error')):
             result, job, root = case(work, kind, shared, wifi, entry, kind=kind)
@@ -197,7 +199,7 @@ def cases(work):
         assert record['address'] == address and record['bytes'] == size and record['port'] == '3-1'
         passed('no-return-records-that-the-credential-may-remain-and-keeps-the-marker')
         # The next credential run on the port zeroes the region first, before uploading anything, and clears the marker.
-        result, job, root = case(work, 'after-no-return', shared, wifi, entry, session_wipes=True)
+        result, job, root = case(work, 'after-no-return', shared, wifi, entry, os_wipes=True)
         roots.append(root)
         assert result['outcome'] == 'returned' and not marker.exists()
         first = [e for e in shared.log if e[0] == 'write'][0]
@@ -224,7 +226,7 @@ def cases(work):
         roots.append(root)
         assert result['outcome'] == 'returned' and not marker.exists() and zeros(shared, address)
         passed('zero-write-success-reopens-credential-runs')
-        # A zero write that does not take after a session that leaves the credential: the entry says so.
+        # A zero write that does not take after a run that leaves the credential: the entry says so.
         result, job, root = case(work, 'stuck-after-run', shared, wifi, entry, stuck=True)
         roots.append(root)
         wipe_info(result, 'may-remain')

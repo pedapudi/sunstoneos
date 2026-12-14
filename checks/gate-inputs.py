@@ -31,8 +31,8 @@ sys.path.insert(0, str(ROOT / 'tools'))      # tools/integration-gate.py imports
 CHECK_INPUTS = ['tools/integration-gate.py', 'tools/gate_images.py', 'checks/harness.py']
 # Checks that execute an integrated OS image under Unicorn. Each uses the one machine of checks/harness.py.
 IMAGE_EXECUTING = ('fault-capture os-vdec-fault-return os-gpu-return os-gpu-quiesce os-gpu-untouched os-gpu-unconstructed os-gpu-wait-linked '
-                   'os-image-audio os-image-identity os-image-radio os-audio-replay '
-                   'os-cpu-return-rails os-cpu-return-thermal os-cpu-clock-native os-npu-start '
+                   'os-image-audio os-image-identity os-audio-replay '
+                   'os-cpu-return-rails os-cpu-return-thermal os-cpu-clock-native '
                    'latency-startup os-g2d-fault-return os-g2d-operation os-rtc-fault-return').split()
 
 
@@ -73,12 +73,12 @@ def main():
         unanswered.append(name)
     assert not unanswered, ('checks with no registry answer; declare GATE_RUNS, GATE_BOARD or GATE_WAIVED in them', unanswered[:10])
     # refusal
-    probe = {'check': 'resident-linked.py', 'needs': ['elf', '--out']}
-    assert gate.classify_affected([probe], index, inputs)['supplied'] == ['resident-linked.py']
+    probe = {'check': 'os-cpu-return-services.py', 'needs': ['elf', '--out']}
+    assert gate.classify_affected([probe], index, inputs)['supplied'] == ['os-cpu-return-services.py']
     stripped = json.loads(json.dumps(inputs))
-    del stripped['checks']['resident-linked.py']
+    del stripped['checks']['os-cpu-return-services.py']
     result = gate.classify_affected([probe], index, stripped)
-    assert result['unsupplied'] == [('resident-linked.py', ['elf', '--out'])] and not result['supplied'], result
+    assert result['unsupplied'] == [('os-cpu-return-services.py', ['elf', '--out'])] and not result['supplied'], result
     usb = next(n for n, e in sorted(index.items()) if e.get('usb') and not e['pure_host'])
     result = gate.classify_affected([{'check': usb, 'needs': ['USB access']}], index, stripped)
     assert result['board'] == [usb] and not result['unsupplied'], result

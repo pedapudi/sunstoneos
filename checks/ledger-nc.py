@@ -484,7 +484,7 @@ def run_case(name, image):
         assert model.operations == operations
         return dict(refused_chunks=2, cache_and_table_operations=0)
     assert name == 'pinned-reservations'
-    # Data that a host placed in a session's output: 8 MiB at 0x4a000000 (apps/slot1-test).
+    # Data already in memory that a pinned reservation covers: 8 MiB at 0x4a000000. The reservation must keep it.
     samples = []
     for index, (base, size) in enumerate([(0x4a000000, 8 << 20)]):
         for address in (base, base + size - 64):

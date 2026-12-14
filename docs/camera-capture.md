@@ -300,7 +300,7 @@ Whether the address registers latch at frame start, and whether frame done
 precedes the next frame start in every mode, needs a module on the board. The
 1080p and QSXGA modes have only 24 lines of vertical blanking, so a frame-done
 flag after the next start is most likely there; it drops frames.
-The [native application](camera-application.md#finite-streaming-exports-one-frame-and-retains-the-hardware)
+The [native application](history/camera-application-20261213.md#finite-streaming-exports-one-frame-and-retains-the-hardware)
 uses a supervised stream with three guarded slots per plane. DMA0 interrupt
 149 wakes the owner for frame start and frame done. A mode-derived timer also
 wakes it to check the maximum interval between status reads if no interrupt

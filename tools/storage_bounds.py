@@ -5,10 +5,9 @@ Classification is default-deny. An image is
 - without an SD core when it has no sunxi_mmc_ symbol and no SMHC0 base address in its loadable
   sections (a literal word, or a MOVZ that loads it);
 - write-capable in every other case, including an image that renamed its write functions.
-Read-only images and images without an SD core pass unchanged. An image that carries os_card_write_session_gate (every OS
-image, apps/os/sd_owner.c) writes only when its session grants SS_DEVICE_CARD_WRITE, with the bounds as the session's first
-input; the runner admits such a run exactly when its session grants that device or the submission asks for --storage-write
-(tools/board_images.py policy), and runs one whose session grants no writes unchanged. A write-capable run proceeds only when:
+Read-only images and images without an SD core pass unchanged. An OS image is admitted by admit_os below: it writes the card
+only when its application calls ss_card_open, and only through the card's write fence. Any other write-capable run proceeds
+only when:
 - the submission carries --storage-write;
 - the descriptor and the record name the card (card_cid, its CID), a restore point is recorded for that card
   (restore_point below) on the submission's port, and the record's port is the submission's port; the image's enable
@@ -58,10 +57,10 @@ RESTORE_POINTS = Path(os.environ.get('SUNSTONE_RESTORE_POINTS') or Path.home() /
 SCRATCH_CARDS = Path(os.environ.get('SUNSTONE_SCRATCH_CARDS') or Path.home() / '.cache/sunstoneos/coordinator-1031/scratch-cards.json')
 ANY_IMAGE = 'any-image-from-tree'
 BASE_SOURCE = ROOT / 'include/a733_mmc_platform.h'   # A733_MMC_BASE(slot): SMHC0 is slot 0
-# An image that writes only under its session's card-write grant marks itself with this symbol (apps/os/sd_owner.c).
-SESSION_GATE = 'os_card_write_session_gate'
-# The session's card-write device bit (include/sunstone_app.h SS_DEVICE_CARD_WRITE).
-CARD_WRITE = 1 << 14
+# An OS image opens the card on a bench boot only when its application calls ss_card_open, and writes below the FAT32
+# partition only when it also calls ss_card_boot_begin (include/sunstone_storage.h). The image's link drops kit calls that
+# nothing references, so the symbols are present exactly when the application calls them.
+OS_CARD_OPEN, OS_CARD_BOOT = 'ss_card_open', 'ss_card_boot_begin'
 
 
 def require(ok, message):
@@ -234,6 +233,30 @@ def admit_scratch(descriptor, args, approvals=None, scratch=None):
     return blob
 
 
+def admit_os(args, boot_area, approvals=None, scratch=None, points=None):
+    """Admission of an OS image whose application opens the card (OS_CARD_OPEN). What it may write the image decides from
+    the card itself: the write fence that the SD0 owner builds from the card's partition table admits the FAT32 partition,
+    and below it only the window of one boot target (a slot, or the monitor package) that ss_card_boot_begin opens; never
+    sector 0 or the first stage (include/a733_storage_fence.h). The runner decides which card: the run needs --storage-write,
+    and the scratch card listed on this port with its coordinator record (storage-card-<cid>.json); an application that
+    links the boot-update call (boot_area) also needs that record's boot_area and the card's restore point, as a
+    storage_boot_area write does. No bounds input is delivered: the fence is the card's own."""
+    require(args.storage_write, 'The application opens the card (ss_card_open); the run needs --storage-write.')
+    require(args.port in ('3-1', '3-3'), 'Storage write runs on a known port only.')
+    cards = [cid for cid, entry in scratch_cards(scratch).items() if entry.get('port') == args.port]
+    require(len(cards) == 1, f'The card on port {args.port} is not listed as a scratch card.')
+    cid = cards[0]
+    record_path = card_approval_path(cid, approvals)
+    require(record_path.is_file(), f'No coordinator approval record for the card ({record_path.name}).')
+    record = json.loads(record_path.read_text())
+    require(record.get('card_cid') == cid and record.get('port') == args.port, 'The card\'s record is for another card or port.')
+    if boot_area:
+        require(record.get('boot_area') is True, 'The application links the boot update (ss_card_boot_begin); the card\'s '
+                'record does not cover the boot area (boot_area).')
+        restore_point(cid, args.port, points)
+    return cid
+
+
 # The boot area below the first partition (docs/designs/card-fel-recovery.md#installing-the-first-stage-on-the-port-3-3-card):
 # one write range, the first-stage extent from tools/card-fel-image.py's manifest, backed up with sector 0 and sectors 16..511.
 BOOT_AREA_BACKUP = [[0, 1], [16, 496]]
@@ -396,51 +419,6 @@ def data_start(boot, start):
     fat_size = struct.unpack_from('<I', boot, 36)[0]
     require(reserved > 0 and 1 <= fats <= 2 and fat_size > 0, 'The boot sector is not a FAT32 boot sector.')
     return start + reserved + fats * fat_size
-
-
-# The write bounds of a card boot. A card boot has no runner to admit its writes, so the slot carries them: the session grants
-# card-write and its first input is this card's file area, which the OS's enable checks against the card's CID and every
-# write against the range (apps/os/sd_owner.c, drivers/storage/a733_storage_bounds.c). The file area is the whole FAT32
-# volume, not only its data area: creating or growing a file also writes the FATs and the FSInfo sector, which lie in front
-# of the data area (include/fat32_rw.h; checks/storage-write-guard.py lists what a write touches). The file system's own
-# writer refuses any sector outside the FATs, FSInfo, directories and data, so the range is the outer of two limits.
-def volume(read):
-    """(first sector, end sector) of the card's FAT32 volume, from the card itself through read(sector) -> 512 bytes: the start
-    from the MBR's single FAT32 entry, the size from BPB_TotSec32 of the boot sector there. The volume must lie inside its
-    MBR entry and have a data area, so the range never reaches another partition, the boot area or the slots before it."""
-    mbr = read(0)
-    first, entry_end = partition_extent(mbr)
-    boot = read(first)
-    _, end = partition_bounds({0: mbr, first: boot})
-    require(end <= entry_end, 'The FAT32 volume runs past its MBR partition entry.')
-    require(data_start(boot, first) < end, 'The FAT32 volume has no data area.')
-    return first, end
-
-
-def card_write_input(read, card_cid):
-    """The first input of a card session that grants card-write: the version 4 blob of the card's FAT32 volume and its CID."""
-    first, end = volume(read)
-    return encode_scratch((first, end - first), card_cid)
-
-
-def cid_hex(words):
-    """The CID as the bounds name it (four response words, most significant first, each big-endian) from the MMC core's
-    four words (tools/storage-update.py card_record)."""
-    require(isinstance(words, (list, tuple)) and len(words) == 4 and all(type(w) is int and 0 <= w < 2**32 for w in words),
-            'The CID is four 32-bit words.')
-    return struct.pack('>4I', *words).hex()
-
-
-def admit_card_input(blob, extent, card_cid=None):
-    """(first sector, sector count) of a card session's write bounds, which must be a version 4 blob whose one range lies
-    inside extent, the card's FAT32 volume (volume), and, when card_cid is given, names that card."""
-    require(len(blob) == 48 + 16 + 16 and blob[:8] == SCRATCH_MAGIC and struct.unpack_from('<II', blob, 8) == (1, 0) and
-            not any(blob[16:48]), 'The card write bounds are not one range with no backup (SSBW0004).')
-    first, count = struct.unpack_from('<QQ', blob, 48)
-    require(count > 0 and extent[0] <= first and first + count <= extent[1],
-            'The card write bounds leave the card\'s FAT32 volume.')
-    require(card_cid is None or blob[64:] == bytes.fromhex(card_cid), 'The card write bounds name another card.')
-    return first, count
 
 
 def validate(ranges, backup_ranges, data_ranges, backup_sha256, sectors, start, end):

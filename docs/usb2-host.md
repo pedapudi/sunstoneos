@@ -3,12 +3,17 @@
 The generic host profile adds [keyboard and mouse events](usb-hid.md),
 [USB serial streams](usb-serial.md) and [UVC camera frames](usb-uvc.md).
 It reuses TinyUSB HID and CDC classes; a separate video host class supplies
-UVC probe/commit and bulk or isochronous reception. The OS application kit
-grants these classes separately. Completed serial data and camera payload
+UVC probe/commit and bulk or isochronous reception. In the OS application kit
+the application's first class call starts the USB host, and a class whose
+device is not attached answers `SS_USB_NO_DEVICE`. Completed serial data and camera payload
 spans remain in retained DMA memory until application release.
 The [class design](designs/usb-host-classes.md) describes ownership and traffic
 budgets. The attached ESP32-S3 has passing CDC-ACM runs at full speed.
 Sustained traffic and other peripherals remain open. See [USB status](status/usb.md).
+
+The numbered board workloads below, their `SUNSTONE_BOARD_USB*` selectors and the board image's
+592-byte session were deleted on 2026-12-13 with the board image; the host mechanisms they exercised
+remain in `drivers/usb` and serve the OS host profile above.
 
 The narrower profiles below remain separate admission choices. Their copied
 storage, raw HID and audio APIs preserve their existing contracts.
@@ -21,8 +26,8 @@ profile adds one SuperSpeed Gen1 Bulk-Only Transport (BOT) mass-storage device
 or boot keyboard on TYPEC24, directly or through one self-powered Gen1 hub.
 It also supports the USB2 companion root through the same COMB0 preparation. The USB2 profiles keep their existing admission and wire
 contracts.
-Three further USB2 modes are implemented as admission options, which a session
-selects before the first poll. They admit a second tier of high-speed hubs,
+Three further USB2 modes are implemented as admission options, which the host configuration
+(`struct a733_usb2_native`) selects before the first poll. They admit a second tier of high-speed hubs,
 bus-powered hubs within the USB 2.0 current budget, and capture from one USB
 Audio Class 1 microphone over an isochronous IN stream. No board workload selects them yet;
 see [Two hub tiers](#two-usb2-hub-tiers-share-the-three-device-records),
@@ -112,7 +117,7 @@ A busy observation is momentary metadata contention, such as another core
 holding the PMIC object, a lease registry or the Type-C publication lock. The
 xHCI core and the USB2 platform repeat it without any access until it succeeds,
 is refused, lasts 2 ms of counter time or reaches the operation deadline. Only
-success lets the access proceed. The other outcomes fault the session, except
+success lets the access proceed. The other outcomes fault the host, except
 for the USB2 platform case described next. A poll that observes BUSY before its
 first access still returns BUSY.
 
@@ -123,11 +128,11 @@ phases and observes the providers before the first register access of each
 phase. If that first observation stays BUSY for 2 ms, the platform releases
 REGISTER_LOCK and returns PENDING; a later poll repeats the phase, and the
 startup deadline bounds the repetitions. A BUSY that lasts 2 ms after a
-register access faults the session. Like any platform fault after the lock is
+register access faults the host. Like any platform fault after the lock is
 taken, that fault retains REGISTER_LOCK. The host check covers both platform
 cases and a BUSY that never clears inside an xHCI access; each ends after about
 2 ms.
-Type-C attachment loss permanently revokes the host session; a new Type-C
+Type-C attachment loss permanently revokes the host; a new Type-C
 attachment generation is not adopted.
 
 Type-C service and its independent power task must continue when the USB worker
@@ -257,7 +262,7 @@ The native board task preserves its storage behavior and selects HID by the
 actual enumerated class. It collects four reports into an immutable 512-byte
 batch before publishing success. It then continues observing attachment,
 controller faults and lifetime without changing the published bytes. The board
-wire session remains unchanged; internal native layouts include new typed
+image's wire layout of that time was unchanged; internal native layouts include new typed
 periodic/HID metadata and require recompiling their embedding consumers.
 Earlier frozen images remain tied to their original compiled layouts.
 
@@ -285,14 +290,14 @@ allows up to 255 downstream port numbers. The xHCI route encodes USB2 port
 numbers above 14 as 15 and retains the actual port number for the transaction
 translator. [USB 2.0, sections 11.13.4 and 11.23.2.1](https://www.usb.org/document-library/usb-20-specification).
 [xHCI 1.2, section 6.2.2](https://www.intel.ie/content/dam/www/public/us/en/documents/technical-specifications/extensible-host-controler-interface-usb-xhci.pdf#page=444).
-A hub below this hub closes the entire session unless the session admits two
+A hub below this hub closes the host unless the host configuration admits two
 hub tiers. Richer configurations and additional hub interfaces close the
-entire session. Existing single-result sessions still refuse another connected
+host. Single-result configurations still refuse another connected
 leaf. The separate combined workload below admits two distinct leaf classes.
 
 The hub must declare self power, report current self-powered status through the
 standard device GET_STATUS, and report a present local supply with no overcurrent
-through class hub GET_STATUS. A session that admits bus-powered hubs applies the
+through class hub GET_STATUS. A host configuration that admits bus-powered hubs applies the
 rules in [Bus-powered hubs](#bus-powered-hubs-stay-within-the-upstream-current-budget)
 instead.
 These descriptor/status observations do not measure electrical power or establish
@@ -333,13 +338,13 @@ connection change, suspend, overcurrent, failed transfers, an unexpected
 slot/TRB or malformed status prevents further callbacks and caller-output copy.
 Both slots and the whole DMA parent remain retained. A hub status transfer that
 ends with USB Transaction Error or Split Transaction Error is held without a
-callback for at most 1 s before that retention. The hub status transfer carries
-the session lifetime as its deadline, so this hold limit applies to it. Type-C
+callback for at most 1 s before that retention. The hub status transfer has no
+deadline of its own (the OS run has no time bound), so this hold limit applies to it. Type-C
 VBUS shutdown does not prove that a self-powered hub or its downstream ports
 lost external power.
 
 The application continues to return one copied sector or four raw HID reports.
-Its wire/session layout and host decoding are unchanged. HID metadata identifies
+Its wire layout and host decoding were unchanged. HID metadata identifies
 the actual leaf address, speed, interface and endpoint. The frame alone does not
 identify a parent hub; parent topology requires separate controller or qualification evidence.
 
@@ -429,14 +434,14 @@ Supervised board workload 4 admits one self-powered high-speed hub with exactly
 one HID leaf and one high-speed MSC leaf. HID may operate at low, full or high
 speed. Both enumeration orders are supported. Existing workloads 0–3 keep their
 single-result behavior. The board target alone defines `SUNSTONE_BOARD_USB2_DUAL`;
-derived applications retain their previous admission limit. The session remains
+derived applications retain their previous admission limit. The board image's session (deleted 2026-12-13) stayed
 592 bytes with unchanged offsets and reserved fields. Workload 4 omits radio and
 requires the image manifest's `usb2_combined` capability.
 
 Each child permanently binds its actual slot, logical address, hub port and
 observed speed. Default-address enumeration remains serialized by TinyUSB's
 control queue. A second HID, second MSC, third leaf, removal, bad slot or failed
-completion revokes the whole session. Enumeration does not reuse a retired slot
+completion revokes the host. Enumeration does not reuse a retired slot
 or parent memory. One owner runs the actual TinyUSB hub, HID and MSC classes;
 HID and BOT retain separate pending buffers, deadlines and completion credits.
 
@@ -453,7 +458,7 @@ The native client issues one read-only LUN0/LBA0 sector request and four raw HID
 input requests. It copies completed bytes into separate private extents and
 publishes success once both are complete and the attachment authority is fresh.
 A partial result never publishes success. Published backing is immutable; the
-owner continues monitoring faults and the finite session deadline.
+owner continues monitoring faults.
 
 Combined success uses outer board frame version 3 with the unchanged 72-byte
 header and a 1088-byte payload. Pending/failure frames retain version 1 without
@@ -505,7 +510,7 @@ Unused report tails and bytes 352–511 are zero. Interface protocol values are
 0 generic, 1 keyboard and 2 mouse; these identify the interface rather than
 asserting report semantics.
 
-`apps/board/observe.py` checks the explicit kind, identity, sequences, extents
+`apps/os/observe.py` checks the explicit kind, identity, sequences, extents
 and reserved fields. `tools/check-a733-board-supervised.py` saves HID capture as
 `hid-input.json` and never reports it as a storage read. The original raw frames
 remain durable evidence. The separate `--sector-output` decoder option refuses
@@ -516,8 +521,8 @@ a HID result; `--hid-output` writes its decoded records.
 Supervised workload 6 requires a SuperSpeed Gen1 BOT device; it cannot silently
 publish a USB2 fallback. Its source capacity must be at least 900 mA, and its
 configuration cannot request more than 900 mA even when the admitted source has
-more capacity. The existing 592-byte session and 128 KiB DMA reservation remain
-unchanged. The board target alone admits workload 6 through
+more capacity. The board image's 592-byte session (deleted 2026-12-13) and the 128 KiB DMA reservation
+were unchanged. The board target alone admits workload 6 through
 `SUNSTONE_BOARD_USB3`; derived compositions retain their existing selectors.
 
 The platform follows the selected A733 Cadence implementation. `cadence-source.py` verifies the pinned original source hash and
@@ -571,7 +576,7 @@ Preparation additionally requires an actual
 port, with frozen evidence of the fitted TYPEC24 route, both COMB0 rails and
 reference/common clocks. The evidence must also establish DP/remote-writer
 exclusion, a reviewed passive Gen1 cable and BOT device, and source
-switch/discharge/reverse blocking. The session source capacity may not exceed
+switch/discharge/reverse blocking. The admitted source capacity may not exceed
 the authenticated physical record. A modeled 900 mA
 observation is never physical authority. That record is currently unavailable:
 boards require physical recovery, and 900 mA sourcing and COMB0 electrical
@@ -585,7 +590,7 @@ An admitted high-speed or Gen1 storage device may stall the exact one-byte
 GET_MAX_LUN request on interface 0. The controller matches the transfer event
 against the pending slot, EP0 and TRB, revokes the caller destination, and
 preserves the original deadline. It copies no stalled payload. Other control
-requests retain the session. Bulk recovery has the narrower READ10 contract below.
+requests retain the host. Bulk recovery has the narrower READ10 contract below.
 
 The owner polls two commands through the existing command/event rings: Reset
 Endpoint with Transfer State Preserve cleared, then Set TR Dequeue Pointer.
@@ -601,7 +606,7 @@ buffer and publish one STALLED completion. The pinned TinyUSB control callback
 then invokes its MSC fallback, selects LUN 0 and sends Test Unit Ready. Capacity
 and copied READ10 use the existing read-only path. TinyUSB does not call
 `hcd_edpt_clear_stall` for this EP0 failure. Generic callers of that hook still
-retain the session; the bounded BOT owner uses its asynchronous core operation. A software timeout, stale event, failed command or lost generation
+retain the host; the bounded BOT owner uses its asynchronous core operation. A software timeout, stale event, failed command or lost generation
 never authorizes a new transfer or resource reuse.
 
 The sequence follows xHCI 1.2 sections 4.6.8, 4.6.10 and 4.10.2.1. The pinned
@@ -624,7 +629,7 @@ The read-only storage consumer implements one Bulk-Only Transport reset and
 READ10 retry when a high-speed or Gen1 device stalls its command, data or status
 transfer. The caller's original deadline and attachment generation cover the
 entire sequence. Enumeration stalls on bulk endpoints, malformed status blocks,
-phase errors and unknown transport state retain the session. A second stall
+phase errors and unknown transport state retain the host. A second stall
 also retains it before another reset command can be issued.
 
 The core matches the stall against the outstanding slot, endpoint and transfer
@@ -652,7 +657,7 @@ and retry the saved READ10 once. A complete data transfer and validated status
 block are required before the existing result API copies a sector to the caller.
 The controller retains its 128 KiB DMA parent throughout recovery. A failed
 control request, command error, stale event, unexpected dequeue, deadline expiry
-or generation loss retains the complete session and refuses caller output.
+or generation loss retains the host and refuses caller output.
 
 The request order follows [USB Mass Storage Bulk-Only Transport 1.0, section
 5.3.4](https://www.usb.org/sites/default/files/usbmassbulk_10.pdf), also implemented
@@ -704,12 +709,12 @@ descriptor validation checks every companion field before endpoint opening.
 BOS, SET_ISOCH_DELAY and SET_SEL use the existing Gen1 sequence. A stalled or
 mismatched interrupt completion retains the controller and refuses caller data.
 
-The 592-byte sealed board session remains unchanged. Workload 8 requires the
+The board image's 592-byte session (deleted 2026-12-13) was unchanged. Workload 8 requires the
 supervised USB3 image, host ownership, no radio profile and the existing 900 mA
 source qualification floor. Workload 7 remains refused. Preparation checks a
 32-byte immutable ELF capability record as well as the supplied manifest, so
 asserting a manifest field cannot enable an older MSC-only image. The physical
-record must explicitly name `hid-keyboard`, bind the image and session template,
+record must explicitly name `hid-keyboard`, bind the image and its launch template,
 and establish a compatible Gen1 cable and keyboard. Legacy MSC records preserve
 their existing interpretation. No matching physical record is currently available.
 
@@ -738,7 +743,7 @@ Only the selected root enumerates devices. A dual-bus hub exposes separate
 USB2 and SuperSpeed devices; its USB2 children belong to the companion root.
 The SuperSpeed hub provides no USB2 transaction translator.
 
-The sealed session remains 592 bytes. Its 32-bit field at offset 404 is
+The board image's session (deleted 2026-12-13) was 592 bytes. Its 32-bit field at offset 404 was
 `usb_topology`: zero selects direct attachment and one requires a single hub.
 Only workloads 6, 8, 10 and 12 may select one. Older workloads require zero
 and retain their existing topology behavior. The native root descriptor gate
@@ -780,7 +785,7 @@ Evidence in `~/.cache/sunstoneos/evidence/usb-ss-hub-20261020/` executes the act
 TinyUSB hub/HID/MSC code and xHCI/provider composition with modeled device effects.
 Focused cases cover both root protocols, copied results, topology mismatch,
 depth-command loss, malformed status/delay, context mismatch, stale completions,
-removal and an extra leaf. Linked client/session/serializer and host checks cover
+removal and an extra leaf. Linked client/serializer and host checks cover
 the native application. Physical power, topology, DMA visibility, interrupt
 delivery and recovery remain unqualified. Nested hubs, simultaneous root
 enumeration and additional leaves remain unsupported in these profiles.
@@ -794,7 +799,7 @@ following xHCI 1.2 sections 4.4, 4.6.4 and 4.6.9. Two events start a teardown:
   clear together with Connect Status Change (CSC). The core acknowledges the
   change bits, sends one REMOVE notice with result 0 and tears down every bound
   device, hub children before the hub. A CCS loss without CSC is uncertain
-  and retains the session.
+  and retains the host.
 - **Hub child detach.** `a733_xhci_detach` starts teardown of one hub child,
   for example after its hub port reports a disconnect. It returns 1 when the
   teardown is accepted, already running or nothing is bound to that address.
@@ -831,7 +836,7 @@ Teardown waits for an Address Device command that is still in flight. A
 successful completion, or a USB Transaction Error completion after teardown has
 started, lets teardown continue with Endpoint 0; no TD exists for that command.
 A Transaction Error completion that arrives before the detach retains the
-session.
+host.
 
 Every other outcome retains the controller, contexts, rings and DMA parent.
 These outcomes include:
@@ -852,7 +857,7 @@ for both kinds of disconnect:
   device. It then passes the removal to TinyUSB, which unmounts each class and
   closes each device. Every record is already under teardown, so the core
   accepts each close. A REMOVE notice with result 2 follows a core fault and
-  ends the session.
+  ends the host.
 - **Hub child disconnect.** The hub port status described in
   [One external hub connects one downstream application device](#one-external-hub-connects-one-downstream-application-device)
   lets the pinned hub class report the removal. TinyUSB then unmounts and
@@ -866,14 +871,14 @@ root attachment while it debounces the connection. A device that leaves in
 that window ends its own enumeration when TinyUSB finds the port disconnected.
 
 A device must mount by the startup deadline. After a removal, the adapter waits
-for a new attachment until the session lifetime ends. The next root attachment
+for a new attachment until the OS stops (the OS run has no time bound). The next root attachment
 or hub port connection must then mount within the startup budget, measured
 from that attachment. The budget is the startup deadline minus the time at
 which the TinyUSB stack started.
 
-Other closes still end the session. The core refuses to detach the root device
+Other closes still end the host. The core refuses to detach the root device
 while its port reports a connection, so a TinyUSB close of that device retains
-the session, for example after a failed enumeration. Endpoint close and generic bulk
+the host, for example after a failed enumeration. Endpoint close and generic bulk
 clear-halt requests also retain it. The bounded READ10 owner has the recovery
 sequence described above.
 
@@ -883,7 +888,7 @@ A published result is kept. The two-leaf workload still ends on a removal,
 because the other leaf's request can remain outstanding.
 
 Unplugging a device from the board's Type-C connector also ends the Type-C
-attachment, and Type-C attachment loss still retains the session. The root
+attachment, and Type-C attachment loss still retains the host. The root
 disconnect path therefore serves a device unplugged behind an adapter or hub
 that keeps the Type-C attachment. Adopting a new Type-C attachment generation
 after VBUS removal remains required work. The bounded BOT reset applies only
@@ -915,7 +920,7 @@ Endpoint and Disable Slot commands. It covers these cases:
   and for a SuperSpeed hub. Only the child's slot is disabled; the hub stays
   configured. A new child on the same port enumerates and completes a transfer.
 - **Retention.** A root teardown whose commands never complete retains the
-  session 5 s after the disconnect. A hub port that reports a disconnect while
+  host 5 s after the disconnect. A hub port that reports a disconnect while
   still enabled retains both slots without a sector copy.
 
 Controller timing, DMA visibility and physical disconnect behavior remain
@@ -923,13 +928,13 @@ unqualified.
 
 ## Two USB2 hub tiers share the three device records
 
-A session that sets `hub_tiers` to N in `struct a733_usb2_native`, at most
+A host configuration that sets `hub_tiers` to N in `struct a733_usb2_native`, at most
 `A733_XHCI_HUB_TIERS` (5, the USB 2.0 limit of five hubs in series and the
 five port nibbles of an xHCI route string), admits USB2 high-speed hubs nested
 down to tier N-1 below the root-port hub. Each nested hub's device
 descriptor must declare the single-TT or multi-TT high-speed protocol, and every
 other hub rule above applies to it unchanged. A hub below tier N-1, a
-full-speed hub and a SuperSpeed hub below another hub close the session. Both
+full-speed hub and a SuperSpeed hub below another hub close the host. Both
 hubs and one leaf use the three xHCI device records, so the second tier serves
 one leaf.
 
@@ -949,11 +954,11 @@ detach of the hub already includes the child. The core tears down a child
 before its hub, and checks this by slot ownership instead of record order,
 because a child can hold a lower record than its hub after an earlier removal.
 A detaching hub whose child is not detaching is inconsistent and retains the
-session.
+host.
 
 ## Bus-powered hubs stay within the upstream current budget
 
-A session that sets `bus_powered_hubs` admits USB2 hubs whose configuration
+A host configuration that sets `bus_powered_hubs` admits USB2 hubs whose configuration
 descriptor reports bus power (`bmAttributes` 0x80). The adapter applies the
 current limits of USB 2.0 sections 7.2.1 and 11.13 to every USB2 device:
 
@@ -1017,23 +1022,23 @@ as the pinned Linux `handle_tx_event` does (xHCI 1.2 sections 4.10.2.8,
   again so that the controller schedules the endpoint again.
 
 Any other completion code, or an event that names a TD the rules above do not
-allow, retains the session and its DMA parent. So does a poll that finds the
+allow, retains the host and its DMA parent. So does a poll that finds the
 event ring empty 100 ms or more after the last ring activity while TDs are
 queued. Events that arrived while the owner was not polling are processed
-first, so a late poll by itself does not retain the session. With the CPU
+first, so a late poll by itself does not retain the host. With the CPU
 interrupt profile, a poll outside interrupt service consumes no events, so the
 bound expires on time even when events are waiting. A device teardown
 stops the endpoint. The TDs still queued end without completions when the
 dequeue pointer names one of them or the enqueue position.
 
-The TinyUSB adapter admits one USB Audio Class 1 capture device when the session
+The TinyUSB adapter admits one USB Audio Class 1 capture device when the host configuration
 sets `audio_capture` and the image builds the pinned TinyUSB audio host class.
 Its configuration must consist of one Audio Control interface and Audio
 Streaming interfaces; any other interface class, such as a headset's HID
-buttons, closes the session. Every capture alternate setting must use the same
+buttons, closes the host. Every capture alternate setting must use the same
 isochronous IN endpoint. The adapter records up to four capture alternates
 whose packet size and interval fit the stream above; a configuration without
-one closes the session. Playback interfaces may be present and are never
+one closes the host. Playback interfaces may be present and are never
 opened. TinyUSB's audio class parses the class-specific descriptors itself.
 
 The adapter allows these control requests for the audio device:
@@ -1046,7 +1051,7 @@ The adapter allows these control requests for the audio device:
 - the endpoint sampling-frequency SET_CUR (UAC1 section 5.2.3.2.3.1), whose
   three data bytes must equal the requested rate.
 
-A stall on any of them closes the session.
+A stall on any of them closes the host.
 
 `a733_usb2_audio_start` selects the capture configuration with signed 16-bit
 little-endian samples at the requested rate and channel count, opens its
@@ -1079,7 +1084,7 @@ FIFO implementation into the existing host namespace. Only the actual board
 target admits workload 14; derivative application targets retain their existing
 workload limits. The producer and frozen-bundle validator require an immutable,
 file-backed capability marker in the selected ELF. Images without the option
-refuse this workload. The 592-byte authenticated session keeps its geometry.
+refuse this workload. The board image's 592-byte session (deleted 2026-12-13) kept its geometry.
 Workload 14 selects direct USB2, no hub or radio, with the existing source,
 electrical, Type-C, clock, controller, endpoint and DMA ownership requirements.
 Its source admission remains at least 500 mA; a modeled record grants no physical
@@ -1129,7 +1134,7 @@ Software evidence is under `~/.cache/sunstoneos/evidence/usb-audio-app-20261028/
 The sanitizer composition runs the actual pinned UAC1 class, adapter and xHCI
 core at 16 kHz mono and emits its first driver block plus the actual application
 wire image. The linked board check consumes that block through the actual
-session validator, owner, serializer and USB0 writer; scheduling, lower API
+owner, serializer and USB0 writer; scheduling, lower API
 results and provider observations are modeled. It covers normal capture,
 a hub, wrong class, start refusal, read failure, endpoint mismatch, removal before and
 after copying, deadline expiry and lost authority before publication. The
@@ -1280,12 +1285,12 @@ Successful cases cover:
 - a ring overrun after a 30 ms owner stall, the same overrun without a TRB
   pointer, an overrun posted after the refill that names the first new TD, and
   a 150 ms owner gap whose waiting events are processed without retaining the
-  session;
+  host;
 - retention 100 ms after the ring stops producing events, and a root disconnect
   followed by a replugged stream.
 
 A further case posts the Event Ring Full code 21 where the ring overrun belongs
-and checks that the session is retained.
+and checks that the host is retained.
 
 Refusal cases cover a second tier without admission, a third tier, unadmitted
 bus power, a seven-port bus-powered hub, an over-budget leaf and a mismatched

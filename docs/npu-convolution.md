@@ -179,10 +179,8 @@ not enforce this contract against malicious privileged or unprivileged code.
 
 Physical execution requires an operation-specific reviewed recovery plan,
 effective page-directory translation and permissions, exclusive NPU and
-remote-controller handoffs, and valid power/clock/reset preparation. The supervised RAM-only image may
-use its admitted monitor-return
-contract and manual whole-board power removal after uncertainty. Manual recovery
-does not replace the selected image's enforced admission conditions. The native
+remote-controller handoffs, and valid power/clock/reset preparation. Recovery after uncertainty is the armed WDT0's board reset; it does not
+replace the image's enforced admission conditions. The native
 adapter uses the documented controller page at physical `0x03600000`.
 
 Internal SRAM has a separate route from ordinary RAM page tables. Reserve all
@@ -197,7 +195,7 @@ verifier is unnecessary for this immutable privileged entry once all access
 routes are constrained; the trusted catalogue does not admit arbitrary models.
 Runtime executable-model upload, hot switching, concurrent models and generalized
 graph admission remain unsupported in this registration; concurrent catalogue
-models use the separate [session runtime](npu-session.md). The small profile retains a 512-byte tensor
+models used the separate, deleted [session runtime](history/npu-session-runtime-20261214.md). The small profile retains a 512-byte tensor
 API. Separate retained profiles support the authenticated SH/NT graph and the
 [complete published weight-bearing NN graph](npu-complete-nn.md), including
 external working memory and chunked caller data. These implemented profiles do
@@ -256,7 +254,7 @@ output are modeled. Injected reference output checks copying, lifetime and resul
 verification; it does not execute numerical inference. No peripheral MMIO or board
 communication occurred. Earlier fixed-model and constituent checks were reused.
 
-The [live runtime client](../apps/npu-runtime/README.md) supplies arbitrary
+The live runtime client (since removed) supplies arbitrary
 same-shape inputs to that unchanged selected model and copies numerical output
 through this API. Its USB task owns one mailbox; the designated NPU client owns
 all service calls, REAP and terminal CLOSE. The compiled-model catalogue and

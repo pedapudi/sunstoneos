@@ -26,8 +26,6 @@ GATE_RUNS = [
      '{build:ret-hevc-decode-kcfi}/os-image/sunstone-a733-os-hevc-decode/stack-kcfi-objects.txt'],
     ['--image', '{elf:ret-venc}', '--kcfi-image', '{elf:ret-venc-kcfi}', '--kcfi-objects',
      '{build:ret-venc-kcfi}/os-image/sunstone-a733-os-venc-check/stack-kcfi-objects.txt'],
-    ['--image', '{elf:ret-audio}', '--kcfi-image', '{elf:ret-audio-kcfi}', '--kcfi-objects',
-     '{build:ret-audio-kcfi}/os-image/stack-kcfi-objects.txt'],
     ['--image', '{elf:os-usb-ledger}', '--kcfi-image', '{elf:os-usb-ledger-kcfi}', '--kcfi-objects',
      '{build:os-usb-ledger-kcfi}/os-image/sunstone-a733-os-hello/stack-kcfi-objects.txt'],
     ['--image', '{elf:os-deadline-owners}', '--kcfi-image', '{elf:os-deadline-owners-kcfi}', '--kcfi-objects',

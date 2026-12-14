@@ -5,9 +5,7 @@ that names the network receives the credential from the runner. The password rea
 no build-cache file and no board-queue record.
 
 
-The writable shell's `wifi join` also creates records in this format, and its `wifi save NAME` writes the record
-the runner delivered for the session to the card as `/sunstone/wifi/NAME` without the record entering the shell's
-memory ([shell settings](designs/board-setup.md#shell-settings)). It uses
+The writable shell's `wifi join` also creates records in this format. It uses
 the same pinned wpa_supplicant SHA-1 implementation as the native supplicant,
 with the BSD-licensed `src/crypto/sha1-pbkdf2.c` from that source archive
 running on the CPU. The [shell settings](designs/board-setup.md#shell-settings)
@@ -44,25 +42,26 @@ submission refuses that run; the submitter then resubmits.
 
 ## What the OS does with it
 
-- The runner uploads one 256-byte record as its own input to `0x43004000`, in the radio profile span, from memory.
-  The span is EL1 read-write with no EL0 access, so no application reads it.
+- The runner writes the network as the file `/sunstone/wifi/NAME` of the bench volume, the same 260 bytes (the 256-byte
+  record and its priority) that a card holds, from memory, into a cluster that the volume reserves as zeros
+  ([The bench volume](board-runner.md#the-bench-volume)). The OS reads its networks from that directory as it does from
+  a card.
 - The radio's supplicant calls `ss_wifi_credential` (`include/sunstone_wifi_credential.h`) at EL1. It receives pointers
-  to the SSID, the 32-byte PMK and the password (NULL when only the PMK was stored). In a card-capable association session with an empty upload record, the SD loader reads
-  `/sunstone/wifi/`. The radio selects the highest-priority configured network heard with compatible security and copies
+  to the SSID, the 32-byte PMK and the password (NULL when only the PMK was stored). The loader reads `/sunstone/wifi/` of the volume the OS booted from. The radio selects the highest-priority configured network heard with compatible security and copies
   its record here. Equal priorities use the first filename in byte order. Within one network the existing access-point
   rate and signal comparison applies. Without an uploaded or selected credential the call returns `-ENOENT`.
-- The OS wipes the record with stores the compiler cannot remove, and cleans the cache lines, when the session ends
+- The OS wipes the record with stores the compiler cannot remove, and cleans the cache lines, when the run ends
   (`ss_finish`) and when the board fails (`board_fail`). Later calls return `-ENOENT`.
 - The value appears in no result word, failure note or diagnostic.
 
 ## What the runner does when the OS cannot wipe
 
 A run that ends in a watchdog reset or a hang never reaches `board_fail` or the radio owner's wipe, so the runner zeroes the
-record itself. On every exit of a session that began the upload (a normal return, a failure return, a host error, a
+record itself. On every exit of a run that began the upload (a normal return, a failure return, a host error, a
 watchdog return to FEL), while it still holds the board lock, it reads the region back. If the OS wiped it, the region reads
-zero and the runner writes nothing. Otherwise it writes 256 zero bytes over `0x43004000` by FEL and reads them back as zero.
+zero and the runner writes nothing. Otherwise it writes 260 zero bytes over the file's cluster by FEL and reads them back as zero.
 After a watchdog return the fresh instance's DRAM is brought up again first, as at the start of any run. The result records
-`credential_wipe`: the address, the size, `wiped-by-session` or `zeroed-by-runner`, and that the readback was zero. No
+`credential_wipe`: the address, the size, `wiped-by-os` or `zeroed-by-runner`, and that the readback was zero. No
 credential byte is read into a file or a log: the readback goes to an anonymous memory file.
 
 If the board does not return to FEL, or the zero write or its readback fails, the entry records `credential_may_remain`. A
@@ -77,6 +76,6 @@ against the test vectors, the prompts and file modes under a pseudo-terminal, th
 fingerprint, bad file mode, bad directory mode, link), a scan of every queue file for the password and the PMK in raw,
 hex and base64 form after a dry-run launch, the scan's failure when the PMK is written into the entry, and the OS
 receiver on the host and as an AArch64 object. `checks/credential-zero.py` models the board's memory and plans the zero write for
-each exit kind (session wiped, normal return, failure return, host error, watchdog return, no return, failed transport, a
+each exit kind (OS wiped, normal return, failure return, host error, watchdog return, no return, failed transport, a
 zero write that does not read back), scans every file for the credential, and fails when the final step, the zero write, the
 DRAM bring-up, the marker or the start-of-run clearing is removed. No board run has exercised the receiver.

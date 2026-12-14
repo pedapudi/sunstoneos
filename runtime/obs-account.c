@@ -212,7 +212,7 @@ static __attribute__((always_inline)) inline void account_interrupt(uint64_t int
 }
 
 #ifdef SUNSTONE_ACCOUNT_IRQ_COMPARE
-/* Both paths share the same ELF, handlers, rows and reader. Session init
+/* Both paths share the same ELF, handlers, rows and reader. Initialization
  * chooses once before scheduling. Production contains only the new path. */
 static _Atomic bool original_irq_accounting;
 void ss_account_benchmark_irq_mode(bool original)

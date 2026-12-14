@@ -1,7 +1,7 @@
 /* The SSH server, an OS service (docs/designs/ssh.md). An image has it when its application lists
  * sunstone-a733-os-ssh in LIBRARIES, and it serves once the application calls ss_ssh_serve: no call, no server. It runs
  * on the service cores and serves on the board's Wi-Fi network while the radio's serve stage keeps the network up
- * (apps/board/radio.h BOARD_RADIO_STAGE_SERVE). */
+ * (apps/os/radio.h BOARD_RADIO_STAGE_SERVE). */
 #ifndef SUNSTONE_SSH_H
 #define SUNSTONE_SSH_H
 
@@ -29,12 +29,9 @@ struct ss_ssh {
     /* Largest received SSH wire packet, 0 for RFC 4253 section 6.1's mandatory 35,000 bytes. */
     uint32_t packet_bytes;
     /* The public keys that may log in, in OpenSSH's authorized_keys format; only ssh-ed25519 lines without options
-     * grant. The server copies them during the call, so a session input (ss_grant()->regions) serves. */
+     * grant. The server copies them during the call, so the caller's buffer (a file it read, for example) serves. */
     const void *authorized_keys;
     size_t authorized_keys_bytes;
-    /* Finish the run when its last authenticated connection closes; the session needs a finish time. A resident
-     * session with a finish time, a bench card boot, does this without the flag. */
-    bool finish_on_logout;
     const struct ss_ssh_command *commands;
     size_t command_count;
     /* The card's files (docs/designs/ssh.md 8). With files > 0 the shell and SFTP serve the card's FAT32 partition,
@@ -51,16 +48,13 @@ struct ss_ssh {
     uint64_t refresh_us;
     /* Interpreter memory reserved when the service starts. Set all three to zero to omit the interpreter. */
     size_t python_heap_bytes, python_stack_bytes, python_ring_bytes;
-    /* The application's main task can accept a request to drain the service and finish (reboot), in a returning
-     * session or a resident one with a finish time. */
-    unsigned allow_restart;
     /* Use /sunstone/ssh/host_key from the card, creating it on first use. Reload its authorized_keys at each
      * authentication. Requires files and an empty in-memory authorized_keys declaration. */
     bool card_identity;
 };
 
 /* 1 when the service has taken the configuration; it listens once the radio's network is up and serves until
- * ss_ssh_stop or the session's end. 0 when the image lacks the service, the call repeats, or the arguments are refused.
+ * ss_ssh_stop or the OS stops. 0 when the image lacks the service, the call repeats, or the arguments are refused.
  * Negative when the card's files could not be served: bits 15:8 name the step and bits 7:0 hold the FAT32 status
  * (include/fat32_rw.h FWR_) or errno. Step 7 is the provisioned host key and step 8 the declaration of the file
  * descriptors; with card_identity and no volume, the storage service's own mount step (include/sunstone_storage.h
@@ -70,7 +64,8 @@ int ss_ssh_serve(const struct ss_ssh *config);
  * listening socket closes. 1 once that is done. The volume stays mounted; the storage service unmounts it when the
  * application finishes. */
 int ss_ssh_stop(void);
-/* True once logout or an authenticated reboot command requests the returning application's finish path. */
+/* True once the service asks the application to finish. The stop commands (reboot, halt) stop the OS through
+ * ss_stop_requested instead, so today nothing sets it. */
 int ss_ssh_finish_requested(void);
 
 /* One run of an application command. Its bytes move on two rings in the memory the accepting task gives: the input
@@ -105,8 +100,7 @@ int ss_ssh_wait(struct ss_ssh_run *run, unsigned what, uint64_t until_us);
 #define SS_SSH_GONE 4u                  /* the channel closed or the connection dropped: writes take nothing */
 unsigned ss_ssh_state(const struct ss_ssh_run *run);
 /* Ends the run with status (0 to 255) after the output written so far: returns once that output has left the ring or
- * the run is gone, and the memory is the application's again. At the grant's finish_by_us it returns without that, and
- * the memory stays the run's to the session's end. The run must not be used afterwards. */
+ * the run is gone, and the memory is the application's again. The run must not be used afterwards. */
 void ss_ssh_exit(struct ss_ssh_run *run, int status);
 
 /* The board shell delegates its settings commands to the OS service. The first Bluetooth command after Bluetooth is

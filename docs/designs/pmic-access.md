@@ -8,8 +8,8 @@ power-on request, for BLDO5 at 1.8 V; see
 [the radio power sequence](radio-vendor-power-sequence.md).
 
 The PMIC provider (`drivers/power/a733_pmic.c`) reads the AXP8191 over the
-always-on I2C controller S_TWI0. Its worker in five images is the power
-service task (`drivers/power/a733_power_domains.c`), which spins on the
+always-on I2C controller S_TWI0. Its worker in the OS image and the standalone
+images is the power service task (`drivers/power/a733_power_domains.c`), which spins on the
 counter while a bus phase is on the wire. A DCDC2 or DCDC4 snapshot is 252 bit
 times at 400 kHz, 630 µs of wire time. The service completes a snapshot step
 in 779 to 796 µs on the board, 124% to 126% of wire time, where the provider
@@ -218,7 +218,6 @@ route to 110% needs fewer serial register accesses per snapshot.
    - Counter-tick spin resolution; the quarter-bit re-spin covers a spin that
      ends before the flag.
 5. The bundle 7 freeze (`apps/board-bundles-power/bundle7.c`) runs on the
-   provider as frozen or is refrozen after a passing bundle 6. The
-   returning ADC image links the provider and is not board-qualified; the
-   GPU, accelerator, GPU display, HDMI, DisplayPort and G2D board images and
-   the integrated OS image run the service and are not board-qualified.
+   provider as frozen or is refrozen after a passing bundle 6. The GPU,
+   accelerator and board images and the integrated OS image run the service
+   and are not board-qualified.

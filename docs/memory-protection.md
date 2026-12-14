@@ -57,7 +57,7 @@ inside EL0 read-write data blocks.
 | `0x0`–`0x4000_0000` | MMIO | 1 GiB block, Device-nGnRnE, XN | none |
 | `0x4000_0000`–`0x4100_0000` | boot0 and launcher | 2 MiB blocks, WB, XN | read-write |
 | `0x4100_0000`–`T` | text; `T` = `0x4120_0000`, or in OS images the first block boundary after the linked text | 2 MiB blocks, WB, read-only | read-only, executable |
-| `T`–`T + 0x20_0000` | OS images: read-only data and the sealed session | one 2 MiB block, WB, read-only, XN | read-only |
+| `T`–`T + 0x20_0000` | OS images: read-only data and the boot record | one 2 MiB block, WB, read-only, XN | read-only |
 | after that, to `0x4200_0000` | data, BSS, stacks, heap | WB, XN | read-write |
 | `0x4200_0000`–`0x4220_0000` | secure monitor and tables | invalid | none |
 | `0x4220_0000`–`0x4800_0000` | boot assets; recognizer models, input and arena | WB, XN | read-write |
@@ -72,7 +72,7 @@ execute-never at both EL0 and EL1 (UXN and PXN set). Every writable entry is
 execute-never, so no entry is both writable and executable. Images other than
 the OS keep read-only data in the text block and their data from `0x4120_0000`
 (`platform/a733-smp-cached/link.ld`); the OS link script
-(`apps/os/sealed-link.patch`) gives read-only data its own block, described in
+(`apps/os/link.patch`) gives read-only data its own block, described in
 the next section. The two invalid
 ranges inside the first 1 GiB of DRAM cover 114 MiB, so EL1 maps 910 MiB below
 `0x8000_0000` and 12,174 MiB in all. The upper DRAM starts at level-1
@@ -96,9 +96,9 @@ replaces, so EL0 can read and write both local pools.
 
 ## Read-only data has its own execute-never block in the OS image
 
-The OS link script (`apps/os/sealed-link.patch`) gives the text as many 2 MiB
+The OS link script (`apps/os/link.patch`) gives the text as many 2 MiB
 blocks from `0x4100_0000` as the linked code needs, then places `.rodata`, the
-exception tables and the other read-only sections, and last the sealed session,
+exception tables and the other read-only sections, and last the boot record,
 in one 2 MiB block at the next block boundary (`__os_rodata_block`), and starts
 RAM at the block after it (`__os_ram_block`). An OS image with every device
 service linked has about 2.1 MB of text, so its text takes two blocks, read-only
@@ -107,25 +107,24 @@ data lies at `0x4140_0000` and RAM starts at `0x4160_0000`. The table builder
 read-only and executable at EL1 and EL0 (EL3 executes it too), to each further
 text block, and sets the read-only data block's level-2 entry to AP[2:1] = 0b11
 with UXN and PXN: read-only at EL1 and EL0 and executable at neither. It refuses
-a layout whose read-only data block does not end below the storage session at
-`0x41f0_0000`. Text, read-only data and
+a layout whose read-only data block does not end below `0x41f0_0000`, where
+the storage-maintenance image keeps its session page; the OS image places
+nothing there (`apps/os/link.patch`). Text, read-only data and
 data therefore each remain level-2 block entries: the first 128 MiB of DRAM is
 still 63 valid blocks and no level-3 table, so the TLB reach does not change.
-EL3 keeps its read-write entry for the block, because it writes the sealed
-session with translation off.
+EL3 keeps its read-write entry for the block, because it writes the boot
+record (`os_boot`, `apps/os/admission.c`) with translation off.
 
 The build identity is read-only data, so in the OS image it lies in this
-block. The EL3 launcher (`platform/a733-smp-supervised/launch.c`), the
-runner's launch request (`apps/board/prepare.py`) and the image check
-(`tools/check-a733-smp.py`) admit it from `0x4100_0000` to the end of the
-read-only data block, and only in a load segment that is not writable. The image
-check requires that block to start at most at `0x41a0_0000`, so the launcher and
-the runner bound the identity by `0x41bf_ffe0`.
+block. The image check (`tools/check-a733-smp.py`) admits it from `0x4100_0000`
+to the end of the read-only data block, and only in a load segment that is not
+writable. The image check requires that block to start at most at `0x41a0_0000`,
+so the identity lies below `0x41bf_ffe0`.
 
 With the uncached block linked, the device pool must end at or
 below `0x41c0_0000` (`ASSERT(... __device_pool_end <= 0x41c00000 ...)` in
-`platform/a733-smp-cached/link.ld`); without it, at or below the storage
-session at `0x41f0_0000` (`platform/a733-storage-maintenance/link.patch`).
+`platform/a733-smp-cached/link.ld`); without it, at or below `0x41f0_0000`
+(`platform/a733-smp-cached/link.ld`).
 The linker enforces those boundaries for the core. The application image
 grows within its own loader address range.
 
@@ -133,12 +132,12 @@ grows within its own loader address range.
 builder under Unicorn and walks the EL1 tables with their hierarchical bits.
 It fails on any page that EL1 or EL0 can write and either level can execute,
 on a physical page that is writable through one address and executable through
-another, on any page of a read-only section or of the sealed session that is
+another, on any page of a read-only section or of the boot record that is
 writable or executable, on executable data, on code that EL1 cannot execute,
 and on any level-3 table or block count other than 63 in the first 128 MiB.
 Six mutations of the walked tables each trip one rule: text made writable,
 text made execute-never, read-only data made executable at EL1 and at EL0, the
-sealed session placed in the text block, and the read-only data block split
+boot record placed in the text block, and the read-only data block split
 into 4 KiB pages with unchanged permissions. The gate runs it on every OS
 image and checks the application blocks where the image declares them.
 

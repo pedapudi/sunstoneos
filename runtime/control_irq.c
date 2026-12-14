@@ -30,7 +30,7 @@
 #endif
 
 extern void __real_vApplicationIRQHandler(uint64_t interrupt);
-extern struct { uint64_t epoch, startup_deadline, diagnostic_deadline, redistributor, reserved[12]; } a733_cached_runtime[8];
+extern struct { uint64_t epoch, startup_deadline, redistributor, reserved[13]; } a733_cached_runtime[8]; /* struct a733_cached_runtime, platform/a733-smp-cached/cached.h */
 
 #define INTID 27u       /* EL1 virtual timer: the control path */
 #define TASK_INTID 30u  /* EL1 physical timer: the task path (core 0 keeps it for the scheduler tick) */
@@ -357,7 +357,7 @@ void __wrap_vApplicationIRQHandler(uint64_t interrupt)
         struct core_state *s = &state[core];
         if (__atomic_load_n(&s->requested, __ATOMIC_ACQUIRE)) {
             const unsigned stop = __atomic_load_n(&s->stop, __ATOMIC_ACQUIRE);
-            /* Both compares remain owned until the session retires, including
+            /* Both compares remain owned until the measurement retires, including
              * stale pending deliveries after their stop acknowledgment. */
             if (interrupt == INTID || interrupt == TASK_INTID) {
                 /* A pre-arm PPI30 can retain an inherited priority. Only an

@@ -30,7 +30,7 @@ and samples CPU0's scheduler-accounted idle time over 100 ms. The evidence
 records name the timer mode and build configuration for each result.
 [Scheduler board records](../evidence/scheduler.jsonl)
 
-The `top` session's little-endian input can append two 64-bit target
+The `top` run's little-endian input can append two 64-bit target
 byte rates for CPUs 6 and 7. A zero rate leaves that core unpaced. Each
 4 KiB block contributes 8 KiB of logical traffic from reads and writes.
 The worker sets the next block time on the architectural counter with
@@ -171,7 +171,7 @@ The diagnostic acknowledgment query waits for suspended execution and the
 owner-cleared saved-frame bit. A logical task-state query alone cannot
 establish that boundary.
 The report appends a versioned, aligned tail to the existing latency result;
-the diagnostic session gives a 128 KiB result capacity.
+the diagnostic run has a 128 KiB result capacity.
 
 The timer reads and record copies add work. Instrumented durations include that
 cost, and no constant overhead is subtracted. The existing workload takes 64
@@ -382,8 +382,8 @@ wrapper, which continues to record CPU0's scheduler timer.
 
 The aligned control tail occupies 17,536 bytes. Without scheduler tracing the
 complete report occupies 81,408 bytes; with the declared version-five tracing
-capacities it occupies 131,072 bytes. The session grants 131,072 result bytes
-and a fifteen-second run deadline. Control qualification rejects PMU
+capacities it occupies 131,072 bytes. The run has 131,072 result bytes and a
+fifteen-second run budget (`SUNSTONE_LATENCY_RUN_US`). Control qualification rejects PMU
 accounting and per-span PMU recording because their counters conflict with the
 task-path refill measurement.
 

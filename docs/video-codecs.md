@@ -3,7 +3,7 @@
 SunstoneOS has a baseline JPEG parser, hardware-table builder and checked
 register executor for the A733 video decoder. The executor compiles for native
 AArch64 and matches instruction traces from an A733/T736 runtime package.
-The [native JPEG application](jpeg-application.md) integrates the executor with
+The [native JPEG application](history/jpeg-application-20261213.md) integrates the executor with
 clock/reset providers, decoder IOMMU mappings, guarded buffers and copied USB
 output, and decodes sequences of up to eight images in one session. Its central
 image links and focused software checks pass. Physical
@@ -193,7 +193,7 @@ be reconstructed because its script was not archived. Artifacts, hashes and
 that limitation are in [the evidence file](evidence/video-codecs.jsonl).
 
 `checks/video-decode-reference.py` repeats the comparison for the 48-by-32
-nonconstant fixture that the board decodes (`apps/jpeg/fixture.py`). It reads
+nonconstant fixture that the board decodes (`apps/vdec-check/fixture.py`). It reads
 the pinned libraries from
 `~/.cache/sunstoneos/sources/video-codecs/runtime/usr/lib/aarch64-linux-gnu`
 and checks their SHA-256 values against the table above. It compares the
@@ -202,7 +202,7 @@ trigger and the trigger byte with the native executor's trace of 661 writes.
 It also compares `VeReset` for the three admitted identities and the register
 routing; the comparison scripts are in `checks/video-reference/`. The trace
 is the programming reference for the board decode; the pixel reference is the
-fixture's decoded output ([JPEG application](jpeg-application.md)). No board
+fixture's decoded output ([JPEG application](history/jpeg-application-20261213.md)). No board
 or device is accessed.
 
 ## Full codec support remains required
@@ -216,10 +216,10 @@ are capability claims, not SunstoneOS qualification results.
 | H.264 encode | Baseline/Main/High, level 4.2, up to 4K at 30 fps | Bounded native VGA Baseline sequence of up to 30 IDR/P pictures at fixed QP modeled; rate control, broader profiles/rates/resolutions remain required; manual's level/resolution combination needs clarification |
 | H.265 encode | Main, level 5 Main Tier, 4K at 30 fps | Encoder libraries present; native unsupported |
 | MJPEG decode | Up to 16384 by 16384; 1080p at 60 fps | Baseline YCbCr420 up to 640-by-480 planes, one image or a sequence of up to eight per session; modeled, physical execution unqualified |
-| H.265 decode | Main/Main10, level 5.2, 8192 by 4352 at 24 fps | [Native 640-by-480 Main IDR and P build](hevc-native.md); modeled against the effective `libawh265.so` trace, preparation awaits physical allocation evidence, physical decoding unqualified; wider modes remain required |
+| H.265 decode | Main/Main10, level 5.2, 8192 by 4352 at 24 fps | [Native 640-by-480 Main IDR and P build](history/hevc-native-20261213.md); modeled against the effective `libawh265.so` trace, preparation awaits physical allocation evidence, physical decoding unqualified; wider modes remain required |
 | VP9 decode | Profiles 0/2, level 6.1, 8192 by 8192 at 24 fps | `libawvp9HwAL.so`; native unsupported |
 | AVS2 decode | 8192 by 4608 at 24 fps | `libawavs2.so`; native unsupported |
-| H.264 decode | Baseline/Main/High, level 5.1, 4096 by 2304 at 30 fps | [Native Baseline 48-by-32, VGA and full-HD streaming builds and a runtime build for Baseline, Main and High I/P/B streams with up to four short- or long-term references](h264-native.md); implemented and modeled, physical decoding unqualified; long-term references in B pictures, fields, levels above 4.0 and wider formats remain required |
+| H.264 decode | Baseline/Main/High, level 5.1, 4096 by 2304 at 30 fps | [Native Baseline 48-by-32, VGA and full-HD streaming builds and a runtime build for Baseline, Main and High I/P/B streams with up to four short- or long-term references](history/h264-native-20261213.md); implemented and modeled, physical decoding unqualified; long-term references in B pictures, fields, levels above 4.0 and wider formats remain required |
 | H.263, MPEG-4 SP/ASP level 5, XVID, Sorenson decode | 1080p at 60 fps | MPEG-4 family libraries present; per-format paths need derivation |
 | MPEG-1/2 decode | 1080p at 60 fps | `libawmpeg2.so`; native unsupported |
 | VP8 decode | 1080p at 60 fps | `libawvp8.so`; native unsupported |

@@ -1,13 +1,11 @@
 # Resident OS NPU application and card assets
 
-Status: **host-tested**; the resident NPU runs from FEL (resident soak, 1797184389530580263-b2e185c4); a card boot of an NPU session has no board run yet (open).
+Status: **host-tested**; the NPU runs in the OS from FEL (resident soak, 1797184389530580263-b2e185c4); a card boot of an NPU application has no board run yet (open).
 
-The resident recorded-audio OS can run its existing finite NPU catalogue
-application alongside CPU recognition. Every image links the NPU service and admits
-the resident lifetime; grant the NPU in the session (`--npu`) and launch a resident contract. The resident profile also accepts
-a CPU clock grant in the session. The NPU application runs one selected catalogue
-entry for one to eight jobs, publishes its existing result, completes local stop
-and suspends. Mimus recognition continues on the CPU. This application does not
+The OS can run an NPU application alongside CPU recognition. Every image links
+the NPU service, which starts when the application calls `ss_npu_open`
+([app-abi.md](app-abi.md)). The NPU application runs one selected graph for one
+to eight jobs, publishes its result, completes local stop and suspends. Mimus recognition continues on the CPU. This application does not
 accelerate Mimus operations.
 
 The implementation uses the existing NPU startup, interrupt, service and runtime
@@ -15,11 +13,11 @@ providers in [npu.c](../../apps/os/npu.c). It adds no resident restart loop or
 second asset loader. [The startup contract](../npu-startup.md) describes normal
 local stop, retained power ownership and the separate restart consumer.
 
-## Lifetime and thermal ownership
+## Deadlines and thermal ownership
 
-The NPU work deadline is the board deadline minus 10 ms. A resident board
-deadline is UINT64_MAX/24 microseconds, so a resident NPU has no end of its own. The board lifetime continues
-after that finite application completes. The NPU service has a five-second
+The NPU's work has no end of its own: the OS runs until it is stopped, and its
+deadline is `OS_NO_DEADLINE_US` (UINT64_MAX/24 microseconds) until a stop sets
+one (`apps/os/os.h`). The OS continues after the NPU application completes. The NPU service has a five-second
 health window, which covers the existing request's two-second send and
 two-second collection limits. The application reports health before requests
 and during OPEN and local-stop waits. Each report checks the absolute work
@@ -53,34 +51,14 @@ stopped predicate.
 This integration adds
 no per-inference model hashes, address translations or allocations.
 
-## Card layout and admission
+## Card boot
 
-A card slot carries the typed session that a FEL run of the same image would
-take. `apps/os/card.py cold-session` makes its cold form (zero epochs, the
-target's SID binding) and, for a radio-owner session, the radio asset; the
-session's inputs (the graph pack and its vectors) become slot assets at the
-addresses the session places them, as `tools/boot-slots.py plan` loads them,
-all below the loader's `0x47000000` limit. The NPU pool is not a slot extent:
-the OS takes it from the unified memory ledger when it admits the application
-([npu.h](../../apps/os/npu.h) `os_npu_pool_prepare`), which holds the session's
-inputs on a card entry as on a FEL entry. The session's pool request stays
-`0:0`; `card.py` refuses an explicit request below the load limit.
-
-`card.py cold_profile` admits the NPU record beside every other record the
-session decode accepts, the radio and bluetooth devices included. It refuses an
-NPU owner that is zero or aliases another provider, and an NPU clock client
-equal to the board's.
-The image's own admission checks the rest on entry, as on a FEL entry.
-
-The record no longer names a command-admission or supervisor identity, or five
-digests (admission, clock, power, supervision, DDR); its bytes are reserved and
-ignored ([npu-session.h](../../apps/os/npu-session.h)). The identities came from
-the standalone NPU composition, where EL3 admitted commands for a separate
-supervisor; in the OS the EL1 service and the OS supervisor, both fixed by the
-image, play those parts. The digests were copied from a reviewed session, and
-admission only tested that they were nonzero; the bundle path bound them to
-evidence files whose contents nothing read. The NPU's clock, power and DDR state
-are what its startup reads and the owners it takes, below.
+A card boot runs the NPU application exactly as a FEL run does. The slot holds
+only the image ([boot slots](../boot-slots.md)); the graph pack and its input
+vectors are files under `/input/` on the card's FAT32 partition, as they are on
+the bench volume. The application reads them into memory from the ledger, and
+`ss_npu_open` takes the NPU's tables and buffers from the ledger at the open
+(`apps/os/npu.c`). Nothing of the NPU is a slot extent.
 
 The NPU's cold entry is its FEL entry. Nothing on the card path is specific to
 the NPU:
@@ -107,14 +85,10 @@ the NPU:
 
 ## Evidence and limits
 
-Host checks: `checks/card-boot.py` builds cold sessions of the returning NPU
-image and of the Bluetooth radio-owner image and checks that `cold_profile`
-admits them and refuses each NPU and Bluetooth term above. The 2026-10-26 build
-records in [resident-npu.jsonl](../evidence/resident-npu.jsonl) describe an
-earlier design that linked the model into the image (`.data.os_npu_assets`)
-with a fixed pool; the NPU applications now take the graph pack as session
-inputs.
+The 2026-10-26 build records in [resident-npu.jsonl](../evidence/resident-npu.jsonl)
+describe an earlier design that linked the model into the image
+(`.data.os_npu_assets`) with a fixed pool; the NPU applications now read the
+graph pack from a file.
 
-Open work: a card boot of an NPU session on the board (the composition
-measurement's step 4 on port 3-3 is the first), and the watchdog-reset question
-above.
+Open work: a card boot of an NPU application on the board, and the
+watchdog-reset question above.

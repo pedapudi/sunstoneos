@@ -5,15 +5,15 @@ check `checks/board-bundles.py`), **host-tested** (sandbox, admission and
 timeout bounds), **open** (the memory, NPU service, GPU service and arbiter
 rows). Bundles run only on the board, so every path they carry stays
 implemented and host-modeled, with physical behavior pending, until a board
-session records the evidence named in its row.
+run records the evidence named in its row.
 
 The tool refuses these rows:
 
 - the memory row: the capped renewal handler `monitor_renewal_cap` does not
   exist (`platform/a733/monitor.S` renews without limit) and `apps/memtest/check.py`
   has `prepare()` but no `validate_bundle()`;
-- the NPU service, GPU service and dispatcher rows (`apps/os/prepare.py` does
-  not admit those builds) and the arbiter row (`apps/accelerators/prepare.py`
+- the NPU service, GPU service and dispatcher rows (no preparation module
+  admits those builds) and the arbiter row (`apps/accelerators/prepare.py`
   names no admission values);
 - every row whose `admission` is `None`: no owning package has named the
   values that identify the row's build;
@@ -45,8 +45,8 @@ The tool holds a fixed table of rows, and each row has one of three classes:
   described below.
 - **Terminal.** Every other runner. The supervised runners keep the A733 port
   lock after every outcome until whole-board power removal is confirmed
-  (`run_session` in `tools/check-a733-smp-supervised.py`). A Terminal test ends
-  the board session, so none runs while the board cannot be reconnected.
+  (the supervised runner, deleted on 2026-12-14). A Terminal test ends
+  the board's use until power removal, so none runs while the board cannot be reconnected.
 - **Excluded.** The test needs an accessory, a voltage or clock change, or an
   intentional hang: GPU and NPU hang reset, voltage and clock changes, display
   output and domain 5 power. The tool prepares no bundle.
@@ -54,7 +54,7 @@ The tool holds a fixed table of rows, and each row has one of three classes:
 | Rows | Class | Plan position |
 | --- | --- | --- |
 | Memory qualification: three map steps | Monitor | After an independent watchdog record exists; then after rank 7, before rank 8 |
-| NPU service in the OS image; GPU service in the OS image; GPU and NPU jobs under the memory and power arbiter; recognition dispatcher | Terminal | One per board session, in this order, after power removal |
+| NPU service in the OS image; GPU service in the OS image; GPU and NPU jobs under the memory and power arbiter; recognition dispatcher | Terminal | One per power cycle, in this order, after power removal |
 | GPU and NPU hang reset; voltage and clock changes; display output | Excluded | After physical recovery |
 
 **Monitor gate.** The queue accepts a peripheral test only with the
@@ -176,8 +176,7 @@ refuses each retaining record.
    `validate_bundle(output)`, the path's admission rule and hash check; the
    step takes that value as the admission result. Each row names, in
    `admission`, the fields of that value that identify its build, such as the
-   workload or service flag `apps/os/prepare.py` records for the NPU service
-   build, or the arbiter's schema. The step refuses the row when a field
+   arbiter's schema. The step refuses the row when a field
    differs, so an image admitted for another path cannot carry that row's
    expected result. A row whose `admission` is `None` is refused. The bundle
    layout is what the runner's `--bundle` expects; the OS-image bundle keeps its
@@ -222,7 +221,7 @@ and procedure record the counts as measurements, not as pass conditions.
 Open work for the GPU service, NPU service and OS and accelerator image
 owners: count the three kinds separately per job, carry them to the host in each
 job's result. Have `tools/check-a733-os-supervised.py` and
-`tools/check-a733-accelerators-supervised.py` write them to the session record
+`tools/check-a733-accelerators-supervised.py` write them to the run record
 under those names and declare `COMPLETION_COUNTS`. Name the admission values
 that identify the NPU service, GPU service, dispatcher and arbiter builds.
 
@@ -304,7 +303,7 @@ fails the check instead of reaching a device.
 
 - **Board contact.** The tool does not submit, claim, run a runner or read board
   state. The coordinator holds the queue token and the board lock.
-- **Short runs without renewal.** They would need many more sessions and
+- **Short runs without renewal.** They would need many more runs and
   re-enumerations of a board that cannot be reconnected and would weaken
   memory qualification's cache-line bound; if capped renewal is not built, the
   memory rows stay unprepared (figures in the record above).

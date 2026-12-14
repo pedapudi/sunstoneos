@@ -3,7 +3,7 @@
 
 Every task that calls sunstone_deadline_register or sunstone_deadline_register_index takes one slot of a table that the image's own tables size by
 OS_DEADLINE_OWNERS (runtime/deadline.c, apps/os/image-tables.c). The bound is a sum of terms: the owners column of each
-linked start entry (OS_START_ROWS), less the DMA0 pool's two tasks when both the audio and the dma entries count them,
+linked start entry (OS_SERVICE_ROWS), less the DMA0 pool's two tasks when both the audio and the dma entries count them,
 plus the board's registering tasks, the application's, the large-region loader's, the background load's and the
 latency diagnostic's precise-mode wake tasks. This check counts the registering tasks of each linked image and compares
 the count with the slot count that the image's tables store (sunstone_deadline_slot_count).
@@ -12,7 +12,7 @@ From the disassembly and symbol table of each image the check builds:
 - the direct call graph: bl and b to the first instruction of a function;
 - every task creation: a call of xTaskCreateStatic, xTaskCreateStaticAffinitySet or one of the OS and kit wrappers
   (CREATE), with its entry function taken from the argument register (an adrp and add pair, adr or mov). A creation
-  whose entry is loaded from a constant array (including the board's guarded stack records in apps/board/main.c)
+  whose entry is loaded from a constant array (including the board's guarded stack records in apps/os/main.c)
   creates one task for each function in the array that no other creation in the same function names;
 - the tasks that register: a creation whose entry function reaches sunstone_deadline_register through direct calls,
   without passing another task creation.
@@ -68,12 +68,12 @@ GATE_RUNS = [['--elf', '{elf:sup}', '--elf', '{elf:ret-gpu}', '--elf', '{elf:ret
 # The sources that create a task or register a deadline owner in the OS images, and the declaration and sizing of the
 # bound: a change to one selects this check. The OS and board applications are listed as directories; a new file
 # outside them that creates a registering task must be added here.
-CHECK_INPUTS = ['apps/os', 'apps/board', 'runtime/deadline.c', 'include/sunstone_deadline.h',
+CHECK_INPUTS = ['apps/os', 'runtime/deadline.c', 'include/sunstone_deadline.h',
                 'include/sunstone_deadline_slot.h', 'apps/os/image-tables.c', 'tools/gate_images.py',
                 'cmake/sunstone-image.cmake', 'drivers/dma/dma_service.c', 'drivers/gpu/gpu_queue.c',
                 'drivers/gpu/pvr_gpu_service.c', 'drivers/net/a733_radio_events.c', 'drivers/net/aic8800_netdev.c',
-                'drivers/net/a733_radio_session.c', 'network', 'drivers/npu/npu_runtime_queue.c', 'drivers/npu/npu_service.c',
-                'drivers/npu/a733_npu_runtime.c', 'platform/a733/dma_pool_session.c', 'runtime/bg_load.c',
+                'drivers/net/a733_radio.c', 'network', 'drivers/npu/npu_runtime_queue.c', 'drivers/npu/npu_service.c',
+                'drivers/npu/a733_npu_runtime.c', 'platform/a733/a733_dma_pool.c', 'runtime/bg_load.c',
                 'apps/latency/workload.c', 'runtime/latency.c']
 OBJDUMP = '/usr/lib/llvm-21/bin/llvm-objdump'
 # The task creations: the function and the argument register that holds the new task's entry function.
@@ -104,8 +104,6 @@ EXCLUDED = {}
 CALLBACKS = {
     'audio.c:mask': 'the I2S stream\'s retirement callback (dma_service_bind_retirement), called by the dma-service worker, '
                     'which registers at its entry (drivers/dma/dma_service.c)',
-    'dma.c:mask': 'the RAM-copy service\'s retirement callback (dma_service_bind_retirement), called by the dma-service '
-                  'worker, which registers at its entry',
 }
 # Creating functions reached only through a function pointer, with the term whose tasks reach that pointer: their
 # registering creations belong to that term.
@@ -358,8 +356,8 @@ class Image:
 def columns(text, python_linked):
     """Expand the rows with the same interpreter selection as the linked image."""
     declarations = text + '''
-#define COUNT_ROW(name, prefix, start, with, owners) SS_CHECK_ROW(name, owners)
-OS_START_ROWS(COUNT_ROW)
+#define COUNT_ROW(NAME, name, prefix, start, with, owners, class) SS_CHECK_ROW(name, owners)
+OS_SERVICE_ROWS(COUNT_ROW)
 SS_CHECK_BOARD(OS_BOARD_DEADLINE_OWNERS)
 SS_CHECK_LATENCY(OS_LATENCY_PRECISE_OWNERS)
 '''
@@ -368,7 +366,7 @@ SS_CHECK_LATENCY(OS_LATENCY_PRECISE_OWNERS)
                               text=True, capture_output=True, check=True).stdout
     rows = {name: int(count.rstrip('uU')) for name, count in
             re.findall(r'SS_CHECK_ROW\("([^"]+)",\s*([^)]+)\)', expanded)}
-    assert rows, 'no OS_START_ROWS in preprocessed service declaration'
+    assert rows, 'no OS_SERVICE_ROWS in preprocessed service declaration'
     def value(name):
         return int(re.search(r'SS_CHECK_%s\((\d+)[uU]?\)' % name, expanded).group(1))
     return rows, value('BOARD'), value('LATENCY')
@@ -450,7 +448,7 @@ def compare(results, text):
         image = Path(path).parent.name + '/' + Path(path).name
         for name in r['starts']:
             if name not in rows:
-                refusals.append('%s: start entry "%s" has no row in OS_START_ROWS' % (image, name))
+                refusals.append('%s: start entry "%s" has no row in OS_SERVICE_ROWS' % (image, name))
         limits = {name: rows.get(name, 0) for name in r['starts']}
         limits['board'] = board
         limits['latency'] = latency
@@ -542,7 +540,7 @@ def second_rtc_task(text):
 
 def raised_rtc_column(text):
     """apps/os/os-services.h with the RTC column raised by one."""
-    raised = re.sub(r'(X\("rtc", os_rtc, os_rtc_start, OS_ALWAYS, )1\)', r'\g<1>2)', text)
+    raised = re.sub(r'(X\(RTC, "rtc", os_rtc, os_rtc_start, OS_ALWAYS, )1(, OS_OPTIONAL\))', r'\g<1>2\2', text)
     assert raised != text, 'apps/os/os-services.h no longer has the RTC row the mutant raises'
     return raised
 

@@ -13,9 +13,21 @@ p.add_argument('--output',type=Path,required=True)
 p.add_argument('--baseline',default='9f7c1b00')
 a=p.parse_args();a.output.mkdir(parents=True,exist_ok=True)
 link=['-Wl,--wrap=ulTaskGenericNotifyTake']
+# The worker cores of a main core and the peer's preferred core, as the OS's application.c defines them; that file links the
+# whole OS, so the check compiles these three functions alone.
+def extract(text,name):
+    start=text.index('\n'+name+'(')+1
+    depth,end=1,text.index('{',start)+1
+    while depth:
+        depth+=(text[end]=='{')-(text[end]=='}');end+=1
+    return text[start:end]+'\n'
+application=(ROOT/'apps/os/application.c').read_text()
+placement=a.output/'worker-cores.c'
+placement.write_text('#include <stdint.h>\n#include "sunstone_app.h"\n'+''.join(
+    extract(application,n) for n in ('uint32_t os_worker_cores','unsigned os_preferred_worker','unsigned os_first_worker')))
 def build(source,name,baseline=False):
-    target=host_rtos.build(a.output,['checks/gpu-clients.c',source,'apps/os/gpu-share.c','apps/os/grants.c'],name,
-        defines=['GPU_CLIENT_BASELINE=1','PVR_GPU_SERVICE_CLIENTS=PVR_GPU_SERVICE_NO_CLIENT'] if baseline else [],includes=([baseline_headers] if baseline else [])+[ROOT/'apps/os'],link=[] if baseline else link,
+    target=host_rtos.build(a.output,['checks/gpu-clients.c',source,'apps/os/gpu-share.c',placement],name,
+        defines=['GPU_CLIENT_BASELINE=1','PVR_GPU_SERVICE_CLIENTS=PVR_GPU_SERVICE_NO_CLIENT'] if baseline else [],includes=([baseline_headers] if baseline else [])+[ROOT/'apps/os',ROOT/'platform/a733-smp-cached'],link=[] if baseline else link,
         flags=['-w'] if source!=ROOT/'drivers/gpu/gpu_queue.c' else [])
     return host_rtos.run(target)
 baseline_headers=a.output/'baseline-include'

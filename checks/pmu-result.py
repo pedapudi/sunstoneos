@@ -45,15 +45,14 @@ uintptr_t mock_task = 0x1234;
 unsigned test_core(void) { return mock_core; }
 TaskHandle_t xTaskGetCurrentTaskHandle(void) { return (void *)mock_task; }
 TaskHandle_t os_application_main_task(void) { return (void *)0x1234; }
-static struct ss_grant grant = {.main_core = 2};
-const struct ss_grant *ss_grant(void) { return &grant; }
-static void model_main(const struct ss_grant *grant) { (void)grant; }
+uint32_t ss_main_core(void) { return 2; }
+static void model_main(void) {}
 const struct ss_application ss_application = {.name = "model", .main = model_main};
 size_t os_application_result_capacity(void) { return 64; }
 void __real_vApplicationIRQHandler(uint64_t id) { (void)id; }
 void __real_ss_activity_begin(void) {}
 void __real_ss_activity_end(int success) { (void)success; }
-int ss_live(void) { return 1; }
+int ss_stop_requested(void) { return 0; }
 void ss_progress(void) {}
 void vTaskDelay(unsigned ticks) { (void)ticks; }
 void *malloc(size_t n) { (void)n; return (void *)0x41500000; }

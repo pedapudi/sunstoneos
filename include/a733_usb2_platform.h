@@ -3,14 +3,18 @@
 #define SUNSTONE_A733_USB2_PLATFORM_H
 #include "a733_pmic.h"
 #include "a733_typec.h"
+#include "a733_fault_block.h"
 #define A733_USB2_SUPPLIES 5u
 /* Cold, direct USB2 host on TYPEC24. The immutable admission authenticates
  * V1.2 wiring, measured supply stability, independent recovery and exclusion
  * of every remote/secure/IRQ/DMA owner. PCK7/8 and SERDES 100 MHz are inherited
  * ON. Local USB2 reset/gates start off. No reset proves DMA drain.
  */
+/* No deadline: beyond any reading of the microsecond clock (the 24 MHz counter / 24), and still convertible back to
+ * counter ticks without overflow. */
+#define A733_USB2_NO_DEADLINE (UINT64_MAX/24)
 struct a733_usb2_platform_config {
-    uint64_t owner,identity,topology,deadline,lifetime_deadline;
+    uint64_t owner,identity;
     unsigned pck_client,superspeed,companion_root;
     unsigned topology_mode; /* 0 legacy, 1 direct, 2 one self-powered root hub. */
     uint32_t fabric[3],fabric_hz[3]; /* AHB/NSI/MBUS exact held profiles. */
@@ -20,7 +24,6 @@ struct a733_usb2_platform_config {
 struct a733_usb2_platform_ops {
     int (*now)(void *,uint64_t *);
     int (*current)(void *);
-    int (*admit)(void *,const struct a733_usb2_platform_config *);
     int (*enter)(void *,uint64_t);
     void (*leave)(void *);
     void (*retain)(void *);
@@ -52,6 +55,8 @@ struct a733_usb2_platform {
     atomic_uint busy;
     uint64_t deadline,last_now;
     unsigned phase,supply_index,held,failed,clock_retained,rail_retained;
+    uint32_t fault_order; /* a733_fault_order.h: taken at the first fault */
+    enum a733_fault_block block; /* what the first fault did to the host's own gates and reset */
     unsigned serdes_step; /* The SERDES phase's step; see serdes() in a733_usb2_platform.c. */
     unsigned ss_phase,ss_failed;uint64_t ss_wait;
     unsigned stop_phase,ss_stop_phase,ss_published;

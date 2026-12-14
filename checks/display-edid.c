@@ -60,7 +60,7 @@ struct aux_model {
     unsigned address, segment, offset, block, reply_count, reply_bytes, requests;
     unsigned pending_byte, mot;
 };
-static int admit(void *ctx,unsigned op){(void)ctx;return op==0;}
+static int armed(void *ctx){(void)ctx;return 0;} /* the check never starts the stream */
 static int barrier(void *ctx){(void)ctx;return 1;}
 static int clock_us(void *ctx,uint64_t *now){*now=++((struct aux_model *)ctx)->now;return 1;}
 static int wait_us(void *ctx,uint32_t us,uint64_t deadline)
@@ -124,7 +124,7 @@ static void check_aux(int want,unsigned blocks)
     struct aux_model model={0};
     struct a733_dp controller={0};
     const struct a733_dp_config config={
-        .ops={admit,read_reg,write_reg,barrier,clock_us,wait_us},.context=&model,
+        .ops={armed,read_reg,write_reg,barrier,clock_us,wait_us},.context=&model,
         .owner=1,.deadline=10000000,.polarity=1,.apb_hz=24000000,
     };
     assert(a733_dp_init(&controller,&config));

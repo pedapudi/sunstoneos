@@ -19,7 +19,7 @@ one pixel of a projected visible face edge and discrepancies everywhere else.
 A byte-identical run has zero in both counts across 245,760 pixels. Check the
 separate GPU receipt for 60 completed frames.
 
-## Session inputs
+## Inputs
 
 Run the host producer with a directory outside the source checkout.
 
@@ -30,8 +30,9 @@ python apps/vulkan-cube/host.py --out "$B/reference"
 The producer uses the cached SPIR-V tools and Mesa headers. It loads the
 system llvmpipe Vulkan driver directly. Use `--mesa` for a different Mesa
 source directory and `--icd` for the path to the llvmpipe driver. The producer
-prints the device name and each input's SHA-256. It writes five files to supply
-to `tools/session.py build` as repeated `--input` arguments in this order.
+prints the device name and each input's SHA-256. It writes five files, which
+the application reads under their own names from `/input/` on the volume: pass
+each to the runner as `--input PATH`.
 
 1. `cube.vert.spv` contains the vertex shader.
 2. `cube.frag.spv` contains the fragment shader.
@@ -39,11 +40,9 @@ to `tools/session.py build` as repeated `--input` arguments in this order.
 4. `reference.bgra` contains the 60 reference frames in row order without padding.
 5. `edge-mask.bin` contains one bit per pixel in frame and row order, least significant bit first. A set bit means the pixel centre is less than one pixel from a visible face edge.
 
-Grant the session the GPU and the CPU clock. Reserve 1,724 bytes for the
-result and select `host.py` as its decoder. The 60 fences have 200 ms each.
-A `--run-us 16000000` session reserves the remaining four seconds for the
-clock start, pipeline creation, recording, pixel checks and teardown. The
-five-second return reserve is outside that interval. The decoder reports the first differing
+The application declares its 1,724-byte result (`ss_result_bytes`); `host.py`
+decodes it. The 60 fences have 200 ms each, and the first Vulkan call starts the
+GPU. The decoder reports the first differing
 pixel with its frame number, coordinates and both BGRA values. A Vulkan error
 records its result code, the source line in `cube.c` and the number of completed
 frames. The [board measurement](../../docs/evidence/gpu-vulkan-on-board.jsonl)

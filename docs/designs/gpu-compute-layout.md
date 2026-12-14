@@ -180,7 +180,7 @@ IEEE-754 across all 65,536 half-precision bit patterns.
 ## Static compiler measurements
 
 All ten compute shaders and both diagnostic bandwidth probes compile with zero
-spills and zero private scratch under `apps/gpu-program/compile.py` against
+spills and zero private scratch under `tools/gpu-program-compile.py` against
 both pristine Mesa `86c7176d` and the repository's SDK PCO overlay
 (`sdk/mesa/pco-*.patch`). Every overlay compute shader fits inside the 8 KiB
 L0 USC instruction cache (`hotB <= 3,786 B`).
@@ -237,5 +237,4 @@ available.
   AArch64 application linking the SDK library and ten compiled programs across
   twelve measured slots (eight compute kernels plus four diagnostic probes:
   `gemm_f32_k128`, `bw_ld4_slc`, `bw_ld4_dram`, `bw_ld16_rep`). Passes
-  `tools/sunstone-image-link.py`, offline EL3 session admission
-  (`tools/session.py check --admit`), and offline `tools/board.py check`.
+  `tools/sunstone-image-link.py` and offline `tools/board.py check`.

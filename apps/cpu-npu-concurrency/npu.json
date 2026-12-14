@@ -4,6 +4,5 @@
   "graphs": 1,
   "links": 0,
   "graph_bytes": 1048576,
-  "tensor_bytes": 1097728,
-  "observe": true
+  "tensor_bytes": 1097728
 }

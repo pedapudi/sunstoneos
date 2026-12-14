@@ -4,13 +4,11 @@
 #include "task.h"
 #include "platform.h"
 #include <string.h>
-static const struct ss_grant grant={.main_core=6,.worker_cores=0xbf,.finish_by_us=10000000};
 static StaticTask_t main_state;
 static StackType_t main_stack[2048];
 void cpu_reliability_init(void);
-void cpu_reliability_main(const struct ss_grant *);
-const struct ss_grant *ss_grant(void){return &grant;}
-int ss_live(void){return 1;}
+void cpu_reliability_main(void);
+int ss_stop_requested(void){return 0;}
 void ss_progress(void){}
 int ss_throttled(void){return 0;}
 int ss_clock_ready(void){return 1;}
@@ -36,7 +34,7 @@ void *ss_task_create_static_affinity_set(void (*entry)(void *),const char *name,
     return xTaskCreateStaticAffinitySet(entry,name,stack_words,arg,(UBaseType_t)priority,(StackType_t *)stack,
         (StaticTask_t *)tcb,(UBaseType_t)affinity);
 }
-static void main_entry(void *unused){(void)unused;cpu_reliability_main(&grant);}
+static void main_entry(void *unused){(void)unused;cpu_reliability_main();}
 void a733_smp_diagnostic_start(void)
 {
     configASSERT(xTaskCreateStaticAffinitySet(main_entry,"cpu-rel-main",2048,NULL,2,

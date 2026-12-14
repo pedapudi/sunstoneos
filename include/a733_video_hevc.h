@@ -30,7 +30,7 @@ _Static_assert(sizeof(struct a733_hevc_plan)==26*sizeof(uint32_t),"HEVC plan hol
  * picture and one P picture referencing it: progressive Main 4:2:0 8-bit,
  * 640x480, CTB64, one independent slice per picture, no tiles, wavefronts,
  * scaling lists, PCM, long-term references or weighted prediction. ranges are
- * the session's two picture extents; the IDR range ends with its slice and the
+ * the stream's two picture extents; the IDR range ends with its slice and the
  * P range starts with its start code. The whole plan validates before any
  * publication or device use. Failure leaves the output untouched. The
  * workspace is private, at least a733_hevc_parser_bytes() and serialized. */

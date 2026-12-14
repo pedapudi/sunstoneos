@@ -292,10 +292,10 @@ def run_reader(work, name, words, values, restore=True, reuse_output=False):
     assert set(fel.ops) <= {'read', 'readl', 'write'}, fel.ops
     if reuse_output:
         assert (evidence / 'earlier.json').read_text() == 'preserve earlier evidence\n'
-        sessions = list(evidence.glob('*/session.json'))
-        assert len(sessions) == 1 and not (evidence / 'session.json').exists()
-        evidence = sessions[0].parent
-    return json.loads((evidence / 'session.json').read_text()), fel.commands, quarantined, error
+        runs = list(evidence.glob('*/run.json'))
+        assert len(runs) == 1 and not (evidence / 'run.json').exists()
+        evidence = runs[0].parent
+    return json.loads((evidence / 'run.json').read_text()), fel.commands, quarantined, error
 
 
 def check_reader(work):
@@ -641,11 +641,10 @@ def main():
             relative = Path(os.path.relpath(bundle/'image.elf', Path.cwd()))
             assert str((bundle/'image.elf').resolve()) in renderer.render(bundle.parent/'board-image.json', relative)
             record = json.loads((bundle.parent/'board-image.json').read_text())
-            record['board_image'].update(template='session', inputs=['input.bin'])
+            record['board_image'].update(inputs=['input.bin'])
             paths_manifest = bundle.parent/'relative-inputs.json'
             paths_manifest.write_text(json.dumps(record))
             rendered = renderer.render(paths_manifest)
-            assert str((bundle.parent/'session').resolve()) in rendered
             assert str((bundle.parent/'input.bin').resolve()) in rendered
         prepared[name] = {'files': len(files), 'timeout_seconds': timeout}
     assert (run_dir / 'read-good/bundle/board-read.py').read_bytes() == (ROOT / tool.READER).read_bytes()

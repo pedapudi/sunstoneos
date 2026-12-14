@@ -8,6 +8,9 @@
 #define SUNSTONE_USB_HOST_GENERIC 0
 #endif
 #define A733_XHCI_TRANSFER_BYTES 4096u
+/* No deadline: beyond any reading of the microsecond clock (the 24 MHz counter / 24), and still convertible back to
+ * counter ticks without overflow. */
+#define A733_XHCI_NO_DEADLINE (UINT64_MAX/24)
 #define A733_XHCI_SERIAL_RING_TRBS 3u /* One pending TRB, a dequeue gap and a Link TRB. */
 /* Hub tiers below the root port: USB 2.0 section 4.1.1 allows five hubs in
  * series, and the xHCI route string (section 6.2.2) holds five port nibbles. */
@@ -157,14 +160,13 @@ struct a733_xhci {
     struct a733_xhci_trb *commands,*events;
     uint8_t *dcbaa,*erst,*scratch;
     uint64_t command_pa,event_pa,dcbaa_pa,erst_pa;
-    uint64_t generation,deadline,lifetime_deadline,last_now,command_deadline,command_pointer;
+    uint64_t generation,deadline,last_now,command_deadline,command_pointer;
     unsigned phase,failed,announced,removed,detaching,operational,runtime,doorbell;
     unsigned fault_line; /* The a733_xhci.c line of the first failure, for the owner's failure report. */
-    /* Why guard() first refused, for the same report: 1 failed or device memory moved, 2 the counter or lifetime before
-     * the liveness call, 3 the deadline before it, 4 the provider's liveness was neither 0 nor 1, 5 the counter, lifetime
-     * or deadline after it. */
+    /* Why guard() first refused, for the same report: 1 failed or device memory moved, 2 the counter before the liveness
+     * call, 3 the deadline before it, 4 the provider's liveness was neither 0 nor 1, 5 the counter or deadline after it. */
     unsigned guard_fault;
-    /* Which bound set the active poll's deadline, for the same report: 1 lifetime, 2 port reset, 3 command (TRB type in
+    /* Which bound set the active poll's deadline, for the same report: 1 none (A733_XHCI_NO_DEADLINE), 2 port reset, 3 command (TRB type in
      * 7:3), 4 a device's detach or port readiness, 5 an endpoint; device index 11:8, endpoint index 15:12, the
      * endpoint's pending state 19:16, the device's detach state 23:20 and port readiness 27:24. For a port reset (2):
      * the reset state in 11:8 and the reset's allowance in milliseconds in 27:12. */
@@ -214,7 +216,7 @@ static inline unsigned a733_xhci_device_count(const struct a733_xhci *x)
  */
 int a733_xhci_init(struct a733_xhci *,const struct a733_xhci_ops *,void *,
     struct device_memory_pool *,struct device_memory_lease,uint64_t generation,
-    uint64_t deadline,uint64_t lifetime_deadline);
+    uint64_t deadline);
 /* At most one event and one state transition per call. Software deadlines do
  * not recover a stalled peripheral/interconnect; qualified recovery is required.
  */

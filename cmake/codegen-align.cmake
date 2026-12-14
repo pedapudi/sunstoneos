@@ -19,24 +19,23 @@ set(SUNSTONE_STRICT_ALIGN
   # Before the MMU, at EL3, and the code that enables the translation: data accesses with the MMU off are Device accesses.
   "/platform/"
   "/arch/"
-  "/os-image/(boot|continue|continue-sealed|platform)\\.[cS]$"
+  "/os-image/(boot|continue|platform)\\.[cS]$"
   "/freertos-a733-smp-cached/continue-core\\.c$"
-  "/apps/os/(admission|lifetime|boot|cpu-return[^/]*|sealed|identity)\\.[cS]$"
-  # The session decoder and the digest of it run at EL3 from the boot (a733_smp_boot -> a733_smp_contract_valid and
-  # board_session_prepare), before the MMU is on; checks/codegen-alignment.py finds such units by the calls from the EL3 roots.
-  "/apps/os/(session|grants|capture|npu-declaration)\\.c$"
-  "/drivers/npu/npu_declaration\\.c$"
+  "/apps/os/(admission|boot|continue|platform|cpu-return[^/]*|identity)\\.[cS]$"
+  # The digest runs at EL3 from the boot, before the MMU is on; checks/codegen-alignment.py finds such units by the calls
+  # from the EL3 roots.
   "/drivers/storage/storage_digest[a-z_]*\\.[cS]$"
   # Registers, and the controllers' FIFOs and descriptors in Device or non-cacheable memory.
   "/drivers/[^/]+/[^/]*_native[^/]*\\.[cS]$"
   "/drivers/(board|clock|crypto|dram|gpu|i2c|pinctrl|power|thermal|usb)/"
   "/drivers/storage/(sunxi_mmc|sunxi_sdio|a733_mmc_platform_native)\\.c$"
   "/drivers/npu/(a733_npu_controller|a733_npu_memory|a733_npu_mmu|a733_npu_platform|a733_npu_sequence|a733_npu_startup|npu_runtime_queue)\\.c$"
-  "/apps/os/(large_sd|watchdog|perf|cpu|thermal|wifi_credential)\\.c$"
+  "/apps/os/(large_sd|watchdog|perf|cpu|thermal)\\.c$"
   # The memory routines that pre-MMU and Device callers link; the relaxed units link runtime/memory_unaligned.c.
   "/runtime/(memory|memmove)\\.c$"
   "/tinyusb-[^/]+/"
-  "/storage-maintenance/")
+  # The kernel port with the privileged-task hook and the patched USB0 device controller (cmake/sunstone-os-core.cmake).
+  "/os-image/(port\\.c|tinyusb/)")
 # Strict by default: these trees hold registers and device queues, and a unit in them is relaxed only when the relaxed list below
 # names it. They are not checked against that list.
 set(SUNSTONE_STRICT_ALIGN_DEFAULT
@@ -60,12 +59,12 @@ set(SUNSTONE_RELAXED_ALIGN
   "/runtime/(counter_clock|cpu_topology_app|cxx_terminate|deadline-a733|deadline|device_memory_pool|new_delete|newlib|newlib_smp|newlib_syscalls_smp|npu_app|npu_app_queue|memory_unaligned|wallclock)\\.cc?$"
   "/network/allocator\\.c$"
   # The OS tasks and services.
-  "/apps/os/(application|client|irq|large|large_load|npu|npu-client|npu-graph-index|npu-irq|npu-observe|npu-queue|services|start|usb-service|usb0)\\.c$"
-  "/apps/board/(audio|radio)\\.c$"
+  "/apps/os/(application|client|irq|large|npu|npu-client|npu-graph-index|npu-irq|npu-observe|npu-queue|services|start|usb-service|usb0)\\.c$"
+  "/apps/os/board-radio\\.c$"
   # The NPU graph decoder and assembler, the runtime that places the graphs and the service ring.
   "/drivers/npu/(nbg_assembly|nbg_checksum|nbg_model|nbg_relocation|a733_npu_runtime|a733_npu_runtime_interim|npu_idle|npu_pool|npu_queue|npu_service)\\.c$"
   # The radio protocol and the file system, which parse frames and directory entries from buffers.
-  "/drivers/net/(aic8800_[a-z_]*|a733_radio_result|a733_radio_session|a733_radio_platform|a733_radio_entropy)\\.c$"
+  "/drivers/net/(aic8800_[a-z_]*|a733_radio_result|a733_radio|a733_radio_platform|a733_radio_entropy)\\.c$"
   "/drivers/storage/(fat32_ro|fat32_rw|sdio_card)\\.c$"
   # The network task, its TCP and lwIP, which work on frames and socket rings in cached memory from the ledger
   # (sunstone_net_memory, apps/os/large.c).

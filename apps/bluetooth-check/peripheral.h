@@ -11,6 +11,8 @@ struct bluetooth_peripheral_exact_input {
     uint32_t exact;
 };
 
-_Noreturn void bluetooth_check_peripheral(const struct ss_grant *grant);
+/* The peripheral case: in is the peer record, a struct bluetooth_peripheral_input or, for the exact case, a
+ * struct bluetooth_peripheral_exact_input, bytes long. */
+_Noreturn void bluetooth_check_peripheral(const void *in, size_t bytes);
 
 #endif

@@ -137,7 +137,7 @@ static int stream_intact(const struct npu_convolution *c,unsigned k)
  * preparation: the private model copy, descriptors, coefficients or shader,
  * and both command streams. The bootstrap publication (OPEN) and CLOSE check
  * them; a job publication checks only the selection. A change between them is
- * found at CLOSE, which then refuses and retains the session. Startup,
+ * found at CLOSE, which then refuses and retains every resource. Startup,
  * activation and stop hash nothing. */
 static int unchanged(struct npu_convolution *c,int job)
 {
@@ -367,11 +367,6 @@ int npu_convolution_prepare(struct npu_convolution *c,const struct npu_convoluti
         digest((void *)b->cpu,c->stream_bytes[k],c->stream_digest[k]);
         if(!stream_intact(c,k))return fault(c);
     }
-#if defined(SUNSTONE_NPU_LARGE_GRAPH) && defined(SUNSTONE_NPU_FINITE_RETURN)
-    /* The finite image's pool is cleared once; the bootstrap publication
-     * cleans and invalidates it, and the device alone uses it afterwards. */
-    memset((void *)c->buffers[NPU_CONVOLUTION_POOL].cpu,0,c->buffers[NPU_CONVOLUTION_POOL].bytes);
-#endif
     c->prepared=1;return 1;
 }
 /* NPU register access only while the bound startup is READY, which requires
@@ -491,7 +486,12 @@ int npu_convolution_bind(struct npu_convolution *c,struct a733_npu_startup *star
 static enum a733_npu_platform_result platform_step(struct npu_convolution *c,int stop)
 {
     if(!c || !c->bound || !c->startup || xTaskGetSchedulerState()!=taskSCHEDULER_RUNNING ||
-       xTaskGetCurrentTaskHandle()!=c->startup->task || !good(c))return A733_NPU_PLATFORM_RETAINED;
+       xTaskGetCurrentTaskHandle()!=c->startup->task)return A733_NPU_PLATFORM_RETAINED;
+    /* A fault resets the NPU's own block through the startup, once no job can still be running (the runtime's rule). */
+    if(!good(c)) {
+        if(npu_service_irq_stopped(&c->service))a733_npu_startup_retain(c->startup);
+        return A733_NPU_PLATFORM_RETAINED;
+    }
     if(stop && !atomic_load_explicit(&c->closed,memory_order_acquire))return A733_NPU_PLATFORM_RETAINED;
     enum a733_npu_platform_result result=stop ? a733_npu_startup_stop(c->startup) :
         a733_npu_startup_step(c->startup);
@@ -521,7 +521,7 @@ static int send(struct npu_convolution *c,enum npu_service_operation op,
         if(!c->ready || c->job || !input || bytes!=c->input_bytes ||
            !timeout || timeout>INT64_MAX || private_overlap(c,(uintptr_t)input,bytes))return 0;
         c->job_submit_ticks=ticks();
-#if defined(SUNSTONE_NPU_LARGE_GRAPH) && !defined(SUNSTONE_NPU_FINITE_RETURN)
+#if defined(SUNSTONE_NPU_LARGE_GRAPH)
         /* Restore the entire intermediate allocation, including padding, only
          * while the previous job is reaped and the memory callback is idle.
          * Existing WRITE-role publication cleans/invalidates these CPU writes.

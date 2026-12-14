@@ -54,7 +54,7 @@ Startup took 4.0 ms, and all four ShuffleNetV2 outputs matched in
 inference took 2.91 ms from doorbell to interrupt and about 3.3 ms end to end.
 The added cold master-gate acquisition is software-tested and remains
 physically unqualified.
-The design and its budgets are in [designs/npu-board.md](designs/npu-board.md),
+The design and its budgets are in [designs/npu-board.md](history/npu-board-20261213.md),
 the routing, power order and adoption in
 [designs/npu-sram-route.md](designs/npu-sram-route.md), and the software-model
 counts in [evidence/npu-board.jsonl](evidence/npu-board.jsonl).
@@ -69,7 +69,7 @@ power-domain owner. The configuration holds:
 - the fabric record: the AHB, NSI and MBUS selector, divisor and enable words
   with their exact rates ([platform tables](npu-platform.md));
 - the owner identity used for the clock, rail and row requests;
-- the session deadline in counter microseconds;
+- the deadline in counter microseconds (the OS passes `OS_NO_DEADLINE_US`);
 - the image's PCK client number for the NPU.
 
 Initialization refuses a fabric record outside the supported SYS24 and PERI0
@@ -209,7 +209,7 @@ lets the existing power-domain owner adopt the domain and pin its rail
 without a PCK600 write.
 An OFF domain follows the owner's normal power-on sequence. A mismatched or
 transitioning policy/status pair refuses before any NPU write. Neither
-state establishes exclusive ownership: the supervised image still needs
+state establishes exclusive ownership: the image still needs
 the startup confinement, drain and ownership admissions.
 
 The physical read session at
@@ -248,8 +248,8 @@ gate closed. A
 LOCK that never appears leaves PLL_NPU enabled with its output gate closed.
 A routing word that already reads NPU refuses in the pass; one that does not
 read back at the open stage retains before any reset is released. Further calls return RETAINED without
-device access, and every failure closes the register window. Recovery is
-supervised whole-board power removal.
+device access, and every failure closes the register window. Recovery is the
+armed WDT0's board reset.
 
 ## Local stop after CLOSE
 
@@ -272,10 +272,10 @@ whole-board power removal. Normal stopped startup can use the explicit
 [restart handshake](#normal-restart-within-one-powered-lifetime) below; ordinary
 bindings remain terminal. A later image in the same power lifetime starts again by
 adoption. The board image supplies
-[thermal admission and orderly stop](designs/npu-board.md#thermal-admission-and-orderly-stop),
-and the optional [finite thermal image](../apps/npu-finite/ENTRY.md) supplies
+[thermal admission and orderly stop](history/npu-board-20261213.md#thermal-admission-and-orderly-stop),
+and the optional finite thermal image (since removed) supplies
 polling admission and bounded cleanup through the same sensor policy.
-The supervised OS profile also supplies an NPU client with thermal admission
+The OS image also supplies an NPU client with thermal admission
 and an orderly-stop gate in `apps/os/npu.c`. The ordinary numerical image has
 no thermal integration. Stopped-PLL retuning has software coverage only;
 voltage transitions, in-place recovery and thermal qualification remain open. Repeated startup across finite images,
@@ -356,7 +356,7 @@ The baseline interrupt consumer has an opt-in software composition for two
 inference requests separated by CLOSE, local stop and restart. Build it with
 `apps/npu-interrupt/build.py --restart --evidence PATH`. Its identity is
 `npu-interrupt-restart-return-v1`; it accepts neither the large graph nor the
-thermal or checkpoint profile. The [interrupt host](../apps/npu-interrupt/host.py)
+thermal or checkpoint profile. The interrupt host (since removed)
 prepares and captures this diagnostic using its own exact-image restart admission.
 Same-instance physical restart remains unqualified.
 
@@ -433,7 +433,7 @@ ordinary interrupt image cannot acquire restart authority by changing its
 manifest. Built manifests continue to report `physical_admission=false`.
 
 Use `apps/npu-interrupt/host.py session`, `prepare`, `validate` and `run` with
-the existing [finite entry procedure](../apps/npu-finite/ENTRY.md). The session
+the finite entry procedure (since removed). The session
 remains 456 bytes with a 232-byte boot payload. The entry schema remains
 `a733-npu-interrupt-finite-entry-v1`, with the distinct execution profile above.
 In addition to the ordinary finite and interrupt evidence, its `restart` field
@@ -470,11 +470,10 @@ remains applicable. Against its preserved restart image, executable text and
 mutable storage are unchanged; immutable storage grows by 32 bytes. No hot-path
 operation, allocation, task, queue, MMIO access or wake-up is added.
 
-A physical proposal still needs current board/lifetime grants, DDR and survey
+A physical proposal still needs DDR and survey
 continuity, IRQ97 state, stable 800 mV supply, exact-image root review and the
 restart ownership review. Fresh DDR alone supplies none of the other authority.
-Run one supervised RAM-only attempt with manual power recovery available and
-stop after the first transport failure. Normal restart, fault recovery, thermal
+Run one attempt and stop after the first transport failure. Normal restart, fault recovery, thermal
 response and full domain OFF remain separate physical qualification gaps.
 
 ## Service activation

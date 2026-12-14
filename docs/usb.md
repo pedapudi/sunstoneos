@@ -126,7 +126,7 @@ Run it when changed inputs require physical validation:
 The check stops at the first failed request. It does not retry connections or
 reset the board after a failure. Inspect host USB metadata to establish that
 ROM returned independently before using `tools/read-returned-result.py` to
-retrieve retained diagnostics. Pass the failed session's evidence directory
+retrieve retained diagnostics. Pass the failed run's evidence directory
 and the same `--fel` executable. That reader refuses an active native service.
 
 The host model in `checks/usb-diagnostic-protocol/check.py` compiles the
@@ -163,26 +163,26 @@ Raw evidence is in `~/.cache/sunstoneos/evidence/usb-20261015-234013`.
 It includes transactions, input hashes, upload readback, and the returned result.
 The result reports stage 5 and status 0. The compiled-driver result is recorded
 in `usb-zlp.json`; monitor renewal evidence is in `monitor-renewal.json` under
-the same evidence root. Earlier failed sessions returned automatically and
+the same evidence root. Earlier failed runs returned automatically and
 retain traces that distinguish control-transfer and zero-length-packet defects.
 
 The host script now preserves the previous diagnostic header while waiting for
 the USB cooldown and checks the returned ROM revision explicitly. These host
-sequencing changes followed the successful session and received source and
+sequencing changes followed the successful run and received source and
 syntax checks; they did not change the firmware image. No repeat of the physical
-session was needed for those changes.
+run was needed for those changes.
 
-This result establishes one bounded diagnostic session from a ROM-initialized
+This result establishes one bounded diagnostic run from a ROM-initialized
 board. It does not establish sustained throughput, long-duration stability,
 full-speed operation, suspend/resume, other USB classes, or arbitrary fault
 recovery. Those checks remain part of the USB qualification issue.
 
 ## Native application USB0 service
 
-Supervised native applications own USB0 through the board providers and
-expose a vendor result channel on the same endpoints. Most applications
+The OS owns USB0 through the board providers and
+exposes a vendor result channel on the same endpoints. Most applications
 derived from the board image include the shared header
-`apps/board/usb0_service.h`.
+`apps/os/usb0_service.h`.
 It supplies their device, configuration, qualifier and string descriptors
 from a per-image identity: product ID, device revision and product, serial and
 interface strings. It also supplies the TinyUSB platform hooks, the provider
@@ -192,19 +192,19 @@ exchange and transmit accounting.
 Each image has a build ID: a SHA-256 digest of its listed source, header and
 patch inputs, which evidence and fixture records use to name the binary. A
 change to the shared header must change the build ID of every image that
-compiles it, so only images whose build identity hashes every `apps/board/*.h`
+compiles it, so only images whose build identity hashes every `apps/os/*.h`
 file may include it. The board image and the images that inherit its board
 inputs qualify, as do the board, storage-read and eMMC single-core images.
 The images that use the header are the board image and the ADC, SPI, UART,
 PCIe, PCIe test, monitor, storage read, JPEG decode and encode, H.264 decode
 and encode, G2D, ISP0, deinterlace, Bluetooth and mimus board images.
 The HEVC and DisplayPort images inherit the board inputs but replace
-`apps/board/usb0.c` and do not compile the header. DisplayPort keeps its own
+`apps/os/usb0.c` and do not compile the header. DisplayPort keeps its own
 copy of the service loop in `apps/displayport/output.c`, which services one
 pass per tick.
 
 The camera, I2S, GPU render, GPU display, HDMI audio, accelerator, NPU
-runtime, NPU large-graph and DSI scanout images do not hash `apps/board/*.h`.
+runtime, NPU large-graph and DSI scanout images do not hash `apps/os/*.h`.
 Neither do the PWM, RTC, thermal and crypto single-core images, which compile
 the same USB source files as their multicore images. All of these application
 USB sources therefore keep their own copies of the descriptors, hooks and
@@ -235,20 +235,21 @@ retained check; they are recorded in [the evidence file](evidence/usb-service.js
 
 ## The OS host channel and console
 
-An OS image answers on USB0 when its session grants `usb-device`. It enumerates
+Every OS image answers on USB0, a core service that starts at boot
+(`apps/os/main.c`). It enumerates
 as `1f3a:efe8`, like the boot ROM, because the host's access rule grants only
 those IDs; `tools/usb-access.py discover()` tells the two apart by device
 revision: `02b3` is the ROM's FEL service and `0100` the OS.
 
 Requests are the 16-byte `ss_host_request` and replies the 64-byte
-`ss_host_frame` header with its payload (`include/sunstone_session.h`).
+`ss_host_frame` header with its payload (`include/sunstone_host.h`).
 Operations below `0x80`, other than the OS reports 5 to 8, belong to the
 application (`ss_host_recv`, `ss_host_send`); the OS owns `0x80` and up. The OS
 replies from its own frame, so an application reply in flight never shares a
 buffer with an OS reply. A request the OS cannot serve, malformed, unknown, or
 arriving while an earlier application request is pending, gets a frame with
 state `SS_HOST_REFUSED` (2) and the reason as text, and the OS drops the rest
-of the OUT stream; the session keeps running. Only broken invariants of the
+of the OUT stream; the OS keeps running. Only broken invariants of the
 OS itself still stop it.
 
 Operation `0x81` (`SS_HOST_CONSOLE_OP`) runs one shell command line on the

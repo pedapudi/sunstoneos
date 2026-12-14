@@ -1,20 +1,14 @@
 #!/usr/bin/env python3
-"""Check the linked integrated OS image's EL3 publication hook for its workloads.
+"""Check the linked integrated OS image's EL3 identity hook (apps/os/identity.c).
 
-Only board_identity_prepare (apps/os/identity.c) executes, under unicorn. The
-exception level, cache state, session validation, cache publication and the
-four SID words are modeled; shared CPU startup does not run. Every image links
-the radio owner:
+Only board_identity_prepare executes, under unicorn; the exception level, SCTLR_EL3, the SID block and the cache
+publication are modeled. The hook runs once at EL3 before the MMU and caches are on, reads the chip's four SID words
+(which the radio owner derives the module's addresses from), publishes the 24-byte record and marks it read:
 
-- every build publishes the session's input regions, and a second call
-  publishes nothing;
-- every build admits workloads 0 to 4; the session decode ties the workload to
-  the device grant;
-- the radio workloads 1 and 3 publish the radio profile and firmware span, read
-  the four chip-ID words and publish them with the session's SID authority; the
-  other workloads publish only the inputs. The hook reads no device bit: the
-  retired headset device's bit 3 changes nothing here (the session decode
-  refuses it).
+- at EL3 with the MMU and data cache off it reads the four words and publishes the record once; a second call
+  publishes nothing and returns 0;
+- at another exception level, or with SCTLR_EL3.M or .C set, it reads and publishes nothing;
+- a publication that fails leaves the record unmarked and returns 0.
 """
 import argparse
 import hashlib
@@ -24,7 +18,7 @@ import re
 import struct
 from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
 from elftools.elf.elffile import ELFFile
-from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE
+from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_READ
 from harness import machine as harness_machine
 from harness import load_segments, map_segments
 from unicorn import arm64_const as reg
@@ -32,17 +26,8 @@ GATE_RUNS = [
     ['--build', '{build:sup}', '--output', '{output}'],
 ]
 
-SESSION = 0x50001000
-SEALED = 0x50002000            # the sealed session: the board prefix, then the typed session header
-DEVICES = 592 + 24             # devices in struct ss_session_header
-RETIRED = 1 << 3               # SS_DEVICE_AUDIO_HEADSET, retired
-WORKLOAD, SID_AUTHORITY, PROFILE_ADDRESS, PROFILE_BYTES = 400, 312, 352, 360
 SID_WORDS = (0x11223344, 0x55667788, 0x99aabbcc, 0xddeeff00)
 DEADLINE = 100000
-# The session's inputs (struct ss_input_fact in the INPUTS extent of the sealed session): address, bytes, digest.
-INPUTS = [(0x44000000, 4096), (0x44200000, 3 << 20)]
-assets = [(address, size, DEADLINE) for address, size in INPUTS]
-SESSION_MAGIC, SESSION_VERSION, EXTENT_INPUTS = 0x324e4f4953534553, 1, 16
 
 
 def main():
@@ -67,31 +52,25 @@ def main():
         return symbols[name][0][0]
     entry = symbol('board_identity_prepare')
     length = symbols['board_identity_prepare'][0][1]
-    hooks = {symbol('board_session_snapshot'): 'snapshot', symbol('board_session_sealed'): 'sealed',
-             symbol('os_session_sealed_bytes'): 'sealed-bytes', symbol('a733_smp_counter'): 'counter',
-             symbol('a733_board_session_valid'): 'valid', symbol('a733_cpu_coherence_publish'): 'publish'}
+    publish_symbol = symbol('a733_cpu_coherence_publish')
+    record_address = None
+    for s in ELFFile(image.open('rb')).get_section_by_name('.symtab').iter_symbols():
+        if s.name == 'identity' and s['st_info']['type'] == 'STT_OBJECT' and s['st_size'] == 24:
+            assert record_address is None, 'two identity records'
+            record_address = s['st_value']
+    assert record_address, 'the image has no identity record'
 
-    def run(workload, calls_made=1, devices=0):
+    def run(calls_made=1, el=12, sctlr=0, published=1):
         cpu = harness_machine()
         map_segments(cpu, segments, extra=((0x50000000, 0x100000), (0x03006000, 0x1000)))
-        session = bytearray(592)
-        struct.pack_into('<I', session, WORKLOAD, workload)
-        struct.pack_into('<Q', session, SID_AUTHORITY, 0x5151)
-        struct.pack_into('<2Q', session, PROFILE_ADDRESS, 0x43000000, 1872)
-        cpu.mem_write(SESSION, bytes(session))
-        facts = b''.join(struct.pack('<QQ32s', address, size, bytes(32)) for address, size in INPUTS)
-        body = struct.pack('<II', EXTENT_INPUTS, len(facts)) + facts
-        header = struct.pack('<QQIIII32s', SESSION_MAGIC, SESSION_VERSION, 592 + 64 + len(body), 1, devices, 0, bytes(32))
-        sealed = bytearray(session + header + body)
-        cpu.mem_write(SEALED, bytes(sealed))
         cpu.mem_write(0x03006200, struct.pack('<4I', *SID_WORDS))
         reads = {}
         for insn in Cs(CS_ARCH_ARM64, CS_MODE_ARM).disasm(bytes(cpu.mem_read(entry, length)), entry):
             if insn.mnemonic == 'mrs':
                 target, name = insn.op_str.lower().split(', ')
                 assert name in ('currentel', 'sctlr_el3'), name
-                reads[insn.address] = (getattr(reg, 'UC_ARM64_REG_' + target.upper()), 12 if name == 'currentel' else 0)
-        calls, returned = [], []
+                reads[insn.address] = (getattr(reg, 'UC_ARM64_REG_' + target.upper()), el if name == 'currentel' else sctlr)
+        sid_reads, calls, returned = [], [], []
 
         def ret(value):
             cpu.reg_write(reg.UC_ARM64_REG_X0, value)
@@ -109,62 +88,39 @@ def main():
                 target, value = reads[address]
                 cpu.reg_write(target, value)
                 cpu.reg_write(reg.UC_ARM64_REG_PC, address + 4)
-            elif address in hooks:
-                kind = hooks[address]
-                if kind == 'snapshot':
-                    ret(SESSION)
-                elif kind == 'sealed':
-                    ret(SEALED)
-                elif kind == 'sealed-bytes':
-                    ret(len(sealed))
-                elif kind == 'counter':
-                    ret(1000)
-                elif kind == 'valid':
-                    ret(1)
-                else:
-                    calls.append(tuple(cpu.reg_read(reg.UC_ARM64_REG_X0 + n) for n in range(3)))
-                    ret(1)
+            elif address == publish_symbol:
+                calls.append(tuple(cpu.reg_read(reg.UC_ARM64_REG_X0 + n) for n in range(3)))
+                ret(published)
+
+        def read(machine, access, address, size, value, unused):
+            sid_reads.append(address)
         cpu.hook_add(UC_HOOK_CODE, hook)
+        cpu.hook_add(UC_HOOK_MEM_READ, read, begin=0x03006200, end=0x0300620f)
         cpu.reg_write(reg.UC_ARM64_REG_X0, DEADLINE)
         cpu.reg_write(reg.UC_ARM64_REG_SP, 0x500f0000)
         cpu.reg_write(reg.UC_ARM64_REG_LR, 0x500ff000)
         cpu.emu_start(entry, 0, count=1000000)
-        return cpu, calls, returned
-
-    def record(cpu, calls):
-        """The published chip-ID record: the session's SID authority and the four words."""
-        address, size, _ = calls[-1]
-        assert size == 24, size
-        authority, *words = struct.unpack('<Q4I', bytes(cpu.mem_read(address, 24)))
-        assert authority == 0x5151 and tuple(words) == SID_WORDS, (authority, words)
+        marked, *words = struct.unpack('<Q4I', bytes(cpu.mem_read(record_address, 24)))
+        return calls, returned, sid_reads, marked, tuple(words)
 
     cases = []
-    # apps/os/os.h: every image admits workloads 0 to 4 here; the session decode ties the workload to the device grant. The
-    # radio's publications and chip-ID read happen only for the radio workloads 1 and 3.
-    admitted = (0, 1, 2, 3, 4)
-    n = len(assets)        # the manifest's INPUT regions, published first; an image with no application has none
-    for workload, devices in [(w, d) for w in (0, 1, 2, 3, 4, 6, 8) for d in (0, RETIRED)]:
-        cpu, calls, returned = run(workload, devices=devices)
-        accepted = workload in admitted
-        assert returned == [int(accepted)], (workload, devices, returned)
-        if not accepted:
-            assert calls == assets[:len(calls)] and len(calls) <= len(assets), (workload, calls)
-        elif workload in (1, 3):
-            assert calls[:n + 2] == assets + [(0x43000000, 1872, DEADLINE), (0x43010000, 0xf0000, DEADLINE)], calls
-            assert len(calls) == n + 3, calls
-            record(cpu, calls)
-        else:
-            assert calls == assets, calls
-        cases.append({'workload': workload, 'devices': devices, 'accepted': accepted, 'publications': len(calls)})
-    workload = 1
-    _, calls, returned = run(workload, calls_made=2)
-    assert returned[0] == 1 and returned[1] == 0 and len(calls) == len(assets) + 3, returned
-    cases.append({'workload': workload, 'second-call-refused': True})
+    calls, returned, sid_reads, marked, words = run(calls_made=2)
+    assert returned == [1, 0], returned
+    assert sid_reads == [0x03006200 + 4 * i for i in range(4)], sid_reads
+    assert calls == [(record_address, 24, DEADLINE)], calls
+    assert marked == 1 and words == SID_WORDS, (marked, words)
+    cases.append({'case': 'el3-once', 'publications': len(calls), 'second-call-refused': True})
+    for name, el, sctlr in (('el1', 4, 0), ('el2', 8, 0), ('mmu-on', 12, 1), ('dcache-on', 12, 4)):
+        calls, returned, sid_reads, marked, _ = run(el=el, sctlr=sctlr)
+        assert returned == [0] and not calls and not sid_reads and not marked, (name, returned, calls, sid_reads, marked)
+        cases.append({'case': name, 'refused': True})
+    calls, returned, sid_reads, marked, _ = run(published=0)
+    assert returned == [0] and len(calls) == 1 and not marked, (returned, calls, marked)
+    cases.append({'case': 'publication-refused', 'marked': False})
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps({'passed': True, 'image_sha256': hashlib.sha256(image.read_bytes()).hexdigest(),
-                                       'radio': radio, 'cases': cases, 'physical_access': False},
-                                      indent=2) + '\n')
-    print('PASS OS identity hook (radio): workloads %s admitted, others refused, %d cases' % (list(admitted), len(cases)))
+                                       'cases': cases, 'physical_access': False}, indent=2) + '\n')
+    print('PASS OS identity hook: SID words read and published once at EL3, %d cases' % len(cases))
 
 
 if __name__ == '__main__':

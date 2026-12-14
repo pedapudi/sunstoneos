@@ -10,10 +10,11 @@ must not take it for FEL, and finds it only when asked for that revision or
 for either device (the access actions, which the session rule serves for both).
 The USB0 console client (tools/usb0_console.py) resets the channel on open,
 drains stale IN data, follows the output frames to the exit status, and
-reports a refusal.
+reports a refusal. Its first failed transfer ends the channel with nothing sent after it.
 """
 import argparse
 import errno
+import os
 import importlib.util
 import pathlib
 from pathlib import Path
@@ -88,7 +89,7 @@ if True:
     else:
         raise AssertionError('two boards gave one access target')
 
-    # The console client against a model of the OS channel (include/sunstone_session.h SS_HOST_CONSOLE_OP).
+    # The console client against a model of the OS channel (include/sunstone_host.h SS_HOST_CONSOLE_OP).
     import struct
     import types
     spec = importlib.util.spec_from_file_location('discover_console', ROOT/'tools/usb0_console.py')
@@ -191,6 +192,45 @@ if True:
         raise AssertionError('a silent OS did not time out')
     finally:
         Device.write = write
+    # USB safety (tools/usb_guard.py): the first failed transfer ends the channel and nothing is sent after it, not even
+    # the closing channel reset. An OUT transfer that times out is a device that does not answer (Unresponsive); one
+    # that finds the device gone (ENODEV) is Gone; a device node that changes under the channel is Gone before any
+    # transfer reaches the new device.
+    for failure, expected in ((Timeout(), console.Unresponsive), (OSError(errno.ENODEV, 'No such device'), console.Gone),
+                              (OSError(errno.EPROTO, 'Protocol error'), console.Unresponsive)):
+        fake.events = []
+        def failing(self, endpoint, data, timeout, failure=failure):
+            self.events.append('write')
+            raise failure
+        Device.write = failing
+        try:
+            console.run(node, 'info', 2, usb=usb)
+        except expected as error:
+            assert fake.events == ['reset', 'write'], (failure, fake.events)
+            assert expected is not console.Unresponsive or console.UNRESPONSIVE in str(error), error
+        else:
+            raise AssertionError(f'{failure!r} did not end the channel')
+        finally:
+            Device.write = write
+    node.parent.mkdir(parents=True, exist_ok=True)
+    node.write_bytes(b'')
+    fake.events = []
+    def replaced(self, endpoint, data, timeout):
+        self.events.append('write')
+        fresh = node.with_name(node.name + '.new')
+        fresh.write_bytes(b'')
+        os.replace(fresh, node)     # a new inode at the same path: the board re-enumerated and the number was reused
+        return len(data)
+    Device.write = replaced
+    try:
+        console.run(node, 'info', 2, usb=usb)
+    except console.Gone:
+        assert fake.events == ['reset', 'write'], fake.events
+    else:
+        raise AssertionError('a replaced device node was not noticed')
+    finally:
+        Device.write = write
+        node.unlink()
 print('PASS usb-access-discover: ENODEV and ENOENT during re-enumeration read as absent; other errors propagate; '
       'the OS USB0 device is not FEL; the console client resets, drains, follows frames, asks again after each bulk '
       'wait and reports refusals')

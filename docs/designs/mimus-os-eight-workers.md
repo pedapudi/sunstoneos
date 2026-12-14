@@ -1,10 +1,10 @@
-# Eight inference workers in the supervised OS
+# Eight inference workers in the OS image
 
-Status: **host-tested**. The supervised OS uses the eight-worker engine and adapter ([mimus-eight-workers.md](mimus-eight-workers.md)) with its model, weights, arithmetic, producer scratch and session format unchanged. The adapter is in the mimus checkout and the admission and link checks are focused host checks; physical execution is **open**.
+Status: **host-tested**. The OS image uses the eight-worker engine and adapter ([mimus-eight-workers.md](mimus-eight-workers.md)) with its model, weights, arithmetic, producer scratch and session format unchanged. The adapter is in the mimus checkout and the admission and link checks are focused host checks; physical execution is **open**. The adapter was written for the board session; the mimus port still needs the entry `void mimus_main(void)` and input files in place of regions.
 
 ## Supported composition and placement
 
-The supported OS composition is supervised recorded recognition on the A76 cluster. It keeps the CPU clock grant and the performance-mode service, including their NPU composition, and the [GPU extension](gpu-eight-workers.md) also admits supervised recorded GPU recognition. Resident recorded CPU/NPU operation uses its own cold entry contract, and resident GPU, microphone capture, radio and headset are excluded. Two-worker configurations keep their rules.
+The supported OS composition is recorded recognition on the A76 cluster. It keeps the CPU clock and performance-mode services, including their NPU composition, and the [GPU extension](gpu-eight-workers.md) also admits recorded GPU recognition. Two-worker configurations keep their rules.
 
 The owner runs on A76 core 6 and the first worker on A76 core 7, both at priority 3, and the remaining workers on A55 cores 0 through 5 at priority 2. The OS PMIC task runs at priority 3 on core 0, USB and thermal services at priority 4, Type-C and power services at priority 5, and the optional NPU client at priority 3 on core 1. Priority 2 keeps A55 inference below these owners while preserving every service affinity. Row partitioning is equal, with no heterogeneous speed ratio.
 
@@ -36,4 +36,4 @@ Records: [mimus-os-eight-workers.jsonl](../evidence/mimus-os-eight-workers.jsonl
 
 ## Open work
 
-1. Run a supervised eight-worker session on a board and measure service latency and recovery.
+1. Run the eight-worker image on a board and measure service latency and recovery.

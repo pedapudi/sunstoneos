@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare the minimum radio firmware bus time with the supervised bootstrap bound.
+"""Compare the minimum radio firmware bus time with the radio bootstrap bound.
 
 The firmware engine sends every patch-table pair as its own padded 512-byte
 CMD53 block and every 1 KiB image chunk as a padded 1,536-byte transfer. This
@@ -10,7 +10,7 @@ the platform's optional four-bit default-speed clock. The result is a lower
 bound: it excludes controller and task latency, card busy time, card setup,
 boot work before the radio platform starts and the time spent polling between
 transfers. The fixed platform power-up waits (supply, module settle and reset)
-are subtracted from the board profile's bootstrap offset. The check fails when
+are subtracted from the OS radio profile's bootstrap bound. The check fails when
 the bus lower bound does not fit in the time that remains. A pass shows only
 that this bound fits; it does not show that the bootstrap meets its deadline.
 The report also counts the minimum controller polls if an owner advances it
@@ -25,8 +25,7 @@ from pathlib import Path
 import re
 import sys
 GATE_RUNS = [
-    ['--firmware', '{cache}/sources/radio/linux-firmware/aic/aic8800d80', '--four-bit', '--profile', 'radio'],
-    ['--firmware', '{cache}/sources/radio/linux-firmware/aic/aic8800d80', '--four-bit', '--profile', 'headset'],
+    ['--firmware', '{cache}/sources/radio/linux-firmware/aic/aic8800d80', '--four-bit'],
 ]
 
 sys.dont_write_bytecode = True
@@ -69,8 +68,6 @@ def main():
     parser.add_argument("--output", type=Path, help="Write the computed budget as JSON")
     parser.add_argument("--four-bit", action="store_true",
                         help="Evaluate the optional four-bit default-speed platform profile")
-    parser.add_argument("--profile", choices=("radio", "headset"), default="radio",
-                        help="Use the radio 40 s or recognition-headset 30 s bootstrap bound")
     args = parser.parse_args()
     data = {}
     for name, expected in BLOBS.items():
@@ -93,12 +90,8 @@ def main():
         source("drivers/storage/sunxi_sdio.c", r"h->card_hz = 400000000u / \(2u \* divisor\)")
         divisor = int(source("drivers/net/a733_radio_platform.c", r"#define WIDE_DIVISOR (\d+)u").group(1))
         module_hz, lines = 400000000 // divisor, 4
-    bootstrap_us = int(source("apps/board/radio_profile.c",
-                              r"#define BOARD_RADIO_BOOTSTRAP_US (\d+)u").group(1))
-    if args.profile == "headset":
-        bootstrap_us = int(source("apps/bluetooth/bluetooth.c",
-                                  r"static uint64_t bootstrap_offset[\s\S]*?\?([0-9]+):40000000;",
-                                  ).group(1))
+    bootstrap_us = int(source("apps/os/radio_profile.c",
+                              r"#define OS_RADIO_BOOTSTRAP_US (\d+)u").group(1))
     bus_hz = module_hz // 2   # sunxi_sdio selects the SDR divide-by-two path.
     # Minimum waits the radio platform holds before the first card command.
     power_up_us = sum(int(source("drivers/net/a733_radio_platform.c",
@@ -146,7 +139,7 @@ def main():
                           "minimum_unbatched_tick_seconds": (polls - 1) / tick_hz}
     worst = max(r["lower_bound_seconds"] for r in results.values())
     budget = (bootstrap_us - power_up_us) / 1e6
-    report = {"profile": args.profile, "module_hz": module_hz, "bus_hz": bus_hz, "data_lines": lines, "patch_table_pairs": pairs,
+    report = {"module_hz": module_hz, "bus_hz": bus_hz, "data_lines": lines, "patch_table_pairs": pairs,
               "bootstrap_offset_seconds": bootstrap_us / 1e6, "power_up_wait_seconds": power_up_us / 1e6,
               "bootstrap_budget_seconds": budget, "images": results,
               "lower_bound_seconds": worst, "within_budget": worst < budget,

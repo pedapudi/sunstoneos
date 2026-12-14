@@ -59,7 +59,7 @@ void ss_usb_serial_changed(unsigned n,bool attached) {
  bool any=false; for(unsigned i=0;i<SS_USB_SERIAL_PORTS;i++) any|=ports[i].attached;
  if(ports[n].identify==3 || !any) os_usb_service_serial_identity(NULL);
  ports[n].identify=0;
- if(!any) os_usb_service_disconnected(SS_DEVICE_USB_SERIAL);
+ if(!any) os_usb_service_disconnected(OS_USB_SERIAL);
 }
 /* A USB string descriptor (UTF-16LE after its two-byte header) as UTF-8 in out[size], cut on a character boundary.
  * Surrogate pairs combine; an unpaired surrogate becomes U+FFFD. */
@@ -87,7 +87,7 @@ static void identified(unsigned n,bool read) {
  struct native_port *p=&ports[n];
  struct ss_usb_serial_identity id={.attachment=++attachments,.vid=p->vid,.pid=p->pid};
  if(read) utf8_from_string(p->string,sizeof(p->string),id.serial,sizeof(id.serial));
- p->identify=3; p->id=id; os_usb_service_serial_identity(&id); os_usb_service_connected(SS_DEVICE_USB_SERIAL); publish();
+ p->identify=3; p->id=id; os_usb_service_serial_identity(&id); os_usb_service_connected(OS_USB_SERIAL); publish();
 }
 static void serial_read(tuh_xfer_t *x) {
  unsigned n=(unsigned)x->user_data;

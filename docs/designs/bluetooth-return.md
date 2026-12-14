@@ -1,6 +1,6 @@
 # Bluetooth headset return
 
-The OS headset library (`apps/os/headset.c`) that this describes was retired on 2026-12-13. A Bluetooth headset is now a Hands-Free peer of the Bluetooth controller service's HFP gateway on the radio owner (`apps/os/bluetooth.c`, `apps/os/bluetooth-classic-hfp.c`, [HFP](../bluetooth-hfp.md)), whose stop is the radio quiesce (`apps/os/radio.c`), and the application frames its own segments. The standalone Bluetooth image keeps `apps/bluetooth`.
+The OS headset library (`apps/os/headset.c`) that this describes was retired on 2026-12-13. A Bluetooth headset is now a Hands-Free peer of the Bluetooth controller service's HFP gateway on the radio owner (`apps/os/bluetooth.c`, `apps/os/bluetooth-classic-hfp.c`, [HFP](../bluetooth-hfp.md)), whose stop is the radio quiesce (`apps/os/radio.c`), and the application frames its own segments. The standalone Bluetooth image was deleted on 2026-12-13 as well ([record](../history/bluetooth-native-20261213.md)).
 
 The OS headset grant registers one return step in the device-owner class.
 The supervisor publishes its request and observes completion. The task that

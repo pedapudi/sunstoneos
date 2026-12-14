@@ -3,7 +3,7 @@
  * a larger request makes the C library's sbrk take 2 MiB blocks from the ledger (runtime_heap_grow, apps/os/memory.c).
  * The check fills memory the ledger may hand out with a pattern before the boot, so memory that is not zeroed shows.
  *
- * Its input region holds a mode (u64):
+ * The file /input/mode holds a mode (u64, mode.h):
  *   mode 0: fill the linked heap, then take 1 MiB from sbrk: the ledger's memory, check that it is zero, write
  *           it, shrink and grow within it, grow it by one more block, run out of memory, and finish with the result
  *           {tag, base, peak, errno at the refusal, linked heap start}.
@@ -13,13 +13,12 @@
  *           main task waits on a flag the worker sets.
  *   mode 5: release a hole below the heap, block growth at its end, and grow into a free extent above it. */
 #include "sunstone_app.h"
+#include "mode.h"
 #include "sunstone_task_capacity.h"
 #include <string.h>
 
-void heap_test_main(const struct ss_grant *grant);
+void heap_test_main(void);
 void heap_test_init(void);
-/* The session's only input (checks/qemu-os-boot.py) is the first of the grant's regions. */
-#define HEAP_TEST_REGION_INPUT 0u
 
 #include "FreeRTOS.h"
 #include "task.h"
@@ -101,9 +100,9 @@ static void grow_past_blocker(void)
     finish(TAG_OK, (uintptr_t)hole, (uintptr_t)heap, (uintptr_t)blocker, (uintptr_t)next);
 }
 
-void heap_test_main(const struct ss_grant *grant)
+void heap_test_main(void)
 {
-    const uint64_t mode = ((const uint64_t *)grant->regions[HEAP_TEST_REGION_INPUT].base)[0];
+    const uint64_t mode = qemu_test_mode();
     uint8_t *const linked = _sbrk(0);
     /* Consume the remaining linked heap so the first MiB must come from the
      * ledger, regardless of how much memory the boot's constructors took. */
@@ -116,7 +115,7 @@ void heap_test_main(const struct ss_grant *grant)
     if (mode == 3) {
         main_handle = xTaskGetCurrentTaskHandle();
         TaskHandle_t w = xTaskCreateStaticAffinitySet(worker, "worker", 512, NULL, 3, worker_stack, &worker_state,
-                                                      (UBaseType_t)(grant->worker_cores & -grant->worker_cores));
+                                                      (UBaseType_t)(ss_worker_cores() & -ss_worker_cores()));
         (void)w;
         for (unsigned waited = 0; !writer_done && waited < 2000; ++waited) vTaskDelay(1);
         volatile const uint64_t *words = (volatile const uint64_t *)(base + 64 * 1024);
@@ -128,7 +127,7 @@ void heap_test_main(const struct ss_grant *grant)
     if (mode == 4) {
         main_handle = xTaskGetCurrentTaskHandle();
         xTaskCreateStaticAffinitySet(middle, "middle", 512, NULL, 3, worker_stack, &worker_state,
-                                     (UBaseType_t)(grant->worker_cores & -grant->worker_cores));
+                                     (UBaseType_t)(ss_worker_cores() & -ss_worker_cores()));
         for (unsigned waited = 0; !writer_done && waited < 2000; ++waited) vTaskDelay(1);
         volatile const uint64_t *words = (volatile const uint64_t *)(base + 128 * 1024);
         uint64_t fold = 0;

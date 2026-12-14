@@ -13,7 +13,7 @@ system, A733 User Manual V1.00, section 8.3.6.5), output `2`, and no disarm.
 
 ## What stops renewal
 
-The supervising task (`apps/board/main.c`, resident branch) calls
+The supervising task (`apps/os/main.c`, resident branch) calls
 `board_resident_renew` (`apps/os/services.c`) every 20 ms. That function
 refuses renewal in each of these cases:
 

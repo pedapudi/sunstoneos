@@ -1,4 +1,4 @@
-"""Initialize the /sunstone directory on a mounted card or FAT32 image."""
+"""Write files to a card's FAT32 data partition, mounted or in a card image; `card init` writes /sunstone."""
 import base64
 import fcntl
 import importlib
@@ -7,7 +7,6 @@ from pathlib import Path
 import re
 import secrets
 import stat
-import struct
 import subprocess
 
 from storage_bounds import partition_extent
@@ -42,7 +41,7 @@ def configuration(profile, public_key_path, name=None):
     if profile.endswith('.'):
         raise ValueError('A FAT filename cannot end with a dot.')
     files = public_configuration(public_key_path, name)
-    files['wifi/' + profile] = wifi.board_record(wifi.load(profile)) + struct.pack('<i', 0)
+    files['wifi/' + profile] = wifi.card_file(wifi.load(profile))
     return files
 
 
@@ -61,16 +60,31 @@ def fsync_directory(path):
         os.close(fd)
 
 
-class MountedCard:
-    def __init__(self, target):
-        self.root = target / 'sunstone'
+CONFIGURATION = ('sunstone', 'sunstone/wifi', 'sunstone/ssh', 'sunstone/bt')
 
-    def mkdirs(self):
-        for directory in (self.root, *(self.root / child for child in ('wifi', 'ssh', 'bt'))):
-            if directory.is_symlink():
-                raise ValueError('Card configuration directory is a symbolic link.')
-            directory.mkdir(exist_ok=True)
-            fsync_directory(directory.parent)
+
+def components(path):
+    """The directory names and the file name of a path relative to the volume root."""
+    parts = path.split('/')
+    if not path or any(part in ('', '.', '..') or '\\' in part or ':' in part for part in parts):
+        raise ValueError('A card file path is relative to the volume root, with plain names: ' + path)
+    return parts
+
+
+class MountedCard:
+    """A mounted partition directory. Paths are relative to `root` under it, the volume root unless named."""
+    def __init__(self, target, root='sunstone'):
+        self.target, self.root = target, target / root
+
+    def mkdirs(self, directories=CONFIGURATION):
+        for relative in directories:
+            directory = self.target
+            for part in components(relative):
+                directory = directory / part
+                if directory.is_symlink():
+                    raise ValueError('Card directory is a symbolic link.')
+                directory.mkdir(exist_ok=True)
+                fsync_directory(directory.parent)
 
     def keys(self):
         try:
@@ -98,8 +112,9 @@ class MountedCard:
 
 
 class ImageCard:
-    """Let mtools edit the FAT directory and stream each file over a pipe."""
-    def __init__(self, target):
+    """Let mtools edit the FAT directory and stream each file over a pipe. Paths are relative to `root`."""
+    def __init__(self, target, root='sunstone'):
+        self.prefix = '::/' + (root + '/' if root else '')
         with target.open('rb') as image:
             size = os.fstat(image.fileno()).st_size
             header = image.read(512)
@@ -131,14 +146,16 @@ class ImageCard:
         rows = self.run('mdir', '-a', '-b', directory).splitlines()
         return {row.rstrip(b'/').rsplit(b'/', 1)[-1].lower(): row.endswith(b'/') for row in rows}
 
-    def mkdirs(self):
-        for parent, children in [('::/', ('sunstone',)), ('::/sunstone/', ('wifi', 'ssh', 'bt'))]:
-            existing = self.children(parent)
-            for child in children:
-                if child.encode() not in existing:
-                    self.run('mmd', parent + child)
-                elif not existing[child.encode()]:
-                    raise ValueError('A regular file occupies a card configuration directory.')
+    def mkdirs(self, directories=CONFIGURATION):
+        for relative in directories:
+            parent = '::/'
+            for part in components(relative):
+                existing = self.children(parent)
+                if part.lower().encode() not in existing:
+                    self.run('mmd', parent + part)
+                elif not existing[part.lower().encode()]:
+                    raise ValueError('A regular file occupies a card directory.')
+                parent += part + '/'
 
     def keys(self):
         if b'authorized_keys' not in self.children('::/sunstone/ssh/'):
@@ -146,7 +163,7 @@ class ImageCard:
         return self.run('mcopy', '::/sunstone/' + SSH_KEYS, '-')
 
     def publish(self, relative, data):
-        path = '::/sunstone/' + relative
+        path = self.prefix + relative
         parent, name = path.rsplit('/', 1)
         if self.children(parent + '/').get(name.lower().encode()):
             raise ValueError('A directory occupies a card configuration file.')
@@ -160,15 +177,36 @@ class ImageCard:
             raise
 
 
+def open_card(target, root='sunstone'):
+    if target.is_dir():
+        return MountedCard(target, root)
+    if target.is_file():
+        return ImageCard(target, root)
+    raise ValueError('Choose a mounted partition directory or a regular card image.')
+
+
+def write_files(target, files):
+    """Write files, {path relative to the volume root: bytes}, to a mounted partition directory or a card image,
+    creating their directories. Each file replaces an earlier one of its name; nothing else on the volume changes."""
+    for path in files:
+        components(path)
+    card = open_card(target, '')
+    fd = os.open(target, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        card.mkdirs(sorted({path.rsplit('/', 1)[0] for path in files if '/' in path}))
+        for path, data in files.items():
+            card.publish(path, data)
+        if isinstance(card, ImageCard):
+            os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def init(args):
     files = configuration(args.wifi, args.key, args.name)
     target = args.target
-    if target.is_dir():
-        card = MountedCard(target)
-    elif target.is_file():
-        card = ImageCard(target)
-    else:
-        raise ValueError('Choose a mounted partition directory or a regular card image.')
+    card = open_card(target)
     # Serialize edits to the authorized_keys list across simultaneous card init commands.
     fd = os.open(target, os.O_RDONLY)
     try:

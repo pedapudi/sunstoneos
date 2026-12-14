@@ -1,6 +1,6 @@
 /* The two finite stream diagnostics use the video decoder service's normal
- * power, clock, interrupt, IOMMU and returning lifetime. */
-#include "../h264/return-check.h"
+ * power, clock, interrupt, IOMMU and stop path. */
+#include "../vdec-check/return-check.h"
 
 #if SUNSTONE_VDEC_CODEC == 264
 typedef struct a733_h264_job sequence_job;
@@ -75,7 +75,7 @@ static int sequence_faults_clear(void)
 
 /* The executor first observes completion and the final MB/CTB count, disables
  * the codec IRQ and acknowledges its status. A subsequent idle read and two
- * IOMMU scans complete the same drain proof used by the returning JPEG path. */
+ * IOMMU scans complete the same drain proof used by the JPEG path. */
 static int sequence_drained(uint64_t token)
 {
     if(token!=VD_TOKEN)return -1;
@@ -259,7 +259,7 @@ static int sequence_memory(sequence_job *job)
 static int sequence_fail(unsigned step)
 {
     /* An expired software wait does not prove VE DMA stopped. Retain its
-     * spans and let the supervised failure path hold the board for recovery. */
+     * spans and let the failure path hold the board until WDT0 resets it. */
     if(sequence.dma_pending)vd.platform.decoder.unit.uncertain=1;
     return fail(step,(uint32_t)sequence.run.state<<16|sequence.run.index);
 }
@@ -290,23 +290,21 @@ static int sequence_wait(unsigned picture)
 static int do_decode(void)
 {
     os_device_clear_fault(&vd.dev);
-    vd.limit=os_media_return_clip(vd.job_deadline,board.session.deadline_us);
+    vd.limit=vd.job_deadline;
     if(sequence.started||!timely())return refuse(VD_STEP_DECODE,0);
-    unsigned inputs=0,outputs=0;
-    const struct ss_input_fact *in=os_session_inputs(&inputs);
-    const struct ss_output_fact *out=os_session_outputs(&outputs);
-    if(inputs!=1||outputs!=1||!in||!out)return refuse(VD_STEP_DECODE_INPUT,0);
-    sequence.report=(void *)(uintptr_t)out->address;
+    const struct sequence_io *io=&sequence_io;
+    if(!io->stream||!io->stream_bytes||!io->report)return refuse(VD_STEP_DECODE_INPUT,0);
+    sequence.report=io->report;
     const uint64_t requested=ss_counter_ticks();
     sequence_job job={0};
 #if SUNSTONE_VDEC_CODEC == 264
     struct a733_h264_sequence parsed;
-    if(!sequence_parse(&job,(const void *)(uintptr_t)in->address,in->bytes,&parsed))
+    if(!sequence_parse(&job,io->stream,io->stream_bytes,&parsed))
 #else
-    if(!sequence_parse(&job,(const void *)(uintptr_t)in->address,in->bytes))
+    if(!sequence_parse(&job,io->stream,io->stream_bytes))
 #endif
         return refuse(VD_STEP_DECODE_INPUT,1);
-    if(out->bytes<sizeof(*sequence.report)+(size_t)sequence.pictures*SEQUENCE_PICTURE_BYTES)
+    if(io->report_bytes<sizeof(*sequence.report)+(size_t)sequence.pictures*SEQUENCE_PICTURE_BYTES)
         return refuse(VD_STEP_DECODE_OUTPUT,0);
     uint32_t irq[3];
     if(!gic_words(irq)||((irq[0]|irq[1]|irq[2])&VD_INTID_BIT))

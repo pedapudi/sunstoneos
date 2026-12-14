@@ -8,7 +8,7 @@ For each graph the specification names, one container of the pinned compiler ima
   3. tools/npu-graph-simulate.sh, which runs the network binary in the SDK simulator. The simulator writes the tensors it
      was given (export_nbg_unify/input_N.dat) and the tensors it computed (output<N>_*.dat).
 The graph directory then holds input<N>.bin and reference<N>.bin (those files, byte for byte), and artifacts.json maps each
-catalogue name (graph-NAME) to its model, input and reference files, the form tools/npu-session-catalogue.py reads.
+catalogue name (graph-NAME) to its model, input and reference files, the form tools/npu-catalogue.py reads.
 
 The build is idempotent. A graph is skipped when its directory holds build.json with the digest of its specification, the
 three tools above and the compiler image. Every result is checked against the reviewed identity in

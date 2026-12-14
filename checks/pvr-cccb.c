@@ -116,7 +116,7 @@ static void reference_cases(void)
     assert(kicks==18);
     setup();begin(0);finish();assert(client.write==40 && get(ring+36)==0);
 }
-/* The eight-job session (docs/designs/gpu-job-session.md): each job is the
+/* The eight-job session (docs/history/gpu-job-session-20261214.md): each job is the
  * 96-byte CDM command and the 8-byte timeline UPDATE, 184 bytes with their
  * headers, with no cleanup controls. Five jobs fill 920 bytes; before the
  * sixth the ring holds a padding command (type 221, size 64) at 920 and the

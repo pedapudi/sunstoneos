@@ -35,7 +35,7 @@ def main():
         for name,args in [('idle',[]),('race',['race'])]:
             r=subprocess.run([str(exe),*args],capture_output=True,text=True,env=environment(),timeout=30)
             (a.output/(name+'.log')).write_text(r.stdout+r.stderr);assert not r.returncode,r.stderr
-        mutation=production.replace('ss_wait_until(finish_by);','ss_wait_until(now()+1000);')
+        mutation=production.replace('ss_wait_until(UINT64_MAX);','ss_wait_until(now()+1000);')
         assert mutation!=production;(a.output/'workload-readiness.inc').write_text(mutation)
         exe=host_rtos.build(a.output/'mutant',sources,'readiness-mutant',includes=[a.output])
         r=subprocess.run([str(exe)],capture_output=True,text=True,env=environment(),timeout=30)
@@ -60,7 +60,7 @@ def main():
             '-ffreestanding','-fno-builtin','-mgeneral-regs-only','-include','stdint.h','-DSUNSTONE_BG_LOAD=1','-DSUNSTONE_TLBI_ISSUER=0','-DSUNSTONE_TLBI_CORE=5',
             '-DconfigUSE_APPLICATION_TASK_TAG=1','-DINCLUDE_xTaskGetCurrentTaskHandle=1',
             '-I'+str(ROOT/'platform/a733-smp-cached'),'-I'+str(ROOT/'include'),'-I'+str(ROOT/'apps/os'),
-            '-I'+str(ROOT/'apps/board'),'-I'+str(ROOT/'runtime/include'),'-Wno-unused-function',
+            '-I'+str(ROOT/'apps/os/config'),'-I'+str(ROOT/'apps/os'),'-I'+str(ROOT/'runtime/include'),'-Wno-unused-function',
             '-I'+str(a.smp_build/'freertos-smp/include'),'-I'+str(a.smp_build/'freertos-a733-smp-cached'),
             '-isystem',str(cache/'host/arm-gnu-toolchain-14.3.rel1-x86_64-aarch64-none-elf/aarch64-none-elf/include')]
         commands=[]

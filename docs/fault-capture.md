@@ -8,7 +8,7 @@ a watchdog reset is **unproven**.
 The integrated OS image records why each core stopped. Every entry of any core
 into the EL3 fault handler stops watchdog renewal, and an EL1 fault or a
 deliberate exit also leaves a 128-byte record in a retained slot. The next
-boot copies the valid records and the previous resident result into a report
+boot copies the valid records and the previous result into a report
 that USB0 returns. The reboot itself is described in [reset.md](reset.md); the
 design and its budgets are in
 [designs/cpu-fault-reset.md](designs/cpu-fault-reset.md).
@@ -100,8 +100,9 @@ pinned 26 MHz operating-point tables, up to 1794 MHz for the A55 cluster and
 2002 MHz for the A76 cluster where the speed bin permits them. Voltage follows
 the selected bin and retains the inherited rail floor; the shared A55/DSU rail
 also constrains changes. Thermal throttling targets at most 1014 MHz, whose
-table voltage is 800 mV in every bin. Physical transitions still require a
-session grant and approval for the specific change. Sustained eight-core load,
+table voltage is 800 mV in every bin. The OS raises each cluster to the top
+operating point of the chip's speed bin at start (`a733_cpu_clock_top`,
+[apps/os/cpu.c](../apps/os/cpu.c)). Sustained eight-core load,
 voltage/frequency transitions, thermal response and recovery require physical
 qualification; this fault correction qualifies none of them.
 
@@ -136,8 +137,8 @@ function makes only aligned 64-bit volatile accesses. It builds
 
 - a header word: `FLT1` in bits 0..31, the valid-slot mask in bits 32..39, the
   incomplete-slot mask (open marker without a complete record) in bits 40..47,
-  and bit 48 when the previous resident result was copied;
-- the previous resident result, which the stage-2 loader moved into words
+  and bit 48 when the previous result was copied;
+- the previous result, which the stage-2 loader moved into words
   24..39 of its report at `0x47008200` before clearing it; it is copied only
   when that report holds the loader's magic and status 6 (entered);
 - the eight slots, each copied when its magic and CRC match and zero otherwise.

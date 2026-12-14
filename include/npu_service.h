@@ -1,5 +1,8 @@
 #ifndef SUNSTONE_NPU_SERVICE_H
 #define SUNSTONE_NPU_SERVICE_H
+/* Where this header says "before scheduling" or "pre-scheduler" for a construction call, it means while no NPU task can
+ * run: before the scheduler starts, or in the one owner task that constructs at the service's first open
+ * (include/npu_construct.h). */
 #include "FreeRTOS.h"
 #include "task.h"
 #include "queue.h"
@@ -152,7 +155,7 @@ struct npu_service_activity_sample {
 };
 /* Private diagnostic state, reserved for the complete service lifetime. The
  * worker owns every non-atomic field. check validates retained resources and
- * the original session deadline, at recovery entry (0), recovery completion
+ * the original request deadline, at recovery entry (0), recovery completion
  * (1), and during activity/cancel/recovery progress (2). trigger returns the
  * timestamp captured after the native doorbell's completed MMIO write.
  * irq restarts the existing stopped-to-masked binding without local shutdown. */
@@ -176,7 +179,12 @@ struct npu_service_cancel_diagnostic {
  * the rest of the service so that an owner can place them in memory its readers reach: the OS keeps them in its image, where
  * the application's task reads them at EL0, and the service and runtime in EL1-only memory (apps/os/npu.c). An owner sets
  * npu_service.signals before npu_runtime_prepare or npu_service_init; a service given none uses its own_signals. */
-struct npu_service_signals { atomic_uint irq_pending, irq_stopped, runtime_parked, runtime_failed; };
+/* irq_mask_lost: an interrupt callback failed with the NPU's source not proven disabled at the interrupt controller
+ * (a mask, or the mask a failed rearm issues, that the controller did not confirm). It stays set for the boot. */
+struct npu_service_signals { atomic_uint irq_pending, irq_stopped, runtime_parked, runtime_failed, irq_mask_lost; };
+/* Sets irq_mask_lost. The service and the direct queue call it when a mask or rearm callback fails. */
+static inline void npu_service_irq_mask_lost(struct npu_service_signals *signals)
+{atomic_store_explicit(&signals->irq_mask_lost,1,memory_order_release);}
 /* Optional diagnostic observer. The worker calls it once after attribution
  * of a trigger (event 1), on subsequent passes before IRQ progress (0), and
  * before reaping a completed command (2). It must never block or modify the
@@ -364,7 +372,7 @@ static inline void npu_service_runtime_stop(struct npu_service *s, uint64_t unti
  * submits command for client, whose request is held, while the controller is
  * READY with no job: 1 started, 0 mask deferred (retry later), 2 expired
  * before borrowing the command, -1 refused or faulted. The checked absolute
- * clock is used only for requests with a session cutoff. release sends the
+ * clock is used only for requests with a deadline. release sends the
  * client's held reply with result and state.
  * retain faults the controller after a runtime integrity failure, which then
  * releases every held reply with FAULT and refuses all later requests. */

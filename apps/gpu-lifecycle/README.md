@@ -39,21 +39,20 @@ recovery from a GPU that never becomes idle; uncertain idle state retains the
 resources and fails the run.
 
 A parked owner submission waits up to 500 scheduler ticks, yielding one tick
-between attempts while the session remains live. The same bound applies after
+between attempts until the OS stops. The same bound applies after
 reopen and recovery. Other submission results stop the diagnostic.
 
 The primary application takes its input and output with `ss_memory_acquire`, uses input bytes 0–519 and output
 bytes 0–259. The
 peer uses ranges beginning at byte 1,024. The main task runs on core 2 (its init hook), and the peer task on
-the first worker core of that main core, core 3. The session grants a 20-second run deadline (`--run-us`) and five seconds for return.
-The image's existing supervised session and watchdog bound its whole lifetime.
-Only the coordinator runs a prepared returning image on a board.
+the first worker core of that main core, core 3. The application has no input files and declares its 88-byte result
+(`ss_result_bytes`). The runner and the watchdog bound a board run.
+Only the coordinator runs a prepared image on a board.
 
 Build with `SUNSTONE_APPLICATION=gpu-lifecycle`.
 `SUNSTONE_GPU_LIFECYCLE_PEER=ON` links the fixed peer. The recovery image also
-selects `SUNSTONE_A733_OS_GPU_RECOVERY_TEST=ON`. Dependency paths, frozen
-session inputs, image hashes and exact coordinator commands belong in the
-prepared image package.
+selects `SUNSTONE_A733_OS_GPU_RECOVERY_TEST=ON`. Dependency paths, image hashes
+and exact coordinator commands belong in the prepared image package.
 
 The result contains 22 little-endian 32-bit words (88 bytes):
 

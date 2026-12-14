@@ -10,9 +10,9 @@
  * - a notification from another owner: the application's reply (ss_host_send), or a USB2 observation that renews the
  *   export lease (os_application_host_observed), both through os_usb0_notify; during startup, the PMIC owner after
  *   each of its service steps.
- * - a deadline: a register hold of the USB0 platform provider during startup, and the session's end.
+ * - a deadline: a register hold of the USB0 platform provider during startup.
  *
- * The owner and its handler run on core 0 (the route below and the board task affinity in apps/os/main.patch), so when
+ * The owner and its handler run on core 0 (the route below and the board task affinity in apps/os/main.c), so when
  * the owner runs the handler has returned and the kernel has ended the interrupt; the kernel critical section orders
  * the handler's mask against the owner's rearm. Include once, from apps/os/usb0.c, after the service header. */
 #ifndef SUNSTONE_OS_USB0_WAIT_H
@@ -84,11 +84,11 @@ static void usb0_wait_retire(void)
 {
     taskENTER_CRITICAL();usb0_irq.masked=1;(void)gicv3_spi_mask(&usb0_line);taskEXIT_CRITICAL();
 }
-/* Sleep until `until` or a notification. The certificate tells the supervisor the owner is blocked, not stalled, until
- * the session's end; every wake rechecks liveness in the next pass. */
+/* Sleep until `until` or a notification. The certificate tells the supervisor the owner is blocked, not stalled;
+ * every wake rechecks liveness in the next pass. */
 static void usb0_wait_until(uint64_t until)
 {
-    const uint64_t limit=board.session.deadline_us;
+    const uint64_t limit=OS_NO_DEADLINE_US;
     if(until>limit)until=limit;
     if(!board_service_blocked_until(BOARD_SERVICE_USB0,limit))USB0_STOP(USB0_STOP_WAIT,1);
     if(sunstone_deadline_wait_until(until)==SUNSTONE_DEADLINE_ERROR)USB0_STOP(USB0_STOP_WAIT,2);
@@ -114,7 +114,7 @@ static void usb0_wait_service(int busy,uint64_t start)
         usb0_wait_until(now+USB0_REARM_RETRY_US);return;
     }
     usb0_irq.deferred_since=0;
-    usb0_wait_until(board.session.deadline_us);
+    usb0_wait_until(OS_NO_DEADLINE_US);
 }
 static void usb0_wait_start(void)
 {

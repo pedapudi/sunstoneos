@@ -4,7 +4,7 @@ Status: **host-tested** for the harness and its self-checks; **open** for board
 captures, which no board has yet been compared against.
 
 The GPU driver implements a fixed clear, a colored-triangle profile, three
-indexed-texture profiles (2, 3 and 4, in [gpu-render.md](../gpu-render.md))
+indexed-texture profiles (2, 3 and 4, in [gpu-render.md](../history/gpu-render-20261213.md))
 and caller-selected compute programs
 ([gpu-compiled-programs.md](../gpu-compiled-programs.md)). The native service
 checks write a modeled pattern into device output, such as `pixel ^ 0x00ffffff`,
@@ -43,7 +43,7 @@ in `docs/gpu-conformance.md`.
 ## Graphics reference
 
 The build extracts `mesa-86c7176d2dd0065555521bf8c61f208bf53c75d6.tar.gz`,
-checked against the SHA-256 in [gpu-render.md](../gpu-render.md), into the
+checked against the SHA-256 in [gpu-render.md](../history/gpu-render-20261213.md), into the
 package build directory. It uses the producer's clang-21 and LLVM 21.1.8 with
 `-Dgallium-drivers=llvmpipe -Dvulkan-drivers=[] -Dopengl=true -Degl=enabled`,
 no GLX or GLES, `nice -n 10` and `-j 6`. A stamp of archive hash, options,
@@ -245,7 +245,7 @@ A session adds the 15-second OPEN budget and the one-second CLOSE allowance to
 these modeled times, which cover uploads, submissions, completions and
 readback. The plan asserts each of these at half its board limit:
 
-- every frame stream at most 15 s (limit 30 s, [gpu-render.md](../gpu-render.md));
+- every frame stream at most 15 s (limit 30 s, [gpu-render.md](../history/gpu-render-20261213.md));
 - OPEN, the launch and the one-second CLOSE allowance at most 30 s (session
   deadline 60 s); OPEN counts at its 15-second budget until the QEMU texture
   check supplies its tick count;
@@ -393,7 +393,7 @@ The modeled board predictions are in `gpu-conformance-board-launches`.
    times are recorded. The board evidence records wall time per launch and per
    slot.
 4. **1920 x 1080 launch.** `apps/gpu-render/usb.c` moves to the loop in
-   `apps/board/usb0_service.h` (13 ticks per 64 KiB); the plan then admits the
+   `apps/os/usb0_service.h` (13 ticks per 64 KiB); the plan then admits the
    launch from its updated tick parameters. Owner: the USB0 evidence channel.
 5. **255 x 129 driver case.** `checks/gpu-texture.c` gains one `gpu_render_case`
    with a 255 x 129 frame, using `result_pixel()` and the existing per-word

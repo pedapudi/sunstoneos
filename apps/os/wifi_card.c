@@ -2,7 +2,6 @@
  * A scan result selects a record only after the radio has checked the access point's security. */
 #include "wifi-card.h"
 #include "sunstone_stack_callbacks.h"
-#include "sunstone_wifi_credential.h"
 #include "sunstone_net_memory.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -10,10 +9,11 @@
 #include <stdatomic.h>
 #include <string.h>
 
-enum { UNUSED, LOADING, LOADED, CLOSED };
+/* The list is loading from boot until the storage service's startup pass publishes it. */
+enum { LOADING, LOADED, CLOSED };
 static atomic_uint state;
 struct network {
-    uint8_t record[SS_WIFI_CREDENTIAL_RECORD_BYTES];
+    uint8_t record[OS_WIFI_RECORD_BYTES];
     int32_t priority;
     char name[OS_WIFI_NAME_BYTES];
 };
@@ -38,12 +38,42 @@ static void release(struct network *list, int entries)
     }
 }
 
-int os_wifi_card_begin(void)
+/* The network installed for the supplicant: a copy of the selected profile's record in the network's memory, which
+ * only EL1 maps, taken at the first selection. The copy stays where it is while the list of profiles is rebuilt, so the
+ * supplicant's pointers hold. Radio owner only. */
+static uint8_t *installed;
+static int installed_set;
+static int install(const uint8_t *record)
 {
-    if (!os_wifi_credential_empty()) return 0;
-    atomic_store_explicit(&state, LOADING, memory_order_release);
+    if (!installed && !(installed = sunstone_net_memory(OS_WIFI_RECORD_BYTES))) return 0;
+    memcpy(installed, record, OS_WIFI_RECORD_BYTES);
+    installed_set = 1;
     return 1;
 }
+static void uninstall(void)
+{
+    installed_set = 0;
+    if (installed) clear(installed, OS_WIFI_RECORD_BYTES);
+}
+int os_wifi_card_idle(void) { return !installed_set; }
+int ss_wifi_credential(const uint8_t **ssid, size_t *ssid_len, const uint8_t **pmk32, const uint8_t **password,
+                       size_t *password_len)
+{
+    if (!ssid || !ssid_len || !pmk32 || !password || !password_len) return -22;
+    *ssid = *pmk32 = *password = NULL;
+    *ssid_len = *password_len = 0;
+    if (!installed_set) return -2;
+    *ssid = installed + 32;
+    *ssid_len = installed[20];
+    *pmk32 = installed + 64;
+    if (installed[16] & 2u) {
+        *password = installed + 96;
+        *password_len = installed[24];
+    }
+    return 0;
+}
+
+int os_wifi_card_begin(void) { return os_wifi_card_loading(); }
 int os_wifi_card_loading(void) { return atomic_load_explicit(&state, memory_order_acquire) == LOADING; }
 int os_wifi_card_active(void) { return atomic_load_explicit(&state, memory_order_acquire) == LOADED; }
 int os_wifi_card_profiles(void) { return os_wifi_card_active() ? count : 0; }
@@ -107,10 +137,10 @@ int os_wifi_card_match(const uint8_t *ssid, size_t bytes, int *preference)
 }
 int os_wifi_card_select(int index)
 {
-    int ok = index >= 0 && index < count && !os_wifi_credential_wiped();
+    int ok = index >= 0 && index < count;
     if (ok && selected != index) {
-        selected = index;
-        os_wifi_record_install(profiles[index].record);
+        ok = install(profiles[index].record);
+        if (ok) selected = index;
     }
     return ok;
 }
@@ -127,17 +157,17 @@ static int same_name(const char *a, const char *b)
 
 int os_wifi_card_update(const struct os_wifi_update *u)
 {
-    if (os_wifi_credential_wiped() || !os_wifi_name_valid(u->name)) return -1;
+    if (!os_wifi_name_valid(u->name)) return -1;
     int i = 0;
     while (i < count && !same_name(profiles[i].name, u->name)) ++i;
     if (!u->record) {
-        if (i == count) return 0; /* A bench upload is independent of the files. */
+        if (i == count) return 0;
         if (preferred == i) preferred = -1;
         else if (preferred > i) --preferred;
         if (selected == i) {
             /* Retire the configuration immediately. The live link already owns its session keys. */
             selected = -1;
-            os_wifi_record_clear();
+            uninstall();
         }
         else if (selected > i) --selected;
         --count;
@@ -166,15 +196,15 @@ int os_wifi_card_update(const struct os_wifi_update *u)
     preferred = i;
     /* Keep the existing association when it already uses this SSID and PMK. */
     selected = reconnect ? -1 : i;
-    if (!reconnect) os_wifi_record_install(profiles[i].record);
+    if (!reconnect && !install(profiles[i].record)) return -1;
     atomic_store_explicit(&state, LOADED, memory_order_release);
     return reconnect;
 }
 
 void os_wifi_card_release(void)
 {
-    unsigned s = atomic_load_explicit(&state, memory_order_acquire);
-    if (s == UNUSED || s == CLOSED) return;
+    if (atomic_load_explicit(&state, memory_order_acquire) == CLOSED) return;
+    uninstall();
     taskENTER_CRITICAL();
     struct network *old = profiles;
     int n = count;

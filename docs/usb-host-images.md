@@ -40,7 +40,7 @@ entries. Rebuild them after the empty-port results pass and finite class
 cleanup is integrated. No physical host result is claimed.
 
 The native images implement OS-owned HID input, USB serial and UVC camera
-services. Sessions grant each class separately. Host checks and
+services. Each class starts on the application's first call to it. Host checks and
 native links pass; physical device operation and sustained traffic remain
 unqualified. The accepted objective remains incomplete.
 
@@ -98,16 +98,13 @@ for class in input serial camera; do
   cmake --build "$build/$class" --target "sunstone-a733-os-usb-$class" -j2
 done
 
-"$cfg" "$PWD" "$build/camera-jpeg" -DMIMUS_DIR= -DSUNSTONE_A733_OS=ON \
-  -DSUNSTONE_APPLICATION=usb-camera -DSUNSTONE_A733_OS_USB_JPEG=ON \
-  -DCMAKE_C_COMPILER=/usr/bin/clang-21 -DCMAKE_ASM_COMPILER=/usr/bin/clang-21 \
-  -DCMAKE_CXX_COMPILER=/usr/bin/clang++-21 -DPython3_EXECUTABLE="$py" \
-  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-cmake --build "$build/camera-jpeg" --target sunstone-a733-os-usb-camera -j2
-
 "$py" -B apps/usb-host/package.py --build-root "$build" \
   --output "$scratch/images"
 ```
+
+The `camera-jpeg` image's build option, `SUNSTONE_A733_OS_USB_JPEG`, was removed with the session
+(2026-12-13): its decoder took a JPEG session the OS no longer has. The tables keep its 2026-11 results.
+
 
 The package tool refuses an existing destination and verifies the native link
 record against each ELF hash. It also checks that the linked symbols contain
@@ -165,14 +162,9 @@ changed during this integration.
 ## The coordinator must establish launch and physical authority
 
 The archived package READMEs give offline `apps/os/prepare.py` commands for the
-older images. Their mandatory USB memory extent describes the old reservation.
-Current source uses the existing memory owner and accepts an optional extent
-type 6 only when its geometry matches the linked reservation. Preparation
-still uses a sealed board prefix and thermal extent type 1.
-Input grants are `0x2` for keyboard,
-`0x20` for mouse or `0x22` for both; serial uses `0x40`, camera `0x80`.
-The JPEG image also requires its version-4 extent type 5. These records must
-identify actual board authority; the package supplies none.
+older images; current source has no such tool. Rebuilt images are launched as
+any OS image is ([board-runner.md](board-runner.md#launch-an-os-image-on-the-bench)),
+and the USB host uses the existing memory owner.
 
 The current linker reserves `0x42200000..0x42a00000` as an 8 MiB uncached arena.
 The existing allocator owns it; USB takes the first 5 MiB lease and retained
@@ -182,14 +174,13 @@ The archived images must be rebuilt before current qualification. The runner
 must establish physical ownership, remote-writer exclusion and restoration
 for the new arena; linker and host checks establish no physical authority.
 TYPEC24 also needs its existing qualified source, PHY, clock and rail records.
-VBUS enable requires coordinator approval and an explicit admitted source
-session. These host checks grant neither.
+VBUS enable requires coordinator approval and an explicit admitted source. These host checks grant neither.
 No Type-C source admission record is established by these host checks.
 
 The protected runner supports `--kind usb-class` for finite native probes,
 using the shared watchdog contract and verified quiescence/normal-return
 receipt. Coordinator approval is mandatory. The four OS images retain
-resources and lack that returning lifetime, so the new route refuses them.
+resources and have no normal-return receipt, so the new route refuses them.
 It supplies no substitute for host halt, completed DMA writes or decoder
 retirement. An executable class launch command is therefore not supplied.
 
@@ -218,8 +209,8 @@ For cameras, qualify real MJPEG/YUYV contents, payload continuity and delivery
 latency. The available public camera traffic does not supply this evidence.
 
 Device hot-plug is implemented while the Type-C adapter or hub remains connected.
-Removing TYPEC24 revokes the admitted source session; a fresh Type-C attachment
-needs a new session. After a retained run, supervised recovery requires removing
+Removing TYPEC24 revokes the admitted source; a fresh Type-C attachment
+needs a new admission. After a retained run, supervised recovery requires removing
 all board and externally supplied hub/accessory power, then restoring the same
 board's ROM access. Preserve both microSD cards. No board command was run for
 this change, and no reconnect is requested from a cached board-state conclusion.

@@ -1,6 +1,7 @@
 /* Test application of checks/qemu-os-boot.py for memory that ss_memory_acquire takes above the 48 MiB window
  * (docs/designs/application-memory-layout.md). The 64 MiB it takes are larger than the window, so the ledger places them
- * in the slot 1 area. Built with SLOT1_BYTES of 1 GiB the extent lies in level-1 slot 2. The input region holds a mode:
+ * in the slot 1 area. Built with SLOT1_BYTES of 1 GiB the extent lies in level-1 slot 2. The main stack is SLOT1_STACK_BYTES (8 KiB unless the build
+ * defines it), which the init hook declares before the volume can be read. The file /input/mode holds a mode (mode.h):
  *   mode 0: write a pattern to every 4 KiB of the memory, read it back, and finish with {tag, address, bytes, fold}.
  *   mode 2: overflow the main stack into its unmapped guard page.
  *   mode 3: the init hook (which the OS calls before the scheduler, where no task creates anything) creates a task. The
@@ -10,12 +11,14 @@
  *           ss_task_create_static_affinity_set; built with SLOT1_DIRECT_CREATE the hook calls xTaskCreateStaticAffinitySet
  *           directly, with the same result. */
 #include "sunstone_app.h"
+#include "mode.h"
 #include "sunstone_task_capacity.h"
 
-void slot1_test_main(const struct ss_grant *grant);
+void slot1_test_main(void);
 void slot1_test_init(void);
-/* The session's only input (checks/qemu-os-boot.py) is the first of the grant's regions. */
-#define SLOT1_TEST_REGION_INPUT 0u
+#ifndef SLOT1_STACK_BYTES
+#define SLOT1_STACK_BYTES 8192u
+#endif
 
 #include "FreeRTOS.h"
 #include "task.h"
@@ -65,10 +68,7 @@ static void child(void *unused)
 /* Runs once before the scheduler, from os_application_prepare. */
 void slot1_test_init(void)
 {
-    const struct ss_grant *g = ss_grant();
-    uint64_t mode = *(const uint64_t *)g->regions[SLOT1_TEST_REGION_INPUT].base;
-    uint32_t bytes = mode == 4 ? (2u << 20) + 8192u : mode == 5 ? UINT32_MAX - 7u : 8192u;
-    ss_main_task(2, bytes, SS_CORE(2));
+    ss_main_task(2, SLOT1_STACK_BYTES, SS_CORE(2));
     #ifdef SLOT1_DIRECT_CREATE
     /* A direct FreeRTOS creation in the init hook is the application's task, as the kit's is (include/os_space.h). */
     (void)xTaskCreateStaticAffinitySet(child, "init-child", 512, NULL, 3, child_stack, &child_state, 0xffu);
@@ -79,9 +79,9 @@ void slot1_test_init(void)
     service_handle = os_task_create_static(NULL, service, "os-service", 512, NULL, 2, service_stack, &service_state);
 }
 
-void slot1_test_main(const struct ss_grant *grant)
+void slot1_test_main(void)
 {
-    const uint64_t mode = ((const uint64_t *)grant->regions[SLOT1_TEST_REGION_INPUT].base)[0];
+    const uint64_t mode = qemu_test_mode();
     const uint64_t bytes = SLOT1_BYTES;
     void *taken;
     if (ss_memory_acquire(bytes, SS_MEMORY_READ | SS_MEMORY_WRITE, &taken) != SS_MEMORY_OK) ss_fail(0xe05);

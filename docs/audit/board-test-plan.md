@@ -1,5 +1,7 @@
 # RAM-only board tests ranked by risk
 
+A dated report of the audit (see [README](README.md)). The OS session it describes was removed on 2026-12-13.
+
 This plan orders the physical tests that can run on the attached Orange Pi
 Zero 3W without writing storage. It is a plan only. None of these tests may run
 until the user confirms that the board can be reconnected if it loses its USB
@@ -49,7 +51,7 @@ the rules forbid a retry.
 | 3 | DDR initialization and two-page check (`tools/run-ddr.py`) | The pinned boot0 DDR routine trains 12 GiB of LPDDR5 and two 4 KiB pages read back correctly | DDR training hangs inside opaque vendor code with no timer to force a return |
 | 4 | Single-core FreeRTOS kernel check (`tools/check-a733-kernel.py --mode kernel`) | Timer preemption, queues and FP context on the boot core, then a monitor return | A bus stall; otherwise the forced return covers a hang |
 | 5 | Forced-stall recovery case (`--mode timeout`) | The monitor's timed return to the ROM still works with the current build | The return itself; this is the recovery path every later test relies on |
-| 6 | Boot-clock report and the returning thermal application (`apps/thermal-returning`) | The CPU clock that every timing record must name, and live die temperatures before any sustained load | Reading a thermal or clock register whose bus clock is gated |
+| 6 | Boot-clock report and the returning thermal application (`apps/thermal-returning`, deleted on 2026-12-13; the OS thermal service replaces it) | The CPU clock that every timing record must name, and live die temperatures before any sustained load | Reading a thermal or clock register whose bus clock is gated |
 | 7 | Accepted all-core first-task diagnostic, frozen ELF `762237cd…` | Re-confirms all eight cores reach their first FreeRTOS task and shut down, on this board, today | A secondary core can hang during power-up, outside the boot core's monitor return |
 | 8 | Full returning eight-core workload (frozen in `all-core-task-workload-20261019/frozen/`) | Task bodies, floating point, SGIs and the CPU0 timer on all cores: the main unqualified multicore step | As in rank 7, plus scheduler faults under load |
 | 9 | Native USB device channel (`tools/check-a733-usb-returning.py`) | The native USB0 driver can carry results and hand the controller back | Any native USB failure leaves the board unreachable until power-cycled |
@@ -59,7 +61,7 @@ boards afterwards. Rank 9 passed on port 3-3 on 2026-10-24, first with
 `rank-9-usb-v3/` and then with `rank-9-usb-v4/` on the current platform.
 Rank 7 did not return on port 3-1 in two lifetimes, so eight-core execution
 is unqualified and rank 8 waits for an offline diagnosis. [The runbooks for ranks
-6 to 9](../board-runbooks/README.md) list each remaining command per board,
+6 to 9](../history/board-runbooks-ranks-6-to-9-20261213.md) list each remaining command per board,
 its admission records, success text, timeout and stop condition, and the
 frozen bundles under `~/.cache/sunstoneos/evidence/board-bundles-20261023/`.
 After the forced-stall return, the kernel runner that ranks 6 and 9 use

@@ -75,7 +75,8 @@ def run(command):
 
 # Compile the exact pure aperture filter without the native task/MMIO binding.
 native = (root / "drivers/pci/a733_pcie_native.c").read_text()
-address = '#include "a733_pcie_native.h"\n' + block(native, r"int a733_pcie_native_address\(") + "\n"
+address = ('#include "a733_pcie_native.h"\n' + block(native, r"int a733_pcie_native_address\(") + "\n" +
+           block(native, r"int a733_pcie_native_fault_write\(") + "\n")
 (out / "address.c").write_text(address)
 host = out / "composed"
 run([compiler, "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror",

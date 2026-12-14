@@ -110,7 +110,7 @@ RECORD_SIZE = layout(RECORD)[1]
 SIZE = HEADER.size + DONE_SIZE + RECORD_SIZE + PIXELS
 CHECK_MAGIC = 0x4b434456
 INFO_MAGIC = 0x49444556
-STATUS = {1: 'decoded-and-closed', 2: 'open-refused', 3: 'close-failed', 4: 'decode-failed', 5: 'no-region'}
+STATUS = {1: 'decoded-and-closed', 2: 'open-refused', 3: 'close-failed', 4: 'decode-failed', 5: 'no-memory'}
 ROW = {0: 'idle', 1: 'pending', 2: 'on', 3: 'off', 4: 'refused', 5: 'failed'}
 STEPS = {0: 'none', 1: 'rail', 2: 'clock', 3: 'pck-lease', 4: 'supply', 5: 'config', 6: 'entry-words', 7: 'entry',
          8: 'row', 9: 'row-timeout', 10: 'decode', 11: 'decode-input', 12: 'decode-output', 13: 'decode-memory',
@@ -336,10 +336,10 @@ def failures(d, write_log=None):
 
 
 def fixture_header_matches(root):
-    """1 when apps/vdec-check/fixture.h holds the bytes of apps/jpeg/fixture.py's nonconstant()."""
+    """1 when apps/vdec-check/fixture.h holds the bytes of apps/vdec-check/fixture.py's nonconstant()."""
     import importlib.util
     import re
-    spec = importlib.util.spec_from_file_location('jpeg_fixture', root / 'apps/jpeg/fixture.py')
+    spec = importlib.util.spec_from_file_location('jpeg_fixture', root / 'apps/vdec-check/fixture.py')
     fixture = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fixture)
     text = (root / 'apps/vdec-check/fixture.h').read_text()

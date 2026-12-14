@@ -17,13 +17,12 @@
 #define LATENCY_NPU_SUBPHASE_WAKES 32u
 #define LATENCY_NPU_ON_MASK 0x6u      /* sub-phases 1 and 2 */
 #define LATENCY_NPU_CORE 0u
-#define LATENCY_REGION_VECTORS 1u      /* the session's second input: the models first, then the vectors */
-#define LATENCY_NPU_IN_FLIGHT 8u      /* the ring's depth, the session's in_flight (apps/latency/npu.json) */
+#define LATENCY_NPU_IN_FLIGHT 8u      /* the ring's depth, the in_flight of the NPU's open */
 #define LATENCY_NPU_RUNS 2u           /* the NPU-alone window's run, then the busy phase's */
 /* The NPU-alone window, and the completions a run reaches before a measured window opens on it. */
 #define LATENCY_NPU_ALONE_MS 200u
 #define LATENCY_NPU_WARM_JOBS 64u
-/* Nested deadlines inside the run budget (the session's run deadline, 8 s), each several times its expected time: the queue's open
+/* Nested deadlines inside the run budget (SUNSTONE_LATENCY_RUN_US, 8 s), each several times its expected time: the queue's open
  * and registration (the 96-graph encoder's open took 285 ms, docs/status/large-regions.md), one job (accel-overlap's bound),
  * the warm-up of a run (64 jobs, 0.4 ms at stage 1's 177,768 jobs/s), its drain (eight jobs and one output compare), one busy
  * sub-phase (32 wakes at 1 ms) and the close. The worst case, with every deadline reached, comes to about 5 s.
@@ -49,7 +48,7 @@
 
 /* The failure details (ss_fail_value) of the NPU load: 0xd00 and up. */
 enum latency_npu_fail {
-    LATENCY_NPU_FAIL_GRANT = 0xd01,     /* the grant names another NPU core, or the producer runs off CPU0 */
+    LATENCY_NPU_FAIL_CORE = 0xd01,      /* the producer runs off CPU0 */
     LATENCY_NPU_FAIL_VECTORS = 0xd02,   /* the vectors region is not stage 1b's version 1 layout */
     LATENCY_NPU_FAIL_OPEN = 0xd03,      /* the queue did not open in LATENCY_NPU_OPEN_US */
     LATENCY_NPU_FAIL_REGISTER = 0xd04,  /* the graph did not register, or its input tensor did not take the vector */
@@ -95,7 +94,7 @@ struct latency_npu_report {
 };
 _Static_assert(sizeof(struct latency_npu_report) <= 4096 - 64, "the section and its footer fit the 4 KiB allowance");
 
-/* Stop the session with a failure detail of enum latency_npu_fail and its value. */
+/* Stop the application with a failure detail of enum latency_npu_fail and its value. */
 #ifdef SUNSTONE_LATENCY_MODEL
 void latency_npu_fail(uint32_t detail, uint32_t value);
 #else
@@ -103,7 +102,7 @@ __attribute__((noreturn)) void latency_npu_fail(uint32_t detail, uint32_t value)
 #endif
 /* Create the producer task on CPU0 (from latency_workload_init). It opens the queue and registers the graph at once. */
 void latency_npu_init(void);
-/* The producer has opened the queue and registered the graph: 1; still opening: 0. A failure stops the session. */
+/* The producer has opened the queue and registered the graph: 1; still opening: 0. A failure stops the application. */
 int latency_npu_ready(void);
 /* Completions since the queue opened, and jobs submitted and not yet completed. */
 uint64_t latency_npu_jobs(void);

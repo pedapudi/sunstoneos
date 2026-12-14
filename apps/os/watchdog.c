@@ -1,4 +1,4 @@
-/* Resident WDT0 renewal. WDT0 is armed in the FEL launcher's four-second
+/* WDT0 renewal. WDT0 is armed in the bench runner's four-second
  * mode 0x41 or, in a card boot, the gate's 16 s mode 0xb1, with no ROM
  * redirect and no RTC FEL flag; EL3 admission bound the mode to the
  * contract. The shared reload in
@@ -12,9 +12,9 @@
  * ROM's pad sample. A resident reset goes to the card's first-stage gate,
  * which chooses FEL itself (docs/designs/card-boot.md), and the boards read
  * the input high (docs/board-wiring.md), as the EL3 resident admission
- * already allows (apps/os/boot.patch). */
+ * already allows (apps/os/boot.c). */
 #include "os.h"
-#include "../board/application.h"
+#include "board.h"
 #include "a733_maintenance_watchdog_internal.h"
 #include "a733_counter_clock.h"
 #include "a733_mapping_check.h"
@@ -93,14 +93,29 @@ int os_watchdog_reload(void *supervisor)
     a733_platform_lock_leave(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK);
     return 1;
 }
-/* Supervising task only, resident lifetime. Where the next WDT0 reset goes (docs/designs/card-boot.md, rule 3): running
- * nonzero writes A733_CARD_FEL_RUNNING to GP2, so a hang of this serving OS boots the card again through the gate's
- * cold path; zero writes 0, so the reset takes the gate's warm path to FEL. Written under the register lock with WDT0's
+/* Supervising task only. Where the next WDT0 reset goes (docs/designs/card-boot.md, rule 3), from the boot source
+ * (os_boot): in a card boot, running nonzero writes A733_CARD_FEL_RUNNING to GP2, so a hang of this serving OS boots the
+ * card again through the gate's cold path; zero writes 0, so the reset takes the gate's warm path to FEL. A bench boot
+ * always writes 0: its runner is at the other end of FEL. Written under the register lock with WDT0's
  * armed state read first and GP2 read back, only when the word changes. 1 done, 0 refused (the caller's renewal then
  * fails, as for a failed reload). */
 int os_watchdog_policy(void *supervisor,int running)
 {
-    const uint32_t word=running?A733_CARD_FEL_RUNNING:0;
+    const uint32_t word=running&&os_boot()->boot_source==A733_BOOT_SOURCE_CARD?A733_CARD_FEL_RUNNING:0;
+#ifdef SUNSTONE_TEST_HANG_AFTER_RUNNING_S
+    /* Test builds only (the compile definition; no normal build has it): the supervisor hangs this many seconds after it
+     * wrote the running value, so WDT0 resets a serving OS. Proves the card gate's boot-loop bound
+     * (include/a733_card_fel_gate.h, A733_CARD_LOOP_*) on a board. */
+    static uint64_t running_since;
+    if(word==policy&&word){
+        uint64_t at;
+        if(a733_counter_clock_now(&providers.shared.counter,&at)==1){
+            if(!running_since)running_since=at;
+            else if(at-running_since>=UINT64_C(1000000)*(SUNSTONE_TEST_HANG_AFTER_RUNNING_S))
+                for(;;)__asm__ volatile("wfe");
+        }
+    }
+#endif
     if(word==policy)return 1;
     uint64_t now;
     if(!a733_maintenance_hw_task(supervisor)||!mappings()||

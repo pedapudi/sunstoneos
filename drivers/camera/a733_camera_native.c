@@ -149,7 +149,6 @@ static int native_handoff(void *v,uint64_t t,enum a733_capture_handoff h,
     struct a733_camera_native *n=v;
     if(t!=n->boot.lease || c!=&n->capture || !authority(n) || !timely(n,d) ||
        c->analog.state!=A733_CAMERA_PLATFORM_ACTIVE || c->iommu.state!=A733_IOMMU_ACTIVE ||
-       c->analog.admission.token!=t || c->iommu.admission.token!=t ||
        c->route.state!=A733_ROUTE_ARMED || c->sensor.state!=CAMERA_SENSOR_READY)return -1;
     if(h==A733_CAPTURE_LOCAL)return c->dma.state==A733_CAM_DMA_ARMED && c->receiver.state==A733_CSI_NEW?1:-1;
     return h==A733_CAPTURE_PACKETS && c->local_granted && c->receiver.state==A733_CSI_ARMED &&
@@ -159,51 +158,38 @@ static int native_handoff(void *v,uint64_t t,enum a733_capture_handoff h,
 /* The retained path never requests global drain, close or release. Refusal
  * makes an accidental transition explicit instead of manufacturing proof. */
 static int no_drain(void *v,uint64_t t,uint64_t d){(void)v;(void)t;(void)d;return -1;}
-static int analog_admit(void *v,uint64_t d,struct a733_camera_admission *a)
+static int analog_read(void *v,uint16_t o,uint32_t *x,uint64_t d)
 {
     struct a733_camera_native *n=v;
-    if(!authority(n) || !timely(n,d) || n->capture.local_granted)return -1;
-    *a=(struct a733_camera_admission){n->boot.lease,n->boot.proof,(enum a733_camera_origin)n->boot.origin};return 1;
-}
-static int analog_read(void *v,uint64_t t,uint16_t o,uint32_t *x,uint64_t d)
-{
     switch(o){case 0:case 4:case 0x100:case 0x200:case 0x300:case 0x1000:case 0x1400:case 0x1800:break;default:return -1;}
-    return read_word(v,t,0x05810000u+o,x,d);
+    return read_word(n,n->boot.lease,0x05810000u+o,x,d);
 }
-static int analog_write(void *v,uint64_t t,uint16_t o,uint32_t x,uint64_t d)
+static int analog_write(void *v,uint16_t o,uint32_t x,uint64_t d)
 {
     struct a733_camera_native *n=v;
     if(n->capture.local_granted || (o!=0 && o!=4) || (o==4 && (x&~0x1f7u)))return -1;
-    return write_word(n,t,0x05810000u+o,x,d);
+    return write_word(n,n->boot.lease,0x05810000u+o,x,d);
 }
-static int mmu_admit(void *v,const struct a733_iommu_tables *tables,uint64_t d,struct a733_iommu_admission *a)
+static int mmu_read(void *v,uint32_t o,uint32_t *x,uint64_t d)
 {
     struct a733_camera_native *n=v;
-    if(!authority(n) || !timely(n,d) || tables!=&n->capture.iommu.tables ||
-       tables->words!=(void *)n->extent.cpu || tables->physical!=n->extent.physical)return -1;
-    *a=(struct a733_iommu_admission){.token=n->boot.lease,
-        .excluded_masters=(uint16_t)n->boot.excluded_masters,.powered_masters=(uint16_t)n->boot.powered_masters,
-        .inherited_resolved=1,.transactions_drained=1,.clocks_held=1,
-        .recovery_qualified=!!(n->boot.proof&A733_CAMERA_RECOVERY_QUALIFIED),
-        .retained_power_removal=!!(n->boot.proof&A733_CAMERA_MANUAL_POWER_REMOVAL)};return 1;
+    return o<0x20000?read_word(n,n->boot.lease,(uintptr_t)A733_IOMMU_BASE+o,x,d):-1;
 }
-static int mmu_read(void *v,uint64_t t,uint32_t o,uint32_t *x,uint64_t d)
-{return o<0x20000?read_word(v,t,(uintptr_t)A733_IOMMU_BASE+o,x,d):-1;}
-static int mmu_write(void *v,uint64_t t,uint32_t o,uint32_t x,uint64_t d)
+static int mmu_write(void *v,uint32_t o,uint32_t x,uint64_t d)
 {
     struct a733_camera_native *n=v;
     if(n->capture.packets_granted || o>=0x20000)return -1;
-    return write_word(n,t,(uintptr_t)A733_IOMMU_BASE+o,x,d);
+    return write_word(n,n->boot.lease,(uintptr_t)A733_IOMMU_BASE+o,x,d);
 }
 static int cache(struct a733_camera_native *n,enum aarch64_cache_op op,uintptr_t a,size_t bytes,uint64_t d)
 {
     return authority(n) && timely(n,d) && aarch64_device_cache(op,a,bytes) &&
         timely(n,d) && authority(n)?1:-1;
 }
-static int mmu_publish(void *v,uint64_t t,const void *p,size_t bytes,uint64_t d)
+static int mmu_publish(void *v,const void *p,size_t bytes,uint64_t d)
 {
     struct a733_camera_native *n=v;
-    if(t!=n->boot.lease || p!=(void *)n->extent.cpu || bytes!=n->table_bytes || n->capture.packets_granted)return -1;
+    if(p!=(void *)n->extent.cpu || bytes!=n->table_bytes || n->capture.packets_granted)return -1;
     return cache(n,AARCH64_CACHE_CLEAN,(uintptr_t)p,bytes,d);
 }
 static int sensor_acquire(void *v,uint64_t d,uint64_t *t)
@@ -495,18 +481,16 @@ static int initialize(struct a733_camera_native *n,const struct a733_camera_nati
         .sensor_bus=&n->sensor_bus,.sensor_drivers=n->sensor_drivers,.sensor_driver_count=n->sensor_driver_count,
         .color_bars=n->boot.test_pattern,.slots=slots,.slot_bytes=stream?PLANE_BYTES:0,.slot_metadata=metadata,
         .sensor={time_read,sensor_acquire,sensor_line,sensor_read,sensor_write,sensor_receiver,no_drain,sensor_write_block,NULL},
-        .analog={time_read,analog_admit,analog_read,analog_write},
-        .iommu={time_read,mmu_admit,mmu_read,mmu_write,mmu_publish},
+        .analog={time_read,analog_read,analog_write},
+        .iommu={time_read,mmu_read,mmu_write,mmu_publish},
         .route={time_read,route_admit,route_publish,route_read,route_write,no_drain,no_drain,no_drain},
         .csi={time_read,csi_admit,csi_read,csi_write,no_drain,no_drain,no_drain},
         .dma={time_read,dma_admit,dma_read,dma_write,no_drain,no_drain,no_drain,dma_sync,no_drain,NULL,stream?dma_sync_slot:NULL}};
-    if((supervised?a733_camera_capture_supervised_init(&n->capture,&capture):a733_camera_capture_init(&n->capture,&capture))!=1)return fail(n);
+    if(a733_camera_capture_init(&n->capture,&capture)!=1)return fail(n);
     return 1;
 }
 int a733_camera_native_init(struct a733_camera_native *n,const struct a733_camera_native_config *c)
 {return initialize(n,c,0,NULL,0);}
-int a733_camera_native_supervised_init(struct a733_camera_native *n,const struct a733_camera_native_config *c)
-{return initialize(n,c,1,NULL,0);}
 int a733_camera_native_supervised_stream_init(struct a733_camera_native *n,const struct a733_camera_native_config *c,
     struct a733_camera_dma_slot *metadata,unsigned slots)
 {return slots?initialize(n,c,1,metadata,slots):0;}
