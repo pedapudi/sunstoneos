@@ -169,10 +169,16 @@ def main():
         names = lambda g: '+'.join(n for n, b in grants.items() if g & b)
         tables[lifetime] = sorted({names(g): sets[g][2] for g in sets
                                    if sets[g][1] and not any(sets[h][1] for h in sets if h != g and h & g == h)}.items())
-    # Resident CPU grants are refused beside live capture and the radio in the resident lifetime only.
+    # Resident CPU grants are refused beside live capture and the radio owner in the resident lifetime only.
     cpu = grants['CPU_CLOCK']
     for other in ('AUDIO', 'RADIO'):
         assert rows[2][cpu | grants[other]][1] and not rows[1][cpu | grants[other]][1], other
+    # The radio owner serving the Bluetooth controller alone (RADIO without STATION) was measured beside the NPU
+    # (apps/os/grants.c): admitted in both lifetimes; with the station refused in both.
+    npu, station = grants['NPU'], grants['RADIO'] | grants['STATION']
+    for lifetime in (1, 2):
+        assert not rows[lifetime][npu | grants['RADIO']][1], lifetime
+        assert rows[lifetime][npu | station][1], lifetime
     # The grant bits are distinct, one per row, and every record names a grant. The supervised ids follow the application
     # (5) in row order, every row's grant is a set of declared grants, and every service has its id in every image.
     assert len(grants) == len(set(grants.values())) and all(b and not b & (b - 1) for b in grants.values()), grants

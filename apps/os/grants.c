@@ -62,7 +62,11 @@ static const struct {unsigned services;const char *reason;unsigned lifetimes;} r
     {OS_GRANT_USB0,"the returning lifetime has no qualified shutdown of the USB0 device owner",
         LIFETIME(A733_LIFETIME_RETURN)},
     {OS_GRANT_NPU|OS_GRANT_AUDIO,"the NPU profile requires the recorded recognition composition, not live I2S capture"},
-    {OS_GRANT_NPU|OS_GRANT_RADIO,"the NPU profile requires the recorded recognition composition, not the radio owner (Wi-Fi or Bluetooth)"},
+    /* Narrowed from RADIO (the radio owner) to its Wi-Fi station by the composition measurement (docs/designs/
+     * one-os-image.md, "The two NPU rows"): run 1797206565152816682-e84cf507 served the Bluetooth controller alone,
+     * station off, beside back-to-back NPU jobs, raised CPU clocks and an HFP stream with no change to NPU latency or HFP
+     * loss against the runs alone. The station beside the NPU is not measured. */
+    {OS_GRANT_NPU|OS_GRANT_STATION,"the NPU profile requires the recorded recognition composition, not the Wi-Fi station"},
     {OS_GRANT_AUDIO|OS_GRANT_DMA,"one DMA0 owner and INTID 143: the adopted RAM-copy service excludes the I2S stream"},
 #ifndef SUNSTONE_A733_OS_AUDIO_RETURN
     {OS_GRANT_AUDIO,"the returning image links no Secure DMA0 preparation for I2S",LIFETIME(A733_LIFETIME_RETURN)},
