@@ -102,7 +102,7 @@ session whose lifetime does not hold them.
 from `os_npu_queue_core()` (`apps/os/npu.h`), the same function that the queue's own test calls (`apps/os/npu-queue.c`). An
 application on the A55 cores is placed on that core and submits from its main task; one with its main task on an A76 core keeps its cores,
 must have that core among its worker cores (the placement call is refused otherwise), and creates its producer task there in its init hook,
-with `ss_task_create_static_affinity_set` (include/sunstone_app.h), which creates the task in the application's address space; a direct FreeRTOS creation in the hook is refused with detail 0x7a1. The task that opens the queue is its producer.
+with FreeRTOS directly or with `ss_task_create_static_affinity_set` (include/sunstone_app.h); either way the task is the application's. The task that opens the queue is its producer.
 
 `struct ss_grant.regions` is a pointer to `region_count` spans, which the
 image tables size from the session (`ss_grant_spans`). An input is the host's
@@ -204,16 +204,14 @@ no storage, 0 for any USB class device in an image with the class services,
 and 1 in an image with the radio service. Applications derive their mode from
 the grant, not from this word.
 
-## Applications call the OS through plain functions that are safe at EL0
+## Applications call the OS through plain functions
 
-FreeRTOS tasks on SunstoneOS run at EL0 unless the image selects EL1, and EL0
-tasks call kernel functions directly; kernel data, stacks and heap are mapped
-read-write at EL0 ([memory protection](../memory-protection.md)). Each call
-is an atomic store or load in shared memory, with an EL1 owner task doing the
-device work. A system-call trap for each call would add an exception entry and
-exit and would isolate nothing while EL0 can write kernel data. Applications
-are trusted code, and the calls check no ownership; device calls enforce
-grants.
+The application and the OS are one trust domain. The application's tasks are
+ordinary FreeRTOS tasks at EL1 in the kernel's one translation table, as the
+OS's tasks are ([memory protection](../memory-protection.md)); an application
+calls FreeRTOS and the OS directly, with no supervisor call. Each call is an
+atomic store or load in shared memory, with an owner task doing the device
+work. The calls check no ownership; device calls enforce grants.
 
 | Call | Behaviour |
 | --- | --- |
@@ -331,8 +329,7 @@ add_sunstone_image(sunstone-a733-os-hello LIFETIME return APPLICATION hello-comp
 the image links:
 
 - **Start list:** the OS service entries, then the application's entry with
-  `os_application_task_privileged`, `os_application_pins` and
-  `os_application_start`. `os_application_pins` checks the mappings of the
+  `os_application_pins` and `os_application_start`. `os_application_pins` checks the mappings of the
   session's inputs and outputs. The OS creates the main task before the
   scheduler starts and then calls `<name>_init`.
 - **Supervision table:** board services, then the application's service, then
@@ -572,15 +569,14 @@ exclusion for the additional RAM range under the board's memory authority; the
 boot-image DDR record alone does not establish that authority. The sealed
 session validates the extent before the MMU maps the pool.
 
-The USB host's first 5 MiB allocation starts at the pool base. Only its shared
-payload pages, at offsets `0x40000..0x440000`, have a read-only application
-alias. Controller rings, contexts, scratch space and later JPEG allocations
-remain inaccessible through that alias. The OS identity mapping permits writes;
-both aliases use identical non-cacheable attributes. The native serial owner
-translates a retained receive view back to its OS address for a zero-copy echo
-transfer. A trusted application may process only its own completed leases;
-grants control service admission and give no per-class confidentiality against
-an application that guesses another payload address.
+The USB host's first 5 MiB allocation starts at the pool base; its shared
+payload pages lie at offsets `0x40000..0x440000`. The application reads a
+completed receive view at the address the controller wrote, through the
+kernel's non-cacheable identity mapping, and the native serial owner sends a
+retained view back from the same address for a zero-copy echo. An application
+may process only its own completed leases; grants control service admission
+and give no per-class confidentiality against an application that guesses
+another payload address.
 
 ## Recorded PCM can use the capture interface without a device
 
