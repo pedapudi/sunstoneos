@@ -376,8 +376,11 @@ enum a733_usb2_result a733_usb2_platform_poll(struct a733_usb2_platform *p)
             if(p->config.superspeed){int r=a733_usb3_phy_poll(p);if(r<0)ok=0;else if(!r)return finish(p,A733_USB2_PENDING);}
             /* With the PHYs up, the core soft reset (dwc3_core_soft_reset). */
             ok=ok&&soft_reset(p);break;
-        /* DWC_usb31 1.90a and later clear CSFTRST once every clock domain has synchronised, which core.c polls for
-         * 200 ms (10 times 20 ms). Then GCTL with the host role, GUCTL and GFLADJ. */
+        /* DWC_usb31 1.90a and later clear CSFTRST once every clock domain has synchronised; Linux bounds that at
+         * 200 ms (dwc3_core_soft_reset, core.c:330-342: 10 polls 20 ms apart). Measured here: READY about 2.2 ms after
+         * PHY_SETUP on both ports, CSFTRST included (entries 1797286364428859124-90f4e46d, 1797286364783595838
+         * -141d3fde). A PHY whose clock never starts holds it set, and the platform faults at the bound. Then GCTL
+         * with the host role, GUCTL and GFLADJ. */
         case GLOBAL:{uint32_t dctl;ok=rd(p,DWC+0xc704,&dctl);
             if(ok&&(dctl&B(30))){if(p->last_now-p->phase_at<200000u)return finish(p,A733_USB2_PENDING);ok=0;break;}}
             ok=ok&&globals(p)&&rd(p,DWC+0xc110,&p->gctl_after)&&rd(p,DWC+0xc200,&p->gusb2phycfg_after);
