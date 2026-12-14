@@ -55,32 +55,53 @@ static int hex_digit(unsigned char c)
     return -1;
 }
 
+static void wipe(void *base, size_t bytes)
+{
+    volatile uint8_t *p = base;
+    while (bytes--) *p++ = 0;
+}
+
+/* The card file: the 256-byte record (wifi-card.h, tools/wifi-credential.py board_record) and the priority,
+ * little-endian. */
+static int layout(uint8_t out[OS_WIFI_CARD_BYTES], const uint8_t *ssid, size_t ssid_bytes, const uint8_t pmk[32],
+                  const uint8_t *password, size_t password_bytes, int32_t priority)
+{
+    if (!ssid_bytes || ssid_bytes > 32 || password_bytes > 64 || (password && !password_bytes)) return 0;
+    memset(out, 0, OS_WIFI_CARD_BYTES);
+    memcpy(out, "SSWIFIC1", 8);
+    out[8] = 1;
+    out[16] = password ? 3 : 1;
+    out[20] = (uint8_t)ssid_bytes;
+    out[24] = (uint8_t)(password ? password_bytes : 0);
+    memcpy(out + 32, ssid, ssid_bytes);
+    memcpy(out + 64, pmk, 32);
+    if (password) memcpy(out + 96, password, password_bytes);
+    for (unsigned i = 0; i < 4; ++i)
+        out[OS_WIFI_RECORD_BYTES + i] = (uint8_t)((uint32_t)priority >> (i * 8));
+    return 1;
+}
+
 int os_wifi_card_record(uint8_t out[OS_WIFI_CARD_BYTES], const char *ssid, const char *secret, int32_t priority)
 {
     size_t n = strlen(ssid), p = strlen(secret);
     if (!n || n > 32 || p < 8 || p > 64) return 0;
-    memset(out, 0, OS_WIFI_CARD_BYTES);
-    memcpy(out, "SSWIFIC1", 8);
-    out[8] = 1;
-    out[16] = 1;
-    out[20] = (uint8_t)n;
-    memcpy(out + 32, ssid, n);
+    uint8_t pmk[32];
+    int ok = 1;
     if (p == 64) {
-        for (unsigned i = 0; i < 32; ++i) {
+        /* A 64-digit secret is the PSK itself, in hex; the file keeps no password. */
+        for (unsigned i = 0; ok && i < 32; ++i) {
             int high = hex_digit((unsigned char)secret[2 * i]);
             int low = hex_digit((unsigned char)secret[2 * i + 1]);
-            if (high < 0 || low < 0) return 0;
-            out[64 + i] = (uint8_t)(high * 16 + low);
+            ok = high >= 0 && low >= 0;
+            pmk[i] = (uint8_t)(ok ? high * 16 + low : 0);
         }
+        ok = ok && layout(out, (const uint8_t *)ssid, n, pmk, NULL, 0, priority);
     } else {
         for (size_t i = 0; i < p; ++i)
-            if ((unsigned char)secret[i] < 32 || (unsigned char)secret[i] > 126) return 0;
-        if (pbkdf2_sha1(secret, out + 32, n, 4096, out + 64, 32)) return 0;
-        out[16] |= 2;
-        out[24] = (uint8_t)p;
-        memcpy(out + 96, secret, p);
+            if ((unsigned char)secret[i] < 32 || (unsigned char)secret[i] > 126) ok = 0;
+        ok = ok && !pbkdf2_sha1(secret, (const uint8_t *)ssid, n, 4096, pmk, 32) &&
+            layout(out, (const uint8_t *)ssid, n, pmk, (const uint8_t *)secret, p, priority);
     }
-    for (unsigned i = 0; i < 4; ++i)
-        out[OS_WIFI_RECORD_BYTES + i] = (uint8_t)((uint32_t)priority >> (i * 8));
-    return 1;
+    wipe(pmk, sizeof pmk);
+    return ok;
 }

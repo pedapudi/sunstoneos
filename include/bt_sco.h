@@ -61,7 +61,18 @@ struct bt_sco {
     enum bt_sco_error error;
     /* The first link's phase when the error was recorded, before RETAINED. */
     enum bt_sco_phase fault_phase;
+    /* Which check recorded BT_SCO_IDENTITY (enum bt_sco_identity_site); 0 for other errors. */
+    unsigned fault_site;
 };
+/* The checks behind BT_SCO_IDENTITY, so a fault word can tell them apart. */
+enum bt_sco_identity_site {BT_SCO_SITE_NONE,
+    BT_SCO_SITE_BINDING,    /* the owner's scheduling binding (bt_sco_binding.current) no longer holds */
+    BT_SCO_SITE_CODEC,      /* an open link's codec selection changed */
+    BT_SCO_SITE_TX_PAYLOAD, /* the finished H4 payload is not the SCO packet in flight */
+    BT_SCO_SITE_RX_SLOT,    /* a received record is not one of the transport's records */
+    BT_SCO_SITE_SERIAL,     /* packet serials are exhausted */
+    BT_SCO_SITE_INCOMING,   /* an incoming request cannot be answered within the accept timeout */
+    BT_SCO_SITE_COMPLETE};  /* a synchronous completion names no pending link, another address or an ACL handle */
 /* One serialized task owns the entire stack. Init requires optional pre-link
  * HCI audio configuration/readback; no guessed firmware/PCM routing. HCI path0,
  * CVSD uses signed16-bit8kHz PCM. A completed AG mSBC selection admits

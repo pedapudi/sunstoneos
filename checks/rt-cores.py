@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check declared real-time cores, DSU L3 partition derivation, EL3 programming, placement and registry output."""
 import argparse
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -25,15 +26,17 @@ GATE_RUNS = [['--output', '{output}']]
 
 def check_el3_dsu_programming(out: Path):
     """Cross-compile the A733 EL3 startup/exit objects and verify DSU L3 partition MSRs and cleanup."""
-    # Directories only: tools/fetch-sources.py keeps the tree's stamp, FreeRTOS-Kernel-<rev>.sha256, beside it.
-    freertos = sorted(p for p in (harness.CACHE / 'sources').glob('FreeRTOS-Kernel-*') if p.is_dir())
-    assert len(freertos) == 1, 'FreeRTOS kernel source missing from cache'
+    # The lock names the pinned tree; the cache also holds its .sha256 stamp
+    # and may hold an earlier tree that tools/fetch-sources.py kept aside.
+    lock = json.loads((Path(__file__).resolve().parents[1] / 'sources.lock.json').read_text())
+    freertos = harness.CACHE / 'sources' / lock['freertos']['directory']
+    assert freertos.is_dir(), 'FreeRTOS kernel source missing from cache'
     port_dir = out / 'port'
     port_dir.mkdir(parents=True, exist_ok=True)
     patched_macro = port_dir / 'portmacro.h'
     subprocess.run(
         ['patch', '--fuzz=0', '--silent', '-o', str(patched_macro),
-         str(freertos[0] / 'portable/GCC/ARM_CR82/portmacro.h'),
+         str(freertos / 'portable/GCC/ARM_CR82/portmacro.h'),
          str(ROOT / 'patches/freertos-smp-macro.patch')],
         check=True)
     cflags = [
@@ -44,7 +47,7 @@ def check_el3_dsu_programming(out: Path):
         '-I' + str(ROOT / 'platform/a733-smp-cached'),
         '-I' + str(ROOT / 'platform/a733'),
         '-I' + str(ROOT / 'include'),
-        '-I' + str(freertos[0] / 'include'),
+        '-I' + str(freertos / 'include'),
     ]
     cont_c = out / 'continue.c.o'
     cont_s = out / 'continue.S.o'

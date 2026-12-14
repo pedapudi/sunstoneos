@@ -457,6 +457,10 @@ void ss_usb_wait(uint32_t wait_us)
     if(application_wait_until(now+(wait_us?wait_us:1))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);
 }
 int ss_throttled(void){return os_thermal_throttled();}
+/* A measurement call, not part of the application kit (tools/sunstone-image-link.py): the run the radio's LAN ask names
+ * (apps/os/radio.c sets config.lan_run from the boot's epoch), which apps/compose-measure records so that a card boot's
+ * result can be compared with the run tools/lan_peer.py --card-boot paired with. */
+uint64_t sunstone_lan_run(void){return os_boot()->epoch;}
 int ss_clock_ready(void)
 {
     return os_cpu_clock_ready();

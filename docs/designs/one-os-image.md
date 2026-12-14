@@ -62,9 +62,29 @@ back on the NPU and served the HFP gateway from the same task for 600 s on port
 3.788 and 4.806 ms alone and 3.780, 3.788 and 4.794 ms together (p99.9 rose
 from 3.788 to 3.844 ms); the HFP stream lost no frame in either run; no
 supervisor window was missed and the thermal level stayed NORMAL
-([one-os-image.jsonl](../evidence/one-os-image.jsonl)). The NPU beside the
-Wi-Fi station and beside I2S capture has not been measured;
-`apps/all-services` runs every service together.
+([one-os-image.jsonl](../evidence/one-os-image.jsonl)). The same composition
+as a card boot (1797211082533112603-f95f6426) gave NPU p50 3.780, p99 3.788,
+max 4.793 ms and HFP 0 lost, 0 dropped, 0 outages, once stage 2 closed boot0's
+console UART0 ([card boot](card-boot.md)).
+
+The NPU beside the Wi-Fi station was measured the same way, with the station
+carrying the radio's local exchange (`tools/lan_peer.py`: two uploads, a 540 s
+download, a frame stream), against the station alone. The station alone
+(1797211829511875722-182cb26f) downloaded at 35.3 Mbit/s (10 s rates p10 28.5,
+p50 35.2, p90 40.3) with 0 receive drops; the full composition
+(1797212516071871775-50e7bea9) at 34.3 Mbit/s (p10 31.0, p50 34.4, p90 38.6),
+0 receive drops and the link up; NPU p50 3.788, p99 3.796, max 4.805 ms, each
+within one histogram bin of the NPU alone; NORMAL throughout. The radio owner
+ran 10.3 % of core 0 during the download against 6.8 % alone. HFP lost no frame
+but saw 16 controller loss indications against 6 to 12 in the other runs
+(about 1.4 % odds at their mean): Wi-Fi air time costs eSCO a little on the
+module's one antenna. The arbitration of SCO slots against Wi-Fi is inside
+the module's firmware: `MM_SET_COEX_REQ` has no SCO or eSCO priority field
+([Bluetooth bring-up](bluetooth-bringup.md)). It is not a reason for a refusal. A card boot of the full composition (1797224032850886102-260338cc)
+ran its 600 s window: download 61.2 Mbit/s, NPU p50/p99/max
+3.788/3.796/4.798 ms, HFP 0 lost, 0 dropped, 0 outages, peak 51.8 C. The NPU
+beside I2S capture has not been measured; `apps/all-services` runs every
+service together.
 
 ## Real-time cost
 

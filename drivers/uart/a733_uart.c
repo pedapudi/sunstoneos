@@ -321,6 +321,18 @@ int a733_uart_hold_tx(struct a733_uart *u,unsigned hold,uint64_t deadline)
     if ((v&3u)!=(hold?3u:2u)) fault(u);
     return u->state;
 }
+int a733_uart_hold_rx(struct a733_uart *u,unsigned hold,uint64_t deadline)
+{
+    uint32_t v;
+    if (!u || hold>1 || !deadline) return -1;
+    if (u->state==A733_UART_FAULT) return u->state;
+    if (u->state!=A733_UART_READY || u->dma_owned || u->dma_released || u->plan.mcr!=0x22u) return -1;
+    u->deadline=deadline;
+    const uint32_t mcr=hold?0x20u:0x22u;
+    if (!write_reg(u,MCR,mcr) || !read_reg(u,MCR,&v)) return u->state;
+    if ((v&255u)!=mcr) fault(u);
+    return u->state;
+}
 int a733_uart_flush(struct a733_uart *u,uint64_t deadline)
 {
     if (!u || !deadline) return -1;

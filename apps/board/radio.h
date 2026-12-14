@@ -53,8 +53,8 @@ struct board_radio_config {
     /* The data stage (BOARD_RADIO_STAGE_DATA), on an address-stage owner: when the resolve returns an address, the client
      * opens a TCP connection to it on port 80, sends data_request (data_request_bytes long, at most one network payload),
      * and receives an HTTP response whose body is data_body_bytes long, then closes the socket. The owner waits for the
-     * exchange before the offline fence; the stage's bound is the startup deadline, and the client's own bound ends
-     * early enough for the close and the fence. */
+     * exchange before the offline fence; the stage's bound is the traffic's end (apps/board/radio.c traffic_bound), and
+     * the client's own bound ends early enough for the close and the fence. */
     unsigned data;
     const char *data_request;
     unsigned data_request_bytes;
@@ -330,8 +330,8 @@ struct board_radio_profile {
  * a measurement peer on the local network answers first, a measured exchange with that peer. The profile is the address
  * stage's. */
 #define BOARD_RADIO_STAGE_DATA 7u
-/* 8: the address stage, then the network stays up for the OS services' sockets (an SSH server's) until the startup
- * deadline, which ends the stage normally. The profile is the address stage's. */
+/* 8: the address stage, then the network stays up for the OS services' sockets (an SSH server's) until the traffic's
+ * end (apps/board/radio.c traffic_bound), which ends the stage normally. The profile is the address stage's. */
 #define BOARD_RADIO_STAGE_SERVE 8u
 static inline int board_radio_stage_associates(unsigned stage)
 {return stage>=BOARD_RADIO_STAGE_ASSOCIATE&&stage<=BOARD_RADIO_STAGE_SERVE;}

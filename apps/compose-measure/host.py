@@ -17,7 +17,7 @@ TAG = 0x315341454d504d43
 HEADER = struct.Struct('<Q4I3Q4IQ4I8I8IQ4I4I5i3III')
 ROW = struct.Struct('<4H4B6h2I')
 ROWS, OCTAVES, SUB, LOW_US, ROW_SECONDS = 128, 12, 256, 256, 10
-SIZE = HEADER.size + ROWS * ROW.size + OCTAVES * SUB * 4
+SIZE = HEADER.size + ROWS * ROW.size + OCTAVES * SUB * 4 + 8
 STATUS = {0: 'ok', 2: 'controller failed', 3: 'connect refused', 4: 'encryption', 5: 'bond', 6: 'connected',
           7: 'audio event', 8: 'disconnected with status', 9: 'unexpected event', 10: 'event release',
           11: 'disconnect refused', 12: 'final check', 13: 'voice event', 14: 'audio config', 15: 'voice send',
@@ -52,7 +52,7 @@ def decode(payload):
     temp_max = v[42:47]
     level_seconds = v[47:50]
     rows, outage_status = v[50], v[51]
-    if tag != TAG or version != 1:
+    if tag != TAG or version != 2:
         raise ValueError('compose-measure tag %#x version %d' % (tag, version))
     bins = struct.unpack_from('<%dI' % (OCTAVES * SUB), payload, HEADER.size + ROWS * ROW.size)
     histogram = {'under': under, 'bins': bins}
@@ -61,7 +61,8 @@ def decode(payload):
         detail = {'fault': detail >> 24, 'fault_detail': detail & 0xffffff}
     result = {'status': status, 'status_name': STATUS.get(status, 'unknown'), 'detail': detail,
               'mode': [name for bit, name in MODES.items() if mode & bit],
-              'window_s': (end - begin) / 1e6, 'elapsed_s': elapsed / 1e6, 'loop_gap_max_ms': loop_gap_max / 1e3}
+              'window_s': (end - begin) / 1e6, 'elapsed_s': elapsed / 1e6, 'loop_gap_max_ms': loop_gap_max / 1e3,
+              'epoch': struct.unpack_from('<Q', payload, SIZE - 8)[0]}
     if mode & 1:
         result['npu'] = {
             'jobs': jobs, 'mismatches': mismatches, 'output_bytes': output_bytes,
