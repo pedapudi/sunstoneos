@@ -33,6 +33,11 @@ from radio_scan_prepare import ASSOCIATING_STAGES
 ROOT, CACHE = images.ROOT, images.CACHE
 PYTHON = CACHE / 'venv/bin/python3'
 PORTS = ('3-1', '3-3')
+# A run of an image with the CPU entry guard re-enumerates its board four times (churned); a run starts only while the
+# port's churn budget holds them, so that it does not stop halfway at the cap. USB_CHECK_S bounds how often the queue
+# reads the kernel log for the port's health and reset loops.
+RUN_REENUMERATIONS = 4
+USB_CHECK_S = 20.0
 # Pinned rail helper's linked __heap_end; probe.bin excludes its BSS/stacks.
 # Derived from probe.elf SHA-256 ef63663020cf827f89811ef9cb60733a4965f70e518fe96ccd8821c59babfb5f.
 # state.RAIL_HELPER_SHA256 binds this geometry to the reviewed binary.
@@ -46,6 +51,7 @@ OUTCOMES = ('returned', 'failure-return', 'watchdog-reset', 'no-return', 'refuse
 crumbs = images.load('board_crumbs', ROOT/'tools/a733-crumbs.py')
 import board_state as state
 import board_usb_power as usb_power
+import usb_guard
 require = images.require
 
 
@@ -96,6 +102,18 @@ def save(path, value, durable=True):
             os.fsync(fd)
         finally:
             os.close(fd)
+
+
+# libusb's codes as sunxi-fel prints them ("usb_bulk_recv() ERROR -7: Operation timed out"): a device that left the bus
+# (-4 no device, -5 not found) is gone; one whose transfer timed out (-7), failed (-1 I/O, which EPROTO becomes; -9 pipe;
+# -8 overflow) no longer answers its host. That is final: every further request is another failing transfer through the
+# host controller (tools/usb_guard.py), so the runner sends nothing more to it, waits for nothing from it, and the queue
+# pauses the port.
+UNRESPONSIVE_CODES = re.compile(r'ERROR (-1|-7|-8|-9)\b|Operation timed out|Input/[Oo]utput [Ee]rror|Pipe error')
+
+
+def unresponsive(text):
+    return bool(UNRESPONSIVE_CODES.search(text or ''))
 
 
 class TransportFailure(RuntimeError):
@@ -264,8 +282,11 @@ def reference_text(record):
 class Live:
     """The only FEL owner. Every request verifies the selected current instance."""
     def __init__(self, args, evidence, record, access=None, process=None, now=None, sleep=None, elapsed_now=None,
-                 wall_now=None, instance_created=None):
+                 wall_now=None, instance_created=None, guard=None):
         self.args, self.evidence, self.record = args, evidence, record
+        # USB safety (tools/usb_guard.py): the `run` command for the live queue passes it (run_image's guard); a model of
+        # the runner in a check has no kernel log or controller behind it and runs without one.
+        self.guard = guard
         self.access = access or images.load('board_access', ROOT/'tools/usb-access.py')
         self.process = process or subprocess.run
         self.now, self.sleep = now or time.monotonic, sleep or time.sleep
@@ -318,6 +339,30 @@ class Live:
             return None
         return seconds+nanoseconds/1e9
 
+    def mark_unresponsive(self, detail):
+        """The device did not answer a transfer: record it once; the queue pauses the port (usb_guard.UNRESPONSIVE)."""
+        self.record.setdefault('usb_unresponsive', detail)
+        self.journal()
+
+    @contextlib.contextmanager
+    def churn(self, what, count):
+        """An intended re-enumeration of this board (tools/usb_guard.py): waits for the churn budget, then records the
+        event with the count the kernel log shows. Nested steps (a reclaim inside a card boot) belong to the outer one."""
+        if getattr(self, 'churning', False) or self.guard is None:
+            yield
+            return
+        self.churning = True
+        try:
+            # A launch or a card boot lasts until the image stops, which has no bound: it holds the spacing from its start
+            # but does not hold other boards' work (usb_guard.wait_needed, exclusive).
+            with self.guard.a733_reenumeration(self.args.port, what, count, exclusive=what not in ('launch', 'boot-once'),
+                                               log=lambda line: print(line, file=sys.stderr, flush=True)) as event:
+                self.record.setdefault('usb_events', []).append(event)
+                yield
+        finally:
+            self.churning = False
+            self.journal()
+
     def journal(self, durable=True):
         try:
             save(self.evidence/'run.json', self.record, durable)
@@ -355,12 +400,22 @@ class Live:
         self.record.setdefault('reclaimed', []).append(entry)
         started = self.now()
         bound = STOP_BOUND_S + crumbs.interval(BOOT_ONCE_GATE_COLD_MODE) + BOOT_ONCE_MARGIN_S
-        try:
-            entry['status'], output = console.run(node, 'reboot usb', STOP_REPLY_S + STOP_SHARED_S)
-            entry['output'] = output.decode(errors='replace')
-        except Exception as error:      # Recorded: the OS may have left or refused; FEL decides below.
-            entry['error'] = f'{type(error).__name__}: {error}'[:300]
-        self.journal()
+        with self.churn('reboot usb', 1):
+            try:
+                entry['status'], output = console.run(node, 'reboot usb', STOP_REPLY_S + STOP_SHARED_S)
+                entry['output'] = output.decode(errors='replace')
+            except console.Unresponsive as error:
+                # The OS did not take the request: it answers nothing, so nothing waits for it to reach FEL.
+                entry['error'] = str(error)[:300]
+                self.record['no_return'] = True
+                self.mark_unresponsive(f'USB0 console on port {self.args.port}: {error}')
+                raise NoReturn(f'The OS on port {self.args.port} did not answer `reboot usb`: {error}') from None
+            except Exception as error:      # Recorded: the OS may have left or refused; FEL decides below.
+                entry['error'] = f'{type(error).__name__}: {error}'[:300]
+            self.journal()
+            return self.await_fel(entry, started, bound)
+
+    def await_fel(self, entry, started, bound):
         while self.now() < started + bound:
             try:
                 fel = self.access.discover(self.args.port)
@@ -389,6 +444,11 @@ class Live:
 
     @contextlib.contextmanager
     def locked(self):
+        # A dead controller or a port whose last enumeration failed takes no board work (tools/usb_guard.py health).
+        refusal = self.guard and self.guard.port_refusal(self.args.port)
+        if refusal:
+            self.record['usb_health'] = refusal
+            raise ValueError(refusal)
         # Explicit discovery prevents this process from opening another board.
         node = self.reachable()
         with self.access.board_lock(node) as node:
@@ -396,6 +456,11 @@ class Live:
             try:
                 yield self
             except TransportFailure as error:
+                if self.record.get('usb_unresponsive'):
+                    # Final: no recovery wait, no request to this instance or to whatever enumerates next. An armed
+                    # watchdog may still reset the board; the queue pauses the port for a power cycle.
+                    self.quarantine(str(error))
+                    raise
                 if self.armed and not self.recovering:
                     # Never communicate with the failed instance. Keep its lock
                     # through the bounded watchdog window and observe metadata.
@@ -484,6 +549,7 @@ class Live:
                 entry.update(provisional_disconnect=True, timeout=True, seconds=self.now()-entry['start'])
                 self.journal()
                 return ''
+            self.mark_unresponsive(f'FEL request {arguments[0]} did not finish in {timeout} s')
             raise TransportFailure(str(error)) from error
         except (OSError, TransportFailure) as error:
             self.failed = True
@@ -496,6 +562,8 @@ class Live:
                 entry.update(provisional_disconnect=True, seconds=self.now()-entry['start'])
                 self.journal()
                 return ''
+            if unresponsive(result.stderr):
+                self.mark_unresponsive(f'FEL request {arguments[0]}: {result.stderr.strip()[:200]}')
             raise TransportFailure('FEL transaction failed: ' + result.stderr.strip())
         entry.update(exit_code=0, stdout=result.stdout, stderr=result.stderr, seconds=self.now()-entry['start'])
         try:
@@ -944,9 +1012,10 @@ class Live:
         terms = boot_once_deadline(0 if measure else run_seconds, measure)
         record = self.record['boot_once'] = {'gp2_written': crumbs.BOOT_ONCE, 'deadline': terms, 'passed': False,
                                              'measure': measure}
-        values = [int(x, 16) for x in self.tx('writel', hex(flag), hex(crumbs.BOOT_ONCE), 'readl', hex(flag), 'readl', hex(marker)).split()]
-        require(len(values) == 2, 'Boot-once readback differs.')
-        record.update(gp2_readback=values[0], marker_before=values[1])
+        values = [int(x, 16) for x in self.tx('writel', hex(flag), hex(crumbs.BOOT_ONCE), 'readl', hex(flag), 'readl', hex(marker),
+                                              'readl', hex(crumbs.RTC + 0x100)).split()]
+        require(len(values) == 3, 'Boot-once readback differs.')
+        record.update(gp2_readback=values[0], marker_before=values[1], tag_before=values[2])
         if values[0] != crumbs.BOOT_ONCE:
             self.tx('writel', hex(flag), '0x0')
             self.journal()
@@ -991,7 +1060,13 @@ class Live:
         if measure:
             observed['tag'] = words['tag']
         record['expected'], record['observed'] = expected, observed
-        record['passed'] = bool(observed == expected and (measure or decoded['this_run']) and not decoded.get('board_failure'))
+        # The card gate records the time of every reset that finds the OS running (a hang or an expiry) in TAG
+        # (include/a733_card_fel_gate.h). A TAG whose times differ from those before the boot means the board reset and
+        # booted the card again during this run; the words at the end are then the last boot's, and the run does not pass.
+        loop_before, loop_after = crumbs.card_loop(record['tag_before']), crumbs.card_loop(words['tag'])
+        record['card_loop_resets'] = bool(loop_after and loop_after != loop_before)
+        record['passed'] = bool(observed == expected and (measure or decoded['this_run']) and not decoded.get('board_failure')
+                               and not record['card_loop_resets'])
         self.journal()
 
     def usb0_commands(self, record, deadline, commands):
@@ -1989,7 +2064,9 @@ def source_revisions(host_tree, image=None):
             'host_tree_git_revision': host, 'git_revision_host_tree_mismatch': mismatch, 'daemon_git_revision': daemon}
 
 
-def run_image(args, backend=Live):
+def run_image(args, backend=Live, guard=None):
+    """Run ARGS' image on its board through BACKEND. GUARD (tools/usb_guard.py) applies USB safety to the run; the `run`
+    command passes it for the live queue's boards."""
     started = time.monotonic()
     pressure_start = host_priority.pressure()
     evidence = args.evidence or CACHE/'board-queue/runs'/f'{time.time_ns()}-{args.port}-{uuid.uuid4().hex[:8]}'
@@ -2061,6 +2138,8 @@ def run_image(args, backend=Live):
                 result['recovery_fel'] = images.load('freeze_card_fel_tool', ROOT/'tools/card_recovery.py').freeze_fel(args.fel, fel)
                 args.fel = fel
         owner = backend(args, evidence, result)
+        if guard is not None and type(owner) is Live:   # the real device layer, not a model of it
+            owner.guard = guard
         owner.credential = credential
         # Gates hold their next step while this runner is in its FEL work (gate_slots.BoardFel); the hold ends with the run's own lifetime.
         owner.fel = gate_slots.BoardFel(CACHE, FEL_HOLD_SECONDS)
@@ -2074,8 +2153,8 @@ def run_image(args, backend=Live):
                     result['dram_mode'] = 'sram-only'
                     # The slot's OS has no run bound of its own: it serves until it stops, and the wait reclaims it at
                     # the runner's limit (boot_once, reclaim_os).
-                    timed('boot-once', lambda: owner.boot_once(
-                        args.run_seconds, getattr(args, 'boot_once_measure', None), getattr(args, 'usb0_run', None) or ()))
+                    timed('boot-once', lambda: churned(owner, 'boot-once', 2, lambda: owner.boot_once(
+                        args.run_seconds, getattr(args, 'boot_once_measure', None), getattr(args, 'usb0_run', None) or ())))
                     boot = result['boot_once'] = owner.record['boot_once']
                     result.update(outcome='watchdog-reset', dram_lost=True, rom_returned=True, expected_reset=boot['passed'])
                     if not boot['passed']:
@@ -2085,19 +2164,19 @@ def run_image(args, backend=Live):
                 if getattr(args, 'rearm_expiry', None) == 'runner':
                     # FEL register writes only: nothing is uploaded or launched.
                     result['dram_mode'] = 'sram-only'
-                    outcome = timed('rearm-expiry', lambda: rearm_outcome(owner, owner.rearm_runner()))
+                    outcome = timed('rearm-expiry', lambda: rearm_outcome(owner, churned(owner, 'rearm-expiry', 1, owner.rearm_runner)))
                     return rearm_result(result, owner, outcome, evidence, started, stage)
                 if getattr(args, 'rearm_expiry', None) == 'srst':
                     # One FEL register write: nothing is uploaded or launched.
                     result['dram_mode'] = 'sram-only'
-                    outcome = timed('rearm-expiry', lambda: srst_outcome(owner, owner.srst()))
+                    outcome = timed('rearm-expiry', lambda: srst_outcome(owner, churned(owner, 'srst', 1, owner.srst)))
                     return rearm_result(result, owner, outcome, evidence, started, stage)
                 if getattr(args, 'rearm_expiry', None) == 'stage2':
                     # The arming replay runs in the launcher SRAM only: no DRAM, nothing launched.
                     result['dram_mode'] = 'sram-only'
-                    outcome = timed('rearm-expiry', lambda: rearm_stage2_outcome(owner, owner.rearm_stage2()))
+                    outcome = timed('rearm-expiry', lambda: rearm_stage2_outcome(owner, churned(owner, 'rearm-stage2', 1, owner.rearm_stage2)))
                     return rearm_result(result, owner, outcome, evidence, started, stage)
-                timed('reset', owner.reset)
+                timed('reset', lambda: churned(owner, 'reset', 1, owner.reset))
                 # The rail helper is not inspected (info is None): it needs DRAM like any upload.
                 if info and info.get('card_fel_recovery'):
                     result['dram_mode'] = 'sram-only'
@@ -2105,13 +2184,13 @@ def run_image(args, backend=Live):
                     timed('dram', owner.dram)
                     timed('credential-residue', lambda: owner.clear_stale_residue(credential is not None))
                 if helper_only or info['entry_guard'] or args.kind == 'npu':
-                    timed('rails', owner.rails)
+                    timed('rails', lambda: churned(owner, 'rail helper', 1, owner.rails))
                 if helper_only:
                     result['outcome'] = 'returned'
                     result['return_report'] = result['rails']
                     return finish_result(result, evidence, started, stage, owner)
                 plan = timed('prepare', lambda: owner.prepare(info))
-                outcome = timed('launch', lambda: owner.launch(plan))
+                outcome = timed('launch', lambda: churned(owner, 'launch', 1, lambda: owner.launch(plan)))
                 if getattr(args, 'rearm_expiry', None) == 'gate':
                     return rearm_result(result, owner, outcome, evidence, started, stage)
                 result['outcome'] = outcome
@@ -2136,7 +2215,7 @@ def run_image(args, backend=Live):
                         # beside it. A refusal that leaves the rails not shown to be at the target pauses the port
                         # (the daemon reads rails_unrestored); a board already at the target is a verified no-op.
                         try:
-                            timed('restore-rails', lambda: owner.rails('restore-rails'))
+                            timed('restore-rails', lambda: churned(owner, 'rail helper', 1, lambda: owner.rails('restore-rails')))
                             result['rails_restored'] = True
                         except images.RailRestoreRefused as error:
                             result['rails_restored'] = False
@@ -2232,6 +2311,17 @@ def run_image(args, backend=Live):
     if owner is not None and 'boot_once' in owner.record:
         result.setdefault('boot_once', owner.record['boot_once'])  # the words written and read before a refusal or a no-return
     return finish_result(result, evidence, started, stage)
+
+
+def churned(owner, what, count, action):
+    """ACTION as one intended re-enumeration event of COUNT (Live.churn; tools/usb_guard.py). One re-enumeration is one
+    disconnect and connect: the reset to FEL, a rail helper's return, an image's return (one more when the image's OS
+    enumerates USB0, which the kernel log corrects the count for), a card boot (its OS, then FEL: two). The DRAM helper
+    returns within its FEL instance and is no event."""
+    if getattr(owner, 'guard', None) is None:     # no USB safety guard: a model of the runner in a check
+        return action()
+    with owner.churn(what, count):
+        return action()
 
 
 def rearm_result(result, owner, outcome, evidence, started, stage):
@@ -2495,10 +2585,13 @@ def legacy_run(args, kind='probe', image=None, storage_write=False):
 
 class Queue:
     """One durable state file and an append-only event ledger under a short lock."""
-    def __init__(self, root):
+    def __init__(self, root, guard=None):
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self.serving_revision = None
+        # USB safety (tools/usb_guard.py) reads this host's kernel log for the queue that drives this host's boards;
+        # another root (a model queue in a check) gets the guard only when one is passed.
+        self.guard = guard if guard is not None else (usb_guard if self.root == (CACHE/'board-queue').resolve() else None)
 
     @contextlib.contextmanager
     def locked(self):
@@ -2742,6 +2835,15 @@ class Queue:
                 return None
             if not port_idle(port):
                 return None
+            # USB safety before the board is touched (tools/usb_guard.py): a dead controller or a port whose enumeration
+            # failed pauses it; a port that re-enumerated by itself (a reset loop) pauses it; a run waits while the
+            # port's churn budget cannot hold a run's re-enumerations.
+            reason = self.usb_refusal(port)
+            if reason:
+                self.pause(state, port, reason)
+                return None
+            if self.guard and self.guard.budget_left(port) < RUN_REENUMERATIONS:
+                return None
             directory = Path(job['directory'])
             if any(not (directory/name).is_file() or images.sha(directory/name) != digest for name,digest in job['frozen'].items()):
                 self.refused(state, job, 'Queued input bytes changed; execution refused.')
@@ -2768,6 +2870,20 @@ class Queue:
             self.event('running', job=job['id'], port=port)
             return dict(job)
 
+    def usb_refusal(self, port):
+        """Why PORT must be paused before a run, or None. A clean reading is kept for USB_CHECK_S per port, so the daemon
+        reads the kernel log at most that often; a refusal is not kept, since the pause it causes stops the checks until
+        an operator resumes the port."""
+        if self.guard is None:
+            return None
+        cache = self.__dict__.setdefault('usb_checked', {})
+        if time.monotonic() - cache.get(port, -USB_CHECK_S) < USB_CHECK_S:
+            return None
+        reason = self.guard.port_refusal(port) or self.guard.loop_reason(port)
+        if reason is None:
+            cache[port] = time.monotonic()
+        return reason
+
     def complete(self, identifier, result):
         with self.locked() as state:
             job = next((j for j in state['jobs'] if j['id']==identifier), None)
@@ -2786,7 +2902,11 @@ class Queue:
                        site=(result.get('first_failure') or {}).get('site'))
             self.archive(state, job)
             port = job['assigned_port']
-            if result['outcome']=='no-return' or result.get('quarantined'):
+            if result.get('usb_unresponsive'):
+                self.pause(state,port,f"{usb_guard.UNRESPONSIVE}: {result['usb_unresponsive']}")
+            elif result.get('usb_health'):
+                self.pause(state,port,result['usb_health'])
+            elif result['outcome']=='no-return' or result.get('quarantined'):
                 self.pause(state,port,'No return within the watchdog recovery window; inspect recovery before resuming.')
             history = [j for j in state['history'] if j.get('assigned_port')==port]
             if len(history)>=2 and all(j['stage']=='dram' and j['outcome']!='returned' for j in history[-2:]):
@@ -2795,6 +2915,8 @@ class Queue:
                 self.pause(state,port,'The CPU rails were not restored and are not shown to be at 800 mV; check them before resuming.')
 
     def resume(self, port):
+        if self.guard:
+            self.guard.acknowledge(port)
         with self.locked() as state:
             state['pauses'].pop(port,None)
             path = self.root/f'paused-{port}.json'
@@ -3290,7 +3412,8 @@ def main(argv=None):
     if args.command=='run':
         if args.process_record:
             save(args.process_record,process_identity(os.getpid()))
-        result = run_image(args)
+        live = Path(args.queue).resolve() == (CACHE/'board-queue').resolve()
+        result = run_image(args, guard=usb_guard if live else None)
         return 0 if result_passed(result, decoded=False) else 1
     queue = Queue(args.queue)
     if args.command in ('submit', 'check'):

@@ -96,6 +96,9 @@ class Model:
         if variant=='card-cold-record':
             # The RTC clock source after boot0's unkeyed gain write, and the ROM redirect words, which must read clear.
             self.registers.update({0x07090000:0x401c})
+        if variant=='card-once-loop-kept':
+            # The card gate recorded one hang reset earlier in this power epoch (include/a733_card_fel_gate.h).
+            self.registers[0x07090100]=0xb0000729
         self.replay_writes = []  # (address, value) of each register store the arming replay made
         self.calls = []
         self.writes = []    # (address, bytes) of every write, in order: the sealed source is gone after the call
@@ -148,7 +151,11 @@ class Model:
                 # The OS's stop on `reboot usb` (over --usb0-run, or the runner's at its limit) reset the system through EL3
                 # with WDT0 disarmed and the FEL request in GP2; the gate kept LAST and stored its request record (D2, D3).
                 self.registers[flag]=0x0c024800
-                self.registers[board.crumbs.RTC+0x100]=0x5c0d0001
+                # A resident OS keeps a TAG with the gate's boot-loop times; card-once-loop-reset: the image hung once
+                # during the run, and the gate recorded that reset's time before it booted the card again.
+                tag=self.registers.get(board.crumbs.RTC+0x100,0)
+                self.registers[board.crumbs.RTC+0x100]=(0xb0000905 if self.variant=='card-once-loop-reset' else
+                                                        tag if tag>>25==0x58 else 0x5c0d0001)
                 self.registers[board.crumbs.RTC+0x104]=board.crumbs.EL3_STOP<<16|0x6000|getattr(self,'stop_target',3)
             self.registers[board.crumbs.WDT_MODE]=0
             return
@@ -1042,6 +1049,17 @@ def boot_once_cases(out):
     assert model.registers[flag]==0 and not model.quarantined,'The gate record is cleared at the return.'
     assert [c for c in model.calls if c[:1]==['version']].__len__()==1,'No second FEL contact before the card boot ends.'
     passed('boot-once-pass')
+    # A TAG with boot-loop times from earlier in the power epoch, kept by the OS, still names this boot's words; a time
+    # the gate recorded during the run means the card booted again, and the run does not pass.
+    result,model,owner=run('card-once-loop-kept')
+    boot=result['boot_once']
+    assert boot['passed'] and boot['decoded']['this_run'] and not boot['card_loop_resets'],boot
+    assert boot['decoded']['card_loop']['newer_units']==0x729 and boot['tag_before']==0xb0000729,boot
+    result,model,owner=run('card-once-loop-reset')
+    boot=result['boot_once']
+    assert not boot['passed'] and boot['card_loop_resets'] and boot['decoded']['this_run'],boot
+    assert not board.result_passed(result,decoded=False),result
+    passed('boot-once-card-loop-times')
     # The runner's own limit sizes the wait: a longer --run-seconds lengthens the run term alone.
     def longer(args):args.boot_once_slot=out/'slot.json';args.approved_by='coordinator';args.run_seconds=4
     with patch.object(images,'boot_once_slot',return_value=slot):

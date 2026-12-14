@@ -743,6 +743,47 @@ records the reason and run in `ledger.jsonl` (event `released`), and refuses a
 no-return, transport failure, unresolved return or another instance. It does not
 change a pause; `$board resume PORT` does.
 
+## USB safety
+
+The boards share the PC's xHCI controller `0000:80:14.0` with the owner's keyboard and Bluetooth adapter, and that
+controller fails under USB churn. In the owner's mimus project, on 2026-10-14, a board left the bus while a tool kept
+writing to its port. The controller logged "not responding to stop endpoint command" and then "HC died", and every device
+on it was lost until a reboot. On 2026-12-13 port 3-1 stopped enumerating twice. The first time, about 30 FEL
+disconnects 4 to 6 s apart were followed by a FEL ROM that timed out its first request, and then by "device descriptor
+read/64, error -110" until the kernel power-cycled the port. The second time, the card's OS was resetting every 103 s.
+Both ended in a rebind of the controller. The runner follows mimus's design
+([`tools/usb_guard.py`](../tools/usb_guard.py), [`checks/usb-guard.py`](../checks/usb-guard.py)):
+
+- **No requests to a vanished or silent device.** Each FEL request first checks the node's identity. The first failed
+  request ends all requests to that instance. The USB0 console client
+  ([`tools/usb0_console.py`](../tools/usb0_console.py)) closes at the first failed transfer and sends nothing after
+  it, not even its closing channel reset. A device node that changes under it counts as a device that left.
+- **A device that does not answer is final.** A FEL request that times out, or fails with libusb's I/O, pipe or overflow
+  error (EPROTO becomes I/O), records `usb_unresponsive`. So does a console transfer that does the same. The runner then
+  waits for nothing more from that board: no recovery wait, no reclaim. The queue pauses the port with "board
+  unresponsive on the USB bus; needs a power cycle". Nothing in the runner issues a USB reset (USBDEVFS_RESET).
+- **Churn budget.** Every intended re-enumeration is recorded in `/tmp/mimus-usb-churn.json` (the name mimus gave it), which every process
+  shares, one file per host boot. These are: the reset to FEL, each rail helper's return, the image's launch and return,
+  a card boot, and a reclaim's or the console's `reboot`. The next one waits until 15 s after the last start or end on
+  any port. That is three times the controller's 5 s stop-endpoint timeout, mimus's reasoning; tonight's disconnects
+  were 4 to 6 s apart. It also waits while its port has had 20 in the last 10 minutes. A run of an image with the CPU
+  entry guard re-enumerates its board 4 times (reset, the pre-launch rail helper, the return, the post-return rail
+  helper), one more when its OS enumerates USB0. A probe run does it twice, and a card boot twice (its OS, then FEL).
+  The DRAM helper returns within its instance. The count recorded for each event is the number of connects the kernel
+  log shows. The queue starts a run only while the port's budget holds 4 more. The cap of 20 is a judgement, about five
+  guarded runs in 10 minutes; the spacing is the measure the evidence supports.
+- **Reset loops.** Before it starts a run on a port, the queue counts that port's connects in the last 10 minutes that
+  no recorded event covers. Past 2, it pauses the port: a board in a reset loop, a replug, or a cable. `resume`
+  acknowledges the connects seen before it.
+- **Health.** Board work on a port is refused, and the queue pauses the port, while this boot's kernel log shows one of
+  two things. One is a controller with "HC died" or "not responding to stop endpoint" that has not registered its bus
+  since. The other is the port's last enumeration failing (descriptor read, address, enumerate) with no device
+  enumerated there since. The refusal prints the recovery: a power cycle of the board, or a reboot or a rebind of the
+  controller (`/sys/bus/pci/drivers/xhci_hcd/{unbind,bind}`, needs sudo).
+
+`tools/sunstone.py usb run` applies the same health check, records a `reboot` as an event, and stops at the first failed
+transfer.
+
 ## Retain the electrical and storage checks
 
 The reviewed operating points are CPU-L 1794 MHz at 1000 mV, CPU-B 2002 MHz at
