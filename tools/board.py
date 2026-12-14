@@ -1419,8 +1419,8 @@ class Live:
         if refusal:
             raise refusal
 
-    def live_state(self, finite_npu=False):
-        words = images.load('npu_live_words', ROOT/'apps/npu-finite/development.py').WORDS if finite_npu else state.WORDS
+    def live_state(self):
+        words = state.WORDS
         values = [int(v,16) for v in self.tx(*[x for a in words for x in ('readl', hex(a))]).split()]
         require(len(values) == len(words), 'Live state word count differs.')
         return {'identity': self.identity, 'port': self.args.port, 'words': {hex(a):v for a,v in zip(words,values)}}
@@ -1456,7 +1456,7 @@ class Live:
     def prepare(self, info):
         if 'usb_vbus_probe_profile' in info.get('symbols', {}):
             usb_power.admit_diagnostic(self)
-        live = {} if info.get('native_probe') or self.args.kind=='probe' else self.live_state(info.get('finite_npu',False))
+        live = {} if info.get('native_probe') or self.args.kind=='probe' else self.live_state()
         if live.get('words'):
             self.record['live_words'] = dict(live['words'])
         if images.npu_on_required(info):
@@ -1467,7 +1467,7 @@ class Live:
 
     def launch(self, plan):
         preserve = images.preserving(self.args)
-        if not preserve and plan.get('format') in ('generic', 'npu'):
+        if not preserve and plan.get('format') == 'generic':
             # The pre-launch rail helper restored its own bytes; nothing else is saved or restored.
             self.record.update(dram_unsaved=True, dram_restored=False)
         if plan.get('format') == 'generic':
@@ -1479,16 +1479,6 @@ class Live:
                 plan['dram_backups'] = images.backup_dram(self, plan['preserve_regions'])
                 self.record['dram_backups'] = plan['dram_backups']
                 self.record.update(dram_restored=False, dram_dirty=True)
-                self.journal()
-        if plan.get('format') == 'npu':
-            plan['finite'].require_entry_state(self.tx)
-            if preserve:
-                backup = self.evidence/'npu-DRAM-before.bin'
-                self.read(*plan['finite'].DRAM, backup)
-                self.record['dram_restored'] = False
-                self.record['npu_dirty'] = True
-                plan.update(dram_backup=backup, dram_backup_sha256=images.sha(backup))
-                self.record['dram_backup_sha256'] = plan['dram_backup_sha256']
                 self.journal()
         verification = images.upload_verification(plan, getattr(self.args, 'verify', 'readback'))
         self.record['upload_verify'] = {'mode': verification['mode'], 'reason': verification['reason'],
@@ -1511,9 +1501,6 @@ class Live:
             for address, source in plan['uploads']:
                 self.upload(address, source)
         self.deliver_credential(plan)
-        if plan.get('format') == 'npu':
-            self.sanity()
-            plan['finite'].require_entry_state(self.tx)
         self.record['launch_attempted'] = True
         self.journal()
         self.arm(plan['watchdog']['mode'])
@@ -1541,7 +1528,7 @@ class Live:
                 # The proof re-armed WDT0 to 0xb1 over the runner's 0x41 and re-entered FEL; wait for that arming's reset.
                 return rearm_outcome(self, self.watch_expiry(launched, 'gate'))
         before, after, words = self.returned()
-        elf = self.args.image if plan.get('format') == 'npu' or self.args.image.suffix == '.elf' else None
+        elf = self.args.image if self.args.image.suffix == '.elf' else None
         decoded = crumbs.decode(words, plan['epoch'], elf)
         self.record['breadcrumbs'] = decoded
         save(self.evidence/'breadcrumbs.json', decoded)
@@ -1589,11 +1576,11 @@ class Live:
         except BaseException as error:
             if plan.get('format') == 'card-fel-recovery':
                 self.quarantine('Card first-stage recovery proof unverified: '+str(error))
-            if plan.get('format') in ('npu', 'generic'):
+            if plan.get('format') == 'generic':
                 if images.preserving(self.args):
                     if not self.record.get('dram_restored'):
                         self.quarantine('Native retirement or DRAM restoration unverified: '+str(error))
-                elif plan.get('format') == 'npu' or not self.record.get('native_retirement_validated'):
+                elif not self.record.get('native_retirement_validated'):
                     # A development run promised no DRAM; only unproven retirement matters.
                     self.quarantine('Native retirement unverified: '+str(error))
             if isinstance(error, ValueError):
@@ -1947,14 +1934,6 @@ def run_image(args, backend=Live):
         descriptor = json.loads(descriptor_path.read_text()) if descriptor_path.exists() else None
         if descriptor:
             save(evidence/'image.board.json', descriptor)
-        if args.kind == 'npu' and 'ss_result_record' not in images.symbols(args.image):
-            manifest, session = images.finite_npu_files(args)
-            shutil.copy2(manifest, evidence/'manifest.json')
-            shutil.copy2(session, evidence/'npu-session-template.bin')
-            args.manifest = evidence/'manifest.json'
-            args.records = evidence/'npu-session-template.bin'
-            finite = images.load('preflight_npu_irq',ROOT/'apps/npu-interrupt/host.py').finite
-            finite.original.session_profile(args.records.read_bytes(), (456,224,232,72,96,128))
         args.image = frozen
         helper_only = args.kind == 'rail-helper'
         boot_slot = None
@@ -2235,12 +2214,9 @@ def check_image(args):
         print(json.dumps(report, indent=2))
         return 0
     descriptor = args.descriptor or Path(str(args.image)+'.board.json')
-    manifest = None
-    if args.kind == 'npu' and 'ss_result_record' not in images.symbols(args.image):
-        manifest = json.loads(images.finite_npu_files(args)[0].read_bytes())
     info = images.inspect(args.image, args.kind,
                           json.loads(descriptor.read_text()) if descriptor.exists() else None,
-                          args.host_tree, manifest=manifest, enters=images.enters_image(args),
+                          args.host_tree, enters=images.enters_image(args),
                           pinned=bool(getattr(args, 'session_revision', None)))
     images.policy(info, args)
     evidence = evidence_directory(args.evidence)
@@ -2355,9 +2331,6 @@ def development(argv=None):
     parser.add_argument('--image', type=Path)
     parser.add_argument('--input', type=input_argument, action='append', default=[])
     parser.add_argument('--decoder', type=Path)
-    parser.add_argument('--records', type=Path)
-    parser.add_argument('--template', type=Path)
-    parser.add_argument('--manifest', type=Path)
     parser.add_argument('--descriptor', type=Path)
     parser.add_argument('--queue', type=Path, help='the queue root the command reads (default: the live queue)')
     parser.add_argument('--approved-by', choices=('coordinator',))
@@ -2390,9 +2363,7 @@ def development(argv=None):
         command += ['--port', args.port]
     if args.state:
         command += ['--state', str(args.state)]
-    if args.records:
-        command += ['--records', str(args.records)]
-    for name in ('template', 'manifest', 'descriptor', 'host_tree', 'objcopy', 'approved_by'):
+    for name in ('descriptor', 'host_tree', 'objcopy', 'approved_by'):
         if getattr(args, name):
             command += ['--'+name.replace('_','-'), str(getattr(args, name))]
     if args.restore_rails is not None and args.kind not in ('npu', 'usb-class'):
@@ -2419,8 +2390,6 @@ def legacy_run(args, kind='probe', image=None, storage_write=False):
     command = ['run', str(image), '--kind', kind,
                '--port', os.environ.get('SUNSTONE_USB_PORT', ''),
                '--fel', str(args.fel), '--evidence', str(args.evidence)]
-    if bundle:
-        command += ['--template', str(bundle)]
     if storage_write:
         command += ['--storage-write']
     return main(command)
@@ -2608,18 +2577,13 @@ class Queue:
         image = directory/('image.elf' if data[:4] == b'\x7fELF' else 'image.bin')
         image.write_bytes(data)
         if pinned:
-            if args.kind == 'npu' and 'ss_result_record' not in images.symbols(image):
-                args.manifest, args.records = images.finite_npu_files(args)
             args.descriptor = args.descriptor or Path(str(source)+'.board.json')
             args.image = image
         if (args.decode_application or (pinned and args.decoder)) and args.kind != 'rail-helper':
             descriptor = args.descriptor or Path(str(source)+'.board.json')
-            manifest = None
-            if args.kind == 'npu' and 'ss_result_record' not in images.symbols(source):
-                manifest = json.loads(images.finite_npu_files(args)[0].read_bytes())
             info = images.inspect(args.image, args.kind,
                                   json.loads(descriptor.read_text()) if descriptor.exists() else None,
-                                  args.host_tree, manifest=manifest, enters=images.enters_image(args),
+                                  args.host_tree, enters=images.enters_image(args),
                                   pinned=bool(getattr(args, 'session_revision', None)))
             application_inputs(args, info, directory)
         # Freeze all caller-controlled launch inputs before queue visibility.
@@ -2629,7 +2593,7 @@ class Queue:
         for name in FROZEN_OPTIONS:
             value = getattr(args,name)
             options[name] = str(value.resolve()) if isinstance(value,Path) else value
-        for name in ('records', 'decoder', 'manifest', 'boot_once_slot'):
+        for name in ('decoder', 'boot_once_slot'):
             path = getattr(args, name, None)
             if path:
                 target = directory/(name+path.suffix)
@@ -2653,15 +2617,7 @@ class Queue:
             target = directory/'image.board.json'
             target.write_bytes(descriptor.read_bytes())
             options['descriptor'] = str(target)
-        if args.kind == 'npu' and 'ss_result_record' not in images.symbols(source):
-            # A finite NPU image (apps/npu-finite) keeps its own session and build manifest.
-            manifest, session = images.finite_npu_files(args)
-            destination = directory/'template'
-            destination.mkdir()
-            shutil.copy2(session, destination/'session.bin')
-            shutil.copy2(manifest, destination/'manifest.json')
-            options['template'] = str(destination)
-        # Capture the complete queued input inventory, including templates.
+        # Capture the complete queued input inventory.
         frozen = {str(p.relative_to(directory)): images.sha(p) for p in directory.rglob('*') if p.is_file()}
         job = {'id': identifier, 'submitted': time.time(), 'image': str(image),
                'image_sha256': hashlib.sha256(data).hexdigest(), 'port': args.port, 'kind': args.kind,
@@ -3111,7 +3067,6 @@ def run_options(parser, submit=False):
     if not submit:
         parser.add_argument('--credential-residue', type=Path, default=None, help=argparse.SUPPRESS)  # the queue's marker directory
     parser.add_argument('--kind', choices=('cpu-return','gpu-return','npu','probe','usb-class','rail-helper'), default='cpu-return', required=submit)
-    parser.add_argument('--manifest', type=Path, help='Exact finite NPU build manifest.')
     parser.add_argument('--objcopy', type=Path, default=Path('/usr/bin/llvm-objcopy-21'))
     parser.add_argument('--run-seconds', type=run_seconds, metavar='S',
                         help='How long the runner waits for the OS image before it reclaims the board with `reboot usb` '
@@ -3166,8 +3121,6 @@ def run_options(parser, submit=False):
     parser.add_argument('--decoder', type=Path, help='Application payload decoder; its decoded result is recorded in the result.')
     parser.add_argument('--decoder-origin', type=Path, help=argparse.SUPPRESS)
     parser.add_argument('--decode-application', action='store_true', help='Use the application decoder and its default inputs when available.')
-    parser.add_argument('--records', type=Path, help='The session of a finite NPU image (apps/npu-finite).')
-    parser.add_argument('--template', type=Path, help='Directory with the session.bin and manifest.json of a finite NPU image.')
     parser.add_argument('--host-tree', type=Path, help='Host source tree for image geometry and return validation.')
     parser.add_argument('--input', action='append', type=input_argument, default=[], metavar='[NAME=]PATH',
                         help='A file the application reads as /input/NAME on the bench volume (NAME defaults to the file\'s name). Repeatable.')

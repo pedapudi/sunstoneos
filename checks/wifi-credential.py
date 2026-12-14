@@ -249,7 +249,7 @@ def dry_run(queue, job, wifi, entry):
     assert '--wifi' in command and '--wifi-fingerprint' in command
     assert not [c for c in command if any(n in c.encode() for n in forms(wifi, entry))], 'secret on the runner command line'
     run = run_arguments(command)
-    info = {'generic': True, 'entry_guard': False, 'finite_npu': False}
+    info = {'generic': True, 'entry_guard': False}
     stub = types.SimpleNamespace(verify_delivered=lambda a: None)
     real_load = images.load
     stubs = {'storage_bounds': stub}

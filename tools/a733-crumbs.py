@@ -233,39 +233,12 @@ def symbolize(elf, address):
         return best
 
 
-def finite_npu_failure_image(elf):
-    """Frozen finite NPU images used group 8 before CPU retention used it.
-
-    Require the finite return producers, rather than a general NPU service:
-    a mixed CPU/NPU OS image can legitimately emit CPU retention failures.
-    The caller supplies the validated launched ELF, not the current source tree.
-    """
-    if elf is None:
-        return False
-    try:
-        from elftools.elf.elffile import ELFFile
-        from elftools.common.exceptions import ELFError
-    except ImportError:
-        return False
-    try:
-        with open(elf, 'rb') as stream:
-            table = ELFFile(stream).get_section_by_name('.symtab')
-            names = {s.name for s in table.iter_symbols()
-                     if s['st_shndx'] != 'SHN_UNDEF'} if table else set()
-        return {'npu_finite_receipt', 'npu_finite_rom_return'} <= names
-    except (OSError, ELFError):
-        return False
-
-
 def board_failure(words, defines, elf):
     """Decode a level 0xb record: the first board_fail and its site."""
     fault, site, caller, value = words['fault'], words['esr'], words['elr'], words['far']
     groups = {v: k[len('FAIL_'):].lower() for k, v in defines.items()
               if k.startswith('FAIL_') and k not in ('FAIL_SVC', 'FAIL_LEVEL', 'FAIL_LEVEL_SECOND', 'FAIL_RETURN')}
     group = (site >> 12) & 15
-    legacy_npu = group == 8 and finite_npu_failure_image(elf)
-    if legacy_npu:
-        groups[group] = 'npu'
     slot = (fault >> 8) & 255
     record = {'core': (fault >> 20) & 15, 'level': FAIL_LEVEL, 'group': groups.get(group, f'unknown {group}'),
               'site': site & 0xfff, 'aux': site >> 16 & 0x7fff, 'caller': hex(caller), 'value': hex(value),
@@ -282,8 +255,6 @@ def board_failure(words, defines, elf):
         if record['owner'] == 'storage' and 0x921 <= record['code'] <= 0x92c:
             record['session'] = value
             record['storage_phase'] = storage_phases[record['code'] - 0x921]
-    if legacy_npu:
-        record['group_source'] = 'finite NPU ELF (legacy group 8)'
     record['site_kind'] = ('code' if record['group'] == 'quiesce' else
                            'detail' if record['group'] in ('cpu_return', 'application', 'usb0') else 'source line')
     if record['group'] == 'usb0':
