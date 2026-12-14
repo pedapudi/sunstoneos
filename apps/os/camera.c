@@ -484,7 +484,8 @@ static int open_op(void *p)
     if((rd(TOP)&UINT32_C(0x6700100f))||(rd(PHY(b->port))&UINT32_C(0x040001f1))||(rd(PORT(b->port))&1u)){
         note(F_TOP_RESET,rd(TOP));return give_up();}
     const unsigned a=analog_setup();
-    if(a){note(F_ANALOG,a);return give_up();}
+    /* The step that failed in bits 6:4, under the TOP word's analog fields as read (0x67001f0f). */
+    if(a){note(F_ANALOG,(rd(TOP)&UINT32_C(0x67001f0f))|a<<4);return give_up();}
     if(!calibrated()){note(F_CALIBRATION,rd(TOP+4));return give_up();}
     if(!twi_open(apb1))return give_up();
     /* The sensor clock last: running while PWDN keeps the sensor down, as the driver's acquire requires. */
