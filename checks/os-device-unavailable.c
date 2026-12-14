@@ -42,6 +42,7 @@ void board_fail(void *context){(void)context;fprintf(stderr,"board_fail called\n
 
 /* What services.c reaches beyond the registry; the supervisor's paths are not run here. */
 int os_application_finished(void){return 0;}
+int os_application_stopped(void){return 0;}
 int os_application_succeeded(void){return 0;}
 unsigned os_gpu_queue_state(void){return 0;}
 int os_npu_complete(void){return 0;}

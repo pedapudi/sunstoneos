@@ -53,7 +53,7 @@ void os_service_ready(enum os_service s){check(s==OS_SERVICE_GPU,67);++service_r
  * callbacks is outside the model and fails the case. */
 int os_stop_requested(void){return 0;}
 /* The quiesce step's application test and the untouched proof run only in a stop, which this model never requests. */
-int os_application_finished(void){check(0,44);return 0;}
+int os_application_stopped(void){check(0,44);return 0;}
 TaskHandle_t os_application_main_task(void){check(0,45);return NULL;}
 const struct ss_application ss_application={0};
 unsigned pvr_gpu_service_quiesce(struct pvr_gpu_service *s,uint64_t deadline)
