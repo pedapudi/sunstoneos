@@ -150,7 +150,7 @@ policy and status operation. `NPU_POWER_PRECHECK`/`NPU_POWER_REFUSED` distinguis
 policy refusal from a later generic failure. The first-failure value has bit 0
 for shared DCDC2, bit 1 for SRAM power dependence, and bit 2 for a previously
 verified supply. Full ownership observations remain in the startup object.
-The [power contract](../apps/npu-finite/POWER-CYCLE.md) specifies these limits.
+The power contract of the finite image (since removed) specifies these limits.
 The current development runner refuses physical-OFF profiles before capture.
 The board-image inspector independently refuses them even when a selected
 frozen host parser still accepts the old image. Host cases exercise the failed

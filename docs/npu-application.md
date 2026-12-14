@@ -449,7 +449,7 @@ failure, an uncompleted stop, failed task quiescence and lost final quiescence.
 Their service, bootstrap and quiescence replies are modeled. Nineteen native
 instruction cases execute the actual worker/bootstrap suspension, PMIC checkpoint,
 slot/borrow/mutex checks and interrupt observations, with scheduler and hardware
-boundaries modeled. The [NPU-local returning image](../apps/npu-finite/README.md) now composes that
+boundaries modeled. The NPU-local returning image (since removed) now composes that
 adapter with retained session authentication, owned cache publication, bounded
 interrupt cleanup and the accepted forced-FEL reset tail. Its manifest uses
 `npu-finite-return-v1`. New linked instruction checks cover the added boundaries;

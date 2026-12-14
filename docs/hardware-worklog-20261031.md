@@ -106,7 +106,7 @@ concurrency and E902 management retain their existing qualification gaps.
   modeled followup checks preserve CPU parity, complete thermal evidence and
   safe cleanup while GPU qualification remains false. This claims no GPU OFF,
   isolation or voltage state and does not identify the physical failure's cause.
-- The [NPU startup diagnostic](../apps/npu-finite/ENTRY.md) now reuses scheduled
+- The NPU startup diagnostic (since removed) now reuses scheduled
   startup, OPEN/bootstrap READY and ordinary CLOSE with one interrupt and no
   inference. Linked, host and FreeRTOS composition checks pass; its staged
   package has no current board admission. Physical startup remains unqualified.
