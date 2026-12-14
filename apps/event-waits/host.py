@@ -7,7 +7,7 @@ TASKS, TLBI_CORE, RUN_US, PHASE_US = 24, 5, 3000000, 600000
 
 
 def inputs():
-    return []
+    return {}
 
 
 def decode(payload):

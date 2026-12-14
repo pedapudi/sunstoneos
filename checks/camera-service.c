@@ -1,14 +1,14 @@
-/* Exercise the real CSI camera service (apps/os/camera.c) and the real OV5640 driver (drivers/camera/ov5640.c) against a
- * model of the CCU, the camera blocks (analog PHY, receiver, VIPP, DMA0), the sensor's I2C engine and an OV5640 register
- * file, with the DMA producing frames into whatever slot address it latched at each frame start. It checks the bring-up
- * order (gates closed and resets asserted from whatever state boot left, pins, resets released, analog setup, the I2C
- * controller, the sensor clock), PLL_VIDEO0 brought to 324 MHz in the manual's order from off or another rate, the start
- * order (memory mapped, sensor powered and configured, VIPP, DMA and its
- * interrupt, receiver with the packet port last, stream on), the frame ring (sequences, NV16 planes, contents, drops
- * while the application holds every slot, never a write into a held frame), stop and close, the VI domain turned on
- * through its row before anything else, and the refusals: a domain row refused, a PLL_VIDEO0 that never locks, no
- * sensor, a DMA error. The owner's calls run in line; the queue is
- * apps/os/device-owner.c. */
+/* Exercise the real CSI camera service (apps/os/camera.c) and the real OV5640 driver (drivers/camera/ov5640.c) against
+ * a model of the CCU, the camera's own clock controller (CSIC CCU), the camera blocks (analog PHY, receiver, VIPP,
+ * DMA0), the sensor's I2C engine and an OV5640 register file, with the DMA producing frames into whatever slot address
+ * it latched at each frame start. It checks the bring-up order (gates closed and resets asserted from whatever state
+ * boot left, pins, resets released, the CSIC CCU enables, analog setup, the I2C controller, the sensor clock),
+ * PLL_VIDEO0 brought to 324 MHz in the manual's order from off or another rate, the start order (memory mapped, sensor
+ * powered and configured, VIPP, DMA and its interrupt, receiver with the packet port last, stream on), the frame ring
+ * (sequences, NV16 planes, contents, drops while the application holds every slot, never a write into a held frame),
+ * stop and close, the VI domain turned on through its row before anything else, and the refusals: a domain row refused,
+ * a PLL_VIDEO0 that never locks, a CSIC CCU that ignores writes, no sensor, a DMA error. The owner's calls run in line;
+ * the queue is apps/os/device-owner.c. */
 #define _DEFAULT_SOURCE
 #include <assert.h>
 #include <stdio.h>
@@ -68,9 +68,41 @@ static uint32_t *slot_of(uintptr_t a)
 static uint32_t get(uintptr_t a){return *slot_of(a);}
 static void put(uintptr_t a,uint32_t v){*slot_of(a)=v;}
 static int camera_block(uintptr_t a){return a>=UINT32_C(0x05800000)&&a<UINT32_C(0x05940000);}
-static void clear_camera_blocks(void){for(unsigned i=0;i<MAP;++i)if(map[i].used&&camera_block(map[i].a))map[i].v=0;}
+/* The camera's clock controller (manual 16.1.7), named here as well so that the model does not depend on the service's
+ * names. */
+#define CSIC_CCU UINT32_C(0x05800000)
+/* The CSIC CCU's clock-mode word resets to 3 (manual 16.1.8.1); every other camera word to 0. */
+static void clear_camera_blocks(void)
+{
+    for(unsigned i=0;i<MAP;++i)if(map[i].used&&camera_block(map[i].a))map[i].v=0;
+    put(CSIC_CCU,3);
+}
+/* A block behind a closed CSIC CCU enable ignores writes and reads 0, as the board's analog TOP word did with the
+ * enables at their reset value (run 1797258089982367490-ac76fdea). The enables per block (manual 16.1.8.2-4, the
+ * vendor's vin_subdev_ccu_en): the combo clock (0x04 bit 8) for the analog PHY, the lane PHYs and the packet ports;
+ * parser n's clock (0x04 bit n); POST0 (0x0c bit 16) with VIPP0 (bit 8) for VIPP0, with BK0 (bit 0) for DMA0. The CSIC
+ * TOP words at 0x05800800 (the route selectors) have no enable in the CSIC CCU's register description, so the model
+ * leaves them clocked; the ISP is not on the service's register path. */
+static int csic_clocked(uintptr_t a)
+{
+    const uint32_t parsers=get(CSIC_CCU+4),post=get(CSIC_CCU+0xc);
+    if(a>=TOP&&a<UINT32_C(0x05812000))return (parsers&BIT(8))!=0;
+    if(a>=PARSER(0)&&a<PARSER(3))return (parsers&BIT((a-PARSER(0))>>12))!=0;
+    if(a>=VIPP&&a<VIPP+0x400)return (post&(BIT(16)|BIT(8)))==(BIT(16)|BIT(8));
+    if(a>=DMA&&a<DMA+0x1000)return (post&(BIT(16)|BIT(0)))==(BIT(16)|BIT(0));
+    return 1;
+}
+/* The words 0x00-0x0c the vendor leaves for connector 0's route (parser 0). */
+static const uint32_t ccu_route[4]={3u,BIT(8)|BIT(0),0x33u,BIT(16)|BIT(8)|BIT(0)};
+static int ccu_open_for_route(void)
+{for(unsigned i=0;i<4;++i)if(get(CSIC_CCU+4u*i)!=ccu_route[i])return 0;return 1;}
 static uint64_t now_us=1000;
 static unsigned ccu_writes, events;
+/* When the module clocks last opened, the CSIC CCU enables at the last CSI reset assertion, and a CSIC CCU that
+ * ignores writes. */
+static uint64_t modules_open_at;
+static uint32_t ccu_at_reset[4];
+static int ccu_dead;
 static char trace[64];
 static void event(char c){if(!strchr(trace,c)){assert(events<sizeof trace-1);trace[events++]=c;}}
 static int gic_dma, gic_i2c, clock_held, attached, held_memory, vipp_off_pending;
@@ -87,7 +119,7 @@ static int clocks_running(void){return (get(CSI_BGR)&(BIT(0)|BIT(16)))==(BIT(0)|
 uint32_t os_owner_rd(uintptr_t a)
 {
     assert(vi_on||!camera_block(a));
-    if(camera_block(a)&&!clocks_running())return 0;
+    if(camera_block(a)&&(!clocks_running()||!csic_clocked(a)))return 0;
     const uint32_t v=get(a);
     if(a==PLL_VIDEO0)return (v&BIT(31))&&(v&BIT(29))&&pll_lock_at&&now_us>=pll_lock_at?v|BIT(28):v&~BIT(28);
     if(a==TOP+4)return (v&2u)?((v&0x1f7u)|((v>>4)&0x1fu)<<16|8u):v&0x1f7u;
@@ -98,6 +130,16 @@ void os_owner_wr(uintptr_t a,uint32_t v)
 {
     assert(camera_block(a));
     assert(clocks_running());
+    if(a>=CSIC_CCU&&a<CSIC_CCU+0x800){
+        /* The CSIC CCU after the vendor's 100 us hold behind the module clocks. */
+        assert(now_us>=modules_open_at+100u);
+        if(ccu_dead)return;
+        const int was=ccu_open_for_route();
+        put(a,v);
+        if(!was&&ccu_open_for_route())event('c');
+        return;
+    }
+    if(!csic_clocked(a))return;
     if(a==DMA_STATUS||a==VIPP+0x30||a==PORT(0)+0x118||a==PARSER(0)+0x44){put(a,get(a)&~v);return;}
     if(a==VIPP+0x40&&(get(a)&1u)&&!(v&1u)&&sensor_streaming)vipp_off_pending=1;
     if(a==TOP&&(v&15u)>(get(TOP)&15u)){
@@ -143,7 +185,11 @@ int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value)
         /* The module clocks open only on a running PLL_VIDEO0 at 324 MHz with its 4X gate open. */
         assert((os_owner_rd(PLL_VIDEO0)&UINT32_C(0xfc70ffe2))==PLL_WORD_324&&(get(VIDEOPLL_STATUS)&BIT(16)));
     }
-    if((a==CSI_BGR||a==VIDEO_IN_BGR)&&(old&BIT(16))&&!(next&BIT(16))){clear_camera_blocks();event('h');}
+    if((a==CSI_BGR||a==VIDEO_IN_BGR)&&(old&BIT(16))&&!(next&BIT(16))){
+        for(unsigned i=0;i<4;++i)ccu_at_reset[i]=get(CSIC_CCU+4u*i);
+        clear_camera_blocks();event('h');
+    }
+    if(a==ISP_CLK&&(next&BIT(31))&&!(old&BIT(31)))modules_open_at=now_us;
     if(a==CSI_BGR&&!(old&BIT(16))&&(next&BIT(16))){assert(pins_held);event('r');}
     if(a==CSI_MASTER(1)&&(next&BIT(31))&&!(old&BIT(31))){assert(gic_i2c&&pwdn_level==1);event('m');}
     if(a==CSI_CLK&&(next&BIT(31)))assert((next&0x0700001fu)==UINT32_C(5)<<24&&(get(CSI_BGR)&BIT(0)));
@@ -338,7 +384,7 @@ static void boot_state(int pll,int domain)
 {
     memset(map,0,sizeof map);
     put(OSC,UINT32_C(0x10000002));put(CCU,UINT32_C(0xf8000000)|79u<<16|79u<<8);
-    vi_on=domain;domain_refused=0;
+    vi_on=domain;domain_refused=0;ccu_dead=0;put(CSIC_CCU,3);
     put(PLL_VIDEO0,pll==PLL_ON?PLL_WORD_324:pll==PLL_OTHER?UINT32_C(0xfc000000)|1u<<20|1u<<16|98u<<8:UINT32_C(0x40126200));
     pll_lock_at=pll==PLL_OFF?0:1;pll_locks=1;
     put(PLL_VIDEO0+12,pll==PLL_OTHER?UINT32_C(0x38000000):UINT32_C(0x30000000));
@@ -368,7 +414,10 @@ int main(void)
      * interrupt, the sensor clock. */
     assert(ss_csi_camera_open(0,&camera)==1&&started&&readied&&clock_held&&pins_held);
     printf("open order %s\n",trace);
-    assert(!strcmp(trace,"hPraim"));
+    assert(!strcmp(trace,"hPrcaim"));
+    /* The CSIC CCU as the vendor leaves it for this route (apps/os/camera.c, ccu_open): mode 3, combo and parser 0,
+     * ISP0 and ISP1 clock and bridge bits, POST0 with VIPP0 and BK0. */
+    assert(ccu_open_for_route());
     /* PLL_VIDEO0 found at 324 MHz is used as it is: no PLL write. */
     {
         struct ss_csi_camera_info found;
@@ -446,6 +495,8 @@ int main(void)
     assert(cstart(1280,720)==1&&cnext(&f)==1&&f.bytes[0]==1280u*720u&&camera.ops->stop(camera.context,0)==1);
     /* Close: everything back to reset with its clock gated, leases returned. */
     assert(ss_csi_camera_close()==1&&!clock_held&&!pins_held&&!gic_i2c&&!engine_on);
+    /* The CSIC CCU enables closed before the reset, the clock-mode word left at its reset value. */
+    assert(ccu_at_reset[0]==3u&&!ccu_at_reset[1]&&!ccu_at_reset[2]&&!ccu_at_reset[3]);
     assert(!(get(CSI_BGR)&(BIT(0)|BIT(16)))&&!(get(VIDEO_IN_BGR)&BIT(16))&&!(get(CSI_CLK)&BIT(31))&&
         !(get(CSI_MASTER(1))&BIT(31))&&!(get(MBUS_ENABLES)&0x300u)&&!(get(twi11.bgr)&(BIT(0)|BIT(16))));
     assert(ss_csi_camera_close()==1);
@@ -468,7 +519,7 @@ int main(void)
     static const int cold[2]={PLL_OFF,PLL_OTHER};
     for(unsigned i=0;i<2;++i){
         boot_state(cold[i],1);
-        assert(ss_csi_camera_open(0,&camera)==1&&!strcmp(trace,"hvPraim"));
+        assert(ss_csi_camera_open(0,&camera)==1&&!strcmp(trace,"hvPrcaim"));
         assert(ss_csi_camera_info(&info)==1&&info.pll==2&&info.pll_lock_us>=30u+6u+20u&&info.pll_lock_us<200u);
         assert((os_owner_rd(PLL_VIDEO0)&UINT32_C(0xfc70ffe2))==PLL_WORD_324&&!(get(PLL_VIDEO0+12)&UINT32_C(0x0a000000)));
         assert(cstart(640,480)==1&&cnext(&f)==1&&camera.ops->release(camera.context,f.token,0)==1);
@@ -479,6 +530,12 @@ int main(void)
     boot_state(PLL_OFF,1);pll_locks=0;
     assert(ss_csi_camera_open(0,&camera)==-1&&ss_csi_camera_info(&info)==1&&info.fault==F_PLL);
     assert(!(get(PLL_VIDEO0)&UINT32_C(0xbc000000))&&!clock_held&&!pins_held&&cam.phase==CLOSED);
+    /* A CSIC CCU that ignores writes: the open stops at the first enable that does not read back (POST0, step 3, the
+     * word read 0) before any PHY access, and returns everything. */
+    boot_state(PLL_ON,1);ccu_dead=1;
+    assert(ss_csi_camera_open(0,&camera)==-1&&ss_csi_camera_info(&info)==1&&info.fault==F_CSIC_CCU);
+    printf("dead CSIC CCU: fault %u detail %#x, trace %s\n",info.fault,info.fault_detail,trace);
+    assert(info.fault_detail==3u<<24&&!strchr(trace,'a')&&!clock_held&&!pins_held&&cam.phase==CLOSED);
     /* The VI domain off and its master gates shut at boot: the row turns the domain on before any CCU write, and the
      * open opens the gates. */
     boot_state(PLL_ON,0);put(AHB_GATES,0);put(MBUS_GATES,0);

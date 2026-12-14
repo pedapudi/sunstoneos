@@ -68,7 +68,7 @@ def link(values):
 
 
 def inputs():
-    return []
+    return {}
 
 
 # enum bluetooth_check_case of main.c.

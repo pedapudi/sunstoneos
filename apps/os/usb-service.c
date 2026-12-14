@@ -377,6 +377,10 @@ int os_usb_service_idle(void)
     /* Until a class call opens the USB host nothing is outstanding, and its owner, which publishes the drain, still
      * waits for that open. */
     if(!os_service_started(OS_SERVICE_USB_HOST))return 1;
+    /* A failed host is contained: it released its own claims and serves nothing more (apps/os/client.c), so it has
+     * nothing to drain and its owner never publishes a drain. The finish counts it idle, as it counts a storage service
+     * that is not mounted retired (os_storage_retired), instead of waiting on it forever. */
+    if(os_service_failed(OS_SERVICE_USB_HOST))return 1;
     /* Application tasks observe the host's drain proof, not its lease records. */
     return atomic_load_explicit(&retirement_published,memory_order_acquire);
 }

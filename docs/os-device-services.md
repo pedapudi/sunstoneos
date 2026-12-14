@@ -161,7 +161,18 @@ and the owner's wake. If the engine then reads idle, its planes are unmapped and
 if it stays busy, its planes stay mapped and every run is refused until the close, which resets the block before it
 detaches the master.
 
-MOTION has not run on the board, and which instant its output shows is not yet measured.
+MOTION first ran on the board in runs 1797255642790784268-baf0766c and 1797255878073446650-5c806405
+(`apps/deinterlace-check`, 640 x 480, a bar moving across a still ramp). The rows of the top field pass unchanged.
+In the bottom field's rows:
+
+- Luma is woven where the picture is still, and interpolated from the rows around it within about three rows of the
+  moving bar. On a restart (zero motion history) every luma row of the bottom field is interpolated; this fits a
+  detector that weaves a pixel only once it has been still in an earlier run, which no source states.
+- Chroma is interpolated vertically everywhere, even where nothing moves. That is what the vendor programs for
+  one-frame output: `dit_mode_chroma` is set, but `motion_blend_chroma_en` (bit 20) is set only for two-frame output
+  (di301.c, the DIT setting), and its film-mode path never weaves chroma ("for safety").
+
+Which instant the moving bar shows is not yet measured.
 
 ### Sharing DE_SYS
 
@@ -204,9 +215,10 @@ If the link is not up 1 s after PERST# release, nothing is attached: the open pu
 None of these waits has an interrupt to end it, so each checks its condition at doubling intervals from 100 µs.
 Each wait therefore ends within twice the time its condition took. Two waits have no published bound:
 
-- **PLL lock.** The PHY's start-up timers in the table add up to 582 counts. A count is about 40 ns: the timers
-  scale with the reference clock in the Linux Cadence Torrent tables, which suggests a 25 MHz count clock here. That
-  makes the lock about 23 µs. The count clock is an inference, not documented, so the bound is 1 ms.
+- **PLL lock.** The board measured the lock at 0.3 to 0.75 ms (run 1797256041174670136-b2d50fa6). That fits the
+  table's start-up timers counting microseconds, with SSM_BIAS (0x1a) the one-microsecond prescaler of the 26 MHz
+  reference: 556 µs. It rules out the earlier estimate of about 23 µs, which read every timer as reference counts. The
+  bound is 10 ms, a choice about 13 times the measured upper end; the spread across boards and runs is unmeasured.
   `ss_pcie_info().pll_lock_us` records the lock time on every open.
 - **iATU enable.** The bound is the vendor's own, 20 × 1 ms.
 
@@ -316,8 +328,23 @@ An open does the following:
    I2C pair.
 6. It releases the resets and runs the CSI and ISP clocks from PLL_VIDEO0 4X, undivided (324 MHz, the board device
    tree's rate).
-7. It sets up and calibrates the shared analog PHY ([camera-platform.md](camera-platform.md)).
-8. It brings up the I2C controller with its interrupt, then starts the 24 MHz sensor clock.
+7. It opens the path's clocks in the camera's own clock controller, CSIC CCU.
+8. It sets up and calibrates the shared analog PHY ([camera-platform.md](camera-platform.md)).
+9. It brings up the I2C controller with its interrupt, then starts the 24 MHz sensor clock.
+
+The CSIC CCU at `0x05800000` sits behind the module clocks and gates each camera block separately: the combo PHY with
+its packet ports, each parser, the ISP, POST0 with VIPP0, and capture DMA0. Its enables reset to 0, and a block whose
+enable is closed ignores writes. A board run showed this before the service opened them (run
+1797258089982367490-ac76fdea): the domain, PLL and module clocks came up, but the first write to the analog PHY's TOP
+word read back 0. The vendor VIN driver opens these enables at pipeline power-on, 100 µs after the module clocks and
+before it touches any block (`vin.c`, `vin_md_set_power`, `vin_ccu_clk_gating_en` and `vin_subdev_ccu_en`). The service
+follows that order for its route: the gating registers in effect, POST0, the combo clock, the port's parser, the ISP
+clock and bridge bits the vendor sets for this board's kernel configuration and for ISP device 4, then VIPP0 and BK0
+(DMA0). It reads back each enable, and a close clears them in reverse order before it asserts the resets. The vendor
+also enables the other two parsers and POST1; the route uses none of them, so the service leaves them closed. Two of the
+ISP bits the vendor sets are reserved in the manual; the service sets them too but does not read them back. The comment
+above `ccu_open` in `apps/os/camera.c` gives the derivation. The host check models the gating, so a service without
+these enables fails there as it did on the board.
 
 A start does the following:
 
@@ -370,6 +397,11 @@ the HDMI and display-engine drivers in `drivers/display` implement, written as s
 - Listing the outputs or reading the modes brings the VO1 blocks up from reset. It then reads the hot-plug line, and for
   the modes the sink's EDID over DDC, and puts the blocks back in reset. A DDC byte read sleeps for its transfer time
   (about 38 bits at 51.5 kHz) before it checks the done bit.
+- The bring-up opens the VO1 top and TCON TV0 first. The top then routes TCON TV0's clock to the HDMI controller, and
+  only after that does the bring-up release the controller's resets and open its clocks. This is the vendor's order
+  (u-boot `__sunxi_hdmi_init_resource`). Without the routing, the controller's first register access stalls the bus
+  until the watchdog resets the board (run 1797258793203367683-e443d16a). With it, the controller answers (run
+  1797259092521154405-97b538b4).
 - The modes are the EDID's timings that the service can drive, on an HDMI sink. That is 720p60 only, the one mode the
   standalone HDMI images ran. Its PHY PLL settings are the vendor's table rows for the board's 26 MHz oscillator, which
   give 73.9375 MHz rather than the nominal 74.25 MHz (`ss_display_info().pixel_hz`). Every other mode needs a new PLL

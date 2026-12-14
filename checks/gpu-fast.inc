@@ -1,4 +1,4 @@
-/* Firmware timing model for the actual EL0 public API, EL1 caller transport,
+/* Firmware timing model for the actual public API called from EL1t tasks,
  * retained native memory and GIC interrupt path. No GPU shader is executed. */
 struct fast_model_job {
     uint32_t serial, cccb, kccb;
@@ -237,7 +237,7 @@ static void independent_recovery(const struct gpu_queue_context_config *creation
 
 static void fast_cases(unsigned c)
 {
-    configASSERT(((c>=54 && c<=68) || c==77 || c==81 || c==82) && level()==0);
+    configASSERT(((c>=54 && c<=68) || c==77 || c==81 || c==82) && level()==CLIENT_LEVEL);
     while (service.irq_masked) vTaskDelay(1);
     if (c==56 || c==58) vTaskPrioritySet(NULL,5);
     else if (c!=66 && c!=68) vTaskSuspend(service.worker);
@@ -528,7 +528,7 @@ static void fast_cases(unsigned c)
         configASSERT(atomic_load(&peer_finished) && !compute->fast.used && compute->completed_jobs==4 &&
             uxQueueMessagesWaiting(service.requests)==requests);
         platform_puts("PASS GPU queue case ");platform_hex(c);
-        platform_puts("; two EL0 clients pipeline independent sequences and direct completion waiters\n");platform_exit(0);
+        platform_puts("; two clients pipeline independent sequences and direct completion waiters\n");platform_exit(0);
     }
     if (c==55 || c==62) {
         uint64_t payload_before=payload_cache_calls,inputs_before=dirty_input_cache_calls,outputs_before=output_cache_calls;
@@ -592,10 +592,10 @@ static void fast_cases(unsigned c)
     for (unsigned i=1;i<=count;++i) {
         struct gpu_queue_job job=fast_job(i,i%4);
         if (i%3==0) xTaskNotifyGiveIndexed(xTaskGetCurrentTaskHandle(),PVR_COMPUTE_FAST_NOTIFY);
-        configASSERT(gpu_queue_submit(context,&job)==GPU_QUEUE_OK && level()==0);
+        configASSERT(gpu_queue_submit(context,&job)==GPU_QUEUE_OK && level()==CLIENT_LEVEL);
         struct gpu_queue_record record;
         configASSERT(gpu_queue_wait(context,&record,GPU_QUEUE_WAIT_FOREVER)==GPU_QUEUE_OK && record.sequence==i &&
-            !record.detail && level()==0 && word((void *)(uintptr_t)(FIXTURE_OUTPUT+(i%4)*128),4)==i);
+            !record.detail && level()==CLIENT_LEVEL && word((void *)(uintptr_t)(FIXTURE_OUTPUT+(i%4)*128),4)==i);
 #ifdef SUNSTONE_GPU_FAST_TIMING
         uint64_t counter;
         __asm__ volatile("isb\n mrs %0,cntvct_el0" : "=r"(counter) :: "memory");
@@ -609,7 +609,7 @@ static void fast_cases(unsigned c)
     if (c==63) configASSERT(calls==callbacks_before && service.queue.serial>=256);
     platform_puts("PASS GPU queue case ");platform_hex(c);
     platform_puts(c==63?"; 256 admitted KCCB jobs wrap with no provider callbacks or service work\n":
-        "; EL0 caller kicks and collects 32 delayed jobs with worker suspended and ring wrap\n");
+        "; caller kicks and collects 32 delayed jobs with worker suspended and ring wrap\n");
     platform_exit(0);
 }
 static void fast_peer(void)

@@ -117,7 +117,8 @@ def failures(decoded):
 
 
 def inputs():
-    return [mode_input(0)]
+    """{'mode': mode 0}: main.c opens /input/mode (MODE_INPUT)."""
+    return {'mode': mode_input(0)}
 
 
 def word_names():

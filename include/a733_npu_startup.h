@@ -126,8 +126,12 @@ enum { A733_NPU_CONTAINED=1,        /* local stop done, read back */
 /* The containment's wait for the register lock. Each holder keeps it for a bounded register sequence; one that keeps
  * it longer is itself stuck. Chosen as two 1 ms scheduler ticks, not measured. */
 #define A733_NPU_CONTAIN_US 2000u
-/* EL1, before the scheduler starts and before the power service first runs:
- * copies the configuration and providers and registers the domain-4 row. */
+/* EL1, before the power service first runs: registers the domain-4 row of S for OWNER, with S's rail token, and marks
+ * the supply settled (no image path changes DCDC2 before the owner verifies it; docs/g2d-os.md). An OS image calls this
+ * at boot, because its NPU is constructed at the application's open, long after the power service has run. */
+int a733_npu_startup_register(struct a733_npu_startup *, struct a733_power_domains *, uint64_t owner);
+/* EL1: copies the configuration and providers. It takes the row a733_npu_startup_register registered for the same
+ * domains and owner, or, before the power service first runs, registers it itself. */
 int a733_npu_startup_init(struct a733_npu_startup *, const struct a733_npu_startup_config *,
     const struct a733_npu_startup_providers *, const struct a733_npu_startup_ops *, void *cookie);
 int a733_npu_startup_bind_task(struct a733_npu_startup *, TaskHandle_t);

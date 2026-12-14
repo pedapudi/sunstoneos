@@ -59,6 +59,8 @@ struct tskTaskControlBlock;
 int os_service_open(enum os_service);
 int os_service_started(enum os_service);
 int os_service_running(enum os_service);
+/* 1 once the service has failed (os_service_absent): it is contained and serves nothing more. */
+int os_service_failed(enum os_service);
 void os_service_owner(enum os_service,struct tskTaskControlBlock *);
 void os_service_await(enum os_service);
 void os_service_ready(enum os_service);

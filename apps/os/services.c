@@ -257,6 +257,10 @@ int os_service_started(enum os_service service)
     return service<OS_SERVICE_COUNT&&(service_class[service]==OS_CORE||
         atomic_load_explicit(&service_state[service],memory_order_acquire)!=0);
 }
+int os_service_failed(enum os_service service)
+{
+    return service<OS_SERVICE_COUNT&&atomic_load_explicit(&service_state[service],memory_order_acquire)==3;
+}
 int os_service_running(enum os_service service)
 {
     if(service>=OS_SERVICE_COUNT)return 0;

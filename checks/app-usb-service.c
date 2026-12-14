@@ -47,6 +47,8 @@ int os_stop_requested(void){return stop;}
 /* The USB host is an optional service: the broker opens it; the fixture's host never finishes coming up (0). */
 int os_service_open(enum os_service s){assert(s==OS_SERVICE_USB_HOST);++opens;return 0;}
 int os_service_started(enum os_service s){assert(s==OS_SERVICE_USB_HOST);return opens>0;}
+static int host_failed;
+int os_service_failed(enum os_service s){assert(s==OS_SERVICE_USB_HOST);return host_failed;}
 static void wake(void *c){(void)c;++wakes;}
 static void changed(void *c){(void)c;++changes;}
 static void release(void *c,unsigned d,uint64_t token)
@@ -257,6 +259,8 @@ int main(void)
     assert(ss_usb_serial_write(13,out.data,out.bytes)==1);os_usb_service_dispatch();
     assert(ss_usb_serial_configure(9,&line)==1);
     os_usb_service_retire();os_usb_service_dispatch();assert(!os_usb_service_idle()&&serial_releases==2);
+    /* A failed host never publishes its drain; it is contained, so the finish counts it idle even with this transmit. */
+    host_failed=1;assert(os_usb_service_idle());host_failed=0;assert(!os_usb_service_idle());
     assert(configurations==1&&ss_usb_serial_config_result(9)==-1);
     /* Controller stop proof lets the host retire an aborted transmit. */
     os_usb_service_stopped();int before_dispatch=changes;os_usb_service_dispatch();

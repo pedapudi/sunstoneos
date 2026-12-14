@@ -934,11 +934,17 @@ int a733_npu_startup_init(struct a733_npu_startup *s,const struct a733_npu_start
     };
     s->config=*c;s->providers=*p;s->ops=o ? *o : native;s->cookie=o ? cookie : s;s->shared=shared;
     s->pll_factors=0; /* The vendor's point for the speed bin, resolved by the register pass. */
+    if(s->row.domains) {
+        if(s->row.domains!=p->domains || s->row.owner!=c->owner || s->row.rail!=&s->rail || s->row.domain!=4)return 0;
+    } else if(!a733_npu_startup_register(s,p->domains,c->owner))return 0;
+    s->initialized=1;return 1;
+}
+int a733_npu_startup_register(struct a733_npu_startup *s,struct a733_power_domains *d,uint64_t owner)
+{
     /* No NPU image makes a supply transition, so the owner verifies DCDC2 at
      * its first step instead of after the 5,160 us settle. */
-    if(!a733_power_domain_row_init(&s->row,p->domains,4,c->owner,&s->rail) ||
-       !a733_power_domains_settled_supply(p->domains))return 0;
-    s->initialized=1;return 1;
+    return s && !s->initialized && !s->row.domains && a733_power_domain_row_init(&s->row,d,4,owner,&s->rail) &&
+        a733_power_domains_settled_supply(d);
 }
 int a733_npu_startup_bind_task(struct a733_npu_startup *s,TaskHandle_t task)
 {

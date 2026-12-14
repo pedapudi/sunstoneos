@@ -54,7 +54,7 @@ CASES = {1: 'grid replay, exact sums', 2: 'grid replay, pattern sums', 3: 'grid 
          51: 'firmware timeline serial exhaustion refuses without a kick',
          52: 'qualification timeout refuses recovery without a queued peer',
          53: 'direct interrupt fences, coalescing and notification races',
-         54: 'EL0 caller submission and ISR collection without the service worker',
+         54: 'caller submission and ISR collection without the service worker',
          55: 'four-job batches, output ownership and out-of-order fences',
          56: 'lost completion IRQ recovers without polling and preserves a contended fault wake',
          57: 'caller timeout retains payload and conflicting output ownership',
@@ -332,7 +332,7 @@ list(APPEND options "-Wl,-T,{linker}" -Wl,--defsym=__device_pool_size=2097152
   -Wl,--defsym=__uncached_pool_size=2097152 -Wl,--wrap=aarch64_device_cache -Wl,--wrap=aarch64_device_translate
   -Wl,--wrap=pvr_cccb_poll
   -Wl,--wrap=pvr_gpu_service_now -Wl,--wrap=pvr_compute_queue_poll -Wl,--wrap=a733_gpu_backend_stopped
-  -Wl,--wrap=xQueueGenericSend)
+  -Wl,--wrap=xQueueGenericSend -Wl,--wrap=pvr_gpu_service_task_privileged)
 list(APPEND options -Wl,--wrap=pvr_compute_fast_collect -Wl,--wrap=pvr_compute_fast_unlock)
 set_property(TARGET gpu-service-model PROPERTY LINK_OPTIONS "${{options}}")
 set_property(TARGET gpu-service-model PROPERTY LINK_DEPENDS "{linker}")

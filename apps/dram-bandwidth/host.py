@@ -25,7 +25,7 @@ NAMES = ('one A55 core', 'one A76 core', 'two A76 cores', 'six A55 cores', 'all 
 
 
 def inputs():
-    return []
+    return {}
 
 
 def word(i):

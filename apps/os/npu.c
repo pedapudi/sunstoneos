@@ -31,14 +31,16 @@
 #define ACCEPTED UINT64_C(2)
 #define STOP UINT64_C(4)
 #define STACK 4096u
-/* The device state of an open NPU: the runtime with its service, and the startup. It comes from the ledger at the open
- * (device_take), as kernel memory that only EL1 reaches, so an image that never opens the NPU holds only the pointer.
+/* The device state of an open NPU: the runtime with its service. It comes from the ledger at the open (device_take), so
+ * an image that never opens the NPU holds only the pointer.
  * The application's task reads none of it: the words its retirement wait reads (ss_finish waits on
  * os_npu_retirement_check) are the runtime's signals, which stay in the image below. */
 struct os_npu_device {
     struct npu_runtime runtime;
-    struct a733_npu_startup startup;
 };
+/* The startup, in image memory: its domain-4 row must be registered before the power service first runs, which is at
+ * boot (os_npu_start), long before the open constructs the rest. */
+static struct a733_npu_startup npu_startup;
 /* The bootstrap and client tasks, created at boot. */
 static StaticTask_t npu_tasks[2];
 static struct os_npu_application {
@@ -176,7 +178,7 @@ static struct os_quiesce npu_quiesce={.owner=OS_QUIESCE_NPU,
     .order=OS_QUIESCE_QUEUES,.step=npu_quiesce_step,.device=OS_QUIESCE_DEVICE(OS_SERVICE_NPU)};
 int os_npu_quiesce_fault(uint32_t site,uint32_t value,const void *caller)
 {
-    const int held=os_quiesce_fault_at(&npu_quiesce,npu.device?npu.device->startup.fault_order:0u,site,value,caller);
+    const int held=os_quiesce_fault_at(&npu_quiesce,npu_startup.fault_order,site,value,caller);
     /* A mask the interrupt controller never confirmed ends the boot, even outside a stop, as the GPU's unmaskable
      * interrupt does (os_gpu_queue_irq). Retaining the NPU does not contain it: the GIC is shared by every core and
      * device, so a source it still delivers takes the core it is routed to, and a distributor that does not answer
@@ -438,7 +440,7 @@ static void stopped_wait(void)
             uint64_t now;
             const int r=!live() || !os_npu_perf_stopped() ? -1 :
                 !clock_now(&now) ? -1 : now>=perf_deadline ? 0 :
-                a733_npu_startup_retune_until(&npu.device->startup,request&0xffff,perf_deadline);
+                a733_npu_startup_retune_until(&npu_startup,request&0xffff,perf_deadline);
             atomic_store_explicit(&perf_answer,(request>>16)<<2|(r==1 ? 1u : r==0 ? 2u : 3u),memory_order_release);
             atomic_store_explicit(&perf_request,0,memory_order_release);
             if(r<0){(void)FAIL_REQUEST(NPU_SERVICE_STATUS,UINT32_MAX,0,NULL,1,r);vTaskSuspend(NULL);}
@@ -706,7 +708,7 @@ static int step_wait(enum a733_npu_platform_result r)
     uint64_t now;
     if(!clock_now(&now)){(void)fail();return 0;}
     uint64_t until=now+50;
-    const struct a733_npu_startup *s=&npu.device->startup;
+    const struct a733_npu_startup *s=&npu_startup;
     if(r==A733_NPU_PLATFORM_PENDING&&(s->stage==A733_NPU_STARTUP_SETTLE||
        s->stage==A733_NPU_STARTUP_SUPPLY||s->stage==A733_NPU_STARTUP_ROW))until=s->wait_until;
     return wait_until(until,0,0)==1;
@@ -781,7 +783,7 @@ static void bootstrap(void *unused)
             /* The NPU did not come up: its supply, its power domain or its clocks did not answer within the startup's
              * own bounds (drivers/npu/a733_npu_startup.c), and the startup keeps what it holds. That fails the open,
              * with the stage in the first-failure note; no job was accepted, so the board stays live. */
-            (void)os_quiesce_fault_at(&npu_quiesce,npu.device->startup.fault_order,SUNSTONE_CRUMB_FAIL_SITE(NPU),0x820u|((unsigned)npu.device->startup.stage&15u),
+            (void)os_quiesce_fault_at(&npu_quiesce,npu_startup.fault_order,SUNSTONE_CRUMB_FAIL_SITE(NPU),0x820u|((unsigned)npu_startup.stage&15u),
                 SUNSTONE_CRUMB_HERE());
             atomic_store_explicit(&npu.stopped,1,memory_order_release);
             absent();vTaskSuspend(NULL);return;
@@ -905,10 +907,11 @@ __attribute__((noinline)) static int construct(void)
     unsigned model_count=0;
     struct npu_meta *const meta=meta_init(led);
     if(g->pack){
-        if(!queued)return REFUSE(0x816);    /* the synchronous service reloads one slot with different graphs: no slot is sized by one graph */
+        /* The queue keeps graph i resident in slot i, so its slots are the pack's graphs. The synchronous service loads its
+         * one slot with each graph in turn, so that slot is sized by the largest graph of the pack. */
         const uint8_t *const source=g->pack;
         if(os_npu_index_check(source,g->pack_bytes,g->graphs,g->graph_bytes)!=OS_NPU_INDEX_OK||
-           g->slots!=g->graphs)return REFUSE(0x818);
+           (queued&&g->slots!=g->graphs))return REFUSE(0x818);
         model_count=g->graphs;
         /* Nothing reads the application's buffer again after this copy: the runtime decodes and lays out the copies. */
         uint64_t t0,t1;
@@ -922,6 +925,8 @@ __attribute__((noinline)) static int construct(void)
             /* A copy entry (npu-graph-index.h) is a second registration of an earlier graph: it takes that graph's kernel copy,
              * and the runtime gives it that graph's coefficients. */
             if(os_npu_index_copy(source,i,&original)){
+                /* A copy shares its original's coefficients from the original's slot: it needs a slot of its own. */
+                if(!queued)return REFUSE(0x816);
                 models[i]=(struct npu_runtime_model){models[original].data,models[original].bytes,original+1};
                 continue;
             }
@@ -934,7 +939,7 @@ __attribute__((noinline)) static int construct(void)
         }
         if(!clock_now(&t1))return REFUSE(0x819);
         sealed_record.graphs=model_count;sealed_record.bytes=total;sealed_record.copy_us=t1-t0;
-        bounds.per_graph=1;
+        bounds.per_graph=queued;
     }else{
         if(!g->graph_bytes||!g->tensor_bytes)return REFUSE(0x808);
         extern const uint32_t ss_npu_graph_command_bytes __attribute__((weak));
@@ -1016,15 +1021,15 @@ __attribute__((noinline)) static int construct(void)
         {fabric_hz[0],fabric_hz[1],fabric_hz[2]}},A733_BOARD_NPU_OWNER,npu.end,A733_BOARD_NPU_PCK_CLIENT};
     const struct a733_npu_startup_providers p={&providers.shared.counter,&providers.shared.clocks,
         &providers.shared.locks,&providers.shared.gpu,&providers.shared.rails,&providers.domains};
-    if(!a733_npu_startup_init(&npu.device->startup,&startup,&p,NULL,NULL)){(void)REFUSE(0x822);goto out;}
+    if(!a733_npu_startup_init(&npu_startup,&startup,&p,NULL,NULL)){(void)REFUSE(0x822);goto out;}
     /* The low boot mode of the performance service: the NPU starts at its 492 MHz point. */
-    if(os_perf_enabled()&&os_perf_boot_mode()==2&&!a733_npu_startup_rate(&npu.device->startup,492)){(void)REFUSE(0x823);goto out;}
+    if(os_perf_enabled()&&os_perf_boot_mode()==2&&!a733_npu_startup_rate(&npu_startup,492)){(void)REFUSE(0x823);goto out;}
     /* Under the queue the graphs are loaded when it opens (npu_runtime_load_resident). */
     TaskHandle_t clients[]={npu.client};
     uint64_t now;
-    if(!a733_npu_startup_bind_task(&npu.device->startup,npu.bootstrap)){(void)REFUSE(0x824);goto out;}
-    if(!(queued?npu_runtime_bind_resident(&RT,&npu.device->startup,npu.client,4,OS_NPU_AFFINITY):
-         npu_runtime_bind(&RT,&npu.device->startup,clients,4,OS_NPU_AFFINITY))){(void)REFUSE(0x825);goto out;}
+    if(!a733_npu_startup_bind_task(&npu_startup,npu.bootstrap)){(void)REFUSE(0x824);goto out;}
+    if(!(queued?npu_runtime_bind_resident(&RT,&npu_startup,npu.client,4,OS_NPU_AFFINITY):
+         npu_runtime_bind(&RT,&npu_startup,clients,4,OS_NPU_AFFINITY))){(void)REFUSE(0x825);goto out;}
     if(!os_npu_irq_bind(&RT)){(void)REFUSE(0x826);goto out;}
     /* The synchronous service restarts after a CLOSE and its local stop (os_npu_reopen). The queue does not: its queue and
      * idle power owner are claimed once (docs/designs/npu-lifecycle.md). */
@@ -1056,13 +1061,14 @@ int ss_npu_open(const struct ss_npu_config *config)
     }
     return os_service_open(OS_SERVICE_NPU);
 }
-/* At boot, in every image: the stop step and the two tasks, which wait for the open. No memory beyond their stacks, no
- * interrupt and no register. */
+/* At boot, in every image: the stop step, the startup's power-domain row and the two tasks, which wait for the open. No
+ * memory beyond their stacks, no interrupt and no register. */
 int os_npu_start(void)
 {
     SS_STACK_TARGET(os_quiesce.step, npu_quiesce_step);
     SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_quiesce_register(&npu_quiesce))return 0;
+    if(!a733_npu_startup_register(&npu_startup,&providers.domains,A733_BOARD_NPU_OWNER))return 0;
     npu.bootstrap=os_guarded_task_create_affinity(bootstrap,"os-npu-boot",STACK,NULL,4,&npu_tasks[0],OS_NPU_AFFINITY);
     npu.client=os_guarded_task_create_affinity(os_npu_client_task,"os-npu-app",STACK,NULL,3,&npu_tasks[1],OS_NPU_AFFINITY);
     if(!npu.bootstrap||!npu.client)return 0;
