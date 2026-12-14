@@ -20,7 +20,8 @@ static struct a733_twi bus;
 static _Alignas(4096) uint8_t dma[A733_XHCI_MEMORY_BYTES];
 static uint32_t registers[0x8000/4];
 static unsigned reg_fault,lose_on_lock,platform_writes,commands,transfers,events,event_cycle=1;
-static unsigned bad_status,hold_bulk,short_data,bad_config,short_descriptor;
+static unsigned bad_status,hold_bulk,short_data,bad_config,short_descriptor,csftrst_stuck;
+static uint64_t csftrst_at;
 static unsigned bot_case,bot_fault,bot_stalls,bot_commands,bot_controls,bot_reads,bot_delays;
 static uint64_t bot_wait;
 static unsigned stall_case,stall_seen,recovery_commands,recovery_delay,stall_events;
@@ -93,6 +94,9 @@ static int write_reg(void *v,uintptr_t a,uint32_t value)
     if(a==0x06c01000&&(value&(1u<<8))&&!(*p&(1u<<8))){
         reg_latency_schedule(&ss_ready_effect,m.now,200,1,1);ss_ready_effect.stuck=ss_bad==5;
     }
+    /* DCTL.CSFTRST: the controller clears it once its clock domains have synchronised; the model clears it at once,
+     * or never in csftrst-stuck (a PHY whose clock does not start). */
+    if(a==0x06a0c704&&(value&(1u<<30))){csftrst_at=m.now;if(!csftrst_stuck)value&=~(1u<<30);}
     if(!(stop_bad_read&&n.platform.stop_phase&&a==0x0200335c))*p=value;
     ++platform_writes;return 1;
 }
@@ -954,6 +958,12 @@ int main(int argc,char **argv)
                shared[2]==*pmic_model_word(&m,0x06c00008)&&(shared[1]&(1u<<16)));
         unsigned writes=platform_writes;assert(a733_usb2_platform_poll(&n.platform)==A733_USB2_RETAINED&&platform_writes==writes);
         puts("PASS Cadence PMA timeout retains before controller DMA publication; host gated and reset, SERDES kept");return 0;}
+    if(!strcmp(mode,"csftrst-stuck")){
+        csftrst_stuck=1;
+        for(unsigned i=0;i<20000&&!n.platform.failed;++i){observe_role();a733_usb2_platform_poll(&n.platform);pmic_model_step(&m);m.now+=20;}
+        assert(n.platform.failed&&!n.core_started&&n.platform.phase==12&&csftrst_at&&
+            m.now-csftrst_at>=200000&&m.now-csftrst_at<200100&&!(*pmic_model_word(&m,0x0200335c)&(1u<<16)));
+        puts("PASS a core soft reset that never completes faults the platform 200 ms after DCTL.CSFTRST, block reset");return 0;}
     prepare();if(ss_mode){assert(ss_halfwords>100&&ss_ready_pending_reads&&!ss_ready_effect.pending&&
         !!(*pmic_model_word(&m,0x06c01000)&(1u<<12))==ss_reverse&&*pmic_model_word(&m,0x06a0d024)==(1u<<30));}
     assert(platform_writes&&*pmic_model_word(&m,0x02003364)==(ss_mode?0:0x81000003));

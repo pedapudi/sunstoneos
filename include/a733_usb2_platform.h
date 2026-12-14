@@ -54,13 +54,14 @@ struct a733_usb2_platform {
     atomic_uint busy;
     uint64_t deadline,last_now;
     unsigned phase,supply_index,held,failed,clock_retained,rail_retained;
+    uint64_t phase_at; /* last_now when the current phase began: the start of CLOCKS' hold and of GLOBAL's reset wait. */
     uint32_t fault_order; /* a733_fault_order.h: taken at the first fault */
     enum a733_fault_block block; /* what the first fault did to the host's own gates and reset */
     unsigned serdes_step; /* The SERDES phase's step; see serdes() in a733_usb2_platform.c. */
     unsigned ss_phase,ss_failed;uint64_t ss_wait;
     unsigned stop_phase,ss_stop_phase,ss_published;
     uint32_t ss_rtc_before,ss_dwc_before;
-    uint32_t revision; /* The DWC_usb31 VER_NUMBER as read in the GLOBAL phase; 0 before. */
+    uint32_t revision; /* The DWC_usb31 VER_NUMBER as read in the CLOCKS phase; 0 before. */
     /* For the host's failure report: PHY_CTRL (PHY+0x10) and RST_CTRL (PHY+0x28) as found and after PHY_SETUP, and GCTL
      * and GUSB2PHYCFG after GLOBAL. */
     uint32_t phy_ctl_found,phy_rst_found,phy_ctl_after,phy_rst_after,gctl_after,gusb2phycfg_after,rtc_serdes_found;
