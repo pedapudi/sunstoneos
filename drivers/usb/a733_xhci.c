@@ -1325,7 +1325,13 @@ int a733_xhci_stop(struct a733_xhci *x,uint64_t absolute_deadline)
     switch(x->stop_phase){
     case S_RESET_WAIT:
         if(!rd(x,x->operational,&v)||(v&1)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
-        if(v&2)return 0;
+        /* A reset still pending needs no wait. Startup stopped at its HCRST write (the entry check above refuses a
+         * publication before P_COMMAND), so the controller holds no address of ours and Run/Stop is clear: it cannot
+         * master memory. The platform stop asserts the block's bus reset next (a733_usb2_platform.c RESET_OFF) and
+         * writes no controller register before it. After the owner's power cycle HCRST stayed set (entries
+         * 1797233135553331201-8f299a5a onward), and waiting here only ran the stop into its deadline
+         * (1797234358936387288-7268f5a9: usb_return_wait, step 2, stop phase S_RESET_WAIT). */
+        if(v&2){x->stop_phase=S_DONE;return 1;}
         if(!rd(x,x->operational+4,&status)||(status&(BIT(2)|BIT(12)))||!(status&1)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         if(status&BIT(11))return 0;
         x->stop_phase=S_CHECK_HALTED;return 0;
