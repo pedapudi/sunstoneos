@@ -70,7 +70,9 @@ def fixture(root, args, image=None, link_check=None):
         link_check = args.link_check if image == args.image else record(root/'link.json', dict(linked, passed=True))
     # One ordinary input, which the session tool places; its asset is loaded at the address of the session's input fact.
     inputs = [write(root/'input-0.bin', b'ordinary card input 0\n')]
-    session_tool.build(image, root/'session-build', inputs=inputs, clock_grant=True)
+    # A bench card session bounds its run: tools/boot-slots.py refuses a slot session with neither a run time nor
+    # usb-device (docs/designs/card-boot.md, rule 3).
+    session_tool.build(image, root/'session-build', inputs=inputs, clock_grant=True, run_us=60000000)
     facts = card.host.session_decode((root/'session-build/template/session.bin').read_bytes())['extents'][card.host.INPUTS]
     assets = [(address, (root/'input-0.bin').read_bytes()) for address, _, _ in card.host.INPUT.iter_unpack(facts)]
     asset_files = [write(root/('packed-%d.bin' % index), data) for index, (_, data) in enumerate(assets)]

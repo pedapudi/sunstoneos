@@ -340,6 +340,11 @@ def os_session_generation(raw, generation, *, legacy=False):
         if (struct.unpack_from('<3Q', raw) != (0x4153373342535332, 2, host.PREFIX_BYTES) or
                 struct.unpack_from('<2Q', raw, 24) != (0, 0)):
             raise ValueError('Expected an unassigned zero-epoch typed OS template')
+        # Every slot boots on a power-up (AUTONOMOUS). Nobody can replug the bench, so an image with no end of its own
+        # must be one the host can stop: a session with no run time must grant usb-device, for `reboot usb` over USB0
+        # (docs/designs/card-boot.md, rule 3, failure mode F6).
+        if not host.decode_run(decoded['extents'])['run_us'] and not decoded['devices'] & host.abi.DEVICES['usb-device']:
+            raise ValueError('A slot session with no run time must grant usb-device, so the host can stop it')
         grant = decoded['extents'].get(host.CPU_GRANT)
         if grant is not None and struct.unpack_from('<2Q', grant, 32) != (0, 0):
             raise ValueError('Expected an unassigned typed CPU grant')

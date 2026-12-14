@@ -315,7 +315,9 @@ def main():
         services = {host.THERMAL: thermal}
         if grant:
             services[host.CPU_GRANT] = grant
-        raw = host.session_bytes(prefix, services, host.run_description([b'Wikipedia'], outputs), 0, host.BIND_SID)
+        # A slot session with no run time must grant usb-device (tools/boot-slots.py); this one bounds its run.
+        raw = host.session_bytes(prefix, services, host.run_description([b'Wikipedia'], outputs, run_us=2000000), 0,
+                                 host.BIND_SID)
         # SID checking is independent of cold framing and uses MMIO. The model
         # leaves the optional flag clear so it exercises only this boundary.
         raw = bytearray(slots.os_session_generation(raw, GENERATION))
