@@ -24,7 +24,9 @@ __attribute__((noinline)) void a733_typec_revoke(struct a733_typec *s)
 {
     if(!s||s->self!=s)return;
     if(!s->revoked_by)s->revoked_by=(uintptr_t)__builtin_return_address(0);
-    atomic_store_explicit(&s->revoked,1,memory_order_release);
+    /* The first revoke wakes the owners, so one from another task does not wait out the provider's chosen sleep. */
+    if(!atomic_exchange_explicit(&s->revoked,1,memory_order_acq_rel)&&s->config.ops.revoked)
+        SS_STACK_CALL(a733_typec_ops.revoked, s->config.ops.revoked)(s->config.context);
 }
 static int clock_read(struct a733_typec *s)
 {uint64_t n;if(SS_STACK_CALL(a733_typec_ops.now, s->config.ops.now)(s->config.context,&n)!=1||n<s->now)return 0;s->now=n;return 1;}

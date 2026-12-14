@@ -151,7 +151,7 @@ static void setup(void)
     *pmic_model_word(&m,0x06a0c140)=2;*pmic_model_word(&m,0x06a0c144)=1u<<24;
     *pmic_model_word(&m,0x06a0c14c)=ss_mode?5:4;
     if(ss_mode)*pmic_model_word(&m,0x06c01900)=0;
-    const struct a733_typec_config tc={.ops={pmic_model_outside,pmic_model_now,current,unused_prepare,current,unused_vbus,unused_irq},
+    const struct a733_typec_config tc={.ops={pmic_model_outside,pmic_model_now,current,unused_prepare,current,unused_vbus,unused_irq,0},
         .context=&m,.bus=&bus,.owner=70,.generation=71,
         .source_min_mv=5000,.source_max_mv=5100,.source_ma=ss_mode&&ss_bad!=6?ss_source:500,.zero_threshold_max_mv=800,.device_id=0x80};
     assert(a733_typec_init(&role,&tc));observe_role();
@@ -893,7 +893,16 @@ int main(int argc,char **argv)
     const int irq_interval=!strcmp(mode,"interval");
     if(irq_interval)mode="read";
     if(!strcmp(mode,"busy-read")){busy_inject=1;mode="read";}
+    /* A warm watchdog reset inside a stop leaves the block clocked, out of reset and routed: BASELINE records it, puts
+     * the block back in reset and the nominal read follows. */
+    const int found_configured=!strcmp(mode,"found-configured");
+    if(found_configured)mode="read";
     if(burst||overflow||gate)mode="read";if(!strcmp(mode,"admission")){usb2_native_mapping_check();puts("PASS exact native NC mapping admission accepts shareability2/3 and rejects invalid spans");return 0;}setup();
+    static const uintptr_t found_words[6]={0x02003348,0x02003350,0x02003354,0x0200335c,0x02003364,0x06c00008};
+    static const uint32_t found_values[6]={0x80000000,0x81000000,0x80000000,1u<<16,0x81000003,0x130010};
+    if(found_configured)for(unsigned i=0;i<6;++i)*pmic_model_word(&m,found_words[i])=found_values[i];
+    if(found_configured){prepare();for(unsigned i=0;i<6;++i)assert(n.platform.baseline_found[i]==found_values[i]);
+        puts("PASS a block found clocked, out of reset and routed is reset at BASELINE and reaches READY");}
     if(!strcmp(mode,"busy-stuck-platform")){
         while(n.platform.phase<8){observe_role();assert(a733_usb2_platform_poll(&n.platform)!=A733_USB2_RETAINED);assert(pmic_model_step(&m)!=A733_PMIC_RETAINED);m.now+=20;}
         /* The stuck BUSY starts after the platform's first register read. */
