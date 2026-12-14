@@ -156,9 +156,9 @@ void os_audio_irq(void);
 int os_radio_task_privileged(void (*)(void *),void *);
 int os_radio_pins(struct a733_pin_handoff *);
 int os_radio_start(void);
-/* Open the radio service for the Wi-Fi station: the result of os_service_open(OS_SERVICE_RADIO). The first network
- * call makes it (sunstone_net_call_post). A radio that the Bluetooth controller opened alone, with a plain
- * os_service_open, was built without the station and holds the module at the firmware stage. */
+/* Open the radio service: the result of os_service_open(OS_SERVICE_RADIO). The first network call
+ * (sunstone_net_call_post) or ss_radio_status makes it. The radio runs the Wi-Fi station whoever opens it, the
+ * Bluetooth controller included (apps/os/radio.c). */
 int os_radio_station_open(void);
 /* Radio owner task, once the radio service is opened (apps/os/main.c): reads the module's profile and firmware from
  * /sunstone/firmware/ on the volume and starts the module with the owner and client tasks given. 1 started; 0 when
