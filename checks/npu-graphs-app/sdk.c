@@ -35,7 +35,6 @@ static const char *destination;
  * timeouts end the same way on every run. */
 static uint64_t now = 24000000u;
 uint64_t ss_counter_ticks(void) { return now += 24; }
-int ss_stop_requested(void) { return 0; }
 void ss_progress(void) {}
 int ss_clock_ready(void) { return 1; }
 int ss_throttled(void) { return 0; }

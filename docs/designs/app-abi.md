@@ -148,7 +148,6 @@ work. Applications are trusted code, and the calls check no ownership.
 | Call | Behaviour |
 | --- | --- |
 | `ss_progress()` | One atomic store into the application's supervision record. |
-| `ss_stop_requested()` | 1 once the OS stops (`reboot`, `reboot usb`, `halt`); the stop's first step then suspends every application task wherever it stands. |
 | `ss_throttled()` | Thermal load hint. |
 | `ss_clock_ready()` | 1 once the CPU clock owner has raised the clusters to the speed bin's top operating points, whatever the result. |
 | `ss_capture(sequence, &pcm, &bytes)` | PCM in the format given to `ss_capture_open`. The 64 bytes before the samples belong to the caller, so an application writes a WAV header in place without a copy. |

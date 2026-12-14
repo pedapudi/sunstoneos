@@ -150,7 +150,6 @@ static struct ss_radio_status status;
 static unsigned failure,finished,progress,waits,polls;
 void radio_scan_main(void);
 int ss_main_task(unsigned priority,uint32_t stack_bytes,uint32_t affinity){(void)priority;(void)stack_bytes;(void)affinity;return 0;}
-int ss_stop_requested(void){return 0;}
 void ss_progress(void){++progress;}
 void ss_radio_status(struct ss_radio_status *s){*s=status;if(!polls++)s->done=0;}
 /* The application waits for a status publication, with no deadline of its own. */

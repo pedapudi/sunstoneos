@@ -131,10 +131,6 @@ enum ss_memory_status {
 };
 int ss_memory_acquire(uint64_t bytes, unsigned access, void **base);
 int ss_memory_release(void *base);
-/* 1 once the OS stops: a `reboot`, `reboot usb` or `halt` command. The stop's first step then suspends every task of the
- * application wherever it stands, also inside an OS call; the application need not finish, and its result is whatever
- * ss_finish published before. */
-int ss_stop_requested(void);
 /* One atomic store: this application's supervision record. */
 void ss_progress(void);
 /* Read-only 24 MHz system counter; cached startup grants EL0 access. The
@@ -566,7 +562,10 @@ int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity);
 int ss_progress_window(uint64_t window_us);
 /* Copy the result into the OS result record and end this application. The
  * OS keeps running and the record stays readable over the host channel.
- * Refused results (too large) end the application as ss_fail does. */
+ * Refused results (too large) end the application as ss_fail does.
+ * A stop of the OS (a `reboot`, `reboot usb` or `halt` command) suspends every task of the application wherever it
+ * stands, also inside an OS call, so the application need not finish: its result is whatever ss_finish published
+ * before. */
 SS_NORETURN void ss_finish(const void *result, size_t bytes);
 /* Fail the application with an application-defined detail word: the OS
  * records it as the boot's first failure and stops renewing the watchdog. */

@@ -430,7 +430,6 @@ static void advance(uint64_t until)
 void ss_wait_until(uint64_t absolute_us) { if(absolute_us > m.now) advance(absolute_us); service_attach(); }
 void ss_usb_wait(uint32_t wait_us) { advance(m.now + wait_us); }
 void ss_progress(void) {}
-int ss_stop_requested(void) { return 0; }
 
 /* The storage service with the one input file, /input/package. */
 static const char package_path[] = "/input/package";
