@@ -50,6 +50,14 @@ void os_owner_notify_from_isr(const struct os_owner *);
 /* Take a clock lease for owner_id, retrying while the registry is busy with another owner's change; 1 held. */
 int os_owner_clock(uint64_t owner_id, a733_clock_mask_t shared, a733_clock_mask_t exclusive, struct a733_clock_token *);
 int os_owner_clock_release(struct a733_clock_token *);
+/* A use of the DE_SYS subsystem (DE0, DI, G2D; apps/os/de-sys.c), by a service whose block lies in it, in place of a
+ * lease of A733_CLOCK_DE_SYS: the first use takes that lease for all the users and the last returns it, asserting the
+ * shared DE_SYS reset (CCU 0xa74 bit 16) after the last user has closed its own gates. A user releases that reset in
+ * its own bring-up as before (a release under another user changes nothing) and never asserts it. *held is the
+ * caller's flag, so a repeated get or put changes nothing. 1 done; 0 refused (the lease, or another user's change
+ * that did not end) or, for a put, the reset or the lease failed and the use stays held. */
+int os_de_sys_get(unsigned *held);
+int os_de_sys_put(unsigned *held);
 /* Lease pins for owner_id in the function each request names, retrying while the pin manager is busy; 1 held. A
  * lease the manager could not complete is retained by it (and so by the caller): 0, with *retained set. */
 struct a733_pin_request_banked;

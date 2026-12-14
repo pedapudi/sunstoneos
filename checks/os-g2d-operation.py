@@ -133,6 +133,7 @@ STORM = 64      # handler entries in one wait that count as an interrupt storm
 IOMMU_OWNER_FAULT, G2D_MASTER = 2, 10
 # The CCU words of an open engine: module clock on, bus gate open and G2D reset deasserted, DE_SYS reset deasserted;
 # the DE and DI gates closed, so the close also asserts the DE_SYS reset.
+DE_SYS_LEASE = 0x5eed                                 # the users' lease token id, any nonzero
 OPENED_CCU = {0xa40: 0x80000000, 0xa44: 0x00010001, 0xa74: 0x00010000}
 # g2d_mixer_apply: the update bit off first, then the interrupt enables, the RCQ header and the update bit on. The
 # owner reads 0x28 and 0x100 idle between the first two writes.
@@ -347,8 +348,12 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
     def get(address, n=4): return int.from_bytes(uc.mem_read(address, n), 'little')
     def field(name): return g2d + fields['g2d'][name]
 
-    # The open service with one posted fill.
+    # The open service with one posted fill. Its open took a use of DE_SYS and is its one user, so the users' lease
+    # is held (apps/os/de-sys.c); the close's put is then the last and asserts the shared reset.
     put(field('dev.phase'), OPEN); put(field('op'), RUN_OP); put(field('request'), POSTED)
+    put(field('de_sys'), 1)
+    put(image.address('users', '/apps/os/de-sys.c'), 1)
+    put(image.address('lease', '/apps/os/de-sys.c') + image.layouts['a733_clock_token']['id'], DE_SYS_LEASE, 8)
     put(field('job_deadline'), 20_000_000 if early_return else 240_000 if completes else 140_000, 8)
     job = field('job')
     jl, sl = image.layouts['ss_g2d_job'], image.layouts['ss_g2d_surface']
@@ -553,6 +558,14 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
             state['events'].append('reset-%d' % (value & 3))
         engine.write(offset, value)
 
+    def de_sys_release(m):
+        # The registry's release of the DE_SYS users' lease: the one token this run holds.
+        token = m.reg_read(UC_ARM64_REG_X1)
+        assert get(token + image.layouts['a733_clock_token']['id'], 8) == DE_SYS_LEASE, 'only the DE_SYS lease is released'
+        assert state.get('mutex') == 1, 'the lease is returned under the users\' mutex'
+        state['events'].append('de-sys-lease')
+        ret(m, 0)                                       # A733_CLOCK_OK
+
     def ccu_write(m, offset, size, value, data):
         state['events'].append('ccu-%x' % offset)
         ccu.write(m, offset, size, value, data)
@@ -594,6 +607,11 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         'aarch64_device_translate': translate,
         'a733_platform_lock_enter': lambda m: ret(m, 1),
         'a733_platform_lock_leave': lambda m: ret(m),
+        'a733_clock_release': de_sys_release,
+        # The DE_SYS users' mutex (apps/os/de-sys.c): created on first use, taken and given by the one owner task.
+        'xQueueCreateMutexStatic': lambda m: ret(m, m.reg_read(UC_ARM64_REG_X1)),
+        'xQueueSemaphoreTake': lambda m: (state.__setitem__('mutex', state.get('mutex', 0) + 1), ret(m, 1)),
+        'xQueueGenericSend': lambda m: (state.__setitem__('mutex', state.get('mutex', 0) - 1), ret(m, 1)),
         'board_live': lambda m: ret(m, 1),
         'gicv3_spi_masked': lambda m: ret(m, 1),
         'os_iommu_map': lambda m: (state['map'].append(span_list(m.reg_read(UC_ARM64_REG_X0), m.reg_read(UC_ARM64_REG_X1))), ret(m, 1)),
@@ -1004,6 +1022,8 @@ def check_close(record, step, closes):
     assert record['detach'] == [(1 << G2D_MASTER, False)], (name, 'one detach of master 10, engine stopped', record['detach'])
     assert events.index('reset-3') < events.index('detach') < events.index('ccu-a40'), (name, 'order', events)
     assert not ccu[0xa40] & 0x80000000 and not ccu[0xa44] & 0x10001 and not ccu[0xa74] & 0x10000, (name, record['ccu'])
+    # The last DE_SYS user's put: the shared reset after the G2D's own gates and reset, then the users' lease.
+    assert events.index('ccu-a44') < events.index('ccu-a74') < events.index('de-sys-lease'), (name, 'DE_SYS order', events)
 
 
 def main():
@@ -1013,7 +1033,8 @@ def main():
     a = p.parse_args()
     a.output.mkdir(parents=True, exist_ok=False)
     image = Image(a.image, {'ss_g2d_job', 'ss_g2d_surface',
-                            'ss_g2d_done', 'a733_iommu_owner', 'a733_iommu_span', 'a733_g2d_session'})
+                            'ss_g2d_done', 'a733_iommu_owner', 'a733_iommu_span', 'a733_g2d_session',
+                            'a733_clock_token'})
     with a.image.open('rb') as stream:
         elf = ELFFile(stream)
         fields = {}

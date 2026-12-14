@@ -139,8 +139,8 @@ separate buffers.
 
 The engine lies in PCK600 power domain 1 (DE_SYS), as the G2D does. An open asks the power-domain owner for that
 domain through the helper in [apps/os/device-owner.c](../apps/os/device-owner.c) (`os_owner_domain_on`), which takes
-the same rail, PCK600 and row steps as the G2D service. It then leases DE_SYS exclusively, checks that PERI0's 600 MHz
-output runs, and brings the block up in the vendor's order: module gate closed and reset asserted, the shared DE_SYS
+the same rail, PCK600 and row steps as the G2D service. It then takes a use of DE_SYS (see
+[Sharing DE_SYS](#sharing-de_sys)), checks that PERI0's 600 MHz output runs, and brings the block up in the vendor's order: module gate closed and reset asserted, the shared DE_SYS
 reset released, the DI reset released, the module clock set to PERI0_600M / 2 = 300 MHz (the device tree's rate), the
 bus gate, the module gate. The finish interrupt (INTID 84) is enabled from the open to the close.
 
@@ -153,21 +153,41 @@ code writes. The host check compares them with the words that `drivers/deinterla
 MOTION keeps two motion-flag buffers, read and written in turn from run to run; they are taken at the first MOTION run
 and returned at the close.
 
-A run that outlives its bound (the manual's 4.02 cycles a pixel at 300 MHz, times a chosen 10, plus a chosen 1 ms)
-pulses the engine's own reset. If the engine then reads idle, its planes are unmapped and the next run may go ahead;
+A run that outlives its bound pulses the engine's own reset. The bound is the manual's rate (4.02 cycles a pixel,
+derived from its 500 MHz for 1080p60) at the programmed 300 MHz, times 10, plus 1 ms. The board's one WEAVE run took
+0.42 of the rated time. The factor 10 covers memory contention, which no source states and no run has measured, so it
+is a choice: about 80% confidence that no load this OS produces reaches it. The 1 ms covers the interrupt's delivery
+and the owner's wake. If the engine then reads idle, its planes are unmapped and the next run may go ahead;
 if it stays busy, its planes stay mapped and every run is refused until the close, which resets the block before it
 detaches the master.
 
-DE_SYS is one exclusive clock lease. The G2D service holds it from its first open to the next boot, so in one boot an
-application can use the deinterlacer or the G2D, not both. MOTION has not run on the board, and which instant its
-output shows is not yet measured.
+MOTION has not run on the board, and which instant its output shows is not yet measured.
+
+### Sharing DE_SYS
+
+DE_SYS holds DE0, the DI and the G2D, and the HDMI display, the deinterlacer and the G2D services use it at once. What
+the three blocks share is power domain 1, the DE bus gates (critical, written by no service) and one reset, DE_SYS_BGR
+bit 16 (CCU 0xa74, the register's only field). DE_SYS has no rate of its own: each block's module clock is its own word
+(DE 0xa00 at 600 MHz from PLL_DE; DI 0xa20 and G2D 0xa40 at 300 MHz from PERI0), which only its service writes, from
+parents leased shared and never retuned. The users therefore never need to agree on a rate.
+
+The clock registry's DE_SYS scope is exclusive, so the users hold it together through
+[apps/os/de-sys.c](../apps/os/de-sys.c): the first use takes the lease for all of them and the last returns it. One
+mutex serialises the uses; its holder's work is bounded by the registry's own retries, so a waiter has no bound of its
+own. The first use brings the subsystem to reset from whatever boot or a failure left: it closes the DE's, the DI's
+and the G2D's module and bus gates and asserts the shared reset. The display and the deinterlacer take their use
+before they ask for domain 1, so that assertion precedes the domain's power, as the DE images did; the G2D takes its
+use after its row's ON answer, as its first CCU write. Each service then releases the shared reset in its own
+bring-up and never asserts it; a service that joins writes nothing. The last use's return asserts the reset, after
+that service has closed its own gates, as the vendor asserts it for its last consumer. A service that faulted keeps
+its use until its close succeeds. `checks/de-sys-users.py` races the gets and puts in host threads.
 
 ### PCIe
 
 The root port PCIE0 drives one lane on the COMB1 PHY to the board's sixteen-pin FPC connector (schematic v1.2
 sheet 16). An open does the following:
 
-1. It reads back the PD bank's supply (BLDO2) and refuses unless it is enabled at 1.8 V. It drives PERST# (PD22) and
+1. It reads back BLDO1 (see the supply note below) and refuses unless it is enabled at 1.8 V. It drives PERST# (PD22) and
    the slot power enable (PD23) low, then turns slot power on. It puts the PHY and the controller in reset with their
    clocks gated, and brings them up in the vendor kernel's order. The PHY sequence uses the internal 100 MHz reference
    (`drivers/pci/a733_pcie_phy_table.c`).
@@ -354,7 +374,7 @@ the HDMI and display-engine drivers in `drivers/display` implement, written as s
   standalone HDMI images ran. Its PHY PLL settings are the vendor's table rows for the board's 26 MHz oscillator, which
   give 73.9375 MHz rather than the nominal 74.25 MHz (`ss_display_info().pixel_hz`). Every other mode needs a new PLL
   clock point.
-- Setting a mode brings up the display engine first: the DE_SYS clock lease, PCK domain 1 through the power-domain
+- Setting a mode brings up the display engine first: a use of DE_SYS, PCK domain 1 through the power-domain
   owner, the DE resets and its 600 MHz clock. Then it programs the controller, the PHY and TCON TV0, starts TV0, waits
   the vendor's 50 ms and checks the PHY lock, the link and TV0's underflow flags before it clears the AV mute. The
   layer stays disabled, so the output shows black until the first frame.
@@ -366,5 +386,6 @@ the HDMI and display-engine drivers in `drivers/display` implement, written as s
 - Off mutes the controller, stops TV0 and the PHY, stops the DE, waits one frame for its fetches to end, detaches the
   IOMMU master and holds every block in reset with its leases returned. Domain 1 stays on, as it does for G2D.
 
-If CLDO2 is out of range or the domain-10 row is refused, the output reports UNAVAILABLE. The DE_SYS clock lease is exclusive, as G2D's is, so the display and G2D cannot be open
-at the same time. DSI (no panel is fitted) and DisplayPort (Type-C alternate mode) report UNAVAILABLE.
+If CLDO2 is out of range or the domain-10 row is refused, the output reports UNAVAILABLE. The display shares DE_SYS
+with the G2D and the deinterlacer ([Sharing DE_SYS](#sharing-de_sys)). DSI (no panel is fitted) and DisplayPort (Type-C
+alternate mode) report UNAVAILABLE.

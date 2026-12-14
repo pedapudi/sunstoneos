@@ -41,10 +41,6 @@
 #define CCU UINT32_C(0x02002000)
 #define DI_CLK (CCU+0xa20)
 #define DI_BGR (CCU+0xa24)
-#define DE_CLK (CCU+0xa00)
-#define DE_BGR (CCU+0xa04)
-#define G2D_CLK (CCU+0xa40)
-#define G2D_BGR (CCU+0xa44)
 #define DE_SYS_BGR (CCU+0xa74)
 #define CLK_GATE (UINT32_C(1)<<31)
 #define CLK_SOURCE_M UINT32_C(0x0700001f)
@@ -89,7 +85,7 @@ struct region { uint64_t base, first, end; unsigned access; uint64_t iova; struc
 static struct {
     struct os_owner_domain domain;
     struct a733_clock_token clock;
-    unsigned open, clocked, attached, faulted;
+    unsigned de_sys, open, clocked, attached, faulted;
     uint32_t ip_version, fault, fault_detail;
     /* Motion history: the flag buffers, their device addresses, which one the next run reads, and the size it is for. */
     uint8_t *flags[2];
@@ -136,40 +132,39 @@ static int hold_reset(void)
     di.clocked=0;
     return 1;
 }
+/* An open that stopped with the block held in reset returns its use and its parents. */
+static int give_back(void)
+{
+    (void)os_de_sys_put(&di.de_sys);(void)os_owner_clock_release(&di.clock);
+    return -1;
+}
 static int open_op(void *unused)
 {
     (void)unused;
     if(di.open)return 1;
     if(di.faulted)return -1;
     uint32_t detail;
-    if(!os_owner_domain_on(&di.domain,os_pck_media_client(OS_PCK_DEINTERLACE),&detail)){note(F_DOMAIN,detail);return -1;}
-    /* DE_SYS exclusive: the shared DE_SYS reset is written below, and the G2D service leases it the same way
-     * (apps/os/g2d.c), so one of them holds the domain's clocks at a time. */
-    if(!di.clock.id&&!os_owner_clock(OWNER_ID,A733_CLOCK_OSC|A733_CLOCK_REF|A733_CLOCK_PERI0|A733_CLOCK_FABRIC,
-                                     A733_CLOCK_DE_SYS,&di.clock)){note(F_CLOCK,0);return -1;}
+    /* The DI's own words through a use of DE_SYS, which the HDMI display and the G2D share (apps/os/de-sys.c), taken
+     * before domain 1 so that a first use asserts the shared reset before the domain powers; then the parents, shared. */
+    if(!os_de_sys_get(&di.de_sys)){note(F_CLOCK,1);return -1;}
+    if(!os_owner_domain_on(&di.domain,os_pck_media_client(OS_PCK_DEINTERLACE),&detail)){
+        note(F_DOMAIN,detail);(void)os_de_sys_put(&di.de_sys);return -1;}
+    if(!di.clock.id&&!os_owner_clock(OWNER_ID,A733_CLOCK_OSC|A733_CLOCK_REF|A733_CLOCK_PERI0|A733_CLOCK_FABRIC,0,
+                                     &di.clock)){note(F_CLOCK,0);(void)os_de_sys_put(&di.de_sys);return -1;}
     const uint32_t peri0=os_owner_rd(CCU+0xa0),gates=os_owner_rd(PERI0_STATUS);
     if(!a733_clock_ref24_valid(os_owner_rd(0x07090160),os_owner_rd(CCU))||!a733_clock_peri0_valid(peri0)||
-       (gates&PERI0_600M_RUNNING)!=PERI0_600M_RUNNING){
-        note(F_SOURCE,peri0);(void)os_owner_clock_release(&di.clock);return -1;}
+       (gates&PERI0_600M_RUNNING)!=PERI0_600M_RUNNING){note(F_SOURCE,peri0);return give_back();}
     if(!hold_reset()||!ccu(DE_SYS_BGR,RESET,RESET)||!ccu(DI_BGR,RESET,RESET)||
        !ccu(DI_CLK,CLK_GATE|CLK_SOURCE_M,CLK_300M)||!ccu(DI_BGR,BUS_GATE,BUS_GATE)||!ccu(DI_CLK,CLK_GATE,CLK_GATE)){
-        (void)hold_reset();(void)os_owner_clock_release(&di.clock);return -1;}
+        (void)hold_reset();return give_back();}
     di.clocked=1;
     di.ip_version=os_owner_rd(DI_VERSION);
     atomic_store_explicit(&di.armed,0,memory_order_relaxed);
     os_owner_wr(DI_INT,FINISH);
-    if(!os_owner_gic_enable(&line)){
-        note(F_GIC,1);os_owner_wr(DI_INT,0);(void)hold_reset();(void)os_owner_clock_release(&di.clock);return -1;}
+    if(!os_owner_gic_enable(&line)){note(F_GIC,1);os_owner_wr(DI_INT,0);(void)hold_reset();return give_back();}
     di.history_w=di.history_h=0;
     di.open=1;
     return 1;
-}
-/* The G2D's rule for the shared DE_SYS reset (apps/os/g2d.c do_close): asserted only when the DE and the G2D read
- * gated, as the vendor asserts it for its last consumer. */
-static int other_de_sys_open(void)
-{
-    return (os_owner_rd(DE_CLK)&CLK_GATE)||(os_owner_rd(DE_BGR)&BUS_GATE)||
-           (os_owner_rd(G2D_CLK)&CLK_GATE)||(os_owner_rd(G2D_BGR)&BUS_GATE);
 }
 static int close_op(void *unused)
 {
@@ -194,7 +189,8 @@ static int close_op(void *unused)
         di.flags[i]=NULL;
     }
     if(di.clocked||di.open)ok&=hold_reset();
-    if(ok&&di.clock.id&&!other_de_sys_open())ok&=ccu(DE_SYS_BGR,RESET,0);
+    /* The shared DE_SYS reset is asserted by the last user's put, after its gates are closed. */
+    if(ok&&!os_de_sys_put(&di.de_sys)){note(F_CLOSE,2);ok=0;}
     if(!os_owner_clock_release(&di.clock)){note(F_CLOSE,1);ok=0;}
     di.open=0;di.faulted=0;
     return ok?1:-1;
@@ -353,11 +349,19 @@ static unsigned program(struct word *w,const struct ss_deinterlace_job *j)
     return n;
 }
 static int finished(void *unused){(void)unused;return (int)atomic_load_explicit(&di.seen,memory_order_acquire);}
-/* The bound on a run detects an engine that never finishes; it is not a performance limit. Manual 14.4 rates the
- * engine at 500 MHz for 1080p at 60 Hz with every function on, 4.02 module cycles a pixel; at 300 MHz a w x h picture
- * takes w*h*4.02/300 us. The factor 10 (memory contention, which the rate excludes) and the 1 ms (interrupt delivery
- * and scheduling) are chosen, not derived. The board's one WEAVE frame at 640x480 took 1.71 ms against 4.1 ms from the
- * rate; done.engine_us reports every run, so board runs can replace the bound with a measured one. */
+/* The bound on a run exists to detect an engine that never finishes (a lost interrupt, a hung engine): a run that
+ * outlives it resets the engine. Too short a bound fails runs that would have finished; too long a one only delays
+ * the report of a hang. It is not a performance limit.
+ * Derived: manual 14.4 rates the engine at 500 MHz for 1080p at 60 Hz with every function on, 500e6 / (1920 * 1080 *
+ * 60) = 4.02 module cycles a pixel, so at the programmed 300 MHz a w x h run is rated at w*h*4.02/300 us (4.1 ms at
+ * 640 x 480; 35 ms at 2048 x 1280). Measured: the board's one WEAVE run at 640 x 480 took 1.71 ms, 0.42 of the rated
+ * time, with the rest of the system idle.
+ * Not derived: how much slower the engine runs when other masters load the memory, which no source states and no run
+ * has measured. The factor 10 on the rated time is chosen to cover that. Confidence that no load this OS produces
+ * slows the engine tenfold: about 80%; what a GPU or NPU at full bandwidth does is unknown. The 1 ms added is
+ * chosen to cover the interrupt's delivery and the owner's wake, which matter only for small pictures (the rated time
+ * of 32 x 32 is 14 us). done.engine_us reports every run, so runs under load can replace the factor with a measured
+ * one. */
 static uint64_t run_bound_us(const struct ss_deinterlace_job *j)
 {return (uint64_t)j->width*j->height*402u/30000u*10u+1000u;}
 
