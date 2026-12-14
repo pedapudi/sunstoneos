@@ -27,6 +27,9 @@
 #include <string.h>
 #include "sunstone_storage.h"
 
+/* The OS's measurement call (apps/os/application.c), not part of the application kit. */
+uint64_t sunstone_lan_run(void);
+
 void compose_measure_init(void);
 void compose_measure_main(const struct ss_grant *grant);
 
@@ -74,7 +77,7 @@ struct result {
     uint32_t level_seconds[3], rows, outage_status;  /* the status of the last outage's end */
     struct row row[ROWS];
     uint32_t histogram[OCTAVES * SUB];
-    uint64_t epoch;  /* the session's (ss_session_epoch), to compare with the run a LAN peer paired with */
+    uint64_t epoch;  /* the run the LAN ask names (sunstone_lan_run), to compare with the run a LAN peer paired with */
 };
 _Static_assert(sizeof(struct config) == 32, "configuration input");
 _Static_assert(sizeof(struct fixture_input) == 20, "peer input");
@@ -384,7 +387,7 @@ void compose_measure_main(const struct ss_grant *grant)
     if ((mode & MODE_CARD_WRITE) && !first) ss_fail_value(0xf01, 3);
     out.tag = TAG;
     out.version = 2;
-    out.epoch = ss_session_epoch();
+    out.epoch = sunstone_lan_run();
     out.mode = mode;
     const uint64_t started = now();
     while (!ss_clock_ready()) { ss_progress(); vTaskDelay(1); }

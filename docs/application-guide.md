@@ -350,7 +350,7 @@ grouped by device class; the header comments define each one.
 | Class | Calls | Header |
 | --- | --- | --- |
 | Session and supervision | `ss_grant`, `ss_live`, `ss_progress`, `ss_finish`, `ss_fail`, `ss_fail_value` | [sunstone_app.h](../include/sunstone_app.h) |
-| Tasks, time and CPU | `ss_task_create_static_affinity_set`, `ss_wait_until`, `ss_counter_ticks`, `ss_session_epoch`, `ss_cpu_topology*`, `ss_work_split*`, `ss_cpu_observations`, `ss_clock_ready`, `ss_clock_info`, `ss_heap_peak` | [sunstone_app.h](../include/sunstone_app.h) |
+| Tasks, time and CPU | `ss_task_create_static_affinity_set`, `ss_wait_until`, `ss_counter_ticks`, `ss_cpu_topology*`, `ss_work_split*`, `ss_cpu_observations`, `ss_clock_ready`, `ss_clock_info`, `ss_heap_peak` | [sunstone_app.h](../include/sunstone_app.h) |
 | Thermal | `ss_throttled`, `ss_thermal_status`, `ss_activity_begin`, `ss_activity_end` | [sunstone_app.h](../include/sunstone_app.h) |
 | System information | `ss_obs_next`, `ss_obs_open`, `ss_obs_schema`, `ss_obs_read`, `ss_obs_close` | [sunstone_obs.h](../include/sunstone_obs.h) |
 | Application objects | `ss_app_obs_register`, `ss_obs_publish`, `ss_obs_retire` | [sunstone_obs.h](../include/sunstone_obs.h) |

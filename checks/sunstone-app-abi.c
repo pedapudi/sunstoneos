@@ -22,7 +22,6 @@ const struct ss_grant *ss_grant(void) { return &grant; }
 int ss_live(void) { return 1; }
 void ss_progress(void) { ++progress; }
 int ss_throttled(void) { return 0; }
-uint64_t ss_session_epoch(void) { return 0; }
 int ss_clock_ready(void) { return 1; }
 int ss_capture(uint32_t sequence, void **pcm, size_t *bytes)
 { (void)sequence; (void)pcm; (void)bytes; return -1; }
