@@ -142,7 +142,10 @@ owner below that rate. Each is fixed where it arose:
 
 The 100 ms isochronous bound is also part of the owner's wake deadline, so a
 controller that stops posting completions is found even when no interrupt
-arrives. Serial backpressure uses the
+arrives. While the ring is open, interrupts are moderated to 1 ms instead of
+40 us. At 40 us each completion was its own interrupt and owner pass, about
+80 us of core 0 each. That held the service core and starved the PMIC owner
+past its supervision window. At 1 ms, a pass takes about 8 completions. Serial backpressure uses the
 bridge's supported flow control or an application hold-time bound; finite
 receive memory cannot preserve an indefinitely stalled UART source.
 
