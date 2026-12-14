@@ -93,6 +93,24 @@ static int io(struct a733_typec *s,unsigned reg,unsigned reading,unsigned value)
     if(r!=1){s->bus_failed=1;return -1;}
     s->transaction=0;return 1;
 }
+/* Read STATUS0 and STATUS1 in one transfer: the FUSB302 advances the register address after each byte except in the
+ * FIFO (data sheet Rev. 2, table 18 note 11). */
+static int status_pair(struct a733_typec *s,uint8_t out[2])
+{
+    struct a733_twi *b=s->config.bus;int r;
+    if(s->bus_failed)return -1;
+    if(!s->transaction){
+        uint64_t d;if(!a733_deadline_after(s->now,TRANSACTION_US,&d))return -1;
+        if(s->shutdown_attempted&&d>s->shutdown_deadline)d=s->shutdown_deadline;
+        if(a733_twi_request_block(b,ADDRESS,0x40,1,NULL,2,d)!=0)return -1;
+        s->transaction=1;s->transaction_deadline=d;return 0;
+    }
+    r=a733_twi_poll(b);
+    if(r<0){s->bus_failed=1;return -1;}
+    if(!r)return 0;
+    if(a733_twi_take_block(b,out,2)!=1){s->bus_failed=1;return -1;}
+    s->transaction=0;return 1;
+}
 static int setting(struct a733_typec *s,unsigned reg,unsigned value,unsigned mask)
 {
     int r=io(s,reg,s->substep!=0,value);if(r!=1)return r;
@@ -155,24 +173,19 @@ static int active(struct a733_typec *s)
          * comparator and OCP/temperature changes. Status reads do not clear
          * them, so INT_N stays low after any such change. While it is high,
          * the last status read still holds: publish from this sample, and
-         * read both status registers again once per REFRESH_US. */
-        if(s->status_at && s->now-s->status_at<A733_TYPEC_REFRESH_US){
+         * read both status registers again once per STATUS_US. */
+        if(s->status_at && s->now-s->status_at<A733_TYPEC_STATUS_US){
             s->cycle_start=s->now;s->step=3;return 2;
         }
         ++s->step;}
         /* fall through: each completed stage starts the next in this poll. */
-    case 1:
+    case 1:{
+        uint8_t v[2];
         if(!s->transaction)s->cycle_start=s->now;
-        r=io(s,0x40,1,0);
+        r=status_pair(s,v);
         if(r!=1)return r<0?-1:0;
-        if((s->value&(VBUSOK|COMP))!=VBUSOK)return -1;
-        s->status=s->value;++s->step;
-        /* fall through */
-    case 2:
-        r=io(s,0x41,1,0);
-        if(r!=1)return r<0?-1:0;
-        if(s->value&3)return -1;
-        s->status_at=s->cycle_start;++s->step;
+        if((v[0]&(VBUSOK|COMP))!=VBUSOK||(v[1]&3))return -1;
+        s->status=v[0];s->status_at=s->cycle_start;s->step=3;}
         /* fall through */
     case 3:
         return 2; /* Publish only after final authority and time checks in poll. */
@@ -383,7 +396,7 @@ int a733_typec_poll(struct a733_typec *s)
             if(r==1){
                 s->step=0;s->pd_turn=s->config.displayport;
                 /* Monitoring sleeps until the next status refresh, or until INT_N reports a change. */
-                if(!s->pd_turn){s->wait_until=s->status_at+A733_TYPEC_REFRESH_US;s->wait_irq=1;}
+                if(!s->pd_turn){s->wait_until=s->cycle_start+A733_TYPEC_REFRESH_US;s->wait_irq=1;}
             }else if(r<0)fault(s);
             else s->wait_until=s->now+RETRY_US;
         }

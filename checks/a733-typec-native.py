@@ -318,7 +318,8 @@ def write(uc,access,a,n,value,context):
   elif wire==3:
    assert base==0x07084000;fusb_write(b['selected'],data);b['status']=0x28
   elif wire==4:assert data==(0x6d if base==0x07083000 else 0x45);b['status']=0x40
-  elif wire>=5:b['data']=state['pmic'].get(b['selected'],0) if base==0x07083000 else fusb_read(b['selected']);b['status']=0x50 if value==0x4c else 0x58
+  # The FUSB302 advances the register address after each byte read, except in the FIFO (0x43; data sheet table 18 note 11).
+  elif wire>=5:b['data']=state['pmic'].get(b['selected'],0) if base==0x07083000 else fusb_read(b['selected']+(wire-5 if b['selected']!=0x43 else 0));b['status']=0x50 if value==0x4c else 0x58
   else:raise AssertionError(('wire',base,wire,data))
   b['wire']=wire+1
  elif value==0x58:
