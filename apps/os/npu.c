@@ -175,7 +175,15 @@ static enum os_quiesce_result npu_quiesce_step(struct os_quiesce *q)
 static struct os_quiesce npu_quiesce={.owner=OS_QUIESCE_NPU,
     .order=OS_QUIESCE_QUEUES,.step=npu_quiesce_step,.device=OS_QUIESCE_DEVICE(OS_SERVICE_NPU)};
 int os_npu_quiesce_fault(uint32_t site,uint32_t value,const void *caller)
-{return os_quiesce_fault_at(&npu_quiesce,npu.device?npu.device->startup.fault_order:0u,site,value,caller);}
+{
+    const int held=os_quiesce_fault_at(&npu_quiesce,npu.device?npu.device->startup.fault_order:0u,site,value,caller);
+    /* A mask the interrupt controller never confirmed ends the boot, even outside a stop, as the GPU's unmaskable
+     * interrupt does (os_gpu_queue_irq). Retaining the NPU does not contain it: the GIC is shared by every core and
+     * device, so a source it still delivers takes the core it is routed to, and a distributor that does not answer
+     * a mask is not the NPU's to hold. In a stop (held is 1) the stop holds the fault, as for the GPU. */
+    if(held!=1 && atomic_load_explicit(&npu.signals.irq_mask_lost,memory_order_acquire))board_fail_at(site,value,caller);
+    return held;
+}
 struct os_npu_failure os_npu_first_failure;
 struct os_npu_fault_info os_npu_last_fault;
 #ifdef SUNSTONE_NPU_FAULT_HOOK

@@ -155,11 +155,12 @@ for name, offset in (('blocks-on-event-read', '0x10'), ('blocks-on-status-read',
 if selected('blocks-in-cancel'):
     blocked('blocks-in-cancel', NPU_STALL_READ='0x3a8')
 # The interrupt controller never answers the mask: the capture cannot run, the service retains the controller and the
-# job fails with a controller fault, not with an MMU record. The record is the NPU's and the board runs on.
+# job fails with a controller fault, not with an MMU record. The GIC is shared, so a mask it never confirmed is not
+# contained by retaining the NPU: the board stops (apps/os/npu.c os_npu_quiesce_fault), as for the GPU's interrupt.
 if selected('blocks-in-mask'):
     jobs, s = run('blocks-in-mask', NPU_GIC_HANG='1')
-    assert jobs[0]['result'] == -1 and s['failures'] == 0 and s['site'] and s['value'] == 4, (jobs, s)  # NPU_SERVICE_FAULT
-    print('   blocks-in-mask : the job fails with a service fault (value', s['value'], '), no MMU record, as the code says')
+    assert jobs[0]['result'] == -1 and s['failures'] >= 1 and s['site'] and s['value'] == 4, (jobs, s)  # NPU_SERVICE_FAULT
+    print('   blocks-in-mask : the job fails with a service fault (value', s['value'], ') and the board stops')
 # Controls: an access that is let through completes the job. The record has ticket byte 0xee and the canary CRC.
 if selected('bypass-read'):
     jobs, s = run('bypass-read', UNMAPPED_BYPASS='1')
