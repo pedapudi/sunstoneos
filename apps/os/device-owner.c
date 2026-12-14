@@ -58,6 +58,8 @@ _Noreturn void os_owner_serve(struct os_owner *o)
 
 uint32_t os_owner_rd(uintptr_t a){return a733_mmio_read32_dsb_sy_both(a);}
 void os_owner_wr(uintptr_t a,uint32_t v){a733_mmio_write32_dsb_sy_both(a,v);}
+uint16_t os_owner_rd16(uintptr_t a){return a733_mmio_read16_dsb_sy_both(a);}
+void os_owner_wr16(uintptr_t a,uint16_t v){a733_mmio_write16_dsb_sy_both(a,v);}
 static uint64_t lease_now(void)
 {
     uint64_t t=0;
@@ -131,6 +133,16 @@ int os_owner_pins_release(struct a733_pin_lease_banked *lease)
     if(a733_pins_release_banked(&providers.shared.pins,lease,1,lease_now()+50000)!=A733_PINS_OK)return 0;
     *lease=(struct a733_pin_lease_banked){0};
     return 1;
+}
+int os_owner_pins_write(const struct a733_pin_lease_banked *lease,unsigned bank,uint32_t mask,uint32_t levels)
+{
+    const uint64_t limit=lease_now()+50000;
+    for(;;){
+        const enum a733_pins_result r=a733_pins_write_outputs(&providers.shared.pins,lease,bank,mask,levels,limit);
+        if(r==A733_PINS_OK)return 1;
+        if(r!=A733_PINS_BUSY||lease_now()>=limit)return 0;
+        os_owner_sleep_us(50);
+    }
 }
 uint32_t os_owner_apb1_hz(a733_clock_mask_t *shared)
 {

@@ -36,6 +36,7 @@ then returns its clock and pin leases.
 | SPI (SPI3 on the header) | [sunstone_spi.h](../include/sunstone_spi.h) | [apps/os/spi.c](../apps/os/spi.c) | `checks/spi-service.py` | `apps/spi-loopback` |
 | Crypto Engine (hash, HMAC, AES) | [sunstone_ce.h](../include/sunstone_ce.h) | [apps/os/ce-app.c](../apps/os/ce-app.c), in the owner of [apps/os/ce.c](../apps/os/ce.c) | `checks/ce-app-service.py` | `apps/ce-vectors` |
 | Fan (PD5, PWM0 channel 5) | [sunstone_pwm.h](../include/sunstone_pwm.h), `SS_PWM_FAN` | [apps/os/hio.c](../apps/os/hio.c), the header PWM class | `checks/hio-service.py` | `apps/fan-pwm` |
+| PCIe root port and the device behind it | [sunstone_pcie.h](../include/sunstone_pcie.h) | [apps/os/pcie.c](../apps/os/pcie.c) | `checks/pcie-service.py` | `apps/pcie-check` |
 
 ### GPADC0
 
@@ -121,3 +122,36 @@ out of service until the next boot.
 
 The random number generator's bytes are not offered to applications: they are unqualified
 ([radio-entropy.md](radio-entropy.md)).
+
+### PCIe
+
+The root port PCIE0 drives one lane on the COMB1 PHY to the board's sixteen-pin FPC connector (schematic v1.2
+sheet 16). An open does the following:
+
+1. It drives PERST# (PD22) low, puts the PHY and the controller in reset with their clocks gated, and brings them up
+   in the vendor kernel's order. The PHY sequence uses the internal 100 MHz reference
+   (`drivers/pci/a733_pcie_phy_table.c`).
+2. It sets up the root complex: one lane, bus 1 below the port, the 96 MiB memory window at `0x22000000`, and a
+   target speed of 8 GT/s (`max-link-speed` in the vendor device tree).
+3. It releases PERST# 100 ms after the PHY's PLL locks, enables link training, and directs one speed change once the
+   link is up.
+4. It waits 100 ms after training, then reads the device's identity. A device that answers "not ready" is asked again
+   until 1 s after PERST# release. Both times are from the PCIe Base Specification, section 6.6.1.
+
+If the link is not up 1 s after PERST# release, nothing is attached: the open puts the port back in reset and returns
+0. A board with nothing on the connector therefore fails the open cleanly, and the boot never depends on the port.
+
+None of these waits has an interrupt to end it, so each checks its condition at doubling intervals from 100 µs.
+Each wait therefore ends within twice the time its condition took. The PLL lock and the iATU enable have no specified
+time; the 20 ms bound on each is a guess, and `ss_pcie_info().pll_lock_us` records the lock time on every open.
+
+The port checks, and never writes, what it runs on but does not own: the 24 MHz reference, PLL_PERI0 with its 400
+and 600 MHz outputs, the SERDES AHB and MBUS gates, power domain 7 with its PCK bus clock, and `CM_PCIE0` (power on,
+autonomous control off). Boot leaves all of these on, as the USB2 host also requires. The SERDES clock and reset are
+common to every SERDES user. The port adopts them at 100 MHz. After a FEL boot, where nothing has set them, it sets
+them under an exclusive lease, as the USB2 host does.
+
+The service writes no rail. The PHY's supplies are DCDC2 (0.8 V) and CLDO5 (1.8 V), which the vendor device tree
+marks boot-on and always-on, and BLDO1 (1.8 V), which also powers the PL pins of the PMIC's own bus. The connector's
+5 V pins are unswitched. Its power-enable pin, PCIE_PWREN_H on PD23, is not driven, so a carrier that waits for that
+pin stays unpowered.
