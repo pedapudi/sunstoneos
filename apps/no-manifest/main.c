@@ -30,7 +30,6 @@ void no_manifest_main(void)
     struct no_manifest_result result = {.magic = UINT64_C(0x3146494e414d4f4e), .version = 2,
                                         .main_core = ss_main_core(), .worker_cores = ss_worker_cores()};
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_stop_requested()) ss_fail(0x4e03);
         ss_progress();
         ss_wait_until(now_us() + 1000);
     }
@@ -41,7 +40,6 @@ void no_manifest_main(void)
         uint64_t time = now_us();
         /* A wake hint may return early: wait again until the deadline has passed. */
         while (time < deadline) {
-            if (ss_stop_requested()) ss_fail(0x4e02);
             ss_progress();
             ss_wait_until(deadline);
             time = now_us();

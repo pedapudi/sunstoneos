@@ -21,7 +21,6 @@ static unsigned long progress;
 static const char *input_path, *result_path;
 static FILE *input;
 
-int ss_stop_requested(void) { return 0; }
 /* hello-compute waits here only when /input/block exists, which the model never opens. */
 void ss_wait_until(uint64_t absolute_us) { (void)absolute_us; fprintf(stderr, "ss_wait_until\n"); exit(4); }
 void ss_progress(void) { ++progress; }

@@ -21,14 +21,12 @@ static uint64_t now(void){return ss_counter_ticks()/24;}
 static void wait_ready(void)
 {
     while(!ss_clock_ready()||ss_throttled()){
-        if(ss_stop_requested())ss_fail(0x7c01);
         ss_progress();++result.waits;ss_wait_until(UINT64_MAX);
     }
 }
 static void wait_until(uint64_t until)
 {
     for(uint64_t time=now();time<until;time=now()){
-        if(ss_stop_requested())ss_fail(0x7c01);
         ss_progress();++result.waits;ss_wait_until(until);
     }
 }
@@ -54,7 +52,6 @@ void event_waits_main(void)
     uint64_t stopping=now();vSunstoneBgStop();
     /* The last worker's stop acknowledgment wakes the task. */
     while(ulSunstoneBgStopped()!=SUNSTONE_BG_TASKS){
-        if(ss_stop_requested())ss_fail(0x7c04);
         ss_progress();++result.waits;
         ss_wait_until(UINT64_MAX);
     }

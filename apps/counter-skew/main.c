@@ -129,7 +129,6 @@ void counter_skew_main(void)
             while (atomic_load_explicit(&job.finished, memory_order_acquire) != 2u) {
                 if (ss_counter_ticks() > deadline) ss_fail(0x5c20 | a << 4 | b);
                 (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(10));
-                if (ss_stop_requested()) ss_fail(0x5c30);
                 ss_progress();
             }
             ss_progress();

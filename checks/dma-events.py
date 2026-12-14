@@ -44,7 +44,6 @@ static struct dma_event_result captured;
 uint64_t ss_counter_ticks(void){return time_us*24;}
 int ss_main_task(unsigned priority,uint32_t stack_bytes,uint32_t affinity){(void)priority;(void)stack_bytes;(void)affinity;return 0;}
 int ss_progress_window(uint64_t window_us){(void)window_us;return 0;}
-int ss_stop_requested(void){return 0;}
 void ss_progress(void){}
 int ss_clock_ready(void){return 1;}
 int ss_throttled(void){return 0;}

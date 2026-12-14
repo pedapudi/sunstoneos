@@ -65,7 +65,6 @@ void vulkan_compute_transfer_main(void)
             mode_label[3] >= '1' && mode_label[3] <= '5';
         if (!is_fp16 && !is_fir) ss_fail(3);
         while (!ss_clock_ready() || ss_throttled()) {
-            if (ss_stop_requested()) ss_fail(4);
             ss_progress();
             ss_wait_until(now_us() + 1000);
         }

@@ -62,7 +62,6 @@ void hello_compute_main(void)
             left -= n;
         }
         bytes += (uint64_t)got;
-        if (ss_stop_requested()) ss_fail(1);
         ss_progress();
     }
     (void)ss_file_close(fd);

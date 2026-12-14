@@ -75,8 +75,8 @@ void bt_check_classic_run(const struct bt_check_input *in)
     if (in->peer_bytes != sizeof(struct fixture_input))
         ss_fail(1);
     const struct fixture_input *input = in->peer;
-    /* The run has no deadline of its own beyond each operation's: it ends when it completes or the OS stops. Once
-     * complete, the link has CLOSE_US to close. */
+    /* The run has no deadline of its own beyond each operation's: it ends when it completes, or the OS's stop parks it.
+     * Once complete, the link has CLOSE_US to close. */
     const uint64_t deadline = UINT64_MAX;
     uint64_t close_by = UINT64_MAX;
     uint32_t expected_serial = sizeof(serial_payload);
@@ -120,8 +120,7 @@ void bt_check_classic_run(const struct bt_check_input *in)
     const struct ss_classic_peer peer = {.allow_just_works = 1, .minimum_security = 2,
         .accept_hid_channels = (input->profile & DEVICE_INITIATES_HID) != 0};
     int requested = 0, closing = 0;
-    while (!result.status && !result.disconnected &&
-           (closing ? now() < close_by : !ss_stop_requested())) {
+    while (!result.status && !result.disconnected && (!closing || now() < close_by)) {
         struct ss_bluetooth_status controller = {0};
         if (ss_bluetooth_status(&controller) != 1 || controller.state == SS_BLUETOOTH_FAILED) {
             result.status = 3;

@@ -260,7 +260,6 @@ uint64_t ss_counter_ticks(void) { return now; }
 void ss_progress(void) {}
 int ss_clock_ready(void) { return 1; }
 int ss_throttled(void) { return 0; }
-int ss_stop_requested(void) { return 0; }
 void ss_usb_wait(uint32_t us) { (void)us; }
 static const char *output_path;
 _Noreturn void ss_finish(const void *data, size_t size)

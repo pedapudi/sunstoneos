@@ -8,7 +8,6 @@ static StaticTask_t main_state;
 static StackType_t main_stack[2048];
 void cpu_reliability_init(void);
 void cpu_reliability_main(void);
-int ss_stop_requested(void){return 0;}
 void ss_progress(void){}
 int ss_throttled(void){return 0;}
 int ss_clock_ready(void){return 1;}

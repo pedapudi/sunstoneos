@@ -112,7 +112,6 @@ static uint64_t run(uint32_t mask, unsigned mode, unsigned pass)
         if (job.start[core] < first) first = job.start[core];
         if (job.finish[core] > last) last = job.finish[core];
     }
-    if (ss_stop_requested()) ss_fail(0xb730);
     ss_progress();
     return last - first;
 }
@@ -130,7 +129,6 @@ void dram_bandwidth_main(void)
     if (ss_memory_acquire(BW_BUFFER_BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE, &taken) != SS_MEMORY_OK) ss_fail(0xb703);
     buffer = taken;
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_stop_requested()) ss_fail(0xb704);
         ss_progress();
         vTaskDelay(1);
     }

@@ -135,15 +135,15 @@ void bt_check_classic_audio_run(const struct bt_check_input *in)
     struct ss_classic_peer peer = {.allow_just_works = 1, .minimum_security = 2};
     if (out.profile == SS_CLASSIC_A2DP_SOURCE)
         memcpy(peer.source_sbc_endpoint, fixture, sizeof(peer.source_sbc_endpoint));
-    /* The run has no deadline of its own beyond each operation's: it ends when it completes or the OS stops. Once
-     * complete, the link has CLOSE_US to close. */
+    /* The run has no deadline of its own beyond each operation's: it ends when it completes, or the OS's stop parks
+     * it. Once complete, the link has CLOSE_US to close. */
     uint64_t close_by = UINT64_MAX;
     int requested = 0, closing = 0;
     unsigned submitted = 0;
     while (!out.status && !out.disconnected) {
         uint64_t at = now();
         const uint64_t deadline = closing ? close_by : UINT64_MAX;
-        if (at >= deadline || (!closing && ss_stop_requested())) break;
+        if (at >= deadline) break;
         struct ss_bluetooth_status controller;
         if (ss_bluetooth_status(&controller) != 1 || controller.state == SS_BLUETOOTH_FAILED) {
             out.status = 13;

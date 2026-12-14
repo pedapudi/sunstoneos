@@ -60,8 +60,9 @@ def main():
             'event-radio-scan', includes=[where])
     executable = build(args.output/'host')
     rows = []
-    # Cases 5 and 11-14 tested the application's finish time, which is gone.
-    for case in (0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 15, 16, 17, 18, 19, 20):
+    # Cases 5 and 11-14 tested the application's finish time, which is gone; case 15 its end at a stop, which the
+    # application no longer polls (the OS's stop parks it).
+    for case in (0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 16, 17, 18, 19, 20):
         result = subprocess.run([str(executable), str(case)], capture_output=True, text=True, env=environment(), timeout=20)
         (args.output/f'case-{case}.log').write_text(result.stdout+result.stderr)
         assert not result.returncode, (case, result.stdout, result.stderr)

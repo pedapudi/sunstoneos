@@ -22,7 +22,6 @@ int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity)
     configASSERT(priority == 2 && stack_bytes <= 8192 && affinity == SS_CORE(6));
     return 0;
 }
-int ss_stop_requested(void) { return 0; }
 int ss_throttled(void) { return 0; }
 int ss_clock_ready(void) { return 1; }
 void ss_progress(void) {}

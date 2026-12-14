@@ -48,7 +48,6 @@ static void submit(struct gpu_queue_context context, const struct gpu_queue_job 
         if (status == GPU_QUEUE_OK) return;
         if (status != GPU_QUEUE_BUSY && (status != GPU_QUEUE_PARKED || job->sequence != 1))
             break;
-        if (ss_stop_requested()) break;
         ss_progress();
         vTaskDelay(1);
     } while (xTaskGetTickCount() - began < WAIT_TICKS);

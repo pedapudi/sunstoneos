@@ -163,7 +163,6 @@ void large_region_main(void)
     const uint64_t until=idle_begin+1000000u;
     for(;;){
         uint64_t now=ss_counter_ticks()/24;
-        if(ss_stop_requested())ss_fail(0x1e03);
         if(now>=until)break;
         ss_progress();ss_wait_until(until);
     }

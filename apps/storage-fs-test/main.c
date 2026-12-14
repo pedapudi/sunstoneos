@@ -126,21 +126,20 @@ void storage_fs_main(void)
             if (r.func_step) { r.status = E_FUNCTIONAL; r.detail = r.func_step; }
         }
         if (!r.status) {
-            /* Unpaced steps show the card as the slower side. Paced steps use a producer slower than the card's measured 12 MB/s.
-             * A stop of the OS ends the run between steps. */
+            /* Unpaced steps show the card as the slower side. Paced steps use a producer slower than the card's measured 12 MB/s. */
             if (mode_id == 1) {
-                for (unsigned i = 0; i < SFQ_RATES && !ss_stop_requested(); ++i) {
+                for (unsigned i = 0; i < SFQ_RATES; ++i) {
                     sfq_rate(&env, &r, i, plan[i].request, plan[i].total);
                     if ((r.rate[i].status || r.rate[i].mismatches) && !r.status) { r.status = E_RATE; r.detail = i; }
                     ss_progress();
                 }
             }
-            for (unsigned i = 0; i < SFQ_RATES && !ss_stop_requested(); ++i) {
+            for (unsigned i = 0; i < SFQ_RATES; ++i) {
                 sfq_paced(&env, &r, i, plan[i].request, 24 * MIB, plan[i].request * COUNTER_HZ / PACED_BYTES_PER_SECOND);
                 if ((r.paced[i].status || r.paced[i].mismatches) && !r.status) { r.status = E_RATE; r.detail = 3 + i; }
                 ss_progress();
             }
-            if (mode_id == 5 && !ss_stop_requested()) {
+            if (mode_id == 5) {
                 sfq_odd(&env, &r, SFQ_ODD_WRITE_REQUEST * COUNTER_HZ / PACED_BYTES_PER_SECOND);
                 if ((r.rate[0].status || r.rate[0].mismatches) && !r.status) { r.status = E_RATE; r.detail = 6; }
             }
@@ -154,7 +153,7 @@ void storage_fs_main(void)
     /* mode 2: the writer, until the cap or the cut */
     const int rc = sfq_cut_writer(&env, 512 * MIB, sync_interval());
     if (rc) { r.status = E_FS; r.detail = (uint64_t)-rc; finish_report(); }       /* an error before the cut: report it */
-    /* The cap came first: nothing was cut. The stop's finish closes the files. */
-    while (!ss_stop_requested()) { ss_progress(); ss_wait_until(UINT64_MAX); }
-    finish_report();
+    /* The cap came first: nothing was cut. The writer waits with its files open until the OS's stop parks it; the
+     * stop's storage step closes them and unmounts the volume clean (apps/os/storage.c storage_quiesce_step). */
+    for (;;) { ss_progress(); ss_wait_until(UINT64_MAX); }
 }

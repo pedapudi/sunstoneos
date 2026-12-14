@@ -87,7 +87,6 @@ static int finish_call(int (*call)(void))
     for (;;) {
         const int r = call();
         if (r) return r;
-        if (ss_stop_requested()) ss_fail(1);
         ss_progress();
         ss_video_encode_wait(100000);
     }
@@ -186,7 +185,7 @@ void venc_check_main(void)
     result.stage = 2;
     const uint64_t began = ss_counter_ticks();
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_stop_requested() || ss_counter_ticks() - began > VE_CHECK_CLOCK_TICKS) break;
+        if (ss_counter_ticks() - began > VE_CHECK_CLOCK_TICKS) break;
         ss_progress();
         vTaskDelay(1);
     }
@@ -226,7 +225,6 @@ void venc_check_main(void)
                 unsigned submitted = 0, reaped = 0;
                 result.stream_start_ticks = ss_counter_ticks();
                 while (reaped < VE_CHECK_STREAM) {
-                    if (ss_stop_requested()) ss_fail(2);
                     ss_progress();
                     int moved = 0;
                     while (submitted < VE_CHECK_STREAM) {
@@ -307,7 +305,6 @@ void venc_check_main(void)
                 unsigned submitted = 0, reaped = 0;
                 result.stream720_start_ticks = ss_counter_ticks();
                 while (reaped < VE_CHECK_STREAM720) {
-                    if (ss_stop_requested()) ss_fail(3);
                     ss_progress();
                     int moved = 0;
                     while (submitted < VE_CHECK_STREAM720) {

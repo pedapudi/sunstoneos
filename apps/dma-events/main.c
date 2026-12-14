@@ -13,14 +13,12 @@ static uint64_t now(void){return ss_counter_ticks()/24;}
 static void wait(void)
 {
     /* The RAM-copy owner's publications wake the main task; the wait has no deadline of its own. */
-    if(ss_stop_requested())ss_fail(0xd01);
     ss_progress();ss_wait_until(UINT64_MAX);
 }
 static void sleep_until(uint64_t until)
 {
     for(;;){
         uint64_t t=now();if(t>=until)return;
-        if(ss_stop_requested())ss_fail(0xd02);
         ss_progress();ss_wait_until(until);
     }
 }

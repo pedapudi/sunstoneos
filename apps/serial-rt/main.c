@@ -342,7 +342,6 @@ void serial_rt_main(void)
     /* The wake latency is judged on a core other than the service core (core 0), as for every real-time guarantee. */
     vTaskCoreAffinitySet(xTaskGetCurrentTaskHandle(),1u<<APP_CORE);
     while(!ss_clock_ready()||ss_throttled()){
-        if(ss_stop_requested())ss_fail(0x1c21);
         ss_progress();
         ss_usb_wait(1000);
     }

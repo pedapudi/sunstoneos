@@ -30,7 +30,7 @@ void rtc_alarm_init(void)
 }
 void rtc_alarm_main(void)
 {
-    while(!ss_clock_ready()||ss_throttled()){if(ss_stop_requested())ss_fail(0x1c21);ss_progress();ss_usb_wait(1000);}
+    while(!ss_clock_ready()||ss_throttled()){ss_progress();ss_usb_wait(1000);}
     report.magic=MAGIC;report.version=1;report.set_day=SET_DAY;report.set_hms=SET_HMS;
     STEP(ss_rtc_open(&report.info));
     STEP(ss_rtc_set(SET_DAY,SET_HMS));

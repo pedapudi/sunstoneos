@@ -91,7 +91,6 @@ static int at_top(void)
 void latency_cost_main(void)
 {
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_stop_requested()) ss_fail(0xc02);
         ss_progress(); vTaskDelay(1);
     }
     if (!at_top()) ss_fail(0xc03);
@@ -103,12 +102,11 @@ void latency_cost_main(void)
     ss_activity_begin();
     __atomic_store_n(&latency_cost_irq.enabled, 1, __ATOMIC_RELEASE);
     while (__atomic_load_n(&latency_cost_irq.count, __ATOMIC_ACQUIRE) < COST_IRQ_SAMPLES) {
-        if (ss_stop_requested() || ss_throttled()) ss_fail(0xc06);
+        if (ss_throttled()) ss_fail(0xc06);
         ss_progress(); vTaskDelay(1);
     }
     __atomic_store_n(&latency_cost_irq.enabled, 0, __ATOMIC_RELEASE);
     while (!__atomic_load_n(&latency_cost_irq.acknowledged, __ATOMIC_ACQUIRE)) {
-        if (ss_stop_requested()) ss_fail(0xc07);
         ss_progress(); vTaskDelay(1);
     }
     for (unsigned i = 0; i < COST_IRQ_SAMPLES; ++i) {
@@ -118,7 +116,7 @@ void latency_cost_main(void)
     for (unsigned c = 0; c < 8; ++c) {
         xTaskNotifyGive(sender_task[c]);
         while (!atomic_load_explicit(&done[c], memory_order_acquire)) {
-            if (ss_stop_requested() || ss_throttled()) ss_fail(0xc04);
+            if (ss_throttled()) ss_fail(0xc04);
             ss_progress(); vTaskDelay(1);
         }
     }

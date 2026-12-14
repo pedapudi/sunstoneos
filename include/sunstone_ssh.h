@@ -59,8 +59,8 @@ int ss_ssh_serve(const struct ss_ssh *config);
  * listening socket closes. 1 once that is done. The volume stays mounted; the storage service unmounts it when the
  * OS stops. */
 int ss_ssh_stop(void);
-/* True once the service asks the application to finish. The stop commands (reboot, halt) stop the OS through
- * ss_stop_requested instead, so today nothing sets it. */
+/* True once the service asks the application to finish. The stop commands (reboot, halt) park the application
+ * instead, so today nothing sets it. */
 int ss_ssh_finish_requested(void);
 
 /* One run of an application command. Its bytes move on two rings in the memory the accepting task gives: the input

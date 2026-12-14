@@ -113,8 +113,8 @@ void bt_check_classic_hfp_run(const struct bt_check_input *in)
      * it, two activations: the application ends the first (+BVRA: 0) and the
      * peer starts the second, which reopens the audio connection. */
     const unsigned wanted = input->features & VOICE ? 2 : 1u + input->reconnects;
-    /* The run has no deadline of its own beyond each operation's: it ends when it completes or the OS stops. Once
-     * complete, the link has CLOSE_US to close. */
+    /* The run has no deadline of its own beyond each operation's: it ends when it completes, or the OS's stop parks
+     * it. Once complete, the link has CLOSE_US to close. */
     uint64_t close_by = UINT64_MAX;
     struct fixture_result out = {.features = input->features, .reconnects = input->reconnects};
     struct tone tone = {0};
@@ -123,7 +123,7 @@ void bt_check_classic_hfp_run(const struct bt_check_input *in)
     while (!out.status && !out.disconnected) {
         const uint64_t at = now();
         const uint64_t deadline = closing ? close_by : UINT64_MAX;
-        if (at >= deadline || (!closing && ss_stop_requested())) break;
+        if (at >= deadline) break;
         struct ss_bluetooth_status controller = {0};
         if (ss_bluetooth_status(&controller) != 1 || controller.state == SS_BLUETOOTH_FAILED) {
             out.status = 2;

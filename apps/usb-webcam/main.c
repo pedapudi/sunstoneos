@@ -85,8 +85,8 @@ static void record_modes(const struct ss_usb_camera_mode *want)
     }
 }
 
-/* The next completed frame; frames before not_before_us are released unread. 0 when the OS stops first, -1 when the
- * camera answers -1 (the mode refused, or the camera gone). */
+/* The next completed frame; frames before not_before_us are released unread. 0 when none comes by give_up, -1 when
+ * the camera answers -1 (the mode refused, or the camera gone). */
 static uint64_t give_up;
 static int next_frame(struct ss_usb_camera_frame *frame, uint64_t not_before_us)
 {
@@ -99,7 +99,7 @@ static int next_frame(struct ss_usb_camera_frame *frame, uint64_t not_before_us)
             if (ss_usb_camera_release(frame->token) != 1) fail(4);
             continue;
         }
-        if (ss_stop_requested() || now_us() >= give_up) return 0;
+        if (now_us() >= give_up) return 0;
         ss_progress();
         ss_usb_wait(WAIT_US);
     }

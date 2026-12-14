@@ -12,7 +12,7 @@
  * notification, checks each one's sequence and content and the dropped count it carries, reads the value again to show
  * the link still serves, and disconnects. It finishes with the radio and Bluetooth status and a summary of the scan and the
  * link. No address, name or value leaves the application. The run has no deadline of its own beyond each operation's:
- * a stop of the OS before it completes ends it with ss_fail(1). */
+ * a stop of the OS before it completes parks it. */
 #include "cases.h"
 #include "peripheral.h"
 #include "sunstone_ble.h"
@@ -126,7 +126,6 @@ static struct { uint8_t address[6], type; } target;
 static uint64_t now(void) { return ss_counter_ticks() / 24; }
 static void wait(uint64_t until)
 {
-    if (ss_stop_requested()) ss_fail(1);
     ss_progress();
     if (now() >= until) ss_fail(4);
     ss_wait_until(until);

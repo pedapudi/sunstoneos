@@ -62,7 +62,7 @@ static int submit_ready(struct gpu_queue_context context, const struct gpu_queue
         if (result == GPU_QUEUE_OK)
             return accepted == count ? GPU_QUEUE_OK : GPU_QUEUE_FAULT;
         if (accepted || (result != GPU_QUEUE_BUSY && result != GPU_QUEUE_PARKED) ||
-            ss_stop_requested() || xTaskGetTickCount() - began >= WAIT_TICKS)
+            xTaskGetTickCount() - began >= WAIT_TICKS)
             return result;
         ss_progress();
         vTaskDelay(1);

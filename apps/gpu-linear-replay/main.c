@@ -79,7 +79,7 @@ static int submit(struct gpu_queue_context context, const struct gpu_queue_job *
     for (;;) {
         const int status = gpu_queue_submit_fence(context, job, fence);
         if (fence->serial || !(first && status == GPU_QUEUE_PARKED) ||
-            ss_stop_requested() || xTaskGetTickCount() - begin >= WAIT)
+            xTaskGetTickCount() - begin >= WAIT)
             return status;
         ss_progress();
         vTaskDelay(1);

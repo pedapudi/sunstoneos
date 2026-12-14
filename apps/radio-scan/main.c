@@ -1,6 +1,6 @@
 /* radio-scan: the application of the scanning radio image. Its first ss_radio_status call opens the Wi-Fi station; it
  * waits until the station has scanned or failed, and finishes with a short summary. The OS publishes the full scan result (apps/os/radio_scan.c) at the
- * descriptor os_radio_result_descriptor. A stop before the scan ends the application with ss_fail(1). */
+ * descriptor os_radio_result_descriptor. A stop before the scan parks the application where it waits. */
 #include "sunstone_app.h"
 
 void radio_scan_main(void);
@@ -19,7 +19,6 @@ void radio_scan_main(void)
 {
     struct ss_radio_status status;
     for (;;) {
-        if (ss_stop_requested()) ss_fail(1);
         ss_progress();
         ss_radio_status(&status);
         if (status.done) break;

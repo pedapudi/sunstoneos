@@ -90,7 +90,6 @@ static void require(int condition,unsigned stage,unsigned core)
 {if(!condition)fault(stage,core,0,0,1);}
 static void live(unsigned core)
 {
-    if(ss_stop_requested())fault(0x81,core,0,1,0);
     /* Startup throttling precedes the first complete sensor set; it is not a
      * thermal event. Judge load only after the grant is complete. */
     if(atomic_load_explicit(&throttle_armed,memory_order_acquire)){
@@ -234,8 +233,8 @@ static void vectors(void)
 #endif
 /* Main task only. Quiesce every core, close the NPU client, and return the
  * failure record through the normal finish path. The client is closed even
- * when no job ran. A check that cannot quiesce before the OS stops falls back
- * to the recorded failure. */
+ * when no job ran. A check that cannot quiesce waits until the OS's stop
+ * parks it. */
 static _Noreturn void failure_finish(void)
 {
     while(!atomic_load_explicit(&failed,memory_order_acquire))vTaskDelay(1);
@@ -244,13 +243,11 @@ static _Noreturn void failure_finish(void)
     atomic_store_explicit(&ack[6],1,memory_order_release);
     for(unsigned c=0;c<8;++c)
         while(atomic_load_explicit(&ack[c],memory_order_acquire)!=1){
-            if(ss_stop_requested())ss_fail_value(detail,value);
             ss_progress();vTaskDelay(1);
         }
     failure.ack_mask=255;
 #ifdef CPU_NPU_WITH_NPU
     for(;;){
-        if(ss_stop_requested())ss_fail_value(detail,value);
         int closed=ss_npu_close();if(closed<0)ss_fail_value(detail,value);
         if(closed==1){failure.sdk_closed=1;break;}
         ss_progress();vTaskDelay(1);

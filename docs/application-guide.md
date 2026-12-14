@@ -315,13 +315,16 @@ throughput ([board measurement](designs/scheduler-realtime.md#board-measurement)
   failure, with the caller's address, in the result record and in the RTC
   breadcrumbs ([watchdog record](watchdog.md)).
 - **A stop of the OS** (`reboot`, `reboot usb` or `halt` from the shell or the
-  host) makes `ss_stop_requested()` return 1, and its first step suspends
-  every application task wherever it stands, also inside an OS call. The
-  application need not finish: the result is whatever `ss_finish` published
-  before, and an `ss_fail` after the stop began only suspends its task.
+  host) suspends every application task wherever it stands, also inside an OS
+  call, as its first step; the OS's services then retire what the application
+  left open (the storage service closes its open files, flushing what their
+  buffers hold, and unmounts the volume clean). No call reports the stop to the
+  application, and it need not finish: the result is whatever `ss_finish`
+  published before, and an `ss_fail` after the stop began only suspends its
+  task.
 - **No run time.** Nothing in the image bounds how long the application runs:
   it has no finish time, and a wait with no deadline of its own waits until it
-  completes or a stop ends it. The host decides how long a run may take: the
+  completes or a stop suspends it. The host decides how long a run may take: the
   board runner sends `reboot usb` to a run whose result is not ready when its
   limit passes (`tools/board.py --run-seconds`, default 180 s,
   [the runner](board-runner.md)).
@@ -337,7 +340,7 @@ define each call.
 
 | Class | Calls | Header |
 | --- | --- | --- |
-| Life cycle and supervision | `ss_progress`, `ss_stop_requested`, `ss_finish`, `ss_fail`, `ss_fail_value` | [sunstone_app.h](../include/sunstone_app.h) |
+| Life cycle and supervision | `ss_progress`, `ss_finish`, `ss_fail`, `ss_fail_value` | [sunstone_app.h](../include/sunstone_app.h) |
 | Tasks, placement, time and CPU | `ss_main_task`, `ss_progress_window`, `ss_task_create_static_affinity_set`, `ss_main_core`, `ss_worker_cores`, `ss_npu_core`, `ss_wait_until`, `ss_counter_ticks`, `ss_cpu_topology*`, `ss_work_split*`, `ss_cpu_observations`, `ss_clock_ready`, `ss_clock_info`, `ss_heap_peak` | [sunstone_app.h](../include/sunstone_app.h) |
 | Memory | `ss_memory_acquire`, `ss_memory_release` | [sunstone_app.h](../include/sunstone_app.h) |
 | Files on the volume | `ss_storage_mounted`, `ss_file_open`, `ss_file_read`, `ss_file_write`, `ss_file_close`, `ss_file_stat`, `ss_file_mkdir`, `ss_file_remove`, `ss_file_rename`; POSIX-like calls and newlib `fopen` in [sunstone_fs.h](../include/sunstone_fs.h) | [sunstone_storage.h](../include/sunstone_storage.h), [SD card](sd-card.md) |

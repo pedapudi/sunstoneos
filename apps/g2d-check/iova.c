@@ -41,7 +41,6 @@ static int finish_call(int (*call)(void *), void *result)
     for (;;) {
         const int r = call(result);
         if(r) return r;
-        if(ss_stop_requested()) ss_fail(1);
         ss_progress();
         ss_g2d_wait(100000);
     }

@@ -74,7 +74,6 @@ void latency_workload_progress(void)
 #ifdef SUNSTONE_LATENCY_DMA
     dma_progress();
 #endif
-    if (ss_stop_requested()) ss_fail(0xb01);
     if (ss_throttled()) ss_fail(0xb05);
     ss_progress();
 }
@@ -120,7 +119,6 @@ void latency_main(void)
      * set. Both it and the clock owner notify the application on readiness, so
      * the wait has no bound of its own. */
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_stop_requested()) ss_fail(0xb01);
         ss_progress();
         ss_wait_until(UINT64_MAX);
     }

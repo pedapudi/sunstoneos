@@ -42,7 +42,6 @@ int ss_memory_acquire(uint64_t bytes, unsigned access, void **base)
     *base = buffers[acquired++];
     return SS_MEMORY_OK;
 }
-int ss_stop_requested(void) { return 0; }
 uint32_t ss_main_core(void) { return 6; }
 void ss_progress(void) {}
 uint64_t ss_counter_ticks(void) { return ticks += 24; }

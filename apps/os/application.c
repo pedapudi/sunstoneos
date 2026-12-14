@@ -239,7 +239,6 @@ static void application_quiesce_expired(struct os_quiesce *q)
 }
 static struct os_quiesce application_quiesce={.owner=OS_QUIESCE_APPLICATION,.order=OS_QUIESCE_WORK,
     .step=application_quiesce_step,.expired=application_quiesce_expired};
-int ss_stop_requested(void){return os_stop_requested();}
 /* The same wake-up from an interrupt handler, for a device whose completion interrupt ends an application task's wait
  * (the header I2C class). The kernel critical section is the one os_wake takes; the notification is given from the ISR and
  * the caller yields at the end of its handler when *woken is set. */
@@ -762,8 +761,8 @@ void *ss_task_create_static_affinity_set(void (*entry)(void *),const char *name,
 }
 /* The first-failure record names the detail and the caller of ss_fail. */
 /* An application task's failure after a stop has begun is the stop's to end: the task suspends, as the stop's
- * application step would suspend it (application_quiesce_step), and the board does not fail. Many applications fail
- * when they see ss_stop_requested; that failure is not the board's. An OS task's failure is still the board's. */
+ * application step would suspend it (application_quiesce_step), and the board does not fail. An OS task's failure is
+ * still the board's. */
 static void stop_owns_failure(void)
 {
     if(os_stop_requested()&&xTaskGetApplicationTaskTag(NULL))for(;;)vTaskSuspend(NULL);

@@ -68,7 +68,7 @@ void queue_add_main(void)
         /* Startup thermal admission may park a healthy device until the first
          * complete sensor set. PARKED owns no job; yield before retrying it. */
         while ((submitted = gpu_queue_submit(context, &job)) == GPU_QUEUE_PARKED) {
-            if (ss_stop_requested() || xTaskGetTickCount() - began >= WAIT_TICKS) break;
+            if (xTaskGetTickCount() - began >= WAIT_TICKS) break;
             ss_progress();
             vTaskDelay(1);
         }

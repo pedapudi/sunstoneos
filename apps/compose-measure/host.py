@@ -18,6 +18,7 @@ HEADER = struct.Struct('<Q4I3Q4IQ4I8I8IQ4I4I5i3III')
 ROW = struct.Struct('<4H4B6h2I')
 ROWS, OCTAVES, SUB, LOW_US, ROW_SECONDS = 128, 12, 256, 256, 10
 SIZE = HEADER.size + ROWS * ROW.size + OCTAVES * SUB * 4 + 8
+# 16 (stop requested) is no longer produced, since the OS's stop parks the application; it stays for older results.
 STATUS = {0: 'ok', 2: 'controller failed', 3: 'connect refused', 4: 'encryption', 5: 'bond', 6: 'connected',
           7: 'audio event', 8: 'disconnected with status', 9: 'unexpected event', 10: 'event release',
           11: 'disconnect refused', 12: 'final check', 13: 'voice event', 14: 'audio config', 15: 'voice send',

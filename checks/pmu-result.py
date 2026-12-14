@@ -52,7 +52,6 @@ size_t os_application_result_capacity(void) { return 64; }
 void __real_vApplicationIRQHandler(uint64_t id) { (void)id; }
 void __real_ss_activity_begin(void) {}
 void __real_ss_activity_end(int success) { (void)success; }
-int ss_stop_requested(void) { return 0; }
 void ss_progress(void) {}
 void vTaskDelay(unsigned ticks) { (void)ticks; }
 void *malloc(size_t n) { (void)n; return (void *)0x41500000; }
