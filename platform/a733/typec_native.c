@@ -26,6 +26,17 @@ static int intact(struct a733_typec_native *n)
 {return n&&n->self==n&&instance==n&&same(&n->config,&n->sealed,sizeof(n->config));}
 static int current(void *p)
 {struct a733_typec_native *n=p;return intact(n)&&a733_task_context_owner_el1(n->config.provider_task);}
+/* A revoke wakes both owners: the provider steps to its shutdown and the power task drives PL8 low. Only from a task at
+ * EL1 outside interrupts and critical sections (a revoke can come from an interrupt, or from the EL3 stop); there the
+ * owners' own wait bounds still apply. */
+static void revoked(void *p)
+{
+    struct a733_typec_native *n=p;uint64_t el;
+    __asm__ volatile("mrs %0, CurrentEL":"=r"(el));
+    if(!intact(n)||el!=4||!a733_task_context_any_no_el_check())return;
+    if(n->config.provider_task)notify(n->config.provider_task);
+    if(n->config.power_task)notify(n->config.power_task);
+}
 static int now(void *p,uint64_t *out)
 {
     struct a733_typec_native *n=p;
@@ -364,6 +375,7 @@ int a733_typec_native_init(struct a733_typec_native *n,const struct a733_typec_n
         .live=SS_STACK_BIND(a733_typec_ops.live, live),
         .vbus=SS_STACK_BIND(a733_typec_ops.vbus, vbus),
         .irq=SS_STACK_BIND(a733_typec_ops.irq, irq),
+        .revoked=SS_STACK_BIND(a733_typec_ops.revoked, revoked),
     };cfg.context=n;cfg.bus=&n->bus;
     instance=n;return a733_typec_init(&n->provider,&cfg);
 }

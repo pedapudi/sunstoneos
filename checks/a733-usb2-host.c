@@ -151,7 +151,7 @@ static void setup(void)
     *pmic_model_word(&m,0x06a0c140)=2;*pmic_model_word(&m,0x06a0c144)=1u<<24;
     *pmic_model_word(&m,0x06a0c14c)=ss_mode?5:4;
     if(ss_mode)*pmic_model_word(&m,0x06c01900)=0;
-    const struct a733_typec_config tc={.ops={pmic_model_outside,pmic_model_now,current,unused_prepare,current,unused_vbus,unused_irq},
+    const struct a733_typec_config tc={.ops={pmic_model_outside,pmic_model_now,current,unused_prepare,current,unused_vbus,unused_irq,0},
         .context=&m,.bus=&bus,.owner=70,.generation=71,
         .source_min_mv=5000,.source_max_mv=5100,.source_ma=ss_mode&&ss_bad!=6?ss_source:500,.zero_threshold_max_mv=800,.device_id=0x80};
     assert(a733_typec_init(&role,&tc));observe_role();
