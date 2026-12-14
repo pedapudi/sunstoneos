@@ -234,7 +234,7 @@ static int dma_sync(void *c, uint8_t *b, size_t n, unsigned phase)
 static int authorization(void *c, const struct sunxi_mmc_write_identity *id, const struct sunxi_mmc_write_request *r)
 {
     (void)c; ++m.authority_calls;
-    assert(id->core == (uintptr_t)&h && id->session == 77 && id->kind == SUNXI_MMC_SD);
+    assert(id->core == (uintptr_t)&h && id->token == 77 && id->kind == SUNXI_MMC_SD);
     if (m.revoke_after && m.authority_calls > m.revoke_after) return 0;
     return r->policy_token == 901 && r->first_sector == m.first && r->bytes == m.bytes && r->source == source;
 }

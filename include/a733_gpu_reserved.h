@@ -30,7 +30,7 @@ struct a733_gpu_reserved {
 
 /* Construct the fixed firmware instance for BVNC 36.56.104.183. The immutable
  * firmware must be the externally pinned build input; structural validation
- * does not authenticate it. Session and input must lie in the native identity
+ * does not authenticate it. The firmware must lie in the native identity
  * image prefix before the pools. Checks actual CPU/PA mappings across each
  * entire range and admits only the current 100 KiB code / 20 KiB data profile.
  *

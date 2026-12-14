@@ -26,7 +26,7 @@ model = model[:model.index('int main(void)')]
 for name in ('finish', 'command', 'update', 'live', 'lock', 'rd', 'wr', 'masked', 'running', 'registers', 'controller', 'metadata', 'profile', 'voltage',
              'presence', 'supply', 'close_idle', 'barrier', 'admit', 'retained', 'outside', 'dma_chain', 'fail', 'timely'):
     model = re.sub(r'(?<![\w.>])%s\b(?=\s*[(,])' % name, 'model_' + name, model)
-assert 'static struct sunxi_mmc h;' in model and 'assert(sunxi_mmc_init(&h, &c));' in model and 'id->session == 77' in model
+assert 'static struct sunxi_mmc h;' in model and 'assert(sunxi_mmc_init(&h, &c));' in model and 'id->token == 77' in model
 # The platform reads the list base and the byte count back to walk the chain before it admits the command.
 assert 'default: assert(!"unexpected controller read"); return 0;' in model
 model = model.replace('default: assert(!"unexpected controller read"); return 0;',
@@ -37,7 +37,7 @@ assert 'static int start(unsigned blocks)' in model
 model = model.replace('static int start(unsigned blocks)', 'static int model_start(unsigned blocks)')
 model = model.replace('static struct sunxi_mmc h;', 'static struct a733_mmc_platform platform;\n#define h (platform.core)')
 model = model.replace('assert(sunxi_mmc_init(&h, &c));', 'assert(platform_core_init(&c));')
-model = model.replace('id->session == 77', 'id->session == (uintptr_t)&platform')
+model = model.replace('id->token == 77', 'id->token == (uintptr_t)&platform')
 head = '''#define _GNU_SOURCE
 #include "%s"
 #include "a733_platform_locks.h"

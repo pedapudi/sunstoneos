@@ -67,7 +67,7 @@ struct a733_camera_boot_record {
 /* Exactly one connector: media.camera_mclk_mask 2 selects CAM1; 4 selects
  * CAM2. The authenticated media and camera records bind this choice to the
  * inherited pin roles, reset wiring, settle/deskew and electrical evidence.
- * Other masks refuse before allocation. The session/boot record ABI is unchanged. */
+ * Other masks refuse before allocation. The boot record ABI is unchanged. */
 struct a733_camera_native_config {
     const struct a733_camera_boot_record *boot; /* Protected retained record. */
     struct a733_media_clock *media;
