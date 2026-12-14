@@ -1,14 +1,12 @@
 # CPU cluster clocks and voltages use fixed operating points
 
 Status: implemented and host-modeled. The driver follows the board thermal
-policy, changes only the domains and up to the rates its configuration
-permits, and times work in cycles of the cluster that ran it. Every OS image
-links it and permits both clusters up to the top operating points of the
-chip's speed bin ([the OS owner](#the-integrated-os-image-owns-the-driver-in-its-thermal-task)).
-Board bundle 20
-runs the driver in a returning CPU0 image with a fixed grant of two CPU-B
-changes at 800 mV ([top operating points](designs/cpu-top-opp.md)); it is
-frozen and has not run. Nothing in the driver has run on a board. Any
+policy, moves a domain only to points of the chip's speed-bin table, and
+times work in cycles of the cluster that ran it. Every OS image links it
+([the OS owner](#the-integrated-os-image-owns-the-driver-in-its-thermal-task)).
+Board bundle 20 runs the driver in a standalone CPU0 image
+(`apps/board-bundles-power/cpu-opp-step.c`) with two CPU-B changes at 800 mV
+([top operating points](designs/cpu-top-opp.md)); it is frozen and has not run. Nothing in the driver has run on a board. Any
 physical use needs the user's approval for each clock or voltage change.
 
 The A733 has two CPU clusters and a shared DynamIQ unit:
@@ -96,30 +94,26 @@ A PLL program for a point uses P=0 and N = rate ÷ 26 MHz at or above
 search chooses, within its 26 MHz range of N = 26–84 for CPU-L and 26–86 for
 CPU-B.
 
-## The configuration permits operating points
+## The speed bin bounds the operating points
 
-`a733_cpu_clock_request` refuses every transition unless the driver's
-configuration (`struct a733_cpu_clock_grant` in
-[a733_cpu_clock.h](../include/a733_cpu_clock.h)) carries a nonzero session
-word, the cluster's bit and a maximum rate at or above the target. Permitting
-CPU-L also permits the DSU, which shares DCDC5, under the DSU rules below. The
-configuration does not count transitions: a change costs a PLL relock and a
-rail ramp, both bounded below, and the reviewed operating points bound what
-the driver may reach.
+`a733_cpu_clock_request` admits a target only when it is a point of the
+chip's speed-bin table (`a733_cpu_clock_opps`, up to `a733_cpu_clock_top`:
+the vendor table's highest row with a voltage in the bin's column). The DSU
+follows the DSU rules below. There is no grant: the driver's configuration
+(`struct a733_cpu_clock_config` in
+[a733_cpu_clock.h](../include/a733_cpu_clock.h)) is only its owner token in
+the clock and rail leases, and the hardware's table bounds what it may reach.
+A change costs a PLL relock and a rail ramp, both bounded below.
 
-The OS builds the configuration once at start (`apps/os/cpu.c`): both
-clusters, each up to `a733_cpu_clock_top` of the chip's speed bin (the vendor
-table's highest row with a voltage in the bin's column), with this boot's
-generation as the session word, and the performance-mode service's high boot
-mode where the bin has performance modes. A chip whose fuse code has no column
-in the vendor tables gets an empty configuration: the driver inspects and
-reports and changes nothing, because there is no voltage to pair with a rate.
+The OS configures the driver once at start (`apps/os/cpu.c`) and applies the
+performance-mode service's high boot mode where the bin has performance modes.
+A chip whose fuse code has no column in the vendor tables has no points: the
+driver inspects and reports and changes nothing, because there is no voltage
+to pair with a rate.
 
-Whatever the configuration holds, `a733_cpu_clock_write_allowed` refuses a PLL
-word whose N field exceeds the top row of its domain, and the PMIC driver
-repeats its voltage check on the byte that goes to the bus. The driver also
-loads a configuration from a 96-byte record (`a733_cpu_clock_grant_load`),
-which the host models use.
+`a733_cpu_clock_write_allowed` also refuses a PLL word whose N field exceeds
+the top row of its domain, and the PMIC driver repeats its voltage check on
+the byte that goes to the bus.
 
 ## The thermal policy selects operating points
 
@@ -128,9 +122,9 @@ which the host models use.
 reads the policy's level and the channels that have had a valid reading;
 both are published for any task. A request needs a valid reading from the
 cluster's own sensor, CPUL for CPU-L and CPUB for CPU-B, in addition to the
-grant; the DSU, which has no sensor, uses CPUL. The policy reports NORMAL
+bin's table; the DSU, which has no sensor, uses CPUL. The policy reports NORMAL
 before its first reading, so this rule keeps an unmeasured cluster at its
-present rate. With a reading, NORMAL admits granted points; THROTTLE admits
+present rate. With a reading, NORMAL admits the bin's points; THROTTLE admits
 only cluster points at or below 1014 MHz and DSU points at or below 780 MHz,
 each of which needs 800 mV in every bin; CRITICAL refuses every transition. The driver keeps
 CRITICAL once it has read it.
@@ -156,7 +150,7 @@ When cooling clears, CPU-L can release voltage and ratio constraints on
 the DSU. A restored CPU-B above 1488 MHz first needs at least 910 MHz on the
 DSU. A low saved CPU-L rate can require a CPU-B step through 1404 MHz.
 
-## A stop closes every granted domain to 800 mV
+## A stop closes every raised domain to 800 mV
 
 At a stop the owner calls `a733_cpu_clock_close`. The vendor drivers lower
 nothing at suspend; the close exists because a returning image hands the
@@ -166,8 +160,8 @@ at speed. The call sets the driver closing: requests are refused, automatic
 thermal work stops, and a transition in flight may finish a lowering but not
 a raise. Once the driver is idle, each call reads the live rates and starts
 one lowering of what the boot raised above boot0's state: CPU-B and
-CPU-L to 1014 MHz, boot0's point and 800 mV in every bin, and, with a CPU-L
-grant, a DSU above boot0's 780 MHz. A raised DSU goes to
+CPU-L to 1014 MHz, boot0's point and 800 mV in every bin, and a DSU above
+boot0's 780 MHz. A raised DSU goes to
 `a733_cpu_clock_dsu_top(bin, 1014, 1014)`, 598 MHz on bin 4, below boot0's
 780 MHz, because the cluster lowerings need it under the cap (the vendor
 rule gives 754 MHz, which is not a DSU row). A DSU at or below 780 MHz is
@@ -184,7 +178,7 @@ steps to 1404 MHz first; CPU-L last. From the top points (1794, 2002 and
 1274 MHz) that is three clock steps, CPU-B, the DSU to 598 MHz and CPU-L,
 with two voltage writes. Each lowering writes its rail after the clock.
 
-The close then settles each granted rail whose last confirmed voltage is not
+The close then settles each rail whose last confirmed voltage is not
 the one its cluster's rate needs, as `a733_cpu_clock_settle` does: a rail
 left raised by a raise that expired after its voltage write, or by an earlier
 image (a watchdog reset does not reset the PMIC), ends at 800 mV. A rail the
@@ -383,16 +377,15 @@ value. A transition to the present rate completes without writes.
 The DSU follows the vendor dsufreq rule (`sunxi-dsufreq.c` lines 178–295): a
 DSU point is admitted only at or below three quarters of the faster
 cluster's present rate, rounded down to a multiple of 26 MHz, and only when
-its voltage does not exceed that of CPU-L's granted maximum. The vendor sets
+its voltage does not exceed that of CPU-L's top point in the bin. The vendor sets
 the DSU after a cluster raise and before a cluster lowering, and the owner
 orders its requests the same way. A CPU-L lowering keeps DCDC5 at the
 voltage of the present DSU point. The A733 board kernel configuration leaves
 dsufreq out (`CONFIG_AW_SUNXI_DSUFREQ` is not set), so no shipped Orange Pi
 kernel moves the DSU from the rate that the boot firmware leaves.
 
-`a733_cpu_clock_inspect` runs a read-only pass over one domain without a
-grant: the leases, the report and the domain's pattern and LFM words, and
-one PMIC snapshot, whose voltage it keeps. It also records supported inherited points for granted thermal control.
+`a733_cpu_clock_inspect` runs a read-only pass over one domain: the leases, the report and the domain's pattern and LFM words, and
+one PMIC snapshot, whose voltage it keeps. It also records supported inherited points for thermal control.
 The inspection writes no clock or PMIC register.
 `a733_cpu_clock_burst` polls once and then keeps polling while the cluster
 is parked, up to a time budget and a bounded number of polls, so an owner that
@@ -470,7 +463,7 @@ recognition took.
 Whether boot firmware lets EL1 access the PMU has not been tested. If
 `MDCR_EL3.TPM` or `MDCR_EL2.TPM` traps these registers, the first access
 takes an exception to that level. A first trial should therefore enable and
-sample once, in a supervised session, before timing recognition.
+sample once, in a single run, before timing recognition.
 
 ## Validation
 
@@ -506,8 +499,8 @@ present voltage to cover each domain's applied rate. The model also rejects a
 PLL write while that cluster's mux selects the PLL. Its cases cover:
 
 - decoding of the recorded 494 MHz configuration and the bin map;
-- refusal without a grant, before any reading, with only the other
-  cluster's sensor read, above the granted point and for points outside the
+- refusal before any reading, with only the other
+  cluster's sensor read and for points outside the bin's
   table, all with no register access;
 - raises with and without a voltage write, lowering with the voltage written
   last, and CPU-B on DCDC3;
@@ -531,14 +524,11 @@ PLL write while that cluster's mux selects the PLL. Its cases cover:
 - a PLL that locks in 60 ms within a 95 ms deadline, which completes;
 - retention after an update timeout, a lock timeout, a PMIC write whose
   readback differs and a selector changed after the snapshot;
-- grant records that grant nothing or grant both clusters, one refusal for
-  each field rule, and a loaded grant that admits its point through the
-  driver;
 - the close from the top points (also at CRITICAL), from a DSU above every
   cap, from a fast CPU-B held by the DSU's 910 MHz floor, from THROTTLE's
   intermediate point, from FEL and card-boot words with nothing raised (no
   clock step, the card-boot DSU kept at 780 MHz), with
-  rails raised by an earlier image, for a CPU-B-only grant, for an inherited
+  rails raised by an earlier image, for an inherited
   raised CPU-L and with a raise in flight: every state within the vendor DSU
   rule and covered by its rail, no change consumed, both rails at 800 mV;
 - cycle timing on a Cortex-A55 and a Cortex-A76 core, a fractional rate, a
@@ -566,8 +556,7 @@ In separate manual runs, each of these altered drivers failed the model:
 - one that retries a refused
   throttle lowering within the same episode and one that keeps a failed
   lowering across episodes;
-- one that ignores the grant's epoch, one that ignores its approval hash and
-  one that accepts timing samples from two cores;
+- one that accepts timing samples from two cores;
 - one without the settle after the park, and one that waits 2 µs: the model
   keeps time in nanoseconds, returns whole microseconds and rejects a PLL
   write less than 20 µs after the park;
@@ -584,7 +573,7 @@ In separate manual runs, each of these altered drivers failed the model:
 - one whose burst polls only once, which leaves the cluster parked at a tick
   boundary.
 
-The model also runs a read-only inspection of both clusters with no grant,
+The model also runs a read-only inspection of both clusters,
 and an A2 raise on a modeled board `3-3` (fuse word `0x00000496`, vf0400):
 CPU-B from 1,014 to 2,002 MHz with DCDC3 from 900 to 1,050 mV, 5 clock
 register writes and one PMIC write, the cluster parked 69 µs of model time

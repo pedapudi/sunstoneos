@@ -422,7 +422,7 @@ EL1 in `os_application_prepare`) refuses:
    set.
 4. Any `working_set_bytes` that requires 4 or more way groups (leaving zero
    groups for scheme 0).
-5. A granted NPU service whose fixed interrupt/owner core (`OS_NPU_CORE`) lies
+5. An NPU service whose fixed interrupt/owner core (`OS_NPU_CORE`) lies
    in `mask` (`apps/os/npu.c`).
 
 When `ss_rt_cores` is active, placement enforces separation automatically:
