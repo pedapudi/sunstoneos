@@ -223,7 +223,8 @@ def quiesce_actors(plan):
     # STATION names the radio owner's Wi-Fi station (apps/os/os-services.h): no task of its own, the radio owner quiesces it.
     if 'STATION' in grants:
         by_record['station'] = 'RADIO'
-    actors = {'THERMAL_OWNER', 'PMIC_OWNER', 'TERMINAL_OWNER'}
+    # No terminal or USB0 owner: the stop parks the cores itself, and USB0 serves until the stop's reset (apps/os/cpu-return.c).
+    actors = {'THERMAL_OWNER', 'PMIC_OWNER'}
     # The RAM-copy service on the DMA0 the OS owns runs in every session but the returning I2S fixture's (os_dma_owned).
     if plan.get('device_profile') != 'audio-i2s':
         actors.add('DMA')
@@ -232,10 +233,11 @@ def quiesce_actors(plan):
             continue
         if record not in by_record:
             raise SessionError('quiesce: no service grant for record %s' % record)
-        actors.add(by_record[record])
+        if by_record[record] != 'USB0':
+            actors.add(by_record[record])
     # The retired headset device (bit 3) has no owner; the session decode refuses it (apps/os/host.py).
     # card-write grants the SD owner's write path (apps/os/sd_owner.c), whose quiesce is STORAGE's.
-    device_owners = {'audio-i2s': 'AUDIO', 'audio-headset': None, 'usb-device': 'USB0', 'card-write': 'STORAGE'}
+    device_owners = {'audio-i2s': 'AUDIO', 'audio-headset': None, 'usb-device': None, 'card-write': 'STORAGE'}
     devices = plan.get('devices', 0)
     known_devices = 0
     for bit in tool.DEVICES.values():

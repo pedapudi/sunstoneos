@@ -443,6 +443,7 @@ static void stops(void)
     while (def->step(&cmd) == SSH_CMD_MORE) {}
     assert(!strcmp(cmd.output, "finish requested\n") && ssh_target == OS_STOP_NONE);
     cmd = COMMAND("halt");
+    cmd.ctx = (void *)1;
     while (command("halt")->step(&cmd) == SSH_CMD_MORE) {}
     assert(!strcmp(cmd.output, "unavailable in this session\n") && ssh_target == OS_STOP_NONE);
     cmd = COMMAND("reboot", "usb");
