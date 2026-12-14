@@ -85,6 +85,11 @@ static const struct sunstone_header_pin header_pins[] = {
     {"PD3",33,A733_PIN_D,3,3,7},
     {"PD4",37,A733_PIN_D,4,4,7}
 };
+/* SPI3 on the 40-pin header: PE1 clock (23), PE2 MOSI (19), PE3 MISO (21), PE0 CS0 (24), PE4 CS1 (26), function 5
+ * (board manual V1.0 section 3.16.3; vendor device tree spi3_pin_default). */
+static const struct sunstone_spi_route spi[] = {
+    {"spi3",3,A733_PIN_E,5,1,2,3,{0,4},23,19,21,{24,26}}
+};
 const struct ss_cpu_policy sunstone_orangepi_zero3w_cpu_policy = {
     .admitted=0xff,.reserved=0,.service=0xff,.application=0xff,.irq=0xff
 };
@@ -97,7 +102,8 @@ static const struct sunstone_board_description board = {
     .usb_ports=usb,.usb_port_count=sizeof(usb)/sizeof(usb[0]),
     .i2c_routes=i2c,.i2c_route_count=sizeof(i2c)/sizeof(i2c[0]),
     .serial_routes=serial,.serial_route_count=sizeof(serial)/sizeof(serial[0]),
-    .header_pins=header_pins,.header_pin_count=sizeof(header_pins)/sizeof(header_pins[0])
+    .header_pins=header_pins,.header_pin_count=sizeof(header_pins)/sizeof(header_pins[0]),
+    .spi_routes=spi,.spi_route_count=sizeof(spi)/sizeof(spi[0])
 };
 const struct sunstone_board_description *sunstone_board_orangepi_zero3w(void)
 { return &board; }

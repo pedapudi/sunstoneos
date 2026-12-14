@@ -33,6 +33,7 @@ then returns its clock and pin leases.
 | Device | Header | Service | Host check | Application |
 | --- | --- | --- | --- | --- |
 | GPADC0 | [sunstone_adc.h](../include/sunstone_adc.h) | [apps/os/adc.c](../apps/os/adc.c) | `checks/adc-service.py` | `apps/adc-read` |
+| SPI (SPI3 on the header) | [sunstone_spi.h](../include/sunstone_spi.h) | [apps/os/spi.c](../apps/os/spi.c) | `checks/spi-service.py` | `apps/spi-loopback` |
 
 ### GPADC0
 
@@ -61,3 +62,32 @@ clock shared and never writes it.
 The bound on the first conversions after enable (10 ms) is not derived, because the manual gives no calibration time.
 `ss_adc_info().first_conversion_us` records what each open took, so the first board run can replace the bound with a
 measured value.
+
+### SPI
+
+The board routes one SPI controller to the 40-pin header: SPI3, on PE0 to PE4 with function 5. The board manual V1.0
+(section 3.16.3) gives the header positions, and the route is recorded in the board description as
+`struct sunstone_spi_route`.
+
+An open does the following:
+
+1. It takes the clock lease: the 24 MHz oscillator, and the exclusive SPI3 lease.
+2. It holds the controller in reset with its bus gate closed.
+3. It writes the module clock word, using M and N from `a733_spi_plan`.
+4. It releases the reset and opens the gate.
+5. It runs the SPI engine's soft reset and configuration (`drivers/spi/a733_spi.c`).
+6. It leases the pins and enables the interrupt (GIC SPI 27).
+
+A transfer runs on the controller's interrupt. Both FIFO triggers sit at half of the 64-byte FIFOs. Each interrupt
+steps the engine, which moves up to 32 bytes each way. The handler then re-enables only the sources that the transfer
+still needs. When the engine leaves its active state, the handler masks the controller and wakes the owner, which
+completes the chip-select hold.
+
+At 24 MHz, 32 bytes take 10.7 us, so the handler must run within that time of its interrupt or the receive FIFO
+overruns. An overrun is reported as a failed transfer, not lost data. Transfers longer than a few kilobytes at the top
+rate belong on DMA, which this service does not use yet.
+
+A transfer that outlives the caller's timeout resets the controller, and the port must then be opened again.
+
+Pins that another class also routes go to whichever class opens first: I2C2 and I2C3 use PE1 to PE4, and UART6 uses
+PE0 and PE1.
