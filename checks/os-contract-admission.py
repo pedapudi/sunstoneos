@@ -194,11 +194,17 @@ def one_image(path):
         ('volume-empty', 'bench', {'volume_bytes': 0}, NOW, field),
         ('volume-partial-sector', 'bench', {'volume_bytes': VOLUME[1] + 256}, NOW, field),
         ('volume-beyond-4-gib', 'bench', {'volume_base': 0xffe00000, 'volume_bytes': 4 << 20}, NOW, field),
-        ('volume-over-application-image', 'bench', {'volume_base': app_start - (2 << 20), 'volume_bytes': 4 << 20},
-         NOW, field),
         ('card-with-volume', 'card', {'volume_base': VOLUME[0], 'volume_bytes': VOLUME[1]}, NOW, field),
         ('reserved-words', 'bench', {'reserved_os': 1}, NOW, field),
     ]
+    # A volume over the application image area is refused when the image has one; an empty area overlaps nothing.
+    over = {'volume_base': app_start - (2 << 20), 'volume_bytes': 4 << 20}
+    if image.address('__app_image_end') > app_start:
+        refused.append(('volume-over-application-image', 'bench', over, NOW, field))
+    else:
+        a = Admission(image)
+        assert a.admit(a.contract('bench', **over), NOW) == 0, 'a volume across an empty application area'
+        cases['admits-volume-across-empty-application-area'] = True
     for name, source, change, now, expected in refused:
         a = Admission(image)
         assert a.admit(a.contract(source, **change), now) == expected, (name, hex(a.admit(a.contract(source, **change), now)))

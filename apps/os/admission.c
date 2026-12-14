@@ -40,7 +40,8 @@ static int volume_placed(uint64_t base,uint64_t bytes)
        bytes>(UINT64_C(1)<<32)-base)return 0;
 #ifdef __aarch64__
     const uint64_t app=(uintptr_t)__app_image_start,app_end=(uintptr_t)__app_image_end;
-    if(base<app_end&&app<base+bytes)return 0;
+    /* An empty application image area overlaps nothing. */
+    if(app<app_end&&base<app_end&&app<base+bytes)return 0;
 #endif
     return 1;
 }
