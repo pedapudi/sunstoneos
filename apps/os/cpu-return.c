@@ -55,13 +55,13 @@ __attribute__((noinline)) static _Noreturn void fail_cutoff(void)
         os_application_progress_site(),__builtin_return_address(0));
     platform_exit(0x73c);
 }
+/* A session that grants the GPU retires its linear queue in the return phase, which takes up to 2 s of the reserve
+ * (apps/os/gpu.c); every other session's return phase starts at the ordinary cutoff. */
+static int gpu_granted(void){return !!(os_session_devices()&SS_DEVICE_GPU);}
 static uint64_t completion_cutoff(void)
 {
-#ifdef SUNSTONE_A733_OS_GPU_LINEAR
-    return (board.session.deadline_us-(OS_CPU_RETURN_RESERVE_US-2000000))*24;
-#else
+    if(gpu_granted())return (board.session.deadline_us-(OS_CPU_RETURN_RESERVE_US-2000000))*24;
     return os_cpu_return_cutoff();
-#endif
 }
 /* A refusal records why: board_live_refusal() bits, bit 31 for the last
  * 10 ms before the deadline, and the deadline in seconds in the site. */
@@ -220,9 +220,7 @@ void os_cpu_return_begin(const uint8_t *text,size_t bytes)
 {
     if((!text&&bytes)||bytes>os_application_result_capacity()||os_stop_requested()||
        a733_smp_counter()>=completion_cutoff())fail(0x738);
-#ifdef SUNSTONE_A733_OS_GPU_LINEAR
-    if(!os_gpu_return_ready())fail(0x740);
-#endif
+    if(gpu_granted()&&!os_gpu_return_ready())fail(0x740);
     if(!os_cpu_return_devices_ready())fail(0x741);
     const struct ss_result *result=os_application_result();
     if(result->magic!=SS_RESULT_MAGIC||result->status!=SS_RESULT_FINISHED||result->payload_bytes!=bytes)fail(0x738);
@@ -381,11 +379,9 @@ void os_cpu_return_supervise(void)
         /* The radio's stall watch (apps/os/radio.c), in images with the radio station. */
         if(os_radio_watch)os_radio_watch();
         uint64_t cutoff=os_cpu_return_cutoff();
-#ifdef SUNSTONE_A733_OS_GPU_LINEAR
         /* The recognizer starts this phase before its original cutoff, after
          * every inference worker stopped. Recognition itself gets no extension. */
         if(os_gpu_return_started())cutoff=completion_cutoff();
-#endif
         if(a733_smp_counter()>=cutoff)fail_cutoff();
         return;
     }

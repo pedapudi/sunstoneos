@@ -727,7 +727,6 @@ target_compile_definitions(sunstone-a733-os-gpu PRIVATE
   SUNSTONE_GPU_FW_CONFIG_FLAGS=${SUNSTONE_GPU_FW_CONFIG_FLAGS}
   SUNSTONE_GPU_APM_LATENCY_MS=${SUNSTONE_GPU_APM_LATENCY_MS})
 target_compile_definitions(sunstone-a733-os-core PRIVATE INCLUDE_eTaskGetState=1)
-target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_OS_GPU_LINEAR=1)
 target_compile_definitions(sunstone-a733-os-core PRIVATE ${os_gpu_bisect_definitions}
   SUNSTONE_GPU_FW_CONFIG_FLAGS=${SUNSTONE_GPU_FW_CONFIG_FLAGS}
   SUNSTONE_GPU_APM_LATENCY_MS=${SUNSTONE_GPU_APM_LATENCY_MS})

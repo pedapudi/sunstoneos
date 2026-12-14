@@ -383,6 +383,12 @@ static int retirement_drained(void)
 }
 int os_usb_service_idle(void)
 {
+    /* An application granted no USB host class made no request (allowed() refuses it), so nothing is outstanding; and
+     * such a session has no host task to publish a drain (the board creates it only for the host workload, which any
+     * host class selects, apps/os/session.c). */
+    const struct ss_grant *g=ss_grant();
+    if(!g||!(g->devices&(SS_DEVICE_USB_STORAGE|SS_DEVICE_USB_KEYBOARD|SS_DEVICE_USB_MOUSE|SS_DEVICE_USB_SERIAL|
+                        SS_DEVICE_USB_CAMERA)))return 1;
     /* Application tasks observe the host's drain proof, not its lease records. */
     return atomic_load_explicit(&retirement_published,memory_order_acquire);
 }
