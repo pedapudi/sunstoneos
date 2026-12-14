@@ -9,6 +9,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 
+#define configTICK_RATE_HZ 1000   /* include/FreeRTOSConfig.h; the protocol shim has no tick */
 #define SUNSTONE_OS_H
 #define SUNSTONE_A733_MMIO_H
 #define vTaskSuspend(t) abort()
@@ -50,6 +51,9 @@ static uint32_t clk, bgr=BGR_GATE|BGR_RESET, gcr=0x83, tcr, ier, isr, fcr=0x0040
 static uint8_t txf[64], rxf[64];static unsigned txn, rxn;
 static uint32_t moved;    /* bytes clocked in the running exchange */
 static int gic_enabled, clock_held, pins_held, stall_at=-1, overflows;
+/* The soft reset stays set for a microsecond of model time, and every owner sleep wakes wake_us late: 900 us, just under
+ * the one-tick wait behind an equal-priority owner that the bring-up bound allows for each wake. */
+static uint64_t srst_clear_at, wake_us=900;
 static unsigned irqs;
 static void reset_controller(void){gcr=0;tcr=0;ier=0;isr=0x32;fcr=0x00400001;mbc=mtc=bcc=0;txn=rxn=0;moved=0;}
 static void level(void)
@@ -66,7 +70,7 @@ uint32_t os_owner_rd(uintptr_t a)
     if(a==RST)return bgr;
     assert(live()&&a>=BASE&&a<BASE+0x1000);
     switch(a-BASE){
-    case GCR:return gcr;
+    case GCR:if((gcr&0x80000000u)&&now_us>=srst_clear_at)gcr&=~UINT32_C(0x80000000);return gcr;
     case 0x08:return tcr;
     case IER:return ier;
     case ISR:level();return isr;
@@ -81,7 +85,7 @@ void os_owner_wr(uintptr_t a,uint32_t v)
 {
     assert(live()&&a>=BASE&&a<BASE+0x1000);
     switch(a-BASE){
-    case GCR:gcr=v&~UINT32_C(0x80000000);if(v&0x80000000u){txn=rxn=0;}break;   /* soft reset clears at once */
+    case GCR:gcr=v;if(v&0x80000000u){txn=rxn=0;srst_clear_at=now_us+1u;}break;
     case 0x08:tcr=v;if(v&0x80000000u)moved=0;break;
     case IER:ier=v;break;
     case ISR:isr&=~v;break;
@@ -114,7 +118,7 @@ int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value)
     if(!(next&BGR_RESET))reset_controller();
     bgr=next;return 1;
 }
-void os_owner_sleep_us(uint64_t us){now_us+=us;}
+void os_owner_sleep_us(uint64_t us){now_us+=us+wake_us;}
 /* The wire: clock up to `bytes` bytes of the running exchange. Leading MTC bytes come from the TX FIFO (a stall when
  * it is empty); with DHB (TCR bit 8) the bytes received while sending are discarded. MOSI loops to MISO; dummy bytes
  * after the TX part read 0xa5. */
@@ -205,7 +209,10 @@ int main(void)
     assert(ss_spi_transfer(3,tx,1,rx,1,SS_SPI_DUPLEX,1000)==-1);
     stall_at=-1;
     const struct ss_spi_config fast={.max_hz=24000000,.mode=3,.cs=1,.flags=SS_SPI_LSB_FIRST};
+    /* As the loopback application does: open at 1 MHz, then again at 24 MHz without a close (bound then 2.1 ms). */
+    assert(ss_spi_open(3,&config)==1);
     assert(ss_spi_open(3,&fast)==1&&ports[3].plan.actual_hz==24000000&&(tcr&0x1033u)==0x1013u);
+    assert(ss_spi_info(3,&info)==1&&info.fault==F_TIMEOUT);   /* the first fault is still the stall's */
     pattern();
     assert(ss_spi_transfer(3,tx,4096,rx,4096,SS_SPI_DUPLEX,1000000)==1&&!memcmp(rx,tx,4096));
     /* Close: disabled, reset held with the gate closed, pins and clock returned. */
